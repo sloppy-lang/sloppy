@@ -1,0 +1,133 @@
+// `brotli`: streams written out by hand, and ones the `brotli` tool made, which tests/brotli/test.sh puts in BROTLI_SAMPLES: `sample` and `sample.q1.br`,
+// `sample.q11.br`, `sample.w16.br` and `sample.w10.br` of it, `mib.br` of 1 MiB of zeros and `bomb.br` of 1 GiB. Pieces of every size, each way of being
+// wrong, the window and the limit.
+import std/brotli
+import std/fs
+import std/env
+
+let HELLO = Bytes("hello")
+let HELLO_BR = Bytes.new([0x0F, 0x02, 0x80, 0x68, 0x65, 0x6C, 0x6C, 0x6F, 0x03]) // from the tool, with a window of 16 MiB
+let EMPTY_BR = Bytes.new([0x06]) // RFC 7932: a window of 64 KiB and an empty last meta-block
+
+fn sample(name: string): Bytes { return fs.readBytes("${env.get("BROTLI_SAMPLES").expect("tests/brotli/test.sh sets BROTLI_SAMPLES")}/${name}").expect(name) }
+
+fn said(result: Result<Bytes, brotli.Failure>): string {
+  return match result {
+    Ok(data) => "${data.length} bytes"
+    Err(brotli.TooLarge { .. }) => "too large"
+    Err(e) => "${e}"
+  }
+}
+
+// `packed` given `step` bytes at a time, with `window`.
+fn inPieces(packed: Bytes, step: int, window: int = 16 << 20, limit: int? = None): Result<Bytes, brotli.Failure> {
+  let d = brotli.decompressor(maxBytes: limit, window: window)
+  let parts = MutList.empty<Bytes>()
+  var at = 0
+  while at < packed.length {
+    let to = if at + step < packed.length { at + step } else { packed.length }
+    d.add(packed.slice(at, to: to))
+    at = to
+    while let out = try d.next() {
+      if out.length > 65536 { panic("a piece of ${out.length} bytes") }
+      parts.push(out)
+    }
+  }
+  if d.done() { panic("it's done before it's been told the end") }
+  d.end()
+  while let out = try d.next() { parts.push(out) }
+  if !d.done() { panic("it gave everything and isn't done") }
+  return Ok(Bytes.join(parts.freeze()))
+}
+
+fn changed(data: Bytes, at: int, to: int): Bytes { return Bytes.join([data.slice(0, to: at), Bytes.new([to]), data.slice(at + 1)]) }
+
+test "streams written out by hand" {
+  assert brotli.decompress(HELLO_BR, maxBytes: 5) == Ok(HELLO)
+  assert inPieces(HELLO_BR, 1) == Ok(HELLO)
+  assert brotli.decompress(EMPTY_BR, maxBytes: 0) == Ok(Bytes(""))
+  assert inPieces(EMPTY_BR, 1) == Ok(Bytes(""))
+}
+
+test "what the tool made is read back, however it's cut" {
+  let data = sample("sample")
+  for name in ["sample.q1.br", "sample.q11.br", "sample.w16.br", "sample.w10.br"] {
+    let packed = sample(name)
+    assert packed.length < data.length / 3
+    assert brotli.decompress(packed, maxBytes: data.length) == Ok(data)
+    for step in [1, 2, 9, 100, 4096, 65536, 131073, 10000000] {
+      if step < 9 && name != "sample.q11.br" { continue } // a byte at a time through one shows all there is
+      assert inPieces(packed, step) == Ok(data)
+    }
+  }
+}
+
+test "each way of being wrong" {
+  let data = sample("sample")
+  let packed = sample("sample.q11.br")
+  let limit = data.length
+  assert said(brotli.decompress(Bytes(""), maxBytes: limit)) == "it's cut short"
+  assert said(inPieces(Bytes(""), 10)) == "it's cut short"
+  assert said(brotli.decompress(Bytes("not brotli at all"), maxBytes: limit)) == "it's damaged"
+  assert said(inPieces(Bytes("not brotli at all"), 3)) == "it's damaged"
+  assert said(brotli.decompress(Bytes.join([packed, Bytes("the rest")]), maxBytes: limit)) == "there's something after its end"
+  assert said(inPieces(Bytes.join([packed, Bytes("the rest")]), 1000)) == "there's something after its end"
+  assert said(inPieces(Bytes.join([HELLO_BR, Bytes("x")]), 1)) == "there's something after its end"
+  // Its first byte says large-window brotli, which isn't RFC 7932's.
+  assert said(brotli.decompress(Bytes.new([0x11, 0x00]), maxBytes: limit)) == "it's large-window brotli, which isn't read"
+  assert said(inPieces(Bytes.new([0x11, 0x00]), 1)) == "it's large-window brotli, which isn't read"
+  for cut in 0..200 {
+    let at = cut * (packed.length / 200)
+    assert said(brotli.decompress(packed.slice(0, to: at), maxBytes: limit)) == "it's cut short"
+    assert said(inPieces(packed.slice(0, to: at), 777)) == "it's cut short"
+  }
+  for n in 0..300 {
+    // brotli has no checksum, so a changed byte can be other data: whatever it is, it's an answer, and the same either way.
+    let at = n * (packed.length / 300)
+    for to in [packed.at(at) ^ 0x20, 0, 0xFF] {
+      if to == packed.at(at) { continue }
+      let other = changed(packed, at, to)
+      let whole = brotli.decompress(other, maxBytes: limit * 2)
+      let streamed = inPieces(other, 4093, limit: Some(limit * 2))
+      assert whole == streamed
+    }
+  }
+}
+
+test "a stream that needs more than its window" {
+  let data = sample("sample")
+  let packed = sample("sample.w16.br")
+  assert inPieces(packed, 65536, window: 1 << 16) == Ok(data)
+  assert said(inPieces(packed, 65536, window: 1 << 15)) == "it needs a window of 65536 bytes, more than the 32768 it's allowed: `window: 65536` takes it"
+  assert said(inPieces(packed, 1, window: (1 << 16) - 1)) == "it needs a window of 65536 bytes, more than the 65535 it's allowed: `window: 65536` takes it"
+  assert inPieces(sample("sample.w10.br"), 1000, window: 1024) == Ok(data)
+  assert said(inPieces(HELLO_BR, 1000, window: 1 << 20)) == "it needs a window of 16777216 bytes, more than the 1048576 it's allowed: `window: 16777216` takes it"
+  // All at once, it's held anyway, so the window doesn't count.
+  assert brotli.decompress(packed, maxBytes: data.length) == Ok(data)
+}
+
+test "the limit" {
+  // 1 GiB of zeros, in under a kilobyte: nothing reads past the limit.
+  let bomb = sample("bomb.br")
+  assert bomb.length < 1000
+  assert said(brotli.decompress(bomb, maxBytes: 1 << 20)) == "too large"
+  assert said(brotli.decompress(bomb, maxBytes: (1 << 30) - 1)) == "too large"
+  let mib = sample("mib.br")
+  assert said(brotli.decompress(mib, maxBytes: (1 << 20) - 1)) == "too large"
+  assert brotli.decompress(mib, maxBytes: 1 << 20).map(d => d.length) == Ok(1 << 20)
+  let d = brotli.decompressor(maxBytes: Some(100000))
+  d.add(bomb)
+  var given = 0
+  var stopped = false
+  while !stopped {
+    match d.next() {
+      Ok(Some(piece)) => given += piece.length
+      Ok(None) => panic("it wanted more with all of it there")
+      Err(e) => {
+        stopped = true
+        assert e is brotli.TooLarge { .. }
+      }
+    }
+  }
+  assert given <= 100000 // what was over the limit was never handed out
+}

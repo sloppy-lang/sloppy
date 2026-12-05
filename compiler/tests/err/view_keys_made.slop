@@ -1,0 +1,9 @@
+// A view's quoted key is one field's, and is made from something the type has.
+type Event = { userId: int, kind: string }
+
+type Twice = view Event { "user-id" = userId, "user-id" = kind } // error: `user-id` is the key of two fields
+type Missing = view Event { "user-id" = usrId } // error `usrId`: `Event` has no field
+
+fn main() {
+  print("${Event { userId: 1, kind: "k" }.kind}")
+}

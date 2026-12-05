@@ -1,0 +1,11 @@
+import std/sql { Db, DbError, UniqueViolation }
+
+// No `schema` and no query, so this only names what SQL brings.
+pub fn describe(db: Db, what: Result<int, DbError | UniqueViolation>): string {
+  let _ = db
+  return match what {
+    Ok(n) => "${n}"
+    Err(e: UniqueViolation) => e.constraint
+    Err(e: DbError) => e.state
+  }
+}

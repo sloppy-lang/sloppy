@@ -1,0 +1,221 @@
+// What tests/zip/test.sh runs against the system's tools and against archives made to do harm. Each command prints what it found, or `TYPE: why` for the
+// `archive.Failure` it got, and exits with 1 for that.
+//
+//   tool list FILE                              each entry: kind, size, seconds, mode, name
+//   tool extract FILE DIR [links] [maxBytes] [maxRatio] [maxEntries]
+//   tool make OUT DIR                           everything under DIR, files a piece at a time
+//   tool many OUT COUNT                         that many small entries, which is Zip64 past 65,535
+//   tool fuzz SEED COUNT WORK FILE...           cuts and bit flips of each FILE, read and unpacked under WORK/jail/inner
+//   tool big-write OUT GIGABYTES stored|deflate one entry of that size, made as it goes, then a small one
+//   tool big-read FILE                          every entry read a piece at a time, and the most memory this ever held
+import std/archive
+import std/zip
+import std/fs
+
+fn kindOf(problem: archive.Failure): string {
+  return match problem {
+    archive.Invalid { .. } => "Invalid"
+    archive.Unsupported { .. } => "Unsupported"
+    archive.Escapes { .. } => "Escapes"
+    archive.Clash { .. } => "Clash"
+    archive.NotAllowed { .. } => "NotAllowed"
+    archive.OverLimit { .. } => "OverLimit"
+    archive.Failed { .. } => "Failed"
+  }
+}
+
+fn letter(kind: archive.Kind): string {
+  return match kind {
+    .File => "f"
+    .Dir => "d"
+    .Link => "l"
+    .HardLink => "h"
+    .Other => "o"
+  }
+}
+
+fn list(path: string): Result<void, archive.Failure> {
+  for e in (try zip.open(path, maxEntries: 1000000)).entries() { print("${letter(e.kind)} ${e.size} ${e.modified / 1000000000} ${e.mode} ${e.name}") }
+  return Ok()
+}
+
+fn linksOf(word: string): archive.Links {
+  return match word {
+    "skip" => .Skip
+    "create" => .Create
+    _ => .Refuse
+  }
+}
+
+fn extract(args: List<string>): Result<void, archive.Failure> {
+  let a = try zip.open(args[1])
+  let count = try a.extract(
+    args[2],
+    links: linksOf(args.get(3) ?? "refuse"),
+    maxBytes: (args.get(4) ?? "").toInt() ?? (1 << 30),
+    maxRatio: (args.get(5) ?? "").toInt() ?? 200,
+    maxEntries: (args.get(6) ?? "").toInt() ?? 100000,
+  )
+  print("unpacked ${count}")
+  return Ok()
+}
+
+fn make(out: string, dir: string): Result<void> {
+  let w = zip.writer()
+  let _ = fs.remove(out)
+  for path in try fs.walk(dir) {
+    let name = path.slice(dir.length + 1)
+    let info = try fs.info(path)
+    if info.kind is .Link {
+      try fs.appendBytes(out, w.addLink(name, info.target ?? ""))
+      continue
+    }
+    let file = try w.addFile(name, path)
+    while let piece = try file.next() { try fs.appendBytes(out, piece) }
+  }
+  try fs.appendBytes(out, w.addDir("an empty directory"))
+  try fs.appendBytes(out, w.finish())
+  return Ok()
+}
+
+fn many(out: string, count: int): Result<void> {
+  let w = zip.writer()
+  let _ = fs.remove(out)
+  let parts = MutList.empty<Bytes>()
+  for n in 0..count {
+    parts.push(w.add("many/${n}.txt", Bytes("${n}"), modified: 1700000000000000000))
+    if parts.length == 1000 {
+      try fs.appendBytes(out, Bytes.join(parts.freeze()))
+      parts.clear()
+    }
+  }
+  parts.push(w.finish())
+  return fs.appendBytes(out, Bytes.join(parts.freeze()))
+}
+
+type Random = { state: int }
+
+fn Random.next(self): Random { return Random { state: self.state *% 6364136223846793005 +% 1442695040888963407 } }
+fn Random.below(self, limit: int): int { return ((self.state >> 33) & 0x7FFFFFFF) % limit }
+
+fn changed(data: Bytes, at: int, to: int): Bytes { return Bytes.join([data.slice(0, to: at), Bytes.new([to]), data.slice(at + 1)]) }
+
+// One archive that may be anything: read all of it and unpack it, and whatever that says is fine, as long as it says it. 0 if it isn't a zip, 1 if its
+// directory is read, and 2 if everything in it is too.
+fn attempt(data: Bytes, to: string): int {
+  let a = zip.read(data, maxEntries: 500) else { return 0 }
+  var fine = 2
+  for e in a.entries() {
+    if a.bytes(e, maxBytes: 1 << 20).isErr() { fine = 1 }
+  }
+  if a.extract(to, links: .Create, maxBytes: 4 << 20).isErr() { fine = 1 }
+  return fine
+}
+
+mutable type Dice = { var random: Random }
+
+fn Dice.below(self, limit: int): int {
+  self.random = self.random.next()
+  return self.random.below(if limit < 1 { 1 } else { limit })
+}
+
+// Up to three bits changed, among the `span` bytes from `from`.
+fn flipped(data: Bytes, dice: Dice, from: int, span: int): Bytes {
+  var out = data
+  for _ in 0..=dice.below(3) {
+    let at = from + dice.below(if span < data.length - from { span } else { data.length - from })
+    out = changed(out, at, out.at(at) ^ (1 << dice.below(8)))
+  }
+  return out
+}
+
+fn fuzz(args: List<string>): Result<void> {
+  let dice = Dice { random: Random { state: args[1].toInt() ?? 1 } }
+  let count = args[2].toInt() ?? 100
+  let work = args[3]
+  var opened = 0
+  var whole = 0
+  for n in 0..count {
+    for i in 4..args.length {
+      let good = try fs.readBytes(args[i])
+      // Most of what's wrong is put where the headers are: the start, and the directory at the end.
+      let tail = if good.length > 600 { good.length - 600 } else { 0 }
+      let data = match dice.below(7) {
+        0 => good.slice(0, to: dice.below(good.length))
+        1 => flipped(good, dice, 0, good.length)
+        2 => flipped(good, dice, 0, 200)
+        3 => flipped(flipped(good, dice, 0, 200), dice, tail, 600)
+        4 => {
+          let at = tail + dice.below(good.length - tail)
+          let after = at + dice.below(64)
+          Bytes.join([good.slice(0, to: at), good.slice(if after < good.length { after } else { good.length })])
+        }
+        _ => flipped(good, dice, tail, 600)
+      }
+      let to = "${work}/jail/inner/${n}-${i}"
+      let got = attempt(data, to)
+      if got >= 1 { opened += 1 }
+      if got == 2 { whole += 1 }
+      if fs.exists(to) { try fs.removeTree(to) }
+    }
+  }
+  print("fuzzed ${count * (args.length - 4)}: ${opened} still had a directory to read, and ${whole} of those read to the end")
+  return Ok()
+}
+
+fn bigWrite(out: string, gigabytes: int, stored: bool): Result<void> {
+  let w = zip.writer()
+  let _ = fs.remove(out)
+  let line = "all work and no play makes a dull archive ${"0123456789".repeat(20)}\n"
+  let piece = Bytes(line.repeat((1 << 20) / line.length))
+  try fs.appendBytes(out, w.begin("big.txt", method: if stored { .Stored } else { .Deflate }, modified: 1700000000000000000))
+  var left = gigabytes << 30
+  while left > 0 {
+    let now = if left < piece.length { piece.slice(0, to: left) } else { piece }
+    let made = w.write(now)
+    if !made.isEmpty() { try fs.appendBytes(out, made) }
+    left -= now.length
+  }
+  try fs.appendBytes(out, w.end())
+  try fs.appendBytes(out, w.add("after.txt", Bytes("this one starts past what 32 bits can say, if the big one was stored\n"), modified: 1700000000000000000))
+  try fs.appendBytes(out, w.finish())
+  print("wrote ${fs.size(out) ?? 0} bytes, peak ${peak()} kB")
+  return Ok()
+}
+
+// The most memory this process has ever had, as the kernel counts it.
+fn peak(): string {
+  let status = fs.readText("/proc/self/status") ?? ""
+  let line = status.split("\n").find(l => l.startsWith("VmHWM:")) ?? "VmHWM: 0 kB"
+  return line.split(" ").filter(word => !word.isEmpty())[1].trim()
+}
+
+fn bigRead(path: string): Result<void, archive.Failure> {
+  let a = try zip.open(path)
+  for e in a.entries() {
+    let from = try a.pieces(e)
+    var size = 0
+    while let piece = try from.next() { size += piece.length }
+    print("${e.name} ${size}")
+  }
+  print("peak ${peak()} kB")
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let ran = match args[0] {
+    "list" => list(args[1])
+    "extract" => extract(args)
+    "big-read" => bigRead(args[1])
+    "make" => return make(args[1], args[2])
+    "fuzz" => return fuzz(args)
+    "many" => return many(args[1], args[2].toInt() ?? 70000)
+    "big-write" => return bigWrite(args[1], args[2].toInt() ?? 1, stored: args[3] == "stored")
+    _ => return Err(Error("no such command"))
+  }
+  if let Err(problem) = ran {
+    print("${kindOf(problem)}: ${problem}")
+    exit(1)
+  }
+  return Ok()
+}

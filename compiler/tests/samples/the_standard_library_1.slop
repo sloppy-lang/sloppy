@@ -1,0 +1,14 @@
+fn runLengths(data: Bytes): Bytes {
+  let out = MutBytes.empty()
+  var at = 0
+  while at < data.length {
+    let count = data.at(at)
+    for _ in 0..count { out.push(data.at(at + 1)) }
+    at += 2
+  }
+  return out.freeze()
+}
+
+fn main() {
+  print(runLengths(Bytes.new([3, 97, 2, 98])).toText() ?? "") // aaabb
+}

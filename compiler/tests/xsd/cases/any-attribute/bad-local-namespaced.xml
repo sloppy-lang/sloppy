@@ -1,0 +1,2 @@
+<!-- wrong: a:x is in a namespace, and ##local takes only attributes in no namespace -->
+<w:local xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" a:x="1"/>

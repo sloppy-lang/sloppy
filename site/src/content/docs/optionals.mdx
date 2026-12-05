@@ -1,0 +1,67 @@
+---
+title: Optionals and errors
+group: Language
+order: 3
+---
+
+There's no `null` and nothing is thrown. A value that might not be there is a `T?`, and something that can fail returns a `Result`.
+
+## Optionals
+
+<Sample file="optionals.slop" />
+
+A `string` can be used where a `string?` is expected, without writing `Some`. Going the other way means unwrapping it: `??`, `?.`, `if let`, `let ... else` or a `match`.
+
+An optional compares with a plain value using `==`, from either side, as in `env.get("X") == "1"`. A `None` never matches. This doesn't work for `Option<T?>` or in a pattern, where `Some` is still written.
+
+`let ... else` is the one to get used to. Its block must exit: with `return`, `break` or `continue`, or a call that never returns, such as `panic` or `exit`. So after it the name is a plain value.
+
+Putting an optional in a string is an error, because the text would say `Some("countess")`:
+
+```slop fails "might be empty"
+fn main() {
+  let nickname: string? = None
+  print("hello ${nickname}")
+}
+```
+
+## Results
+
+<Sample file="errors.slop" />
+
+`Result<int>` is short for `Result<int, Error>`, where an `Error` is a message. `text.toInt()` is an `int?`, so the same `let ... else` turns nothing into an `Err`.
+
+Ignoring a `Result` is an error too:
+
+```slop fails "ignoring it"
+fn parsePort(text: string): Result<int> {
+  let port = text.toInt() else { return Err(Error("not a number")) }
+  return Ok(port)
+}
+
+fn main() {
+  parsePort("http")
+}
+```
+
+A few results can be dropped without `let _ =`: `MutList.pop`, the `remove` methods of `MutList`, `MutMap` and `MutSet`, and `try db.sql { ... }` on a statement that only returns a row count, such as `insert`, `update`, `delete` or `begin`. A query that returns data, such as `select count(*)` or `returning id`, still needs `let _ =`.
+
+## try, and inferred error types
+
+<Sample file="errorsets.slop" />
+
+`try` evaluates to the value of an `Ok`, and returns an `Err` from the function it's in.
+
+`title` has no written return type. Its `try` can pass on an `Empty`, and its last line can return a `TooLong`, so the compiler infers `Result<string, Empty | TooLong>`. Another call with `try` in there adds its error to the list.
+
+The `match` in `main` must handle both. `Err(e: Empty)` matches an error of that type, and names it `e`.
+
+The errors here are ordinary records, so they carry what the message needs.
+
+## A main that can fail
+
+<Sample file="port.slop" exit={1} />
+
+`main` can return a `Result`. An `Err` returned from `main` is printed, and the exit code is 1. `.context("...")` puts what was being done in front of the message.
+
+`main` takes nothing, or `args: List<string>` for the program's arguments. It returns nothing, `never`, or a `Result<void, E>` with any error type. Any other exit code comes from `exit(n)`.

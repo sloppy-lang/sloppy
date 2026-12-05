@@ -1,0 +1,160 @@
+// Catch-all routes, a directory of files, and what a server's own errors look like.
+import std/http { App, HttpError, Request, Unhandled }
+import std/tasks { catchPanic }
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+
+let FILES = "tests/http_static/public"
+
+// What caching says is left out, as a file's tag and time change with each checkout: http_static_cache.slop has those.
+fn show(app: App, method: string, target: string): string {
+  let r = app.handle(http.request(method, target))
+  let kept = r.headers.value.split("\r\n").filter(line => !line.startsWith("ETag: ") && !line.startsWith("Last-Modified: ") && !line.startsWith("Cache-Control: "))
+  return "${r.status.code} ${kept.join("\r\n").replace("Content-Type: ", "").replace("X-Content-Type-Options: nosniff", "").replace("\r\n", " ").trim()} | ${r.sent().length} | ${r.sent().toTextLossy().trim()}"
+}
+
+fn panicsFor(pattern: string): bool {
+  return catchPanic(() => {
+    let _ = http.app().get(pattern, _ => "no")
+  }).isErr()
+}
+
+type Unauthorized: Marshal, HttpError = {}
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+
+fn nobody(_: Request): Result<int, Unauthorized> { return Err(Unauthorized {}) }
+
+fn main() {
+  // What a `*` takes: all that's left, decoded, and maybe nothing.
+  let rest = http.app()
+    .get("/first/exact", _ => "exact")
+    .get("/first/*", req => "[${req.param("*") ?? "none"}]")
+    .get("/users/:id/*", req => "${req.param("id") ?? ""} [${req.param("*") ?? ""}] ${req.param("other") ?? "absent"}")
+    .get("/*", req => "everything [${req.param("*") ?? ""}]")
+  print(show(rest, "GET", "/first/exact")) // expect: 200 text/plain; charset=utf-8 | 5 | exact
+  print(show(rest, "GET", "/first/a/b/c")) // expect: 200 text/plain; charset=utf-8 | 7 | [a/b/c]
+  print(show(rest, "GET", "/first/")) // expect: 200 text/plain; charset=utf-8 | 2 | []
+  print(show(rest, "GET", "/first/a%20b%2Fc")) // expect: 200 text/plain; charset=utf-8 | 7 | [a b/c]
+  print(show(rest, "GET", "/users/7/x/y")) // expect: 200 text/plain; charset=utf-8 | 14 | 7 [x/y] absent
+  print(show(rest, "GET", "/first")) // expect: 200 text/plain; charset=utf-8 | 18 | everything [first]
+  print(show(rest, "GET", "/")) // expect: 200 text/plain; charset=utf-8 | 13 | everything []
+
+  // Only as all of the last segment.
+  print(debug(["/a/*/b", "/a*", "/a/b*", "/*/a", "/**"].map(panicsFor))) // expect: [true, true, true, true, true]
+  print(debug(["/a/*", "/*", "/:a/*"].map(panicsFor))) // expect: [false, false, false]
+
+  let files = http.app().static("/assets", FILES)
+  print(show(files, "GET", "/assets/app.js")) // expect: 200 text/javascript; charset=utf-8 | 15 | console.log(1)
+  print(show(files, "GET", "/assets/")) // expect: 200 text/html; charset=utf-8 | 14 | <h1>home</h1>
+  print(show(files, "GET", "/assets/index.html")) // expect: 200 text/html; charset=utf-8 | 14 | <h1>home</h1>
+  print(show(files, "GET", "/assets/sub/")) // expect: 200 text/html; charset=utf-8 | 13 | <h1>sub</h1>
+  print(show(files, "GET", "/assets/README")) // expect: 200 application/octet-stream | 13 | no extension
+  print(show(files, "GET", "/assets/alias.js")) // expect: 200 text/javascript; charset=utf-8 | 15 | console.log(1)
+  // A prefix can be written with its last `/`.
+  print(show(http.app().static("/assets/", FILES), "GET", "/assets/app.js")) // expect: 200 text/javascript; charset=utf-8 | 15 | console.log(1)
+
+  // Exactly what's in the file, which needn't be text, whatever case its name is in.
+  let logo = files.handle(http.request("GET", "/assets/logo.PNG"))
+  print("${logo.status} ${logo.sent().length} ${logo.sent().at(0)} ${logo.sent().at(4)}") // expect: 200 5 255 137
+  print(debug(logo.headers.value.contains("Content-Type: image/png\r\n"))) // expect: true
+  print(debug(logo.headers.value.contains("X-Content-Type-Options: nosniff\r\n"))) // expect: true
+
+  // What's never served, however it's asked for.
+  for target in [
+    "/assets/missing.js",
+    "/assets/sub",
+    "/assets/.env",
+    "/assets/sub/../.env",
+    "/assets/../outside.txt",
+    "/assets/%2e%2e/outside.txt",
+    "/assets/..%2Foutside.txt",
+    "/assets/sub/%2e%2e/%2e%2e/outside.txt",
+    "/assets/%2e%2e%2f%2e%2e%2f%2e%2e%2fetc%2fpasswd",
+    "/assets//etc/passwd",
+    "/assets/%2Fetc%2Fpasswd",
+    "/assets/leak.txt",
+    "/assets/app.js%00.png",
+    "/assets/..\\outside.txt",
+    "/assets/.",
+    "/assets/..",
+    "/assets/app.js/",
+  ] {
+    let r = files.handle(http.request("GET", target))
+    let body = r.sent().toTextLossy()
+    if r.status != .NotFound || body.contains("secret") || body.contains("hunter2") { print("${target} got through: ${r.status.code} ${body}") }
+  }
+  print(show(files, "GET", "/assets/.env")) // expect: 404 application/problem+json | 74 | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+
+  // A single-page app: anything of its own is its `index.html`, and that's after anything that's really there.
+  let spa = http.app()
+    .get("/api/health", _ => "ok")
+    .static("/", FILES, fallback: "index.html")
+  print(show(spa, "GET", "/api/health")) // expect: 200 text/plain; charset=utf-8 | 2 | ok
+  print(show(spa, "GET", "/")) // expect: 200 text/html; charset=utf-8 | 14 | <h1>home</h1>
+  print(show(spa, "GET", "/app.js")) // expect: 200 text/javascript; charset=utf-8 | 15 | console.log(1)
+  print(show(spa, "GET", "/orders/7/edit")) // expect: 200 text/html; charset=utf-8 | 14 | <h1>home</h1>
+  // Not what it's refusing to serve, though.
+  print(show(spa, "GET", "/.env")) // expect: 200 text/html; charset=utf-8 | 14 | <h1>home</h1>
+  print(show(spa, "GET", "/../outside.txt")) // expect: 200 text/html; charset=utf-8 | 14 | <h1>home</h1>
+  print(show(spa, "POST", "/orders")) // expect: 405 application/problem+json Allow: GET | 92 | {"type":"about:blank","title":"Method Not Allowed","status":405,"code":"method_not_allowed"}
+  // A fallback gets no special treatment.
+  print(show(http.app().static("/", FILES, fallback: ".env"), "GET", "/nope")) // expect: 404 application/problem+json | 74 | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(show(http.app().static("/", FILES, fallback: "../outside.txt"), "GET", "/nope")) // expect: 404 application/problem+json | 74 | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+
+  // A server's own errors are `problemFor`'s, unless it says otherwise. It can say so after the routes.
+  let plain = http.app().get("/only", _ => "ok").get("/gone", _ => Unhandled {})
+  print(show(plain, "GET", "/nope")) // expect: 404 application/problem+json | 74 | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(show(plain, "GET", "/gone")) // expect: 404 application/problem+json | 74 | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(show(plain, "POST", "/only")) // expect: 405 application/problem+json Allow: GET | 92 | {"type":"about:blank","title":"Method Not Allowed","status":405,"code":"method_not_allowed"}
+  let shaped = http.app().get("/only", _ => "ok").static("/assets", FILES).errors(http.problemFor)
+  print(show(shaped, "GET", "/nope")) // expect: 404 application/problem+json | 74 | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(show(shaped, "GET", "/assets/nope")) // expect: 404 application/problem+json | 74 | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(show(shaped, "POST", "/only")) // expect: 405 application/problem+json Allow: GET | 92 | {"type":"about:blank","title":"Method Not Allowed","status":405,"code":"method_not_allowed"}
+  let custom = http.app().errors(code => http.status(code, "custom ${code}"))
+  print(show(custom, "GET", "/nope")) // expect: 404 text/plain; charset=utf-8 | 10 | custom 404
+
+  // Typed routes have all of this, and a directory is behind the guards before it like anything else.
+  let open = http.api().static("/assets", FILES).errors(http.problemFor)
+  print(show(open.app, "GET", "/assets/app.js")) // expect: 200 text/javascript; charset=utf-8 | 15 | console.log(1)
+  print(show(open.app, "GET", "/assets/nope")) // expect: 404 application/problem+json | 74 | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  let closed = http.api().guard(nobody).static("/assets", FILES)
+  print(show(closed.app, "GET", "/assets/app.js")) // expect: 401 application/problem+json | 80 | {"type":"about:blank","title":"Unauthorized","status":401,"code":"unauthorized"}
+  let typed = http.api().get("/any/*", req => Ok(req.request.param("*") ?? ""))
+  print(show(typed.app, "GET", "/any/x/y")) // expect: 200 application/json | 5 | "x/y"
+
+  overTheWire()
+}
+
+fn overTheWire() {
+  let app = http.app()
+    .get("/boom", _ => {
+      panic("nobody should see this")
+      return "no"
+    })
+    .static("/", FILES, fallback: "index.html")
+    .errors(http.problemFor)
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => app.serve(server))
+    let logo = client_exchange(server.port, "GET /logo.PNG HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print(logo.split("\r\n")[0]) // expect: HTTP/1.1 200 OK
+    print(debug(logo.contains("Content-Length: 5\r\n"))) // expect: true
+    let head = client_exchange(server.port, "HEAD /app.js HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print(debug(head.contains("Content-Length: 15\r\n"))) // expect: true
+    print(debug(head.contains("console.log"))) // expect: false
+    // Sent as it was written, with nothing in between to tidy the path up first.
+    let sneaky = client_exchange(server.port, "GET /../outside.txt HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print(debug(sneaky.contains("secret"))) // expect: false
+    let encoded = client_exchange(server.port, "GET /%2e%2e/outside.txt HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print(debug(encoded.contains("secret"))) // expect: false
+    let boom = client_exchange(server.port, "GET /boom HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print(boom.split("\r\n")[0]) // expect: HTTP/1.1 500 Internal Server Error
+    print(boom.split("\r\n\r\n")[1]) // expect: {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+    server.stop()
+  }
+}

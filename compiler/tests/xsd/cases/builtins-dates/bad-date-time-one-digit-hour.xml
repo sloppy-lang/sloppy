@@ -1,0 +1,4 @@
+<!-- wrong: date-time: a one-digit hour -->
+<root>
+  <date-time>2026-03-14T9:30:00</date-time>
+</root>

@@ -1,0 +1,34 @@
+// A view and a change of another package's record: its fields' types are that package's, some of which this file never imports, and its
+// rule is asked through the record, as the rule's own function is that package's.
+import std/format
+import std/json
+import shop
+
+type LineOut: Marshal = view shop.Line { product, quantity, amount, label }
+type UpdateLine: Marshal = changes shop.Line { quantity, price { cents, currency }, to { city } }
+// Every field, so it's read back into a `shop.Line`, through that package's rule.
+type WholeLine = view shop.Line { product, count = quantity, price, to, label }
+
+fn show(result: Result<shop.Line, format.FoundIn<UpdateLine>>) {
+  match result {
+    Ok(changed) => print(json.encode(changed))
+    Err(found) => print(found.toString())
+  }
+}
+
+fn main(): Result<void, format.Problems> {
+  let line = try json.decode<shop.Line>("{\"product\": \"pen\", \"quantity\": 2, \"price\": {\"cents\": 150, \"currency\": \"NOK\"}, \"to\": {\"street\": \"Main\", \"city\": \"Oslo\"}}")
+  print(json.encode(LineOut.from(line)))
+  let patch = try json.decode<UpdateLine>("{\"quantity\": 5, \"to\": {\"city\": \"Bergen\"}}")
+  print(patch.setFields().join(", "))
+  show(patch.applyTo(line))
+  let none = UpdateLine { quantity: .Set(0) }
+  show(none.applyTo(line))
+  let nowhere = UpdateLine { to: UpdateLineTo { city: .Set("") } }
+  show(nowhere.applyTo(line))
+  let whole = try json.decode<WholeLine>(json.encode(WholeLine.from(line)))
+  print(json.encode(whole))
+  if let Err(found) = json.decode<WholeLine>("{\"product\": \"pen\", \"count\": 0, \"price\": {\"cents\": 1, \"currency\": \"NOK\"}, \"to\": {\"street\": \"Main\", \"city\": \"Oslo\"}}") { print(json.encode(found)) }
+  try generic()
+  return Ok()
+}

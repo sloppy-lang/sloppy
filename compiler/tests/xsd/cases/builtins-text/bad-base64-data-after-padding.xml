@@ -1,0 +1,4 @@
+<!-- wrong: base64: more data after the padding -->
+<root xmlns:p="urn:example:p">
+  <base64>QQ==QUJD</base64>
+</root>

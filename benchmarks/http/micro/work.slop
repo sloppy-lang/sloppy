@@ -1,0 +1,49 @@
+// The handler behind `POST /work` on its own, with no sockets: what does the language cost? See ../README.md.
+//   sloppy build --release -o work micro/work.slop; taskset -c 16 ./work work-body.txt 1000000
+import std/time
+import std/collections { MutMap }
+import std/fs
+
+mutable type Tally = { sku: string, var quantity: int, var cents: int }
+
+// The same as ../sloppy/server.slop.
+fn work(body: string): string {
+  var digest = 2166136261
+  for _ in 0..4 {
+    var at = 0
+    while at < body.length {
+      digest = ((digest ^ body.byteAt(at)) * 16777619) & 0xFFFFFFFF
+      at += 1
+    }
+  }
+  let tallies = MutMap.empty<string, Tally>()
+  var lines = 0
+  var total = 0
+  for line in body.split("\n") {
+    if line.isEmpty() { continue }
+    let fields = line.split(",")
+    let quantity = fields[1].toInt() ?? 0
+    let cents = fields[2].toInt() ?? 0
+    let tally = tallies.get(fields[0]) ?? Tally { sku: fields[0], quantity: 0, cents: 0 }
+    tally.quantity += quantity
+    tally.cents += quantity * cents
+    tallies.put(fields[0], tally)
+    lines += 1
+    total += quantity * cents
+  }
+  let items = tallies.values().sortedBy(t => (-t.cents, t.sku)).map(t => "{\"sku\":\"${t.sku}\",\"quantity\":${t.quantity},\"cents\":${t.cents}}")
+  return "{\"lines\":${lines},\"total\":${total},\"digest\":${digest},\"items\":[${items.join(",")}]}"
+}
+
+fn main(args: List<string>): Result<void> {
+  let body = try fs.readText(args[0])
+  let count = args[1].toInt() ?? 1000000
+  // Reaching the scheduler, as the server does, is what makes generated code check for unwinding.
+  yield()
+  let from = time.Now.instant()
+  var length = 0
+  for _ in 0..count { length += work(body).length }
+  let to = time.Now.instant()
+  print("work: ${(to.epochNanos - from.epochNanos) / count} ns, answers ${length / count} bytes")
+  return Ok()
+}

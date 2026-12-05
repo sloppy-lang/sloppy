@@ -1,0 +1,4 @@
+<!-- wrong: three-steps: four letters, which the second step refuses -->
+<root>
+  <three-steps>bcde</three-steps>
+</root>

@@ -1,0 +1,43 @@
+// What reading stdin from a file does to the other tasks, which is nothing. test.sh gives it 3 MB on one line, which is read a piece at a time: what the kernel
+// has in memory where the task is, giving way between, and the rest on the blocking pool.
+import std/time { Duration, Now }
+import std/env
+import std/io { stdin }
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+// The longest other tasks had to wait while this went on.
+fn worstGap(work: fn()): int {
+  let done: Channel<int> = Channel.bounded(1)
+  let gap: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      var last = nowMs()
+      var worst = 0
+      while done.recvWithin(Duration.millis(2)) is .TimedOut {
+        let now = nowMs()
+        worst = worst.max(now - last)
+        last = now
+      }
+      gap.send(worst.max(nowMs() - last))
+    })
+    s.spawn(() => {
+      work()
+      done.close()
+    })
+  }
+  return gap.recv() ?? -1
+}
+
+fn say(what: string, good: bool, shown: string) {
+  print(if good { "ok ${what}" } else { "FAILED ${what}: ${shown}" })
+}
+
+fn main() {
+  let limit = (env.get("STALL_LIMIT_MS") ?? "").toInt() ?? 200
+  let read: Channel<int> = Channel.bounded(1)
+  let gap = worstGap(() => read.send(stdin.readLine()?.length ?? -1))
+  say("other tasks keep going while a long line is read from a file", gap >= 0 && gap < limit, shown: "they waited ${gap} ms")
+  say("and it's all of it", read.recv() == Some(3000000), shown: "it wasn't")
+  say("and that's the end", stdin.readLine() == None, shown: "there was more")
+}

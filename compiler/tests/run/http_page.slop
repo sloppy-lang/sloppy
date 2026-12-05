@@ -1,0 +1,104 @@
+// `http.page`, where what's put in it is escaped unless it says otherwise, and the smaller things a request and a response got for the same reason.
+import std/html
+import std/http { Request, Response }
+import std/tasks { Atom }
+
+type Name(string)
+type Shown = { n: int }
+fn Shown.toString(self): string { return "<${self.n}>" }
+
+fn bodyOf(page: Response): string { return page.body }
+
+fn counted(hits: Atom<int>): string {
+  hits.update(n => n + 1)
+  return "<hit>"
+}
+
+fn main(): Result<void> {
+  let evil = "<script>alert('x' & \"y\")</script>"
+  print(bodyOf(http.page("<p>${evil}</p>")))
+  print(http.page("<p>${evil}</p>").header("X-Other", "1").status.toString())
+  print(http.page("").headers.value.trim())
+  // What's written around it is the program's, and stays as it is.
+  print(bodyOf(http.page("<a href=\"/x?a=1&b=2\">it's fine</a>")))
+  // A string that isn't written there is one part, whatever it holds.
+  print(bodyOf(http.page(evil)))
+  print(bodyOf(http.page(evil.replace("script", "style"))))
+  // Whatever shows as text goes the same way: a number, a new type, and its own `toString`.
+  print(bodyOf(http.page("${1} ${1.5} ${true} ${'<'} ${Name("<n>")} ${Shown { n: 1 }}")))
+  // Several, with what's between them left alone. The same text in both is treated by where it's from, so this is no search and replace.
+  let same = "<b>"
+  print(bodyOf(http.page("<b>${same}<b>${same}</b>")))
+  // Already HTML, on purpose.
+  print(bodyOf(http.page("<div>${html.raw("<b>safe</b>")}${evil}</div>")))
+  let rows = ["<one>", "two"].map(row => "<li>${html.escape(row)}</li>").join("")
+  print(bodyOf(http.page("<ul>${html.raw(rows)}</ul>")))
+  // In a multi-line string, and it runs once.
+  let hits = Atom.new(0)
+  print(bodyOf(http.page("""
+    <h1>${counted(hits)}</h1>
+    """)))
+  print("${hits.get()}")
+  // An optional has to be looked inside, as anywhere else.
+  let who: string? = Some("<ada>")
+  print(bodyOf(http.page("${who ?? "nobody"}")))
+
+  // A form's field, as a browser posts it, and only if it's a form.
+  let form = http.request("POST", "/", body: "name=a+b%26c&empty=&name=second&flag", headers: [http.Header { name: "content-type", value: "application/x-www-form-urlencoded; charset=utf-8" }])
+  print(debug(form.form("name")))
+  print(debug(form.form("empty")))
+  print(debug(form.form("flag")))
+  print(debug(form.form("nope")))
+  print(debug(form.form("name=a")))
+  print(debug(http.request("POST", "/", body: "a=1", headers: [http.Header { name: "Content-Type", value: "Application/X-WWW-Form-URLEncoded" }]).form("a"))) // A type is the same in any case.
+  let notForm = http.request("POST", "/", body: "name=a", headers: [http.Header { name: "Content-Type", value: "text/plain" }])
+  print(debug(notForm.form("name")))
+  print(debug(http.request("POST", "/", body: "name=a").form("name")))
+
+  // Taking a cookie off, and taking `Secure` off what a site with no TLS sets.
+  let set = http.text("").cookie("a", "1").clearCookie("b")
+  print(set.headers.value.trim().replace("\r\n", " | "))
+  let site = http.app()
+    .get("/set", _ => http.text("").cookie("a", "1", maxAge: Duration.seconds(5)).header("X-Note", "keep; Secure").clearCookie("b"))
+    .get("/plain", _ => "plain")
+    .get("/nothing", _ => http.Unhandled {})
+  let plain = site.plainCookies()
+  print(plain.handle(http.request("GET", "/set")).headers.value.trim().replace("\r\n", " | "))
+  print(plain.handle(http.request("GET", "/plain")).body)
+  print("${plain.handle(http.request("GET", "/nothing")).status}")
+  print(site.plainCookies(plain: false).handle(http.request("GET", "/set")).headers.value.trim().replace("\r\n", " | "))
+  // Only what came before it.
+  let later = site.plainCookies().get("/after", _ => http.text("").cookie("c", "1"))
+  print(later.handle(http.request("GET", "/after")).headers.value.trim().replace("\r\n", " | "))
+  let typed = http.api().plain("GET", "/set", _ => http.text("").cookie("a", "1")).plainCookies()
+  print(typed.app.handle(http.request("GET", "/set")).headers.value.trim().replace("\r\n", " | "))
+  return Ok()
+}
+// expect: <p>&lt;script&gt;alert(&#39;x&#39; &amp; &quot;y&quot;)&lt;/script&gt;</p>
+// expect: 200
+// expect: Content-Type: text/html; charset=utf-8
+// expect: <a href="/x?a=1&b=2">it's fine</a>
+// expect: &lt;script&gt;alert(&#39;x&#39; &amp; &quot;y&quot;)&lt;/script&gt;
+// expect: &lt;style&gt;alert(&#39;x&#39; &amp; &quot;y&quot;)&lt;/style&gt;
+// expect: 1 1.5 true &lt; &lt;n&gt; &lt;1&gt;
+// expect: <b>&lt;b&gt;<b>&lt;b&gt;</b>
+// expect: <div><b>safe</b>&lt;script&gt;alert(&#39;x&#39; &amp; &quot;y&quot;)&lt;/script&gt;</div>
+// expect: <ul><li>&lt;one&gt;</li><li>two</li></ul>
+// expect: <h1>&lt;hit&gt;</h1>
+// expect: 1
+// expect: &lt;ada&gt;
+// expect: Some("a b&c")
+// expect: Some("")
+// expect: Some("")
+// expect: None
+// expect: None
+// expect: Some("1")
+// expect: None
+// expect: None
+// expect: Content-Type: text/plain; charset=utf-8 | Set-Cookie: a=1; Path=/; HttpOnly; SameSite=Lax; Secure | Set-Cookie: b=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure
+// expect: Content-Type: text/plain; charset=utf-8 | Set-Cookie: a=1; Path=/; Max-Age=5; HttpOnly; SameSite=Lax | X-Note: keep; Secure | Set-Cookie: b=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax
+// expect: plain
+// expect: 404
+// expect: Content-Type: text/plain; charset=utf-8 | Set-Cookie: a=1; Path=/; Max-Age=5; HttpOnly; SameSite=Lax; Secure | X-Note: keep; Secure | Set-Cookie: b=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure
+// expect: Content-Type: text/plain; charset=utf-8 | Set-Cookie: c=1; Path=/; HttpOnly; SameSite=Lax; Secure
+// expect: Content-Type: text/plain; charset=utf-8 | Set-Cookie: a=1; Path=/; HttpOnly; SameSite=Lax

@@ -1,0 +1,27 @@
+// Strings, including multi-line ones.
+
+fn plain(name: string): string {
+  return "hello \"${name}\"\n\t\\ \$"
+}
+
+fn block(name: string, count: int): string {
+  return """
+    Dear ${name},
+
+      You have ${count + 1} messages, and "quotes" need no escaping.
+    It costs \$5.
+    """
+}
+
+fn nestedQuotes(items: List<string>): string {
+  return """
+  first: ${items.first() ?? "none"}
+  """
+}
+
+let QUERY = """
+  SELECT *
+  FROM users
+  """
+
+fn usesQuery(): string { return QUERY }

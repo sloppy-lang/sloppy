@@ -1,0 +1,63 @@
+# For tests/mutate.sh, with what tests/crypto/test.sh checks of the part of `import std/crypto` that needs no OpenSSL: checking an HMAC and a one-time code, what a code can be
+# made with, the hashes' padding, PBKDF2, and what `Bytes` refuses as hex, base32 or base64, which is in the runtime. A check that's gone still reads what it read, or it wouldn't compile. Building the
+# compiler each time is most of what each one takes:
+#   tests/mutate.sh --timeout 600 tests/crypto/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && tests/crypto/test.sh'
+# Nothing here can notice a comparison that stops at the first difference, as that only shows in how long it takes.
+hmac_any_tag_of_the_right_length	compiler/lib/crypto.slop	return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), __unchecked(tag))	return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), __unchecked(tag)) || tag.length == hash.size()
+hmac_checked_with_sha256_whatever_is_asked	compiler/lib/crypto.slop	return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), __unchecked(tag))	return sl_crypto_equal(sl_crypto_hmac(1, rawKey(key), raw(message)), __unchecked(tag))
+otp_any_code_of_the_right_length	compiler/lib/crypto.slop	if sl_crypto_equal(otpCode(key, hash, digits, counter), code) { found = Some(counter) }	if sl_crypto_equal(otpCode(key, hash, digits, counter), code) || code.length == digits { found = Some(counter) }
+otp_the_end_of_a_code_is_enough	compiler/lib/crypto.slop	if sl_crypto_equal(otpCode(key, hash, digits, counter), code) { found = Some(counter) }	if otpCode(key, hash, digits, counter).endsWith(code) { found = Some(counter) }
+totp_a_period_further_back	compiler/lib/crypto.slop	code, now - window, now + window)	code, now - window - 1, now + window)
+totp_a_period_further_ahead	compiler/lib/crypto.slop	code, now - window, now + window)	code, now - window, now + window + 1)
+totp_a_period_less_back	compiler/lib/crypto.slop	code, now - window, now + window)	code, now - window + 1, now + window)
+totp_a_period_less_ahead	compiler/lib/crypto.slop	code, now - window, now + window)	code, now - window, now + window - 1)
+totp_negative_window_allowed	compiler/lib/crypto.slop	if window < 0 { panic(	if false { panic(
+totp_every_period_is_30_seconds	compiler/lib/crypto.slop	return at.epochSeconds() / self.seconds()	return at.epochSeconds() / (self.seconds() - self.seconds() + 30)
+totp_part_of_a_second_allowed	compiler/lib/crypto.slop	if seconds < 1 || self.period.nanosOfSecond() != 0 {	if seconds < 1 {
+hotp_looks_behind	compiler/lib/crypto.slop	code, counter, counter + ahead)	code, counter - 1, counter + ahead)
+hotp_looks_one_too_far_ahead	compiler/lib/crypto.slop	code, counter, counter + ahead)	code, counter, counter + ahead + 1)
+hotp_negative_look_ahead_allowed	compiler/lib/crypto.slop	if ahead < 0 { panic(	if false { panic(
+otp_five_digits_allowed	compiler/lib/crypto.slop	if digits < 6 || digits > 8 {	if digits < 5 || digits > 8 {
+otp_nine_digits_allowed	compiler/lib/crypto.slop	if digits < 6 || digits > 8 {	if digits < 6 || digits > 9 {
+otp_sha384_allowed	compiler/lib/crypto.slop	if hash == Hash.Sha384 { panic(	if false { panic(
+otp_key_of_nine_bytes	compiler/lib/crypto.slop	if bytes.length < 10 {	if bytes.length < 9 {
+otp_uri_colon_not_encoded	compiler/lib/crypto.slop	|| byte == 95 || byte == 126 {	|| byte == 95 || byte == 126 || byte == 58 {
+otp_uri_ampersand_not_encoded	compiler/lib/crypto.slop	|| byte == 95 || byte == 126 {	|| byte == 95 || byte == 126 || byte == 38 {
+pbkdf2_no_iterations_allowed	compiler/lib/crypto.slop	if iterations < 1 { panic(	if iterations < 0 { panic(
+hotp_offset_from_three_bits	compiler/lib/sl_crypto.c	tag + (tag[hash->size - 1] & 15)	tag + (tag[hash->size - 1] & 7)
+hotp_keeps_the_sign_bit	compiler/lib/sl_crypto.c	(uint32_t)(at[0] & 0x7f) << 24	(uint32_t)(at[0] & 0xff) << 24
+hotp_counter_little_endian	compiler/lib/sl_crypto.c	moving[i] = (unsigned char)((uint64_t)counter >> (56 - i * 8));	moving[i] = (unsigned char)((uint64_t)counter >> (i * 8));
+hmac_a_key_of_a_block_is_hashed	compiler/lib/sl_crypto.c	if (key_len > hash->block) {	if (key_len >= hash->block) {
+hash_padding_a_byte_late	compiler/lib/sl_crypto.c	const int size = left < block - block / 8 ? block : 2 * block;	const int size = left <= block - block / 8 ? block : 2 * block;
+hash_length_without_the_key_block	compiler/lib/sl_crypto.c	const uint64_t bits = ((uint64_t)len + (uint64_t)before) * 8;	const uint64_t bits = (uint64_t)len * 8 + (uint64_t)before * 0;
+sha384_starts_as_sha512	compiler/lib/sl_crypto.c	static const Hash SHA384 = {128, 48, START384, mix_sha512};	static const Hash SHA384 = {128, 48, START512, mix_sha512};
+pbkdf2_block_number_little_endian	compiler/lib/sl_crypto.c	first[salt->len + i] = (unsigned char)((uint64_t)n >> (24 - i * 8));	first[salt->len + i] = (unsigned char)((uint64_t)n >> (i * 8));
+pbkdf2_an_iteration_short	compiler/lib/sl_crypto.c	for (int64_t i = 1; i < iterations; i++) {	for (int64_t i = 2; i < iterations; i++) {
+unbase_stray_bits_taken	compiler/runtime/sloppy.c	!= 0) return -((n - 1) * 8 + SL_STRAY_BITS);	!= 0 && bits > 8) return -((n - 1) * 8 + SL_STRAY_BITS);
+unbase_any_amount_of_padding	compiler/runtime/sloppy.c	if (n < len && (n % group == 0 || len - n != group - n % group)) return -(n * 8 + SL_BAD_PADDING);	if (n < len && n % group == 0) return -(n * 8 + SL_BAD_PADDING);
+unbase_padding_alone	compiler/runtime/sloppy.c	if (n < len && (n % group == 0 || len - n != group - n % group)) return -(n * 8 + SL_BAD_PADDING);	if (n < len && len - n != group - n % group) return -(n * 8 + SL_BAD_PADDING);
+unbase_more_after_padding	compiler/runtime/sloppy.c	if (in[i] != '=') return -(i * 8 + SL_BAD_PADDING);	if (in[i] != '=') break;
+unbase_an_impossible_length	compiler/runtime/sloppy.c	if (bits >= width) return -(n * 8 + SL_CUT_SHORT);	if (bits > width) return -(n * 8 + SL_CUT_SHORT);
+hex_takes_padding	compiler/runtime/sloppy.c	const bool padded = kind != 4;	const bool padded = true;
+unbase_a_whole_group_unchecked	compiler/runtime/sloppy.c	if ((a | b | c | d) & wrong) break;	if ((a | b | c) & wrong) break;
+unhex_a_whole_pair_unchecked	compiler/runtime/sloppy.c	if ((a | b) & wrong) break;	if (a & wrong) break;
+base64url_in_the_other_alphabet	compiler/runtime/sloppy.c	const unsigned char wrong = kind == 7 ? 0x40 : 0x80;	const unsigned char wrong = 0x80;
+sha1_rotates_by_29	compiler/lib/sl_sha1.h	c = b << 30 | b >> 2;	c = b << 29 | b >> 3;
+pieces_any_digest_of_the_right_length	compiler/lib/crypto.slop	return sl_crypto_equal(__unchecked(self.finish()), __unchecked(expected))	return sl_crypto_equal(__unchecked(self.finish()), __unchecked(expected)) || expected.length == 64
+pieces_added_after_the_end	compiler/lib/crypto.slop	if self.finished { panic("this hasher has finished, so	if false { panic("this hasher has finished, so
+pieces_finished_twice	compiler/lib/crypto.slop	if self.finished { panic("this hasher has finished already	if false { panic("this hasher has finished already
+file_shorter_than_asked_is_taken	compiler/lib/crypto.slop	  if wanted > size - offset {	  if wanted > size - offset + 1 {
+file_offset_ignored	compiler/lib/crypto.slop	  var at = offset	  var at = offset - offset
+file_length_ignored	compiler/lib/crypto.slop	  let wanted = length ?? size - offset	  let wanted = size - offset
+file_negative_offset_allowed	compiler/lib/crypto.slop	if offset < 0 || (length ?? 0) < 0 {	if (length ?? 0) < 0 {
+pieces_hmac_length_without_the_key_block	compiler/lib/sl_crypto.c	h->mixed = (uint64_t)h->hash->block;	h->mixed = (uint64_t)h->hash->block * 0;
+pieces_hmac_without_the_outer_hash	compiler/lib/sl_crypto.c	if (h->keyed) finish(h->hash, &h->outer,	if (h->keyed && h->held_len > 200) finish(h->hash, &h->outer,
+pieces_earlier_blocks_not_counted	compiler/lib/sl_crypto.c	h->held_len, (int64_t)h->mixed, digest);	h->held_len, (int64_t)h->mixed * 0, digest);
+pieces_one_held_byte_dropped	compiler/lib/sl_crypto.c	if (left > 0) memcpy(h->held, at, (size_t)left);	if (left > 1) memcpy(h->held, at, (size_t)left);
+pieces_held_filled_a_byte_short	compiler/lib/sl_crypto.c	const int64_t fits = block - h->held_len;	const int64_t fits = block - h->held_len - (h->held_len > 1);
+file_offset_past_its_end_taken	compiler/lib/crypto.slop	  if offset > size {	  if offset > size + 1 {
+file_run_past_its_length	compiler/lib/sl_crypto.c	const size_t want = (size_t)(most < HASHED_RUN ? most : HASHED_RUN);	const size_t want = (size_t)HASHED_RUN;
+file_opened_without_its_kind_checked	compiler/lib/sl_crypto.c	} else if (!S_ISREG(found.st_mode)) {	} else if (false) {
+hex_low_digit_in_capitals	compiler/runtime/sloppy.c	out[i * 2 + 1] = (char)(low + (low < 10 ? '0' : 'a' - 10));	out[i * 2 + 1] = (char)(low + (low < 10 ? '0' : 'A' - 10));
+base64url_last_letter_dropped	compiler/runtime/sloppy.c	if (i + 1 < len) *to++ = alphabet[group >> 6 & 63];	if (i + 2 < len) *to++ = alphabet[group >> 6 & 63];
+base32_a_whole_group_a_bit_off	compiler/runtime/sloppy.c	group >> (35 - 5 * k) & 31	group >> (34 - 5 * k) & 31

@@ -1,0 +1,17 @@
+import std/decimal { Decimal }
+import std/sql { DbError, Db }
+
+schema sqlite {
+  create table items (id integer primary key, name text not null, price text(10, 2) collate decimal not null);
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  let pen: Decimal = 9.99
+  try db.sql { insert into items (name, price) values ('pen', ${pen}), ('ink', 10.00) }
+  let dear = try db.sql { select name from items where price > 5 order by price desc }
+  let total = try db.sql { select sum(price) as total from items }
+  print("${dear} ${total ?? 0}") // ["ink", "pen"] 19.99
+  return Ok()
+}

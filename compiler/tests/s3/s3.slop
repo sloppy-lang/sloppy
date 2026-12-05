@@ -1,0 +1,789 @@
+// `import std/s3`, with no network beyond loopback. The signing is checked against AWS's published examples, then everything else against a store in this same
+// program that checks each request's signature as S3 does, keeps objects in memory, and does as it's told when a test wants something to go wrong.
+// tests/s3/test.sh runs it with the AWS_ variables set to the example keys, and once more with none set.
+import std/crypto
+import std/fetch
+import std/http
+import std/process
+import std/s3
+import std/time { Instant, Now, TestClock }
+import std/url
+import std/xml
+import std/collections { Map, Set }
+import std/tasks { Atom, Cancel, Cancelled }
+import std/format { Redacted }
+import std/fs
+import std/env
+
+// The keys AWS's documentation signs its examples with.
+let ACCESS = "AKIAIOSFODNN7EXAMPLE"
+let SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+let TOKEN = "a-session-token/with+odd=characters"
+let EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+let MIB = 1048576
+
+fn at(text: string): Instant { return Instant.parse(text).expect("a time") }
+
+// From "Signature Calculations for the Authorization Header: Transferring Payload in a Single Chunk", in the S3 API reference.
+test "AWS's S3 examples" {
+  let day = at("2013-05-24T00:00:00Z")
+  let host = ("host", "examplebucket.s3.amazonaws.com")
+  let date = ("x-amz-date", "20130524T000000Z")
+  let scope = "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20130524/us-east-1/s3/aws4_request"
+  assert s3.authorization("GET", "/test.txt", [], [host, ("range", "bytes=0-9"), ("x-amz-content-sha256", EMPTY), date], EMPTY, ACCESS, SECRET, "us-east-1", "s3", day) ==
+    "${scope}, SignedHeaders=host;range;x-amz-content-sha256;x-amz-date, Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+  let welcome = crypto.sha256("Welcome to Amazon S3.").toHex()
+  assert welcome == "44ce7dd67c959e0d3524ffac1771dfbba87d2b6b4b4e99e42034a8b803f8b072"
+  let put = [("Date", "Fri, 24 May 2013 00:00:00 GMT"), host, date, ("x-amz-storage-class", "REDUCED_REDUNDANCY"), ("x-amz-content-sha256", welcome)]
+  assert s3.authorization("PUT", "/test%24file.text", [], put, welcome, ACCESS, SECRET, "us-east-1", "s3", day) ==
+    "${scope}, SignedHeaders=date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class, Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
+  assert s3.authorization("GET", "/", [("lifecycle", "")], [host, ("x-amz-content-sha256", EMPTY), date], EMPTY, ACCESS, SECRET, "us-east-1", "s3", day) ==
+    "${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"
+  // The query's order doesn't count.
+  assert s3.authorization("GET", "/", [("prefix", "J"), ("max-keys", "2")], [host, ("x-amz-content-sha256", EMPTY), date], EMPTY, ACCESS, SECRET, "us-east-1", "s3", day) ==
+    "${scope}, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"
+}
+
+// From AWS's Signature Version 4 test suite, with its own keys and a service called `service`.
+test "the SigV4 test suite's" {
+  let headers = [("Host", "example.amazonaws.com"), ("X-Amz-Date", "20150830T123600Z")]
+  let sign = (method: string, path: string, query: List<(string, string)>) => s3.authorization(method, path, query, headers, EMPTY, "AKIDEXAMPLE", "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "us-east-1", "service", at("2015-08-30T12:36:00Z"))
+  let start = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature="
+  assert sign("GET", "/", []) == "${start}5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+  assert sign("POST", "/", []) == "${start}5da7c1a2acd57cee7505fc6676e4e544621c30862966e37dddb68e92efbe5d6b"
+  assert sign("GET", "/", [("Param2", "value2"), ("Param1", "value1")]) == "${start}b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500"
+}
+
+// From "Authenticating Requests: Using Query Parameters", in the S3 API reference, through the client itself, on a clock held at the example's time.
+test "AWS's presigned example" {
+  let _ = TestClock.freeze(at: at("2013-05-24T00:00:00Z"))
+  let store = s3.client(fetch.client(), region: "us-east-1", credentials: s3.Credentials { accessKey: ACCESS, secret: Redacted.new(SECRET) }, endpoint: "https://s3.amazonaws.com")
+  let link = try store.bucket("examplebucket").presignGet("test.txt", expiresIn: Duration.hours(24))
+  assert link == "https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
+}
+
+test "where a request goes" {
+  let keys = s3.Credentials { accessKey: ACCESS, secret: Redacted.new(SECRET) }
+  let aws = s3.client(fetch.client(), region: "eu-north-1", credentials: keys)
+  assert aws.endpoint == "https://s3.eu-north-1.amazonaws.com"
+  assert (try aws.bucket("b").presignGet("a b/c", expiresIn: Duration.seconds(1))).startsWith("https://b.s3.eu-north-1.amazonaws.com/a%20b/c?")
+  let minio = s3.client(fetch.client(), region: "us-east-1", credentials: keys, endpoint: "http://127.0.0.1:9000/under/", pathStyle: true)
+  assert (try minio.bucket("b").presignPut("ü+/x", expiresIn: Duration.seconds(1))).startsWith("http://127.0.0.1:9000/under/b/%C3%BC%2B/x?")
+}
+
+// A request the store refused, and why.
+type Refusal = { status: int, code: string, message: string }
+
+type Stored = { bytes: Bytes, contentType: string, metadata: List<(string, string)>, etag: string, modified: Instant }
+type Pending = { key: string, contentType: string, metadata: List<(string, string)>, parts: Map<int, Stored> }
+
+// A store of its own for a test, on loopback, serving until the body of `s` is left.
+type Store = {
+  address: Atom<string>,
+  trust: fetch.Trust?, // over `https://`, its certificate
+  payloads: Atom<List<string>>, // each signed request's `x-amz-content-sha256`
+  buckets: Atom<Set<string>>,
+  objects: Atom<Map<string, Stored>>, // by `bucket/key`
+  uploads: Atom<Map<string, Pending>>,
+  asked: Atom<List<string>>, // each request that checked out, as `METHOD path?query`
+  tokens: Atom<List<string>>, // each session token sent
+  count: Atom<int>,
+  failPart: Atom<int>, // a part with this number fails with a 500
+  slowParts: Atom<int>, // how long each part takes, in ms
+  completeFails: Atom<bool>, // completing an upload fails inside a 200, as S3's can
+}
+
+// With `certs`, a directory from `madeCerts`, it's over `https://`.
+fn Store.start(s: Scope, certs: string? = None): Store {
+  let it = Store {
+    address: Atom.new(""),
+    trust: if let dir = certs { Some(fetch.caFile("${dir}/public.crt")) } else { None },
+    payloads: Atom.new([]),
+    buckets: Atom.new(Set.empty<string>().add("box").add("other").add("private")),
+    objects: Atom.new(Map.empty()),
+    uploads: Atom.new(Map.empty()),
+    asked: Atom.new([]),
+    tokens: Atom.new([]),
+    count: Atom.new(0),
+    failPart: Atom.new(0),
+    slowParts: Atom.new(0),
+    completeFails: Atom.new(false),
+  }
+  let handler = (req: http.Request): http.Reply => it.handle(req)
+  let app = http.app().withLimits(http.defaultLimits() with { maxBody: 64 * MIB })
+    .get("/*", handler).put("/*", handler).post("/*", handler).delete("/*", handler)
+  let tls = if let dir = certs { Some(http.tlsFiles("${dir}/public.crt", "${dir}/private.key")) } else { None }
+  let server = app.start(s, "127.0.0.1", 0, tls: tls).expect("a port")
+  it.address.set("${if certs is None { "http" } else { "https" }}://127.0.0.1:${server.port}")
+  return it
+}
+
+// A certificate for 127.0.0.1 and its key, as `public.crt` and `private.key` in `dir`, as MinIO wants them.
+fn madeCerts(dir: string): Result<void, Error> {
+  let made = try process.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "${dir}/private.key", "-out", "${dir}/public.crt", "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1"])
+  if made.code != 0 { return Err(Error("openssl: ${made.stderr}")) }
+  return Ok()
+}
+
+fn Store.url(self): string { return self.address.get() }
+
+fn Store.client(self, secret: string = SECRET, access: string = ACCESS, token: string? = None): s3.Client {
+  let keys = s3.Credentials { accessKey: access, secret: Redacted.new(secret), sessionToken: if let t = token { Some(Redacted.new(t)) } else { None } }
+  return s3.client(fetch.client(timeout: Duration.seconds(20), tls: self.trust), region: "us-east-1", credentials: keys, endpoint: self.url(), pathStyle: true)
+}
+
+fn Store.box(self): s3.Bucket { return self.client().bucket("box") }
+
+fn Store.next(self): int { return self.count.modify(n => (n + 1, n + 1)) }
+
+fn errorReply(status: http.Status, code: string, message: string, key: string = ""): http.Response {
+  let named = if key.isEmpty() { "" } else { "<Key>${key}</Key>" }
+  let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>${code}</Code><Message>${message}</Message>${named}<RequestId>REQ-${code}</RequestId><HostId>h</HostId></Error>"
+  return reply(status, "application/xml", body.toBytes()).header("x-amz-request-id", "HEADER-${code}")
+}
+
+// A response with its own content type and bytes, which `http.file` is the one way to make outside `http`.
+fn reply(status: http.Status, contentType: string, body: Bytes): http.Response {
+  return http.status(status, "") with { headers: http.file("unused", contentType: contentType).headers, bytes: Some(body) }
+}
+
+fn refused(why: Refusal): http.Response {
+  return errorReply(http.Status.fromCode(why.status) ?? .Forbidden, why.code, why.message)
+}
+
+fn deny(code: string, message: string, status: int = 403): Result<void, Refusal> { return Err(Refusal { status, code, message }) }
+
+// The query's names and values, decoded.
+fn pairsOf(query: string): List<(string, string)> {
+  if query.isEmpty() { return [] }
+  return query.split("&").map(p => if let (name, value) = p.splitOnce("=") { (url.decode(name), url.decode(value)) } else { (url.decode(p), "") })
+}
+
+fn valueOf(pairs: List<(string, string)>, name: string): string? {
+  for (n, value) in pairs {
+    if n == name { return value }
+  }
+  return None
+}
+
+fn canonical(pairs: List<(string, string)>): string {
+  let encoded = pairs.map(p => (url.encodeQuery(p[0]), url.encodeQuery(p[1])))
+  return encoded.sortedBy(p => p[1]).sortedBy(p => p[0]).map(p => "${p[0]}=${p[1]}").join("&")
+}
+
+fn instantOf(stamp: string): Instant? {
+  if stamp.length != 16 { return None }
+  return Instant.parse("${stamp.slice(0, to: 4)}-${stamp.slice(4, to: 6)}-${stamp.slice(6, to: 8)}T${stamp.slice(9, to: 11)}:${stamp.slice(11, to: 13)}:${stamp.slice(13, to: 15)}Z").ok()
+}
+
+// The signature S3 would expect, worked out apart from the library's own.
+fn expected(req: http.Request, query: List<(string, string)>, names: List<string>, payload: string, stamp: string, scope: string): string {
+  let lines = names.map(n => "${n}:${(req.header(n) ?? "").trim().words().join(" ")}\n").join("")
+  let request = "${req.method}\n${req.path}\n${canonical(query)}\n${lines}\n${names.join(";")}\n${payload}"
+  let toSign = "AWS4-HMAC-SHA256\n${stamp}\n${scope}\n${crypto.sha256(request).toHex()}"
+  let parts = scope.split("/")
+  var key = crypto.hmacSha256("AWS4${SECRET}", parts[0])
+  for part in parts.drop(1) { key = crypto.hmacSha256(key, part) }
+  return crypto.hmacSha256(key, toSign).toHex()
+}
+
+fn Store.checkScope(self, credential: string, stamp: string): Result<string, Refusal> {
+  let (access, scope) = credential.splitOnce("/") else { return Err(Refusal { status: 400, code: "AuthorizationHeaderMalformed", message: "no scope" }) }
+  if access != ACCESS { return Err(Refusal { status: 403, code: "InvalidAccessKeyId", message: "The AWS Access Key Id you provided does not exist in our records." }) }
+  if scope != "${stamp.slice(0, to: 8)}/us-east-1/s3/aws4_request" { return Err(Refusal { status: 400, code: "AuthorizationHeaderMalformed", message: "wrong scope ${scope}" }) }
+  return Ok(scope)
+}
+
+// Whether a request is signed as S3 wants, in its headers or, for a link, its query.
+fn Store.check(self, req: http.Request): Result<void, Refusal> {
+  let pairs = pairsOf(req.query)
+  let named = (name: string) => valueOf(pairs, name)
+  if let signature = named("X-Amz-Signature") {
+    let stamp = named("X-Amz-Date") ?? ""
+    let scope = try self.checkScope(named("X-Amz-Credential") ?? "", stamp)
+    if named("X-Amz-Algorithm") != Some("AWS4-HMAC-SHA256") || named("X-Amz-SignedHeaders") != Some("host") { return deny("AuthorizationQueryParametersError", "bad query") }
+    let started = instantOf(stamp) else { return deny("AuthorizationQueryParametersError", "bad date") }
+    let lasts = (named("X-Amz-Expires") ?? "").toInt() ?? 0
+    if Now.instant().compare(started.add(Duration.seconds(lasts))) > 0 { return deny("AccessDenied", "Request has expired") }
+    if let t = named("X-Amz-Security-Token") { self.tokens.update(all => all.add(t)) }
+    let rest = pairs.filter(p => p[0] != "X-Amz-Signature")
+    if expected(req, rest, ["host"], "UNSIGNED-PAYLOAD", stamp, scope) != signature { return deny("SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided.") }
+    return Ok()
+  }
+  let auth = req.header("Authorization") else { return deny("AccessDenied", "Access Denied") }
+  let fields = (auth.stripPrefix("AWS4-HMAC-SHA256 ") ?? "").split(", ")
+  let field = (name: string) => fields.find(f => f.startsWith("${name}="))?.stripPrefix("${name}=")
+  let stamp = req.header("x-amz-date") ?? ""
+  let scope = try self.checkScope(field("Credential") ?? "", stamp)
+  let names = (field("SignedHeaders") ?? "").split(";")
+  for needed in ["host", "x-amz-date", "x-amz-content-sha256"] {
+    if !names.contains(needed) { return deny("AccessDenied", "`${needed}` isn't signed") }
+  }
+  for header in req.headers() {
+    if header.name.lower().startsWith("x-amz-") && !names.contains(header.name.lower()) { return deny("AccessDenied", "`${header.name}` isn't signed") }
+  }
+  let payload = req.header("x-amz-content-sha256") ?? ""
+  if payload != "UNSIGNED-PAYLOAD" && payload != crypto.sha256(req.bytes).toHex() { return deny("XAmzContentSHA256Mismatch", "The provided 'x-amz-content-sha256' header does not match what was computed.", status: 400) }
+  self.payloads.update(all => all.add(payload))
+  if let t = req.header("x-amz-security-token") { self.tokens.update(all => all.add(t)) }
+  if expected(req, pairs, names, payload, stamp, scope) != (field("Signature") ?? "") { return deny("SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided.") }
+  return Ok()
+}
+
+fn Store.handle(self, req: http.Request): http.Response {
+  if let why = self.check(req).err() { return refused(why) }
+  self.asked.update(all => all.add("${req.method} ${req.path}${if req.query.isEmpty() { "" } else { "?${req.query}" }}"))
+  let pairs = pairsOf(req.query)
+  let param = (name: string) => valueOf(pairs, name)
+  let rest = req.path.stripPrefix("/") ?? ""
+  let (bucket, rawKey) = rest.splitOnce("/") ?? (rest, "")
+  let key = rawKey.split("/").map(part => url.decode(part)).join("/")
+  if key.isEmpty() && req.method == "PUT" {
+    if self.buckets.get().has(bucket) { return errorReply(.Conflict, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it.") }
+    self.buckets.update(all => all.add(bucket))
+    return http.status(.Ok, "")
+  }
+  if !self.buckets.get().has(bucket) { return errorReply(.NotFound, "NoSuchBucket", "The specified bucket does not exist") }
+  if bucket == "private" { return errorReply(.Forbidden, "AccessDenied", "Access Denied") }
+  if key.isEmpty() { return self.list(bucket, param) }
+  let path = "${bucket}/${key}"
+  if req.method == "POST" && param("uploads") != None { return self.startUpload(key, req) }
+  if let id = param("uploadId") {
+    let pending = self.uploads.get().get(id) else { return errorReply(.NotFound, "NoSuchUpload", "The specified upload does not exist.") }
+    return match req.method {
+      "PUT" => self.part(id, (param("partNumber") ?? "").toInt() ?? 0, req)
+      "POST" => self.complete(id, pending, path, req)
+      _ => {
+        self.uploads.update(all => all.remove(id))
+        http.status(.NoContent, "")
+      }
+    }
+  }
+  return match req.method {
+    "PUT" => if let source = req.header("x-amz-copy-source") { self.copy(source, path) } else { self.store(path, req) }
+    "DELETE" => {
+      self.objects.update(all => all.remove(path))
+      http.status(.NoContent, "")
+    }
+    _ => self.read(path, key, req)
+  }
+}
+
+fn metadataOf(req: http.Request): List<(string, string)> {
+  return req.headers().filterMap(h => if let name = h.name.lower().stripPrefix("x-amz-meta-") { Some((name, h.value)) } else { None })
+}
+
+fn stored(bytes: Bytes, contentType: string, metadata: List<(string, string)>): Stored {
+  return Stored { bytes, contentType, metadata, etag: crypto.sha256(bytes).toHex().slice(0, to: 32), modified: Now.instant().round(Duration.seconds(1), rounding: .Floor) }
+}
+
+fn Store.store(self, path: string, req: http.Request): http.Response {
+  if req.header("Content-Length") == None { return errorReply(.LengthRequired, "MissingContentLength", "You must provide the Content-Length HTTP header.") }
+  let object = stored(req.bytes, req.header("Content-Type") ?? "binary/octet-stream", metadataOf(req))
+  self.objects.update(all => all.put(path, object))
+  return http.status(.Ok, "").header("ETag", "\"${object.etag}\"")
+}
+
+fn Store.copy(self, source: string, path: string): http.Response {
+  let from = url.decode(source.stripPrefix("/") ?? source)
+  let object = self.objects.get().get(from) else { return errorReply(.NotFound, "NoSuchKey", "The specified key does not exist.") }
+  self.objects.update(all => all.put(path, object))
+  return reply(.Ok, "application/xml", "<CopyObjectResult><ETag>\"${object.etag}\"</ETag></CopyObjectResult>".toBytes())
+}
+
+fn Store.read(self, path: string, key: string, req: http.Request): http.Response {
+  let object = self.objects.get().get(path) else { return errorReply(.NotFound, "NoSuchKey", "The specified key does not exist.", key: key) }
+  let size = object.bytes.length
+  var from = 0
+  var to = size - 1
+  var status = http.Status.Ok
+  if let range = req.header("Range") {
+    let (first, last) = (range.stripPrefix("bytes=") ?? "").splitOnce("-") ?? ("", "")
+    from = first.toInt() ?? 0
+    to = if last.isEmpty() { size - 1 } else { last.toInt() ?? 0 }
+    if to >= size { to = size - 1 }
+    if from >= size || from > to { return errorReply(.RangeNotSatisfiable, "InvalidRange", "The requested range is not satisfiable") }
+    status = .PartialContent
+  }
+  var out = reply(status, object.contentType, object.bytes.slice(from, to: to + 1))
+    .header("ETag", "\"${object.etag}\"")
+    .header("Last-Modified", object.modified.format("EEE, dd MMM yyyy HH:mm:ss 'GMT'"))
+  if status == .PartialContent { out = out.header("Content-Range", "bytes ${from}-${to}/${size}") }
+  for (name, value) in object.metadata { out = out.header("x-amz-meta-${name}", value) }
+  return out
+}
+
+// Keys as `encoding-type=url` has them, where a space is a `+`.
+fn listed(text: string): string { return url.encodeForm(text) }
+
+fn Store.list(self, bucket: string, param: fn(string): string?): http.Response {
+  if param("list-type") != Some("2") || param("encoding-type") != Some("url") { return errorReply(.BadRequest, "InvalidArgument", "this store only lists with list-type=2 and encoding-type=url") }
+  let prefix = param("prefix") ?? ""
+  let delimiter = param("delimiter") ?? ""
+  let max = (param("max-keys") ?? "1000").toInt() ?? 1000
+  let after = param("continuation-token") ?? ""
+  let keys = self.objects.get().keys().filterMap(k => k.stripPrefix("${bucket}/")).filter(k => k.startsWith(prefix)).sorted()
+  let contents = MutList.empty<string>()
+  let prefixes = MutList.empty<string>()
+  var last = ""
+  var more = false
+  for key in keys {
+    if key <= after { continue }
+    let folder = if delimiter.isEmpty() { None } else if let cut = key.indexOf(delimiter, from: prefix.length) { Some(key.slice(0, to: cut + delimiter.length)) } else { None }
+    if let f = folder, prefixes.contains(f) { continue }
+    if contents.length + prefixes.length == max {
+      more = true
+      break
+    }
+    if let f = folder {
+      prefixes.push(f)
+      last = "${f}\u{10FFFF}"
+    } else {
+      let object = self.objects.get().get("${bucket}/${key}").expect("listed")
+      contents.push("<Contents><Key>${listed(key)}</Key><LastModified>${object.modified}</LastModified><ETag>&quot;${object.etag}&quot;</ETag><Size>${object.bytes.length}</Size><StorageClass>STANDARD</StorageClass></Contents>")
+      last = key
+    }
+  }
+  let next = if more { "<NextContinuationToken>${xmlText(last)}</NextContinuationToken>" } else { "" }
+  let folders = prefixes.freeze().map(p => "<CommonPrefixes><Prefix>${listed(p)}</Prefix></CommonPrefixes>").join("")
+  let body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>${bucket}</Name><Prefix>${listed(prefix)}</Prefix><KeyCount>${contents.length + prefixes.length}</KeyCount><MaxKeys>${max}</MaxKeys><EncodingType>url</EncodingType><IsTruncated>${more}</IsTruncated>${contents.freeze().join("")}${folders}${next}</ListBucketResult>"
+  return reply(.Ok, "application/xml", body.toBytes())
+}
+
+fn xmlText(text: string): string { return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+fn Store.startUpload(self, key: string, req: http.Request): http.Response {
+  let id = "upload-${self.next()}"
+  self.uploads.update(all => all.put(id, Pending { key, contentType: req.header("Content-Type") ?? "binary/octet-stream", metadata: metadataOf(req), parts: Map.empty() }))
+  return reply(.Ok, "application/xml", "<InitiateMultipartUploadResult><Bucket>box</Bucket><Key>${xmlText(key)}</Key><UploadId>${id}</UploadId></InitiateMultipartUploadResult>".toBytes())
+}
+
+fn Store.part(self, id: string, number: int, req: http.Request): http.Response {
+  let slow = self.slowParts.get()
+  if slow > 0 { sleep(Duration.millis(slow)) }
+  if number == self.failPart.get() { return errorReply(.InternalServerError, "InternalError", "We encountered an internal error. Please try again.") }
+  let part = stored(req.bytes, "", [])
+  let kept = self.uploads.modify(all => {
+    let pending = all.get(id) else { return (all, false) }
+    return (all.put(id, pending with { parts: pending.parts.put(number, part) }), true)
+  })
+  if !kept { return errorReply(.NotFound, "NoSuchUpload", "The specified upload does not exist.") }
+  return http.status(.Ok, "").header("ETag", "\"${part.etag}\"")
+}
+
+fn Store.complete(self, id: string, pending: Pending, path: string, req: http.Request): http.Response {
+  if self.completeFails.get() { return reply(.Ok, "application/xml", "<Error><Code>InternalError</Code><Message>We encountered an internal error.</Message><RequestId>REQ-INSIDE</RequestId></Error>".toBytes()) }
+  let doc = xml.parse(req.body()) else { return errorReply(.BadRequest, "MalformedXML", "not XML") }
+  let named = doc.root.all("Part")
+  let pieces = MutList.empty<Bytes>()
+  for i, part in named {
+    let number = (part.at("PartNumber")?.text() ?? "").toInt() ?? 0
+    let have = pending.parts.get(number) else { return errorReply(.BadRequest, "InvalidPart", "One or more of the specified parts could not be found.") }
+    if part.at("ETag")?.text() != Some("\"${have.etag}\"") { return errorReply(.BadRequest, "InvalidPart", "wrong ETag") }
+    if i + 1 < named.length && have.bytes.length < 5 * MIB { return errorReply(.BadRequest, "EntityTooSmall", "Your proposed upload is smaller than the minimum allowed object size.") }
+    if i > 0 && number <= (named[i - 1].at("PartNumber")?.text() ?? "").toInt() ?? 0 { return errorReply(.BadRequest, "InvalidPartOrder", "out of order") }
+    pieces.push(have.bytes)
+  }
+  self.objects.update(all => all.put(path, stored(Bytes.join(pieces.freeze()), pending.contentType, pending.metadata)))
+  self.uploads.update(all => all.remove(id))
+  return reply(.Ok, "application/xml", "<CompleteMultipartUploadResult><Key>${xmlText(pending.key)}</Key></CompleteMultipartUploadResult>".toBytes())
+}
+
+fn why<T>(result: Result<T, s3.Failure>): string {
+  return match result {
+    Ok(_) => "taken"
+    Err(e) => "${e}"
+  }
+}
+
+fn failure<T>(result: Result<T, s3.Failure>): s3.Failure { return result.err().expect("a failure") }
+
+test "objects in and out" {
+  scope s {
+    let store = Store.start(s)
+    let box = store.box()
+    try box.put("hello.txt", "hello there", contentType: "text/plain", metadata: [("Owner", "ada"), ("kind", "greeting")])
+    assert (try box.get("hello.txt")).toText() == Some("hello there")
+    assert (try box.get("hello.txt", offset: 6)).toText() == Some("there")
+    assert (try box.get("hello.txt", offset: 1, length: 4)).toText() == Some("ello")
+    let info = try box.head("hello.txt")
+    assert info.size == 11
+    assert info.contentType == "text/plain"
+    assert info.etag == crypto.sha256("hello there").toHex().slice(0, to: 32)
+    assert info.metadata.get("owner") == Some("ada") && info.metadata.get("kind") == Some("greeting")
+    assert Now.instant().since(info.lastModified).compare(Duration.seconds(5)) < 0
+    let raw = crypto.randomBytes(3000)
+    try box.put("raw/bytes.bin", raw)
+    assert try box.get("raw/bytes.bin") == raw
+    try box.delete("hello.txt")
+    assert why(box.get("hello.txt")) == "there's no object `hello.txt` (request REQ-NoSuchKey)"
+    // Deleting what isn't there is fine, as in S3.
+    try box.delete("hello.txt")
+  }
+}
+
+// Over `http://` a body in memory is signed with its hash, as nothing else keeps it from being changed. Over `https://` TLS does, so it isn't. Either way the
+// store checks each signature with what was sent.
+test "what's signed for a body, by scheme" {
+  let dir = try fs.createTempDir(prefix: "s3-tls.")
+  defer { let _ = fs.removeTree(dir) }
+  try madeCerts(dir)
+  scope s {
+    let plain = Store.start(s)
+    let tls = Store.start(s, certs: Some(dir))
+    for store in [plain, tls] {
+      let box = store.box()
+      try box.put("text", "some text")
+      try box.put("raw", "some bytes".toBytes())
+      assert (try box.get("raw")).toText() == Some("some bytes")
+      try box.put("pieces", fetch.fromPieces(out => {
+        out.send("in pieces")
+        return Ok()
+      }, length: 9))
+      assert (try box.get("pieces")).toText() == Some("in pieces")
+    }
+    let hashOf = (text: string) => crypto.sha256(text).toHex()
+    assert plain.payloads.get() == [hashOf("some text"), hashOf("some bytes"), EMPTY, "UNSIGNED-PAYLOAD", EMPTY]
+    assert tls.payloads.get() == ["UNSIGNED-PAYLOAD", "UNSIGNED-PAYLOAD", "UNSIGNED-PAYLOAD", "UNSIGNED-PAYLOAD", "UNSIGNED-PAYLOAD"]
+    assert tls.client(secret: "wrong").bucket("box").get("raw").err() is Some(.SignatureDoesNotMatch { .. })
+  }
+}
+
+test "keys that need encoding" {
+  scope s {
+    let store = Store.start(s)
+    let box = store.box()
+    for key in ["a b.txt", "ünï/çødé", "a+b=c&d?.txt", "with//double", "tab\there", "~tilde-_.", "100%"] {
+      try box.put(key, "for ${key}")
+      assert (try box.get(key)).toText() == Some("for ${key}")
+      assert (try box.head(key)).size == "for ${key}".length
+    }
+    assert store.objects.get().has("box/with//double")
+  }
+}
+
+test "streamed both ways" {
+  scope s {
+    let store = Store.start(s)
+    let box = store.box()
+    let dir = try fs.createTempDir(prefix: "s3-test.")
+    defer { let _ = fs.removeTree(dir) }
+    let data = crypto.randomBytes(200000)
+    try fs.writeBytes("${dir}/f", data)
+    try box.put("from-file", fetch.fromFile("${dir}/f"), contentType: "application/x-test")
+    assert try box.get("from-file") == data
+    try box.put("from-pieces", fetch.fromPieces(out => {
+      for i in 0..10 { out.send("piece ${i};") }
+      return Ok()
+    }, length: 80))
+    assert (try box.get("from-pieces")).toText() == Some("piece 0;piece 1;piece 2;piece 3;piece 4;piece 5;piece 6;piece 7;piece 8;piece 9;")
+    // Pieces with no length are refused, as S3 has to know it.
+    assert why(box.put("no-length", fetch.fromPieces(out => {
+      out.send("x")
+      return Ok()
+    }))) == "S3 said 411 MissingContentLength: You must provide the Content-Length HTTP header. (request REQ-MissingContentLength)"
+    let reading = try box.stream("from-file", offset: 100, length: 150000)
+    assert reading.size == 200000 && reading.contentType == "application/x-test" && reading.etag == crypto.sha256(data).toHex().slice(0, to: 32)
+    let pieces = MutList.empty<Bytes>()
+    while let piece = try reading.next() { pieces.push(piece) }
+    assert Bytes.join(pieces.freeze()) == data.slice(100, to: 150100)
+    let whole = try box.stream("from-file")
+    var total = 0
+    while let piece = try whole.next() { total += piece.length }
+    assert total == 200000
+    assert why(box.stream("nothing")) == "there's no object `nothing` (request REQ-NoSuchKey)"
+  }
+}
+
+test "copies" {
+  scope s {
+    let store = Store.start(s)
+    let box = store.box()
+    let other = store.client().bucket("other")
+    try box.put("a b/original", "copied", metadata: [("m", "1")])
+    try box.copy("a b/original", "a b/copy")
+    try box.copy("a b/original", "elsewhere", into: other)
+    assert (try box.get("a b/copy")).toText() == Some("copied")
+    assert (try other.get("elsewhere")).toText() == Some("copied")
+    assert (try other.head("elsewhere")).metadata.get("m") == Some("1")
+    assert why(box.copy("missing", "x")).startsWith("there's no object `x`")
+  }
+}
+
+test "listing" {
+  scope s {
+    let store = Store.start(s)
+    let box = store.box()
+    let keys = ["a.txt", "logs/1", "logs/2", "logs/sub/3", "logs/sub/4", "photos/x y.jpg", "z+plus", "ü"]
+    for key in keys { try box.put(key, key) }
+    let all = try box.list()
+    assert all.objects.map(o => o.key) == keys
+    assert all.prefixes.isEmpty() && all.next == None
+    assert all.objects[0].size == 5 && all.objects[0].etag == crypto.sha256("a.txt").toHex().slice(0, to: 32)
+    assert Now.instant().since(all.objects[0].lastModified).compare(Duration.seconds(5)) < 0
+    let logs = try box.list(prefix: "logs/", delimiter: "/")
+    assert logs.objects.map(o => o.key) == ["logs/1", "logs/2"]
+    assert logs.prefixes == ["logs/sub/"]
+    let top = try box.list(delimiter: "/")
+    assert top.objects.map(o => o.key) == ["a.txt", "z+plus", "ü"]
+    assert top.prefixes == ["logs/", "photos/"]
+    let first = try box.list(max: 3)
+    assert first.objects.map(o => o.key) == ["a.txt", "logs/1", "logs/2"]
+    let second = try box.list(max: 3, token: first.next)
+    assert second.objects.map(o => o.key) == ["logs/sub/3", "logs/sub/4", "photos/x y.jpg"]
+    let pages = box.pages(prefix: "logs/")
+    let seen = MutList.empty<string>()
+    var count = 0
+    while let page = try pages.next() {
+      count += 1
+      for o in page.objects { seen.push(o.key) }
+    }
+    assert count == 1 && seen.freeze() == ["logs/1", "logs/2", "logs/sub/3", "logs/sub/4"]
+    assert try pages.next() == None
+    assert why(box.list(max: 0)) == "that can't be sent: `max` has to be from 1 to 1000"
+  }
+}
+
+test "every page" {
+  scope s {
+    let store = Store.start(s)
+    let box = store.box()
+    for i in 0..2500 { store.objects.update(all => all.put("box/k${"${i}".padStart(4, "0")}", stored("x".toBytes(), "", []))) }
+    let pages = box.pages()
+    var count = 0
+    var total = 0
+    while let page = try pages.next() {
+      count += 1
+      total += page.objects.length
+    }
+    assert count == 3 && total == 2500
+  }
+}
+
+test "an upload in parts, by hand" {
+  scope s {
+    let store = Store.start(s)
+    let box = store.box()
+    let upload = try box.startUpload("by-hand", contentType: "text/plain", metadata: [("step", "1")])
+    let first = try upload.part(1, "a".repeat(5 * MIB))
+    let second = try upload.part(2, "end".toBytes())
+    try upload.complete([second, first])
+    let made = try box.get("by-hand")
+    assert made.length == 5 * MIB + 3 && made.slice(5 * MIB).toText() == Some("end")
+    assert (try box.head("by-hand")).metadata.get("step") == Some("1")
+    let small = try box.startUpload("too-small")
+    let a = try small.part(1, "x")
+    let b = try small.part(2, "y")
+    let refusal = failure(small.complete([a, b]))
+    assert refusal is .Refused
+    assert "${refusal}" == "S3 said 400 EntityTooSmall: Your proposed upload is smaller than the minimum allowed object size. (request REQ-EntityTooSmall)"
+    try small.abort()
+    assert store.uploads.get().isEmpty()
+    assert why(small.abort()).startsWith("S3 said 404 NoSuchUpload")
+    assert why(small.part(0, "x")) == "that can't be sent: a part's number has to be from 1 to 10000"
+    assert why(small.complete([])) == "that can't be sent: an upload needs at least one part"
+  }
+}
+
+test "an error inside a 200" {
+  scope s {
+    let store = Store.start(s)
+    store.completeFails.set(true)
+    let upload = try store.box().startUpload("x")
+    let part = try upload.part(1, "x")
+    assert why(upload.complete([part])) == "S3 said 200 InternalError: We encountered an internal error. (request REQ-INSIDE)"
+  }
+}
+
+// A file of `size` bytes, and its hash.
+fn bigFile(dir: string, size: int): (string, string) {
+  let data = crypto.randomBytes(size)
+  let path = "${dir}/big"
+  fs.writeBytes(path, data).expect("written")
+  return (path, crypto.sha256(data).toHex())
+}
+
+test "a file in parts" (timeout: "60s") {
+  scope s {
+    let store = Store.start(s)
+    let box = store.box()
+    let dir = try fs.createTempDir(prefix: "s3-test.")
+    defer { let _ = fs.removeTree(dir) }
+    let (path, hash) = bigFile(dir, 11 * MIB + 7)
+    try box.putFile("big", path, contentType: "application/x-big", metadata: [("from", "file")], partSize: 5 * MIB, parallel: 2)
+    assert crypto.sha256(try box.get("big")).toHex() == hash
+    let info = try box.head("big")
+    assert info.contentType == "application/x-big" && info.metadata.get("from") == Some("file")
+    let parts = store.asked.get().filter(a => a.contains("partNumber="))
+    assert parts.length == 3
+    // A small one is one `put`.
+    let before = store.asked.get().length
+    let (small, smallHash) = bigFile(dir, 1000)
+    try box.putFile("small", small)
+    assert store.asked.get().length == before + 1
+    assert crypto.sha256(try box.get("small")).toHex() == smallHash
+    assert why(box.putFile("x", small, partSize: MIB)) == "that can't be sent: a part has to be at least 5 MiB"
+    assert why(box.putFile("x", small, parallel: 0)) == "that can't be sent: `parallel` has to be at least 1"
+    assert why(box.putFile("x", "${dir}/missing")).startsWith("that can't be sent: can't read `${dir}/missing`")
+  }
+}
+
+test "a part that fails aborts the upload" (timeout: "60s") {
+  scope s {
+    let store = Store.start(s)
+    let dir = try fs.createTempDir(prefix: "s3-test.")
+    defer { let _ = fs.removeTree(dir) }
+    let (path, _) = bigFile(dir, 11 * MIB)
+    store.failPart.set(2)
+    let failed = failure(store.box().putFile("big", path, partSize: 5 * MIB))
+    assert "${failed}" == "S3 said 500 InternalError: We encountered an internal error. Please try again. (request REQ-InternalError)"
+    assert store.uploads.get().isEmpty()
+    assert store.asked.get().any(a => a.startsWith("DELETE /box/big?uploadId="))
+    assert !store.objects.get().has("box/big")
+  }
+}
+
+test "a cancelled upload is aborted" (timeout: "60s") {
+  scope s {
+    let store = Store.start(s)
+    let dir = try fs.createTempDir(prefix: "s3-test.")
+    defer { let _ = fs.removeTree(dir) }
+    let (path, _) = bigFile(dir, 11 * MIB)
+    store.slowParts.set(2000)
+    let stop = Cancel.new()
+    s.spawn(() => {
+      var waited = 0
+      while store.uploads.get().isEmpty() && waited < 500 {
+        sleep(Duration.millis(10))
+        waited += 1
+      }
+      sleep(Duration.millis(100))
+      stop.cancel()
+    })
+    let box = store.box()
+    let started = Now.instant()
+    let result = stop.run(() => box.putFile("big", path, partSize: 5 * MIB))
+    let stopped = match result {
+      Err(c: Cancelled) => !c.timedOut
+      _ => false
+    }
+    assert stopped
+    // It didn't wait for the parts it was sending to finish.
+    assert Now.instant().since(started).compare(Duration.millis(1900)) < 0
+    assert store.uploads.get().isEmpty()
+    assert store.asked.get().any(a => a.startsWith("DELETE /box/big?uploadId="))
+    store.slowParts.set(0)
+  }
+}
+
+test "links" {
+  scope s {
+    let store = Store.start(s)
+    let box = store.box()
+    let plain = fetch.client()
+    try box.put("shared.txt", "for anyone")
+    let link = try box.presignGet("shared.txt", expiresIn: Duration.minutes(5))
+    let got = try plain.get(link)
+    assert got.status == 200 && got.text() == "for anyone"
+    let upload = try box.presignPut("given.txt", expiresIn: Duration.minutes(5))
+    let put = try plain.send("PUT", upload, body: "sent by someone else")
+    assert put.status == 200
+    assert (try box.get("given.txt")).toText() == Some("sent by someone else")
+    // A link to the same object for another method doesn't work.
+    assert (try plain.send("DELETE", link)).status == 403
+    let clock = TestClock.freeze()
+    let brief = try box.presignGet("shared.txt", expiresIn: Duration.seconds(60))
+    clock.advance(Duration.seconds(61))
+    let late = try plain.get(brief)
+    assert late.status == 403 && late.text().contains("Request has expired")
+    assert why(box.presignGet("x", expiresIn: Duration.hours(24 * 7 + 1))) == "that can't be sent: a link can last from 1 second to 7 days"
+    assert why(box.presignGet("x", expiresIn: Duration.millis(500))) == "that can't be sent: a link can last from 1 second to 7 days"
+    let tokened = try store.client(token: Some(TOKEN)).bucket("box").presignGet("shared.txt", expiresIn: Duration.minutes(5))
+    clock.advance(Duration.seconds(-61))
+    assert (try plain.get(tokened)).text() == "for anyone"
+    assert store.tokens.get() == [TOKEN]
+  }
+}
+
+test "a session token" {
+  scope s {
+    let store = Store.start(s)
+    let box = store.client(token: Some(TOKEN)).bucket("box")
+    try box.put("t", "with a token")
+    assert (try box.get("t")).toText() == Some("with a token")
+    assert store.tokens.get() == [TOKEN, TOKEN]
+  }
+}
+
+test "what S3 refuses" {
+  scope s {
+    let store = Store.start(s)
+    let box = store.box()
+    try box.put("x", "0123456789")
+    let missing = failure(box.get("nothing"))
+    assert missing == s3.Failure.NoSuchKey { key: "nothing", requestId: "REQ-NoSuchKey" }
+    // A `HEAD` has no body, so its status and headers are all there is.
+    assert failure(box.head("nothing")) == s3.Failure.NoSuchKey { key: "nothing", requestId: "HEADER-NoSuchKey" }
+    let gone = store.client().bucket("gone")
+    assert failure(gone.get("x")) == s3.Failure.NoSuchBucket { bucket: "gone", requestId: "REQ-NoSuchBucket" }
+    assert why(gone.get("x")) == "there's no bucket `gone` (request REQ-NoSuchBucket)"
+    let closed = failure(store.client().bucket("private").get("x"))
+    assert closed == s3.Failure.AccessDenied { message: "Access Denied", requestId: "REQ-AccessDenied" }
+    assert "${closed}" == "access denied: Access Denied (request REQ-AccessDenied)"
+    let wrong = failure(store.client(secret: "not the secret").bucket("box").get("x"))
+    assert wrong is .SignatureDoesNotMatch
+    assert "${wrong}".startsWith("the signature doesn't match, so the secret key is likely wrong: ")
+    let stranger = failure(store.client(access: "AKIDSOMEONEELSE").bucket("box").get("x"))
+    assert stranger == s3.Failure.Refused { status: 403, code: "InvalidAccessKeyId", message: "The AWS Access Key Id you provided does not exist in our records.", requestId: "REQ-InvalidAccessKeyId" }
+    assert why(box.get("x", offset: 20)) == "S3 said 416 InvalidRange: The requested range is not satisfiable (request REQ-InvalidRange)"
+    assert why(store.client().bucket("box").create()).startsWith("S3 said 409 BucketAlreadyOwnedByYou")
+  }
+}
+
+test "what isn't sent" {
+  scope s {
+    let store = Store.start(s)
+    let box = store.box()
+    assert why(box.get("")) == "that can't be sent: a key can't be empty"
+    assert why(box.put("k".repeat(1025), "")) == "that can't be sent: a key can be at most 1024 bytes"
+    assert why(box.get("x", offset: -1)) == "that can't be sent: an offset can't be negative"
+    assert why(box.get("x", length: 0)) == "that can't be sent: a length has to be at least 1"
+    let keys = s3.Credentials { accessKey: ACCESS, secret: Redacted.new(SECRET) }
+    let odd = s3.client(fetch.client(), region: "us-east-1", credentials: keys, endpoint: "ftp://example.com")
+    assert why(odd.bucket("b").get("x")) == "that can't be sent: the endpoint `ftp://example.com` has to be `https://` or `http://` and a host, with nothing after the path"
+    let noRegion = s3.client(fetch.client(), region: "", credentials: keys, endpoint: store.url(), pathStyle: true)
+    assert why(noRegion.bucket("b").get("x")) == "that can't be sent: the region is empty"
+    assert why(store.client().bucket("a/b").get("x")) == "that can't be sent: `a/b` isn't a bucket's name"
+    let nobody = s3.client(fetch.client(), region: "us-east-1", credentials: keys, endpoint: "http://127.0.0.1:1", pathStyle: true)
+    let unreachable = failure(nobody.bucket("b").get("x"))
+    assert unreachable is .Fetch
+    assert "${unreachable}" == "127.0.0.1:1 refused the connection"
+    // Nothing that was refused here reached the store.
+    assert store.asked.get().isEmpty()
+  }
+}
+
+test "a new bucket" {
+  scope s {
+    let store = Store.start(s)
+    let fresh = store.client().bucket("fresh")
+    try fresh.create()
+    try fresh.put("x", "in a new bucket")
+    assert (try fresh.get("x")).toText() == Some("in a new bucket")
+  }
+}
+
+test "settings from the environment" {
+  scope s {
+    let store = Store.start(s)
+    let made = s3.fromEnv(fetch.client(), endpoint: store.url(), pathStyle: true)
+    if env.get("AWS_ACCESS_KEY_ID") == None {
+      assert why(made) == "that can't be sent: `AWS_ACCESS_KEY_ID` isn't set"
+    } else {
+      let client = try made
+      assert client.region == "us-east-1"
+      try client.bucket("box").put("from-env", "read from the environment")
+      assert (try store.box().get("from-env")).toText() == Some("read from the environment")
+    }
+  }
+}

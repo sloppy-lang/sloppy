@@ -1,0 +1,19 @@
+// `Marshal<View>` on a record is how it's always written, and it's read only if the view can be read back.
+import std/json
+
+type Product = { sku: string, cost: int }
+type OrderLine: Marshal<OrderLineCard> = { product: Product, quantity: int }
+type OrderLineCard = view OrderLine { quantity, amount }
+fn OrderLine.amount(self): int { return self.quantity * self.product.cost }
+type Basket = { lines: List<OrderLine> }
+
+// A view of another record isn't what this one is, and needs `marshal` and `unmarshal` as any other form does.
+type Other: Marshal<OrderLineCard> = { n: int } // error: it needs `fn Other.marshal(self): OrderLineCard`
+
+fn main() {
+  let line = OrderLine { product: Product { sku: "a", cost: 2 }, quantity: 3 }
+  print(json.encode(line))
+  print(json.encode(Basket { lines: [line] }))
+  print(debug(json.decode<OrderLine>("{}").isOk())) // error: json.decode<OrderLine>: `OrderLine` is encoded as `OrderLineCard`, and `OrderLineCard` leaves out `OrderLine.product`, so it can't be decoded
+  print(debug(json.decode<Basket>("{}").isOk())) // error: json.decode<Basket>: `lines` is `OrderLine`, which is encoded as `OrderLineCard`, and that can't be decoded, so `Basket` can be encoded but not decoded
+}

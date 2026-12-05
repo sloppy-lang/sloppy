@@ -1,0 +1,43 @@
+// What `Decimal` costs, in nanoseconds: the plan's loop, `total = total + price * qty` over 1M items for 20 rounds, and `parse` and `toString`.
+//
+//     sloppy build --release -o build/decimal benchmarks/decimal/decimal.slop
+//     build/decimal
+import std/decimal { Decimal }
+import std/time { Now }
+import std/io { stderr }
+
+fn nanos(): int { return Now.instant().epochNanos }
+
+fn lineTotal(total: Decimal, price: Decimal, qty: Decimal): Decimal {
+  return total + price * qty
+}
+
+fn main() {
+  let count = 1000000
+  let rounds = 20
+  let prices = MutList.empty()
+  let qtys = MutList.empty()
+  for i in 0..count {
+    let cents = Decimal(i % 100000 + 1)
+    prices.push(cents.movePoint(-2))
+    qtys.push(Decimal(i % 7 + 1))
+  }
+  var total: Decimal = 0
+  let start = nanos()
+  for _ in 0..rounds {
+    for i in 0..count { total = lineTotal(total, prices[i], qtys[i]) }
+  }
+  let took = nanos() - start
+  stderr.print("multiply-add: ${float(took) / float(count * rounds)} ns, total ${total}")
+
+  let texts = ["12345.67", "0.5", "-98765432.1", "100"]
+  var parsed: Decimal = 0
+  let parseStart = nanos()
+  for i in 0..count { parsed = parsed + (Decimal.parse(texts[i % 4]) ?? 0) }
+  stderr.print("parse and add: ${float(nanos() - parseStart) / float(count)} ns, sum ${parsed}")
+
+  var length = 0
+  let showStart = nanos()
+  for i in 0..count { length += prices[i].toString().length }
+  stderr.print("toString: ${float(nanos() - showStart) / float(count)} ns, ${length} bytes")
+}

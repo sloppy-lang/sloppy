@@ -1,0 +1,4 @@
+<!-- wrong: unsigned-int: 4294967296 is one more than the largest unsignedInt -->
+<root>
+  <unsigned-int>4294967296</unsigned-int>
+</root>

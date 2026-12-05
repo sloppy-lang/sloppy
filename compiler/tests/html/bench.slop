@@ -1,0 +1,29 @@
+// How fast `html` reads a large page: the article in pages/ with its body repeated until the page is about 8 MiB, parsed, turned into text and sanitized.
+//
+//   bench PAGES
+import std/html
+import std/time { Now }
+import std/fs
+
+fn timed(what: string, bytes: int, work: fn()) {
+  var best = 1000000.0
+  for _ in 0..5 {
+    let started = Now.instant()
+    work()
+    best = best.min(Now.instant().since(started).totalMillis())
+  }
+  print("${what}: ${best.round()} ms, ${(float(bytes) / 1048576.0 / (best / 1000.0)).round()} MiB/s")
+}
+
+fn main(args: List<string>): Result<void> {
+  let article = try fs.readText("${args.first() ?? "tests/html/pages"}/article.html")
+  let start = article.indexOf("<main>") ?? 0
+  let end = article.indexOf("</main>") ?? article.length
+  let piece = article.slice(start, to: end)
+  let big = "${article.slice(0, to: start)}${piece.repeat(8388608 / piece.length)}${article.slice(end)}"
+  print("page: ${big.length / 1024} KiB, ${html.parse(big).root.descendants().length} elements")
+  timed("parse", big.length, () => { let _ = html.parse(big) })
+  timed("text", big.length, () => { let _ = html.text(big) })
+  timed("sanitize", big.length, () => { let _ = html.sanitize(big) })
+  return Ok()
+}

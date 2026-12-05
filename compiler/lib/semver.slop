@@ -1,0 +1,326 @@
+// Semantic versions, as SemVer 2.0.0 has them, and ranges of them, as Cargo and npm write them.
+//
+// ```slop
+// import std/semver { Version, VersionRange }
+//
+// let wanted = try VersionRange.parse("^1.2")
+// let tags = [try Version.parse("1.1.0"), try Version.parse("1.4.2"), try Version.parse("2.0.0")]
+// if let best = wanted.best(tags) { print("${best}") } // 1.4.2
+// print(tags.sorted().join(", ")) // 1.1.0, 1.4.2, 2.0.0
+// ```
+//
+// Parsing is strict: `v1.2.3`, `1.2` and `01.2.3` aren't versions, and the error says why.
+import std/test { Choices }
+
+// A version such as `1.4.2-beta.1+linux`. Only `parse` creates one, so each is valid.
+//
+// - `prerelease` is what's after the first `-`, as `beta.1`, and `""` if there's none.
+// - `build` is what's after the `+`, as `linux`, and `""` if there's none.
+//
+// `<` and `sorted` go by precedence, as `compare` does, so `build` doesn't count there. `==` compares every part, `build` too, so `1.0.0+a` and `1.0.0+b` aren't
+// `==`, though neither comes before the other.
+pub opaque type Version: Marshal<string> = { pub major: int, pub minor: int, pub patch: int, pub prerelease: string, pub build: string }
+
+// Which versions to take, such as `^1.2` or `>=1.0, <2.0`. It isn't called `Range`, as that's the prelude's `0..n`.
+pub opaque type VersionRange: Marshal<string> = { text: string, alternatives: List<List<Bound>> }
+
+type Op = | Below | AtMost | Above | AtLeast | Exactly
+type Bound = { op: Op, version: Version }
+
+// A version as SemVer 2.0.0 writes it: `1.2.3`, `1.2.3-rc.1`, `1.2.3+build.5`. Anything else is an `Err` that says what's wrong:
+//
+// - fewer or more than three numbers, as `1.2`
+// - a `v` in front, as `v1.2.3`
+// - a number that starts with `0`, as `1.02.3`, in the numbers or the prerelease
+// - an empty part, as `1.2.3-` or `1.2.3-a..b`
+// - a character other than letters, digits and `-` in the prerelease or build
+pub fn Version.parse(text: string): Result<Version> {
+  if text == "" { return Err(Error("an empty string isn't a version")) }
+  let read = readPartial(text, partial: false) else why { return Err(Error("`${text}` isn't a version: ${why}")) }
+  return Ok(Version { major: read.major ?? 0, minor: read.minor ?? 0, patch: read.patch ?? 0, prerelease: read.prerelease, build: read.build })
+}
+
+// -1, 0 or 1, as this version comes before, level with or after the other. That's SemVer's precedence:
+//
+// - The three numbers go first, in order.
+// - A prerelease comes before its release: `1.0.0-rc.1` before `1.0.0`.
+// - Two prereleases go part by part. Numbers compare as numbers and come before words, which compare as ASCII. More parts come after fewer.
+// - `build` doesn't count: `1.0.0+a` and `1.0.0+b` are level.
+pub fn Version.compare(self, other: Version): int {
+  if self.major != other.major { return if self.major < other.major { -1 } else { 1 } }
+  if self.minor != other.minor { return if self.minor < other.minor { -1 } else { 1 } }
+  if self.patch != other.patch { return if self.patch < other.patch { -1 } else { 1 } }
+  return comparePrerelease(self.prerelease, other.prerelease)
+}
+
+pub fn Version.toString(self): string { // as `parse` reads it, such as `1.4.2-beta.1+linux`
+  let pre = if self.prerelease == "" { "" } else { "-${self.prerelease}" }
+  let build = if self.build == "" { "" } else { "+${self.build}" }
+  return "${self.major}.${self.minor}.${self.patch}${pre}${build}"
+}
+
+pub fn Version.marshal(self): string { return self.toString() } // what `toString` writes
+pub fn Version.unmarshal(raw: string): Result<Version, Error> { return Version.parse(raw) } // what `parse` reads
+
+// A range as Cargo or npm writes one.
+//
+// - `^1.2.3` is up to the next major: `>=1.2.3, <2.0.0`. Below 1.0 it's up to the next minor, `^0.2.3` is `>=0.2.3, <0.3.0`, and below 0.1 it's that patch only,
+//   `^0.0.3` is `=0.0.3`.
+// - `~1.2.3` is up to the next minor: `>=1.2.3, <1.3.0`. `~1` is `>=1.0.0, <2.0.0`.
+// - `>`, `>=`, `<`, `<=` and `=` compare. A bare version is `=`, as in npm, so `1.2.3` is that version only. Cargo reads it as `^1.2.3`.
+// - A number left out, or written `x` or `*`, is any: `1.x`, `1.2.*` and `=1.2` are `>=1.2.0, <1.3.0`. `*` alone is every version.
+// - Comparisons separated by `,` or spaces must all hold: `>=1.0, <2.0` or `>=1.0 <2.0`.
+// - `||` separates alternatives, any of which can hold: `^1.2 || ^2`.
+//
+// A prerelease is only in a range that names one of the same three numbers: `>=1.2.3-beta` takes `1.2.3-rc.1` but not `1.3.0-beta`, and `*` takes none.
+// npm and Cargo agree on this. Hyphen ranges, as `1.0 - 2.0`, aren't parsed: write `>=1.0, <=2.0`.
+pub fn VersionRange.parse(text: string): Result<VersionRange> {
+  if text.trim(ascii: true) == "" { return Err(Error("an empty string isn't a version range: write `*` for any version")) }
+  let alternatives: MutList<List<Bound>> = MutList.empty()
+  for written in text.split("||") {
+    let bounds = readAlternative(written) else why { return Err(Error("`${text}` isn't a version range: ${why}")) }
+    alternatives.push(bounds)
+  }
+  return Ok(VersionRange { text: text.trim(ascii: true), alternatives: alternatives.freeze() })
+}
+
+// Whether the version is in the range. A prerelease is only in one that names a prerelease of the same three numbers.
+pub fn VersionRange.matches(self, version: Version): bool {
+  for bounds in self.alternatives {
+    if takes(bounds, version) { return true }
+  }
+  return false
+}
+
+// The highest version in the range, or `None` if none of them is.
+pub fn VersionRange.best(self, versions: List<Version>): Version? {
+  var best: Version? = None
+  for v in versions {
+    if !self.matches(v) { continue }
+    if let b = best, v <= b { continue }
+    best = v
+  }
+  return best
+}
+
+pub fn VersionRange.toString(self): string { return self.text } // as written, without spaces around it
+pub fn VersionRange.marshal(self): string { return self.text } // as written
+pub fn VersionRange.unmarshal(raw: string): Result<VersionRange, Error> { return VersionRange.parse(raw) } // what `parse` reads
+
+fn takes(bounds: List<Bound>, version: Version): bool {
+  for bound in bounds {
+    if !holds(bound, version) { return false }
+  }
+  if version.prerelease == "" { return true }
+  for bound in bounds {
+    let b = bound.version
+    if b.prerelease != "" && b.major == version.major && b.minor == version.minor && b.patch == version.patch { return true }
+  }
+  return false
+}
+
+fn holds(bound: Bound, version: Version): bool {
+  let order = version.compare(bound.version)
+  return match bound.op {
+    .Below => order < 0
+    .AtMost => order <= 0
+    .Above => order > 0
+    .AtLeast => order >= 0
+    .Exactly => order == 0
+  }
+}
+
+fn comparePrerelease(a: string, b: string): int {
+  if a == b { return 0 }
+  if a == "" { return 1 }
+  if b == "" { return -1 }
+  let xs = a.split(".")
+  let ys = b.split(".")
+  for i in 0..xs.length.min(ys.length) {
+    let order = compareIdentifier(xs[i], ys[i])
+    if order != 0 { return order }
+  }
+  return if xs.length < ys.length { -1 } else if xs.length > ys.length { 1 } else { 0 }
+}
+
+// Numbers have no leading zeros, so the longer is the larger, and two of one length compare as text. That holds for numbers too big for an `int`.
+fn compareIdentifier(a: string, b: string): int {
+  let numeric = a.isDigits()
+  if numeric != b.isDigits() { return if numeric { -1 } else { 1 } }
+  if numeric && a.length != b.length { return if a.length < b.length { -1 } else { 1 } }
+  return if a < b { -1 } else if a > b { 1 } else { 0 }
+}
+
+// A version with numbers that may be left out, for a range. `None` is a number left out or written `x` or `*`.
+type Partial = { major: int?, minor: int?, patch: int?, prerelease: string, build: string }
+
+let LARGEST = 9223372036854775807
+
+fn readPartial(text: string, partial: bool): Result<Partial, string> {
+  if text.byteAt(0) == 'v' || text.byteAt(0) == 'V' { return Err("drop the `${text.slice(0, to: 1)}`, as in `${text.slice(1)}`") }
+  var main = text
+  var build = ""
+  if let at = text.indexOf("+") {
+    build = text.slice(at + 1)
+    main = text.slice(0, to: at)
+    if let why = identifiersProblem(build, "build", numbers: false) { return Err(why) }
+  }
+  var prerelease = ""
+  if let at = main.indexOf("-") {
+    prerelease = main.slice(at + 1)
+    main = main.slice(0, to: at)
+    if let why = identifiersProblem(prerelease, "prerelease", numbers: true) { return Err(why) }
+  }
+  if main == "" { return Err("it has no numbers") }
+  let parts = main.split(".")
+  if parts.length > 3 { return Err("it has more than three numbers") }
+  if !partial && parts.length < 3 {
+    let filled = parts.concat(["0", "0"]).take(3).join(".")
+    return Err("it needs three numbers, as in `${filled}`")
+  }
+  let names = ["major", "minor", "patch"]
+  let numbers: MutList<int?> = MutList.empty()
+  var wild = false
+  for i, part in parts {
+    if partial && (part == "x" || part == "X" || part == "*") {
+      wild = true
+      numbers.push(None)
+      continue
+    }
+    if wild { return Err("`${part}` comes after a wildcard, so it can't be a number: write `x` or leave it out") }
+    if let why = numberProblem(part, names[i]) { return Err(why) }
+    let n = part.toInt() ?? LARGEST
+    if partial && n == LARGEST { return Err("the ${names[i]} number is too big") }
+    numbers.push(n)
+  }
+  if (prerelease != "" || build != "") && (wild || parts.length < 3) {
+    return Err("a prerelease or build needs all three numbers, as in `1.2.0-beta`")
+  }
+  while numbers.length < 3 { numbers.push(None) }
+  return Ok(Partial { major: numbers[0], minor: numbers[1], patch: numbers[2], prerelease, build })
+}
+
+fn numberProblem(part: string, name: string): string? {
+  if part == "" { return "the ${name} number is missing" }
+  if !part.isDigits() { return "the ${name} number `${part}` isn't a whole number" }
+  if part.length > 1 && part.byteAt(0) == '0' { return "the ${name} number `${part}` starts with 0" }
+  if part.toInt() == None { return "the ${name} number `${part}` is too big" }
+  return None
+}
+
+// Dot-separated parts of letters, digits and `-`, none empty. In a prerelease, a part that's all digits can't start with 0.
+fn identifiersProblem(text: string, name: string, numbers: bool): string? {
+  if text == "" { return "the ${name} after `${if name == "build" { "+" } else { "-" }}` is empty" }
+  for part in text.split(".") {
+    if part == "" { return "the ${name} `${text}` has an empty part" }
+    for b in part.toBytes() {
+      let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-'
+      if !ok { return "the ${name} `${text}` can only have letters, digits, `-` and `.`" }
+    }
+    if numbers && part.length > 1 && part.isDigits() && part.byteAt(0) == '0' { return "the ${name} part `${part}` is a number that starts with 0" }
+  }
+  return None
+}
+
+// One alternative: comparisons separated by `,` or spaces.
+fn readAlternative(text: string): Result<List<Bound>, string> {
+  let bounds: MutList<Bound> = MutList.empty()
+  var at = 0
+  var read = 0
+  var comma = false
+  while true {
+    while at < text.length && (text.byteAt(at) == ' ' || text.byteAt(at) == '\t') { at += 1 }
+    if at == text.length { break }
+    if text.byteAt(at) == ',' {
+      if read == 0 || comma { return Err("a `,` with no comparison before it") }
+      comma = true
+      at += 1
+      continue
+    }
+    let op = operatorAt(text, at)
+    at += op.length
+    while at < text.length && (text.byteAt(at) == ' ' || text.byteAt(at) == '\t') { at += 1 }
+    let start = at
+    while at < text.length && text.byteAt(at) != ' ' && text.byteAt(at) != '\t' && text.byteAt(at) != ',' { at += 1 }
+    let written = text.slice(start, to: at)
+    if written == "" { return Err(if op == "" { "a `,` with nothing after it" } else { "`${op}` needs a version after it" }) }
+    if written == "-" { return Err("hyphen ranges aren't read: write `>=1.0, <=2.0` for `1.0 - 2.0`") }
+    let version = readPartial(written, partial: true) else why { return Err("`${written}`: ${why}") }
+    for bound in try expand(op, version, written) { bounds.push(bound) }
+    read += 1
+    comma = false
+  }
+  if read == 0 { return Err(if comma { "a `,` with nothing after it" } else { "there's nothing between `||`s, or nothing at all: write `*` for any version" }) }
+  if comma { return Err("a `,` with nothing after it") }
+  return Ok(bounds.freeze())
+}
+
+fn operatorAt(text: string, at: int): string {
+  for op in [">=", "<=", ">", "<", "=", "^", "~"] {
+    if text.slice(at).startsWith(op) { return op }
+  }
+  return ""
+}
+
+// The bounds one comparison means. `None` numbers are filled in as the operator needs.
+fn expand(op: string, v: Partial, written: string): Result<List<Bound>, string> {
+  let major = v.major else {
+    if op == ">" || op == "<" { return Err("`${op}${written}` takes no version") }
+    return Ok([])
+  }
+  let exact = if let minor = v.minor, let patch = v.patch { Some(Version { major, minor, patch, prerelease: v.prerelease, build: "" }) } else { None }
+  let low = Version { major, minor: v.minor ?? 0, patch: v.patch ?? 0, prerelease: v.prerelease, build: "" }
+  // The first version past what's written, as `1.3.0` for `1.2`.
+  let next = if let minor = v.minor { at(major, minor + 1, 0) } else { at(major + 1, 0, 0) }
+  if op == "^" {
+    if major > 0 { return Ok([bound(.AtLeast, low), bound(.Below, at(major + 1, 0, 0))]) }
+    let minor = v.minor else { return Ok([bound(.Below, at(1, 0, 0))]) }
+    if minor > 0 { return Ok([bound(.AtLeast, low), bound(.Below, at(0, minor + 1, 0))]) }
+    let patch = v.patch else { return Ok([bound(.Below, at(0, 1, 0))]) }
+    return Ok([bound(.AtLeast, low), bound(.Below, at(0, 0, patch + 1))])
+  }
+  if op == "~" {
+    return Ok([bound(.AtLeast, low), bound(.Below, next)])
+  }
+  if let e = exact {
+    return Ok(match op {
+      ">" => [bound(.Above, e)]
+      ">=" => [bound(.AtLeast, e)]
+      "<" => [bound(.Below, e)]
+      "<=" => [bound(.AtMost, e)]
+      _ => [bound(.Exactly, e)]
+    })
+  }
+  return Ok(match op {
+    ">" => [bound(.AtLeast, next)]
+    ">=" => [bound(.AtLeast, low)]
+    "<" => [bound(.Below, low)]
+    "<=" => [bound(.Below, next)]
+    _ => [bound(.AtLeast, low), bound(.Below, next)]
+  })
+}
+
+fn at(major: int, minor: int, patch: int): Version { return Version { major, minor, patch, prerelease: "", build: "" } }
+fn bound(op: Op, version: Version): Bound { return Bound { op, version } }
+
+// What `any<Version>()` generates in a `sim test`: numbers from 0 up, and a prerelease and a build of up to three parts each, numbers or words of
+// letters, digits and `-`, so the simplest is `0.0.0`.
+test pub fn Version.any(c: Choices): Version {
+  return Version { major: c.number(0..=9223372036854775807), minor: c.number(0..=9223372036854775807), patch: c.number(0..=9223372036854775807), prerelease: anyParts(c, numbers: true), build: anyParts(c, numbers: false) }
+}
+
+test fn anyParts(c: Choices, numbers: bool): string {
+  let parts = MutList.empty<string>()
+  for _ in 0..c.number(0..=3) {
+    if numbers && c.coin() {
+      parts.push("${c.number(0..=9223372036854775807)}")
+    } else {
+      // A word starts with what isn't a digit, so it's never a number with a `0` in front.
+      let chars = MutList.empty<string>()
+      chars.push(c.choice(["a", "z", "A", "-"]) ?? "a")
+      for _ in 0..c.number(0..=7) { chars.push(c.choice(["a", "z", "A", "0", "9", "-"]) ?? "a") }
+      parts.push(chars.join(""))
+    }
+  }
+  return parts.join(".")
+}

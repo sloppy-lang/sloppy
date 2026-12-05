@@ -1,0 +1,410 @@
+// `import std/mail`'s tests. The first need nothing. The rest talk to fake_smtp.py, which tests/mail/test.sh starts and names in MAIL_PLAIN_PORT, MAIL_TLS_PORT,
+// MAIL_REFUSING_PORT, MAIL_CA and MAIL_DIR. The name each test gives in EHLO tells the server how to behave, as fake_smtp.py's SCENARIOS says.
+import std/html
+import std/json
+import std/mail
+import std/time
+import std/env
+import std/fs
+import std/format { Redacted }
+
+fn sample(): mail.Message {
+  return mail.Message {
+    from: mail.Address("Shop <shop@example.com>"),
+    to: [mail.Address("ada@example.com")],
+    bcc: [mail.Address("hidden@example.com")],
+    subject: "Hello",
+    text: "Line one\n.starts with a dot\n.\nlast",
+  }
+}
+
+fn address(text: string): Result<mail.Address> { return mail.Address(text) }
+
+fn rendered(message: mail.Message): string { return message.render().expect("it renders") }
+
+fn failed<T>(result: Result<T, mail.Failure>): mail.Failure { return result.err().expect("it failed") }
+
+test "addresses" {
+  cases {
+    text                                       | good
+    "ada@example.com"                          | true
+    "Ada Lovelace <ada@example.com>"           | true
+    "\"Lovelace, Ada\" <ada@example.com>"      | true
+    "Åsa Öberg <åsa@exämple.se>"               | true
+    "first.last+tag@sub.example.com"           | true
+    "ada@[127.0.0.1]"                          | true
+    "ada"                                      | false
+    "ada@"                                     | false
+    "@example.com"                             | false
+    "ada..lovelace@example.com"                | false
+    ".ada@example.com"                         | false
+    "ada@-example.com"                         | false
+    "ada@exa_mple.com"                         | false
+    "Ada <ada@example.com"                     | false
+    "Ada \"Q\" <ada@example.com>"              | false
+    "ada@example.com\r\nBcc: evil@example.com" | false
+    "Ada\n <ada@example.com>"                  | false
+    ""                                         | false
+  }
+  assert (mail.addressProblem(text) == None) == good
+  assert address(text).isOk() == good
+}
+
+test "an address's parts" {
+  let quoted = mail.Address("\"Lovelace, Ada\" <ada@example.com>")
+  assert quoted.email() == "ada@example.com"
+  assert quoted.name() == Some("Lovelace, Ada")
+  assert mail.Address("ada@example.com").name() == None
+  assert mail.Address("  Ada   <ada@example.com>  ").name() == Some("Ada")
+}
+
+test "a line break can't get into a header" {
+  let base = sample()
+  assert (base with { subject: "Hi\r\nBcc: evil@example.com" }).render().isErr()
+  assert (base with { subject: "Hi\nX: y" }).render().isErr()
+  assert (base with { headers: [("X-Tag", "a\r\nBcc: evil@example.com")] }).render().isErr()
+  assert (base with { headers: [("X-Tag: evil", "a")] }).render().isErr()
+  assert (base with { headers: [("Bcc", "evil@example.com")] }).render().isErr()
+  assert (base with { headers: [("content-type", "text/html")] }).render().isErr()
+  assert (base with { attachments: [mail.attachment("a\r\nX: y.pdf", "x")] }).render().isErr()
+  assert (base with { attachments: [mail.attachment("a.pdf", "x", contentType: "text/plain\r\nX: y")] }).render().isErr()
+  assert (base with { attachments: [mail.attachment("a.png", "x", inlineId: "a>\r\nX: y")] }).render().isErr()
+  assert (base with { messageId: "a@b>\r\nX: y" }).render().isErr()
+  assert (base with { to: [], bcc: [] }).render().isErr()
+  assert (base with { headers: [("X-Tag", "fine")] }).render().isOk()
+}
+
+test "what's rendered" {
+  let text = rendered(sample() with { cc: [mail.Address("\"Lovelace, Ada\" <ada2@example.com>")], replyTo: [mail.Address("help@example.com")] })
+  assert !text.contains("hidden@example.com")
+  assert !text.contains("Bcc")
+  assert text.contains("\r\nFrom: Shop <shop@example.com>\r\n")
+  assert text.contains("\r\nCc: \"Lovelace, Ada\" <ada2@example.com>\r\n")
+  assert text.contains("\r\nReply-To: help@example.com\r\n")
+  assert text.contains("\r\nSubject: Hello\r\n")
+  assert text.contains("\r\nMIME-Version: 1.0\r\n")
+  assert text.contains("@example.com>\r\n")
+  assert text.startsWith("Date: ")
+  assert !text.replace("\r\n", "").contains("\n")
+  assert !text.replace("\r\n", "").contains("\r")
+  assert text.endsWith("\r\n")
+  assert !text.contains("multipart")
+  assert text.contains("Content-Transfer-Encoding: 7bit")
+}
+
+test "its Date is RFC 5322's, in UTC" {
+  cases {
+    at                          | date
+    "2026-03-05T07:08:09Z"      | "Thu, 5 Mar 2026 07:08:09 +0000"
+    "2026-11-29T23:59:59.999Z"  | "Sun, 29 Nov 2026 23:59:59 +0000"
+    "2000-02-29T12:00:00+01:00" | "Tue, 29 Feb 2000 11:00:00 +0000"
+    "1999-12-31T00:00:00Z"      | "Fri, 31 Dec 1999 00:00:00 +0000"
+  }
+  let _ = time.TestClock.freeze(at: time.Instant.parse(at).expect("an instant"))
+  assert rendered(sample()).startsWith("Date: ${date}\r\n")
+}
+
+test "a Message-ID can be given" {
+  assert rendered(sample() with { messageId: "order-7@shop.example.com" }).contains("\r\nMessage-ID: <order-7@shop.example.com>\r\n")
+}
+
+test "a subject that isn't ASCII is encoded words on folded lines" {
+  let text = rendered(sample() with { subject: "Grüße aus Köln, ${"and a long subject ".repeat(8)}" })
+  assert text.contains("\r\nSubject: =?UTF-8?B?")
+  for line in text.split("\r\n") { assert line.length <= 78 }
+}
+
+test "a long subject is folded at its spaces" {
+  let subject = "word ".repeat(40).trim()
+  let text = rendered(sample() with { subject })
+  for line in text.split("\r\n") { assert line.length <= 78 }
+  assert text.replace("\r\n ", " ").contains("Subject: ${subject}\r\n")
+}
+
+test "a name that isn't ASCII is encoded" {
+  let text = rendered(sample() with { to: [mail.Address("Åsa Öberg <asa@example.se>")] })
+  assert text.contains("\r\nTo: =?UTF-8?B?w4VzYSDDlmJlcmc=?= <asa@example.se>\r\n")
+}
+
+test "a long line, or text that isn't ASCII, is quoted-printable" {
+  let long = rendered(sample() with { text: "a".repeat(2000) })
+  assert long.contains("Content-Transfer-Encoding: quoted-printable")
+  for line in long.split("\r\n") { assert line.length <= 78 }
+  let other = rendered(sample() with { text: "æøå = ok" })
+  assert other.contains("=C3=A6=C3=B8=C3=A5 =3D ok")
+  assert rendered(sample() with { text: "æøå" }).contains("quoted-printable")
+}
+
+test "with eightBit, text that isn't ASCII goes as it is" {
+  let text = (sample() with { text: "æøå" }).render(eightBit: true).expect("it renders")
+  assert text.contains("Content-Transfer-Encoding: 8bit")
+  assert text.contains("\r\n\r\næøå")
+}
+
+test "text and HTML are alternatives, and attachments come after" {
+  let both = rendered(sample() with { html: html.fragment("<p>${"<b>"}</p>") })
+  assert both.contains("Content-Type: multipart/alternative")
+  assert both.contains("<p>&lt;b&gt;</p>")
+  let page = rendered(sample() with { text: None, html: html.fragment("<p>hi</p>") })
+  assert !page.contains("multipart")
+  assert page.contains("Content-Type: text/html; charset=utf-8")
+  let attached = rendered(sample() with { attachments: [mail.attachment("report.pdf", "%PDF-".repeat(100))] })
+  assert attached.contains("Content-Type: multipart/mixed")
+  assert attached.contains("Content-Type: application/pdf; name=\"report.pdf\"")
+  assert attached.contains("Content-Disposition: attachment; filename=\"report.pdf\"")
+  for line in attached.split("\r\n") { assert line.length <= 78 }
+  let named = rendered(sample() with { attachments: [mail.attachment("Rapport for mai.pdf", "x"), mail.attachment("rapport-æ.pdf", "x")] })
+  assert named.contains("filename=\"Rapport for mai.pdf\"")
+  assert named.contains("filename*=utf-8''rapport-%C3%A6.pdf")
+}
+
+test "inline images go with the HTML" {
+  let text = rendered(sample() with { html: html.fragment("<img src=\"cid:logo\">"), attachments: [mail.attachment("logo.png", "PNG", inlineId: "logo")] })
+  assert text.contains("Content-Type: multipart/related")
+  assert text.contains("Content-ID: <logo>")
+  assert text.contains("Content-Disposition: inline; filename=\"logo.png\"")
+  assert !text.contains("multipart/mixed")
+}
+
+test "which failures are worth trying again" {
+  assert mail.retryable(mail.Refused { code: 451, text: "later" })
+  assert !mail.retryable(mail.Refused { code: 550, text: "no" })
+  assert mail.retryable(mail.TimedOut { host: "x", during: "y" })
+  assert !mail.retryable(mail.TlsFailed { host: "x", why: "y" })
+  assert !mail.retryable(mail.AuthFailed { code: None, text: "y" })
+  assert "${mail.Refused { code: 550, text: "5.1.1 no such user" }}" == "the mail server refused it: 550 5.1.1 no such user"
+}
+
+type Fake = { plain: int, tls: int, refusing: int, ca: string, dir: string }
+
+fn fake(): Fake? {
+  let plain = env.get("MAIL_PLAIN_PORT")?.toInt() else { return None }
+  let tls = env.get("MAIL_TLS_PORT")?.toInt() else { return None }
+  let refusing = env.get("MAIL_REFUSING_PORT")?.toInt() else { return None }
+  let ca = env.get("MAIL_CA") else { return None }
+  let dir = env.get("MAIL_DIR") else { return None }
+  return Fake { plain, tls, refusing, ca, dir }
+}
+
+type Attached = { name: string?, contentType: string, size: int, inline: string? }
+type Received = {
+  from: string,
+  params: List<string>,
+  rcpt: List<string>,
+  data: string,
+  tls: bool,
+  auth: string?,
+  headers: List<string>,
+  subject: string,
+  text: string?,
+  html: string?,
+  attachments: List<Attached>,
+  defects: List<string>,
+}
+
+fn Fake.received(self, scenario: string): List<Received> {
+  let text = fs.readText("${self.dir}/${scenario}.json") ?? "[]"
+  return json.decode<List<Received>>(text).expect("the fake server's record")
+}
+
+fn Fake.said(self, scenario: string): List<string> { return (fs.readText("${self.dir}/${scenario}.log") ?? "").lines() }
+
+fn Fake.starting(self, scenario: string, login: mail.Login? = None): mail.Client {
+  return mail.client("localhost", security: .StartTls(mail.caFile(self.ca)), port: self.plain, login: login, helo: scenario, timeout: Duration.seconds(5))
+}
+
+fn Fake.plainly(self, scenario: string, login: mail.Login? = None): mail.Client {
+  return mail.client("localhost", security: .Plain, port: self.plain, login: login, helo: scenario, timeout: Duration.seconds(5))
+}
+
+fn ada(): mail.Login { return .Password { user: "ada", password: Redacted.new("secret") } }
+
+test "STARTTLS, a login and a message" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  let sent = f.starting("basic-starttls", login: ada()).send(sample()).expect("it's sent")
+  assert sent.reply == "2.0.0 queued as Q1"
+  let got = f.received("basic-starttls")
+  assert got.length == 1
+  let first = got[0]
+  assert first.tls
+  assert first.auth == Some("PLAIN ada")
+  assert first.from == "shop@example.com"
+  assert first.rcpt == ["ada@example.com", "hidden@example.com"]
+  assert !first.data.contains("hidden")
+  assert first.text?.trimEnd() == Some("Line one\n.starts with a dot\n.\nlast")
+  assert first.subject == "Hello"
+  assert first.defects == []
+  assert first.data.contains("Message-ID: <${sent.messageId}>")
+  assert first.params.any(p => p.startsWith("SIZE="))
+  assert first.params.contains("BODY=8BITMIME")
+  assert f.said("basic-starttls").count(line => line.startsWith("EHLO")) == 2
+}
+
+test "TLS from the start" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  let client = mail.client("localhost", security: .Tls(mail.caFile(f.ca)), port: f.tls, login: ada(), helo: "basic-implicit")
+  let _ = client.send(sample()).expect("it's sent")
+  assert f.received("basic-implicit")[0].tls
+  assert client.check().isOk()
+}
+
+test "what a reader makes of it" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  let message = sample() with {
+    subject: "Grüße — ${"a long subject ".repeat(6)}",
+    text: "Plain æøå\n${"x".repeat(1200)}",
+    html: html.fragment("<p>Hi <img src=\"cid:logo\"></p>"),
+    attachments: [mail.attachment("rapport-æ.pdf", "%PDF".repeat(500)), mail.attachment("logo.png", "PNG!", inlineId: "logo")],
+  }
+  let _ = f.starting("basic-reader").send(message).expect("it's sent")
+  let got = f.received("basic-reader")[0]
+  assert got.subject == message.subject
+  assert got.text?.trimEnd() == message.text
+  assert got.html?.trimEnd() == Some("<p>Hi <img src=\"cid:logo\"></p>")
+  assert got.attachments.map(a => a.name ?? "") == ["logo.png", "rapport-æ.pdf"]
+  assert got.attachments.map(a => a.size) == [4, 2000]
+  assert got.attachments[0].inline == Some("<logo>")
+  assert got.defects == []
+}
+
+test "certificates are checked" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  let untrusted = mail.client("localhost", security: .StartTls(mail.systemCerts()), port: f.plain, helo: "untrusted").send(sample())
+  assert failed(untrusted) is mail.TlsFailed
+  assert "${failed(untrusted)}".contains("certificate")
+  let wrongName = mail.client("127.0.0.1", security: .Tls(mail.caFile(f.ca)), port: f.tls, helo: "wrong-name").send(sample())
+  assert failed(wrongName) is mail.TlsFailed
+  assert f.received("untrusted") == [] && f.received("wrong-name") == []
+}
+
+test "STARTTLS that isn't there sends nothing" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  let missing = f.starting("nostarttls", login: ada()).send(sample())
+  assert failed(missing) is mail.TlsFailed
+  let refused = f.starting("starttls-refused", login: ada()).send(sample())
+  assert failed(refused) is mail.TlsFailed
+  assert "${failed(refused)}".contains("454")
+  let injected = f.starting("injected", login: ada()).send(sample())
+  assert failed(injected) is mail.TlsFailed
+  assert "${failed(injected)}".contains("before TLS")
+  for scenario in ["nostarttls", "starttls-refused", "injected"] {
+    assert !f.said(scenario).any(line => line.startsWith("MAIL") || line.startsWith("AUTH"))
+  }
+}
+
+test "a login needs TLS unless it's allowed" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  let refused = f.plainly("plain-login", login: ada()).send(sample())
+  assert failed(refused) is mail.TlsFailed
+  assert !f.said("plain-login").any(line => line.startsWith("AUTH"))
+  let allowed = f.plainly("plain-allowed", login: ada()) with { loginWithoutTls: true }
+  let _ = allowed.send(sample()).expect("it's sent")
+  assert f.received("plain-allowed")[0].auth == Some("PLAIN ada")
+  assert !f.received("plain-allowed")[0].tls
+}
+
+test "logging in" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  let _ = f.starting("login-only", login: ada()).send(sample()).expect("it's sent with LOGIN")
+  assert f.received("login-only")[0].auth == Some("LOGIN ada")
+  let wrong = f.starting("wrong-password", login: .Password { user: "ada", password: Redacted.new("guess") }).send(sample())
+  assert wrong == Err(mail.AuthFailed { code: Some(535), text: "5.7.8 wrong password" })
+  let _ = f.starting("oauth", login: .OAuth2 { user: "ada", token: Redacted.new("good-token") }).send(sample()).expect("it's sent with XOAUTH2")
+  assert f.received("oauth")[0].auth == Some("XOAUTH2 ada")
+  let badToken = f.starting("oauth-bad", login: .OAuth2 { user: "ada", token: Redacted.new("old-token") }).send(sample())
+  assert failed(badToken) is mail.AuthFailed
+  assert "${failed(badToken)}".contains("535") && "${failed(badToken)}".contains("401")
+  let none = f.starting("no-auth", login: ada()).send(sample())
+  assert failed(none) is mail.AuthFailed
+  assert f.received("wrong-password") == [] && f.received("oauth-bad") == [] && f.received("no-auth") == []
+  assert !"${debug(f.starting("x", login: ada()))}".contains("secret")
+}
+
+test "an old server that only knows HELO" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  let _ = f.plainly("ehlo-refused").send(sample()).expect("it's sent")
+  assert f.said("ehlo-refused").any(line => line.startsWith("HELO"))
+  assert f.received("ehlo-refused")[0].params == []
+}
+
+test "refusals" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  let withNobody = sample() with { to: [mail.Address("ada@example.com"), mail.Address("nobody@example.com")] }
+  let recipient = f.plainly("rcpt-refused").send(withNobody)
+  assert recipient == Err(mail.Refused { code: 550, text: "<nobody@example.com>: 5.1.1 no such user" })
+  assert f.received("rcpt-refused") == []
+  assert f.said("rcpt-refused").contains("RSET")
+  let lines = f.plainly("multiline-error").send(withNobody)
+  assert lines == Err(mail.Refused { code: 550, text: "<nobody@example.com>: 5.1.1 no such user 5.1.1 not here 5.1.1 not anywhere" })
+  let later = f.plainly("temp").send(sample())
+  assert later == Err(mail.Refused { code: 451, text: "4.3.0 try again later" })
+  assert mail.retryable(later.err().expect("refused"))
+  let spam = f.plainly("data-refused").send(sample())
+  assert spam == Err(mail.Refused { code: 554, text: "5.7.1 that looks like spam" })
+  assert !mail.retryable(spam.err().expect("refused"))
+  let greeting = mail.client("localhost", security: .Plain, port: f.refusing).send(sample())
+  assert greeting == Err(mail.Refused { code: 554, text: "5.3.2 not today" })
+  assert mail.client("localhost", security: .Plain, port: f.refusing).check().isErr()
+}
+
+test "a message larger than the server takes isn't sent" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  let big = f.plainly("small").send(sample())
+  assert failed(big) is mail.TooLarge
+  assert !f.said("small").any(line => line.startsWith("MAIL"))
+}
+
+test "8BITMIME and SMTPUTF8 where they're offered" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  let message = sample() with { text: "æøå", to: [mail.Address("åsa@exämple.se")] }
+  let _ = f.plainly("basic-utf8").send(message).expect("it's sent")
+  let got = f.received("basic-utf8")[0]
+  assert got.params.contains("SMTPUTF8") && got.params.contains("BODY=8BITMIME")
+  assert got.rcpt == ["åsa@exämple.se", "hidden@example.com"]
+  assert got.data.contains("Content-Transfer-Encoding: 8bit")
+  assert got.text?.trimEnd() == Some("æøå")
+  let refused = f.plainly("no8bit").send(message)
+  assert failed(refused) is mail.Invalid
+  let _ = f.plainly("no8bit").send(sample() with { text: "æøå" }).expect("it's sent")
+  let old = f.received("no8bit")[0]
+  assert old.params.all(p => p.startsWith("SIZE="))
+  assert old.data.contains("quoted-printable")
+  assert old.text?.trimEnd() == Some("æøå")
+}
+
+test "a server that breaks off" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  assert failed(f.plainly("bad-reply").send(sample())) is mail.Broken
+  assert f.plainly("unicode-reply").send(sample()) == Err(mail.Broken { host: "localhost", why: "the server said `25é hello` after MAIL FROM, which isn't an SMTP reply" })
+  assert failed(f.plainly("hangup").send(sample())) is mail.Broken
+  let slow = f.plainly("slow") with { timeout: Duration.millis(300) }
+  let waited = slow.send(sample())
+  assert waited == Err(mail.TimedOut { host: "localhost", during: "after MAIL FROM" })
+  assert mail.retryable(waited.err().expect("timed out"))
+  let nothing = mail.client("127.0.0.1", security: .Plain, port: 1).send(sample())
+  assert failed(nothing) is mail.Unreachable
+  assert mail.client("127.0.0.1", security: .Plain, port: 1).check().isErr()
+  let none = mail.client("127.0.0.1", security: .Plain, port: 1).sendAll([sample(), sample()])
+  assert none.length == 2 && none.all(r => r.isErr())
+}
+
+test "many over one connection" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  let three = [sample(), sample() with { subject: "two" }, sample() with { subject: "three" }]
+  let results = f.starting("basic-many", login: ada()).sendAll(three)
+  assert results.all(r => r.isOk())
+  assert f.received("basic-many").map(r => r.subject) == ["Hello", "two", "three"]
+  assert f.said("basic-many").count(line => line.startsWith("EHLO")) == 2
+  let closing = f.plainly("close-421").sendAll(three.add(sample() with { to: [], bcc: [] }))
+  assert closing[0].isOk() && closing[2].isOk()
+  assert closing[1] == Err(mail.Refused { code: 421, text: "4.7.0 one at a time" })
+  assert failed(closing[3]) is mail.Invalid
+  assert f.received("close-421").length == 2
+}
+
+test "check" {
+  let f = fake() else { skip "no fake server: tests/mail/test.sh starts one" }
+  assert f.starting("basic-check", login: ada()).check().isOk()
+  assert !f.said("basic-check").any(line => line.startsWith("AUTH") || line.startsWith("MAIL"))
+  assert f.said("basic-check").contains("QUIT")
+}

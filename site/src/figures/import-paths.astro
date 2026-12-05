@@ -1,0 +1,30 @@
+---
+// packages.mdx, "Where an import looks": the three places a path can lead, by how it starts. Checked against `sloppy reference`, the
+// bookshop sample, its exports error, and a `src/shelving` beside `deps: { shelving: ... }`, which is refused at the dependency's name.
+import Arrow from "./Arrow.astro";
+import Box from "./Box.astro";
+import T from "./T.astro";
+---
+
+{/* One path, three ways. */}
+<T x={0} y={128} text="an `import`" kind="name" />
+<path class="rule" d="M80 124 H96" />
+<Arrow points={[[96, 124], [96, 44], [270, 44]]} />
+<Arrow points={[[96, 124], [270, 124]]} />
+<Arrow points={[[96, 124], [96, 212], [270, 212]]} />
+<T x={108} y={36} text="starts with `std/`" />
+<T x={108} y={116} text="starts with a `deps` name" />
+<T x={108} y={204} text="anything else" />
+
+{/* Where each leads, with an import of each kind from the page. */}
+<Box x={274} y={30} w={212} h={28} text="a standard library" />
+<T x={500} y={48} text="`import std/time`" />
+
+<Box x={274} y={100} w={212} h={48} text={"that project's package, if its\n`exports` lists it"} />
+<T x={500} y={128} text="`import shelving/shelf`" />
+<T x={274} y={168} text="a git one is read from `vendor/`" kind="muted" />
+
+<Box x={274} y={188} w={212} h={48} text={"this project's package, in `src/`\nor where `source:` says"} />
+<T x={500} y={216} text="`import catalog`" />
+
+<T x={0} y={268} text="A name in `deps` can't also be a package of this project's." kind="muted" />

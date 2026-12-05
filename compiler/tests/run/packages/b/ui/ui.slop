@@ -1,0 +1,9 @@
+// The same words as in `a/ui`, in the Sloppy and the C, for a different thing.
+link "util.c"
+extern "util.h" {
+  fn b_native(): int
+}
+
+pub type Widget = { size: int }
+pub fn label(): string { return "from b" }
+pub fn native(): int { return b_native() }

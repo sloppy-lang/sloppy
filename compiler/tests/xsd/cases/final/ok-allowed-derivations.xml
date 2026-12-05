@@ -1,0 +1,6 @@
+<root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <head><a>x</a></head>
+  <member/>
+  <head xsi:type="StillRestricted"/>
+  <n>9</n>
+</root>

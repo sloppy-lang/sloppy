@@ -1,0 +1,25 @@
+import std/fetch
+import std/http
+import std/resilience
+import std/tasks { Cancel, Cancelled }
+
+// Made once in `main`, and given to every handler.
+type Payments = { client: fetch.Client, breaker: resilience.Breaker, slots: resilience.Bulkhead, url: string }
+
+fn price(p: Payments): Result<fetch.Response, fetch.Failure | Cancelled | resilience.BulkheadFull | resilience.BreakerOpen> {
+  let policy = resilience.backoff(Duration.millis(200), retries: 3, max: Duration.seconds(2))
+  return resilience.retry(policy, () => p.breaker.run(() => p.slots.run(() => Cancel.after(Duration.seconds(2)).run(() => p.client.get(p.url)))), when: e => !(e is resilience.BreakerOpen))
+}
+
+fn main(): Result<void> {
+  let payments = Payments {
+    client: fetch.client(),
+    breaker: resilience.breaker("payments", opensAt: .Rate(0.5), window: 20, openFor: Duration.seconds(30)),
+    slots: resilience.bulkhead("payments", max: 20, wait: Duration.millis(50)),
+    url: "http://127.0.0.1:9000/price",
+  }
+  return http.app()
+    .get("/price", _ => if let Ok(res) = price(payments) { http.text(res.text()) } else { http.text("no price yet") })
+    .health("/readyz", checks: [http.check("payments", () => payments.breaker.check())])
+    .listen("127.0.0.1", 8080)
+}

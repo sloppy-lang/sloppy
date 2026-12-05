@@ -1,0 +1,4 @@
+<!-- wrong: hex: a space between bytes -->
+<root xmlns:p="urn:example:p">
+  <hex>0A 0B</hex>
+</root>

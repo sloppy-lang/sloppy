@@ -1,0 +1,35 @@
+<root>
+  <code>abc</code>
+  <code> a </code>
+  <code>&lt;&amp;&gt;</code>
+  <code><![CDATA[<&>]]></code>
+  <at-least>abc</at-least>
+  <at-least>abcdefghij</at-least>
+  <at-most></at-most>
+  <at-most>a</at-most>
+  <at-most>abc</at-most>
+  <between>ab</between>
+  <between>abcd</between>
+  <trimmed>abcde</trimmed>
+  <trimmed>   a b   </trimmed>
+  <trimmed>
+  abcde
+</trimmed>
+  <hex>0AFF</hex>
+  <hex>cafe</hex>
+  <hex-range>0A</hex-range>
+  <hex-range>0AFF</hex-range>
+  <base64>QUJD</base64>
+  <base64>AAAA</base64>
+  <base64>QU JD</base64>
+  <base64-range>QQ==</base64-range>
+  <base64-range>QUJDRA==</base64-range>
+  <pair>1 2</pair>
+  <pair>  10 
+ 20  </pair>
+  <pair>1000000 2000000</pair>
+  <where>http://example.com/a</where>
+  <where></where>
+  <label>ab</label>
+  <label>abc</label>
+</root>

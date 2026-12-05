@@ -1,0 +1,4 @@
+<!-- wrong: punctuation: a plus sign, which is a symbol and not punctuation -->
+<root>
+  <punctuation>.+</punctuation>
+</root>

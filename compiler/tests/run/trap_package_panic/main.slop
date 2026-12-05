@@ -1,0 +1,9 @@
+// A panic in a package reports the package's file, and its line.
+import deep/inner
+
+fn main() {
+  print("before") // expect: before
+  print("${inner.divide(1, 0)}")
+}
+// expect-exit: 101
+// expect-stderr: deep/inner/maths.slop:5

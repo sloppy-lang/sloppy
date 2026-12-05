@@ -1,0 +1,8 @@
+// One directory reached by two names is one package, so its types are one type.
+import real
+import alias
+
+fn main() {
+  let a: real.Thing = alias.make()
+  print("${a.n}") // expect: 1
+}

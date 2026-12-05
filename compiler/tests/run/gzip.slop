@@ -1,0 +1,92 @@
+// `import std/gzip`, against what the `gzip` program makes.
+import std/gzip
+import std/process
+import std/fs
+import std/tasks { Atom }
+
+fn show(what: string, result: Result<Bytes, gzip.Failure>) {
+  match result {
+    Ok(bytes) => print("${what}: ${bytes.length} bytes")
+    Err(p: gzip.TooLarge) => print("${what}: ${p}")
+    Err(p: gzip.Invalid) => print("${what}: ${p}")
+  }
+}
+
+fn main(): Result<void> {
+  let root = "/tmp/sloppy-gzip-test-${try process.text(["sh", "-c", "echo $PPID"])}"
+  try fs.mkdir(root)
+  let sample = "${root}/sample"
+  // Compressible and not, so that every kind of block turns up.
+  let _ = try process.run(["sh", "-c", "(seq 1 40000; head -c 70000 /dev/urandom; seq 40000 -1 1) > ${sample}"])
+  let original = try fs.readBytes(sample)
+  for level in ["-1", "-6", "-9"] {
+    let packed = "${root}/packed${level}"
+    let _ = try process.run(["sh", "-c", "gzip ${level} -c ${sample} > ${packed}"])
+    match gzip.decompress(try fs.readBytes(packed), maxBytes: 100000000) {
+      Ok(back) => print("level ${level}: the same: ${back == original}")
+      Err(p) => print("level ${level}: ${p}")
+    }
+  }
+
+  let two = "${root}/two"
+  let _ = try process.run(["sh", "-c", "(printf one | gzip; printf two | gzip) > ${two}"])
+  print("two members: ${(try gzip.decompress(try fs.readBytes(two), maxBytes: 100).mapErr(p => Error("${p}"))).toText() ?? "?"}")
+  let named = "${root}/named.txt"
+  let _ = try process.run(["sh", "-c", "printf text > ${named}; gzip -k ${named}"])
+  print("with a name in it: ${(try gzip.decompress(try fs.readBytes("${named}.gz"), maxBytes: 100).mapErr(p => Error("${p}"))).toText() ?? "?"}")
+
+  let hello = [31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 203, 72, 205, 201, 201, 87, 72, 43, 202, 207, 85, 72, 175, 202, 44, 0, 0, 100, 170, 142, 181, 15, 0, 0, 0]
+  let empty = [31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  show("hello", gzip.decompress(Bytes.new(hello), maxBytes: 15))
+  show("one too few allowed", gzip.decompress(Bytes.new(hello), maxBytes: 14))
+  show("empty", gzip.decompress(Bytes.new(empty), maxBytes: 0))
+  show("nothing", gzip.decompress(Bytes.new([]), maxBytes: 10))
+  show("not gzip", gzip.decompress("this is just some text, and long enough".toBytes(), maxBytes: 100))
+  show("cut short", gzip.decompress(Bytes.new(hello.take(25)), maxBytes: 100))
+  show("a bad checksum", gzip.decompress(Bytes.new(hello.take(30).add(180).concat(hello.drop(31))), maxBytes: 100))
+  show("a bad length", gzip.decompress(Bytes.new(hello.take(31).add(14).concat(hello.drop(32))), maxBytes: 100))
+  show("garbage after", gzip.decompress(Bytes.new(hello.add(0).concat(hello)), maxBytes: 100))
+  show("another method", gzip.decompress(Bytes.new(hello.take(2).add(7).concat(hello.drop(3))), maxBytes: 100))
+
+  // A file made to expand, against what it's allowed to come to.
+  let bomb = "${root}/bomb"
+  let _ = try process.run(["sh", "-c", "head -c 50000000 /dev/zero | gzip -9 > ${bomb}"])
+  let small = try fs.readBytes(bomb)
+  print("the bomb is small: ${small.length < 60000}")
+  show("the bomb", gzip.decompress(small, maxBytes: 1000000))
+
+  // Something else goes on while a big one is undone.
+  let ticks = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      for _ in 0..3 {
+        yield()
+        ticks.update(n => n + 1)
+      }
+    })
+    let done = gzip.decompress(small, maxBytes: 60000000).ok()?.length ?? 0
+    print("undone: ${done}, and the other task finished by then: ${ticks.get() == 3}")
+  }
+
+  let _ = try process.run(["rm", "-rf", root])
+  return Ok()
+}
+
+// expect: level -1: the same: true
+// expect: level -6: the same: true
+// expect: level -9: the same: true
+// expect: two members: onetwo
+// expect: with a name in it: text
+// expect: hello: 15 bytes
+// expect: one too few allowed: it comes to more than 14 bytes, which is the `maxBytes` it was given: `gzip.decompress(data, maxBytes: ...)` takes more
+// expect: empty: 0 bytes
+// expect: nothing: it isn't gzip
+// expect: not gzip: it isn't gzip
+// expect: cut short: it ends too soon
+// expect: a bad checksum: its checksum is wrong
+// expect: a bad length: its length is wrong
+// expect: garbage after: it isn't gzip
+// expect: another method: it's compressed some way other than deflate
+// expect: the bomb is small: true
+// expect: the bomb: it comes to more than 1000000 bytes, which is the `maxBytes` it was given: `gzip.decompress(data, maxBytes: ...)` takes more
+// expect: undone: 50000000, and the other task finished by then: true

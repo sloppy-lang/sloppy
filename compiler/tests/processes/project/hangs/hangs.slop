@@ -1,0 +1,9 @@
+link "../../support.c"
+
+extern "../../support.h" {
+  fn proc_hang()
+}
+
+test "this one never ends" {
+  proc_hang()
+}

@@ -1,0 +1,45 @@
+import std/http { HttpError, Request }
+import std/openapi
+import std/fs
+
+type SiteId(int) where self > 0
+type SitePath: Marshal = { id: SiteId }
+type NewSite: Marshal = { name: string }
+// A place that holds stock.
+type Site: Marshal = { id: SiteId, name: string }
+type Session = { user: string }
+
+type Unauthorized: Marshal, HttpError = {}
+type NoSuchSite: Marshal, HttpError = { id: SiteId }
+
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+fn NoSuchSite.status(self): http.Status { return .NotFound }
+fn NoSuchSite.code(self) { return "no_such_site" }
+
+fn auth(request: Request): Result<Session, Unauthorized> {
+  let user = request.header("X-User") else { return Err(Unauthorized {}) }
+  return Ok(Session { user })
+}
+
+fn routes(): http.Api<void> {
+  return http.api()
+    .get("/health", _ => Ok("ok"))
+    .group("Sites", prefix: "/sites") { g => g
+      .describe("Places that hold stock.")
+      .guard(auth, scheme: openapi.header("X-User"))
+      .get<Path = SitePath>("/:id", req => {
+        if req.path.id.value == 404 { return Err(NoSuchSite { id: req.path.id }) }
+        return Ok(Site { id: req.path.id, name: req.ctx.user })
+      }).about(summary: "One site")
+      .post<Body = NewSite>("/", req => Ok(http.created(Site { id: SiteId(7), name: req.body.name })))
+    }
+}
+
+fn main(args: List<string>): Result<void> {
+  let api = routes()
+  let docs = openapi.document(api, title: "Shop", version: "1.0.0")
+  // So a TypeScript build can have it without starting anything: `sloppy run shop.slop openapi.json`.
+  if let path = args.first() { return fs.writeText(path, docs) }
+  return api.plain("GET", "/openapi.json", _ => http.rawJson(docs)).listen("127.0.0.1", 8080)
+}

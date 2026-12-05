@@ -1,0 +1,52 @@
+import std/fetch
+import std/http
+import std/json
+
+type Book = { id: int, title: string, firstPrinted: int? }
+type NewBook = { title: string }
+
+fn shop() {
+  return http.app()
+    .get("/books/1", _ => http.rawJson(`{"id": 1, "title": "Emma", "first_printed": 1815}`))
+    .post("/books", req => http.status(.Created, req.body()))
+    .get("/slow", _ => {
+      sleep(Duration.millis(400))
+      return "late"
+    })
+}
+
+fn ask(base: string): Result<void, fetch.Failure> {
+  let client = fetch.client(timeout: Duration.millis(100))
+  let api = json.format(casing: .SnakeCase)
+
+  let found = try client.get("${base}/books/1", headers: [("Accept", "application/json")])
+  print("${found.status} ${found.header("Content-Type") ?? ""}")
+  print("${try api.decode<Book>(found.text())}")
+
+  let missing = try client.get("${base}/books/2")
+  print("${missing.status}, ok: ${missing.ok()}")
+
+  let made = try client.post("${base}/books", json: NewBook { title: "Dune" })
+  print("${made.status} ${try made.json<NewBook>()}")
+
+  match client.get("${base}/slow") {
+    Ok(late) => print("${late.status}")
+    Err(e) => match e {
+      t: fetch.TimedOut => print("gave up after ${t.limit.toShortString()}, while ${t.stage}")
+      _ => print("failed: ${e}")
+    }
+  }
+  if let Err(e) = client.get("http://127.0.0.1:1/") { print("${e}") }
+  if let Err(e) = client.get("https://127.0.0.1:1/") { print("${e}") }
+  return Ok()
+}
+
+fn main(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0)
+  scope s {
+    s.spawn(() => shop().serve(server))
+    try ask("http://127.0.0.1:${server.port}").context("asking the shop")
+    server.stop()
+  }
+  return Ok()
+}

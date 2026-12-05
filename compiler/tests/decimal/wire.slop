@@ -1,0 +1,189 @@
+// `Decimal` on the wire: text by default, numbers read from their text, `decimalForm: .Number`, `json.Number` through a view, OpenAPI, and the other
+// formats that read it from text.
+import std/config
+import std/csv
+import std/decimal { Decimal }
+import std/format
+import std/http
+import std/json
+import std/openapi
+import std/toml
+import std/yaml
+import std/collections { Map }
+import std/env
+import std/uuid { Uuid }
+import std/fs
+
+type Line: Marshal = { sku: string, price: Decimal, qty: int }
+type Order: Marshal = { lines: List<Line>, total: Decimal, discount: Decimal? = None }
+type LineOut = view Line { sku, price = priceNumber }
+fn Line.priceNumber(self): json.Number { return json.Number(self.price) }
+type Prices: Marshal = { byName: Map<string, Decimal>, bySize: Map<Decimal, string> }
+type Settings: Marshal = { rate: Decimal = 0.25, limit: Decimal }
+
+let LONG = "12345678901234567890.123456789012345678901234567890"
+
+fn line(price: Decimal): Line { return Line { sku: "a", price, qty: 2 } }
+
+fn problems<T>(result: Result<T, format.Problems>): string {
+  return match result {
+    Ok(_) => "none"
+    Err(found) => found.toString()
+  }
+}
+
+test "JSON writes text with every place, and reads it back" {
+  let order = Order { lines: [line(12.50), line(0.001)], total: 12.501 }
+  let text = json.encode(order)
+  assert text == "{\"lines\":[{\"sku\":\"a\",\"price\":\"12.50\",\"qty\":2},{\"sku\":\"a\",\"price\":\"0.001\",\"qty\":2}],\"total\":\"12.501\",\"discount\":null}"
+  let back = json.decode<Order>(text).expect("reads")
+  assert back == order
+  assert "${back.lines[0].price}" == "12.50"
+  // A `json.Value` holds it as text, and its `decode` reads it the long way.
+  let value = json.decode<json.Value>(text).expect("reads")
+  assert value.get("total")?.asString() == Some("12.501")
+  assert value.decode<Order>().expect("decodes") == order
+}
+
+test "a number is read from its text, never through a float" {
+  let read = json.decode<Line>("{\"sku\":\"a\",\"price\":${LONG},\"qty\":1}").expect("reads")
+  assert "${read.price}" == LONG
+  assert read.price.scale == 30
+  let small = json.decode<Line>("{\"sku\":\"a\",\"price\":0.1,\"qty\":1}").expect("reads")
+  assert small.price == Decimal.parse("0.1").expect("parses") && "${small.price}" == "0.1"
+  let exp = json.decode<Line>("{\"sku\":\"a\",\"price\":1.50e-3,\"qty\":1}").expect("reads")
+  assert "${exp.price}" == "0.00150"
+  // The long way, after another field is wrong, reads it the same.
+  let both = json.decode<List<Line>>("[{\"sku\":\"a\",\"price\":${LONG},\"qty\":1},{\"sku\":\"b\",\"price\":2,\"qty\":\"x\"}]")
+  assert problems(both) == "[1].qty: this has to be a whole number, and it's text"
+  let value = json.parse("{\"sku\":\"a\",\"price\":${LONG},\"qty\":1}").expect("parses")
+  assert "${value.decode<Line>().expect("decodes").price}" == LONG
+}
+
+test "bad input says where" {
+  assert problems(json.decode<Line>("{\"sku\":\"a\",\"price\":\"12,50\",\"qty\":1}")) == "price: `12,50` isn't a decimal number"
+  assert problems(json.decode<Order>("{\"lines\":[{\"sku\":\"a\",\"price\":true,\"qty\":1}],\"total\":\"1\"}")) == "lines[0].price: this has to be a decimal number, as text or a number, and it's true or false"
+  assert problems(json.decode<Order>("{\"lines\":[]}")) == "total: this has to be there, as a decimal number, as text or a number"
+  assert problems(json.decode<Line>("{\"sku\":\"a\",\"price\":\"NaN\",\"qty\":1}")) == "price: `NaN` isn't a decimal number"
+  assert problems(json.decode<Line>("{\"sku\":\"a\",\"price\":1e999999,\"qty\":1}")) == "price: `1e999999` is past the limits of a `Decimal`: 131072 digits before the point and 16383 after"
+  assert problems(json.decode<Line>("{\"sku\":\"a\",\"price\":\"\",\"qty\":1}")) == "price: `` isn't a decimal number"
+  let pointed = json.decode<Order>("{\"lines\":[{\"sku\":\"a\",\"price\":\"x\",\"qty\":1}],\"total\":\"1\"}", pathForm: .Pointer)
+  assert problems(pointed) == "/lines/0/price: `x` isn't a decimal number"
+}
+
+test "decimalForm: .Number writes numbers, and still reads text" {
+  let numbers = json.format(decimalForm: .Number)
+  let order = Order { lines: [line(12.50)], total: 12.50, discount: Some(-0.5) }
+  let text = numbers.encode(order)
+  assert text == "{\"lines\":[{\"sku\":\"a\",\"price\":12.50,\"qty\":2}],\"total\":12.50,\"discount\":-0.5}"
+  assert numbers.decode<Order>(text).expect("reads") == order
+  assert numbers.decode<Order>(json.encode(order)).expect("reads") == order
+  let snake = json.format(casing: .SnakeCase, decimalForm: .Number)
+  assert snake.encode(Prices { byName: Map.empty().put("x", 1.10), bySize: Map.empty().put(2.5, "big") }) == "{\"by_name\":{\"x\":1.10},\"by_size\":{\"2.5\":\"big\"}}"
+  assert json.format().encode(order) == json.encode(order)
+}
+
+test "json.Number through a view writes one field as a number" {
+  let out = LineOut.from(line(12.50))
+  assert json.encode(out) == "{\"sku\":\"a\",\"price\":12.50}"
+  assert json.encode([out]) == "[{\"sku\":\"a\",\"price\":12.50}]"
+  assert json.decode<json.Number>("\"3.10\"").expect("reads").value == Decimal.parse("3.10").expect("parses")
+  assert json.decode<json.Number>("3.10").expect("reads").value.scale == 2
+  assert problems(json.decode<json.Number>("[]")) == "this has to be a decimal number"
+}
+
+test "a map's keys can be decimals, as they're text" {
+  let prices = Prices { byName: Map.empty().put("x", 1.10), bySize: Map.empty().put(2.5, "big").put(10, "huge") }
+  let text = json.encode(prices)
+  assert text == "{\"byName\":{\"x\":\"1.10\"},\"bySize\":{\"2.5\":\"big\",\"10\":\"huge\"}}"
+  assert json.decode<Prices>(text).expect("reads") == prices
+}
+
+test "asDecimal reads a number or text from what was written" {
+  let v = json.parse("{\"a\": 1.10, \"b\": \"2.50\", \"c\": true, \"d\": ${LONG}, \"e\": \"x\"}").expect("parses")
+  assert v.get("a")?.asDecimal() == Some(Decimal.parse("1.10").expect("parses"))
+  assert "${v.get("a")?.asDecimal() ?? 0}" == "1.10"
+  assert "${v.get("b")?.asDecimal() ?? 0}" == "2.50"
+  assert v.get("c")?.asDecimal() == None
+  assert "${v.get("d")?.asDecimal() ?? 0}" == LONG
+  assert v.get("e")?.asDecimal() == None
+  assert v.get("missing")?.asDecimal() == None
+}
+
+test "TOML keeps a float's text, so decode reads it exactly" {
+  let text = "limit = 12.50\nrate = 1_000.000_1\n"
+  let s = toml.decode<Settings>(text).expect("reads")
+  assert "${s.limit} ${s.rate}" == "12.50 1000.0001"
+  let long = toml.decode<Settings>("limit = ${LONG}\n").expect("reads")
+  assert "${long.limit} ${long.rate}" == "${LONG} 0.25"
+  assert "${toml.decode<Settings>("limit = +5e-2\n").expect("reads").limit}" == "0.05"
+  assert "${toml.decode<Settings>("limit = \"7.10\"\n").expect("reads").limit}" == "7.10"
+  assert "${toml.decode<Settings>("limit = 3\n").expect("reads").limit}" == "3"
+  let bad = match toml.decode<Settings>("limit = inf\n") {
+    Ok(_) => "read"
+    Err(e) => match e {
+      p: format.Problems => p.toString()
+      _ => "not a problem"
+    }
+  }
+  assert bad == "limit: line 1, column 9: `inf` isn't a decimal number"
+  let table = toml.parse("a = 12.50\nb = 3\nc = \"x\"\n").expect("parses")
+  assert "${table.get("a")?.asDecimal() ?? 0} ${table.get("b")?.asDecimal() ?? 0}" == "12.5 3"
+  assert table.get("c")?.asDecimal() == None
+  // Written back, it's text, as JSON has it.
+  assert toml.encode(Settings { limit: 12.50 }) == "rate = \"0.25\"\nlimit = \"12.50\"\n"
+}
+
+test "YAML reads a number or text, and writes text" {
+  let s = yaml.decode<Settings>("limit: 12.50\nrate: \"0.10\"\n").expect("reads")
+  assert "${s.limit} ${s.rate}" == "12.50 0.10"
+  assert "${yaml.decode<Settings>("limit: ${LONG}\n").expect("reads").limit}" == LONG
+  let parsed = yaml.parse("a: 2.50\n").expect("parses")
+  assert "${parsed.get("a")?.asDecimal() ?? 0}" == "2.50"
+  assert yaml.encode(Settings { limit: 1.5 }) == "rate: \"0.25\"\nlimit: \"1.5\"\n"
+  let bad = match yaml.decode<Settings>("limit: .nan\n") {
+    Ok(_) => "read"
+    Err(e) => match e {
+      p: format.Problems => p.toString()
+      _ => "not a problem"
+    }
+  }
+  assert bad == "limit: line 1, column 8: `.nan` isn't a decimal number"
+}
+
+test "CSV reads text and writes it" {
+  let rows = csv.decode<Line>("sku,price,qty\na,12.50,2\nb,${LONG},1\n").expect("reads")
+  assert "${rows[0].price} ${rows[1].price}" == "12.50 ${LONG}"
+  assert csv.encode([line(0.10)]) == "sku,price,qty\na,0.10,2\n"
+  let bad = match csv.decode<Line>("sku,price,qty\na,1.2.3,2\n") {
+    Ok(_) => "read"
+    Err(e) => e.toString()
+  }
+  assert bad == "record 2, on line 2, column `price`: `1.2.3` isn't a decimal number"
+}
+
+test "config reads a file and the environment from text" {
+  let path = "${env.get("TMPDIR") ?? "/tmp"}/sloppy-decimal-wire-${Uuid.v7()}.scoop"
+  fs.writeText(path, "limit: 99.990\n").expect("written")
+  defer { let _ = fs.remove(path) }
+  let none = (name: string) => None
+  let read: Settings = config.loadFrom<Settings>(path, environment: none, profiles: []).expect("loads")
+  assert "${read.limit} ${read.rate}" == "99.990 0.25"
+  let fromEnv = config.loadFrom<Settings>(path, env: "SHOP", environment: name => if name == "SHOP_RATE" { Some("0.075") } else { None }, profiles: []).expect("loads")
+  assert "${fromEnv.rate}" == "0.075"
+  let bad = config.loadFrom<Settings>(path, env: "SHOP", environment: name => if name == "SHOP_RATE" { Some("cheap") } else { None }, profiles: [])
+  assert bad.isErr()
+  assert (if let Err(e) = bad { e.message().contains("`cheap` isn't a decimal number") } else { false })
+}
+
+test "OpenAPI says text with a format, or a number" {
+  let api = http.api().post<Body = Line>("/lines", req => Ok(req.body)).get("/out", _ => Ok(LineOut.from(line(1))))
+  let doc = json.parse(openapi.document(api, title: "Shop", version: "1.0.0")).expect("parses")
+  let schemas = doc.get("components")?.get("schemas") ?? .Null
+  assert json.write(schemas.get("Line")?.get("properties")?.get("price") ?? .Null) == "{\"type\":\"string\",\"format\":\"decimal\"}"
+  assert json.write(schemas.get("LineOut")?.get("properties")?.get("price") ?? .Null) == "{\"$ref\":\"#/components/schemas/Number\",\"readOnly\":true}"
+  assert json.write(schemas.get("Number") ?? .Null) == "{\"type\":\"number\"}"
+  let numbers = http.api(format: json.format(decimalForm: .Number)).post<Body = Line>("/lines", req => Ok(req.body))
+  let numbered = json.parse(openapi.document(numbers, title: "Shop", version: "1.0.0")).expect("parses")
+  assert json.write(numbered.get("components")?.get("schemas")?.get("Line")?.get("properties")?.get("price") ?? .Null) == "{\"type\":\"number\"}"
+}

@@ -1,0 +1,4 @@
+<!-- wrong: spaces: no whitespace between a and b -->
+<root>
+  <spaces>ab</spaces>
+</root>

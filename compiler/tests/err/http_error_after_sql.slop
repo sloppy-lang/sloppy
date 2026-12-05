@@ -1,0 +1,25 @@
+// A query that doesn't fit its type stops `Marshal`'s methods being made in this package. An `http.HttpError` here needs them, and their being missing
+// isn't a mistake of its own, so only the query is reported.
+import std/http
+import std/sql { Db, DbError }
+import std/uuid { Uuid }
+
+schema {
+  create table cards (id uuid primary key, title text not null);
+}
+
+type Title(string) where self.length > 0
+type Card = { id: Uuid, title: Title }
+
+type NoSuchCard: Marshal, http.HttpError = { id: Uuid }
+fn NoSuchCard.status(self): http.Status { return .NotFound }
+fn NoSuchCard.code(self) { return "no_such_card" }
+
+fn cards(db: Db): Result<List<Card>, DbError> {
+  return db.sql<Card> { select id, title from cards } // error: the column `title` is `string`, but `Card.title` is `Title`
+}
+
+fn main() {
+  let _ = NoSuchCard { id: Uuid.v7() }
+  let _ = cards
+}

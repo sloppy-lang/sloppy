@@ -1,0 +1,4 @@
+<!-- wrong: name: a digit first -->
+<root xmlns:p="urn:example:p">
+  <name>1a</name>
+</root>

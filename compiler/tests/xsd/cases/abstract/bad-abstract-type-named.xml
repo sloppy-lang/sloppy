@@ -1,0 +1,4 @@
+<!-- wrong: xsi:type is Vehicle, the abstract type itself -->
+<garage xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <vehicle xsi:type="Vehicle"><wheels>4</wheels></vehicle>
+</garage>

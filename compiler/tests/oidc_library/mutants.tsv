@@ -1,0 +1,54 @@
+# For tests/mutate.sh, with what tests/oidc_library/test.sh checks, in `import std/oidc` and in what it needs of `jwt`. A check that's gone still reads what it read, or it wouldn't compile:
+#   tests/mutate.sh --timeout 400 tests/oidc_library/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && SLOPPY_OIDC_FLAVOURS=sanitize OIDC_FUZZ=1000 tests/oidc_library/test.sh'
+no state check	compiler/lib/oidc.slop	if !crypto.equal(state, login[0]) {	if !crypto.equal(state, state) {
+no nonce check	compiler/lib/oidc.slop	if !crypto.equal(own.nonce ?? "", login[1]) {	if !crypto.equal(login[1], login[1]) {
+no PKCE verifier	compiler/lib/oidc.slop	("code_verifier", login[2]),	("code_verifier", "not-the-one"),
+the challenge is the verifier itself	compiler/lib/oidc.slop	("code_challenge", crypto.sha256(verifier).toBase64(url: true, padding: false)),	("code_challenge", verifier),
+the state is the nonce	compiler/lib/oidc.slop	("nonce", nonce),	("nonce", state),
+an ID token for several clients needs no azp	compiler/lib/oidc.slop	audience: self.clientId, format: format) else why { return Err(Failure.IdToken { why }) }	audience: self.clientId, anyParty: true, format: format) else why { return Err(Failure.IdToken { why }) }
+no issuer check	compiler/lib/jwt.slop	if iss != issuer {	if iss == "" {
+no audience check	compiler/lib/jwt.slop	if !audiences.contains(audience) {	if audience == "" {
+no expiry check	compiler/lib/jwt.slop	if seconds >= exp + skew {	if exp < exp {
+no signature check	compiler/lib/jwt.slop	if crypto.verify(algorithm.signing(), key.key, token.slice(0, to: parts[0].length + 1 + parts[1].length), signature).isErr() { return Err(Failure.BadSignature) }	let _ = crypto.verify(algorithm.signing(), key.key, token.slice(0, to: parts[0].length + 1 + parts[1].length), signature)
+a callback from another issuer is taken	compiler/lib/oidc.slop	if let iss = req.queryParam("iss"), iss != self.provider.issuer {	if let iss = req.queryParam("iss"), iss != iss {
+the provider's error is said as it came	compiler/lib/oidc.slop	return Err(Failure.Denied { error: shown(error) })	return Err(Failure.Denied { error })
+an error is believed before the state	compiler/lib/oidc.slop	  if !crypto.equal(state, login[0]) { return Err(Failure.WrongState) }	  if req.queryParam("error") == None && !crypto.equal(state, login[0]) { return Err(Failure.WrongState) }
+a login can go back to `//elsewhere`	compiler/lib/oidc.slop	if text.length > MAX_RETURN || !text.startsWith("/") || text.startsWith("//") { return false }	if text.length > MAX_RETURN || !text.startsWith("/") { return false }
+a login can go back to another site	compiler/lib/oidc.slop	if text.length > MAX_RETURN || !text.startsWith("/") || text.startsWith("//") { return false }	if text.length > MAX_RETURN || text.startsWith("//") { return false }
+a login can go back to any length of path	compiler/lib/oidc.slop	if text.length > MAX_RETURN || !text.startsWith("/") || text.startsWith("//") { return false }	if !text.startsWith("/") || text.startsWith("//") { return false }
+a login can go back through a backslash	compiler/lib/oidc.slop	return text.chars().all(c => c >= ' ' && c.code() != 0x7F && c != '\\')	return text.chars().all(c => c >= ' ' && c.code() != 0x7F)
+a login can go back through a tab	compiler/lib/oidc.slop	return text.chars().all(c => c >= ' ' && c.code() != 0x7F && c != '\\')	return text.chars().all(c => c.code() != 0x7F && c != '\\')
+where to go back to is taken from the cookie as it is	compiler/lib/oidc.slop	returnTo: if localPath(returnTo) { returnTo } else { "/" } })	returnTo })
+where to go back to goes into the cookie as it is	compiler/lib/oidc.slop	let to = (if localPath(returnTo) { returnTo } else { "/" }).toBytes().toBase64(url: true, padding: false)	let to = returnTo.toBytes().toBase64(url: true, padding: false)
+any plain http issuer will do	compiler/lib/oidc.slop	url.startsWith("http://127.0.0.1:")	url.startsWith("http://")
+an issuer by another name will do	compiler/lib/oidc.slop	if said.issuer != issuer || !endpoints.all(hasTls) {	if !endpoints.all(hasTls) {
+a token endpoint anywhere will do	compiler/lib/oidc.slop	if said.issuer != issuer || !endpoints.all(hasTls) {	if said.issuer != issuer || !endpoints.all(hasTls) && false {
+a discovery document of any size	compiler/lib/oidc.slop	let asking = client with { maxBody: if client.maxBody < MAX_ANSWER { client.maxBody } else { MAX_ANSWER } }	let asking = client with { maxBody: client.maxBody }
+what the issuer calls itself is said as it came	compiler/lib/oidc.slop	says it's `${shown(said.issuer)}`	says it's `${said.issuer}`
+Basic without its padding	compiler/lib/oidc.slop	.toBytes().toBase64()	.toBytes().toBase64(padding: false)
+Basic in base64url	compiler/lib/oidc.slop	.toBytes().toBase64()	.toBytes().toBase64(url: true)
+Basic without encoding the secret	compiler/lib/oidc.slop	${url.encodeQuery(id)}:${url.encodeQuery(secret)}	${url.encodeQuery(id)}:${secret}
+the secret goes in the form whatever was asked	compiler/lib/oidc.slop	.Basic => { headers = headers.add(("Authorization", Redacted.new(basic(self.clientId, secret.reveal())))) }	.Basic => { fields = fields.add(("client_id", self.clientId)).add(("client_secret", "${secret.reveal()}")) }
+a provider that only takes the header gets the form	compiler/lib/oidc.slop	auth: auth ?? if provider.basicOnly { .Basic } else { .Post }	auth: auth ?? if provider.basicOnly { .Post } else { .Post }
+a refresh's ID token can be anyone's	compiler/lib/oidc.slop	if let expected = subject, own.sub != expected {	if let expected = subject, own.sub != own.sub && expected.isEmpty() {
+a logout token needs no event	compiler/lib/oidc.slop	if !claims.events.has(LOGOUT_EVENT) {	if false && !claims.events.has(LOGOUT_EVENT) {
+a logout token can have a nonce	compiler/lib/oidc.slop	if claims.nonce != None {	if false && claims.nonce != None {
+a logout token can name nothing	compiler/lib/oidc.slop	if claims.sid == None && claims.sub == None {	if false && claims.sid == None {
+logging out at the provider doesn't say who	compiler/lib/oidc.slop	if let hint = idToken { fields = fields.add(("id_token_hint", hint)) }	if let hint = idToken { fields = fields.add(("id_token", hint)) }
+the login cookie stays after a login	compiler/lib/oidc_session.slop	  return self.client.cleared(started)	  return started
+a session isn't tied to the provider's	compiler/lib/oidc_session.slop	user: Some(login.subject), external: login.sid) else why {	user: Some(login.subject), external: None) else why {
+a session isn't tied to its user	compiler/lib/oidc_session.slop	user: Some(login.subject), external: login.sid) else why {	user: None, external: login.sid) else why {
+a request that waited refreshes again	compiler/lib/oidc_session.slop	  if !self.due(kept, now) { return Some(kept) }	  if false { return Some(kept) }
+nothing is ever refreshed	compiler/lib/oidc_session.slop	  return now.add(self.refreshBefore).compare(expires) >= 0	  return now.add(self.refreshBefore).compare(expires) >= 2
+refreshed only once it's run out	compiler/lib/oidc_session.slop	  return now.add(self.refreshBefore).compare(expires) >= 0	  return now.compare(expires) >= 0
+a refused refresh keeps the session	compiler/lib/oidc_session.slop	      _ => false	      _ => true
+a provider that's down ends the session	compiler/lib/oidc_session.slop	      .TokenRefused { status, .. } => status >= 500 || status == 429	      .TokenRefused { status, .. } => status >= 600 || status == 429
+a provider that sends something else ends the session	compiler/lib/oidc_session.slop	      .Unreachable { .. } | .BadResponse { .. } => true	      .Unreachable { .. } => true
+a provider that's down is asked again at once	compiler/lib/oidc_session.slop	return Some(kept with { retryAfter: Some(now.add(RETRY_AFTER)) })	return Some(kept)
+the old refresh token is kept	compiler/lib/oidc_session.slop	refreshToken: Some(tokens.refreshToken?.reveal() ?? token),	refreshToken: Some(token),
+logging out keeps the session	compiler/lib/oidc_session.slop	  let ended = self.sessions.end(req) else why {	  let ended = self.sessions.find(req) else why {
+logging out here doesn't log out there	compiler/lib/oidc_session.slop	self.client.logoutUrl(idToken: Some(session.data.idToken), returnTo: Some(self.afterLogout)) ?? self.afterLogout	(if session.data.idToken.isEmpty() { self.client.logoutUrl() } else { None }) ?? self.afterLogout
+back-channel logout ends a user's sessions by the provider's session	compiler/lib/oidc_session.slop	let ended = if let sid = out.sid { self.sessions.endExternal(sid) }	let ended = if let sid = out.sid { self.sessions.endUser(sid) }
+back-channel logout with no session named ends nothing	compiler/lib/oidc_session.slop	else { self.sessions.endUser(out.subject ?? "") }	else { self.sessions.endUser("") }
+a refused back-channel logout is a 200	compiler/lib/oidc_session.slop	    return http.status(.BadRequest, "").header("Cache-Control", "no-store")	    return http.status(.Ok, "").header("Cache-Control", "no-store")
+the login cookie stays after a refused login	compiler/lib/oidc_session.slop	    return self.client.cleared(self.failed(why))	    return self.failed(why)

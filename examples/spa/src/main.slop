@@ -1,0 +1,93 @@
+// A board of cards with owners, behind a Keycloak login: the API for the page in `web`, the page itself, and a route other services can call.
+// README.md says how to run it, and what each part is for.
+import std/build
+import std/config
+import std/fetch
+import std/http
+import std/oidc
+import std/openapi
+import std/resilience
+import std/session
+import std/format { Redacted }
+import std/fs
+import std/io { stderr }
+
+type Settings: Marshal = {
+  host: string = "127.0.0.1",
+  port: int = 8000,
+  base: string = "http://127.0.0.1:8000", // where a browser finds this server, or Vite in front of it
+  issuer: string,
+  clientId: string = "spa",
+  clientSecret: Redacted<string>,
+  audience: string = "spa-api", // what Keycloak puts in `aud` of access tokens for this API
+  refreshBefore: Duration = Duration.seconds(30), // how long before an access token runs out it's refreshed
+  database: Redacted<string>,
+  openapiFile: string? = None, // where to write the API's document each time this starts, for the page's types to follow
+}
+
+// The page Vite built, in the program, so it's one file to deploy. It's optional because `bun run build` makes the page's types from this server first.
+// In development Vite serves the page, and this is empty or old.
+let page = build.files("../web/dist", optional: true)
+
+fn main(args: List<string>): Result<void> {
+  // The document is made of the routes' types, so it needs no settings, no Keycloak and no database.
+  if args.first() == Some("openapi") { return fs.writeText(args.get(1) ?? "openapi.json", openapi.describe(routes, title: "Board", version: "1.0.0")) }
+  let settings = try config.load<Settings>("config/app.scoop", env: "SPA")
+  let client = fetch.client(timeout: Duration.seconds(10), tls: fetch.systemCerts())
+  let provider = try oidc.discover(client, settings.issuer).context("discovery")
+  let auth = Auth.new(settings, provider)
+  // The sessions' table is the library's own, and the cards' is this program's.
+  try auth.pool.use(db => session.install(db)).context("making the sessions' table")
+  try auth.pool.use(db => db.migrate()).context("migrating")
+  let api = routes(() => auth)
+  let document = openapi.document(api, title: "Board", version: "1.0.0")
+  if let path = settings.openapiFile { try fs.writeText(path, document) }
+  let built = page.text("index.html") ?? "<!doctype html><title>Board</title><p>The page isn't built: see README.md.</p><!--first-page-->"
+  return api
+    .plain("GET", "/api/openapi.json", _ => http.rawJson(document))
+    // Vite's `index.html` is one of its files, so the page that's filled in goes first.
+    .plain("GET", "/", req => auth.page(built, req))
+    // Hashed assets are kept a year. The files from `web/public`, such as the icon, keep their names, so a browser asks about them each time. A path with no
+    // file goes on to the page.
+    .static("/", page, immutable: ["/assets"])
+    .plain("GET", "/*", req => if req.path.startsWith("/api/") || req.path.startsWith("/assets/") { http.Unhandled {} } else { auth.page(built, req) })
+    .plainCookies(plain: !settings.base.startsWith("https://"))
+    .listen(settings.host, settings.port, ready: server => stderr.print("listening on http://${settings.host}:${server.port}"))
+}
+
+// The routes get `auth` as a function that only handlers and guards call, so `openapi.describe` can make them with no `Auth` at all.
+fn routes(auth: fn(): Auth): http.Api<void> {
+  return http.api()
+    .withLimits(http.defaultLimits() with { stopDelay: Duration.seconds(2) })
+    .health("/livez")
+    .health("/readyz", checks: [http.check("db", () => auth().pool.check())])
+    .group("Login", prefix: "/auth") { g => g
+      // `logins.routes(g)` would add all four. They're placed by hand here so that only logging in is limited, and so the document can be made with no `Auth`.
+      .plain("GET", "/callback", req => auth().logins.callback(req))
+      .plain("POST", "/logout", req => auth().logins.logout(req))
+      .plain("POST", "/backchannel-logout", req => auth().logins.backchannelLogout(req))
+      .rateLimit(resilience.keyedLimiter("login", rate: 20, per: Duration.minutes(1)))
+      .plain("GET", "/login", req => auth().logins.login(req))
+    }
+    .group("Page", prefix: "/api/first-page") { g => g
+      .get("/", req => Ok(auth().firstPage(req.request))).about(summary: "What the page shows first, which the server also puts in the page itself")
+    }
+    .group("Cards", prefix: "/api") { g => g
+      .guard(req => auth().user(req), scheme: openapi.cookie("session"))
+      .get("/me", req => Ok(req.ctx))
+      .get("/cards", _ => auth().pool.use(db => allCards(db)))
+      .post<Body = NewCard>("/cards", req => Ok(http.created(try auth().pool.use(db => addCard(db, req.ctx.name, req.body)))))
+      .patch<Body = CardChange, Path = CardPath>("/cards/:id", req => auth().pool.use(db => changeCard(db, req.ctx.name, req.path.id, req.body)))
+      .delete<Path = CardPath>("/cards/:id", req => {
+        if !req.ctx.roles.contains("board-admin") { return Err(Forbidden { needs: "board-admin" }) }
+        return auth().pool.use(db => removeCard(db, req.path.id))
+      })
+    }
+    .group("Services", prefix: "/api/service") { g => g
+      .guard(req => auth().service(req), scheme: openapi.bearer())
+      .get("/cards", req => {
+        if !req.ctx.roles.contains("cards-reader") { return Err(Forbidden { needs: "cards-reader" }) }
+        return auth().pool.use(db => allCards(db))
+      })
+    }
+}

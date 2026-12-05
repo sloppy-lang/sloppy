@@ -1,0 +1,23 @@
+// A server with workers whose handlers use a client that has already kept a connection, from before they were forked. It takes the port of a server that says hello.
+import std/fetch
+import std/http
+import std/io { stdout }
+
+fn main(args: List<string>): Result<void> {
+  let upstream = "http://127.0.0.1:${args[0]}/hello"
+  let client = fetch.client()
+  let first = client.get(upstream)
+  if first.isErr() { return Err(Error("the upstream isn't there")) }
+  let server = try http.bind("127.0.0.1", 0, workers: 3)
+  print("port ${server.port}")
+  stdout.flush()
+  http.app()
+    .get("/", req => {
+      return match client.get(upstream) {
+        Ok(res) => http.text(res.text())
+        Err(e) => http.status(.InternalServerError, "${e}")
+      }
+    })
+    .serve(server)
+  return Ok()
+}

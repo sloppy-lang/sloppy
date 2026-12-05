@@ -1,0 +1,10 @@
+// An `Instant` is an `int` of nanoseconds, so going beyond 2262 overflows, and overflow panics.
+import std/time.*
+
+fn main() {
+  let late = Instant.fromEpochSeconds(9223372036)
+  print(late.toString()) // expect: 2262-04-11T23:47:16Z
+  print(late.add(Duration.seconds(1)).toString())
+}
+// expect-exit: 101
+// expect-stderr: integer overflow

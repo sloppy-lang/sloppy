@@ -1,0 +1,1 @@
+<order xmlns="urn:example:redefine"><buyer by="ann" created="2026-11-22"><name>Ann</name><code>ABC</code><email>ann@example.com</email></buyer><line>one</line><line>two</line><total>2</total></order>

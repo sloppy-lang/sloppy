@@ -1,0 +1,299 @@
+spec-2.1: ok [["Mark McGwire","Sammy Sosa","Ken Griffey"]]
+spec-2.2: ok [{"hr":65,"avg":0.278,"rbi":147}]
+spec-2.3: ok [{"american":["Boston Red Sox","Detroit Tigers","New York Yankees"],"national":["New York Mets","Chicago Cubs","Atlanta Braves"]}]
+spec-2.4: ok [[{"name":"Mark McGwire","hr":65,"avg":0.278},{"name":"Sammy Sosa","hr":63,"avg":0.288}]]
+spec-2.5: ok [[["name","hr","avg"],["Mark McGwire",65,0.278],["Sammy Sosa",63,0.288]]]
+spec-2.6: ok [{"Mark McGwire":{"hr":65,"avg":0.278},"Sammy Sosa":{"hr":63,"avg":0.288}}]
+spec-2.7: ok [["Mark McGwire","Sammy Sosa","Ken Griffey"],["Chicago Cubs","St Louis Cardinals"]]
+spec-2.8: ok [{"time":"20:03:20","player":"Sammy Sosa","action":"strike (miss)"},{"time":"20:03:47","player":"Sammy Sosa","action":"grand slam"}]
+spec-2.9: ok [{"hr":["Mark McGwire","Sammy Sosa"],"rbi":["Sammy Sosa","Ken Griffey"]}]
+spec-2.10: ok [{"hr":["Mark McGwire","Sammy Sosa"],"rbi":["Sammy Sosa","Ken Griffey"]}]
+spec-2.11: line 1, column 3: a key that's a list or a map isn't read here
+spec-2.12: ok [[{"item":"Super Hoop","quantity":1},{"item":"Basketball","quantity":4},{"item":"Big Shoes","quantity":1}]]
+spec-2.13: ok ["\\//||\\/||\n// ||  ||__\n"]
+spec-2.14: ok ["Mark McGwire's year was crippled by a knee injury.\n"]
+spec-2.15: ok ["Sammy Sosa completed another fine season with great stats.\n\n  63 Home Runs\n  0.288 Batting Average\n\nWhat a year!\n"]
+spec-2.16: ok [{"name":"Mark McGwire","accomplishment":"Mark set a major league home run record in 1998.\n","stats":"65 Home Runs\n0.278 Batting Average\n"}]
+spec-2.17: ok [{"unicode":"Sosa did fine.☺","control":"\u00081998\t1999\t2000\n","hex esc":"\r\n is \r\n","single":"\"Howdy!\" he cried.","quoted":" # Not a 'comment'.","tie-fighter":"|\\-*-/|"}]
+spec-2.18: ok [{"plain":"This unquoted scalar spans many lines.","quoted":"So does this quoted scalar.\n"}]
+spec-2.19: ok [{"canonical":12345,"decimal":12345,"octal":12,"hexadecimal":12}]
+spec-2.20: ok [{"canonical":1.23015e+3,"exponential":12.3015e+02,"fixed":1230.15,"negative infinity":{"!!float":"-.inf"},"not a number":{"!!float":".nan"}}]
+spec-2.21: ok [{"null":null,"booleans":[true,false],"string":"012345"}]
+spec-2.22: ok [{"canonical":"2001-12-15T02:59:43.1Z","iso8601":"2001-12-14t21:59:43.10-05:00","spaced":"2001-12-14 21:59:43.10 -5","date":"2002-12-14"}]
+spec-2.23: line 4, column 10: the tag `!!binary` isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are
+spec-2.24: line 1, column 1: this directive isn't read here: only `%YAML 1.2` is
+spec-2.25: line 1, column 5: the tag `!!set` isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are
+spec-2.26: line 1, column 5: the tag `!!omap` isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are
+spec-2.27: ok [{"invoice":34843,"date":"2001-01-23","bill-to":{"given":"Chris","family":"Dumars","address":{"lines":"458 Walkman Dr.\nSuite #292\n","city":"Royal Oak","state":"MI","postal":48046}},"ship-to":{"given":"Chris","family":"Dumars","address":{"lines":"458 Walkman Dr.\nSuite #292\n","city":"Royal Oak","state":"MI","postal":48046}},"product":[{"sku":"BL394D","quantity":4,"description":"Basketball","price":450.00},{"sku":"BL4438H","quantity":1,"description":"Super Hoop","price":2392.00}],"tax":251.42,"total":4443.52,"comments":"Late afternoon is best. Backup contact is Nancy Billsmer @ 338-4338."}]
+spec-2.28: ok [{"Time":"2001-11-23 15:01:42 -5","User":"ed","Warning":"This is an error message for the log file"},{"Time":"2001-11-23 15:02:31 -5","User":"ed","Warning":"A slightly different error message."},{"Date":"2001-11-23 15:03:17 -5","User":"ed","Fatal":"Unknown variable \"bar\"","Stack":[{"file":"TopClass.py","line":23,"code":"x = MoreObject(\"345\\n\")\n"},{"file":"MoreClass.py","line":58,"code":"foo = bar"}]}]
+empty: ok []
+only-comments: ok []
+only-marker: ok [null]
+two-empty: ok [null,null]
+marker-then-end: ok [null]
+end-alone: ok []
+bare-then-marked: ok ["a","b"]
+on-marker-line: ok ["a","b",["c"],{"d":1}]
+bare-after-end: ok [{"a":1},{"b":2}]
+end-with-comment: ok [{"a":1}]
+marker-like-text: ok ["---word"]
+marker-as-value: ok [{"a":"---","b":"..."}]
+literal-ended-by-marker: ok ["","","end"]
+literal-document: ok ["one\n","two three"]
+literal-at-margin: ok ["text\nmore\n","next"]
+directive: ok [{"a":1}]
+directive-between: ok ["a","b"]
+directive-without-marker: line 2, column 1: a `---` has to follow a directive
+directive-unknown: line 1, column 1: this directive isn't read here: only `%YAML 1.2` is
+directive-version-2: line 1, column 1: this directive isn't read here: only `%YAML 1.2` is
+directive-1.1: ok ["yes"]
+directive-not-a-version: line 1, column 1: this directive isn't read here: only `%YAML 1.2` is
+map-on-marker-line: line 1, column 5: a `key: value` can't start here: put it on the lines under this one, or quote the text if that's what it is
+list-on-marker-line: line 1, column 5: a list can't start here: put it on the lines under this one
+text-after-document: line 2, column 1: this isn't part of what's above it: it lines up with nothing there
+text-after-end: line 2, column 5: there's more on this line after its value: text with a `#`, a `:` or quotes inside it may need quotes around all of it
+crlf: ok [{"a":1,"b":["c","d"]}]
+cr: ok [{"a":1,"b":2}]
+bom: ok [{"a":1}]
+no-final-newline: ok [{"a":1,"b":2}]
+blank-lines-with-spaces: ok [{"a":1,"b":2}]
+map-nested: ok [{"a":{"b":{"c":1},"d":2},"e":3}]
+map-empty-values: ok [{"a":null,"b":null,"c":1}]
+map-odd-indent: ok [{"a":{"b":{"c":1},"d":2}}]
+key-with-spaces: ok [{"one two":1,"three four":2}]
+key-odd-characters: ok [{"a.b/c-d_e@f":1,"$var":2,"~":3,"1.5":4,"true":5}]
+colon-in-value: ok [{"url":"http://example.org:8080/a","time":"12:30:00","b":"c:d"}]
+hash-in-value: ok [{"a":"b#c","d":"e","g":"#h"}]
+value-on-next-line: ok [{"a":"b","c":"d"}]
+key-quoted: ok [{"a: b":1,"c #d":2,"e\tf":3}]
+key-explicit: ok [{"a":1,"b":null,"c":3,"d":4}]
+key-explicit-multiline: ok [{"one two":1,"three\n":2}]
+key-empty-quoted: ok [{"":1}]
+key-empty: line 1, column 1: a key is missing before this `:`
+key-duplicate: line 3, column 1: `a` is here twice
+key-duplicate-quoted: line 2, column 1: `a` is here twice
+key-duplicate-nested: line 3, column 3: `a` is here twice
+key-same-in-two-maps: ok [{"x":{"a":1},"y":{"a":2}}]
+key-duplicate-as-text: line 2, column 1: `1` is here twice
+key-without-colon: line 2, column 1: a `key: value` should be here, as the lines above it at this indentation are
+key-then-map-on-line: line 1, column 4: a `key: value` can't start here: put it on the lines under this one, or quote the text if that's what it is
+value-ends-with-colon: line 1, column 4: a `key: value` can't start here: put it on the lines under this one, or quote the text if that's what it is
+indent-less: line 3, column 2: this is indented further than the keys above it, and lines up with none of them
+indent-more: line 2, column 4: a `key: value` can't follow text on the line above it, which would run on into it: quote the text, or line the key up
+list-after-keys: line 2, column 1: a `key: value` should be here, as the lines above it at this indentation are
+tab-indent: line 2, column 1: a tab can't indent YAML: use spaces
+tab-indent-first: line 1, column 1: a tab can't indent YAML: use spaces
+tab-after-indent: line 2, column 3: a tab can't indent YAML: use spaces
+tab-separates: ok [{"a":"b","c":"d"}]
+comment-lines-anywhere: ok [{"a":{"b":1,"c":2},"d":3}]
+comment-needs-space: line 1, column 7: there's more on this line after its value: text with a `#`, a `:` or quotes inside it may need quotes around all of it
+list-nested: ok [[["a","b"],[["c"]],["d"]]]
+list-of-maps: ok [[{"a":1,"b":2},{"c":3},{"d":4}]]
+list-empty-items: ok [[null,"a",null]]
+list-at-key-indent: ok [{"a":["b","c"],"d":["e"]}]
+list-in-list-in-map: ok [{"a":[["b","c"],"d"],"e":1}]
+list-item-over-lines: ok [["a - b","c"]]
+dash-in-text: ok [["-a",-1,"--","a-b"]]
+list-indent-more: line 2, column 5: a `key: value` can't follow text on the line above it, which would run on into it: quote the text, or line the key up
+list-on-key-line: line 1, column 4: a list can't start here: put it on the lines under this one
+dash-alone-as-value: line 1, column 4: a list can't start here: put it on the lines under this one
+list-then-key: line 2, column 1: this isn't part of what's above it: it lines up with nothing there
+list-then-key-in-map: line 3, column 3: this is indented further than the keys above it, and lines up with none of them
+list-item-map-over-lines: ok [[{"a":{"b":1},"c":["d"]}]]
+plain-multiline: ok [{"a":"one two\nthree\n\nfour","b":1}]
+plain-multiline-top: ok ["one two three"]
+plain-trailing-space: ok [{"a":"b","c":"d"}]
+plain-with-quotes-inside: ok [{"a":"it's","b":"say \"hi\""}]
+plain-special-starts: ok [["-a","?b",":c","a,b","a]b","a{b}"]]
+plain-flow-marks-in-block: ok [{"a":"b, c","d":"e[1]","f":"g{h}"}]
+plain-starts-with-at: line 1, column 4: a value can't start with @ here: quote the text if that's what it is
+plain-starts-with-backtick: line 1, column 4: a value can't start with ` here: quote the text if that's what it is
+plain-starts-with-percent: line 1, column 4: a value can't start with % here: quote the text if that's what it is
+plain-starts-with-comma: line 1, column 4: a value can't start with , here: quote the text if that's what it is
+plain-starts-with-bracket: line 1, column 4: a value can't start with ] here: quote the text if that's what it is
+plain-multiline-tab: line 2, column 1: a tab can't indent YAML: use spaces
+plain-multiline-tab-after-spaces: ok [{"a":"one two"}]
+plain-multiline-then-key: line 2, column 4: a `key: value` can't follow text on the line above it, which would run on into it: quote the text, or line the key up
+plain-comment-ends: ok [{"a":"b c#d"}]
+plain-multiline-after-comment: line 2, column 3: this is indented further than the keys above it, and lines up with none of them
+plain-unicode: ok [{"a":"blåbær ☃ 😀","æøå":1}]
+plain-control-character: line 1, column 5: a control character has to be written as an escape, in double quotes
+single-quoted: ok [{"a":"it's","b":"c: d #e \\n","c":"","d":"'"}]
+single-multiline: ok [{"a":"one two\nthree"}]
+double-escapes: ok [{"a":"\u0000\u0007\u0008\t\n\u000b\u000c\r\u001b \"/\\   ","b":"Aé😀"}]
+double-surrogates: ok [{"a":"😀"}]
+double-lone-surrogate: line 1, column 5: this escape isn't a character
+double-bad-escape: line 1, column 5: this isn't an escape YAML has
+double-short-hex: line 1, column 5: `\x` needs 2 hex digits after it
+double-bad-unicode: line 1, column 5: `\u` needs 4 hex digits after it
+double-code-too-big: line 1, column 5: this escape isn't a character
+double-multiline: ok [{"a":"one two\nthree four"}]
+quoted-multiline-at-margin: ok [{"a":"one two","b":{"c":"three "}}]
+double-escaped-break: ok [{"a":"one twothree"}]
+double-keeps-escaped-space: ok [{"a":"one   two\t three"}]
+double-quote-inside: ok [{"a":"it's","b":"\""}]
+double-empty: ok [{"a":"","b":""}]
+double-marker-inside: line 2, column 1: a document can't end inside quotes: the quote at line 1 is still open
+single-marker-inside: line 2, column 1: a document can't end inside quotes: the quote at line 1 is still open
+double-unclosed: line 1, column 4: this quoted text is never closed
+single-unclosed: line 1, column 4: this quoted text is never closed
+text-after-quoted: line 1, column 8: there's more on this line after its value: text with a `#`, a `:` or quotes inside it may need quotes around all of it
+text-after-quoted-key: line 1, column 5: there's more on this line after its value: text with a `#`, a `:` or quotes inside it may need quotes around all of it
+quoted-types-are-text: ok [["1","true","null","~","0x1F",".inf"]]
+double-control-character: line 1, column 6: a control character has to be written as an escape, in double quotes
+double-tab: ok [{"a":"b\tc"}]
+literal-clip: ok [{"a":"one\ntwo\n","b":1}]
+literal-strip: ok [{"a":"one\ntwo","b":1}]
+literal-keep: ok [{"a":"one\ntwo\n\n\n","b":1}]
+literal-empty: ok [{"a":"","b":"","c":1}]
+literal-keep-only-blank: ok [{"a":"\n\n","b":1}]
+literal-clip-only-blank: ok [{"a":"","b":1}]
+literal-inner-indent: ok [{"a":"one\n  two\n three\nfour\n"}]
+literal-leading-blank: ok [{"a":"\n\none\n"}]
+literal-hash-is-text: ok [{"a":"# not a comment\nb: not a key\n- not an item\n"}]
+literal-header-comment: ok [{"a":"one\n"}]
+literal-indent-indicator: ok [{"a":"  one\n two\nthree\n"}]
+literal-indicator-both: ok [{"a":"  one","b":"  two","c":"  three\n\n"}]
+literal-in-list: ok [["one\n","two three\n"]]
+literal-in-list-of-maps: ok [[{"a":"one\n","b":2}]]
+literal-trailing-spaces: ok [{"a":"one  \n   \ntwo\n"}]
+literal-tabs: ok [{"a":"one\ttwo\n\tthree\n"}]
+literal-ends-at-less-indent: ok [{"a":{"b":"one\n","c":2}}]
+literal-no-final-newline: ok [{"a":"one\n"}]
+literal-keep-at-end: ok [{"a":"one\n\n\n"}]
+literal-unicode: ok [{"a":"blåbær\n☃\n"}]
+folded-clip: ok [{"a":"one two\nthree\n"}]
+folded-strip: ok [{"a":"one two"}]
+folded-keep: ok [{"a":"one two\n\n\n","b":1}]
+folded-more-indented: ok [{"a":"one two\n  three\n  four\nfive\n\n  six\n\nseven\n"}]
+folded-leading-blank: ok [{"a":"\none two\n"}]
+folded-blank-runs: ok [{"a":"one\n\ntwo\n"}]
+literal-indicator-top: ok [" one\n","two\n"]
+literal-spaces-at-the-end: ok [{"a":"one\n"}]
+literal-space-lines-last: ok [{"a":"one\n   \n","b":1}]
+block-two-digits: line 1, column 6: the text of a `|` or `>` block starts on the line under it
+block-two-signs: line 1, column 6: the text of a `|` or `>` block starts on the line under it
+block-text-on-header: line 1, column 5: the text of a `|` or `>` block starts on the line under it
+block-bad-indicator: line 1, column 5: the text of a `|` or `>` block starts on the line under it
+block-leading-blank-too-wide: line 3, column 1: an empty line above the first line of a block's text has more spaces than that line is indented by
+block-zero-indicator: line 1, column 5: the text of a `|` or `>` block starts on the line under it
+block-under-indented: line 2, column 1: a `key: value` should be here, as the lines above it at this indentation are
+flow-list: ok [{"a":[1,"two","three","four",5.5,true,null,null]}]
+flow-map: ok [{"a":{"b":1,"c":"two","d":3,"e":4}}]
+flow-empty: ok [{"a":[],"b":{},"c":[],"d":{}}]
+flow-nested: ok [{"a":[[1,2],{"b":[3,{"c":4}]},[]]}]
+flow-trailing-comma: ok [{"a":[1,2],"b":{"c":1}}]
+flow-multiline: ok [{"a":[1,2,3],"b":{"c":1,"d":[2]},"e":5}]
+flow-multiline-at-margin: ok [{"a":[1,2],"b":{"c":{"d":1}}}]
+flow-multiline-in-list: ok [[["a","b"],{"c":1,"d":2}]]
+flow-top: ok [["a","b"]]
+flow-top-multiline: ok [{"a":1,"b":[true,false,null]}]
+flow-json: ok [{"a":1,"b":[1,2,{"c":"d"}],"e":{"f":null,"g":-1.5e3},"h":"é\n\"\\/"}]
+flow-pair-in-list: ok [[{"a":1},"b",{"c":"d"}]]
+flow-map-key-only: ok [{"a":null,"b":null,"c":1}]
+flow-plain-with-spaces: ok [["a b","c d","e"]]
+flow-plain-colon: ok [["http://a.b/c","d:e","f::g"]]
+flow-plain-multiline: ok [["a b","c"]]
+flow-quoted-multiline: ok [["a b","c\nd"]]
+flow-tabs: ok [["a","b","c"]]
+flow-empty-key: ok [{"":"a"}]
+flow-in-flow-key-value: ok [{"a":[1],"b":{"c":2}}]
+flow-adjacent-value: ok [{"a":"b","c":["d"]}]
+flow-plain-key-colon-adjacent: ok [{"a:b":null}]
+flow-pair-key-over-lines: line 1, column 2: a key in a list has to be on one line
+flow-map-key-over-lines: ok [{"a b":1}]
+flow-unclosed-list: line 1, column 4: this `[` is never closed
+flow-unclosed-map: line 2, column 2: a `,` or the `}` should be here
+flow-extra-close: line 1, column 7: there's more on this line after its value: text with a `#`, a `:` or quotes inside it may need quotes around all of it
+flow-double-comma: line 1, column 7: there's nothing before this `,`
+flow-leading-comma: line 1, column 5: there's nothing before this `,`
+flow-missing-comma: line 1, column 9: a `,` or the `]` should be here
+flow-missing-comma-map: line 1, column 11: a `,` or the `}` should be here
+flow-duplicate-key: line 1, column 11: `b` is here twice
+flow-text-after: line 1, column 8: there's more on this line after its value: text with a `#`, a `:` or quotes inside it may need quotes around all of it
+flow-wrong-close: line 1, column 6: a `,` or the `]` should be here
+flow-marker-inside: line 2, column 1: a document can't end inside `[ ]` or `{ }`
+flow-block-list-inside: line 1, column 2: a value can't start with - here: quote the text if that's what it is
+flow-list-key: line 1, column 2: a key that's a list or a map isn't read here
+flow-list-as-block-key: line 1, column 4: a key that's a list, a map or an alias isn't read here
+flow-map-as-block-key: line 1, column 7: a key that's a list, a map or an alias isn't read here
+flow-block-scalar-inside: line 1, column 2: a value can't start with | here: quote the text if that's what it is
+alias-scalar: ok [{"a":"one","b":"one","c":["one","one"]}]
+alias-map: ok [{"a":{"b":1,"c":2},"d":{"b":1,"c":2}}]
+alias-list: ok [{"a":[1,2],"b":[1,2]}]
+alias-flow: ok [{"a":[1,2],"b":{"c":[1,2]},"d":[[1,2],{"c":[1,2]}]}]
+alias-in-list-item: ok [[{"a":1},{"a":1}]]
+anchor-redefined: ok [["a","a","b","b"]]
+anchor-on-empty: ok [{"a":null,"b":null}]
+anchor-on-quoted: ok [{"a":"1","b":"1"}]
+anchor-on-block: ok [{"a":"one\n","b":"one\n"}]
+anchor-odd-names: ok [{"a":"v","b":"v"}]
+alias-nested: ok [{"a":[1],"b":[[1],[1]],"c":[[[1],[1]],[[1],[1]]]}]
+anchor-twice: line 1, column 7: one thing can have one anchor and one tag, and this is its second
+alias-unknown: line 1, column 4: there's no `&x` above this `*x`: text that starts with `*` needs quotes
+alias-before-anchor: line 1, column 4: there's no `&x` above this `*x`: text that starts with `*` needs quotes
+alias-to-itself: line 1, column 8: there's no `&x` above this `*x`: text that starts with `*` needs quotes
+alias-across-documents: line 2, column 5: there's no `&x` above this `*x`: text that starts with `*` needs quotes
+alias-with-anchor: line 2, column 7: an alias can't have an anchor or a tag of its own
+alias-then-text: line 2, column 7: there's more on this line after its value: text with a `#`, a `:` or quotes inside it may need quotes around all of it
+anchor-without-name: line 1, column 4: an anchor needs a name after its `&`
+anchor-on-key: line 1, column 1: an anchor or a tag on a key isn't read here: put it on a line of its own to mean the map
+alias-as-key: line 2, column 1: a value can't start with * here: quote the text if that's what it is
+merge: ok [{"base":{"a":1,"b":2},"more":{"c":3,"a":1,"b":2}}]
+merge-own-wins: ok [{"base":{"a":1,"b":2},"first":{"a":"own","b":2},"last":{"b":"own","a":1}}]
+merge-list: ok [{"x":{"a":1,"b":1},"y":{"b":2,"c":2},"z":{"d":4,"a":1,"b":1,"c":2}}]
+merge-inline: ok [{"a":{"c":2,"b":1}}]
+merge-flow: ok [{"base":{"a":1},"more":{"b":2,"a":1}}]
+merge-of-merged: ok [{"a":{"x":1},"b":{"y":2,"x":1},"c":{"z":3,"y":2,"x":1}}]
+merge-quoted-is-a-key: ok [{"a":{"<<":1}}]
+merge-scalar: line 2, column 3: `<<` takes a map or a list of maps to merge in, usually as an alias
+merge-list-of-scalars: line 2, column 3: `<<` takes a map or a list of maps to merge in, usually as an alias
+merge-list-in-list: line 2, column 3: `<<` takes a map or a list of maps to merge in, usually as an alias
+merge-twice: line 5, column 3: `<<` is here twice: give it a list to merge several
+tag-str: ok [["12","true","~","","a"]]
+tag-non-specific: ok [["12"]]
+tag-int: ok [[12,31]]
+tag-float: ok [[1.5,{"!!float":".inf"},1e3]]
+tag-float-on-int: ok [[1]]
+tag-bool-null: ok [[true,null,null]]
+tag-collections: ok [{"a":[1],"b":{"c":1},"d":[1],"e":{"f":1}}]
+tag-with-anchor: ok [{"a":"1","b":"2","c":["1","2"]}]
+tag-in-flow: ok [["1",2]]
+tag-twice: line 1, column 10: one thing can have one anchor and one tag, and this is its second
+tag-int-on-text: line 1, column 4: `abc` isn't what `!!int` says it is
+tag-bool-on-yes: line 1, column 4: `yes` isn't what `!!bool` says it is
+tag-seq-on-map: line 1, column 4: `!!seq` is on something that isn't one
+tag-str-on-list: line 1, column 4: `!!str` is on a list or a map
+tag-map-on-nothing: line 1, column 4: `!!map` is on something that isn't one
+tag-seq-on-text: line 1, column 4: `!!seq` is on something that isn't one
+tag-own: line 1, column 4: the tag `!thing` isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are
+tag-binary: line 1, column 4: the tag `!!binary` isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are
+tag-timestamp: line 1, column 4: the tag `!!timestamp` isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are
+tag-verbatim: line 1, column 4: the tag `!<tag:yaml.org` isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are
+tag-python: line 1, column 4: the tag `!!python/object/apply:os.system` isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are
+tag-on-key: line 1, column 1: an anchor or a tag on a key isn't read here: put it on a line of its own to mean the map
+type-null: ok [[null,null,null,null,null]]
+type-not-null: ok [["nULL","nil","Nil","none","None","NONE","~~","null1"]]
+type-bool: ok [[true,true,true,false,false,false]]
+type-not-bool: ok [["yes","Yes","YES","no","No","NO","on","On","ON","off","Off","OFF","y","Y","n","N","tRue","fALSE","truE","t","f"]]
+type-int: ok [[0,12,-12,12,12,-7,15,0,31,255,3735928559,9223372036854775807,-9223372036854775808,9223372036854775807,0,-0]]
+type-int-big: ok [[9223372036854775808,123456789012345678901234567890]]
+type-not-int: ok [["0b101","0O17","0X1F","-0x1F","+0o7","0o8","0x","0o","0xG","1_000","1,000","12a","1 2","--1","1-1","-","+","0x1F.5"]]
+type-float: ok [[1.5,-1.5,1.5,0.5,-0.5,0.5,5.0,1e3,1E3,1e+3,1e-3,1.5e3,0.5e3,5.0e3,0.0,-0.0,1.0,1.500,1e03]]
+type-float-special: ok [[{"!!float":".inf"},{"!!float":".inf"},{"!!float":".inf"},{"!!float":".inf"},{"!!float":"-.inf"},{"!!float":"-.inf"},{"!!float":"-.inf"},{"!!float":".nan"},{"!!float":".nan"},{"!!float":".nan"}]]
+type-not-float: ok [[".iNf","+.nan","-.nan",".e3","e3","1e","1e+","1.2.3","1..2","inf","nan","Infinity","NaN",".","..","1:30","190:20:30.15","2001-01-01","1.5x","1e3x",".5.","1 e3"]]
+type-keys-are-text: ok [{"12":"a","1.5":"b","yes":"c","0x1F":"d"}]
+type-in-flow: ok [[null,true,12,31,1.5,{"!!float":".inf"},"yes","no"]]
+type-int-too-big-hex: line 1, column 4: `0xFFFFFFFFFFFFFFFFF` is too big a whole number to read: quote it if it's text
+mistake-unquoted-colon: line 1, column 8: a `key: value` can't start here: put it on the lines under this one, or quote the text if that's what it is
+mistake-unbalanced-quote: line 2, column 6: there's more on this line after its value: text with a `#`, a `:` or quotes inside it may need quotes around all of it
+mistake-indent-mixed: line 3, column 3: this is indented further than the keys above it, and lines up with none of them
+mistake-windows-path: line 1, column 10: `\U` needs 8 hex digits after it
+mistake-not-one-windows-path: ok [{"a":"C:\\Users\\q","b":"C:\\Users\\q"}]
+mistake-star: line 1, column 8: there's no `&.txt` above this `*.txt`: text that starts with `*` needs quotes
+mistake-percent: line 1, column 8: a value can't start with % here: quote the text if that's what it is
+mistake-brace-template: line 1, column 8: a key that's a list or a map isn't read here
+compose.yaml: ok [{"x-limits":{"mem_limit":"512m","cpus":1.5,"restart":"unless-stopped"},"x-env":{"TZ":"Europe/Oslo","LOG_LEVEL":"info","FEATURE_SIGNUP":"false"},"x-healthcheck":{"interval":"10s","timeout":"3s","retries":5},"services":{"db":{"image":"postgres:17.2","environment":{"POSTGRES_PASSWORD_FILE":"/run/secrets/db_password","TZ":"Europe/Oslo","LOG_LEVEL":"info","FEATURE_SIGNUP":"false"},"volumes":["db:/var/lib/postgresql/data","./init:/docker-entrypoint-initdb.d:ro"],"healthcheck":{"test":["CMD-SHELL","pg_isready -U postgres"],"interval":"10s","timeout":"3s","retries":5},"secrets":["db_password"],"mem_limit":"512m","cpus":1.5,"restart":"unless-stopped"},"app":{"mem_limit":"1g","build":{"context":".","args":{"VERSION":1.10}},"ports":["8080:8080","127.0.0.1:9090:9090"],"environment":{"LOG_LEVEL":"debug","DATABASE_URL":"postgres://postgres@db/app","TZ":"Europe/Oslo","FEATURE_SIGNUP":"false"},"depends_on":{"db":{"condition":"service_healthy"}},"healthcheck":{"test":"curl -fsS http://localhost:8080/livez || exit 1","interval":"10s","timeout":"3s","retries":5},"command":"/app/server --port 8080 --workers 4","cpus":1.5,"restart":"unless-stopped","stop_grace_period":"30s"}},"volumes":{"db":{}},"secrets":{"db_password":{"file":"./secrets/db_password.txt"}}}]
+deployment.yaml: ok [{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"shop","namespace":"prod","labels":{"app.kubernetes.io/name":"shop","app.kubernetes.io/version":"1.10"},"annotations":{"deploy/revision":"42","note":"no"}},"spec":{"replicas":3,"revisionHistoryLimit":5,"selector":{"matchLabels":{"app.kubernetes.io/name":"shop","app.kubernetes.io/version":"1.10"}},"strategy":{"type":"RollingUpdate","rollingUpdate":{"maxSurge":"25%","maxUnavailable":0}},"template":{"metadata":{"labels":{"tier":"web","app.kubernetes.io/name":"shop","app.kubernetes.io/version":"1.10"}},"spec":{"terminationGracePeriodSeconds":30,"containers":[{"name":"shop","image":"registry.example.org/shop:1.10","imagePullPolicy":"IfNotPresent","args":["--port=8080","--log","info"],"ports":[{"containerPort":8080,"name":"http"}],"env":[{"name":"DATABASE_URL","valueFrom":{"secretKeyRef":{"name":"shop-db","key":"url"}}},{"name":"FEATURE_FLAGS","value":"on"},{"name":"GREETING","value":"Hello from a value that's folded."}],"resources":{"requests":{"cpu":"250m","memory":"128Mi"},"limits":{"cpu":"1","memory":"512Mi"}},"readinessProbe":{"httpGet":{"path":"/readyz","port":"http"},"periodSeconds":5,"failureThreshold":3},"volumeMounts":[{"name":"settings","mountPath":"/etc/shop","readOnly":true}]},{"name":"sidecar","image":"registry.example.org/proxy:2","resources":{"requests":{"cpu":"250m","memory":"128Mi"},"limits":{"cpu":"1","memory":"512Mi"}},"command":["/bin/sh","-c","set -eu\nexec proxy --upstream 127.0.0.1:8080  # not a comment\n"]}],"volumes":[{"name":"settings","configMap":{"name":"shop-settings"}}]}}}},{"apiVersion":"v1","kind":"Service","metadata":{"name":"shop","namespace":"prod","labels":{"app.kubernetes.io/name":"shop"}},"spec":{"type":"ClusterIP","selector":{"app.kubernetes.io/name":"shop"},"ports":[{"name":"http","port":80,"targetPort":"http","protocol":"TCP"}]}}]
+openapi.yaml: ok [{"openapi":"3.1.0","info":{"title":"Shop","version":"1.10.0","description":"Orders and what's in them.\n\nEvery answer that isn't a success is a list of problems,\neach with where it is.\n"},"servers":[{"url":"https://shop.example.org/v1"}],"paths":{"/orders":{"get":{"operationId":"listOrders","parameters":[{"$ref":"#/components/parameters/limit"},{"name":"status","in":"query","schema":{"type":"string","enum":["draft","paid","cancelled"]}}],"responses":{"200":{"description":"The orders, newest first.","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/Order"}}}}},"default":{"description":"What was wrong.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Problems"}}}}}},"post":{"operationId":"placeOrder","requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewOrder"},"example":{"lines":[{"productId":7,"quantity":2}],"note":null}}}},"responses":{"201":{"description":"The order as placed.","headers":{"Location":{"schema":{"type":"string","format":"uri"}}}},"400":{"description":"What was wrong.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Problems"}}}},"409":{"description":"What was wrong.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Problems"}}}}}}}},"components":{"parameters":{"limit":{"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":200,"default":50}}},"schemas":{"Order":{"type":"object","required":["id","lines","total"],"properties":{"id":{"type":"integer","format":"int64"},"lines":{"type":"array","minItems":1,"items":{"$ref":"#/components/schemas/Line"}},"total":{"type":"number","exclusiveMinimum":0.0},"note":{"type":["string","null"],"maxLength":2000}}},"NewOrder":{"type":"object","required":["lines"],"properties":{"lines":{"type":"array","items":{"$ref":"#/components/schemas/Line"}},"note":{"type":["string","null"]}}},"Line":{"type":"object","required":["productId","quantity"],"properties":{"productId":{"type":"integer"},"quantity":{"type":"integer","minimum":1}}},"Problems":{"type":"object","properties":{"problems":{"type":"array","items":{"type":"object","properties":{"fields":{"type":"array","items":{"type":"string"}},"code":{"type":"string","pattern":"^[a-z_]+$"},"message":{"type":"string"}}}}}}}}}]
+workflow.yaml: ok [{"name":"CI","on":{"push":{"branches":["main","release/**"],"paths-ignore":["**.md"]},"pull_request":null,"schedule":[{"cron":"0 4 * * 1"}],"workflow_dispatch":{"inputs":{"debug":{"description":"Run with debug logging","type":"boolean","default":false}}}},"permissions":{"contents":"read"},"concurrency":{"group":"${{ github.workflow }}-${{ github.ref }}","cancel-in-progress":true},"env":{"ODIN_VERSION":"dev-2026-10","NODE_VERSION":22.10},"jobs":{"test":{"name":"Test (${{ matrix.os }})","runs-on":"${{ matrix.os }}","timeout-minutes":30,"strategy":{"fail-fast":false,"matrix":{"os":["ubuntu-24.04","macos-15"],"sanitize":["yes","no"],"include":[{"os":"ubuntu-24.04","cc":"clang-19"}],"exclude":[{"os":"macos-15","sanitize":"yes"}]}},"steps":[{"uses":"actions/checkout@v4","with":{"fetch-depth":0}},{"name":"Build","run":"cd compiler\nmkdir -p build\nodin build src -out:build/sloppy -o:speed\n"},{"name":"Test","if":"${{ !cancelled() }}","env":{"SLOPPY_TEST_JOBS":4},"run":"cd compiler && ./test.sh --quick\n"},{"name":"Keep the logs","if":"failure()","uses":"actions/upload-artifact@v4","with":{"name":"steps-${{ matrix.os }}","path":"compiler/build/steps/*.log\ncompiler/build/test-results/\n","retention-days":7}}]},"release":{"needs":["test"],"if":"startsWith(github.ref, 'refs/tags/v')","runs-on":"ubuntu-24.04","permissions":{"contents":"write"},"steps":[{"run":"echo \"tag=${GITHUB_REF#refs/tags/}\" >> \"$GITHUB_OUTPUT\"","id":"tag"},{"run":"gh release create \"${{ steps.tag.outputs.tag }}\" --generate-notes"}]}}}]

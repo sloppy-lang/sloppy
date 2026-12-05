@@ -1,0 +1,49 @@
+syntax = "proto3";
+
+package interop;
+
+import "billing.proto";
+import "shapes.proto";
+
+// What a descriptor says beyond fields, for reflection's to be checked against protoc's: reserved numbers and names, deprecated things,
+// a map beside a nested message on either side of it, and an optional field beside a oneof.
+message Kept {
+  reserved 5, 9 to 11, 40 to 99;
+  reserved "old", "older";
+  message Before {}
+  map<string, Before> first = 1;
+  message Between {}
+  map<int32, Between> second = 2 [deprecated = true];
+  optional string maybe = 3;
+  oneof either {
+    int32 one = 4;
+    string other = 6;
+  }
+  message After {
+    option deprecated = true;
+  }
+  enum Level {
+    option deprecated = true;
+    reserved 7, 20 to 30;
+    reserved "GONE";
+    LEVEL_UNSET = 0;
+    LOW = 1 [deprecated = true];
+  }
+  Level level = 7000;
+}
+
+// Each message sent back as it came, so both ends of tests/grpc/real can check the other's bytes against their own.
+service Mirror {
+  option deprecated = true;
+  rpc Keep(Kept) returns (Kept) {
+    option deprecated = true;
+  }
+  rpc Scalars(shapes.Scalars) returns (shapes.Scalars);
+  rpc Optionals(shapes.Optionals) returns (shapes.Optionals);
+  rpc Repeateds(shapes.Repeateds) returns (shapes.Repeateds);
+  rpc WellKnown(shapes.WellKnown) returns (shapes.WellKnown);
+  rpc Maps(shapes.Maps) returns (shapes.Maps);
+  rpc Pick(shapes.Pick) returns (shapes.Pick);
+  rpc Tree(shapes.Tree) returns (shapes.Tree);
+  rpc Invoice(billing.Invoice) returns (billing.Invoice);
+}

@@ -1,0 +1,117 @@
+// Money's rules in queries, on PostgreSQL: each refused query, and after it what to write instead, which builds. The help for each is in
+// tests/money/rules.expect, which tests/money/test.sh holds this file's `sloppy check --machine` to. tests/err/sqlite_money.slop is SQLite.
+import std/decimal { Decimal }
+import std/money { Money, Currency }
+import std/sql { Db }
+
+schema {
+  create table orders (id int primary key, customer int not null, total_amount numeric(19, 4) not null, total_currency char(3) not null,
+    paid_amount numeric(19, 4) not null, paid_currency char(3) not null);
+  create index orders_total on orders (total_currency, total_amount);
+  create table lines (id int primary key, order_id int not null, price_amount numeric(19, 4) not null, price_currency char(3) not null, qty int not null);
+  create table rates (currency char(3) primary key, rate numeric not null);
+  create table balances (account int not null, total_amount numeric(19, 4) not null, total_currency char(3) not null, primary key (account, total_currency));
+  create view order_totals as select id, total_amount, total_currency from orders;
+  create table prices (id int primary key, amount numeric(19, 4) not null, currency char(3) not null);
+}
+
+column orders.total: Money
+column orders.paid: Money
+column lines.price: Money
+column balances.total: Money
+column prices.currency: Currency
+
+fn sums(db: Db, c: Currency) {
+  let _ = db.sql { select sum(total_amount) as s from orders } // error: `sum(total_amount)` adds up amounts in different currencies
+  let _ = db.sql { select total_currency, sum(total_amount) as total_amount from orders group by total_currency }
+  let _ = db.sql { select sum(total_amount) as s from orders where total_currency = ${c} }
+  let _ = db.sql { select sum(total_amount::numeric) as s from orders }
+  let _ = db.sql { select avg(total_amount) as a from orders } // error: `avg(total_amount)` averages amounts in different currencies
+  let _ = db.sql { select total_currency, avg(total_amount) as a from orders group by total_currency }
+  let _ = db.sql { select max(total_amount) as m from orders } // error: `max(total_amount)` compares amounts in different currencies
+  let _ = db.sql { select max(total_amount) as m from orders where total_currency = 'NOK' }
+  let _ = db.sql { select sum(price_amount * qty) as s from lines } // error: `sum` adds up amounts of `price_amount` in different currencies
+  let _ = db.sql { select price_currency, sum(price_amount * qty) as s from lines group by price_currency }
+  let _ = db.sql { select sum(total_amount) as s from orders group by rollup (total_currency) } // error: `sum(total_amount)` adds up amounts in different currencies
+  let _ = db.sql { select total_currency, customer, sum(total_amount) as s from orders group by grouping sets ((total_currency, customer), (total_currency)) }
+  let _ = db.sql { select sum(o.total_amount * r.rate) as nok from orders o join rates r on r.currency = o.total_currency } // error: `sum` adds up amounts of `o.total_amount` in different currencies
+  let _ = db.sql { select sum(o.total_amount::numeric * r.rate) as nok from orders o join rates r on r.currency = o.total_currency }
+  let _ = db.sql { select sum(total_amount) as s from order_totals } // error: `sum(total_amount)` adds up amounts in different currencies
+  let _ = db.sql { select total_currency, sum(total_amount) as total_amount from order_totals group by total_currency }
+  let _ = db.sql { select sum(x) as s from (select total_amount as x from orders union all select price_amount from lines) u } // error: `sum(u.x)` adds up amounts in different currencies
+  let _ = db.sql { select c, sum(x) as s from (select total_currency as c, total_amount as x from orders union all select price_currency, price_amount from lines) u group by c }
+  let _ = db.sql { select o.id, (select sum(l.price_amount) from lines l where l.order_id = o.id) as s from orders o } // error: `sum(l.price_amount)` adds up amounts in different currencies
+  let _ = db.sql { select o.id, (select sum(l.price_amount) from lines l where l.order_id = o.id and l.price_currency = o.total_currency) as s from orders o }
+  let _ = db.sql { select percentile_cont(0.5) within group (order by total_amount) as median from orders } // error: `percentile_cont` mixes amounts of `total_amount` in different currencies
+  let _ = db.sql { select total_currency, percentile_cont(0.5) within group (order by total_amount) as median from orders group by total_currency }
+}
+
+fn windows(db: Db) {
+  let _ = db.sql { select id, sum(total_amount) over () as s from orders } // error: `sum(total_amount)` adds up amounts in different currencies
+  let _ = db.sql { select id, sum(total_amount) over (partition by total_currency) as s from orders }
+  let _ = db.sql { select id, rank() over (order by total_amount) as r from orders } // error: `total_amount` is ordered across currencies
+  let _ = db.sql { select id, rank() over (partition by total_currency order by total_amount) as r from orders }
+  let _ = db.sql { select id, total_amount - lag(total_amount) over (order by id) as change from orders } // error: `total_amount` and `lag(total_amount)` can be in different currencies
+  let _ = db.sql { select id, total_amount - lag(total_amount) over (partition by total_currency order by id) as change from orders }
+  let _ = db.sql { select id, sum(total_amount) over w as s from orders window w as (order by id) } // error: `sum(total_amount)` adds up amounts in different currencies
+  let _ = db.sql { select id, sum(total_amount) over w as s from orders window w as (partition by total_currency order by id) }
+}
+
+fn comparisons(db: Db, c: Currency, n: Decimal, m: Money) {
+  let _ = db.sql { select id from orders where total_amount > 100 } // error: `total_amount` is compared with a number, and can be in a different currency on each row
+  let _ = db.sql { select id from orders where total_currency = ${c} and total_amount > 100 }
+  let _ = db.sql { select id from orders where total_amount = ${n} } // error: `total_amount` is compared with a number
+  let _ = db.sql { select id from orders where total_amount = ${m.amount} and total_currency = ${m.currency} }
+  let _ = db.sql { select id from orders where total_amount between 10 and 20 } // error: `total_amount` is compared with a number
+  let _ = db.sql { select id from orders where total_amount::numeric between 10 and 20 }
+  let _ = db.sql { select id from orders where total_amount in (10, 20) } // error: `total_amount` is compared with a number
+  let _ = db.sql { select id from orders where total_currency in ('NOK') and total_amount in (10, 20) }
+  let _ = db.sql { select id from orders where total_currency in ('NOK', 'EUR') and total_amount > 100 } // error: `total_amount` is compared with a number
+  let _ = db.sql { select id from orders where (total_currency = 'NOK' and total_amount > 100) or (total_currency = 'EUR' and total_amount > 10) }
+  let _ = db.sql { select total_currency, sum(total_amount) as s from orders group by total_currency having sum(total_amount) > 100 } // error: `sum(total_amount)` is compared with a number
+  let _ = db.sql { select total_currency, sum(total_amount) as s from orders where total_currency = ${c} group by total_currency having sum(total_amount) > 100 }
+  let _ = db.sql { select id from orders where total_amount > (select avg(total_amount) from orders) } // error: `avg(total_amount)` averages amounts in different currencies
+  let _ = db.sql { select o.id from orders o where o.total_amount > (select avg(p.total_amount) from orders p where p.total_currency = o.total_currency) }
+  // An amount compared with zero, or a whole pair with its value, is the same in every currency.
+  let _ = db.sql { select id from orders where total_amount > 0 and paid_amount <> 0.00 }
+  let _ = db.sql { select id from orders where (total_amount, total_currency) = ${m} or (total_currency, total_amount) > (${c}, 10) }
+}
+
+fn arithmetic(db: Db, m: Money) {
+  let _ = db.sql { select total_amount - paid_amount as due from orders } // error: `total_amount` and `paid_amount` can be in different currencies
+  let _ = db.sql { select total_amount - paid_amount as due from orders where total_currency = paid_currency }
+  let _ = db.sql { select a.id from orders a join orders b on a.customer = b.customer where a.total_amount < b.total_amount } // error: `a.total_amount` and `b.total_amount` can be in different currencies
+  let _ = db.sql { select a.id from orders a join orders b on a.customer = b.customer and a.total_currency = b.total_currency where a.total_amount < b.total_amount }
+  let _ = db.sql { select o.id from orders o join balances b using (total_currency) where o.total_amount < b.total_amount }
+  let _ = db.sql { select total_amount + 10 as more from orders } // error: a number is added to `total_amount`, which can be in a different currency on each row
+  let _ = db.sql { select total_amount + 10 as more from orders where total_currency = 'NOK' }
+  let _ = db.sql { select coalesce(total_amount, 5) as x from orders } // error: this gives `total_amount` or a number
+  let _ = db.sql { select coalesce(total_amount, 0) as x from orders }
+  let _ = db.sql { update orders set total_amount = total_amount - 10 where id = 1 } // error: a number is taken from `total_amount`
+  let _ = db.sql { update orders set total_amount = total_amount - ${m.amount} where id = 1 and total_currency = ${m.currency} }
+  let _ = db.sql { insert into balances (account, total_amount, total_currency) values (1, ${m}) on conflict (account, total_currency) do update set total_amount = balances.total_amount + 1 } // error: a number is added to `balances.total_amount`
+  let _ = db.sql { insert into balances (account, total_amount, total_currency) values (1, ${m}) on conflict (account, total_currency) do update set total_amount = balances.total_amount + excluded.total_amount }
+  // A product, a part of one and a rounding are still in the currency, and allowed.
+  let _ = db.sql { select total_amount * 0.25 as vat, round(total_amount / 3, 2) as third, -total_amount as back, paid_amount / total_amount as part from orders where paid_currency = total_currency }
+}
+
+fn ordering(db: Db) {
+  let _ = db.sql { select id from orders order by total_amount desc } // error: `total_amount` is ordered across currencies
+  let _ = db.sql { select id from orders order by total_currency, total_amount desc }
+  let _ = db.sql { select total_currency, sum(total_amount) as s from orders group by total_currency order by s desc } // error: `sum(total_amount)` is ordered across currencies
+  let _ = db.sql { select total_currency, sum(total_amount) as s from orders group by total_currency order by total_currency, s desc }
+  let _ = db.sql { select string_agg(id::text, ',' order by total_amount) as ids from orders } // error: `total_amount` is ordered across currencies
+  let _ = db.sql { select total_currency, string_agg(id::text, ',' order by total_amount) as ids from orders group by total_currency }
+  let _ = db.sql { select distinct on (total_currency) id, total_amount, total_currency from orders order by total_currency, total_amount desc }
+}
+
+// What has no rules: a count or a list of amounts, one currency picked out, and a currency or a number that isn't in a pair.
+fn free(db: Db) {
+  let _ = db.sql { select count(total_amount) as n, array_agg(total_amount) as all_of, count(distinct total_currency) as currencies from orders }
+  let _ = db.sql { select sum(total_amount) filter (where total_currency = 'NOK') as nok, sum(case when total_currency = 'EUR' then total_amount end) as eur from orders }
+  let _ = db.sql { select sum(case total_currency when 'USD' then total_amount else 0 end) as usd from orders }
+  let _ = db.sql { select sum(total_amount) as s from orders where id = 1 }
+  let _ = db.sql { select sum(amount) as s, max(amount) as m from prices where amount > 10 }
+}
+
+fn main() {}

@@ -1,0 +1,24 @@
+import std/money { Money }
+import std/time { Instant, TimeZone, ZonedDateTime }
+import std/sql { Db, DbError, UniqueViolation }
+
+schema sqlite {
+  create table orders (id integer primary key, total_amount text(19, 4) collate decimal not null, total_currency text not null,
+    due_at text not null, due_zone text not null);
+}
+
+column orders.total: Money        // total_amount and total_currency
+column orders.due: ZonedDateTime  // due_at and due_zone
+
+fn main(): Result<void, Error | DbError | UniqueViolation> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  let price = try Money.parse("12.50 NOK")
+  let due = (try Instant.parse("2026-11-28T23:30:00Z")).toZonedDateTime(try TimeZone.of("Europe/Oslo"))
+  try db.sql { insert into orders (id, total_amount, total_currency, due_at, due_zone) values (1, ${price}, ${due}) }
+  let row = try db.sql { select total_amount, total_currency, due_at, due_zone from orders where id = 1 }
+  if let o = row { print("${o.total} ${o.due}") } // 12.50 NOK 2026-11-29T00:30:00+01:00[Europe/Oslo]
+  let same = try db.sql { select id from orders where (total_amount, total_currency) = ${price} }
+  print("${same}") // [1]
+  return Ok()
+}

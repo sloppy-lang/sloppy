@@ -1,0 +1,27 @@
+# For tests/mutate.sh, with what tests/cache/test.sh checks. A check that's gone still reads what it read, or it wouldn't compile, and every program would fail for that alone:
+#   tests/mutate.sh --timeout 900 tests/cache/mutants.tsv -- bash -c 'mkdir -p build && odin build src -out:build/sloppy -debug && SLOPPY_CACHE_FLAVOURS=--release tests/cache/test.sh --rounds 3'
+every_caller_loads	compiler/lib/cache.slop	      theirs = was	      theirs = None
+no_second_look_before_loading	compiler/lib/cache.slop	  if let .Value(value) = self.find(key, counted: counted) {	  if let .Value(value) = self.find(key, counted: counted), value != value {
+waiters_never_told	compiler/lib/cache.slop	    mine.done.close()	    let _ = mine.done
+a_finished_load_stays_listed	compiler/lib/cache.slop	    let _ = self.flights.remove(key)	    let _ = key
+a_failure_is_always_kept	compiler/lib/cache.slop	      if self.failuresFor > 0 { self.keep(	      if self.failuresFor >= 0 { self.keep(
+a_remembered_failure_is_loaded_again	compiler/lib/cache.slop	      Some(.Failed(e)) => if !computing {	      Some(.Failed(e)) => if !computing && e != e {
+a_remembered_failure_ends_a_compute	compiler/lib/cache.slop	      Some(.Failed(e)) => if !computing {	      Some(.Failed(e)) => if computing == computing {
+a_waiter_loads_for_itself	compiler/lib/cache.slop	    if let answer = flight.answer.get() { return answer }	    let _ = flight.answer.get()
+a_compute_stops_at_a_failure_it_waited_for	compiler/lib/cache.slop	!(computing && answer.isErr())	!(computing && answer.isErr() && !computing)
+a_wait_counted_twice	compiler/lib/cache.slop	    if !counted { self.hit(key) }	    self.hit(key)
+expires_a_nanosecond_late	compiler/lib/cache.slop	steadyNanos() >= entry.expires	steadyNanos() > entry.expires
+an_entrys_own_ttl_ignored	compiler/lib/cache.slop	if ttl == None { self.ttl } else { lasting(self.name, ttl) }	if ttl != ttl { self.ttl } else { self.ttl }
+a_hit_isnt_marked	compiler/lib/cache.slop	Some(e with { used: true })	Some(e with { used: false })
+passed_over_for_good	compiler/lib/cache.slop	        return Some(e with { place: next, used: false })	        return Some(e with { place: next, used: true })
+stale_but_used_is_passed_over	compiler/lib/cache.slop	    let next = if seen.used && !late {	    let next = if seen.used {
+no_room_made_before_it_comes_in	compiler/lib/cache.slop	    self.makeRoom(weight)	    self.makeRoom(0)
+eviction_keeps_the_weight	compiler/lib/cache.slop	      __countUp(self.weight, -entry.weight)	      __countUp(self.weight, entry.weight - entry.weight)
+too_heavy_is_tried_anyway	compiler/lib/cache.slop	  if weight > self.max {	  if weight > self.max && weight < 0 {
+a_place_passed_before_its_entry	compiler/lib/cache.slop	    if placed && self.head.get() > place && self.take(key, place)	    if placed && !self.line.has(place) && self.take(key, place)
+a_moved_entrys_place_passed	compiler/lib/cache.slop	    if moved && self.head.get() > next && self.take(key, next)	    if moved && !self.line.has(next) && self.take(key, next)
+removed_keeps_its_place_in_line	compiler/lib/cache.slop	  let _ = self.line.remove(entry.place)	  let _ = entry.place
+a_change_cant_take_a_key_out	compiler/src/prelude.slop	    if let value = next { cell.value.put(key, value) } else { let _ = cell.value.remove(key) }	    if let value = next { cell.value.put(key, value) }
+a_failed_load_isnt_marked	compiler/lib/cache_otel.slop	    if let Err(e) = answer { otel.failed("${e}") }	    if let Err(e) = answer { let _ = e }
+a_failed_load_isnt_handed_on	compiler/lib/cache.slop	answer.isErr() && mine.computing.get() > 0 {	answer.isErr() && mine.computing.get() > HANDED_ON {
+nobody_ends_a_flight_handed_on_to_no_one	compiler/lib/cache.slop	    if next.claim() { self.unled(key, next) }	    if next.claim() { let _ = key }

@@ -1,0 +1,17 @@
+// What moved to `std/format` is passed without importing it, as `pathForm: .Pointer` and `decimalForm: .Number`, and what `json.parse` gives is read by its
+// fields. This file has no import of `std/format`, so its own types can have the names that library uses.
+import std/decimal { Decimal }
+import std/json
+
+type Problem = { what: string }
+type PathForm =
+  | Dotted
+  | Slashed
+type Line: Marshal = { productId: int, price: Decimal }
+
+fn main() {
+  if let Err(found) = json.decode<Line>("{\"productId\": \"x\", \"price\": \"1.50\"}", pathForm: .Pointer) { print(found.problems.map(p => p.fields.join(",")).join(" ")) } // expect: /productId
+  print(json.format(decimalForm: .Number).encode(Line { productId: 1, price: 1.50 })) // expect: {"productId":1,"price":1.50}
+  if let Err(e) = json.parse("[1,", maxDepth: 4) { print("${e}") } // expect: line 1, column 4: the text ends where a value should be
+  print("${Problem { what: "mine" }.what} ${PathForm.Slashed}") // expect: mine Slashed
+}

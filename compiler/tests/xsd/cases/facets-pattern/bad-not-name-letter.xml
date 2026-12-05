@@ -1,0 +1,4 @@
+<!-- wrong: not-name: a letter, which is a name character -->
+<root>
+  <not-name>!a</not-name>
+</root>

@@ -1,0 +1,4 @@
+<!-- wrong: base64: two bytes where exactly three are needed, though it is four characters -->
+<root>
+  <base64>QUI=</base64>
+</root>

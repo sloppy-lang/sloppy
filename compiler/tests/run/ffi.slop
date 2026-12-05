@@ -1,0 +1,51 @@
+// Calling C: numbers, strings, opaque handles and NULL.
+link "support/ffi_helper.c"
+
+extern "stdlib.h" {
+  fn abs(n: i32): i32
+  fn getenv(name: string): string?
+}
+
+extern "support/ffi_helper.h" {
+  type Counter
+  fn counter_new(name: string): Counter
+  fn counter_maybe(make: bool): Counter?
+  fn counter_add(c: Counter, n: i32)
+  fn counter_value(c: Counter): i32
+  fn counter_name(c: Counter): string
+  fn counter_note(c: Counter): string?
+  fn counter_free(c: Counter)
+  fn half(x: float): float
+  fn is_positive(n: int): bool
+  fn length_or_minus_one(text: string?): i32
+  fn live_counters(): i32
+}
+
+// A wrapper that reads like Sloppy, with `defer` doing the cleanup.
+fn withCounter(name: string, amount: i32): string {
+  let counter = counter_new("${name}!")
+  defer counter_free(counter)
+  counter_add(counter, amount)
+  return "${counter_name(counter)}=${counter_value(counter)} ${counter_note(counter) ?? "idle"}"
+}
+
+fn main() {
+  print("${abs(-5)} ${half(5.0)} ${is_positive(1)} ${is_positive(-1)}") // expect: 5 2.5 true false
+  print("${getenv("SLOPPY_DOES_NOT_EXIST") ?? "not set"}") // expect: not set
+  print("${length_or_minus_one(Some("four"))} ${length_or_minus_one(None)}") // expect: 4 -1
+
+  print(withCounter("a", 3)) // expect: a!=3 busy
+  print(withCounter("b", 0)) // expect: b!=0 idle
+  print("${live_counters()}") // expect: 0
+
+  let maybe = counter_maybe(true) else { panic("should have one") }
+  print(counter_name(maybe)) // expect: made
+  counter_free(maybe)
+  print("${counter_maybe(false).isNone()}") // expect: true
+
+  let a = counter_new("x")
+  let same = a
+  print("${a == same}") // expect: true
+  counter_free(a)
+  print("${live_counters()}") // expect: 0
+}

@@ -1,0 +1,70 @@
+// Scenarios on a real PostgreSQL, each from its own copy of a database that's set up once: a server and the golden database for the
+// whole run, and a copy of it for each scenario, which its steps are handed as `db`. Without Docker, every scenario is skipped.
+import std/gherkin
+import std/container
+import std/sql { Db }
+
+schema {
+  create table customers (id bigint generated always as identity primary key, name text not null unique);
+  create table orders (id bigint generated always as identity primary key, customer bigint not null references customers (id), sku text not null, quantity bigint not null);
+}
+
+type Order = { customer: int, sku: string, quantity: int = 1 }
+
+fixture server(lifetime: .Run): container.Postgres {
+  if !container.available() { skip "no Docker here" }
+  let pg = try container.postgres(inMemory: true, memory: "512m", cpus: 1.0)
+  defer pg.stop()
+  provide pg
+}
+
+// Migrated and seeded once. Nothing can be connected to it while it's copied.
+fixture golden(lifetime: .Run): string {
+  let url = (try use(server)).url(database: "gherkin_shop")
+  try container.freshDatabase(url)
+  let db = try Db.connect(url)
+  try db.migrate()
+  try db.sql { insert into customers (name) values ('Ada'), ('Grace') }
+  db.close()
+  provide url
+}
+
+// Each scenario's own copy, dropped after it.
+fixture db(): Db {
+  let url = try container.cloneDatabase(try use(golden))
+  defer container.dropDatabase(url)
+  let db = try Db.connect(url)
+  defer db.close()
+  provide db
+}
+
+step "the shop has its customers" (db: Db) {
+  assert (try db.sql { select count(*) from customers }) == 2
+}
+
+step "{name} orders {quantity} of {sku}" (db: Db, name: string, quantity: int, sku: string) {
+  let customer = try db.sql { select id from customers where name = ${name} } else { return Err(Error("no customer is called ${name}")) }
+  try db.sql { insert into orders (customer, sku, quantity) values (${customer}, ${sku}, ${quantity}) }
+}
+
+step "these orders" (db: Db, orders: List<Order>) {
+  try db.sql { insert into orders (customer, sku, quantity) values ${orders} }
+}
+
+step "there are {n} orders" (db: Db, n: int) {
+  assert (try db.sql { select count(*) from orders }) == n
+}
+
+step "the last order is number {id}" (db: Db, id: int) {
+  assert (try db.sql { select max(id) from orders }) == Some(id)
+}
+
+step "{name} joins as customer {id}" (db: Db, name: string, id: int) {
+  let joined = try db.sql { insert into customers (name) values (${name}) returning id }
+  assert joined == id
+}
+
+step "{name} has ordered {quantity} in all" (db: Db, name: string, quantity: int) {
+  let total = try db.sql { select coalesce(sum(o.quantity), 0)::bigint from orders o join customers c on c.id = o.customer where c.name = ${name} }
+  assert total == quantity
+}

@@ -1,0 +1,2 @@
+<!-- wrong: br has a child element, and its type is empty -->
+<doc><br><br/></br></doc>

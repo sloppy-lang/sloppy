@@ -1,0 +1,191 @@
+// `import std/net`: TCP and UDP on loopback, with the server as a task of the same program.
+import std/net
+
+fn got(result: Result<Bytes?, Error>): string {
+  return match result {
+    Ok(Some(data)) => data.toTextLossy()
+    Ok(None) => "<end>"
+    Err(e) => "<${e.message()}>"
+  }
+}
+
+fn line(result: Result<string?, Error>): string {
+  return match result {
+    Ok(Some(text)) => "[${text}]"
+    Ok(None) => "<end>"
+    Err(e) => "<${e.message()}>"
+  }
+}
+
+fn say<T>(what: string, result: Result<T, Error>) {
+  print("${what}: ${if result.isOk() { "fine" } else { "an error" }}")
+}
+
+// What each connection's given to do, on one listener.
+fn server(ports: Channel<int>) {
+  let listener = net.listen("127.0.0.1", 0).expect("a free port")
+  ports.send(listener.port)
+
+  // Lines, and exact counts.
+  let lines = listener.accept().expect("connected")
+  lines.write("one\r\ntwo\nthr").expect("written")
+  sleep(Duration.millis(5))
+  lines.write("ee\n\nlast").expect("written")
+  lines.close()
+
+  let lengths = listener.accept().expect("connected")
+  lengths.write("12345678").expect("written")
+  lengths.close()
+
+  let long = listener.accept().expect("connected")
+  long.write("x".repeat(200000)).expect("written")
+  long.close()
+
+  // Everything it's sent, back, once it's been told there's no more.
+  let echo = listener.accept().expect("connected")
+  let pieces: MutList<Bytes> = MutList.empty()
+  while let some = echo.read().expect("read") {
+    pieces.push(some)
+  }
+  echo.write(Bytes.join(pieces.freeze())).expect("written")
+  echo.close()
+
+  // Says nothing, until it's been hung up on.
+  let silent = listener.accept().expect("connected")
+  print("the server saw the other end go: ${got(silent.read())}")
+}
+
+fn main(): Result<void> {
+  let ports: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => server(ports))
+    let port = ports.recv().expect("it says")
+
+    let lines = try net.connect("localhost", port)
+    print("peer: ${lines.peer().startsWith("127.0.0.1:") || lines.peer().startsWith("::1")}")
+    print("${line(lines.readLine())} ${line(lines.readLine())} ${line(lines.readLine())} ${line(lines.readLine())} ${line(lines.readLine())} ${line(lines.readLine())}")
+
+    let lengths = try net.connect("127.0.0.1", port)
+    print("${(try lengths.readExactly(0)).length} ${(try lengths.readExactly(3)).toTextLossy()} ${got(lengths.read())}")
+    match lengths.readExactly(1) {
+      Ok(_) => print("read past the end")
+      Err(e) => print(e.message())
+    }
+    // A length the other end chose, over what `readExactly` takes unless it's told to, is refused before a byte of it is read.
+    match lengths.readExactly(16777217) {
+      Ok(_) => print("read 16 MiB and a byte")
+      Err(e) => print(e.message())
+    }
+    match lengths.readExactly(5, max: 4) {
+      Ok(_) => print("read past its own max")
+      Err(e) => print(e.message())
+    }
+
+    let long =try net.connect("127.0.0.1", port)
+    print(line(long.readLine(max: 1000)))
+
+    let echo = try net.connect("127.0.0.1", port)
+    let sent = "0123456789".repeat(400000)
+    try echo.write(sent)
+    echo.closeWrite()
+    let back: MutList<Bytes> = MutList.empty()
+    while let piece = try echo.read() { back.push(piece) }
+    print("echoed: ${Bytes.join(back.freeze()).toTextLossy() == sent}")
+
+    let silent = try net.connect("127.0.0.1", port)
+    silent.setTimeout(Duration.millis(20))
+    print("waiting for what never comes: ${got(silent.read())}")
+    print("and it's still there: ${got(silent.read())}")
+    silent.setTimeout(None)
+    silent.close()
+    print("after closing: ${got(silent.read())}")
+    say("writing after closing", silent.write("x"))
+  }
+
+  // Nothing's listening on a port just given up.
+  let gone = try net.listen("127.0.0.1", 0)
+  let free = gone.port
+  gone.close()
+  match net.connect("127.0.0.1", free) {
+    Ok(_) => print("connected to nothing")
+    Err(e) => print(e.message().replace("${free}", "PORT").split(": ")[0]) // what comes after that is the C library's, and they differ
+  }
+  say("accepting after closing", gone.accept())
+
+  let held = try net.listen("127.0.0.1", 0)
+  match net.listen("127.0.0.1", held.port) {
+    Ok(_) => print("listened twice")
+    Err(e) => print(e.message().replace("${held.port}", "PORT").split(": ")[0])
+  }
+  say("no such port", net.connect("127.0.0.1", 70000))
+  say("a name that isn't", net.connect("sloppy-no-such-host.invalid", 80))
+  say("a NUL", net.connect("a\0b", 80))
+
+  // A task that's cancelled stops waiting.
+  let idle = try net.listen("127.0.0.1", 0)
+  let idlePort = idle.port
+  let cancelled: Channel<string> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      let c = net.connect("127.0.0.1", idlePort).expect("connected")
+      defer { let _ = cancelled.trySend("unwound") }
+      let _ = c.read()
+    })
+    let accepted = try idle.accept()
+    sleep(Duration.millis(10))
+    s.cancel()
+    let _ = accepted
+  }
+  print("cancelled: ${cancelled.recv() ?? "no"}")
+
+  let patient = try net.listen("127.0.0.1", 0)
+  patient.setTimeout(Duration.millis(10))
+  match patient.accept() {
+    Ok(_) => print("accepted nothing")
+    Err(e) => print("accepting: ${e.message()}")
+  }
+
+  let a = try net.udp(host: "127.0.0.1")
+  let b = try net.udp(host: "127.0.0.1")
+  try a.sendTo("hello", "127.0.0.1", b.port)
+  try a.sendTo(Bytes.new([255, 0, 1]), "127.0.0.1", b.port)
+  let first = try b.receive()
+  print("${first.data.toTextLossy()} from ${first.host}, the right port: ${first.port == a.port}")
+  print("${(try b.receive()).data.length} bytes")
+  say("too big", a.sendTo("x".repeat(70000), "127.0.0.1", b.port))
+  b.setTimeout(Duration.millis(10))
+  match b.receive() {
+    Ok(_) => print("received nothing")
+    Err(e) => print("receiving: ${e.message()}")
+  }
+  b.close()
+  say("receiving after closing", b.receive())
+  return Ok()
+}
+
+// expect: peer: true
+// expect: [one] [two] [three] [] [last] <end>
+// expect: 0 123 45678
+// expect: the connection ended after 0 of 1 bytes
+// expect: can't read 16777217 bytes at once, which is more than `readExactly`'s `max` of 16777216: `conn.readExactly(count, max: ...)` takes more
+// expect: can't read 5 bytes at once, which is more than `readExactly`'s `max` of 4: `conn.readExactly(count, max: ...)` takes more
+// expect: <a line came to more than 1000 bytes, which is `readLine`'s `max`: `conn.readLine(max: ...)` takes a longer one>
+// expect: echoed: true
+// expect: waiting for what never comes: <timed out>
+// expect: and it's still there: <timed out>
+// expect: after closing: <this connection is closed>
+// expect: writing after closing: an error
+// expect: the server saw the other end go: <end>
+// expect: can't connect to 127.0.0.1:PORT
+// expect: accepting after closing: an error
+// expect: can't listen on 127.0.0.1:PORT
+// expect: no such port: an error
+// expect: a name that isn't: an error
+// expect: a NUL: an error
+// expect: cancelled: unwound
+// expect: accepting: timed out
+// expect: hello from 127.0.0.1, the right port: true
+// expect: 3 bytes
+// expect: too big: an error
+// expect: receiving: timed out
+// expect: receiving after closing: an error

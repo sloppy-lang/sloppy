@@ -1,0 +1,4 @@
+<!-- wrong: escapes: no backslash before d -->
+<root>
+  <escapes>a.b-cd</escapes>
+</root>

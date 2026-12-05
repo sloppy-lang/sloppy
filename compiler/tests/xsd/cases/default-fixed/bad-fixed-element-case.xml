@@ -1,0 +1,4 @@
+<!-- wrong: country is no in lower case, and it is fixed to NO -->
+<settings>
+  <country>no</country>
+</settings>

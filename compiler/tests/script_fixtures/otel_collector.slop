@@ -1,0 +1,25 @@
+// The OpenTelemetry Collector that `test_otel.sh` runs against, with its configuration and where it writes what it accepted in the script's directory, OTEL_REAL_WORK.
+import std/container
+import std/process
+import std/collections { Map }
+import std/env
+
+fixture collector(lifetime: .Run): container.Container {
+  let work = env.get("OTEL_REAL_WORK") ?? panic("this is for test_otel.sh")
+  let c = try container.start(
+    "otel/opentelemetry-collector-contrib:0.140.1",
+    ports: [4318],
+    volumes: ["${work}/config.yaml:/etc/otelcol-contrib/config.yaml:ro", "${work}/out:/out"],
+    wait: .Log("Everything is ready"),
+    memory: "256m",
+    cpus: 1.0,
+  )
+  defer c.stop()
+  provide c
+}
+
+test "test_otel.sh, on a collector of its own" {
+  let c = try use(collector)
+  let code = try process.call(["bash", "-c", env.get("SLOPPY_RERUN") ?? panic("this is for `run_under_fixture`, in the script that uses it")], env: Map.empty<string, string>().put("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:${try c.port(4318)}").put("OTEL_CONTAINER", c.id))
+  assert code == 0
+}

@@ -1,0 +1,60 @@
+// Each way of dying, chosen by the first argument, for `test.sh` to see what it says about it.
+import std/env
+
+extern "stdlib.h" {
+  fn abort()
+}
+
+link "broken.c"
+extern "broken.h" {
+  fn broken_channel()
+  fn broken_scope()
+  fn broken_descriptor()
+  fn broken_freed()
+  fn broken_length()
+}
+
+type Order = { id: int, items: List<int> }
+
+fn total(order: Order): int { return order.items[order.id] }
+fn handle(order: Order): int { return total(order) + 1 }
+fn serve(n: int): int { return handle(Order { id: n, items: [1, 2] }) }
+
+fn deep(n: int): int { return deep(n + 1) + 1 }
+
+// Worked out before `main` whatever the way, so it only fails when it's told to.
+let LIMIT = (env.get("CRASH_AT_START") ?? "1").toInt().expect("CRASH_AT_START to be a number")
+
+fn main(args: List<string>) {
+  match args[0] {
+    "index" => print("${serve(5)}")
+    "start" => print("${LIMIT}")
+    "stack" => print("${deep(0)}")
+    "abort" => abort()
+    "task" => {
+      scope s {
+        s.spawn(() => print("${serve(9)}"))
+      }
+    }
+    "closure" => print("${[5].map(n => serve(n)).length}")
+    "task-stack" => {
+      scope s {
+        s.spawn(() => print("${deep(0)}"))
+      }
+    }
+    "memory" => {
+      var pieces: List<string> = []
+      while true { pieces = pieces.add("x".repeat(100000000)) }
+    }
+    "channel" => broken_channel()
+    "scope" => broken_scope()
+    "descriptor" => broken_descriptor()
+    "freed" => broken_freed()
+    "length" => broken_length()
+    "rule" => print("${(Stock(2) - Stock(2)).value}")
+    _ => print("no such way")
+  }
+}
+
+// What arithmetic makes of a type of one value is checked against its rule, as an overflow is.
+type Stock(int): Arithmetic where self > 0

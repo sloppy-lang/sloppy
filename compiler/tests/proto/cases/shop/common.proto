@@ -1,0 +1,13 @@
+syntax = "proto3";
+
+package shop.v1;
+
+import public "shop/money.proto";
+import "shop/internal.proto";
+
+// Where to send something.
+message Address {
+  repeated string lines = 1;
+  string country = 2;
+  Internal internal = 3;
+}

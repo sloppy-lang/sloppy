@@ -1,0 +1,20 @@
+import std/test { any }
+import std/json
+
+type Year(int) where self >= 0 && self <= 2100
+type Book = { title: string, year: Year? }
+
+fn age(book: Book, now: int): int? {
+  let year = book.year else { return None }
+  return now - year.value
+}
+
+sim test "a book survives JSON" {
+  let book = any<Book>()
+  assert json.decode<Book>(json.encode(book)) == Ok(book)
+}
+
+sim test "no book is from the future" {
+  let book = any<Book>()
+  assert (age(book, 2026) ?? 0) >= 0
+}

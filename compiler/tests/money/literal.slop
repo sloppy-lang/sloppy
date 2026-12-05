@@ -1,0 +1,7 @@
+// A program that only writes amounts out, which reads no currency's code.
+import std/money { Money }
+
+fn main() {
+  let price = Money { amount: 12.50, currency: .NOK }
+  print("${price.times(3)}")
+}

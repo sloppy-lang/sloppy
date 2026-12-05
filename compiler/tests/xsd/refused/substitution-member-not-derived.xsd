@@ -1,0 +1,5 @@
+<!-- Refused: The type of a substitution group member is not derived from the type of its head. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="head" type="xs:int"/>
+  <xs:element name="member" type="xs:string" substitutionGroup="head"/>
+</xs:schema>

@@ -1,0 +1,45 @@
+# Hover, press, click, a press that slides off, and buttons that are off.
+await 3
+@widgets move 47 52
+wait 1
+@widgets snapshot button_hover
+@widgets down 47 52
+wait 1
+@widgets snapshot button_pressed
+# Let go somewhere else: not a click.
+@widgets move 200 200
+@widgets up 200 200
+wait 1
+@widgets click 47 52
+@widgets click 114 52
+@widgets click 184 52
+@widgets click 262 52
+# Disabled ones.
+@widgets click 34 88
+@widgets click 82 88
+@widgets click 130 88
+@widgets click 232 88
+@bar click 47 16
+# Press outside any button, then slide over one: it stays quiet until the button comes up.
+@widgets down 300 330
+@widgets move 47 52
+wait 1
+@widgets snapshot button_not_hovered_during_foreign_press
+@widgets up 47 52
+wait 1
+@widgets snapshot widgets_after
+# The inner button is on top of its row, and the row is what's left around it.
+@widgets click 49 358
+@widgets click 110 358
+# Where a clipped button is laid out, past the edge: nothing's there. The one after it still works.
+@widgets click 187 358
+@widgets click 215 358
+wait 1
+@widgets snapshot overlapping
+# Told once per dismissal, however long it stays.
+@sticky key Escape
+wait 3
+@sticky click 50 20
+@sticky/scrim click 5 5
+wait 3
+@bar expect bar,widgets,sticky

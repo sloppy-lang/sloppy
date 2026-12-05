@@ -1,0 +1,5 @@
+// A second file of the package, with imports of its own and not the other's.
+import std/time as clock
+
+pub type Stamp: Marshal = { on: clock.PlainDate, count: Count }
+pub type Count(int) where self.value >= 0

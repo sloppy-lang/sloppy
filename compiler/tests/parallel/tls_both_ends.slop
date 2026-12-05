@@ -1,0 +1,25 @@
+// TLS on every core at both ends at once: a server's workers taking their first connections together, and clients on other cores, including a handler that's one.
+import std/http
+import std/fetch
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn main(args: List<string>): Result<void> {
+  let secure = try http.bind("127.0.0.1", 0, workers: 3, tls: http.tlsFiles(args[0], args[1]))
+  let url = "https://127.0.0.1:${secure.port}/outer"
+  let client = fetch.client(timeout: Duration.seconds(60), tls: fetch.caFile(args[0]))
+  let app = http.app()
+    .get("/outer", req => client.get("https://127.0.0.1:${secure.port}/inner").expect("inner").text())
+    .get("/inner", req => "hello\n")
+  scope s {
+    s.spawn(() => app.serve(secure))
+    let done = numbers(80).parallelMap(n => client.get(url).expect("${n}").text().length)
+    print("${done.fold(0, (a, b) => a + b)}")
+    secure.stop()
+  }
+  return Ok()
+}

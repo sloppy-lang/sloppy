@@ -1,0 +1,166 @@
+// `import std/crypto`'s hashes and HMACs taken a piece at a time, and of a file by its path. What a `Hasher` gives has to be what the hash of the whole gives, which
+// crypto.slop and crypto_hashes.slop hold to the published answers: for short inputs cut at every point, in two and into single bytes, and for long ones cut at
+// random. A few of FIPS 180-4's and RFC 4231's answers are here outright too, so this doesn't rest on the other files alone.
+import std/crypto
+import std/process
+import std/format { Redacted }
+import std/tasks { catchPanic }
+import std/fs
+
+let HASHES = [crypto.Hash.Sha1, crypto.Hash.Sha256, crypto.Hash.Sha384, crypto.Hash.Sha512]
+
+// The same numbers every run.
+mutable type Dice = { var seed: int }
+
+fn Dice.below(self, limit: int): int {
+  self.seed = (self.seed * 1103515245 + 12345) % 2147483648
+  return (self.seed >> 8) % limit
+}
+
+fn inPieces(hash: crypto.Hash, key: crypto.Key?, pieces: List<Bytes>): Bytes {
+  let taking = if let secret = key { crypto.hmacHasher(hash, secret) } else { crypto.hasher(hash) }
+  for piece in pieces { taking.add(piece) }
+  return taking.finish()
+}
+
+fn whole(hash: crypto.Hash, key: crypto.Key?, data: Bytes): Bytes {
+  return if let secret = key { crypto.hmac(hash, secret, data) } else { hash.digest(data) }
+}
+
+// How many ways of cutting `data` gave something other than the hash of all of it: in two at every point, the ends included, and a byte at a time.
+fn wrongCuts(key: crypto.Key?, data: Bytes): int {
+  var wrong = 0
+  for hash in HASHES {
+    let want = whole(hash, key, data)
+    for cut in 0..=data.length {
+      if inPieces(hash, key, [data.slice(0, to: cut), data.slice(cut)]) != want { wrong += 1 }
+    }
+    let single = MutList.empty<Bytes>()
+    for at in 0..data.length { single.push(data.slice(at, to: at + 1)) }
+    if inPieces(hash, key, single.freeze()) != want { wrong += 1 }
+  }
+  return wrong
+}
+
+// And cut at random, with empty pieces among them, `rounds` times for each hash.
+fn wrongRandomCuts(key: crypto.Key?, data: Bytes, most: int, rounds: int, dice: Dice): int {
+  var wrong = 0
+  for hash in HASHES {
+    let want = whole(hash, key, data)
+    for _ in 0..rounds {
+      let pieces = MutList.empty<Bytes>()
+      var at = 0
+      while at < data.length {
+        let size = if dice.below(8) == 0 { 0 } else { (dice.below(most) + 1).clamp(0, data.length - at) }
+        pieces.push(data.slice(at, to: at + size))
+        at += size
+      }
+      if inPieces(hash, key, pieces.freeze()) != want { wrong += 1 }
+    }
+  }
+  return wrong
+}
+
+fn main(): Result<void> {
+  // Published answers, a piece at a time: FIPS 180-4's `abc` and its 448 bits for SHA-256, a million `a`s for SHA-1 and SHA-512, and RFC 4231's second case.
+  let abc = crypto.hasher(.Sha256)
+  abc.add("a")
+  abc.add("")
+  abc.add("bc")
+  print(abc.finish().toHex()) // expect: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+  print(inPieces(.Sha256, None, ["abcdbcdecdefdefgefghfghigh".toBytes(), "ijhijkijkljklmklmnlmnomnopnopq".toBytes()]).toHex()) // expect: 248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1
+  print(crypto.hasher(.Sha384).finish().toHex()) // expect: 38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b
+  let million1 = crypto.hasher(.Sha1)
+  let million512 = crypto.hasher(.Sha512)
+  let run = "a".repeat(977)
+  var given = 0
+  while given < 1000000 {
+    let piece = run.slice(0, to: (1000000 - given).clamp(0, 977))
+    million1.add(piece)
+    million512.add(piece.toBytes())
+    given += piece.length
+  }
+  print(million1.finish().toHex()) // expect: 34aa973cd4c4daa4f61eeb2bdbad27316534016f
+  print(million512.finish().toHex()) // expect: e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b
+  let jefe = crypto.hmacHasher(.Sha256, "Jefe")
+  jefe.add("what do ya want ")
+  jefe.add("for nothing?")
+  print(jefe.finish().toHex()) // expect: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843
+
+  // Every cut of inputs around each block's edges, for a hash, and for an HMAC under a short key, a key of a block, and a key that's hashed first.
+  let dice = Dice { seed: 20261120 }
+  var wrong = 0
+  var cases = 0
+  for length in [0, 1, 3, 55, 56, 57, 63, 64, 65, 111, 112, 113, 119, 120, 127, 128, 129, 191, 192, 193, 255, 256, 257] {
+    let data = crypto.randomBytes(length)
+    wrong += wrongCuts(None, data)
+    wrong += wrongCuts(Some("key"), data)
+    cases += 2
+  }
+  for keyLength in [0, 64, 65, 128, 129, 300] {
+    wrong += wrongCuts(Some(crypto.randomBytes(keyLength)), crypto.randomBytes(200))
+    cases += 1
+  }
+  print("${cases} inputs cut at every point, ${wrong} wrong") // expect: 52 inputs cut at every point, 0 wrong
+
+  // Long ones, cut at random into pieces of up to a few blocks and of up to 100,000 bytes.
+  let long = crypto.randomBytes(1000003)
+  wrong = wrongRandomCuts(None, long, 300, 3, dice) + wrongRandomCuts(None, long, 100000, 10, dice)
+  wrong += wrongRandomCuts(Some(Redacted.new("a secret")), long, 300, 2, dice) + wrongRandomCuts(Some("k".repeat(200)), long, 100000, 10, dice)
+  print("long inputs cut at random, ${wrong} wrong") // expect: long inputs cut at random, 0 wrong
+
+  // `verify` takes the tag and nothing else, and a hasher is used up by finishing.
+  let tag = crypto.hmac(.Sha512, "key", "message")
+  let good = crypto.hmacHasher(.Sha512, "key")
+  good.add("message")
+  let other = crypto.hmacHasher(.Sha512, "key")
+  other.add("massage")
+  let short = crypto.hmacHasher(.Sha512, "key")
+  short.add("message")
+  let unkeyed = crypto.hasher(.Sha512)
+  unkeyed.add("message")
+  print("${good.verify(tag)} ${other.verify(tag)} ${short.verify(tag.slice(0, to: 63))} ${unkeyed.verify(tag)}") // expect: true false false false
+  print(debug(catchPanic(() => {
+    let twice = crypto.hasher(.Sha1)
+    let _ = twice.finish()
+    twice.finish().length
+  }))) // expect: Err("this hasher has finished already: `crypto.hasher` makes a new one")
+  print(debug(catchPanic(() => {
+    let late = crypto.hasher(.Sha1)
+    let _ = late.finish()
+    late.add("more")
+  }))) // expect: Err("this hasher has finished, so nothing more can be added: `crypto.hasher` makes a new one")
+
+  // A file by its path: all of it, a part, nothing, and what can't be had.
+  let dir = try process.text(["mktemp", "-d", "/tmp/sloppy-crypto-pieces.XXXXXX"])
+  defer { let _ = fs.removeTree(dir) }
+  let path = "${dir}/data"
+  let content = crypto.randomBytes(3 * 1048576 + 4321)
+  try fs.writeBytes(path, content)
+  wrong = 0
+  for hash in HASHES {
+    if (try crypto.hashFile(hash, path)) != hash.digest(content) { wrong += 1 }
+    if (try crypto.hashFile(hash, path, offset: 1048570, length: Some(1048600))) != hash.digest(content.slice(1048570, to: 2097170)) { wrong += 1 }
+    if (try crypto.hashFile(hash, path, offset: 5)) != hash.digest(content.slice(5)) { wrong += 1 }
+    if (try crypto.hashFile(hash, path, length: Some(0))) != hash.digest("") { wrong += 1 }
+    if (try crypto.hashFile(hash, path, offset: content.length)) != hash.digest("") { wrong += 1 }
+    if (try crypto.hashFile(hash, path, offset: content.length - 7, length: Some(7))) != hash.digest(content.slice(content.length - 7)) { wrong += 1 }
+  }
+  print("files by path, ${wrong} wrong") // expect: files by path, 0 wrong
+  try fs.writeText("${dir}/abc", "abc")
+  print((try crypto.hashFile(.Sha256, "${dir}/abc")).toHex()) // expect: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: 1, length: Some(5)).mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR/abc` is 3 bytes long, so it hasn't 5 bytes from byte 1")
+  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: 1, length: Some(3)).mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR/abc` is 3 bytes long, so it hasn't 3 bytes from byte 1")
+  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: -1).mapErr(e => e.message()))) // expect: Err("a file's `offset` and `length` can't be negative")
+  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", length: Some(-1)).mapErr(e => e.message()))) // expect: Err("a file's `offset` and `length` can't be negative")
+  // Past its end is a mistake, as it is for `fetch.fromFile`, with a `length` of nothing too. At its very end it's the hash of nothing.
+  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: 4).mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR/abc` is 3 bytes long, so byte 4 is past its end")
+  print(debug(crypto.hashFile(.Sha256, "${dir}/abc", offset: 4, length: Some(0)).mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR/abc` is 3 bytes long, so byte 4 is past its end")
+  print((try crypto.hashFile(.Sha256, "${dir}/abc", offset: 3, length: Some(0))).toHex()) // expect: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+  print(debug(crypto.hashFile(.Sha256, "${dir}/not-there").mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR/not-there` can't be read: No such file or directory")
+  print(debug(crypto.hashFile(.Sha256, dir).mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR` can't be read: what's there isn't a file")
+  // A FIFO with nobody writing to it would never open if it were waited for.
+  let _ = try process.text(["mkfifo", "${dir}/fifo"])
+  print(debug(crypto.hashFile(.Sha256, "${dir}/fifo").mapErr(e => e.message().replace(dir, "DIR")))) // expect: Err("`DIR/fifo` can't be read: what's there isn't a file")
+  return Ok()
+}

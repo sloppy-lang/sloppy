@@ -1,0 +1,15 @@
+// The small server again, which test.sh weighs, answering gRPC-Web as well.
+import std/grpc
+import std/http
+
+pub let hello = grpc.service("cases/hello.proto")
+
+type Greeter: hello.Greeter = {}
+
+fn Greeter.sayHello(self, request: hello.HelloRequest, call: grpc.Call): Result<hello.HelloReply, grpc.Failed | Error> {
+  return Ok(hello.HelloReply { message: "Hello, ${request.name}" })
+}
+
+fn main(): Result<void> {
+  return http.app().grpcWeb(hello.serveGreeter(Greeter {})).http2().listen("127.0.0.1", 50051)
+}

@@ -1,0 +1,4 @@
+<!-- Refused: An element of type xs:ID has a default value, which an ID cannot have. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" type="xs:ID" default="a"/>
+</xs:schema>

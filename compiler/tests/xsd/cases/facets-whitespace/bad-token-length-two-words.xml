@@ -1,0 +1,4 @@
+<!-- wrong: token-length: five characters after collapsing, where exactly three are needed -->
+<root>
+  <token-length>ab cd</token-length>
+</root>

@@ -1,0 +1,6 @@
+// A library whose C is compiled on its own, as fetch's is, which once kept a counting test program from linking.
+import std/fetch
+
+test "with a library's own C" {
+  assert fetch.client().maxHead > 0
+}

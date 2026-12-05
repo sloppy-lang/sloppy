@@ -1,0 +1,4 @@
+<!-- wrong: short: 1.0 has a decimal point, which an integer type does not take -->
+<root>
+  <short>1.0</short>
+</root>

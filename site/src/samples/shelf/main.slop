@@ -1,0 +1,19 @@
+import std/sql { Db, DbError }
+
+schema sqlite "db/schema.sql"
+
+fn lentTo(db: Db, reader: string) {
+  return db.sql {
+    select b.title
+    from loans l join books b on b.id = l.book_id
+    where l.reader = ${reader} and l.returned is null
+  }
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open("shelf.db")
+  for title in try lentTo(db, "ada") {
+    print(title)
+  }
+  return Ok()
+}

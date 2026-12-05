@@ -1,0 +1,15 @@
+type Order =
+  | Draft
+  | Paid { cents: int }
+  | Refunded { cents: int }
+
+fn owed(order: Order): int {
+  return match order {
+    Order.Draft => 0
+    Order.Paid { cents } => cents
+  }
+}
+
+fn main() {
+  print("${owed(Order.Paid { cents: 500 })}")
+}

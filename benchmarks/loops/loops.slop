@@ -1,0 +1,119 @@
+// Loops as programs write them, each over a million items: `sloppy test --bench benchmarks/loops/loops.slop`. `sloppy loops` says which of them clang
+// vectorized. Without `--bench`, each runs once as a test.
+type Line = { sku: string, qty: int, cents: int }
+
+fn total(xs: List<int>): int {
+  var sum = 0
+  for x in xs { sum += x }
+  return sum
+}
+
+fn wrapping(xs: List<int>): int {
+  var sum = 0
+  for x in xs { sum = sum +% x }
+  return sum
+}
+
+fn cents(lines: List<Line>): int {
+  var sum = 0
+  for line in lines { sum = sum +% line.cents }
+  return sum
+}
+
+fn names(lines: List<Line>): int {
+  var sum = 0
+  for line in lines { sum = sum +% line.sku.length }
+  return sum
+}
+
+fn spaces(text: Bytes): int {
+  var count = 0
+  for b in text {
+    if b == ' ' { count = count +% 1 }
+  }
+  return count
+}
+
+fn indexed(xs: List<int>): int {
+  var sum = 0
+  for i in 0..xs.length { sum = sum +% xs[i] }
+  return sum
+}
+
+fn texts(words: List<string>): int {
+  var sum = 0
+  for w in words { sum = sum +% w.length }
+  return sum
+}
+
+fn lines(n: int): List<Line> {
+  let out: MutList<Line> = MutList.empty()
+  for i in 0..n { out.push(Line { sku: "sku-${i % 100}", qty: i % 7, cents: i }) }
+  return out.freeze()
+}
+
+test "lists" {
+  let n = 1000000
+  let ints: MutList<int> = MutList.empty()
+  for i in 0..n { ints.push(i) }
+  let xs = ints.freeze()
+  let fs = xs.map(x => float(x))
+  let made = lines(n)
+  let words = made.map(l => l.sku)
+  let text = "the quick brown fox jumps over the lazy dog ".repeat(n / 44).toBytes()
+  assert total(xs) == wrapping(xs)
+  assert indexed(xs) == total(xs)
+  bench(label: "sum of ints") { total(xs) }
+  bench(label: "wrapping sum of ints") { wrapping(xs) }
+  bench(label: "sum by position") { indexed(xs) }
+  bench(label: "map over floats") { fs.map(x => x * 2.0) }
+  bench(label: "filter ints") { xs.filter(x => x % 3 == 0) }
+  bench(label: "a field of records") { cents(made) }
+  bench(label: "a string in records") { names(made) }
+  bench(label: "lengths of strings") { texts(words) }
+  bench(label: "bytes of a string") { spaces(text) }
+}
+
+// Eight kinds of record of the same shape, so they share one drop, made and dropped together each time round.
+type R1 = { n: int, name: string }
+type R2 = { n: int, name: string }
+type R3 = { n: int, name: string }
+type R4 = { n: int, name: string }
+type R5 = { n: int, name: string }
+type R6 = { n: int, name: string }
+type R7 = { n: int, name: string }
+type R8 = { n: int, name: string }
+
+fn eight(n: int): int {
+  var sum = 0
+  for i in 0..n {
+    let a = R1 { n: i, name: "a" }
+    let b = R2 { n: i, name: "b" }
+    let c = R3 { n: i, name: "c" }
+    let d = R4 { n: i, name: "d" }
+    let e = R5 { n: i, name: "e" }
+    let f = R6 { n: i, name: "f" }
+    let g = R7 { n: i, name: "g" }
+    let h = R8 { n: i, name: "h" }
+    sum = sum +% a.n +% b.n +% c.n +% d.n +% e.n +% f.n +% g.n +% h.n +% a.name.length
+  }
+  return sum
+}
+
+// For `sloppy loops benchmarks/loops/loops.slop`, which reports the loops of what `main` runs.
+fn main(args: List<string>) {
+  let n = args.length + 1000
+  let ints: MutList<int> = MutList.empty()
+  for i in 0..n { ints.push(i) }
+  let xs = ints.freeze()
+  let made = lines(n)
+  let text = "the quick brown fox ".repeat(n).toBytes()
+  let fs = xs.map(x => float(x)).map(x => x * 2.0)
+  let kept = xs.filter(x => x % 3 == 0)
+  print("${total(xs)} ${wrapping(xs)} ${indexed(xs)} ${fs.length} ${kept.length} ${cents(made)} ${names(made)} ${texts(made.map(l => l.sku))} ${spaces(text)} ${eight(n)}")
+}
+
+test "records made in a loop" {
+  assert eight(10) == 8 * 45 + 10
+  bench(label: "eight records a time round") { eight(100000) }
+}

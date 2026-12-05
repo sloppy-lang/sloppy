@@ -1,0 +1,2 @@
+<!-- wrong: three b after the first a, and at most two are allowed -->
+<led><a/><b/><b/><b/><a/><c/></led>

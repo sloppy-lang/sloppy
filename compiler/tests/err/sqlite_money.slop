@@ -1,0 +1,31 @@
+// Money's rules in queries, on SQLite: each refused query, and after it what to write instead, which builds. A `Decimal` here is text with the
+// decimal collation, and `decimal(x)` makes an amount a number, as `x::numeric` does on PostgreSQL. tests/money/rules.expect has the help.
+import std/money { Money, Currency }
+import std/sql { Db }
+
+schema sqlite {
+  create table orders (id integer primary key, total_amount text(19, 4) collate decimal not null, total_currency text not null,
+    paid_amount text(19, 4) collate decimal not null, paid_currency text not null);
+}
+
+column orders.total: Money
+column orders.paid: Money
+
+fn refused(db: Db, c: Currency) {
+  let _ = db.sql { select sum(total_amount) as s from orders } // error: `sum(total_amount)` adds up amounts in different currencies
+  let _ = db.sql { select total_currency, sum(total_amount) as total_amount from orders group by total_currency }
+  let _ = db.sql { select sum(decimal(total_amount)) as s from orders }
+  let _ = db.sql { select id from orders where total_amount > 100 } // error: `total_amount` is compared with a number
+  let _ = db.sql { select id from orders where total_currency = ${c} and total_amount > 100 }
+  let _ = db.sql { select id from orders where decimal_cmp(total_amount, 100) > 0 } // error: `total_amount` is compared with a number
+  let _ = db.sql { select id from orders where decimal_cmp(decimal(total_amount), 100) > 0 }
+  let _ = db.sql { select decimal_sub(total_amount, paid_amount) as due from orders } // error: `total_amount` and `paid_amount` can be in different currencies
+  let _ = db.sql { select decimal_sub(total_amount, paid_amount) as due from orders where total_currency = paid_currency }
+  let _ = db.sql { select max(total_amount, paid_amount) as most from orders } // error: `total_amount` and `paid_amount` can be in different currencies
+  let _ = db.sql { select max(total_amount, paid_amount) as most from orders where paid_currency = total_currency }
+  let _ = db.sql { select id from orders order by total_amount } // error: `total_amount` is ordered across currencies
+  let _ = db.sql { select id from orders order by total_currency, total_amount }
+  let _ = db.sql { select iif(total_currency = 'NOK', total_amount, 0) as nok, decimal_mul(total_amount, 2) as twice from orders }
+}
+
+fn main() {}

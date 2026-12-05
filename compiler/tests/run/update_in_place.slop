@@ -1,0 +1,144 @@
+import std/collections { Map, Set }
+import std/tasks { catchPanic }
+
+// `self.xs = self.xs.add(x)` and `out = "${out}${c}"` reuse what they can, and that has to be something nobody else can see.
+// `updating_in_place_stays_linear` in check_test.odin is what checks that they really do.
+mutable type Store = {
+  var items: List<string>
+  var counts: Map<string, int>
+  var seen: Set<string>
+  var inner: Inner
+}
+
+mutable type Inner = { var deep: List<int> }
+
+fn store(): Store {
+  return Store { items: [], counts: Map.empty(), seen: Set.empty(), inner: Inner { deep: [] } }
+}
+
+fn fieldsAppend() {
+  let s = store()
+  s.items = s.items.add("a".upper())
+  s.items = s.items.add("b".upper())
+  s.counts = s.counts.put("k".upper(), 1)
+  s.counts = s.counts.put("k".upper(), 2)
+  s.seen = s.seen.add("x".upper())
+  s.seen = s.seen.add("y".upper())
+  s.seen = s.seen.remove("x".upper())
+  s.counts = s.counts.remove("nothing".upper())
+  s.inner.deep = s.inner.deep.add(1)
+  print("${s.items} ${s.counts} ${s.seen} ${s.inner.deep}") // expect: ["A", "B"] {"K": 2} {"Y"} [1]
+}
+
+// Someone else holds the old one, and has to go on seeing it as it was.
+fn heldElsewhere() {
+  let s = store()
+  s.items = s.items.add("a".upper())
+  let old = s.items
+  s.items = s.items.add("b".upper())
+  print("${old} ${s.items}") // expect: ["A"] ["A", "B"]
+  let other = Store { items: s.items, counts: Map.empty(), seen: Set.empty(), inner: Inner { deep: [] } }
+  s.items = s.items.add("c".upper())
+  print("${other.items} ${s.items}") // expect: ["A", "B"] ["A", "B", "C"]
+  let alias = s
+  s.items = s.items.add(alias.items[0])
+  print("${alias.items.length} ${s.items.length}") // expect: 4 4
+}
+
+// The arguments run first, and can read the field, or change it, in which case what's being added to is what it held before.
+fn replaced(s: Store): string {
+  s.items = ["replaced".upper()]
+  return "new".upper()
+}
+
+fn argumentsSeeIt() {
+  let s = store()
+  s.items = s.items.add("a".upper())
+  s.items = s.items.add("${s.items.length} ${s.items[0]}")
+  print("${s.items}") // expect: ["A", "1 A"]
+  s.items = s.items.add(replaced(s))
+  print("${s.items}") // expect: ["A", "1 A", "NEW"]
+}
+
+// A panic in an argument leaves the field holding what it did.
+fn panicsInArgument() {
+  let s = store()
+  s.items = s.items.add("kept".upper())
+  let caught = catchPanic(() => {
+    s.items = s.items.add(failing())
+    return 1
+  })
+  print("${debug(caught)} ${s.items}") // expect: Err("nope") ["KEPT"]
+}
+
+fn failing(): string {
+  panic("nope")
+  return ""
+}
+
+// A closure can see this one, so it's never moved from, and it gets the same treatment as a field.
+fn capturedVariable() {
+  var xs: List<int> = []
+  let add = (n: int) => { xs = xs.add(n) }
+  add(1)
+  add(2)
+  xs = xs.add(3)
+  let held = xs
+  xs = xs.add(4)
+  print("${xs} ${held}") // expect: [1, 2, 3, 4] [1, 2, 3]
+}
+
+fn stringsAppend() {
+  var out = ""
+  for c in ["a", "b", "c"] { out = "${out}${c}" }
+  print(out) // expect: abc
+  var two = "x".upper()
+  two = "${two}-${two}" // read twice, so this one can't be handed over
+  print(two) // expect: X-X
+  var held = "start".upper()
+  let kept = held
+  held = "${held}!"
+  held = "${held}?"
+  print("${kept} ${held}") // expect: START START!?
+  var lit = "literal"
+  lit = "${lit}1"
+  lit = "${lit}2"
+  print(lit) // expect: literal12
+  var empty = ""
+  empty = "${empty}"
+  print("[${empty}]") // expect: []
+  var then = "a".upper()
+  then = "${then}b${then.length}" // and so is this
+  print(then) // expect: Ab1
+  var after = "a".upper()
+  after = "${after}b"
+  print("${after} ${after.length}") // expect: Ab 2
+  var captured = "c".upper()
+  let read = () => captured
+  captured = "${captured}d"
+  print("${captured} ${read()}") // expect: Cd Cd
+  // The text of this one is inside its object, so there are no bytes of its own to hand over.
+  var inside = " a ".trim()
+  inside = "${inside}b"
+  inside = "${inside}c"
+  print(inside) // expect: abc
+  var grow = "g".upper()
+  for _ in 0..200 { grow = "${grow}0123456789" }
+  print("${grow.length} ${grow.slice(0, to: 3)} ${grow.slice(grow.length - 2)}") // expect: 2001 G01 89
+  var failed = "safe".upper()
+  let caught = catchPanic(() => {
+    var mine = "m".upper()
+    mine = "${mine}${failing()}"
+    return mine
+  })
+  print("${debug(caught)} ${failed}") // expect: Err("nope") SAFE
+}
+
+fn main() {
+  fieldsAppend()
+  heldElsewhere()
+  argumentsSeeIt()
+  panicsInArgument()
+  capturedVariable()
+  stringsAppend()
+}

@@ -1,0 +1,4 @@
+<!-- wrong: ratio: NaN is none of 1.5, 100 and INF -->
+<root xmlns:x="urn:example:a">
+  <ratio>NaN</ratio>
+</root>

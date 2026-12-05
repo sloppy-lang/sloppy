@@ -1,0 +1,103 @@
+// `any<T>()` in a `sim test`: values of every kind it can make, narrow rules met by reading their bounds, a type's own `any` used inside others,
+// recursive types that end, and a helper, with tasks. Each test holds for every value, so all of them pass on every seed, and each would fail if
+// what it's about broke.
+import std/test { any, Choices }
+import std/collections { Map, Set }
+import std/uuid { Uuid }
+
+// So narrow that making values and asking the rule wouldn't find one in a hundred tries: only reading the bounds does.
+type Code(int) where self >= 1000000 && self <= 1000003
+type Wee(float) where self > 0 && self < 0.000001
+type Band(f32) where self >= 50 && self <= 50.5
+type Big(u64) where self >= 1000 && self <= 1001
+type Tag(string) where self.length >= 30 && self.length <= 31
+type Window = { from: int, width: float } where self.from >= 77777 && self.from <= 77778 && self.width > 2 && self.width < 2.001
+type Email(string) where self.contains("@")
+// Each holds itself again first, so the variant a value ends in isn't the first.
+type Expr =
+  | Add(Expr, Expr)
+  | Neg(Expr)
+  | Num(int)
+type Ping =
+  | Send(Pong)
+  | Stop
+type Pong =
+  | Again(Pong, Ping)
+  | Back(Ping)
+// Each holds itself again, but only through what can be empty.
+type Bush =
+  | Branches(List<Bush>)
+  | Maybe(Bush?)
+type Kind =
+  | Small
+  | Large
+type Level(rank: int) =
+  | Debug(10)
+  | Warn(30)
+type Person = { email: Email, nickname: string? }
+type Everything = {
+  a: i8, b: i16, c: i32, d: i64, e: u8, f: u16, g: u32, h: u64, i: float, j: f32, k: bool, l: Char, m: string, n: Bytes,
+  o: int?, p: (int, string), q: List<int>, r: Map<string, int>, s: Set<int>, t: Result<int>, u: Duration, v: Uuid, w: Kind, x: Level,
+  y: Result<int, string>, z: List<Person>, void: Result<void>,
+}
+
+// Retrying can't find an `@` often enough, so it says how one is made, and that's used wherever an `Email` is.
+test fn Email.any(c: Choices): Email {
+  return Email("${c.choice(["ada", "bo", "cy"]) ?? "x"}${c.number(0..100)}@example.com").expect("it has an @")
+}
+
+fn depth(e: Expr): int {
+  return match e {
+    .Add(a, b) => 1 + depth(a).max(depth(b))
+    .Neg(a) => 1 + depth(a)
+    .Num(_) => 1
+  }
+}
+
+test fn people(): List<Person> { return any<List<Person>>() }
+
+sim test "narrow rules are met by reading their bounds" {
+  assert any<Code>().value >= 1000000
+  assert any<Wee>().value > 0.0
+  assert float(any<Band>().value) >= 50.0
+  assert any<Big>().value <= u64(1001)
+  assert any<Tag>().value.length >= 30
+  assert any<Window>().from >= 77777
+}
+
+sim test "a type's own any is used inside others" {
+  for person in people() {
+    assert person.email.value.endsWith("@example.com")
+  }
+}
+
+sim test "a recursive union ends, whichever of its variants come first" {
+  assert depth(any<Expr>()) < 64
+  let _ = any<Ping>()
+  let _ = any<Pong>()
+  let _ = any<Bush>()
+}
+
+sim test "everything can be made, and shown" {
+  let all = any<Everything>()
+  assert debug(all).startsWith("Everything {")
+}
+
+sim test "values reach the tasks that use them" {
+  let waits = any<List<u8>>()
+  let out: Channel<int> = Channel.bounded(256)
+  scope s {
+    for wait in waits {
+      s.spawn(() => {
+        sleep(Duration.seconds(int(wait)))
+        out.send(int(wait))
+      })
+    }
+  }
+  out.close()
+  var total = 0
+  while let x = out.recv() { total += x }
+  var want = 0
+  for wait in waits { want += int(wait) }
+  assert total == want
+}

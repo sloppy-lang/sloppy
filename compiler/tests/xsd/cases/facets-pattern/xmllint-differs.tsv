@@ -1,0 +1,1 @@
+ok-letters-cjk.xml	U+4E2D and U+6587 are letters (general category Lo), so \p{L}+ matches them; libxml2 knows only the first and last code point of the CJK ideograph range as letters

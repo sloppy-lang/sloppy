@@ -1,0 +1,128 @@
+// Recurring jobs on SQLite, with time passed in: rates, delays and cron, what's done about overlapping and missed runs, and changing a schedule.
+import std/queue
+import std/time { Instant, PlainDateTime, TimeZone }
+import std/sql { Db, DbError }
+import std/fs
+
+schema sqlite {
+  create table seen (id integer primary key, text text not null) strict;
+}
+
+let WORK: queue.Kind<string> = queue.Kind { name: "work" }
+
+fn work(db: Db, job: queue.Job, text: string): Result<void, DbError> {
+  let _ = job
+  let _ = try db.sql { insert into seen (text) values (${text}) }
+  return Ok()
+}
+
+fn oslo(): TimeZone { return TimeZone.of("Europe/Oslo").expect("a zone") }
+
+// Milliseconds since 1970 for a time on Oslo's clocks.
+fn at(year: int, month: int, day: int, hour: int, minute: int): int {
+  return PlainDateTime.of(year, month, day, hour, minute).expect("a time").toZonedDateTime(oslo()).expect("fits").instant.epochMillis()
+}
+
+fn shown(ms: int): string { return Instant.fromEpochMillis(ms).toZonedDateTime(oslo()).toString() }
+
+// Saturday the 7th of November 2026, at noon in Oslo.
+fn t0(): int { return at(2026, 11, 7, 12, 0) }
+
+fn next(db: Db, name: string): Result<string, DbError> {
+  let found = (try queue.scheduled(db)).find(s => s.name == name) else { return Ok("not scheduled") }
+  return Ok("+${(found.nextRunAt.epochMillis() - t0()) / 1000} s")
+}
+
+fn nextAt(db: Db, name: string): Result<string, DbError> {
+  let found = (try queue.scheduled(db)).find(s => s.name == name) else { return Ok("not scheduled") }
+  return Ok(shown(found.nextRunAt.epochMillis()))
+}
+
+fn jobs(db: Db, lane: string): Result<string, DbError> {
+  let w = queue.worker(() => Db.open(":memory:"), queue: lane).handle(WORK, work)
+  let rows = MutList.empty()
+  while let job = try w.claim(db, now: time.Instant.fromEpochMillis(t0() + 100000000)) {
+    let row = try queue.find(db, job.id) else { break }
+    rows.push("+${(row.runAt.epochMillis() - t0()) / 1000} s")
+    let _ = try queue.cancel(db, job.id)
+    let _ = try w.runClaimed(db, job, now: time.Instant.fromEpochMillis(t0()))
+  }
+  return Ok(rows.freeze().join(", "))
+}
+
+fn run(path: string): Result<void, DbError> {
+  let db = try Db.open(path)
+  try db.migrate()
+  try queue.install(db)
+  let T0 = t0()
+
+  print("rate") // expect: rate
+  try queue.schedule(db, "tick", WORK, "tick", every: .Rate(Duration.minutes(1)), queue: "rate", now: time.Instant.fromEpochMillis(T0))
+  print(try next(db, "tick")) // expect: +60 s
+  print("${try queue.runSchedules(db, queue: "rate", now: time.Instant.fromEpochMillis(T0 + 59999))}") // expect: 0
+  print("${try queue.runSchedules(db, queue: "rate", now: time.Instant.fromEpochMillis(T0 + 60000))}") // expect: 1
+  // The last one hasn't run yet, so this one's skipped.
+  print("${try queue.runSchedules(db, queue: "rate", now: time.Instant.fromEpochMillis(T0 + 120000))}") // expect: 0
+  print(try jobs(db, "rate")) // expect: +60 s
+  print("${try queue.runSchedules(db, queue: "rate", now: time.Instant.fromEpochMillis(T0 + 180000))} ${try next(db, "tick")}") // expect: 1 +240 s
+
+  print("catching up") // expect: catching up
+  try queue.schedule(db, "burst", WORK, "burst", every: .Rate(Duration.minutes(1)), queue: "burst", overlap: .Enqueue, catchUp: .Recent(3), now: time.Instant.fromEpochMillis(T0))
+  print("${try queue.runSchedules(db, queue: "burst", now: time.Instant.fromEpochMillis(T0 + 300000))} ${try next(db, "burst")}") // expect: 3 +360 s
+  print(try jobs(db, "burst")) // expect: +180 s, +240 s, +300 s
+  try queue.schedule(db, "latest", WORK, "latest", every: .Rate(Duration.minutes(1)), queue: "latest", now: time.Instant.fromEpochMillis(T0))
+  print("${try queue.runSchedules(db, queue: "latest", now: time.Instant.fromEpochMillis(T0 + 300000))}") // expect: 1
+  print(try jobs(db, "latest")) // expect: +300 s
+  try queue.schedule(db, "fresh", WORK, "fresh", every: .Rate(Duration.minutes(1)), queue: "fresh", catchUp: .Within(Duration.seconds(30)), now: time.Instant.fromEpochMillis(T0))
+  print("${try queue.runSchedules(db, queue: "fresh", now: time.Instant.fromEpochMillis(T0 + 100000))} ${try next(db, "fresh")}") // expect: 0 +120 s
+  print("${try queue.runSchedules(db, queue: "fresh", now: time.Instant.fromEpochMillis(T0 + 130000))}") // expect: 1
+
+  print("delay") // expect: delay
+  try queue.schedule(db, "pause", WORK, "pause", every: .Delay(Duration.minutes(1)), queue: "delay", now: time.Instant.fromEpochMillis(T0))
+  print("${try queue.runSchedules(db, queue: "delay", now: time.Instant.fromEpochMillis(T0 + 90000))} ${try next(db, "pause")}") // expect: 1 +150 s
+  print(try jobs(db, "delay")) // expect: +60 s
+
+  print("replace") // expect: replace
+  try queue.schedule(db, "fresh copy", WORK, "copy", every: .Rate(Duration.minutes(1)), queue: "replace", overlap: .Replace, now: time.Instant.fromEpochMillis(T0))
+  let _ = try queue.runSchedules(db, queue: "replace", now: time.Instant.fromEpochMillis(T0 + 60000))
+  let _ = try queue.runSchedules(db, queue: "replace", now: time.Instant.fromEpochMillis(T0 + 120000))
+  print(try jobs(db, "replace")) // expect: +120 s
+
+  print("scheduling again") // expect: scheduling again
+  try queue.schedule(db, "tick", WORK, "another payload", every: .Rate(Duration.minutes(1)), queue: "rate", now: time.Instant.fromEpochMillis(T0 + 500000))
+  print(try next(db, "tick")) // expect: +240 s
+  try queue.schedule(db, "tick", WORK, "another payload", every: .Rate(Duration.minutes(2)), queue: "rate", now: time.Instant.fromEpochMillis(T0 + 500000))
+  print(try next(db, "tick")) // expect: +620 s
+  try queue.schedule(db, "tick", WORK, "off", every: .Rate(Duration.minutes(2)), queue: "rate", enabled: false, now: time.Instant.fromEpochMillis(T0 + 500000))
+  print("${try queue.runSchedules(db, queue: "rate", now: time.Instant.fromEpochMillis(T0 + 10000000))}") // expect: 0
+  print("${try queue.unschedule(db, "tick")} ${try queue.unschedule(db, "tick")} ${try next(db, "tick")}") // expect: true false not scheduled
+
+  print("cron") // expect: cron
+  try queue.schedule(db, "office hours", WORK, "office", every: .Cron { expression: "*/15 9-17 * * MON-FRI", zone: "Europe/Oslo" }, queue: "cron", now: time.Instant.fromEpochMillis(T0))
+  print(try nextAt(db, "office hours")) // expect: 2026-11-09T09:00:00+01:00[Europe/Oslo]
+  try queue.schedule(db, "monthly", WORK, "monthly", every: .Cron { expression: "@monthly", zone: "UTC" }, queue: "monthly", now: time.Instant.fromEpochMillis(T0))
+  print(Instant.fromEpochMillis((try queue.scheduled(db)).find(s => s.name == "monthly")?.nextRunAt.epochMillis() ?? 0).toString()) // expect: 2026-12-01T00:00:00Z
+  // A day matches if either day field does: the 10th comes before a Friday.
+  try queue.schedule(db, "either", WORK, "either", every: .Cron { expression: "0 12 10 * FRI", zone: "Europe/Oslo" }, queue: "either", now: time.Instant.fromEpochMillis(T0))
+  print(try nextAt(db, "either")) // expect: 2026-11-10T12:00:00+01:00[Europe/Oslo]
+  // 02:30 doesn't happen on the morning the clocks go forward, so it's 03:30.
+  try queue.schedule(db, "spring", WORK, "spring", every: .Cron { expression: "30 2 * * *", zone: "Europe/Oslo" }, queue: "spring", now: time.Instant.fromEpochMillis(at(2027, 3, 27, 12, 0)))
+  print(try nextAt(db, "spring")) // expect: 2027-03-28T03:30:00+02:00[Europe/Oslo]
+  // Monday at 10:07, it's missed 09:00 to 10:00, and the latest of those is the one.
+  print("${try queue.runSchedules(db, queue: "cron", now: time.Instant.fromEpochMillis(at(2026, 11, 9, 10, 7)))} ${try nextAt(db, "office hours")}") // expect: 1 2026-11-09T10:15:00+01:00[Europe/Oslo]
+  let office = queue.worker(() => Db.open(":memory:"), queue: "cron").handle(WORK, work)
+  let made = try office.claim(db, now: time.Instant.fromEpochMillis(at(2026, 11, 9, 10, 7))) ?? panic("nothing made")
+  print(shown((try queue.find(db, made.id))?.runAt.epochMillis() ?? 0)) // expect: 2026-11-09T10:00:00+01:00[Europe/Oslo]
+  return Ok()
+}
+
+fn main(): Result<void, Error> {
+  try fs.mkdir("build/queue_test")
+  let path = "build/queue_test/schedules.db"
+  if fs.exists(path) { try fs.remove(path) }
+  match run(path) {
+    Ok(_) => print("done") // expect: done
+    Err(e) => print("failed: ${e.state} ${e.message}")
+  }
+  return Ok()
+}

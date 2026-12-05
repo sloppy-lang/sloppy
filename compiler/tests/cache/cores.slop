@@ -1,0 +1,220 @@
+// `import std/cache` from several cores at once: one load for a key however many cores miss it, nothing lost or counted twice under puts, gets and removes
+// from everywhere, never more than it has room for once they stop, nothing left that eviction can't reach, and waiters on other cores that are cancelled.
+// tests/cache/test.sh runs it under ASan and UBSan, and with --release, where what's freed is reused at once, many times over.
+import std/cache { Cache }
+import std/tasks { Atom, Cancel }
+
+type Row = { id: int, text: string }
+type Down = { id: int }
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn row(id: int): Row { return Row { id, text: "row ${id}, with enough text to be worth keeping" } }
+
+// A different run of numbers for each core, the same on every run.
+fn next(seed: int): int { return (seed *% 6364136223846793005 +% 1442695040888963407) & 9223372036854775807 }
+
+fn onEveryCore<T>(cores: int, work: fn(int): T): List<T> {
+  let done: MutList<T> = MutList.empty()
+  scope s {
+    let tasks: MutList<Task<T>> = MutList.empty()
+    for core in 0..cores { tasks.push(s.parallel(() => work(core))) }
+    for task in tasks.freeze() { done.push(task.wait()) }
+  }
+  return done.freeze()
+}
+
+fn sum(of: List<int>): int { return of.fold(0, (a, b) => a + b) }
+
+test "eight cores of fifty tasks each asking for the same forty keys run forty loads" {
+  let rows: Cache<int, Row, Down> = Cache.new("rows", max: 1000)
+  let loads = Atom.new(0)
+  let right = onEveryCore(8, _ => {
+    let mine = Atom.new(0)
+    scope s {
+      for n in 0..50 {
+        s.spawn(() => {
+          for key in 0..40 {
+            let got = rows.getOrLoad((key + n) % 40, (): Result<Row, Down> => {
+              loads.update(l => l + 1)
+              sleep(Duration.millis(5))
+              return Ok(row((key + n) % 40))
+            })
+            if let Ok(found) = got, found.id == (key + n) % 40 { mine.update(m => m + 1) }
+          }
+        })
+      }
+    }
+    return mine.get()
+  })
+  let seen = rows.stats()
+  assert sum(right) == 16000
+  assert loads.get() == 40 && seen.loads == 40
+  assert seen.hits + seen.misses == 16000
+  assert rows.audit() == None
+}
+
+test "a failure reaches every core that waited for it" {
+  let failing: Cache<int, Row, Down> = Cache.new("failing", max: 10)
+  let tried = Atom.new(0)
+  let here = Atom.new(0)
+  let told = onEveryCore(8, _ => {
+    here.update(h => h + 1)
+    let got = failing.getOrLoad(1, (): Result<Row, Down> => {
+      tried.update(t => t + 1)
+      // Not before the others have all come, and had time to find it loading.
+      while here.get() < 8 { sleep(Duration.millis(1)) }
+      sleep(Duration.millis(100))
+      return Err(Down { id: 1 })
+    })
+    return if got == Err(Down { id: 1 }) { 1 } else { 0 }
+  })
+  assert sum(told) == 8
+  assert tried.get() == 1
+  assert failing.stats().size == 0 && failing.stats().loadFailures == 1
+}
+
+test "everything at once on a cache with room for 64 of 512 keys" {
+  let small: Cache<int, Row, Down> = Cache.new("small", max: 64)
+  let asked = onEveryCore(8, core => {
+    var seed = core + 1
+    var gets = 0
+    var wrong = 0
+    for _ in 0..40000 {
+      seed = next(seed)
+      let key = (seed >> 16) % 512
+      match (seed >> 40) % 8 {
+        0 => small.put(key, row(key))
+        1 => { let _ = small.remove(key) }
+        2 => {
+          gets += 1
+          if let Ok(found) = small.getOrLoad(key, (): Result<Row, Down> => Ok(row(key))), found.id != key { wrong += 1 }
+        }
+        _ => {
+          gets += 1
+          if let found = small.get(key), found.id != key { wrong += 1 }
+        }
+      }
+    }
+    return (gets, wrong)
+  })
+  let after = small.stats()
+  // What a `get` returned was always that key's row, and every one was counted, once.
+  assert sum(asked.map(pair => pair[1])) == 0
+  assert after.hits + after.misses == sum(asked.map(pair => pair[0]))
+  assert after.size <= 64 && after.size > 0 && after.weight == after.size
+  assert after.evictions > 1000
+  assert small.audit() == None
+  assert numbers(512).filter(key => small.get(key) != None).length == after.size
+  // If anything were held that eviction had lost track of, it would still be here after enough new keys to push everything out.
+  for key in 1000..1400 { small.put(key, row(key)) }
+  assert numbers(512).filter(key => small.get(key) != None).length == 0
+  assert small.stats().size == 64
+  assert small.audit() == None
+}
+
+test "with room for two, where eviction is always at the heels of what's coming in" {
+  for round in 0..20 {
+    let tiny: Cache<int, Row, Down> = Cache.new("tiny", max: 2)
+    let wrong = onEveryCore(8, core => {
+      var seed = core + round * 8 + 1
+      var wrong = 0
+      for _ in 0..3000 {
+        seed = next(seed)
+        let key = (seed >> 16) % 16
+        if (seed >> 40) % 4 == 0 {
+          if let found = tiny.get(key), found.id != key { wrong += 1 }
+        } else {
+          tiny.put(key, row(key))
+        }
+      }
+      return wrong
+    })
+    assert sum(wrong) == 0
+    assert tiny.audit() == None
+    assert tiny.stats().size <= 2
+  }
+}
+
+test "the same with weights, and a time to live short enough to run out along the way" {
+  let heavy: Cache<int, string> = Cache.new("heavy", max: 2000, weigh: (_, text) => text.length, ttl: Duration.millis(2))
+  let _ = onEveryCore(8, core => {
+    var seed = core + 100
+    for _ in 0..40000 {
+      seed = next(seed)
+      let key = (seed >> 16) % 300
+      match (seed >> 40) % 4 {
+        0 => heavy.put(key, "x".repeat(key % 97))
+        1 => { let _ = heavy.remove(key) }
+        2 => heavy.put(key, "y".repeat(key % 31), ttl: Duration.seconds(60))
+        _ => { let _ = heavy.get(key) }
+      }
+    }
+    return 0
+  })
+  assert heavy.audit() == None
+  sleep(Duration.millis(5))
+  // Asking for each one finds those past their time, so what's left is what it counts.
+  let texts = numbers(300).map(key => heavy.get(key)?.length ?? -1).filter(length => length >= 0)
+  let weighed = heavy.stats()
+  assert weighed.weight == sum(texts) && weighed.size == texts.length
+  assert weighed.weight <= 2000
+  assert weighed.expired > 0 && weighed.evictions > 0
+  assert heavy.audit() == None
+}
+
+test "waiters on other cores that give up leave the load, and those that stay get its answer" {
+  let slow: Cache<int, Row, Down> = Cache.new("slow", max: 10)
+  let began = Atom.new(0)
+  let stop = Cancel.new()
+  let how = onEveryCore(8, core => {
+    if core == 0 {
+      let got = slow.getOrLoad(5, (): Result<Row, Down> => {
+        began.update(b => b + 1)
+        sleep(Duration.millis(400))
+        return Ok(row(5))
+      })
+      return if got.isOk() { "loaded" } else { "failed" }
+    }
+    while began.get() == 0 { sleep(Duration.millis(1)) }
+    if core == 7 {
+      sleep(Duration.millis(30))
+      stop.cancel()
+      return "stopper"
+    }
+    let wait = () => slow.getOrLoad(5, (): Result<Row, Down> => {
+      began.update(b => b + 1)
+      return Ok(row(-1))
+    })
+    if core < 4 { return if wait() == Ok(row(5)) { "waited" } else { "wrong" } }
+    return if stop.run(wait).isErr() { "stopped" } else { "not stopped" }
+  })
+  assert how.join(" ") == "loaded waited waited waited stopped stopped stopped stopper"
+  assert began.get() == 1
+}
+
+test "a cache let go of with loads running on every core leaves nothing behind" {
+  let started = Atom.new(0)
+  scope s {
+    let going: Cache<int, Row, Down> = Cache.new("going", max: 4)
+    for core in 0..8 {
+      let _ = s.parallel(() => {
+        let got = going.getOrLoad(core % 3, (): Result<Row, Down> => {
+          started.update(d => d + 1)
+          sleep(Duration.seconds(60))
+          return Ok(row(core))
+        })
+        return got.isOk()
+      })
+    }
+    while started.get() < 3 { sleep(Duration.millis(1)) }
+    sleep(Duration.millis(20))
+    // Three, as it is here: a core whose load is stopped hands it to one that's waiting, which may start it before it's stopped too.
+    assert started.get() == 3
+    s.cancel()
+  }
+}

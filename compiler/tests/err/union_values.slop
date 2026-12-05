@@ -1,0 +1,22 @@
+// What each variant of a union has is written out with it, as many as the type says, and each the literal its type takes.
+let TEN = 10
+
+type Level(rank: int, label: string) =
+  | Debug(10) // error: `Debug` has 2 values, as `Level(rank: int, label: string)` says, and this gives 1
+  | Warn("30", "warn") // error: `rank` takes a whole number written out, such as `404`
+  | Fatal { why: string } // error: `Level` has values for each variant, so a variant holds nothing else
+  | Info(20, "info ${TEN}") // error: `label` takes text in quotes
+
+fn Level.rank(self): int { return 1 } // error: `Level` already has a value called `rank`, which `.rank` reads
+
+type Shape(area: List<int>) = // error: `List<int>` can't be what a variant has, as it's written out with each one
+  | Dot([1])
+
+type Plain =
+  | Low
+  | High
+
+fn main() {
+  let p: Plain = .Low
+  print("${p.rank}") // error: `Plain` has no field or method called `rank`
+}

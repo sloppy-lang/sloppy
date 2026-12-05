@@ -1,0 +1,77 @@
+// Orders and what follows from each: billing writes an invoice and asks for a receipt to be sent, and shipping books a parcel. Billing and shipping each see
+// every order, at their own pace. Sending a receipt is a task done once, by whichever worker gets to it, so it goes through `import std/queue`, enqueued in the
+// same transaction as the invoice. Run it with DATABASE_URL set; it stops after handling three orders.
+import events
+import std/queue
+import std/sql { Db, DbError }
+import std/env
+import std/program
+
+schema {
+  create table invoices (order_id bigint primary key, cents bigint not null);
+  create table parcels (order_id bigint primary key);
+  create table receipts (order_id bigint primary key);
+}
+
+type OrderPlaced: Marshal = { orderId: int, cents: int }
+type Receipt: Marshal = { orderId: int }
+
+let ORDERS = events.Queue { name: "orders" }
+let PLACED: events.Event<OrderPlaced> = events.Event { queue: "orders", name: "placed" }
+let RECEIPT: queue.Kind<Receipt> = queue.Kind { name: "receipt.send" }
+
+fn bill(db: Db, delivery: events.Delivery, order: OrderPlaced): Result<void, DbError> {
+  let _ = delivery
+  let _ = try db.sql { insert into invoices (order_id, cents) values (${order.orderId}, ${order.cents}) on conflict (order_id) do nothing }
+  // The receipt is enqueued if and only if the invoice is written: it's the same transaction.
+  let _ = try queue.enqueue(db, RECEIPT, Receipt { orderId: order.orderId }, key: "receipt:${order.orderId}")
+  return Ok()
+}
+
+fn ship(db: Db, delivery: events.Delivery, order: OrderPlaced): Result<void, DbError> {
+  let _ = delivery
+  let _ = try db.sql { insert into parcels (order_id) values (${order.orderId}) on conflict (order_id) do nothing }
+  return Ok()
+}
+
+fn sendReceipt(db: Db, job: queue.Job, receipt: Receipt): Result<void, DbError> {
+  let _ = job
+  print("receipt for order ${receipt.orderId}")
+  let _ = try db.sql { insert into receipts (order_id) values (${receipt.orderId}) on conflict (order_id) do nothing }
+  return Ok()
+}
+
+fn billing(): events.Consumer { return events.consumer(ORDERS, "billing").on(PLACED, bill) }
+fn shipping(): events.Consumer { return events.consumer(ORDERS, "shipping").on(PLACED, ship) }
+
+fn main(): Result<void, DbError> {
+  let url = env.get("DATABASE_URL") ?? panic("set DATABASE_URL to a PostgreSQL database this can write to")
+  let db = try Db.connect(url)
+  try db.migrate()
+  try events.install(db)
+  try queue.install(db)
+  // Subscribe before publishing, so they see every event.
+  try billing().subscribe(db)
+  try shipping().subscribe(db)
+  for n in 1..4 {
+    let _ = try events.publish(db, PLACED, OrderPlaced { orderId: n, cents: n * 100 })
+  }
+  scope s {
+    s.spawn(() => {
+      let _ = events.worker(() => Db.connect(url), poll: Duration.millis(50), tick: Duration.millis(50)).consume(billing()).consume(shipping()).run()
+    })
+    s.spawn(() => {
+      let _ = queue.worker(() => Db.connect(url), poll: Duration.millis(50)).handle(RECEIPT, sendReceipt).run()
+    })
+    var waited = 0
+    while waited < 200 && (try db.sql { select (select count(*) from receipts) + (select count(*) from parcels) as n }) < 6 {
+      sleep(Duration.millis(50))
+      waited += 1
+    }
+    program.stop()
+  }
+  let invoiced = try db.sql { select coalesce(sum(cents), 0)::bigint as cents from invoices }
+  let parcels = try db.sql { select count(*) as n from parcels }
+  print("invoiced ${invoiced} cents, ${parcels} parcels booked")
+  return Ok()
+}

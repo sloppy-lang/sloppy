@@ -1,0 +1,63 @@
+// States as types: transitions only compile from the states they make sense for.
+
+type OrderId(int)
+type PaymentId(string)
+type Line = { sku: string, qty: int }
+
+type Order =
+  | Draft { id: OrderId, lines: List<Line> }
+  | Paid { id: OrderId, lines: List<Line>, paymentId: PaymentId }
+  | Shipped { id: OrderId, lines: List<Line>, paymentId: PaymentId, tracking: string }
+  | Cancelled { id: OrderId, reason: string }
+
+fn pay(order: Order.Draft, paymentId: PaymentId) {
+  return Order.Paid { order.id, order.lines, paymentId }
+}
+
+fn ship(order: Order.Paid, tracking: string) {
+  return Order.Shipped { order.id, order.lines, order.paymentId, tracking }
+}
+
+fn cancel(order: Order.Draft | Order.Paid, reason: string) {
+  return Order.Cancelled { order.id, reason }
+}
+
+fn changeQty(line: Line, qty: int) {
+  return line with { qty }
+}
+
+fn itemCount(order: Order) {
+  return match order {
+    .Draft { lines, .. } => lines.length
+    .Paid { lines, .. } => lines.length
+    .Shipped { lines, .. } => lines.length
+    .Cancelled => 0
+  }
+}
+
+fn summary(order: Order) {
+  return match order {
+    .Draft { lines, .. } => "${lines.length} items, unpaid"
+    .Paid => "paid"
+    .Shipped { tracking, .. } => "tracking ${tracking}"
+    .Cancelled { reason, .. } => "cancelled, ${reason}"
+  }
+}
+
+fn start(): Order.Paid {
+  let draft = Order.Draft { id: OrderId(1), lines: [Line { sku: "a", qty: 1 }] }
+  return pay(draft, PaymentId("p"))
+}
+
+test "paying a draft keeps its lines" {
+  let paid = start()
+  assert paid.lines.length == 1
+  assert paid.id == OrderId(1)
+  assert summary(paid) == "paid"
+}
+
+fn varIsTheWholeUnion(): Order {
+  var state = Order.Draft { id: OrderId(1), lines: [] }
+  state = Order.Cancelled { id: OrderId(1), reason: "changed" }
+  return state
+}

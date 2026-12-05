@@ -1,0 +1,79 @@
+name: CI
+
+# `on` is a key like any other in YAML 1.2. A YAML 1.1 reader makes it `true`.
+on:
+  push:
+    branches: [main, 'release/**']
+    paths-ignore:
+      - '**.md'
+  pull_request:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      debug:
+        description: Run with debug logging
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ODIN_VERSION: dev-2026-10
+  NODE_VERSION: 22.10
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        sanitize: [yes, no]
+        include:
+          - os: ubuntu-24.04
+            cc: clang-19
+        exclude:
+          - {os: macos-15, sanitize: yes}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build
+        run: |
+          cd compiler
+          mkdir -p build
+          odin build src -out:build/sloppy -o:speed
+      - name: Test
+        if: ${{ !cancelled() }}
+        env:
+          SLOPPY_TEST_JOBS: 4
+        run: >
+          cd compiler &&
+          ./test.sh --quick
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: steps-${{ matrix.os }}
+          path: |
+            compiler/build/steps/*.log
+            compiler/build/test-results/
+          retention-days: 7
+  release:
+    needs: [test]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - run: echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+        id: tag
+      - run: 'gh release create "${{ steps.tag.outputs.tag }}" --generate-notes'

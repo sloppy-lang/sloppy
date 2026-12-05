@@ -1,0 +1,46 @@
+import std/sql { Db }
+
+// What an `update` can't be given to set with, each said where the query is.
+schema sqlite {
+  create table users (id integer primary key, name text not null, plan text not null, days integer, street text, city text);
+  create table places (id integer primary key, address text, spot text, home text not null);
+}
+type Address: Marshal = { street: string, city: string }
+type User = { id: int, name: string, plan: string, days: int?, shoe: int, address: Address } where self.plan != "trial" || self.days != None
+type UpdatePlan = changes User { plan }
+type UpdateShoe = changes User { name, shoe }
+type UpdateName = changes User { name }
+type Move = changes User { name, address { city } }
+type Spot: Marshal = { city: string, zip: int } where self.zip > 0
+type Home: Marshal = { city: string, address: Address? }
+type Place = { id: int, address: Address, spot: Spot, home: Home? }
+type MovePlace = changes Place { address { city } }
+type MoveSpot = changes Place { spot { zip } }
+type MoveHome = changes Place { home { city, address { city } } }
+type Named<T> = { id: int, name: T }
+type Rename<T> = changes Named<T> { name }
+column places.spot: Spot
+column places.home: Home
+fn a(db: Db, patch: UpdatePlan) { return db.sql { update users set ${patch} where id = 1 } } // error: `UpdatePlan` can set `plan`, which `User`'s rule reads, and an `update` straight from a change never asks that rule
+fn b(db: Db, patch: UpdateShoe) { return db.sql { update users set ${patch} where id = 1 } } // error: `UpdateShoe` can set `shoe`, and `users` has no column for it
+fn c(db: Db) { return db.sql { update users set ${7} where id = 1 } } // error: a `set` takes a change whole, and this is `int`
+fn d(db: Db, patches: List<UpdateShoe>) {
+  for patch in patches { let _ = db.sql { update users set ${patch} where id = 1 } } // error: `UpdateShoe` can set `shoe`, and `users` has no column for it
+}
+fn e(db: Db, patch: Move) { return db.sql { update users set ${patch} where id = 1 } } // error: `Move` can set `address`, and `users` has no column for it
+fn f(db: Db, patch: UpdateName) { return db.sql { update users set ${patch} where id = 1 } }
+fn g(db: Db, patch: UpdateName) { return db.sql { update users set days = ${patch.name} where id = 1 } } // error: what this change sets: expected `int?`, but this is `string`
+fn h(db: Db) { return db.sql { update users set name = ${7} where id = 1 } } // error: this query parameter: expected `string`, but this is `int`
+fn i(db: Db, patch: MovePlace) { return db.sql { update places set ${patch} where id = 1 } } // error: `MovePlace` can change what's in `address`, and `places.address` isn't a column of JSON bound to `Address`
+fn j(db: Db, patch: MoveSpot) { return db.sql { update places set ${patch} where id = 1 } } // error: `MoveSpot` can set `spot.zip`, which `Spot`'s rule reads, and an `update` straight from a change never asks that rule
+fn k(db: Db, patch: MoveHome) { return db.sql { update places set ${patch} where id = 1 } } // error: `patch.home` can be cleared, and `places.home` can't be NULL
+fn l(db: Db, patch: UpdateName) { return db.sql { update users set ${patch.name} where id = 1 } } // error: `patch.name` is a change of one field, which a `set` takes by its column
+fn m(db: Db, patch: MoveHome) { return db.sql { update places set ${patch.home.address} where id = 1 } } // error: `patch.home` can be missing, so a `set` can't reach what's inside it
+fn n<T>(db: Db, patch: Rename<T>) { return db.sql { update users set ${patch} where id = 1 } } // error: what this change sets: expected `string`, but this is `T`
+fn o(db: Db, patch: Rename<string>) { return db.sql { update users set ${patch} where id = 1 } }
+fn p(db: Db, patch: UpdateShoe) {
+  return db.sql {
+    update users set ${patch} where id = 1 -- // error `${patch}`: `UpdateShoe` can set `shoe`, and `users` has no column for it
+  }
+}
+fn main() {}

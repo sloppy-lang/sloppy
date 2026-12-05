@@ -1,0 +1,4 @@
+<!-- wrong: float: a comma for the point -->
+<root>
+  <float>1,5</float>
+</root>

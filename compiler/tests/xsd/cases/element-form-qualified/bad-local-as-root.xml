@@ -1,0 +1,2 @@
+<!-- wrong: the root is item, which is declared inside order and is not a global element -->
+<item xmlns="urn:example:forms">bolts</item>

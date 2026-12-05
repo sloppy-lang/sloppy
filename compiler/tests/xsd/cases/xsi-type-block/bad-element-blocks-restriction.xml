@@ -1,0 +1,4 @@
+<!-- wrong: xsi:type is Restricted, and the element has block="restriction" -->
+<root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <no-restriction xsi:type="Restricted"><a/></no-restriction>
+</root>

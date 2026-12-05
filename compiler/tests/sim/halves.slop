@@ -1,0 +1,155 @@
+import std/net
+
+// Says each line back in capitals, until the other end has no more to say.
+fn serve(listener: net.Listener): Result<void, Error> {
+  let conn = try listener.accept()
+  while let line = try conn.readLine() {
+    try conn.write("${line.upper()}\n")
+  }
+  conn.close()
+  return Ok()
+}
+
+// A client as a protocol with unasked messages has it: one task reads what the server says while two others write, each line longer than is taken at once.
+fn client(port: int): Result<string, Error> {
+  let (reader, writer) = (try net.connect("127.0.0.1", port)).split()
+  let heard: Channel<string> = Channel.bounded(64)
+  let long = "x".repeat(3000)
+  var a = 0
+  var b = 0
+  scope s {
+    s.spawn(() => {
+      while let Ok(Some(line)) = reader.readLine() { heard.send(line) }
+      heard.close()
+    })
+    for who in ["a", "b"] {
+      s.spawn(() => {
+        for i in 0..20 { writer.write("${who} ${i} ${long}\n").expect("written") }
+      })
+    }
+    for _ in 0..40 {
+      let parts = (heard.recv() ?? "").split(" ")
+      if parts.length != 3 || parts[2] != long.upper() { return Err(Error("a line came back in pieces")) }
+      // Each writer's lines are in the order it wrote them, whatever came between.
+      if parts[0] == "A" && parts[1] == "${a}" { a += 1 }
+      if parts[0] == "B" && parts[1] == "${b}" { b += 1 }
+    }
+    writer.close()
+    if heard.recv() != None { return Err(Error("more came back than was sent")) }
+  }
+  return Ok("${a} and ${b}")
+}
+
+sim test "one task reads a split connection while two write, in whatever order the seed picks" {
+  let listener = try net.listen("127.0.0.1", 0)
+  let port = listener.port
+  scope s {
+    s.spawn(() => {
+      match client(port) {
+        Ok(said) => print("heard ${said}")
+        Err(e) => print("client: ${e.message()}")
+      }
+    })
+    try serve(listener)
+  }
+  listener.close()
+}
+
+sim test "closing both halves from one task stops a read on another, whichever gets there first" {
+  let listener = try net.listen("127.0.0.1", 0)
+  let (reader, writer) = (try net.connect("127.0.0.1", listener.port)).split()
+  let server = try listener.accept()
+  scope s {
+    s.spawn(() => {
+      match reader.readLine() {
+        Ok(_) => print("read what was never sent")
+        Err(e) => print(e.message())
+      }
+    })
+    s.spawn(() => writer.closeBoth())
+  }
+  assert try server.read() == None
+  server.close()
+  listener.close()
+}
+
+sim test "a read on a half runs out of time, without waiting, and a later one gets what came" {
+  let listener = try net.listen("127.0.0.1", 0)
+  let (reader, writer) = (try net.connect("127.0.0.1", listener.port)).split()
+  let (_, server) = (try listener.accept()).split()
+  reader.setTimeout(Duration.seconds(30))
+  assert reader.readLine() == Err(Error("timed out"))
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.hours(1))
+      server.write("late\n").expect("written")
+      server.close()
+    })
+    reader.setTimeout(Duration.hours(2))
+    assert try reader.readLine() == Some("late")
+  }
+  writer.closeBoth()
+  listener.close()
+}
+
+fn told<T>(result: Result<T, Error>): string {
+  return match result {
+    Ok(_) => "done"
+    Err(e) => e.message()
+  }
+}
+
+// A simulated socket is a Unix socket, which says nothing when one side of it is shut, so a task waiting on one is only stopped if it's woken.
+sim test "a write nobody takes is stopped once its half is closed, and a read with it when both are" {
+  cases {
+    both  | reads
+    false | false
+    true  | false
+    true  | true
+  }
+  let listener = try net.listen("127.0.0.1", 0)
+  let (reader, writer) = (try net.connect("127.0.0.1", listener.port)).split()
+  let server = try listener.accept()
+  let wrote: Channel<string> = Channel.bounded(1)
+  let read: Channel<string> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => wrote.send(told(writer.write("x".repeat(4000000)))))
+    if reads { s.spawn(() => read.send(told(reader.read()))) }
+    sleep(Duration.millis(50))
+    if both {
+      writer.closeBoth()
+    } else {
+      writer.close()
+    }
+    assert wrote.recv() == Some("this half of the connection is closed")
+    if reads { assert read.recv() == Some("this half of the connection is closed") }
+  }
+  assert writer.write("x") == Err(Error("this half of the connection is closed"))
+  reader.closeBoth()
+  server.close()
+  listener.close()
+}
+
+sim test "a write that had begun goes out whole after its half is closed, while the other end takes it" {
+  let listener = try net.listen("127.0.0.1", 0)
+  let (reader, writer) = (try net.connect("127.0.0.1", listener.port)).split()
+  let server = try listener.accept()
+  let long = "x".repeat(1000000)
+  let wrote: Channel<string> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => wrote.send(told(writer.write(long))))
+    s.spawn(() => {
+      sleep(Duration.millis(1))
+      writer.close()
+    })
+    var came = 0
+    while let some = try server.read() { came += some.length }
+    // Whichever the seed ran first: all of it and then the end, or the half was closed before the write began.
+    let said = wrote.recv() ?? "nothing"
+    assert (said == "done" && came == long.length) || (said == "this half of the connection is closed" && came == 0)
+    print(said)
+  }
+  reader.close()
+  server.close()
+  listener.close()
+}

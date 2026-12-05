@@ -1,0 +1,20 @@
+// `T.f()` in a `match type` arm calls the function of the type `T` turned out to be, which `has f` says it has: here each kind of setting says what
+// it is when nothing's given.
+type Port(int)
+type Host = { name: string }
+
+fn Port.fallback(): Port { return Port(8080) }
+fn Host.fallback(): Host { return Host { name: "localhost" } }
+
+fn orDefault<T>(given: T?): T {
+  return given ?? match type T {
+    has fallback => T.fallback()
+    _ => panic("no default for this")
+  }
+}
+
+test "each type gives its own" {
+  assert orDefault<Port>(None).value == 8080
+  assert orDefault<Port>(Port(1)).value == 1
+  assert orDefault<Host>(None).name == "localhost"
+}

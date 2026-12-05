@@ -1,0 +1,4 @@
+pub fn shared(): int { return 2 }
+pub type Both = { b: int }
+pub let LEVEL = 2
+pub type Widget = { b: int }

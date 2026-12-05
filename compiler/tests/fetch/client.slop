@@ -1,0 +1,1222 @@
+// What `tests/fetch/test.sh` runs against `server.slop` and `hostile.c`. It's one program, so that what's leaked, kept open or left unfinished by any of this shows at the end of it.
+//
+//   client all FRIENDLY FRIENDLY_TLS HOSTILE BLACKHOLE TLS_GOOD TLS_WRONG_NAME TLS_EXPIRED TLS_NO_NAMES DIRECTORY
+//   client system-ok URL       `fetch.systemCerts()`, which SSL_CERT_FILE can point at something
+//   client system-none URL     the same, in what looks like an empty image
+//   client one FRIENDLY        a request, on a client that was made before something forked
+import std/fetch
+import std/format { Redacted }
+import std/json
+import std/resilience { withTimeout }
+import std/time { Duration, Now }
+import std/url
+import std/fs
+import std/tasks { Cancel, Atom }
+import std/env
+
+link "names.c"
+
+extern "names.h" {
+  fn queued_ms(): int
+}
+
+mutable type Tally = { var failed: int, var passed: int }
+
+fn Tally.check(self, what: string, good: bool, shown: string = "") {
+  if good {
+    self.passed += 1
+  } else {
+    self.failed += 1
+    print("FAILED fetch: ${what}${if shown.isEmpty() { "" } else { ": ${shown}" }}")
+  }
+}
+
+fn Tally.same(self, what: string, got: string, wanted: string) {
+  self.check(what, got == wanted, shown: "wanted `${wanted}`, and got `${got}`")
+}
+
+type Places = {
+  friendly: string,
+  friendlyTls: string,
+  hostile: string,
+  hostilePort: int,
+  blackhole: string,
+  good: string,
+  wrongName: string,
+  expired: string,
+  noNames: string,
+  ca: fetch.Trust,
+  directory: string,
+}
+
+fn kindOfFailure(e: fetch.Failure): string {
+  return match e {
+    _: fetch.BadRequest => "BadRequest"
+    _: fetch.Dns => "Dns"
+    _: fetch.Refused => "Refused"
+    _: fetch.Unreachable => "Unreachable"
+    t: fetch.TimedOut => if t.stage is .Connecting { "Timeout connecting" } else { "Timeout exchanging" }
+    _: fetch.TlsFailed => "TlsFailed"
+    _: fetch.BrokenResponse => "BrokenResponse"
+    big: fetch.TooLarge => "TooLarge ${big.limit}"
+    closed: fetch.Closed => if closed.responded { "Closed responded" } else { "Closed" }
+    _: format.Problems => "Problems"
+  }
+}
+
+fn kindOf(result: Result<fetch.Response, fetch.Failure>): string {
+  return match result {
+    Ok(res) => "${res.status} ${res.text()}"
+    Err(e) => kindOfFailure(e)
+  }
+}
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+fn openFds(): int { return (fs.list("/proc/self/fd") ?? []).length }
+
+fn body(result: Result<fetch.Response, fetch.Failure>): string {
+  return if let Ok(res) = result { res.text() } else { "" }
+}
+
+let BAD_URLS = [
+  "",
+  "example.com",
+  "/just/a/path",
+  "ftp://example.com/",
+  "http:/example.com/",
+  "http://",
+  "http:///path",
+  "http://user:secret@example.com/",
+  "http://good.example@127.0.0.1/",
+  "http://a b/",
+  "http://a\r\nb/",
+  "http://127.0.0.1/a b",
+  "http://127.0.0.1/a\r\nInjected: yes",
+  "http://127.0.0.1/a\nInjected: yes",
+  "http://127.0.0.1/a\rb",
+  "http://127.0.0.1/\u{0}",
+  "http://127.0.0.1/\t",
+  "http://127.0.0.1:0/",
+  "http://127.0.0.1:65536/",
+  "http://127.0.0.1:/",
+  "http://127.0.0.1:80x/",
+  "http://127.0.0.1:-1/",
+  "http://127.0.0.1:123456/",
+  "http://127.1/",
+  "http://2130706433/",
+  "http://0x7f.0.0.1/",
+  "http://0x7f000001/",
+  "http://01.1.1.1/",
+  "http://1.2.3.4.5/",
+  "http://[::1/",
+  "http://[::1]x/",
+  "http://[zz]/",
+  "http://[]/",
+  "http://[fe80::1%25eth0]/",
+  "http://exa%6dple.com/",
+  "http://exämple.com/",
+  "http://example.com./",
+  "http://a..b/",
+  "http://.a/",
+  "http://a\\b/",
+  "http://127.0.0.1\\@example.com/",
+  "http://example.com/%zz",
+  "http://example.com/%4",
+  "http://example.com/%",
+  "http://example.com/a<b",
+  "http://example.com/a\"b",
+  "http://example.com/a`b",
+  "http://example.com/é",
+  "http://example.com#%",
+]
+
+fn urls(t: Tally, at: Places) {
+  let client = fetch.client()
+  for url in BAD_URLS { t.same("the URL `${url.replace("\r", "\\r").replace("\n", "\\n")}` is refused", kindOf(client.get(url)), "BadRequest") }
+  t.check("a line break in a URL is called that", debug(client.get("http://example.com/a\r\nb")).contains("line breaks"))
+  t.check("a user in a URL is called that", debug(client.get("http://user:pw@example.com/")).contains("a user or a password"))
+  let tooLongLabel = "x".repeat(64)
+  t.same("a part of a host name past 63", kindOf(client.get("http://${tooLongLabel}.example.com/")), "BadRequest")
+  t.same("a host name past 253", kindOf(client.get("http://${"a.".repeat(127)}b/")), "BadRequest")
+  t.same("a part of exactly 63 is a name, which then has no address", kindOf(client.get("http://${"x".repeat(63)}.example.com/")), "Dns")
+  t.same("a name that's no use isn't taken for a mistake in the URL", kindOf(client.get("http://no-such-name.invalid/")), "Dns")
+  t.same("upper case in a name is the same name", kindOf(client.get("http://LOCALHOST:${at.hostilePort}/ok")), "200 hi")
+  t.same("an IPv6 address gets as far as connecting", if kindOf(client.get("http://[::1]:1/")) == "BadRequest" { "refused by the parser" } else { "connected" }, "connected")
+
+  let client2 = fetch.client(headers: [("X-From-Client", "yes"), ("X-Both", "client")])
+  let seen = body(client2.get("${at.hostile}/echo-head", headers: [("x-both", "request"), ("X-Mine", "here")]))
+  let lines = seen.split("\r\n")
+  t.same("the request line", lines[0], "GET /echo-head HTTP/1.1")
+  t.same("the Host line", lines[1], "Host: 127.0.0.1:${at.hostilePort}")
+  t.check("a request's own headers go", seen.contains("x-both: request\r\n") && seen.contains("X-Mine: here\r\n"), shown: seen)
+  t.check("a client's go too", seen.contains("X-From-Client: yes\r\n"), shown: seen)
+  t.check("unless the request has one of that name", !seen.contains("X-Both: client"), shown: seen)
+  t.check("there's a User-Agent and an Accept", seen.contains("User-Agent: sloppy\r\n") && seen.contains("Accept: */*\r\n"), shown: seen)
+  t.check("a GET says nothing about a body", !seen.contains("Content-Length"), shown: seen)
+  t.check("it ends where it should", seen.endsWith("\r\n\r\n"), shown: seen)
+  let own = body(client.get("${at.hostile}/echo-head", headers: [("User-Agent", "mine"), ("Accept", "text/plain"), ("Host", "other.example")]))
+  t.check("defaults give way", own.contains("User-Agent: mine\r\n") && !own.contains("sloppy") && own.contains("Accept: text/plain\r\n") && !own.contains("*/*"), shown: own)
+  t.check("a `Host` given is the one sent", own.contains("Host: other.example\r\n") && !own.contains("Host: 127"), shown: own)
+  t.same("two `Host`s are refused", kindOf(client.get("${at.hostile}/echo-head", headers: [("Host", "a"), ("host", "b")])), "BadRequest")
+  t.same("no path is /", body(client.get(at.hostile)).split("\r\n")[0], "GET / HTTP/1.1")
+  t.same("a query with no path has one", body(client.get("${at.hostile}?a=1")).split("\r\n")[0], "GET /?a=1 HTTP/1.1")
+  t.same("a query and what's escaped stay as they are, and a fragment doesn't go", body(client.get("${at.hostile}/echo-head?a=%41+b&c=[d]#frag")).split("\r\n")[0], "GET /echo-head?a=%41+b&c=[d] HTTP/1.1")
+  t.same("a fragment straight after the host", body(client.get("${at.hostile}#frag")).split("\r\n")[0], "GET / HTTP/1.1")
+  t.same("upper case in a scheme", body(client.get("HTTP://127.0.0.1:${at.hostilePort}/echo-head")).split("\r\n")[0], "GET /echo-head HTTP/1.1")
+  let posted = body(client.post("${at.hostile}/echo-head", json: 1))
+  t.check("JSON says what it is and how long", posted.contains("Content-Type: application/json\r\n") && posted.contains("Content-Length: 1\r\n"), shown: posted)
+  let typed = body(client.post("${at.hostile}/echo-head", json: 1, headers: [("Content-Type", "application/x-other")]))
+  t.check("unless it's told otherwise", typed.contains("Content-Type: application/x-other\r\n") && !typed.contains("application/json"), shown: typed)
+  let emptyPost = body(client.send("POST", "${at.hostile}/echo-head"))
+  t.check("a POST with nothing still says so", emptyPost.contains("Content-Length: 0\r\n"), shown: emptyPost)
+  let closing = body(fetch.client(maxIdlePerHost: 0).get("${at.hostile}/echo-head"))
+  t.check("keeping nothing asks for that", closing.contains("Connection: close\r\n"), shown: closing)
+}
+
+fn headers(t: Tally, at: Places) {
+  let client = fetch.client()
+  let url = "${at.hostile}/echo-head"
+  let bad: List<(string, string)> = [
+    ("X-Good", "a\r\nInjected: yes"),
+    ("X-Good", "a\nInjected: yes"),
+    ("X-Good", "a\rb"),
+    ("X-Good", "a\u{0}b"),
+    ("X-Good", "a\u{7F}b"),
+    ("X-Bad\r\nInjected", "yes"),
+    ("X-Bad\nInjected", "yes"),
+    ("X Bad", "a"),
+    ("X:Bad", "a"),
+    ("X\u{0}Bad", "a"),
+    ("", "a"),
+    ("Content-Length", "1"),
+    ("content-length", "0"),
+    ("Transfer-Encoding", "chunked"),
+    ("Connection", "close"),
+    ("Upgrade", "x"),
+    ("TE", "x"),
+    ("Trailer", "x"),
+    ("Keep-Alive", "x"),
+    ("Proxy-Connection", "x"),
+  ]
+  for (name, value) in bad {
+    t.same("a header `${name.replace("\r", "\\r").replace("\n", "\\n")}` is refused", kindOf(client.get(url, headers: [(name, value)])), "BadRequest")
+  }
+  t.same("a secret's line breaks are refused too", kindOf(client.get(url, headers: [("Authorization", Redacted.new("a\r\nInjected: yes"))])), "BadRequest")
+  t.same("and a client's own", kindOf(fetch.client(headers: [("X-Good", "a\r\nInjected: yes")]).get(url)), "BadRequest")
+  t.same("a tab is fine in a value", kindOf(client.get("${at.hostile}/ok", headers: [("X-Good", "a\tb")])), "200 hi")
+  t.same("and a character that isn't ASCII", kindOf(client.get("${at.hostile}/ok", headers: [("X-Good", "é")])), "200 hi")
+  for method in ["GET /x", "GET\r\nInjected", "", "CONNECT", "connect"] {
+    t.same("the method `${method.replace("\r", "\\r").replace("\n", "\\n")}` is refused", kindOf(client.send(method, url)), "BadRequest")
+  }
+  let said = client.send("POST", "${at.friendly}/seen", body: "text", headers: [("Content-Type", "text/plain")])
+  t.same("a body of text, with what it says it is", body(said), "text/plain\ntext")
+  t.same("and no type, if none's given", body(client.send("POST", "${at.friendly}/seen", body: "text")), "no type\ntext")
+  t.same("bytes", body(client.send("POST", "${at.friendly}/echo", body: Bytes.new([0x41, 0x42]))), "AB")
+}
+
+// In the order written: what it's asked for, and what that has to come to.
+let BROKEN: List<(string, string)> = [
+  ("/truncated", "Closed responded"),
+  ("/close-mid-head", "Closed responded"),
+  ("/close-at-once", "Closed"),
+  ("/chunk-truncated", "Closed responded"),
+  ("/chunk-no-end", "Closed responded"),
+  ("/chunk-no-final-line", "Closed responded"),
+  ("/chunk-bad", "BrokenResponse"),
+  ("/chunk-empty-size", "BrokenResponse"),
+  ("/chunk-overflow", "BrokenResponse"),
+  ("/chunk-wrap", "BrokenResponse"),
+  ("/chunk-negative", "BrokenResponse"),
+  ("/chunk-space", "BrokenResponse"),
+  ("/chunk-no-crlf", "BrokenResponse"),
+  ("/chunk-lf", "BrokenResponse"),
+  ("/chunk-only-lf-after", "BrokenResponse"),
+  ("/chunk-ext-control", "BrokenResponse"),
+  ("/chunk-ext-space", "BrokenResponse"),
+  ("/chunk-ext-no-value", "BrokenResponse"),
+  ("/chunk-ext-open-quote", "BrokenResponse"),
+  ("/chunk-ext-flood", "BrokenResponse"),
+  ("/chunk-17-digits", "BrokenResponse"),
+  ("/many-headers/257", "BrokenResponse"),
+  ("/chunk-bad-trailer", "BrokenResponse"),
+  ("/chunk-ext-giant", "BrokenResponse"),
+  ("/bad-status-word", "BrokenResponse"),
+  ("/bad-status-garbage", "BrokenResponse"),
+  ("/bad-status-http2", "BrokenResponse"),
+  ("/bad-status-http09", "BrokenResponse"),
+  ("/bad-status-low", "BrokenResponse"),
+  ("/bad-status-long", "BrokenResponse"),
+  ("/bad-status-nospace", "BrokenResponse"),
+  ("/bad-status-control", "BrokenResponse"),
+  ("/bare-lf", "BrokenResponse"),
+  ("/bare-lf-unfinished", "BrokenResponse"),
+  ("/obs-fold", "BrokenResponse"),
+  ("/space-colon", "BrokenResponse"),
+  ("/empty-name", "BrokenResponse"),
+  ("/no-colon", "BrokenResponse"),
+  ("/ctl-header", "BrokenResponse"),
+  ("/nul-header", "BrokenResponse"),
+  ("/cl-two", "BrokenResponse"),
+  ("/cl-te", "BrokenResponse"),
+  ("/cl-neg", "BrokenResponse"),
+  ("/cl-plus", "BrokenResponse"),
+  ("/cl-hex", "BrokenResponse"),
+  ("/cl-list", "BrokenResponse"),
+  ("/cl-empty", "BrokenResponse"),
+  ("/cl-20-digits", "BrokenResponse"),
+  ("/te-gzip", "BrokenResponse"),
+  ("/te-two", "BrokenResponse"),
+  ("/te-http10", "BrokenResponse"),
+  ("/switching", "BrokenResponse"),
+  ("/interim-endless", "BrokenResponse"),
+  ("/extra-bytes", "BrokenResponse"),
+  ("/pipelined", "BrokenResponse"),
+  ("/no-content-body", "BrokenResponse"),
+  ("/chunk-then-extra", "BrokenResponse"),
+  ("/big-length", "TooLarge maxBody"),
+  ("/chunk-endless", "TooLarge maxBody"),
+  ("/no-length-endless", "TooLarge maxBody"),
+  ("/head-giant", "TooLarge maxHead"),
+  ("/head-one-line", "TooLarge maxHead"),
+  ("/trailer-endless", "TooLarge maxHead"), // trailers count against `maxHead`, as over HTTP/2
+  ("/silent", "Timeout exchanging"),
+  ("/partial-head", "Timeout exchanging"),
+  ("/partial-body", "Timeout exchanging"),
+  ("/partial-chunk", "Timeout exchanging"),
+  ("/drip", "Timeout exchanging"),
+  ("/drip-body", "Timeout exchanging"),
+]
+
+fn broken(t: Tally, base: string, ca: fetch.Trust?) {
+  // A small body limit, as what runs into it can take its time arriving over TLS on a busy machine, and has to get there before the limit on time.
+  let client = fetch.client(timeout: Duration.millis(400), connectTimeout: Duration.seconds(5), maxBody: 65536, maxHead: 16384, tls: ca)
+  for (path, wanted) in BROKEN {
+    let started = nowMs()
+    let got = kindOf(client.get("${base}${path}"))
+    let took = nowMs() - started
+    t.same("${base}${path}", got, wanted)
+    t.check("${base}${path} came to that within its limit", took < 3000, shown: "${took} ms")
+  }
+  t.same("after all of that, something ordinary still works", kindOf(client.get("${base}/ok")), "200 hi")
+}
+
+fn fine(t: Tally, base: string, ca: fetch.Trust?) {
+  let client = fetch.client(tls: ca)
+  t.same("no reason after a status", kindOf(client.get("${base}/status-no-reason")), "204 ")
+  t.same("chunks, with an extension and a trailer", kindOf(client.get("${base}/chunk-ok")), "200 hiyou")
+  t.same("chunks with extensions, one a quoted string", kindOf(client.get("${base}/chunk-ext-quoted")), "200 hi")
+  t.same("a chunk's size in 16 digits", kindOf(client.get("${base}/chunk-16-digits")), "200 hi")
+  let many = client.get("${base}/many-headers/256")
+  t.same("as many header lines as a head can have", kindOf(many), "200 hi")
+  let pairs = (many.ok()?.headers() ?? []).map(pair => "${pair[0]}=${pair[1]}")
+  t.same("and every one of them, in order", "${pairs.length} ${pairs.get(0) ?? ""} ${pairs.get(254) ?? ""} ${pairs.get(255) ?? ""}", "256 X-1=1 X-255=255 Content-Length=2")
+  t.same("interim responses are stepped over", kindOf(client.get("${base}/interim")), "200 ok")
+  t.same("HTTP/1.0", kindOf(client.get("${base}/http10")), "200 hi")
+  t.same("HTTP/1.0 with keep-alive", kindOf(client.get("${base}/http10-keep")), "200 hi")
+  t.same("a 404 isn't a failure", kindOf(client.get("${base}/nothing-here")), "404 ")
+  t.same("a body with a length of 0", kindOf(client.get("${base}/length-n/0")), "200 ")
+  t.same("a chunked body of nothing", kindOf(client.get("${base}/chunked-n/0")), "200 ")
+  // Every way of reading a body, across more than a socket read and a buffer.
+  for size in [1, 4096, 100000, 1000000] {
+    t.same("${size} bytes with a length", "${(if let Ok(res) = client.get("${base}/length-n/${size}") { res.bytes.length } else { -1 })}", "${size}")
+    t.same("${size} bytes in chunks", "${(if let Ok(res) = client.get("${base}/chunked-n/${size}") { res.bytes.length } else { -1 })}", "${size}")
+  }
+  // All there at once, so a read has far more than one chunk in it, and what frames them is taken out in place.
+  let alphabet = "abcdefghijklmnopqrstuvwxyz".repeat(1000000 / 26 + 1)
+  for size in [999, 1000, 1001, 70000, 1000000] {
+    t.check("${size} bytes in chunks that came all at once", body(client.get("${base}/bulk-chunked/${size}")) == alphabet.slice(0, to: size))
+    t.check("${size} bytes to the end that came all at once", body(client.get("${base}/bulk/${size}")) == "x".repeat(size))
+  }
+}
+
+// The calls to `read` this process has made, as the kernel counts them, which a socket's reads are most of.
+fn readCalls(): int {
+  for line in (fs.readText("/proc/self/io") ?? "").lines() {
+    if line.startsWith("syscr: ") { return line.slice(7).toInt() ?? -1 }
+  }
+  return -1
+}
+
+// A body with no length is read straight into where it's going, as one with a length is, and not through the connection's 4 KiB: 4 MB that's all there is
+// a few dozen reads, where 4 KiB at a time is a thousand. And the answer on a kept connection is waited for before it's read, and not read once to find
+// nothing there.
+fn readsMade(t: Tally, at: Places) {
+  let client = fetch.client(maxBody: 8000000)
+  for path in ["bulk-chunked", "bulk"] {
+    let before = readCalls()
+    let got = body(client.get("${at.hostile}/${path}/4000000"))
+    let reads = readCalls() - before
+    t.same("4 MB from /${path}", "${got.length}", "4000000")
+    t.check("in far fewer reads than 4 KiB at a time would take", reads >= 0 && reads < 300, shown: "${reads} reads")
+  }
+  // 16 KiB is a read of the head and the start of the body into the buffer, and one of the rest straight into the body, which fills what it was given, so it
+  // can't say whether there's more: it's the next request's answer that's waited for before it's read.
+  let _ = client.get("${at.hostile}/length-bulk/16384")
+  let before = readCalls()
+  for _ in 0..200 { let _ = client.get("${at.hostile}/length-bulk/16384") }
+  let reads = readCalls() - before
+  t.check("200 answers of 16 KiB on a kept connection take about two reads each", reads >= 0 && reads < 500, shown: "${reads} reads")
+}
+
+// The whole of a streamed body, its pieces counted, or how it failed.
+fn streamed(client: fetch.Client, method: string, url: string, body: string = ""): (string, int) {
+  let res = client.stream(method, url, body: body) else e { return (kindOfFailure(e), 0) }
+  var text = ""
+  var pieces = 0
+  while true {
+    match res.next() {
+      Ok(Some(piece)) => {
+        text = "${text}${piece.toTextLossy()}"
+        pieces += 1
+      }
+      Ok(None) => break
+      Err(e) => return (kindOfFailure(e), pieces)
+    }
+  }
+  return ("${res.status} ${text}", pieces)
+}
+
+// A piece of a stream, and then it's dropped.
+fn readOnce(client: fetch.Client, url: string) {
+  if let Ok(res) = client.stream("GET", url) { let _ = res.next() }
+}
+
+fn streams(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca)
+  for base in [at.hostile, at.good] {
+    for size in [0, 1, 4096, 100000, 1000000] {
+      for framing in ["length-n", "chunked-n", "no-length-n"] {
+        let (got, _) = streamed(client, "GET", "${base}/${framing}/${size}")
+        t.same("streamed, ${size} bytes by ${framing}", "${got.length}", "${4 + size}")
+      }
+    }
+    t.same("streamed, chunks with an extension and a trailer", streamed(client, "GET", "${base}/chunk-ok")[0], "200 hiyou")
+    let tight = fetch.client(maxBody: 1024, tls: at.ca)
+    for framing in ["length-n", "chunked-n", "no-length-n"] {
+      t.same("streamed, ${framing} past maxBody", streamed(tight, "GET", "${base}/${framing}/1025")[0], "TooLarge maxBody")
+    }
+    t.same("streamed, a body cut short", streamed(client, "GET", "${base}/truncated")[0], "Closed responded")
+    t.same("streamed, chunks cut short", streamed(client, "GET", "${base}/chunk-truncated")[0], "Closed responded")
+  }
+  let (events, pieces) = streamed(client, "GET", "${at.friendly}/events")
+  t.same("server-sent events, as they're sent", events, "200 data: event 0\n\ndata: event 1\n\ndata: event 2\n\n")
+  t.check("server-sent events come a piece at a time", pieces >= 3, shown: "${pieces} pieces")
+  t.same("a stream from a POST", streamed(client, "POST", "${at.friendly}/answer", body: "hello")[0], "200 data: you said hello\n\n")
+  // Those were read to their ends, so their connection is kept. What's counted from here is what's opened after.
+  fetch.closeIdle()
+  let before = openFds()
+  // One that never ends, read for a while and then cancelled, or dropped.
+  let stop = Cancel.new()
+  var seen = 0
+  let ran = stop.run(() => {
+    let res = try client.stream("GET", "${at.friendly}/endless")
+    while let _ = try res.next() {
+      seen += 1
+      if seen == 3 { stop.cancel() }
+    }
+    return Ok()
+  })
+  t.check("a stream that's cancelled stops", ran.isErr() && seen == 3, shown: "${debug(ran)}, ${seen}")
+  readOnce(client, "${at.friendly}/endless")
+  sleep(Duration.millis(50))
+  t.same("a stream leaves nothing open, cancelled or dropped", "${openFds()}", "${before}")
+}
+
+// A stream's connection, over HTTP/1.1, is kept for the next request only when its body ended as it should, and nothing came after it.
+fn streamsKept(t: Tally, at: Places) {
+  let seen: Channel<fetch.Finished> = Channel.bounded(16)
+  for (base, ca, over) in [(at.hostile, None, ""), (at.good, Some(at.ca), ", over TLS")] {
+    let client = fetch.client(tls: ca, onFinish: done => {
+      let _ = seen.trySend(done)
+    })
+    // The next request on `client`, and whether it went on a connection kept from before.
+    let next = (): string => {
+      let got = kindOf(client.get("${base}/ok"))
+      return "${got}, ${if lastSeen(seen).reused { "kept" } else { "new" }}"
+    }
+    for framing in ["length-n", "chunked-n"] {
+      for size in [10, 100000, 1000000] {
+        fetch.closeIdle()
+        let (got, pieces) = streamed(client, "GET", "${base}/${framing}/${size}")
+        let _ = lastSeen(seen)
+        t.same("a stream of ${size} bytes by ${framing}, read to its end${over}", "${got.length}", "${4 + size}")
+        t.same("is followed on its connection${over}", next(), "200 hi, kept")
+        if size == 1000000 { t.check("in pieces bigger than the connection's buffer${over}", pieces < 1000000 / 8192, shown: "${pieces} pieces") }
+      }
+    }
+    fetch.closeIdle()
+    t.same("a stream of nothing, with a length${over}", streamed(client, "GET", "${base}/length-n/0")[0], "200 ")
+    let _ = lastSeen(seen)
+    t.same("is followed on its connection too${over}", next(), "200 hi, kept")
+    fetch.closeIdle()
+    t.same("chunks with a trailer, streamed${over}", streamed(client, "GET", "${base}/chunk-ok")[0], "200 hiyou")
+    let _ = lastSeen(seen)
+    t.same("are followed on their connection${over}", next(), "200 hi, kept")
+    // Dropped, or cancelled, with most of the body still to come: what's left of it mustn't be taken for the next answer.
+    fetch.closeIdle()
+    readOnce(client, "${base}/length-n/1000000")
+    let _ = lastSeen(seen)
+    t.same("a stream dropped midway isn't followed on its connection${over}", next(), "200 hi, new")
+    // Where the rest hasn't come yet, a connection's looking quiet can't tell.
+    fetch.closeIdle()
+    readOnce(client, "${base}/drip-body")
+    let _ = lastSeen(seen)
+    t.same("nor is one dropped while the rest of it is still on its way${over}", next(), "200 hi, new")
+    fetch.closeIdle()
+    let stop = Cancel.new()
+    let _ = stop.run(() => {
+      let res = try client.stream("GET", "${base}/chunked-n/1000000")
+      let _ = try res.next()
+      stop.cancel()
+      let _ = try res.next()
+      return Ok()
+    })
+    let _ = lastSeen(seen)
+    t.same("nor is one cancelled midway${over}", next(), "200 hi, new")
+    // What comes after the end of a body is another answer nobody asked for, or the start of one, so the connection goes.
+    for (path, wanted) in [("/extra-bytes", "200 hi"), ("/pipelined", "200 hi"), ("/chunk-then-extra", "200 "), ("/length-extra/100000", "200 ${"x".repeat(100000)}")] {
+      fetch.closeIdle()
+      t.same("streamed: ${path}${over}", streamed(client, "GET", "${base}${path}")[0], wanted)
+      let _ = lastSeen(seen)
+      t.same("and what came after it isn't taken for the next answer: ${path}${over}", next(), "200 hi, new")
+    }
+    // Read whole, what was still to come past its end isn't looked for until the connection would be used again, when it isn't.
+    fetch.closeIdle()
+    t.same("read whole: /length-extra/100000${over}", kindOf(client.get("${base}/length-extra/100000")), "200 ${"x".repeat(100000)}")
+    let _ = lastSeen(seen)
+    t.same("and what came after it isn't taken for the next answer${over}", next(), "200 hi, new")
+    fetch.closeIdle()
+    t.same("streamed: /pipelined-late${over}", streamed(client, "GET", "${base}/pipelined-late")[0], "200 first")
+    let _ = lastSeen(seen)
+    sleep(Duration.millis(200))
+    t.same("and what it says later, to nobody, isn't taken for the next answer${over}", next(), "200 hi, new")
+    fetch.closeIdle()
+    t.same("a body that ends with its connection${over}", "${streamed(client, "GET", "${base}/no-length-n/1000")[0].length}", "${4 + 1000}")
+    let _ = lastSeen(seen)
+    t.same("isn't followed on it${over}", next(), "200 hi, new")
+    fetch.closeIdle()
+  }
+}
+
+fn limits(t: Tally, base: string, ca: fetch.Trust?) {
+  let tight = fetch.client(maxBody: 1024, maxHead: 2048, tls: ca)
+  t.same("a body of exactly the limit", kindOf(tight.get("${base}/length-n/1024")), "200 ${"x".repeat(1024)}")
+  t.same("a byte more", kindOf(tight.get("${base}/length-n/1025")), "TooLarge maxBody")
+  t.same("in chunks, exactly", kindOf(tight.get("${base}/chunked-n/1024")), "200 ${"x".repeat(1024)}")
+  t.same("in chunks, a byte more", kindOf(tight.get("${base}/chunked-n/1025")), "TooLarge maxBody")
+  t.same("to the end, exactly", kindOf(tight.get("${base}/no-length-n/1024")), "200 ${"x".repeat(1024)}")
+  t.same("to the end, a byte more", kindOf(tight.get("${base}/no-length-n/1025")), "TooLarge maxBody")
+  t.same("a head of exactly the limit", kindOf(tight.get("${base}/head-exact/2048")), "200 ")
+  t.same("a byte more", kindOf(tight.get("${base}/head-exact/2049")), "TooLarge maxHead")
+  t.same("a head past the first buffer, with room", kindOf(fetch.client(tls: ca).get("${base}/head-exact/20000")), "200 ")
+  t.same("the default for a body", kindOf(fetch.client(tls: ca).get("${base}/big-length")), "TooLarge maxBody")
+  t.same("the default for a head", kindOf(fetch.client(tls: ca).get("${base}/head-giant")), "TooLarge maxHead")
+  t.same("and it can be raised", "${(if let Ok(res) = fetch.client(maxBody: 20000000, tls: ca).get("${base}/length-n/20000000") { res.bytes.length } else { -1 })}", "20000000")
+  let failed = tight.get("${base}/length-n/1025")
+  if let Err(e) = failed {
+    t.check("it says which limit", "${e.toString()}".contains("1024"), shown: debug(e))
+  }
+}
+
+fn timeouts(t: Tally, at: Places) {
+  let client = fetch.client(timeout: Duration.millis(300), connectTimeout: Duration.seconds(5))
+  let started = nowMs()
+  t.same("a server that says nothing", kindOf(client.get("${at.hostile}/silent")), "Timeout exchanging")
+  let took = nowMs() - started
+  t.check("after its limit, and not long after", took >= 250 && took < 2000, shown: "${took} ms")
+  let dripped = nowMs()
+  t.same("one that drips", kindOf(client.get("${at.hostile}/drip")), "Timeout exchanging")
+  let dripTook = nowMs() - dripped
+  t.check("gets no more for making progress", dripTook >= 250 && dripTook < 2000, shown: "${dripTook} ms")
+  // Over TLS, what's arrived is in OpenSSL's buffer, so a read keeps finding something and nothing ever parks. There's room for far more trailers than can arrive in its time.
+  let flooded = nowMs()
+  t.same("and neither does a flood, with room for it", kindOf(fetch.client(timeout: Duration.millis(100), maxHead: 4000000000, tls: at.ca).get("${at.good}/trailer-endless")), "Timeout exchanging")
+  t.check("which has to stop at its limit", nowMs() - flooded < 2000, shown: "${nowMs() - flooded} ms")
+
+  let connecting = fetch.client(connectTimeout: Duration.millis(300))
+  let start2 = nowMs()
+  t.same("a connection that never finishes", kindOf(connecting.get("${at.blackhole}/")), "Timeout connecting")
+  let took2 = nowMs() - start2
+  t.check("after its limit", took2 >= 250 && took2 < 2000, shown: "${took2} ms")
+  let inTime = fetch.client(timeout: Duration.millis(200), connectTimeout: Duration.seconds(10))
+  let start3 = nowMs()
+  t.same("the limit on all of it counts for connecting too", kindOf(inTime.get("${at.blackhole}/")), "Timeout connecting")
+  let took3 = nowMs() - start3
+  t.check("whichever's shorter", took3 < 2000, shown: "${took3} ms")
+  if let Err(e) = inTime.get("${at.blackhole}/") {
+    t.check("and it says which", "${debug(e)}".contains("200 ms"), shown: debug(e))
+  }
+  let start4 = nowMs()
+  t.same("a name that takes too long to look up", kindOf(connecting.get("http://hang.invalid/")), "Timeout connecting")
+  let took4 = nowMs() - start4
+  t.check("doesn't wait for it to be looked up", took4 < 900, shown: "${took4} ms")
+  sleep(Duration.millis(1100)) // so that what looks it up has gone, with the end of the pipe it holds, before anything counts what's open
+  let handshaking = fetch.client(connectTimeout: Duration.millis(300), tls: at.ca)
+  t.same("a server that never finishes a handshake", kindOf(handshaking.get("https://127.0.0.1:${at.hostilePort}/silent")), "Timeout connecting")
+  let big = "x".repeat(50000000)
+  let writing = nowMs()
+  t.same("a server that won't read what's sent", kindOf(client.send("POST", "${at.hostile}/no-read", body: big)), "Timeout exchanging")
+  let wroteFor = nowMs() - writing
+  t.check("after the same limit", wroteFor < 2000, shown: "${wroteFor} ms")
+  t.same("a server that answers before it's been sent it all gets heard", kindOf(fetch.client().send("POST", "${at.hostile}/early-answer", body: big)), "413 no")
+}
+
+fn refused(t: Tally) {
+  let client = fetch.client()
+  t.same("nothing listening", kindOf(client.get("http://127.0.0.1:1/")), "Refused")
+  t.same("the name of a place with nobody there", kindOf(client.get("http://localhost:1/")), "Refused")
+  t.same("a name that isn't one", kindOf(client.get("http://no-such-name.invalid/")), "Dns")
+}
+
+fn counted(client: fetch.Client, at: Places): string {
+  return body(client.get("${at.hostile}/counts"))
+}
+
+// What was seen, on the way through a hook, which gets a plain `fn` and so has to say it through a channel.
+fn watched(seen: Channel<fetch.Finished>): fetch.Client {
+  return fetch.client(onFinish: done => {
+    let _ = seen.trySend(done)
+  })
+}
+
+fn lastSeen(seen: Channel<fetch.Finished>): fetch.Finished {
+  return seen.recv().expect("the hook wasn't called")
+}
+
+fn retries(t: Tally, at: Places) {
+  let seen: Channel<fetch.Finished> = Channel.bounded(16)
+  let client = watched(seen)
+  let plain = fetch.client()
+  let url = "${at.hostile}/close-on-second"
+  let _ = counted(plain, at)
+  fetch.closeIdle()
+
+  for method in ["GET", "PUT", "DELETE", "HEAD", "OPTIONS"] {
+    let _ = client.send(method, url)
+    t.check("${method}: the first, on a new connection", !lastSeen(seen).reused)
+    let second = client.send(method, url)
+    t.check("${method}, on a connection that's gone stale, is sent again", second is Ok(_), shown: kindOf(second))
+    let finished = lastSeen(seen)
+    t.check("${method}: which says so", finished.reused == false && finished.retried)
+    fetch.closeIdle()
+  }
+  t.same("the first, the one that went stale and the one sent again", counted(plain, at), "GET=3 POST=0 PUT=3 DELETE=3 PATCH=0")
+  fetch.closeIdle()
+  for (method, count) in [("POST", "POST=2 PUT=0 DELETE=0 PATCH=0"), ("PATCH", "POST=0 PUT=0 DELETE=0 PATCH=2")] {
+    let _ = client.send(method, url)
+    let _ = lastSeen(seen)
+    let second = client.send(method, url)
+    t.same("${method} on one that's gone stale isn't sent again", kindOf(second), "Closed")
+    let finished = lastSeen(seen)
+    t.check("${method}: says it's been there and not been again", finished.reused && !finished.retried)
+    t.same("${method}: it went only the once", counted(plain, at), "GET=0 ${count}")
+    fetch.closeIdle()
+  }
+  let _ = client.get("${at.hostile}/close-on-second-partial")
+  let _ = lastSeen(seen)
+  t.same("a response that's started isn't stale, whatever the method", kindOf(client.get("${at.hostile}/close-on-second-partial")), "Closed responded")
+  t.check("so it isn't sent again", !lastSeen(seen).retried)
+  t.same("and it went only twice", counted(plain, at), "GET=2 POST=0 PUT=0 DELETE=0 PATCH=0")
+  fetch.closeIdle()
+  let _ = client.get("${at.hostile}/close-rest")
+  let _ = lastSeen(seen)
+  t.same("when a new connection does the same, that's the answer", kindOf(client.get("${at.hostile}/close-rest")), "Closed")
+  let again = lastSeen(seen)
+  t.check("it's tried the once", again.retried)
+  t.same("so that's three in all", counted(plain, at), "GET=3 POST=0 PUT=0 DELETE=0 PATCH=0")
+  fetch.closeIdle()
+  t.same("a new connection closing isn't retried", kindOf(client.get("${at.hostile}/close-at-once")), "Closed")
+  t.check("as it can't have been stale", !lastSeen(seen).retried)
+  fetch.closeIdle()
+  let quickly = fetch.client(timeout: Duration.millis(100))
+  let _ = quickly.get("${at.hostile}/ok")
+  t.same("nor is running out of time", kindOf(quickly.get("${at.hostile}/silent")), "Timeout exchanging")
+  fetch.closeIdle()
+}
+
+fn keeping(t: Tally, at: Places) {
+  let seen: Channel<fetch.Finished> = Channel.bounded(16)
+  let client = watched(seen)
+  fetch.closeIdle()
+  let _ = client.get("${at.hostile}/ok")
+  t.check("the first is on a new connection", !lastSeen(seen).reused)
+  let _ = client.get("${at.hostile}/ok")
+  t.check("the next isn't", lastSeen(seen).reused)
+  // There's one pool, and a client is only what's asked for.
+  let _ = fetch.client().get("${at.hostile}/ok")
+  let _ = client.get("${at.hostile}/ok")
+  t.check("another client's connection is as good", lastSeen(seen).reused)
+  let _ = client.get("${at.hostile}/says-close")
+  t.check("one that's still kept is used", lastSeen(seen).reused)
+  let _ = client.get("${at.hostile}/ok")
+  t.check("`Connection: close` means it isn't kept", !lastSeen(seen).reused)
+  fetch.closeIdle()
+  let _ = client.get("${at.hostile}/http10")
+  let _ = lastSeen(seen)
+  let _ = client.get("${at.hostile}/ok")
+  t.check("nor is HTTP/1.0", !lastSeen(seen).reused)
+  fetch.closeIdle()
+  let _ = client.get("${at.hostile}/http10-keep")
+  let _ = lastSeen(seen)
+  let _ = client.get("${at.hostile}/ok")
+  t.check("unless it says so", lastSeen(seen).reused)
+  fetch.closeIdle()
+  let holding = openFds()
+  let _ = client.get("${at.hostile}/no-length")
+  let _ = lastSeen(seen)
+  t.same("nor a body that ended with its connection, which isn't held on to either", "${openFds()}", "${holding}")
+  fetch.closeIdle()
+  let _ = client.get("${at.hostile}/closes-later")
+  let _ = lastSeen(seen)
+  sleep(Duration.millis(150))
+  t.same("one that closed while it was waiting isn't used", kindOf(client.get("${at.hostile}/ok")), "200 hi")
+  let after = lastSeen(seen)
+  t.check("and that needs no retry", !after.reused && !after.retried)
+  fetch.closeIdle()
+  let _ = client.get("${at.hostile}/pipelined-late")
+  let _ = lastSeen(seen)
+  sleep(Duration.millis(200))
+  t.same("what's said later, to nobody, isn't taken for the answer to the next", kindOf(client.get("${at.hostile}/ok")), "200 hi")
+  t.check("which is on another connection", !lastSeen(seen).reused)
+  fetch.closeIdle()
+  let _ = client.get("${at.hostile}/extra-bytes")
+  let _ = lastSeen(seen)
+  let _ = client.get("${at.hostile}/ok")
+  t.check("nor is one that said too much kept", !lastSeen(seen).reused)
+  fetch.closeIdle()
+
+  let brief = fetch.client(idleTimeout: Duration.millis(50), onFinish: done => {
+    let _ = seen.trySend(done)
+  })
+  let _ = brief.get("${at.hostile}/ok")
+  let _ = lastSeen(seen)
+  sleep(Duration.millis(100))
+  let _ = brief.get("${at.hostile}/ok")
+  t.check("what's been kept for its time isn't used", !lastSeen(seen).reused)
+  let _ = brief.get("${at.hostile}/ok")
+  t.check("what's in its time is", lastSeen(seen).reused)
+  fetch.closeIdle()
+
+  let none = fetch.client(maxIdlePerHost: 0, onFinish: done => {
+    let _ = seen.trySend(done)
+  })
+  let before = openFds()
+  for _ in 0..3 {
+    let _ = none.get("${at.hostile}/ok")
+    t.check("keeping none keeps none", !lastSeen(seen).reused)
+  }
+  t.same("and nothing's left open", "${openFds()}", "${before}")
+
+  let baseline = openFds()
+  let one = fetch.client(maxIdlePerHost: 1)
+  scope s {
+    for _ in 0..4 { s.spawn(() => { let _ = one.get("${at.friendly}/slow?ms=30") }) }
+  }
+  t.same("only that many are kept, however many there were", "${openFds()}", "${baseline + 1}")
+  fetch.closeIdle()
+  t.same("closing them is all of them", "${openFds()}", "${baseline}")
+}
+
+fn working(t: Tally, at: Places) {
+  let client = fetch.client()
+  let base = at.friendly
+  let res = client.get("${base}/user").expect("the server's there")
+  t.same("a status", "${res.status}", "200")
+  t.check("is ok", res.ok())
+  t.same("a header, ignoring case", res.header("CONTENT-type") ?? "", "application/json")
+  t.check("one that isn't there", res.header("X-Nothing") is None)
+  t.check("all of them", res.headers().any(h => h[0] == "Content-Type" && h[1] == "application/json"), shown: debug(res.headers()))
+  t.check("headers aren't shown", !debug(res).contains("application/json"), shown: debug(res))
+  let user = res.json<User>().expect("that's a user")
+  t.same("JSON", "${user.id} ${user.name}", "7 Ada")
+  match client.get("${base}/not-a-user").expect("the server's there").json<User>() {
+    Ok(_) => t.check("the wrong shape of JSON is a problem", good: false)
+    Err(problems) => t.check("the wrong shape of JSON says what", problems.problems.length == 2 && problems.problems[0].fields.length == 1, shown: debug(problems))
+  }
+  match client.get("${base}/not-json").expect("the server's there").json<User>() {
+    Ok(_) => t.check("what isn't JSON is a problem", good: false)
+    Err(problems) => t.same("what isn't JSON says so", problems.problems[0].code, "invalid_json")
+  }
+  match client.get("${at.hostile}/invalid-utf8").expect("the server's there").json<User>() {
+    Ok(_) => t.check("what isn't text is a problem", good: false)
+    Err(problems) => t.same("what isn't text says so", problems.problems[0].code, "invalid_json")
+  }
+  let notText = client.get("${at.hostile}/invalid-utf8").expect("the server's there")
+  t.same("the body as it was", "${notText.bytes.length} ${notText.bytes.at(0)}", "2 255")
+  t.same("and as text", notText.text(), "\u{FFFD}\u{FFFD}")
+  for status in [201, 204, 301, 400, 404, 500, 503] {
+    let got = client.get("${base}/status/${status}").expect("a status isn't a failure")
+    t.same("a status of ${status}", "${got.status} ${got.ok()}", "${status} ${status < 300}")
+    t.same("and by name", "${got.known()?.code ?? 0}", "${status}")
+  }
+  t.same("POST", kindOf(client.post("${base}/echo", json: User { id: 1, name: "B" })), "200 {\"id\":1,\"name\":\"B\"}")
+  t.same("PUT", kindOf(client.put("${base}/echo", json: "x")), "200 \"x\"")
+  t.same("PATCH", kindOf(client.patch("${base}/echo", json: 1)), "200 1")
+  t.same("DELETE", kindOf(client.delete("${base}/echo")), "204 ")
+  t.same("a HEAD has no body, whatever its headers say", kindOf(client.head("${base}/hello")), "200 ")
+  t.same("and that doesn't get in the way of what's next", kindOf(client.get("${base}/hello")), "200 hello")
+  let cookies = client.get("${at.hostile}/two-cookies").expect("the server's there")
+  t.same("the same header twice", "${cookies.header("set-cookie") ?? ""} ${cookies.headers().length}", "a=1 3")
+  let big = "y".repeat(3000000)
+  t.same("a large body there and back", "${(if let Ok(echoed) = client.send("POST", "${base}/echo", body: big) { echoed.bytes.length } else { -1 })}", "3000000")
+  // Past what the server takes, in less time than it stays around for and in more.
+  t.same("too much for a server is its answer, not a failure", kindOf(client.send("POST", "${base}/echo", body: "z".repeat(9000000))), "413 {\"type\":\"about:blank\",\"title\":\"Content Too Large\",\"status\":413,\"code\":\"content_too_large\"}")
+  let reset = client.get("${at.hostile}/reset")
+  t.same("a connection reset halfway", kindOf(reset), "Closed responded")
+}
+
+type User: Marshal = { id: int, name: string }
+
+// Cancelled at each place a request can wait. Each has to give back all it had, and leave things so that the next request works.
+fn cancelling(t: Tally, at: Places) {
+  let client = fetch.client(timeout: Duration.seconds(20), connectTimeout: Duration.seconds(20), tls: at.ca)
+  // What's only done once: the pool's threads and their wake, and the certificates.
+  let _ = client.get("http://localhost:${at.hostilePort}/ok")
+  let _ = client.get("${at.good}/ok")
+  fetch.closeIdle()
+  let big = "x".repeat(50000000)
+  let stages: List<(string, string, string)> = [
+    ("looking up a name", "GET", "http://hang.invalid/"),
+    ("connecting", "GET", "${at.blackhole}/"),
+    ("the TLS handshake", "GET", "https://127.0.0.1:${at.hostilePort}/silent"),
+    ("waiting for a response", "GET", "${at.hostile}/silent"),
+    ("partway through a head", "GET", "${at.hostile}/partial-head"),
+    ("partway through a body", "GET", "${at.hostile}/partial-body"),
+    ("partway through a chunk", "GET", "${at.hostile}/partial-chunk"),
+    ("sending a request", "POST", "${at.hostile}/no-read"),
+    ("over TLS, waiting for a response", "GET", "${at.good}/silent"),
+    ("over TLS, partway through a body", "GET", "${at.good}/partial-body"),
+    ("over TLS, sending a request", "POST", "${at.good}/no-read"),
+  ]
+  for (name, method, url) in stages {
+    let before = openFds()
+    let sent = if method == "POST" { big } else { "" }
+    let started = nowMs()
+    let got = withTimeout(Duration.millis(150), () => client.send(method, url, body: sent))
+    let took = nowMs() - started
+    t.check("${name}: `withTimeout` is the one that ended it", got.isErr(), shown: debug(got))
+    t.check("${name}: and it didn't wait for anything else", took < 1000, shown: "${took} ms")
+    // What looks up a name can't be interrupted, and it has the other end of a pipe until it's done. That's the one thing that has to be waited for.
+    if url.contains("hang.invalid") { sleep(Duration.millis(1100)) }
+    t.same("${name}: nothing's left open", "${openFds()}", "${before}")
+    t.same("${name}: another request is fine", kindOf(client.get("${at.hostile}/ok")), "200 hi")
+    fetch.closeIdle()
+
+    // The same with a scope, left early.
+    let first = nowMs()
+    leaveEarly(client, method, url, sent)
+    t.check("${name}: leaving a scope doesn't wait", nowMs() - first < 1000, shown: "${nowMs() - first} ms")
+    if url.contains("hang.invalid") { sleep(Duration.millis(1100)) }
+    t.same("${name}: leaving a scope leaves nothing open", "${openFds()}", "${before}")
+    t.same("${name}: another request is fine after that too", kindOf(client.get("${at.hostile}/ok")), "200 hi")
+    fetch.closeIdle()
+  }
+
+  // One kept connection, in use, and cancelled in the middle: it goes, and what's kept stays good.
+  let _ = client.get("${at.hostile}/ok")
+  let _ = withTimeout(Duration.millis(100), () => client.get("${at.hostile}/silent"))
+  t.same("a cancelled request's connection isn't one for anyone else", kindOf(client.get("${at.hostile}/ok")), "200 hi")
+  fetch.closeIdle()
+}
+
+fn leaveEarly(client: fetch.Client, method: string, url: string, sent: string) {
+  scope s {
+    s.spawn(() => { let _ = client.send(method, url, body: sent) })
+    sleep(Duration.millis(50))
+    return
+  }
+}
+
+// Many at once, on one client, some against what fails, and each has to get its own answer.
+fn together(t: Tally, base: string, hostile: string, ca: fetch.Trust?, tasks: int, each: int) {
+  let client = fetch.client(maxIdlePerHost: 16, tls: ca)
+  let wrong: Channel<string> = Channel.bounded(tasks * each * 2 + 1)
+  fetch.closeIdle()
+  let before = openFds()
+  scope s {
+    for task in 0..tasks {
+      s.spawn(() => {
+        for i in 0..each {
+          let id = "${task}-${i}"
+          let got = client.get("${base}/say?what=${id}")
+          if body(got) != id { let _ = wrong.trySend("task ${id} got `${kindOf(got)}`") }
+          if i % 3 == 0 {
+            let failed = kindOf(client.get("${hostile}/truncated"))
+            if failed != "Closed responded" { let _ = wrong.trySend("truncated came to ${failed}") }
+          }
+        }
+      })
+    }
+  }
+  wrong.close()
+  while let what = wrong.recv() { t.check("many at once", good: false, shown: what) }
+  t.check("no more are kept than there should be", openFds() <= before + 16 + 16, shown: "${openFds()} from ${before}")
+  fetch.closeIdle()
+  t.same("and all of those can go", "${openFds()}", "${before}")
+}
+
+// The longest other tasks had to wait while this went on. Not counting the time the thread was waiting for a CPU, which is how busy the machine is, and
+// not anything this did: a loop that never gives way still counts, and so does a call that blocks the thread.
+fn worstGap(work: fn()): int {
+  let done: Channel<int> = Channel.bounded(1)
+  let gap: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      var last = nowMs()
+      var lastQueued = queued_ms()
+      var worst = 0
+      while done.recvWithin(Duration.millis(2)) is .TimedOut {
+        let now = nowMs()
+        let queued = queued_ms()
+        worst = worst.max(now - last - (queued - lastQueued))
+        last = now
+        lastQueued = queued
+      }
+      // What held things up last counts too, as that's when the loop finds out it's over.
+      gap.send(worst.max(nowMs() - last - (queued_ms() - lastQueued)))
+    })
+    s.spawn(() => {
+      work()
+      done.close()
+    })
+  }
+  return gap.recv() ?? -1
+}
+
+// Reads a body as it comes and keeps none of it. What's kept whole grows by doubling, and under the sanitizers each doubling is a
+// copy of all of it in one go, 240 ms for the last of 800 MB, which is the allocator's doing and says nothing about giving way.
+fn drain(client: fetch.Client, url: string) {
+  let res = client.stream("GET", url) else { return }
+  while let Ok(Some(_)) = res.next() {}
+}
+
+fn noHolding(t: Tally, at: Places) {
+  let client = fetch.client(timeout: Duration.millis(300), connectTimeout: Duration.millis(300), tls: at.ca)
+  let large = fetch.client(maxBody: 1000000000, timeout: Duration.seconds(60), tls: at.ca)
+  let upload = "x".repeat(8000000)
+  let cases: List<(string, fn())> = [
+    ("a name that hangs", () => { let _ = client.get("http://hang.invalid/") }),
+    ("connecting to nothing", () => { let _ = client.get("${at.blackhole}/") }),
+    ("a server saying nothing", () => { let _ = client.get("${at.hostile}/silent") }),
+    ("a handshake that doesn't end", () => { let _ = client.get("https://127.0.0.1:${at.hostilePort}/silent") }),
+    ("a body arriving flat out", () => { let _ = large.get("${at.hostile}/length-n/150000000") }),
+    ("chunks arriving flat out", () => { let _ = large.get("${at.hostile}/chunked-n/30000000") }),
+    ("a socket that's never empty", () => drain(large, "${at.hostile}/bulk/800000000")),
+    ("a body of no length, kept whole", () => { let _ = large.get("${at.hostile}/bulk/100000000") }),
+    ("sending a large body over TLS", () => { let _ = large.send("POST", "${at.friendlyTls}/echo", body: upload) }),
+    ("a body flat out, over TLS", () => { let _ = large.get("${at.good}/length-n/50000000") }),
+    ("sending a large body", () => { let _ = large.send("POST", "${at.friendly}/echo", body: upload) }),
+    ("loading certificates", () => { let _ = fetch.client(tls: fetch.caFile("${at.directory}/good-cert.pem")).get("${at.good}/ok") }),
+  ]
+  // test.sh says how long, as a sanitizer's `realloc` of a large body copies it all in one go, which is about what's being looked for here, and a real build's doesn't.
+  let limit = (env.get("FETCH_HOLD_LIMIT_MS") ?? "").toInt() ?? 250
+  for (name, work) in cases {
+    let gap = worstGap(work)
+    t.check("other tasks keep going during ${name}", gap >= 0 && gap < limit, shown: "they waited ${gap} ms")
+  }
+  sleep(Duration.millis(1100)) // for the name that hangs
+}
+
+let SECRET = "hunter2-do-not-show"
+
+fn secrets(t: Tally, at: Places) {
+  let seen: Channel<fetch.Finished> = Channel.bounded(16)
+  let client = fetch.client(
+    headers: [("Authorization", Redacted.new("Bearer ${SECRET}")), ("Cookie", "session=${SECRET}"), ("X-Api-Key", "${SECRET}")],
+    onFinish: done => {
+      let _ = seen.trySend(done)
+    },
+  )
+  t.check("a client's own shows nothing", !debug(client).contains(SECRET), shown: debug(client))
+  t.check("nor as text", !"${client}".contains(SECRET), shown: "${client}")
+  let echoed = client.get("${at.hostile}/echo-head?token=${SECRET}", headers: [("X-Auth-Token", SECRET), ("Proxy-Authorization", Redacted.new(SECRET))])
+  let wire = body(echoed)
+  t.check("a secret goes on the wire", wire.contains("Authorization: Bearer ${SECRET}\r\n"), shown: wire)
+  t.check("a plain one goes the same", wire.contains("Cookie: session=${SECRET}\r\n") && wire.contains("X-Api-Key: ${SECRET}\r\n"), shown: wire)
+  t.check("a request's own", wire.contains("X-Auth-Token: ${SECRET}\r\n") && wire.contains("Proxy-Authorization: ${SECRET}\r\n"), shown: wire)
+  let done = lastSeen(seen)
+  t.check("what a hook sees shows none of it", !debug(done).contains(SECRET), shown: debug(done))
+  t.check("nor as text", !"${done}".contains(SECRET), shown: "${done}")
+  t.check("the URL it sees has no query", done.request.url.endsWith("/echo-head?***"), shown: done.request.url)
+  t.check("what isn't secret can be read", done.request.url.startsWith("http://127.0.0.1:") && done.request.method == "GET")
+  t.same("a status", "${done.status ?? 0}", "200")
+  t.check("how long it took", done.took.wholeMillis() >= 0)
+  for url in ["http://user:${SECRET}@example.com/", "${at.hostile}/silent\r\n${SECRET}", "${at.hostile}/x?y=\r\n${SECRET}", "${at.hostile}/x<${SECRET}", "${at.hostile}/%${SECRET}"] {
+    let refused = client.get(url)
+    t.check("a refused URL doesn't show it", !debug(refused).contains(SECRET), shown: debug(refused))
+    t.check("nor a hook's", !debug(lastSeen(seen)).contains(SECRET))
+  }
+  let refusedValue = client.get("${at.hostile}/ok", headers: [("X-Thing", "a\r\n${SECRET}")])
+  t.check("a refused value isn't shown", !debug(refusedValue).contains(SECRET), shown: debug(refusedValue))
+  let _ = lastSeen(seen)
+  let refusedName = client.get("${at.hostile}/ok", headers: [("\r\n${SECRET}", "a")])
+  t.check("nor a refused name", !debug(refusedName).contains(SECRET), shown: debug(refusedName))
+  let _ = lastSeen(seen)
+  for path in ["/truncated", "/bad-status-word", "/close-at-once", "/head-giant?a=${SECRET}"] {
+    let failed = client.get("${at.hostile}${path}")
+    t.check("a failure shows nothing of what it sent, from ${path}", !debug(failed).contains(SECRET), shown: debug(failed))
+    let shown = lastSeen(seen)
+    t.check("nor what a hook sees of it", !debug(shown).contains(SECRET), shown: debug(shown))
+  }
+  let _ = client.get("${at.hostile}/truncated")
+  let hooked = lastSeen(seen)
+  t.check("a hook hears of a failure", hooked.failure is Some(_) && hooked.status is None, shown: debug(hooked))
+  fetch.closeIdle()
+}
+
+fn tls(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca)
+  t.same("a good certificate, by name", kindOf(client.get("${at.good}/ok")), "200 hi")
+  t.same("the language's own server, by name", kindOf(client.get("${at.friendlyTls}/hello")), "200 hello")
+  let byAddress = at.good.replace("localhost", "127.0.0.1")
+  t.same("a good certificate, by the address in it", kindOf(client.get("${byAddress}/ok")), "200 hi")
+  t.same("the server's told the name it was asked for", kindOf(client.get("${at.good}/sni")), "200 localhost")
+  t.same("and not an address, which that can't be", kindOf(client.get("${byAddress}/sni")), "200 ")
+  t.same("a client with TLS still speaks plain HTTP to an http:// URL", kindOf(client.get("${at.hostile}/ok")), "200 hi")
+  let noTls = fetch.client().get("${at.good}/ok")
+  t.same("https:// with no TLS asked for", kindOf(noTls), "TlsFailed")
+  t.check("says what to write", debug(noTls).contains("fetch.systemCerts"), shown: debug(noTls))
+
+  // Each of these trusts that certificate, as a CA, so that the only thing wrong is what's being looked at.
+  let trustsWrong = fetch.client(tls: fetch.caFile("${at.directory}/wrong-cert.pem"))
+  let wrongName = trustsWrong.get("${at.wrongName}/ok")
+  t.same("a name that isn't the certificate's", kindOf(wrongName), "TlsFailed")
+  t.check("says that", debug(wrongName).contains("hostname mismatch"), shown: debug(wrongName))
+  let wrongAddress = trustsWrong.get("${at.wrongName.replace("localhost", "127.0.0.1")}/ok")
+  t.same("an address that isn't the certificate's", kindOf(wrongAddress), "TlsFailed")
+  t.check("says that", debug(wrongAddress).contains("IP address mismatch"), shown: debug(wrongAddress))
+  t.same("the same certificate is good for the name that's in it", kindOf(fetch.client(tls: fetch.caFile("${at.directory}/wrong-cert.pem")).get("${at.wrongName.replace("localhost", "127.0.0.2")}/ok")), "Refused")
+  let expired = fetch.client(tls: fetch.caFile("${at.directory}/expired-cert.pem")).get("${at.expired}/ok")
+  t.same("a certificate that's run out", kindOf(expired), "TlsFailed")
+  t.check("says that", debug(expired).contains("expired"), shown: debug(expired))
+  let noNames = fetch.client(tls: fetch.caFile("${at.directory}/nonames-cert.pem")).get("${at.noNames}/ok")
+  t.same("a certificate with its name only in its subject", kindOf(noNames), "TlsFailed")
+  t.check("says that", debug(noNames).contains("hostname mismatch"), shown: debug(noNames))
+  let otherCa = fetch.client(tls: fetch.caFile("${at.directory}/other-cert.pem"))
+  let untrusted = otherCa.get("${at.good}/ok")
+  t.same("a certificate from someone else", kindOf(untrusted), "TlsFailed")
+  t.check("says that", debug(untrusted).contains("certificate"), shown: debug(untrusted))
+  t.same("and none of those were kept", kindOf(otherCa.get("${at.good}/ok")), "TlsFailed")
+
+  let missing = fetch.client(tls: fetch.caFile("${at.directory}/missing.pem")).get("${at.good}/ok")
+  t.same("certificates that aren't there", kindOf(missing), "TlsFailed")
+  t.check("names the file", debug(missing).contains("missing.pem") && debug(missing).contains("No such file"), shown: debug(missing))
+  let garbage = fetch.client(tls: fetch.caFile("${at.directory}/garbage.pem")).get("${at.good}/ok")
+  t.same("certificates that aren't certificates", kindOf(garbage), "TlsFailed")
+  let fifo = fetch.client(tls: fetch.caFile("${at.directory}/fifo.pem")).get("${at.good}/ok")
+  t.same("a FIFO, which would wait for good", kindOf(fifo), "TlsFailed")
+  t.check("says it isn't a file", debug(fifo).contains("isn't a file"), shown: debug(fifo))
+  t.same("a path with a NUL in it", kindOf(fetch.client(tls: fetch.caFile("${at.directory}/good-cert.pem\u{0}x")).get("${at.good}/ok")), "TlsFailed")
+  t.same("once it's there, it's used", kindOf(fetch.client(tls: fetch.caFile("${at.directory}/good-cert.pem")).get("${at.good}/ok")), "200 hi")
+
+  t.same("https:// to a server that doesn't speak it", kindOf(fetch.client(tls: at.ca).get("${at.friendly.replace("http://", "https://")}/hello")), "TlsFailed")
+  t.same("and http:// to one that only does", if kindOf(fetch.client().get("${at.friendlyTls.replace("https://", "http://")}/hello")).startsWith("200") { "answered" } else { "failed" }, "failed")
+
+  let seen: Channel<fetch.Finished> = Channel.bounded(8)
+  let watching = fetch.client(tls: at.ca, onFinish: done => {
+    let _ = seen.trySend(done)
+  })
+  fetch.closeIdle()
+  let _ = watching.get("${at.good}/ok")
+  let _ = lastSeen(seen)
+  let _ = watching.get("${at.good}/ok")
+  t.check("a connection is kept over TLS as well", lastSeen(seen).reused)
+  // The certificates a client checks against are part of what makes a connection the same one.
+  let other = fetch.client(tls: fetch.caFile("${at.directory}/good-cert.pem"), onFinish: done => {
+    let _ = seen.trySend(done)
+  })
+  let _ = other.get("${at.good}/ok")
+  let _ = lastSeen(seen)
+  let _ = watching.get("${at.good}/ok")
+  t.check("and it stays with those who trust the same", lastSeen(seen).reused)
+  let mayNotBe = fetch.client(tls: fetch.caFile("${at.directory}/other-cert.pem"), onFinish: done => {
+    let _ = seen.trySend(done)
+  })
+  t.same("someone who wouldn't trust it doesn't get it", kindOf(mayNotBe.get("${at.good}/ok")), "TlsFailed")
+  t.check("as being kept doesn't get around that", !lastSeen(seen).reused)
+  fetch.closeIdle()
+
+  let _ = watching.get("${at.good}/goodbye-later")
+  let _ = lastSeen(seen)
+  sleep(Duration.millis(150))
+  t.same("one that said goodbye while it was waiting isn't used", kindOf(watching.get("${at.good}/ok")), "200 hi")
+  let after = lastSeen(seen)
+  t.check("and needs no retry", !after.reused && !after.retried)
+  fetch.closeIdle()
+  let _ = watching.get("${at.good}/pipelined-late")
+  let _ = lastSeen(seen)
+  sleep(Duration.millis(200))
+  t.same("what's said later over TLS, to nobody, isn't taken for the answer to the next", kindOf(watching.get("${at.good}/ok")), "200 hi")
+  t.check("which is on another connection", !lastSeen(seen).reused)
+  fetch.closeIdle()
+  let _ = watching.get("${at.good}/close-on-second")
+  let _ = lastSeen(seen)
+  let second = watching.get("${at.good}/close-on-second")
+  t.check("a stale one over TLS is sent again", second is Ok(_), shown: kindOf(second))
+  let finished = lastSeen(seen)
+  t.check("which says so", finished.retried)
+  fetch.closeIdle()
+  let _ = watching.post("${at.good}/close-on-second", json: 1)
+  let _ = lastSeen(seen)
+  t.same("unless it's a POST", kindOf(watching.post("${at.good}/close-on-second", json: 1)), "Closed")
+  let _ = lastSeen(seen)
+  fetch.closeIdle()
+
+  t.same("a body with no length, cut off with no goodbye, is no use", kindOf(client.get("${at.good}/no-length")), "BrokenResponse")
+  t.same("and with one it's fine", kindOf(client.get("${at.good}/no-length-goodbye")), "200 to the end")
+  t.same("a large response", "${(if let Ok(res) = fetch.client(maxBody: 20000000, tls: at.ca).get("${at.good}/length-n/10000000") { res.bytes.length } else { -1 })}", "10000000")
+  let big = "w".repeat(1000000)
+  t.same("a large request", "${(if let Ok(res) = client.send("POST", "${at.friendlyTls}/echo", body: big) { res.bytes.length } else { -1 })}", "1000000")
+  fetch.closeIdle()
+}
+
+// Mutated answers, which only have to come to something, in time.
+fn fuzzed(t: Tally, at: Places) {
+  let client = fetch.client(timeout: Duration.millis(200), connectTimeout: Duration.seconds(5))
+  let started = nowMs()
+  var worked = 0
+  for n in 0..1500 {
+    if client.get("${at.hostile}/fuzz/${n}") is Ok(_) { worked += 1 }
+    if n % 100 == 0 { fetch.closeIdle() }
+  }
+  fetch.closeIdle()
+  t.check("mutated responses went through in time", nowMs() - started < 150000, shown: "${nowMs() - started} ms")
+  t.check("and some of them were still responses", worked > 0 && worked < 1500, shown: "${worked}")
+}
+
+fn statusOf(result: Result<fetch.Response, fetch.Failure>): string {
+  return if let Ok(res) = result { "${res.status}" } else { kindOf(result) }
+}
+
+fn urlOf(result: Result<fetch.Response, fetch.Failure>, base: string): string {
+  return if let Ok(res) = result { res.url().stripPrefix(base) ?? res.url() } else { kindOf(result) }
+}
+
+fn followed(t: Tally, at: Places) {
+  let client = fetch.client(redirects: fetch.follow(5))
+  let away = (to: string) => "${at.friendly}/away?${url.query([("to", to)])}"
+  t.same("a redirect isn't followed unless asked", statusOf(fetch.client().get("${at.friendly}/to/1")), "302")
+  t.same("it is if asked", body(client.get("${at.friendly}/to/3")), "arrived")
+  t.same("and says where it ended up", urlOf(client.get("${at.friendly}/to/3"), at.friendly), "/to/0")
+  t.same("no further than asked", statusOf(client.get("${at.friendly}/to/9")), "302")
+  t.same("and that's the last it got to", urlOf(client.get("${at.friendly}/to/9"), at.friendly), "/to/4")
+  t.same("a loop ends", statusOf(client.get("${at.friendly}/loop")), "302")
+  t.same("as many as it's allowed", body(fetch.client(redirects: fetch.follow(3)).get("${at.friendly}/to/3")), "arrived")
+  t.same("one more than that isn't", statusOf(fetch.client(redirects: fetch.follow(2)).get("${at.friendly}/to/3")), "302")
+  t.same("relative, with dots and a fragment", body(client.get("${at.friendly}/here/a/b")), "c 1")
+  t.same("just a query", urlOf(client.get("${at.friendly}/query"), at.friendly), "/query?y=2")
+  t.same("from the root", body(client.get("${at.friendly}/absolute")), "hello")
+  t.same("a 308", body(client.get("${at.friendly}/permanent")), "hello")
+  t.same("a 3xx with no Location is an answer", body(client.get("${at.friendly}/no-location")), "nowhere")
+  t.same("an absolute one", body(client.get(away("${at.friendly}/hello"))), "hello")
+  t.same("mailto isn't followed", statusOf(client.get(away("mailto:a@example.com"))), "302")
+  t.same("a dot can be written %2e", body(client.get(away("%2e%2E/here/./%2e/c?x=3"))), "c 3")
+  t.same("nor what isn't a URL", statusOf(client.get(away("/a b"))), "302")
+
+  let through = (code: int, method: string) => body(client.send(method, "${at.friendly}/moved/${code}", body: "data", headers: [("Content-Type", "text/plain"), ("X-Keep", "k")]))
+  t.same("POST through a 301 is a GET, with no body", through(301, "POST"), "GET [] k no type")
+  t.same("and a 302", through(302, "POST"), "GET [] k no type")
+  t.same("and a 303", through(303, "POST"), "GET [] k no type")
+  t.same("a 307 keeps it", through(307, "POST"), "POST [data] k text/plain")
+  t.same("and a 308", through(308, "POST"), "POST [data] k text/plain")
+  t.same("PUT through a 302 stays a PUT", through(302, "PUT"), "PUT [data]")
+  t.same("and through a 303 doesn't", through(303, "PUT"), "GET [] k no type")
+
+  let secrets: fetch.Headers = [("Authorization", "Bearer a"), ("Cookie", "c=1"), ("X-Api-Token", "t"), ("X-Plain", "p")]
+  let holding = fetch.client(redirects: fetch.follow(5), headers: [("X-Client", "cl"), ("X-Client-Secret", Redacted.new("cs"))])
+  t.same("the same site sees it all", body(holding.get(away("/who"), headers: secrets)), "Bearer a c=1 t p cl cs")
+  let elsewhere = at.friendly.replace("127.0.0.1", "localhost")
+  t.same("another doesn't see a secret", body(holding.get(away("${elsewhere}/who"), headers: secrets)), "- - - p cl -")
+  let back = "${elsewhere}/away?${url.query([("to", "${at.friendly}/who")])}"
+  t.same("nor on coming back", body(holding.get(away(back), headers: secrets)), "- - - p cl -")
+
+  let secure = fetch.client(redirects: fetch.follow(5), tls: at.ca)
+  t.same("up to https", body(secure.get(away("${at.friendlyTls}/hello"))), "hello")
+  t.same("https down to http isn't followed", statusOf(secure.get("${at.friendlyTls}/away?${url.query([("to", "${at.friendly}/hello")])}")), "302")
+
+  let hops = Atom.new(0)
+  let counted = fetch.client(redirects: fetch.follow(5), onFinish: _ => hops.update(n => n + 1))
+  t.same("each goes through the hook", body(counted.get("${at.friendly}/to/2")), "arrived")
+  t.same("three times, for two", "${hops.get()}", "3")
+
+  let hurried = fetch.client(redirects: fetch.follow(5), timeout: Duration.millis(300))
+  t.same("`timeout` is for all of it", kindOf(hurried.get(away("/slow?ms=3000"))), "Timeout exchanging")
+}
+
+fn unzipped(t: Tally, at: Places) {
+  let client = fetch.client(decode: fetch.gunzip())
+  t.same("undone", body(client.get("${at.friendly}/gz/hello")), "hello from gzip")
+  t.same("as it says it was", (client.get("${at.friendly}/gz/hello").ok()?.header("Content-Encoding")) ?? "", "gzip")
+  t.same("nothing's done unless asked", "${fetch.client().get("${at.friendly}/gz/hello").ok()?.bytes.length ?? -1}", "35")
+  t.same("asked for", body(client.get("${at.friendly}/encoding")), "gzip")
+  t.same("only if asked", body(fetch.client().get("${at.friendly}/encoding")), "none")
+  t.same("and not over what a request says", body(client.get("${at.friendly}/encoding", headers: [("Accept-Encoding", "identity")])), "identity")
+  t.same("what wasn't zipped is as it was", body(client.get("${at.friendly}/hello")), "hello")
+  t.same("through a redirect", body(fetch.client(redirects: fetch.follow(2), decode: fetch.gunzip()).get("${at.friendly}/gz/redirected")), "hello from gzip")
+  t.same("a bad checksum", kindOf(client.get("${at.friendly}/gz/bad-checksum")), "BrokenResponse")
+  t.same("what isn't gzip at all", kindOf(client.get("${at.friendly}/gz/not-gzip")), "BrokenResponse")
+  t.same("as much as `maxBody`", "${fetch.client(decode: fetch.gunzip(), maxBody: 2000).get("${at.friendly}/gz/long").ok()?.bytes.length ?? -1}", "2000")
+  t.same("and no more, however small it was", kindOf(fetch.client(decode: fetch.gunzip(), maxBody: 1999).get("${at.friendly}/gz/long")), "TooLarge maxBody")
+  let streamed = client.stream("GET", "${at.friendly}/encoding")
+  let piece = if let Ok(res) = streamed { (res.next().ok() ?? None)?.toTextLossy() ?? "" } else { "" }
+  t.same("a stream isn't", piece, "none")
+}
+
+fn everything(args: List<string>): int {
+  let t = Tally { failed: 0, passed: 0 }
+  let friendly = "http://127.0.0.1:${args[1]}"
+  let directory = args[9]
+  let at = Places {
+    friendly,
+    friendlyTls: "https://localhost:${args[2]}",
+    hostile: "http://127.0.0.1:${args[3]}",
+    hostilePort: args[3].toInt() ?? 0,
+    blackhole: "http://127.0.0.1:${args[4]}",
+    good: "https://localhost:${args[5]}",
+    wrongName: "https://localhost:${args[6]}",
+    expired: "https://localhost:${args[7]}",
+    noNames: "https://localhost:${args[8]}",
+    ca: fetch.caFile("${directory}/good-cert.pem"),
+    directory,
+  }
+  urls(t, at)
+  headers(t, at)
+  working(t, at)
+  broken(t, at.hostile, None)
+  broken(t, at.good, at.ca)
+  fine(t, at.hostile, None)
+  fine(t, at.good, at.ca)
+  limits(t, at.hostile, None)
+  limits(t, at.good, at.ca)
+  readsMade(t, at)
+  streams(t, at)
+  streamsKept(t, at)
+  timeouts(t, at)
+  refused(t)
+  retries(t, at)
+  keeping(t, at)
+  secrets(t, at)
+  tls(t, at)
+  cancelling(t, at)
+  together(t, at.friendly, at.hostile, None, 60, 12)
+  together(t, at.friendlyTls, at.good, at.ca, 16, 6)
+  noHolding(t, at)
+  fuzzed(t, at)
+  followed(t, at)
+  unzipped(t, at)
+  print("${t.passed} passed, ${t.failed} failed")
+  return t.failed
+}
+
+fn main(args: List<string>) {
+  match args[0] {
+    "all" => {
+      if everything(args) != 0 { exit(1) }
+    }
+    "system-ok" => print(kindOf(fetch.client(tls: fetch.systemCerts()).get(args[1])))
+    "system-none" => print(debug(fetch.client(tls: fetch.systemCerts()).get(args[1])))
+    "one" => print(kindOf(fetch.client().get(args[1])))
+    _ => panic("no such thing to do")
+  }
+}

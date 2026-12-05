@@ -1,0 +1,98 @@
+// A zone's key in a `smallint`, on PostgreSQL: alone and as a `ZonedDateTime`'s zone, with `time_zone` named by a key, and `sloppy_is_zone` made
+// from the same list. test_sql.sh runs it with `TZ=:Mars/Olympus`, a zone the list hasn't got, as the system's. What another client writes goes
+// through `dynamicsql`, as psql would send it. tests/time/keys.slop does the same on SQLite.
+import std/dynamicsql
+import std/time { Instant, TimeZone, ZonedDateTime }
+import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation }
+import std/env
+
+schema {
+  create table zk_trips (id int primary key, leave_at timestamptz not null, leave_zone smallint not null references time_zone (key));
+  create index zk_trips_by_zone on zk_trips (leave_zone, leave_at);
+  create table zk_homes (id int primary key, home smallint);
+  create table zk_names (id int primary key, zone text check (sloppy_is_zone(zone)));
+}
+
+column zk_trips.leave: ZonedDateTime
+column zk_homes.home: TimeZone
+
+fn psql(db: Db, text: string): string {
+  return match dynamicsql.collect(db, text) {
+    Ok(_) => "ok"
+    Err(e) => "${e.state} ${e.message}"
+  }
+}
+
+fn one(db: Db, text: string): string {
+  let found = dynamicsql.collect(db, text).expect(text)
+  return found.batches[0].text(0, 0) ?? "NULL"
+}
+
+fn plan(db: Db, query: string, params: List<string?>): string {
+  let found = dynamicsql.collect(db, "explain (costs off) ${query}", params: params).expect("explain")
+  var lines = ""
+  for batch in found.batches {
+    for row in 0..batch.rows { lines = "${lines}${batch.text(row, 0) ?? ""}\n" }
+  }
+  return lines
+}
+
+fn said(result: Result<int, DbError | UniqueViolation | ForeignKeyViolation>): string {
+  return match result {
+    Ok(n) => "${n} written"
+    Err(e: DbError) => "${e.state} ${e.message}"
+    Err(e) => "${e}"
+  }
+}
+
+fn main(): Result<void, DbError | UniqueViolation | ForeignKeyViolation> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  // `cascade`, as tests/sql/money_guards.slop's table has a check that asks `sloppy_is_zone`.
+  for each in ["drop table if exists zk_trips, zk_homes, zk_names, time_zone", "drop function if exists sloppy_is_zone cascade", "drop table if exists sloppy_migrations"] {
+    let _ = dynamicsql.collect(db, each).expect(each)
+  }
+  try db.migrate()
+  print(one(db, "select count(*) || ' ' || min(key) || ' ' || max(key) from time_zone")) // expect: 598 1 598
+  print(one(db, "select string_agg(key || ' ' || name, ', ' order by key) from time_zone where name in ('Europe/Oslo', 'Europe/Kiev', 'Europe/Kyiv')")) // expect: 450 Europe/Kiev, 452 Europe/Kyiv, 464 Europe/Oslo
+
+  // What's written is the key, and a row reads back as the zone it was written with.
+  let at = Instant.parse("2026-11-28T23:30:00Z").expect("a moment")
+  let oslo = TimeZone.of("Europe/Oslo").expect("Oslo")
+  let kiev = TimeZone.of("Europe/Kiev").expect("Kiev")
+  try db.sql { insert into zk_trips (id, leave_at, leave_zone) values (1, ${at.toZonedDateTime(oslo)}) }
+  try db.sql { insert into zk_trips (id, leave_at, leave_zone) values (2, ${at.toZonedDateTime(kiev)}) }
+  try db.sql { insert into zk_homes (id, home) values (1, ${kiev}), (2, ${TimeZone.utc()}) }
+  print(one(db, "select string_agg(t.id || ' ' || t.leave_zone || ' ' || z.name, ', ' order by t.id) from zk_trips t join time_zone z on z.key = t.leave_zone")) // expect: 1 464 Europe/Oslo, 2 450 Europe/Kiev
+  let trips = try db.sql { select id, leave_at, leave_zone from zk_trips order by id }
+  print(trips.map(t => "${t.leave}").join(", ")) // expect: 2026-11-29T00:30:00+01:00[Europe/Oslo], 2026-11-29T01:30:00+02:00[Europe/Kiev]
+  let homes = try db.sql { select home from zk_homes order by id }
+  print(homes.map(h => h?.id ?? "none").join(", ")) // expect: Europe/Kiev, UTC
+
+  // A query by a zone and a range of moments sends the key, and the index on both answers it as written.
+  let found = try db.sql { select id from zk_trips where leave_zone = ${oslo} and leave_at >= ${at} and leave_at < ${at.add(Duration.hours(1))} }
+  print("${found}") // expect: [1]
+  let _ = dynamicsql.collect(db, "set enable_seqscan = off").expect("set")
+  let byZone = plan(db, "select id from zk_trips where leave_zone = $1 and leave_at >= $2 and leave_at < $3", [Some("464"), Some("2026-11-28T23:00:00Z"), Some("2026-11-29T00:00:00Z")])
+  print("${byZone.contains("zk_trips_by_zone")} ${byZone.contains("(leave_zone = '464'::smallint) AND (leave_at >= ")}") // expect: true true
+  let _ = dynamicsql.collect(db, "reset enable_seqscan").expect("reset")
+
+  // A key the list hasn't got: the key to `time_zone` keeps it out, and where there's none it fails the row.
+  print(psql(db, "insert into zk_trips values (3, now(), 700)")) // expect: 23503 insert or update on table "zk_trips" violates foreign key constraint "zk_trips_leave_zone_fkey"
+  print(psql(db, "insert into zk_homes values (3, 700)")) // expect: ok
+  print(if let Err(e) = db.sql { select home from zk_homes where id = 3 } { "${e.state} ${e.message}" } else { "read" }) // expect: SL002 column `home`: `700` isn't a zone's key: this build's are 1 to 598, and a newer Sloppy's may go further
+
+  // A zone with no key fails the statement before it's sent, alone and in a pair.
+  let mars = TimeZone.system()
+  print(mars.id) // expect: Mars/Olympus
+  print(said(db.sql { insert into zk_homes (id, home) values (4, ${mars}) })) // expect: 22023 column `home`: `Mars/Olympus` has no key in this build's list of zones: a newer Sloppy's may have it, and a `text` column holds any zone's name
+  print(said(db.sql { insert into zk_trips (id, leave_at, leave_zone) values (4, ${at.toZonedDateTime(mars)}) })) // expect: 22023 column `leave_zone`: `Mars/Olympus` has no key in this build's list of zones: a newer Sloppy's may have it, and a `text` column holds any zone's name
+  print(if let Err(e) = db.sql { select id from zk_homes where home = any(${[oslo, mars]}) } { "${e.state}" } else { "sent" }) // expect: 22023
+  print(one(db, "select count(*) from zk_homes")) // expect: 3
+
+  // `sloppy_is_zone` is the same list's: a name in its own letters, and not `posixrules`, which isn't a zone's name.
+  print(psql(db, "insert into zk_names values (1, 'Europe/Oslo'), (2, 'Europe/Kiev'), (3, null)")) // expect: ok
+  print(psql(db, "insert into zk_names values (4, 'europe/oslo')")) // expect: 23514 new row for relation "zk_names" violates check constraint "zk_names_zone_check"
+  print(psql(db, "insert into zk_names values (5, 'posixrules')")) // expect: 23514 new row for relation "zk_names" violates check constraint "zk_names_zone_check"
+  print(one(db, "select provolatile from pg_proc where proname = 'sloppy_is_zone'")) // expect: i
+  return Ok()
+}

@@ -1,0 +1,13 @@
+<!-- Refused: xs:openContent is XML Schema 1.1. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:openContent mode="interleave">
+        <xs:any namespace="##other" processContents="skip"/>
+      </xs:openContent>
+      <xs:sequence>
+        <xs:element name="a" type="xs:string"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

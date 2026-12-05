@@ -1,0 +1,31 @@
+// What `with` can't do to a generic argument.
+type Two<T> = { first: T, second: List<T> }
+type Box<T> = { value: T }
+
+fn partly(two: Two<int>) {
+  let _ = two with { first: "a" } // error: the field `first`: expected `int`, but this is `string`
+}
+
+fn disagree(two: Two<int>) {
+  let _ = two with { first: "a", second: [1] } // error: a list item: expected `string`, but this is `int`
+}
+
+fn disagreeOtherWay(two: Two<int>) {
+  let _ = two with { first: 1, second: ["a"] } // error: a list item: expected `int`, but this is `string`
+}
+
+fn wanted(box: Box<int>): Box<bool> {
+  return box with { value: "a" } // error: the field `value`: expected `bool`, but this is `string`
+}
+
+fn wantedElsewhere(box: Box<int>) {
+  let _: Box<bool> = box with { value: 1 } // error: the field `value`: expected `bool`
+}
+
+fn main() {
+  partly(Two { first: 1, second: [] })
+  disagree(Two { first: 1, second: [] })
+  disagreeOtherWay(Two { first: 1, second: [] })
+  print("${wanted(Box { value: 1 }).value}")
+  wantedElsewhere(Box { value: 1 })
+}

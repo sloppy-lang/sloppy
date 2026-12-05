@@ -1,0 +1,2 @@
+<!-- wrong: two keys come before the first value -->
+<pairs><key>a</key><key>b</key><value>1</value><value>2</value></pairs>

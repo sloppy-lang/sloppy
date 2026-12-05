@@ -1,0 +1,2 @@
+<!-- wrong: the redefined Lines ends with a total, and base.xsd's Order uses it -->
+<order xmlns="urn:example:redefine"><buyer by="ann"><name>Ann</name><code>A</code></buyer><line>one</line></order>

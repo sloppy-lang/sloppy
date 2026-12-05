@@ -1,0 +1,357 @@
+// What each `Decimal` operation costs, against the same work on `int` cents and on `float`, in nanoseconds an item over a million items, the
+// fastest of ROUNDS runs. run.sh builds it in `--release`, runs it pinned to one core under the suite lock, and puts Java's BigDecimal and Python's
+// decimal beside it. Each line is a name, the time and how many items all the rounds did, with tabs between.
+//
+//     sloppy run --release benchmarks/decimal/ops.slop [ROUNDS]
+import std/decimal { Decimal }
+import std/money { Money }
+import std/json
+import std/time { Now }
+import std/collections { Set }
+import std/io { stderr }
+
+type Line: Marshal = { id: int, sku: string, price: Decimal, qty: int, total: Decimal }
+type CentsLine: Marshal = { id: int, sku: string, price: int, qty: int, total: int }
+
+fn nanos(): int { return Now.instant().epochNanos }
+
+// The line on stderr first is where allocations.gdb starts counting.
+fn timed(name: string, rounds: int, count: int, work: mutable fn(): int) {
+  stderr.print(name)
+  var best = 0.0
+  var keep = 0
+  for r in 0..rounds {
+    let start = nanos()
+    keep = keep +% work()
+    let took = float(nanos() - start) / float(count)
+    if r == 0 || took < best { best = took }
+  }
+  print("${name}\t${best}\t${count * rounds}")
+  if keep == 7171717171 { print("") }
+}
+
+// Kept out of line, as a user's own function usually is, so the call is in what's timed.
+fn lineTotal(total: Decimal, price: Decimal, qty: Decimal): Decimal {
+  return total + price * qty
+}
+
+fn lineCents(total: int, price: int, qty: int): int {
+  return total + price * qty
+}
+
+fn main(args: List<string>) {
+  let rounds = (args.first() ?? "5").toInt() ?? 5
+  let n = 1000000
+  let prices: MutList<Decimal> = MutList.empty()
+  let rates: MutList<Decimal> = MutList.empty()
+  let fine: MutList<Decimal> = MutList.empty()
+  let qtys: MutList<Decimal> = MutList.empty()
+  let qtyInts: MutList<int> = MutList.empty()
+  let cents: MutList<int> = MutList.empty()
+  let floats: MutList<float> = MutList.empty()
+  let texts: MutList<string> = MutList.empty()
+  let intTexts: MutList<string> = MutList.empty()
+  let floatTexts: MutList<string> = MutList.empty()
+  let bigs: MutList<Decimal> = MutList.empty()
+  let wides: MutList<Decimal> = MutList.empty()
+  let nearly = Decimal.parse("9999999999999999999999999999.000000").expect("34 digits")
+  let wide = Decimal.parse("1234567890123456789012345678901234567.89").expect("39 digits")
+  for i in 0..n {
+    let c = i % 100000 + 1
+    let price = Decimal(c).movePoint(-2)
+    prices.push(price)
+    rates.push(Decimal(i % 1000 + 1).movePoint(-3))
+    fine.push(Decimal(c * 7 + 3).movePoint(-4))
+    qtys.push(Decimal(i % 7 + 1))
+    qtyInts.push(i % 7 + 1)
+    cents.push(c)
+    floats.push(float(c) / 100.0)
+    texts.push((price + 12000).toString())
+    intTexts.push((c + 1200000).toString())
+    floatTexts.push((float(c) / 100.0 + 12000.0).toString())
+    bigs.push(nearly + Decimal(i).movePoint(-6))
+    wides.push(wide + price)
+  }
+  let ps = prices.freeze()
+  let rs = rates.freeze()
+  let fs4 = fine.freeze()
+  let qs = qtys.freeze()
+  let qi = qtyInts.freeze()
+  let cs = cents.freeze()
+  let xs = floats.freeze()
+  let ts = texts.freeze()
+  let its = intTexts.freeze()
+  let xts = floatTexts.freeze()
+  let bs = bigs.freeze()
+  let ws = wides.freeze()
+
+  timed("add int", rounds, n, () => {
+    var t = 0
+    for i in 0..n { t = t + cs[i] }
+    t
+  })
+  timed("add float", rounds, n, () => {
+    var t = 0.0
+    for i in 0..n { t = t + xs[i] }
+    int(t)
+  })
+  timed("add", rounds, n, () => {
+    var t: Decimal = 0.00
+    for i in 0..n { t = t + ps[i] }
+    int(t)
+  })
+  timed("add, scales 3 and 2", rounds, n, () => {
+    var t: Decimal = 0.000
+    for i in 0..n { t = t + ps[i] }
+    int(t)
+  })
+  timed("subtract", rounds, n, () => {
+    var t: Decimal = 0.00
+    for i in 0..n { t = t - ps[i] }
+    int(t)
+  })
+  timed("multiply-add int", rounds, n, () => {
+    var t = 0
+    for i in 0..n { t = t + cs[i] * qi[i] }
+    t
+  })
+  timed("multiply-add float", rounds, n, () => {
+    var t = 0.0
+    for i in 0..n { t = t + xs[i] * float(qi[i]) }
+    int(t)
+  })
+  timed("multiply-add", rounds, n, () => {
+    var t: Decimal = 0
+    for i in 0..n { t = t + ps[i] * qs[i] }
+    int(t)
+  })
+  timed("multiply-add by an int", rounds, n, () => {
+    var t: Decimal = 0
+    for i in 0..n { t = t + ps[i] * qi[i] }
+    int(t)
+  })
+  timed("multiply-add int, through a call", rounds, n, () => {
+    var t = 0
+    for i in 0..n { t = lineCents(t, cs[i], qi[i]) }
+    t
+  })
+  timed("multiply-add, through a call", rounds, n, () => {
+    var t: Decimal = 0
+    for i in 0..n { t = lineTotal(t, ps[i], qs[i]) }
+    int(t)
+  })
+  // clang inlines `lineTotal` above, so this one is called through a value, as the plan's prototype was.
+  let called: fn(Decimal, Decimal, Decimal): Decimal = lineTotal
+  let calledCents: fn(int, int, int): int = lineCents
+  timed("multiply-add int, through a function value", rounds, n, () => {
+    var t = 0
+    for i in 0..n { t = calledCents(t, cs[i], qi[i]) }
+    t
+  })
+  timed("multiply-add, through a function value", rounds, n, () => {
+    var t: Decimal = 0
+    for i in 0..n { t = called(t, ps[i], qs[i]) }
+    int(t)
+  })
+  timed("multiply, scales 2 and 3", rounds, n, () => {
+    var t: Decimal = 0
+    for i in 0..n { t = t + ps[i] * rs[i] }
+    int(t)
+  })
+  timed("compare int", rounds, n, () => {
+    var k = 0
+    for i in 0..n {
+      if cs[i] < 50000 { k += 1 }
+    }
+    k
+  })
+  let half: Decimal = 500.00
+  timed("compare", rounds, n, () => {
+    var k = 0
+    for i in 0..n {
+      if ps[i] < half { k += 1 }
+    }
+    k
+  })
+  timed("compare, scales 2 and 3", rounds, n, () => {
+    var k = 0
+    for i in 0..n {
+      if ps[i] < rs[i] { k += 1 }
+    }
+    k
+  })
+  timed("== int", rounds, n, () => {
+    var k = 0
+    for i in 0..n {
+      if cs[i] == cs[n - 1 - i] { k += 1 }
+    }
+    k
+  })
+  timed("==", rounds, n, () => {
+    var k = 0
+    for i in 0..n {
+      if ps[i] == ps[n - 1 - i] { k += 1 }
+    }
+    k
+  })
+  timed("==, scales 2 and 3", rounds, n, () => {
+    var k = 0
+    for i in 0..n {
+      if ps[i] == rs[i] { k += 1 }
+    }
+    k
+  })
+  var someInts = Set.empty<int>()
+  var somePrices = Set.empty<Decimal>()
+  for i in 0..1000 {
+    someInts = someInts.add(cs[i * 37])
+    somePrices = somePrices.add(ps[i * 37])
+  }
+  timed("Set.has int", rounds, n, () => {
+    var k = 0
+    for i in 0..n {
+      if someInts.has(cs[i]) { k += 1 }
+    }
+    k
+  })
+  timed("Set.has", rounds, n, () => {
+    var k = 0
+    for i in 0..n {
+      if somePrices.has(ps[i]) { k += 1 }
+    }
+    k
+  })
+  timed("parse int", rounds, n, () => {
+    var k = 0
+    for i in 0..n { k += its[i].toInt() ?? 0 }
+    k
+  })
+  timed("parse float", rounds, n, () => {
+    var t = 0.0
+    for i in 0..n { t = t + (xts[i].toFloat() ?? 0.0) }
+    int(t)
+  })
+  timed("parse", rounds, n, () => {
+    var k = 0
+    for i in 0..n {
+      if let d = Decimal.parse(ts[i]) { k += d.scale }
+    }
+    k
+  })
+  timed("toString int", rounds, n, () => {
+    var k = 0
+    for i in 0..n { k += cs[i].toString().length }
+    k
+  })
+  timed("toString float", rounds, n, () => {
+    var k = 0
+    for i in 0..n { k += xs[i].toString().length }
+    k
+  })
+  timed("toString", rounds, n, () => {
+    var k = 0
+    for i in 0..n { k += ps[i].toString().length }
+    k
+  })
+  timed("interpolated", rounds, n, () => {
+    var k = 0
+    for i in 0..n { k += "${ps[i]} NOK".length }
+    k
+  })
+  timed("round to 2 places", rounds, n, () => {
+    var t: Decimal = 0
+    for i in 0..n { t = t + fs4[i].round(2, .HalfEven) }
+    int(t)
+  })
+  timed("divide int", rounds, n, () => {
+    var t = 0
+    for i in 0..n { t = t + cs[i] / qi[i] }
+    t
+  })
+  timed("divide by an int", rounds, n, () => {
+    var t: Decimal = 0
+    for i in 0..n { t = t + ps[i].divide(qi[i], scale: 2, rounding: .HalfEven) }
+    int(t)
+  })
+  timed("divide", rounds, n, () => {
+    var t: Decimal = 0
+    for i in 0..n { t = t + ps[i].divide(rs[i], scale: 4, rounding: .HalfEven) }
+    int(t)
+  })
+  timed("sum int", rounds, n, () => cs.sum())
+  timed("sum float", rounds, n, () => int(xs.sum()))
+  timed("sum", rounds, n, () => int(ps.sum()))
+  timed("add to 35 digits", rounds, n, () => {
+    var k = 0
+    for i in 0..n { k += (bs[i] + bs[i]).sign }
+    k
+  })
+  timed("add, 39 digits and 5", rounds, n, () => {
+    var k = 0
+    for i in 0..n { k += (ws[i] + ps[i]).sign }
+    k
+  })
+  timed("multiply, 39 digits by 1", rounds, n, () => {
+    var k = 0
+    for i in 0..n { k += (ws[i] * qs[i]).sign }
+    k
+  })
+  let m = 200000
+  let base = Decimal.parse("1234567890123456789012345678901234567890.1234567890").expect("50 digits")
+  let bigs50: MutList<Decimal> = MutList.empty()
+  for i in 0..m { bigs50.push(base + Decimal(i)) }
+  let b50 = bigs50.freeze()
+  timed("multiply-add at 50 digits", rounds, m, () => {
+    var t: Decimal = 0
+    for i in 0..m { t = lineTotal(t, b50[i], qs[i]) }
+    t.sign
+  })
+
+  let nok: MutList<Money> = MutList.empty()
+  for i in 0..n { nok.push(Money { amount: ps[i], currency: .NOK }.expect("NOK")) }
+  let ms = nok.freeze()
+  timed("Money.add", rounds, n, () => {
+    var t = Money.zero(.NOK)
+    for i in 0..n { t = t.add(ms[i]).expect("NOK") }
+    int(t.amount)
+  })
+  let ratios = [1, 2, 3]
+  let some = n / 10
+  timed("Money.allocate by 3", rounds, some, () => {
+    var k = 0
+    for i in 0..some { k += ms[i].allocate(ratios).length }
+    k
+  })
+
+  let lines: MutList<Line> = MutList.empty()
+  let centsLines: MutList<CentsLine> = MutList.empty()
+  for i in 0..1000 {
+    lines.push(Line { id: i, sku: "sku-${i}", price: ps[i * 97], qty: qi[i], total: ps[i * 97] * qi[i] })
+    centsLines.push(CentsLine { id: i, sku: "sku-${i}", price: cs[i * 97], qty: qi[i], total: cs[i * 97] * qi[i] })
+  }
+  let ls = lines.freeze()
+  let cls = centsLines.freeze()
+  let lsText = json.encode(ls)
+  let clsText = json.encode(cls)
+  let times = 200
+  timed("JSON encode a line, int cents", rounds, times * 1000, () => {
+    var k = 0
+    for _ in 0..times { k += json.encode(cls).length }
+    k
+  })
+  timed("JSON encode a line", rounds, times * 1000, () => {
+    var k = 0
+    for _ in 0..times { k += json.encode(ls).length }
+    k
+  })
+  timed("JSON decode a line, int cents", rounds, times * 1000, () => {
+    var k = 0
+    for _ in 0..times { k += (json.decode<List<CentsLine>>(clsText).expect("lines")).length }
+    k
+  })
+  timed("JSON decode a line", rounds, times * 1000, () => {
+    var k = 0
+    for _ in 0..times { k += (json.decode<List<Line>>(lsText).expect("lines")).length }
+    k
+  })
+}

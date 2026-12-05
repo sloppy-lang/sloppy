@@ -1,0 +1,38 @@
+// What can cross into C, and what can't.
+type Point = { x: int }
+
+extern "stdlib.h" {
+  type Handle
+  fn takesList(items: List<int>) // error: `List<int>` can't be passed to C
+  fn takesRecord(p: Point) // error: `Point` can't be passed to C
+  fn returnsList(): List<int> // error: `List<int>` can't come back from C
+  fn takesOptionalNumber(n: int?) // error: `int?` can't be passed to C
+  fn takesClosure(f: fn()) // error: `fn()` can't be passed to C
+  fn fine(h: Handle?, s: string?, n: i32): Handle?
+  fn bytesToo(data: Bytes, maybe: Bytes?): Bytes?
+  fn bytesInBytes(data: Option<Bytes?>) // error: `Option<Bytes?>` can't be passed to C
+  fn bytesInAList(): List<Bytes> // error: `List<Bytes>` can't come back from C
+  fn withBody(): int { return 1 } // error: can't have a body
+  fn Handle.method(self) // error: a C function can't be a method
+  fn generic<T>(x: i32) // error: a C function can't be generic
+  let x = 1 // error: expected `fn` or `type` in an `extern` block
+}
+
+fn handlesAreNotShareable(h: Handle) {
+  scope s { s.spawn(() => { fine(Some(h), None, 1) }) } // error `h`: this closure captures `h` // related `() => { fine(Some(h), None, 1) }`: the closure
+}
+
+fn optionalIsChecked(s: string?) {
+  let _ = fine(None, s, 1)
+  let _ = fine(None, "plain", 1)
+}
+
+fn handleIsNotARecord() {
+  let h = Handle {} // error: `Handle` isn't a record
+}
+
+fn noBodyOutsideExtern(): int // error: `noBodyOutsideExtern` has no body
+
+pub extern "stdio.h" { // error: an `extern` block can't be `pub`
+  pub fn fine2(n: i32)
+}

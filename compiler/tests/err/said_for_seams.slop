@@ -1,0 +1,41 @@
+import std/format { FieldPath }
+
+// Things that look as if they'd work, and what's said of each.
+type Order =
+  | Draft
+  | Paid { cents: int }
+
+interface Shape {
+  fn area(self): float
+  fn name(self): string { return "shape" } // error: a method in an interface has no body
+}
+
+opaque pub type Token(string) // error: `pub` goes before `opaque`
+mutable pub type Tally = { var count: int } // error: `pub` goes before `mutable`
+
+fn unpaid(order: Order): bool {
+  return order is not .Paid // error: there's no `is not`
+}
+
+fn path(): bool {
+  let wrong: FieldPath<Order> = @.cents // error: `FieldPath` needs 2 type arguments
+  return true
+}
+
+type Refund =
+  | None_
+  | Part { cents: int, why: string }
+
+type Box<T> = { held: T }
+
+fn patterns(refund: Refund): int {
+  return match refund {
+    None_ => 0 // error: a variant in a pattern is written `.None_`
+    .Part { cents } => cents // error: this pattern says nothing of `why`
+  }
+}
+
+fn literal(): int {
+  let box = Box<int, string> { held: 1 } // error: `Box` takes 1 type argument, and this has 2
+  return box.held
+}

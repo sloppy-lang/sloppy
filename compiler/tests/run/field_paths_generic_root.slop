@@ -1,0 +1,101 @@
+// A path into a generic type goes on into what it holds, as `@Page<Job>.items[2].title`. What it holds can be written after the `@`, or left
+// out and worked out from where the path goes, as `List.empty()`'s is: a type written for it, what takes it, or what's put under it. With `@.`
+// the whole root comes from there.
+import std/format { Located, FieldPath }
+import std/http
+import std/json
+
+type Page<T>: Marshal = { items: List<T>, total: int, next: string?, first: T? }
+type Job: Marshal = { title: string, tries: int }
+type Shape<T>: Marshal = | Dot { at: T } | Line { from: T, to: T } | Empty
+type Tree<T>: Marshal = { value: T, left: Tree<T>?, right: Tree<T>? }
+type Pair<A, B>: Marshal = { left: A, right: B, count: int }
+type Ranked<T: Ord>: Marshal = { best: T, all: List<T> }
+
+let total: FieldPath<Page<Job>, int> = @Page.total
+let title = @Job.title.under(@Page.items[2])
+let written = @Page<Job>.items[2].title
+
+fn fields<Root, T>(path: Located<Root, T>): string {
+  return format.problemAt(path, "bad", "no").render().fields.join(",")
+}
+
+fn intoPage(path: FieldPath<Page<Job>, int>): string { return fields(path) }
+
+// What a route is sent, checked by looking: each problem is said by a path into the `Page<Job>` it's about, straight through to the `Job`.
+fn check(page: Page<Job>): Result<Page<Job>, format.FoundIn<Page<Job>>> {
+  let problems = format.ProblemsIn.none<Page<Job>>()
+  if page.total < page.items.length { problems.add(@.total, "too_few", "is less than the items sent") }
+  for i, job in page.items {
+    if job.title.isEmpty() { problems.add(@.items[i].title, "blank", "has to say something") }
+    if job.tries > 3 { problems.addProblem(format.problemAt(@Job.tries, "too_many", "tried too often").under(@.items[i])) }
+  }
+  return problems.orOk(page)
+}
+
+// A root that leaves out what it holds is settled by what comes later, here the return type.
+fn later(page: Page<Job>): format.FoundIn<Page<Job>> {
+  let problems = format.ProblemsIn.none()
+  if page.items.isEmpty() { problems.add(@Page.items, "empty", "has none") }
+  return problems.freeze()
+}
+
+// Each field of a `Job` that's empty, where it is in a page.
+fn blanks(page: Page<Job>): format.FoundIn<Page<Job>> {
+  let problems = format.ProblemsIn.none<Page<Job>>()
+  for i, job in page.items {
+    inline for f in fieldsOf<Job>() {
+      if "${f.get(job)}".isEmpty() { problems.add(f.under(@.items[i]), "empty", "is empty") }
+    }
+  }
+  return problems.freeze()
+}
+
+// In a generic function, its own `T` is what the path holds.
+fn countOf<T>(_: Page<T>): FieldPath<Page<T>, int> { return @.total }
+fn firstOf<T>(_: Page<T>): FieldPath<Page<T>, T> { return @Page.first }
+
+fn show(r: http.Response): string { return "${r.status} ${r.body}" }
+
+fn main() {
+  print(fields(total)) // expect: total
+  print(fields(title)) // expect: items[2].title
+  print(fields(written)) // expect: items[2].title
+  print(intoPage(@.total)) // expect: total
+  print(intoPage(@Page.total)) // expect: total
+  let next: FieldPath<Page<Job>, string> = @Page.next
+  print(fields(next)) // expect: next
+  let whole: Located<Page<int>, Page<int>> = @Page
+  print(format.problemAt(whole, "bad", "no").render().fields.length.toString()) // expect: 0
+  let firstJob: FieldPath<Page<Job>, Job> = @.first
+  print(fields(@Job.tries.under(firstJob))) // expect: first.tries
+  print(fields(@Page<Job>.first.tries)) // expect: first.tries
+  print(fields(countOf(Page { items: [1], total: 1, next: None, first: None }))) // expect: total
+  print(fields(firstOf(Page { items: [1], total: 1, next: None, first: None }))) // expect: first
+
+  let from: FieldPath<Shape<float>, float> = @Shape.from
+  print(fields(from)) // expect: from
+  let tag: FieldPath<Shape<int>, string> = @.type
+  print(format.problemAt(tag, "bad", "no").render(pathForm: .Pointer).fields.join(",")) // expect: /type
+  let deep: FieldPath<Tree<string>, string> = @Tree.left.right.value
+  print(fields(deep)) // expect: left.right.value
+  print(fields(@Tree<Job>.left.value.title)) // expect: left.value.title
+  let count: FieldPath<Pair<int, string>, int> = @Pair.count
+  print(fields(count)) // expect: count
+  print(fields(@Pair<Job, Page<Job>>.right.items[0].tries)) // expect: right.items[0].tries
+  let best: FieldPath<Ranked<int>, int> = @Ranked.best
+  print(fields(best)) // expect: best
+
+  let sent = Page { items: [Job { title: "", tries: 1 }, Job { title: "b", tries: 9 }], total: 1, next: None, first: None }
+  print(json.encode(blanks(sent).render())) // expect: {"problems":[{"fields":["items[0].title"],"code":"empty","message":"is empty"}]}
+  print(json.encode(later(sent with { items: [] }).render())) // expect: {"problems":[{"fields":["items"],"code":"empty","message":"has none"}]}
+
+  let app = http.api()
+    .post<Body = Page<Job>>("/jobs", req => {
+      let page = try check(req.body)
+      return Ok(page.total)
+    })
+    .app
+  print(show(app.handle(http.request("POST", "/jobs", body: `{"items":[{"title":"a","tries":1}],"total":1,"next":null,"first":null}`)))) // expect: 200 1
+  print(show(app.handle(http.request("POST", "/jobs", body: json.encode(sent))))) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["total"],"code":"too_few","message":"is less than the items sent"},{"fields":["items[0].title"],"code":"blank","message":"has to say something"},{"fields":["items[1].tries"],"code":"too_many","message":"tried too often"}]}
+}

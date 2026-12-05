@@ -1,0 +1,2 @@
+<!-- wrong: there is a target attribute in no namespace, and the wildcard of the group takes only other namespaces -->
+<link id="home" href="/" target="_blank">Home</link>

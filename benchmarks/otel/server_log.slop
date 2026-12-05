@@ -1,0 +1,10 @@
+// server.slop with `import std/log` too: each request has a request id and a line of an access log, which goes to the collector, and to the console if that's what's asked for.
+import std/http
+import std/log
+import std/otel
+
+fn main(args: List<string>): Result<void> {
+  let telemetry = otel.exporter("bench")
+  log.setup(if args[0] == "console" { [log.console(), telemetry.logs()] } else { [telemetry.logs()] })
+  return telemetry.run(() => http.app().get("/plaintext", req => "Hello, World!").listen("127.0.0.1", 8091))
+}

@@ -1,0 +1,4 @@
+<!-- wrong: unsigned-byte: 256 is one more than the largest unsignedByte -->
+<root>
+  <unsigned-byte>256</unsigned-byte>
+</root>

@@ -1,0 +1,62 @@
+// Where a line break meets a `.`: a variant or a `.{ }` on a line of its own is a value, and a field or a method there goes on with
+// the line before. And a `while` takes the clauses an `if` does.
+type Step =
+  | Done
+  | More
+
+type Point = { x: int, y: int }
+
+fn run(work: fn(): Step): Step { return work() }
+
+fn origin(make: fn(): Point): Point { return make() }
+
+fn main() {
+  let last = run(() => {
+    print("working") // expect: working
+    .Done
+  })
+  print(debug(last)) // expect: Done
+
+  let steps: List<Step> = [
+    .Done
+    .More
+  ]
+  print(debug(steps)) // expect: [Done, More]
+
+  let chosen: Step = match steps.length {
+    2 => {
+      print("two") // expect: two
+      .More
+    }
+    _ => .Done
+  }
+  print(debug(chosen)) // expect: More
+
+  let at = origin(() => {
+    print("making") // expect: making
+    .{ x: 1, y: 2 }
+  })
+  print("${at.x}, ${at.y}") // expect: 1, 2
+
+  let shouted = "a b "
+    .upper()
+    .trim()
+  print(shouted) // expect: A B
+
+  let items = [1, 2, 5, 1]
+  var index = 0
+  var seen = ""
+  while let item = items.get(index), item < 3 {
+    index += 1
+    if item == 2 { continue }
+    seen = "${seen}${item}"
+  }
+  print("${seen} at ${index}") // expect: 1 at 2
+
+  var tries = 0
+  while tries < 10, let item = items.get(tries) {
+    tries += 1
+    if item == 5 { break }
+  }
+  print("${tries}") // expect: 3
+}

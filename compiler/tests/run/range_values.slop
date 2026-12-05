@@ -1,0 +1,57 @@
+import std/tasks { catchPanic }
+
+// A range is a value like any other: kept, passed on, looped over later, and read.
+fn total(r: Range): int {
+  var sum = 0
+  for i in r { sum += i }
+  return sum
+}
+
+fn upTo(n: int): Range { return 1..=n }
+
+type Window = { rows: Range, name: string }
+
+fn main() {
+  let below = 0..4
+  let through = 0..=4
+  print("${below.from} ${below.to} ${below.inclusive}") // expect: 0 4 false
+  print("${through.from} ${through.to} ${through.inclusive}") // expect: 0 4 true
+  print("${total(below)} ${total(through)} ${total(upTo(3))}") // expect: 6 10 6
+
+  var seen: List<int> = []
+  for i in through { seen = seen.add(i) }
+  print("${seen}") // expect: [0, 1, 2, 3, 4]
+
+  // Empty either way, and one that ends at the largest `int` gets there without going past it.
+  print("${total(3..3)} ${total(3..=2)}") // expect: 0 0
+  var last = 0
+  let top = 9223372036854775806..=9223372036854775807
+  for i in top { last = i }
+  print("${last}") // expect: 9223372036854775807
+
+  let w = Window { rows: 2..5, name: "w" }
+  print("${w.name} ${total(w.rows)} ${w.rows == (2..5)} ${w.rows == (2..=5)}") // expect: w 9 true false
+  let ranges = [0..2, 5..=6]
+  var all: List<int> = []
+  for r in ranges {
+    for i in r { all = all.add(i) }
+  }
+  print("${all}") // expect: [0, 1, 5, 6]
+
+  // What a `for` over one would get, without looping: `inclusive` says whether `to` is in it.
+  print("${below.contains(0)} ${below.contains(3)} ${below.contains(4)} ${below.contains(-1)}") // expect: true true false false
+  print("${through.contains(4)} ${through.contains(5)} ${(3..3).contains(3)} ${(3..=3).contains(3)}") // expect: true false false true
+  print("${below.length} ${through.length} ${(3..3).length} ${(3..=3).length} ${(5..2).length} ${(5..=4).length}") // expect: 4 5 0 1 0 0
+  print("${(-3..3).length} ${w.rows.length} ${top.length}") // expect: 6 3 2
+  print("${below.isEmpty()} ${(3..3).isEmpty()} ${(3..=3).isEmpty()} ${(3..=2).isEmpty()} ${(5..2).isEmpty()}") // expect: false true false true true
+  let maybe: Range? = upTo(4)
+  print("${maybe?.length ?? -1} ${maybe?.contains(4) ?? false}") // expect: 4 true
+  // As many as an `int` can count, and one more is a panic.
+  let most = -1..9223372036854775806
+  print("${most.length}") // expect: 9223372036854775807
+  print("${catchPanic(() => (-1..=9223372036854775806).length).isErr()} ${catchPanic(() => (0..=9223372036854775807).length).isErr()}") // expect: true true
+  print("${(9223372036854775807..=9223372036854775807).length} ${(-9223372036854775807 - 1..-9223372036854775807).length}") // expect: 1 1
+
+  // What already took the ends of one as numbers still does.
+  print("${"hello".slice(1, to: 3)}") // expect: el
+}

@@ -1,0 +1,5 @@
+<!-- wrong: non-spaces: a line break -->
+<root>
+  <non-spaces>a
+b</non-spaces>
+</root>

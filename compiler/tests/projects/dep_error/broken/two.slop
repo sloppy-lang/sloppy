@@ -1,0 +1,3 @@
+// Padding.
+// More padding.
+pub fn go(): string { return 1 }

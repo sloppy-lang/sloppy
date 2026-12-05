@@ -1,0 +1,311 @@
+# Documents in the kinds of case the YAML test suite has, written out here, with the examples of the specification's chapter 2: each is `ok` (it's read) or `not`,
+# with a name, why, and the document. In a document, `\n`, `\r`, `\t` and `\\` are those characters and `\xHH` is one byte. A fifth column says how another
+# reader of YAML 1.2 differs, and a sixth how one of YAML 1.1 does, as libyaml is: either leaves that case out of the comparison with it.
+# conformance.expect is what `tests/yaml/conform.slop` makes of each.
+# The examples of chapter 2 of the YAML 1.2.2 specification that fall inside what's read.
+ok	spec-2.1	a sequence of scalars	- Mark McGwire\n- Sammy Sosa\n- Ken Griffey\n
+ok	spec-2.2	a mapping of scalars to scalars, with a comment	hr:  65    # Home runs\navg: 0.278 # Batting average\nrbi: 147   # Runs Batted In\n
+ok	spec-2.3	a mapping of scalars to sequences	american:\n- Boston Red Sox\n- Detroit Tigers\n- New York Yankees\nnational:\n- New York Mets\n- Chicago Cubs\n- Atlanta Braves\n
+ok	spec-2.4	a sequence of mappings	-\n  name: Mark McGwire\n  hr:   65\n  avg:  0.278\n-\n  name: Sammy Sosa\n  hr:   63\n  avg:  0.288\n
+ok	spec-2.5	a sequence of flow sequences	- [name        , hr, avg  ]\n- [Mark McGwire, 65, 0.278]\n- [Sammy Sosa  , 63, 0.288]\n
+ok	spec-2.6	a mapping of flow mappings, one over several lines	Mark McGwire: {hr: 65, avg: 0.278}\nSammy Sosa: {\n    hr: 63,\n    avg: 0.288,\n }\n
+ok	spec-2.7	two documents in a stream	# Ranking of 1998 home runs\n---\n- Mark McGwire\n- Sammy Sosa\n- Ken Griffey\n\n# Team ranking\n---\n- Chicago Cubs\n- St Louis Cardinals\n
+ok	spec-2.8	play by play, each document ended with `...`	---\ntime: 20:03:20\nplayer: Sammy Sosa\naction: strike (miss)\n...\n---\ntime: 20:03:47\nplayer: Sammy Sosa\naction: grand slam\n...\n		YAML 1.1 reads `20:03:20` as a number in base 60
+ok	spec-2.9	a document with two comments	---\nhr: # 1998 hr ranking\n- Mark McGwire\n- Sammy Sosa\n# 1998 rbi ranking\nrbi:\n- Sammy Sosa\n- Ken Griffey\n
+ok	spec-2.10	an anchor and its alias	---\nhr:\n- Mark McGwire\n# Following node labeled SS\n- &SS Sammy Sosa\nrbi:\n- *SS # Subsequent occurrence\n- Ken Griffey\n
+not	spec-2.11	a mapping between sequences	? - Detroit Tigers\n  - Chicago cubs\n: - 2001-07-23\n\n? [ New York Yankees,\n    Atlanta Braves ]\n: [ 2001-07-02, 2001-08-12,\n    2001-08-14 ]\n	valid YAML: a key that's a list is refused here
+ok	spec-2.12	compact nested mappings	---\n# Products purchased\n- item    : Super Hoop\n  quantity: 1\n- item    : Basketball\n  quantity: 4\n- item    : Big Shoes\n  quantity: 1\n
+ok	spec-2.13	in literals, newlines are preserved	# ASCII Art\n--- |\n  \\//||\\/||\n  // ||  ||__\n
+ok	spec-2.14	in folded scalars, newlines become spaces	--- >\n  Mark McGwire's\n  year was crippled\n  by a knee injury.\n
+ok	spec-2.15	folded newlines are preserved for more indented and blank lines	--- >\n Sammy Sosa completed another\n fine season with great stats.\n\n   63 Home Runs\n   0.288 Batting Average\n\n What a year!\n
+ok	spec-2.16	indentation determines scope	name: Mark McGwire\naccomplishment: >\n  Mark set a major league\n  home run record in 1998.\nstats: |\n  65 Home Runs\n  0.278 Batting Average\n
+ok	spec-2.17	quoted scalars	unicode: "Sosa did fine.\\u263A"\ncontrol: "\\b1998\\t1999\\t2000\\n"\nhex esc: "\\x0d\\x0a is \\r\\n"\n\nsingle: '"Howdy!" he cried.'\nquoted: ' # Not a ''comment''.'\ntie-fighter: '|\\-*-/|'\n
+ok	spec-2.18	multi-line flow scalars	plain:\n  This unquoted scalar\n  spans many lines.\n\nquoted: "So does this\n  quoted scalar.\\n"\n
+ok	spec-2.19	integers	canonical: 12345\ndecimal: +12345\noctal: 0o14\nhexadecimal: 0xC\n		`0o14` is text in YAML 1.1, whose octal is `014`
+ok	spec-2.20	floating point	canonical: 1.23015e+3\nexponential: 12.3015e+02\nfixed: 1230.15\nnegative infinity: -.inf\nnot a number: .nan\n
+ok	spec-2.21	miscellaneous	null:\nbooleans: [ true, false ]\nstring: '012345'\n	the key `null` is the text `null` here, and no key at all to the other
+ok	spec-2.22	timestamps, which the core schema reads as text	canonical: 2001-12-15T02:59:43.1Z\niso8601: 2001-12-14t21:59:43.10-05:00\nspaced: 2001-12-14 21:59:43.10 -5\ndate: 2002-12-14\n		YAML 1.1 reads a date or a time as one, not as text
+not	spec-2.23	various explicit tags	---\nnot-date: !!str 2002-04-28\n\npicture: !!binary |\n R0lGODlhDAAMAIQAAP//9/X\n 17unp5WZmZgAAAOfn515eXv\n\napplication specific tag: !something |\n The semantics of the tag\n above may be different for\n different documents.\n	valid YAML: `!!binary` and a tag of a program's own are refused here
+not	spec-2.24	global tags	%TAG ! tag:clarkevans.com,2002:\n--- !shape\n- !circle\n  center: &ORIGIN {x: 73, y: 129}\n  radius: 7\n	valid YAML: `%TAG` and tags of a program's own are refused here
+not	spec-2.25	unordered sets	--- !!set\n? Mark McGwire\n? Sammy Sosa\n? Ken Griff\n	valid YAML: `!!set` is refused here
+not	spec-2.26	ordered mappings	--- !!omap\n- Mark McGwire: 65\n- Sammy Sosa: 63\n- Ken Griffy: 58\n	valid YAML: `!!omap` is refused here
+ok	spec-2.27	an invoice, without the tag on its first line	---\ninvoice: 34843\ndate   : 2001-01-23\nbill-to: &id001\n  given  : Chris\n  family : Dumars\n  address:\n    lines: |\n      458 Walkman Dr.\n      Suite #292\n    city    : Royal Oak\n    state   : MI\n    postal  : 48046\nship-to: *id001\nproduct:\n- sku         : BL394D\n  quantity    : 4\n  description : Basketball\n  price       : 450.00\n- sku         : BL4438H\n  quantity    : 1\n  description : Super Hoop\n  price       : 2392.00\ntax  : 251.42\ntotal: 4443.52\ncomments:\n  Late afternoon is best.\n  Backup contact is Nancy\n  Billsmer @ 338-4338.\n		YAML 1.1 reads a date or a time as one, not as text
+ok	spec-2.28	a log file of three documents	---\nTime: 2001-11-23 15:01:42 -5\nUser: ed\nWarning:\n  This is an error message\n  for the log file\n---\nTime: 2001-11-23 15:02:31 -5\nUser: ed\nWarning:\n  A slightly different error\n  message.\n---\nDate: 2001-11-23 15:03:17 -5\nUser: ed\nFatal:\n  Unknown variable "bar"\nStack:\n- file: TopClass.py\n  line: 23\n  code: |\n    x = MoreObject("345\\n")\n- file: MoreClass.py\n  line: 58\n  code: |-\n    foo = bar\n		YAML 1.1 reads a date or a time as one, not as text
+# Streams and documents.
+ok	empty	no text is no document	
+ok	only-comments	comments and empty lines are no document	# one\n\n   # two\n
+ok	only-marker	a `---` alone starts a document with nothing in it, which is null	---\n
+ok	two-empty	two `---` are two null documents	---\n---\n
+ok	marker-then-end	a document can be ended with nothing in it	---\n...\n
+ok	end-alone	a `...` with no document open is nothing	...\n	the other reads a null document
+ok	bare-then-marked	the first document needs no `---`	a\n---\nb\n
+ok	on-marker-line	a scalar can follow `---` on its line	--- a\n--- 'b'\n--- [c]\n--- {d: 1}\n
+ok	bare-after-end	after `...` a document needs no `---`	a: 1\n...\nb: 2\n		libyaml wants a `---` after a `...`
+ok	end-with-comment	a comment can follow a marker	--- # one\na: 1\n... # done\n
+ok	marker-like-text	`---` with text right after it isn't a marker	---word\n
+ok	marker-as-value	a `---` that isn't at the start of a line is text	a: ---\nb: ...\n
+ok	literal-ended-by-marker	a marker ends a document's block before its text has begun, an empty line of spaces above it or not	--- >\n  \n...\n--- |\n\n---\nend\n
+ok	literal-document	a block can be a whole document, ended by the next `---`	--- |\n  one\n--- >-\n  two\n  three\n
+ok	literal-at-margin	a document's block needs no indentation, and a `---` at the margin ends it	--- |\ntext\nmore\n--- next\n		libyaml wants a document's block indented by a space at least
+ok	directive	`%YAML` is read and changes nothing	%YAML 1.2\n---\na: 1\n
+ok	directive-between	a directive can come before a later document, after `...`	a\n...\n%YAML 1.2\n---\nb\n
+not	directive-without-marker	a directive has to be followed by `---`	%YAML 1.2\na: 1\n
+not	directive-unknown	a directive that isn't `%YAML`	%FOO bar\n---\na\n	valid YAML, which says to ignore it with a warning: refused here, as it may change what the text means
+not	directive-version-2	another major version	%YAML 2.0\n---\na\n	the other reads it anyway, with a warning
+ok	directive-1.1	`%YAML 1.1` is read, by the rules of 1.2 all the same: `yes` is text	%YAML 1.1 # old\n---\nyes\n	the other reads `yes` as true then
+not	directive-not-a-version	a version that isn't two numbers	%YAML 1.2.2\n---\na\n
+not	map-on-marker-line	a map can't start on the line of a `---`	--- a: 1\n
+not	list-on-marker-line	a list can't start on the line of a `---`	--- - a\n	the other reads it as a list
+not	text-after-document	what follows a document's value at the margin is neither its and nor a new document	- a\nb\n
+not	text-after-end	nothing but a comment can follow `...` on its line	a\n... b\n
+ok	crlf	CRLF line ends	a: 1\r\nb:\r\n  - c\r\n  - d\r\n
+ok	cr	lone CR line ends	a: 1\rb: 2\r	the other doesn't take a lone CR as a line end, which YAML says it is
+ok	bom	a byte order mark at the start is skipped	﻿a: 1\n
+ok	no-final-newline	the last line needs no line break	a: 1\nb: 2
+ok	blank-lines-with-spaces	lines of only spaces or tabs are empty	a: 1\n   \n\t\nb: 2\n  \n		libyaml refuses a line that's only a tab
+# Block maps.
+ok	map-nested	maps in maps by indentation	a:\n  b:\n    c: 1\n  d: 2\ne: 3\n
+ok	map-empty-values	a key with nothing after it is null	a:\nb:\nc: 1\n
+ok	map-odd-indent	any indentation will do, if it's the same for a map's keys	a:\n b:\n      c: 1\n d: 2\n
+ok	key-with-spaces	a key can have spaces, and space before its `:`	one two  : 1\nthree four: 2\n
+ok	key-odd-characters	a key can hold most characters	a.b/c-d_e@f: 1\n$var: 2\n~: 3\n1.5: 4\ntrue: 5\n	a key is its text as written here, where the other reads `~`, `1.5` and `true` as what they'd be as values
+ok	colon-in-value	a `:` with no space after it is text	url: http://example.org:8080/a\ntime: 12:30:00\nb: c:d\n		YAML 1.1 reads `20:03:20` as a number in base 60
+ok	hash-in-value	a `#` with no space before it is text	a: b#c\nd: e #f\ng: '#h'\n
+ok	value-on-next-line	a scalar can be on the line under its key	a:\n  b\nc:\n  'd'\n
+ok	key-quoted	a key can be quoted, and then hold a `: `	"a: b": 1\n'c #d': 2\n"e\\tf": 3\n
+ok	key-explicit	a key written with `?`	? a\n: 1\n? b\n? c\n: 3\nd: 4\n
+ok	key-explicit-multiline	a `?` key can be text over several lines, or a block	? one\n  two\n: 1\n? |\n  three\n: 2\n
+ok	key-empty-quoted	an empty key in quotes	"": 1\n
+not	key-empty	a `:` with no key before it	: 1\n	valid YAML, with a null key: refused here as a likely mistake
+not	key-duplicate	a key twice in one map	a: 1\nb: 2\na: 3\n		psych doesn't look for a key that's there twice, and keeps the last
+not	key-duplicate-quoted	the same key plain and quoted is one key	a: 1\n"a": 2\n		psych doesn't look for a key that's there twice, and keeps the last
+not	key-duplicate-nested	a key twice in an inner map	x:\n  a: 1\n  a: 2\n		psych doesn't look for a key that's there twice, and keeps the last
+ok	key-same-in-two-maps	the same key in two maps is fine	x:\n  a: 1\ny:\n  a: 2\n
+not	key-duplicate-as-text	`1` and `"1"` are the same key here, as a key is its text	1: a\n"1": b\n	the other keeps a number and a string apart
+not	key-without-colon	a line in a map that isn't `key: value`	a: 1\nb\n
+not	key-then-map-on-line	a map can't start on the line of its key	a: b: c\n
+not	value-ends-with-colon	text that ends with `:` on a key's line is another key	a: b:\n
+not	indent-less	a key indented less than its map and more than the one outside	a:\n  b: 1\n c: 2\n
+not	indent-more	a key indented more than the ones before it	a: 1\n  b: 2\n
+not	list-after-keys	a list item where a map's next key should be	a: 1\n- b\n
+not	tab-indent	a tab can't indent	a:\n\tb: 1\n
+not	tab-indent-first	not on the first line either	\ta: 1\n
+not	tab-after-indent	a tab before a line's text, after the spaces that indent it	a:\n  \tb\n	valid YAML: refused here, as a tab before a line's text is far more often a mistake
+ok	tab-separates	a tab can come after a `:` or before a comment	a:\tb\nc: d\t# e\n
+ok	comment-lines-anywhere	comment lines at any indentation don't end anything	a:\n# one\n  b: 1\n      # two\n  c: 2\n# three\nd: 3\n
+not	comment-needs-space	a `#` right after quoted text isn't a comment	a: "b"#c\n		libyaml takes a `#` right after a closing quote as a comment
+# Block lists.
+ok	list-nested	lists in lists, on one line and on several	- - a\n  - b\n- - - c\n-\n  - d\n
+ok	list-of-maps	a map can start on a `-` line, its later keys under its first	- a: 1\n  b: 2\n- c: 3\n-\n  d: 4\n
+ok	list-empty-items	a `-` with nothing after it is null	-\n- a\n-\n
+ok	list-at-key-indent	a list under a key can be at the key's own indentation	a:\n- b\n- c\nd:\n  - e\n
+ok	list-in-list-in-map	and the next key ends it	a:\n- - b\n  - c\n- d\ne: 1\n
+ok	list-item-over-lines	an item's text can go on over lines, even with a `-` in it	- a\n  - b\n- c\n
+ok	dash-in-text	a `-` with no space after it is text	- -a\n- -1\n- --\n- a-b\n
+not	list-indent-more	an item indented more than the ones before it	- a\n - b: 1\n
+not	list-on-key-line	a list can't start on the line of its key	a: - b\n
+not	dash-alone-as-value	a `-` alone on a key's line	a: -\n
+not	list-then-key	a key at a list's indentation, in a list that's under no key	- a\nb: 1\n
+not	list-then-key-in-map	a key inside a map's list value, lined up with the `-`s	a:\n  - b\n  c: 1\n
+ok	list-item-map-over-lines	a map in a list, its values on the lines under	- a:\n    b: 1\n  c:\n  - d\n
+# Plain scalars.
+ok	plain-multiline	text goes on over lines that are indented more, a line break reading as a space and an empty line as a line break	a: one\n  two\n\n  three\n\n\n  four\nb: 1\n
+ok	plain-multiline-top	at the top, any indentation goes on	one\ntwo\n  three\n
+ok	plain-trailing-space	spaces and tabs around text aren't part of it	a:   b  \nc: d \t \n
+ok	plain-with-quotes-inside	a quote inside plain text is text	a: it's\nb: say "hi"\n
+ok	plain-special-starts	`-`, `?` and `:` start text if something follows them	- -a\n- ?b\n- :c\n- a,b\n- a]b\n- a{b}\n
+ok	plain-flow-marks-in-block	outside `[ ]` and `{ }`, their characters are text after the first	a: b, c\nd: e[1]\nf: g{h}\n
+not	plain-starts-with-at	`@` is reserved	a: @b\n
+not	plain-starts-with-backtick	so is a backtick	a: `b\n
+not	plain-starts-with-percent	and a `%` can't start text	a: %b\n
+not	plain-starts-with-comma	a `,` can't start text	a: ,b\n	the other reads it as text
+not	plain-starts-with-bracket	a `]` where a value should be	a: ]b\n
+not	plain-multiline-tab	a line that text goes on to can't be indented by a tab	a: one\n\ttwo\n
+ok	plain-multiline-tab-after-spaces	but a tab can follow the spaces that indent it	a: one\n  \ttwo\n
+not	plain-multiline-then-key	a `key: value` on a line that text runs on into	a: b\n  c: d\n
+ok	plain-comment-ends	a comment ends text, and a `#` inside a word doesn't	a: b c#d # e\n
+not	plain-multiline-after-comment	text can't go on after a comment	a: b # c\n  d\n
+ok	plain-unicode	any characters	a: blåbær ☃ 😀\næøå: 1\n
+not	plain-control-character	a control character has to be escaped	a: b\x01c\n	the other reads it, though YAML says it isn't printable
+# Quoted scalars.
+ok	single-quoted	`''` is a quote, and nothing else is special	a: 'it''s'\nb: 'c: d #e \\n'\nc: ''\nd: ''''\n
+ok	single-multiline	over lines, as plain text is	a: 'one\n  two\n\n  three'\n
+ok	double-escapes	every escape	a: "\\0\\a\\b\\t\\n\\v\\f\\r\\e\\ \\"\\/\\\\\\N\\_\\L\\P"\nb: "\\x41\\u00e9\\U0001F600"\n
+ok	double-surrogates	two `\u` halves are one character, as JSON writes it	a: "\\ud83d\\ude00"\n		libyaml refuses the two halves, which only JSON writes
+not	double-lone-surrogate	half a character	a: "\\ud83d"\n	the other reads it as a string that isn't Unicode
+not	double-bad-escape	an escape YAML doesn't have	a: "\\q"\n
+not	double-short-hex	`\x` with one digit	a: "\\x4"\n
+not	double-bad-unicode	`\u` with a letter that isn't hex	a: "\\u00zz"\n
+not	double-code-too-big	past the last character	a: "\\U00110000"\n
+ok	double-multiline	a line break is a space, an empty line a line break, and spaces around them go	a: "one  \n   two\n\n  three\t\n  four"\n
+ok	quoted-multiline-at-margin	the lines quoted text goes on to can be at their key's indentation or left of it, its closing quote too	a: "one\ntwo"\nb:\n  c: 'three\n'\n	YAML wants them indented more than the key; libyaml takes this, and the other here doesn't
+ok	double-escaped-break	a `\` at the end of a line joins it to the next, keeping the space before it	a: "one \\\n     two\\\n  three"\n
+ok	double-keeps-escaped-space	an escaped space or tab at a line's start or end stays	a: "one\\ \n  \\ two\\t\n  three"\n	the other trims an escaped tab at the end of a line
+ok	double-quote-inside	the other quote is text	a: "it's"\nb: '"'\n
+ok	double-empty	nothing between quotes is empty text, not null	a: ""\nb: ''\n
+not	double-marker-inside	a `---` at the margin inside quotes, which is what a missing quote often runs into	a: "b\n---\nc: d"\n
+not	single-marker-inside	a `...` there too	a: 'b\n...\nc'\n
+not	double-unclosed	a quote that's never closed	a: "b\nc: d\n
+not	single-unclosed	the same, for a single quote	a: 'b\n
+not	text-after-quoted	text after a closing quote	a: "b" c\n
+not	text-after-quoted-key	text between a quoted key and its `:`	"a" b: c\n
+ok	quoted-types-are-text	what's in quotes is always text	- "1"\n- 'true'\n- "null"\n- '~'\n- "0x1F"\n- '.inf'\n
+not	double-control-character	a control character has to be escaped in quotes too	a: "b\x02c"\n	the other reads it, though YAML says it isn't printable
+ok	double-tab	a tab in quotes is itself	a: "b\tc"\n
+# Block scalars.
+ok	literal-clip	`|` keeps line breaks, and one at the end	a: |\n  one\n  two\n\nb: 1\n
+ok	literal-strip	`|-` keeps none at the end	a: |-\n  one\n  two\n\nb: 1\n
+ok	literal-keep	`|+` keeps every one at the end	a: |+\n  one\n  two\n\n\nb: 1\n
+ok	literal-empty	a block with no lines is empty text	a: |\nb: |-\nc: 1\n
+ok	literal-keep-only-blank	kept empty lines with no text before them	a: |+\n\n\nb: 1\n
+ok	literal-clip-only-blank	which are nothing without `+`	a: |\n\n\nb: 1\n
+ok	literal-inner-indent	what's indented more than the first line keeps the rest of its spaces	a: |\n  one\n    two\n   three\n  four\n
+ok	literal-leading-blank	empty lines before the first line of text are line breaks	a: |\n\n\n  one\n
+ok	literal-hash-is-text	a `#` in a block is text	a: |\n  # not a comment\n  b: not a key\n  - not an item\n
+ok	literal-header-comment	a comment can follow the header	a: | # here\n  one\n
+ok	literal-indent-indicator	a digit says how far the text is indented, so its first line can start with spaces	a: |2\n    one\n   two\n  three\n
+ok	literal-indicator-both	the digit and the `+` or `-` in either order	a: |2-\n    one\nb: |-2\n    two\nc: >1+\n   three\n\n
+ok	literal-in-list	under a `-`, text has to be right of the `-`	- |\n one\n- >\n two\n three\n
+ok	literal-in-list-of-maps	under a key that's on a `-` line, right of the key	- a: |\n   one\n  b: 2\n
+ok	literal-trailing-spaces	spaces at the end of a line are kept, and a line of more spaces than the indentation keeps the rest	a: |\n  one  \n     \n  two\n
+ok	literal-tabs	a tab in the text is text	a: |\n  one\ttwo\n  \tthree\n
+ok	literal-ends-at-less-indent	a line indented less ends the block, a comment too	a:\n  b: |\n    one\n  # comment\n  c: 2\n
+ok	literal-no-final-newline	the text's last line may be the file's	a: |\n  one		libyaml gives a block no line break at its end when the file has none there
+ok	literal-keep-at-end	`|+` at the end of the file	a: |+\n  one\n\n\n
+ok	literal-unicode	any characters	a: |\n  blåbær\n  ☃\n
+ok	folded-clip	`>` reads a line break between two lines as a space	a: >\n  one\n  two\n\n  three\n
+ok	folded-strip	`>-`	a: >-\n  one\n  two\n\n
+ok	folded-keep	`>+`	a: >+\n  one\n  two\n\n\nb: 1\n
+ok	folded-more-indented	lines indented more keep their line breaks, before and after	a: >\n  one\n  two\n    three\n    four\n  five\n\n    six\n\n  seven\n
+ok	folded-leading-blank	empty lines first	a: >\n\n  one\n  two\n
+ok	folded-blank-runs	two empty lines between text are two line breaks	a: >\n  one\n\n\n  two\n
+ok	literal-indicator-top	at the top of a document, the digit counts from the margin	--- |2\n   one\n--- |1\n two\n
+ok	literal-spaces-at-the-end	spaces after the last line break are no line, and a line of them before it is one	a: |+\n  one\n  		libyaml reads the spaces as a line
+ok	literal-space-lines-last	a line of more spaces than the indentation is text, even when it's the last	a: |\n  one\n     \nb: 1\n	the other drops lines of only spaces at a block's end, which YAML counts as text when they're indented further
+not	block-two-digits	two digits in a header	a: |21\n   x\n
+not	block-two-signs	two signs in a header	a: |--\n   x\n
+not	block-text-on-header	text on the header's line	a: | one\n
+not	block-bad-indicator	an indicator that isn't a digit, `+` or `-`	a: |x\n  one\n
+not	block-leading-blank-too-wide	an empty line before the text with more spaces than the text's indentation	- |\n   \n one\n
+not	block-zero-indicator	`0` isn't an indentation	a: |0\n  one\n
+not	block-under-indented	text that isn't indented more than its key is the next line of the map	a: |\none\n
+# Flow lists and maps.
+ok	flow-list	a list on one line	a: [1, two, 'three', "four", 5.5, true, null, ~]\n
+ok	flow-map	a map on one line	a: {b: 1, c: two, 'd': 3, "e": 4}\n
+ok	flow-empty	empty ones	a: []\nb: {}\nc: [ ]\nd: { }\n
+ok	flow-nested	one in another	a: [[1, 2], {b: [3, {c: 4}]}, []]\n
+ok	flow-trailing-comma	a `,` before the closing bracket	a: [1, 2,]\nb: {c: 1,}\n
+ok	flow-multiline	over several lines, with comments	a: [\n  1, # one\n  2,\n   3\n   ]\nb: {\n  c: 1,\n  d: [\n    2\n  ]\n }\ne: 5\n
+ok	flow-multiline-at-margin	its lines, and its closing bracket, can be at their key's indentation or left of it	a: [\n  1,\n2\n]\nb:\n  c: {\n  d: 1\n}\n	YAML wants every line of one indented more than its key; libyaml and most others take this, as it's how JSON is laid out, and the other here doesn't
+ok	flow-multiline-in-list	under a `-`	- [a,\n   b]\n- {c: 1,\n   d: 2}\n
+ok	flow-top	as a whole document	[a, b]\n
+ok	flow-top-multiline	a whole document over lines	{\n  "a": 1,\n  "b": [true, false, null]\n}\n
+ok	flow-json	JSON is YAML: no space is needed after a quoted key's `:`	{"a":1,"b":[1,2,{"c":"d"}],"e":{"f":null,"g":-1.5e3},"h":"\\u00e9\\n\\"\\\\\\/"}\n
+ok	flow-pair-in-list	`a: 1` in a list is a map of one key	[a: 1, b, c: d]\n
+ok	flow-map-key-only	a key with no value in a map is null	{a, b: , c: 1}\n
+ok	flow-plain-with-spaces	text in one can have spaces, and ends at a `,` or a bracket	[a b, c d ,e]\n
+ok	flow-plain-colon	a `:` is text unless a space or a bracket follows it	[http://a.b/c, d:e, f::g]\n
+ok	flow-plain-multiline	text over lines in one	[a\n  b, c]\n
+ok	flow-quoted-multiline	quoted text over lines in one	["a\n  b", 'c\n\n  d']\n
+ok	flow-tabs	tabs can separate and indent inside one	[a,\tb,\n\tc]\n
+ok	flow-empty-key	a `:` with no key in a map is an empty key	{: a}\n	the empty key is the text `` here, and null to the other
+ok	flow-in-flow-key-value	values that are lists and maps	{a: [1], b: {c: 2}}\n
+ok	flow-adjacent-value	after a quoted key the value can follow the `:` at once	{"a":b, 'c':[d]}\n
+ok	flow-plain-key-colon-adjacent	after a plain key a `:` with no space is part of the key	{a:b}\n
+not	flow-pair-key-over-lines	the key of a `key: value` in a list, over two lines	[a\n  b: 1]\n
+ok	flow-map-key-over-lines	a key in a `{ }` can go on over lines	{a\n  b: 1}\n		libyaml wants a key on one line there too
+not	flow-unclosed-list	a `[` that's never closed	a: [1, 2\n
+not	flow-unclosed-map	a `{` that's never closed	a: {b: 1\nc: 2\n
+not	flow-extra-close	a `]` too many	a: [1]]\n
+not	flow-double-comma	two `,` in a row	a: [1,,2]\n
+not	flow-leading-comma	a `,` first	a: [,1]\n
+not	flow-missing-comma	two values with no `,` between	a: ["b" "c"]\n
+not	flow-missing-comma-map	two pairs with no `,` between	a: {b: 1 c: 2}\n
+not	flow-duplicate-key	a key twice	a: {b: 1, b: 2}\n		psych doesn't look for a key that's there twice, and keeps the last
+not	flow-text-after	text after the closing bracket	a: [1] 2\n
+not	flow-wrong-close	the other bracket	a: [1}\n
+not	flow-marker-inside	a `---` at the margin inside one	a: [1,\n---\n2]\n
+not	flow-block-list-inside	a `- ` inside one	[- a]\n
+not	flow-list-key	a key that's a list	{[a]: 1}\n	valid YAML: refused here
+not	flow-list-as-block-key	a `[ ]` as a key outside one	[a]: 1\n	valid YAML: refused here
+not	flow-map-as-block-key	a `{ }` as a key	{a: 1}: 2\n	valid YAML: refused here
+not	flow-block-scalar-inside	a `|` inside one	[|\n a]\n
+# Anchors, aliases and `<<`.
+ok	alias-scalar	an alias is what its anchor is on	a: &x one\nb: *x\nc: [*x, *x]\n
+ok	alias-map	a map	a: &x\n  b: 1\n  c: 2\nd: *x\n
+ok	alias-list	a list, anchored on the line of its key	a: &x\n- 1\n- 2\nb: *x\n
+ok	alias-flow	an anchor on a `[ ]` and a `{ }`, and aliases inside them	a: &x [1, 2]\nb: &y {c: *x}\nd: [*x, *y]\n
+ok	alias-in-list-item	an anchor on a list item that's a map	- &x\n  a: 1\n- *x\n
+ok	anchor-redefined	an anchor's name can be used again, and an alias is the nearest one above it	- &x a\n- *x\n- &x b\n- *x\n
+ok	anchor-on-empty	an anchor on nothing is null	a: &x\nb: *x\n
+ok	anchor-on-quoted	on quoted text, which stays text	a: &x '1'\nb: *x\n
+ok	anchor-on-block	on a block	a: &x |\n  one\nb: *x\n
+ok	anchor-odd-names	an anchor's name can be most things	a: &x-1.y/z v\nb: *x-1.y/z\n		libyaml takes only letters, digits, `-` and `_` in an anchor's name
+ok	alias-nested	an alias inside what another alias stands for	a: &x [1]\nb: &y [*x, *x]\nc: [*y, *y]\n
+not	anchor-twice	two anchors on one thing	a: &x &y 1\n
+not	alias-unknown	an alias with no anchor	a: *x\n
+not	alias-before-anchor	an alias above its anchor	a: *x\nb: &x 1\n
+not	alias-to-itself	an alias inside what its anchor is on	a: &x [*x]\n		psych makes a list that holds itself, as YAML allows: refused here, where a value can't
+not	alias-across-documents	an anchor is gone at the next document	--- &x a\n--- *x\n
+not	alias-with-anchor	an alias can't have an anchor	a: &x 1\nb: &y *x\n
+not	alias-then-text	text after an alias	a: &x 1\nb: *x y\n
+not	anchor-without-name	a `&` alone	a: & b\n
+not	anchor-on-key	an anchor on a key	&x a: 1\nb: *x\n	valid YAML: refused here
+not	alias-as-key	an alias as a key	a: &x b\n*x : 1\n	valid YAML: refused here
+ok	merge	`<<` brings in another map's keys	base: &base\n  a: 1\n  b: 2\nmore:\n  <<: *base\n  c: 3\n
+ok	merge-own-wins	what the map has itself wins, wherever the `<<` is	base: &base {a: 1, b: 2}\nfirst:\n  a: own\n  <<: *base\nlast:\n  <<: *base\n  b: own\n		psych lets a `<<` that comes after a key replace it
+ok	merge-list	a list of maps, where an earlier one wins	x: &x {a: 1, b: 1}\ny: &y {b: 2, c: 2}\nz:\n  <<: [*x, *y]\n  d: 4\n
+ok	merge-inline	a map written where it's merged	a:\n  <<: {b: 1}\n  c: 2\n
+ok	merge-flow	inside a `{ }`	base: &base {a: 1}\nmore: {<<: *base, b: 2}\n
+ok	merge-of-merged	what a merged map merged comes too	a: &a {x: 1}\nb: &b\n  <<: *a\n  y: 2\nc:\n  <<: *b\n  z: 3\n
+ok	merge-quoted-is-a-key	a quoted `<<` is a key like any other	a:\n  "<<": 1\n
+not	merge-scalar	`<<` given something that's no map	a:\n  <<: 1\n		psych keeps a `<<` it can't merge as a key
+not	merge-list-of-scalars	or a list of things that are no maps	a:\n  <<: [1, 2]\n		psych keeps a `<<` it can't merge as a key
+not	merge-list-in-list	or a list of lists of maps	a:\n  <<: [[{b: 1}]]\n		psych keeps a `<<` it can't merge as a key
+not	merge-twice	`<<` twice in one map	x: &x {a: 1}\ny: &y {b: 2}\nz:\n  <<: *x\n  <<: *y\n	the other merges both
+# Tags.
+ok	tag-str	`!!str` makes text of anything	- !!str 12\n- !!str true\n- !!str ~\n- !!str\n- !!str 'a'\n
+ok	tag-non-specific	`!` alone makes text too	- ! 12\n		psych reads `! 12` as a number
+ok	tag-int	`!!int`, also on quoted text	- !!int 12\n- !!int "0x1F"\n
+ok	tag-float	`!!float`	- !!float 1.5\n- !!float .inf\n- !!float 1e3\n
+ok	tag-float-on-int	`!!float` on a whole number	- !!float 1\n	the other reads it as text, with a warning
+ok	tag-bool-null	`!!bool` and `!!null`	- !!bool true\n- !!null ~\n- !!null\n	the other reads `!!null` with nothing after it as empty text
+ok	tag-collections	`!!seq` and `!!map`, on block and flow	a: !!seq [1]\nb: !!map {c: 1}\nd: !!seq\n- 1\ne: !!map\n  f: 1\n
+ok	tag-with-anchor	a tag and an anchor in either order	a: !!str &x 1\nb: &y !!str 2\nc: [*x, *y]\n
+ok	tag-in-flow	inside a `[ ]`	[!!str 1, !!int 2]\n
+not	tag-twice	two tags on one thing	a: !!str !!int 1\n
+not	tag-int-on-text	`!!int` on what isn't a whole number	a: !!int abc\n	the other reads it as text, with a warning
+not	tag-bool-on-yes	`!!bool` on `yes`, which isn't one in YAML 1.2	a: !!bool yes\n	the other reads it as text, with a warning
+not	tag-seq-on-map	`!!seq` on a map	a: !!seq {b: 1}\n	the other reads the map, with a warning
+not	tag-str-on-list	`!!str` on a list	a: !!str [1]\n	the other reads the list, with a warning
+not	tag-map-on-nothing	`!!map` on nothing	a: !!map\nb: 1\n	the other reads empty text, with a warning
+not	tag-seq-on-text	`!!seq` on text	a: !!seq b\n	the other reads the text, with a warning
+not	tag-own	a tag of a program's own	a: !thing 1\n	valid YAML: refused here
+not	tag-binary	`!!binary`	a: !!binary aGk=\n	valid YAML: refused here
+not	tag-timestamp	`!!timestamp`	a: !!timestamp 2001-12-14\n	valid YAML: refused here
+not	tag-verbatim	a tag written out in `!< >`	a: !<tag:yaml.org,2002:str> 1\n	valid YAML: refused here
+not	tag-python	a tag that makes an object elsewhere	a: !!python/object/apply:os.system ['true']\n	valid YAML: refused here
+not	tag-on-key	a tag on a key	!!str a: 1\n	valid YAML: refused here
+# What a plain scalar is, by the core schema. Each list is one kind.
+ok	type-null	null	- ~\n- null\n- Null\n- NULL\n-\n
+ok	type-not-null	not null	- nULL\n- nil\n- Nil\n- none\n- None\n- NONE\n- ~~\n- null1\n		psych reads `nULL` as null
+ok	type-bool	flags	- true\n- True\n- TRUE\n- false\n- False\n- FALSE\n
+ok	type-not-bool	not flags: the words YAML 1.1 read as them are text	- yes\n- Yes\n- YES\n- no\n- No\n- NO\n- on\n- On\n- ON\n- off\n- Off\n- OFF\n- y\n- Y\n- n\n- N\n- tRue\n- fALSE\n- truE\n- t\n- f\n		YAML 1.1 reads `yes`, `no`, `on` and `off` as flags, in any capitals
+ok	type-int	whole numbers: decimal with any sign and zeros, `0o` and `0x`	- 0\n- 12\n- -12\n- +12\n- 012\n- -007\n- 0o17\n- 0o0\n- 0x1F\n- 0xff\n- 0xDEADbeef\n- 9223372036854775807\n- -9223372036854775808\n- 0x7FFFFFFFFFFFFFFF\n- 00\n- -0\n		YAML 1.1 reads `012` as eight and two, and `0o17` as text
+ok	type-int-big	past 64 bits, in decimal, a whole number keeps its digits	- 9223372036854775808\n- 123456789012345678901234567890\n
+ok	type-not-int	not whole numbers: other bases and spellings are text	- 0b101\n- 0O17\n- 0X1F\n- -0x1F\n- +0o7\n- 0o8\n- 0x\n- 0o\n- 0xG\n- 1_000\n- 1,000\n- 12a\n- 1 2\n- --1\n- 1-1\n- '-'\n- +\n- 0x1F.5\n		YAML 1.1 reads `0b101`, `-0x1F`, `1_000` and `1,000` as numbers
+ok	type-float	numbers with a point or an exponent	- 1.5\n- -1.5\n- +1.5\n- .5\n- -.5\n- +.5\n- 5.\n- 1e3\n- 1E3\n- 1e+3\n- 1e-3\n- 1.5e3\n- .5e3\n- 5.e3\n- 0.0\n- -0.0\n- 1.0\n- 001.500\n- 1e03\n		YAML 1.1 wants a point in a number with an exponent, so `1e3` is text to it
+ok	type-float-special	the infinities and not-a-number	- .inf\n- .Inf\n- .INF\n- +.inf\n- -.inf\n- -.Inf\n- -.INF\n- .nan\n- .NaN\n- .NAN\n
+ok	type-not-float	not numbers	- .iNf\n- +.nan\n- -.nan\n- .e3\n- e3\n- 1e\n- 1e+\n- 1.2.3\n- 1..2\n- inf\n- nan\n- Infinity\n- NaN\n- .\n- ..\n- 1:30\n- 190:20:30.15\n- 2001-01-01\n- 1.5x\n- 1e3x\n- .5.\n- 1 e3\n		YAML 1.1 reads `.iNf` as infinity, `1:30` in base 60 and `2001-01-01` as a date
+ok	type-keys-are-text	a key is its text as written, whatever it would be as a value	12: a\n1.5: b\nyes: c\n0x1F: d\n	the other makes keys of what they'd be as values, so `0x1F` is the key `31`
+ok	type-in-flow	the same inside `[ ]` and `{ }`	[~, true, 12, 0x1F, 1.5, .inf, yes, no]\n		YAML 1.1 reads `yes` and `no` as flags
+not	type-int-too-big-hex	a `0x` number past 63 bits can't be read	a: 0xFFFFFFFFFFFFFFFFF\n	the other reads it as a float that's lost digits
+# Real mistakes.
+not	mistake-unquoted-colon	a value with `: ` in it wants quotes	title: Sloppy: the language\n
+not	mistake-unbalanced-quote	a quote opened and not closed before the next key	a: 'b\nc: d'e\n
+not	mistake-indent-mixed	one key of a map indented a space less	a:\n   b: 1\n  c: 2\n
+not	mistake-windows-path	a backslash escape in double quotes that isn't one	path: "C:\\Users\\q"\n
+ok	mistake-not-one-windows-path	the same in single quotes, or plain, is fine	a: 'C:\\Users\\q'\nb: C:\\Users\\q\n
+not	mistake-star	a `*` glob without quotes is an alias to nothing	files: *.txt\n
+not	mistake-percent	`%` first	width: %50\n
+not	mistake-brace-template	a template's `{{ }}` without quotes is a map with a map as its key	name: {{ value }}\n	valid YAML: a key that's a map is refused here

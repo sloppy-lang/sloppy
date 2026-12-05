@@ -1,0 +1,7 @@
+<!-- wrong: the url has a title child in the sitemap namespace, which is not declared -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://www.example.com/</loc>
+    <title>Home</title>
+  </url>
+</urlset>

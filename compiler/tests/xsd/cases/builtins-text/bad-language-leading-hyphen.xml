@@ -1,0 +1,4 @@
+<!-- wrong: language: a hyphen with nothing before it -->
+<root xmlns:p="urn:example:p">
+  <language>-en</language>
+</root>

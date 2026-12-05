@@ -1,0 +1,158 @@
+// A path into a request, as `@NewOrder.lines[2].productId`: where a problem that only data could find says it is, written the way decoding writes the ones it finds.
+import std/format { Located }
+import std/http
+import std/json
+import std/time { PlainDate }
+import std/collections { Map }
+
+type ProductId(int)
+type Sku(string)
+type Quantity(int) where self > 0 else Invalid("too_small", "has to be at least 1")
+type NewLine: Marshal = { productId: ProductId, quantity: Quantity, notes: List<string> }
+type Address: Marshal = { street: string, city: string }
+
+// What a client sends has `from` and `to`, and the program calls them something else, so the path is the wire's.
+type StayOnWire: Marshal = { from: PlainDate, to: PlainDate }
+type Stay: Marshal<StayOnWire> = { start: PlainDate, end: PlainDate }
+fn Stay.marshal(self): StayOnWire { return StayOnWire { from: self.start, to: self.end } }
+fn Stay.unmarshal(raw: StayOnWire): Result<Stay> { return Ok(Stay { start: raw.from, end: raw.to }) }
+type Held(StayOnWire): Marshal
+
+type Payment: Marshal =
+  | Card { number: string, expires: PlainDate }
+  | Invoice { reference: string, expires: int }
+  | Voucher(string)
+  | Cash
+type Colour: Marshal =
+  | Red
+  | Green
+type Tree: Marshal = { value: int, left: Tree?, kids: List<Tree> }
+alias Lines = List<NewLine>
+alias Home = Address
+type Sample: Marshal = { at: int, value: int }
+type Stamped: Marshal = { taken: int }
+fn Stamped.at(taken: int): Stamped { return Stamped { taken } }
+type Holds: Marshal = { stamped: Stamped, sample: Sample }
+
+type NewOrder: Marshal = {
+  shipTo: int,
+  lines: List<NewLine>,
+  shipping: Address,
+  billing: Address?,
+  home: Home,
+  stay: Stay,
+  held: Held,
+  prices: Map<string, int>,
+  bySku: Map<Sku, List<NewLine>>,
+  grid: List<List<NewLine>>,
+  maybe: List<NewLine?>,
+  payment: Payment,
+  tree: Tree,
+  aliased: Lines,
+  type: string,
+}
+
+fn both<Root>(problem: format.ProblemIn<Root>): string {
+  return "${problem.render().fields.join(" ")} | ${problem.render(pathForm: .Pointer).fields.join(" ")}"
+}
+
+fn where<Root, T>(at: Located<Root, T>): string { return both(format.problemAt(at, "x", "y")) }
+
+// A check of something that's in a request twice says where in an `Address`, and whoever asked says where that address is.
+fn checkAddress(address: Address): format.FoundIn<Address> {
+  let problems = format.ProblemsIn.none()
+  if address.city == "Atlantis" { problems.add(@Address.city, "unknown_city", "there's no such city") }
+  if address.street.isEmpty() { problems.add(@Address.street, "no_street", "has to say a street") }
+  return problems.freeze()
+}
+
+fn resolve(known: List<int>, order: NewOrder): Result<NewOrder, format.FoundIn<NewOrder>> {
+  let problems = format.ProblemsIn.none()
+  for i, line in order.lines {
+    if !known.contains(line.productId.value) { problems.add(@NewOrder.lines[i].productId, "unknown_product", "there's no such product") }
+  }
+  problems.concat(checkAddress(order.shipping).under(@NewOrder.shipping))
+  if let billing = order.billing { problems.concat(checkAddress(billing).under(@NewOrder.billing)) }
+  return problems.orOk(order)
+}
+
+let ORDER = `{"shipTo":1,"lines":[{"productId":1,"quantity":1,"notes":[]},{"productId":9,"quantity":2,"notes":[]}],"shipping":{"street":"","city":"Atlantis"},"billing":{"street":"1 High St","city":"Atlantis"},"home":{"street":"a","city":"b"},"stay":{"from":"2026-02-01","to":"2026-02-03"},"held":{"from":"2026-02-01","to":"2026-02-03"},"prices":{},"bySku":{},"grid":[],"maybe":[],"payment":{"type":"Cash"},"tree":{"value":1,"kids":[]},"aliased":[],"type":"x"}`
+
+fn said(found: format.Problems): string { return found.problems.map(p => "${p.code} ${p.fields.join(" ")}".trim()).join("; ") }
+
+fn main() {
+  print(where(@NewOrder.shipTo)) // expect: shipTo | /shipTo
+  print(where(@NewOrder.lines[2].productId)) // expect: lines[2].productId | /lines/2/productId
+  print(where(@NewOrder.lines[2])) // expect: lines[2] | /lines/2
+  print(where(@NewOrder.lines)) // expect: lines | /lines
+  print(where(@NewOrder.lines[2].notes[1])) // expect: lines[2].notes[1] | /lines/2/notes/1
+  print(where(@NewOrder.shipping.city)) // expect: shipping.city | /shipping/city
+  print(where(@NewOrder.billing.city)) // expect: billing.city | /billing/city
+  print(where(@NewOrder.home.street)) // expect: home.street | /home/street
+  print(where(@NewOrder.stay.from)) // expect: stay.from | /stay/from
+  print(where(@NewOrder.held.to)) // expect: held.to | /held/to
+  print(where(@Stay.to)) // expect: to | /to
+  print(where(@NewOrder.prices["a.b"])) // expect: prices["a.b"] | /prices/a.b
+  print(where(@NewOrder.prices["it's"])) // expect: prices["it's"] | /prices/it's
+  print(where(@NewOrder.prices["a/b~c"])) // expect: prices["a/b~c"] | /prices/a~1b~0c
+  print(where(@NewOrder.bySku[Sku("A-1")][3].quantity)) // expect: bySku["A-1"][3].quantity | /bySku/A-1/3/quantity
+  print(where(@NewOrder.grid[1][2].quantity)) // expect: grid[1][2].quantity | /grid/1/2/quantity
+  print(where(@NewOrder.maybe[4].quantity)) // expect: maybe[4].quantity | /maybe/4/quantity
+  print(where(@NewOrder.payment)) // expect: payment | /payment
+  print(where(@NewOrder.payment.type)) // expect: payment.type | /payment/type
+  print(where(@NewOrder.payment.number)) // expect: payment.number | /payment/number
+  print(where(@NewOrder.payment.reference)) // expect: payment.reference | /payment/reference
+  print(where(@NewOrder.payment.expires)) // expect: payment.expires | /payment/expires
+  print(where(@NewOrder.payment.value)) // expect: payment.value | /payment/value
+  print(where(@NewOrder.tree.left.left.kids[3].value)) // expect: tree.left.left.kids[3].value | /tree/left/left/kids/3/value
+  print(where(@NewOrder.aliased)) // expect: aliased | /aliased
+  print(where(@NewOrder.type)) // expect: type | /type
+  print("[${where(@NewOrder)}]") // expect: [ | ]
+
+  // `at` is a name like any other: a field, or a type's own function.
+  print(where(@Sample.at)) // expect: at | /at
+  print(where(@Holds.stamped.taken)) // expect: stamped.taken | /stamped/taken
+  print("${Stamped.at(3).taken}") // expect: 3
+
+  // Somewhere else to stand, for a path and for a problem.
+  print(where(@Address.city.under(@NewOrder.billing))) // expect: billing.city | /billing/city
+  print(where(@NewLine.quantity.under(@NewOrder.grid[0][1]))) // expect: grid[0][1].quantity | /grid/0/1/quantity
+  print(both(format.problemAt(@Address.city, "x", "y").under(@NewOrder.shipping))) // expect: shipping.city | /shipping/city
+  print(both(format.problemAt(@NewOrder.shipTo, "x", "y").also(@NewOrder.lines[0].productId))) // expect: shipTo lines[0].productId | /shipTo /lines/0/productId
+  // What a type is on the wire is where its paths go, and the path to one still leads to the type itself, so its own problems go under it.
+  let backwards = format.ProblemsIn.none<Stay>()
+  backwards.add(@Stay.to, "backwards", "has to end after it starts")
+  print(said(backwards.freeze().under(@NewOrder.stay).render())) // expect: backwards stay.to
+  let elsewhere = format.ProblemsIn.none<Address>()
+  elsewhere.addProblem(format.problemAt(@Address.city, "c", "d"))
+  print(said(elsewhere.freeze().under(@NewOrder.home).render())) // expect: c home.city
+
+  let order = json.decode<NewOrder>(ORDER).expect("it's valid")
+  let found = match resolve([1], order) {
+    Ok(_) => format.ProblemsIn.none<NewOrder>().freeze()
+    Err(found) => found
+  }
+  print(said(found.render())) // expect: unknown_product lines[1].productId; unknown_city shipping.city; no_street shipping.street; unknown_city billing.city
+  print(said(found.render(pathForm: .Pointer))) // expect: unknown_product /lines/1/productId; unknown_city /shipping/city; no_street /shipping/street; unknown_city /billing/city
+  print("${found}") // expect: lines[1].productId: there's no such product; shipping.city: there's no such city; shipping.street: has to say a street; billing.city: there's no such city
+  print(resolve([1, 9], order with { shipping: Address { street: "a", city: "b" }, billing: None }).isOk().toString()) // expect: true
+
+  // What decoding finds and what a path says are written by the same code, so they can't differ: each of these is the same place said both ways.
+  let bad = ORDER.replace(`"productId":9`, `"productId":"x"`).replace(`"to":"2026-02-03"},"held"`, `"to":7},"held"`)
+  let decoded = match json.decode<NewOrder>(bad) {
+    Ok(_) => ""
+    Err(problems) => problems.problems.map(p => p.fields.join(" ")).join("; ")
+  }
+  print(decoded) // expect: lines[1].productId; stay.to
+  print("${format.problemAt(@NewOrder.lines[1].productId, "x", "y").render().fields.join(" ")}; ${format.problemAt(@NewOrder.stay.to, "x", "y").render().fields.join(" ")}") // expect: lines[1].productId; stay.to
+
+  // A route that returns them is a 400 in the shape decoding's are, written the way its server was asked to.
+  let tell = (pathForm: format.PathForm): string => {
+    let app = http.api(pathForm: pathForm).post<Body = NewOrder>("/orders", req => resolve([1], req.body)).app
+    let response = app.handle(http.request("POST", "/orders", body: ORDER))
+    return "${response.status} ${response.body}"
+  }
+  print(tell(.Accessor).contains(`"code":"invalid_request","problems":[{"fields":["lines[1].productId"],"code":"unknown_product","message":"there's no such product"}`).toString()) // expect: true
+  print(tell(.Accessor).startsWith("400 ").toString()) // expect: true
+  print(tell(.Pointer).contains(`{"fields":["/shipping/city"],"code":"unknown_city"`).toString()) // expect: true
+}

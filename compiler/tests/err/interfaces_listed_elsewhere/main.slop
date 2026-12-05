@@ -1,0 +1,12 @@
+// Only the package that declares an interface lists types for it. Anywhere else, a type of one value that says it's one wraps what isn't.
+import text
+
+interface text.Shown for string { fn toString(self): string } // error: only the package that declares `text.Shown` can say which types are one
+
+type Words(string): text.Shown
+
+fn main() {
+  print(text.show(5))
+  print(text.show(Words("words")))
+  print(text.show("words")) // error: List it where `text.Shown` is declared: `interface Shown for string`.
+}

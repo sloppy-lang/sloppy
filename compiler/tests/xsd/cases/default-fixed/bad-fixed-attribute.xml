@@ -1,0 +1,4 @@
+<!-- wrong: unit is mm, and it is fixed to cm -->
+<settings>
+  <size unit="mm"/>
+</settings>

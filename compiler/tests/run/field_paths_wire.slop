@@ -1,0 +1,66 @@
+// A path goes the way a type is on the wire, which a type doesn't have to say. A record that goes field by field without `: Marshal` has paths
+// like any other, and one that's on the wire as a view has the view's keys: renamed, quoted, or a method's. A path to a record that goes
+// through a view is still a path to that record, so its own problems go under it, and a step into the view leads to the view's field.
+import std/format { Located, FieldPath }
+import std/json
+import std/collections { Map }
+
+type Simple = { a: int, inner: Inner }
+type Inner = { b: string, many: List<Inner> }
+type UpdateSimple = changes Simple { a, inner { b } }
+
+type Plain: Marshal<PlainOut> = { inner: int, key: string, hidden: string }
+fn Plain.label(self): string { return "${self.key}!" }
+type PlainOut = view Plain { inner, shown = key, "the-label" = label }
+type PlainHolder = { plain: Plain, plains: List<Plain> }
+
+type Event = { userId: int, kind: string }
+type EventOut = view Event { "user-id" = userId, kind }
+
+type Box<T> = { value: T, label: string }
+type BoxOut<T> = view Box<T> { value, "the-label" = label }
+type Shelf<T>: Marshal<ShelfOut<T>> = { boxes: List<Box<T>>, n: int }
+type ShelfOut<T> = view Shelf<T> { boxes: BoxOut<T>, count = n }
+
+fn where<Root, T>(at: Located<Root, T>): string {
+  let problem = format.problemAt(at, "x", "y")
+  return "${problem.render().fields.join(" ")} | ${problem.render(pathForm: .Pointer).fields.join(" ")}"
+}
+
+fn checkPlain(plain: Plain): format.FoundIn<Plain> {
+  let problems = format.ProblemsIn.none<Plain>()
+  if plain.key.isEmpty() { problems.add(@.shown, "blank", "has to say something") }
+  return problems.freeze()
+}
+
+fn main() {
+  print(where(@Simple.a)) // expect: a | /a
+  print(where(@Simple.inner.many[3].b)) // expect: inner.many[3].b | /inner/many/3/b
+
+  print(where(@PlainHolder.plain.shown)) // expect: plain.shown | /plain/shown
+  print(where(@PlainHolder.plains[1].inner)) // expect: plains[1].inner | /plains/1/inner
+  print(where(@PlainHolder.plain.label)) // expect: plain["the-label"] | /plain/the-label
+  print(where(@PlainOut.shown)) // expect: shown | /shown
+  print(where(@Plain.shown)) // expect: shown | /shown
+  let shown: FieldPath<PlainHolder, string> = @PlainHolder.plain.shown
+  print(where(shown)) // expect: plain.shown | /plain/shown
+  print(where(@EventOut.userId)) // expect: ["user-id"] | /user-id
+  print(json.encode(checkPlain(Plain { inner: 1, key: "", hidden: "h" }).under(@PlainHolder.plains[0]).render())) // expect: {"problems":[{"fields":["plains[0].shown"],"code":"blank","message":"has to say something"}]}
+
+  // Generic views, written and through a record that's on the wire as one.
+  print(where(@BoxOut<int>.label)) // expect: ["the-label"] | /the-label
+  print(where(@Shelf<Simple>.boxes[0].value.inner.b)) // expect: boxes[0].value.inner.b | /boxes/0/value/inner/b
+  print(where(@Shelf<int>.count)) // expect: count | /count
+  print(where(@ShelfOut<int>.boxes[2].label)) // expect: boxes[2]["the-label"] | /boxes/2/the-label
+
+  // A list or a map sent whole, and a change, whose field is reached as if it were set.
+  print(where(@List<Simple>[1].inner.b)) // expect: [1].inner.b | /1/inner/b
+  print(where(@Map<string, Simple>["x y"].a)) // expect: ["x y"].a | /x y/a
+  print(where(@UpdateSimple.a)) // expect: a | /a
+  print(where(@UpdateSimple.inner.b)) // expect: inner.b | /inner/b
+
+  // A format respells a name, and leaves a key that isn't one as it's written.
+  let snake = json.format(casing: .SnakeCase)
+  print(format.problemAt(@PlainHolder.plain.label, "x", "y").render(casing: snake.casing).fields.join(" ")) // expect: plain["the-label"]
+  print(format.problemAt(@Simple.inner.many[0].b, "x", "y").render(casing: snake.casing).fields.join(" ")) // expect: inner.many[0].b
+}

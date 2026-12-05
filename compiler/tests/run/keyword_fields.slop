@@ -1,0 +1,90 @@
+import std/sql { Db, DbError }
+
+// A keyword is only a keyword where a statement or expression could use it, so a field can have that name.
+schema sqlite {
+  create table words (id integer primary key, type text not null, "match" text, fn text not null);
+  create table "if" (id integer primary key, type integer not null);
+}
+
+type Kind(int)
+column if .type: Kind
+
+type Event = { type: string, fn: int, var: bool, match: string? }
+mutable type Box = { var type: int, var var: int }
+
+type Shape =
+  | Tagged { type: string, in: int }
+  | Plain
+
+fn add(db: Db) {
+  return db.sql { insert into words (type, "match", fn) values ('noun', null, 'f') returning * }
+}
+
+fn all(db: Db) {
+  return db.sql { select * from words }
+}
+
+fn kinds(db: Db) {
+  return db.sql { select * from "if" }
+}
+
+type Word = { type: string, fn: string }
+
+fn named(db: Db) {
+  return db.sql<Word> { select type, fn from words }
+}
+
+fn main() {
+  let e = Event { type: "click", fn: 1, var: true, match: None }
+  print(e.type) // expect: click
+  print("${e.fn} ${e.var}") // expect: 1 true
+  print("${e}") // expect: Event { type: "click", fn: 1, var: true, match: None }
+
+  let later = e with { type: "key", match: Some("m") }
+  print(later.type) // expect: key
+  print(later.match ?? "-") // expect: m
+  let maybe: Event? = Some(later)
+  print(maybe?.type ?? "-") // expect: key
+
+  // `type` here comes from a field, and fills in the field of that name.
+  let copied = Event { later.type, fn: 2, var: false, match: None }
+  print(copied.type) // expect: key
+
+  let box = Box { type: 1, var: 2 }
+  box.type = 3
+  box.var += 1
+  print("${box.type} ${box.var}") // expect: 3 3
+
+  let shape: Shape = .Tagged { type: "t", in: 4 }
+  match shape {
+    .Tagged { type: t, in: n } => print("${t} ${n}") // expect: t 4
+    .Plain => print("plain")
+  }
+
+  let db = match Db.open(":memory:") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match db.migrate() {
+    Ok(_) => {}
+    Err(e) => panic(e.message)
+  }
+  match run(db) {
+    Ok(_) => {}
+    Err(e) => panic(e.message)
+  }
+}
+
+// After `main`, since its output comes after the rest.
+fn run(db: Db): Result<void, DbError> {
+  let row = try add(db)
+  print("${row.id} ${row.type} ${row.match ?? "-"} ${row.fn}") // expect: 1 noun - f
+  for r in try all(db) {
+    print(r.type) // expect: noun
+  }
+  for w in try named(db) {
+    print("${w.type} ${w.fn}") // expect: noun f
+  }
+  print("${(try kinds(db)).length}") // expect: 0
+  return Ok()
+}

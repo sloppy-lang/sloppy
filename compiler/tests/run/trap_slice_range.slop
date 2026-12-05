@@ -1,0 +1,6 @@
+// A slice past the end is a bug, not an empty string.
+fn main() {
+  print("abc".slice(1, to: 4))
+}
+// expect-exit: 101
+// expect-stderr: slice(1, 4) is out of range

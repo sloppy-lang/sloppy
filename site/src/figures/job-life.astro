@@ -1,0 +1,50 @@
+---
+// jobs.mdx, after the dead jobs: the states of a job's row, `queue_job.state`. From lib/queue.slop: `enqueue` (`after:` is `run_at`, a
+// `key:` already there adds nothing), the claim in queue_sqlite.slop and queue_postgres.slop, `handleAndFinish` (done, as the
+// transaction's last statement), `settle` (pending at a later `run_at`, or dead with no retries left), `recover` (a lease 5 minutes old is
+// settled as a failure), `retry`, `cancel` (now from pending or dead, and a running job once it stops) and `purge`. `worker` has the
+// 30 second beat and the 5 minute lease.
+import Arrow from "./Arrow.astro";
+import Box from "./Box.astro";
+import T from "./T.astro";
+---
+<g transform="translate(0 -24)">
+
+{/* Into the table, inside the caller's transaction. */}
+<Arrow points={[[0, 130], [176, 130]]} />
+<T x={0} y={120} text="`enqueue`" />
+<T x={0} y={152} text={"in the caller's\ntransaction;\n`after:` sets `run_at`;\na `key:` that's there\nadds nothing"} kind="muted" />
+
+{/* The three states a job usually passes through. */}
+<Box x={180} y={114} w={110} h={32} text="`pending`" />
+<Box x={400} y={114} w={110} h={32} text="`running`" />
+<Box x={600} y={114} w={100} h={32} text="`done`" />
+
+<Arrow points={[[290, 130], [396, 130]]} />
+<T x={343} y={122} text="due: claimed" anchor="middle" />
+<T x={343} y={164} text={"a heartbeat every 30 s,\na lease of 5 minutes"} anchor="middle" kind="muted" />
+<Arrow points={[[510, 130], [596, 130]]} />
+<T x={553} y={122} text="`Ok`" anchor="middle" />
+<T x={650} y={164} text={"in the handler's\ntransaction"} anchor="middle" kind="muted" />
+
+{/* Back to waiting after a failure with retries left, or a lease that ran out. */}
+<Arrow points={[[455, 114], [455, 72], [235, 72], [235, 110]]} />
+<T x={345} y={46} text="an `Err` with retries left, at a later `run_at`," anchor="middle" />
+<T x={345} y={64} text="or a lease that ran out (`recover`)" anchor="middle" />
+
+{/* Out of retries. */}
+<Box x={400} y={244} w={110} h={32} text="`dead`" />
+<Arrow points={[[455, 146], [455, 240]]} />
+<T x={447} y={216} text="an `Err`, none left" anchor="end" />
+<T x={455} y={298} text="`queue.dead` lists it" anchor="middle" kind="muted" />
+<Arrow points={[[400, 260], [260, 260], [260, 150]]} />
+<T x={268} y={240} text="`queue.retry`" />
+
+{/* Stopped, and gone. */}
+<Box x={180} y={326} w={110} h={32} text="`cancelled`" />
+<Arrow points={[[200, 146], [200, 322]]} />
+<T x={192} y={262} text="`queue.cancel`" anchor="end" />
+<T x={192} y={280} text={"also from `dead`, and\n`running` once it stops"} anchor="end" kind="muted" />
+<T x={235} y={380} text="`queue.purge` deletes" anchor="middle" kind="muted" />
+<T x={696} y={210} text="`queue.purge` deletes" anchor="end" kind="muted" />
+</g>

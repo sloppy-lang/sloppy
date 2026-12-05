@@ -1,0 +1,4 @@
+<!-- wrong: base64-range: five bytes where at most four are allowed -->
+<root>
+  <base64-range>QUJDREU=</base64-range>
+</root>

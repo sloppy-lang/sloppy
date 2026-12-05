@@ -1,0 +1,26 @@
+fn work(n: int): int {
+  var x = 0
+  for i in 0..n { x = x +% i }
+  return x
+}
+
+// What another core does takes no time on the test's clock, so a sleep beside it ends after it, whatever it takes for real.
+sim test "s.parallel" {
+  let order: Channel<string> = Channel.bounded(2)
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(1))
+      order.send("slept")
+    })
+    let t = s.parallel(() => work(2000000))
+    assert t.wait() > 0
+    order.send("waited")
+  }
+  print("${order.recv() ?? ""} ${order.recv() ?? ""}")
+}
+
+sim test "parallelMap" {
+  let xs = [1, 2, 3, 4].parallelMap(x => work(x * 100000))
+  assert xs.length == 4
+  print("mapped ${xs.length}")
+}

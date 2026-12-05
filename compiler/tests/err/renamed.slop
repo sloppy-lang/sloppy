@@ -1,0 +1,72 @@
+// What a program that still writes a standard library's old names is told: each says what it's called now, and `src/fix_test.odin` has `sloppy fix`
+// write the ones it can.
+import std/archive
+import std/crypto
+import std/decimal { Decimal }
+import std/fetch
+import std/grpc
+import std/http
+import std/xml
+import std/fs
+
+type Item = { name: string }
+
+fn encodings(data: Bytes) {
+  let _ = crypto.hex(data) // error: It's `bytes.toHex()` now, a method of `Bytes`. Text goes through `text.toBytes()` first.
+  let _ = crypto.base64(data) // error: It's `bytes.toBase64()` now
+  let _ = crypto.base64url(data) // error: It's `bytes.toBase64(url: true, padding: false)` now
+  let _ = crypto.base32(data) // error: It's `bytes.toBase32()` now
+  let _ = crypto.fromHex("00") // error: It's `Bytes.fromHex` now.
+  let _ = crypto.fromBase64("AA==") // error: It's `Bytes.fromBase64` now.
+  let _ = crypto.fromBase64url("AA") // error: It's `Bytes.fromBase64(text, url: true)` now.
+  let _ = crypto.fromBase32("AA======") // error: It's `Bytes.fromBase32` now.
+}
+
+fn why(): crypto.BadEncoding? { // error: It's `Error` now.
+  return None
+}
+
+fn signing() {
+  let _ = crypto.Algorithm.Es256 // error: It's `crypto.Algorithm.ES256` now.
+  let _: crypto.Algorithm = .Ps256 // error: It's `.PS256` now.
+}
+
+fn files() {
+  let _ = fs.delete("x") // error: It's `fs.remove` now.
+  let _ = fs.tempDir(prefix: "a.") // error: It's `fs.createTempDir` now.
+  let _ = fs.tempFile() // error: It's `fs.createTempFile` now.
+}
+
+fn text() {
+  let _ = "abc".removePrefix("a") // error: It's `.stripPrefix` now.
+  let _ = "abc".removeSuffix("c") // error: It's `.stripSuffix` now.
+  let _ = "abc".trimPrefix("a") // error: Write `.stripPrefix(...)`.
+}
+
+fn rounding(d: Decimal) {
+  let _ = d.round(1, mode: .HalfEven) // error: It's `rounding:` now.
+}
+
+fn statuses() {
+  let _ = grpc.Status.of(5) // error: It's `grpc.Status.fromCode` now.
+  let _ = grpc.Status.NotFound.number() // error: It's `.code` now.
+}
+
+fn forms(data: Bytes) {
+  let _ = fetch.file("a", "b") // error: It's `fetch.formFile` now.
+  let _ = fetch.field("a", "b") // error: It's `fetch.formField` now.
+  let _ = fetch.fileBytes("a", data, "c") // error: It's `fetch.formBytes` now.
+}
+
+fn shapes() {
+  let shape = xml.shape<Item>(root: "item")
+  let _ = shape.write(Item { name: "x" }) // error: It's `.toElement` now.
+  let _ = shape.read(xml.element("item")) // error: It's `.fromElement` now.
+}
+
+fn servers(app: http.HttpApp, limits: http.HttpLimits, h2: http.Http2App) { // error: It's `http.App` now. // error: It's `http.Limits` now. // error: It's `http.Http2` now.
+  let _ = archive.now() // error: `archive` has nothing public called `now`
+  let _ = http.html("<p>hi</p>") // error: It's `http.rawHtml` now.
+}
+
+fn main() {}

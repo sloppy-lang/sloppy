@@ -1,0 +1,71 @@
+// `..` stops before its end and `..=` includes it, in a loop and in a pattern, and neither goes past the largest `int`.
+fn sized(n: int): string {
+  return match n {
+    0 => "none"
+    1..=9 => "a few"
+    10..=99 => "some"
+    -9..=-1 => "owed"
+    _ => "lots"
+  }
+}
+
+fn kind(c: Char): string {
+  return match c {
+    'a'..='z' | 'A'..='Z' => "letter"
+    '0'..='9' => "digit"
+    _ => "other"
+  }
+}
+
+// Ranges that cover every value of a small whole number need no `_`.
+fn half(b: u8): int {
+  return match b {
+    0..=127 => 0
+    128..=0xFF => 1
+  }
+}
+
+fn sign(n: i8): int {
+  return match n {
+    -128..=-1 => -1
+    0 => 0
+    1..=127 => 1
+  }
+}
+
+fn main() {
+  print("${half(u8(5))} ${half(u8(200))} ${sign(i8(-3))} ${sign(i8(0))} ${sign(i8(9))}") // expect: 0 1 -1 0 1
+  var below = 0
+  for i in 0..4 { below += i }
+  var upTo = 0
+  for i in 0..=4 { upTo += i }
+  print("${below} ${upTo}") // expect: 6 10
+  var none = 0
+  for _ in 5..=4 { none += 1 }
+  var one = 0
+  for _ in 4..=4 { one += 1 }
+  print("${none} ${one}") // expect: 0 1
+  let top = 9223372036854775807
+  var last = 0
+  var steps = 0
+  for i in top - 2..=top {
+    last = i
+    steps += 1
+    if steps > 5 { break }
+  }
+  print("${steps} ${last == top}") // expect: 3 true
+  var skipped = 0
+  for i in 0..=5 {
+    if i % 2 == 0 { continue }
+    skipped += i
+  }
+  print("${skipped}") // expect: 9
+  print("${sized(0)} ${sized(9)} ${sized(10)} ${sized(-3)} ${sized(100)}") // expect: none a few some owed lots
+  print("${kind('q')} ${kind('Q')} ${kind('7')} ${kind('-')}") // expect: letter letter digit other
+  print("${5 is 1..=5} ${6 is 1..=5}") // expect: true false
+  var r = 17
+  r %= 5
+  var f = 7.5
+  f %= 2.0
+  print("${r} ${f}") // expect: 2 1.5
+}

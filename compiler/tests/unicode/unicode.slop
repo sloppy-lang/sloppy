@@ -1,0 +1,147 @@
+// What the prelude does with Unicode text, beside conform.slop's runs of the UCD's own tests: case, with SpecialCasing.txt's entries, folding, trim,
+// Char's questions, and `ascii:`, which must not change what isn't ASCII.
+import std/time { Now }
+
+test "lower and upper follow Unicode's full mappings" {
+  cases {
+    text           | lower          | upper
+    "Hello, World" | "hello, world" | "HELLO, WORLD"
+    "Straße"       | "straße"       | "STRASSE"
+    "ŉ"            | "ŉ"            | "ʼN"
+    "\u{1f0}"      | "\u{1f0}"      | "J\u{30c}"
+    "\u{390}"      | "\u{390}"      | "\u{399}\u{308}\u{301}"
+    "ﬀ ﬃ ﬆ"        | "ﬀ ﬃ ﬆ"        | "FF FFI ST"
+    "İ"            | "i̇"           | "İ"
+    "ᾳ"            | "ᾳ"            | "ΑΙ"
+    "ᾼ"            | "ᾳ"            | "ΑΙ"
+    "Ǆ ǅ ǆ"        | "ǆ ǆ ǆ"        | "Ǆ Ǆ Ǆ"
+    "ÀÉÎÕÜ"        | "àéîõü"        | "ÀÉÎÕÜ"
+    "Ꭰ ꭰ"          | "ꭰ ꭰ"          | "Ꭰ Ꭰ"
+    "𐐀 𐐨"          | "𐐨 𐐨"          | "𐐀 𐐀"
+    "ẞ"            | "ß"            | "ẞ"
+    "Ⱥ"            | "ⱥ"            | "Ⱥ"
+    ""             | ""             | ""
+  }
+  assert text.lower() == lower
+  assert text.upper() == upper
+}
+
+test "a capital sigma that ends a word lowers to a final sigma" {
+  cases {
+    text         | lower
+    "ΟΔΟΣ"       | "οδος"
+    "ΟΔΟΣ ΟΔΟΣ." | "οδος οδος."
+    "ΣΑΣ"        | "σας"
+    "Σ"          | "σ"
+    "ΑΣ'Α"       | "ασ'α"
+    "ΑΣ'"        | "ας'"
+    "Α\u{301}Σ"  | "α\u{301}ς"
+    "ΑΣ\u{301}"  | "ας\u{301}"
+    " Σ "        | " σ "
+  }
+  assert text.lower() == lower
+}
+
+test "no language's own rules" {
+  assert "I".lower() == "i"
+  assert "i".upper() == "I"
+  assert "ı".upper() == "I"
+  assert "İ".lower() == "i\u{307}"
+}
+
+test "folding compares without case" {
+  cases {
+    a               | b          | same
+    "Straße"        | "STRASSE"  | true
+    "ẞ"             | "ss"       | true
+    "ΣΑΣ"           | "σας"      | true
+    "\u{212A}elvin" | "kelvin"   | true
+    "ǅ"             | "ǆ"        | true
+    "ﬁ"             | "FI"       | true
+    "Hello"         | "hELLO"    | true
+    "Hello"         | "Hell"     | false
+    "a"             | "b"        | false
+    "é"             | "e\u{301}" | false
+    ""              | ""         | true
+  }
+  assert a.equalsIgnoringCase(b) == same
+  assert (a.caseFold() == b.caseFold()) == same
+}
+
+test "caseFold" {
+  assert "Straße".caseFold() == "strasse"
+  assert "ΣΑΣ ς".caseFold() == "σασ σ"
+  assert "HELLO".caseFold() == "hello"
+}
+
+test "`ascii:` only changes ASCII" {
+  assert "Straße ÉÉ".upper(ascii: true) == "STRAßE ÉÉ"
+  assert "ÉÉ Hi \u{212A}".lower(ascii: true) == "ÉÉ hi \u{212A}"
+  assert "\u{a0} x\u{a0}".trim(ascii: true) == "\u{a0} x\u{a0}"
+  assert " \t\n\u{b}\u{c}\rx \r\n".trim(ascii: true) == "x"
+  assert "  x ".trimStart(ascii: true) == "x "
+  assert "  x ".trimEnd(ascii: true) == "  x"
+}
+
+test "trim takes off White_Space" {
+  assert "\u{a0}\u{3000} hi\u{2028}\u{85}\t".trim() == "hi"
+  assert "\u{a0}x\u{a0}".trimStart() == "x\u{a0}"
+  assert "\u{a0}x\u{a0}".trimEnd() == "\u{a0}x"
+  assert "\u{200b}x\u{200b}".trim() == "\u{200b}x\u{200b}"
+  assert "é ".trim() == "é"
+  assert " ".trim() == ""
+  assert "plain".trim() == "plain"
+}
+
+test "Char's questions" {
+  assert '٣'.isDigit() && !'٣'.isAsciiDigit() && !'²'.isDigit() && '7'.isDigit()
+  assert 'é'.isLetter() && '中'.isLetter() && !'٣'.isLetter() && !'-'.isLetter()
+  assert 'É'.isUpper() && !'É'.isLower() && 'ß'.isLower() && !'中'.isUpper() && !'中'.isLower()
+  assert '٣'.isAlphanumeric() && 'x'.isAlphanumeric() && !'!'.isAlphanumeric()
+  assert '\u{a0}'.isWhitespace() && !'\u{a0}'.isAsciiWhitespace() && '\u{c}'.isAsciiWhitespace()
+  assert 'é'.upper() == 'É' && 'Σ'.lower() == 'σ' && 'ß'.upper() == 'ß' && 'ǅ'.lower() == 'ǆ'
+  assert 'é'.upper(ascii: true) == 'é' && 'q'.upper(ascii: true) == 'Q'
+}
+
+test "normalize" {
+  assert "e\u{301}".normalize(.NFC) == "é"
+  assert "é".normalize(.NFD) == "e\u{301}"
+  assert "ﬁ²".normalize(.NFKC) == "fi2"
+  assert "한".normalize(.NFD) == "\u{1112}\u{1161}\u{11ab}"
+  assert "\u{1112}\u{1161}\u{11ab}".normalize(.NFC) == "한"
+  assert "a\u{323}\u{302}".normalize(.NFC) == "ậ"
+  assert "plain".normalize(.NFD) == "plain"
+}
+
+// A run of marks longer than real text has is sorted another way, which has to give the same answer: by class, and in order among equals.
+test "normalize sorts a long run of marks as a short one" {
+  for n in [1, 7, 8, 9, 40, 1000] {
+    // Classes 230, 220, 230 and 202, so the two of class 230 have to stay in the order they came.
+    let marks = "\u{301}\u{316}\u{300}\u{327}".repeat(n)
+    let sorted = "${"\u{327}".repeat(n)}${"\u{316}".repeat(n)}${"\u{301}\u{300}".repeat(n)}"
+    assert "x${marks}y".normalize(.NFD) == "x${sorted}y"
+    assert "${marks}".normalize(.NFKD) == sorted
+    // The first acute joins the `a`, as nothing of its class comes between them.
+    assert "a${marks}".normalize(.NFC) == "á${"\u{327}".repeat(n)}${"\u{316}".repeat(n)}\u{300}${"\u{301}\u{300}".repeat(n - 1)}"
+  }
+}
+
+// The time grows with the length of a run of marks, not its square: 400,000 marks took about 15 seconds before.
+test "normalize takes time in line with a long run of marks" {
+  let text = "a${"\u{301}\u{316}".repeat(200000)}"
+  let started = Now.instant()
+  let nfd = text.normalize(.NFD)
+  let took = Now.instant().since(started)
+  assert nfd == "a${"\u{316}".repeat(200000)}${"\u{301}".repeat(200000)}"
+  assert took < Duration.seconds(2)
+}
+
+test "graphemes" {
+  let seen = MutList.empty()
+  for at, g in "🇳🇴e\u{301}x\r\n👩‍👩‍👧".graphemes() { seen.push("${at}:${g}") }
+  assert seen.freeze() == ["0:🇳🇴", "8:e\u{301}", "11:x", "12:\r\n", "14:👩‍👩‍👧"]
+  assert "🇳🇴🇳🇴🇳".graphemes().count() == 3
+  assert "".graphemes().count() == 0
+  assert "क्षि".graphemes().count() == 1
+  assert "abc".graphemes(from: 1).toList() == ["b", "c"]
+}

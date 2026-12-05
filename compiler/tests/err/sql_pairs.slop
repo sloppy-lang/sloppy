@@ -1,0 +1,29 @@
+// Pairs that can't be, each said at the binding with what to write, and a `${m}` whose columns turn out to be another table's.
+import std/money { Money, Currency }
+import std/time { ZonedDateTime }
+import std/sql { Db }
+
+schema {
+  create table priced (id int primary key, price numeric(19, 4) not null, price_ccy char(3) not null, size_width int not null, size_height int not null,
+    due_at timestamptz not null);
+  create table plain (id int primary key, total_amount numeric(19, 4) not null, total_currency char(3) not null);
+  create table copied (id int primary key, total_amount numeric(19, 4) not null, total_currency char(3) not null);
+}
+
+type Size = { width: string, height: string }
+type Loose = { width: int, height: int? }
+
+column priced.total: Money // error `total`: `priced` has no column named `total`, nor `total_amount` or `total_currency` for a `Money`'s parts
+column priced.price: Money { amout: price, currency: price_ccy } // error `amout`: `Money` has no part called `amout`
+column priced.size: Size // error `Size`: `Size.width` is `string`, and `priced.size_width` is `integer`
+column priced.loose: Loose // error `Loose`: `Loose.height` can be missing, and what's in two columns can't be missing in part
+column priced.due: ZonedDateTime // error `due`: `priced` has no column `due_zone`, which `due` would be in as a `ZonedDateTime`
+column priced.id: Currency { amount: price } // error `Currency`: `Currency` has no parts to put in columns of their own
+column plain.total: Money
+
+// `${m}` stands for the columns of `plain.total`, which these, of another table, aren't.
+fn other(db: Db, m: Money) {
+  return db.sql { select id from copied where (total_amount, total_currency) = ${m} } // error: this stands for `plain.total`, a `Money`, and its columns here aren't that table's
+}
+
+fn main() {}

@@ -1,0 +1,12 @@
+<!-- wrong: the first ref is "missing", and no ID in the document is that -->
+<doc>
+  <section id="intro" see="details">
+    <ref>missing</ref>
+    <ref>intro</ref>
+  </section>
+  <section id="details" see="intro" all="intro details  appendix"/>
+  <section id="appendix">
+    <anchor>a1</anchor>
+    <ref>a1</ref>
+  </section>
+</doc>

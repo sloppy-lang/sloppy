@@ -1,0 +1,1 @@
+<shape xmlns="urn:example:shapes" xmlns:types="urn:example:shapes" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="types:Circle"><name xmlns="">a</name><radius xmlns="">1</radius></shape>

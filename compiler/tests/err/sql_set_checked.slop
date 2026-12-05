@@ -1,0 +1,24 @@
+import std/sql { Db, DbError }
+
+// What a `set ${...}` can't take when what it's given is only known once it's checked: each said at the `${...}`, as it is for a change
+// whose type is written, and with that change's own errors.
+schema sqlite {
+  create table users (id integer primary key, name text not null, email text not null unique, plan text not null, days integer);
+}
+type User = { id: int, name: string, email: string, plan: string, days: int?, shoe: int } where self.plan != "trial" || self.days != None
+type UpdatePlan = changes User { plan }
+type UpdateShoe = changes User { name, shoe }
+type UpdateName = changes User { name }
+type UpdateEmail = changes User { email }
+type Box = { plan: UpdatePlan, name: UpdateName }
+fn shoe(): UpdateShoe { return UpdateShoe {} }
+fn a(db: Db, box: Box) { return db.sql { update users set ${box.plan} where id = 1 } } // error: `UpdatePlan` can set `plan`, which `User`'s rule reads, and an `update` straight from a change never asks that rule
+fn b(db: Db) { return db.sql { update users set ${shoe()} where id = 1 } } // error: `UpdateShoe` can set `shoe`, and `users` has no column for it
+fn c(db: Db, box: Box) { return db.sql { update users set ${box} where id = 1 } } // error: a `set` takes a change whole, and this is `Box`
+fn d(db: Db, box: Box) { return db.sql { update users set ${box.name.name} where id = 1 } } // error: `box.name.name` is a change of one field, which a `set` takes by its column
+fn e(db: Db, box: Box) { return db.sql { update users set ${box.name}, ${box.plan} where id = 1 } } // error: a `set` can take one change whose type isn't written where it's declared, and this is a second
+fn f(db: Db): Result<int, DbError> { return db.sql { update users set ${UpdateName {}} where id = 1 } }
+fn g(db: Db): Result<int, DbError> { return db.sql { update users set ${UpdateEmail {}} where id = 1 } } // error: this return: expected `Result<int, DbError>`, but this is `Result<int, UniqueViolation | DbError>`
+fn h(db: Db, name: UpdateName, box: Box) { return db.sql { update users set ${name}, ${box.name} where id = 1 } }
+fn i(db: Db, name: UpdateName, box: Box) { return db.sql { update users set days = ${name.name}, ${box.name} where id = 1 } } // error: what this change sets: expected `int?`, but this is `string`
+fn main() {}

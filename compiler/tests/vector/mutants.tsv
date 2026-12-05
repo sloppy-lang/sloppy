@@ -1,0 +1,22 @@
+# Bugs for tests/mutate.sh to put into the vector code, one at a time: which way is chosen, and what's left to the plain C after the last whole vector.
+# tests/vector/test.sh --unit has to notice each. See the top of that script for the command. Only x86-64's are here, as only those can run on this machine.
+pclmul_never_chosen	compiler/lib/sl_crc32.h	sl_crc_fast[0] = (c & 1u << 1) && (c & 1u << 19);	sl_crc_fast[0] = (c & 1u << 1) && (c & 1u << 18);
+sse42_never_chosen	compiler/lib/sl_crc32.h	sl_crc_fast[1] = (c & 1u << 20) != 0;	sl_crc_fast[1] = (c & 1u << 21) != 0;
+crc32c_instruction_for_crc32	compiler/lib/sl_crc32.h	if (sl_crc_fast[which] && which == 1) return	if (sl_crc_fast[which]) return
+folds_less_than_64	compiler/lib/sl_crc32.h	if (sl_crc_fast[which] && size >= 64) {	if (sl_crc_fast[which] && size >= 48) {
+folds_a_partial_block	compiler/lib/sl_crc32.h	const size_t folded = size & ~(size_t)15;	const size_t folded = size & ~(size_t)7;
+folded_tail_dropped	compiler/lib/sl_crc32.h	for (; size >= 16; data += 16, size -= 16) {	for (; size >= 32; data += 16, size -= 16) {
+crc32c_tail_dropped	compiler/lib/sl_crc32.h	for (; size; data++, size--) crc = _mm_crc32_u8(crc, *data);	for (; size > 1; data++, size--) crc = _mm_crc32_u8(crc, *data);
+json_tail_skipped	compiler/runtime/sloppy_vector.h	    return sl_json_plain_end_plain(p, end);	    return end;
+json_space_escaped	compiler/runtime/sloppy_vector.h	const __m128i quote = _mm_set1_epi8('"'), backslash = _mm_set1_epi8('\\'), control = _mm_set1_epi8(0x1F);	const __m128i quote = _mm_set1_epi8('"'), backslash = _mm_set1_epi8('\\'), control = _mm_set1_epi8(0x20);
+field_tail_skipped	compiler/runtime/sloppy_vector.h	    return sl_field_unsafe_at_plain(p, end);	    return end;
+ssse3_never_chosen	compiler/runtime/sloppy_vector.h	has = __get_cpuid(1, &a, &b, &c, &d) && (c & 1u << 9);	has = __get_cpuid(1, &a, &b, &c, &d) && (c & 1u << 8);
+utf8_backs_up_two	compiler/runtime/sloppy_vector.h	for (int64_t k = i - 1; k >= 0 && k >= i - 3; k--) {	for (int64_t k = i - 1; k >= 0 && k >= i - 2; k--) {
+utf8_tail_skipped	compiler/runtime/sloppy_vector.h	    return sl_utf8_valid_plain(s + from, len - from);	    return from >= 0;
+utf8_three_cut_short	compiler/runtime/sloppy_vector.h	(char)(0xF0 - 1), (char)(0xE0 - 1), (char)(0xC0 - 1));	(char)(0xF0 - 1), (char)(0xF0 - 1), (char)(0xC0 - 1));
+utf8_no_fourth_byte	compiler/runtime/sloppy_vector.h	_mm_subs_epu8(prev3, _mm_set1_epi8((char)(0xF0 - 0x80)))	_mm_subs_epu8(prev3, _mm_set1_epi8((char)(0xF8 - 0x80)))
+utf8_surrogates	compiler/runtime/sloppy_vector.h	large, (char)(SL_U8_CARRY | SL_U8_TOO_LARGE | SL_U8_TOO_LARGE_1000 | SL_U8_SURROGATE), large, large);	large, (char)(SL_U8_CARRY | SL_U8_TOO_LARGE | SL_U8_TOO_LARGE_1000), large, large);
+utf8_ascii16_reads_past	compiler/runtime/sloppy_vector.h	        if (len - i >= 16 && _mm_movemask_epi8(	        if (len - i >= 12 && _mm_movemask_epi8(
+utf8_no_back_up	compiler/runtime/sloppy_vector.h	            from = k;	            from = i;
+field_tab_refused	compiler/runtime/sloppy_vector.h	tab = _mm_set1_epi8('\t'), del	tab = _mm_set1_epi8(0), del
+utf8_cut_short_before_ascii	compiler/runtime/sloppy_vector.h	incomplete = _mm_subs_epu8(in, incomplete_above);	incomplete = _mm_subs_epu8(_mm_setzero_si128(), incomplete_above);

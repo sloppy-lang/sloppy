@@ -1,0 +1,314 @@
+// gRPC-Web, served by `grpcWeb` and asked by hand with `fetch`, over HTTP/1.1 and HTTP/2: each kind of body and reply, what a real client
+// won't send (bad base64, base64 cut in the middle of a group or padded in the middle, a flag that isn't there, a request with trailers, a
+// message over maxMessage said before it comes), replies that are only a head, streams, CORS, and a gRPC call to the same routes. test.sh
+// runs it under the sanitizers and in --release; real/web is connect-go's client against real.slop.
+import std/fetch
+import std/grpc
+import std/http
+import std/time { Now }
+
+pub let billing = grpc.service("cases/billing.proto")
+
+type Billing: billing.BillingService = {}
+
+fn Billing.getInvoice(self, request: billing.GetInvoiceRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> {
+  call.header("x-head", "from the head")
+  call.trailer("x-tail", "from the end")
+  let agent = call.value("x-user-agent") ?? ""
+  let web = call.value("x-grpc-web") ?? "none"
+  return Ok(billing.Invoice { id: request.id, who: call.value("x-who") ?? "Ada", sawTimeout: "${agent} ${web}" })
+}
+
+fn Billing.fail(self, request: billing.FailRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> {
+  call.header("x-head-meta", "here")
+  call.trailer("x-trailer-meta", "secret")
+  if request.where == "fine" { return Ok(billing.Invoice { who: "fine" }) }
+  return Err(grpc.Failed { status: grpc.Status.fromCode(request.status), message: request.message })
+}
+
+fn Billing.slow(self, request: billing.SlowRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> {
+  sleep(Duration.millis(request.ms))
+  return Ok(billing.Invoice { who: "late" })
+}
+
+fn Billing.watch(self, request: billing.WatchRequest, out: grpc.Writer<billing.WatchReply>, call: grpc.Call): Result<void, grpc.Failed | Error> {
+  call.header("x-stream-head", "watching")
+  let count = if request.count < 0 { -request.count } else { request.count }
+  for n in 1..=count { out.send(billing.WatchReply { n }) }
+  call.trailer("x-stream-trailer", "done")
+  if request.count < 0 { return Err(grpc.Failed { status: .FailedPrecondition, message: "stopped after ${count}" }) }
+  return Ok()
+}
+
+fn Billing.collect(self, requests: grpc.Requests<billing.Chunk>, call: grpc.Call): Result<billing.Summary, grpc.Failed | Error> {
+  var count = 0
+  while let _ = try requests.next() { count += 1 }
+  return Ok(billing.Summary { count })
+}
+
+fn Billing.chat(self, requests: grpc.Requests<billing.Note>, out: grpc.Writer<billing.Note>, call: grpc.Call): Result<void, grpc.Failed | Error> {
+  while let note = try requests.next() { out.send(billing.Note { text: "echo ${note.text}" }) }
+  return Ok()
+}
+
+fn bytesOf(list: List<int>): Bytes { return Bytes.of(list).expect("bytes") }
+
+// A message as gRPC-Web frames it, with its flag.
+fn frame(message: Bytes, flag: int = 0): Bytes {
+  let n = message.length
+  return Bytes.join([bytesOf([flag, (n >> 24) & 255, (n >> 16) & 255, (n >> 8) & 255, n & 255]), message])
+}
+
+fn invoiceOf(id: int): Bytes { return frame(billing.GetInvoiceRequest { id }.encode()) }
+
+// What came back: the HTTP status and head, the messages, and the trailers' lines from the frame marked 0x80, or from the head of a reply
+// that is only one.
+type Reply = { status: int, kind: string, head: fetch.Response, messages: List<Bytes>, trailers: string, frames: string }
+
+fn Reply.said(self, name: string): string? {
+  for line in self.trailers.split("\r\n") {
+    if let (key, value) = line.splitOnce(": "), key == name { return Some(value) }
+  }
+  return self.head.header(name)
+}
+
+// Concatenated base64, each piece padded: decoded a group at a time up to each `=`.
+fn unbase(text: string): Bytes {
+  var out: List<Bytes> = []
+  var rest = text
+  while !rest.isEmpty() {
+    let cut = if let at = rest.indexOf("=") { at / 4 * 4 + 4 } else { rest.length }
+    out = out.add(Bytes.fromBase64(rest.slice(0, to: cut)).expect("the reply is base64"))
+    rest = rest.slice(cut)
+  }
+  return Bytes.join(out)
+}
+
+fn ask(client: fetch.Client, base: string, path: string, body: fetch.Body, text: bool = false, headers: fetch.Headers = []): Result<Reply, fetch.Failure> {
+  let kind = if text { "application/grpc-web-text" } else { "application/grpc-web+proto" }
+  let sent: fetch.Headers = [("content-type", kind), ("x-grpc-web", "1")]
+  let res = try client.send("POST", "${base}${path}", body: body, headers: sent.concat(headers))
+  let raw = if text { unbase(res.text()) } else { res.bytes }
+  var messages: List<Bytes> = []
+  var trailers = ""
+  var frames = ""
+  var at = 0
+  while at + 5 <= raw.length {
+    let size = (raw.at(at + 1) << 24) + (raw.at(at + 2) << 16) + (raw.at(at + 3) << 8) + raw.at(at + 4)
+    let payload = raw.slice(at + 5, to: at + 5 + size)
+    frames = "${frames}${raw.at(at)} "
+    if raw.at(at) == 128 { trailers = payload.toTextLossy() } else { messages = messages.add(payload) }
+    at += 5 + size
+  }
+  assert at == raw.length
+  assert res.trailers().isEmpty()
+  return Ok(Reply { status: res.status, kind: res.header("content-type") ?? "", head: res, messages, trailers, frames: frames.trim() })
+}
+
+// Base64 sent in pieces of these sizes, a moment apart, so the server reads each on its own.
+fn inPieces(text: string, sizes: List<int>): fetch.Body {
+  return fetch.fromPieces(out => {
+    var at = 0
+    var i = 0
+    while at < text.length {
+      if at > 0 { sleep(Duration.millis(3)) }
+      let size = sizes[i % sizes.length]
+      out.send(text.slice(at, to: if at + size > text.length { text.length } else { at + size }))
+      at += size
+      i += 1
+    }
+    return Ok()
+  })
+}
+
+fn checks(client: fetch.Client, base: string, protocol: string): Result<void, Error | fetch.Failure> {
+  let path = "/billing.BillingService/GetInvoice"
+
+  // Bytes: the message, then the status and trailers' metadata as a message marked 0x80, and the head's metadata in the head.
+  let plain = try ask(client, base, path, invoiceOf(7), headers: [("x-who", "Web"), ("x-user-agent", "grpc-web-javascript/0.1")])
+  assert plain.status == 200 && plain.kind == "application/grpc-web+proto" && plain.frames == "0 128"
+  let invoice = billing.Invoice.decode(plain.messages[0]).expect("an invoice")
+  assert invoice.id == 7 && invoice.who == "Web"
+  // The handler sees x-user-agent as metadata, and not x-grpc-web, which is gRPC-Web's own.
+  assert invoice.sawTimeout == "grpc-web-javascript/0.1 none"
+  assert plain.trailers == "grpc-status: 0\r\nx-tail: from the end\r\n"
+  assert plain.head.header("x-head") == Some("from the head") && plain.head.header("grpc-status") == None
+  assert plain.head.protocol == protocol
+
+  // Base64, as `application/grpc-web-text`: the same, each message in base64 of its own.
+  let text = invoiceOf(8).toBase64()
+  let based = try ask(client, base, path, text, text: true)
+  assert based.kind == "application/grpc-web-text+proto" && based.frames == "0 128"
+  assert billing.Invoice.decode(based.messages[0]).expect("an invoice").id == 8
+  assert based.said("grpc-status") == Some("0")
+  // Cut anywhere, even in the middle of a group of four, and padded in the middle where each piece was written in base64 of its own.
+  for sizes in [[1], [3], [5, 2], [7]] {
+    let cut = try ask(client, base, path, inPieces(text, sizes), text: true)
+    assert billing.Invoice.decode(cut.messages[0]).expect("an invoice").id == 8 && cut.said("grpc-status") == Some("0")
+  }
+  let whole = invoiceOf(9)
+  for split in [1, 2, 4, 5, whole.length - 1] {
+    let padded = "${whole.slice(0, to: split).toBase64()}${whole.slice(split).toBase64()}"
+    for sizes in [[1000], [2], [3]] {
+      let cut = try ask(client, base, path, inPieces(padded, sizes), text: true)
+      assert billing.Invoice.decode(cut.messages[0]).expect("an invoice").id == 9
+    }
+  }
+  // A request that streams, all in one body, and one both ways, which over HTTP/1.1 is answered once its body has all come.
+  let collected = try ask(client, base, "/billing.BillingService/Collect", Bytes.join([frame(billing.Chunk { n: 1 }.encode()), frame(billing.Chunk { n: 2 }.encode()), frame(Bytes(""))]))
+  assert billing.Summary.decode(collected.messages[0]).expect("a summary").count == 3
+  let chatted = try ask(client, base, "/billing.BillingService/Chat", Bytes.join([frame(billing.Note { text: "a" }.encode()), frame(billing.Note { text: "b" }.encode())]).toBase64(), text: true)
+  assert chatted.messages.map(m => billing.Note.decode(m).expect("a note").text) == ["echo a", "echo b"] && chatted.said("grpc-status") == Some("0")
+
+  // Base64 that isn't: a character outside it, padding in the wrong place, a group cut short at the end, and a byte that isn't ASCII.
+  for wrong in ["AAAA*AAA", "AA=A", "A===", "AAAAA", "AAAAAAIIBw==A", "AAAAAAII\u{e9}w=="] {
+    let refused = try ask(client, base, path, wrong, text: true)
+    assert refused.said("grpc-status") == Some("13") && (refused.said("grpc-message") ?? "").contains("base64")
+    assert refused.frames == "" && refused.kind == "application/grpc-web-text+proto"
+  }
+  let cutWrong = try ask(client, base, path, inPieces("AAAAAAIIB*==", [3]), text: true)
+  assert cutWrong.said("grpc-status") == Some("13")
+
+  // Frames a browser never sends: a flag gRPC hasn't got, a request with trailers, compressed, cut short, and none at all.
+  for (body, status, says) in [
+    (Bytes.join([frame(billing.GetInvoiceRequest { id: 1 }.encode(), flag: 2)]), "13", "a flag gRPC hasn"),
+    (Bytes.join([invoiceOf(1), frame(Bytes("grpc-status: 0\r\n"), flag: 128)]), "13", "a flag gRPC hasn"),
+    (frame(billing.GetInvoiceRequest { id: 1 }.encode(), flag: 1), "13", "compressed"),
+    (invoiceOf(1).slice(0, to: 6), "13", "part way"),
+    (Bytes(""), "13", "no message"),
+  ] {
+    for asText in [false, true] {
+      let refused = try ask(client, base, path, if asText { body.toBase64() } else { body }, text: asText)
+      assert refused.said("grpc-status") == Some(status)
+      assert (refused.said("grpc-message") ?? "").contains(says)
+    }
+  }
+
+  // A message over maxMessage, said before it comes and then sent slowly, in bytes and in base64: refused once its prefix has come.
+  for asText in [false, true] {
+    let started = Now.instant().epochMillis()
+    let prefix = bytesOf([0, 0, 0, 0, 9])
+    let held = fetch.fromPieces(out => {
+      out.send(if asText { prefix.toBase64() } else { prefix })
+      for _ in 0..30 {
+        sleep(Duration.millis(100))
+        out.send(if asText { "AAAA" } else { "xxx" })
+      }
+      return Ok()
+    })
+    let over = try ask(client, base, "/keywords.Words/let", held, text: asText)
+    assert over.said("grpc-status") == Some("8") && (over.said("grpc-message") ?? "").contains("more than 8, which is the server's `maxMessage`")
+    assert Now.instant().epochMillis() - started < 2000
+  }
+
+  // A failure before any reply is a reply that is only its head, as for gRPC, with all its metadata there.
+  let failed = try ask(client, base, "/billing.BillingService/Fail", frame(billing.FailRequest { status: 5, message: "café 50%", where: "failed" }.encode()))
+  assert failed.frames == "" && failed.kind == "application/grpc-web+proto"
+  assert failed.head.header("grpc-status") == Some("5") && failed.head.header("grpc-message") == Some("caf%C3%A9 50%25")
+  assert failed.head.header("x-head-meta") == Some("here") && failed.head.header("x-trailer-meta") == Some("secret")
+
+  // Replies that stream, in bytes and in base64, and one that fails after its replies, which says so in its last message.
+  for asText in [false, true] {
+    let request = frame(billing.WatchRequest { count: 3 }.encode())
+    let watched = try ask(client, base, "/billing.BillingService/Watch", if asText { request.toBase64() } else { request }, text: asText)
+    assert watched.messages.map(m => billing.WatchReply.decode(m).expect("a reply").n) == [1, 2, 3]
+    assert watched.head.header("x-stream-head") == Some("watching") && watched.said("x-stream-trailer") == Some("done") && watched.said("grpc-status") == Some("0")
+  }
+  let stopped = try ask(client, base, "/billing.BillingService/Watch", frame(billing.WatchRequest { count: -2 }.encode()))
+  assert stopped.frames == "0 0 128" && stopped.said("grpc-status") == Some("9") && stopped.said("grpc-message") == Some("stopped after 2")
+
+  // Refused before the method runs, in the request's own kind: compression, a grpc-timeout that isn't one, and a deadline that passes.
+  let zipped = try ask(client, base, path, invoiceOf(1).toBase64(), text: true, headers: [("grpc-encoding", "gzip")])
+  assert zipped.said("grpc-status") == Some("12") && zipped.said("grpc-accept-encoding") == Some("identity") && zipped.kind == "application/grpc-web-text+proto"
+  let badTimeout = try ask(client, base, path, invoiceOf(1), headers: [("grpc-timeout", "soon")])
+  assert badTimeout.said("grpc-status") == Some("13")
+  let notAscii = try ask(client, base, path, invoiceOf(1), headers: [("grpc-timeout", "1é")])
+  assert notAscii.said("grpc-status") == Some("13")
+  let late = try ask(client, base, "/billing.BillingService/Slow", frame(billing.SlowRequest { ms: 3000 }.encode()), headers: [("grpc-timeout", "100m")])
+  assert late.said("grpc-status") == Some("4")
+  // An rpc the service hasn't got, in gRPC-Web's kind, and gRPC-Web of messages that aren't protobuf, which is a 415.
+  let missing = try ask(client, base, "/billing.BillingService/Refund", invoiceOf(1))
+  assert missing.said("grpc-status") == Some("12") && missing.kind == "application/grpc-web+proto"
+  let json = try client.send("POST", "${base}${path}", body: "{}", headers: [("content-type", "application/grpc-web+json")])
+  assert json.status == 415
+  return Ok()
+}
+
+// CORS: nothing is open without `cors`, and under one a page may send and read what gRPC-Web needs, on a reply that streams and on one
+// that is only its head.
+fn crossOrigin(base: string, closed: string): Result<void, Error | fetch.Failure> {
+  let client = fetch.client(timeout: Duration.seconds(20))
+  let page: fetch.Headers = [("origin", "https://app.example.com"), ("sec-fetch-site", "cross-site")]
+  let path = "/billing.BillingService/GetInvoice"
+  let preflight = try client.send("OPTIONS", "${base}${path}", headers: page.concat([
+    ("access-control-request-method", "POST"),
+    ("access-control-request-headers", "content-type,x-grpc-web,x-user-agent,grpc-timeout,authorization"),
+  ]))
+  assert preflight.status == 204
+  assert preflight.header("access-control-allow-origin") == Some("https://app.example.com")
+  assert preflight.header("access-control-allow-headers") == Some("content-type, x-grpc-web, x-user-agent, grpc-timeout, authorization")
+  // Metadata of the program's own that `cors` wasn't told of.
+  let unlisted = try client.send("OPTIONS", "${base}${path}", headers: page.concat([("access-control-request-method", "POST"), ("access-control-request-headers", "x-secret")]))
+  assert unlisted.status == 403
+  let streamed = try ask(client, base, path, invoiceOf(5), headers: page)
+  assert streamed.frames == "0 128"
+  assert streamed.head.header("access-control-allow-origin") == Some("https://app.example.com")
+  assert streamed.head.header("access-control-expose-headers") == Some("x-head, grpc-status, grpc-message, grpc-status-details-bin")
+  let headOnly = try ask(client, base, "/billing.BillingService/Fail", frame(billing.FailRequest { status: 7, where: "failed" }.encode()), headers: page)
+  assert headOnly.head.header("grpc-status") == Some("7")
+  assert headOnly.head.header("access-control-allow-origin") == Some("https://app.example.com")
+  assert headOnly.head.header("access-control-expose-headers") == Some("x-head, grpc-status, grpc-message, grpc-status-details-bin")
+  // Another site's page, and any page where there's no `cors`, is refused before the method runs.
+  let evil = try client.send("POST", "${base}${path}", body: invoiceOf(5), headers: [("content-type", "application/grpc-web"), ("origin", "https://evil.test"), ("sec-fetch-site", "cross-site")])
+  assert evil.status == 403
+  let shut = try client.send("POST", "${closed}${path}", body: invoiceOf(5), headers: [("content-type", "application/grpc-web"), ("origin", "https://app.example.com"), ("sec-fetch-site", "cross-site")])
+  assert shut.status == 403
+  // The page's own site needs nothing.
+  let own = try ask(client, closed, path, invoiceOf(5), headers: [("origin", "http://127.0.0.1"), ("sec-fetch-site", "same-origin")])
+  assert own.frames == "0 128" && own.head.header("access-control-allow-origin") == None
+  // `cors` is as it was for the routes after `grpcWeb`.
+  let after = try client.send("OPTIONS", "${base}/after", headers: page.concat([("access-control-request-method", "POST"), ("access-control-request-headers", "x-grpc-web")]))
+  assert after.status == 403
+  return Ok()
+}
+
+pub let words = grpc.service("cases/keywords.proto")
+
+type Words: words.Words = {}
+
+fn Words.matcher(self, request: words.Everything, call: grpc.Call): Result<words.Everything, grpc.Failed | Error> { return Ok(request) }
+
+fn Words.allow(self, request: words.Everything, call: grpc.Call): Result<words.Everything, grpc.Failed | Error> { return Ok(request) }
+
+fn main(): Result<void, Error | grpc.Failed | fetch.Failure> {
+  let app = http.app()
+    .cors(["https://app.example.com"], headers: ["authorization"], exposed: ["x-head"])
+    .grpcWeb(billing.serveBillingService(Billing {}))
+    .grpcWeb(words.serveWords(Words {}), maxMessage: 8)
+    .post("/after", _ => "after")
+  let closed = http.app().grpcWeb(billing.serveBillingService(Billing {})).grpc(words.serveWords(Words {}))
+  scope s {
+    let server = try app.http2().start(s, "127.0.0.1", 0)
+    let shut = try closed.http2().start(s, "127.0.0.1", 0)
+    let base = "http://127.0.0.1:${server.port}"
+    try checks(fetch.client(timeout: Duration.seconds(20)), base, "HTTP/1.1")
+    try checks(fetch.client(plain: fetch.http2(), timeout: Duration.seconds(20)), base, "HTTP/2")
+    try crossOrigin(base, "http://127.0.0.1:${shut.port}")
+    // Typed routes take one too.
+    let typed = try http.api().get("/typed", _ => Ok("typed")).grpcWeb(words.serveWords(Words {})).http2().start(s, "127.0.0.1", 0)
+    let echoed = try ask(fetch.client(), "http://127.0.0.1:${typed.port}", "/keywords.Words/let", frame(words.Everything { allow: 4 }.encode()))
+    assert words.Everything.decode(echoed.messages[0]).expect("everything").allow == 4
+    // A service mounted with `grpc` alone takes no gRPC-Web.
+    let unweb = try fetch.client().send("POST", "http://127.0.0.1:${shut.port}/keywords.Words/let", body: frame(Bytes("")), headers: [("content-type", "application/grpc-web")])
+    assert unweb.status == 415
+    // gRPC itself, to the routes `grpcWeb` added.
+    let api = billing.BillingServiceClient { conn: grpc.connect(base) }
+    assert (try api.getInvoice(billing.GetInvoiceRequest { id: 3 })).id == 3
+    let replies = try api.watch(billing.WatchRequest { count: 2 })
+    var n = 0
+    while let _ = try replies.next() { n += 1 }
+    assert n == 2
+    print("grpc-web: every call answered as it should, over HTTP/1.1 and HTTP/2")
+  }
+  return Ok()
+}

@@ -1,0 +1,8 @@
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <soap:Fault>
+      <faultcode xmlns:app="urn:example:app">app:Client.Authentication</faultcode>
+      <faultstring/>
+    </soap:Fault>
+  </soap:Body>
+</soap:Envelope>

@@ -1,0 +1,5 @@
+<!-- wrong: note is written f:note, and it has form="unqualified" -->
+<f:order xmlns:f="urn:example:forms">
+  <f:item>bolts</f:item>
+  <f:note>by Friday</f:note>
+</f:order>

@@ -1,0 +1,8 @@
+syntax = "proto3";
+
+package taken;
+
+// A message whose name the language already has, so the build says so with where it is.
+message Duration {
+  int64 seconds = 1;
+}

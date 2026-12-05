@@ -1,0 +1,71 @@
+import std/sql { Db, UniqueViolation, DbError }
+
+// An opaque type bound to a column, on PostgreSQL: a row is read through its `unmarshal` and a parameter written through its `marshal`, as its JSON is.
+schema {
+  create table opaque_people (
+    id bigserial primary key,
+    email text not null unique
+  );
+}
+
+// It keeps what it was given, and says it in lower case on the wire.
+opaque type Email(string): Marshal<string>
+fn Email.parse(text: string): Result<Email> {
+  if !text.contains("@") { return Err(Error("`${text}` has no @ in it")) }
+  return Ok(Email(text))
+}
+fn Email.marshal(self) { return self.value.lower() }
+fn Email.unmarshal(raw: string) { return Email.parse(raw) }
+fn Email.shown(self) { return self.value }
+
+column opaque_people.email: Email
+
+fn email(text: string): Email { return Email.parse(text).expect("parsing") }
+
+fn run(db: Db): Result<void, UniqueViolation | DbError> {
+  try db.sql { drop table if exists opaque_people }
+  try db.sql { create table opaque_people (id bigserial primary key, email text not null unique) }
+
+  let ada = try db.sql { insert into opaque_people (email) values (${email("Ada@Example.org")}) returning id }
+  // What's stored is what `marshal` gave.
+  let stored = try db.sql { select email::text as raw from opaque_people where id = ${ada} }
+  print(stored ?? "none") // expect: ada@example.org
+  let back = try db.sql { select email from opaque_people where id = ${ada} }
+  print(back?.shown() ?? "none") // expect: ada@example.org
+
+  // A parameter goes the same way, one at a time or in a list, so it finds the row in any case.
+  let found = try db.sql { select id from opaque_people where email = ${email("ADA@example.ORG")} }
+  print("${found == Some(ada)}") // expect: true
+  let many = try db.sql { select id from opaque_people where email = any(${[email("x@y"), email("ADA@EXAMPLE.ORG")]}) }
+  print("${many == [ada]}") // expect: true
+  match db.sql { insert into opaque_people (email) values (${email("ada@EXAMPLE.org")}) } {
+    Ok(_) => print("stored the same address twice")
+    Err(UniqueViolation { constraint, .. }) => print("taken: ${constraint}") // expect: taken: opaque_people_email_key
+    Err(e: DbError) => { return Err(e) }
+  }
+
+  // A row the type refuses is a decode error.
+  try db.sql { update opaque_people set email = 'nobody' where id = ${ada} }
+  match db.sql { select email from opaque_people where id = ${ada} } {
+    Ok(_) => print("read a row that its type refuses")
+    Err(e) => print(e.message) // expect: column `email`: `nobody` has no @ in it
+  }
+  return Ok()
+}
+
+fn main() {
+  let url = getenv("DATABASE_URL") ?? ""
+  let db = match Db.connect(url) {
+    Ok(db) => db
+    Err(e) => panic("can't connect: ${e.message}")
+  }
+  match run(db) {
+    Ok(_) => print("done") // expect: done
+    Err(e: DbError) => panic("${e.toString()}")
+    Err(UniqueViolation { constraint, .. }) => panic("taken: ${constraint}")
+  }
+}
+
+extern "stdlib.h" {
+  fn getenv(name: string): string?
+}

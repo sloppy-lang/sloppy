@@ -1,0 +1,4 @@
+<!-- Refused: The type o:Code is in urn:example:other, which the schema does not import. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:t" xmlns:o="urn:example:other">
+  <xs:element name="root" type="o:Code"/>
+</xs:schema>

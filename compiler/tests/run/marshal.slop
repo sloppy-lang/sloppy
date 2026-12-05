@@ -1,0 +1,258 @@
+// `Marshal` end to end: what goes on the wire, what comes back, and what a client is told when it doesn't.
+import std/format { Problems }
+import std/json
+import std/time
+import std/collections { Map }
+import std/tasks { catchPanic }
+
+type Quantity(int) where self > 0
+type ProductId(string)
+type Line: Marshal = { productId: ProductId, quantity: Quantity, note: string? }
+type Order: Marshal = { shipTo: int, lines: List<Line> }
+
+fn problems<T>(result: Result<T, Problems>): string {
+  return match result {
+    Ok(_) => "no problems"
+    Err(found) => found.problems.map(p => "${p.fields.join(",")} ${p.code}").join("; ")
+  }
+}
+
+// A rule about two fields can only point at the record, and it's a problem and not a panic.
+type Span: Marshal = { from: int, to: int } where self.to >= self.from
+
+// Names alone are a string, and anything else says which it is.
+type Status: Marshal =
+  | Active
+  | Banned
+
+type Shape: Marshal =
+  | Circle { radius: float }
+  | Boxed(int)
+  | Empty
+
+type Page<T>: Marshal = { items: List<T>, total: int }
+
+type Holder<T>: Marshal =
+  | Nothing
+  | Full { item: T }
+  | Boxed(T)
+
+type Tree: Marshal = { value: int, children: List<Tree> }
+
+// What it is on the wire is its own business, and it can refuse.
+opaque type Email(string): Marshal<string>
+fn Email.parse(raw: string): Result<Email, Error> {
+  if raw.contains("@") { return Ok(Email(raw)) }
+  return Err(Error("that isn't an email address"))
+}
+fn Email.marshal(self) { return self.value }
+fn Email.unmarshal(raw) { return Email.parse(raw) }
+
+type Signup: Marshal = { email: Email, tags: Map<string, int>, letter: Char }
+
+// A program's own `of` says why, if it takes what's on the wire.
+type Port(int) where self >= 1 && self <= 65535
+fn Port.of(raw: int): Result<Port, Error> {
+  if raw >= 1 && raw <= 65535 { return Port(raw) }
+  return Err(Error("ports go up to 65535"))
+}
+
+// One that takes something else isn't how to decode, so the rule is asked instead.
+type Year(int) where self >= 1
+fn Year.of(raw: string): Result<Year, Error> {
+  let n = raw.toInt() else { return Err(Error("not a number")) }
+  return Year(n)
+}
+
+// A new type of something other than a primitive has to ask to be `Marshal`.
+type Tags(List<string>): Marshal where !self.value.isEmpty()
+
+type Host: Marshal = { port: Port, year: Year, tags: Tags }
+
+type Booking: Marshal = { on: time.PlainDate, at: time.PlainTime, day: time.Weekday }
+
+type Adults(int) where self > 0 else "has to be at least 1"
+type Children(int) where self > 0 else Invalid("too_small", "has to be at least 1 \"child\"")
+type Seat(string) where self != ""
+type Stay: Marshal = { from: int, to: int } where
+  self.to > self.from
+  else Invalid("backwards", "has to end after it starts")
+type Tickets: Marshal = { adults: Adults, children: Children, seat: Seat, range: Stay }
+
+// Equal ignoring case, so two keys can become one.
+opaque type Lower(string): Marshal<string>
+fn Lower.marshal(self) { return self.value }
+fn Lower.unmarshal(raw): Result<Lower, Error> { return Ok(Lower(raw.lower())) }
+opaque type Shouted(string): Marshal<string>
+fn Shouted.marshal(self) { return self.value.upper() }
+fn Shouted.unmarshal(raw): Result<Shouted, Error> { return Ok(Shouted(raw)) }
+
+// A mapping layer: the union is named for the program, and the wire is its own type, field names and all.
+type PlanOnWire: Marshal = { kind: string, days: int? }
+type Plan: Marshal<PlanOnWire> =
+  | Internal2019
+  | TrialV3 { daysLeft: int }
+fn Plan.marshal(self): PlanOnWire {
+  return match self {
+    Plan.Internal2019 => PlanOnWire { kind: "paid", days: None }
+    Plan.TrialV3 { daysLeft } => PlanOnWire { kind: "trial", days: Some(daysLeft) }
+  }
+}
+fn Plan.unmarshal(raw): Result<Plan, Error> {
+  if raw.kind == "paid" { return Ok(Plan.Internal2019) }
+  if raw.kind == "trial" { return Ok(Plan.TrialV3 { daysLeft: raw.days ?? 0 }) }
+  return Err(Error("there's no such plan"))
+}
+
+type Numbers: Marshal = { a: i8, b: u8, c: i16, d: u16, e: i32, f: u32, g: i64, h: u64, i: float, j: f32 }
+
+fn roundTrip<T: Marshal>(value: T): string { return json.encode(value) }
+
+fn shownAs<T: Marshal>(value: T): string { return json.encode(value) }
+
+fn main() {
+  // A variant goes as the union it's one of, with or without saying which.
+  print(json.encode(Shape.Circle { radius: 2 })) // expect: {"type":"Circle","radius":2.0}
+  print(shownAs(Shape.Boxed(3))) // expect: {"type":"Boxed","value":3}
+  // There and back.
+  let order = Order { shipTo: 7, lines: [Line { productId: ProductId("a"), quantity: Quantity(2), note: None }, Line { productId: ProductId("b"), quantity: Quantity(1), note: Some("hi") }] }
+  let text = json.encode(order)
+  print(text) // expect: {"shipTo":7,"lines":[{"productId":"a","quantity":2,"note":null},{"productId":"b","quantity":1,"note":"hi"}]}
+  print(debug(json.decode<Order>(text).ok() == Some(order))) // expect: true
+  print(debug(roundTrip(order) == text)) // expect: true
+
+  // Everything that's wrong, at once, and where.
+  print(problems(json.decode<Order>(`{"lines": [{"productId": 3, "quantity": 0}, {"quantity": "x"}, 4]}`))) // expect: shipTo missing; lines[0].productId wrong_type; lines[0].quantity invalid; lines[1].productId missing; lines[1].quantity wrong_type; lines[2] wrong_type
+  print(problems(json.decode<Order>(`[]`))) // expect:  wrong_type
+  print(problems(json.decode<Order>(`{"shipTo": 1, "lines": [], "other": {"unknown": [1, 2]}}`))) // expect: no problems
+
+  // A rule on a record.
+  print(problems(json.decode<Span>(`{"from": 3, "to": 1}`))) // expect: to,from invalid
+  print(json.encode(json.decode<Span>(`{"from": 1, "to": 3}`).ok() ?? Span { from: 0, to: 0 })) // expect: {"from":1,"to":3}
+  print(debug(Span { from: text.length, to: 1 }.isErr())) // expect: true
+
+  // Unions.
+  print(json.encode([Status.Active, Status.Banned])) // expect: ["Active","Banned"]
+  print(debug(json.decode<Status>(`"Banned"`).ok())) // expect: Some(Banned)
+  print(problems(json.decode<Status>(`"Gone"`))) // expect:  unknown_variant
+  print(problems(json.decode<Status>(`3`))) // expect:  wrong_type
+  print(json.encode([Shape.Circle { radius: 1.5 }, Shape.Boxed(3), Shape.Empty])) // expect: [{"type":"Circle","radius":1.5},{"type":"Boxed","value":3},{"type":"Empty"}]
+  print(debug(json.decode<List<Shape>>(`[{"type":"Circle","radius":1.5},{"type":"Boxed","value":3},{"type":"Empty"}]`).ok())) // expect: Some([Circle { radius: 1.5 }, Boxed(3), Empty])
+  print(problems(json.decode<Shape>(`{"type":"Square"}`))) // expect: type unknown_variant
+  print(problems(json.decode<Shape>(`{"radius":1}`))) // expect: type missing
+  print(problems(json.decode<Shape>(`{"type":"Circle"}`))) // expect: radius missing
+  print(problems(json.decode<Shape>(`{"type":"Boxed","value":"x"}`))) // expect: value wrong_type
+
+  // Generic types, and what's inside them.
+  print(json.encode(Page { items: [Status.Active], total: 1 })) // expect: {"items":["Active"],"total":1}
+  print(debug(json.decode<Page<Status>>(`{"items":["Banned"],"total":1}`).ok())) // expect: Some(Page { items: [Banned], total: 1 })
+  print(problems(json.decode<Page<int>>(`{"items":[1,"x"],"total":1}`))) // expect: items[1] wrong_type
+
+  print(json.encode([Holder.Full { item: 1 }, Holder.Boxed(2), Holder.Nothing])) // expect: [{"type":"Full","item":1},{"type":"Boxed","value":2},{"type":"Nothing"}]
+  print(debug(json.decode<Holder<string>>(`{"type":"Boxed","value":"x"}`).ok())) // expect: Some(Boxed("x"))
+
+  // A type that holds itself.
+  print(json.encode(Tree { value: 1, children: [Tree { value: 2, children: [] }] })) // expect: {"value":1,"children":[{"value":2,"children":[]}]}
+  print(problems(json.decode<Tree>(`{"value":1,"children":[{"value":2,"children":[{"children":[]}]}]}`))) // expect: children[0].children[0].value missing
+
+  // What it is on the wire, and a key that needs escaping in a pointer.
+  print(problems(json.decode<Signup>(`{"email":"nope","tags":{"a/b~c":"x"},"letter":"ab"}`))) // expect: email invalid; tags["a/b~c"] wrong_type; letter wrong_type
+  let signup = json.decode<Signup>(`{"email":"a@b","tags":{"z":1,"y":2},"letter":"é"}`)
+  print(json.encode(signup.ok().expect("it's valid"))) // expect: {"email":"a@b","tags":{"z":1,"y":2},"letter":"é"}
+
+  // A broken rule says nothing of the rule or the type. Only what a program wrote itself gets said.
+  print(json.encode(json.decode<Span>(`{"from":3,"to":1}`).err().expect("it's wrong"))) // expect: {"problems":[{"fields":["to","from"],"code":"invalid","message":"this value isn't valid"}]}
+
+  // A rule can say what it means, with a code to match on if it wants one, and that's all that changes.
+  print(json.encode(json.decode<Tickets>(`{"adults":0,"children":0,"seat":"","range":{"from":2,"to":1}}`).err().expect("it's wrong"))) // expect: {"problems":[{"fields":["adults"],"code":"invalid","message":"has to be at least 1"},{"fields":["children"],"code":"too_small","message":"has to be at least 1 \"child\""},{"fields":["seat"],"code":"invalid","message":"this value isn't valid"},{"fields":["range.to","range.from"],"code":"backwards","message":"has to end after it starts"}]}
+  print(debug(Adults(text.length - text.length).err().map(e => e.message()))) // expect: Some("has to be at least 1")
+  print(debug(Seat(text.slice(0, to: 0)).err().map(e => e.message()))) // expect: Some("this isn't a valid `Seat`, which has to satisfy `self != \"\"`")
+
+  // Keys that are only the same once they've been read, either way.
+  print(problems(json.decode<Map<Lower, int>>(`{"a":1,"A":2}`))) // expect: A duplicate_key
+  print(debug(catchPanic(() => json.encode(Map.empty<Shouted, int>().put(Shouted("a"), 1).put(Shouted("A"), 2))).isErr())) // expect: true
+
+  // What's inside is the program's business, and what goes out is a shape of its own, with the names clients should see.
+  print(json.encode([Plan.Internal2019, Plan.TrialV3 { daysLeft: 3 }])) // expect: [{"kind":"paid","days":null},{"kind":"trial","days":3}]
+  print(debug(json.decode<Plan>(`{"kind":"trial","days":5}`).ok())) // expect: Some(TrialV3 { daysLeft: 5 })
+  print(problems(json.decode<Plan>(`{"kind":"gold"}`))) // expect:  invalid
+  print(json.encode(json.decode<Plan>(`{"kind":"gold"}`).err().expect("it's wrong").problems[0].message)) // expect: "there's no such plan"
+
+  // New types.
+  match json.decode<Host>(`{"port":70000,"year":0,"tags":[]}`) {
+    Ok(_) => print("no problems")
+    Err(found) => {
+      print(found.problems[0].message) // expect: ports go up to 65535
+      print(found.problems[1].fields[0]) // expect: year
+      print(found.problems[1].message) // expect: this value isn't valid
+      print(found.problems[2].fields[0]) // expect: tags
+    }
+  }
+  print(json.encode(json.decode<Host>(`{"port":80,"year":1,"tags":["a"]}`).ok().expect("it's valid"))) // expect: {"port":80,"year":1,"tags":["a"]}
+
+  // Dates are text, and text that isn't one is refused for the reason any other would be.
+  let booking = `{"on":"2026-11-03","at":"09:30:00","day":"Tuesday"}`
+  print(json.encode(json.decode<Booking>(booking).ok().expect("it's valid"))) // expect: {"on":"2026-11-03","at":"09:30:00","day":"Tuesday"}
+  print(problems(json.decode<Booking>(`{"on":"2026-02-30","at":"25:00:00","day":"Someday"}`))) // expect: on invalid; at invalid; day unknown_variant
+
+  // A problem is something to send.
+  print(json.encode(json.decode<Port>("true").err().expect("it's wrong"))) // expect: {"problems":[{"fields":[],"code":"wrong_type","message":"this has to be a whole number, and it's true or false"}]}
+  print(json.encode(json.decode<Port>("3.5").err().expect("it's wrong"))) // expect: {"problems":[{"fields":[],"code":"wrong_type","message":"this has to be a whole number, and it's 3.5"}]}
+
+  // Numbers stop where their types do.
+  let most = `{"a":-128,"b":255,"c":-32768,"d":65535,"e":-2147483648,"f":4294967295,"g":-9223372036854775808,"h":18446744073709551615,"i":1e300,"j":1.5}`
+  print(json.encode(json.decode<Numbers>(most).ok().expect("they all fit"))) // expect: {"a":-128,"b":255,"c":-32768,"d":65535,"e":-2147483648,"f":4294967295,"g":-9223372036854775808,"h":18446744073709551615,"i":1e+300,"j":1.5}
+  let beyond = `{"a":128,"b":256,"c":32768,"d":65536,"e":2147483648,"f":4294967296,"g":9223372036854775808,"h":18446744073709551616,"i":1e999,"j":1e39}`
+  print(problems(json.decode<Numbers>(beyond))) // expect: a out_of_range; b out_of_range; c out_of_range; d out_of_range; e out_of_range; f out_of_range; g out_of_range; h out_of_range; i out_of_range; j out_of_range
+  print(problems(json.decode<int>("1.5"))) // expect:  wrong_type
+  print(problems(json.decode<int>("1e2"))) // expect:  wrong_type
+  print(problems(json.decode<u8>("-1"))) // expect:  out_of_range
+  print(problems(json.decode<u64>("-1"))) // expect:  out_of_range
+  print(debug(json.decode<u64>("-0").ok())) // expect: Some(0)
+  print(debug(json.decode<u64>("0").ok())) // expect: Some(0)
+  print(debug(json.decode<float>("0.1").ok())) // expect: Some(0.1)
+  print(debug(json.decode<int>("-0").ok())) // expect: Some(0)
+  print(debug(catchPanic(() => json.encode(float(text.length) / 0.0)).isErr())) // expect: true
+
+  // Nothing and null are both nothing, and only where nothing is allowed.
+  print(debug(json.decode<int?>("null").ok())) // expect: Some(None)
+  print(debug(json.decode<int?>("3").ok())) // expect: Some(Some(3))
+  print(problems(json.decode<int>("null"))) // expect:  wrong_type
+  print(problems(json.decode<List<int?>>(`[1, null, "x"]`))) // expect: [2] wrong_type
+
+  // Text, through and back.
+  let awkward = "a\"b\\c\n\t\r\u{8}\u{C}\u{1}\u{0}/é€😀"
+  let written = json.encode(awkward)
+  print(written) // expect: "a\"b\\c\n\t\r\u0008\u000c\u0001\u0000/é€😀"
+  print(debug(json.decode<string>(written).ok() == Some(awkward))) // expect: true
+  print(debug(json.decode<string>(`"Aé€😀\/\b\f\n\r\t\"\\"`).ok() == Some("Aé€😀/\u{8}\u{C}\n\r\t\"\\"))) // expect: true
+  print(json.encode(json.decode<Map<string, int>>(`{"b":1,"a":2}`).ok().expect("it's valid"))) // expect: {"b":1,"a":2}
+
+  // What isn't JSON, including where a slice could land in a character.
+  let refused = ["", " ", "[1,]", `{"a":1,}`, "01", "1.", ".5", "+1", "-", "1e", "1e+", "nul", "tru€", "truex", "[1 2]", `{"a" 1}`, `{a:1}`, `{"a":1 "b":2}`, `"a`, `"\x"`, `"\u12"`, `"\u12G4"`, `"\ud800"`, `"\udc00"`, `"\ud800A"`, "\"a\nb\"", `{"a":1,"a":2}`, "[] []", "NaN", "Infinity", "'a'", "[", "{", `{"a"`, `{"a":`, "€", "\u{FEFF}1"]
+  var wrong = 0
+  for text in refused {
+    match json.decode<Tree>(text) {
+      Err(found) => {
+        if found.problems.length != 1 || found.problems[0].code != "invalid_json" {
+          print("not a syntax problem: ${text}")
+          wrong = wrong + 1
+        }
+      }
+      Ok(_) => {
+        print("accepted: ${text}")
+        wrong = wrong + 1
+      }
+    }
+  }
+  print("${wrong} of ${refused.length} were let through") // expect: 0 of 37 were let through
+
+  // Where it says.
+  print(json.decode<int>("[\n  1,\n  €\n]").err().expect("it's wrong").problems[0].message) // expect: line 3, column 3: this isn't the start of a value
+
+  // Too deep is a problem and not a crash.
+  let deep = "[".repeat(100000)
+  print(json.decode<List<int>>(deep).err().expect("it's wrong").problems[0].message) // expect: line 1, column 129: this is nested too deeply
+  let many = "[${"\"x\",".repeat(1000)}\"x\"]"
+  print(debug(json.decode<List<int>>(many).err().expect("it's wrong").problems.length)) // expect: 100
+}

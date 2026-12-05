@@ -1,0 +1,4 @@
+<!-- wrong: decimal: INF, which only float and double have -->
+<root>
+  <decimal>INF</decimal>
+</root>

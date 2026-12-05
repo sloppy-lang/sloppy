@@ -1,0 +1,105 @@
+--- master/compiler/runtime/sloppy.h	2026-11-02 09:07:08.000000000 +0100
++++ exp/compiler/runtime/sloppy.h	2026-11-02 09:31:25.595602037 +0100
+@@ -45,22 +45,41 @@
+ void sl_retain_slow(SlObj *o);
+ void sl_release_slow(SlObj *o);
+ 
++#ifdef EXP_COUNT
++extern uint64_t exp_retains, exp_releases, exp_responses;
++#define EXP_RETAIN exp_retains++;
++#define EXP_RELEASE exp_releases++;
++#else
++#define EXP_RETAIN
++#define EXP_RELEASE
++#endif
++
+ static inline void sl_retain(void *p) {
+     SlObj *o = p;
+     if (!o) return;
++    EXP_RETAIN
+     if (SL_UNLIKELY(o->flags)) {
+         sl_retain_slow(o);
+     } else {
++#ifdef EXP_ATOMIC
++        __atomic_fetch_add(&o->rc, 1, __ATOMIC_RELAXED);
++#else
+         o->rc++;
++#endif
+     }
+ }
+ 
+ static inline void sl_release(void *p) {
+     SlObj *o = p;
+     if (!o) return;
++    EXP_RELEASE
+     if (SL_UNLIKELY(o->flags)) {
+         sl_release_slow(o);
++#ifdef EXP_ATOMIC
++    } else if (__atomic_sub_fetch(&o->rc, 1, __ATOMIC_ACQ_REL) == 0) {
++#else
+     } else if (--o->rc == 0) {
++#endif
+         sl_free(o);
+     }
+ }
+--- master/compiler/runtime/sloppy.c	2026-11-02 09:07:08.000000000 +0100
++++ exp/compiler/runtime/sloppy.c	2026-11-02 09:31:25.613602046 +0100
+@@ -14,6 +14,9 @@
+ #include "sloppy.h"
+ 
+ uint64_t sl_alloc_count, sl_free_count;
++#ifdef EXP_COUNT
++uint64_t exp_retains, exp_releases, exp_responses;
++#endif
+ 
+ void *sl_alloc(size_t size, void (*drop)(SlObj *)) {
+     SlObj *o = calloc(1, size);
+--- master/compiler/lib/http.c	2026-11-02 09:07:08.000000000 +0100
++++ exp/compiler/lib/http.c	2026-11-02 09:31:25.645602065 +0100
+@@ -175,6 +175,13 @@
+ static volatile sig_atomic_t listener_count;
+ static int64_t active_connections;
+ 
++#ifdef EXP_COUNT
++static void exp_report(void) {
++    double r = exp_responses ? (double)exp_responses : 1;
++    fprintf(stderr, "responses=%llu allocs_per=%.2f retains_per=%.2f releases_per=%.2f\n", (unsigned long long)exp_responses, (double)sl_alloc_count / r, (double)exp_retains / r, (double)exp_releases / r);
++}
++#endif
++
+ int64_t sl_http_listen(SlString *host, int64_t port) {
+     /* Writing to a closed connection is an error to handle, not a reason to die. */
+     signal(SIGPIPE, SIG_IGN);
+@@ -193,6 +200,10 @@
+     if (fd < 0) return -errno;
+     int on = 1;
+     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
++    if (getenv("EXP_REUSEPORT")) setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof on);
++#ifdef EXP_COUNT
++    atexit(exp_report);
++#endif
+     if (bind(fd, (struct sockaddr *)&address, sizeof address) != 0 || listen(fd, BACKLOG) != 0) {
+         int code = errno;
+         close(fd);
+@@ -627,6 +638,21 @@
+     memcpy(head + n, "\r\n", 2);
+     n += 2;
+ 
++#ifdef EXP_COUNT
++    exp_responses++;
++#endif
++#ifdef EXP_SEND
++    /* One buffer and one plain send, when it fits. Only for measuring what sendmsg's second iovec costs. */
++    if (!no_body && head == small && n + (size_t)body->len <= sizeof small) {
++        memcpy(head + n, body->bytes, (size_t)body->len);
++        size_t total = n + (size_t)body->len;
++        if (send(c->fd, head, total, MSG_NOSIGNAL) == (ssize_t)total) {
++            if (!c->head.keep_alive) linger(c);
++            return c->head.keep_alive;
++        }
++        return false;
++    }
++#endif
+     struct iovec iov[2] = {{head, n}, {(void *)body->bytes, (size_t)body->len}};
+     bool sent = send_all(c, iov, no_body || body->len == 0 ? 1 : 2, sl_deadline_ms(c->read_timeout_ms));
+     if (head != small) free(head);

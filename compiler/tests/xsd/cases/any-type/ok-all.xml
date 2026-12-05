@@ -1,0 +1,13 @@
+<root loose="  any text
+  at all " untyped="">
+  <anything/>
+  <anything>text only</anything>
+  <anything any="attribute" xmlns:f="urn:example:foreign" f:too="yes">text <b>and</b> <f:elements><deeper/></f:elements></anything>
+  <anything><known>12</known></anything>
+  <untyped/>
+  <untyped x="1">text <c/></untyped>
+  <simple/>
+  <simple>  any text
+     at all  </simple>
+  <simple>12</simple>
+</root>

@@ -1,0 +1,8 @@
+// What tasks share and how they stop: `Atom`, `TaskLocal`, `Weak`, `Cancel`, `Cancelled` and `catchPanic`. `Task`, `Scope` and `Channel` need no import.
+// Only a file that writes one of these names imports it: a `Cancel` that a server provides, as `req.gone`, and what's on it need nothing.
+//
+// ```slop
+// import std/tasks { Atom }
+//
+// let seen = Atom.new(0)
+// ```

@@ -1,0 +1,4 @@
+<!-- Refused: xs:element has an attribute nam, which is not one it takes, and so it has no name either. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element nam="root" type="xs:string"/>
+</xs:schema>

@@ -1,0 +1,73 @@
+// Type arguments by name, and what's not given taking its default, for functions with several where a call only cares about one.
+type Req<B, P> = { body: B, path: P, name: string }
+type P = { id: int }
+
+fn route<Body = void, Path = void, R, E>(name: string, handler: fn(Req<Body, Path>): Result<R, E>): string { return name }
+
+// Nothing to infer these from, so a lambda can only know what it's been given if they're known first.
+fn given<Body = string, Path = int>(): List<(Body, Path)> { return [] }
+fn second<A, B = string>(a: A): (A, List<B>) { return (a, []) }
+fn chained<First = int, Second = First>(): List<Second> { return [] }
+
+// A default is for what the arguments don't say. What they say wins, named arguments or not.
+type Shape =
+  | Dot
+  | Square(int)
+
+fn pick<T = int>(x: T): string { return "${x}" }
+fn made<A = void, B = int>(make: fn(): B): B { return make() }
+fn shaped<Path = void, Sent = void>(name: string, sent: List<Sent> = []): (string, List<Sent>) { return (name, sent) }
+fn scaled<T = float>(x: T): T { return x }
+fn kept<T = Shape>(x: T): List<T> { return [x] }
+fn typed<Body = void, R, E>(handler: fn(Req<Body, int>): Result<R, E>): string { return "typed" }
+
+fn main() {
+  print(pick("a")) // expect: a
+  print(pick<T = string>("b")) // expect: b
+  print(made(() => "c")) // expect: c
+  print(made<A = string>(() => "d")) // expect: d
+  let (_, sent) = shaped<Path = P>("e", sent: ["f"])
+  print(sent.join(",")) // expect: f
+  let (_, none) = shaped<Path = P>("g")
+  print(debug(none.length)) // expect: 0
+  print(debug(scaled(2))) // expect: 2.0
+  print(debug(kept(Shape.Dot).add(Shape.Square(3)))) // expect: [Dot, Square(3)]
+  print(typed((req: Req<string, int>) => Ok(req.body.length))) // expect: typed
+
+  print(route<Body = string>("a", req => {
+    if req.body == "x" { return Err("no") }
+    return Ok(req.body.length)
+  })) // expect: a
+  print(route<Path = P>("b", req => {
+    if req.path.id == 0 { return Err("none") }
+    return Ok(req.path.id)
+  })) // expect: b
+  print(route("c", req => Ok(req.name))) // expect: c
+  // In any order, with those left over inferred.
+  print(route<Path = P, Body = int>("d", req => {
+    if req.body == 0 { return Err("none") }
+    return Ok(req.body + req.path.id)
+  })) // expect: d
+
+  print(debug(given().length)) // expect: 0
+  print(debug(given<int>().length)) // expect: 0
+  print(debug(given<Path = string>().length)) // expect: 0
+  let (one, _) = second(1)
+  print(debug(one)) // expect: 1
+  let texts: List<string> = second(1)[1]
+  print(debug(texts.length)) // expect: 0
+  let chain: List<int> = chained()
+  print(debug(chain.length)) // expect: 0
+  let chain2: List<string> = chained<First = string>()
+  print(debug(chain2.length)) // expect: 0
+
+  // A variant is given its type's arguments the same way, and what goes in it is known from them.
+  let ok = Result.Ok<Shape, Error>(.Dot)
+  let failed = Err<int, Shape>(.Square(2))
+  let both = Two.Both<B = Shape, A = int>(1, .Dot)
+  print("${debug(ok)} ${debug(failed)} ${debug(both)}") // expect: Ok(Dot) Err(Square(2)) Both(1, Dot)
+}
+
+type Two<A, B> =
+  | Both(A, B)
+  | Neither

@@ -1,0 +1,51 @@
+// What tests/debug/test.sh stops in. Its checks go by line number, so add to the end.
+import std/time { PlainDate }
+import std/collections { Map, Set }
+type UserId(int)
+type Line = { sku: string, qty: int }
+type Order =
+  | Draft { id: int, lines: List<Line> }
+  | Paid { id: int, cents: int }
+  | Cancelled
+
+fn total(lines: List<Line>): int {
+  var sum = 0
+  for line in lines {
+    sum += line.qty
+  }
+  return sum
+}
+
+fn parseAge(text: string): Result<int> {
+  let age = text.toInt() else { return Err(Error("`${text}` isn't a number")) }
+  if age < 0 { return Err(Error("too young")) }
+  return Ok(age)
+}
+
+fn main(args: List<string>): Result<void> {
+  let name = "Ada"
+  let id = UserId(7)
+  let lines = [Line { sku: "apple", qty: 2 }, Line { sku: "pear", qty: 3 }]
+  let order = Order.Draft { id: 3, lines: lines }
+  let paid = Order.Paid { id: 4, cents: 250 }
+  let gone = Order.Cancelled
+  let nick: string? = None
+  let some: int? = 5
+  let ages = Map.empty().put("ada", 36).put("bob", 41)
+  let seen = Set.empty().add(1).add(2)
+  let wait = Duration.millis(1500)
+  let day = try PlainDate.parse("2026-11-03")
+  let n = total(lines)
+  let age = parseAge("41")
+  let bad = parseAge("x")
+  let ratio = 1.5
+  let ok = true
+  let raw = "hi".toBytes()
+  let doubled = lines.map(line => {
+    let twice = line.qty * 2
+    twice + n
+  })
+  print("${name} ${id.value} ${n} ${debug(order)} ${debug(paid)} ${debug(gone)} ${debug(nick)} ${debug(some)} ${debug(ages)} ${debug(seen)}")
+  print("${debug(wait)} ${day} ${debug(age)} ${debug(bad)} ${ratio} ${ok} ${raw.length} ${doubled.length} ${args.length}")
+  return Ok()
+}

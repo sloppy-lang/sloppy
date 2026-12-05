@@ -1,0 +1,19 @@
+type Order =
+  | Draft
+  | Paid { cents: int }
+  | Refunded { cents: int, why: string }
+
+fn owed(order: Order): int {
+  return match order {
+    Order.Draft => 0
+    Order.Paid { cents } => cents
+    Order.Refunded { cents, why: _ } => -cents
+  }
+}
+
+fn main() {
+  let orders = [Order.Draft, Order.Paid { cents: 500 }, Order.Refunded { cents: 200, why: "late" }]
+  for order in orders {
+    print("${owed(order)}")
+  }
+}

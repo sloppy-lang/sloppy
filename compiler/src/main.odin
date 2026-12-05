@@ -1,0 +1,1263 @@
+#+build !wasi
+package sloppy
+
+import "core:fmt"
+import "core:hash"
+import "core:hash/xxhash"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+import "core:sys/posix"
+import "core:time"
+
+USAGE :: `usage: sloppy check [--time] [--machine] [--stdin-as FILE] PATH
+       sloppy run [--watch] [--release] [--sanitize] [--tsan] [--time] PATH [ARGS...]
+       sloppy test [--only TEXT] [--layer NAME]... [--tag NAME]... [--watch] [--timeout SECONDS] [--jobs N] [--report WHERE]... [FLAGS] [PATH]
+       sloppy build [--release] [--static] [-g] [--sanitize] [--time] [--target TRIPLE] [-o OUT] PATH
+       sloppy debug PATH [ARGS...] | --pid PID | --remote HOST:PORT FILE
+       sloppy emit-c [--tests] PATH
+       sloppy loops [--std] [--machine] PATH
+       sloppy fmt [--check] [PATH | -]
+       sloppy lint [--machine] [PATH]
+       sloppy fix [--only CODE] [PATH]
+       sloppy doc [--machine] [NAME]
+       sloppy reference
+       sloppy definition|references|hover|complete [--machine] [--stdin-as FILE] FILE:LINE:COLUMN
+       sloppy rename [--machine] [--stdin-as FILE] FILE:LINE:COLUMN NEW_NAME
+       sloppy symbols [--machine] [--stdin-as FILE] FILE
+       sloppy library-files [--machine]
+       sloppy lsp
+       sloppy sql pull SOURCE | verify PATH [NAME=]SOURCE...
+       sloppy install [--update [NAME...]] [--max-mb N]
+       sloppy clean
+       sloppy version
+PATH is a .slop file, or a directory whose .slop files are one program.
+Without one, test, fmt, lint and fix cover the whole project, from the sloppy.scoop here or above. fmt's PATH can be any directory, and - is stdin.
+test's PATH can end in /... for every project in or under a directory, as in "sloppy test apps/..." or "sloppy test ./...".
+Run "sloppy help COMMAND" or "sloppy COMMAND --help" for what one command does, with a line for each of its flags.
+New to it? The compiler holds its own documentation, and needs nothing else to read it:
+  sloppy reference         the language on one page: read this first
+  sloppy doc               what's there to use
+  sloppy doc NAME          one package or thing, with its signature and comment: time, time.Instant, string.slice`
+
+Options :: struct {
+	release:   bool,
+	sanitize:  bool,
+	tsan:      bool, // ThreadSanitizer: a build of its own, since it can't be combined with the others
+	static:    bool,
+	symbols:   bool, // full debug information, for a debugger. A debug build has line tables anyway, and a stripped release build nothing
+	show_time: bool,
+	output:    string,
+	tests:     bool,
+	timeout:   int, // for each package's tests, in seconds; 0 means no limit
+	timeout_given: bool, // set explicitly; the default makes room for the tests' own timeouts
+	jobs:      int, // the most processes a package's tests are split across
+	rules:     bool, // the program of a program's rules, which is other C than the program's and so is kept apart from it: see `rule_runner.odin`
+}
+
+// Long enough for what anything here takes, under a sanitizer on a busy machine, and short enough that a hang gets noticed.
+DEFAULT_TEST_TIMEOUT_SECONDS :: 120
+
+main :: proc() {
+	args := os.args[1:]
+	if len(args) < 1 do usage()
+	command := args[0]
+	// A run is one program whose allocations last about as long as the run, so nothing is freed until it exits. The server, the
+	// watcher and a watcher's broker run as long as they're wanted, and free what they're done with, as does cleaning the cache, which can see a million files.
+	bump: Bump
+	batch := command != "lsp" && command != "__test-broker" && command != "clean" && !slice.contains(args, "--watch")
+	context.allocator = batch ? bump_allocator(&bump) : context.allocator
+	context.temp_allocator = batch ? context.allocator : context.temp_allocator
+	// Colour is for a terminal: a pipe, a file or an editor gets plain text, as does anyone who set NO_COLOR.
+	colour_errors = bool(posix.isatty(2)) && os.get_env("NO_COLOR", context.temp_allocator) == "" && os.get_env("TERM", context.temp_allocator) != "dumb"
+	warn_if_stale()
+	// Each reads what it's given once, and ends before anything there can change: see slop_files_in.
+	keep_listings = batch && (is_query_command(command) || slice.contains([]string{"check", "build", "run", "test", "emit-c", "debug", "loops", "lint"}, command))
+	if command == "help" do run_help(args[1:])
+	if command == "--help" || command == "-h" do show_help()
+	if help := command_help(command); help != nil && asks_for_help(command, args[1:]) {
+		print_command_help(help)
+		os.exit(0)
+	}
+	if command == "fmt" do os.exit(run_fmt(args[1:]))
+	if command == "doc" do os.exit(run_doc(args[1:]))
+	if command == "reference" do os.exit(run_reference())
+	if command == "fix" do os.exit(run_fix(args[1:]))
+	if command == "lint" do os.exit(run_lint(args[1:]))
+	if command == "version" || command == "--version" do show_version()
+	if command == "clean" do os.exit(run_clean(args[1:]))
+	if is_query_command(command) do os.exit(run_query(command, args[1:]))
+	if command == "lsp" do os.exit(run_lsp(args[1:]))
+	if command == "__test-broker" do os.exit(run_test_broker(args[1:]))
+	if command == "test" {
+		for arg, i in args[1:] {
+			if arg == "..." || strings.has_suffix(arg, "/...") do os.exit(run_tests_below(args, i + 1))
+		}
+	}
+	if command == "sql" do os.exit(run_sql(args[1:]))
+	if command == "debug" && len(args) > 1 && (args[1] == "--pid" || args[1] == "--remote") do os.exit(debug_running(args[1:]))
+	if command == INSTALL_COMMAND do os.exit(run_install(args[1:]))
+	if command != "parse" && command_help(command) == nil do no_such_command(command)
+	options := Options{timeout = DEFAULT_TEST_TIMEOUT_SECONDS, jobs = 1}
+	timeout_given := false
+	jobs_given := false
+	watch := false
+	path := ""
+	program_args: []string
+	reports := make([dynamic]Report)
+	events_file := ""
+	emit_tests := false
+	i := 1
+	for i < len(args) {
+		arg := args[i]
+		i += 1
+		switch arg {
+		case "--time": options.show_time = true
+		case "--release": options.release = true
+		case "--limited": program_limited = true
+		case "--sanitize": options.sanitize = true
+		case "--tsan": options.tsan = true
+		case "--static": options.static = true
+		case "--target":
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
+			cross_target = args[i]
+			i += 1
+		case "-g": options.symbols = true
+		case "--machine": machine = true
+		case "--tests":
+			if command != "emit-c" do no_such_flag(command, arg)
+			emit_tests = true
+		case "--std":
+			if command != "loops" do no_such_flag(command, arg)
+			lines_in_libraries = true
+		case "--watch": watch = true
+		case "--watch-inputs":
+			if i >= len(args) do usage()
+			fd, fd_ok := strconv.parse_int(args[i])
+			if !fd_ok do usage()
+			watch_inputs_fd = posix.FD(fd)
+			i += 1
+		case "--stdin-as":
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
+			set_stdin_as(args[i])
+			i += 1
+		case "--only":
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
+			test_filter = args[i]
+			i += 1
+		case "--tag", "--except-tag":
+			if command != "test" do no_such_flag(command, arg)
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a tag after it, as `%s smoke`", arg, arg))
+			// `@smoke` and `smoke` are the one tag, as a scenario writes it with its `@`, and a tag is one word.
+			tag := strings.trim_prefix(args[i], "@")
+			if tag == "" || strings.index_any(tag, " \t\n@") >= 0 do command_needs(command, fmt.tprintf("`%s` takes one tag, a word with no spaces, as `%s smoke`, and not `%s`", arg, arg, args[i]))
+			append(arg == "--tag" ? &test_tags : &test_except_tags, tag)
+			i += 1
+		case "--layer", "--test-file":
+			if command != "test" do no_such_flag(command, arg)
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
+			append(arg == "--layer" ? &test_layers : &test_files, args[i])
+			i += 1
+		case "--timeout":
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
+			seconds, seconds_ok := strconv.parse_int(args[i])
+			if !seconds_ok || seconds < 0 do command_needs(command, fmt.tprintf("`--timeout` is a number of seconds, or 0 for no limit, and not `%s`", args[i]))
+			options.timeout = seconds
+			timeout_given = true
+			i += 1
+		case "--jobs":
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
+			jobs, jobs_ok := strconv.parse_int(args[i])
+			if !jobs_ok || jobs < 1 do command_needs(command, fmt.tprintf("`--jobs` is how many at once, 1 or more, and not `%s`", args[i]))
+			options.jobs = jobs
+			jobs_given = true
+			i += 1
+		case "--report":
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
+			report, report_ok := parse_report(args[i])
+			if !report_ok {
+				fmt.eprintfln("sloppy: `--report` takes `console`, `junit:FILE` or `command:WHAT TO RUN`, and not `%s`", args[i])
+				os.exit(2)
+			}
+			append(&reports, report)
+			i += 1
+		case "--no-skips":
+			if command != "test" do no_such_flag(command, arg)
+			posix.setenv("SLOPPY_TEST_NO_SKIPS", "1", true)
+		case "--since":
+			if command != "test" do no_such_flag(command, arg)
+			if i >= len(args) do command_needs(command, "`--since` needs what to compare with after it, as `--since master`")
+			since_rev = args[i]
+			i += 1
+		case "--no-untested":
+			if command != "test" do no_such_flag(command, arg)
+			since_strict = true
+		case "--since-identities":
+			// What `--since` starts: see test_since.odin.
+			if command != "test" || i >= len(args) do usage()
+			since_identities_out = args[i]
+			since_identities_say_aside(since_identities_out)
+			i += 1
+		case "--since-top":
+			if command != "test" || i >= len(args) do usage()
+			since_set_top(args[i])
+			i += 1
+		case "--update":
+			// The test program reads it, and so does whatever a project's run starts.
+			if command != "test" do no_such_flag(command, arg)
+			posix.setenv("SLOPPY_SNAPSHOT_UPDATE", "1", true)
+		case "--counters", "--bench":
+			if command != "test" do no_such_flag(command, arg)
+			if arg == "--counters" do test_counters = true
+			else do test_bench = true
+		case "--seeds", "--seed":
+			// How many seeds each `sim test` runs with, or the one seed. The test program reads them, and so does whatever a project's run starts.
+			if command != "test" do no_such_flag(command, arg)
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
+			number, number_ok := strconv.parse_u64(args[i])
+			if !number_ok || (arg == "--seeds" && number == 0) do command_needs(command, fmt.tprintf("`%s` is a whole number%s, and not `%s`", arg, arg == "--seeds" ? " above 0" : "", args[i]))
+			posix.setenv(arg == "--seed" ? "SLOPPY_SIM_SEED" : "SLOPPY_SIM_SEEDS", strings.clone_to_cstring(args[i]), true)
+			i += 1
+		case "--repeat":
+			if command != "test" do no_such_flag(command, arg)
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
+			times, times_ok := strconv.parse_int(args[i])
+			if !times_ok || times < 1 do command_needs(command, fmt.tprintf("`--repeat` is how many times to run each test, 1 or more, and not `%s`", args[i]))
+			// The test program counts them in a C `int`.
+			if times > int(max(i32)) do command_needs(command, fmt.tprintf("`--repeat` is at most %d, and not `%s`", max(i32), args[i]))
+			test_repeat = times
+			i += 1
+		case "--events":
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
+			events_file = args[i]
+			i += 1
+		case "-o":
+			if i >= len(args) do command_needs(command, fmt.tprintf("`%s` needs a value after it", arg))
+			options.output = args[i]
+			i += 1
+		case:
+			// A misspelt flag would otherwise be read as the path, and said not to exist.
+			if len(arg) > 1 && arg[0] == '-' do no_such_flag(command, arg)
+			path = arg
+			program_args = args[i:]
+			i = len(args)
+		}
+	}
+	if (timeout_given || jobs_given) && command != "test" do no_such_flag(command, timeout_given ? "--timeout" : "--jobs")
+	options.timeout_given = timeout_given
+	// Benchmarks running at once would measure each other, and how long they take is what they're for.
+	if test_bench && options.jobs > 1 {
+		fmt.eprintln("sloppy: `--bench` runs one benchmark at a time, so that none of them measures the others, and doesn't go with `--jobs`.")
+		os.exit(2)
+	}
+	// Each run of a test is a process of its own, which a benchmark's or a counter's measuring would leave out, and a watched run is for an edit's effect soon.
+	if test_repeat > 1 && (test_bench || test_counters || watch) {
+		clash := test_bench ? "--bench" : test_counters ? "--counters" : "--watch"
+		why := test_bench ? "runs each `bench` many times already, and measures them in this process" : test_counters ? "counts what each test does in this process, and each run of one is a process of its own" : "runs each test once for each change"
+		fmt.eprintfln("sloppy: `%s` %s, so it doesn't go with `--repeat`.", clash, why)
+		os.exit(2)
+	}
+	if since_strict && since_rev == "" {
+		fmt.eprintln("sloppy: `--no-untested` goes with `--since`, which says what to look for changes since, as `--since master --no-untested`.")
+		os.exit(2)
+	}
+	if since_rev != "" && (watch || test_bench) {
+		fmt.eprintfln("sloppy: `--since` is for a run of the tests, and doesn't go with `%s`%s.", watch ? "--watch" : "--bench", watch ? ", which already runs only what an edit affects" : "")
+		os.exit(2)
+	}
+	// It reads what the program is made of, which is noted as it's read.
+	test_since = since_rev != "" && command == "test" && path != ""
+	if test_bench && !timeout_given do options.timeout, options.timeout_given = 0, true
+	// A debug build's checks would be most of what's measured. Under a sanitizer it's a build for finding bugs, which is still asked for.
+	if test_bench && !options.sanitize && !options.tsan do options.release = true
+	if events_file != "" && len(reports) == 0 do usage()
+	if len(test_layers) > 0 && path != "" {
+		fmt.eprintfln("sloppy: `--layer` is a project's, so it's `sloppy test --layer %s` in the project, without `%s`. A path is one package, and all of its tests.", test_layers[0], path)
+		os.exit(2)
+	}
+	// Reports asked for here replace the project's. An editor's `--machine`, a watched run and counting or benchmarks are for someone looking, and mustn't overwrite a report or start a command each time.
+	if command == "test" && len(reports) == 0 && !machine && !watch && !test_counters && !test_bench && events_file == "" && watch_inputs_fd < 0 {
+		for made in project_reports(path) do append(&reports, made)
+	}
+	if len(reports) > 0 {
+		if command != "test" do usage()
+		if machine || watch {
+			fmt.eprintfln("sloppy: `--report` and `%s` don't go together: `%s` is for %s, and writes no reports.", machine ? "--machine" : "--watch", machine ? "--machine" : "--watch", machine ? "an editor" : "someone watching")
+			os.exit(2)
+		}
+		if events_file != "" do os.exit(report_events_from(reports[:], events_file))
+		os.exit(run_with_reports(reports[:], args, path))
+	}
+	if options.static {
+		// It's for a file to copy elsewhere, so it means nothing to `run` or `test`, and ASan can't link statically.
+		if command != "build" || options.sanitize do usage()
+		when ODIN_OS == .Darwin {
+			fmt.eprintln("sloppy: macOS has no static libc, so `--static` is for Linux. It's meant for a container, as on Alpine, where musl's libc can be linked in.")
+			os.exit(1)
+		}
+	}
+	if cross_target != "" && !slice.contains(TARGETS, cross_target) do no_such_target(cross_target)
+	if cross_target != "" && (command != "build" || options.sanitize || options.static) {
+		fmt.eprintln("sloppy: `--target` is for `build`, and a sanitizer can't be built for somewhere else. A `-musl` target is static already, so it doesn't need `--static`.")
+		os.exit(1)
+	}
+	static_link = options.static
+	// Only the runs of itself this starts below, for a project's packages, should inherit it.
+	if path != "" && watch_inputs_fd >= 0 do posix.fcntl(watch_inputs_fd, .SETFD, posix.FD_CLOEXEC)
+	if path != "" do path = program_path(path)
+	if since_rev != "" && command == "test" && since_identities_out == "" do since_find_commit(path != "" ? path : ".")
+	if watch {
+		if (command != "run" && command != "test") || (command == "run" && path == "") || machine do usage()
+		os.exit(run_watch(command, path, program_args, options))
+	}
+	if path == "" && command == "test" do os.exit(run_project_tests(options))
+	if path == "" do command_needs(command, fmt.tprintf("`%s` needs a PATH: a .slop file, or a directory whose .slop files are one program", command))
+	if command != "run" && command != "debug" && len(program_args) > 0 do command_needs(command, fmt.tprintf("`%s` takes one PATH, and `%s` is another", command, program_args[0]))
+	if command == "debug" do options.symbols = true
+	// What's reported is the release build's loops, and each says where it came from as it would for a debugger.
+	if command == "loops" {
+		if options.sanitize || options.tsan || options.static || cross_target != "" do usage()
+		options.release, options.symbols = true, true
+		options.output = start_loop_remarks()
+	}
+	options.tests = command == "test"
+	// A program built to run leaves its tests out, and so the scenarios of its `.feature` files.
+	features_bound = command == "check" || command == "test" || emit_tests
+	features_required = command == "test"
+
+	file := load_file(path)
+	started := time.tick_now()
+	switch command {
+	case "parse":
+		parse_file(file)
+	case "check":
+		check_program(file)
+		run_pending_rules(file)
+		if !program_has_errors(file) do check_generated_code(file)
+	case "emit-c", "build", "run", "test", "debug", "loops":
+		check_program(file)
+		run_pending_rules(file)
+		if command == "test" do note_rerun_inputs(path)
+		write_watch_inputs(path)
+		stop_on_errors(file)
+		// `emit-c` prints C for people to read, so it keeps each position inline where it's used.
+		positions_apart = !options.release && command != "emit-c"
+		debug_lines = options.symbols
+		// As `strip` in `compile`.
+		merge_closures = options.release && !options.symbols && !options.sanitize && !options.tsan
+		if command == "test" && since_identities_out != "" do since_write_identities(file, since_identities_out)
+		test_cover = command == "test" && (test_since || os.get_env("SLOPPY_TEST_SELECT", context.temp_allocator) != "")
+		c_source := generate_c(file, command == "test" || emit_tests ? .Tests : .Program)
+		ask_instance_rules(file)
+		stop_on_errors(file)
+		if options.show_time do fmt.eprintfln("checked and generated in %v", time.tick_since(started))
+		if command == "emit-c" {
+			fmt.print(c_source)
+			return
+		}
+		compile_started := time.tick_now()
+		// As `go build` does: `srv.slop` becomes `./srv`.
+		built_here := command == "build" && options.output == ""
+		if built_here {
+			options.output = fmt.aprintf("./%s", program_name(path))
+			if path_is_dir(options.output) {
+				fmt.eprintfln("sloppy: can't write %s: there's a directory with that name. Say where it should go with `-o`.", options.output)
+				os.exit(1)
+			}
+		}
+		enter_phase(.C_Compiler)
+		binary := compile(path, c_source, options)
+		enter_phase(.Other)
+		if options.show_time {
+			fmt.eprintfln("compiled in %v", time.tick_since(compile_started))
+			if c_files_total > 0 do fmt.eprintfln("  %d of %d C files compiled, and the rest kept from before", c_files_compiled, c_files_total)
+			print_phases()
+		}
+		if built_here do fmt.println(options.output)
+		if command == "build" do return
+		if command == "loops" do os.exit(report_loops(c_source))
+		if command == "run" && watch_inputs_fd >= 0 {
+			tell_watcher_built(binary)
+			return
+		}
+		// A function that makes a package has a time limit for running, as a rule has, so a check never hangs on one that doesn't end. A pending
+		// alarm is kept through `execv`, and building isn't counted.
+		if command == "run" && program_limited do posix.alarm(LIMITED_SECONDS)
+		if command == "run" do os.exit(become_program(binary, program_args))
+		if command == "debug" do os.exit(debug_program(binary, program_args))
+		set_sloppy_variable()
+		set_test_dir(path)
+		if !options.timeout_given {
+			for test in c.user_ast.tests do options.timeout += int((test.timeout_ms + 999) / 1000)
+			options.timeout *= max(test_repeat, 1)
+		}
+		name_test_run()
+		// When the run is stopped, in milliseconds since 1970, so shrinking what `any` made stops in time to say what it found.
+		if options.timeout > 0 do posix.setenv("SLOPPY_TEST_DEADLINE", strings.clone_to_cstring(fmt.tprintf("%d", time.now()._nsec / 1000000 + i64(options.timeout) * 1000)), true)
+		// Before the broker, which the hosts it starts take where to say what they ran from.
+		if test_since do since_prepare(path, options)
+		if len(c.run_fixtures) > 0 do start_test_broker()
+		// The program is told which of its tests to run, so it's the same program whichever they are.
+		chosen := make([dynamic]string)
+		append(&chosen, binary)
+		if test_filter != "" do append(&chosen, "--only", test_filter)
+		for name in test_files do append(&chosen, "--file", name)
+		for name in test_tags do append(&chosen, "--tag", name)
+		for name in test_except_tags do append(&chosen, "--except-tag", name)
+		if test_repeat > 1 do append(&chosen, "--repeat", fmt.aprintf("%d", test_repeat))
+		if test_cover {
+			leave, left, asked := select_tests(path, c.user_ast.tests[:], file)
+			if leave != "" do append(&chosen, "--leave", leave)
+			if left > 0 && !machine do fmt.printfln("%d of %d tests are as they were, with everything they use, and aren't run", left, asked)
+		}
+		if options.jobs > 1 {
+			code := run_test_shards(path, chosen[:], options)
+			os.exit(since_finish(path, run_fixtures_ended(code), options))
+		}
+		run := run_child(chosen[:], timeout_seconds = options.timeout)
+		exit_if_told_to_stop()
+		run.code = run_fixtures_ended(run.code)
+		if run.cant_start != "" {
+			fmt.eprintfln("sloppy: can't run %s: %s", binary, run.cant_start)
+			os.exit(1)
+		}
+		if run.timed_out {
+			fmt.eprintfln("sloppy: the tests in %s didn't finish in %d second%s, so they were stopped. Give them longer with `--timeout`, or `--timeout 0` for no limit.", path, options.timeout, options.timeout == 1 ? "" : "s")
+			os.exit(since_finish(path, 124, options))
+		}
+		os.exit(since_finish(path, run.code, options))
+	case:
+		usage()
+	}
+	if options.show_time {
+		fmt.eprintfln("%v", time.tick_since(started))
+		print_phases()
+	}
+	stop_on_errors(file)
+}
+
+// Ends the fixtures for the whole run, and gives the run's exit code: a failure if one of them failed while the tests were using it or as it ended, which it has said why.
+@(private = "file")
+run_fixtures_ended :: proc(code: int) -> int {
+	if !stop_test_broker() || code != 0 do return code
+	fmt.eprintln("sloppy: a fixture for the whole run failed, as it said above")
+	return 1
+}
+
+// A package's tests split over `jobs` copies of its test program running at once. Each runs every `jobs`th of the chosen tests, so a slow stretch is split
+// too. Each copy's report follows the one before it, then the totals.
+@(private = "file")
+run_test_shards :: proc(path: string, chosen: []string, options: Options) -> int {
+	binary := chosen[0]
+	commands := make([][]string, options.jobs)
+	for &command, i in commands {
+		shard := make([dynamic]string)
+		append(&shard, ..chosen)
+		append(&shard, "--shard", fmt.aprintf("%d/%d", i, options.jobs))
+		command = shard[:]
+	}
+	runs := run_children(commands, capture = true, timeout_seconds = options.timeout)
+	exit_if_told_to_stop()
+	passed, failed, flaky, code, unfinished := 0, 0, 0, 0, 0
+	for run in runs {
+		if run.cant_start != "" {
+			fmt.eprintfln("sloppy: can't run %s: %s", binary, run.cant_start)
+			return 1
+		}
+		good, bad, unsure, summarized := test_summary(string(run.stdout))
+		shown := string(run.stdout)
+		if summarized do shown = shown[:strings.last_index_byte(strings.trim_right_space(shown), '\n') + 1]
+		fmt.print(shown)
+		fmt.eprint(string(run.stderr))
+		passed += good
+		failed += bad
+		flaky += unsure
+		if !summarized do unfinished = 1
+		if run.timed_out do code = 124
+		else if run.code != 0 && code == 0 do code = run.code
+	}
+	if machine do fmt.printfln("summary\t%d\t%d\t1\t%d%s", passed, failed, unfinished, test_repeat > 1 ? fmt.tprintf("\t%d", flaky) : "")
+	else do fmt.println(say_totals(passed, failed, flaky))
+	if code == 124 do fmt.eprintfln("sloppy: the tests in %s didn't finish in %d second%s, so they were stopped. Give them longer with `--timeout`, or `--timeout 0` for no limit.", path, options.timeout, options.timeout == 1 ? "" : "s")
+	return code
+}
+
+// The projects in or under a directory: each directory with a `sloppy.scoop`, which can have others below it. What a project was given, in `vendor`, isn't its own
+// to test, and neither is what was built or what's hidden.
+@(private = "file")
+projects_under :: proc(dir: string) -> []string {
+	out := make([dynamic]string)
+	walk :: proc(out: ^[dynamic]string, dir: string) {
+		marker, _ := filepath.join({dir, "sloppy.scoop"})
+		if path_exists(marker) do append(out, dir)
+		entries, err := read_directory(dir, context.allocator)
+		if err != nil do return
+		names := make([dynamic]string, 0, len(entries))
+		for e in entries {
+			if e.type == .Directory && !strings.has_prefix(e.name, ".") && e.name != "build" && e.name != "vendor" do append(&names, e.name)
+		}
+		slice.sort(names[:])
+		for name in names {
+			sub, _ := filepath.join({dir, name})
+			walk(out, sub)
+		}
+	}
+	walk(&out, dir)
+	return out[:]
+}
+
+// `sloppy test apps/...`: every project in or under `apps`, each as `sloppy test` run in it with what else was asked for, one after another, as a project's
+// tests can use a port or a file that another's do. `args[at]` is the path.
+@(private = "file")
+run_tests_below :: proc(args: []string, at: int) -> int {
+	dir := strings.trim_suffix(strings.trim_suffix(args[at], "..."), "/")
+	if dir == "" do dir = args[at] == "/..." ? "/" : "."
+	as_machine := slice.contains(args, "--machine")
+	if slice.contains(args, "--watch") {
+		fmt.eprintfln("sloppy: `--watch` is for one project, and `%s` can be several. Run it in the one to watch.", args[at])
+		return 2
+	}
+	if !path_is_dir(dir) {
+		fmt.eprintfln("sloppy: `%s` isn't a directory, so there are no projects under it", dir)
+		return 1
+	}
+	projects := projects_under(dir)
+	if len(projects) == 0 {
+		fmt.eprintfln("sloppy: there's no project in or under `%s`. A project is a directory with a `sloppy.scoop`, and one package is `sloppy test DIRECTORY`.", dir)
+		return 1
+	}
+	// Each is run from inside it, so this compiler is named by where it is from anywhere.
+	compiler := os.args[0]
+	start, _ := os.get_working_directory(context.allocator)
+	if strings.contains_rune(compiler, '/') && !filepath.is_abs(compiler) do compiler, _ = filepath.join({start, compiler})
+	command := make([dynamic]string)
+	append(&command, compiler)
+	for arg, i in args {
+		if i != at do append(&command, arg)
+	}
+	passed, failed, packages, unfinished, flaky := 0, 0, 0, 0, 0
+	// As each project's run reads it: `--repeat 1` runs each test once, and says nothing of flaky ones.
+	repeating := false
+	for arg, i in args {
+		if arg != "--repeat" || i + 1 >= len(args) do continue
+		times, _ := strconv.parse_int(args[i + 1])
+		repeating = times > 1
+	}
+	wrong := make([dynamic]string)
+	// With `--only`, a project with no such test is left out, where on its own it would be a mistake, and it's only one here if none of them has one.
+	NO_SUCH_TEST :: "sloppy: no test has `"
+	left_out, no_such_test := 0, ""
+	for project in projects {
+		if posix.chdir(strings.clone_to_cstring(project)) != .OK {
+			fmt.eprintfln("sloppy: can't go into `%s`", project)
+			append(&wrong, project)
+			continue
+		}
+		run := run_child(command[:], capture = true)
+		posix.chdir(strings.clone_to_cstring(start))
+		if run.cant_start != "" {
+			fmt.eprintfln("sloppy: can't run %s: %s", command[0], run.cant_start)
+			return 1
+		}
+		stdout := string(run.stdout)
+		if run.code == 1 && strings.has_prefix(string(run.stderr), NO_SUCH_TEST) {
+			left_out += 1
+			no_such_test = string(run.stderr)
+			continue
+		}
+		if as_machine {
+			fmt.printfln("project\t%s", machine_text(project))
+			for line in strings.split_lines(strings.trim_right(stdout, "\n")) {
+				if strings.has_prefix(line, "summary\t") {
+					// passed, failed, packages, how many of those didn't finish, and with `--repeat`, how many were flaky
+					fields := strings.split(line, "\t")
+					counts: [5]int
+					for &count, i in counts {
+						if i + 1 < len(fields) do count, _ = strconv.parse_int(fields[i + 1])
+					}
+					passed, failed, packages, unfinished, flaky = passed + counts[0], failed + counts[1], packages + counts[2], unfinished + counts[3], flaky + counts[4]
+				} else if line != "" {
+					fmt.println(line)
+				}
+			}
+		} else {
+			fmt.printfln("=== %s", project)
+			fmt.print(stdout)
+			// The totals are the last line, or with `--since`, the project's own before what it says.
+			lines := strings.split_lines(strings.trim_right_space(stdout))
+			#reverse for line, at in lines {
+				words := strings.fields(line)
+				totals := len(words) >= 4 && words[1] == "passed," && (at == len(lines) - 1 || len(words) >= 5 && words[4] == "in" || len(words) >= 7 && words[6] == "in")
+				if !totals {
+					if !slice.contains(args, "--since") do break
+					continue
+				}
+				good, _ := strconv.parse_int(words[0])
+				bad, _ := strconv.parse_int(words[2])
+				unsure := 0
+				if len(words) >= 6 && strings.trim_suffix(words[5], ",") == "flaky" do unsure, _ = strconv.parse_int(words[4])
+				passed, failed, flaky = passed + good, failed + bad, flaky + unsure
+				break
+			}
+		}
+		fmt.eprint(string(run.stderr))
+		exit_if_told_to_stop()
+		if run.code != 0 do append(&wrong, project)
+	}
+	if left_out == len(projects) {
+		fmt.eprint(no_such_test)
+		return 1
+	}
+	if as_machine {
+		fmt.printfln("summary\t%d\t%d\t%d\t%d%s", passed, failed, packages, unfinished, repeating ? fmt.tprintf("\t%d", flaky) : "")
+	} else {
+		tested := len(projects) - left_out
+		totals := repeating ? fmt.tprintf("%d passed, %d failed, %d flaky", passed, failed, flaky) : fmt.tprintf("%d passed, %d failed", passed, failed)
+		fmt.printfln("=== %s, in %d project%s", totals, tested, tested == 1 ? "" : "s")
+		if len(wrong) > 0 do fmt.printfln("not right: %s", strings.join(wrong[:], ", "))
+	}
+	return len(wrong) > 0 ? 1 : 0
+}
+
+// `sloppy test` in a project: each package's tests, one package at a time, each in its own run of this compiler, since one run builds one program.
+@(private = "file")
+run_project_tests :: proc(options: Options) -> int {
+	root := find_project_root(".")
+	if root == "" {
+		if below := projects_under("."); len(below) > 0 {
+			fmt.eprintfln("sloppy: there's no `sloppy.scoop` here or above, so there's no one project to test. There %s below, in `%s`%s: `sloppy test ./...` tests %s.", len(below) == 1 ? "is one" : fmt.tprintf("are %d", len(below)), below[0], len(below) == 1 ? "" : " and beside it", len(below) == 1 ? "it" : "them all")
+			return 1
+		}
+		fmt.eprintln("sloppy: there's no `sloppy.scoop` here or above, so there's no project to test. Name a file or directory.")
+		return 1
+	}
+	flags := make([dynamic]string)
+	append(&flags, os.args[0], "test")
+	if options.release do append(&flags, "--release")
+	if options.sanitize do append(&flags, "--sanitize")
+	if options.tsan do append(&flags, "--tsan")
+	if options.show_time do append(&flags, "--time")
+	if machine do append(&flags, "--machine")
+	if test_counters do append(&flags, "--counters")
+	if test_bench do append(&flags, "--bench")
+	if test_filter != "" do append(&flags, "--only", test_filter)
+	for name in test_tags do append(&flags, "--tag", name)
+	for name in test_except_tags do append(&flags, "--except-tag", name)
+	if options.timeout_given do append(&flags, "--timeout", fmt.aprintf("%d", options.timeout))
+	if options.jobs > 1 do append(&flags, "--jobs", fmt.aprintf("%d", options.jobs))
+	if test_repeat > 1 do append(&flags, "--repeat", fmt.aprintf("%d", test_repeat))
+	if watch_inputs_fd >= 0 do append(&flags, "--watch-inputs", fmt.aprintf("%d", watch_inputs_fd))
+	// Each package says what changed in it and what ran, and what's said is for the whole project, so whether that fails the run is decided here.
+	if since_rev != "" do append(&flags, "--since", since_rev)
+	if since_strict do append(&flags, "--no-untested")
+
+	package_dirs := package_dirs_under(shown_path(root))
+	note_project_inputs(package_dirs)
+	note_rerun_inputs(".")
+	// If the manifest has something wrong, an editor hears it from each package's run, which reads it too.
+	_, manifest, manifest_ok := project_test_section(".", loudly = !machine)
+	if !manifest_ok && !machine do return 1
+	watched := watch_inputs_fd >= 0
+	layers, planned := plan_test_layers(root, manifest, package_dirs, watched)
+	if !planned do return 1
+	name_test_run()
+	since_report := since_rev != "" ? since_project_begin() : ""
+	if project_has_run_fixtures(package_dirs) do start_test_broker()
+	defer stop_test_broker()
+
+	passed, failed, flaky, unfinished := 0, 0, 0, 0
+	ran := make(map[string]bool)
+	blame := make([dynamic]string) // a line for each layer that something went wrong in
+	each_layer: for layer, at in layers {
+		layer_failed, layer_flaky := 0, 0
+		blamed := make([dynamic]string)
+		if machine && layer.name != "" && len(layer.packages) > 0 do fmt.printfln("layer\t%s", layer.name)
+		for pkg in layer.packages {
+			dir := pkg.dir
+			ran[dir] = true
+			command := make([dynamic]string)
+			append(&command, ..flags[:])
+			for name in pkg.files do append(&command, "--test-file", name)
+			append(&command, dir)
+			run := run_child(command[:], capture = true)
+			if run.cant_start != "" {
+				fmt.eprintfln("sloppy: can't run %s: %s", command[0], run.cant_start)
+				return 1
+			}
+			stdout, stderr := run.stdout, run.stderr
+			if machine {
+				fmt.printfln("package\t%s", machine_text(dir))
+				// Only this run prints a summary, at the end.
+				for line in strings.split_lines(strings.trim_right(string(stdout), "\n")) {
+					if line != "" && !strings.has_prefix(line, "summary\t") do fmt.println(line)
+				}
+			} else {
+				if layer.name != "" do fmt.printfln("== %s: %s", layer.name, dir)
+				else do fmt.printfln("== %s", dir)
+				fmt.print(string(stdout))
+			}
+			fmt.eprint(string(stderr))
+			exit_if_told_to_stop()
+			good, bad, unsure, summarized := test_summary(string(stdout))
+			passed += good
+			failed += bad
+			flaky += unsure
+			layer_failed += bad
+			layer_flaky += unsure
+			didnt_finish := !summarized || run.code != 0 && bad + unsure == 0
+			if didnt_finish do unfinished += 1
+			if bad + unsure > 0 || didnt_finish do append(&blamed, dir)
+		}
+		if len(blamed) == 0 do continue
+		if layer.name != "" {
+			where_ := strings.join(blamed[:], ", ")
+			wrong := layer_failed > 0 ? fmt.tprintf("%d failed", layer_failed) : ""
+			if layer_flaky > 0 do wrong = fmt.tprintf("%s%s%d flaky", wrong, wrong != "" ? ", " : "", layer_flaky)
+			append(&blame, wrong != "" ? fmt.aprintf("%s: %s (%s)", layer.name, wrong, where_) : fmt.aprintf("%s: didn't finish (%s)", layer.name, where_))
+		}
+		// Someone watching wants the first failure soon; CI wants all of them.
+		if !watched do continue
+		left := make([dynamic]string)
+		for later in layers[at + 1:] do if len(later.packages) > 0 do append(&left, later.name)
+		if len(left) > 0 && !machine do append(&blame, fmt.aprintf("%s wasn't run, as `%s` comes first", strings.join(left[:], ", "), layer.name))
+		break each_layer
+	}
+	packages := len(ran)
+	// Its hosts end first, since one can fail as it ends: a task of its scope panicked while tests had what it gave, and it's said why.
+	fixture_failed := stop_test_broker()
+	if fixture_failed && !machine do append(&blame, "a fixture for the whole run failed, as it said above")
+	if machine do fmt.printfln("summary\t%d\t%d\t%d\t%d%s", passed, failed, packages, unfinished, test_repeat > 1 ? fmt.tprintf("\t%d", flaky) : "")
+	if packages == 0 {
+		if since_report != "" do os.remove(since_report)
+		if test_filter == "" && len(test_tags) + len(test_except_tags) == 0 {
+			if !machine do fmt.println(len(test_layers) > 0 ? "no tests in what was asked for" : "no tests in this project")
+			return 0
+		}
+		// As for one package: what was asked for chose nothing, which is said with each thing asked, and fails.
+		message, help := nothing_chosen(planned_tags)
+		fmt.eprintfln("sloppy: %s.%s", message, help != "" ? fmt.tprintf(" %s", help) : "")
+		return 1
+	}
+	if !machine {
+		for line in blame do fmt.println(line)
+		fmt.printf("%s, in %d package%s", say_totals(passed, failed, flaky), packages, packages == 1 ? "" : "s")
+		if unfinished > 0 do fmt.printf(", and %d that didn't finish", unfinished)
+		fmt.println()
+	}
+	code := failed > 0 || flaky > 0 || unfinished > 0 || fixture_failed ? 1 : 0
+	if since_report != "" {
+		dirs, _ := slice.map_keys(ran)
+		return since_project_end(since_report, dirs, package_dirs, code, options)
+	}
+	return code
+}
+
+// `3 passed, 1 failed`, on the last line of what a test run printed, or its `summary` line. With `--repeat` it's `3 passed, 1 failed, 2 flaky`,
+// and the summary line's sixth field.
+@(private = "file")
+test_summary :: proc(output: string) -> (passed, failed, flaky: int, ok: bool) {
+	trimmed := strings.trim_right_space(output)
+	last := trimmed[strings.last_index_byte(trimmed, '\n') + 1:]
+	if machine {
+		fields := strings.split(last, "\t")
+		if len(fields) < 3 || fields[0] != "summary" do return 0, 0, 0, false
+		good, good_ok := strconv.parse_int(fields[1])
+		bad, bad_ok := strconv.parse_int(fields[2])
+		unsure := 0
+		if len(fields) >= 6 do unsure, _ = strconv.parse_int(fields[5])
+		return good, bad, unsure, good_ok && bad_ok
+	}
+	words := strings.fields(last)
+	repeated := len(words) == 6 && words[3] == "failed," && words[5] == "flaky"
+	if (len(words) != 4 || words[3] != "failed") && !repeated || words[1] != "passed," do return 0, 0, 0, false
+	good, good_ok := strconv.parse_int(words[0])
+	bad, bad_ok := strconv.parse_int(words[2])
+	unsure, unsure_ok := 0, true
+	if repeated do unsure, unsure_ok = strconv.parse_int(words[4])
+	return good, bad, unsure, good_ok && bad_ok && unsure_ok
+}
+
+// The totals of a run, said as a test program says them, with how many were flaky when tests were run more than once.
+@(private = "file")
+say_totals :: proc(passed, failed, flaky: int) -> string {
+	return test_repeat > 1 ? fmt.tprintf("%d passed, %d failed, %d flaky", passed, failed, flaky) : fmt.tprintf("%d passed, %d failed", passed, failed)
+}
+
+// Which run of the tests this is, for anything a test leaves that outlasts it, such as a database copy on a server a `--watch` keeps: the next run can tell
+// what isn't its own. The outermost `sloppy test` sets it, so a project's packages and a run's `--jobs` are all one run.
+name_test_run :: proc() {
+	if os.get_env("SLOPPY_TEST_RUN", context.temp_allocator) == "" do posix.setenv("SLOPPY_TEST_RUN", fmt.ctprintf("%d", posix.getpid()), true)
+}
+
+// What a program is called: `.` needs its real name, and the same relative path means something else in another directory.
+@(private = "file")
+program_name :: proc(path: string) -> string {
+	whole := path
+	if path_is_dir(path) && !filepath.is_abs(path) {
+		cwd, _ := os.get_working_directory(context.allocator)
+		whole = fmt.aprintf("%s/%s", cwd, path)
+	}
+	cleaned, _ := filepath.clean(whole)
+	// Otherwise every project's program would be called `src`.
+	if path_is_dir(cleaned) {
+		root := find_project_root(cleaned)
+		if root != "" && root != cleaned && project_source(root) == cleaned do return filepath.base(root)
+	}
+	return strings.trim_suffix(filepath.base(cleaned), ".slop")
+}
+
+// Generated code is compiled on its own; the runtime is built once at -O2, so even -O0 programs get a fast one. `--release` compiles the runtime in with the
+// program instead, which takes longer and is bigger, but the two can then inline into each other.
+compile :: proc(path, c_source: string, options: Options) -> string {
+	cc := os.get_env("SLOPPY_CC", context.allocator)
+	wasm := wasm_target()
+	if wasm {
+		if cc == "" do cc = wasi_clang()
+		// `getpid` is how SQL connections tell they were made before a fork. WASI never forks, so libc's stand-in, which returns 42, is enough.
+		// The regex and gzip libraries leave a parse with `longjmp`, which WASM only has through exception handling. This is the legacy proposal's,
+		// which browsers and Node run and Asyncify can rewrite: Asyncify crashes on the newer one's `try_table`, and wasmtime only runs that one.
+		cc = strings.concatenate({cc, " --target=wasm32-wasip1 -D_WASI_EMULATED_GETPID -mllvm -wasm-enable-sjlj"})
+	} else if cross_target != "" {
+		if cc == "" || !strings.contains(cc, "zig") do cc = zig_cc()
+		cc = strings.concatenate({cc, " -target ", cross_target})
+	} else if cc == "" {
+		cc = "clang"
+	}
+	cc_words := strings.fields(cc)
+	if !on_path(cc_words[0]) && !(strings.contains_rune(cc_words[0], '/') && path_exists(cc_words[0])) {
+		if os.get_env("SLOPPY_CC", context.temp_allocator) == "" do fmt.eprintln("sloppy: there's no `clang` on the PATH to compile the program's C with. Install clang, or set SLOPPY_CC to another C compiler, as in `SLOPPY_CC=gcc`.")
+		else do fmt.eprintfln("sloppy: SLOPPY_CC says to compile with `%s`, and there's no such program. Install it, or set SLOPPY_CC to a C compiler that's there.", cc_words[0])
+		os.exit(1)
+	}
+
+	// Only a test program with a `sim test` gets a runtime and libraries with the simulation, and the socket calls that go through it. So it has its own, as a
+	// sanitized build does, and every other program is built from exactly what it was.
+	simulated := false
+	if options.tests {
+		for test in c.user_ast.tests do simulated = simulated || test.is_sim
+	}
+	base := cache_dir()
+	if base == "" {
+		fmt.eprintln("sloppy: there's nowhere to keep what's compiled, as neither HOME nor XDG_CACHE_HOME is set. Set XDG_CACHE_HOME to a directory for it.")
+		os.exit(1)
+	}
+	cache := fmt.aprintf("%s/%x", base, cache_key(cc, options.sanitize ? "s" : "", options.tsan ? "t" : "", options.symbols ? "g" : "", simulated ? "sim" : "", SECTION_FLAGS[0], SECTION_FLAGS[1]))
+	if cross_target != "" do cache = fmt.aprintf("%s-%s", cache, cross_target) // objects for one target are no use for another
+	if err := hold_cache_dir(cache); err != nil {
+		fmt.eprintfln("sloppy: can't create %s: %s", cache, os.error_string(err))
+		os.exit(1)
+	}
+	prune_cache_if_due(base)
+
+	sanitize_flags: []string = options.sanitize ? {"-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=undefined"} : {}
+	if options.tsan do sanitize_flags = {"-fsanitize=thread", "-fno-omit-frame-pointer"}
+	// `zig cc` turns on UBSan by default in debug builds. Generated code already checks what the language promises.
+	if !options.sanitize && !options.tsan && strings.contains(cc, "zig") do sanitize_flags = {"-fno-sanitize=undefined"}
+	if simulated {
+		with_simulation := make([dynamic]string)
+		append(&with_simulation, ..sanitize_flags)
+		append(&with_simulation, "-DSL_SIM")
+		sanitize_flags = with_simulation[:]
+	}
+
+	// A build for a debugger has its own runtime and libraries, without debugging information, so that stepping stays in what someone wrote.
+	cc_info := C_Compiler{cache, cc_words, sanitize_flags, options.symbols ? "-g0" : "-g"}
+	write_once(fmt.aprintf("%s/sloppy.h", cache), RUNTIME_H)
+	// Only a program using SQL includes these, and so needs libpq or SQLite.
+	write_once(fmt.aprintf("%s/sloppy_pg.h", cache), RUNTIME_PG_H)
+	write_once(fmt.aprintf("%s/sloppy_sqlite.h", cache), RUNTIME_SQLITE_H)
+	write_once(fmt.aprintf("%s/sloppy_db.h", cache), RUNTIME_DB_H)
+	write_once(fmt.aprintf("%s/sl_decimal.h", cache), RUNTIME_DECIMAL_H) // only a program with a `Decimal` includes it
+	// The runtime's and `http`'s, and nothing a program includes.
+	write_once(fmt.aprintf("%s/sloppy_vector.h", cache), RUNTIME_VECTOR_H)
+	runtime_src := fmt.aprintf("%s/sloppy.c", cache)
+	write_once(runtime_src, RUNTIME_C)
+	runtime_obj := fmt.aprintf("%s/sloppy.o", cache)
+	if !options.release do compile_once(cc_info, runtime_src, runtime_obj, {"-fwrapv", "-DSL_TRACE"})
+
+	// Headers and helpers are found next to the source. `link` adds a C file, a library, or `pkg:name` for pkg-config. A directory's
+	// files are all directly in it, so its paths mean the same whichever file wrote them.
+	// Both are whole and cleaned, so `build src` and `build /x/src` are one program with one set of objects. A path through a symbolic link is
+	// another path, and so another program, as nothing resolves links here.
+	whole := path
+	if !filepath.is_abs(whole) {
+		cwd, _ := os.get_working_directory(context.allocator)
+		whole = fmt.aprintf("%s/%s", cwd, whole)
+	}
+	whole, _ = filepath.clean(whole)
+	source_dir := path_is_dir(path) ? whole : filepath.dir(whole)
+
+	// What's built for each program is in a directory of its own, so what nothing has built for a while can go: see cache.odin.
+	name := program_name(path)
+	source_hash := hash.fnv64a(transmute([]u8)strings.concatenate({whole, options.tests ? "\x00test" : "", options.rules ? "\x00rules" : ""}))
+	program_dir := fmt.aprintf("%s/programs/%s-%x", cache, name, source_hash)
+	if err := hold_cache_dir(program_dir); err != nil {
+		fmt.eprintfln("sloppy: can't create %s: %s", program_dir, os.error_string(err))
+		os.exit(1)
+	}
+	generated := fmt.aprintf("%s/%s%s.c", program_dir, name, options.release ? "-release" : "")
+	// Stripping loses nothing a panic says: it names its file and line from `sl_where`, in the program's own text.
+	strip := options.release && !options.symbols && !options.sanitize && !options.tsan
+	// A debug build's C is split into files compiled at once. A small release build's stays one file, so everything can inline into
+	// everything else. A big one's is split too where clang and lld can link it as ThinLTO: each file is then optimised on its own core
+	// and still inlines the others' functions and the runtime's, which is one of the files. As one file, a program of dbui's size took
+	// a core nearly two minutes.
+	files := c_file_count(c_source)
+	thin := options.release && files > 1 && links_thin(cc, options)
+	if options.release && !thin do files = 1
+	if thin {
+		runtime_flags := make([dynamic]string)
+		append(&runtime_flags, "-fwrapv", "-flto=thin")
+		if !strip do append(&runtime_flags, "-DSL_TRACE")
+		if program_uses_tasks() do append(&runtime_flags, "-fstack-clash-protection")
+		else do append(&runtime_flags, "-DSLOPPY_NO_TASKS")
+		if strip do append(&runtime_flags, "-g0", "-fno-asynchronous-unwind-tables")
+		runtime_obj = fmt.aprintf("%s/sloppy-thin%s%s.o", cache, strip ? "-stripped" : "", program_uses_tasks() ? "" : "-no-tasks")
+		compile_once(cc_info, runtime_src, runtime_obj, runtime_flags[:])
+	}
+	if files == 1 {
+		// Unused C still changes what gcc inlines in the rest of the file: with the atomic writes and temporary files in it, a plain server's code grew 320 bytes.
+		if options.release do write_atomic(generated, program_uses_tasks() ? "" : "#define SLOPPY_NO_TASKS\n", program_uses_atomic_or_temp() ? "" : "#define SL_NO_ATOMIC_OR_TEMP\n", "#include \"sloppy.c\"\n", c_source)
+		else do write_atomic(generated, c_source)
+	}
+	binary := options.output != "" ? options.output : fmt.aprintf("%s/%s%s", program_dir, name, options.release ? "-release" : "")
+	link_args := make([dynamic]string)
+	// `link` is relative to the package that says it, and two packages naming the same thing only get it once. Every C file goes before every
+	// library, whatever order the lines are in: with `--as-needed`, or a static build's archives, the linker keeps only what's wanted by then.
+	linked := make(map[string]bool)
+	link_libs := make([dynamic]string)
+	add_links :: proc(c_files, libs: ^[dynamic]string, linked: ^map[string]bool, ast: ^File_AST, dir: string) {
+		for link in ast.links {
+			c_file := ""
+			if strings.has_suffix(link, ".c") do c_file, _ = filepath.clean(fmt.aprintf("%s/%s", dir, link), context.allocator)
+			key := c_file != "" ? c_file : link
+			if key in linked do continue
+			linked[key] = true
+			switch {
+			case c_file != "":
+				append(c_files, c_file)
+			case link == "pkg:sqlite3" && wasm_target():
+				append(libs, WASM_SQLITE_MARK) // compiled from source below, as there's no system one to link
+			case strings.has_prefix(link, "pkg:"):
+				append(libs, ..pkg_config({link[4:]}, pkg_config_needs(link[4:])))
+			case:
+				append(libs, fmt.aprintf("-l%s", link))
+			}
+		}
+	}
+	add_links(&link_args, &link_libs, &linked, c.user_ast, source_dir)
+	for pkg in c.packages {
+		if pkg.lib == nil && pkg != c.root do add_links(&link_args, &link_libs, &linked, pkg.ast, pkg.dir)
+	}
+	// lld links a debug build in half the time GNU ld takes, so it's used when it's there. A release build keeps the system's linker, unless it's ThinLTO.
+	lld := thin
+	when ODIN_OS == .Linux {
+		if !options.release && !wasm && !strings.contains(cc, "zig") && on_path("ld.lld") do lld = true
+	}
+	// GNU ld looks through an archive once, for what's wanted by then, so two that each need the other fail whichever comes first. In a group it goes
+	// round them until nothing more is wanted. A shared library in one is still left out if nothing calls it. lld and zig's linker go round anyway,
+	// and macOS's doesn't know the flags.
+	grouped := ODIN_OS != .Darwin && !wasm && !lld && !strings.contains(cc, "zig")
+	if grouped do append(&link_args, "-Wl,--start-group")
+	append(&link_args, ..link_libs[:])
+	if wasm {
+		for arg, i in link_args {
+			if arg != WASM_SQLITE_MARK do continue
+			object, include := wasm_sqlite(cc_info)
+			link_args[i] = object
+			append(&link_args, include)
+		}
+	}
+	// What `build.files` took in, in a C file of its own: see embedded.odin. Its object is kept by its text, which names each file by a hash of its bytes,
+	// and this program's other ones are removed, so building a page again and again doesn't fill the cache.
+	if embeds := len(program_embeds) > 0 ? embeds_c_text(program_embeds, embed_way(cc_info)) : ""; embeds != "" {
+		stem := fmt.aprintf("%s-embed-", name)
+		kept := fmt.aprintf("%s%016x", stem, hash.fnv64a(transmute([]u8)embeds))
+		source := fmt.aprintf("%s/%s.c", program_dir, kept)
+		if !path_exists(source) do write_atomic(source, embeds)
+		object := fmt.aprintf("%s/%s.o", program_dir, kept)
+		compile_once(cc_info, source, object, {})
+		append(&link_args, object)
+		if entries, err := os.read_all_directory_by_path(program_dir, context.temp_allocator); err == nil {
+			for entry in entries {
+				if strings.has_prefix(entry.name, stem) && !strings.has_prefix(entry.name, kept) do os.remove(entry.fullpath)
+			}
+		}
+	}
+
+	if program_uses_tasks() do append(&link_args, ..build_library(Loaded_Library{lib = &TASKS_LIB}, cc_info))
+	if program_uses_unicode() do append(&link_args, ..build_library(Loaded_Library{lib = &UNICODE_LIB}, cc_info))
+	if c.sqlite_decimal do append(&link_args, sqlite_decimal_object(cc_info))
+	for lib in c.libraries {
+		if !program_reaches_library(lib.lib) do continue
+		append(&link_args, ..build_library(lib, cc_info))
+	}
+	if program_uses_tls() do append(&link_args, ..build_library(Loaded_Library{lib = &TLS_LIB}, cc_info))
+	if program_uses_fetch_tls() do append(&link_args, ..build_library(Loaded_Library{lib = &FETCH_TLS_LIB}, cc_info))
+	if program_uses_net_tls() do append(&link_args, ..build_library(Loaded_Library{lib = &NET_TLS_LIB}, cc_info))
+	if program_uses_openssl_crypto() do append(&link_args, ..build_library(Loaded_Library{lib = &CRYPTO_OPENSSL_LIB}, cc_info))
+	// The client's and the server's halves share frames and header blocks, and an object linked twice would be every symbol twice.
+	if program_uses_fetch_h2() {
+		for arg in build_library(Loaded_Library{lib = &FETCH_H2_LIB}, cc_info) do if !slice.contains(link_args[:], arg) do append(&link_args, arg)
+	}
+	if program_uses_http_h2() {
+		for arg in build_library(Loaded_Library{lib = &HTTP_H2_LIB}, cc_info) do if !slice.contains(link_args[:], arg) do append(&link_args, arg)
+	}
+	if program_uses_zstd_encoder() do append(&link_args, ..build_library(Loaded_Library{lib = &ZSTD_ENC_LIB}, cc_info))
+
+	command := make([dynamic]string)
+	append(&command, ..cc_words)
+	// A debug build keeps where each instruction came from, for a backtrace, a sanitizer's report or a profiler; `-g` adds the rest, for a debugger.
+	// `-g1` is that in both clang and gcc, while only clang knows `-gline-tables-only`.
+	debug_info := strip ? "-g0" : (options.release || options.symbols ? "-g" : "-g1")
+	if options.release && !strip && !thin do append(&command, "-DSL_TRACE") // the runtime's in this file, and has names to go by
+	// Each file is optimised at link time. lld keeps its result for a file whose own code and inlined code are unchanged, so a build
+	// after an edit only optimises what the edit reached. It drops the oldest past 1 GB.
+	if thin do append(&command, "-flto=thin", "-fuse-ld=lld")
+	// `sloppy loops` has every file optimised again, as what lld kept from before says nothing about its loops.
+	if thin && loop_remarks == "" do append(&command, fmt.aprintf("-Wl,--thinlto-cache-dir=%s/thin", cache), "-Wl,--thinlto-cache-policy=cache_size_bytes=1g:cache_size=0%")
+	else if thin do append(&command, fmt.aprintf("-Wl,--opt-remarks-filename,%s", loop_remarks), "-Wl,--opt-remarks-passes,loop-vectorize")
+	else if loop_remarks != "" do append(&command, "-fsave-optimization-record", fmt.aprintf("-foptimization-record-file=%s", loop_remarks), "-foptimization-record-passes=loop-vectorize")
+	// A header's small functions are compiled into the program's own C, and a debugger would step into those too.
+	if options.symbols do append(&command, "-Dinline=inline __attribute__((nodebug))", "-gno-column-info")
+	append(&command, "-std=gnu11", "-w", debug_info, options.release ? "-O2" : "-O0", "-D_GNU_SOURCE", "-fwrapv", fmt.aprintf("-I%s", cache), fmt.aprintf("-I%s", source_dir))
+	// The program's `main` is the first task's, and the runtime's own `main` is what every task's frames unwind to when it gives way: see tasks.c.
+	if wasm && program_uses_tasks() do append(&command, "-Dmain=sl_program_main")
+	if wasm {
+		// wasm-ld drops what nothing uses by itself. Names are kept for `wasm-opt`, which is told a function by name, and stripped there.
+		if options.release do append(&command, ..SECTION_FLAGS)
+	} else if options.release {
+		append(&command, ..SECTION_FLAGS)
+		when ODIN_OS == .Darwin {
+			append(&command, "-Wl,-dead_strip")
+			if strip do append(&command, "-Wl,-x")
+		} else {
+			append(&command, "-Wl,--gc-sections", "-Wl,--as-needed")
+			// A stripped program's unwind tables would only be for a debugger, which has nothing else to go on anyway.
+			if strip do append(&command, "-s", "-fno-asynchronous-unwind-tables")
+		}
+	}
+	// Not plain `-static`, which would lose the addresses that change with each run to save 480 bytes on a plain server, and 14% with OpenSSL in it.
+	if options.static do append(&command, "-static-pie")
+	append(&command, ..sanitize_flags)
+	// A task's stack is small and has a guard below it, so a frame too big to touch every page could step over the guard.
+	if program_uses_tasks() && !wasm do append(&command, "-fstack-clash-protection")
+	if lld && !thin do append(&command, "-fuse-ld=lld")
+	objects: []string
+	if files > 1 do objects = compile_parts(command[:], link_args[:], c_source, fmt.aprintf("%s/%s%s", program_dir, name, thin ? "-thin" : ""), files, options.sanitize, thin)
+	else do compile_queued(nil)
+	append(&command, ..(files > 1 ? objects : []string{generated}))
+	if !options.release || thin do append(&command, runtime_obj)
+	// Functions whose machine code came out the same are kept once, when nothing takes the address of any of them. Most are one generic function made
+	// for types that are the same to the machine, as `map` over two kinds of object: 1 to 4% of a program that has many. A build that keeps its names
+	// keeps every function, so a backtrace or a debugger names the right one. Only lld does it, so a release build too small to split, which links
+	// with the system's linker, keeps them too.
+	if thin && strip do append(&command, "-Wl,--icf=safe")
+	append(&command, ..link_args[:])
+	unfinished := private_name(binary)
+	// `main`'s C stack is 64 KiB unless set (a native one is 8 MiB), and it overflows below address 0 silently.
+	if wasm do append(&command, "-lwasi-emulated-getpid", "-lsetjmp", "-Wl,-z,stack-size=8388608")
+	append(&command, "-lm")
+	if grouped do append(&command, "-Wl,--end-group")
+	append(&command, "-o", unfinished)
+	before_link := enter_phase(.Link)
+	linked_ok := exec(command[:])
+	enter_phase(before_link)
+	for object in objects do os.remove(object)
+	if !linked_ok do os.exit(1)
+	if wasm && !wasm_finish(unfinished, options, strip) do os.exit(1)
+	publish(unfinished, binary)
+	return binary
+}
+
+// `sloppy build --target wasm32-wasi`, for WASI preview 1. A spike: see tasks.c's SL_WASM for what's there and what isn't.
+wasm_target :: proc() -> bool {return strings.has_prefix(cross_target, "wasm32")}
+
+// wasi-sdk's clang, which has WASI's libc as its sysroot. SLOPPY_CC can name another.
+@(private = "file")
+wasi_clang :: proc() -> string {
+	sdk := os.get_env("WASI_SDK_PATH", context.allocator)
+	if sdk == "" {
+		fmt.eprintln("sloppy: `--target wasm32-wasi` builds with wasi-sdk's clang: set WASI_SDK_PATH to where it is, or SLOPPY_CC to a clang with a WASI sysroot.")
+		os.exit(1)
+	}
+	return fmt.aprintf("%s/bin/clang", sdk)
+}
+
+@(private = "file")
+WASM_SQLITE_MARK :: "\x00wasm-sqlite"
+
+// SQLite's amalgamation compiled for WASM, and the `-I` that finds its header. SLOPPY_WASM_SQLITE is its `sqlite3.c`. It's built as if for threads,
+// since wasi-libc's locks exist and do nothing, because a connection that says it has none never gives way in a call on a file (sloppy_sqlite.h).
+@(private = "file")
+wasm_sqlite :: proc(cc: C_Compiler) -> (object, include: string) {
+	source := os.get_env("SLOPPY_WASM_SQLITE", context.allocator)
+	if source == "" || !path_exists(source) {
+		fmt.eprintln("sloppy: a program with a `schema` needs SQLite built for WASM: set SLOPPY_WASM_SQLITE to the amalgamation's sqlite3.c.")
+		os.exit(1)
+	}
+	flags := []string{"-DSQLITE_THREADSAFE=2", "-DSQLITE_DQS=0", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_OMIT_DEPRECATED", "-DSQLITE_DEFAULT_FOREIGN_KEYS=1", "-DSQLITE_ENABLE_MATH_FUNCTIONS", "-DSQLITE_OMIT_WAL", "-DSQLITE_OMIT_SHARED_CACHE"}
+	object = fmt.aprintf("%s/sqlite3-wasm-%x.o", cc.cache, hash.fnv64a(transmute([]u8)strings.concatenate({source, "\x00", strings.join(flags, " ")})))
+	compile_once(cc, source, object, flags)
+	return object, fmt.aprintf("-I%s", filepath.dir(source))
+}
+
+// SQLite's decimal extension, for a program whose SQLite schema has a decimal column. It needs only `sqlite3.h`: pkg-config's, or the amalgamation's for WASM.
+@(private = "file")
+sqlite_decimal_object :: proc(cc: C_Compiler) -> string {
+	source := fmt.aprintf("%s/sl_sqlite_decimal.c", cc.cache)
+	write_once(source, SQLITE_DECIMAL_C)
+	flags := make([dynamic]string)
+	if wasm_target() {
+		_, include := wasm_sqlite(cc)
+		append(&flags, include)
+	} else {
+		for flag in pkg_config({"sqlite3"}, pkg_config_needs("sqlite3")) do if strings.has_prefix(flag, "-I") || strings.has_prefix(flag, "-D") do append(&flags, flag)
+	}
+	object := fmt.aprintf("%s/sl_sqlite_decimal.o", cc.cache)
+	compile_once(cc, source, object, flags[:])
+	return object
+}
+
+// A program with tasks switches between them with Binaryen's Asyncify, which rewrites the linked module: every function that can reach a switch learns to
+// unwind into a buffer and back. Only `sl_wasm_drive`, which every task unwinds to, is left alone. SLOPPY_WASM_OPT names `wasm-opt`.
+@(private = "file")
+wasm_finish :: proc(module: string, options: Options, strip: bool) -> bool {
+	if !program_uses_tasks() do return true
+	wasm_opt := os.get_env("SLOPPY_WASM_OPT", context.allocator)
+	if wasm_opt == "" do wasm_opt = "wasm-opt"
+	command := make([dynamic]string)
+	append(&command, wasm_opt, module, "-o", module, "--asyncify", "--pass-arg=asyncify-imports@sl.none", "--pass-arg=asyncify-removelist@sl_wasm_drive")
+	append(&command, options.release ? "-O2" : "-O1")
+	if strip do append(&command, "--strip-debug", "--strip-producers")
+	return exec(command[:])
+}
+
+// Whether a release build can be linked as ThinLTO: by clang itself, for this machine, with lld there to do it, and without a sanitizer,
+// whose build isn't the one that ships. `SLOPPY_ONE_FILE` says not to, for comparing the two.
+@(private = "file")
+links_thin :: proc(cc: string, options: Options) -> bool {
+	when ODIN_OS != .Linux do return false
+	if cross_target != "" || options.sanitize || options.tsan || options.static do return false
+	if os.get_env("SLOPPY_ONE_FILE", context.temp_allocator) != "" do return false
+	return filepath.base(strings.fields(cc)[0]) == "clang" && on_path("ld.lld")
+}
+
+on_path :: proc(program: string) -> bool {
+	for dir in strings.split(os.get_env("PATH", context.temp_allocator), ":", context.temp_allocator) {
+		if dir != "" && path_exists(fmt.tprintf("%s/%s", dir, program)) do return true
+	}
+	return false
+}
+
+// How many of the last build's C files were compiled, and how many it had, for `--time`.
+@(private = "file")
+c_files_compiled, c_files_total: int
+
+// Compiles each file of a debug build's C at once. A file whose C, flags and headers are unchanged keeps its object, named for a hash of
+// them, so an edit only compiles the files it changed. What's linked is a hard link to each object, named for this process, so another
+// compiler building the same program can remove what it no longer uses without pulling it from under this one.
+@(private = "file")
+compile_parts :: proc(command, link_args: []string, c_source, stem: string, files: int, sanitize: bool, release: bool = false) -> []string {
+	before_split := enter_phase(.Split)
+	parts := split_c(c_source, files)
+	flags := make([dynamic]string)
+	append(&flags, ..command)
+	// What pkg-config said a library's headers need, without what's only for linking.
+	for arg in link_args do if strings.has_prefix(arg, "-") && !strings.has_prefix(arg, "-l") && !strings.has_prefix(arg, "-L") && !strings.has_prefix(arg, "-Wl,") do append(&flags, arg)
+	// The canary's load is something clang's fast instruction selector can't do, which sends that block through the slow one, and generated code checks
+	// its own bounds. What a program links of its own keeps it.
+	if !release do append(&flags, "-fno-stack-protector") // a release build keeps it, as its one file did
+	// UBSan's alignment, null and pointer-arithmetic checks are most of its cost here, and half of a sanitized build's: generated code only reaches
+	// memory the runtime allocated, so it's aligned, and a null dereference still stops the program with ASan's report.
+	if sanitize do append(&flags, "-fno-sanitize=alignment,null,pointer-overflow")
+
+	// What every file's object depends on besides its own C: the flags, and the headers of the program's own that the C includes.
+	shared := strings.builder_make()
+	for flag in flags do sbprintf(&shared, "%s\x00", flag)
+	includes := c_source[:c_layout.includes_end]
+	for line in strings.split_lines_iterator(&includes) {
+		header := strings.trim_prefix(line, "#include \"")
+		if header == line || !strings.has_suffix(header, "\"") do continue
+		header = header[:len(header) - 1]
+		// Where clang would find it: as it's written, or in a directory a `-I` names.
+		for flag in flags {
+			if !strings.has_prefix(flag, "-I") do continue
+			path := filepath.is_abs(header) ? header : fmt.tprintf("%s/%s", flag[2:], header)
+			if data, err := os.read_entire_file(path, context.temp_allocator); err == nil {
+				sbprintf(&shared, "%s\x00%s\x00", header, string(data))
+				break
+			}
+		}
+	}
+
+	shared_hash := xxhash.XXH3_64(transmute([]u8)strings.to_string(shared))
+	objects := make([]string, len(parts.files))
+	kept := make(map[string]bool, context.temp_allocator)
+	commands := make([dynamic][]string)
+	compiling := make([dynamic]int)
+	for i in 0 ..< len(objects) {
+		key := part_key(parts, i, shared_hash)
+		name := fmt.aprintf("%s-%016x", stem, key)
+		// Parts with nothing in them are the same text, and so the same object, which is compiled and linked once: ThinLTO refuses a file given twice.
+		if filepath.base(name) in kept do continue
+		kept[filepath.base(name)] = true
+		objects[i] = private_name(fmt.aprintf("%s.o", name))
+		if os.link(fmt.tprintf("%s.o", name), objects[i]) == nil do continue
+		// Kept beside its object, as that's what its debugging information and a sanitizer's reports point at.
+		source := fmt.aprintf("%s.c", name)
+		write_atomic(source, part_text(parts, i))
+		one := make([dynamic]string)
+		append(&one, ..flags[:])
+		append(&one, "-c", source, "-o", objects[i])
+		append(&commands, one[:])
+		append(&compiling, i)
+	}
+	c_files_compiled, c_files_total = len(commands), len(objects)
+	enter_phase(before_split)
+	// Counting the libraries an empty cache still has to compile, no more at once than there are cores: each clang takes a few hundred MB, and there can be twice that many files.
+	runs := compile_queued(commands[:], objects)
+	// A file gets only the name of a struct its code doesn't reach into, as the generator decides: see `needs_of`. If it missed a way in,
+	// the C compiler says so, and that file is compiled again with every type in full, as all were before. The compiler's own tests run
+	// with a `-debug` build, which stops here instead, so what was missed is found.
+	when !ODIN_DEBUG {
+		again := make([dynamic][]string, context.temp_allocator)
+		which := make([dynamic]int, context.temp_allocator)
+		for run, j in runs {
+			if run.cant_start != "" || run.code == 0 || !strings.contains(string(run.stderr), "incomplete") do continue
+			command := commands[j]
+			write_atomic(command[len(command) - 3], part_text(parts, compiling[j], true))
+			append(&again, command)
+			append(&which, j)
+		}
+		if len(again) > 0 {
+			for run, k in compile_queued(again[:], nil) do runs[which[k]] = run
+		}
+	}
+	for run, j in runs {
+		if run.cant_start != "" || run.code != 0 {
+			for object in objects do if object != "" do os.remove(object)
+			if run.cant_start != "" do fmt.eprintfln("sloppy: can't run %s: %s", commands[j][0], run.cant_start)
+			else do fmt.eprintfln("sloppy: %s failed:\n%s", commands[j][0], string(run.stderr))
+			os.exit(1)
+		}
+		// Kept for next time. If another compiler got there first, it's the same object.
+		object := objects[compiling[j]]
+		_ = os.link(object, strings.trim_suffix(object, fmt.tprintf(".%d.tmp", os.get_pid())))
+	}
+	// Removes what this program's earlier builds kept and this one didn't use.
+	if entries, err := os.read_all_directory_by_path(filepath.dir(stem), context.temp_allocator); err == nil {
+		prefix := fmt.tprintf("%s-", filepath.base(stem))
+		for entry in entries {
+			name := entry.name
+			if !strings.has_prefix(name, prefix) || !(strings.has_suffix(name, ".o") || strings.has_suffix(name, ".c")) do continue
+			if len(name) != len(prefix) + 16 + 2 || name[:len(name) - 2] in kept do continue
+			os.remove(entry.fullpath)
+		}
+	}
+	once := make([dynamic]string, 0, len(objects))
+	for object in objects do if object != "" do append(&once, object)
+	return once[:]
+}

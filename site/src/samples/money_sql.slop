@@ -1,0 +1,36 @@
+import std/money { Money }
+import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation }
+
+schema sqlite {
+  create table orders (
+    id integer primary key,
+    total_amount text(19, 4) collate decimal not null,
+    total_currency text not null references money_currency (code)
+  );
+  create index orders_by_currency on orders (total_currency, total_amount);
+}
+
+column orders.total: Money
+
+fn main(): Result<void, Error | DbError | UniqueViolation | ForeignKeyViolation> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  for i, text in ["12.50 NOK", "300 JPY", "7.25 NOK"] {
+    let total = try Money.parse(text)
+    try db.sql { insert into orders (id, total_amount, total_currency) values (${i}, ${total}) }
+  }
+
+  if let first = try db.sql { select * from orders where id = 0 } {
+    print("${first.id}: ${first.total}, in ${first.total.currency}")
+  }
+  let totals = try db.sql {
+    select total_currency, sum(total_amount) as total_amount from orders
+    group by total_currency order by total_currency
+  }
+  print(totals.map(t => "${t}").join(", "))
+  let big = try db.sql { select id from orders where total_currency = 'NOK' and total_amount > 10 }
+  print("${big}")
+
+  print(debug(db.sql { insert into orders (id, total_amount, total_currency) values (3, '1', 'XXX') }))
+  return Ok()
+}

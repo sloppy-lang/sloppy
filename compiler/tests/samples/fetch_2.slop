@@ -1,0 +1,14 @@
+import std/fetch
+import std/log
+
+let logger = log.Logger("fetch")
+
+fn logged(done: fetch.Finished) {
+  logger.info("${done.request.method} ${done.request.url}: ${done.status ?? 0} in ${done.took}")
+}
+
+fn main(): Result<void, fetch.Failure> {
+  let res = try fetch.client(onFinish: logged).get("http://127.0.0.1:8080/")
+  print(res.text())
+  return Ok()
+}

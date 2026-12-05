@@ -1,0 +1,62 @@
+// `queue.enqueueAll` on PostgreSQL: jobs of any kinds in one statement, an id for each in order, and `None` for a key its kind already has,
+// from before or earlier in the list. tests/run/queue_all.slop is the same on SQLite.
+import std/time
+import std/queue
+import std/sql { DbError, Db }
+import std/env
+
+schema {}
+
+type Mail = { to: string, n: int }
+
+let MAIL: queue.Kind<Mail> = queue.Kind { name: "mail" }
+let SHIP: queue.Kind<int> = queue.Kind { name: "ship" }
+
+let T0 = 1000000000
+
+fn mail(to: string, n: int): queue.NewJob {
+  return MAIL.job(Mail { to, n }, key: if to == "" { None } else { Some(to) }, after: Duration.seconds(5), queue: "mail", priority: 3)
+}
+
+fn run(path: string): Result<void, DbError> {
+  let db = try Db.connect(path)
+  // The database is every test's, so this starts from nothing of its own.
+  try db.sql { drop table if exists queue_step }
+  try db.sql { drop table if exists queue_job }
+  try db.sql { drop table if exists queue_recurring }
+  try db.sql { drop table if exists sloppy_migrations }
+  try queue.install(db)
+  let now = time.Instant.fromEpochMillis(T0)
+
+  // A key is its kind's: `a` for shipping isn't `a` for mail.
+  let jobs = [mail("a", 1), mail("b", 2), mail("a", 3), mail("", 4), SHIP.job(5, key: "a"), mail("", 6)]
+  let first = try queue.enqueueAll(db, jobs, now: now)
+  print(first.map(id => if id == None { "-" } else { "id" }).join(" ")) // expect: id id - id id id
+  let made = first.filter(id => id != None).map(id => id ?? 0)
+  print("${made == made.sorted()}") // expect: true
+
+  // What each job holds is its own.
+  let a = (try queue.find(db, first[0] ?? 0)) ?? panic("no job")
+  let ship = (try queue.find(db, first[4] ?? 0)) ?? panic("no job")
+  print("${a.payload} ${ship.payload}") // expect: {"to":"a","n":1} 5
+  print("${a.queue} ${a.kind} ${a.priority} ${a.state} ${a.attempt} ${a.runAt.epochMillis() - T0}") // expect: mail mail 3 pending 0 5000
+  print("${ship.queue} ${ship.kind} ${ship.priority} ${ship.runAt.epochMillis() - T0}") // expect: default ship 0 0
+
+  // A key from before is taken too, and nothing at all is nothing.
+  let again = try queue.enqueueAll(db, [mail("b", 7), mail("c", 8), SHIP.job(9, key: "b")], now: now)
+  print("${again[0] == None} ${again[1] != None} ${again[2] != None} ${(try queue.enqueueAll(db, [], now: now)).length}") // expect: true true true 0
+
+  // Without keys, every one is made.
+  let many: MutList<queue.NewJob> = MutList.empty()
+  for i in 0..2000 { many.push(SHIP.job(i)) }
+  let all = try queue.enqueueAll(db, many.freeze(), now: now)
+  print("${all.length} ${all.all(id => id != None)}") // expect: 2000 true
+  return Ok()
+}
+
+fn main() {
+  match run(env.get("DATABASE_URL") ?? panic("DATABASE_URL isn't set")) {
+    Ok(_) => print("done") // expect: done
+    Err(e) => print("failed: ${e.state} ${e.message}")
+  }
+}

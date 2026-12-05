@@ -1,0 +1,18 @@
+import std/collections { Set }
+import std/tasks { Atom }
+
+fn main() {
+  let loans = Atom.new(0)
+  let titles = Atom.new(Set.empty<string>())
+
+  scope s {
+    for title in ["Emma", "Dune", "Emma"] {
+      s.spawn(() => {
+        loans.update(n => n + 1)
+        titles.update(all => all.add(title))
+      })
+    }
+  }
+
+  print("${loans.get()} loans of ${titles.get().length} titles")
+}

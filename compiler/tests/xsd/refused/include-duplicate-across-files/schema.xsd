@@ -1,0 +1,8 @@
+<!-- Refused: The schema and the file it includes both define the type Code. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:include schemaLocation="other.xsd"/>
+  <xs:simpleType name="Code">
+    <xs:restriction base="xs:token"/>
+  </xs:simpleType>
+  <xs:element name="root" type="Code"/>
+</xs:schema>

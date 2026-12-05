@@ -1,0 +1,4 @@
+<!-- wrong: date-time: a lower-case t -->
+<root>
+  <date-time>2026-03-14t09:30:00</date-time>
+</root>

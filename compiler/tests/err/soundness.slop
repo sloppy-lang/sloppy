@@ -1,0 +1,217 @@
+import std/fs
+
+// Things a checker can easily let through by accident.
+type Order =
+  | Draft { id: int }
+  | Paid { id: int, payment: string }
+mutable type Counter = { var count: int }
+type Box<T> = { value: T }
+
+fn same<T>(a: T, b: T): T { return a }
+
+fn genericsAgree() {
+  let x = same(1, "x") // error: the argument `b`: expected `int`, but this is `string`
+}
+
+fn paramHasNoFields<T>(x: T): int {
+  return x.size // error: `T` has no field or method called `size`
+}
+
+fn paramIsNotANumber<T>(x: T): T {
+  return x + x // error: `T` isn't known to be a number here, so it can't be used with `+`
+}
+
+fn twoParamsDiffer<A, B>(a: A, b: B): A {
+  return b // error: expected `A`, but this is `B`
+}
+
+fn genericFieldChecked(): Box<int> {
+  return Box { value: "x" } // error: the field `value`: expected `int`, but this is `string`
+}
+
+fn nestedOption(a: Option<int?>): int? {
+  return a // error: expected `int?`, but this is `Option<int?>`
+}
+
+fn optionInner(xs: List<int>): List<int?> {
+  return xs // error: expected `List<int?>`, but this is `List<int>`
+}
+
+fn noneNeedsContext() {
+  var empty = None // error: can't infer the type of `empty`
+}
+
+fn ifWithoutElseHasNoValue(a: bool) {
+  let x = if a { 1 } // error `if a { 1 }`: this doesn't produce a value
+}
+
+fn matchOnNarrowedVariant(p: Order.Paid): string {
+  return match p {
+    .Paid { payment, .. } => payment
+  }
+}
+
+fn narrowedCantBeOtherVariant(p: Order.Paid): int {
+  return match p {
+    .Draft { id } => id // error: `Order.Paid` can't be `Draft`
+    .Paid { id, .. } => id
+  }
+}
+
+fn wrongErrorInLiteral(): Result<int, string> {
+  return Err(1) // error: this `Err` holds `int`, but only `string` is declared here
+}
+
+fn typedPatternMustFit(a: Result<int, string>): int {
+  return match a {
+    Ok(n) => n
+    Err(e: int) => e // error: this value is `string`, so it can never be `int`
+  }
+}
+
+fn literalFitsItsType() {
+  let a: u8 = 300 // error: 300 doesn't fit in `u8`
+  let b: i8 = 127
+  let c: i8 = -129 // error: -129 doesn't fit in `i8`
+  let d: u8 = -1 // error: -1 doesn't fit in `u8`
+  let whole = 1
+  let e: float = whole // error: expected `float`, but this is `int`
+  let f: int = 1.5 // error: expected `int`, but this is `float`
+  let g: int = 9223372036854775808 // error: 9223372036854775808 doesn't fit in `int`
+}
+
+fn literalThroughAVariable() {
+  let a = 300 // error: 300 doesn't fit in `u8`
+  let b: u8 = a
+}
+
+fn storedMutableClosure() {
+  let counter = Counter { count: 0 }
+  let bump = () => { counter.count += 1 }
+  scope s { s.spawn(bump) } // error `bump`: this closure captures `counter`
+}
+
+fn capturesMutableFnParam(run: mutable fn()) {
+  scope s { s.spawn(() => run()) } // error `run`: this closure captures `run` // related `() => run()`: the closure
+}
+
+fn nestedClosureCaptures() {
+  let counter = Counter { count: 0 }
+  scope s {
+    s.spawn(() => { // related `() =>`: the closure
+      let inner = () => { counter.count += 1 } // error `counter`: this closure captures `counter`
+      inner()
+    })
+  }
+}
+
+fn closureLocalsAreFine() {
+  scope s {
+    s.spawn(() => {
+      let counter = Counter { count: 0 }
+      counter.count += 1
+      var n = 1
+      n += 1
+    })
+  }
+}
+
+fn returnInClosureIsItsOwn(): int {
+  let f = (x: int) => {
+    if x > 0 { return "positive" }
+    return "negative"
+  }
+  return f(1) // error: expected `int`, but this is `string`
+}
+
+fn tryInClosureUsesClosureResult(): int {
+  let f = (s: string) => {
+    let t = try fs.readText(s)
+    return Ok(t)
+  }
+  return f("a") // error: expected `int`
+}
+
+fn duplicateLocal() {
+  let a = 1 // related `a`: first declared here
+  let a = 2 // error: `a` is already declared in this block
+}
+
+fn duplicateParam(a: int, a: int) {} // error: `a` is already declared in this block // related `a`: first declared here
+
+fn shadowInNestedBlockIsFine(a: int) {
+  if a > 0 {
+    let a = "x"
+    print(a)
+  }
+}
+
+fn patternBindingStaysInItsArm(a: int?): int {
+  let b = match a {
+    Some(n) => n
+    None => n // error: there's nothing called `n`
+  }
+  return b
+}
+
+fn isBindingsDontEscape(a: int?) {
+  assert a is Some(n) // error: `is` only asks what something is, so it can't bind a name
+  print("${n}") // error: there's nothing called `n`
+}
+
+fn altHasToAgree(a: Result<int, string>): int {
+  return match a {
+    Ok(n) | Err(n) => 1 // error: `n` is `string` here, but `int` in the first option of this `|`
+  }
+}
+
+fn altHasToBindTheSame(a: Result<int, int>, b: Result<int, int>): int {
+  let one = match a {
+    Ok(n) | Err(_) => 1 // error: every option of a `|` has to bind the same names, but this one doesn't bind `n`
+  }
+  return match b {
+    Ok(_) | Err(n) => 2 // error: every option of a `|` has to bind the same names, but `n` isn't in the first one
+  }
+}
+
+fn loopVariableIsConstant(items: List<int>) {
+  for item in items {
+    item = 1 // error: `item` can't be reassigned
+  }
+}
+
+fn selfIsConstant() {}
+fn Counter.replace(self) {
+  self = Counter { count: 0 } // error: `self` can't be reassigned
+}
+
+fn mutatingThroughImmutableIsFine(c: Counter) {
+  c.count = 1
+}
+
+fn voidIntoString() {
+  print("${print("x")}") // error: this doesn't produce a value
+}
+
+fn usesVoidResult(): int {
+  return print("x") // error: expected `int`, but this is `void`
+}
+
+fn neverIsFine(): int {
+  panic("no")
+}
+
+fn arityOfFnType(apply: fn(int): int): int {
+  return apply(1, 2) // error: `apply` takes 1 argument
+}
+
+fn lambdaArity(items: List<int>) {
+  items.map((a, b) => a) // error `(a, b) => a`: this takes 2 parameters
+}
+
+fn unknownInEveryPosition() {
+  let a: Missing = 1 // error: there's no type called `Missing`
+  let b = a + 1
+  let c = b.field
+  print("${c}")
+}

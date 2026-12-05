@@ -1,0 +1,4 @@
+<!-- wrong: branches: abx starts with the first branch, and each branch has to match the whole value -->
+<root>
+  <branches>abx</branches>
+</root>

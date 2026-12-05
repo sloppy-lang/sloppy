@@ -1,0 +1,9 @@
+---
+// Sloppy code, coloured as the editor colours it, in both themes. Its blocks of SQL are the SQL grammar's to colour, which has to be
+// asked for by name: without it a query is all one colour. Anything else given is passed on, as `transformers` are.
+import { Code } from "astro:components";
+import { sloppy } from "../grammar.mjs";
+import { dark, light } from "../styles/code-themes.mjs";
+---
+
+<Code lang={sloppy} themes={{ light, dark }} defaultColor={false} {...Astro.props} />

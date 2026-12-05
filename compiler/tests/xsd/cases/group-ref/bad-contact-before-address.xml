@@ -1,0 +1,2 @@
+<!-- wrong: the phone comes before the address -->
+<person><name>Someone</name><phone>1</phone><street>Storgata 1</street><city>Oslo</city></person>

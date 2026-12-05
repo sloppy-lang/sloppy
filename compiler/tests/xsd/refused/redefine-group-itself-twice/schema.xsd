@@ -1,0 +1,11 @@
+<!-- Refused: A group in a redefine refers to the Lines it replaces twice. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:redefine" xmlns:r="urn:example:redefine">
+  <xs:redefine schemaLocation="base.xsd">
+    <xs:group name="Lines">
+      <xs:sequence>
+        <xs:group ref="r:Lines"/>
+        <xs:group ref="r:Lines"/>
+      </xs:sequence>
+    </xs:group>
+  </xs:redefine>
+</xs:schema>

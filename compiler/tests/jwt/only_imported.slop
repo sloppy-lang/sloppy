@@ -1,0 +1,6 @@
+// Importing it costs nothing until something's called.
+import std/jwt
+
+fn main() {
+  print("hello")
+}

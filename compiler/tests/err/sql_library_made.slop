@@ -1,0 +1,4 @@
+// What `import std/money` makes in the database, a schema gets by naming it, and can't make itself, as `db.migrate()` makes it first.
+schema { create table orders (id int primary key, total_currency smallint not null references money_currency (number)); create table money_currency (number smallint primary key, code char(3) not null); } // error: `money_currency` is `import std/money`'s, and a schema gets it by naming it
+
+fn main() {}

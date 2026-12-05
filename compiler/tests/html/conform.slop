@@ -1,0 +1,244 @@
+// `html.parse` against the tree-construction cases of web-platform-tests, in tree/ as upstream has them:
+//
+//   conform tree DIR             each case in DIR, a line each, for comparing with tree.expect
+//   conform fuzz COUNT SEED DIR  those cases and the pages in pages/, cut, flipped and spliced COUNT times
+//
+// A case passes when the tree, written as the cases write it, is the one it gives. Cases for `<template>`, for scripting on, and for fragments read in a context
+// other than `<body>` or `<div>` are skipped, as `parse` doesn't do those. Each fuzzed page is parsed, turned into text and sanitized, and what `sanitize` gives
+// has to hold nothing that `COMMENTS` doesn't allow when it's read again.
+import std/html
+import std/fs
+import std/io { stderr }
+
+fn dumpNode(node: html.Node, depth: int, out: MutList<string>) {
+  let indent = "| ${"  ".repeat(depth)}"
+  match node {
+    html.Node.Element(e) => {
+      let name = match e.namespace {
+        .Svg => "svg ${e.tag}"
+        .Math => "math ${e.tag}"
+        _ => e.tag
+      }
+      out.push("${indent}<${name}>")
+      let shown = e.attributes.map(a => (if e.namespace is .Html { a.name } else { foreignName(a.name) }, a.value)).sortedBy(a => a[0])
+      for a in shown { out.push("| ${"  ".repeat(depth + 1)}${a[0]}=\"${a[1]}\"") }
+      for child in e.children { dumpNode(child, depth + 1, out) }
+    }
+    html.Node.Text(t) => out.push("${indent}\"${t}\"")
+    html.Node.Comment(c) => out.push("${indent}<!-- ${c} -->")
+  }
+}
+
+// An attribute's name as the cases write it, with its namespace's prefix apart, as `xlink href`.
+fn foreignName(name: string): string {
+  return match name {
+    "xlink:actuate" | "xlink:arcrole" | "xlink:href" | "xlink:role" | "xlink:show" | "xlink:title" | "xlink:type" | "xml:lang" | "xml:space" | "xmlns:xlink" => name.replace(":", " ")
+    "xmlns" => "xmlns xmlns"
+    _ => name
+  }
+}
+
+fn dumpDocument(doc: html.Document): string {
+  let out = MutList.empty<string>()
+  if let d = doc.doctype { out.push(if d.publicId.isNone() && d.systemId.isNone() { "| <!DOCTYPE ${d.name}>" } else { "| <!DOCTYPE ${d.name} \"${d.publicId ?? ""}\" \"${d.systemId ?? ""}\">" }) }
+  for node in doc.before { dumpNode(node, 0, out) }
+  dumpNode(html.Node.Element(doc.root), 0, out)
+  for node in doc.after { dumpNode(node, 0, out) }
+  return out.join("\n")
+}
+
+type Case = { data: string, want: string, fragment: string?, scripting: bool }
+
+// The cases in a `.dat` file: each starts with `#data` on a line of its own, and its sections each start with a `#` line.
+fn casesOf(text: string): List<Case> {
+  let out = MutList.empty<Case>()
+  let lines = text.split("\n")
+  var i = 0
+  while i < lines.length {
+    if lines[i] != "#data" {
+      i += 1
+      continue
+    }
+    i += 1
+    let data = MutList.empty<string>()
+    while i < lines.length && lines[i] != "#errors" {
+      data.push(lines[i])
+      i += 1
+    }
+    var fragment: string? = None
+    var scripting = false
+    let want = MutList.empty<string>()
+    var section = ""
+    while i < lines.length {
+      let line = lines[i]
+      if line == "#data" && (i == 0 || lines[i - 1].isEmpty()) { break }
+      if section == "#document" && line.isEmpty() && (i + 1 >= lines.length || lines[i + 1].startsWith("#")) { break }
+      if line.startsWith("#") && section != "#document" || line == "#document" {
+        section = line
+        if line == "#script-on" { scripting = true }
+      } else if section == "#document-fragment" {
+        fragment = Some(line)
+      } else if section == "#document" {
+        want.push(line)
+      }
+      i += 1
+    }
+    while !want.isEmpty() && (want.last() ?? "").isEmpty() { let _ = want.pop() }
+    out.push(Case { data: data.join("\n"), want: want.join("\n"), fragment, scripting })
+  }
+  return out.freeze()
+}
+
+fn verdict(c: Case): string {
+  if c.scripting { return "SKIPPED: scripting on" }
+  if c.data.lower().contains("<template") { return "SKIPPED: template" }
+  if c.data.contains("<selectedcontent") { return "SKIPPED: selectedcontent, which a browser fills in after reading" }
+  var got = ""
+  if let context = c.fragment {
+    if context != "body" && context != "div" { return "SKIPPED: a fragment in <${context}>" }
+    let out = MutList.empty<string>()
+    for node in html.parseFragment(c.data) { dumpNode(node, 0, out) }
+    got = out.join("\n")
+  } else {
+    got = dumpDocument(html.parse(c.data))
+  }
+  if got == c.want { return "ok" }
+  return "FAILED"
+}
+
+fn tree(dir: string, verbose: bool): Result<void> {
+  var passed = 0
+  var failed = 0
+  var skipped = 0
+  for name in try fs.list(dir) {
+    if !name.endsWith(".dat") { continue }
+    for i, c in casesOf(try fs.readText("${dir}/${name}")) {
+      let said = verdict(c)
+      if said == "ok" {
+        passed += 1
+      } else if said == "FAILED" {
+        failed += 1
+      } else {
+        skipped += 1
+      }
+      print("${name}#${i + 1}: ${said}")
+      if verbose && said == "FAILED" {
+        print("  data: ${debug(c.data)}")
+        print(c.want)
+        print("  got:")
+        print(if let context = c.fragment { "(fragment in ${context})" } else { dumpDocument(html.parse(c.data)) })
+      }
+    }
+  }
+  stderr.write("${passed} passed, ${failed} failed, ${skipped} skipped\n")
+  return Ok()
+}
+
+mutable type Dice = { var state: int }
+
+fn Dice.below(self, limit: int): int {
+  self.state = (self.state * 1103515245 + 12345) % 2147483648
+  return (self.state / 65536) % limit
+}
+
+let TOKENS = ["<", ">", "</", "/>", "<p>", "</p>", "<b>", "</b>", "<i>", "</i>", "<a href=x>", "</a>", "<table>", "<tr>", "<td>", "</td>", "</table>", "<li>",
+  "<ul>", "<select>", "<option>", "<div>", "</div>", "<!--", "-->", "--!>", "<!DOCTYPE html>", "<svg>", "</svg>", "<math>", "<mi>", "<foreignObject>",
+  "<script>", "</script>", "<style>", "</style>", "<title>", "<textarea>", "<plaintext>", "<frameset>", "<template>", "<![CDATA[", "]]>", "&", "&amp",
+  "&amp;", "&#x", "&#", "&notin", ";", "\"", "'", "=", " ", "\n", "\u{0}", "\r", "é", "<html>", "<body>", "<head>", "<form>", "<button>", "<nobr>", "<h1>"]
+
+fn mutated(seeds: List<string>, dice: Dice): string {
+  var data = seeds[dice.below(seeds.length)].toBytes()
+  for _ in 0..=dice.below(4) {
+    let n = data.length
+    if n == 0 { return TOKENS[dice.below(TOKENS.length)] }
+    let at = dice.below(n)
+    let span = (1 + dice.below(40)).min(n - at)
+    data = match dice.below(7) {
+      0 => data.slice(0, to: at)
+      1 => Bytes.join([data.slice(0, to: at), Bytes.new([data.at(at) ^ (1 << dice.below(7))]), data.slice(at + 1)])
+      2 => Bytes.join([data.slice(0, to: at), data.slice(at + span)])
+      3 => Bytes.join([data.slice(0, to: at + span), data.slice(at)])
+      4 => Bytes.join([data.slice(0, to: at), TOKENS[dice.below(TOKENS.length)].toBytes(), data.slice(at)])
+      5 => {
+        let other = seeds[dice.below(seeds.length)].toBytes()
+        Bytes.join([data.slice(0, to: at), other.slice(dice.below(other.length + 1))])
+      }
+      _ => Bytes.join([data.slice(0, to: at), Bytes.new([dice.below(128)]), data.slice(at + 1)])
+    }
+  }
+  return data.toTextLossy()
+}
+
+fn depthOf(e: html.Element): int {
+  var most = 0
+  for child in e.elements() { most = most.max(depthOf(child)) }
+  return most + 1
+}
+
+let KEPT = ["b", "i", "em", "strong", "a", "p", "br", "ul", "ol", "li", "code", "pre", "blockquote"]
+
+// A URL's scheme in lower case as the URL standard finds it, or `None` for a relative one: after dropping tabs and line breaks anywhere and control
+// characters and spaces at the start, a letter, then letters, digits, `+`, `-` and `.`, then `:`.
+fn schemeOf(url: string): string? {
+  let s = url.replace("\t", "").replace("\n", "").replace("\r", "")
+  var i = 0
+  while i < s.length && s.byteAt(i) <= 0x20 { i += 1 }
+  let start = i
+  while i < s.length {
+    let b = s.byteAt(i) | 0x20
+    let letter = b >= 0x61 && b <= 0x7A
+    let other = s.byteAt(i) >= 0x30 && s.byteAt(i) <= 0x39 || s.byteAt(i) == 0x2B || s.byteAt(i) == 0x2D || s.byteAt(i) == 0x2E
+    if !letter && (i == start || !other) { break }
+    i += 1
+  }
+  if i == start || i >= s.length || s.byteAt(i) != 0x3A { return None }
+  return s.slice(start, to: i).lower()
+}
+
+// What's wrong with markup `sanitize` gave, read again: anything `COMMENTS` doesn't allow.
+fn unsafe(nodes: List<html.Node>): string? {
+  for node in nodes {
+    let .Element(e) = node else { continue }
+    if !KEPT.contains(e.tag) || !(e.namespace is .Html) { return "<${e.tag}>" }
+    for a in e.attributes {
+      if e.tag != "a" || a.name != "href" { return "${a.name} on <${e.tag}>" }
+      if let scheme = schemeOf(a.value), scheme != "http" && scheme != "https" && scheme != "mailto" { return "href=${debug(a.value)}" }
+    }
+    if let why = unsafe(e.children) { return why }
+  }
+  return None
+}
+
+fn fuzz(count: int, seed: int, dir: string, pages: string): Result<void> {
+  let seeds = MutList.empty<string>()
+  for name in try fs.list(dir) {
+    if !name.endsWith(".dat") { continue }
+    for c in casesOf(try fs.readText("${dir}/${name}")) { seeds.push(c.data) }
+  }
+  for name in try fs.list(pages) {
+    let whole = try fs.readText("${pages}/${name}")
+    for _ in 0..300 { seeds.push(whole) } // as often as all the cases together, as they are bigger
+  }
+  let from = seeds.freeze()
+  let dice = Dice { state: seed }
+  var nodes = 0
+  for i in 0..count {
+    let page = mutated(from, dice)
+    let doc = html.parse(page, maxDepth: 64)
+    if depthOf(doc.root) > 64 { return Err(Error("input ${i} of seed ${seed}: deeper than maxDepth: ${debug(page)}")) }
+    nodes += doc.root.descendants().length
+    let _ = html.text(page)
+    let again = html.sanitize(page).toString()
+    if let why = unsafe(html.parseFragment(again)) { return Err(Error("input ${i} of seed ${seed}: sanitize let ${why} through, from ${debug(page)} as ${debug(again)}")) }
+    let _ = doc.toString()
+  }
+  print("${count} pages, ${nodes} elements, each sanitized to only what it allows")
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let mode = args.first() ?? ""
+  if mode == "tree" { return tree(args.get(1) ?? "", verbose: args.get(2) == Some("-v")) }
+  if mode == "fuzz" { return fuzz((args.get(1) ?? "").toInt() ?? 1000, (args.get(2) ?? "").toInt() ?? 1, args.get(3) ?? "", args.get(4) ?? "") }
+  return Err(Error("usage: conform tree DIR [-v] | fuzz COUNT SEED DIR PAGES"))
+}

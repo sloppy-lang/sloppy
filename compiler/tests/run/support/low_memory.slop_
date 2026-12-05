@@ -1,0 +1,60 @@
+// Run by a test of its own: with a limit on address space, which ASan couldn't run under. Running out turns connections away, rather than ending the server.
+import std/http
+link "http_client.c"
+link "stress.c"
+
+extern "http_client.h" {
+  type Client
+  fn client_connect(port: int): Client
+  fn client_send(c: Client, text: string)
+  fn client_read_all(c: Client, timeoutMs: int): string
+  fn client_close(c: Client)
+  fn client_exchange(port: int, request: string): string
+  fn client_flood(port: int, connections: int)
+  fn client_flood_refused(): int
+  fn client_flood_close()
+  fn client_mark()
+  fn client_marks(): int
+}
+extern "stress.h" {
+  fn stress_limit_address_space(megabytes: int)
+}
+
+fn firstLine(text: string): string { return (text.lines().first() ?? "").trim() }
+fn lastLine(text: string): string { return (text.lines().last() ?? "").trim() }
+
+fn main(): Result<void> {
+  stress_limit_address_space(128)
+  let server = try http.bind("127.0.0.1", 0)
+  let app = http.app()
+    .get("/", req => "hello")
+    .get("/mark", req => { client_mark(); return "marked" })
+    .post("/length", req => "${req.body().length}")
+    .withLimits(http.defaultLimits() with { maxBody: 2147483648 })
+  scope s {
+    s.spawn(() => app.serve(server))
+    // Allowed by the limits, but there's nowhere to put it.
+    print(firstLine(client_exchange(server.port, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000000\r\n\r\n")))
+    // expect: HTTP/1.1 503 Service Unavailable
+    let body = "x".repeat(1000000)
+    print(lastLine(client_exchange(server.port, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000\r\n\r\n${body}")))
+    // expect: 1000000
+
+    // More connections than the address space has stacks for. The cap is about 90, which leaves room for what those connections need.
+    let held = client_connect(server.port)
+    defer client_close(held)
+    client_flood(server.port, 300)
+    sleep(Duration.millis(250))
+    print("${client_marks() > 80} ${client_marks() <= 90} ${client_marks() + client_flood_refused() == 300}")
+    // expect: true true true
+    client_send(held, "POST /length HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: 1000000\r\n\r\n${body}")
+    print(lastLine(client_read_all(held, 1000)))
+    // expect: 1000000
+    client_flood_close()
+    sleep(Duration.millis(100))
+    print(lastLine(client_exchange(server.port, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")))
+    // expect: hello
+    server.stop()
+  }
+  return Ok()
+}

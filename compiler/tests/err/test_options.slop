@@ -1,0 +1,26 @@
+fn helper() {
+  skip "not in a function" // error: `skip` only goes directly in a `test`
+}
+
+test "a bad timeout" (timeout: "soon") { // error `"soon"`: `soon` isn't a timeout
+  assert true
+}
+
+test "a number for a timeout" (timeout: 30000) { // error `30000`: a test's timeout says its unit
+  assert true
+}
+
+test "something else in parentheses" (retries: 3) { // error `retries`: the only thing that goes here is a timeout
+  assert true
+}
+
+test "says why with a number" {
+  skip "a" + 1 // error: `+` needs both sides to match
+}
+
+test "not in a closure" {
+  let f = () => {
+    skip "here" // error: `skip` only goes directly in a `test`
+  }
+  f()
+}

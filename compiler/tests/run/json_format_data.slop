@@ -1,0 +1,23 @@
+// A format that comes from data, as a program's settings would give it, writes and reads as one written in the program does, as which writer a type has doesn't depend on
+// what the program's text says.
+import std/format
+import std/json
+
+type Settings: Marshal = { upstream: json.Format }
+type Line: Marshal = { productId: string, quantity: int }
+type Event: Marshal =
+  | Opened { pullRequest: int }
+  | Closed
+
+fn main() {
+  let settings = json.decode<Settings>(`{"upstream":{"casing":"SnakeCase","unionTag":"kind"}}`).expect("valid settings")
+  let upstream = settings.upstream
+  let text = upstream.encode([Line { productId: "apple", quantity: 2 }])
+  print(text) // expect: [{"product_id":"apple","quantity":2}]
+  print(upstream.encode(Event.Opened { pullRequest: 3 })) // expect: {"kind":"Opened","pull_request":3}
+  print(debug(upstream.decode<List<Line>>(text) == Ok([Line { productId: "apple", quantity: 2 }]))) // expect: true
+  // And a casing chosen as the program runs.
+  let other = json.decode<format.Casing>(`"KebabCase"`).expect("a casing")
+  print(json.format(casing: other).encode(Line { productId: "pear", quantity: 1 })) // expect: {"product-id":"pear","quantity":1}
+  print(json.encode(settings)) // expect: {"upstream":{"casing":"SnakeCase","unionTag":"kind","decimalForm":"Text","noneForm":"Null"}}
+}

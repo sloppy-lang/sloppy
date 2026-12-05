@@ -1,0 +1,5 @@
+<f:order xmlns:f="urn:example:forms">
+  <item>bolts</item>
+  <item>nuts</item>
+  <f:total>12.50</f:total>
+</f:order>

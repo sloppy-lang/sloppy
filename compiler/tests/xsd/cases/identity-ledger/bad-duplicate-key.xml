@@ -1,0 +1,7 @@
+<!-- wrong: account 1920 in NOK is there twice, the second time written 1920.00, which is the same number -->
+<ledger xmlns="urn:example:ledger">
+  <accounts>
+    <account currency="NOK"><number>1920</number></account>
+    <account currency="NOK"><number>1920.00</number></account>
+  </accounts>
+</ledger>

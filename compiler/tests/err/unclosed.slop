@@ -1,0 +1,16 @@
+// Brackets left open: each is said once, where it opens, and what follows is read as it was meant.
+fn missingInside(x: bool) {
+  if x { // error `{`: a `}` is probably missing for this `{`
+    print("a")
+}
+
+fn readAsItsOwn(): int { // related `fn`: the next declaration starts here
+  return "x" // error: expected `int`, but this is `string`
+}
+
+fn paren() {
+  print("a" // error `(`: this `(` is never closed
+  print("after")
+}
+
+fn main() {}

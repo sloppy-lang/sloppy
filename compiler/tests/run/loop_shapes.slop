@@ -1,0 +1,258 @@
+import std/collections { Set, Map }
+import std/tasks { catchPanic }
+
+// What loops do, where the C they're made into leaves out work it can: `loops_leave_out_what_they_can` in check_test.odin reads that C.
+// A union whose variants hold nothing is never counted, as each of its values is one object that's never freed.
+type Color: Named = | Red | Green | Blue
+type Level(rank: int) = | Low(1) | High(2)
+type Paint = { name: string, color: Color }
+
+interface Named { fn label(self): string }
+fn Color.label(self): string {
+  return match self {
+    .Red => "red"
+    .Green => "green"
+    .Blue => "blue"
+  }
+}
+
+fn reds(colors: List<Color>): int {
+  var n = 0
+  for c in colors {
+    if c == Color.Red { n = n +% 1 }
+  }
+  return n
+}
+
+// Each item is kept somewhere else, which would count it if it were counted.
+fn kept(colors: List<Color>): List<Color> {
+  let out: MutList<Color> = MutList.empty()
+  for c in colors { out.push(c) }
+  return out.freeze()
+}
+
+fn same<T>(x: T): T { return x }
+
+fn enums() {
+  let colors = [Color.Red, Color.Blue, Color.Red, Color.Green]
+  print("${reds(colors)} ${kept(colors).length}") // expect: 2 4
+  let paints = colors.map(c => Paint { name: c.label(), color: c })
+  print(paints.map(p => p.name).join(",")) // expect: red,blue,red,green
+  let named: List<Named> = [Color.Blue, same(Color.Green)]
+  print(named.map(n => n.label()).join(",")) // expect: blue,green
+  let maybe: Color? = colors.get(1)
+  print("${maybe == Some(Color.Blue)}") // expect: true
+  let byColor = Map.empty().put(Color.Red, 1).put(Color.Blue, 2)
+  print("${byColor.get(Color.Blue) ?? 0}") // expect: 2
+  print("${[Level.Low, Level.High].map(l => l.rank).sum()}") // expect: 3
+  print("${colors.parallelMap(c => c == Color.Red).filter(r => r).length}") // expect: 2
+  // Written as a record, or as a copy with `with`, it's still the variant's one object, as nothing would let go of a new one.
+  var written = 0
+  for i in 0..100 {
+    let e = if i % 2 == 0 { Empty.A {} } else { Empty.B {} }
+    let copied = if i % 3 == 0 { Empty.A with {} } else { e }
+    let both = [e, copied]
+    let shades = [Color.Green {}, Color.Blue with {}]
+    if both[1] is .A && shades[1] == Color.Blue { written += 1 }
+  }
+  print("${written} ${Color.Red {} == Color.Red} ${on<int>() is .On}") // expect: 67 true true
+}
+
+type Empty = | A {} | B {}
+type Switch<T> = | On | Off
+fn on<T>(): Switch<T> { return Switch.On {} }
+
+fn shout(s: string): string { return s.upper() }
+
+// Each calls something in its loop, which could change anything clang can't see, so it's the C that has to read the length once.
+fn shouted(words: List<string>): int {
+  var n = 0
+  for w in words { n += shout(w).length }
+  return n
+}
+
+fn shoutedSet(words: Set<string>): int {
+  var n = 0
+  for w in words { n += shout(w).length }
+  return n
+}
+
+fn spaced(text: Bytes): int {
+  var n = 0
+  for b in text { n += shout(if b == ' ' { "_" } else { "" }).length }
+  return n
+}
+
+// A `List`, `Map`, `Set` or `Bytes` never changes, so a loop reads how many it has once. One that's given a new value in the loop goes on over the
+// one it started with.
+fn fixed() {
+  var xs = ["a".upper(), "b".upper()]
+  var seen = ""
+  for x in xs {
+    xs = xs.add(shout(x.lower()))
+    seen = "${seen}${x}"
+  }
+  print("${seen} ${xs.length}") // expect: AB 4
+  var m = Map.empty().put("a".upper(), 1).put("b".upper(), 2)
+  var total = 0
+  for e in m.entries() {
+    m = m.put(shout("${e.key}2"), 5)
+    total += e.value
+  }
+  print("${total} ${m.length}") // expect: 3 4
+  var s = Set.empty().add("x".upper())
+  for k in s { s = s.add(shout("${k}2")) }
+  print("${s.length}") // expect: 2
+  var b = "ab".toBytes()
+  var codes = 0
+  for byte in b {
+    b = "${shout("abcd")}".toBytes()
+    codes += byte
+  }
+  print("${codes} ${b.length}") // expect: 195 4
+  // A `MutList` that grows in the loop is read again each time, so the loop sees what it added.
+  let grows: MutList<int> = MutList.empty()
+  grows.push(1)
+  for n in grows {
+    if n < 4 { grows.push(n + 1) }
+  }
+  print("${grows.length}") // expect: 4
+  let shrinks: MutList<int> = MutList.empty()
+  for n in 0..5 { shrinks.push(n) }
+  var visited = 0
+  for _ in shrinks {
+    let _ = shrinks.pop()
+    visited += 1
+  }
+  print("${visited} ${shrinks.length}") // expect: 3 2
+}
+
+// `xs[i]` needs no check where the loop only goes through positions of `xs`.
+fn byPosition(xs: List<int>): int {
+  var n = 0
+  for i in 0..xs.length { n = n +% xs[i] }
+  return n
+}
+
+fn withPosition(xs: List<string>): int {
+  var n = 0
+  for i, x in xs { n = n +% xs[i].length +% x.length }
+  return n
+}
+
+// Everywhere else, it still checks, and panics.
+fn checked() {
+  print("${byPosition([1, 2, 3])} ${withPosition(["a", "bc"])}") // expect: 6 6
+  let xs = [1, 2, 3]
+  let past = catchPanic(() => {
+    var n = 0
+    for i in 0..xs.length + 1 { n += xs[i] }
+    return n
+  })
+  print("${debug(past)}") // expect: Err("index 3 is out of range for a list of 3 items")
+  let through = catchPanic(() => {
+    var n = 0
+    for i in 0..=xs.length { n += xs[i] }
+    return n
+  })
+  print("${debug(through)}") // expect: Err("index 3 is out of range for a list of 3 items")
+  let shorter = catchPanic(() => {
+    var ys = [1, 2, 3]
+    var n = 0
+    for i in 0..ys.length {
+      n += ys[i]
+      ys = [1]
+    }
+    return n
+  })
+  print("${debug(shorter)}") // expect: Err("index 1 is out of range for a list of 1 item")
+  let other = catchPanic(() => {
+    let short = [1]
+    var n = 0
+    for i in 0..xs.length { n += short[i] }
+    return n
+  })
+  print("${debug(other)}") // expect: Err("index 1 is out of range for a list of 1 item")
+  let shrinking = catchPanic(() => {
+    let ms: MutList<int> = MutList.empty()
+    for n in 0..3 { ms.push(n) }
+    var n = 0
+    for i in 0..ms.length {
+      n += ms[i]
+      let _ = ms.pop()
+    }
+    return n
+  })
+  print("${debug(shrinking)}") // expect: Err("index 2 is out of range for a list of 1 item")
+}
+
+mutable type Counter = { var n: int }
+
+// A failed check takes the task's way out in its own branch: each panics with the words it did, and what it was writing is left as it was.
+fn failing() {
+  let doubled: MutList<int> = MutList.empty()
+  for n in 0..4 { doubled.push(n) }
+  for i in 0..doubled.length { doubled[i] = doubled[i] * 2 }
+  print("${doubled.freeze()}") // expect: [0, 2, 4, 6]
+  let past = catchPanic(() => {
+    let ms: MutList<int> = MutList.empty()
+    ms.push(1)
+    var n = 0
+    for i in 0..ms.length + 1 { n += ms[i] }
+    return n
+  })
+  print("${debug(past)}") // expect: Err("index 1 is out of range for a list of 1 item")
+  let seen = catchPanic(() => {
+    var n = 9223372036854775806
+    defer print("${n}") // expect: -9223372036854775808
+    n += 1
+    n += 1
+    return n
+  })
+  print("${debug(seen)}") // expect: Err("integer overflow in +")
+  let counter = Counter { n: -9223372036854775807 }
+  let held = catchPanic(() => {
+    counter.n -= 2
+    return counter.n
+  })
+  print("${debug(held)} ${counter.n}") // expect: Err("integer overflow in -") 9223372036854775807
+  let divided = catchPanic(() => {
+    var n = 7
+    for d in [2, 1, 0] { n /= d }
+    return n
+  })
+  print("${debug(divided)}") // expect: Err("division by zero")
+  let shifted = catchPanic(() => 1 << (64 + int(0.5)))
+  print("${debug(shifted)}") // expect: Err("a shift has to be by less than the type's width, and not negative")
+  let converted = catchPanic(() => int(1e300))
+  print("${debug(converted)}") // expect: Err("1e+300 doesn't fit in `int`")
+  let byte = catchPanic(() => {
+    var c = 0
+    let s = "a b"
+    for i in 0..s.length + 1 { if s.byteAt(i) == 32 { c = c +% 1 } }
+    return c
+  })
+  print("${debug(byte)}") // expect: Err("byte 3 is out of range for a string of 3 bytes")
+  let at = catchPanic(() => "ab".toBytes().at(2))
+  print("${debug(at)}") // expect: Err("byte 2 is out of range for 2 bytes")
+  let set = catchPanic(() => {
+    let out = "ab".toBytes().toMut()
+    out.set(1, 300)
+    return out.freeze().length
+  })
+  print("${debug(set)}") // expect: Err("300 doesn't fit in a byte")
+}
+
+// A closure that's only there to hold something, as `Channel.send` makes one: `let _ = item` keeps nothing.
+fn holding(item: List<string>): fn() {
+  return () => { let _ = item }
+}
+
+fn main() {
+  enums()
+  fixed()
+  holding(["held".upper()])()
+  checked()
+  failing()
+  print("${shouted(["ab", "c"])} ${shoutedSet(Set.empty().add("ab").add("c"))} ${spaced("a b c".toBytes())}") // expect: 3 3 2
+}

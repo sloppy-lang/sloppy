@@ -1,0 +1,18 @@
+// Over a type parameter's variants, what they have is only known for each type the function is made for, and asked there.
+type Level(rank: int) =
+  | Low(1)
+  | High(2)
+
+type Plain =
+  | Off
+  | On
+
+fn ranks<U>(): List<int> {
+  let out = MutList.empty<int>()
+  inline for v in variantsOf<U>() { out.push(v.rank) } // error: a variant has `name` and `of`, and not `rank`
+  return out.freeze()
+}
+
+fn main() {
+  print("${ranks<Level>()} ${ranks<Plain>()}") // related `ranks<Plain>()`: `ranks<Plain>` is asked for here
+}

@@ -1,0 +1,4 @@
+<!-- wrong: decimal: NaN, which only float and double have -->
+<root>
+  <decimal>NaN</decimal>
+</root>

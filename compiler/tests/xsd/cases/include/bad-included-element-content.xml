@@ -1,0 +1,5 @@
+<!-- wrong: the line has no price, which its declaration in more/elements.xsd requires -->
+<order xmlns="urn:example:inc">
+  <line sku="AB-123"/>
+  <total>10.00</total>
+</order>

@@ -1,0 +1,12 @@
+import std/http
+import std/url
+
+fn main(): Result<void> {
+  let site = try url.parse("https://shop.example.com/").context("this site's address")
+  return http.app()
+    .get("/login/done", req => {
+      let next = site.resolveWithin(req.queryParam("next") ?? "/") ?? site
+      return http.redirect(next.toString(), status: .SeeOther)
+    })
+    .listen("127.0.0.1", 8080)
+}

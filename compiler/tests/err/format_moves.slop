@@ -1,0 +1,24 @@
+// What `json`, `yaml`, `toml` and `xml` had that every format shares is `std/format`'s now, and a library's union of its errors is its `Failure`. Each
+// old name says the new one.
+import std/archive
+import std/gzip
+import std/json
+import std/xml
+import std/xsd
+import std/yaml
+
+fn main() {
+  let _ = json.Paths.Pointer // error `Paths`: It's `format.PathForm` now, with `import std/format`.
+  let _ = json.Decimals.Number // error `Decimals`: It's `format.DecimalForm` now, with `import std/format`.
+  let _ = json.Naming.SnakeCase // error `Naming`: It's `format.Casing` now, with `import std/format`.
+}
+
+fn spelled(_: xml.Naming) {} // error `xml.Naming`: It's `format.Casing` now, with `import std/format`.
+
+fn problems(_: json.Problems) {} // error `json.Problems`: It's `format.Problems` now, with `import std/format`.
+fn found(_: json.FoundIn<int>) {} // error `json.FoundIn<int>`: It's `format.FoundIn` now, with `import std/format`.
+fn read(_: yaml.Problem) {} // error `yaml.Problem`: It's `format.Invalid | format.TooLarge` now, with `import std/format`.
+fn large(_: xml.TooLarge) {} // error `xml.TooLarge`: It's `format.TooLarge` now, with `import std/format`.
+fn violations(_: xsd.Invalid) {} // error `xsd.Invalid`: It's `xsd.Violations` now.
+fn unpacked(_: gzip.Problem) {} // error `gzip.Problem`: It's `gzip.Failure` now.
+fn unpacking(_: archive.Problem) {} // error `archive.Problem`: It's `archive.Failure` now.

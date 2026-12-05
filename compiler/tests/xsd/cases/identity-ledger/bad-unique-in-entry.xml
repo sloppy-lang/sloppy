@@ -1,0 +1,13 @@
+<!-- wrong: two lines of the first entry have the tag a, which may be there once in an entry -->
+<ledger xmlns="urn:example:ledger">
+  <accounts>
+    <account currency="NOK"><number>1920</number></account>
+  </accounts>
+  <entry id="1">
+    <line account="1920" currency="NOK" tag="a"/>
+    <line account="1920" currency="NOK" tag="a"/>
+  </entry>
+  <entry id="2">
+    <line account="1920" currency="NOK" tag="a"/>
+  </entry>
+</ledger>

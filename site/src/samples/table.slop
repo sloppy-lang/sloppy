@@ -1,0 +1,17 @@
+// `people` is a package made from the file when the program is built. Its `Row` has a field for each column, typed by what the column
+// holds: change people.csv, and what doesn't fit any more doesn't compile.
+import std/csv
+
+let people = csv.table("people.csv")
+
+fn main() {
+  for person in people.rows() {
+    let prize = match person.prize {
+      Some(true) => ", with a prize"
+      _ => ""
+    }
+    print("${person.name}, born ${person.born}, ${person.field}${prize}")
+  }
+  let latest = people.rows().sortedBy(person => person.born).last()
+  print("the latest was born in ${latest?.born ?? 0}")
+}

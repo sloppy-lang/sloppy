@@ -1,0 +1,54 @@
+import std/sql { DbError, Db, Pool }
+
+// Two databases in one package, each named by its `schema`: a query is checked against the one it's on, and either is a `Db` to what takes one.
+schema Notes sqlite {
+  create table notes (id integer primary key, body text not null, done integer not null default 0);
+}
+
+schema Stats sqlite {
+  create table counts (name text primary key, total integer not null);
+}
+
+type NoteId(int)
+column notes.id in Notes: NoteId
+
+fn add(db: Notes, body: string): Result<NoteId, DbError> {
+  return db.sql { insert into notes (body) values (${body}) returning id }
+}
+
+fn bump(db: Stats, name: string): Result<int, DbError> {
+  try db.sql { insert into counts (name, total) values (${name}, 1) on conflict (name) do update set total = total + 1 }
+  return Ok(try db.sql { select total from counts where name = ${name} } ?? 0)
+}
+
+// A `Db` is any connection, so this takes either, as a library would.
+fn finish(db: Db): Result<int, DbError> {
+  return db.transaction(() => Ok(1))
+}
+
+fn run(): Result<void, DbError> {
+  let notes = try Notes.open(":memory:")
+  let stats = try Stats.open(":memory:")
+  try notes.migrate()
+  try stats.migrate()
+  let id = try notes.transaction(() => add(notes, "hello"))
+  print("${id.value}") // expect: 1
+  let _ = try bump(stats, "notes")
+  print("${try bump(stats, "notes")}") // expect: 2
+  print("${try finish(notes)}") // expect: 1
+  let pool = Pool.new(() => Stats.open(":memory:"), max: 1)
+  let made = try pool.use(db => {
+    try db.migrate()
+    return bump(db, "pooled")
+  })
+  print("${made}") // expect: 1
+  notes.close()
+  return Ok()
+}
+
+fn main() {
+  match run() {
+    Ok(_) => print("done") // expect: done
+    Err(e) => print("failed: ${e.message}")
+  }
+}

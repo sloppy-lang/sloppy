@@ -1,0 +1,54 @@
+import std/fs
+import std/io { stdout, stderr }
+
+// Files, from inside a directory this makes and removes itself. `standard_streams_work` in check_test.odin covers stdin, stdout and stderr.
+let DIR = "build/system_more_test"
+
+fn fine(r: Result<void, Error>): string { return if r.isOk() { "ok" } else { "failed" } }
+
+fn main() {
+  let _ = fs.remove("${DIR}/x/y/after.txt")
+  let _ = fs.remove("${DIR}/x/y")
+  let _ = fs.remove("${DIR}/x")
+  let _ = fs.remove(DIR)
+  print(fine(fs.mkdir("${DIR}/x/y"))) // expect: ok
+  print(fine(fs.mkdir("${DIR}/x/y"))) // expect: ok
+  print(fine(fs.mkdir("${DIR}/x/"))) // expect: ok
+  print("${fs.exists("${DIR}/x/y")} ${fs.isFile("${DIR}/x/y")}") // expect: true false
+  let before = "${DIR}/x/y/before.txt"
+  let after = "${DIR}/x/y/after.txt"
+  print(fine(fs.writeText(before, "text"))) // expect: ok
+  print(fine(fs.mkdir(before))) // expect: failed
+  print(fine(fs.mkdir("${before}/under"))) // expect: failed
+  let stamp = fs.mtime(before).expect("it was just written")
+  print("${stamp > 1000000000000000000}") // expect: true
+  print(fine(fs.rename(before, after))) // expect: ok
+  print("${fs.exists(before)} ${fs.readText(after).expect("it was just moved")}") // expect: false text
+  print("${fs.mtime(after).expect("still there") == stamp}") // expect: true
+  print(fine(fs.writeText(before, "new"))) // expect: ok
+  print(fine(fs.rename(before, after))) // expect: ok
+  print(fs.readText(after).expect("replaced")) // expect: new
+  print(fine(fs.remove("${DIR}/x"))) // expect: failed
+  print(fine(fs.remove(after))) // expect: ok
+  print(fine(fs.remove(after))) // expect: failed
+  print(fine(fs.remove("${DIR}/x/y"))) // expect: ok
+  print(fine(fs.remove("${DIR}/x"))) // expect: ok
+  print(fine(fs.remove(DIR))) // expect: ok
+  print("${fs.mtime(after).isErr()}") // expect: true
+  print("${"${debug(fs.rename(after, before))}".startsWith("Err(\"can't rename ")}") // expect: true
+  // C would only see the part before the NUL.
+  print(fine(fs.mkdir("a\0b"))) // expect: failed
+  print(fine(fs.rename("a\0b", "c"))) // expect: failed
+  print(fine(fs.rename("c", "a\0b"))) // expect: failed
+  print(fine(fs.remove("a\0b"))) // expect: failed
+  print("${fs.mtime("a\0b").isErr()}") // expect: true
+  print(fine(fs.mkdir(""))) // expect: failed
+  stdout.write("no newline")
+  stdout.write("\n") // expect: no newline
+  stdout.flush()
+  stderr.print("to stderr") // expect-stderr: to stderr
+  print("before exit") // expect: before exit
+  exit(3)
+  print("after exit")
+}
+// expect-exit: 3

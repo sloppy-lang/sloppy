@@ -1,0 +1,37 @@
+fixture name(): string {
+  provide "Ada"
+}
+
+fixture greeting(lifetime: .Test): string {
+  let who = try use(name)
+  defer print("done with ${who}")
+  provide "hello ${who}"
+}
+
+type Server: Marshal = { host: string, port: int }
+
+fixture server(lifetime: .Run): Server {
+  defer print("stopping")
+  provide Server { host: "localhost", port: 5432 }
+}
+
+fixture address(lifetime: .Run): string {
+  let s = try use(server)
+  provide "${s.host}:${s.port}"
+}
+
+test "gets one" {
+  assert try use(greeting) == "hello Ada"
+  assert try use(address) == "localhost:5432"
+}
+
+// None of these words are taken outside of where they mean something.
+fn fixture(): int {
+  return 1
+}
+
+fn provided(): int {
+  let provide = 2
+  let use = 3
+  return provide + use + fixture()
+}

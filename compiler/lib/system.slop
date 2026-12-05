@@ -1,0 +1,70 @@
+// The machine a program runs on, and where it was started: the operating system, the processor, the user's home and the directory for temporary files.
+//
+// ```slop
+// import std/paths
+// import std/system
+//
+// let config = paths.join(system.home() ?? system.tempDir(), ".config/app")
+// let workers = system.cpus()
+// if system.os == .Mac { print("on ${system.hostname()}") }
+// ```
+//
+// There's no way to change the working directory: it's the whole program's, so one task changing it would move every other task's relative paths.
+// `process.run(command, cwd: dir)` runs another program in another directory.
+import std/env
+
+extern "sl_system.h" {
+  fn sl_system_os(): int
+  fn sl_system_arch(): int
+  fn sl_system_hostname(): string
+  fn sl_system_cwd(): string?
+  fn sl_system_home(): string?
+  fn sl_cpus(): int
+}
+
+// An operating system a program can be built for.
+pub type Os =
+  | Linux
+  | Mac
+  | Wasi // WebAssembly, as in a browser
+
+// A processor a program can be built for.
+pub type Arch =
+  | X64 // x86-64, also called AMD64
+  | Arm64 // 64-bit ARM, also called AArch64, as in Apple's M chips
+  | Wasm32 // WebAssembly
+
+// The operating system this program was built for, and runs on.
+pub let os: Os = match sl_system_os() {
+  1 => Os.Mac
+  2 => .Wasi
+  _ => .Linux
+}
+
+// The processor this program was built for, and runs on.
+pub let arch: Arch = match sl_system_arch() {
+  1 => Arch.Arm64
+  2 => .Wasm32
+  _ => .X64
+}
+
+// The directory the program was started in, which relative paths start from. An `Err` if it's been removed since.
+pub fn cwd(): Result<string, Error> {
+  let dir = sl_system_cwd() else { return Err(Error("can't find the working directory: it's been removed")) }
+  return Ok(dir)
+}
+
+// The user's home directory: `$HOME`, or if that isn't set, what the system has for this user. `None` if neither has one, as for some services.
+pub fn home(): string? {
+  if let dir = env.get("HOME"), dir != "" { return dir }
+  return sl_system_home()
+}
+
+// This machine's name on the network, as `hostname` prints it.
+pub fn hostname(): string { return sl_system_hostname() }
+
+// How many CPUs this program can use: those it's allowed to run on, and fewer if a container limits it. At least 1.
+pub fn cpus(): int { return sl_cpus() }
+
+// The directory for temporary files: `$TMPDIR` without a `/` at the end, or `/tmp` if it isn't set. `fs.createTempFile` and `fs.createTempDir` make things in it.
+pub fn tempDir(): string { return __tempDir() }

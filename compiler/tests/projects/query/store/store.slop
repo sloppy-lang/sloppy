@@ -1,0 +1,32 @@
+import std/sql { Db, DbError, UniqueViolation }
+
+// SQL, whose names come from what's generated, and whose `${...}` are still Sloppy.
+schema sqlite {
+  create table users (
+    id integer primary key,
+    name text not null,
+    note text default 'a } in a string'
+  );
+}
+
+pub type Person = { id: int, name: string, note: string? }
+
+pub fn named(db: Db, wanted: string): Result<List<Person>, DbError> {
+  return db.sql<Person> {
+    select id, name, note from users where name = ${wanted} or note = ${wanted}
+  }
+}
+
+pub fn firstNames(db: Db): Result<List<string>, DbError> {
+  let rows = try db.sql {
+    select id, name from users
+  }
+  return Ok(rows.map(row => row.name))
+}
+
+pub fn addAll(db: Db, people: List<Person>): Result<void, UniqueViolation | DbError> {
+  try db.sql {
+    insert into users (id, name) values ${people.map(person => (person.id, person.name))}
+  }
+  return Ok()
+}

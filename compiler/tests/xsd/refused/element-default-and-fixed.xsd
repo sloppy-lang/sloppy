@@ -1,0 +1,4 @@
+<!-- Refused: An xs:element has both default and fixed. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" type="xs:string" default="a" fixed="a"/>
+</xs:schema>

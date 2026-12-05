@@ -1,0 +1,56 @@
+// PostgreSQL's date and time columns are `time`'s types, both ways, and inside arrays and JSON a query builds.
+import std/time { Instant, PlainDate, PlainDateTime, PlainTime }
+import std/sql { Db }
+import std/env
+
+schema {
+  create table events (
+    id serial primary key,
+    at timestamptz not null,
+    wall timestamp not null,
+    day date not null,
+    clock time not null,
+    maybe timestamptz,
+    days date[] not null
+  );
+}
+
+// A record of the program's own takes them too, however it names the types.
+type Event = { at: Instant, day: time.PlainDate, maybe: Instant? }
+
+fn main(): Result<void, Error> {
+  let db = try Db.connect(env.get("DATABASE_URL").expect("DATABASE_URL")).context("connecting")
+  let _ = try db.sql { drop table if exists events }.context("dropping")
+  let _ = try db.sql { create table events (id serial primary key, at timestamptz not null, wall timestamp not null, day date not null, clock time not null, maybe timestamptz, days date[] not null) }.context("creating")
+
+  let at = try Instant.parse("2026-11-02T13:05:00.25+01:00")
+  let wall = try PlainDateTime.parse("2026-11-02T13:05:00")
+  let day = try PlainDate.parse("2026-02-28")
+  let clock = try PlainTime.parse("13:05:30")
+  let _ = try db.sql { insert into events (at, wall, day, clock, maybe, days) values (${at}, ${wall}, ${day}, ${clock}, ${None}, ${[day]}) }.context("inserting")
+
+  let row = (try db.sql { select at, wall, day, clock, maybe, array_remove(days, NULL) as days from events }.context("reading"))[0]
+  print("${row.at == at} ${row.at}")
+  print("${row.wall}")
+  print("${row.day} ${row.clock}")
+  print("${row.maybe.isNone()} ${row.days.length} ${row.days[0]}")
+
+  let later = (try db.sql { select at + interval '1 hour' as t from events }.context("adding"))[0]
+  print("${later}")
+  let shaped = try db.sql { select coalesce(json_agg(json_build_object('t', at)), '[]') as items from events }.context("json")
+  print("${shaped[0].t == at}")
+  let found = try db.sql { select count(*) as n from events where at = ${at} and day = ${day} }.context("by parameter")
+  print("${found}")
+  let events = try db.sql<Event> { select at, day, maybe from events }.context("into a record")
+  print("${events[0].at == at} ${events[0].day} ${events[0].maybe == None}")
+  return Ok()
+}
+
+// expect: true 2026-11-02T12:05:00.25Z
+// expect: 2026-11-02T13:05:00
+// expect: 2026-02-28 13:05:30
+// expect: true 1 2026-02-28
+// expect: 2026-11-02T13:05:00.25Z
+// expect: true
+// expect: 1
+// expect: true 2026-02-28 true

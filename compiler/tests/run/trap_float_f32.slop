@@ -1,0 +1,8 @@
+fn main(args: List<string>) {
+  let fits = 1.5 * float(args.length + 1)
+  print("${f32(fits)} ${f32(1e-60) == f32(0.0)}") // expect: 1.5 true
+  let big = 1e40 * float(args.length + 1)
+  print("${f32(big)}") // expect-stderr: trap_float_f32.slop:5: panic: 1e+40 doesn't fit in `f32`
+  print("after")
+}
+// expect-exit: 101

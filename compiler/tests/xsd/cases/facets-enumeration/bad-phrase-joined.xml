@@ -1,0 +1,4 @@
+<!-- wrong: phrase: the words are run together, and collapsing leaves one space between words -->
+<root xmlns:x="urn:example:a">
+  <phrase>readytoship</phrase>
+</root>

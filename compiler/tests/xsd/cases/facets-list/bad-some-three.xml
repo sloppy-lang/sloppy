@@ -1,0 +1,4 @@
+<!-- wrong: some: three items where at most two are allowed -->
+<root>
+  <some>1 2 3</some>
+</root>

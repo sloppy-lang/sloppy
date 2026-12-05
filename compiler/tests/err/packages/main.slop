@@ -1,0 +1,147 @@
+// What a package's boundary keeps out, and how imports can go wrong.
+import shop
+import shop { Cart, secret } // error: `secret` is private to `shop`
+import shop { Crat } // error: `shop` has nothing public called `Crat`
+import one.*
+import two.*
+import three/same
+import four/same
+import nowhere // error: there's no package called `nowhere`
+import nowhere/deep // error: there's no package called `nowhere/deep`
+import ../shop // error: an import's path can't be absolute or relative
+import /etc/shop // error: an import's path can't be absolute or relative
+import "shop" // error: an import's path can't be absolute or relative, or be in quotes
+pub import shop // error: `import` can't be `pub`
+import std/time
+
+fn privateNames(cart: Cart) {
+  let a = shop.secret() // error: `secret` is private to `shop`
+  let b: shop.Secret = cart.hidden // error: `Secret` is private to `shop`
+  let c = shop.HIDDEN // error: `HIDDEN` is private to `shop`
+  let d = shop.Crat { n: 1 } // error: `shop` has nothing public called `Crat`
+  let e = shop.Cat() // error: `shop` has nothing public called `Cat`
+  let k = shop.Cart.internal() // error: `Cart.internal` is private to `shop`
+  let l = cart.peek() // error: `Cart.peek` is private to `shop`
+  let f = Cart.LIMIT // error: `Cart.LIMIT` is private to `shop`
+  let g = shop // error: `shop` is a package, not a value
+  let h = shop.Cart // error: `shop.Cart` is a type, not a value
+  let i = shop.Secret { n: 1 } // error: `Secret` is private to `shop`
+  let j = secret() // only the import line says what's wrong with this
+  print("${a} ${b} ${c} ${d} ${e} ${f} ${g} ${h} ${i} ${j} ${k} ${l}")
+  let m = shop.secret // error: `secret` is private to `shop`
+  let r = shop.Cartt { n: 1 } // error: Did you mean `Cart`?
+  print("${r}")
+  let o = shop.Code("x") // error: `Code` is private to `shop`
+  let q = shop.Secret.make() // error: `Secret` is private to `shop`
+  print("${m} ${o} ${q}")
+  let Secret { n } = cart.hidden // error: `Secret` is private to `shop`
+  print("${n}")
+}
+
+// Opaque: made only by the package that declares it.
+fn opaqueTypes(cart: Cart, id: shop.Id, choice: shop.Choice, sealed: shop.Sealed) {
+  let a = shop.Id("x") // error: `shop.Id` is opaque, so only `shop` can make one
+  let b = shop.Sealed { n: 1 } // error `shop.Sealed`: `shop.Sealed` is opaque, so only `shop` can make one
+  let c = sealed with { n: 2 } // error: `shop.Sealed` is opaque, so only `shop` can make one
+  let d: shop.Choice = .Yes // error: `shop.Choice` is opaque, so only `shop` can make one
+  let e = shop.Choice.No(1) // error: `shop.Choice` is opaque, so only `shop` can make one
+  let f = shop.Choice.Yes // error: `shop.Choice` is opaque, so only `shop` can make one
+  // Holding, comparing and reading what it shows are all fine.
+  let g = id.value
+  let h = sealed.shown
+  print("${a} ${b} ${c} ${d} ${e} ${f} ${g} ${h}")
+}
+
+fn hiddenFields(sealed: shop.Sealed, tally: shop.Tally, maybe: shop.Sealed?, either: shop.Sealed | shop.Other) {
+  let a = sealed.n // error: the field `n` of `shop.Sealed` is private to `shop`
+  let b = maybe?.n // error: the field `n` of `shop.Sealed` is private to `shop`
+  let c = sealed.call() // error: the field `call` of `shop.Sealed` is private to `shop`
+  tally.count = 1 // error: the field `count` of `shop.Tally` is private to `shop`
+  tally.seen = 2
+  let d = either.n // error: the field `n` of `shop.Sealed` is private to `shop`
+  let e = sealed.nn // error: `shop.Sealed` has no field or method called `nn`
+  let f = match sealed {
+    shop.Sealed { shown } => shown
+  }
+  let g = match sealed {
+    shop.Sealed { n } => n // error: the field `n` of `shop.Sealed` is private to `shop`
+  }
+  if let shop.Sealed { n: 1 } = sealed { // error: the field `n` of `shop.Sealed` is private to `shop`
+    print("one")
+  }
+  print("${a} ${debug(b)} ${c} ${d} ${e} ${f} ${g}")
+}
+
+// Two imports with the same name are fine, until it's used.
+fn clashes() {
+  let a = shared() // error: `shared` could be from `one` or from `two`
+  let b: Both = onlyOne() // error: `Both` could be from `one` or from `two`
+  let c = LEVEL // error: `LEVEL` could be from `one` or from `two`
+  let d = same.thing() // error: `same` could be `three/same` or `four/same`
+  print("${a} ${b} ${c} ${d}")
+}
+
+// `.*` is only what's public.
+fn stars(a: NotShown) { // error: there's no type called `NotShown`
+  print("${NOT_SHOWN}") // error: there's nothing called `NOT_SHOWN`
+}
+
+// Bare names aren't there just because the package is.
+fn notImported(d: PlainDate) { // error: That's `time.PlainDate`, or write `import std/time { PlainDate }`
+  let n = Now.instant() // error: That's `time.Now`
+}
+
+// Another package's types stay shut.
+fn Cart.extra(self): int { return 1 } // error: can't add methods to `Cart` here, because it belongs to `shop`
+fn shop.extra(): int { return 1 } // error: can't add methods to `shop` here, because it's a package
+
+// Errors say which package a type is from.
+fn messages(cart: Cart, day: time.Weekday) {
+  let a: int = cart // error: expected `int`, but this is `shop.Cart`
+  let b: time.PlainDate = day // error: expected `time.PlainDate`, but this is `time.Weekday`
+  print("${a} ${b}")
+}
+
+// A public signature is written out, and what returns nothing doesn't have to say so.
+pub fn inferred() { return 1 } // error: `pub fn inferred` needs an explicit return type
+pub fn nothing() { print("x") }
+
+// An import that's already been reported isn't reported again for each use of it.
+fn afterAFailedImport(a: deep.Thing, b: nowhere.Thing): int {
+  let c = nowhere.thing()
+  let d = deep.Thing { n: 1 }
+  let e = match a {
+    deep.Thing { n } => n
+    _ => 0
+  }
+  print("${c} ${d} ${e} ${b}")
+  return 0
+}
+
+fn afterAFailedImportToo(a: int): int {
+  return match a {
+    nowhere.Thing { n } => n
+    _ => 0
+  }
+}
+
+// The same name from two packages: the bare name can't say which, and what's missing says which it is.
+fn sameNames(w: one.Widget | two.Widget): int {
+  return match w {
+    Widget { a } => a // error: `Widget` could be `one.Widget` or `two.Widget`
+    _ => 0
+  }
+}
+
+fn missingOne(w: one.Widget | two.Widget): int {
+  return match w { // error: this `match` doesn't handle `two.Widget`
+    one.Widget { a } => a
+  }
+}
+
+// What an opaque union holds is its package's, as an opaque record's fields are.
+fn choices() {
+  inline for v in variantsOf<shop.Choice>() { // error: `shop.Choice` is `opaque`, so its variants are `shop`'s own
+    print(v.name)
+  }
+}

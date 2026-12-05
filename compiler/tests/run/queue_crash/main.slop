@@ -1,0 +1,266 @@
+// Real processes on one SQLite file: workers killed in the middle of a job, and two competing for the same work.
+import std/queue
+import std/resilience
+import std/time { Duration }
+import std/sql { Db, UniqueViolation, DbError }
+import std/io { stdout }
+import std/fs
+
+link "h.c"
+extern "h.h" {
+  fn queue_test_fork(): int
+  fn queue_test_wait(pid: int): int
+  fn queue_test_die()
+  fn queue_test_hold_exclusive(path: string, ready: string, ms: int): int
+}
+
+schema sqlite {
+  create table runs (job integer primary key, worker integer not null) strict;
+  create table gate (id integer primary key) strict;
+}
+
+let DIES_ONCE: queue.Kind<string> = queue.Kind { name: "dies once" }
+let ALWAYS_DIES: queue.Kind<string> = queue.Kind { name: "always dies" }
+let COMPETED: queue.Kind<int> = queue.Kind { name: "competed" }
+let SLOWLY: queue.Kind<int> = queue.Kind { name: "slowly" }
+
+let T0 = 1000000000
+
+fn recordRun(db: Db, job: queue.Job, worker: int): Result<void, UniqueViolation | DbError> {
+  try db.sql { insert into runs (job, worker) values (${job.id}, ${worker}) }
+  return Ok()
+}
+
+fn runsOf(db: Db, job: int): Result<int, DbError> {
+  return db.sql { select count(*) as n from runs where job = ${job} }
+}
+
+fn dies(db: Db, job: queue.Job, how: string): Result<void, UniqueViolation | DbError> {
+  try recordRun(db, job, 0)
+  // Its write is in the transaction that's about to be lost with it.
+  if how == "always" || job.attempt == 0 { queue_test_die() }
+  return Ok()
+}
+
+// Twice the same job would break the primary key, and it wouldn't be a retry: nothing here fails.
+fn compete(db: Db, job: queue.Job, worker: int): Result<void, UniqueViolation | DbError> {
+  return recordRun(db, job, worker)
+}
+
+fn slowly(db: Db, job: queue.Job, worker: int): Result<void, UniqueViolation | DbError> {
+  try recordRun(db, job, worker)
+  sleep(Duration.millis(20))
+  return Ok()
+}
+
+fn connect(path: string): fn(): Result<Db, DbError> { return () => Db.open(path) }
+
+fn crashes(path: string): queue.Worker {
+  return queue.worker(connect(path), lease: Duration.minutes(5)).handle(DIES_ONCE, dies, crash: steady()).handle(ALWAYS_DIES, dies, crash: steady())
+}
+
+fn state(db: Db, id: int): Result<string, DbError> {
+  let entry = try queue.find(db, id) else { return Ok("missing") }
+  return Ok("${entry.state} attempt ${entry.attempt} claim ${entry.claim} at +${entry.runAt.epochMillis() - T0}")
+}
+
+// A child takes what's needed from here, and its own connection: one can't cross a fork.
+fn runInChild(path: string, now: int): int {
+  stdout.flush()
+  let pid = queue_test_fork()
+  if pid != 0 { return pid }
+  let db = Db.open(path).expect("the child's connection")
+  let _ = crashes(path).runDue(db, now: time.Instant.fromEpochMillis(now)).expect("running in the child")
+  exit(0)
+}
+
+fn crashAndRecover(path: string): Result<void, DbError> {
+  let id = try withDb(path, db => queue.enqueue(db, DIES_ONCE, "once", now: time.Instant.fromEpochMillis(T0)))
+  print("${queue_test_wait(runInChild(path, T0))}") // expect: 137
+
+  let db = try Db.open(path)
+  // It's still its worker's, with its write gone along with its transaction.
+  print(try state(db, id ?? -1)) // expect: running attempt 0 claim 1 at +0
+  print("${try runsOf(db, id ?? -1)}") // expect: 0
+
+  // Nobody can tell a dead worker from a slow one until its lease is up.
+  let w = crashes(path)
+  print("${try w.recover(db, now: time.Instant.fromEpochMillis(T0 + 300000))}") // expect: 0
+  print("${try w.recover(db, now: time.Instant.fromEpochMillis(T0 + 300001))}") // expect: 1
+  print(try state(db, id ?? -1)) // expect: pending attempt 1 claim 1 at +330001
+  let entry = try queue.find(db, id ?? -1) ?? panic("gone")
+  print(entry.lastError ?? "no reason") // expect: its worker stopped answering
+
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 330000))}") // expect: 0
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 330001))}") // expect: 1
+  print(try state(db, id ?? -1)) // expect: done attempt 1 claim 2 at +330001
+  print("${try runsOf(db, id ?? -1)}") // expect: 1
+  return Ok()
+}
+
+// A job that kills whoever runs it uses up its retries like any other failure, and then it's dead rather than taking workers down for ever.
+fn killsEveryone(path: string): Result<void, DbError> {
+  let id = try withDb(path, db => queue.enqueue(db, ALWAYS_DIES, "always", now: time.Instant.fromEpochMillis(T0))) ?? -1
+  var now = T0
+  var crashes_seen = 0
+  var left = "running"
+  while left == "running" || left == "pending" {
+    let status = queue_test_wait(runInChild(path, now))
+    if status != 137 { panic("a child ended with ${status}") }
+    crashes_seen += 1
+    let db = try Db.open(path)
+    now += 300001
+    let _ = try crashes(path).recover(db, now: time.Instant.fromEpochMillis(now))
+    let entry = try queue.find(db, id) ?? panic("gone")
+    left = entry.state
+    now = entry.runAt.epochMillis()
+  }
+  let db = try Db.open(path)
+  let entry = try queue.find(db, id) ?? panic("gone")
+  print("${crashes_seen} ${entry.state} ${entry.attempt} ${entry.claim}") // expect: 6 dead 6 6
+  print("${try runsOf(db, id)}") // expect: 0
+  return Ok()
+}
+
+fn withDb<T, E>(path: string, work: mutable fn(Db): Result<T, E>): Result<T, E | DbError> {
+  let db = try Db.open(path)
+  return work(db)
+}
+
+// Each child waits for the same moment, so they really do overlap, and they run until there's nothing left.
+fn competitor(path: string, worker: int): int {
+  stdout.flush()
+  let pid = queue_test_fork()
+  if pid != 0 { return pid }
+  let db = Db.open(path).expect("the child's connection")
+  // The other one can have the lock already, so that's no answer yet.
+  while (gateCount(db).ok() ?? 0) == 0 { sleep(Duration.millis(1)) }
+  let w = queue.worker(connect(path))
+    .handle(COMPETED, (d, j, _) => compete(d, j, worker))
+    .handle(SLOWLY, (d, j, _) => slowly(d, j, worker), transaction: false)
+  let _ = w.runDue(db, now: time.Instant.fromEpochMillis(T0)).expect("competing")
+  exit(0)
+}
+
+fn gateCount(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from gate }
+}
+
+// Exactly once each, however they interleave. How many workers got any says whether they really did compete, which a fast job on SQLite doesn't promise.
+fn competing(path: string, kind: queue.Kind<int>, jobs: int): Result<string, UniqueViolation | DbError> {
+  let db = try Db.open(path)
+  try db.sql { delete from runs }
+  try db.sql { delete from gate }
+  let ids: MutList<int> = MutList.empty()
+  for n in 0..jobs { ids.push(try queue.enqueue(db, kind, n, now: time.Instant.fromEpochMillis(T0)) ?? -1) }
+  db.close()
+
+  let one = competitor(path, 1)
+  let two = competitor(path, 2)
+  let after = try Db.open(path)
+  try after.sql { insert into gate (id) values (1) }
+  let first = queue_test_wait(one)
+  let second = queue_test_wait(two)
+
+  // A worker kept from SQLite's lock for too long stops, or puts a job back, and neither is a failure. So what's left is for the next one, and a job can have
+  // been claimed more than once. What can't happen is a job running twice, or being charged for any of that.
+  let next = queue.worker(connect(path))
+    .handle(COMPETED, (d, j, _) => compete(d, j, 1))
+    .handle(SLOWLY, (d, j, _) => slowly(d, j, 1), transaction: false)
+  let _ = try next.runDue(after, now: time.Instant.fromEpochMillis(T0))
+
+  var once = 0
+  for id in ids.freeze() {
+    let entry = try queue.find(after, id) ?? panic("gone")
+    if entry.state == "done" && entry.attempt == 0 && try runsOf(after, id) == 1 { once += 1 }
+  }
+  let workers = try workersSeen(after)
+  print("${first} ${second} ${once == jobs}")
+  return Ok("${workers}")
+}
+
+fn workersSeen(db: Db): Result<int, DbError> {
+  return db.sql { select count(distinct worker) as n from runs }
+}
+
+// Someone else's lock isn't a failure of anything: nothing's charged, nothing stops, and nothing's lost. SQLite's busy timeout is 5 s, so this is slow on purpose.
+fn someoneElsesLock(path: string): Result<void, DbError | UniqueViolation | Error> {
+  let db = try Db.open(path)
+  let w = queue.worker(connect(path)).handle(COMPETED, (d, j, _) => compete(d, j, 3))
+  let id = try queue.enqueue(db, COMPETED, 1, now: time.Instant.fromEpochMillis(T0)) ?? -1
+  let held = "${path}.held"
+  if fs.exists(held) { try fs.remove(held) }
+
+  // Asking for work, and looking for what's gone stale, while it's held.
+  let other = try Db.open(path)
+  let waited: Result<void, DbError | Error> = other.transaction(() => {
+    let _ = other.sql { delete from gate }
+    print("${(try w.claim(db, now: time.Instant.fromEpochMillis(T0))) is None}") // expect: true
+    return Ok()
+  })
+  try waited
+  print(try state(db, id)) // expect: pending attempt 0 claim 0 at +0
+
+  // Taken, and then someone else has the lock for longer than this will wait to start it, and for longer than one wait to put it back as well.
+  let job = try w.claim(db, now: time.Instant.fromEpochMillis(T0)) ?? panic("nothing to claim")
+  stdout.flush()
+  let child = queue_test_fork()
+  if child == 0 {
+    let holder = Db.open(path).expect("the holder's connection")
+    let _: Result<void, DbError | Error> = holder.transaction(() => {
+      let _ = holder.sql { delete from gate }
+      fs.writeText(held, "yes").expect("saying it's held")
+      sleep(Duration.seconds(11))
+      return Ok()
+    })
+    exit(0)
+  }
+  while !fs.exists(held) { sleep(Duration.millis(1)) }
+  print("${(try w.runClaimed(db, job, now: time.Instant.fromEpochMillis(T0))) is .Later}") // expect: true
+  print("${queue_test_wait(child)}") // expect: 0
+  print(try state(db, id)) // expect: pending attempt 0 claim 1 at +0
+
+  // And then it just runs.
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))}") // expect: 1
+  print(try state(db, id)) // expect: done attempt 0 claim 2 at +0
+  return Ok()
+}
+
+// Kept from even reading for longer than it waits, as a worker committing in a tight loop can keep another: `runDue` stops early, and that's no error. Before, what's
+// scheduled was looked for without that, and a competitor on a loaded machine panicked with "database is locked".
+fn shutOut(path: string): Result<void, DbError | Error> {
+  let ready = "${path}.exclusive"
+  if fs.exists(ready) { try fs.remove(ready) }
+  stdout.flush()
+  let child = queue_test_fork()
+  if child == 0 { exit(queue_test_hold_exclusive(path, ready, 1500)) }
+  while !fs.exists(ready) { sleep(Duration.millis(1)) }
+  let impatient = try Db.open(path, lockTimeout: Duration.millis(200))
+  let w = queue.worker(connect(path)).handle(COMPETED, (d, j, _) => compete(d, j, 4))
+  print("${w.runDue(impatient, now: time.Instant.fromEpochMillis(T0)).isOk()}") // expect: true
+  print("${queue_test_wait(child)}") // expect: 0
+  return Ok()
+}
+
+fn main(): Result<void, DbError | UniqueViolation | Error> {
+  try fs.mkdir("build/queue_crash_test")
+  let path = "build/queue_crash_test/q.db"
+  if fs.exists(path) { try fs.remove(path) }
+  let db = try Db.open(path)
+  try db.migrate()
+  try queue.install(db)
+  db.close()
+
+  try crashAndRecover(path)
+  try killsEveryone(path)
+  try someoneElsesLock(path)
+  try shutOut(path)
+  let _ = try competing(path, COMPETED, 200) // expect: 0 0 true
+  print(try competing(path, SLOWLY, 30)) // expect: 0 0 true
+  // expect: 2
+  print("done") // expect: done
+  return Ok()
+}
+
+// The default policy without its jitter, so what's checked here happens at times that can be written down.
+fn steady(): resilience.RetryPolicy { return resilience.backoff(Duration.seconds(30), retries: 5, jitter: .Exact) }

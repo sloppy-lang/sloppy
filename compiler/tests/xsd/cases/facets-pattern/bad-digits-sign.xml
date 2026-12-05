@@ -1,0 +1,4 @@
+<!-- wrong: digits: a minus sign -->
+<root>
+  <digits>-1</digits>
+</root>

@@ -1,0 +1,7 @@
+pub fn Book.price(self): string {
+  return "${self.cents / 100}.${pad(self.cents % 100)}"
+}
+
+fn pad(n: int): string {
+  return if n < 10 { "0${n}" } else { "${n}" }
+}

@@ -1,0 +1,13 @@
+// A panic in the middle of building a string: nothing unwinds, and the process ends without ASan calling it a leak.
+fn fresh(text: string): string { return text.upper() }
+fn stops(): string { panic("stopped ${fresh("here")}") }
+type Noisy = { name: string }
+fn Noisy.toString(self): string { panic("in toString ${self.name}") }
+
+fn main() {
+  let n = Noisy { name: fresh("noisy") }
+  let list = [fresh("a"), "${fresh("b")} ${n}", stops()]
+  print("${list}")
+}
+// expect-exit: 101
+// expect-stderr: in toString NOISY

@@ -1,0 +1,19 @@
+// Wrongly takes it that whoever was started first says so first, which is only so for some orders.
+sim test "the first one started is the first heard" {
+  let out: Channel<string> = Channel.bounded(4)
+  scope s {
+    s.spawn(() => {
+      yield()
+      out.send("first")
+    })
+    s.spawn(() => {
+      yield()
+      out.send("second")
+    })
+  }
+  assert out.recv() == Some("first")
+}
+
+test "an ordinary one after it still runs" {
+  assert 1 + 1 == 2
+}

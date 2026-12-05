@@ -1,0 +1,153 @@
+// A variant a template took apart stays that variant through an ordinary generic, a generic type's method, a generic method, a function
+// value and another template, so a printer that goes from a union to what its variant holds ends. In C a variant is its union, and a generic
+// that can't tell them apart is made once for both, but one that hands its type on to a template is made for each.
+
+type Kinds =
+  | Gone { what: string }
+  | Late
+
+type Said = { why: string }
+
+fn asks<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = "${v.name}>${plain(held)}" }
+      }
+      out
+    }
+    _ => "leaf"
+  }
+}
+
+fn plain<E>(x: E): string { return asks(x) }
+
+// Called directly from two places, with the union and with a variant, it's the union both times. Written out, it's the variant.
+fn direct<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = "${v.name}>${direct(held)}" }
+      }
+      out
+    }
+    _ => "leaf"
+  }
+}
+
+type Box<T> = { v: T }
+fn Box.say(self): string { return boxed(self.v) }
+
+fn boxed<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = "${v.name}>${Box { v: held }.say()}" }
+      }
+      out
+    }
+    _ => "leaf"
+  }
+}
+
+type Sayer = { name: string }
+fn Sayer.say<E>(self, x: E): string { return byMethod(x) }
+
+fn byMethod<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = "${v.name}>${Sayer { name: "s" }.say(held)}" }
+      }
+      out
+    }
+    _ => "leaf"
+  }
+}
+
+fn deep<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = "${v.name}>${outerG(held)}" }
+      }
+      out
+    }
+    _ => "leaf"
+  }
+}
+fn innerG<E>(x: E): string { return deep(x) }
+fn outerG<E>(x: E): string { return innerG(x) }
+
+fn valued<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = "${v.name}>${asValue(held)}" }
+      }
+      out
+    }
+    _ => "leaf"
+  }
+}
+fn asValue<E>(x: E): string {
+  let f: fn(E): string = valued
+  return f(x)
+}
+
+// A template in the middle hands on the variant it was made for, as an ordinary generic does.
+fn viaTemplate<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = "${v.name}>${middle(held)}" }
+      }
+      out
+    }
+    _ => "leaf"
+  }
+}
+fn middle<E>(x: E): string {
+  return match type E {
+    string => x
+    _ => viaTemplate(x)
+  }
+}
+
+// What a generic is made for first doesn't decide what the next call gets.
+fn kind<E>(x: E): string {
+  return match type E {
+    union => "union"
+    _ => "variant"
+  }
+}
+fn passes<E>(x: E): string { return kind(x) }
+
+fn main() {
+  let k: Kinds = Kinds.Late
+  let gone: Kinds = Kinds.Gone { what: "keys" }
+  print(plain(k)) // expect: Late>leaf
+  print(plain(gone)) // expect: Gone>leaf
+  print(direct(k)) // expect: Late>leaf
+  print(direct(Kinds.Late)) // expect: Late>leaf
+  print(direct<Kinds.Late>(Kinds.Late)) // expect: leaf
+  print(Box { v: k }.say()) // expect: Late>leaf
+  print(Sayer { name: "s" }.say(gone)) // expect: Gone>leaf
+  print(outerG(k)) // expect: Late>leaf
+  print(asValue(k)) // expect: Late>leaf
+  print(middle(k)) // expect: Late>leaf
+  print(passes<Kinds.Late>(Kinds.Late)) // expect: variant
+  print(passes(k)) // expect: union
+  // A declared union inside a union of types is one member, which its own `variantsOf` goes into.
+  let late: Kinds | Said = Kinds.Late
+  let said: Kinds | Said = Said { why: "no" }
+  print(plain(late)) // expect: Kinds>Late>leaf
+  print(plain(said)) // expect: Said>leaf
+}

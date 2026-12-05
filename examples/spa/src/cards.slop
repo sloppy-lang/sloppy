@@ -1,0 +1,54 @@
+// The board: cards with an owner, which anyone logged in can see, only the owner can change, and only an admin can remove.
+import std/http { HttpError }
+import std/time { Instant }
+import std/sql { Db, DbError, UniqueViolation }
+import std/uuid { Uuid }
+
+schema {
+  create table cards (
+    id uuid primary key,
+    title text not null,
+    owner text not null,
+    done boolean not null default false,
+    created timestamptz not null default now()
+  );
+}
+
+// What a client is told is plain text, as it's sent back, and so can't show the value.
+type Title(string) where !self.trim().isEmpty() && self.length <= 200 else "a card needs a title, of 200 bytes at most"
+column cards.title: Title
+type Card: Marshal = { id: Uuid, title: Title, owner: string, done: bool, created: Instant }
+type NewCard: Marshal = { title: Title }
+type CardChange = changes Card { title, done }
+type CardPath: Marshal = { id: Uuid }
+
+type NoSuchCard: Marshal, HttpError = { id: Uuid }
+fn NoSuchCard.status(self): http.Status { return .NotFound }
+fn NoSuchCard.code(self) { return "no_such_card" }
+
+type NotYours: Marshal, HttpError = { owner: string }
+fn NotYours.status(self): http.Status { return .Forbidden }
+fn NotYours.code(self) { return "not_yours" }
+
+fn allCards(db: Db): Result<List<Card>, DbError> {
+  return db.sql<Card> { select id, title, owner, done, created from cards order by created, id }
+}
+
+fn addCard(db: Db, owner: string, new: NewCard): Result<Card, UniqueViolation | DbError> {
+  return db.sql<Card> { insert into cards (id, title, owner) values (${Uuid.v7()}, ${new.title}, ${owner}) returning id, title, owner, done, created }
+}
+
+// Only the owner may change a card, so one that's there but someone else's says whose it is.
+fn changeCard(db: Db, user: string, id: Uuid, change: CardChange): Result<Card, NoSuchCard | NotYours | DbError> {
+  if let changed = try db.sql<Card> { update cards set ${change} where id = ${id} and owner = ${user} returning id, title, owner, done, created } {
+    return Ok(changed)
+  }
+  let owner = try db.sql { select owner from cards where id = ${id} } else { return Err(NoSuchCard { id }) }
+  return Err(NotYours { owner })
+}
+
+fn removeCard(db: Db, id: Uuid): Result<void, NoSuchCard | DbError> {
+  let gone = try db.sql { delete from cards where id = ${id} returning id }
+  if gone == None { return Err(NoSuchCard { id }) }
+  return Ok()
+}

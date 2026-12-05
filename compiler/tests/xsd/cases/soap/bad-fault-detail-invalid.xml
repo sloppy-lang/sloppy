@@ -1,0 +1,16 @@
+<!-- wrong: q:retryAfter inside detail is "30 seconds", which is not a duration -->
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <soap:Fault>
+      <faultcode>soap:Server</faultcode>
+      <faultstring>The quote service is not answering</faultstring>
+      <faultactor>http://quotes.example/service</faultactor>
+      <detail>
+        <q:QuoteFault xmlns:q="urn:example:stockquote">
+          <q:reason>upstream timeout</q:reason>
+          <q:retryAfter>30 seconds</q:retryAfter>
+        </q:QuoteFault>
+      </detail>
+    </soap:Fault>
+  </soap:Body>
+</soap:Envelope>

@@ -1,0 +1,6 @@
+// What's different about `oidc` in a program that imports `log`: what `logins` rejects is a warning under the logger `oidc`, and what it does is at info. It goes
+// on the end of `oidc.slop`, where a repeated definition replaces the earlier one. A program without `log` has none of it.
+import std/log
+
+fn warned(text: string) { log.Logger("oidc").warn("${text}") }
+fn noted(text: string) { log.Logger("oidc").info("${text}") }

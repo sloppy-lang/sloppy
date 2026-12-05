@@ -1,0 +1,4 @@
+<!-- wrong: at-most: four characters, three of them spaces, which count in a string -->
+<root>
+  <at-most>a   </at-most>
+</root>

@@ -1,0 +1,58 @@
+import std/collections { Map }
+import std/tasks { Atom, Cancel, Weak }
+
+// A type's own `debug` form: what `debug()` shows, and what shows inside any other value, while `${value}` and `toString` alone stay its `toString`.
+type Key = { id: string, secret: string }
+
+fn Key.toString(self): string { return "${self.id}:${self.secret}" }
+fn Key.debug(self): string { return "${self.id}:***" }
+
+type Ring = { name: string, keys: List<Key>, byName: Map<string, Key>, spare: Key? }
+type Held =
+  | One { key: Key }
+  | Pair(Key, Key)
+type Wrapped(Key) // a type of one value shows as what it's made of
+type Plain = { n: int } // and one without a `debug` shows as it always did
+
+fn shows<T>(value: T): string { return "${value}" }
+
+fn main() {
+  let key = Key { id: "k1", secret: "s3cret" }
+  print("${key}") // expect: k1:s3cret
+  print(key.toString()) // expect: k1:s3cret
+  print(shows(key)) // expect: k1:s3cret
+  print(debug(key)) // expect: k1:***
+  print(debug(Some(key))) // expect: Some(k1:***)
+  print("${[key]}") // expect: [k1:***]
+  let ring = Ring { name: "main", keys: [key, key], byName: Map.empty().put("a", key), spare: Some(key) }
+  print(debug(ring)) // expect: Ring { name: "main", keys: [k1:***, k1:***], byName: {"a": k1:***}, spare: Some(k1:***) }
+  print(debug([ring])) // expect: [Ring { name: "main", keys: [k1:***, k1:***], byName: {"a": k1:***}, spare: Some(k1:***) }]
+  print(debug(Held.One { key })) // expect: One { key: k1:*** }
+  print(debug(Held.Pair(key, key))) // expect: Pair(k1:***, k1:***)
+  print(debug((1, key))) // expect: (1, k1:***)
+  print(debug(Wrapped(key))) // expect: k1:***
+  print("${Wrapped(key)}") // expect: k1:s3cret
+  print(debug(Ok<Key, string>(key))) // expect: Ok(k1:***)
+  print(debug(Plain { n: 1 })) // expect: Plain { n: 1 }
+  print(debug("text")) // expect: text
+  print(debug(Some("text"))) // expect: Some("text")
+  print("${"${debug(ring)}${debug(Some(ring))}".contains("s3cret")}") // expect: false
+  // Inside a value, a string and a `Char` are written as their literals are, so a quote or a line break in one can't pass for where it ends.
+  print(debug(Some("a\"b\nc\\d\t\r\0\e\x01\${x} \$ $"))) // expect: Some("a\"b\nc\\d\t\r\0\e\x01\${x} $ $")
+  print(debug(["x\", \"y", ""])) // expect: ["x\", \"y", ""]
+  print(debug(['\'', '"', '\n', '\\', 'é'])) // expect: ['\'', '"', '\n', '\\', 'é']
+  print(debug("a\"b")) // expect: a"b
+  // What the runtime holds for a prelude type is nothing a program can read, so it's the type's name, as a `Channel` is.
+  let atom = Atom.new(1)
+  print(debug(Some(atom))) // expect: Some(Atom)
+  print(debug((Cancel.new(), Weak.new(ring), Channel.bounded<int>(1)))) // expect: (Cancel, Weak, Channel)
+  // A cycle, which only something mutable can close, ends at what's already being shown.
+  let root = Tree { name: "root", parent: None, kids: MutList.empty() }
+  let kid = Tree { name: "kid", parent: root, kids: MutList.empty() }
+  root.kids.push(kid)
+  print(debug(kid)) // expect: Tree { name: "kid", parent: Some(Tree { name: "root", parent: None, kids: [<cycle>] }), kids: [] }
+  print(debug([root, root])) // expect: [Tree { name: "root", parent: None, kids: [Tree { name: "kid", parent: Some(<cycle>), kids: [] }] }, Tree { name: "root", parent: None, kids: [Tree { name: "kid", parent: Some(<cycle>), kids: [] }] }]
+  kid.parent = None // or the cycle would be left at the end, as this never waits for the collector to run
+}
+
+mutable type Tree = { name: string, var parent: Tree?, kids: MutList<Tree> }

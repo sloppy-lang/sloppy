@@ -1,0 +1,3 @@
+type C = | Red | Blue
+fn f(c: C): int { return match c { .Red => 1 } }
+fn main() { print("${f(.Red)}") }

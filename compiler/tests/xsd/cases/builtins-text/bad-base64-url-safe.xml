@@ -1,0 +1,4 @@
+<!-- wrong: base64: the URL-safe alphabet, with - and _ for + and / -->
+<root xmlns:p="urn:example:p">
+  <base64>QU-_</base64>
+</root>

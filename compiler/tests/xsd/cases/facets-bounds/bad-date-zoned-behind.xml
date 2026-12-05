@@ -1,0 +1,4 @@
+<!-- wrong: date-zoned: the day starts five hours after 2026-12-31Z does, which is after the upper bound -->
+<root>
+  <date-zoned>2026-12-31-05:00</date-zoned>
+</root>

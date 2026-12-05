@@ -1,0 +1,2 @@
+<!-- wrong: carrier is there, and the restriction prohibits it -->
+<single priority="1" carrier="post"><to>Bergen</to><item>a</item></single>

@@ -1,0 +1,11 @@
+<!-- Refused: The content model is not deterministic (Unique Particle Attribution): an optional ##any wildcard and then an ##other one, where an element in another namespace could be either. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:any namespace="##any" processContents="skip" minOccurs="0"/>
+        <xs:any namespace="##other" processContents="skip"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

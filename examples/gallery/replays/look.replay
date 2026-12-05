@@ -1,0 +1,9 @@
+# Every surface once, in its resting state, to compare with the boards by eye.
+await 3
+@bar expect bar,calendar,audio,widgets,fonts,launcher
+@bar snapshot bar
+@calendar snapshot calendar
+@audio snapshot audio
+@widgets snapshot widgets
+@fonts snapshot fonts
+@launcher snapshot launcher_empty

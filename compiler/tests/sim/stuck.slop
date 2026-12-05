@@ -1,0 +1,4 @@
+sim test "waiting for what nobody sends" {
+  let never: Channel<int> = Channel.bounded(1)
+  let _ = never.recv()
+}

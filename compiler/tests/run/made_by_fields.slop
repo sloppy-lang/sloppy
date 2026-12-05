@@ -1,0 +1,147 @@
+import std/collections { Map }
+
+// A record made a field at a time: `T { inline for f in fieldsOf<T>() { f: value } }` is a `T` with every field given by the one expression,
+// as a `Result`, since the rule of whatever `T` is is asked when the program runs. One with no rule is always `Ok`.
+// and `let parts = (inline for ...)` keeps a value for each field, so every field can be read before any is found missing. `f.Type` is the
+// field's type, for a function nothing else tells what to give, and `f.default` is the field's default.
+type Address = { street: string, city: string, floor: int = 1, note: string? }
+type Shape =
+  | Circle { radius: int }
+  | Box { width: int, height: int }
+  | Moved(int, string)
+  | Dot
+type Pair<A, B> = { first: A, second: B }
+type Even(int) where self % 2 == 0
+type Halves = { left: Even, right: Even }
+
+mutable type Problems = { said: MutList<string> }
+
+fn fromMap<T>(values: Map<string, string>, problems: Problems): T? {
+  let before = problems.said.length
+  let parts = (inline for f in fieldsOf<T>() {
+    if f.hasDefault { field<f.Type>(values.get(f.name), f.name, problems, Some(f.default)) } else { field<f.Type>(values.get(f.name), f.name, problems, None) }
+  })
+  if problems.said.length > before { return None }
+  return T { inline for i, f in fieldsOf<T>() { f: parts[i].expect(f.name) } }.ok()
+}
+
+fn field<F>(text: string?, name: string, problems: Problems, otherwise: F?): F? {
+  let given = text else {
+    if otherwise is None { return absent<F>(name, problems) }
+    return otherwise
+  }
+  let read = parse<F>(given)
+  if read is None { problems.said.push("${name}: `${given}` doesn't fit") }
+  return read
+}
+
+fn absent<F>(name: string, problems: Problems): F? {
+  return match type F {
+    Option => Some(None)
+    _ => {
+      problems.said.push("${name}: missing")
+      None
+    }
+  }
+}
+
+fn parse<F>(text: string): F? {
+  return match type F {
+    int => text.toInt()
+    string => Some(text)
+    Even => if let n = text.toInt() { Even(n).ok() } else { None }
+    Option => Some(Some(text))
+  }
+}
+
+fn shape<U>(values: Map<string, string>, problems: Problems): U? {
+  let tag = values.get("type") ?? ""
+  inline for v in variantsOf<U>() {
+    if tag == v.name {
+      if let made = fromMap<v.Type>(values, problems) { return made }
+      return None
+    }
+  }
+  problems.said.push("type: no `${tag}`")
+  return None
+}
+
+// With nothing kept: each field straight from what gives it, by its type or by its place.
+fn filled<T>(): T {
+  return T { inline for f in fieldsOf<T>() { f: zero<f.Type>() } }.expect("a value of what each field's type starts from")
+}
+
+fn zero<F>(): F {
+  return match type F {
+    int => 7
+    string => "seven"
+    Option => None
+    Even => Even(8)
+  }
+}
+
+fn numbered<T>(from: int): T {
+  return T { inline for i, f in fieldsOf<T>() { f: from + i } }.expect("numbers in a row")
+}
+
+fn swapped<A, B>(pair: Pair<A, B>): Pair<B, A> {
+  return Pair { first: pair.second, second: pair.first }
+}
+
+fn copied<T>(value: T): T {
+  return T { inline for f in fieldsOf<T>() { f: f.get(value) } }.expect("what a value that held to its rule holds")
+}
+
+// A `var` keeps a value for each field that a later pass can change, for values that come in any order.
+fn fromPairs<T>(pairs: List<(string, string)>): T? {
+  var parts = (inline for f in fieldsOf<T>() { nothing<f.Type>() })
+  for (key, text) in pairs {
+    inline for i, f in fieldsOf<T>() {
+      if key == f.name { parts[i] = parse<f.Type>(text) }
+    }
+  }
+  return T { inline for i, f in fieldsOf<T>() { f: if let value = parts[i] { value } else { return None } } }.ok()
+}
+
+fn nothing<F>(): F? { return None }
+
+fn said(problems: Problems): string {
+  let all = problems.said.freeze().join("; ")
+  problems.said.clear()
+  return all
+}
+
+fn main() {
+  let problems = Problems { said: MutList.empty() }
+  let values = Map.empty<string, string>().put("street", "Main").put("city", "Oslo")
+  let whole: Address? = fromMap(values, problems)
+  print(debug(whole)) // expect: Some(Address { street: "Main", city: "Oslo", floor: 1, note: None })
+  let noted: Address? = fromMap(values.put("floor", "3").put("note", "ring twice"), problems)
+  print(debug(noted)) // expect: Some(Address { street: "Main", city: "Oslo", floor: 3, note: Some("ring twice") })
+  let wrong: Address? = fromMap(values.remove("city").remove("street").put("floor", "high"), problems)
+  print("${debug(wrong)} ${said(problems)}") // expect: None street: missing; city: missing; floor: `high` doesn't fit
+
+  let box: Shape? = shape(Map.empty<string, string>().put("type", "Box").put("width", "2").put("height", "3"), problems)
+  let moved: Shape? = shape(Map.empty<string, string>().put("type", "Moved").put("0", "4").put("1", "left"), problems)
+  let dot: Shape? = shape(Map.empty<string, string>().put("type", "Dot"), problems)
+  print("${debug(box)} ${debug(moved)} ${debug(dot)}") // expect: Some(Box { width: 2, height: 3 }) Some(Moved(4, "left")) Some(Dot)
+  let circle: Shape? = shape(Map.empty<string, string>().put("type", "Circle"), problems)
+  let other: Shape? = shape(Map.empty<string, string>().put("type", "Line"), problems)
+  print("${debug(circle)} ${debug(other)} ${said(problems)}") // expect: None None radius: missing; type: no `Line`
+
+  print(debug(filled<Address>())) // expect: Address { street: "seven", city: "seven", floor: 7, note: None }
+  print(debug(filled<Shape.Moved>())) // expect: Moved(7, "seven")
+  print(debug(numbered<Shape.Box>(10))) // expect: Box { width: 10, height: 11 }
+  print(debug(copied(swapped(Pair { first: 1, second: "one" })))) // expect: Pair { first: "one", second: 1 }
+  let pair: Pair<int, string> = filled()
+  print(debug(pair)) // expect: Pair { first: 7, second: "seven" }
+
+  // A type with a rule is held to it, as a literal written out is.
+  let halves: Halves? = fromMap(Map.empty<string, string>().put("left", "2").put("right", "4"), problems)
+  let odd: Halves? = fromMap(Map.empty<string, string>().put("left", "2").put("right", "5"), problems)
+  print("${debug(halves)} ${debug(odd)} ${said(problems)}") // expect: Some(Halves { left: 2, right: 4 }) None right: `5` doesn't fit
+
+  let paired: Pair<int, string>? = fromPairs([("second", "two"), ("first", "1")])
+  let half: Pair<int, string>? = fromPairs([("second", "two")])
+  print("${debug(paired)} ${debug(half)}") // expect: Some(Pair { first: 1, second: "two" }) None
+}

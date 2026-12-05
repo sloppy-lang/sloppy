@@ -1,0 +1,638 @@
+// CSV as RFC 4180 defines it and as it's found: rows of text, read and written all at once or a piece at a time, and rows read into a program's own type by header.
+//
+//   import std/csv
+//   import std/fs
+//
+//   type Person = { name: string, age: int, email: string? }
+//
+//   let rows = try csv.parse(try fs.readText("people.csv")) // each a `List<string>`, header included
+//   let people = try csv.decode<Person>(try fs.readText("people.csv")) // by the header's names
+//   try fs.writeText("out.csv", csv.encode(people))
+//
+// Fields are separated by `separator`, a comma by default, and records end with LF, CRLF or a lone CR. A field in double quotes can hold separators, line breaks and
+// `""` for a quote. A byte order mark at the start is skipped, and so are empty lines, so a record of one empty field is written `""`. Rows can differ in length.
+//
+// Not supported: comment lines, backslash escapes, other quote characters, trimming spaces, guessing types, and anything but UTF-8. Reading is strict: a quote inside an
+// unquoted field, anything but a separator or line end after a closing quote, and a quote that's never closed are each an `Invalid`, not a guess.
+//
+// A spreadsheet runs a cell starting with `=`, `+`, `-` or `@` as a formula, which matters when the data came from strangers and will be opened in one. Values are
+// written unchanged unless `guardFormulas` is set, which puts a `'` in front of such a cell. The `'` stays there for anything else that reads it.
+
+import std/build
+import std/collections { MutSet }
+import std/fs
+
+// Why there are no rows. `record` counts from 1, skipping empty lines. `line` is the file line that's wrong, or the record's first line for a bad cell. `column` is the
+// header's name for that cell.
+pub type Invalid = { record: int, line: int, column: string?, why: string }
+
+pub fn Invalid.toString(self): string { // as "record 3, on line 4, column `age`: this has to be a whole number"
+  return "record ${self.record}, on line ${self.line}${if let c = self.column { ", column `${c}`" } else { "" }}: ${self.why}"
+}
+
+fn separatorByte(separator: Char): int {
+  let b = separator.code()
+  if b >= 0x80 || b == 0x22 || b == 0x0A || b == 0x0D { panic("a separator is one ASCII character that isn't a double quote or a line break") }
+  return b
+}
+
+// Rows from text that arrives a piece at a time, as from `fs.readAt` or a socket, holding only the unfinished record. After an `Err` it's done.
+pub mutable opaque type Reader = {
+  sep: int,
+  maxRecord: int,
+  var carry: Bytes, // the end of the last piece, if it was a character cut short, or what might yet be a byte order mark
+  var record: int,
+  var line: int,
+  var started: bool,
+  // How far the record being read has got, which the next piece goes on from.
+  var reading: int,
+  var fields: MutList<string>,
+  var parts: MutList<string>, // the field's text from earlier pieces, and before each doubled quote
+  var recordLine: int,
+  var opened: int, // the line its quoted field opened on
+  var held: int, // how many of its bytes came in earlier pieces
+  var afterCR: bool, // whether the last piece ended in a CR inside a quoted field
+}
+
+// What a piece ended in.
+let BETWEEN = 0 // nothing of a record
+let FIELD = 1 // a separator, so a field is next
+let PLAIN = 2 // a field that isn't quoted
+let QUOTED = 3 // a quoted field
+let QUOTE = 4 // a quote in a quoted field, which ends it unless another quote comes next
+let AFTER_CR = 5 // a CR that ended a line, whose LF may come next
+
+// A new one for each file. A record of more than `maxRecord` bytes is an `Err`, as all of it is held until its end comes.
+pub fn reader(separator: Char = ',', maxRecord: int = 16777216): Reader {
+  return Reader {
+    sep: separatorByte(separator),
+    maxRecord,
+    carry: Bytes(""),
+    record: 0,
+    line: 1,
+    started: false,
+    reading: BETWEEN,
+    fields: MutList.empty(),
+    parts: MutList.empty(),
+    recordLine: 1,
+    opened: 1,
+    held: 0,
+    afterCR: false,
+  }
+}
+
+// The records `piece` completes, which may be none. A piece can end anywhere, even mid-character.
+pub fn Reader.add(self, piece: Bytes): Result<List<List<string>>, Invalid> { return self.take(piece, MutList.empty(), last: false) }
+
+// What was left: the last record, if no line break came after it. A quote still open is an `Err` here.
+pub fn Reader.finish(self): Result<List<List<string>>, Invalid> { return self.take(Bytes(""), MutList.empty(), last: true) }
+
+// How many bytes at the end start a character whose rest hasn't arrived.
+fn cutCharacter(all: Bytes): int {
+  for back in 1..=3 {
+    if back > all.length { return 0 }
+    let b = all.at(all.length - back)
+    if b < 0x80 { return 0 }
+    if b >= 0xC0 {
+      let needs = if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else { 2 }
+      return if needs > back { back } else { 0 }
+    }
+  }
+  return 0
+}
+
+// Only the new piece is looked at, as what came before it was read already and is kept as far as it got, so a record that comes in many pieces costs no more
+// than one that comes in one.
+fn Reader.take(self, piece: Bytes, lines: MutList<int>, last: bool): Result<List<List<string>>, Invalid> {
+  let all = if self.carry.isEmpty() { piece } else { Bytes.join([self.carry, piece]) }
+  let cut = if last { 0 } else { cutCharacter(all) }
+  let whole = if cut == 0 { all } else { all.slice(0, to: all.length - cut) }
+  let text = whole.toText() else {
+    let line = if self.reading == BETWEEN || self.reading == AFTER_CR { self.line } else { self.recordLine }
+    return Err(Invalid { record: self.record + 1, line, column: None, why: "there are bytes here or after it that aren't UTF-8" })
+  }
+  if !self.started && !last && text.length < 3 {
+    self.carry = all
+    return Ok([])
+  }
+  self.carry = if cut == 0 { Bytes("") } else { all.slice(all.length - cut) }
+  let rows = MutList.empty<List<string>>()
+  try self.scan(text, rows, lines, last: last)
+  return Ok(rows.freeze())
+}
+
+fn Reader.wrong(self, line: int, why: string): Invalid { return Invalid { record: self.record + 1, line, column: None, why } }
+
+fn Reader.tooLong(self, line: int): Invalid { return self.wrong(line, "this record is longer than ${self.maxRecord} bytes, which is the `maxRecord` it was given") }
+
+// A field's text: what `parts` has from before, then `rest`.
+fn joined(parts: MutList<string>, rest: string): string {
+  if parts.isEmpty() { return rest }
+  parts.push(rest)
+  let value = parts.join("")
+  parts.clear()
+  return value
+}
+
+// The whole records in `text`, and the line each started on, going on from where the last piece left off. What's left of a record that isn't finished is kept
+// for the next piece, unless this is the `last`.
+fn Reader.scan(self, text: string, rows: MutList<List<string>>, lines: MutList<int>, last: bool): Result<void, Invalid> {
+  let n = text.length
+  let sep = self.sep
+  var at = 0
+  if !self.started {
+    if text.startsWith("\u{FEFF}") { at = 3 }
+    self.started = true
+  }
+  // Kept here while it runs, and put back when it stops.
+  var line = self.line
+  var reading = self.reading
+  var fields = self.fields
+  var recordLine = self.recordLine
+  var held = self.held
+  let parts = self.parts
+  var start = 0 // where the record began, or 0 if that was in an earlier piece
+  while true {
+    if reading == AFTER_CR {
+      if at >= n && !last { break }
+      if at < n && text.byteAt(at) == 0x0A { at += 1 }
+      reading = BETWEEN
+    }
+    if reading == BETWEEN {
+      if at >= n { break }
+      let b = text.byteAt(at)
+      if b == 0x0A || b == 0x0D { // an empty line, which is nothing
+        at += 1
+        line += 1
+        if b == 0x0D { reading = AFTER_CR }
+        continue
+      }
+      start = at
+      recordLine = line
+      held = 0
+      reading = FIELD
+    }
+    if reading == FIELD && at < n && text.byteAt(at) == 0x22 {
+      self.opened = line
+      at += 1
+      reading = QUOTED
+    }
+    if reading == FIELD || reading == PLAIN {
+      var p = at
+      while p < n {
+        let b = text.byteAt(p)
+        if b == sep || b == 0x0A || b == 0x0D { break }
+        if b == 0x22 { return Err(self.wrong(line, "there's a quote in a field that doesn't start with one, and a field with a quote in it has to be in quotes, with that one doubled")) }
+        p += 1
+      }
+      if p >= n && !last {
+        // A field that hasn't started yet may still be a quoted one.
+        if p > at {
+          parts.push(text.slice(at, to: p))
+          reading = PLAIN
+        }
+        break
+      }
+      fields.push(if parts.isEmpty() { text.slice(at, to: p) } else { joined(parts, text.slice(at, to: p)) })
+      at = p
+    } else {
+      // In a quoted field, or after a quote in one that the last piece ended with.
+      var p = at
+      var from = at
+      var closed = false
+      if reading == QUOTE {
+        if at >= n && !last { break }
+        if at < n && text.byteAt(at) == 0x22 {
+          parts.push("\"")
+          p = at + 1
+          from = p
+          reading = QUOTED
+        } else {
+          fields.push(joined(parts, ""))
+          closed = true
+        }
+      }
+      while !closed {
+        if p >= n {
+          if last { return Err(self.wrong(self.opened, "a quoted field is never closed")) }
+          break
+        }
+        let b = text.byteAt(p)
+        if b == 0x22 {
+          if p + 1 < n && text.byteAt(p + 1) == 0x22 {
+            parts.push(text.slice(from, to: p + 1))
+            from = p + 2
+            p += 2
+            continue
+          }
+          if p + 1 >= n && !last { break } // the next piece may start with its other half
+          fields.push(joined(parts, text.slice(from, to: p)))
+          at = p + 1
+          closed = true
+          continue
+        }
+        if b == 0x0D || (b == 0x0A && !(if p > 0 { text.byteAt(p - 1) == 0x0D } else { self.afterCR })) { line += 1 }
+        p += 1
+      }
+      if !closed {
+        let end = if p >= n { n } else { p }
+        if end > from { parts.push(text.slice(from, to: end)) }
+        if n > 0 { self.afterCR = text.byteAt(n - 1) == 0x0D }
+        reading = if p >= n { QUOTED } else { QUOTE }
+        break
+      }
+      if at < n {
+        let b = text.byteAt(at)
+        if b != sep && b != 0x0A && b != 0x0D { return Err(self.wrong(line, "there's something after a field's closing quote, where a separator or the end of the line should be")) }
+      }
+    }
+    if at < n {
+      let b = text.byteAt(at)
+      if b == sep {
+        at += 1
+        reading = FIELD
+        continue
+      }
+    }
+    if held + at - start > self.maxRecord { return Err(self.tooLong(recordLine)) }
+    reading = BETWEEN
+    if at < n {
+      if text.byteAt(at) == 0x0D { reading = AFTER_CR }
+      at += 1
+      line += 1
+    }
+    self.record += 1
+    rows.push(fields.freeze())
+    fields = MutList.empty()
+    lines.push(recordLine)
+  }
+  if reading != BETWEEN && reading != AFTER_CR {
+    held += n - start
+    if held > self.maxRecord { return Err(self.tooLong(recordLine)) }
+  }
+  self.line = line
+  self.reading = reading
+  self.fields = fields
+  self.recordLine = recordLine
+  self.held = held
+  return Ok()
+}
+
+// Every record of `text`, each as its fields.
+pub fn parse(text: string, separator: Char = ','): Result<List<List<string>>, Invalid> {
+  let rows = MutList.empty<List<string>>()
+  try reader(separator: separator, maxRecord: text.length).scan(text, rows, MutList.empty(), last: true)
+  return Ok(rows.freeze())
+}
+
+type Column = { header: string, field: string, blank: bool } // `field` is empty for a column no field wants
+
+fn cellShape(shape: __Shape, types: __Types): __Shape {
+  return match shape {
+    __Shape.Named(id) => cellShape((types.named.get(id).expect("described")).shape, types)
+    __Shape.Maybe(inner) => cellShape(inner, types)
+    __Shape.Secret(inner) => cellShape(inner, types)
+    other => other
+  }
+}
+
+// What a row is read into and written from: a record of values that each fit in one cell. A build asks the rule where `T` is known, so a type
+// that can't be one is an error at the program's call, in these words.
+type Row<T>(int) where rowProblem<T>(self)
+
+fn rowProblem<T>(_: int): string? {
+  let types = __types()
+  let __Shape.Record(fields) = cellShape(__describe<T>(types), types) else { return "a row is read into a record and written from one, which this isn't" }
+  for f in fields {
+    match cellShape(f.shape, types) {
+      __Shape.Prim(_) | __Shape.Names(_) => {}
+      _ => return "`${__nameOf<T>()}.${f.name}` can't be a cell, which holds a number, a `bool`, text, a union of names, or a type of one of those"
+    }
+  }
+  return None
+}
+
+// The fields of `T`, which must be a record of values that fit in one cell.
+fn recordOf<T>(): List<__ShapeField> {
+  // Never run: it's here for the build to ask `Row`'s rule in what's made of this for `T`. Where no build asks it, the panic below says the same.
+  match type T { _ => if false { let _: Row<T> = Row(0) } }
+  if let why = rowProblem<T>(0) { panic(why) }
+  let types = __types()
+  let __Shape.Record(fields) = cellShape(__describe<T>(types), types) else { panic("a row is read into a record") }
+  return fields
+}
+
+fn headerOf(field: string, renamed: List<(string, string)>): string { return renamed.find(pair => pair[1] == field)?.[0] ?? field }
+
+// Which field each header column is for.
+fn columnsOf(header: List<string>, fields: List<__ShapeField>, renamed: List<(string, string)>): Result<List<Column>, string> {
+  let out = MutList.empty<Column>()
+  let seen = MutSet.empty<string>()
+  for name in header {
+    let field = fields.find(f => headerOf(f.name, renamed) == name) else {
+      out.push(Column { header: name, field: "", blank: true })
+      continue
+    }
+    if seen.has(field.name) { return Err("the header has `${name}` twice") }
+    seen.add(field.name)
+    out.push(Column { header: name, field: field.name, blank: field.hasDefault || field.shape is __Shape.Maybe(_) })
+  }
+  for f in fields {
+    if !seen.has(f.name) && !f.hasDefault && !(f.shape is __Shape.Maybe(_)) {
+      return Err("the header has no `${headerOf(f.name, renamed)}`, and what it has is ${header.map(h => "`${h}`").join(", ")}")
+    }
+  }
+  return Ok(out.freeze())
+}
+
+// Records as `T`s from text that arrives a piece at a time, as `Reader` returns rows. After an `Err` it's done.
+pub mutable opaque type Decoder<T> = {
+  reader: Reader,
+  fields: List<__ShapeField>,
+  renamed: List<(string, string)>,
+  read: fn(List<string>, List<int>, __Decoding): T?,
+  var columns: List<Column>?,
+  var places: List<int>, // for each field of `T`, which cell of a row it's read from, or -1 for one no column gives
+}
+
+// A new decoder for each file. The first record is the header and each one after it a `T`. A column goes to the field of the same name, or the one `columns` maps it
+// to, as `[("Order ID", "orderId")]`, and a column no field matches is ignored. A cell is read as its field's type, and rules on the type are checked as usual. An empty
+// cell is `None` for a `T?` and the default for a field that has one, so an empty `string?` can't be distinguished from a missing one. Other fields need their column.
+// `maxRecord` is as for `reader`. A `T` that isn't a record, or has a field that can't fit in one cell, such as a list, is an error at the call.
+pub fn decoder<T: Marshal>(separator: Char = ',', columns: List<(string, string)> = [], maxRecord: int = 16777216): Decoder<T> {
+  return Decoder { reader: reader(separator: separator, maxRecord: maxRecord), fields: recordOf<T>(), renamed: columns, read: (row, places, d) => rowOf<T>(row, places, d), columns: None, places: [] }
+}
+
+// A row as a `T`, each field read straight from its cell into its own type, with nothing made to hold the cells by name. Every cell is read
+// before any is found wrong, and a broken rule is said as the JSON readers say it.
+fn rowOf<T: Marshal>(row: List<string>, places: List<int>, d: __Decoding): T? {
+  let parts = (inline for i, f in fieldsOf<T>() {
+    if f.hasDefault {
+      if let text = given<f.Type>(row, places[i], hasDefault: true) { cell<f.Type>(Some(text), f.name, d) } else { Some(f.default) }
+    } else {
+      cell<f.Type>(given<f.Type>(row, places[i], hasDefault: false), f.name, d)
+    }
+  })
+  let made = T { inline for i, f in fieldsOf<T>() { f: if let value = parts[i] { value } else { return None } } } else {
+    __brokeRule<T>(d)
+    return None
+  }
+  return Some(made)
+}
+
+// What a field is given: its cell, unless no column is for it, or the cell is empty and the field can do without.
+fn given<F>(row: List<string>, place: int, hasDefault: bool): string? {
+  if place < 0 { return None }
+  let text = row[place]
+  if !text.isEmpty() { return Some(text) }
+  if hasDefault { return None }
+  return match type F {
+    Option => None
+    _ => Some(text)
+  }
+}
+
+fn cell<F: Marshal>(text: string?, name: string, d: __Decoding): F? {
+  d.steps.push(__Step.Key(name))
+  let value = __unmarshal<F>(if let given = text { __Wire.Text(given) } else { __Wire.Absent }, d)
+  d.leave()
+  return value
+}
+
+// The records `piece` completes, decoded. The first `Err` ends it, and says which record and column.
+pub fn Decoder.add(self, piece: Bytes): Result<List<T>, Invalid> {
+  let lines = MutList.empty<int>()
+  return self.typed(try self.reader.take(piece, lines, last: false), lines)
+}
+
+// What was left. A file with no header at all is an `Err` here.
+pub fn Decoder.finish(self): Result<List<T>, Invalid> {
+  let lines = MutList.empty<int>()
+  let out = try self.typed(try self.reader.take(Bytes(""), lines, last: true), lines)
+  if self.columns.isNone() { return Err(Invalid { record: 1, line: 1, column: None, why: "there's no header, as there's nothing here" }) }
+  return Ok(out)
+}
+
+fn Decoder.typed(self, rows: List<List<string>>, lines: MutList<int>): Result<List<T>, Invalid> {
+  let out = MutList.empty<T>()
+  let last = self.reader.record
+  for i, row in rows {
+    let record = last - rows.length + i + 1
+    let line = lines.get(i) ?? 0
+    let columns = self.columns else {
+      let found = columnsOf(row, self.fields, self.renamed) else why { return Err(Invalid { record, line, column: None, why }) }
+      self.columns = Some(found)
+      self.places = self.fields.map(f => found.map(column => column.field).indexOf(f.name) ?? -1)
+      continue
+    }
+    if row.length != columns.length {
+      return Err(Invalid { record, line, column: None, why: "this has ${row.length} ${if row.length == 1 { "field" } else { "fields" }}, and the header has ${columns.length}" })
+    }
+    let d = __decodingText()
+    let read = self.read
+    if let value = read(row, self.places, d) {
+      out.push(value)
+      continue
+    }
+    let problem = d.problems.get(0).expect("a value or a problem")
+    let field = ((problem.fields.first() ?? "").stripPrefix("/") ?? "").split("/").first() ?? ""
+    let column = if field.isEmpty() { None } else { Some(headerOf(field, self.renamed)) }
+    return Err(Invalid { record, line, column, why: problem.message.stripSuffix(", and it's text") ?? problem.message })
+  }
+  return Ok(out.freeze())
+}
+
+// Every record after the header as a `T`, as `decoder` describes.
+pub fn decode<T: Marshal>(text: string, separator: Char = ',', columns: List<(string, string)> = []): Result<List<T>, Invalid> {
+  let d = decoder<T>(separator: separator, columns: columns, maxRecord: text.length)
+  let lines = MutList.empty<int>()
+  let rows = MutList.empty<List<string>>()
+  try d.reader.scan(text, rows, lines, last: true)
+  let out = try d.typed(rows.freeze(), lines)
+  if d.columns.isNone() { return Err(Invalid { record: 1, line: 1, column: None, why: "there's no header, as there's nothing here" }) }
+  return Ok(out)
+}
+
+// Rows as text, one at a time, so the output never has to be held whole.
+pub opaque type Writer = { sep: string, end: string, guard: bool }
+
+// A field is quoted only when needed: for a separator, a quote, a line break, a space at either end, which some readers trim, or a byte order mark first, which a
+// reader skips at the start of a file. Lines end with LF unless `crlf` is
+// set. LF is what Unix tools expect and every CSV reader accepts; CRLF is what RFC 4180 and `text/csv` specify, for readers that insist. `guardFormulas` is for files a
+// spreadsheet will open, and changes what's written: see the top of this package.
+pub fn writer(separator: Char = ',', crlf: bool = false, guardFormulas: bool = false): Writer {
+  let _ = separatorByte(separator)
+  return Writer { sep: "${separator}", end: if crlf { "\r\n" } else { "\n" }, guard: guardFormulas }
+}
+
+fn Writer.cell(self, value: string): string {
+  var text = value
+  if self.guard && !text.isEmpty() {
+    let b = text.byteAt(0)
+    if b == 0x3D || b == 0x2B || b == 0x2D || b == 0x40 || b == 0x09 || b == 0x0D { text = "'${text}" }
+  }
+  if text.contains("\"") { return "\"${text.replace("\"", "\"\"")}\"" }
+  // A byte order mark first would be skipped as one, if it's the file's first field.
+  if text.contains(self.sep) || text.contains("\n") || text.contains("\r") || text.startsWith(" ") || text.endsWith(" ") || text.startsWith("\u{FEFF}") { return "\"${text}\"" }
+  return text
+}
+
+// One record, with its line end.
+pub fn Writer.row(self, fields: List<string>): string {
+  if fields.length == 1 && fields[0].isEmpty() { return "\"\"${self.end}" } // or it would be an empty line, which is skipped
+  return "${fields.map(f => self.cell(f)).join(self.sep)}${self.end}"
+}
+
+// All of `rows`, as `writer` describes.
+pub fn write(rows: List<List<string>>, separator: Char = ',', crlf: bool = false, guardFormulas: bool = false): string {
+  let w = writer(separator: separator, crlf: crlf, guardFormulas: guardFormulas)
+  return rows.map(row => w.row(row)).join("")
+}
+
+// Records of `T`s as text, one at a time: `header()` first, then `add` for each.
+pub opaque type Encoder<T> = { writer: Writer, names: List<string>, headers: List<string>, cells: fn(T): __Wire }
+
+// A new encoder. The header is the field names in order, or the names `columns` gives them, as for `decoder`. `None` is an empty cell, a `bool` is `true` or `false`,
+// and the rest is as `writer` describes. A `T` that isn't a record, or has a field that can't fit in one cell, is an error at the call.
+pub fn encoder<T: Marshal>(separator: Char = ',', crlf: bool = false, guardFormulas: bool = false, columns: List<(string, string)> = []): Encoder<T> {
+  let names = recordOf<T>().map(f => f.name)
+  return Encoder {
+    writer: writer(separator: separator, crlf: crlf, guardFormulas: guardFormulas),
+    names,
+    headers: names.map(name => headerOf(name, columns)),
+    cells: value => __marshal(value),
+  }
+}
+
+pub fn Encoder.header(self): string { return self.writer.row(self.headers) } // the first line
+
+// One record, with its line end.
+pub fn Encoder.add(self, item: T): string {
+  let cells = self.cells
+  let __Wire.Fields(fields) = cells(item) else { panic("a record is written as its fields") }
+  return self.writer.row(self.names.map(name => match fields.get(name) ?? __Wire.Absent {
+    __Wire.Text(text) => text
+    __Wire.Number(text) => text
+    __Wire.Flag(flag) => "${flag}"
+    __Wire.Absent | __Wire.Null => ""
+    _ => panic("`${name}` can't be a cell")
+  }))
+}
+
+// A header and all of `items`, as `encoder` describes.
+pub fn encode<T: Marshal>(items: List<T>, separator: Char = ',', crlf: bool = false, guardFormulas: bool = false, columns: List<(string, string)> = []): string {
+  let e = encoder<T>(separator: separator, crlf: crlf, guardFormulas: guardFormulas, columns: columns)
+  let parts = MutList.empty<string>()
+  parts.push(e.header())
+  for item in items { parts.push(e.add(item)) }
+  return parts.freeze().join("")
+}
+
+// A CSV file as a package, generated at compile time:
+//
+//   let people = csv.table("people.csv")
+//
+//   for person in people.rows() { print("${person.name} is ${person.age}") }
+//
+// The first record is the header, and each name in it is a field of `people.Row`, spelled as a field is: `first name` is `firstName`. A
+// column is an `int` if every cell is a whole number, a `float` if every cell is a number, a `bool` if every cell is `true` or `false`,
+// and text otherwise, and one with an empty cell is optional. A number is one that converts back to the same text, so `007` and `+5` are text. `people.rows()` is the rest of the file, as it was at compile
+// time: the file isn't read at runtime. The path is from the directory of the file this is written in.
+//
+// This is the one place the library infers a type from a file's contents, and the package it generates shows what it inferred. A file that
+// isn't known at compile time is for `decode`, into a type the program declares.
+pub fn table(path: string, separator: Char = ','): Result<build.PackageSource, Error> {
+  let text = try fs.readText(path)
+  let records = parse(text, separator: separator) else e { return Err(Error("${path}: ${e}")) }
+  let header = records.first() else { return Err(Error("${path} has no header, so there's nothing to name a column by")) }
+  let names = MutList.empty<string>()
+  for cell in header {
+    let name = tableField(cell)
+    if name == "" { return Err(Error("the column `${cell}` of ${path} has a name that no field's can be made of")) }
+    if names.freeze().contains(name) { return Err(Error("two columns of ${path} would both be the field `${name}`")) }
+    names.push(name)
+  }
+  // What each column holds, from every cell in it.
+  let kinds = MutList.empty<string>()
+  let optional = MutList.empty<bool>()
+  for column in 0..names.length {
+    var whole = true
+    var number = true
+    var flag = true
+    var empty = false
+    var any = false
+    for at in 1..records.length {
+      let cell = records[at].get(column) ?? ""
+      if cell == "" {
+        empty = true
+        continue
+      }
+      any = true
+      let shape = tableNumber(cell)
+      if shape != "int" { whole = false }
+      if shape == "" { number = false }
+      if cell != "true" && cell != "false" { flag = false }
+    }
+    kinds.push(if !any { "string" } else if whole { "int" } else if number { "float" } else if flag { "bool" } else { "string" })
+    optional.push(empty)
+  }
+  let out = MutList.empty<string>()
+  out.push("// Made by `csv.table` from ${path}, when the program that names it is built. Change the file, not this.")
+  let fields = MutList.empty<string>()
+  for column in 0..names.length { fields.push("${names[column]}: ${kinds[column]}${if optional[column] { "?" } else { "" }}") }
+  out.push("// A record of the file, by its header's names.\npub type Row = { ${fields.join(", ")} }")
+  let rows = MutList.empty<string>()
+  for at in 1..records.length {
+    let cells = MutList.empty<string>()
+    for column in 0..names.length {
+      let cell = records[at].get(column) ?? ""
+      cells.push("${names[column]}: ${if cell == "" { "None" } else if kinds[column] == "string" { tableText(cell) } else { cell }}")
+    }
+    rows.push("    Row { ${cells.join(", ")} },")
+  }
+  out.push("// Every record of the file, in its order, as they were when the program was built.\npub fn rows(): List<Row> {\n  return [\n${rows.join("\n")}\n  ]\n}")
+  return Ok(build.PackageSource.of(out.join("\n\n")))
+}
+
+// Whether a cell is a number as it's written: `int` for digits an `int` holds, `float` for digits, a point and digits, and nothing
+// otherwise. A minus may come first. `007`, `+5` and `1e3` are none of these, as writing them back as a number would change them.
+fn tableNumber(cell: string): string {
+  var at = if cell.startsWith("-") { 1 } else { 0 }
+  let start = at
+  while at < cell.length && cell.byteAt(at) >= 0x30 && cell.byteAt(at) <= 0x39 { at += 1 }
+  if at == start || (at - start > 1 && cell.byteAt(start) == 0x30) { return "" }
+  if at == cell.length { return if cell.toInt() is None { "" } else { "int" } }
+  if cell.byteAt(at) != 0x2E { return "" }
+  let point = at
+  at += 1
+  while at < cell.length && cell.byteAt(at) >= 0x30 && cell.byteAt(at) <= 0x39 { at += 1 }
+  return if at == cell.length && at > point + 1 { "float" } else { "" }
+}
+
+let TABLE_WORDS = ["fn", "type", "mutable", "opaque", "interface", "pub", "import", "let", "var", "if", "else", "match", "for", "in", "while", "return", "break", "continue", "defer", "try", "with", "is", "assert", "extern", "true", "false", "self"]
+
+// A header's name as a field's: its letters and digits, the first in lower case and a capital after anything else, so `First name` is
+// `firstName`. Nothing for one that leaves no name, or a word that can't be one.
+fn tableField(name: string): string {
+  let out = MutList.empty<string>()
+  var capital = false
+  for at in 0..name.length {
+    let b = name.byteAt(at)
+    if !((b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39)) {
+      capital = !out.isEmpty()
+      continue
+    }
+    let letter = name.slice(at, to: at + 1)
+    out.push(if out.isEmpty() { letter.lower(ascii: true) } else if capital { letter.upper(ascii: true) } else { letter })
+    capital = false
+  }
+  let made = out.join("")
+  if made == "" || (made.byteAt(0) >= 0x30 && made.byteAt(0) <= 0x39) || TABLE_WORDS.contains(made) { return "" }
+  return made
+}
+
+// Text as it's written in source.
+fn tableText(text: string): string {
+  let inside = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t").replace("\r", "\\r").replace("$", "\\$")
+  return "\"${inside}\""
+}

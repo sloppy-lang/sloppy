@@ -1,0 +1,19 @@
+type Client = { outbox: Channel<string> }
+
+fn connect(s: Scope): Client {
+  let c = Client { outbox: Channel.bounded(16) }
+  s.spawn(() => {
+    while let line = c.outbox.recv() { print("sent ${line}") }
+  })
+  s.onEnd(() => c.outbox.close())
+  return c
+}
+
+type App = { bus: Client, name: string }
+
+fn main() {
+  scope s {
+    let app = App { bus: connect(s), name: "shop" }
+    app.bus.outbox.send("${app.name} started")
+  } // closes the client, which writes what's queued, and then waits for its task
+}

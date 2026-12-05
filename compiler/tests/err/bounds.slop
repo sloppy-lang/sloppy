@@ -1,0 +1,91 @@
+import std/collections { Map, Set }
+
+// What a `T` can do is what it's bound by, and what's given for one is checked where it's given.
+interface Shown { fn label(self): string }
+type Point: Shown = { x: int }
+fn Point.label(self): string { return "${self.x}" }
+type Plain = { x: int }
+
+fn largest<T: Ord>(a: T, b: T): T { return if a < b { b } else { a } }
+fn total<T: Arithmetic>(xs: List<T>): T { return xs.sum() }
+fn labels<T: Shown>(xs: List<T>): List<string> { return xs.map(x => x.label()) }
+
+// Used for what it isn't bound by.
+fn bigger<T>(a: T, b: T): bool { return a > b } // error: `T` has no order here, so it can't be compared with `>`
+fn plus<T>(a: T, b: T): T { return a + b } // error: Write `<T: Arithmetic>`.
+fn negative<T: Ord>(a: T): T { return -a } // error: Write `<T: Arithmetic>`, which has an order too.
+fn shown<T>(a: T): string { return a.label() } // error: `T` has no method `label` here
+fn keyed<T>(xs: List<T>): List<T> { return xs.sorted() } // error: `T` has no order here, and `sorted` needs its `T` to have one
+fn passedOn<T>(a: T, b: T): T { return largest(a, b) } // error: Write `<T: Ord>`.
+fn wrongBound<T: Shown>(xs: List<T>): T? { return xs.max() } // error: Write `<T: Shown + Ord>`.
+fn notArithmetic<T: Shown + Ord>(a: T): T { return -a } // error: Write `Arithmetic` in place of `Ord`
+fn noMethod<T: Shown + Sized>(a: T): int { return a.weight() } // error: A `T` has what `Shown + Sized` give, and none of them has `weight`
+
+// A method of a type that has a `T` asks more of it for itself.
+type Box<T> = { items: List<T> }
+fn Box.top(self): T? { return self.items.max() } // error: Write `<T: Ord>` on this method
+// And keeps what the type asks, so this is `T: Ord + Shown`.
+fn Ranked.shown(self): List<string> { return self.items.map(x => x.label()) } // error: Write `<T: Shown>` on this method
+
+// Bounds are interfaces, joined with `+`, and they have to be able to go together.
+fn notOne<T: int>(a: T): T { return a } // error: `int` isn't an interface
+fn either<T: Ord | Shown>(a: T): T { return a } // error: a type parameter can't be asked for one thing or another
+fn joined<T: Ord & Shown>(a: T): T { return a } // error: bounds are joined with `+`
+interface Sized { fn size(self): int } // related `size`: `Sized.size` is declared here
+interface Measured { fn size(self, exact: bool): int } // related `size`: `Measured.size` is declared here
+interface Holds<X> { fn get(self): X } // related `get`: `Holds.get` is declared here // related `get`: `Holds.get` is declared here
+interface Counted { fn get(self): int } // related `get`: `Counted.get` is declared here
+// No type could be both, so it's said where it's written.
+fn clash<T: Sized + Measured>(a: T): int { return a.size() } // error: `T` can't be both `Sized` and `Measured`, as their `size` methods differ
+fn clashOf<T: Holds<string> + Counted>(a: T): int { return 0 } // error: `Holds.get` is `fn(self): string`, and `Counted.get` is `fn(self): int`.
+fn agrees<T: Holds<int> + Counted>(a: T): int { return a.get() }
+// One interface twice is judged by its methods too, as a type can say it's `Tag<int>` and `Tag<string>` when there are none to differ.
+fn holdsBoth<T: Holds<int> + Holds<string>>(a: T): int { return 0 } // error: `T` can't be both `Holds<int>` and `Holds<string>`, as their `get` methods differ
+fn twice<T: Ord + Ord>(a: T): T { return a } // error: `T` is bound by `Ord` twice
+fn ordered<T: Ord + Arithmetic>(a: T): T { return a } // error: `T: Arithmetic` has an order already, so `Ord` adds nothing
+fn sized<T: Shown + Sized>(a: T): int { return a.size() }
+// The bound's old name.
+fn doubled<T: Num>(a: T): T { return a } // error `Num`: Write `Arithmetic`, as in `<T: Arithmetic>`.
+
+type Ranked<T: Ord> = { items: List<T> }
+
+// What an interface asks of what it's of is asked of what's taken as one.
+interface Source<T: Ord> { fn smallest(self): T }
+type Plains = { items: List<Plain> }
+fn Plains.smallest(self): Plain { return self.items[0] }
+
+// A `compare` that asks its type's `T` for an order only gives the type one when what it's of has one.
+type Boxed<T> = { value: T }
+fn Boxed.compare<T: Ord>(self, other: Boxed<T>): int { return if self.value < other.value { -1 } else { 1 } }
+fn unordered<T>(boxes: List<Boxed<T>>): int {
+  return boxes.sorted().length // error: `sorted` needs its `T` to have an order, and `Boxed<T>` doesn't
+}
+
+fn main() {
+  print("${[Boxed { value: Plain { x: 1 } }].sorted().length}") // error: `sorted` needs its `T` to have an order, and `Boxed<Plain>` doesn't
+  print("${Boxed { value: true } < Boxed { value: false }}") // error: `Boxed<bool>` has no order
+  let source: Source<Plain> = Plains { items: [] } // error: `Source` asks for a `T` that's `Ord`, and `Plain` has no order
+  print("${source.smallest().x}")
+  print("${largest(true, false)}") // error: `largest` needs its `T` to have an order, and `bool` doesn't
+  print("${largest(Plain { x: 1 }, Plain { x: 2 }).x}") // error: Give it a `compare(self, other): int` method
+  print("${total(["a"])}") // error: `total` needs its `T` to be a number, and `string` isn't
+  print(labels([Plain { x: 1 }]).join("")) // error: `labels` needs its `T` to implement `Shown`, and `Plain` doesn't: it has no method `label`
+  print(labels([Point { x: 1 }]).join(""))
+  print("${sized(Point { x: 1 })}") // error: `sized` needs its `T` to implement `Sized`, and `Point` doesn't: it has no method `size`
+  print("${Ranked { items: [() => 1] }.items.length}") // error: `Ranked` needs its `T` to have an order
+  print("${[true].sorted()}") // error `sorted()`: `sorted` needs its `T` to have an order, and `bool` doesn't
+  // A call in a chain is where its error goes, not the chain's start. One that goes on past its line is its name.
+  let flags = [1, 2]
+    .map(x => x > 1)
+    .sorted() // error `sorted()`: `sorted` needs its `T` to have an order, and `bool` doesn't
+  let more = [1, 2]
+    .map(x => x > 1)
+    .sortedBy(b => { // error `sortedBy`: `sortedBy` needs a key that has an order, and `bool` doesn't
+      b
+    })
+  print("${flags.length} ${more.length}")
+  print("${["a"].sum()}") // error: `sum` needs its `T` to be a number
+  let calls: Map<fn(): int, int> = Map.empty() // error: a `Map`'s keys can't be `fn(): int`
+  let held: Set<(int, fn())> = Set.empty() // error: as it holds `fn()`
+  print("${calls.length} ${held.length}")
+}

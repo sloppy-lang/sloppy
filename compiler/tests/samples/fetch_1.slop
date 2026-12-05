@@ -1,0 +1,13 @@
+import std/fetch
+
+type User: Marshal = { id: int, name: string }
+type NewUser: Marshal = { name: string }
+
+fn main(): Result<void, fetch.Failure> {
+  let client = fetch.client(timeout: Duration.seconds(10), tls: fetch.systemCerts())
+  let res = try client.get("https://example.com/users/1", headers: [("Accept", "application/json")])
+  let user = try res.json<User>()
+  let made = try client.post("https://example.com/users", json: NewUser { name: user.name })
+  print("${made.status}")
+  return Ok()
+}

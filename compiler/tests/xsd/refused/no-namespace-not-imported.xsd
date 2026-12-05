@@ -1,0 +1,7 @@
+<!-- Refused: The type Code is in no namespace, as the schema has a target namespace and no default namespace, and nothing defines it there. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:t">
+  <xs:simpleType name="Code">
+    <xs:restriction base="xs:token"/>
+  </xs:simpleType>
+  <xs:element name="root" type="Code"/>
+</xs:schema>

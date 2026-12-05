@@ -1,0 +1,28 @@
+// A program with `import std/log` hears from a breaker that opens or closes, and one with `import std/otel` too notes a refused call on its span.
+import std/log
+import std/otel
+import std/resilience
+
+// Lines as the test expects them, without the time.
+mutable type Lines: log.Sink = { var count: int }
+
+fn Lines.write(self, record: log.Record) {
+  self.count += 1
+  print("${record.level} ${record.logger}: ${record.message}")
+}
+
+fn Lines.flush(self) {}
+
+fn failing(): Result<int, string> { return Err("down") }
+fn working(): Result<int, string> { return Ok(1) }
+
+fn main() {
+  log.setup([log.sink(Lines { count: 0 })])
+  let payments = resilience.breaker("payments", opensAt: .Failures(1), window: 1, minCalls: 1, openFor: Duration.millis(50), trials: 1)
+  let _ = payments.run(() => failing()) // expect: warn resilience: the breaker payments opened, and refuses calls for 50ms
+  let refused = otel.span(name: "pay") { payments.run(() => working()) }
+  print("${refused.isErr()}") // expect: true
+  sleep(Duration.millis(60))
+  let _ = payments.run(() => working()) // expect: info resilience: the breaker payments closed, as its trial calls succeeded
+  print("${payments.state() == .Closed}") // expect: true
+}

@@ -1,0 +1,8 @@
+Lite: the database differs from its schema
+  the database has a view `named`, which the schema doesn't
+  `people.born` can't be NULL in the schema, and can in the database
+  `people.nickname` is in the schema, and not in the database
+  `people` has a unique key on (name) in the database, and not in the schema
+  `pets` has a foreign key (owner) to `people` (id) in the database, and not in the schema
+  `prices.amount` is `text` in the schema, and `numeric` in the database
+  `toys` is a table in the schema, and the database has nothing called that

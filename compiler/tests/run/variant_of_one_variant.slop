@@ -1,0 +1,18 @@
+// `v.of(x)` in a function made for one variant, where what `x` is is known: asking is fine there, though it can't be anything else, and the
+// match it becomes has an `_` that can't run, which is no mistake of the program's.
+type Shape =
+  | Circle { radius: float }
+  | Dot
+
+fn which<U>(value: U): string {
+  var out = ""
+  inline for v in variantsOf<U>() {
+    if v.of(value) != None { out = "${out}${v.name}" }
+  }
+  return out
+}
+
+fn main() {
+  print(which(Shape.Dot)) // expect: Dot
+  print(which(Shape.Circle { radius: 1.0 })) // expect: Circle
+}

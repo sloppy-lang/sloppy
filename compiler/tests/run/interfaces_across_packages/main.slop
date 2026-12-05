@@ -1,0 +1,13 @@
+// Another package's interface: a type here says it's one, and one of a type that can't, as `float`, is a type of one value that says so.
+import text
+
+type Cat: text.Shown = { name: string }
+fn Cat.toString(self): string { return "cat ${self.name}" }
+
+type Ratio(float): text.Shown
+
+fn main() {
+  print("${text.show(Cat { name: "Tom" })} ${text.show(5)} ${text.show(Ratio(0.5))}") // expect: cat Tom 5 0.5
+  print(text.all([Ratio(1.5), Ratio(2.0)])) // expect: 1.5, 2.0
+  print("${text.Code("x7").toString()} ${text.show(text.Code("y8"))}") // expect: x7 y8
+}

@@ -1,0 +1,30 @@
+<!-- Has no namespace, so it takes schema.xsd's when schema.xsd redefines it. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:complexType name="Contact">
+    <xs:sequence>
+      <xs:element name="phone" type="xs:string" minOccurs="0" maxOccurs="3"/>
+      <xs:element name="email" type="xs:string" minOccurs="0"/>
+    </xs:sequence>
+    <xs:attribute name="kind" type="xs:string"/>
+  </xs:complexType>
+  <xs:group name="Address">
+    <xs:sequence>
+      <xs:element name="street" type="xs:string" minOccurs="0"/>
+      <xs:element name="city" type="xs:string"/>
+      <xs:element name="country" type="xs:string" minOccurs="0"/>
+    </xs:sequence>
+  </xs:group>
+  <xs:attributeGroup name="Flags">
+    <xs:attribute name="urgent" type="xs:boolean"/>
+    <xs:attribute name="level" type="xs:integer"/>
+  </xs:attributeGroup>
+  <xs:element name="customer">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="contact" type="Contact"/>
+        <xs:group ref="Address"/>
+      </xs:sequence>
+      <xs:attributeGroup ref="Flags"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

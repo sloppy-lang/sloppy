@@ -1,0 +1,8 @@
+<node name="root">
+  <value>1</value>
+  <node name="a">
+    <node name="a1"><value>11</value></node>
+    <node name="a2"/>
+  </node>
+  <node name="b"><value>2</value></node>
+</node>

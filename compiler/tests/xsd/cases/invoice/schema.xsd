@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A cut-down Invoice document schema in the manner of UBL 2.1 (UBL-Invoice-2.1.xsd). -->
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+            xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+            xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+            xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+            xmlns:ext="urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2"
+            targetNamespace="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2"
+            elementFormDefault="qualified" attributeFormDefault="unqualified" version="2.1">
+  <xsd:import namespace="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" schemaLocation="common/CommonAggregateComponents.xsd"/>
+  <xsd:import namespace="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2" schemaLocation="common/CommonBasicComponents.xsd"/>
+  <xsd:import namespace="urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2" schemaLocation="common/CommonExtensionComponents.xsd"/>
+  <xsd:element name="Invoice" type="InvoiceType"/>
+  <xsd:complexType name="InvoiceType">
+    <xsd:sequence>
+      <xsd:element ref="ext:UBLExtensions" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:UBLVersionID" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:CustomizationID" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:ProfileID" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:ID" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cbc:IssueDate" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cbc:DueDate" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:InvoiceTypeCode" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:Note" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="cbc:DocumentCurrencyCode" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:BuyerReference" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cac:InvoicePeriod" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="cac:OrderReference" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cac:AccountingSupplierParty" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cac:AccountingCustomerParty" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cac:Delivery" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="cac:PaymentMeans" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="cac:PaymentTerms" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="cac:AllowanceCharge" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="cac:TaxTotal" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="cac:LegalMonetaryTotal" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cac:InvoiceLine" minOccurs="1" maxOccurs="unbounded"/>
+    </xsd:sequence>
+  </xsd:complexType>
+</xsd:schema>

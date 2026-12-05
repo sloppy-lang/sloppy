@@ -1,0 +1,124 @@
+// Calling an arm unreachable when it isn't would reject a good program, so these are all fine.
+type Day =
+  | Mon
+  | Tue
+  | Wed
+
+type Shape =
+  | Circle(float)
+  | Square { side: float, label: string }
+  | Pair(int, int)
+
+fn lastCatchAll(d: Day): int {
+  return match d {
+    .Mon => 1
+    _ => 2
+  }
+}
+
+fn signsDiffer(n: int): int {
+  return match n {
+    1 => 1
+    -1 => 2
+    0 => 3
+    _ => 4
+  }
+}
+
+fn numbersDiffer(f: float): int {
+  return match f {
+    1 => 1
+    1.5 => 2
+    -1 => 3
+    _ => 4
+  }
+}
+
+fn stringsDiffer(s: string): int {
+  return match s {
+    "a" => 1
+    "A" => 2
+    "" => 3
+    _ => 4
+  }
+}
+
+fn nestedDiffer(o: Day?): int {
+  return match o {
+    Some(.Mon) => 1
+    Some(.Tue) => 2
+    Some(_) => 3
+    None => 4
+  }
+}
+
+fn insideDiffers(s: Shape): int {
+  return match s {
+    .Circle(1.0) => 1
+    .Circle(_) => 2
+    .Square { side: 1.0, .. } => 3
+    .Square { label: "x", .. } => 4
+    .Square { side: _, label: _ } => 5
+    .Pair(0, _) => 6
+    .Pair(_, 0) => 7
+    .Pair(_, _) => 8
+  }
+}
+
+fn guardsCover(d: Day, a: bool, b: bool): int {
+  return match d {
+    .Mon if a => 1
+    .Mon if b => 2
+    .Mon => 3
+    _ if a => 4
+    .Tue => 5
+    .Wed => 6
+  }
+}
+
+fn typedArms<T>(value: T | Error): int {
+  return match value {
+    _: Error => 1
+    _: T => 2
+  }
+}
+
+fn typedSet(value: int | string | Day): int {
+  return match value {
+    _: int => 1
+    "x" => 2
+    _: string => 3
+    .Mon => 4
+    _: Day => 5
+  }
+}
+
+fn pairs(a: Day, b: Day): int {
+  return match (a, b) {
+    (.Mon, .Mon) => 1
+    (.Mon, _) => 2
+    (_, .Mon) => 3
+    (.Tue, .Tue) | (.Wed, .Wed) => 4
+    (_, _) => 5
+  }
+}
+
+fn alternatives(d: Day): int {
+  return match d {
+    .Mon | .Tue => 1
+    .Wed => 2
+  }
+}
+
+fn recursive(t: Tree): int {
+  return match t {
+    .Leaf => 1
+    .Node(.Leaf, _) => 2
+    .Node(_, .Leaf) => 3
+    .Node(.Node(_, _), .Node(_, _)) => 4
+  }
+}
+
+type Tree =
+  | Leaf
+  | Node(Tree, Tree)

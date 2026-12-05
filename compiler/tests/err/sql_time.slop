@@ -1,0 +1,115 @@
+// Time's rules in queries, on PostgreSQL: each query whose answer depends on the session's time zone, and after it what to write instead, which
+// builds. The help for each is in tests/time/rules.expect, which tests/time/test.sh holds this file's `sloppy check --machine` to.
+// tests/err/sqlite_time.slop is SQLite.
+import std/time { Instant, PlainDate, PlainDateTime, TimeZone }
+import std/sql { Db }
+
+schema {
+  create table orders (id int primary key, due_at timestamptz not null, due_zone text not null, placed date not null, wall timestamp not null,
+    clock time not null);
+  create index orders_due on orders (due_at);
+  create view order_days as select id, due_at::date as day from orders;
+}
+
+fn casts(db: Db) {
+  let _ = db.sql { select due_at::date as day from orders } // error: `due_at::date` is its date in the session's time zone
+  let _ = db.sql { select (due_at at time zone 'Europe/Oslo')::date as day, (due_at at time zone due_zone)::date as there from orders }
+  let _ = db.sql { select cast(due_at as timestamp) as local from orders } // error: `cast(due_at as timestamp)` is its clock time in the session's time zone
+  let _ = db.sql { select due_at at time zone 'Europe/Oslo' as local from orders }
+  let _ = db.sql { select due_at::time as clock from orders } // error: `due_at::time` is its time of day in the session's time zone
+  let _ = db.sql { select (due_at at time zone 'Europe/Oslo')::time as clock from orders }
+  let _ = db.sql { select date(due_at) as day from orders } // error: `date(due_at)` is its date in the session's time zone
+  let _ = db.sql { select date(due_at at time zone 'Europe/Oslo') as day from orders }
+  let _ = db.sql { select wall::timestamptz as at from orders } // error: `wall` is a `timestamp`, cast to a `timestamptz` in the session's time zone
+  let _ = db.sql { select wall at time zone 'Europe/Oslo' as at from orders }
+  let _ = db.sql { select placed::timestamptz as at from orders } // error: `placed` is a `date`, cast to a `timestamptz` as midnight in the session's time zone
+  let _ = db.sql { select placed::timestamp at time zone 'Europe/Oslo' as at, placed::timestamp as wall from orders }
+  // A view in the schema isn't checked, as a migration that has run can't change: `order_days` reads.
+  let _ = db.sql { select id, day from order_days }
+}
+
+fn functions(db: Db, day: PlainDate) {
+  let _ = db.sql { select date_trunc('day', due_at) as d from orders } // error: `date_trunc('day', due_at)` truncates it in the session's time zone
+  let _ = db.sql { select date_trunc('day', due_at, 'Europe/Oslo') as d, date_trunc('second', due_at) as s from orders }
+  let _ = db.sql { select extract(hour from due_at) as h from orders } // error: `extract(hour from due_at)` reads it in the session's time zone
+  let _ = db.sql { select extract(hour from due_at at time zone 'Europe/Oslo') as h, extract(epoch from due_at) as e from orders }
+  let _ = db.sql { select date_part('dow', due_at) as d from orders } // error: `date_part('dow', due_at)` reads it in the session's time zone
+  let _ = db.sql { select date_part('dow', due_at at time zone 'Europe/Oslo') as d from orders }
+  let _ = db.sql { select to_char(due_at, 'YYYY-MM-DD') as d from orders } // error: `to_char(due_at, ...)` writes it in the session's time zone
+  let _ = db.sql { select to_char(due_at at time zone 'Europe/Oslo', 'YYYY-MM-DD') as d from orders }
+  let _ = db.sql { select age(due_at) as a from orders } // error: `age(due_at)` counts from midnight today in the session's time zone
+  let _ = db.sql { select age((now() at time zone 'Europe/Oslo')::date, due_at at time zone 'Europe/Oslo') as a from orders }
+  let _ = db.sql { select age(wall) as a from orders } // error: `age(wall)` counts from midnight today in the session's time zone
+  let _ = db.sql { select age((now() at time zone 'Europe/Oslo')::date, wall) as a from orders }
+  let _ = db.sql { select age(now(), due_at) as a from orders } // error: `age` of two moments counts its months and days in the session's time zone
+  let _ = db.sql { select age(now() at time zone 'Europe/Oslo', due_at at time zone 'Europe/Oslo') as a from orders }
+  let _ = db.sql { select due_at at local as local from orders } // error: `due_at at local` is in the session's time zone
+  let _ = db.sql { select make_timestamptz(2026, 3, 29, 2, 30, 0) as t } // error: `make_timestamptz` with no zone reads the time in the session's time zone
+  let _ = db.sql { select make_timestamptz(2026, 3, 29, 2, 30, 0, 'Europe/Oslo') as t }
+  let _ = db.sql { select date_trunc('month', placed) as m from orders } // error: `placed` is a `date`, made a `timestamptz` for `date_trunc` as midnight in the session's time zone
+  let _ = db.sql { select date_trunc('month', placed::timestamp) as m from orders }
+  let _ = db.sql { select placed at time zone 'Europe/Oslo' as t from orders } // error: `placed` is a `date`, made a `timestamptz` for `at time zone` as midnight
+  let _ = db.sql { select placed::timestamp at time zone 'Europe/Oslo' as t from orders }
+  let _ = db.sql { select id from orders where due_at::date = ${day} } // error: `due_at::date` is its date in the session's time zone
+  let _ = db.sql { select id from orders where (due_at at time zone due_zone)::date = ${day} }
+}
+
+// The first moment of a date is a `ZonedDateTime`, and a `timestamptz` holds only the moment.
+fn days(db: Db, day: PlainDate, zone: TimeZone) {
+  let _ = db.sql { select id from orders where due_at >= ${day.startOfDay(zone)} } // error: this query parameter: expected `time.Instant`, but this is `time.ZonedDateTime`
+  let _ = db.sql { select id from orders where due_at >= ${day.startOfDay(zone).instant} and due_at < ${day.add(days: 1).startOfDay(zone).instant} }
+}
+
+fn clock(db: Db, today: PlainDate) {
+  let _ = db.sql { select id from orders where placed = current_date } // error: `current_date` is today in the session's time zone
+  let _ = db.sql { select id from orders where placed = (now() at time zone 'Europe/Oslo')::date or placed = ${today} }
+  let _ = db.sql { select localtimestamp as now } // error: `localtimestamp` is the clock time in the session's time zone
+  let _ = db.sql { select now() at time zone 'Europe/Oslo' as now }
+  let _ = db.sql { select localtime as now } // error: `localtime` is the time of day in the session's time zone
+  let _ = db.sql { select current_time as now } // error: `current_time` is the time of day in the session's time zone
+  let _ = db.sql { select (now() at time zone 'Europe/Oslo')::time as now, now() as at, current_timestamp as also }
+}
+
+fn comparisons(db: Db, from: Instant) {
+  let _ = db.sql { select id from orders where due_at > placed } // error: `placed` is a `date`, made a `timestamptz` beside `due_at` as midnight in the session's time zone
+  let _ = db.sql { select id from orders where due_at > placed::timestamp at time zone 'Europe/Oslo' }
+  let _ = db.sql { select id from orders where wall < now() } // error: `wall` is a `timestamp`, made a `timestamptz` beside `now()` in the session's time zone
+  let _ = db.sql { select id from orders where wall at time zone 'Europe/Oslo' < now() }
+  let _ = db.sql { select id from orders where due_at > '2026-03-29' } // error: `'2026-03-29'` has no offset, so as a `timestamptz` it's read in the session's time zone
+  let _ = db.sql { select id from orders where due_at > '2026-03-29 00:00+02' or due_at > timestamp '2026-03-29 00:00' at time zone 'Europe/Oslo' or due_at > ${from} }
+  let _ = db.sql { select id from orders where due_at between '2026-03-29T00:00:00' and ${from} } // error: `'2026-03-29T00:00:00'` has no offset
+  let _ = db.sql { select id from orders where due_at between '2026-03-29T00:00:00Z' and ${from} }
+  let _ = db.sql { select id from orders where placed = 'today' } // error: `'today'` as a `date` is today in the session's time zone
+  let _ = db.sql { select id from orders where due_at in ('2026-03-29', ${from}) } // error: `'2026-03-29'` has no offset
+  let _ = db.sql { select coalesce(due_at, wall) as t from orders } // error: `wall` is a `timestamp`, made a `timestamptz` beside the others in the session's time zone
+  let _ = db.sql { select coalesce(due_at, wall at time zone 'Europe/Oslo') as t from orders }
+  // A moment and an interval, and dates and clock times among themselves, have no zone to read.
+  let _ = db.sql { select id from orders where due_at > now() - interval '7 days' and placed < date '2026-03-29' and wall > timestamp '2026-03-29 12:00' and due_at > 'epoch' }
+}
+
+fn writes(db: Db, at: Instant) {
+  let _ = db.sql { update orders set placed = due_at where id = 1 } // error: `due_at`, written to `placed`, is its date in the session's time zone
+  let _ = db.sql { update orders set placed = (due_at at time zone due_zone)::date where id = 1 }
+  let _ = db.sql { update orders set due_at = wall where id = 1 } // error: `wall` is a `timestamp`, written to `due_at`, a `timestamptz`, in the session's time zone
+  let _ = db.sql { update orders set due_at = wall at time zone due_zone where id = 1 }
+  let _ = db.sql { insert into orders (id, due_at, due_zone, placed, wall, clock) values (1, '2026-03-29 12:00', 'Europe/Oslo', '2026-03-29', '2026-03-29 12:00', '12:00') } // error: `'2026-03-29 12:00'` has no offset
+  let _ = db.sql { insert into orders (id, due_at, due_zone, placed, wall, clock) values (1, '2026-03-29 12:00+02', 'Europe/Oslo', '2026-03-29', '2026-03-29 12:00', '12:00') }
+  let _ = db.sql { insert into orders (id, due_at, due_zone, placed, wall, clock) values (2, ${at}, 'Europe/Oslo', now(), '2026-03-29 12:00', '12:00') } // error: `now()`, written to `placed`, is its date in the session's time zone
+  let _ = db.sql { insert into orders (id, due_at, due_zone, placed, wall, clock) values (2, ${at}, 'Europe/Oslo', (now() at time zone 'Europe/Oslo')::date, '2026-03-29 12:00', '12:00') }
+}
+
+fn zones(db: Db, zone: TimeZone) {
+  let _ = db.sql { select due_at at time zone '+05:00' as t from orders } // error: `'+05:00'` is UTC-05:00, as POSIX counts hours west of UTC
+  let _ = db.sql { select due_at at time zone interval '+05:00' as t from orders }
+  let _ = db.sql { select due_at at time zone 'UTC+5' as t from orders } // error: `'UTC+5'` is UTC-05:00, as POSIX counts hours west of UTC
+  let _ = db.sql { select due_at at time zone 'Etc/GMT+5' as t from orders } // error: `'Etc/GMT+5'` is UTC-05:00, as IANA's names for offsets count hours west of UTC
+  let _ = db.sql { select due_at at time zone 'EST' as t from orders } // error: `'EST'` is an abbreviation, which PostgreSQL reads as one offset all year
+  let _ = db.sql { select due_at at time zone 'America/New_York' as t from orders }
+  let _ = db.sql { select due_at at time zone 'EST5EDT' as t from orders } // error: `'EST5EDT'` is a POSIX rule, not a place
+  // A name `import std/time`'s list hasn't got is sql_zone_names.slop's.
+  let _ = db.sql { select due_at at time zone 'Factory' as t from orders } // error: `'Factory'` isn't a place's zone
+  // A place's name, UTC, a zone other names link to, one from the program and each row's own.
+  let _ = db.sql { select due_at at time zone 'UTC' as a, due_at at time zone 'Asia/Kathmandu' as b, due_at at time zone 'NZ' as c, due_at at time zone ${zone.id} as d, due_at at time zone due_zone as e from orders }
+}
+
+fn main() {}

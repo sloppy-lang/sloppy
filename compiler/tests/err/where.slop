@@ -1,0 +1,56 @@
+// What's written out wrong doesn't compile, as with `u8(300)`, and a rule that calls a function only stops a top-level value.
+type Month(int) where self >= 1 && self <= 12
+type Span = { from: int, to: int } where self.to >= self.from
+type Name(string) where self.value != ""
+type Ratio(float) where self.value >= 0.5
+let LIMIT = 10
+type Below(int) where self.value < LIMIT * 2
+fn atMost(n: int): int { return n }
+type Day = { month: int, day: int } where self.month >= 1 && self.month <= 12 && self.day <= atMost(31)
+
+type Password(string) where self.length >= 8
+type Short(string) where self.length <= 3
+type Measured = { length: int } where self.length > 0
+
+let BAD = Month(13) // error: this isn't a valid `Month`, which has to satisfy `self >= 1 && self <= 12`
+let TOO_SHORT = Password("abc") // error `Password("abc")`: this isn't a valid `Password`, which has to satisfy `self.length >= 8`
+let LONG_ENOUGH = Password("abcdefgh")
+let TWO_BYTES = Short("é") // `.length` counts bytes, and this is 2
+let EMPTY = Measured { length: 0 } // error: this isn't a valid `Measured`, which has to satisfy `self.length > 0`
+let NEEDS_A_FUNCTION = Day { month: 1, day: 2 } // error: a top-level `Day` has to be known to satisfy
+let FINE = Month(12)
+
+fn written(): int {
+  let a = Month(0) // error: this isn't a valid `Month`
+  let b = Month(-1) // error: this isn't a valid `Month`
+  let c = Span { from: 3, to: 1 } // error: this isn't a valid `Span`
+  let d = Name("") // error: this isn't a valid `Name`
+  let e = Ratio(0.25) // error: this isn't a valid `Ratio`
+  let f = Below(20) // error: this isn't a valid `Below`
+  let g = Day { month: 13, day: 1 } // error: this isn't a valid `Day`
+  return a.value + b.value + c.to + d.value.length + int(e.value) + f.value + g.day + FINE.value
+}
+
+// A new type still doesn't take its base where it's not asked for.
+fn takes(month: Month) {}
+fn plain() {
+  takes(3) // error: expected `Month`, but this is `int`
+}
+
+type NotABool(int) where self.value + 1 // error: this return: expected `bool`, but this is `int`
+type Unknown(int) where nothing > 1 // error: there's nothing called `nothing` here
+mutable type Counter = { var n: int } where self.n > 0 // error: a `mutable type` can't have a `where`
+type Choice = | Yes | No where 1 > 0 // error: a union can't have a `where` yet
+type Either(int | string) where 1 > 0 // error: a `where` has to be on a record or a named type
+
+// What a rule tells a client is text as written, so it can't show the value.
+let SHOWN = 1
+type ShowsIt(string) where self.value != "" else "${SHOWN}" // error: what a rule tells a client has to be plain text, with no `${...}`
+type ShowsItToo(string) where self.value != "" else Invalid("bad", "${SHOWN}") // error: what a rule tells a client has to be plain text
+type NotText(int) where self.value > 0 else 3 // error: an `else` on a rule says what a client is told, and this doesn't
+type NotInvalid(int) where self.value > 0 else Other("a", "b") // error: an `else` on a rule says what a client is told, and this doesn't
+type OneArgument(int) where self.value > 0 else Invalid("a") // error: an `else` on a rule says what a client is told, and this doesn't
+type Spaced(int) where self.value > 0 else Invalid("too small", "b") // error: a code has to be plain text in `lower_snake_case`
+type Upper(int) where self.value > 0 else Invalid("TooSmall", "b") // error: a code has to be plain text in `lower_snake_case`
+type Nothing(int) where self.value > 0 else "" // error: this tells a client nothing
+type NoRule(int) else "x" // error: expected the end of this statement

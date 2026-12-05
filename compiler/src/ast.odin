@@ -1,0 +1,966 @@
+package sloppy
+
+// The syntax tree. Types and expressions carry where they came from, for error messages.
+
+Type_Expr :: struct {
+	pos:  Pos,
+	end:  int,
+	v:    Type_Expr_Variant,
+	text: string, // how it's written, for a type the compiler made, which has no text in the file. See derived_lower.odin
+}
+
+Type_Expr_Variant :: union {
+	Type_Name,
+	Type_Optional,
+	Type_Union,
+	Type_Fn,
+}
+
+Type_Name :: struct {
+	parts: []string, // `Order.Draft` has two
+	args:  []^Type_Expr,
+}
+
+Type_Optional :: struct {
+	inner: ^Type_Expr,
+}
+
+Type_Union :: struct {
+	members: []^Type_Expr,
+}
+
+Type_Fn :: struct {
+	params:  []^Type_Expr,
+	ret:     ^Type_Expr, // nil for void
+	mutable: bool,
+}
+
+Field_Decl :: struct {
+	name:    string,
+	pos:     Pos,
+	end:     int,
+	type:    ^Type_Expr,
+	is_var:  bool,
+	is_pub:  bool, // for an `opaque` type's fields: the rest stay in its package
+	default: ^Expr, // `port: int = 8080`
+	default_text: string, // how the default is written, for one the compiler made, like `Type_Expr.text`
+	wire:    string, // what it's called on the wire, for a view's `"user-id" = userId`, whose key can't be a name. It's never respelled by a format.
+}
+
+// `type OrderLineOut = view OrderLine { product: ProductCard, quantity, total = amount }` and `type UpdateUser = changes User { name, address { city } }`:
+// a type declared from another by listing which of its fields it has. It becomes a record once derived_lower.odin works out its fields.
+Derived_Decl :: struct {
+	changes: bool, // `changes`, and otherwise `view`
+	word:    Pos, // where that word is
+	of:      ^Type_Expr, // the type it's made from
+	items:   []Derived_Item,
+	// A change nested in another, as `address { city }`, is of that field's type in what its parent is of.
+	parent:       ^Type_Decl,
+	parent_field: string,
+	hidden:       []string, // a change's: the fields of its source type that it doesn't list, which a client can't change by sending them
+	called:       []Derived_Item, // a view's: the methods it lists, which are written out, and ignored when a view is read back
+	// The source type, once found: its declaration, and for another package's type, what checking found.
+	target:       ^Type_Decl,
+	target_info:  ^Named_Info,
+}
+
+Derived_Item :: struct {
+	name:      string,
+	pos:       Pos,
+	end:       int,
+	from:      string, // `amount` in `total = amount`, and otherwise the name itself
+	from_pos:  Pos,
+	type:      ^Type_Expr, // `ProductCard` in `product: ProductCard`: the view or the change it goes through
+	nested:    []Derived_Item, // `address { city, street }`
+	is_nested: bool,
+	key:       string, // `user-id` in a view's `"user-id" = userId`: what the field is on the wire, where it's `userId` to the program, as `name` then says too
+}
+
+Variant_Decl :: struct {
+	name:      string,
+	pos:       Pos,
+	end:       int,
+	fields:    []Field_Decl, // `Draft { id: OrderId }`
+	payload:   []^Type_Expr, // `Db(DbError)`
+	values:    []^Expr, // `NotFound(404, "Not Found")`, in a type that says what each variant has: see `Type_Decl.values`
+}
+
+Type_Param_Decl :: struct {
+	name:    string,
+	pos:     Pos,
+	default: ^Type_Expr,
+	bounds:  []^Type_Expr, // `T: Ord + Shown`: the interfaces it has to implement
+}
+
+Type_Decl_Kind :: enum {
+	Record,
+	Union,
+	Alias, // `alias Owner = UserId`
+	Distinct, // a type of one value, `type UserId(int)`
+	Foreign, // an opaque C type, in an `extern` block
+}
+
+Type_Decl :: struct {
+	name:       string,
+	pos:        Pos,
+	end:        int,
+	is_pub:     bool,
+	is_test:    bool, // `test type`: only `test` blocks and other `test` declarations can use it, and only a test build has it
+	is_mutable: bool,
+	is_opaque:  bool,
+	params:     []Type_Param_Decl,
+	conforms:   []^Type_Expr,
+	kind:       Type_Decl_Kind,
+	fields:     []Field_Decl,
+	variants:   []Variant_Decl,
+	// `type Status(code: int, title: string) = | NotFound(404, "Not Found") | ...`: what each variant of a union of names has, written out
+	// with it, and read as `status.code`.
+	values:     []Field_Decl,
+	unmarked:   bool, // a union whose first variant has no `|`, as in `type Color = Red | Green`, which checking reports
+	target:     ^Type_Expr, // what an alias names, or what a type of one value holds
+	held_name:  string, // `years` in `type Age(years: int)`, the name what it holds is read by, or "" for `value`. See held_name
+	held_pos:   Pos,
+	held_end:   int,
+	rule:       ^Expr, // `where ...`
+	rule_text:  string, // as written, for the failure message
+	rule_code:  string, // `else Invalid("too_small", "...")`, for a client to match on
+	rule_message: string, // and what it says, for a client to show. Plain text, so it can't show the value
+	is_generated: bool, // for a query's rows: nobody wrote it, and nobody can write its name
+	drops:      Token, // `type Conn drops conn_close` in an `extern` block: the C function that closes one, on its last release
+	database:   string, // the engine, when this is the type of a database named by its `schema`
+	derived:    ^Derived_Decl, // `view T { ... }` or `changes T { ... }`
+}
+
+// Whether `.name` reads what a type of one value holds: the name its declaration gave it (`years` in `type Age(years: int)`), or
+// `value` if none. Everything asks through this, so nothing can read it another way.
+is_held_name :: proc(d: ^Type_Decl, name: string) -> bool {
+	return name == held_name(d)
+}
+
+// The name of what a type of one value holds: its declared name if it has one, else `value`.
+held_name :: proc(d: ^Type_Decl) -> string {
+	return d != nil && d.held_name != "" ? d.held_name : "value"
+}
+
+// `inline for piece in piecesOf(pattern)`: a loop over a value. Where what it goes over is made only of the function's `comptime` parameters,
+// a build works it out for each call that writes them out, and the function made for that call has the loop's passes one after another.
+// Anywhere else it's the loop it reads as. See `unroll_values` in comptime.odin and `value_loop_source` in derived_lower.odin.
+Value_Loop :: struct {
+	at:       int, // where the statement starts, which is what it's known by in a function parsed again
+	from, to: int, // what it goes over, in the file
+	eval:     string, // the function a build calls to work that out, or nothing if it can't be worked out then
+}
+
+// What a build worked out for one call's `comptime` arguments: the list each of the function's loops goes over, as Sloppy source.
+Comptime_Values :: struct {
+	key:   string, // what its loops go over, which with the function is what a function made for them is known by
+	lists: map[int]string, // by `Value_Loop.at`
+}
+
+Param_Decl :: struct {
+	name:    string,
+	pos:     Pos,
+	end:     int,
+	type:    ^Type_Expr, // nil for `self`, or when an interface supplies it
+	default: ^Expr,
+	comptime: bool, // `comptime pattern: Pattern`: what's passed has to be written out, so it's known when the program is built
+}
+
+Fn_Decl :: struct {
+	name:     string,
+	owner:    string, // `Tally` in `fn Tally.add`; empty for a plain function
+	pos:      Pos,
+	end:      int,
+	is_pub:   bool,
+	is_fixture: bool, // `fixture`, which is a `test fn` that returns a `Result` and is reached by `use`
+	fixture_run: bool, // and it's one for the whole run, so this is the generated function that asks its host for it. See split_run_fixture
+	fixture_host: bool, // what holds the body of a fixture for the whole run, in a process of its own
+	fixture_key: string, // `/abs/path/file.slop#name`: names a whole-run fixture across every program of a run
+	fixture_provides: ^Type_Expr, // what a host's fixture provides, as it returns nothing itself
+	is_test:  bool, // `test fn`, which only tests can call. A `test type`'s methods are test functions implicitly: see is_test_fn
+	params:   []Type_Param_Decl,
+	has_self: bool,
+	args:     []Param_Decl,
+	ret:      ^Type_Expr, // nil if it's inferred
+	body:     ^Block, // nil in the prelude and `extern` blocks
+	is_extern: bool,
+	is_blocking: bool, // `blocking fn` in an `extern` block: C that can wait, which a program with tasks calls on the blocking pool
+	is_component: bool,
+	is_generated: bool, // the compiler wrote it, as a type's `of`: errors about what it mentions are reported at the type, not in it
+	holds_one:    bool, // the rule of a type of one value, whose `self` is what it holds
+	rule_of:      ^Type_Decl, // the type this is the rule of, as `__where_T`, or as `__why_T`, which gives what the rule gives
+	written_at:   ^Pos, // for what's generated from a query: where the query is, since its own positions are in text nobody can see
+	returns_value: bool, // it says `return x`, so what it returns depends on what's in it
+	previous_calls: []^Expr, // its `previous(...)` calls; a library's `with` makes `previous` the function this one replaced. See keep_last_of_each
+	asks_kind: bool, // it has a `match type` or a `variantsOf`, so it asks what a type is, and a variant it's handed is its union there
+	reads_types: bool, // it has an `inline for` or a `match type`, so it's a template: checked once as written, and again for each set of types it's called with. See comptime.odin
+	value_loops: []Value_Loop, // each `inline for` over a value and not a type's fields, in the order they're written
+	not_asked:   bool, // what a build would call for a `Value_Loop`, which didn't check: whatever's wrong is said at the loop itself
+	c_name:   string, // an `extern`'s name in C, if it has since been renamed here
+	shown_as: string, // what a message calls it, when its name is one nobody wrote, as a step's is
+}
+
+Interface_Decl :: struct {
+	name:       string,
+	pos:        Pos,
+	end:        int,
+	is_pub:     bool,
+	is_mutable: bool,
+	params:     []Type_Param_Decl,
+	listed:     []^Type_Expr, // `interface Shown for int, string`: types this package says are one, which can't say so themselves
+	methods:    []^Fn_Decl,
+}
+
+Test_Decl :: struct {
+	name:         string,
+	pos:          Pos,
+	body:         ^Block,
+	timeout_ms:   i64, // from `(timeout: "30s")`, or 0 if none
+	timeout_text: string,
+	timeout_value: ^Expr, // `Duration.seconds(30)`, where it's written as one
+	is_sim:       bool, // `sim test "name" { }`: run once per seed, on a clock only its own waits move, with its tasks in an order the seed picks
+	from_feature: bool, // a scenario of a `.feature` file, each of whose statements is a line of it: see gherkin.odin
+	tags:         []string, // a scenario's tags, without `@`, which `--tag` chooses by
+	skipped:      string, // why a scenario tagged `@skip` isn't run: it's said as a skip, and it's still checked
+}
+
+// `step "a customer with {n} orders" (n: int) { ... }`, after `import std/gherkin`: a test function that lines of a `.feature` file call.
+// Its function is in the file's `fns` too, under a name nobody can write. See gherkin.odin.
+Step_Decl :: struct {
+	sentence: string, // between the quotes
+	pos:      Pos, // the opening quote
+	end:      int,
+	fn:       ^Fn_Decl,
+}
+
+Const_Decl :: struct {
+	owner: string,
+	name:  string,
+	pos:   Pos,
+	end:   int,
+	is_pub: bool,
+	is_test: bool,
+	type:  ^Type_Expr,
+	value: ^Expr,
+}
+
+Import_Name :: struct {
+	name: string,
+	pos:  Pos,
+	end:  int,
+}
+
+Import_Decl :: struct {
+	path:  string,
+	pos:   Pos,
+	end:   int,
+	path_end: int, // where the path ends
+	stop:  int, // where the whole import ends, after any `as`, `.*` or `{ ... }`
+	alias: string, // `as other`, for when two packages end in the same word
+	star:  bool, // `.*`
+	names: []Import_Name, // `{ A, B }`
+}
+
+File_AST :: struct {
+	returns_value: bool, // while parsing: the function so far has said `return x`, outside any closure
+	previous_calls: [dynamic]^Expr, // while parsing: what the function so far has called as `previous(...)`
+	reads_types: bool, // while parsing: the function so far has an `inline for` or a `match type`
+	asks_kind: bool, // while parsing: the function so far has a `match type` or a `variantsOf`
+	value_loops: [dynamic]Value_Loop, // while parsing: the function's `inline for`s over a value
+	imports:    [dynamic]Import_Decl,
+	types:      [dynamic]^Type_Decl,
+	interfaces: [dynamic]^Interface_Decl,
+	fns:        [dynamic]^Fn_Decl,
+	tests:      [dynamic]^Test_Decl,
+	steps:      [dynamic]^Step_Decl,
+	consts:     [dynamic]^Const_Decl,
+	includes:   [dynamic]string, // C headers, from `extern` blocks
+	links:      [dynamic]string, // from `link`
+	sql:        Sql_Decls,
+}
+
+// A `${...}` in a query, once it has become `$n`.
+Sql_Placeholder :: struct {
+	sql_offset: int, // in `text`
+	length:     int,
+	number:     int,
+	source:     int, // where it was written, for errors
+	source_end: int,
+}
+
+// `values ${items}` or `in (${skus})`: a list of rows. Each column is its own parameter, made a function of the row when the query is
+// generated, so it can be sent however the engine takes many rows. `text` has it as two rows of VALUES, which types the same.
+Sql_Batch :: struct {
+	first:      int, // the first of its parameters
+	width:      int,
+	columns:    []string, // the columns named before `values`, as `(sku, qty)`, which each row fills; empty for `in (${list})`
+	rows:       ^Expr, // the list, or what `.map(...)` straight in the query maps
+	map_at:     int, // where that `map` is, which has no call of its own, or 0
+	same:       []bool, // which columns of that `map`'s tuple are the same for every row: written without its parameter, as a name, a literal or a field of one
+	values_at:  int, // where the `values` before it starts in `text`, or -1
+	sql_offset: int, // and where it starts
+	length:     int,
+}
+
+// `db.sql { ... }` parses as a call to a function generated for that query: its first argument is `db`, and the
+// rest are the `${...}` in it. See sql_lower.odin.
+Sql_Query :: struct {
+	id:           int,
+	pos:          Pos,
+	end:          int,
+	text:         string, // with `${...}` turned into `$n`
+	body_offset:  int, // where the text starts in the file
+	placeholders: []Sql_Placeholder,
+	target:       string, // `User` in `db.sql<User> { ... }`
+	param_count:  int,
+	batch:        ^Sql_Batch,
+	broken:       bool, // its errors were reported while reading it, and the rest isn't worth checking
+	call:         ^Expr, // the call this became
+	stream:       bool, // `db.sql { ... }.stream()`: rows as they come; how many at a time is an argument after the query's own
+	timeout:      bool, // `.timeout(d)`: its milliseconds are the call's last argument
+	words:        [dynamic][2]int, // offset and length of `stream`, `fetch`, `timeout` and similar words, which name nothing
+	set_expanded: bool, // `set ${patch}` has been expanded into an assignment per field of the change, or found not to be a change
+	set_slots:    [dynamic]int, // the parameters that expansion made; a change can leave out their assignments whatever their right side is
+	deferred:     int, // the parameter of a `set ${...}` whose change isn't written where it's declared, which checking settles; 0 if none
+}
+
+Sql_Schema :: struct {
+	pos:         Pos,
+	end:         int,
+	text:        string, // inline DDL, or...
+	path:        string, // ...a file or a directory of migrations
+	engine:      string, // `sqlite` in `schema sqlite "db"`, and otherwise PostgreSQL
+	body_offset: int,
+	name:        string, // `Orders` in `schema Orders "db/orders"`, a type of its own, or nothing for `Db`
+	name_pos:    Pos,
+	is_pub:      bool,
+}
+
+// `column users.id: UserId`
+Sql_Binding :: struct {
+	pos:    Pos,
+	end:    int,
+	column: string, // `users.id` or `billing.users.id`, or `orders.total` for a pair, which is no column
+	type:   string, // `UserId`, or `money.Currency`
+	database: string, // `Orders` in `column users.id in Orders: UserId`, or every database here that has the table
+	type_pos: Pos,
+	type_end: int,
+	parts:  []Sql_Binding_Part, // `{ amount: price, currency: price_ccy }`, for a pair whose columns aren't named after its parts
+	list:   ^Type_Expr, // `List<string>` on an array column, which says none of its elements is NULL
+}
+
+Sql_Binding_Part :: struct {
+	name:   string, // the type's part
+	column: string,
+	pos:    Pos,
+	end:    int,
+}
+
+Sql_Decls :: struct {
+	queries:  [dynamic]^Sql_Query,
+	schemas:  [dynamic]Sql_Schema,
+	bindings: [dynamic]Sql_Binding,
+}
+
+Block :: struct {
+	pos:   Pos,
+	end:   int,
+	close: Pos, // the closing `}`, where "this never returns" errors point
+	stmts: []^Stmt,
+	unclosed: bool, // it never got its `}` (already reported), so what's missing at its end can't be told
+}
+
+Stmt :: struct {
+	pos: Pos,
+	end: int,
+	v:   Stmt_Variant,
+}
+
+Stmt_Variant :: union {
+	Let_Stmt,
+	Assign_Stmt,
+	Expr_Stmt,
+	Return_Stmt,
+	Jump_Stmt,
+	While_Stmt,
+	For_Stmt,
+	Defer_Stmt,
+	Assert_Stmt,
+	Scope_Stmt,
+}
+
+Let_Stmt :: struct {
+	name:      string,
+	name_pos:  Pos,
+	name_end:  int,
+	is_var:    bool,
+	type:      ^Type_Expr,
+	value:     ^Expr,
+	otherwise: ^Block, // `else { ... }`
+	err_name:  string, // `else e { ... }`
+	err_pos:   Pos,
+	pattern:   ^Pattern, // `let (a, b) = ...`, which replaces `name`
+}
+
+Assign_Op :: enum {
+	Set,
+	Add,
+	Sub,
+	Mul,
+	Div,
+	Rem,
+	Bit_And,
+	Bit_Or,
+	Bit_Xor,
+	Shl,
+	Shr,
+}
+
+Assign_Stmt :: struct {
+	target: ^Expr,
+	op:     Assign_Op,
+	value:  ^Expr,
+}
+
+Expr_Stmt :: struct {
+	expr: ^Expr,
+}
+
+Return_Stmt :: struct {
+	value:   ^Expr,
+	is_skip: bool, // `skip "why"` in a test: ends it like `return`, with this as the reason
+	is_provide: bool, // `provide x` in a fixture: `return Ok(x)` that first waits for its lifetime to end
+}
+
+// `break` or `continue`, of the innermost loop.
+Jump_Stmt :: struct {
+	is_continue: bool,
+}
+
+While_Stmt :: struct {
+	let_name:  string, // `while let x = e`
+	let_pos:   Pos,
+	cond:      ^Expr,
+	body:      ^Block,
+	has_break: bool, // set by the checker, for whether `while true` can fall through
+	first_break: ^Stmt, // and the first `break` that leaves it, which is where an error about falling through points
+	pattern:   ^Pattern, // `while let .Item(x) = e`, in place of `let_name`
+}
+
+For_Stmt :: struct {
+	name:       string,
+	name_pos:   Pos,
+	iterable:   ^Expr,
+	body:       ^Block,
+	index_name: string, // `for i, x in xs`
+	index_pos:  Pos,
+	is_inline:  bool, // `inline for f in fieldsOf<T>()`: a copy of the body for each field. See comptime.odin
+	table:      ^Case_Table, // a test's `cases { ... }`: this loop over its rows, with the rest of the test as the body
+}
+
+// What a `cases` table has that its loop doesn't: a name for each column, with a type if written, and its cells by row, so a column can be
+// checked top to bottom. With one column the loop's list holds the cells; with more, a tuple for each row.
+Case_Table :: struct {
+	columns: []Case_Column,
+	rows:    [][]^Expr,
+}
+
+Case_Column :: struct {
+	name: string,
+	pos:  Pos,
+	end:  int,
+	type: ^Type_Expr, // `want: int?`, or nil to take it from its cells
+}
+
+Defer_Stmt :: struct {
+	expr: ^Expr,
+}
+
+Assert_Stmt :: struct {
+	cond: ^Expr,
+	from: int, // where its text starts, which the condition doesn't know if it's in parentheses
+}
+
+// `scope s { ... }`: the block's tasks can't outlive it.
+Scope_Stmt :: struct {
+	name:     string,
+	name_pos: Pos,
+	body:     ^Block,
+}
+
+Expr :: struct {
+	pos:  Pos,
+	end:  int,
+	v:     Expr_Variant,
+	rule_proved: bool, // written out and known to satisfy its type's `where`, so nothing's left to check at run time
+	comptime_values: ^Comptime_Values, // on a call: what a build worked out from its `comptime` arguments
+	type:  ^Type, // filled in by the checker
+	res:   Resolved, // what the checker worked out, for the code generator
+	moves: bool, // the last use of a local, so ownership can move instead of being copied
+}
+
+Res_Local :: struct {
+	binding: ^Binding,
+}
+
+Res_Const :: struct {
+	binding: ^Binding,
+}
+
+Res_Fn :: struct {
+	f:        ^Fn_Info,
+	from, to: []^Type,
+	asks:     u64, // as `Res_Call.asks`
+}
+
+// A variant with nothing in it, used as a value.
+Res_Unit :: struct {
+	info:  ^Named_Info,
+	index: int,
+	args:  []^Type,
+}
+
+Res_Call :: struct {
+	f:        ^Fn_Info,
+	from, to: []^Type,
+	slots:    []^Expr, // by parameter; nil where a default applies
+	receiver: ^Expr, // for a method called on a value
+	asks:     u64, // by position in `to`: a variant handed there is its union there, as the function asks what a type is (see `widen_variant`)
+}
+
+Res_Variant_Call :: struct {
+	info:  ^Named_Info,
+	index: int,
+	args:  []^Type,
+	slots: []^Expr,
+}
+
+Res_Conversion :: struct {
+	info: ^Named_Info,
+	args: []^Type,
+}
+
+Res_Value_Call :: struct {
+	slots: []^Expr,
+}
+
+Res_Record :: struct {
+	info:    ^Named_Info,
+	variant: int, // -1 for a plain record
+	args:    []^Type,
+}
+
+Res_Lambda :: struct {
+	captures:    []^Binding,
+	params:      []^Binding,
+	captured_at: []Captured_At, // by capture, where the closure first uses it, which is where an error about capturing it goes
+}
+
+Captured_At :: struct {
+	pos: Pos,
+	end: int,
+}
+
+Resolved :: union {
+	Res_Local,
+	Res_Const,
+	Res_Fn,
+	Res_Unit,
+	Res_Call,
+	Res_Variant_Call,
+	Res_Conversion,
+	Res_Value_Call,
+	Res_Record,
+	Res_Lambda,
+}
+
+Expr_Variant :: union {
+	Int_Lit,
+	Char_Lit,
+	Float_Lit,
+	String_Lit,
+	Bool_Lit,
+	List_Lit,
+	Ident,
+	Field_Expr,
+	Dot_Name,
+	Call,
+	Record_Lit,
+	With_Expr,
+	Lambda,
+	Binary,
+	Unary,
+	Try_Expr,
+	If_Expr,
+	Match_Expr,
+	Match_Type,
+	Is_Expr,
+	Block_Expr,
+	Range_Expr,
+	Index_Expr,
+	Path_Expr,
+}
+
+// `@Order.lines[i].quantity`, or `@.lines[i].quantity` where what's expected says where it starts: a `FieldPath` written out, checked
+// against the types it goes through. Checking makes it the `FieldPath` literal it means, and keeps this in that literal's `path` for the editor.
+// See paths.odin.
+Path_Expr :: struct {
+	root:  ^Type_Expr, // nil for `@.`, which takes its root from what's expected
+	at:    Pos, // where the `@` is
+	steps: []Path_Step,
+}
+
+Path_Step :: struct {
+	name:  string, // a field's name, or "" for `[index]`
+	pos:   Pos,
+	end:   int,
+	index: ^Expr, // what's in the brackets: a list's position or a map's key
+	// What checking found, for the editor: the type the field is in, as the program declares it, which variant if it's a union's (or -1),
+	// and the path so far, whose type is what this step leads to.
+	owner:   ^Named_Info,
+	variant: int,
+	so_far:  ^Expr,
+}
+
+Int_Lit :: struct {
+	text: string,
+}
+
+Float_Lit :: struct {
+	text:       string,
+	reciprocal: bool, // `1 / x` of what a `Decimal` is divided by, which the checker wrote for `/` to multiply by
+}
+
+Char_Lit :: struct {
+	value: rune,
+}
+
+// "a${x}b${y}c" has the segments a, b, c and the parts x, y: always one more segment than parts.
+String_Lit :: struct {
+	segments: []string, // with escapes decoded, and a multi-line string's indentation removed
+	parts:    []^Expr,
+}
+
+Bool_Lit :: struct {
+	value: bool,
+}
+
+List_Lit :: struct {
+	items: []^Expr,
+}
+
+Ident :: struct {
+	name: string,
+}
+
+Field_Expr :: struct {
+	base:     ^Expr,
+	name:     string,
+	name_pos: Pos,
+	name_end: int,
+	optional: bool, // `?.`
+	row:      ^Sql_Row_Column, // a column of a query's list of rows: a position or a field, which isn't known until the row's type is
+}
+
+// What's read from each row of `values ${rows}` for one column: a tuple's position, a record's field named like the column, or, with
+// one column, the value itself. See `check_row_column`.
+Sql_Row_Column :: struct {
+	index:   int,
+	columns: []string,
+}
+
+// `.Draft`, where the expected type says what it belongs to. An empty name is `.{ ... }`.
+Dot_Name :: struct {
+	name:  string,
+	known: ^Type, // the union, when the checker wrote it and knows, so it checks again where nothing says
+}
+
+Call_Arg :: struct {
+	name:  string,
+	pos:   Pos,
+	value: ^Expr,
+	eq_end: int, // where the `=` of `f(b = 1)` (a mistake for `b: 1`) ends, or 0
+	end:    int, // past any brackets around `value`, which `value`'s own end leaves out, or 0
+}
+
+Call :: struct {
+	callee:    ^Expr,
+	type_args: []^Type_Expr,
+	args:      []Call_Arg,
+	trailing:  ^Expr, // `Stack(gap: 8) { ... }`: a closure for the last parameter that's a function
+	unchecked: bool, // a generated `T(raw)`, whose `where` has already been checked
+	asks:      bool, // `Age(n)` with `n` not known in a build: the rule is asked when it runs, and gives a `Result`
+	type_arg_names: []Type_Arg_Name, // beside `type_args`
+	fixture_use: bool, // `use(db)`, which has become a call of `db`
+	html_place: Html_Place, // for a `${...}` in a page or a fragment, which becomes a call once its type is known
+	html_in:    string, // the attribute it's in, or, for `Unfinished`, what the markup was left inside
+	made:       ^Expr, // `build.files("dir")`'s files, which are what it is: see embedded.odin
+}
+
+// Where in its markup a `${...}` of a page or a fragment sits, which decides whether escaping it is enough.
+Html_Place :: enum {
+	None,
+	Text, // between tags, or in a quoted attribute that's only text
+	Url, // the start of a link, where the scheme is still to come
+	Url_Rest, // in a link that starts with other parts, so none of them alone says what the scheme is
+	Script,
+	Style,
+	Css, // `style="..."`, where only a number is let in
+	Handler, // `onclick="..."` and the like
+	Srcdoc,
+	Unquoted,
+	Tag_Name,
+	Attr_Name,
+	Unfinished, // not a place: the whole markup, which ends in the middle of something
+}
+
+// `<Body = NewUser>`, or an empty name for one that goes by position.
+Type_Arg_Name :: struct {
+	name: string,
+	pos:  Pos,
+}
+
+Record_Field :: struct {
+	name:  string,
+	pos:   Pos,
+	end:   int,
+	value: ^Expr,
+	from_default: bool, // left out of the literal: `value` is the field's default, already checked at the type, and shared by every literal that leaves it out
+	each:  ^Each, // `inline for f in fieldsOf<T>() { f: value }`, which is this field for every field of `T`, and the only thing in its literal
+}
+
+// An `inline for` where values go, which gives one for each field. In a record's literal that's its fields, as
+// `T { inline for f in fieldsOf<T>() { f: read(f.name) } }`. In parentheses after a `let` it's a value for each field, kept under the one name and
+// read as `parts[i]` in a later `inline for`, which is a literal with no target and one field. See comptime.odin.
+Each :: struct {
+	pos:        Pos,
+	end:        int,
+	name:       string,
+	name_pos:   Pos,
+	index_name: string,
+	index_pos:  Pos,
+	iterable:   ^Expr,
+	held:       bool, // `(inline for ...)`: a value for each field, to keep
+	field_pos:  Pos, // `f` in `f: value`
+}
+
+Record_Lit :: struct {
+	target: ^Expr, // an Ident, a Field_Expr or a Dot_Name
+	fields: []Record_Field,
+	known:  ^Named_Info, // made by the checker, which, unlike a program, can write out an opaque or prelude type
+	on_stack: bool, // passed to a `StringTemplate` parameter, so it can't outlive the call
+	type_args: []^Type_Expr, // `Page<Job> { ... }`
+	undotted: bool, // `{ a: 1 }`, which is refused, and read as `.{ a: 1 }` so that what's said about it can depend on whether its type is known
+	asks:     bool, // `Span { from: a, to: b }` with what the rule reads not known in a build: the rule is asked when it runs, and gives a `Result`
+	path:     ^Path_Expr, // the `@` path this `FieldPath` was written as, which the editor reads its steps from
+}
+
+With_Expr :: struct {
+	base:   ^Expr,
+	fields: []Record_Field,
+	asks:   bool, // it changes what the record's rule reads, so the rule is asked, and it gives a `Result`
+}
+
+Lambda_Param :: struct {
+	name: string,
+	pos:  Pos,
+	type: ^Type_Expr,
+}
+
+Lambda :: struct {
+	params: []Lambda_Param,
+	ret:    ^Type_Expr, // `(x: int): int => x`, or nil to infer it
+	body:   ^Expr,
+	on_stack: bool, // inside a `StringTemplate`, so it can't outlive the call either
+	// A trailing block with no `=>`, as in `Stack(gap: 8) { ... }`. Nothing says it's a closure, so `return` and `try` can't go directly in
+	// it. `bare_call` is the call it follows; the checker makes `instead` from it, with the block inside the brackets.
+	bare:      bool,
+	bare_call: string,
+	instead:   string,
+}
+
+Binary_Op :: enum {
+	Add,
+	Sub,
+	Mul,
+	Div,
+	Rem,
+	Add_Wrap,
+	Sub_Wrap,
+	Mul_Wrap,
+	Bit_And,
+	Bit_Or,
+	Bit_Xor,
+	Shl,
+	Shr,
+	Eq,
+	Ne,
+	Lt,
+	Gt,
+	Le,
+	Ge,
+	And,
+	Or,
+	Coalesce,
+}
+
+Binary :: struct {
+	op:    Binary_Op,
+	left:  ^Expr,
+	right: ^Expr,
+}
+
+Unary_Op :: enum {
+	Neg,
+	Not,
+	Bit_Not,
+}
+
+Unary :: struct {
+	op:    Unary_Op,
+	value: ^Expr,
+}
+
+Try_Expr :: struct {
+	value: ^Expr,
+}
+
+If_Expr :: struct {
+	let_name:  string, // `if let x = e`
+	let_pos:   Pos,
+	cond:      ^Expr,
+	then:      ^Block,
+	otherwise: ^Expr, // a Block_Expr or another If_Expr; nil if there's no else
+	clauses:   []If_Clause, // `if let .A(x) = y, let z = x, z > 1`, in place of `let_name` and `cond`
+}
+
+If_Clause :: struct {
+	pattern: ^Pattern, // nil for a plain condition
+	value:   ^Expr,
+}
+
+Match_Arm :: struct {
+	pattern: ^Pattern,
+	guard:   ^Expr,
+	body:    ^Expr,
+}
+
+Match_Expr :: struct {
+	subject: ^Expr,
+	arms:    []Match_Arm,
+}
+
+// `match type T { int => ... }`. In an instance of its function, it becomes the one arm that takes `T`. See comptime.odin.
+Match_Type :: struct {
+	subject: ^Type_Expr,
+	arms:    []Type_Arm,
+}
+
+Type_Arm_Kind :: enum {
+	Type, // a type, a generic type's name without arguments, or an interface or a bound
+	Has, // `has toWire`: a method of that name
+	Record,
+	Union,
+	Rest, // `_`
+}
+
+Type_Arm :: struct {
+	kind:       Type_Arm_Kind,
+	pos:        Pos, // what it tests, as written, before its `=>`
+	end:        int,
+	type:       ^Type_Expr, // a `.Type` arm's
+	name:       string, // the method `has` names, or "" if none
+	name_pos:   Pos,
+	binder:     string, // `n` in `n: Arithmetic =>`, which is refused, as `T` already names it
+	binder_pos: Pos,
+	guard:      ^Expr, // refused
+	taken:      ^Type, // the `T` tested, at the template, if the arm was checked with something in its place
+	taken_as:   ^Type, // what took its place, for an editor to read the arm by
+	body:       ^Expr,
+}
+
+Is_Expr :: struct {
+	value:   ^Expr,
+	pattern: ^Pattern,
+}
+
+Block_Expr :: struct {
+	block: ^Block,
+}
+
+Range_Expr :: struct {
+	from, to:  ^Expr,
+	inclusive: bool, // `0..=n`; `0..n` stops before `n`
+}
+
+// `xs[i]`; `pair[0]`, a tuple's part, which checking turns into a `Field_Expr`; or `pair?.[0]` of a tuple that might be empty
+Index_Expr :: struct {
+	base, index: ^Expr,
+	optional:    bool, // `?.[`
+}
+
+Pattern :: struct {
+	pos: Pos,
+	end: int,
+	v:   Pattern_Variant,
+}
+
+Pattern_Variant :: union {
+	Pat_Wild,
+	Pat_Bind,
+	Pat_Ctor,
+	Pat_Lit,
+	Pat_Typed,
+	Pat_Alt,
+	Pat_Range,
+}
+
+// `_`, or what a pattern that couldn't be read stands for, which says nothing about which arms can run.
+Pat_Wild :: struct {
+	failed: bool,
+}
+
+// A lowercase name always binds. Comparing with an existing value takes a guard.
+Pat_Bind :: struct {
+	name: string,
+}
+
+Pat_Field :: struct {
+	name:    string,
+	pos:     Pos,
+	end:     int,
+	pattern: ^Pattern, // nil means a binding with the field's name
+}
+
+Pat_Ctor :: struct {
+	parts:     []string, // `Order.Draft`, or `Draft`; empty when `dotted` and only `name` applies
+	dotted:    bool, // `.Draft`
+	has_args:  bool,
+	args:      []^Pattern, // `Db(cause)`
+	has_fields: bool,
+	fields:    []Pat_Field, // `Draft { lines }`
+	rest:      bool, // `Draft { lines, .. }`: the fields it doesn't name are left out on purpose
+	info:      ^Named_Info, // what the checker found it means, since two packages can use the same name
+	written:   string, // the alias written last, when the checker has put its type's name in `parts`
+}
+
+Pat_Lit :: struct {
+	value: ^Expr,
+}
+
+// `e: DbError`
+Pat_Typed :: struct {
+	name:     string,
+	type:     ^Type_Expr,
+	resolved: ^Type, // in place of `type`, for what an instance says about a type it can't name, as `v.of(x)` does: see comptime.odin
+}
+
+Pat_Alt :: struct {
+	options: []^Pattern,
+}
+
+// `'a'..='z'` or `1..=5`, both ends included. A pattern can't say `..` yet.
+Pat_Range :: struct {
+	from: ^Expr,
+	to:   ^Expr,
+}

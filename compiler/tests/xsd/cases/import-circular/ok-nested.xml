@@ -1,0 +1,8 @@
+<a:folder xmlns:a="urn:example:a" xmlns:b="urn:example:b" name="top">
+  <b:file size="12"/>
+  <b:file size="0">
+    <a:folder name="linked">
+      <b:file size="7"/>
+    </a:folder>
+  </b:file>
+</a:folder>

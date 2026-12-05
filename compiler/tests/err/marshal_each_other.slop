@@ -1,0 +1,5 @@
+// Two generic types that each say they're on the wire as the other are asked about once each, rather than forever.
+type Swapped<A, B>: Marshal<SwappedOut<B, A>> = { first: A, second: B } // error: so it needs `fn Swapped.marshal(self): SwappedOut<B, A>`
+type SwappedOut<A, B>: Marshal<Swapped<A, B>> = { first: A } // error: so it needs `fn SwappedOut.marshal(self): Swapped<A, B>`
+
+fn main() {}

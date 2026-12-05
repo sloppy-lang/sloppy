@@ -1,0 +1,4 @@
+<!-- wrong: base64-range: no bytes where at least one is needed -->
+<root>
+  <base64-range></base64-range>
+</root>

@@ -1,0 +1,707 @@
+/*
+Reads a project's schema: plain DDL, as in a schema dump or a directory of migrations applied in order. Nothing
+but the catalog changes. A statement this doesn't understand and that can't affect types is skipped.
+*/
+package sql
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+
+// Applies a script of DDL statements to the catalog.
+apply_schema :: proc(cat: ^Catalog, text: string) -> []Error {
+	stmts, parse_err := parse(text)
+	if err, failed := parse_err.?; failed {
+		return slice.clone([]Error{err})
+	}
+	errors := make([dynamic]Error)
+	for stmt in stmts {
+		kind, body := node(stmt)
+		switch kind {
+		case "CreateStmt": create_table(cat, body, &errors)
+		case "AlterTableStmt": alter_table(cat, body, &errors)
+		case "IndexStmt": create_index(cat, body, &errors)
+		case "CreateEnumStmt": create_enum(cat, body)
+		case "AlterEnumStmt": alter_enum(cat, body)
+		case "CreateDomainStmt": create_domain(cat, body)
+		case "CompositeTypeStmt": create_composite(cat, body)
+		case "ViewStmt": create_view(cat, body, &errors, text)
+		case "CreateTableAsStmt": create_table_as(cat, body, &errors, text)
+		case "CreateFunctionStmt": create_function(cat, body)
+		case "DefineStmt": create_aggregate(cat, body)
+		case "RenameStmt": rename(cat, body, &errors)
+		case "DropStmt": drop(cat, body)
+		case "CreateRangeStmt":
+			declare_type(cat, last_of(field(body, "typeName")), 'R', 'r')
+		case "AlterObjectSchemaStmt": move_to_schema(cat, body)
+		case "CreateSeqStmt": create_sequence(cat, body)
+		case "CreateSchemaStmt":
+			// `create schema authorization someone` is named after a role, which isn't known here, so after one any name is taken.
+			name := text_of(body, "schemaname")
+			cat.schemas[name == "" ? ANY_SCHEMA : name] = true
+		case "VariableSetStmt": set_variable(body, text, &errors)
+		}
+		if kind == "RenameStmt" && text_of(body, "renameType") == "OBJECT_SCHEMA" do cat.schemas[text_of(body, "newname")] = true
+		// COMMENT, GRANT, triggers, policies: they don't change a query's types.
+	}
+	return errors[:]
+}
+
+@(private = "file")
+ANY_SCHEMA :: "*"
+
+// Whether a table can be made in a schema: one that's always there, or that a `create schema` before it made. PostgreSQL would
+// refuse it when the migration runs, which is later than this and on someone's database. SQLite's are files it has attached, which
+// a schema doesn't say.
+@(private = "file")
+schema_is_there :: proc(cat: ^Catalog, range: json.Value, errors: ^[dynamic]Error) {
+	schema := text_of(range, "schemaname")
+	if cat.dialect == .SQLite || schema == "" || cat.schemas[schema] || cat.schemas[ANY_SCHEMA] do return
+	switch schema {
+	case "public", "pg_temp", "pg_catalog", "information_schema": return
+	}
+	append(errors, Error{int(int_of(range, "location", -1)), fmt.aprintf("there's no schema named `%s`", schema), fmt.aprintf("Write `create schema %s;` before this.", schema)})
+	cat.schemas[schema] = true // said once
+}
+
+// `set search_path` changes where a name with no schema is looked for and made, for the session that runs it. Nothing here follows
+// it, so a table made after one would be taken for `public`'s while the database puts it somewhere else, and that's refused. One
+// that leaves `public` first, or leaves nothing, as a dump does, changes nothing a name written out in full doesn't already say.
+@(private = "file")
+set_variable :: proc(body: json.Value, text: string, errors: ^[dynamic]Error) {
+	if strings.to_lower(text_of(body, "name"), context.temp_allocator) != "search_path" do return
+	first := ""
+	for arg in as_list(field(body, "args")) {
+		_, value := node(arg)
+		said := text_of(field(value, "sval"), "sval")
+		if said == "$user" do continue
+		first = said
+		break
+	}
+	if first == "" || first == "public" do return
+	offset := int(int_of(body, "location", -1))
+	if offset < 0 do offset = strings.index(strings.to_lower(text, context.temp_allocator), "search_path")
+	append(errors, Error{offset, fmt.aprintf("a schema's `set search_path` isn't followed, so what's made after it would be taken for `public`'s and not `%s`'s", first), fmt.aprintf("Leave it out, and write the schema on each name, as `%s.invoices`.", first)})
+}
+
+@(private = "file")
+last_of :: proc(names: json.Value) -> string {
+	_, name := last_name(names)
+	return name
+}
+
+@(private = "file")
+declare_type :: proc(cat: ^Catalog, name: string, category, kind: u8) -> ^Type_Info {
+	t := new(Type_Info)
+	t.name, t.category, t.kind = name, category, kind
+	cat.types[name] = t
+	array := new(Type_Info)
+	array.name, array.category, array.kind, array.element = array_of(name), 'A', 'b', name
+	cat.types[array.name] = array
+	return t
+}
+
+@(private = "file")
+create_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
+	range := field(body, "relation")
+	schema_is_there(cat, range, errors)
+	schema := text_of(range, "schemaname")
+	if schema == "" do schema = "public"
+	name := text_of(range, "relname")
+
+	r := new(Relation)
+	r.schema, r.name, r.kind = schema, name, 'r'
+	cat.relations[rel_key(schema, name)] = r
+
+	// A parent's unique keys don't span its children, so they can't pin a row down any more.
+	for parent in as_list(field(body, "inhRelations")) {
+		_, range_body := node(parent)
+		if inherited := find_relation(cat, text_of(range_body, "schemaname"), text_of(range_body, "relname")); inherited != nil {
+			for column in inherited.columns do append(&r.columns, column)
+			clear(&inherited.unique_keys)
+		}
+	}
+
+	for item in as_list(field(body, "tableElts")) {
+		kind, element := node(item)
+		switch kind {
+		case "ColumnDef":
+			add_column_def(cat, r, element)
+		case "Constraint":
+			add_constraint(cat, r, element, "")
+		case "TableLikeClause":
+			_, source_range := node(field(element, "relation"))
+			if source_range == nil do source_range = field(element, "relation")
+			if source := find_relation(cat, text_of(source_range, "schemaname"), text_of(source_range, "relname")); source != nil {
+				for column in source.columns {
+					copy := column
+					// LIKE keeps NOT NULL only, unless told to take defaults and so on.
+					copy.has_default = false
+					copy.generated = false
+					append(&r.columns, copy)
+				}
+			}
+		}
+	}
+
+	t := declare_type(cat, name, 'C', 'c')
+	t.fields = r.columns[:]
+}
+
+@(private = "file")
+add_column_def :: proc(cat: ^Catalog, r: ^Relation, element: json.Value) {
+	type, serial := type_name(field(element, "typeName"))
+	column := Column{name = text_of(element, "colname"), type = type}
+	column.precision, column.scale = numeric_mods(field(element, "typeName"), type)
+	if serial {
+		column.not_null = true
+		column.has_default = true
+	}
+	if t := cat.types[type]; t != nil && t.not_null do column.not_null = true
+	if flag_of(element, "is_not_null") do column.not_null = true
+	append(&r.columns, column)
+	for item in as_list(field(element, "constraints")) {
+		_, constraint := node(item)
+		add_constraint(cat, r, constraint, column.name)
+	}
+}
+
+// PostgreSQL's choice of name when a constraint isn't given one.
+@(private = "file")
+constraint_name :: proc(r: ^Relation, given: string, columns: []string, suffix: string) -> string {
+	if given != "" do return given
+	// A table's own check names no column, as it can read several.
+	if suffix == "pkey" || len(columns) == 0 do return strings.concatenate({r.name, "_", suffix})
+	return strings.concatenate({r.name, "_", strings.join(columns, "_"), "_", suffix})
+}
+
+@(private = "file")
+add_constraint :: proc(cat: ^Catalog, r: ^Relation, constraint: json.Value, on_column: string) {
+	column := on_column != "" ? find_column(r, on_column) : nil
+	own := on_column != "" ? []string{on_column} : nil
+	key_columns := names_of(field(constraint, "keys"))
+	if len(key_columns) == 0 do key_columns = own
+	given := text_of(constraint, "conname")
+	switch text_of(constraint, "contype") {
+	case "CONSTR_NOTNULL":
+		if column != nil do column.not_null = true
+	case "CONSTR_DEFAULT":
+		if column != nil do column.has_default = true
+	case "CONSTR_IDENTITY":
+		if column != nil {
+			column.has_default = true
+			column.not_null = true
+		}
+	case "CONSTR_GENERATED":
+		if column != nil do column.generated = true
+	case "CONSTR_PRIMARY":
+		for name in key_columns {
+			if c := find_column(r, name); c != nil do c.not_null = true
+		}
+		append(&r.unique_keys, Key{constraint_name(r, given, nil, "pkey"), slice.clone(key_columns)})
+	case "CONSTR_UNIQUE":
+		append(&r.unique_keys, Key{constraint_name(r, given, key_columns, "key"), slice.clone(key_columns)})
+	case "CONSTR_CHECK":
+		calls := make([dynamic]Check_Call)
+		check_calls(field(constraint, "raw_expr"), &calls)
+		append(&r.checks, Check{constraint_name(r, given, own != nil ? own : {}, "check"), slice.clone(own), calls[:], check_null_free(field(constraint, "raw_expr")), flag_of(constraint, "skip_validation")})
+	case "CONSTR_FOREIGN":
+		fk_columns := names_of(field(constraint, "fk_attrs"))
+		if len(fk_columns) == 0 do fk_columns = own
+		table := field(constraint, "pktable")
+		target := rel_key(text_of(table, "schemaname"), text_of(table, "relname"))
+		targets := names_of(field(constraint, "pk_attrs"))
+		// Without columns, it refers to the primary key.
+		if len(targets) == 0 {
+			if pointed := cat.relations[target]; pointed != nil {
+				for key in pointed.unique_keys {
+					if strings.has_suffix(key.name, "_pkey") {
+						targets = key.columns
+						break
+					}
+				}
+			}
+		}
+		action := text_of(constraint, "fk_del_action")
+		append(&r.foreign_keys, Foreign_Key{
+			name      = constraint_name(r, given, fk_columns, "fkey"),
+			columns   = slice.clone(fk_columns),
+			target    = target,
+			targets   = slice.clone(targets),
+			restricts = action == "" || action == "a" || action == "r",
+		})
+	}
+}
+
+// Each call in a check whose first argument is a column, cast or not.
+@(private = "file")
+check_calls :: proc(n: json.Value, into: ^[dynamic]Check_Call) {
+	#partial switch v in n {
+	case json.Object:
+		if call, ok := v["FuncCall"]; ok {
+			if args := as_list(field(call, "args")); len(args) > 0 {
+				arg := args[0]
+				for {
+					kind, body := node(arg)
+					if kind != "TypeCast" do break
+					arg = field(body, "arg")
+				}
+				if kind, ref := node(arg); kind == "ColumnRef" {
+					_, function := last_name(field(call, "funcname"))
+					if names := names_of(field(ref, "fields")); len(names) > 0 do append(into, Check_Call{function, names[len(names) - 1]})
+				}
+			}
+		}
+		for _, inner in v do check_calls(inner, into)
+	case json.Array:
+		for inner in v do check_calls(inner, into)
+	}
+}
+
+@(private = "file")
+alter_table :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
+	range := field(body, "relation")
+	r := find_relation(cat, text_of(range, "schemaname"), text_of(range, "relname"))
+	if r == nil do return // IF EXISTS, or a table this schema doesn't declare
+	for item in as_list(field(body, "cmds")) {
+		_, cmd := node(item)
+		name := text_of(cmd, "name")
+		definition := field(cmd, "def")
+		switch text_of(cmd, "subtype") {
+		case "AT_AddColumn":
+			if _, column_def := node(definition); column_def != nil do add_column_def(cat, r, column_def)
+		case "AT_DropColumn":
+			remove_column(r, name)
+		case "AT_AlterColumnType":
+			if column := find_column(r, name); column != nil {
+				_, column_def := node(definition)
+				column.type, _ = type_name(field(column_def, "typeName"))
+				column.precision, column.scale = numeric_mods(field(column_def, "typeName"), column.type)
+			}
+		case "AT_SetNotNull":
+			if column := find_column(r, name); column != nil do column.not_null = true
+		case "AT_DropNotNull":
+			if column := find_column(r, name); column != nil do column.not_null = false
+		case "AT_ColumnDefault":
+			if column := find_column(r, name); column != nil do column.has_default = definition != nil
+		case "AT_AddIdentity":
+			if column := find_column(r, name); column != nil {
+				column.has_default = true
+				column.not_null = true
+			}
+		case "AT_AddConstraint":
+			if _, constraint := node(definition); constraint != nil do add_constraint(cat, r, constraint, "")
+		case "AT_DropConstraint":
+			remove_constraint(r, name)
+		case "AT_ValidateConstraint":
+			for &check in r.checks do if check.name == name do check.unvalidated = false
+		}
+	}
+	if t := cat.types[r.name]; t != nil do t.fields = r.columns[:]
+}
+
+@(private = "file")
+remove_column :: proc(r: ^Relation, name: string) {
+	for column, i in r.columns {
+		if column.name == name {
+			ordered_remove(&r.columns, i)
+			break
+		}
+	}
+	// A dropped column takes its keys with it.
+	for i := len(r.unique_keys) - 1; i >= 0; i -= 1 {
+		if slice.contains(r.unique_keys[i].columns, name) do ordered_remove(&r.unique_keys, i)
+	}
+	for i := len(r.indexed) - 1; i >= 0; i -= 1 {
+		if r.indexed[i] == name do ordered_remove(&r.indexed, i)
+	}
+	for i := len(r.expression_indexed) - 1; i >= 0; i -= 1 {
+		if r.expression_indexed[i] == name do ordered_remove(&r.expression_indexed, i)
+	}
+	for i := len(r.foreign_keys) - 1; i >= 0; i -= 1 {
+		if slice.contains(r.foreign_keys[i].columns, name) do ordered_remove(&r.foreign_keys, i)
+	}
+}
+
+@(private = "file")
+remove_constraint :: proc(r: ^Relation, name: string) {
+	for key, i in r.unique_keys {
+		if key.name == name {
+			ordered_remove(&r.unique_keys, i)
+			return
+		}
+	}
+	for fk, i in r.foreign_keys {
+		if fk.name == name {
+			ordered_remove(&r.foreign_keys, i)
+			return
+		}
+	}
+	for check, i in r.checks {
+		if check.name == name {
+			ordered_remove(&r.checks, i)
+			return
+		}
+	}
+}
+
+@(private = "file")
+create_index :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
+	range := field(body, "relation")
+	r := find_relation(cat, text_of(range, "schemaname"), text_of(range, "relname"))
+	if r == nil do return
+	if params := as_list(field(body, "indexParams")); len(params) > 0 && !has(body, "whereClause") {
+		_, first := node(params[0])
+		if name := text_of(first, "name"); name != "" do append(&r.indexed, name)
+		else do columns_read(field(first, "expr"), &r.expression_indexed)
+	}
+	if !flag_of(body, "unique") do return
+	// A partial index only holds for some rows, and an expression isn't a column, so neither pins a row. A write can still break them.
+	partial := has(body, "whereClause")
+	on_columns := true
+	columns := make([dynamic]string)
+	for item in as_list(field(body, "indexParams")) {
+		_, element := node(item)
+		name := text_of(element, "name")
+		if name == "" do on_columns = false
+		else do append(&columns, name)
+	}
+	index_name := text_of(body, "idxname")
+	if index_name == "" do index_name = fmt.aprintf("%s_%s_idx", r.name, strings.join(columns[:], "_"))
+	if on_columns && !partial do append(&r.unique_keys, Key{index_name, columns[:]})
+	else do append(&r.other_unique, Key{index_name, columns_in_index(body)})
+	if on_columns && partial do append(&r.partial_keys, Key{index_name, columns[:]})
+}
+
+// Every column an index reads, in its expressions and its `where` too.
+columns_in_index :: proc(body: json.Value) -> []string {
+	found := make([dynamic]string)
+	walk :: proc(v: json.Value, found: ^[dynamic]string) {
+		#partial switch x in v {
+		case json.Array:
+			for item in x do walk(item, found)
+		case json.Object:
+			for key, value in x {
+				if key == "ColumnRef" {
+					names := names_of(field(value, "fields"))
+					if len(names) > 0 do append(found, names[len(names) - 1])
+				} else if key == "IndexElem" && text_of(value, "name") != "" {
+					append(found, text_of(value, "name"))
+				}
+				walk(value, found)
+			}
+		}
+	}
+	walk(field(body, "indexParams"), &found)
+	walk(field(body, "whereClause"), &found)
+	return found[:]
+}
+
+@(private = "file")
+create_enum :: proc(cat: ^Catalog, body: json.Value) {
+	t := declare_type(cat, last_of(field(body, "typeName")), 'E', 'e')
+	t.labels = names_of(field(body, "vals"))
+}
+
+@(private = "file")
+alter_enum :: proc(cat: ^Catalog, body: json.Value) {
+	t := cat.types[last_of(field(body, "typeName"))]
+	if t == nil do return
+	old_value := text_of(body, "oldVal")
+	new_value := text_of(body, "newVal")
+	if old_value != "" {
+		for &label in t.labels {
+			if label == old_value do label = new_value
+		}
+		return
+	}
+	labels := make([dynamic]string)
+	append(&labels, ..t.labels)
+	append(&labels, new_value)
+	t.labels = labels[:]
+}
+
+@(private = "file")
+create_domain :: proc(cat: ^Catalog, body: json.Value) {
+	t := declare_type(cat, last_of(field(body, "domainname")), 'U', 'd')
+	t.base, _ = type_name(field(body, "typeName"))
+	t.category = category_of(cat, t.base)
+	for item in as_list(field(body, "constraints")) {
+		_, constraint := node(item)
+		if text_of(constraint, "contype") == "CONSTR_NOTNULL" do t.not_null = true
+		if text_of(constraint, "contype") == "CONSTR_CHECK" && slice.contains(check_null_free(field(constraint, "raw_expr")), "value") do t.null_free = true
+	}
+}
+
+@(private = "file")
+create_composite :: proc(cat: ^Catalog, body: json.Value) {
+	name := text_of(field(body, "typevar"), "relname")
+	t := declare_type(cat, name, 'C', 'c')
+	fields := make([dynamic]Column)
+	for item in as_list(field(body, "coldeflist")) {
+		_, element := node(item)
+		type, _ := type_name(field(element, "typeName"))
+		append(&fields, Column{name = text_of(element, "colname"), type = type})
+	}
+	t.fields = fields[:]
+}
+
+// A view is a query, so its columns are whatever the analyzer says that query gives.
+@(private = "file")
+create_view :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error, text: string) {
+	range := field(body, "view")
+	result := analyze_stmt(cat, field(body, "query"), text)
+	for e in result.errors do append(errors, e)
+	if len(result.edits) > 0 || result.decimal_refused do append(&cat.decimal_views, text_of(range, "relname"))
+	add_derived(cat, range, result, 'v', names_of(field(body, "aliases")))
+}
+
+@(private = "file")
+create_table_as :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error, text: string) {
+	into := field(body, "into")
+	result := analyze_stmt(cat, field(body, "query"), text)
+	for e in result.errors do append(errors, e)
+	if len(result.edits) > 0 || result.decimal_refused do append(&cat.decimal_views, text_of(field(into, "rel"), "relname"))
+	add_derived(cat, field(into, "rel"), result, text_of(body, "objtype") == "OBJECT_MATVIEW" ? 'm' : 'r', names_of(field(into, "colNames")))
+}
+
+@(private = "file")
+add_derived :: proc(cat: ^Catalog, range: json.Value, result: Analysis, kind: u8, names: []string) {
+	schema := text_of(range, "schemaname")
+	if schema == "" do schema = "public"
+	r := new(Relation)
+	r.schema, r.name, r.kind = schema, text_of(range, "relname"), kind
+	for column, i in result.columns {
+		// A view's rows always come from its query, so what's known about that holds, even though the server
+		// doesn't track NOT NULL through one. A table made by CREATE TABLE AS can take any rows afterwards.
+		not_null := kind != 'r' && !column.nullable
+		// And so is what's in its JSON, for the same reason.
+		shape := kind != 'r' ? column.shape : nil
+		append(&r.columns, Column{name = i < len(names) ? names[i] : column.name, type = column.type, not_null = not_null, origin = column.origin, shape = shape, elements_not_null = kind != 'r' && column.elements_not_null})
+	}
+	cat.relations[rel_key(schema, r.name)] = r
+}
+
+@(private = "file")
+create_function :: proc(cat: ^Catalog, body: json.Value) {
+	fn := new(Func)
+	_, fn.name = last_name(field(body, "funcname"))
+	fn.user = true
+	fn.kind = flag_of(body, "is_procedure") ? 'p' : 'f'
+	args := make([dynamic]string)
+	arg_names := make([dynamic]string)
+	out_names := make([dynamic]string)
+	out_types := make([dynamic]string)
+	for item in as_list(field(body, "parameters")) {
+		_, param := node(item)
+		type, _ := type_name(field(param, "argType"))
+		name := text_of(param, "name")
+		mode := text_of(param, "mode")
+		if mode == "FUNC_PARAM_OUT" || mode == "FUNC_PARAM_TABLE" || mode == "FUNC_PARAM_INOUT" {
+			append(&out_names, name)
+			append(&out_types, type)
+		}
+		if mode != "FUNC_PARAM_OUT" && mode != "FUNC_PARAM_TABLE" {
+			append(&args, type)
+			append(&arg_names, name)
+		}
+		if mode == "FUNC_PARAM_VARIADIC" do fn.variadic = true
+		if has(param, "defexpr") do fn.defaults += 1
+	}
+	fn.args, fn.arg_names = args[:], arg_names[:]
+	fn.out_names, fn.out_types = out_names[:], out_types[:]
+	ret := field(body, "returnType")
+	if ret != nil {
+		fn.ret, _ = type_name(ret)
+		fn.returns_set = flag_of(ret, "setof")
+	} else if len(out_types) == 1 {
+		fn.ret = out_types[0]
+	} else {
+		fn.ret = "record"
+	}
+	if fn.ret == "trigger" || fn.ret == "event_trigger" do return
+	if flag_of(body, "replace") {
+		list := cat.funcs[fn.name]
+		for existing, i in list {
+			if existing.user && slice.equal(existing.args, fn.args) {
+				list[i] = fn
+				return
+			}
+		}
+	}
+	append_func(cat, fn)
+}
+
+// `create aggregate total(numeric, text) (sfunc = ..., stype = ..., finalfunc = ...)`: what it takes, and what it gives, which is its final function's
+// result, or its state's type without one.
+@(private = "file")
+create_aggregate :: proc(cat: ^Catalog, body: json.Value) {
+	if text_of(body, "kind") != "OBJECT_AGGREGATE" do return
+	fn := new(Func)
+	_, fn.name = last_name(field(body, "defnames"))
+	fn.user, fn.kind = true, 'a'
+	args := make([dynamic]string)
+	if lists := as_list(field(body, "args")); len(lists) > 0 {
+		for item in as_list(lists[0]) {
+			_, param := node(item)
+			type, _ := type_name(field(param, "argType"))
+			append(&args, type)
+		}
+	}
+	fn.args = args[:]
+	state, final: string
+	for item in as_list(field(body, "definition")) {
+		_, def := node(item)
+		_, arg := node(field(def, "arg"))
+		switch text_of(def, "defname") {
+		case "stype": state, _ = type_name(arg)
+		case "finalfunc": _, final = last_name(field(arg, "names"))
+		}
+	}
+	fn.ret = state
+	if final != "" {
+		for f in cat.funcs[final] do if f.user do fn.ret = f.ret
+	}
+	if fn.ret == "" do return
+	if flag_of(body, "replace") {
+		list := cat.funcs[fn.name]
+		for existing, i in list {
+			if existing.user && slice.equal(existing.args, fn.args) {
+				list[i] = fn
+				return
+			}
+		}
+	}
+	append_func(cat, fn)
+}
+
+@(private = "file")
+move_to_schema :: proc(cat: ^Catalog, body: json.Value) {
+	range := field(body, "relation")
+	if range == nil do return // a type: they aren't tracked by schema
+	r := find_relation(cat, text_of(range, "schemaname"), text_of(range, "relname"))
+	if r == nil do return
+	delete_key(&cat.relations, rel_key(r.schema, r.name))
+	r.schema = text_of(body, "newschema")
+	cat.relations[rel_key(r.schema, r.name)] = r
+}
+
+// A sequence can be read like a one-row table.
+@(private = "file")
+create_sequence :: proc(cat: ^Catalog, body: json.Value) {
+	range := field(body, "sequence")
+	r := new(Relation)
+	r.schema, r.name, r.kind = text_of(range, "schemaname"), text_of(range, "relname"), 'S'
+	if r.schema == "" do r.schema = "public"
+	append(&r.columns, Column{name = "last_value", type = "int8", not_null = true}, Column{name = "log_cnt", type = "int8", not_null = true}, Column{name = "is_called", type = "bool", not_null = true})
+	cat.relations[rel_key(r.schema, r.name)] = r
+}
+
+@(private = "file")
+rename :: proc(cat: ^Catalog, body: json.Value, errors: ^[dynamic]Error) {
+	range := field(body, "relation")
+	new_name := text_of(body, "newname")
+	schema := text_of(range, "schemaname")
+	switch text_of(body, "renameType") {
+	case "OBJECT_TYPE", "OBJECT_DOMAIN":
+		_, old_name := last_name(field(body, "object"))
+		t := cat.types[old_name]
+		if t == nil do return
+		delete_key(&cat.types, old_name)
+		t.name = new_name
+		cat.types[new_name] = t
+		array := cat.types[array_of(old_name)]
+		if array != nil {
+			delete_key(&cat.types, array.name)
+			array.name, array.element = array_of(new_name), new_name
+			cat.types[array.name] = array
+		}
+		// Whatever had the old type has the new one.
+		for _, r in cat.relations {
+			for &column in r.columns {
+				if column.type == old_name do column.type = new_name
+				if column.type == array_of(old_name) do column.type = array_of(new_name)
+			}
+		}
+	case "OBJECT_TABLE", "OBJECT_VIEW", "OBJECT_MATVIEW":
+		r := find_relation(cat, schema, text_of(range, "relname"))
+		if r == nil do return
+		old_key := rel_key(r.schema, r.name)
+		delete_key(&cat.relations, old_key)
+		r.name = new_name
+		cat.relations[rel_key(r.schema, r.name)] = r
+		// A foreign key to it is to it under its new name, as the server keeps them by what they refer to.
+		for _, other in cat.relations {
+			for &fk in other.foreign_keys {
+				if fk.target == old_key do fk.target = rel_key(r.schema, r.name)
+			}
+		}
+	case "OBJECT_COLUMN":
+		r := find_relation(cat, schema, text_of(range, "relname"))
+		if r == nil do return
+		old_name := text_of(body, "subname")
+		if column := find_column(r, old_name); column != nil do column.name = new_name
+		for &name in r.indexed do if name == old_name do name = new_name
+		for &name in r.expression_indexed do if name == old_name do name = new_name
+		for key in r.unique_keys {
+			for &name in key.columns {
+				if name == old_name do name = new_name
+			}
+		}
+		for fk in r.foreign_keys {
+			for &name in fk.columns {
+				if name == old_name do name = new_name
+			}
+		}
+		for keys in ([][dynamic]Key{r.other_unique, r.partial_keys}) {
+			for key in keys {
+				for &name in key.columns {
+					if name == old_name do name = new_name
+				}
+			}
+		}
+		for check in r.checks {
+			for &name in check.columns {
+				if name == old_name do name = new_name
+			}
+			for &name in check.null_free {
+				if name == old_name do name = new_name
+			}
+		}
+		// And a foreign key in another table that refers to the column.
+		key := rel_key(r.schema, r.name)
+		for _, other in cat.relations {
+			for fk in other.foreign_keys {
+				if fk.target != key do continue
+				for &name in fk.targets {
+					if name == old_name do name = new_name
+				}
+			}
+		}
+	case "OBJECT_TABCONSTRAINT":
+		r := find_relation(cat, schema, text_of(range, "relname"))
+		if r == nil do return
+		old_name := text_of(body, "subname")
+		for &key in r.unique_keys {
+			if key.name == old_name do key.name = new_name
+		}
+		for &fk in r.foreign_keys {
+			if fk.name == old_name do fk.name = new_name
+		}
+	}
+}
+
+@(private = "file")
+drop :: proc(cat: ^Catalog, body: json.Value) {
+	switch text_of(body, "removeType") {
+	case "OBJECT_TABLE", "OBJECT_VIEW", "OBJECT_MATVIEW":
+		for item in as_list(field(body, "objects")) {
+			_, inner := node(item)
+			schema, name := last_name(field(inner, "items"))
+			if r := find_relation(cat, schema, name); r != nil {
+				delete_key(&cat.relations, rel_key(r.schema, r.name))
+			}
+		}
+	}
+}

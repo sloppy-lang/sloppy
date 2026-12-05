@@ -1,0 +1,74 @@
+// A view of a generic record is generic too, or says what it's given: `view Box<T>` is a view of every `Box`, and `view Box<int>` of one.
+// It has what any view has: fields, methods, renames, keys, views through views, reading back, and `Marshal<View<T>>` on the record.
+import std/http
+import std/json
+import std/openapi
+
+type Item = { sku: string, cost: int }
+type ItemCard = view Item { sku }
+
+type Box<T> = { value: T, label: string } where self.label != "" else Invalid("empty", "a label has to say something")
+fn Box.shown(self): string { return "${self.label}!" }
+
+// Every field, so it's read back as well as written.
+type BoxOut<T> = view Box<T> { value, "the-label" = label, shown }
+type IntBox = view Box<int> { value, title = label }
+type ItemBox = view Box<Item> { value: ItemCard, label }
+
+// The view's own parameters can differ from the record's in name and number.
+type Pair<A, B> = { first: A, second: B }
+type Firsts<X> = view Pair<X, string> { first }
+
+// Through a generic view, in a list and an optional too.
+type Shelf<T> = { boxes: List<Box<T>>, best: Box<T>?, n: int }
+type ShelfOut<T> = view Shelf<T> { boxes: BoxOut<T>, best: BoxOut<T>, n }
+
+// A view of a generic view.
+type JustShown<T> = view BoxOut<T> { shown }
+
+// A record always written through a view of itself.
+type Secret<T>: Marshal<SecretOut<T>> = { inner: T, key: string }
+type SecretOut<T> = view Secret<T> { inner, key }
+
+// A bound of the record's is carried by the view, so what's made for it checks.
+type Span<T: Ord> = { low: T, high: T }
+fn Span.widest(self): T { return if self.low < self.high { self.high } else { self.low } }
+type SpanOut<T> = view Span<T> { low, widest }
+
+fn main() {
+  let box = Box { value: 3, label: "three" }
+  print(json.encode(BoxOut.from(box))) // expect: {"value":3,"the-label":"three","shown":"three!"}
+  print(json.encode(IntBox.from(box))) // expect: {"value":3,"title":"three"}
+  print(json.encode(ItemBox.from(Box { value: Item { sku: "a1", cost: 2 }, label: "pen" }))) // expect: {"value":{"sku":"a1"},"label":"pen"}
+  print(json.encode(Firsts.from(Pair { first: 1.5, second: "x" }))) // expect: {"first":1.5}
+  print(json.encode(SpanOut.from(Span { low: 2, high: 9 }))) // expect: {"low":2,"widest":9}
+
+  // Read back into the record, whose rule is asked, and made again, so `shown` is worked out rather than taken.
+  match json.decode<BoxOut<int>>(`{"value":5,"the-label":"five","shown":"no"}`) {
+    Ok(read) => print(json.encode(read)) // expect: {"value":5,"the-label":"five","shown":"five!"}
+    Err(found) => print(json.encode(found))
+  }
+  match json.decode<BoxOut<int>>(`{"value":5,"the-label":""}`) {
+    Ok(read) => print(json.encode(read))
+    Err(found) => print(json.encode(found)) // expect: {"problems":[{"fields":["[\"the-label\"]"],"code":"empty","message":"a label has to say something"}]}
+  }
+
+  let shelf = Shelf { boxes: [box], best: None, n: 1 }
+  print(json.encode(ShelfOut.from(shelf))) // expect: {"boxes":[{"value":3,"the-label":"three","shown":"three!"}],"best":null,"n":1}
+  match json.decode<ShelfOut<string>>(`{"boxes":[],"best":{"value":"b","the-label":"bee"},"n":0}`) {
+    Ok(read) => print(json.encode(read)) // expect: {"boxes":[],"best":{"value":"b","the-label":"bee","shown":"bee!"},"n":0}
+    Err(found) => print(json.encode(found))
+  }
+  print(json.encode(JustShown.from(BoxOut.from(box)))) // expect: {"shown":"three!"}
+
+  print(json.encode(Secret { inner: [1, 2], key: "k" })) // expect: {"inner":[1,2],"key":"k"}
+  match json.decode<Secret<List<int>>>(`{"inner":[3],"key":"j"}`) {
+    Ok(read) => print("${read.inner.length} ${read.key}") // expect: 1 j
+    Err(found) => print(json.encode(found))
+  }
+
+  // In a document, each instance is a schema of its own, and what a method gave is `readOnly`.
+  let api = http.api().get("/box", req => Ok(BoxOut.from(Box { value: "s", label: "x" }))).post<Body = BoxOut<int>>("/box", req => Ok(req.body))
+  let document = openapi.document(api, title: "Boxes", version: "1")
+  print("${document.contains("\"BoxOutString\"")} ${document.contains("\"BoxOutInt\"")} ${document.contains("\"readOnly\": true")}") // expect: true true true
+}

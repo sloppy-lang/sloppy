@@ -1,0 +1,19 @@
+// An `@.` that waited for what it starts from, and was never told, or was told and then went somewhere that isn't there.
+import std/format
+import std/json
+
+type Page<T> = { items: List<T>, total: int }
+type Job = { title: string, tries: int }
+
+let TOP = @.total // error: nothing here says what this path starts from
+
+fn check(page: Page<Job>): Result<Page<Job>, format.FoundIn<Page<Job>>> {
+  let problems = format.ProblemsIn.none()
+  let loose = @.total // error: nothing here says what this path starts from
+  problems.add(@.totl, "x", "y") // error: `Page` has no encoded field called `totl`
+  problems.add(@.items[0].titel, "x", "y") // error: `Job` has no encoded field called `titel`
+  print("${loose}")
+  return problems.orOk(page)
+}
+
+fn main() { let _ = check(Page { items: [], total: 0 }) }

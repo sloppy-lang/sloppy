@@ -1,0 +1,4 @@
+import settings
+
+let BANNER = "${settings.CONFIG.name} ${VERSION} on ${settings.CONFIG.ports.length} ports"
+let MINOR = [1, 1].map(n => n * 1).length

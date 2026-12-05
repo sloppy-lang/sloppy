@@ -1,0 +1,1196 @@
+// YAML 1.2, for the files other tools already have: Kubernetes manifests, CI workflows, compose files, OpenAPI documents. A program's own settings read better
+// from a `.scoop` file with `import std/config`, which this doesn't replace.
+//
+//   import std/fs
+//   import std/yaml
+//
+//   let app = try yaml.decode<App>(try fs.readText("app.yaml"))
+//   let workflow = try yaml.decode<Workflow>(try fs.readText("ci.yml"), casing: .KebabCase) // a `runsOn` field reads `runs-on`
+//   let manifests = try yaml.parseAll(try fs.readText("deploy.yaml")) // each a `json.Value`
+//   try fs.writeText("out.yaml", yaml.encode(app))
+//
+// It reads block and flow maps and lists, plain and quoted scalars over one line or several, `|` and `>` blocks with their `+`, `-` and indentation
+// indicators, comments, several documents split by `---` and `...`, keys written with `?`, anchors and aliases, and `<<` to merge maps. A map's key is text:
+// a scalar key is its text as written, and a list or a map as a key is rejected. Of tags it takes `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`,
+// `!!seq` and `!!map`, and rejects the rest by name, so no tag ever makes anything but data.
+//
+// A plain scalar is what the core schema says: `null`, `Null`, `NULL`, `~` and nothing at all are null, `true`, `True`, `TRUE` and the three of `false`
+// are flags, `12`, `0o14` and `0xC` are whole numbers, `1.5`, `.5`, `1e3`, `.inf`, `-.inf` and `.nan` are numbers, and everything else is text. So `yes`,
+// `no`, `on` and `off` are text, as they aren't in YAML 1.1, where a country code of `NO` reads as false. A quoted scalar is always text. In `decode`, a
+// field's type decides instead: a `string` field given `1.10` or `no` gets that text as written. The numbers `.inf` and `.nan` are parsed, and no `float`
+// field accepts them, as in every other format.
+//
+// Reading is safe on anything. An alias is the node it names, so a document of a few lines can stand for one of gigabytes: `maxAliasNodes` limits how
+// many nodes aliases may stand for. Depth, a key's length and the text's size are limited too, and a key that's in a map twice is an `Invalid`.
+//
+// Encoding is block style: a string is quoted only where it would otherwise read as something else, in YAML 1.1 as well, or isn't safe plain, one over
+// several lines is a `|` block, and keys stay in their order. What's encoded decodes back to the same value.
+//
+// Not here: tags of a program's own, `%TAG`, keys that aren't scalars, anchors on keys, and comments kept for writing back.
+import std/format { Casing, Invalid, PathForm, Problem, Problems, TooLarge }
+import std/json { Value }
+import std/collections { Map, MutMap }
+
+fn sourced(source: string, problem: Invalid | TooLarge): string { // as `config` says where: "app.yaml:3:7: why"
+  return match problem {
+    Invalid { line, column, why } => "${source}:${line}:${column}: ${why}"
+    large: TooLarge => "${source}:${large.line}:${large.column}: ${large.__said()}"
+  }
+}
+
+// A document as read. `Plain` is still as written, for the schema or a field's type to say what it is. `size` is how many nodes a list or a map
+// holds, itself included, which is what an alias to it stands for. `keys` is where each of a map's keys is, in the map's order.
+type Node =
+  | Plain { text: string, at: int }
+  | Text { text: string, at: int }
+  | Items { items: List<Node>, at: int, size: int }
+  | Fields { fields: Map<string, Node>, keys: List<int>, at: int, size: int }
+
+fn Node.size(self): int {
+  return match self {
+    .Items { size, .. } => size
+    .Fields { size, .. } => size
+    _ => 1
+  }
+}
+
+fn Node.text(self): string? { // a scalar's text, and `None` for a list or a map
+  return match self {
+    .Plain { text, .. } => Some(text)
+    .Text { text, .. } => Some(text)
+    _ => None
+  }
+}
+
+fn Node.at(self): int {
+  return match self {
+    .Plain { at, .. } => at
+    .Text { at, .. } => at
+    .Items { at, .. } => at
+    .Fields { at, .. } => at
+  }
+}
+
+type Failure = { at: int, why: string, limit: string = "", max: int = 0 }
+
+fn bad<T>(at: int, why: string): Result<T, Failure> { return Err(Failure { at, why }) }
+fn past<T>(at: int, limit: string, max: int): Result<T, Failure> { return Err(Failure { at, why: "", limit, max }) }
+
+mutable type Reader = { text: string, maxDepth: int, maxKey: int, maxAliasNodes: int, anchors: MutMap<string, Node>, var at: int, var aliased: int, var seen: int, var line: int, var lineStart: int }
+
+// Line ends become `\n` and a byte order mark goes, so nothing after this looks for either.
+fn reader(text: string, maxDepth: int, maxKey: int, maxAliasNodes: int): Reader {
+  let unmarked = text.stripPrefix("\u{FEFF}") ?? text
+  let clean = if unmarked.contains("\r") { unmarked.replace("\r\n", "\n").replace("\r", "\n") } else { unmarked }
+  return Reader { text: clean, maxDepth, maxKey, maxAliasNodes, anchors: MutMap.empty(), at: 0, aliased: 0, seen: 0, line: 1, lineStart: 0 }
+}
+
+// The line and column of `at`, as `(line, column)`. It counts on from where it last was, so saying where every node is takes one pass.
+fn Reader.place(self, at: int): (int, int) {
+  if at < self.seen {
+    self.seen = 0
+    self.line = 1
+    self.lineStart = 0
+  }
+  while self.seen < at && self.seen < self.text.length {
+    if self.text.byteAt(self.seen) == 0x0A {
+      self.line += 1
+      self.lineStart = self.seen + 1
+    }
+    self.seen += 1
+  }
+  return (self.line, at - self.lineStart + 1)
+}
+
+fn Reader.problem(self, failure: Failure): Invalid | TooLarge {
+  let (line, column) = self.place(failure.at)
+  if failure.limit.isEmpty() { return Invalid { line, column, why: failure.why } }
+  return TooLarge { line, column, limit: failure.limit, max: failure.max }
+}
+
+fn Reader.b(self, at: int): int { return if at < self.text.length { self.text.byteAt(at) } else { -1 } } // the byte there, or -1 past the end
+
+fn isBlank(b: int): bool { return b == 0x20 || b == 0x09 }
+fn isSpaceOrEnd(b: int): bool { return b == 0x20 || b == 0x09 || b == 0x0A || b == -1 } // what ends an indicator such as `-` or `:`
+fn isFlowMark(b: int): bool { return b == 0x2C || b == 0x5B || b == 0x5D || b == 0x7B || b == 0x7D } // `,[]{}`
+fn isReserved(b: int): bool { return b == 0x23 || b == 0x26 || b == 0x2A || b == 0x21 || b == 0x7C || b == 0x3E || b == 0x27 || b == 0x22 || b == 0x25 || b == 0x40 || b == 0x60 } // what never starts plain text
+
+fn Reader.column(self, at: int): int {
+  var start = at
+  while start > 0 && self.text.byteAt(start - 1) != 0x0A { start -= 1 }
+  return at - start
+}
+
+fn Reader.marker(self, at: int): bool { // whether a `---` or `...` that starts or ends a document is there
+  if at > 0 && self.text.byteAt(at - 1) != 0x0A { return false }
+  let b = self.b(at)
+  return (b == 0x2D || b == 0x2E) && self.b(at + 1) == b && self.b(at + 2) == b && isSpaceOrEnd(self.b(at + 3))
+}
+
+fn Reader.ended(self): bool { return self.at >= self.text.length || self.marker(self.at) } // nothing more of this document
+
+fn Reader.comment(self): bool { // whether a comment starts here: a `#` with space or nothing before it on its line
+  return self.b(self.at) == 0x23 && (self.at == 0 || isSpaceOrEnd(self.text.byteAt(self.at - 1)))
+}
+
+fn Reader.toLineEnd(self) { self.at = self.text.indexOf("\n", from: self.at) ?? self.text.length }
+
+// Moves past spaces, comments and line breaks to what's next, and says whether that's on a later line. A tab can come between things, and can't indent.
+fn Reader.skip(self, flow: bool = false): Result<bool, Failure> {
+  var crossed = false
+  while true {
+    let b = self.b(self.at)
+    if b == 0x20 {
+      self.at += 1
+    } else if b == 0x0A {
+      crossed = true
+      self.at += 1
+    } else if b == 0x09 {
+      let tab = self.at
+      while isBlank(self.b(self.at)) { self.at += 1 }
+      let next = self.b(self.at)
+      if !flow && next != 0x0A && next != -1 && next != 0x23 && self.text.slice(tab - self.column(tab), to: tab).trim(ascii: true).isEmpty() { return bad(tab, "a tab can't indent YAML: use spaces") }
+    } else if self.comment() {
+      self.toLineEnd()
+    } else {
+      break
+    }
+  }
+  if flow && self.marker(self.at) { return bad(self.at, "a document can't end inside `[ ]` or `{ }`") }
+  return Ok(crossed)
+}
+
+// After a value that ends on its line, only a comment can follow.
+fn Reader.lineEnd(self): Result<void, Failure> {
+  while isBlank(self.b(self.at)) { self.at += 1 }
+  let b = self.b(self.at)
+  if b == 0x0A || b == -1 || self.comment() { return Ok() }
+  if b == 0x3A { return bad(self.at, "a key that's a list, a map or an alias isn't read here") }
+  return bad(self.at, "there's more on this line after its value: text with a `#`, a `:` or quotes inside it may need quotes around all of it")
+}
+
+// A name after `&` or `*`, or a tag: up to space or a flow indicator.
+fn Reader.word(self): string {
+  let start = self.at
+  while !isSpaceOrEnd(self.b(self.at)) && !isFlowMark(self.b(self.at)) { self.at += 1 }
+  return self.text.slice(start, to: self.at)
+}
+
+let TAGS = ["!", "!!str", "!!int", "!!float", "!!bool", "!!null", "!!seq", "!!map"]
+
+// An anchor or a tag here, into `anchor` or `tag`, and whether there was one.
+mutable type Props = { var anchor: string?, var tag: string, var at: int }
+
+fn Reader.property(self, props: Props): Result<bool, Failure> {
+  let at = self.at
+  let b = self.b(at)
+  if b != 0x26 && b != 0x21 { return Ok(false) }
+  if (b == 0x26 && props.anchor != None) || (b == 0x21 && !props.tag.isEmpty()) { return bad(at, "one thing can have one anchor and one tag, and this is its second") }
+  props.at = at
+  if b == 0x26 {
+    self.at += 1
+    let name = self.word()
+    if name.isEmpty() { return bad(at, "an anchor needs a name after its `&`") }
+    props.anchor = Some(name)
+    return Ok(true)
+  }
+  let tag = self.word()
+  if !TAGS.contains(tag) { return bad(at, "the tag `${tag}` isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are") }
+  props.tag = tag
+  return Ok(true)
+}
+
+// `node` as its tag says, and under its anchor from here on.
+fn Reader.finish(self, node: Node, props: Props): Result<Node, Failure> {
+  var out = node
+  let tag = props.tag
+  if tag == "!!seq" || tag == "!!map" {
+    if !(if tag == "!!seq" { node is .Items } else { node is .Fields }) { return bad(props.at, "`${tag}` is on something that isn't one") }
+  } else if !tag.isEmpty() {
+    let text = node.text() else { return bad(props.at, "`${tag}` is on a list or a map") }
+    let kind = kindOf(text)
+    if tag == "!" || tag == "!!str" {
+      out = Node.Text { text, at: node.at() }
+    } else if kind == tag || (tag == "!!float" && kind == "!!int") {
+      out = Node.Plain { text, at: node.at() }
+    } else {
+      return bad(props.at, "`${text}` isn't what `${tag}` says it is")
+    }
+  }
+  if let name = props.anchor { self.anchors.put(name, out) }
+  return Ok(out)
+}
+
+// What `*name` stands for: the node itself, which is why what aliases stand for is counted.
+fn Reader.alias(self, props: Props): Result<Node, Failure> {
+  let at = self.at
+  if props.anchor != None || !props.tag.isEmpty() { return bad(at, "an alias can't have an anchor or a tag of its own") }
+  self.at += 1
+  let name = self.word()
+  let node = self.anchors.get(name) else { return bad(at, "there's no `&${name}` above this `*${name}`: text that starts with `*` needs quotes") }
+  self.aliased += node.size()
+  if self.aliased > self.maxAliasNodes { return past(at, "maxAliasNodes", self.maxAliasNodes) }
+  return Ok(node)
+}
+
+// The node after a `:`, a `-` or the start of a document. `parent` is the column of the map or list it's in: on a later line it has to be right of that,
+// or it's empty. A list under a key can sit at the key's own column, which is `listAtParent`. `inline` is whether a map or a list can start on this line,
+// as it can after `- ` and can't after `key: `.
+//
+// This, `blockMap`, `blockList`, `flow` and `flowNode` are what a document's nesting recurses through, so each has a frame on the stack for every level.
+// They're kept small, with what doesn't recurse in functions of its own, so that a task's stack takes `maxDepth` levels in a build without optimising.
+fn Reader.value(self, parent: int, listAtParent: bool, inline: bool, depth: int): Result<Node, Failure> {
+  let props = Props { anchor: None, tag: "", at: 0 }
+  if let node = try self.start(parent, listAtParent, inline, props) { return Ok(node) }
+  let b = self.b(self.at)
+  if b == 0x5B || b == 0x7B {
+    let node = try self.flow(depth + 1)
+    try self.lineEnd()
+    return self.finish(node, props)
+  }
+  let column = self.column(self.at)
+  if b == 0x2D && isSpaceOrEnd(self.b(self.at + 1)) { return self.finish(try self.blockList(column, depth + 1), props) }
+  return self.finish(try self.blockMap(column, depth + 1), props)
+}
+
+// What `value` finds, after any anchor and tag: the node, if it's a scalar, an alias or empty, and `None` at the start of a map or a list.
+fn Reader.start(self, parent: int, listAtParent: bool, inline: bool, props: Props): Result<Node?, Failure> {
+  var block = inline
+  var own = false // whether an anchor or a tag is on the same line as what follows it
+  while true {
+    if try self.skip() {
+      block = true
+      own = false
+    }
+    let at = self.at
+    let b = self.b(at)
+    let column = self.column(at)
+    let dash = b == 0x2D && isSpaceOrEnd(self.b(at + 1))
+    if self.ended() || (column <= parent && !(listAtParent && column == parent && dash)) { return Ok(Some(try self.finish(Node.Plain { text: "", at }, props))) }
+    if try self.property(props) {
+      own = true
+      continue
+    }
+    if b == 0x2A {
+      let node = try self.alias(props)
+      try self.lineEnd()
+      return Ok(Some(node))
+    }
+    if b == 0x7C || b == 0x3E { return Ok(Some(try self.finish(try self.blockScalar(parent), props))) }
+    if b == 0x5B || b == 0x7B { return Ok(None) }
+    let asked = b == 0x3F && isSpaceOrEnd(self.b(at + 1))
+    if dash || asked || self.keyEnd(at) != None {
+      if !block { return bad(at, if dash { "a list can't start here: put it on the lines under this one" } else { "a `key: value` can't start here: put it on the lines under this one, or quote the text if that's what it is" }) }
+      if own && !dash { return bad(props.at, "an anchor or a tag on a key isn't read here: put it on a line of its own to mean the map") }
+      return Ok(None)
+    }
+    if b == 0x22 || b == 0x27 {
+      let node = try self.quoted()
+      try self.lineEnd()
+      return Ok(Some(try self.finish(node, props)))
+    }
+    return Ok(Some(try self.finish(try self.plain(parent, flow: false), props)))
+  }
+  return bad(self.at, "unreachable")
+}
+
+// Where the `:` is that makes what starts at `at` a key, if it's one: a scalar on one line with `: ` after it.
+fn Reader.keyEnd(self, at: int): int? {
+  var i = at
+  let quote = self.b(i)
+  if quote == 0x22 || quote == 0x27 {
+    i += 1
+    while self.b(i) != quote || (quote == 0x27 && self.b(i + 1) == quote) {
+      let b = self.b(i)
+      if b == 0x0A || b == -1 { return None }
+      i += if b == quote || (b == 0x5C && quote == 0x22) { 2 } else { 1 }
+    }
+    i += 1
+    while isBlank(self.b(i)) { i += 1 }
+    return if self.b(i) == 0x3A && isSpaceOrEnd(self.b(i + 1)) { Some(i) } else { None }
+  }
+  while true {
+    let b = self.b(i)
+    if b == 0x0A || b == -1 || (b == 0x23 && i > at && isBlank(self.b(i - 1))) { return None }
+    if b == 0x3A && isSpaceOrEnd(self.b(i + 1)) { return Some(i) }
+    i += 1
+  }
+  return None
+}
+
+// What a key is called: a scalar's text.
+fn Reader.keyText(self, node: Node): Result<string, Failure> {
+  let text = node.text() else { return bad(node.at(), "a key that's a list or a map isn't read here") }
+  if text.length > self.maxKey { return past(node.at(), "maxKey", self.maxKey) }
+  return Ok(text)
+}
+
+// What `<<` brings in: a map's keys, or those of each map in a list, where the map doesn't have them itself and an earlier one didn't bring them.
+fn merge(from: Node, at: int, fields: MutMap<string, Node>, keys: MutList<int>, inList: bool): Result<void, Failure> {
+  match from {
+    .Fields { fields: more, .. } => {
+      for (key, value) in more.entries() {
+        if !fields.has(key) {
+          fields.put(key, value)
+          keys.push(at)
+        }
+      }
+    }
+    .Items { items, .. } if !inList => {
+      for item in items { try merge(item, at, fields, keys, inList: true) }
+    }
+    _ => return bad(at, "`<<` takes a map or a list of maps to merge in, usually as an alias")
+  }
+  return Ok()
+}
+
+type Merge = { from: Node, at: int }
+
+// Puts `key` in a map being read. A plain `<<` is kept for the end instead, as what the map says itself wins over what's merged in.
+fn Reader.entry(self, key: string, plain: bool, at: int, value: Node, fields: MutMap<string, Node>, keys: MutList<int>, merges: MutList<Merge>): Result<void, Failure> {
+  if key == "<<" && plain {
+    if !merges.isEmpty() { return bad(at, "`<<` is here twice: give it a list to merge several") }
+    merges.push(Merge { from: value, at })
+    return Ok()
+  }
+  if fields.has(key) { return bad(at, "`${key}` is here twice") }
+  fields.put(key, value)
+  keys.push(at)
+  return Ok()
+}
+
+fn fieldsNode(at: int, size: int, fields: MutMap<string, Node>, keys: MutList<int>, merges: MutList<Merge>): Result<Node, Failure> {
+  for each in merges { try merge(each.from, each.at, fields, keys, inList: false) }
+  return Ok(Node.Fields { fields: fields.freeze(), keys: keys.freeze(), at, size })
+}
+
+// Where a list or a map starts, having checked that it's no deeper than it may be.
+fn Reader.opened(self, depth: int): Result<int, Failure> {
+  if depth > self.maxDepth { return past(self.at, "maxDepth", self.maxDepth) }
+  return Ok(self.at)
+}
+
+// A map whose keys are all at `column`, from its first key. A `? ` starts a key that can go over several lines, with its `:` on a line of its own.
+fn Reader.blockMap(self, column: int, depth: int): Result<Node, Failure> {
+  let start = try self.opened(depth)
+  let fields = MutMap.empty<string, Node>()
+  let keys = MutList.empty<int>()
+  let merges = MutList.empty<Merge>()
+  var size = 1
+  while true {
+    let at = self.at
+    let asked = self.b(at) == 0x3F && isSpaceOrEnd(self.b(at + 1))
+    var key = ""
+    if asked {
+      self.at += 1
+      key = try self.keyText(try self.value(column, listAtParent: false, inline: true, depth: depth))
+    } else {
+      key = try self.key(column)
+    }
+    let value = if try self.colon(asked, column) { try self.value(column, listAtParent: true, inline: asked, depth: depth) } else { Node.Plain { text: "", at } }
+    size += value.size()
+    if !(try self.nextKey(key, at, value, column, fields, keys, merges)) { break }
+  }
+  return fieldsNode(start, size, fields, keys, merges)
+}
+
+// The key that starts here, on one line, moving past its `:`.
+fn Reader.key(self, column: int): Result<string, Failure> {
+  let at = self.at
+  let colon = self.keyEnd(at) else { return bad(at, "a `key: value` should be here, as the lines above it at this indentation are") }
+  if colon == at { return bad(at, "a key is missing before this `:`") }
+  let node = if self.b(at) == 0x22 || self.b(at) == 0x27 { try self.quoted() } else { try self.plain(column, flow: false, to: colon) }
+  let key = try self.keyText(node)
+  self.at = colon + 1
+  return Ok(key)
+}
+
+// Whether a value follows a key: always after `key:`, and after a `? key` only where a `:` lines up with the `?`, which this moves past.
+fn Reader.colon(self, asked: bool, column: int): Result<bool, Failure> {
+  if !asked { return Ok(true) }
+  let _ = try self.skip()
+  if self.ended() || self.column(self.at) != column || self.b(self.at) != 0x3A || !isSpaceOrEnd(self.b(self.at + 1)) { return Ok(false) }
+  self.at += 1
+  return Ok(true)
+}
+
+// Puts a key and its value in the map, and says whether another key follows.
+fn Reader.nextKey(self, key: string, at: int, value: Node, column: int, fields: MutMap<string, Node>, keys: MutList<int>, merges: MutList<Merge>): Result<bool, Failure> {
+  try self.entry(key, self.b(at) != 0x22 && self.b(at) != 0x27, at, value, fields, keys, merges)
+  let _ = try self.skip()
+  if self.ended() || self.column(self.at) < column { return Ok(false) }
+  if self.column(self.at) > column { return bad(self.at, "this is indented further than the keys above it, and lines up with none of them") }
+  return Ok(true)
+}
+
+// A list whose `-`s are all at `column`, from its first.
+fn Reader.blockList(self, column: int, depth: int): Result<Node, Failure> {
+  let start = try self.opened(depth)
+  let items = MutList.empty<Node>()
+  var size = 1
+  while true {
+    self.at += 1
+    let item = try self.value(column, listAtParent: false, inline: true, depth: depth)
+    items.push(item)
+    size += item.size()
+    if !(try self.nextDash(column)) { break }
+  }
+  return Ok(Node.Items { items: items.freeze(), at: start, size })
+}
+
+// Whether another `-` of a list at `column` follows.
+fn Reader.nextDash(self, column: int): Result<bool, Failure> {
+  let _ = try self.skip()
+  if self.ended() || self.column(self.at) < column { return Ok(false) }
+  if self.column(self.at) > column { return bad(self.at, "this is indented further than the `-`s above it, and lines up with none of them") }
+  return Ok(self.b(self.at) == 0x2D && isSpaceOrEnd(self.b(self.at + 1)))
+}
+
+// A `[ ]` or a `{ }`, over as many lines as it takes.
+fn Reader.flow(self, depth: int): Result<Node, Failure> {
+  let start = try self.opened(depth)
+  let list = self.b(start) == 0x5B
+  let items = MutList.empty<Node>()
+  let fields = MutMap.empty<string, Node>()
+  let keys = MutList.empty<int>()
+  let merges = MutList.empty<Merge>()
+  var size = 1
+  self.at += 1
+  while try self.nextInFlow(start, list) {
+    let at = self.at
+    let first = try self.flowNode(depth)
+    let value = if try self.flowColon(list, at) { Some(try self.flowNode(depth)) } else { None }
+    size += try self.flowEntry(list, at, first, value, items, fields, keys, merges)
+  }
+  self.at += 1
+  if list { return Ok(Node.Items { items: items.freeze(), at: start, size }) }
+  return fieldsNode(start, size, fields, keys, merges)
+}
+
+// Whether something comes before the end of the `[ ]` or `{ }` at `start`, which this stops on.
+fn Reader.nextInFlow(self, start: int, list: bool): Result<bool, Failure> {
+  let _ = try self.skip(flow: true)
+  let b = self.b(self.at)
+  if b == -1 { return bad(start, if list { "this `[` is never closed" } else { "this `{` is never closed" }) }
+  if b == 0x2C { return bad(self.at, "there's nothing before this `,`") }
+  return Ok(b != if list { 0x5D } else { 0x7D })
+}
+
+// Whether a `:` follows what starts at `at` in a `[ ]` or a `{ }`, which this moves past.
+fn Reader.flowColon(self, list: bool, at: int): Result<bool, Failure> {
+  let _ = try self.skip(flow: true)
+  if self.b(self.at) != 0x3A { return Ok(false) }
+  if list && self.text.slice(at, to: self.at).contains("\n") { return bad(at, "a key in a list has to be on one line") }
+  self.at += 1
+  return Ok(true)
+}
+
+// Puts what was read at `at` in a `[ ]` or a `{ }`, moves past the `,` after it, and says how many nodes that added.
+fn Reader.flowEntry(self, list: bool, at: int, first: Node, value: Node?, items: MutList<Node>, fields: MutMap<string, Node>, keys: MutList<int>, merges: MutList<Merge>): Result<int, Failure> {
+  let _ = try self.skip(flow: true)
+  var added = 0
+  if list {
+    // `[a: 1]` is a list of one map.
+    let item = if let v = value { Node.Fields { fields: Map.empty<string, Node>().put(try self.keyText(first), v), keys: [at], at, size: 1 + v.size() } } else { first }
+    items.push(item)
+    added = item.size()
+  } else {
+    let v = value ?? Node.Plain { text: "", at }
+    try self.entry(try self.keyText(first), first is .Plain, at, v, fields, keys, merges)
+    added = v.size()
+  }
+  let close = if list { 0x5D } else { 0x7D }
+  if self.b(self.at) == 0x2C {
+    self.at += 1
+  } else if self.b(self.at) != close && self.b(self.at) != -1 {
+    return bad(self.at, if list { "a `,` or the `]` should be here" } else { "a `,` or the `}` should be here" })
+  }
+  return Ok(added)
+}
+
+// One thing in a `[ ]` or a `{ }`: an item, a key or a value, which is empty before a `,`, a `:` or the closing bracket.
+fn Reader.flowNode(self, depth: int): Result<Node, Failure> {
+  let props = Props { anchor: None, tag: "", at: 0 }
+  if let node = try self.flowStart(props) { return Ok(node) }
+  return self.finish(try self.flow(depth + 1), props)
+}
+
+// What `flowNode` finds, after any anchor and tag: the node, or `None` at a `[` or a `{`.
+fn Reader.flowStart(self, props: Props): Result<Node?, Failure> {
+  while true {
+    let _ = try self.skip(flow: true)
+    if !(try self.property(props)) { break }
+  }
+  let at = self.at
+  let b = self.b(at)
+  if b == 0x2A { return Ok(Some(try self.alias(props))) }
+  if b == 0x5B || b == 0x7B { return Ok(None) }
+  if b == 0x22 || b == 0x27 { return Ok(Some(try self.finish(try self.quoted(), props))) }
+  if b == -1 || b == 0x2C || b == 0x5D || b == 0x7D || (b == 0x3A && (isSpaceOrEnd(self.b(at + 1)) || isFlowMark(self.b(at + 1)))) { return Ok(Some(try self.finish(Node.Plain { text: "", at }, props))) }
+  return Ok(Some(try self.finish(try self.plain(-1, flow: true), props)))
+}
+
+// A plain scalar, which goes on over the lines after it that are right of `parent`, their line breaks read as spaces. `to` is where a key ends.
+fn Reader.plain(self, parent: int, flow: bool, to: int = -1): Result<Node, Failure> {
+  let start = self.at
+  let first = self.b(start)
+  let nextIsText = !isSpaceOrEnd(self.b(start + 1)) && !(flow && isFlowMark(self.b(start + 1)))
+  if isFlowMark(first) || isReserved(first) || ((first == 0x2D || first == 0x3F || first == 0x3A) && !nextIsText) {
+    return bad(start, "a value can't start with ${self.text.charAt(start)} here: quote the text if that's what it is")
+  }
+  if to >= 0 { return Ok(Node.Plain { text: self.text.slice(start, to: to).trimEnd(ascii: true), at: start }) }
+  var parts: MutList<string>? = None
+  var from = start
+  while true {
+    var i = from
+    while true {
+      let b = self.b(i)
+      if b == 0x0A || b == -1 || (flow && isFlowMark(b)) || (b == 0x23 && isBlank(self.b(i - 1))) { break }
+      if b == 0x3A && (isSpaceOrEnd(self.b(i + 1)) || (flow && isFlowMark(self.b(i + 1)))) {
+        if !flow { return bad(i, "a `key: value` can't follow text on the line above it, which would run on into it: quote the text, or line the key up") }
+        break
+      }
+      if b < 0x20 && b != 0x09 { return bad(i, "a control character has to be written as an escape, in double quotes") }
+      i += 1
+    }
+    let piece = self.text.slice(from, to: i).trimEnd(ascii: true)
+    self.at = i
+    // The next line with anything on it, and how many line breaks away it is.
+    var next = i
+    var breaks = 0
+    var indent = 0
+    while self.b(next) == 0x0A {
+      breaks += 1
+      next += 1
+      let line = next
+      while self.b(next) == 0x20 { next += 1 }
+      indent = next - line
+      while isBlank(self.b(next)) { next += 1 }
+    }
+    let after = self.b(next)
+    let goesOn = breaks > 0 && after != -1 && after != 0x23 && !self.marker(next) && (flow || indent > parent) && !(flow && (isFlowMark(after) || after == 0x3A))
+    if !goesOn {
+      let Some(before) = parts else { return Ok(Node.Plain { text: piece, at: start }) }
+      before.push(piece)
+      return Ok(Node.Plain { text: before.join(""), at: start })
+    }
+    let so = parts ?? MutList.empty<string>()
+    so.push(piece)
+    so.push(if breaks == 1 { " " } else { "\n".repeat(breaks - 1) })
+    parts = Some(so)
+    from = next
+  }
+  return bad(start, "unreachable")
+}
+
+fn hexDigit(b: int): int {
+  if b >= 0x30 && b <= 0x39 { return b - 0x30 }
+  if b >= 0x61 && b <= 0x66 { return b - 0x61 + 10 }
+  if b >= 0x41 && b <= 0x46 { return b - 0x41 + 10 }
+  return -1
+}
+
+// `width` hex digits at `at`, as a number.
+fn Reader.hex(self, at: int, width: int): int? {
+  var code = 0
+  for i in 0..width {
+    let digit = hexDigit(self.b(at + i))
+    if digit < 0 { return None }
+    code = code * 16 + digit
+  }
+  return code
+}
+
+// The escape whose `\` is at `at`, as its text and how many bytes it took.
+fn Reader.escape(self, at: int): Result<(string, int), Failure> {
+  let e = self.b(at + 1)
+  let width = if e == 0x78 { 2 } else if e == 0x75 { 4 } else if e == 0x55 { 8 } else { 0 }
+  if width > 0 {
+    let first = self.hex(at + 2, width) else { return bad(at, "`\\${self.text.slice(at + 1, to: at + 2)}` needs ${width} hex digits after it") }
+    var code = first
+    var used = 2 + width
+    // Two `\u` halves make one character, as JSON writes those past U+FFFF.
+    if width == 4 && code >= 0xD800 && code <= 0xDBFF && self.b(at + 6) == 0x5C && self.b(at + 7) == 0x75 {
+      if let low = self.hex(at + 8, 4), low >= 0xDC00 && low <= 0xDFFF {
+        code = 0x10000 + (code - 0xD800) * 0x400 + (low - 0xDC00)
+        used = 12
+      }
+    }
+    let c = Char.fromCode(code) else { return bad(at, "this escape isn't a character") }
+    return Ok(("${c}", used))
+  }
+  let text = match e {
+    0x30 => "\0"
+    0x61 => "\u{7}"
+    0x62 => "\u{8}"
+    0x74 | 0x09 => "\t"
+    0x6E => "\n"
+    0x76 => "\u{B}"
+    0x66 => "\u{C}"
+    0x72 => "\r"
+    0x65 => "\u{1B}"
+    0x20 => " "
+    0x22 => "\""
+    0x2F => "/"
+    0x5C => "\\"
+    0x4E => "\u{85}"
+    0x5F => "\u{A0}"
+    0x4C => "\u{2028}"
+    0x50 => "\u{2029}"
+    _ => return bad(at, "this isn't an escape YAML has")
+  }
+  return Ok((text, 2))
+}
+
+// A scalar in single or double quotes. Over several lines, a line break reads as a space and an empty line as a line break.
+fn Reader.quoted(self): Result<Node, Failure> {
+  let start = self.at
+  let quote = self.b(start)
+  let parts = MutList.empty<string>()
+  var i = start + 1
+  var from = i
+  while true {
+    let b = self.b(i)
+    if b == -1 { return bad(start, "this quoted text is never closed") }
+    if b == quote {
+      if quote != 0x27 || self.b(i + 1) != 0x27 { break }
+      parts.push(self.text.slice(from, to: i + 1))
+      i += 2
+      from = i
+    } else if b == 0x5C && quote == 0x22 {
+      parts.push(self.text.slice(from, to: i))
+      if self.b(i + 1) == 0x0A {
+        // A `\` at the end of a line joins it to the next with nothing between.
+        i += 2
+        while isBlank(self.b(i)) { i += 1 }
+      } else {
+        let (text, used) = try self.escape(i)
+        parts.push(text)
+        i += used
+      }
+      from = i
+    } else if b == 0x0A {
+      parts.push(self.text.slice(from, to: i).trimEnd(ascii: true))
+      var breaks = 0
+      while self.b(i) == 0x0A {
+        breaks += 1
+        i += 1
+        if self.marker(i) { return bad(i, "a document can't end inside quotes: the quote at line ${self.place(start)[0]} is still open") }
+        while isBlank(self.b(i)) { i += 1 }
+      }
+      parts.push(if breaks == 1 { " " } else { "\n".repeat(breaks - 1) })
+      from = i
+    } else if b < 0x20 && b != 0x09 {
+      return bad(i, "a control character has to be written as an escape, in double quotes")
+    } else {
+      i += 1
+    }
+  }
+  self.at = i + 1
+  if parts.isEmpty() { return Ok(Node.Text { text: self.text.slice(from, to: i), at: start }) }
+  parts.push(self.text.slice(from, to: i))
+  return Ok(Node.Text { text: parts.join(""), at: start })
+}
+
+// A `|` or `>` block: the lines under it that are indented more than `parent`, by as much as the first of them or as its header's digit says. `|` keeps
+// line breaks. `>` reads one between two lines of text as a space, and keeps those around an empty line or a line indented further.
+fn Reader.blockScalar(self, parent: int): Result<Node, Failure> {
+  let start = self.at
+  let folded = self.b(start) == 0x3E
+  var chomp = 0
+  var indent = -1
+  var i = start + 1
+  while true {
+    let b = self.b(i)
+    if (b == 0x2D || b == 0x2B) && chomp == 0 { chomp = if b == 0x2B { 1 } else { -1 } } else if b >= 0x31 && b <= 0x39 && indent < 0 { indent = parent.max(0) + b - 0x30 } else { break }
+    i += 1
+  }
+  self.at = i
+  if let Err(_) = self.lineEnd() { return bad(i, "the text of a `|` or `>` block starts on the line under it") }
+  var pos = self.text.indexOf("\n", from: i) ?? self.text.length
+  let lines = MutList.empty<string>()
+  var widest = 0 // the most spaces on an empty line before the first line of text
+  while self.b(pos) == 0x0A {
+    let lineStart = pos + 1
+    var content = lineStart
+    while self.b(content) == 0x20 { content += 1 }
+    let width = content - lineStart
+    let b = self.b(content)
+    if b == 0x0A || b == -1 {
+      // Spaces after the last line break are no line.
+      if b == -1 && (indent < 0 || width <= indent) { break }
+      if indent < 0 { widest = widest.max(width) }
+      lines.push(if indent >= 0 && width > indent { self.text.slice(lineStart + indent, to: content) } else { "" })
+      pos = content
+      continue
+    }
+    if width == 0 && self.marker(lineStart) { break }
+    if indent < 0 {
+      if width <= parent { break }
+      if widest > width { return bad(lineStart, "an empty line above the first line of a block's text has more spaces than that line is indented by") }
+      indent = width
+    }
+    if width < indent { break }
+    let end = self.text.indexOf("\n", from: content) ?? self.text.length
+    lines.push(self.text.slice(lineStart + indent, to: end))
+    pos = end
+  }
+  self.at = pos
+  var trailing = 0
+  while lines.last() == Some("") {
+    let _ = lines.pop()
+    trailing += 1
+  }
+  var body = ""
+  if folded {
+    let out = MutList.empty<string>()
+    var blanks = 0
+    var previous: string? = None
+    for line in lines.freeze() {
+      if line.isEmpty() {
+        blanks += 1
+        continue
+      }
+      if let before = previous {
+        let kept = isBlank(before.byteAt(0)) || isBlank(line.byteAt(0))
+        out.push(if kept { "\n".repeat(blanks + 1) } else if blanks > 0 { "\n".repeat(blanks) } else { " " })
+      } else {
+        out.push("\n".repeat(blanks))
+      }
+      out.push(line)
+      previous = Some(line)
+      blanks = 0
+    }
+    body = out.join("")
+  } else {
+    body = lines.join("\n")
+  }
+  let text = if chomp > 0 { "${body}${"\n".repeat(if lines.isEmpty() { trailing } else { trailing + 1 })}" } else if chomp < 0 || lines.isEmpty() { body } else { "${body}\n" }
+  return Ok(Node.Text { text, at: start })
+}
+
+// Every document of the text. One that's started and has nothing in it is an empty `Plain`, which is null.
+fn Reader.documents(self): Result<List<Node>, Failure> {
+  let out = MutList.empty<Node>()
+  while true {
+    let _ = try self.skip()
+    if self.at >= self.text.length { break }
+    var directive = false
+    while self.b(self.at) == 0x25 && self.column(self.at) == 0 {
+      let at = self.at
+      self.toLineEnd()
+      let minor = (self.text.slice(at, to: self.at).stripPrefix("%YAML 1.") ?? "").words().first() ?? ""
+      if !minor.isDigits() { return bad(at, "this directive isn't read here: only `%YAML 1.2` is") }
+      directive = true
+      let _ = try self.skip()
+    }
+    var inline = true
+    if self.marker(self.at) {
+      let end = self.b(self.at) == 0x2E
+      if directive && end { return bad(self.at, "a `---` has to follow a directive") }
+      self.at += 3
+      if end {
+        try self.lineEnd()
+        continue
+      }
+      inline = false
+    } else if directive {
+      return bad(self.at, "a `---` has to follow a directive")
+    }
+    self.anchors.clear()
+    out.push(try self.value(-1, listAtParent: false, inline: inline, depth: 0))
+    let _ = try self.skip()
+    if !self.ended() { return bad(self.at, "this isn't part of what's above it: it lines up with nothing there") }
+  }
+  return Ok(out.freeze())
+}
+
+fn digitsFrom(text: string, start: int): int {
+  var at = start
+  while at < text.length && text.byteAt(at) >= 0x30 && text.byteAt(at) <= 0x39 { at += 1 }
+  return at
+}
+
+// What a plain scalar is by YAML 1.2's core schema, as the tag it would have: `!!null`, `!!bool`, `!!int`, `!!float` or `!!str`.
+fn kindOf(text: string): string {
+  if text.isEmpty() || text == "~" || text == "null" || text == "Null" || text == "NULL" { return "!!null" }
+  if text == "true" || text == "True" || text == "TRUE" || text == "false" || text == "False" || text == "FALSE" { return "!!bool" }
+  let first = text.byteAt(0)
+  let signed = if first == 0x2B || first == 0x2D { 1 } else { 0 }
+  if !(first >= 0x30 && first <= 0x39) && signed == 0 && first != 0x2E { return "!!str" }
+  if text.length > 2 && (text.startsWith("0x") || text.startsWith("0o")) {
+    let base = if text.byteAt(1) == 0x78 { 16 } else { 8 }
+    for i in 2..text.length {
+      let digit = hexDigit(text.byteAt(i))
+      if digit < 0 || digit >= base { return "!!str" }
+    }
+    return "!!int"
+  }
+  let rest = text.slice(signed)
+  if rest == ".inf" || rest == ".Inf" || rest == ".INF" || text == ".nan" || text == ".NaN" || text == ".NAN" { return "!!float" }
+  var at = digitsFrom(text, signed)
+  let whole = at - signed
+  if at == text.length { return if whole > 0 { "!!int" } else { "!!str" } }
+  var fraction = 0
+  if text.byteAt(at) == 0x2E {
+    fraction = digitsFrom(text, at + 1) - at - 1
+    at += fraction + 1
+  }
+  if whole == 0 && fraction == 0 { return "!!str" }
+  if at < text.length && (text.byteAt(at) == 0x65 || text.byteAt(at) == 0x45) {
+    at += 1
+    if at < text.length && (text.byteAt(at) == 0x2B || text.byteAt(at) == 0x2D) { at += 1 }
+    let exponent = digitsFrom(text, at)
+    if exponent == at { return "!!str" }
+    at = exponent
+  }
+  return if at == text.length { "!!float" } else { "!!str" }
+}
+
+// A plain scalar as what the core schema says it is. A number is written as JSON would write it, which is what a `Number` holds: `0x1F` is `31`,
+// `+.5` is `0.5`, and `.inf`, `-.inf` and `.nan` are those words, which nothing reads as a `float`.
+fn resolved(text: string, at: int): Result<__Wire, Failure> {
+  let kind = kindOf(text)
+  if kind == "!!str" { return Ok(__Wire.Text(text)) }
+  if kind == "!!null" { return Ok(__Wire.Null) }
+  if kind == "!!bool" { return Ok(__Wire.Flag(text.byteAt(0) == 0x74 || text.byteAt(0) == 0x54)) }
+  if __isNumber(text) { return Ok(__Wire.Number(text)) }
+  if text.startsWith("0x") || text.startsWith("0o") {
+    // `kindOf` found only digits of the base after the prefix, so this is `None` only for one too big.
+    let n = text.slice(2).toInt(radix: if text.byteAt(1) == 0x78 { 16 } else { 8 }) else { return bad(at, "`${text}` is too big a whole number to read: quote it if it's text") }
+    return Ok(__Wire.Number("${n}"))
+  }
+  let lower = text.lower(ascii: true)
+  if lower.endsWith(".inf") { return Ok(__Wire.Number(if text.startsWith("-") { "-.inf" } else { ".inf" })) }
+  if lower == ".nan" { return Ok(__Wire.Number(".nan")) }
+  let sign = if text.startsWith("-") { "-" } else { "" }
+  let signed = if text.startsWith("-") || text.startsWith("+") { 1 } else { 0 }
+  let point = digitsFrom(text, signed)
+  var whole = text.slice(signed, to: point)
+  while whole.length > 1 && whole.startsWith("0") { whole = whole.slice(1) }
+  if kind == "!!int" { return Ok(__Wire.Number("${sign}${whole}")) }
+  let pointed = text.byteAt(point) == 0x2E
+  let exponent = if pointed { digitsFrom(text, point + 1) } else { point }
+  let fraction = if !pointed { "" } else if exponent > point + 1 { text.slice(point, to: exponent) } else { ".0" }
+  return Ok(__Wire.Number("${sign}${if whole.isEmpty() { "0" } else { whole }}${fraction}${text.slice(exponent).lower(ascii: true).replace("e+", "e")}"))
+}
+
+// Whether what goes where `shape` is takes text and nothing else, so that a plain scalar there is its text as written.
+fn wantsText(shape: __Shape): bool {
+  return match shape {
+    __Shape.Prim(kind) => !["int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "float", "f32", "bool"].contains(kind)
+    __Shape.Names(_) => true
+    _ => false
+  }
+}
+
+// What's under `key` of something of this shape, with its fields' names spelled as `casing` says.
+fn shapeUnder(shape: __Shape, key: string, fields: Map<string, Node>, casing: Casing): __Shape {
+  match shape {
+    __Shape.Keyed(inner) => return inner
+    __Shape.Record(known) => {
+      if let field = known.find(f => casing.spell(f.name) == key) { return field.shape }
+    }
+    __Shape.Variants(variants) => {
+      if let named = fields.get("type"), let variant = variants.find(v => Some(v.name) == named.text()), let field = variant.fields.find(f => casing.spell(f.name) == key) { return field.shape }
+    }
+    _ => {}
+  }
+  return __Shape.Anything
+}
+
+// A document as what `json` reads into a type, with each plain scalar as the core schema has it, or as its text where `shape` says only text goes.
+// `depth` is how many lists and maps this is in. It's counted again here because an alias can stand for something deep, somewhere deep.
+// It recurses once for each level, as the reader does, so it's kept as small.
+fn Reader.wireOf(self, node: Node, shape: __Shape, types: __Types, depth: int = 0, casing: Casing = Casing.AsWritten): Result<__Wire, Failure> {
+  let inner = unwrapped(node, shape, types) else { return Ok(__Wire.Null) }
+  if depth >= self.maxDepth && node.text() == None { return past(node.at(), "maxDepth", self.maxDepth) }
+  match node {
+    .Items { items, .. } => {
+      let out = MutList.empty<__Wire>()
+      for i, item in items { out.push(try self.wireOf(item, itemShape(inner, i), types, depth: depth + 1, casing: casing)) }
+      return Ok(__Wire.Items(out.freeze()))
+    }
+    .Fields { fields, .. } => {
+      let out = MutMap.empty<string, __Wire>()
+      for (key, value) in fields.entries() { out.put(key, try self.wireOf(value, shapeUnder(inner, key, fields, casing), types, depth: depth + 1, casing: casing)) }
+      return Ok(__Wire.Fields(out.freeze()))
+    }
+    _ => return scalarWire(node, inner)
+  }
+}
+
+// `shape` without what only wraps another: a type's name, `Secret`, and an optional where there's something. `None` is where an optional is null.
+fn unwrapped(node: Node, shape: __Shape, types: __Types): __Shape? {
+  var at = shape
+  while true {
+    match at {
+      __Shape.Named(id) => {
+        let found = types.named.get(id) else { return Some(at) }
+        at = found.shape
+      }
+      __Shape.Secret(inner) => at = inner
+      __Shape.Maybe(inner) => {
+        if let Node.Plain { text, .. } = node, kindOf(text) == "!!null" { return None }
+        at = inner
+      }
+      _ => return Some(at)
+    }
+  }
+  return Some(at)
+}
+
+// What the `i`th item of a list of this shape is.
+fn itemShape(shape: __Shape, i: int): __Shape {
+  return match shape {
+    __Shape.Items(each) => each
+    __Shape.Unique(each) => each
+    __Shape.Tuple(each) => each.get(i) ?? __Shape.Anything
+    _ => __Shape.Anything
+  }
+}
+
+fn scalarWire(node: Node, shape: __Shape): Result<__Wire, Failure> {
+  return match node {
+    .Plain { text, at } => if wantsText(shape) { Ok(__Wire.Text(text)) } else { resolved(text, at) }
+    _ => Ok(__Wire.Text(node.text() ?? ""))
+  }
+}
+
+fn read(text: string, maxDepth: int, maxKey: int, maxAliasNodes: int, maxBytes: int): Result<(Reader, List<Node>), Invalid | TooLarge> {
+  let r = reader(text, maxDepth, maxKey, maxAliasNodes)
+  if text.length > maxBytes { return Err(r.problem(Failure { at: maxBytes, why: "", limit: "maxBytes", max: maxBytes })) }
+  let documents = r.documents() else failure { return Err(r.problem(failure)) }
+  return Ok((r, documents))
+}
+
+fn Reader.one(self, documents: List<Node>): Result<Node, Invalid | TooLarge> {
+  if let second = documents.get(1) { return Err(self.problem(Failure { at: second.at(), why: "a second document starts here, and this reads one: `parseAll` and `decodeAll` read them all" })) }
+  return Ok(documents.first() ?? Node.Plain { text: "", at: 0 })
+}
+
+fn Reader.valueOf(self, node: Node): Result<Value, Invalid | TooLarge> {
+  let wire = self.wireOf(node, __Shape.Anything, __types()) else failure { return Err(self.problem(failure)) }
+  return Ok(Value.unmarshal(wire) ?? Value.Null)
+}
+
+// The node a JSON pointer leads to, or the last one on the way that's there, which is where to say a missing field is.
+fn under(node: Node, pointer: string): Node {
+  var at = node
+  for part in pointer.split("/").slice(1) {
+    let key = part.replace("~1", "/").replace("~0", "~")
+    let next = match at {
+      .Fields { fields, .. } => fields.get(key)
+      .Items { items, .. } => items.get(key.toInt() ?? -1)
+      _ => None
+    }
+    let found = next else { break }
+    at = found
+  }
+  return at
+}
+
+// `node` as a `T`. What doesn't fit says where it is in the text too, as "line 4, column 9: this has to be a whole number, and it's text".
+fn Reader.typed<T: Marshal>(self, node: Node, pathForm: PathForm, casing: Casing): Result<T, Invalid | TooLarge | Problems> {
+  let types = __types()
+  let wire = self.wireOf(node, __describe<T>(types), types, casing: casing) else failure { return Err(self.problem(failure)) }
+  let format = json.format(casing: casing)
+  let value = json.__from<T>(wire, pathForm: pathForm, format: format) else found {
+    // The same problems again by pointer, which is what leads back to a node.
+    let pointed = if let Err(again) = json.__from<T>(wire, pathForm: .Pointer, format: format) { again.problems } else { [] }
+    let out = MutList.empty<Problem>()
+    for i, p in found.problems {
+      let (line, column) = self.place(under(node, pointed.get(i)?.fields.first() ?? "").at())
+      out.push(Problem { fields: p.fields, code: p.code, message: "line ${line}, column ${column}: ${p.message}" })
+    }
+    return Err(Problems { problems: out.freeze() })
+  }
+  return Ok(value)
+}
+
+// The one document in `text`. None at all is `Null`, and a second one is an `Invalid`. A map keeps its keys in written order, with what `<<` brought in
+// after them. The limits are on how deep maps and lists nest, a key's length, how many nodes aliases stand for in all, and the text's size.
+pub fn parse(text: string, maxDepth: int = 128, maxKey: int = 1024, maxAliasNodes: int = 100000, maxBytes: int = 16777216): Result<Value, Invalid | TooLarge> {
+  let (r, documents) = try read(text, maxDepth, maxKey, maxAliasNodes, maxBytes)
+  return r.valueOf(try r.one(documents))
+}
+
+// Every document in `text`, which `---` lines split, as a file of Kubernetes manifests has them. The limits are for all of them together.
+pub fn parseAll(text: string, maxDepth: int = 128, maxKey: int = 1024, maxAliasNodes: int = 100000, maxBytes: int = 16777216): Result<List<Value>, Invalid | TooLarge> {
+  let (r, documents) = try read(text, maxDepth, maxKey, maxAliasNodes, maxBytes)
+  let out = MutList.empty<Value>()
+  for node in documents { out.push(try r.valueOf(node)) }
+  return Ok(out.freeze())
+}
+
+// The one document in `text` as a `T`. Where a field takes only text, a plain scalar is its text as written, so `version: 1.10` is "1.10" in a `string`
+// field. Everywhere else the core schema decides, as in `parse`. What doesn't fit `T` is a `format.Problems`, as from `json.decode`, each message starting
+// with its line and column. A `Value` from `parse` has the schema's types already, so `value.decode<T>()` needs such text quoted. `casing` is how the
+// document spells a field's name, as `.KebabCase` for a CI workflow's `runs-on`, and a problem says where with the document's names.
+pub fn decode<T: Marshal>(text: string, pathForm: PathForm = PathForm.Accessor, casing: Casing = Casing.AsWritten, maxDepth: int = 128, maxKey: int = 1024, maxAliasNodes: int = 100000, maxBytes: int = 16777216): Result<T, Invalid | TooLarge | Problems> {
+  let (r, documents) = try read(text, maxDepth, maxKey, maxAliasNodes, maxBytes)
+  return r.typed<T>(try r.one(documents), pathForm, casing)
+}
+
+// Every document in `text` as a `T`, as `decode` reads one.
+pub fn decodeAll<T: Marshal>(text: string, pathForm: PathForm = PathForm.Accessor, casing: Casing = Casing.AsWritten, maxDepth: int = 128, maxKey: int = 1024, maxAliasNodes: int = 100000, maxBytes: int = 16777216): Result<List<T>, Invalid | TooLarge | Problems> {
+  let (r, documents) = try read(text, maxDepth, maxKey, maxAliasNodes, maxBytes)
+  let out = MutList.empty<T>()
+  for node in documents { out.push(try r.typed<T>(node, pathForm, casing)) }
+  return Ok(out.freeze())
+}
+
+// What `config` reads from a `.yaml` or `.yml` file, in a program that imports both: the file as settings of this shape, and into `lines` where each
+// value is, by its JSON pointer, and each key, by `#` and its pointer, as `line:column`.
+pub fn __settings(text: string, source: string, shape: __Shape, types: __Types, lines: MutMap<string, string>): Result<__Wire, string> {
+  let got = read(text, 128, 1024, 100000, 16777216) else problem { return Err(sourced(source, problem)) }
+  let (r, documents) = got
+  let node = documents.first() ?? Node.Plain { text: "", at: 0 }
+  if documents.length > 1 || !(node is .Fields) && !documents.isEmpty() { return Err("${source}:1:1: settings are one document, with a map of them at its top") }
+  let wire = r.wireOf(node, shape, types) else failure { return Err(sourced(source, r.problem(failure))) }
+  r.places(node, "", lines)
+  return Ok(if documents.isEmpty() { __Wire.Fields(Map.empty()) } else { wire })
+}
+
+fn Reader.places(self, node: Node, pointer: string, lines: MutMap<string, string>) {
+  let (line, column) = self.place(node.at())
+  lines.put(pointer, "${line}:${column}")
+  match node {
+    .Items { items, .. } => {
+      for i, item in items { self.places(item, "${pointer}/${i}", lines) }
+    }
+    .Fields { fields, keys, .. } => {
+      for i, entry in fields.entries() {
+        let here = "${pointer}/${entry.key.replace("~", "~0").replace("/", "~1")}"
+        let (keyLine, keyColumn) = self.place(keys[i])
+        lines.put("#${here}", "${keyLine}:${keyColumn}")
+        self.places(entry.value, here, lines)
+      }
+    }
+    _ => {}
+  }
+}
+
+// Whether a character has to be written as an escape: the controls, and the few others YAML doesn't take as they are.
+fn escaped(code: int): bool { return code < 0x20 || (code >= 0x7F && code <= 0x9F) || code == 0xFEFF || code == 0x2028 || code == 0x2029 }
+
+// Whether this reads as something other than text: to YAML 1.2, or to YAML 1.1, which has more that does. That's `yes` and `no`, a `null` or a
+// `.inf` in any mix of capitals, `1_000` and `1,000`, `0b1`, `1:30` and dates. A reader that's still 1.1, as many are, gets these in quotes too.
+fn oldType(text: string): bool {
+  let lower = text.lower(ascii: true)
+  if ["y", "n", "yes", "no", "on", "off", "=", "<<"].contains(lower) || kindOf(lower.replace("_", "").replace(",", "")) != "!!str" { return true }
+  let first = text.byteAt(0)
+  let signed = if first == 0x2B || first == 0x2D { 1 } else { 0 }
+  let digits = digitsFrom(text, signed)
+  if digits == signed { return false }
+  if text.slice(signed).startsWith("0b") { return true }
+  if text.contains(":") && text.chars().all(c => c.isAsciiDigit() || c == ':' || c == '.' || c == '_' || c == '+' || c == '-') { return true }
+  return digits == 4 && text.length >= 8 && first != 0x2B && text.byteAt(4) == 0x2D && digitsFrom(text, 5) > 5
+}
+
+// Whether `text` can be written as it is and read back as that text.
+fn plainSafe(text: string): bool {
+  if text.isEmpty() || oldType(text) || text.startsWith("...") { return false }
+  let first = text.byteAt(0)
+  let last = text.byteAt(text.length - 1)
+  if first == 0x20 || last == 0x20 || last == 0x3A || first == 0x2D || first == 0x3F || first == 0x3A || isFlowMark(first) || isReserved(first) { return false }
+  var before = 0
+  for c in text.chars() {
+    let code = c.code()
+    if escaped(code) || (before == 0x3A && code == 0x20) || (code == 0x23 && before == 0x20) { return false }
+    before = code
+  }
+  return true
+}
+
+fn doubleQuoted(text: string): string {
+  let out = MutList.empty<string>()
+  out.push("\"")
+  var from = 0
+  for at, c in text.chars() {
+    let code = c.code()
+    if !escaped(code) && c != '"' && c != '\\' { continue }
+    out.push(text.slice(from, to: at))
+    out.push(match c {
+      '"' => "\\\""
+      '\\' => "\\\\"
+      '\n' => "\\n"
+      '\t' => "\\t"
+      '\r' => "\\r"
+      _ => if code < 0x100 { "\\x${code.toString(radix: 16).upper(ascii: true).padStart(2, "0")}" } else { "\\u${code.toString(radix: 16).upper(ascii: true).padStart(4, "0")}" }
+    })
+    from = at + c.byteLength()
+  }
+  out.push(text.slice(from))
+  out.push("\"")
+  return out.join("")
+}
+
+// Text as a scalar: plain where that reads back as the same text, a `|` block for lines of it, and double quotes for the rest. `pad` is what a
+// block's lines start with.
+fn scalar(text: string, pad: string): string {
+  if plainSafe(text) { return text }
+  let lines = text.split("\n")
+  if lines.length == 1 || lines[0].isEmpty() || isBlank(lines[0].byteAt(0)) || !text.chars().all(c => c == '\n' || c == '\t' || !escaped(c.code())) { return doubleQuoted(text) }
+  // `|` is for one line break at the end, `|-` for none, and `|+` for more.
+  let ending = if !text.endsWith("\n") { "-" } else if text.endsWith("\n\n") { "+" } else { "" }
+  let kept = if ending == "-" { lines } else { lines.slice(0, to: lines.length - 1) }
+  let inner = if pad.isEmpty() { "  " } else { pad }
+  return "|${ending}\n${kept.map(line => if line.isEmpty() { "" } else { "${inner}${line}" }).join("\n")}"
+}
+
+// Writes what goes after a `key:` or a `- `, or a whole document if `first`: on that line if it's one value, and a map or a list on lines that start
+// with `pad`, the first of them on that line after a `- `. It recurses once for each level, so what isn't a map or a list is written by `emitScalar`.
+fn emit(wire: __Wire, pad: string, first: bool, out: MutList<string>) {
+  var here = first
+  match wire {
+    __Wire.Fields(fields) if !fields.isEmpty() => {
+      if !first { out.push("\n") }
+      let inner = "${pad}  "
+      for (key, value) in fields.entries() {
+        if !here { out.push(pad) }
+        here = false
+        out.push(if plainSafe(key) { key } else { doubleQuoted(key) })
+        out.push(":")
+        emit(value, inner, first: false, out: out)
+      }
+    }
+    __Wire.Items(items) if !items.isEmpty() => {
+      if !first { out.push("\n") }
+      let inner = "${pad}  "
+      for item in items {
+        if !here { out.push(pad) }
+        here = false
+        out.push("- ")
+        emit(item, inner, first: true, out: out)
+      }
+    }
+    _ => emitScalar(wire, pad, first, out)
+  }
+}
+
+fn emitScalar(wire: __Wire, pad: string, first: bool, out: MutList<string>) {
+  if !first { out.push(" ") }
+  out.push(match wire {
+    __Wire.Flag(flag) => "${flag}"
+    __Wire.Number(number) => number
+    __Wire.Text(text) => scalar(text, pad)
+    __Wire.Items(_) => "[]"
+    __Wire.Fields(_) => "{}"
+    _ => "null"
+  })
+  out.push("\n")
+}
+
+fn written(wire: __Wire): string {
+  let out = MutList.empty<string>()
+  emit(wire, "", first: true, out: out)
+  return out.join("")
+}
+
+// A document as block-style YAML, ending with a line break. For several in one file, put `---\n` between them.
+pub fn write(value: Value): string { return written(value.marshal()) }
+
+// `value` as block-style YAML, with its fields in the order its type has them, and their names spelled as `casing` specifies. Panics for a NaN or an infinity, as
+// `json.encode` does.
+pub fn encode<T: Marshal>(value: T, casing: Casing = Casing.AsWritten): string { return written(json.format(casing: casing).__wire(value)) }

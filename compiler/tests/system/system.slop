@@ -1,0 +1,122 @@
+// `import std/system`, `fs.createTempFile`, `fs.createTempDir` and `fs.writeText(..., atomic: true)`. tests/system/test.sh makes a directory, points `TMPDIR` and
+// `SYSTEM_TEST_DIR` into it, and says what the system says in `SYSTEM_TEST_*`, as `uname`, `nproc` and the shell see it.
+import std/system
+import std/env
+import std/fs
+
+fn said(name: string): string { return env.get("SYSTEM_TEST_${name}").expect("tests/system/test.sh sets SYSTEM_TEST_${name}") }
+
+fn scratch(name: string): string {
+  let dir = "${said("DIR")}/${name}"
+  fs.mkdir(dir).expect("mkdir")
+  return dir
+}
+
+test "what the machine is" {
+  assert debug(system.os) == said("OS")
+  assert debug(system.arch) == said("ARCH")
+  assert system.hostname() == said("HOST")
+  assert system.cwd() == Ok(said("CWD"))
+  assert system.cpus() >= 1
+  assert system.cpus() <= said("NPROC").toInt().expect("nproc")
+}
+
+test "home" {
+  if let wanted = env.get("SYSTEM_TEST_PASSWD_HOME") {
+    // Run with no `$HOME`, so it's the user database's, if it has one.
+    assert system.home() == (if wanted == "" { None } else { Some(wanted) })
+  } else {
+    assert system.home() == env.get("HOME")
+  }
+}
+
+test "tempDir" {
+  if env.get("TMPDIR") == None {
+    assert system.tempDir() == "/tmp"
+    return
+  }
+  // test.sh gives it with a `/` at the end, as macOS does.
+  assert system.tempDir() == said("TMP")
+  assert fs.isDir(system.tempDir())
+}
+
+test "fs.createTempFile and fs.createTempDir" {
+  if env.get("TMPDIR") == None { skip "nothing's made in the real /tmp" }
+  let a = fs.createTempFile().expect("a file")
+  let b = fs.createTempFile(prefix: "report-").expect("another")
+  assert a != b
+  assert a.startsWith("${said("TMP")}/tmp.")
+  assert b.startsWith("${said("TMP")}/report-")
+  assert b.length == "${said("TMP")}/report-".length + 10
+  assert fs.readText(a) == Ok("")
+  assert fs.info(a).expect("info").mode == 0x180 // only its owner's: 600
+  let dir = fs.createTempDir(prefix: "work.").expect("a directory")
+  assert dir.startsWith("${said("TMP")}/work.")
+  assert fs.isDir(dir)
+  assert fs.list(dir) == Ok([])
+  assert fs.info(dir).expect("info").mode == 0x1C0 // 700
+  assert fs.createTempFile(prefix: "a/b").isErr()
+  assert fs.createTempDir(prefix: "../out").isErr()
+  fs.writeText("${dir}/inside", "x").expect("write")
+  fs.removeTree(dir).expect("remove")
+  fs.remove(a).expect("delete")
+  fs.remove(b).expect("delete")
+}
+
+test "atomic writes replace the text and keep the mode" {
+  let dir = scratch("replace")
+  let path = "${dir}/settings.json"
+  fs.writeText(path, "old and longer").expect("write")
+  fs.setMode(path, 0x1B6).expect("mode") // 666, which a umask of 022 would make 644
+  fs.writeText(path, "new", atomic: true).expect("atomic write")
+  assert fs.readText(path) == Ok("new")
+  assert fs.info(path).expect("info").mode == 0x1B6
+  assert fs.list(dir) == Ok(["settings.json"])
+  fs.writeBytes(path, Bytes.new([98, 121, 116, 101, 115]), atomic: true).expect("atomic bytes")
+  assert fs.readText(path) == Ok("bytes")
+  assert fs.list(dir) == Ok(["settings.json"])
+}
+
+test "an atomic write makes a file as a plain write would" {
+  let dir = scratch("new")
+  fs.writeText("${dir}/plain", "a").expect("plain")
+  fs.writeText("${dir}/atomic", "a", atomic: true).expect("atomic")
+  assert fs.readText("${dir}/atomic") == Ok("a")
+  assert fs.info("${dir}/atomic").expect("info").mode == fs.info("${dir}/plain").expect("info").mode
+  assert fs.list(dir) == Ok(["atomic", "plain"])
+  // A path with no directory in it is in the working directory, which test.sh makes this one.
+  fs.writeText("relative.txt", "here", atomic: true).expect("relative")
+  assert fs.readText("relative.txt") == Ok("here")
+  fs.remove("relative.txt").expect("delete")
+}
+
+test "an atomic write through a link replaces what it points to" {
+  // test.sh made `link` pointing to `real`.
+  let dir = "${said("DIR")}/linked"
+  fs.writeText("${dir}/link", "through", atomic: true).expect("atomic")
+  assert fs.info("${dir}/link").expect("info").kind == .Link
+  assert fs.readText("${dir}/real") == Ok("through")
+  assert fs.list(dir) == Ok(["link", "real"])
+}
+
+test "a failed atomic write leaves the old file and nothing else" {
+  let dir = scratch("failed")
+  fs.mkdir("${dir}/taken").expect("mkdir")
+  fs.writeText("${dir}/taken/inside", "kept").expect("write")
+  let e = fs.writeText("${dir}/taken", "text", atomic: true)
+  assert e.isErr()
+  assert fs.readText("${dir}/taken/inside") == Ok("kept")
+  assert fs.list(dir) == Ok(["taken"])
+  assert fs.writeText("${dir}/missing/file", "text", atomic: true).isErr()
+  assert fs.writeText("${dir}/a\u{0}b", "text", atomic: true).isErr()
+  assert fs.list(dir) == Ok(["taken"])
+  // root can write in a directory whatever its mode.
+  if said("ROOT") == "1" { skip "root writes in a read-only directory" }
+  fs.writeText("${dir}/old", "old").expect("write")
+  fs.setMode(dir, 0x16D).expect("mode") // 555
+  let refused = fs.writeText("${dir}/old", "new", atomic: true)
+  fs.setMode(dir, 0x1ED).expect("mode") // 755
+  assert refused.isErr()
+  assert fs.readText("${dir}/old") == Ok("old")
+  assert fs.list(dir) == Ok(["old", "taken"])
+}

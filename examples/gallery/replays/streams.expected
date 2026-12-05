@@ -1,0 +1,38 @@
+wake asked for: 2.0
+wake asked for, next frame: 0.0
+socket: workspace>>2
+socket: activewindow>>foot,~
+socket: exit 0
+no-socket: gooey: can't connect to WORK/there-is-no-socket: No such file or directory
+no-socket: exit -1
+pactl: Event 'change' on sink #48
+pactl: Event 'new' on sink-input #120
+pactl: Event 'change' on server #0
+missing: gooey: can't run gooey-no-such-command
+missing: exit 127
+utf8: café ?bad
+utf8: last with no newline
+utf8: exit 0
+sigign: SigIgn:	0000000000000000
+sigign: exit 0
+long: 65536 bytes
+long: 65536 bytes
+long: 65536 bytes
+long: 3392 bytes
+long: exit 0
+orphan: left something running
+orphan: exit 0
+signal: exit 137
+command: exit 0: set @DEFAULT_AUDIO_SINK@ to 64%
+command: exit 3: no such node
+patient: ready
+polite: ready
+stubborn: ready
+closed lines: 0, exit: -1
+pactl: exit -1
+lots: exit 0 after 3000 lines
+patient alive: false
+stubborn alive: false
+polite one got to clean up: true
+file descriptors: unchanged
+children: 0

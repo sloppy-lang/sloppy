@@ -1,0 +1,7 @@
+// Two places saying what a client is told would leave one of them never used. On its own, as nothing is generated from a file with a syntax error.
+type Both(int) where self.value > 0 else "at least 1" // error: `Both` has an `else` and an `of` of its own
+fn Both.of(raw: int): Result<Both, Error> { return Err(Error("${raw}")) }
+
+// One that takes something else isn't how to decode it.
+type Elsewhere(int) where self.value > 0 else "at least 1"
+fn Elsewhere.of(raw: string): Result<Elsewhere, Error> { return Err(Error(raw)) }

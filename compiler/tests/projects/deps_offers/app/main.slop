@@ -1,0 +1,7 @@
+import renamed/api
+import renamed/needs_deep
+
+fn main() {
+  let thing: api.Thing = api.get()
+  print("${thing.name} ${needs_deep.word()}")
+}

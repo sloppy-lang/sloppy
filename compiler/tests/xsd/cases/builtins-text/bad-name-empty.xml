@@ -1,0 +1,4 @@
+<!-- wrong: name: empty -->
+<root xmlns:p="urn:example:p">
+  <name></name>
+</root>

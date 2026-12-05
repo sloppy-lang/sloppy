@@ -1,0 +1,2 @@
+<!-- wrong: a person has a grade attribute, which only the extended type has -->
+<person id="p1" grade="2"><name>Someone</name></person>

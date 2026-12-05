@@ -1,0 +1,75 @@
+// A name a body introduces has to be read, and this file has no other kind of error, or these wouldn't be reported.
+type Shape = | Circle(int) | Square { side: int, label: string }
+fn pair(): (int, int) { return (1, 2) }
+fn maybe(): int? { return Some(1) }
+fn fails(): Result<int, Error> { return Ok(1) }
+
+fn clamp(value: int, high: int): int {
+  let capped = if value > high { high } else { value } // error: `capped` is never used
+  return value
+}
+
+fn names() {
+  let a = 1 // error: `a` is never used
+  var b = 2 // error: `b` is never used
+  var c = 3 // error: `c` is assigned to, but its value is never read
+  c = 4
+  var d = 5 // error: `d` is assigned to, but its value is never read
+  d += 1
+  let (e, f) = pair() // error: `e` is never used
+  print("${f}")
+  for g in 0..3 { print("x") } // error: `g` is never used
+  for h, i in ["a"] { print("${i}") } // error: `h` is never used
+  if let j = maybe() { print("x") } // error: `j` is never used
+  let k = fails() else l { return } // error `l`: `l` is never used
+  print("${k}")
+}
+
+fn patterns(shape: Shape, n: int | string): int {
+  let x = match shape {
+    .Circle(radius) => 1 // error: `radius` is never used
+    .Square { side, label: _ } => 2 // error: `side` is never used
+  }
+  return x + match n {
+    i: int => 1 // error: `i` is never used
+    _: string => 2
+  }
+}
+
+fn inClosure() {
+  let f = () => {
+    let inner = 1 // error: `inner` is never used
+    return 2
+  }
+  print("${f()}")
+}
+
+// None of these are.
+fn taken(unused: int) {}
+fn Shape.taken(self, unused: int) {}
+fn fine(shape: Shape): int {
+  let _ = maybe()
+  let (a, _) = pair()
+  for _ in 0..1 {}
+  for _, b in [1] { print("${b}") }
+  let seen = 1
+  let captured = () => seen
+  var total = a
+  total += 1
+  let field = 2
+  let record = (field, captured())
+  let call = (n: int) => n
+  return match shape {
+    .Circle(_) => total + record[0]
+    .Square { side: _, label: _ } => call(1)
+  }
+}
+
+fn main() {
+  taken(1)
+  Shape.Circle(1).taken(1)
+  print("${clamp(1, 2)}")
+  names()
+  inClosure()
+  print("${fine(.Circle(1))}")
+}

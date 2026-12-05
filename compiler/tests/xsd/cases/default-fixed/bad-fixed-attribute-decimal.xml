@@ -1,0 +1,4 @@
+<!-- wrong: scale is 2, and it is fixed to 1.0 -->
+<settings>
+  <size scale="2"/>
+</settings>

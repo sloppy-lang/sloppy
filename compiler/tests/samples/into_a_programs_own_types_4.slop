@@ -1,0 +1,15 @@
+import std/http
+import std/xml
+
+type Order = { id: int, sku: string, quantity: int }
+type NewOrder = { sku: string, quantity: int }
+
+let order = xml.shape<Order>(at: [xml.field(@.id, "@id")])
+let newOrder = xml.shape<NewOrder>(root: "order")
+
+fn main(): Result<void> {
+  return http.api()
+    .xml<Body = NewOrder>("POST", "/orders", req => Ok(http.created(Order { id: 1, sku: req.body.sku, quantity: req.body.quantity })), answer: order, body: newOrder, json: true)
+    .plain("GET", "/sitemap.xml", _ => http.xml(xml.element("urlset", namespace: "http://www.sitemaps.org/schemas/sitemap/0.9")))
+    .listen("127.0.0.1", 8080)
+}

@@ -1,0 +1,46 @@
+<root>
+  <kept>a  b</kept>
+  <replaced>a  b</replaced>
+  <replaced>a		b</replaced>
+  <replaced>a
+ b</replaced>
+  <replaced>a&#9;&#10;b</replaced>
+  <collapsed>a b</collapsed>
+  <collapsed>  a 
+	 b  </collapsed>
+  <collapsed>a&#13;b</collapsed>
+  <normalized>a  b</normalized>
+  <normalized>a	
+b</normalized>
+  <normalized-length>a	b
+c</normalized-length>
+  <normalized-length>     </normalized-length>
+  <normalized-length>
+
+
+
+
+</normalized-length>
+  <token-length>abc</token-length>
+  <token-length>  abc  </token-length>
+  <token-length>
+	a c
+</token-length>
+  <token-length>a 
+ c</token-length>
+  <string-length>abc</string-length>
+  <string-length>   </string-length>
+  <string-length> a </string-length>
+  <token-pattern>one</token-pattern>
+  <token-pattern>  one   two	three  </token-pattern>
+  <normalized-pattern>a b</normalized-pattern>
+  <normalized-pattern>a	b
+c</normalized-pattern>
+  <normalized-pattern></normalized-pattern>
+  <string-pattern>a b</string-pattern>
+  <number>10</number>
+  <number>  10  </number>
+  <number>
+	7
+</number>
+</root>

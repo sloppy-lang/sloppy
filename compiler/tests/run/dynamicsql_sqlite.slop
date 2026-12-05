@@ -1,0 +1,351 @@
+// `import std/dynamicsql` on SQLite: rows, NULLs, parameters, several statements, failures, closing early, a task beside another, a pool and a
+// transaction, in a program whose typed queries use the same connections.
+import std/dynamicsql
+import std/sql { Db, DbError, Pool }
+import std/tasks { Atom, Cancel }
+import std/env
+import std/fs
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null, weight real, data blob, done boolean, at datetime, amount numeric(10, 2));
+}
+
+fn cell(batch: dynamicsql.Batch, row: int, column: int): string {
+  return batch.text(row, column) ?? "<null>"
+}
+
+fn show(found: dynamicsql.Collected) {
+  print(found.columns.map(c => "${c.name}:${c.typeName}:${debug(c.kind)}").join(" "))
+  for batch in found.batches {
+    for row in 0..batch.rows {
+      let cells: MutList<string> = MutList.empty()
+      for column in 0..batch.columns { cells.push(cell(batch, row, column)) }
+      print(cells.freeze().join("|"))
+    }
+  }
+  print("${found.tag} (${found.affected})")
+}
+
+fn said(next: Result<dynamicsql.Step?, dynamicsql.Failure>): string {
+  return match next {
+    Ok(Some(.Columns(columns))) => "columns ${columns.length}"
+    Ok(Some(.Rows(batch))) => "${batch.rows} rows"
+    Ok(Some(.Copy(_))) => "copy"
+    Ok(Some(.Finished { tag, affected: _ })) => tag
+    Ok(None) => "the end"
+    Err(e) => e.state
+  }
+}
+
+fn typed(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from notes }
+}
+
+fn values(db: Db): Result<void, dynamicsql.Failure> {
+  let _ = try dynamicsql.collect(db, `insert into notes (id, body, weight, data, done, at, amount) values (1, 'one', 0.1, x'deadbeef00', 1, '2026-11-18 12:00:00', 12.5), (2, 'NULL', null, null, null, null, null)`)
+  // NULL isn't text that says so, a float is the shortest text that reads back the same, and a blob is `\x` and its hex.
+  show(try dynamicsql.collect(db, "select id, body, weight, data, done, at, amount from notes order by id"))
+  // A column with no declared type is named for what its first row holds.
+  show(try dynamicsql.collect(db, "select 1 + 1 as two, 0.1 + 0.2 as sum, 'x' as word, x'00' as byte, null as absent, 9007199254740993 as big, 1e999 as inf"))
+  return Ok()
+}
+
+fn params(db: Db): Result<void, dynamicsql.Failure> {
+  show(try dynamicsql.collect(db, "select $1 as a, $2 + 1 as b, $3 as c, ?1 as again", params: ["'; drop table notes; --", "41", None]))
+  show(try dynamicsql.collect(db, "select body from notes where id = $1", params: ["2"]))
+  for sql in ["select $1, $3", "select :name", "select $1; select 2", "select 1"] {
+    if let Err(e) = dynamicsql.collect(db, sql, params: ["1", "2"]) { print("${e}") }
+  }
+  return Ok()
+}
+
+fn commands(db: Db): Result<void, dynamicsql.Failure> {
+  // Text with several statements and no parameters goes through them all, and each says its own end.
+  let q = dynamicsql.unchecked(db, ```
+    drop table if exists t; create temp table t (id integer); insert into t values (1), (2), (3); -- a comment
+    select id from t order by id; update t set id = id + 1; delete from t where id > 3; select 'zero' as none where false; begin; end
+    ```)
+  defer q.close()
+  while let step = try q.next() {
+    match step {
+      .Columns(columns) => print("columns ${columns.map(c => c.name).join(",")}")
+      .Rows(batch) => print("rows ${batch.rows}")
+      .Copy(data) => print("copy ${data.length}")
+      .Finished { tag, affected } => print("finished ${tag} ${affected}")
+    }
+  }
+  return Ok()
+}
+
+fn failures(db: Db): Result<void, dynamicsql.Failure> {
+  // Where it's wrong, and the connection's still good.
+  if let Err(e) = dynamicsql.collect(db, "select 1 + from notes") { print("${e} at ${e.position}") }
+  if let Err(e) = dynamicsql.collect(db, "select 'ünï', nope from notes") { print("${e} at ${e.position}") }
+  if let Err(e) = dynamicsql.collect(db, "select * from nothing_here") { print("${e} at ${e.position}") }
+  if let Err(e) = dynamicsql.collect(db, "insert into notes (id, body) values (1, 'again')") { print("${e}") }
+  // The rows before a failure did arrive, and the rest of the text isn't run.
+  let q = dynamicsql.unchecked(db, `with recursive n(value) as (select 1 union all select value + 1 from n where value < 5) select case when value < 3 then value else abs(-9223372036854775807 - 1) end from n; select 'never'`)
+  defer q.close()
+  var rows = 0
+  while true {
+    match q.next(rows: 1) {
+      Ok(Some(.Rows(batch))) => rows += batch.rows
+      Ok(Some(_)) => {}
+      Ok(None) => break
+      Err(e) => {
+        print("${rows} rows, then ${e}")
+        break
+      }
+    }
+  }
+  q.close()
+  show(try dynamicsql.collect(db, "select 'still here' as note"))
+  return Ok()
+}
+
+// `next(rows:)` is the most a batch holds, and a batch is immutable, so it can cross a channel to whoever draws it.
+fn batches(db: Db): Result<void, dynamicsql.Failure> {
+  let q = dynamicsql.unchecked(db, "with recursive n(value) as (select 1 union all select value + 1 from n where value < 250) select value as n from n")
+  defer q.close()
+  let counts: MutList<int> = MutList.empty()
+  let first: Channel<dynamicsql.Batch> = Channel.bounded(1)
+  while let step = try q.next(rows: 100) {
+    if let .Rows(batch) = step {
+      counts.push(batch.rows)
+      if counts.length == 1 { first.send(batch) }
+    }
+  }
+  let got = first.recv() else { return Ok() }
+  // A batch can also end after a millisecond, so on a busy machine there may be more of them.
+  let all = counts.freeze()
+  print("${all.fold(0, (sum, n) => sum + n)} rows, at most ${all.fold(0, (most, n) => if n > most { n } else { most })} at a time")
+  print("over a channel: ${cell(got, 0, 0)} to ${cell(got, got.rows - 1, 0) == "${got.rows}"}")
+  return Ok()
+}
+
+// Nothing's read ahead of being asked for, so a huge query starts straight away and stops as soon as it's closed. While it's open, the connection is
+// its alone, as with a stream.
+fn stopsEarly(db: Db): Result<void, dynamicsql.Failure | DbError> {
+  let q = dynamicsql.unchecked(db, "with recursive n(value) as (select 1 union all select value + 1 from n where value < 100000000) select value as n, printf('%.100c', 'x') as filler from n")
+  defer q.close()
+  var rows = 0
+  while let step = try q.next(rows: 100) {
+    if let .Rows(batch) = step { rows += batch.rows }
+    if rows >= 1000 { break }
+  }
+  if let Err(e) = typed(db) { print("while open: ${e.state}") }
+  print("open: ${debug(dynamicsql.transaction(db))}")
+  q.close()
+  print("stopped after ${rows >= 1000 && rows < 2000}, then ${debug(dynamicsql.transaction(db))} and ${try typed(db)} notes")
+  return Ok()
+}
+
+// A long statement gives way, so another task keeps going meanwhile, and a task cancelled in the middle of one cleans up through its defers.
+fn tasks(path: string): Result<void, dynamicsql.Failure | DbError> {
+  let ticks = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      while true {
+        ticks.update(n => n + 1)
+        sleep(Duration.millis(1))
+      }
+    })
+    let db = try Db.open(path)
+    let found = try dynamicsql.collect(db, "with recursive n(i) as (select 1 union all select i + 1 from n where i < 2000000) select count(*) as c from n")
+    print("counted ${found.batches[0].text(0, 0) ?? ""}, while the other task ticked: ${ticks.get() > 5}")
+    s.cancel()
+  }
+  scope s {
+    s.spawn(() => {
+      let db = Db.open(path) ?? panic("no database")
+      let q = dynamicsql.unchecked(db, "with recursive n(i) as (select 1 union all select i + 1 from n) select count(*) from n")
+      defer q.close()
+      defer print("cancelled query cleaned up")
+      while true {
+        let step = q.next() else { break }
+        if step == None { break }
+      }
+    })
+    sleep(Duration.millis(50))
+    s.cancel()
+  }
+  // A write outside a transaction waits for another connection's lock without holding this task's thread, and goes in once it's free.
+  let holder = try Db.open(path)
+  let _ = try dynamicsql.collect(holder, "begin immediate")
+  scope s {
+    s.spawn(() => {
+      let db = Db.open(path) ?? panic("no database")
+      let added = dynamicsql.collect(db, "insert into notes (id, body) values (30, 'waited')")
+      print("waited: ${if let Ok(found) = added { found.tag } else { "failed" }}")
+    })
+    sleep(Duration.millis(30))
+    print("committing")
+    let _ = try dynamicsql.collect(holder, "commit")
+  }
+  // A `Cancel` stops a statement in the middle, and the connection and its transaction stay.
+  let db = try Db.open(path)
+  let _ = try dynamicsql.collect(db, "begin")
+  let stopped = Cancel.after(Duration.millis(50)).run(() => dynamicsql.collect(db, "with recursive n(i) as (select 1 union all select i + 1 from n) select count(*) from n"))
+  print("${if stopped.isErr() { "stopped" } else { "ran to the end" }}, then ${debug(dynamicsql.transaction(db))}")
+  let _ = try dynamicsql.collect(db, "rollback")
+  print("then ${debug(dynamicsql.transaction(db))}")
+  return Ok()
+}
+
+// From a pool, beside the program's own queries on the same connection.
+fn pooled(path: string): Result<void, dynamicsql.Failure | DbError> {
+  let pool = Pool.new(() => Db.open(path), max: 2)
+  let found = try pool.use(db => {
+    let before = try typed(db)
+    let added = try dynamicsql.collect(db, "insert into notes (id, body) values ($1, $2) returning id, body", params: ["10", "pooled"])
+    print("${added.tag}: ${added.batches[0].text(0, 1) ?? ""}, ${before} then ${try typed(db)}")
+    return Ok(added)
+  })
+  print("${found.rows()} row, ${pool.stats().idle} idle")
+  // One left open is stopped when its connection goes back, which is then as good as new.
+  let left = try pool.use(db => {
+    let q = dynamicsql.unchecked(db, "select body from notes order by id")
+    let _ = try q.next(rows: 1)
+    return Ok(q)
+  })
+  print("after it went back: ${said(left.next())}, then ${said(left.next())}, ${pool.stats().closed} closed, ${pool.stats().idle} idle")
+  left.close()
+  print("${try pool.use(db => typed(db))} notes")
+  return Ok()
+}
+
+// A transaction kept across statements, as a client keeps one, and `db.transaction` around them, which takes a query left open back.
+fn transactions(db: Db): Result<void, dynamicsql.Failure | DbError> {
+  let states: MutList<string> = MutList.empty()
+  states.push(debug(dynamicsql.transaction(db)))
+  let _ = try dynamicsql.collect(db, "begin")
+  states.push(debug(dynamicsql.transaction(db)))
+  let _ = try dynamicsql.collect(db, "insert into notes (id, body) values (20, 'kept?')")
+  if let Err(e) = dynamicsql.collect(db, "select 1 +") { states.push(e.state) }
+  states.push(debug(dynamicsql.transaction(db)))
+  let _ = try dynamicsql.collect(db, "rollback")
+  states.push(debug(dynamicsql.transaction(db)))
+  print(states.freeze().join(" "))
+  show(try dynamicsql.collect(db, "select count(*) as n from notes where id = 20"))
+  var open: dynamicsql.Query? = None
+  let failed = db.transaction(() => {
+    let _ = try dynamicsql.collect(db, "insert into notes (id, body) values (21, 'undone')")
+    let q = dynamicsql.unchecked(db, "select id from notes")
+    let _ = try q.next()
+    open = Some(q)
+    return Err(dynamicsql.Failure { state: "XX000", message: "changed my mind", detail: "", hint: "", position: 0 })
+  })
+  if let Err(e) = failed { print("${e}") }
+  if let q = open {
+    print("left open: ${said(q.next())}, then ${said(q.next())}")
+    q.close()
+  }
+  show(try dynamicsql.collect(db, "select count(*) as n from notes where id = 21"))
+  return Ok()
+}
+
+// A timeout covers the whole text, even one of many statements too short for SQLite's progress handler to see, and the connection goes on after.
+fn manyShort(path: string): Result<void, DbError> {
+  let db = try Db.open(path, statementTimeout: Duration.millis(50))
+  match dynamicsql.collect(db, "select 1; ".repeat(1000000)) {
+    Ok(_) => print("many short statements: ran to the end")
+    Err(e) => print("many short statements: ${e}")
+  }
+  print("then ${dynamicsql.collect(db, "select 'still here'").isOk()}")
+  return Ok()
+}
+
+// What only PostgreSQL has answers, rather than failing to compile, so a client can be written for both.
+fn postgresOnly(db: Db): Result<void, dynamicsql.Failure> {
+  if let Err(e) = dynamicsql.copyIn(db, "copy notes from stdin") { print("${e}") }
+  dynamicsql.keepNotices(db)
+  let catalog = try dynamicsql.loadTypes(db)
+  let found = try dynamicsql.collect(db, "select id, body from notes where id = 1", types: catalog)
+  let sources = try dynamicsql.columnSources(db, found.columns)
+  print("pid ${dynamicsql.backendPid(db)}, ${dynamicsql.notices(db).length} notices, ${catalog.types.length} types, ${sources.filter(s => s != None).length} sources, oid ${found.columns[0].oid}, modifier ${found.columns[0].modifier}")
+  return Ok()
+}
+
+fn main(): Result<void, dynamicsql.Failure | DbError | Error> {
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/dynamicsql_sqlite"}.db"
+  if fs.exists(path) { try fs.remove(path) }
+  let db = try Db.open(path)
+  try db.migrate()
+  try values(db)
+  try params(db)
+  try commands(db)
+  try failures(db)
+  try batches(db)
+  try stopsEarly(db)
+  try tasks(path)
+  try pooled(path)
+  try transactions(db)
+  try postgresOnly(db)
+  try manyShort(path)
+  return Ok()
+}
+// expect: id:integer:Integer body:text:Text weight:real:Float data:blob:Binary done:boolean:Bool at:datetime:Timestamp amount:numeric(10, 2):Numeric
+// expect: 1|one|0.1|\xdeadbeef00|1|2026-11-18 12:00:00|12.5
+// expect: 2|NULL|<null>|<null>|<null>|<null>|<null>
+// expect: SELECT 2 (2)
+// expect: two:integer:Integer sum:real:Float word:text:Text byte:blob:Binary absent::Other big:integer:Integer inf:real:Float
+// expect: 2|0.30000000000000004|x|\x00|<null>|9007199254740993|Inf
+// expect: SELECT 1 (1)
+// expect: a:text:Text b:integer:Integer c::Other again:text:Text
+// expect: '; drop table notes; --|42|<null>|'; drop table notes; --
+// expect: SELECT 1 (1)
+// expect: body:text:Text
+// expect: NULL
+// expect: SELECT 1 (1)
+// expect: 42P02: there is no parameter $3
+// expect: 42P02: `:name` is a name, and parameters are numbered: $1, $2 and so on
+// expect: 42601: cannot insert multiple commands into a prepared statement
+// expect: 08P01: 2 parameters were given, and the statement uses 0
+// expect: finished DROP TABLE 0
+// expect: finished CREATE TABLE 0
+// expect: finished INSERT 0 3 3
+// expect: columns id
+// expect: rows 3
+// expect: finished SELECT 3 3
+// expect: finished UPDATE 3 3
+// expect: finished DELETE 1 1
+// expect: columns none
+// expect: finished SELECT 0 0
+// expect: finished BEGIN 0
+// expect: finished COMMIT 0
+// expect: SQ1: near "from": syntax error at 12
+// expect: SQ1: no such column: nope at 15
+// expect: SQ1: no such table: nothing_here at 0
+// expect: 23505: UNIQUE constraint failed: notes.id
+// expect: 2 rows, then SQ1: integer overflow
+// expect: note:text:Text
+// expect: still here
+// expect: SELECT 1 (1)
+// expect: 250 rows, at most 100 at a time
+// expect: over a channel: 1 to true
+// expect: while open: SL003
+// expect: open: Active
+// expect: stopped after true, then Idle and 2 notes
+// expect: counted 2000000, while the other task ticked: true
+// expect: cancelled query cleaned up
+// expect: committing
+// expect: waited: INSERT 0 1
+// expect: stopped, then Open
+// expect: then Idle
+// expect: INSERT 0 1: pooled, 3 then 4
+// expect: 1 row, 1 idle
+// expect: after it went back: 1 rows, then the end, 0 closed, 1 idle
+// expect: 4 notes
+// expect: Idle Open SQ1 Open Idle
+// expect: n:integer:Integer
+// expect: 0
+// expect: SELECT 1 (1)
+// expect: XX000: changed my mind
+// expect: left open: 1 rows, then the end
+// expect: n:integer:Integer
+// expect: 0
+// expect: SELECT 1 (1)
+// expect: 0A000: SQLite has no COPY, so there's nothing for `copyIn` to send rows to
+// expect: pid 0, 0 notices, 0 types, 0 sources, oid 0, modifier -1
+// expect: many short statements: 57014: canceling statement due to statement timeout
+// expect: then true

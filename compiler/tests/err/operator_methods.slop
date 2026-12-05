@@ -1,0 +1,18 @@
+// A type with no operator and a method named for what it does gets that method as the help, whatever package it's from.
+type Vec = { x: int, y: int }
+fn Vec.add(self, other: Vec): Vec { return Vec { x: self.x + other.x, y: self.y + other.y } }
+fn Vec.times(self, n: int): Vec { return Vec { x: self.x * n, y: self.y * n } }
+
+type Day = { n: int }
+fn Day.isBefore(self, other: Day): bool { return self.n < other.n }
+
+fn main() {
+  let v = Vec { x: 1, y: 2 }
+  let a = v + v // error: Use its method instead: `v.add(v)`.
+  let b = v * 2 // error: Use its method instead: `v.times(2)`.
+  let c = Vec { x: 0, y: 0 } + v // error: Use its method instead: `Vec { x: 0, y: 0 }.add(v)`.
+  let d = v - v // error: `-` needs numbers, but this is `Vec`
+  let e = Day { n: 1 } < Day { n: 2 } // error: Use its method instead: `Day { n: 1 }.isBefore(Day { n: 2 })`.
+  let f = v < v // error: Give it a `compare(self, other): int` method to order it.
+  print("${a.x} ${b.x} ${c.x} ${d.x} ${e} ${f}")
+}

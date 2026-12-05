@@ -1,0 +1,10 @@
+# It's asked twice, and only goes the second time. The stream has said all it's going to by then.
+wait 2
+await 3
+settle
+wait 2
+close
+wait 2
+snapshot still_the_same_size
+close
+wait 1

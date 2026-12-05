@@ -1,0 +1,10 @@
+// Seconds or milliseconds past an `Instant`'s years panic with what was given and the range, not an overflow inside the library.
+import std/time { Instant }
+
+fn main() {
+  print("${Instant.fromEpochSeconds(9223372036)}") // expect: 2262-04-11T23:47:16Z
+  print("${Instant.fromEpochMillis(-9223372036854)}") // expect: 1677-09-21T00:12:43.146Z
+  print("${Instant.fromEpochSeconds(9223372037)}")
+}
+// expect-exit: 101
+// expect-stderr: 9223372037 seconds from 1970 is past what an `Instant` holds, the years 1677 to 2262

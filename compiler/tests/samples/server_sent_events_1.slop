@@ -1,0 +1,41 @@
+import std/http
+import std/tasks { Atom }
+
+type Topic: Marshal = { name: string }
+type Note: Marshal = { text: string }
+type NoSuchTopic: http.HttpError = { name: string }
+fn NoSuchTopic.status(self): http.Status { return .NotFound }
+fn NoSuchTopic.code(self): string { return "no_such_topic" }
+
+fn known(name: string): Result<string, NoSuchTopic> {
+  return if name == "news" { Ok(name) } else { Err(NoSuchTopic { name }) }
+}
+
+fn main(): Result<void> {
+  let everyone = Atom.new(List.empty<Channel<Note>>())
+  return http.api()
+    .post<Body = Note>("/say", req => {
+      everyone.update(all => all.filter(c => c.sendOrClose(req.body)))
+      return Ok("sent")
+    })
+    .eventStream<Event = Note>("/events", (req, stream) => {
+      let inbox: Channel<Note> = Channel.bounded(16)
+      everyone.update(all => all.add(inbox))
+      defer everyone.update(all => all.filter(c => c != inbox))
+      while true {
+        match inbox.recvWithin(Duration.seconds(15)) {
+          .Item(note) => stream.send(note, event: "note")
+          .TimedOut => stream.comment("still here")
+          .Closed => return Ok()
+        }
+      }
+    })
+    .group("Topics", prefix: "/topics") { g => g
+      .eventStream<Path = Topic>("/:name", (req, stream) => {
+        let topic = try known(req.path.name) // a 404, as nothing's been sent
+        stream.send("about ${topic}")
+        return Ok()
+      })
+    }
+    .listen("127.0.0.1", 8080)
+}

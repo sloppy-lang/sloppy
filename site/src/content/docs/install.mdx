@@ -1,0 +1,98 @@
+---
+title: Install
+group: Start
+order: 2
+---
+
+There are no prebuilt binaries yet, so Sloppy is built from source. It runs on Linux, on x86-64 and ARM64, and on Apple Silicon Macs. The Mac is tried by hand, less often than Linux, and some of Gooey doesn't work there. There's no Windows version.
+
+## What building it needs
+
+- [Odin](https://odin-lang.org) `dev-2026-10` or newer. `install.sh` checks.
+- A C compiler: `clang`, or `gcc` with `SLOPPY_CC=gcc`. The compiler builds every program with it, and `cc` should name one too. `SLOPPY_CC` can be a command with arguments, as in `SLOPPY_CC="zig 0.15.2 cc"`.
+- `bash`, `git`, `curl`, `tar`, `unzip`, `make`, `ar` and `strip`, and `openssl` or `python3` to check what's fetched.
+- The network, the first time. SQLite and PostgreSQL's parser are fetched at pinned versions and built into the compiler, which checks queries with them. That takes a few minutes, and only happens again when a pinned version changes.
+
+On a Mac, `xcode-select --install` gives the C compiler and the SDK, and Homebrew has Odin. Gooey needs Homebrew's `llvm` first on the `PATH`, as Apple's clang may not have `#embed`.
+
+## Steps
+
+<Clone />
+
+That builds the compiler and puts `sloppy` in `~/.local/bin`, or in the directory `SLOPPY_BIN` names. The one installed before is only replaced once the new one has built and runs. If the directory isn't on your `PATH`, it says so.
+
+## Check it worked
+
+```sh
+sloppy version
+```
+
+That prints the version and, from a git checkout, the commit it was built from. Then put this in `hello.slop`:
+
+```slop
+fn main() {
+  print("hello")
+}
+```
+
+```sh
+sloppy run hello.slop
+```
+
+## What a program needs
+
+A plain program needs only the C compiler to build, and only libc to run. That covers HTTP without TLS, JSON, compression and most of the library.
+
+A few parts link a library of the system's. The compiler finds it with `pkg-config`, or with `pkgconf`, which gives the same command. Building needs that library's development package, and running needs the library itself, unless the program was built with `--static`.
+
+| | SQLite | PostgreSQL | TLS and signing | Gooey |
+|---|---|---|---|---|
+| Used by | `schema sqlite`, `Db.open` | `schema`, `Db.connect` | `http.tlsFiles`, `fetch.systemCerts`, `net.systemCerts`, and `crypto`'s signatures, AES-GCM and Argon2id, which `jwt` uses | `import std/gooey` |
+| `pkg-config` names | `sqlite3` | `libpq`, from PostgreSQL 14 or newer | `openssl`, `libcrypto` | `sdl3` 3.4 or newer, `sdl3-ttf`, and on Linux `wayland-client` and `wayland-protocols` |
+| Arch | `sqlite` | `postgresql-libs` | `openssl` | `sdl3 sdl3_ttf wayland wayland-protocols` |
+| Debian, Ubuntu | `libsqlite3-dev` | `libpq-dev` | `libssl-dev` | `libsdl3-dev libsdl3-ttf-dev libwayland-dev libwayland-bin wayland-protocols` |
+| Fedora | `sqlite-devel` | `libpq-devel` | `openssl-devel` | `SDL3-devel SDL3_ttf-devel wayland-devel wayland-protocols-devel` |
+| Alpine | `sqlite-dev` | `libpq-dev` | `openssl-dev` | `sdl3-dev sdl3_ttf-dev wayland-dev wayland-protocols` |
+| Homebrew | in the SDK | `libpq` | `openssl@3` | `sdl3 sdl3_ttf` |
+
+Gooey needs SDL 3.4 or newer, and a distribution's package may be older, so check what `pkg-config --modversion sdl3` says. Gooey on Linux also runs `wayland-scanner` as it builds, and embeds its fonts with C23's `#embed`, so it needs clang 19 or GCC 15, or newer. On a Mac, Homebrew keeps `libpq` and `openssl@3` out of the usual place. Their `lib/pkgconfig` directories go on `PKG_CONFIG_PATH`, as in `export PKG_CONFIG_PATH="$(brew --prefix openssl@3)/lib/pkgconfig:$PKG_CONFIG_PATH"`. macOS's own OpenSSL is LibreSSL, which isn't found. `crypto.hashPassword` and the rest of Argon2id need OpenSSL 3.2 or newer.
+
+## One file with everything in it
+
+```sh
+sloppy build --release --static -o app app.slop
+```
+
+`--static` puts everything in the one file, libc too, so it runs with nothing around it, as in an empty container. It's for Linux only, and needs the static version of each library the program links: on Alpine, `sqlite-static` and `openssl-libs-static` beside the packages above. The `Dockerfile` at the top of the repository makes an Alpine image with the compiler, gcc and those libraries:
+
+```sh
+docker build -t sloppy-build:0 .
+docker run --rm -v "$PWD:/src" sloppy-build:0 sloppy build --release --static -o app app.slop
+```
+
+In the image the program runs in:
+
+- It can be `FROM scratch`, with only the `--static` binary in it. Give `USER` as numbers, as in `USER 65534:65534`, as there's no `/etc/passwd`.
+- An empty image has no CA certificates. Copy `/etc/ssl/cert.pem` from the build image for `fetch.systemCerts()` or PostgreSQL's `sslrootcert=system`, or point `fetch.caFile` or `sslrootcert` at a mounted file.
+- An empty image has no time zone files, so `TimeZone.system()` is UTC and `TimeZone.of` fails. Copy `/usr/share/zoneinfo` from the build image, or only the zones needed. `TZDIR` also works there.
+- The program is PID 1, where an unhandled signal is ignored. A server and a queue worker handle SIGTERM. Any other program has to call `program.waitForStop`, or `docker stop` waits its full 10 seconds.
+
+`sloppy build --release --target T` cross-compiles with `zig cc`, for `aarch64-macos`, `aarch64-linux-musl` or `x86_64-linux-musl`. A musl target gives one static file, and a Mac program comes out signed. `--target` refuses a program that links a library through pkg-config: Gooey, TLS and the databases. Build those on the machine they're for. There's no Windows target.
+
+## Upgrade
+
+In the checkout:
+
+```sh
+git pull
+./install.sh
+```
+
+## Uninstall
+
+```sh
+rm ~/.local/bin/sloppy
+rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/sloppy"
+```
+
+Use `$SLOPPY_BIN/sloppy` in place of the first if it was installed there. The second is the [build cache](/docs/tools#the-cache). The checkout can go too: it holds the compiler built in `compiler/build` and the fetched libraries in `compiler/sql/lib`.

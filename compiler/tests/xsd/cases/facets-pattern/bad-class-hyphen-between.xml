@@ -1,0 +1,4 @@
+<!-- wrong: class-hyphen: b: the hyphen is escaped, so the class is three characters and not a range -->
+<root>
+  <class-hyphen>b</class-hyphen>
+</root>

@@ -1,0 +1,4 @@
+<!-- wrong: not-collapsed: two spaces between the words, and a string is matched as written -->
+<root>
+  <not-collapsed>hello  world</not-collapsed>
+</root>

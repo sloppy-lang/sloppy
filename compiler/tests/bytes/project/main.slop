@@ -1,0 +1,126 @@
+// `Bytes` across the C boundary from a package: lent going in, made by C coming out, empty, with 0 bytes in the middle, large, on the blocking pool while
+// the task that lent them is cancelled, and C that breaks the rules. `../test.sh` runs it under ASan with leak checking and in --release, and with `middle`
+// or `keep` for what can't be caught in the same process.
+import blob { blob_sum, blob_length_or, blob_reversed, blob_filled, blob_unless_empty, blob_kept, blob_grown, blob_nothing, blob_slow_sum, blob_slow_reversed }
+import blob { blob_twice, blob_lent_back, blob_too_long, blob_from_the_middle, blob_keep, blob_kept_sum, blob_text_length }
+import blob { blob_malloced, blob_page_start, blob_freed, blob_grown_away, blob_many }
+import std/resilience { withTimeout }
+import std/tasks { catchPanic }
+
+fn said<T>(f: mutable fn(): T): string {
+  return match catchPanic(f) {
+    Ok(_) => "no panic"
+    Err(e) => e.message()
+  }
+}
+
+// What a task that only waits saw while `work` ran, so a call on the pool is seen to leave the thread to it.
+fn ticksDuring(work: fn()): int {
+  let done: Channel<int> = Channel.bounded(1)
+  let ticks: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      var count = 0
+      while done.recvWithin(Duration.millis(5)) is .TimedOut { count += 1 }
+      ticks.send(count)
+    })
+    s.spawn(() => {
+      work()
+      done.close()
+    })
+  }
+  return ticks.recv() ?? -1
+}
+
+fn main(args: List<string>) {
+  if args.first() == Some("middle") {
+    let _ = blob_from_the_middle()
+    return
+  }
+  if args.first() == Some("keep") {
+    blob_keep(blob_filled(1, 1000))
+    print("${blob_kept_sum()}")
+    return
+  }
+
+  let some = Bytes.new([1, 0, 2, 255])
+  print("${blob_sum(some)} ${blob_reversed(some) == Bytes.new([255, 2, 0, 1])}") // expect: 258 true
+  print("${blob_sum("a\0b".toBytes())} ${blob_reversed("a\0b".toBytes()).length}") // expect: 195 3
+
+  let empty = Bytes.new([])
+  print("${blob_sum(empty)} ${blob_reversed(empty).length} ${blob_unless_empty(empty).isNone()}") // expect: 0 0 true
+  print("${blob_filled(9, 0).length} ${blob_unless_empty(some) == Some(some)}") // expect: 0 true
+  print("${blob_length_or(None, -1)} ${blob_length_or(some, -1)} ${blob_length_or(Some(empty), -1)}") // expect: -1 4 0
+
+  // 64 MiB each way.
+  let big = blob_filled(7, 64 << 20)
+  let back = blob_reversed(big)
+  print("${big.length} ${blob_sum(back) == 7 * (64 << 20)} ${back.at(0)} ${back.at(back.length - 1)}") // expect: 67108864 true 7 7
+
+  // Room that's mostly unused is given back, and what's in it stays.
+  let wide = blob_filled(5, 100000)
+  let kept = blob_kept(wide, 10)
+  print("${kept.length} ${blob_sum(kept)} ${blob_kept(some, 3) == Bytes.new([1, 0, 2])}") // expect: 10 50 true
+  let grown = blob_grown(100000)
+  print("${grown.length} ${grown.at(99999)} ${grown.at(250)} ${grown.at(251)}") // expect: 100000 101 250 0
+  // A thousand rooms out with C at once, which it gives back but for the last.
+  print("${blob_many(1000).at(0)} ${blob_many(1).at(0)}") // expect: 231 0
+
+  // A `MutBytes` frozen without a copy, read as text and lent to C as a string, which ends at the 0 that every string has after it.
+  let typed = MutBytes.empty()
+  typed.pushAll("abc".toBytes())
+  print("${blob_text_length(typed.freeze().toText() ?? "")}") // expect: 3
+
+  // As values, converted the same way.
+  print("${[some, empty, big].map(blob_sum)[0]} ${[some].map(blob_reversed)[0].at(0)}") // expect: 258 255
+
+  // On the pool, while another task carries on.
+  let ticks = ticksDuring(() => {
+    let reversed = blob_slow_reversed(some, 100)
+    let sum = blob_slow_sum(big, 100)
+    print("${reversed == Bytes.new([255, 2, 0, 1])} ${sum == 7 * (64 << 20)}")
+  }) // expect: true true
+  print("${ticks >= 10}") // expect: true
+
+  // Given up on while C still reads what it was lent, which only this task holds: C reads it after it's been given up on, and it's still there.
+  let late = withTimeout(Duration.millis(20), () => {
+    let mine = blob_filled(3, 1 << 20)
+    let sum = blob_slow_sum(mine, 200)
+    sleep(Duration.millis(1))
+    print("not reached ${sum}")
+  })
+  print("${late.isErr()}") // expect: true
+  scope s {
+    s.spawn(() => {
+      let mine = blob_filled(4, 1 << 20)
+      let back = blob_slow_reversed(mine, 200)
+      sleep(Duration.millis(1))
+      print("not reached ${back.length}")
+    })
+    sleep(Duration.millis(20))
+    s.cancel()
+  }
+  print("cancelled") // expect: cancelled
+
+  // C that breaks the rules is stopped where it returns.
+  print(said(() => blob_nothing())) // expect: blob_nothing returned NULL, but its `extern` declaration doesn't say it can be empty
+  let first = blob_twice()
+  print("${first.toText() ?? ""}") // expect: abc
+  print(said(() => blob_twice())) // expect: `blob_twice` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
+  print(said(() => blob_lent_back(some.slice(1)))) // expect: `blob_lent_back` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
+  print(said(() => blob_too_long())) // expect: `blob_too_long` returned 8 bytes from room for 4
+  print("${first.length}") // expect: 3
+
+  // None of these is room, and nothing at them is read to find that out, though what's just before some of them isn't mapped.
+  print(said(() => blob_malloced(16))) // expect: `blob_malloced` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
+  print(said(() => blob_malloced(1 << 20))) // expect: `blob_malloced` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
+  print(said(() => blob_page_start())) // expect: `blob_page_start` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
+  let large = MutBytes.empty()
+  large.pushAll(blob_filled(6, 1 << 20))
+  let frozen = large.freeze()
+  print(said(() => blob_lent_back(frozen))) // expect: `blob_lent_back` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
+  print(said(() => blob_freed(8))) // expect: `blob_freed` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
+  print(said(() => blob_freed(100000))) // expect: `blob_freed` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
+  print(said(() => blob_grown_away())) // expect: `blob_grown_away` returned bytes that `sl_bytes_alloc` didn't make, or that were already returned, freed or grown
+  print("${frozen.length}") // expect: 1048576
+}

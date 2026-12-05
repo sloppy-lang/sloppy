@@ -1,0 +1,35 @@
+---
+title: JSON in SQL
+group: SQL
+order: 4
+---
+
+A query can build JSON, and a column can hold it. Either way the compiler infers what's inside, so a row has a list or a record where it would otherwise have text.
+
+## JSON a query builds
+
+<Sample file="json_built.slop" />
+
+`json_group_array(json_object('title', b.title, 'year', b.year))` is a `List<{ title: string, year: int? }>` in the row. The keys are the query's, and each value has its column's type. So `year` is an `int?`, because the column can be null.
+
+That's one query for authors with their books. An author with no books has an empty list.
+
+It goes as deep as the query does: `json_array` is a tuple, `json_group_object` a `Map`, and nested ones are decoded too. `db.sql<Author> { ... }` puts the rows into the program's own record, whose `books` is a list of another.
+
+On PostgreSQL the same thing is written `json_agg` and `json_build_object`.
+
+## Keeping it as text
+
+A program that only passes the JSON along doesn't need it decoded. A cast keeps it a `string`, as the last line above shows: `cast(... as text)` on SQLite, and `::text` on PostgreSQL.
+
+## A column of JSON
+
+<Sample file="json_column.slop" />
+
+`column books.details: Details` declares the type of the text in that column. A query that selects it gets a `Details`, and a `Details` can be passed as a parameter. Any type that can be encoded as JSON will do, and [On the wire](/docs/wire) says which those are.
+
+What's stored is decoded as JSON is anywhere else, so a field with a default can be missing. Beowulf's document has no tags, and it's decoded with `[]`.
+
+Nothing checks what's already in the table. A row that doesn't fit fails the query that reads it, listing every problem, and the rows that did fit aren't returned either. The last query above shows this, after an `update` wrote a document by hand. To keep such rows out, add a `check` to the schema or write only through the type.
+
+The database merges a [change](/docs/views#a-record-in-a-column-and-a-version) to a record in such a column.

@@ -1,0 +1,3 @@
+<root xmlns="urn:example:located" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="urn:example:located a.xsd urn:example:other b.xsd" xsi:noNamespaceSchemaLocation="c.xsd">
+  <child xsi:schemaLocation="urn:example:third d.xsd" xsi:type="xs:string" xmlns:xs="http://www.w3.org/2001/XMLSchema">text</child>
+</root>

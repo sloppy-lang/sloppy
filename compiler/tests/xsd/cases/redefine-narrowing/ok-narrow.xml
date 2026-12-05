@@ -1,0 +1,1 @@
+<n:customer xmlns:n="urn:example:narrow" level="3"><contact kind="home"><phone>1</phone><phone>2</phone></contact><city>Oslo</city><country>NO</country></n:customer>

@@ -1,0 +1,15 @@
+// A record that leaves out what its schema requires isn't what an operation takes for its body, so this mustn't build. `test.sh` checks
+// that it doesn't, and why. `tests/run/openapi_client_required.slop` is what does.
+import std/fetch
+import std/openapi
+
+let api = openapi.client("../run/openapi_client_required.json")
+
+fn send(shop: api.Api): Result<api.Shape, api.Failed> {
+  return shop.addShape(api.Shape { name: "sun" })
+}
+
+fn main() {
+  let shop = api.Api { client: fetch.client(), base: "http://127.0.0.1:1" }
+  print("${send(shop).isOk()}")
+}

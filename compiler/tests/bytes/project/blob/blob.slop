@@ -1,0 +1,27 @@
+// `Bytes` to and from a package's own C, both ways, on the blocking pool too.
+link "blob.c"
+
+extern "blob.h" {
+  pub fn blob_sum(data: Bytes): int
+  pub fn blob_length_or(data: Bytes?, none: int): int
+  pub fn blob_reversed(data: Bytes): Bytes
+  pub fn blob_filled(byte: int, count: int): Bytes
+  pub fn blob_unless_empty(data: Bytes): Bytes?
+  pub fn blob_kept(data: Bytes, keep: int): Bytes
+  pub fn blob_grown(count: int): Bytes
+  pub fn blob_many(count: int): Bytes
+  pub fn blob_nothing(): Bytes
+  pub blocking fn blob_slow_sum(data: Bytes, ms: int): int
+  pub blocking fn blob_slow_reversed(data: Bytes, ms: int): Bytes
+  pub fn blob_twice(): Bytes
+  pub fn blob_lent_back(data: Bytes): Bytes
+  pub fn blob_too_long(): Bytes
+  pub fn blob_from_the_middle(): Bytes
+  pub fn blob_malloced(size: int): Bytes
+  pub fn blob_page_start(): Bytes
+  pub fn blob_freed(size: int): Bytes
+  pub fn blob_grown_away(): Bytes
+  pub fn blob_keep(data: Bytes)
+  pub fn blob_kept_sum(): int
+  pub fn blob_text_length(text: string): int
+}

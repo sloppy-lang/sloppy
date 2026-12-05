@@ -1,0 +1,4 @@
+<!-- wrong: where: the scheme in capitals, and URIs are compared character by character -->
+<root xmlns:x="urn:example:a">
+  <where>HTTP://example.com/a</where>
+</root>

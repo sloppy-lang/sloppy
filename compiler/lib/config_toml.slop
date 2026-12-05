@@ -1,0 +1,10 @@
+// What's different about `config` in a program that imports `toml`: a settings file whose name ends in `.toml` is read as TOML, into the same type, with
+// the same profiles, environment and reporting. It goes on the end of `config.slop`, after `config_yaml.slop` if that's there too. A program without
+// `toml` has none of it.
+import std/toml
+import std/collections { MutMap }
+
+fn layer(path: string, text: string, shape: __Shape, types: __Types, lines: MutMap<string, string>): Result<__Wire, string> {
+  if !path.endsWith(".toml") { return previous(path, text, shape, types, lines) }
+  return toml.__settings(text, path, lines)
+}

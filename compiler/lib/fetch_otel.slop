@@ -1,0 +1,71 @@
+// What's different about `fetch` in a program that imports `otel`. It goes on the end of `fetch.slop`, where a repeated definition replaces the earlier one and
+// `previous` calls the one it replaced. It only gives `otel` a hook: `otel` gets a function that sends the request with a given `traceparent` and reports the
+// outcome. `onFinish` is too late for this, since the request has gone by then.
+import std/tasks { TaskLocal }
+
+pub type __Sent = {
+  status: int, // or -1 if there was none
+  failure: string, // what went wrong, short enough to count by, or empty if nothing did
+  why: string, // the same, in words, if there are any
+  protocol: string, // the HTTP version of the response, as `2` or `1.1`, or empty if there was none
+}
+
+pub let __AROUND: TaskLocal<fn(string, string, string, int, mutable fn(string): __Sent)> = TaskLocal { name: "fetch.around" }
+
+extern "fetch.h" {
+  fn sl_fetch_method(call: FetchCall): string
+}
+
+fn failureName(kind: int): string {
+  return match kind {
+    1 => "invalid_request"
+    2 => "name_resolution"
+    3 => "connection_refused"
+    4 => "unreachable"
+    5 | 6 => "timeout"
+    7 => "tls"
+    8 => "bad_response"
+    9 | 10 => "too_large"
+    _ => "closed"
+  }
+}
+
+// A declined WebSocket has an answer like any other request. It's `Declined` only to whoever is waiting for the socket.
+fn sentOf(call: FetchCall): __Sent {
+  let kind = sl_fetch_kind(call)
+  if kind == 0 || kind == 12 { return __Sent { status: sl_fetch_status(call), failure: "", why: "", protocol: (protocolOf(call) ?? "").replace("HTTP/", "") } }
+  return __Sent { status: -1, failure: failureName(kind), why: sl_fetch_why(call), protocol: "" }
+}
+
+fn carrying(call: FetchCall, traceparent: string) {
+  if !traceparent.isEmpty() { sl_fetch_add_header(call, "traceparent", traceparent, ifAbsent: true) }
+}
+
+fn sl_fetch_run(call: FetchCall, tls: int, body: string, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int) {
+  let around = __AROUND.get() else { return previous(call, tls, body, connectMs, totalMs, maxHead, maxBody, maxIdle, idleMs) }
+  around(sl_fetch_method(call), sl_fetch_shown_url(call), sl_fetch_host(call), sl_fetch_port(call), traceparent => {
+    carrying(call, traceparent)
+    previous(call, tls, body, connectMs, totalMs, maxHead, maxBody, maxIdle, idleMs)
+    return sentOf(call)
+  })
+}
+
+// A body made a piece at a time: its span covers the pieces being made and sent, as it would a body being sent from memory.
+fn sl_fetch_pieces(call: FetchCall, tls: int, make: fn(Pieces): Result<void, string>, length: int, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int) {
+  let around = __AROUND.get() else { return previous(call, tls, make, length, connectMs, totalMs, maxHead, maxBody, maxIdle, idleMs) }
+  around(sl_fetch_method(call), sl_fetch_shown_url(call), sl_fetch_host(call), sl_fetch_port(call), traceparent => {
+    carrying(call, traceparent)
+    previous(call, tls, make, length, connectMs, totalMs, maxHead, maxBody, maxIdle, idleMs)
+    return sentOf(call)
+  })
+}
+
+// Its span covers only the handshake, as a stream's covers only its head.
+fn sl_fetch_ws_open(call: FetchCall, tls: int, protocols: string, connectMs: int, totalMs: int, maxHead: int, maxMessage: int) {
+  let around = __AROUND.get() else { return previous(call, tls, protocols, connectMs, totalMs, maxHead, maxMessage) }
+  around(sl_fetch_method(call), sl_fetch_shown_url(call), sl_fetch_host(call), sl_fetch_port(call), traceparent => {
+    carrying(call, traceparent)
+    previous(call, tls, protocols, connectMs, totalMs, maxHead, maxMessage)
+    return sentOf(call)
+  })
+}

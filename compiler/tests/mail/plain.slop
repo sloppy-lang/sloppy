@@ -1,0 +1,8 @@
+// A program that sends mail with no TLS, as to a relay on this machine, which tests/mail/test.sh builds to see that it links no OpenSSL.
+import std/mail
+
+fn main(): Result<void, mail.Failure> {
+  let relay = mail.client("127.0.0.1", security: .Plain, port: 2525)
+  let _ = try relay.send(mail.Message { from: mail.Address("app@example.com"), to: [mail.Address("ops@example.com")], subject: "Hi", text: "Hello" })
+  return Ok()
+}

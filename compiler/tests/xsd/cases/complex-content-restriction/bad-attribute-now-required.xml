@@ -1,0 +1,2 @@
+<!-- wrong: priority is missing, and the restriction makes it required -->
+<single><to>Bergen</to><item>a</item></single>

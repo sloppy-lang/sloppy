@@ -1,0 +1,4 @@
+<!-- wrong: vehicle has no xsi:type, and its declared type is abstract -->
+<garage>
+  <vehicle><wheels>4</wheels></vehicle>
+</garage>

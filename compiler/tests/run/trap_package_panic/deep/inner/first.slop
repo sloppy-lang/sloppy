@@ -1,0 +1,2 @@
+// Sorted before the file that panics, so that one can't be named by accident.
+fn unused(): int { return 1 }

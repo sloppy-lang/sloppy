@@ -1,0 +1,30 @@
+// A record that holds an `Option`, a `Result` or a union of itself, where the program reaches that type before the record: the record is defined in the
+// middle of defining it, and its drop still has to release that field. Leak checking finds any it doesn't.
+type Node = { name: string, next: Node? }
+type Step = { name: string, after: Result<Step, string> }
+type Link = { name: string, to: Link | int }
+
+fn chain(): Node? {
+  return Some(Node { name: "a", next: Some(Node { name: "b", next: None }) })
+}
+
+fn steps(): Result<Step, string> {
+  return Ok(Step { name: "one", after: Ok(Step { name: "two", after: Err("end") }) })
+}
+
+fn link(): Link | int {
+  return Link { name: "x", to: Link { name: "y", to: 0 } }
+}
+
+fn main() {
+  let n = chain()
+  print("${n?.name ?? "-"} ${n?.next?.name ?? "-"}") // expect: a b
+  let s = steps()
+  if let first = s {
+    print("${first.name}") // expect: one
+  }
+  match link() {
+    l: Link => print("${l.name}") // expect: x
+    _ => print("none")
+  }
+}

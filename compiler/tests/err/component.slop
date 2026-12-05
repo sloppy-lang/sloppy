@@ -1,0 +1,47 @@
+// Components and trailing blocks.
+component Pressed(): bool {
+  return true
+}
+
+component Plain() {
+  let _ = Pressed()
+  Pressed() // error: ignoring it would ignore what the user did
+}
+
+type Thing = { x: int }
+
+component Thing.method() { // error: a component can't be a method
+}
+
+fn outside() {
+  Plain() // error: can only be called from another component or a closure
+}
+
+fn inClosure(): mutable fn() {
+  return () => Plain()
+}
+
+fn noParams() {
+}
+
+fn takesInt(value: int) {
+}
+
+fn takesBlock(a: int, f: mutable fn()) {
+  f()
+}
+
+fn blocks() {
+  noParams() { print("x") } // error: doesn't take a block
+  takesInt() { print("x") } // error `{`: A block goes to a parameter that's a function, and `takesInt` has none
+  takesBlock(1, () => print("a")) { print("b") } // error: takes 2 arguments
+  let n = int(1.0) { print("x") } // error: is a conversion, so it doesn't take a block
+}
+
+fn hex() {
+  let a: u8 = 0x1FF // error: 0x1FF doesn't fit in `u8`
+  let b = 0x // error: `0x` needs at least one digit
+  let c = 0x1_0000_0000_0000_0000 // error: doesn't fit in `int`
+  let d: u8 = -0x1 // error: doesn't fit in `u8`
+  let e = 0x8000000000000000 // error: doesn't fit in `int`
+}

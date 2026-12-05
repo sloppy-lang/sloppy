@@ -1,0 +1,9 @@
+// What needs no OpenSSL: a hash, a key derived from a secret, and a UUID. test.sh checks this links no libcrypto.
+import std/crypto
+import std/format { Redacted }
+import std/uuid { Uuid }
+
+fn main() {
+  let key = crypto.hkdfSha256(Redacted.new("secret"), 32, info: "cookies")
+  print("${crypto.sha256("abc").toBase64(url: true, padding: false)} ${key.length} ${Uuid.v7().version()}") // expect: ungWv48Bz-pBQUDeXa4iI7ADYaOWF3qctBD_YfIAFa0 32 7
+}

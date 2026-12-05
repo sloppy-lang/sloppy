@@ -1,0 +1,23 @@
+// A method can take more than an interface's says, as `int.toString` takes `radix:`, if each has a default written out: a call through the interface
+// doesn't know whose method it is, so it can't work anything out for it.
+interface Shown for int { fn toString(self): string }
+
+let BASE = 10
+
+type Plain: Shown = { n: int }
+fn Plain.toString(self, radix: int = 10, upper: bool = false): string { return if upper { "N" } else { "${self.n}/${radix}" } }
+
+type Needs = { n: int }
+fn Needs.toString(self, radix: int): string { return "${self.n}/${radix}" }
+
+type Worked = { n: int }
+fn Worked.toString(self, radix: int = BASE): string { return "${self.n}/${radix}" }
+
+fn shown<T: Shown>(value: T): string { return value.toString() }
+
+fn main() {
+  let fine: List<Shown> = [Plain { n: 1 }, 5]
+  print("${fine.length} ${shown(Plain { n: 2 })}")
+  let _: List<Shown> = [Needs { n: 1 }] // error: its `toString` takes different parameters
+  print(shown(Worked { n: 1 })) // error: its `toString` takes `radix`, whose default isn't a number or `true` or `false`, so a call through `Shown` can't be given it
+}

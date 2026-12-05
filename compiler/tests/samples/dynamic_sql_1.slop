@@ -1,0 +1,23 @@
+import std/dynamicsql
+import std/sql { Db }
+import std/env
+
+fn main(): Result<void, dynamicsql.Failure> {
+  let db = Db.connect(env.get("DATABASE_URL") ?? "") ?? panic("no database")
+
+  let q = dynamicsql.unchecked(db, "select id, note from orders where site = $1", params: ["7"])
+  defer q.close()
+  while let step = try q.next() {
+    match step {
+      .Columns(columns) => print(columns.map(c => "${c.name}: ${c.typeName}").join(", "))
+      .Rows(batch) => {
+        for row in 0..batch.rows {
+          print("${batch.text(row, 0) ?? "null"} ${batch.text(row, 1) ?? "null"}")
+        }
+      }
+      .Copy(piece) => print("${piece.length} bytes")
+      .Finished { tag, affected } => print("${tag} ${affected}")
+    }
+  }
+  return Ok()
+}

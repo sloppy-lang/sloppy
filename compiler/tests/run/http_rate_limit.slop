@@ -1,0 +1,78 @@
+// Rate limits on routes, over a real socket: each client's calls count together across the routes after `rateLimit`, a call over the limit is a 429 that says
+// when to come back, and the key can be the address a proxy saw or anything else in the request.
+import std/http
+import std/resilience
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+
+// The status line, then the headers this test is about, then the body.
+fn shown(reply: string): string {
+  let parts = reply.splitOnce("\r\n\r\n") ?? (reply, "")
+  let lines = parts[0].split("\r\n")
+  let kept = lines.drop(1).filter(line => line.startsWith("Retry-After:") || line.startsWith("RateLimit"))
+  let all = [lines[0].stripPrefix("HTTP/1.1 ") ?? lines[0]].concat(kept)
+  return (if parts[1].isEmpty() { all } else { all.add(parts[1]) }).join(" | ")
+}
+
+fn send(port: int, method: string, path: string, headers: List<string> = []): string {
+  let lines = ["${method} ${path} HTTP/1.1"].concat(headers).concat(["Host: api.test", "Connection: close", "Content-Length: 0"]).join("\r\n")
+  return shown(client_exchange(port, "${lines}\r\n\r\n"))
+}
+
+fn main() {
+  let shared = resilience.keyedLimiter("api", rate: 2, per: Duration.minutes(1))
+  let perUser = resilience.keyedLimiter("users", rate: 1, per: Duration.minutes(1))
+  let proxied = resilience.keyedLimiter("proxied", rate: 1, per: Duration.minutes(1))
+  let api = http.api()
+    .get("/open", _ => Ok("open"))
+    .group("Limited", prefix: "/limited") { g => g
+      .rateLimit(shared)
+      .get("/a", req => Ok(req.request.clientAddress() ?? "none"))
+      .post("/b", _ => Ok("b"))
+    }
+    // The group's limit ended with it.
+    .get("/after", _ => Ok("after"))
+    .group("Users", prefix: "/users") { g => g
+      .rateLimit(perUser, key: req => req.header("X-User") ?? "")
+      .get("/me", _ => Ok("me"))
+    }
+    .group("Proxied", prefix: "/proxied") { g => g
+      .rateLimit(proxied, key: req => req.clientAddress(proxies: 1) ?? "")
+      .get("/", req => Ok(req.request.clientAddress(proxies: 1) ?? "none"))
+    }
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  let port = server.port
+  scope s {
+    s.spawn(() => {
+      defer server.stop()
+      // Two calls a minute, counted together over the group's routes, and the third is refused.
+      print(send(port, "GET", "/limited/a")) // expect: 200 OK | "127.0.0.1"
+      print(send(port, "POST", "/limited/b")) // expect: 200 OK | "b"
+      print(send(port, "GET", "/limited/a")) // expect: 429 Too Many Requests | Retry-After: 30 | RateLimit: "api";r=0;t=30 | {"type":"about:blank","title":"Too Many Requests","status":429,"code":"too_many_requests","detail":"this client has sent too many requests: the next can go in 30 s"}
+      // Routes outside the group don't count and aren't limited.
+      print(send(port, "GET", "/after")) // expect: 200 OK | "after"
+      print(send(port, "GET", "/open")) // expect: 200 OK | "open"
+      // Keyed by a header: each user has their own.
+      print(send(port, "GET", "/users/me", headers: ["X-User: ann"]).slice(0, to: 6)) // expect: 200 OK
+      print(send(port, "GET", "/users/me", headers: ["X-User: bob"]).slice(0, to: 6)) // expect: 200 OK
+      print(send(port, "GET", "/users/me", headers: ["X-User: ann"]).slice(0, to: 21)) // expect: 429 Too Many Requests
+      // Behind one proxy, the last address in `X-Forwarded-For` is the client, whatever the client wrote before it.
+      print(send(port, "GET", "/proxied", headers: ["X-Forwarded-For: 10.0.0.1, 198.51.100.7"])) // expect: 200 OK | "198.51.100.7"
+      print(send(port, "GET", "/proxied", headers: ["X-Forwarded-For: 198.51.100.8"])) // expect: 200 OK | "198.51.100.8"
+      print(send(port, "GET", "/proxied", headers: ["X-Forwarded-For: 198.51.100.8", "X-Forwarded-For: 198.51.100.7"]).slice(0, to: 21)) // expect: 429 Too Many Requests
+    })
+    api.serve(server)
+  }
+
+  // A refusal goes through `errors` like any other, and keeps its status and headers. With no connection, there's no address.
+  let once = resilience.keyedLimiter("once", rate: 1, per: Duration.hours(1))
+  let own = http.app().errors(status => http.status(status, "no: ${status.code}")).rateLimit(once).get("/x", req => req.clientAddress() ?? "none")
+  print(own.handle(http.request("GET", "/x")).body) // expect: none
+  let refused = own.handle(http.request("GET", "/x"))
+  print("${refused.status.code} ${refused.body} ${refused.headers.value.contains("Retry-After: 3600\r\n")}") // expect: 429 no: 429 true
+  print(debug(http.request("GET", "/", headers: [http.Header { name: "X-Forwarded-For", value: "a, b" }]).clientAddress(proxies: 3))) // expect: None
+}

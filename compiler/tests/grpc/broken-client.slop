@@ -1,0 +1,8 @@
+// For test.sh: a .proto that doesn't parse, which the mapper must refuse saying where.
+import std/grpc
+
+pub let broken = grpc.client("cases/broken.proto")
+
+fn main(): Result<void> {
+  return Ok()
+}

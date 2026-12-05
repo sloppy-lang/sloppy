@@ -1,0 +1,4 @@
+<!-- wrong: branches: xcd ends with the second branch, and each branch has to match the whole value -->
+<root>
+  <branches>xcd</branches>
+</root>

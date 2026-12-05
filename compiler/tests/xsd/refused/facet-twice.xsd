@@ -1,0 +1,10 @@
+<!-- Refused: maxLength is given twice in one restriction. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="T">
+    <xs:restriction base="xs:string">
+      <xs:maxLength value="5"/>
+      <xs:maxLength value="4"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root" type="T"/>
+</xs:schema>

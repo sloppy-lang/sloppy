@@ -1,0 +1,38 @@
+// What `tests/tls/test.sh` runs: certificate, key, workers, how long a request has, how many connections it can have, and how long a stop can take.
+import std/http
+import std/io { stdout }
+
+link "../run/support/workers.c"
+
+extern "../run/support/workers.h" {
+  fn workers_thread(): int
+}
+
+fn main(args: List<string>): Result<void> {
+  let workers = args[2].toInt() ?? 1
+  let timeout = args[3].toInt() ?? 10000
+  let connections = args[4].toInt() ?? 4096
+  let drain = args[5].toInt() ?? 5000
+  let server = try http.bind("127.0.0.1", 0, workers: workers, tls: http.tlsFiles(args[0], args[1]))
+  print("port ${server.port}")
+  stdout.flush()
+  http.app()
+    .withLimits(
+      http.defaultLimits() with {
+        readTimeout: Duration.millis(timeout),
+        maxConnections: connections,
+        drainTimeout: Duration.millis(drain),
+        maxBody: 8388608,
+      },
+    )
+    .get("/hello", req => "hello over TLS\n")
+    .get("/pid", req => "pid ${workers_thread()}\n")
+    .get("/slow", req => {
+      sleep(Duration.millis(500))
+      return "slow but done\n"
+    })
+    .get("/big", req => "x".repeat(req.queryParam("bytes")?.toInt() ?? 1048576))
+    .post("/echo", req => http.text(req.body()))
+    .serve(server)
+  return Ok()
+}

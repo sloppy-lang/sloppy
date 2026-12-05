@@ -1,0 +1,4 @@
+<!-- wrong: boolean: TRUE in capitals -->
+<root>
+  <boolean>TRUE</boolean>
+</root>

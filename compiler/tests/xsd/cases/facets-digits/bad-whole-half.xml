@@ -1,0 +1,4 @@
+<!-- wrong: whole: one decimal where none is allowed -->
+<root>
+  <whole>5.5</whole>
+</root>

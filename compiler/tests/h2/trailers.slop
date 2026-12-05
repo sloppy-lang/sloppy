@@ -1,0 +1,13 @@
+// `import std/fetch` reading the trailers of a server that isn't Sloppy's, as tests/h2/test.sh runs it against trailers.mjs: `trailers TLSPORT CERT PORT`. Each line
+// it prints is `ok` or `FAILED`, then what.
+import std/fetch
+
+fn main(args: List<string>): Result<void> {
+  let client = fetch.client(tls: fetch.caFile(args.get(1) ?? ""))
+  for (base, protocol) in [("https://localhost:${args.get(0) ?? "0"}", "HTTP/2"), ("http://127.0.0.1:${args.get(2) ?? "0"}", "HTTP/1.1")] {
+    let res = try client.get("${base}/trailers").context("asking over ${protocol}")
+    let good = res.protocol == protocol && res.text() == "node says hi\n" && res.trailers() == [("grpc-status", "0"), ("grpc-message", "from node")]
+    print("${if good { "ok" } else { "FAILED" }} node's trailers over ${protocol}: ${res.protocol} ${res.trailers()}")
+  }
+  return Ok()
+}

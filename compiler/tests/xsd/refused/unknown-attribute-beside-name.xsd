@@ -1,0 +1,4 @@
+<!-- Refused: xs:element has an attribute typ, which is not one it takes. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" typ="xs:string"/>
+</xs:schema>

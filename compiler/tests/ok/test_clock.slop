@@ -1,0 +1,43 @@
+// `time.TestClock` holds the clock still for the test that made it, and only moves it when it's told to.
+import std/time { Instant, Now, TestClock }
+
+let LATER = 1800000000
+
+test "it holds still, and moves when it's told to" {
+  let clock = TestClock.freeze(at: Instant.fromEpochSeconds(LATER))
+  assert Now.instant().epochSeconds() == LATER
+  assert Now.instant() == clock.now()
+  clock.advance(Duration.seconds(30))
+  assert Now.instant().epochSeconds() == LATER + 30
+  clock.advance(Duration.millis(-500))
+  assert Now.instant().epochMillis() == (LATER + 29) * 1000 + 500
+  clock.set(Instant.fromEpochSeconds(0))
+  assert Now.instant().toString() == "1970-01-01T00:00:00Z"
+}
+
+// The test before this one left it at 1970, and each test starts with the system's.
+test "the next test has the system's clock" {
+  assert Now.instant().epochSeconds() > 1700000000
+}
+
+test "every task sees it" {
+  let _ = TestClock.freeze(at: Instant.fromEpochSeconds(LATER))
+  let seen: Channel<int> = Channel.bounded(4)
+  scope s {
+    for _ in 0..4 {
+      s.spawn(() => seen.send(Now.instant().epochSeconds()))
+    }
+    for _ in 0..4 {
+      assert seen.recv() == Some(LATER)
+    }
+  }
+}
+
+test "it's held where it was if it's not told where" {
+  let clock = TestClock.freeze()
+  let at = Now.instant()
+  var spin = 0
+  while spin < 100000 { spin += 1 }
+  assert Now.instant() == at
+  assert clock.now() == at
+}

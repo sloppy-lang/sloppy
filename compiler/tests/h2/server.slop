@@ -1,0 +1,161 @@
+// What tests/h2/test.sh talks to: one app served with HTTP/2 beside HTTP/1.1, on a plain port and a TLS one, which it says. It's told a certificate and key, and
+// how many workers. What its handlers saw is kept for `/said`.
+import std/http
+import std/json
+import std/tasks { Atom }
+import std/env
+import std/program
+
+type Count: Marshal = { started: int, finished: int, gone: int, events: int, cut: int }
+
+fn main(args: List<string>): Result<void> {
+  let cert = args.get(0) ?? ""
+  let key = args.get(1) ?? ""
+  let workers = args.get(2)?.toInt() ?? 1
+  let started = Atom.new(0)
+  let finished = Atom.new(0)
+  let gone = Atom.new(0)
+  let events = Atom.new(0)
+  let cut = Atom.new(0)
+  // The servers, once they're bound, for `/held`.
+  let servers = Atom.new(List.empty<http.Server>())
+  let file = env.get("H2_FILE") ?? "/dev/null"
+  let limits = http.defaultLimits() with {
+    readTimeout: Duration.millis(env.get("READ_TIMEOUT_MS")?.toInt() ?? 10000),
+    maxBody: env.get("MAX_BODY")?.toInt() ?? 1048576,
+    maxHead: env.get("MAX_HEAD")?.toInt() ?? 16384,
+    maxBodiesHeld: env.get("MAX_HELD")?.toInt() ?? 268435456,
+    drainTimeout: Duration.seconds(5),
+  }
+  let app = http.app()
+    .withLimits(limits)
+    // Its body can be past `maxBody`, and it's read as it arrives.
+    .upload("/upload", (req, form) => {
+      var total = 0
+      var count = 0
+      while let part = form.next() ?? None {
+        match part.save() {
+          Ok(saved) => {
+            total += saved.size
+            count += 1
+          }
+          Err(why) => { return why.response() }
+        }
+      }
+      return "parts ${count} bytes ${total}\n"
+    }, limits: http.UploadLimits { maxTotal: 8000000, maxFile: 6000000 })
+    // Bodies read a piece at a time: each piece back as it was read, and how many. `first` and `ms` wait that long before the first read and each after it, so
+    // the client is held back.
+    .receive("/pieces", (req, body) => {
+      let ms = req.queryParam("ms")?.toInt() ?? 0
+      let first = req.queryParam("first")?.toInt() ?? ms
+      let pieces = MutList.empty<Bytes>()
+      while true {
+        let pause = if pieces.length == 0 { first } else { ms }
+        if pause > 0 { sleep(Duration.millis(pause)) }
+        match body.read() {
+          Ok(Some(piece)) => pieces.push(piece)
+          Ok(None) => break
+          Err(why) => {
+            if why is .CutShort { cut.update(n => n + 1) }
+            return why.response()
+          }
+        }
+      }
+      let all = Bytes.join(pieces.freeze())
+      return http.text("") with { bytes: Some(all) }.header("X-Pieces", "${pieces.length}").header("X-Length", "${all.length}")
+    }, limits: http.ReceiveLimits { maxTotal: 50000000 })
+    // One that gives up on a client that stops sending sooner than `readTimeout`.
+    .receive("/stall", (_, body) => {
+      var total = 0
+      while true {
+        match body.read() {
+          Ok(Some(piece)) => total += piece.length
+          Ok(None) => break
+          Err(why) => { return why.response().header("X-Read", "${total}") }
+        }
+      }
+      return "read ${total}\n"
+    }, limits: http.ReceiveLimits { maxTotal: 1000000, wait: Duration.millis(500) })
+    // Both ways at once: an event for each piece as it's read, and one at the end.
+    .duplex("/chat", (_, body, events) => {
+      var count = 0
+      var total = 0
+      while let piece = body.read() ?? None {
+        count += 1
+        total += piece.length
+        events.send("${count}: ${piece.toTextLossy()}")
+      }
+      events.send("end ${count} ${total}")
+    })
+    // Holds its body, read whole, for a while, for the cap on what a connection's streams hold together.
+    .post("/hold", req => {
+      sleep(Duration.millis(req.queryParam("ms")?.toInt() ?? 1000))
+      return "held ${req.bytes.length}\n"
+    })
+    .get("/", req => "hello ${req.header("host") ?? "?"} ${req.queryParam("q") ?? ""}\n")
+    .get("/count", _ => http.json(Count { started: started.get(), finished: finished.get(), gone: gone.get(), events: events.get(), cut: cut.get() }))
+    .post("/echo", req => http.text("") with { bytes: Some(req.bytes) }.header("X-Length", "${req.bytes.length}"))
+    .get("/headers", req => http.text(req.headers().map(h => "${h.name}: ${h.value}").join("\n")))
+    .get("/big", req => {
+      let n = req.queryParam("n")?.toInt() ?? 1000000
+      return http.text("0123456789abcdef".repeat(n / 16))
+    })
+    .get("/slow", req => {
+      started.update(n => n + 1)
+      defer finished.update(n => n + 1)
+      let ms = req.queryParam("ms")?.toInt() ?? 5000
+      return match req.gone.run(() => {
+        sleep(Duration.millis(ms))
+        return Ok("slept ${ms}\n")
+      }) {
+        Ok(text) => text
+        Err(_) => {
+          gone.update(n => n + 1)
+          "gone"
+        }
+      }
+    })
+    .get("/trailers", _ => http.text("with trailers\n").trailer("grpc-status", "0").trailer("grpc-message", "all good"))
+    .get("/trailers-only", _ => http.status(.Ok, "").trailer("grpc-status", "5"))
+    .get("/big-trailers", _ => http.text("big\n").trailer("x-big", "b".repeat(4000)))
+    .get("/file", _ => http.file(file, contentType: "application/octet-stream"))
+    .get("/file-trailers", _ => http.file(file, contentType: "application/octet-stream").trailer("x-done", "yes"))
+    .get("/panic", _ => {
+      panic("on purpose")
+      return "never"
+    })
+    .post("/panic", req => {
+      panic("on purpose, with ${req.bytes.length} bytes")
+      return "never"
+    })
+    // What all the servers hold of request bodies now.
+    .get("/held", _ => "${servers.get().map(server => server.bodiesHeld()).fold(0, (all, n) => all + n)}\n")
+    .get("/cookies", req => http.text(req.header("cookie") ?? "none"))
+    .eventStream("/events", (req, stream) => {
+      events.update(n => n + 1)
+      defer events.update(n => n - 1)
+      let count = req.queryParam("n")?.toInt() ?? 1000000
+      for i in 0..count {
+        stream.send("event ${i}")
+        sleep(Duration.millis(req.queryParam("every")?.toInt() ?? 10))
+      }
+    })
+  let tls = if cert.isEmpty() { None } else { Some(http.tlsFiles(cert, key)) }
+  scope s {
+    let plain = try app.http2(maxStreams: env.get("MAX_STREAMS")?.toInt() ?? 100, maxBuffered: env.get("MAX_BUFFERED")?.toInt() ?? 16777216).start(s, "127.0.0.1", 0, workers: workers)
+    print("port ${plain.port}")
+    servers.update(all => all.add(plain))
+    if let files = tls {
+      let secure = try app.http2(maxStreams: env.get("MAX_STREAMS")?.toInt() ?? 100, maxBuffered: env.get("MAX_BUFFERED")?.toInt() ?? 16777216).start(s, "127.0.0.1", 0, workers: workers, tls: Some(files))
+      print("tlsport ${secure.port}")
+      servers.update(all => all.add(secure))
+    }
+    // And one without HTTP/2, which a client asking for it by prior knowledge can't have.
+    let old = try app.start(s, "127.0.0.1", 0)
+    servers.update(all => all.add(old))
+    print("oldport ${old.port}")
+    let _ = program.waitForStop()
+  }
+  return Ok()
+}

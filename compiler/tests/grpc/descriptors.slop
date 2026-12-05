@@ -1,0 +1,29 @@
+// For test.sh: what `grpc.service` makes of cases/health.proto, named as gRPC's own file is, against what `grpc.healthDescriptors()`
+// carries. With `print`, it says what that and `grpc.reflection`'s own should carry instead, of cases/reflection.proto, which test.sh checks
+// against grpc-go's by asking the service.
+import std/grpc
+
+pub let health = grpc.service("cases/health.proto")
+pub let reflection = grpc.service("cases/reflection.proto")
+
+// A FileDescriptorProto, from its base64, with its name, field 1, which comes first, made `name`, and back to base64.
+fn named(base64: string, name: string): Result<string> {
+  let bytes = try Bytes.fromBase64(base64)
+  return Ok(Bytes.join([Bytes.of([10, name.length]).expect("a short name"), Bytes(name), bytes.slice(2 + bytes.at(1))]).toBase64())
+}
+
+fn main(args: List<string>): Result<void> {
+  let file = health.descriptors().files[0]
+  let made = try named(file.base64, "grpc/health/v1/health.proto")
+  if args.get(0) == Some("print") {
+    let other = reflection.descriptors().files[0]
+    print("health: ${made}\n  ${file.symbols.map(s => "\"${s}\"").join(", ")}")
+    print("reflection: ${try named(other.base64, "grpc/reflection/v1/reflection.proto")}\n  ${other.symbols.map(s => "\"${s}\"").join(", ")}")
+    return Ok()
+  }
+  let carried = grpc.healthDescriptors().files[0]
+  if made != carried.base64 { return Err(Error("the health descriptor carried isn't what grpc.service makes of the file")) }
+  if file.symbols != carried.symbols { return Err(Error("the health symbols carried aren't the file's: ${file.symbols}")) }
+  print("the health descriptor carried is what grpc.service makes of its file")
+  return Ok()
+}

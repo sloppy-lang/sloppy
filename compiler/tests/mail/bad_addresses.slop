@@ -1,0 +1,11 @@
+// A mail address that's written out is checked in the build, with what's wrong with it, so a line break can't get into a header from the program's own text.
+// tests/mail/test.sh checks that each line marked `// error:` gets that error after "this isn't a valid `Address`: ", and nothing else gets one.
+import std/mail
+
+fn main() {
+  let good = mail.Address("Ada <ada@example.com>")
+  let bad = mail.Address("ada@@example.com") // error: the part of `ada@@example.com` before its `@` can't have `@` in it
+  let header = mail.Address("Ada <ada@example.com>\r\nBcc: everyone@example.com") // error: an address can't have a line break or another control character in it
+  let list = [mail.Address("ada@example.com"), mail.Address("ada")] // error: `ada` has no `@`
+  print("${good.email()} ${bad.email()} ${header.email()} ${list.length}")
+}

@@ -1,0 +1,4 @@
+<order xmlns="urn:example:forms">
+  <item xmlns="">bolts</item>
+  <total>12.50</total>
+</order>

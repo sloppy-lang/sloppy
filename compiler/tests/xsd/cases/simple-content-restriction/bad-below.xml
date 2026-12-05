@@ -1,0 +1,2 @@
+<!-- wrong: the content is -1, below the minInclusive the restriction adds -->
+<length unit="m">-1</length>

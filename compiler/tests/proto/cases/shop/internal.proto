@@ -1,0 +1,7 @@
+syntax = "proto3";
+package shop.v1;
+
+// Only `common.proto` imports this, and not publicly, so `everything.proto` can't see it.
+message Internal {
+  bool secret = 1;
+}

@@ -1,0 +1,138 @@
+// Settings for a connection, a transaction and one query, which end with what they're for.
+import std/time { Duration, Now }
+import std/sql { Db, UniqueViolation, DbError }
+import std/fs
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null) strict;
+}
+
+fn add(db: Db, id: int): Result<void, UniqueViolation | DbError> {
+  try db.sql { insert into notes (id, body) values (${id}, 'x') }
+  return Ok()
+}
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from notes }
+}
+
+// Counting to a billion takes far longer than anything here allows.
+fn slow(db: Db): Result<int, DbError> {
+  return db.sql { with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000000000) select count(*) as c from n }
+}
+
+fn slowWithin(db: Db, ms: int): Result<int, DbError> {
+  return db.sql { with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000000000) select count(*) as c from n }.timeout(Duration.millis(ms))
+}
+
+// Counting forever, a row at a time, until its `.timeout` is up, which is for the whole stream.
+fn counting(db: Db, upto: int, ms: int) {
+  return db.sql { with recursive n(i) as (select 1 union all select i + 1 from n where i < ${upto}) select i from n }.stream(fetch: 100).timeout(Duration.millis(ms))
+}
+
+fn streamWithin(db: Db, upto: int, ms: int): string {
+  let rows = counting(db, upto, ms) else { return "didn't start" }
+  defer rows.close()
+  var seen = 0
+  while true {
+    match rows.next() {
+      Ok(Some(_)) => seen += 1
+      Ok(None) => return "all ${seen}"
+      Err(e) => return "${seen > 0}, then ${e}"
+    }
+  }
+}
+
+fn quick(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from notes }.timeout(Duration.seconds(5))
+}
+
+fn failed(e: UniqueViolation | DbError): string {
+  return match e {
+    UniqueViolation { constraint, message: _ } => "unique ${constraint}"
+    DbError { state, message: _ } => state
+  }
+}
+
+fn state(r: Result<int, DbError>): string {
+  return match r {
+    Ok(n) => "ok ${n}"
+    Err(e) => e.toString()
+  }
+}
+
+fn run(path: string): Result<void, UniqueViolation | DbError> {
+  let db = try Db.open(path)
+  try db.migrate()
+  try add(db, 1)
+
+  // A query's own timeout, which is over with it.
+  print(state(slowWithin(db, 50))) // expect: 57014: canceling statement due to statement timeout
+  print(state(quick(db))) // expect: ok 1
+  // A stream's, for all of it, and over with it.
+  print(streamWithin(db, 1000000000000, 50)) // expect: true, then 57014: canceling statement due to statement timeout
+  print(streamWithin(db, 3, 5000)) // expect: all 3
+  print(state(quick(db))) // expect: ok 1
+
+  // A transaction's: the slow statement in it is stopped, and so it's undone.
+  let timed = db.transaction(() => {
+    try add(db, 2)
+    let _ = try slow(db)
+    return Ok()
+  }, statementTimeout: Duration.millis(50))
+  if let Err(e) = timed { print(failed(e)) } // expect: 57014
+  print(state(count(db))) // expect: ok 1
+
+  // Read-only refuses writes, and the next transaction can write again.
+  let read = db.transaction(() => {
+    let n = try count(db)
+    try add(db, 3)
+    return Ok(n)
+  }, readOnly: true)
+  if let Err(e) = read { print(failed(e)) } // expect: SQ8
+  try db.transaction(() => add(db, 4))
+  print(state(count(db))) // expect: ok 2
+
+  // Isolation is accepted, since SQLite's are all serializable.
+  try db.transaction(() => add(db, 5), isolation: .Serializable)
+
+  // Inside another, there's nothing a transaction can set.
+  let nested = db.transaction(() => {
+    try db.transaction(() => add(db, 6), readOnly: true)
+    return Ok()
+  })
+  if let Err(e) = nested { print(failed(e)) } // expect: SL004
+  print(state(count(db))) // expect: ok 3
+
+  // Waiting on a lock another connection holds gives up at the transaction's `lockTimeout`.
+  let other = try Db.open(path, lockTimeout: Duration.seconds(0))
+  try other.sql { begin immediate }
+  let locked = db.transaction(() => add(db, 7), lockTimeout: Duration.millis(20))
+  if let Err(e) = locked { print(failed(e)) } // expect: SQ5
+  try other.sql { commit }
+
+  // A `begin` that gave up leaves nothing of what it set, so the next statement has the connection's 400 ms, not the transaction's 10.
+  let patient = try Db.open(path, statementTimeout: Duration.millis(400))
+  try other.sql { begin immediate }
+  let gaveUp = patient.transaction(() => add(patient, 9), statementTimeout: Duration.millis(10), lockTimeout: Duration.millis(10))
+  if let Err(e) = gaveUp { print(failed(e)) } // expect: SQ5
+  try other.sql { commit }
+  let began = Now.instant().epochMillis()
+  print(state(slow(patient))) // expect: 57014: canceling statement due to statement timeout
+  print("the connection's own: ${Now.instant().epochMillis() - began >= 300}") // expect: the connection's own: true
+  return Ok()
+}
+
+fn main(): Result<void, UniqueViolation | DbError | Error> {
+  try fs.mkdir("build/sqlite_settings")
+  let path = "build/sqlite_settings/s.db"
+  if fs.exists(path) { try fs.remove(path) }
+  try run(path)
+
+  // A connection's own timeout covers everything on it.
+  let strict = try Db.open(path, statementTimeout: Duration.millis(50))
+  print(state(slow(strict))) // expect: 57014: canceling statement due to statement timeout
+  print(state(count(strict))) // expect: ok 3
+  print("done") // expect: done
+  return Ok()
+}

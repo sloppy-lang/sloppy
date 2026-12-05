@@ -1,0 +1,46 @@
+// What still can't be an interface's value, now that a number or a type of one value can be boxed into one.
+interface Shown { fn toString(self): string }
+interface Labelled { fn label(self): string }
+
+mutable type Counter = { var n: int }
+fn Counter.toString(self) { return "${self.n}" }
+type Wrap(MutList<int>)
+fn Wrap.toString(self) { return "wrap" }
+type Held(Counter)
+fn Held.toString(self) { return "held" }
+type Maybe(Counter?)
+fn Maybe.toString(self) { return "maybe" }
+
+fn refused() {
+  let a: Labelled = 5 // error: `int` doesn't implement `Labelled`: it has no method `label`
+  let b: Labelled = 2.5 // error: `float` doesn't implement `Labelled`: it has no method `label`
+  let c: Shown = Counter { n: 1 } // error: `Counter` is a `mutable type`, and `Shown` isn't a `mutable interface`
+  // What a type of one value holds counts, at any depth, as a field does.
+  let d: Shown = Wrap(MutList.empty()) // error: `Wrap` doesn't implement `Shown`: it holds `MutList<int>`, which can change
+  let e: Shown = Held(Counter { n: 1 }) // error: `Held` doesn't implement `Shown`: it holds `Counter`, which can change
+  let f: Shown = Maybe(None) // error: `Maybe` doesn't implement `Shown`: it holds `Counter?`, which has something in it that can change
+  let _ = [a, b]
+  let _ = [c, d, e, f]
+}
+
+// And so it can't go to another task through a closure either.
+fn captured() {
+  let wrap = Wrap(MutList.empty())
+  scope s {
+    s.spawn(() => print(wrap.toString())) // error `wrap`: captures `wrap` // related `() => print(wrap.toString())`: the closure
+  }
+}
+
+// Nor to another core, or down a channel.
+fn sent() {
+  let xs = [Wrap(MutList.empty())]
+  let _ = xs.parallelMap(w => w.value.length) // error: `parallelMap` can't use `Wrap`
+  let ch: Channel<Wrap> = Channel.bounded(1) // error: a `Channel` can't carry `Wrap`
+  ch.send(Wrap(MutList.empty()))
+}
+
+fn main() {
+  refused()
+  captured()
+  sent()
+}

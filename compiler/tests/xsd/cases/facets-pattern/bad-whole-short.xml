@@ -1,0 +1,4 @@
+<!-- wrong: whole: ab is not all of abc -->
+<root>
+  <whole>ab</whole>
+</root>

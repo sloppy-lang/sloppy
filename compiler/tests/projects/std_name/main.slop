@@ -1,0 +1,6 @@
+import time
+import std/time as t
+
+fn main() {
+  print("${time.now()} ${t.Now.instant() > t.Instant.fromEpochSeconds(0)}")
+}

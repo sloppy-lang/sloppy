@@ -1,0 +1,20 @@
+---
+// A sample in a page of docs: the card, and the script that makes an editor of it, which only a page with one loads. The build stops at
+// a sample that doesn't check, or that ends with something other than the page says, which is 0 unless it's `exit={1}`. `locked` is
+// why a page can't run this one, which is then only shown, with what it printed when the site was built.
+import SampleCard from "./SampleCard.astro";
+import { sample } from "../samples";
+import { said } from "../shown";
+
+const { file, exit = 0, locked } = Astro.props;
+const { answer } = sample(file);
+const wrong = (why: string) => new Error(`${Astro.url.pathname}: src/samples/${file} ${why}`);
+if (answer.problems.length > 0) throw wrong(`doesn't check:\n${said(answer)}`);
+if (answer.exit !== exit) throw wrong(`ended with ${answer.exit}, and the page expects ${exit}:\n${answer.output}`);
+---
+
+<SampleCard file={file} locked={locked} />
+
+<script>
+  import "../islands/editor.tsx";
+</script>

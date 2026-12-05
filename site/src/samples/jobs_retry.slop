@@ -1,0 +1,54 @@
+import std/queue
+import std/resilience
+import std/time { Instant }
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table sent (
+    id integer primary key,
+    address text not null
+  );
+}
+
+type Mail: Marshal = { address: string }
+let MAIL: queue.Kind<Mail> = queue.Kind { name: "mail" }
+
+type Busy = { server: string }
+type NoSuchAddress = { address: string }
+
+fn send(db: Db, job: queue.Job, mail: Mail): Result<void, Busy | NoSuchAddress | DbError> {
+  if !mail.address.contains("@") { return Err(NoSuchAddress { address: mail.address }) }
+  if job.attempt < 2 { return Err(Busy { server: "mail.example.org" }) }
+  try db.sql { insert into sent (address) values (${mail.address}) }
+  return Ok()
+}
+
+fn again(e: Busy | NoSuchAddress | DbError): resilience.RetryPolicy {
+  return match e {
+    _: Busy => resilience.retryEvery(Duration.seconds(30), retries: 5)
+    _: NoSuchAddress => resilience.noRetries()
+    _: DbError => queue.defaultRetry()
+  }
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try queue.install(db)
+  let worker = queue.worker(() => Db.open(":memory:")).handle(MAIL, send, retry: again)
+
+  let start = Instant.fromEpochSeconds(1793696400)
+  let _ = try queue.enqueue(db, MAIL, Mail { address: "ada@example.org" }, now: start)
+  let _ = try queue.enqueue(db, MAIL, Mail { address: "nobody" }, now: start)
+
+  for seconds in [0, 10, 30, 60] {
+    let ran = try worker.runDue(db, now: start.add(Duration.seconds(seconds)))
+    print("after ${seconds} s, ${ran} ran")
+  }
+
+  print("sent to ${try db.sql { select address from sent }}")
+  for job in try queue.dead(db) {
+    print("dead: ${job.payload}, ${job.lastError ?? ""}")
+  }
+  return Ok()
+}

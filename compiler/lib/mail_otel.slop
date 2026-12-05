@@ -1,0 +1,22 @@
+// What's different about `mail` in a program that imports `otel`. It goes on the end of `mail.slop`, where a repeated definition replaces the earlier one and
+// `previous` calls the one it replaced. A program without `otel` has none of this.
+import std/otel
+
+fn sendingAttrs(c: Client, messages: int): List<otel.Attribute> {
+  return [otel.attr("server.address", c.host), otel.attr("server.port", c.port), otel.attr("mail.messages", messages)]
+}
+
+// In a client span of its own, from connecting to the server's last reply.
+fn Client.sending(self, message: Message): Result<Sent, Failure> {
+  return otel.span(name: "smtp send", kind: .Client, attrs: sendingAttrs(self, 1), f: () => previous(message))
+}
+
+// One span for all of them, which counts the ones that failed.
+fn Client.sendingAll(self, messages: List<Message>): List<Result<Sent, Failure>> {
+  return otel.span(name: "smtp send", kind: .Client, attrs: sendingAttrs(self, messages.length), f: () => {
+    let results = previous(messages)
+    let failed = results.count(r => r.isErr())
+    if failed > 0 { otel.failed("${failed} of ${results.length} weren't sent") }
+    return results
+  })
+}

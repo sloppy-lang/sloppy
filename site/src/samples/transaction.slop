@@ -1,0 +1,36 @@
+import std/sql { Db, DbError, UniqueViolation, CheckViolation }
+
+schema sqlite {
+  create table accounts (
+    name text not null primary key,
+    cents integer not null check (cents >= 0)
+  );
+}
+
+fn move(db: Db, from: string, to: string, cents: int) {
+  return db.transaction(() => {
+    try db.sql { update accounts set cents = cents + ${cents} where name = ${to} }
+    try db.sql { update accounts set cents = cents - ${cents} where name = ${from} }
+    return Ok()
+  })
+}
+
+fn balances(db: Db): Result<string, DbError> {
+  let rows = try db.sql { select name, cents from accounts order by name }
+  return Ok(rows.map(row => "${row.name} ${row.cents}").join(", "))
+}
+
+fn main(): Result<void, DbError | UniqueViolation | CheckViolation> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into accounts (name, cents) values ('ada', 100), ('grace', 0) }
+
+  for cents in [30, 500] {
+    match move(db, "ada", "grace", cents) {
+      Ok(_) => print("moved ${cents}")
+      Err(e) => print("didn't move ${cents}: ${e}")
+    }
+    print(try balances(db))
+  }
+  return Ok()
+}

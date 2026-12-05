@@ -1,0 +1,4 @@
+<!-- wrong: time-zoned: 16:30 at -01:00 is 17:30Z, after the upper bound -->
+<root>
+  <time-zoned>16:30:00-01:00</time-zoned>
+</root>

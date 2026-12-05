@@ -1,0 +1,4 @@
+<!-- wrong: duration: two points in the seconds -->
+<root>
+  <duration>PT1.5.5S</duration>
+</root>

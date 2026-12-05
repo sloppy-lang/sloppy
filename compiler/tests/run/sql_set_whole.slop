@@ -1,0 +1,34 @@
+import std/sql { Db, UniqueViolation, DbError }
+
+// `set ${patch}`: a change written out as an assignment for each field it can set, to the column a row reads that field from, as
+// `trialEnds` is `trial_ends`. What the change is has to be written where its name is declared, as a parameter's is, or a `let`'s.
+schema sqlite {
+  create table users (
+    id integer primary key,
+    name text not null,
+    email text not null unique,
+    display_name text,
+    trial_ends integer
+  );
+}
+
+type User = { id: int, name: string, email: string, displayName: string?, trialEnds: int? }
+type UpdateProfile = changes User { name, email, displayName, trialEnds }
+
+fn update(db: Db, id: int, patch: UpdateProfile) {
+  return db.sql { update users set ${patch} where id = ${id} returning name, email, display_name, trial_ends }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into users (name, email) values ('Ada', 'ada@x') }
+  print(debug(try update(db, 1, UpdateProfile { displayName: .Set(Some("Countess")), trialEnds: .Set(Some(30)) }))) // expect: Some({ name: "Ada", email: "ada@x", displayName: Some("Countess"), trialEnds: Some(30) })
+  print(debug(try update(db, 1, UpdateProfile { name: .Set("Ada L"), trialEnds: .Set(None) }))) // expect: Some({ name: "Ada L", email: "ada@x", displayName: Some("Countess"), trialEnds: None })
+  print(debug(try update(db, 1, UpdateProfile {}))) // expect: Some({ name: "Ada L", email: "ada@x", displayName: Some("Countess"), trialEnds: None })
+  let patch: UpdateProfile = UpdateProfile { email: .Set("a@y") }
+  let n = try db.sql { update users set ${patch} where id = ${1} }
+  let none = try db.sql { update users set ${patch} where id = ${7} }
+  print("${n} ${none}") // expect: 1 0
+  return Ok()
+}

@@ -1,0 +1,4 @@
+<!-- wrong: hex-range: no bytes where at least one is needed -->
+<root>
+  <hex-range></hex-range>
+</root>

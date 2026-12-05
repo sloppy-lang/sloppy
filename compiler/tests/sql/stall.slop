@@ -1,0 +1,143 @@
+// What a PostgreSQL call does to the other tasks on its thread, which is nothing: each case keeps the server busy for half a second or so, and a task that ticks every 2 ms
+// says how long it was ever kept waiting. That's a few ms when it's left alone and the whole half second when it's held up, so 200 ms is well clear of both, sanitizers and all.
+// tests/stall is the same for SQLite, stdin and a server that can't be reached.
+import std/resilience { withTimeout }
+import std/time { Duration, Now }
+import std/sql { Db, DbError, Pool }
+import std/env
+
+schema {
+  create table stall_notes (id bigint primary key, body text not null);
+}
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+// The longest other tasks had to wait while this went on.
+fn worstGap(work: fn()): int {
+  let done: Channel<int> = Channel.bounded(1)
+  let gap: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      var last = nowMs()
+      var worst = 0
+      while done.recvWithin(Duration.millis(2)) is .TimedOut {
+        let now = nowMs()
+        worst = worst.max(now - last)
+        last = now
+      }
+      // What held things up last counts too, as that's when the loop finds out it's over.
+      gap.send(worst.max(nowMs() - last))
+    })
+    s.spawn(() => {
+      work()
+      done.close()
+    })
+  }
+  return gap.recv() ?? -1
+}
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists stall_notes }
+  try db.sql { create table stall_notes (id bigint primary key, body text not null) }
+  return Ok()
+}
+
+fn nap(db: Db, seconds: float): Result<void, DbError> {
+  let _ = try db.sql { select pg_sleep(${seconds}) }
+  return Ok()
+}
+
+// Each row takes the server 50 ms, and is big enough that it's sent straight away rather than buffered.
+fn slowRows(db: Db, upto: int) {
+  return db.sql { select n, repeat('x', 10000) as pad from generate_series(1, ${upto}::bigint) n, lateral (select pg_sleep(0.05 + n * 0)) s }.stream(fetch: 1)
+}
+
+fn put(db: Db, id: int, body: string): Result<void, DbError> {
+  try db.sql { insert into stall_notes (id, body) values (${id}, ${body}) on conflict (id) do update set body = excluded.body }
+  return Ok()
+}
+
+fn body(db: Db, id: int): Result<string?, DbError> {
+  return db.sql { select body from stall_notes where id = ${id} }
+}
+
+fn open(url: string): Db { return Db.connect(url).expect("connects") }
+
+fn main(): Result<void, DbError> {
+  let url = env.get("DATABASE_URL") ?? ""
+  let db = try Db.connect(url)
+  try reset(db)
+  let wrong: Channel<string> = Channel.bounded(16)
+  let kept = (what: string, work: fn()) => {
+    let gap = worstGap(work)
+    var shown = if gap >= 0 && gap < 200 { "kept going" } else { "waited ${gap} ms" }
+    while let .Item(why) = wrong.recvWithin(Duration.nanos(0)) { shown = "${shown}, and ${why}" }
+    print("${what}: other tasks ${shown}")
+  }
+
+  kept("connecting", () => { let _ = open(url) })
+  // expect: connecting: other tasks kept going
+  kept("a slow query", () => {
+    if nap(open(url), 0.5).isErr() { wrong.send("it failed") }
+  })
+  // expect: a slow query: other tasks kept going
+  kept("a slow stream", () => {
+    let rows = slowRows(open(url), 10).expect("starts")
+    var seen = 0
+    while let Ok(Some(_)) = rows.next() { seen += 1 }
+    if seen != 10 { wrong.send("it read ${seen} rows") }
+  })
+  // expect: a slow stream: other tasks kept going
+  kept("a slow transaction", () => {
+    let mine = open(url)
+    let done = mine.transaction(() => {
+      try put(mine, 1, "one")
+      try nap(mine, 0.5)
+      return Ok()
+    })
+    if done.isErr() { wrong.send("it failed") }
+  })
+  // expect: a slow transaction: other tasks kept going
+  kept("a wait for a row another transaction has", () => {
+    let held: Channel<int> = Channel.bounded(1)
+    scope s {
+      s.spawn(() => {
+        let holder = open(url)
+        let _ = holder.transaction(() => {
+          try put(holder, 2, "held")
+          held.send(1)
+          sleep(Duration.millis(500))
+          return Ok()
+        })
+      })
+      let _ = held.recv()
+      let began = nowMs()
+      let done = put(open(url), 2, "waited")
+      let took = nowMs() - began
+      if done.isErr() || took < 400 { wrong.send("the write that waited was over in ${took} ms") }
+    }
+  })
+  // expect: a wait for a row another transaction has: other tasks kept going
+  kept("a pool with one connection and three wanting it", () => {
+    let pool = Pool.new(() => Db.connect(url), max: 1)
+    scope s {
+      for _ in 0..3 {
+        s.spawn(() => {
+          if pool.use(mine => nap(mine, 0.2)).isErr() { wrong.send("one failed") }
+        })
+      }
+    }
+    pool.close()
+  })
+  // expect: a pool with one connection and three wanting it: other tasks kept going
+  kept("a query that's given up on", () => {
+    let began = nowMs()
+    let _ = withTimeout(Duration.millis(100), () => { let _ = nap(open(url), 5.0) })
+    let took = nowMs() - began
+    if took > 1000 { wrong.send("`withTimeout` of 100 ms came back after ${took} ms") }
+  })
+  // expect: a query that's given up on: other tasks kept going
+  print("and what was written is ${try body(db, 1) ?? "missing"} and ${try body(db, 2) ?? "missing"}") // expect: and what was written is one and waited
+  try db.sql { drop table stall_notes }
+  return Ok()
+}

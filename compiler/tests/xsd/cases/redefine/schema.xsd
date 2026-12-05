@@ -1,0 +1,30 @@
+<!-- Redefines a simple type, a complex type, a group and an attribute group of base.xsd, each built on the one it replaces. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:redefine" xmlns:r="urn:example:redefine" elementFormDefault="qualified">
+  <xs:redefine schemaLocation="base.xsd">
+    <xs:simpleType name="Code">
+      <xs:restriction base="r:Code">
+        <xs:maxLength value="4"/>
+      </xs:restriction>
+    </xs:simpleType>
+    <xs:complexType name="Party">
+      <xs:complexContent>
+        <xs:extension base="r:Party">
+          <xs:sequence>
+            <xs:element name="email" type="xs:string" minOccurs="0"/>
+          </xs:sequence>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+    <xs:group name="Lines">
+      <xs:sequence>
+        <xs:group ref="r:Lines"/>
+        <xs:element name="total" type="xs:decimal"/>
+      </xs:sequence>
+    </xs:group>
+    <xs:attributeGroup name="Audit">
+      <xs:attributeGroup ref="r:Audit"/>
+      <xs:attribute name="by" type="xs:NCName" use="required"/>
+    </xs:attributeGroup>
+  </xs:redefine>
+  <xs:element name="party" type="r:Party"/>
+</xs:schema>

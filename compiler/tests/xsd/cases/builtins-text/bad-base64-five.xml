@@ -1,0 +1,4 @@
+<!-- wrong: base64: five characters -->
+<root xmlns:p="urn:example:p">
+  <base64>QUJDR</base64>
+</root>

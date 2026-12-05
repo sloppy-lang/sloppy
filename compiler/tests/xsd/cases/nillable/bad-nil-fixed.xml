@@ -1,0 +1,5 @@
+<!-- wrong: state is nil, and an element with a fixed value cannot be -->
+<task xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <title>Paint the fence</title>
+  <state xsi:nil="true"/>
+</task>

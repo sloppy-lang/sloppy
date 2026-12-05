@@ -1,0 +1,4 @@
+<!-- wrong: float: NaN is not ordered against anything, so it is inside no bounds -->
+<root>
+  <float>NaN</float>
+</root>

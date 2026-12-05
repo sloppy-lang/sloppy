@@ -1,0 +1,2 @@
+<!-- wrong: middle.xsd's Parts has b after a -->
+<c:box xmlns:c="urn:example:chain"><size>20</size><a>1</a><c>3</c></c:box>

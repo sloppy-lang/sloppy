@@ -1,0 +1,14 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">
+  <xs:simpleType name="Currency">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{3}"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:complexType name="Money">
+    <xs:sequence>
+      <xs:element name="value" type="xs:decimal"/>
+    </xs:sequence>
+    <xs:attribute name="currency" type="Currency" use="required"/>
+  </xs:complexType>
+  <xs:element name="amount" type="Money"/>
+</xs:schema>

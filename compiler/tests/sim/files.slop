@@ -1,0 +1,23 @@
+import std/fs
+
+// `fs` in a simulated test is the real file system, as there's no simulated one, and a copy goes a step at a time there as it does anywhere, giving way between steps.
+sim test "a copy and a removal, alongside another task" {
+  let root = "build/sim_test/files"
+  try fs.mkdir("${root}/tree/in")
+  defer { let _ = fs.removeTree(root) }
+  for i in 0..1500 { try fs.writeText("${root}/tree/in/${i}", "${i}") }
+  let order: Channel<string> = Channel.bounded(4)
+  scope s {
+    s.spawn(() => {
+      var heard = 0
+      let copied = fs.copy("${root}/tree", "${root}/copy") { _ => heard += 1 }
+      order.send("copied ${copied.isOk()} ${heard > 1}")
+    })
+    s.spawn(() => order.send("meanwhile"))
+  }
+  let said = [order.recv() ?? "", order.recv() ?? ""]
+  assert said.contains("meanwhile") && said.contains("copied true true")
+  assert (try fs.list("${root}/copy/in")).length == 1500
+  try fs.removeTree("${root}/copy")
+  assert !fs.exists("${root}/copy")
+}

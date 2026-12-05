@@ -1,0 +1,18 @@
+// How long an offset in a zone that isn't the system's takes, in nanoseconds, the best of five runs of 20,000. test.sh runs it with and without TZ, which
+// mustn't change it much, as the system's zone isn't looked for again on each one.
+import std/time { TimeZone }
+
+fn main() {
+  let zone = TimeZone.of("America/New_York").expect("New York is in the zone database")
+  let base = time.Now.instant()
+  var best = 0
+  var sum = 0
+  for round in 0..5 {
+    let started = time.Now.instant()
+    for i in 0..20000 { sum += base.add(Duration.seconds(i)).toZonedDateTime(zone).offsetSeconds }
+    let took = time.Now.instant().since(started).totalNanos() / 20000
+    if round == 0 || took < best { best = took }
+  }
+  let _ = sum
+  print("${best}")
+}

@@ -1,0 +1,15 @@
+// The prelude has no `Naming`, and `Casing` is `std/format`'s, so a program can have types of either name beside a format that takes the library's.
+// `casing: .SnakeCase` needs no import of `std/format`, and this file has none.
+import std/json
+
+type Naming =
+  | Plain
+  | Fancy
+type Casing: Marshal = { upper: bool }
+type Line: Marshal = { productId: string, casing: Casing }
+
+fn main() {
+  let snake = json.format(casing: .SnakeCase)
+  print(snake.encode(Line { productId: "pear", casing: Casing { upper: true } })) // expect: {"product_id":"pear","casing":{"upper":true}}
+  print("${Naming.Fancy} ${snake.casing}") // expect: Fancy SnakeCase
+}

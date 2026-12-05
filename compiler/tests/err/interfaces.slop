@@ -1,0 +1,85 @@
+// Interfaces, and methods.
+interface Named {
+  fn name(self): string
+}
+
+type Dog: Named = { label: string }
+fn Dog.name(self) { return self.label }
+
+type Rock = { weight: int }
+type Mislabelled = { n: int }
+fn Mislabelled.name(self): int { return self.n }
+
+fn takesNamed(thing: Named) {}
+
+fn passes(dog: Dog, rock: Rock, m: Mislabelled) {
+  takesNamed(dog)
+  takesNamed(rock) // error: it has no method `name`
+  takesNamed(m) // error: its `name` returns `int`
+}
+
+type Declared: Named = { n: int } // error: `Declared` conforms to `Named`, but has no method `name`
+
+type NotAnInterface: Dog = { n: int } // error: `Dog` isn't an interface
+
+fn Rock.heavy(self) { return self.weight > 10 } // related `Rock.heavy`: first declared here
+fn Rock.heavy(self) { return true } // error: `Rock` already has a method called `heavy`
+
+fn Nothing.method(self) {} // error: there's no type called `Nothing`
+
+fn string.shout(self) {} // error: can't add methods to `string`
+fn List.second(self) {} // error: can't add methods to `List`
+
+fn callsUnknownMethod(dog: Dog) {
+  dog.bark() // error: `Dog` has no field or method called `bark`
+}
+
+fn staticOnValue() {
+  let dog = Dog { label: "x" }
+  dog.make() // error: has no field or method called `make`
+}
+
+fn make(): Dog { return Dog { label: "x" } } // related `make`: first declared here
+fn make(): Dog { return Dog { label: "y" } } // error: `make` is already declared
+fn print(a: int) {} // error: `print` is part of the prelude
+
+fn notAMethod(self) {} // error: `notAMethod` isn't a method, so it has no `self`
+
+// Two records that don't join, but both implement interfaces: which one a value of either is gets written, and the help says how.
+interface Sized {
+  fn size(self): int
+}
+type Box: Named, Sized = { label: string, n: int }
+type Crate: Named, Sized = { label: string, n: int }
+type Bag: Sized = { n: int }
+fn Box.name(self) { return self.label }
+fn Crate.name(self) { return self.label }
+fn Box.size(self) { return self.n }
+fn Crate.size(self) { return self.n }
+fn Bag.size(self) { return self.n }
+
+fn eitherReturned(big: bool) {
+  if big { return Crate { label: "c", n: 2 } } // related `Crate { label: "c", n: 2 }`: this returns `Crate`
+  return Box { label: "b", n: 1 } // error: Both implement `Named` and `Sized`. Write which one it is, as in `fn eitherReturned(...): Named`.
+}
+
+fn sharedInterfaces(big: bool) {
+  let a = if big { Box { label: "b", n: 1 } } else { Crate { label: "c", n: 2 } } // error: Both implement `Named` and `Sized`. Write which one it is, as in `let x: Named = if ...`.
+  let b = [Box { label: "b", n: 1 }, Bag { n: 3 }] // error: Both implement `Sized`. Write that type: `let items: List<Sized> = [...]`.
+  let c = (n: int) => {
+    if n > 0 { return Bag { n: n } } // related `Bag { n: n }`: this returns `Bag`
+    return Crate { label: "c", n: n } // error: Both implement `Sized`. Write that type: `(...): Sized => ...`.
+  }
+  let _ = a
+  let _ = b
+  let _ = c
+}
+
+fn writtenIsEnough(big: bool): int {
+  let s: Sized = if big { Box { label: "b", n: 1 } } else { Bag { n: 3 } }
+  let t: Named = match big {
+    true => Box { label: "b", n: 1 }
+    false => Crate { label: "c", n: 2 }
+  }
+  return s.size() + t.name().length
+}

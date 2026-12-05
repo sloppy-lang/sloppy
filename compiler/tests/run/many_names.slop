@@ -1,0 +1,25 @@
+// A union of names that's read from the wire lists them when it's wrong, and says how many and the first and last past twelve.
+import std/json
+
+type Few =
+  | A
+  | B
+type Many =
+  | M1
+  | M2
+  | M3
+  | M4
+  | M5
+  | M6
+  | M7
+  | M8
+  | M9
+  | M10
+  | M11
+  | M12
+  | M13
+
+fn main() {
+  if let Err(e) = json.decode<Few>("\"C\"") { print("${e}") } // expect: this has to be one of A, B
+  if let Err(e) = json.decode<Many>("\"M0\"") { print("${e}") } // expect: this has to be one of 13 names, from M1 to M13
+}

@@ -1,0 +1,83 @@
+// What a program left running does, over and over: serve and call HTTP, talk over a socket, start processes, match, decode and watch files. `soak.sh` looks at it from outside.
+import std/fetch
+import std/gzip
+import std/http
+import std/net
+import std/process
+import std/regex
+import std/resilience { withTimeout }
+import std/watch
+import std/program
+import std/fs
+import std/tasks { Atom }
+
+fn serve(port: Channel<int>) {
+  let listener = net.listen("127.0.0.1", 0).expect("a free port")
+  port.send(listener.port)
+  while !program.stopping() {
+    let conn = listener.accept().expect("accepted")
+    let line = conn.readLine().expect("read") ?? ""
+    conn.write("${line}\n").expect("written")
+  }
+}
+
+fn round(n: int, port: int, dir: string, re: regex.Regex, packed: Bytes, client: fetch.Client, http_port: int): Result<void> {
+  let conn = try net.connect("127.0.0.1", port)
+  try conn.write("line ${n}\n")
+  if (try conn.readLine()) != Some("line ${n}") { panic("a line came back wrong") }
+  conn.close()
+
+  let answer = try client.get("http://127.0.0.1:${http_port}/echo/${n}").mapErr(e => Error("${e}"))
+  if answer.text() != "${n}" { panic("HTTP came back wrong") }
+
+  if n % 25 == 0 {
+    let out = try process.text(["echo", "${n}"])
+    if out != "${n}" { panic("a process came back wrong") }
+  }
+
+  let found = re.findAll("id=${n} and id=${n + 1}")
+  if found.length != 2 { panic("a pattern found the wrong things") }
+  let back = try gzip.decompress(packed, maxBytes: 1000).mapErr(e => Error("${e}"))
+  if back.length != 15 { panic("gzip came back wrong") }
+
+  let file = "${dir}/f${n % 16}"
+  try fs.writeText(file, "${n}")
+  if n % 2 == 0 { try fs.remove(file) }
+  let _ = try fs.walk(dir)
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let dir = args[0]
+  try fs.mkdir(dir)
+  let packed = Bytes.new([31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 203, 72, 205, 201, 201, 87, 72, 43, 202, 207, 85, 72, 175, 202, 44, 0, 0, 100, 170, 142, 181, 15, 0, 0, 0])
+  let re = try regex.compile(`id=(\d+)`)
+  let client = fetch.client(timeout: Duration.seconds(5), maxIdlePerHost: 2)
+  let ports: Channel<int> = Channel.bounded(1)
+  let httpPort = Atom.new(0)
+  scope s {
+    s.spawn(() => serve(ports))
+    s.spawn(() => {
+      http.app().get("/echo/:n", req => http.text(req.param("n") ?? "")).listen("127.0.0.1", 0, ready: server => httpPort.set(server.port)).expect("listening")
+    })
+    let port = ports.recv().expect("it says")
+    while httpPort.get() == 0 && !program.stopping() { sleep(Duration.millis(2)) }
+    let files = try watch.open(dir)
+    var n = 0
+    while !program.stopping() {
+      if let Err(why) = round(n, port, dir, re, packed, client, httpPort.get()) {
+        if program.stopping() { break } // what it was talking to is stopping too
+        return Err(why)
+      }
+      n += 1
+      if n % 64 == 0 {
+        let seen = withTimeout(Duration.millis(1), () => 0) // a timer, as a long-lived program has them
+        let _ = seen
+        print("${n}")
+      }
+    }
+    let _ = files
+    s.cancel()
+  }
+  return Ok()
+}

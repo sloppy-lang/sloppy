@@ -1,0 +1,76 @@
+// A program that does little but ask the file system: sizes, small reads and listings, over a tree it makes first, from several tasks at once.
+//   files DIR TASKS ROUNDS [hold]
+// With one task and nothing else waiting, each call is made where it is, which is what the calls themselves cost. `hold` keeps a second task asleep
+// beside it, so every call goes to the blocking pool, one at a time, and the difference is the handoff. With more tasks they go there at once.
+import std/time
+import std/fs
+
+let DIRS = 20
+let FILES = 100
+
+fn make(root: string): Result<void> {
+  let line = "sku-1042,3,1999\n"
+  var text = ""
+  for _ in 0..32 { text = "${text}${line}" }
+  for d in 0..DIRS {
+    try fs.mkdir("${root}/d${d}")
+    for f in 0..FILES {
+      try fs.writeText("${root}/d${d}/f${f}.txt", text)
+    }
+  }
+  return Ok()
+}
+
+type Timing = { sizes: int, reads: int, lists: int, bytes: int }
+
+// One task's share: every directory whose number is `mine` modulo `tasks`.
+fn work(root: string, mine: int, tasks: int, rounds: int): Timing {
+  var sizes = 0
+  var reads = 0
+  var lists = 0
+  var bytes = 0
+  for _ in 0..rounds {
+    for d in 0..DIRS {
+      if d % tasks != mine { continue }
+      let dir = "${root}/d${d}"
+      var at = time.Now.instant()
+      let names = fs.list(dir) ?? []
+      lists += at.until(time.Now.instant()).totalNanos()
+      at = time.Now.instant()
+      for name in names { bytes += fs.size("${dir}/${name}") ?? 0 }
+      sizes += at.until(time.Now.instant()).totalNanos()
+      at = time.Now.instant()
+      for name in names { bytes += (fs.readText("${dir}/${name}") ?? "").length }
+      reads += at.until(time.Now.instant()).totalNanos()
+    }
+  }
+  return Timing { sizes, reads, lists, bytes }
+}
+
+fn main(args: List<string>): Result<void> {
+  let root = args.get(0) ?? "files-tree"
+  let tasks = (args.get(1) ?? "1").toInt() ?? 1
+  let rounds = (args.get(2) ?? "20").toInt() ?? 20
+  let hold = args.get(3) == Some("hold")
+  if !fs.isDir("${root}/d0") { try make(root) }
+  let done: Channel<Timing> = Channel.bounded(tasks)
+  let began = time.Now.instant()
+  var total = Timing { sizes: 0, reads: 0, lists: 0, bytes: 0 }
+  scope s {
+    if hold { s.spawn(() => sleep(Duration.seconds(3600))) }
+    for t in 0..tasks {
+      s.spawn(() => done.send(work(root, t, tasks, rounds)))
+    }
+    for _ in 0..tasks {
+      if let Some(one) = done.recv() {
+        total = Timing { sizes: total.sizes + one.sizes, reads: total.reads + one.reads, lists: total.lists + one.lists, bytes: total.bytes + one.bytes }
+      }
+    }
+    s.cancel()
+  }
+  let wall = began.until(time.Now.instant()).totalNanos()
+  let calls = rounds * DIRS * FILES
+  // The times of each kind are added up over the tasks, so with several at once they come to more than the wall time.
+  print("tasks=${tasks} hold=${hold} wall_ms=${wall / 1000000} size_ns=${total.sizes / calls} read_ns=${total.reads / calls} list_us=${total.lists / (rounds * DIRS) / 1000} calls_per_s=${(calls * 2 + rounds * DIRS) * 1000000 / (wall / 1000)} bytes=${total.bytes}")
+  return Ok()
+}

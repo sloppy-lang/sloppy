@@ -1,0 +1,17 @@
+// A server for the demo, when `test.sh` isn't given one. The tests start their own.
+import std/container
+import std/process
+import std/collections { Map }
+import std/env
+
+fixture server(lifetime: .Run): container.Postgres {
+  let pg = try container.postgres()
+  defer pg.stop()
+  provide pg
+}
+
+test "test.sh, with a server for the demo" {
+  let pg = try use(server)
+  let code = try process.call(["bash", "-c", env.get("SLOPPY_RERUN") ?? panic("this is for `run_under_fixture`, in the script that uses it")], env: Map.empty<string, string>().put("EVENTS_DEMO_SERVER", pg.url()))
+  assert code == 0
+}

@@ -1,0 +1,4 @@
+<!-- wrong: day: two hyphens before the day, where three are needed -->
+<root>
+  <day>--15</day>
+</root>

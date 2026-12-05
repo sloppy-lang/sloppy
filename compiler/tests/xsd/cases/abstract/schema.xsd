@@ -1,0 +1,39 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:complexType name="Vehicle" abstract="true">
+    <xs:sequence>
+      <xs:element name="wheels" type="xs:int"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="Car">
+    <xs:complexContent>
+      <xs:extension base="Vehicle">
+        <xs:sequence>
+          <xs:element name="doors" type="xs:int"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="Bike">
+    <xs:complexContent>
+      <xs:restriction base="Vehicle">
+        <xs:sequence>
+          <xs:element name="wheels" type="xs:int" fixed="2"/>
+        </xs:sequence>
+      </xs:restriction>
+    </xs:complexContent>
+  </xs:complexType>
+  <!-- An element of an abstract type: it has to say with xsi:type which concrete type it is. -->
+  <xs:element name="vehicle" type="Vehicle"/>
+  <!-- An abstract element: only a member of its substitution group can stand for it. -->
+  <xs:element name="shape" type="xs:string" abstract="true"/>
+  <xs:element name="circle" type="xs:string" substitutionGroup="shape"/>
+  <xs:element name="square" type="xs:string" substitutionGroup="shape"/>
+  <xs:element name="garage">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="vehicle" minOccurs="0" maxOccurs="unbounded"/>
+        <xs:element ref="shape" minOccurs="0" maxOccurs="unbounded"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

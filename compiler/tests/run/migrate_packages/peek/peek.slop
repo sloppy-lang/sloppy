@@ -1,0 +1,23 @@
+import std/sql { Db, DbError }
+
+// What `db.migrate()` records, for looking at and for spoiling. This package never migrates: its schema is only what its queries are checked against.
+schema sqlite {
+  create table sloppy_migrations (package text not null, database text not null, number integer not null, checksum text not null, applied_at text not null, primary key (package, database, number));
+}
+
+pub fn applied(db: Db): Result<List<string>, DbError> {
+  let rows = try db.sql { select package, number from sloppy_migrations order by package, number }
+  return Ok(rows.map(row => "${if row.package == "" { "(program)" } else { row.package }} ${row.number}"))
+}
+
+pub fn spoil(db: Db, package: string, number: int): Result<void, DbError> {
+  try db.sql { update sloppy_migrations set checksum = 'edited' where package = ${package} and number = ${number} }
+  return Ok()
+}
+
+// A file from before `sloppy_migrations`, when the program's one migration was counted in `user_version`.
+pub fn fromBefore(db: Db): Result<void, DbError> {
+  try db.sql { create table items (id integer primary key, name text not null) }
+  try db.sql { pragma user_version = 1 }
+  return Ok()
+}

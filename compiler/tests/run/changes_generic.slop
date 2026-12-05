@@ -1,0 +1,58 @@
+// A change of a generic record is generic too, or says what it's given. A change inside it is generic in what its record names, and
+// everything else is what any change has: `applyTo` and the rule, `setFields`, `then`, and JSON Merge Patch on the wire.
+import std/format
+import std/json
+
+type Box<T> = { value: T, label: string, note: string? } where self.label != "" else Invalid("empty", "a label has to say something")
+type BoxPatch<T> = changes Box<T> { value, label, note }
+type IntBoxPatch = changes Box<int> { value }
+
+type Home = { city: string, street: string }
+type Holder<T> = { item: T, home: Home, away: Home?, inner: Box<T> }
+type HolderPatch<T> = changes Holder<T> { item, home { city }, away { city, street }, inner { value, label } }
+
+type Pair<A, B> = { first: A, second: B }
+type FirstPatch<X> = changes Pair<X, string> { first }
+
+fn show<T: Marshal>(made: Result<T, format.FoundIn<BoxPatch<int>>>) {
+  match made {
+    Ok(value) => print(json.encode(value))
+    Err(found) => print(found.toString())
+  }
+}
+
+fn main(): Result<void, format.Problems> {
+  let box = Box { value: 3, label: "three", note: None }
+  let bigger = BoxPatch { value: .Set(4) }
+  print(bigger.setFields().join(", ")) // expect: value
+  show(bigger.applyTo(box)) // expect: {"value":4,"label":"three","note":null}
+  let empty: BoxPatch<int> = BoxPatch { label: .Set("") }
+  show(empty.applyTo(box)) // expect: label: a label has to say something
+
+  let read = try json.decode<BoxPatch<int>>(`{"label":"new","note":null}`)
+  print(read.setFields().join(", ")) // expect: label, note
+  print(json.encode(read.then(bigger))) // expect: {"value":4,"label":"new","note":null}
+  match json.decode<BoxPatch<int>>(`{"label":null}`) {
+    Ok(_) => print("read")
+    Err(found) => print(json.encode(found)) // expect: {"problems":[{"fields":["label"],"code":"required","message":"this can't be cleared, as it has to be there"}]}
+  }
+  print(json.encode(IntBoxPatch { value: .Set(9) }.applyTo(box).expect("it holds"))) // expect: {"value":9,"label":"three","note":null}
+
+  let holder = Holder { item: "x", home: Home { city: "Oslo", street: "Main" }, away: None, inner: Box { value: "y", label: "l", note: None } }
+  let moved = try json.decode<HolderPatch<string>>(`{"item":"z","home":{"city":"Bergen"},"away":{"city":"Rome","street":"Via"},"inner":{"value":"w"}}`)
+  print(moved.setFields().join(", ")) // expect: item, home.city, away.city, away.street, inner.value
+  print(json.encode(moved.applyTo(holder).expect("it holds"))) // expect: {"item":"z","home":{"city":"Bergen","street":"Main"},"away":{"city":"Rome","street":"Via"},"inner":{"value":"w","label":"l","note":null}}
+  let halfway = try json.decode<HolderPatch<string>>(`{"away":{"city":"Rome"}}`)
+  match halfway.applyTo(holder) {
+    Ok(_) => print("applied")
+    Err(found) => print(found.toString()) // expect: away.street: this has to be set, as there's nothing there to keep
+  }
+  let blank: HolderPatch<string> = HolderPatch { inner: HolderPatchInner { label: .Set("") } }
+  match blank.applyTo(holder) {
+    Ok(_) => print("applied")
+    Err(found) => print(found.toString()) // expect: inner.label: a label has to say something
+  }
+
+  print(json.encode(FirstPatch { first: .Set(2.5) }.applyTo(Pair { first: 1.0, second: "s" }).expect("it holds"))) // expect: {"first":2.5,"second":"s"}
+  return Ok()
+}

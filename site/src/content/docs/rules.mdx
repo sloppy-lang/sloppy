@@ -1,0 +1,148 @@
+---
+title: Types with rules
+group: Language
+order: 4
+---
+
+A type can wrap one value, so an id or an age isn't mistaken for any other number. It can also declare which values are valid, so an invalid one is caught where it's created.
+
+`type UserId(int)` is a type of one value. It's created with `UserId(7)`, and `id.value` reads the value it holds. It's a distinct type, not another name for `int`. That's the point:
+
+```slop fails "expected"
+type UserId(int)
+type OrderId(int)
+
+fn owner(order: OrderId): UserId {
+  return UserId(order.value + 1)
+}
+
+fn main() {
+  let user = UserId(7)
+  print("${owner(user).value}")
+}
+```
+
+Another name for the same type is `alias Owner = UserId`.
+
+## A rule
+
+<Sample file="rules.slop" />
+
+`where` declares what makes a value valid. In the rule, `self` is the value it holds, here the `int`.
+
+When the rule is checked depends on where the value comes from:
+
+- `Age(41)` is written out, so it's checked at compile time, and is an `Age`.
+- `Age(n)` is only known at runtime, so it's checked then, and is a `Result<Age>`. `try Age(n)` passes the error on, and `Age(n).expect("why")` panics if it's invalid.
+
+<Figure id="rule-build-or-run" />
+
+An invalid value written out doesn't compile:
+
+```slop fails "isn't a valid"
+type Age(int) where self >= 0 && self < 150
+
+fn main() {
+  let age = Age(200)
+  print("${age.value}")
+}
+```
+
+## What self refers to
+
+<Sample file="email.slop" />
+
+`Email(address: string)` names the value it holds, so it's read as `email.address`, and there's no `email.value`. Use it when there's a natural name. `Seats` has none, and does without.
+
+`self` means two things for one type, depending on where it's written:
+
+- In its rule, `self` falls through to the value it holds. `Email` has no `contains`, so `self.contains("@")` calls the `string`'s method.
+- In a method, `self` is the `Email`, and the string is `self.address`.
+
+`else "needs an @"` is the error's message when the rule fails. Without it, as with `Seats`, the message is the rule.
+
+## Records
+
+```slop
+type Span = { from: int, to: int } where self.to >= self.from
+
+fn stretch(span: Span, to: int): Result<Span> {
+  return span with { to: to }
+}
+
+fn main() {
+  let span = Span { from: 1, to: 3 }
+  print(debug(stretch(span, 8)))
+  print(debug(stretch(span, 0)))
+}
+```
+
+A record's rule is checked whenever one is created, by a literal or by `with`. Here `self` is the record. Only the fields the rule reads have to be written out for it to be checked at compile time.
+
+A `with` checks again only if it changes a field the rule reads, and then evaluates to a `Result`. So `stretch` returns one, and the second line prints its `Err`. `debug(x)` is any value as text, `Ok(...)` and `Err(...)` included, where `"${x}"` would reject a `Result`.
+
+## A rule that calls a function
+
+A rule can call one of the program's functions. If the function returns a `string?`, the rule holds when it returns `None`:
+
+```slop
+fn skuProblem(text: string): string? {
+  if text.length != 6 { return "needs 6 characters" }
+  if !text.startsWith("BK") { return "needs to start with BK" }
+  return None
+}
+
+type Sku(string) where skuProblem(self)
+
+fn main() {
+  print(Sku("BK0001").value)
+  for text in ["BK0002", "XX0003"] {
+    match Sku(text) {
+      Ok(sku) => print("${sku.value} is one")
+      Err(e) => print(e.message())
+    }
+  }
+}
+```
+
+The function also runs at compile time, for each value that's written out. The text it returns is the compile error:
+
+```slop fails "needs 6 characters"
+fn skuProblem(text: string): string? {
+  if text.length != 6 { return "needs 6 characters" }
+  return None
+}
+
+type Sku(string) where skuProblem(self)
+
+fn main() {
+  print(Sku("BK01").value)
+}
+```
+
+At runtime, the `Err` names the rule, `skuProblem(self)`, and not the text. A function run at compile time can read files, but can't change them or reach a network.
+
+`SLOPPY_RULES_IN_A_BUILD=0` makes every rule that calls a function wait until the program runs. So does a machine with no C compiler, or one where the sandbox (Landlock and seccomp on Linux) isn't available.
+
+## Only what's written out
+
+A `comptime` parameter accepts only a value written out in the call. So the rule of its type is always checked at compile time, and the caller has no `Result` to handle:
+
+```slop fails "has to be written out"
+type Port(int) where self >= 1 && self <= 65535
+
+fn listen(comptime port: Port): string {
+  return "listening on ${port.value}"
+}
+
+fn main(args: List<string>) {
+  print(listen(8080))
+  print(listen(args.length))
+}
+```
+
+`8080` is a `Port` there, with no `Port(...)` around it. A value from outside goes through a function that returns a `Result`, as `regex.compile(text)` does where `regex.of("[a-z]+")` takes a pattern written out.
+
+## Limits
+
+This is checking and not proof. A rule doesn't teach the compiler anything else about the value.

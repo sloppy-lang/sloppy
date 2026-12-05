@@ -1,0 +1,45 @@
+// The ways a type is an interface: it says so, the interface lists it, or it's a type of one value that says so and gets the methods
+// from what it holds.
+import std/time
+
+pub interface Shown for int, string, time.Instant {
+  fn toString(self): string
+}
+interface Summed for List<int> { fn sum(self): int }
+mutable interface Pushed<T> { fn push(self, item: T) }
+interface Located for Shown {
+  fn toString(self): string
+}
+
+type Point: Shown, Marshal = { x: int, y: int }
+fn Point.toString(self) { return "(${self.x}, ${self.y})" }
+
+type Shape: Shown =
+  | Dot
+  | Circle { radius: float }
+fn Shape.toString(self) {
+  return match self {
+    .Dot => "dot"
+    .Circle { radius } => "circle ${radius}"
+  }
+}
+
+// From what it holds, which is a `time.Instant`, from a library, and so has the methods without saying so.
+type Started(time.Instant): Shown
+type Queue(MutList<int>): Pushed<int>
+type Name(text: string): Shown
+type Pair<T: Shown>(T): Shown
+
+fn shownAll<T: Shown>(xs: List<T>): string { return xs.map(x => x.toString()).join(" ") }
+fn located<T: Located>(x: T): string { return x.toString() }
+
+fn main() {
+  let all: List<Shown> = [Point { x: 1, y: 2 }, Shape.Dot, Shape.Circle { radius: 1.0 }, 3, "four", Name("six"), Pair(Name("seven"))]
+  let circle: Shown = Shape.Circle { radius: 2.0 }
+  let sums: List<Summed> = [[1, 2]]
+  let queue = Queue(MutList.empty())
+  let pushed: Pushed<int> = queue
+  pushed.push(1)
+  let _ = located(circle)
+  print("${all.length} ${sums.length} ${shownAll([Point { x: 0, y: 0 }])} ${shownAll([Started(time.Instant.fromEpochNanos(0))]).length > 0} ${queue.value.length}")
+}

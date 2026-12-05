@@ -1,0 +1,2 @@
+<!-- wrong: two a come before b, and at most one is allowed there -->
+<around><a>1</a><a>2</a><b/><a>3</a></around>

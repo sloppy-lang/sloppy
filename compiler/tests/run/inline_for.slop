@@ -1,0 +1,189 @@
+// `inline for f in fieldsOf<T>()`: a copy of the body for each field of a record, checked as ordinary code for that field's type, where
+// `f.name` is its name and `f.get(x)` reads it from `x`.
+
+type Address = { street: string, city: string }
+type User = { name: string, age: int, address: Address }
+type Pair<A, B> = { first: A, second: B }
+type Empty = {}
+type Order =
+  | Draft { user: int }
+  | Paid { user: int, cents: int }
+  | Cancelled
+
+// A tree of itself, shown by the template that's showing it.
+type Tree = { label: string, kids: List<Tree> }
+fn Tree.toString(self): string { return "(${describe(self)})" }
+
+fn fieldNames<T>(value: T): List<string> {
+  let out = MutList.empty<string>()
+  inline for f in fieldsOf<T>() {
+    out.push(f.name)
+  }
+  return out.freeze()
+}
+
+fn describe<T>(value: T): string {
+  var s = ""
+  inline for i, f in fieldsOf<T>() {
+    s = "${s}${if i == 0 { "" } else { ", " }}${f.name}=${f.get(value)}"
+  }
+  return s
+}
+
+// Each name is part of the literal around it, so this is one string for each field.
+fn asJson<T>(value: T): string {
+  var out = "{"
+  inline for i, f in fieldsOf<T>() {
+    if i > 0 { out = "${out}," }
+    out = "${out}\"${f.name}\":\"${f.get(value)}\""
+  }
+  return "${out}}"
+}
+
+// An `if` on `i` is decided in each pass, so the branch it doesn't take isn't checked for that field: `shout` is only ever given
+// the first, which is a `string` here, and nothing asks `i == 0` when it runs.
+fn shout(text: string): string { return text.upper() }
+fn firstShouted<T>(value: T): string {
+  var s = ""
+  inline for i, f in fieldsOf<T>() {
+    if i == 0 {
+      s = shout(f.get(value))
+    } else if i == 1 && !(i > 1) {
+      s = "${s} then ${f.get(value)}"
+    }
+  }
+  return s
+}
+
+// Not generic at all, which is one instance.
+fn userColumns(): string {
+  var s = ""
+  inline for f in fieldsOf<User>() {
+    s = "${s}[${f.name}]"
+  }
+  return s
+}
+
+// One inside another.
+fn crossed<A, B>(a: A, b: B): List<string> {
+  let out = MutList.empty<string>()
+  inline for x in fieldsOf<A>() {
+    inline for y in fieldsOf<B>() {
+      out.push("${x.name}.${y.name}=${x.get(a)}/${y.get(b)}")
+    }
+  }
+  return out.freeze()
+}
+
+// A template that calls another, and is called by a plain generic function.
+fn both<T>(value: T): string {
+  var count = 0
+  inline for _ in fieldsOf<T>() {
+    count += 1
+  }
+  return "${count}: ${describe(value)}"
+}
+fn shouted<T>(value: T): string { return both(value).upper() }
+
+// `return` leaves the function, from whichever pass it's in.
+fn firstEmpty<T>(value: T): string? {
+  inline for f in fieldsOf<T>() {
+    if "${f.get(value)}" == "" { return f.name }
+  }
+  return None
+}
+
+fn number(text: string): Result<int> {
+  let n = text.toInt() else { return Err(Error("`${text}` isn't a number")) }
+  return Ok(n)
+}
+
+// And `try` leaves it with the error.
+fn total<T>(value: T): Result<int> {
+  var sum = 0
+  inline for f in fieldsOf<T>() {
+    sum += try number(f.get(value)).context(f.name)
+  }
+  return Ok(sum)
+}
+
+// `f` is put in place where it's used, so a closure can use it like anything else.
+fn shownLater<T>(value: T): List<string> {
+  let out = MutList.empty<fn(): string>()
+  inline for f in fieldsOf<T>() {
+    out.push(() => "${f.name} is ${f.get(value)}")
+  }
+  return out.freeze().map(show => show())
+}
+
+// A `defer` in a pass runs at the end of that pass.
+fn deferred<T>(value: T) {
+  inline for f in fieldsOf<T>() {
+    defer print("after ${f.name}")
+    print("${f.name}: ${f.get(value)}")
+  }
+}
+
+// What an instance is: a block for each field, with `f.get(value)` a field read. check_test.odin has the C of `sumOf<Point>` be what
+// `pointSum`'s is, which is written that way by hand.
+type Point = { x: int, y: int, z: int }
+fn sumOf<T>(value: T): int {
+  var s = 0
+  inline for f in fieldsOf<T>() {
+    s += f.get(value)
+  }
+  return s
+}
+fn pointSum(value: Point): int {
+  var s = 0
+  {
+    {
+      s += value.x
+    }
+    {
+      s += value.y
+    }
+    {
+      s += value.z
+    }
+  }
+  return s
+}
+
+// Reached as a value, rather than called.
+fn applied(show: fn(Address): string, a: Address): string { return show(a) }
+
+fn main() {
+  let a = Address { street: "Main", city: "Oslo" }
+  let u = User { name: "Ada", age: 41, address: a }
+  print(fieldNames(u).join(",")) // expect: name,age,address
+  print(describe(a)) // expect: street=Main, city=Oslo
+  print(asJson(a)) // expect: {"street":"Main","city":"Oslo"}
+  print(firstShouted(Pair { first: "one", second: 2 })) // expect: ONE then 2
+  print(userColumns()) // expect: [name][age][address]
+  print(describe(Pair { first: 1, second: "two" })) // expect: first=1, second=two
+  print(describe(Pair { first: a, second: 2.5 })) // expect: first=Address { street: "Main", city: "Oslo" }, second=2.5
+  print(crossed(Pair { first: 1, second: 2 }, a).join(" ")) // expect: first.street=1/Main first.city=1/Oslo second.street=2/Main second.city=2/Oslo
+  print(shouted(a)) // expect: 2: STREET=MAIN, CITY=OSLO
+  print(firstEmpty(Address { street: "Main", city: "" }) ?? "none") // expect: city
+  print(firstEmpty(a) ?? "none") // expect: none
+  print("${total(Pair { first: "1", second: "41" }) ?? -1}") // expect: 42
+  match total(Pair { first: "1", second: "x" }) {
+    Ok(n) => print("${n}")
+    Err(e) => print(e.message()) // expect: second: `x` isn't a number
+  }
+  print(shownLater(a).join("; ")) // expect: street is Main; city is Oslo
+  deferred(Pair { first: 1, second: true })
+  // expect: first: 1
+  // expect: after first
+  // expect: second: true
+  // expect: after second
+  print("[${describe(Empty {})}]") // expect: []
+  print(applied(describe, a)) // expect: street=Main, city=Oslo
+  let tree = Tree { label: "a", kids: [Tree { label: "b", kids: [] }] }
+  print("${tree}") // expect: (label=a, kids=[(label=b, kids=[])])
+  let p = Point { x: 1, y: 2, z: 3 }
+  print("${sumOf(p)} ${pointSum(p)}") // expect: 6 6
+  print(describe(Order.Paid { user: 7, cents: 250 })) // expect: user=7, cents=250
+  print(fieldNames(Order.Draft { user: 7 }).join(",")) // expect: user
+}

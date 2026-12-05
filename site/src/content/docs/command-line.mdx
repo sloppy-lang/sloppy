@@ -1,0 +1,104 @@
+---
+title: Command-line tools
+group: Libraries
+order: 2
+---
+
+`import std/cli` parses a program's arguments into a type of its own. The type declares what options there are, and the comments on its fields are the help.
+
+<Sample file="options.slop" />
+
+A card has no command line, so this one passes lists of its own to `cli.parse`. A real program passes `main`'s `args` to `cli.parseOrExit`, which prints the help or the mistake and exits.
+
+## The type is the options
+
+Each field is an option, so `dryRun` is `--dry-run`. A `bool` is a switch, false unless it's given. A `List` can be given any number of times. A field with a default, or a `T?`, can be left out, and any other field must be given. A union of names, like `Unit`, takes one of them. A [type's rule](/docs/rules) is checked as it is for any other input.
+
+`positional` and `short` name fields, and are checked at compile time:
+
+```slop fails "no field"
+import std/cli
+
+type Count: Marshal = { verbose: bool, files: List<string> }
+
+fn main(args: List<string>) {
+  let count = cli.parseOrExit<Count>(args, name: "count", positional: ["file"])
+  print("${count.files.length}")
+}
+```
+
+`cli` can't read a nested record or a `Map` option, and makes no shell completions. A field type it can't read panics the first time the program runs, not at build.
+
+## Commands
+
+<Sample file="commands.slop" />
+
+Each variant of a union is a command, and the arguments after `add` are parsed into an `Add`. A variant of one value, like `Done(int)`, takes it as an argument. The comment before a variant, or after it on its line, is its help text.
+
+## Paths
+
+<Sample file="paths.slop" />
+
+`import std/paths` splits a path into parts and joins parts into one, as text. Nothing here reads the disk, so `..` is resolved from the text alone.
+
+A part that starts with `/` replaces what was passed to `join` before it, as `cd` would. So joining a name someone typed doesn't keep it inside a directory.
+
+`matches` is a glob's pattern, for a path that's already known, such as one `fs.walk` returned. `**` is any number of directories, none included, and `*` doesn't match a name that starts with `.`.
+
+## Files
+
+<Sample file="files.slop" />
+
+`fs` comes with `import std/fs`. `fs.glob` finds files by a pattern, sorted, with `*`, `?`, `[a-z]`, `**` and `{md,txt}`. It reads only the directories the pattern can reach.
+
+`fs.createTempDir` and `fs.createTempFile` create a directory or a file with a unique name, which only this user can open. It stays until it's removed, here by the `defer`.
+
+`fs.writeText(path, text, atomic: true)` writes a file beside `path`, syncs it and renames it over `path`. After a crash the file holds the old text or the new, never part of either. It takes two syncs, so it isn't the default. This page's files can't be synced, so the card above leaves it out.
+
+`import std/zip` and `import std/tar` read and write archives. Unpacking never writes over what's there. They have no encrypted zips, no zip methods but stored and deflate, no zips in several parts, no sparse files, and no owners, extended attributes or ACLs. There's no 7z. On a Mac, two names that differ only in how their accents are composed are one file, so the second is refused as already there.
+
+## The machine
+
+```slop fragment
+import std/env
+import std/paths
+import std/system
+
+fn settingsPath(): string {
+  let home = system.home() ?? system.tempDir()
+  let config = env.get("XDG_CONFIG_HOME") ?? paths.join(home, ".config")
+  return paths.join(config, "count/settings.scoop")
+}
+```
+
+`import std/system` describes the machine a program runs on. `system.os` is `.Linux` or `.Mac`, or `.Wasi` in this page, and `cwd()`, `home()`, `cpus()` and `tempDir()` are functions. There's no way to change the working directory. `env.get`, from `import std/env`, reads one variable. [Configuration](/docs/configuration) reads a program's settings into a type, from a file and the environment.
+
+Killing or dropping a `Child`, from `import std/process`, kills only that process, not what it started. A child can't yet get its own process group, or be started to outlive the program.
+
+## A terminal
+
+<Sample file="terminal.slop" locked="it needs a terminal" />
+
+`import std/term` colors text only where a terminal shows it. Color is off where the stream is a file or a pipe, and where `NO_COLOR` is set or `TERM` is `dumb`. `FORCE_COLOR` turns it on. This card was built with its output in a pipe, so it has none. A style checks stdout unless it's passed `on: .Stderr`.
+
+`ask`, `confirm`, `password` and `choose` write to stderr, so stdout can go to a file. Where stdin isn't a terminal, each reads a plain line, and `choose` numbers its options. Here stdin was empty, so each returned its default.
+
+`term.raw` gets each key as it's pressed, without showing it. The terminal is restored when the function returns or panics, and when a signal ends the program. `term.readKey()` doesn't return a key when the terminal is resized, so call `term.size()` again after other input. Mouse and paste events aren't turned on.
+
+## Exit codes
+
+`parseOrExit` exits with 0 after `--help` and with 2 after a mistake. An `Err` returned from `main` is printed to stderr, and the program exits with 1. `exit(n)` is any other code.
+
+A panic prints the file, the line and why, and exits with 101. A stack overflow in a task exits with 101 too, and one outside a task with 139. Running out of memory exits with 134. Each prints a message, and an overflow leaves no core dump.
+
+Printed output is buffered. It's written out at exit, before a read of stdin, and when a program with tasks has nothing to run. A blocking call outside a task, such as a database call, doesn't write it out, so call `stdout.flush()` when it has to show.
+
+A panic's message goes to stderr at once. If nobody reads the pipe and it's full, the message is lost, and one over 4 KiB is cut short. The same goes for what's left in stdout's buffer.
+
+`process.onSignal(.Hup, reload)` runs a function each time the program gets SIGHUP. `program.waitForStop()`, with `import std/program`, is how it waits for SIGTERM and Ctrl-C.
+
+## All of it
+
+<Sample file="count.slop" />
+
+With no files it counts every `.txt` file beside it, which here are two notes that come with the card. `sloppy build --release count.slop` makes one binary that needs no runtime. [Tools](/docs/tools) has the rest of `sloppy`'s commands.

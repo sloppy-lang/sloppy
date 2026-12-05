@@ -1,0 +1,192 @@
+// `s.parallel`: one thing on another core, with a handle to what it gives back, and a `Cancel` that works from any core.
+import std/resilience { withTimeout }
+import std/time
+import std/tasks { TaskLocal, catchPanic, Cancel }
+
+type Report = { title: string, total: int }
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn build(values: List<int>): Report {
+  var total = 0
+  for v in values { total += v }
+  return Report { title: "report of ${values.length}", total }
+}
+
+fn orError(n: int): Result<int> {
+  if n < 0 { return Err(Error("negative")) }
+  return Ok(n * 2)
+}
+
+let SPAN: TaskLocal<string> = TaskLocal { name: "span" }
+
+fn forAWhile(): Result<void> {
+  sleep(Duration.seconds(30))
+  return Ok()
+}
+
+// All of what's cancelled here is asleep for 30 seconds, so finishing long before that is what says it was cancelled, and not that it ran out.
+fn soon(began: time.Instant): bool {
+  return began.until(time.Now.instant()).wholeSeconds() < 15
+}
+
+fn main() {
+  let snapshot = numbers(1000)
+
+  scope s {
+    let report = s.parallel(() => build(snapshot))
+    print(report.wait().title)
+    print("${report.wait().total}")
+  }
+
+  // Several at once, each waited for, and a bare statement when there's nothing to give back.
+  scope s {
+    let tasks = numbers(8).map(n => s.parallel(() => n * n))
+    print("${tasks.map(t => t.wait())}")
+    s.parallel(() => { let _ = build(snapshot) })
+  }
+
+  // An error is a value.
+  scope s {
+    let good = s.parallel(() => orError(2))
+    let bad = s.parallel(() => orError(-1))
+    print("${good.wait() ?? 0} ${bad.wait().isErr()}")
+  }
+
+  // A task on this thread can wait for it too, and a `Task` kept past its scope still has the answer.
+  var kept: Task<int>? = None
+  scope s {
+    let task = s.parallel(() => 41 + 1)
+    s.spawn(() => print("from a sibling: ${task.wait()}"))
+    kept = Some(task)
+  }
+  print("after its scope: ${kept?.wait() ?? 0}")
+
+  // It can use tasks, and what a task holds goes with it.
+  scope s {
+    let inside = s.parallel(() => {
+      let results: Channel<int> = Channel.bounded(2)
+      scope t { t.spawn(() => results.send(7)) }
+      return results.recv() ?? 0
+    })
+    print("${inside.wait()}")
+    print(SPAN.holding("trace-2", () => s.parallel(() => SPAN.get() ?? "none").wait()))
+  }
+
+  // A panic comes out of the scope, and `wait` doesn't return.
+  let caught = catchPanic(() => {
+    scope s {
+      let doomed = s.parallel(() => {
+        panic("it broke")
+      })
+      doomed.wait()
+      print("not reached")
+    }
+  })
+  print("caught: ${caught.isErr()}")
+
+  // Leaving the scope early cancels what's on another core, at its next wait, and its `defer`s run.
+  let beganCancel = time.Now.instant()
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(2))
+      s.cancel()
+    })
+    s.parallel(() => {
+      sleep(Duration.seconds(30))
+      print("not reached")
+    })
+  }
+  print("a cancelled scope comes back at once: ${soon(beganCancel)}")
+
+  // A `Task` cancelled before it finished has nothing to give.
+  var cancelled: Task<int>? = None
+  scope s {
+    let task = s.parallel(() => {
+      sleep(Duration.seconds(30))
+      return 1
+    })
+    cancelled = Some(task)
+    s.cancel()
+  }
+  print("nothing to give: ${catchPanic(() => cancelled?.wait() ?? 0).isErr()}")
+
+  // Giving up on waiting doesn't stop the work.
+  scope s {
+    let slow = s.parallel(() => {
+      sleep(Duration.millis(30))
+      return 5
+    })
+    let timed = withTimeout(Duration.millis(1), () => slow.wait())
+    print("gave up: ${timed.isErr()}, and it still finishes: ${slow.wait()}")
+  }
+
+  // A `Cancel` from this thread stops a run on another core, and one from there stops a run here.
+  let beganRuns = time.Now.instant()
+  let stop = Cancel.new()
+  scope s {
+    let running = s.parallel(() => stop.run(() => forAWhile()).isErr())
+    sleep(Duration.millis(2))
+    stop.cancel()
+    print("stopped over there: ${running.wait()}")
+  }
+  let back = Cancel.new()
+  scope s {
+    s.parallel(() => {
+      sleep(Duration.millis(2))
+      back.cancel()
+    })
+    print("stopped here: ${back.run(() => forAWhile()).isErr()}")
+  }
+  print("and neither ran out: ${soon(beganRuns)}")
+
+  // A deadline on a `Cancel` that's being used on several cores.
+  let limit = Cancel.after(Duration.millis(2))
+  scope s {
+    let tasks = numbers(4).map(n => s.parallel(() => limit.run(() => forAWhile()).isErr()))
+    print("all timed out: ${tasks.map(t => t.wait())}")
+  }
+
+  // Over and over, as what's started and finished goes between threads.
+  var rounds = 0
+  for r in 0..200 {
+    scope s {
+      let tasks = numbers(4).map(n => s.parallel(() => n + r))
+      for t in tasks { rounds += t.wait() - r }
+    }
+  }
+  print("${rounds}")
+
+  // An answer made there that's held here after its `Task` has gone, which the worker has to have let go of by the time it says it's done.
+  var lengths = 0
+  for r in 0..3000 {
+    scope s {
+      let text = s.parallel(() => "answer ${r}").wait()
+      lengths += text.length
+    }
+  }
+  print("${lengths}")
+}
+
+// expect: report of 1000
+// expect: 499500
+// expect: [0, 1, 4, 9, 16, 25, 36, 49]
+// expect: 4 true
+// expect: from a sibling: 42
+// expect: after its scope: 42
+// expect: 7
+// expect: trace-2
+// expect: caught: true
+// expect: a cancelled scope comes back at once: true
+// expect: nothing to give: true
+// expect: gave up: true, and it still finishes: 5
+// expect: stopped over there: true
+// expect: stopped here: true
+// expect: and neither ran out: true
+// expect: all timed out: [true, true, true, true]
+// expect: 1200
+// expect: 31890

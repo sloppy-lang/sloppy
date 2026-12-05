@@ -1,0 +1,30 @@
+// What's wrong only in one instance of a generic function says which call made that instance, as that call chose the type.
+import std/tasks { Atom }
+
+mutable type Tally = { var n: int }
+type Inner = { n: int, flag: bool }
+type Outer = { inner: Inner }
+
+fn keep<T>(x: T): fn(): string {
+  return () => "${x}" // error: this closure captures `x`, which here is `Tally` // error: this closure captures `x`, which here is `MutList<int>` // related: the closure // related: the closure
+}
+
+fn atomOf<T>(v: T): Atom<T> { return Atom.new(v) } // error: an `Atom` can't hold `MutList<int>`
+
+fn ser<T>(value: T): string {
+  return match type T { // related: here, in `ser<bool>`
+    int => "${value}"
+    record => {
+      var parts: List<string> = []
+      inline for f in fieldsOf<T>() { parts = parts.add(ser(f.get(value))) } // error: This is in `ser<bool>`, made for this call in `ser<Inner>`, made for one in `ser<Outer>`.
+      parts.join(",")
+    }
+  }
+}
+
+fn main() {
+  let k = keep(Tally { n: 1 }) // related: `keep<Tally>` is made for this call
+  let g = keep(MutList.empty<int>()) // related: `keep<MutList<int>>` is made for this call
+  let a = atomOf(MutList.empty<int>()) // related: `atomOf<MutList<int>>` is made for this call
+  print("${k()} ${g()} ${a.get().length} ${ser(Outer { inner: Inner { n: 1, flag: true } })}") // related: `ser<Outer>` is asked for here
+}

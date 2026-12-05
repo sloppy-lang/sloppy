@@ -1,0 +1,65 @@
+// How fast `import std/xml` reads: `make PATH MEGABYTES` writes a bucket listing of that size with the streaming writer, `events PATH` reads it a piece at a time,
+// and `tree PATH` reads it whole and walks it. Each says what it found.
+import std/xml
+import std/fs
+
+let S3 = "http://s3.amazonaws.com/doc/2006-03-01/"
+
+fn make(path: string, megabytes: int): Result<void> {
+  let w = xml.writer(indent: 2)
+  try fs.writeText(path, try w.start("ListBucketResult", namespace: S3))
+  var id = 0
+  var size = 0
+  while size < megabytes * 1000000 {
+    let parts = MutList.empty<string>()
+    for _ in 0..1000 {
+      id += 1
+      let entry = xml.element("Contents", namespace: S3, children: [
+        xml.Node.Element(xml.element("Key", namespace: S3, text: "photos/2026/picture & frame ${id}.jpg")),
+        xml.Node.Element(xml.element("LastModified", namespace: S3, text: "2026-11-20T10:${"${100 + (id / 60) % 60}".slice(1)}:${"${100 + id % 60}".slice(1)}.000Z")),
+        xml.Node.Element(xml.element("ETag", namespace: S3, text: "\"fba9dede5f27731c9771645a39863328\"")),
+        xml.Node.Element(xml.element("Size", namespace: S3, text: "${id * 37 % 1000000}")),
+        xml.Node.Element(xml.element("StorageClass", namespace: S3, attributes: [xml.attribute("tier", "${id % 3}")], text: "STANDARD")),
+      ])
+      parts.push(try w.element(entry))
+    }
+    let piece = parts.join("")
+    try fs.append(path, piece)
+    size += piece.length
+  }
+  try fs.append(path, "${try w.end()}${try w.finish()}")
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let path = args.get(1) ?? ""
+  if args.first() == Some("make") { return make(path, (args.get(2) ?? "30").toInt() ?? 30) }
+  if args.first() == Some("tree") {
+    let doc = xml.parseBytes(try fs.readBytes(path), maxBytes: 1 << 40) else e { return Err(Error("${e}")) }
+    var bytes = 0
+    let entries = doc.root.all("Contents")
+    for entry in entries { bytes = (bytes + ((entry.at("Size")?.text() ?? "").toInt() ?? 0)) % 1000000007 }
+    print("${entries.length} entries, sizes summing to ${bytes}")
+    return Ok()
+  }
+  let size = try fs.size(path)
+  let reader = xml.reader(maxBytes: 1 << 40)
+  var at = 0
+  var starts = 0
+  var text = 0
+  while at < size {
+    let piece = try fs.readAt(path, at, 262144)
+    at += piece.length
+    let events = reader.add(piece) else e { return Err(Error("${e}")) }
+    for event in events {
+      match event {
+        xml.Event.Start { .. } => starts += 1
+        xml.Event.Text(value) => text += value.length
+        _ => {}
+      }
+    }
+  }
+  let rest = reader.finish() else e { return Err(Error("${e}")) }
+  print("${starts} elements, ${text} bytes of text, ${rest.length} events left at the end")
+  return Ok()
+}

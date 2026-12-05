@@ -1,0 +1,50 @@
+import std/queue
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table orders (
+    id integer primary key,
+    title text not null,
+    receipt text
+  );
+}
+
+type SendReceipt: Marshal = { orderId: int }
+let RECEIPT: queue.Kind<SendReceipt> = queue.Kind { name: "orders.receipt" }
+
+type Refused = { title: string }
+
+fn place(db: Db, title: string, paid: bool) {
+  return db.transaction(() => {
+    let id = try db.sql { insert into orders (title) values (${title}) returning id }
+    let _ = try queue.enqueue(db, RECEIPT, SendReceipt { orderId: id })
+    if !paid { return Err(Refused { title }) }
+    return Ok(id)
+  })
+}
+
+fn send(db: Db, job: queue.Job, receipt: SendReceipt): Result<void, DbError> {
+  try db.sql { update orders set receipt = 'sent' where id = ${receipt.orderId} }
+  print("job ${job.id}: a receipt for order ${receipt.orderId}")
+  return Ok()
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try queue.install(db)
+
+  for title in ["Emma", "Dune", "Beowulf"] {
+    match place(db, title, paid: title != "Dune") {
+      Ok(id) => print("order ${id} placed")
+      Err(e) => print("not placed: ${e}")
+    }
+  }
+
+  let worker = queue.worker(() => Db.open(":memory:")).handle(RECEIPT, send)
+  print("${try worker.runDue(db)} jobs ran")
+  for row in try db.sql { select title, receipt from orders order by id } {
+    print("${row.title}: ${row.receipt ?? "nothing"}")
+  }
+  return Ok()
+}

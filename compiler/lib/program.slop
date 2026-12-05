@@ -1,0 +1,7 @@
+// The program as a whole, from anywhere in it: `program`, which handles requests to stop.
+//
+// ```slop
+// import std/program
+//
+// let _ = program.waitForStop()
+// ```

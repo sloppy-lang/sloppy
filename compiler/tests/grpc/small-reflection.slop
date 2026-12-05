@@ -1,0 +1,19 @@
+// small-server.slop with server reflection mounted beside it, which test.sh weighs.
+import std/grpc
+import std/http
+
+pub let hello = grpc.service("cases/hello.proto")
+
+type Greeter: hello.Greeter = {}
+
+fn Greeter.sayHello(self, request: hello.HelloRequest, call: grpc.Call): Result<hello.HelloReply, grpc.Failed | Error> {
+  return Ok(hello.HelloReply { message: "Hello, ${request.name}" })
+}
+
+fn main(): Result<void> {
+  return http.app()
+    .grpc(hello.serveGreeter(Greeter {}))
+    .grpc(grpc.reflection([hello.descriptors()]))
+    .http2()
+    .listen("127.0.0.1", 50051)
+}

@@ -1,0 +1,4 @@
+<!-- wrong: text has lang and not xml:lang -->
+<text lang="en">
+  <p>Hello</p>
+</text>

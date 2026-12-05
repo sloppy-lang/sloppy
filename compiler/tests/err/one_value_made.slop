@@ -1,0 +1,24 @@
+// Nothing becomes a type of one value on its own, a literal included, and nothing gives back what one holds on its own either. Each says
+// what to write, and `sloppy fix` writes it.
+type Tone(int)
+type Meters(float)
+type Swatch = { tone: Tone }
+
+fn toneOf(n: int, fallback: Tone = 0xFF): Tone { // error: this default: expected `Tone`, but this is `int`
+  if n > 0 { return n } // error: Write `Tone(n)` to make one.
+  return fallback
+}
+
+fn raw(t: Tone): int { return t } // error: Write `t.value` for what it holds.
+
+fn far(m: Meters): float { return m.value }
+
+fn main() {
+  let s = Swatch { tone: 3 } // error: Write `Tone(3)` to make one.
+  let a = far(2) // error: Write `Meters(2)` to make one.
+  let b = raw(0x10 + 1) // error: Write `Tone(0x10 + 1)` to make one.
+  let c = s.tone == 3 // error: Write `Tone(3)` to compare it with one.
+  let d = 4 != s.tone // error: Write `Tone(4)` to compare it with one.
+  let e: int = s.tone // error: Write `s.tone.value` for what it holds.
+  print("${raw(toneOf(1))} ${a} ${b} ${c} ${d} ${e}")
+}

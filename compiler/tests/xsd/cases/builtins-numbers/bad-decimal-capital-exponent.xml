@@ -1,0 +1,4 @@
+<!-- wrong: decimal: an exponent, which a decimal does not take -->
+<root>
+  <decimal>1E5</decimal>
+</root>

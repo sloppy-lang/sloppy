@@ -1,0 +1,44 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:w" elementFormDefault="qualified">
+  <xs:element name="any">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:any namespace="##any" processContents="skip"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="other">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:any namespace="##other" processContents="skip"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="target">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:any namespace="##targetNamespace" processContents="skip"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="local">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:any namespace="##local" processContents="skip"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="listed">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:any namespace="urn:example:a urn:example:b" processContents="skip"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="combined">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:any namespace="##targetNamespace ##local urn:example:a" processContents="skip"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

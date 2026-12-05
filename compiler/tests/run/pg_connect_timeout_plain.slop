@@ -1,0 +1,33 @@
+// pg_connect_timeout.slop in a program without tasks, where it's libpq's blocking connect, which keeps to `connect_timeout` itself once it's told one:
+// 10 s when the URL doesn't say. With an OAuth token it's libpq's non-blocking connect, waited on here.
+import std/time { Now }
+import std/sql { Db }
+import std/format { Redacted }
+
+link "support/fake_pg.c"
+
+extern "support/fake_pg.h" {
+  fn fake_pg_silent(): int
+}
+
+schema {
+  create table t (id bigint primary key);
+}
+
+fn tried(url: string, least: int, token: string = ""): string {
+  let began = Now.instant()
+  let connected = Db.connect(url, oauthToken: if token == "" { None } else { Some(Redacted.new(token)) })
+  let ms = Now.instant().since(began).totalNanos() / 1000000
+  let timely = ms >= least * 1000 - 100 && ms < least * 1000 + 4000
+  return match connected {
+    Ok(_) => "connected"
+    Err(e) => "${e.state} ${e.message.contains("timeout expired")} ${timely}"
+  }
+}
+
+fn main() {
+  let silent = fake_pg_silent()
+  print(tried("postgresql://u@127.0.0.1:${silent}/d?connect_timeout=2", 2)) // expect: 08000 true true
+  print(tried("postgresql://u@127.0.0.1:${silent}/d", 10)) // expect: 08000 true true
+  print(tried("postgresql://u@127.0.0.1:${silent}/d?connect_timeout=2", 2, token: "a token")) // expect: 08000 true true
+}

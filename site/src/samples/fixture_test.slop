@@ -1,0 +1,36 @@
+import std/sql { Db }
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null
+  );
+}
+
+fn titles(db: Db) {
+  return db.sql { select title from books order by title }
+}
+
+fixture db(): Db {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into books (title) values ('Emma'), ('Dune') }
+  print("db: made")
+  defer print("db: gone")
+  provide db
+}
+
+test "starts with two" {
+  let db = try use(db)
+  assert try titles(db) == ["Dune", "Emma"]
+}
+
+test "has one of its own" {
+  let db = try use(db)
+  try db.sql { delete from books where title = 'Dune' }
+  assert try titles(db) == ["Emma"]
+}
+
+test "asks for nothing" {
+  assert "Emma".length == 4
+}

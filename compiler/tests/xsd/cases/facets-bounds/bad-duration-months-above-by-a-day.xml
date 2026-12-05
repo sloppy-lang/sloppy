@@ -1,0 +1,4 @@
+<!-- wrong: duration-months: two years and a day -->
+<root>
+  <duration-months>P2Y1D</duration-months>
+</root>

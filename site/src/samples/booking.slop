@@ -1,0 +1,20 @@
+import std/json
+
+type Email(string) where self.contains("@") else "needs an @"
+type Seats(int) where self >= 1 && self <= 8 else "1 to 8"
+
+type Booking = { email: Email, seats: Seats, note: string? }
+
+fn main() {
+  let sent = [
+    `{"email": "ada@example.org", "seats": 2}`,
+    `{"email": "ada", "seats": 12}`,
+    `{"seats": "two", "note": 5}`,
+  ]
+  for text in sent {
+    match json.decode<Booking>(text) {
+      Ok(booking) => print("${booking.seats.value} for ${booking.email.value}")
+      Err(found) => print("refused: ${found}")
+    }
+  }
+}

@@ -1,0 +1,13 @@
+// Something that's still running when a debugger gets to it: tests/debug/test.sh attaches to this, and reaches it through gdbserver. It ends by itself in a minute.
+fn tick(count: int): int {
+  let next = count + 1
+  sleep(Duration.millis(20))
+  return next
+}
+
+fn main() {
+  var count = 0
+  while count < 3000 {
+    count = tick(count)
+  }
+}

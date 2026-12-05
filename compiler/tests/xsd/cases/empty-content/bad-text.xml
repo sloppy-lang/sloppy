@@ -1,0 +1,2 @@
+<!-- wrong: br has text in it, and its type is empty -->
+<doc><br>line</br></doc>

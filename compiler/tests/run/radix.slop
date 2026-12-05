@@ -1,0 +1,105 @@
+import std/tasks { catchPanic }
+
+// `text.toInt(radix:)` and `n.toString(radix:)`, at the ends of an `int` in every base, with what's refused. The expected text is Python's: `int(x, base)` for
+// what's read, and its digits for what's written. ABOVE and BELOW are 2^63 and -2^63 - 1, one past each end, in each base from 2.
+let ABOVE = ["1000000000000000000000000000000000000000000000000000000000000000", "2021110011022210012102010021220101220222", "20000000000000000000000000000000", "1104332401304422434310311213", "1540241003031030222122212", "22341010611245052052301", "1000000000000000000000", "67404283172107811828", "9223372036854775808", "1728002635214590698", "41a792678515120368", "10b269549075433c38", "4340724c6c71dc7a8", "160e2ad3246366808", "8000000000000000", "33d3d8307b214009", "16agh595df825fa8", "ba643dci0ffeehi", "5cbfjia3fh26ja8", "2heiciiie82dh98", "1adaibb21dckfa8", "i6k448cf4192c3", "acd772jnc9l0l8", "64ie1focnn5g78", "3igoecjbmca688", "27c48l5b37oaoq", "1bk39f3ah3dmq8", "q1se8f0m04isc", "hajppbc1fc208", "bm03i95hia438", "8000000000000", "5hg4ck9jd4u38", "3tdtk1v8j6tpq", "2pijmikexrxp8", "1y2p0ij32e8e8"]
+let BELOW = ["-1000000000000000000000000000000000000000000000000000000000000001", "-2021110011022210012102010021220101221000", "-20000000000000000000000000000001", "-1104332401304422434310311214", "-1540241003031030222122213", "-22341010611245052052302", "-1000000000000000000001", "-67404283172107811830", "-9223372036854775809", "-1728002635214590699", "-41a792678515120369", "-10b269549075433c39", "-4340724c6c71dc7a9", "-160e2ad3246366809", "-8000000000000001", "-33d3d8307b21400a", "-16agh595df825fa9", "-ba643dci0ffeei0", "-5cbfjia3fh26ja9", "-2heiciiie82dh99", "-1adaibb21dckfa9", "-i6k448cf4192c4", "-acd772jnc9l0l9", "-64ie1focnn5g79", "-3igoecjbmca689", "-27c48l5b37oap0", "-1bk39f3ah3dmq9", "-q1se8f0m04isd", "-hajppbc1fc209", "-bm03i95hia439", "-8000000000001", "-5hg4ck9jd4u39", "-3tdtk1v8j6tpr", "-2pijmikexrxp9", "-1y2p0ij32e8e9"]
+let MAX = 9223372036854775807
+let MIN = -9223372036854775807 - 1
+
+fn read(text: string, radix: int): string {
+  let n = text.toInt(radix: radix) else { return "none" }
+  return "${n}"
+}
+
+interface Shown for int { fn toString(self): string }
+
+fn shown<T: Shown>(value: T): string { return value.toString() }
+
+fn main() {
+  for radix in 2..=36 {
+    let high = MAX.toString(radix: radix)
+    let low = MIN.toString(radix: radix)
+    print("${radix}: ${high} ${low}")
+    // Each end reads back, in either case, with a `+` or not, and one past it doesn't.
+    assert high.toInt(radix: radix) == Some(MAX) && high.upper().toInt(radix: radix) == Some(MAX) && "+${high}".toInt(radix: radix) == Some(MAX)
+    assert low.toInt(radix: radix) == Some(MIN) && low.upper().toInt(radix: radix) == Some(MIN)
+    assert ABOVE[radix - 2].toInt(radix: radix) == None && BELOW[radix - 2].toInt(radix: radix) == None
+    assert "-${ABOVE[radix - 2]}".toInt(radix: radix) == Some(MIN)
+    // A digit just past the radix is refused, and the last one isn't.
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    assert digits.slice(radix - 1, to: radix).toInt(radix: radix) == Some(radix - 1)
+    if radix < 36 { assert digits.slice(radix, to: radix + 1).toInt(radix: radix) == None }
+    assert 0.toString(radix: radix) == "0" && (-1).toString(radix: radix) == "-1" && radix.toString(radix: radix) == "10"
+  }
+  print("${read("ff", 16)} ${read("FF", 16)} ${read("Ff", 16)} ${read("-80", 16)} ${read("+7f", 16)} ${read("777", 8)} ${read("z", 36)} ${read("Z", 36)}")
+  print("${read("", 16)} ${read("-", 16)} ${read("+", 16)} ${read("--1", 16)} ${read("+-1", 16)} ${read("-+1", 16)} ${read(" 1", 16)} ${read("1 ", 16)}")
+  print("${read("0x1f", 16)} ${read("0X1F", 16)} ${read("0b101", 2)} ${read("0o17", 8)} ${read("1_000", 10)} ${read("g", 16)} ${read("2", 2)} ${read("Z", 35)}")
+  print("${read("1.0", 10)} ${read("١", 10)} ${read("ｆ", 16)} ${read("1\0", 10)} ${read("@", 36)} ${read("[", 36)} ${read("`", 36)} ${read("{", 36)}")
+  print("${read("0000000000000000000000000000000000000000000000000000000000000000000000000001", 2)} ${read("-0", 7)} ${read("10", 10)} ${read("-9223372036854775808", 10)}")
+  print("${255.toString(radix: 16)} ${255.toString(radix: 2)} ${(-255).toString(radix: 8)} ${35.toString(radix: 36)} ${1295.toString(radix: 36)} ${255.toString()}")
+  // A method with a default written out still is what an interface asks for: through a bound, as a value of the interface, and in `${}`.
+  let values: List<Shown> = [255, -1]
+  print("${shown(255)} ${values[0].toString()} ${values[1].toString()}")
+  for radix in [1, 37, 0, -1] {
+    match catchPanic(() => { let _ = "1".toInt(radix: radix) }) {
+      Ok(_) => print("toInt with ${radix}: fine")
+      Err(why) => print("toInt with ${radix}: ${why.message()}")
+    }
+    match catchPanic(() => { let _ = 1.toString(radix: radix) }) {
+      Ok(_) => print("toString with ${radix}: fine")
+      Err(why) => print("toString with ${radix}: ${why.message()}")
+    }
+  }
+}
+
+// expect: 2: 111111111111111111111111111111111111111111111111111111111111111 -1000000000000000000000000000000000000000000000000000000000000000
+// expect: 3: 2021110011022210012102010021220101220221 -2021110011022210012102010021220101220222
+// expect: 4: 13333333333333333333333333333333 -20000000000000000000000000000000
+// expect: 5: 1104332401304422434310311212 -1104332401304422434310311213
+// expect: 6: 1540241003031030222122211 -1540241003031030222122212
+// expect: 7: 22341010611245052052300 -22341010611245052052301
+// expect: 8: 777777777777777777777 -1000000000000000000000
+// expect: 9: 67404283172107811827 -67404283172107811828
+// expect: 10: 9223372036854775807 -9223372036854775808
+// expect: 11: 1728002635214590697 -1728002635214590698
+// expect: 12: 41a792678515120367 -41a792678515120368
+// expect: 13: 10b269549075433c37 -10b269549075433c38
+// expect: 14: 4340724c6c71dc7a7 -4340724c6c71dc7a8
+// expect: 15: 160e2ad3246366807 -160e2ad3246366808
+// expect: 16: 7fffffffffffffff -8000000000000000
+// expect: 17: 33d3d8307b214008 -33d3d8307b214009
+// expect: 18: 16agh595df825fa7 -16agh595df825fa8
+// expect: 19: ba643dci0ffeehh -ba643dci0ffeehi
+// expect: 20: 5cbfjia3fh26ja7 -5cbfjia3fh26ja8
+// expect: 21: 2heiciiie82dh97 -2heiciiie82dh98
+// expect: 22: 1adaibb21dckfa7 -1adaibb21dckfa8
+// expect: 23: i6k448cf4192c2 -i6k448cf4192c3
+// expect: 24: acd772jnc9l0l7 -acd772jnc9l0l8
+// expect: 25: 64ie1focnn5g77 -64ie1focnn5g78
+// expect: 26: 3igoecjbmca687 -3igoecjbmca688
+// expect: 27: 27c48l5b37oaop -27c48l5b37oaoq
+// expect: 28: 1bk39f3ah3dmq7 -1bk39f3ah3dmq8
+// expect: 29: q1se8f0m04isb -q1se8f0m04isc
+// expect: 30: hajppbc1fc207 -hajppbc1fc208
+// expect: 31: bm03i95hia437 -bm03i95hia438
+// expect: 32: 7vvvvvvvvvvvv -8000000000000
+// expect: 33: 5hg4ck9jd4u37 -5hg4ck9jd4u38
+// expect: 34: 3tdtk1v8j6tpp -3tdtk1v8j6tpq
+// expect: 35: 2pijmikexrxp7 -2pijmikexrxp8
+// expect: 36: 1y2p0ij32e8e7 -1y2p0ij32e8e8
+// expect: 255 255 255 -128 127 511 35 35
+// expect: none none none none none none none none
+// expect: none none none none none none none none
+// expect: none none none none none none none none
+// expect: 1 0 10 -9223372036854775808
+// expect: ff 11111111 -377 z zz 255
+// expect: 255 255 -1
+// expect: toInt with 1: a radix of 1 is out of range: it goes from 2 to 36
+// expect: toString with 1: a radix of 1 is out of range: it goes from 2 to 36
+// expect: toInt with 37: a radix of 37 is out of range: it goes from 2 to 36
+// expect: toString with 37: a radix of 37 is out of range: it goes from 2 to 36
+// expect: toInt with 0: a radix of 0 is out of range: it goes from 2 to 36
+// expect: toString with 0: a radix of 0 is out of range: it goes from 2 to 36
+// expect: toInt with -1: a radix of -1 is out of range: it goes from 2 to 36
+// expect: toString with -1: a radix of -1 is out of range: it goes from 2 to 36

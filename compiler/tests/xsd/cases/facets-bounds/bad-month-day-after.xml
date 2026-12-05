@@ -1,0 +1,4 @@
+<!-- wrong: month-day: the first of April, which is after the 31st of March -->
+<root>
+  <month-day>--04-01</month-day>
+</root>

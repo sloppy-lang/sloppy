@@ -1,0 +1,11 @@
+import std/fetch
+import std/http
+
+fn main(): Result<void> {
+  scope s {
+    let server = try http.app().get("/", _ => "hello").start(s, "127.0.0.1", 0)
+    let answer = try fetch.client().get("http://127.0.0.1:${server.port}/").context("asking")
+    print(answer.text())
+  } // stops the server, lets a request in progress finish, and waits for it
+  return Ok()
+}

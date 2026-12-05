@@ -1,0 +1,284 @@
+// A server with routes of every kind, whose document is compared with `shop.json`, read by a real validator, and turned into TypeScript by `test.sh`.
+import std/http { HttpError, Request }
+import std/json
+import std/openapi
+import std/time
+import std/collections { Map, Set }
+import std/format { Redacted }
+import std/fs
+import std/io { stderr }
+
+// Something for sale. This says so in the document too.
+type Product: Marshal = {
+  id: ProductId,
+  name: string, // what it's called on the shelf
+  nickname: string?,
+  price: Price,
+  sizes: List<Size>,
+  stock: Map<string, Quantity>,
+  added: time.PlainDate,
+  related: List<Product>,
+  ratio: float,
+  flag: bool,
+  small: u8,
+  letter: Char,
+}
+
+type ProductId(int) where self > 0
+type Price(float) where self >= 0.0 && self <= 100000.0
+type Quantity(int) where self > 0 else Invalid("too_small", "has to be at least 1")
+type Code(string) where self.value.length <= 8 && self.value.contains("-") else "has to have a dash in it"
+type Password(string) where self.value.length >= 8
+
+type Size: Marshal =
+  | Small
+  | Medium
+  | Large
+
+// How it got there.
+type Delivery: Marshal =
+  | Pickup // from the shop
+  | Courier { name: string, tracking: Code? } // to a door
+  | Note(string)
+
+type Account: Marshal = { name: string, password: Redacted<Password>, recovery: Redacted<string?> }
+
+// What can be read from a rule, and what can't.
+type Slug(string) where self.value.length < 20
+type AtLeastOne(string) where !self.value.isEmpty()
+type Reversed(int) where 0 <= self && 10 > self
+type Hex(int) where self <= 0xFF && self >= -5
+type Partly(int) where self > 0 && self.value.toString().length < 3
+type Neither(int) where self < 0 || self > 10
+type Tags(List<string>): Marshal where self.value.length <= 3
+type Span: Marshal = { from: int, to: int } where self.from < self.to else "has to end after it starts"
+type Rules: Marshal = { slug: Slug, some: AtLeastOne, reversed: Reversed, hex: Hex, partly: Partly, neither: Neither, tags: Tags, span: Span, either: string | List<string>, maybeEither: (int | Size)? }
+
+// A set is an array with nothing in it twice, a tuple one of exactly its length, and bytes are base64.
+type Packed: Marshal = { labels: Set<string>, box: (int, int, float), photo: Bytes, thumbnails: List<Bytes>? }
+
+// Not `time.PlainDate`, so they both have to say where they're from.
+type PlainDate: Marshal = { day: int }
+
+opaque type Email(string): Marshal<string>
+
+fn Email.marshal(self) { return self.value }
+fn Email.unmarshal(raw) { return Ok(Email(raw)) }
+
+type OrderLine = {
+  sku: string, // what was bought
+  quantity: int,
+  price: float,
+}
+fn OrderLine.amount(self): float { return self.price * float(self.quantity) } // what it all comes to
+
+// A line as a client sees it, with what it comes to.
+type OrderLineOut = view OrderLine {
+  sku,
+  count = quantity, // how many, as a client says it
+  price,
+  amount,
+}
+
+type Plan: Marshal<PlanOnWire> = { seats: int }
+type PlanOnWire: Marshal = { seats: int, label: string }
+
+fn Plan.marshal(self) { return PlanOnWire { seats: self.seats, label: "seats" } }
+fn Plan.unmarshal(raw) { return Ok(Plan { seats: raw.seats }) }
+
+type Page<T>: Marshal = { items: List<T>, next: string? }
+type Pair<A, B>: Marshal = { left: A, right: B }
+
+type Tree: Marshal = { value: int, kids: List<Tree> }
+
+type IdPath: Marshal = { id: ProductId }
+type ShelfPath: Marshal = { shelf: string, id: ProductId }
+type Search: Marshal = {
+  text: string, // what to look for
+  limit: int?,
+  size: Size?,
+}
+type NewProduct: Marshal = { name: string, price: Price }
+type Session = { user: string }
+
+type Unauthorized: Marshal, HttpError = {}
+type NotFound: Marshal, HttpError = { what: string }
+type Taken: Marshal, HttpError = { name: string, status: string }
+type Moody: Marshal, HttpError = { reason: string }
+type Refusal: Marshal, HttpError =
+  | Banned { until: string }
+  | Closed
+
+type Odd: Marshal, HttpError =
+  | Picky
+  | Sulky
+  | Other
+
+// Isn't an `HttpError`, so all a client hears of it is a 500.
+type DbDown = { password: string }
+
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+// The headers it sends with its problem leave the document as it is.
+fn Unauthorized.headers(self): List<(string, string)> { return [("WWW-Authenticate", "Bearer")] }
+fn NotFound.status(self): http.Status { return .NotFound }
+fn NotFound.code(self) { return "not_found" }
+fn Taken.status(self): http.Status { return .Conflict }
+fn Taken.code(self) { return "name_taken" }
+fn Moody.status(self): http.Status { return if self.reason.isEmpty() { .InternalServerError } else { .ServiceUnavailable } }
+fn Moody.code(self) { return "moody" }
+fn Refusal.status(self): http.Status {
+  return match self {
+    Refusal.Closed => .Locked
+    _ => .Forbidden
+  }
+}
+// Which arm it is depends on more than the variant here, so this can't be read, and it's a `default`.
+fn Odd.status(self): http.Status {
+  return match self {
+    .Picky if debug(self).isEmpty() => .InternalServerError
+    .Picky => .NotImplemented
+    .Sulky | .Other => .BadGateway
+  }
+}
+fn Odd.code(self) {
+  return match self {
+    .Picky | .Sulky => "odd"
+    .Other => "other"
+  }
+}
+fn Refusal.code(self) {
+  return match self {
+    .Banned { until: _ } => "banned"
+    .Closed => "closed"
+  }
+}
+
+fn auth(request: Request): Result<Session, Unauthorized> {
+  if let who = request.header("X-User") { return Ok(Session { user: who }) }
+  return Err(Unauthorized {})
+}
+
+fn staffOnly(request: Request): Result<Session, Refusal> {
+  if request.header("X-Staff") == None { return Err(Refusal.Closed) }
+  return Ok(Session { user: "staff" })
+}
+
+fn lookup(id: int): Result<int, NotFound | DbDown> {
+  if id == 404 { return Err(NotFound { what: "product" }) }
+  if id == 500 { return Err(DbDown { password: "hunter2" }) }
+  return Ok(id)
+}
+
+fn product(id: int): Product {
+  return Product {
+    id: ProductId(id).expect("a product that was found has a positive id"),
+    name: "kettle",
+    nickname: None,
+    price: Price(9.5),
+    sizes: [Size.Small],
+    stock: Map.empty(),
+    added: time.PlainDate.parse("2026-01-02").expect("that's a date"),
+    related: [],
+    ratio: 0.5,
+    flag: true,
+    small: 1,
+    letter: 'k',
+  }
+}
+
+fn threeWays(id: int): Result<int, NotFound | Taken | DbDown> {
+  if id == 1 { return Err(NotFound { what: "it" }) }
+  if id == 2 { return Err(Taken { name: "it", status: "gone" }) }
+  if id == 3 { return Err(DbDown { password: "hunter2" }) }
+  return Ok(id)
+}
+
+fn odd(): Result<string, Odd> { return Err(Odd.Picky) }
+
+fn rules(): Rules {
+  return Rules { slug: Slug("a"), some: AtLeastOne("a"), reversed: Reversed(1), hex: Hex(1), partly: Partly(1), neither: Neither(11), tags: Tags(["a"]), span: Span { from: 1, to: 2 }, either: "a", maybeEither: None }
+}
+
+fn routes(): http.Api<void> {
+  return http.api()
+    .get("/", _ => Ok("hello"))
+    .get("/health", _ => Ok("ok")).about(summary: "Whether it's up", description: "For a load balancer.", id: "health")
+    .get("/any/:thing", _ => Ok(1))
+    .get("/files/*", _ => Ok("a file"))
+    .post<Body = int?>("/optional-body", req => Ok(req.body ?? -1))
+    .delete("/nothing", _ => Ok())
+    .route("OPTIONS", "/options", _ => Ok(true))
+    .get<Query = Map<string, string>>("/anything", req => Ok(req.query))
+    .group("Products", prefix: "/products") { g => g
+      .describe("What's for sale, whoever's asking.")
+      .get("/", _ => Ok(Page { items: [product(1)], next: None })).example(Page { items: [product(1)], next: None })
+      .get<Query = Search>("/search", req => Ok(Page { items: [req.query.text], next: None }))
+      .get<Path = IdPath>("/:id", req => {
+        let id = try lookup(req.path.id.value)
+        return Ok(product(id))
+      }).about(summary: "One product")
+      .get<Path = ShelfPath>("/shelves/:shelf/:id", req => Ok(Pair { left: req.path.shelf, right: req.path.id }))
+    }
+    .group("Accounts", prefix: "/accounts") { g => g
+      .guard(auth, scheme: openapi.bearer())
+      .post<Body = Account>("/", req => Ok(http.created(req.body.name)))
+      .put<Body = Email, Path = IdPath>("/:id/email", req => Ok(req.body))
+      .patch<Body = Plan, Path = IdPath>("/:id/plan", req => Ok(http.accepted(req.body)))
+      .delete<Path = IdPath>("/:id", _ => Ok())
+    }
+    // The same heading again, for something else with another prefix.
+    .group("Products", prefix: "/catalogue") { g => g
+      .describe("What's for sale, whoever's asking.")
+      .post<Body = NewProduct>("/", req => {
+        if req.body.name == "taken" { return Err(Taken { name: req.body.name, status: "gone" }) }
+        return Ok(req.body)
+      }).about(id: "addProduct")
+    }
+    // And with no prefix at all.
+    .group("Staff") { g => g
+      .guard(auth, scheme: openapi.bearer())
+      .guard(staffOnly, scheme: openapi.header("X-Staff"))
+      .group("Deliveries", prefix: "/deliveries") { inner => inner
+        .describe("Nested in `Staff`, so its guards go with it.")
+        .get("/latest", _ => Ok(Delivery.Pickup))
+        .get("/tree", _ => Ok(Tree { value: 1, kids: [] }))
+      }
+      .get("/moody", _ => {
+        if true { return Err(Moody { reason: "" }) }
+        return Ok("fine")
+      })
+    }
+    // Back out here, where no guard applies.
+    .get("/after", _ => Ok("no guard"))
+    .get("/three-ways", _ => {
+      let id = try threeWays(1)
+      return Ok(id)
+    })
+    .get("/odd", _ => {
+      let said = try odd()
+      return Ok(said)
+    })
+    .get("/rules", _ => Ok(rules()))
+    .get("/packed", _ => Ok(Packed { labels: Set.empty(), box: (1, 2, 0.5), photo: Bytes.new([]), thumbnails: None }))
+    .get("/plain-date", _ => Ok(PlainDate { day: 1 }))
+    .put<Body = OrderLineOut>("/line", req => Ok(OrderLineOut.from(OrderLine { sku: req.body.sku, quantity: req.body.count, price: req.body.price })))
+}
+
+fn main(args: List<string>): Result<void> {
+  let api = routes()
+  let docs = openapi.document(api, title: "Shop", version: "1.0.0", description: "Everything a route can say.")
+  if let path = args.first() {
+    try fs.writeText(path, docs)
+    return Ok()
+  }
+  print(docs)
+  // It serves what it says it does.
+  let app = api.app
+  stderr.print(app.handle(http.request("GET", "/products/7")).body)
+  stderr.print("${app.handle(http.request("POST", "/accounts/", headers: [http.Header { name: "X-User", value: "ann" }])).status}")
+  stderr.print("${app.handle(http.request("GET", "/deliveries/latest")).status}")
+  stderr.print(app.handle(http.request("GET", "/after")).body)
+  let _ = json.encode(Plan { seats: 1 })
+  return Ok()
+}

@@ -1,0 +1,32 @@
+import std/tasks { Atom }
+
+fn divisors(n: int): int {
+  var found = 0
+  for d in 1..=n {
+    if n % d == 0 { found += 1 }
+  }
+  return found
+}
+
+fn main() {
+  let numbers = [360360, 500000, 720720, 999983]
+  let most = Atom.new(0)
+  let done: Channel<int> = Channel.bounded(4)
+
+  scope s {
+    let total = s.parallel(() => {
+      var sum = 0
+      for n in numbers {
+        let count = divisors(n)
+        most.update(best => best.max(count))
+        done.send(n)
+        sum += count
+      }
+      sum
+    })
+    for _ in numbers {
+      print("${done.recv() ?? 0} is done")
+    }
+    print("${total.wait()} in all, ${most.get()} at most")
+  }
+}

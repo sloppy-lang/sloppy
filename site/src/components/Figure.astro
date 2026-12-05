@@ -1,0 +1,47 @@
+---
+// A figure in a page of docs, by its name, as `<Figure id="job-life" />`: its drawing from src/figures/, framed, with its caption under it
+// and what it shows in words for a screen reader. The words and sizes are in src/figures/figures.ts, and how each mark looks is in
+// src/styles/figures.css, so the whole set can be restyled in one place.
+//
+// Every figure is drawn the same way, so a reader learns it once:
+//
+// - Time runs from left to right.
+// - A lane is one task, thread, process or connection. Its name is at its left.
+// - A rounded box is a state: what something is, or where it waits. A dashed box is waiting.
+// - A solid arrow goes to, or causes, what it points at. A dashed arrow waits for it.
+// - What's done is a plain label on an arrow, and code is in the code font, as it's written.
+// - What's refused or fails is in the colour the page uses for mistakes, dashed, with a cross at its end, so it reads without colour too.
+// - A line across the lanes, in the slime's colour, is the moment that matters, named at its top.
+//
+// A drawing is as wide as it was drawn and never shrinks, so its text stays as large as a caption's. In a column narrower than that it
+// scrolls sideways inside its frame, and a bar at the edge says there's more that way.
+import "../styles/figures.css";
+import { figures } from "../figures/figures";
+import { lines } from "../figures/draw";
+
+const { id } = Astro.props as { id: string };
+const figure = figures[id];
+if (!figure) throw new Error(`${Astro.url.pathname}: there's no figure called ${id} in src/figures/figures.ts`);
+const drawings = import.meta.glob<{ default: (props: object) => unknown }>("../figures/*.astro", { eager: true });
+const Drawing = drawings[`../figures/${id}.astro`]?.default;
+if (!Drawing) throw new Error(`${Astro.url.pathname}: there's no drawing for ${id}: src/figures/${id}.astro`);
+---
+
+<figure class="diagram" id={`figure-${id}`}>
+  <div class="frame">
+    <svg
+      class="drawing"
+      viewBox={`0 0 ${figure.width} ${figure.height}`}
+      width={figure.width}
+      height={figure.height}
+      role="img"
+      aria-labelledby={`${id}-title`}
+      aria-describedby={`${id}-says`}
+    >
+      <title id={`${id}-title`}>{figure.title}</title>
+      <desc id={`${id}-says`}>{figure.says}</desc>
+      <Drawing />
+    </svg>
+  </div>
+  <figcaption>{lines(figure.caption)[0].map(part => (part.code ? <code>{part.text}</code> : part.text))}</figcaption>
+</figure>

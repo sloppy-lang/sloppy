@@ -1,0 +1,43 @@
+// Generic functions that call each other before either hands its type to a template are still made once per variant, and a template that
+// really calls itself with the same type is made once and runs as often as it's called.
+
+type Kinds =
+  | Gone { what: string }
+  | Late
+
+fn asks<E>(x: E, n: int): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = "${v.name}>${there(held, n)}" }
+      }
+      out
+    }
+    _ => "leaf${n}"
+  }
+}
+
+fn there<E>(x: E, n: int): string {
+  if n > 0 { return back(x, n - 1) }
+  return asks(x, n)
+}
+
+fn back<E>(x: E, n: int): string { return there(x, n) }
+
+fn spin<E>(x: E, n: int): string {
+  return match type E {
+    union => if n == 0 { "done" } else { round(x, n - 1) }
+    _ => "variant"
+  }
+}
+
+fn round<E>(x: E, n: int): string { return spin(x, n) }
+
+fn main() {
+  let k: Kinds = Kinds.Late
+  print(there(k, 0)) // expect: Late>leaf0
+  print(back(k, 2)) // expect: Late>leaf0
+  print(asks(k, 2)) // expect: Late>leaf0
+  print(spin(k, 3)) // expect: done
+}

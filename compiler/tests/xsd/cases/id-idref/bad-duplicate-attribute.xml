@@ -1,0 +1,12 @@
+<!-- wrong: two sections have the id intro -->
+<doc>
+  <section id="intro" see="intro">
+    <ref>intro</ref>
+    <ref>intro</ref>
+  </section>
+  <section id="intro" see="intro" all="intro appendix"/>
+  <section id="appendix">
+    <anchor>a1</anchor>
+    <ref>a1</ref>
+  </section>
+</doc>

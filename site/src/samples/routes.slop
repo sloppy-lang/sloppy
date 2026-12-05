@@ -1,0 +1,37 @@
+import std/http { HttpError }
+
+type BookPath: Marshal = { id: int }
+type NewBook: Marshal = { title: string, year: int? }
+type Book: Marshal = { id: int, title: string, year: int? }
+
+type NoSuchBook: Marshal, HttpError = { id: int }
+
+fn NoSuchBook.status(self): http.Status { return .NotFound }
+fn NoSuchBook.code(self) { return "no_such_book" }
+
+fn routes() {
+  return http.api()
+    .get<Path = BookPath>("/books/:id", req => {
+      if req.path.id != 1 { return Err(NoSuchBook { id: req.path.id }) }
+      return Ok(Book { id: 1, title: "Emma", year: Some(1815) })
+    })
+    .post<Body = NewBook>("/books", req => {
+      let book = Book { id: 2, title: req.body.title, year: req.body.year }
+      return Ok(http.created(book).at("/books/2"))
+    })
+}
+
+fn main() {
+  let api = routes()
+  let asked = [
+    http.request("GET", "/books/1"),
+    http.request("GET", "/books/7"),
+    http.request("GET", "/books/first"),
+    http.request("POST", "/books", body: `{"title": "Dune"}`),
+    http.request("POST", "/books", body: `{"year": "1965"}`),
+  ]
+  for request in asked {
+    let answer = api.app.handle(request)
+    print("${request.method} ${request.path}\n${answer.status} ${answer.body}\n")
+  }
+}

@@ -1,0 +1,33 @@
+// One generic function at many types: unions, records, strings and numbers.
+type Pair<A, B> = { first: A, second: B }
+type Maybe<T> =
+  | Just(T)
+  | Nope
+
+fn swap<A, B>(p: Pair<A, B>): Pair<B, A> { return Pair { first: p.second, second: p.first } }
+fn same<T>(x: T): T { return x }
+fn twice<T>(value: T, f: fn(T): T): T { return f(f(value)) }
+fn wrap<T>(x: T): Maybe<T> { return Maybe.Just(x) }
+fn orElse<T>(m: Maybe<T>, fallback: T): T {
+  return match m {
+    .Just(x) => x
+    .Nope => fallback
+  }
+}
+fn repeat<T>(x: T, n: int): List<T> {
+  var out = List.empty()
+  for _ in 0..n { out = out.add(x) }
+  return out
+}
+fn Pair.flipped(self): Pair<B, A> { return swap(self) }
+
+fn main() {
+  let p = Pair { first: 1, second: "s" }
+  print("${swap(p)}") // expect: Pair { first: "s", second: 1 }
+  print("${p.flipped().flipped() == p}") // expect: true
+  print("${same(1)} ${same("x")} ${same(1.5)} ${same([1])} ${debug(same(Some(1)))}") // expect: 1 x 1.5 [1] Some(1)
+  print("${twice(1, n => n + 1)} ${twice("a", s => "${s}${s}")}") // expect: 3 aaaa
+  print("${orElse(wrap(1), 2)} ${orElse(Maybe.Nope, "f")} ${orElse(wrap("w"), "f")}") // expect: 1 f w
+  print("${repeat("x", 2)} ${repeat(p, 1).length}") // expect: ["x", "x"] 1
+  print("${wrap(wrap(1))}") // expect: Just(Just(1))
+}

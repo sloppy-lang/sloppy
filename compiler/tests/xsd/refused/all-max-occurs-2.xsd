@@ -1,0 +1,11 @@
+<!-- Refused: An element in xs:all with maxOccurs above 1 is XML Schema 1.1: in 1.0 it is 0 or 1. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:all>
+        <xs:element name="a" type="xs:string" maxOccurs="2"/>
+        <xs:element name="b" type="xs:string"/>
+      </xs:all>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

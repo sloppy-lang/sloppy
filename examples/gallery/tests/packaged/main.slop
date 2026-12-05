@@ -1,0 +1,19 @@
+// Components in a package of their own: a trailing block, what it captures, and a type from Gooey in a public signature. test.sh checks what this prints.
+import card
+import std/gooey.*
+
+mutable type Count = { var frames: int }
+
+fn main() {
+  let count = Count { frames: 0 }
+  runSurfaces(() => {
+    Surface("packaged", layer: .Overlay, width: 200, height: 80, keyboard: .Exclusive) {
+      card.Card("Title", font: .Mono(12)) {
+        Text("frame ${count.frames}")
+      }
+    }
+    count.frames += 1
+    if count.frames == 3 { quit() }
+  })
+  print("drew ${count.frames} frames, ${card.WIDTH} wide")
+}

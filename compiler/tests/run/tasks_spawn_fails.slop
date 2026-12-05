@@ -1,0 +1,25 @@
+import std/tasks { catchPanic }
+
+// With no address space for stacks, every spawn fails, each one as a panic that can be caught. It only says so once a second, since a server
+// can run into this for every connection that comes in.
+link "support/stress.c"
+extern "support/stress.h" {
+  fn stress_set_env(name: string, value: string)
+  fn stress_stderr_to_pipe()
+  fn stress_stderr_lines(): int
+  fn stress_restore_stderr()
+}
+
+fn main() {
+  stress_set_env("SLOPPY_STACK_KB", "1125899906842624") // an exbibyte, which no process can map
+  stress_stderr_to_pipe()
+  var failed = 0
+  scope s {
+    for _ in 0..1000 {
+      if catchPanic(() => s.spawn(() => print("not reached"))).isErr() { failed += 1 }
+    }
+  }
+  let lines = stress_stderr_lines()
+  stress_restore_stderr()
+  print("${failed} failed, ${lines} messages") // expect: 1000 failed, 1 messages
+}

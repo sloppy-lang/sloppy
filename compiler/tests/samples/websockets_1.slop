@@ -1,0 +1,34 @@
+import std/fetch
+import std/http
+import std/tasks { Atom }
+
+type Say: Marshal = { text: string }
+type Note: Marshal = { from: string, text: string }
+
+fn main(): Result<void> {
+  let everyone = Atom.new(List.empty<Channel<Note>>())
+  scope s {
+    let server = try http.api()
+      .webSocket<In = Say, Out = Note>("/chat", (req, socket) => {
+        let inbox: Channel<Note> = Channel.bounded(32)
+        everyone.update(all => all.add(inbox))
+        defer everyone.update(all => all.filter(c => c != inbox))
+        scope both {
+          both.spawn(() => {
+            while let note = inbox.recv() { socket.send(note) }
+          })
+          while let said = socket.recv() {
+            everyone.update(all => all.filter(c => c.sendOrClose(Note { from: "someone", text: said.text })))
+          }
+        }
+        return Ok()
+      })
+      .start(s, "127.0.0.1", 0)
+    let heard = fetch.client().webSocket<In = Note, Out = Say>("ws://127.0.0.1:${server.port}/chat") { socket =>
+      socket.send(Say { text: "hello" })
+      socket.recv()?.text ?? "nothing"
+    }
+    print(heard ?? "it didn't open")
+  }
+  return Ok()
+}

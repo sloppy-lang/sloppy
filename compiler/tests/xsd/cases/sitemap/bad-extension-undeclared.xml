@@ -1,0 +1,7 @@
+<!-- wrong: the url has a v:video child, and the strict wildcard needs a declaration that nothing gives -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://www.example.com/</loc>
+    <v:video xmlns:v="urn:example:sitemap-video">clip</v:video>
+  </url>
+</urlset>

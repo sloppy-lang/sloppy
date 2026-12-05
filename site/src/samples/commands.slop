@@ -1,0 +1,25 @@
+import std/cli
+
+type Notes: Marshal =
+  // add a note
+  | Add {
+    text: string, // what to write down
+    tag: List<string>, // a word to find it by, given any number of times
+  }
+  | Show { tag: string? } // list the notes, or those with a tag
+  | Done(int) // mark a note as done, by its number
+
+fn parsed(args: List<string>) {
+  match cli.parse<Notes>(args, name: "notes", positional: ["text"]) {
+    Ok(it) => print(debug(it))
+    Err(.Help(text)) => print(text)
+    Err(.Usage(text)) => print(text)
+  }
+}
+
+fn main() {
+  parsed(["add", "buy milk", "--tag", "shop"])
+  parsed(["done", "3"])
+  parsed(["--help"])
+  parsed(["add", "--help"])
+}

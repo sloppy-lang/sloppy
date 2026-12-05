@@ -1,0 +1,73 @@
+// Reads brotli, as the `brotli` tool, build tools and servers make it, all at once or a piece at a time. There's no encoder: `.static` serves a `.br` made
+// beforehand.
+//
+// ```slop
+// import std/brotli
+// import std/fs
+//
+// let original = try brotli.decompress(try fs.readBytes("app.js.br"), maxBytes: 1 << 30).context("app.js.br")
+// ```
+//
+// The decoder is brotli's own. Its 122 KB dictionary is in the program as 59 KB of gzip, unpacked the first time a stream is read.
+import std/gzip
+
+extern "sl_brotli.h" {
+  fn sl_brotli_decompress(data: string, maxBytes: int): string?
+  fn sl_brotli_too_large(): bool
+  fn sl_brotli_error(): string
+}
+
+pub type TooLarge = { max: int } // it decompresses to more than `max` bytes, as a small file made to expand would
+pub type Invalid = { why: string } // it isn't brotli, it's cut short, something follows its end, or it needs a larger window than it's allowed
+
+pub alias Failure = TooLarge | Invalid // why decompressing failed
+
+pub fn TooLarge.toString(self): string { return "it comes to more than ${self.max} bytes, which is the `maxBytes` it was given: `brotli.decompress(data, maxBytes: ...)` takes more" } // what's wrong, in words
+pub fn Invalid.toString(self): string { return self.why } // what's wrong, in words
+
+// `data` decompressed. `maxBytes` caps the result; past it, this returns `TooLarge`. It's required because a few kilobytes can decompress to gigabytes.
+// It runs on another thread, so a big one doesn't hold up other tasks. As all of it is held anyway, any window is read.
+pub fn decompress(data: Bytes, maxBytes: int): Result<Bytes, Failure> {
+  let out = sl_brotli_decompress(__unchecked(data), maxBytes) else {
+    if sl_brotli_too_large() { return Err(TooLarge { max: maxBytes }) }
+    return Err(Invalid { why: sl_brotli_error() })
+  }
+  return Ok(Bytes(out))
+}
+
+extern "sl_brotli.h" {
+  type UnbrotliState drops sl_unbrotli_free
+  fn sl_unbrotli_new(window: int): UnbrotliState
+  fn sl_unbrotli_free(b: UnbrotliState)
+  fn sl_unbrotli_feed(b: UnbrotliState, data: string)
+  fn sl_unbrotli_next(b: UnbrotliState, last: bool): string?
+  fn sl_unbrotli_done(b: UnbrotliState): bool
+}
+
+// Brotli read a piece at a time, for one too big to hold:
+//
+//   let d = brotli.decompressor()
+//   d.add(piece)
+//   while let out = try d.next() { use(out) }
+//
+// It holds the stream's window, up to `window` bytes. One that needs a larger window is an `Invalid` that says what `window` takes it. 16 MiB is the most
+// brotli has, so by default everything a server or the `brotli` tool makes is read. After an `Err` it's done.
+pub mutable opaque type Decompressor = { b: UnbrotliState, maxBytes: int?, var made: int, var ended: bool }
+
+// A new one for each file. Past `maxBytes` bytes of output, if there is one, `next` is a `TooLarge`.
+pub fn decompressor(maxBytes: int? = None, window: int = 16 << 20): Decompressor { return Decompressor { b: sl_unbrotli_new(window), maxBytes, made: 0, ended: false } }
+
+pub fn Decompressor.add(self, piece: Bytes) { sl_unbrotli_feed(self.b, __unchecked(piece)) } // more of it, cut anywhere
+
+pub fn Decompressor.end(self) { self.ended = true } // no more is coming: `next` returns what's left, and an `Err` if it was cut short
+
+// The next piece of what it decompresses to, 64 KiB at most, or `None` when it needs more input, or after `end`, when it's all been returned.
+pub fn Decompressor.next(self): Result<Bytes?, Failure> {
+  let out = sl_unbrotli_next(self.b, last: self.ended) else { return Err(Invalid { why: sl_brotli_error() }) }
+  if out.isEmpty() { return Ok(None) }
+  self.made += out.length
+  if let max = self.maxBytes, self.made > max { return Err(TooLarge { max }) }
+  return Ok(Some(Bytes(out)))
+}
+
+pub fn Decompressor.done(self): bool { return sl_unbrotli_done(self.b) } // whether its end has been read, with nothing after it: only after `end`

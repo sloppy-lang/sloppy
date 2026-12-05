@@ -1,0 +1,2 @@
+<!-- wrong: count is "1 000", and collapsing leaves the space inside -->
+<record><count>1 000</count><day>2026-03-14</day><done>true</done><state>open</state></record>

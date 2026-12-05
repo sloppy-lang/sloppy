@@ -1,0 +1,2 @@
+// A package of the project's own with a standard library's name, which `import time` means here.
+pub fn now(): int { return 1 }

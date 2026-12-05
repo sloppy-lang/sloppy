@@ -1,0 +1,59 @@
+import std/net
+
+// Says each line back in capitals, until the other end has no more to say.
+fn serve(listener: net.Listener): Result<void, Error> {
+  let conn = try listener.accept()
+  while let line = try conn.readLine() {
+    try conn.write("${line.upper()}\n")
+  }
+  conn.close()
+  return Ok()
+}
+
+// Long enough that a write is often taken in part, and a read often comes back with part of a line.
+fn ask(port: int): Result<void, Error> {
+  let conn = try net.connect("127.0.0.1", port)
+  let long = "abcdefghijklmnopqrstuvwxyz".repeat(400)
+  for word in ["one", long, "three"] {
+    try conn.write("${word}\n")
+    assert try conn.readLine() == Some(word.upper())
+  }
+  conn.closeWrite()
+  assert try conn.readLine() == None
+  conn.close()
+  return Ok()
+}
+
+sim test "lines come back in capitals, however they were cut up on the way" {
+  let listener = try net.listen("127.0.0.1", 0)
+  let port = listener.port
+  scope s {
+    s.spawn(() => {
+      match ask(port) {
+        Ok(_) => print("asked")
+        Err(e) => print("client: ${e.message()}")
+      }
+    })
+    try serve(listener)
+  }
+  listener.close()
+}
+
+sim test "nobody listening is a refusal" {
+  match net.connect("127.0.0.1", 9) {
+    Ok(_) => { assert false }
+    Err(e) => print(e.message())
+  }
+}
+
+sim test "a read that nothing answers runs out of time, without waiting" {
+  let listener = try net.listen("127.0.0.1", 0)
+  let conn = try net.connect("127.0.0.1", listener.port)
+  conn.setTimeout(Duration.seconds(30))
+  match conn.readLine() {
+    Ok(_) => { assert false }
+    Err(e) => print(e.message())
+  }
+  conn.close()
+  listener.close()
+}

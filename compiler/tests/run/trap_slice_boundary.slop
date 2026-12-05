@@ -1,0 +1,7 @@
+// A slice can't cut a character in half.
+fn main() {
+  print("héllo".slice(0, to: 1)) // expect: h
+  print("héllo".slice(0, to: 2))
+}
+// expect-exit: 101
+// expect-stderr: byte 2 is in the middle of a character

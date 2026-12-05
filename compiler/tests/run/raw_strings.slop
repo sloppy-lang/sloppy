@@ -1,0 +1,73 @@
+// Raw strings, with nothing read specially, and the escapes for what can't be typed. Each of these checks exact bytes, through `.length` or `Bytes`.
+fn bytesOf(text: string): string {
+  let out = MutList.empty<string>()
+  for b in 0..text.length {
+    out.push("${text.byteAt(b)}")
+  }
+  return out.freeze().join(" ")
+}
+
+fn main() {
+  print(`a\n${b}"c"'d'`) // expect: a\n${b}"c"'d'
+  print("${`x`.length} ${``.length} ${`\`.length}") // expect: 1 0 1
+  print(`é🙂`) // expect: é🙂
+  print(`//not a comment`) // expect: //not a comment
+  print(`/* nor this`) // expect: /* nor this
+
+  // Across lines, with the same indentation rule as `"""`, and backticks allowed inside.
+  print(```
+    let x = "${y}"
+      and `this`\n
+    ```)
+  // expect: let x = "${y}"
+  // expect:   and `this`\n
+  print("${```
+    ```.length}") // expect: 0
+  print(```
+
+    after a blank line
+    ```)
+  // expect:
+  // expect: after a blank line
+
+  // A pattern, like any string.
+  let word = "${"a"}\\n"
+  let found = match word {
+    `a\n` => "raw"
+    _ => "no"
+  }
+  print(found) // expect: raw
+  print("${`a` == "a"}") // expect: true
+
+  // Escapes in a string.
+  print(bytesOf("\e")) // expect: 27
+  print(bytesOf("\x41\x7f\x00")) // expect: 65 127 0
+  print(bytesOf("\u{41}")) // expect: 65
+  print(bytesOf("\u{e9}")) // expect: 195 169
+  print(bytesOf("\u{E9}")) // expect: 195 169
+  print(bytesOf("\u{20AC}")) // expect: 226 130 172
+  print(bytesOf("\u{1F600}")) // expect: 240 159 152 128
+  print(bytesOf("\u{10FFFF}")) // expect: 244 143 191 191
+  print(bytesOf("\u{0}")) // expect: 0
+  print("${"\u{1F600}" == "😀"}") // expect: true
+  print("a\u{e9}b") // expect: aéb
+  print("\x41B") // expect: AB
+  print("\u{41}{}") // expect: A{}
+  print("${"\u{41}"}}") // expect: A}
+  print(bytesOf("\n\t\r\\\"\$")) // expect: 10 9 13 92 34 36
+  // In a multi-line string too.
+  print("""
+    \x41\u{e9}
+    """)
+  // expect: Aé
+
+  // Escapes in a character.
+  print("${'\e'.code()} ${'\x41'.code()} ${'\u{e9}'.code()} ${'\u{1F600}'.code()} ${'\0'.code()}") // expect: 27 65 233 128512 0
+  print("${'\u{1F600}' == '😀'}") // expect: true
+  print("${'\'' == "'".charAt(0)} ${'"' == '\"'}") // expect: true true
+  let k = match 'é' {
+    '\u{e9}' => "same"
+    _ => "different"
+  }
+  print(k) // expect: same
+}

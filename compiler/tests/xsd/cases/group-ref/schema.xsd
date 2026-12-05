@@ -1,0 +1,34 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:group name="address">
+    <xs:sequence>
+      <xs:element name="street" type="xs:string"/>
+      <xs:element name="city" type="xs:string"/>
+    </xs:sequence>
+  </xs:group>
+  <xs:group name="contact">
+    <xs:choice>
+      <xs:element name="email" type="xs:string"/>
+      <xs:element name="phone" type="xs:string"/>
+    </xs:choice>
+  </xs:group>
+  <xs:group name="addresses-and-contacts">
+    <xs:sequence>
+      <xs:group ref="address" minOccurs="0" maxOccurs="2"/>
+      <xs:group ref="contact" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:group>
+  <xs:element name="person">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="name" type="xs:string"/>
+        <xs:group ref="addresses-and-contacts"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <!-- A type whose whole content is a group reference. -->
+  <xs:element name="location">
+    <xs:complexType>
+      <xs:group ref="address"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

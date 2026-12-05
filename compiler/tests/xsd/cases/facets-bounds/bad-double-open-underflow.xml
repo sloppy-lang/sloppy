@@ -1,0 +1,4 @@
+<!-- wrong: double-open: 1e-400 is too small for a double, so its value is zero, the bound itself -->
+<root>
+  <double-open>1e-400</double-open>
+</root>

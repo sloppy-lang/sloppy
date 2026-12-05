@@ -1,0 +1,24 @@
+// What a task switch costs, with no sockets, to compare one compiler with another: `TaskLocal` isn't supposed to change this.
+//
+//     sloppy build --release -o build/switch benchmarks/log/task_switch.slop && build/switch
+import std/time { Now }
+
+fn main() {
+  let switches = 40000000
+  let start = Now.instant().epochNanos
+  scope s {
+    s.spawn(() => {
+      for _ in 0..switches / 2 { yield() }
+    })
+    for _ in 0..switches / 2 { yield() }
+  }
+  let took = Now.instant().epochNanos - start
+  print("${float(took) / float(switches)} ns a switch")
+
+  let spawns = 2000000
+  let started = Now.instant().epochNanos
+  for _ in 0..spawns {
+    scope s { s.spawn(() => {}) }
+  }
+  print("${float(Now.instant().epochNanos - started) / float(spawns)} ns to spawn and finish a task")
+}

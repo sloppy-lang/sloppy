@@ -1,0 +1,46 @@
+// What `sloppy doc mail` says about sending from a queue: the payload is what a message is made from, a failure worth trying again is retried, and one that
+// isn't goes to the dead letters at once.
+import std/mail
+import std/queue
+import std/resilience
+import std/sql { DbError, Db }
+
+schema sqlite {
+  create table users (id integer primary key, name text not null) strict;
+}
+
+type Welcome = { userId: int, to: mail.Address, name: string }
+
+let WELCOME: queue.Kind<Welcome> = queue.Kind { name: "welcome-mail" }
+
+fn worker(mailer: mail.Client): queue.Worker {
+  return queue.worker(() => Db.open(":memory:")).handle(WELCOME, (_, _, w) => {
+    let _ = try mailer.send(mail.Message {
+      from: mail.Address("Shop <shop@example.com>"),
+      to: [w.to],
+      subject: "Welcome, ${w.name}",
+      text: "Hello.",
+      messageId: "welcome-${w.userId}@shop.example.com",
+    })
+    return Ok()
+  }, retry: e => if mail.retryable(e) { queue.defaultRetry() } else { resilience.noRetries() })
+}
+
+fn stateAfterOne(mailer: mail.Client, name: string): Result<string?, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try queue.install(db)
+  let id = try queue.enqueue(db, WELCOME, Welcome { userId: 1, to: mail.Address("ada@example.com"), name }, key: "welcome-1") ?? panic("it's the first")
+  assert try worker(mailer).runDue(db) == 1
+  return Ok((try queue.find(db, id))?.state)
+}
+
+test "a server that isn't there is tried again later" {
+  let nobody = mail.client("127.0.0.1", security: .Plain, port: 1, connectTimeout: Duration.seconds(2))
+  assert try stateAfterOne(nobody, "Ada") == Some("pending")
+}
+
+test "a message that can't be sent isn't" {
+  let nobody = mail.client("127.0.0.1", security: .Plain, port: 1, connectTimeout: Duration.seconds(2))
+  assert try stateAfterOne(nobody, "Ada\r\nBcc: everyone@example.com") == Some("dead")
+}

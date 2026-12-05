@@ -1,0 +1,20 @@
+type User = { name: string, tags: List<string> }
+
+fn describe<T>(value: T): string {
+  return match type T {
+    string => "\"${value}\""
+    List => "[${value.map(item => describe(item)).join(", ")}]"
+    record => {
+      var out = ""
+      inline for i, f in fieldsOf<T>() {
+        out = "${out}${if i == 0 { "" } else { ", " }}${f.name}: ${describe(f.get(value))}"
+      }
+      "{ ${out} }"
+    }
+    _ => "${value}"
+  }
+}
+
+fn main() {
+  print(describe(User { name: "Ada", tags: ["admin"] })) // { name: "Ada", tags: ["admin"] }
+}

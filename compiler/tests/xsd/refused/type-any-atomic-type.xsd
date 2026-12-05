@@ -1,0 +1,4 @@
+<!-- Refused: The type xs:anyAtomicType is XML Schema 1.1. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" type="xs:anyAtomicType"/>
+</xs:schema>

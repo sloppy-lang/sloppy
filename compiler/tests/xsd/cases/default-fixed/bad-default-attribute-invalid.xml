@@ -1,0 +1,4 @@
+<!-- wrong: lang is "norsk bokmal", which is not a language, and a default is only for a missing attribute -->
+<settings>
+  <size lang="norsk bokmal"/>
+</settings>

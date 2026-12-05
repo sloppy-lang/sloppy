@@ -1,0 +1,16 @@
+---
+// The search in the bar, over the docs and the library: see src/islands/search.ts. At a phone's width only its button is in the bar.
+---
+
+<div class="search" data-search role="search">
+  <button type="button" aria-label="Search">
+    <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.75" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M10.5 10.5 14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /></svg>
+  </button>
+  <svg class="glass" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.75" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M10.5 10.5 14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+  <input type="search" placeholder="Search" aria-label="Search the docs and the library" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="false" aria-controls="found" />
+  <div class="found" id="found" role="listbox" hidden></div>
+</div>
+
+<script>
+  import "../islands/search.ts";
+</script>

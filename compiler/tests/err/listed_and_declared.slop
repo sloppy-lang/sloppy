@@ -1,0 +1,15 @@
+// A name listed in an import's `{ ... }` is asked for, so declaring it too hides one of the two. A `.*` import asked for no name in
+// particular, and there the file's own wins.
+import std/math { sqrt } // related `sqrt`: imported here
+import std/net { A } // related `A`: imported here
+import std/log { Sink } // related `Sink`: imported here
+import std/semver.*
+
+fn sqrt(x: float): float { return x } // error: `sqrt` is imported from `math` in this file, so that name is taken
+let A = 3.0 // error: `A` is imported from `net` in this file, so that name is taken
+interface Sink { fn write(self) } // error: `Sink` is imported from `log` in this file, so that name is taken
+type Version = { name: string }
+
+fn main() {
+  print("${sqrt(4.0)}${A}${Version { name: "v" }.name}")
+}

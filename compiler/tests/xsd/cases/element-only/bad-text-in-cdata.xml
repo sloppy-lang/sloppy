@@ -1,0 +1,2 @@
+<!-- wrong: there is text in a CDATA section between the items -->
+<list><item>a</item><![CDATA[and]]><item>b</item></list>

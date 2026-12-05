@@ -1,0 +1,11 @@
+<!-- wrong: the anchor is "intro", which a section has as its id already: element and attribute IDs are one set -->
+<doc>
+  <section id="intro" see="details">
+    <ref>details</ref>
+    <ref>intro</ref>
+  </section>
+  <section id="details" see="intro" all="intro details  appendix"/>
+  <section id="appendix">
+    <anchor>intro</anchor>
+  </section>
+</doc>

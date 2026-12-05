@@ -1,0 +1,2 @@
+import me
+fn main() { me.go() }

@@ -1,0 +1,121 @@
+// Unions, patterns, narrowing and shared fields.
+type OrderId(int)
+type Line = { sku: string, qty: int }
+type Order =
+  | Draft { id: OrderId, lines: List<Line> }
+  | Paid { id: OrderId, lines: List<Line>, payment: string }
+  | Cancelled { id: OrderId, reason: string }
+
+type Shape =
+  | Circle(float)
+  | Rect(float, float)
+  | Nothing
+
+type Tree =
+  | Leaf
+  | Node { left: Tree, value: int, right: Tree }
+
+fn insert(tree: Tree, value: int): Tree {
+  return match tree {
+    .Leaf => Tree.Node { left: Tree.Leaf, value, right: Tree.Leaf }
+    .Node { left, value: v, right } =>
+      if value < v {
+        Tree.Node { left: insert(left, value), value: v, right }
+      } else {
+        Tree.Node { left, value: v, right: insert(right, value) }
+      }
+  }
+}
+
+fn walk(tree: Tree): List<int> {
+  return match tree {
+    .Leaf => []
+    .Node { left, value, right } => walk(left).add(value).concat(walk(right))
+  }
+}
+
+fn area(s: Shape): float {
+  return match s {
+    .Circle(r) => r * r * 3.0
+    .Rect(w, h) => w * h
+    .Nothing => 0.0
+  }
+}
+
+fn pay(order: Order.Draft, payment: string) {
+  return Order.Paid { order.id, order.lines, payment }
+}
+
+fn cancel(order: Order.Draft | Order.Paid, reason: string) {
+  return Order.Cancelled { order.id, reason }
+}
+
+fn describe(order: Order): string {
+  return match order {
+    .Draft { lines, .. } => "draft of ${lines.length}"
+    .Paid { payment, lines, .. } if lines.isEmpty() => "paid nothing with ${payment}"
+    .Paid { payment, .. } => "paid with ${payment}"
+    .Cancelled { reason, .. } => "cancelled: ${reason}"
+  }
+}
+
+fn nested(entry: Option<string?>): string {
+  return match entry {
+    None => "no entry"
+    Some(None) => "empty entry"
+    Some(Some(s)) => s
+  }
+}
+
+fn literals(n: int, s: string, b: bool): string {
+  let a = match n {
+    0 => "zero"
+    1 | 2 => "small"
+    _ => "many"
+  }
+  let c = match s {
+    "x" => "ex"
+    other => other
+  }
+  let d = match b {
+    true => "yes"
+    false => "no"
+  }
+  return "${a} ${c} ${d}"
+}
+
+fn guardFallsThrough(a: string, flag: bool): string {
+  return match flag {
+    true if a == "stop" => "stopped"
+    _ => a
+  }
+}
+
+fn main() {
+  print("${area(Shape.Circle(2.0))} ${area(Shape.Rect(2.0, 3.0))} ${area(Shape.Nothing)}") // expect: 12.0 6.0 0.0
+  let lines = [Line { sku: "a", qty: 1 }]
+  let draft = Order.Draft { id: OrderId(7), lines }
+  let paid = pay(draft, "card")
+  print(describe(draft)) // expect: draft of 1
+  print(describe(paid)) // expect: paid with card
+  print(describe(pay(Order.Draft { id: OrderId(8), lines: [] }, "cash"))) // expect: paid nothing with cash
+  print(describe(cancel(paid, "changed mind"))) // expect: cancelled: changed mind
+  print("${paid.id == OrderId(7)} ${paid.lines.length}") // expect: true 1
+  print("${paid}") // expect: Paid { id: 7, lines: [Line { sku: "a", qty: 1 }], payment: "card" }
+
+  print(nested(None)) // expect: no entry
+  print(nested(Some(None))) // expect: empty entry
+  print(nested(Some(Some("value")))) // expect: value
+  print(literals(0, "x", b: true)) // expect: zero ex yes
+  print(literals(2, "y", b: false)) // expect: small y no
+  print(literals(9, "z", b: true)) // expect: many z yes
+  print(guardFallsThrough("stop", flag: true)) // expect: stopped
+  print(guardFallsThrough("go", flag: true)) // expect: go
+  print(guardFallsThrough("stop", flag: false)) // expect: stop
+
+  var tree = Tree.Leaf
+  for n in [5, 2, 8, 1, 9, 3] { tree = insert(tree, n) }
+  print("${walk(tree)}") // expect: [1, 2, 3, 5, 8, 9]
+  let x: Tree = Tree.Leaf
+  print("${x == Tree.Leaf}") // expect: true
+}

@@ -1,0 +1,47 @@
+# For tests/mutate.sh: bugs in how a request over HTTP/2 waits for a stream on a connection that has as many as it allows, for client2.slop's `waiting` to catch.
+#   tests/mutate.sh --timeout 900 compiler/tests/fetch/h2_mutants.tsv -- RUNNER, where RUNNER builds the copy's compiler and runs FETCH_ONLY=h2 tests/fetch/test.sh
+# h2_grpc_mutants.tsv has one more, for tests/grpc/test.sh. Five aren't here, as nothing could catch them:
+# - `die` sending what waits elsewhere when no stream is left: there are waiters then only if a place was kept for one, as a stream's end hands its place
+#   out first. The connection's reader waits on the socket between that end and the close, so the one it was kept for has opened its stream by then, and
+#   `die` hands out through that stream's `finish`. `deadAfterKeeping` is that sequence. If it ever did come first, the one it was kept for would find the
+#   connection dead in `h2_find` and hand out then.
+# - `wait_for_stream` leaving a dead connection by itself: `die` always wakes what waits there, so it never has to. It's there so that a waiter can't spin
+#   on a dead connection, whose reading returns at once, if a later change stops waking it.
+# - A newcomer not counting who waits ahead of it, `w && c->ticket && w->ticket < c->ticket`: `hand_out` gives each place as it comes to the oldest waiting
+#   on any of the place's connections, so a newcomer never finds room while someone waits. While `hand_out` looked only at its own line, this was caught
+#   across connections, as room_on_one_connection_serves_only_its_own_line still is. Counting who's ahead matters to one whose kept place was taken back.
+# - `hand_out` serving those waiting from a connection that's still being made: the one making it opens its stream before anyone woken runs, and they find
+#   no room then and wait again.
+# - A connection back from the idle list handing out its other places: nobody waits while one is idle, as a request takes an idle connection before it
+#   waits. Only one sent again after a connection kept from before closed under it skips the idle list, and nothing here has that and a queue at once.
+a_stream_that_ends_gives_its_place_to_nobody	compiler/lib/fetch_h2.c	    /* Its place goes to the first request waiting for one. */	    if (false) /* Its place goes to the first request waiting for one. */
+settings_wake_nobody_waiting	compiler/lib/fetch_h2.c	     * is ahead of any stream they start. */	     * is ahead of any stream they start. */ if (false)
+a_goaway_strands_its_queue	compiler/lib/fetch_h2.c	    /* No more streams start here, so what waits for one goes elsewhere. */	    if (false) /* No more streams start here, so what waits for one goes elsewhere. */
+places_kept_for_the_woken_dont_count	compiler/lib/fetch_h2.c	    while (h->listed && takes_streams(h) && h->live + h->handed < stream_limit(h)) {	    while (h->listed && takes_streams(h) && h->live < stream_limit(h)) {
+a_new_connection_serves_nobody_waiting	compiler/lib/fetch_h2.c	    if (s->id == 1 || was_idle) hand_out(h);	    if (was_idle) hand_out(h);
+a_kept_place_is_taken_whatever_the_limit	compiler/lib/fetch_h2.c	        if (room_for(h, c)) {	        if (true) {
+newcomers_take_places_kept_for_others	compiler/lib/fetch_h2.c	    const bool room = h->live + h->handed + ahead < stream_limit(h);	    const bool room = h->live + ahead < stream_limit(h);
+the_queue_is_last_come_first_served	compiler/lib/fetch_h2.c	    if (!c->ticket) c->ticket = ++busy.tickets;	    if (!c->ticket) c->ticket = UINT64_MAX - ++busy.tickets;
+a_waiter_never_reads_the_connection	compiler/lib/fetch_h2.c	            moved = pump(h, until, true);	            moved = park(&c->waiter, until);
+a_waiter_reading_the_socket_isnt_woken	compiler/lib/fetch_h2.c	    if (h->reader == w && !h->reading && !h->forked) sl_fd_wake	    if (false && h->reader == w && !h->reading && !h->forked) sl_fd_wake
+unread_bodies_dont_wake_a_waiter_when_their_time_is_up	compiler/lib/fetch_h2.c	            if (s->call->streaming && s->headed && s->call->finish_by > now	            if (false && s->call->streaming && s->headed && s->call->finish_by > now
+a_kept_place_given_up_is_lost	compiler/lib/fetch_h2.c	            on->handed--;
+a_kept_place_given_up_goes_to_nobody	compiler/lib/fetch_h2.c	            hand_out(on);
+a_waiter_that_stops_reading_hands_it_to_nobody_waiting	compiler/lib/fetch_h2.c	    for (FetchCall *c = h->queue; c; c = c->next_waiting) {	    for (FetchCall *c = NULL; c; c = c->next_waiting) {
+the_queue_forgets_its_last_when_it_leaves	compiler/lib/fetch_h2.c	        if (h->queue_last == c) h->queue_last = before;
+a_task_being_cancelled_wakes_nobody	compiler/lib/fetch_h2.c	    (void)sl_chan_try_send(w->wake, &token);	    sl_defer_end(held); (void)sl_chan_try_send(w->wake, &token); held = sl_defer_begin();
+a_wait_out_of_time_connects_anyway	compiler/lib/fetch.c	        if (sl_unwinding || c->kind) return NULL;	        if (sl_unwinding) return NULL;
+every_stream_turns_over	compiler/lib/fetch_h2.c	        if (!endless(s) && !(task ? held_by(s, task) : s->call->streaming && s->headed)) return true;	        if (!(task ? held_by(s, task) : s->call->streaming && s->headed)) return true;
+a_limit_of_none_is_waited_on	compiler/lib/fetch_h2.c	    if (!takes_streams(h) || stream_limit(h) == 0) return false;	    if (!takes_streams(h)) return false;
+a_newcomer_waits_where_waiting_is_for_ever	compiler/lib/fetch_h2.c	if (same_place(h->base, c, config) && worth_waiting(h, sl_current_task())) return wait_for_stream(c, h);	if (same_place(h->base, c, config) && takes_streams(h)) return wait_for_stream(c, h);
+what_waits_stays_where_waiting_is_for_ever	compiler/lib/fetch_h2.c	        if (worth_waiting(h, c->task)) continue;	        if (takes_streams(h)) continue;
+losing_a_limit_on_time_wakes_nobody	compiler/lib/fetch.c	    if (c->stream) fetch_h2_unlimited(c);
+room_on_one_connection_serves_only_its_own_line	compiler/lib/fetch_h2.c	        if (o->queue && (!oldest || o->queue->ticket < oldest->ticket) && same_conn_place(o, h)) {	        if (o == h && o->queue && (!oldest || o->queue->ticket < oldest->ticket)) {
+one_whose_kept_place_was_taken_back_is_overtaken	compiler/lib/fetch_h2.c	w && (!c->ticket || w->ticket < c->ticket);	w && !c->ticket;
+waits_for_connections_made_wear_off	compiler/lib/fetch_h2.c	        if (d->made) waiter->dial_waits--;
+failed_dials_cost_nothing	compiler/lib/fetch_h2.c	        if (d->made) waiter->dial_waits--;	        waiter->dial_waits--;
+one_sent_again_goes_last	compiler/lib/fetch_h2.c	    if (c->ticket == 0) c->ticket = ++busy.tickets;	    c->ticket = 0;
+own_unread_streams_are_waited_on	compiler/lib/fetch_h2.c	static bool held_by(const H2Stream *s, const void *task) { return s->call->streaming && s->headed && s->call->task == task; }	static bool held_by(const H2Stream *s, const void *task) { return false; }
+a_kept_place_isnt_one_that_comes_free	compiler/lib/fetch_h2.c	    if (h->handed > 0) return true;
+one_waiting_again_goes_to_the_end_of_the_line	compiler/lib/fetch_h2.c	    if (!h->queue_last || h->queue_last->ticket < c->ticket) {	    if (true) {
+a_kept_place_given_back_as_the_limit_drops_wakes_nobody	compiler/lib/fetch_h2.c	        /* A kept place was one that comes free, and without it there may be none, so what's waiting is looked at again. */	        if (false) /* A kept place was one that comes free, and without it there may be none, so what's waiting is looked at again. */

@@ -1,0 +1,102 @@
+<!-- wrong: the element at the bottom, fifty nodes down, is a leaf, which is not declared -->
+<node name="n1">
+  <node name="n2">
+    <node name="n3">
+      <node name="n4">
+        <node name="n5">
+          <node name="n6">
+            <node name="n7">
+              <node name="n8">
+                <node name="n9">
+                  <node name="n10">
+                    <node name="n11">
+                      <node name="n12">
+                        <node name="n13">
+                          <node name="n14">
+                            <node name="n15">
+                              <node name="n16">
+                                <node name="n17">
+                                  <node name="n18">
+                                    <node name="n19">
+                                      <node name="n20">
+                                        <node name="n21">
+                                          <node name="n22">
+                                            <node name="n23">
+                                              <node name="n24">
+                                                <node name="n25">
+                                                  <node name="n26">
+                                                    <node name="n27">
+                                                      <node name="n28">
+                                                        <node name="n29">
+                                                          <node name="n30">
+                                                            <node name="n31">
+                                                              <node name="n32">
+                                                                <node name="n33">
+                                                                  <node name="n34">
+                                                                    <node name="n35">
+                                                                      <node name="n36">
+                                                                        <node name="n37">
+                                                                          <node name="n38">
+                                                                            <node name="n39">
+                                                                              <node name="n40">
+                                                                                <node name="n41">
+                                                                                  <node name="n42">
+                                                                                    <node name="n43">
+                                                                                      <node name="n44">
+                                                                                        <node name="n45">
+                                                                                          <node name="n46">
+                                                                                            <node name="n47">
+                                                                                              <node name="n48">
+                                                                                                <node name="n49">
+                                                                                                  <node name="n50">
+                                                                                                    <leaf/>
+                                                                                                  </node>
+                                                                                                </node>
+                                                                                              </node>
+                                                                                            </node>
+                                                                                          </node>
+                                                                                        </node>
+                                                                                      </node>
+                                                                                    </node>
+                                                                                  </node>
+                                                                                </node>
+                                                                              </node>
+                                                                            </node>
+                                                                          </node>
+                                                                        </node>
+                                                                      </node>
+                                                                    </node>
+                                                                  </node>
+                                                                </node>
+                                                              </node>
+                                                            </node>
+                                                          </node>
+                                                        </node>
+                                                      </node>
+                                                    </node>
+                                                  </node>
+                                                </node>
+                                              </node>
+                                            </node>
+                                          </node>
+                                        </node>
+                                      </node>
+                                    </node>
+                                  </node>
+                                </node>
+                              </node>
+                            </node>
+                          </node>
+                        </node>
+                      </node>
+                    </node>
+                  </node>
+                </node>
+              </node>
+            </node>
+          </node>
+        </node>
+      </node>
+    </node>
+  </node>
+</node>

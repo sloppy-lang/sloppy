@@ -1,0 +1,2 @@
+<!-- wrong: unit is kg, which the base type takes and the restriction does not -->
+<length unit="kg">5</length>

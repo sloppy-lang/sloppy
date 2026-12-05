@@ -1,0 +1,4 @@
+<!-- wrong: unsigned-long: a sixty-digit number, which is an integer and far too large for 64 bits -->
+<root>
+  <unsigned-long>123456789012345678901234567890123456789012345678901234567890</unsigned-long>
+</root>

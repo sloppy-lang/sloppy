@@ -1,0 +1,3 @@
+ok-lang.xml	libxml2 has no schema of its own for the xml namespace, so with no schemaLocation the schema does not compile there; this knows xml:lang, xml:space, xml:base and xml:id by itself
+bad-space.xml	libxml2 has no schema of its own for the xml namespace, so with no schemaLocation the schema does not compile there; this knows xml:lang, xml:space, xml:base and xml:id by itself
+bad-lang.xml	libxml2 has no schema of its own for the xml namespace, so with no schemaLocation the schema does not compile there; this knows xml:lang, xml:space, xml:base and xml:id by itself

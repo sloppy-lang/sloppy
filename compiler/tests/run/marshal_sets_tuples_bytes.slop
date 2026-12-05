@@ -1,0 +1,168 @@
+// A `Set` is a list in the order it was added, a tuple a list of exactly its length, and `Bytes` padded base64: each the same through `json.encode` and
+// the tree, read back the fast way and the long way, in a format, a typed route, a config file and a queue's payload, with problems that say where.
+import std/config
+import std/format
+import std/http
+import std/json
+import std/queue
+import std/time
+import std/collections { Set }
+import std/sql { Db }
+import std/fs
+import std/tasks { Atom }
+
+schema sqlite {
+  create table seen (id integer primary key) strict;
+}
+
+type Point: Marshal = { x: int, y: int }
+type LineItem: Marshal = { productId: int, unitCount: int }
+type Holder: Marshal = {
+  tags: Set<string>,
+  pair: (int, string),
+  data: Bytes,
+  points: Set<Point>,
+  maybe: (Point, Bytes)?,
+  lists: List<Set<int>>,
+  triples: List<(string, int, bool)>,
+  chunks: Bytes?,
+}
+type Order: Marshal = { orderTags: Set<LineItem>, firstAndLast: (LineItem, LineItem), rawData: Bytes }
+type Settings: Marshal = { hosts: Set<string> = Set.empty(), window: (int, int) = (0, 10), key: Bytes }
+
+let JOBS: queue.Kind<(Set<string>, Bytes)> = queue.Kind { name: "shapes" }
+
+fn same<T: Marshal>(what: string, value: T) {
+  let direct = json.encode(value)
+  let tree = json.__encode(__marshal(value))
+  if direct != tree { print("${what} differs:\n direct ${direct}\n tree   ${tree}") } else { print("${what}: ${direct}") }
+}
+
+fn problems<T: Marshal>(text: string, pathForm: format.PathForm = .Accessor) {
+  match json.decode<T>(text, pathForm: pathForm) {
+    Ok(_) => print("it read")
+    Err(found) => {
+      for p in found.problems { print("${if p.fields.isEmpty() { "(all of it)" } else { p.fields.join(",") }} ${p.code}: ${p.message}") }
+    }
+  }
+}
+
+fn roundTrips<T: Marshal>(value: T): bool {
+  let text = json.encode(value)
+  let fast = json.decode<T>(text).expect("reads")
+  let long = json.decode<T>(" ${text}".replace(",", " , ")).expect("reads the long way too")
+  return fast == value && long == value
+}
+
+fn holder(): Holder {
+  return Holder {
+    tags: Set.empty<string>().add("b").add("a"),
+    pair: (1, "a"),
+    data: Bytes.new([0, 1, 2, 250, 255]),
+    points: Set.empty<Point>().add(Point { x: 1, y: 2 }),
+    maybe: Some((Point { x: 3, y: 4 }, Bytes.new([104, 105]))),
+    lists: [Set.empty<int>().add(3).add(1), Set.empty()],
+    triples: [("x", 1, true), ("y", -2, false)],
+    chunks: None,
+  }
+}
+
+fn listed<T>(set: Set<T>): string { return set.toList().map(item => "${item}").join(" ") }
+
+fn main(): Result<void, Error> {
+  same("holder", holder()) // expect: holder: {"tags":["b","a"],"pair":[1,"a"],"data":"AAEC+v8=","points":[{"x":1,"y":2}],"maybe":[{"x":3,"y":4},"aGk="],"lists":[[3,1],[]],"triples":[["x",1,true],["y",-2,false]],"chunks":null}
+  same("lengths", [Bytes.new([]), Bytes.new([1]), Bytes.new([1, 2]), Bytes.new([1, 2, 3]), "any carnal pleasure".toBytes()]) // expect: lengths: ["","AQ==","AQI=","AQID","YW55IGNhcm5hbCBwbGVhc3VyZQ=="]
+  same("an empty set", Set.empty<int>()) // expect: an empty set: []
+  same("eight", (1, 2, 3, 4, 5, 6, 7, "eight")) // expect: eight: [1,2,3,4,5,6,7,"eight"]
+  same("a set of tuples", Set.empty<(int, int)>().add((1, 2)).add((2, 1))) // expect: a set of tuples: [[1,2],[2,1]]
+  print("${roundTrips(holder())}") // expect: true
+  print("${roundTrips(Some((Set.empty<string>().add("z"), Bytes.new([9]))))}") // expect: true
+
+  // The order a set was read in is the order it has.
+  print(listed(json.decode<Set<int>>("[3, 1, 2]").expect("reads"))) // expect: 3 1 2
+  // Base64 without its padding reads too.
+  print("${json.decode<List<Bytes>>(`["AQ", "AQI", "AQ==", "/+8"]`).expect("reads").map(b => b.length)}") // expect: [1, 2, 1, 2]
+
+  // Each is a problem at its own place, and every one is said.
+  problems<Holder>(`{"tags": ["a", "b", "a"], "pair": [1], "data": "!!", "points": {}, "maybe": [{"x": 1, "y": "2"}, "aGk", 3], "lists": [[1, 1]], "triples": [["x", 1, 2]]}`)
+  // expect: tags[2] duplicate_item: this appears twice, and a set has each item once
+  // expect: pair wrong_length: this has to be a list of 2 items, and it has 1
+  // expect: data not_base64: this isn't base64
+  // expect: points wrong_type: this has to be a list, and it's an object
+  // expect: maybe wrong_length: this has to be a list of 2 items, and it has 3
+  // expect: lists[0][1] duplicate_item: this appears twice, and a set has each item once
+  // expect: triples[0][2] wrong_type: this has to be true or false, and it's a number
+  problems<Holder>(`{"tags": [], "pair": "1,a", "data": "AQ=", "points": [], "maybe": [{"x": 1, "y": "2"}, "-_8"], "lists": [], "triples": [], "chunks": 7}`, pathForm: .Pointer)
+  // expect: /pair wrong_type: this has to be a list of 2 items, and it's text
+  // expect: /data not_base64: this isn't base64
+  // expect: /maybe/0/y wrong_type: this has to be a whole number, and it's text
+  // expect: /maybe/1 not_base64: this isn't base64
+  // expect: /chunks wrong_type: this has to be text, and it's a number
+  problems<(int, string)>(`[1, "a", 2]`) // expect: (all of it) wrong_length: this has to be a list of 2 items, and it has 3
+
+  // A format respells what's inside them, and says where with its own names.
+  let snake = json.format(casing: .SnakeCase)
+  let a = LineItem { productId: 1, unitCount: 2 }
+  let order = Order { orderTags: Set.empty<LineItem>().add(a).add(LineItem { productId: 3, unitCount: 4 }), firstAndLast: (a, a), rawData: "hi".toBytes() }
+  let spelled = snake.encode(order)
+  print(spelled) // expect: {"order_tags":[{"product_id":1,"unit_count":2},{"product_id":3,"unit_count":4}],"first_and_last":[{"product_id":1,"unit_count":2},{"product_id":1,"unit_count":2}],"raw_data":"aGk="}
+  print("${snake.decode<Order>(spelled).expect("reads") == order}") // expect: true
+  match snake.decode<Order>(`{"order_tags": [{"product_id": 1, "unit_count": 2}, {"product_id": 1, "unit_count": 2}], "first_and_last": [{"product_id": 1, "unit_count": 2}, {"product_id": "x", "unit_count": 2}], "raw_data": "aGk"}`) {
+    Ok(_) => print("it read")
+    Err(found) => {
+      for p in found.problems { print("${p.fields.join(",")} ${p.code}") }
+    }
+  }
+  // expect: order_tags[1] duplicate_item
+  // expect: first_and_last[1].product_id wrong_type
+
+  // A typed route reads and writes them like anything else.
+  let app = http.api(format: snake)
+    .post<Body = Holder>("/echo", req => Ok(req.body))
+    .post<Body = Order>("/orders", req => Ok(req.body.firstAndLast))
+  let echoed = app.app.handle(http.request("POST", "/echo", body: json.encode(holder())))
+  print("${echoed.status} ${json.decode<Holder>(echoed.body).expect("reads") == holder()}") // expect: 200 true
+  let refused = app.app.handle(http.request("POST", "/echo", body: `{"tags": ["a", "a"], "pair": [1, "a"], "data": "%%", "points": [], "lists": [], "triples": []}`))
+  print("${refused.status} ${refused.body}") // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["tags[1]"],"code":"duplicate_item","message":"this appears twice, and a set has each item once","in":"body"},{"fields":["data"],"code":"not_base64","message":"this isn't base64","in":"body"}]}
+  let pairOf = app.app.handle(http.request("POST", "/orders", body: spelled))
+  print("${pairOf.status} ${pairOf.body}") // expect: 200 [{"product_id":1,"unit_count":2},{"product_id":1,"unit_count":2}]
+
+  // A program's settings can hold them, from a file and from the environment.
+  try fs.mkdir("build/marshal_sets_tuples_bytes")
+  let path = "build/marshal_sets_tuples_bytes/app.scoop"
+  try fs.writeText(path, """
+    hosts: ["one", "two"]
+    window: [5, 6]
+    key: "c2VjcmV0"
+    """)
+  let settings = try config.loadFrom<Settings>(path, environment: name => if name == "APP_KEY" { Some("AQI") } else { None }, env: "APP", profiles: [])
+  print("${listed(settings.hosts)} ${settings.window[0]}-${settings.window[1]} ${settings.key.length}") // expect: one two 5-6 2
+  try fs.writeText(path, """
+    hosts: ["one", "one"]
+    key: "!"
+    """)
+  match config.loadFrom<Settings>(path, environment: name => None, profiles: []) {
+    Ok(_) => print("it loaded")
+    Err(e) => print(e.message().replace(path, "PATH"))
+  }
+  // expect: the configuration has 2 problems:
+  // expect:   PATH:1:16: hosts.1: this appears twice, and a set has each item once
+  // expect:   PATH:2:6: key: this isn't base64
+
+  // A queue's payload goes through the same, both ways.
+  let dbPath = "build/marshal_sets_tuples_bytes/queue.db"
+  if fs.exists(dbPath) { try fs.remove(dbPath) }
+  let db = try Db.open(dbPath).context("opening")
+  try queue.install(db).context("installing")
+  let heard = Atom.new("")
+  let worker = queue.worker(() => Db.open(dbPath)).handle(JOBS, (db, job, payload) => {
+    let _ = db
+    let _ = job
+    let (names, data) = payload
+    heard.set("${listed(names)} ${data.length}")
+    return Ok()
+  })
+  let _ = try queue.enqueue(db, JOBS, (Set.empty<string>().add("b").add("a"), Bytes.new([1, 2, 3])), now: time.Instant.fromEpochMillis(0)).context("enqueueing")
+  print("${try worker.runDue(db, now: time.Instant.fromEpochMillis(0)).context("running")} ${heard.get()}") // expect: 1 b a 3
+  return Ok()
+}

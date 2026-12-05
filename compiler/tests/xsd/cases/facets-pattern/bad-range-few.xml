@@ -1,0 +1,4 @@
+<!-- wrong: range: one a, and at least two are needed -->
+<root>
+  <range>a</range>
+</root>

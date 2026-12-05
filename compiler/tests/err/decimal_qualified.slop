@@ -1,0 +1,18 @@
+// `Decimal` is `decimal`'s. With a plain `import std/decimal` it's `decimal.Decimal`, a type of the program's own can be called `Decimal`, and
+// the help says what this file can write. Only `import std/decimal { Decimal }` takes the name.
+import std/decimal
+import std/semver { Version } // related `Version`: imported here
+
+type Decimal = { name: string }
+type Version = { name: string } // error: `Version` is imported from `semver` in this file, so that name is taken
+
+fn main() {
+  let price: decimal.Decimal = 12.50
+  let qty = 3
+  let a = 1 / price // error: `decimal.Decimal(1).divide(price, scale: 2, rounding: .HalfEven)`
+  let b = price / qty // error: `price.divide(qty, scale: 2, rounding: .HalfEven)`
+  let c = price % qty // error: Write `decimal.Decimal(qty)`, which is exact.
+  let mine = Decimal { name: "mine" }
+  let total = price * qty + qty - 1
+  print("${a}${b}${c}${mine.name}${total}${Version { name: "v" }.name}")
+}

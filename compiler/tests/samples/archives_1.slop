@@ -1,0 +1,14 @@
+import std/archive
+import std/zip
+
+fn main(): Result<void, archive.Failure> {
+  let bundle = try zip.open("upload.zip")
+  for entry in bundle.entries() { print("${entry.name}: ${entry.size} bytes") }
+  if let readme = bundle.find("README.md") { print((try bundle.bytes(readme)).toTextLossy()) }
+  match bundle.extract("uploads/42") {
+    Ok(count) => print("${count} unpacked")
+    Err(archive.Escapes { entry, .. }) => print("`${entry}` would have landed outside")
+    Err(other) => print("${other}")
+  }
+  return Ok()
+}

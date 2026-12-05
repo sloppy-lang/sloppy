@@ -1,0 +1,6 @@
+// The start of a slice is checked as well as the end.
+fn main() {
+  print("é".slice(1, to: 2))
+}
+// expect-exit: 101
+// expect-stderr: byte 1 is in the middle of a character

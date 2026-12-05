@@ -1,0 +1,16 @@
+<ledger xmlns="urn:example:ledger">
+  <accounts>
+    <account currency="NOK"><number>1920</number><name>Bank</name></account>
+    <account currency="EUR"><number>1920</number></account>
+    <account currency="NOK"><number>3000.0</number></account>
+  </accounts>
+  <entry id="1">
+    <line account="1920" currency="NOK" tag="a"/>
+    <line account="3000" currency="NOK" tag="b"/>
+    <line account="01920.00" currency="EUR"/>
+    <line account="3000" currency=" NOK "/>
+  </entry>
+  <entry id="2">
+    <line account="1920" currency="NOK" tag="a"/>
+  </entry>
+</ledger>

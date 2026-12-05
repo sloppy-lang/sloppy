@@ -1,0 +1,11 @@
+<!-- Refused: A local xs:element has both ref and name. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="a" type="xs:string"/>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="a" name="b"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

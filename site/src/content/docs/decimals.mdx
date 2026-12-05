@@ -1,0 +1,228 @@
+---
+title: Decimals and money
+group: Libraries
+order: 7
+---
+
+`import std/decimal` provides `Decimal`, a number that holds exactly what was written. A `float` can't hold 0.1, as the first line shows.
+
+<Sample file="decimals.slop" />
+
+## Places
+
+A number written where a `Decimal` is expected is a `Decimal`, so `price + 0.20` and `total == 0.3` need nothing more. Each `Decimal` has a number of places, which is its `scale`, and the places of a result follow from its operands:
+
+| What | Places | As in the sample |
+|---|---|---|
+| a number written out | as written | `1.50` stays `1.50` |
+| `+` and `-` | the most of the two | `0.10 + 0.20` is `0.30` |
+| `*` | the two added up | `1.50 * 1.10` is `1.6500` |
+| `/`, which [has limits](#dividing) | one more for `/ 2`, `/ 5` or `/ 10`, two for `/ 4`, three for `/ 8` | `100 / 8` is `12.500` |
+| `sum` | the most of any item | `3.80` |
+| `divide` and `round` | as many as they're passed | `33.33` |
+
+`==` compares values, so `0.30 == 0.3`. `+`, `-` and `*` take an `int` on either side, and an `int` has no places. A `float` doesn't mix with a `Decimal`: `Decimal.fromFloat(x)` and `float(d)` convert between them.
+
+Up to 34 digits, a `Decimal` is 16 bytes, and nothing is allocated.
+
+## Dividing
+
+`/` is only by a number written out whose only factors are 2 and 5, such as `/ 8` or `/ 20`, as then the result always terminates. Anything else doesn't compile:
+
+```slop fails "no exact answer"
+import std/decimal { Decimal }
+
+fn main() {
+  let bill: Decimal = 100
+  print("${bill / 3}")
+}
+```
+
+`divide` takes how many places to keep and which way to round, and `round` does the same for one value. Neither has a default mode. `.HalfEven` is banker's rounding, and `.HalfExpand` is the one taught at school.
+
+## A type of its own
+
+<Sample file="prices.slop" />
+
+A [rule](/docs/rules) limits how many places a type takes. `Price(2.50)` is checked at compile time, and one with three places doesn't compile:
+
+```slop fails "has to satisfy"
+import std/decimal { Decimal }
+
+type Price(Decimal) where self.scale <= 2
+
+fn main() {
+  let pen = Price(12.505)
+  print("${pen.value}")
+}
+```
+
+One computed at runtime, as on the last line, is a `Result`.
+
+## In JSON
+
+In JSON a `Decimal` is text with all its places, as `"2.50"` above, which a JavaScript client won't parse into a float. `json.format(decimalForm: .Number)` encodes it as a number instead. Either is decoded, and a JSON number is decoded from its own digits, never through a float.
+
+## In SQLite
+
+<Sample file="decimal_sql.slop" />
+
+A `Decimal` column is `text collate decimal`. It's kept as text, so no digit is lost, and the collation from SQLite's own decimal extension compares it by value. So `10.00` comes after `9.5`, and `sum` is exact.
+
+`text(10, 2)` declares how many digits and places the column keeps, as `numeric(10, 2)` does. A value with more places is rejected, not rounded: at compile time if it's written out, and when the statement runs if not, as on the last line.
+
+What SQLite computes with floats is an error, which says what to write instead:
+
+```slop fails "with floats"
+import std/sql { Db }
+
+schema sqlite {
+  create table items (id integer primary key, price text(10, 2) collate decimal not null);
+}
+
+fn mean(db: Db) {
+  return db.sql { select avg(price) from items }
+}
+```
+
+On SQLite, a column declared `numeric` or `decimal` is kept as a float, so a query that reads or writes one is refused. `cast(price as real)` reads one as a float.
+
+On PostgreSQL, a `numeric` column is a `Decimal` too.
+
+## Money
+
+<Sample file="money.slop" />
+
+`import std/money` provides `Money`: a `Decimal` and one of ISO 4217's currencies, each with its places, as 2 for NOK and 0 for JPY. An amount can't have more places than its currency:
+
+```slop fails "more places than"
+import std/money { Money }
+
+fn main() {
+  let price = Money { amount: 12.505, currency: .NOK }
+  print("${price}")
+}
+```
+
+One created from values known only at runtime is a `Result`. `Money.new(amount, currency, rounding:)` rounds instead.
+
+There's no `+` or `<`. For amounts in two currencies, `add`, `subtract`, `isMoreThan` and `Money.sum` return a `CurrencyMismatch`, and `==` is `false`. `times` by an `int` is exact, and `multiply` rounds to the currency's places by the mode it's passed.
+
+`split` and `allocate` share an amount out, and the parts add up to the whole. The cent left over from 86.50 NOK in three goes to the first part.
+
+The text is the amount, a space and the code, as `86.50 NOK`, and `Money.parse` parses it. It doesn't depend on a locale.
+
+## Money in a database
+
+<Sample file="money_sql.slop" />
+
+An amount and its currency are two plain columns. `column orders.total: Money` declares that `total_amount` and `total_currency` are one value. A query that selects both reads them as one field, `total: Money`. In the `values` row, `${total}` is two parameters, one for each column. Apart from that, what's sent is the query as written, and any other client sees two ordinary columns.
+
+The currency's column holds its code, as `NOK`. An integer column holds ISO 4217's number instead, as 578, and the program is the same. A row whose amount has more places than its currency allows is an error when it's read, and so is a code that isn't a currency.
+
+`money_currency` is a table that `import std/money` creates, with a row for each currency. It's only created in a database whose schema names it, and `db.migrate()` creates it before the schema's own tables. The key to it keeps out a code the program can't read, from any client, as the last line shows.
+
+## Queries that mix currencies
+
+A query that adds, compares or orders amounts in different currencies doesn't compile:
+
+```slop fails "adds up amounts in different currencies"
+import std/money { Money }
+import std/sql { Db }
+
+schema sqlite {
+  create table orders (id integer primary key, total_amount text(19, 4) collate decimal not null, total_currency text not null);
+}
+
+column orders.total: Money
+
+fn total(db: Db) {
+  return db.sql { select sum(total_amount) from orders }
+}
+```
+
+A comparison with a number needs the currency to be one value too:
+
+```slop fails "is compared with a number"
+import std/money { Money }
+import std/sql { Db }
+
+schema sqlite {
+  create table orders (id integer primary key, total_amount text(19, 4) collate decimal not null, total_currency text not null);
+}
+
+column orders.total: Money
+
+fn big(db: Db) {
+  return db.sql { select id from orders where total_amount > 100 }
+}
+```
+
+An amount times a number is still in its row's currency, so a sum of line totals is an error the same way:
+
+```slop fails "adds up amounts of"
+import std/money { Money }
+import std/sql { Db }
+
+schema sqlite {
+  create table lines (id integer primary key, qty integer not null, price_amount text(19, 4) collate decimal not null, price_currency text not null);
+}
+
+column lines.price: Money
+
+fn total(db: Db) {
+  return db.sql { select sum(decimal_mul(price_amount, qty)) from lines }
+}
+```
+
+What does compile, and what it returns:
+
+| Query | Compiles | Returns |
+|---|---|---|
+| `sum(total_amount) as total_amount ... group by total_currency` | yes | a `Money` on each row |
+| `sum(total_amount) ... where total_currency = ${c}` | yes | a `Decimal` |
+| `order by total_currency, total_amount` | yes | |
+| `where total_amount > 0` | yes | 0 and NULL are the same in every currency |
+| `count(*)` | yes | nothing is mixed |
+| `decimal(total_amount)`, or `total_amount::numeric` on PostgreSQL | yes | a plain number, which these rules don't follow |
+
+The cast is the only way out. Converting between currencies in SQL is the cast times a rate from the program's own table. In the program it's `Money.convert(to: .USD, rate: r, rounding: .HalfEven)`.
+
+`sloppy lint` flags a query that finds one currency's rows when no index starts with the currency, as `orders_by_currency` does in the sample. It also flags it when nothing in the database checks that a currency's column holds a currency.
+
+What's written isn't checked. `set total_amount = paid_amount` can put an amount beside a currency that isn't its own. SQL the compiler doesn't see, as psql or a report, isn't checked either. For those, the database can hold some of the rules itself.
+
+## On PostgreSQL
+
+The columns are `numeric(19, 4)` and `char(3)`, or a `smallint` for the number. PostgreSQL can also check what other clients write. This doesn't run here, but it's still checked:
+
+```slop fragment
+import std/money { Money }
+
+schema {
+  create table orders (
+    id int primary key,
+    total_amount numeric(19, 4) not null,
+    total_currency char(3) not null,
+    check (sloppy_currency_places(total_currency) is not null
+      and min_scale(total_amount) <= sloppy_currency_places(total_currency))
+  );
+  create table prices (
+    id int primary key,
+    price_amount numeric(19, 4) not null,
+    price_currency smallint not null references money_currency (number)
+  );
+  create view order_totals as
+    select total_currency, sloppy_sum_one_currency(total_amount, total_currency) as total
+    from orders group by total_currency;
+}
+
+column orders.total: Money
+column prices.price: Money
+```
+
+`sloppy_currency_places` returns a currency's places, or NULL for a code that isn't one. So the check rejects `12.505 NOK` and `XXX`, whoever writes them. `references money_currency (number)` keeps out a number that isn't a currency. `sloppy_sum_one_currency` is a `sum` that fails with "can't add NOK and USD" when a group has two currencies. It's for psql and reports, since the program's own queries are checked at compile time.
+
+Like the table, each of these comes from `import std/money` only when the schema names it, and `db.migrate()` creates it. `sloppy sql verify` reports when what's in the database differs from what the library creates. A check isn't run again on rows that are already there.
+
+A check is cheap on insert. A key costs more, which matters for a table loaded in bulk. SQLite has only the table and its key: a SQLite schema that names one of the functions doesn't compile.

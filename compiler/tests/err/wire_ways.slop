@@ -1,0 +1,35 @@
+// Writing and reading are asked apart: what a function does with its `T: Marshal` is what's asked of what it's given. A view is read back
+// into what it's of, so one that leaves a field of that out can be written and not read, and the error says which it can't do.
+import std/http
+import std/json
+
+type User = { id: int, name: string, nickname: string? }
+fn User.label(self): string { return self.nickname ?? self.name }
+type UserCard = view User { id, shown = label }
+type SaysSo: Marshal = view User { id, shown = label }
+type Holder = { card: UserCard }
+// Every field, renamed or not, and what a method gave, which reading ignores.
+type Whole = view User { id, called = name, nickname, shown = label }
+type HoldsWhole = { whole: Whole, many: List<Whole> }
+
+fn send<T: Marshal>(value: T): string { return json.encode([value]) }
+fn take<T: Marshal>(text: string): T? { return json.decode<T>(text).ok() }
+fn kept<T: Marshal>(value: T): T { return value } // passes it nowhere, so it asks both
+
+fn main() {
+  let ada = User { id: 1, name: "Ada", nickname: None }
+  print(json.encode(UserCard.from(ada)))
+  print(json.encode(SaysSo.from(ada)))
+  print(json.encode(Holder { card: UserCard.from(ada) }))
+  print(send(UserCard.from(ada)))
+  print(debug(json.decode<UserCard>("{}").isOk())) // error: json.decode<UserCard>: `UserCard` leaves out `User.name`, so it can't be decoded
+  print(debug(json.decode<SaysSo>("{}").isOk())) // error: `SaysSo` leaves out `User.name`
+  print(debug(json.decode<Holder>("{}").isOk())) // error: json.decode<Holder>: `card` is `UserCard`, which leaves out `User.name` and can't be decoded, so `Holder` can be encoded but not decoded
+  print(debug(take<UserCard>("{}"))) // error: take<UserCard>: `UserCard` leaves out `User.name`
+  let _ = kept(UserCard.from(ada)) // error: kept<UserCard>: `UserCard` leaves out `User.name`
+  let _ = http.api()
+    .get("/card", _ => Ok(UserCard.from(ada)))
+    .post<Body = UserCard>("/card", req => Ok(req.body.id)) // error `post<Body = UserCard>("/card", req => Ok(req.body.id))`: post<Body = UserCard>: `UserCard` leaves out `User.name`
+  print(debug(json.decode<Whole>("{}").isOk()))
+  print(debug(json.decode<HoldsWhole>("{}").isOk()))
+}

@@ -1,0 +1,11 @@
+// A variant's written type arguments are its type's, so they're held to what it has.
+type Shape =
+  | Dot
+  | Circle(float)
+
+fn main() {
+  let a = Shape.Circle<int>(1.0) // error: `Shape` takes 0 type arguments, but this has 1
+  let b = Result.Ok<Value = int>(1) // error: `Result` has no type parameter called `Value`
+  let c = Result.Ok<string>(1) // error: the argument `value`: expected `string`, but this is `int`
+  print("${debug(a)} ${debug(b)} ${debug(c)}")
+}

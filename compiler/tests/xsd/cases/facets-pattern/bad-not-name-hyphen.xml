@@ -1,0 +1,4 @@
+<!-- wrong: not-name: a hyphen, which is a name character -->
+<root>
+  <not-name>-</not-name>
+</root>

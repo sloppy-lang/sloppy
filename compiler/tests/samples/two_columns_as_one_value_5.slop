@@ -1,0 +1,15 @@
+import std/time { PlainDate, TimeZone }
+import std/sql { Db, DbError }
+
+schema {
+  create table orders (id int primary key, due_at timestamptz not null, due_zone text not null);
+  create index orders_due on orders (due_at);
+}
+
+fn dueOn(db: Db, day: PlainDate, oslo: TimeZone): Result<List<i32>, DbError> {
+  // `where due_at::date = ${day}` doesn't build: it's the date in the session's time zone.
+  let _ = try db.sql { select id, (due_at at time zone due_zone)::date as there from orders }
+  return db.sql { select id from orders where due_at >= ${day.startOfDay(oslo).instant} and due_at < ${day.add(days: 1).startOfDay(oslo).instant} }
+}
+
+fn main() {}

@@ -1,0 +1,102 @@
+// Scopes and channels follow the sharing rules.
+mutable type Counter = { var count: int }
+
+fn messagesHaveToBeImmutable(counter: Counter) {
+  let c = Channel.bounded(1) // error: a `Channel` can't carry `Counter`
+  c.send(counter)
+}
+
+fn mutableCollections() {
+  let c: Channel<MutList<int>> = Channel.bounded(1) // error: a `Channel` can't carry `MutList<int>`
+  let _ = c.recv()
+}
+
+fn immutableMessagesAreFine(items: List<int>) {
+  let c = Channel.bounded(1)
+  c.send(items)
+}
+
+fn aChannelCanBeCaptured() {
+  let c: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => { c.send(1) })
+  }
+}
+
+// What runs at a scope's end is a plain `fn`, as a task is, since a task of the scope can give it.
+fn onEndTakesAPlainFn(counter: Counter) {
+  var closed = false
+  scope s {
+    s.onEnd(() => { closed = true }) // error `closed`: this closure captures `closed`, which can change // related `() => { closed = true }`: the closure
+    s.onEnd(() => { counter.count = 0 }) // error `counter`: this closure captures `counter`, which can change // related `() => { counter.count = 0 }`: the closure
+  }
+  print("${closed}")
+}
+
+fn taskResultsCantBeDropped() {
+  scope s {
+    s.spawn(() => fails()) // error: this returns a `Result`
+  }
+}
+
+fn fails(): Result<int, Error> { return Err(Error("no")) }
+
+fn scopeNeedsAName() {
+  scope { // error: a `scope` needs a name
+    print("x")
+  }
+}
+
+fn aVariableCanBeCalledScope() {
+  let scope = 1
+  print("${scope}")
+}
+
+fn aScopeWithReturnEndsTheFunction(): int {
+  scope s {
+    return 1
+  }
+}
+
+fn aScopeWithoutOneDoesnt(): int {
+  scope s {
+    print("x")
+  } // error `}`: it can reach the end without returning
+} // related `}`: the end it reaches
+
+fn theHandleIsTheScope() {
+  scope s {
+    s.join() // error: `Scope` has no
+  }
+}
+
+fn tasksGetNoArguments() {
+  scope s {
+    s.spawn((x: int) => print("${x}")) // error `(x: int) => print("${x}")`: this takes 1 parameter
+  }
+}
+
+fn noBareSpawn() {
+  spawn(() => print("x")) // error: there's nothing called `spawn`
+}
+
+fn jumpsCantLeaveATask() {
+  for i in 0..3 {
+    scope s {
+      s.spawn(() => {
+        break // error: `break` has to be in the body of a loop
+      })
+      continue
+    }
+  }
+}
+
+type Holder =
+  | Empty
+  | Full(Counter)
+
+fn widenedMessagesStillCantChange(counter: Counter) {
+  let c = Channel.bounded(1) // error: a `Channel` can't carry `Holder`
+  c.send(Holder.Empty)
+  c.send(Holder.Full(counter))
+}

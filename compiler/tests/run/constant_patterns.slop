@@ -1,0 +1,39 @@
+// An uppercase name in a pattern that's a constant compares with `==`, wherever the constant is declared.
+import std/math
+
+type Point = { x: int, y: int }
+type Size = | Small | Large
+
+let LIMIT = 3
+let GREETING = "hello"
+let ORIGIN = Point { x: 0, y: 0 }
+let Point.UNIT = Point { x: 1, y: 1 }
+let FAVOURITE = Size.Large
+let PRIMES = [2, 3, 5]
+
+fn counted(n: int): string {
+  return match n {
+    LIMIT => "at the limit"
+    limit => "${limit}, not the limit" // a lowercase name still binds
+  }
+}
+
+fn placed(p: Point): string {
+  return match p {
+    ORIGIN => "origin"
+    Point.UNIT => "unit"
+    Point { x, y } => "${x},${y}"
+  }
+}
+
+fn main() {
+  print("${counted(3)} / ${counted(4)}") // expect: at the limit / 4, not the limit
+  print("${placed(ORIGIN)} ${placed(Point { x: 1, y: 1 })} ${placed(Point { x: 2, y: 5 })}") // expect: origin unit 2,5
+  let said = match "hello" { GREETING => "greeted", _ => "not" }
+  let size: Size = .Large
+  let liked = match size { FAVOURITE => "liked", _ => "not" }
+  let listed = match [2, 3, 5] { PRIMES => "primes", _ => "not" }
+  let circle = match math.PI { math.PI => "pi", _ => "not" }
+  print("${said} ${liked} ${listed} ${circle}") // expect: greeted liked primes pi
+  print("${4 is LIMIT} ${LIMIT is LIMIT}") // expect: false true
+}

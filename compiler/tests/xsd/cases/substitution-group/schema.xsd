@@ -1,0 +1,46 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:complexType name="Item">
+    <xs:sequence>
+      <xs:element name="name" type="xs:string"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="Book">
+    <xs:complexContent>
+      <xs:extension base="Item">
+        <xs:sequence>
+          <xs:element name="isbn" type="xs:string"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="EBook">
+    <xs:complexContent>
+      <xs:extension base="Book">
+        <xs:sequence>
+          <xs:element name="url" type="xs:anyURI"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:element name="item" type="Item"/>
+  <xs:element name="book" type="Book" substitutionGroup="item"/>
+  <!-- A member of a member. -->
+  <xs:element name="ebook" type="EBook" substitutionGroup="book"/>
+  <!-- A member with the type of its head, which it gets by saying nothing. -->
+  <xs:element name="thing" substitutionGroup="item"/>
+  <xs:element name="unrelated" type="Item"/>
+  <xs:element name="cart">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="item" maxOccurs="unbounded"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="shelf">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="book" maxOccurs="unbounded"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

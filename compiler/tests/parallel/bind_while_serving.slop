@@ -1,0 +1,42 @@
+// Binding a server while another one's workers are taking connections, and stopping one from a thread that never served it.
+import std/http
+import std/fetch
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn main(): Result<void> {
+  let first = try http.bind("127.0.0.1", 0, workers: 4)
+  let port = first.port
+  let client = fetch.client(timeout: Duration.seconds(30))
+  let app = http.app().get("/hi", req => "hello\n")
+  scope s {
+    s.spawn(() => app.serve(first))
+    let extra: MutList<http.Server> = MutList.empty()
+    scope load {
+      load.spawn(() => {
+        let done = numbers(400).parallelMap(n => match client.get("http://127.0.0.1:${port}/hi") {
+          Ok(r) => r.text().length
+          Err(e) => panic("${n}: ${e.toString()}")
+        })
+        print("${done.fold(0, (a, b) => a + b)}")
+      })
+      for _ in 0..16 {
+        sleep(Duration.millis(5))
+        extra.push(http.bind("127.0.0.1", 0, workers: 2).expect("bind"))
+      }
+    }
+    for e in extra { e.stop() }
+    // `stop` can come from anywhere, so a function that has one, given as a value, is fine on another core.
+    let stopping: fn() = () => first.stop()
+    let on_another_core = [stopping].parallelMap(f => {
+      f()
+      return true
+    })
+    print("${on_another_core}")
+  }
+  return Ok()
+}

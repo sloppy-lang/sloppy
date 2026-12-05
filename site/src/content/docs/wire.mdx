@@ -1,0 +1,77 @@
+---
+title: On the wire
+group: Servers
+order: 2
+---
+
+A route decodes its request body from JSON and encodes its response as JSON. This page is how a type is encoded as JSON and decoded from it, which works the same with `import std/json` outside a server.
+
+A record, a union or a type of one value can be encoded as JSON and decoded from it, with no annotations and nothing to derive.
+
+<Sample file="wire.slop" />
+
+## How each type is encoded
+
+- A record is an object of its fields.
+- A type of one value is encoded as the value it holds, so an `OrderId` is a number.
+- A union is an object with a `type` that names the variant, beside the variant's fields.
+- A `T?` is encoded as `null`, and can be left out when decoding, as can a field with a default.
+- An unnamed union such as `string | List<string>` is encoded as whichever it holds. One whose members could look the same when encoded, such as `int | float` or two records, is refused.
+
+Decoding continues past an invalid field, so the sample's wrong order gets all four of its problems at once. They're returned as a `format.Problems`, whose `fields` say where each one is as JavaScript would access it, as `lines[0].quantity`. With `pathForm: .Pointer`, `json.decode` reports `/lines/0/quantity` instead.
+
+A `Redacted` is encoded as `***` and decoded as what was sent. So a password can be received, but never sent back by accident.
+
+## What can't be encoded
+
+A function, an `Atom` or a channel can't be encoded. A type holding one is an error where it's encoded or decoded, with the path to the field:
+
+```slop fails "is a function"
+import std/json
+
+type Step = { name: string, onDone: fn(): void }
+type Job = { id: int, steps: List<Step> }
+
+fn main() {
+  let job = Job { id: 1, steps: [] }
+  print(json.encode(job))
+}
+```
+
+A `mutable type` is an error the same way, and so are a `MutList`, a `MutMap`, a `MutSet` and an interface's value.
+
+`: Marshal` on a type changes nothing about it. It makes the compiler report that error at the type, whether or not anything encodes one yet.
+
+Encoding and decoding are checked separately. A [view](/docs/views) that leaves fields out can be encoded and can't be decoded.
+
+## A custom encoding
+
+An `opaque type` can only be created by its own package, so decoding one field by field would get around that. Instead it declares its encoded form, and how to convert both ways:
+
+<Sample file="wire_email.slop" />
+
+`Marshal<string>` declares that an `Email` is encoded as text. `marshal` returns the text. `unmarshal` takes text and returns a `Result`, so what's decoded goes through `parse` like any other input. Its error is the problem a client sees, at that field.
+
+Any type can do this. `Marshal<W>` also takes another record, when the encoded shape differs from the program's, or a view, which needs neither function.
+
+## Field name casing
+
+An API that uses another naming convention gets a format: `json.format(casing: .SnakeCase)`. Its `encode` and `decode` work like `json`'s, but with `giftWrap` as `gift_wrap`, as the sample's last line shows. `unionTag:` names the key that holds a union's variant.
+
+| `casing:` | `giftWrap` | `userID` |
+|---|---|---|
+| `.AsWritten`, the default | `giftWrap` | `userID` |
+| `.SnakeCase` | `gift_wrap` | `user_id` |
+| `.KebabCase` | `gift-wrap` | `user-id` |
+| `.PascalCase` | `GiftWrap` | `UserID` |
+| `.CamelCase` | `giftWrap` | `userID` |
+
+In JSON only field names change. A union's variants keep their names, and a `Map`'s keys are data and are never respelled.
+
+Two fields that a format spells the same, such as `userId` and `userID` under `.SnakeCase`, can't be encoded or decoded in that format. Neither can a variant with a field spelled the same as the union's tag. Either is an error.
+
+`http.api(format: ...)` takes a format for everything a server decodes and encodes. `yaml` and `toml` take the same `casing:`, and so does `xml`, where a variant's name is respelled too. Only a `Marshal<W>` can give one field a name of its own.
+
+Passing `casing:`, `pathForm:` or `decimalForm:` needs no import. A program that names the type, as `format.Casing`, imports `std/format`.
+
+Input that fits the type is decoded straight into it. Only input that doesn't fit is parsed again, into a tree, to report what's wrong with it.

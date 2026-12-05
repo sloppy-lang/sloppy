@@ -1,0 +1,16 @@
+<!-- wrong: faultstring comes before faultcode -->
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
+  <soap:Body>
+    <soap:Fault>
+      <faultstring>The quote service is not answering</faultstring>
+      <faultcode>soap:Server</faultcode>
+      <faultactor>http://quotes.example/service</faultactor>
+      <detail>
+        <q:QuoteFault xmlns:q="urn:example:stockquote">
+          <q:reason>upstream timeout</q:reason>
+          <q:retryAfter>PT30S</q:retryAfter>
+        </q:QuoteFault>
+      </detail>
+    </soap:Fault>
+  </soap:Body>
+</soap:Envelope>

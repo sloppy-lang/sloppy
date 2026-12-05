@@ -1,0 +1,55 @@
+// What `Decimal`'s heap form costs: the multiply-add at 50 digits, and the worst cases PostgreSQL's limits allow.
+//
+//     sloppy build --release -o build/decimal-heap benchmarks/decimal/heap.slop
+//     build/decimal-heap
+import std/decimal { Decimal }
+import std/time { Now }
+import std/io { stderr }
+
+fn nanos(): int { return Now.instant().epochNanos }
+
+fn lineTotal(total: Decimal, price: Decimal, qty: Decimal): Decimal {
+  return total + price * qty
+}
+
+fn timed(name: string, count: int, f: mutable fn(): Decimal) {
+  var keep = 0
+  let start = nanos()
+  for _ in 0..count { keep += f().sign }
+  let took = float(nanos() - start) / float(count)
+  if took > 1000000.0 {
+    stderr.print("${name}: ${took / 1000000.0} ms")
+  } else {
+    stderr.print("${name}: ${took} ns")
+  }
+  if keep == -1 { stderr.print("") }
+}
+
+fn main() {
+  // Prices of 50 digits, 10 of them places, and small quantities: each product and total is on the heap.
+  let count = 200000
+  let prices = MutList.empty()
+  let qtys = MutList.empty()
+  let base = Decimal.parse("1234567890123456789012345678901234567890.1234567890").expect("a price")
+  for i in 0..count {
+    prices.push(base + Decimal(i))
+    qtys.push(Decimal(i % 7 + 1))
+  }
+  var total: Decimal = 0
+  let start = nanos()
+  for i in 0..count { total = lineTotal(total, prices[i], qtys[i]) }
+  stderr.print("multiply-add at 50 digits: ${float(nanos() - start) / float(count)} ns, total ${total.scale}")
+
+  let nines = "${"9".repeat(131072)}.${"9".repeat(16383)}"
+  let largest = Decimal.parse(nines).expect("the largest")
+  let half = Decimal.parse("${"7".repeat(65536)}.${"3".repeat(8191)}").expect("half")
+  let divisor = Decimal.parse("${"3".repeat(8000)}.7").expect("a divisor")
+  timed("parse of the largest, 147455 digits", 20, () => Decimal.parse(nines) ?? 0)
+  timed("toString of the largest", 20, () => Decimal(largest.toString().length))
+  timed("the largest - 1", 20, () => largest - 1)
+  timed("the largest == the largest - 0", 20, () => Decimal(if largest == largest - 0 { 1 } else { 0 }))
+  timed("73727 digits * 73727 digits", 3, () => half * half)
+  timed("the largest / 8001 digits, to 16383 places", 3, () => largest.divide(divisor, scale: 16383, rounding: .HalfEven))
+  timed("the largest % 8001 digits", 3, () => largest % divisor)
+  timed("the largest cut to 2 places", 20, () => largest.round(2, .Trunc))
+}

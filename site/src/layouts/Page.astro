@@ -1,0 +1,15 @@
+---
+// A page that's a part of the site by itself, with no menu beside it: only what it says, in the middle, set as every page of reading is.
+import Base from "./Base.astro";
+
+const { frontmatter } = Astro.props as { frontmatter: { title: string } };
+---
+
+<Base title={frontmatter.title}>
+  <div class="reading alone">
+    <article>
+      <h1>{frontmatter.title}</h1>
+      <slot />
+    </article>
+  </div>
+</Base>

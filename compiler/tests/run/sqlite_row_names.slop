@@ -1,0 +1,18 @@
+// A query's row has a type only the compiler names, so the program can have a type of any name, and `debug` shows a row as its fields.
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table users (id integer primary key, name text not null);
+}
+
+type Row_id_name = { id: string, name: int }
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into users (name) values ('Ada') }
+  let rows = try db.sql { select id, name from users }
+  print(debug(rows)) // expect: [{ id: 1, name: "Ada" }]
+  print(debug(Row_id_name { id: "x", name: 2 })) // expect: Row_id_name { id: "x", name: 2 }
+  return Ok()
+}

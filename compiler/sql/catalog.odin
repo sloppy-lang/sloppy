@@ -1,0 +1,283 @@
+/*
+What the analyzer knows about a database: built-in PostgreSQL, from pg17_catalog.txt, plus whatever the
+project's schema declares. No connection is involved, so a build needs no server and gives the same answer
+on every machine. sql/real_server/gen_catalog.py regenerates the built-in part from a real server.
+*/
+package sql
+
+import "core:strconv"
+import "core:strings"
+
+BUILTIN_CATALOG := #load("pg17_catalog.txt", string)
+SQLITE_CATALOG := #load("sqlite_catalog.txt", string)
+
+Dialect :: enum {
+	Postgres,
+	SQLite,
+}
+
+Type_Info :: struct {
+	name:      string,
+	category:  u8, // PostgreSQL's typcategory: N, S, B, A, D, ...
+	preferred: bool,
+	element:   string, // an array's element type
+	kind:      u8, // b(ase), c(omposite), d(omain), e(num), p(seudo), r(ange), m(ultirange)
+	base:      string, // a domain's underlying type
+	not_null:  bool, // a domain declared NOT NULL
+	null_free: bool, // a domain over an array whose check rules out a NULL element: see elements.odin
+	labels:    []string, // an enum's values
+	fields:    []Column, // a composite type's fields
+}
+
+Func :: struct {
+	name:      string,
+	args:      []string,
+	arg_names: []string,
+	ret:       string,
+	returns_set: bool,
+	strict:    bool,
+	kind:      u8, // f(unction), a(ggregate), w(indow), p(rocedure)
+	variadic:  bool,
+	defaults:  int,
+	out_names: []string,
+	out_types: []string,
+	user:      bool, // declared by the schema, so its body isn't known
+}
+
+Oper :: struct {
+	name:   string,
+	left:   string, // "" for a prefix operator
+	right:  string,
+	result: string,
+	strict: bool,
+}
+
+Column :: struct {
+	name:        string,
+	type:        string,
+	precision:   int, // a `numeric(p,s)`'s p and s, or 0 and 0 for a `numeric` that holds anything
+	scale:       int,
+	not_null:    bool,
+	has_default: bool, // a default, an identity or a serial, so inserts may leave it out
+	written_default: string, // SQLite: the default as the schema writes it, as `CURRENT_TIMESTAMP`, or ""
+	instant_text:    bool, // SQLite: a `column` line reads it as an `Instant`, which is kept as RFC 3339 text
+	generated:   bool,
+	origin:      string, // a view's column: the table column it passes through
+	hidden:      bool, // can be named, but `*` leaves it out, like FTS5's `rank`
+	shape:       ^Json_Shape, // a view's column of JSON its query builds
+	// SQLite: a `numeric` or `decimal` column it keeps as a float, as its type as written, which a query can't read or write as a `Decimal`.
+	kept_as_float: string,
+	elements_not_null: bool, // a view's array column whose query says none of its elements is NULL. A table's checks say it of its own.
+}
+
+Key :: struct {
+	name:    string,
+	columns: []string,
+}
+
+Violation_Kind :: enum {
+	Unique,
+	Foreign_Key,
+	Check,
+	Not_Null,
+}
+
+Foreign_Key :: struct {
+	name:     string,
+	columns:  []string,
+	target:   string, // key into Catalog.relations
+	targets:  []string,
+	restricts: bool, // deleting from the target can fail because of this key
+}
+
+Check :: struct {
+	name:    string,
+	columns: []string, // empty when it's not known which it reads
+	calls:   []Check_Call,
+	null_free: []string, // array columns it says have no NULL element, as `array_position(tags, NULL) is null` does
+	unvalidated: bool, // added `not valid`, so the rows already there may not hold to it
+}
+
+// A function a check calls with a column, as `sloppy_currency_places(total_currency)`, which says what the check guards.
+Check_Call :: struct {
+	function, column: string,
+}
+
+Relation :: struct {
+	schema:       string,
+	name:         string,
+	kind:         u8, // r(table), v(iew), m(aterialized view)
+	columns:      [dynamic]Column,
+	unique_keys:  [dynamic]Key, // only those whose columns are all NOT NULL can pin a row to one
+	other_unique: [dynamic]Key, // partial and expression indexes: a write can break one, but it can't pin a row. No columns means unknown
+	partial_keys: [dynamic]Key, // the partial ones on plain columns, by those columns alone, for what `on conflict (a, b) where ...` can name
+	foreign_keys: [dynamic]Foreign_Key,
+	checks:       [dynamic]Check,
+	indexed:      [dynamic]string, // the first column of each index on every row, with or without `unique`, as an index can be used by it alone
+	expression_indexed: [dynamic]string, // the columns read by the first expression of an index, as `((due_at at time zone 'Europe/Oslo')::date)`
+}
+
+// Whether an index, or a key, starts with this column, so a query that asks for one value of it can be answered without reading every row.
+index_starts_with :: proc(r: ^Relation, column: string) -> bool {
+	for key in r.unique_keys do if len(key.columns) > 0 && key.columns[0] == column do return true
+	for name in r.indexed do if name == column do return true
+	return false
+}
+
+Cast_Key :: struct {
+	from, to: string,
+}
+
+Catalog :: struct {
+	dialect:   Dialect,
+	types:     map[string]^Type_Info,
+	funcs:     map[string][dynamic]^Func,
+	opers:     map[string][dynamic]^Oper,
+	casts:     map[Cast_Key]u8,
+	relations: map[string]^Relation, // by "schema.name"
+	schemas:   map[string]bool, // what `create schema` has made, beside the ones that are always there
+	// SQLite views whose query would get a `Decimal` wrong, as SQLite runs a view as it's written and a query is changed first: see `Edit`.
+	decimal_views: [dynamic]string,
+}
+
+rel_key :: proc(schema, name: string) -> string {
+	return strings.concatenate({schema == "" ? "public" : schema, ".", name})
+}
+
+@(private = "file")
+split_list :: proc(s: string) -> []string {
+	if s == "" do return nil
+	return strings.split(s, ",")
+}
+
+// Parses the built-in catalog. It takes about a millisecond, and only programs that use SQL pay for it.
+load_builtin :: proc(dialect: Dialect = .Postgres) -> ^Catalog {
+	cat := new(Catalog)
+	cat.dialect = dialect
+	text := dialect == .SQLite ? SQLITE_CATALOG : BUILTIN_CATALOG
+	for line in strings.split_lines_iterator(&text) {
+		f := strings.split(line, "\t", context.temp_allocator)
+		switch f[0] {
+		case "T":
+			t := new(Type_Info)
+			t.name, t.category, t.preferred, t.kind = f[1], f[2][0], f[3] == "1", f[5][0]
+			if f[4] != "-" do t.element = f[4]
+			if f[6] != "-" do t.base = f[6]
+			cat.types[t.name] = t
+		case "F":
+			fn := new(Func)
+			fn.name, fn.args, fn.ret = f[1], split_list(f[2]), f[3]
+			fn.returns_set, fn.strict, fn.kind, fn.variadic = f[4] == "1", f[5] == "1", f[6][0], f[7] == "1"
+			fn.out_names, fn.out_types = split_list(f[8]), split_list(f[9])
+			fn.defaults, _ = strconv.parse_int(f[10])
+			fn.arg_names = split_list(f[11])
+			append_func(cat, fn)
+		case "O":
+			o := new(Oper)
+			o.name, o.right, o.result, o.strict = f[1], f[3], f[4], f[5] == "1"
+			if f[2] != "-" do o.left = f[2]
+			append_oper(cat, o)
+		case "C":
+			cat.casts[Cast_Key{f[1], f[2]}] = f[3][0]
+		case "R":
+			r := new(Relation)
+			r.schema, r.name, r.kind = f[1], f[2], f[3][0]
+			cat.relations[rel_key(f[1], f[2])] = r
+		case "A":
+			if r := cat.relations[rel_key(f[1], f[2])]; r != nil {
+				append(&r.columns, Column{name = f[3], type = f[4], not_null = f[5] == "1"})
+			}
+		}
+	}
+	return cat
+}
+
+append_func :: proc(cat: ^Catalog, fn: ^Func) {
+	list := cat.funcs[fn.name]
+	append(&list, fn)
+	cat.funcs[fn.name] = list
+}
+
+@(private = "file")
+append_oper :: proc(cat: ^Catalog, o: ^Oper) {
+	list := cat.opers[o.name]
+	append(&list, o)
+	cat.opers[o.name] = list
+}
+
+// An unqualified name means pg_catalog first and then public, as PostgreSQL's default search path does.
+find_relation :: proc(cat: ^Catalog, schema, name: string) -> ^Relation {
+	if cat.dialect == .SQLite && schema == "main" do return cat.relations[rel_key("public", name)]
+	if schema != "" do return cat.relations[rel_key(schema, name)]
+	if r := cat.relations[rel_key("pg_catalog", name)]; r != nil do return r
+	return cat.relations[rel_key("public", name)]
+}
+
+find_column :: proc(r: ^Relation, name: string) -> ^Column {
+	for &column in r.columns {
+		if column.name == name do return &column
+	}
+	return nil
+}
+
+// Follows domains down to the type they're built on.
+base_of :: proc(cat: ^Catalog, name: string) -> string {
+	current := name
+	for _ in 0 ..< 16 {
+		t := cat.types[current]
+		if t == nil || t.kind != 'd' || t.base == "" do return current
+		current = t.base
+	}
+	return current
+}
+
+array_of :: proc(element: string) -> string {
+	return strings.concatenate({"_", element})
+}
+
+element_of :: proc(cat: ^Catalog, array: string) -> (string, bool) {
+	base := base_of(cat, array)
+	if t := cat.types[base]; t != nil && t.element != "" do return t.element, true
+	if strings.has_prefix(base, "_") do return base[1:], true
+	return "", false
+}
+
+is_array :: proc(cat: ^Catalog, name: string) -> bool {
+	_, ok := element_of(cat, name)
+	return ok
+}
+
+category_of :: proc(cat: ^Catalog, name: string) -> u8 {
+	if t := cat.types[base_of(cat, name)]; t != nil do return t.category
+	return 'U'
+}
+
+is_preferred :: proc(cat: ^Catalog, name: string) -> bool {
+	if t := cat.types[base_of(cat, name)]; t != nil do return t.preferred
+	return false
+}
+
+// Ranges' subtypes aren't in the dump, and there are only six.
+range_subtype :: proc(range: string) -> (string, bool) {
+	switch range {
+	case "int4range", "int4multirange": return "int4", true
+	case "int8range", "int8multirange": return "int8", true
+	case "numrange", "nummultirange": return "numeric", true
+	case "tsrange", "tsmultirange": return "timestamp", true
+	case "tstzrange", "tstzmultirange": return "timestamptz", true
+	case "daterange", "datemultirange": return "date", true
+	}
+	return "", false
+}
+
+multirange_of :: proc(range: string) -> (string, bool) {
+	switch range {
+	case "int4range": return "int4multirange", true
+	case "int8range": return "int8multirange", true
+	case "numrange": return "nummultirange", true
+	case "tsrange": return "tsmultirange", true
+	case "tstzrange": return "tstzmultirange", true
+	case "daterange": return "datemultirange", true
+	}
+	return "", false
+}

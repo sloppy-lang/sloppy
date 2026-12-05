@@ -1,0 +1,173 @@
+// Upload routes for tests/multipart/test.sh. The first argument is a directory to move files into, and the second is where saved files are put before that.
+// It prints `port N` for the plain routes, `stream N` for the same routes on a server that reads no body itself, so every one is read from its connection as it
+// arrives, and `typed N` for the typed ones. With a certificate and its key as the third and fourth arguments, it prints `tls N` for the plain routes over TLS.
+import std/http
+import std/openapi
+import std/tasks { Atom }
+import std/program
+
+type Photo = {
+  title: string,
+  stars: int,
+  tags: List<string>,
+  note: string?,
+  photo: http.Upload,
+  spare: http.Upload?,
+  extras: List<http.Upload>,
+}
+
+type Got: Marshal = { title: string, stars: int, tags: List<string>, note: string?, photo: string, photoType: string, photoSize: int, photoAt: string, spare: int?, extras: List<int> }
+
+type Where: Marshal = { keep: string? }
+type Denied: http.HttpError = {}
+fn Denied.status(self): http.Status { return .Unauthorized }
+fn Denied.code(self): string { return "denied" }
+
+fn shown(text: string?): string { return if let said = text { http.jsonString(said) } else { "-" } }
+
+// Each part on a line: its name, file name and type as the reader gives them, how long it is, and what's in it.
+fn listed(form: http.Multipart): http.Reply {
+  let lines = MutList.empty<string>()
+  while true {
+    let part = match form.next() {
+      Ok(Some(part)) => part
+      Ok(None) => { break }
+      Err(why) => { return why.response() }
+    }
+    let content = match if part.filename.isSome() { part.bytes() } else { part.text().map(text => text.toBytes()) } {
+      Ok(content) => content
+      Err(why) => { return why.response() }
+    }
+    lines.push("${http.jsonString(part.name)} ${shown(part.filename)} ${shown(part.contentType)} ${content.length} ${http.jsonString(content.toTextLossy())}")
+  }
+  return http.text(lines.freeze().map(line => "${line}\n").join(""))
+}
+
+// Saves each file, and says where it was put and how long it is. With `into`, it's moved there under its position, and otherwise it's left to be removed.
+fn saved(form: http.Multipart, into: string?, then: fn()): http.Reply {
+  let lines = MutList.empty<string>()
+  var at = 0
+  while true {
+    let part = match form.next() {
+      Ok(Some(part)) => part
+      Ok(None) => { break }
+      Err(why) => { return why.response() }
+    }
+    if part.filename.isNone() { continue }
+    let file = match part.save() {
+      Ok(file) => file
+      Err(why) => { return why.response() }
+    }
+    lines.push("${file.path} ${file.size} ${http.jsonString(file.filename)}")
+    if let dir = into {
+      if let Err(why) = file.moveTo("${dir}/${at}") { return http.status(.InternalServerError, why.message()) }
+    }
+    at += 1
+  }
+  then()
+  return http.text(lines.freeze().map(line => "${line}\n").join(""))
+}
+
+// Counts what's in each part a piece at a time, so nothing is kept.
+fn counted(form: http.Multipart): http.Reply {
+  let lines = MutList.empty<string>()
+  while true {
+    let part = match form.next() {
+      Ok(Some(part)) => part
+      Ok(None) => { break }
+      Err(why) => { return why.response() }
+    }
+    var size = 0
+    var pieces = 0
+    while true {
+      let piece = match part.read() {
+        Ok(Some(piece)) => piece
+        Ok(None) => { break }
+        Err(why) => { return why.response() }
+      }
+      size += piece.length
+      pieces += 1
+    }
+    lines.push("${part.name} ${size} ${if pieces > 1 { "pieces" } else { "piece" }}")
+  }
+  return http.text(lines.freeze().map(line => "${line}\n").join(""))
+}
+
+fn main(args: List<string>): Result<void> {
+  let kept = args.get(0) ?? panic("say where files are moved to")
+  let temporary = args.get(1) ?? panic("say where files are saved")
+  let big = http.UploadLimits { maxTotal: 4294967296, maxFile: 4294967296, dir: Some(temporary) }
+  let small = http.UploadLimits { maxTotal: 600, maxFile: 40, maxField: 10, maxParts: 3, maxPartHead: 120, dir: Some(temporary) }
+  let waiting = Atom.new(0)
+  let app = http.app()
+    .upload("/parts", (req, form) => listed(form), limits: http.UploadLimits { dir: Some(temporary) })
+    .upload("/limits", (req, form) => listed(form), limits: small)
+    .upload("/small-save", (req, form) => saved(form, None, () => {}), limits: small)
+    .upload("/save", (req, form) => saved(form, Some(kept), () => {}), limits: big)
+    .upload("/drop", (req, form) => saved(form, None, () => {}), limits: big)
+    .upload("/panic", (req, form) => saved(form, None, () => panic("after saving")), limits: big)
+    .upload("/wait", (req, form) => saved(form, None, () => {
+      waiting.update(n => n + 1)
+      let _ = req.gone.run(() => {
+        sleep(Duration.seconds(60))
+        return Ok()
+      })
+      waiting.update(n => n - 1)
+    }), limits: big)
+    .upload("/count", (req, form) => counted(form), limits: big)
+    .upload("/first", (req, form) => {
+      let part = match form.next() {
+        Ok(Some(part)) => part
+        Ok(None) => { return "nothing" }
+        Err(why) => { return why.response() }
+      }
+      return part.name
+    }, limits: big)
+    .upload("/slowly", (req, form) => counted(form), limits: big with { timeout: Duration.millis(300) })
+    .upload("/put", (req, form) => listed(form), limits: http.UploadLimits { dir: Some(temporary) }, method: "PUT")
+    .upload("/refuse", (req, form) => http.status(.Forbidden, "not you"), limits: big)
+    .get("/waiting", _ => "${waiting.get()}")
+    .post("/plain", req => "${req.bytes.length}")
+    .get("/stop", _ => {
+      program.stop()
+      return "stopping"
+    })
+
+  let typed = http.api()
+    .guard(req => if req.header("X-Deny").isSome() { Err(Denied {}) } else { Ok() })
+    .upload<Body = Photo, Query = Where>("/photos", req => {
+      let form = req.body
+      if let dir = req.query.keep { try form.photo.moveTo("${dir}/photo") }
+      return Ok(Got {
+        title: form.title,
+        stars: form.stars,
+        tags: form.tags,
+        note: form.note,
+        photo: form.photo.filename,
+        photoType: form.photo.contentType,
+        photoSize: form.photo.size,
+        photoAt: form.photo.path,
+        spare: form.spare?.size,
+        extras: form.extras.map(extra => extra.size),
+      })
+    }, limits: http.UploadLimits { maxTotal: 67108864, maxFile: 33554432, dir: Some(temporary) })
+    .post<Body = Where>("/json", req => Ok(req.body))
+  let document = openapi.document(typed, title: "Photos", version: "1")
+
+  scope serving {
+    serving.spawn(() => {
+      let _ = typed.plain("GET", "/openapi.json", _ => http.rawJson(document)).listen("127.0.0.1", 0, ready: Some(server => print("typed ${server.port}")))
+    })
+    let limits = http.defaultLimits() with { maxBody: 65536, readTimeout: Duration.seconds(2), drainTimeout: Duration.millis(300) }
+    serving.spawn(() => {
+      let _ = app.withLimits(limits with { maxBody: 0 }).listen("127.0.0.1", 0, ready: Some(server => print("stream ${server.port}")))
+    })
+    if let cert = args.get(2), let key = args.get(3) {
+      serving.spawn(() => {
+        let _ = app.withLimits(limits).listen("127.0.0.1", 0, tls: Some(http.tlsFiles(cert, key)), ready: Some(server => print("tls ${server.port}")))
+      })
+    }
+    try app.withLimits(limits).listen("127.0.0.1", 0, ready: Some(server => print("port ${server.port}")))
+  }
+  return Ok()
+}

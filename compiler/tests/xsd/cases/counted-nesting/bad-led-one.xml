@@ -1,0 +1,2 @@
+<!-- wrong: one group before c, and at least two are needed -->
+<led><a/><b/><c/></led>

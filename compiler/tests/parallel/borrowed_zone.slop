@@ -1,0 +1,21 @@
+// Looking up a named zone changes nothing another thread can see. It's run with TZ unset.
+import std/time
+import std/env
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn main() {
+  let zones = ["Europe/Oslo", "America/New_York", "Asia/Tokyo", "Australia/Sydney"]
+  let seen = numbers(40000).parallelMap(n => {
+    if n % 2 == 0 {
+      let _ = time.TimeZone.of(zones[n % 4]).expect("zone").offsetSecondsAtEpoch(1800000000 + n)
+      return 0
+    }
+    return if let _ = env.get("TZ") { 1 } else { 0 }
+  })
+  print("seen ${seen.fold(0, (a, b) => a + b)}")
+}

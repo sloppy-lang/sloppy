@@ -1,0 +1,15 @@
+// Wrong for any quantity from 1000 up, which a seed finds with a long list of lines, and shrinking brings down to one line at exactly 1000.
+import std/test { any }
+
+type Line = { sku: string, quantity: int }
+
+sim test "no line has a big quantity" {
+  let lines = any<List<Line>>()
+  for line in lines {
+    assert line.quantity < 1000
+  }
+}
+
+test "an ordinary one after it still runs" {
+  assert 1 + 1 == 2
+}

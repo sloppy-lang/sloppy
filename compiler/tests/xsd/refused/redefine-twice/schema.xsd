@@ -1,0 +1,17 @@
+<!-- Refused: Two redefines of base.xsd each redefine Code. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:redefine" xmlns:r="urn:example:redefine">
+  <xs:redefine schemaLocation="base.xsd">
+    <xs:simpleType name="Code">
+      <xs:restriction base="r:Code">
+        <xs:maxLength value="4"/>
+      </xs:restriction>
+    </xs:simpleType>
+  </xs:redefine>
+  <xs:redefine schemaLocation="base.xsd">
+    <xs:simpleType name="Code">
+      <xs:restriction base="r:Code">
+        <xs:minLength value="2"/>
+      </xs:restriction>
+    </xs:simpleType>
+  </xs:redefine>
+</xs:schema>

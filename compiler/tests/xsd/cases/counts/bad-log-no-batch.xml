@@ -1,0 +1,5 @@
+<!-- wrong: the entries come with no batch before them -->
+<log>
+  <entry>a</entry>
+  <entry>b</entry>
+</log>

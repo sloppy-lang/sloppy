@@ -1,0 +1,25 @@
+// A comparison reads its sides without owning them, so what it reads from has to outlive it. These all build a value, compare a piece
+// of it, and let go of it in the same statement.
+type Inner = { n: int }
+type Box = { n: int, name: string, inner: Inner }
+
+fn make(): Box { return Box { n: 3, name: "b${1}", inner: Inner { n: 7 } } }
+
+fn returned(): bool { return make().n > 0 }
+fn returnedNested(): bool { return make().inner.n == 7 }
+fn returnedString(): bool { return make().name == "b1" }
+fn returnedOrdered(): bool { return make().name < "c" }
+fn returnedNegated(): bool { return !(make().n != 3) }
+fn returnedLength(items: List<int>): bool { return items.filter((x) => x > 0).length > 1 }
+
+fn main() {
+  print("${returned()} ${returnedNested()} ${returnedString()} ${returnedOrdered()} ${returnedNegated()}") // expect: true true true true true
+  print("${returnedLength([1, 2, -3])} ${returnedLength([-1])}") // expect: true false
+  let bound = make().n > 5
+  print("${bound}") // expect: false
+  if make().inner.n >= 7 { print("branch") } // expect: branch
+  print("${make().n == 3 && make().name != "x" || make().n > 100}") // expect: true
+  var count = 0
+  while make().n > count { count += 1 }
+  print("${count}") // expect: 3
+}

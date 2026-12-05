@@ -1,0 +1,12 @@
+<!-- wrong: the id of the third section is "app:endix", and an ID has no colon -->
+<doc>
+  <section id="intro" see="details">
+    <ref>details</ref>
+    <ref>intro</ref>
+  </section>
+  <section id="details" see="intro" all="intro details"/>
+  <section id="app:endix">
+    <anchor>a1</anchor>
+    <ref>a1</ref>
+  </section>
+</doc>

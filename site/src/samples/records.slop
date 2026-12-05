@@ -1,0 +1,21 @@
+type Point = { x: int, y: int }
+type Label = { text: string, at: Point, size: int = 12 }
+
+fn Point.shifted(self, dx: int): Point {
+  return self with { x: self.x + dx }
+}
+
+fn Label.shown(self): string {
+  return "${self.text} at ${self.at.x},${self.at.y} in ${self.size}pt"
+}
+
+fn main() {
+  let home = Point { x: 1, y: 2 }
+  let label = Label { text: "home", at: home }
+  let moved = label with { at: home.shifted(10), size: 14 }
+
+  print(label.shown())
+  print(moved.shown())
+  print("${home == Point { x: 1, y: 2 }}")
+  print("${moved}")
+}

@@ -1,0 +1,4 @@
+<!-- wrong: base64: a = inside the group -->
+<root xmlns:p="urn:example:p">
+  <base64>Q=Q=</base64>
+</root>

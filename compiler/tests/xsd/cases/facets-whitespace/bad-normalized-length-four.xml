@@ -1,0 +1,5 @@
+<!-- wrong: normalized-length: four characters after replacing, where exactly five are needed -->
+<root>
+  <normalized-length>a	b
+</normalized-length>
+</root>

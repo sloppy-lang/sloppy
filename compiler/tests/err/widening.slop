@@ -1,0 +1,99 @@
+// A collection widens to one variant's union, and no further.
+type Shape =
+  | Circle(float)
+  | Dot
+type Other =
+  | Thing
+
+type Order =
+  | Draft { note: string }
+  | Paid { amount: int }
+
+fn pay(draft: Order.Draft): int { return draft.note.length }
+fn payAll(drafts: List<Order.Draft>): int { return drafts.length }
+
+fn notAnother() {
+  let items = MutList.empty()
+  items.push(Shape.Dot)
+  items.push(Other.Thing) // error: expected `Shape`, but this is `Other.Thing`
+  items.push(1) // error: expected `Shape`
+}
+
+fn notBackwards() {
+  let items = MutList.empty()
+  items.push(1)
+  items.push(Shape.Dot) // error: expected `int`
+}
+
+fn annotationsAreExact() {
+  let drafts: MutList<Order.Draft> = MutList.empty()
+  drafts.push(Order.Paid { amount: 1 }) // error: expected `Order.Draft`, but this is `Order.Paid`
+  let literal: List<Order.Draft> = [Order.Paid { amount: 1 }] // error: expected `Order.Draft`, but this is `Order.Paid`
+  let explicit = MutList.empty<Order.Draft>()
+  explicit.push(Order.Paid { amount: 1 }) // error: expected `Order.Draft`, but this is `Order.Paid`
+}
+
+// A collection isn't narrow without saying so.
+fn wideByDefault() {
+  let items = MutList.empty()
+  items.push(Order.Draft { note: "a" })
+  payAll(items.freeze()) // error `items.freeze()`: expected `List<Order.Draft>`, but this is `List<Order>`
+  let got = items.get(0) ?? panic("empty")
+  pay(got) // error `got`: expected `Order.Draft`, but this is `Order`
+  let literal = [Order.Draft { note: "a" }]
+  payAll(literal) // error `literal`: expected `List<Order.Draft>`, but this is `List<Order>`
+}
+
+// Once something exact has settled it, a variant doesn't widen it.
+fn settledByUse() {
+  let items = MutList.empty()
+  let _ = payAll(items.freeze())
+  items.push(Order.Paid { amount: 1 }) // error: expected `Order.Draft`, but this is `Order.Paid`
+}
+
+fn stillNeedsSomething() {
+  let items = MutList.empty() // error: can't infer the type of `items`
+}
+
+fn literalsNeedAType() {
+  let dots = [.Dot] // error: `.Dot` needs a known type here
+}
+
+fn literalsHaveToAgree() {
+  let mixed = [Shape.Dot, Other.Thing] // error: the items of a list have to agree
+}
+
+fn radius(c: Shape.Circle): float {
+  return match c { .Circle(r) => r }
+}
+
+// A `var` is the narrowest type that covers what it's given, so a later `Dot` makes what took a `Circle` wrong, and says where.
+fn varsWiden() {
+  var s = Shape.Circle(2.0)
+  print("${radius(s)}") // error: `s` is `Shape` everywhere, since it's assigned `Shape.Dot`.
+  s = Shape.Dot // related `Shape.Dot`: assigned here
+  var n = 1
+  let k = n + 1 // error: `n` is `int?` everywhere, since it's assigned `None`.
+  n = None // related `None`: assigned here
+  print("${k}")
+  var x = 1
+  x = "a" // error: expected `int`, but this is `string`
+  var o = Shape.Dot
+  o = Other.Thing // error: expected `Shape.Dot`, but this is `Other.Thing`
+  var w: Shape.Circle = .Circle(1.0)
+  w = .Dot // error: expected `Shape.Circle`, but this is `Shape.Dot`
+}
+
+// One that's only ever given a `Dot` is one, where it used to be the whole union, so asking for another variant says how to get that back.
+fn narrowVars(): bool {
+  var s = Shape.Dot
+  s = Shape.Dot
+  let n = match s {
+    Shape.Dot => 1 // related `Shape.Dot`: this arm handles it
+    _ => 2 // error: `s` is only ever given a `Shape.Dot`, so that's all it is. If it's to hold any `Shape`, write `var s: Shape`.
+  }
+  var t = Shape.Dot
+  t = Shape.Dot
+  print("${n}")
+  return t is .Circle(_) // error: `Shape.Dot` can't be `Circle`
+}

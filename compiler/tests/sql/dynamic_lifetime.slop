@@ -1,0 +1,200 @@
+// A dynamic query and its connection on PostgreSQL, in each order they can end, as tests/run/dynamicsql_lifetime.slop does on SQLite: the connection closed
+// under a query or a COPY, the query closed first, the query dropped without `close`, a pool closed while one of its connections has a query open in another
+// task, and a transaction undone under one. What the server is still running is asked of `pg_stat_activity` from another connection, by each case's
+// application name.
+import std/dynamicsql
+import std/sql { Db, DbError, Pool }
+import std/env
+
+let LONG = "select n, repeat('x', 100) as filler from generate_series(1, 100000000) n"
+
+fn said(next: Result<dynamicsql.Step?, dynamicsql.Failure>): string {
+  return match next {
+    Ok(Some(.Columns(columns))) => "columns ${columns.length}"
+    Ok(Some(.Rows(batch))) => "${batch.rows} rows"
+    Ok(Some(.Copy(_))) => "copy"
+    Ok(Some(.Finished { tag, affected: _ })) => tag
+    Ok(None) => "the end"
+    Err(e) => "${e}"
+  }
+}
+
+fn one(db: Db, sql: string): string {
+  return match dynamicsql.collect(db, sql) {
+    Ok(found) => found.batches.first()?.text(0, 0) ?? "<none>"
+    Err(e) => "${e}"
+  }
+}
+
+fn got(result: Result<string, DbError>): string {
+  return match result {
+    Ok(text) => text
+    Err(e) => "${e}"
+  }
+}
+
+fn connect(url: string, name: string): Db {
+  return Db.connect(url, applicationName: name) ?? panic("no database")
+}
+
+// How many statements connections called `name` are running, as the server sees them.
+fn running(watch: Db, name: string): string {
+  return one(watch, "select count(*)::text from pg_stat_activity where state = 'active' and application_name = '${name}'")
+}
+
+// A connection that's been closed under a statement is ended by the server once it notices, which takes a moment.
+fn settled(watch: Db): string {
+  for _ in 0..50 {
+    let left = one(watch, "select count(*)::text from pg_stat_activity where state = 'active' and application_name like 'life_%'")
+    if left == "0" { return left }
+    sleep(Duration.millis(100))
+  }
+  return "more than 0"
+}
+
+fn connectionFirst(url: string, watch: Db) {
+  let db = connect(url, "life_first")
+  let q = dynamicsql.unchecked(db, LONG)
+  print("before: ${said(q.next(rows: 10))}, ${said(q.next(rows: 10))}, running ${running(watch, "life_first")}")
+  db.close()
+  print("after: ${said(q.next(rows: 10))}, then ${said(q.next(rows: 10))}")
+  q.close()
+  print("closed: ${said(q.next())}, ${debug(dynamicsql.transaction(db))}, pid ${dynamicsql.backendPid(db)}, ${dynamicsql.notices(db).length} notices")
+  print("${said(dynamicsql.unchecked(db, "select 1").next())}")
+  print("${said(dynamicsql.unchecked(db, "select $1::int", params: ["1"]).next())}")
+  if let Err(e) = dynamicsql.copyIn(db, "copy life from stdin") { print("copyIn: ${e}") }
+}
+
+// A COPY taking rows when its connection is closed: `send` and `end` both say so, and `close` does nothing more.
+fn copyClosed(url: string): Result<void, dynamicsql.Failure> {
+  let db = connect(url, "life_copy")
+  let c = try dynamicsql.copyIn(db, "copy life (id) from stdin")
+  try c.send("1\n2\n".toBytes())
+  db.close()
+  if let Err(e) = c.send("3\n".toBytes()) { print("send: ${e}") }
+  c.close()
+  let other = connect(url, "life_copy")
+  let d = try dynamicsql.copyIn(other, "copy life (id) from stdin")
+  other.close()
+  if let Err(e) = d.end() { print("end: ${e}") }
+  d.close()
+  return Ok()
+}
+
+fn queryFirst(url: string) {
+  let db = connect(url, "life_query")
+  let q = dynamicsql.unchecked(db, LONG)
+  let _ = q.next()
+  q.close()
+  print("closed: ${said(q.next())}, then ${one(db, "select 'next statement'")}")
+  db.close()
+  print("and after the connection: ${said(q.next())}")
+  q.close()
+}
+
+fn readSome(db: Db): string {
+  let q = dynamicsql.unchecked(db, LONG)
+  return said(q.next(rows: 5))
+}
+
+fn copySome(db: Db): string {
+  let c = dynamicsql.copyIn(db, "copy life (id) from stdin") else { return "no copy" }
+  return if c.send("7\n".toBytes()).isOk() { "sent" } else { "not sent" }
+}
+
+// Dropped without `close`. A release can't wait, so what's left is cancelled and read by the next statement on the connection, which then runs as usual.
+fn dropped(url: string, watch: Db) {
+  let db = connect(url, "life_dropped")
+  print("dropped after ${readSome(db)}: ${debug(dynamicsql.transaction(db))}, running ${running(watch, "life_dropped")}")
+  print("then ${one(db, "select 'next statement'")}, running ${running(watch, "life_dropped")}")
+  print("a COPY dropped after it was ${copySome(db)}: then ${one(db, "select count(*)::text from life where id = 7")} of it")
+  // Dropped along with its connection, with nothing closed by hand.
+  print("and with its connection: ${readSome(connect(url, "life_dropped_too"))}")
+}
+
+// A query dropped in `use` is ended as its connection goes back, which is then as good as new. A pool closed by another task while a query is open on a
+// connection it has lent doesn't touch that connection until it goes back, and then the pool ends the query and closes the connection.
+fn poolClosed(url: string, watch: Db) {
+  let pool = Pool.new(() => Db.connect(url, applicationName: "life_pool"), max: 2)
+  let leftOver = got(pool.use(db => Ok(readSome(db))))
+  print("dropped in use: ${leftOver}, running ${running(watch, "life_pool")}, then ${got(pool.use(db => Ok(one(db, "select 'next use'"))))}, ${pool.stats().idle} idle, ${pool.stats().closed} closed")
+  let opened: Channel<bool> = Channel.bounded(1)
+  let closed: Channel<bool> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      let used = pool.use(db => {
+        let q = dynamicsql.unchecked(db, LONG)
+        let _ = q.next()
+        opened.send(true)
+        let _ = closed.recv()
+        print("lent while the pool closed: ${said(q.next(rows: 5))}")
+        return Ok(q)
+      })
+      if let Ok(q) = used {
+        print("after it went back: ${said(q.next(rows: 5))}")
+        q.close()
+      }
+    })
+    let _ = opened.recv()
+    pool.close()
+    closed.send(true)
+  }
+  print("pool: ${pool.stats().open} open, ${pool.stats().closed} closed")
+}
+
+// A transaction undone under an open query takes the connection back, cancelling the query, and the rollback goes through.
+fn undone(url: string, watch: Db): Result<void, DbError | dynamicsql.Failure> {
+  let db = connect(url, "life_undone")
+  var open: dynamicsql.Query? = None
+  let failed = db.transaction(() => {
+    let _ = try dynamicsql.collect(db, "insert into life (id) values (21)")
+    let q = dynamicsql.unchecked(db, LONG)
+    let _ = try q.next()
+    open = Some(q)
+    return Err(dynamicsql.Failure { state: "XX000", message: "changed my mind", detail: "", hint: "", position: 0 })
+  })
+  if let Err(e) = failed { print("${e}") }
+  if let q = open {
+    print("left open: ${said(q.next())}, then ${said(q.next())}, ${debug(dynamicsql.transaction(db))}, running ${running(watch, "life_undone")}, ${one(db, "select count(*)::text from life where id = 21")} kept")
+    db.close()
+    print("then closed: ${said(q.next())}")
+    q.close()
+  }
+  return Ok()
+}
+
+fn main(): Result<void, DbError | dynamicsql.Failure> {
+  let url = env.get("DATABASE_URL").expect("DATABASE_URL")
+  let watch = Db.connect(url) ?? panic("no database")
+  let _ = try dynamicsql.collect(watch, "drop table if exists life; create table life (id int)")
+  connectionFirst(url, watch)
+  try copyClosed(url)
+  queryFirst(url)
+  dropped(url, watch)
+  poolClosed(url, watch)
+  try undone(url, watch)
+  print("in the end, running ${settled(watch)}, ${one(watch, "select count(*)::text from life")} rows")
+  return Ok()
+}
+// expect: before: columns 2, 10 rows, running 1
+// expect: after: 08006: the connection was closed, so this query can't go on, then the end
+// expect: closed: the end, Gone, pid 0, 0 notices
+// expect: 08006: the connection was closed, so this query can't go on
+// expect: 08006: the connection was closed, so this query can't go on
+// expect: copyIn: 08006: the connection was closed, so this query can't go on
+// expect: send: 08006: the connection was closed, so this query can't go on
+// expect: end: 08006: the connection was closed, so this query can't go on
+// expect: closed: the end, then next statement
+// expect: and after the connection: the end
+// expect: dropped after columns 2: Active, running 1
+// expect: then next statement, running 0
+// expect: a COPY dropped after it was sent: then 0 of it
+// expect: and with its connection: columns 2
+// expect: dropped in use: columns 2, running 0, then next use, 1 idle, 0 closed
+// expect: lent while the pool closed: 5 rows
+// expect: after it went back: the end
+// expect: pool: 0 open, 1 closed
+// expect: XX000: changed my mind
+// expect: left open: 1 rows, then the end, Idle, running 0, 0 kept
+// expect: then closed: the end
+// expect: in the end, running 0, 0 rows

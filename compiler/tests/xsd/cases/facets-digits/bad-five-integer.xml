@@ -1,0 +1,4 @@
+<!-- wrong: five: six digits where at most five are allowed -->
+<root>
+  <five>123456</five>
+</root>

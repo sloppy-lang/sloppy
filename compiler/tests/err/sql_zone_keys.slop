@@ -1,0 +1,24 @@
+// A zone's key in a `smallint` and a currency's number, with a name or a code written beside them, which PostgreSQL can't read as a number. A
+// `time_zone` named where a table goes is `import std/time`'s, and a column of that name isn't. tests/time/rules.expect has the help.
+import std/money { Money }
+import std/time { TimeZone, ZonedDateTime }
+import std/sql { Db }
+
+schema {
+  create table trips (id int primary key, leave_at timestamptz not null, leave_zone smallint not null references time_zone (key), time_zone text,
+    total_amount numeric(19, 4) not null, total_currency smallint not null references money_currency (number));
+}
+
+column trips.leave: ZonedDateTime
+column trips.total: Money
+
+fn byName(db: Db, zone: TimeZone) {
+  let _ = db.sql { select id from trips where leave_zone = 'Europe/Oslo' } // error: `leave_zone` holds a zone's key, and `'Europe/Oslo'` is a name
+  let _ = db.sql { select id from trips where 'Europe/Oslo' <> leave_zone } // error: `leave_zone` holds a zone's key, and `'Europe/Oslo'` is a name
+  let _ = db.sql { select id from trips where total_currency = 'NOK' } // error: `total_currency` holds a currency's number, and `'NOK'` is a code
+  // A key, `${...}`, a join to the table, and a column called `time_zone`, which holds what it likes.
+  let _ = db.sql { select id from trips where leave_zone = 464 or leave_zone = ${zone} or time_zone = 'Europe/Oslo' }
+  let _ = db.sql { select t.id from trips t join time_zone z on z.key = t.leave_zone where z.name = 'Europe/Oslo' }
+}
+
+fn main() {}

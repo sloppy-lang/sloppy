@@ -1,0 +1,4 @@
+<!-- wrong: name-start: a hyphen first -->
+<root>
+  <name-start>-a</name-start>
+</root>

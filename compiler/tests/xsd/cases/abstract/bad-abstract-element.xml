@@ -1,0 +1,4 @@
+<!-- wrong: shape stands there itself, and it is abstract -->
+<garage>
+  <shape>any</shape>
+</garage>

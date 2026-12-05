@@ -1,0 +1,5 @@
+<!-- Refused: The included file does not exist, and what it would define is referred to. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:include schemaLocation="missing.xsd"/>
+  <xs:element name="root" type="Code"/>
+</xs:schema>

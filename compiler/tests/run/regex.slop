@@ -1,0 +1,235 @@
+// `import std/regex`: what matches, what's captured, and that no pattern can take longer than the text does.
+import std/regex
+import std/tasks { Atom }
+
+fn re(pattern: string): regex.Regex { return regex.compile(pattern).expect("a good pattern") }
+
+fn show(pattern: string, text: string) {
+  let found = re(pattern).findAll(text).map(m => "[${m.start},${m.end}:${m.text}]").join("")
+  print("${pattern} on ${text}: ${found}".replace("\n", "<newline>").replace("\t", "<tab>"))
+}
+
+fn bad(pattern: string) {
+  match regex.compile(pattern) {
+    Ok(_) => print("compiled: ${pattern}")
+    Err(e) => print(e.message())
+  }
+}
+
+fn main() {
+  show(`a+`, "caaandaa")
+  show(`a+?`, "aaa")
+  show(`a{2}`, "aaaaa")
+  show(`a{2,}`, "aaaaa")
+  show(`a{1,2}?`, "aaa")
+  show(`a{,2}`, "a{,2}")
+  show(`colou?r`, "color colour")
+  show(`cat|category`, "category")
+  show(`[a-c]+`, "xabcd")
+  show(`[^a-c]+`, "xabcd")
+  show(`[]a]+`, "x]a]")
+  show(`[a-]+`, "a-b")
+  show(`[\d_]+`, "a1_2b")
+  show(`\d+`, "a12b345")
+  show(`\D+`, "a12b")
+  show(`\w+`, "foo bar_1")
+  show(`\s+`, "a \t\nb")
+  show(`.`, "a\nb")
+  show(`(?s).`, "a\n")
+  show(`^a`, "aa")
+  show(`a$`, "aa")
+  show(`(?m)^a$`, "a\nb\na")
+  show(`\bfoo\b`, "foo food foo")
+  show(`\Boo`, "foo oo")
+  show(`\Aa`, "aa")
+  show(`a\z`, "aa")
+  show(`(?i)hello`, "HeLLo")
+  show(`(?i)[a-c]+`, "AbCd")
+  show(`(?i:a)b`, "Ab AB")
+  show(`é+`, "aéé")
+  show(`[é-ü]`, "ñz")
+  show(`.`, "日本")
+  show(`[^a]`, "日")
+  show(`\x41\x{1F600}`, "A😀")
+  show(`\.\*\$`, "a.*$")
+  show(`x*`, "ab")
+  show(`a*`, "baaa")
+  show(`(?:)`, "日a")
+  show(`a{0}b`, "ab")
+  show(`{`, "{}")
+
+  let date = re(`(?<year>\d{4})-(\d{2})(-(?P<day>\d{2}))?`)
+  let m = date.find("on 2026-11 we").expect("found")
+  print("${m.text} ${m.start} ${m.end} ${m.group(0) ?? ""} ${m.group(1) ?? ""} ${m.group(2) ?? ""} ${m.group(3) ?? "none"} ${m.named("year") ?? ""} ${m.named("day") ?? "none"}")
+  let full = date.find("2026-11-08").expect("found")
+  print("${full.named("day") ?? "none"} ${full.group(3) ?? ""}")
+  print("from: ${re(`a`).find("aXa", from: 1)?.start.toString() ?? "none"} ${re(`^a`).find("aXa", from: 1).isNone()} ${re(`\ba`).find("aXa", from: 2).isNone()}")
+  // As `string.indexOf` takes it: before the start, past the end, and inside a character.
+  print("from: ${debug(re(`b`).find("ab", from: 5))} ${re(`b`).find("ab", from: -3)?.start ?? -1} ${re(`a`).find("éa", from: 1)?.start ?? -1} ${debug(re(`x?`).find("ab", from: 2)?.start)}")
+  print("repeated group keeps the last: ${re(`(a|b)+`).find("abab")?.group(1) ?? ""}")
+  print("preference: ${re(`(a|ab)(c|bcd)(d*)`).find("abcd")?.groups.map(g => g ?? "").join("/") ?? ""}")
+
+  print("isMatch: ${re(`b`).isMatch("abc")} ${re(`^b`).isMatch("abc")} ${re(`(?i)B`).isMatch("abc")}, before a last line break: ${re(`a$`).isMatch("a\n")}")
+  print("${re(`\d+`)}")
+
+  print(date.replacement("$2/$<year>").expect("its groups").replace("2026-11 and 1999-01"))
+  print(regex.rewrite(.{ pattern: `\d`, to: "[$0]" }).replaceFirst("1 2"))
+  print(regex.rewrite(.{ pattern: `\d`, to: "x" }).replaceFirst("none"))
+  print(regex.rewrite(.{ pattern: `a`, to: "$$1 $x" }).replace("aXa"))
+  print(re(`\d+`).replaceWith("3 and 14", found => "${(found.text.toInt() ?? 0) * 2}"))
+  print(regex.rewrite(.{ pattern: `(a)|b`, to: "<$1>" }).replace("ab"))
+  print(regex.rewrite(.{ pattern: `x*`, to: "-" }).replace("abxc"))
+  print(regex.rewrite(.{ pattern: `(?<w>\w+) (?<n>\d+)`, to: "$<n>:$<w>$" }).replace("日本 7, ab 12"))
+  print("${regex.rewrite(.{ pattern: `a`, to: "<$0>" })}")
+  // A template that names what the pattern hasn't got is an `Err` that says what, and so is one with a `$<` that isn't closed.
+  for template in ["$2", "$<day>", "x $<year", "$99999999999999999999", "$<>", "$-1 $1"] {
+    match re(`(?<year>\d+)`).replacement(template) {
+      Ok(made) => print("${template}: ${made.replace("1")}")
+      Err(e) => print(e.message())
+    }
+  }
+
+  print(re(`,\s*`).split("a, b,c,").join("|"))
+  print(re(``).split("日a").join("|"))
+  print(re(`\d`).split("none").join("|"))
+
+  bad(`(`)
+  bad(`)`)
+  bad(`a(b`)
+  bad(`[a`)
+  bad(`[z-a]`)
+  bad(`*a`)
+  bad(`a**`)
+  bad(`a{5,2}`)
+  bad(`a{2000}`)
+  bad(`(?:a{1000}){1000}`)
+  bad(`\q`)
+  bad(`\1`)
+  bad(`(?=a)`)
+  bad(`(?<!a)`)
+  bad(`\p{Greek}`)
+  bad(`[[:alpha:]]`)
+  bad(`(?x)`)
+  bad(`(?<a>)(?<a>)`)
+  bad(`(?<>a)`)
+  bad(`\`)
+  print("too deep: ${regex.compile("(".repeat(200)).err()?.message().contains("nested too deeply") ?? false}")
+
+  // A NUL is an ordinary character, and doesn't end anything.
+  print("NUL: ${re("a\0b").isMatch("a\0b")} ${re("a\0b").isMatch("a")} ${re("[\0]").isMatch("\0")}")
+
+  // Each of these takes a backtracking engine longer than anyone would wait.
+  let many = "a".repeat(30000)
+  print("nested: ${re(`(a*)*b`).isMatch(many)}")
+  print("alternatives: ${re(`(a|a)*b`).isMatch(many)}")
+  print("optional: ${re("${"a?".repeat(30)}${"a".repeat(30)}").isMatch("a".repeat(30))}")
+  print("found at the end: ${re(`(a+)+$`).find(many)?.end ?? 0}")
+  print("a long way in: ${re(`needle\d`).find("${"x".repeat(1000000)}needle7")?.start ?? 0}")
+  print("a long program: ${re("a".repeat(15000)).isMatch(many)}")
+
+  // Immutable, so a task can capture it.
+  let shared = re(`\d+`)
+  let total = Atom.new(0)
+  scope s {
+    for n in 0..3 {
+      s.spawn(() => { total.update(t => t + shared.findAll("1 2 ${n}").length) })
+    }
+  }
+  print("shared: ${total.get()}")
+}
+
+// expect: a+ on caaandaa: [1,4:aaa][6,8:aa]
+// expect: a+? on aaa: [0,1:a][1,2:a][2,3:a]
+// expect: a{2} on aaaaa: [0,2:aa][2,4:aa]
+// expect: a{2,} on aaaaa: [0,5:aaaaa]
+// expect: a{1,2}? on aaa: [0,1:a][1,2:a][2,3:a]
+// expect: a{,2} on a{,2}: [0,5:a{,2}]
+// expect: colou?r on color colour: [0,5:color][6,12:colour]
+// expect: cat|category on category: [0,3:cat]
+// expect: [a-c]+ on xabcd: [1,4:abc]
+// expect: [^a-c]+ on xabcd: [0,1:x][4,5:d]
+// expect: []a]+ on x]a]: [1,4:]a]]
+// expect: [a-]+ on a-b: [0,2:a-]
+// expect: [\d_]+ on a1_2b: [1,4:1_2]
+// expect: \d+ on a12b345: [1,3:12][4,7:345]
+// expect: \D+ on a12b: [0,1:a][3,4:b]
+// expect: \w+ on foo bar_1: [0,3:foo][4,9:bar_1]
+// expect: \s+ on a <tab><newline>b: [1,4: <tab><newline>]
+// expect: . on a<newline>b: [0,1:a][2,3:b]
+// expect: (?s). on a<newline>: [0,1:a][1,2:<newline>]
+// expect: ^a on aa: [0,1:a]
+// expect: a$ on aa: [1,2:a]
+// expect: (?m)^a$ on a<newline>b<newline>a: [0,1:a][4,5:a]
+// expect: \bfoo\b on foo food foo: [0,3:foo][9,12:foo]
+// expect: \Boo on foo oo: [1,3:oo]
+// expect: \Aa on aa: [0,1:a]
+// expect: a\z on aa: [1,2:a]
+// expect: (?i)hello on HeLLo: [0,5:HeLLo]
+// expect: (?i)[a-c]+ on AbCd: [0,3:AbC]
+// expect: (?i:a)b on Ab AB: [0,2:Ab]
+// expect: é+ on aéé: [1,5:éé]
+// expect: [é-ü] on ñz: [0,2:ñ]
+// expect: . on 日本: [0,3:日][3,6:本]
+// expect: [^a] on 日: [0,3:日]
+// expect: \x41\x{1F600} on A😀: [0,5:A😀]
+// expect: \.\*\$ on a.*$: [1,4:.*$]
+// expect: x* on ab: [0,0:][1,1:][2,2:]
+// expect: a* on baaa: [0,0:][1,4:aaa]
+// expect: (?:) on 日a: [0,0:][3,3:][4,4:]
+// expect: a{0}b on ab: [1,2:b]
+// expect: { on {}: [0,1:{]
+// expect: 2026-11 3 10 2026-11 2026 11 none 2026 none
+// expect: 08 -08
+// expect: from: 2 true true
+// expect: from: None 1 2 Some(2)
+// expect: repeated group keeps the last: b
+// expect: preference: a/bcd/
+// expect: isMatch: true false true, before a last line break: false
+// expect: \d+
+// expect: 11/2026 and 01/1999
+// expect: [1] 2
+// expect: none
+// expect: $1 $xX$1 $x
+// expect: 6 and 28
+// expect: <a><>
+// expect: -a-b-c-
+// expect: 日本 7, 12:ab$
+// expect: <$0>
+// expect: `$2` names group 2, and `(?<year>\d+)` has groups 0 to 1, and `$$` is a dollar sign
+// expect: `$<day>` names the group `day`, which `(?<year>\d+)` doesn't have, and `$$` is a dollar sign
+// expect: the `$<` at byte 2 of `x $<year` is never closed with a `>`
+// expect: `$99999999999999999999` names group 99999999999999999999, and `(?<year>\d+)` has groups 0 to 1, and `$$` is a dollar sign
+// expect: the `$<>` at byte 0 of `$<>` has no name in it, and `$$` is a dollar sign
+// expect: $-1 $1: $-1 1
+// expect: a|b|c|
+// expect: 日|a
+// expect: none
+// expect: `(`: the `(` at byte 0 is never closed
+// expect: `)`: the `)` at byte 0 was never opened
+// expect: `a(b`: the `(` at byte 1 is never closed
+// expect: `[a`: the `[` at byte 0 is never closed
+// expect: `[z-a]`: at byte 4: this range goes backwards
+// expect: `*a`: at byte 0: `*` has nothing to repeat, so write `\*` for the character
+// expect: `a**`: at byte 2: this repeats a repeat, so put the first in a group, as `(?:a+)*`
+// expect: `a{5,2}`: at byte 1: this repeat's bounds are backwards
+// expect: `a{2000}`: at byte 1: a repeat can be up to 1000
+// expect: `(?:a{1000}){1000}`: this pattern is too big, as its repeats multiply out to more than 20000 steps
+// expect: `\q`: at byte 1: `\q` isn't an escape here
+// expect: `\1`: at byte 1: there are no backreferences, which is what keeps matching linear
+// expect: `(?=a)`: at byte 0: there's no lookaround, which is what keeps matching linear
+// expect: `(?<!a)`: at byte 0: there's no lookaround, which is what keeps matching linear
+// expect: `\p{Greek}`: at byte 1: Unicode properties aren't supported, so write the ranges, as `[\x{370}-\x{3FF}]`
+// expect: `[[:alpha:]]`: at byte 1: POSIX classes aren't supported, so write the ranges, as `[a-zA-Z]`
+// expect: `(?x)`: at byte 2: `x` isn't a flag here, which can be i, m or s
+// expect: `(?<a>)(?<a>)`: at byte 6: there are two groups called `a`
+// expect: `(?<>a)`: the name at byte 0 needs something in it and a `>`
+// expect: `\`: there's nothing after the `\` at the end
+// expect: too deep: true
+// expect: NUL: true false true
+// expect: nested: false
+// expect: alternatives: false
+// expect: optional: true
+// expect: found at the end: 30000
+// expect: a long way in: 1000000
+// expect: a long program: true
+// expect: shared: 9

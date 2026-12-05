@@ -1,0 +1,14 @@
+// What another package's tests can use, which its programs can't.
+
+pub type Counter = { n: int }
+
+test pub fn count(c: Counter): int { return c.n }
+
+test pub type Probe = { seen: int }
+
+pub fn Probe.doubled(self): int { return self.seen * 2 }
+
+test pub let START = 41
+
+// What a call that doesn't say is a list of: a `test` type, which the package that calls it is told about.
+pub fn made<T = Probe>(): List<T> { return [] }

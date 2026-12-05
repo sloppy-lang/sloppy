@@ -1,0 +1,2 @@
+<!-- wrong: there is a from, which the restriction leaves out -->
+<single priority="1"><from>Oslo</from><to>Bergen</to><item>a</item></single>

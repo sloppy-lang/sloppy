@@ -1,0 +1,13 @@
+type User = { name: string, age: int }
+
+fn describe<T>(value: T): string {
+  var out = ""
+  inline for i, f in fieldsOf<T>() {
+    out = "${out}${if i == 0 { "" } else { ", " }}${f.name}=${f.get(value)}"
+  }
+  return out
+}
+
+fn main() {
+  print(describe(User { name: "Ada", age: 41 })) // name=Ada, age=41
+}

@@ -1,0 +1,35 @@
+// A template that reads a variant's fields, reached through an ordinary generic for two variants of one union, reads each one's own. One
+// instance of the generic for both read the first one's fields from the second.
+
+type Shape =
+  | Circle { radius: int }
+  | Square { side: int, name: string }
+
+fn fields<T>(x: T): string {
+  var out = ""
+  inline for f in fieldsOf<T>() { out = "${out}${f.name}=${f.get(x)};" }
+  return out
+}
+
+fn via<T>(x: T): string { return fields(x) }
+
+fn walk<U>(x: U): string {
+  return match type U {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<U>() {
+        if let held = v.of(x) { out = "${v.name}{${via(held)}}" }
+      }
+      out
+    }
+    _ => "?"
+  }
+}
+
+fn main() {
+  print(via(Shape.Square { side: 3, name: "sq" })) // expect: side=3;name=sq;
+  let s: Shape = Shape.Circle { radius: 2 }
+  print(walk(s)) // expect: Circle{radius=2;}
+  let t: Shape = Shape.Square { side: 4, name: "t" }
+  print(walk(t)) // expect: Square{side=4;name=t;}
+}

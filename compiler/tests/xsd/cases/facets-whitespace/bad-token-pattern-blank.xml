@@ -1,0 +1,4 @@
+<!-- wrong: token-pattern: nothing left after collapsing, and the pattern wants at least one word -->
+<root>
+  <token-pattern>   </token-pattern>
+</root>

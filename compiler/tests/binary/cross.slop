@@ -1,0 +1,62 @@
+// Answers the questions tests/binary/cross.py writes, one a line, for it to compare with Python's own: reading and writing numbers in each base, and floats
+// through `binary`'s bytes.
+//
+//   parse RADIX TEXT    what `TEXT.toInt(radix: RADIX)` is, or `none`
+//   show RADIX N        `N.toString(radix: RADIX)`
+//   f32 BITS            a binary32's bytes each way round, and the binary64 it widens to
+//   narrow BITS         the binary32 nearest a binary64, as `f32be` writes it
+//   f64 BITS            a binary64's bytes each way round
+import std/binary
+import std/fs
+
+fn hex(data: Bytes): string {
+  let out: MutList<string> = MutList.empty()
+  for i in 0..data.length { out.push(data.at(i).toString(radix: 16).padStart(2, "0")) }
+  return out.freeze().join("")
+}
+
+fn number(text: string): int { return text.toInt().expect("a number from cross.py") }
+
+fn answer(line: string): Result<string> {
+  let parts = line.split(" ")
+  if parts.length != (if parts[0] == "parse" || parts[0] == "show" { 3 } else { 2 }) { return Err(Error("`${line}` isn't a question")) }
+  let w = binary.writer()
+  return match parts[0] {
+    "parse" => Ok(if let n = parts[2].toInt(radix: number(parts[1])) { "${n}" } else { "none" })
+    "show" => Ok(number(parts[2]).toString(radix: number(parts[1])))
+    "f32" => {
+      let x = float.fromBits32(number(parts[1]))
+      w.f32be(x)
+      w.f32le(x)
+      w.f64be(x)
+      let written = w.finish()
+      let r = binary.reader(written)
+      let back = try r.f32be()
+      let again = try r.f32le()
+      if back.bits32() != x.bits32() || again.bits32() != x.bits32() { return Err(Error("${parts[1]} didn't read back")) }
+      Ok("${hex(written.slice(0, to: 4))} ${hex(written.slice(4, to: 8))} ${hex(written.slice(8))}")
+    }
+    "narrow" => {
+      w.f32be(float.fromBits(number(parts[1])))
+      Ok(hex(w.finish()))
+    }
+    "f64" => {
+      let x = float.fromBits(number(parts[1]))
+      w.f64be(x)
+      w.f64le(x)
+      let written = w.finish()
+      let r = binary.reader(written)
+      if (try r.f64be()).bits() != x.bits() || (try r.f64le()).bits() != x.bits() { return Err(Error("${parts[1]} didn't read back")) }
+      Ok("${hex(written.slice(0, to: 8))} ${hex(written.slice(8))}")
+    }
+    _ => Err(Error("`${parts[0]}` isn't a question"))
+  }
+}
+
+fn main(args: List<string>): Result<void> {
+  let questions = try fs.readText(args.first() ?? "")
+  for line in questions.lines() {
+    if !line.isEmpty() { print(try answer(line)) }
+  }
+  return Ok()
+}

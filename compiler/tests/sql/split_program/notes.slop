@@ -1,0 +1,9 @@
+import std/sql { Db }
+
+fn addNote(db: Db, id: i32, body: string) {
+  return db.sql { insert into split_notes (id, body) values (${id}, ${body}) }
+}
+
+fn noteBody(db: Db, id: i32) {
+  return db.sql { select body from split_notes where id = ${id} }
+}

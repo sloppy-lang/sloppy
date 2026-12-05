@@ -1,0 +1,4 @@
+<!-- wrong: kept: one space between a and b where the value has two, and a string keeps its whitespace -->
+<root>
+  <kept>a b</kept>
+</root>

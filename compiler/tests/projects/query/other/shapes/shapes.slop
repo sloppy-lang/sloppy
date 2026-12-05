@@ -1,0 +1,6 @@
+// A package whose last word is the same as another's, so it has to be imported with `as`.
+pub type Point = { x: float }
+
+pub fn origin(): Point {
+  return Point { x: 0.0 }
+}

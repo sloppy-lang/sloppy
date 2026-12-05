@@ -1,0 +1,17 @@
+# Bugs for tests/mutate.sh to put into `binary`'s reads and varints, `toInt(radix:)` and `toString(radix:)` and `float.fromBits32`, one at a time: each
+# length and overflow check. tests/binary/test.sh has to notice each. See the top of that script for the command.
+read_past_the_end	compiler/lib/binary.slop	if self.remaining() < size { return Err(	if self.remaining() < size - 1 { return Err(
+take_negative	compiler/lib/binary.slop	if count < 0 { return Err(	if count < -1 { return Err(
+take_past_the_end	compiler/lib/binary.slop	if self.remaining() < count { return Err(	if self.remaining() + 1 < count { return Err(
+varint_past_the_end	compiler/lib/sl_binary.c	if (at + i >= data->len) return 0;	if (at + i > data->len) return 0;
+varint_goes_on	compiler/lib/sl_binary.c	if (i == 9) return byte & 0x80 ? -1 : byte > 1 ? -2 : 10;	if (i == 9) return byte > 1 ? -2 : 10;
+varint_overflows	compiler/lib/sl_binary.c	if (i == 9) return byte & 0x80 ? -1 : byte > 1 ? -2 : 10;	if (i == 9) return byte & 0x80 ? -1 : 10;
+varint_eleven_bytes	compiler/lib/sl_binary.c	if (i == 9) return byte & 0x80	if (i == 10) return byte & 0x80
+varint_written_short	compiler/lib/sl_binary.c	while (left >= 0x80) {	while (left > 0x80) {
+radix_one	compiler/runtime/sloppy.c	if (radix >= 2 && radix <= 36) return true;	if (radix >= 1 && radix <= 36) return true;
+radix_digit_past_it	compiler/runtime/sloppy.c	ok = digit < radix && 	ok = digit <= radix && 
+radix_times_overflows	compiler/runtime/sloppy.c	!__builtin_mul_overflow(value, radix, &value) &&	((value = (int64_t)((uint64_t)value * (uint64_t)radix)), true) &&
+radix_minus_overflows	compiler/runtime/sloppy.c	&& !__builtin_sub_overflow(value, digit, &value);	&& ((value = (int64_t)((uint64_t)value - (uint64_t)digit)), true);
+radix_positive_overflows	compiler/runtime/sloppy.c	if (ok && !negative) ok = !__builtin_sub_overflow((int64_t)0, value, &value);	if (ok && !negative) value = (int64_t)(0 - (uint64_t)value);
+radix_text_too_short	compiler/runtime/sloppy.c	char text[66]; /* 64 binary digits and a sign */	char text[64];
+bits32_too_big	compiler/src/codegen.odin	if ((uint64_t)a0 > 0xFFFFFFFFu) {	if ((uint64_t)a0 > 0x1FFFFFFFFu) {

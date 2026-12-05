@@ -1,0 +1,4 @@
+<!-- wrong: max-occurs: Unbounded with a capital -->
+<root>
+  <max-occurs>Unbounded</max-occurs>
+</root>

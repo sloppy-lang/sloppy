@@ -1,0 +1,3265 @@
+// HTML: pieces that are safe to put together, and pages parsed into a tree to walk, clean up or turn into text.
+//
+//   import std/html { Html }
+//
+//   fn row(o: Order): Html { return html.fragment("<tr id=\"order-${o.id}\"><td>${o.customer}</td></tr>") }
+//   fn table(orders: List<Order>): Html { return html.fragment("<table>${orders.map(row)}</table>") }
+//
+// Each `${...}` is shown as it would be anywhere else, then escaped, so outside input can't become markup. An `Html` goes in as it is, a `List<Html>` is each
+// item in turn (a loop), and an `Html?` is nothing when `None` (an `if`). A layout is a function that takes an `Html`. `http.page` reads its argument the same
+// way, and a handler can return an `Html`. Writing the type's name takes `import std/html { Html }`, or `html.Html`.
+//
+// Escaping is enough between tags and inside a quoted attribute, so a `${...}` that isn't an `Html` can only go there. Anywhere else it doesn't compile: inside
+// `<script>` or `<style>`, in `onclick="..."` and the like, in `style="..."` unless it's a number, as an unquoted value, or as a tag, an attribute or its name. At the start of a link, as in
+// `href="${url}"` or after a comma in `srcset`, the value must be `http:`, `https:`, `mailto:` or have no scheme. Anything else becomes `about:invalid` in the page sent, so a `javascript:`
+// link from outside goes nowhere. A value for the page's own script goes in as JSON with `jsonScript`.
+//
+// Reading HTML from elsewhere:
+//
+//   let doc = html.parse(page)
+//   let title = doc.title() ?? ""
+//   for link in doc.select("a[href]") { print(link.attribute("href") ?? "") }
+//   let safe = html.sanitize(comment) // an `Html`, with only the tags `COMMENTS` lists
+//   let plain = html.text(mailPart)
+//
+// `parse` parses a page as a browser does, following the WHATWG rules: `<html>`, `<head>` and `<body>` are there even when the page leaves them out, an end tag
+// a page may leave out is implied, `<b><i></b></i>` comes out as browsers have it, and `&amp;` and the like are decoded. HTML has no invalid documents, so `parse`
+// always returns a tree.
+
+import std/json
+import std/collections { Map, Set, MutMap, MutSet }
+
+// A piece of HTML, from markup written here with a `${...}` for each value. It must be whole elements, so it parses the same wherever it's put. A string not
+// written here is all text, and comes out escaped.
+pub fn fragment(html: __HtmlTemplate): Html { return __safeHtml(html.text()) }
+
+// Text that's HTML already, put in as it is, anywhere. Whatever made it must have escaped outside input, so this is the one place to look when that goes wrong.
+pub fn raw(html: string): Html { return __safeHtml(html) }
+
+// Escapes text for use between tags or in a quoted attribute, for markup built by hand: `&`, `<`, `>`, `"` and `'` become their entities.
+pub fn escape(text: string): string { return __htmlEscape(text) }
+
+// A `<script type="application/json">` with `value` in it as JSON, for a page's own script to read with `JSON.parse(document.getElementById(id).textContent)`,
+// as a page sent with the first data it shows does. JSON there isn't read as HTML, so escaping it for HTML would be wrong, and a `${...}` inside `<script>` doesn't
+// compile. Instead `<`, `>` and `&` are written as `\u003c`, `\u003e` and `\u0026`, which JSON decodes as they were, so `</script>` or `<!--` in the value
+// can't end the script or change how it's read. U+2028 and U+2029 are written the same way, for an older reader that takes them as line breaks.
+pub fn jsonScript<T: Marshal>(id: string, value: T): Html {
+  let text = json.encode(value).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026").replace("\u{2028}", "\\u2028").replace("\u{2029}", "\\u2029")
+  return __safeHtml("<script type=\"application/json\" id=\"${__htmlEscape(id)}\">${text}</script>")
+}
+
+pub type Attribute = { name: string, value: string } // `name="value"` on an element, with its character references decoded: `&amp;` is `&`
+
+// Where an element's tag comes from. Inside `<svg>` and `<math>` tags keep their case, as `foreignObject`, and the rules for parsing change.
+pub type Namespace =
+  | Html
+  | Svg
+  | Math
+
+// An element. `tag` is lower case, except inside `<svg>`. `attributes` are in the page's order, each name once.
+pub type Element = { tag: string, attributes: List<Attribute>, children: List<Node>, namespace: Namespace = Namespace.Html }
+
+// What an element holds. Text next to text is one `Text`.
+pub type Node =
+  | Element(Element)
+  | Text(string)
+  | Comment(string)
+
+// A whole page. `root` is its `<html>`, which always holds a `<head>` and a `<body>` or `<frameset>`. `before` and `after` are the comments outside `<html>`.
+pub type Document = { doctype: Doctype?, root: Element, before: List<Node>, after: List<Node> }
+
+// What a page's `<!DOCTYPE>` says: `html` for one written today. An old page's has identifiers, as `-//W3C//DTD HTML 4.01//EN`, which decide a few rules
+// for parsing the rest.
+pub type Doctype = { name: string, publicId: string? = None, systemId: string? = None }
+
+// A page as a tree. The limit: `maxDepth` is how deep elements nest, as walking a tree takes stack for each level. An element deeper than that isn't created, and
+// what it holds goes in the element above it.
+pub fn parse(markup: string, maxDepth: int = 256): Document {
+  let p = parser(markup, maxDepth, fragment: false)
+  p.run()
+  return p.document()
+}
+
+// A piece of a page, as it would be parsed inside a `<body>`: what a comment or a CMS field holds. Nothing is added around it.
+pub fn parseFragment(markup: string, maxDepth: int = 256): List<Node> {
+  let p = parser(markup, maxDepth, fragment: true)
+  p.run()
+  return p.freeze(p.open[0])
+}
+
+// A page as plain text, as a mail program shows a `text/html` part with no HTML: text, with a line break for each block such as `<p>` or `<div>`,
+// and a blank line around paragraphs and headings. Runs of whitespace are one space, except in `<pre>`. `<br>` is a line break. Each list item is on its own
+// line after `- `, or its number in an `<ol>`, and table cells have a tab between them. `<head>`, `<script>`, `<style>` and `<template>` are left out.
+pub fn text(markup: string): string {
+  let p = parser(markup, 256, fragment: false)
+  p.run()
+  return p.readable()
+}
+
+// Which tags and attributes `sanitize` keeps. Make one with `allow`.
+pub opaque type Allowed = { tags: Map<string, Set<string>>, everywhere: Set<string>, dataImages: bool }
+
+// Tags to keep, each with the attributes to keep on it in brackets, as `"a[href]"` or `"img[src][alt]"`. `"*[title]"` keeps `title` on every tag kept.
+// With `dataImages`, a `data:image/...` URL is kept, as for an image pasted into an editor. SVG ones never are, as they can hold scripts.
+pub fn allow(tags: List<string>, dataImages: bool = false): Allowed {
+  let kept = MutMap.empty<string, Set<string>>()
+  var everywhere: Set<string> = Set.empty()
+  for spec in tags {
+    let open = spec.indexOf("[") ?? spec.length
+    let tag = spec.slice(0, to: open).trim(ascii: true).lower(ascii: true)
+    var names: Set<string> = Set.empty()
+    for part in spec.slice(open).split("[") {
+      let name = part.stripSuffix("]") ?? part
+      if !name.trim(ascii: true).isEmpty() { names = names.add(name.trim(ascii: true).lower(ascii: true)) }
+    }
+    if tag == "*" {
+      for name in names.toList() { everywhere = everywhere.add(name) }
+    } else {
+      var all = kept.get(tag) ?? Set.empty()
+      for name in names.toList() { all = all.add(name) }
+      kept.put(tag, all)
+    }
+  }
+  return Allowed { tags: kept.freeze(), everywhere, dataImages }
+}
+
+// What a comment on a site may hold: `b`, `i`, `em`, `strong`, `a[href]`, `p`, `br`, `ul`, `ol`, `li`, `code`, `pre` and `blockquote`.
+pub let COMMENTS: Allowed = allow(["b", "i", "em", "strong", "a[href]", "p", "br", "ul", "ol", "li", "code", "pre", "blockquote"])
+
+// Markup from outside, cut down to what `allowed` lists, to show on a page. It's parsed as `parseFragment` parses it and written out again, so what comes back is
+// well formed, with every text and attribute escaped. What goes:
+// - tags not listed, though what they hold stays;
+// - `script`, `style`, `template`, `iframe`, `object`, `embed`, `noscript`, `svg`, `math` and the like, with all they hold, even if listed;
+// - attributes not listed, every `on...` attribute, and `style` unless listed;
+// - a link or source whose scheme isn't `http:`, `https:` or `mailto:`, such as `javascript:`, even written with entities or spaces in it;
+// - comments.
+pub fn sanitize(markup: string, allowed: Allowed = COMMENTS): Html {
+  let p = parser(markup, 256, fragment: true)
+  p.run()
+  return __safeHtml(p.cleaned(allowed))
+}
+
+// An attribute's value by name, or `None` if it isn't there.
+pub fn Element.attribute(self, name: string): string? {
+  for a in self.attributes {
+    if a.name == name { return Some(a.value) }
+  }
+  return None
+}
+
+// The names in its `class` attribute.
+pub fn Element.classes(self): List<string> { return (self.attribute("class") ?? "").words() }
+
+// Whether its `class` attribute has `name` among its names.
+pub fn Element.hasClass(self, name: string): bool {
+  let all = self.attribute("class") else { return false }
+  return all.words().contains(name)
+}
+
+pub fn Element.elements(self): List<Element> { return self.children.filterMap(node => if let Node.Element(child) = node { Some(child) } else { None }) } // the children that are elements
+
+// Every element inside it, at any depth, in the page's order.
+pub fn Element.descendants(self): List<Element> {
+  let out = MutList.empty<Element>()
+  self.gatherElements(out)
+  return out.freeze()
+}
+
+fn Element.gatherElements(self, out: MutList<Element>) {
+  for node in self.children {
+    let Node.Element(child) = node else { continue }
+    out.push(child)
+    child.gatherElements(out)
+  }
+}
+
+fn Element.gather(self, out: MutList<string>) {
+  for node in self.children {
+    match node {
+      Node.Text(piece) => out.push(piece)
+      Node.Element(child) => child.gather(out)
+      _ => {}
+    }
+  }
+}
+
+// All the text in it, at any depth, in order, as it was: `one two` for `<p>one <b>two</b></p>`. `html.text` returns what a reader would see.
+pub fn Element.text(self): string {
+  if self.children.length == 1 {
+    if let Node.Text(only) = self.children[0] { return only }
+  }
+  let out = MutList.empty<string>()
+  self.gather(out)
+  return out.join("")
+}
+
+// The first element inside it with this `id`.
+pub fn Element.byId(self, id: string): Element? {
+  for node in self.children {
+    let Node.Element(child) = node else { continue }
+    if child.attribute("id") == Some(id) { return Some(child) }
+    if let found = child.byId(id) { return Some(found) }
+  }
+  return None
+}
+
+// The elements inside it that a CSS selector picks, in the page's order. Only some of CSS:
+// - a tag, as `p`, or `*` for any;
+// - `#id`, `.class`, `[attr]` and `[attr=value]`, with the value in quotes or not, after a tag or alone;
+// - `a b` for a `b` anywhere inside an `a`, and `a > b` for a `b` straight inside one;
+// - `a, b` for either.
+// A selector that isn't one of these panics, saying why.
+pub fn Element.select(self, css: string): List<Element> { return picking(self, css, first: false, itself: false) }
+
+pub fn Element.selectFirst(self, css: string): Element? { return picking(self, css, first: true, itself: false).first() } // the first of `select`, or `None`
+
+fn picking(top: Element, css: string, first: bool, itself: bool): List<Element> {
+  let s = selector(css)
+  let out = MutList.empty<Element>()
+  let above = MutList.empty<Element>()
+  if itself && s.matches(top, above) {
+    out.push(top)
+    if first { return out.freeze() }
+  }
+  above.push(top)
+  let _ = top.pick(s, above, out, first)
+  return out.freeze()
+}
+
+// The page as markup, with `<!DOCTYPE html>` first if it had one.
+pub fn Document.toString(self): string {
+  let out = MutList.empty<string>()
+  if let d = self.doctype { out.push("<!DOCTYPE ${d.name}>") }
+  for node in self.before { node.write(out) }
+  self.root.write(out)
+  for node in self.after { node.write(out) }
+  return out.join("")
+}
+
+pub fn Document.head(self): Element { return self.root.elements().find(e => e.tag == "head") ?? self.root } // its `<head>`
+
+pub fn Document.body(self): Element? { return self.root.elements().find(e => e.tag == "body") } // its `<body>`, or `None` for a page of frames
+
+// What its `<title>` says, with runs of whitespace as one space, or `None` if it has none.
+pub fn Document.title(self): string? {
+  let found = self.root.descendants().find(e => e.tag == "title" && e.namespace is .Html) else { return None }
+  return found.text().words().join(" ")
+}
+
+pub fn Document.select(self, css: string): List<Element> { return picking(self.root, css, first: false, itself: true) } // as `Element.select`, where `<html>` itself can be picked too
+
+pub fn Document.selectFirst(self, css: string): Element? { return picking(self.root, css, first: true, itself: true).first() } // the first of `select`, or `None`
+
+pub fn Document.byId(self, id: string): Element? { return if self.root.attribute("id") == Some(id) { Some(self.root) } else { self.root.byId(id) } } // as `Element.byId`
+
+// The element as markup, as a browser would write it: `&`, `<`, `>` and no-break spaces escaped in text, and `"` too in attributes. What `<script>` and
+// `<style>` hold is written as it is.
+pub fn Element.toString(self): string {
+  let out = MutList.empty<string>()
+  self.write(out)
+  return out.join("")
+}
+
+pub fn Node.toString(self): string { // the node as markup, as `Element.toString` writes it
+  let out = MutList.empty<string>()
+  self.write(out)
+  return out.join("")
+}
+
+fn Node.write(self, out: MutList<string>) {
+  match self {
+    Node.Element(e) => e.write(out)
+    Node.Text(piece) => out.push(escapeText(piece, attribute: false))
+    Node.Comment(said) => out.push("<!--${said}-->")
+  }
+}
+
+fn Element.write(self, out: MutList<string>) {
+  out.push("<")
+  out.push(self.tag)
+  for a in self.attributes {
+    out.push(" ")
+    out.push(a.name)
+    out.push("=\"")
+    out.push(escapeText(a.value, attribute: true))
+    out.push("\"")
+  }
+  out.push(">")
+  let plain = self.namespace is .Html
+  if plain && isVoid(self.tag) { return }
+  if plain && (self.tag == "pre" || self.tag == "textarea" || self.tag == "listing") {
+    if let Some(Node.Text(first)) = self.children.first() { if first.startsWith("\n") { out.push("\n") } }
+  }
+  let rawText = plain && isRawText(self.tag)
+  for node in self.children {
+    if rawText {
+      if let Node.Text(piece) = node {
+        out.push(piece)
+        continue
+      }
+    }
+    node.write(out)
+  }
+  out.push("</")
+  out.push(self.tag)
+  out.push(">")
+}
+
+fn isVoid(tag: string): bool {
+  return match tag {
+    "area" | "base" | "basefont" | "bgsound" | "br" | "col" | "embed" | "frame" | "hr" | "img" | "input" | "keygen" | "link" | "meta" | "param" | "source" | "track" | "wbr" => true
+    _ => false
+  }
+}
+
+fn isRawText(tag: string): bool {
+  return match tag {
+    "style" | "script" | "xmp" | "iframe" | "noembed" | "noframes" | "plaintext" => true
+    _ => false
+  }
+}
+
+// Text as it's written between tags, or in a quoted attribute.
+fn escapeText(piece: string, attribute: bool): string {
+  var parts: MutList<string>? = None
+  var start = 0
+  var p = 0
+  let n = piece.length
+  while p < n {
+    let b = piece.byteAt(p)
+    let swap = if b == 0x26 { "&amp;" } else if b == 0x3C { "&lt;" } else if b == 0x3E { "&gt;" } else if b == 0x22 && attribute { "&quot;" } else if b == 0xC2 && p + 1 < n && piece.byteAt(p + 1) == 0xA0 { "&nbsp;" } else { "" }
+    if swap.isEmpty() {
+      p += 1
+      continue
+    }
+    let made = parts ?? MutList.empty<string>()
+    parts = Some(made)
+    if p > start { made.push(piece.slice(start, to: p)) }
+    made.push(swap)
+    p += if b == 0xC2 { 2 } else { 1 }
+    start = p
+  }
+  let made = parts else { return piece }
+  made.push(piece.slice(start))
+  return made.join("")
+}
+
+// One `[name]` or `[name=value]` of a selector.
+type AttributeTest = { name: string, value: string? }
+
+// What one element must be, as `a.c[href]`. An empty `tag` is any.
+type Compound = { tag: string, id: string?, classes: List<string>, tests: List<AttributeTest> }
+
+// Compounds from the outermost in, where `child[i]` says `parts[i]` is straight inside `parts[i - 1]`, as `>` says.
+type Chain = { parts: List<Compound>, child: List<bool> }
+
+type Selector = { chains: List<Chain> }
+
+fn Compound.matches(self, e: Element): bool {
+  if !self.tag.isEmpty() && e.tag != self.tag && (e.namespace is .Html || e.tag.lower(ascii: true) != self.tag) { return false }
+  if let id = self.id { if e.attribute("id") != Some(id) { return false } }
+  for c in self.classes {
+    if !e.hasClass(c) { return false }
+  }
+  for t in self.tests {
+    let value = e.attribute(t.name) else { return false }
+    if let want = t.value { if value != want { return false } }
+  }
+  return true
+}
+
+// Whether `e`, inside `above[0]` to `above[depth - 1]`, is what `parts[k]` and those before it say.
+fn Chain.matchesAt(self, k: int, e: Element, above: MutList<Element>, depth: int): bool {
+  if !self.parts[k].matches(e) { return false }
+  if k == 0 { return true }
+  if self.child[k] { return depth > 0 && self.matchesAt(k - 1, above[depth - 1], above, depth - 1) }
+  var d = depth - 1
+  while d >= 0 {
+    if self.matchesAt(k - 1, above[d], above, d) { return true }
+    d -= 1
+  }
+  return false
+}
+
+fn Selector.matches(self, e: Element, above: MutList<Element>): bool {
+  for chain in self.chains {
+    if chain.matchesAt(chain.parts.length - 1, e, above, above.length) { return true }
+  }
+  return false
+}
+
+// Puts the elements inside it that `s` picks into `out`, and says whether to stop, which is at the first one for `first`.
+fn Element.pick(self, s: Selector, above: MutList<Element>, out: MutList<Element>, first: bool): bool {
+  for node in self.children {
+    let Node.Element(child) = node else { continue }
+    if s.matches(child, above) {
+      out.push(child)
+      if first { return true }
+    }
+    above.push(child)
+    let done = child.pick(s, above, out, first)
+    let _ = above.pop()
+    if done { return true }
+  }
+  return false
+}
+
+fn isNameByte(b: int): bool { return (b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A) || (b >= 0x30 && b <= 0x39) || b == 0x2D || b == 0x5F || b >= 0x80 }
+
+// A selector's parts between commas, where a comma inside `[ ]` is part of a value.
+fn selector(css: string): Selector {
+  let chains = MutList.empty<Chain>()
+  var start = 0
+  var inside = false
+  for i in 0..css.length {
+    let b = css.byteAt(i)
+    if b == 0x5B { inside = true } else if b == 0x5D { inside = false } else if b == 0x2C && !inside {
+      chains.push(chainOf(css.slice(start, to: i), css))
+      start = i + 1
+    }
+  }
+  chains.push(chainOf(css.slice(start), css))
+  return Selector { chains: chains.freeze() }
+}
+
+fn badSelector(css: string, why: string): Chain { return panic("`${css}` isn't a selector `select` reads: ${why}") }
+
+// A name in a selector, from `at`, which is where it ends if there's none there.
+fn nameAt(s: string, at: int): int {
+  var i = at
+  while i < s.length && isNameByte(s.byteAt(i)) { i += 1 }
+  return i
+}
+
+fn chainOf(group: string, css: string): Chain {
+  let s = group.trim(ascii: true)
+  if s.isEmpty() { return badSelector(css, "it has an empty part") }
+  let parts = MutList.empty<Compound>()
+  let child = MutList.empty<bool>()
+  var i = 0
+  var straight = false
+  while i < s.length {
+    let b = s.byteAt(i)
+    if b == 0x20 || b == 0x09 || b == 0x0A {
+      i += 1
+      continue
+    }
+    if b == 0x3E {
+      if parts.isEmpty() || straight { return badSelector(css, "a `>` has nothing before it") }
+      straight = true
+      i += 1
+      continue
+    }
+    var tag = ""
+    var id: string? = None
+    let classes = MutList.empty<string>()
+    let tests = MutList.empty<AttributeTest>()
+    let start = i
+    if b == 0x2A {
+      i += 1
+    } else if isNameByte(b) {
+      i = nameAt(s, i)
+      tag = s.slice(start, to: i).lower(ascii: true)
+    }
+    while i < s.length {
+      let c = s.byteAt(i)
+      if c == 0x23 || c == 0x2E {
+        let end = nameAt(s, i + 1)
+        if end == i + 1 { return badSelector(css, "a `${s.slice(i, to: i + 1)}` has no name after it") }
+        let name = s.slice(i + 1, to: end)
+        if c == 0x23 { id = Some(name) } else { classes.push(name) }
+        i = end
+      } else if c == 0x5B {
+        let close = s.indexOf("]", from: i) else { return badSelector(css, "a `[` has no `]`") }
+        let inside = s.slice(i + 1, to: close)
+        if let (name, value) = inside.splitOnce("=") {
+          var v = value.trim(ascii: true)
+          if v.length >= 2 && (v.startsWith("\"") && v.endsWith("\"") || v.startsWith("'") && v.endsWith("'")) { v = v.slice(1, to: v.length - 1) }
+          if name.trim(ascii: true).isEmpty() || nameAt(name.trim(ascii: true), 0) != name.trim(ascii: true).length { return badSelector(css, "`[${inside}]` has no attribute name before its `=`") }
+          tests.push(AttributeTest { name: name.trim(ascii: true).lower(ascii: true), value: Some(v) })
+        } else {
+          let name = inside.trim(ascii: true)
+          if name.isEmpty() || nameAt(name, 0) != name.length { return badSelector(css, "`[${inside}]` isn't an attribute name") }
+          tests.push(AttributeTest { name: name.lower(ascii: true), value: None })
+        }
+        i = close + 1
+      } else {
+        break
+      }
+    }
+    if i == start { return badSelector(css, "`${s.slice(i, to: i + 1)}` isn't something it knows") }
+    parts.push(Compound { tag, id, classes: classes.freeze(), tests: tests.freeze() })
+    child.push(straight)
+    straight = false
+  }
+  if straight { return badSelector(css, "a `>` has nothing after it") }
+  return Chain { parts: parts.freeze(), child: child.freeze() }
+}
+
+// The kinds of node in a parser's tree.
+let ELEMENT_NODE = 0
+let TEXT_NODE = 1
+let COMMENT_NODE = 2
+let DOCUMENT_NODE = 3
+
+// Namespaces, as a parser keeps them.
+let IN_HTML = 0
+let IN_SVG = 1
+let IN_MATH = 2
+
+// The kinds of scope an element can be in.
+let DEFAULT_SCOPE = 0
+let LIST_SCOPE = 1
+let BUTTON_SCOPE = 2
+let TABLE_SCOPE = 3
+
+// The parser's insertion modes, as the WHATWG rules name them. `<template>` has none of its own: what it holds is read as in `<body>`, and neither does
+// `<select>`, as the rules no longer have one.
+type Mode =
+  | Initial
+  | BeforeHtml
+  | BeforeHead
+  | InHead
+  | InHeadNoscript
+  | AfterHead
+  | InBody
+  | InText
+  | InTable
+  | InTableText
+  | InCaption
+  | InColumnGroup
+  | InTableBody
+  | InRow
+  | InCell
+  | AfterBody
+  | InFrameset
+  | AfterFrameset
+  | AfterAfterBody
+  | AfterAfterFrameset
+
+// What the tokenizer is reading: markup, or the text inside `<title>` or `<textarea>`, `<style>` and the like, `<script>`, or the rest after `<plaintext>`.
+type Lex =
+  | Data
+  | Rcdata
+  | Rawtext
+  | Script
+  | Plaintext
+
+type Tag = { name: string, id: int, attributes: List<Attribute>, selfClosing: bool }
+
+type Token =
+  | Start(Tag)
+  | End(Tag)
+  | Chars(string)
+  | Comment(string)
+  | Doctype { doctype: Doctype, broken: bool }
+  | Eof
+
+// A page being read, and the tree it makes so far. Nodes are numbers, with what each is kept in lists, so moving one is changing a few numbers. Node 0 is the
+// document.
+mutable type Parser = {
+  input: string,
+  var at: int,
+  var lex: Lex,
+  var endName: string, // the tag whose end tag ends `Rcdata`, `Rawtext` or `Script`
+  maxDepth: int,
+  fragment: bool,
+  kinds: MutList<int>,
+  names: MutList<string>, // an element's tag, or the text of a text or comment
+  ids: MutList<int>,
+  spaces: MutList<int>,
+  attributes: MutList<List<Attribute>>,
+  parents: MutList<int>,
+  firsts: MutList<int>,
+  lasts: MutList<int>,
+  nexts: MutList<int>,
+  prevs: MutList<int>,
+  var pendingNode: int, // a text node whose text is still in `pending`, as joining text a piece at a time would copy what's there each time
+  pending: MutList<string>,
+  open: MutList<int>,
+  active: MutList<int>, // the formatting elements, with -1 for a marker
+  var mode: Mode,
+  var original: Mode,
+  var head: int,
+  var form: int,
+  var framesetOk: bool,
+  var fostering: bool,
+  var quirks: bool,
+  var skipNewline: bool,
+  tableText: MutList<string>,
+  var doctype: Doctype?,
+  var clones: int, // elements made again for misnested tags, which are kept under the length of the page, so a small page can't make a huge tree
+  var steps: int, // times the token in hand has been looked at again, which is kept small whatever the page
+}
+
+fn parser(markup: string, maxDepth: int, fragment: bool): Parser {
+  var input = markup
+  if input.contains("\r") { input = input.replace("\r\n", "\n").replace("\r", "\n") }
+  if input.contains("\u{0}") { input = input.replace("\u{0}", "\u{FFFD}") }
+  let p = Parser {
+    input,
+    at: 0,
+    lex: Lex.Data,
+    endName: "",
+    maxDepth: maxDepth.max(4),
+    fragment,
+    kinds: MutList.empty(),
+    names: MutList.empty(),
+    ids: MutList.empty(),
+    spaces: MutList.empty(),
+    attributes: MutList.empty(),
+    parents: MutList.empty(),
+    firsts: MutList.empty(),
+    lasts: MutList.empty(),
+    nexts: MutList.empty(),
+    prevs: MutList.empty(),
+    pendingNode: -1,
+    pending: MutList.empty(),
+    open: MutList.empty(),
+    active: MutList.empty(),
+    mode: Mode.Initial,
+    original: Mode.Initial,
+    head: -1,
+    form: -1,
+    framesetOk: true,
+    fostering: false,
+    quirks: false,
+    skipNewline: false,
+    tableText: MutList.empty(),
+    doctype: None,
+    clones: 0,
+    steps: 0,
+  }
+  let _ = p.node(DOCUMENT_NODE, "", 0, IN_HTML, NO_ATTRIBUTES)
+  if fragment {
+    let root = p.node(ELEMENT_NODE, "html", HTML, IN_HTML, NO_ATTRIBUTES)
+    p.open.push(root)
+    p.mode = Mode.InBody
+  }
+  return p
+}
+
+let NO_ATTRIBUTES: List<Attribute> = []
+let NO_CHILDREN: List<Node> = []
+
+let TAG_IDS: Map<string, int> = numbered(TAG_NAMES)
+
+fn numbered(names: string): Map<string, int> {
+  let m = MutMap.empty<string, int>()
+  for i, name in names.split(" ") { m.put(name, i + 1) }
+  return m.freeze()
+}
+
+fn tagId(name: string): int { return TAG_IDS.get(name) ?? 0 }
+
+fn Parser.node(self, kind: int, name: string, id: int, space: int, attributes: List<Attribute>): int {
+  let n = self.kinds.length
+  self.kinds.push(kind)
+  self.names.push(name)
+  self.ids.push(id)
+  self.spaces.push(space)
+  self.attributes.push(attributes)
+  self.parents.push(-1)
+  self.firsts.push(-1)
+  self.lasts.push(-1)
+  self.nexts.push(-1)
+  self.prevs.push(-1)
+  return n
+}
+
+// Takes `n` out of its parent, if it has one.
+fn Parser.detach(self, n: int) {
+  let parent = self.parents[n]
+  if parent < 0 { return }
+  let prev = self.prevs[n]
+  let next = self.nexts[n]
+  if prev >= 0 { self.nexts[prev] = next } else { self.firsts[parent] = next }
+  if next >= 0 { self.prevs[next] = prev } else { self.lasts[parent] = prev }
+  self.parents[n] = -1
+  self.prevs[n] = -1
+  self.nexts[n] = -1
+}
+
+// Puts `n` into `parent`, before `before`, or at the end for -1.
+fn Parser.put(self, parent: int, n: int, before: int) {
+  self.detach(n)
+  self.parents[n] = parent
+  if before < 0 {
+    let last = self.lasts[parent]
+    self.prevs[n] = last
+    if last >= 0 { self.nexts[last] = n } else { self.firsts[parent] = n }
+    self.lasts[parent] = n
+    return
+  }
+  let prev = self.prevs[before]
+  self.prevs[n] = prev
+  self.nexts[n] = before
+  self.prevs[before] = n
+  if prev >= 0 { self.nexts[prev] = n } else { self.firsts[parent] = n }
+}
+
+fn Parser.current(self): int { return self.open[self.open.length - 1] }
+
+fn Parser.currentId(self): int { return if self.open.isEmpty() { 0 } else { self.ids[self.current()] } }
+
+fn Parser.pop(self) { if self.open.length > 1 { let _ = self.open.pop() } }
+
+// Where a node goes: its parent, and the node it goes before, or -1 for the end. Inside a table, what isn't part of one goes before the table.
+fn Parser.place(self, over: int): (int, int) {
+  let target = if over >= 0 { over } else { self.current() }
+  if !self.fostering { return (target, -1) }
+  let id = self.ids[target]
+  if id != TABLE && id != TBODY && id != TFOOT && id != THEAD && id != TR { return (target, -1) }
+  var i = self.open.length - 1
+  while i >= 0 && self.ids[self.open[i]] != TABLE { i -= 1 }
+  if i <= 0 { return (self.open[0], -1) }
+  let table = self.open[i]
+  let parent = self.parents[table]
+  if parent >= 0 { return (parent, table) }
+  return (self.open[i - 1], -1)
+}
+
+fn Parser.insertText(self, piece: string) {
+  if piece.isEmpty() || self.open.isEmpty() { return }
+  let (parent, before) = self.place(-1)
+  let prev = if before >= 0 { self.prevs[before] } else { self.lasts[parent] }
+  if prev >= 0 && self.kinds[prev] == TEXT_NODE {
+    if self.pendingNode != prev {
+      self.flushText()
+      self.pendingNode = prev
+      self.pending.push(self.names[prev])
+    }
+    self.pending.push(piece)
+    return
+  }
+  self.put(parent, self.node(TEXT_NODE, piece, 0, IN_HTML, NO_ATTRIBUTES), before)
+}
+
+fn Parser.flushText(self) {
+  if self.pendingNode < 0 { return }
+  self.names[self.pendingNode] = self.pending.join("")
+  self.pending.clear()
+  self.pendingNode = -1
+}
+
+fn Parser.insertComment(self, said: string) {
+  let (parent, before) = self.place(-1)
+  self.put(parent, self.node(COMMENT_NODE, said, 0, IN_HTML, NO_ATTRIBUTES), before)
+}
+
+fn Parser.documentComment(self, said: string) { self.put(0, self.node(COMMENT_NODE, said, 0, IN_HTML, NO_ATTRIBUTES), -1) }
+
+// A new element for `tag`, put where it goes, and open, unless elements are already as deep as they may be.
+fn Parser.insert(self, tag: Tag): int { return self.insertAs(tag.name, tag.id, IN_HTML, tag.attributes, open: true) }
+
+// The same for an element that holds nothing, as `<br>`.
+fn Parser.insertEmpty(self, tag: Tag): int { return self.insertAs(tag.name, tag.id, IN_HTML, tag.attributes, open: false) }
+
+fn Parser.insertAs(self, name: string, id: int, space: int, attributes: List<Attribute>, open: bool): int {
+  let (parent, before) = self.place(-1)
+  let n = self.node(ELEMENT_NODE, name, id, space, attributes)
+  self.put(parent, n, before)
+  if open && self.open.length < self.maxDepth { self.open.push(n) }
+  return n
+}
+
+// An element of no attributes, as one the rules imply.
+fn implied(name: string): Tag { return Tag { name, id: tagId(name), attributes: NO_ATTRIBUTES, selfClosing: false } }
+
+fn Parser.insertForeign(self, tag: Tag, space: int) {
+  let name = if space == IN_SVG { SVG_TAG_CASE.get(tag.name) ?? tag.name } else { tag.name }
+  let id = if space == IN_SVG { SVG_IDS.get(tag.name) ?? 0 } else { MATH_IDS.get(tag.name) ?? 0 }
+  let attributes = if tag.attributes.isEmpty() { tag.attributes } else {
+    tag.attributes.map(a => {
+      if space == IN_SVG {
+        if let cased = SVG_ATTRIBUTE_CASE.get(a.name) { return Attribute { name: cased, value: a.value } }
+      } else if a.name == "definitionurl" {
+        return Attribute { name: "definitionURL", value: a.value }
+      }
+      return a
+    })
+  }
+  let _ = self.insertAs(name, id, space, attributes, open: !tag.selfClosing)
+}
+
+fn Parser.mergeAttributes(self, n: int, tag: Tag) {
+  var all = self.attributes[n]
+  for a in tag.attributes {
+    if !all.any(b => b.name == a.name) { all = all.add(a) }
+  }
+  self.attributes[n] = all
+}
+
+fn isHeading(id: int): bool { return id >= H1 && id <= H6 }
+
+fn isSpecial(id: int): bool {
+  return match id {
+    ADDRESS | APPLET | AREA | ARTICLE | ASIDE | BASE | BASEFONT | BGSOUND | BLOCKQUOTE | BODY | BR | BUTTON | CAPTION | CENTER | COL | COLGROUP | DD | DETAILS | DIR
+      | DIV | DL | DT | EMBED | FIELDSET | FIGCAPTION | FIGURE | FOOTER | FORM | FRAME | FRAMESET | H1 | H2 | H3 | H4 | H5 | H6 | HEAD | HEADER | HGROUP | HR | HTML
+      | IFRAME | IMG | INPUT | KEYGEN | LI | LINK | LISTING | MAIN | MARQUEE | MENU | META | NAV | NOEMBED | NOFRAMES | NOSCRIPT | OBJECT | OL | P | PARAM
+      | PLAINTEXT | PRE | SCRIPT | SEARCH | SECTION | SELECT | SOURCE | STYLE | SUMMARY | TABLE | TBODY | TD | TEMPLATE | TEXTAREA | TFOOT | TH | THEAD | TITLE
+      | TR | TRACK | UL | WBR | XMP => true
+    _ => id >= SVG_FOREIGNOBJECT
+  }
+}
+
+// Whether an element with this number ends a scope of this kind, so what's open beyond it isn't in scope.
+fn bounds(id: int, scope: int): bool {
+  if scope == TABLE_SCOPE { return id == HTML || id == TABLE || id == TEMPLATE }
+  if scope == LIST_SCOPE && (id == OL || id == UL) { return true }
+  if scope == BUTTON_SCOPE && id == BUTTON { return true }
+  return match id {
+    APPLET | CAPTION | HTML | TABLE | TD | TH | MARQUEE | OBJECT | SELECT | TEMPLATE => true
+    _ => id >= SVG_FOREIGNOBJECT
+  }
+}
+
+fn Parser.inScope(self, id: int, scope: int): bool {
+  var i = self.open.length - 1
+  while i >= 0 {
+    let here = self.ids[self.open[i]]
+    if here == id { return true }
+    if bounds(here, scope) { return false }
+    i -= 1
+  }
+  return false
+}
+
+fn Parser.inScopeOf(self, ids: List<int>, scope: int): bool {
+  var i = self.open.length - 1
+  while i >= 0 {
+    let here = self.ids[self.open[i]]
+    if ids.contains(here) { return true }
+    if bounds(here, scope) { return false }
+    i -= 1
+  }
+  return false
+}
+
+fn Parser.nodeInScope(self, n: int): bool {
+  var i = self.open.length - 1
+  while i >= 0 {
+    let here = self.open[i]
+    if here == n { return true }
+    if bounds(self.ids[here], DEFAULT_SCOPE) { return false }
+    i -= 1
+  }
+  return false
+}
+
+let HEADINGS = [H1, H2, H3, H4, H5, H6]
+let CELLS = [TD, TH]
+let SECTIONS = [TBODY, THEAD, TFOOT]
+let TABLE_CONTEXT = [TABLE, TEMPLATE, HTML]
+let BODY_CONTEXT = [TBODY, TFOOT, THEAD, TEMPLATE, HTML]
+let ROW_CONTEXT = [TR, TEMPLATE, HTML]
+
+// Pops until an element with this number has been popped. `<html>` stays.
+fn Parser.popUntil(self, id: int) {
+  while self.open.length > 1 {
+    let n = self.open.pop() ?? 0
+    if self.ids[n] == id { return }
+  }
+}
+
+fn Parser.popUntilOf(self, ids: List<int>) {
+  while self.open.length > 1 {
+    let n = self.open.pop() ?? 0
+    if ids.contains(self.ids[n]) { return }
+  }
+}
+
+fn Parser.clearTo(self, ids: List<int>) {
+  while self.open.length > 1 && !ids.contains(self.currentId()) { self.pop() }
+}
+
+// Ends the elements whose end tag a page may leave out, except `except`.
+fn Parser.closeImplied(self, except: int) {
+  while self.open.length > 1 {
+    let id = self.currentId()
+    if id == except { return }
+    match id {
+      DD | DT | LI | OPTGROUP | OPTION | P | RB | RP | RT | RTC => self.pop()
+      _ => return
+    }
+  }
+}
+
+fn Parser.closeAllImplied(self) {
+  while self.open.length > 1 {
+    match self.currentId() {
+      DD | DT | LI | OPTGROUP | OPTION | P | RB | RP | RT | RTC | CAPTION | COLGROUP | TBODY | TD | TFOOT | TH | THEAD | TR => self.pop()
+      _ => return
+    }
+  }
+}
+
+fn Parser.closeP(self) {
+  if !self.inScope(P, BUTTON_SCOPE) { return }
+  self.closeImplied(P)
+  self.popUntil(P)
+}
+
+fn Parser.activeIndex(self, n: int): int { return self.active.indexOf(n) ?? -1 }
+
+fn Parser.clearToMarker(self) {
+  while let n = self.active.pop() {
+    if n < 0 { return }
+  }
+}
+
+fn Parser.sameElement(self, a: int, b: int): bool {
+  if self.names[a] != self.names[b] || self.spaces[a] != self.spaces[b] { return false }
+  let x = self.attributes[a]
+  let y = self.attributes[b]
+  if x.length != y.length { return false }
+  return x.all(one => y.any(other => other.name == one.name && other.value == one.value))
+}
+
+// Adds a formatting element to the list, where only three the same may be after the last marker.
+fn Parser.pushFormatting(self, n: int) {
+  var same = 0
+  var earliest = -1
+  var i = self.active.length - 1
+  while i >= 0 && self.active[i] >= 0 {
+    if self.sameElement(self.active[i], n) {
+      same += 1
+      earliest = i
+    }
+    i -= 1
+  }
+  if same >= 3 { let _ = self.active.remove(earliest) }
+  if self.active.length < self.maxDepth { self.active.push(n) }
+}
+
+fn Parser.copyOf(self, n: int): int {
+  self.clones += 1
+  return self.node(ELEMENT_NODE, self.names[n], self.ids[n], self.spaces[n], self.attributes[n])
+}
+
+// Opens again the formatting elements that misnested tags closed, as `<b>` across a `<p>`.
+fn Parser.reconstruct(self) {
+  let count = self.active.length
+  if count == 0 || self.open.length >= self.maxDepth || self.clones > self.input.length + 1000 { return }
+  let last = self.active[count - 1]
+  if last < 0 || self.open.contains(last) { return }
+  var i = count - 1
+  while i > 0 && self.active[i - 1] >= 0 && !self.open.contains(self.active[i - 1]) { i -= 1 }
+  for k in i..count {
+    let was = self.active[k]
+    self.clones += 1
+    let made = self.insertAs(self.names[was], self.ids[was], self.spaces[was], self.attributes[was], open: true)
+    self.active[k] = made
+  }
+}
+
+// The adoption agency: an end tag for a formatting element that isn't the current one. False if it's to be read as any other end tag.
+fn Parser.adopt(self, name: string): bool {
+  let here = self.current()
+  if self.spaces[here] == IN_HTML && self.names[here] == name && self.activeIndex(here) < 0 {
+    self.pop()
+    return true
+  }
+  for _ in 0..8 {
+    var fi = self.active.length - 1
+    while fi >= 0 && self.active[fi] >= 0 && self.names[self.active[fi]] != name { fi -= 1 }
+    if fi < 0 || self.active[fi] < 0 { return false }
+    let formatting = self.active[fi]
+    let si = self.open.indexOf(formatting) else {
+      let _ = self.active.remove(fi)
+      return true
+    }
+    if !self.nodeInScope(formatting) { return true }
+    var furthest = -1
+    var fbi = si + 1
+    while fbi < self.open.length {
+      if isSpecial(self.ids[self.open[fbi]]) {
+        furthest = self.open[fbi]
+        break
+      }
+      fbi += 1
+    }
+    if furthest < 0 {
+      while self.open.length > si { let _ = self.open.pop() }
+      let _ = self.active.remove(fi)
+      return true
+    }
+    let common = self.open[si - 1]
+    var bookmark = fi
+    var last = furthest
+    var ni = fbi
+    var inner = 0
+    while true {
+      inner += 1
+      ni -= 1
+      let node = self.open[ni]
+      if node == formatting { break }
+      var ai = self.activeIndex(node)
+      if inner > 3 && ai >= 0 {
+        let _ = self.active.remove(ai)
+        if ai < bookmark { bookmark -= 1 }
+        ai = -1
+      }
+      if ai < 0 {
+        let _ = self.open.remove(ni)
+        continue
+      }
+      let made = self.copyOf(node)
+      self.active[ai] = made
+      self.open[ni] = made
+      if last == furthest { bookmark = ai + 1 }
+      self.put(made, last, -1)
+      last = made
+    }
+    let (parent, before) = self.place(common)
+    self.put(parent, last, before)
+    let made = self.copyOf(formatting)
+    while self.firsts[furthest] >= 0 { self.put(made, self.firsts[furthest], -1) }
+    self.put(furthest, made, -1)
+    let at = self.activeIndex(formatting)
+    let _ = self.active.remove(at)
+    if at < bookmark { bookmark -= 1 }
+    self.active.insert(bookmark.min(self.active.length), made)
+    let _ = self.open.remove(self.open.indexOf(formatting) ?? 0)
+    self.open.insert((self.open.indexOf(furthest) ?? (self.open.length - 1)) + 1, made)
+  }
+  return true
+}
+
+// Picks the insertion mode from what's open, as after a table or a select ends.
+fn Parser.reset(self) {
+  var i = self.open.length - 1
+  while i >= 0 {
+    let last = i == 0
+    let id = self.ids[self.open[i]]
+    if last && self.fragment {
+      self.mode = Mode.InBody
+      return
+    }
+    let found = match id {
+      TD | TH => if last { None } else { Some(Mode.InCell) }
+      TR => Some(Mode.InRow)
+      TBODY | THEAD | TFOOT => Some(Mode.InTableBody)
+      CAPTION => Some(Mode.InCaption)
+      COLGROUP => Some(Mode.InColumnGroup)
+      TABLE => Some(Mode.InTable)
+      TEMPLATE | BODY => Some(Mode.InBody)
+      HEAD => if last { None } else { Some(Mode.InHead) }
+      FRAMESET => Some(Mode.InFrameset)
+      HTML => Some(if self.head < 0 { Mode.BeforeHead } else { Mode.AfterHead })
+      _ => None
+    }
+    if let mode = found {
+      self.mode = mode
+      return
+    }
+    if last {
+      self.mode = Mode.InBody
+      return
+    }
+    i -= 1
+  }
+  self.mode = Mode.InBody
+}
+
+fn Parser.rawText(self, tag: Tag, lex: Lex) {
+  let _ = self.insert(tag)
+  self.lex = lex
+  self.endName = tag.name
+  self.original = self.mode
+  self.mode = Mode.InText
+}
+
+fn isWhite(b: int): bool { return b == 0x20 || b == 0x0A || b == 0x09 || b == 0x0C || b == 0x0D }
+
+// Where the whitespace at the start of `run` ends.
+fn spaceEnd(run: string): int {
+  var i = 0
+  while i < run.length && isWhite(run.byteAt(i)) { i += 1 }
+  return i
+}
+
+fn allSpace(run: string): bool { return spaceEnd(run) == run.length }
+
+fn hidden(tag: Tag): bool {
+  for a in tag.attributes {
+    if a.name == "type" { return a.value.lower(ascii: true) == "hidden" }
+  }
+  return false
+}
+
+// Hands a token to the tree builder, after the newline that may follow `<pre>` or `<textarea>`.
+fn Parser.emit(self, t: Token) {
+  self.steps = 0
+  if self.skipNewline {
+    self.skipNewline = false
+    if let Token.Chars(run) = t {
+      if run.startsWith("\n") {
+        if run.length > 1 { self.dispatch(Token.Chars(run.slice(1))) }
+        return
+      }
+    }
+  }
+  self.dispatch(t)
+}
+
+fn Parser.dispatch(self, t: Token) {
+  self.steps += 1
+  if self.steps > 64 { return }
+  if self.foreignRules(t) { self.inForeign(t) } else { self.inMode(self.mode, t) }
+}
+
+fn Parser.isMathText(self, n: int): bool {
+  let id = self.ids[n]
+  return id >= MATH_MI && id <= MATH_MTEXT
+}
+
+fn Parser.isHtmlPoint(self, n: int): bool {
+  let id = self.ids[n]
+  if id == SVG_FOREIGNOBJECT || id == SVG_DESC || id == SVG_TITLE { return true }
+  if id != MATH_ANNOTATION_XML { return false }
+  for a in self.attributes[n] {
+    if a.name == "encoding" {
+      let e = a.value.lower(ascii: true)
+      return e == "text/html" || e == "application/xhtml+xml"
+    }
+  }
+  return false
+}
+
+// Whether a token is read by the rules for `<svg>` and `<math>`, rather than the insertion mode's.
+fn Parser.foreignRules(self, t: Token): bool {
+  if self.open.isEmpty() { return false }
+  let n = self.current()
+  if self.spaces[n] == IN_HTML { return false }
+  return match t {
+    Token.Eof => false
+    Token.Start(tag) => {
+      if self.isMathText(n) && tag.name != "mglyph" && tag.name != "malignmark" { return false }
+      if self.ids[n] == MATH_ANNOTATION_XML && tag.name == "svg" { return false }
+      !self.isHtmlPoint(n)
+    }
+    Token.Chars(_) => !self.isMathText(n) && !self.isHtmlPoint(n)
+    _ => true
+  }
+}
+
+fn Parser.foreignForeign(self) {
+  while self.open.length > 1 {
+    let n = self.current()
+    if self.spaces[n] == IN_HTML || self.isMathText(n) || self.isHtmlPoint(n) { return }
+    self.pop()
+  }
+}
+
+fn breaksOut(tag: Tag): bool {
+  return match tag.id {
+    B | BIG | BLOCKQUOTE | BODY | BR | CENTER | CODE | DD | DIV | DL | DT | EM | EMBED | H1 | H2 | H3 | H4 | H5 | H6 | HEAD | HR | I | IMG | LI | LISTING | MENU
+      | META | NOBR | OL | P | PRE | RUBY | S | SMALL | SPAN | STRONG | STRIKE | SUB | SUP | TABLE | TT | U | UL | VAR => true
+    FONT => tag.attributes.any(a => a.name == "color" || a.name == "face" || a.name == "size")
+    _ => false
+  }
+}
+
+fn Parser.inForeign(self, t: Token) {
+  match t {
+    Token.Chars(run) => {
+      self.insertText(run)
+      if !allSpace(run) { self.framesetOk = false }
+    }
+    Token.Comment(said) => self.insertComment(said)
+    Token.Start(tag) => {
+      if breaksOut(tag) {
+        self.foreignForeign()
+        self.inMode(self.mode, t)
+        return
+      }
+      self.insertForeign(tag, self.spaces[self.current()])
+    }
+    Token.End(tag) => {
+      if tag.id == BR || tag.id == P {
+        self.foreignForeign()
+        self.inMode(self.mode, t)
+        return
+      }
+      var i = self.open.length - 1
+      while i > 0 {
+        let n = self.open[i]
+        if self.names[n].lower(ascii: true) == tag.name {
+          while self.open.length > i { let _ = self.open.pop() }
+          return
+        }
+        i -= 1
+        if self.spaces[self.open[i]] == IN_HTML {
+          self.inMode(self.mode, t)
+          return
+        }
+      }
+    }
+    _ => {}
+  }
+}
+
+fn Parser.inMode(self, mode: Mode, t: Token) {
+  match mode {
+    Mode.Initial => self.initial(t)
+    Mode.BeforeHtml => self.beforeHtml(t)
+    Mode.BeforeHead => self.beforeHead(t)
+    Mode.InHead => self.inHead(t)
+    Mode.InHeadNoscript => self.inHeadNoscript(t)
+    Mode.AfterHead => self.afterHead(t)
+    Mode.InBody => self.inBody(t)
+    Mode.InText => self.inText(t)
+    Mode.InTable => self.inTable(t)
+    Mode.InTableText => self.inTableText(t)
+    Mode.InCaption => self.inCaption(t)
+    Mode.InColumnGroup => self.inColumnGroup(t)
+    Mode.InTableBody => self.inTableBody(t)
+    Mode.InRow => self.inRow(t)
+    Mode.InCell => self.inCell(t)
+    Mode.AfterBody => self.afterBody(t)
+    Mode.InFrameset => self.inFrameset(t)
+    Mode.AfterFrameset => self.afterFrameset(t)
+    Mode.AfterAfterBody => self.afterAfterBody(t)
+    Mode.AfterAfterFrameset => self.afterAfterFrameset(t)
+  }
+}
+
+// For the modes where whitespace goes one way and anything else another: the whitespace at the start of `run` to `white`, and the rest, if any, to `rest`.
+fn Parser.split(self, run: string): (string, string) {
+  let k = spaceEnd(run)
+  return (run.slice(0, to: k), run.slice(k))
+}
+
+fn Parser.initial(self, t: Token) {
+  match t {
+    Token.Chars(run) => {
+      let (_, rest) = self.split(run)
+      if rest.isEmpty() { return }
+      self.quirks = true
+      self.mode = Mode.BeforeHtml
+      self.dispatch(Token.Chars(rest))
+    }
+    Token.Comment(said) => self.documentComment(said)
+    Token.Doctype { doctype, broken } => {
+      self.doctype = Some(doctype)
+      self.quirks = broken || quirky(doctype)
+      self.mode = Mode.BeforeHtml
+    }
+    _ => {
+      self.quirks = true
+      self.mode = Mode.BeforeHtml
+      self.dispatch(t)
+    }
+  }
+}
+
+fn Parser.makeRoot(self, attributes: List<Attribute>) {
+  let root = self.node(ELEMENT_NODE, "html", HTML, IN_HTML, attributes)
+  self.put(0, root, -1)
+  self.open.push(root)
+  self.mode = Mode.BeforeHead
+}
+
+fn Parser.beforeHtml(self, t: Token) {
+  match t {
+    Token.Doctype { .. } => {}
+    Token.Comment(said) => self.documentComment(said)
+    Token.Chars(run) => {
+      let (_, rest) = self.split(run)
+      if rest.isEmpty() { return }
+      self.makeRoot(NO_ATTRIBUTES)
+      self.dispatch(Token.Chars(rest))
+    }
+    Token.Start(tag) => {
+      if tag.id == HTML {
+        self.makeRoot(tag.attributes)
+        return
+      }
+      self.makeRoot(NO_ATTRIBUTES)
+      self.dispatch(t)
+    }
+    Token.End(tag) => {
+      if tag.id != HEAD && tag.id != BODY && tag.id != HTML && tag.id != BR { return }
+      self.makeRoot(NO_ATTRIBUTES)
+      self.dispatch(t)
+    }
+    Token.Eof => {
+      self.makeRoot(NO_ATTRIBUTES)
+      self.dispatch(t)
+    }
+  }
+}
+
+fn Parser.beforeHead(self, t: Token) {
+  match t {
+    Token.Chars(run) => {
+      let (_, rest) = self.split(run)
+      if rest.isEmpty() { return }
+      self.head = self.insert(implied("head"))
+      self.mode = Mode.InHead
+      self.dispatch(Token.Chars(rest))
+    }
+    Token.Comment(said) => self.insertComment(said)
+    Token.Doctype { .. } => {}
+    Token.Start(tag) => {
+      if tag.id == HTML { return self.inBody(t) }
+      if tag.id == HEAD {
+        self.head = self.insert(tag)
+        self.mode = Mode.InHead
+        return
+      }
+      self.head = self.insert(implied("head"))
+      self.mode = Mode.InHead
+      self.dispatch(t)
+    }
+    Token.End(tag) => {
+      if tag.id != HEAD && tag.id != BODY && tag.id != HTML && tag.id != BR { return }
+      self.head = self.insert(implied("head"))
+      self.mode = Mode.InHead
+      self.dispatch(t)
+    }
+    Token.Eof => {
+      self.head = self.insert(implied("head"))
+      self.mode = Mode.InHead
+      self.dispatch(t)
+    }
+  }
+}
+
+fn Parser.leaveHead(self, t: Token) {
+  self.pop()
+  self.mode = Mode.AfterHead
+  self.dispatch(t)
+}
+
+fn Parser.inHead(self, t: Token) {
+  match t {
+    Token.Chars(run) => {
+      let (white, rest) = self.split(run)
+      self.insertText(white)
+      if !rest.isEmpty() { self.leaveHead(Token.Chars(rest)) }
+    }
+    Token.Comment(said) => self.insertComment(said)
+    Token.Doctype { .. } => {}
+    Token.Start(tag) => match tag.id {
+      HTML => self.inBody(t)
+      BASE | BASEFONT | BGSOUND | LINK | META => { let _ = self.insertEmpty(tag) }
+      TITLE => self.rawText(tag, Lex.Rcdata)
+      NOSCRIPT => {
+        let _ = self.insert(tag)
+        self.mode = Mode.InHeadNoscript
+      }
+      NOFRAMES | STYLE => self.rawText(tag, Lex.Rawtext)
+      SCRIPT => self.rawText(tag, Lex.Script)
+      TEMPLATE => {
+        let _ = self.insert(tag)
+        self.active.push(-1)
+        self.framesetOk = false
+        self.mode = Mode.InBody
+      }
+      HEAD => {}
+      _ => self.leaveHead(t)
+    }
+    Token.End(tag) => match tag.id {
+      HEAD => {
+        self.pop()
+        self.mode = Mode.AfterHead
+      }
+      BODY | HTML | BR => self.leaveHead(t)
+      TEMPLATE => {
+        if !self.open.any(n => self.ids[n] == TEMPLATE) { return }
+        self.closeAllImplied()
+        self.popUntil(TEMPLATE)
+        self.clearToMarker()
+        self.reset()
+      }
+      _ => {}
+    }
+    Token.Eof => self.leaveHead(t)
+  }
+}
+
+fn Parser.inHeadNoscript(self, t: Token) {
+  match t {
+    Token.Doctype { .. } => {}
+    Token.Comment(_) => self.inHead(t)
+    Token.Chars(run) => {
+      let (white, rest) = self.split(run)
+      self.insertText(white)
+      if !rest.isEmpty() {
+        self.pop()
+        self.mode = Mode.InHead
+        self.dispatch(Token.Chars(rest))
+      }
+    }
+    Token.Start(tag) => match tag.id {
+      HTML => self.inBody(t)
+      BASEFONT | BGSOUND | LINK | META | NOFRAMES | STYLE => self.inHead(t)
+      HEAD | NOSCRIPT => {}
+      _ => {
+        self.pop()
+        self.mode = Mode.InHead
+        self.dispatch(t)
+      }
+    }
+    Token.End(tag) => {
+      if tag.id == NOSCRIPT {
+        self.pop()
+        self.mode = Mode.InHead
+      } else if tag.id == BR {
+        self.pop()
+        self.mode = Mode.InHead
+        self.dispatch(t)
+      }
+    }
+    Token.Eof => {
+      self.pop()
+      self.mode = Mode.InHead
+      self.dispatch(t)
+    }
+  }
+}
+
+fn Parser.startBody(self, t: Token) {
+  let _ = self.insert(implied("body"))
+  self.mode = Mode.InBody
+  self.dispatch(t)
+}
+
+fn Parser.afterHead(self, t: Token) {
+  match t {
+    Token.Chars(run) => {
+      let (white, rest) = self.split(run)
+      self.insertText(white)
+      if !rest.isEmpty() { self.startBody(Token.Chars(rest)) }
+    }
+    Token.Comment(said) => self.insertComment(said)
+    Token.Doctype { .. } => {}
+    Token.Start(tag) => match tag.id {
+      HTML => self.inBody(t)
+      BODY => {
+        let _ = self.insert(tag)
+        self.framesetOk = false
+        self.mode = Mode.InBody
+      }
+      FRAMESET => {
+        let _ = self.insert(tag)
+        self.mode = Mode.InFrameset
+      }
+      BASE | BASEFONT | BGSOUND | LINK | META | NOFRAMES | SCRIPT | STYLE | TEMPLATE | TITLE => {
+        if self.head < 0 { return }
+        self.open.push(self.head)
+        self.inHead(t)
+        if let at = self.open.indexOf(self.head) { let _ = self.open.remove(at) }
+      }
+      HEAD => {}
+      _ => self.startBody(t)
+    }
+    Token.End(tag) => match tag.id {
+      TEMPLATE => self.inHead(t)
+      BODY | HTML | BR => self.startBody(t)
+      _ => {}
+    }
+    Token.Eof => self.startBody(t)
+  }
+}
+
+fn Parser.inText(self, t: Token) {
+  match t {
+    Token.Chars(run) => self.insertText(run)
+    Token.Eof => {
+      self.pop()
+      self.mode = self.original
+      self.dispatch(t)
+    }
+    Token.End(_) => {
+      self.pop()
+      self.mode = self.original
+    }
+    _ => {}
+  }
+}
+
+fn Parser.inBody(self, t: Token) {
+  match t {
+    Token.Chars(run) => {
+      self.reconstruct()
+      self.insertText(run)
+      if self.framesetOk && !allSpace(run) { self.framesetOk = false }
+    }
+    Token.Comment(said) => self.insertComment(said)
+    Token.Doctype { .. } => {}
+    Token.Start(tag) => self.startInBody(tag)
+    Token.End(tag) => self.endInBody(tag)
+    Token.Eof => {}
+  }
+}
+
+fn Parser.startInBody(self, tag: Tag) {
+  match tag.id {
+    HTML => self.mergeAttributes(self.open[0], tag)
+    BASE | BASEFONT | BGSOUND | LINK | META | NOFRAMES | SCRIPT | STYLE | TEMPLATE | TITLE => self.inHead(Token.Start(tag))
+    BODY => {
+      if self.open.length < 2 || self.ids[self.open[1]] != BODY { return }
+      self.framesetOk = false
+      self.mergeAttributes(self.open[1], tag)
+    }
+    FRAMESET => {
+      if self.open.length < 2 || self.ids[self.open[1]] != BODY || !self.framesetOk { return }
+      self.detach(self.open[1])
+      while self.open.length > 1 { let _ = self.open.pop() }
+      let _ = self.insert(tag)
+      self.mode = Mode.InFrameset
+    }
+    ADDRESS | ARTICLE | ASIDE | BLOCKQUOTE | CENTER | DETAILS | DIALOG | DIR | DIV | DL | FIELDSET | FIGCAPTION | FIGURE | FOOTER | HEADER | HGROUP | MAIN | MENU
+      | NAV | OL | P | SEARCH | SECTION | SUMMARY | UL => {
+        self.closeP()
+        let _ = self.insert(tag)
+      }
+    H1 | H2 | H3 | H4 | H5 | H6 => {
+      self.closeP()
+      if isHeading(self.currentId()) { self.pop() }
+      let _ = self.insert(tag)
+    }
+    PRE | LISTING => {
+      self.closeP()
+      let _ = self.insert(tag)
+      self.skipNewline = true
+      self.framesetOk = false
+    }
+    FORM => {
+      if self.form >= 0 { return }
+      self.closeP()
+      self.form = self.insert(tag)
+    }
+    LI | DD | DT => {
+      self.framesetOk = false
+      var i = self.open.length - 1
+      while i > 0 {
+        let id = self.ids[self.open[i]]
+        if id == LI && tag.id == LI || (id == DD || id == DT) && tag.id != LI {
+          self.closeImplied(id)
+          self.popUntil(id)
+          break
+        }
+        if isSpecial(id) && id != ADDRESS && id != DIV && id != P { break }
+        i -= 1
+      }
+      self.closeP()
+      let _ = self.insert(tag)
+    }
+    PLAINTEXT => {
+      self.closeP()
+      let _ = self.insert(tag)
+      self.lex = Lex.Plaintext
+    }
+    BUTTON => {
+      if self.inScope(BUTTON, DEFAULT_SCOPE) {
+        self.closeImplied(0)
+        self.popUntil(BUTTON)
+      }
+      self.reconstruct()
+      let _ = self.insert(tag)
+      self.framesetOk = false
+    }
+    A => {
+      var i = self.active.length - 1
+      while i >= 0 && self.active[i] >= 0 {
+        let was = self.active[i]
+        if self.ids[was] == A {
+          if !self.adopt("a") { self.otherEnd(tag) }
+          if let at = self.active.indexOf(was) { let _ = self.active.remove(at) }
+          if let at = self.open.indexOf(was) { let _ = self.open.remove(at) }
+          break
+        }
+        i -= 1
+      }
+      self.reconstruct()
+      self.pushFormatting(self.insert(tag))
+    }
+    B | BIG | CODE | EM | FONT | I | S | SMALL | STRIKE | STRONG | TT | U => {
+      self.reconstruct()
+      self.pushFormatting(self.insert(tag))
+    }
+    NOBR => {
+      self.reconstruct()
+      if self.inScope(NOBR, DEFAULT_SCOPE) {
+        if !self.adopt("nobr") { self.otherEnd(tag) }
+        self.reconstruct()
+      }
+      self.pushFormatting(self.insert(tag))
+    }
+    APPLET | MARQUEE | OBJECT => {
+      self.reconstruct()
+      let _ = self.insert(tag)
+      self.active.push(-1)
+      self.framesetOk = false
+    }
+    TABLE => {
+      if !self.quirks { self.closeP() }
+      let _ = self.insert(tag)
+      self.framesetOk = false
+      self.mode = Mode.InTable
+    }
+    AREA | BR | EMBED | IMG | KEYGEN | WBR => {
+      self.reconstruct()
+      let _ = self.insertEmpty(tag)
+      self.framesetOk = false
+    }
+    INPUT => {
+      if self.inScope(SELECT, DEFAULT_SCOPE) { self.popUntil(SELECT) }
+      self.reconstruct()
+      let _ = self.insertEmpty(tag)
+      if !hidden(tag) { self.framesetOk = false }
+    }
+    PARAM | SOURCE | TRACK => { let _ = self.insertEmpty(tag) }
+    HR => {
+      self.closeP()
+      if self.inScope(SELECT, DEFAULT_SCOPE) { self.closeImplied(0) }
+      let _ = self.insertEmpty(tag)
+      self.framesetOk = false
+    }
+    IMAGE => self.startInBody(tag with { name: "img", id: IMG })
+    TEXTAREA => {
+      if self.inScope(SELECT, DEFAULT_SCOPE) { self.popUntil(SELECT) }
+      self.skipNewline = true
+      self.framesetOk = false
+      self.rawText(tag, Lex.Rcdata)
+    }
+    XMP => {
+      self.closeP()
+      self.reconstruct()
+      self.framesetOk = false
+      self.rawText(tag, Lex.Rawtext)
+    }
+    IFRAME => {
+      self.framesetOk = false
+      self.rawText(tag, Lex.Rawtext)
+    }
+    NOEMBED => self.rawText(tag, Lex.Rawtext)
+    SELECT => {
+      if self.inScope(SELECT, DEFAULT_SCOPE) {
+        self.popUntil(SELECT)
+        return
+      }
+      self.reconstruct()
+      let _ = self.insert(tag)
+      self.framesetOk = false
+    }
+    OPTION => {
+      if self.inScope(SELECT, DEFAULT_SCOPE) {
+        self.closeImplied(OPTGROUP)
+      } else if self.currentId() == OPTION {
+        self.pop()
+      }
+      self.reconstruct()
+      let _ = self.insert(tag)
+    }
+    OPTGROUP => {
+      if self.inScope(SELECT, DEFAULT_SCOPE) {
+        self.closeImplied(0)
+      } else if self.currentId() == OPTION {
+        self.pop()
+      }
+      self.reconstruct()
+      let _ = self.insert(tag)
+    }
+    RB | RTC => {
+      if self.inScope(RUBY, DEFAULT_SCOPE) { self.closeImplied(0) }
+      let _ = self.insert(tag)
+    }
+    RP | RT => {
+      if self.inScope(RUBY, DEFAULT_SCOPE) { self.closeImplied(RTC) }
+      let _ = self.insert(tag)
+    }
+    MATH => {
+      self.reconstruct()
+      self.insertForeign(tag, IN_MATH)
+    }
+    SVG => {
+      self.reconstruct()
+      self.insertForeign(tag, IN_SVG)
+    }
+    CAPTION | COL | COLGROUP | FRAME | HEAD | TBODY | TD | TFOOT | TH | THEAD | TR => {}
+    _ => {
+      self.reconstruct()
+      let _ = self.insert(tag)
+    }
+  }
+}
+
+fn Parser.endInBody(self, tag: Tag) {
+  match tag.id {
+    TEMPLATE => self.inHead(Token.End(tag))
+    BODY => if self.inScope(BODY, DEFAULT_SCOPE) { self.mode = Mode.AfterBody }
+    HTML => {
+      if !self.inScope(BODY, DEFAULT_SCOPE) { return }
+      self.mode = Mode.AfterBody
+      self.dispatch(Token.End(tag))
+    }
+    ADDRESS | ARTICLE | ASIDE | BLOCKQUOTE | BUTTON | CENTER | DETAILS | DIALOG | DIR | DIV | DL | FIELDSET | FIGCAPTION | FIGURE | FOOTER | HEADER | HGROUP
+      | LISTING | MAIN | MENU | NAV | OL | PRE | SEARCH | SECTION | SELECT | SUMMARY | UL => {
+        if !self.inScope(tag.id, DEFAULT_SCOPE) { return }
+        self.closeImplied(0)
+        self.popUntil(tag.id)
+      }
+    FORM => {
+      let n = self.form
+      self.form = -1
+      if n < 0 || !self.nodeInScope(n) { return }
+      self.closeImplied(0)
+      if let at = self.open.indexOf(n) { let _ = self.open.remove(at) }
+    }
+    P => {
+      if !self.inScope(P, BUTTON_SCOPE) { let _ = self.insert(implied("p")) }
+      self.closeP()
+    }
+    LI => {
+      if !self.inScope(LI, LIST_SCOPE) { return }
+      self.closeImplied(LI)
+      self.popUntil(LI)
+    }
+    DD | DT => {
+      if !self.inScope(tag.id, DEFAULT_SCOPE) { return }
+      self.closeImplied(tag.id)
+      self.popUntil(tag.id)
+    }
+    H1 | H2 | H3 | H4 | H5 | H6 => {
+      if !self.inScopeOf(HEADINGS, DEFAULT_SCOPE) { return }
+      self.closeImplied(0)
+      self.popUntilOf(HEADINGS)
+    }
+    A | B | BIG | CODE | EM | FONT | I | NOBR | S | SMALL | STRIKE | STRONG | TT | U => if !self.adopt(tag.name) { self.otherEnd(tag) }
+    APPLET | MARQUEE | OBJECT => {
+      if !self.inScope(tag.id, DEFAULT_SCOPE) { return }
+      self.closeImplied(0)
+      self.popUntil(tag.id)
+      self.clearToMarker()
+    }
+    BR => self.startInBody(implied("br"))
+    _ => self.otherEnd(tag)
+  }
+}
+
+fn Parser.otherEnd(self, tag: Tag) {
+  var i = self.open.length - 1
+  while i > 0 {
+    let n = self.open[i]
+    if self.spaces[n] == IN_HTML && self.names[n] == tag.name {
+      self.closeImplied(tag.id)
+      while self.open.length > i { let _ = self.open.pop() }
+      return
+    }
+    if isSpecial(self.ids[n]) { return }
+    i -= 1
+  }
+}
+
+fn Parser.tableElse(self, t: Token) {
+  self.fostering = true
+  self.inBody(t)
+  self.fostering = false
+}
+
+fn Parser.inTable(self, t: Token) {
+  match t {
+    Token.Chars(_) => {
+      match self.currentId() {
+        TABLE | TBODY | TEMPLATE | TFOOT | THEAD | TR => {
+          self.tableText.clear()
+          self.original = self.mode
+          self.mode = Mode.InTableText
+          self.dispatch(t)
+        }
+        _ => self.tableElse(t)
+      }
+    }
+    Token.Comment(said) => self.insertComment(said)
+    Token.Doctype { .. } => {}
+    Token.Start(tag) => match tag.id {
+      CAPTION => {
+        self.clearTo(TABLE_CONTEXT)
+        self.active.push(-1)
+        let _ = self.insert(tag)
+        self.mode = Mode.InCaption
+      }
+      COLGROUP => {
+        self.clearTo(TABLE_CONTEXT)
+        let _ = self.insert(tag)
+        self.mode = Mode.InColumnGroup
+      }
+      COL => {
+        self.clearTo(TABLE_CONTEXT)
+        let _ = self.insert(implied("colgroup"))
+        self.mode = Mode.InColumnGroup
+        self.dispatch(t)
+      }
+      TBODY | TFOOT | THEAD => {
+        self.clearTo(TABLE_CONTEXT)
+        let _ = self.insert(tag)
+        self.mode = Mode.InTableBody
+      }
+      TD | TH | TR => {
+        self.clearTo(TABLE_CONTEXT)
+        let _ = self.insert(implied("tbody"))
+        self.mode = Mode.InTableBody
+        self.dispatch(t)
+      }
+      TABLE => {
+        if !self.inScope(TABLE, TABLE_SCOPE) { return }
+        self.popUntil(TABLE)
+        self.reset()
+        self.dispatch(t)
+      }
+      STYLE | SCRIPT | TEMPLATE => self.inHead(t)
+      INPUT => if hidden(tag) { let _ = self.insertEmpty(tag) } else { self.tableElse(t) }
+      FORM => {
+        if self.form >= 0 { return }
+        self.form = self.insertEmpty(tag)
+      }
+      _ => self.tableElse(t)
+    }
+    Token.End(tag) => match tag.id {
+      TABLE => {
+        if !self.inScope(TABLE, TABLE_SCOPE) { return }
+        self.popUntil(TABLE)
+        self.reset()
+      }
+      BODY | CAPTION | COL | COLGROUP | HTML | TBODY | TD | TFOOT | TH | THEAD | TR => {}
+      TEMPLATE => self.inHead(t)
+      _ => self.tableElse(t)
+    }
+    Token.Eof => self.inBody(t)
+  }
+}
+
+fn Parser.inTableText(self, t: Token) {
+  if let Token.Chars(run) = t {
+    self.tableText.push(run)
+    return
+  }
+  let all = self.tableText.join("")
+  self.tableText.clear()
+  if !allSpace(all) { self.tableElse(Token.Chars(all)) } else { self.insertText(all) }
+  self.mode = self.original
+  self.dispatch(t)
+}
+
+fn Parser.closeCaption(self): bool {
+  if !self.inScope(CAPTION, TABLE_SCOPE) { return false }
+  self.closeImplied(0)
+  self.popUntil(CAPTION)
+  self.clearToMarker()
+  self.mode = Mode.InTable
+  return true
+}
+
+fn Parser.inCaption(self, t: Token) {
+  match t {
+    Token.Start(tag) => match tag.id {
+      CAPTION | COL | COLGROUP | TBODY | TD | TFOOT | TH | THEAD | TR => if self.closeCaption() { self.dispatch(t) }
+      _ => self.inBody(t)
+    }
+    Token.End(tag) => match tag.id {
+      CAPTION => { let _ = self.closeCaption() }
+      TABLE => if self.closeCaption() { self.dispatch(t) }
+      BODY | COL | COLGROUP | HTML | TBODY | TD | TFOOT | TH | THEAD | TR => {}
+      _ => self.inBody(t)
+    }
+    _ => self.inBody(t)
+  }
+}
+
+fn Parser.leaveColumnGroup(self, t: Token) {
+  if self.currentId() != COLGROUP { return }
+  self.pop()
+  self.mode = Mode.InTable
+  self.dispatch(t)
+}
+
+fn Parser.inColumnGroup(self, t: Token) {
+  match t {
+    Token.Chars(run) => {
+      let (white, rest) = self.split(run)
+      self.insertText(white)
+      if !rest.isEmpty() { self.leaveColumnGroup(Token.Chars(rest)) }
+    }
+    Token.Comment(said) => self.insertComment(said)
+    Token.Doctype { .. } => {}
+    Token.Start(tag) => match tag.id {
+      HTML => self.inBody(t)
+      COL => { let _ = self.insertEmpty(tag) }
+      TEMPLATE => self.inHead(t)
+      _ => self.leaveColumnGroup(t)
+    }
+    Token.End(tag) => match tag.id {
+      COLGROUP => {
+        if self.currentId() != COLGROUP { return }
+        self.pop()
+        self.mode = Mode.InTable
+      }
+      COL => {}
+      TEMPLATE => self.inHead(t)
+      _ => self.leaveColumnGroup(t)
+    }
+    Token.Eof => self.inBody(t)
+  }
+}
+
+fn Parser.leaveSection(self, t: Token) {
+  if !self.inScopeOf(SECTIONS, TABLE_SCOPE) { return }
+  self.clearTo(BODY_CONTEXT)
+  self.pop()
+  self.mode = Mode.InTable
+  self.dispatch(t)
+}
+
+fn Parser.inTableBody(self, t: Token) {
+  match t {
+    Token.Start(tag) => match tag.id {
+      TR => {
+        self.clearTo(BODY_CONTEXT)
+        let _ = self.insert(tag)
+        self.mode = Mode.InRow
+      }
+      TH | TD => {
+        self.clearTo(BODY_CONTEXT)
+        let _ = self.insert(implied("tr"))
+        self.mode = Mode.InRow
+        self.dispatch(t)
+      }
+      CAPTION | COL | COLGROUP | TBODY | TFOOT | THEAD => self.leaveSection(t)
+      _ => self.inTable(t)
+    }
+    Token.End(tag) => match tag.id {
+      TBODY | TFOOT | THEAD => {
+        if !self.inScope(tag.id, TABLE_SCOPE) { return }
+        self.clearTo(BODY_CONTEXT)
+        self.pop()
+        self.mode = Mode.InTable
+      }
+      TABLE => self.leaveSection(t)
+      BODY | CAPTION | COL | COLGROUP | HTML | TD | TH | TR => {}
+      _ => self.inTable(t)
+    }
+    _ => self.inTable(t)
+  }
+}
+
+fn Parser.leaveRow(self, t: Token) {
+  if !self.inScope(TR, TABLE_SCOPE) { return }
+  self.clearTo(ROW_CONTEXT)
+  self.pop()
+  self.mode = Mode.InTableBody
+  self.dispatch(t)
+}
+
+fn Parser.inRow(self, t: Token) {
+  match t {
+    Token.Start(tag) => match tag.id {
+      TH | TD => {
+        self.clearTo(ROW_CONTEXT)
+        let _ = self.insert(tag)
+        self.mode = Mode.InCell
+        self.active.push(-1)
+      }
+      CAPTION | COL | COLGROUP | TBODY | TFOOT | THEAD | TR => self.leaveRow(t)
+      _ => self.inTable(t)
+    }
+    Token.End(tag) => match tag.id {
+      TR => {
+        if !self.inScope(TR, TABLE_SCOPE) { return }
+        self.clearTo(ROW_CONTEXT)
+        self.pop()
+        self.mode = Mode.InTableBody
+      }
+      TABLE => self.leaveRow(t)
+      TBODY | TFOOT | THEAD => if self.inScope(tag.id, TABLE_SCOPE) { self.leaveRow(t) }
+      BODY | CAPTION | COL | COLGROUP | HTML | TD | TH => {}
+      _ => self.inTable(t)
+    }
+    _ => self.inTable(t)
+  }
+}
+
+fn Parser.closeCell(self) {
+  self.closeImplied(0)
+  self.popUntilOf(CELLS)
+  self.clearToMarker()
+  self.mode = Mode.InRow
+}
+
+fn Parser.inCell(self, t: Token) {
+  match t {
+    Token.Start(tag) => match tag.id {
+      CAPTION | COL | COLGROUP | TBODY | TD | TFOOT | TH | THEAD | TR => {
+        if !self.inScopeOf(CELLS, TABLE_SCOPE) { return }
+        self.closeCell()
+        self.dispatch(t)
+      }
+      _ => self.inBody(t)
+    }
+    Token.End(tag) => match tag.id {
+      TD | TH => {
+        if !self.inScope(tag.id, TABLE_SCOPE) { return }
+        self.closeImplied(0)
+        self.popUntil(tag.id)
+        self.clearToMarker()
+        self.mode = Mode.InRow
+      }
+      BODY | CAPTION | COL | COLGROUP | HTML => {}
+      TABLE | TBODY | TFOOT | THEAD | TR => {
+        if !self.inScope(tag.id, TABLE_SCOPE) { return }
+        self.closeCell()
+        self.dispatch(t)
+      }
+      _ => self.inBody(t)
+    }
+    _ => self.inBody(t)
+  }
+}
+
+fn Parser.afterBody(self, t: Token) {
+  match t {
+    Token.Chars(run) => {
+      let (white, rest) = self.split(run)
+      if !white.isEmpty() { self.inBody(Token.Chars(white)) }
+      if !rest.isEmpty() {
+        self.mode = Mode.InBody
+        self.dispatch(Token.Chars(rest))
+      }
+    }
+    Token.Comment(said) => self.put(self.open[0], self.node(COMMENT_NODE, said, 0, IN_HTML, NO_ATTRIBUTES), -1)
+    Token.Doctype { .. } => {}
+    Token.Start(tag) => {
+      if tag.id == HTML { return self.inBody(t) }
+      self.mode = Mode.InBody
+      self.dispatch(t)
+    }
+    Token.End(tag) => {
+      if tag.id == HTML {
+        if !self.fragment { self.mode = Mode.AfterAfterBody }
+        return
+      }
+      self.mode = Mode.InBody
+      self.dispatch(t)
+    }
+    Token.Eof => {}
+  }
+}
+
+// Only the whitespace in `run`, for the frameset modes, which drop the rest.
+fn whiteOnly(run: string): string {
+  if allSpace(run) { return run }
+  let out = MutList.empty<string>()
+  for i in 0..run.length {
+    let b = run.byteAt(i)
+    if isWhite(b) { out.push(run.slice(i, to: i + 1)) }
+  }
+  return out.join("")
+}
+
+fn Parser.inFrameset(self, t: Token) {
+  match t {
+    Token.Chars(run) => self.insertText(whiteOnly(run))
+    Token.Comment(said) => self.insertComment(said)
+    Token.Start(tag) => match tag.id {
+      HTML => self.inBody(t)
+      FRAMESET => { let _ = self.insert(tag) }
+      FRAME => { let _ = self.insertEmpty(tag) }
+      NOFRAMES => self.inHead(t)
+      _ => {}
+    }
+    Token.End(tag) => {
+      if tag.id != FRAMESET || self.open.length == 1 { return }
+      self.pop()
+      if !self.fragment && self.currentId() != FRAMESET { self.mode = Mode.AfterFrameset }
+    }
+    _ => {}
+  }
+}
+
+fn Parser.afterFrameset(self, t: Token) {
+  match t {
+    Token.Chars(run) => self.insertText(whiteOnly(run))
+    Token.Comment(said) => self.insertComment(said)
+    Token.Start(tag) => match tag.id {
+      HTML => self.inBody(t)
+      NOFRAMES => self.inHead(t)
+      _ => {}
+    }
+    Token.End(tag) => if tag.id == HTML { self.mode = Mode.AfterAfterFrameset }
+    _ => {}
+  }
+}
+
+fn Parser.afterAfterBody(self, t: Token) {
+  match t {
+    Token.Comment(said) => self.documentComment(said)
+    Token.Doctype { .. } => self.inBody(t)
+    Token.Chars(run) => {
+      let (white, rest) = self.split(run)
+      if !white.isEmpty() { self.inBody(Token.Chars(white)) }
+      if !rest.isEmpty() {
+        self.mode = Mode.InBody
+        self.dispatch(Token.Chars(rest))
+      }
+    }
+    Token.Start(tag) => {
+      if tag.id == HTML { return self.inBody(t) }
+      self.mode = Mode.InBody
+      self.dispatch(t)
+    }
+    Token.End(_) => {
+      self.mode = Mode.InBody
+      self.dispatch(t)
+    }
+    Token.Eof => {}
+  }
+}
+
+fn Parser.afterAfterFrameset(self, t: Token) {
+  match t {
+    Token.Comment(said) => self.documentComment(said)
+    Token.Doctype { .. } => self.inBody(t)
+    Token.Chars(run) => {
+      let white = whiteOnly(run)
+      if !white.isEmpty() { self.inBody(Token.Chars(white)) }
+    }
+    Token.Start(tag) => {
+      if tag.id == HTML { self.inBody(t) } else if tag.id == NOFRAMES { self.inHead(t) }
+    }
+    _ => {}
+  }
+}
+
+fn isLetter(b: int): bool { return (b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A) }
+
+fn isAlnum(b: int): bool { return isLetter(b) || (b >= 0x30 && b <= 0x39) }
+
+// The text lower case, without a copy when it is already.
+fn lowered(name: string): string {
+  for i in 0..name.length {
+    let b = name.byteAt(i)
+    if b >= 0x41 && b <= 0x5A { return name.lower(ascii: true) }
+  }
+  return name
+}
+
+// Whether `s` has `word` at `at`, with ASCII letters in either case. `word` is lower case.
+fn hasFolded(s: string, at: int, word: string): bool {
+  if at + word.length > s.length { return false }
+  for i in 0..word.length {
+    var b = s.byteAt(at + i)
+    if b >= 0x41 && b <= 0x5A { b += 0x20 }
+    if b != word.byteAt(i) { return false }
+  }
+  return true
+}
+
+fn has(s: string, at: int, word: string): bool {
+  if at + word.length > s.length { return false }
+  for i in 0..word.length {
+    if s.byteAt(at + i) != word.byteAt(i) { return false }
+  }
+  return true
+}
+
+// Reads the whole page, handing each token to the tree builder as it's read.
+fn Parser.run(self) {
+  let n = self.input.length
+  while self.at < n {
+    match self.lex {
+      Lex.Data => self.data()
+      Lex.Rcdata => self.rawUntil(decoded: true)
+      Lex.Rawtext => self.rawUntil(decoded: false)
+      Lex.Script => self.script()
+      Lex.Plaintext => {
+        self.emit(Token.Chars(self.input.slice(self.at)))
+        self.at = n
+      }
+    }
+  }
+  self.emit(Token.Eof)
+  self.flushText()
+}
+
+fn Parser.data(self) {
+  let s = self.input
+  let lt = s.indexOf("<", from: self.at) ?? s.length
+  if lt > self.at {
+    let run = s.slice(self.at, to: lt)
+    self.at = lt
+    self.emit(Token.Chars(decode(run, inAttribute: false)))
+    return
+  }
+  let at = lt
+  let n = s.length
+  if at + 1 >= n {
+    self.emit(Token.Chars("<"))
+    self.at = n
+    return
+  }
+  let b = s.byteAt(at + 1)
+  if isLetter(b) {
+    self.tag(at + 1, end: false)
+  } else if b == 0x2F {
+    if at + 2 >= n {
+      self.emit(Token.Chars("</"))
+      self.at = n
+    } else if isLetter(s.byteAt(at + 2)) {
+      self.tag(at + 2, end: true)
+    } else if s.byteAt(at + 2) == 0x3E {
+      self.at = at + 3
+    } else {
+      self.bogusComment(at + 2)
+    }
+  } else if b == 0x21 {
+    if has(s, at + 2, "--") {
+      self.comment(at + 4)
+    } else if hasFolded(s, at + 2, "doctype") {
+      self.readDoctype(at + 9)
+    } else if has(s, at + 2, "[CDATA[") && !self.open.isEmpty() && self.spaces[self.current()] != IN_HTML {
+      let end = s.indexOf("]]>", from: at + 9) ?? n
+      self.emit(Token.Chars(s.slice(at + 9, to: end)))
+      self.at = (end + 3).min(n)
+    } else {
+      self.bogusComment(at + 2)
+    }
+  } else if b == 0x3F {
+    self.bogusComment(at + 1)
+  } else {
+    self.emit(Token.Chars("<"))
+    self.at = at + 1
+  }
+}
+
+// A start or end tag whose name starts at `from`. One the page ends inside is dropped, as browsers do.
+fn Parser.tag(self, from: int, end: bool) {
+  let s = self.input
+  let n = s.length
+  var i = from
+  while i < n {
+    let b = s.byteAt(i)
+    if isWhite(b) || b == 0x2F || b == 0x3E { break }
+    i += 1
+  }
+  if i >= n {
+    self.at = n
+    return
+  }
+  let name = lowered(s.slice(from, to: i))
+  var attributes: MutList<Attribute>? = None
+  var seen: MutSet<string>? = None
+  var selfClosing = false
+  while true {
+    while i < n && isWhite(s.byteAt(i)) { i += 1 }
+    if i >= n {
+      self.at = n
+      return
+    }
+    let b = s.byteAt(i)
+    if b == 0x3E {
+      i += 1
+      break
+    }
+    if b == 0x2F {
+      i += 1
+      if i < n && s.byteAt(i) == 0x3E {
+        selfClosing = true
+        i += 1
+        break
+      }
+      continue
+    }
+    let nameAt = i
+    i += 1
+    while i < n {
+      let c = s.byteAt(i)
+      if isWhite(c) || c == 0x2F || c == 0x3E || c == 0x3D { break }
+      i += 1
+    }
+    let attributeName = lowered(s.slice(nameAt, to: i))
+    while i < n && isWhite(s.byteAt(i)) { i += 1 }
+    var value = ""
+    if i < n && s.byteAt(i) == 0x3D {
+      i += 1
+      while i < n && isWhite(s.byteAt(i)) { i += 1 }
+      if i >= n {
+        self.at = n
+        return
+      }
+      let q = s.byteAt(i)
+      if q == 0x22 || q == 0x27 {
+        let close = s.indexOf(if q == 0x22 { "\"" } else { "'" }, from: i + 1) else {
+          self.at = n
+          return
+        }
+        value = decode(s.slice(i + 1, to: close), inAttribute: true)
+        i = close + 1
+      } else if q != 0x3E {
+        let valueAt = i
+        while i < n {
+          let c = s.byteAt(i)
+          if isWhite(c) || c == 0x3E { break }
+          i += 1
+        }
+        value = decode(s.slice(valueAt, to: i), inAttribute: true)
+      }
+    }
+    if end { continue }
+    let list = attributes ?? MutList.empty<Attribute>()
+    attributes = Some(list)
+    var twice = false
+    if let names = seen {
+      twice = names.has(attributeName)
+      if !twice { names.add(attributeName) }
+    } else {
+      twice = list.any(a => a.name == attributeName)
+      if list.length >= 16 {
+        let names = MutSet.empty<string>()
+        for a in list { names.add(a.name) }
+        names.add(attributeName)
+        seen = Some(names)
+      }
+    }
+    if !twice { list.push(Attribute { name: attributeName, value }) }
+  }
+  self.at = i
+  let made = Tag { name, id: tagId(name), attributes: if let list = attributes { list.freeze() } else { NO_ATTRIBUTES }, selfClosing }
+  self.emit(if end { Token.End(made) } else { Token.Start(made) })
+}
+
+fn Parser.bogusComment(self, from: int) {
+  let s = self.input
+  let end = s.indexOf(">", from: from) ?? s.length
+  self.emit(Token.Comment(s.slice(from, to: end)))
+  self.at = (end + 1).min(s.length)
+}
+
+// A comment whose `<!--` ends at `from`. It ends at `-->` or `--!>`, and `<!-->` and `<!--->` are empty ones.
+fn Parser.comment(self, from: int) {
+  let s = self.input
+  let n = s.length
+  if from < n && s.byteAt(from) == 0x3E {
+    self.emit(Token.Comment(""))
+    self.at = from + 1
+    return
+  }
+  if has(s, from, "->") {
+    self.emit(Token.Comment(""))
+    self.at = from + 2
+    return
+  }
+  var search = from
+  while true {
+    let dashes = s.indexOf("--", from: search) else {
+      let rest = s.slice(from)
+      self.emit(Token.Comment(rest.stripSuffix("--!") ?? rest.stripSuffix("--") ?? rest.stripSuffix("-") ?? rest))
+      self.at = n
+      return
+    }
+    if has(s, dashes + 2, ">") || has(s, dashes + 2, "!>") {
+      self.emit(Token.Comment(s.slice(from, to: dashes)))
+      self.at = dashes + (if s.byteAt(dashes + 2) == 0x3E { 3 } else { 4 })
+      return
+    }
+    search = dashes + 1
+  }
+}
+
+// A `<!DOCTYPE>`, from after that word. One that isn't as it should be is `broken`, and the page is read in quirks mode.
+fn Parser.readDoctype(self, from: int) {
+  let s = self.input
+  let n = s.length
+  var i = from
+  while i < n && isWhite(s.byteAt(i)) { i += 1 }
+  let nameAt = i
+  while i < n && !isWhite(s.byteAt(i)) && s.byteAt(i) != 0x3E { i += 1 }
+  let name = lowered(s.slice(nameAt, to: i))
+  var broken = name.isEmpty()
+  var publicId: string? = None
+  var systemId: string? = None
+  while i < n && isWhite(s.byteAt(i)) { i += 1 }
+  let public = hasFolded(s, i, "public")
+  if public || hasFolded(s, i, "system") {
+    i += 6
+    for k in 0..(if public { 2 } else { 1 }) {
+      while i < n && isWhite(s.byteAt(i)) { i += 1 }
+      if i >= n || (s.byteAt(i) != 0x22 && s.byteAt(i) != 0x27) {
+        if k == 0 { broken = true }
+        break
+      }
+      let quote = if s.byteAt(i) == 0x22 { "\"" } else { "'" }
+      let close = (s.indexOf(quote, from: i + 1) ?? n).min(s.indexOf(">", from: i + 1) ?? n)
+      let id = s.slice(i + 1, to: close)
+      if public && k == 0 { publicId = Some(id) } else { systemId = Some(id) }
+      if close >= n || s.byteAt(close) == 0x3E {
+        broken = true
+        i = close
+        break
+      }
+      i = close + 1
+    }
+    while i < n && isWhite(s.byteAt(i)) { i += 1 }
+    if i < n && s.byteAt(i) != 0x3E { broken = true }
+  } else if i < n && s.byteAt(i) != 0x3E {
+    broken = true
+  }
+  if i >= n { broken = true }
+  let end = s.indexOf(">", from: i) ?? n
+  self.at = (end + 1).min(n)
+  self.emit(Token.Doctype { doctype: Doctype { name, publicId, systemId }, broken })
+}
+
+// The start of each public identifier that puts a page in quirks mode, in lower case.
+let QUIRKY_PUBLIC = [
+  "+//silmaril//dtd html pro v0r11 19970101//", "-//as//dtd html 3.0 aswedit + extensions//", "-//advasoft ltd//dtd html 3.0 aswedit + extensions//",
+  "-//ietf//dtd html 2.0 level 1//", "-//ietf//dtd html 2.0 level 2//", "-//ietf//dtd html 2.0 strict level 1//", "-//ietf//dtd html 2.0 strict level 2//",
+  "-//ietf//dtd html 2.0 strict//", "-//ietf//dtd html 2.0//", "-//ietf//dtd html 2.1e//", "-//ietf//dtd html 3.0//", "-//ietf//dtd html 3.2 final//",
+  "-//ietf//dtd html 3.2//", "-//ietf//dtd html 3//", "-//ietf//dtd html level 0//", "-//ietf//dtd html level 1//", "-//ietf//dtd html level 2//",
+  "-//ietf//dtd html level 3//", "-//ietf//dtd html strict level 0//", "-//ietf//dtd html strict level 1//", "-//ietf//dtd html strict level 2//",
+  "-//ietf//dtd html strict level 3//", "-//ietf//dtd html strict//", "-//ietf//dtd html//", "-//metrius//dtd metrius presentational//",
+  "-//microsoft//dtd internet explorer 2.0 html strict//", "-//microsoft//dtd internet explorer 2.0 html//", "-//microsoft//dtd internet explorer 2.0 tables//",
+  "-//microsoft//dtd internet explorer 3.0 html strict//", "-//microsoft//dtd internet explorer 3.0 html//", "-//microsoft//dtd internet explorer 3.0 tables//",
+  "-//netscape comm. corp.//dtd html//", "-//netscape comm. corp.//dtd strict html//", "-//o'reilly and associates//dtd html 2.0//",
+  "-//o'reilly and associates//dtd html extended 1.0//", "-//o'reilly and associates//dtd html extended relaxed 1.0//",
+  "-//sq//dtd html 2.0 hotmetal + extensions//", "-//softquad software//dtd hotmetal pro 6.0::19990601::extensions to html 4.0//",
+  "-//softquad//dtd hotmetal pro 4.0::19971010::extensions to html 4.0//", "-//spyglass//dtd html 2.0 extended//", "-//sun microsystems corp.//dtd hotjava html//",
+  "-//sun microsystems corp.//dtd hotjava strict html//", "-//w3c//dtd html 3 1995-03-24//", "-//w3c//dtd html 3.2 draft//", "-//w3c//dtd html 3.2 final//",
+  "-//w3c//dtd html 3.2//", "-//w3c//dtd html 3.2s draft//", "-//w3c//dtd html 4.0 frameset//", "-//w3c//dtd html 4.0 transitional//",
+  "-//w3c//dtd html experimental 19960712//", "-//w3c//dtd html experimental 970421//", "-//w3c//dtd w3 html//", "-//w3o//dtd w3 html 3.0//",
+  "-//webtechs//dtd mozilla html 2.0//", "-//webtechs//dtd mozilla html//",
+]
+
+// Whether a page with this doctype is read in quirks mode, as one from before standards was.
+fn quirky(d: Doctype): bool {
+  if d.name != "html" { return true }
+  let public = (d.publicId ?? "").lower(ascii: true)
+  let system = d.systemId?.lower(ascii: true)
+  if public == "-//w3o//dtd w3 html strict 3.0//en//" || public == "-/w3c/dtd html 4.0 transitional/en" || public == "html" { return true }
+  if system == Some("http://www.ibm.com/data/dtd/v11/ibmxhtml1-transitional.dtd") { return true }
+  if QUIRKY_PUBLIC.any(start => public.startsWith(start)) { return true }
+  return system.isNone() && (public.startsWith("-//w3c//dtd html 4.01 frameset//") || public.startsWith("-//w3c//dtd html 4.01 transitional//"))
+}
+
+// Whether a tag name is over at `at`, as it is before whitespace, `/` or `>`.
+fn Parser.nameEndsAt(self, at: int): bool {
+  if at >= self.input.length { return false }
+  let b = self.input.byteAt(at)
+  return isWhite(b) || b == 0x2F || b == 0x3E
+}
+
+// The text of a `<title>`, `<textarea>`, `<style>` and the like, up to the end tag that ends it.
+fn Parser.rawUntil(self, decoded: bool) {
+  let s = self.input
+  var i = self.at
+  var end = s.length
+  while let lt = s.indexOf("</", from: i) {
+    if hasFolded(s, lt + 2, self.endName) && self.nameEndsAt(lt + 2 + self.endName.length) {
+      end = lt
+      break
+    }
+    i = lt + 2
+  }
+  if end > self.at {
+    let run = s.slice(self.at, to: end)
+    self.emit(Token.Chars(if decoded { decode(run, inAttribute: false) } else { run }))
+  }
+  self.at = end
+  self.lex = Lex.Data
+}
+
+// A script's text, up to the `</script>` that ends it. Inside `<!--`, a `<script>` starts a nested one, whose `</script>` doesn't end this.
+fn Parser.script(self) {
+  let s = self.input
+  let n = s.length
+  var i = self.at
+  var escaped = 0
+  var end = n
+  while i < n {
+    let b = s.byteAt(i)
+    if b == 0x3C {
+      if escaped == 0 && has(s, i, "<!--") {
+        escaped = 1
+        i += 4
+        continue
+      }
+      if hasFolded(s, i + 1, "/script") && self.nameEndsAt(i + 8) {
+        if escaped != 2 {
+          end = i
+          break
+        }
+        escaped = 1
+        i += 8
+        continue
+      }
+      if escaped == 1 && hasFolded(s, i + 1, "script") && self.nameEndsAt(i + 7) {
+        escaped = 2
+        i += 7
+        continue
+      }
+    } else if b == 0x3E && escaped > 0 && i >= 2 && s.byteAt(i - 1) == 0x2D && s.byteAt(i - 2) == 0x2D {
+      escaped = 0
+    }
+    i += 1
+  }
+  if end > self.at { self.emit(Token.Chars(s.slice(self.at, to: end))) }
+  self.at = end
+  self.lex = Lex.Data
+}
+
+// Text with its character references read, as `&amp;`, `&#233;` and `&#x1F600;`. A few old names also work without their `;`, as `&copy 2024`, but not in an
+// attribute when a letter, a digit or `=` follows, so `?a=1&copy=2` stays as it is.
+fn decode(raw: string, inAttribute: bool): string {
+  var from = raw.indexOf("&") else { return raw }
+  let parts = MutList.empty<string>()
+  var start = 0
+  while true {
+    if let (value, end) = reference(raw, from, inAttribute) {
+      parts.push(raw.slice(start, to: from))
+      parts.push(value)
+      start = end
+      from = end
+    } else {
+      from += 1
+    }
+    let next = raw.indexOf("&", from: from) else { break }
+    from = next
+  }
+  parts.push(raw.slice(start))
+  return parts.join("")
+}
+
+let ENTITIES: Map<string, string> = readEntities()
+
+fn codeText(code: int): string {
+  if let c = Char.fromCode(code) { return c.toString() }
+  return "\u{FFFD}"
+}
+
+fn readEntities(): Map<string, string> {
+  let m = MutMap.empty<string, string>()
+  for word in ENTITY_TABLE.words() {
+    let legacy = word.contains("!")
+    let (name, codes) = word.splitOnce(if legacy { "!" } else { "=" }) else { continue }
+    let value = codes.split(".").map(h => codeText(h.toInt(radix: 16) ?? 0xFFFD)).join("")
+    m.put("${name};", value)
+    if legacy { m.put(name, value) }
+  }
+  return m.freeze()
+}
+
+// What Windows-1252 has at 0x80 to 0x9F, which a numeric reference there means, as old pages wrote `&#150;` for a dash. 0 where it has nothing.
+let WINDOWS_1252 = [0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0, 0, 0x2018, 0x2019, 0x201C,
+  0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178]
+
+// The reference starting at the `&` at `at`: what it stands for, and where it ends. `None` if it isn't one, and the `&` is text.
+fn reference(raw: string, at: int, inAttribute: bool): (string, int)? {
+  let n = raw.length
+  if at + 1 >= n { return None }
+  let b = raw.byteAt(at + 1)
+  if b == 0x23 {
+    var i = at + 2
+    let hex = i < n && (raw.byteAt(i) == 0x78 || raw.byteAt(i) == 0x58)
+    if hex { i += 1 }
+    let digitsAt = i
+    var code = 0
+    while i < n {
+      let c = raw.byteAt(i)
+      let digit = if c >= 0x30 && c <= 0x39 { c - 0x30 } else if hex && c >= 0x61 && c <= 0x66 { c - 0x57 } else if hex && c >= 0x41 && c <= 0x46 { c - 0x37 } else { -1 }
+      if digit < 0 { break }
+      code = (code * (if hex { 16 } else { 10 }) + digit).min(0x110000)
+      i += 1
+    }
+    if i == digitsAt { return None }
+    if i < n && raw.byteAt(i) == 0x3B { i += 1 }
+    if code >= 0x80 && code <= 0x9F && WINDOWS_1252[code - 0x80] != 0 { code = WINDOWS_1252[code - 0x80] }
+    if code == 0 || code > 0x10FFFF || (code >= 0xD800 && code <= 0xDFFF) { code = 0xFFFD }
+    return Some((codeText(code), i))
+  }
+  if !isAlnum(b) { return None }
+  var i = at + 1
+  while i < n && i - at <= 32 && isAlnum(raw.byteAt(i)) { i += 1 }
+  let name = raw.slice(at + 1, to: i)
+  if i < n && raw.byteAt(i) == 0x3B {
+    if let value = ENTITIES.get("${name};") { return Some((value, i + 1)) }
+  }
+  var length = name.length.min(6)
+  while length >= 2 {
+    if let value = ENTITIES.get(name.slice(0, to: length)) {
+      let after = at + 1 + length
+      if inAttribute && after < n && (isAlnum(raw.byteAt(after)) || raw.byteAt(after) == 0x3D) { return None }
+      return Some((value, after))
+    }
+    length -= 1
+  }
+  return None
+}
+
+fn Parser.namespaceOf(self, n: int): Namespace {
+  let space = self.spaces[n]
+  return if space == IN_SVG { Namespace.Svg } else if space == IN_MATH { Namespace.Math } else { Namespace.Html }
+}
+
+fn Parser.element(self, n: int, children: List<Node>): Element {
+  return Element { tag: self.names[n], attributes: self.attributes[n], children, namespace: self.namespaceOf(n) }
+}
+
+// What `root` holds, as a tree. An element deeper than `maxDepth` isn't made: what it holds goes in the one above it.
+fn Parser.freeze(self, root: int): List<Node> {
+  self.flushText()
+  let lists = MutList.empty<MutList<Node>>()
+  let elements = MutList.empty<int>()
+  let made = MutList.empty<bool>()
+  lists.push(MutList.empty())
+  elements.push(root)
+  made.push(true)
+  var n = self.firsts[root]
+  while true {
+    if n < 0 {
+      if elements.length == 1 { break }
+      let e = elements.pop() ?? root
+      let kids = lists.pop() ?? MutList.empty()
+      if made.pop() ?? false {
+        let last = lists[lists.length - 1]
+        last.push(Node.Element(self.element(e, if kids.isEmpty() { NO_CHILDREN } else { kids.freeze() })))
+      }
+      n = self.nexts[e]
+      continue
+    }
+    let kind = self.kinds[n]
+    if kind == ELEMENT_NODE {
+      if elements.length < self.maxDepth {
+        lists.push(MutList.empty())
+        made.push(true)
+      } else {
+        lists.push(lists[lists.length - 1])
+        made.push(false)
+      }
+      elements.push(n)
+      n = self.firsts[n]
+      continue
+    }
+    let last = lists[lists.length - 1]
+    last.push(if kind == TEXT_NODE { Node.Text(self.names[n]) } else { Node.Comment(self.names[n]) })
+    n = self.nexts[n]
+  }
+  let all = lists[0]
+  return if all.isEmpty() { NO_CHILDREN } else { all.freeze() }
+}
+
+fn Parser.document(self): Document {
+  let kids = self.freeze(0)
+  let before = MutList.empty<Node>()
+  let after = MutList.empty<Node>()
+  var root: Element? = None
+  for node in kids {
+    if let Node.Element(e) = node {
+      root = Some(e)
+    } else if root.isNone() {
+      before.push(node)
+    } else {
+      after.push(node)
+    }
+  }
+  return Document {
+    doctype: self.doctype,
+    root: root ?? Element { tag: "html", attributes: NO_ATTRIBUTES, children: NO_CHILDREN },
+    before: before.freeze(),
+    after: after.freeze(),
+  }
+}
+
+// Calls `enter` for each node inside `root` in the page's order, and `leave` for each element after what's inside it. An element `enter` says no to is left
+// at once, with nothing inside it entered.
+fn Parser.walk(self, root: int, enter: mutable fn(int): bool, leave: mutable fn(int)) {
+  self.flushText()
+  var n = self.firsts[root]
+  while n >= 0 {
+    if enter(n) && self.firsts[n] >= 0 {
+      n = self.firsts[n]
+      continue
+    }
+    var m = n
+    n = -1
+    while m >= 0 && m != root {
+      if self.kinds[m] == ELEMENT_NODE { leave(m) }
+      if self.nexts[m] >= 0 {
+        n = self.nexts[m]
+        break
+      }
+      m = self.parents[m]
+    }
+  }
+}
+
+// Elements `sanitize` drops with everything in them, even when they're listed.
+fn dropsAll(id: int): bool {
+  return match id {
+    SCRIPT | STYLE | TEMPLATE | IFRAME | OBJECT | EMBED | APPLET | NOEMBED | NOFRAMES | NOSCRIPT | SVG | MATH | TITLE | HEAD | FRAMESET | FRAME | BASE | LINK
+      | META | HTML | BODY | PARAM => true
+    _ => false
+  }
+}
+
+fn isUrlAttribute(name: string): bool {
+  return match name {
+    "href" | "src" | "action" | "formaction" | "cite" | "poster" | "background" | "longdesc" | "xlink:href" | "codebase" | "data" | "manifest" | "srcset"
+      | "ping" | "dynsrc" | "lowsrc" | "usemap" | "icon" | "profile" | "classid" | "archive" => true
+    _ => false
+  }
+}
+
+// Whether a URL goes to a page or a mail address: `http:`, `https:`, `mailto:` or none. Tabs and line breaks in it are dropped first, and control characters and
+// spaces at its ends, as browsers do, so `java&#9;script:` is still `javascript:`.
+fn safeUrl(url: string, dataImages: bool): bool {
+  var s = url
+  if s.contains("\t") || s.contains("\n") || s.contains("\r") { s = s.replace("\t", "").replace("\n", "").replace("\r", "") }
+  var from = 0
+  while from < s.length && s.byteAt(from) <= 0x20 { from += 1 }
+  let colon = s.indexOf(":", from: from) else { return true }
+  let scheme = s.slice(from, to: colon)
+  if scheme.contains("/") || scheme.contains("?") || scheme.contains("#") { return true }
+  let known = scheme.lower(ascii: true)
+  if known == "http" || known == "https" || known == "mailto" { return true }
+  if dataImages && known == "data" {
+    let rest = s.slice(colon + 1).trimStart(ascii: true).lower(ascii: true)
+    return rest.startsWith("image/") && !rest.startsWith("image/svg")
+  }
+  return false
+}
+
+fn safeSrcset(value: string, dataImages: bool): bool {
+  for candidate in value.split(",") {
+    let url = candidate.trim(ascii: true).words().first() ?? ""
+    if !safeUrl(url, dataImages) { return false }
+  }
+  return true
+}
+
+fn Parser.cleaned(self, allowed: Allowed): string {
+  let out = MutList.empty<string>()
+  let root = self.open[0]
+  self.walk(root, n => {
+    let kind = self.kinds[n]
+    if kind == TEXT_NODE {
+      out.push(__htmlEscape(self.names[n]))
+      return false
+    }
+    if kind != ELEMENT_NODE || self.spaces[n] != IN_HTML || dropsAll(self.ids[n]) { return false }
+    let tag = self.names[n]
+    let names = allowed.tags.get(tag) else { return true }
+    out.push("<${tag}")
+    for a in self.attributes[n] {
+      if a.name.startsWith("on") || !(names.has(a.name) || allowed.everywhere.has(a.name)) { continue }
+      if a.name == "srcset" && !safeSrcset(a.value, allowed.dataImages) { continue }
+      if isUrlAttribute(a.name) && !safeUrl(a.value, allowed.dataImages) { continue }
+      out.push(" ${a.name}=\"${__htmlEscape(a.value)}\"")
+    }
+    out.push(">")
+    let first = self.firsts[n]
+    if (tag == "pre" || tag == "textarea" || tag == "listing") && first >= 0 && self.kinds[first] == TEXT_NODE && self.names[first].startsWith("\n") { out.push("\n") }
+    return true
+  }, n => {
+    if self.spaces[n] != IN_HTML || dropsAll(self.ids[n]) || isVoid(self.names[n]) { return }
+    if allowed.tags.has(self.names[n]) { out.push("</${self.names[n]}>") }
+  })
+  return out.join("")
+}
+
+// Text being laid out for reading, as `html.text` makes it.
+mutable type Reading = {
+  out: MutList<string>,
+  var breaks: int, // line breaks the next text needs before it
+  var space: bool, // whether whitespace came since the last text
+  var trailing: int, // line breaks at the end of what's out
+  var started: bool,
+  var marked: bool, // whether a list item's marker is the last thing out
+  var pre: int, // how many elements that keep whitespace are open
+  lists: MutList<int>, // for each list open, the next item's number, or -1 for none
+  var cells: int, // cells so far in this row
+}
+
+fn Reading.push(self, piece: string) {
+  if self.started && self.breaks > self.trailing {
+    let more = self.breaks - self.trailing
+    self.out.push("\n".repeat(more))
+    self.trailing += more
+  } else if self.space && self.started && self.trailing == 0 {
+    self.out.push(" ")
+  }
+  self.breaks = 0
+  self.space = false
+  self.marked = false
+  self.out.push(piece)
+  self.started = true
+  var ends = 0
+  while ends < piece.length && piece.byteAt(piece.length - 1 - ends) == 0x0A { ends += 1 }
+  self.trailing = if ends == piece.length { self.trailing + ends } else { ends }
+}
+
+fn Reading.words(self, run: string) {
+  if self.pre > 0 {
+    self.push(run)
+    return
+  }
+  var i = 0
+  let n = run.length
+  while i < n {
+    if isWhite(run.byteAt(i)) {
+      self.space = true
+      i += 1
+      continue
+    }
+    let start = i
+    while i < n && !isWhite(run.byteAt(i)) { i += 1 }
+    self.push(run.slice(start, to: i))
+  }
+}
+
+fn Reading.block(self, count: int) {
+  if !self.marked { self.breaks = self.breaks.max(count) }
+}
+
+fn Reading.lineBreak(self) {
+  if !self.started { return }
+  self.breaks = 0
+  self.space = false
+  self.out.push("\n")
+  self.trailing += 1
+}
+
+fn isBlock(id: int): bool {
+  return match id {
+    ADDRESS | ARTICLE | ASIDE | BLOCKQUOTE | BODY | CAPTION | CENTER | DD | DETAILS | DIALOG | DIR | DIV | DL | DT | FIELDSET | FIGCAPTION | FIGURE | FOOTER | FORM
+      | HEADER | HGROUP | HR | LI | MAIN | MENU | NAV | OL | SEARCH | SECTION | SUMMARY | TABLE | TBODY | THEAD | TFOOT | TR | UL | OPTION | FRAMESET => true
+    _ => false
+  }
+}
+
+fn keepsSpace(id: int): bool { return id == PRE || id == LISTING || id == XMP || id == PLAINTEXT || id == TEXTAREA }
+
+fn Parser.readable(self): string {
+  let r = Reading { out: MutList.empty(), breaks: 0, space: false, trailing: 0, started: false, marked: false, pre: 0, lists: MutList.empty(), cells: 0 }
+  self.walk(0, n => {
+    let kind = self.kinds[n]
+    if kind == TEXT_NODE {
+      r.words(self.names[n])
+      return false
+    }
+    if kind != ELEMENT_NODE { return false }
+    let id = self.ids[n]
+    if self.spaces[n] != IN_HTML { return self.names[n] != "style" && self.names[n] != "script" }
+    match id {
+      HEAD | SCRIPT | STYLE | TEMPLATE | TITLE | NOFRAMES | IFRAME => return false
+      BR => {
+        r.lineBreak()
+        return false
+      }
+      P | H1 | H2 | H3 | H4 | H5 | H6 => r.block(2)
+      UL | OL => {
+        r.block(1)
+        r.lists.push(if id == OL { (self.attributeOf(n, "start") ?? "").trim(ascii: true).toInt() ?? 1 } else { -1 })
+      }
+      LI => {
+        r.block(1)
+        let indent = "  ".repeat((r.lists.length - 1).max(0))
+        let number = r.lists.last() ?? -1
+        if number >= 0 { r.lists[r.lists.length - 1] = number + 1 }
+        r.push("${indent}${if number >= 0 { "${number}." } else { "-" }}")
+        r.space = true
+        r.marked = true
+      }
+      TR => {
+        r.block(1)
+        r.cells = 0
+      }
+      TD | TH => {
+        if r.cells > 0 {
+          r.push("\t")
+          r.space = false
+        }
+        r.cells += 1
+      }
+      _ => {
+        if keepsSpace(id) {
+          r.block(1)
+          r.pre += 1
+        } else if isBlock(id) {
+          r.block(1)
+        }
+      }
+    }
+    return true
+  }, n => {
+    if self.spaces[n] != IN_HTML { return }
+    let id = self.ids[n]
+    match id {
+      P | H1 | H2 | H3 | H4 | H5 | H6 => r.block(2)
+      UL | OL => {
+        let _ = r.lists.pop()
+        r.block(1)
+      }
+      _ => {
+        if keepsSpace(id) {
+          r.pre -= 1
+          r.block(1)
+        } else if isBlock(id) {
+          r.block(1)
+        }
+      }
+    }
+  })
+  return r.out.join("").trimEnd(ascii: true)
+}
+
+fn Parser.attributeOf(self, n: int, name: string): string? {
+  for a in self.attributes[n] {
+    if a.name == name { return Some(a.value) }
+  }
+  return None
+}
+
+// Inside `<svg>`, the tags and attributes that keep upper case letters, by their lower case names.
+let SVG_TAG_CASE: Map<string, string> = cased("""
+  altGlyph altGlyphDef altGlyphItem animateColor animateMotion animateTransform clipPath feBlend feColorMatrix feComponentTransfer feComposite
+  feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feImage feMerge
+  feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence foreignObject glyphRef linearGradient radialGradient
+  textPath
+  """)
+
+let SVG_ATTRIBUTE_CASE: Map<string, string> = cased("""
+  attributeName attributeType baseFrequency baseProfile calcMode clipPathUnits diffuseConstant edgeMode filterUnits glyphRef gradientTransform gradientUnits
+  kernelMatrix kernelUnitLength keyPoints keySplines keyTimes lengthAdjust limitingConeAngle markerHeight markerUnits markerWidth maskContentUnits maskUnits
+  numOctaves pathLength patternContentUnits patternTransform patternUnits pointsAtX pointsAtY pointsAtZ preserveAlpha preserveAspectRatio primitiveUnits refX
+  refY repeatCount repeatDur requiredExtensions requiredFeatures specularConstant specularExponent spreadMethod startOffset stdDeviation stitchTiles
+  surfaceScale systemLanguage tableValues targetX targetY textLength viewBox viewTarget xChannelSelector yChannelSelector zoomAndPan
+  """)
+
+fn cased(names: string): Map<string, string> {
+  let m = MutMap.empty<string, string>()
+  for name in names.words() { m.put(name.lower(ascii: true), name) }
+  return m.freeze()
+}
+
+let SVG_IDS: Map<string, int> = Map.empty().put("foreignobject", SVG_FOREIGNOBJECT).put("desc", SVG_DESC).put("title", SVG_TITLE)
+
+let MATH_IDS: Map<string, int> = Map.empty().put("mi", MATH_MI).put("mo", MATH_MO).put("mn", MATH_MN).put("ms", MATH_MS).put("mtext", MATH_MTEXT)
+  .put("annotation-xml", MATH_ANNOTATION_XML)
+
+// Numbers for the tags the tree builder has rules for. Anything else is 0, as is any element inside `<svg>` or `<math>` but the ones numbered after `XMP`.
+let A = 1
+let ADDRESS = 2
+let APPLET = 3
+let AREA = 4
+let ARTICLE = 5
+let ASIDE = 6
+let B = 7
+let BASE = 8
+let BASEFONT = 9
+let BGSOUND = 10
+let BIG = 11
+let BLOCKQUOTE = 12
+let BODY = 13
+let BR = 14
+let BUTTON = 15
+let CAPTION = 16
+let CENTER = 17
+let CODE = 18
+let COL = 19
+let COLGROUP = 20
+let DD = 21
+let DETAILS = 22
+let DIALOG = 23
+let DIR = 24
+let DIV = 25
+let DL = 26
+let DT = 27
+let EM = 28
+let EMBED = 29
+let FIELDSET = 30
+let FIGCAPTION = 31
+let FIGURE = 32
+let FONT = 33
+let FOOTER = 34
+let FORM = 35
+let FRAME = 36
+let FRAMESET = 37
+let H1 = 38
+let H2 = 39
+let H3 = 40
+let H4 = 41
+let H5 = 42
+let H6 = 43
+let HEAD = 44
+let HEADER = 45
+let HGROUP = 46
+let HR = 47
+let HTML = 48
+let I = 49
+let IFRAME = 50
+let IMAGE = 51
+let IMG = 52
+let INPUT = 53
+let KEYGEN = 54
+let LI = 55
+let LINK = 56
+let LISTING = 57
+let MAIN = 58
+let MARQUEE = 59
+let MATH = 60
+let MENU = 61
+let META = 62
+let NAV = 63
+let NOBR = 64
+let NOEMBED = 65
+let NOFRAMES = 66
+let NOSCRIPT = 67
+let OBJECT = 68
+let OL = 69
+let OPTGROUP = 70
+let OPTION = 71
+let P = 72
+let PARAM = 73
+let PLAINTEXT = 74
+let PRE = 75
+let RB = 76
+let RP = 77
+let RT = 78
+let RTC = 79
+let RUBY = 80
+let S = 81
+let SCRIPT = 82
+let SEARCH = 83
+let SECTION = 84
+let SELECT = 85
+let SMALL = 86
+let SOURCE = 87
+let SPAN = 88
+let STRIKE = 89
+let STRONG = 90
+let STYLE = 91
+let SUB = 92
+let SUMMARY = 93
+let SUP = 94
+let SVG = 95
+let TABLE = 96
+let TBODY = 97
+let TD = 98
+let TEMPLATE = 99
+let TEXTAREA = 100
+let TFOOT = 101
+let TH = 102
+let THEAD = 103
+let TITLE = 104
+let TR = 105
+let TRACK = 106
+let TT = 107
+let U = 108
+let UL = 109
+let VAR = 110
+let WBR = 111
+let XMP = 112
+let SVG_FOREIGNOBJECT = 113
+let SVG_DESC = 114
+let SVG_TITLE = 115
+let MATH_MI = 116
+let MATH_MO = 117
+let MATH_MN = 118
+let MATH_MS = 119
+let MATH_MTEXT = 120
+let MATH_ANNOTATION_XML = 121
+
+// What each number above is for, as an HTML tag.
+let TAG_NAMES = "a address applet area article aside b base basefont bgsound big blockquote body br button caption center code col colgroup dd details dialog dir div dl dt em embed fieldset figcaption figure font footer form frame frameset h1 h2 h3 h4 h5 h6 head header hgroup hr html i iframe image img input keygen li link listing main marquee math menu meta nav nobr noembed noframes noscript object ol optgroup option p param plaintext pre rb rp rt rtc ruby s script search section select small source span strike strong style sub summary sup svg table tbody td template textarea tfoot th thead title tr track tt u ul var wbr xmp"
+
+// The named character references, as the WHATWG lists them: `name=code` for one that needs its `;`, `name!code` for one that works without too, and `.` between the codes of one that stands for two characters.
+let ENTITY_TABLE = """
+  AElig!C6 AMP!26 Aacute!C1 Abreve=102 Acirc!C2 Acy=410 Afr=1D504 Agrave!C0 Alpha=391 Amacr=100 And=2A53 Aogon=104 Aopf=1D538 ApplyFunction=2061
+  Aring!C5 Ascr=1D49C Assign=2254 Atilde!C3 Auml!C4 Backslash=2216 Barv=2AE7 Barwed=2306 Bcy=411 Because=2235 Bernoullis=212C Beta=392 Bfr=1D505
+  Bopf=1D539 Breve=2D8 Bscr=212C Bumpeq=224E CHcy=427 COPY!A9 Cacute=106 Cap=22D2 CapitalDifferentialD=2145 Cayleys=212D Ccaron=10C Ccedil!C7 Ccirc=108
+  Cconint=2230 Cdot=10A Cedilla=B8 CenterDot=B7 Cfr=212D Chi=3A7 CircleDot=2299 CircleMinus=2296 CirclePlus=2295 CircleTimes=2297
+  ClockwiseContourIntegral=2232 CloseCurlyDoubleQuote=201D CloseCurlyQuote=2019 Colon=2237 Colone=2A74 Congruent=2261 Conint=222F ContourIntegral=222E
+  Copf=2102 Coproduct=2210 CounterClockwiseContourIntegral=2233 Cross=2A2F Cscr=1D49E Cup=22D3 CupCap=224D DD=2145 DDotrahd=2911 DJcy=402 DScy=405
+  DZcy=40F Dagger=2021 Darr=21A1 Dashv=2AE4 Dcaron=10E Dcy=414 Del=2207 Delta=394 Dfr=1D507 DiacriticalAcute=B4 DiacriticalDot=2D9
+  DiacriticalDoubleAcute=2DD DiacriticalGrave=60 DiacriticalTilde=2DC Diamond=22C4 DifferentialD=2146 Dopf=1D53B Dot=A8 DotDot=20DC DotEqual=2250
+  DoubleContourIntegral=222F DoubleDot=A8 DoubleDownArrow=21D3 DoubleLeftArrow=21D0 DoubleLeftRightArrow=21D4 DoubleLeftTee=2AE4
+  DoubleLongLeftArrow=27F8 DoubleLongLeftRightArrow=27FA DoubleLongRightArrow=27F9 DoubleRightArrow=21D2 DoubleRightTee=22A8 DoubleUpArrow=21D1
+  DoubleUpDownArrow=21D5 DoubleVerticalBar=2225 DownArrow=2193 DownArrowBar=2913 DownArrowUpArrow=21F5 DownBreve=311 DownLeftRightVector=2950
+  DownLeftTeeVector=295E DownLeftVector=21BD DownLeftVectorBar=2956 DownRightTeeVector=295F DownRightVector=21C1 DownRightVectorBar=2957 DownTee=22A4
+  DownTeeArrow=21A7 Downarrow=21D3 Dscr=1D49F Dstrok=110 ENG=14A ETH!D0 Eacute!C9 Ecaron=11A Ecirc!CA Ecy=42D Edot=116 Efr=1D508 Egrave!C8 Element=2208
+  Emacr=112 EmptySmallSquare=25FB EmptyVerySmallSquare=25AB Eogon=118 Eopf=1D53C Epsilon=395 Equal=2A75 EqualTilde=2242 Equilibrium=21CC Escr=2130
+  Esim=2A73 Eta=397 Euml!CB Exists=2203 ExponentialE=2147 Fcy=424 Ffr=1D509 FilledSmallSquare=25FC FilledVerySmallSquare=25AA Fopf=1D53D ForAll=2200
+  Fouriertrf=2131 Fscr=2131 GJcy=403 GT!3E Gamma=393 Gammad=3DC Gbreve=11E Gcedil=122 Gcirc=11C Gcy=413 Gdot=120 Gfr=1D50A Gg=22D9 Gopf=1D53E
+  GreaterEqual=2265 GreaterEqualLess=22DB GreaterFullEqual=2267 GreaterGreater=2AA2 GreaterLess=2277 GreaterSlantEqual=2A7E GreaterTilde=2273 Gscr=1D4A2
+  Gt=226B HARDcy=42A Hacek=2C7 Hat=5E Hcirc=124 Hfr=210C HilbertSpace=210B Hopf=210D HorizontalLine=2500 Hscr=210B Hstrok=126 HumpDownHump=224E
+  HumpEqual=224F IEcy=415 IJlig=132 IOcy=401 Iacute!CD Icirc!CE Icy=418 Idot=130 Ifr=2111 Igrave!CC Im=2111 Imacr=12A ImaginaryI=2148 Implies=21D2
+  Int=222C Integral=222B Intersection=22C2 InvisibleComma=2063 InvisibleTimes=2062 Iogon=12E Iopf=1D540 Iota=399 Iscr=2110 Itilde=128 Iukcy=406 Iuml!CF
+  Jcirc=134 Jcy=419 Jfr=1D50D Jopf=1D541 Jscr=1D4A5 Jsercy=408 Jukcy=404 KHcy=425 KJcy=40C Kappa=39A Kcedil=136 Kcy=41A Kfr=1D50E Kopf=1D542 Kscr=1D4A6
+  LJcy=409 LT!3C Lacute=139 Lambda=39B Lang=27EA Laplacetrf=2112 Larr=219E Lcaron=13D Lcedil=13B Lcy=41B LeftAngleBracket=27E8 LeftArrow=2190
+  LeftArrowBar=21E4 LeftArrowRightArrow=21C6 LeftCeiling=2308 LeftDoubleBracket=27E6 LeftDownTeeVector=2961 LeftDownVector=21C3 LeftDownVectorBar=2959
+  LeftFloor=230A LeftRightArrow=2194 LeftRightVector=294E LeftTee=22A3 LeftTeeArrow=21A4 LeftTeeVector=295A LeftTriangle=22B2 LeftTriangleBar=29CF
+  LeftTriangleEqual=22B4 LeftUpDownVector=2951 LeftUpTeeVector=2960 LeftUpVector=21BF LeftUpVectorBar=2958 LeftVector=21BC LeftVectorBar=2952
+  Leftarrow=21D0 Leftrightarrow=21D4 LessEqualGreater=22DA LessFullEqual=2266 LessGreater=2276 LessLess=2AA1 LessSlantEqual=2A7D LessTilde=2272
+  Lfr=1D50F Ll=22D8 Lleftarrow=21DA Lmidot=13F LongLeftArrow=27F5 LongLeftRightArrow=27F7 LongRightArrow=27F6 Longleftarrow=27F8 Longleftrightarrow=27FA
+  Longrightarrow=27F9 Lopf=1D543 LowerLeftArrow=2199 LowerRightArrow=2198 Lscr=2112 Lsh=21B0 Lstrok=141 Lt=226A Map=2905 Mcy=41C MediumSpace=205F
+  Mellintrf=2133 Mfr=1D510 MinusPlus=2213 Mopf=1D544 Mscr=2133 Mu=39C NJcy=40A Nacute=143 Ncaron=147 Ncedil=145 Ncy=41D NegativeMediumSpace=200B
+  NegativeThickSpace=200B NegativeThinSpace=200B NegativeVeryThinSpace=200B NestedGreaterGreater=226B NestedLessLess=226A NewLine=A Nfr=1D511
+  NoBreak=2060 NonBreakingSpace=A0 Nopf=2115 Not=2AEC NotCongruent=2262 NotCupCap=226D NotDoubleVerticalBar=2226 NotElement=2209 NotEqual=2260
+  NotEqualTilde=2242.338 NotExists=2204 NotGreater=226F NotGreaterEqual=2271 NotGreaterFullEqual=2267.338 NotGreaterGreater=226B.338 NotGreaterLess=2279
+  NotGreaterSlantEqual=2A7E.338 NotGreaterTilde=2275 NotHumpDownHump=224E.338 NotHumpEqual=224F.338 NotLeftTriangle=22EA NotLeftTriangleBar=29CF.338
+  NotLeftTriangleEqual=22EC NotLess=226E NotLessEqual=2270 NotLessGreater=2278 NotLessLess=226A.338 NotLessSlantEqual=2A7D.338 NotLessTilde=2274
+  NotNestedGreaterGreater=2AA2.338 NotNestedLessLess=2AA1.338 NotPrecedes=2280 NotPrecedesEqual=2AAF.338 NotPrecedesSlantEqual=22E0
+  NotReverseElement=220C NotRightTriangle=22EB NotRightTriangleBar=29D0.338 NotRightTriangleEqual=22ED NotSquareSubset=228F.338
+  NotSquareSubsetEqual=22E2 NotSquareSuperset=2290.338 NotSquareSupersetEqual=22E3 NotSubset=2282.20D2 NotSubsetEqual=2288 NotSucceeds=2281
+  NotSucceedsEqual=2AB0.338 NotSucceedsSlantEqual=22E1 NotSucceedsTilde=227F.338 NotSuperset=2283.20D2 NotSupersetEqual=2289 NotTilde=2241
+  NotTildeEqual=2244 NotTildeFullEqual=2247 NotTildeTilde=2249 NotVerticalBar=2224 Nscr=1D4A9 Ntilde!D1 Nu=39D OElig=152 Oacute!D3 Ocirc!D4 Ocy=41E
+  Odblac=150 Ofr=1D512 Ograve!D2 Omacr=14C Omega=3A9 Omicron=39F Oopf=1D546 OpenCurlyDoubleQuote=201C OpenCurlyQuote=2018 Or=2A54 Oscr=1D4AA Oslash!D8
+  Otilde!D5 Otimes=2A37 Ouml!D6 OverBar=203E OverBrace=23DE OverBracket=23B4 OverParenthesis=23DC PartialD=2202 Pcy=41F Pfr=1D513 Phi=3A6 Pi=3A0
+  PlusMinus=B1 Poincareplane=210C Popf=2119 Pr=2ABB Precedes=227A PrecedesEqual=2AAF PrecedesSlantEqual=227C PrecedesTilde=227E Prime=2033 Product=220F
+  Proportion=2237 Proportional=221D Pscr=1D4AB Psi=3A8 QUOT!22 Qfr=1D514 Qopf=211A Qscr=1D4AC RBarr=2910 REG!AE Racute=154 Rang=27EB Rarr=21A0
+  Rarrtl=2916 Rcaron=158 Rcedil=156 Rcy=420 Re=211C ReverseElement=220B ReverseEquilibrium=21CB ReverseUpEquilibrium=296F Rfr=211C Rho=3A1
+  RightAngleBracket=27E9 RightArrow=2192 RightArrowBar=21E5 RightArrowLeftArrow=21C4 RightCeiling=2309 RightDoubleBracket=27E7 RightDownTeeVector=295D
+  RightDownVector=21C2 RightDownVectorBar=2955 RightFloor=230B RightTee=22A2 RightTeeArrow=21A6 RightTeeVector=295B RightTriangle=22B3
+  RightTriangleBar=29D0 RightTriangleEqual=22B5 RightUpDownVector=294F RightUpTeeVector=295C RightUpVector=21BE RightUpVectorBar=2954 RightVector=21C0
+  RightVectorBar=2953 Rightarrow=21D2 Ropf=211D RoundImplies=2970 Rrightarrow=21DB Rscr=211B Rsh=21B1 RuleDelayed=29F4 SHCHcy=429 SHcy=428 SOFTcy=42C
+  Sacute=15A Sc=2ABC Scaron=160 Scedil=15E Scirc=15C Scy=421 Sfr=1D516 ShortDownArrow=2193 ShortLeftArrow=2190 ShortRightArrow=2192 ShortUpArrow=2191
+  Sigma=3A3 SmallCircle=2218 Sopf=1D54A Sqrt=221A Square=25A1 SquareIntersection=2293 SquareSubset=228F SquareSubsetEqual=2291 SquareSuperset=2290
+  SquareSupersetEqual=2292 SquareUnion=2294 Sscr=1D4AE Star=22C6 Sub=22D0 Subset=22D0 SubsetEqual=2286 Succeeds=227B SucceedsEqual=2AB0
+  SucceedsSlantEqual=227D SucceedsTilde=227F SuchThat=220B Sum=2211 Sup=22D1 Superset=2283 SupersetEqual=2287 Supset=22D1 THORN!DE TRADE=2122 TSHcy=40B
+  TScy=426 Tab=9 Tau=3A4 Tcaron=164 Tcedil=162 Tcy=422 Tfr=1D517 Therefore=2234 Theta=398 ThickSpace=205F.200A ThinSpace=2009 Tilde=223C TildeEqual=2243
+  TildeFullEqual=2245 TildeTilde=2248 Topf=1D54B TripleDot=20DB Tscr=1D4AF Tstrok=166 Uacute!DA Uarr=219F Uarrocir=2949 Ubrcy=40E Ubreve=16C Ucirc!DB
+  Ucy=423 Udblac=170 Ufr=1D518 Ugrave!D9 Umacr=16A UnderBar=5F UnderBrace=23DF UnderBracket=23B5 UnderParenthesis=23DD Union=22C3 UnionPlus=228E
+  Uogon=172 Uopf=1D54C UpArrow=2191 UpArrowBar=2912 UpArrowDownArrow=21C5 UpDownArrow=2195 UpEquilibrium=296E UpTee=22A5 UpTeeArrow=21A5 Uparrow=21D1
+  Updownarrow=21D5 UpperLeftArrow=2196 UpperRightArrow=2197 Upsi=3D2 Upsilon=3A5 Uring=16E Uscr=1D4B0 Utilde=168 Uuml!DC VDash=22AB Vbar=2AEB Vcy=412
+  Vdash=22A9 Vdashl=2AE6 Vee=22C1 Verbar=2016 Vert=2016 VerticalBar=2223 VerticalLine=7C VerticalSeparator=2758 VerticalTilde=2240 VeryThinSpace=200A
+  Vfr=1D519 Vopf=1D54D Vscr=1D4B1 Vvdash=22AA Wcirc=174 Wedge=22C0 Wfr=1D51A Wopf=1D54E Wscr=1D4B2 Xfr=1D51B Xi=39E Xopf=1D54F Xscr=1D4B3 YAcy=42F
+  YIcy=407 YUcy=42E Yacute!DD Ycirc=176 Ycy=42B Yfr=1D51C Yopf=1D550 Yscr=1D4B4 Yuml=178 ZHcy=416 Zacute=179 Zcaron=17D Zcy=417 Zdot=17B
+  ZeroWidthSpace=200B Zeta=396 Zfr=2128 Zopf=2124 Zscr=1D4B5 aacute!E1 abreve=103 ac=223E acE=223E.333 acd=223F acirc!E2 acute!B4 acy=430 aelig!E6
+  af=2061 afr=1D51E agrave!E0 alefsym=2135 aleph=2135 alpha=3B1 amacr=101 amalg=2A3F amp!26 and=2227 andand=2A55 andd=2A5C andslope=2A58 andv=2A5A
+  ang=2220 ange=29A4 angle=2220 angmsd=2221 angmsdaa=29A8 angmsdab=29A9 angmsdac=29AA angmsdad=29AB angmsdae=29AC angmsdaf=29AD angmsdag=29AE
+  angmsdah=29AF angrt=221F angrtvb=22BE angrtvbd=299D angsph=2222 angst=C5 angzarr=237C aogon=105 aopf=1D552 ap=2248 apE=2A70 apacir=2A6F ape=224A
+  apid=224B apos=27 approx=2248 approxeq=224A aring!E5 ascr=1D4B6 ast=2A asymp=2248 asympeq=224D atilde!E3 auml!E4 awconint=2233 awint=2A11 bNot=2AED
+  backcong=224C backepsilon=3F6 backprime=2035 backsim=223D backsimeq=22CD barvee=22BD barwed=2305 barwedge=2305 bbrk=23B5 bbrktbrk=23B6 bcong=224C
+  bcy=431 bdquo=201E becaus=2235 because=2235 bemptyv=29B0 bepsi=3F6 bernou=212C beta=3B2 beth=2136 between=226C bfr=1D51F bigcap=22C2 bigcirc=25EF
+  bigcup=22C3 bigodot=2A00 bigoplus=2A01 bigotimes=2A02 bigsqcup=2A06 bigstar=2605 bigtriangledown=25BD bigtriangleup=25B3 biguplus=2A04 bigvee=22C1
+  bigwedge=22C0 bkarow=290D blacklozenge=29EB blacksquare=25AA blacktriangle=25B4 blacktriangledown=25BE blacktriangleleft=25C2 blacktriangleright=25B8
+  blank=2423 blk12=2592 blk14=2591 blk34=2593 block=2588 bne=3D.20E5 bnequiv=2261.20E5 bnot=2310 bopf=1D553 bot=22A5 bottom=22A5 bowtie=22C8 boxDL=2557
+  boxDR=2554 boxDl=2556 boxDr=2553 boxH=2550 boxHD=2566 boxHU=2569 boxHd=2564 boxHu=2567 boxUL=255D boxUR=255A boxUl=255C boxUr=2559 boxV=2551
+  boxVH=256C boxVL=2563 boxVR=2560 boxVh=256B boxVl=2562 boxVr=255F boxbox=29C9 boxdL=2555 boxdR=2552 boxdl=2510 boxdr=250C boxh=2500 boxhD=2565
+  boxhU=2568 boxhd=252C boxhu=2534 boxminus=229F boxplus=229E boxtimes=22A0 boxuL=255B boxuR=2558 boxul=2518 boxur=2514 boxv=2502 boxvH=256A boxvL=2561
+  boxvR=255E boxvh=253C boxvl=2524 boxvr=251C bprime=2035 breve=2D8 brvbar!A6 bscr=1D4B7 bsemi=204F bsim=223D bsime=22CD bsol=5C bsolb=29C5
+  bsolhsub=27C8 bull=2022 bullet=2022 bump=224E bumpE=2AAE bumpe=224F bumpeq=224F cacute=107 cap=2229 capand=2A44 capbrcup=2A49 capcap=2A4B capcup=2A47
+  capdot=2A40 caps=2229.FE00 caret=2041 caron=2C7 ccaps=2A4D ccaron=10D ccedil!E7 ccirc=109 ccups=2A4C ccupssm=2A50 cdot=10B cedil!B8 cemptyv=29B2
+  cent!A2 centerdot=B7 cfr=1D520 chcy=447 check=2713 checkmark=2713 chi=3C7 cir=25CB cirE=29C3 circ=2C6 circeq=2257 circlearrowleft=21BA
+  circlearrowright=21BB circledR=AE circledS=24C8 circledast=229B circledcirc=229A circleddash=229D cire=2257 cirfnint=2A10 cirmid=2AEF cirscir=29C2
+  clubs=2663 clubsuit=2663 colon=3A colone=2254 coloneq=2254 comma=2C commat=40 comp=2201 compfn=2218 complement=2201 complexes=2102 cong=2245
+  congdot=2A6D conint=222E copf=1D554 coprod=2210 copy!A9 copysr=2117 crarr=21B5 cross=2717 cscr=1D4B8 csub=2ACF csube=2AD1 csup=2AD0 csupe=2AD2
+  ctdot=22EF cudarrl=2938 cudarrr=2935 cuepr=22DE cuesc=22DF cularr=21B6 cularrp=293D cup=222A cupbrcap=2A48 cupcap=2A46 cupcup=2A4A cupdot=228D
+  cupor=2A45 cups=222A.FE00 curarr=21B7 curarrm=293C curlyeqprec=22DE curlyeqsucc=22DF curlyvee=22CE curlywedge=22CF curren!A4 curvearrowleft=21B6
+  curvearrowright=21B7 cuvee=22CE cuwed=22CF cwconint=2232 cwint=2231 cylcty=232D dArr=21D3 dHar=2965 dagger=2020 daleth=2138 darr=2193 dash=2010
+  dashv=22A3 dbkarow=290F dblac=2DD dcaron=10F dcy=434 dd=2146 ddagger=2021 ddarr=21CA ddotseq=2A77 deg!B0 delta=3B4 demptyv=29B1 dfisht=297F dfr=1D521
+  dharl=21C3 dharr=21C2 diam=22C4 diamond=22C4 diamondsuit=2666 diams=2666 die=A8 digamma=3DD disin=22F2 div=F7 divide!F7 divideontimes=22C7 divonx=22C7
+  djcy=452 dlcorn=231E dlcrop=230D dollar=24 dopf=1D555 dot=2D9 doteq=2250 doteqdot=2251 dotminus=2238 dotplus=2214 dotsquare=22A1 doublebarwedge=2306
+  downarrow=2193 downdownarrows=21CA downharpoonleft=21C3 downharpoonright=21C2 drbkarow=2910 drcorn=231F drcrop=230C dscr=1D4B9 dscy=455 dsol=29F6
+  dstrok=111 dtdot=22F1 dtri=25BF dtrif=25BE duarr=21F5 duhar=296F dwangle=29A6 dzcy=45F dzigrarr=27FF eDDot=2A77 eDot=2251 eacute!E9 easter=2A6E
+  ecaron=11B ecir=2256 ecirc!EA ecolon=2255 ecy=44D edot=117 ee=2147 efDot=2252 efr=1D522 eg=2A9A egrave!E8 egs=2A96 egsdot=2A98 el=2A99 elinters=23E7
+  ell=2113 els=2A95 elsdot=2A97 emacr=113 empty=2205 emptyset=2205 emptyv=2205 emsp=2003 emsp13=2004 emsp14=2005 eng=14B ensp=2002 eogon=119 eopf=1D556
+  epar=22D5 eparsl=29E3 eplus=2A71 epsi=3B5 epsilon=3B5 epsiv=3F5 eqcirc=2256 eqcolon=2255 eqsim=2242 eqslantgtr=2A96 eqslantless=2A95 equals=3D
+  equest=225F equiv=2261 equivDD=2A78 eqvparsl=29E5 erDot=2253 erarr=2971 escr=212F esdot=2250 esim=2242 eta=3B7 eth!F0 euml!EB euro=20AC excl=21
+  exist=2203 expectation=2130 exponentiale=2147 fallingdotseq=2252 fcy=444 female=2640 ffilig=FB03 fflig=FB00 ffllig=FB04 ffr=1D523 filig=FB01
+  fjlig=66.6A flat=266D fllig=FB02 fltns=25B1 fnof=192 fopf=1D557 forall=2200 fork=22D4 forkv=2AD9 fpartint=2A0D frac12!BD frac13=2153 frac14!BC
+  frac15=2155 frac16=2159 frac18=215B frac23=2154 frac25=2156 frac34!BE frac35=2157 frac38=215C frac45=2158 frac56=215A frac58=215D frac78=215E
+  frasl=2044 frown=2322 fscr=1D4BB gE=2267 gEl=2A8C gacute=1F5 gamma=3B3 gammad=3DD gap=2A86 gbreve=11F gcirc=11D gcy=433 gdot=121 ge=2265 gel=22DB
+  geq=2265 geqq=2267 geqslant=2A7E ges=2A7E gescc=2AA9 gesdot=2A80 gesdoto=2A82 gesdotol=2A84 gesl=22DB.FE00 gesles=2A94 gfr=1D524 gg=226B ggg=22D9
+  gimel=2137 gjcy=453 gl=2277 glE=2A92 gla=2AA5 glj=2AA4 gnE=2269 gnap=2A8A gnapprox=2A8A gne=2A88 gneq=2A88 gneqq=2269 gnsim=22E7 gopf=1D558 grave=60
+  gscr=210A gsim=2273 gsime=2A8E gsiml=2A90 gt!3E gtcc=2AA7 gtcir=2A7A gtdot=22D7 gtlPar=2995 gtquest=2A7C gtrapprox=2A86 gtrarr=2978 gtrdot=22D7
+  gtreqless=22DB gtreqqless=2A8C gtrless=2277 gtrsim=2273 gvertneqq=2269.FE00 gvnE=2269.FE00 hArr=21D4 hairsp=200A half=BD hamilt=210B hardcy=44A
+  harr=2194 harrcir=2948 harrw=21AD hbar=210F hcirc=125 hearts=2665 heartsuit=2665 hellip=2026 hercon=22B9 hfr=1D525 hksearow=2925 hkswarow=2926
+  hoarr=21FF homtht=223B hookleftarrow=21A9 hookrightarrow=21AA hopf=1D559 horbar=2015 hscr=1D4BD hslash=210F hstrok=127 hybull=2043 hyphen=2010
+  iacute!ED ic=2063 icirc!EE icy=438 iecy=435 iexcl!A1 iff=21D4 ifr=1D526 igrave!EC ii=2148 iiiint=2A0C iiint=222D iinfin=29DC iiota=2129 ijlig=133
+  imacr=12B image=2111 imagline=2110 imagpart=2111 imath=131 imof=22B7 imped=1B5 in=2208 incare=2105 infin=221E infintie=29DD inodot=131 int=222B
+  intcal=22BA integers=2124 intercal=22BA intlarhk=2A17 intprod=2A3C iocy=451 iogon=12F iopf=1D55A iota=3B9 iprod=2A3C iquest!BF iscr=1D4BE isin=2208
+  isinE=22F9 isindot=22F5 isins=22F4 isinsv=22F3 isinv=2208 it=2062 itilde=129 iukcy=456 iuml!EF jcirc=135 jcy=439 jfr=1D527 jmath=237 jopf=1D55B
+  jscr=1D4BF jsercy=458 jukcy=454 kappa=3BA kappav=3F0 kcedil=137 kcy=43A kfr=1D528 kgreen=138 khcy=445 kjcy=45C kopf=1D55C kscr=1D4C0 lAarr=21DA
+  lArr=21D0 lAtail=291B lBarr=290E lE=2266 lEg=2A8B lHar=2962 lacute=13A laemptyv=29B4 lagran=2112 lambda=3BB lang=27E8 langd=2991 langle=27E8 lap=2A85
+  laquo!AB larr=2190 larrb=21E4 larrbfs=291F larrfs=291D larrhk=21A9 larrlp=21AB larrpl=2939 larrsim=2973 larrtl=21A2 lat=2AAB latail=2919 late=2AAD
+  lates=2AAD.FE00 lbarr=290C lbbrk=2772 lbrace=7B lbrack=5B lbrke=298B lbrksld=298F lbrkslu=298D lcaron=13E lcedil=13C lceil=2308 lcub=7B lcy=43B
+  ldca=2936 ldquo=201C ldquor=201E ldrdhar=2967 ldrushar=294B ldsh=21B2 le=2264 leftarrow=2190 leftarrowtail=21A2 leftharpoondown=21BD
+  leftharpoonup=21BC leftleftarrows=21C7 leftrightarrow=2194 leftrightarrows=21C6 leftrightharpoons=21CB leftrightsquigarrow=21AD leftthreetimes=22CB
+  leg=22DA leq=2264 leqq=2266 leqslant=2A7D les=2A7D lescc=2AA8 lesdot=2A7F lesdoto=2A81 lesdotor=2A83 lesg=22DA.FE00 lesges=2A93 lessapprox=2A85
+  lessdot=22D6 lesseqgtr=22DA lesseqqgtr=2A8B lessgtr=2276 lesssim=2272 lfisht=297C lfloor=230A lfr=1D529 lg=2276 lgE=2A91 lhard=21BD lharu=21BC
+  lharul=296A lhblk=2584 ljcy=459 ll=226A llarr=21C7 llcorner=231E llhard=296B lltri=25FA lmidot=140 lmoust=23B0 lmoustache=23B0 lnE=2268 lnap=2A89
+  lnapprox=2A89 lne=2A87 lneq=2A87 lneqq=2268 lnsim=22E6 loang=27EC loarr=21FD lobrk=27E6 longleftarrow=27F5 longleftrightarrow=27F7 longmapsto=27FC
+  longrightarrow=27F6 looparrowleft=21AB looparrowright=21AC lopar=2985 lopf=1D55D loplus=2A2D lotimes=2A34 lowast=2217 lowbar=5F loz=25CA lozenge=25CA
+  lozf=29EB lpar=28 lparlt=2993 lrarr=21C6 lrcorner=231F lrhar=21CB lrhard=296D lrm=200E lrtri=22BF lsaquo=2039 lscr=1D4C1 lsh=21B0 lsim=2272 lsime=2A8D
+  lsimg=2A8F lsqb=5B lsquo=2018 lsquor=201A lstrok=142 lt!3C ltcc=2AA6 ltcir=2A79 ltdot=22D6 lthree=22CB ltimes=22C9 ltlarr=2976 ltquest=2A7B
+  ltrPar=2996 ltri=25C3 ltrie=22B4 ltrif=25C2 lurdshar=294A luruhar=2966 lvertneqq=2268.FE00 lvnE=2268.FE00 mDDot=223A macr!AF male=2642 malt=2720
+  maltese=2720 map=21A6 mapsto=21A6 mapstodown=21A7 mapstoleft=21A4 mapstoup=21A5 marker=25AE mcomma=2A29 mcy=43C mdash=2014 measuredangle=2221
+  mfr=1D52A mho=2127 micro!B5 mid=2223 midast=2A midcir=2AF0 middot!B7 minus=2212 minusb=229F minusd=2238 minusdu=2A2A mlcp=2ADB mldr=2026 mnplus=2213
+  models=22A7 mopf=1D55E mp=2213 mscr=1D4C2 mstpos=223E mu=3BC multimap=22B8 mumap=22B8 nGg=22D9.338 nGt=226B.20D2 nGtv=226B.338 nLeftarrow=21CD
+  nLeftrightarrow=21CE nLl=22D8.338 nLt=226A.20D2 nLtv=226A.338 nRightarrow=21CF nVDash=22AF nVdash=22AE nabla=2207 nacute=144 nang=2220.20D2 nap=2249
+  napE=2A70.338 napid=224B.338 napos=149 napprox=2249 natur=266E natural=266E naturals=2115 nbsp!A0 nbump=224E.338 nbumpe=224F.338 ncap=2A43 ncaron=148
+  ncedil=146 ncong=2247 ncongdot=2A6D.338 ncup=2A42 ncy=43D ndash=2013 ne=2260 neArr=21D7 nearhk=2924 nearr=2197 nearrow=2197 nedot=2250.338 nequiv=2262
+  nesear=2928 nesim=2242.338 nexist=2204 nexists=2204 nfr=1D52B ngE=2267.338 nge=2271 ngeq=2271 ngeqq=2267.338 ngeqslant=2A7E.338 nges=2A7E.338
+  ngsim=2275 ngt=226F ngtr=226F nhArr=21CE nharr=21AE nhpar=2AF2 ni=220B nis=22FC nisd=22FA niv=220B njcy=45A nlArr=21CD nlE=2266.338 nlarr=219A
+  nldr=2025 nle=2270 nleftarrow=219A nleftrightarrow=21AE nleq=2270 nleqq=2266.338 nleqslant=2A7D.338 nles=2A7D.338 nless=226E nlsim=2274 nlt=226E
+  nltri=22EA nltrie=22EC nmid=2224 nopf=1D55F not!AC notin=2209 notinE=22F9.338 notindot=22F5.338 notinva=2209 notinvb=22F7 notinvc=22F6 notni=220C
+  notniva=220C notnivb=22FE notnivc=22FD npar=2226 nparallel=2226 nparsl=2AFD.20E5 npart=2202.338 npolint=2A14 npr=2280 nprcue=22E0 npre=2AAF.338
+  nprec=2280 npreceq=2AAF.338 nrArr=21CF nrarr=219B nrarrc=2933.338 nrarrw=219D.338 nrightarrow=219B nrtri=22EB nrtrie=22ED nsc=2281 nsccue=22E1
+  nsce=2AB0.338 nscr=1D4C3 nshortmid=2224 nshortparallel=2226 nsim=2241 nsime=2244 nsimeq=2244 nsmid=2224 nspar=2226 nsqsube=22E2 nsqsupe=22E3 nsub=2284
+  nsubE=2AC5.338 nsube=2288 nsubset=2282.20D2 nsubseteq=2288 nsubseteqq=2AC5.338 nsucc=2281 nsucceq=2AB0.338 nsup=2285 nsupE=2AC6.338 nsupe=2289
+  nsupset=2283.20D2 nsupseteq=2289 nsupseteqq=2AC6.338 ntgl=2279 ntilde!F1 ntlg=2278 ntriangleleft=22EA ntrianglelefteq=22EC ntriangleright=22EB
+  ntrianglerighteq=22ED nu=3BD num=23 numero=2116 numsp=2007 nvDash=22AD nvHarr=2904 nvap=224D.20D2 nvdash=22AC nvge=2265.20D2 nvgt=3E.20D2 nvinfin=29DE
+  nvlArr=2902 nvle=2264.20D2 nvlt=3C.20D2 nvltrie=22B4.20D2 nvrArr=2903 nvrtrie=22B5.20D2 nvsim=223C.20D2 nwArr=21D6 nwarhk=2923 nwarr=2196 nwarrow=2196
+  nwnear=2927 oS=24C8 oacute!F3 oast=229B ocir=229A ocirc!F4 ocy=43E odash=229D odblac=151 odiv=2A38 odot=2299 odsold=29BC oelig=153 ofcir=29BF
+  ofr=1D52C ogon=2DB ograve!F2 ogt=29C1 ohbar=29B5 ohm=3A9 oint=222E olarr=21BA olcir=29BE olcross=29BB oline=203E olt=29C0 omacr=14D omega=3C9
+  omicron=3BF omid=29B6 ominus=2296 oopf=1D560 opar=29B7 operp=29B9 oplus=2295 or=2228 orarr=21BB ord=2A5D order=2134 orderof=2134 ordf!AA ordm!BA
+  origof=22B6 oror=2A56 orslope=2A57 orv=2A5B oscr=2134 oslash!F8 osol=2298 otilde!F5 otimes=2297 otimesas=2A36 ouml!F6 ovbar=233D par=2225 para!B6
+  parallel=2225 parsim=2AF3 parsl=2AFD part=2202 pcy=43F percnt=25 period=2E permil=2030 perp=22A5 pertenk=2031 pfr=1D52D phi=3C6 phiv=3D5 phmmat=2133
+  phone=260E pi=3C0 pitchfork=22D4 piv=3D6 planck=210F planckh=210E plankv=210F plus=2B plusacir=2A23 plusb=229E pluscir=2A22 plusdo=2214 plusdu=2A25
+  pluse=2A72 plusmn!B1 plussim=2A26 plustwo=2A27 pm=B1 pointint=2A15 popf=1D561 pound!A3 pr=227A prE=2AB3 prap=2AB7 prcue=227C pre=2AAF prec=227A
+  precapprox=2AB7 preccurlyeq=227C preceq=2AAF precnapprox=2AB9 precneqq=2AB5 precnsim=22E8 precsim=227E prime=2032 primes=2119 prnE=2AB5 prnap=2AB9
+  prnsim=22E8 prod=220F profalar=232E profline=2312 profsurf=2313 prop=221D propto=221D prsim=227E prurel=22B0 pscr=1D4C5 psi=3C8 puncsp=2008 qfr=1D52E
+  qint=2A0C qopf=1D562 qprime=2057 qscr=1D4C6 quaternions=210D quatint=2A16 quest=3F questeq=225F quot!22 rAarr=21DB rArr=21D2 rAtail=291C rBarr=290F
+  rHar=2964 race=223D.331 racute=155 radic=221A raemptyv=29B3 rang=27E9 rangd=2992 range=29A5 rangle=27E9 raquo!BB rarr=2192 rarrap=2975 rarrb=21E5
+  rarrbfs=2920 rarrc=2933 rarrfs=291E rarrhk=21AA rarrlp=21AC rarrpl=2945 rarrsim=2974 rarrtl=21A3 rarrw=219D ratail=291A ratio=2236 rationals=211A
+  rbarr=290D rbbrk=2773 rbrace=7D rbrack=5D rbrke=298C rbrksld=298E rbrkslu=2990 rcaron=159 rcedil=157 rceil=2309 rcub=7D rcy=440 rdca=2937 rdldhar=2969
+  rdquo=201D rdquor=201D rdsh=21B3 real=211C realine=211B realpart=211C reals=211D rect=25AD reg!AE rfisht=297D rfloor=230B rfr=1D52F rhard=21C1
+  rharu=21C0 rharul=296C rho=3C1 rhov=3F1 rightarrow=2192 rightarrowtail=21A3 rightharpoondown=21C1 rightharpoonup=21C0 rightleftarrows=21C4
+  rightleftharpoons=21CC rightrightarrows=21C9 rightsquigarrow=219D rightthreetimes=22CC ring=2DA risingdotseq=2253 rlarr=21C4 rlhar=21CC rlm=200F
+  rmoust=23B1 rmoustache=23B1 rnmid=2AEE roang=27ED roarr=21FE robrk=27E7 ropar=2986 ropf=1D563 roplus=2A2E rotimes=2A35 rpar=29 rpargt=2994
+  rppolint=2A12 rrarr=21C9 rsaquo=203A rscr=1D4C7 rsh=21B1 rsqb=5D rsquo=2019 rsquor=2019 rthree=22CC rtimes=22CA rtri=25B9 rtrie=22B5 rtrif=25B8
+  rtriltri=29CE ruluhar=2968 rx=211E sacute=15B sbquo=201A sc=227B scE=2AB4 scap=2AB8 scaron=161 sccue=227D sce=2AB0 scedil=15F scirc=15D scnE=2AB6
+  scnap=2ABA scnsim=22E9 scpolint=2A13 scsim=227F scy=441 sdot=22C5 sdotb=22A1 sdote=2A66 seArr=21D8 searhk=2925 searr=2198 searrow=2198 sect!A7 semi=3B
+  seswar=2929 setminus=2216 setmn=2216 sext=2736 sfr=1D530 sfrown=2322 sharp=266F shchcy=449 shcy=448 shortmid=2223 shortparallel=2225 shy!AD sigma=3C3
+  sigmaf=3C2 sigmav=3C2 sim=223C simdot=2A6A sime=2243 simeq=2243 simg=2A9E simgE=2AA0 siml=2A9D simlE=2A9F simne=2246 simplus=2A24 simrarr=2972
+  slarr=2190 smallsetminus=2216 smashp=2A33 smeparsl=29E4 smid=2223 smile=2323 smt=2AAA smte=2AAC smtes=2AAC.FE00 softcy=44C sol=2F solb=29C4
+  solbar=233F sopf=1D564 spades=2660 spadesuit=2660 spar=2225 sqcap=2293 sqcaps=2293.FE00 sqcup=2294 sqcups=2294.FE00 sqsub=228F sqsube=2291
+  sqsubset=228F sqsubseteq=2291 sqsup=2290 sqsupe=2292 sqsupset=2290 sqsupseteq=2292 squ=25A1 square=25A1 squarf=25AA squf=25AA srarr=2192 sscr=1D4C8
+  ssetmn=2216 ssmile=2323 sstarf=22C6 star=2606 starf=2605 straightepsilon=3F5 straightphi=3D5 strns=AF sub=2282 subE=2AC5 subdot=2ABD sube=2286
+  subedot=2AC3 submult=2AC1 subnE=2ACB subne=228A subplus=2ABF subrarr=2979 subset=2282 subseteq=2286 subseteqq=2AC5 subsetneq=228A subsetneqq=2ACB
+  subsim=2AC7 subsub=2AD5 subsup=2AD3 succ=227B succapprox=2AB8 succcurlyeq=227D succeq=2AB0 succnapprox=2ABA succneqq=2AB6 succnsim=22E9 succsim=227F
+  sum=2211 sung=266A sup=2283 sup1!B9 sup2!B2 sup3!B3 supE=2AC6 supdot=2ABE supdsub=2AD8 supe=2287 supedot=2AC4 suphsol=27C9 suphsub=2AD7 suplarr=297B
+  supmult=2AC2 supnE=2ACC supne=228B supplus=2AC0 supset=2283 supseteq=2287 supseteqq=2AC6 supsetneq=228B supsetneqq=2ACC supsim=2AC8 supsub=2AD4
+  supsup=2AD6 swArr=21D9 swarhk=2926 swarr=2199 swarrow=2199 swnwar=292A szlig!DF target=2316 tau=3C4 tbrk=23B4 tcaron=165 tcedil=163 tcy=442 tdot=20DB
+  telrec=2315 tfr=1D531 there4=2234 therefore=2234 theta=3B8 thetasym=3D1 thetav=3D1 thickapprox=2248 thicksim=223C thinsp=2009 thkap=2248 thksim=223C
+  thorn!FE tilde=2DC times!D7 timesb=22A0 timesbar=2A31 timesd=2A30 tint=222D toea=2928 top=22A4 topbot=2336 topcir=2AF1 topf=1D565 topfork=2ADA
+  tosa=2929 tprime=2034 trade=2122 triangle=25B5 triangledown=25BF triangleleft=25C3 trianglelefteq=22B4 triangleq=225C triangleright=25B9
+  trianglerighteq=22B5 tridot=25EC trie=225C triminus=2A3A triplus=2A39 trisb=29CD tritime=2A3B trpezium=23E2 tscr=1D4C9 tscy=446 tshcy=45B tstrok=167
+  twixt=226C twoheadleftarrow=219E twoheadrightarrow=21A0 uArr=21D1 uHar=2963 uacute!FA uarr=2191 ubrcy=45E ubreve=16D ucirc!FB ucy=443 udarr=21C5
+  udblac=171 udhar=296E ufisht=297E ufr=1D532 ugrave!F9 uharl=21BF uharr=21BE uhblk=2580 ulcorn=231C ulcorner=231C ulcrop=230F ultri=25F8 umacr=16B
+  uml!A8 uogon=173 uopf=1D566 uparrow=2191 updownarrow=2195 upharpoonleft=21BF upharpoonright=21BE uplus=228E upsi=3C5 upsih=3D2 upsilon=3C5
+  upuparrows=21C8 urcorn=231D urcorner=231D urcrop=230E uring=16F urtri=25F9 uscr=1D4CA utdot=22F0 utilde=169 utri=25B5 utrif=25B4 uuarr=21C8 uuml!FC
+  uwangle=29A7 vArr=21D5 vBar=2AE8 vBarv=2AE9 vDash=22A8 vangrt=299C varepsilon=3F5 varkappa=3F0 varnothing=2205 varphi=3D5 varpi=3D6 varpropto=221D
+  varr=2195 varrho=3F1 varsigma=3C2 varsubsetneq=228A.FE00 varsubsetneqq=2ACB.FE00 varsupsetneq=228B.FE00 varsupsetneqq=2ACC.FE00 vartheta=3D1
+  vartriangleleft=22B2 vartriangleright=22B3 vcy=432 vdash=22A2 vee=2228 veebar=22BB veeeq=225A vellip=22EE verbar=7C vert=7C vfr=1D533 vltri=22B2
+  vnsub=2282.20D2 vnsup=2283.20D2 vopf=1D567 vprop=221D vrtri=22B3 vscr=1D4CB vsubnE=2ACB.FE00 vsubne=228A.FE00 vsupnE=2ACC.FE00 vsupne=228B.FE00
+  vzigzag=299A wcirc=175 wedbar=2A5F wedge=2227 wedgeq=2259 weierp=2118 wfr=1D534 wopf=1D568 wp=2118 wr=2240 wreath=2240 wscr=1D4CC xcap=22C2 xcirc=25EF
+  xcup=22C3 xdtri=25BD xfr=1D535 xhArr=27FA xharr=27F7 xi=3BE xlArr=27F8 xlarr=27F5 xmap=27FC xnis=22FB xodot=2A00 xopf=1D569 xoplus=2A01 xotime=2A02
+  xrArr=27F9 xrarr=27F6 xscr=1D4CD xsqcup=2A06 xuplus=2A04 xutri=25B3 xvee=22C1 xwedge=22C0 yacute!FD yacy=44F ycirc=177 ycy=44B yen!A5 yfr=1D536
+  yicy=457 yopf=1D56A yscr=1D4CE yucy=44E yuml!FF zacute=17A zcaron=17E zcy=437 zdot=17C zeetrf=2128 zeta=3B6 zfr=1D537 zhcy=436 zigrarr=21DD zopf=1D56B
+  zscr=1D4CF zwj=200D zwnj=200C
+  """

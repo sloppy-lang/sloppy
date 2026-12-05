@@ -1,0 +1,2 @@
+// A program and the package of its own that binds C with `Bytes`.
+source: "."

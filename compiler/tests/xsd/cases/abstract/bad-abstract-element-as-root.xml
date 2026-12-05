@@ -1,0 +1,2 @@
+<!-- wrong: the root is shape, which is abstract -->
+<shape>any</shape>

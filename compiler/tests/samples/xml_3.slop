@@ -1,0 +1,14 @@
+import std/xml
+import std/io { stdout }
+
+fn main(): Result<void> {
+  let sitemap = "http://www.sitemaps.org/schemas/sitemap/0.9"
+  let w = xml.writer(indent: 2)
+  stdout.write(try w.start("urlset", namespace: sitemap))
+  for page in ["/", "/about", "/search?q=fish&chips"] {
+    stdout.write(try w.element(xml.element("url", namespace: sitemap).add(xml.element("loc", namespace: sitemap, text: "https://example.org${page}"))))
+  }
+  stdout.write(try w.end())
+  stdout.write(try w.finish())
+  return Ok()
+}

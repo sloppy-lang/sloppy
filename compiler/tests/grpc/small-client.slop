@@ -1,0 +1,11 @@
+// A small client, which test.sh weighs: one unary call, and nothing of the server half.
+import std/grpc
+
+pub let billing = grpc.client("cases/billing.proto")
+
+fn main(): Result<void, grpc.Failed> {
+  let api = billing.BillingService { conn: grpc.connect("http://127.0.0.1:1") }
+  let invoice = try api.getInvoice(billing.GetInvoiceRequest { id: 7 })
+  print(invoice.who)
+  return Ok()
+}

@@ -1,0 +1,19 @@
+// A schema that names what `import std/money` and `import std/time` make, for test_sql.sh to migrate a database of its own with, and then `sloppy sql verify`
+// and `pull` it: what the libraries made is compared with what this build makes, and left out of what's pulled.
+import std/money { Money }
+import std/sql { DbError, Db }
+import std/env
+
+schema {
+  create table vl_orders (id int primary key, total_amount numeric(19, 4) not null, total_currency smallint not null references money_currency (number),
+    check (sloppy_currency_places(total_currency) is not null and min_scale(total_amount) <= sloppy_currency_places(total_currency)),
+    due_zone text check (sloppy_is_zone(due_zone)), home_zone smallint references time_zone (key));
+  create view vl_totals as select sloppy_sum_one_currency(total_amount, total_currency) as total from vl_orders;
+}
+
+column vl_orders.total: Money
+
+fn main(): Result<void, DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  return db.migrate()
+}

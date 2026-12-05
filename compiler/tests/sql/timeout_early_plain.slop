@@ -1,0 +1,79 @@
+// tests/sql/timeout_early.slop in a program without tasks, where libpq waits by itself and the deadline is kept by polling. Sending a statement waits until it's all
+// handed to the system, but the server may still be reading it when the cancel comes, and drops it then, so here too the first cancel comes too early.
+import std/time
+import std/sql { Db, DbError }
+import std/env
+
+schema {}
+
+// Four seconds of sleeping on the server, after it has read a million numbers.
+fn slowWithin(db: Db, ids: List<int>, ms: int) {
+  return db.sql { select count(*) as n from generate_series(1::bigint, 8) g, lateral (select pg_sleep(0.5 + g * 0)) s where g in (${ids}) }.timeout(Duration.millis(ms))
+}
+
+fn slowStream(db: Db, ids: List<int>, ms: int) {
+  return db.sql { select g from generate_series(1::bigint, 8) g, lateral (select pg_sleep(0.5 + g * 0)) s where g in (${ids}) }.stream(fetch: 1).timeout(Duration.millis(ms))
+}
+
+fn quick(db: Db): Result<int, DbError> {
+  return db.sql { select 1::bigint as one }
+}
+
+fn nap(db: Db, ms: int) {
+  return db.sql { select pg_sleep(0.1) }.timeout(Duration.millis(ms))
+}
+
+fn napAfter(db: Db) {
+  return db.sql { select pg_sleep(0.03) }
+}
+
+fn ended(state: string, began: time.Instant, db: Db): string {
+  let soon = time.Now.instant().since(began).wholeMillis() < 2000
+  return "${state}, soon: ${soon}, then ${quick(db) ?? -1}"
+}
+
+fn stateOf<T>(result: Result<T, DbError>): string {
+  return match result {
+    Ok(_) => "ran to the end"
+    Err(e) => e.state
+  }
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  let ids: MutList<int> = MutList.empty()
+  for i in 0..1000000 { ids.push(i) }
+  let many = ids.freeze()
+  print("prepared: ${try slowWithin(db, [1], 10000)}")
+  for _ in 0..3 {
+    let began = time.Now.instant()
+    print("timeout: ${ended(stateOf(slowWithin(db, many, 1)), began, db)}")
+  }
+  let began = time.Now.instant()
+  let inside = db.transaction(() => slowWithin(db, many, 1))
+  print("in a transaction: ${ended(stateOf(inside), began, db)}")
+  let streamed = time.Now.instant()
+  let first = match slowStream(db, many, 1) {
+    Ok(rows) => {
+      defer rows.close()
+      stateOf(rows.next())
+    }
+    Err(e) => e.state
+  }
+  print("stream: ${ended(first, streamed, db)}")
+  var hit = 0
+  var timedOut = 0
+  for i in 0..30 {
+    if nap(db, 70 + i * 7 % 50) is Err(_) { timedOut += 1 }
+    if napAfter(db) is Err(_) { hit += 1 }
+  }
+  print("cancels that landed on the next statement: ${hit}, of 30, with some timed out: ${timedOut > 0} and some not: ${timedOut < 30}")
+  return Ok()
+}
+// expect: prepared: 1
+// expect: timeout: 57014, soon: true, then 1
+// expect: timeout: 57014, soon: true, then 1
+// expect: timeout: 57014, soon: true, then 1
+// expect: in a transaction: 57014, soon: true, then 1
+// expect: stream: 57014, soon: true, then 1
+// expect: cancels that landed on the next statement: 0, of 30, with some timed out: true and some not: true

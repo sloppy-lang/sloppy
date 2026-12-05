@@ -1,0 +1,28 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="record">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="count" type="xs:int"/>
+        <xs:element name="day" type="xs:date"/>
+        <xs:element name="done" type="xs:boolean"/>
+        <xs:element name="state">
+          <xs:simpleType>
+            <xs:restriction base="xs:token">
+              <xs:enumeration value="open"/>
+              <xs:enumeration value="closed"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="kind" minOccurs="0">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:enumeration value="bug"/>
+              <xs:enumeration value="task"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+      </xs:sequence>
+      <xs:attribute name="rank" type="xs:int"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

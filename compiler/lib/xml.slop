@@ -1,0 +1,1628 @@
+// XML 1.0 with namespaces: a document read into a tree to walk, or as events a piece at a time, and written from the same tree or by a writer that streams.
+//
+// ```slop
+// import std/fs
+// import std/xml
+//
+// let doc = try xml.parse(try fs.readText("list.xml"))
+// for entry in doc.root.all("Contents") { print("${entry.at("Key")?.text() ?? ""}") }
+// let first = doc.at("ListBucketResult/Contents/Key")?.text()
+// ```
+//
+// Every element and attribute has its prefix, its local name and the namespace its prefix stands for. `at`, `all` and `attribute` go by local name alone unless
+// given `namespace:`, as documents change prefixes freely and most are read for one vocabulary. CDATA is text. Comments and processing instructions are dropped
+// unless requested. Text is kept as written, spaces and line breaks between elements included, and a line ends with `\n` however it was written.
+//
+// Reading is safe on anything. There's no DTD processing: a `DOCTYPE` is skipped without reading what it declares, or rejected with `doctype: .Refuse`. Only `&lt;`,
+// `&gt;`, `&amp;`, `&quot;`, `&apos;` and character references such as `&#233;` are expanded, any other entity is an `Invalid`, and nothing is ever fetched from
+// a file or a URL. So a document can't grow as it's read, and can't name anything to read. Depth, attributes on one element and a name's length are
+// limited, and so is the document's size.
+//
+// `parse` takes text, which is UTF-8 already. `parseBytes` and `reader` take bytes: UTF-8, UTF-16 with a byte order mark, and ISO-8859-1 or Windows-1252 if the
+// declaration declares it. Any other encoding is an `Invalid` that names it.
+//
+// `shape` reads a document into a program's own types and writes them back, by a table of where each field is: see `Shape`.
+//
+// Not here: XPath beyond `a/b/c`, XSLT, validation against a schema, canonical XML and signatures, and XML 1.1.
+
+import std/format { Casing, Invalid, Located, TooLarge } // how a shape spells names, what's wrong with a document, and where
+import std/time // for a shape's dates in a format of their own, and only reached by one with a date
+import std/collections { Map, MutMap, MutSet }
+
+let XML_NS = "http://www.w3.org/XML/1998/namespace"
+let XMLNS_NS = "http://www.w3.org/2000/xmlns/"
+
+// An element's or attribute's name. `prefix` is as written, and empty for none. `namespace` is the URI the prefix stands for where the name is, and empty for a
+// name in no namespace. An attribute with no prefix is in none, whatever its element's default is.
+pub type Name = { prefix: string, local: string, namespace: string }
+
+pub fn Name.toString(self): string { return if self.prefix.isEmpty() { self.local } else { "${self.prefix}:${self.local}" } } // as written: `atom:link`
+
+pub type Attribute = { name: Name, value: string } // `name="value"` on an element, with what the value says once its references are read
+
+// A namespace declaration, as `xmlns:prefix="uri"`, or `xmlns="uri"` for an empty `prefix`.
+pub type Namespace = { prefix: string, uri: string }
+
+// An element. `attributes` are in the document's order, without the `xmlns` ones, which are `namespaces`: what this element itself declares, in order.
+pub type Element = { name: Name, attributes: List<Attribute>, namespaces: List<Namespace>, children: List<Node> }
+
+// What an element holds. Text next to text is one `Text`, and so is a CDATA section with the text around it.
+pub type Node =
+  | Element(Element)
+  | Text(string)
+  | Comment(string)
+  | Instruction { target: string, data: string } // `<?target data?>`
+
+// A whole document. `before` and `after` are the comments and instructions outside the root, when those were asked for.
+pub type Document = { root: Element, before: List<Node>, after: List<Node> }
+
+// What a `Reader` gives. An empty element, `<a/>`, is a `Start` and an `End`. A run of text can come as several `Text`s, one after another.
+pub type Event =
+  | Start { name: Name, attributes: List<Attribute>, namespaces: List<Namespace> }
+  | End { name: Name }
+  | Text(string)
+  | Comment(string)
+  | Instruction { target: string, data: string }
+
+// What to do with a `<!DOCTYPE ...>`. Neither reads what it declares.
+pub type Doctype =
+  | Skip // read past it, so an entity it declares is unknown where it's used
+  | Refuse // an `Invalid`, for a protocol that never has one, such as SOAP, which forbids it
+
+let TAG = 1
+let COMMENT = 2
+let PI = 3
+let CDATA = 4
+let DOCTYPE = 5
+
+type Open = { qname: string, name: Name, bindings: int }
+
+type Shadowed = { prefix: string, was: string? }
+
+type RawAttribute = { qname: string, value: string, at: int }
+
+// What an element with none of these has, which every such element shares, as most have no attributes and many have no children.
+let NO_ATTRIBUTES: List<Attribute> = []
+let NO_NAMESPACES: List<Namespace> = []
+let NO_CHILDREN: List<Node> = []
+
+// Events from a document that arrives a piece at a time, as from `fs.readAt` or a socket, holding only what isn't finished: the elements still open, and a tag,
+// comment or CDATA section whose end hasn't come. After an `Err` it's done, and returns that `Err` again.
+pub mutable opaque type Reader = {
+  comments: bool,
+  instructions: bool,
+  refuse: bool,
+  maxDepth: int,
+  maxAttributes: int,
+  maxName: int,
+  maxBytes: int,
+  var fromText: bool,
+  var encoding: int, // 0 until it's known, then 1 UTF-8, 2 UTF-16 little-endian, 3 big-endian, 4 ISO-8859-1, 5 Windows-1252
+  var head: Bytes, // what came before the encoding was known
+  var half: Bytes, // the start of a UTF-16 character whose rest hasn't come
+  var cut: Bytes, // the start of a UTF-8 character whose rest hasn't come
+  var broken: string?, // what's wrong with the bytes after what's been passed on to be read
+  var rest: string, // what hasn't been read, as it could be the start of a reference or a `<!`, so always short
+  pending: MutList<string>, // a piece of markup whose end hasn't come, as it arrived
+  small: MutList<string>, // the last of it, where that came in pieces too small to keep one each
+  var held: int,
+  var waiting: bool,
+  var kind: int, // of the markup being read, and how far `frame` got in it
+  var quote: int,
+  var tail: int,
+  var subset: bool,
+  var inner: int,
+  var buf: string, // what's being read now
+  var cur: int,
+  var mark: int, // how far into `buf` `line` and `column` have counted
+  var line: int,
+  var column: int,
+  var start: int, // where the document starts, which is after a byte order mark
+  var state: int, // 1 before the root, 2 in it, 3 after it
+  var doctyped: bool,
+  open: MutList<Open>,
+  bound: MutMap<string, string>, // what each prefix stands for here
+  shadowed: MutList<Shadowed>, // what each declaration replaced, to put back when its element ends
+  names: MutMap<string, Name>, // elements' names as written, which stand until a declaration starts or ends, so a document's many `<Key>`s share one
+  attributeNames: MutMap<string, Name>,
+  var used: int, // how many bytes have been read
+  var failed: Option<Invalid | TooLarge>,
+  places: MutList<Position>?, // where each `Start` of the last `add` was, for a reader made with `positions: true`
+}
+
+// Where an element starts in a document, at its `<`. `column` counts bytes, from 1.
+pub type Position = { line: int, column: int }
+
+// Where each `Start` that the last `add` or `finish` returned is, in their order, from a reader made with `positions: true`. Any other reader has none.
+pub fn Reader.positions(self): List<Position> { return if let places = self.places { places.map(p => p) } else { [] } }
+
+// A new reader for each document. `comments` and `instructions` keep those. The limits: `maxDepth` is how deep elements nest, and walking a tree takes stack for
+// each level. `maxAttributes` is for one element. `maxName` is a name's length in bytes, prefix included. `maxBytes` is the whole document as UTF-8, which is also the
+// most a reader could ever hold, and a document too big to hold needs it raised. A tree takes several times its document's size, and up to 28 times.
+pub fn reader(
+  comments: bool = false,
+  instructions: bool = false,
+  doctype: Doctype = Doctype.Skip,
+  maxDepth: int = 128,
+  maxAttributes: int = 256,
+  maxName: int = 256,
+  maxBytes: int = 16777216,
+  positions: bool = false,
+): Reader {
+  return Reader {
+    places: if positions { Some(MutList.empty()) } else { None },
+    comments,
+    instructions,
+    refuse: doctype is .Refuse,
+    maxDepth,
+    maxAttributes,
+    maxName,
+    maxBytes,
+    fromText: false,
+    encoding: 0,
+    head: Bytes(""),
+    half: Bytes(""),
+    cut: Bytes(""),
+    broken: None,
+    rest: "",
+    pending: MutList.empty(),
+    small: MutList.empty(),
+    held: 0,
+    waiting: false,
+    kind: 0,
+    quote: 0,
+    tail: 0,
+    subset: false,
+    inner: 0,
+    buf: "",
+    cur: 0,
+    mark: 0,
+    line: 1,
+    column: 1,
+    start: 0,
+    state: 1,
+    doctyped: false,
+    open: MutList.empty(),
+    bound: MutMap.empty(),
+    shadowed: MutList.empty(),
+    names: MutMap.empty(),
+    attributeNames: MutMap.empty(),
+    used: 0,
+    failed: None,
+  }
+}
+
+// The events `piece` completes, which may be none. A piece can end anywhere, even mid-character.
+pub fn Reader.add(self, piece: Bytes): Result<List<Event>, Invalid | TooLarge> { return self.take(piece, last: false) }
+
+// What was left, and whether the document was whole: an element still open, or no root at all, is an `Err` here.
+pub fn Reader.finish(self): Result<List<Event>, Invalid | TooLarge> { return self.take(Bytes(""), last: true) }
+
+fn Reader.take(self, piece: Bytes, last: bool): Result<List<Event>, Invalid | TooLarge> {
+  if let problem = self.failed { return Err(problem) }
+  if let places = self.places { places.clear() }
+  let out = MutList.empty<Event>()
+  if let Err(problem) = self.feed(piece, out, last) {
+    self.failed = Some(problem)
+    return Err(problem)
+  }
+  return Ok(out.freeze())
+}
+
+fn Reader.wrong(self, at: int, why: string): Invalid | TooLarge {
+  self.locate(at)
+  return Invalid { line: self.line, column: self.column, why }
+}
+
+fn Reader.over(self, at: int, limit: string, max: int): Invalid | TooLarge {
+  self.locate(at)
+  return TooLarge { line: self.line, column: self.column, limit, max }
+}
+
+// Moves `line` and `column` on to `to` in `buf`.
+fn Reader.locate(self, to: int) {
+  var from = self.mark
+  if to <= from { return }
+  while true {
+    let found = self.buf.indexOf("\n", from: from) else { break }
+    if found >= to { break }
+    self.line += 1
+    self.column = 1
+    from = found + 1
+  }
+  self.column += to - from
+  self.mark = to
+}
+
+// How many bytes at the end start a character whose rest hasn't arrived.
+fn cutCharacter(all: Bytes): int {
+  for back in 1..=3 {
+    if back > all.length { return 0 }
+    let b = all.at(all.length - back)
+    if b < 0x80 { return 0 }
+    if b >= 0xC0 {
+      let needs = if b >= 0xF0 { 4 } else if b >= 0xE0 { 3 } else { 2 }
+      return if needs > back { back } else { 0 }
+    }
+  }
+  return 0
+}
+
+// Where the first byte that isn't part of a UTF-8 character is, for saying where.
+fn firstBad(raw: string): int {
+  let n = raw.length
+  var i = 0
+  while i < n {
+    let b = raw.byteAt(i)
+    if b < 0x80 {
+      i += 1
+      continue
+    }
+    let more = if b >= 0xC2 && b <= 0xDF { 1 } else if b >= 0xE0 && b <= 0xEF { 2 } else if b >= 0xF0 && b <= 0xF4 { 3 } else { 0 }
+    if more == 0 || i + more >= n { return i }
+    let second = raw.byteAt(i + 1)
+    let low = if b == 0xE0 { 0xA0 } else if b == 0xF0 { 0x90 } else { 0x80 }
+    let high = if b == 0xED { 0x9F } else if b == 0xF4 { 0x8F } else { 0xBF }
+    if second < low || second > high { return i }
+    for k in 2..=more {
+      let c = raw.byteAt(i + k)
+      if c < 0x80 || c > 0xBF { return i }
+    }
+    i += more + 1
+  }
+  return if n == 0 { 0 } else { n - 1 }
+}
+
+fn encodingOf(name: string): int {
+  return match name.lower(ascii: true) {
+    "utf-8" | "utf8" | "us-ascii" | "ascii" => 1
+    "utf-16" | "utf-16le" | "utf-16be" => 2
+    "iso-8859-1" | "iso_8859-1" | "latin1" | "l1" => 4
+    "windows-1252" | "cp1252" => 5
+    _ => 0
+  }
+}
+
+// The encoding a declaration at the very start names, read only as far as that takes.
+fn declared(head: Bytes): string? {
+  let raw = __unchecked(head)
+  if has(raw, 0, "<?xml") != 1 { return None }
+  let close = head.indexOf(Bytes("?>")) else { return None }
+  let text = head.slice(0, to: close).toText() else { return None }
+  let found = text.indexOf("encoding") else { return None }
+  var p = found + 8
+  while p < text.length && isSpace(text.byteAt(p)) { p += 1 }
+  if p >= text.length || text.byteAt(p) != 0x3D { return None }
+  p += 1
+  while p < text.length && isSpace(text.byteAt(p)) { p += 1 }
+  if p >= text.length { return None }
+  let quote = text.byteAt(p)
+  if quote != 0x22 && quote != 0x27 { return None }
+  var q = p + 1
+  while q < text.length && text.byteAt(q) != quote { q += 1 }
+  if q >= text.length { return None }
+  return Some(text.slice(p + 1, to: q))
+}
+
+// The piece as UTF-8, once the document's first bytes have said what it's in.
+fn Reader.decoded(self, piece: Bytes, last: bool): Result<Bytes, Invalid | TooLarge> {
+  var data = piece
+  if self.encoding == 0 {
+    let all = if self.head.isEmpty() { piece } else { Bytes.join([self.head, piece]) }
+    let raw = __unchecked(all)
+    let n = all.length
+    if !last && n < 4 {
+      self.head = all
+      return Ok(Bytes(""))
+    }
+    self.head = Bytes("")
+    data = all
+    if n >= 4 && ((raw.byteAt(0) == 0xFF && raw.byteAt(1) == 0xFE && raw.byteAt(2) == 0 && raw.byteAt(3) == 0) || (raw.byteAt(0) == 0 && raw.byteAt(1) == 0 && raw.byteAt(2) == 0xFE && raw.byteAt(3) == 0xFF)) {
+      return Err(self.wrong(0, "this is in UTF-32, going by its byte order mark, which isn't an encoding this reads: those are UTF-8, UTF-16, ISO-8859-1 and Windows-1252"))
+    }
+    if n >= 2 && raw.byteAt(0) == 0xFF && raw.byteAt(1) == 0xFE {
+      self.encoding = 2
+      data = all.slice(2)
+    } else if n >= 2 && raw.byteAt(0) == 0xFE && raw.byteAt(1) == 0xFF {
+      self.encoding = 3
+      data = all.slice(2)
+    } else if n >= 3 && raw.byteAt(0) == 0xEF && raw.byteAt(1) == 0xBB && raw.byteAt(2) == 0xBF {
+      self.encoding = 1
+      data = all.slice(3)
+    } else if n >= 2 && ((raw.byteAt(0) == 0 && raw.byteAt(1) == 0x3C) || (raw.byteAt(0) == 0x3C && raw.byteAt(1) == 0)) {
+      return Err(self.wrong(0, "this looks like UTF-16 with no byte order mark, which UTF-16 has to start with"))
+    } else {
+      // A declaration is ASCII in every encoding that has no byte order mark, so its bytes can be read for what it says the rest is in.
+      let starts = has(raw, 0, "<?xml")
+      let top = all.slice(0, to: n.min(1024))
+      if !last && (starts < 0 || (starts == 1 && n < 1024 && !top.contains(Bytes("?>")))) {
+        self.head = all
+        return Ok(Bytes(""))
+      }
+      self.encoding = 1
+      if starts == 1 {
+        let found = encodingOf(declared(top) ?? "")
+        if found >= 4 { self.encoding = found }
+      }
+    }
+  }
+  if self.encoding == 1 { return Ok(data) }
+  if self.encoding >= 4 { return Ok(fromLatin(data, windows: self.encoding == 5)) }
+  return Ok(self.fromUtf16(data, last))
+}
+
+// Windows-1252's 0x80 to 0x9F, where it differs from ISO-8859-1. The five it leaves out are the control characters there, as browsers have them.
+let WINDOWS_1252 = [0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178]
+
+fn fromLatin(data: Bytes, windows: bool): Bytes {
+  let raw = __unchecked(data)
+  let parts = MutList.empty<Bytes>()
+  var from = 0
+  for i in 0..data.length {
+    let b = raw.byteAt(i)
+    if b < 0x80 { continue }
+    if i > from { parts.push(data.slice(from, to: i)) }
+    let code = if windows && b < 0xA0 { WINDOWS_1252[b - 0x80] } else { b }
+    parts.push(Bytes("${Char.fromCode(code).expect("a character")}"))
+    from = i + 1
+  }
+  if from == 0 { return data }
+  if from < data.length { parts.push(data.slice(from)) }
+  return Bytes.join(parts.freeze())
+}
+
+fn Reader.fromUtf16(self, data: Bytes, last: bool): Bytes {
+  let all = if self.half.isEmpty() { data } else { Bytes.join([self.half, data]) }
+  let raw = __unchecked(all)
+  let n = all.length
+  let big = self.encoding == 3
+  let out = MutList.empty<string>()
+  var i = 0
+  while i + 1 < n {
+    var code = if big { (raw.byteAt(i) << 8) | raw.byteAt(i + 1) } else { (raw.byteAt(i + 1) << 8) | raw.byteAt(i) }
+    var size = 2
+    if code >= 0xD800 && code <= 0xDBFF {
+      if i + 3 >= n { break }
+      let low = if big { (raw.byteAt(i + 2) << 8) | raw.byteAt(i + 3) } else { (raw.byteAt(i + 3) << 8) | raw.byteAt(i + 2) }
+      if low < 0xDC00 || low > 0xDFFF {
+        self.broken = Some("there's half of a UTF-16 character here, with no other half")
+        break
+      }
+      code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+      size = 4
+    }
+    let c = Char.fromCode(code) else {
+      self.broken = Some("there's half of a UTF-16 character here, with no other half")
+      break
+    }
+    out.push("${c}")
+    i += size
+  }
+  self.half = all.slice(i)
+  if last && !self.half.isEmpty() && self.broken.isNone() { self.broken = Some("the document ends in the middle of a UTF-16 character") }
+  return Bytes(out.join(""))
+}
+
+fn Reader.feed(self, piece: Bytes, out: MutList<Event>, last: bool): Result<void, Invalid | TooLarge> {
+  let data = try self.decoded(piece, last)
+  let all = if self.cut.isEmpty() { data } else { Bytes.join([self.cut, data]) }
+  let cut = if last || self.broken.isSome() { 0 } else { cutCharacter(all) }
+  self.cut = if cut == 0 { Bytes("") } else { all.slice(all.length - cut) }
+  let whole = if cut == 0 { all } else { all.slice(0, to: all.length - cut) }
+  var text = ""
+  if let valid = whole.toText() {
+    text = valid
+  } else {
+    // What's before the bad byte is read first, as anything wrong there comes first.
+    text = whole.slice(0, to: firstBad(__unchecked(whole))).toText() ?? ""
+    self.broken = Some("there are bytes here that aren't UTF-8")
+  }
+  try self.tokens(text, out, last && self.broken.isNone())
+  let why = self.broken else { return Ok() }
+  self.buf = if self.waiting { self.unfinished() } else { self.rest }
+  self.mark = 0
+  return Err(self.wrong(self.buf.length, why))
+}
+
+// Reads `text`, which is whole characters, after what was left of the pieces before it.
+fn Reader.tokens(self, text: string, out: MutList<Event>, last: bool): Result<void, Invalid | TooLarge> {
+  var from = 0
+  if self.waiting {
+    let end = self.frame(text, 0)
+    if end < 0 {
+      self.held += text.length
+      self.hold(text)
+    } else {
+      self.held += end + 1
+      self.hold(text.slice(0, to: end + 1))
+    }
+    self.buf = ""
+    self.mark = 0
+    if self.used + self.held > self.maxBytes {
+      self.buf = self.unfinished()
+      return Err(self.over(self.maxBytes - self.used, "maxBytes", self.maxBytes))
+    }
+    if end < 0 {
+      if last { return Err(self.wrong(0, self.unclosed())) }
+      return Ok()
+    }
+    self.buf = self.unfinished()
+    self.pending.clear()
+    self.waiting = false
+    try self.markup(0, self.buf.length - 1, out)
+    self.locate(self.buf.length)
+    self.used += self.held
+    self.held = 0
+    from = end + 1
+  }
+  self.buf = if self.rest.isEmpty() { if from == 0 { text } else { text.slice(from) } } else { "${self.rest}${text.slice(from)}" }
+  self.rest = ""
+  self.mark = 0
+  try self.run(out, last)
+  self.buf = ""
+  if !last { return Ok() }
+  if let still = self.open.last() { return Err(self.wrong(self.mark, "the document ends inside `<${still.qname}>`, which is never closed")) }
+  if self.state != 3 { return Err(self.wrong(self.mark, "there's no root element, which a document has to have")) }
+  return Ok()
+}
+
+// Keeps a piece of the markup being read. Small pieces are joined 256 at a time, so a document sent a byte at a time isn't held as a string for each byte.
+fn Reader.hold(self, text: string) {
+  let large = text.length >= 256
+  if !large && !text.isEmpty() { self.small.push(text) }
+  if !large && self.small.length < 256 { return }
+  if !self.small.isEmpty() {
+    self.pending.push(self.small.join(""))
+    self.small.clear()
+  }
+  if large { self.pending.push(text) }
+}
+
+// All of the markup being read that's here so far.
+fn Reader.unfinished(self): string {
+  if !self.small.isEmpty() {
+    self.pending.push(self.small.join(""))
+    self.small.clear()
+  }
+  return self.pending.join("")
+}
+
+fn Reader.unclosed(self): string {
+  return match self.kind {
+    COMMENT => "the document ends inside a comment, which closes with `-->`"
+    PI => "the document ends inside a `<?`, which closes with `?>`"
+    CDATA => "the document ends inside a CDATA section, which closes with `]]>`"
+    DOCTYPE => "the document ends inside its `<!DOCTYPE`"
+    _ => if self.quote != 0 { "the document ends inside a tag, in a value whose quote is never closed" } else { "the document ends inside a tag, which closes with `>`" }
+  }
+}
+
+// Reads what it can of `buf`, and keeps the rest for the next piece.
+fn Reader.run(self, out: MutList<Event>, last: bool): Result<void, Invalid | TooLarge> {
+  let text = self.buf
+  let n = text.length
+  var at = 0
+  if self.used == 0 && self.fromText {
+    if !last && n < 3 {
+      self.rest = text
+      return Ok()
+    }
+    if text.startsWith("\u{FEFF}") {
+      at = 3
+      self.start = 3
+    }
+  }
+  while at < n {
+    if self.used + at >= self.maxBytes { return Err(self.over(at, "maxBytes", self.maxBytes)) }
+    if text.byteAt(at) != 0x3C {
+      let stop = try self.text(at, out, last)
+      if stop == at || (stop < n && text.byteAt(stop) != 0x3C) {
+        at = stop
+        break
+      }
+      at = stop
+      continue
+    }
+    let kind = try self.opens(at, last)
+    if kind == 0 { break }
+    self.kind = kind
+    self.quote = 0
+    self.tail = 0
+    self.subset = false
+    self.inner = 0
+    let after = if kind == TAG { 1 } else if kind == PI { 2 } else if kind == COMMENT { 4 } else { 9 }
+    let end = self.frame(text, at + after)
+    if self.used + (if end < 0 { n } else { end + 1 }) > self.maxBytes { return Err(self.over(self.maxBytes - self.used, "maxBytes", self.maxBytes)) }
+    if end < 0 {
+      if last { return Err(self.wrong(at, self.unclosed())) }
+      self.locate(at)
+      self.used += at
+      self.hold(text.slice(at))
+      self.held = n - at
+      self.waiting = true
+      return Ok()
+    }
+    try self.markup(at, end, out)
+    at = end + 1
+  }
+  self.locate(at)
+  self.used += at
+  self.rest = text.slice(at)
+  return Ok()
+}
+
+// 1 if `text` has `word` at `at`, 0 if it has something else there, and -1 if it ends first.
+fn has(text: string, at: int, word: string): int {
+  for i in 0..word.length {
+    if at + i >= text.length { return -1 }
+    if text.byteAt(at + i) != word.byteAt(i) { return 0 }
+  }
+  return 1
+}
+
+// What kind of markup the `<` at `at` starts, or 0 if that takes more than is here.
+fn Reader.opens(self, at: int, last: bool): Result<int, Invalid | TooLarge> {
+  let text = self.buf
+  if at + 1 >= text.length {
+    if last { return Err(self.wrong(at, "the document ends after a `<`")) }
+    return Ok(0)
+  }
+  let b = text.byteAt(at + 1)
+  if b == 0x3F { return Ok(PI) }
+  if b != 0x21 { return Ok(TAG) }
+  let comment = has(text, at, "<!--")
+  if comment == 1 { return Ok(COMMENT) }
+  let cdata = has(text, at, "<![CDATA[")
+  if cdata == 1 { return Ok(CDATA) }
+  let doctype = has(text, at, "<!DOCTYPE")
+  if doctype == 1 { return Ok(DOCTYPE) }
+  if !last && (comment < 0 || cdata < 0 || doctype < 0) { return Ok(0) }
+  return Err(self.wrong(at, "after `<!` comes a comment, as `<!-- -->`, a `<![CDATA[` section or a `<!DOCTYPE`"))
+}
+
+// Where the markup being read ends, looking only at `raw` from `from`, or -1 if that isn't here yet. How far it got is kept, so no byte is looked at twice
+// however the document is cut up.
+fn Reader.frame(self, raw: string, from: int): int {
+  let n = raw.length
+  var i = from
+  if self.kind == TAG {
+    var quote = self.quote
+    while i < n {
+      let b = raw.byteAt(i)
+      if quote != 0 {
+        if b == quote { quote = 0 }
+      } else if b == 0x3E {
+        self.quote = 0
+        return i
+      } else if b == 0x22 || b == 0x27 {
+        quote = b
+      }
+      i += 1
+    }
+    self.quote = quote
+    return -1
+  }
+  var tail = self.tail
+  if self.kind != DOCTYPE {
+    let want = if self.kind == COMMENT { 0x2D2D3E } else if self.kind == CDATA { 0x5D5D3E } else { 0x3F3E }
+    let mask = if self.kind == PI { 0xFFFF } else { 0xFFFFFF }
+    while i < n {
+      tail = ((tail << 8) | raw.byteAt(i)) & 0xFFFFFF
+      if (tail & mask) == want { return i }
+      i += 1
+    }
+    self.tail = tail
+    return -1
+  }
+  // A DOCTYPE ends at a `>` outside its quotes and its `[ ]`, where a comment or a `<? ?>` can hold any of those.
+  while i < n {
+    let b = raw.byteAt(i)
+    tail = ((tail << 8) | b) & 0xFFFFFFFF
+    if self.inner == 1 {
+      if (tail & 0xFFFFFF) == 0x2D2D3E {
+        self.inner = 0
+        tail = 0
+      }
+    } else if self.inner == 2 {
+      if (tail & 0xFFFF) == 0x3F3E {
+        self.inner = 0
+        tail = 0
+      }
+    } else if self.quote != 0 {
+      if b == self.quote { self.quote = 0 }
+    } else if b == 0x22 || b == 0x27 {
+      self.quote = b
+    } else if b == 0x5B {
+      self.subset = true
+    } else if b == 0x5D {
+      self.subset = false
+    } else if b == 0x3E && !self.subset {
+      return i
+    } else if self.subset && tail == 0x3C212D2D {
+      self.inner = 1
+      tail = 0
+    } else if self.subset && (tail & 0xFFFF) == 0x3C3F {
+      self.inner = 2
+      tail = 0
+    }
+    i += 1
+  }
+  self.tail = tail
+  return -1
+}
+
+fn isSpace(b: int): bool { return b == 0x20 || b == 0x0A || b == 0x09 || b == 0x0D }
+
+fn nameStartCode(c: int): bool {
+  return (c >= 0xC0 && c <= 0xD6) || (c >= 0xD8 && c <= 0xF6) || (c >= 0xF8 && c <= 0x2FF) || (c >= 0x370 && c <= 0x37D) || (c >= 0x37F && c <= 0x1FFF)
+    || (c >= 0x200C && c <= 0x200D) || (c >= 0x2070 && c <= 0x218F) || (c >= 0x2C00 && c <= 0x2FEF) || (c >= 0x3001 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFDCF)
+    || (c >= 0xFDF0 && c <= 0xFFFD) || (c >= 0x10000 && c <= 0xEFFFF)
+}
+
+fn nameCode(c: int): bool { return nameStartCode(c) || c == 0xB7 || (c >= 0x300 && c <= 0x36F) || (c >= 0x203F && c <= 0x2040) }
+
+// Where the name starting at `from` ends, which is `from` if none starts there. A `:` counts as part of it.
+fn nameEnd(text: string, from: int, stop: int): int {
+  var p = from
+  while p < stop {
+    let b = text.byteAt(p)
+    if b < 0x80 {
+      if !((b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A) || b == 0x5F || b == 0x3A || (p > from && ((b >= 0x30 && b <= 0x39) || b == 0x2D || b == 0x2E))) { break }
+      p += 1
+      continue
+    }
+    let c = text.charAt(p)
+    if !(if p == from { nameStartCode(c.code()) } else { nameCode(c.code()) }) { break }
+    p += c.byteLength()
+  }
+  return p
+}
+
+fn isName(text: string): bool { return !text.isEmpty() && !text.contains(":") && nameEnd(text, 0, text.length) == text.length } // one with no `:`
+
+// Whether a character can be in a document at all, written out or as a reference.
+fn legal(code: int): bool { return code == 0x9 || code == 0xA || code == 0xD || (code >= 0x20 && code <= 0xD7FF) || (code >= 0xE000 && code <= 0xFFFD) || (code >= 0x10000 && code <= 0x10FFFF) }
+
+fn hex(code: int): string { return code.toString(radix: 16).upper(ascii: true).padStart(4, "0") }
+
+// What's wrong with the byte at `at`, if it starts a character no document can hold: a control character, U+FFFE or U+FFFF.
+fn Reader.forbidden(self, at: int): Invalid | TooLarge {
+  let b = self.buf.byteAt(at)
+  let code = if b < 0x20 { b } else { self.buf.charAt(at).code() }
+  return self.wrong(at, "the character U+${hex(code)} can't be in a document")
+}
+
+// Whether the three bytes at `at` are U+FFFE or U+FFFF, given the first is 0xEF.
+fn Reader.noncharacter(self, at: int): bool {
+  return at + 2 < self.buf.length && self.buf.byteAt(at + 1) == 0xBF && self.buf.byteAt(at + 2) >= 0xBE
+}
+
+// Where the reference starting with the `&` at `at` ends, at its `;`: -1 if it isn't one, and -2 if `buf` ends first.
+fn Reader.referenceEnd(self, at: int, stop: int): int {
+  var q = at + 1
+  while q < stop {
+    let b = self.buf.byteAt(q)
+    if b == 0x3B { return if q == at + 1 { -1 } else { q } }
+    if q - at > 32 || !((b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A) || (b >= 0x30 && b <= 0x39) || b == 0x23) { return -1 }
+    q += 1
+  }
+  return -2
+}
+
+// What the reference from the `&` at `at` to the `;` at `end` stands for.
+fn Reader.reference(self, at: int, end: int): Result<string, Invalid | TooLarge> {
+  let name = self.buf.slice(at + 1, to: end)
+  match name {
+    "lt" => return Ok("<")
+    "gt" => return Ok(">")
+    "amp" => return Ok("&")
+    "quot" => return Ok("\"")
+    "apos" => return Ok("'")
+    _ => {}
+  }
+  if !name.startsWith("#") {
+    if nameEnd(name, 0, name.length) != name.length { return Err(self.wrong(at, "this `&` doesn't start a reference, and one that's only a character is written `&amp;`")) }
+    return Err(self.wrong(at, "`&${name};` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"))
+  }
+  let sixteen = name.startsWith("#x")
+  let digits = name.slice(if sixteen { 2 } else { 1 })
+  var code = 0
+  for i in 0..digits.length {
+    let b = digits.byteAt(i)
+    let digit = if b >= 0x30 && b <= 0x39 { b - 0x30 } else if sixteen && b >= 0x61 && b <= 0x66 { b - 0x61 + 10 } else if sixteen && b >= 0x41 && b <= 0x46 { b - 0x41 + 10 } else { -1 }
+    if digit < 0 { return Err(self.wrong(at, "a character reference is `&#` and digits, or `&#x` and hex digits, then `;`")) }
+    code = (code * (if sixteen { 16 } else { 10 }) + digit).min(0x110000)
+  }
+  if digits.isEmpty() { return Err(self.wrong(at, "a character reference is `&#` and digits, or `&#x` and hex digits, then `;`")) }
+  if !legal(code) { return Err(self.wrong(at, "`&${name};` is a character that can't be in a document")) }
+  let c = Char.fromCode(code) else { return Err(self.wrong(at, "`&${name};` is a character that can't be in a document")) }
+  return Ok("${c}")
+}
+
+// The text from `from` to the next `<`, as an event. Returns where it stopped, which is short of the end of `buf` when what's there could be the start of
+// something: a reference, a `\r\n` or a `]]>`.
+fn Reader.text(self, from: int, out: MutList<Event>, last: bool): Result<int, Invalid | TooLarge> {
+  let text = self.buf
+  let whole = text.length
+  // Reading stops at the first byte past `maxBytes`, so what's wrong after it is never what's said.
+  let n = whole.min(self.maxBytes - self.used)
+  var p = from
+  if self.state != 2 {
+    while p < n && isSpace(text.byteAt(p)) { p += 1 }
+    if p >= n && n < whole { return Err(self.over(n, "maxBytes", self.maxBytes)) }
+    if p < n && text.byteAt(p) != 0x3C {
+      return Err(self.wrong(p, if self.state == 3 { "there's text after the end of the root element, where only comments can follow" } else { "there's text before the root element, where a document starts with `<`" }))
+    }
+    return Ok(p)
+  }
+  var parts: MutList<string>? = None
+  var start = from
+  var held = false
+  while p < n {
+    let b = text.byteAt(p)
+    if b > 0x3C && b != 0x5D && b != 0xEF {
+      p += 1
+      continue
+    }
+    if b == 0x3C { break }
+    if b == 0x20 || b == 0x0A || b == 0x09 || (b > 0x26 && b < 0x3C) || (b > 0x20 && b < 0x26) {
+      p += 1
+      continue
+    }
+    if b == 0x5D {
+      let closes = has(text, p, "]]>")
+      if closes == 1 { return Err(self.wrong(p, "`]]>` can't be in text, and its `>` is written `&gt;`")) }
+      if closes < 0 && !last {
+        held = true
+        break
+      }
+      p += 1
+      continue
+    }
+    if b == 0xEF {
+      if self.noncharacter(p) { return Err(self.forbidden(p)) }
+      p += 1
+      continue
+    }
+    if b != 0x26 && b != 0x0D { return Err(self.forbidden(p)) }
+    let end = if b == 0x26 { self.referenceEnd(p, whole) } else { 0 }
+    if !last && ((b == 0x0D && p + 1 >= whole) || end == -2) {
+      held = true
+      break
+    }
+    if end < 0 { return Err(self.wrong(p, "this `&` doesn't start a reference, and one that's only a character is written `&amp;`")) }
+    let made = parts ?? MutList.empty<string>()
+    parts = Some(made)
+    if p > start { made.push(text.slice(start, to: p)) }
+    if b == 0x26 {
+      made.push(try self.reference(p, end))
+      p = end + 1
+    } else {
+      made.push("\n")
+      p += if p + 1 < whole && text.byteAt(p + 1) == 0x0A { 2 } else { 1 }
+    }
+    start = p
+  }
+  if !held && p >= n && n < whole { return Err(self.over(n, "maxBytes", self.maxBytes)) }
+  if p == from { return Ok(p) }
+  var value = text.slice(start, to: p)
+  if let made = parts {
+    made.push(value)
+    value = made.join("")
+  }
+  out.push(Event.Text(value))
+  return Ok(p)
+}
+
+// A piece of text inside markup, from `from` to `to`, with its line ends made `\n` and no character that can't be in a document.
+fn Reader.inside(self, from: int, to: int): Result<string, Invalid | TooLarge> {
+  let text = self.buf
+  var plain = true
+  for p in from..to {
+    let b = text.byteAt(p)
+    if b >= 0x20 && b != 0xEF { continue }
+    if b == 0x0D {
+      plain = false
+    } else if b == 0xEF {
+      if self.noncharacter(p) { return Err(self.forbidden(p)) }
+    } else if b != 0x0A && b != 0x09 {
+      return Err(self.forbidden(p))
+    }
+  }
+  let value = text.slice(from, to: to)
+  return Ok(if plain { value } else { value.replace("\r\n", "\n").replace("\r", "\n") })
+}
+
+// The piece of markup from the `<` at `at` to the `>` at `end`.
+fn Reader.markup(self, at: int, end: int, out: MutList<Event>): Result<void, Invalid | TooLarge> {
+  let text = self.buf
+  if self.kind == TAG {
+    if text.byteAt(at + 1) == 0x2F { return self.endTag(at, end, out) }
+    return self.startTag(at, end, out)
+  }
+  if self.kind == COMMENT {
+    let body = try self.inside(at + 4, end - 2)
+    if let dashes = body.indexOf("--") { return Err(self.wrong(at + 4 + dashes, "`--` can't be in a comment")) }
+    if body.endsWith("-") { return Err(self.wrong(end - 3, "a comment can't end with `--->`")) }
+    if !self.comments { return Ok() }
+    out.push(Event.Comment(body))
+    return Ok()
+  }
+  if self.kind == CDATA {
+    if self.state != 2 { return Err(self.wrong(at, "a CDATA section is text, which goes inside the root element")) }
+    let body = try self.inside(at + 9, end - 2)
+    if body.isEmpty() { return Ok() }
+    out.push(Event.Text(body))
+    return Ok()
+  }
+  if self.kind == DOCTYPE {
+    if self.refuse { return Err(self.wrong(at, "there's a `<!DOCTYPE` here, which is refused, as `doctype: .Refuse` says")) }
+    if self.state > 1 { return Err(self.wrong(at, "a `<!DOCTYPE` goes before the root element")) }
+    if self.doctyped { return Err(self.wrong(at, "there's a second `<!DOCTYPE` here")) }
+    if at + 9 >= end || !isSpace(text.byteAt(at + 9)) { return Err(self.wrong(at + 9, "`<!DOCTYPE` is followed by a space and the root element's name")) }
+    var p = at + 10
+    while p < end && isSpace(text.byteAt(p)) { p += 1 }
+    if nameEnd(text, p, end) == p { return Err(self.wrong(p, "`<!DOCTYPE` is followed by a space and the root element's name")) }
+    let _ = try self.inside(at, end)
+    self.doctyped = true
+    return Ok()
+  }
+  return self.instruction(at, end, out)
+}
+
+fn Reader.instruction(self, at: int, end: int, out: MutList<Event>): Result<void, Invalid | TooLarge> {
+  let text = self.buf
+  let stop = end - 1
+  let named = nameEnd(text, at + 2, stop)
+  if named == at + 2 { return Err(self.wrong(at + 2, "`<?` is followed by a name, with no space between")) }
+  let target = text.slice(at + 2, to: named)
+  if target == "xml" {
+    if self.used + at != self.start { return Err(self.wrong(at, "`<?xml` can only be the very first thing in a document")) }
+    return self.declaration(named, stop)
+  }
+  if target.lower(ascii: true) == "xml" { return Err(self.wrong(at + 2, "`<?${target}` is a name kept for XML itself")) }
+  if target.contains(":") { return Err(self.wrong(at + 2, "a `<?` name can't have a `:` in it")) }
+  if named < stop && !isSpace(text.byteAt(named)) { return Err(self.wrong(named, "a `<?` name is followed by a space or `?>`")) }
+  var p = named
+  while p < stop && isSpace(text.byteAt(p)) { p += 1 }
+  let data = try self.inside(p, stop)
+  if !self.instructions { return Ok() }
+  out.push(Event.Instruction { target, data })
+  return Ok()
+}
+
+// One of a declaration's `name="value"`s, if it's next, with `cur` moved past it.
+fn Reader.pseudo(self, name: string, stop: int): Result<string?, Invalid | TooLarge> {
+  let text = self.buf
+  var p = self.cur
+  while p < stop && isSpace(text.byteAt(p)) { p += 1 }
+  if p == self.cur || has(text, p, name) != 1 || p + name.length > stop { return Ok(None) }
+  p += name.length
+  while p < stop && isSpace(text.byteAt(p)) { p += 1 }
+  if p >= stop || text.byteAt(p) != 0x3D { return Err(self.wrong(p, "`${name}` is followed by `=` and a value in quotes")) }
+  p += 1
+  while p < stop && isSpace(text.byteAt(p)) { p += 1 }
+  if p >= stop || (text.byteAt(p) != 0x22 && text.byteAt(p) != 0x27) { return Err(self.wrong(p, "`${name}` is followed by `=` and a value in quotes")) }
+  let close = text.indexOf(text.slice(p, to: p + 1), from: p + 1) else { return Err(self.wrong(p, "this quote is never closed")) }
+  if close >= stop { return Err(self.wrong(p, "this quote is never closed")) }
+  self.cur = close + 1
+  return Ok(Some(text.slice(p + 1, to: close)))
+}
+
+// `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`, from after `<?xml` to its `?`.
+fn Reader.declaration(self, from: int, stop: int): Result<void, Invalid | TooLarge> {
+  self.cur = from
+  let version = try self.pseudo("version", stop) else { return Err(self.wrong(from, "`<?xml` is followed by a space and `version=\"1.0\"`")) }
+  if version != "1.0" { return Err(self.wrong(from, "this says it's XML `${version}`, and only `1.0` is read")) }
+  let at = self.cur
+  if let name = try self.pseudo("encoding", stop) {
+    let b = if name.isEmpty() { 0 } else { name.byteAt(0) }
+    var fine = (b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A)
+    for i in 0..name.length {
+      let c = name.byteAt(i)
+      if !((c >= 0x61 && c <= 0x7A) || (c >= 0x41 && c <= 0x5A) || (c >= 0x30 && c <= 0x39) || c == 0x2E || c == 0x5F || c == 0x2D) { fine = false }
+    }
+    if !fine { return Err(self.wrong(at, "`${name}` isn't the name of an encoding")) }
+    let said = encodingOf(name)
+    let have = if self.encoding == 3 { 2 } else { self.encoding }
+    if !self.fromText && said != have {
+      if said == 0 { return Err(self.wrong(at, "this says it's in `${name}`, which isn't an encoding this reads: those are UTF-8, UTF-16, ISO-8859-1 and Windows-1252")) }
+      if said == 2 { return Err(self.wrong(at, "this says it's in `${name}` and has no byte order mark, which UTF-16 has to start with")) }
+      return Err(self.wrong(at, "this says it's in `${name}`, and its first bytes say it's ${if have == 2 { "UTF-16" } else { "UTF-8" }}"))
+    }
+  }
+  let after = self.cur
+  if let alone = try self.pseudo("standalone", stop) {
+    if alone != "yes" && alone != "no" { return Err(self.wrong(after, "`standalone` is `yes` or `no`")) }
+  }
+  var p = self.cur
+  while p < stop && isSpace(self.buf.byteAt(p)) { p += 1 }
+  if p != stop { return Err(self.wrong(p, "`<?xml` has a version, then maybe an encoding, then maybe `standalone`, and this is something else")) }
+  return Ok()
+}
+
+// The namespace a prefix stands for among a writer's declarations, where an empty prefix is the default one.
+fn uriOf(bindings: MutList<Namespace>, prefix: string): string? {
+  if prefix == "xml" { return Some(XML_NS) }
+  var i = bindings.length - 1
+  while i >= 0 {
+    if bindings[i].prefix == prefix { return Some(bindings[i].uri) }
+    i -= 1
+  }
+  return if prefix.isEmpty() { Some("") } else { None }
+}
+
+// What's wrong with declaring `prefix` as `uri`, if anything.
+fn badBinding(prefix: string, uri: string): string? {
+  if prefix == "xmlns" { return Some("`xmlns` can't be declared as a prefix") }
+  if prefix == "xml" && uri != XML_NS { return Some("the prefix `xml` always stands for ${XML_NS}") }
+  if prefix != "xml" && uri == XML_NS { return Some("only the prefix `xml` stands for ${XML_NS}") }
+  if uri == XMLNS_NS { return Some("no prefix can stand for ${XMLNS_NS}") }
+  if !prefix.isEmpty() && uri.isEmpty() { return Some("the prefix `${prefix}` is given an empty namespace, and only the default one can be taken away") }
+  if !prefix.isEmpty() && !isName(prefix) { return Some("`${prefix}` isn't a name a prefix can have") }
+  return None
+}
+
+// What a prefix stands for where reading has got to, in one lookup however many are declared.
+fn Reader.uriOf(self, prefix: string): string? {
+  if prefix == "xml" { return Some(XML_NS) }
+  if let uri = self.bound.get(prefix) { return Some(uri) }
+  return if prefix.isEmpty() { Some("") } else { None }
+}
+
+// Ends every declaration made since there were `scope` of them.
+fn Reader.unbind(self, scope: int) {
+  if self.shadowed.length > scope { self.forget() }
+  while self.shadowed.length > scope {
+    let last = self.shadowed.pop() else { return }
+    if let was = last.was {
+      self.bound.put(last.prefix, was)
+    } else {
+      let _ = self.bound.remove(last.prefix)
+    }
+  }
+}
+
+fn Reader.forget(self) {
+  if !self.names.isEmpty() { self.names.clear() }
+  if !self.attributeNames.isEmpty() { self.attributeNames.clear() }
+}
+
+// A name as written, as the `Name` it is here. One that's been seen since the last declaration is the same one again.
+fn Reader.nameOf(self, qname: string, at: int, attribute: bool): Result<Name, Invalid | TooLarge> {
+  let known = if attribute { self.attributeNames } else { self.names }
+  if let name = known.get(qname) { return Ok(name) }
+  let name = try self.named(qname, at, attribute: attribute)
+  if known.length < 256 { known.put(qname, name) }
+  return Ok(name)
+}
+
+// A name as written, taken apart at its `:`.
+fn Reader.named(self, qname: string, at: int, attribute: bool): Result<Name, Invalid | TooLarge> {
+  let colon = qname.indexOf(":") else {
+    return Ok(Name { prefix: "", local: qname, namespace: if attribute { "" } else { self.uriOf("") ?? "" } })
+  }
+  let prefix = qname.slice(0, to: colon)
+  let local = qname.slice(colon + 1)
+  if !isName(prefix) || !isName(local) { return Err(self.wrong(at, "`${qname}` isn't a name: a `:` goes between a prefix and a name, once")) }
+  if prefix == "xmlns" { return Err(self.wrong(at, "`xmlns:` declares a prefix, and can't be one itself")) }
+  let namespace = self.uriOf(prefix) else { return Err(self.wrong(at, "the prefix `${prefix}` isn't declared, as `xmlns:${prefix}=\"...\"` on this element or one around it would")) }
+  return Ok(Name { prefix, local, namespace })
+}
+
+// An attribute's value, from after its opening quote, with `cur` left after its closing one.
+fn Reader.value(self, from: int, end: int, quote: int): Result<string, Invalid | TooLarge> {
+  let text = self.buf
+  var parts: MutList<string>? = None
+  var start = from
+  var p = from
+  while true {
+    if p >= end { return Err(self.wrong(from - 1, "this quote is never closed")) }
+    let b = text.byteAt(p)
+    if b == quote { break }
+    if b > 0x3C && b != 0xEF {
+      p += 1
+      continue
+    }
+    if b == 0x3C { return Err(self.wrong(p, "a `<` in a value is written `&lt;`")) }
+    if b == 0xEF {
+      if self.noncharacter(p) { return Err(self.forbidden(p)) }
+      p += 1
+      continue
+    }
+    if b >= 0x20 && b != 0x26 {
+      p += 1
+      continue
+    }
+    if b != 0x26 && b != 0x0D && b != 0x0A && b != 0x09 { return Err(self.forbidden(p)) }
+    let made = parts ?? MutList.empty<string>()
+    parts = Some(made)
+    if p > start { made.push(text.slice(start, to: p)) }
+    if b == 0x26 {
+      let stop = self.referenceEnd(p, end)
+      if stop < 0 { return Err(self.wrong(p, "this `&` doesn't start a reference, and one that's only a character is written `&amp;`")) }
+      made.push(try self.reference(p, stop))
+      p = stop + 1
+    } else {
+      made.push(" ")
+      p += if b == 0x0D && p + 1 < end && text.byteAt(p + 1) == 0x0A { 2 } else { 1 }
+    }
+    start = p
+  }
+  self.cur = p + 1
+  let value = text.slice(start, to: p)
+  let made = parts else { return Ok(value) }
+  made.push(value)
+  return Ok(made.join(""))
+}
+
+fn Reader.startTag(self, at: int, end: int, out: MutList<Event>): Result<void, Invalid | TooLarge> {
+  let text = self.buf
+  var p = nameEnd(text, at + 1, end)
+  if p == at + 1 { return Err(self.wrong(at, "this `<` doesn't start a tag, and one that's only a character is written `&lt;`")) }
+  if p - at - 1 > self.maxName { return Err(self.over(at + 1, "maxName", self.maxName)) }
+  let qname = text.slice(at + 1, to: p)
+  if self.state == 3 { return Err(self.wrong(at, "`<${qname}>` is a second root element, and a document has one")) }
+  if self.open.length >= self.maxDepth { return Err(self.over(at, "maxDepth", self.maxDepth)) }
+  var raw: MutList<RawAttribute>? = None
+  var empty = false
+  while true {
+    let spaced = p
+    while p < end && isSpace(text.byteAt(p)) { p += 1 }
+    if p == end { break }
+    if text.byteAt(p) == 0x2F {
+      if p + 1 != end { return Err(self.wrong(p, "a `/` in a tag is followed by its `>`")) }
+      empty = true
+      break
+    }
+    let named = nameEnd(text, p, end)
+    if named == p { return Err(self.wrong(p, "an attribute's name, `/>` or `>` comes here")) }
+    if p == spaced { return Err(self.wrong(p, "an attribute has a space before it")) }
+    if named - p > self.maxName { return Err(self.over(p, "maxName", self.maxName)) }
+    let name = text.slice(p, to: named)
+    let nameAt = p
+    p = named
+    while p < end && isSpace(text.byteAt(p)) { p += 1 }
+    if p >= end || text.byteAt(p) != 0x3D { return Err(self.wrong(p, "the attribute `${name}` is followed by `=` and a value in quotes")) }
+    p += 1
+    while p < end && isSpace(text.byteAt(p)) { p += 1 }
+    let quote = if p < end { text.byteAt(p) } else { 0 }
+    if quote != 0x22 && quote != 0x27 { return Err(self.wrong(p, "the value of `${name}` has to be in quotes")) }
+    let value = try self.value(p + 1, end, quote)
+    p = self.cur
+    let made = raw ?? MutList.empty<RawAttribute>()
+    raw = Some(made)
+    if made.length >= self.maxAttributes { return Err(self.over(nameAt, "maxAttributes", self.maxAttributes)) }
+    made.push(RawAttribute { qname: name, value, at: nameAt })
+  }
+  let scope = self.shadowed.length
+  var namespaces = NO_NAMESPACES
+  var attributes = NO_ATTRIBUTES
+  if let written = raw {
+    let declared = MutList.empty<Namespace>()
+    for a in written {
+      if a.qname != "xmlns" && !a.qname.startsWith("xmlns:") { continue }
+      let binding = Namespace { prefix: if a.qname.length > 6 { a.qname.slice(6) } else { "" }, uri: a.value }
+      if a.qname == "xmlns:" { return Err(self.wrong(a.at, "`xmlns:` is followed by the prefix it declares")) }
+      if let why = badBinding(binding.prefix, binding.uri) { return Err(self.wrong(a.at, why)) }
+      if declared.any(d => d.prefix == binding.prefix) { return Err(self.wrong(a.at, "`${a.qname}` is here twice")) }
+      declared.push(binding)
+      if declared.length == 1 { self.forget() }
+      self.shadowed.push(Shadowed { prefix: binding.prefix, was: self.bound.get(binding.prefix) })
+      self.bound.put(binding.prefix, binding.uri)
+    }
+    let found = MutList.empty<Attribute>()
+    for a in written {
+      if a.qname == "xmlns" || a.qname.startsWith("xmlns:") { continue }
+      found.push(Attribute { name: try self.nameOf(a.qname, a.at, attribute: true), value: a.value })
+    }
+    // Two spellings of one name are the same attribute, as `a:x` and `b:x` are where both prefixes stand for one namespace.
+    if found.length > 16 {
+      let seen = MutSet.empty<string>()
+      for i, a in found {
+        let key = "${a.name.namespace}\u{0}${a.name.local}"
+        if seen.has(key) { return Err(self.wrong(self.attributeAt(written, i), "the attribute `${a.name}` is here twice")) }
+        seen.add(key)
+      }
+    } else {
+      for i in 1..found.length {
+        for j in 0..i {
+          if found[i].name.local == found[j].name.local && found[i].name.namespace == found[j].name.namespace {
+            return Err(self.wrong(self.attributeAt(written, i), "the attribute `${found[i].name}` is here twice"))
+          }
+        }
+      }
+    }
+    if !declared.isEmpty() { namespaces = declared.freeze() }
+    if !found.isEmpty() { attributes = found.freeze() }
+  }
+  let name = try self.nameOf(qname, at + 1, attribute: false)
+  self.state = 2
+  if let places = self.places {
+    self.locate(at)
+    places.push(Position { line: self.line, column: self.column })
+  }
+  out.push(Event.Start { name, attributes, namespaces })
+  if !empty {
+    self.open.push(Open { qname, name, bindings: scope })
+    return Ok()
+  }
+  self.unbind(scope)
+  out.push(Event.End { name })
+  if self.open.isEmpty() { self.state = 3 }
+  return Ok()
+}
+
+// Where the attribute that came out `index`th is written, which is past the `xmlns` ones before it.
+fn Reader.attributeAt(self, written: MutList<RawAttribute>, index: int): int {
+  var left = index
+  for a in written {
+    if a.qname == "xmlns" || a.qname.startsWith("xmlns:") { continue }
+    if left == 0 { return a.at }
+    left -= 1
+  }
+  return self.mark
+}
+
+fn Reader.endTag(self, at: int, end: int, out: MutList<Event>): Result<void, Invalid | TooLarge> {
+  let text = self.buf
+  var p = nameEnd(text, at + 2, end)
+  if p == at + 2 { return Err(self.wrong(at, "`</` is followed by the name of the element it closes")) }
+  let qname = text.slice(at + 2, to: p)
+  while p < end && isSpace(text.byteAt(p)) { p += 1 }
+  if p != end { return Err(self.wrong(p, "a closing tag is `</`, a name and `>`")) }
+  let top = self.open.pop() else { return Err(self.wrong(at, "`</${qname}>` closes an element that was never opened")) }
+  if top.qname != qname { return Err(self.wrong(at, "`</${qname}>` is where `</${top.qname}>` should be, as `<${top.qname}>` is the element that's open")) }
+  self.unbind(top.bindings)
+  out.push(Event.End { name: top.name })
+  if self.open.isEmpty() { self.state = 3 }
+  return Ok()
+}
+
+// An element being read. Text that came in several parts waits in `texts`, as joining it a part at a time would copy what's there each time.
+mutable type Frame = { name: Name, attributes: List<Attribute>, namespaces: List<Namespace>, children: MutList<Node>, texts: MutList<string> }
+
+// Text next to text is one node.
+fn Frame.flush(self) {
+  if self.texts.isEmpty() { return }
+  self.children.push(Node.Text(if self.texts.length == 1 { self.texts[0] } else { self.texts.join("") }))
+  self.texts.clear()
+}
+
+mutable type Builder = { stack: MutList<Frame>, before: MutList<Node>, after: MutList<Node>, var root: Element? }
+
+fn Builder.put(self, node: Node) {
+  if let top = self.stack.last() {
+    top.flush()
+    top.children.push(node)
+  } else if self.root.isNone() {
+    self.before.push(node)
+  } else {
+    self.after.push(node)
+  }
+}
+
+fn Builder.take(self, events: List<Event>) {
+  for event in events {
+    match event {
+      Event.Start { name, attributes, namespaces } => self.stack.push(Frame { name, attributes, namespaces, children: MutList.empty(), texts: MutList.empty() })
+      Event.End { .. } => {
+        let frame = self.stack.pop().expect("an end has its start")
+        frame.flush()
+        let element = Element { name: frame.name, attributes: frame.attributes, namespaces: frame.namespaces, children: if frame.children.isEmpty() { NO_CHILDREN } else { frame.children.freeze() } }
+        if self.stack.isEmpty() { self.root = Some(element) } else { self.put(Node.Element(element)) }
+      }
+      Event.Text(text) => if let top = self.stack.last() { top.texts.push(text) }
+      Event.Comment(text) => self.put(Node.Comment(text))
+      Event.Instruction { target, data } => self.put(Node.Instruction { target, data })
+    }
+  }
+}
+
+fn build(r: Reader, data: Bytes): Result<Document, Invalid | TooLarge> {
+  let b = Builder { stack: MutList.empty(), before: MutList.empty(), after: MutList.empty(), root: None }
+  var at = 0
+  while at < data.length {
+    let to = (at + 65536).min(data.length)
+    b.take(try r.add(data.slice(at, to: to)))
+    at = to
+  }
+  b.take(try r.finish())
+  return Ok(Document { root: b.root.expect("a finished document has a root"), before: b.before.freeze(), after: b.after.freeze() })
+}
+
+// A document from text, with the options and limits `reader` describes. What its declaration says its encoding is isn't looked at, as text is UTF-8 already.
+// The `Err` gives the position and what was expected, as "line 3, column 8: `</b>` is where `</c>` should be, as `<c>` is the element that's open".
+pub fn parse(
+  text: string,
+  comments: bool = false,
+  instructions: bool = false,
+  doctype: Doctype = Doctype.Skip,
+  maxDepth: int = 128,
+  maxAttributes: int = 256,
+  maxName: int = 256,
+  maxBytes: int = 16777216,
+): Result<Document, Invalid | TooLarge> {
+  let r = reader(comments: comments, instructions: instructions, doctype: doctype, maxDepth: maxDepth, maxAttributes: maxAttributes, maxName: maxName, maxBytes: maxBytes)
+  r.fromText = true
+  r.encoding = 1
+  return build(r, text.toBytes())
+}
+
+// A document from a file's or a response's bytes, in whichever encoding its first bytes and its declaration declare, as `reader` reads them.
+pub fn parseBytes(
+  data: Bytes,
+  comments: bool = false,
+  instructions: bool = false,
+  doctype: Doctype = Doctype.Skip,
+  maxDepth: int = 128,
+  maxAttributes: int = 256,
+  maxName: int = 256,
+  maxBytes: int = 16777216,
+): Result<Document, Invalid | TooLarge> {
+  return build(reader(comments: comments, instructions: instructions, doctype: doctype, maxDepth: maxDepth, maxAttributes: maxAttributes, maxName: maxName, maxBytes: maxBytes), data)
+}
+
+fn fits(name: Name, step: string, namespace: string?): bool {
+  if step != "*" && name.local != step { return false }
+  return if let wanted = namespace { name.namespace == wanted } else { true }
+}
+
+// Puts what `steps` from `at` on lead to into `out`, and says whether to stop, which is at the first one for `first`.
+fn Element.collect(self, steps: List<string>, at: int, namespace: string?, out: MutList<Element>, first: bool): bool {
+  for node in self.children {
+    let Node.Element(child) = node else { continue }
+    if !fits(child.name, steps[at], namespace) { continue }
+    if at + 1 < steps.length {
+      if child.collect(steps, at + 1, namespace, out, first) { return true }
+      continue
+    }
+    out.push(child)
+    if first { return true }
+  }
+  return false
+}
+
+// Every element a path leads to, in the document's order. A path is the local names of child elements with `/` between, as `Contents/Owner`, so one name is
+// the children called that, and `*` is a child of any name. With `namespace`, every step has to be in it, and `""` is no namespace.
+pub fn Element.all(self, path: string, namespace: string? = None): List<Element> {
+  let out = MutList.empty<Element>()
+  let _ = self.collect(path.split("/"), 0, namespace, out, first: false)
+  return out.freeze()
+}
+
+// The first of them, or `None`: `entry.at("Owner/ID")?.text()`.
+pub fn Element.at(self, path: string, namespace: string? = None): Element? {
+  let out = MutList.empty<Element>()
+  let _ = self.collect(path.split("/"), 0, namespace, out, first: true)
+  return out.first()
+}
+
+pub fn Element.elements(self): List<Element> { return self.children.filterMap(node => if let Node.Element(child) = node { Some(child) } else { None }) } // the children that are elements
+
+fn Element.gather(self, out: MutList<string>) {
+  for node in self.children {
+    match node {
+      Node.Text(text) => out.push(text)
+      Node.Element(child) => child.gather(out)
+      _ => {}
+    }
+  }
+}
+
+// All the text in it, at any depth, in order: `one two` for `<p>one <b>two</b></p>`.
+pub fn Element.text(self): string {
+  if self.children.length == 1 {
+    if let Node.Text(only) = self.children[0] { return only }
+  }
+  let out = MutList.empty<string>()
+  self.gather(out)
+  return out.join("")
+}
+
+// An attribute's value by local name, or `None` if it isn't there. With `namespace`, it has to be in it, and `""` is one with no prefix.
+pub fn Element.attribute(self, name: string, namespace: string? = None): string? {
+  for a in self.attributes {
+    if fits(a.name, name, namespace) && name != "*" { return Some(a.value) }
+  }
+  return None
+}
+
+// As `Element.all`, with the path's first name being the root's: `doc.all("feed/entry")`.
+pub fn Document.all(self, path: string, namespace: string? = None): List<Element> {
+  let steps = path.split("/")
+  if !fits(self.root.name, steps[0], namespace) { return [] }
+  if steps.length == 1 { return [self.root] }
+  let out = MutList.empty<Element>()
+  let _ = self.root.collect(steps, 1, namespace, out, first: false)
+  return out.freeze()
+}
+
+// The first of them, or `None`: `doc.at("ListBucketResult/Contents/Key")`.
+pub fn Document.at(self, path: string, namespace: string? = None): Element? {
+  let steps = path.split("/")
+  if !fits(self.root.name, steps[0], namespace) { return None }
+  if steps.length == 1 { return Some(self.root) }
+  let out = MutList.empty<Element>()
+  let _ = self.root.collect(steps, 1, namespace, out, first: true)
+  return out.first()
+}
+
+// A name written as `local` or `prefix:local`, in `namespace`. The prefix is only how it's written: `Writer` declares it where it isn't already.
+pub fn name(name: string, namespace: string = ""): Name { return nameOf(name, namespace) }
+
+fn nameOf(written: string, namespace: string): Name {
+  let colon = written.indexOf(":") else { return Name { prefix: "", local: written, namespace } }
+  return Name { prefix: written.slice(0, to: colon), local: written.slice(colon + 1), namespace }
+}
+
+// An element to write, or to put in another: `xml.element("Key", text: key)`. `text`, if given, is its first child.
+pub fn element(name: string, namespace: string = "", attributes: List<Attribute> = [], children: List<Node> = [], text: string? = None): Element {
+  return Element { name: nameOf(name, namespace), attributes, namespaces: [], children: if let first = text { [Node.Text(first)].concat(children) } else { children } }
+}
+
+pub fn attribute(name: string, value: string, namespace: string = ""): Attribute { return Attribute { name: nameOf(name, namespace), value } } // one to write: `xml.attribute("href", url)`
+
+pub fn Element.add(self, child: Element): Element { return self with { children: self.children.add(Node.Element(child)) } } // a copy with one more child at the end
+
+pub fn Element.addText(self, text: string): Element { return self with { children: self.children.add(Node.Text(text)) } } // a copy with text at the end
+
+// A copy with an attribute set, replacing one of the same name and namespace.
+pub fn Element.set(self, name: string, value: string, namespace: string = ""): Element {
+  let made = attribute(name, value, namespace: namespace)
+  var replaced = false
+  let attributes = self.attributes.map(a => {
+    if a.name.local != made.name.local || a.name.namespace != namespace { return a }
+    replaced = true
+    return made
+  })
+  return self with { attributes: if replaced { attributes } else { attributes.add(made) } }
+}
+
+pub fn document(root: Element): Document { return Document { root, before: [], after: [] } } // a document of one element
+
+mutable type Written = { qname: string, bindings: int, var inline: bool, var children: bool }
+
+// A document as text, a piece at a time, so it never has to be held whole: each call returns what to send next.
+//
+//   let w = xml.writer(indent: 2)
+//   stdout.write(try w.start("feed", namespace: "http://www.w3.org/2005/Atom"))
+//   stdout.write(try w.element(xml.element("title", namespace: "http://www.w3.org/2005/Atom", text: title)))
+//   stdout.write(try w.end())
+//   stdout.write(try w.finish())
+//
+// Text and attribute values are escaped, so whatever they hold stays a value. A name that isn't one, a character no document can hold, and an `end` with nothing
+// open are each an `Err`, after which the writer is done.
+pub mutable opaque type Writer = {
+  indent: int,
+  declaration: bool,
+  open: MutList<Written>,
+  bindings: MutList<Namespace>,
+  var unclosed: bool, // the last start tag is still waiting for its `>` or `/>`
+  var begun: bool,
+  var rooted: bool,
+  var made: int,
+}
+
+// A new writer for each document. `indent` puts each element on a line of its own, that many spaces in for each level, inside elements that hold no text. With
+// `declaration`, it starts with `<?xml version="1.0" encoding="UTF-8"?>`, and what's written is always UTF-8.
+pub fn writer(indent: int = 0, declaration: bool = true): Writer {
+  return Writer { indent, declaration, open: MutList.empty(), bindings: MutList.empty(), unclosed: false, begun: false, rooted: false, made: 0 }
+}
+
+// What goes before anything that isn't text: the end of the tag before it, and its line.
+fn Writer.lead(self, out: MutList<string>) {
+  if self.unclosed {
+    out.push(">")
+    self.unclosed = false
+  }
+  if !self.begun {
+    self.begun = true
+    if self.declaration { out.push("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n") }
+    return
+  }
+  if self.indent <= 0 { return }
+  if let top = self.open.last() {
+    top.children = true
+    if !top.inline { out.push("\n${" ".repeat(self.indent * self.open.length)}") }
+  } else {
+    out.push("\n")
+  }
+}
+
+// Text as it's written between tags, or in a quoted attribute value, where a tab or a line break has to be a reference to come back as itself.
+fn escaped(text: string, quoted: bool): Result<string> {
+  var parts: MutList<string>? = None
+  var start = 0
+  for p in 0..text.length {
+    let b = text.byteAt(p)
+    if b > 0x3E && b != 0xEF { continue }
+    if b == 0xEF {
+      if p + 2 < text.length && text.byteAt(p + 1) == 0xBF && text.byteAt(p + 2) >= 0xBE { return Err(Error("the character U+${hex(text.charAt(p).code())} can't be written in XML")) }
+      continue
+    }
+    let swap = match b {
+      0x26 => "&amp;"
+      0x3C => "&lt;"
+      0x3E => "&gt;"
+      0x0D => "&#13;"
+      0x22 => if quoted { "&quot;" } else { "" }
+      0x09 => if quoted { "&#9;" } else { "" }
+      0x0A => if quoted { "&#10;" } else { "" }
+      _ => ""
+    }
+    if swap.isEmpty() {
+      if b < 0x20 && b != 0x09 && b != 0x0A { return Err(Error("the character U+${hex(b)} can't be written in XML")) }
+      continue
+    }
+    let made = parts ?? MutList.empty<string>()
+    parts = Some(made)
+    if p > start { made.push(text.slice(start, to: p)) }
+    made.push(swap)
+    start = p + 1
+  }
+  let made = parts else { return Ok(text) }
+  made.push(text.slice(start))
+  return Ok(made.join(""))
+}
+
+fn Writer.declare(self, declared: MutList<Namespace>, prefix: string, uri: string): Result<void> {
+  if let why = badBinding(prefix, uri) { return Err(Error(why)) }
+  if declared.any(d => d.prefix == prefix) { return Err(Error("${if prefix.isEmpty() { "the default namespace" } else { "the prefix `${prefix}`" }} would be declared twice on one element, as two namespaces")) }
+  let binding = Namespace { prefix, uri }
+  declared.push(binding)
+  self.bindings.push(binding)
+  return Ok()
+}
+
+// The prefix to write an attribute in `namespace` with, declaring one if none stands for it here.
+fn Writer.prefixFor(self, declared: MutList<Namespace>, wanted: string, namespace: string): Result<string> {
+  if namespace == XML_NS { return Ok("xml") }
+  if !wanted.isEmpty() && uriOf(self.bindings, wanted) == Some(namespace) { return Ok(wanted) }
+  var i = self.bindings.length - 1
+  while i >= 0 {
+    let b = self.bindings[i]
+    if !b.prefix.isEmpty() && b.uri == namespace && uriOf(self.bindings, b.prefix) == Some(namespace) { return Ok(b.prefix) }
+    i -= 1
+  }
+  // One that stands for nothing here, as declaring one again would change what the element's own name means.
+  var prefix = wanted
+  while uriOf(self.bindings, prefix).isSome() {
+    self.made += 1
+    prefix = "ns${self.made}"
+  }
+  try self.declare(declared, prefix, namespace)
+  return Ok(prefix)
+}
+
+// An element's opening tag. `name` is `local` or `prefix:local`, and `namespace` is what it's in: if that isn't what the prefix, or no prefix, already stands
+// for here, the tag declares it. So a child of an element in a default namespace has to say that namespace too, or it's written with `xmlns=""`, in none.
+// `namespaces` are declared as given, for prefixes to have ready. An attribute in a namespace gets a prefix that stands for it, declared here if there's none.
+pub fn Writer.start(self, name: string, namespace: string = "", attributes: List<Attribute> = [], namespaces: List<Namespace> = []): Result<string> {
+  if self.rooted { return Err(Error("the root element has ended, and a document has one")) }
+  let written = nameOf(name, namespace)
+  if !isName(written.local) || (name.contains(":") && !isName(written.prefix)) { return Err(Error("`${name}` isn't a name an element can have")) }
+  let out = MutList.empty<string>()
+  self.lead(out)
+  let scope = self.bindings.length
+  let declared = MutList.empty<Namespace>()
+  for n in namespaces { try self.declare(declared, n.prefix, n.uri) }
+  if namespace.isEmpty() && !written.prefix.isEmpty() { return Err(Error("`${name}` has a prefix and no namespace for it to stand for")) }
+  if uriOf(self.bindings, written.prefix) != Some(namespace) { try self.declare(declared, written.prefix, namespace) }
+  let pairs = MutList.empty<string>()
+  let seen = MutList.empty<Name>()
+  for a in attributes {
+    if !isName(a.name.local) || a.name.prefix == "xmlns" || (a.name.local == "xmlns" && a.name.namespace.isEmpty()) { return Err(Error("`${a.name}` isn't a name an attribute can have")) }
+    if a.name.namespace.isEmpty() && !a.name.prefix.isEmpty() { return Err(Error("the attribute `${a.name}` has a prefix and no namespace for it to stand for")) }
+    if seen.any(s => s.local == a.name.local && s.namespace == a.name.namespace) { return Err(Error("the attribute `${a.name}` is given twice")) }
+    seen.push(a.name)
+    let prefix = if a.name.namespace.isEmpty() { "" } else { try self.prefixFor(declared, a.name.prefix, a.name.namespace) }
+    pairs.push(" ${if prefix.isEmpty() { "" } else { "${prefix}:" }}${a.name.local}=\"${try escaped(a.value, quoted: true)}\"")
+  }
+  out.push("<${name}")
+  for d in declared { out.push(" xmlns${if d.prefix.isEmpty() { "" } else { ":${d.prefix}" }}=\"${try escaped(d.uri, quoted: true)}\"") }
+  for pair in pairs { out.push(pair) }
+  self.open.push(Written { qname: name, bindings: scope, inline: self.open.last()?.inline ?? false, children: false })
+  self.unclosed = true
+  return Ok(out.join(""))
+}
+
+// Text in the open element, escaped. After it, `indent` adds nothing more inside that element, since a space there would be part of what it says.
+pub fn Writer.text(self, text: string): Result<string> {
+  let top = self.open.last() else { return Err(Error("text goes inside an element, and none is open")) }
+  if text.isEmpty() { return Ok("") }
+  let value = try escaped(text, quoted: false)
+  top.inline = true
+  if !self.unclosed { return Ok(value) }
+  self.unclosed = false
+  return Ok(">${value}")
+}
+
+// The closing tag of the element that's open, or `/>` if nothing went in it.
+pub fn Writer.end(self): Result<string> {
+  let top = self.open.pop() else { return Err(Error("there's no element open to end")) }
+  while self.bindings.length > top.bindings { let _ = self.bindings.pop() }
+  if self.open.isEmpty() { self.rooted = true }
+  if self.unclosed {
+    self.unclosed = false
+    return Ok("/>")
+  }
+  let line = if self.indent > 0 && top.children && !top.inline { "\n${" ".repeat(self.indent * self.open.length)}" } else { "" }
+  return Ok("${line}</${top.qname}>")
+}
+
+// `<!--text-->`, which can't hold `--` or end with `-`.
+pub fn Writer.comment(self, text: string): Result<string> {
+  if text.contains("--") || text.endsWith("-") { return Err(Error("a comment can't have `--` in it or end with `-`")) }
+  let _ = try escaped(text, quoted: false)
+  let out = MutList.empty<string>()
+  self.lead(out)
+  out.push("<!--${text}-->")
+  return Ok(out.join(""))
+}
+
+// `<?target data?>`, as `<?xml-stylesheet href="feed.xsl"?>`.
+pub fn Writer.instruction(self, target: string, data: string = ""): Result<string> {
+  if !isName(target) || target.lower(ascii: true) == "xml" { return Err(Error("`${target}` isn't a name a `<?` can have")) }
+  if data.contains("?>") { return Err(Error("what's in a `<?` can't have `?>` in it")) }
+  let _ = try escaped(data, quoted: false)
+  let out = MutList.empty<string>()
+  self.lead(out)
+  out.push("<?${target}${if data.isEmpty() { "" } else { " ${data}" }}?>")
+  return Ok(out.join(""))
+}
+
+fn Writer.tree(self, element: Element, out: MutList<string>): Result<void> {
+  out.push(try self.start("${element.name}", namespace: element.name.namespace, attributes: element.attributes, namespaces: element.namespaces))
+  let top = self.open.last().expect("it was just opened")
+  // An element with text of its own, or with no child elements, is written as it is, as its text is its value even when that's only spaces. In any other,
+  // the spaces between its children are only layout, and `indent` lays it out again.
+  if self.indent > 0 && !top.inline {
+    let keeps = element.attributes.any(a => a.name.local == "space" && a.name.namespace == XML_NS && a.value == "preserve")
+    let leaf = !element.children.any(node => node is Node.Element) && element.children.any(node => node is Node.Text)
+    if keeps || leaf || element.children.any(node => if let Node.Text(text) = node { !text.trim(ascii: true).isEmpty() } else { false }) { top.inline = true }
+  }
+  let whole = self.indent <= 0 || top.inline
+  for node in element.children {
+    match node {
+      Node.Element(child) => try self.tree(child, out)
+      Node.Text(text) => if whole { out.push(try self.text(text)) }
+      Node.Comment(text) => out.push(try self.comment(text))
+      Node.Instruction { target, data } => out.push(try self.instruction(target, data: data))
+    }
+  }
+  out.push(try self.end())
+  return Ok()
+}
+
+// A whole element with everything in it, where the next child would go.
+pub fn Writer.element(self, element: Element): Result<string> {
+  let out = MutList.empty<string>()
+  try self.tree(element, out)
+  return Ok(out.join(""))
+}
+
+// The end of the document: nothing, or a last line break with `indent`. An `Err` if an element is still open or there was none.
+pub fn Writer.finish(self): Result<string> {
+  if let top = self.open.last() { return Err(Error("`<${top.qname}>` is still open")) }
+  if !self.rooted { return Err(Error("a document needs a root element")) }
+  return Ok(if self.indent > 0 { "\n" } else { "" })
+}
+
+// A document as text, with the options `writer` describes. Namespaces are declared where the tree says, and anywhere else a name needs one.
+pub fn write(doc: Document, indent: int = 0, declaration: bool = true): Result<string> {
+  let w = writer(indent: indent, declaration: declaration)
+  let out = MutList.empty<string>()
+  for nodes in [doc.before, [Node.Element(doc.root)], doc.after] {
+    for node in nodes {
+      match node {
+        Node.Element(root) => try w.tree(root, out)
+        Node.Comment(text) => out.push(try w.comment(text))
+        Node.Instruction { target, data } => out.push(try w.instruction(target, data: data))
+        Node.Text(_) => return Err(Error("only comments and `<?`s go outside the root element"))
+      }
+    }
+  }
+  out.push(try w.finish())
+  return Ok(out.join(""))
+}

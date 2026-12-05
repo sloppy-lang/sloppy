@@ -1,0 +1,4 @@
+<!-- wrong: code: two characters where exactly three are needed -->
+<root>
+  <code>ab</code>
+</root>

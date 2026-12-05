@@ -1,0 +1,11 @@
+pub let LIMIT = 100
+
+pub fn twice(n: int): int { return helper(n) * 2 }
+
+fn helper(n: int): int { return n }
+
+pub type Counted = { n: int }
+pub fn name(): string { return "base" }
+
+// The same C name in another package's private function can't collide.
+fn format(): string { return "base format" }

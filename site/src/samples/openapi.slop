@@ -1,0 +1,28 @@
+import std/http { HttpError }
+import std/openapi
+
+type BookPath: Marshal = { id: int }
+// A book the library has.
+type Book: Marshal = {
+  id: int,
+  title: string,
+  // When it was first published, if that's known.
+  year: int?,
+}
+
+type NoSuchBook: Marshal, HttpError = { id: int }
+
+fn NoSuchBook.status(self): http.Status { return .NotFound }
+fn NoSuchBook.code(self) { return "no_such_book" }
+
+fn routes() {
+  return http.api()
+    .get<Path = BookPath>("/books/:id", req => {
+      if req.path.id != 1 { return Err(NoSuchBook { id: req.path.id }) }
+      return Ok(Book { id: 1, title: "Emma", year: Some(1815) })
+    }).about(summary: "One book")
+}
+
+fn main() {
+  print(openapi.document(routes(), title: "Library", version: "1.0.0"))
+}

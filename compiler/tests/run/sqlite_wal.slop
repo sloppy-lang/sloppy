@@ -1,0 +1,94 @@
+// A SQLite file is in WAL mode unless `wal: false` says otherwise, so a stream that's being read doesn't keep a writer out, and `-wal` and `-shm` are beside it
+// while it's open. A connection that can't put it in WAL says why when a lock stops it.
+import std/time { Duration }
+import std/sql { Db, Pool, DbError }
+import std/fs
+import std/tasks { Atom }
+import std/env
+
+schema sqlite {
+  create table t (id integer primary key, v text not null);
+}
+
+fn sides(path: string): string {
+  return "${fs.exists("${path}-wal")} ${fs.exists("${path}-shm")}"
+}
+
+fn clear(path: string) {
+  for end in ["", "-wal", "-shm", "-journal"] {
+    if fs.exists("${path}${end}") { let _ = fs.remove("${path}${end}") }
+  }
+}
+
+// A task reads a stream and holds it while another writes.
+fn readWhileWriting(pool: Pool<Db>): string {
+  let wrote = Atom.new("")
+  scope s {
+    s.spawn(() => {
+      let _ = pool.use(db => {
+        let rows = try db.sql { select id, v from t }.stream(fetch: 10)
+        defer rows.close()
+        let _ = try rows.next()
+        sleep(Duration.millis(300))
+        return Ok()
+      })
+    })
+    s.spawn(() => {
+      sleep(Duration.millis(50))
+      let r = pool.use(db => db.sql { insert into t (v) values ('y') })
+      wrote.update(_ => match r {
+        Ok(_) => "wrote"
+        Err(e) => e.state
+      })
+    })
+  }
+  return wrote.get()
+}
+
+fn filled(path: string, wal: bool): Result<void, DbError> {
+  clear(path)
+  let setup = try Db.open(path, wal: wal)
+  try setup.migrate()
+  for _ in 0..50 { let _ = try setup.sql { insert into t (v) values ('x') } }
+  print(sides(path))
+  setup.close()
+  return Ok()
+}
+
+fn main(): Result<void, DbError> {
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/sqlite_wal"}.db"
+
+  try filled(path, wal: true) // expect: true true
+  // Once the last connection closes, SQLite takes what was in them into the file, and they're gone.
+  print(sides(path)) // expect: false false
+  let pool = Pool.new(() => Db.open(path, lockTimeout: Duration.millis(200)), max: 2)
+  print(readWhileWriting(pool)) // expect: wrote
+  pool.close()
+
+  try filled(path, wal: false) // expect: false false
+  let plain = Pool.new(() => Db.open(path, lockTimeout: Duration.millis(200), wal: false), max: 2)
+  print(readWhileWriting(plain)) // expect: SQ5
+  plain.close()
+
+  // One that opens while another writes can't change the mode, and stays as the file is, saying why when it has to wait.
+  let writer = try Db.open(path, wal: false)
+  let late = try writer.transaction(() => {
+    try writer.sql { insert into t (v) values ('w') }
+    let other = try Db.open(path, lockTimeout: Duration.millis(50))
+    let said = match other.sql { insert into t (v) values ('z') } {
+      Ok(_) => "wrote"
+      Err(e) => "${e.state} ${e.message.contains("isn't in WAL mode")} ${e.message.contains("locked")}"
+    }
+    other.close()
+    return Ok<string, DbError>(said)
+  })
+  print(late) // expect: SQ5 true true
+  writer.close()
+
+  // Nor does it touch memory.
+  let memory = try Db.open(":memory:")
+  try memory.migrate()
+  print("${try memory.sql { select count(*) as n from t }}") // expect: 0
+  clear(path)
+  return Ok()
+}

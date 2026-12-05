@@ -1,0 +1,46 @@
+// Two files, one package: what's declared in either is shared with no import.
+link "helper.c"
+
+extern "helper.h" {
+  fn geometry_double(n: int): int
+  pub fn geometry_triple(n: int): int
+}
+
+pub type Point = { x: int, y: int }
+
+pub type Shape =
+  | Circle { centre: Point, radius: int }
+  | Square(int)
+  | Empty
+
+pub type Hidden = { n: int }
+pub alias Cells = List<Hidden>
+pub type Holder<T = Hidden> = { value: T }
+pub fn cells(): Cells { return [Hidden { n: 1 }] }
+pub fn held(): Holder { return Holder { value: Hidden { n: 2 } } }
+
+pub type Box<T> = { value: T }
+pub fn Box.map<U>(self, f: mutable fn(T): U): Box<U> { return Box { value: f(self.value) } }
+
+pub interface Sized { fn size(self): int }
+pub type Unit: Sized = {}
+pub fn Unit.size(self): int { return 1 }
+
+pub type TooBig = { n: int }
+pub fn TooBig.toString(self): string { return "${self.n} is too big" }
+
+pub let ORIGIN = Point { x: 0, y: 0 }
+pub let CORNERS = [Point { x: 0, y: 0 }, Point { x: 1, y: 1 }]
+
+pub fn checked(n: int): Result<int, TooBig> {
+  if n > 100 { return Err(TooBig { n }) }
+  return Ok(n)
+}
+
+pub fn area(shape: Shape): int {
+  return match shape {
+    .Circle { radius, .. } => 3 * radius * radius
+    .Square(side) => side * side
+    .Empty => 0
+  }
+}

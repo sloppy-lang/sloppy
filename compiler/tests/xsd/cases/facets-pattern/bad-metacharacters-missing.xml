@@ -1,0 +1,4 @@
+<!-- wrong: metacharacters: the last character, the bar, is missing -->
+<root>
+  <metacharacters>()[]{}*+?</metacharacters>
+</root>

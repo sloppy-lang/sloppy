@@ -1,0 +1,18 @@
+// Top-level `let`s are worked out before `main`, each after those it needs, so one can't need itself, directly or through others.
+let A: int = A + 1 // error `A`: `A` needs itself
+let Names: List<string> = Names.add("x") // error: `Names` needs itself
+let Loud: string = "${Loud}!" // error: `Loud` needs itself
+let B: int = viaF() // error: `B` needs itself (through `viaF`)
+fn viaF(): int { return B + 1 }
+let C: int = D + 1 // error: `C` needs `D`, which needs `C`
+let D: int = C + 1
+// Through a method an interface's value has, which its type's table reaches.
+interface Getter { fn get(self): int }
+type G: Getter = { k: int }
+fn G.get(self): int { return Total + self.k }
+let Getters: List<Getter> = [G { k: 1 }]
+let Total: int = Getters[0].get() // error: `Total` needs `Getters`, which needs `Total` (through `G.get`)
+
+fn main() {
+  print("${A} ${Names.length} ${Loud} ${B} ${C} ${Total}")
+}

@@ -1,0 +1,4 @@
+<!-- wrong: max-occurs: -1 is neither a non-negative integer nor the word unbounded -->
+<root>
+  <max-occurs>-1</max-occurs>
+</root>

@@ -1,0 +1,4 @@
+<!-- wrong: base64: J before the padding: two bytes leave two bits of the third character unused, and they have to be zero -->
+<root xmlns:p="urn:example:p">
+  <base64>QUJ=</base64>
+</root>

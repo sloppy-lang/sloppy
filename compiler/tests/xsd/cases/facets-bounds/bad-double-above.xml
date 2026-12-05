@@ -1,0 +1,4 @@
+<!-- wrong: double: the next double above 1e300 -->
+<root>
+  <double>1.0000000000000002e300</double>
+</root>

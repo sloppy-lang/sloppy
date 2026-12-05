@@ -1,0 +1,4 @@
+<!-- wrong: float-any: NaN is not ordered against anything, so it is not between -INF and INF either -->
+<root>
+  <float-any>NaN</float-any>
+</root>

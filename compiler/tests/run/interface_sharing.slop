@@ -1,0 +1,53 @@
+import std/tasks { Atom }
+
+// What a value of an interface that isn't `mutable` can hold: anything a plain `fn` could capture on its own, as what's made to be shared is.
+// A `mutable interface` takes what can change, and stays on the task that has it.
+interface Named {
+  fn name(self): string
+}
+
+mutable interface Tally {
+  fn bump(self): int
+}
+
+mutable type Counter = { var n: int }
+
+type Fixed: Named = { label: string, sizes: List<int> }
+fn Fixed.name(self) { return "${self.label} ${self.sizes}" }
+
+type Shared: Named = { seen: Atom<int> }
+fn Shared.name(self) {
+  self.seen.update(n => n + 1)
+  return "seen ${self.seen.get()}"
+}
+
+type Box<T>: Named = { item: T }
+fn Box.name(self) { return "a box" }
+
+type Wrapped: Tally = { counter: Counter }
+fn Wrapped.bump(self) {
+  self.counter.n += 1
+  return self.counter.n
+}
+
+fn label<T: Named>(x: T): string { return x.name() }
+
+fn main() {
+  let fixed: Named = Fixed { label: "fixed", sizes: [1, 2] }
+  let shared: Named = Shared { seen: Atom.new(0) }
+  let boxed: Named = Box { item: [3] }
+  let results: Channel<string> = Channel.bounded(3)
+  scope s {
+    for named in [fixed, shared, boxed] {
+      s.spawn(() => results.send(named.name()))
+    }
+  }
+  var got: List<string> = []
+  for _ in 0..3 { got = got.add(results.recv() ?? "") }
+  print("${got.sorted()}") // expect: ["a box", "fixed [1, 2]", "seen 1"]
+  print(label(Box { item: 1 })) // expect: a box
+
+  let tally: Tally = Wrapped { counter: Counter { n: 0 } }
+  let _ = tally.bump()
+  print("${tally.bump()}") // expect: 2
+}

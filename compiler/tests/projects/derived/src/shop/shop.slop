@@ -1,0 +1,13 @@
+import cash
+
+pub type Address: Marshal = { street: string, city: string } where self.city != ""
+pub type Line: Marshal = { product: string, quantity: int, price: cash.Money, to: Address } where self.quantity > 0 else Invalid("none", "there has to be at least one")
+pub fn Line.amount(self): cash.Money { return self.price.times(self.quantity) }
+pub fn Line.label(self): string { return "${self.quantity} × ${self.product}" }
+fn Line.secret(self): int { return 1 }
+
+// A generic record, whose views and changes say what it's given.
+pub type Tagged<T: Ord>: Marshal = { item: T, tags: List<T>, price: cash.Money, to: Address? } where self.tags.length < 4 else Invalid("too_many", "at most three tags")
+pub fn Tagged.top(self): T? { return self.tags.first() }
+pub type Inner<T> = { value: T, note: string }
+pub type Wrap<T> = { inner: Inner<T>, maybe: Inner<T>?, n: int }

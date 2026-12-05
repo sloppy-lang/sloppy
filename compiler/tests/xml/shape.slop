@@ -1,0 +1,868 @@
+// `xml.shape`: the documents in docs/ read into types and written back, an invoice line whose amounts have a currency beside them, each way a document can
+// fail to fit with its words and where, values and documents that come back the same, each casing, namespaces written and matched, and records read a piece
+// at a time, and dates and times in a format of their own. shape_hostile.slop has what's cut and mangled.
+import std/format { Casing }
+import std/json
+import std/xml
+import std/time { Instant, PlainDate, PlainDateTime, PlainMonthDay, PlainTime, PlainYearMonth, TimeZone, ZonedDateTime }
+import std/collections { Map }
+import std/uuid { Uuid }
+import std/fs
+import std/tasks { catchPanic }
+
+let S3 = "http://s3.amazonaws.com/doc/2006-03-01/"
+let ATOM = "http://www.w3.org/2005/Atom"
+let DC = "http://purl.org/dc/elements/1.1/"
+let SOAP = "http://www.w3.org/2003/05/soap-envelope"
+let SVG = "http://www.w3.org/2000/svg"
+let CAC = "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+let CBC = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+
+fn file(name: string): string { return fs.readText("tests/xml/docs/${name}").expect(name) }
+
+fn why<T>(result: Result<T, xml.Failure>): string {
+  return match result {
+    Ok(_) => "read"
+    Err(e) => "${e}"
+  }
+}
+
+type Owner = { id: string, displayName: string }
+type Object = { key: string, lastModified: Instant, etag: string, size: int, storageClass: StorageClass, owner: Owner? }
+type StorageClass =
+  | STANDARD
+  | GLACIER
+type Listing = { name: string, prefix: string, keyCount: int, maxKeys: int, delimiter: string?, isTruncated: bool, contents: List<Object>, folders: List<string> }
+
+let owner = xml.shape<Owner>(casing: .PascalCase, at: [xml.field(@.id, "ID")])
+let object = xml.shape<Object>(root: "Contents", casing: .PascalCase, at: [xml.field(@.etag, "ETag")], using: [owner])
+let listing = xml.shape<Listing>(root: "ListBucketResult", casing: .PascalCase, namespace: Some(S3), using: [object], at: [
+  xml.field(@.folders, "CommonPrefixes/Prefix"),
+])
+
+test "an S3 listing, by name" {
+  let read = listing.decode(file("s3.xml")).expect("a listing")
+  assert read.name == "example-bucket"
+  assert read.keyCount == 3
+  assert read.delimiter == Some("/")
+  assert !read.isTruncated
+  assert read.contents.map(o => o.key) == ["photos/2026/january.jpg", "photos/2026/fish & chips.jpg", "photos/2026/a<b>.png"]
+  assert read.contents.map(o => o.size) == [434234, 88120, 0]
+  assert read.contents.map(o => o.storageClass) == [StorageClass.STANDARD, .STANDARD, .GLACIER]
+  assert read.contents[0].lastModified == Instant.parse("2026-01-31T09:12:44Z").expect("an instant")
+  assert read.contents[0].etag == "\"fba9dede5f27731c9771645a39863328\""
+  assert read.contents.map(o => o.owner?.displayName) == [None, Some("blåbær"), None]
+  assert read.folders == ["photos/2026/raw/", "photos/2026/thumbs/"]
+}
+
+test "the listing is written, and read back the same" {
+  let read = listing.decode(file("s3.xml")).expect("a listing")
+  let written = listing.encode(read, indent: 2).expect("text")
+  assert written.startsWith("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ListBucketResult xmlns=\"${S3}\">\n  <Name>example-bucket</Name>\n  <Prefix>photos/2026/</Prefix>\n  <KeyCount>3</KeyCount>")
+  assert !written.contains("xmlns=\"\"")
+  assert written.contains("    <Key>photos/2026/fish &amp; chips.jpg</Key>\n    <LastModified>2026-02-11T17:50:30Z</LastModified>")
+  assert written.contains("    <Owner>\n      <ID>75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a</ID>\n      <DisplayName>blåbær</DisplayName>\n    </Owner>")
+  assert listing.decode(written) == Ok(read)
+  // The tree it's written as is the tree that text reads as.
+  assert xml.parse(listing.encode(read).expect("text")).expect("a document").root.all("Contents").length == 3
+}
+
+test "one element from the tree, whatever it's called" {
+  let doc = xml.parse(file("s3.xml")).expect("a document")
+  let objects = doc.root.all("Contents").map(e => object.fromElement(e).expect("an object"))
+  assert objects.map(o => o.size) == [434234, 88120, 0]
+  // On its own the shape has no namespace, so it's written in none.
+  assert object.encode(objects[2], declaration: false) == Ok("<Contents><Key>photos/2026/a&lt;b&gt;.png</Key><LastModified>2026-03-02T08:00:01Z</LastModified><ETag>\"d41d8cd98f00b204e9800998ecf8427e\"</ETag><Size>0</Size><StorageClass>GLACIER</StorageClass></Contents>")
+}
+
+type Link = { href: string, rel: string?, kind: string? }
+type Words = { kind: string?, text: string }
+type Post = { title: Words, link: Link, id: string, updated: Instant, creator: string?, subjects: List<string>, summary: Words? }
+type Feed = { lang: string, title: Words, links: List<Link>, updated: Instant, id: string, author: string, posts: List<Post> }
+
+let link = xml.shape<Link>(attributes: true, at: [xml.field(@.kind, "@type")])
+let words = xml.shape<Words>(at: [xml.field(@.kind, "@type"), xml.field(@.text, ".")])
+let post = xml.shape<Post>(root: "entry", using: [link, words], at: [
+  xml.field(@.creator, "{http://purl.org/dc/elements/1.1/}creator"),
+  xml.field(@.subjects, "{http://purl.org/dc/elements/1.1/}subject"),
+])
+let feed = xml.shape<Feed>(
+  root: "feed",
+  namespace: Some(ATOM),
+  namespaces: [xml.Namespace { prefix: "", uri: ATOM }, xml.Namespace { prefix: "dc", uri: DC }],
+  using: [post, link, words],
+  at: [
+    xml.field(@.lang, "@{http://www.w3.org/XML/1998/namespace}lang"),
+    xml.field(@.links, "link"),
+    xml.field(@.author, "author/name"),
+    xml.field(@.posts, "entry"),
+  ],
+)
+
+test "an Atom feed, with a second namespace" {
+  let read = feed.decode(file("atom.xml")).expect("a feed")
+  assert read.lang == "en"
+  assert read.title == Words { kind: Some("text"), text: "Notes & queries" }
+  assert read.links.map(l => l.href) == ["https://example.org/", "https://example.org/feed.atom"]
+  assert read.links.map(l => l.rel) == [Some("alternate"), Some("self")]
+  assert read.links[1].kind == Some("application/atom+xml")
+  assert read.author == "Ada Lovelace"
+  assert read.posts.map(p => p.title.text) == ["First", "Second, with markup"]
+  assert read.posts[0].link.href == "https://example.org/2026/first?a=1&b=2"
+  assert read.posts.map(p => p.creator) == [Some("Grace Hopper"), None]
+  assert read.posts[0].subjects == ["compilers", "moths"]
+  assert read.posts[0].summary == Some(Words { kind: Some("html"), text: "<p>It <em>was</em> a moth.</p>" })
+  assert read.posts[1].summary == None
+}
+
+test "the feed is written as Atom, with its prefixes declared once" {
+  let read = feed.decode(file("atom.xml")).expect("a feed")
+  let written = feed.encode(read, indent: 2, declaration: false).expect("text")
+  assert written.startsWith("<feed xmlns=\"${ATOM}\" xmlns:dc=\"${DC}\" xml:lang=\"en\">\n  <title type=\"text\">Notes &amp; queries</title>\n  <link href=\"https://example.org/\" rel=\"alternate\"/>")
+  assert written.contains("  <author>\n    <name>Ada Lovelace</name>\n  </author>\n  <entry>\n    <title>First</title>")
+  assert written.contains("    <dc:creator>Grace Hopper</dc:creator>\n    <dc:subject>compilers</dc:subject>\n    <dc:subject>moths</dc:subject>\n    <summary type=\"html\">&lt;p&gt;It &lt;em&gt;was&lt;/em&gt; a moth.&lt;/p&gt;</summary>")
+  assert written.split("xmlns").length == 3
+  assert feed.decode(written) == Ok(read)
+  // Every element it wrote is in the namespace Atom says, or in Dublin Core's.
+  let doc = xml.parse(written).expect("a document")
+  assert doc.all("feed/entry", namespace: Some(ATOM)).length == 2
+  assert doc.root.at("entry")?.at("creator", namespace: Some(DC))?.text() == Some("Grace Hopper")
+}
+
+type Titles = { title: string, other: string }
+
+test "a name in two namespaces is two fields" {
+  let titles = xml.shape<Titles>(root: "entry", namespace: Some(ATOM), at: [xml.field(@.other, "{http://purl.org/dc/elements/1.1/}title")])
+  let text = "<entry xmlns=\"${ATOM}\" xmlns:dc=\"${DC}\"><dc:title>theirs</dc:title><title>ours</title></entry>"
+  assert titles.decode(text) == Ok(Titles { title: "ours", other: "theirs" })
+  // With no namespace said, a name is matched in any, so these are two of one name.
+  let loose = xml.shape<Titles>(root: "entry", at: [xml.field(@.other, "{http://purl.org/dc/elements/1.1/}title")])
+  assert why(loose.decode(text)) == "line 1, column 115: /entry/title, for `title`: this is the second of 2 here, and `title` takes one"
+  // And `{}` is no namespace at all.
+  let none = xml.shape<Titles>(root: "entry", namespace: Some(ATOM), at: [xml.field(@.other, "{}title")])
+  assert none.decode("<a:entry xmlns:a=\"${ATOM}\"><title>plain</title><a:title>atom</a:title></a:entry>") == Ok(Titles { title: "atom", other: "plain" })
+  assert none.encode(Titles { title: "atom", other: "plain" }, declaration: false) == Ok("<entry xmlns=\"${ATOM}\"><title>atom</title><title xmlns=\"\">plain</title></entry>")
+}
+
+type Reason = { lang: string, text: string }
+type Fault = { code: string, subcode: string?, reasons: List<Reason>, maxTime: string?, note: string? }
+type Envelope = { transaction: int, mustUnderstand: bool, fault: Fault }
+
+let reason = xml.shape<Reason>(at: [xml.field(@.lang, "@{http://www.w3.org/XML/1998/namespace}lang"), xml.field(@.text, ".")])
+let fault = xml.shape<Fault>(using: [reason], at: [
+  xml.field(@.code, "Code/Value"),
+  xml.field(@.subcode, "Code/Subcode/Value"),
+  xml.field(@.reasons, "Reason/Text"),
+  xml.field(@.maxTime, "Detail/{urn:example:timeouts}MaxTime"),
+  xml.field(@.note, "Detail/{}note"),
+])
+let envelope = xml.shape<Envelope>(namespace: Some(SOAP), namespaces: [xml.Namespace { prefix: "env", uri: SOAP }], using: [fault], at: [
+  xml.field(@.transaction, "Header/{urn:example:transactions}Transaction"),
+  xml.field(@.mustUnderstand, "Header/{urn:example:transactions}Transaction/@{http://www.w3.org/2003/05/soap-envelope}mustUnderstand"),
+  xml.field(@.fault, "Body/Fault"),
+])
+
+test "a SOAP fault, through its envelope" {
+  let read = envelope.decode(file("soap-fault.xml"), doctype: .Refuse).expect("an envelope")
+  assert read.transaction == 5
+  assert read.mustUnderstand
+  assert read.fault.code == "env:Sender"
+  assert read.fault.subcode == Some("m:MessageTimeout")
+  assert read.fault.reasons == [Reason { lang: "en", text: "Sender Timeout" }, Reason { lang: "nb", text: "Avsenderen brukte for lang tid" }]
+  assert read.fault.maxTime == Some("P5M")
+  // `xsi:nil="true"` is a `None`.
+  assert read.fault.note == None
+  let written = envelope.encode(read, indent: 2, declaration: false).expect("text")
+  assert written == "<env:Envelope xmlns:env=\"${SOAP}\">\n  <env:Header>\n    <Transaction xmlns=\"urn:example:transactions\" env:mustUnderstand=\"true\">5</Transaction>\n  </env:Header>\n  <env:Body>\n    <env:Fault>\n      <env:Code>\n        <env:Value>env:Sender</env:Value>\n        <env:Subcode>\n          <env:Value>m:MessageTimeout</env:Value>\n        </env:Subcode>\n      </env:Code>\n      <env:Reason>\n        <env:Text xml:lang=\"en\">Sender Timeout</env:Text>\n        <env:Text xml:lang=\"nb\">Avsenderen brukte for lang tid</env:Text>\n      </env:Reason>\n      <env:Detail>\n        <MaxTime xmlns=\"urn:example:timeouts\">P5M</MaxTime>\n      </env:Detail>\n    </env:Fault>\n  </env:Body>\n</env:Envelope>\n"
+  assert envelope.decode(written) == Ok(read)
+}
+
+type Stop = { offset: float, stopColor: string }
+type Figure =
+  | Rect { width: int, height: int, fill: string }
+  | Path { class: string?, d: string }
+  | G { transform: string, figures: List<Figure> }
+  | Circle { id: string?, cx: int, cy: int, r: int, fill: string }
+  | Use { href: string, x: int }
+  | Text { x: int, y: int, fontSize: int }
+type Drawing = { width: int, height: int, viewBox: string, title: string, stops: List<Stop>, style: string?, figures: List<Figure> }
+
+let stop = xml.shape<Stop>(casing: .KebabCase, attributes: true)
+let figure = xml.shape<Figure>(casing: .CamelCase, attributes: true, at: [
+  xml.field(@.figures, "."),
+  xml.field(@.href, "@{http://www.w3.org/1999/xlink}href"),
+  xml.field(@.fontSize, "@font-size"),
+])
+let drawing = xml.shape<Drawing>(
+  root: "svg",
+  namespace: Some(SVG),
+  namespaces: [xml.Namespace { prefix: "", uri: SVG }, xml.Namespace { prefix: "xlink", uri: "http://www.w3.org/1999/xlink" }],
+  attributes: true,
+  using: [stop, figure],
+  at: [
+    xml.field(@.title, "title"),
+    xml.field(@.stops, "defs/linearGradient/stop"),
+    xml.field(@.style, "defs/style"),
+    xml.field(@.figures, "."),
+  ],
+)
+
+test "an SVG, whose figures are a union and whose values are attributes" {
+  let read = drawing.decode(file("drawing.svg")).expect("a drawing")
+  assert read.width == 120 && read.height == 80
+  assert read.viewBox == "0 0 120 80"
+  assert read.title == "A drawing"
+  assert read.stops == [Stop { offset: 0.0, stopColor: "#8ecae6" }, Stop { offset: 1.0, stopColor: "#ffffff" }]
+  assert (read.style ?? "").contains(".hill { fill: #2a9d8f; }")
+  assert read.figures.length == 4
+  assert read.figures[0] == Figure.Rect { width: 120, height: 80, fill: "url(#sky)" }
+  assert read.figures[1] == Figure.Path { class: Some("hill"), d: "M0 80                          L40 30 L70 60                          L90 40 L120 80 Z" }
+  assert read.figures[2] == Figure.G { transform: "translate(10 20)", figures: [Figure.Text { x: 0, y: 0, fontSize: 8 }, Figure.Use { href: "#sun", x: 80 }] }
+  assert read.figures[3] == Figure.Circle { id: Some("sun"), cx: 20, cy: 15, r: 8, fill: "#ffb703" }
+  let written = drawing.encode(read, declaration: false).expect("text")
+  assert written.startsWith("<svg xmlns=\"${SVG}\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"120\" height=\"80\" viewBox=\"0 0 120 80\"><title>A drawing</title><defs><linearGradient><stop offset=\"0.0\" stop-color=\"#8ecae6\"/>")
+  assert written.contains("<g transform=\"translate(10 20)\"><text x=\"0\" y=\"0\" font-size=\"8\"/><use xlink:href=\"#sun\" x=\"80\"/></g><circle id=\"sun\" cx=\"20\" cy=\"15\" r=\"8\" fill=\"#ffb703\"/></svg>")
+  assert drawing.decode(written) == Ok(read)
+}
+
+// A decimal number as text, so no digit is lost, which is what an amount of money wants.
+type Decimal(string) where decimalProblem(self)
+
+fn decimalProblem(text: string): string? {
+  let digits = text.replace(".", "")
+  if digits.isEmpty() || text.split(".").length > 2 || digits.toInt().isNone() { return Some("this has to be a decimal number, as `12.50`") }
+  return None
+}
+
+type Currency(code: string) where self.length == 3 else Invalid("currency", "a currency is three letters")
+type Money = { amount: Decimal, currency: Currency }
+type Line = { id: string, quantity: int, unit: string, total: Money, name: string, price: Money, note: string? }
+
+let money = xml.shape<Money>(at: [xml.field(@.amount, "."), xml.field(@.currency, "@currencyID")])
+let line = xml.shape<Line>(
+  root: "{urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2}InvoiceLine",
+  casing: .PascalCase,
+  namespace: Some(CBC),
+  namespaces: [xml.Namespace { prefix: "cac", uri: CAC }, xml.Namespace { prefix: "cbc", uri: CBC }],
+  using: [money],
+  at: [
+    xml.field(@.id, "ID"),
+    xml.field(@.quantity, "InvoicedQuantity"),
+    xml.field(@.unit, "InvoicedQuantity/@unitCode"),
+    xml.field(@.total, "LineExtensionAmount"),
+    xml.field(@.name, "{urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2}Item/Name"),
+    xml.field(@.price, "{urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2}Price/PriceAmount"),
+  ],
+)
+
+let UBL_LINE = """
+  <cac:InvoiceLine xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+    <cbc:ID>1</cbc:ID>
+    <cbc:InvoicedQuantity unitCode="EA">2</cbc:InvoicedQuantity>
+    <cbc:LineExtensionAmount currencyID="NOK">250.00</cbc:LineExtensionAmount>
+    <cac:Item>
+      <cbc:Name>Sekk &amp; snor</cbc:Name>
+    </cac:Item>
+    <cac:Price>
+      <cbc:PriceAmount currencyID="NOK">125.00</cbc:PriceAmount>
+    </cac:Price>
+  </cac:InvoiceLine>
+
+  """
+
+test "an invoice line, whose amounts have a currency beside them" {
+  let read = line.decode(UBL_LINE).expect("a line")
+  assert read.id == "1"
+  assert read.quantity == 2 && read.unit == "EA"
+  assert read.total.amount.value == "250.00" && read.total.currency.code == "NOK"
+  assert read.price.amount.value == "125.00"
+  assert read.name == "Sekk & snor"
+  // An element a path goes through is made once, with its attribute and its text from two fields.
+  assert line.encode(read, indent: 2, declaration: false) == Ok(UBL_LINE)
+}
+
+test "an amount that's wrong says which, and where" {
+  assert why(line.decode(UBL_LINE.replace(">125.00<", ">12,5<"))) == "line 9, column 5: /cac:InvoiceLine/cac:Price/cbc:PriceAmount, for `price.amount`: this value isn't valid"
+  assert why(line.decode(UBL_LINE.replace("currencyID=\"NOK\">250", "currencyID=\"KRONER\">250"))) == "line 4, column 3: /cac:InvoiceLine/cbc:LineExtensionAmount/@currencyID, for `total.currency`: a currency is three letters"
+  assert why(line.decode(UBL_LINE.replace(" currencyID=\"NOK\">250", ">250"))) == "line 4, column 3: /cac:InvoiceLine/cbc:LineExtensionAmount, for `total.currency`: there's no `currencyID` attribute here, and `currency` needs one"
+  assert why(line.decode(UBL_LINE.replace(" unitCode=\"EA\"", ""))) == "line 3, column 3: /cac:InvoiceLine/cbc:InvoicedQuantity, for `unit`: there's no `unitCode` attribute here, and `unit` needs one"
+}
+
+test "each way a listing can fail to fit" {
+  cases {
+    change                                 | put                                      | want
+    "<Size>88120</Size>"                   | "<Size>big</Size>"                       | "line 20, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has to be a whole number"
+    "<Size>88120</Size>"                   | ""                                       | "line 16, column 3: /ListBucketResult/Contents[2], for `contents.size`: there's no `Size` element here, and `size` needs one"
+    "<Size>88120</Size>"                   | "<Size>1</Size><Size>2</Size>"           | "line 20, column 19: /ListBucketResult/Contents[2]/Size[2], for `contents.size`: this is the second of 2 here, and `size` takes one"
+    "<Size>88120</Size>"                   | "<Size><b>1</b></Size>"                  | "line 20, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has elements in it, and `size` is read from text"
+    "<Size>88120</Size>"                   | "<Size>99999999999999999999</Size>"      | "line 20, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has to be from -9223372036854775808 to 9223372036854775807"
+    "<KeyCount>3</KeyCount>"               | "<KeyCount/>"                            | "line 5, column 3: /ListBucketResult/KeyCount, for `keyCount`: this has to be a whole number"
+    "<IsTruncated>false</IsTruncated>"     | "<IsTruncated>no</IsTruncated>"          | "line 8, column 3: /ListBucketResult/IsTruncated, for `isTruncated`: this has to be true or false"
+    "<StorageClass>GLACIER</StorageClass>" | "<StorageClass>COLD</StorageClass>"      | "line 32, column 5: /ListBucketResult/Contents[3]/StorageClass, for `contents.storageClass`: this has to be one of STANDARD, GLACIER"
+    "2026-02-11T17:50:30.000Z"             | "yesterday"                              | "line 18, column 5: /ListBucketResult/Contents[2]/LastModified, for `contents.lastModified`: `yesterday` isn't a moment like 2026-11-02T13:05:00Z"
+    "<DisplayName>blåbær</DisplayName>"    | ""                                       | "line 22, column 5: /ListBucketResult/Contents[2]/Owner, for `contents.owner.displayName`: there's no `DisplayName` element here, and `displayName` needs one"
+    "<Name>example-bucket</Name>"          | "<Name xmlns=\"\">example-bucket</Name>" | "line 2, column 1: /ListBucketResult, for `name`: there's no `Name` element here, and `name` needs one"
+    "ListBucketResult"                     | "ListBucket"                             | "line 2, column 1: /ListBucket: the root element is `<ListBucket>`, and this is read from a `<ListBucketResult>` in the namespace ${S3}"
+    "<KeyCount>3</KeyCount>"               | "<KeyCount>3</KeyCount"                  | "line 6, column 3: a closing tag is `</`, a name and `>`"
+  }
+  let good = file("s3.xml")
+  assert good.contains(change)
+  assert why(listing.decode(good.replace(change, put))) == want
+}
+
+type Spelled = { lastModified: string, userID: string, x2: int }
+
+test "names, respelled each way" {
+  cases {
+    casing: Casing    | written
+    Casing.AsWritten  | "<Spelled><lastModified>now</lastModified><userID>u</userID><x2>1</x2></Spelled>"
+    Casing.PascalCase | "<Spelled><LastModified>now</LastModified><UserID>u</UserID><X2>1</X2></Spelled>"
+    Casing.CamelCase  | "<spelled><lastModified>now</lastModified><userID>u</userID><x2>1</x2></spelled>"
+    Casing.SnakeCase  | "<spelled><last_modified>now</last_modified><user_id>u</user_id><x2>1</x2></spelled>"
+    Casing.KebabCase  | "<spelled><last-modified>now</last-modified><user-id>u</user-id><x2>1</x2></spelled>"
+  }
+  let value = Spelled { lastModified: "now", userID: "u", x2: 1 }
+  let spelled = xml.shape<Spelled>(casing: casing)
+  assert spelled.encode(value, declaration: false) == Ok(written)
+  assert spelled.decode(written) == Ok(value)
+  // And as attributes.
+  let attributes = xml.shape<Spelled>(root: "s", casing: casing, attributes: true)
+  assert attributes.decode(attributes.encode(value).expect("text")) == Ok(value)
+  assert attributes.toElement(value).attributes.map(a => a.name.local) == ["lastModified", "userID", "x2"].map(name => casing.spell(name))
+}
+
+type Mixed = { id: int, tags: List<string>, note: string?, owner: Owner? }
+
+test "with `attributes`, what holds one value is an attribute and the rest are elements" {
+  let mixed = xml.shape<Mixed>(attributes: true)
+  let value = Mixed { id: 1, tags: ["a", "b"], note: Some("n"), owner: Some(Owner { id: "o", displayName: "d" }) }
+  assert mixed.encode(value, declaration: false) == Ok("<Mixed id=\"1\" note=\"n\"><tags>a</tags><tags>b</tags><owner id=\"o\" displayName=\"d\"/></Mixed>")
+  assert mixed.decode("<Mixed id=\"1\" note=\"n\"><tags>a</tags><tags>b</tags><owner id=\"o\" displayName=\"d\"/></Mixed>") == Ok(value)
+  assert mixed.decode("<Mixed id=\"1\"/>") == Ok(Mixed { id: 1, tags: [], note: None, owner: None })
+}
+
+type Colour =
+  | Red
+  | DarkBlue
+type Shade(percent: int) where self >= 0 && self <= 100 else Invalid("shade", "a shade is from 0 to 100")
+type Period = { from: PlainDate, to: PlainDate } where self.to >= self.from else Invalid("backwards", "a period ends on or after the day it starts")
+type Scalars = {
+  text: string,
+  whole: int,
+  small: u8,
+  real: float,
+  flag: bool,
+  letter: Char,
+  day: PlainDate,
+  at: Instant,
+  id: Uuid,
+  colour: Colour,
+  shade: Shade,
+  data: Bytes,
+  wait: Duration,
+  maybe: int?,
+  period: Period?,
+  many: List<float>,
+}
+
+let scalars = xml.shape<Scalars>()
+
+fn someScalars(): Scalars {
+  return Scalars {
+    text: "  a < b & \"c\" \t",
+    whole: -42,
+    small: u8(255),
+    real: 2.5,
+    flag: true,
+    letter: 'å',
+    day: PlainDate.parse("2026-11-20").expect("a date"),
+    at: Instant.parse("2026-11-20T10:00:00.25Z").expect("an instant"),
+    id: Uuid.parse("0192f3a1-7b7c-7def-8a3b-0123456789ab").expect("an id"),
+    colour: .DarkBlue,
+    shade: Shade(40),
+    data: Bytes("\u{0}\u{1}abc"),
+    wait: Duration.seconds(90),
+    maybe: None,
+    period: Some(Period { from: PlainDate.parse("2026-01-01").expect("a date"), to: PlainDate.parse("2026-01-31").expect("a date") }.expect("a period")),
+    many: [1.5, -0.25],
+  }
+}
+
+test "each kind of value is read from text as a cell is" {
+  let value = someScalars()
+  let written = scalars.encode(value, declaration: false).expect("text")
+  assert written == "<Scalars><text>  a &lt; b &amp; \"c\" \t</text><whole>-42</whole><small>255</small><real>2.5</real><flag>true</flag><letter>å</letter><day>2026-11-20</day><at>2026-11-20T10:00:00.25Z</at><id>0192f3a1-7b7c-7def-8a3b-0123456789ab</id><colour>DarkBlue</colour><shade>40</shade><data>AAFhYmM=</data><wait>1m30s</wait><period><from>2026-01-01</from><to>2026-01-31</to></period><many>1.5</many><many>-0.25</many></Scalars>"
+  assert scalars.decode(written) == Ok(value)
+  // Anything but a `string` has the spaces around it taken off, as a document that's laid out has them.
+  assert scalars.decode(written.replace("<whole>-42</whole>", "<whole>\n    -42\n  </whole>").replace("<colour>DarkBlue", "<colour> DarkBlue ")) == Ok(value)
+  assert scalars.decode(written.replace("<maybe/>", "").replace("</Scalars>", "<maybe> 7 </maybe></Scalars>")).expect("a value").maybe == Some(7)
+  // An empty element is a `None`, and so is one that says it's nil.
+  assert scalars.decode(written.replace("</Scalars>", "<maybe/></Scalars>")) == Ok(value)
+  assert scalars.decode(written.replace("</Scalars>", "<maybe xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:nil=\"true\">7</maybe></Scalars>")) == Ok(value)
+}
+
+// A rule with an `else` says that, as it does for JSON and for a CSV cell. One with none, or one that's a function giving its own words, as `Decimal`'s
+// is, says the value isn't valid, in all three.
+type Flags = { on: bool, off: bool, maybe: bool?, many: List<bool> }
+
+test "a bool is true, false, 1 or 0, as a schema's is" {
+  let flags = xml.shape<Flags>(at: [xml.field(@.on, "@on")])
+  let read = flags.decode("<Flags on=\"1\"><off> 0 </off><many>true</many><many>false</many><many>1</many><many>0</many></Flags>")
+  assert read == Ok(Flags { on: true, off: false, maybe: None, many: [true, false, true, false] })
+  assert flags.encode(Flags { on: true, off: false, maybe: Some(true), many: [false] }, declaration: false) == Ok("<Flags on=\"true\"><off>false</off><maybe>true</maybe><many>false</many></Flags>")
+  assert why(flags.decode("<Flags on=\"2\"><off>0</off></Flags>")) == "line 1, column 1: /Flags/@on, for `on`: this has to be true or false"
+  assert why(flags.decode("<Flags on=\"TRUE\"><off>0</off></Flags>")) == "line 1, column 1: /Flags/@on, for `on`: this has to be true or false"
+  assert why(flags.decode("<Flags on=\"1\"><off>yes</off></Flags>")) == "line 1, column 15: /Flags/off, for `off`: this has to be true or false"
+  // Only a `bool` reads them so: a number is still a number, and text is text.
+  assert xml.shape<Named>(root: "item").decode("<item><name>1</name></item>") == Ok(Named { name: "1" })
+}
+
+test "a rule that's broken says what its `else` says, at the value or at the record" {
+  let written = scalars.encode(someScalars(), declaration: false).expect("text")
+  assert json.decode<Shade>("140").err()?.problems.map(p => p.message) == Some(["a shade is from 0 to 100"])
+  assert json.decode<Decimal>("\"12,5\"").err()?.problems.map(p => p.message) == Some(["this value isn't valid"])
+  assert why(scalars.decode(written.replace("<shade>40", "<shade>140"))) == "line 1, column 256: /Scalars/shade, for `shade`: a shade is from 0 to 100"
+  assert why(scalars.decode(written.replace("<to>2026-01-31", "<to>2025-01-31"))) == "line 1, column 312: /Scalars/period, for `period`: a period ends on or after the day it starts"
+  assert why(scalars.decode(written.replace("<small>255", "<small>256"))) == "line 1, column 63: /Scalars/small, for `small`: this has to be from 0 to 255"
+  assert why(scalars.decode(written.replace("<letter>å", "<letter>åå"))) == "line 1, column 114: /Scalars/letter, for `letter`: this has to be one character"
+  assert why(scalars.decode(written.replace("<many>-0.25", "<many>a quarter"))) == "line 1, column 387: /Scalars/many[2], for `many`: this has to be a number"
+}
+
+type Config = { name: string, retries: int = 3, tags: List<string> = ["none"], labels: Map<string, string>, limits: Map<string, int>, meta: Map<string, string> }
+
+let config = xml.shape<Config>(at: [xml.field(@.limits, "Limits"), xml.field(@.meta, "@*")])
+
+test "defaults, and maps by element and by attribute" {
+  let text = "<Config a=\"1\" b=\"two\"><name>n</name><labels><env>prod</env><team>core</team></labels><Limits><cpu>4</cpu><memory>512</memory></Limits></Config>"
+  let read = config.decode(text).expect("a config")
+  assert read.retries == 3 && read.tags == ["none"]
+  assert read.labels == Map.empty<string, string>().put("env", "prod").put("team", "core")
+  assert read.limits.get("memory") == Some(512)
+  assert read.meta == Map.empty<string, string>().put("a", "1").put("b", "two")
+  assert config.encode(read, declaration: false) == Ok("<Config a=\"1\" b=\"two\"><name>n</name><retries>3</retries><tags>none</tags><labels><env>prod</env><team>core</team></labels><Limits><cpu>4</cpu><memory>512</memory></Limits></Config>")
+  assert config.decode(text.replace("<name>n</name>", "<name>n</name><retries>9</retries><tags>a</tags><tags>b</tags>")).expect("a config").tags == ["a", "b"]
+  assert why(config.decode(text.replace("<cpu>4</cpu>", "<cpu>four</cpu>"))) == "line 1, column 86: /Config/Limits, for `limits`: this has to be a whole number"
+  assert why(config.decode(text.replace("<cpu>4</cpu>", "<cpu>4</cpu><cpu>5</cpu>"))) == "line 1, column 86: /Config/Limits, for `limits`: there are two `cpu` elements here, and a key of `limits` is there once"
+  // A key that isn't a name can't be written.
+  assert config.encode(read with { labels: Map.empty<string, string>().put("two words", "x") }).err()?.message() == Some("`two words` isn't a name an element can have")
+}
+
+type Sale = { id: int, lines: List<SaleLine>, first: SaleLine? }
+type SaleLine = { sku: string, quantity: int }
+
+let sale = xml.shape<Sale>(at: [xml.field(@.id, "@id"), xml.field(@.lines, "Orders/Order/Line"), xml.field(@.first, "Orders/Order/Line")], using: [
+  xml.shape<SaleLine>(attributes: true),
+])
+
+test "a path with repeats in the middle is every match, in order" {
+  let text = "<Sale id=\"7\"><Orders><Order><Line sku=\"a\" quantity=\"1\"/><Line sku=\"b\" quantity=\"2\"/></Order><Order/><Order><Line sku=\"c\" quantity=\"3\"/></Order></Orders></Sale>"
+  let lines = xml.shape<Sale>(at: [xml.field(@.id, "@id"), xml.field(@.lines, "Orders/Order/Line"), xml.field(@.first, "None/Line")], using: [xml.shape<SaleLine>(attributes: true)])
+  let read = lines.decode(text).expect("a sale")
+  assert read.lines.map(l => l.sku) == ["a", "b", "c"]
+  // Written, they're under one of each element the path goes through.
+  assert lines.encode(read, declaration: false) == Ok("<Sale id=\"7\"><Orders><Order><Line sku=\"a\" quantity=\"1\"/><Line sku=\"b\" quantity=\"2\"/><Line sku=\"c\" quantity=\"3\"/></Order></Orders></Sale>")
+  assert lines.decode(lines.encode(read).expect("text")) == Ok(read)
+  // Where one is wanted, the same path with three there says so, at the second.
+  assert why(sale.decode(text)) == "line 1, column 57: /Sale/Orders/Order[1]/Line[2], for `first`: this is the second of 3 here, and `first` takes one"
+  assert why(lines.decode(text.replace("quantity=\"3\"", "quantity=\"x\""))) == "line 1, column 108: /Sale/Orders/Order[3]/Line/@quantity, for `lines.quantity`: this has to be a whole number"
+}
+
+type Shape =
+  | Circle { radius: float }
+  | Label(string)
+  | Group(Canvas)
+  | Dot
+type Canvas = { name: string, shapes: List<Shape>, main: Shape, spare: Shape? }
+
+let canvas = xml.shape<Canvas>(casing: .CamelCase, at: [xml.field(@.shapes, "."), xml.field(@.spare, "spare")])
+let oneShape = xml.shape<Shape>(casing: .CamelCase)
+
+test "a union is whichever of its variants' elements is there" {
+  let text = "<canvas><name>c</name><circle><radius>1.5</radius></circle><label>hi</label><dot/><group><name>inner</name><main><dot/></main></group><main><label>m</label></main></canvas>"
+  let read = canvas.decode(text).expect("a canvas")
+  assert read.shapes == [Shape.Circle { radius: 1.5 }, Shape.Label("hi"), Shape.Dot, Shape.Group(Canvas { name: "inner", shapes: [], main: Shape.Dot, spare: None })]
+  assert read.main == Shape.Label("m")
+  assert read.spare == None
+  // Fields come in their order, so the list that's at `.` is written before `main`.
+  assert canvas.encode(read, declaration: false) == Ok(text)
+  assert canvas.decode(text.replace("</canvas>", "<spare><dot/></spare></canvas>")).expect("a canvas").spare == Some(Shape.Dot)
+  assert why(canvas.decode(text.replace("<main><label>m</label></main>", "<main/>"))) == "line 1, column 135: /canvas/main, for `main`: there's none of its elements here, and `main` needs one"
+  assert why(canvas.decode(text.replace("<main><label>m</label></main>", "<main><dot/><dot/></main>"))) == "line 1, column 147: /canvas/main/dot[2], for `main`: this is the second of 2 here, and `main` takes one"
+  assert why(canvas.decode(text.replace("<radius>1.5</radius>", ""))) == "line 1, column 23: /canvas/circle, for `shapes.radius`: there's no `radius` element here, and `radius` needs one"
+  // A union's own shape reads the element that's one of its variants.
+  assert oneShape.decode("<circle><radius>2</radius></circle>") == Ok(Shape.Circle { radius: 2.0 })
+  assert oneShape.encode(Shape.Label("x"), declaration: false) == Ok("<label>x</label>")
+  assert oneShape.encode(Shape.Dot, declaration: false) == Ok("<dot/>")
+  assert why(oneShape.decode("<square/>")) == "line 1, column 1: /square: `<square>` isn't one of `<circle>`, `<label>`, `<group>`, `<dot>`, which is what a `Shape` is"
+}
+
+type Tree = { value: int, children: List<Tree> }
+
+test "a type that holds itself" {
+  let tree = xml.shape<Tree>(at: [xml.field(@.value, "@value"), xml.field(@.children, "Tree")])
+  let value = Tree { value: 1, children: [Tree { value: 2, children: [Tree { value: 3, children: [] }] }, Tree { value: 4, children: [] }] }
+  assert tree.encode(value, declaration: false) == Ok("<Tree value=\"1\"><Tree value=\"2\"><Tree value=\"3\"/></Tree><Tree value=\"4\"/></Tree>")
+  assert tree.decode(tree.encode(value).expect("text")) == Ok(value)
+  assert why(tree.decode("<Tree value=\"1\"><Tree value=\"2\"><Tree value=\"x\"/></Tree></Tree>")) == "line 1, column 33: /Tree/Tree/Tree/@value, for `children.children.value`: this has to be a whole number"
+}
+
+type Nested = { inner: Owner }
+
+fn refused(make: mutable fn()): string {
+  return match catchPanic(make) {
+    Ok(_) => "made"
+    Err(e) => e.message()
+  }
+}
+
+// One for a type with no place in XML is refused when the program is built: see bad_types.slop.
+test "a shape that can't be is refused when it's made" {
+  assert refused(() => { let _ = xml.shape<Nested>(at: [xml.field(@.inner, "@owner")]) }) == "xml.shape for `Nested`: in `Nested`, `inner` is at `@owner`, and an attribute holds text, which this isn't"
+  assert refused(() => { let _ = xml.shape<Nested>(at: [xml.field(@.inner.id, "ID")]) }) == "xml.shape for `Nested`: in `Nested`, `inner.id` isn't a field of its own, so it has no place here: a record inside another has a shape of its own, given in `using`"
+  assert refused(() => { let _ = xml.shape<Nested>(at: [xml.field(@.inner, "@*")]) }) == "xml.shape for `Nested`: in `Nested`, `inner` is at `@*`, and `@*` is every attribute, which only a `Map` takes"
+  assert refused(() => { let _ = xml.shape<Nested>(root: "not a name") }) == "xml.shape for `Nested`: in `Nested`, its element is `not a name`, and `not a name` isn't a name an element or an attribute can have"
+  assert refused(() => { let _ = xml.shape<Nested>(namespaces: [xml.Namespace { prefix: "xmlns", uri: "urn:x" }]) }) == "xml.shape for `Nested`: `xmlns` can't be declared as a prefix"
+}
+
+test "what a path can be" {
+  cases {
+    path                                        | problem: string?
+    "Owner"                                     | None
+    "Owner/DisplayName"                         | None
+    "@id"                                       | None
+    "Amount/@currencyID"                        | None
+    "."                                         | None
+    "@*"                                        | None
+    "{http://purl.org/dc/elements/1.1/}creator" | None
+    "{urn:a}b/{urn:c}d/@{urn:e}f"               | None
+    "{}plain"                                   | None
+    "blåbær/_x-1.y"                             | None
+    ""                                          | Some("a path is child elements, as `Owner/ID`, an attribute, as `@id`, or `.` for the element itself, and this is empty")
+    "Owner/"                                    | Some("there's a `/` in `Owner/` with no name on one side of it")
+    "/Owner"                                    | Some("there's a `/` in `/Owner` with no name on one side of it")
+    "a//b"                                      | Some("there's a `/` in `a//b` with no name on one side of it")
+    "@id/Owner"                                 | Some("`@id` is an attribute, which ends a path")
+    "Owner/."                                   | Some("`.` is the element itself, and is a path alone")
+    "dc:creator"                                | Some("`dc:creator` has a prefix, and a path says the namespace itself, as `{http://example.org/ns}name`")
+    "two words"                                 | Some("`two words` isn't a name an element or an attribute can have")
+    "1st"                                       | Some("`1st` isn't a name an element or an attribute can have")
+    "{urn:a"                                    | Some("the `{` in `{urn:a` is never closed")
+    "@"                                         | Some("`` isn't a name an element or an attribute can have")
+    "a/*"                                       | Some("`*` isn't a name an element or an attribute can have")
+    "Owner[1]"                                  | Some("`Owner[1]` isn't a name an element or an attribute can have")
+    // What a shape keeps of a field with a format looks like this, and is never a path.
+    "10:dd.MM.yyyy13:d2'1:.M2'1:.y4@id"         | Some("`10:dd.MM.yyyy13:d2'1:.M2'1:.y4@id` has a prefix, and a path says the namespace itself, as `{http://example.org/ns}name`")
+    "1"                                         | Some("`1` isn't a name an element or an attribute can have")
+  }
+  assert xml.pathProblem(path) == problem
+}
+
+fn pieces<T>(decoder: xml.Decoder<T>, text: string, size: int): Result<List<T>, xml.Failure> {
+  let bytes = text.toBytes()
+  let out = MutList.empty<T>()
+  var at = 0
+  while at < bytes.length {
+    let to = (at + size).min(bytes.length)
+    for item in try decoder.add(bytes.slice(at, to: to)) { out.push(item) }
+    at = to
+  }
+  for item in try decoder.finish() { out.push(item) }
+  return Ok(out.freeze())
+}
+
+test "records a piece at a time are the records the tree gives" {
+  let text = file("s3.xml")
+  let whole = listing.decode(text).expect("a listing").contents
+  for size in [1, 7, 64, 100000] {
+    assert pieces(object.decoder("ListBucketResult/Contents"), text, size) == Ok(whole)
+  }
+  // By namespace too, and nothing for a path that isn't there, or is only part of the way there.
+  assert pieces(object.decoder("{http://s3.amazonaws.com/doc/2006-03-01/}ListBucketResult/{http://s3.amazonaws.com/doc/2006-03-01/}Contents"), text, 50) == Ok(whole)
+  assert pieces(object.decoder("{urn:other}ListBucketResult/Contents"), text, 50) == Ok([])
+  assert pieces(object.decoder("ListBucketResult/Contents/Contents"), text, 50) == Ok([])
+  assert pieces(object.decoder("Contents"), text, 50) == Ok([])
+  assert pieces(xml.shape<Owner>(casing: .PascalCase, at: [xml.field(@.id, "ID")]).decoder("ListBucketResult/Contents/Owner"), text, 50).expect("owners").map(o => o.displayName) == ["blåbær"]
+  // The root itself is a record too.
+  assert pieces(listing.decoder("ListBucketResult"), text, 50) == Ok([listing.decode(text).expect("a listing")])
+}
+
+test "a record that doesn't fit says which one, and a document that isn't one says where" {
+  let text = file("s3.xml")
+  assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("<Size>88120</Size>", "<Size>big</Size>"), 50)) == "/ListBucketResult/Contents[2]/Size, for `size`: this has to be a whole number"
+  assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("<Size>0</Size>", ""), 50)) == "/ListBucketResult/Contents[3], for `size`: there's no `Size` element here, and `size` needs one"
+  assert why(pieces(object.decoder("ListBucketResult/Contents"), text.replace("</Contents>\n  <CommonPrefixes>", "</Content>"), 50)) == "line 33, column 3: `</Content>` is where `</Contents>` should be, as `<Contents>` is the element that's open"
+  // After an `Err`, the same `Err`.
+  let decoder = object.decoder("ListBucketResult/Contents")
+  let first = decoder.add(text.replace("<Size>434234</Size>", "<Size/>").toBytes())
+  assert why(first) == "/ListBucketResult/Contents[1]/Size, for `size`: this has to be a whole number"
+  assert decoder.add(Bytes("<more/>")) == first
+  assert decoder.finish() == first
+}
+
+test "one record's size has a limit, and so has one tag's" {
+  let filler = "x".repeat(5000)
+  let big = "<list><item><name>${filler}</name></item></list>"
+  let item = xml.shape<Named>(root: "item")
+  assert pieces(item.decoder("list/item", maxRecord: 6000), big, 512).expect("items").length == 1
+  assert why(pieces(item.decoder("list/item", maxRecord: 4000), big, 512)).contains("one record, or one tag or comment, is longer than 4000 bytes, which is the `maxRecord` it was given")
+  // What's outside a record isn't held, so it isn't counted, however much there is.
+  assert pieces(item.decoder("list/item", maxRecord: 100), "<list><other>${filler}</other><item><name>n</name></item></list>", 512) == Ok([Named { name: "n" }])
+  // A comment or a tag that never ends is held by the reader until it does.
+  assert why(pieces(item.decoder("list/item", maxRecord: 4000), "<list><!-- ${filler}", 512)).contains("is longer than 4000 bytes")
+  assert why(pieces(item.decoder("list/item", maxRecord: 4000), "<list><item a=\"${filler}", 512)).contains("is longer than 4000 bytes")
+  assert why(pieces(item.decoder("list/item", maxBytes: 3000), big, 512)).contains("the text is longer than 3000 bytes")
+}
+
+type Named = { name: string }
+
+test "where it is, past what isn't an element" {
+  let text = """
+    <?xml version="1.0"?>
+    <!DOCTYPE item [
+      <!ENTITY e "<name>not one</name>">
+      <!-- <name>nor this</name> -->
+    ]>
+    <!-- <item><name>a comment</name></item> -->
+    <?target <name>an instruction</name> ?>
+    <item at=">" other='/name>'><![CDATA[<name>it's text</name>]]>
+      <name>one</name> <name>two</name>
+    </item>
+    """
+  assert why(xml.shape<Named>(root: "item").decode(text)) == "line 9, column 20: /item/name[2], for `name`: this is the second of 2 here, and `name` takes one"
+  assert why(xml.shape<Named>(root: "item").decode("\u{FEFF}<item>\n <name>1</name><name>2</name></item>")) == "line 2, column 16: /item/name[2], for `name`: this is the second of 2 here, and `name` takes one"
+  // From bytes too, in UTF-8. In another encoding there's no line to give.
+  assert why(xml.shape<Named>(root: "item").decodeBytes(Bytes("<item>\n <name>1</name><name>2</name></item>"))) == "line 2, column 16: /item/name[2], for `name`: this is the second of 2 here, and `name` takes one"
+  assert why(xml.shape<Named>(root: "item").decodeBytes(Bytes.new([0xFF, 0xFE, 0x3C, 0, 0x69, 0, 0x74, 0, 0x65, 0, 0x6D, 0, 0x2F, 0, 0x3E, 0]))) == "/item, for `name`: there's no `name` element here, and `name` needs one"
+}
+
+test "a list's items each get an element, and what shares a path shares its elements" {
+  let made = sale.encode(Sale { id: 1, lines: [SaleLine { sku: "a", quantity: 1 }, SaleLine { sku: "b", quantity: 2 }], first: None }, declaration: false)
+  assert made == Ok("<Sale id=\"1\"><Orders><Order><Line sku=\"a\" quantity=\"1\"/><Line sku=\"b\" quantity=\"2\"/></Order></Orders></Sale>")
+  // An attribute of a list's elements is each one's, and an element without it has none to give.
+  let hrefs = xml.shape<Hrefs>(at: [xml.field(@.hrefs, "link/@href"), xml.field(@.rel, "@rel")])
+  assert hrefs.encode(Hrefs { hrefs: ["a", "b"], rel: "self" }, declaration: false) == Ok("<Hrefs rel=\"self\"><link href=\"a\"/><link href=\"b\"/></Hrefs>")
+  assert hrefs.decode("<Hrefs rel=\"self\"><link href=\"a\"/><link/><link href=\"b\"/></Hrefs>") == Ok(Hrefs { hrefs: ["a", "b"], rel: "self" })
+  // An attribute and the text of one element are two fields that make it once, whichever comes first.
+  let both = xml.shape<Hrefs>(at: [xml.field(@.hrefs, "tag"), xml.field(@.rel, "kind/@rel")])
+  let swapped = xml.shape<Swapped>(root: "Hrefs", at: [xml.field(@.rel, "kind/@rel"), xml.field(@.kind, "kind")])
+  assert both.encode(Hrefs { hrefs: [], rel: "r" }, declaration: false) == Ok("<Hrefs><kind rel=\"r\"/></Hrefs>")
+  assert swapped.encode(Swapped { rel: "r", kind: "k" }, declaration: false) == Ok("<Hrefs><kind rel=\"r\">k</kind></Hrefs>")
+  assert swapped.decode("<Hrefs><kind rel=\"r\">k</kind></Hrefs>") == Ok(Swapped { rel: "r", kind: "k" })
+}
+
+type Hrefs = { hrefs: List<string>, rel: string }
+type Swapped = { rel: string, kind: string }
+
+type Two = { many: List<int>, wrapped: List<int> }
+
+test "two long lists side by side are written in the time of their length" (timeout: "60s") {
+  let two = xml.shape<Two>(at: [xml.field(@.many, "a"), xml.field(@.wrapped, "w/b")])
+  let items = MutList.empty<int>()
+  for i in 0..40000 { items.push(i) }
+  let value = Two { many: items.freeze(), wrapped: items.freeze() }
+  let element = two.toElement(value)
+  assert element.children.length == 40001
+  assert two.fromElement(element) == Ok(value)
+}
+
+test "a tree as deep as the reader lets one be, read and written on a task's stack" {
+  let tree = xml.shape<Tree>(at: [xml.field(@.value, "@value"), xml.field(@.children, "Tree")])
+  let text = "${"<Tree value=\"1\">".repeat(128)}${"</Tree>".repeat(128)}"
+  let results: Channel<string> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => results.send(match tree.decode(text) {
+      Ok(read) => tree.encode(read, declaration: false) ?? "not written"
+      Err(e) => "${e}"
+    }))
+    assert results.recv() == Some("${"<Tree value=\"1\">".repeat(127)}<Tree value=\"1\"/>${"</Tree>".repeat(127)}")
+  }
+  assert why(tree.decode("<Tree value=\"1\">${text}</Tree>")).contains("it's nested more than 128 deep")
+}
+
+type Dated = { day: PlainDate, named: PlainDate, month: PlainYearMonth, birthday: PlainMonthDay, clock: PlainTime, local: PlainDateTime, at: Instant, zoned: ZonedDateTime }
+
+let dated = xml.shape<Dated>(at: [
+  xml.field(@.day, "day", format: "dd.MM.yyyy"),
+  xml.field(@.named, "named", format: "EEEE d MMMM yyyy"),
+  xml.field(@.month, "month", format: "MM/yyyy"),
+  xml.field(@.birthday, "birthday", format: "d MMM"),
+  xml.field(@.clock, "clock", format: "h:mm:ss.SSS a"),
+  xml.field(@.local, "local", format: "yyyyMMdd'T'HHmmss"),
+  xml.field(@.at, "at", format: "yyyy-MM-dd HH:mm:ss.SSSXXX"),
+  xml.field(@.zoned, "zoned", format: "yyyy-MM-dd HH:mm:ss xxx '['VV']'"),
+])
+let datedAttributes = xml.shape<Dated>(root: "Dated", at: [
+  xml.field(@.day, "@day", format: "dd.MM.yyyy"),
+  xml.field(@.named, "@named", format: "EEEE d MMMM yyyy"),
+  xml.field(@.month, "@month", format: "MM/yyyy"),
+  xml.field(@.birthday, "@birthday", format: "d MMM"),
+  xml.field(@.clock, "@clock", format: "h:mm:ss.SSS a"),
+  xml.field(@.local, "@local", format: "yyyyMMdd'T'HHmmss"),
+  xml.field(@.at, "@at", format: "yyyy-MM-dd HH:mm:ss.SSSXXX"),
+  xml.field(@.zoned, "@zoned", format: "yyyy-MM-dd HH:mm:ss xxx '['VV']'"),
+])
+
+// 14:05:09 on Tuesday 24 November 2026 in Oslo, which is 13:05:09 in UTC.
+fn oslo(nanosecond: int = 0): ZonedDateTime {
+  let local = PlainDateTime.of(2026, 11, 24, 14, 5, second: 9, nanosecond: nanosecond).expect("a time")
+  return local.toZonedDateTime(TimeZone.of("Europe/Oslo").expect("Oslo")).expect("a moment")
+}
+
+fn sampleDated(): Dated {
+  let z = oslo(nanosecond: 123000000)
+  let day = z.toPlainDate()
+  return Dated {
+    day,
+    named: day,
+    month: day.toPlainYearMonth(),
+    birthday: day.toPlainMonthDay(),
+    clock: z.toPlainTime(),
+    local: oslo().toPlainDateTime(),
+    at: z.instant,
+    zoned: oslo(),
+  }
+}
+
+test "each kind of date and time in a format, as an element and as an attribute, is written as it says and read back the same" {
+  let value = sampleDated()
+  let elements = "<Dated><day>24.11.2026</day><named>Tuesday 24 November 2026</named><month>11/2026</month><birthday>24 Nov</birthday><clock>2:05:09.123 PM</clock><local>20261124T140509</local><at>2026-11-24 13:05:09.123Z</at><zoned>2026-11-24 14:05:09 +01:00 [Europe/Oslo]</zoned></Dated>"
+  assert dated.encode(value, declaration: false) == Ok(elements)
+  assert dated.decode(elements) == Ok(value)
+  let attributes = "<Dated day=\"24.11.2026\" named=\"Tuesday 24 November 2026\" month=\"11/2026\" birthday=\"24 Nov\" clock=\"2:05:09.123 PM\" local=\"20261124T140509\" at=\"2026-11-24 13:05:09.123Z\" zoned=\"2026-11-24 14:05:09 +01:00 [Europe/Oslo]\"/>"
+  assert datedAttributes.encode(value, declaration: false) == Ok(attributes)
+  assert datedAttributes.decode(attributes) == Ok(value)
+  // The same moment at another offset is the same `Instant`, and spaces around the text are passed over, as for any value that isn't a `string`.
+  assert dated.decode(elements.replace("<at>2026-11-24 13:05:09.123Z</at>", "<at>\n  2026-11-24 14:05:09.123+01:00 </at>")) == Ok(value)
+  // A field with no format is still what a CSV cell is, beside one with a format of the same type.
+  let mixed = xml.shape<Dated>(root: "Dated", at: [xml.field(@.named, "named", format: "d MMM yyyy")])
+  assert mixed.encode(value, declaration: false).expect("text").startsWith("<Dated><day>2026-11-24</day><named>24 Nov 2026</named><month>2026-11</month>")
+  assert mixed.decode(mixed.encode(value).expect("text")) == Ok(value)
+}
+
+type Own<T> = { value: T }
+
+test "each kind of date and time in a format, as its element's own text" {
+  let value = sampleDated()
+  let day = xml.shape<Own<PlainDate>>(root: "v", at: [xml.field(@.value, ".", format: "dd.MM.yyyy")])
+  assert day.encode(Own { value: value.day }, declaration: false) == Ok("<v>24.11.2026</v>")
+  assert day.decode("<v>24.11.2026</v>") == Ok(Own { value: value.day })
+  let month = xml.shape<Own<PlainYearMonth>>(root: "v", at: [xml.field(@.value, ".", format: "MMMM yyyy")])
+  assert month.encode(Own { value: value.month }, declaration: false) == Ok("<v>November 2026</v>")
+  assert month.decode("<v>November 2026</v>") == Ok(Own { value: value.month })
+  let birthday = xml.shape<Own<PlainMonthDay>>(root: "v", at: [xml.field(@.value, ".", format: "MM-dd")])
+  assert birthday.encode(Own { value: value.birthday }, declaration: false) == Ok("<v>11-24</v>")
+  assert birthday.decode("<v>11-24</v>") == Ok(Own { value: value.birthday })
+  let clock = xml.shape<Own<PlainTime>>(root: "v", at: [xml.field(@.value, ".", format: "HH:mm:ss.SSSSSSSSS")])
+  assert clock.encode(Own { value: value.clock }, declaration: false) == Ok("<v>14:05:09.123000000</v>")
+  assert clock.decode("<v>14:05:09.123000000</v>") == Ok(Own { value: value.clock })
+  let local = xml.shape<Own<PlainDateTime>>(root: "v", at: [xml.field(@.value, ".", format: "dd/MM/yy HH:mm:ss")])
+  assert local.encode(Own { value: value.local }, declaration: false) == Ok("<v>24/11/26 14:05:09</v>")
+  assert local.decode("<v>24/11/26 14:05:09</v>") == Ok(Own { value: value.local })
+  let at = xml.shape<Own<Instant>>(root: "v", at: [xml.field(@.value, ".", format: "EEE, d MMM yyyy HH:mm:ss.SSS O")])
+  assert at.encode(Own { value: value.at }, declaration: false) == Ok("<v>Tue, 24 Nov 2026 13:05:09.123 GMT</v>")
+  assert at.decode("<v>Tue, 24 Nov 2026 14:05:09.123 GMT+1</v>") == Ok(Own { value: value.at })
+  let zoned = xml.shape<Own<ZonedDateTime>>(root: "v", at: [xml.field(@.value, ".", format: "yyyy-MM-dd'T'HH:mm:ssXXX'['VV']'")])
+  assert zoned.encode(Own { value: value.zoned }, declaration: false) == Ok("<v>2026-11-24T14:05:09+01:00[Europe/Oslo]</v>")
+  assert zoned.decode("<v>2026-11-24T14:05:09+01:00[Europe/Oslo]</v>") == Ok(Own { value: value.zoned })
+}
+
+type Invoice = { number: string, issued: PlainDate, due: PlainDate?, paid: List<Instant> }
+
+let invoice = xml.shape<Invoice>(casing: .PascalCase, at: [
+  xml.field(@.issued, "@issued", format: "dd.MM.yyyy"),
+  xml.field(@.due, "DueDate", format: "d MMM yyyy"),
+  xml.field(@.paid, "Payment/@at", format: "yyyy-MM-dd HH:mmXXX"),
+])
+
+test "an optional date in a format may be missing, and a list's are each in it" {
+  let issued = PlainDate.of(2026, 11, 24).expect("a date")
+  let none = Invoice { number: "17", issued, due: None, paid: [] }
+  assert invoice.encode(none, declaration: false) == Ok("<Invoice issued=\"24.11.2026\"><Number>17</Number></Invoice>")
+  assert invoice.decode("<Invoice issued=\"24.11.2026\"><Number>17</Number></Invoice>") == Ok(none)
+  assert invoice.decode("<Invoice issued=\"24.11.2026\"><Number>17</Number><DueDate> </DueDate></Invoice>") == Ok(none)
+  assert invoice.decode("<Invoice issued=\"24.11.2026\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><Number>17</Number><DueDate xsi:nil=\"true\"/></Invoice>") == Ok(none)
+  let paid = [Instant.parse("2026-11-24T13:05:00Z").expect("a moment"), Instant.parse("2026-12-01T08:30:00Z").expect("a moment")]
+  let some = Invoice { number: "17", issued, due: Some(PlainDate.of(2026, 12, 8).expect("a date")), paid }
+  let text = "<Invoice issued=\"24.11.2026\"><Number>17</Number><DueDate>8 Dec 2026</DueDate><Payment at=\"2026-11-24 13:05Z\"/><Payment at=\"2026-12-01 08:30Z\"/></Invoice>"
+  assert invoice.encode(some, declaration: false) == Ok(text)
+  assert invoice.decode(text) == Ok(some)
+  assert invoice.decode(text.replace("2026-12-01 08:30Z", "2026-12-01 09:30+01:00")) == Ok(some)
+}
+
+test "text that doesn't fit a format says what was wanted, with an example, and where" {
+  let good = "<Invoice issued=\"24.11.2026\">\n  <Number>17</Number>\n  <DueDate>8 Dec 2026</DueDate>\n  <Payment at=\"2026-11-24 13:05Z\"/>\n  <Payment at=\"2026-12-01 08:30Z\"/>\n</Invoice>"
+  assert invoice.decode(good).isOk()
+  assert why(invoice.decode(good.replace("24.11.2026", "32.11.2026"))) == "line 1, column 1: /Invoice/@issued, for `issued`: `32.11.2026` isn't a date written as `dd.MM.yyyy`, such as `24.11.2026`: 2026-11 has no day 32"
+  assert why(invoice.decode(good.replace("24.11.2026", "24.11.26"))) == "line 1, column 1: /Invoice/@issued, for `issued`: `24.11.26` isn't a date written as `dd.MM.yyyy`, such as `24.11.2026`: there's `26` at byte 6, where the year goes"
+  assert why(invoice.decode(good.replace("24.11.2026", "2026-11-24"))) == "line 1, column 1: /Invoice/@issued, for `issued`: `2026-11-24` isn't a date written as `dd.MM.yyyy`, such as `24.11.2026`: there's `26-11-24` at byte 2, where `.` goes"
+  assert why(invoice.decode(good.replace("8 Dec 2026", "8 dec 2026"))) == "line 3, column 3: /Invoice/DueDate, for `due`: `8 dec 2026` isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: there's `dec 2026` at byte 2, where the month goes"
+  assert why(invoice.decode(good.replace("8 Dec 2026", "8 Dec 2026 or so"))) == "line 3, column 3: /Invoice/DueDate, for `due`: `8 Dec 2026 or so` isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: there's ` or so` at byte 10, after all the pattern has"
+  assert why(invoice.decode(good.replace("8 Dec 2026", "8 Dec"))) == "line 3, column 3: /Invoice/DueDate, for `due`: `8 Dec` isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: it ends where ` ` goes"
+  assert why(invoice.decode(good.replace("2026-12-01 08:30Z", "2026-12-01 08:30"))) == "line 5, column 3: /Invoice/Payment[2]/@at, for `paid`: `2026-12-01 08:30` isn't a moment written as `yyyy-MM-dd HH:mmXXX`, such as `2026-11-24 14:05Z`: it ends where the offset goes"
+  assert why(invoice.decode(good.replace("2026-12-01 08:30Z", "2026-12-01 24:30Z"))) == "line 5, column 3: /Invoice/Payment[2]/@at, for `paid`: `2026-12-01 24:30Z` isn't a moment written as `yyyy-MM-dd HH:mmXXX`, such as `2026-11-24 14:05Z`: the hour 24 isn't from 0 to 23"
+  assert why(invoice.decode(good.replace("2026-12-01 08:30Z", "2026-12-01 08:30+25:00"))) == "line 5, column 3: /Invoice/Payment[2]/@at, for `paid`: `2026-12-01 08:30+25:00` isn't a moment written as `yyyy-MM-dd HH:mmXXX`, such as `2026-11-24 14:05Z`: the offset +25:00 is more than 23 hours"
+  // A day of the week has to be the date's.
+  let at = xml.shape<Own<Instant>>(root: "v", at: [xml.field(@.value, ".", format: "EEE, d MMM yyyy HH:mm O")])
+  assert why(at.decode("<v>Mon, 24 Nov 2026 13:05 GMT</v>")) == "line 1, column 1: /v, for `value`: `Mon, 24 Nov 2026 13:05 GMT` isn't a moment written as `EEE, d MMM yyyy HH:mm O`, such as `Tue, 24 Nov 2026 14:05 GMT`: 2026-11-24 is a Tuesday, and this says Monday"
+  // However long the text, what's said of it is short.
+  let long = why(invoice.decode(good.replace("8 Dec 2026", "8 Dec 2026 ${"å".repeat(100000)}")))
+  assert long.length < 300
+  assert long.contains("`8 Dec 2026 åååååååååååååå…` isn't a date written as `d MMM yyyy`")
+  // A record read a piece at a time says the same, with which record it is.
+  assert why(pieces(invoice.decoder("Invoices/Invoice"), "<Invoices>${good}${good.replace("8 Dec", "8 Foo")}</Invoices>", 7)) == "/Invoices/Invoice[2]/DueDate, for `due`: `8 Foo 2026` isn't a date written as `d MMM yyyy`, such as `24 Nov 2026`: there's `Foo 2026` at byte 2, where the month goes"
+}
+
+type Moments = { at: Instant, zoned: ZonedDateTime }
+
+test "a pattern's offset and zone: a moment is read at its offset, a zone has to agree with its offset, and a clock in a zone is that zone's" {
+  let both = xml.shape<Moments>(at: [xml.field(@.at, "at", format: "yyyy-MM-dd HH:mm:ss VV"), xml.field(@.zoned, "zoned", format: "yyyy-MM-dd HH:mm:ss XXX VV")])
+  let value = Moments { at: oslo().instant, zoned: oslo() }
+  // An `Instant` is written in UTC, and one read in a zone with no offset is that zone's clock.
+  assert both.encode(value, declaration: false) == Ok("<Moments><at>2026-11-24 13:05:09 UTC</at><zoned>2026-11-24 14:05:09 +01:00 Europe/Oslo</zoned></Moments>")
+  assert both.decode("<Moments><at>2026-11-24 14:05:09 Europe/Oslo</at><zoned>2026-11-24 14:05:09 +01:00 Europe/Oslo</zoned></Moments>") == Ok(value)
+  assert why(both.decode("<Moments><at>2026-11-24 14:05:09 Europe/Oslo</at><zoned>2026-11-24 14:05:09 +02:00 Europe/Oslo</zoned></Moments>")) == "line 1, column 50: /Moments/zoned, for `zoned`: `2026-11-24 14:05:09 +02:00 Europe/Oslo` isn't a moment in a zone written as `yyyy-MM-dd HH:mm:ss XXX VV`, such as `2026-11-24 14:05:09 Z UTC`: Europe/Oslo is +01:00 at that moment, and this says +02:00"
+  assert why(both.decode("<Moments><at>2026-11-24 14:05:09 Mars/Olympus</at><zoned>2026-11-24 14:05:09 +01:00 Europe/Oslo</zoned></Moments>")) == "line 1, column 10: /Moments/at, for `at`: `2026-11-24 14:05:09 Mars/Olympus` isn't a moment written as `yyyy-MM-dd HH:mm:ss VV`, such as `2026-11-24 14:05:09 UTC`: there's no time zone called `Mars/Olympus`"
+  assert why(both.decode("<Moments><at>2026-11-24 14:05:09 ../../etc/passwd</at><zoned>2026-11-24 14:05:09 +01:00 Europe/Oslo</zoned></Moments>")) == "line 1, column 10: /Moments/at, for `at`: `2026-11-24 14:05:09 ../../etc/passwd` isn't a moment written as `yyyy-MM-dd HH:mm:ss VV`, such as `2026-11-24 14:05:09 UTC`: there's `../../etc/pa…` at byte 20, where the zone goes"
+  // With no offset, a clock in a zone is that zone's at that moment: in summer, Oslo is two hours ahead.
+  let clock = xml.shape<Own<ZonedDateTime>>(root: "v", at: [xml.field(@.value, ".", format: "yyyy-MM-dd HH:mm VV")])
+  let summer = clock.decode("<v>2026-07-01 12:00 Europe/Oslo</v>").expect("a moment").value
+  assert summer.instant == Instant.parse("2026-07-01T10:00:00Z").expect("a moment")
+  assert clock.encode(Own { value: summer }, declaration: false) == Ok("<v>2026-07-01 12:00 Europe/Oslo</v>")
+}
+
+type Booking = { at: PlainDate, note: string }
+type Ledger = { opened: PlainDate, entries: List<Booking> }
+
+let booking = xml.shape<Booking>(at: [xml.field(@.at, "@at", format: "dd.MM.yyyy"), xml.field(@.note, ".")])
+let ledger = xml.shape<Ledger>(using: [booking], at: [xml.field(@.opened, "@opened", format: "yyyyMMdd"), xml.field(@.entries, "Entry")])
+
+test "a shape in `using` keeps its formats, and one type can have a format of its own in each" {
+  let day = PlainDate.of(2026, 11, 24).expect("a date")
+  let value = Ledger { opened: day, entries: [Booking { at: day, note: "a" }, Booking { at: day.add(days: 1), note: "b" }] }
+  let text = "<Ledger opened=\"20261124\"><Entry at=\"24.11.2026\">a</Entry><Entry at=\"25.11.2026\">b</Entry></Ledger>"
+  assert ledger.encode(value, declaration: false) == Ok(text)
+  assert ledger.decode(text) == Ok(value)
+  assert pieces(booking.decoder("Ledger/Entry"), text, 5) == Ok(value.entries)
+  assert why(ledger.decode(text.replace("25.11.2026", "20261125"))) == "line 1, column 59: /Ledger/Entry[2]/@at, for `entries.at`: `20261125` isn't a date written as `dd.MM.yyyy`, such as `24.11.2026`: there's `261125` at byte 2, where `.` goes"
+}
+
+test "text in a format cut anywhere, or with any byte changed, is read or said to be wrong, every time" {
+  let zoned = xml.shape<Own<ZonedDateTime>>(root: "v", at: [xml.field(@.value, ".", format: "EEE d MMMM yyyy 'at' h:mm:ss.SSS a xxxxx (VV)")])
+  let text = zoned.encode(Own { value: oslo(nanosecond: 5000000) }, declaration: false).expect("text")
+  assert text == "<v>Tue 24 November 2026 at 2:05:09.005 PM +01:00 (Europe/Oslo)</v>"
+  let inside = text.slice(3, to: text.length - 4)
+  var wrong = 0
+  for cut in 0..inside.length {
+    if zoned.decode("<v>${inside.slice(0, to: cut)}</v>").isErr() { wrong += 1 }
+  }
+  assert wrong == inside.length
+  for at in 0..inside.length {
+    for b in ["0", "9", "-", "+", ":", " ", "Z", "a", "/", "."] {
+      let changed = "${inside.slice(0, to: at)}${b}${inside.slice(at + 1)}"
+      match zoned.decode("<v>${changed}</v>") {
+        Ok(read) => { assert zoned.encode(read, declaration: false).isOk() }
+        Err(e) => { assert "${e}".contains("isn't a moment in a zone written as") }
+      }
+    }
+  }
+}

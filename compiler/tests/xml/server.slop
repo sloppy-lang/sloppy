@@ -1,0 +1,84 @@
+// XML over `http` for tests/xml/test.sh: typed routes through a shape, the same routes in JSON too, dates in a format of their own, a response made of a
+// document and of an element, and the OpenAPI document that describes them.
+import std/http
+import std/openapi
+import std/xml
+import std/time { Instant, PlainDate }
+import std/io { stdout }
+
+type Tag = { name: string, weight: int }
+type Object = { key: string, size: int, modified: Instant, owner: string?, tags: List<Tag>, etag: string, labels: List<string> }
+type NewObject = { key: string, size: int, tags: List<Tag> }
+type ByKey = { key: string }
+type Missing: http.HttpError = { key: string }
+fn Missing.status(self): http.Status { return .NotFound }
+fn Missing.code(self): string { return "no_such_object" }
+type NoToken: http.HttpError = {}
+fn NoToken.status(self): http.Status { return .Unauthorized }
+fn NoToken.code(self): string { return "no_token" }
+
+let S3 = "http://s3.amazonaws.com/doc/2006-03-01/"
+
+let tag = xml.shape<Tag>(attributes: true)
+let object = xml.shape<Object>(root: "Contents", casing: .PascalCase, namespace: Some(S3), using: [tag], at: [
+  xml.field(@.modified, "LastModified"),
+  xml.field(@.owner, "Owner/DisplayName"),
+  xml.field(@.tags, "Tagging/Tag"),
+  xml.field(@.etag, "@etag"),
+  xml.field(@.labels, "Label"),
+])
+let newObject = xml.shape<NewObject>(root: "Put", casing: .PascalCase, using: [tag], at: [xml.field(@.tags, "Tagging/Tag")])
+
+type Invoice = { number: int, issued: PlainDate, due: PlainDate?, paid: List<Instant> }
+
+let invoice = xml.shape<Invoice>(casing: .PascalCase, at: [
+  xml.field(@.issued, "@issued", format: "dd.MM.yyyy"),
+  xml.field(@.due, "DueDate", format: "d MMM yyyy"),
+  xml.field(@.paid, "Payment/@at", format: "yyyy-MM-dd HH:mmXXX"),
+])
+
+fn found(key: string): Result<Object, Missing> {
+  if key == "none" { return Err(Missing { key }) }
+  return Ok(Object {
+    key,
+    size: key.length,
+    modified: Instant.parse("2026-11-20T10:00:00Z").expect("an instant"),
+    owner: if key == "mine" { Some("blåbær & co") } else { None },
+    tags: [Tag { name: "a", weight: 1 }],
+    etag: "\"abc\"",
+    labels: ["x", "y"],
+  })
+}
+
+fn made(given: NewObject): Object {
+  return Object { key: given.key, size: given.size, modified: Instant.parse("2026-11-20T10:00:00Z").expect("an instant"), owner: None, tags: given.tags, etag: "", labels: [] }
+}
+
+fn routes(): http.Api<void> {
+  return http.api()
+    .xml<Path = ByKey>("GET", "/objects/:key", req => found(req.path.key), answer: object)
+    .xml<Body = NewObject>("POST", "/objects", req => Ok(http.created(made(req.body)).at("/objects/${req.body.key}")), answer: object, body: newObject)
+    .xml<Path = ByKey>("DELETE", "/objects/:key", req => Ok())
+    .xml<Path = ByKey>("GET", "/both/:key", req => found(req.path.key), answer: object, json: true)
+    .xml("PUT", "/both", req => Ok(made(req.body)), answer: object, body: newObject, json: true)
+    .xml<Body = Invoice>("PUT", "/invoices", req => Ok(req.body with { due: Some(req.body.issued.add(days: 14)) }), answer: invoice, body: invoice, json: true)
+    .group("guarded", prefix: "/guarded", routes: g => g
+      .guard(request => if request.header("Authorization").isSome() { Ok() } else { Err(NoToken {}) })
+      .xml<Path = ByKey>("GET", "/:key", req => found(req.path.key), answer: object))
+    .plain("GET", "/document", _ => http.xml(xml.document(xml.element("feed", namespace: "http://www.w3.org/2005/Atom", text: "a < b"))))
+    .plain("GET", "/element", _ => http.xml(xml.element("point", attributes: [xml.attribute("x", "1")])))
+    .plain("GET", "/response", _ => http.xml(xml.element("list", children: [xml.Node.Element(xml.element("item"))]), indent: 2).header("X-Made", "by hand"))
+}
+
+fn main(args: List<string>): Result<void> {
+  let api = routes()
+  if args.first() == Some("document") {
+    print(openapi.document(api, title: "Objects", version: "1.0.0"))
+    return Ok()
+  }
+  let server = try http.bind("127.0.0.1", 0).context("binding")
+  print("port ${server.port}")
+  stdout.flush()
+  api.serve(server)
+  return Ok()
+}

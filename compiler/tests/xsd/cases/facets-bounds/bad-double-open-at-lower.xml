@@ -1,0 +1,4 @@
+<!-- wrong: double-open: 0 is the bound itself, which is left out -->
+<root>
+  <double-open>0</double-open>
+</root>

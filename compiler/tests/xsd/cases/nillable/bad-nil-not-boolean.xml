@@ -1,0 +1,5 @@
+<!-- wrong: xsi:nil on due is "yes", which is not a boolean -->
+<task xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <title>Paint the fence</title>
+  <due xsi:nil="yes"/>
+</task>

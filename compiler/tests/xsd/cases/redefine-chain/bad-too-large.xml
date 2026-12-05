@@ -1,0 +1,2 @@
+<!-- wrong: middle.xsd's Size is at most 50 -->
+<c:box xmlns:c="urn:example:chain"><size>60</size><a>1</a><b>2</b><c>3</c></c:box>

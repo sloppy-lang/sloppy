@@ -1,0 +1,65 @@
+// What a package shows can't be made of what it doesn't.
+type Secret = { n: int }
+type Other<T> = { value: T }
+interface Hush {
+  fn quiet(self): int
+}
+
+pub fn takes(a: Secret) {} // error: `pub fn takes` uses the private type `Secret`
+pub fn gives(): Secret { return Secret { n: 1 } } // error: `pub fn gives` uses the private type `Secret`
+pub fn inAGeneric(a: List<Secret>) {} // error: uses the private type `Secret`
+pub fn optional(a: Secret?) {} // error: uses the private type `Secret`
+pub fn union(a: int | Secret) {} // error: uses the private type `Secret`
+pub fn closure(a: fn(Secret): int) {} // error: uses the private type `Secret`
+pub fn closureGives(a: fn(): Secret) {} // error: uses the private type `Secret`
+pub fn tuple(a: (int, Secret)) {} // error: uses the private type `Secret`
+pub fn inInterface(a: Hush) {} // error: `pub fn inInterface` uses the private type `Hush`
+pub fn wrapped(a: Other<int>) {} // error: uses the private type `Other`
+pub fn defaulted<T = Secret>(a: T) {} // error: uses the private type `Secret`
+
+pub type Field = { a: Secret } // error: `pub type Field` uses the private type `Secret`
+pub type Shaped =
+  | Named { a: Secret } // error: `pub type Shaped` uses the private type `Secret`
+  | Payload(Secret) // error: `pub type Shaped` uses the private type `Secret`
+pub alias Alias = Secret // error: `pub alias Alias` uses the private type `Secret`
+pub type Wrapped(List<Secret>) where !self.value.isEmpty() // error: `pub type Wrapped` uses the private type `Secret`
+pub opaque type Sealed = { pub a: Secret } // error: `pub type Sealed` uses the private type `Secret`
+pub opaque type HidesIt = { a: Secret, b: List<Secret>, pub c: int } // what it hides can be private
+pub opaque type HidesOne(Secret) // and so can what an opaque type of one value holds
+pub opaque type HidesOneOf<T>(List<Secret>)
+pub type Param<T = Secret> = { a: T } // error: `pub type Param` uses the private type `Secret`
+
+pub interface Shown<T = Secret> { // error: `pub interface Shown` uses the private type `Secret`
+  fn takes(self, a: Secret) // error: `pub interface Shown` uses the private type `Secret`
+  fn gives(self): Secret // error: `pub interface Shown` uses the private type `Secret`
+}
+
+pub let VALUE: Secret = Secret { n: 1 } // error: `pub let VALUE` uses the private type `Secret`
+pub let INFERRED = Secret { n: 1 } // error: `pub let INFERRED` uses the private type `Secret`
+pub let INSIDE = [Secret { n: 1 }] // error: `pub let INSIDE` uses the private type `Secret`
+pub let TUPLE = (1, Secret { n: 1 }) // error: `pub let TUPLE` uses the private type `Secret`
+pub let FINE = 1
+pub let ALSO_FINE = [1, 2]
+pub let PAIR = (1, "a")
+pub let MAYBE = Some(1)
+let NOT_PUBLIC = Secret { n: 1 }
+
+pub type Open = { n: int }
+pub fn Open.takes(self, a: Secret) {} // error: `pub fn Open.takes` uses the private type `Secret`
+
+// All of this is fine.
+pub type Box<T> = { value: T }
+pub fn Box.get(self): T { return self.value }
+pub fn generic<Secret>(a: Secret): Secret { return a }
+pub fn Box.again<Secret>(self, a: Secret): Secret { return a }
+pub type OwnParam<Secret> = { value: Secret }
+pub fn OwnParam.get(self): Secret { return self.value }
+pub fn prelude(a: List<Option<int>>, b: string?): Result<int> { return Ok(a.length) }
+fn privateUse(a: Secret): Secret { return a }
+fn Secret.pub_inside(self): Secret { return self }
+pub fn Secret.reachable(self): Secret { return self }
+let HIDDEN: Secret = Secret { n: 1 }
+type Inner = { a: Secret }
+pub interface Fine {
+  fn own(self): int
+}

@@ -1,0 +1,60 @@
+// What's declared `test` is only for `test` blocks and other `test` declarations, in its package or one that imports it.
+import fixtures
+test import std/time // error: an `import` can't be `test`
+
+fn main() {
+  let c = fixtures.Counter { n: 1 }
+  print("${fixtures.count(c)}") // error: `count` is only for tests
+  let p = fixtures.Probe { seen: 1 } // error: `Probe` is only for tests
+  let n = fixtures.START // error: `START` is only for tests
+  print("${p.seen} ${n} ${fixtures.count(c)}") // once for each thing in each function, however often it's used
+}
+
+fn asValue(): int {
+  let f = fixtures.count // error: `count` is only for tests
+  return f(fixtures.Counter { n: 1 })
+}
+
+// Nothing here names `Probe`, but a default makes one.
+fn defaulted(): int {
+  return fixtures.made().length // error: `Probe` is only for tests
+}
+
+fn takes(p: fixtures.Probe): int { return 0 } // error `fixtures.Probe`: `Probe` is only for tests
+fn gives(): fixtures.Probe { return fixtures.Probe { seen: 1 } } // error `fixtures.Probe`: `Probe` is only for tests
+type Holder = { probe: fixtures.Probe } // error `fixtures.Probe`: `Probe` is only for tests
+
+// The same package's own.
+test fn helper(): int { return 2 }
+fn usesHelper(): int { return helper() } // error: `helper` is only for tests
+fn later(): fn(): int {
+  return () => helper() // error: If `fn later` is only for tests too, write `test` before it
+}
+
+// A method can be for tests on a type that isn't, and everything on a `test type` is for tests without saying so.
+type Box = { a: int }
+test fn Box.peek(self): int { return self.a }
+fn prodPeek(b: Box): int { return b.peek() } // error: `Box.peek` is only for tests
+test type Local = { a: int }
+fn Local.get(self): int { return self.a }
+fn makesLocal(): int { return Local { a: 1 }.get() } // error: `Local.get` is only for tests
+
+// Only what can be for tests.
+pub test fn swapped(): int { return 1 } // error: `test` goes before `pub`
+test interface Shape { // error: an interface can't be `test`
+  fn area(self): float
+}
+test alias Other = Box // error: an alias can't be `test`
+
+// All of it is there for tests.
+test fn alsoFine(): int { return helper() + fixtures.START + swapped() }
+
+test "fixtures" {
+  let c = fixtures.Counter { n: 1 }
+  assert fixtures.count(c) == 1
+  assert fixtures.Probe { seen: fixtures.START }.doubled() == 82
+  assert helper() == 2
+  assert Box { a: 3 }.peek() == 3
+  assert Local { a: 4 }.get() == 4
+  assert alsoFine() == 44
+}

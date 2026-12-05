@@ -1,0 +1,51 @@
+import std/sql { Db, DbError }
+
+// What SQLite would get wrong about a `Decimal` is refused, saying what to write instead: a column it keeps as a float, arithmetic and `avg` it works out
+// with floats, and comparisons and rows it tells apart by text. tests/run/sqlite_decimal.slop has what's changed before it's sent and works.
+schema sqlite {
+  create table items (id integer primary key, price text(6, 2) collate decimal not null, rate text collate decimal, qty integer not null, weight real);
+  create table floats (id integer primary key, price numeric(10, 2));
+  create table loose (id integer primary key, total decimal);
+  create table texts (id integer primary key, amount text decimal(8, 3)); -- // error `amount`: `texts.amount` is `text decimal(8, 3)`, with no `collate decimal`, so SQLite would order and compare its text a character at a time
+  create table reals (id integer primary key, amount real collate decimal); -- // error: `reals.amount` is `REAL`, which SQLite keeps as a number, so `collate decimal` does nothing
+}
+
+// A `numeric` column SQLite keeps as a float is refused where it's read or written, and can still be read as a float.
+fn floats(db: Db): Result<void, DbError> {
+  let a = try db.sql { select id, price from floats } // error `price`: `floats.price` is `numeric(10, 2)`, which SQLite keeps as a float
+  let b = try db.sql { select * from floats } // error: `floats.price` is `numeric(10, 2)`
+  try db.sql { insert into loose (total) values (1) } // error `total`: `loose.total` is `decimal`, which SQLite keeps as a float
+  try db.sql { update loose set total = 2 } // error: For a `Decimal`, declare it `total text collate decimal`
+  let c = try db.sql { select id, cast(price as real) as price from floats }
+  print(debug([a.length, b.length, c.length]))
+  return Ok()
+}
+
+// A view is run as it's written, where a query is changed before it's sent.
+schema sqlite { create view totals as select qty, sum(price) as total from items group by qty; } // error: SQLite runs the view `totals` as written, which gets a `Decimal` wrong
+schema sqlite { create view fine as select qty, decimal_sum(price) as total, price from items order by price; }
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  let a = try db.sql { select price + 1 as p from items } // error: SQLite computes `+` with floats
+  let b = try db.sql { select price * qty as p from items } // error: Write `decimal_mul(a, b)`
+  let c = try db.sql { select -price as p from items } // error: Write `decimal_sub(0, x)`
+  let d = try db.sql { select price / 2 as p from items } // error: SQLite has no exact `/`
+  let e = try db.sql { select avg(price) as p from items } // error: Select `sum(x)` and `count(x)`, and divide in the program
+  let f = try db.sql { select total(price) as p from items } // error: Write `coalesce(sum(x), 0)`
+  let g = try db.sql { select abs(price) as p from items } // error: SQLite's `abs` doesn't take a `Decimal`
+  let h = try db.sql { select id from items group by id having sum(price) > 100 } // error: Write `decimal_cmp(a, b) > 0`
+  let i = try db.sql { select id from items where coalesce(rate, 0) < 5 } // error: as neither side is a decimal column
+  let j = try db.sql { select id from items where price > qty } // error: SQLite would compare a decimal column with a column of numbers as floats
+  let k = try db.sql { select coalesce(price, weight) as p from items } // error: this is a float, which SQLite would give as a `Decimal`
+  let l = try db.sql { select id from items where coalesce(rate, 1) in (1, 2) } // error: as what's on the left isn't a decimal column
+  let m = try db.sql { select distinct coalesce(rate, 0) as r from items } // error: `select distinct` tells this `Decimal` apart by its text
+  let n = try db.sql { select coalesce(rate, 0) as r from items union select coalesce(price, 1) from items } // error: `union` tells this `Decimal` apart by its text
+  let o = try db.sql { select coalesce(rate, 0) as r from items union select price from items }
+  try db.sql { insert into items (price, qty) values (12.505, 1) } // error: `12.505` has more than 2 places, so it doesn't fit `items.price`, which is `text(6, 2) collate decimal`
+  try db.sql { update items set price = ${12345.5} } // error: `12345.5` has more than 4 digits before the point
+  try db.sql { update items set price = - 1.5 } // error: `-1.5` is a `Decimal` here, which SQLite would read as a float
+  print(debug([a, b, c, d, e, f, g, h, i, j, k, l, m, n]))
+  print(debug(o))
+  return Ok()
+}

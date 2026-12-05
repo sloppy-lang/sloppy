@@ -1,0 +1,11 @@
+// A file SQLite can't open is named in what it says, as the folder it would be in may not be there.
+import std/sql { Db }
+
+schema sqlite {}
+
+fn main() {
+  match Db.open("/nonexistent-sloppy-folder/x.db") {
+    Ok(_) => print("opened")
+    Err(e) => print("${e}") // expect: SQ14: unable to open database file: `/nonexistent-sloppy-folder/x.db`
+  }
+}

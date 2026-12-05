@@ -1,0 +1,91 @@
+// `import std/crypto`'s BLAKE3 and SHA-3. BLAKE3's answers are the official test vectors (test_vectors.json in the BLAKE3 repository): input of each length,
+// filled with 0 to 250 over and over, and the first 32 bytes of `hash`. SHA-3's are FIPS 202's examples, and Python's `hashlib` either side of a block's edge.
+// Each `Hasher` is given the same input in uneven pieces, and has to agree.
+import std/crypto
+
+fn pattern(count: int): Bytes {
+  let out = MutList.empty<int>()
+  for i in 0..count { out.push(i % 251) }
+  return Bytes.new(out.freeze())
+}
+
+// What `make` gives when it's fed `data` in pieces of each size, and whether every one is `whole`.
+fn pieces(make: fn(): crypto.Hasher, data: Bytes, whole: Bytes): bool {
+  for size in [1, 7, 63, 64, 65, 1000, 1024, 1025, 4096] {
+    let h = make()
+    var at = 0
+    while at < data.length {
+      let to = (at + size).min(data.length)
+      h.add(data.slice(at, to: to))
+      at = to
+    }
+    if h.finish() != whole { return false }
+  }
+  return true
+}
+
+fn sha3(data: string | Bytes): string { return "${crypto.sha3_256(data).toHex()} ${crypto.sha3_512(data).toHex()}" }
+
+fn main() {
+  print("0 ${crypto.blake3(pattern(0)).toHex()}") // expect: 0 af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262
+  print("1 ${crypto.blake3(pattern(1)).toHex()}") // expect: 1 2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213
+  print("2 ${crypto.blake3(pattern(2)).toHex()}") // expect: 2 7b7015bb92cf0b318037702a6cdd81dee41224f734684c2c122cd6359cb1ee63
+  print("3 ${crypto.blake3(pattern(3)).toHex()}") // expect: 3 e1be4d7a8ab5560aa4199eea339849ba8e293d55ca0a81006726d184519e647f
+  print("4 ${crypto.blake3(pattern(4)).toHex()}") // expect: 4 f30f5ab28fe047904037f77b6da4fea1e27241c5d132638d8bedce9d40494f32
+  print("5 ${crypto.blake3(pattern(5)).toHex()}") // expect: 5 b40b44dfd97e7a84a996a91af8b85188c66c126940ba7aad2e7ae6b385402aa2
+  print("6 ${crypto.blake3(pattern(6)).toHex()}") // expect: 6 06c4e8ffb6872fad96f9aaca5eee1553eb62aed0ad7198cef42e87f6a616c844
+  print("7 ${crypto.blake3(pattern(7)).toHex()}") // expect: 7 3f8770f387faad08faa9d8414e9f449ac68e6ff0417f673f602a646a891419fe
+  print("8 ${crypto.blake3(pattern(8)).toHex()}") // expect: 8 2351207d04fc16ade43ccab08600939c7c1fa70a5c0aaca76063d04c3228eaeb
+  print("63 ${crypto.blake3(pattern(63)).toHex()}") // expect: 63 e9bc37a594daad83be9470df7f7b3798297c3d834ce80ba85d6e207627b7db7b
+  print("64 ${crypto.blake3(pattern(64)).toHex()}") // expect: 64 4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98
+  print("65 ${crypto.blake3(pattern(65)).toHex()}") // expect: 65 de1e5fa0be70df6d2be8fffd0e99ceaa8eb6e8c93a63f2d8d1c30ecb6b263dee
+  print("127 ${crypto.blake3(pattern(127)).toHex()}") // expect: 127 d81293fda863f008c09e92fc382a81f5a0b4a1251cba1634016a0f86a6bd640d
+  print("128 ${crypto.blake3(pattern(128)).toHex()}") // expect: 128 f17e570564b26578c33bb7f44643f539624b05df1a76c81f30acd548c44b45ef
+  print("129 ${crypto.blake3(pattern(129)).toHex()}") // expect: 129 683aaae9f3c5ba37eaaf072aed0f9e30bac0865137bae68b1fde4ca2aebdcb12
+  print("1023 ${crypto.blake3(pattern(1023)).toHex()}") // expect: 1023 10108970eeda3eb932baac1428c7a2163b0e924c9a9e25b35bba72b28f70bd11
+  print("1024 ${crypto.blake3(pattern(1024)).toHex()}") // expect: 1024 42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7
+  print("1025 ${crypto.blake3(pattern(1025)).toHex()}") // expect: 1025 d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444
+  print("2048 ${crypto.blake3(pattern(2048)).toHex()}") // expect: 2048 e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a
+  print("2049 ${crypto.blake3(pattern(2049)).toHex()}") // expect: 2049 5f4d72f40d7a5f82b15ca2b2e44b1de3c2ef86c426c95c1af0b6879522563030
+  print("3072 ${crypto.blake3(pattern(3072)).toHex()}") // expect: 3072 b98cb0ff3623be03326b373de6b9095218513e64f1ee2edd2525c7ad1e5cffd2
+  print("3073 ${crypto.blake3(pattern(3073)).toHex()}") // expect: 3073 7124b49501012f81cc7f11ca069ec9226cecb8a2c850cfe644e327d22d3e1cd3
+  print("4096 ${crypto.blake3(pattern(4096)).toHex()}") // expect: 4096 015094013f57a5277b59d8475c0501042c0b642e531b0a1c8f58d2163229e969
+  print("4097 ${crypto.blake3(pattern(4097)).toHex()}") // expect: 4097 9b4052b38f1c5fc8b1f9ff7ac7b27cd242487b3d890d15c96a1c25b8aa0fb995
+  print("5120 ${crypto.blake3(pattern(5120)).toHex()}") // expect: 5120 9cadc15fed8b5d854562b26a9536d9707cadeda9b143978f319ab34230535833
+  print("5121 ${crypto.blake3(pattern(5121)).toHex()}") // expect: 5121 628bd2cb2004694adaab7bbd778a25df25c47b9d4155a55f8fbd79f2fe154cff
+  print("6144 ${crypto.blake3(pattern(6144)).toHex()}") // expect: 6144 3e2e5b74e048f3add6d21faab3f83aa44d3b2278afb83b80b3c35164ebeca205
+  print("6145 ${crypto.blake3(pattern(6145)).toHex()}") // expect: 6145 f1323a8631446cc50536a9f705ee5cb619424d46887f3c376c695b70e0f0507f
+  print("7168 ${crypto.blake3(pattern(7168)).toHex()}") // expect: 7168 61da957ec2499a95d6b8023e2b0e604ec7f6b50e80a9678b89d2628e99ada77a
+  print("7169 ${crypto.blake3(pattern(7169)).toHex()}") // expect: 7169 a003fc7a51754a9b3c7fae0367ab3d782dccf28855a03d435f8cfe74605e7817
+  print("8192 ${crypto.blake3(pattern(8192)).toHex()}") // expect: 8192 aae792484c8efe4f19e2ca7d371d8c467ffb10748d8a5a1ae579948f718a2a63
+  print("8193 ${crypto.blake3(pattern(8193)).toHex()}") // expect: 8193 bab6c09cb8ce8cf459261398d2e7aef35700bf488116ceb94a36d0f5f1b7bc3b
+  print("16384 ${crypto.blake3(pattern(16384)).toHex()}") // expect: 16384 f875d6646de28985646f34ee13be9a576fd515f76b5b0a26bb324735041ddde4
+  print("31744 ${crypto.blake3(pattern(31744)).toHex()}") // expect: 31744 62b6960e1a44bcc1eb1a611a8d6235b6b4b78f32e7abc4fb4c6cdcce94895c47
+  print("102400 ${crypto.blake3(pattern(102400)).toHex()}") // expect: 102400 bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085
+  var agree = true
+  for n in [0, 1, 63, 64, 65, 1023, 1024, 1025, 2048, 2049, 3072, 3073, 8193, 31744, 102400] {
+    let data = pattern(n)
+    agree = agree && pieces(() => crypto.blake3Hasher(), data, crypto.blake3(data))
+    agree = agree && pieces(() => crypto.sha3_256Hasher(), data, crypto.sha3_256(data))
+    agree = agree && pieces(() => crypto.sha3_512Hasher(), data, crypto.sha3_512(data))
+  }
+  print("pieces agree: ${agree}") // expect: pieces agree: true
+  // FIPS 202's examples: nothing, three letters, 448 bits, 896 bits and a million `a`s. Each line is SHA3-256, then SHA3-512.
+  print(sha3("")) // expect: a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a a69f73cca23a9ac5c8b567dc185a756e97c982164fe25859e0d1dcc1475c80a615b2123af1f5f94c11e3e9402c3ac558f500199d95b6d3e301758586281dcd26
+  print(sha3("abc")) // expect: 3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532 b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0
+  print(sha3("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")) // expect: 41c0dba2a9d6240849100376a8235e2c82e1b9998a999e21db32dd97496d3376 04a371e84ecfb5b8b77cb48610fca8182dd457ce6f326a0fd3d7ec2f1e91636dee691fbe0c985302ba1b0d8dc78c086346b533b49c030d99a27daf1139d6e75e
+  print(sha3("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")) // expect: 916f6061fe879741ca6469b43971dfdb28b1a32dc36cb3254e812be27aad1d18 afebb2ef542e6579c50cad06d2e578f9f8dd6881d7dc824d26360feebf18a4fa73e3261122948efcfd492e74e82e2189ed0fb440d187f382270cb455f21dd185
+  print(sha3("a".repeat(1000000))) // expect: 5c8875ae474a3634ba4fd55ec85bffd661f32aca75c6d699d0cdcb6c115891c1 3c3a876da14034ab60627c077bb98f7e120a2a5370212dffb3385a18d4f38859ed311d0a9d5141ce9cc5c66ee689b266a8aa18ace8282a0e0db596c90b0a7b87
+  // Either side of a block's edge: 136 bytes for SHA3-256, 72 for SHA3-512.
+  print(sha3(pattern(71))) // expect: 881ad9ffbd7f090efa51cbdfe93da23a0401f4446f7adf150d1c226851cbfff2 3ccc850d53a1287af7b4560b2ef0d43eb5d9a80d62a0e9cf1dbc040135921104d4395168e90bfc871773ebb34bca1bd67056e1cc7dc7a48ff7c3167d389f117c
+  print(sha3(pattern(72))) // expect: fe58866b2893c6c40ee832ce40fb6eb4c70ff7c4794380d95c2ebeec62decd31 5d63f2bbe971a983ac6847480106e4e1264ee3a0befd79954914e1d86e795b2e18238f12fc5e46cb9cc78efdec610a93647cc04e1c23d8caaa6a58c21dd26c07
+  print(sha3(pattern(73))) // expect: 797061b3aad8e724740c79dc697ef3de4c96c4db4483dba4e56f852222c72474 921d9b7b2b0f3066a1646dbb058c979cb3925dec0f8c269faaa7f9648e73465ae55ec527257d5d5e1cfdbf5d6799bea1004b6186f5108c74e3b92fe924166558
+  print(sha3(pattern(135))) // expect: fded8fd9d6551c601eeb3b7c6bc5e5cfd8aad1d015b7e9aaa9c9b9475231d5e2 d942df0df09ac042cd3b641144c98d8fda0980bb037fc5c0e7f2e9a073b073dc4bb8a8c1f4cb5b45f5805c6523741ed0571d6779b15829b2faa280fc60b50645
+  print(sha3(pattern(136))) // expect: cf3ccff92480a29160c2d38317c430e14749bfee1788106957dfe73f8c4930e5 ad8edff4f1b7aa1c63bbe49728ab9b165f7245b3d7102e6f99c261fc15d2d0bf6afef6a491720454a1349fbf5d848854875ac83a1156fd7f6e2a37af26c07fb2
+  print(sha3(pattern(137))) // expect: ce9d7dc90913ee5d92745019479a5352c6d6279bef18ed07dc0a83ee8084daca 3f827e5d7ddbd54ea1dba28cae0154eb5ff8d8d973770865861b7cdf5f091040889d55c0e74b672cead274fac1d4a559fd9185be898ab8969b5e78681527660d
+  print(sha3(pattern(271))) // expect: 0153fcdb6825d836b10835ccb3999dc1d8b68492f77e7e38afa31f8e244bd7af c0fb7dd03978aab87c5bbb9c58281204f5ec30b77d50cf53b20d6caf04659edb2e006a1f539cb3b9e7edfb2d8ec20fcba0585823fbed4179810554a6700d4486
+  print(sha3(pattern(272))) // expect: b7ccd55b6c2c3fa144c9e0624059294975a348b02f321abe289701d3012f7794 bf2a338b73a027c9a73495b80c0434f17dc7146f4a3a2fb1c7d2b0abd1defeb2f0d838e9e39c0bb3e3197662359ad654bba11907b2d993857e3fe15458b7ca2f
+  print(sha3(pattern(273))) // expect: 4827800416bd25b01f53360454943ef688112eaee40422929a59af596a2c0be7 cfdfb02222c898b0c06f9c3bba7ffe4a89151bc795f27d4aea66f4fd4cc42e4ac70e9e7015bcc3702fbe5c586ccc681fbb23b9e2f8c629a49790bd391645c1b0
+  // Bytes that aren't text, and the same as text.
+  print("${crypto.blake3("abc") == crypto.blake3(Bytes.new([97, 98, 99]))} ${crypto.sha3_256("abc") == crypto.sha3_256(Bytes.new([97, 98, 99]))}") // expect: true true
+}

@@ -1,0 +1,4 @@
+<!-- wrong: anonymous: spaces around unknown: its member type is a string, which keeps them, and the other members do not take the word -->
+<root>
+  <anonymous> unknown </anonymous>
+</root>

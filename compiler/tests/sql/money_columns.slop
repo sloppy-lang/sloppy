@@ -1,0 +1,82 @@
+// An amount of money in PostgreSQL is two columns, `amount numeric(19, 4)` and `currency char(3)`, put together by hand: written as the amount and
+// its code, and read back into a `Money` by its fields, which is a `Result`, as a row could hold anything. tests/money/sql.slop does it on SQLite.
+import std/money { Money, Currency }
+import std/sql { Db, DbError, UniqueViolation }
+import std/env
+
+schema {
+  create table m_prices (id bigint primary key, amount numeric(19, 4) not null, currency char(3) not null);
+}
+
+fn store(db: Db, id: int, price: Money): Result<void, DbError | UniqueViolation> {
+  let code = "${price.currency}"
+  try db.sql { insert into m_prices (id, amount, currency) values (${id}, ${price.amount}, ${code}) }
+  return Ok()
+}
+
+fn load(db: Db, id: int): Result<Money> {
+  let row = try db.sql { select amount, currency from m_prices where id = ${id} }.context("reading price ${id}")
+  let found = row else { return Err(Error("there's no price ${id}")) }
+  let currency = try Currency.parse(found.currency)
+  return Money { amount: found.amount, currency: currency }
+}
+
+fn said(result: Result<void, DbError | UniqueViolation>): string {
+  return match result {
+    Ok(_) => "stored"
+    Err(e) => match e {
+      d: DbError => "${d.state} ${d.message}"
+      u: UniqueViolation => u.message
+    }
+  }
+}
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { drop table if exists m_prices }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+  let texts = ["12.50 NOK", "-3 JPY", "0.125 KWD", "1.0000 CLF", "999999999999999.9999 CLF", "0.00 USD"]
+  for i, text in texts { try store(db, i, Money.parse(text).expect(text)) }
+
+  // The column keeps four places, so what comes back has zeros past the currency's: the same amounts.
+  let raw = try db.sql { select amount::text as amount, currency from m_prices order by id }
+  print(raw.map(r => "${r.amount} ${r.currency}").join(", ")) // expect: 12.5000 NOK, -3.0000 JPY, 0.1250 KWD, 1.0000 CLF, 999999999999999.9999 CLF, 0.0000 USD
+  for i, text in texts {
+    let back = load(db, i).expect(text)
+    print("${back} ${back == Money.parse(text).expect(text)}")
+  }
+  // expect: 12.50 NOK true
+  // expect: -3 JPY true
+  // expect: 0.125 KWD true
+  // expect: 1.0000 CLF true
+  // expect: 999999999999999.9999 CLF true
+  // expect: 0.00 USD true
+
+  // Two rows in two currencies don't add up, and say which.
+  let nok = load(db, 0).expect("NOK")
+  let yen = load(db, 1).expect("JPY")
+  print(if let Err(e) = nok.add(yen) { "${e}" } else { "added" }) // expect: NOK and JPY are different currencies
+  print("${nok.add(nok).expect("NOK")}") // expect: 25.00 NOK
+
+  // A row whose amount has more places than its currency isn't a `Money`, and neither is one whose code isn't a currency's.
+  try db.sql { insert into m_prices (id, amount, currency) values (10, 1.005, 'NOK'), (11, 1, 'XAU'), (12, 1, 'no') }
+  for id in 10..13 { print(if let Err(e) = load(db, id) { e.message() } else { "read" }) }
+  // expect: the amount has more places than its currency has
+  // expect: `XAU` is in ISO 4217, but has no minor unit, so it isn't a currency here
+  // expect: `no ` isn't the code of a currency in ISO 4217
+
+  // An amount too big for the column is refused before it's sent, as PostgreSQL refuses too many digits.
+  print(said(store(db, 20, Money.parse("1234567890123456 NOK").expect("16 digits")))) // expect: 22003 numeric field overflow: `1234567890123456` has more than 15 digits before the point, so it doesn't fit `m_prices.amount`, which is `numeric(19, 4)`
+  print(said(store(db, 0, nok))) // expect: duplicate key value violates unique constraint "m_prices_pkey"
+
+  // Summed in SQL by currency, and made into `Money` again.
+  let totals = try db.sql { select currency, sum(amount) as total from m_prices where id < 10 group by currency order by currency }
+  for t in totals { print("${Money { amount: t.total, currency: Currency.parse(t.currency).expect(t.currency) }.expect(t.currency)}") }
+  // expect: 1000000000000000.9999 CLF
+  // expect: -3 JPY
+  // expect: 0.125 KWD
+  // expect: 12.50 NOK
+  // expect: 0.00 USD
+  return Ok()
+}

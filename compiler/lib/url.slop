@@ -1,0 +1,689 @@
+// URLs: parsed, checked, changed, resolved and written as text again, and text percent-encoded for the part of one it goes in.
+//
+//   import std/url
+//
+//   let api = try url.parse("https://api.example.com/v1")
+//   let search = (try api.append(["users", name])).withQuery([("q", text), ("page", "2")])
+//   print("${search}") // https://api.example.com/v1/users/Ada%20L?q=a%26b&page=2
+//
+//   let next = site.resolveWithin(req.queryParam("next") ?? "/") ?? site // only somewhere on this site, so not an open redirect
+//
+// The syntax is RFC 3986's. For `http`, `https`, `ws`, `wss` and `ftp` a URL comes out as a browser and a server would both read it, which is the WHATWG URL
+// standard's: the scheme and host in lower case, the scheme's own port left out, an empty path as `/`, and `.` and `..` segments resolved, `%2e` included. The
+// last three hold for other schemes too, where they apply.
+//
+// Where a browser and RFC 3986 read the same text differently, it's rejected, not settled, since that difference is how a check on a URL gets passed by a URL that
+// goes somewhere else: a `\`, a space, a tab or a line break anywhere, `http:` without `//`, a host that's a number but not a plain IPv4 address, a second `@`,
+// and a `%` that isn't followed by two hex digits. A host name that isn't ASCII is rejected too: write its `xn--` form, since turning one into the other takes Unicode
+// tables this doesn't have. Any other character that a URL can't hold is percent-encoded, so `/blåbær` is read as `/bl%C3%A5b%C3%A6r`, and what `toString` returns
+// is always ASCII that RFC 3986 allows.
+//
+// A `Url`'s fields are as they're written in it, still encoded. What changes one takes plain text and encodes it.
+import std/format { Redacted }
+
+// Why text isn't a URL. `at` is the byte of the text where it goes wrong.
+pub type Invalid = { at: int, why: string }
+
+pub fn Invalid.toString(self): string { return "at byte ${self.at}: ${self.why}" } // as "at byte 8: a URL of this scheme needs a host", with none of the URL in it
+
+// An absolute URL. `host` is in lower case, an IPv6 address in its brackets and shortest form, and `None` for a URL with no `//`, as `mailto:` has. `port` is the one
+// written or else the scheme's own, so 443 for `https://example.com`. `path`, `query` and `fragment` are as written, without the `?` and `#`. Two are `==` when
+// they're written the same once parsed.
+pub opaque type Url: Marshal<string> = {
+  pub scheme: string,
+  userInfo: string?,
+  pub host: string?,
+  pub port: int?,
+  pub path: string,
+  pub query: string?,
+  pub fragment: string?,
+}
+
+let HEX = "0123456789ABCDEF"
+
+// Which bytes a part keeps as they are. The rest are percent-encoded.
+let SEGMENT = 0 // letters, digits, `-._~`, `!$&'()*+,;=`, `:` and `@`
+let PATH = 1 // those, `/`, and `[` `]`, which too many real URLs have
+let QUERY = 2 // those and `?`
+let USER = 3 // as SEGMENT without `@`
+let VALUE = 4 // only letters, digits and `-._~`
+let FORM = 5 // letters, digits and `*-._`, with a space as `+`
+
+fn kept(b: int, kind: int): bool {
+  if (b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A) || (b >= 0x30 && b <= 0x39) || b == 0x2D || b == 0x2E || b == 0x5F { return true }
+  if kind == FORM { return b == 0x2A }
+  if b == 0x7E { return true }
+  if kind == VALUE { return false }
+  if b == 0x21 || b == 0x24 || (b >= 0x26 && b <= 0x2C) || b == 0x3B || b == 0x3D || b == 0x3A { return true }
+  if kind == USER { return false }
+  if b == 0x40 { return true }
+  if kind == SEGMENT { return false }
+  return b == 0x2F || b == 0x5B || b == 0x5D || (kind == QUERY && b == 0x3F)
+}
+
+// `text` with every byte its part doesn't keep as `%XX`. `raw` text is already encoded, so its `%` stays.
+fn escaped(text: string, kind: int, raw: bool): string {
+  let out = MutList.empty<string>()
+  var from = 0
+  for at in 0..text.length {
+    let b = text.byteAt(at)
+    if kept(b, kind) || (raw && b == 0x25) { continue }
+    if at > from { out.push(text.slice(from, to: at)) }
+    out.push(if b == 0x20 && kind == FORM { "+" } else { "%${HEX.slice(b >> 4, to: (b >> 4) + 1)}${HEX.slice(b & 15, to: (b & 15) + 1)}" })
+    from = at + 1
+  }
+  if from == 0 { return text }
+  if from < text.length { out.push(text.slice(from)) }
+  return out.join("")
+}
+
+fn hexValue(b: int): int {
+  if b >= 0x30 && b <= 0x39 { return b - 0x30 }
+  if b >= 0x41 && b <= 0x46 { return b - 0x37 }
+  if b >= 0x61 && b <= 0x66 { return b - 0x57 }
+  return -1
+}
+
+fn unescaped(text: string, plus: bool): string {
+  if !text.contains("%") && !(plus && text.contains("+")) { return text }
+  let n = text.length
+  let parts = MutList.empty<Bytes>()
+  var run = MutList.empty<int>()
+  var from = 0
+  var at = 0
+  while at < n {
+    let b = text.byteAt(at)
+    var value = -1
+    var step = 1
+    if b == 0x25 && at + 2 < n {
+      let high = hexValue(text.byteAt(at + 1))
+      let low = hexValue(text.byteAt(at + 2))
+      if high >= 0 && low >= 0 {
+        value = high * 16 + low
+        step = 3
+      }
+    } else if plus && b == 0x2B {
+      value = 0x20
+    }
+    if value < 0 {
+      at += 1
+      continue
+    }
+    if at > from {
+      if !run.isEmpty() {
+        parts.push(Bytes.new(run.freeze()))
+        run = MutList.empty()
+      }
+      parts.push(text.slice(from, to: at).toBytes())
+    }
+    run.push(value)
+    at += step
+    from = at
+  }
+  if !run.isEmpty() { parts.push(Bytes.new(run.freeze())) }
+  if from < n { parts.push(text.slice(from).toBytes()) }
+  return Bytes.join(parts.freeze()).toTextLossy()
+}
+
+// Plain text as one segment of a path, so a `/`, `?`, `#` or `%` in it is encoded and it stays one segment. Letters, digits and `-._~!$&'()*+,;=:@` are left as they are, which
+// is what RFC 3986 lets a segment hold. `.` and `..` come back unchanged and still mean what they mean in a path, which is why `Url.append` rejects them.
+pub fn encodeSegment(text: string): string { return escaped(text, SEGMENT, raw: false) }
+
+// Plain text as one name or value of a query. Only letters, digits and `-._~` are left as they are, so a space is `%20` and `&`, `=` and `+` are encoded. `query` does
+// a whole list.
+pub fn encodeQuery(text: string): string { return escaped(text, VALUE, raw: false) }
+
+// Plain text as one name or value of an `application/x-www-form-urlencoded` body, as a browser writes it: a space is `+`, and only letters, digits and `*-._` are left
+// as they are. `form` does a whole list.
+pub fn encodeForm(text: string): string { return escaped(text, FORM, raw: false) }
+
+// What percent-encoded text stood for, as from a path segment, where a `+` is a plus. It never fails: a `%` that isn't followed by two hex digits is left as it is,
+// and bytes that aren't UTF-8 come out as U+FFFD, which is how a browser and `http`'s `queryParam` read them. `%00` is a NUL character in what comes back.
+pub fn decode(text: string): string { return unescaped(text, plus: false) }
+
+// As `decode`, with `+` as a space: for a name or value from a query or a form, which is what `pairs` uses.
+pub fn decodeForm(text: string): string { return unescaped(text, plus: true) }
+
+// Names and values as a query, for after a `?`, as in `a=1&b=x%20y`: in order, repeats kept, each through `encodeQuery`.
+pub fn query(fields: List<(string, string)>): string { return fields.map(field => "${encodeQuery(field[0])}=${encodeQuery(field[1])}").join("&") }
+
+// Names and values as an `application/x-www-form-urlencoded` body, as in `a=1&b=x+y`: in order, repeats kept, each through `encodeForm`.
+pub fn form(fields: List<(string, string)>): string { return fields.map(field => "${encodeForm(field[0])}=${encodeForm(field[1])}").join("&") }
+
+// The names and values of a query, without its `?`, or of a form body: in order, repeats kept, each through `decodeForm`. A piece with no `=` is a name with an empty
+// value, and an empty piece, as in `a=1&&b=2`, is skipped. It never fails.
+pub fn pairs(text: string): List<(string, string)> {
+  let out = MutList.empty<(string, string)>()
+  for piece in text.split("&") {
+    if piece.isEmpty() { continue }
+    if let (name, value) = piece.splitOnce("=") {
+      out.push((decodeForm(name), decodeForm(value)))
+    } else {
+      out.push((decodeForm(piece), ""))
+    }
+  }
+  return out.freeze()
+}
+
+fn isSpecial(scheme: string): bool { return scheme == "http" || scheme == "https" || scheme == "ws" || scheme == "wss" || scheme == "ftp" }
+
+fn defaultPort(scheme: string): int? {
+  if scheme == "http" || scheme == "ws" { return 80 }
+  if scheme == "https" || scheme == "wss" { return 443 }
+  if scheme == "ftp" { return 21 }
+  return None
+}
+
+fn isDigit(b: int): bool { return b >= 0x30 && b <= 0x39 }
+
+fn isLetter(b: int): bool { return (b >= 0x61 && b <= 0x7A) || (b >= 0x41 && b <= 0x5A) }
+
+// A scheme in lower case, or where it stops being one.
+fn schemeOf(text: string): Result<string, Invalid> {
+  if text.isEmpty() { return Err(Invalid { at: 0, why: "there's no scheme before the `:`" }) }
+  for at in 0..text.length {
+    let b = text.byteAt(at)
+    if isLetter(b) || (at > 0 && (isDigit(b) || b == 0x2B || b == 0x2D || b == 0x2E)) { continue }
+    return Err(Invalid { at, why: "a scheme is a letter, then letters, digits, `+`, `-` or `.`" })
+  }
+  return Ok(text.lower(ascii: true))
+}
+
+// The eight groups of an IPv6 address written between `from` and `to`, as the WHATWG standard reads one, or `None`.
+fn ipv6Groups(text: string, from: int, to: int): List<int>? {
+  let groups = [0, 0, 0, 0, 0, 0, 0, 0].toMut()
+  var index = 0
+  var compress = -1
+  var p = from
+  if p < to && text.byteAt(p) == 0x3A {
+    if p + 1 >= to || text.byteAt(p + 1) != 0x3A { return None }
+    p += 2
+    index = 1
+    compress = 1
+  }
+  while p < to {
+    if index == 8 { return None }
+    if text.byteAt(p) == 0x3A {
+      if compress != -1 { return None }
+      p += 1
+      index += 1
+      compress = index
+      continue
+    }
+    var value = 0
+    var length = 0
+    while length < 4 && p < to && hexValue(text.byteAt(p)) >= 0 {
+      value = value * 16 + hexValue(text.byteAt(p))
+      p += 1
+      length += 1
+    }
+    if p < to && text.byteAt(p) == 0x2E {
+      // The last 32 bits as an IPv4 address.
+      if length == 0 || index > 6 { return None }
+      p -= length
+      var seen = 0
+      while p < to {
+        if seen > 0 {
+          if text.byteAt(p) != 0x2E || seen >= 4 { return None }
+          p += 1
+        }
+        if p >= to || !isDigit(text.byteAt(p)) { return None }
+        var part = -1
+        while p < to && isDigit(text.byteAt(p)) {
+          let digit = text.byteAt(p) - 0x30
+          if part == 0 { return None }
+          part = if part < 0 { digit } else { part * 10 + digit }
+          if part > 255 { return None }
+          p += 1
+        }
+        groups.set(index, groups[index] * 256 + part)
+        seen += 1
+        if seen == 2 || seen == 4 { index += 1 }
+      }
+      if seen != 4 { return None }
+      break
+    }
+    if p < to {
+      if text.byteAt(p) != 0x3A { return None }
+      p += 1
+      if p >= to { return None }
+    }
+    groups.set(index, value)
+    index += 1
+  }
+  if compress != -1 {
+    var swaps = index - compress
+    index = 7
+    while index != 0 && swaps > 0 {
+      let moved = groups[compress + swaps - 1]
+      groups.set(compress + swaps - 1, groups[index])
+      groups.set(index, moved)
+      index -= 1
+      swaps -= 1
+    }
+  } else if index != 8 {
+    return None
+  }
+  return groups.freeze()
+}
+
+fn hexText(value: int): string { return value.toString(radix: 16) }
+
+// An IPv6 address as RFC 5952 writes it: lower case, and the first of its longest runs of two or more zero groups as `::`.
+fn ipv6Text(groups: List<int>): string {
+  var best = -1
+  var bestLength = 1
+  var at = 0
+  while at < 8 {
+    if groups[at] != 0 {
+      at += 1
+      continue
+    }
+    var end = at
+    while end < 8 && groups[end] == 0 { end += 1 }
+    if end - at > bestLength {
+      best = at
+      bestLength = end - at
+    }
+    at = end
+  }
+  let out = MutList.empty<string>()
+  var i = 0
+  while i < 8 {
+    if i == best {
+      out.push(if i == 0 { "::" } else { ":" })
+      i += bestLength
+      continue
+    }
+    out.push(hexText(groups[i]))
+    if i != 7 { out.push(":") }
+    i += 1
+  }
+  return out.join("")
+}
+
+// A host name in lower case. `at` is where `name` is in the text, for saying where it's wrong.
+fn hostName(name: string, at: int, special: bool): Result<string, Invalid> {
+  if name.isEmpty() {
+    if special { return Err(Invalid { at, why: "a URL of this scheme needs a host" }) }
+    return Ok("")
+  }
+  if name.length > 253 { return Err(Invalid { at, why: "a host name can be 253 characters at most" }) }
+  var label = 0
+  var lastStart = 0
+  var lastEnd = name.length
+  for i in 0..name.length {
+    let b = name.byteAt(i)
+    if b == 0x2E {
+      if label == 0 { return Err(Invalid { at: at + i, why: "a host name can't have an empty part" }) }
+      label = 0
+      if i + 1 < name.length { lastStart = i + 1 } else { lastEnd = i }
+    } else if isLetter(b) || isDigit(b) || b == 0x2D || b == 0x5F {
+      label += 1
+      if label > 63 { return Err(Invalid { at: at + i, why: "a part of a host name can be 63 characters at most" }) }
+    } else if b >= 0x80 {
+      return Err(Invalid { at: at + i, why: "a host name that isn't ASCII has to be written in its `xn--` form, as `xn--bcher-kva.example` is for `bücher.example`" })
+    } else if b == 0x3A {
+      return Err(Invalid { at: at + i, why: "a host has one `:`, before its port, and an IPv6 address goes in `[` and `]`" })
+    } else {
+      return Err(Invalid { at: at + i, why: "a host name has only letters, digits, `-`, `_` and `.` in it, and can't be percent-encoded" })
+    }
+  }
+  // Ending in a number means it's an address, and `127.1`, `0x7f.1` and `2130706433` are ones that a browser reads and a person doesn't.
+  let last = name.slice(lastStart, to: lastEnd)
+  let hex = last.lower(ascii: true).stripPrefix("0x")
+  if last.isDigits() || (if let digits = hex { digits.isEmpty() || isHexDigits(digits) } else { false }) {
+    if !isIpv4(name) { return Err(Invalid { at, why: "a host that ends in a number has to be a whole IPv4 address in decimal, as `192.0.2.1` is" }) }
+  }
+  return Ok(name.lower(ascii: true))
+}
+
+fn isHexDigits(text: string): bool {
+  for at in 0..text.length {
+    if hexValue(text.byteAt(at)) < 0 { return false }
+  }
+  return true
+}
+
+fn isIpv4(name: string): bool {
+  let parts = name.split(".")
+  if parts.length != 4 { return false }
+  for part in parts {
+    if !part.isDigits() || part.length > 3 || (part.length > 1 && part.startsWith("0")) { return false }
+    if (part.toInt() ?? 256) > 255 { return false }
+  }
+  return true
+}
+
+type Authority = { userInfo: string?, host: string, port: int? }
+
+// A part that's already encoded, with whatever it can't hold encoded too.
+fn rawPart(text: string, from: int, to: int, kind: int): Result<string, Invalid> {
+  var at = from
+  while at < to {
+    if text.byteAt(at) == 0x25 {
+      if at + 2 >= to || hexValue(text.byteAt(at + 1)) < 0 || hexValue(text.byteAt(at + 2)) < 0 {
+        return Err(Invalid { at, why: "a `%` is followed by two hex digits, and one that's meant as itself is written `%25`" })
+      }
+      at += 2
+    }
+    at += 1
+  }
+  return Ok(escaped(text.slice(from, to: to), kind, raw: true))
+}
+
+// What's between `//` and the path.
+fn authorityOf(text: string, from: int, to: int, special: bool): Result<Authority, Invalid> {
+  var hostFrom = from
+  var userInfo: string? = None
+  for at in from..to {
+    if text.byteAt(at) != 0x40 { continue }
+    if hostFrom != from { return Err(Invalid { at, why: "a URL has one `@`, after its user name and password, and one inside those is written `%40`" }) }
+    // An empty password is no password, and an empty user with none is no user, as a browser has it.
+    let info = try rawPart(text, from, at, USER)
+    let named = if let (name, secret) = info.splitOnce(":"), secret.isEmpty() { name } else { info }
+    userInfo = if named.isEmpty() { None } else { Some(named) }
+    hostFrom = at + 1
+  }
+  var host = ""
+  var after = to
+  if hostFrom < to && text.byteAt(hostFrom) == 0x5B {
+    var close = hostFrom + 1
+    while close < to && text.byteAt(close) != 0x5D { close += 1 }
+    if close == to { return Err(Invalid { at: hostFrom, why: "an IPv6 address ends with `]`" }) }
+    let groups = ipv6Groups(text, hostFrom + 1, close) else { return Err(Invalid { at: hostFrom + 1, why: "that isn't an IPv6 address" }) }
+    host = "[${ipv6Text(groups)}]"
+    after = close + 1
+    if after < to && text.byteAt(after) != 0x3A { return Err(Invalid { at: after, why: "only a `:` and a port can follow an IPv6 address" }) }
+  } else {
+    after = hostFrom
+    while after < to && text.byteAt(after) != 0x3A { after += 1 }
+    host = try hostName(text.slice(hostFrom, to: after), hostFrom, special)
+  }
+  var port: int? = None
+  if after + 1 < to {
+    var number = 0
+    for at in (after + 1)..to {
+      let b = text.byteAt(at)
+      if !isDigit(b) {
+        return Err(Invalid { at, why: if b == 0x3A { "a host has one `:`, before its port, and an IPv6 address goes in `[` and `]`" } else { "a port is a number from 0 to 65535" } })
+      }
+      number = number * 10 + (b - 0x30)
+      if number > 65535 { return Err(Invalid { at: after + 1, why: "a port is a number from 0 to 65535" }) }
+    }
+    port = Some(number)
+  }
+  return Ok(Authority { userInfo, host, port })
+}
+
+fn isDot(segment: string): bool { return segment == "." || segment.lower(ascii: true) == "%2e" }
+
+fn isDotDot(segment: string): bool {
+  if segment == ".." { return true }
+  let lower = segment.lower(ascii: true)
+  return lower == ".%2e" || lower == "%2e." || lower == "%2e%2e"
+}
+
+// A path that starts with `/`, with each `.` gone and each `..` gone along with the segment before it. One at the end leaves a `/` there.
+fn withoutDots(path: string): string {
+  if !path.contains(".") && !path.contains("%2") { return path }
+  let kept = MutList.empty<string>()
+  let parts = path.split("/")
+  for at, part in parts {
+    let last = at == parts.length - 1
+    if isDotDot(part) {
+      if kept.length > 1 { let _ = kept.pop() }
+      if last { kept.push("") }
+    } else if isDot(part) {
+      if last { kept.push("") }
+    } else {
+      kept.push(part)
+    }
+  }
+  return kept.join("/")
+}
+
+fn made(scheme: string, authority: Authority?, path: string, query: string?, fragment: string?): Url {
+  var normal = if authority.isSome() || path.startsWith("/") { withoutDots(path) } else { path }
+  if normal.isEmpty() && isSpecial(scheme) { normal = "/" }
+  let given = authority else { return Url { scheme, userInfo: None, host: None, port: None, path: normal, query, fragment } }
+  return Url { scheme, userInfo: given.userInfo, host: Some(given.host), port: if given.port.isSome() { given.port } else { defaultPort(scheme) }, path: normal, query, fragment }
+}
+
+fn stopsPart(b: int): bool { return b == 0x2F || b == 0x3F || b == 0x23 }
+
+// Reads a URL, or with a `base` a reference to resolve against it, as RFC 3986 section 5.2 says to.
+fn read(text: string, base: Url?, maxLength: int): Result<Url, Invalid> {
+  let n = text.length
+  if n > maxLength { return Err(Invalid { at: maxLength, why: "this is ${n} bytes, and a URL can be ${maxLength} at most" }) }
+  for at in 0..n {
+    let b = text.byteAt(at)
+    if b == 0x20 { return Err(Invalid { at, why: "a URL can't have a space in it, which is written `%20`" }) }
+    if b < 0x20 || b == 0x7F { return Err(Invalid { at, why: "a URL can't have a tab, a line break or another control character in it" }) }
+    if b == 0x5C { return Err(Invalid { at, why: "a URL can't have a `\\` in it, which a browser reads as `/` and a server doesn't" }) }
+  }
+  var colon = 0
+  while colon < n && text.byteAt(colon) != 0x3A && !stopsPart(text.byteAt(colon)) { colon += 1 }
+  var own: string? = None
+  var at = 0
+  if colon < n && text.byteAt(colon) == 0x3A {
+    let found = schemeOf(text.slice(0, to: colon)) else e {
+      if base.isNone() { return Err(e) }
+      return Err(Invalid { at: e.at, why: "what's before a `:` is a scheme, so a path with a `:` in its first part starts with `./`" })
+    }
+    own = Some(found)
+    at = colon + 1
+  }
+  let scheme = if let found = own { found } else if let from = base { from.scheme } else {
+    return Err(Invalid { at: 0, why: "a URL starts with a scheme and a `:`, as in `https://example.com/`" })
+  }
+  let special = isSpecial(scheme)
+  var authority: Authority? = None
+  if at + 1 < n && text.byteAt(at) == 0x2F && text.byteAt(at + 1) == 0x2F {
+    var end = at + 2
+    while end < n && !stopsPart(text.byteAt(end)) { end += 1 }
+    authority = Some(try authorityOf(text, at + 2, end, special))
+    at = end
+  }
+  var pathEnd = at
+  while pathEnd < n && text.byteAt(pathEnd) != 0x3F && text.byteAt(pathEnd) != 0x23 { pathEnd += 1 }
+  var queryEnd = pathEnd
+  var asked: string? = None
+  if pathEnd < n && text.byteAt(pathEnd) == 0x3F {
+    queryEnd = pathEnd + 1
+    while queryEnd < n && text.byteAt(queryEnd) != 0x23 { queryEnd += 1 }
+    asked = Some(try rawPart(text, pathEnd + 1, queryEnd, QUERY))
+  }
+  var fragment: string? = None
+  if queryEnd < n { fragment = Some(try rawPart(text, queryEnd + 1, n, QUERY)) }
+  let path = try rawPart(text, at, pathEnd, PATH)
+
+  if own.isSome() {
+    if special && authority.isNone() { return Err(Invalid { at, why: "a URL of this scheme has `//` and a host after its `:`" }) }
+    return Ok(made(scheme, authority, path, asked, fragment))
+  }
+  let from = base else { return Err(Invalid { at: 0, why: "a URL starts with a scheme and a `:`, as in `https://example.com/`" }) }
+  if authority.isSome() { return Ok(made(scheme, authority, path, asked, fragment)) }
+  if path.isEmpty() { return Ok(from with { query: if asked.isSome() { asked } else { from.query }, fragment }) }
+  if path.startsWith("/") { return Ok(from with { path: withoutDots(path), query: asked, fragment }) }
+  if from.host.isNone() && !from.path.startsWith("/") {
+    return Err(Invalid { at: 0, why: "the URL this is relative to has no `/` after its scheme, so there's nothing for a path to be relative to" })
+  }
+  let directory = if from.path.isEmpty() { "/" } else { from.path.slice(0, to: (from.path.lastIndexOf("/") ?? 0) + 1) }
+  return Ok(from with { path: withoutDots("${directory}${path}"), query: asked, fragment })
+}
+
+// A host given by itself: a name, or an IPv6 address in its brackets.
+fn hostOf(host: string, special: bool): Result<string, Invalid> {
+  if !host.startsWith("[") { return hostName(host, 0, special) }
+  let inside = host.stripSuffix("]") else { return Err(Invalid { at: 0, why: "an IPv6 address ends with `]`" }) }
+  let groups = ipv6Groups(inside, 1, inside.length) else { return Err(Invalid { at: 1, why: "that isn't an IPv6 address" }) }
+  return Ok("[${ipv6Text(groups)}]")
+}
+
+// Parses an absolute URL, as the top of this package describes. `maxLength` is in bytes, and longer text is rejected before it's parsed.
+pub fn parse(text: string, maxLength: int = 8192): Result<Url, Invalid> { return read(text, None, maxLength) }
+
+// A URL from its parts, each as plain text that's encoded here, so nothing in a part can become another part. `path` is its segments, as `append` takes them. The
+// host is a name, an IPv4 address or an IPv6 address in `[` and `]`, and is rejected as `parse` would reject it. `at` in an `Invalid` from here is a byte of the part
+// that's wrong.
+pub fn of(
+  scheme: string,
+  host: string,
+  port: int? = None,
+  path: List<string> = [],
+  query: List<(string, string)> = [],
+  fragment: string? = None,
+  user: string? = None,
+  password: Redacted<string>? = None,
+): Result<Url, Invalid> {
+  let name = try schemeOf(scheme)
+  let special = isSpecial(name)
+  let where = try hostOf(host, special)
+  if let number = port {
+    if number < 0 || number > 65535 { return Err(Invalid { at: 0, why: "a port is a number from 0 to 65535" }) }
+  }
+  var userInfo: string? = None
+  if user.isSome() || password.isSome() {
+    let secret = password?.reveal() ?? ""
+    let named = "${escaped(user ?? "", VALUE, raw: false)}${if secret.isEmpty() { "" } else { ":${escaped(secret, VALUE, raw: false)}" }}"
+    if !named.isEmpty() { userInfo = Some(named) }
+  }
+  let start = Url {
+    scheme: name,
+    userInfo,
+    host: Some(where),
+    port: if port.isSome() { port } else { defaultPort(name) },
+    path: if special { "/" } else { "" },
+    query: None,
+    fragment: None,
+  }
+  return Ok((try start.append(path)).withQuery(query).withFragment(fragment))
+}
+
+// The whole URL, which `parse` turns back into the same `Url`. A password in it is shown, as it has to be for the URL to work, so a log takes `redacted()`.
+pub fn Url.toString(self): string {
+  let out = MutList.empty<string>()
+  out.push(self.scheme)
+  out.push(":")
+  if let host = self.host {
+    out.push("//")
+    if let info = self.userInfo {
+      out.push(info)
+      out.push("@")
+    }
+    out.push(host)
+    if let port = self.port {
+      if Some(port) != defaultPort(self.scheme) { out.push(":${port}") }
+    }
+  } else if self.path.startsWith("//") {
+    out.push("/.") // or what follows would be read as a host
+  }
+  out.push(self.path)
+  if let asked = self.query {
+    out.push("?")
+    out.push(asked)
+  }
+  if let fragment = self.fragment {
+    out.push("#")
+    out.push(fragment)
+  }
+  return out.join("")
+}
+
+// The whole URL for a log or an error message: `toString` with a password as `***`, as in `postgres://app:***@db.internal/shop`. The user name and the rest stay.
+pub fn Url.redacted(self): string {
+  let info = self.userInfo else { return self.toString() }
+  let (name, _) = info.splitOnce(":") else { return self.toString() }
+  return (self with { userInfo: Some("${name}:***") }).toString()
+}
+
+pub fn Url.debug(self): string { return self.redacted() } // what `debug()` shows, alone or inside another value: `redacted()`
+
+pub fn Url.marshal(self): string { return self.toString() } // encoded as its text, in a settings file too
+pub fn Url.unmarshal(raw: string): Result<Url, Error> { // what `parse` accepts
+  let read = parse(raw) else e { return Err(Error("${e}")) }
+  return Ok(read)
+}
+
+// The user name before the `@`, decoded, or `None` if there's no `@`.
+pub fn Url.user(self): string? {
+  let info = self.userInfo else { return None }
+  return Some(decode(if let (name, _) = info.splitOnce(":") { name } else { info }))
+}
+
+// The password before the `@`, decoded, or `None` if there isn't one.
+pub fn Url.password(self): Redacted<string>? {
+  let info = self.userInfo else { return None }
+  let (_, secret) = info.splitOnce(":") else { return None }
+  return Some(Redacted.new(decode(secret)))
+}
+
+// The path's segments, decoded: `/a%20b/c` is `["a b", "c"]`, `/` is none, and `/a/` ends with an empty one.
+pub fn Url.segments(self): List<string> {
+  let inside = self.path.stripPrefix("/") ?? self.path
+  if inside.isEmpty() { return [] }
+  return inside.split("/").map(part => decode(part))
+}
+
+pub fn Url.queryPairs(self): List<(string, string)> { return pairs(self.query ?? "") } // the query's names and values, as `pairs` parses them
+
+// The first value in the query for `name`, decoded, empty for `?name`, or `None` if it isn't there, as `http`'s `queryParam` has it.
+pub fn Url.queryParam(self, name: string): string? { return self.queryPairs().find(pair => pair[0] == name)?.[1] }
+
+// With `segments` after its path, each encoded as one segment, so a `/` in one can't add a second. `/v1` and `/v1/` both give `/v1/users` for `["users"]`, and an empty
+// last segment leaves a `/` at the end. A segment that's `.` or `..` is an `Err`, since no encoding stops those meaning what they mean in a path, and so is a URL
+// whose path isn't made of segments, as `mailto:`'s isn't.
+pub fn Url.append(self, segments: List<string>): Result<Url, Invalid> {
+  if segments.isEmpty() { return Ok(self) }
+  if !self.path.isEmpty() && !self.path.startsWith("/") { return Err(Invalid { at: 0, why: "a URL with no `/` after its scheme has a path that isn't made of segments" }) }
+  let parts = MutList.empty<string>()
+  parts.push(self.path.stripSuffix("/") ?? self.path)
+  for segment in segments {
+    if isDot(segment) || isDotDot(segment) { return Err(Invalid { at: 0, why: "a path segment can't be `.` or `..`, which mean this place and the one above however they're encoded" }) }
+    parts.push(encodeSegment(segment))
+  }
+  return Ok(self with { path: parts.join("/") })
+}
+
+// With `fields` as its whole query, in place of any it had, or with no query for an empty list.
+pub fn Url.withQuery(self, fields: List<(string, string)>): Url { return self with { query: if fields.isEmpty() { None } else { Some(query(fields)) } } }
+
+// With `fields` after whatever its query already has.
+pub fn Url.addQuery(self, fields: List<(string, string)>): Url {
+  if fields.isEmpty() { return self }
+  let more = query(fields)
+  return self with { query: Some(if let had = self.query, !had.isEmpty() { "${had}&${more}" } else { more }) }
+}
+
+// With `text` as its fragment, encoded, or with none.
+pub fn Url.withFragment(self, text: string?): Url { return self with { fragment: if let plain = text { Some(escaped(plain, QUERY, raw: false)) } else { None } } }
+
+// Where `reference` leads from here, as a link on a page at this URL would: another URL, `//host/path`, `/path`, `../path`, `?query` or `#fragment`. It's RFC 3986
+// section 5.2, strictly, so `http:g` is rejected and not read as `g`. `at` in an `Invalid` is a byte of `reference`.
+pub fn Url.resolve(self, reference: string, maxLength: int = 8192): Result<Url, Invalid> { return read(reference, Some(self), maxLength) }
+
+// The scheme, host and port as an `Origin` header has them, as in `https://example.com` or `http://localhost:8080`, or `None` for a scheme that has no origin, which
+// is any but `http`, `https`, `ws`, `wss` and `ftp`.
+pub fn Url.origin(self): string? {
+  if !isSpecial(self.scheme) { return None }
+  let host = self.host else { return None }
+  let port = if let number = self.port, Some(number) != defaultPort(self.scheme) { ":${number}" } else { "" }
+  return Some("${self.scheme}://${host}${port}")
+}
+
+// Whether both have the same origin: the same scheme, host and port. Never true for a URL that has no origin.
+pub fn Url.sameOrigin(self, other: Url): bool {
+  let mine = self.origin() else { return false }
+  let theirs = other.origin() else { return false }
+  return mine == theirs
+}
+
+pub fn Url.isHttp(self): bool { return self.scheme == "http" || self.scheme == "https" } // whether it's an `http://` or `https://` URL, which always has a host
+
+// Where `target` leads from here if that's still this origin, and `None` if it leads anywhere else or isn't a URL or a reference at all. This is the check for a
+// redirect target that came from outside, such as a `next` parameter: `//evil.example`, `https://evil.example/`, `/\evil.example` and `javascript:` are all `None`.
+pub fn Url.resolveWithin(self, target: string): Url? {
+  let to = self.resolve(target) else { return None }
+  return if self.sameOrigin(to) { Some(to) } else { None }
+}

@@ -1,0 +1,149 @@
+// Upload routes with no connection, through `handle`: what a form's parts are read as, what a typed route makes of them, that what was saved is gone when the
+// handler returns, and that no body, however mangled, is anything but an answer.
+import std/http { App, Request }
+import std/tasks { Cancel, catchPanic, Atom }
+import std/uuid { Uuid }
+import std/fs
+
+type Card = { name: string, age: int, tags: List<string>, file: http.Upload, more: List<http.Upload>, note: string? }
+type Seen: Marshal = { name: string, age: int, tags: List<string>, file: string, size: int, there: bool, more: int, note: string? }
+
+let BOUNDARY = "x-x"
+let FORM = "preamble\r\n--x-x\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nAda\r\n--x-x\r\nContent-Disposition: form-data; name=\"age\"\r\n\r\n36\r\n--x-x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"notes/a.txt\"\r\nContent-Type: text/plain\r\n\r\nfirst\r\n--x-\r\nsecond\r\n--x-x\r\nContent-Disposition: form-data; name=\"more\"; filename=\"b.bin\"\r\n\r\n\r\n--x-x--\r\nepilogue"
+
+fn posted(path: string, body: Bytes, kind: string = "multipart/form-data; boundary=x-x"): Request {
+  return Request { method: "POST", path, query: "", headerBlock: "Content-Type: ${kind}\r\n", bytes: body, pattern: "", gone: Cancel.new() }
+}
+
+fn listed(form: http.Multipart): http.Reply {
+  let lines = MutList.empty<string>()
+  while true {
+    let part = match form.next() {
+      Ok(Some(part)) => part
+      Ok(None) => { break }
+      Err(why) => { return why.response() }
+    }
+    let text = match part.text() {
+      Ok(text) => text
+      Err(why) => { return why.response() }
+    }
+    lines.push("${part.name}/${part.filename ?? "-"}/${part.contentType ?? "-"}=${http.jsonString(text)}")
+  }
+  return lines.freeze().join(" ")
+}
+
+fn show(response: http.Response): string { return "${response.status.code} ${response.body}" }
+
+// What putting an app together panics with, or `fine`.
+fn built(build: fn()): string {
+  return match catchPanic(() => build()) {
+    Ok(_) => "fine"
+    Err(why) => why.message()
+  }
+}
+
+fn same(got: string, wanted: string): string { return if got == wanted { "true" } else { got } }
+
+fn plain(): http.Handler { return _ => "plain" }
+fn taking(): fn(Request, http.Multipart): http.Reply { return (req, form) => "upload" }
+fn card(): fn(http.Req<void, Card, void, void>): Result<string, Error> { return _ => Ok("card") }
+type Note = { text: string }
+fn note(): fn(http.Req<void, Note, void, void>): Result<string, Error> { return _ => Ok("note") }
+
+// An upload route has to come before whatever else of its method could answer the same path, since a long body is left unread before a route is looked for.
+fn order() {
+  let after = "which takes some of the same paths and would answer them first: a body over `maxBody` is left unread for an upload route, and that route would be given the request with no body"
+  print(same(built(() => { let _ = http.app().post("/shadow/:id", plain()).upload("/shadow/big", taking()) }), "the upload route `POST /shadow/big` has to be added before `POST /shadow/:id`, ${after}")) // expect: true
+  print(same(built(() => { let _ = http.app().post("/a/*", plain()).upload("/a/b/c", taking()) }), "the upload route `POST /a/b/c` has to be added before `POST /a/*`, ${after}")) // expect: true
+  print(same(built(() => { let _ = http.app().post("/x/:a/z", plain()).upload("/:b/y/z", taking()) }), "the upload route `POST /:b/y/z` has to be added before `POST /x/:a/z`, ${after}")) // expect: true
+  print(same(built(() => { let _ = http.app().post("/same", plain()).upload("/same", taking()) }), "the upload route `POST /same` has to be added before `POST /same`, ${after}")) // expect: true
+  print(same(built(() => { let _ = http.app().put("/same", plain()).upload("/same", taking(), method: "PUT") }), "the upload route `PUT /same` has to be added before `PUT /same`, ${after}")) // expect: true
+  // What can't answer the same path is no trouble, whatever the order.
+  print(built(() => { let _ = http.app().upload("/shadow/big", taking()).post("/shadow/:id", plain()) })) // expect: fine
+  print(built(() => { let _ = http.app().post("/a", plain()).post("/a/b", plain()).post("/a/b/c/d", plain()).post("/a//c", plain()).post("/b/*", plain()).put("/a/b/c", plain()).get("/a/:x/c", plain()).upload("/a/:x/c", taking()) })) // expect: fine
+  print(built(() => { let _ = http.app().post("/a", plain()).upload("/a/*", taking()) })) // expect: fine
+  print(same(built(() => { let _ = http.app().post("/a/", plain()).upload("/a/*", taking()) }), "the upload route `POST /a/*` has to be added before `POST /a/`, ${after}")) // expect: true
+  print(built(() => { let _ = http.app().upload("/files/:name", taking()).upload("/files/new", taking()).upload("/files/*", taking()) })) // expect: fine
+  // A typed one, in a group with a prefix, and with versions.
+  print(same(built(() => { let _ = http.api().post<Body = Note>("/cards/:id", note()).upload<Body = Card>("/cards/new", card()) }), "the upload route `POST /cards/new` has to be added before `POST /cards/:id`, ${after}")) // expect: true
+  print(same(built(() => { let _ = http.api().post<Body = Note>("/api/:kind/new", note()).group("Cards", prefix: "/api/cards") { g => g.upload<Body = Card>("/new", card()) } }), "the upload route `POST /api/cards/new` has to be added before `POST /api/:kind/new`, ${after}")) // expect: true
+  print(built(() => { let _ = http.api().group("Cards", prefix: "/api/cards") { g => g.upload<Body = Card>("/new", card()).post<Body = Note>("/:id", note()) } })) // expect: fine
+  let versions = "is an upload route already, and an upload route can't be one of several versions of a URL: give the other version a path of its own"
+  print(same(built(() => { let _ = http.api().versions(["1", "2"], resolve: [http.byHeader("API-Version")]).upload<Body = Card>("/cards", card()).post<Body = Note>("/cards", note()).since("2") }), "`POST /cards` ${versions}")) // expect: true
+  print(same(built(() => { let _ = http.api().versions(["1", "2"], resolve: [http.byHeader("API-Version")]).upload<Body = Card>("/cards", card()).upload<Body = Card>("/cards", card()).since("2") }), "`POST /cards` ${versions}")) // expect: true
+  print(same(built(() => { let _ = http.api().versions(["1", "2"], resolve: [http.byHeader("API-Version")]).post<Body = Note>("/cards", note()).upload<Body = Card>("/cards", card()).since("2") }), "the upload route `POST /cards` has to be added before `POST /cards`, ${after}")) // expect: true
+  print(same(built(() => { let _ = http.api().versions(["1", "2"], resolve: [http.byPrefix("/v")]).post<Body = Note>("/:what", note()).upload<Body = Card>("/cards", card()) }), "the upload route `POST /cards` has to be added before `POST /:what`, ${after}")) // expect: true
+  print(built(() => { let _ = http.api().versions(["1", "2"], resolve: [http.byPrefix("/v")]).upload<Body = Card>("/cards", card()).post<Body = Note>("/:what", note()).get("/cards", _ => Ok("list")) })) // expect: fine
+}
+
+fn main(): Result<void> {
+  order()
+  let dir = "/tmp/sloppy-http-upload-${Uuid.v7()}"
+  try fs.mkdir(dir)
+  defer { let _ = fs.removeTree(dir) }
+  let limits = http.UploadLimits { maxTotal: 2000, maxFile: 100, maxField: 40, maxParts: 6, maxPartHead: 200, dir: Some(dir) }
+  let seenAt = Atom.new("")
+  let app = http.app().upload("/list", (req, form) => listed(form), limits: limits)
+    .upload("/stale", (req, form) => {
+      let first = match form.next() {
+        Ok(Some(part)) => part
+        _ => { return "no part" }
+      }
+      let _ = form.next()
+      return match first.text() {
+        Ok(text) => text
+        Err(why) => why.response()
+      }
+    }, limits: limits)
+  let typed = http.api().upload<Body = Card>("/cards", req => {
+    let card = req.body
+    seenAt.set(card.file.path)
+    return Ok(Seen { name: card.name, age: card.age, tags: card.tags, file: card.file.filename, size: card.file.size, there: fs.isFile(card.file.path), more: card.more.length, note: card.note })
+  }, limits: limits)
+
+  print(show(app.handle(posted("/list", FORM.toBytes())))) // expect: 200 name/-/-="Ada" age/-/-="36" file/a.txt/text/plain="first\r\n--x-\r\nsecond" more/b.bin/-=""
+  print(show(typed.app.handle(posted("/cards", FORM.toBytes())))) // expect: 200 {"name":"Ada","age":36,"tags":[],"file":"a.txt","size":19,"there":true,"more":1,"note":null}
+  print("${seenAt.get().startsWith("${dir}/sloppy-upload-")} ${fs.exists(seenAt.get())} ${(try fs.list(dir)).length}") // expect: true false 0
+  print(show(app.handle(posted("/list", "a=1".toBytes(), kind: "application/x-www-form-urlencoded")))) // expect: 415 {"type":"about:blank","title":"Unsupported Media Type","status":415,"code":"not_multipart"}
+  print(show(app.handle(posted("/list", "--x-x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n${"y".repeat(41)}\r\n--x-x--".toBytes())))) // expect: 413 {"type":"about:blank","title":"Content Too Large","status":413,"code":"upload_too_large","limit":"maxField","max":40}
+  print(show(app.handle(posted("/list", "z".repeat(2001).toBytes())))) // expect: 413 {"type":"about:blank","title":"Content Too Large","status":413,"code":"upload_too_large","limit":"maxTotal","max":2000}
+  print(show(typed.app.handle(posted("/cards", "--x-x\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nAda\r\n--x-x--".toBytes())))) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["age"],"code":"missing","message":"this has to be there, as a whole number","in":"body"},{"fields":["file"],"code":"missing","message":"this has to be there, as an object","in":"body"}]}
+  // A part is only good until the next one is asked for, and using it after that is the program's mistake, a panic, which is a 500.
+  print("${app.handle(posted("/stale", FORM.toBytes())).status.code}") // expect: 500
+
+  // Bodies made from that form by changing, dropping and adding bytes at random, and by cutting it short. Each is answered, and none leaves a file.
+  let valid = FORM.toBytes()
+  var seed = 20261120
+  var answered = 0
+  var good = 0
+  var refused = 0
+  for round in 0..20000 {
+    let bytes = MutList.empty<int>()
+    for at in 0..valid.length { bytes.push(valid.at(at)) }
+    seed = seed *% 6364136223846793005 +% 1442695040888963407
+    let changes = 1 + ((seed >> 40) & 3)
+    for _ in 0..changes {
+      seed = seed *% 6364136223846793005 +% 1442695040888963407
+      let at = ((seed >> 33) & 0x7FFFFFFF) % (bytes.length + 1)
+      let what = (seed >> 20) & 7
+      let byte = [0x0D, 0x0A, 0x2D, 0x22, 0x3B, 0x5C, 0x00, (seed >> 8) & 0xFF][(seed >> 3) & 7]
+      if what == 0 && at < bytes.length {
+        let _ = bytes.remove(at)
+      } else if what == 1 {
+        bytes.insert(at, byte)
+      } else if what == 2 {
+        while bytes.length > at { let _ = bytes.pop() }
+      } else if at < bytes.length {
+        bytes[at] = byte
+      }
+    }
+    let body = Bytes.new(bytes.freeze())
+    let response = if round % 2 == 0 { app.handle(posted("/list", body)) } else { typed.app.handle(posted("/cards", body)) }
+    let code = response.status.code
+    if code == 200 { good += 1 } else if code == 400 || code == 413 { refused += 1 }
+    answered += 1
+  }
+  print("${answered} answered, ${good + refused} of them a 200, a 400 or a 413") // expect: 20000 answered, 20000 of them a 200, a 400 or a 413
+  print("${good > 100} ${refused > 1000} ${(try fs.list(dir)).length}") // expect: true true 0
+  return Ok()
+}

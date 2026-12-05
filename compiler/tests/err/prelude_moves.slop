@@ -1,0 +1,21 @@
+// What a program that still writes the prelude's old names is told: `Template` is `StringTemplate`, `TimeLimit` is `resilience.TimedOut`, the `Timeout` of
+// `fetch` and `mail` is `TimedOut`, and the types `fs` gives are under it. `sloppy fix` writes each. Only the prelude puts a type under another name.
+import std/fetch
+import std/mail
+import std/fs
+
+type fs.Mine = { a: int } // error: a type's name is one word, so it can't be `fs.Mine`
+type mything.Inner = { a: int } // error: Call it `Inner`, and put it in a package: `Inner` in a package `mything` is `mything.Inner` where it's imported.
+
+fn logged(message: Template) { print(message.text()) } // error `Template`: It's `StringTemplate` now.
+fn timed(e: TimeLimit) { print("${e}") } // error `TimeLimit`: It's `resilience.TimedOut` now, with `import std/resilience`.
+fn listed(i: FileInfo) { print(i.name) } // error `FileInfo`: It's `fs.Info` now.
+fn copied(p: CopyProgress) { print("${p.bytes}") } // error `CopyProgress`: It's `fs.Progress` now.
+fn space(s: DiskSpace) { print("${s.free}") } // error `DiskSpace`: It's `fs.Space` now.
+fn fetched(e: fetch.Timeout) { print("${e}") } // error `fetch.Timeout`: It's `fetch.TimedOut` now.
+fn mailed(e: mail.Timeout) { print("${e}") } // error `mail.Timeout`: It's `mail.TimedOut` now.
+fn missing(_: fs.Nope) {} // error: there's no type called `fs.Nope`
+
+fn main() {
+  let _ = FileKind.Dir // error `FileKind`: It's `fs.Kind` now.
+}

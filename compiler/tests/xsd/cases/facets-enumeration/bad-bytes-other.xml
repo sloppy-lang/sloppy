@@ -1,0 +1,4 @@
+<!-- wrong: bytes: 0AFE is neither 0AFF nor CAFE -->
+<root xmlns:x="urn:example:a">
+  <bytes>0AFE</bytes>
+</root>

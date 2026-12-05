@@ -1,0 +1,13 @@
+---
+// A lane: one task, thread, process or connection, named at the left, with a thin line from `from` to `to` at `y` that time runs along.
+// `note` is a line under the name, as how long it sleeps.
+import T from "./T.astro";
+
+const { y, name, note = "", from, to } = Astro.props as { y: number; name: string; note?: string; from: number; to: number };
+---
+
+<g class="lane">
+  <T x={0} y={y + 4.5} text={name} kind="name" />
+  {note !== "" && <T x={0} y={y + 22.5} text={note} kind="muted" />}
+  <path d={`M${from} ${y} H${to}`} />
+</g>

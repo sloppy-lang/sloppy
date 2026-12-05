@@ -1,0 +1,4 @@
+// A mistake in a SQLite migration is said in its file, with the `schema` that reads it.
+schema sqlite "db" // related `schema sqlite "db"`: read by this schema
+
+fn main() {}

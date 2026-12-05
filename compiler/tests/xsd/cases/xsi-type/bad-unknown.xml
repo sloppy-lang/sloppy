@@ -1,0 +1,2 @@
+<!-- wrong: xsi:type is s:Triangle, which the schema does not define -->
+<s:shape xmlns:s="urn:example:shapes" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="s:Triangle"><name>a</name></s:shape>

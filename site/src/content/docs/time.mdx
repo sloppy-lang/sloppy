@@ -1,0 +1,60 @@
+---
+title: Dates and times
+group: Libraries
+order: 6
+---
+
+In `import std/time`, a date on a calendar, a time on a clock and an exact moment are different types, and none can be mistaken for another.
+
+<Sample file="dates.slop" />
+
+## Which type
+
+| Type | What it is | For |
+|---|---|---|
+| `PlainDate` | a date on a calendar, with no zone | a birthday |
+| `PlainTime` | a time on a wall clock, with no zone | when a shop opens |
+| `PlainDateTime` | both, still with no zone | a meeting, before it's put in a zone |
+| `Instant` | an exact moment, in nanoseconds since 1970, printed in UTC | a log line, a `created_at` |
+| `ZonedDateTime` | a moment and the zone to read it in | a departure, in its city's time |
+| `Duration` | an exact length of time, in nanoseconds | a timeout |
+
+The three plain types aren't moments: 09:00 on 3 November is one moment in Oslo and another in Tokyo.
+
+A `Duration` needs no import. `Duration.minutes(90)` creates one, and `Duration.parse("1h30m")` parses one. It has no literal and no `+`: use `.add`. Its largest unit is hours: there are no days or months, since those aren't a fixed length.
+
+Every value is immutable, and `<` and `==` compare any two of the same type.
+
+## Creating and parsing
+
+`of` and `parse` return a `Result`. February 30 is an `Err`, and nothing rolls over into March. `parse` takes only the ISO form: `2026-11-03`, `17:30`, `2026-11-03T09:00:00+01:00`.
+
+`toString` returns the form `parse` accepts, and that's the form used in JSON and in `"${...}"`.
+
+`format` takes a Unicode pattern, the kind Java and date-fns use: `EEEE d MMMM yyyy`. Names of days and months come out in English. There's no parsing by a pattern.
+
+## Arithmetic
+
+A date moves by years, months and days. A month on from January 31 is February 28: the day is kept if the month has it, otherwise it becomes the month's last. `until` between two dates is a number of days.
+
+An `Instant` moves by a `Duration`, and `until` between two instants is a `Duration`. `PlainDateTime` and `PlainTime` have no `add` or `until`.
+
+## Zones
+
+<Sample file="zones.slop" locked="it needs the system's time zones" />
+
+A `ZonedDateTime` is a moment and the zone to read it in. Adding an hour to one adds an exact hour, so the clock above goes from 01:30 to 03:30 on the night the clocks go forward.
+
+Converting a `PlainDateTime` to a zone has to resolve what a clock time means. A skipped time moves forward by the jump, and one that occurs twice resolves to the first.
+
+Zones come from the system's database, by their IANA names. Where there's no such database, as in this page, `TimeZone.of` is an `Err`.
+
+Only the ISO calendar is here.
+
+## In a database
+
+[Time in SQL](/docs/time-sql) has how an `Instant` and a `ZonedDateTime` are kept in a table, and the queries that don't compile because their answer would depend on the session's time zone.
+
+## Now
+
+`Now.instant()` is the system clock, and `Now.plainDate()` is today where this computer is. A test can freeze the clock with a [`TestClock`](/docs/more-tests#a-frozen-clock), so code that uses `Now` can be tested without passing a clock in.

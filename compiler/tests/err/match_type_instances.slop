@@ -1,0 +1,32 @@
+// What's only wrong with a `match type` once its function is made for a type. A type no arm takes is the caller's to change, so it's said at
+// the call, which is how a library refuses a type. What's wrong in the arm that's taken is said at the arm, as in any template.
+fn kind<T>(value: T): string {
+  return match type T { // related `match type T`: here, in `kind<bool>`
+    int => "a number"
+    string => "text"
+  }
+}
+
+fn loud<T>(value: T): string {
+  return match type T {
+    int => value.upper() // error: This is in `loud<int>`.
+    _ => "quiet"
+  }
+}
+
+// Two instances with the same mistake: it's said once, and neither is generated as if it had none.
+fn louder<T>(value: T): string {
+  return match type T {
+    Arithmetic => "${value + missing}" // error: there's nothing called `missing` here
+    _ => "quiet"
+  }
+}
+
+fn main() {
+  print(louder(1)) // related `louder(1)`: `louder<int>` is asked for here
+  print(louder(2.5))
+  print(kind(1))
+  print(kind(true)) // error: `kind` doesn't take `bool`, as no arm of its `match type` does
+  print(loud(1)) // related `loud(1)`: `loud<int>` is asked for here
+  print(loud("only the `_` arm is checked for a string"))
+}

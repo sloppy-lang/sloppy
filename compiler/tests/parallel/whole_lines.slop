@@ -1,0 +1,14 @@
+// A line from one core can't land in the middle of a line from another.
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn main() {
+  let line = "x".repeat(300)
+  let _ = numbers(30000).parallelMap(n => {
+    print(line)
+    return n
+  })
+}

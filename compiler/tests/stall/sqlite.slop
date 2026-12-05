@@ -1,0 +1,239 @@
+// What a SQLite call does to the other tasks on its thread, which is nothing: each case takes the database most of a second, and a task that ticks every 2 ms says how long it
+// was ever kept waiting. Every line it prints is a check, and test.sh says what a failure looks like.
+import std/resilience { withTimeout }
+import std/time { Duration, Now }
+import std/sql { Db, DbError, Pool }
+import std/env
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+// The longest other tasks had to wait while this went on.
+fn worstGap(work: fn()): int {
+  let done: Channel<int> = Channel.bounded(1)
+  let gap: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      var last = nowMs()
+      var worst = 0
+      while done.recvWithin(Duration.millis(2)) is .TimedOut {
+        let now = nowMs()
+        worst = worst.max(now - last)
+        last = now
+      }
+      // What held things up last counts too, as that's when the loop finds out it's over.
+      gap.send(worst.max(nowMs() - last))
+    })
+    s.spawn(() => {
+      work()
+      done.close()
+    })
+  }
+  return gap.recv() ?? -1
+}
+
+// Counting to `upto` is what takes the time: 8 million is about 0.7 s.
+fn count(db: Db, upto: int): Result<int, DbError> {
+  return db.sql { with recursive n(i) as (select 1 union all select i + 1 from n where i < ${upto}) select count(*) as c from n }
+}
+
+fn countWithin(db: Db, upto: int, limit: Duration): Result<int, DbError> {
+  return db.sql { with recursive n(i) as (select 1 union all select i + 1 from n where i < ${upto}) select count(*) as c from n }.timeout(limit)
+}
+
+fn counted(db: Db, upto: int) {
+  return db.sql { with recursive n(i) as (select 1 union all select i + 1 from n where i < ${upto}) select i from n where i >= ${upto} }.stream()
+}
+
+// A statement that writes, and takes as long over it.
+fn addCount(db: Db, upto: int): Result<void, DbError> {
+  try db.sql { insert into notes (body) with recursive n(i) as (select 1 union all select i + 1 from n where i < ${upto}) select 'counted ' || count(*) from n }
+  return Ok()
+}
+
+fn addCountWithin(db: Db, upto: int, limit: Duration): Result<void, DbError> {
+  try db.sql { insert into notes (body) with recursive n(i) as (select 1 union all select i + 1 from n where i < ${upto}) select 'counted ' || count(*) from n }.timeout(limit)
+  return Ok()
+}
+
+fn add(db: Db, body: string): Result<void, DbError> {
+  try db.sql { insert into notes (body) values (${body}) }
+  return Ok()
+}
+
+fn bodies(db: Db): Result<List<string>, DbError> {
+  return db.sql { select body from notes order by id }
+}
+
+fn open(path: string): Db { return Db.open(path).expect("opens") }
+
+fn say(what: string, good: bool, shown: string) {
+  print(if good { "ok ${what}" } else { "FAILED ${what}: ${shown}" })
+}
+
+fn main(args: List<string>) {
+  let path = args.first() ?? panic("usage: sqlite DATABASE")
+  let limit = (env.get("STALL_LIMIT_MS") ?? "").toInt() ?? 200
+  let size = 8000000
+  open(path).migrate().expect("migrates")
+  let right: Channel<string> = Channel.bounded(16)
+  let kept = (what: string, work: fn()) => {
+    let gap = worstGap(work)
+    say("other tasks keep going during ${what}", gap >= 0 && gap < limit, "they waited ${gap} ms")
+    while let .Item(wrong) = right.recvWithin(Duration.nanos(0)) { say("${what} is right", good: false, shown: wrong) }
+  }
+
+  kept("a slow query", () => {
+    let got = count(open(path), size)
+    if got != Ok(size) { right.send("it counted ${debug(got)}") }
+  })
+  kept("the first rows of a slow stream", () => {
+    let rows = counted(open(path), size).expect("starts")
+    let got = rows.next()
+    if got != Ok(Some(size)) { right.send("it counted ${debug(got)}") }
+    rows.close()
+  })
+  kept("a slow write", () => {
+    let got = addCount(open(path), size)
+    if got.isErr() { right.send("${debug(got)}") }
+  })
+  kept("a slow write in a transaction", () => {
+    let db = open(path)
+    let got = db.transaction(() => addCount(db, size))
+    if got.isErr() { right.send("${debug(got)}") }
+  })
+  // The holder can only let go if it gets to run, so before this the writer waited out its whole lock timeout and failed.
+  kept("a wait for another connection's lock", () => {
+    let held: Channel<int> = Channel.bounded(1)
+    scope s {
+      s.spawn(() => {
+        let holder = open(path)
+        let _ = holder.transaction(() => {
+          try add(holder, "held")
+          held.send(1)
+          sleep(Duration.millis(600))
+          return Ok()
+        })
+      })
+      let _ = held.recv()
+      let began = nowMs()
+      let got = add(open(path), "waited")
+      let took = nowMs() - began
+      if got.isErr() || took < 400 || took > 3000 { right.send("the write that waited said ${debug(got)} after ${took} ms") }
+    }
+  })
+  kept("a lock that's given up on", () => {
+    let held: Channel<int> = Channel.bounded(1)
+    scope s {
+      s.spawn(() => {
+        let holder = open(path)
+        let _ = holder.transaction(() => {
+          try add(holder, "held again")
+          held.send(1)
+          sleep(Duration.millis(1000))
+          return Ok()
+        })
+      })
+      let _ = held.recv()
+      let began = nowMs()
+      let got = add(Db.open(path, lockTimeout: Duration.millis(600)).expect("opens"), "never")
+      let took = nowMs() - began
+      if got.isOk() || took < 500 || took > 950 { right.send("a write with 600 ms to wait said ${debug(got)} after ${took} ms") }
+    }
+  })
+  kept("a query that's given up on", () => {
+    let began = nowMs()
+    let _ = withTimeout(Duration.millis(100), () => { let _ = count(open(path), size * 4) })
+    let took = nowMs() - began
+    if took > 500 { right.send("`withTimeout` of 100 ms came back after ${took} ms") }
+  })
+  kept("a query with a timeout", () => {
+    let began = nowMs()
+    let got = countWithin(open(path), size * 4, Duration.millis(100))
+    let took = nowMs() - began
+    if got.isOk() || took > 500 { right.send("100 ms came to ${debug(got)} after ${took} ms") }
+  })
+  kept("a write with a timeout", () => {
+    let began = nowMs()
+    let got = addCountWithin(open(path), size * 4, Duration.millis(100))
+    let took = nowMs() - began
+    if got.isOk() || took > 500 { right.send("100 ms came to ${debug(got)} after ${took} ms") }
+  })
+  let after = bodies(open(path))
+  say("and what was written is there", after == Ok(["counted ${size}", "counted ${size}", "held", "waited", "held again"]), debug(after))
+
+  // One database and a `Pool` of two connections to it, which is how tasks share one, with ten tasks at it at once: slow reads, writes of their own, transactions that commit
+  // and that don't, a stream, a query given up on by `withTimeout` and one by its scope being cancelled. A connection is lent to one task at a time, and each statement gives way.
+  let shared = "${path}.shared"
+  open(shared).migrate().expect("migrates")
+  let pool = Pool.new(() => Db.open(shared), max: 2)
+  kept("ten tasks sharing two connections", () => {
+    scope s {
+      for writer in 0..3 {
+        s.spawn(() => {
+          for i in 0..20 {
+            if pool.use(db => add(db, "writer ${writer}, ${i}")).isErr() { let _ = right.trySend("a write failed") }
+          }
+        })
+      }
+      for _ in 0..2 {
+        s.spawn(() => {
+          let got = pool.use(db => count(db, size / 8))
+          if got != Ok(size / 8) { let _ = right.trySend("a slow read counted ${debug(got)}") }
+        })
+      }
+      s.spawn(() => {
+        let done = pool.use(db => db.transaction(() => {
+          for i in 0..5 {
+            try add(db, "kept ${i}")
+            sleep(Duration.millis(2))
+          }
+          return Ok()
+        }))
+        if done.isErr() { let _ = right.trySend("a transaction failed: ${debug(done)}") }
+      })
+      s.spawn(() => {
+        let undone = pool.use(db => db.transaction(() => {
+          for i in 0..5 { try add(db, "undone ${i}") }
+          let _ = try count(db, size / 8)
+          return Err(DbError { state: "TEST", message: "on purpose" })
+        }))
+        if undone.isOk() { let _ = right.trySend("a transaction that failed said it hadn't") }
+      })
+      s.spawn(() => {
+        let read = pool.use(db => {
+          let rows = try db.sql { select body from notes order by id }.stream(fetch: 3)
+          var seen = 0
+          while let _ = try rows.next() {
+            seen += 1
+            if seen % 10 == 0 { sleep(Duration.millis(1)) }
+          }
+          return Ok(seen)
+        })
+        if read.isErr() { let _ = right.trySend("a stream failed: ${debug(read)}") }
+      })
+      s.spawn(() => {
+        let began = nowMs()
+        let _ = withTimeout(Duration.millis(50), () => { let _ = pool.use(db => count(db, size * 4)) })
+        if nowMs() - began > 1500 { let _ = right.trySend("a query given up on took ${nowMs() - began} ms") }
+      })
+      s.spawn(() => {
+        scope inner {
+          inner.spawn(() => { let _ = pool.use(db => count(db, size * 4)) })
+          sleep(Duration.millis(50))
+          inner.cancel()
+        }
+      })
+    }
+  })
+  let stats = pool.stats()
+  say("and every connection came back", stats.leased == 0 && stats.open <= 2, debug(stats))
+  let kept65 = pool.use(db => bodies(db))
+  pool.close()
+  let written = (kept65 ?? []).filter(b => b.startsWith("writer ")).length
+  let inOne = (kept65 ?? []).filter(b => b.startsWith("kept ")).length
+  say("with all that was written, and nothing that was undone", kept65.isOk() && (kept65 ?? []).length == 65 && written == 60 && inOne == 5, "${(kept65 ?? []).length} rows, ${written} written, ${inOne} in the transaction")
+}

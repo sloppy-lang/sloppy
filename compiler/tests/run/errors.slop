@@ -1,0 +1,164 @@
+import std/fs
+
+// Errors as values: try, unions that widen, early exits with values in flight, and interfaces.
+opaque type Email(string)
+type InvalidEmail = { raw: string }
+type Duplicate = { email: Email }
+type DbError = { code: int }
+type UserId(int)
+type User = { id: UserId, name: string, email: Email }
+
+fn Email.parse(raw: string): Result<Email, InvalidEmail> {
+  if !raw.contains("@") { return Err(InvalidEmail { raw }) }
+  return Ok(Email(raw))
+}
+
+interface UserStore {
+  fn find(self, id: UserId): Result<User?, DbError>
+  fn insert(self, name: string, email: Email): Result<User, Duplicate | DbError>
+}
+
+type FakeStore: UserStore = { taken: List<string>, broken: bool }
+
+fn FakeStore.find(self, id) {
+  if self.broken { return Err(DbError { code: 500 }) }
+  return Ok(None)
+}
+
+fn FakeStore.insert(self, name, email) {
+  if self.broken { return Err(DbError { code: 503 }) }
+  if self.taken.contains(name) { return Err(Duplicate { email }) }
+  return Ok(User { id: UserId(1), name, email })
+}
+
+fn createUser(store: UserStore, name: string, raw: string) {
+  let email = try Email.parse(raw)
+  return store.insert(name, email)
+}
+
+fn describe(store: UserStore, name: string, raw: string): string {
+  return match createUser(store, name, raw) {
+    Ok(user) => "created ${user.name}"
+    Err(InvalidEmail { raw: r }) => "invalid email: ${r}"
+    Err(Duplicate { email }) => "taken: ${email.value}"
+    Err(e: DbError) => "database error ${e.code}"
+  }
+}
+
+fn lookup(store: UserStore, id: UserId): string {
+  return match store.find(id) {
+    Ok(Some(user)) => user.name
+    Ok(None) => "nobody"
+    Err(e) => "failed with ${e.code}"
+  }
+}
+
+// Handling one error and passing on the rest: an `Ok` arm says nothing about how it fails, so it doesn't add an unknown to the union,
+// and what's left is matched without a `_`.
+fn existingIsFine(store: UserStore, name: string, raw: string) {
+  return match createUser(store, name, raw) {
+    Ok(user) => Ok(user.name)
+    Err(_: Duplicate) => Ok("existing ${name}")
+    Err(e: InvalidEmail) => Err(e)
+    Err(e: DbError) => Err(e)
+  }
+}
+
+fn describeExisting(store: UserStore, name: string, raw: string): string {
+  return match existingIsFine(store, name, raw) {
+    Ok(n) => n
+    Err(e: InvalidEmail) => "invalid ${e.raw}"
+    Err(e: DbError) => "db ${e.code}"
+  }
+}
+
+fn describeCode(f: fn(int): Result<int, DbError>, n: int): string {
+  return match f(n) {
+    Ok(v) => "ok ${v}"
+    Err(e: DbError) => "db ${e.code}"
+  }
+}
+
+fn loud(user: User?): string {
+  return user?.name.upper() ?? "anonymous"
+}
+
+// A failure partway through has live values that must be released on the way out.
+fn holdsValues(fail: bool): Result<string, Error> {
+  let first = "kept ${1}"
+  let list = [first, "${2}"]
+  let joined = pair(first, try mayFail(fail))
+  return Ok("${joined} ${list.length}")
+}
+
+fn pair(a: string, b: string): string { return "${a}/${b}" }
+
+fn mayFail(fail: bool): Result<string, Error> {
+  if fail { return Err(Error("it failed")) }
+  return Ok("worked")
+}
+
+fn letElse(a: string?): string {
+  let value = a else { return "was empty" }
+  return "had ${value}"
+}
+
+fn letElseError(a: Result<string, Error>): string {
+  let value = a else e { return "error: ${e.message()}" }
+  return "value: ${value}"
+}
+
+fn ifLet(a: int?): int {
+  if let n = a { return n * 2 }
+  return -1
+}
+
+fn whileLet(items: List<int>): int {
+  var i = 0
+  var total = 0
+  while let n = items.get(i) {
+    total += n
+    i += 1
+  }
+  return total
+}
+
+fn context(): Result<string, Error> {
+  let text = try fs.readText("/nonexistent/sloppy/file").context("loading")
+  return Ok(text)
+}
+
+fn main(): Result<void> {
+  let store = FakeStore { taken: ["Ada"], broken: false }
+  let broken = FakeStore { taken: [], broken: true }
+  print(describe(store, "Grace", "g@x")) // expect: created Grace
+  print(describe(store, "Ada", "a@x")) // expect: taken: a@x
+  print(describe(store, "Ada", "nope")) // expect: invalid email: nope
+  print(describe(broken, "Ada", "a@x")) // expect: database error 503
+  print(lookup(store, UserId(1))) // expect: nobody
+  print(lookup(broken, UserId(1))) // expect: failed with 500
+  print(describeExisting(store, "Ada", "a@x")) // expect: existing Ada
+  print(describeExisting(store, "Ada", "nope")) // expect: invalid nope
+  print(describeExisting(broken, "Ada", "a@x")) // expect: db 503
+  let positive = (n: int) => if n > 0 { Ok(n) } else { Err(DbError { code: n }) }
+  print("${describeCode(positive, 2)} ${describeCode(positive, -2)}") // expect: ok 2 db -2
+  print(loud(None)) // expect: anonymous
+  print(loud(Some(User { id: UserId(1), name: "ada", email: Email("a@x") }))) // expect: ADA
+  print("${debug(holdsValues(false))}") // expect: Ok("kept 1/worked 2")
+  print("${debug(holdsValues(true))}") // expect: Err("it failed")
+  print(letElse(Some("x"))) // expect: had x
+  print(letElse(None)) // expect: was empty
+  print(letElseError(Ok("y"))) // expect: value: y
+  print(letElseError(Err(Error("bad")))) // expect: error: bad
+  print("${ifLet(Some(4))} ${ifLet(None)}") // expect: 8 -1
+  print("${whileLet([1, 2, 3])}") // expect: 6
+  print("${context().isErr()}") // expect: true
+  print("${debug(Some(1).map(n => n + 1))} ${Ok(1).mapErr(e => "x").isOk()}") // expect: Some(2) true
+  print("${debug(fs.readText("/nonexistent/sloppy/other").ok())} ${debug(Ok(1).mapErr(e => "x").ok())}") // expect: None Some(1)
+
+  var written = try fs.readText("/nonexistent/sloppy/other").context("reading")
+  print(written)
+  return Ok()
+}
+// expect-exit: 1
+// expect-stderr: reading: can't read /nonexistent/sloppy/other

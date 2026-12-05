@@ -1,0 +1,49 @@
+import std/fetch
+import std/http
+import std/resilience
+import std/tasks { Atom }
+
+fn shop(asked: Atom<int>) {
+  return http.app()
+    .get("/stock", _ => {
+      let nth = asked.modify(n => (n + 1, n + 1))
+      return if nth < 3 { http.status(.ServiceUnavailable, "busy") } else { http.text("12 copies") }
+    })
+    .get("/catalogue", _ => http.text("Emma\nDune\nBeowulf\n".repeat(20000)))
+}
+
+type Busy = { status: int }
+
+fn stock(client: fetch.Client, base: string): Result<string, Busy | fetch.Failure> {
+  let answer = try client.get("${base}/stock")
+  print("  ${answer.status}")
+  if answer.status == 503 { return Err(Busy { status: answer.status }) }
+  return Ok(answer.text())
+}
+
+fn ask(base: string): Result<void, Busy | fetch.Failure> {
+  let client = fetch.client()
+  let policy = resilience.backoff(Duration.millis(20), retries: 4, max: Duration.seconds(1))
+  print(try resilience.retry(policy, () => stock(client, base), when: e => e is Busy))
+
+  let body = try client.stream("GET", "${base}/catalogue")
+  var pieces = 0
+  var bytes = 0
+  while let piece = try body.next() {
+    pieces += 1
+    bytes += piece.length
+  }
+  print("${bytes} bytes, in more than one piece: ${pieces > 1}")
+  return Ok()
+}
+
+fn main(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0)
+  let asked = Atom.new(0)
+  scope s {
+    s.spawn(() => shop(asked).serve(server))
+    try ask("http://127.0.0.1:${server.port}").context("asking the shop")
+    server.stop()
+  }
+  return Ok()
+}

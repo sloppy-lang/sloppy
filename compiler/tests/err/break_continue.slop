@@ -1,0 +1,137 @@
+// `break` and `continue` belong to the body of the innermost loop in the same function.
+fn outside() {
+  break // error: `break` has to be in the body of a loop
+}
+
+fn outsideContinue() {
+  continue // error: `continue` has to be in the body of a loop
+}
+
+fn afterALoop(items: List<int>) {
+  for x in items { print("${x}") }
+  break // error: `break` has to be in the body of a loop
+}
+
+fn inABranch(flag: bool) {
+  if flag { continue } // error: `continue` has to be in the body of a loop
+}
+
+fn inAMatch(flag: bool) {
+  match flag {
+    true => { break } // error: `break` has to be in the body of a loop
+    false => { }
+  }
+}
+
+fn inLetElse(opt: int?) {
+  let x = opt else { break } // error: `break` has to be in the body of a loop
+  print("${x}")
+}
+
+test "in a test" {
+  break // error: `break` has to be in the body of a loop
+}
+
+fn inAClosure(items: List<int>) {
+  for x in items {
+    let f = () => {
+      break // error: A closure isn't part of the loop around it
+    }
+    f()
+  }
+}
+
+fn continueInAClosure(flag: bool) {
+  while flag {
+    let f = (n: int) => {
+      if n > 1 { continue } // error: A closure isn't part of the loop around it
+      return n
+    }
+    print("${f(1)}")
+  }
+}
+
+fn inACallsClosure(items: List<int>) {
+  for x in items {
+    let doubled = items.map((n) => {
+      if n > x { break } // error: A closure isn't part of the loop around it
+      return n
+    })
+    print("${doubled}")
+  }
+}
+
+// A loop in a closure is the closure's own.
+fn aClosuresOwnLoop(flag: bool) {
+  let f = () => {
+    while flag { break }
+  }
+  f()
+}
+
+// Only the condition's own loop is in question, and it hasn't started its body.
+fn inACondition(flag: bool) {
+  while if flag { break } else { true } { // error: A loop's condition isn't part of its body
+  }
+}
+
+fn inAWhileLet(opt: int?) {
+  while let x = if opt == None { continue } else { opt } { // error: A loop's condition isn't part of its body
+    print("${x}")
+  }
+}
+
+fn conditionInsideALoop(flag: bool) {
+  for x in 0..3 {
+    while if flag { break } else { true } { // error: A loop's condition isn't part of its body
+    }
+  }
+}
+
+// What a `for` loops over is worked out once, before its body, so a `break` there is the outer loop's.
+fn inAnIterable(items: List<int>, flag: bool) {
+  while flag {
+    for x in if flag { break } else { items } {
+      print("${x}")
+    }
+  }
+}
+
+fn iterableOutsideALoop(items: List<int>, flag: bool) {
+  for x in if flag { break } else { items } { // error: `break` has to be in the body of a loop
+    print("${x}")
+  }
+}
+
+fn inADefer(flag: bool) {
+  while flag {
+    defer {
+      break // error: A `defer` runs while its scope is being left
+    }
+  }
+}
+
+fn deferOwnLoop(flag: bool) {
+  while flag {
+    defer {
+      while flag { break }
+    }
+  }
+}
+
+// Not labelled, and they don't carry a value.
+fn labelled(flag: bool) {
+  while flag {
+    break outer // error: expected the end of this statement
+  }
+}
+
+fn withAValue(flag: bool) {
+  while flag {
+    continue 1 // error: expected the end of this statement
+  }
+}
+
+fn keywordNow() {
+  let break = 1 // error: `break` is a keyword, so it can't be used as a variable's name
+}

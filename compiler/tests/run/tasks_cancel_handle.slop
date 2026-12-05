@@ -1,0 +1,143 @@
+// `Cancel`: work stopped from elsewhere, which stops only itself, with its `defer`s run, and leaves the task that ran it going.
+import std/tasks { Cancelled, Cancel, Atom }
+import std/fs
+
+fn waitFor(c: Channel<int>): Result<int, string> {
+  defer print("  its defer ran")
+  let n = c.recv() else { return Err("closed") }
+  return Ok(n)
+}
+
+fn said(r: Result<int, string | Cancelled>): string {
+  return match r {
+    Ok(n) => "ok ${n}"
+    Err(e) => match e {
+      c: Cancelled => c.toString()
+      s: string => "err ${s}"
+    }
+  }
+}
+
+fn main() {
+  let never: Channel<int> = Channel.bounded(1)
+
+  // From another task, while the work waits on a channel.
+  let stop = Cancel.new()
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(20))
+      stop.cancel()
+    })
+    print(said(stop.run(() => waitFor(never)))) // expect:   its defer ran
+    // expect: it was cancelled
+    print("the task carries on") // expect: the task carries on
+  }
+  print("${stop.cancelled()} ${stop.timedOut()}") // expect: true false
+  // Once cancelled, it stays that way, and nothing more starts under it.
+  var started = false
+  let again = stop.run(() => {
+    started = true
+    return Ok(1)
+  })
+  print("${said(again)}, started: ${started}") // expect: it was cancelled, started: false
+
+  // Work that finishes first is what it gave, whatever comes after.
+  let late = Cancel.new()
+  print(said(late.run(() => Ok(7)))) // expect: ok 7
+  late.cancel()
+  // An error from the work is the work's.
+  print(said(late.run(() => Err("mine")))) // expect: it was cancelled
+  print(said(Cancel.new().run(() => Err("mine")))) // expect: err mine
+
+  // A deadline, which a sleep doesn't outlast.
+  let quick = Cancel.after(Duration.millis(30))
+  let r = quick.run(() => {
+    sleep(Duration.seconds(5))
+    return Ok(1)
+  })
+  print("${said(r)}, ${quick.timedOut()}") // expect: it ran out of time, true
+  print("${Cancel.after(Duration.millis(0)).run(() => Ok(1)).isErr()}") // expect: true
+  // A time that has already gone by is now, as for `sleep`, since a deadline worked out as `due - now` can be.
+  print("${Cancel.after(Duration.millis(-5)).run(() => Ok(1)).isErr()}") // expect: true
+  let roomy = Cancel.after(Duration.seconds(60))
+  print(said(roomy.run(() => Ok(2)))) // expect: ok 2
+  // Its timer goes once nothing's running under it, so it doesn't keep a sleep's worth of heap.
+  print("${roomy.cancelled()}") // expect: false
+
+  // One inside another stops at whichever fired, and the outer goes on.
+  let outer = Cancel.new()
+  let inner = Cancel.after(Duration.millis(20))
+  let nested = outer.run(() => {
+    let i = inner.run(() => waitFor(never)) // expect:   its defer ran
+    print("inner: ${said(i)}") // expect: inner: it ran out of time
+    return Ok(3)
+  })
+  print("outer: ${debug(nested.isOk())}") // expect: outer: true
+  // And the outer firing stops both, at the outer one.
+  let first = Cancel.after(Duration.millis(20))
+  let second = Cancel.new()
+  let both = first.run(() => {
+    let i = second.run(() => waitFor(never)) // expect:   its defer ran
+    print("never here: ${said(i)}")
+    return Ok(4)
+  })
+  print("both: ${said(both)}, inner still live: ${!second.cancelled()}") // expect: both: it ran out of time, inner still live: true
+
+  // Several tasks under one, all stopped by one cancel, and each carries on by itself.
+  let all = Cancel.new()
+  let stopped = Atom.new(0)
+  scope s {
+    for _ in 0..3 {
+      s.spawn(() => {
+        if all.run(() => waitFor(never)).isErr() { stopped.update(n => n + 1) }
+      })
+    }
+    sleep(Duration.millis(10))
+    all.cancel()
+  }
+  // expect:   its defer ran
+  // expect:   its defer ran
+  // expect:   its defer ran
+  print("stopped ${stopped.get()}") // expect: stopped 3
+
+  // A real cancel goes through a run: leaving the scope cancels the task, and its run doesn't stop that.
+  let held = Cancel.new()
+  scope s {
+    s.spawn(() => {
+      let _ = held.run(() => waitFor(never))
+      print("never printed: the task was cancelled")
+    })
+    sleep(Duration.millis(10))
+    s.cancel()
+  }
+  // expect:   its defer ran
+  print("held: ${held.cancelled()}") // expect: held: false
+
+  // A run in a defer isn't cut short, as cleanup isn't.
+  let inDefer = Cancel.new()
+  inDefer.cancel()
+  scope s {
+    s.spawn(() => {
+      defer print("cleanup: ${said(Cancel.new().run(() => Ok(5)))}")
+      sleep(Duration.seconds(1))
+    })
+    sleep(Duration.millis(5))
+    s.cancel()
+  }
+  // expect: cleanup: ok 5
+
+  // A `Cancel` can be captured by a plain `fn`, as a `Channel` can.
+  let shared = Cancel.new()
+  let stopper: fn() = () => shared.cancel()
+  stopper()
+  print("shared: ${shared.cancelled()}") // expect: shared: true
+
+  // A file system call isn't cut short, since what it reads and writes is on this task's stack, and the work stops once it's back. So a
+  // loop of them needs no `yield()` to be stoppable.
+  var listed = 0
+  let walked = Cancel.after(Duration.millis(20)).run(() => {
+    while listed >= 0 { listed += (fs.list("tests") ?? []).length }
+    return Ok(listed)
+  })
+  print("${walked.isErr()}, after listing: ${listed > 0}") // expect: true, after listing: true
+}

@@ -1,0 +1,81 @@
+// What a type of one value holds can have a name, as `years` in `type Age(years: int)`: read with `age.years`, and nothing else, and made
+// with `Age(41)` as before. In its rule, `self` is what it holds, and `self.name` is the type's own `name` before it's what it holds' one.
+import std/http
+import std/json
+import std/openapi
+
+type Age(years: int) where self >= 0 && self < 150
+type Old(int) where self.value >= 0 && self.value < 150
+type Bare(int) where self >= 0 && self < 150
+type Level(n: int) where between(self, 1, 9) && "${self}".length == 1 && match self { 5 => false, _ => true }
+type Email(text: string) where self.contains("@") && self.text.length <= 40
+type Password(string) where self.length >= 8 && self.length <= 64
+type Slug(string) where self.value.length <= 20 && self.value.startsWith("s-")
+type Sluggish(string) where self.length <= 20 && self.startsWith("s-")
+type Named(slug: string) where self.slug.length <= 20 && self.slug.startsWith("s-")
+// A method the type has itself is what `self.name` means, so this asks `Code.length`, and says nothing of how long the text is.
+type Code(string) where self.length() == 3 && self.contains("-")
+type Span: Marshal = { from: int, to: int }
+type Forward(span: Span): Marshal where self.from <= self.to && self.span.to < 100
+type Box<T>(item: T)
+type Kind(type: string)
+opaque type Secret(text: string)
+
+type Person: Marshal = { age: Age, email: Email, range: Forward }
+type Limits: Marshal = { age: Age, old: Old, bare: Bare, password: Password, slug: Slug, sluggish: Sluggish, named: Named, code: Code }
+
+fn between(n: int, low: int, high: int): bool { return n >= low && n <= high }
+// Text only known when the program runs, so what's made of it asks its rule then.
+fn outside(text: string): string { return text }
+fn Code.length(self): int { return self.value.split("-").length + 1 }
+fn Code.contains(self, part: string): bool { return self.value != part }
+fn Age.next(self): Result<Age, Error> { return Age(self.years + 1) }
+fn Age.isAdult(self): bool { return self.years >= 18 }
+fn Secret.reveal(self): string { return self.text }
+fn double(n: int): int { return n * 2 }
+
+fn says(docs: json.Value, name: string): string {
+  let shown = MutList.empty<string>()
+  let schema = docs.get("components")?.get("schemas")?.get(name) ?? .Null
+  for key in schema.fields().keys() {
+    let value = json.write(schema.get(key) ?? .Null)
+    if key != "description" && key != "type" && value != "\"int64\"" { shown.push("${key}=${value}") }
+  }
+  return shown.freeze().join(" ")
+}
+
+fn main(args: List<string>): Result<void> {
+  let zero = args.length
+  let age = Age(41)
+  print("${age.years} ${age} ${(try age.next()).years} ${double(age.years)} ${age.isAdult()}") // expect: 41 41 42 82 true
+  let Age(n) = age
+  print("${n} ${age == Age(41)} ${Box("in").item} ${Box(3).item} ${Kind("k").type} ${Secret("s").reveal()}") // expect: 41 true in 3 k s
+
+  // The rule is asked as before, and says itself as it was written.
+  print(debug(Age(zero + 200))) // expect: Err("this isn't a valid `Age`, which has to satisfy `self >= 0 && self < 150`")
+  print("${Age(zero - 3).isErr()} ${Old(zero + 200).isErr()} ${Bare(zero - 1).isErr()} ${Bare(zero).isOk()}") // expect: true true true true
+  print("${Level(zero + 4).isOk()} ${Level(zero + 5).isOk()} ${Level(zero + 10).isOk()}") // expect: true false false
+  print("${Email(outside("a@b")).isOk()} ${Email(outside("ab")).isOk()} ${Password(outside("short")).isOk()} ${Password(outside("long enough")).isOk()}") // expect: true false false true
+  print("${Code(outside("a-b")).isOk()} ${Code(outside("abc")).isOk()} ${Code(outside("-")).isOk()}") // expect: true false false
+  print("${Forward(Span { from: zero + 1, to: 2 }).isOk()} ${Forward(Span { from: zero + 3, to: 2 }).isOk()} ${Forward(Span { from: 1, to: 2 }).span.to}") // expect: true false 2
+
+  // On the wire it's what it holds, with no name.
+  let person = Person { age, email: Email("ada@example.org"), range: Forward(Span { from: 1, to: 2 }) }
+  let text = json.encode(person)
+  print(text) // expect: {"age":41,"email":"ada@example.org","range":{"from":1,"to":2}}
+  print("${(try json.decode<Person>(text).context("reading")).age.years}") // expect: 41
+  print("${json.decode<Person>("{\"age\":200,\"email\":\"a@b\",\"range\":{\"from\":1,\"to\":2}}").isErr()}") // expect: true
+  print(debug(json.decode<Forward>("{\"from\":3,\"to\":2}").mapErr(e => e.toString()))) // expect: Err("from, to: this value isn't valid")
+
+  // A rule says the same to a client however it reads what it holds: `self`, `self.value` or its name.
+  let docs = try json.parse(openapi.document(http.api().post<Body = Limits>("/x", _ => Ok("ok")), title: "T", version: "1")).context("the document")
+  print(says(docs, "Age")) // expect: minimum=0 exclusiveMaximum=150
+  print(says(docs, "Old")) // expect: minimum=0 exclusiveMaximum=150
+  print(says(docs, "Bare")) // expect: minimum=0 exclusiveMaximum=150
+  print(says(docs, "Password")) // expect: maxLength=64
+  print(says(docs, "Slug")) // expect: maxLength=20 pattern="^s-"
+  print(says(docs, "Sluggish")) // expect: maxLength=20 pattern="^s-"
+  print(says(docs, "Named")) // expect: maxLength=20 pattern="^s-"
+  print("[${says(docs, "Code")}]") // expect: []
+  return Ok()
+}

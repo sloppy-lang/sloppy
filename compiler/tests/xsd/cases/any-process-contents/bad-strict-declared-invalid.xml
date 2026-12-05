@@ -1,0 +1,2 @@
+<!-- wrong: p:known is "twelve", which is not an int -->
+<p:strict xmlns:p="urn:example:w"><p:known>twelve</p:known></p:strict>

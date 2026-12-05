@@ -1,0 +1,257 @@
+// `binary.Reader`'s refusals, word for word and with their offsets, varints at each length and past it, and floats as IEEE 754's bits. The varints are
+// protobuf's documented examples, and the floats' bytes are what Python's `struct` packs (tests/binary/test.sh asks it about more).
+import std/binary
+import std/tasks { catchPanic }
+
+let MAX = 9223372036854775807
+let MIN = -9223372036854775807 - 1
+
+fn hex(data: Bytes): string {
+  let out: MutList<string> = MutList.empty()
+  for i in 0..data.length { out.push(data.at(i).toString(radix: 16).padStart(2, "0")) }
+  return out.freeze().join("")
+}
+
+fn said<T>(read: Result<T>): string {
+  return match read {
+    Ok(value) => "${value}"
+    Err(why) => why.message()
+  }
+}
+
+fn uvarint(value: int): Bytes {
+  let w = binary.writer()
+  w.uvarint(value)
+  return w.finish()
+}
+
+fn varint(value: int): Bytes {
+  let w = binary.writer()
+  w.varint(value)
+  return w.finish()
+}
+
+// What reading `data` as a uvarint and as a varint from `at` says, and where each left the reader.
+fn readVarints(data: List<int>, at: int = 0): string {
+  let r = binary.reader(Bytes.new(data))
+  r.seek(at)
+  let u = said(r.uvarint())
+  let afterU = r.position()
+  r.seek(at)
+  let z = said(r.varint())
+  return "${u} (at ${afterU}); ${z} (at ${r.position()})"
+}
+
+fn widths() {
+  // Each read from one byte too few, which says so and leaves the reader where it was, then from just enough.
+  let reads: List<(string, int, mutable fn(binary.Reader): string)> = [
+    ("u8", 1, r => said(r.u8())),
+    ("i8", 1, r => said(r.i8())),
+    ("u16be", 2, r => said(r.u16be())),
+    ("u16le", 2, r => said(r.u16le())),
+    ("i16be", 2, r => said(r.i16be())),
+    ("i16le", 2, r => said(r.i16le())),
+    ("u32be", 4, r => said(r.u32be())),
+    ("u32le", 4, r => said(r.u32le())),
+    ("i32be", 4, r => said(r.i32be())),
+    ("i32le", 4, r => said(r.i32le())),
+    ("i64be", 8, r => said(r.i64be())),
+    ("i64le", 8, r => said(r.i64le())),
+    ("f32be", 4, r => said(r.f32be())),
+    ("f32le", 4, r => said(r.f32le())),
+    ("f64be", 8, r => said(r.f64be())),
+    ("f64le", 8, r => said(r.f64le())),
+  ]
+  let data = Bytes.new([0x80, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0xFE, 0x00, 0x3F, 0xF0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF])
+  for (name, size, read) in reads {
+    let r = binary.reader(data)
+    r.seek(data.length - size + 1)
+    let refused = read(r)
+    let stayed = r.position()
+    r.seek(data.length - size)
+    print("${name}: ${refused}, still at ${stayed}; ${read(r)}")
+  }
+  let r = binary.reader(data)
+  print("from the start: ${said(r.u8())} ${said(r.i8())} ${said(r.u16be())} ${said(r.u16le())} ${said(r.i16be())} ${said(r.i16le())} at ${r.position()}")
+  r.seek(9)
+  print("1.0 in 8 bytes: ${said(r.f64be())}, then ${said(r.f64le())}")
+  r.seek(3)
+  print("${said(r.take(-1))}, ${said(r.take(18))}, ${said(r.take(17).map(b => hex(b)))}, ${said(r.take(0).map(b => b.length))}, then ${said(r.take(1))}")
+  print("nothing: ${said(binary.reader(Bytes.new([])).u8())}")
+}
+
+fn varints() {
+  // Protobuf's own examples: 1 is 01, 150 is 96 01 and 300 is ac 02, and a negative int64 such as -1 takes all ten bytes.
+  print("protobuf: ${hex(uvarint(1))} ${hex(uvarint(150))} ${hex(uvarint(300))} ${hex(uvarint(-1))} ${hex(uvarint(-2))}")
+  // And its zig-zag table, as sint32 and sint64 have it.
+  let zig = [0, -1, 1, -2, 2147483647, -2147483648].map(n => {
+    let r = binary.reader(varint(n))
+    "${n}=${said(r.uvarint())}"
+  })
+  print("zig-zag: ${zig.join(" ")}")
+  print("zig-zag ends: ${hex(varint(MAX))} ${hex(varint(MIN))} ${hex(varint(63))} ${hex(varint(-64))} ${hex(varint(64))} ${hex(varint(-65))}")
+  print("uvarint ends: ${hex(uvarint(MAX))} ${hex(uvarint(MIN))} ${hex(uvarint(0))} ${hex(uvarint(127))} ${hex(uvarint(128))}")
+  // Each length's largest and the next, both ways round, reading back as they were.
+  for k in 1..=9 {
+    let top = if k == 9 { MAX } else { (1 << (7 * k)) - 1 }
+    let next = 1 << (7 * k) // for k = 9, 1 << 63 is the lowest `int`, whose 64 bits take ten bytes
+    let half = 1 << (7 * k - 1)
+    let sizes = [uvarint(top).length, uvarint(next).length, varint(half - 1).length, varint(-half).length, varint(half).length, varint(-half - 1).length]
+    for n in [top, next] { assert binary.reader(uvarint(n)).uvarint() == Ok(n) }
+    for n in [half - 1, -half, half, -half - 1] { assert binary.reader(varint(n)).varint() == Ok(n) }
+    print("${k}: ${sizes.map(s => "${s}").join(" ")}")
+  }
+  for n in [MAX, MIN, 0, -1, 1] {
+    assert binary.reader(uvarint(n)).uvarint() == Ok(n) && binary.reader(varint(n)).varint() == Ok(n)
+  }
+  // What's refused, and where the reader is after.
+  print("empty: ${readVarints([])}")
+  print("cut: ${readVarints([0x80])}")
+  print("cut later: ${readVarints([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])}")
+  print("at an offset: ${readVarints([7, 7, 7, 0x96], at: 3)}")
+  print("ten, full: ${readVarints([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01])}")
+  print("ten, lowest: ${readVarints([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01])}")
+  print("ten, too big: ${readVarints([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02])}")
+  print("ten, top bit: ${readVarints([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7F])}")
+  print("eleven: ${readVarints([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00])}")
+  print("ten going on: ${readVarints([0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])}")
+  print("at an offset, too long: ${readVarints([1, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00], at: 1)}")
+  print("longer than needed: ${readVarints([0x80, 0x00])} and ${readVarints([0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00])}")
+  // One after another in one buffer.
+  let w = binary.writer()
+  for n in [0, 300, -1, MAX] {
+    w.uvarint(n)
+    w.varint(n)
+  }
+  let r = binary.reader(w.finish())
+  let back: MutList<string> = MutList.empty()
+  while r.remaining() > 0 { back.push("${said(r.uvarint())}/${said(r.varint())}") }
+  print("in a row: ${back.freeze().join(" ")}")
+}
+
+fn bits64(x: float): string {
+  let w = binary.writer()
+  w.f64be(x)
+  return hex(w.finish())
+}
+
+fn floats() {
+  // Each special binary64 written both ways and read back to the same bits: zeros of both signs, the infinities, NaN, the smallest and largest subnormals and
+  // normals, and 0.1.
+  let doubles = [0, MIN, 0x3FF0000000000000, 0x7FF0000000000000, -0x10000000000000, 0x7FF8000000000000, 0x7FF0000000000001, 1, 0xFFFFFFFFFFFFF, 0x10000000000000, 0x7FEFFFFFFFFFFFFF, 0x3FB999999999999A]
+  for bits in doubles {
+    let x = float.fromBits(bits)
+    let w = binary.writer()
+    w.f64be(x)
+    w.f64le(x)
+    let written = w.finish()
+    let r = binary.reader(written)
+    let big = r.f64be().expect("eight bytes")
+    let little = r.f64le().expect("eight more")
+    assert big.bits() == bits && little.bits() == bits
+    print("f64 ${hex(written.slice(0, to: 8))} ${hex(written.slice(8))} ${x}")
+  }
+  // And binary32: each one's bits, its bytes both ways, and the binary64 it widens to.
+  let singles = [0, 0x80000000, 0x3F800000, 0x7F800000, 0xFF800000, 0x7FC00000, 1, 0x7FFFFF, 0x800000, 0x7F7FFFFF, 0x3DCCCCCD, 0x80000001]
+  for bits in singles {
+    let x = float.fromBits32(bits)
+    let w = binary.writer()
+    w.f32be(x)
+    w.f32le(x)
+    let written = w.finish()
+    let r = binary.reader(written)
+    let big = r.f32be().expect("four bytes")
+    let little = r.f32le().expect("four more")
+    assert big.bits32() == bits && little.bits32() == bits
+    print("f32 ${hex(written.slice(0, to: 4))} ${hex(written.slice(4))} widens to ${bits64(x)} ${x}")
+  }
+  // A binary64 written as binary32 is rounded to the nearest, ties to even, and one too big for it is an infinity.
+  let rounded = [0.1, 1.0 / 3.0, 16777217.0, 16777219.0, 1e40, -1e40, 1e-50, 3.4028235677973366e38, 3.4028234663852886e38, 1.401298464324817e-45, 7e-46]
+  print("rounded: ${rounded.map(x => x.bits32().toString(radix: 16).padStart(8, "0")).join(" ")}")
+  for bits in [-1, 4294967296] {
+    match catchPanic(() => { let _ = float.fromBits32(bits) }) {
+      Ok(_) => print("fromBits32(${bits}): fine")
+      Err(why) => print("fromBits32(${bits}): ${why.message()}")
+    }
+  }
+}
+
+fn main() {
+  widths()
+  varints()
+  floats()
+}
+
+// expect: u8: needed 1 byte for a u8 at offset 20, and none are left, still at 20; 255
+// expect: i8: needed 1 byte for an i8 at offset 20, and none are left, still at 20; -1
+// expect: u16be: needed 2 bytes for a u16 at offset 19, and 1 is left, still at 19; 255
+// expect: u16le: needed 2 bytes for a u16 at offset 19, and 1 is left, still at 19; 65280
+// expect: i16be: needed 2 bytes for an i16 at offset 19, and 1 is left, still at 19; 255
+// expect: i16le: needed 2 bytes for an i16 at offset 19, and 1 is left, still at 19; -256
+// expect: u32be: needed 4 bytes for a u32 at offset 17, and 3 are left, still at 17; 255
+// expect: u32le: needed 4 bytes for a u32 at offset 17, and 3 are left, still at 17; 4278190080
+// expect: i32be: needed 4 bytes for an i32 at offset 17, and 3 are left, still at 17; 255
+// expect: i32le: needed 4 bytes for an i32 at offset 17, and 3 are left, still at 17; -16777216
+// expect: i64be: needed 8 bytes for an i64 at offset 13, and 7 are left, still at 13; 255
+// expect: i64le: needed 8 bytes for an i64 at offset 13, and 7 are left, still at 13; -72057594037927936
+// expect: f32be: needed 4 bytes for an f32 at offset 17, and 3 are left, still at 17; 3.5733110840282835e-43
+// expect: f32le: needed 4 bytes for an f32 at offset 17, and 3 are left, still at 17; -1.7014118346046923e+38
+// expect: f64be: needed 8 bytes for an f64 at offset 13, and 7 are left, still at 13; 1.26e-321
+// expect: f64le: needed 8 bytes for an f64 at offset 13, and 7 are left, still at 13; -5.486124068793689e+303
+// expect: from the start: 128 1 515 1284 1790 16128 at 10
+// expect: 1.0 in 8 bytes: 1.0, then needed 8 bytes for an f64 at offset 17, and 3 are left
+// expect: can't take -1 bytes at offset 3, needed 18 bytes at offset 3, and 17 are left, 03040506fe003ff00000000000000000ff, 0, then needed 1 byte at offset 20, and none are left
+// expect: nothing: needed 1 byte for a u8 at offset 0, and none are left
+// expect: protobuf: 01 9601 ac02 ffffffffffffffffff01 feffffffffffffffff01
+// expect: zig-zag: 0=0 -1=1 1=2 -2=3 2147483647=4294967294 -2147483648=4294967295
+// expect: zig-zag ends: feffffffffffffffff01 ffffffffffffffffff01 7e 7f 8001 8101
+// expect: uvarint ends: ffffffffffffffff7f 80808080808080808001 00 7f 8001
+// expect: 1: 1 2 1 1 2 2
+// expect: 2: 2 3 2 2 3 3
+// expect: 3: 3 4 3 3 4 4
+// expect: 4: 4 5 4 4 5 5
+// expect: 5: 5 6 5 5 6 6
+// expect: 6: 6 7 6 6 7 7
+// expect: 7: 7 8 7 7 8 8
+// expect: 8: 8 9 8 8 9 9
+// expect: 9: 9 10 9 9 10 10
+// expect: empty: needed 1 byte for a varint at offset 0, and none are left (at 0); needed 1 byte for a varint at offset 0, and none are left (at 0)
+// expect: cut: needed more than 1 byte for a varint at offset 0, and 1 is left (at 0); needed more than 1 byte for a varint at offset 0, and 1 is left (at 0)
+// expect: cut later: needed more than 9 bytes for a varint at offset 0, and 9 are left (at 0); needed more than 9 bytes for a varint at offset 0, and 9 are left (at 0)
+// expect: at an offset: needed more than 1 byte for a varint at offset 3, and 1 is left (at 3); needed more than 1 byte for a varint at offset 3, and 1 is left (at 3)
+// expect: ten, full: -1 (at 10); -9223372036854775808 (at 10)
+// expect: ten, lowest: -9223372036854775808 (at 10); 4611686018427387904 (at 10)
+// expect: ten, too big: the varint at offset 0 doesn't fit in 64 bits (at 0); the varint at offset 0 doesn't fit in 64 bits (at 0)
+// expect: ten, top bit: the varint at offset 0 doesn't fit in 64 bits (at 0); the varint at offset 0 doesn't fit in 64 bits (at 0)
+// expect: eleven: the varint at offset 0 goes on past 10 bytes (at 0); the varint at offset 0 goes on past 10 bytes (at 0)
+// expect: ten going on: the varint at offset 0 goes on past 10 bytes (at 0); the varint at offset 0 goes on past 10 bytes (at 0)
+// expect: at an offset, too long: the varint at offset 1 goes on past 10 bytes (at 1); the varint at offset 1 goes on past 10 bytes (at 1)
+// expect: longer than needed: 0 (at 2); 0 (at 2) and 1 (at 10); -1 (at 10)
+// expect: in a row: 0/0 300/300 -1/-1 9223372036854775807/9223372036854775807
+// expect: f64 0000000000000000 0000000000000000 0.0
+// expect: f64 8000000000000000 0000000000000080 -0.0
+// expect: f64 3ff0000000000000 000000000000f03f 1.0
+// expect: f64 7ff0000000000000 000000000000f07f inf
+// expect: f64 fff0000000000000 000000000000f0ff -inf
+// expect: f64 7ff8000000000000 000000000000f87f nan
+// expect: f64 7ff0000000000001 010000000000f07f nan
+// expect: f64 0000000000000001 0100000000000000 5e-324
+// expect: f64 000fffffffffffff ffffffffffff0f00 2.225073858507201e-308
+// expect: f64 0010000000000000 0000000000001000 2.2250738585072014e-308
+// expect: f64 7fefffffffffffff ffffffffffffef7f 1.7976931348623157e+308
+// expect: f64 3fb999999999999a 9a9999999999b93f 0.1
+// expect: f32 00000000 00000000 widens to 0000000000000000 0.0
+// expect: f32 80000000 00000080 widens to 8000000000000000 -0.0
+// expect: f32 3f800000 0000803f widens to 3ff0000000000000 1.0
+// expect: f32 7f800000 0000807f widens to 7ff0000000000000 inf
+// expect: f32 ff800000 000080ff widens to fff0000000000000 -inf
+// expect: f32 7fc00000 0000c07f widens to 7ff8000000000000 nan
+// expect: f32 00000001 01000000 widens to 36a0000000000000 1.401298464324817e-45
+// expect: f32 007fffff ffff7f00 widens to 380fffffc0000000 1.1754942106924411e-38
+// expect: f32 00800000 00008000 widens to 3810000000000000 1.1754943508222875e-38
+// expect: f32 7f7fffff ffff7f7f widens to 47efffffe0000000 3.4028234663852886e+38
+// expect: f32 3dcccccd cdcccc3d widens to 3fb99999a0000000 0.10000000149011612
+// expect: f32 80000001 01000080 widens to b6a0000000000000 -1.401298464324817e-45
+// expect: rounded: 3dcccccd 3eaaaaab 4b800000 4b800002 7f800000 ff800000 00000000 7f800000 7f7fffff 00000001 00000000
+// expect: fromBits32(-1): -1 isn't the bits of a binary32, which go from 0 to 4294967295
+// expect: fromBits32(4294967296): 4294967296 isn't the bits of a binary32, which go from 0 to 4294967295

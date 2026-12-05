@@ -1,0 +1,4 @@
+<!-- wrong: date: the time zone with a one-digit hour -->
+<root>
+  <date>2026-03-14+5:00</date>
+</root>

@@ -1,0 +1,17 @@
+<!-- Refused: A group whose content is an xs:all is referred to from inside an xs:sequence. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:group name="g">
+    <xs:all>
+      <xs:element name="b" type="xs:string"/>
+      <xs:element name="c" type="xs:string"/>
+    </xs:all>
+  </xs:group>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" type="xs:string"/>
+        <xs:group ref="g"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

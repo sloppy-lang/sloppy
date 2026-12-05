@@ -1,0 +1,73 @@
+import std/sql { Db, DbError }
+
+// The binary was compiled against one schema, and the database has another: it says so, rather than misreading rows.
+schema {
+  create table things (id int primary key, label text not null, extra text);
+}
+
+extern "stdlib.h" {
+  fn getenv(name: string): string?
+}
+
+fn everything(db: Db) {
+  return db.sql { select * from things }
+}
+
+fn addOne(db: Db) {
+  return db.sql { insert into things (id, label) values (1, 'one') returning * }
+}
+
+fn countEverything(db: Db): string {
+  return match everything(db) {
+    Ok(rows) => "${rows.length}"
+    Err(e) => e.state
+  }
+}
+
+fn main() {
+  let db = match Db.connect(getenv("DATABASE_URL") ?? "") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match db.sql { drop table if exists things } {
+    Ok(_) => {}
+    Err(e) => panic(e.toString())
+  }
+  match db.sql { create table things (id int primary key, label text not null) } {
+    Ok(_) => {}
+    Err(e) => panic(e.toString())
+  }
+  // `extra` isn't there, so preparing it fails.
+  match db.sql { select extra from things } {
+    Ok(_) => print("should have failed")
+    Err(e) => print(e.state) // expect: 42703
+  }
+  // `*` means different columns now, and it's asked again each time, as the database may have been put right since.
+  print(countEverything(db)) // expect: SL001
+  print(countEverything(db)) // expect: SL001
+  // A statement whose columns don't match never runs.
+  match addOne(db) {
+    Ok(_) => print("should have failed")
+    Err(e: DbError) => print(e.state) // expect: SL001
+    Err(_) => print("not that")
+  }
+  // An error doesn't get in the way of what's next.
+  match db.sql { select count(*) from things } {
+    Ok(n) => print("${n}") // expect: 0
+    Err(e) => panic(e.toString())
+  }
+  // Once the database has what was compiled in, the same statements work.
+  match db.sql { alter table things add column extra text } {
+    Ok(_) => {}
+    Err(e) => panic(e.toString())
+  }
+  match addOne(db) {
+    Ok(row) => print(row.label) // expect: one
+    Err(e) => print(e.toString())
+  }
+  print(countEverything(db)) // expect: 1
+  match Db.connect("postgres://nobody@127.0.0.1:1/none") {
+    Ok(_) => print("should have failed")
+    Err(e) => print(e.state) // expect: 08000
+  }
+}

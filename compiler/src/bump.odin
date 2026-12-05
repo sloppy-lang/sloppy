@@ -1,0 +1,85 @@
+package sloppy
+
+import "base:runtime"
+import "core:mem"
+import "core:mem/virtual"
+
+// What a compiler run allocates lives about as long as the run, so it's handed out in order from large blocks and never freed. The
+// last allocation can grow in place, which covers most of what a growing array or string does. A block is fresh from the system, so
+// it's zero until something is written there.
+Bump :: struct {
+	block:   []u8,
+	used:    int,
+	touched: int, // nothing past here has been written, so it's still zero
+	last:    int, // where the last allocation starts
+}
+
+@(private = "file")
+BLOCK :: 64 * mem.Megabyte
+
+bump_allocator :: proc(b: ^Bump) -> mem.Allocator {
+	return {procedure = bump_proc, data = b}
+}
+
+@(private = "file")
+bump_proc :: proc(data: rawptr, mode: mem.Allocator_Mode, size, alignment: int, old_memory: rawptr, old_size: int, loc := #caller_location) -> ([]byte, mem.Allocator_Error) {
+	b := (^Bump)(data)
+	switch mode {
+	case .Alloc, .Alloc_Non_Zeroed:
+		return bump_alloc(b, size, alignment, mode == .Alloc)
+	case .Resize, .Resize_Non_Zeroed:
+		if old_memory == nil do return bump_alloc(b, size, alignment, mode == .Resize)
+		base := uintptr(raw_data(b.block))
+		in_block := uintptr(old_memory) >= base && uintptr(old_memory) < base + uintptr(len(b.block))
+		at := in_block ? int(uintptr(old_memory) - base) : -1
+		// The last allocation, which can grow or shrink in place.
+		if in_block && at == b.last && at + size <= len(b.block) {
+			b.used = at + size
+			if mode == .Resize && size > old_size do zero(b, at + old_size, at + size)
+			b.touched = max(b.touched, b.used)
+			return b.block[at:at + size], nil
+		}
+		if size <= old_size do return ([^]byte)(old_memory)[:size], nil
+		out, err := bump_alloc(b, size, alignment, false)
+		if err != nil do return nil, err
+		copy(out, ([^]byte)(old_memory)[:old_size])
+		if mode == .Resize do mem.zero_slice(out[old_size:])
+		return out, nil
+	case .Free:
+		return nil, nil
+	case .Free_All, .Query_Info:
+		return nil, .Mode_Not_Implemented
+	case .Query_Features:
+		set := (^mem.Allocator_Mode_Set)(old_memory)
+		if set != nil do set^ = {.Alloc, .Alloc_Non_Zeroed, .Resize, .Resize_Non_Zeroed, .Free, .Query_Features}
+		return nil, nil
+	}
+	return nil, .Mode_Not_Implemented
+}
+
+@(private = "file")
+bump_alloc :: proc(b: ^Bump, size, alignment: int, zeroed: bool) -> ([]byte, mem.Allocator_Error) {
+	align := max(alignment, 1)
+	at := runtime.align_forward_int(int(uintptr(raw_data(b.block))) + b.used, align) - int(uintptr(raw_data(b.block)))
+	if b.block == nil || at + size > len(b.block) {
+		// WASI has no virtual memory to reserve, and memory only grows, so there a block comes from the heap, and is smaller.
+		when ODIN_OS == .WASI {
+			block, err := mem.alloc_bytes(max(BLOCK / 8, size + align), 16, runtime.default_wasm_allocator()) // zeroed, as it may reuse memory freed before
+		} else {
+			block, err := virtual.reserve_and_commit(uint(max(BLOCK, size + align)))
+		}
+		if err != nil do return nil, err
+		b.block, b.used, b.touched = block, 0, 0
+		at = runtime.align_forward_int(int(uintptr(raw_data(b.block))), align) - int(uintptr(raw_data(b.block)))
+	}
+	b.last, b.used = at, at + size
+	if zeroed do zero(b, at, at + size)
+	b.touched = max(b.touched, b.used)
+	return b.block[at:at + size], nil
+}
+
+// Zeroes only what's been written before, since the rest of a block is still as the system gave it.
+@(private = "file")
+zero :: proc(b: ^Bump, from, to: int) {
+	if from < b.touched do mem.zero_slice(b.block[from:min(to, b.touched)])
+}

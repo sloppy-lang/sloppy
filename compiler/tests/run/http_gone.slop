@@ -1,0 +1,107 @@
+// `req.gone`: a `Cancel` that's cancelled when the client goes. Nothing's stopped unless the handler runs it under that, whatever the method.
+import std/http { Request, Server }
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  type Client
+  fn client_connect(port: int): Client
+  fn client_send(c: Client, text: string)
+  fn client_finish_sending(c: Client)
+  fn client_read_all(c: Client, timeoutMs: int): string
+  fn client_close(c: Client)
+  fn client_reset(c: Client)
+  fn client_exchange(port: int, request: string): string
+}
+
+fn firstLine(text: string): string { return (text.lines().first() ?? "").trim() }
+
+// What each handler says happened, in the order they finish.
+fn handlers(said: Channel<string>): http.App {
+  // Stopped when the client goes, by running under `req.gone`, with its `defer`s run.
+  let stoppable: http.Handler = req => {
+    let r = req.gone.run(() => {
+      defer said.send("${req.method} ${req.path}: its defer ran")
+      sleep(Duration.seconds(5))
+      return Ok("done")
+    })
+    return match r {
+      Ok(text) => text
+      Err(e) => {
+        said.send("${req.method} ${req.path}: ${e}, gone: ${req.gone.cancelled()}")
+        "nobody will read this"
+      }
+    }
+  }
+  return http.app()
+    .get("/stoppable", stoppable)
+    .post("/stoppable", stoppable)
+    .route("QUERY", "/stoppable", stoppable)
+    // Not run under it, so it finishes, and only looks.
+    .get("/finishes", req => {
+      sleep(Duration.millis(200))
+      said.send("finished, and the client's gone: ${req.gone.cancelled()}")
+      return "done"
+    })
+    // A client that stays gets its answer, and its `gone` never fires.
+    .get("/answered", req => {
+      return match req.gone.run(() => Ok("answered")) {
+        Ok(text) => text
+        Err(_) => "cancelled"
+      }
+    })
+}
+
+fn main(): Result<void> {
+  let said: Channel<string> = Channel.bounded(16)
+  let server = try http.bind("127.0.0.1", 0)
+  let port = server.port
+  scope s {
+    s.spawn(() => handlers(said).serve(server))
+
+    // Each method, the same way: the client sends and goes, and the handler is stopped where it waits.
+    for method in ["GET", "POST", "QUERY"] {
+      let c = client_connect(port)
+      client_send(c, "${method} /stoppable HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n")
+      sleep(Duration.millis(50))
+      client_close(c)
+      print(said.recv() ?? "") // the defer, then why
+      print(said.recv() ?? "")
+    }
+    // expect: GET /stoppable: its defer ran
+    // expect: GET /stoppable: it was cancelled, gone: true
+    // expect: POST /stoppable: its defer ran
+    // expect: POST /stoppable: it was cancelled, gone: true
+    // expect: QUERY /stoppable: its defer ran
+    // expect: QUERY /stoppable: it was cancelled, gone: true
+
+    // An RST is going too.
+    let reset = client_connect(port)
+    client_send(reset, "GET /stoppable HTTP/1.1\r\nHost: a\r\n\r\n")
+    sleep(Duration.millis(50))
+    client_reset(reset)
+    print(said.recv() ?? "") // expect: GET /stoppable: its defer ran
+    print(said.recv() ?? "") // expect: GET /stoppable: it was cancelled, gone: true
+
+    // What isn't run under it carries on to the end.
+    let left = client_connect(port)
+    client_send(left, "GET /finishes HTTP/1.1\r\nHost: a\r\n\r\n")
+    sleep(Duration.millis(50))
+    client_close(left)
+    print(said.recv() ?? "") // expect: finished, and the client's gone: true
+
+    // Keeping the connection for more is fine, and each request has its own.
+    let kept = client_connect(port)
+    client_send(kept, "GET /answered HTTP/1.1\r\nHost: a\r\n\r\nGET /answered HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+    let both = client_read_all(kept, 2000)
+    client_close(kept)
+    print("${both.split("answered").length - 1} answers") // expect: 2 answers
+    print(firstLine(client_exchange(port, "GET /answered HTTP/1.1\r\nHost: a\r\n\r\n"))) // expect: HTTP/1.1 200 OK
+
+    // A request made in a test has one that's never cancelled.
+    let made = http.request("GET", "/")
+    print("made: ${made.gone.cancelled()}") // expect: made: false
+    server.stop()
+  }
+  return Ok()
+}

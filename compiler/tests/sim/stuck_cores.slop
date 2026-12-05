@@ -1,0 +1,9 @@
+sim test "waiting for what nobody sends, after another core's done" {
+  let never: Channel<int> = Channel.bounded(1)
+  scope s {
+    let t = s.parallel(() => 2)
+    assert t.wait() == 2
+  }
+  print("back")
+  let _ = never.recv()
+}

@@ -1,0 +1,25 @@
+// A template that hands what it took apart to a generic, which gives it back a bigger type each time, is still refused at that call.
+
+type Kinds =
+  | Gone { what: string }
+  | Late
+
+fn grows<E>(x: E, n: int): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = wrap(held, n) }
+      }
+      out
+    }
+    _ => if n == 0 { "x" } else { wrap(x, n) }
+  }
+}
+
+fn wrap<E>(x: E, n: int): string { return grows([x], n - 1) } // error `grows([x], n - 1)`: `grows` is given a type 49 deep here
+
+fn main() {
+  let k: Kinds = Kinds.Late
+  print(grows(k, 3))
+}

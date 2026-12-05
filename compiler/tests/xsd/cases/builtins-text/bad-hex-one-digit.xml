@@ -1,0 +1,4 @@
+<!-- wrong: hex: one digit, which is half a byte -->
+<root xmlns:p="urn:example:p">
+  <hex>0</hex>
+</root>

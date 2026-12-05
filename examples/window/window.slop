@@ -1,0 +1,41 @@
+// A plain window, the first thing to try on a new machine: `build/sloppy run ../examples/window/window.slop`. It has a title bar and a corner to
+// drag, and sharp text on a HiDPI display. Its button, its field and the size it says it is show that the pointer, the keyboard and resizing reach it.
+import std/gooey.*
+
+let COLOR_MUTED = Color(0x8A8A8AFF)
+let COLOR_RULE = Color(0x303030FF)
+
+mutable type App = {
+  var clicks: int,
+  var name: string,
+}
+
+fn main() {
+  let app = App { clicks: 0, name: "" }
+  runSurfaces(() => {
+    Window("window", title: "Sloppy", width: 560, height: 360) {
+      Box(direction: .Column, pad: 24, gap: 16) {
+        Box(height: .Fit, gap: 10, alignY: .Center) {
+          Icon(.Search, size: 22.0)
+          Text("Hello from Gooey", font: .SansMedium(22), lineHeight: 28)
+        }
+        Box(height: .Fit, gap: 8, alignY: .Baseline) {
+          Text("SIZE", font: .SansMedium(10), color: COLOR_MUTED, tracking: 1, lineHeight: 18)
+          FitText("${surfaceWidth()} x ${surfaceHeight()} points. Drag a corner to change that.", surfaceWidth() - 96, color: COLOR_MUTED, lineHeight: 18)
+        }
+        Box(height: .Fixed(1.0), background: COLOR_RULE) {}
+        Box(height: .Fit, gap: 12, alignY: .Center) {
+          if Button("Press me", icon: .ChevronRight, iconSize: 14.0, kind: .Primary) {
+            app.clicks += 1
+            print("clicks: ${app.clicks}")
+          }
+          Text("Pressed ${app.clicks} times", lineHeight: 18)
+        }
+        Box(height: .Fixed(36.0), padX: 12, border: COLOR_RULE, alignY: .Center) {
+          app.name = TextField(app.name, placeholder: "Type here", autofocus: true, lineHeight: 18)
+        }
+        Text(if app.name == "" { "Nothing typed yet" } else { "Hello, ${app.name}" }, font: .Mono(12), color: COLOR_MUTED, lineHeight: 16)
+      }
+    }
+  })
+}

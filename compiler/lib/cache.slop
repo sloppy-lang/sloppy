@@ -1,0 +1,448 @@
+// A bounded cache in memory that every task and core of a program shares, with a time to live, and loading that runs once however many tasks request it at the same time.
+//
+// ```slop
+// import std/cache { Cache }
+// import std/http
+//
+// type UserPath = { id: int }
+// type User = { id: int, name: string }
+// type NoSuchUser: http.HttpError = { id: int }
+// fn NoSuchUser.status(self): http.Status { return .NotFound }
+// fn NoSuchUser.code(self): string { return "no_such_user" }
+//
+// fn find(id: int): Result<User, NoSuchUser> {
+//   sleep(Duration.millis(20))
+//   if id < 1 { return Err(NoSuchUser { id }) }
+//   return Ok(User { id, name: "user ${id}" })
+// }
+//
+// fn main(): Result<void> {
+//   let users: Cache<int, User, NoSuchUser> = Cache.new("users", max: 10000, ttl: Duration.minutes(5))
+//   return http.api()
+//     .get<Path = UserPath>("/users/:id", req => users.getOrLoad(req.path.id, () => find(req.path.id)))
+//     .listen("127.0.0.1", 8080)
+// }
+// ```
+//
+// A cache is created once and captured by handlers, or passed to them, as an `Atom` is. Keys and values must be immutable, and a hit returns the value that was put
+// in, not a copy. `getOrLoad` is the one to reach for: tasks that miss the same key at the same time run one load between them, on any core, and the rest wait
+// for its result. A failed load goes to everyone who waited, and isn't kept unless the cache was made with `rememberFailures`. What a load fails with is
+// the cache's third type, which is `Error` unless it's written, as in `Cache<int, User, NoSuchUser>`, or inferred from the first `getOrLoad`.
+//
+// When it's full it evicts with CLOCK, also called second chance: entries leave in the order they came in, except that one used since it was last looked at is
+// passed over once. That keeps what's in use about as well as LRU does, and a hit only counts, where LRU would move the entry under a lock every time. An
+// entry past its time to live is a miss, and goes when it's next requested or when eviction comes to it, so nothing runs in the background. There is no
+// refresh ahead of time and no serving of stale values while reloading. Nor is there a time to live counted from the last use, loading many keys in one call,
+// or a report of evictions, yet.
+//
+// Time is the monotonic clock, which a `time.TestClock` or a `sim test` moves instead while it holds `Now`. `stats()` is for metrics, and with `import std/otel`
+// each load is a span.
+import std/time
+import std/tasks { Atom }
+import std/collections { SharedMap }
+
+fn steadyNanos(): int { return time.__steadyNanos() }
+
+// A cache from `K` to `V`, whose loads fail with an `E`, which is `Error` unless declared. Created by `Cache.new`, and shared by every task and core that has it.
+pub opaque type Cache<K, V, E = Error> = {
+  name: string,
+  max: int,
+  ttl: int,
+  failuresFor: int,
+  weigh: fn(K, V): int,
+  entries: SharedMap<K, Kept<V, E>>,
+  // Where each entry stands in line to be evicted: place to key, from `head` to `tail`. A place with no key, or whose key's entry has another place, is skipped.
+  line: SharedMap<int, K>,
+  head: Atom<int>,
+  tail: Atom<int>,
+  flights: SharedMap<K, Flight<V, E>>,
+  size: Atom<int>,
+  weight: Atom<int>,
+  hits: List<Atom<int>>,
+  misses: Atom<int>,
+  loads: Atom<int>,
+  loadFailures: Atom<int>,
+  evictions: Atom<int>,
+  expired: Atom<int>,
+}
+
+// What a cache has seen since it was created, and what it holds now. A `get` or `getOrLoad` that's served from the cache is a hit, and any other is a miss, whether it then
+// loads or waits for another task's load. `loads` counts loads that ran and `loadFailures` those that returned an `Err`. `evictions` left to make room, and
+// `expired` were found past their time to live. `weight` is `size` unless the cache was given a `weigh`.
+pub type CacheStats = { hits: int, misses: int, loads: int, loadFailures: int, evictions: int, expired: int, size: int, weight: int }
+
+type Kept<V, E> = { held: Held<V, E>, place: int, weight: int, expires: int, used: bool }
+
+// What's held for a key: a value, or the error of a failed load that's being remembered.
+type Held<V, E> =
+  | Value(V)
+  | Failed(E)
+
+// A load that's running. `done` is closed when it's over, and `answer` is still `None` then if the load never finished.
+type Flight<V, E> = {
+  done: Channel<bool>,
+  answer: Atom<Result<V, E>?>,
+  // How many `getOrCompute`s wait on it, which go on to make the value if it fails. `HANDED_ON` is added once it has failed and been handed on to `next`.
+  computing: Atom<int>,
+  next: Atom<Flight<V, E>?>,
+  // Whether it's waiting for a `getOrCompute` to lead it. Only a flight that a failed one is handed on to starts out open.
+  open: Atom<bool>,
+}
+
+let HANDED_ON = 1 << 40
+
+fn Flight.new(open: bool): Flight<V, E> {
+  return Flight { done: Channel.bounded(1), answer: Atom.new(None), computing: Atom.new(0), next: Atom.new(None), open: Atom.new(open) }
+}
+
+// Whether this task is the one to take up an open flight, which no other task can be then.
+fn Flight.claim(self): bool { return self.open.__modifyAlone(o => (false, o)) }
+
+let HIT_COUNTERS = 64
+
+// A cache called `name` that holds at most `max` entries. With `weigh`, it holds at most `max` in total of what that returns for each entry, such as a
+// string's length, and an entry heavier than `max` isn't kept at all. `ttl` is how long an entry counts from when it's put, which is forever unless passed.
+// `rememberFailures` keeps a failed load's error that long, so `getOrLoad` returns it without loading again. Its types come from where it goes, as in
+// `let users: Cache<int, User, NoSuchUser> = Cache.new(...)`, or from `Cache.new<int, User, NoSuchUser>(...)`.
+pub fn Cache.new(name: string, max: int, ttl: Duration? = None, weigh: fn(K, V): int = (_, _) => 1, rememberFailures: Duration? = None): Cache<K, V, E> {
+  if max < 1 { panic("the cache ${name} needs room for at least one entry, not ${max}") }
+  let hits: MutList<Atom<int>> = MutList.empty()
+  for _ in 0..HIT_COUNTERS { hits.push(Atom.new(0)) }
+  return Cache {
+    name,
+    max,
+    ttl: lasting(name, ttl),
+    failuresFor: lasting(name, rememberFailures),
+    weigh,
+    entries: SharedMap.empty(),
+    line: SharedMap.empty(),
+    head: Atom.new(0),
+    tail: Atom.new(0),
+    flights: SharedMap.empty(),
+    size: Atom.new(0),
+    weight: Atom.new(0),
+    hits: hits.freeze(),
+    misses: Atom.new(0),
+    loads: Atom.new(0),
+    loadFailures: Atom.new(0),
+    evictions: Atom.new(0),
+    expired: Atom.new(0),
+  }
+}
+
+fn lasting(name: string, given: Duration?): int {
+  let d = given else { return 0 }
+  if d.totalNanos() < 1 { panic("the cache ${name} keeps things for a time longer than zero, not ${d}") }
+  return d.totalNanos()
+}
+
+// What's held for `key`, or `None` if there's nothing, or it's past its time to live.
+pub fn Cache.get(self, key: K): V? {
+  if let .Value(value) = self.find(key) { return Some(value) }
+  __countUp(self.misses, 1)
+  return None
+}
+
+// Holds `value` for `key`, in place of what was there, for the cache's time to live or for `ttl` if given. It may evict other entries to make room.
+pub fn Cache.put(self, key: K, value: V, ttl: Duration? = None) {
+  self.keep(key, .Value(value), if ttl == None { self.ttl } else { lasting(self.name, ttl) })
+}
+
+// What's held for `key`, or else what `load` returns, which is then held for the cache's time to live, or for `ttl` if given. If other tasks request the same
+// key while `load` runs, on any core, they wait for its result and don't load. An `Err` goes to all of them, and nothing is held unless the cache
+// remembers failures. A task that's cancelled while it waits stops waiting, and the load goes on for the rest. If the task running `load` is cancelled or
+// panics, one of those waiting loads instead.
+pub fn Cache.getOrLoad(self, key: K, load: mutable fn(): Result<V, E>, ttl: Duration? = None): Result<V, E> {
+  return self.through(key, load, ttl, computing: false)
+}
+
+// `getOrLoad` for a `make` that can't fail, on a cache of any `E`. Where `getOrLoad` would return a failure, remembered or waited for, this makes the value and
+// puts it in its place. A task that waited for another's `getOrLoad` of the same key takes over once that fails, and a `getOrLoad` that comes after waits for
+// the value rather than loading again. Tasks that request the same key at the same time call `make` once between them, and the rest wait for it.
+pub fn Cache.getOrCompute(self, key: K, make: mutable fn(): V, ttl: Duration? = None): V {
+  let value = self.through(key, () => Ok(make()), ttl, computing: true) else { panic("the cache ${self.name} gave a failure to getOrCompute") }
+  return value
+}
+
+// What `getOrLoad` and `getOrCompute` share. When `computing`, a failure, remembered or waited for, is a miss: this task loads in its place, unless another
+// task already is, and then it waits for that one. A flight it waited on that fails is handed on to one that only a task computing can lead.
+fn Cache.through(self, key: K, load: mutable fn(): Result<V, E>, ttl: Duration?, computing: bool): Result<V, E> {
+  var waited = false
+  // The flight this task waited on to make the value if it failed, until it's had its chance to take up what that was handed on to.
+  var counting: Flight<V, E>? = None
+  defer { self.stopCounting(key, counting) }
+  while true {
+    match self.find(key, counted: waited) {
+      Some(.Value(value)) => return Ok(value)
+      Some(.Failed(e)) => if !computing {
+        if !waited { self.hit(key) }
+        return Err(e)
+      }
+      None => {}
+    }
+    let mine: Flight<V, E> = Flight.new(open: false)
+    var theirs: Flight<V, E>? = None
+    self.flights.update(key, was => {
+      theirs = was
+      return was ?? mine
+    })
+    let led = if let flight = theirs { if computing && flight.claim() { Some(flight) } else { None } } else { Some(mine) }
+    self.stopCounting(key, counting)
+    counting = None
+    if let flight = led { return self.lead(key, flight, load, ttl, waited) }
+    let flight = theirs.expect("a flight that's someone else's")
+    if !waited { __countUp(self.misses, 1) }
+    waited = true
+    if computing {
+      __countUp(flight.computing, 1)
+      counting = Some(flight)
+    }
+    let _ = flight.done.recv()
+    // With no answer, the task that was loading never finished, and this one looks again. Nor does one that's computing stop at a failure.
+    if let answer = flight.answer.get(), !(computing && answer.isErr()) { return answer }
+  }
+  panic("a loop with no way out ended")
+}
+
+// A task computing has stopped waiting on `counted`. If it was the last, and `counted` failed and was handed on to a flight nobody has taken up, nobody will,
+// so that one ends as a load that never finished does, and whoever waits on it looks again.
+fn Cache.stopCounting(self, key: K, counted: Flight<V, E>?) {
+  let flight = counted else { return }
+  let left = flight.computing.__modifyAlone(n => (n - 1, n - 1))
+  if left != HANDED_ON { return }
+  if let next = flight.next.get() {
+    if next.claim() { self.unled(key, next) }
+  }
+}
+
+// A load that failed while tasks computing waited on it: it hands on to a flight that only one of them can lead, so a `getOrLoad` that comes now waits for
+// the value instead of loading again. The count and the handing on change at once, so the last of them to give up knows whether there's something to end.
+fn Cache.handOn(self, key: K, failed: Flight<V, E>) {
+  let next: Flight<V, E> = Flight.new(open: true)
+  failed.next.set(Some(next))
+  self.flights.put(key, next)
+  if failed.computing.__modifyAlone(n => (n + HANDED_ON, n)) == 0 && next.claim() { self.unled(key, next) }
+}
+
+fn Cache.unled(self, key: K, flight: Flight<V, E>) {
+  let _ = self.flights.remove(key)
+  flight.done.close()
+}
+
+// Takes `key` out, and returns what was held for it.
+pub fn Cache.remove(self, key: K): V? {
+  var was: Kept<V, E>? = None
+  self.entries.__change(key, entry => {
+    was = entry
+    return None
+  })
+  let entry = was else { return None }
+  self.gone(entry)
+  if let .Value(value) = entry.held, !self.over(entry) { return Some(value) }
+  return None
+}
+
+// Takes everything out. A load that's running still puts its result in when it finishes.
+pub fn Cache.clear(self) {
+  for key in self.entries.toMap().keys() { let _ = self.remove(key) }
+}
+
+// What it's seen so far and what it holds now, for a program to report as metrics.
+pub fn Cache.stats(self): CacheStats {
+  return CacheStats {
+    hits: self.hits.fold(0, (sum, counter) => sum + counter.get()),
+    misses: self.misses.get(),
+    loads: self.loads.get(),
+    loadFailures: self.loadFailures.get(),
+    evictions: self.evictions.get(),
+    expired: self.expired.get(),
+    size: self.size.get(),
+    weight: self.weight.get(),
+  }
+}
+
+// What's held for `key` and still counts. A value is a hit, unless this call has been `counted` as a miss already, and is marked as used, so eviction passes it
+// over once.
+fn Cache.find(self, key: K, counted: bool = false): Held<V, E>? {
+  let entry = self.entries.get(key) else { return None }
+  if self.over(entry) {
+    if self.take(key, entry.place) { __countUp(self.expired, 1) }
+    return None
+  }
+  if entry.held is .Value(_) {
+    if !entry.used { self.entries.__change(key, was => if let e = was, e.place == entry.place { Some(e with { used: true }) } else { was }) }
+    if !counted { self.hit(key) }
+  }
+  return Some(entry.held)
+}
+
+// Hits are counted in several places, by key, so cores asking for different keys don't wait for each other to count.
+fn Cache.hit(self, key: K) { __countUp(self.hits[__hashOf(key) % HIT_COUNTERS], 1) }
+
+fn Cache.over(self, entry: Kept<V, E>): bool { return entry.expires != 0 && steadyNanos() >= entry.expires }
+
+// Runs `load` for everyone who asks for `key` until it's done, and tells them how it went, or that it never finished. `counted` is whether this task's miss
+// has been counted already.
+fn Cache.lead(self, key: K, mine: Flight<V, E>, load: mutable fn(): Result<V, E>, ttl: Duration?, counted: bool): Result<V, E> {
+  defer {
+    if let answer = mine.answer.get(), answer.isErr() && mine.computing.get() > 0 {
+      self.handOn(key, mine)
+    } else {
+      let _ = self.flights.remove(key)
+    }
+    mine.done.close()
+  }
+  // Another load may have finished between this task's miss and its turn to load.
+  if let .Value(value) = self.find(key, counted: counted) {
+    mine.answer.set(Some(Ok(value)))
+    return Ok(value)
+  }
+  if !counted { __countUp(self.misses, 1) }
+  __countUp(self.loads, 1)
+  let answer = self.loaded(load)
+  match answer {
+    Ok(value) => self.put(key, value, ttl: ttl)
+    Err(e) => {
+      __countUp(self.loadFailures, 1)
+      if self.failuresFor > 0 { self.keep(key, .Failed(e), self.failuresFor) }
+    }
+  }
+  mine.answer.set(Some(answer))
+  return answer
+}
+
+// Runs a load, which `cache_otel.slop` gives a span of its own in a program that imports `otel`.
+fn Cache.loaded(self, load: mutable fn(): Result<V, E>): Result<V, E> { return load() }
+
+// Holds `held` for `key` for `lasts` nanoseconds, or for good if that's 0.
+fn Cache.keep(self, key: K, held: Held<V, E>, lasts: int) {
+  let weight = match held {
+    .Value(value) => (self.weigh)(key, value)
+    .Failed(_) => 1
+  }
+  if weight < 0 { panic("the cache ${self.name} was given a weight of ${weight} for an entry, and a weight is 0 or more") }
+  if weight > self.max {
+    let _ = self.remove(key)
+    __countUp(self.evictions, 1)
+    return
+  }
+  let expires = if lasts > 0 { steadyNanos() + lasts } else { 0 }
+  var change = 0
+  var replaced = false
+  if self.entries.has(key) {
+    self.entries.__change(key, was => {
+      let e = was else { return None }
+      replaced = true
+      change = weight - e.weight
+      return Some(Kept { held, place: e.place, weight, expires, used: e.used })
+    })
+  }
+  if !replaced {
+    self.makeRoom(weight)
+    // Its place in line is there before it is, so eviction never finds an entry it can't see the place of. It can find the place first, though, with no
+    // entry or no key yet, and passes it by, which is why this looks afterwards at how far eviction has got.
+    let place = self.nextPlace(key)
+    var placed = false
+    self.entries.__change(key, was => {
+      if let e = was {
+        change = weight - e.weight
+        return Some(Kept { held, place: e.place, weight, expires, used: e.used })
+      }
+      placed = true
+      change = weight
+      return Some(Kept { held, place, weight, expires, used: false })
+    })
+    if placed {
+      __countUp(self.size, 1)
+    } else {
+      let _ = self.line.remove(place)
+    }
+    if placed && self.head.get() > place && self.take(key, place) { __countUp(self.evictions, 1) }
+  }
+  __countUp(self.weight, change)
+  self.makeRoom(0)
+}
+
+fn Cache.nextPlace(self, key: K): int {
+  let place = self.tail.__modifyAlone(t => (t + 1, t))
+  self.line.put(place, key)
+  return place
+}
+
+// What's wrong with its own bookkeeping, for a test to call once nothing is using the cache: every entry has its place in line and is counted, with its weight,
+// and nothing else is, and no load is listed as running. Eviction that had lost track of an entry would show here, and so would a flight nobody will end.
+test pub fn Cache.audit(self): string? {
+  let entries = self.entries.toMap()
+  let line = self.line.toMap()
+  if entries.length != self.size.get() { return Some("it counts ${self.size.get()} entries and holds ${entries.length}") }
+  if line.length != entries.length { return Some("${entries.length} entries have ${line.length} places in line") }
+  var weight = 0
+  for entry in entries.entries() {
+    weight += entry.value.weight
+    if line.get(entry.value.place) != Some(entry.key) { return Some("${entry.key} isn't at its place in line") }
+    if entry.value.place < self.head.get() { return Some("${entry.key} is at a place eviction has passed") }
+  }
+  if weight != self.weight.get() { return Some("it counts a weight of ${self.weight.get()} and holds ${weight}") }
+  let flying = self.flights.toMap().length
+  if flying > 0 { return Some("${flying} loads are listed as running with nothing using it") }
+  return None
+}
+
+// Takes `key` out if its entry is still the one at `place`, and says whether it did.
+fn Cache.take(self, key: K, place: int): bool {
+  var taken: Kept<V, E>? = None
+  self.entries.__change(key, was => {
+    if let e = was, e.place == place {
+      taken = was
+      return None
+    }
+    return was
+  })
+  let entry = taken else { return false }
+  self.gone(entry)
+  return true
+}
+
+// An entry that's been taken out no longer counts, and its place in line goes.
+fn Cache.gone(self, entry: Kept<V, E>) {
+  __countUp(self.size, -1)
+  __countUp(self.weight, -entry.weight)
+  let _ = self.line.remove(entry.place)
+}
+
+// Evicts from the front of the line until `incoming` more would fit. An entry used since it was last looked at goes to the back instead, once, and one past its
+// time to live goes whether it was used or not. It gives up after going through the line twice, which only other cores using everything at once could bring about.
+fn Cache.makeRoom(self, incoming: int) {
+  var steps = 2 * (self.tail.get() - self.head.get()) + 8
+  while self.weight.get() + incoming > self.max && steps > 0 {
+    steps -= 1
+    let tail = self.tail.get()
+    let at = self.head.__modifyAlone(h => if h < tail { (h + 1, h) } else { (h, -1) })
+    if at < 0 { return }
+    let key = self.line.remove(at) else { continue }
+    let seen = self.entries.get(key) else { continue }
+    if seen.place != at { continue }
+    let late = self.over(seen)
+    // As in `keep`, the place it would move to is there first.
+    let next = if seen.used && !late { self.nextPlace(key) } else { -1 }
+    var moved = false
+    var evicted: Kept<V, E>? = None
+    self.entries.__change(key, was => {
+      let e = was else { return None }
+      if e.place != at { return was }
+      if next >= 0 {
+        moved = true
+        return Some(e with { place: next, used: false })
+      }
+      evicted = was
+      return None
+    })
+    if next >= 0 && !moved { let _ = self.line.remove(next) }
+    if moved && self.head.get() > next && self.take(key, next) { __countUp(self.evictions, 1) }
+    if let entry = evicted {
+      __countUp(self.size, -1)
+      __countUp(self.weight, -entry.weight)
+      __countUp(if late { self.expired } else { self.evictions }, 1)
+    }
+  }
+}

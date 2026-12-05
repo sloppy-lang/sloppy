@@ -1,0 +1,292 @@
+// A server as several threads, driven from the one that started them: which thread answers, and what stopping does to a
+// request in progress. They all run under ASan and UBSan.
+import std/http { App, Server }
+import std/fs
+import std/tasks { catchPanic }
+
+link "support/http_client.c"
+link "support/workers.c"
+
+extern "support/http_client.h" {
+  type Client
+  fn client_connect(port: int): Client
+  fn client_send(c: Client, text: string)
+  fn client_read_all(c: Client, timeoutMs: int): string
+  fn client_close(c: Client)
+  fn client_exchange(port: int, request: string): string
+  fn client_now_ms(): int
+}
+
+extern "support/workers.h" {
+  fn workers_thread(): int
+  fn workers_die()
+  fn workers_signal_self(sig: int)
+}
+
+let SIGTERM = 15
+
+fn note(s: string) { print(s) }
+
+fn lastLine(text: string): string { return (text.lines().last() ?? "").trim() }
+
+fn get(port: int, path: string): string {
+  return lastLine(client_exchange(port, "GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"))
+}
+
+// Who answers a run of new connections. Each has to get an answer, whichever process it lands on and whatever has happened to that.
+fn whoAnswers(port: int, connections: int): List<string> {
+  var seen = List.empty<string>()
+  for _ in 0..connections {
+    let pid = get(port, "/pid")
+    if !seen.contains(pid) { seen = seen.add(pid) }
+  }
+  return seen
+}
+
+fn routes(): App {
+  return http.app()
+    .get("/pid", req => "${workers_thread()}")
+    .get("/", req => "hello")
+    .get("/slow", req => {
+      sleep(Duration.millis(300))
+      return "slow but done"
+    })
+    .get("/file", req => "${(fs.readText("tests/run/http_workers.slop") ?? "").length > 0}")
+}
+
+fn refusals(): Result<void> {
+  note("${http.cores() >= 1}") // expect: true
+  note("${debug(http.bind("127.0.0.1", 0, workers: 0))}")
+  // expect: Err("can't listen on 127.0.0.1:0: `workers` has to be from 1 to 1024, but this is 0")
+  note("${http.bind("127.0.0.1", 0, workers: 1025).isErr()}") // expect: true
+
+  // Taken, whichever came first. SO_REUSEPORT on its own would have let the second in, to share it.
+  let workers = try http.bind("127.0.0.1", 0, workers: 3)
+  note("${http.bind("127.0.0.1", workers.port, workers: 3).isErr()}") // expect: true
+  note("${http.bind("127.0.0.1", workers.port).isErr()}") // expect: true
+  let plain = try http.bind("127.0.0.1", 0)
+  note("${http.bind("127.0.0.1", plain.port, workers: 3).isErr()}") // expect: true
+
+  // Stopped before it's served, so serving ends at once, and nothing starts.
+  workers.stop()
+  plain.stop()
+  routes().serve(workers)
+  routes().serve(plain)
+  note("stopped before starting") // expect: stopped before starting
+  return Ok()
+}
+
+fn sharing(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0, workers: 3)
+  note("a port: ${server.port > 0}") // expect: a port: true
+  scope s {
+    s.spawn(() => routes().serve(server))
+
+    let before = whoAnswers(server.port, 60)
+    note("three answer: ${before.length == 3}") // expect: three answer: true
+    note("not this thread: ${!before.contains("${workers_thread()}")}") // expect: not this thread: true
+    note("${debug(catchPanic(() => routes().serve(server)))}")
+    // expect: Err("this server is already being served, or has been closed")
+
+    server.stop()
+  }
+  // The port is free as soon as that's over, with all those connections in TIME_WAIT, and the signal handlers are still right.
+  let again = try http.bind("127.0.0.1", server.port, workers: 2)
+  again.stop()
+  routes().serve(again)
+  note("bound again") // expect: bound again
+  return Ok()
+}
+
+// Stopping finishes what's in progress and ends what's only waiting, both quickly, and neither gets cut off.
+fn draining(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0, workers: 2)
+  var stoppingAt = 0
+  scope s {
+    s.spawn(() => routes().serve(server))
+    // Connected on purpose before anything has been asked of them, to find the workers ready.
+    note(get(server.port, "/")) // expect: hello
+    note(get(server.port, "/")) // expect: hello
+
+    let idle = client_connect(server.port)
+    defer client_close(idle)
+    let kept = client_connect(server.port)
+    defer client_close(kept)
+    client_send(kept, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    let inFlight = client_connect(server.port)
+    defer client_close(inFlight)
+    client_send(inFlight, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+    sleep(Duration.millis(50))
+
+    stoppingAt = client_now_ms()
+    server.stop()
+    let answer = client_read_all(inFlight, 5000)
+    note(lastLine(answer)) // expect: slow but done
+    note("it was told: ${answer.contains("Connection: close")}") // expect: it was told: true
+    note("no more on that one: ${!answer.contains("Connection: keep-alive")}") // expect: no more on that one: true
+    note("nothing for the idle one: ${client_read_all(idle, 5000).isEmpty()}") // expect: nothing for the idle one: true
+    note(lastLine(client_read_all(kept, 5000))) // expect: hello
+  }
+  // Its 300 ms and a little, and nothing close to the 5 s it would take if anything had been forgotten about.
+  note("in time: ${client_now_ms() - stoppingAt < 3000}") // expect: in time: true
+  return Ok()
+}
+
+// A handler past `drainTimeoutMs` is cancelled where it is, and the connection goes with it.
+fn tooSlow(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0, workers: 2)
+  let limits = http.defaultLimits() with { drainTimeout: Duration.millis(20) }
+  scope s {
+    s.spawn(() => routes().withLimits(limits).serve(server))
+    let inFlight = client_connect(server.port)
+    defer client_close(inFlight)
+    client_send(inFlight, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+    sleep(Duration.millis(50))
+    server.stop()
+    note("cut off: ${!client_read_all(inFlight, 5000).contains("slow but done")}") // expect: cut off: true
+  }
+  return Ok()
+}
+
+// Asked from inside one of them, it's all of them that stop.
+fn stoppedByAWorker(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0, workers: 3)
+  let app = routes().get("/stop", req => {
+    server.stop()
+    return "stopping"
+  })
+  var answered = ""
+  scope s {
+    s.spawn(() => app.serve(server))
+    answered = get(server.port, "/stop")
+  }
+  note("all stopped") // expect: all stopped
+  note(answered) // expect: stopping
+  return Ok()
+}
+
+// Cancelling the task that serves them mustn't leave them behind.
+fn cancelled(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0, workers: 2)
+  let reached = Channel.bounded(1)
+  let _ = catchPanic(() => {
+    scope s {
+      s.spawn(() => routes().serve(server))
+      reached.send(get(server.port, "/"))
+      panic("the rest of this has gone wrong")
+    }
+  })
+  note("${reached.recv() ?? ""}") // expect: hello
+  // Everything of theirs has gone with them, so the port is free.
+  let again = try http.bind("127.0.0.1", server.port)
+  again.stop()
+  routes().serve(again)
+  note("gone") // expect: gone
+  return Ok()
+}
+
+// One server's limit has nothing to do with another's.
+fn nothingHeldOpen(): Result<void> {
+  let plain = try http.bind("127.0.0.1", 0)
+  let server = try http.bind("127.0.0.1", 0, workers: 2)
+  let one = routes().withLimits(http.defaultLimits() with { maxConnections: 1 })
+  scope s {
+    s.spawn(() => one.serve(plain))
+    let held = client_connect(plain.port)
+    client_send(held, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+    sleep(Duration.millis(20))
+    s.spawn(() => routes().serve(server))
+    note(get(server.port, "/")) // expect: hello
+    client_close(held)
+    sleep(Duration.millis(20))
+    note(get(plain.port, "/")) // expect: hello
+    plain.stop()
+    server.stop()
+  }
+  return Ok()
+}
+
+// The other tasks stay where they are, and what's asked of the blocking pool on a worker comes back to it.
+fn othersStayBehind(): Result<void> {
+  note("${(fs.readText("tests/run/http_workers.slop") ?? "").length > 0}") // expect: true
+  let plain = try http.bind("127.0.0.1", 0)
+  let server = try http.bind("127.0.0.1", 0, workers: 2)
+  scope s {
+    s.spawn(() => routes().serve(plain))
+    s.spawn(() => {
+      sleep(Duration.millis(100))
+      note("slept")
+    })
+    s.spawn(() => {
+      let waiting = client_connect(plain.port)
+      defer client_close(waiting)
+      let _ = client_read_all(waiting, 200)
+      note("read for long enough")
+    })
+    sleep(Duration.millis(20))
+    s.spawn(() => routes().serve(server))
+    note(get(server.port, "/file")) // expect: true
+    note(get(server.port, "/file")) // expect: true
+    note(get(server.port, "/file")) // expect: true
+    note(get(server.port, "/file")) // expect: true
+    sleep(Duration.millis(400))
+    // expect: slept
+    // expect: read for long enough
+    plain.stop()
+    server.stop()
+  }
+  return Ok()
+}
+
+// One worker is what there's always been: no other thread.
+fn oneWorker(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0, workers: 1)
+  scope s {
+    s.spawn(() => routes().serve(server))
+    note("this thread: ${get(server.port, "/pid") == "${workers_thread()}"}") // expect: this thread: true
+    server.stop()
+  }
+  return Ok()
+}
+
+// More than there are cores is allowed, and there's one for each core.
+fn manyWorkers(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0, workers: http.cores() + 3)
+  scope s {
+    s.spawn(() => routes().serve(server))
+    note("answers: ${whoAnswers(server.port, 20).length > 1}") // expect: answers: true
+    server.stop()
+  }
+  return Ok()
+}
+
+// SIGTERM is the same as being asked, including for what's in progress. This has to be last, since it stops everything in this process for good.
+fn signalled(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0, workers: 2)
+  scope s {
+    s.spawn(() => routes().serve(server))
+    let inFlight = client_connect(server.port)
+    defer client_close(inFlight)
+    client_send(inFlight, "GET /slow HTTP/1.1\r\nHost: x\r\n\r\n")
+    sleep(Duration.millis(50))
+    workers_signal_self(SIGTERM)
+    note(lastLine(client_read_all(inFlight, 5000))) // expect: slow but done
+  }
+  note("serving ended") // expect: serving ended
+  return Ok()
+}
+
+fn main(): Result<void> {
+  try refusals()
+  try sharing()
+  try draining()
+  try tooSlow()
+  try stoppedByAWorker()
+  try cancelled()
+  try nothingHeldOpen()
+  try othersStayBehind()
+  try oneWorker()
+  try manyWorkers()
+  try signalled()
+  return Ok()
+}

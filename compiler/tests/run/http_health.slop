@@ -1,0 +1,157 @@
+// Health routes: liveness and readiness, checks that pass, fail, take too long and panic, all at once, what's shown and what isn't, asking less often, guards, `HEAD`, and stopping.
+import std/http { Request }
+import std/json
+import std/time { Now }
+import std/tasks { Atom, catchPanic }
+import std/program
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+
+// Isn't something to show anybody, and has no `toString`, so all that's ever said of it is its name.
+type VaultDown = { password: string }
+
+type Unauthorized: Marshal, http.HttpError = {}
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+
+fn auth(request: Request): Result<string, Unauthorized> {
+  if let who = request.header("X-User") { return Ok(who) }
+  return Err(Unauthorized {})
+}
+
+fn passing(): Result<void, Error> { return Ok() }
+
+fn refusing(): Result<void, Error> { return Err(Error("the mail server said no")) }
+
+fn leaking(): Result<void, VaultDown> { return Err(VaultDown { password: "hunter2" }) }
+
+fn napping(ms: int): Result<void, Error> {
+  sleep(Duration.millis(ms))
+  return Ok()
+}
+
+fn blowingUp(): Result<void, Error> {
+  let none: List<int> = []
+  if none[3] == 0 { return Ok() }
+  return Ok()
+}
+
+// A status, the headers that matter, and the body with each time taken out, as that's the one thing in it that isn't the same twice.
+fn show(r: http.Response): string {
+  let parts = r.body.split("\"ms\":")
+  var body = parts[0]
+  for part in parts.drop(1) {
+    var digits = 0
+    while digits < part.length && part.byteAt(digits) >= 0x30 && part.byteAt(digits) <= 0x39 { digits += 1 }
+    body = "${body}\"ms\":N${part.slice(digits)}"
+  }
+  return "${r.status} ${r.headers.value.replace("\r\n", "; ")}${body}"
+}
+
+fn get(app: http.App, target: string): http.Response { return app.handle(http.request("GET", target)) }
+
+fn main() {
+  let asked = Atom.new(0)
+  let counted: fn(): Result<void, Error> = () => {
+    asked.update(n => n + 1)
+    return Ok()
+  }
+  let well = Atom.new(true)
+  let flaky: fn(): Result<void, Error> = () => if well.get() { Ok() } else { Err(Error("the mail server said no")) }
+  let app = http.app()
+    .health("/livez")
+    .health("/readyz", checks: [http.check("db", passing), http.check("mail", passing)])
+    .health("/mixed", checks: [
+      http.check("db", passing),
+      http.check("mail", refusing),
+      http.check("vault", leaking),
+      http.check("search", () => napping(30000), timeout: Duration.millis(200)),
+      http.check("cache", blowingUp),
+    ])
+    .health("/mixed/detail", checks: [http.check("mail", refusing), http.check("vault", leaking), http.check("cache", blowingUp), http.check("search", () => napping(30000), timeout: Duration.millis(200))], detail: true)
+    .health("/slow", checks: [http.check("a", () => napping(300)), http.check("b", () => napping(300)), http.check("c", () => napping(300)), http.check("d", () => napping(300)), http.check("e", () => napping(300))])
+    .health("/every", checks: [http.check("counted", counted)])
+    .health("/seldom", checks: [http.check("counted", counted)], reuse: Duration.seconds(30))
+    .health("/flaky", checks: [http.check("mail", flaky)])
+
+  // With no checks it's a 200 for as long as there's a process to say so, and nothing's kept by anything on the way.
+  print(show(get(app, "/livez"))) // expect: 200 Content-Type: application/json; Cache-Control: no-store; {"status":"ok","checks":{}}
+  print(show(get(app, "/readyz"))) // expect: 200 Content-Type: application/json; Cache-Control: no-store; {"status":"ok","checks":{"db":{"status":"ok","ms":N},"mail":{"status":"ok","ms":N}}}
+
+  // One of each, in the order they were listed, and why is nobody's business who can reach the route.
+  let began = Now.instant().epochMillis()
+  let mixed = get(app, "/mixed")
+  let took = Now.instant().epochMillis() - began
+  print(show(mixed)) // expect: 503 Content-Type: application/json; Cache-Control: no-store; {"status":"failed","checks":{"db":{"status":"ok","ms":N},"mail":{"status":"failed","ms":N},"vault":{"status":"failed","ms":N},"search":{"status":"timed_out","ms":N},"cache":{"status":"panicked","ms":N}}}
+  // The one that was stopped took its 200 ms and not its 30 s, which is also what all of them took together.
+  let health = json.decode<http.Health>(mixed.body).expect("it's what the type says")
+  let search = health.checks.get("search")?.ms ?? -1
+  print("${search >= 190 && search < 5000}, ${took >= 190 && took < 5000}") // expect: true, true
+
+  // Unless it's asked for, and then it's an error's own words, or only its name if it has none.
+  print(show(get(app, "/mixed/detail"))) // expect: 503 Content-Type: application/json; Cache-Control: no-store; {"status":"failed","checks":{"mail":{"status":"failed","ms":N,"error":"the mail server said no"},"vault":{"status":"failed","ms":N,"error":"VaultDown"},"cache":{"status":"panicked","ms":N,"error":"index 3 is out of range for a list of 0 items"},"search":{"status":"timed_out","ms":N,"error":"it took longer than 200ms"}}}
+
+  // At once: five that each take 300 ms are done in about that, where one after another would be 1.5 s.
+  let started = Now.instant().epochMillis()
+  let slow = get(app, "/slow")
+  let all = Now.instant().epochMillis() - started
+  print("${slow.status}, ${all >= 290 && all < 1100}") // expect: 200, true
+
+  // Each request asks, unless it's been told how long an answer is good for.
+  for _ in 0..3 { let _ = get(app, "/every") }
+  print("${asked.get()}") // expect: 3
+  for _ in 0..3 { let _ = get(app, "/seldom") }
+  print("${asked.get()}") // expect: 4
+
+  // Failing and passing again are each said once, however often it's asked.
+  for up in [true, false, false, false, true, true, false] {
+    well.set(up)
+    let _ = get(app, "/flaky")
+  }
+
+  // A `HEAD` asks the same.
+  print("${app.handle(http.request("HEAD", "/mixed")).status} ${app.handle(http.request("POST", "/livez")).status}") // expect: 503 405
+
+  // Two checks of one name would be one in the answer.
+  print("${catchPanic(() => { let _ = http.app().health("/twice", checks: [http.check("db", passing), http.check("db", passing)]) }).isErr()}") // expect: true
+
+  // On an `Api` it's behind the guards so far, so before them is where something with no token can ask, and a group's prefix is its too.
+  let api = http.api()
+    .health("/livez")
+    .group("Ops", prefix: "/ops") { g => g.health("/readyz", checks: [http.check("db", passing)]) }
+    .guard(auth)
+    .health("/inside", checks: [http.check("db", passing)])
+  print("${get(api.app, "/livez").status} ${get(api.app, "/ops/readyz").status} ${get(api.app, "/inside").status}") // expect: 200 200 401
+  print(show(api.app.handle(http.request("GET", "/inside", headers: [http.Header { name: "X-User", value: "ann" }])))) // expect: 200 Content-Type: application/json; Cache-Control: no-store; {"status":"ok","checks":{"db":{"status":"ok","ms":N}}}
+
+  overTheWire(app)
+  stopping(app, asked)
+}
+
+fn overTheWire(app: http.App) {
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => app.serve(server))
+    let ready = client_exchange(server.port, "GET /readyz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print("${ready.split("\r\n")[0]}, ${ready.contains("Cache-Control: no-store\r\n")}, ${ready.split("\r\n\r\n")[1].startsWith("{\"status\":\"ok\",")}") // expect: HTTP/1.1 200 OK, true, true
+    let failing = client_exchange(server.port, "GET /mixed HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print(failing.split("\r\n")[0]) // expect: HTTP/1.1 503 Service Unavailable
+    // A `HEAD` is the same without the body, and says how long that would have been.
+    let head = client_exchange(server.port, "HEAD /readyz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print("${head.split("\r\n")[0]}, ${head.contains("Content-Length: ")}, ${head.split("\r\n\r\n")[1].length}") // expect: HTTP/1.1 200 OK, true, 0
+    server.stop()
+  }
+}
+
+// Once it's been asked to stop, nothing more should be sent its way, and that's no reason to restart it. No check is asked. Last, as stopping is for good.
+fn stopping(app: http.App, asked: Atom<int>) {
+  let before = asked.get()
+  program.stop()
+  print(show(get(app, "/every"))) // expect: 503 Content-Type: application/json; Cache-Control: no-store; {"status":"stopping","checks":{}}
+  print("${get(app, "/livez").status} ${asked.get() == before}") // expect: 200 true
+}
+// expect-stderr: http: the health check `mail` on /flaky is failing: the mail server said no

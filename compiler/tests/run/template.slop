@@ -1,0 +1,144 @@
+// A `StringTemplate` parameter: nothing written for it runs unless the function asks, each part runs once however often it's used, and every part has the name that was written.
+type Order: Marshal = { id: int, site: string }
+type Plain = { id: int }
+mutable type NotOnTheWire = { id: int }
+type WithFloat: Marshal = { x: float }
+type Upload: Marshal = { name: string, data: Bytes, more: List<Bytes> }
+type Id(int)
+
+mutable type Counter = { var runs: int }
+
+fn counted(counter: Counter, value: string): string {
+  counter.runs += 1
+  return value
+}
+
+fn ignored(_: StringTemplate) {}
+
+fn shown(message: StringTemplate) { print(message.text()) }
+
+fn twice(message: StringTemplate) {
+  print(message.text())
+  print(message.text())
+}
+
+fn described(message: StringTemplate) {
+  let rendered = message.render()
+  print(rendered.text)
+  for part in rendered.parts { print("${part.name} = ${debug(part.value)}") }
+}
+
+fn passedOn(message: StringTemplate) { shown(message) }
+
+fn afterWork(message: StringTemplate): int {
+  shown(message)
+  return 41 + 1
+}
+
+fn inGeneric<T>(value: T) { described("generic ${value}") }
+
+type Holder = { name: string }
+fn Holder.say(self, message: StringTemplate) { print("${self.name}: ${message.text()}") }
+
+fn main() {
+  let counter = Counter { runs: 0 }
+  ignored("${counted(counter, "a")}")
+  ignored(counted(counter, "b")) // not only a literal
+  print("${counter.runs}") // expect: 0
+
+  shown("ran ${counted(counter, "c")}") // expect: ran c
+  print("${counter.runs}") // expect: 1
+
+  // Each time it's asked, it runs.
+  twice("again ${counted(counter, "d")}")
+  // expect: again d
+  // expect: again d
+  print("${counter.runs}") // expect: 3
+
+  // Used by the text and by a part, and still only once.
+  described("once ${counted(counter, "e")}")
+  // expect: once e
+  // expect: counted(counter, "e") = Text("e")
+  print("${counter.runs}") // expect: 4
+
+  let order = Order { id: 7, site: "oslo" }
+  described("placed ${order.id} for ${order.site}")
+  // expect: placed 7 for oslo
+  // expect: order.id = Number("7")
+  // expect: order.site = Text("oslo")
+
+  // A whole value is its `Marshal` form as a part, and what it shows as in the text.
+  described("${order}")
+  // expect: Order { id: 7, site: "oslo" }
+  // expect: order = Fields({"id": Number("7"), "site": Text("oslo")})
+
+  // `Bytes` is its size, wherever it is, as a part is what a log has, and what's in one can be large or secret. On the wire it's still base64.
+  let upload = Upload { name: "a", data: "secret".toBytes(), more: [Bytes.new([1])] }
+  described("${upload} ${upload.data}")
+  // expect: Upload { name: "a", data: <6 bytes>, more: [<1 bytes>] } <6 bytes>
+  // expect: upload = Fields({"name": Text("a"), "data": Text("<6 bytes>"), "more": Items([Text("<1 bytes>")])})
+  // expect: upload.data = Text("<6 bytes>")
+  print(debug(__marshal(upload))) // expect: Fields({"name": Text("a"), "data": Text("c2VjcmV0"), "more": Items([Text("AQ==")])})
+
+  // What can't go on the wire is what it shows as, and a record that can is its wire form, whether or not it says `Marshal`.
+  described("${NotOnTheWire { id: 1 }}")
+  // expect: NotOnTheWire { id: 1 }
+  // expect: NotOnTheWire { id: 1 } = Text("NotOnTheWire { id: 1 }")
+  described("${Plain { id: 2 }}")
+  // expect: Plain { id: 2 }
+  // expect: Plain { id: 2 } = Fields({"id": Number("2")})
+  described("${Id(3)} ${true} ${'c'} ${1.5} ${[1, 2]}")
+  // expect: 3 true c 1.5 [1, 2]
+  // expect: Id(3) = Number("3")
+  // expect: true = Flag(true)
+  // expect: 'c' = Text("c")
+  // expect: 1.5 = Number("1.5")
+  // expect: [1, 2] = Items([Number("1"), Number("2")])
+
+  // Not a number on the wire, and logging one mustn't be a panic.
+  let nothing = 0.0
+  described("${nothing / nothing} ${1.0 / nothing}")
+  // expect: nan inf
+  // expect: nothing / nothing = Text("nan")
+  // expect: 1.0 / nothing = Text("inf")
+  // Only what wants the parts goes as far as what can't go on the wire, so asking for the text is always safe.
+  shown("${WithFloat { x: nothing / nothing }}") // expect: WithFloat { x: nan }
+
+  described("no parts") // expect: no parts
+  let already = "made earlier"
+  described(already) // expect: made earlier
+
+  passedOn("through ${order.id}") // expect: through 7
+  print("${afterWork("then ${order.id}")}")
+  // expect: then 7
+  // expect: 42
+
+  inGeneric(1)
+  // expect: generic 1
+  // expect: value = Number("1")
+  inGeneric(order)
+  // expect: generic Order { id: 7, site: "oslo" }
+  // expect: value = Fields({"id": Number("7"), "site": Text("oslo")})
+  inGeneric(NotOnTheWire { id: 2 })
+  // expect: generic NotOnTheWire { id: 2 }
+  // expect: value = Text("NotOnTheWire { id: 2 }")
+
+  Holder { name: "h" }.say("method ${order.id}") // expect: h: method 7
+
+  // A variable that changes is read when it's asked for, as a closure would.
+  var n = 0
+  for _ in 0..3 {
+    n += 1
+    shown("n is ${n}")
+  }
+  // expect: n is 1
+  // expect: n is 2
+  // expect: n is 3
+  print("${n}") // expect: 3
+
+  // In a closure, and with a template inside a part.
+  let inClosure = () => shown("closure ${order.site}")
+  inClosure() // expect: closure oslo
+  shown("outer ${counted(counter, "f")}") // expect: outer f
+  print("${counter.runs}") // expect: 5
+}

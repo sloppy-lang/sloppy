@@ -1,0 +1,17 @@
+// A `Decimal` through a shape: an amount keeps every digit it was written with.
+import std/decimal { Decimal }
+import std/xml
+
+type Money = { amount: Decimal, currency: string }
+
+let money = xml.shape<Money>(root: "Amount", at: [xml.field(@.amount, "."), xml.field(@.currency, "@currencyID")])
+
+test "an amount is the digits it was written with" {
+  let read = money.decode("<Amount currencyID=\"NOK\"> 12.50 </Amount>").expect("an amount")
+  assert "${read.amount}" == "12.50"
+  assert read.currency == "NOK"
+  assert money.encode(read, declaration: false) == Ok("<Amount currencyID=\"NOK\">12.50</Amount>")
+  let big = Decimal.parse("1000000000000000000000.000000000001").expect("a number")
+  assert money.encode(Money { amount: big, currency: "X" }, declaration: false) == Ok("<Amount currencyID=\"X\">1000000000000000000000.000000000001</Amount>")
+  assert money.decode("<Amount currencyID=\"X\">12,50</Amount>").isErr()
+}

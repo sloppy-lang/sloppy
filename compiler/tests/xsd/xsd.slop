@@ -1,0 +1,503 @@
+// `import std/xsd` from a program: schemas handed over as text, trees the program built, a checker fed by hand, one schema on many tasks, and schemas and
+// documents made to be slow, deep or large. tests/xsd/test.sh runs it, and tool.slop over the schemas and documents in cases/ and refused/.
+import std/format
+import std/xml
+import std/xsd
+
+fn schema(body: string, attributes: string = ""): string { return "<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" ${attributes}>${body}</xs:schema>" }
+
+fn said(loaded: Result<xsd.Schema, xsd.Refused>): string {
+  return match loaded {
+    Ok(_) => "loads"
+    Err(refused) => "${refused}"
+  }
+}
+
+fn why(loaded: Result<xsd.Schema, xsd.Refused>): string { return loaded.err()?.why ?? "loads" } // only the words, where the place isn't what's being checked
+
+// What's wrong with a document, as the first problem's path and words, or `valid`.
+fn first(checks: xsd.Schema, document: string): string {
+  return match checks.parseBytes(document.toBytes()) {
+    Ok(_) => "valid"
+    Err(invalid: xsd.Violations) => "${invalid.problems[0].path}: ${invalid.problems[0].why}"
+    Err(other: format.Invalid) => "not XML: ${other}"
+    Err(other: format.TooLarge) => "too large: ${other}"
+  }
+}
+
+fn repeated(tag: string, count: int): string { return "<${tag}/>".repeat(count) }
+
+test "a schema from text, with what it imports by path, by URL and by namespace alone" {
+  let main = schema("<xs:import namespace='urn:b' schemaLocation='parts/b.xsd'/><xs:import namespace='urn:c' schemaLocation='http://example.invalid/c.xsd'/><xs:import namespace='urn:d'/><xs:include schemaLocation='more.xsd'/><xs:element name='a'><xs:complexType><xs:sequence><xs:element ref='b:b'/><xs:element ref='c:c'/><xs:element ref='d:d'/><xs:element ref='a:more'/></xs:sequence></xs:complexType></xs:element>", attributes: "targetNamespace='urn:a' xmlns:a='urn:a' xmlns:b='urn:b' xmlns:c='urn:c' xmlns:d='urn:d'")
+  let others = [
+    xsd.Source { name: "parts/b.xsd", text: schema("<xs:include schemaLocation='../parts/./b2.xsd'/><xs:element name='b' type='b:B'/>", attributes: "targetNamespace='urn:b' xmlns:b='urn:b'") },
+    xsd.Source { name: "parts/b2.xsd", text: schema("<xs:simpleType name='B'><xs:restriction base='xs:int'/></xs:simpleType>", attributes: "targetNamespace='urn:b'") },
+    xsd.Source { name: "http://example.invalid/c.xsd", text: schema("<xs:element name='c' type='xs:date'/>", attributes: "targetNamespace='urn:c'") },
+    xsd.Source { name: "anything.xsd", text: schema("<xs:element name='d' type='xs:boolean'/>", attributes: "targetNamespace='urn:d'") },
+    xsd.Source { name: "more.xsd", text: schema("<xs:element name='more' type='xs:string'/>") },
+  ]
+  let loaded = xsd.load(main, others: others).expect("it loads")
+  assert loaded.roots().map(root => root.local).sorted() == ["a", "b", "c", "d", "more"]
+  let document = "<a xmlns='urn:a'><b xmlns='urn:b'>1</b><c xmlns='urn:c'>2026-11-20</c><d xmlns='urn:d'>true</d><more>chameleon</more></a>"
+  assert first(loaded, document) == "valid"
+  assert first(loaded, document.replace(">1<", ">one<")) == "/a/b: `one` isn't a whole number, as `12`"
+  assert first(loaded, document.replace("<more>", "<more xmlns=''>")) == "/a/more: `<more>` is in no namespace, and the `more` that `<a>` can hold is in the namespace `urn:a`"
+  // The same with one of them missing, each way it can be.
+  assert why(xsd.load(main, others: others.filter(other => other.name != "more.xsd"))) == "it includes `more.xsd`, which isn't among the documents this schema is loaded from"
+  assert why(xsd.load(main, others: others.filter(other => !other.name.startsWith("http")))) == "no element `c` in `urn:c` is declared: the `import` of that namespace names `http://example.invalid/c.xsd`, which isn't among the documents this schema is loaded from, and nothing is fetched from a URL"
+  assert why(xsd.load(main, others: others.filter(other => other.name != "anything.xsd"))) == "no element `d` in `urn:d` is declared"
+  assert why(xsd.load(main.replace("more.xsd", "../more.xsd"), others: others)) == "its `schemaLocation`, `../more.xsd`, leads outside what this schema is loaded from"
+  assert why(xsd.load(main.replace("more.xsd", "/etc/more.xsd"), others: others)) == "its `schemaLocation`, `/etc/more.xsd`, leads outside what this schema is loaded from"
+}
+
+test "the xml namespace needs no schema, and takes one that's handed over" {
+  let main = schema("<xs:import namespace='http://www.w3.org/XML/1998/namespace'/><xs:element name='p'><xs:complexType><xs:simpleContent><xs:extension base='xs:string'><xs:attribute ref='xml:lang' use='required'/><xs:attribute ref='xml:space'/></xs:extension></xs:simpleContent></xs:complexType></xs:element>")
+  let loaded = xsd.load(main).expect("it loads")
+  assert first(loaded, "<p xml:lang='nb-NO' xml:space='preserve'>hei</p>") == "valid"
+  assert first(loaded, "<p xml:lang=''>hei</p>") == "valid"
+  assert first(loaded, "<p xml:lang='not a language'>hei</p>") == "/p/@xml:lang: the attribute `xml:lang`: `not a language` fits none of the types this can be"
+  assert first(loaded, "<p xml:lang='en' xml:space='keep'>hei</p>") == "/p/@xml:space: the attribute `xml:space`: `keep` isn't one of the values allowed, which are `default` or `preserve`"
+  let own = xsd.Source { name: "xml.xsd", text: schema("<xs:attribute name='lang' type='xs:int'/><xs:attribute name='space' type='xs:int'/>", attributes: "targetNamespace='http://www.w3.org/XML/1998/namespace'") }
+  assert first(xsd.load(main, others: [own]).expect("it loads"), "<p xml:lang='12'>hei</p>") == "valid"
+}
+
+test "a tree the program built has paths and no lines" {
+  let loaded = xsd.load(schema("<xs:element name='order'><xs:complexType><xs:sequence><xs:element name='line' maxOccurs='unbounded'><xs:complexType><xs:sequence><xs:element name='sku' type='xs:NCName'/><xs:element name='kind' type='xs:QName' minOccurs='0'/></xs:sequence><xs:attribute name='qty' type='xs:positiveInteger' use='required'/></xs:complexType></xs:element></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
+  let line = (sku: string, qty: string) => xml.element("line", attributes: [xml.attribute("qty", qty)]).add(xml.element("sku", text: sku))
+  let good = xml.document(xml.element("order").add(line("a1", "2")).add(line("b2", "1")))
+  assert loaded.validate(good).isOk()
+  let bad = xml.document(xml.element("order").add(line("a1", "2")).add(line("b 2", "0")).add(xml.element("line")))
+  let invalid = loaded.validate(bad).err().expect("it's invalid")
+  assert invalid.problems.map(problem => "${problem}") == [
+    "/order/line[2]/@qty: the attribute `qty`: `0` has to be at least `1`",
+    "/order/line[2]/sku: `b 2` isn't a name with no `:`, which starts with a letter and has no spaces",
+    "/order/line[3]: `<line>` needs the attribute `qty`",
+    "/order/line[3]: `<line>` has no elements in it, and needs `sku`",
+  ]
+  assert invalid.problems.all(problem => problem.line == 0 && problem.column == 0) && !invalid.more
+  // A prefix in a value stands for what the tree declares, as it would in a document.
+  let kind = xml.Element { name: xml.name("kind"), attributes: [], namespaces: [xml.Namespace { prefix: "k", uri: "urn:kinds" }], children: [xml.Node.Text("k:gift")] }
+  assert loaded.validate(xml.document(xml.element("order").add(line("a1", "2").add(kind)))).isOk()
+  let unbound = loaded.validate(xml.document(xml.element("order").add(line("a1", "2").add(xml.element("kind", text: "k:gift"))))).err().expect("it's invalid")
+  assert unbound.problems[0].why == "`k:gift` isn't a qualified name, as `prefix:name` with a prefix that's declared"
+  // What was read is the same tree `xml.parse` gives.
+  let text = (try xml.write(good)).replace("<order>", "<order>\n  ")
+  let read = loaded.parseBytes(text.toBytes()).ok().expect("it's valid")
+  assert Ok(read) == xml.parse(text)
+}
+
+test "problems stop at maxProblems, and say so" {
+  let loaded = xsd.load(schema("<xs:element name='all'><xs:complexType><xs:sequence><xs:element name='n' type='xs:int' maxOccurs='unbounded'/></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
+  let document = "<all>${"<n>x</n>".repeat(500)}</all>".toBytes()
+  let usual = loaded.parseBytes(document).err().expect("it's invalid")
+  if let found: xsd.Violations = usual {
+    assert found.problems.length == 100 && found.more
+    assert found.problems[99].path == "/all/n[100]"
+    assert "${found}".endsWith("and there may be more: checking stopped after 100 problems")
+  } else {
+    assert false
+  }
+  let three = loaded.validate(xml.parseBytes(document).ok().expect("it's XML"), maxProblems: 3).err().expect("it's invalid")
+  assert three.problems.length == 3 && three.more
+  let every = loaded.validate(xml.parseBytes(document).ok().expect("it's XML"), maxProblems: 500).err().expect("it's invalid")
+  assert every.problems.length == 500 && !every.more
+}
+
+test "a checker takes events as they come, with or without where they are" {
+  let loaded = xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence><xs:element name='d' type='xs:date' maxOccurs='3'/></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
+  let document = Bytes("<r>\n  <d>2026-11-20</d>\n  <d>tomorrow</d>\n  <d>2026-11-22</d>\n  <d>2026-11-23</d>\n</r>")
+  let reader = xml.reader(positions: true)
+  let checker = loaded.checker()
+  checker.take(reader.add(document.slice(0, to: 45)).ok().expect("it's XML"), positions: reader.positions())
+  assert checker.problems().map(problem => "${problem}") == ["/r/d[2], line 3, column 3: `tomorrow` isn't a date, as `2026-11-20`"]
+  checker.take(reader.add(document.slice(45)).ok().expect("it's XML"), positions: reader.positions())
+  checker.take(reader.finish().ok().expect("it's whole"), positions: reader.positions())
+  let invalid = checker.finish().err().expect("it's invalid")
+  assert invalid.problems.length == 2
+  assert "${invalid.problems[1]}" == "/r/d[4], line 5, column 3: `<d>` can't come here, as it's out of order or there too many times: nothing more can come in `<r>`"
+  // The same with no positions, from a reader that wasn't asked for them.
+  let plain = xml.reader()
+  let other = loaded.checker()
+  other.take(plain.add(document).ok().expect("it's XML"))
+  other.take(plain.finish().ok().expect("it's whole"))
+  assert other.finish().err().expect("it's invalid").problems.map(problem => "${problem}") == invalid.problems.map(problem => "${problem.path}: ${problem.why}")
+}
+
+test "one schema is shared by tasks and by other cores" {
+  let loaded = xsd.load(schema("<xs:element name='n'><xs:simpleType><xs:restriction base='xs:int'><xs:minInclusive value='0'/><xs:pattern value='[0-9]{1,3}'/></xs:restriction></xs:simpleType></xs:element>")).expect("it loads")
+  let answers: Channel<string> = Channel.bounded(64)
+  scope s {
+    for task in 0..8 {
+      s.spawn(() => {
+        for i in 0..50 { answers.send(first(loaded, "<n>${task * 200 + i}</n>")) }
+      })
+    }
+    var valid = 0
+    for _ in 0..400 {
+      if answers.recv() == Some("valid") { valid += 1 }
+    }
+    assert valid == 250
+  }
+  let across = [5, 50, 500, 5000, -5].parallelMap(n => first(loaded, "<n>${n}</n>"))
+  assert across.map(answer => answer == "valid") == [true, true, true, false, false]
+}
+
+// Whether `count` matches of a body can be `outer` groups of `inner` each, by arithmetic.
+fn countable(count: int, inner: (int, int), outer: (int, int)): bool {
+  for groups in outer[0]..=outer[1] {
+    if count >= groups * inner[0] && count <= groups * inner[1] { return true }
+  }
+  return false
+}
+
+test "counted groups inside counted groups, against arithmetic" {
+  var checked = 0
+  for least in 0..3 {
+    for most in least.max(1)..4 {
+      for outerLeast in 0..3 {
+        for outerMost in outerLeast.max(1)..4 {
+          let loaded = xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence minOccurs='${outerLeast}' maxOccurs='${outerMost}'><xs:element name='a' minOccurs='${least}' maxOccurs='${most}'/></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
+          for count in 0..14 {
+            // A group whose body can be empty is matched however often it has to be by nothing at all.
+            let fits = countable(count, (least, most), (outerLeast, outerMost)) || (least == 0 && count <= outerMost * most)
+            assert (first(loaded, "<r>${repeated("a", count)}</r>") == "valid") == fits
+            checked += 1
+          }
+        }
+      }
+    }
+  }
+  assert checked == 896
+}
+
+test "a group counted twice with something between that can be left out, where the next `a` could start a group or carry one on" {
+  cases {
+    document               | fits
+    "<a/><a/>"             | true
+    "<a/><b/><a/>"         | true
+    "<a/><a/><a/>"         | true
+    "<a/><a/><a/><a/>"     | true
+    "<a/><a/><b/><a/>"     | true
+    "<a/><b/><a/><b/>"     | true
+    "<a/>"                 | false
+    "<a/><b/>"             | false
+    "<a/><b/><a/><a/><a/>" | false
+    "<a/><b/><b/><a/>"     | false
+    "<a/><a/><a/><a/><a/>" | false
+  }
+  let between = xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence minOccurs='2' maxOccurs='2'><xs:element name='a' maxOccurs='2'/><xs:element name='b' minOccurs='0'/></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
+  assert (first(between, "<r>${document}</r>") == "valid") == fits
+}
+
+test "a count with no upper limit still has its least" {
+  for least in 0..5 {
+    let loaded = xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence><xs:element name='a' minOccurs='${least}' maxOccurs='unbounded'/><xs:element name='b' minOccurs='0'/></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
+    for count in 0..9 {
+      assert (first(loaded, "<r>${repeated("a", count)}</r>") == "valid") == (count >= least)
+      assert (first(loaded, "<r>${repeated("a", count)}<b/></r>") == "valid") == (count >= least)
+    }
+  }
+  let groups = xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence minOccurs='2' maxOccurs='unbounded'><xs:element name='a' minOccurs='2' maxOccurs='unbounded'/><xs:element name='b'/></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
+  assert first(groups, "<r><a/><a/><a/><b/><a/><a/><b/><a/><a/><a/><a/><b/></r>") == "valid"
+  assert first(groups, "<r><a/><a/><a/><b/></r>") == "/r: `<r>` ends too soon: it still needs `a`"
+  assert first(groups, "<r><a/><a/><a/><b/><a/><b/></r>").startsWith("/r/b[2]: `<b>` can't come here")
+}
+
+test "a count that's fixed leaves no choice, so the same element can follow it" {
+  let loaded = xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence><xs:element name='a' type='xs:int' minOccurs='2' maxOccurs='2'/><xs:element name='a' type='xs:int'/><xs:sequence minOccurs='2' maxOccurs='2'><xs:element name='b'/><xs:element name='c' minOccurs='0'/></xs:sequence><xs:element name='b'/></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
+  assert first(loaded, "<r><a>1</a><a>2</a><a>3</a><b/><b/><c/><b/></r>") == "valid"
+  assert first(loaded, "<r><a>1</a><a>2</a><b/><b/><b/></r>").startsWith("/r/b: `<b>` can't come here")
+  assert first(loaded, "<r><a>1</a><a>2</a><a>3</a><b/><b/></r>") == "/r: `<r>` ends too soon: it still needs `c` or `b`"
+  // One more of it, or one fewer, and there is a choice, which is refused.
+  assert why(xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence><xs:element name='a' minOccurs='2' maxOccurs='3'/><xs:element name='a'/></xs:sequence></xs:complexType></xs:element>"))).contains("isn't deterministic")
+}
+
+test "an element stands in for another only in its own namespace" {
+  let loaded = xsd.load(schema("<xs:element name='head' type='xs:string'/><xs:element name='member' type='xs:string' substitutionGroup='t:head'/><xs:element name='r'><xs:complexType><xs:sequence><xs:element ref='t:head' maxOccurs='3'/></xs:sequence></xs:complexType></xs:element>", attributes: "targetNamespace='urn:t' xmlns:t='urn:t'")).expect("it loads")
+  assert first(loaded, "<r xmlns='urn:t'><head>a</head><member>b</member></r>") == "valid"
+  assert first(loaded, "<r xmlns='urn:t'><head>a</head><member xmlns='urn:other'>b</member></r>") == "/r/member: `<member>` isn't something `<r>` can hold here: what can come here is `head`"
+  assert first(loaded, "<r xmlns='urn:t'><member xmlns=''>b</member></r>") == "/r/member: `<member>` isn't something `<r>` can hold here: what can come here is `head`"
+}
+
+test "counts of 100000 inside counts of 100000 cost nothing" (timeout: "60s") {
+  let loaded = xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence maxOccurs='100000'><xs:sequence minOccurs='0' maxOccurs='100000'><xs:element name='a' maxOccurs='100000'/><xs:element name='b' minOccurs='0' maxOccurs='100000'/></xs:sequence></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
+  assert first(loaded, "<r>${repeated("a", 150000)}${repeated("b", 100000)}${"<a/><b/>".repeat(60000)}</r>") == "valid"
+  assert first(loaded, "<r>${repeated("a", 5)}<c/></r>") == "/r/c: `<c>` isn't something `<r>` can hold here: what can come here is `a` or `b`"
+  // Exact numbers that are just too many: 7 where 2 groups of up to 3 are the most, and one past a hundred thousand of a hundred thousand.
+  let small = xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence maxOccurs='2'><xs:element name='a' maxOccurs='3'/></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
+  assert first(small, "<r>${repeated("a", 6)}</r>") == "valid"
+  assert first(small, "<r>${repeated("a", 7)}</r>") == "/r/a[7]: `<a>` can't come here, as it's out of order or there too many times: nothing more can come in `<r>`"
+  let exact = xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence minOccurs='3' maxOccurs='3'><xs:element name='a' minOccurs='100000' maxOccurs='100000'/><xs:element name='b'/></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
+  let group = "${repeated("a", 100000)}<b/>"
+  assert first(exact, "<r>${group.repeat(3)}</r>") == "valid"
+  assert first(exact, "<r>${group.repeat(2)}${repeated("a", 99999)}<b/></r>") == "/r/b[3]: `<b>` can't come here, as it's out of order or there too many times: what can come here is `a`"
+  assert first(exact, "<r>${group.repeat(2)}${repeated("a", 100001)}<b/></r>") == "/r/a[300001]: `<a>` can't come here, as it's out of order or there too many times: what can come here is `b`"
+  // A count too large for a number is as good as unbounded, and one that's wrong is refused.
+  assert said(xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence><xs:element name='a' maxOccurs='99999999999999999999999'/></xs:sequence></xs:complexType></xs:element>"))) == "loads"
+  assert said(xsd.load(schema("<xs:element name='r'><xs:complexType><xs:sequence><xs:element name='a' minOccurs='99999999999999999999999' maxOccurs='unbounded'/></xs:sequence></xs:complexType></xs:element>"))).endsWith("this `minOccurs` is more than any document could hold")
+}
+
+test "a pattern can't be made slow, and one that's too big is refused" (timeout: "60s") {
+  let slow = xsd.load(schema("<xs:element name='v'><xs:simpleType><xs:restriction base='xs:string'><xs:pattern value='(a*)*b|(a|aa)*c|(x+x+)+y'/></xs:restriction></xs:simpleType></xs:element>")).expect("it loads")
+  assert first(slow, "<v>${"a".repeat(60000)}</v>").startsWith("/v: `aaaaaaaa")
+  assert first(slow, "<v>${"x".repeat(60000)}</v>").startsWith("/v: `xxxxxxxx")
+  assert first(slow, "<v>${"a".repeat(60000)}c</v>") == "valid"
+  let wide = (pattern: string) => said(xsd.load(schema("<xs:element name='v'><xs:simpleType><xs:restriction base='xs:string'><xs:pattern value='${pattern}'/></xs:restriction></xs:simpleType></xs:element>")))
+  assert wide("a{0,1000}") == "loads"
+  assert wide("a{0,1001}") == "schema.xsd, line 1, column 126: the pattern `a{0,1001}` can't be used: it's more than `regex` takes: a repeat can be up to 1000"
+  assert wide("((a{1000}){1000}){1000}").contains("can't be used: it's more than `regex` takes")
+  assert wide("${"(".repeat(60)}a${")".repeat(60)}") == "schema.xsd, line 1, column 126: the pattern `${"(".repeat(60)}a${")".repeat(60)}` can't be used: at byte 50: it's nested too deeply"
+  assert wide("\\p{IsNoSuchBlock}").contains("isn't a Unicode category")
+}
+
+fn chain(count: int): string { // types that each extend the one before with one more element
+  let parts = MutList.empty<string>()
+  parts.push("<xs:complexType name='t0'><xs:sequence><xs:element name='e0'/></xs:sequence></xs:complexType>")
+  for i in 1..count {
+    parts.push("<xs:complexType name='t${i}'><xs:complexContent><xs:extension base='t${i - 1}'><xs:sequence><xs:element name='e${i}' minOccurs='0'/></xs:sequence></xs:extension></xs:complexContent></xs:complexType>")
+  }
+  parts.push("<xs:element name='r' type='t${count - 1}'/>")
+  return schema(parts.join(""))
+}
+
+fn doubling(count: int): string { // groups that each hold the one before twice
+  let parts = MutList.empty<string>()
+  parts.push("<xs:group name='g0'><xs:sequence><xs:element name='e' minOccurs='0'/></xs:sequence></xs:group>")
+  for i in 1..count {
+    parts.push("<xs:group name='g${i}'><xs:sequence><xs:element name='s${i}'/><xs:group ref='g${i - 1}'/><xs:element name='t${i}'/><xs:group ref='g${i - 1}'/></xs:sequence></xs:group>")
+  }
+  parts.push("<xs:element name='r'><xs:complexType><xs:group ref='g${count - 1}'/></xs:complexType></xs:element>")
+  return schema(parts.join(""))
+}
+
+test "what's too deep, too large or too many is refused, at the limit it was given" (timeout: "120s") {
+  let nested = (depth: int) => schema("<xs:element name='r'><xs:complexType>${"<xs:sequence>".repeat(depth)}<xs:element name='a'/>${"</xs:sequence>".repeat(depth)}</xs:complexType></xs:element>")
+  assert said(xsd.load(nested(100))) == "loads"
+  assert said(xsd.load(nested(102))).endsWith("groups are nested more than 100 deep")
+  assert said(xsd.load(nested(400))).endsWith("the schema document is nested more than 200 deep")
+  // A schema that's small as text and huge written out: each group twice the one before.
+  assert said(xsd.load(doubling(8))) == "loads"
+  assert said(xsd.load(doubling(40))).contains("the schema is larger than its `maxSize`")
+  // A chain of extensions is one long sequence, and costs its length once.
+  let long = xsd.load(chain(300)).expect("it loads")
+  assert first(long, "<r><e0/><e7/><e299/></r>") == "valid"
+  assert first(long, "<r><e0/><e299/><e7/></r>").startsWith("/r/e7: `<e7>` can't come here")
+  // The least `maxSize` that loads it is found, and one less is refused.
+  let text = chain(40)
+  var low = 1
+  var high = 2000000
+  while low < high {
+    let middle = (low + high) / 2
+    if xsd.load(text, maxSize: middle).isOk() { high = middle } else { low = middle + 1 }
+  }
+  assert low > 100 && low < 100000
+  assert said(xsd.load(text, maxSize: low)) == "loads" && said(xsd.load(text, maxSize: low - 1)).contains("larger than its `maxSize`")
+  assert said(xsd.load(text, maxBytes: text.length)) == "loads"
+  assert said(xsd.load(text, maxBytes: text.length - 1)).contains("the schema document is longer than ${text.length - 1} bytes")
+  let three = [xsd.Source { name: "a.xsd", text: schema("<xs:element name='a'/>") }, xsd.Source { name: "b.xsd", text: schema("<xs:element name='b'/>") }]
+  assert said(xsd.load(schema("<xs:include schemaLocation='a.xsd'/><xs:include schemaLocation='b.xsd'/>"), others: three, maxFiles: 3)) == "loads"
+  assert said(xsd.load(schema("<xs:include schemaLocation='a.xsd'/><xs:include schemaLocation='b.xsd'/>"), others: three, maxFiles: 2)) == "b.xsd: this schema is more than 2 documents, which is the `maxFiles` it was given"
+  // Many values and many attributes are counted too.
+  let values = MutList.empty<string>()
+  for i in 0..3000 { values.push("<xs:enumeration value='v${i}'/>") }
+  let listed = schema("<xs:element name='v'><xs:simpleType><xs:restriction base='xs:token'>${values.join("")}</xs:restriction></xs:simpleType></xs:element>")
+  assert first(xsd.load(listed).expect("it loads"), "<v> v2999 </v>") == "valid"
+  assert said(xsd.load(listed, maxSize: 2000)).contains("larger than its `maxSize`")
+}
+
+test "documents that import and include each other in a circle load" {
+  let a = schema("<xs:import namespace='urn:b' schemaLocation='b.xsd'/><xs:include schemaLocation='schema.xsd'/><xs:element name='a'><xs:complexType><xs:sequence><xs:element ref='b:b' minOccurs='0'/></xs:sequence></xs:complexType></xs:element>", attributes: "targetNamespace='urn:a' xmlns:b='urn:b'")
+  let b = xsd.Source { name: "b.xsd", text: schema("<xs:import namespace='urn:a' schemaLocation='schema.xsd'/><xs:include schemaLocation='b.xsd'/><xs:element name='b'><xs:complexType><xs:sequence><xs:element ref='a:a' minOccurs='0'/></xs:sequence></xs:complexType></xs:element>", attributes: "targetNamespace='urn:b' xmlns:a='urn:a'") }
+  let both = xsd.load(a, others: [b]).expect("it loads")
+  assert first(both, "<a xmlns='urn:a'><b xmlns='urn:b'><a xmlns='urn:a'/></b></a>") == "valid"
+}
+
+test "definitions that lead back to themselves are refused" {
+  cases {
+    body                                                                                                                                                                                                                                         | why
+    "<xs:group name='g'><xs:sequence><xs:group ref='h'/></xs:sequence></xs:group><xs:group name='h'><xs:choice><xs:group ref='g'/></xs:choice></xs:group><xs:element name='r'><xs:complexType><xs:group ref='g'/></xs:complexType></xs:element>" | "the group `g` contains itself, without an element between"
+    "<xs:complexType name='t'><xs:complexContent><xs:extension base='u'/></xs:complexContent></xs:complexType><xs:complexType name='u'><xs:complexContent><xs:restriction base='t'/></xs:complexContent></xs:complexType>"                       | "this type is derived from itself, directly or through others"
+    "<xs:simpleType name='s'><xs:union memberTypes='xs:int s'/></xs:simpleType>"                                                                                                                                                                 | "this type is derived from itself, directly or through others"
+    "<xs:simpleType name='s'><xs:list itemType='t'/></xs:simpleType><xs:simpleType name='t'><xs:restriction base='s'/></xs:simpleType>"                                                                                                          | "this type is derived from itself, directly or through others"
+    "<xs:element name='x' substitutionGroup='y'/><xs:element name='y' substitutionGroup='z'/><xs:element name='z' substitutionGroup='x'/>"                                                                                                       | "its substitution group leads back to itself"
+    "<xs:attributeGroup name='g'><xs:attributeGroup ref='h'/></xs:attributeGroup><xs:attributeGroup name='h'><xs:attributeGroup ref='g'/></xs:attributeGroup><xs:complexType name='t'><xs:attributeGroup ref='g'/></xs:complexType>"             | "the attribute group `g` contains itself, directly or through others"
+  }
+  assert said(xsd.load(schema(body))).endsWith(why)
+}
+
+test "a group that's a type's whole content and part of another's is one group, with its keys once" {
+  let body = "<xs:group name='g'><xs:sequence><xs:element name='list'><xs:complexType><xs:sequence><xs:element name='i' type='xs:int' maxOccurs='unbounded'/></xs:sequence></xs:complexType><xs:key name='k'><xs:selector xpath='i'/><xs:field xpath='.'/></xs:key></xs:element></xs:sequence></xs:group>"
+  let loaded = xsd.load(schema("${body}<xs:element name='a'><xs:complexType><xs:group ref='g'/></xs:complexType></xs:element><xs:element name='b'><xs:complexType><xs:sequence><xs:group ref='g'/></xs:sequence></xs:complexType></xs:element>")).expect("it loads")
+  assert first(loaded, "<a><list><i>1</i><i>2</i></list></a>") == "valid"
+  assert first(loaded, "<b><list><i>1</i><i>1</i></list></b>") == "/b/list/i[2]: `1` is here a second time, and the key `k` allows each value once"
+}
+
+// Whether a type whose content is `derived` restricts one whose content is `base`, with `head` and `member` declared, as the words of why not.
+fn restricting(base: string, derived: string): string {
+  let elements = "<xs:element name='head'/><xs:element name='member' substitutionGroup='head'/>"
+  return why(xsd.load(schema("${elements}<xs:complexType name='b'>${base}</xs:complexType><xs:complexType name='r'><xs:complexContent><xs:restriction base='b'>${derived}</xs:restriction></xs:complexContent></xs:complexType>")))
+}
+
+test "a restriction is one by XML Schema 1.0's rules as written" {
+  cases {
+    base                                                                                                                                                                                                                  | derived                                                                                         | answer
+    // An element in the second choice, which can't be left out, and not the first, which comes first and could take it too.
+    "<xs:sequence><xs:choice minOccurs='0'><xs:element name='a'/><xs:element name='b'/></xs:choice><xs:choice><xs:element name='c'/><xs:element name='d'/></xs:choice><xs:element name='e' minOccurs='0'/></xs:sequence>" | "<xs:sequence><xs:choice/><xs:element name='e'/></xs:sequence>"                                 | "loads"
+    "<xs:sequence><xs:element name='a' minOccurs='0'/><xs:element name='b'/></xs:sequence>"                                                                                                                               | "<xs:sequence><xs:element name='a'/></xs:sequence>"                                             | "`r` isn't a restriction of `b`: the base has to have the element `b`, which this leaves out"
+    // Every way of matching is tried, and none may pass over what the base requires.
+    "<xs:sequence><xs:element name='a'/><xs:element name='b'/><xs:element name='c'/></xs:sequence>"                                                                                                                       | "<xs:sequence><xs:element name='a'/><xs:element name='c'/></xs:sequence>"                       | "`r` isn't a restriction of `b`: the element `c` is where the base has `b`"
+    // A choice of one in a choice is part of the one it's in.
+    "<xs:choice><xs:choice><xs:element name='a'/><xs:element name='b'/></xs:choice><xs:element name='c'/></xs:choice>"                                                                                                    | "<xs:choice><xs:element name='b'/><xs:element name='c'/></xs:choice>"                           | "loads"
+    "<xs:choice><xs:element name='a'/><xs:element name='b'/></xs:choice>"                                                                                                                                                 | "<xs:choice><xs:element name='a'/><xs:element name='c'/></xs:choice>"                           | "`r` isn't a restriction of `b`: the element `c` is none of what the base's `choice` can be"
+    // An `all` restricts an `all` in its order, though the order doesn't matter to a document.
+    "<xs:all><xs:element name='a'/><xs:element name='b' minOccurs='0'/><xs:element name='c' minOccurs='0'/></xs:all>"                                                                                                     | "<xs:all><xs:element name='a'/><xs:element name='c'/></xs:all>"                                 | "loads"
+    "<xs:all><xs:element name='a'/><xs:element name='b' minOccurs='0'/><xs:element name='c' minOccurs='0'/></xs:all>"                                                                                                     | "<xs:all><xs:element name='c'/><xs:element name='a'/></xs:all>"                                 | "`r` isn't a restriction of `b`: the element `c` is where the base has `a`"
+    "<xs:all><xs:element name='a'/><xs:element name='b' minOccurs='0'/></xs:all>"                                                                                                                                         | "<xs:sequence><xs:element name='b'/><xs:element name='b' minOccurs='0'/></xs:sequence>"         | "`r` isn't a restriction of `b`: the element `b` is in the base's `all` no more often than this has it, or not at all"
+    // The head of a substitution group is a choice of it and its members, here and in the base.
+    "<xs:sequence><xs:element ref='head' maxOccurs='3'/></xs:sequence>"                                                                                                                                                   | "<xs:sequence><xs:element ref='head' maxOccurs='2'/></xs:sequence>"                             | "loads"
+    "<xs:sequence><xs:element ref='head' maxOccurs='3'/></xs:sequence>"                                                                                                                                                   | "<xs:sequence><xs:element ref='head' maxOccurs='4'/></xs:sequence>"                             | "`r` isn't a restriction of `b`: a `choice` is there 1 to 4 times, and in the base 1 to 3 times"
+    "<xs:sequence><xs:element ref='member'/></xs:sequence>"                                                                                                                                                               | "<xs:sequence><xs:element ref='head'/></xs:sequence>"                                           | "`r` isn't a restriction of `b`: the base has only the element `member` here, which a `choice` can't restrict"
+    // A wildcard takes an element for as many times as it allows.
+    "<xs:sequence><xs:any minOccurs='0'/></xs:sequence>"                                                                                                                                                                  | "<xs:sequence><xs:element name='a' maxOccurs='2'/></xs:sequence>"                               | "`r` isn't a restriction of `b`: the element `a` is there 1 to 2 times, and in the base at most once"
+    "<xs:sequence><xs:any maxOccurs='unbounded'/></xs:sequence>"                                                                                                                                                          | "<xs:choice maxOccurs='5'><xs:element name='a'/><xs:any namespace='##other'/></xs:choice>"      | "loads"
+    "<xs:sequence><xs:any maxOccurs='4'/></xs:sequence>"                                                                                                                                                                  | "<xs:choice maxOccurs='5'><xs:element name='a'/><xs:any namespace='##other'/></xs:choice>"      | "`r` isn't a restriction of `b`: a `choice` holds 1 to 5 elements, and the base has an `xs:any` for any element there 1 to 4 times"
+    "<xs:sequence><xs:any namespace='##other'/></xs:sequence>"                                                                                                                                                            | "<xs:sequence><xs:any namespace='urn:x'/></xs:sequence>"                                        | "loads"
+    "<xs:sequence><xs:any namespace='urn:x'/></xs:sequence>"                                                                                                                                                              | "<xs:sequence><xs:any namespace='##local urn:x'/></xs:sequence>"                                | "`r` isn't a restriction of `b`: an `xs:any` for an element from no namespace or `urn:x` is where the base has one for only an element from `urn:x`"
+    "<xs:sequence><xs:any namespace='##other'/></xs:sequence>"                                                                                                                                                            | "<xs:sequence><xs:any namespace='urn:x ##local'/></xs:sequence>"                                | "`r` isn't a restriction of `b`: an `xs:any` for an element from `urn:x` or no namespace is where the base has one for only an element from another namespace"
+    // A sequence for a choice counts as one choice for each of its parts.
+    "<xs:choice maxOccurs='3'><xs:element name='a'/><xs:element name='b'/></xs:choice>"                                                                                                                                   | "<xs:sequence><xs:element name='a'/><xs:element name='b'/><xs:element name='a'/></xs:sequence>" | "loads"
+    "<xs:choice maxOccurs='3'><xs:element name='a'/><xs:element name='b'/></xs:choice>"                                                                                                                                   | "<xs:sequence maxOccurs='2'><xs:element name='a'/><xs:element name='b'/></xs:sequence>"         | "`r` isn't a restriction of `b`: a `sequence` of 2 counts as the base's `choice` 2 to 4 times, which can be there 1 to 3 times"
+    "<xs:choice maxOccurs='3'><xs:element name='a'/><xs:element name='b'/></xs:choice>"                                                                                                                                   | "<xs:sequence><xs:element name='a'/><xs:element name='c'/></xs:sequence>"                       | "`r` isn't a restriction of `b`: the element `c` is none of what the base's `choice` can be"
+    // Attributes: a fixed value stays fixed, and means the same.
+    "<xs:attribute name='n' type='xs:decimal' fixed='1.0'/>"                                                                                                                                                              | "<xs:attribute name='n' type='xs:decimal' fixed='1'/>"                                          | "loads"
+    "<xs:attribute name='n' type='xs:decimal' fixed='1.0'/>"                                                                                                                                                              | "<xs:attribute name='n' type='xs:decimal'/>"                                                    | "`r` isn't a restriction of `b`: the attribute `n` is fixed as `1.0` in the base, and isn't fixed here"
+    "<xs:attribute name='n' type='xs:decimal' use='required'/>"                                                                                                                                                           | "<xs:attribute name='n' type='xs:int' use='required'/>"                                         | "loads"
+    "<xs:anyAttribute namespace='##any' processContents='skip'/>"                                                                                                                                                         | "<xs:anyAttribute namespace='##local' processContents='lax'/>"                                  | "loads"
+  }
+  assert restricting(base, derived) == answer
+}
+
+fn text(facets: string, base: string): string { return "<xs:simpleType><xs:restriction base='${base}'>${facets}</xs:restriction></xs:simpleType>" } // a simple type written inside
+
+fn one(inside: string): string { return "<xs:sequence><xs:element name='a'>${inside}</xs:element></xs:sequence>" } // an element with a type written inside it
+
+// Lines whose type is written inside them, holding a quantity whose type is too.
+fn lines(most: string, count: string, required: string): string {
+  return "<xs:sequence><xs:element name='line' maxOccurs='${count}'><xs:complexType><xs:sequence><xs:element name='qty'>${text("<xs:maxInclusive value='${most}'/>", "xs:decimal")}</xs:element></xs:sequence><xs:attribute name='id' type='xs:token'${required}/></xs:complexType></xs:element></xs:sequence>"
+}
+
+test "types written inside elements restrict each other by what they allow" {
+  cases {
+    derived                                                                                   | answer
+    one(text("<xs:maxLength value='10'/><xs:pattern value='[a-z]*'/>", "xs:string"))          | "loads"
+    one(text("<xs:maxLength value='5'/><xs:pattern value='[a-z]*'/>", "xs:token"))            | "loads"
+    one(text("<xs:length value='3'/><xs:pattern value='[a-z]*'/>", "xs:string"))              | "loads"
+    one(text("<xs:maxLength value='12'/><xs:pattern value='[a-z]*'/>", "xs:string"))          | "`r` isn't a restriction of `b`: the element `a` has a type written inside it that allows more than the base's: it hasn't the base's `maxLength` of 10, or one that allows less"
+    one(text("<xs:maxLength value='5'/>", "xs:string"))                                       | "`r` isn't a restriction of `b`: the element `a` has a type written inside it that allows more than the base's: it hasn't the base's pattern `[a-z]*`, or one that allows less"
+    one(text("<xs:maxLength value='5'/><xs:pattern value='[a-z]*'/>", "xs:anyURI"))           | "`r` isn't a restriction of `b`: the element `a` has a type written inside it that allows more than the base's: it isn't derived from xs:string, which the base's restricts"
+    one("<xs:complexType><xs:sequence><xs:element name='x'/></xs:sequence></xs:complexType>") | "`r` isn't a restriction of `b`: the element `a` has a type written inside it that allows more than the base's: it holds elements or attributes, and the base's is a simple type"
+  }
+  assert restricting(one(text("<xs:maxLength value='10'/><xs:pattern value='[a-z]*'/>", "xs:string")), derived) == answer
+}
+
+test "types written inside elements two levels down restrict each other by what they allow" {
+  let base = lines("1000", "unbounded", "")
+  assert restricting(base, lines("100", "2", " use='required'")) == "loads"
+  assert restricting(base, lines("1000", "unbounded", "")) == "loads"
+  assert restricting(base, lines("2000", "2", "")) == "`r` isn't a restriction of `b`: the element `line` has a type written inside it that allows more than the base's: the element `qty` has a type written inside it that allows more than the base's: it hasn't the base's `maxInclusive` of `1000`, or one that allows less"
+  assert restricting(lines("1000", "unbounded", " use='required'"), lines("100", "2", "")) == "`r` isn't a restriction of `b`: the element `line` has a type written inside it that allows more than the base's: the attribute `id` is required in the base, and optional here"
+  // Comparing them counts toward `maxSize` as the rest does.
+  let loaded = (size: int) => why(xsd.load(schema("<xs:complexType name='b'>${base}</xs:complexType><xs:complexType name='r'><xs:complexContent><xs:restriction base='b'>${lines("100", "2", "")}</xs:restriction></xs:complexContent></xs:complexType>"), maxSize: size))
+  var low = 1
+  var high = 100000
+  while low < high {
+    let middle = (low + high) / 2
+    let answer = loaded(middle)
+    if answer == "loads" || answer.contains("nested more than 200 deep") { high = middle } else { low = middle + 1 }
+  }
+  assert loaded(low - 1) == "checking that `r` is a restriction of `b` takes more than the schema's `maxSize`"
+}
+
+test "an element's count in a restriction is within its count in the base" {
+  var checked = 0
+  let counts = [(0, 1), (0, 2), (1, 1), (1, 3), (2, 2), (0, -1), (1, -1), (2, -1)]
+  for mine in counts {
+    for theirs in counts {
+      let written = (range: (int, int)) => "minOccurs='${range[0]}' maxOccurs='${if range[1] < 0 { "unbounded" } else { "${range[1]}" }}'"
+      let within = mine[0] >= theirs[0] && (theirs[1] < 0 || (mine[1] >= 0 && mine[1] <= theirs[1]))
+      let answer = restricting("<xs:sequence><xs:element name='a' ${written(theirs)}/><xs:element name='z'/></xs:sequence>", "<xs:sequence><xs:element name='a' ${written(mine)}/><xs:element name='z'/></xs:sequence>")
+      assert (answer == "loads") == within
+      checked += 1
+    }
+  }
+  assert checked == 64
+}
+
+test "checking a restriction counts toward `maxSize`" {
+  let names = MutList.empty<string>()
+  for i in 0..200 { names.push("<xs:element name='e${i}' minOccurs='0'/>") }
+  let all = names.join("")
+  let text = schema("<xs:complexType name='b'><xs:sequence>${all}</xs:sequence></xs:complexType><xs:complexType name='r'><xs:complexContent><xs:restriction base='b'><xs:sequence>${all}</xs:sequence></xs:restriction></xs:complexContent></xs:complexType>")
+  // The least `maxSize` for which checking the restriction isn't what runs out, and one less is.
+  var low = 1
+  var high = 2000000
+  while low < high {
+    let middle = (low + high) / 2
+    let answer = said(xsd.load(text, maxSize: middle))
+    if answer == "loads" || answer.contains("nested more than 200 deep") { high = middle } else { low = middle + 1 }
+  }
+  assert said(xsd.load(text, maxSize: low - 1)).endsWith("checking that `r` is a restriction of `b` takes more than the schema's `maxSize`")
+}
+
+test "a redefinition is found as an include is, only among what's handed over" {
+  let attributes = "targetNamespace='urn:r' xmlns:r='urn:r'"
+  let base = schema("<xs:simpleType name='Code'><xs:restriction base='xs:token'/></xs:simpleType><xs:element name='code' type='r:Code'/>", attributes: attributes)
+  let main = (location: string) => schema("<xs:redefine schemaLocation='${location}'><xs:simpleType name='Code'><xs:restriction base='r:Code'><xs:maxLength value='2'/></xs:restriction></xs:simpleType></xs:redefine>", attributes: attributes)
+  for (location, name) in [("parts/base.xsd", "parts/base.xsd"), ("parts/../parts/./base.xsd", "parts/base.xsd"), ("http://example.invalid/base.xsd", "http://example.invalid/base.xsd")] {
+    let loaded = xsd.load(main(location), others: [xsd.Source { name, text: base }]).expect("it loads")
+    assert first(loaded, "<r:code xmlns:r='urn:r'>abc</r:code>") == "/r:code: `abc` is 3 characters long, and can be at most 2"
+  }
+  let given = [xsd.Source { name: "parts/base.xsd", text: base }]
+  assert why(xsd.load(main("base.xsd"), others: given)) == "it redefines `base.xsd`, which isn't among the documents this schema is loaded from"
+  assert why(xsd.load(main("http://example.invalid/base.xsd"), others: given)) == "it redefines `http://example.invalid/base.xsd`, which isn't among the documents this schema is loaded from, and nothing is fetched from a URL"
+  assert why(xsd.load(main("../base.xsd"), others: [xsd.Source { name: "../base.xsd", text: base }])) == "its `schemaLocation`, `../base.xsd`, leads outside what this schema is loaded from"
+  assert why(xsd.load(main("/parts/base.xsd"), others: given)) == "its `schemaLocation`, `/parts/base.xsd`, leads outside what this schema is loaded from"
+  assert why(xsd.load(main("parts/../../base.xsd"), others: given)) == "its `schemaLocation`, `parts/../../base.xsd`, leads outside what this schema is loaded from"
+}
+
+test "a redefinition is everywhere, in a document that's included as well" {
+  let attributes = "targetNamespace='urn:r' xmlns:r='urn:r'"
+  let others = [
+    xsd.Source { name: "base.xsd", text: schema("<xs:simpleType name='Code'><xs:restriction base='xs:token'/></xs:simpleType>", attributes: attributes) },
+    xsd.Source { name: "uses.xsd", text: schema("<xs:include schemaLocation='base.xsd'/><xs:element name='code' type='r:Code'/>", attributes: attributes) },
+  ]
+  let redefines = "<xs:redefine schemaLocation='base.xsd'><xs:simpleType name='Code'><xs:restriction base='r:Code'><xs:length value='2'/></xs:restriction></xs:simpleType></xs:redefine>"
+  // Before the redefinition and after it.
+  for body in ["<xs:include schemaLocation='uses.xsd'/>${redefines}", "${redefines}<xs:include schemaLocation='uses.xsd'/>"] {
+    let loaded = xsd.load(schema(body, attributes: attributes), others: others).expect("it loads")
+    assert first(loaded, "<r:code xmlns:r='urn:r'>ab</r:code>") == "valid"
+    assert first(loaded, "<r:code xmlns:r='urn:r'>abc</r:code>") == "/r:code: `abc` is 3 characters long, and has to be 2"
+  }
+  // What a redefined document includes is part of it, and can be redefined through it.
+  let through = xsd.load(schema("<xs:redefine schemaLocation='uses.xsd'><xs:simpleType name='Code'><xs:restriction base='r:Code'><xs:length value='2'/></xs:restriction></xs:simpleType></xs:redefine>", attributes: attributes), others: others).expect("it loads")
+  assert first(through, "<r:code xmlns:r='urn:r'>abc</r:code>") == "/r:code: `abc` is 3 characters long, and has to be 2"
+  // A group's reference to the one it replaces can be anywhere inside it, here in a type written in an element of it.
+  let groups = xsd.Source { name: "base.xsd", text: schema("<xs:group name='g'><xs:sequence><xs:element name='a' type='xs:int'/></xs:sequence></xs:group><xs:element name='r'><xs:complexType><xs:group ref='r:g'/></xs:complexType></xs:element>", attributes: attributes) }
+  let nested = xsd.load(schema("<xs:redefine schemaLocation='base.xsd'><xs:group name='g'><xs:sequence><xs:element name='wrap'><xs:complexType><xs:group ref='r:g'/></xs:complexType></xs:element></xs:sequence></xs:group></xs:redefine>", attributes: attributes), others: [groups]).expect("it loads")
+  assert first(nested, "<r:r xmlns:r='urn:r'><wrap><a>1</a></wrap></r:r>") == "valid"
+  assert first(nested, "<r:r xmlns:r='urn:r'><a>1</a></r:r>").startsWith("/r:r/a: `<a>` isn't something `<r:r>` can hold here")
+}
+
+test "a document nested as deep as its reader lets it be" {
+  let loaded = xsd.load(schema("<xs:element name='n'><xs:complexType><xs:sequence><xs:element ref='n' minOccurs='0' maxOccurs='2'/></xs:sequence><xs:attribute name='d' type='xs:int'/></xs:complexType></xs:element>")).expect("it loads")
+  let nest = (depth: int, inside: string) => "${"<n d='1'>".repeat(depth)}${inside}${"</n>".repeat(depth)}"
+  assert first(loaded, nest(128, "")) == "valid"
+  assert first(loaded, nest(129, "")).startsWith("too large: line 1, column 1153: it's nested more than 128 deep")
+  assert first(loaded, nest(128, "text")).startsWith("/n/n/n/n")
+  let deep = loaded.parseBytes(nest(3000, "<n d='x'/>").toBytes(), maxDepth: 4000).err().expect("it's invalid")
+  if let invalid: xsd.Violations = deep {
+    assert invalid.problems.length == 1 && invalid.problems[0].why == "the attribute `d`: `x` isn't a whole number, as `12`" && invalid.problems[0].path.length == 3001 * 2 + 3
+  } else {
+    assert false
+  }
+}

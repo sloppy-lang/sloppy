@@ -1,0 +1,4 @@
+<!-- wrong: token-length: nothing left after collapsing, where exactly three characters are needed -->
+<root>
+  <token-length>   </token-length>
+</root>

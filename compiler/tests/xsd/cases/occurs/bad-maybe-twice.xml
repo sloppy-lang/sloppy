@@ -1,0 +1,2 @@
+<!-- wrong: the optional group occurs twice -->
+<maybe><first/><x/><y/><x/><y/><last/></maybe>

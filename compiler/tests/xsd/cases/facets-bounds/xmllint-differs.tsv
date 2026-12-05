@@ -1,0 +1,2 @@
+ok-time-zoned-ahead.xml	times are ordered as dateTimes on one arbitrary date (Datatypes 3.2.8), so 10:00:00+01:00 is 09:00:00Z, the lower bound; libxml2 calls every time with a non-zero offset greater than a bound that has Z
+ok-time-zoned-behind.xml	times are ordered as dateTimes on one arbitrary date (Datatypes 3.2.8), so 12:00:00-05:00 is 17:00:00Z, the upper bound; libxml2 calls every time with a non-zero offset greater than a bound that has Z

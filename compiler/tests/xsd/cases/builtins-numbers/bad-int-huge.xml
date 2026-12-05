@@ -1,0 +1,4 @@
+<!-- wrong: int: a sixty-digit number, which is an integer and far too large for 32 bits -->
+<root>
+  <int>123456789012345678901234567890123456789012345678901234567890</int>
+</root>

@@ -1,0 +1,10 @@
+fn main() {
+  let jobs: Channel<string> = Channel.bounded(10)
+  scope s {
+    s.spawn(() => {
+      for url in ["/a", "/b"] { jobs.send(url) }
+      jobs.close()
+    })
+    while let url = jobs.recv() { print(url) }
+  } // waits for its tasks; `return` or `try` out of it cancels them first
+}

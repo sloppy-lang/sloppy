@@ -1,0 +1,127 @@
+// Closures: captures, boxes, nesting and values that outlive their scope.
+mutable type Counter = { var count: int }
+
+fn adder(n: int): fn(int): int { return x => x + n }
+
+fn keeper(s: string): fn(): string { return () => s }
+
+fn compose(f: fn(int): int, g: fn(int): int): fn(int): int { return x => g(f(x)) }
+
+fn counting(): mutable fn(): int {
+  var n = 0
+  return () => {
+    n += 1
+    return n
+  }
+}
+
+fn applyTwice(f: mutable fn()) {
+  f()
+  f()
+}
+
+fn double(n: int): int { return n * 2 }
+
+fn signed(n: int, negative: bool): int { return if negative { -n } else { n } } // a `bool` parameter, which C promotes in a call it has no prototype for
+
+fn main() {
+  print("${adder(2)(3)}") // expect: 5
+  let k = keeper("kept")
+  print("${k()} ${k()}") // expect: kept kept
+  print("${compose(adder(1), double)(5)}") // expect: 12
+  let named: fn(int, bool): int = signed
+  print("${named(3, true)}") // expect: -3
+
+  let next = counting()
+  print("${next()} ${next()} ${next()}") // expect: 1 2 3
+  let other = counting()
+  print("${other()} ${next()}") // expect: 1 4
+
+  var total = 0
+  applyTwice(() => { total += 5 })
+  print("${total}") // expect: 10
+  total = 100
+  applyTwice(() => { total += 1 })
+  print("${total}") // expect: 102
+
+  var label = "a"
+  let change = () => { label = "${label}b" }
+  change()
+  change()
+  print(label) // expect: abb
+
+  let counter = Counter { count: 0 }
+  [1, 2, 3].forEach(n => counter.count += n)
+  print("${counter.count}") // expect: 6
+
+  let names = ["x", "yy", "zzz"]
+  print("${names.map(n => n.length)}") // expect: [1, 2, 3]
+  print("${names.filter(n => n.length > 1)}") // expect: ["yy", "zzz"]
+  print("${[1, 2, 3].fold(0, (sum, n) => sum + n)}") // expect: 6
+  print("${["bb", "a", "ccc"].sortedBy(s => s.length)}") // expect: ["a", "bb", "ccc"]
+  print("${[3, 1, 2].sortedBy(n => -n)}") // expect: [3, 2, 1]
+  print("${[1, 2, 3, 4].map(n => n * 2).filter(n => n > 2).take(2)}") // expect: [4, 6]
+
+  // A closure used as a value, and nested closures sharing a box.
+  let f = double
+  print("${[1, 2].map(f)}") // expect: [2, 4]
+  var shared = 1
+  let outerFn = () => {
+    let innerFn = () => { shared *= 3 }
+    innerFn()
+    innerFn()
+  }
+  outerFn()
+  print("${shared}") // expect: 9
+
+  // What a closure gives back can be written, and so can a trailing block's parameters' types.
+  let sum = (a: int, b: int): int => a + b
+  let shown = (n: int): string => {
+    if n < 0 { return "negative" }
+    "${n}"
+  }
+  let wider = (n: int): int? => n
+  print("${sum(2, 3)} ${shown(-1)} ${shown(4)} ${wider(5) ?? 0}") // expect: 5 negative 4 5
+  print("${twiceOf(3) { n: int => n + 1 }} ${pairOf() { a: int, b => a * b }}") // expect: 5 12
+
+  // A trailing block fills the last parameter that's a function, and positions go past it.
+  print("${labelled(2) { n => n * 10 }} ${labelled(2, label: "n") { n => n + 1 }}") // expect: =20 n3
+  // An optional function counts as one, so a `side: View?` after a `main: View` still gets the block, as it always did.
+  print("${laid(main: () => "m") { "side" }}") // expect: m|side
+
+  // A function by name converts what it returns, as a closure does: an `int` where an `int?` is wanted.
+  print("${debug(halved(8, half))} ${debug(listOfMaybes(maybe))}") // expect: Some(4) Some(1)
+}
+
+fn labelled(start: int, f: fn(int): int, label: string = "="): string {
+  return "${label}${f(start)}"
+}
+
+fn half(n: int): int {
+  return n / 2
+}
+
+fn halved(n: int, f: fn(int): int?): int? {
+  return f(n)
+}
+
+fn maybe(n: int): int {
+  return n
+}
+
+fn listOfMaybes(f: fn(int): int?): int? {
+  return f(1)
+}
+
+fn twiceOf(start: int, f: fn(int): int): int {
+  return f(f(start))
+}
+
+fn pairOf(f: fn(int, int): int): int {
+  return f(3, 4)
+}
+
+fn laid(main: fn(): string, side: (fn(): string)? = None): string {
+  let s = side ?? (() => "none")
+  return "${main()}|${s()}"
+}

@@ -1,0 +1,552 @@
+// tests/grpc against a real gRPC implementation, grpc-go, which tests/grpc/real has and test.sh builds when tests/grpc/real/deps.sh has
+// fetched it. `serve` answers cases/interop.proto as real/server/main.go does, for grpc-go's client and grpcurl to call, and says its ports as
+// `port N` and, given a certificate and key, `tls N`, with its BillingService answering gRPC-Web too for connect-go's client. `call` is the
+// client against grpc-go's server, given the ports it said.
+import std/fetch
+import std/grpc
+import std/http
+import std/time
+import std/time { Now }
+import std/collections { Map, SharedMap }
+import std/tasks { Atom, Cancel, catchPanic }
+import std/program
+
+pub let interop = grpc.service("cases/interop.proto")
+
+// What the handlers saw, for GetInvoice with a negative id to say: a slow call's fate, by its number. GetInvoice 4242 makes the health
+// check `flag` fail, and 4243 makes it pass again.
+type Billing: interop.BillingService = { seen: SharedMap<int, string>, flag: Atom<bool> }
+
+fn Billing.getInvoice(self, request: interop.GetInvoiceRequest, call: grpc.Call): Result<interop.Invoice, grpc.Failed | Error> {
+  if request.id == 404 { return Err(grpc.Failed { status: .NotFound, message: "no invoice 404" }) }
+  if request.id == 4242 || request.id == 4243 { self.flag.set(request.id == 4243) }
+  if request.id < 0 { return Ok(interop.Invoice { id: request.id, who: self.seen.get(-request.id) ?? "nothing" }) }
+  call.header("x-head", "from the head")
+  call.trailer("x-tail", "from the end")
+  let data = call.value("x-data-bin")
+  if let bin = data {
+    call.header("x-echo-bin", bin)
+    call.trailer("x-echo-bin", bin)
+  }
+  let left = if let time = call.left() { "${time.totalNanos()}" } else { "" }
+  return Ok(interop.Invoice { id: request.id, who: call.value("x-who") ?? "Ada", kind: .CARD, sawTimeout: left, note: data })
+}
+
+fn Billing.fail(self, request: interop.FailRequest, call: grpc.Call): Result<interop.Invoice, grpc.Failed | Error> {
+  call.header("x-head-meta", "here")
+  call.trailer("x-trailer-meta", "secret")
+  if let bin = call.value("x-data-bin") {
+    call.header("x-echo-bin", bin)
+    call.trailer("x-echo-bin", bin)
+  }
+  return match request.where {
+    "failed" => Err(grpc.Failed { status: grpc.Status.fromCode(request.status), message: request.message })
+    "error" => Err(Error("a detail the caller mustn't see"))
+    "panic" => panic("on purpose")
+    "late" => Err(grpc.Failed { status: .Cancelled, message: "cancelled by the handler itself" })
+    _ => Ok(interop.Invoice { who: "fine" })
+  }
+}
+
+// Sleeps as long as asked, saying under its number whether it got to the end or was stopped on the way.
+fn Billing.slow(self, request: interop.SlowRequest, call: grpc.Call): Result<interop.Invoice, grpc.Failed | Error> {
+  let seen = self.seen
+  let number = request.ms % 1000
+  seen.put(number, "started")
+  defer {
+    if seen.get(number) == Some("started") { seen.put(number, "stopped") }
+  }
+  sleep(Duration.millis(request.ms - number))
+  seen.put(number, "finished")
+  return Ok(interop.Invoice { who: "Ada" })
+}
+
+fn Billing.watch(self, request: interop.WatchRequest, out: grpc.Writer<interop.WatchReply>, call: grpc.Call): Result<void, grpc.Failed | Error> {
+  call.header("x-stream-head", "watching")
+  let count = if request.count < 0 { -request.count } else { request.count }
+  for n in 1..=count { out.send(interop.WatchReply { n }) }
+  call.trailer("x-stream-trailer", "done")
+  if request.count < 0 { return Err(grpc.Failed { status: .FailedPrecondition, message: "stopped after ${count}" }) }
+  return Ok()
+}
+
+fn Billing.collect(self, requests: grpc.Requests<interop.Chunk>, call: grpc.Call): Result<interop.Summary, grpc.Failed | Error> {
+  var count = 0
+  var sum = 0
+  while let chunk = try requests.next() {
+    count += 1
+    sum += chunk.n
+  }
+  call.trailer("x-sum", "${sum}")
+  return Ok(interop.Summary { count })
+}
+
+// Each note back as it comes. `stop` ends the call Aborted and `end` ends it well, both while the caller may still be writing, `size N` is
+// answered with N bytes, and one that starts with `#` isn't answered.
+fn Billing.chat(self, requests: grpc.Requests<interop.Note>, out: grpc.Writer<interop.Note>, call: grpc.Call): Result<void, grpc.Failed | Error> {
+  while let note = try requests.next() {
+    if note.text == "stop" { return Err(grpc.Failed { status: .Aborted, message: "told to stop" }) }
+    if note.text == "end" { return Ok() }
+    if note.text.startsWith("#") { continue }
+    if let (_, size) = note.text.splitOnce("size "), let n = size.toInt() {
+      out.send(interop.Note { text: "x".repeat(n) })
+      continue
+    }
+    if note.text.startsWith("slow") { sleep(Duration.millis(250)) }
+    out.send(interop.Note { text: "echo ${note.text}" })
+  }
+  return Ok()
+}
+
+// Each message back as it came, so the caller can compare the bytes.
+type Mirror: interop.Mirror = {}
+
+fn Mirror.scalars(self, request: interop.Scalars, call: grpc.Call): Result<interop.Scalars, grpc.Failed | Error> { return Ok(request) }
+
+fn Mirror.optionals(self, request: interop.Optionals, call: grpc.Call): Result<interop.Optionals, grpc.Failed | Error> { return Ok(request) }
+
+fn Mirror.repeateds(self, request: interop.Repeateds, call: grpc.Call): Result<interop.Repeateds, grpc.Failed | Error> { return Ok(request) }
+
+fn Mirror.wellKnown(self, request: interop.WellKnown, call: grpc.Call): Result<interop.WellKnown, grpc.Failed | Error> { return Ok(request) }
+
+fn Mirror.maps(self, request: interop.Maps, call: grpc.Call): Result<interop.Maps, grpc.Failed | Error> { return Ok(request) }
+
+fn Mirror.pick(self, request: interop.Pick, call: grpc.Call): Result<interop.Pick, grpc.Failed | Error> { return Ok(request) }
+
+fn Mirror.tree(self, request: interop.Tree, call: grpc.Call): Result<interop.Tree, grpc.Failed | Error> { return Ok(request) }
+
+fn Mirror.invoice(self, request: interop.Invoice, call: grpc.Call): Result<interop.Invoice, grpc.Failed | Error> { return Ok(request) }
+
+fn Mirror.keep(self, request: interop.Kept, call: grpc.Call): Result<interop.Kept, grpc.Failed | Error> { return Ok(request) }
+
+fn serve(args: List<string>): Result<void> {
+  let flag = Atom.new(true)
+  let app = http.app()
+    // gRPC-Web too, for connect-go's client in real/web, which also finds Mirror, mounted without it, refusing it.
+    .grpcWeb(interop.serveBillingService(Billing { seen: SharedMap.empty(), flag }))
+    .grpc(interop.serveMirror(Mirror {}))
+    .grpc(grpc.health(
+      checks: [http.check("db", () => Ok())],
+      services: [("billing.BillingService", [http.check("flag", () => if flag.get() { Ok() } else { Err(Error("turned off")) })]), ("live", [])],
+      every: Duration.millis(100),
+    ))
+    .grpc(grpc.reflection([interop.descriptors(), grpc.healthDescriptors()]))
+  scope s {
+    let plain = try app.http2().start(s, "127.0.0.1", 0)
+    print("port ${plain.port}")
+    if let cert = args.get(1), let key = args.get(2) {
+      let secure = try app.http2().start(s, "127.0.0.1", 0, tls: http.tlsFiles(cert, key))
+      print("tls ${secure.port}")
+    }
+    print("serving")
+    let _ = program.waitForStop()
+  }
+  return Ok()
+}
+
+alias Problem = Error | grpc.Failed | fetch.Failure
+
+fn failed<T>(result: Result<T, grpc.Failed>): grpc.Failed {
+  return match result {
+    Ok(_) => panic("the call should have failed")
+    Err(why) => why
+  }
+}
+
+fn has(metadata: grpc.Metadata, name: string, value: string): bool { return metadata.any(m => m[0] == name && m[1] == value) }
+
+// What a slow call came to on the server, asked until it's `want`.
+fn waitFor(api: interop.BillingServiceClient, number: int, want: string): bool {
+  for _ in 0..200 {
+    if let Ok(invoice) = api.getInvoice(interop.GetInvoiceRequest { id: -number }), invoice.who == want { return true }
+    sleep(Duration.millis(10))
+  }
+  return false
+}
+
+// Whether what's been made stays as it is for a while, as it does for a function that has been stopped.
+fn stays(made: Atom<int>): bool {
+  let before = made.get()
+  sleep(Duration.millis(300))
+  return made.get() == before
+}
+
+// What needs escaping in grpc-message: `%`, what isn't ASCII, and control characters.
+let SAID = "café 50% done ✓\ttab\nline"
+
+fn unary(api: interop.BillingServiceClient): Result<void, Problem> {
+  let invoice = try (api with { metadata: [("x-who", "Sloppy"), ("x-data-bin", "AAEC")] }).getInvoice(interop.GetInvoiceRequest { id: 7 })
+  assert invoice.id == 7 && invoice.who == "Sloppy" && invoice.kind == .CARD && invoice.sawTimeout == ""
+  assert invoice.note == Some("AAEC")
+  // A failure's metadata, and a success's for a caller that asks, with the -bin value coming back in both.
+  let echoed = failed((api with { metadata: [("x-data-bin", "AAEC/w")] }).fail(interop.FailRequest { status: 5, message: "m", where: "failed" }))
+  let all = echoed.headers.concat(echoed.trailers)
+  assert all.any(m => m[0] == "x-echo-bin" && (m[1] == "AAEC/w" || m[1] == "AAEC/w=="))
+  let got = grpc.Received {}
+  let _ = try (api with { metadata: [("x-data-bin", "AAEC/w")] }).getInvoice(interop.GetInvoiceRequest { id: 7 }, received: got)
+  assert has(got.headers, "x-head", "from the head") && has(got.trailers, "x-tail", "from the end")
+  assert got.trailers.any(m => m[0] == "x-echo-bin" && (m[1] == "AAEC/w" || m[1] == "AAEC/w=="))
+  let summed = grpc.Received {}
+  let summary = try api.collect(out => {
+    for n in 1..=4 { out.send(interop.Chunk { n }) }
+    return Ok()
+  }, received: summed)
+  assert summary.count == 4 && has(summed.trailers, "x-sum", "10")
+  return Ok()
+}
+
+fn statuses(conn: grpc.Connection, api: interop.BillingServiceClient): Result<void, Problem> {
+  for status in [3, 5, 7, 9, 16, 42] {
+    let chosen = failed(api.fail(interop.FailRequest { status, message: SAID, where: "failed" }))
+    assert chosen.status == grpc.Status.fromCode(status)
+    assert chosen.message == SAID
+    let all = chosen.headers.concat(chosen.trailers)
+    assert has(all, "x-head-meta", "here") && has(all, "x-trailer-meta", "secret")
+  }
+  let unmapped = failed(api.fail(interop.FailRequest { where: "error" }))
+  assert unmapped.status == .Unknown && unmapped.message == ""
+  assert (try api.fail(interop.FailRequest { where: "fine" })).who == "fine"
+  assert failed(api.fail(interop.FailRequest { where: "late" })).status == .Cancelled
+  // An rpc and a service the server hasn't got, which no generated client can call.
+  assert failed(grpc.unary(conn, "/billing.BillingService/Refund", Bytes(""), interop.Invoice.decode)).status == .Unimplemented
+  assert failed(grpc.unary(conn, "/billing.Nothing/Here", Bytes(""), interop.Invoice.decode)).status == .Unimplemented
+  return Ok()
+}
+
+fn deadlines(api: interop.BillingServiceClient): Result<void, Problem> {
+  let timed = try api.getInvoice(interop.GetInvoiceRequest { id: 8 }, cancel: Cancel.after(Duration.seconds(1)))
+  let left = timed.sawTimeout.toInt() ?? 0
+  assert left > 200000000 && left <= 1000000000
+  let started = Now.instant().epochMillis()
+  assert failed(api.slow(interop.SlowRequest { ms: 3011 }, cancel: Cancel.after(Duration.millis(400)))).status == .DeadlineExceeded
+  assert Now.instant().epochMillis() - started < 1500
+  assert waitFor(api, 11, "stopped")
+  let stop = Cancel.new()
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(400))
+      stop.cancel()
+    })
+    assert failed(api.slow(interop.SlowRequest { ms: 5012 }, cancel: stop)).status == .Cancelled
+  }
+  assert waitFor(api, 12, "stopped")
+  let _ = try api.slow(interop.SlowRequest { ms: 13 })
+  assert waitFor(api, 13, "finished")
+  return Ok()
+}
+
+fn streamedReplies(api: interop.BillingServiceClient): Result<void, Problem> {
+  let watch = try api.watch(interop.WatchRequest { count: 4 })
+  assert has(watch.headers(), "x-stream-head", "watching")
+  var got: List<int> = []
+  while let reply = try watch.next() { got = got.add(reply.n) }
+  assert got == [1, 2, 3, 4]
+  assert has(watch.trailers(), "x-stream-trailer", "done")
+  let many = try api.watch(interop.WatchRequest { count: 3000 })
+  var last = 0
+  while let reply = try many.next() {
+    assert reply.n == last + 1
+    last = reply.n
+  }
+  assert last == 3000
+  let failing = try api.watch(interop.WatchRequest { count: -2 })
+  assert (try failing.next())?.n == Some(1)
+  assert (try failing.next())?.n == Some(2)
+  let ended = failed(failing.next())
+  assert ended.status == .FailedPrecondition && ended.message == "stopped after 2"
+  let none = try api.watch(interop.WatchRequest { count: 0 })
+  assert (try none.next()) == None
+  // A head sent 300 ms before the first reply: the call returns with it, and the first reply is still to be waited for.
+  let early = try api.watch(interop.WatchRequest { count: 100003 })
+  assert has(early.headers(), "x-early", "yes")
+  let returned = Now.instant().epochMillis()
+  var count = 0
+  while let _ = try early.next() {
+    if count == 0 { assert Now.instant().epochMillis() - returned >= 50 }
+    count += 1
+  }
+  assert count == 3
+  return Ok()
+}
+
+fn streamedRequest(api: interop.BillingServiceClient): Result<void, Problem> {
+  let summary = try api.collect(out => {
+    for n in 1..=50 { out.send(interop.Chunk { n }) }
+    return Ok()
+  })
+  assert summary.count == 50
+  assert (try api.collect(out => Ok())).count == 0
+  return Ok()
+}
+
+fn bothWays(api: interop.BillingServiceClient): Result<void, Problem> {
+  let next: Channel<string> = Channel.bounded(1)
+  let rounds = try api.chat(out => {
+    while let text = next.recv() { out.send(interop.Note { text }) }
+    return Ok()
+  })
+  for n in 0..200 {
+    next.send("round ${n}")
+    assert (try rounds.next())?.text == Some("echo round ${n}")
+  }
+  next.close()
+  assert (try rounds.next()) == None
+  // The server ending the call while the writing would go on, with a failure and without one: the call ends as the server said, and the
+  // writing is stopped.
+  for (word, status) in [("stop", Some(grpc.Status.Aborted)), ("end", None)] {
+    let made = Atom.new(0)
+    let replies = try api.chat(out => {
+      out.send(interop.Note { text: "one" })
+      out.send(interop.Note { text: word })
+      for n in 0..100000 {
+        made.update(k => k + 1)
+        out.send(interop.Note { text: "more ${n}" })
+      }
+      return Ok()
+    })
+    assert (try replies.next())?.text == Some("echo one")
+    match replies.next() {
+      Ok(Some(note)) => panic("a reply after `${word}`: ${note.text}")
+      Ok(None) => { assert status == None }
+      Err(why) => { assert Some(why.status) == status }
+    }
+    assert made.get() < 100000 && stays(made)
+  }
+  return Ok()
+}
+
+fn sizes(api: interop.BillingServiceClient): Result<void, Problem> {
+  // A FailRequest of `where: "fine"` is 6 bytes and its message field 5 more than the text, so these are 4 MiB and one byte over.
+  let _ = try api.fail(interop.FailRequest { where: "fine", message: "m".repeat(4194293) })
+  assert failed(api.fail(interop.FailRequest { where: "fine", message: "m".repeat(4194294) })).status == .ResourceExhausted
+  // A reply of the connection's maxMessage, and one over it.
+  for (size, fits) in [(4194299, true), (4194300, false)] {
+    let replies = try api.chat(out => {
+      out.send(interop.Note { text: "size ${size}" })
+      return Ok()
+    })
+    match replies.next() {
+      Ok(Some(note)) => { assert fits && note.text.length == size }
+      Ok(None) => panic("no reply")
+      Err(why) => { assert !fits && why.status == .ResourceExhausted }
+    }
+  }
+  return Ok()
+}
+
+fn accepted(api: interop.BillingServiceClient): string { return (api.getInvoice(interop.GetInvoiceRequest { id: 9998 }) ?? interop.Invoice {}).who }
+
+// More calls at once than fetch has streams on one connection, so some wait their turn.
+fn many(api: interop.BillingServiceClient): Result<void, Problem> {
+  var calls: List<fn(): Result<interop.Invoice, grpc.Failed>> = []
+  for n in 0..300 { calls = calls.add(() => api.getInvoice(interop.GetInvoiceRequest { id: n + 1000 })) }
+  let invoices = try Task.all(calls)
+  for i, invoice in invoices { assert invoice.id == i + 1000 }
+  return Ok()
+}
+
+// A server that takes two streams at a time: twelve unary calls of a quarter of a second each at once are all answered, waiting their turn on one
+// connection, as grpc-go's client does. Calls that stream have no end in sight once their heads are in, and those go on another connection instead.
+fn limited(port: int): Result<void, Problem> {
+  let api = interop.BillingServiceClient { conn: grpc.connect("http://127.0.0.1:${port}") }
+  var calls: List<fn(): Result<interop.Invoice, grpc.Failed>> = []
+  for n in 0..12 { calls = calls.add(() => api.slow(interop.SlowRequest { ms: 250 + n })) }
+  let invoices = try Task.all(calls)
+  for invoice in invoices { assert invoice.who == "Ada" }
+  assert accepted(api) == "1"
+  return Ok()
+}
+
+// A server that sends GOAWAY to each connection after half a second and lets what's going finish: a long call carries on to its end, and
+// the calls after the GOAWAY go to a new connection.
+fn aged(port: int): Result<void, Problem> {
+  let api = interop.BillingServiceClient { conn: grpc.connect("http://127.0.0.1:${port}") }
+  let _ = try api.getInvoice(interop.GetInvoiceRequest { id: 1 })
+  scope s {
+    let long: Channel<Result<interop.Invoice, grpc.Failed>> = Channel.bounded(1)
+    s.spawn(() => long.send(api.slow(interop.SlowRequest { ms: 2021 })))
+    for _ in 0..15 {
+      sleep(Duration.millis(100))
+      let _ = try api.getInvoice(interop.GetInvoiceRequest { id: 2 })
+    }
+    assert (try (long.recv() ?? Err(grpc.Failed { status: .Unknown, message: "no answer" }))).who == "Ada"
+  }
+  assert (accepted(api).toInt() ?? 0) > 1
+  return Ok()
+}
+
+// A server that PINGs every second and gives up on a client that doesn't answer within one: a call of three seconds outlasts several.
+fn pings(port: int): Result<void, Problem> {
+  let api = interop.BillingServiceClient { conn: grpc.connect("http://127.0.0.1:${port}") }
+  let _ = try api.slow(interop.SlowRequest { ms: 3031 })
+  assert accepted(api) == "1"
+  return Ok()
+}
+
+// A server stopped gracefully with a call in hand, and another on its port: the call finishes, and the next goes to the new server.
+fn graceful(port: int): Result<void, Problem> {
+  let api = interop.BillingServiceClient { conn: grpc.connect("http://127.0.0.1:${port}") }
+  scope s {
+    let long: Channel<Result<interop.Invoice, grpc.Failed>> = Channel.bounded(1)
+    s.spawn(() => long.send(api.slow(interop.SlowRequest { ms: 1541 })))
+    sleep(Duration.millis(200))
+    assert (try api.getInvoice(interop.GetInvoiceRequest { id: 9999 })).who == "stopping"
+    sleep(Duration.millis(300))
+    assert (try api.getInvoice(interop.GetInvoiceRequest { id: 3 })).who == "second"
+    assert (try (long.recv() ?? Err(grpc.Failed { status: .Unknown, message: "no answer" }))).who == "first"
+  }
+  return Ok()
+}
+
+// Each message, sent to a mirror that reads it as grpc-go does and refuses it unless grpc-go writes the same bytes, and back as it was.
+fn mirrored(port: int): Result<void, Problem> {
+  let mirror = interop.MirrorClient { conn: grpc.connect("http://127.0.0.1:${port}") }
+  let when = time.Instant.fromEpochSeconds(1795869045).add(Duration.nanos(123456789))
+  for scalars in [
+    interop.Scalars {
+      aDouble: 3.25, aFloat: 1.5, aInt32: -7, aInt64: -9223372036854775807, aUint32: 4294967295, aUint64: 9223372036854775807, aSint32: -123456,
+      aSint64: -9223372036854775808, aFixed32: 4294967295, aFixed64: 9223372036854775807, aSfixed32: -2147483648, aSfixed64: -1, aBool: true,
+      aString: "héllo\u{0}there", aBytes: Bytes.of([0, 255, 7]).expect("bytes"), colour: .GREEN,
+    },
+    interop.Scalars { aDouble: -0.0, aFloat: -0.0 },
+    interop.Scalars {},
+    interop.Scalars { colour: .Unrecognized(-5) },
+  ] {
+    assert (try mirror.scalars(scalars)) == scalars
+  }
+  let zeros = interop.Optionals {
+    aDouble: Some(0.0), aFloat: Some(0.0), aInt32: Some(0), aInt64: Some(0), aUint32: Some(0), aUint64: Some(0), aSint32: Some(0), aSint64: Some(0),
+    aFixed32: Some(0), aFixed64: Some(0), aSfixed32: Some(0), aSfixed64: Some(0), aBool: Some(false), aString: Some(""), aBytes: Some(Bytes("")),
+    colour: Some(.COLOUR_UNSET),
+  }
+  assert (try mirror.optionals(zeros)) == zeros
+  let repeateds = interop.Repeateds {
+    aDouble: [1.0, -2.5], aFloat: [3.0], aInt32: [-1, 0, 1], aInt64: [9223372036854775807], aUint32: [4294967295], aUint64: [1, 2], aSint32: [-1, 1],
+    aSint64: [-2], aFixed32: [5], aFixed64: [6], aSfixed32: [-7], aSfixed64: [-8], aBool: [true, false], aString: ["a", ""],
+    aBytes: [Bytes.of([1]).expect("bytes"), Bytes("")], colour: [.RED, .GREEN], unpacked: [1, 2, 3], scalars: [interop.Scalars { aInt32: 1 }, interop.Scalars {}],
+    instants: [when, time.Instant.fromEpochNanos(0)], spans: [Duration.millis(-1500)], flags: [true, false],
+  }
+  assert (try mirror.repeateds(repeateds)) == repeateds
+  for known in [
+    interop.WellKnown {
+      instant: Some(when), span: Some(Duration.minutes(90).add(Duration.nanos(5))), aDouble: Some(2.5), aFloat: Some(-1.0), aInt64: Some(-9), aUint64: Some(9),
+      aInt32: Some(-3), aUint32: Some(3), aBool: Some(true), aString: Some("w"), aBytes: Some(Bytes.of([9]).expect("bytes")),
+    },
+    interop.WellKnown {
+      instant: Some(time.Instant.fromEpochNanos(0)), span: Some(Duration.nanos(0)), aDouble: Some(0.0), aFloat: Some(0.0), aInt64: Some(0), aUint64: Some(0),
+      aInt32: Some(0), aUint32: Some(0), aBool: Some(false), aString: Some(""), aBytes: Some(Bytes("")),
+    },
+    interop.WellKnown { instant: Some(time.Instant.fromEpochSeconds(-315619200).add(Duration.nanos(5))), span: Some(Duration.nanos(-1)) },
+  ] {
+    assert (try mirror.wellKnown(known)) == known
+  }
+  // In the order grpc-go writes a map's entries when asked to write the same bytes each time: by key.
+  let maps = interop.Maps {
+    names: Map.empty<string, string>().put("", "x").put("a", "1").put("b", ""),
+    weights: Map.empty<int, float>().put(-1, 0.5).put(0, 0.0).put(7, 1.0),
+    blobs: Map.empty<bool, Bytes>().put(false, Bytes("")).put(true, Bytes.of([1, 2]).expect("bytes")),
+    colours: Map.empty<int, interop.Colour>().put(1, .RED).put(2, .COLOUR_UNSET),
+    nested: Map.empty<string, interop.Scalars>().put("empty", interop.Scalars {}).put("n", interop.Scalars { aInt32: 4 }),
+    mixed: Map.empty<int, int>().put(-3, 3).put(4, 0),
+  }
+  assert (try mirror.maps(maps)) == maps
+  for choice in [
+    interop.PickChoice.ADouble(0.0),
+    interop.PickChoice.AString(""),
+    interop.PickChoice.Scalars(interop.Scalars {}),
+    interop.PickChoice.Instant(when),
+    interop.PickChoice.ASint32(-1),
+    interop.PickChoice.Colour(.COLOUR_UNSET),
+    interop.PickChoice.Span(Duration.seconds(-3)),
+  ] {
+    let pick = interop.Pick { choice: Some(choice) }
+    assert (try mirror.pick(pick)) == pick
+  }
+  let tree = interop.Tree {
+    label: "root",
+    parent: Some(interop.Tree { label: "up" }),
+    children: [interop.Tree { label: "a" }, interop.Tree {}],
+    named: Map.empty<string, interop.Tree>().put("x", interop.Tree { label: "y", children: [interop.Tree {}] }),
+  }
+  assert (try mirror.tree(tree)) == tree
+  let invoice = interop.Invoice {
+    id: 5, who: "w", lines: [interop.Line { description: "d", cents: -3, discount: -2, quantities: [1, -1] }], createdAt: Some(when),
+    grace: Some(Duration.seconds(1)), note: Some(""), totals: Map.empty<string, int>().put("a", 1).put("b", -1), kind: .CASH,
+    payment: Some(.Iban("NO93")),
+  }
+  assert (try mirror.invoice(invoice)) == invoice
+  return Ok()
+}
+
+fn overTls(port: int, cert: string): Result<void, Problem> {
+  let api = interop.BillingServiceClient { conn: grpc.connect("https://localhost:${port}", tls: fetch.caFile(cert)) }
+  assert (try api.getInvoice(interop.GetInvoiceRequest { id: 7 })).who == "Ada"
+  try streamedReplies(api)
+  try bothWays(api)
+  return Ok()
+}
+
+// Each check on a task of its own, beside the rest, each saying `ok NAME` or `FAIL NAME: why`.
+fn call(ports: Map<string, int>, cert: string?): int {
+  let port = (name: string) => ports.get(name) ?? 0
+  let main = grpc.connect("http://127.0.0.1:${port("main")}")
+  let api = interop.BillingServiceClient { conn: main }
+  var checks: List<(string, fn(): Result<void, Problem>)> = [
+    ("unary, with metadata both ways and -bin", () => unary(api)),
+    ("statuses, messages that need escaping, and what isn't there", () => statuses(main, api)),
+    ("a deadline reaching the handler, expiring, and a cancel", () => deadlines(api)),
+    ("replies that stream, and a head sent before them", () => streamedReplies(api)),
+    ("a request that streams", () => streamedRequest(api)),
+    ("both ways, and the server ending it while the client writes", () => bothWays(api)),
+    ("a message of the 4 MiB limit and one over it, each way", () => sizes(api)),
+    ("300 calls at once", () => many(api)),
+    ("a server that takes two streams at once", () => limited(port("limited"))),
+    ("GOAWAY to a connection that's too old, with a call going", () => aged(port("aged"))),
+    ("a server's keepalive PINGs answered", () => pings(port("pings"))),
+    ("a graceful stop with a call going, and a new server after it", () => graceful(port("graceful"))),
+    ("every shape of message, byte for byte", () => mirrored(port("mirror"))),
+  ]
+  if let file = cert { checks = checks.add(("over TLS", () => overTls(port("tls"), file))) }
+  let said: Channel<string> = Channel.bounded(checks.length)
+  scope s {
+    for (name, run) in checks {
+      s.spawn(() => {
+        let line = match catchPanic(() => run()) {
+          Ok(Ok(_)) => "ok ${name}"
+          Ok(Err(why)) => "FAIL ${name}: ${why}"
+          Err(panicked) => "FAIL ${name}: ${panicked.message()}"
+        }
+        said.send(line)
+      })
+    }
+  }
+  var failures = 0
+  for _ in checks {
+    let line = said.recv() ?? "FAIL a check said nothing"
+    if line.startsWith("FAIL") { failures += 1 }
+    print(line)
+  }
+  // Every check that asked the main server shared one connection, as grpc-go's client would, however many streams they had going.
+  let conns = accepted(api)
+  if conns != "1" {
+    failures += 1
+    print("FAIL the main server took ${conns} connections, not one")
+  }
+  print(if failures == 0 { "interop: Sloppy's client, every check passed" } else { "interop: Sloppy's client, ${failures} failed" })
+  return failures
+}
+
+fn main(args: List<string>): Result<void, Problem> {
+  if args.get(0) == Some("serve") { return serve(args) }
+  if args.get(0) == Some("call") {
+    // `call name=port ... [cert]`
+    var ports = Map.empty<string, int>()
+    var cert: string? = None
+    for arg in args.slice(1) {
+      if let (name, port) = arg.splitOnce("="), let n = port.toInt() { ports = ports.put(name, n) } else { cert = Some(arg) }
+    }
+    if call(ports, cert) > 0 { exit(1) }
+    return Ok()
+  }
+  return Err(Error("real.slop serve [cert key], or real.slop call name=port ... [cert]"))
+}

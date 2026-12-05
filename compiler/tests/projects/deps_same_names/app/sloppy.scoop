@@ -1,0 +1,3 @@
+// Both projects have a package called `util`, and each means its own. `theirs` is this project's name for the other.
+deps: { theirs: "../other" }
+source: "."

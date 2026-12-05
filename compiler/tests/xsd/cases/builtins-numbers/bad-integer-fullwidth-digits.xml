@@ -1,0 +1,4 @@
+<!-- wrong: integer: fullwidth digits, where only the ASCII digits 0 to 9 are taken -->
+<root>
+  <integer>&#xFF11;&#xFF12;</integer>
+</root>

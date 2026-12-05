@@ -1,0 +1,12 @@
+import std/tasks { TaskLocal }
+
+// With no tasks anywhere, it's the same, and the program doesn't link the scheduler for it.
+let NAME: TaskLocal<string> = TaskLocal { name: "name" }
+
+fn shown(): string { return NAME.get() ?? "none" }
+
+fn main() {
+  print(shown()) // expect: none
+  print(NAME.holding("a", () => NAME.holding("b", () => shown()))) // expect: b
+  print(shown()) // expect: none
+}

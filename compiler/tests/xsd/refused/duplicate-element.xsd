@@ -1,0 +1,5 @@
+<!-- Refused: Two global elements are called root. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" type="xs:string"/>
+  <xs:element name="root" type="xs:int"/>
+</xs:schema>

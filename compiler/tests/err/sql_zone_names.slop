@@ -1,0 +1,17 @@
+// A zone written in `at time zone` that `import std/time`'s list of zones hasn't got, or has in other letters, which the compiler built for WebAssembly
+// says too, as it has the list. tests/time/rules.expect has the help.
+import std/time { PlainDate }
+import std/sql { Db }
+
+schema {
+  create table orders (id int primary key, due_at timestamptz not null);
+}
+
+fn named(db: Db) {
+  let _ = db.sql { select due_at at time zone 'europe/oslo' as t from orders } // error: `'europe/oslo'` is written `'Europe/Oslo'` in the zone database
+  let _ = db.sql { select due_at at time zone 'Europe/Olso' as t from orders } // error: there's no time zone called `'Europe/Olso'`
+  let _ = db.sql { select due_at at time zone 'utc' as t from orders } // error: `'utc'` is written `'UTC'` in the zone database
+  let _ = db.sql { select due_at at time zone 'Europe/Oslo' as a, due_at at time zone 'America/Argentina/Buenos_Aires' as b, due_at at time zone 'Europe/Kyiv' as c from orders }
+}
+
+fn main() {}

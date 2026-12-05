@@ -1,0 +1,41 @@
+// Logging in with OpenID Connect: the authorization code flow with PKCE, for a server-side app, with `import std/oidc` and sessions in memory from `import std/session`.
+// README.md says how to run it, and what it relies on.
+import std/fetch
+import std/http { Request, Response }
+import std/oidc
+import std/session
+import std/env
+import std/format { Redacted }
+import std/io { stderr }
+
+// What this wants from the ID token. A session holds the name and nothing else.
+type Claims = { preferredUsername: string }
+
+fn home(logins: oidc.Logins<string>, req: Request): Response {
+  if let user = logins.user(req).ok() {
+    return http.page("<p>Hello, ${user}.</p><form method=post action=/logout><button>Log out</button></form>\n")
+  }
+  return http.page("<p><a href=/login>Log in</a></p>\n")
+}
+
+fn main(): Result<void> {
+  let issuer = env.get("ISSUER").expect("set ISSUER: see README.md")
+  // Discovery refuses an issuer without TLS, other than on loopback: see README.md.
+  let provider = try oidc.discover(fetch.client(tls: fetch.systemCerts()), issuer).context("discovery")
+  let server = try http.bind("127.0.0.1", env.get("PORT")?.toInt() ?? 8000)
+  let base = env.get("BASE_URL") ?? "http://127.0.0.1:${server.port}" // this app's address, used in the redirect URI
+  let lasts = Duration.seconds(env.get("SESSION_SECONDS")?.toInt() ?? 3600)
+  let client = oidc.client(
+    provider,
+    env.get("CLIENT_ID").expect("set CLIENT_ID: see README.md"),
+    "${base}/callback",
+    clientSecret: Some(Redacted.new(env.get("CLIENT_SECRET").expect("set CLIENT_SECRET: see README.md"))),
+  )
+  let logins = oidc.logins<Claims, string>(client, session.memory(), login => Ok(login.claims.preferredUsername), idle: lasts, absolute: lasts, persist: true)
+  stderr.print("listening on http://127.0.0.1:${server.port}")
+  // `/login`, `/callback`, `POST /logout` and `POST /backchannel-logout`.
+  logins.appRoutes(http.app().get("/", req => home(logins, req)))
+    .plainCookies(plain: !base.startsWith("https://"))
+    .serve(server)
+  return Ok()
+}

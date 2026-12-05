@@ -1,0 +1,44 @@
+import std/sql { Db, DbError, UniqueViolation }
+import std/env
+
+// Optimistic locking written by hand: a whole change beside `version = version + 1` in the same `set`, and the version that was read in
+// the `where`, so a change made against an old copy updates nothing and gives no row back. A change that sets nothing still moves the
+// version on, as an assignment that isn't from the change is always sent.
+schema {
+  create table version_users (id int primary key, name text not null, home jsonb, version int not null default 1);
+}
+
+type Home: Marshal = { city: string, street: string? }
+type User = { id: i32, name: string, home: Home? }
+type UpdateUser = changes User { name, home { city, street } }
+
+column version_users.home: Home
+
+fn update(db: Db, id: i32, seen: i32, patch: UpdateUser) {
+  return db.sql {
+    update version_users set ${patch}, version = version + 1
+    where id = ${id} and version = ${seen}
+    returning name, home, version
+  }
+}
+
+fn change(db: Db, id: i32, seen: i32, patch: UpdateUser): Result<string, DbError> {
+  return match try update(db, id, seen, patch) {
+    Some(row) => Ok("${row.name} ${row.home?.city ?? "-"} v${row.version}")
+    None => Ok("stale")
+  }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { drop table if exists version_users }
+  try db.sql { create table version_users (id int primary key, name text not null, home jsonb, version int not null default 1) }
+  try db.sql { insert into version_users (id, name) values (1, 'Ada') }
+  print(try change(db, 1, 1, UpdateUser { home: .Merge(UpdateUserHome { city: .Set("Oslo") }) })) // expect: Ada Oslo v2
+  print(try change(db, 1, 1, UpdateUser { name: .Set("Bo") })) // expect: stale
+  print(try change(db, 1, 2, UpdateUser { name: .Set("Ada L"), home: .Clear })) // expect: Ada L - v3
+  print(try change(db, 1, 3, UpdateUser {})) // expect: Ada L - v4
+  print(try change(db, 1, 3, UpdateUser {})) // expect: stale
+  print(try change(db, 9, 1, UpdateUser { name: .Set("nobody") })) // expect: stale
+  return Ok()
+}

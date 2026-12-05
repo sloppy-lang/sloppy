@@ -1,0 +1,34 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <!-- Large counts, nested: a matcher that unrolls them into states needs 100000 times 100000 of them. The documents are small. -->
+  <xs:element name="log">
+    <xs:complexType>
+      <xs:sequence minOccurs="1" maxOccurs="100000">
+        <xs:element name="batch" type="xs:string"/>
+        <xs:element name="entry" type="xs:string" minOccurs="2" maxOccurs="100000"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <!-- The same with nothing between the groups to say where one ends. -->
+  <xs:element name="flat">
+    <xs:complexType>
+      <xs:sequence minOccurs="1" maxOccurs="100000">
+        <xs:element name="entry" type="xs:string" minOccurs="1" maxOccurs="100000"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <!-- Three deep. -->
+  <xs:element name="cube">
+    <xs:complexType>
+      <xs:sequence maxOccurs="100000">
+        <xs:element name="x"/>
+        <xs:sequence maxOccurs="100000">
+          <xs:element name="y"/>
+          <xs:sequence minOccurs="0" maxOccurs="100000">
+            <xs:element name="z"/>
+            <xs:element name="w" minOccurs="0" maxOccurs="100000"/>
+          </xs:sequence>
+        </xs:sequence>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

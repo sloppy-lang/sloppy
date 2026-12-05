@@ -1,0 +1,228 @@
+// What tests/sse/test.sh talks to. It's told how many workers, and optionally a certificate and key, and it says its port.
+import std/html { Html }
+import std/http
+import std/json
+import std/tasks { Atom }
+import std/env
+import std/io { stdout }
+
+type Note: Marshal = { text: string }
+type RoomPath: Marshal = { room: string }
+type Asked: Marshal = { times: int }
+type Refused: http.HttpError = { why: string }
+fn Refused.status(self): http.Status { return .Forbidden }
+fn Refused.code(self): string { return "refused" }
+
+fn gateKeeper(req: http.Request): Result<string, Refused> {
+  let key = req.header("X-Key") else { return Err(Refused { why: "no key" }) }
+  return Ok(key)
+}
+
+fn roomFor(name: string): Result<string, Refused> {
+  if name == "missing" { return Err(Refused { why: "no such room" }) }
+  return Ok(name)
+}
+
+fn main(args: List<string>): Result<void> {
+  let workers = args.get(0)?.toInt() ?? 1
+  let tls = if let cert = args.get(1), let key = args.get(2) { Some(http.tlsFiles(cert, key)) } else { None }
+  let everyone = Atom.new(List.empty<Channel<string>>())
+  let handlers = Atom.new(0)
+  let finished = Atom.new(0)
+  let limits = http.defaultLimits()
+  let quick = limits with { readTimeout: Duration.millis(env.get("READ_TIMEOUT_MS")?.toInt() ?? limits.readTimeout.wholeMillis()) }
+  let server = try http.bind("127.0.0.1", 0, workers: workers, tls: tls)
+  print("port ${server.port}")
+  let kept: Channel<fn(string)> = Channel.bounded(1) // a `Channel` can't hold a stream, and a closure gets past that by being one no one can see into
+  let app = http.api()
+    .withLimits(quick)
+    .get("/count", _ => Ok("${handlers.get()} ${finished.get()} ${everyone.get().length}"))
+    .post("/say", req => {
+      let said = req.request.body()
+      // The one that's kept up gets it, and one that hasn't is told it's over, and finds out when it's read what it has.
+      everyone.update(all => all.filter(c => c.sendOrClose(said)))
+      return Ok("sent")
+    })
+    .eventStream("/subscribe", (req, stream) => {
+      handlers.update(n => n + 1)
+      defer finished.update(n => n + 1)
+      let mine: Channel<string> = Channel.bounded(4)
+      everyone.update(all => all.add(mine))
+      defer everyone.update(all => all.filter(c => c != mine))
+      stream.comment("subscribed")
+      while let said = mine.recv() { stream.send(said) }
+      return Ok()
+    })
+    .eventStream("/wire", (req, stream) => {
+      stream.send("one line")
+      stream.send("two\nlines", event: "note", id: "7")
+      stream.send("cr\rcrlf\r\nend")
+      stream.send("data: forged\n\nevent: forged")
+      stream.send("")
+      stream.send("trailing\n")
+      stream.comment("a comment\nevent: not-a-field")
+      stream.send(req.request.header("Last-Event-ID") ?? "no id", event: "seen")
+      stream.send(json.encode(Note { text: "héllo" }), event: "json")
+      return Ok()
+    })
+    .eventStream<Event = Note>("/notes", (req, stream) => {
+      stream.send(Note { text: "héllo" }, event: "note", id: "1")
+      stream.send(Note { text: "two\nlines" })
+      return Ok()
+    })
+    .eventStream<Event = Note | List<int> | string>("/either", (req, stream) => {
+      stream.send(Note { text: "one" })
+      stream.send([1, 2])
+      stream.send("as it is")
+      return Ok()
+    })
+    .eventStream<Event = Html>("/pieces", (req, stream) => {
+      stream.send(html.fragment("<li id=\"n-${1}\">${"a <b> & \"c\""}</li>"), event: "added")
+      stream.send(html.fragment("<p>two\nlines</p>"))
+      return Ok()
+    })
+    .eventStream("/bad-event", (req, stream) => {
+      stream.send("before")
+      stream.send("x", event: "line\nbreak")
+      stream.send("after")
+      return Ok()
+    })
+    .eventStream("/bad-id", (req, stream) => {
+      stream.send("before")
+      stream.send("x", id: "line\rbreak")
+      stream.send("after")
+      return Ok()
+    })
+    .eventStream("/panics", (req, stream) => {
+      stream.send("before")
+      panic("on purpose")
+    })
+    .eventStream("/panics-first", (req, stream) => {
+      panic("on purpose, with nothing sent")
+    })
+    .eventStream<Path = RoomPath>("/room/:room", (req, stream) => {
+      handlers.update(n => n + 1)
+      defer finished.update(n => n + 1)
+      let room = try roomFor(req.path.room)
+      stream.send("in ${room}")
+      return Ok()
+    })
+    .eventStream("/fails-plainly", (req, stream) => {
+      let _ = try "x".toInt().orErr(Error("that's no number"))
+      return Ok()
+    })
+    .eventStream("/fails-late", (req, stream) => {
+      stream.send("before")
+      let _ = try roomFor("missing")
+      stream.send("after")
+      return Ok()
+    })
+    .eventStream("/fails-after-a-comment", (req, stream) => {
+      stream.comment("started")
+      let _ = try roomFor("missing")
+      return Ok()
+    })
+    .eventStream("/quick", (req, stream) => {
+      stream.send("done")
+      return Ok()
+    })
+    .eventStream("/nothing", (req, stream) => Ok())
+    .eventStream("/flood", (req, stream) => {
+      handlers.update(n => n + 1)
+      defer finished.update(n => n + 1)
+      let filler = "x".repeat(10000)
+      while true { stream.send(filler) }
+    })
+    .eventStream("/idle", (req, stream) => {
+      handlers.update(n => n + 1)
+      defer finished.update(n => n + 1)
+      let never: Channel<int> = Channel.bounded(1)
+      let _ = never.recv()
+      return Ok()
+    })
+    .eventStream("/two-writers", (req, stream) => {
+      // More than the socket holds, so each has to wait in the middle of what it's sending, and that's when another could get in.
+      let filler = "y".repeat(1000000)
+      scope s {
+        for i in 0..4 {
+          s.spawn(() => {
+            for _ in 0..5 { stream.send(filler, event: "${i}") }
+          })
+        }
+      }
+      return Ok()
+    })
+    .eventStream("/heartbeats", (req, stream) => {
+      let never: Channel<int> = Channel.bounded(1)
+      for _ in 0..3 {
+        match never.recvWithin(Duration.millis(20)) {
+          .TimedOut => stream.comment("ping")
+          _ => {}
+        }
+      }
+      return Ok()
+    })
+    .eventStream("/keeps", (req, stream) => {
+      kept.send(text => stream.send(text))
+      stream.send("kept")
+      return Ok()
+    })
+    .get("/use-it", _ => {
+      let late = kept.recv() else { return Ok("nothing") }
+      late("too late")
+      return Ok("sent")
+    })
+    .eventStream<Path = RoomPath, Query = Asked>("/rooms/:room", (req, stream) => {
+      for i in 0..req.query.times { stream.send("${req.path.room} ${i}") }
+      return Ok()
+    })
+    .guard(gateKeeper)
+    .eventStream("/guarded", (req, stream) => {
+      stream.send("for ${req.ctx}")
+      return Ok()
+    })
+    .group("Grouped", prefix: "/group") { g => g
+      .eventStream("/stream", (req, stream) => {
+        stream.send("in a group, for ${req.ctx}")
+        return Ok()
+      })
+      .eventStream<Path = RoomPath>("/room/:room", (req, stream) => {
+        let room = try roomFor(req.path.room)
+        stream.send("in ${room}, in a group")
+        return Ok()
+      })
+    }
+  // A plain server's routes, and with no connection it's the head of it, without starting the handler.
+  let plain = http.app().eventStream("/plain/:name", (req, stream) => stream.send("plain ${req.param("name") ?? ""} ${handlers.get()}"))
+  let head = plain.handle(http.request("GET", "/plain/x"))
+  print("head ${head.status} ${head.sent().length}")
+  stdout.flush()
+  // From inside something with a connection, it's still nothing to do with that connection.
+  let typed = http.api().eventStream("/streamed", (req, stream) => {
+    handlers.update(n => n + 1)
+    stream.send("sent somewhere it shouldn't be")
+    return Ok()
+  }).app
+  let versioned = http.api()
+    .versions(["1", "2"], resolve: [http.byHeader("X-Version")], defaultVersion: "1")
+    .eventStream("/versioned", (req, stream) => {
+      stream.send("the first")
+      return Ok()
+    })
+    .eventStream("/versioned", (req, stream) => {
+      stream.send("the second")
+      return Ok()
+    })
+    .since("2")
+  app.app
+    .get("/plain/:name", plain.routes[0].handler)
+    .get("/handled", _ => {
+      let answer = typed.handle(http.request("GET", "/streamed"))
+      let plainAnswer = plain.handle(http.request("GET", "/plain/x"))
+      return "handled ${answer.status} ${answer.header("X", "y").headers == plainAnswer.header("X", "y").headers}"
+    })
+    .get("/versioned", versioned.app.routes[0].handler)
+    .serve(server)
+  print("finished ${finished.get()} of ${handlers.get()}")
+  return Ok()
+}

@@ -1,0 +1,52 @@
+import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation }
+
+// `update ... from` takes a change as a plain `update` does: only what's set is sent, and nothing set is no `update`, which with a
+// `returning` is a `select` of the same rows, joined to the same tables.
+schema sqlite {
+  create table teams (id integer primary key, name text not null);
+  create table users (id integer primary key, name text not null, nick text, team integer references teams (id));
+  create table writes (id integer primary key, what text not null);
+  create trigger name_written after update of name on users begin insert into writes (what) values ('name'); end;
+  create trigger nick_written after update of nick on users begin insert into writes (what) values ('nick'); end;
+}
+
+type User = { id: int, name: string, nick: string? }
+type UpdateUser = changes User { name, nick }
+
+fn nickname(db: Db, team: string, patch: UpdateUser) {
+  return db.sql { update users set nick = ${patch.nick} from teams where teams.id = users.team and teams.name = ${team} }
+}
+
+// SQLite's `returning` can't name an alias of the table, so this doesn't give it one.
+fn update(db: Db, team: string, patch: UpdateUser) {
+  return db.sql {
+    update users set ${patch}
+    from teams t
+    where t.id = users.team and t.name = ${team}
+    returning users.name, users.nick
+  }
+}
+
+fn writes(db: Db): Result<string, DbError> {
+  let rows = try db.sql { select what from writes order by id }
+  try db.sql { delete from writes }
+  return Ok("[${rows.join(",")}]")
+}
+
+fn main(): Result<void, UniqueViolation | ForeignKeyViolation | DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into teams (id, name) values (1, 'red'), (2, 'blue') }
+  try db.sql { insert into users (name, team) values ('Ada', 1), ('Bo', 2), ('Cy', 2) }
+  print("${try nickname(db, "red", UpdateUser { nick: .Set(Some("A")) })} ${try writes(db)}") // expect: 1 [nick]
+  print("${try nickname(db, "red", UpdateUser {})} ${try writes(db)}") // expect: 0 []
+  print("${try nickname(db, "red", UpdateUser { name: .Set("ignored") })} ${try writes(db)}") // expect: 0 []
+  print(debug(try update(db, "blue", UpdateUser { nick: .Set(Some("B")) }))) // expect: [{ name: "Bo", nick: Some("B") }, { name: "Cy", nick: Some("B") }]
+  print(try writes(db)) // expect: [nick,nick]
+  print(debug(try update(db, "blue", UpdateUser { name: .Set("Bee"), nick: .Set(None) }))) // expect: [{ name: "Bee", nick: None }, { name: "Bee", nick: None }]
+  print(try writes(db)) // expect: [nick,name,nick,name]
+  print(debug(try update(db, "red", UpdateUser {}))) // expect: [{ name: "Ada", nick: Some("A") }]
+  print(debug(try update(db, "green", UpdateUser {}))) // expect: []
+  print(try writes(db)) // expect: []
+  return Ok()
+}

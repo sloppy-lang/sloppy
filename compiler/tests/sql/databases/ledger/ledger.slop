@@ -1,0 +1,15 @@
+import std/sql { DbError }
+
+// A database named in public, on PostgreSQL, which the program runs its own queries on, with an enum of this schema's.
+pub schema Ledger {
+  create type db_ledger_kind as enum ('credit', 'debit');
+  create table db_ledger (id bigserial primary key, amount int8 not null, kind db_ledger_kind not null);
+}
+
+pub fn reset(db: Ledger): Result<void, DbError> {
+  try db.sql { drop table if exists db_ledger }
+  try db.sql { drop type if exists db_ledger_kind }
+  try db.sql { create type db_ledger_kind as enum ('credit', 'debit') }
+  try db.sql { create table db_ledger (id bigserial primary key, amount int8 not null, kind db_ledger_kind not null) }
+  return Ok()
+}

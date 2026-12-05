@@ -1,0 +1,144 @@
+// `import std/watch`. Everything's done before `next` is called, so what the system has queued is what comes back, and nothing here depends on how fast anything runs.
+import std/process
+import std/resilience { withTimeout }
+import std/watch
+import std/fs
+
+fn shown(root: string, changes: List<watch.Change>): string {
+  return changes.map(c => "${c.kind} ${c.path.stripPrefix("${root}/") ?? c.path}${if c.isDir { "/" } else { "" }}").sortedBy(line => line).join(", ")
+}
+
+fn write(path: string) { fs.writeText(path, "x").expect("writable") }
+
+fn exercise(what: string, root: string, poll: Duration?): Result<void> {
+  print(what)
+  let dir = "${root}/${what}"
+  try fs.mkdir("${dir}/sub")
+  try fs.mkdir("${dir}/.git")
+  write("${dir}/old")
+  write("${dir}/sub/deep")
+  write("${dir}/renamed")
+  let w = try watch.open(dir, enter: d => !d.endsWith("/.git"), poll: poll)
+  sleep(Duration.millis(20)) // so a file written again has another modification time, which is all that looking has to go on
+
+  write("${dir}/new")
+  print(shown(dir, w.next()))
+
+  write("${dir}/old")
+  print(shown(dir, w.next()))
+
+  try fs.remove("${dir}/new")
+  print(shown(dir, w.next()))
+
+  write("${dir}/sub/deep")
+  write("${dir}/sub/more")
+  print(shown(dir, w.next()))
+
+  try fs.mkdir("${dir}/made/inner")
+  write("${dir}/made/inner/file")
+  print(shown(dir, w.next()))
+  write("${dir}/made/inner/later") // it's being watched now
+  print(shown(dir, w.next()))
+
+  // Nothing here should be mentioned, so the file after them is all there is.
+  write("${dir}/.git/ignored")
+  try fs.mkdir("${dir}/.git/also")
+  write("${dir}/seen")
+  print(shown(dir, w.next()))
+
+  // Made and gone again is nothing, in one look or one burst.
+  write("${dir}/temporary")
+  try fs.remove("${dir}/temporary")
+  write("${dir}/after")
+  print(shown(dir, w.next()))
+
+  // Saved by renaming over it.
+  write("${dir}/renamed.tmp")
+  try fs.rename("${dir}/renamed.tmp", "${dir}/renamed")
+  print(shown(dir, w.next()))
+
+  try fs.rename("${dir}/made", "${dir}/moved")
+  print(shown(dir, w.next()))
+  write("${dir}/moved/inner/still")
+  print(shown(dir, w.next()))
+  return Ok()
+}
+
+fn main(): Result<void> {
+  let root = "/tmp/sloppy-watch-test-${try process.text(["sh", "-c", "echo $PPID"])}"
+  try fs.mkdir(root)
+  try exercise("told", root, None)
+  try exercise("looked", root, Duration.millis(10))
+
+  // One file, and only that one, however it's saved.
+  let config = "${root}/config"
+  let other = "${root}/other"
+  write(config)
+  let one = try watch.open(config)
+  write(other)
+  write(config)
+  print(shown(root, one.next()))
+  write("${config}.tmp")
+  try fs.rename("${config}.tmp", config)
+  print(shown(root, one.next()))
+
+  // Cancelling one waiting ends it.
+  let quiet = "${root}/quiet"
+  try fs.mkdir(quiet)
+  let timedOut = withTimeout(Duration.millis(30), () => {
+    let idle = watch.open(quiet).expect("there")
+    return idle.next().length
+  })
+  print("waiting, cancelled: ${timedOut.isErr()}")
+
+  // And other tasks go on while one waits.
+  let wake = "${root}/wake"
+  try fs.mkdir(wake)
+  let w = try watch.open(wake)
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(10))
+      fs.writeText("${wake}/file", "").expect("writable")
+    })
+    print(shown(wake, w.next()))
+  }
+
+  match watch.open("${root}/nothing") {
+    Ok(_) => print("opened nothing")
+    Err(e) => print(e.message().replace(root, "root"))
+  }
+  let _ = try process.run(["rm", "-rf", root])
+  print("done")
+  return Ok()
+}
+
+// expect: told
+// expect: Created new
+// expect: Changed old
+// expect: Removed new
+// expect: Changed sub/deep, Created sub/more
+// expect: Created made/, Created made/inner/, Created made/inner/file
+// expect: Created made/inner/later
+// expect: Created seen
+// expect: Created after
+// expect: Changed renamed
+// expect: Created moved/, Created moved/inner/, Created moved/inner/file, Created moved/inner/later, Removed made/
+// expect: Created moved/inner/still
+// expect: looked
+// expect: Created new
+// expect: Changed old
+// expect: Removed new
+// expect: Changed sub/deep, Created sub/more
+// expect: Created made/, Created made/inner/, Created made/inner/file
+// expect: Created made/inner/later
+// expect: Created seen
+// expect: Created after
+// expect: Changed renamed
+// expect: Created moved/, Created moved/inner/, Created moved/inner/file, Created moved/inner/later, Removed made/, Removed made/inner/, Removed made/inner/file, Removed made/inner/later
+// expect: Created moved/inner/still
+// expect: Changed config
+// expect: Changed config
+// expect: waiting, cancelled: true
+// expect: Created file
+// expect: can't watch `root/nothing`, which isn't a file or a directory
+// expect: done

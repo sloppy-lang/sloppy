@@ -1,0 +1,46 @@
+---
+// A page of docs: the menu, by group, with the open page marked, the page and the pages before and after it in the menu, and on the right
+// its headings, with what's on screen marked. `at` is the page's place in the menu, and `headings` are the page's, as Astro found them.
+import type { MarkdownHeading } from "astro";
+import Base from "./Base.astro";
+import Toc, { type Part } from "../components/Toc.astro";
+import { menu } from "../menu";
+
+const { title, at, headings = [] } = Astro.props as { title: string; at: string; headings?: MarkdownHeading[] };
+const groups = await menu();
+const inOrder = groups.flatMap(group => group.pages);
+const here = inOrder.findIndex(page => page.href === at);
+const previous = inOrder[here - 1];
+const next = inOrder[here + 1];
+// Each `##`, with the `###`s under it.
+const toc: Part[] = [];
+for (const heading of headings) {
+  const link = { href: `#${heading.slug}`, text: heading.text };
+  if (heading.depth === 2 || (heading.depth === 3 && toc.length === 0)) toc.push({ ...link, items: [] });
+  else if (heading.depth === 3) toc.at(-1)!.items.push(link);
+}
+---
+
+<Base title={title}>
+  <div class="reading docs">
+    <nav>
+      {
+        groups.map(group => (
+          <div>
+            <b>{group.name}</b>
+            {group.pages.map(page => <a href={page.href} aria-current={page.href === at ? "page" : undefined}>{page.title}</a>)}
+          </div>
+        ))
+      }
+    </nav>
+    <article>
+      <h1>{title}</h1>
+      <slot />
+      <div class="turn">
+        {previous && <a href={previous.href}>← {previous.title}</a>}
+        {next && <a class="next" href={next.href}>{next.title} →</a>}
+      </div>
+    </article>
+    <Toc parts={toc} label={`In ${title}`} />
+  </div>
+</Base>

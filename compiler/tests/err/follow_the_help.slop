@@ -1,0 +1,80 @@
+// Mistakes whose help is what to write, and what's written that way checks: each is beside the form it points at, which gets no error.
+
+type U = { age: int }
+type Shape = | Dot | Rect { w: float, h: float }
+interface Bump { fn bump(self): int }
+type Plain: Bump = { n: int }
+fn Plain.bump(self): int { return self.n }
+type Holds = { xs: MutList<int> }
+fn Holds.bump(self): int { return self.xs.length }
+
+fn pick(flag: bool, x: int): int { return if flag { x } else { 0 } }
+fn each(xs: List<int>, f: mutable fn(int)) { for x in xs { f(x) } }
+fn mayFail(): Result<int> { return Ok(1) }
+fn compute(): int { return 4 }
+
+fn optionals(nested: Option<U?>): int? {
+  let _ = nested?.age // error `age`: `(nested ?? None)?.age` opens both.
+  return (nested ?? None)?.age
+}
+
+fn widen(s: Shape): Shape {
+  let _ = s with { w: 10.0 } // error: Ask which it is with `match s { v: Shape.Rect => v with { ... } ... }`
+  return match s {
+    v: Shape.Rect => v with { w: 10.0 }
+    _ => s
+  }
+}
+
+fn arguments(): int {
+  let _ = pick(flag: true, 5) // error: Write `pick(flag: true, x: 5)`.
+  return pick(flag: true, x: 5)
+}
+
+fn characters(c: Char, bytes: Bytes): bool {
+  let _ = c.code() == 'é' // error: `c.code()` is a number in Unicode, so compare the characters, `c == 'é'`, or with its number, `0xE9`.
+  let _ = bytes[0] // error: Use `.at(i)` for the byte at `i`
+  return c == 'é' || c.code() == 0xE9 || bytes.at(0) == 1
+}
+
+fn find(xs: List<int>): int {
+  each(xs) { x =>
+    if x > 2 { return x } // error: `return` here leaves only the closure, not the function it's in.
+  }
+  for x in xs { if x > 2 { return x } }
+  return -1
+}
+
+fn tasks() {
+  scope s {
+    s.spawn(() => compute()) // error: What this closure is given to expects nothing back.
+    s.spawn(() => {
+      let x = try mayFail() // error: `try` needs to return an error on failure, but this closure is expected to return nothing
+      print("${x}")
+    })
+    s.spawn(() => {
+      if let Ok(x) = mayFail() { print("${x}") }
+    })
+  }
+}
+
+fn ranges(): int {
+  let _ = Range { from: 1, to: 3 } // error: Write `from..to`, which stops before `to`, or `from..=to`, as in `1..=3`.
+  return (1..=3).length
+}
+
+fn values(xs: List<int>) {
+  let _: void = xs // error: expected `void`, but this is `List<int>`
+}
+
+fn chosen(n: int): Bump {
+  let xs = MutList.empty<int>()
+  let b: Bump = if n > 0 { Plain { n: n } } else { Holds { xs: xs } } // error `Holds { xs: xs }`: `Holds` doesn't implement `Bump`
+  return b
+}
+
+test "fails on purpose" {
+  return Err(Error("why")) // error: To fail it, use `assert`, `try` or `panic("why")`.
+}
+
+fn main() {}

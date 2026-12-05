@@ -1,0 +1,4 @@
+<!-- wrong: simple has an attribute, and a simple type takes none -->
+<root>
+  <simple x="1">text</simple>
+</root>

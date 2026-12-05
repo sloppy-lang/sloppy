@@ -1,0 +1,24 @@
+import std/sql { Db, UniqueViolation, DbError }
+import std/env
+
+// A directory is one program: the schema's path is relative to it, and queries in any file see that schema.
+schema "db"
+
+fn run(db: Db): Result<void, UniqueViolation | DbError> {
+  try db.sql { drop table if exists split_notes }
+  try db.sql { create table split_notes (id int primary key, body text not null) }
+  let _ = try addNote(db, 1, "hello")
+  print(try noteBody(db, 1) ?? "missing") // expect: hello
+  return Ok()
+}
+
+fn main() {
+  let db = match Db.connect(env.get("DATABASE_URL") ?? "") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match run(db) {
+    Ok(_) => print("done") // expect: done
+    Err(_) => panic("the query failed")
+  }
+}

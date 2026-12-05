@@ -1,0 +1,5 @@
+<!-- wrong: some: only whitespace, which is no items, where at least one is needed -->
+<root>
+  <some>  
+ </some>
+</root>

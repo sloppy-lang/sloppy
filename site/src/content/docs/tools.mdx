@@ -1,0 +1,193 @@
+---
+title: Tools
+group: Start
+order: 3
+---
+
+There's one binary, `sloppy`, and everything is a subcommand of it. This page has the ones for every day first, and then the ones for editors and debuggers.
+
+A path is a `.slop` file, or a directory whose files are one program. `sloppy help test`, or `sloppy test --help`, says what a command does, with a line for each of its flags. The examples use `books.slop` from [Queries](/docs/queries).
+
+## Check, run, test
+
+```sh
+sloppy check books.slop
+sloppy run books.slop a b
+sloppy test books.slop
+```
+
+`check` does everything but run the C compiler, and prints nothing when all's well. An error has a `help` line under it that usually says what to write. `sloppy fix` makes the changes those lines suggest, and says what's left. `sloppy fix --only CODE` applies only the fixes for errors with that code.
+
+Code can nest at most 256 levels deep, and a chain of operators, `.`, calls and `else if` can be at most 1,000 links long. Past that the compiler reports one error and stops reading the file.
+
+`run` compiles and runs, passing whatever follows the path as the program's arguments. It sets `$SLOPPY` to the compiler's own path for the program, unless it's already set. `test` runs the file's `test` blocks, or with no path, those of every package in the project. [Running tests](/docs/running-tests) has its flags.
+
+```sh
+sloppy run --watch books.slop
+sloppy test --watch
+```
+
+`--watch` runs again each time a file changes. For `run` that's a new process, keeping nothing from the last but a server's port. A change that doesn't compile leaves what was running alone.
+
+- It rebuilds when a `.slop` file, `sloppy.scoop`, a `link`ed C file or what it `#include`s, or an SQL schema or migration changes. Files the program reads when it runs, and hidden files, don't count.
+- It waits for 50 ms without changes before building, and prints its own lines, starting `[watch]`, on stderr.
+- To replace a program it sends SIGTERM to its process group, then SIGKILL after 7 seconds. A program that exits waits for the next change, whatever its exit code.
+- Only a server built on `std/http` keeps its socket across restarts. Port 0 stays the same port from one run to the next. If no run asks for a socket within 5 seconds, or the program ends by itself, the socket is closed and clients are refused.
+- It uses `inotify` on Linux. Elsewhere, or where inotify can't watch, it looks every 250 ms. `SLOPPY_WATCH_POLL=1` asks for looking.
+
+## Build
+
+```sh
+sloppy build books.slop
+sloppy build --release -o shelf books.slop
+```
+
+`build` only compiles, to `./books` here, or to `-o` if given. `--release` is `-O2`, stripped, with unreachable code left out. Without it a build is `-O0`, like `run`. `--release -g` keeps symbols and full debug information.
+
+`--sanitize` on `build`, `run` and `test` builds with AddressSanitizer and UBSan, and doesn't work on musl. `sloppy run --tsan` builds with ThreadSanitizer, for code on several cores. `sloppy emit-c FILE` prints the generated C, and `sloppy emit-c --tests FILE` the C of the test program.
+
+`sloppy loops books.slop` builds as `--release` does, and reports which loops the C compiler vectorized, and why it didn't vectorize the others. It needs clang, and takes as long as a cold `--release` build. `--std` adds the standard library's own loops, `--machine` gives one tab-separated line per finding, and `SLOPPY_LOOPS_KEEP=1` keeps the generated C, the remarks and the program, and says where they are.
+
+## Format and lint
+
+```sh
+sloppy fmt books.slop
+sloppy fmt --check
+sloppy lint books.slop
+```
+
+`fmt` has one style and no options. It changes spaces and indentation, and doesn't wrap a long line or join two short ones. With no path it's the whole project, and `--check` only lists what it would change. A `.feature` file is formatted too: each thing two spaces in from what it's under, and a table's columns lined up. `sloppy fmt -` formats stdin to stdout.
+
+The checker has no warnings. `lint` is for the rest: code that checks but most likely isn't meant.
+
+```text
+bad.slop:1:8: lint: nothing in this file uses `time`
+  import std/time
+         ^^^^^^^^
+  help: Take the import out.
+
+bad.slop:4:7: lint: `n` is a `var`, and nothing gives it another value
+    var n = 1
+        ^
+  help: Write `let`.
+
+2 things to look at
+```
+
+It exits with 1 if it found anything. There's no way to silence a rule. The rules are `unused-import`, `unused`, `unreachable`, `var-never-changed`, `self-assign`, `same-operands`, `same-condition`, `same-branches`, `constant-condition`, `bool-compare`, `double-not`, `rule-self`, `rule-own-member`, `loop-once`, `empty-if`, `atom-get-set` and `route-never-runs`.
+
+## What's there to use
+
+```sh
+sloppy reference
+sloppy doc
+sloppy doc time
+sloppy doc string.slice
+```
+
+The compiler holds its own documentation. `reference` is [the language on one page](/docs/reference), `doc` lists the libraries and the project's own packages, and `doc NAME` shows a package or one thing in it:
+
+```text
+fn string.slice(self, from: int, to: int? = None): string
+  by byte offsets, to the end by default; panics in the middle of a character
+  prelude.slop:148
+```
+
+The [library](/library) pages on this site are generated from what `doc` prints.
+
+## The cache
+
+A build keeps what it made in `$XDG_CACHE_HOME/sloppy`, or `~/.cache/sloppy`, which is what makes building a program again quick. What nothing has used for 14 days is removed by itself. `sloppy clean` empties the cache now, except for what a build that's running is using.
+
+## An editor
+
+`editors/vscode` in the repository is an extension for VS Code. It isn't on a marketplace, so install it from there:
+
+```sh
+cd editors/vscode
+npm install
+npx @vscode/vsce package --skip-license
+code --install-extension sloppy-0.0.1.vsix
+```
+
+It highlights, and gets the rest from `sloppy lsp`: errors as you type, lint as warnings, go to definition, references, rename, hover, completion and formatting. F5 on a `.slop` file starts the debugger, which needs gdb 14 or newer.
+
+`sloppy lsp` speaks the Language Server Protocol on stdin and stdout, so another editor that speaks it can use it too. In Neovim:
+
+```lua
+vim.filetype.add({ extension = { slop = "sloppy" } })
+vim.api.nvim_create_autocmd("FileType", {
+  pattern = "sloppy",
+  callback = function(args)
+    vim.lsp.start({ name = "sloppy", cmd = { "sloppy", "lsp" }, root_dir = vim.fs.root(args.buf, "sloppy.scoop") })
+  end,
+})
+```
+
+Adding the `cucumber` file type to the pattern lets a `.feature` line go to its step.
+
+`sloppy lsp` has no signature help, folding ranges or semantic tokens. It doesn't complete a call's parameter names, and it answers `null` for an `untitled:` buffer, which has no path. Positions are UTF-16.
+
+## A debugger
+
+```sh
+sloppy debug books.slop
+sloppy build -g -o books books.slop
+```
+
+`debug` builds with `-g` and starts gdb on the program. The second line only builds, for a debugger started some other way. Stepping follows the lines of the `.slop` file, and values are shown as the language writes them:
+
+```text
+(gdb) break books.slop:23
+(gdb) run
+Breakpoint 1, fn_72832787_f_main () at books.slop:23
+23	    print("${row.title}, ${row.year ?? 0}")
+(gdb) print row
+$1 = { title: string, year: int? } { title: "Emma", year: Some(1815) }
+(gdb) print rows
+$2 = <moved, or not set yet>
+```
+
+The function's name there is its name in the generated C. lldb gets the lines and the names, but shows values as C has them.
+
+The libraries and the runtime have no debugging information, so `step` goes over them. There's no list of waiting tasks.
+
+- `sloppy debug --pid PID` attaches gdb to a running program built with `-g`. Linux only allows that when `kernel.yama.ptrace_scope` is 0, which `sudo sysctl kernel.yama.ptrace_scope=0` sets until the next boot.
+- To debug on another machine, run the `-g` build there under `gdbserver :2345 ./app`, or `gdbserver --attach :2345 PID`. Then run `sloppy debug --remote host:2345 ./app` here, with the same build. If the source is in another place there, use gdb's `set substitute-path`. Anyone who can reach the port can connect, so bind it to localhost and use an SSH tunnel.
+- The value printers come from a script inside the program, which gdb only runs for a trusted file. `sloppy debug` handles that. When starting gdb by hand, add `add-auto-load-safe-path` for the program to `~/.config/gdb/gdbinit`, or pass it with `gdb -iex "add-auto-load-safe-path ./app" ./app`.
+- `SLOPPY_DEBUGGER` sets the debugger `sloppy debug` starts, or gdb with extra arguments, as `SLOPPY_DEBUGGER="gdb -tui"`.
+- `SLOPPY_BACKTRACE=1` prints the chain of callers by name after a panic. It needs symbols (`-g`, or `--release -g`), glibc and `addr2line`, and doesn't give the line of each call. It isn't there on macOS.
+
+## Questions about a place
+
+```sh
+sloppy hover books.slop:18:7
+sloppy rename books.slop:18:7 shelf
+```
+
+Each takes a file, a line and a column, counted from 1. `hover` says what's there:
+
+```text
+hover	local	rows	let rows: List<{ title: string, year: int? }>
+```
+
+`rename` prints every edit the new name needs across the whole project, with each file's full path. It writes nothing: the edits are for an editor to make. It rejects a rename that would clash with something, or change how a value is encoded.
+
+```text
+rename	rows	shelf	2	1
+/home/me/books.slop:18:7: edit	4	shelf
+/home/me/books.slop:22:14: edit	4	shelf
+```
+
+`definition`, `references` and `complete` work the same way. Their output is meant more for an editor than a person. `--stdin-as FILE` reads that file's text from stdin instead of the disk, for an editor's unsaved changes.
+
+`--machine` on `check`, `test`, `doc`, `hover`, `definition`, `references`, `rename`, `complete` and `symbols` prints one result per line, with tabs between fields. A tab, line break, carriage return or backslash in a field is written `\t`, `\n`, `\r` or `\\`.
+
+## Unknown commands
+
+A misspelt command or flag gets one line, with the nearest if there's one close enough, and the exit code is 2:
+
+```text
+sloppy: there's no command called `chek`. Did you mean `check`? `sloppy help` lists them.
+sloppy: `run` has no flag `--wacth`. Did you mean `--watch`? `sloppy help run` lists its flags.
+```

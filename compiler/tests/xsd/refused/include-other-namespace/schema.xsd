@@ -1,0 +1,5 @@
+<!-- Refused: The included file has a target namespace other than that of the schema that includes it. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:t">
+  <xs:include schemaLocation="other.xsd"/>
+  <xs:element name="root" type="xs:string"/>
+</xs:schema>

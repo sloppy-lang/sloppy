@@ -1,0 +1,4 @@
+<!-- wrong: ranges: 50 is in neither range -->
+<root>
+  <ranges>50</ranges>
+</root>

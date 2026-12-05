@@ -1,0 +1,9 @@
+// A typed route's handler gives a value that goes out as JSON, so one that gives a whole `Response` is told about `.plain`, not about the response's own parts.
+import std/http
+
+fn main(): Result<void> {
+  let api = http.api().plain("GET", "/plain", _ => http.text("raw"))
+  let _ = api.get("/text", _ => Ok(http.text("raw"))) // error: a typed route's handler returns a value to send as JSON, and this one returns an `http.Response`
+  let _ = api.post("/made", _ => Ok(http.text("made"))) // error: a typed route's handler returns a value to send as JSON, and this one returns an `http.Response`
+  return api.listen("127.0.0.1", 22001)
+}

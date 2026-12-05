@@ -1,0 +1,69 @@
+---
+title: Configuration
+group: Libraries
+order: 3
+---
+
+`import std/config` reads a program's settings into a type of its own. The type declares what settings there are, and a file and the environment only supply values.
+
+<Sample file="settings.slop" />
+
+A card has no file or environment of its own, so this one writes its file first and passes a map in place of the environment. A real program leaves `environment:` out and gets the real one.
+
+## The type is the schema
+
+A field with a default can be left out everywhere. One without, such as `name`, must be set somewhere. A `T?` is `None` if nothing sets it.
+
+What's read must pass the [type's rule](/docs/rules). A field can be a list, a map, a union or another record, and none of them needs an annotation to be read.
+
+There's nothing global. `load` returns a value, and `main` passes it to whatever needs it. Nothing is read again while the program runs.
+
+A program's arguments go into a type the same way, with [`cli`](/docs/command-line).
+
+## The file
+
+A file is one `key: value` per line, in the language's own syntax, and none of it runs. It sets only what differs from the defaults: `pool: { wait: "2s" }` leaves `max` unchanged.
+
+Numbers, `true`, `false`, `None`, strings, `{ }` and `[ ]` are written as in a program, and a variant as `mode: .Prod`. Anything else goes in quotes, like the duration, and the type determines how the text is parsed.
+
+A string of several lines is in three quotes, as in a program, but a file can't hold `${...}`. A list is replaced whole and never merged.
+
+A missing file is skipped, and the defaults are used. `load` reports it on stderr, with the directory it searched from, so a misspelt path or a program run from elsewhere shows up.
+
+A settings file that another tool reads too can be YAML or TOML. With `import std/yaml` in the program, a path that ends in `.yaml` or `.yml` is read as YAML, and with `import std/toml`, one that ends in `.toml` is read as TOML. The rest is the same.
+
+## The environment
+
+`env: "SHOP"` reads each field from a variable named after it: `pool.max` is `SHOP_POOL_MAX`, and `databaseUrl` is `SHOP_DATABASE_URL`. The names come from the type, so nothing else in the environment is read.
+
+Without `env:` the environment isn't read at all. `env: ""` uses bare names, such as `PORT`, and then a field called `user` picks up `$USER`.
+
+The environment overrides the file. A list, and anything under a map, can only be set in a file.
+
+## Profiles
+
+`SLOPPY_PROFILE=prod,eu` adds `shop.prod.scoop` and then `shop.eu.scoop` on top of `shop.scoop`, each overriding the one before. The environment still goes last. `profiles: ["prod"]` sets them in the call instead.
+
+A profile with no file is an error, so `prdo` doesn't run with the base settings.
+
+## Secrets
+
+A `Redacted` field, with `import std/format { Redacted }`, shows as `***` wherever it's printed, on its own or inside what holds it, so a whole config can be logged at startup. `.reveal()` gets the value.
+
+## What's wrong
+
+<Sample file="settings_wrong.slop" exit={1} />
+
+Every problem is reported at once, each with its file and line, or its variable. A key the type doesn't have counts as one.
+
+`load` returns a `Result`, so this is `main` returning its error.
+
+## At compile time
+
+`load` takes a path that's written out, and the compiler reads the file at that path if it's there, along with each profile's file beside it. A key the type doesn't have, or a value of the wrong type, is then an error at the call, in the same words as above.
+
+The path is resolved from the project's root, or beside a program that's in no project. The card above isn't caught, because its file is only written when it runs.
+
+A setting that's missing is left for runtime, since the environment may supply it. So is a file that isn't there yet, and one that's different where the program is deployed, which `load` reads there as it always did.
+
+`config.loadFrom` is the same for a path that's only known at runtime.

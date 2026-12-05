@@ -1,0 +1,4 @@
+<!-- wrong: color: two values at once -->
+<root xmlns:x="urn:example:a">
+  <color>red green</color>
+</root>

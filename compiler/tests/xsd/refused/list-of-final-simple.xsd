@@ -1,0 +1,10 @@
+<!-- Refused: A list has an item type with final="list". -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Base" final="list">
+    <xs:restriction base="xs:int"/>
+  </xs:simpleType>
+  <xs:simpleType name="Derived">
+    <xs:list itemType="Base"/>
+  </xs:simpleType>
+  <xs:element name="root" type="Derived"/>
+</xs:schema>

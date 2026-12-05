@@ -1,0 +1,2 @@
+<!-- wrong: a:x is in urn:example:a, and ##targetNamespace takes only the target namespace -->
+<w:target xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" a:x="1"/>

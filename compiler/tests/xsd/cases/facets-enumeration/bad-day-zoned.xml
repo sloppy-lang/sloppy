@@ -1,0 +1,4 @@
+<!-- wrong: day: a time zone, where the value listed has none -->
+<root xmlns:x="urn:example:a">
+  <day>2026-03-14Z</day>
+</root>

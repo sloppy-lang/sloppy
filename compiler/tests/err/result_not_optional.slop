@@ -1,0 +1,18 @@
+// What gave an optional and gives a `Result` now, as `Bytes.fromHex` and `Bytes.fromBase64` do: each habit from before says what to write.
+
+fn habits(text: string): string {
+  let _ = Bytes.fromHex(text).isSome() // error: Use `.isOk()` on a `Result`, or `.ok()` to make it optional.
+  let _ = Bytes.fromBase64(text, url: true).isNone() // error: Use `.isErr()` on a `Result`, or `.ok()` to make it optional.
+  return Bytes.fromBase64(text, url: true)?.toText() ?? "" // error: Write `.ok()?.` here, as `.ok()` makes a `Result` optional. // error: so `toText` can't be read directly
+}
+
+fn kept(text: string): Bytes? {
+  return Bytes.fromHex(text) // error: expected `Bytes?`, but this is `Result<Bytes>`
+}
+
+fn matched(text: string): int {
+  return match Bytes.fromHex(text) {
+    Some(bytes) => bytes.length // error: can't be `Some`
+    None => 0 // error: can't be `None`
+  }
+}

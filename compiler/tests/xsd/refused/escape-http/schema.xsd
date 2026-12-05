@@ -1,0 +1,5 @@
+<!-- Refused: The include names http://example.invalid/x.xsd, which is not fetched, and the schema refers to what it would define. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:escape" xmlns:e="urn:example:escape">
+  <xs:include schemaLocation="http://example.invalid/x.xsd"/>
+  <xs:element name="root" type="e:Leaked"/>
+</xs:schema>

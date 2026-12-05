@@ -1,0 +1,11 @@
+// A view's quoted key is for what can't be a name, and says what it's made from. A change has none.
+type Event = { userId: int, kind: string }
+
+type Named = view Event { "user_id" = userId, kind } // error: `user_id` can be a name, so it isn't written in quotes
+type Alone = view Event { "user-id", kind } // error: `"user-id"` needs what it's made from
+type Empty = view Event { "" = userId, kind } // error: a key is plain text between quotes
+type Changed = changes Event { "user-id" = userId } // error: a change's fields are called what they are in what's changed
+
+fn main() {
+  print("${Event { userId: 1, kind: "k" }.kind}")
+}

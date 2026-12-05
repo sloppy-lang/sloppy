@@ -1,0 +1,10 @@
+// A layer-shell surface where there's no Wayland to make it with, which has to say so.
+import std/gooey.*
+
+fn main() {
+  runSurfaces(() => {
+    Surface("bar", width: 100, height: 32) {
+      Text("nowhere to go")
+    }
+  })
+}

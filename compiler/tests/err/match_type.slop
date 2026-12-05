@@ -1,0 +1,86 @@
+// What `match type` refuses where a template is written. What's only wrong once it's made for a type is in match_type_instances.slop.
+type User = { name: string }
+
+fn named<T>(value: T): string {
+  return match type T {
+    n: Arithmetic => "a number" // error: a `match type` arm has no name to bind
+    _ => "something else"
+  }
+}
+
+fn guarded<T>(value: T): string {
+  return match type T {
+    int if true => "a number" // error: a `match type` arm can't have a guard
+    _ => "something else"
+  }
+}
+
+fn late<T>(value: T): string {
+  return match type T {
+    _ => "something else"
+    int => "a number" // error: this arm is after `_`, which takes every type, so it's never chosen
+  }
+}
+
+fn unknownWord<T>(value: T): string {
+  return match type T {
+    struct => "a struct" // error: `struct` isn't something a `match type` arm can ask
+    _ => "something else"
+  }
+}
+
+fn nameless<T>(value: T): string {
+  return match type T {
+    has => "something" // error: `has` needs a method's name
+    _ => "something else"
+  }
+}
+
+fn ofValue<T>(value: T): string {
+  return match type value { // error: `value` is a value, and `match type` asks what a type is
+    int => "a number"
+    _ => "something else"
+  }
+}
+
+fn inferred<T>(value: T) { // error: `inferred` has a `match type`, so its return type has to be written
+  return match type T {
+    int => "a number"
+    _ => "something else"
+  }
+}
+
+type Box<T> = { value: T }
+fn Box.kind(self): string {
+  return match type T { // error: `Box.kind` is a method of a generic type, so it can't have a `match type` yet
+    int => "numbers"
+    _ => "something else"
+  }
+}
+
+test "in a test" {
+  let kind = match type User { // error: a `match type` only goes in a function
+    record => "a record"
+    _ => "something else"
+  }
+  assert kind == "a record"
+}
+
+// What an arm says is checked for each type it's made for, and not here, where `T` could be anything.
+fn fine<T>(value: T): string {
+  return match type T {
+    int => "${value + 1}"
+    string => value.upper()
+    _ => "something else"
+  }
+}
+
+fn main() {
+  print(named(1))
+  print(guarded(1))
+  print(late(1))
+  print(unknownWord(1))
+  print(nameless(1))
+  print(ofValue(1))
+  print(fine(User { name: "Ada" }))
+}

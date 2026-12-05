@@ -1,0 +1,4 @@
+<!-- wrong: long: -9223372036854775809 is one less than the smallest long -->
+<root>
+  <long>-9223372036854775809</long>
+</root>

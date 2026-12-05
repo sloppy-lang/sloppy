@@ -1,0 +1,202 @@
+// What's made to be shared, on several cores at once: an `Atom`, a `Channel` and a `Pool`.
+import std/time
+import std/sql { DbError, Pool, Db }
+import std/tasks { Atom, catchPanic }
+
+schema sqlite {
+  create table counts (n integer not null);
+}
+
+type Tally = { hits: int, names: List<string> }
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn soon(began: time.Instant): bool {
+  return began.until(time.Now.instant()).wholeSeconds() < 15
+}
+
+fn main(): Result<void, DbError> {
+  // Nothing's lost, however many cores are at it.
+  let count = Atom.new(0)
+  let _ = numbers(10000).parallelMap(n => {
+    count.update(c => c + 1)
+    return n
+  })
+  print("${count.get()}")
+
+  // What goes in is marked on the way, so another core can have it, and what's there is what the last one put.
+  let tally = Atom.new(Tally { hits: 0, names: [] })
+  let _ = numbers(400).parallelMap(n => {
+    tally.update(t => Tally { hits: t.hits + 1, names: if n % 100 == 0 { t.names.add("n${n}") } else { t.names } })
+    return tally.get().hits
+  })
+  print("${tally.get().hits} ${tally.get().names.length}")
+
+  // An `Atom` that's crossed can still be replaced, from anywhere.
+  let last = Atom.new("start")
+  scope s {
+    s.parallel(() => last.set("from over there"))
+  }
+  print(last.get())
+
+  // Reading another inside an `update` is fine, and changing another isn't, as two cores could do that the other way round.
+  let first = Atom.new(1)
+  let second = Atom.new(2)
+  let _ = [1].parallelMap(n => n + first.get() + second.get())
+  first.update(f => f + second.get())
+  print("${first.get()}")
+  print("changing another inside: ${catchPanic(() => first.update(f => { second.set(9); f })).isErr()}")
+  print("and it's let go of after that: ${first.modify(f => (f + 1, f))} ${second.get()}")
+
+  // A `defer` inside an `update` can't wait either, as the `Atom` would stay held while another task here had its turn.
+  let held = Atom.new(0)
+  let besides = Atom.new(0)
+  let _ = [1].parallelMap(n => n + held.get() + besides.get())
+  let waited = catchPanic(() => {
+    scope s {
+      s.spawn(() => held.update(v => {
+        defer { sleep(Duration.millis(5)) }
+        v + 1
+      }))
+      s.spawn(() => {
+        sleep(Duration.millis(1))
+        besides.update(v => v + 10)
+      })
+    }
+  })
+  let why = match waited {
+    Ok(_) => "nothing"
+    Err(e) => if e.message().contains("give way") { "giving way" } else { e.message() }
+  }
+  print("waiting in a defer: ${why}, still ${held.get()} ${besides.get()}")
+
+  // Across cores, in order from each sender, and closing it ends what's reading.
+  let results: Channel<int> = Channel.bounded(4)
+  var total = 0
+  scope s {
+    for n in 0..8 {
+      s.parallel(() => {
+        for i in 0..100 { results.send(n * 1000 + i) }
+      })
+    }
+    s.spawn(() => {
+      sleep(Duration.millis(1))
+    })
+    for _ in 0..800 {
+      total += (results.recv() ?? 0) % 1000
+    }
+  }
+  print("${total}")
+
+  // Waiting on one from another core, both ways round, and a task with nothing else to do isn't stuck.
+  let ping: Channel<string> = Channel.bounded(1)
+  let pong: Channel<string> = Channel.bounded(1)
+  scope s {
+    let echo = s.parallel(() => {
+      var seen = 0
+      while true {
+        let got = ping.recv() else { break }
+        pong.send("${got}!")
+        seen += 1
+      }
+      return seen
+    })
+    for i in 0..200 {
+      ping.send("n${i}")
+      if pong.recv() != Some("n${i}!") { panic("out of step") }
+    }
+    ping.close()
+    print("${echo.wait()}")
+  }
+
+  // What's sent can still be held by whoever sent it, and made where nothing else has marked it, so it has to be marked on the way.
+  let both: Channel<string> = Channel.bounded(8)
+  var lengths = 0
+  scope s {
+    for n in 0..4 {
+      s.parallel(() => {
+        let mine = "from ${n}"
+        for _ in 0..200 { both.send(mine) }
+      })
+    }
+    for _ in 0..800 { lengths += (both.recv() ?? "").length }
+  }
+  print("${lengths}")
+
+  // Closing it wakes what's waiting on another core, and a limit on waiting still works.
+  let empty: Channel<int> = Channel.bounded(1)
+  scope s {
+    let waiting = s.parallel(() => empty.recv())
+    let limited = s.parallel(() => empty.recvWithin(Duration.millis(2)) is .TimedOut)
+    print("${limited.wait()}")
+    sleep(Duration.millis(2))
+    empty.close()
+    print("${waiting.wait() == None}")
+  }
+
+  // Cancelling something waiting on one, where another core could be about to wake it.
+  let beganCancel = time.Now.instant()
+  let never: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.parallel(() => { let _ = never.recv() })
+    s.spawn(() => {
+      sleep(Duration.millis(2))
+      s.cancel()
+    })
+  }
+  print("cancelled at once: ${soon(beganCancel)}")
+
+  // What was already in it when it first crossed can go too.
+  let queued: Channel<string> = Channel.bounded(4)
+  queued.send("made here")
+  let got = [1].parallelMap(n => queued.recv() ?? "nothing")
+  print("${got}")
+
+  // One limit, on however many cores, and what each core keeps is used again.
+  let pool = Pool.new(() => {
+    let db = try Db.open(":memory:")
+    try db.migrate()
+    return Ok(db)
+  }, max: 3)
+  let using = Atom.new(0)
+  let most = Atom.new(0)
+  let sums = numbers(200).parallelMap(n => {
+    return pool.use(db => {
+      let now = using.modify(u => (u + 1, u + 1))
+      most.update(m => m.max(now))
+      try db.sql { insert into counts (n) values (${n}) }
+      let found = try db.sql { select n from counts where n = ${n} }
+      sleep(Duration.millis(1))
+      using.update(u => u - 1)
+      return Ok(found.first() ?? -1)
+    })
+  })
+  print("${sums.filter(r => r.isOk()).length} no more than the limit: ${most.get() <= 3}")
+
+  // And closing it from here reaches what's on other cores.
+  pool.close()
+  let closed = numbers(4).parallelMap(n => pool.use(db => Ok(n)).isErr())
+  print("${closed}")
+  return Ok()
+}
+
+// expect: 10000
+// expect: 400 4
+// expect: from over there
+// expect: 3
+// expect: changing another inside: true
+// expect: and it's let go of after that: 3 2
+// expect: waiting in a defer: giving way, still 0 0
+// expect: 39600
+// expect: 200
+// expect: 4800
+// expect: true
+// expect: true
+// expect: cancelled at once: true
+// expect: ["made here"]
+// expect: 200 no more than the limit: true
+// expect: [true, true, true, true]

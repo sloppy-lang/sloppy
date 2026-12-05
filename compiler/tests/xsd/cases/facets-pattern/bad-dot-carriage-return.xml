@@ -1,0 +1,4 @@
+<!-- wrong: dot: a carriage return between a and c, which the full stop does not match -->
+<root>
+  <dot>a&#13;c</dot>
+</root>

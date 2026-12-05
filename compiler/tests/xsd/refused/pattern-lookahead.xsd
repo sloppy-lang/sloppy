@@ -1,0 +1,9 @@
+<!-- Refused: The pattern "(?=a)a" has a look-ahead, which the regular expressions of XML Schema do not have. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="T">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="(?=a)a"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root" type="T"/>
+</xs:schema>

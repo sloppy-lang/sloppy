@@ -1,0 +1,6 @@
+fn main() {
+  let x = 300.5
+  print("${u8(x)}") // expect-stderr: trap_float_narrow.slop:3: panic: 300.5 doesn't fit in `u8`
+  print("after")
+}
+// expect-exit: 101

@@ -1,0 +1,38 @@
+bar text "1"  20,8 7x16
+bar text "2"  44,8 7x16
+bar text "3"  68,8 7x16
+bar text "5"  92,8 7x16
+bar text "launcher.slop — sloppy"  118,8 126x16
+bar text "Mon 2 Nov"  668,8 59x16
+bar text "14:05"  736,8 36x16
+bar text "CPU"  1159,8 25x14
+bar text "12%"  1227,8 22x16
+bar text "MEM"  1263,8 27x14
+bar text "21G"  1332,8 21x16
+bar text "VOL"  1367,8 25x14
+bar text "64%"  1406,8 22x16
+widgets button "Outline"  15,39 64x26
+widgets button "Ghost"  87,39 56x26
+widgets button "Primary"  151,39 67x26
+widgets button "Selected" selected  226,39 72x26
+widgets button "Off" disabled  15,75 40x26
+widgets button "Off" disabled  63,75 40x26
+widgets button "Off" disabled  111,75 40x26
+widgets button "Danger"  159,75 146x26
+widgets slider "" = "12.0"  15,135 290x18
+widgets slider "" = "0.25" disabled  15,163 290x18
+widgets textbox "First field"  23,215 274x28
+widgets textbox "Second, in mono"  23,253 274x28
+widgets button "Inner"  19,345 60x26
+widgets button "After"  191,345 51x26
+widgets text "BUTTONS"  15,14 56x14
+widgets text "SLIDERS"  15,110 50x14
+widgets text "TEXT FIELDS"  15,190 73x14
+widgets text "Text that doesn't fit is shortened with an elli..."  15,291 245x16
+widgets text "OVERLAPPING AND CLIPPED"  15,316 170x14
+launcher textbox "Search" = "fie" focused  49,1 612x60
+launcher text "Nothing found"  19,82 85x16
+launcher text "3 of 51"  19,127 46x14
+launcher text "↑↓ select"  468,127 59x14
+launcher text "↵ open"  543,127 43x14
+launcher text "esc close"  602,127 59x14

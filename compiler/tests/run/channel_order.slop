@@ -1,0 +1,74 @@
+import std/tasks { Atom, Cancel }
+
+// A channel's item goes to whoever has waited longest for one: a task that asks after the item is there doesn't get it ahead of one that was already waiting.
+fn main() {
+  let ch: Channel<int> = Channel.bounded(4)
+  let got = Atom.new("")
+  scope s {
+    s.spawn(() => {
+      if let n = ch.recv() { got.update(text => "${text}first ${n}, ") }
+    })
+    // The first is waiting by now. This one sends, and asks for an item itself before the first has run again.
+    s.spawn(() => {
+      yield()
+      ch.send(1)
+      let mine = match ch.recvWithin(Duration.nanos(0)) {
+        .Item(n) => "took ${n}"
+        _ => "nothing for the sender"
+      }
+      got.update(text => "${text}${mine}, ")
+    })
+  }
+  print(got.get()) // expect: nothing for the sender, first 1, 
+
+  // With an item for each, both get one, and the one that waited gets the earlier.
+  let order = Atom.new("")
+  scope s {
+    s.spawn(() => {
+      if let n = ch.recv() { order.update(text => "${text}waiting got ${n}, ") }
+    })
+    s.spawn(() => {
+      yield()
+      ch.send(1)
+      ch.send(2)
+      if let n = ch.recv() { order.update(text => "${text}sender got ${n}, ") }
+    })
+  }
+  print(order.get()) // expect: sender got 2, waiting got 1, 
+
+  // Two that waited get the two oldest, in the order they waited, and a third item is the sender's.
+  let both = Atom.new("")
+  scope s {
+    for name in ["a", "b"] {
+      s.spawn(() => {
+        if let n = ch.recv() { both.update(text => "${text}${name} got ${n}, ") }
+      })
+    }
+    s.spawn(() => {
+      yield()
+      ch.send(1)
+      ch.send(2)
+      ch.send(3)
+      if let n = ch.recv() { both.update(text => "${text}sender got ${n}, ") }
+    })
+  }
+  print(both.get()) // expect: sender got 3, a got 1, b got 2, 
+
+  // A waiting task that's cancelled after it was promised an item leaves it for the next.
+  let late: Channel<int> = Channel.bounded(1)
+  scope s {
+    let stop = Cancel.new()
+    s.spawn(() => {
+      let _ = stop.run(() => {
+        let _ = late.recv()
+        return Ok()
+      })
+    })
+    s.spawn(() => {
+      yield()
+      late.send(7)
+      stop.cancel()
+    })
+  }
+  print("${late.recvWithin(Duration.nanos(0)) is .Item}") // expect: true
+}

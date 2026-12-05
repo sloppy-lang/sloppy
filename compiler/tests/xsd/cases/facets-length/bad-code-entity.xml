@@ -1,0 +1,4 @@
+<!-- wrong: code: two characters, a and an ampersand, though it is written with six -->
+<root>
+  <code>a&amp;</code>
+</root>

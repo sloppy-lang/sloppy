@@ -1,0 +1,156 @@
+// `import std/dynamicsql` on SQLite, in memory and in a file: what a write outside a transaction does when it fails, is cancelled, runs out of time or can't commit,
+// the tags of statements that start with `with`, a parameter in a later statement, and values of a few megabytes. tests/run/dynamicsql_sqlite.slop has the rest.
+// Its file is in the rollback journal, with `wal: false`, as in WAL mode a reader doesn't keep a writer out, which is what this looks at.
+import std/dynamicsql
+import std/sql { Db, DbError }
+import std/tasks { Cancel, Atom }
+import std/env
+import std/fs
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+
+fn said(next: Result<dynamicsql.Step?, dynamicsql.Failure>): string {
+  return match next {
+    Ok(Some(.Columns(columns))) => "columns ${columns.length}"
+    Ok(Some(.Rows(batch))) => "${batch.rows} rows"
+    Ok(Some(.Copy(_))) => "copy"
+    Ok(Some(.Finished { tag, affected })) => "${tag} (${affected})"
+    Ok(None) => "the end"
+    Err(e) => "${e}"
+  }
+}
+
+// Each step, until the end.
+fn steps(db: Db, sql: string): string {
+  let q = dynamicsql.unchecked(db, sql)
+  defer q.close()
+  let out: MutList<string> = MutList.empty()
+  while true {
+    let step = q.next()
+    out.push(said(step))
+    if let Ok(None) = step { break }
+  }
+  return out.freeze().join(", ")
+}
+
+fn count(db: Db): string {
+  let found = dynamicsql.collect(db, "select count(*) from notes") else e { return "${e}" }
+  return found.batches[0].text(0, 0) ?? ""
+}
+
+// Long enough that a 20 ms cancel or timeout comes in the middle.
+let LONG_WRITE = "insert into notes (body) select 'x' from (with recursive n(i) as (select 1 union all select i + 1 from n where i < 20000000) select i from n)"
+
+fn both(db: Db): Result<void, dynamicsql.Failure> {
+  // A statement after the first has no parameters to use, so naming one is an error, after what came first.
+  print(steps(db, "select 1; select $1"))
+  // A statement that starts with `with` is tagged by what it does.
+  print(steps(db, "with x(v) as (select 'a'), my_select(w) as (select ')') insert into notes (id, body) select 1, v from x"))
+  print(steps(db, "with x(v) as (select 1) update notes set body = 'b' where id in (select v from x)"))
+  print(steps(db, "with \"delete\"(v) as (select 1) delete from notes where id in (select v from \"delete\") returning id"))
+  // A failure partway undoes the statement.
+  print(steps(db, "insert into notes (id, body) values (2, 'c'), (3, 'd'), (2, 'again') returning id"))
+  print("${count(db)} notes")
+  // A write's changes are all made by its first step, so in a transaction, closing one partway keeps them.
+  let _ = try dynamicsql.collect(db, "begin")
+  let w = dynamicsql.unchecked(db, "insert into notes (body) select 'r' from (with recursive n(i) as (select 1 union all select i + 1 from n where i < 5000) select i from n) returning id")
+  print("${said(w.next())}, ${said(w.next(rows: 10))}")
+  w.close()
+  print("${count(db)} notes, then ${steps(db, "rollback")}")
+  // A parameter is text, unless a column or arithmetic says otherwise.
+  let compared = try dynamicsql.collect(db, "select length('abcd') > $1, length('abcd') > cast($1 as integer), $1 + 1", params: ["3"])
+  print("${compared.batches[0].text(0, 0) ?? ""} ${compared.batches[0].text(0, 1) ?? ""} ${compared.batches[0].text(0, 2) ?? ""}")
+  // Values of a few megabytes, each in a batch of its own, with a NULL between.
+  let big = try dynamicsql.collect(db, "select printf('%.3000000c', 'x') as text, null as none, zeroblob(2000000) as blob union all select 'small', 1, x'00'", params: [])
+  print(big.batches.map(b => "${b.rows}: ${b.text(0, 0)?.length ?? -1} ${b.isNull(0, 1)} ${b.text(0, 2)?.length ?? -1}").join(", "))
+  // A write that's cancelled keeps nothing, and the connection goes on.
+  let before = count(db)
+  let stopped = Cancel.after(Duration.millis(20)).run(() => dynamicsql.collect(db, LONG_WRITE))
+  print("cancelled: ${stopped.isErr()}, ${count(db) == before}, ${debug(dynamicsql.transaction(db))}")
+  return Ok()
+}
+
+// A file: what fails on the way to the disk.
+fn onDisk(path: string): Result<void, dynamicsql.Failure | DbError> {
+  let db = try Db.open(path, wal: false)
+  // A timeout stops a write outside a transaction, and nothing of it is kept.
+  let slow = try Db.open(path, wal: false, statementTimeout: Duration.millis(20))
+  print(steps(slow, LONG_WRITE))
+  print("${count(db)} notes, ${debug(dynamicsql.transaction(slow))}")
+  // A reader on another connection keeps a commit waiting, and one that waits longer than its connection's lock timeout is undone.
+  print(steps(db, "insert into notes (body) values ('first')"))
+  let reader = try Db.open(path, wal: false)
+  let impatient = try Db.open(path, wal: false, lockTimeout: Duration.millis(20))
+  let r = dynamicsql.unchecked(reader, "select id from notes")
+  print("reading: ${said(r.next())}")
+  print(steps(impatient, "insert into notes (body) values ('blocked')"))
+  r.close()
+  print(steps(impatient, "insert into notes (body) values ('after')"))
+  // While it writes, another task keeps going.
+  let ticks = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      while true {
+        ticks.update(n => n + 1)
+        sleep(Duration.millis(1))
+      }
+    })
+    let wrote = steps(db, "insert into notes (body) select 'x' from (with recursive n(i) as (select 1 union all select i + 1 from n where i < 300000) select i from n)")
+    print("${wrote}, ticked: ${ticks.get() > 5}")
+    s.cancel()
+  }
+  print("${count(db)} notes, ${debug(dynamicsql.transaction(impatient))}")
+  // What a transaction can't hold still runs.
+  print(steps(db, "create table t (x); drop table t; vacuum; pragma user_version = 3; pragma user_version"))
+  return Ok()
+}
+
+fn main(): Result<void, dynamicsql.Failure | DbError | Error> {
+  print("in memory")
+  let memory = try Db.open(":memory:")
+  try memory.migrate()
+  try both(memory)
+  print("in a file")
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/dynamicsql_sqlite_writes"}.db"
+  if fs.exists(path) { try fs.remove(path) }
+  let file = try Db.open(path, wal: false)
+  try file.migrate()
+  try both(file)
+  try onDisk(path)
+  return Ok()
+}
+// expect: in memory
+// expect: columns 1, 1 rows, SELECT 1 (1), 42P02: there is no parameter $1, the end
+// expect: INSERT 0 1 (1), the end
+// expect: UPDATE 1 (1), the end
+// expect: columns 1, 1 rows, DELETE 1 (1), the end
+// expect: 23505: UNIQUE constraint failed: notes.id, the end
+// expect: 0 notes
+// expect: columns 1, 10 rows
+// expect: 5000 notes, then ROLLBACK (0), the end
+// expect: 0 1 4
+// expect: 1: 3000000 true 4000002, 1: 5 false 4
+// expect: cancelled: true, true, Idle
+// expect: in a file
+// expect: columns 1, 1 rows, SELECT 1 (1), 42P02: there is no parameter $1, the end
+// expect: INSERT 0 1 (1), the end
+// expect: UPDATE 1 (1), the end
+// expect: columns 1, 1 rows, DELETE 1 (1), the end
+// expect: 23505: UNIQUE constraint failed: notes.id, the end
+// expect: 0 notes
+// expect: columns 1, 10 rows
+// expect: 5000 notes, then ROLLBACK (0), the end
+// expect: 0 1 4
+// expect: 1: 3000000 true 4000002, 1: 5 false 4
+// expect: cancelled: true, true, Idle
+// expect: 57014: canceling statement due to statement timeout, the end
+// expect: 0 notes, Idle
+// expect: INSERT 0 1 (1), the end
+// expect: reading: columns 1
+// expect: SQ5: database is locked, the end
+// expect: INSERT 0 1 (1), the end
+// expect: INSERT 0 300000 (300000), the end, ticked: true
+// expect: 300002 notes, Idle
+// expect: CREATE TABLE (0), DROP TABLE (0), VACUUM (0), PRAGMA (0), columns 1, 1 rows, SELECT 1 (1), the end

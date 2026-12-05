@@ -1,0 +1,4 @@
+<!-- wrong: date-time: an instant after the upper bound, though the date and time written are before it -->
+<root>
+  <date-time>2026-12-31T23:00:00-01:00</date-time>
+</root>

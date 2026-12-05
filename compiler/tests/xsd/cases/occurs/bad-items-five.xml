@@ -1,0 +1,2 @@
+<!-- wrong: five items, and at most four are allowed -->
+<items><item/><item/><item/><item/><item/></items>

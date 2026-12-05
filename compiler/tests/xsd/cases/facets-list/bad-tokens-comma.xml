@@ -1,0 +1,4 @@
+<!-- wrong: tokens: the first item has a comma, which is not a name character -->
+<root>
+  <tokens>a,b c</tokens>
+</root>

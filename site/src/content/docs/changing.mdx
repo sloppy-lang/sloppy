@@ -1,0 +1,129 @@
+---
+title: Mutability
+group: Language
+order: 6
+---
+
+Values are immutable, and so is what a name refers to, unless it's declared otherwise. A list, a map, a set or a record stays as it was created. What changes in place is a different type.
+
+## Names and copies
+
+<Sample file="copies.slop" />
+
+`let` names a value for good. `var` is a name that can be reassigned, with `=` or `+=`.
+
+`first.tags.add("reprint")` is a new list, and `first` still has the old one. `with` is the same for a record: it returns a copy with the given fields changed. So `shelf = shelf.add(second)` creates a list and then reassigns the name to it.
+
+A `let` can't be reassigned:
+
+```slop fails "can't be reassigned"
+fn main() {
+  let shelf = ["Emma"]
+  shelf = shelf.add("Dune")
+  print("${shelf}")
+}
+```
+
+And an `add` whose result is unused does nothing, so it's an error:
+
+```slop fails "doesn't change what it's called on"
+fn main() {
+  var shelf = ["Emma"]
+  shelf.add("Dune")
+  print("${shelf}")
+}
+```
+
+A top-level `let` is evaluated once, before `main`:
+
+- It can't use `try`. Write `.expect("why")` or `?? default`.
+- Two that need each other are an error that names the circle.
+- A `pub let` computed at start must write its type.
+- It can't hold any of these, at any depth: a `mutable type`, a `mutable fn`, an `Atom`, a `Channel`, a `Cancel`, a `SharedMap`, a `Scope`, a `Weak`, a `Pool`, a connection or a C handle.
+
+## In place
+
+<Sample file="inplace.slop" />
+
+`MutList`, `MutMap` and `MutSet` are the mutable ones. `push`, `put` and `add` on them return nothing, and `books[0] = ...` is only for a `MutList`.
+
+A record that changes is a `mutable type`, and only its `var` fields can be assigned to. `name` above is fixed for as long as the shelf is.
+
+None of this needs a `var`. `shelf` is a `let`: the name stays on the same shelf, and the shelf changes.
+
+`freeze` returns the immutable kind, copying unless nothing else holds the original. `toMut` on a `List` returns a mutable copy.
+
+A `List` has no `push`:
+
+```slop fails "has no field or method called"
+fn main() {
+  let shelf = ["Emma"]
+  shelf.push("Dune")
+  print("${shelf}")
+}
+```
+
+## Closures
+
+A closure can change a `var` it captured, if it's passed where a `mutable fn` is expected. `map`, `filter` and the other collection methods take one.
+
+```slop
+fn each(titles: List<string>, visit: mutable fn(string)) {
+  for title in titles { visit(title) }
+}
+
+fn main() {
+  var letters = 0
+  each(["Emma", "Dune"], title => { letters += title.length })
+  print("${letters}")
+}
+```
+
+`mutable` means the same on a `type`, a `fn` or an `interface`: this can hold mutable state, so it stays on the task that owns it.
+
+## Defer
+
+`defer` runs what follows it when its block ends, however it ends: at the closing brace, at a `return`, through a failed `try`, or in a panic.
+
+```slop
+fn shelve(title: string, room: int) {
+  print("open the case")
+  defer print("close the case")
+  if room == 0 {
+    print("no room for ${title}")
+    return
+  }
+  print("shelve ${title}")
+}
+
+fn main() {
+  shelve("Emma", 1)
+  shelve("Dune", 0)
+}
+```
+
+Several in one block run in reverse order, the last one written first, so what was opened last is closed first.
+
+## Between tasks
+
+A plain `fn` might run on another task. `s.spawn` and an HTTP handler take one. `s.spawn` starts a task in a `scope`, as the next page, [Tasks](/docs/tasks), shows. It can't capture a `var`, or anything `mutable`:
+
+```slop fails "captures"
+import std/collections { MutSet }
+
+fn main() {
+  let seen: MutSet<string> = MutSet.empty()
+  scope s {
+    s.spawn(() => seen.add("Emma"))
+  }
+  print("${seen}")
+}
+```
+
+[Tasks](/docs/tasks) share state through an `Atom`, from `import std/tasks`, which holds one value and replaces it whole.
+
+<Sample file="atom.slop" />
+
+`update` takes the current value and returns the new one. It's atomic: nothing else runs between the read and the write, which a `get` followed by a `set` can't guarantee. Its function can't wait: a `sleep` or a channel in it is a panic, and so is a `defer` in it that waits.
+
+An `Atom` must hold the immutable kind, so it's a `Set` here, not a `MutSet`.

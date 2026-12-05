@@ -1,0 +1,4 @@
+<!-- wrong: time: no colons -->
+<root>
+  <time>120000</time>
+</root>

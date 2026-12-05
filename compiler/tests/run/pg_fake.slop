@@ -1,0 +1,132 @@
+// PostgreSQL in a program with tasks, against support/fake_pg.c's server, which answers just enough: a statement whose plan the server has dropped is prepared
+// again, at once outside a transaction; arrays are read in one pass, with a NULL element as `None` and the quoted word `"NULL"` as text, and one that a
+// `column` line says has no NULL fails the query if it has, as one of two dimensions does; a stream that outlived its `use` says its rows are gone;
+// undoing a transaction cancels a stream it left going rather than reading the rest; one cancelled while it's prepared isn't run; and a pool's check of a
+// connection it hasn't lent for a while gives up on one that doesn't answer. pg_fake_plain.slop is a program without tasks.
+import std/time { Duration, Now }
+import std/sql { DbError, Db, Pool }
+import std/tasks { Cancel }
+
+link "support/fake_pg.c"
+
+extern "support/fake_pg.h" {
+  fn fake_pg_serve(): int
+  fn fake_pg_slow_ran(): int
+  fn fake_pg_cancelled(): int
+  fn fake_pg_stop_answering()
+  fn fake_pg_last_written(): string
+}
+
+schema {
+  create table t (id bigint primary key, plan_changes bigint, slow_prepare bigint, big_array bigint[], huge_array bigint[], null_array bigint[], stated_array bigint[],
+    text_array text[] not null, empty_array text[] not null, shifted_array int[] not null, grid_array int[] not null);
+}
+
+column t.stated_array: List<int>
+
+type Tagged = { id: int, textArray: List<string?> }
+type Retag = changes Tagged { textArray }
+
+fn said(r: Result<int, DbError>): string {
+  return match r {
+    Ok(n) => "${n}"
+    Err(e) => e.state
+  }
+}
+
+fn planned(db: Db): Result<int, DbError> {
+  return Ok((try db.sql { select plan_changes from t }).length)
+}
+
+fn slow(db: Db): Result<int, DbError> {
+  return Ok((try db.sql { select slow_prepare from t }).length)
+}
+
+fn main(): Result<void, DbError> {
+  let url = "postgresql://u@127.0.0.1:${fake_pg_serve()}/d?sslmode=disable"
+  let db = try Db.connect(url)
+
+  print(said(planned(db))) // expect: 2
+  try db.sql { alter table t add column other bigint }
+  print(said(planned(db))) // expect: 2
+  try db.sql { alter table t add column more bigint }
+  print(said(db.transaction(() => planned(db)))) // expect: 0A000
+  print(said(planned(db))) // expect: 2
+
+  let began = Now.instant()
+  let arrays = try db.sql { select big_array from t }
+  let took = Now.instant().since(began)
+  print("${(arrays[0] ?? List.empty()).length} ${took < Duration.seconds(2)}") // expect: 50000 true
+  // Each element is read where the last ended, and the text isn't looked through again for each: that took 2.5 s under ASan, and takes 0.16 s.
+  let started = Now.instant()
+  let huge = try db.sql { select huge_array from t }
+  print("${(huge[0] ?? List.empty()).length} ${Now.instant().since(started) < Duration.seconds(1)}") // expect: 200000 true
+  print("${try db.sql { select null_array from t }}") // expect: [Some([Some(1), None, Some(3)])]
+  if let Err(e) = db.sql { select stated_array from t } { print(e.message) } // expect: column `stated_array`: element 2 of this array is NULL, and `column t.stated_array: List<int>` says none is. `array_remove(stated_array, NULL)` in the query leaves them out, or without the line they're read as `None`
+  for item in (try db.sql { select text_array from t })[0] { print(debug(item)) }
+  // expect: Some("a")
+  // expect: Some("NULL")
+  // expect: None
+  // expect: Some("")
+  // expect: Some("b c")
+  // expect: Some("x\"y")
+  // expect: Some("back\\slash")
+  print("${try db.sql { select empty_array from t }} ${try db.sql { select shifted_array from t }}") // expect: [[]] [[Some(7), Some(8), Some(9)]]
+  // A list of optionals goes into a column whose elements can be NULL, each `None` as the word NULL, and everything else quoted, so "NULL" is text.
+  let written: List<string?> = ["a", "NULL", None, "", "x\"y", "back\\slash", "c,d", "{e}"]
+  try db.sql { update t set text_array = ${written} where id = 1 }
+  print(fake_pg_last_written()) // expect: {"a","NULL",NULL,"","x\"y","back\\slash","c,d","{e}"}
+  try db.sql { update t set text_array = ${["a", "b"]} where id = 1 }
+  print(fake_pg_last_written()) // expect: {"a","b"}
+  let nothing: List<string?> = []
+  try db.sql { update t set text_array = ${nothing} where id = 1 }
+  print(fake_pg_last_written()) // expect: {}
+  try db.sql { update t set text_array = ${[None, None]} where id = 1 }
+  print(fake_pg_last_written()) // expect: {NULL,NULL}
+  let numbers: List<i32?> = [7, None]
+  try db.sql { update t set shifted_array = ${numbers}, text_array = ${[Some("n")]} where id = 2 }
+  print(fake_pg_last_written()) // expect: {"7",NULL} | {"n"}
+  // A change that sets it sends the same, and one that keeps it sends nothing.
+  try db.sql { update t set text_array = ${Retag { textArray: .Set(["s", None]) }.textArray} where id = 3 }
+  print(fake_pg_last_written()) // expect: {"s",NULL}
+  try db.sql { update t set text_array = ${Retag {}.textArray} where id = 4 }
+  print(fake_pg_last_written()) // expect: {"s",NULL}
+  // What was read goes back as it is.
+  let read = try db.sql { select text_array from t }
+  try db.sql { update t set text_array = ${read[0]} where id = 5 }
+  print(fake_pg_last_written()) // expect: {"a","NULL",NULL,"","b c","x\"y","back\\slash"}
+  if let Err(e) = db.sql { select grid_array from t } { print(e.message) } // expect: column `grid_array`: this isn't an array of one dimension, which is what a list holds. `grid_array::text` reads it as text, and `array(select unnest(grid_array))` as one list
+
+  let pool = Pool.new(() => Db.connect(url), max: 1)
+  let rows = try pool.use(db => Ok(db.sql { select id from t }.stream(fetch: 1)))
+  let kept = try rows
+  print(match kept.next() {
+    Ok(Some(_)) => "a row"
+    Ok(None) => "none"
+    Err(e) => e.state
+  }) // expect: SL003
+
+  let cancels = fake_pg_cancelled()
+  let undone = db.transaction(() => {
+    let left = try db.sql { select id from t }.stream(fetch: 1)
+    let _ = try left.next()
+    return Err<void, DbError>(DbError { state: "XX000", message: "undone on purpose" })
+  })
+  print("${undone.isErr()} ${fake_pg_cancelled() - cancels}") // expect: true 1
+  print(said(planned(db))) // expect: 2
+
+  let _ = Cancel.after(Duration.millis(50)).run(() => slow(db))
+  print("${fake_pg_slow_ran()}") // expect: 0
+  print(said(slow(db))) // expect: 2
+  print("${fake_pg_slow_ran()}") // expect: 1
+
+  // A connection that's been back for over a second is checked before it's lent, and one that doesn't answer in 2 s is closed, and another opened.
+  print(said(pool.use(db => planned(db)))) // expect: 2
+  sleep(Duration.millis(1100))
+  fake_pg_stop_answering()
+  let asked = Now.instant()
+  let again = pool.use(db => planned(db))
+  print("${said(again)} ${Now.instant().since(asked) < Duration.seconds(5)}") // expect: 2 true
+  pool.close()
+  return Ok()
+}

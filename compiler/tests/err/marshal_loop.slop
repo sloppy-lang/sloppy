@@ -1,0 +1,23 @@
+// A type's form on the wire has to come to one that can be written. One that leads back to the type never does.
+import std/json
+
+type Loop: Marshal<Loop> = { n: int } // error `Loop`: `Loop` is encoded as `Loop`, so it never reaches a form that can be encoded
+fn Loop.marshal(self) { return self }
+fn Loop.unmarshal(raw) { return Ok(raw) }
+
+type A: Marshal<B> = { n: int } // error: `A` is encoded as `B`, which is encoded as `A`
+fn A.marshal(self) { return B { n: self.n } }
+fn A.unmarshal(raw) { return Ok(A { n: raw.n }) }
+type B: Marshal<A> = { n: int } // error: `B` is encoded as `A`, which is encoded as `B`
+fn B.marshal(self) { return A { n: self.n } }
+fn B.unmarshal(raw) { return Ok(B { n: raw.n }) }
+
+// One that comes to another type's fields is fine.
+type C: Marshal<D> = { n: int }
+fn C.marshal(self) { return D { n: self.n } }
+fn C.unmarshal(raw) { return Ok(C { n: raw.n }) }
+type D: Marshal = { n: int }
+
+fn main() {
+  print(json.encode(C { n: 1 }))
+}

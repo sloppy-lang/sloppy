@@ -1,0 +1,2 @@
+<!-- wrong: first occurs twice -->
+<person><first>A</first><last>B</last><first>A</first></person>

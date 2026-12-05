@@ -1,0 +1,8 @@
+// For test.sh: a grpc.client of a file that isn't there, which the mapper must say it can't read.
+import std/grpc
+
+pub let missing = grpc.client("cases/not-there.proto")
+
+fn main(): Result<void> {
+  return Ok()
+}

@@ -1,0 +1,41 @@
+// A record pattern names every field or ends with `..`, a literal can say its type arguments, and a list's index is part of a `?.` chain.
+type Order =
+  | Draft
+  | Paid { cents: int }
+  | Refunded { cents: int, why: string }
+
+type Span = { from: int, to: int }
+type Page<T> = { items: List<T>, next: int? }
+type Node = { name: string, tags: List<string> }
+
+fn owed(order: Order): int {
+  return match order {
+    .Draft => 0
+    .Paid { cents } => cents
+    Order.Refunded { cents, .. } => -cents
+  }
+}
+
+fn why(order: Order): string {
+  return match order {
+    .Refunded { why, cents: _ } => why
+    .Paid { .. } => "paid"
+    _ => "nothing"
+  }
+}
+
+fn main() {
+  print("${owed(Order.Refunded { cents: 5, why: "late" })} ${why(Order.Paid { cents: 1 })}") // expect: -5 paid
+
+  let Span { from, .. } = Span { from: 1, to: 9 }
+  print("${from}") // expect: 1
+
+  let empty = Page<string> { items: [], next: None }
+  let one = Page<int> { items: [7], next: 2 }
+  print("${empty.items.length} ${one.items[0]} ${debug(one.next)}") // expect: 0 7 Some(2)
+
+  let nodes = [Node { name: "a", tags: ["x", "y"] }]
+  print(debug(nodes.get(0)?.tags[1])) // expect: Some("y")
+  print(debug(nodes.get(3)?.tags[1])) // expect: None
+  print(nodes.get(0)?.tags[0] ?? "nothing") // expect: x
+}

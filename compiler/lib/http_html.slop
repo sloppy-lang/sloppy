@@ -1,0 +1,33 @@
+// What's different about `http` in a program that imports `html`. It goes on the end of `http.slop`, where a repeated definition replaces the earlier one and `previous`
+// calls the one it replaced. A handler can return an `Html`, a typed route can return one, and a stream can send one. A server without `html` has no extra check
+// in every answer.
+import std/html { Html }
+
+// What a typed route gives, where an `Html` is a page, not a JSON string.
+fn success<R: Marshal>(value: R, style: Style): Response {
+  return match value {
+    piece: Html => rawHtml(piece.toString())
+    _ => previous(value, style)
+  }
+}
+
+// One event of a stream, where an `Html` is sent as its markup.
+fn eventData<T: Marshal>(value: T, format: jsonText.Format? = None): string {
+  return match value {
+    piece: Html => piece.toString()
+    _ => previous(value, format: format)
+  }
+}
+
+// What a handler can return. A plain string is sent as text, an `Html` as `text/html; charset=utf-8`, and `Unhandled {}` as this app's own 404, however that's
+// set to look.
+pub alias Reply = Response | string | Unhandled | Html
+
+fn App.replied(self, reply: Reply): Response {
+  return match reply {
+    r: Response => r
+    plain: string => text(plain)
+    _: Unhandled => self.render(.NotFound)
+    piece: Html => rawHtml(piece.toString())
+  }
+}

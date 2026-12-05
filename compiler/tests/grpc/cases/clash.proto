@@ -1,0 +1,12 @@
+syntax = "proto3";
+
+package clash;
+
+// What a service's client would be called in the package `grpc.service` makes.
+message ShopClient {
+  int32 id = 1;
+}
+
+service Shop {
+  rpc Get(ShopClient) returns (ShopClient);
+}

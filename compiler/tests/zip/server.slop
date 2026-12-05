@@ -1,0 +1,92 @@
+// `.download` for tests/zip/test.sh: an archive sent as it's made, and one taken as an upload and unpacked under ZIP_WORK.
+import std/archive
+import std/gzip
+import std/http
+import std/tar
+import std/zip
+import std/fs
+import std/env
+import std/io { stdout }
+
+type Count: Marshal = { n: int = 3, size: int = 1000 }
+type Refused: http.HttpError = { why: string }
+fn Refused.status(self): http.Status { return .Conflict }
+fn Refused.code(self): string { return "refused" }
+
+let WHEN = 1700000000000000000
+let LINE = "a line of an export that goes on like the last one did\n"
+
+// `n` files of `size` bytes each, a thousand lines at a time, so nothing here ever holds a file.
+fn zipped(query: Count, out: http.Rows<Bytes>): Result<void, Refused> {
+  if query.n < 0 { return Err(Refused { why: "less than nothing" }) }
+  let w = zip.writer()
+  let block = Bytes(LINE.repeat(1000))
+  for i in 0..query.n {
+    out.send(w.begin("rows/${i}.txt", modified: WHEN))
+    var left = query.size
+    while left > 0 {
+      let piece = if left < block.length { block.slice(0, to: left) } else { block }
+      out.send(w.write(piece))
+      left -= piece.length
+    }
+    out.send(w.end())
+  }
+  out.send(w.finish())
+  return Ok()
+}
+
+fn tarred(query: Count, out: http.Rows<Bytes>): Result<void, Refused> {
+  let w = tar.writer()
+  let c = gzip.compressor()
+  let block = Bytes(LINE.repeat(1000))
+  for i in 0..query.n {
+    out.send(c.add(w.begin("rows/${i}.txt", query.size, modified: WHEN)))
+    var left = query.size
+    while left > 0 {
+      let piece = if left < block.length { block.slice(0, to: left) } else { block }
+      out.send(c.add(w.write(piece)))
+      left -= piece.length
+    }
+    out.send(c.add(w.end()))
+  }
+  out.send(c.add(w.finish()))
+  out.send(c.finish())
+  return Ok()
+}
+
+fn peak(): string {
+  let status = fs.readText("/proc/self/status") ?? ""
+  let line = status.split("\n").find(l => l.startsWith("VmHWM:")) ?? "VmHWM: 0 kB"
+  return line.split(" ").filter(word => !word.isEmpty())[1].trim()
+}
+
+fn main(): Result<void> {
+  let work = env.get("ZIP_WORK") ?? "build/zip"
+  let app = http.api()
+    .download<Query = Count>("/export.zip", (req, out) => zipped(req.query, out), contentType: "application/zip", filename: "export of blåbær.zip")
+    .download<Query = Count>("/export.tar.gz", (req, out) => tarred(req.query, out), contentType: "application/gzip", filename: "export.tar.gz")
+    .download<Query = Count>("/plain", (req, out) => zipped(req.query, out))
+    .plain("POST", "/upload/:name", req => {
+      let name = req.param("name") ?? ""
+      if name.contains("/") || name.contains(".") { return http.status(.BadRequest, "not a name\n") }
+      let unpacked = if req.bytes.startsWith(Bytes("PK")) {
+        match zip.read(req.bytes) {
+          Ok(bundle) => bundle.extract("${work}/uploads/${name}")
+          Err(e) => Err(e)
+        }
+      } else {
+        tar.read(req.bytes).extract("${work}/uploads/${name}")
+      }
+      return match unpacked {
+        Ok(count) => http.text("unpacked ${count}\n")
+        Err(archive.Escapes { entry, .. }) => http.status(.UnprocessableContent, "`${entry}` would land outside\n")
+        Err(other) => http.status(.UnprocessableContent, "${other}\n")
+      }
+    })
+    .plain("GET", "/peak", _ => http.text("${peak()}\n"))
+  let server = try http.bind("127.0.0.1", 0).context("binding")
+  print("port ${server.port}")
+  stdout.flush()
+  app.serve(server)
+  return Ok()
+}

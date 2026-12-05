@@ -1,0 +1,22 @@
+import std/sql { UniqueViolation, DbError, Db }
+
+// A column that can be NULL takes a value that's there, one that may not be, `None`, or a change of one, in the same `update`.
+schema sqlite {
+  create table jobs (id integer primary key, done_at integer, why text);
+}
+type Job = { id: int, doneAt: int?, why: string? }
+type UpdateJob = changes Job { doneAt, why }
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into jobs (id) values (1) }
+  let now = 5
+  let maybe: string? = Some("ok")
+  let a = try db.sql { update jobs set done_at = ${now}, why = ${maybe} where id = 1 }
+  let b = try db.sql { update jobs set done_at = ${None}, why = ${"x"} where id = 1 }
+  let patch = UpdateJob { why: .Set(None) }
+  let c = try db.sql { update jobs set done_at = ${7}, why = ${patch.why} where id = 1 }
+  let rows = try db.sql { select done_at, why from jobs }
+  print("${a} ${b} ${c} ${debug(rows)}") // expect: 1 1 1 [{ doneAt: Some(7), why: None }]
+  return Ok()
+}

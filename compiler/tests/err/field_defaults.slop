@@ -1,0 +1,21 @@
+// What a field's default can't be.
+type Wrong = { a: int = "text" } // error: this default: expected `int`, but this is `string`
+
+type Noted = { a: int = missing } // error: `missing`
+
+type Local = { a: int = 1, b: int = a } // error: `a`
+
+type Loop = { next: Loop? = Some(Loop {}) } // error: whose default is being evaluated here
+
+type Ping = { pong: Pong? = Some(Pong {}) }
+type Pong = { ping: Ping? = Some(Ping {}) } // error: whose default is being evaluated here
+
+type Needs = { a: int, b: int = 2 }
+
+fn f(): Needs {
+  return Needs { b: 3 } // error: `Needs` is missing `a`
+}
+
+fn call(): int { return 1 }
+type Called = { a: int = call() }
+let NOT_CONSTANT = Called {} // worked out at start

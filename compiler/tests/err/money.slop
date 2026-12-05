@@ -1,0 +1,14 @@
+// `money.Money` has no `+` or `<`: amounts in two currencies don't mix, so `add` and `isLessThan` give a `Result`. The help names the method.
+import std/money { Money }
+
+fn main() {
+  let price = Money { amount: 12.50, currency: .NOK }
+  let d = price + price // error: Use its method instead: `price.add(price)`.
+  let e = price < price // error: Use its method instead: `price.isLessThan(price)`.
+  let f = price - price // error: Use its method instead: `price.subtract(price)`.
+  let g = price > price // error: Use its method instead: `price.isMoreThan(price)`.
+  let h = price * 3 // error: Use its method instead: `price.times(3)`.
+  let i = price + 1 // error: `+` needs both sides to match, but these are `money.Money` and `int`
+  let j = price <= price // error: Use its methods `isLessThan` and `isMoreThan` instead.
+  print("${d} ${e} ${f} ${g} ${h} ${i} ${j}")
+}

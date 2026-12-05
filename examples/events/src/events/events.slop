@@ -1,0 +1,485 @@
+// Events on a queue, in your PostgreSQL, each read by as many consumers as you like, each at its own pace. It's PgQ's design: an event is a row, a tick is a
+// snapshot, and a consumer's batch is what's visible in one tick and not in the one before, so reading claims or updates nothing. Rows go into one of three
+// partitions, emptied with `truncate` once every consumer is past them, so reading leaves no dead rows. A failed event becomes an `import std/queue` job with a copy
+// of what was published, so the queue handles its retries, dead letters and cancelling. The queue also handles anything that should be done once by whichever
+// worker gets to it: enqueue it from a handler, in the batch's own transaction.
+import std/json
+import std/queue
+import std/resilience
+import std/time
+import std/sql { Db, DbError, NotNullViolation }
+import std/tasks { catchPanic }
+import std/program
+
+fn nowMillis(): int { return time.Now.instant().epochMillis() }
+
+schema "db"
+
+// A stream of events. Its name is what's stored, so the name has to outlive a deploy.
+pub type Queue = { name: string }
+
+// One kind of event on a queue, and what it carries.
+pub type Event<T> = { queue: string, name: string }
+
+// An event as a consumer gets it. `id` is the one it was published with, and stays the same across retries. `retries` is how many times this consumer has
+// failed with it. The rest is what its publisher said.
+pub type Delivery = { id: int, kind: string, retries: int, source: string, tenant: string, correlation: string? }
+
+// What a batch did: the tick it went up to, how many events it had for this consumer's handlers, and how many of those failed. `blocked` means an ordered
+// consumer stopped at a failure and won't go on until its retry is over.
+pub type Batch = { tick: int, events: int, failed: int, blocked: bool }
+
+// An event a consumer gave up on: the queue's job for it, and why.
+pub type DeadEvent = { job: int, event: int, kind: string, payload: string, retries: int, reason: string }
+
+type Failure = { policy: resilience.RetryPolicy, why: string }
+type Handler = { kind: string, crash: resilience.RetryPolicy, run: fn(Db, Delivery, string): Result<void, Failure> }
+type Row = { id: int, kind: string, payload: string, source: string, tenant: string, correlation: string? }
+
+// A failed event as a job in the queue `events`. Its job kind names both its consumer and its own kind, and it carries what was published.
+type Redelivery: Marshal = { event: int, kind: string, payload: string, source: string, tenant: string, correlation: string? }
+
+// Reads a queue. Make one with `events.consumer(...)`, and say what to do with each kind of event with `.on(...)`.
+pub opaque type Consumer = { queue: string, name: string, ordered: bool, handlers: List<Handler> }
+
+// Runs consumers. Make one with `events.worker(...)`, add consumers with `.consume(...)`, and start it with `.run()`.
+pub opaque type Worker = { connect: fn(): Result<Db, DbError>, consumers: List<Consumer>, poll: Duration, every: Duration, rotate: Duration }
+
+// The `import std/queue` queue that failed events are retried in.
+pub fn retryQueue(): string { return "events" }
+
+// Creates the tables or brings them up to date, safe to run as often as you like, from any number of processes at once. The queue's own tables
+// come from `queue.install`.
+pub fn install(db: Db): Result<void, DbError> {
+  try db.migrate()
+  return queue.install(db)
+}
+
+// Publishes on your connection, so it's part of your transaction and reaches consumers only if that commits. Returns the event's id. With a `key`, publishing
+// again with the same key, `source` and `tenant` publishes nothing and returns the earlier event's id, for as long as `events_key` keeps it.
+pub fn publish<T: Marshal>(
+  db: Db,
+  event: Event<T>,
+  value: T,
+  key: string? = None,
+  source: string = "",
+  tenant: string = "",
+  correlation: string? = None,
+  now: int = nowMillis(),
+): Result<int, DbError> {
+  let payload = json.encode(value)
+  let k = key else { return insertEvent(db, event.queue, event.name, payload, source, tenant, correlation, now) }
+  // One statement: the key takes the event's id first, and the event is only made if the key was free.
+  let made = try db.sql {
+    with kept as (
+      insert into events_key (source, tenant, key, event, created_at) values (${source}, ${tenant}, ${k}, nextval('events_id'), ${now})
+      on conflict (source, tenant, key) do nothing
+      returning event
+    )
+    insert into events_event (id, slot, queue, kind, payload, source, tenant, correlation, created_at)
+    select kept.event, s.slot, ${event.queue}, ${event.name}, ${payload}, ${source}, ${tenant}, ${correlation}, ${now}
+    from kept, events_slot s where s.state = 'current'
+    returning id
+  }
+  return match made.first() {
+    Some(id) => Ok(id)
+    None => keyed(db, source, tenant, k)
+  }
+}
+
+// An event for `publishAll`, made with `event.event(...)`, which has checked and written its value.
+pub opaque type NewEvent = { queue: string, kind: string, payload: string, key: string? }
+
+// This kind's event for `value`, to publish with others in `publishAll`. `key` is `publish`'s.
+pub fn Event.event<T: Marshal>(self, value: T, key: string? = None): NewEvent {
+  return NewEvent { queue: self.queue, kind: self.name, payload: json.encode(value), key }
+}
+
+// Many events, of any kinds, in one statement however many there are: `events.publishAll(db, [PLACED.event(order), PAID.event(payment)])`.
+// What's returned is each one's event id, in order. One whose key was published before, or earlier in the list, publishes nothing and gets
+// that event's id, as `publish` does. The rest is `publish`'s, the same for every event.
+pub fn publishAll(
+  db: Db,
+  outgoing: List<NewEvent>,
+  source: string = "",
+  tenant: string = "",
+  correlation: string? = None,
+  now: int = nowMillis(),
+): Result<List<int>, DbError> {
+  // Each one's id is taken up front. A key's first event is the one published, if the key was free, and the others in the list get its id.
+  let ids = try db.sql {
+    with given(queue, kind, payload, key) as (values ${outgoing.map(e => (e.queue, e.kind, e.payload, e.key))}),
+    numbered as (
+      select queue, kind, payload, key, row_number() over () as n, nextval('events_id') as id from given
+    ), firsts as (
+      select distinct on (key) key, id from numbered where key is not null order by key, n
+    ), kept as (
+      insert into events_key (source, tenant, key, event, created_at)
+      select ${source}, ${tenant}, key, id, ${now} from firsts
+      on conflict (source, tenant, key) do nothing
+      returning key, event
+    ), made as (
+      insert into events_event (id, slot, queue, kind, payload, source, tenant, correlation, created_at)
+      select numbered.id, s.slot, numbered.queue, numbered.kind, numbered.payload, ${source}, ${tenant}, ${correlation}, ${now}
+      from numbered join events_slot s on s.state = 'current'
+      where numbered.key is null or numbered.id in (select event from kept)
+      order by numbered.n
+    )
+    select numbered.key, coalesce(
+      case when numbered.key is null then numbered.id end,
+      (select event from kept where kept.key = numbered.key),
+      (select event from events_key k where k.source = ${source} and k.tenant = ${tenant} and k.key = numbered.key)
+    ) as event
+    from numbered order by numbered.n
+  }
+  // A key another transaction took while this one waited for it is only seen by a statement that starts after that commit.
+  let out: MutList<int> = MutList.empty()
+  for row in ids {
+    match row.event {
+      Some(id) => out.push(id)
+      None => out.push(try keyed(db, source, tenant, row.key ?? panic("an event without a key is always made")))
+    }
+  }
+  return Ok(out.freeze())
+}
+
+fn insertEvent(db: Db, queueName: string, kind: string, payload: string, source: string, tenant: string, correlation: string?, now: int): Result<int, DbError> {
+  let ids = try db.sql {
+    insert into events_event (slot, queue, kind, payload, source, tenant, correlation, created_at)
+    select slot, ${queueName}, ${kind}, ${payload}, ${source}, ${tenant}, ${correlation}, ${now} from events_slot where state = 'current'
+    returning id
+  }
+  return Ok(ids.first() ?? panic("there's nowhere to put events: `events.install` hasn't been run on this database"))
+}
+
+// The event a key went with, after another publisher's transaction took it first.
+fn keyed(db: Db, source: string, tenant: string, key: string): Result<int, DbError> {
+  let id = try db.sql { select event from events_key where source = ${source} and tenant = ${tenant} and key = ${key} }
+  return Ok(id ?? panic("a key that was taken has gone"))
+}
+
+// Reads every event on `queue` from when it's subscribed, at its own pace, and runs those it has a handler for. Its position is kept under its name, so the
+// name has to outlive a deploy, and two workers with the same consumer take turns. An `ordered` one stops at a failed event until its retry has worked, died or
+// been cancelled. Otherwise the events after it go on, and the retry comes after them.
+pub fn consumer(queue: Queue, name: string, ordered: bool = false): Consumer {
+  return Consumer { queue: queue.name, name, ordered, handlers: [] }
+}
+
+// `run`'s error type says what can go wrong, and `retry` maps each of those errors to an `import std/resilience` retry policy. A failure's first wait is the policy's first,
+// and from there the event's retries are `import std/queue` jobs. `crash` is the policy for a panic, or the database failing in the handler.
+pub fn Consumer.on<T: Marshal, E>(
+  self,
+  event: Event<T>,
+  run: fn(Db, Delivery, T): Result<void, E>,
+  retry: fn(E): resilience.RetryPolicy = _ => queue.defaultRetry(),
+  crash: resilience.RetryPolicy = queue.defaultRetry(),
+): Consumer {
+  if event.queue != self.queue { panic("`${event.name}` is on the queue `${event.queue}`, and `${self.name}` reads `${self.queue}`") }
+  if self.handlers.find(h => h.kind == event.name) is Some(_) { panic("two handlers for `${event.name}` in `${self.name}`") }
+  let policyFor = retry
+  let handler = Handler {
+    kind: event.name,
+    crash,
+    run: (db, delivery, payload) => {
+      // Trying again can't fix what won't decode.
+      let value = json.decode<T>(payload) else bad { return Err(Failure { policy: resilience.noRetries(), why: "${bad}" }) }
+      return match run(db, delivery, value) {
+        Ok(_) => Ok()
+        Err(e) => Err(Failure { policy: policyFor(e), why: "${e}" })
+      }
+    },
+  }
+  return self with { handlers: self.handlers.add(handler) }
+}
+
+// Sets this consumer's position to now, if it has none, so it sees what's published after this commits. A worker does this when it starts; call it to
+// subscribe earlier, as a deploy's migrations might.
+pub fn Consumer.subscribe(self, db: Db, now: int = nowMillis()): Result<void, DbError> {
+  return db.transaction(() => {
+    let tick = try forceTick(db, now)
+    let _ = try db.sql {
+      insert into events_consumer (queue, name, last_tick) values (${self.queue}, ${self.name}, ${tick})
+      on conflict (queue, name) do nothing
+    }
+    return Ok()
+  })
+}
+
+// Forgets this consumer. A subscribed consumer that never runs keeps every partition from being emptied, so unsubscribe one that's gone for good. Its retries
+// stay in the queue as jobs nobody runs, until they're cancelled or purged.
+pub fn Consumer.unsubscribe(self, db: Db): Result<void, DbError> {
+  let _ = try db.sql { delete from events_consumer where queue = ${self.queue} and name = ${self.name} }
+  return Ok()
+}
+
+// Runs one batch, if one is ready: what was published between this consumer's last tick and the next. It's one transaction, which ends by moving the consumer
+// on, so its handlers' writes and the move commit together, and a worker that dies part way leaves the whole batch to run again. Each event has a savepoint, so
+// a failed one is undone alone and becomes an `import std/queue` job in the same transaction. The consumer's row is locked while it runs, so another worker gets
+// `None` meanwhile. So does an ordered consumer that's waiting for a retry.
+pub fn Consumer.runBatch(self, db: Db, now: int = nowMillis()): Result<Batch?, DbError> {
+  return db.transaction(() => {
+    let state = try db.sql {
+      select last_tick, blocked_by, done_through from events_consumer where queue = ${self.queue} and name = ${self.name} for update skip locked
+    } else { return Ok(None) }
+    if let job = state.blockedBy {
+      let waiting = match try queue.find(db, job) {
+        Some(row) => row.state == "pending" || row.state == "running"
+        None => false
+      }
+      if waiting { return Ok(None) }
+      let _ = try db.sql { update events_consumer set blocked_by = null where queue = ${self.queue} and name = ${self.name} }
+    }
+    let next = try db.sql { select min(id) as id from events_tick where id > ${state.lastTick} } else { return Ok(None) }
+    let kinds = self.handlers.map(h => h.kind)
+    let rows = try db.sql<Row> {
+      select e.id, e.kind, e.payload, e.source, e.tenant, e.correlation
+      from events_event e, events_tick l, events_tick n
+      where l.id = ${state.lastTick} and n.id = ${next}
+        and e.queue = ${self.queue} and e.kind = any(${kinds})
+        and e.txid >= pg_snapshot_xmin(l.snapshot) and e.txid < pg_snapshot_xmax(n.snapshot)
+        and pg_visible_in_snapshot(e.txid, n.snapshot) and not pg_visible_in_snapshot(e.txid, l.snapshot)
+      order by e.id
+    }
+    // What an ordered consumer handled before it stopped, so it isn't handled again.
+    let done = state.doneThrough ?? 0
+    var handled = 0
+    var failed = 0
+    for row in rows {
+      if row.id <= done { continue }
+      let handler = self.handlers.find(h => h.kind == row.kind) else { continue }
+      handled += 1
+      let delivery = Delivery { id: row.id, kind: row.kind, retries: 0, source: row.source, tenant: row.tenant, correlation: row.correlation }
+      let failure: Failure? = match catchPanic(() => db.transaction(() => handler.run(db, delivery, row.payload))) {
+        Ok(Ok(_)) => None
+        Ok(Err(f: Failure)) => f
+        Ok(Err(e: DbError)) => Failure { policy: handler.crash, why: "${e}" }
+        Err(p) => Failure { policy: handler.crash, why: "${p}" }
+      }
+      let f = failure else { continue }
+      failed += 1
+      let job = try handOver(db, self, row, f, now)
+      if self.ordered {
+        let _ = try db.sql { update events_consumer set blocked_by = ${job}, done_through = ${row.id} where queue = ${self.queue} and name = ${self.name} }
+        return Ok(Some(Batch { tick: state.lastTick, events: handled, failed, blocked: true }))
+      }
+    }
+    let _ = try db.sql { update events_consumer set last_tick = ${next}, done_through = null where queue = ${self.queue} and name = ${self.name} }
+    return Ok(Some(Batch { tick: next, events: handled, failed, blocked: false }))
+  })
+}
+
+// Hands a failed event to the queue as a job: due when its policy says after one failure, or dead already if it has no retries. Its key is the event's, so one
+// consumer can't hand over the same event twice.
+fn handOver(db: Db, consumer: Consumer, row: Row, failure: Failure, now: int): Result<int?, DbError> {
+  let kind = retryKind(consumer, row.kind)
+  let copy = Redelivery { event: row.id, kind: row.kind, payload: row.payload, source: row.source, tenant: row.tenant, correlation: row.correlation }
+  let key = "event:${row.id}"
+  return match failure.policy.wait(1) {
+    Some(wait) => queue.enqueue(db, kind, copy, key: key, after: wait, queue: retryQueue(), failures: 1, now: time.Instant.fromEpochMillis(now))
+    None => queue.bury(db, kind, copy, failure.why, key: key, queue: retryQueue(), failures: 1, now: time.Instant.fromEpochMillis(now))
+  }
+}
+
+fn retryKind(consumer: Consumer, kind: string): queue.Kind<Redelivery> {
+  return queue.Kind { name: "events:${consumer.queue}:${consumer.name}:${kind}" }
+}
+
+// The `import std/queue` worker that retries these consumers' failed events, in `retryQueue()`. `Worker.run` runs one alongside its consumers, and a test can
+// `runDue` it with time passed in.
+pub fn retryWorker(connect: fn(): Result<Db, DbError>, consumers: List<Consumer>, poll: Duration = Duration.seconds(1)): queue.Worker {
+  var worker = queue.worker(connect, queue: retryQueue(), poll: poll)
+  for consumer in consumers {
+    for handler in consumer.handlers {
+      worker = worker.handle(retryKind(consumer, handler.kind), redeliver(handler), retry: (f: Failure) => f.policy, crash: handler.crash)
+    }
+  }
+  return worker
+}
+
+fn redeliver(handler: Handler): fn(Db, queue.Job, Redelivery): Result<void, Failure> {
+  return (db, job, copy) => {
+    let delivery = Delivery { id: copy.event, kind: copy.kind, retries: job.attempt, source: copy.source, tenant: copy.tenant, correlation: copy.correlation }
+    return handler.run(db, delivery, copy.payload)
+  }
+}
+
+// What this consumer gave up on: the queue's dead jobs of its kinds, oldest first.
+pub fn Consumer.dead(self, db: Db): Result<List<DeadEvent>, DbError> {
+  let prefix = "events:${self.queue}:${self.name}:"
+  let out = MutList.empty()
+  for row in try queue.dead(db, limit: 1000) {
+    if !row.kind.startsWith(prefix) { continue }
+    let copy = json.decode<Redelivery>(row.payload) else { continue }
+    out.push(DeadEvent { job: row.id, event: copy.event, kind: copy.kind, payload: copy.payload, retries: row.attempt, reason: row.lastError ?? "" })
+  }
+  return Ok(out.freeze())
+}
+
+// Sends an event this consumer gave up on back to it with a fresh count, as `queue.retry` does. Returns whether there was one.
+pub fn Consumer.revive(self, db: Db, event: int, now: int = nowMillis()): Result<bool, DbError> {
+  let found = (try self.dead(db)).find(d => d.event == event) else { return Ok(false) }
+  return queue.retry(db, found.job, now: time.Instant.fromEpochMillis(now))
+}
+
+// Takes a snapshot for consumers to read up to, if anything's been published or committed since the last one, or `idle` has gone by. Commits count because a
+// transaction can take its event's id before a tick and commit after. Ticks are taken one at a time across every process, so they're in the order their
+// snapshots were taken. Returns whether it made one.
+pub fn tick(db: Db, now: int = nowMillis(), idle: Duration = Duration.minutes(1)): Result<bool, DbError> {
+  return db.transaction(() => {
+    try lockTicks(db)
+    let made = try notNull(db.sql {
+      insert into events_tick (snapshot, last_event, at)
+      select pg_current_snapshot(), coalesce(pg_sequence_last_value('events_id'), 0), ${now}
+      where coalesce(pg_sequence_last_value('events_id'), 0) > coalesce((select last_event from events_tick order by id desc limit 1), 0)
+         or exists (
+           select 1 from events_event e, (select snapshot from events_tick order by id desc limit 1) l
+           where e.txid >= pg_snapshot_xmin(l.snapshot) and not pg_visible_in_snapshot(e.txid, l.snapshot)
+         )
+         or ${now} - coalesce((select at from events_tick order by id desc limit 1), 0) >= ${idle.wholeMillis()}
+    })
+    return Ok(made > 0)
+  })
+}
+
+// Housekeeping, which a worker does after each tick. It deletes ticks nobody needs. A partition that's taken events for `rotate` hands over to the next, if
+// that's empty. One every consumer is past is emptied: that waits up to `lockWait` for whatever's reading it, and is otherwise left for next time.
+pub fn maintain(db: Db, now: int = nowMillis(), rotate: Duration = Duration.hours(1), lockWait: Duration = Duration.seconds(1)): Result<void, DbError> {
+  try db.transaction(() => {
+    try lockTicks(db)
+    // One retired by an earlier call: this transaction starts after that one committed, so only what's still running could have put events into it, and this
+    // transaction's own id comes after all of those. A snapshot's `xmax` wouldn't do, as it's one past the last to finish, not the last to start.
+    let _ = try db.sql { update events_slot set state = 'draining', step2 = pg_current_xact_id() where state = 'retired' }
+    let current = (try db.sql { select slot, since from events_slot where state = 'current' }).first() else { return Ok() }
+    let next = (current.slot + 1) % 3
+    let nextState = try db.sql { select state from events_slot where slot = ${next} }
+    if now - current.since >= rotate.wholeMillis() && nextState == Some("empty") {
+      let _ = try db.sql { update events_slot set state = 'retired', since = ${now} where slot = ${current.slot} }
+      let _ = try db.sql { update events_slot set state = 'current', since = ${now} where slot = ${next} }
+    }
+    // Keeps ticks from the earliest any consumer still reads from, and the last, which a new subscriber starts from.
+    let _ = try db.sql {
+      delete from events_tick where id < coalesce((select min(last_tick) from events_consumer), (select max(id) from events_tick))
+    }
+    return Ok()
+  })
+  let ready = try db.sql {
+    select s.slot from events_slot s
+    where s.state = 'draining'
+      and not exists (
+        select 1 from events_consumer c join events_tick t on t.id = c.last_tick
+        where pg_snapshot_xmin(t.snapshot) < s.step2
+      )
+  }
+  for slot in ready { try empty(db, slot, lockWait) }
+  return Ok()
+}
+
+// Runs consumers until the program is asked to stop or something's wrong with the database. Each consumer runs on its own connection, housekeeping on another
+// (ticking every `tick`), and the queue's worker for their retries alongside. A consumer with nothing to do looks again after `poll`. When asked to stop, each
+// finishes what it has for up to `drain`, then is cancelled, which rolls a batch back for next time.
+pub fn worker(connect: fn(): Result<Db, DbError>, poll: Duration = Duration.seconds(1), tick: Duration = Duration.seconds(1), rotate: Duration = Duration.hours(1)): Worker {
+  return Worker { connect, consumers: [], poll, every: tick, rotate }
+}
+
+// One more consumer for this worker to run, on a connection of its own.
+pub fn Worker.consume(self, consumer: Consumer): Worker {
+  if self.consumers.find(c => c.queue == consumer.queue && c.name == consumer.name) is Some(_) { panic("`${consumer.name}` is in this worker twice") }
+  return self with { consumers: self.consumers.add(consumer) }
+}
+
+// Subscribes each consumer and runs them all until the program's asked to stop, or one can't reach the database. That error is what's returned.
+pub fn Worker.run(self, drain: Duration = Duration.seconds(10)): Result<void, DbError> {
+  let tasks = self.consumers.length + 2
+  let finished: Channel<Result<void, DbError>> = Channel.bounded(tasks)
+  let retrying = retryWorker(self.connect, self.consumers, poll: self.poll)
+  scope s {
+    for c in self.consumers {
+      s.spawn(() => finished.send(self.runConsumer(c)))
+    }
+    s.spawn(() => finished.send(self.keepHouse()))
+    s.spawn(() => finished.send(retrying.run(drain: drain)))
+    s.spawn(() => {
+      let _ = program.waitForStop()
+      sleep(drain)
+      finished.close()
+    })
+    // Leaving a scope early cancels whatever's still going.
+    var left = tasks
+    while left > 0 {
+      let done = finished.recv() else { return Ok() }
+      if done is Err(_) { return done }
+      left -= 1
+    }
+    return Ok()
+  }
+}
+
+fn Worker.runConsumer(self, consumer: Consumer): Result<void, DbError> {
+  let db = try self.connect()
+  defer db.close()
+  try consumer.subscribe(db)
+  while !program.stopping() {
+    let batch = try consumer.runBatch(db)
+    if batch == None { let _ = program.waitForStop(within: self.poll) }
+  }
+  return Ok()
+}
+
+fn Worker.keepHouse(self): Result<void, DbError> {
+  let db = try self.connect()
+  defer db.close()
+  while !program.stopping() {
+    let now = nowMillis()
+    let _ = try tick(db, now: now)
+    try maintain(db, now: now, rotate: self.rotate)
+    let _ = program.waitForStop(within: self.every)
+  }
+  return Ok()
+}
+
+// Makes a tick even if nothing's been published, for a consumer to start from. Returns the tick's id.
+fn forceTick(db: Db, now: int): Result<int, DbError> {
+  try lockTicks(db)
+  return notNull(db.sql {
+    insert into events_tick (snapshot, last_event, at)
+    values (pg_current_snapshot(), coalesce(pg_sequence_last_value('events_id'), 0), ${now})
+    returning id
+  })
+}
+
+// What the analyzer can't rule out but can't happen: `pg_current_snapshot()` giving NULL, or no current partition.
+fn notNull<T>(done: Result<T, NotNullViolation | DbError>): Result<T, DbError> {
+  return match done {
+    Ok(value) => Ok(value)
+    Err(e: DbError) => Err(e)
+    Err(v: NotNullViolation) => Err(DbError { state: "23502", message: v.message })
+  }
+}
+
+// Held until the transaction ends, so the next tick's snapshot is taken only once this one's is visible.
+fn lockTicks(db: Db): Result<void, DbError> {
+  let _ = try db.sql { select 1 as locked from pg_advisory_xact_lock(8317145140560489832) }
+  return Ok()
+}
+
+// Only if it's still draining, since another process may have emptied it first. `truncate` needs nothing else reading the table, so it waits
+// for that only up to `lockWait`.
+fn empty(db: Db, slot: int, lockWait: Duration): Result<void, DbError> {
+  let done = db.transaction(() => {
+    let state = try db.sql { select state from events_slot where slot = ${slot} for update }
+    if state != Some("draining") { return Ok() }
+    if slot == 0 {
+      try db.sql { truncate events_event_0 }
+    } else if slot == 1 {
+      try db.sql { truncate events_event_1 }
+    } else {
+      try db.sql { truncate events_event_2 }
+    }
+    let _ = try db.sql { update events_slot set state = 'empty', step2 = null where slot = ${slot} }
+    return Ok()
+  }, lockTimeout: lockWait)
+  if let Err(e) = done {
+    if e.state == "55P03" { return Ok() }
+  }
+  return done
+}

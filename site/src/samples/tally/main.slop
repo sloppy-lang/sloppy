@@ -1,0 +1,32 @@
+link "tally.c"
+
+extern "tally.h" {
+  type Tally drops tally_close
+  fn tally_open(name: string): Tally
+  fn tally_add(tally: Tally, n: i32)
+  fn tally_total(tally: Tally): i32
+  fn tally_name(tally: Tally): string
+  blocking fn tally_count_slowly(tally: Tally, ms: i32): i32
+  fn tally_close(tally: Tally)
+  fn tallies_open(): i32
+}
+
+fn lent(titles: List<string>): i32 {
+  let tally = tally_open("lent")
+  for title in titles {
+    tally_add(tally, i32(title.length))
+  }
+  print("${tally_name(tally)}: ${tally_total(tally)}, with ${tallies_open()} open")
+  return tally_total(tally)
+}
+
+fn main() {
+  print("${lent(["Emma", "Dune"])}, and ${tallies_open()} open afterwards")
+
+  let slow = tally_open("slow")
+  tally_add(slow, 7)
+  scope s {
+    s.spawn(() => print("another task ran meanwhile"))
+    print("${tally_count_slowly(slow, 50)}")
+  }
+}

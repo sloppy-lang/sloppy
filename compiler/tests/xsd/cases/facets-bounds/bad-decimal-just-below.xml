@@ -1,0 +1,4 @@
+<!-- wrong: decimal: twenty decimals of 1.4999, which is below 1.5 and rounds to it as a double -->
+<root>
+  <decimal>1.49999999999999999999</decimal>
+</root>

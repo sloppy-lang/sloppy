@@ -1,0 +1,45 @@
+// `patch.setFields()` from DESIGN.md's partial updates, written as a template over a change made by hand, as `changes` isn't built: the
+// paths of what a change sets, in the form a problem's `fields` has. Each field is a `Change` of whatever type, or a change of its own,
+// which `setIn` asks with a `match type`.
+
+type Change<T> =
+  | Keep
+  | Set(T)
+
+type Plan =
+  | Free
+  | Trial
+
+type UpdateAddress = { street: Change<string>, city: Change<string> }
+type UpdateUser = { name: Change<string>, nickname: Change<string?>, plan: Change<Plan>, address: UpdateAddress }
+
+fn setFields<C>(patch: C): List<string> {
+  let out = MutList.empty<string>()
+  inline for f in fieldsOf<C>() {
+    for p in setIn(f.get(patch)) { out.push("/${f.name}${p}") }
+  }
+  return out.freeze()
+}
+
+// What's set in one field: a `Change` of whatever type, or a patch of its own.
+fn setIn<F>(field: F): List<string> {
+  return match type F {
+    Change => if field is .Set { [""] } else { [] }
+    record => setFields(field)
+  }
+}
+
+fn keepAll(): UpdateUser {
+  return UpdateUser { name: .Keep, nickname: .Keep, plan: .Keep, address: UpdateAddress { street: .Keep, city: .Keep } }
+}
+
+fn main() {
+  let patch = UpdateUser { name: .Keep, nickname: .Keep, plan: .Keep, address: UpdateAddress { street: .Set("Main"), city: .Keep } }
+  print(setFields(patch).join(", ")) // expect: /address/street
+  let cleared = keepAll() with { nickname: .Set(None), plan: .Set(Plan.Trial) }
+  print(setFields(cleared).join(", ")) // expect: /nickname, /plan
+  let all = UpdateUser { name: .Set("Ada"), nickname: .Set(Some("A")), plan: .Set(Plan.Free), address: UpdateAddress { street: .Set("Main"), city: .Set("Oslo") } }
+  print(setFields(all).join(", ")) // expect: /name, /nickname, /plan, /address/street, /address/city
+  print("[${setFields(keepAll()).join(", ")}]") // expect: []
+  print(setFields(UpdateAddress { street: .Keep, city: .Set("Bergen") }).join(", ")) // expect: /city
+}

@@ -1,0 +1,2 @@
+<!-- wrong: day is "2026-03- 14", and collapsing leaves the space inside -->
+<record><count>3</count><day>2026-03- 14</day><done>true</done><state>open</state></record>

@@ -1,0 +1,105 @@
+---
+title: Calling C
+group: Language
+order: 13
+---
+
+A program compiles to C, so calling C takes only a declaration. An `extern` block names a header and declares what's in it. Nothing checks that the declarations are right.
+
+## What a header has
+
+<Sample file="libc.slop" />
+
+`extern "stdlib.h" { ... }` includes that header, and each `fn` in it is the C function of that name. It's called and passed around like any other function, as `map(sqrt)` shows.
+
+Numbers and `bool` are passed as they are, and C's `int` is an `i32`. A `string` is lent for the call, and one that's returned is copied. A `string?` is NULL when there's none, as `getenv` returned. A NULL from a function declared to return a plain `string` panics, with the function's name.
+
+A string is lent as C sees one, so `strlen` counts bytes too. One with a NUL in it panics when it's passed, as C would see only the part before it. Binary data is passed as `Bytes`, which C sees as the `SlBytes` in `sloppy.h`, a pointer and a length.
+
+## A library of your own
+
+`link` adds a C file beside the source, a library, or `pkg:name` for pkg-config. This program has `tally.h`:
+
+```c from tally/tally.h
+typedef struct Tally Tally;
+
+Tally *tally_open(const char *name);
+void tally_add(Tally *tally, int n);
+int tally_total(Tally *tally);
+const char *tally_name(Tally *tally);
+int tally_count_slowly(Tally *tally, int ms);
+void tally_close(Tally *tally);
+int tallies_open(void);
+```
+
+a `tally.c` that defines those, and `main.slop`:
+
+```slop from tally/main.slop
+link "tally.c"
+
+extern "tally.h" {
+  type Tally drops tally_close
+  fn tally_open(name: string): Tally
+  fn tally_add(tally: Tally, n: i32)
+  fn tally_total(tally: Tally): i32
+  fn tally_name(tally: Tally): string
+  blocking fn tally_count_slowly(tally: Tally, ms: i32): i32
+  fn tally_close(tally: Tally)
+  fn tallies_open(): i32
+}
+```
+
+```slop from tally/main.slop
+fn lent(titles: List<string>): i32 {
+  let tally = tally_open("lent")
+  for title in titles {
+    tally_add(tally, i32(title.length))
+  }
+  print("${tally_name(tally)}: ${tally_total(tally)}, with ${tallies_open()} open")
+  return tally_total(tally)
+}
+
+fn main() {
+  print("${lent(["Emma", "Dune"])}, and ${tallies_open()} open afterwards")
+
+  let slow = tally_open("slow")
+  tally_add(slow, 7)
+  scope s {
+    s.spawn(() => print("another task ran meanwhile"))
+    print("${tally_count_slowly(slow, 50)}")
+  }
+}
+```
+
+A card here holds one file, so this one isn't run in the page. `sloppy run .` printed:
+
+```text
+lent: 8, with 1 open
+8, and 0 open afterwards
+another task ran meanwhile
+7
+```
+
+A `type` in an `extern` block is a pointer the program can hold and pass back, but can't look inside. A struct's fields or a callback need a small C helper.
+
+## Closing what C returns
+
+`type Tally drops tally_close` calls `tally_close` when the last reference to a `Tally` is dropped. `lent` never closes its tally, and none is open afterwards. Calling `tally_close` by hand closes it at once, and only once.
+
+A function that returns a `Tally` is assumed to return a new one, owned by the program. One that returns a pointer it still owns mustn't be declared that way.
+
+Without `drops`, close it yourself with a `defer`.
+
+## C that waits
+
+A C function that sleeps or reads blocks every task on its thread. `blocking fn` runs the call on a pool of threads, so only the calling task waits. That's how the other task above got to run first.
+
+It runs on another thread, so it can't rely on a thread-local that an earlier call set.
+
+## What nobody checks
+
+A declaration is trusted. One that's badly wrong fails when the C is compiled, with the C compiler's message, not this one's. One that's nearly right, an `i32` where C has a `long`, compiles and does the wrong thing.
+
+What C does with memory is C's. The compiler can't see a pointer C frees while the program holds it, or a string C keeps after the call.
+
+A program with tasks that forks must call `sl_tasks_after_fork()` in the child, from a C helper around `fork`, before the child uses the runtime.

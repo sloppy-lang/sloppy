@@ -1,0 +1,34 @@
+import std/sql { DbError }
+
+// With more than one database in a package a query is a method of each, and so are the functions an `update` that takes changes has.
+// `set ${patch}` is written out for the first database that has the table, which needn't be the first one declared.
+schema Logs sqlite {
+  create table logs (id integer primary key, line text not null);
+}
+schema Users sqlite {
+  create table users (id integer primary key, name text not null, nick text);
+}
+
+type User = { id: int, name: string, nick: string? }
+type UpdateUser = changes User { name, nick }
+
+fn update(db: Users, id: int, patch: UpdateUser) {
+  return db.sql { update users set ${patch} where id = ${id} returning name, nick }
+}
+
+fn note(db: Logs, line: string) {
+  return db.sql { update logs set line = ${line} where id = 1 }
+}
+
+fn main(): Result<void, DbError> {
+  let users = try Users.open(":memory:")
+  try users.migrate()
+  let logs = try Logs.open(":memory:")
+  try logs.migrate()
+  try users.sql { insert into users (name) values ('Ada') }
+  try logs.sql { insert into logs (line) values ('a') }
+  print(debug(try update(users, 1, UpdateUser { nick: .Set(Some("A")) }))) // expect: Some({ name: "Ada", nick: Some("A") })
+  print(debug(try update(users, 1, UpdateUser {}))) // expect: Some({ name: "Ada", nick: Some("A") })
+  print("${try note(logs, "b")}") // expect: 1
+  return Ok()
+}

@@ -1,0 +1,30 @@
+import std/sql { Db }
+
+// PostgreSQL in a program without tasks, against support/fake_pg.c's server, which answers just enough. A connection says its text is UTF-8, as strings here
+// are. A migration with `copy ... from stdin` has no rows to send, and gets the server's error for it, as with tasks, where it used to come back with no
+// SQLSTATE and the connection left in the middle of the COPY.
+link "support/fake_pg.c"
+
+extern "support/fake_pg.h" {
+  fn fake_pg_serve(): int
+  fn fake_pg_client_encoding(): string
+}
+
+schema {
+  create table t (id bigint primary key);
+  copy t (id) from stdin;
+}
+
+fn main() {
+  let port = fake_pg_serve()
+  let db = Db.connect("postgresql://u@127.0.0.1:${port}/d?sslmode=disable") else e {
+    print("${e}")
+    return
+  }
+  print(fake_pg_client_encoding()) // expect: UTF8
+  match db.migrate() {
+    Ok(_) => print("migrated")
+    Err(e) => print("${e}") // expect: 57014: COPY from stdin failed: there's nothing here to send a COPY's data
+  }
+  print("${db.check().isOk()}") // expect: true
+}

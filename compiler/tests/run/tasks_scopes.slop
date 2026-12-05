@@ -1,0 +1,173 @@
+import std/fs
+
+// Scopes wait for their tasks, tasks interleave at blocking points, and channels pass values with ownership intact.
+fn note(s: string) { print(s) }
+
+fn aNamedFunction() { note("a function as a task") }
+
+fn fallingOffTheEndWaits() {
+  scope s {
+    s.spawn(aNamedFunction)
+    s.spawn(() => { sleep(Duration.millis(5)); note("slow task done") })
+    s.spawn(() => { note("fast task done") })
+    note("end of the block")
+  }
+  note("after the scope")
+}
+
+fn order() {
+  // Tasks start when the spawner parks, in order, and take turns at each yield.
+  scope s {
+    for i in 0..2 {
+      s.spawn(() => {
+        note("task ${i} first")
+        yield()
+        note("task ${i} second")
+      })
+    }
+    note("spawned")
+  }
+}
+
+fn nested() {
+  scope outer {
+    outer.spawn(() => {
+      scope inner {
+        inner.spawn(() => { note("inner task") })
+      }
+      note("inner scope ended")
+    })
+  }
+  note("outer scope ended")
+}
+
+fn spawningIntoAnOuterScope() {
+  scope s {
+    s.spawn(() => {
+      s.spawn(() => { note("spawned by a sibling") })
+      note("spawner done")
+    })
+  }
+}
+
+type Message = { text: string, parts: List<string> }
+
+fn messagesKeepTheirOwnership() {
+  let c = Channel.bounded(2)
+  scope s {
+    s.spawn(() => {
+      for i in 0..5 {
+        let shared = "part ${i}"
+        c.send(Message { text: "m${i}", parts: [shared, shared] })
+      }
+      c.close()
+    })
+    while let m = c.recv() {
+      note("${m.text} ${m.parts.length} ${m.parts.first() ?? "?"}")
+    }
+  }
+  note("closed: ${c.recv().isNone()} ${c.sendIfOpen(Message { text: "late", parts: [] })}")
+
+  // Whatever nobody received is released with the channel.
+  let leftover = Channel.bounded(4)
+  leftover.send("left ${1}")
+  leftover.send("left ${2}")
+  note("${leftover.recv() ?? "?"}")
+
+  // A channel of plain numbers and of optional values.
+  let numbers = Channel.bounded(1)
+  let maybes: Channel<string?> = Channel.bounded(1)
+  numbers.send(7)
+  maybes.send(None)
+  note("${numbers.recv() ?? 0} ${maybes.recv().isSome()}")
+}
+
+fn captured() {
+  // A `var` outside isn't reachable from a task, but what the task reports through a channel is.
+  let results = Channel.bounded(8)
+  var total = 0
+  scope s {
+    for i in 1..4 {
+      s.spawn(() => { results.send(i * 10) })
+    }
+    for _ in 1..4 {
+      total += results.recv() ?? 0
+    }
+  }
+  note("total ${total}")
+}
+
+fn manyTasks() {
+  let results = Channel.bounded(16)
+  var total = 0
+  scope s {
+    s.spawn(() => {
+      scope w {
+        for i in 0..2000 {
+          w.spawn(() => { yield(); results.send(i) })
+        }
+      }
+      results.close()
+    })
+    while let n = results.recv() { total += n }
+  }
+  note("many ${total}")
+}
+
+fn files() {
+  // Through the blocking pool, while another task keeps running.
+  let path = "build/tasks_scopes.tmp"
+  let wrote = fs.writeText(path, "from a task")
+  note("wrote ${wrote.isOk()}")
+  let seen = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      let text = fs.readText(path) else { return }
+      seen.send(text)
+    })
+    s.spawn(() => { note("other task ran") })
+  }
+  note("${seen.recv() ?? "?"}")
+  let missing = fs.readText("build/does/not/exist")
+  note("missing ${missing.isErr()}")
+}
+
+fn main() {
+  fallingOffTheEndWaits()
+  // expect: end of the block
+  // expect: a function as a task
+  // expect: fast task done
+  // expect: slow task done
+  // expect: after the scope
+  order()
+  // expect: spawned
+  // expect: task 0 first
+  // expect: task 1 first
+  // expect: task 0 second
+  // expect: task 1 second
+  nested()
+  // expect: inner task
+  // expect: inner scope ended
+  // expect: outer scope ended
+  spawningIntoAnOuterScope()
+  // expect: spawner done
+  // expect: spawned by a sibling
+  messagesKeepTheirOwnership()
+  // expect: m0 2 part 0
+  // expect: m1 2 part 1
+  // expect: m2 2 part 2
+  // expect: m3 2 part 3
+  // expect: m4 2 part 4
+  // expect: closed: true false
+  // expect: left 1
+  // expect: 7 true
+  captured()
+  // expect: total 60
+  manyTasks()
+  // expect: many 1999000
+  files()
+  // expect: wrote true
+  // expect: other task ran
+  // expect: from a task
+  // expect: missing true
+}

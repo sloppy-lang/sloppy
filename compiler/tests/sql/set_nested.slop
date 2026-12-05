@@ -1,0 +1,58 @@
+import std/sql { Db, UniqueViolation, DbError }
+import std/env
+
+// `set ${patch}` with a change of a record inside it, which goes into the `jsonb` column that holds that record: on PostgreSQL an
+// assignment for each key the change sets, as `home['city'] = $3`, so a key it keeps is left as it is however deep it is. A record that
+// can be missing is NULL when it's cleared, and is made when it's merged into and isn't there.
+schema {
+  create table nested_users (id int primary key, name text not null, home jsonb, work jsonb not null);
+  create table nested_homes (user_id int primary key, city text, street text);
+}
+
+type Address: Marshal = { line: string, city: string? }
+type Home: Marshal = { city: string, street: string?, address: Address? }
+type Work: Marshal = { company: string, floor: i32? }
+type User = { id: i32, name: string, home: Home?, work: Work }
+type UpdateUser = changes User { name, home { city, street, address { line, city } }, work { floor } }
+type Relocate = changes User { home { city, street } }
+
+column nested_users.home: Home
+column nested_users.work: Work
+
+fn update(db: Db, id: i32, patch: UpdateUser) {
+  return db.sql { update nested_users set ${patch} where id = ${id} returning name, home, work }
+}
+
+fn move(db: Db, id: i32, patch: UpdateUser) {
+  return db.sql { update nested_users set ${patch.home} where id = ${id} }
+}
+
+fn relocate(db: Db, id: i32, patch: Relocate) {
+  return db.sql { update nested_homes set ${patch.home} where user_id = ${id} returning city, street }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { drop table if exists nested_users }
+  try db.sql { drop table if exists nested_homes }
+  try db.sql { create table nested_users (id int primary key, name text not null, home jsonb, work jsonb not null) }
+  try db.sql { create table nested_homes (user_id int primary key, city text, street text) }
+  try db.sql { insert into nested_users (id, name, home, work) values (1, 'Ada', '{"city":"London","street":"Strand"}', '{"company":"Babbage"}') }
+  try db.sql { insert into nested_homes (user_id, city, street) values (1, 'Bergen', 'Main') }
+  print(debug(try update(db, 1, UpdateUser { home: .Merge(UpdateUserHome { city: .Set("Paris") }) }))) // expect: Some({ name: "Ada", home: Some(Home { city: "Paris", street: Some("Strand"), address: None }), work: Work { company: "Babbage", floor: None } })
+  print(debug(try update(db, 1, UpdateUser { name: .Set("Ada L"), work: UpdateUserWork { floor: .Set(Some(3)) } }))) // expect: Some({ name: "Ada L", home: Some(Home { city: "Paris", street: Some("Strand"), address: None }), work: Work { company: "Babbage", floor: Some(3) } })
+  let deeper = UpdateUserHome { street: .Set(None), address: .Merge(UpdateUserHomeAddress { line: .Set("1 Rue"), city: .Set(Some("Paris")) }) }
+  print(debug(try update(db, 1, UpdateUser { home: .Merge(deeper) }))) // expect: Some({ name: "Ada L", home: Some(Home { city: "Paris", street: None, address: Some(Address { line: "1 Rue", city: Some("Paris") }) }), work: Work { company: "Babbage", floor: Some(3) } })
+  print(debug(try update(db, 1, UpdateUser { home: .Merge(UpdateUserHome { address: .Merge(UpdateUserHomeAddress { city: .Set(Some("Lyon")) }) }) }))) // expect: Some({ name: "Ada L", home: Some(Home { city: "Paris", street: None, address: Some(Address { line: "1 Rue", city: Some("Lyon") }) }), work: Work { company: "Babbage", floor: Some(3) } })
+  print(debug(try update(db, 1, UpdateUser { home: .Merge(UpdateUserHome { address: .Clear }) }))) // expect: Some({ name: "Ada L", home: Some(Home { city: "Paris", street: None, address: None }), work: Work { company: "Babbage", floor: Some(3) } })
+  print(debug(try update(db, 1, UpdateUser { home: .Clear }))) // expect: Some({ name: "Ada L", home: None, work: Work { company: "Babbage", floor: Some(3) } })
+  print(debug(try update(db, 1, UpdateUser { home: .Merge(UpdateUserHome { city: .Set("Oslo") }) }))) // expect: Some({ name: "Ada L", home: Some(Home { city: "Oslo", street: None, address: None }), work: Work { company: "Babbage", floor: Some(3) } })
+  // Nothing set is no `update`: the row as it is, and nothing for one that isn't there.
+  print(debug(try update(db, 1, UpdateUser {}))) // expect: Some({ name: "Ada L", home: Some(Home { city: "Oslo", street: None, address: None }), work: Work { company: "Babbage", floor: Some(3) } })
+  print(debug(try update(db, 9, UpdateUser { home: .Merge(UpdateUserHome {}) }))) // expect: None
+  print("${try move(db, 1, UpdateUser { name: .Set("ignored"), home: .Clear })} ${try move(db, 1, UpdateUser {})}") // expect: 1 0
+  print(debug(try db.sql { select name, home from nested_users })) // expect: [{ name: "Ada L", home: None }]
+  print(debug(try relocate(db, 1, Relocate { home: .Merge(RelocateHome { street: .Set(Some("Side")) }) }))) // expect: Some({ city: Some("Bergen"), street: Some("Side") })
+  print(debug(try relocate(db, 1, Relocate { home: .Clear }))) // expect: Some({ city: None, street: None })
+  return Ok()
+}

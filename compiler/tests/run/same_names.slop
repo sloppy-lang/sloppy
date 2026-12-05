@@ -1,0 +1,30 @@
+// The same idea has the same name on every type: `part` for what's searched for, `from:` for a position, `to: int?` in `slice`.
+import std/binary
+import std/random
+import std/collections { Map, MutMap }
+
+fn main() {
+  let b = "hello world".toBytes()
+  print("${b.indexOf("o".toBytes()) ?? -1} ${b.indexOf(part: "o".toBytes(), from: 5) ?? -1} ${b.startsWith(part: "he".toBytes())} ${b.contains(part: "wor".toBytes())}") // expect: 4 7 true true
+  let none: int? = None
+  print("${b.slice(6).toText() ?? ""} ${b.slice(0, to: 5).toText() ?? ""} ${"hello".slice(1)} ${"hello".slice(1, to: 3)} ${"hello".slice(2, to: none)}") // expect: world hello ello el llo
+  print("${b.toMut().slice(6, to: none).length} ${b.toMut().slice(0, to: 2).length}") // expect: 5 2
+
+  // A checksum carried over pieces is `continuing:`, as `from:` is a position.
+  let sum = binary.crc32("12345".toBytes())
+  print("${binary.crc32("6789".toBytes(), continuing: sum) == binary.crc32("123456789".toBytes())}") // expect: true
+  print("${binary.adler32("6789".toBytes(), continuing: binary.adler32("12345".toBytes())) == binary.adler32("123456789".toBytes())}") // expect: true
+
+  // `MutMap.filter` gives a `Map`, and `Map.update` a new one.
+  let m = MutMap.empty<string, int>()
+  m.put("a", 1)
+  m.put("b", 2)
+  let kept: Map<string, int> = m.filter((_, v) => v > 1)
+  print("${kept.keys().join(",")} ${m.length}") // expect: b 2
+  let before = Map.empty<string, int>().put("x", 1)
+  let after = before.update("x", v => (v ?? 0) + 10).update("y", v => (v ?? 0) + 1)
+  print("${after.get("x") ?? 0} ${after.get("y") ?? 0} ${before.get("x") ?? 0} ${before.length}") // expect: 11 1 1 1
+
+  // A negative count forgives, as `take` does.
+  print("${random.sample([1, 2, 3], -1).length} ${[1, 2, 3].take(-1).length}") // expect: 0 0
+}

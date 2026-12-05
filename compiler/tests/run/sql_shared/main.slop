@@ -1,0 +1,52 @@
+// One program, one `Db`: a package with its own schema, and one with none at all, each take the caller's connection and run in its transaction.
+import plain
+import shop
+import std/sql { Db, DbError, UniqueViolation }
+
+schema sqlite {
+  create table orders (id integer primary key, note text not null, kept integer not null) strict;
+}
+
+// The first query here and the first in `shop` have the same place in their packages. They mustn't be taken for one statement on one connection.
+fn orderNote(db: Db, id: int) {
+  return db.sql { select note from orders where id = ${id} }
+}
+
+fn place(db: Db, note: string, fail: bool): Result<int, DbError | UniqueViolation | shop.Refused> {
+  try db.sql { begin immediate }
+  let id = try db.sql { insert into orders (note, kept) values (${note}, 1) returning id }
+  try shop.record(db, id, fail)
+  try db.sql { commit }
+  return Ok(id)
+}
+
+fn run(): Result<void, DbError | UniqueViolation | shop.Refused> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try shop.install(db)
+
+  let first = try place(db, "first", fail: false)
+  print("${first} ${try orderNote(db, first) ?? "gone"} ${try shop.thingFor(db, first) ?? -1}") // expect: 1 first 10
+
+  // A library's failure, handled in the transaction it joined, and rolled back with it.
+  match place(db, "second", fail: true) {
+    Ok(_) => print("placed")
+    Err(e: shop.Refused) => print("refused: ${e.why}") // expect: refused: no
+    Err(_) => print("other")
+  }
+  try db.sql { rollback }
+  print("${try orderNote(db, 2) ?? "gone"}") // expect: gone
+
+  // A package with no schema can hold a connection, and say what its errors are.
+  print(plain.describe(db, Err(DbError { state: "XX", message: "m" }))) // expect: XX
+  print(plain.describe(db, Err(UniqueViolation { constraint: "c", message: "m" }))) // expect: c
+  print(plain.describe(db, Ok(1))) // expect: 1
+  return Ok()
+}
+
+fn main() {
+  match run() {
+    Ok(_) => print("done") // expect: done
+    Err(e) => print("failed: ${e}")
+  }
+}

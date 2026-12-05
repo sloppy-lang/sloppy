@@ -1,0 +1,227 @@
+all-group-in-sequence: refused: all-group-in-sequence.xsd, line 4, column 5: an `all` can only be the whole of a type's content
+all-in-sequence: refused: all-in-sequence.xsd, line 7, column 9: an `all` can only be the whole of a type's content, not a part of a `sequence`
+all-max-occurs-2: refused: all-max-occurs-2.xsd, line 6, column 9: an element in an `all` can be there once at most, in XML Schema 1.0
+all-max-occurs-on-group: refused: all-max-occurs-on-group.xsd, line 5, column 7: an `all` has a `minOccurs` of 0 or 1 and a `maxOccurs` of 1
+all-with-wildcard: refused: all-with-wildcard.xsd, line 7, column 9: an `all` holds only elements, in XML Schema 1.0
+alternative: refused: alternative.xsd, line 18, column 5: `xs:alternative` is from XML Schema 1.1, and this checks against 1.0
+annotation-not-first: refused: annotation-not-first.xsd, line 8, column 7: an `annotation` comes first in what it's about, and this one is after other things in `xs:complexType`
+assert: refused: assert.xsd, line 7, column 7: `xs:assert` is from XML Schema 1.1, and this checks against 1.0
+assertion: refused: assertion.xsd, line 5, column 7: `xs:assertion` is from XML Schema 1.1, and this checks against 1.0
+attribute-before-content: refused: attribute-before-content.xsd, line 6, column 7: `xs:sequence` can't go here: after a type's content come its attributes
+attribute-default-and-fixed: refused: attribute-default-and-fixed.xsd, line 5, column 7: an attribute has a `default` or a `fixed` value, not both
+attribute-default-invalid: refused: attribute-default-invalid.xsd, line 5, column 7: its default or fixed value isn't one its type allows: `soon` isn't a date, as `2026-11-20`
+attribute-default-required: refused: attribute-default-required.xsd, line 5, column 7: an attribute with a `default` is optional, and this one's `use` is `required`
+attribute-group-contains-itself: refused: attribute-group-contains-itself.xsd, line 5, column 5: the attribute group `g` contains itself, directly or through others
+attribute-in-xsi-namespace: refused: attribute-in-xsi-namespace.xsd, line 3, column 3: an attribute can't be declared in the `xsi` namespace
+attribute-named-xmlns: refused: attribute-named-xmlns.xsd, line 5, column 7: an attribute can't be called `xmlns`
+attribute-of-complex-type: refused: attribute-of-complex-type.xsd, line 10, column 7: `Point` is a complex type, and a simple type is needed here
+attribute-type-and-anonymous: refused: attribute-type-and-anonymous.xsd, line 5, column 7: an attribute says its type once: with `type`, or with a `simpleType` inside it
+complex-content-of-simple-type: refused: complex-content-of-simple-type.xsd, line 6, column 9: `xs:string` is a simple type, which a complex type can only extend, in a `simpleContent`
+default-invalid: refused: default-invalid.xsd, line 3, column 3: its default or fixed value isn't one its type allows: `abc` isn't a whole number, as `12`
+default-on-element-only: refused: default-on-element-only.xsd, line 3, column 3: it has a default or fixed value, and its type holds no text
+default-on-id: refused: default-on-id.xsd, line 3, column 3: an ID can't have a default or fixed value, as two elements would then share it
+default-open-content: refused: default-open-content.xsd, line 3, column 3: `xs:defaultOpenContent` is from XML Schema 1.1, and this checks against 1.0
+duplicate-attribute-through-group: refused: duplicate-attribute-through-group.xsd, line 4, column 5: the attribute `a` is declared twice for one type
+duplicate-attribute: refused: duplicate-attribute.xsd, line 6, column 7: the attribute `a` is declared twice for one type
+duplicate-element: refused: duplicate-element.xsd, line 4, column 3: `root` is declared twice
+duplicate-global-attribute: refused: duplicate-global-attribute.xsd, line 4, column 3: `a` is declared twice
+duplicate-group: refused: duplicate-group.xsd, line 8, column 3: `g` is declared twice
+duplicate-id-attribute: refused: duplicate-id-attribute.xsd, line 4, column 3: the `id` `same` is used twice in this document
+duplicate-type: refused: duplicate-type.xsd, line 6, column 3: `Code` is declared twice
+element-declarations-consistent: refused: element-declarations-consistent.xsd, line 4, column 5: the type at line 4 has two elements called `a` with different types, which have to be the same
+element-default-and-fixed: refused: element-default-and-fixed.xsd, line 3, column 3: an element has a `default` or a `fixed` value, not both
+element-ref-and-name: refused: element-ref-and-name.xsd, line 7, column 9: `name` isn't an attribute `xs:element` has
+element-ref-and-type: refused: element-ref-and-type.xsd, line 7, column 9: `type` isn't an attribute `xs:element` has
+element-type-and-anonymous: refused: element-type-and-anonymous.xsd, line 4, column 5: an element says its type once: with `type`, or with one type inside it
+element-without-name: refused: element-without-name.xsd, line 3, column 3: this `xs:element` needs a `name`
+empty-file: refused: empty-file.xsd, line 1, column 1: this isn't well-formed XML: there's no root element, which a document has to have
+entities: refused: entities.xsd, line 3, column 3: `xs:ENTITIES` needs what a DTD declares, and a DTD is never read, so it isn't supported
+entity: refused: entity.xsd, line 5, column 7: `xs:ENTITY` needs what a DTD declares, and a DTD is never read, so it isn't supported
+enumeration-invalid: refused: enumeration-invalid.xsd, line 6, column 7: this `enumeration` isn't a value of the type it restricts: `abc` isn't a whole number, as `12`
+enumeration-on-boolean: refused: enumeration-on-boolean.xsd, line 5, column 7: `enumeration` isn't a facet that xs:boolean can have
+enumeration-outside-base-facets: refused: enumeration-outside-base-facets.xsd, line 11, column 7: this `enumeration` isn't a value of the type it restricts: `50` has to be at most `10`
+explicit-timezone: refused: explicit-timezone.xsd, line 5, column 7: `xs:explicitTimezone` is from XML Schema 1.1, and this checks against 1.0
+extension-mixed-of-element-only: refused: extension-mixed-of-element-only.xsd, line 10, column 7: `Base` is not mixed, and a type that extends it with more content has to be the same
+extension-of-all: refused: extension-of-all.xsd, line 10, column 7: an `all` can only be the whole of a type's content, so it can't extend or be extended with more
+extension-of-final-default: refused: extension-of-final-default.xsd, line 10, column 7: `Base` is `final`, so no type can extend it
+extension-of-final: refused: extension-of-final.xsd, line 10, column 7: `Base` is `final`, so no type can extend it
+extension-redeclares-attribute: refused: extension-redeclares-attribute.xsd, line 6, column 3: the attribute `a` is already in `Base`, which this extends
+facet-loosened: refused: facet-loosened.xsd, line 9, column 5: one of its facets allows more than `Short` does, and a restriction can only allow less
+facet-not-applicable: refused: facet-not-applicable.xsd, line 5, column 7: `fractionDigits` isn't a facet that xs:string can have
+facet-twice: refused: facet-twice.xsd, line 6, column 7: `maxLength` is here twice, and a restriction has it once
+facet-value-invalid: refused: facet-value-invalid.xsd, line 5, column 7: this `maxInclusive` isn't a value of the type it restricts: `ten` isn't a whole number, as `12`
+facet-value-out-of-base: refused: facet-value-out-of-base.xsd, line 5, column 7: this `maxInclusive` isn't a value of the type it restricts: `300` has to be at most `127`
+fixed-invalid: refused: fixed-invalid.xsd, line 3, column 3: its default or fixed value isn't one its type allows: `abc` isn't a whole number, as `12`
+foreign-element: refused: foreign-element.xsd, line 3, column 3: `<ext:hint>` isn't an XML Schema element, and one from elsewhere can only go inside an `annotation`
+fraction-digits-greater-than-total-digits: refused: fraction-digits-greater-than-total-digits.xsd, line 4, column 5: its `fractionDigits`, 5, is more than its `totalDigits`, 3
+global-element-ref: refused: global-element-ref.xsd, line 4, column 3: this `xs:element` needs a `name`
+group-contains-itself: refused: group-contains-itself.xsd, line 6, column 7: the group `g` contains itself, without an element between
+groups-in-circle: refused: groups-in-circle.xsd, line 12, column 7: the group `g` contains itself, without an element between
+import-after-declarations: refused: import-after-declarations.xsd, line 4, column 3: `xs:import` comes before everything a schema declares, and this one is after a declaration
+import-own-namespace: refused: import-own-namespace.xsd, line 3, column 3: a schema imports other namespaces, and this is its own: `include` is for a document of the same one
+keyref-undeclared-key: refused: keyref-undeclared-key.xsd, line 9, column 5: no key or unique constraint is called `missing`
+length-negative: refused: length-negative.xsd, line 5, column 7: `length` is a whole number, and this is `-1`
+length-on-number: refused: length-on-number.xsd, line 5, column 7: `length` isn't a facet that xs:int can have
+length-with-min-length: refused: length-with-min-length.xsd, line 4, column 5: its `length`, 3, is outside its `minLength` and `maxLength`, so nothing fits it
+list-of-final-simple: refused: list-of-final-simple.xsd, line 7, column 5: `Base` is `final`, so there can't be a list of it
+list-of-list: refused: list-of-list.xsd, line 7, column 5: a list's items can't be lists themselves
+list-own-item: refused: list-own-item.xsd, line 4, column 5: this type is derived from itself, directly or through others
+max-occurs-negative: refused: max-occurs-negative.xsd, line 6, column 9: `maxOccurs` is a whole number or `unbounded`, and this is `-1`
+max-occurs-word: refused: max-occurs-word.xsd, line 6, column 9: `maxOccurs` is a whole number or `unbounded`, and this is `many`
+min-greater-than-max: refused: min-greater-than-max.xsd, line 6, column 9: its `minOccurs`, 3, is more than its `maxOccurs`, 2
+min-inclusive-greater-than-max-inclusive: refused: min-inclusive-greater-than-max-inclusive.xsd, line 4, column 5: its least value, `10`, is above its most, `5`, so nothing fits it
+min-inclusive-on-string: refused: min-inclusive-on-string.xsd, line 5, column 7: `minInclusive` isn't a facet that xs:string can have
+min-inclusive-with-min-exclusive: refused: min-inclusive-with-min-exclusive.xsd, line 4, column 5: it has both `minInclusive` and `minExclusive`, and a restriction has one of them
+min-length-greater-than-max-length: refused: min-length-greater-than-max-length.xsd, line 4, column 5: its `minLength`, 5, is more than its `maxLength`, 3, so nothing fits it
+min-occurs-above-default-max: refused: min-occurs-above-default-max.xsd, line 6, column 9: its `minOccurs`, 2, is more than its `maxOccurs`, 1
+min-occurs-unbounded: refused: min-occurs-unbounded.xsd, line 6, column 9: `minOccurs` is a whole number, and this is `unbounded`
+name-not-ncname: refused: name-not-ncname.xsd, line 3, column 3: `my root` isn't a name: it starts with a letter or `_`, and has no `:` or spaces
+name-with-prefix: refused: name-with-prefix.xsd, line 3, column 3: `t:root` isn't a name: it starts with a letter or `_`, and has no `:` or spaces
+no-namespace-not-imported: refused: no-namespace-not-imported.xsd, line 6, column 3: `Code` is in no namespace, which this schema document doesn't `import`
+not-imported-namespace: refused: not-imported-namespace.xsd, line 3, column 3: `o:Code` is in the namespace `urn:example:other`, which this schema document doesn't `import`
+not-namespace: refused: not-namespace.xsd, line 6, column 9: `notNamespace` on `xs:any` is from XML Schema 1.1, and this checks against 1.0
+not-qname: refused: not-qname.xsd, line 6, column 9: `notQName` on `xs:any` is from XML Schema 1.1, and this checks against 1.0
+not-well-formed: refused: not-well-formed.xsd, line 3, column 1: this isn't well-formed XML: `</xs:schema>` is where `</xs:element>` should be, as `<xs:element>` is the element that's open
+notation: refused: notation.xsd, line 6, column 5: `xs:NOTATION` needs what a DTD declares, and a DTD is never read, so it isn't supported
+occurs-on-global-element: refused: occurs-on-global-element.xsd, line 3, column 3: `maxOccurs` isn't an attribute `xs:element` has
+open-content: refused: open-content.xsd, line 5, column 7: `xs:openContent` is from XML Schema 1.1, and this checks against 1.0
+pattern-backreference: refused: pattern-backreference.xsd, line 5, column 7: the pattern `(a)\1` can't be used: at byte 3: there are no backreferences in XML Schema's patterns
+pattern-bad-quantifier: refused: pattern-bad-quantifier.xsd, line 5, column 7: the pattern `a{2,1}` can't be used: at byte 1: this count's most is less than its least
+pattern-lazy-quantifier: refused: pattern-lazy-quantifier.xsd, line 5, column 7: the pattern `a+?` can't be used: at byte 2: a count can't follow a count
+pattern-lookahead: refused: pattern-lookahead.xsd, line 5, column 7: the pattern `(?=a)a` can't be used: at byte 1: there's nothing here for `?` to repeat
+pattern-non-capturing-group: refused: pattern-non-capturing-group.xsd, line 5, column 7: the pattern `(?:a)` can't be used: at byte 1: there's nothing here for `?` to repeat
+pattern-nothing-to-repeat: refused: pattern-nothing-to-repeat.xsd, line 5, column 7: the pattern `*a` can't be used: at byte 0: there's nothing here for `*` to repeat
+pattern-reversed-range: refused: pattern-reversed-range.xsd, line 5, column 7: the pattern `[z-a]` can't be used: at byte 4: this range goes backwards
+pattern-unclosed-class: refused: pattern-unclosed-class.xsd, line 5, column 7: the pattern `[a-` can't be used: the `[` at byte 0 is never closed
+pattern-unclosed-group: refused: pattern-unclosed-group.xsd, line 5, column 7: the pattern `(` can't be used: the `(` at byte 0 is never closed
+pattern-unescaped-bracket: refused: pattern-unescaped-bracket.xsd, line 5, column 7: the pattern `a]` can't be used: at byte 1: a `]` that's only a character is written with a `\` before it
+pattern-unknown-block: refused: pattern-unknown-block.xsd, line 5, column 7: the pattern `\p{IsNoSuchBlock}` can't be used: `\p{IsNoSuchBlock}` isn't a Unicode category, as `L` or `Nd`, or a block, as `IsBasicLatin`
+pattern-unknown-category: refused: pattern-unknown-category.xsd, line 5, column 7: the pattern `\p{Xx}` can't be used: `\p{Xx}` isn't a Unicode category, as `L` or `Nd`, or a block, as `IsBasicLatin`
+pattern-unknown-escape: refused: pattern-unknown-escape.xsd, line 5, column 7: the pattern `\q` can't be used: at byte 0: `\q` isn't an escape XML Schema's patterns have
+pattern-word-boundary: refused: pattern-word-boundary.xsd, line 5, column 7: the pattern `\bword\b` can't be used: at byte 0: `\b` isn't an escape XML Schema's patterns have
+qualified-attribute-on-xsd-element: refused: qualified-attribute-on-xsd-element.xsd, line 3, column 3: `xs:type` is an attribute in the XML Schema namespace, which has none
+restriction-adds-attribute: refused: restriction-adds-attribute.xsd, line 6, column 3: the attribute `b` isn't one `Base` has, and a restriction can't add one
+restriction-adds-element: refused: restriction-adds-element.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: the base has only the element `a` here, which a `sequence` can't restrict
+restriction-adds-key: refused: restriction-adds-key.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: the element `a` has an identity constraint that it hasn't in the base
+restriction-all-leaves-out-required: refused: restriction-all-leaves-out-required.xsd, line 10, column 3: `Derived` isn't a restriction of `Base`: the base has to have the element `b`, which this leaves out
+restriction-any-attribute-not-in-base: refused: restriction-any-attribute-not-in-base.xsd, line 6, column 3: `Derived` isn't a restriction of `Base`: it has an `anyAttribute`, and the base has none
+restriction-any-attribute-weaker: refused: restriction-any-attribute-weaker.xsd, line 6, column 3: `Derived` isn't a restriction of `Base`: its `anyAttribute` is `lax` where the base's is `strict`, which checks more
+restriction-any-attribute-wider: refused: restriction-any-attribute-wider.xsd, line 6, column 3: `Derived` isn't a restriction of `Base`: its `anyAttribute` takes any attribute, where the base's takes only an attribute from another namespace
+restriction-attribute-changes-fixed: refused: restriction-attribute-changes-fixed.xsd, line 6, column 3: `Derived` isn't a restriction of `Base`: the attribute `n` is fixed as `b`, and in the base as `a`
+restriction-attribute-type-unrelated: refused: restriction-attribute-type-unrelated.xsd, line 6, column 3: `Derived` isn't a restriction of `Base`: the attribute `n` has a type that isn't the base's for it, or derived from that
+restriction-blocks-less: refused: restriction-blocks-less.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: the element `a` blocks less than it does in the base
+restriction-changes-fixed: refused: restriction-changes-fixed.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: the element `a` is fixed as `2`, and in the base as `1.0`
+restriction-choice-for-sequence: refused: restriction-choice-for-sequence.xsd, line 9, column 3: `Derived` isn't a restriction of `Base`: a `choice` is where the base has a `sequence`, which in XML Schema 1.0 it can't restrict
+restriction-drops-fixed: refused: restriction-drops-fixed.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: the element `a` is fixed as `x` in the base, and isn't fixed here
+restriction-drops-required: refused: restriction-drops-required.xsd, line 9, column 3: `Derived` isn't a restriction of `Base`: the base has to have the element `b`, which this leaves out
+restriction-element-other-namespace: refused: restriction-element-other-namespace.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: the element `a` is where the base has `a` in `urn:x`
+restriction-element-outside-wildcard: refused: restriction-element-outside-wildcard.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: the element `a` is where the base has an `xs:any` for an element from `urn:x`, which doesn't take it
+restriction-element-type-extended: refused: restriction-element-type-extended.xsd, line 22, column 3: `Derived` isn't a restriction of `Base`: the element `a` has a type that isn't the base's for it, or derived from that by restriction
+restriction-element-type-unrelated: refused: restriction-element-type-unrelated.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: the element `a` has a type that isn't the base's for it, or derived from that by restriction
+restriction-elements-of-empty: refused: restriction-elements-of-empty.xsd, line 6, column 3: `Derived` isn't a restriction of `Base`: the base has no elements, and this has the element `a`
+restriction-empty-of-required: refused: restriction-empty-of-required.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: it has no elements, and the base has to have some
+restriction-group-too-often-for-wildcard: refused: restriction-group-too-often-for-wildcard.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: a `sequence` holds 3 elements, and the base has an `xs:any` for any element there 1 to 2 times
+restriction-inline-type-widens: refused: restriction-inline-type-widens.xsd, line 21, column 3: `Derived` isn't a restriction of `Base`: the element `line` has a type written inside it that allows more than the base's: the element `qty` has a type written inside it that allows more than the base's: it hasn't the base's `maxInclusive` of `1000`, or one that allows less
+restriction-loosens-occurrence: refused: restriction-loosens-occurrence.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: the element `a` is there 1 to 5 times, and in the base 1 to 2 times
+restriction-makes-nillable: refused: restriction-makes-nillable.xsd, line 9, column 3: `Derived` isn't a restriction of `Base`: the element `a` can be nil, and in the base it can't
+restriction-makes-required-optional: refused: restriction-makes-required-optional.xsd, line 6, column 3: the attribute `a` is required by `Base`, so a restriction of it can't make it optional
+restriction-member-counted-wrong: refused: restriction-member-counted-wrong.xsd, line 10, column 3: `Derived` isn't a restriction of `Base`: the element `member` is there at most once, and in the base once
+restriction-mixed-of-element-only: refused: restriction-mixed-of-element-only.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: it's mixed, and the base isn't
+restriction-of-final-complex: refused: restriction-of-final-complex.xsd, line 10, column 7: `Base` is `final`, so no type can restrict it
+restriction-of-final-simple: refused: restriction-of-final-simple.xsd, line 7, column 5: `Base` is `final`, so no type can restrict it
+restriction-optional-all: refused: restriction-optional-all.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: the base has only the element `a` here, which an `all` can't restrict
+restriction-renames-element: refused: restriction-renames-element.xsd, line 9, column 3: `Derived` isn't a restriction of `Base`: the element `c` is where the base has `b`
+restriction-reorders-choice: refused: restriction-reorders-choice.xsd, line 9, column 3: `Derived` isn't a restriction of `Base`: the element `a` is in a different place in the base's `choice`, and a restriction keeps its order
+restriction-reorders-sequence: refused: restriction-reorders-sequence.xsd, line 9, column 3: `Derived` isn't a restriction of `Base`: the element `b` is where the base has `a`
+restriction-sequence-too-often-for-choice: refused: restriction-sequence-too-often-for-choice.xsd, line 9, column 3: `Derived` isn't a restriction of `Base`: a `sequence` of 2 counts as the base's `choice` 2 times, which can be there once
+restriction-text-of-mixed: refused: restriction-text-of-mixed.xsd, line 10, column 7: `Notes` is mixed, and restricting it to text with `simpleContent` isn't supported
+restriction-text-type-unrelated: refused: restriction-text-type-unrelated.xsd, line 8, column 3: `Label` isn't a restriction of `Price`: the text it holds isn't of the base's type for it, or one derived from that
+restriction-wildcard-for-element: refused: restriction-wildcard-for-element.xsd, line 9, column 3: `Derived` isn't a restriction of `Base`: an `xs:any` for any element is where the base has the element `a`
+restriction-wildcard-weaker: refused: restriction-wildcard-weaker.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: an `xs:any` for an element from another namespace is `lax` where the base's is `strict`, which checks more
+restriction-wildcard-wider: refused: restriction-wildcard-wider.xsd, line 8, column 3: `Derived` isn't a restriction of `Base`: an `xs:any` for any element is where the base has one for only an element from another namespace
+root-not-schema: refused: root-not-schema.xsd, line 2, column 1: a schema document's root is `xs:schema`, and this one's is `xs:element`
+root-wrong-namespace: refused: root-wrong-namespace.xsd, line 2, column 1: `<xs:schema>` isn't an XML Schema element, and one from elsewhere can only go inside an `annotation`
+sequence-in-all: refused: sequence-in-all.xsd, line 7, column 9: an `all` holds only elements, in XML Schema 1.0
+simple-content-and-sequence: refused: simple-content-and-sequence.xsd, line 8, column 7: a type with `simpleContent` holds nothing else
+simple-content-of-complex-content: refused: simple-content-of-complex-content.xsd, line 11, column 9: `Base` doesn't hold text of a simple type, so `simpleContent` can't extend it
+simple-type-own-base: refused: simple-type-own-base.xsd, line 4, column 5: this type is derived from itself, directly or through others
+simple-type-restricts-complex: refused: simple-type-restricts-complex.xsd, line 9, column 5: `Base` is a complex type, and a simple type is needed here
+simple-types-derive-in-circle: refused: simple-types-derive-in-circle.xsd, line 10, column 5: this type is derived from itself, directly or through others
+substitution-circle: refused: substitution-circle.xsd, line 3, column 3: its substitution group leads back to itself
+substitution-final-extension: refused: substitution-final-extension.xsd, line 18, column 3: `head` is `final`, so an element whose type is derived this way can't be in its substitution group
+substitution-final-head: refused: substitution-final-head.xsd, line 4, column 3: `head` is `final`, so an element whose type is derived this way can't be in its substitution group
+substitution-local-member: refused: substitution-local-member.xsd, line 7, column 9: `substitutionGroup` isn't an attribute `xs:element` has
+substitution-member-not-derived: refused: substitution-member-not-derived.xsd, line 4, column 3: it's in the substitution group of `head`, so its type has to be derived from that element's
+substitution-own-head: refused: substitution-own-head.xsd, line 3, column 3: its substitution group leads back to itself
+total-digits-zero: refused: total-digits-zero.xsd, line 5, column 7: `totalDigits` is a whole number above 0, and this is `0`
+two-id-attributes: refused: two-id-attributes.xsd, line 4, column 5: the type at line 4 has two attributes that are IDs, and an element can have one
+two-model-groups: refused: two-model-groups.xsd, line 8, column 7: `xs:choice` can't go here: after a type's content come its attributes
+type-any-atomic-type: refused: type-any-atomic-type.xsd, line 3, column 3: `xs:anyAtomicType` is from XML Schema 1.1, and this checks against 1.0
+type-date-time-stamp: refused: type-date-time-stamp.xsd, line 3, column 3: `xs:dateTimeStamp` is from XML Schema 1.1, and this checks against 1.0
+type-day-time-duration: refused: type-day-time-duration.xsd, line 3, column 3: `xs:dayTimeDuration` is from XML Schema 1.1, and this checks against 1.0
+type-error: refused: type-error.xsd, line 3, column 3: `xs:error` is from XML Schema 1.1, and this checks against 1.0
+type-own-base: refused: type-own-base.xsd, line 5, column 7: this type is derived from itself, directly or through others
+type-year-month-duration: refused: type-year-month-duration.xsd, line 3, column 3: `xs:yearMonthDuration` is from XML Schema 1.1, and this checks against 1.0
+types-derive-in-circle: refused: types-derive-in-circle.xsd, line 10, column 7: this type is derived from itself, directly or through others
+undeclared-attribute-group: refused: undeclared-attribute-group.xsd, line 5, column 7: no attribute group `missing` is declared
+undeclared-attribute-ref: refused: undeclared-attribute-ref.xsd, line 5, column 7: no attribute `missing` is declared
+undeclared-base-type: refused: undeclared-base-type.xsd, line 4, column 5: no type `Missing` is declared
+undeclared-element-ref: refused: undeclared-element-ref.xsd, line 6, column 9: no element `missing` is declared
+undeclared-group: refused: undeclared-group.xsd, line 6, column 9: no group `missing` is declared
+undeclared-item-type: refused: undeclared-item-type.xsd, line 4, column 5: no type `Missing` is declared
+undeclared-member-type: refused: undeclared-member-type.xsd, line 4, column 5: no type `Missing` is declared
+undeclared-prefix: refused: undeclared-prefix.xsd, line 3, column 3: the prefix of `u:Code` isn't declared
+undeclared-substitution-head: refused: undeclared-substitution-head.xsd, line 3, column 3: no element `missing` is declared
+undeclared-type: refused: undeclared-type.xsd, line 3, column 3: no type `Missing` is declared
+union-of-final-simple: refused: union-of-final-simple.xsd, line 7, column 5: `Base` is `final`, so it can't be in a union
+union-own-member: refused: union-own-member.xsd, line 4, column 5: this type is derived from itself, directly or through others
+unknown-attribute-beside-name: refused: unknown-attribute-beside-name.xsd, line 3, column 3: `typ` isn't an attribute `xs:element` has
+unknown-attribute-on-type: refused: unknown-attribute-on-type.xsd, line 4, column 5: `minOccurs` isn't an attribute `xs:complexType` has
+unknown-attribute: refused: unknown-attribute.xsd, line 3, column 3: this `xs:element` needs a `name`
+unknown-built-in: refused: unknown-built-in.xsd, line 3, column 3: XML Schema has no type called `text`
+unknown-xsd-element-inside: refused: unknown-xsd-element-inside.xsd, line 5, column 7: `xs:sequnce` isn't an element XML Schema has
+unknown-xsd-element: refused: unknown-xsd-element.xsd, line 3, column 3: `xs:elemnt` isn't an element XML Schema has
+upa-choice-common-start: refused: upa-choice-common-start.xsd, line 4, column 5: the content of the type at line 4 isn't deterministic, which a schema has to be: `a` could be either of two particles at the same place
+upa-counted-group: refused: upa-counted-group.xsd, line 4, column 5: the content of the type at line 4 isn't deterministic, which a schema has to be: `b` could be either of two particles at the same place
+upa-optional-then-same: refused: upa-optional-then-same.xsd, line 4, column 5: the content of the type at line 4 isn't deterministic, which a schema has to be: `a` could be either of two particles at the same place
+upa-star-then-same: refused: upa-star-then-same.xsd, line 4, column 5: the content of the type at line 4 isn't deterministic, which a schema has to be: `a` could be either of two particles at the same place
+upa-substitution-group: refused: upa-substitution-group.xsd, line 6, column 5: the content of the type at line 6 isn't deterministic, which a schema has to be: `member` could be either of two particles at the same place
+upa-two-wildcards: refused: upa-two-wildcards.xsd, line 4, column 5: the content of the type at line 4 isn't deterministic, which a schema has to be: two wildcards could each take the same element
+upa-wildcard-after-optional: refused: upa-wildcard-after-optional.xsd, line 4, column 5: the content of the type at line 4 isn't deterministic, which a schema has to be: `a` could also be taken by a wildcard beside it
+white-space-loosened: refused: white-space-loosened.xsd, line 5, column 7: `whiteSpace` can't be `preserve` here, as xs:token already does more than that
+white-space-value: refused: white-space-value.xsd, line 5, column 7: `whiteSpace` is `preserve`, `replace` or `collapse`
+escape-absolute: refused: schema.xsd, line 3, column 3: its `schemaLocation`, `/proc/self/cwd/outside/outside.xsd`, leads outside what this schema is loaded from
+escape-file-url: refused: schema.xsd, line 3, column 3: it includes `file:///proc/self/cwd/outside/outside.xsd`, which isn't among the documents this schema is loaded from, and nothing is fetched from a URL
+escape-http-import: refused: schema.xsd, line 4, column 3: no type `Leaked` in `urn:example:leaked` is declared: the `import` of that namespace names `http://example.invalid/x.xsd`, which isn't among the documents this schema is loaded from, and nothing is fetched from a URL
+escape-http: refused: schema.xsd, line 3, column 3: it includes `http://example.invalid/x.xsd`, which isn't among the documents this schema is loaded from, and nothing is fetched from a URL
+escape-import: refused: schema.xsd, line 3, column 3: its `schemaLocation`, `../../outside/outside-other.xsd`, leads outside what this schema is loaded from
+escape-symlink: refused: schema.xsd, line 3, column 3: its `schemaLocation`, `linked.xsd`: it leads outside the directory this schema is loaded from
+escape-through-own-directory: refused: schema.xsd, line 3, column 3: its `schemaLocation`, `sub/../../../outside/outside.xsd`, leads outside what this schema is loaded from
+escape: refused: schema.xsd, line 3, column 3: its `schemaLocation`, `../../outside/outside.xsd`, leads outside what this schema is loaded from
+import-wrong-namespace: refused: schema.xsd, line 3, column 3: `other.xsd` is for the namespace `urn:example:different`, and it's imported as `urn:example:other`
+include-duplicate-across-files: refused: schema.xsd, line 4, column 3: `Code` is declared twice
+include-missing-file: refused: schema.xsd, line 3, column 3: it includes `missing.xsd`, which isn't among the documents this schema is loaded from
+include-namespace-into-none: refused: schema.xsd, line 3, column 3: `other.xsd` is for the namespace `urn:example:other`, and a schema can only include documents of its own
+include-not-a-schema: refused: other.xsd, line 1, column 1: `<catalog>` isn't an XML Schema element, and one from elsewhere can only go inside an `annotation`
+include-other-namespace: refused: schema.xsd, line 3, column 3: `other.xsd` is for the namespace `urn:example:other`, and a schema can only include documents of its own
+override: refused: schema.xsd, line 3, column 3: `xs:override` is from XML Schema 1.1, and this checks against 1.0
+redefine-attribute-group-itself-twice: refused: schema.xsd, line 6, column 7: the attribute group `Audit` refers to itself a second time here, and a redefinition can refer to the one it replaces once
+redefine-attribute-group-widens: refused: schema.xsd, line 4, column 5: this attribute group `Audit` doesn't refer to the one it replaces, so it has to be a restriction of it, and it isn't: the attribute `by` isn't in the base, which has no `anyAttribute` that takes it
+redefine-complex-not-itself: refused: schema.xsd, line 4, column 5: a complex type in `xs:redefine` extends or restricts the one it replaces, so its `complexContent` or `simpleContent` has `base` `Party` itself
+redefine-complex-widens: refused: schema.xsd, line 4, column 5: `Party` isn't a restriction of the `Party` that base.xsd has: the base has only the element `name` here, which a `sequence` can't restrict
+redefine-element: refused: schema.xsd, line 4, column 5: `xs:element` can't be redefined: an `xs:redefine` holds simple and complex types, groups and attribute groups
+redefine-escape-absolute: refused: schema.xsd, line 3, column 3: its `schemaLocation`, `/proc/self/cwd/outside/outside.xsd`, leads outside what this schema is loaded from
+redefine-escape-file-url: refused: schema.xsd, line 3, column 3: it redefines `file:///proc/self/cwd/outside/outside.xsd`, which isn't among the documents this schema is loaded from, and nothing is fetched from a URL
+redefine-escape-http: refused: schema.xsd, line 3, column 3: it redefines `http://example.invalid/x.xsd`, which isn't among the documents this schema is loaded from, and nothing is fetched from a URL
+redefine-escape-symlink: refused: schema.xsd, line 3, column 3: its `schemaLocation`, `linked.xsd`: it leads outside the directory this schema is loaded from
+redefine-escape: refused: schema.xsd, line 3, column 3: its `schemaLocation`, `../../outside/outside.xsd`, leads outside what this schema is loaded from
+redefine-group-itself-counted: refused: schema.xsd, line 6, column 9: where a group in `xs:redefine` refers to the one it replaces, it's there once: its `minOccurs` and `maxOccurs` are 1
+redefine-group-itself-twice: refused: schema.xsd, line 7, column 9: the group `Lines` refers to itself a second time here, and a redefinition can refer to the one it replaces once
+redefine-group-widens: refused: schema.xsd, line 4, column 5: this group `Lines` doesn't refer to the one it replaces, so it has to be a restriction of it, and it isn't: the base has only the element `line` here, which a `sequence` can't restrict
+redefine-itself: refused: schema.xsd, line 3, column 3: a schema document can't redefine itself
+redefine-missing: refused: schema.xsd, line 4, column 5: `base.xsd` has no type called `Missing` to redefine
+redefine-not-found: refused: schema.xsd, line 3, column 3: it redefines `nothing.xsd`, which isn't among the documents this schema is loaded from
+redefine-other-namespace: refused: schema.xsd, line 3, column 3: `base.xsd` is for the namespace `urn:example:other`, and a schema can only redefine documents of its own
+redefine-simple-not-itself: refused: schema.xsd, line 4, column 5: a simple type in `xs:redefine` restricts the one it replaces, so it's a `restriction` whose `base` is `Code` itself
+redefine-twice: refused: schema.xsd, line 11, column 5: the type `Code` is redefined already, in schema.xsd at line 4
+redefine-without-location: refused: schema.xsd, line 3, column 3: `xs:redefine` needs a `schemaLocation`

@@ -1,0 +1,5 @@
+<!-- wrong: size is nil and has no unit, which is required even then -->
+<task xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <title>Paint the fence</title>
+  <size xsi:nil="true"/>
+</task>

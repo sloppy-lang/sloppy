@@ -1,0 +1,140 @@
+import std/tasks { Atom }
+
+// `x?.field()`, where the field holds a function, means what `x?.method()` does: `None` without an `x`, and otherwise what the call gave, as an optional.
+type Handler = { name: string, run: fn(string): string, next: fn(): Handler?, find: fn(int): string?, parse: fn(string): Result<int>, quiet: fn() }
+
+fn Handler.ran(self, text: string): string { return (self.run)(text) }
+
+mutable type Counter = { var count: int, var step: mutable fn(int): int }
+
+type Shape =
+  | Circle { area: fn(): float, r: float }
+  | Square { area: fn(): float, side: float }
+
+type Lazy<T> = { get: fn(): T }
+
+fn handler(name: string, ran: Atom<int>): Handler {
+  return Handler {
+    name,
+    run: text => "${name} ran ${text}",
+    next: () => if name.length < 3 { Some(handler("${name}${name}", ran)) } else { None },
+    find: n => if n > 0 { Some("${name} ${n}") } else { None },
+    parse: text => {
+      let n = text.toInt() else { return Err(Error("${name} can't read `${text}`")) }
+      return Ok(n)
+    },
+    quiet: () => { ran.update(n => n + 1) },
+  }
+}
+
+fn pick(name: string, ran: Atom<int>, on: bool): Handler? {
+  if on { return Some(handler(name, ran)) }
+  return None
+}
+
+fn shown<T>(lazy: Lazy<T>?): string {
+  let value = lazy?.get() else { return "nothing" }
+  return debug(value)
+}
+
+fn argument(made: Atom<int>, text: string): string {
+  made.update(n => n + 1)
+  return "${text}!"
+}
+
+fn main() {
+  let ran = Atom.new(0)
+  let some = pick("a", ran, on: true)
+  let none = pick("a", ran, on: false)
+
+  // The same as a method of the same shape.
+  print(debug(some?.run("x"))) // expect: Some("a ran x")
+  print(debug(some?.ran("x"))) // expect: Some("a ran x")
+  print(debug(none?.run("x"))) // expect: None
+  print(debug(none?.ran("x"))) // expect: None
+  print(some?.run("y") ?? "-") // expect: a ran y
+  print(none?.run("y") ?? "-") // expect: -
+
+  // A value that isn't a place, which is let go of once it's been called.
+  print(debug(pick("b", ran, on: true)?.run("x"))) // expect: Some("b ran x")
+  print(debug(pick("b", ran, on: false)?.run("x"))) // expect: None
+
+  // The arguments are only worked out if there's something to call, and the last use of one can be in there.
+  let made = Atom.new(0)
+  let last = "moved ${made.get()}"
+  print(debug(none?.run(argument(made, last)))) // expect: None
+  print("${made.get()}") // expect: 0
+  let other = "moved ${made.get()}"
+  print(debug(some?.run(argument(made, other)))) // expect: Some("a ran moved 0!")
+  print("${made.get()}") // expect: 1
+
+  // What's already optional isn't wrapped again, and a `Result` is.
+  print(debug(some?.find(1))) // expect: Some("a 1")
+  print(debug(some?.find(0))) // expect: None
+  print(debug(none?.find(1))) // expect: None
+  print(debug(some?.parse("4"))) // expect: Some(Ok(4))
+  print(debug(some?.parse("four")?.isErr())) // expect: Some(true)
+  print(debug(none?.parse("4"))) // expect: None
+  if let Ok(n) = some?.parse("12") { print("${n}") } // expect: 12
+
+  // Chains, through what a function field gave.
+  print(debug(some?.next()?.name)) // expect: Some("aa")
+  print(debug(some?.next()?.run("z"))) // expect: Some("aa ran z")
+  print(debug(some?.next()?.next()?.run("z"))) // expect: Some("aaaa ran z")
+  print(debug(some?.next()?.next()?.next()?.run("z"))) // expect: None
+  print(debug(none?.next()?.run("z"))) // expect: None
+  print(debug(some?.next()?.find(2)?.length)) // expect: Some(4)
+  print(debug(some?.run("x").length)) // expect: Some(7)
+  print(debug(some?.run("x").upper())) // expect: Some("A RAN X")
+
+  // Nothing to return.
+  some?.quiet()
+  none?.quiet()
+  some?.next()?.quiet()
+  print("${ran.get()}") // expect: 2
+
+  // Without a call it's the function, to call later.
+  let run = some?.run
+  let missing = none?.run
+  print(debug(run.isSome())) // expect: true
+  print(debug(missing.isSome())) // expect: false
+  if let f = run { print(f("later")) } // expect: a ran later
+
+  // A `var` field of something mutable, which the function can replace while it runs.
+  let counter: Counter? = Some(Counter { count: 0, step: n => n })
+  let noCounter: Counter? = None
+  if let c = counter {
+    c.step = n => {
+      c.count += n
+      c.step = m => m * 100
+      return c.count
+    }
+  }
+  print(debug(counter?.step(5))) // expect: Some(5)
+  print(debug(counter?.step(5))) // expect: Some(500)
+  print(debug(noCounter?.step(5))) // expect: None
+  print(debug(counter?.count)) // expect: Some(5)
+  if let c = counter { c.step = n => n }
+
+  // A field every variant has, and one variant's own.
+  let shape: Shape? = Some(Shape.Circle { area: () => 3.0, r: 1.0 })
+  let square: Shape? = Some(Shape.Square { area: () => 4.0, side: 2.0 })
+  let noShape: Shape? = None
+  print(debug(shape?.area())) // expect: Some(3.0)
+  print(debug(square?.area())) // expect: Some(4.0)
+  print(debug(noShape?.area())) // expect: None
+
+  // Through a generic.
+  print(shown(Some(Lazy { get: () => "text" }))) // expect: text
+  print(shown(Some(Lazy { get: () => [1, 2] }))) // expect: [1, 2]
+  let maybe: int? = Some(3)
+  print(shown(Some(Lazy { get: () => maybe }))) // expect: Some(3)
+  let empty: int? = None
+  print(shown(Some(Lazy { get: () => empty }))) // expect: None
+  let nobody: Lazy<int>? = None
+  print(shown(nobody)) // expect: nothing
+
+  // In a list, where each has its own.
+  let all = [some, none, pick("c", ran, on: true)]
+  print(all.map(h => h?.run("each") ?? "none").join(", ")) // expect: a ran each, none, c ran each
+}

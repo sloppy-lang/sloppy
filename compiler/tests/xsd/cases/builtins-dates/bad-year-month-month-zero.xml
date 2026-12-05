@@ -1,0 +1,4 @@
+<!-- wrong: year-month: month 00 -->
+<root>
+  <year-month>2026-00</year-month>
+</root>

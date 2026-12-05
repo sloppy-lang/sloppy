@@ -1,0 +1,2 @@
+<!-- wrong: the bag holds an element in a namespace, and it takes only elements in no namespace -->
+<w:bag xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c"><x/><a:x/></w:bag>

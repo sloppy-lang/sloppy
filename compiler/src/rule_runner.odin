@@ -1,0 +1,201 @@
+#+build !wasi
+package sloppy
+
+import "base:runtime"
+import "core:fmt"
+import "core:hash"
+import "core:os"
+import "core:path/filepath"
+import "core:strings"
+import "core:c"
+import "core:sys/posix"
+
+// The host that asks rules by running them: the program of rules is built once, kept under a hash of its C, and started for each check. See
+// `rule_asks.odin` for what's asked and what's made of the answers.
+CAN_START_PROGRAMS :: true
+
+@(private = "file")
+rules: Runner
+
+// Each request's answer from the program made of `c_source`, in order, or `ok` false where it can't be built or started.
+answer_rules_by_running :: proc(path, c_source: string, requests: []string) -> (answers: []Rule_Answer, ok: bool) {
+	binary, built := rules_binary(path, c_source)
+	if !built do return nil, false
+	answers = make([]Rule_Answer, len(requests))
+	for request, i in requests {
+		if rules.state != .Running {
+			if start_program_to_ask(&rules, binary, true, rules_start_in(path)) != .Running do return nil, false
+			rules.state = .Running
+		}
+		line, answered, slow := runner_round_trip(&rules, request)
+		if answered && len(line) > 0 && line[0] == 0x1e {
+			answers[i] = Rule_Answer{true, strings.clone(line[1:]), false}
+			// What a rule that answered wrote is dropped, so a later one that fails says only what it wrote itself.
+			drop_said_so_far(&rules)
+			continue
+		}
+		// It ended, which is a panic in the rule or in something it calls, or it's still going.
+		give_up_on_runner(&rules)
+		said := runner_said(&rules)
+		if said == "" || slow do said = too_slow()
+		answers[i] = Rule_Answer{false, strings.clone(said), slow}
+	}
+	if rules.state == .Running {
+		give_up_on_runner(&rules)
+		runner_said(&rules)
+	}
+	rules.state = .Not_Asked
+	return answers, true
+}
+
+// Where the program made of `c_source` is, built first if nothing has built that C with this compiler before.
+@(private = "file")
+rules_binary :: proc(path, c_source: string) -> (binary: string, ok: bool) {
+	key := hash.fnv64a(transmute([]u8)strings.concatenate({c_source, compiler_identity(), os.get_env("SLOPPY_CC", context.temp_allocator)}, context.temp_allocator))
+	base := cache_dir(context.temp_allocator)
+	if base == "" do return "", false
+	dir := fmt.tprintf("%s/rule-runner", base)
+	binary = fmt.aprintf("%s/%x", dir, key, allocator = runtime.heap_allocator())
+	// Its time is when it was last used, which is what pruning goes by: see cache.odin.
+	if posix.utimes(strings.clone_to_cstring(binary, context.temp_allocator), nil) == .OK do return binary, true
+	if err := make_directories(dir); err != nil do return "", false
+	// A check on a machine that can't build has always been a check, so there the rules wait, as they do with the variable set.
+	cc := strings.fields(os.get_env("SLOPPY_CC", context.temp_allocator), context.temp_allocator)
+	if !on_path(len(cc) > 0 ? cc[0] : "clang") && !(len(cc) > 0 && path_exists(cc[0])) do return "", false
+	unfinished := private_name(binary)
+	// In a copy of this process, as a C build that fails ends the process, and says why, where this only means the rules wait: a program's own C
+	// can need what a program of its rules doesn't link, such as tasks.
+	pid := posix.fork()
+	if pid < 0 do return "", false
+	if pid == 0 {
+		if quiet := posix.open("/dev/null", {.WRONLY}); quiet >= 0 {
+			posix.dup2(quiet, 1)
+			posix.dup2(quiet, 2)
+		}
+		cross_target = "" // it runs here, whatever the program is being built for
+		compile(path, c_source, Options{output = unfinished, rules = true})
+		posix._exit(0)
+	}
+	status: i32
+	for posix.waitpid(pid, &status, {}) < 0 && posix.errno() == .EINTR {}
+	if !path_exists(unfinished) do return "", false
+	publish(unfinished, binary)
+	return binary, true
+}
+
+Runner_State :: enum {
+	Not_Asked,
+	Off,
+	Running,
+	Failed,
+}
+
+
+// A program this compiler started and asks things of, a line each way.
+Runner :: struct {
+	state:   Runner_State,
+	pid:     posix.pid_t,
+	socket:  posix.FD,
+	said:    posix.FD, // what it writes to stderr, for a runner that's asked to keep it, or -1
+	unread:  [dynamic]u8, // what's come from it and isn't a whole line yet
+}
+
+
+// The runner reads its end of one socket as stdin and writes it as stdout. It ends when this process does, as its stdin ends then, so it needs no guard.
+// With `keep_stderr`, what it says there is kept for `runner_said`, and otherwise it goes where this process's does.
+start_program_to_ask :: proc(r: ^Runner, binary: string, keep_stderr: bool, start_in: string = "") -> Runner_State {
+	path := strings.clone_to_cstring(binary, context.temp_allocator)
+	directory := strings.clone_to_cstring(start_in, context.temp_allocator)
+	argv := [2]cstring{path, nil}
+	ends: [2]posix.FD
+	if posix.socketpair(.UNIX, .STREAM, .IP, &ends) != .OK do return .Failed
+	// So a C compiler started later doesn't hold this end open, which would keep the runner waiting after this process has gone. The runner has its
+	// ends as its stdin, stdout and stderr, and not twice.
+	posix.fcntl(ends[0], .SETFD, posix.FD_CLOEXEC)
+	posix.fcntl(ends[1], .SETFD, posix.FD_CLOEXEC)
+	said: [2]posix.FD = {-1, -1}
+	if keep_stderr && posix.pipe(&said) != .OK do said = {-1, -1}
+	if said[0] >= 0 {
+		posix.fcntl(said[0], .SETFD, posix.FD_CLOEXEC)
+		posix.fcntl(said[0], .SETFL, posix.fcntl(said[0], .GETFL) | transmute(c.int)posix.O_Flags{.NONBLOCK}) // see `drop_said_so_far`
+	}
+	if said[1] >= 0 do posix.fcntl(said[1], .SETFD, posix.FD_CLOEXEC)
+	pid := start_plain(raw_data(argv[:]), ends[1], ends[1], said[1], start_in != "" ? directory : nil)
+	if pid < 0 {
+		posix.close(ends[0])
+		posix.close(ends[1])
+		if said[0] >= 0 {
+			posix.close(said[0])
+			posix.close(said[1])
+		}
+		return .Failed
+	}
+	posix.close(ends[1])
+	if said[1] >= 0 do posix.close(said[1])
+	r.pid, r.socket, r.said = pid, ends[0], said[0]
+	r.unread = make([dynamic]u8, runtime.heap_allocator())
+	return .Running
+}
+
+// What a runner that's ended wrote to stderr, which is why it ended if it panicked. Only after `give_up_on_runner`, as it's read to its end.
+runner_said :: proc(r: ^Runner) -> string {
+	if r.said < 0 do return ""
+	out := make([dynamic]u8, context.temp_allocator)
+	buffer: [4096]u8
+	for {
+		n := posix.read(r.said, &buffer[0], len(buffer))
+		if n < 0 && posix.errno() == .EINTR do continue
+		if n <= 0 do break
+		append(&out, ..buffer[:n])
+	}
+	posix.close(r.said)
+	r.said = -1
+	return strings.trim_space(string(out[:]))
+}
+
+// Reads away what a runner that's still going has written to stderr so far, without waiting for more. Its end of the pipe doesn't block.
+@(private = "file")
+drop_said_so_far :: proc(r: ^Runner) {
+	if r.said < 0 do return
+	buffer: [4096]u8
+	for {
+		n := posix.read(r.said, &buffer[0], len(buffer))
+		if n < 0 && posix.errno() == .EINTR do continue
+		if n <= 0 do return
+	}
+}
+
+
+// Sends one line and waits for one back, without its line break. `slow` is that it was still going when its time was up, rather than ended.
+runner_round_trip :: proc(r: ^Runner, request: string) -> (line: string, ok: bool, slow: bool) {
+	sent := 0
+	for sent < len(request) {
+		left := len(request) - sent
+		n := posix.send(r.socket, raw_data(request)[sent:], c.size_t(left), {.NOSIGNAL})
+		if n < 0 && posix.errno() == .EINTR do continue
+		if n <= 0 do return "", false, false
+		sent += int(n)
+	}
+	clear(&r.unread)
+	buffer: [4096]u8
+	for {
+		poll := posix.pollfd{fd = r.socket, events = {.IN}}
+		ready := posix.poll(&poll, 1, RULE_PATIENCE_MS)
+		if ready < 0 && posix.errno() == .EINTR do continue
+		if ready <= 0 do return "", false, ready == 0
+		n := posix.recv(r.socket, &buffer[0], len(buffer), {})
+		if n < 0 && posix.errno() == .EINTR do continue
+		if n <= 0 do return "", false, false
+		append(&r.unread, ..buffer[:n])
+		if buffer[n - 1] == '\n' do return string(r.unread[:len(r.unread) - 1]), true, false
+	}
+}
+
+// After a runner that stopped answering, or took too long: it's ended, and the table checks the rest.
+give_up_on_runner :: proc(r: ^Runner) {
+	posix.close(r.socket)
+	posix.kill(r.pid, .SIGKILL)
+	posix.waitpid(r.pid, nil, {})
+	r.state = .Failed
+}
+

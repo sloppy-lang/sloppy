@@ -1,0 +1,6 @@
+<!-- wrong: loc is http://a.b, 10 characters, and at least 12 are needed -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>http://a.b</loc>
+  </url>
+</urlset>

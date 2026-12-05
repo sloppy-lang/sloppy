@@ -1,0 +1,715 @@
+#+build !wasi
+package sql
+
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+import "core:testing"
+
+// What a server can't confirm, because Describe doesn't report it: how many rows, what can be NULL in a parameter,
+// and which constraints a statement can break. sql/real_server checks the rest against a real one.
+
+@(private = "file")
+SCHEMA := `
+create domain email as text;
+create type mood as enum ('good', 'bad');
+create table users (
+  id bigserial primary key,
+  email email not null unique,
+  name text not null,
+  nick text,
+  mood mood,
+  age int check (age > 0)
+);
+create table orders (
+  id bigserial primary key,
+  user_id bigint not null references users (id),
+  buyer bigint references users (id) on delete cascade,
+  note text
+);
+create table lines (
+  order_id bigint not null references orders (id) on delete cascade,
+  sku text not null,
+  qty int not null,
+  primary key (order_id, sku)
+);
+create unique index one_note on orders (note) where note is not null;
+create table profiles (id int primary key, doc jsonb);
+create view named as select id, name, nick from users;
+create view carded as select id, json_build_object('n', name) as card, (select json_agg(o.id) from orders o where o.user_id = u.id) as ids from users u;
+create materialized view kept as select json_build_object('n', 1) as card;
+create table copied as select json_build_object('n', 1) as card;
+`
+
+@(private = "file")
+catalog :: proc() -> ^Catalog {
+	cat := load_builtin()
+	errors := apply_schema(cat, SCHEMA)
+	assert(len(errors) == 0, fmt.tprint(errors))
+	return cat
+}
+
+@(test)
+row_counts :: proc(t: ^testing.T) {
+	cat := catalog()
+	Case :: struct {
+		query: string,
+		want:  Cardinality,
+	}
+	cases := []Case {
+		{"select * from users", .Many},
+		{"select * from users where id = $1", .Optional},
+		{"select * from users where email = $1", .Optional},
+		{"select * from users where email = $1 and name = $2", .Optional},
+		{"select * from users where name = $1", .Many},
+		{"select * from users where id > $1", .Many},
+		{"select * from users where id = 1 or id = 2", .Many},
+		{"select * from users where id = id", .Many},
+		{"select * from lines where order_id = $1", .Many},
+		{"select * from lines where order_id = $1 and sku = $2", .Optional},
+		// A partial index doesn't hold for every row.
+		{"select * from orders where note = $1", .Many},
+		{"select * from users limit 1", .Optional},
+		{"select * from users limit 2", .Many},
+		{"select * from users limit $1", .Many},
+		{"select count(*) from users", .One},
+		{"select count(*) from users where id = $1", .One},
+		{"select count(*) from users having count(*) > 1", .Optional},
+		{"select count(*) from users offset 1", .Optional},
+		{"select name, count(*) from users group by name", .Many},
+		{"select 1", .One},
+		{"select 1 where false", .Optional},
+		{"select generate_series(1, 2)", .Many},
+		{"values (1)", .One},
+		{"values (1), (2)", .Many},
+		{"select id from users union select id from orders", .Many},
+		// Each table in a join has to be pinned down by what's already pinned down.
+		{"select * from orders o join users u on u.id = o.user_id where o.id = $1", .Optional},
+		{"select * from orders o join users u on u.id = o.user_id where u.id = $1", .Many},
+		{"select * from orders o left join users u on u.id = o.buyer where o.id = $1", .Optional},
+		{"select * from orders o, users u where o.id = $1", .Many},
+		{"select * from (select count(*) from users) x", .Optional},
+		{"insert into users (email, name) values ($1, $2) returning id", .One},
+		{"insert into users (email, name) values ($1, $2), ($3, $4) returning id", .Many},
+		{"insert into users (email, name) select email, name from users returning id", .Many},
+		{"insert into users (email, name) values ($1, $2) on conflict do nothing returning id", .Optional},
+		{"insert into users (email, name) values ($1, $2) on conflict (email) do update set name = $2 returning id", .One},
+		{"insert into users (email, name) values ($1, $2) on conflict (email) do update set name = $2 where false returning id", .Optional},
+		{"insert into users (email, name) values ($1, $2)", .Count},
+		{"update users set name = $1 where id = $2 returning id", .Optional},
+		{"update users set name = $1 returning id", .Many},
+		{"update users set name = $1 where id = $2", .Count},
+		{"delete from users where id = $1 returning id", .Optional},
+		{"delete from users returning id", .Many},
+		{"delete from users", .Count},
+	}
+	for c in cases {
+		got := analyze(cat, c.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", c.query, got.errors)
+		testing.expectf(t, got.cardinality == c.want, "%s: expected %v, got %v", c.query, c.want, got.cardinality)
+	}
+}
+
+@(test)
+what_a_statement_can_break :: proc(t: ^testing.T) {
+	cat := catalog()
+	Case :: struct {
+		query: string,
+		want:  []string,
+	}
+	cases := []Case {
+		{"select * from users", {}},
+		// A serial's own default doesn't conflict; a key that's written can.
+		{"insert into users (email, name) values ($1, $2)", {"Unique:users_email_key"}},
+		{"insert into users (id, email, name) values ($1, $2, $3)", {"Unique:users_email_key", "Unique:users_pkey"}},
+		// A conflict clause handles what it names.
+		{"insert into users (email, name) values ($1, $2) on conflict (email) do nothing", {}},
+		{"insert into users (id, email, name) values ($1, $2, $3) on conflict (email) do nothing", {"Unique:users_pkey"}},
+		{"insert into users (id, email, name) values ($1, $2, $3) on conflict do nothing", {}},
+		// A partial index is named by its columns and a `where`, and it can only be broken if nothing handles it.
+		{"insert into orders (user_id, note) values ($1, $2) on conflict (note) where note is not null do nothing", {"Foreign_Key:orders_user_id_fkey"}},
+		{"insert into orders (user_id, note) values ($1, $2)", {"Unique:one_note", "Foreign_Key:orders_user_id_fkey"}},
+		{"insert into orders (user_id, note) values ($1, $2) on conflict (user_id) where note is not null do nothing", {"Unique:one_note", "Foreign_Key:orders_user_id_fkey"}},
+		{"insert into users (email, name, age) values ($1, $2, $3)", {"Unique:users_email_key", "Check:users_age_check"}},
+		{"insert into orders (user_id) values ($1)", {"Foreign_Key:orders_user_id_fkey"}},
+		{"insert into orders (user_id, buyer) values ($1, $2)", {"Foreign_Key:orders_user_id_fkey", "Foreign_Key:orders_buyer_fkey"}},
+		// Only what's written matters on an update.
+		{"update users set name = $1", {}},
+		{"update users set email = $1", {"Unique:users_email_key"}},
+		{"update users set age = $1", {"Check:users_age_check"}},
+		{"update orders set user_id = $1", {"Foreign_Key:orders_user_id_fkey"}},
+		// Something else's restricting key can stop a delete, or a change to what it points at.
+		{"delete from users where id = $1", {"Foreign_Key:orders_user_id_fkey"}},
+		{"update users set id = $1", {"Unique:users_pkey", "Foreign_Key:orders_user_id_fkey"}},
+		// A cascade can't.
+		{"delete from orders", {}},
+		{"delete from lines", {}},
+		// A value that might be NULL, going where it can't.
+		{"update users set name = nick", {"Not_Null:name"}},
+		{"insert into users (email, name) select email, nick from users", {"Unique:users_email_key", "Not_Null:name"}},
+	}
+	for c in cases {
+		got := analyze(cat, c.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", c.query, got.errors)
+		names := make([dynamic]string)
+		for v in got.violations do append(&names, fmt.aprintf("%v:%s", v.kind, v.name))
+		slice.sort(names[:])
+		want := slice.clone(c.want)
+		slice.sort(want)
+		testing.expectf(t, slice.equal(names[:], want), "%s: expected %v, got %v", c.query, want, names[:])
+	}
+}
+
+@(test)
+parameters :: proc(t: ^testing.T) {
+	cat := catalog()
+	Case :: struct {
+		query: string,
+		want:  string, // type, then ? if it may be NULL, then @ and the column it belongs to
+	}
+	cases := []Case {
+		{"select 1 from users where id = $1", "int8@public.users.id"},
+		{"select 1 from users where nick = $1", "text@public.users.nick"},
+		// Comparing with NULL is never true, so a parameter can't be NULL there, even for a nullable column.
+		{"select 1 from users where age > $1", "int4@public.users.age"},
+		{"select 1 from users where $1 is null", ""},
+		{"select 1 from users where $1::text is null", "text?"},
+		{"select 1 from users where nick is not distinct from $1", "text?@public.users.nick"},
+		{"select coalesce($1, nick) from users", "text?"},
+		{"select 1 from users where $1 is null or name = $1", "text?@public.users.name"},
+		{"insert into users (email, name, nick) values ($1, $2, $3)", "email@public.users.email,text@public.users.name,text?@public.users.nick"},
+		{"update users set nick = $1, name = $2", "text?@public.users.nick,text@public.users.name"},
+		// A key of a `jsonb` column is written one at a time, as JSON.
+		{"update profiles set doc['city'] = $1, doc['address']['line'] = $2", "jsonb?,jsonb?"},
+		{"select 1 from users where id = any($1)", "_int8@public.users.id"},
+		{"select 1 from users where mood = $1", "mood@public.users.mood"},
+		{"select name from users limit $1 offset $2", "int8,int8"},
+		{"select 1 from orders where user_id = $1 and note like $2", "int8@public.orders.user_id,text"},
+	}
+	for c in cases {
+		got := analyze(cat, c.query)
+		if c.want == "" {
+			testing.expectf(t, len(got.errors) > 0, "%s: should say a parameter's type isn't known", c.query)
+			continue
+		}
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", c.query, got.errors)
+		parts := make([dynamic]string)
+		for p in got.params {
+			append(&parts, fmt.aprintf("%s%s%s%s", p.type, p.nullable ? "?" : "", p.origin != "" ? "@" : "", p.origin))
+		}
+		text := strings.join(parts[:], ",")
+		testing.expectf(t, text == c.want, "%s: expected %s, got %s", c.query, c.want, text)
+	}
+}
+
+// A column that a group doesn't pin down is refused where it's read, as PostgreSQL would when the query is prepared. Each of these was run against a
+// PostgreSQL 17 with this schema: it refused every one of the first list with `42803`, and took every one of the second.
+@(test)
+a_column_has_to_be_grouped_or_aggregated :: proc(t: ^testing.T) {
+	cat := catalog()
+	refused := []struct {
+		query, column: string,
+	}{
+		{"select name, count(*) from users", "name"},
+		{"select name, age, count(*) from users group by name", "age"},
+		{"select name from users group by name having age > 1", "age"},
+		{"select name from users group by name order by age", "age"},
+		{"select u.name, count(*) from users u join orders o on o.user_id = u.id group by o.id", "u.name"},
+		{"select lower(name), nick from users group by lower(name)", "nick"},
+		{"select lower(name), name from users group by lower(name)", "name"},
+		{"select name, row_number() over (order by age) from users group by name", "age"},
+		{"select sku, count(*) from lines group by order_id", "sku"},
+		{"select name || nick, count(*) from users group by name", "nick"},
+		{"select max(age) from users order by name", "name"},
+		{"select name from users having count(*) > 1", "name"},
+	}
+	for c in refused {
+		got := analyze(cat, c.query)
+		if !testing.expectf(t, len(got.errors) == 1, "%s: expected one error, got %v", c.query, got.errors) do continue
+		testing.expectf(t, strings.has_prefix(got.errors[0].message, fmt.tprintf("`%s` ", c.column)) && got.errors[0].offset >= 0 && got.errors[0].help != "", "%s: expected `%s` to be refused where it's read, with help, got %v", c.query, c.column, got.errors[0])
+	}
+	taken := []string {
+		"select name, count(*) from users group by name",
+		"select u.name, u.nick, count(o.id) from users u join orders o on o.user_id = u.id group by u.id",
+		"select lower(name), count(*) from users group by lower(name)",
+		"select lower(u.name), count(*) from users u group by lower(name)",
+		"select lower(u.name) as n, count(*) from users u group by n",
+		"select lower(name), count(*) from users group by 1",
+		"select name, max(age) from users group by name having max(age) > 1 order by max(age)",
+		"select name, (select count(*) from orders o where o.user_id = users.id) from users",
+		"select count(*), (select max(o.id) from orders o) from users",
+		"select name, count(*) over () from users",
+		"select name, sum(count(*)) over () from users group by name",
+		"select name, count(*) filter (where age > 1) from users group by name",
+		"select order_id, sku, qty from lines group by order_id, sku",
+		"select upper(name) || '!', count(*) from users group by upper(name)",
+		"select name as n, count(*) from users group by name order by n",
+		"select o.user_id, count(*) from orders o group by o.user_id order by o.user_id",
+		"select name, coalesce(max(age), 0) from users group by 1",
+		"select percentile_cont(0.5) within group (order by age) from users",
+		"select string_agg(name, ',' order by age) from users",
+		"select count(distinct name) from users",
+		"select case when count(*) > 1 then 'many' else max(name) end from users",
+		"select id, count(*) from users join orders using (id) group by id",
+		"select users.name, count(*) from users join orders using (id) group by id",
+		"select u.*, count(o.id) from users u left join orders o on o.user_id = u.id group by u.id",
+		"select name::varchar, count(*) from users group by name",
+		"select age + 1, count(*) from users group by age + 1",
+		"select name, age from users group by name, age order by age",
+		"select x.name, count(*) from (select name from users) x group by x.name",
+		"select name, count(*) from users group by rollup (name)",
+		"select (select u.name) from users u group by u.name",
+	}
+	for query in taken {
+		got := analyze(cat, query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", query, got.errors)
+	}
+}
+
+// More of what PostgreSQL only says when a query is prepared, said here. As above, a PostgreSQL 17 refused each of the first list, and took each of the second.
+@(test)
+what_a_server_would_refuse_when_preparing :: proc(t: ^testing.T) {
+	cat := catalog()
+	refused := []struct {
+		query, says: string,
+	}{
+		{"select name from users where count(*) > 1", "an aggregate can't be in `where`"},
+		{"select count(*) from users where count(*) > 1", "an aggregate can't be in `where`"},
+		{"select u.id from users u join orders o on max(o.id) = u.id", "an aggregate can't be in a join's `on`"},
+		{"select name from users group by count(*)", "an aggregate can't be in `group by`"},
+		{"update users set age = count(*)", "an aggregate can't be in an `update`"},
+		{"update users set age = 1 where count(*) > 1", "an aggregate can't be in `where`"},
+		{"delete from users where count(*) > 0", "an aggregate can't be in `where`"},
+		{"delete from users returning count(*)", "an aggregate can't be in a `delete`"},
+		{"select max(count(*)) from users", "`count` is inside another aggregate"},
+		{"select count(*) filter (where count(*) > 1) from users", "`count` is inside another aggregate"},
+		{"select sum(row_number() over ()) from users", "`row_number` is a window function inside an aggregate"},
+		{"select name from users where row_number() over () = 1", "a window function can't be in `where`"},
+		{"select name from users group by name having row_number() over () = 1", "a window function can't be in `having`"},
+		{"select name from users group by row_number() over ()", "a window function can't be in `group by`"},
+		{"select row_number() from users", "`row_number` is a window function, and has no `over`"},
+		{"select lag(name) from users", "`lag` is a window function, and has no `over`"},
+		{"select id from users where name", "`where` takes a condition, and this is `text`"},
+		{"select id from users where age", "`where` takes a condition, and this is `int4`"},
+		{"select u.id from users u join orders o on o.user_id", "a join's `on` takes a condition, and this is `int8`"},
+		{"select name from users group by name having max(age)", "`having` takes a condition, and this is `int4`"},
+		{"update users set age = 1 where age + 1", "`where` takes a condition, and this is `int4`"},
+		{"select id from users having id > 1", "`id` is read beside an aggregate"},
+		{"select 1 from users order by 3", "there's no column 3: this selects 1"},
+		{"select name from users group by 5", "there's no column 5: this selects 1"},
+		{"select name from users order by 0", "there's no column 0: this selects 1"},
+		{"select distinct name from users order by age", "with `distinct`, what it's ordered by has to be selected"},
+		{"select distinct lower(name) from users order by name", "with `distinct`, what it's ordered by has to be selected"},
+		{"select distinct on (name) id from users order by id", "`distinct on` keeps the first row of each"},
+		{"select distinct on (name, nick) id from users order by name, id", "`distinct on` keeps the first row of each"},
+		{"select name from users where id in (select id, note from orders)", "this subquery gives 2 columns, to compare with 1"},
+		{"select name from users where (id, name) in (select id from orders)", "this subquery gives 1 columns, to compare with 2"},
+		{"update users set age = 1, age = 2", "`age` is set twice"},
+		{"select u.id from users u join orders u on true", "`u` names two tables in this query"},
+		{"select 1 from users, users", "`users` names two tables in this query"},
+		{"select 1 from users u, orders o, lines u", "`u` names two tables in this query"},
+		{"select 1 from users u join (select 1 as n) u on true", "`u` names two tables in this query"},
+		{"with u as (select 1 as n) select 1 from u, u", "`u` names two tables in this query"},
+		{"update users set age = 1 from users", "`users` names two tables in this query"},
+		{"update users u set age = 1 from orders u", "`u` names two tables in this query"},
+		{"delete from users using users", "`users` names two tables in this query"},
+		{"merge into users u using orders u on true when matched then delete", "`u` names two tables in this query"},
+		{"select row_number() over w from users", "there's no window named `w`"},
+		{"select row_number() over (w order by id) from users", "there's no window named `w`"},
+		{"select row_number() over w from users window v as (order by id)", "there's no window named `w`"},
+		{"select row_number() over w from users window w as (v order by id)", "there's no window named `v`"},
+		{"select row_number() over w from users window w as (v), v as (order by id)", "there's no window named `v`"},
+		{"select (select row_number() over w) from users window w as (order by id)", "there's no window named `w`"},
+		{"select row_number() over w from users window w as (order by nope)", "there's no column named `nope` here"},
+		{"select id from users limit age", "`limit` can't read a column"},
+		{"select id from users limit users.age", "`limit` can't read a column"},
+		{"select id from users u limit u.age + 1", "`limit` can't read a column"},
+		{"select id from users offset age", "`offset` can't read a column"},
+		{"select id from users limit 1 offset id", "`offset` can't read a column"},
+	}
+	for c in refused {
+		got := analyze(cat, c.query)
+		if !testing.expectf(t, len(got.errors) == 1, "%s: expected one error, got %v", c.query, got.errors) do continue
+		testing.expectf(t, strings.has_prefix(got.errors[0].message, c.says) && got.errors[0].help != "", "%s: expected %q, with help, got %v", c.query, c.says, got.errors[0])
+	}
+	taken := []string {
+		"select name from users group by name having count(*) > 1",
+		"select name, row_number() over (order by id) from users order by row_number() over (order by id)",
+		"select sum(count(*)) over () from users",
+		"select id from users where age > 1 and nick is not null",
+		"select id from users where exists (select 1 from orders o where o.user_id = users.id)",
+		"select id from users where id in (select user_id from orders)",
+		"select id from users where (id, name) in (select id, note from orders)",
+		"select id from users where id > (select count(*) from orders)",
+		"select id from users where (select count(*) from orders o where o.user_id = users.id) > 1",
+		"select id from users where $1",
+		"select id from users where 'true'",
+		"select id from users where null",
+		"select id from users where true",
+		"select id from users where name like 'a%' or name ~ 'b'",
+		"select id from users where age between 1 and 2",
+		"select id from users where name = any($1)",
+		"select id from users where coalesce(age > 1, false)",
+		"select id from users where case when age > 1 then true else false end",
+		"select id from users where not (age > 1)",
+		"select id from users where age is distinct from 1",
+		"select id from profiles where doc ? 'a'",
+		"select id from profiles where doc @> '{}'",
+		"select id from profiles where (doc ->> 'on')::boolean",
+		"select id from profiles where jsonb_path_exists(doc, '$.a')",
+		"select u.id from users u join orders o on o.user_id = u.id and o.note is not null",
+		"select u.id from users u left join orders o on true",
+		"select distinct name from users order by name",
+		"select distinct name as n from users order by name",
+		"select distinct name as n from users order by n",
+		"select distinct name, age from users order by 2, 1",
+		"select distinct lower(name) from users order by lower(name)",
+		"select distinct * from users order by age",
+		"select distinct on (name) id, name from users order by name, id desc",
+		"select distinct on (name, nick) id from users order by nick, name, id",
+		"select distinct on (name) id from users",
+		"select distinct on (lower(name)) id from users order by lower(name), id",
+		"select name, age from users order by 2, 1",
+		"update users set age = (select count(*) from orders)",
+		"update users set age = 1 where id in (select max(user_id) from orders)",
+		"update users set (name, nick) = ('a', 'b')",
+		"delete from users where id = (select max(user_id) from orders)",
+		"insert into users (email, name) select max(email), max(name) from users",
+		"select count(*) filter (where age > 1) from users",
+		"select max(age) from users having max(age) > 1",
+		"select name from users u where u.id = 1 and (select max(o.id) from orders o) > 1",
+		"select 1 from users u join users v on v.id = u.id",
+		"select 1 from users u, (select 1 from users u) v",
+		"select (select 1 from orders u limit 1) from users u",
+		"select 1 from users u where exists (select 1 from users u)",
+		"update users set age = 1 from users u where u.id = users.id",
+		"delete from users using users u where u.id = users.id",
+		"select row_number() over w from users window w as (order by id)",
+		"select row_number() over (w order by id) from users window w as (partition by name)",
+		"select row_number() over w, rank() over v from users window v as (partition by name), w as (v order by id)",
+		"select row_number() over (order by id) from users",
+		"select name, row_number() over w from users group by name window w as (order by name)",
+		"select id from users limit $1 offset $2",
+		"select id from users limit (select count(*) from orders)",
+		"select id from users limit (select age from users u where u.id = 1)",
+		"select id, (select o.id from orders o limit u.age) from users u",
+		"select id from users limit 1 + 2",
+		"select id from users limit all",
+	}
+	for query in taken {
+		got := analyze(cat, query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", query, got.errors)
+	}
+	// The one a server refuses that's let by: a `set` that takes changes is checked with every assignment it could send, of which it sends one for a column.
+	twice := analyze(cat, "update users set nick = $1, nick = $2")
+	testing.expectf(t, len(twice.errors) == 0, "two parameters for one column are a change's, and are let by: %v", twice.errors)
+	mixed := analyze(cat, "update users set nick = $1, nick = 'x'")
+	testing.expectf(t, len(mixed.errors) == 1, "a parameter and a value for one column is refused: %v", mixed.errors)
+}
+
+// `merge`: each branch is typed as the statement it is, the whole can break what any branch can, and it returns a row for each one written. A PostgreSQL 17 took each of
+// the first list when preparing. Of the second it refuses four then, and leaves a column that isn't given and an `on` that isn't a condition until it runs, and it
+// writes through a view, which nothing here does yet.
+@(test)
+merge_is_what_its_branches_are :: proc(t: ^testing.T) {
+	cat := catalog()
+	cases := []struct {
+		query, params, columns: string,
+		card:                   Cardinality,
+		kinds:                  bit_set[Violation_Kind],
+	}{
+		{"merge into users u using (values ($1::text, $2::text)) as s (email, name) on u.email = s.email when matched then update set name = s.name when not matched then insert (email, name) values (s.email, s.name)", "text,text", "", .Count, {.Unique}},
+		{"merge into users u using orders o on o.user_id = u.id when matched and o.note is null then delete when matched then update set nick = o.note", "", "", .Count, {.Foreign_Key}},
+		{"merge into users u using (select $1::text as email) s on u.email = s.email when not matched then insert (email, name, age) values (s.email, $2, $3) when matched then do nothing", "text,text,int4?", "", .Count, {.Unique, .Check}},
+		{"merge into orders o using users u on o.user_id = u.id when not matched by source then delete when matched then update set note = u.nick returning o.id, u.name, merge_action()", "", "id:int8 name:text? merge_action:text", .Many, {.Unique}},
+		{"merge into lines l using (select $1::bigint as order_id, $2::text as sku, $3::int as qty) s on l.order_id = s.order_id and l.sku = s.sku when matched then update set qty = l.qty + s.qty when not matched then insert values (s.order_id, s.sku, s.qty)", "int8,text,int4", "", .Count, {.Unique, .Foreign_Key}},
+		{"with gone as (select id from users where age > $1) merge into orders o using gone g on o.buyer = g.id when matched then update set buyer = null", "int4", "", .Count, {.Foreign_Key}},
+	}
+	for c in cases {
+		got := analyze(cat, c.query)
+		if !testing.expectf(t, len(got.errors) == 0 && got.kind == .Merge, "%s: %v", c.query, got.errors) do continue
+		params := make([dynamic]string, context.temp_allocator)
+		for p in got.params do append(&params, fmt.tprintf("%s%s", p.type, p.nullable ? "?" : ""))
+		columns := make([dynamic]string, context.temp_allocator)
+		for column in got.columns do append(&columns, fmt.tprintf("%s:%s%s", column.name, column.type, column.nullable ? "?" : ""))
+		testing.expectf(t, strings.join(params[:], ",") == c.params, "%s: parameters are %s, not %s", c.query, strings.join(params[:], ","), c.params)
+		testing.expectf(t, strings.join(columns[:], " ") == c.columns, "%s: columns are %s, not %s", c.query, strings.join(columns[:], " "), c.columns)
+		testing.expectf(t, got.cardinality == c.card, "%s: %v rows, not %v", c.query, got.cardinality, c.card)
+		testing.expectf(t, violation_kinds(got) == c.kinds, "%s: can break %v, not %v", c.query, violation_kinds(got), c.kinds)
+	}
+	refused := []struct {
+		query, says: string,
+	}{
+		{"merge into users u using orders o on o.user_id = u.id when matched then update set nmae = o.note", "`users` has no column named `nmae`"},
+		{"merge into users u using orders o on o.user_id = u.id when not matched then insert (email) values (o.note)", "`users.name` can't be NULL and has no default"},
+		{"merge into users u using orders o on o.user_id when matched then delete", "a `merge`'s `on` takes a condition, and this is `int8`"},
+		{"merge into users u using orders o on o.user_id = u.id when matched and o.note then delete", "a `when`'s `and` takes a condition, and this is `text`"},
+		{"merge into users u using orders o on o.user_id = u.id when matched then update set age = count(*)", "an aggregate can't be in a `merge`"},
+		{"merge into users u using orders o on o.user_id = u.id when not matched then insert (email, name) values (o.note)", "1 value for 2 columns"},
+		{"merge into named n using orders o on o.id = n.id when matched then delete", "`named` is a view"},
+	}
+	for c in refused {
+		got := analyze(cat, c.query)
+		if !testing.expectf(t, len(got.errors) >= 1, "%s: expected an error", c.query) do continue
+		testing.expectf(t, strings.has_prefix(got.errors[0].message, c.says), "%s: expected %q, got %v", c.query, c.says, got.errors)
+	}
+}
+
+@(test)
+nullability :: proc(t: ^testing.T) {
+	cat := catalog()
+	Case :: struct {
+		query: string,
+		want:  string, // ? per nullable column, ! otherwise
+	}
+	cases := []Case {
+		{"select id, nick from users", "!?"},
+		{"select nick from users where nick is not null", "!"},
+		{"select nick from users where nick = 'a'", "!"},
+		{"select nick from users where nick = 'a' or id = 1", "?"},
+		{"select age from users where age > 1 and nick is null", "!"},
+		// An outer join empties the far side.
+		{"select o.id, u.id from orders o left join users u on u.id = o.buyer", "!?"},
+		// A `where` on it takes that back, for the whole row if the column can't otherwise be NULL.
+		{"select u.id, u.nick from orders o left join users u on u.id = o.buyer where u.id = 1", "!?"},
+		{"select u.nick, u.id from orders o left join users u on u.id = o.buyer where u.nick = 'a'", "!?"},
+		// `on` in a left join doesn't filter rows.
+		{"select u.id from orders o left join users u on u.id = o.buyer and u.nick is not null", "?"},
+		{"select u.id from orders o join users u on u.id = o.buyer", "!"},
+		{"select o.buyer from orders o join users u on u.id = o.buyer", "!"},
+		// A subquery in `where` says nothing about the outer query's rows.
+		{"select nick from users u where exists (select 1 from orders where note = u.nick)", "?"},
+		{"select count(*), max(id), sum(age) from users", "!??"},
+		{"select max(id), max(age) from users group by name", "!?"},
+		{"select max(id) filter (where id > 1) from users group by name", "?"},
+		{"select coalesce(nick, 'x'), coalesce(nick, name), coalesce(nick, nick) from users", "!!?"},
+		{"select case when id > 1 then 1 end, case when id > 1 then 1 else 2 end, nullif(id, 1) from users", "?!?"},
+		{"select (select count(*) from orders), (select max(id) from orders), (select id from orders limit 1) from users", "!??"},
+		{"select name || 'x', nick || 'x', upper(name), upper(nick) from users", "!?!?"},
+		{"select exists (select 1 from orders), array(select id from orders) from users", "!!"},
+		{"select id from named", "!"},
+		{"select nick from named", "?"},
+		{"select e.x from users, lateral (select nick as x) e where e.x is not null", "!"},
+		{"with c as (select nick from users) select nick from c", "?"},
+		{"select name from users group by rollup (name)", "?"},
+		{"select row_number() over (), rank() over (), lag(id) over (), sum(id) over () from users", "!!??"},
+		// `returning` sees what was written.
+		{"update users set nick = upper(name) returning nick", "!"},
+	}
+	for c in cases {
+		got := analyze(cat, c.query)
+		testing.expectf(t, len(got.errors) == 0, "%s: %v", c.query, got.errors)
+		b := strings.builder_make()
+		for column in got.columns do strings.write_byte(&b, column.nullable ? '?' : '!')
+		testing.expectf(t, strings.to_string(b) == c.want, "%s: expected %s, got %s", c.query, c.want, strings.to_string(b))
+	}
+}
+
+// A rename is what the server keeps a foreign key by, so one to a renamed table or column still refers to it, and `sloppy sql verify` found this wasn't so.
+@(test)
+renames_carry_foreign_keys :: proc(t: ^testing.T) {
+	cat := load_builtin(.Postgres)
+	errors := apply_schema(cat, `
+		create table people (id serial primary key, name text);
+		create table pets (id serial primary key, owner int references people (id));
+		alter table people rename to users;
+		alter table users rename column id to user_id;
+	`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	fk := cat.relations["public.pets"].foreign_keys[0]
+	testing.expect_value(t, fk.target, "public.users")
+	testing.expect_value(t, fk.targets[0], "user_id")
+}
+
+// A table in a schema of its own is a table like any other, kept apart from one of the same name elsewhere, and found only by
+// its whole name.
+@(test)
+tables_are_kept_by_their_schema :: proc(t: ^testing.T) {
+	cat := load_builtin(.Postgres)
+	errors := apply_schema(cat, `
+		create schema billing;
+		create table users (id bigint primary key, name text not null);
+		create table billing.users (id bigint primary key references users (id), vat text);
+		create table billing.invoices (id bigint primary key, user_id bigint not null references billing.users (id), cents int not null);
+	`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	joined := analyze(cat, "select u.name, b.vat from users u join billing.users b on b.id = u.id")
+	testing.expectf(t, len(joined.errors) == 0 && len(joined.columns) == 2 && !joined.columns[0].nullable && joined.columns[1].nullable, "%v %v", joined.errors, joined.columns)
+	for c in ([]struct {
+		query, want: string,
+	}{{"select cents from invoices", "there's no table named `invoices`"}, {"select cents from other.invoices", "there's no table named `other.invoices`"}, {"update billing.invoice set cents = 1", "there's no table named `billing.invoice`"}}) {
+		got := analyze(cat, c.query)
+		if !testing.expectf(t, len(got.errors) == 1, "%s: %v", c.query, got.errors) do continue
+		testing.expect_value(t, got.errors[0].message, c.want)
+	}
+}
+
+// What PostgreSQL would only say when the migration runs: a table in a schema nothing made. And what it wouldn't say at all,
+// that a `set search_path` puts what's made after it somewhere this doesn't look.
+@(test)
+a_schema_that_isnt_there_and_a_path_that_isnt_followed :: proc(t: ^testing.T) {
+	for c in ([]struct {
+		schema, want: string,
+	} {
+		{"create table billing.invoices (id bigint primary key);", "there's no schema named `billing`"},
+		{"create schema billing; create table billing.invoices (id bigint primary key);", ""},
+		{"create schema billing; alter schema billing rename to money; create table money.invoices (id bigint primary key);", ""},
+		{"create schema authorization someone; create table someone.notes (id bigint primary key);", ""},
+		{"create table public.a (id bigint primary key); create temp table b (id int); create table pg_temp.c (id int);", ""},
+		{"create schema billing; set search_path to billing, public; create table invoices (id bigint primary key);", "a schema's `set search_path` isn't followed, so what's made after it would be taken for `public`'s and not `billing`'s"},
+		{"set search_path = billing;", "a schema's `set search_path` isn't followed, so what's made after it would be taken for `public`'s and not `billing`'s"},
+		{`set search_path to "$user", public; set search_path = ''; set statement_timeout = 0; create table a (id int);`, ""},
+	}) {
+		errors := apply_schema(load_builtin(.Postgres), c.schema)
+		if c.want == "" {
+			testing.expectf(t, len(errors) == 0, "%s: %v", c.schema, errors)
+			continue
+		}
+		if !testing.expectf(t, len(errors) == 1, "%s: %v", c.schema, errors) do continue
+		testing.expect_value(t, errors[0].message, c.want)
+		testing.expectf(t, errors[0].offset >= 0, "%s: the error has no place", c.schema)
+	}
+	// SQLite's are the files it has attached, which a schema doesn't say.
+	testing.expect_value(t, len(apply_schema(load_builtin(.SQLite), "create table main.users (id integer primary key); create table aux.notes (id integer primary key);")), 0)
+}
+
+@(private = "file")
+shape_text :: proc(s: ^Json_Shape) -> string {
+	if s == nil do return "unknown"
+	switch s.kind {
+	case .Value:
+		return s.type
+	case .List:
+		return fmt.aprintf("[%s%s]", shape_text(s.element), s.element_nullable ? "?" : "")
+	case .Map:
+		return fmt.aprintf("map[%s%s]", shape_text(s.element), s.element_nullable ? "?" : "")
+	case .Tuple:
+		b := strings.builder_make()
+		strings.write_byte(&b, '(')
+		for f, i in s.fields {
+			if i > 0 do strings.write_byte(&b, ' ')
+			fmt.sbprintf(&b, "%s%s", shape_text(f.shape), f.nullable ? "?" : "")
+		}
+		strings.write_byte(&b, ')')
+		return strings.to_string(b)
+	case .Object:
+		b := strings.builder_make()
+		strings.write_byte(&b, '{')
+		for f, i in s.fields {
+			if i > 0 do strings.write_byte(&b, ' ')
+			fmt.sbprintf(&b, "%s%s:%s", f.name, f.nullable ? "?" : "", shape_text(f.shape))
+		}
+		strings.write_byte(&b, '}')
+		return strings.to_string(b)
+	}
+	return ""
+}
+
+// What's said about JSON has to be true of what the server sends, so anything that can't be followed is nothing at all rather than a guess.
+@(test)
+json_shapes :: proc(t: ^testing.T) {
+	cat := catalog()
+	Case :: struct {
+		query, want: string,
+	}
+	cases := []Case {
+		{"select json_build_object('a', u.name, 'b', u.nick) from users u", "{a:text b?:text}"},
+		{"select jsonb_build_object('a', json_build_object('b', u.id)) from users u", "{a:{b:int8}}"},
+		{"select json_agg(u.nick) from users u", "[text?]"},
+		{"select json_agg(json_build_object('a', u.id)) from users u", "[{a:int8}]"},
+		{"select row_to_json(l) from lines l", "{order_id:int8 sku:text qty:int4}"},
+		{"select json_agg(l) from lines l", "[{order_id:int8 sku:text qty:int4}]"},
+		{"select to_jsonb(x) from (select u.nick as n from users u) x", "{n?:text}"},
+		// An outer join can make the whole row NULL, which is said of the row and not of each of its columns.
+		{"select json_agg(l) from orders o left join lines l on l.order_id = o.id", "[{order_id:int8 sku:text qty:int4}?]"},
+		// An array is a list once it's in JSON.
+		{"select json_build_object('a', array[1, 2])", "{a:[int4]}"},
+		// A parameter is what its cast says.
+		{"select json_build_object('a', $1::bigint)", "{a?:int8}"},
+		// It's the same through what a query is made of.
+		{"select x.j from (select json_build_object('a', 1) as j) x", "{a:int4}"},
+		{"with c as (select json_agg(u.id) as j from users u) select j from c", "[int8]"},
+		{"select (select json_agg(l.sku) from lines l where l.order_id = o.id) from orders o", "[text]"},
+		{"select coalesce(json_agg(u.id), '[]') from users u", "[int8]"},
+		{"select coalesce(json_agg(u.id), '[]'::json) from users u", "[int8]"},
+		{"select coalesce(jsonb_agg(u.id), '[]'::jsonb) from users u", "[int8]"},
+		{"select json_build_object('a', 1) union all select json_build_object('a', 2)", "{a:int4}"},
+		// The ways of giving one of several, where each has to be the same.
+		{"select case when u.id > 0 then json_agg(u.name) else '[]'::json end from users u group by u.id", "[text]"},
+		{"select case when u.id > 0 then json_build_object('a', 1) end from users u", "{a:int4}"},
+		{"select case when u.id > 0 then json_build_object('a', 1) else null end from users u", "{a:int4}"},
+		{"select case when u.id > 0 then json_build_object('a', 1) else json_build_object('a', 2) end from users u", "{a:int4}"},
+		{"select case when u.id > 0 then json_build_object('a', 1) else json_build_object('b', 1) end from users u", "unknown"},
+		// The same structure, from different places: nullable if either is, and the order of the keys doesn't matter.
+		{"select case when u.id > 0 then json_build_object('a', u.name) else json_build_object('a', 'x') end from users u", "{a:text}"},
+		{"select case when u.id > 0 then json_build_object('a', u.nick, 'b', 1) else json_build_object('b', 2, 'a', 'x') end from users u", "{a?:text b:int4}"},
+		{"select json_build_object('a', u.nick) from users u union all select json_build_object('a', 'x')", "{a?:text}"},
+		{"select case when u.id > 0 then json_build_object('a', 1) else '{}'::json end from users u", "unknown"},
+		// A map's keys are data, so its values are all that's known.
+		{"select json_object_agg(u.name, u.nick) from users u", "map[text?]"},
+		{"select json_object_agg_strict(u.name, u.nick) from users u", "map[text]"},
+		{"select coalesce(jsonb_object_agg(u.name, u.id), '{}'::jsonb) from users u", "map[int8]"},
+		{"select json_object_agg(u.name, json_build_object('a', u.id)) from users u", "map[{a:int8}]"},
+		{"select coalesce(json_object_agg(u.name, u.id), '[]'::json) from users u", "unknown"},
+		// An array the query writes out is a tuple, of 2 to 8.
+		{"select json_build_array(u.id, u.nick) from users u", "(int8 text?)"},
+		{"select jsonb_build_array(1, json_build_array('a', 2))", "(int4 (text int4))"},
+		{"select json_build_array(u.id) from users u", "[int8]"},
+		{"select json_build_array(1, 2, 3, 4, 5, 6, 7, 8)", "(int4 int4 int4 int4 int4 int4 int4 int4)"},
+		{"select json_build_array(1, 2, 3, 4, 5, 6, 7, 8, 9)", "unknown"},
+		{"select json_build_array()", "unknown"},
+		// A view is its query, and a materialized view holds what its query gave. A table made from a query can have anything put in it afterwards.
+		{"select card from carded", "{n:text}"},
+		{"select ids from carded", "[int8]"},
+		{"select json_agg(c.card) from carded c", "[{n:text}]"},
+		{"select row_to_json(c) from (select card from carded) c", "{card:{n:text}}"},
+		{"select card from kept", "{n:int4}"},
+		{"select card from copied", "unknown"},
+		// What can't be said by a type stays `json`.
+		{"select json_agg(u.id)::jsonb from users u", "unknown"},
+		{"select json_agg(u.id)::text from users u", "unknown"},
+		{"select json_build_object(u.name, 1) from users u", "unknown"},
+		{"select json_build_object('a b', 1)", "unknown"},
+		{"select json_build_object('a', 1, 'a', 2)", "unknown"},
+		{"select json_build_object('a', 1) union all select json_build_object('b', 2)", "unknown"},
+		{"select coalesce(json_build_object('a', 1), '[]')", "unknown"},
+		{"select coalesce(json_build_object('a', 1), json_build_object('b', 1))", "unknown"},
+		{"select json_agg(u.id) over () from users u", "unknown"},
+		{"select '[1]'::json", "unknown"},
+		{"select '[]'::json", "unknown"},
+	}
+	for c in cases {
+		result := analyze(cat, c.query)
+		if !testing.expectf(t, len(result.errors) == 0 && len(result.columns) == 1, "%s: %v", c.query, result.errors) do continue
+		testing.expect_value(t, shape_text(result.columns[0].shape), c.want)
+	}
+}
+
+// A domain over a composite is the composite with a check, so its fields are read as the composite's are.
+@(test)
+a_domain_over_a_composite_has_its_fields :: proc(t: ^testing.T) {
+	cat := load_builtin()
+	errors := apply_schema(cat, `
+create type money_t as (amount numeric(19, 4), currency char(3));
+create domain money_d as money_t check ((value).amount is not null and (value).currency is not null);
+create table priced (id int primary key, plain money_t, checked money_d not null);
+`)
+	testing.expectf(t, len(errors) == 0, "%v", errors)
+	cases := []struct {
+		query, want: string,
+	} {
+		{"select (plain).amount from priced", "numeric?"},
+		{"select (checked).amount from priced", "numeric?"},
+		{"select (checked).currency from priced", "bpchar?"},
+		{"select (checked).* from priced", "numeric? bpchar?"},
+	}
+	for c in cases {
+		result := analyze(cat, c.query)
+		if !testing.expectf(t, len(result.errors) == 0, "%s: %v", c.query, result.errors) do continue
+		got := make([dynamic]string, context.temp_allocator)
+		for column in result.columns do append(&got, fmt.tprintf("%s%s", column.type, column.nullable ? "?" : ""))
+		testing.expectf(t, strings.join(got[:], " ") == c.want, "%s: %v", c.query, got)
+	}
+	result := analyze(cat, "select (checked).note from priced")
+	testing.expectf(t, len(result.errors) == 1 && strings.contains(result.errors[0].message, "has no field named `note`"), "%v", result.errors)
+}

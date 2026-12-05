@@ -1,0 +1,32 @@
+import std/collections { MutMap, MutSet }
+
+// What a removal took out can be left unused, and is released all the same. Leak checking is what would notice otherwise.
+fn main() {
+  let list = MutList.empty()
+  list.push("a${1}")
+  list.push("b${1}")
+  list.push("c${1}")
+  list.pop()
+  list.remove(0)
+  print("${list}") // expect: ["b1"]
+  let map = MutMap.empty()
+  map.put("k${1}", "v${1}")
+  map.remove("k1")
+  print("${map.length}") // expect: 0
+  let set = MutSet.empty()
+  set.add("s${1}")
+  set.remove("s1")
+  print("${set.length}") // expect: 0
+  [1].forEach(x => { set.remove("nothing") })
+  [1].forEach(x => map.remove("nothing"))
+
+  // And it's still there for whoever wants it.
+  let last = list.pop()
+  print(debug(last)) // expect: Some("b1")
+  list.push("d${1}")
+  print(list.remove(0)) // expect: d1
+  map.put("k", "v")
+  print(debug(map.remove("k"))) // expect: Some("v")
+  set.add("s")
+  print("${set.remove("s")} ${set.remove("s")}") // expect: true false
+}

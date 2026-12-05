@@ -1,0 +1,2 @@
+<!-- wrong: the root vehicle has no xsi:type, and its declared type is abstract -->
+<vehicle><wheels>4</wheels></vehicle>

@@ -1,0 +1,232 @@
+// What `import std/oidc` adds in a program that also imports `session`: logins kept as sessions, with the tokens on the server and only the session's cookie in the
+// browser. It goes on the end of `oidc.slop`, and a program without `session` has none of it.
+//
+//   import std/oidc
+//   import std/session
+//
+//   type Claims = { preferredUsername: string }
+//   type User = { name: string }
+//
+//   let logins = oidc.logins<Claims, User>(client, session.memory(), login => Ok(User { name: login.claims.preferredUsername }))
+//
+//   http.api()
+//     .group("Login", prefix: "/auth") { g => logins.routes(g) }
+//     .guard(req => logins.user(req))
+//     .get("/me", req => Ok(req.ctx))
+//
+// `routes` adds `GET /login`, `GET /callback`, `POST /logout` and `POST /backchannel-logout` under the group's prefix, so the client's `redirectUri` is the
+// callback's address. Each is also a method here, for a program that places them itself. What's rejected is reported on standard error, or to the logger `oidc` in a
+// program that imports `log`.
+import std/session
+import std/format { Redacted }
+import std/io { stderr }
+
+// What a login's session holds: the program's own `U`, and the tokens, which never leave the server. `current` returns what a program needs of it.
+pub type Kept<U> = { user: U, subject: string, idToken: string, accessToken: string, refreshToken: string?, accessExpires: Instant?, retryAfter: Instant? }
+
+// Who's asking, as `current` returns it: the program's own `user`, the provider's name for them, and an access token that's good for a while yet, to call something
+// else as them.
+pub type Current<U> = { user: U, subject: string, accessToken: Redacted<string>, idToken: string }
+
+// Logins through one client, kept in one store. `sessions` is their sessions, as for `logins.sessions.endUser(subject)`. A plain record, so handlers can capture it.
+pub opaque type Logins<U: Marshal> = {
+  pub client: Client,
+  pub sessions: session.Sessions<Kept<U>>,
+  begin: fn(Request): Result<Login<U>, Failure>, // a callback's login, with what `user` returned for it in place of its claims
+  refreshed: fn(U, Tokens): Result<U, Error>,
+  refreshBefore: Duration,
+  afterLogout: string,
+  failed: fn(Failure): Response,
+}
+
+// How long a session waits before it asks again, after a refresh that couldn't reach the provider.
+let RETRY_AFTER = Duration.seconds(30)
+
+// Where what's refused and what's done are said. In a program that imports `log`, they go to the logger `oidc` instead.
+fn warned(text: string) { stderr.print(text) }
+fn noted(text: string) { stderr.print(text) }
+
+// Logins through `client`, with sessions in `store`. `user` creates what a session holds from a login that checked out, as the program's own type, and an `Err`
+// from it rejects the login. `C` is the claims to decode from the ID token, with `format` spelling its fields.
+//
+// A session whose access token runs out within `refreshBefore` is refreshed first, one request at a time, and `refreshed` returns what the session holds from then
+// on, for a program that reads something from the new tokens. If the provider rejects the refresh, the session ends, so it lasts no longer here than there. If the provider
+// can't be reached or responds with a 5xx, the session goes on as it is and tries again in 30 s. A session with no refresh token lasts as long as `idle` and
+// `absolute` let it.
+//
+// `afterLogout` is where the provider sends a browser back after logging it out there: a whole address, registered with the provider, and by default `/` at the
+// site of the client's `redirectUri`. `failed` is the callback's response when a login is rejected. `cookie`, `idle`, `absolute` and `persist` are
+// `session.sessions`'s.
+pub fn logins<C: Marshal, U: Marshal>(
+  client: Client,
+  store: session.Store,
+  user: fn(Login<C>): Result<U, Error>,
+  refreshed: fn(U, Tokens): Result<U, Error> = (user, _) => Ok(user),
+  refreshBefore: Duration = Duration.seconds(30),
+  afterLogout: string? = None,
+  failed: fn(Failure): Response = _ => http.status(.BadRequest, "That login didn't work.\n"),
+  format: json.Format = json.format(casing: .SnakeCase),
+  cookie: string = "session",
+  idle: Duration = Duration.minutes(30),
+  absolute: Duration = Duration.hours(8),
+  persist: bool = false,
+): Logins<U> {
+  let makeUser = user
+  return Logins {
+    client,
+    sessions: session.sessions<Kept<U>>(store, cookie: cookie, idle: idle, absolute: absolute, persist: persist),
+    begin: req => {
+      let login = try client.finish<C>(req, format: format)
+      let made = makeUser(login) else why { return Err(Failure.Refused { why: why.message() }) }
+      return Ok(Login { claims: made, subject: login.subject, sid: login.sid, idToken: login.idToken, tokens: login.tokens, returnTo: login.returnTo })
+    },
+    refreshed,
+    refreshBefore,
+    afterLogout: afterLogout ?? "${siteOf(client.redirectUri)}/",
+    failed,
+  }
+}
+
+// A whole address's scheme and host, which is everything before its path, as it's written. `url`'s `origin` would put it in lower case and leave out a port
+// that's the scheme's own.
+fn siteOf(address: string): string {
+  let from = (address.indexOf("://") ?? 0) + 3
+  return address.slice(0, to: address.indexOf("/", from: from) ?? address.length)
+}
+
+// `GET /login`: sends the browser to the provider. A `returnTo` in the query is where it lands after logging in, if that's a path on this site.
+pub fn Logins.login(self, req: Request): Response { return self.client.login(returnTo: req.queryParam("returnTo") ?? "/") }
+
+// `GET /callback`: checks what the provider sent the browser back with, starts a session, and goes to where `login` was told. A rejected login gets `failed`'s response.
+// The session the browser had, if any, is ended, and the new one has a new id.
+pub fn Logins.callback(self, req: Request): Response {
+  let login = self.begin(req) else why {
+    warned("login refused: ${why}")
+    return self.client.cleared(self.failed(why))
+  }
+  let now = Now.instant()
+  let kept = Kept {
+    user: login.claims,
+    subject: login.subject,
+    idToken: login.idToken,
+    accessToken: login.tokens.accessToken.reveal(),
+    refreshToken: login.tokens.refreshToken?.reveal(),
+    accessExpires: if let lasts = login.tokens.expiresIn { Some(now.add(lasts)) } else { None },
+    retryAfter: None,
+  }
+  let started = self.sessions.start(req, http.redirect(login.returnTo), kept, user: Some(login.subject), external: login.sid) else why {
+    warned("login refused: keeping the session: ${why.message()}")
+    return self.client.cleared(http.status(.ServiceUnavailable, "Logging in isn't working right now.\n"))
+  }
+  return self.client.cleared(started)
+}
+
+fn Logins.due(self, kept: Kept<U>, now: Instant): bool {
+  if kept.refreshToken == None { return false }
+  let expires = kept.accessExpires else { return false }
+  if let wait = kept.retryAfter, now.compare(wait) < 0 { return false }
+  return now.add(self.refreshBefore).compare(expires) >= 0
+}
+
+// The session after a refresh, or `None` to end it.
+fn Logins.refresh(self, kept: Kept<U>): Kept<U>? {
+  let now = Now.instant()
+  // Another request got here first, and this one waited for it.
+  if !self.due(kept, now) { return Some(kept) }
+  let token = kept.refreshToken else { return Some(kept) }
+  let tokens = self.client.refresh(Redacted.new(token), subject: Some(kept.subject)) else why {
+    // Only the provider saying no ends a session. One that's down, busy or sending something else hasn't said anything about it.
+    let down = match why {
+      .Unreachable { .. } | .BadResponse { .. } => true
+      .TokenRefused { status, .. } => status >= 500 || status == 429
+      _ => false
+    }
+    if down {
+      warned("a refresh got no answer from the provider, so the session goes on as it is: ${why}")
+      return Some(kept with { retryAfter: Some(now.add(RETRY_AFTER)) })
+    }
+    noted("refresh refused, so the session ends: ${why}")
+    return None
+  }
+  let user = self.refreshed(kept.user, tokens) else why {
+    warned("refresh refused, so the session ends: ${why.message()}")
+    return None
+  }
+  noted("refreshed a session's tokens")
+  return Some(Kept {
+    user,
+    subject: kept.subject,
+    idToken: tokens.idToken ?? kept.idToken,
+    accessToken: tokens.accessToken.reveal(),
+    refreshToken: Some(tokens.refreshToken?.reveal() ?? token),
+    accessExpires: if let lasts = tokens.expiresIn { Some(now.add(lasts)) } else { None },
+    retryAfter: None,
+  })
+}
+
+// Who's asking, with an access token that isn't about to run out, or why not. See `logins` for when it refreshes.
+pub fn Logins.current(self, req: Request): Result<Current<U>, session.Refused> {
+  let found = self.sessions.find(req) else why {
+    warned("session refused: ${why.message()}")
+    return Err(.Unavailable)
+  }
+  let held = found else { return Err(.NoSession) }
+  var kept = held.data
+  if self.due(kept, Now.instant()) {
+    let after = self.sessions.change(req, session => self.refresh(session.data)) else why {
+      warned("session refused: ${why.message()}")
+      return Err(.Unavailable)
+    }
+    let still = after else { return Err(.NoSession) }
+    kept = still.data
+  }
+  return Ok(Current { user: kept.user, subject: kept.subject, accessToken: Redacted.new(kept.accessToken), idToken: kept.idToken })
+}
+
+// The guard for a page's routes: what the session holds, as `.guard(req => logins.user(req))`, or a 401.
+pub fn Logins.user(self, req: Request): Result<U, session.Refused> { return Ok((try self.current(req)).user) }
+
+// `POST /logout`: ends the session here, then sends the browser to the provider to end it there, which sends it on to `afterLogout`. With no session, or a provider
+// with no end-session endpoint, it goes straight to `afterLogout`.
+pub fn Logins.logout(self, req: Request): Response {
+  let ended = self.sessions.end(req) else why {
+    warned("logging out: ${why.message()}")
+    return http.status(.ServiceUnavailable, "Logging out isn't working right now.\n")
+  }
+  let to = if let session = ended { self.client.logoutUrl(idToken: Some(session.data.idToken), returnTo: Some(self.afterLogout)) ?? self.afterLogout } else { self.afterLogout }
+  return self.sessions.cleared(http.redirect(to, status: .SeeOther))
+}
+
+// `POST /backchannel-logout`: the provider saying a session there has ended, by posting a signed logout token from its own server. It ends the sessions here
+// that came from that one, or all of that user's if it names none. No browser sends this, so `http`'s check for requests from other sites lets it through.
+pub fn Logins.backchannelLogout(self, req: Request): Response {
+  let out = self.client.logoutToken(req.form("logout_token") ?? "") else why {
+    warned("back-channel logout refused: ${why}")
+    return http.status(.BadRequest, "").header("Cache-Control", "no-store")
+  }
+  let ended = if let sid = out.sid { self.sessions.endExternal(sid) } else { self.sessions.endUser(out.subject ?? "") }
+  let count = ended else why {
+    warned("back-channel logout refused: ${why.message()}")
+    return http.status(.ServiceUnavailable, "").header("Cache-Control", "no-store")
+  }
+  noted("back-channel logout ended ${count} sessions")
+  return http.status(.Ok, "").header("Cache-Control", "no-store")
+}
+
+// The four routes, added to a group of an `http.api()`, under its prefix and behind what's before them in it.
+pub fn Logins.routes<Ctx>(self, to: http.Group<Ctx>, login: string = "/login", callback: string = "/callback", logout: string = "/logout", backchannel: string = "/backchannel-logout"): http.Group<Ctx> {
+  return to
+    .plain("GET", login, req => self.login(req))
+    .plain("GET", callback, req => self.callback(req))
+    .plain("POST", logout, req => self.logout(req))
+    .plain("POST", backchannel, req => self.backchannelLogout(req))
+}
+
+// The four routes, added to an `http.app()`.
+pub fn Logins.appRoutes(self, to: http.App, login: string = "/login", callback: string = "/callback", logout: string = "/logout", backchannel: string = "/backchannel-logout"): http.App {
+  return to
+    .get(login, req => self.login(req))
+    .get(callback, req => self.callback(req))
+    .post(logout, req => self.logout(req))
+    .post(backchannel, req => self.backchannelLogout(req))
+}

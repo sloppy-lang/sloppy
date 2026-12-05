@@ -1,0 +1,5 @@
+<!-- wrong: size is nil and has a precision attribute, which is not declared: attributes are checked on a nil element too -->
+<task xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <title>Paint the fence</title>
+  <size unit="m" precision="2" xsi:nil="true"/>
+</task>

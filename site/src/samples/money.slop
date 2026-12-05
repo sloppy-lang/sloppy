@@ -1,0 +1,19 @@
+import std/money { Money }
+import std/json
+
+fn main(): Result<void> {
+  let ticket = Money { amount: 12.50, currency: .NOK }
+  let fee = try Money.parse("49 NOK")
+  let total = try ticket.times(3).add(fee).context("adding the fee")
+  let vat = total.multiply(0.25, rounding: .HalfEven)
+  print("${total}, and ${vat} in VAT")
+
+  print(total.split(3).join(", "))
+  print(Money { amount: 100, currency: .NOK }.allocate([1, 2]).join(", "))
+
+  print(debug(total.add(Money { amount: 5, currency: .USD })))
+  let yen = Money { amount: 300, currency: .JPY }
+  print("${ticket == Money { amount: 12.5, currency: .NOK }}, ${yen}")
+  print(json.encode(ticket))
+  return Ok()
+}

@@ -1,0 +1,4 @@
+<!-- wrong: the root is order in no namespace, and the global element is in the target namespace -->
+<order>
+  <item>bolts</item>
+</order>

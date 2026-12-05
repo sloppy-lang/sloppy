@@ -1,0 +1,11 @@
+import labels
+
+pub type Shelf = { name: string, titles: List<string> }
+
+pub fn Shelf.plus(self, title: string): Shelf {
+  return self with { titles: self.titles.add(labels.spine(title)) }
+}
+
+pub fn empty(name: string): Shelf {
+  return Shelf { name, titles: [] }
+}

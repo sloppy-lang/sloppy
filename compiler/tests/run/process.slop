@@ -1,0 +1,161 @@
+// `import std/process`: running other programs, without the program stalling on them.
+import std/process
+import std/collections { Map }
+import std/resilience { withTimeout }
+import std/fs
+
+fn sh(script: string): List<string> { return ["sh", "-c", script] }
+
+fn showErr<T>(what: string, result: Result<T, Error>) {
+  match result {
+    Ok(_) => print("${what}: fine")
+    Err(e) => print("${what}: ${e.message()}")
+  }
+}
+
+fn alive(pid: string): bool {
+  return process.run(["kill", "-0", pid]).expect("kill runs").code == 0
+}
+
+fn main(args: List<string>): Result<void> {
+  let both = try process.run(sh("echo out; echo err >&2; exit 3"))
+  print("run: ${both.code} [${both.stdout.trim()}] [${both.stderr.trim()}]")
+
+  print("text: [${try process.text(sh("printf 'one\\ntwo\\n\\n'"))}]")
+  showErr("text fails", process.text(sh("echo nope >&2; exit 2")))
+  print("signal: ${(try process.run(sh("kill -9 $$"))).code}")
+
+  print("input: ${try process.text(["tr", "a-z", "A-Z"], input: "shout")}")
+  print("no input: [${try process.text(["cat"])}]")
+  print("cwd: ${try process.text(["pwd"], cwd: "/")}")
+  let added = Map.empty<string, string>().put("SLOPPY_PROCESS_TEST", "set").put("HOME", "/elsewhere")
+  print("env: ${try process.text(sh("echo $SLOPPY_PROCESS_TEST $HOME"), env: added)}")
+  print("kept: ${(try process.text(["env"], env: added)).contains("PATH=")}")
+
+  showErr("missing", process.run(["sloppy-no-such-program"]))
+  showErr("not a directory", process.run(["pwd"], cwd: "/sloppy-no-such-directory"))
+  showErr("empty", process.run([]))
+  showErr("NUL", process.run(["echo", "a\0b"]))
+  showErr("bad name", process.run(["pwd"], env: Map.empty<string, string>().put("A=B", "c")))
+
+  // More than a pipe holds, on stdin, stdout and stderr at once: nothing here finishes if any one of them waits for another.
+  let big = "x".repeat(1000000)
+  let flood = try process.run(sh("tee /dev/stderr"), input: big)
+  print("flood: ${flood.code} ${flood.stdout.length} ${flood.stderr.length}")
+
+  // One that never stops writing is killed once it's past `maxOutput`, on either output, and what's exactly at it is kept.
+  showErr("without end", process.run(["yes"], maxOutput: 100000))
+  showErr("without end on stderr", process.text(sh("exec yes >&2"), maxOutput: 100000))
+  print("at the limit: ${(try process.run(sh("printf 12345"), maxOutput: 5)).stdout}")
+
+  let invalid = try process.run(sh("printf 'a\\377b'"))
+  print("not UTF-8: ${invalid.stdout.replace("\u{FFFD}", "?")}")
+
+  // Something else goes on while one waits: this child only ends once the other task has made the file it's looking for.
+  let pidFile = "/tmp/sloppy-process-test-${try process.text(sh("echo $PPID"))}"
+  let marker = "${pidFile}.marker"
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(10))
+      fs.writeText(marker, "").expect("/tmp is writable")
+    })
+    let waited = process.run(sh("until [ -e ${marker} ]; do sleep 0.01; done")).expect("sh runs")
+    print("another task went on while it waited: ${waited.code == 0}")
+  }
+  try fs.remove(marker)
+
+  // Cancelled, a child goes with the task that was waiting on it.
+  let timedOut = withTimeout(Duration.millis(500), () => process.run(sh("echo $$ > ${pidFile}; exec sleep 30")))
+  print("timed out: ${timedOut.isErr()}")
+  let cancelled = (try fs.readText(pidFile)).trim()
+  var checks = 0
+  while alive(cancelled) && checks < 500 { // it's killed at once, but a dead child still answers until it's been reaped
+    sleep(Duration.millis(10))
+    checks += 1
+  }
+  print("still running after cancelling: ${alive(cancelled)}")
+  try fs.remove(pidFile)
+
+  let code = try process.call(sh("echo on the terminal; exit 4"))
+  print("call: ${code}")
+
+  let child = try process.start(["sh", "-c", "while read line; do echo \"got $line\"; done; echo bye; exit 5"])
+  print("write: ${child.write("hello\n")}")
+  print("line: ${child.readLine() ?? "none"}")
+  let _ = child.write(Bytes.new([104, 105, 10]))
+  print("line: ${child.readLine() ?? "none"}")
+  child.closeInput()
+  print("line: ${child.readLine() ?? "none"}")
+  print("end: ${child.readLine() ?? "none"}")
+  print("wait: ${child.wait()}, again: ${child.wait()}")
+  print("write after it's gone: ${child.write("late\n")}")
+
+  let partial = try process.start(["printf", "no newline"])
+  print("last line: ${partial.readLine() ?? "none"}, then: ${partial.readLine() ?? "none"}")
+  let _ = partial.wait()
+
+  let binary = try process.start(sh("printf '\\377\\000'"))
+  let got = binary.read() ?? Bytes.new([])
+  print("binary: ${got.length} ${got.at(0)} ${got.at(1)}")
+  print("then: ${binary.read().isNone()}")
+  let _ = binary.wait()
+
+  let killed = try process.start(["sleep", "30"])
+  killed.kill()
+  print("killed: ${killed.wait()}")
+  let asked = try process.start(["sleep", "30"])
+  asked.terminate()
+  print("terminated: ${asked.wait()}")
+  killed.kill() // it's gone, and this is nothing
+
+  // A broken pipe is an answer from `write`, however much of the input it was.
+  let closes = try process.run(["true"], input: "x".repeat(1000000))
+  print("stopped reading: ${closes.code}")
+
+  var many = 0
+  for n in 0..200 {
+    if (try process.text(["echo", "${n}"])) == "${n}" { many += 1 }
+  }
+  print("many: ${many}")
+  return Ok()
+}
+
+// expect: run: 3 [out] [err]
+// expect: text: [one
+// expect: two]
+// expect: text fails: `sh` exited with 2: nope
+// expect: signal: 137
+// expect: input: SHOUT
+// expect: no input: []
+// expect: cwd: /
+// expect: env: set /elsewhere
+// expect: kept: true
+// expect: missing: can't run `sloppy-no-such-program`: No such file or directory
+// expect: not a directory: can't start in `/sloppy-no-such-directory`: No such file or directory
+// expect: empty: there's no program to run in an empty command
+// expect: NUL: `echo` can't be given an argument with a NUL in it
+// expect: bad name: `A=B` can't be set in a program's environment
+// expect: flood: 0 1000000 1000000
+// expect: without end: `yes` wrote more than 100000 bytes to stdout, which is `maxOutput`, so it was killed: `process.run(command, maxOutput: ...)` keeps more, and `process.start` reads it as it comes
+// expect: without end on stderr: `sh` wrote more than 100000 bytes to stderr, which is `maxOutput`, so it was killed: `process.run(command, maxOutput: ...)` keeps more, and `process.start` reads it as it comes
+// expect: at the limit: 12345
+// expect: not UTF-8: a?b
+// expect: another task went on while it waited: true
+// expect: timed out: true
+// expect: still running after cancelling: false
+// expect: on the terminal
+// expect: call: 4
+// expect: write: true
+// expect: line: got hello
+// expect: line: got hi
+// expect: line: bye
+// expect: end: none
+// expect: wait: 5, again: 5
+// expect: write after it's gone: false
+// expect: last line: no newline, then: none
+// expect: binary: 2 255 0
+// expect: then: true
+// expect: killed: 137
+// expect: terminated: 143
+// expect: stopped reading: 0
+// expect: many: 200

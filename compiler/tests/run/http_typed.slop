@@ -1,0 +1,212 @@
+// Typed routes: what a handler gets, what a client is told, and in what order.
+import std/http { Api, App, HttpError, Request }
+import std/time { Now }
+import std/tasks { Cancel, catchPanic }
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+
+type UserId(int) where self > 0
+type Age(int) where self > 0 else Invalid("too_young", "has to be at least 1")
+type NewUser: Marshal = { name: string, age: Age }
+type UserOut: Marshal = { id: UserId, name: string }
+type UserPath: Marshal = { id: UserId }
+type NamePath: Marshal = { name: string }
+type Paging: Marshal = { limit: int?, ratio: float?, verbose: bool? }
+type Words: Marshal = { a: string?, ab: string? }
+type Session = { user: string }
+
+type NotFound: Marshal, HttpError = { what: string }
+type Taken: Marshal, HttpError = { name: string, detail: string }
+type Unauthorized: Marshal, HttpError = {}
+type Tagged: Marshal, HttpError =
+  | Plain
+  | Odd { n: int, title: string }
+
+// Isn't an `HttpError`, so a client mustn't hear anything about it.
+type DbDown = { password: string }
+
+fn NotFound.status(self): http.Status { return .NotFound }
+fn NotFound.code(self) { return "not_found" }
+fn Taken.status(self): http.Status { return .Conflict }
+fn Taken.code(self) { return "name_taken" }
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+// Sent with the problem, as a 401 should say how to log in.
+fn Unauthorized.headers(self): List<(string, string)> { return [("WWW-Authenticate", `Bearer realm="test"`)] }
+fn Tagged.status(self): http.Status { return .UnavailableForLegalReasons }
+fn Tagged.code(self) { return "tagged" }
+
+fn auth(request: Request): Result<Session, Unauthorized> {
+  if let who = request.header("X-User") { return Ok(Session { user: who }) }
+  return Err(Unauthorized {})
+}
+
+fn lookup(id: int): Result<int, NotFound | DbDown> {
+  if id == 404 { return Err(NotFound { what: "user" }) }
+  if id == 500 { return Err(DbDown { password: "hunter2" }) }
+  return Ok(id)
+}
+
+fn routes(): Api<Session> {
+  return http.api()
+    .get("/health", _ => Ok("ok"))
+    .get<Path = NamePath>("/names/:name", req => Ok(req.path.name))
+    .post<Body = int?>("/optional", req => Ok(req.body ?? -1))
+    .post("/ignored", _ => Ok("not read"))
+    .get<Query = Words>("/words", req => Ok("${debug(req.query.a)} ${debug(req.query.ab)}"))
+    .guard(auth)
+    .get<Path = UserPath, Query = Paging>("/users/:id", req => {
+      let id = try lookup(req.path.id.value)
+      return Ok(UserOut { id: UserId(id).expect("a user that was found has a positive id"), name: "${req.ctx.user} ${req.query.limit ?? 0} ${req.query.ratio ?? 0.5} ${req.query.verbose ?? false}" })
+    })
+    .post<Body = NewUser>("/users", req => {
+      if req.body.name == "ada" { return Err(Taken { name: "ada", detail: "already there" }) }
+      return Ok(http.created(UserOut { id: UserId(7), name: req.body.name }).at("/users/7"))
+    })
+    .put<Body = NewUser, Path = UserPath>("/users/:id", req => Ok("${req.body.name} ${req.path.id}"))
+    .patch<Body = string, Path = UserPath>("/users/:id", req => Ok(http.accepted(req.body)))
+    .delete<Path = UserPath>("/users/:id", req => {
+      let _ = try lookup(req.path.id.value)
+      return Ok()
+    })
+    .get("/tagged/plain", _ => {
+      if true { return Err(Tagged.Plain) }
+      return Ok("no")
+    })
+    .get("/tagged/odd", _ => {
+      if true { return Err(Tagged.Odd { n: 1, title: "not this one" }) }
+      return Ok("no")
+    })
+}
+
+fn asUser(app: App, method: string, target: string, body: string = ""): string {
+  return show(app.handle(http.request(method, target, body: body, headers: [http.Header { name: "X-User", value: "ann" }])))
+}
+
+fn asNobody(app: App, method: string, target: string, body: string = ""): string {
+  return show(app.handle(http.request(method, target, body: body)))
+}
+
+// The best of three, in nanoseconds, for a query of `n` pairs that a route reads into its `Query`.
+fn queryTakes(app: App, n: int): int {
+  let pairs = MutList.empty<string>()
+  for i in 0..n { pairs.push("k${i}=") }
+  let request = http.request("GET", "/words?${pairs.freeze().join("&")}&a=1")
+  var best = 0
+  for i in 0..3 {
+    let started = Now.instant()
+    let answer = app.handle(request)
+    let took = Now.instant().since(started).totalNanos()
+    if answer.status.code != 200 { panic("the query wasn't read: ${answer.body}") }
+    if i == 0 || took < best { best = took }
+  }
+  return best
+}
+
+fn show(r: http.Response): string {
+  return "${r.status.code} ${r.headers.value.replace("Content-Type: ", "").replace("\r\n", " ")}${r.body}"
+}
+
+fn main() {
+  let api = routes()
+  let app = api.app
+
+  // Nothing is needed from a route before a guard.
+  print(asNobody(app, "GET", "/health")) // expect: 200 application/json "ok"
+  // A path gives text, and that's what's wanted here even if it looks like a number.
+  print(asNobody(app, "GET", "/names/7")) // expect: 200 application/json "7"
+  print(asNobody(app, "POST", "/optional")) // expect: 200 application/json -1
+  print(asNobody(app, "POST", "/optional", body: "3")) // expect: 200 application/json 3
+  print(asNobody(app, "POST", "/ignored", body: "{ this isn't JSON")) // expect: 200 application/json "not read"
+
+  // A query's names are matched as they're sent, and its values are percent-decoded, with `+` a space. The first value for a name wins, and that's the first
+  // pair whose name decodes to it, so an encoded name counts only once the same name is also there as it is.
+  print(asNobody(app, "GET", "/words?a=1&a=2")) // expect: 200 application/json "Some(\"1\") None"
+  print(asNobody(app, "GET", "/words?a=x+y%21%zz&ab")) // expect: 200 application/json "Some(\"x y!%zz\") Some(\"\")"
+  print(asNobody(app, "GET", "/words?a%62=1")) // expect: 200 application/json "None None"
+  print(asNobody(app, "GET", "/words?a%62=1&ab=2")) // expect: 200 application/json "None Some(\"1\")"
+  print(asNobody(app, "GET", "/words?&&=0&a=b=c&")) // expect: 200 application/json "Some(\"b=c\") None"
+  // Reading a query is one pass, so eight times the pairs take about eight times as long, where looking up each name from the start took sixty-four.
+  print(debug(queryTakes(app, 16000) < queryTakes(app, 2000) * 24)) // expect: true
+  // Only the first `?` starts the query, so the rest can hold another.
+  print(asNobody(app, "GET", "/words?a=/x?ab=1")) // expect: 200 application/json "Some(\"/x?ab=1\") None"
+  print(asNobody(app, "GET", "/words?a=%FF&ab=%41%4")) // expect: 200 application/json "Some(\"�\") Some(\"A%4\")"
+
+  // A guard goes before anything is decoded, so whatever was sent, that isn't what's reported.
+  print(asNobody(app, "GET", "/users/abc?limit=x")) // expect: 401 application/problem+json WWW-Authenticate: Bearer realm="test" {"type":"about:blank","title":"Unauthorized","status":401,"code":"unauthorized"}
+  print(asNobody(app, "POST", "/users", body: "{nope")) // expect: 401 application/problem+json WWW-Authenticate: Bearer realm="test" {"type":"about:blank","title":"Unauthorized","status":401,"code":"unauthorized"}
+
+  // Numbers and flags from text.
+  print(asUser(app, "GET", "/users/3?limit=5&ratio=0.25&verbose=true&other=1")) // expect: 200 application/json {"id":3,"name":"ann 5 0.25 true"}
+  print(asUser(app, "GET", "/users/3")) // expect: 200 application/json {"id":3,"name":"ann 0 0.5 false"}
+  print(asUser(app, "GET", "/users/3?limit=%35")) // expect: 200 application/json {"id":3,"name":"ann 5 0.5 false"}
+
+  // A parameter's problem names it in `fields`, as a body's does, and `in` says where it was: `path`, `query` or `body`. All of them are reported at once.
+  print(asUser(app, "GET", "/users/abc?limit=x&verbose=maybe")) // expect: 400 application/problem+json {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["id"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"path"},{"fields":["limit"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"query"},{"fields":["verbose"],"code":"wrong_type","message":"this has to be true or false, and it's text","in":"query"}]}
+  print(asUser(app, "GET", "/users/0")) // expect: 400 application/problem+json {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["id"],"code":"invalid","message":"this value isn't valid","in":"path"}]}
+  // Only what JSON would call a number is one: these are text, which isn't what's wanted.
+  for odd in ["+1", "01", "1.", ".5", "1e", "-", "0x10", "1%20"] {
+    let answer = asUser(app, "GET", "/users/3?limit=${odd}")
+    if !answer.contains("wrong_type") { print("${odd} got through: ${answer}") }
+  }
+  print(asUser(app, "GET", "/users/3?limit=1e2")) // expect: 400 application/problem+json {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["limit"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"query"}]}
+  print(asUser(app, "GET", "/users/3?limit=99999999999999999999")) // expect: 400 application/problem+json {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["limit"],"code":"out_of_range","message":"this has to be from -9223372036854775808 to 9223372036854775807","in":"query"}]}
+
+  // A body's problems point into it, and come with those of the path.
+  print(asUser(app, "POST", "/users", body: `{"name":1,"age":0}`)) // expect: 400 application/problem+json {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["name"],"code":"wrong_type","message":"this has to be text, and it's a number","in":"body"},{"fields":["age"],"code":"too_young","message":"has to be at least 1","in":"body"}]}
+  print(asUser(app, "PUT", "/users/abc", body: `{"name":"a"}`)) // expect: 400 application/problem+json {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["id"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"path"},{"fields":["age"],"code":"missing","message":"this has to be there, as a whole number","in":"body"}]}
+  print(asUser(app, "POST", "/users", body: "{nope")) // expect: 400 application/problem+json {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":[],"code":"invalid_json","message":"line 1, column 2: a key has to be in double quotes","in":"body"}]}
+  print(asUser(app, "POST", "/users")) // expect: 400 application/problem+json {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":[],"code":"missing","message":"this has to be there, as an object","in":"body"}]}
+  let notText = app.handle(http.Request { method: "POST", path: "/users", query: "", headerBlock: "X-User: ann\r\n", bytes: Bytes.new([0xFF]), pattern: "", gone: Cancel.new() })
+  print(notText.body) // expect: {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":[],"code":"invalid_json","message":"the body isn't valid UTF-8","in":"body"}]}
+
+  // What a handler gives back.
+  print(asUser(app, "POST", "/users", body: `{"name":"bo","age":3}`)) // expect: 201 application/json Location: /users/7 {"id":7,"name":"bo"}
+  print(asUser(app, "PUT", "/users/4", body: `{"name":"bo","age":3}`)) // expect: 200 application/json "bo 4"
+  print(asUser(app, "PATCH", "/users/4", body: `"x"`)) // expect: 202 application/json "x"
+  print(asUser(app, "DELETE", "/users/9")) // expect: 204 
+
+  // An error's fields go beside the envelope's, and can't replace them.
+  print(asUser(app, "POST", "/users", body: `{"name":"ada","age":3}`)) // expect: 409 application/problem+json {"type":"about:blank","title":"Conflict","status":409,"code":"name_taken","name":"ada","detail":"already there"}
+  print(asUser(app, "DELETE", "/users/404")) // expect: 404 application/problem+json {"type":"about:blank","title":"Not Found","status":404,"code":"not_found","what":"user"}
+  print(asUser(app, "GET", "/tagged/plain")) // expect: 451 application/problem+json {"type":"about:blank","title":"Unavailable For Legal Reasons","status":451,"code":"tagged"}
+  print(asUser(app, "GET", "/tagged/odd")) // expect: 451 application/problem+json {"type":"about:blank","title":"Unavailable For Legal Reasons","status":451,"code":"tagged","n":1}
+
+  // Anything else is a 500, and nothing of it reaches the client. All that's written down is its name, as `password` is in it.
+  print(asUser(app, "GET", "/users/500")) // expect: 500 application/problem+json {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+
+  // A route whose `Path` can never be filled is a mistake to hear about when starting, not on each request.
+  let wrong = catchPanic(() => {
+    let _ = http.api().get<Path = UserPath>("/users/:name", _ => Ok("no"))
+  })
+  print(debug(wrong.isErr())) // expect: true
+
+  // Two routes that take a path can have the same method, and a 405's `Allow` names each method once, in the order they were added.
+  let twice = http.app().get("/twice", _ => "one").get("/:any", _ => "two").post("/twice", _ => "three").get("/*", _ => "four")
+  print(show(twice.handle(http.request("DELETE", "/twice")))) // expect: 405 application/problem+json Allow: GET, POST {"type":"about:blank","title":"Method Not Allowed","status":405,"code":"method_not_allowed"}
+
+  overTheWire(app)
+}
+
+fn overTheWire(app: App) {
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => app.serve(server))
+    // The whole way, over a connection.
+    let body = "\u{7B}\"name\":\"a\",\"age\":1\u{7D}"
+    let sent = client_exchange(server.port, "POST /users HTTP/1.1\r\nHost: x\r\nX-User: ann\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}")
+    print(sent.split("\r\n")[0]) // expect: HTTP/1.1 201 Created
+    print(debug(sent.contains("Location: /users/7\r\n"))) // expect: true
+    print(debug(sent.contains("Content-Type: application/json\r\n"))) // expect: true
+    print(sent.split("\r\n\r\n")[1]) // expect: {"id":7,"name":"a"}
+    let refused = client_exchange(server.port, "GET /users/1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print(refused.split("\r\n")[0]) // expect: HTTP/1.1 401 Unauthorized
+    print(debug(refused.contains("Content-Type: application/problem+json\r\n"))) // expect: true
+    print(debug(refused.contains("WWW-Authenticate: Bearer realm=\"test\"\r\n"))) // expect: true
+    server.stop()
+  }
+}

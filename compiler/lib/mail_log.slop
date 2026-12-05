@@ -1,0 +1,24 @@
+// What's different about `mail` in a program that imports `log`: each message that isn't sent is logged with the reason, under the logger `mail`, and each
+// that is sent is logged at debug. It goes on the end of `mail.slop`, and a redefinition replaces the original. A program without `log` has none of this.
+import std/log
+
+let LOGGER = log.Logger("mail")
+
+fn told(c: Client, sent: Result<Sent, Failure>) {
+  match sent {
+    Ok(s) => LOGGER.debug("${c.host} took ${s.messageId}: ${s.reply}")
+    Err(e) => LOGGER.warn("a message wasn't sent: ${e}")
+  }
+}
+
+fn Client.sending(self, message: Message): Result<Sent, Failure> {
+  let sent = previous(message)
+  told(self, sent)
+  return sent
+}
+
+fn Client.sendingAll(self, messages: List<Message>): List<Result<Sent, Failure>> {
+  let results = previous(messages)
+  for r in results { told(self, r) }
+  return results
+}

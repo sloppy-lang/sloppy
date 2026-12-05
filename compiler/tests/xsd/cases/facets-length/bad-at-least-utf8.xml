@@ -1,0 +1,4 @@
+<!-- wrong: at-least: two characters where at least three are needed, though they are four bytes in UTF-8, which this file is written in -->
+<root>
+  <at-least>æø</at-least>
+</root>

@@ -1,0 +1,16 @@
+fn parseAge(text: string): Result<int> {
+  let age = text.toInt() else { return Err(Error("`${text}` isn't a number")) }
+  return Ok(age)
+}
+
+test "parseAge" {
+  cases {
+    text | want
+    "41" | 41
+    "x"  | None
+    "-1" | None
+  }
+  assert parseAge(text).ok() == want
+}
+
+fn main() {}

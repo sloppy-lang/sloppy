@@ -1,0 +1,84 @@
+// What's wrong with a raw string or an escape gets said at that string, and the rest of the file is still read.
+fn escapes() {
+  print("\x4") // error: `\x` takes two hex digits
+  print("\xzz") // error: `\x` takes two hex digits
+  print("\xff") // error: is past what a byte can mean by itself in UTF-8
+  print("\u41") // error: `\u` takes a character's number in braces
+  print("\u{") // error: this `\u{` is never closed
+  print("\u{}") // error: takes a character's number in hex
+  print("\u{xyz}") // error: takes a character's number in hex
+  print("\u{D800}") // error: `\u{D800}` isn't a character
+  print("\u{110000}") // error: `\u{110000}` isn't a character
+  print("\q") // error: `\q` isn't an escape Sloppy knows
+  let c = '\xff' // error: is past what a byte can mean by itself in UTF-8
+  let d = '\u{D800}' // error: `\u{D800}` isn't a character
+  let e = '\q' // error: `\q` isn't an escape Sloppy knows
+  let f = '\u{41}\u{42}' // error: this is more than one character
+  print("${c} ${d} ${e} ${f}")
+}
+
+fn multiline() {
+  print(``` text // error: the text of a multi-line string starts on the line after
+    ```)
+  print(```
+    less
+  more // error: this line of a multi-line string is indented less than its closing quotes
+    ```)
+}
+
+// Not somewhere a raw string is what's asked for.
+test `a name` { // error ``a name``: a test's name is a string, so it goes in double quotes
+}
+
+fn afterTest() {}
+
+link `a.c` // error: expected a declaration
+
+fn afterLink() {}
+
+fn unit(): Result<void, string> {
+  return Ok(()) // error: `()` isn't a value
+}
+
+fn unitAsValue() {
+  let nothing = () // error: `()` isn't a value
+  print("${nothing}")
+}
+
+fn coalesce(a: string?, b: int?): string {
+  let c = a ?? b // error: expected `string`, but this is `int?`
+  let d: string = a ?? a // error: expected `string`, but this is `string?`
+  let e = "x" ?? a // error `??`: `??` is for optional values
+  return "${c}${d}${e}"
+}
+
+fn coalesceKeepsItsShape(a: Option<int?>, b: Option<int?>, c: Result<int, string>, d: int?) {
+  let e: Option<int?> = a ?? b // error `b`: `??`: expected `int?`, but this is `Option<int?>`
+  let f = c ?? d // error: `??`: expected `int`, but this is `int?`
+  print(debug(e))
+  print(debug(f))
+}
+
+fn optionalToString(a: int) {
+  let _ = a?.toString() // error: `?.` is for optional values, but `int` is never empty
+}
+
+fn loops(pairs: List<(int, int)>, numbers: List<int>) {
+  for (a, b), c in pairs { print("${c}") } // error: the first of two loop variables is the position
+  for (a, b) in numbers { print("${a}${b}") } // error: this pattern takes a tuple apart, but the value is `int`
+  for (a, b, c) in pairs { print("${a}${b}${c}") } // error: this tuple holds 2 values, but the pattern has 3
+  var total = 0
+  for (a, a) in pairs { total += a } // error: already // related `a`: first declared here
+  print("${total}")
+}
+
+fn scanning(text: string) {
+  let _ = text.peek("0") // error: expected `int`, but this is `string`
+  let _ = text.chars(from: "x") // error: expected `int`, but this is `string`
+  let c: Char = text.peek(0) // error: expected `Char`, but this is `Char?`
+  print("${c}")
+}
+
+let unclosed = `never closed // error: this raw string is never closed
+
+let alsoUnclosed = ``` // error: this multi-line raw string is never closed

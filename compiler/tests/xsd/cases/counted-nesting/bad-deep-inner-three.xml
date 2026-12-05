@@ -1,0 +1,2 @@
+<!-- wrong: the second outer group has three a b pairs before its c, and exactly two are needed -->
+<deep><a/><b/><a/><b/><c/><a/><b/><a/><b/><a/><b/><c/></deep>

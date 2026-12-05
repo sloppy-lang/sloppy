@@ -1,0 +1,30 @@
+# What's asked of the commands finishes in its own time, and everything else is exact.
+wait 2
+settle
+wait 3
+key 0
+key 9
+key -
+key =
+key [
+key ]
+key \
+key ;
+key '
+key ,
+key .
+key /
+key `
+key F1
+key F12
+key Ctrl+Shift+Z
+key Alt+F4
+key Super+.
+key Ctrl+Alt+Super+Shift+7
+type é!
+wheelx 2
+hold Shift
+click 10 10
+hold none
+click 10 10
+wait 1

@@ -1,0 +1,4 @@
+<!-- wrong: control-escapes: spaces where the pattern has a line feed, a tab and a carriage return -->
+<root>
+  <control-escapes>a b c d</control-escapes>
+</root>

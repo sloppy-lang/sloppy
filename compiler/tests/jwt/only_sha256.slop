@@ -1,0 +1,6 @@
+// `crypto` alone has to stay free of OpenSSL.
+import std/crypto
+
+fn main() {
+  print(crypto.sha256("abc").toBase64(url: true, padding: false))
+}

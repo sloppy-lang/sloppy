@@ -1,0 +1,4 @@
+<!-- wrong: count: 10.0 is not an integer, though its value would be 10 -->
+<root xmlns:x="urn:example:a">
+  <count>10.0</count>
+</root>

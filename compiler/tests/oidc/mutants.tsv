@@ -1,0 +1,25 @@
+# What `tests/mutate.sh` puts into what `examples/oidc` is made of, which is `import std/oidc`, `import std/session` and what they need of `import std/jwt`, to see that `test_oidc.sh` notices. See "Mutation checks" in CONTRIBUTING.md. A check that's gone still reads what it read, or it wouldn't compile. tests/oidc_library/mutants.tsv and tests/session/mutants.tsv are the libraries' own, which need no Keycloak.
+no state check	compiler/lib/oidc.slop	if !crypto.equal(state, login[0]) {	if !crypto.equal(state, state) {
+no nonce check	compiler/lib/oidc.slop	if !crypto.equal(own.nonce ?? "", login[1]) {	if !crypto.equal(login[1], login[1]) {
+no PKCE verifier	compiler/lib/oidc.slop	("code_verifier", login[2]),	("code_verifier", "not-the-one"),
+sessions never expire	compiler/lib/session.slop	  if later(row.idleExpires, now) { return Ok(row) }	  if later(row.idleExpires, now) || true { return Ok(row) }
+logging out keeps the session	compiler/lib/oidc_session.slop	  let ended = self.sessions.end(req) else why {	  let ended = self.sessions.find(req) else why {
+logging out here doesn't log out at Keycloak	compiler/lib/oidc_session.slop	self.client.logoutUrl(idToken: Some(session.data.idToken), returnTo: Some(self.afterLogout)) ?? self.afterLogout	(if session.data.idToken.isEmpty() { self.client.logoutUrl() } else { None }) ?? self.afterLogout
+the name goes in as HTML	compiler/src/prelude.slop	return shown.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")	return shown.replace("&", "&amp;").replace(">", "&gt;")
+any plain http issuer will do	compiler/lib/oidc.slop	url.startsWith("http://127.0.0.1:")	url.startsWith("http://")
+an issuer by another name will do	compiler/lib/oidc.slop	if said.issuer != issuer || !endpoints.all(hasTls) {	if !endpoints.all(hasTls) {
+a token endpoint anywhere will do	compiler/lib/oidc.slop	if said.issuer != issuer || !endpoints.all(hasTls) {	if said.issuer != issuer || !endpoints.all(hasTls) && false {
+no TLS to the issuer	examples/oidc/main.slop	fetch.client(tls: fetch.systemCerts())	fetch.client()
+cookies are never Secure	examples/oidc/main.slop	.plainCookies(plain: !base.startsWith("https://"))	.plainCookies(plain: base.isEmpty() || true)
+the login cookie stays after a login	compiler/lib/oidc_session.slop	  return self.client.cleared(started)	  return started
+the session's cookie goes when the browser closes	examples/oidc/main.slop	idle: lasts, absolute: lasts, persist: true)	idle: lasts, absolute: lasts)
+cookies can be read by scripts	compiler/lib/http.slop	; HttpOnly; SameSite=Lax$	; SameSite=Lax$
+no signature check	compiler/lib/jwt.slop	if crypto.verify(algorithm.signing(), key.key, token.slice(0, to: parts[0].length + 1 + parts[1].length), signature).isErr() { return Err(Failure.BadSignature) }	let _ = crypto.verify(algorithm.signing(), key.key, token.slice(0, to: parts[0].length + 1 + parts[1].length), signature)
+none and HS256 are taken at their word	compiler/lib/jwt.slop	let algorithm = algorithmNamed(name) else { return Err(Failure.RefusedHeader { why: "its `alg` isn't one this can check" }) }	let algorithm = algorithmNamed(name) ?? Algorithm.RS256
+no issuer check	compiler/lib/jwt.slop	if iss != issuer {	if iss == "" {
+no audience check	compiler/lib/jwt.slop	if !audiences.contains(audience) {	if audience == "" {
+no azp check	compiler/lib/jwt.slop	let azp = claims.azp else { return Err(Failure.MissingClaim { name: "azp" }) }	let azp = claims.azp ?? audience
+no expiry check	compiler/lib/jwt.slop	if seconds >= exp + skew {	if exp < exp {
+no refetch, so a rotation is refused	compiler/lib/jwt.slop	    self.refresh(source)	    let _ = source
+no limit on asking for keys	compiler/lib/jwt.slop	if !gone(held.asked, now, source.cooldown) { return (held, false) }	if false { return (held, false) }
+keys from anywhere	compiler/lib/jwt.slop	if !canTrust(url) {	if !canTrust(url) && false {

@@ -1,0 +1,10 @@
+import std/http
+
+fn main(): Result<void> {
+  return http.app()
+    .get("/api/health", _ => "ok")
+    .get("/download/*", req => "you asked for ${req.param("*") ?? ""}")
+    .static("/assets", "public")
+    .static("/", "dist", fallback: "index.html")
+    .listen("127.0.0.1", 8080)
+}

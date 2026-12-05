@@ -1,0 +1,4 @@
+// SQLite has no functions a schema can make, so `sloppy_currency_places` is PostgreSQL's only. `money_currency` is on both, and its key is SQLite's guard.
+schema sqlite { create table orders (id integer primary key, total_amount text(19, 4) collate decimal not null, total_currency text not null references money_currency (code), check (sloppy_currency_places(total_currency) is not null)); } // error: SQLite has no `sloppy_currency_places`: it's a function `import std/money` makes on PostgreSQL
+
+fn main() {}

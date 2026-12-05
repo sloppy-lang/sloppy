@@ -1,0 +1,614 @@
+// Every refusal of `import std/jwt` with no network and a clock that's told what time it is: tokens are signed here, with the fixed keys in keys/, so each attack is what's really sent.
+//
+//   verify          each case
+//   verify fuzz N   N hostile tokens, of which only an untouched one can pass, and any panic is a failure
+import std/json
+import std/jwt
+import std/time { Duration, Instant, Now }
+import std/tasks { Atom }
+import std/fs
+
+link "sign.c"
+link "pkg:libcrypto"
+extern "sign.h" {
+  fn jwt_test_sign(alg: string, pem: string, input: string): string
+}
+
+type Claims: Marshal = { sub: string }
+
+let NOW = 2000000000
+let ISSUER = "https://issuer.example"
+let AUDIENCE = "this-client"
+let RSA = "tests/jwt/keys/rsa.pem"
+let EC = "tests/jwt/keys/ec.pem"
+let ED = "tests/jwt/keys/ed.pem"
+let ATTACKER = "tests/jwt/keys/attacker.pem"
+let PUBLIC = "tests/jwt/keys/rsa_public.pem"
+fn at(): Instant { return Instant.fromEpochSeconds(NOW) }
+
+fn b64(text: string): string { return text.toBytes().toBase64(url: true, padding: false) }
+
+fn fromList(bytes: List<int>): string { return Bytes.new(bytes).toBase64(url: true, padding: false) }
+
+fn toList(text: string): List<int> {
+  let bytes = Bytes.fromBase64(text, url: true).expect("what was just signed")
+  let out = MutList.empty<int>()
+  for i in 0..bytes.length { out.push(bytes.at(i)) }
+  return out.freeze()
+}
+
+// `alg` and `pem` are what signs it, and `header` and `claims` are what it says, which is why they're separate.
+fn signed(header: string, claims: string, alg: string = "RS256", pem: string = RSA): string {
+  let input = "${b64(header)}.${b64(claims)}"
+  return "${input}.${jwt_test_sign(alg, pem, input)}"
+}
+
+fn claims(extra: string = ""): string {
+  return "{\"sub\":\"ada\",\"iss\":\"${ISSUER}\",\"aud\":\"${AUDIENCE}\",\"exp\":${NOW + 3600}${extra}}"
+}
+
+// The claims with one of them written some other way, and an empty one left out.
+fn claimsWith(iss: string = "\"${ISSUER}\"", aud: string = "\"${AUDIENCE}\"", exp: string = "${NOW + 3600}", extra: string = ""): string {
+  let parts = MutList.empty<string>()
+  parts.push(`"sub":"ada"`)
+  if !iss.isEmpty() { parts.push("\"iss\":${iss}") }
+  if !aud.isEmpty() { parts.push("\"aud\":${aud}") }
+  if !exp.isEmpty() { parts.push("\"exp\":${exp}") }
+  if !extra.isEmpty() { parts.push(extra) }
+  return "{${parts.freeze().join(",")}}"
+}
+
+fn rs(claims: string, kid: string = "rsa-1"): string { return signed("{\"alg\":\"RS256\",\"kid\":\"${kid}\"}", claims) }
+
+// The first thing that's wrong ends it, as nothing's going to read past it, and the exit code is what counts.
+fn note(good: bool, what: string, shown: string) {
+  if good { return }
+  print("FAILED jwt: ${what}: ${shown}")
+  exit(1)
+}
+
+// Nothing of it in what's said, as text or as `debug`. Each part that's long enough to be anything is looked for.
+fn hasNoToken(token: string, why: jwt.Failure): bool {
+  for part in token.split(".") {
+    if part.length >= 8 && ("${why}".contains(part) || debug(why).contains(part)) { return false }
+  }
+  return true
+}
+
+fn says(keys: jwt.Keys, what: string, token: string, wanted: string, leeway: Duration = Duration.seconds(30), requireExp: bool = true, party: string? = None, anyParty: bool = false, algorithms: List<jwt.Algorithm> = [jwt.Algorithm.RS256, jwt.Algorithm.PS256, jwt.Algorithm.ES256, jwt.Algorithm.EdDSA]) {
+  match keys.verify<Claims>(token, issuer: ISSUER, audience: AUDIENCE, now: at(), leeway: leeway, requireExp: requireExp, authorizedParty: party, anyParty: anyParty, algorithms: algorithms) {
+    Ok(got) => note(wanted == "ok" && got.sub == "ada", what, "it passed")
+    Err(why) => {
+      note("${why}" == wanted, what, "wanted `${wanted}`, and got `${why}`")
+      note(hasNoToken(token, why), "${what}: what it says", "the token's in `${debug(why)}`")
+    }
+  }
+}
+
+fn replaced(token: string, part: int, text: string): string {
+  let parts = token.split(".")
+  return [if part == 0 { text } else { parts[0] }, if part == 1 { text } else { parts[1] }, if part == 2 { text } else { parts[2] }].join(".")
+}
+
+let NO_READ = "this isn't a JWT that can be read: "
+let HEADER = "this token's header is refused: "
+let CANT_CHECK = "this token's header is refused: its `alg` isn't one this can check"
+let BAD_SIGNATURE = "this token's signature doesn't check out"
+let UNSUITED = "this token's header is refused: `alg` doesn't suit the key that `kid` names"
+let UNKNOWN = "no key for this token: it isn't one of the issuer's keys"
+let EXPIRED = "this token has expired"
+let NOT_YET = "this token isn't valid yet"
+
+fn goodOnes(keys: jwt.Keys) {
+  says(keys, "RS256", rs(claims()), "ok")
+  says(keys, "PS256", signed(`{"alg":"PS256","kid":"rsa-1"}`, claims(), alg: "PS256"), "ok")
+  says(keys, "ES256", signed(`{"alg":"ES256","kid":"ec-1"}`, claims(), alg: "ES256", pem: EC), "ok")
+  says(keys, "EdDSA", signed(`{"alg":"EdDSA","kid":"ed-1"}`, claims(), alg: "EdDSA", pem: ED), "ok")
+  // What a header can also have, and none of it is looked at.
+  says(keys, "a `typ`", signed(`{"typ":"JWT","alg":"RS256","kid":"rsa-1"}`, claims()), "ok")
+  says(keys, "a `b64` of true, which is what's always the case", signed(`{"alg":"RS256","kid":"rsa-1","b64":true}`, claims()), "ok")
+  says(keys, "space in the JSON, so what's signed isn't what anything here would write", signed(" {\n\"alg\" : \"RS256\", \"kid\":\"rsa-1\"\r\n}\t", claims()), "ok")
+  says(keys, "an escape in a value", signed(`{"alg":"RS256","kid":"rsa-1"}`, claims()), "ok")
+}
+
+// Claims spelled as an issuer spells them, as Keycloak's `preferred_username` and `realm_access`, read into fields spelled as the program does. The registered
+// claims are read the same way whatever the format.
+type Realm: Marshal = { roles: List<string> }
+type Spelled: Marshal = { sub: string, preferredUsername: string, realmAccess: Realm? }
+
+fn formats(keys: jwt.Keys) {
+  let snake = json.format(casing: .SnakeCase)
+  let token = rs(claims(extra: `,"preferred_username":"ada.l","realm_access":{"roles":["admin"]}`))
+  match keys.verify<Spelled>(token, issuer: ISSUER, audience: AUDIENCE, now: at(), format: snake) {
+    Ok(got) => note(got.preferredUsername == "ada.l" && (got.realmAccess?.roles ?? []) == ["admin"], "snake_case claims", "got ${debug(got)}")
+    Err(why) => note(good: false, what: "snake_case claims", shown: "${why}")
+  }
+  // Without it, the names don't match, and what's missing says so in the issuer's spelling when there is one.
+  match keys.verify<Spelled>(token, issuer: ISSUER, audience: AUDIENCE, now: at()) {
+    Ok(got) => note(good: false, what: "snake_case claims as written", shown: "it passed with ${debug(got)}")
+    Err(why) => note("${why}".contains("preferredUsername"), "snake_case claims as written", "${why}")
+  }
+  match keys.verify<Spelled>(rs(claims(extra: `,"realm_access":{"roles":[]}`)), issuer: ISSUER, audience: AUDIENCE, now: at(), format: snake) {
+    Ok(got) => note(good: false, what: "a missing snake_case claim", shown: "it passed with ${debug(got)}")
+    Err(why) => note("${why}".contains("preferred_username"), "a missing snake_case claim", "${why}")
+  }
+}
+
+fn refusedAlgorithms(keys: jwt.Keys, oct: jwt.Keys) {
+  let empty = "${b64(`{"alg":"none"}`)}.${b64(claims())}."
+  says(keys, "`none`, with no signature", empty, CANT_CHECK)
+  says(keys, "`none`, with a `kid`", "${b64(`{"alg":"none","kid":"rsa-1"}`)}.${b64(claims())}.", CANT_CHECK)
+  says(keys, "`None`", "${b64(`{"alg":"None"}`)}.${b64(claims())}.", CANT_CHECK)
+  says(keys, "`NONE`", "${b64(`{"alg":"NONE"}`)}.${b64(claims())}.", CANT_CHECK)
+  says(keys, "`none`, with a real signature", replaced(rs(claims()), 0, b64(`{"alg":"none","kid":"rsa-1"}`)), CANT_CHECK)
+  says(keys, "`rs256`, as it isn't the same word", signed(`{"alg":"rs256","kid":"rsa-1"}`, claims()), CANT_CHECK)
+  // The confusion attack: the RSA key, which is public, as a secret.
+  says(keys, "HS256 with the public key as its secret", signed(`{"alg":"HS256","kid":"rsa-1"}`, claims(), alg: "HS256", pem: PUBLIC), CANT_CHECK)
+  says(keys, "HS256 with no `kid`", signed(`{"alg":"HS256"}`, claims(), alg: "HS256", pem: PUBLIC), CANT_CHECK)
+  says(oct, "HS256 with a key that's really a secret", signed(`{"alg":"HS256","kid":"oct"}`, claims(), alg: "HS256", pem: PUBLIC), CANT_CHECK)
+  // One kind of key, named by `kid`, and another's algorithm. Each is signed as it says, with the right kind of key, so only the mismatch is wrong.
+  says(keys, "ES256 on an RSA key", signed(`{"alg":"ES256","kid":"rsa-1"}`, claims(), alg: "ES256", pem: EC), UNSUITED)
+  says(keys, "EdDSA on an RSA key", signed(`{"alg":"EdDSA","kid":"rsa-1"}`, claims(), alg: "EdDSA", pem: ED), UNSUITED)
+  says(keys, "RS256 on an EC key", signed(`{"alg":"RS256","kid":"ec-1"}`, claims()), UNSUITED)
+  says(keys, "PS256 on an EC key", signed(`{"alg":"PS256","kid":"ec-1"}`, claims(), alg: "PS256"), UNSUITED)
+  says(keys, "EdDSA on an EC key", signed(`{"alg":"EdDSA","kid":"ec-1"}`, claims(), alg: "EdDSA", pem: ED), UNSUITED)
+  says(keys, "RS256 on an Ed25519 key", signed(`{"alg":"RS256","kid":"ed-1"}`, claims()), UNSUITED)
+  says(keys, "ES256 on an Ed25519 key", signed(`{"alg":"ES256","kid":"ed-1"}`, claims(), alg: "ES256", pem: EC), UNSUITED)
+  // A signature of one padding, which only holds for that padding.
+  says(keys, "says PS256, and it's RS256", replaced(rs(claims()), 0, b64(`{"alg":"PS256","kid":"rsa-1"}`)), BAD_SIGNATURE)
+  says(keys, "says RS256, and signed with PS256's padding", signed(`{"alg":"RS256","kid":"rsa-1"}`, claims(), alg: "PS256"), BAD_SIGNATURE)
+  says(keys, "PS256 with a salt longer than its hash", signed("{\"alg\":\"PS256\",\"kid\":\"rsa-1\"}", claims(), alg: "PS256-long"), BAD_SIGNATURE)
+  // What the caller allows.
+  let allowed = "${HEADER}its `alg` isn't one of those allowed"
+  says(keys, "RS256 where only ES256 is allowed", rs(claims()), allowed, algorithms: [jwt.Algorithm.ES256])
+  says(keys, "ES256 where only RS256 is allowed", signed(`{"alg":"ES256","kid":"ec-1"}`, claims(), alg: "ES256", pem: EC), allowed, algorithms: [jwt.Algorithm.RS256])
+  says(keys, "RS256 where nothing's allowed", rs(claims()), allowed, algorithms: [])
+  says(keys, "ES256 where only that's allowed", signed(`{"alg":"ES256","kid":"ec-1"}`, claims(), alg: "ES256", pem: EC), "ok", algorithms: [jwt.Algorithm.ES256])
+}
+
+fn refusedHeaders(keys: jwt.Keys) {
+  let crit = "${HEADER}it has a `crit`"
+  says(keys, "`crit` with something in it", signed(`{"alg":"RS256","kid":"rsa-1","crit":["exp"],"exp":1}`, claims()), crit)
+  says(keys, "`crit` with nothing in it", signed(`{"alg":"RS256","kid":"rsa-1","crit":[]}`, claims()), crit)
+  says(keys, "`crit` of null", signed(`{"alg":"RS256","kid":"rsa-1","crit":null}`, claims()), crit)
+  says(keys, "`crit` with an escape in its name", signed(`{"alg":"RS256","kid":"rsa-1","crit":["x"]}`, claims()), crit)
+  let b64false = "${HEADER}it has a `b64` that isn't true"
+  says(keys, "`b64` of false", signed(`{"alg":"RS256","kid":"rsa-1","b64":false}`, claims()), b64false)
+  says(keys, "`b64` of false, with `crit`", signed(`{"alg":"RS256","kid":"rsa-1","b64":false,"crit":["b64"]}`, claims()), crit)
+  says(keys, "`b64` of the word", signed(`{"alg":"RS256","kid":"rsa-1","b64":"false"}`, claims()), b64false)
+  says(keys, "`b64` of null", signed(`{"alg":"RS256","kid":"rsa-1","b64":null}`, claims()), b64false)
+  // Both of what a reader could take, and neither is taken.
+  let twice = "${NO_READ}its header isn't JSON, or has the same key twice"
+  says(keys, "`alg` twice", signed(`{"alg":"none","alg":"RS256","kid":"rsa-1"}`, claims()), twice)
+  says(keys, "`alg` twice the other way", signed(`{"alg":"RS256","alg":"none","kid":"rsa-1"}`, claims()), twice)
+  says(keys, "`alg` twice, with an escape in one", signed(`{"alg":"RS256","alg":"none","kid":"rsa-1"}`, claims()), twice)
+  says(keys, "`kid` twice", signed(`{"alg":"RS256","kid":"rsa-1","kid":"ec-1"}`, claims()), twice)
+  says(keys, "a header that isn't JSON", signed("not json", claims()), "${NO_READ}its header isn't JSON, or has the same key twice")
+  says(keys, "a header that's only the start of JSON", signed(`{"alg":"RS256"`, claims()), "${NO_READ}its header isn't JSON, or has the same key twice")
+  says(keys, "a header with more after it", signed(`{"alg":"RS256"}{}`, claims()), "${NO_READ}its header isn't JSON, or has the same key twice")
+  says(keys, "a header that's a list", signed(`["alg","RS256"]`, claims()), "${NO_READ}its header isn't an object")
+  says(keys, "a header that's a string", signed(`"RS256"`, claims()), "${NO_READ}its header isn't an object")
+  says(keys, "a header with no `alg`", signed(`{"kid":"rsa-1"}`, claims()), "${NO_READ}its header has no `alg`")
+  says(keys, "an `alg` that's a number", signed(`{"alg":256,"kid":"rsa-1"}`, claims()), "${NO_READ}its header has no `alg`")
+  says(keys, "an `alg` that's null", signed(`{"alg":null,"kid":"rsa-1"}`, claims()), "${NO_READ}its header has no `alg`")
+  says(keys, "a `kid` that's a number", signed(`{"alg":"RS256","kid":1}`, claims()), "${NO_READ}its `kid` isn't text")
+  says(keys, "a `kid` that's null", signed(`{"alg":"RS256","kid":null}`, claims()), "${NO_READ}its `kid` isn't text")
+  says(keys, "an empty header", replaced(rs(claims()), 0, ""), "${NO_READ}its header isn't JSON, or has the same key twice")
+  // A key that comes with the token. All signed by the attacker, and each of these is what a library would believe if it looked.
+  let theirs = `{"kty":"RSA","kid":"rsa-1","n":"AQAB","e":"AQAB"}`
+  says(keys, "a key in `jwk`", signed("{\"alg\":\"RS256\",\"kid\":\"rsa-1\",\"jwk\":${theirs}}", claims(), pem: ATTACKER), BAD_SIGNATURE)
+  says(keys, "a key at `jku`", signed(`{"alg":"RS256","kid":"rsa-1","jku":"http://127.0.0.1:1/keys"}`, claims(), pem: ATTACKER), BAD_SIGNATURE)
+  says(keys, "a key at `x5u`", signed(`{"alg":"RS256","kid":"rsa-1","x5u":"http://127.0.0.1:1/cert"}`, claims(), pem: ATTACKER), BAD_SIGNATURE)
+  says(keys, "a `kid` that's a path", signed(`{"alg":"RS256","kid":"../../dev/null"}`, claims(), pem: ATTACKER), UNKNOWN)
+}
+
+fn refusedStructure(keys: jwt.Keys) {
+  let good = rs(claims())
+  let parts = good.split(".")
+  let three = "${NO_READ}it doesn't have three parts"
+  says(keys, "nothing", "", three)
+  says(keys, "one part", parts[0], three)
+  says(keys, "two parts", "${parts[0]}.${parts[1]}", three)
+  says(keys, "four parts", "${good}.", three)
+  says(keys, "five parts, which is an encrypted one", "${good}.a.b", three)
+  says(keys, "a dot in front", ".${good}", three)
+  says(keys, "just dots", "..", "${NO_READ}its header isn't JSON, or has the same key twice")
+  says(keys, "an empty signature", "${parts[0]}.${parts[1]}.", BAD_SIGNATURE)
+  says(keys, "a signature of something else", replaced(good, 2, "AAAA"), BAD_SIGNATURE)
+  // Each says which byte of that part it is, and a signature's padding is a character it doesn't use.
+  let notIn = "a character that isn't in base64url's alphabet, at byte"
+  let notBase64 = "${NO_READ}its signature isn't base64url: ${notIn}"
+  let end = parts[2].length
+  says(keys, "padding on the signature", "${good}==", "${notBase64} ${end}")
+  says(keys, "padding on the signature, by one", "${good}=", "${notBase64} ${end}")
+  let other = "${parts[2].replace("-", "+").replace("_", "/")}+"
+  let first = if (other.indexOf("+") ?? end) < (other.indexOf("/") ?? end) { other.indexOf("+") ?? end } else { other.indexOf("/") ?? end }
+  says(keys, "the signature in the other alphabet", replaced(good, 2, other), "${notBase64} ${first}")
+  says(keys, "a space in the signature", replaced(good, 2, "${parts[2].slice(0, to: 5)} ${parts[2].slice(5)}"), "${notBase64} 5")
+  says(keys, "a line break on the end", "${good}\n", "${notBase64} ${end}")
+  says(keys, "a NUL on the end", "${good}\0", "${notBase64} ${end}")
+  says(keys, "something that isn't ASCII in the signature", "${good}é", "${notBase64} ${end}")
+  says(keys, "a space on the front", " ${good}", "${NO_READ}its header isn't base64url: ${notIn} 0")
+  let header = b64(`{"alg":"RS256","kid":"rsa-1"}`)
+  says(keys, "padding on the header", replaced(good, 0, "${header}="), "${NO_READ}its header isn't base64url: ${notIn} ${header.length}")
+  // Payload bytes that aren't what was signed, and would decode the same if this weren't so strict.
+  says(keys, "padding on the payload", replaced(good, 1, "${parts[1]}="), BAD_SIGNATURE)
+  says(keys, "a signature with bits that no byte could have", replaced(signed(`{"alg":"EdDSA","kid":"ed-1"}`, claims(), alg: "EdDSA", pem: ED), 2, "AB"), "${NO_READ}its signature isn't base64url: its last character has bits set that no byte would leave, at byte 1")
+  says(keys, "a header that isn't text", "${fromList([255, 254, 253])}.${parts[1]}.${parts[2]}", "${NO_READ}its header isn't text")
+  // The signature's fine and it's all in the payload.
+  says(keys, "a payload that isn't JSON", rs("not json"), "${NO_READ}its payload isn't JSON, or has the same key twice")
+  says(keys, "a payload with an empty string", rs(""), "${NO_READ}its payload isn't JSON, or has the same key twice")
+  says(keys, "`iss` twice", rs("{\"sub\":\"ada\",\"iss\":\"${ISSUER}\",\"iss\":\"elsewhere\",\"aud\":\"${AUDIENCE}\",\"exp\":${NOW + 3600}}"), "${NO_READ}its payload isn't JSON, or has the same key twice")
+  says(keys, "`exp` twice", rs("{\"sub\":\"ada\",\"iss\":\"${ISSUER}\",\"aud\":\"${AUDIENCE}\",\"exp\":1,\"exp\":${NOW + 3600}}"), "${NO_READ}its payload isn't JSON, or has the same key twice")
+  says(keys, "`sub` twice, with an escape", rs("{\"sub\":\"ada\",\"sub\":\"root\",\"iss\":\"${ISSUER}\",\"aud\":\"${AUDIENCE}\",\"exp\":${NOW + 3600}}"), "${NO_READ}its payload isn't JSON, or has the same key twice")
+}
+
+// Exactly the limit is fine, and past it isn't looked at, and neither has anything else wrong with it.
+fn sizes(keys: jwt.Keys) {
+  let limit = 65536
+  let empty = rs(claimsWith(extra: `"pad":""`))
+  let room = (limit - empty.length) * 3 / 4
+  let token = rs(claimsWith(extra: "\"pad\":\"${"x".repeat(room)}\""))
+  note(token.length <= limit && token.length > limit - 4, "the size test's own token", "it's ${token.length}")
+  says(keys, "a token that's as long as it can be", token, "ok")
+  let parts = token.split(".")
+  says(keys, "one byte more", replaced(token, 1, "${parts[1]}${"A".repeat(limit + 1 - token.length)}"), "${NO_READ}it's longer than 65536 bytes")
+  says(keys, "a megabyte", "${"A".repeat(1048576)}.${"A".repeat(1048576)}.${"A".repeat(1048576)}", "${NO_READ}it's longer than 65536 bytes")
+  says(keys, "a megabyte of dots", ".".repeat(1048576), "${NO_READ}it's longer than 65536 bytes")
+  // What goes as deep as a reader will go, and past it.
+  says(keys, "a header too deep to read", signed("[".repeat(4096), claims()), "${NO_READ}its header isn't JSON, or has the same key twice")
+  says(keys, "claims too deep to read", rs("[".repeat(4096)), "${NO_READ}its payload isn't JSON, or has the same key twice")
+}
+
+fn es256Signatures(keys: jwt.Keys) {
+  let good = signed(`{"alg":"ES256","kid":"ec-1"}`, claims(), alg: "ES256", pem: EC)
+  says(keys, "ES256's own token, for what's below", good, "ok")
+  let bytes = toList(good.split(".")[2])
+  note(bytes.length == 64, "what's signed here", "it's ${bytes.length} bytes")
+  says(keys, "ES256 with a byte too many on the end, which R and S alone would pass", replaced(good, 2, fromList(bytes.add(0))), BAD_SIGNATURE)
+  says(keys, "ES256 with a byte too few", replaced(good, 2, fromList(bytes.take(63))), BAD_SIGNATURE)
+  says(keys, "ES256 with half of it", replaced(good, 2, fromList(bytes.take(32))), BAD_SIGNATURE)
+  says(keys, "ES256 with none of it", replaced(good, 2, ""), BAD_SIGNATURE)
+  says(keys, "ES256 with a kilobyte", replaced(good, 2, "A".repeat(1366)), BAD_SIGNATURE)
+  says(keys, "ES256 with all of it zero, which is what's called a psychic signature", replaced(good, 2, fromList(zeroes(64))), BAD_SIGNATURE)
+  says(keys, "ES256 with an R of zero", replaced(good, 2, fromList(zeroes(32).concat(bytes.drop(32)))), BAD_SIGNATURE)
+  says(keys, "ES256 with an S of zero", replaced(good, 2, fromList(bytes.take(32).concat(zeroes(32)))), BAD_SIGNATURE)
+  says(keys, "ES256 with R and S swapped", replaced(good, 2, fromList(bytes.drop(32).concat(bytes.take(32)))), BAD_SIGNATURE)
+  says(keys, "ES256 with all of it 0xFF", replaced(good, 2, fromList(zeroes(64).map(_ => 255))), BAD_SIGNATURE)
+  // What OpenSSL would take if it were handed this as it comes.
+  says(keys, "ES256 as DER", replaced(good, 2, fromList(der(bytes))), BAD_SIGNATURE)
+  // RS256 and EdDSA with the wrong length go the same way.
+  let rsa = rs(claims())
+  let rsaBytes = toList(rsa.split(".")[2])
+  says(keys, "RS256 with a byte too many", replaced(rsa, 2, fromList(rsaBytes.add(0))), BAD_SIGNATURE)
+  says(keys, "RS256 with a zero in front", replaced(rsa, 2, fromList([0].concat(rsaBytes))), BAD_SIGNATURE)
+  says(keys, "RS256 with a byte too few", replaced(rsa, 2, fromList(rsaBytes.take(255))), BAD_SIGNATURE)
+  let ed = signed(`{"alg":"EdDSA","kid":"ed-1"}`, claims(), alg: "EdDSA", pem: ED)
+  let edBytes = toList(ed.split(".")[2])
+  says(keys, "EdDSA with a byte too many", replaced(ed, 2, fromList(edBytes.add(0))), BAD_SIGNATURE)
+  says(keys, "EdDSA with a byte too few", replaced(ed, 2, fromList(edBytes.take(63))), BAD_SIGNATURE)
+}
+
+fn refusedClaims(keys: jwt.Keys) {
+  // `iss`
+  says(keys, "another issuer", rs(claimsWith(iss: `"https://elsewhere.example"`)), "this token is from another issuer")
+  says(keys, "`iss` with a slash on the end", rs(claimsWith(iss: "\"${ISSUER}/\"")), "this token is from another issuer")
+  says(keys, "`iss` in other letters", rs(claimsWith(iss: `"HTTPS://ISSUER.EXAMPLE"`)), "this token is from another issuer")
+  says(keys, "no `iss`", rs(claimsWith(iss: "")), "this token has no `iss`")
+  says(keys, "`iss` of null", rs(claimsWith(iss: "null")), "this token has no `iss`")
+  says(keys, "`iss` that's a list", rs(claimsWith(iss: "[\"${ISSUER}\"]")), "this token's claims: `iss`: this has to be text, and it's a list")
+  // `aud`
+  says(keys, "another audience", rs(claimsWith(aud: `"someone-else"`)), "this token is for another audience")
+  says(keys, "part of the audience", rs(claimsWith(aud: `"this-client-2"`)), "this token is for another audience")
+  says(keys, "no `aud`", rs(claimsWith(aud: "")), "this token has no `aud`")
+  says(keys, "`aud` that's empty", rs(claimsWith(aud: "[]")), "this token is for another audience")
+  says(keys, "`aud` with only others", rs(claimsWith(aud: `["a","b"]`, extra: "\"azp\":\"${AUDIENCE}\"")), "this token is for another audience")
+  says(keys, "`aud` that's a number", rs(claimsWith(aud: "1")), "this token's claims: `aud`: this has to be text or a list, and it's a number")
+  says(keys, "`aud` with a number in it", rs(claimsWith(aud: "[\"${AUDIENCE}\",1]")), "this token's claims: `aud[1]`: this has to be text, and it's a number")
+  says(keys, "`aud` as a list of one", rs(claimsWith(aud: "[\"${AUDIENCE}\"]")), "ok")
+  // `azp`, for several.
+  let several = "[\"${AUDIENCE}\",\"other\"]"
+  says(keys, "several and no `azp`", rs(claimsWith(aud: several)), "this token has no `azp`")
+  says(keys, "several and another `azp`", rs(claimsWith(aud: several, extra: `"azp":"other"`)), "this token has several audiences, and `azp` isn't this one")
+  says(keys, "several and this `azp`", rs(claimsWith(aud: several, extra: "\"azp\":\"${AUDIENCE}\"")), "ok")
+  says(keys, "several and the party it says", rs(claimsWith(aud: several, extra: `"azp":"front-end"`)), "ok", party: "front-end")
+  says(keys, "several and not the party it says", rs(claimsWith(aud: several, extra: "\"azp\":\"${AUDIENCE}\"")), "this token has several audiences, and `azp` isn't this one", party: "front-end")
+  says(keys, "one, and an `azp` of someone else, as an access token has", rs(claimsWith(extra: `"azp":"front-end"`)), "ok")
+  // An access token for an API, which any client may have asked for, as Keycloak's for an API and its own `account` are.
+  says(keys, "several, from any party", rs(claimsWith(aud: several, extra: `"azp":"front-end"`)), "ok", anyParty: true)
+  says(keys, "several, from any party, with no `azp`", rs(claimsWith(aud: several)), "ok", anyParty: true)
+  says(keys, "several from any party, and not this audience", rs(claimsWith(aud: `["a","b"]`, extra: `"azp":"front-end"`)), "this token is for another audience", anyParty: true)
+  // `exp`: `leeway` is 30 s unless it says.
+  says(keys, "`exp` an hour ago", rs(claimsWith(exp: "${NOW - 3600}")), EXPIRED)
+  says(keys, "`exp` 31 s ago", rs(claimsWith(exp: "${NOW - 31}")), EXPIRED)
+  says(keys, "`exp` 30 s ago, which is as far as it goes", rs(claimsWith(exp: "${NOW - 30}")), EXPIRED)
+  says(keys, "`exp` 29 s ago", rs(claimsWith(exp: "${NOW - 29}")), "ok")
+  says(keys, "`exp` is now, with none to spare", rs(claimsWith(exp: "${NOW}")), EXPIRED, leeway: Duration.seconds(0))
+  says(keys, "`exp` is a second off, with none to spare", rs(claimsWith(exp: "${NOW + 1}")), "ok", leeway: Duration.seconds(0))
+  says(keys, "`exp` 5 minutes ago, with 10 to spare", rs(claimsWith(exp: "${NOW - 300}")), "ok", leeway: Duration.minutes(10))
+  says(keys, "`exp` with a fraction, just passed", rs(claimsWith(exp: "${NOW}.5")), "ok", leeway: Duration.seconds(0))
+  says(keys, "`exp` with a fraction, passed", rs(claimsWith(exp: "${NOW - 1}.5")), EXPIRED, leeway: Duration.seconds(0))
+  says(keys, "`exp` with an exponent", rs(claimsWith(exp: "2.1e9")), "ok")
+  says(keys, "`exp` with a small exponent", rs(claimsWith(exp: "1.9e9")), EXPIRED)
+  says(keys, "`exp` far in the future", rs(claimsWith(exp: "1e300")), "ok")
+  says(keys, "`exp` of zero", rs(claimsWith(exp: "0")), EXPIRED)
+  says(keys, "`exp` before 1970", rs(claimsWith(exp: "-1")), EXPIRED)
+  says(keys, "`exp` far in the past, which an `Instant` couldn't hold", rs(claimsWith(exp: "-1e300")), EXPIRED)
+  says(keys, "`exp` too big to read", rs(claimsWith(exp: "1e999")), "this token's claims: `exp`: this is too big to be a number here")
+  says(keys, "`exp` that's text", rs(claimsWith(exp: "\"${NOW + 3600}\"")), "this token's claims: `exp`: this has to be a number, and it's text")
+  says(keys, "`exp` that's true", rs(claimsWith(exp: "true")), "this token's claims: `exp`: this has to be a number, and it's true or false")
+  says(keys, "no `exp`", rs(claimsWith(exp: "")), "this token has no `exp`")
+  says(keys, "`exp` of null", rs(claimsWith(exp: "null")), "this token has no `exp`")
+  says(keys, "no `exp` when it's not needed", rs(claimsWith(exp: "")), "ok", requireExp: false)
+  says(keys, "an old `exp` when it's not needed still counts", rs(claimsWith(exp: "1")), EXPIRED, requireExp: false)
+  // `nbf`
+  says(keys, "`nbf` an hour off", rs(claimsWith(extra: "\"nbf\":${NOW + 3600}")), NOT_YET)
+  says(keys, "`nbf` 31 s off", rs(claimsWith(extra: "\"nbf\":${NOW + 31}")), NOT_YET)
+  says(keys, "`nbf` 30 s off", rs(claimsWith(extra: "\"nbf\":${NOW + 30}")), "ok")
+  says(keys, "`nbf` a moment off, with none to spare", rs(claimsWith(extra: "\"nbf\":${NOW}.5")), NOT_YET, leeway: Duration.seconds(0))
+  says(keys, "`nbf` is now, with none to spare", rs(claimsWith(extra: "\"nbf\":${NOW}")), "ok", leeway: Duration.seconds(0))
+  says(keys, "`nbf` that's text", rs(claimsWith(extra: `"nbf":"soon"`)), "this token's claims: `nbf`: this has to be a number, and it's text")
+  // `iat`
+  says(keys, "`iat` an hour off", rs(claimsWith(extra: "\"iat\":${NOW + 3600}")), NOT_YET)
+  says(keys, "`iat` 31 s off", rs(claimsWith(extra: "\"iat\":${NOW + 31}")), NOT_YET)
+  says(keys, "`iat` 30 s off", rs(claimsWith(extra: "\"iat\":${NOW + 30}")), "ok")
+  says(keys, "`iat` a moment off, with none to spare", rs(claimsWith(extra: "\"iat\":${NOW}.5")), NOT_YET, leeway: Duration.seconds(0))
+  says(keys, "`iat` long ago", rs(claimsWith(extra: `"iat":1`)), "ok")
+  says(keys, "`iat` that's text", rs(claimsWith(extra: `"iat":"then"`)), "this token's claims: `iat`: this has to be a number, and it's text")
+  // The claims as a whole.
+  says(keys, "claims that are a list", rs(`["sub"]`), "this token's claims: this has to be an object, and it's a list")
+  says(keys, "claims of null", rs("null"), "this token's claims: this has to be an object, and it's null")
+  says(keys, "claims with no `sub`, which `T` wants", rs("{\"iss\":\"${ISSUER}\",\"aud\":\"${AUDIENCE}\",\"exp\":${NOW + 3600}}"), "this token's claims: `sub`: this has to be there, as text")
+  says(keys, "`sub` that's a number", rs("{\"sub\":1,\"iss\":\"${ISSUER}\",\"aud\":\"${AUDIENCE}\",\"exp\":${NOW + 3600}}"), "this token's claims: `sub`: this has to be text, and it's a number")
+}
+
+fn zeroes(count: int): List<int> {
+  let out = MutList.empty<int>()
+  for _ in 0..count { out.push(0) }
+  return out.freeze()
+}
+
+// As an integer goes in DER: no zeroes it doesn't need, and one if it would look negative.
+fn derInteger(bytes: List<int>): List<int> {
+  var from = 0
+  while from < bytes.length - 1 && bytes[from] == 0 { from += 1 }
+  let kept = bytes.drop(from)
+  let body = if kept[0] >= 128 { [0].concat(kept) } else { kept }
+  return [2, body.length].concat(body)
+}
+
+fn der(bytes: List<int>): List<int> {
+  let body = derInteger(bytes.take(32)).concat(derInteger(bytes.drop(32)))
+  return [48, body.length].concat(body)
+}
+
+type Member: Marshal = { n: string? }
+type Published: Marshal = { keys: List<Member> }
+
+fn keysFrom(text: string): jwt.Keys { return jwt.keys(text).expect("a set that should read") }
+
+// What doesn't suit or doesn't read is left out, and whatever else is there still works.
+fn refusedKeys(issuer: string) {
+  let n = json.decode<Published>(issuer).expect("the fixture").keys[0].n ?? ""
+  let setOf = (members: string) => keysFrom("{\"keys\":[${members}]}")
+  let token = rs(claims())
+  let noKid = signed(`{"alg":"RS256"}`, claims())
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQAB\"}"), "a key with nothing else", token, "ok")
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQAB\",\"use\":\"sig\",\"alg\":\"RS256\"}"), "a key that says all of it", token, "ok")
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQAB\",\"use\":\"enc\"}"), "a key for encrypting", token, UNKNOWN)
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQAB\",\"alg\":\"ES256\"}"), "a key that says an algorithm it can't be", token, UNKNOWN)
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQAB\",\"alg\":\"RS512\"}"), "a key that says an algorithm that's not known here", token, UNKNOWN)
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQAB\",\"alg\":\"RSA-OAEP\"}"), "a key that says it's for encrypting by its `alg`", token, UNKNOWN)
+  // A key that says RS256 can't be used for PS256, even though it could do the sums, and `kid` is what finds it.
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQAB\",\"alg\":\"RS256\"}"), "PS256 on a key that says RS256", signed(`{"alg":"PS256","kid":"rsa-1"}`, claims(), alg: "PS256"), UNSUITED)
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQAB\",\"alg\":\"PS256\"}"), "RS256 on a key that says PS256", token, UNSUITED)
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQAB\",\"alg\":\"PS256\"}"), "PS256 on a key that says so", signed(`{"alg":"PS256","kid":"rsa-1"}`, claims(), alg: "PS256"), "ok")
+  // Keys that aren't.
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n.slice(0, to: 170)}\",\"e\":\"AQAB\"}"), "an RSA key of about 1024 bits", token, UNKNOWN)
+  says(setOf(`{"kty":"RSA","kid":"rsa-1","n":"AQAB","e":"AQAB"}`), "an RSA key of 17 bits", token, UNKNOWN)
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${"_".repeat(1366)}\",\"e\":\"AQAB\"}"), "an RSA key of over 8192 bits", token, UNKNOWN)
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQ\"}"), "an RSA exponent of 1", token, UNKNOWN)
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AA\"}"), "an RSA exponent of 0", token, UNKNOWN)
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"Ag\"}"), "an even RSA exponent", token, UNKNOWN)
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\"}"), "an RSA key with no exponent", token, UNKNOWN)
+  says(setOf(`{"kty":"RSA","kid":"rsa-1","e":"AQAB"}`), "an RSA key with no modulus", token, UNKNOWN)
+  says(setOf(`{"kty":"RSA","kid":"rsa-1","n":"!!!","e":"AQAB"}`), "an RSA modulus that isn't base64url", token, UNKNOWN)
+  says(setOf(`{"kty":"RSA","kid":"rsa-1","n":1,"e":"AQAB"}`), "an RSA modulus that isn't text", token, UNKNOWN)
+  says(setOf("{\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQAB\"}"), "a key with no `kty`", token, UNKNOWN)
+  says(setOf("{\"kty\":\"oct\",\"kid\":\"rsa-1\",\"k\":\"${n}\"}"), "a key that's a secret", token, UNKNOWN)
+  says(setOf(`"RSA"`), "a key that's only a string", token, UNKNOWN)
+  says(setOf(`null`), "a key that's null", token, UNKNOWN)
+  let ecToken = signed(`{"alg":"ES256","kid":"ec-1"}`, claims(), alg: "ES256", pem: EC)
+  let edToken = signed(`{"alg":"EdDSA","kid":"ed-1"}`, claims(), alg: "EdDSA", pem: ED)
+  says(setOf(`{"kty":"EC","kid":"ec-1","crv":"P-256","x":"AQAB","y":"AQAB"}`), "a P-256 key that's too short", ecToken, UNKNOWN)
+  says(setOf("{\"kty\":\"EC\",\"kid\":\"ec-1\",\"crv\":\"P-256\",\"x\":\"${"A".repeat(43)}\",\"y\":\"${"A".repeat(43)}\"}"), "a P-256 key that isn't on the curve", ecToken, UNKNOWN)
+  says(setOf("{\"kty\":\"EC\",\"kid\":\"ec-1\",\"crv\":\"P-384\",\"x\":\"${"A".repeat(43)}\",\"y\":\"${"A".repeat(43)}\"}"), "another curve", ecToken, UNKNOWN)
+  says(setOf("{\"kty\":\"EC\",\"kid\":\"ec-1\",\"x\":\"${"A".repeat(43)}\",\"y\":\"${"A".repeat(43)}\"}"), "no curve", ecToken, UNKNOWN)
+  says(setOf(`{"kty":"OKP","kid":"ed-1","crv":"Ed25519","x":"AQAB"}`), "an Ed25519 key that's too short", edToken, UNKNOWN)
+  says(setOf(`{"kty":"OKP","kid":"ed-1","crv":"Ed448","x":"AQAB"}`), "another Edwards curve", edToken, UNKNOWN)
+  // The rest of the set goes on working.
+  says(setOf("{\"kty\":\"oct\",\"kid\":\"x\",\"k\":\"AQAB\"},1,null,[],{\"kty\":\"RSA\",\"kid\":\"y\",\"n\":\"AQAB\",\"e\":\"AQAB\"},{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQAB\"}"), "a good key with others that aren't", token, "ok")
+  // With no `kid` in the token.
+  says(setOf("{\"kty\":\"RSA\",\"n\":\"${n}\",\"e\":\"AQAB\"}"), "no `kid` on either", noKid, "ok")
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"rsa-1\",\"n\":\"${n}\",\"e\":\"AQAB\"}"), "no `kid` in the token, and one key", noKid, "ok")
+  says(keysFrom(issuer), "no `kid` in the token, and one key that suits", noKid, "ok")
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"a\",\"n\":\"${n}\",\"e\":\"AQAB\"},{\"kty\":\"RSA\",\"kid\":\"b\",\"n\":\"${n}\",\"e\":\"AQAB\"}"), "no `kid` in the token, and two keys", noKid, "no key for this token: the token has no `kid`, and more than one key suits its `alg`")
+  says(setOf("{\"kty\":\"RSA\",\"n\":\"${n}\",\"e\":\"AQAB\"}"), "a `kid` in the token, and none on the key", token, UNKNOWN)
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"another\",\"n\":\"${n}\",\"e\":\"AQAB\"}"), "another `kid`", token, UNKNOWN)
+  says(setOf("{\"kty\":\"RSA\",\"kid\":\"RSA-1\",\"n\":\"${n}\",\"e\":\"AQAB\"}"), "a `kid` in other letters", token, UNKNOWN)
+  says(setOf(""), "an empty set", token, UNKNOWN)
+  // A set that's not a set.
+  for bad in ["", "not json", "[]", "{}", `{"keys":1}`, `{"keys":null}`, `{"keys":[],"keys":[]}`] {
+    note(jwt.keys(bad).isErr(), "`${bad}` as a set", "it was read")
+  }
+}
+
+// It's all the same again on a task's small stack, and each of these goes through what a stack is needed for: making a key, and asking OpenSSL.
+fn onTasks(keys: jwt.Keys) {
+  scope s {
+    for _ in 0..4 {
+      s.spawn(() => goodOnes(keys))
+    }
+  }
+}
+
+fn nextRandom(state: Atom<int>, below: int): int {
+  // xorshift, so what's tried is the same each time, though what it's tried on isn't: PS256 and ES256 are different at each signing.
+  return state.modify(x0 => {
+    var x = x0
+    x = x ^ (x << 13)
+    x = x ^ ((x >> 7) & 0x1FFFFFFFFFFFFFF)
+    x = x ^ (x << 17)
+    let r = ((x >> 1) & 0x3FFFFFFFFFFFFFFF) % below
+    (x, r)
+  })
+}
+
+// Headers and claims that are made to be awkward, signed properly, so they get past the signature.
+let FRAGMENTS = [
+  `"alg":"none"`, `"alg":"HS256"`, `"alg":"RS256"`, `"alg":"ES256"`, `"alg":"EdDSA"`, `"alg":"PS256"`, `"alg":null`, `"alg":[]`, `"alg":{}`, `"kid":"rsa-1"`, `"kid":"ec-1"`, `"kid":""`, `"kid":null`, `"kid":1`,
+  `"crit":[]`, `"b64":false`, `"b64":true`, `"iss":"https://issuer.example"`, `"iss":1`, `"aud":"this-client"`, `"aud":["this-client","x"]`, `"aud":[[]]`, `"aud":{}`, `"azp":1`, `"exp":2000003600`, `"exp":1e999`, `"exp":-1e999`, `"exp":1e-999`,
+  `"exp":99999999999999999999999999`, `"exp":0.5`, `"exp":"x"`, `"exp":[1]`, `"nbf":1e308`, `"nbf":-0`, `"iat":{"a":1}`, `"iat":null`, `"sub":"ada"`, `"sub":"\ud83d"`, `"sub":"\u0000"`, `"sub":"a\nb"`, `"\u0000":1`, `"":""`, `"é":"é"`,
+]
+let RAW = ["", " ", "{", "}", "[", "]", ",", ":", "\"", "\\", "\\u", "\\ud800", "null", "1e", "-", "0", "01", "é", "\u{0}", "\u{1}"]
+
+fn pickFrom(state: Atom<int>, from: List<string>): string { return from[nextRandom(state, from.length)] }
+
+fn hostileJson(state: Atom<int>): string {
+  let parts = MutList.empty<string>()
+  for _ in 0..nextRandom(state, 7) {
+    parts.push(pickFrom(state, FRAGMENTS))
+    if nextRandom(state, 5) == 0 { parts.push(pickFrom(state, RAW)) }
+  }
+  let body = parts.freeze().join(if nextRandom(state, 8) == 0 { pickFrom(state, RAW) } else { "," })
+  return if nextRandom(state, 10) == 0 { body } else { "{${body}}" }
+}
+
+// Mostly what a good token has, with some of that gone and something else in its place, so a good many get as far as being looked at closely.
+fn hostileClaims(state: Atom<int>): string {
+  let parts = MutList.empty<string>()
+  for usual in ["\"sub\":\"ada\"", "\"iss\":\"${ISSUER}\"", "\"aud\":\"${AUDIENCE}\"", "\"exp\":${NOW + 3600}"] {
+    if nextRandom(state, 6) != 0 { parts.push(usual) }
+  }
+  for _ in 0..nextRandom(state, 3) { parts.push(pickFrom(state, FRAGMENTS)) }
+  return "{${parts.freeze().join(",")}}"
+}
+
+// Where a slice can go, at that byte or the next it can.
+fn boundary(token: string, from: int): int {
+  var at = from
+  while at < token.length && token.byteAt(at) >= 0x80 && token.byteAt(at) < 0xC0 { at += 1 }
+  return if at < token.length { at } else { token.length }
+}
+
+// One byte or a few changed, or moved, or left out. What's left can't be good, as it isn't what was signed.
+fn broken(state: Atom<int>, token: string): string {
+  let at = boundary(token, nextRandom(state, token.length + 1))
+  let before = token.slice(0, to: at)
+  let after = token.slice(boundary(token, at + 1))
+  return match nextRandom(state, 9) {
+    0 => "${before}${pickFrom(state, RAW)}${token.slice(at)}"
+    1 => "${before}${after}"
+    2 => before
+    3 => after
+    4 => "${before}A${after}"
+    5 => "${before}.${token.slice(at)}"
+    6 => {
+      let parts = token.split(".")
+      if parts.length == 3 { "${parts[1]}.${parts[0]}.${parts[2]}" } else { "${token}." }
+    }
+    7 => {
+      let parts = token.split(".")
+      if parts.length == 3 { "${parts[0]}.${parts[1]}.${parts[2]}${parts[2]}" } else { "${token}.x" }
+    }
+    _ => "${before}${pickFrom(state, ["-", "_", "=", "+", "/", "!", " "])}${after}"
+  }
+}
+
+fn fuzz(keys: jwt.Keys, count: int) {
+  let state = Atom.new(88172645463325252)
+  let good = [
+    rs(claims()),
+    signed(`{"alg":"PS256","kid":"rsa-1"}`, claims(), alg: "PS256"),
+    signed(`{"alg":"ES256","kid":"ec-1"}`, claims(), alg: "ES256", pem: EC),
+    signed(`{"alg":"EdDSA","kid":"ed-1"}`, claims(), alg: "EdDSA", pem: ED),
+  ]
+  var refused = 0
+  var passedAfterSigning = 0
+  for i in 0..count {
+    // Some are signed, which is slow, so that what's in them gets past the signature.
+    let signsIt = i % 20 == 0
+    let token = if !signsIt {
+      broken(state, broken(state, good[i % good.length]))
+    } else if i % 60 == 0 {
+      signed(hostileJson(state), claims())
+    } else if i % 60 == 20 {
+      signed("{\"alg\":\"RS256\",\"kid\":\"rsa-1\"}", hostileJson(state))
+    } else {
+      signed("{\"alg\":\"RS256\",\"kid\":\"rsa-1\"}", hostileClaims(state))
+    }
+    let changed = !good.contains(token)
+    match keys.verify<Claims>(token, issuer: ISSUER, audience: AUDIENCE, now: at()) {
+      Ok(_) => {
+        if signsIt { passedAfterSigning += 1 } else if changed { note(good: false, what: "a broken token", shown: "this passed: ${token}") }
+      }
+      Err(why) => {
+        refused += 1
+        note(hasNoToken(token, why), "a broken token's failure", "it has the token in it: ${debug(why)}")
+      }
+    }
+  }
+  print("${count} hostile tokens, of which ${refused} were refused and ${passedAfterSigning} had good signatures and claims, with no panic")
+}
+
+// What a verify takes, on one core, in a `--release` build, for the table in sloppy-dev's measurements/internals.md.
+fn cost(keys: jwt.Keys, what: string, token: string) {
+  let count = 5000
+  let began = Now.instant()
+  for _ in 0..count {
+    let _ = keys.verify<Claims>(token, issuer: ISSUER, audience: AUDIENCE, now: at())
+  }
+  print("${what}: ${began.until(Now.instant()).totalMillis() * 1000 / float(count)} us")
+}
+
+fn costOfKeys(issuer: string) {
+  let count = 2000
+  let began = Now.instant()
+  for _ in 0..count { let _ = jwt.keys(issuer) }
+  print("Reading a set of 3 keys: ${began.until(Now.instant()).totalMillis() * 1000 / float(count)} us")
+  // As much of the RSA key as fits in what can be asked for, which is the most an issuer can make this take.
+  let n = json.decode<Published>(issuer).expect("the fixture").keys[0].n ?? ""
+  let member = "{\"kty\":\"RSA\",\"n\":\"${n}\",\"e\":\"AQAB\"}"
+  let all = List.empty<string>().concat(zeroes(1048000 / (member.length + 1)).map(_ => member)).join(",")
+  let largest = "{\"keys\":[${all}]}"
+  let from = Now.instant()
+  let _ = jwt.keys(largest)
+  print("Reading a set of ${largest.length} bytes: ${from.until(Now.instant()).totalMillis()} ms")
+}
+
+fn main(args: List<string>) {
+  let issuer = fs.readText("tests/jwt/keys/issuer.jwks").expect("the fixture")
+  let keys = keysFrom(issuer)
+  if args.first() == Some("fuzz") {
+    fuzz(keys, args.get(1)?.toInt() ?? 20000)
+  } else if args.first() == Some("cost") {
+    cost(keys, "RS256", rs(claims()))
+    cost(keys, "PS256", signed("{\"alg\":\"PS256\",\"kid\":\"rsa-1\"}", claims(), alg: "PS256"))
+    cost(keys, "ES256", signed("{\"alg\":\"ES256\",\"kid\":\"ec-1\"}", claims(), alg: "ES256", pem: EC))
+    cost(keys, "EdDSA", signed("{\"alg\":\"EdDSA\",\"kid\":\"ed-1\"}", claims(), alg: "EdDSA", pem: ED))
+    cost(keys, "RS256 with a signature of the wrong length", replaced(rs(claims()), 2, "AAAA"))
+    costOfKeys(issuer)
+  } else {
+    goodOnes(keys)
+    formats(keys)
+    refusedAlgorithms(keys, keysFrom(`{"keys":[{"kty":"oct","kid":"oct","k":"AQAB"}]}`))
+    refusedHeaders(keys)
+    refusedStructure(keys)
+    sizes(keys)
+    es256Signatures(keys)
+    refusedClaims(keys)
+    refusedKeys(issuer)
+    onTasks(keys)
+    print("every case came out as it should")
+  }
+}

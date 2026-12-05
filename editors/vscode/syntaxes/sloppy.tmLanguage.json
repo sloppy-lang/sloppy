@@ -1,0 +1,340 @@
+{
+  "name": "Sloppy",
+  "scopeName": "source.sloppy",
+  "patterns": [
+    { "include": "#import" },
+    { "include": "#schema" },
+    { "include": "#code" }
+  ],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#sql-query" },
+        { "include": "#string" },
+        { "include": "#raw-string" },
+        { "include": "#char" },
+        { "include": "#declaration" },
+        { "include": "#keyword" },
+        { "include": "#number" },
+        { "include": "#lookalike" },
+        { "include": "#operator" },
+        { "include": "#punctuation" },
+        { "include": "#name" }
+      ]
+    },
+    "comment": {
+      "patterns": [
+        { "name": "comment.line.double-slash.sloppy", "match": "//.*$" },
+        { "include": "#block-comment" }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.sloppy",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [{ "include": "#block-comment" }]
+    },
+    "import": {
+      "name": "meta.import.sloppy",
+      "begin": "^[ \\t]*(import)(?![A-Za-z0-9_[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])",
+      "beginCaptures": { "1": { "name": "keyword.control.import.sloppy" } },
+      "end": "$",
+      "patterns": [
+        { "include": "#comment" },
+        { "name": "keyword.control.as.sloppy", "match": "(?<![A-Za-z0-9_[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])as(?![A-Za-z0-9_[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])" },
+        { "include": "#string" },
+        { "include": "#operator" },
+        { "include": "#punctuation" },
+        { "include": "#name" }
+      ]
+    },
+    "schema": {
+      "name": "meta.schema.sloppy",
+      "begin": "^(?:(pub)[ \\t]+)?(schema)[ \\t]*(?:([A-Z][A-Za-z0-9_]*)[ \\t]*)?(sqlite)?[ \\t]*(\\{)",
+      "beginCaptures": {
+        "1": { "name": "storage.modifier.sloppy" },
+        "2": { "name": "keyword.other.schema.sloppy" },
+        "3": { "name": "entity.name.type.sloppy" },
+        "4": { "name": "support.constant.engine.sloppy" },
+        "5": { "name": "punctuation.definition.sql.begin.sloppy" }
+      },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.definition.sql.end.sloppy" } },
+      "contentName": "meta.embedded.block.sql",
+      "patterns": [{ "include": "#sql" }]
+    },
+    "sql-query": {
+      "name": "meta.sql.sloppy",
+      "comment": "Without a type, what's in the braces has to start as SQL does, as the compiler has it. A line can't see the next, so a `{` at the end of one is taken to start a query.",
+      "begin": "(\\.)(sql)[ \\t]*(?:(<)([A-Za-z0-9_. [\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]]*)(>)[ \\t]*|(?=\\{[ \\t]*(?:$|[($]|--|/\\*|(?i:select|insert|update|delete|with|values|table|create|alter|drop|truncate|begin|start|commit|rollback|end|abort|savepoint|release|set|reset|show|explain|analyze|vacuum|pragma|checkpoint|lock|merge|replace|upsert|grant|revoke|comment|copy|call|do|listen|notify|unlisten|refresh|reindex|cluster|discard|prepare|execute|deallocate|declare|fetch|move|close|attach|detach|load)(?:[ \\t*;}]|$))))(\\{)",
+      "beginCaptures": {
+        "1": { "name": "punctuation.accessor.sloppy" },
+        "2": { "name": "entity.name.function.sloppy" },
+        "3": { "name": "keyword.operator.sloppy" },
+        "4": { "name": "entity.name.type.sloppy" },
+        "5": { "name": "keyword.operator.sloppy" },
+        "6": { "name": "punctuation.definition.sql.begin.sloppy" }
+      },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.definition.sql.end.sloppy" } },
+      "contentName": "meta.embedded.block.sql",
+      "patterns": [{ "include": "#sql" }]
+    },
+    "sql": {
+      "comment": "What can hold a `}` that doesn't close the block is read first, the way the compiler's `sql_block_end` reads it, and the rest is ours, not an SQL grammar's: those have every database's keywords, and colour a column called `year`.",
+      "patterns": [
+        { "include": "#interpolation" },
+        { "name": "string.quoted.single.sql", "begin": "'", "end": "'" },
+        { "name": "string.quoted.double.sql", "begin": "\"", "end": "\"" },
+        { "name": "comment.line.double-dash.sql", "match": "--.*$" },
+        { "include": "#block-comment" },
+        { "name": "string.quoted.dollar.sql", "begin": "\\$([A-Za-z_]*)\\$", "end": "\\$\\1\\$" },
+        { "comment": "`key` and `rowid` are names by themselves.", "name": "keyword.other.sql", "match": "(?i)\\b(primary[ \\t]+key|foreign[ \\t]+key|autoincrement|strict|without[ \\t]+rowid)\\b" },
+        { "comment": "A type is one where a type goes: after `as` or `::`, or after a name, which is how `year integer` and `select date from` both read right.", "match": "(?i)(?:\\b(as)[ \\t]+|(::))(integer|int[248]?|bigint|smallint|tinyint|text|real|blob|numeric|decimal|boolean|bool|varchar|char|character|date|time|timetz|timestamp|timestamptz|datetime|interval|uuid|jsonb?|bytea|serial|bigserial|smallserial|float[48]?|double[ \\t]+precision|double)\\b", "captures": { "1": { "name": "keyword.other.sql" }, "2": { "name": "keyword.operator.sql" }, "3": { "name": "storage.type.sql" } }},
+        { "comment": "A name a call follows is a function's, whatever else the word is.", "match": "(?i)\\b(replace|left|right|filter|date|time|datetime|char)(?=\\()" },
+        { "comment": "Only what SQLite or PostgreSQL won't take as a name, and what a statement is built of. A longer list colours columns: `year`, `state`, `type`, `key`.", "name": "keyword.other.sql", "match": "(?i)\\b(add|all|alter|analyze|and|any|as|asc|attach|begin|between|by|cascade|case|cast|check|collate|column|commit|concurrently|conflict|constraint|create|cross|current_date|current_time|current_timestamp|database|default|deferrable|deferred|delete|desc|detach|distinct|do|drop|each|else|end|enum|escape|except|exclusive|exists|explain|extension|fetch|filter|following|for|from|full|function|glob|grant|group|having|if|ilike|immediate|in|index|indexed|initially|inner|insert|instead|intersect|into|is|isnull|join|lateral|like|limit|match|matched|materialized|merge|natural|not|nothing|notnull|null|nulls|of|offset|on|only|or|order|outer|over|partition|pragma|preceding|raise|range|recursive|references|regexp|reindex|release|rename|restrict|returning|returns|revoke|rollback|savepoint|schema|select|sequence|set|similar|some|table|temp|temporary|then|to|transaction|trigger|truncate|unbounded|union|unique|update|using|vacuum|values|view|virtual|when|where|window|with|replace|left|right)\\b" },
+        { "match": "(?i)(?:\\b[A-Za-z_][A-Za-z0-9_]*|(?<=\"))[ \\t]+(integer|int[248]?|bigint|smallint|tinyint|text|real|blob|numeric|decimal|boolean|bool|varchar|char|character|date|time|timetz|timestamp|timestamptz|datetime|interval|uuid|jsonb?|bytea|serial|bigserial|smallserial|float[48]?|double[ \\t]+precision|double)\\b", "captures": { "1": { "name": "storage.type.sql" } }},
+        { "name": "constant.language.sql", "match": "(?i)\\b(true|false)\\b" },
+        { "name": "constant.numeric.sql", "match": "\\b[0-9]+(?:\\.[0-9]+)?\\b" },
+        { "name": "keyword.operator.sql", "match": "::|->>?|\\|\\||<>|[!<>]=|[=<>+\\-*/%]" },
+        { "name": "punctuation.sql", "match": "[(),;.]" }
+      ]
+    },
+    "string": {
+      "patterns": [
+        {
+          "name": "string.quoted.triple.sloppy",
+          "begin": "\"\"\"",
+          "end": "\"\"\"",
+          "patterns": [{ "include": "#string-inside" }]
+        },
+        {
+          "name": "string.quoted.double.sloppy",
+          "begin": "\"",
+          "end": "\"|$",
+          "patterns": [{ "include": "#string-inside" }]
+        }
+      ]
+    },
+    "string-inside": {
+      "patterns": [
+        { "name": "constant.character.escape.sloppy", "match": "\\\\(?:[ntre0\\\\\"$]|x[0-7][0-9a-fA-F]|u\\{[0-9a-fA-F]+\\})" },
+        { "name": "invalid.illegal.escape.sloppy", "match": "\\\\." },
+        { "include": "#interpolation" }
+      ]
+    },
+    "interpolation": {
+      "name": "meta.interpolation.sloppy",
+      "begin": "\\$\\{",
+      "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.sloppy" } },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.sloppy" } },
+      "patterns": [
+        { "include": "#braces" },
+        { "include": "#code" }
+      ]
+    },
+    "braces": {
+      "begin": "\\{",
+      "beginCaptures": { "0": { "name": "punctuation.section.braces.begin.sloppy" } },
+      "end": "\\}",
+      "endCaptures": { "0": { "name": "punctuation.section.braces.end.sloppy" } },
+      "patterns": [
+        { "include": "#braces" },
+        { "include": "#code" }
+      ]
+    },
+    "raw-string": {
+      "patterns": [
+        { "name": "string.quoted.triple.raw.sloppy", "begin": "```", "end": "```" },
+        { "name": "string.quoted.other.raw.sloppy", "match": "`[^`\\n]*(?:`|$)" }
+      ]
+    },
+    "char": {
+      "patterns": [
+        { "name": "string.quoted.single.char.sloppy", "match": "'(?:\\\\.|[^'\\\\\\n])*'" },
+        { "name": "invalid.illegal.char.sloppy", "match": "'.*$" }
+      ]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "(?<![A-Za-z0-9_.[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(fn)[ \\t]+(?:([A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]*)(\\.))?([A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]*)",
+          "captures": {
+            "1": { "name": "keyword.other.fn.sloppy" },
+            "2": { "name": "entity.name.type.sloppy" },
+            "3": { "name": "punctuation.accessor.sloppy" },
+            "4": { "name": "entity.name.function.sloppy" }
+          }
+        },
+        {
+          "match": "(?<![A-Za-z0-9_.[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(type|interface)[ \\t]+([A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]*)",
+          "captures": {
+            "1": { "name": "keyword.other.type.sloppy" },
+            "2": { "name": "entity.name.type.sloppy" }
+          }
+        },
+        {
+          "comment": "`view` and `changes` are only words after a type's `=` and before the name of what it's a view or a change of.",
+          "match": "(=)[ \\t]*(view|changes)(?=[ \\t]+[A-Za-z_][A-Za-z0-9_.]*[ \\t]*\\{)",
+          "captures": {
+            "1": { "name": "keyword.operator.sloppy" },
+            "2": { "name": "keyword.other.type.sloppy" }
+          }
+        },
+        {
+          "comment": "`alias` is only a word at the start of a declaration, so a variable can still be called that.",
+          "match": "^(?:(pub)[ \\t]+)?(alias)[ \\t]+([A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]*)",
+          "captures": {
+            "1": { "name": "storage.modifier.pub.sloppy" },
+            "2": { "name": "keyword.other.type.sloppy" },
+            "3": { "name": "entity.name.type.sloppy" }
+          }
+        },
+        {
+          "match": "^[ \\t]*(?:(pub)[ \\t]+)?(component)[ \\t]+([A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]*)",
+          "captures": {
+            "1": { "name": "storage.modifier.pub.sloppy" },
+            "2": { "name": "keyword.other.component.sloppy" },
+            "3": { "name": "entity.name.function.sloppy" }
+          }
+        },
+        {
+          "comment": "`fixture` is only a word before a name and its `(`, at the start of a declaration.",
+          "match": "^(?:(pub)[ \\t]+)?(fixture)[ \\t]+([A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]*)(?=[ \\t]*\\()",
+          "captures": {
+            "1": { "name": "storage.modifier.pub.sloppy" },
+            "2": { "name": "keyword.other.sloppy" },
+            "3": { "name": "entity.name.function.sloppy" }
+          }
+        },
+        {
+          "comment": "What a fixture gives, and a test or fixture bowing out: words only at the start of a statement, with what they take after them on the line.",
+          "match": "^[ \\t]+(provide)(?=[ \\t]+[^ \\t=:])|^[ \\t]+(skip)(?=[ \\t]+[\"`])",
+          "captures": { "1": { "name": "keyword.control.sloppy" }, "2": { "name": "keyword.control.sloppy" } }
+        },
+        {
+          "comment": "A test's table of cases: a word only at the start of a statement, before its `{` on the same line.",
+          "match": "^[ \\t]+(cases)(?=[ \\t]*\\{)",
+          "captures": { "1": { "name": "keyword.control.sloppy" } }
+        },
+        {
+          "comment": "`scope s {` and `scope {`: a word only before a block.",
+          "match": "(?<![A-Za-z0-9_.[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(scope)(?=[ \\t]+(?:[A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]*[ \\t]*)?\\{)",
+          "captures": { "1": { "name": "keyword.control.sloppy" } }
+        },
+        {
+          "comment": "`step` is only a word at the start of a declaration, before the text a line of a `.feature` file is matched against, and a `{name}` in that text is what a parameter takes.",
+          "begin": "^(step)[ \\t]+(\")",
+          "beginCaptures": { "1": { "name": "keyword.other.sloppy" }, "2": { "name": "string.quoted.double.sloppy" } },
+          "end": "\"|$",
+          "endCaptures": { "0": { "name": "string.quoted.double.sloppy" } },
+          "contentName": "string.quoted.double.sloppy",
+          "patterns": [
+            { "name": "variable.parameter.step.sloppy", "match": "\\{[A-Za-z_][A-Za-z0-9_]*\\}" },
+            { "include": "#string-inside" }
+          ]
+        },
+        {
+          "match": "^(link|test|schema)(?=[ \\t]+[\"`])",
+          "captures": { "1": { "name": "keyword.other.sloppy" } }
+        },
+        {
+          "match": "^(?:(pub)[ \\t]+)?(schema)[ \\t]+([A-Z][A-Za-z0-9_]*)(?=[ \\t]+(?:sqlite[ \\t]+)?[\"`])",
+          "captures": { "1": { "name": "storage.modifier.sloppy" }, "2": { "name": "keyword.other.sloppy" }, "3": { "name": "entity.name.type.sloppy" } }
+        }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "comment": "`inline for`: a word only before a `for`.",
+          "match": "(?<![A-Za-z0-9_.[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(inline)(?=[ \\t]+for[ \\t])",
+          "captures": { "1": { "name": "keyword.control.sloppy" } }
+        },
+        {
+          "comment": "`comptime port: Port`: a word only before a parameter's name.",
+          "match": "(?<![A-Za-z0-9_.[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(comptime)(?=[ \\t]+[a-z_][A-Za-z0-9_]*[ \\t]*:)",
+          "captures": { "1": { "name": "storage.modifier.sloppy" } }
+        },
+        {
+          "comment": "After a dot or before one colon, these are names: `event.type` and `E { type: 1 }`.",
+          "name": "keyword.control.sloppy",
+          "match": "(?<![A-Za-z0-9_.[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(?:if|else|match|for|in|while|return|break|continue|defer|try|with|is|assert)(?![A-Za-z0-9_[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(?![ \\t]*:(?!:))"
+        },
+        {
+          "name": "keyword.other.sloppy",
+          "match": "(?<![A-Za-z0-9_.[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(?:fn|type|mutable|opaque|interface|let|var|extern|import)(?![A-Za-z0-9_[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(?![ \\t]*:(?!:))"
+        },
+        {
+          "name": "storage.modifier.pub.sloppy",
+          "match": "(?<![A-Za-z0-9_.[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])pub(?![A-Za-z0-9_[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(?![ \\t]*:(?!:))"
+        },
+        {
+          "name": "constant.language.boolean.sloppy",
+          "match": "(?<![A-Za-z0-9_.[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(?:true|false)(?![A-Za-z0-9_[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(?![ \\t]*:(?!:))"
+        },
+        {
+          "name": "keyword.other.where.sloppy",
+          "match": "(?<=[ \\t])where(?=[ \\t])"
+        }
+      ]
+    },
+    "number": {
+      "patterns": [
+        { "name": "constant.numeric.hex.sloppy", "match": "(?<![A-Za-z0-9_[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])0x[0-9a-fA-F_]*" },
+        { "name": "constant.numeric.field.sloppy", "match": "(?<=\\.)[0-9][0-9_]*" },
+        { "name": "constant.numeric.sloppy", "match": "(?<![A-Za-z0-9_[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?" }
+      ]
+    },
+    "lookalike": {
+      "comment": "What the compiler reports as looking like syntax: curly quotes, paired on a line as it pairs them, and lookalikes of operators.",
+      "patterns": [
+        { "name": "invalid.illegal.lookalike.sloppy", "match": "[\\x{201C}-\\x{201F}\\x{00AB}\\x{00BB}\\x{2018}-\\x{201B}][^\\n\\x{201C}-\\x{201F}\\x{00AB}\\x{00BB}\\x{2018}-\\x{201B}]*[\\x{201C}-\\x{201F}\\x{00AB}\\x{00BB}\\x{2018}-\\x{201B}]" },
+        { "name": "invalid.illegal.lookalike.sloppy", "match": "[\\x{201C}-\\x{201F}\\x{00AB}\\x{00BB}\\x{2018}-\\x{201B}\\x{2212}\\x{2010}-\\x{2015}\\x{00D7}\\x{00F7}\\x{2215}\\x{2260}\\x{2264}\\x{2265}\\x{2192}\\x{21D2}\\x{2026}\\x{FF08}\\x{FF09}\\x{FF0C}\\x{FF1A}\\x{FF1B}\\x{FF1D}]" }
+      ]
+    },
+    "operator": {
+      "patterns": [
+        { "comment": "`@Order.lines[0]`: the `@` that starts a path.", "name": "keyword.operator.path.sloppy", "match": "@" },
+        { "name": "keyword.operator.sloppy", "match": "<<=|>>=|\\.\\.=|=>|==|!=|<=|>=|&&|\\|\\||\\?\\?|\\?\\.|\\.\\.|\\+%|-%|\\*%|\\+=|-=|\\*=|/=|%=|&=|\\|=|\\^=|<<|[=<>+\\-*/%!?|&^~]" }
+      ]
+    },
+    "punctuation": {
+      "patterns": [
+        { "name": "punctuation.accessor.sloppy", "match": "\\." },
+        { "name": "punctuation.separator.sloppy", "match": "[,:;]" },
+        { "name": "punctuation.section.brackets.sloppy", "match": "[(){}\\[\\]]" }
+      ]
+    },
+    "name": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.sloppy",
+          "match": "(?<![A-Za-z0-9_.[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])(?:int|i8|i16|i32|i64|u8|u16|u32|u64|float|f32|bool|string|void)(?![A-Za-z0-9_[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])"
+        },
+        {
+          "name": "variable.language.self.sloppy",
+          "match": "(?<![A-Za-z0-9_.[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])self(?![A-Za-z0-9_[\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]])"
+        },
+        {
+          "name": "entity.name.function.sloppy",
+          "match": "[A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]*(?=(?:<[^<>(){};\\n]*(?:<[^<>(){};\\n]*>[^<>(){};\\n]*)*>)?\\()"
+        },
+        {
+          "name": "entity.name.type.sloppy",
+          "match": "[A-Z][A-Za-z0-9_\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]*"
+        },
+        {
+          "name": "variable.other.property.sloppy",
+          "match": "(?<=\\.)[A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]*"
+        },
+        {
+          "name": "variable.other.sloppy",
+          "match": "[A-Za-z_\\p{L}][A-Za-z0-9_\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]*"
+        }
+      ]
+    }
+  }
+}

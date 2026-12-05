@@ -1,0 +1,4 @@
+<!-- wrong: list-pattern: a minus sign, which the pattern on the whole list has no place for, though -2 is an int -->
+<root>
+  <list-pattern>1 -2</list-pattern>
+</root>

@@ -1,0 +1,4 @@
+<!-- wrong: letters: a digit, which is not a letter -->
+<root>
+  <letters>ab1</letters>
+</root>

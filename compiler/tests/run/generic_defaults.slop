@@ -1,0 +1,98 @@
+// A parameter's default that mentions a generic is checked once, in terms of its `T`, and generated at each call for what `T` is there. A `T` that only something left out mentions is `never`.
+import std/json
+
+type R =
+  | A
+  | B
+type Note: Marshal = { text: string }
+type Box<T> = { value: T }
+fn Box.ask<E>(self, make: fn(T): E, say: fn(E): R = _ => R.A): R { return say(make(self.value)) }
+fn Box.tell(self, say: fn(T): R = _ => R.B): R { return say(self.value) }
+
+fn named<E>(_: E): R { return R.B }
+fn byName<E>(e: E, say: fn(E): R = named): R { return say(e) }
+fn inferred<E>(e: E, say: fn(E): R = _ => R.A) { return say(e) }
+fn annotated<E>(e: E, say: fn(E): R = (x: E) => R.A): R { return say(e) }
+fn shows<E>(e: E, say: fn(E): string = x => "${x}"): string { return say(e) }
+fn inner<E>(e: E, say: fn(E): string = x => shows(x)): string { return say(e) }
+fn listed<E>(e: E, say: fn(E): List<E> = x => [x, x]): List<E> { return say(e) }
+fn optional<E>(e: E, say: fn(E): E? = x => Some(x)): E? { return say(e) }
+fn mutableOne<E>(e: E, say: mutable fn(E): int = _ => 1): int { return say(e) }
+fn resulting<E>(e: E, say: fn(E): Result<E, E> = x => Err(x)): Result<E, E> { return say(e) }
+fn matching<E>(e: E?, say: fn(E?): bool = x => match x {
+  Some(_) => true
+  None => false
+}): bool { return say(e) }
+fn lone<E>(n: int, say: fn(E): int = _ => 1): int { return n }
+fn lone2<E>(n: int, say: fn(E): E = e => e): int { return n }
+fn generic<T>(value: T): R { return Box { value }.ask(v => [v]) }
+fn generic2<T>(value: T): R { return Box { value }.tell() }
+
+// Nothing given, so there's nothing to say what `T` is, and that has to be able to go through what needs a `T`.
+fn post<T: Marshal>(url: string, body: T? = None): string {
+  if let value = body { return "${url} ${json.encode(value)}" }
+  return url
+}
+fn get<T: Marshal>(text: string, into: T? = None): string {
+  if let value = into { return "${value}" }
+  let read = json.decode<T>(text)
+  return if read.isOk() { "read" } else { "not read" }
+}
+fn described<T: Marshal>(list: List<T> = []): string { return json.encode(list) }
+fn wrapped<T: Marshal>(value: T? = None): string { return json.encode(value) }
+
+test "in a test" {
+  assert byName(1) == R.B
+  assert post("u") == "u"
+}
+
+fn main() {
+  print("${Box { value: 1 }.ask(v => "${v}") == R.A}")
+  print("${Box { value: 1 }.tell() == R.B}")
+  print("${byName(1) == R.B}")
+  print("${inferred(1) == R.A}")
+  print("${annotated(1) == R.A}")
+  print(shows(1))
+  print(inner(2))
+  print("${listed(3)}")
+  print("${optional(4) ?? 0}")
+  print("${mutableOne(5)}")
+  print("${resulting(6).isErr()}")
+  print("${matching(Some(6))}")
+  print("${lone<int>(1)} ${lone(1)} ${lone2(1)}")
+  print("${generic("a") == R.A} ${generic2("a") == R.B}")
+  scope s {
+    s.spawn(() => print(inner(7)))
+  }
+  print(post("u"))
+  print(post("u", body: Note { text: "n" }))
+  print(get("1"))
+  print(get("1", into: 2))
+  print(described())
+  print(described(list: [1]))
+  print(wrapped())
+  print(wrapped(value: Note { text: "m" }))
+}
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+// expect: true
+// expect: 1
+// expect: 2
+// expect: [3, 3]
+// expect: 4
+// expect: 1
+// expect: true
+// expect: true
+// expect: 1 1 1
+// expect: true true
+// expect: 7
+// expect: u
+// expect: u {"text":"n"}
+// expect: read
+// expect: 2
+// expect: []
+// expect: [1]
+// expect: null
+// expect: {"text":"m"}

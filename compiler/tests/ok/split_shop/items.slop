@@ -1,0 +1,13 @@
+// A program in a directory: each file uses what the others declare, in whichever order the names sort.
+let FREE_LIMIT = BASE_LIMIT * 2
+
+type Item = { name: string, price: float }
+
+fn Item.isFree(self): bool {
+  return self.price * rate() < 0.01
+}
+
+test "an item from this file, using a function from the next" {
+  assert Item { name: "pen", price: 0.0 }.isFree()
+  assert total([Item { name: "pen", price: 1.5 }]) == 1.5
+}

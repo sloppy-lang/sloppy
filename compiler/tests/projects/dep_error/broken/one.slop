@@ -1,0 +1,2 @@
+// Padding.
+fn fine(): int { return 1 }

@@ -1,0 +1,59 @@
+// Queries here on a database `shop` named, each checked against its schema there, with its bound types: `OrderId` and `Total` are `shop`'s.
+import shop
+import shop { Shop, OrderId }
+import std/sql { DbError, CheckViolation, Db, UniqueViolation }
+
+schema sqlite {
+  create table seen (id integer primary key, times integer not null);
+}
+
+fn paid(db: Shop, id: OrderId): Result<int, DbError | CheckViolation> {
+  return db.sql { update orders set status = 'paid' where id = ${id} }
+}
+
+fn totals(db: Shop) {
+  return db.sql { select customer, total from orders order by id }
+}
+
+fn customer(db: Shop, id: OrderId): Result<string?, DbError> {
+  return db.sql { select customer from orders where id = ${id} }
+}
+
+// JSON held in a column of its database is `shop`'s type here too, as a column and inside JSON built here.
+fn receipts(db: Shop) {
+  return db.sql { select doc from receipts order by id }
+}
+
+fn nestedReceipts(db: Shop) {
+  return db.sql { select json_group_array(json_object('doc', doc)) from receipts }
+}
+
+// This package's own `Db` beside it, with the same words checked against its own schema.
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) from seen }
+}
+
+fn run(): Result<void, DbError | CheckViolation | UniqueViolation> {
+  let db = try shop.open()
+  let first = try shop.order(db, "ada", shop.Total(3))
+  let _ = try shop.order(db, "grace", shop.Total(5))
+  print("${try paid(db, first)}") // expect: 1
+  print(try customer(db, first) ?? "none") // expect: ada
+  for row in try totals(db) {
+    print("${row.customer} ${row.total.value}") // expect: ada 3
+  } // expect: grace 5
+  let _ = try shop.receipt(db, shop.Receipt { lines: ["one", "two"] })
+  print((try receipts(db))[0].lines.join("+")) // expect: one+two
+  print("${(try nestedReceipts(db))[0].doc.lines.length}") // expect: 2
+  let mine = try Db.open(":memory:")
+  try mine.migrate()
+  print("${try count(mine)}") // expect: 0
+  return Ok()
+}
+
+fn main() {
+  match run() {
+    Ok(_) => print("done") // expect: done
+    Err(e) => print("failed: ${e}")
+  }
+}

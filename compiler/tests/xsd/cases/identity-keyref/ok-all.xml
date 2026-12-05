@@ -1,0 +1,7 @@
+<company>
+  <department id="sales"/>
+  <department id="support"/>
+  <employee department="sales">First</employee>
+  <employee department="support">Second</employee>
+  <employee>Third, in no department</employee>
+</company>

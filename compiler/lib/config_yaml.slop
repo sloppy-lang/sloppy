@@ -1,0 +1,10 @@
+// What's different about `config` in a program that imports `yaml`: a settings file whose name ends in `.yaml` or `.yml` is read as YAML, into the same type,
+// with the same profiles, environment and reporting. It goes on the end of `config.slop`, where a repeated definition replaces the earlier one. A program
+// without `yaml` has none of it.
+import std/yaml
+import std/collections { MutMap }
+
+fn layer(path: string, text: string, shape: __Shape, types: __Types, lines: MutMap<string, string>): Result<__Wire, string> {
+  if !path.endsWith(".yaml") && !path.endsWith(".yml") { return previous(path, text, shape, types, lines) }
+  return yaml.__settings(text, path, shape, types, lines)
+}

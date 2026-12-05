@@ -1,0 +1,4 @@
+<!-- Refused: The default "abc" of an element is not valid for its type xs:int. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" type="xs:int" default="abc"/>
+</xs:schema>

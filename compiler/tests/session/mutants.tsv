@@ -1,0 +1,28 @@
+# For tests/mutate.sh, with what tests/session/test.sh checks. A check that's gone still reads what it read, or it wouldn't compile. Building the compiler each time is most of what each one takes:
+#   tests/mutate.sh --timeout 400 tests/session/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && SLOPPY_SESSION_FLAVOURS=sanitize tests/session/test.sh'
+# The store in PostgreSQL has a list of its own, postgres_mutants.tsv, as it takes a PostgreSQL to notice those.
+the store keeps the id itself	compiler/lib/session.slop	  return crypto.sha256(id).toBase64(url: true, padding: false)	  return id
+anything in the cookie is looked up	compiler/lib/session.slop	if id.length != 43 || !id.chars().all(c => c.isLetter() || c.isDigit() || c is '-' | '_') { return None }	if false { return None }
+every session has the same id	compiler/lib/session.slop	let id = crypto.randomBytes(32).toBase64(url: true, padding: false)	let id = crypto.sha256("the same each time").toBase64(url: true, padding: false)
+a session that's run out is still one	compiler/lib/session.slop	  if later(row.idleExpires, now) { return Ok(row) }	  if later(row.expires, now) { return Ok(row) }
+using a session doesn't move its idle time on	compiler/lib/session.slop	let _ = try self.store.change(key, kept => Some(kept with { idleExpires: moved }))	let _ = moved
+a busy session outlives its absolute limit	compiler/lib/session.slop	let moved = if later(idleExpires, row.expires) { row.expires } else { idleExpires }	let moved = if later(idleExpires, row.expires) { idleExpires } else { idleExpires }
+an idle time over the limit is kept	compiler/lib/session.slop	idle: if idle.compare(absolute) < 0 { idle } else { absolute }, absolute,	idle: if idle.compare(absolute) < 0 { idle } else { idle }, absolute,
+every request is a write	compiler/lib/session.slop	if row.idleExpires.until(moved).compare(Duration.nanos(self.idle.totalNanos() / 10)) > 0 {	if true {
+starting again keeps the old session	compiler/lib/session.slop	if let old = self.keyIn(req) { let _ = try self.store.remove(old) }	if let old = self.keyIn(req) { let _ = old }
+start never sweeps	compiler/lib/session.slop	{ (last, false) }) { let _ = try self.store.removeExpired(now) }	{ (last, false) }) { let _ = now }
+ending a session leaves it there	compiler/lib/session.slop	  let row = try self.store.remove(key) else { return Ok(None) }	  let row = try self.store.find(key) else { return Ok(None) }
+the cookie stays after logging out	compiler/lib/session.slop	{ return res.clearCookie(self.cookie) }	{ return res.header("X-Kept", self.cookie) }
+a user's sessions are found by the external key	compiler/lib/session.slop	{ return self.store.removeUser(user) }	{ return self.store.removeExternal(user) }
+an external key ends a user's sessions	compiler/lib/session.slop	{ return self.store.removeExternal(external) }	{ return self.store.removeUser(external) }
+a session that's run out can be changed	compiler/lib/session.slop	    if !later(row.idleExpires, now) { return None }	    if !later(row.idleExpires, now) && false { return None }
+a store that's down looks like no session	compiler/lib/session.slop	    Err(_) => Err(.Unavailable)	    Err(_) => Err(.NoSession)
+the cookie never outlives the browser	compiler/lib/session.slop	maxAge: if self.persist { Some(self.absolute) } else { None }	maxAge: if self.persist { None } else { None }
+in memory, changes don't take turns	compiler/lib/session.slop	while !self.busy.modify(busy => if busy.has(key) { (busy, false) } else { (busy.add(key), true) }) { sleep(Duration.millis(2)) }	while false { sleep(Duration.millis(2)) }
+in memory, ending doesn't wait for a change	compiler/lib/session.slop	{ return Ok(self.held(key, () => self.rows.remove(key))) }	{ return Ok(self.rows.remove(key)) }
+in memory, sweeping takes the live ones	compiler/lib/session.slop	self.removeWhere(row => !later(row.idleExpires, now))	self.removeWhere(row => later(row.idleExpires, now))
+in memory, a user's sessions are everyone's	compiler/lib/session.slop	self.removeWhere(row => row.user == Some(user))	self.removeWhere(row => row.user != None || row.user == Some(user))
+in SQLite, sweeping takes the live ones	compiler/lib/session_sqlite.slop	delete from session_row where idle_expires <= ${now.epochMillis()}	delete from session_row where idle_expires >= ${now.epochMillis()}
+in SQLite, a user's sessions are found by the external key	compiler/lib/session_sqlite.slop	delete from session_row where subject = ${user}	delete from session_row where external = ${user}
+in SQLite, a change keeps nothing	compiler/lib/session_sqlite.slop	let _ = try db.sql { update session_row set data = ${row.data}, idle_expires = ${row.idleExpires.epochMillis()}, expires = ${row.expires.epochMillis()} where key = ${key} }	let _ = try db.sql { update session_row set data = ${row.data}, idle_expires = ${row.idleExpires.epochMillis()}, expires = ${row.expires.epochMillis()} where key = ${key} and key is null }
+in SQLite, a change that ends a session leaves it	compiler/lib/session_sqlite.slop	      let _ = try db.sql { delete from session_row where key = ${key} }	      let _ = try db.sql { delete from session_row where key = ${key} and key is null }

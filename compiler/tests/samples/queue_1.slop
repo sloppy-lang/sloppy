@@ -1,0 +1,45 @@
+import std/queue
+import std/resilience
+import std/sql { Db, DbError }
+
+schema {
+  create table orders (id bigint generated always as identity primary key, site bigint not null, note text not null);
+}
+
+type ShipOrder: Marshal = { orderId: int, site: int }
+let SHIP: queue.Kind<ShipOrder> = queue.Kind { name: "warehouse.ship" }
+
+type NotReady = { waitingFor: string }
+type Rejected = { reason: string }
+
+// The outbox: nothing more than passing the same `db`.
+fn placeOrder(db: Db, site: int, note: string) {
+  return db.transaction(() => {
+    let id = try db.sql { insert into orders (site, note) values (${site}, ${note}) returning id }
+    let _ = try queue.enqueue(db, SHIP, ShipOrder { orderId: id, site }, key: "ship:${id}")
+    return Ok(id)
+  })
+}
+
+// A handler says what can go wrong, and that's what `retry` has to answer for.
+fn ship(db: Db, job: queue.Job, order: ShipOrder): Result<void, NotReady | Rejected | DbError> {
+  let note = try db.sql { select note from orders where id = ${order.orderId} } else { return Err(Rejected { reason: "no order" }) }
+  if note == "" && job.attempt < 3 { return Err(NotReady { waitingFor: "a note" }) }
+  return Ok()
+}
+
+// Exhaustive, so a new kind of failure has to be given a policy before it compiles.
+fn shipRetry(e: NotReady | Rejected | DbError): resilience.RetryPolicy {
+  return match e {
+    _: NotReady => resilience.retryEvery(Duration.seconds(3), retries: 300)
+    _: Rejected => resilience.noRetries()
+    _: DbError => queue.defaultRetry()
+  }
+}
+
+// `myapp worker`: its own process, and SIGTERM lets the job in hand finish.
+fn worker(url: string): Result<void, DbError> {
+  return queue.worker(() => Db.connect(url)).handle(SHIP, ship, retry: shipRetry).run()
+}
+
+fn main() {}

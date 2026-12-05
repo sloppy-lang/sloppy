@@ -1,0 +1,286 @@
+// A split connection over TLS, against `openssl s_server`, which tests/net/test.sh starts: one that sends each line back reversed, and one that sends what the
+// script types, with a change of keys between lines. The two halves call into one TLS session from two cores, which only works if each call is made alone.
+import std/net
+import std/env
+import std/tasks { Cancel, Cancelled, Atom }
+
+test fn trust(): net.Trust { return net.caFile(env.get("NET_TLS_CA") ?? "") }
+
+test fn backwards(n: int): string {
+  var left = n
+  var text = ""
+  while true {
+    text = "${text}${left % 10}"
+    left = left / 10
+    if left == 0 { break }
+  }
+  return text
+}
+
+test "over TLS, lines come back with the reader and the writer on different cores" (timeout: "300s") {
+  let port = (env.get("NET_TLS_REV") ?? "").toInt() else { skip "tests/net/test.sh starts the server this needs" }
+  let count = 200000
+  let conn = try net.connectTls("localhost", port, trust())
+  let (reader, writer) = conn.split()
+  scope s {
+    let reading = s.parallel(() => {
+      var next = 0
+      while next < count {
+        let text = reader.readLine() ?? None else { break }
+        if text != backwards(next) { break }
+        next += 1
+      }
+      return next
+    })
+    let writing = s.parallel(() => {
+      var at = 0
+      while at < count {
+        let lines: MutList<string> = MutList.empty()
+        let to = if at + 200 < count { at + 200 } else { count }
+        for i in at..to { lines.push("${i}\n") }
+        if writer.write(lines.freeze().join("")).isErr() { return false }
+        at = to
+      }
+      return true
+    })
+    assert writing.wait()
+    assert reading.wait() == count
+  }
+  // The writing half's goodbye is TLS's, and the reading half still reads until the server's own.
+  writer.close()
+  assert writer.write("x") == Err(Error("this half of the connection is closed"))
+  assert reader.read() == Ok(None)
+}
+
+test "over TLS, closing both halves stops a read that's waiting on another core" {
+  let port = (env.get("NET_TLS_REV") ?? "").toInt() else { skip "tests/net/test.sh starts the server this needs" }
+  let (reader, writer) = (try net.connectTls("localhost", port, trust())).split()
+  scope s {
+    // The line it's sent back, and then a read that nothing answers.
+    let waiting = s.parallel(() => {
+      let first = reader.readLine()
+      return (first, reader.readLine())
+    })
+    try writer.write("abc\n")
+    sleep(Duration.millis(200))
+    writer.closeBoth()
+    let (first, second) = waiting.wait()
+    assert first == Ok(Some("cba"))
+    assert second == Err(Error("this half of the connection is closed"))
+    assert reader.readLine() == Err(Error("this half of the connection is closed"))
+    assert writer.write("x") == Err(Error("this half of the connection is closed"))
+  }
+}
+
+test "over TLS, a read that's stopped leaves the session as it was, and a write the server doesn't take says the half can't go on" (timeout: "120s") {
+  let port = (env.get("NET_TLS_REV") ?? "").toInt() else { skip "tests/net/test.sh starts the server this needs" }
+  let (reader, writer) = (try net.connectTls("localhost", port, trust())).split()
+  let stop = Cancel.after(Duration.millis(50))
+  let stopped = match stop.run(() => reader.readLine()) {
+    Err(_: Cancelled) => true
+    _ => false
+  }
+  assert stopped
+  reader.setTimeout(Duration.millis(50))
+  assert reader.readLine() == Err(Error("timed out"))
+  reader.setTimeout(Duration.seconds(30))
+  try writer.write("still here\n")
+  assert reader.readLine() == Ok(Some("ereh llits"))
+  // The server sends back what it's sent, and stops taking more once nobody reads that.
+  writer.setTimeout(Duration.millis(200))
+  let long = "${"x".repeat(1000)}\n".repeat(64000)
+  assert writer.write(long) == Err(Error("timed out"))
+  assert writer.write("x") == Err(Error("an earlier write stopped part-way, so the other end can't tell where the next would start"))
+  // What it did send back is still read, through the session the write was stopped in.
+  assert reader.readLine() == Ok(Some("x".repeat(1000)))
+  reader.closeBoth()
+}
+
+test "the server changes keys between lines while the other half writes, and nothing is lost either way" (timeout: "120s") {
+  let port = (env.get("NET_TLS_KEYS") ?? "").toInt() else { skip "tests/net/test.sh starts the server this needs" }
+  let (reader, writer) = (try net.connectTls("localhost", port, trust())).split()
+  let over = Atom.new(false)
+  scope s {
+    let reading = s.parallel(() => {
+      let heard: MutList<string> = MutList.empty()
+      while let Ok(Some(text)) = reader.readLine() {
+        heard.push(text)
+        if text == "four" { break }
+      }
+      over.set(true)
+      return heard.freeze()
+    })
+    // The script types once it has seen this.
+    try writer.write("ready\n")
+    var sent = 0
+    while !over.get() {
+      try writer.write("c${sent}\n")
+      sent += 1
+      sleep(Duration.millis(1))
+    }
+    assert reading.wait() == ["one", "two", "three", "four"]
+    print("sent ${sent} lines")
+  }
+  writer.closeBoth()
+}
+
+// What the reading half hears to the end, once the writing half is closed.
+test fn ending(reader: net.ReadHalf): string {
+  while true {
+    match reader.readLine() {
+      Ok(Some(_)) => {}
+      Ok(None) => { return "the end" }
+      Err(e) => { return e.message() }
+    }
+  }
+  return "nothing"
+}
+
+test "over TLS, closing the writing half while another core is writing still says goodbye, after the write in flight" (timeout: "300s") {
+  let port = (env.get("NET_TLS_REV") ?? "").toInt() else { skip "tests/net/test.sh starts the server this needs" }
+  // Without the goodbye the server answers with an alert, and the reading half hears that it failed and not the end.
+  for _ in 0..60 {
+    let (reader, writer) = (try net.connectTls("localhost", port, trust())).split()
+    scope s {
+      let hearing = s.parallel(() => ending(reader))
+      // Closed a few milliseconds after the first write, so while the writes are going however long another core took to start them.
+      let first: Channel<bool> = Channel.bounded(1)
+      let writing = s.parallel(() => {
+        var sent = 0
+        while writer.write("${sent}\n").isOk() {
+          if sent == 0 { first.send(true) }
+          sent += 1
+        }
+        return sent
+      })
+      let _ = first.recvWithin(Duration.seconds(30))
+      sleep(Duration.millis(3))
+      writer.close()
+      assert hearing.wait() == "the end"
+      assert writing.wait() > 0
+    }
+    reader.close()
+  }
+}
+
+test "over TLS, the server changes keys after this end's goodbye and asks for the same, and reading goes on" {
+  let port = (env.get("NET_TLS_AFTER") ?? "").toInt() else { skip "tests/net/test.sh starts the server this needs" }
+  let (reader, writer) = (try net.connectTls("localhost", port, trust())).split()
+  try writer.write("hello\n")
+  writer.close()
+  // OpenSSL would answer its change of keys with the next write, and after a goodbye there's none, so it reads with the new keys and answers nothing.
+  assert reader.readLine() == Ok(Some("after your goodbye"))
+  assert reader.readLine() == Ok(Some("with new keys"))
+  assert reader.readLine() == Ok(Some("and again"))
+  assert reader.readLine() == Ok(None)
+  // And the same for a connection that was never split.
+  let conn = try net.connectTls("localhost", port, trust())
+  try conn.write("hello\n")
+  conn.closeWrite()
+  assert conn.readLine() == Ok(Some("after your goodbye"))
+  assert conn.readLine() == Ok(Some("with new keys"))
+  assert conn.readLine() == Ok(Some("and again"))
+  assert conn.readLine() == Ok(None)
+}
+
+test "over TLS, a write that ran out of time part-way isn't followed by another, whose start would be lost" (timeout: "120s") {
+  let port = (env.get("NET_TLS_STALL") ?? "").toInt() else { skip "tests/net/test.sh starts the server this needs" }
+  let cut = "an earlier write stopped part-way, so the other end can't tell where the next would start"
+  let conn = try net.connectTls("localhost", port, trust())
+  conn.setTimeout(Duration.millis(300))
+  assert conn.write("a".repeat(8000000)) == Err(Error("timed out"))
+  // Longer than the first, OpenSSL takes this for the first being tried again, and skips as much of it as went before: `written`, with three megabytes gone.
+  conn.setTimeout(Duration.seconds(20))
+  assert conn.write("b".repeat(9000000)) == Err(Error(cut))
+  conn.closeWrite()
+  // The server counts what came once this end is done, and tests/net/test.sh reads its count: some of the first write, and none of the second. This waits
+  // for it to have counted. There's no goodbye after part of a record, so the session can't be read to its end.
+  let _ = conn.read()
+}
+
+test "a write that stopped part-way isn't followed by TLS's handshake either" {
+  let listener = try net.listen("127.0.0.1", 0)
+  let conn = try net.connect("127.0.0.1", listener.port)
+  let server = try listener.accept()
+  conn.setTimeout(Duration.millis(30))
+  assert conn.write("x".repeat(16000000)) == Err(Error("timed out"))
+  conn.setTimeout(Duration.millis(300))
+  assert conn.startTls("localhost", trust()) == Err(Error("an earlier write stopped part-way, so the other end can't tell where the next would start"))
+  conn.close()
+  // What reached the other end is part of the first write, and nothing of a handshake.
+  var others = 0
+  while let Ok(Some(some)) = server.read() {
+    for i in 0..some.length {
+      if some.at(i) != 120 { others += 1 }
+    }
+  }
+  assert others == 0
+  listener.close()
+}
+
+test "over TLS, the goodbye follows a write that filled the socket, whether the half was closed after it or during it" (timeout: "120s") {
+  let port = (env.get("NET_TLS_LATE") ?? "").toInt() else { skip "tests/net/test.sh starts the server this needs" }
+  // The server reads nothing for 0.3 seconds, then all of it, and says how much came and whether the goodbye did.
+  let whole = Ok(Some("4000000 bytes and a goodbye"))
+  for _ in 0..3 {
+    let (reader, writer) = (try net.connectTls("localhost", port, trust())).split()
+    try writer.write("x".repeat(4000000))
+    writer.close()
+    assert reader.readLine() == whole
+    reader.close()
+    // Closed while the write waits for the server to start reading: it goes on, and the goodbye is said after it.
+    let (reader2, writer2) = (try net.connectTls("localhost", port, trust())).split()
+    scope s {
+      // Closed 50 ms after the write is called, rather than after it's started: another core can take longer than that to start it.
+      let begun: Channel<bool> = Channel.bounded(1)
+      let writing = s.parallel(() => {
+        let big = "x".repeat(4000000)
+        begun.send(true)
+        return writer2.write(big)
+      })
+      let _ = begun.recv()
+      sleep(Duration.millis(50))
+      writer2.close()
+      assert reader2.readLine() == whole
+      assert writing.wait() == Ok()
+    }
+    reader2.close()
+    let conn = try net.connectTls("localhost", port, trust())
+    try conn.write("x".repeat(4000000))
+    conn.closeWrite()
+    assert conn.readLine() == whole
+    // Closed without reading anything, so the server's session tickets were never taken, and closing with them unread would reset the connection under what
+    // was still to arrive. tests/net/test.sh reads what the server says of these.
+    let (reader3, writer3) = (try net.connectTls("localhost", port, trust())).split()
+    try writer3.write("x".repeat(4000000))
+    writer3.close()
+    reader3.close()
+    let unsplit = try net.connectTls("localhost", port, trust())
+    try unsplit.write("x".repeat(4000000))
+    unsplit.close()
+  }
+}
+
+test "over TLS, after a write that stopped part-way, the server can change keys and ask for the same, and reading goes on" (timeout: "120s") {
+  let port = (env.get("NET_TLS_CUTKEYS") ?? "").toInt() else { skip "tests/net/test.sh starts the server this needs" }
+  // The server reads nothing, so the write is cut, and the socket stays full. OpenSSL would answer the change of keys with the next write, which is refused.
+  let conn = try net.connectTls("localhost", port, trust())
+  conn.setTimeout(Duration.millis(300))
+  assert conn.write("a".repeat(8000000)) == Err(Error("timed out"))
+  conn.setTimeout(Duration.seconds(10))
+  assert conn.readLine() == Ok(Some("keys next"))
+  assert conn.readLine() == Ok(Some("with new keys"))
+  assert conn.readLine() == Ok(Some("and again"))
+  assert conn.readLine() == Ok(None)
+  conn.close()
+  let (reader, writer) = (try net.connectTls("localhost", port, trust())).split()
+  writer.setTimeout(Duration.millis(300))
+  assert writer.write("a".repeat(8000000)) == Err(Error("timed out"))
+  writer.close()
+  reader.setTimeout(Duration.seconds(10))
+  assert reader.readLine() == Ok(Some("keys next"))
+  assert reader.readLine() == Ok(Some("with new keys"))
+  assert reader.readLine() == Ok(Some("and again"))
+  assert reader.readLine() == Ok(None)
+  reader.close()
+}

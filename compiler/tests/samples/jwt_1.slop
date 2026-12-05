@@ -1,0 +1,12 @@
+import std/fetch
+import std/jwt
+
+type Claims: Marshal = { sub: string, name: string }
+
+fn main(args: List<string>): Result<void> {
+  let client = fetch.client(tls: fetch.systemCerts())
+  let keys = try jwt.remoteKeys(client, "https://issuer.example/keys").context("the issuer's keys")
+  let claims = try keys.verify<Claims>(args[0], issuer: "https://issuer.example", audience: "my-client").context("that token")
+  print("${claims.sub} is ${claims.name}")
+  return Ok()
+}

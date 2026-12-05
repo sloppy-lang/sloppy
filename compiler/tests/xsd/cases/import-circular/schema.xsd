@@ -1,0 +1,12 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:a" xmlns:a="urn:example:a" xmlns:b="urn:example:b" elementFormDefault="qualified">
+  <!-- This imports b.xsd, which imports this: a folder holds files, and a file may be a link to a folder. -->
+  <xs:import namespace="urn:example:b" schemaLocation="b.xsd"/>
+  <xs:element name="folder">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="b:file" minOccurs="0" maxOccurs="unbounded"/>
+      </xs:sequence>
+      <xs:attribute name="name" type="xs:token" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

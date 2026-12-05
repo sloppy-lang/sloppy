@@ -1,0 +1,13 @@
+import std/money { Money }
+import std/json
+
+fn main(): Result<void> {
+  let price = Money { amount: 12.50, currency: .NOK }
+  let shipping = try Money.parse("49 NOK")
+  let total = try price.times(3).add(shipping).context("adding shipping")
+  print("${total} ${total.multiply(0.25, rounding: .HalfEven)}") // 86.50 NOK 21.62 NOK
+  print(total.split(3).join(", ")) // 28.84 NOK, 28.83 NOK, 28.83 NOK
+  if let Err(e) = total.add(Money { amount: 5, currency: .USD }) { print("${e}") } // NOK and USD are different currencies
+  print(json.encode(Money.new(2.675, .NOK, rounding: .HalfEven))) // {"amount":"2.68","currency":"NOK"}
+  return Ok()
+}

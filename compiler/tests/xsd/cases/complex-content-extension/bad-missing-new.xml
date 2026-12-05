@@ -1,0 +1,2 @@
+<!-- wrong: there is no employer, which the extension requires -->
+<employee id="e1"><name>Someone</name></employee>

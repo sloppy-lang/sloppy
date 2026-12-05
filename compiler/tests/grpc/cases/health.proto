@@ -1,0 +1,31 @@
+// What grpc-proto's grpc/health/v1/health.proto says, without its options: the descriptor `grpc.healthDescriptors()` serves is what
+// `grpc.service` makes of this, and test.sh checks both that and grpc-go's descriptor of gRPC's own file against it.
+syntax = "proto3";
+
+package grpc.health.v1;
+
+message HealthCheckRequest {
+  string service = 1;
+}
+
+message HealthCheckResponse {
+  enum ServingStatus {
+    UNKNOWN = 0;
+    SERVING = 1;
+    NOT_SERVING = 2;
+    SERVICE_UNKNOWN = 3;
+  }
+  ServingStatus status = 1;
+}
+
+message HealthListRequest {}
+
+message HealthListResponse {
+  map<string, HealthCheckResponse> statuses = 1;
+}
+
+service Health {
+  rpc Check(HealthCheckRequest) returns (HealthCheckResponse);
+  rpc List(HealthListRequest) returns (HealthListResponse);
+  rpc Watch(HealthCheckRequest) returns (stream HealthCheckResponse);
+}

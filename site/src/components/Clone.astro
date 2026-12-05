@@ -1,0 +1,11 @@
+---
+// The commands that get a checkout and install from it, with the repository's address from the one place it's written.
+import { Code } from "astro:components";
+import { repository } from "../source";
+import { dark, light } from "../styles/code-themes.mjs";
+
+const name = repository.split("/").pop();
+const lines = repository === "" ? ["./install.sh"] : [`git clone ${repository}`, `cd ${name}`, "./install.sh"];
+---
+
+<Code code={lines.join("\n")} lang="sh" themes={{ light, dark }} defaultColor={false} />

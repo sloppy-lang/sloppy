@@ -1,0 +1,55 @@
+type A = { a: int }
+type B = { b: int }
+
+fn fa(): Result<int, A> { return Ok(1) }
+fn fb(): Result<int, B> { return Ok(1) }
+fn run<T, E>(f: mutable fn(): Result<T, E>): Result<T, E> { return f() }
+fn take(f: fn(): Result<int, A>): bool { return f() is Ok(_) }
+
+fn main() {
+  let a = run(() => { // error: this closure's result
+    let _ = try fa()
+  })
+  let b = run(() => 5) // error: this closure's result
+  let c: Result<int, A> = run(() => {
+    let _ = try fa()
+    return 5 // error: this return
+  })
+  // A declared error type isn't worked out, so it still has to be enough.
+  let d = take(() => {
+    let p = try fa()
+    let q = try fb() // error: this `try` can return `B`, but this closure only declares `A`
+    return Ok(p + q)
+  })
+  print("${debug(a)}${debug(b)}${debug(c)}${d}")
+}
+
+// A block after a call with no `=>` has nothing saying it's a closure, so what would leave it is refused.
+fn twiceDo(f: mutable fn()) {
+  f()
+  f()
+}
+
+fn bare(): Result<int, A> {
+  twiceDo() {
+    return // error: a block after a call is a closure, so `return` here would leave only the block
+  }
+  twiceDo() {
+    let _ = try fa() // error: Pass it inside the brackets as `() => { ... }`, where `try` leaves it: `twiceDo(f: () => { ... })`.
+  }
+  twiceDo() {
+    if true {
+      return // error: so `return` here would leave only the block
+    }
+  }
+  twiceDo(f: () => {
+    return // inside the brackets, it leaves the closure
+  })
+  twiceDo() {
+    let inner = () => {
+      return // a closure inside one has its own
+    }
+    inner()
+  }
+  return Ok(1)
+}

@@ -1,0 +1,4 @@
+<!-- wrong: non-word: a letter -->
+<root>
+  <non-word>-a-</non-word>
+</root>

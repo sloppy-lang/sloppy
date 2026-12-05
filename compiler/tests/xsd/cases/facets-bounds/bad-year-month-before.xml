@@ -1,0 +1,4 @@
+<!-- wrong: year-month: the month before the first one -->
+<root>
+  <year-month>2025-12</year-month>
+</root>

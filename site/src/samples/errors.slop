@@ -1,0 +1,14 @@
+fn parseAge(text: string): Result<int> {
+  let age = text.toInt() else { return Err(Error("`${text}` isn't a number")) }
+  if age < 0 { return Err(Error("too young")) }
+  return Ok(age)
+}
+
+fn main() {
+  for text in ["41", "x", "-3"] {
+    match parseAge(text) {
+      Ok(age) => print("${age}")
+      Err(e) => print(e.message())
+    }
+  }
+}

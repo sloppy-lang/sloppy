@@ -1,0 +1,4 @@
+<!-- wrong: nested-stars: 48 a and no b at the end: a matcher that backtracks tries every way to split the a into groups before it says no -->
+<root>
+  <nested-stars>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</nested-stars>
+</root>

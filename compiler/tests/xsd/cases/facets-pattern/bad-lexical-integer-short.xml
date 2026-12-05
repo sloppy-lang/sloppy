@@ -1,0 +1,4 @@
+<!-- wrong: lexical-integer: 7 is an integer, and the pattern wants it written with three digits -->
+<root>
+  <lexical-integer>7</lexical-integer>
+</root>

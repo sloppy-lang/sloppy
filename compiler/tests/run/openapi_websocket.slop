@@ -1,0 +1,53 @@
+// A WebSocket in a document: a `101`, with what goes each way, and what it can fail with, which is only what it can before it's opened.
+import std/http
+import std/openapi
+
+type Note: Marshal = { text: string }
+type Say: Marshal = { words: string }
+type RoomPath: Marshal = { room: string }
+type Refused: http.HttpError = { why: string }
+fn Refused.status(self): http.Status { return .Forbidden }
+fn Refused.code(self): string { return "refused" }
+
+fn says(doc: string, part: string): string { return if doc.contains(part) { "yes" } else { "no" } }
+
+fn between(doc: string, from: string, to: string): string {
+  let start = doc.indexOf(from) ?? panic("no ${from}")
+  let rest = doc.slice(start)
+  return rest.slice(0, to: rest.indexOf(to) ?? rest.length)
+}
+
+fn main() {
+  let api = http.api()
+    .get("/plain", _ => Ok("x"))
+    .webSocket("/raw", (req, socket) => Ok()).about(summary: "Text")
+    .group("Rooms", prefix: "/rooms") { g => g
+      .guard(_ => Err(Refused { why: "no" }))
+      .webSocket<In = Say, Out = Note, Path = RoomPath>("/:room", (req, socket) => Ok())
+    }
+  let doc = openapi.document(api, title: "T", version: "1")
+
+  // One with nothing said is text both ways. It's a 101, and not the 204 that what it runs on would have it.
+  let raw = between(doc, `"/raw"`, `"/rooms/{room}"`)
+  print(says(raw, `"101"`)) // expect: yes
+  print(says(raw, `"204"`)) // expect: no
+  print(says(raw, `"toServer"`)) // expect: yes
+  print(says(raw, `"fromServer"`)) // expect: yes
+  print(says(raw, `"type": "string"`)) // expect: yes
+  print(says(raw, `"summary": "Text"`)) // expect: yes
+
+  // One that says has both its types, as a generator would want them.
+  let room = between(doc, `"/rooms/{room}"`, `"components"`)
+  print(says(room, `"101"`)) // expect: yes
+  print(says(doc, `"Note": {`)) // expect: yes
+  print(says(doc, `"Say": {`)) // expect: yes
+  print(says(doc, "A WebSocket, whose messages are")) // expect: yes
+  print(says(room, `"operationId": "getRoomsByRoom"`)) // expect: yes
+
+  // What's refused before it opens is said, as a problem as usual.
+  print(says(room, `"403"`)) // expect: yes
+  print(says(room, `"400"`)) // expect: yes
+
+  // Others are as they were.
+  print(says(between(doc, `"/plain"`, `"/raw"`), `"application/json"`)) // expect: yes
+}

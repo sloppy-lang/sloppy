@@ -1,0 +1,4 @@
+<!-- wrong: literal-anchors: abc alone: a circumflex and a dollar sign are ordinary characters in XML Schema, so the value needs them -->
+<root>
+  <literal-anchors>abc</literal-anchors>
+</root>

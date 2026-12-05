@@ -1,0 +1,92 @@
+import std/collections { Map }
+import std/sql { Db }
+
+// JSON in queries: what's bound to a column of it, and what the JSON a query builds has to fit.
+schema {
+  create table docs (id bigint primary key, meta jsonb not null, other jsonb not null, name text not null, loose jsonb not null, kept jsonb not null);
+}
+
+type Meta: Marshal = { tags: List<string> }
+// A type needn't say `Marshal` to be read from JSON, as for `json.decode`, but what it's made of has to be able to.
+type Plain = { tags: List<string> }
+type NotOnTheWire = { tags: List<string>, onDone: fn(): void }
+column docs.meta: Meta
+column docs.other: Plain
+// Only read, so only decoding is asked; and written by a query, so both are.
+column docs.loose: NotOnTheWire // error `NotOnTheWire`: column docs.loose: `onDone` is a function, so `NotOnTheWire` can't be decoded
+type WrittenHook = { tags: List<string>, onDone: fn(): void }
+column docs.kept: WrittenHook // error `WrittenHook`: column docs.kept: `onDone` is a function, so `WrittenHook` can't be encoded or decoded
+column docs.name: Meta // error: `Meta` has to be a type of one value
+
+type Item = { title: string }
+type Strings = { items: List<string> }
+type Required = { items: List<Item> }
+type Extra = { items: List<Lacking> }
+type Lacking = { title: string, more: int }
+type Pairs = { pair: (int, string) }
+type Keyed = { byName: Map<int, string> }
+type Bare = { color: string }
+type Pivot = { attrs: Bare }
+type Hook = { color: string, run: fn(): void }
+type BadPivot = { attrs: Hook }
+type Named = { name: Meta }
+
+fn itemsOf(db: Db) {
+  return db.sql<Strings> { select coalesce(json_agg(json_build_object('title', d.name)), '[]') as items from docs d } // error `items`: `items[]` is an object, but `string` isn't a record type
+}
+
+fn nullable(db: Db) {
+  return db.sql<Required> { select coalesce(json_agg(json_build_object('title', null::text)), '[]') as items from docs d } // error `items`: `items[].title` can be NULL, but `Item.title` is `string`
+}
+
+fn itemNull(db: Db) {
+  return db.sql<Required> { select coalesce(json_agg(null::json), '[]') as items from docs d } // error `items`: an item of `items` can be NULL, but where it's going is `List<Item>`
+}
+
+fn missing(db: Db) {
+  return db.sql<Extra> { select coalesce(json_agg(json_build_object('title', d.name)), '[]') as items from docs d } // error `items`: `Lacking.more` has nothing in `items[]`
+}
+
+fn extra(db: Db) {
+  return db.sql<Required> { select coalesce(json_agg(json_build_object('title', d.name, 'more', 1)), '[]') as items from docs d } // error `items`: `items[].more` has nowhere to go: `Item` has no field `more`
+}
+
+fn tupleItem(db: Db) {
+  return db.sql<Pairs> { select json_build_array(d.id, null::text) as pair from docs d } // error `pair`: `pair[1]` can be NULL, but where it's going is `string`
+}
+
+fn tupleSize(db: Db) {
+  return db.sql<Pairs> { select json_build_array(d.id, d.name, 1) as pair from docs d } // error `pair`: `pair` is `(int, string, i32)` here, but where it's going is `(int, string)`
+}
+
+fn mapKeys(db: Db) {
+  return db.sql<Keyed> { select coalesce(json_object_agg(d.name, d.name), '{}') as by_name from docs d } // error `by_name`: `by_name` is `Map<string, string>` here
+}
+
+// The code made for a query that reads it says nothing more.
+fn readsLoose(db: Db) {
+  return db.sql { select loose from docs }
+}
+
+fn pivot(db: Db) {
+  return db.sql<Pivot> { select json_object_agg(d.name, d.name) as attrs from docs d group by d.id }
+}
+
+fn pivotNotOnTheWire(db: Db) {
+  return db.sql<BadPivot> { select json_object_agg(d.name, d.name) as attrs from docs d group by d.id } // error `attrs`: the column `attrs`: `run` is a function, so `Hook` can't be decoded
+}
+
+// The code made for a query that writes it says nothing more.
+fn writesKept(db: Db, kept: WrittenHook) {
+  let _ = db.sql { update docs set kept = ${kept} where id = 1 }
+}
+
+fn notJson(db: Db) {
+  return db.sql<Named> { select d.id as name from docs d } // error `name`: the column `name` is `int`, but `Named.name` is `Meta`
+}
+
+fn sameField(db: Db) {
+  return db.sql { select json_build_object('made_at', 1, 'madeAt', 2) as j, d.id from docs d } // error `j`: `made_at` and `madeAt` in `j` are both the field `madeAt`
+}
+
+fn main() {}

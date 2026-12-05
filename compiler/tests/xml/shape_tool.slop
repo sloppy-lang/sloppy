@@ -1,0 +1,199 @@
+// `xml.shape` on what it wasn't written for, and on a lot of it, for tests/xml/shape.sh.
+//
+//   shape_tool fuzz COUNT SEED FILE...   the files cut, flipped and spliced COUNT times, each read through every shape, whole and a piece at a time
+//   shape_tool typed PATH                a bucket listing read whole into records, as tests/xml/speed.slop makes one
+//   shape_tool stream PATH               the same listing read a piece at a time, a record at a time
+//
+// Nothing may panic. What a shape reads has to be written and read back as the same value, and records read a piece at a time have to be the ones the
+// whole document gives. The last two say what they found and the most memory the process ever held.
+import std/xml
+import std/time { Instant }
+import std/collections { Map }
+import std/fs
+
+type Owner = { id: string, displayName: string }
+type Storage = { tier: int, name: string }
+type Object = { key: string, lastModified: Instant, etag: string, size: int, storageClass: Storage, owner: Owner? }
+type Listing = { name: string?, contents: List<Object>, folders: List<string> }
+
+let owner = xml.shape<Owner>(casing: .PascalCase, at: [xml.field(@.id, "ID")])
+let storage = xml.shape<Storage>(at: [xml.field(@.tier, "@tier"), xml.field(@.name, ".")])
+let object = xml.shape<Object>(root: "Contents", casing: .PascalCase, at: [xml.field(@.etag, "ETag")], using: [owner, storage])
+let listing = xml.shape<Listing>(root: "ListBucketResult", casing: .PascalCase, using: [object], at: [xml.field(@.folders, "CommonPrefixes/Prefix")])
+
+type Link = { href: string, rel: string? }
+type Words = { kind: string?, text: string }
+type Post = { title: Words, links: List<Link>, updated: Instant?, creator: string?, subjects: List<string>, summary: Words? }
+type Feed = { lang: string?, title: Words?, links: List<Link>, author: string?, posts: List<Post>, rest: Map<string, string> }
+
+let link = xml.shape<Link>(attributes: true)
+let words = xml.shape<Words>(at: [xml.field(@.kind, "@type"), xml.field(@.text, ".")])
+let post = xml.shape<Post>(root: "entry", using: [link, words], at: [
+  xml.field(@.links, "link"),
+  xml.field(@.creator, "{http://purl.org/dc/elements/1.1/}creator"),
+  xml.field(@.subjects, "{http://purl.org/dc/elements/1.1/}subject"),
+])
+let feed = xml.shape<Feed>(
+  root: "feed",
+  namespace: Some("http://www.w3.org/2005/Atom"),
+  namespaces: [xml.Namespace { prefix: "dc", uri: "http://purl.org/dc/elements/1.1/" }],
+  using: [post, link, words],
+  at: [xml.field(@.lang, "@{http://www.w3.org/XML/1998/namespace}lang"), xml.field(@.links, "link"), xml.field(@.author, "author/name"), xml.field(@.posts, "entry"), xml.field(@.rest, "@*")],
+)
+
+type Figure =
+  | Rect { width: int, height: int, fill: string? }
+  | Path { d: string }
+  | G { transform: string?, figures: List<Figure> }
+  | Circle { cx: int, cy: int, r: int }
+  | Title(string)
+type Drawing = { width: int?, viewBox: string?, figures: List<Figure> }
+
+let figure = xml.shape<Figure>(casing: .CamelCase, attributes: true, at: [xml.field(@.figures, ".")])
+let drawing = xml.shape<Drawing>(root: "svg", attributes: true, using: [figure], at: [xml.field(@.figures, ".")])
+
+type Reason = { lang: string?, text: string }
+type Envelope = { transaction: int?, code: string, reasons: List<Reason>, note: string? }
+
+let envelope = xml.shape<Envelope>(using: [xml.shape<Reason>(at: [xml.field(@.lang, "@lang"), xml.field(@.text, ".")])], at: [
+  xml.field(@.transaction, "Header/Transaction"),
+  xml.field(@.code, "Body/Fault/Code/Value"),
+  xml.field(@.reasons, "Body/Fault/Reason/Text"),
+  xml.field(@.note, "Body/Fault/Detail/note"),
+])
+
+mutable type Dice = { var state: int }
+
+fn Dice.below(self, limit: int): int {
+  self.state = (self.state *% 6364136223846793005 +% 1442695040888963407)
+  return ((self.state >> 33) & 0x7FFFFFFF) % limit
+}
+
+let TOKENS = ["<", ">", "&", "\"", "'", "/", "=", " ", "]]>", "<!--", "-->", "<![CDATA[", "<?", "?>", "&#x0;", "&amp;", "xmlns=\"urn:a\"", "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:nil=\"true\"", "<Size>", "</Size>", "<Contents>", "</Contents>", "<entry>", "<rect width=\"1\" height=\"x\"/>", "<g>", "</g>", "9999999999999999999999", "-", "\u{FEFF}", "é"]
+
+fn mutated(seeds: List<Bytes>, dice: Dice): Bytes {
+  var data = seeds[dice.below(seeds.length)]
+  for _ in 0..=dice.below(3) {
+    let n = data.length
+    if n == 0 { return data }
+    let at = dice.below(n)
+    let span = (1 + dice.below(40)).min(n - at)
+    data = match dice.below(7) {
+      0 => data.slice(0, to: at)
+      1 => Bytes.join([data.slice(0, to: at), Bytes.new([data.at(at) ^ (1 << dice.below(8))]), data.slice(at + 1)])
+      2 => Bytes.join([data.slice(0, to: at), data.slice(at + span)])
+      3 => Bytes.join([data.slice(0, to: at + span), data.slice(at)])
+      4 => Bytes.join([data.slice(0, to: at), TOKENS[dice.below(TOKENS.length)].toBytes(), data.slice(at)])
+      5 => {
+        let other = seeds[dice.below(seeds.length)]
+        Bytes.join([data.slice(0, to: at), other.slice(dice.below(other.length + 1))])
+      }
+      _ => Bytes.join([data.slice(0, to: at), Bytes.new([dice.below(256)]), data.slice(at + 1)])
+    }
+  }
+  return data
+}
+
+// Reads `data` through a shape. What's read is written and read back, which has to give the same value. 1 if it was read, 0 if it was refused.
+fn through<T>(shape: xml.Shape<T>, data: Bytes): Result<int> {
+  let value = shape.decodeBytes(data) else problem {
+    if "${problem}".isEmpty() { return Err(Error("a refusal that says nothing")) }
+    return Ok(0)
+  }
+  let written = shape.encode(value) else e { return Err(Error("what was read can't be written: ${e.message()}")) }
+  let again = shape.decode(written) else e { return Err(Error("what was written can't be read: ${e}\n${written}")) }
+  if again != value { return Err(Error("what was written reads as something else:\n${written}")) }
+  return Ok(1)
+}
+
+// The listing's records a piece at a time, in pieces of sizes the dice pick, which have to be the records the whole document gives if it gives any.
+fn streamed(data: Bytes, dice: Dice): Result<int> {
+  let decoder = object.decoder("ListBucketResult/Contents")
+  let out = MutList.empty<Object>()
+  var failed = false
+  var at = 0
+  while at < data.length && !failed {
+    let to = (at + 1 + dice.below(200)).min(data.length)
+    if let found = decoder.add(data.slice(at, to: to)) {
+      for item in found { out.push(item) }
+    } else {
+      failed = true
+    }
+    at = to
+  }
+  if !failed {
+    if let found = decoder.finish() {
+      for item in found { out.push(item) }
+    } else {
+      failed = true
+    }
+  }
+  let whole = listing.decodeBytes(data) else { return Ok(0) }
+  if failed { return Err(Error("the whole document is read, and its records a piece at a time aren't")) }
+  if whole.contents != out.freeze() { return Err(Error("a piece at a time gives other records than the whole document")) }
+  return Ok(1)
+}
+
+fn fuzz(count: int, seed: int, paths: List<string>): Result<void> {
+  let seeds = MutList.empty<Bytes>()
+  for path in paths { seeds.push(try fs.readBytes(path)) }
+  let from = seeds.freeze()
+  let dice = Dice { state: seed }
+  var read = 0
+  for i in 0..count {
+    let data = mutated(from, dice)
+    var found = try through(listing, data).context("input ${i} of seed ${seed}, as a listing")
+    found += try through(feed, data).context("input ${i} of seed ${seed}, as a feed")
+    found += try through(drawing, data).context("input ${i} of seed ${seed}, as a drawing")
+    found += try through(envelope, data).context("input ${i} of seed ${seed}, as an envelope")
+    found += try through(figure, data).context("input ${i} of seed ${seed}, as a figure")
+    let _ = try streamed(data, dice).context("input ${i} of seed ${seed}")
+    if found > 0 { read += 1 }
+  }
+  print("${count} documents, ${read} of them read by a shape, each written and read back the same")
+  return Ok()
+}
+
+// The most memory this process has held, in kilobytes, as the kernel counts it.
+fn peak(): int {
+  let status = fs.readText("/proc/self/status") ?? ""
+  for line in status.lines() {
+    if line.startsWith("VmHWM:") { return line.replace("VmHWM:", "").replace("kB", "").trim().toInt() ?? 0 }
+  }
+  return 0
+}
+
+fn main(args: List<string>): Result<void> {
+  let mode = args.first() ?? ""
+  let path = args.get(1) ?? ""
+  if mode == "fuzz" { return fuzz(path.toInt() ?? 1000, (args.get(2) ?? "").toInt() ?? 1, args.drop(3)) }
+  if mode == "typed" {
+    let read = listing.decodeBytes(try fs.readBytes(path), maxBytes: 1 << 40) else e { return Err(Error("${e}")) }
+    var bytes = 0
+    for entry in read.contents { bytes = (bytes + entry.size) % 1000000007 }
+    print("${read.contents.length} entries, sizes summing to ${bytes}, and at most ${peak() / 1024} MB held")
+    return Ok()
+  }
+  if mode != "stream" { return Err(Error("usage: shape_tool fuzz COUNT SEED FILE... | typed PATH | stream PATH")) }
+  let size = try fs.size(path)
+  let decoder = object.decoder("ListBucketResult/Contents")
+  var at = 0
+  var entries = 0
+  var bytes = 0
+  while at < size {
+    let piece = try fs.readAt(path, at, 262144)
+    at += piece.length
+    let found = decoder.add(piece) else e { return Err(Error("${e}")) }
+    for entry in found {
+      entries += 1
+      bytes = (bytes + entry.size) % 1000000007
+    }
+  }
+  let last = decoder.finish() else e { return Err(Error("${e}")) }
+  for entry in last {
+    entries += 1
+    bytes = (bytes + entry.size) % 1000000007
+  }
+  print("${entries} entries, sizes summing to ${bytes}, and at most ${peak() / 1024} MB held")
+  return Ok()
+}

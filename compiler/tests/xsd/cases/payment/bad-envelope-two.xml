@@ -1,0 +1,84 @@
+<!-- wrong: the Envlp of the first SplmtryData holds two elements, and it takes one -->
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03">
+  <CstmrCdtTrfInitn>
+    <GrpHdr>
+      <MsgId>MSG-20260314-001</MsgId>
+      <CreDtTm>2026-03-14T09:30:47</CreDtTm>
+      <NbOfTxs>1</NbOfTxs>
+      <InitgPty>
+        <Nm>Example Trading AS</Nm>
+      </InitgPty>
+    </GrpHdr>
+    <PmtInf>
+      <PmtInfId>PMT-20260314-001</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <ReqdExctnDt>2026-03-16</ReqdExctnDt>
+      <Dbtr>
+        <Nm>Example Trading AS</Nm>
+      </Dbtr>
+      <DbtrAcct>
+        <Id>
+          <IBAN>NO9386011117947</IBAN>
+        </Id>
+      </DbtrAcct>
+      <DbtrAgt>
+        <FinInstnId>
+          <BIC>EXMPNO22</BIC>
+        </FinInstnId>
+      </DbtrAgt>
+      <CdtTrfTxInf>
+        <PmtId>
+          <EndToEndId>E2E-2026-0001</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="NOK">1250.00</InstdAmt>
+        </Amt>
+        <SplmtryData>
+          <PlcAndNm>/Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf</PlcAndNm>
+          <Envlp>
+            <tax:Withholding xmlns:tax="urn:example:withholding" rate="15">
+              <tax:Authority>Example tax office</tax:Authority>
+            </tax:Withholding>
+            <tax:Withholding xmlns:tax="urn:example:withholding"/>
+          </Envlp>
+        </SplmtryData>
+        <SplmtryData>
+          <Envlp>
+            <Document>
+              <CstmrCdtTrfInitn>
+                <GrpHdr>
+                  <MsgId>NESTED-1</MsgId>
+                  <CreDtTm>2026-03-14T00:00:00Z</CreDtTm>
+                  <NbOfTxs>000000000000001</NbOfTxs>
+                  <InitgPty/>
+                </GrpHdr>
+                <PmtInf>
+                  <PmtInfId>NESTED-1</PmtInfId>
+                  <PmtMtd>CHK</PmtMtd>
+                  <ReqdExctnDt>2026-03-16</ReqdExctnDt>
+                  <Dbtr/>
+                  <DbtrAcct>
+                    <Id>
+                      <IBAN>GB29abcd60161331926819</IBAN>
+                    </Id>
+                  </DbtrAcct>
+                  <DbtrAgt>
+                    <FinInstnId/>
+                  </DbtrAgt>
+                  <CdtTrfTxInf>
+                    <PmtId>
+                      <EndToEndId>x</EndToEndId>
+                    </PmtId>
+                    <Amt>
+                      <InstdAmt Ccy="JPY">0</InstdAmt>
+                    </Amt>
+                  </CdtTrfTxInf>
+                </PmtInf>
+              </CstmrCdtTrfInitn>
+            </Document>
+          </Envlp>
+        </SplmtryData>
+      </CdtTrfTxInf>
+    </PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>

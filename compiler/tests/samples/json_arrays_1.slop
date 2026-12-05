@@ -1,0 +1,22 @@
+import std/http
+import std/sql { Pool, Db }
+
+schema sqlite {
+  create table orders (id integer primary key, total integer not null) strict;
+}
+
+type Stored = { id: int, total: int }
+type Order: Marshal = { orderId: int, totalCents: int }
+
+fn main(): Result<void> {
+  let pool = Pool.new(() => Db.open("shop.db"), max: 8)
+  return http.api()
+    .jsonArray<Item = Order>("/orders", (req, out) => pool.use(db => {
+      let rows = try db.sql<Stored> { select id, total from orders order by id }.stream(fetch: 500)
+      defer rows.close()
+      let orders = rows.map(row => Order { orderId: row.id, totalCents: row.total })
+      while let order = try orders.next() { out.send(order) }
+      return Ok()
+    }), encodings: [http.gzip()])
+    .listen("127.0.0.1", 8080)
+}

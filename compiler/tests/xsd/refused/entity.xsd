@@ -1,0 +1,8 @@
+<!-- Refused: xs:ENTITY needs the unparsed entities of a DTD, which are not read. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="picture">
+    <xs:complexType>
+      <xs:attribute name="source" type="xs:ENTITY" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

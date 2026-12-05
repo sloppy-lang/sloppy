@@ -1,0 +1,14 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:a" xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c" elementFormDefault="qualified">
+  <!-- This imports b and c, and b imports c as well. -->
+  <xs:import namespace="urn:example:b" schemaLocation="b.xsd"/>
+  <xs:import namespace="urn:example:c" schemaLocation="deep/c.xsd"/>
+  <xs:element name="report">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="b:section" maxOccurs="unbounded"/>
+        <xs:element ref="c:stamp"/>
+        <xs:element name="pages" type="c:Count"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

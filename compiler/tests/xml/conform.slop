@@ -1,0 +1,237 @@
+// `import std/xml` against documents from outside the program:
+//
+//   conform cases tests/xml/conformance.tsv    what each case comes to, a line each, for comparing with conformance.expect
+//   conform dump FILE...                       the same line for each file
+//   conform fuzz COUNT SEED FILE...            the cases and files cut, flipped and spliced COUNT times
+//
+// Every document is read whole and a piece at a time, which has to come to the same thing, down to the line and column of what's wrong. One that's read is
+// written and read again, which has to give the same tree.
+import std/format
+import std/xml
+import std/fs
+
+fn unescaped(text: string): Bytes {
+  let out = MutList.empty<int>()
+  var at = 0
+  while at < text.length {
+    let b = text.byteAt(at)
+    if b != 0x5C {
+      out.push(b)
+      at += 1
+      continue
+    }
+    let e = text.byteAt(at + 1)
+    if e == 0x78 {
+      out.push(digit(text.byteAt(at + 2)) * 16 + digit(text.byteAt(at + 3)))
+      at += 4
+      continue
+    }
+    out.push(if e == 0x6E { 0x0A } else if e == 0x72 { 0x0D } else if e == 0x74 { 0x09 } else { e })
+    at += 2
+  }
+  return Bytes.new(out.freeze())
+}
+
+fn digit(b: int): int { return if b <= 0x39 { b - 0x30 } else { b - 0x41 + 10 } }
+
+fn quoted(text: string): string { return "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\"" }
+
+fn clark(name: xml.Name): string { return if name.namespace.isEmpty() { name.local } else { "{${name.namespace}}${name.local}" } }
+
+// A tree on one line. With `full`, prefixes, declarations, comments and instructions are in it too.
+fn shape(element: xml.Element, full: bool, out: MutList<string>) {
+  out.push("(${opening(element.name, element.attributes, element.namespaces, full)}")
+  for node in element.children { outside(node, full, out) }
+  out.push(")")
+}
+
+fn opening(name: xml.Name, attributes: List<xml.Attribute>, namespaces: List<xml.Namespace>, full: bool): string {
+  let out = MutList.empty<string>()
+  out.push(if full { "${name}=${clark(name)}" } else { clark(name) })
+  if full {
+    for n in namespaces { out.push(" xmlns:${n.prefix}=${quoted(n.uri)}") }
+  }
+  for a in attributes { out.push(" @${if full { "${a.name}=" } else { "" }}${clark(a.name)}=${quoted(a.value)}") }
+  return out.join("")
+}
+
+fn outside(node: xml.Node, full: bool, out: MutList<string>) {
+  match node {
+    xml.Node.Element(child) => {
+      out.push(" ")
+      shape(child, full, out)
+    }
+    xml.Node.Text(text) => out.push(" ${quoted(text)}")
+    xml.Node.Comment(text) => out.push(" !${quoted(text)}")
+    xml.Node.Instruction { target, data } => out.push(" ?${target} ${quoted(data)}")
+  }
+}
+
+fn whole(data: Bytes, full: bool): Result<(xml.Document, string), format.Invalid | format.TooLarge> {
+  let doc = try xml.parseBytes(data, comments: full, instructions: full)
+  let out = MutList.empty<string>()
+  for node in doc.before { outside(node, full, out) }
+  if !doc.before.isEmpty() { out.push(" ") }
+  shape(doc.root, full, out)
+  for node in doc.after { outside(node, full, out) }
+  return Ok((doc, out.join("")))
+}
+
+mutable type Dice = { var state: int }
+
+fn Dice.below(self, limit: int): int {
+  self.state = (self.state * 1103515245 + 12345) % 2147483648
+  return (self.state / 65536) % limit
+}
+
+// The same line from events, with the document cut into pieces of `size` bytes, or of sizes the dice pick.
+fn pieces(data: Bytes, full: bool, size: int, dice: Dice): Result<string, format.Invalid | format.TooLarge> {
+  let reader = xml.reader(comments: full, instructions: full)
+  let out = MutList.empty<string>()
+  let texts = MutList.empty<string>()
+  var at = 0
+  var finished = false
+  while !finished {
+    var events: List<xml.Event> = []
+    if at < data.length {
+      let to = (at + (if size > 0 { size } else { 1 + dice.below(if dice.below(4) == 0 { 400 } else { 9 }) })).min(data.length)
+      events = try reader.add(data.slice(at, to: to))
+      at = to
+    } else {
+      events = try reader.finish()
+      finished = true
+    }
+    for event in events {
+      if !(event is .Text(_)) && !texts.isEmpty() {
+        out.push(" ${quoted(texts.join(""))}")
+        texts.clear()
+      }
+      match event {
+        xml.Event.Start { name, attributes, namespaces } => out.push("${if out.isEmpty() { "" } else { " " }}(${opening(name, attributes, namespaces, full)}")
+        xml.Event.End { .. } => out.push(")")
+        xml.Event.Text(text) => texts.push(text)
+        xml.Event.Comment(text) => out.push(" !${quoted(text)}")
+        xml.Event.Instruction { target, data } => out.push(" ?${target} ${quoted(data)}")
+      }
+    }
+  }
+  return Ok(out.join(""))
+}
+
+// What a document comes to, having checked that it comes to that every way it's read. An `Err` is a disagreement, which is a bug.
+fn verdict(data: Bytes, dice: Dice, full: bool): Result<string> {
+  let read = whole(data, full)
+  let said = match read {
+    Ok(found) => "ok ${found[1]}"
+    Err(problem) => "${problem}"
+  }
+  for size in [1, 7, 0] {
+    let again = match pieces(data, full, size, dice) {
+      Ok(line) => "ok ${line}"
+      Err(problem) => "${problem}"
+    }
+    if again != said { return Err(Error("read whole it's\n  ${said}\nand in pieces of ${size} it's\n  ${again}")) }
+  }
+  if let Ok(found) = read {
+    for indent in [0, 2] {
+      let written = xml.write(found[0], indent: indent) else e { return Err(Error("it was read as\n  ${said}\nand can't be written: ${e}")) }
+      let back = xml.parse(written, comments: full, instructions: full) else e { return Err(Error("it was written as\n  ${written}\nwhich can't be read: ${e}")) }
+      if indent == 0 && back != found[0] { return Err(Error("it was written as\n  ${written}\nwhich is another tree")) }
+    }
+  }
+  return Ok(said)
+}
+
+type Case = { kind: string, name: string, data: Bytes }
+
+fn casesIn(path: string): Result<List<Case>> {
+  let out = MutList.empty<Case>()
+  for line in (try fs.readText(path)).lines() {
+    if line.startsWith("#") || line.isEmpty() { continue }
+    let cells = line.split("\t")
+    if cells.length < 4 { return Err(Error("${path} has a line that isn't a case: ${line}")) }
+    out.push(Case { kind: cells[0], name: cells[1], data: unescaped(cells[3]) })
+  }
+  return Ok(out.freeze())
+}
+
+fn cases(path: string): Result<void> {
+  let dice = Dice { state: 1 }
+  var wrong = 0
+  for c in try casesIn(path) {
+    let said = verdict(c.data, dice, full: false) else e {
+      print("${c.name}: DISAGREES: ${e}")
+      wrong += 1
+      continue
+    }
+    if said.startsWith("ok ") != (c.kind == "wf") {
+      print("${c.name}: WRONG, as it's `${c.kind}`: ${said}")
+      wrong += 1
+      continue
+    }
+    print("${c.name}: ${said}")
+  }
+  if wrong > 0 { return Err(Error("${wrong} cases went wrong")) }
+  return Ok()
+}
+
+let TOKENS = ["<", ">", "&", "\"", "'", "/", "=", " ", "]]>", "<!--", "-->", "<![CDATA[", "<?", "?>", "&#x0;", "&amp;", "&#65;", "xmlns:a=\"urn:a\"", "a:", "<a>", "</a>", "<!DOCTYPE a [", "]>", "\r", "\u{FEFF}", "\u{FFFF}", "é"]
+
+fn mutated(seeds: List<Bytes>, dice: Dice): Bytes {
+  var data = seeds[dice.below(seeds.length)]
+  for _ in 0..=dice.below(3) {
+    let n = data.length
+    if n == 0 { return data }
+    let at = dice.below(n)
+    let span = (1 + dice.below(12)).min(n - at)
+    data = match dice.below(7) {
+      0 => data.slice(0, to: at)
+      1 => Bytes.join([data.slice(0, to: at), Bytes.new([data.at(at) ^ (1 << dice.below(8))]), data.slice(at + 1)])
+      2 => Bytes.join([data.slice(0, to: at), data.slice(at + span)])
+      3 => Bytes.join([data.slice(0, to: at + span), data.slice(at)])
+      4 => Bytes.join([data.slice(0, to: at), TOKENS[dice.below(TOKENS.length)].toBytes(), data.slice(at)])
+      5 => {
+        let other = seeds[dice.below(seeds.length)]
+        Bytes.join([data.slice(0, to: at), other.slice(dice.below(other.length + 1))])
+      }
+      _ => Bytes.join([data.slice(0, to: at), Bytes.new([dice.below(256)]), data.slice(at + 1)])
+    }
+  }
+  return data
+}
+
+fn fuzz(count: int, seed: int, paths: List<string>): Result<void> {
+  let seeds = MutList.empty<Bytes>()
+  for path in paths {
+    if path.endsWith(".tsv") {
+      for c in try casesIn(path) { seeds.push(c.data) }
+    } else {
+      // A whole document is picked as often as 25 cases, as there are few of them and a change to one more often leaves it well-formed.
+      let whole = try fs.readBytes(path)
+      for _ in 0..25 { seeds.push(whole) }
+    }
+  }
+  let from = seeds.freeze()
+  let dice = Dice { state: seed }
+  var read = 0
+  for i in 0..count {
+    let data = mutated(from, dice)
+    let said = verdict(data, dice, full: true) else e { return Err(Error("input ${i} of seed ${seed}, ${data.length} bytes: ${e}")) }
+    if said.startsWith("ok ") { read += 1 }
+  }
+  print("${count} documents, ${read} of them well-formed, each the same whole and in pieces")
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let mode = args.first() ?? ""
+  if mode == "cases" { return cases(args.get(1) ?? "") }
+  if mode == "fuzz" { return fuzz((args.get(1) ?? "").toInt() ?? 1000, (args.get(2) ?? "").toInt() ?? 1, args.drop(3)) }
+  if mode != "dump" { return Err(Error("usage: conform cases FILE | dump FILE... | fuzz COUNT SEED FILE...")) }
+  let dice = Dice { state: 1 }
+  for path in args.drop(1) {
+    let name = path.split("/").last() ?? path
+    print("${name}: ${try verdict(try fs.readBytes(path), dice, full: false).context(name)}")
+  }
+  return Ok()
+}

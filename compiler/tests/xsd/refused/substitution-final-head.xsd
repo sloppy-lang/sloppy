@@ -1,0 +1,5 @@
+<!-- Refused: An element whose type is derived from that of the head is in the substitution group of a head that has final="#all". -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="head" type="xs:string" final="#all"/>
+  <xs:element name="member" type="xs:token" substitutionGroup="head"/>
+</xs:schema>

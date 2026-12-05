@@ -1,0 +1,30 @@
+// More C that waits than the blocking pool starts with, and then a listing, which goes to the pool too. Once a job has waited 2 ms, the pool starts
+// threads for those waiting, up to as many as there are CPUs, so the listing doesn't wait for the C to be done. test.sh runs this with 5 such calls where there are 6 CPUs or more.
+import std/time { Now }
+import std/fs
+
+link "../run/support/blocking_helper.c"
+
+extern "../run/support/blocking_helper.h" {
+  blocking fn nap_ms(ms: int): int
+}
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+fn main(args: List<string>) {
+  let slow = (args.get(0) ?? "").toInt() ?? 5
+  let took: Channel<int> = Channel.bounded(1)
+  scope s {
+    for _ in 0..slow {
+      s.spawn(() => { let _ = nap_ms(600) })
+    }
+    s.spawn(() => {
+      sleep(Duration.millis(50))
+      let from = nowMs()
+      let _ = fs.list(".")
+      took.send(nowMs() - from)
+    })
+  }
+  let ms = took.recv() ?? -1
+  print(if ms >= 0 && ms < 300 { "ok a listing doesn't wait for ${slow} calls in C that take 600 ms" } else { "FAILED a listing waited ${ms} ms behind ${slow} calls in C" })
+}

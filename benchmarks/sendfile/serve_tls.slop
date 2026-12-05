@@ -1,0 +1,8 @@
+// serve.slop over TLS: serve_tls.slop DIR PORT CERT KEY. A program of its own, so the plain one doesn't link OpenSSL.
+import std/http
+
+fn main(args: List<string>) {
+  let port = args.get(1)?.toInt() ?? 0
+  let server = http.bind("127.0.0.1", port, tls: Some(http.tlsFiles(args[2], args[3]))).expect("binding")
+  http.app().static("/", args[0]).serve(server)
+}

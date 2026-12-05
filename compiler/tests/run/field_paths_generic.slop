@@ -1,0 +1,35 @@
+// A path goes into a generic type that a record holds, as `@Order.jobs.total`, and on into what it holds, as `@Order.jobs.items[2].name`,
+// since each step is checked against the type it's at. What's found in what it holds can still go under the path to it.
+// `field_paths_generic_root.slop` has paths that start at a generic type.
+import std/format { FieldPath }
+import std/json
+import std/collections { Map }
+
+type Job: Marshal = { name: string, tries: int }
+type Page<T>: Marshal = { items: List<T>, total: int, first: T?, extra: Box<T> }
+type Box<T>: Marshal = { value: T, label: string }
+type Tree<T>: Marshal = { value: T, left: Tree<T>?, right: Tree<T>? }
+type Shape<T>: Marshal = | Dot { at: T } | Line { from: T, to: T } | Empty
+type Order: Marshal = { id: int, jobs: Page<Job>, boxes: List<Box<int>>, tree: Tree<string>, shape: Shape<int>, pages: Map<string, Tree<int>>, nested: Box<Box<Job>> }
+
+fn fields<T>(path: FieldPath<Order, T>): string {
+  return format.problemAt(path, "bad", "no").render().fields.join(",")
+}
+
+fn main() {
+  print(fields(@Order.jobs.total)) // expect: jobs.total
+  print(fields(@Order.jobs.items[2])) // expect: jobs.items[2]
+  print(fields(@Order.jobs.items[2].name)) // expect: jobs.items[2].name
+  print(fields(@Order.jobs.first.tries)) // expect: jobs.first.tries
+  print(fields(@Order.jobs.extra.label)) // expect: jobs.extra.label
+  print(fields(@Order.jobs.extra.value.name)) // expect: jobs.extra.value.name
+  print(fields(@Order.nested.value.value.tries)) // expect: nested.value.value.tries
+  print(fields(@Order.boxes[1].value)) // expect: boxes[1].value
+  print(fields(@Order.tree.left.right.value)) // expect: tree.left.right.value
+  print(fields(@Order.shape.from)) // expect: shape.from
+  print(fields(@Order.pages["a"].value)) // expect: pages.a.value
+  print(fields(@Order.pages["a b"].left.value)) // expect: pages["a b"].left.value
+  print(format.problemAt(@Order.jobs.first, "bad", "no").render(pathForm: .Pointer).fields.join(",")) // expect: /jobs/first
+  let inJob = format.problemAt(@Job.tries, "too_many", "tried too often")
+  print(inJob.under(@Order.jobs.items[0]).render().fields.join(",")) // expect: jobs.items[0].tries
+}

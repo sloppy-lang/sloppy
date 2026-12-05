@@ -1,0 +1,4 @@
+<!-- wrong: ncname: empty -->
+<root xmlns:p="urn:example:p">
+  <ncname></ncname>
+</root>

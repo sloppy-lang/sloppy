@@ -1,0 +1,9 @@
+<!-- wrong: six pairs, and at most five are allowed -->
+<pairs>
+  <key>k</key><value>v</value>
+  <key>k</key><value>v</value>
+  <key>k</key><value>v</value>
+  <key>k</key><value>v</value>
+  <key>k</key><value>v</value>
+  <key>k</key><value>v</value>
+</pairs>

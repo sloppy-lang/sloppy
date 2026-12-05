@@ -1,0 +1,10 @@
+// A request's body is worked out when a handler asks for it, so it's a method.
+import std/http { Request }
+
+fn length(req: Request): int {
+  return req.body.length // error: `body` is a method, so it has to be called
+}
+
+fn main() {
+  print("${length(http.request("POST", "/", body: "hi"))}")
+}

@@ -1,0 +1,595 @@
+// `import std/toml`: each kind of value and what's refused about it, keys and tables and the ways TOML lets them be redefined or not, where a mistake is,
+// the limits, reading into a program's own types, writing, and settings from a `.toml` file. conform.slop runs toml-test's cases.
+import std/config
+import std/format { Casing, Redacted }
+import std/json
+import std/time
+import std/toml { Value }
+import std/collections { Map }
+import std/env
+import std/uuid { Uuid }
+import std/fs
+import std/tasks { catchPanic }
+
+fn read(text: string): Map<string, Value> { return toml.parse(text).expect("a document") }
+
+fn wrong(text: string): string {
+  return match toml.parse(text) {
+    Ok(_) => "read"
+    Err(e) => "${e}"
+  }
+}
+
+fn one(text: string): Value { return read("v = ${text}").get("v") ?? Value.Text("missing") }
+
+fn instant(text: string): Value { return Value.Instant(time.Instant.parse(text).expect("an instant")) }
+
+test "each kind of value" {
+  let doc = read(```
+    text = "a"
+    int = 1
+    float = 1.5
+    flag = true
+    instant = 1979-05-27T07:32:00Z
+    dateTime = 1979-05-27T07:32:00
+    date = 1979-05-27
+    time = 07:32:00
+    items = [1, "two", [3]]
+    fields = { a = 1 }
+    ```)
+  assert doc == Map.empty<string, Value>()
+    .put("text", Value.Text("a"))
+    .put("int", Value.Int(1))
+    .put("float", Value.Float(1.5))
+    .put("flag", Value.Flag(true))
+    .put("instant", instant("1979-05-27T07:32:00Z"))
+    .put("dateTime", Value.DateTime(time.PlainDateTime.of(1979, 5, 27, 7, 32).expect("a date-time")))
+    .put("date", Value.Date(time.PlainDate.of(1979, 5, 27).expect("a date")))
+    .put("time", Value.Time(time.PlainTime.of(7, 32).expect("a time")))
+    .put("items", Value.Items([Value.Int(1), Value.Text("two"), Value.Items([Value.Int(3)])]))
+    .put("fields", Value.Fields(Map.empty<string, Value>().put("a", Value.Int(1))))
+  assert read("") == Map.empty() && read("# nothing\n\n") == Map.empty()
+  assert read("\u{FEFF}a = 1\r\nb = 2\r\n") == Map.empty<string, Value>().put("a", Value.Int(1)).put("b", Value.Int(2))
+}
+
+test "integers: bases, underscores, signs, leading zeros and 64 bits" {
+  cases {
+    written                | want
+    "0"                    | "Int(0)"
+    "+0"                   | "Int(0)"
+    "-0"                   | "Int(0)"
+    "1_000"                | "Int(1000)"
+    "0xDEAD_beef"          | "Int(3735928559)"
+    "0o755"                | "Int(493)"
+    "0b1101"               | "Int(13)"
+    "0x00ff"               | "Int(255)"
+    "9223372036854775807"  | "Int(9223372036854775807)"
+    "-9223372036854775808" | "Int(-9223372036854775808)"
+    "0x7FFFFFFFFFFFFFFF"   | "Int(9223372036854775807)"
+    "9223372036854775808"  | "line 1, column 5: `9223372036854775808` is too big for an integer, which goes from -9223372036854775808 to 9223372036854775807"
+    "-9223372036854775809" | "line 1, column 5: `-9223372036854775809` is too big for an integer, which goes from -9223372036854775808 to 9223372036854775807"
+    "0x8000000000000000"   | "line 1, column 5: `0x8000000000000000` is too big for an integer, which goes up to 9223372036854775807"
+    "01"                   | "line 1, column 5: a number can't start with a 0, unless it's 0 or starts `0x`, `0o` or `0b`"
+    "-01"                  | "line 1, column 6: a number can't start with a 0, unless it's 0 or starts `0x`, `0o` or `0b`"
+    "1__0"                 | "line 1, column 6: an `_` in a number goes between two digits"
+    "1_"                   | "line 1, column 6: an `_` in a number goes between two digits"
+    "_1"                   | "line 1, column 5: a number starts with a digit, or a sign and a digit"
+    "+0x1"                 | "line 1, column 5: a hex, octal or binary number can't have a sign"
+    "0X1"                  | "line 1, column 6: a digit should be here"
+    "0o8"                  | "line 1, column 7: that isn't a digit in base 8"
+    "0x"                   | "line 1, column 7: a digit should be here"
+    "0x_1"                 | "line 1, column 7: an `_` in a number goes between two digits"
+  }
+  let got = match toml.parse("v = ${written}") {
+    Ok(doc) => debug(doc.get("v") ?? Value.Text("missing"))
+    Err(e) => "${e}"
+  }
+  assert got == want
+}
+
+test "floats" {
+  cases {
+    written   | want
+    "1.5"     | 1.5
+    "-0.0"    | -0.0
+    "1e3"     | 1000.0
+    "1E+3"    | 1000.0
+    "6.25e-2" | 0.0625
+    "1_0.2_5" | 10.25
+    "1e0_1"   | 1e1
+    "1e007"   | 1e7
+    "+1.5"    | 1.5
+  }
+  assert one(written) == Value.Float(want)
+}
+
+test "`inf` and `nan`" {
+  let inf = one("inf").asFloat() ?? 0.0
+  assert !inf.isFinite() && inf > 0.0 && (one("+inf").asFloat() ?? 0.0) == inf && (one("-inf").asFloat() ?? 0.0) == -inf
+  assert (one("nan").asFloat() ?? 0.0).isNaN() && (one("+nan").asFloat() ?? 0.0).isNaN() && (one("-nan").asFloat() ?? 0.0).isNaN()
+}
+
+test "what isn't a float" {
+  cases {
+    written    | why
+    "1."       | "line 1, column 7: a digit should be here"
+    ".5"       | "line 1, column 5: a number starts with a digit, or a sign and a digit"
+    "1.e5"     | "line 1, column 7: a digit should be here"
+    "1e"       | "line 1, column 7: a digit should be here"
+    "1e_5"     | "line 1, column 7: an `_` in a number goes between two digits"
+    "1_.5"     | "line 1, column 6: an `_` in a number goes between two digits"
+    "01.5"     | "line 1, column 5: a number can't start with a 0, unless it's 0 or starts `0x`, `0o` or `0b`"
+    "1.5.5"    | "line 1, column 8: a digit should be here"
+    "1e400"    | "line 1, column 5: `1e400` is too big for a float"
+    "Inf"      | "line 1, column 5: `Inf` isn't a value: text goes in quotes"
+    "NaN"      | "line 1, column 5: `NaN` isn't a value: text goes in quotes"
+    "infinity" | "line 1, column 5: `infinity` isn't a value: text goes in quotes"
+  }
+  assert wrong("v = ${written}") == why
+}
+
+test "strings, in each of the four kinds of quotes" {
+  cases {
+    written                            | want
+    `"a\tb\"c\\d\u00e9\U0001F600"`     | "a\tb\"c\\dé😀"
+    `"\b\f\n\r"`                       | "\u{8}\u{C}\n\r"
+    `'C:\path\to'`                     | "C:\\path\\to"
+    `""`                               | ""
+    `''`                               | ""
+    "\"\"\"\nline one\nline two\"\"\"" | "line one\nline two"
+    "\"\"\"a\\\n   \n   b\"\"\""       | "ab"
+    "\"\"\"a \\  \n  b\"\"\""          | "a b"
+    "\"\"\"\"quoted\"\"\"\"\""         | "\"quoted\"\""
+    "'''\n'one' ''two'' \\n'''"        | "'one' ''two'' \\n"
+    "'''a''''"                         | "a'"
+    "\"\"\"a\r\nb\"\"\""               | "a\nb"
+  }
+  assert one(written) == Value.Text(want)
+}
+
+test "what isn't a string" {
+  cases {
+    written               | why
+    `"a`                  | "line 1, column 5: this `\"` is never closed on its line: text over several lines goes in `\"\"\"`"
+    "'a\nb'"              | "line 1, column 5: this `'` is never closed on its line: text over several lines goes in `'''`"
+    `"\x41"`              | "line 1, column 6: this `\\` doesn't start an escape TOML has: a backslash is `\\\\`"
+    `"\e"`                | "line 1, column 6: this `\\` doesn't start an escape TOML has: a backslash is `\\\\`"
+    `"\u12"`              | "line 1, column 6: `\\u` needs 4 hex digits after it"
+    `"\uD800"`            | "line 1, column 6: this escape is half of a UTF-16 pair, which isn't a character"
+    `"\U00110000"`        | "line 1, column 6: this escape isn't a character: they go up to `\\U0010FFFF`"
+    "\"a\u{7}\""          | "line 1, column 7: a control character can't be here: in double quotes, write it as an escape, such as `\\u001B`"
+    "\"a\rb\""            | "line 1, column 7: a carriage return on its own isn't a line break: TOML's are `\\n` and `\\r\\n`"
+    "\"\"\"a \\ b\"\"\""  | "line 1, column 10: this `\\` doesn't start an escape TOML has: a backslash is `\\\\`"
+    "\"\"\"a\"\"\"\"\"\"" | "line 1, column 9: three quotes in a row end the text: escape one, or use the other kind of quotes"
+    "'''a"                | "line 1, column 5: this `'''` is never closed"
+  }
+  assert wrong("v = ${written}") == why
+}
+
+test "dates and times are `time` types" {
+  assert one("1979-05-27T07:32:00-08:00") == instant("1979-05-27T15:32:00Z")
+  assert one("1979-05-27 07:32:00+01:30") == instant("1979-05-27T06:02:00Z")
+  assert one("1979-05-27t07:32:00z") == instant("1979-05-27T07:32:00Z")
+  assert one("1979-05-27T07:32:00.123456789123Z") == instant("1979-05-27T07:32:00.123456789Z")
+  assert one("1979-05-27 07:32:00.5") == Value.DateTime(time.PlainDateTime.of(1979, 5, 27, 7, 32, nanosecond: 500000000).expect("a date-time"))
+  assert one("2000-02-29") == Value.Date(time.PlainDate.of(2000, 2, 29).expect("a date"))
+  assert one("00:00:00.000001") == Value.Time(time.PlainTime.of(0, 0, nanosecond: 1000).expect("a time"))
+  // A date, then a comment, is a date.
+  assert read("d = 1979-05-27 # when").get("d") == Some(Value.Date(time.PlainDate.of(1979, 5, 27).expect("a date")))
+  // Local ones aren't moments, so they hold any year TOML can write.
+  assert one("9999-12-31T23:59:59") == Value.DateTime(time.PlainDateTime.of(9999, 12, 31, 23, 59, second: 59).expect("a date-time"))
+}
+
+test "what isn't a date or a time" {
+  cases {
+    written                     | why
+    "1979-05-27 07:32"          | "line 1, column 16: a time is hours, minutes and seconds, as `07:32:00`"
+    "07:32"                     | "line 1, column 5: a time is hours, minutes and seconds, as `07:32:00`"
+    "2001-02-29"                | "line 1, column 5: `2001-02-29` isn't a day the calendar has"
+    "1979-05-27T24:00:00"       | "line 1, column 16: `24:00:00` isn't a time of day: hours go to 23, and minutes and seconds to 59"
+    "1979-05-27T07:32:00+24:00" | "line 1, column 24: an offset is `Z`, or a sign, hours and minutes, as `+01:00`"
+    "1979-05-27T07:32:00+0100"  | "line 1, column 24: an offset is `Z`, or a sign, hours and minutes, as `+01:00`"
+    "07:32:00Z"                 | "line 1, column 13: a time on its own ends after its seconds: only a date-time has an offset"
+    "1979-05-27_07:32:00"       | "line 1, column 15: a date and a time go together with a `T` or a space between them"
+    "1979-05-27T07:32:00."      | "line 1, column 25: a digit should be here, after the `.`"
+    "9999-12-31T23:59:59Z"      | "line 1, column 5: an offset date-time is a `time.Instant`, which holds the years 1677 to 2262"
+  }
+  assert wrong("v = ${written}") == why
+}
+
+test "`true`, `false`, and what isn't a value" {
+  assert one("true") == Value.Flag(true) && one("false") == Value.Flag(false)
+  assert wrong("v = True") == "line 1, column 5: `True` isn't a value: text goes in quotes"
+  assert wrong("v = truely") == "line 1, column 5: `truely` isn't a value: text goes in quotes"
+  assert wrong("v = hello") == "line 1, column 5: `hello` isn't a value: text goes in quotes"
+  assert wrong("v =") == "line 1, column 4: a value should be here"
+  assert wrong("v = 1 2") == "line 1, column 7: there's more on this line after its value: each key and value goes on a line of its own"
+  assert wrong("v = 1 # fine\nw = 2 x") == "line 2, column 7: there's more on this line after its value: each key and value goes on a line of its own"
+  assert wrong("# a \u{7} bell") == "line 1, column 5: a control character can't be here: in double quotes, write it as an escape, such as `\\u001B`"
+  assert wrong("a = 1\rb = 2") == "line 1, column 6: a carriage return on its own isn't a line break: TOML's are `\\n` and `\\r\\n`"
+}
+
+test "keys: bare, quoted and dotted" {
+  let doc = read(```
+    bare-key_1 = 1
+    1234 = 2
+    "quoted key" = 3
+    'literal "key"' = 4
+    "a.b" = 5
+    site . "google.com" = 6
+    "" = 7
+    ```)
+  assert doc.keys() == ["bare-key_1", "1234", "quoted key", "literal \"key\"", "a.b", "site", ""]
+  assert doc.get("site")?.get("google.com") == Some(Value.Int(6))
+  assert read("3.14 = 1").get("3")?.get("14") == Some(Value.Int(1))
+  // A key is the same key however it's written.
+  assert wrong("a = 1\n\"a\" = 2") == "line 2, column 1: `a` is here twice"
+  assert wrong("a = 1\n'a' = 2") == "line 2, column 1: `a` is here twice"
+  assert wrong("\"a b\" = 1\n'a b' = 2") == "line 2, column 1: `\"a b\"` is here twice"
+  assert wrong("a.b = 1\na . b = 2") == "line 2, column 5: `a.b` is here twice"
+  assert wrong("é = 1") == "line 1, column 1: a bare key is ASCII letters, digits, `_` and `-`: put any other key in quotes"
+  assert wrong("= 1") == "line 1, column 1: a key is missing before this `=`"
+  assert wrong("a. = 1") == "line 1, column 4: a key is missing before this `=`"
+  assert wrong("a b = 1") == "line 1, column 3: a `=` should be here, after the key"
+  assert wrong("a\n= 1") == "line 1, column 2: a `=` and a value should follow this key"
+  assert wrong("\"\"\"a\"\"\" = 1") == "line 1, column 1: a key can't be a multi-line string"
+}
+
+test "tables, and what can define one twice" {
+  // A table named on the way to another can be defined later, once.
+  assert read("[a.b]\nx = 1\n[a]\ny = 2").get("a") == Some(Value.Fields(Map.empty<string, Value>().put("b", Value.Fields(Map.empty<string, Value>().put("x", Value.Int(1)))).put("y", Value.Int(2))))
+  assert wrong("[a.b]\n[a]\n[a]") == "line 3, column 1: the table `[a]` is here twice"
+  assert wrong("[a]\n[a]") == "line 2, column 1: the table `[a]` is here twice"
+  // Dotted keys make tables too, which only more dotted keys in the same table add to. A header can add a table under one.
+  let fruit = read("[fruit]\napple.color = \"red\"\napple.taste.sweet = true\n[fruit.apple.texture]\nsmooth = true")
+  assert fruit.get("fruit")?.get("apple")?.get("texture")?.get("smooth") == Some(Value.Flag(true))
+  assert wrong("[fruit]\napple.color = \"red\"\n[fruit.apple]") == "line 3, column 1: `fruit.apple` is a table a dotted key made, so it can't have a `[fruit.apple]` header too"
+  assert wrong("[a.b.c]\nz = 9\n[a]\nb.c.t = 1") == "line 4, column 1: `b` is a table a header made, and a dotted key can't add to it: write the rest under its header"
+  assert wrong("a.b = 1\na.b.c = 2") == "line 2, column 3: `a.b` is a value already, so nothing can go under it"
+  assert wrong("a = 1\n[a.b]") == "line 2, column 2: `a` is a value already, so nothing can go under it"
+  assert wrong("[a]\nb = 1\n[a.b]") == "line 3, column 4: `a.b` is a value already, so nothing can go under it"
+  // An inline table is whole once its `}` is there.
+  assert read("a = { b.c = 1, b.d = 2 }").get("a")?.get("b")?.get("d") == Some(Value.Int(2))
+  assert wrong("a = { b = 1 }\na.c = 2") == "line 2, column 1: `a` is an inline table, which can't be added to after its `}`"
+  assert wrong("a = { b = 1 }\n[a]") == "line 2, column 2: `a` is an inline table, which can't be added to after its `}`"
+  assert wrong("a = { b = { c = 1 }, b.d = 2 }") == "line 1, column 22: `b` is an inline table, which can't be added to after its `}`"
+  assert wrong("a = { b = 1, }") == "line 1, column 14: an inline table can't end with a `,`"
+  assert wrong("a = { b = 1\n}") == "line 1, column 5: this `{` isn't closed on its line: an inline table goes on one line"
+  assert wrong("a = { b = 1 c = 2 }") == "line 1, column 13: a `,` or the `}` should be here"
+  assert wrong("[]") == "line 1, column 1: a table's name goes between its brackets"
+  assert wrong("[a") == "line 1, column 3: a `]` should be here, to close the `[`"
+  assert wrong("[a] b = 1") == "line 1, column 5: there's more on this line after the header: each key and value goes on a line of its own"
+}
+
+test "arrays of tables, and arrays written with `=`" {
+  let doc = read(```
+    [[fruits]]
+    name = "apple"
+    [fruits.physical]
+    color = "red"
+    [[fruits.varieties]]
+    name = "red delicious"
+    [[fruits.varieties]]
+    name = "granny smith"
+    [[fruits]]
+    name = "banana"
+    ```)
+  let fruits = doc.get("fruits")?.items() ?? []
+  assert fruits.length == 2 && fruits[0].get("physical")?.get("color") == Some(Value.Text("red"))
+  assert (fruits[0].get("varieties")?.items() ?? []).map(v => v.get("name")?.asString() ?? "") == ["red delicious", "granny smith"]
+  assert fruits[1].get("name") == Some(Value.Text("banana")) && fruits[1].get("varieties") == None
+  assert wrong("fruits = []\n[[fruits]]") == "line 2, column 3: `fruits` is an array written with `=`, so `[[fruits]]` can't add to it"
+  assert wrong("[[a]]\n[a]") == "line 2, column 1: `a` is an array of tables, so its header is `[[a]]`"
+  assert wrong("[a]\n[[a]]") == "line 2, column 3: `a` is a table already, so `[[a]]` can't make it an array of tables"
+  assert wrong("[[a.b]]\n[a]\nb.c = 1") == "line 3, column 1: `b` is an array of tables, and a dotted key can't add to it"
+  assert wrong("[[a]\n") == "line 1, column 4: a `]]` should be here, to close the `[[`"
+  // Arrays go over lines, with comments and a `,` at the end.
+  assert read("a = [\n  1, # one\n  2,\n]").get("a") == Some(Value.Items([Value.Int(1), Value.Int(2)]))
+  assert wrong("a = [1,,2]") == "line 1, column 8: there's nothing before this `,`"
+  assert wrong("a = [1 2]") == "line 1, column 8: a `,` or the `]` should be here"
+  assert wrong("a = [1,\n2") == "line 1, column 5: this `[` is never closed"
+}
+
+fn each(from: int, to: int, make: fn(int): string): List<string> {
+  let out = MutList.empty<string>()
+  for i in from..to { out.push(make(i)) }
+  return out.freeze()
+}
+
+test "depth and size, just under and just over" {
+  let arrays = (depth: int) => "a = ${"[".repeat(depth)}${"]".repeat(depth)}"
+  let headers = (depth: int) => "[${each(0, depth, _ => "a").join(".")}]"
+  let dotted = (depth: int) => "${each(0, depth, _ => "a").join(".")} = 1"
+  let inline = (depth: int) => "a = ${"{ a = ".repeat(depth)}1${" }".repeat(depth)}"
+  assert toml.parse(arrays(128)).isOk()
+  assert toml.parse(arrays(129)) == Err(format.TooLarge { line: 1, column: 133, limit: "maxDepth", max: 128 })
+  assert toml.parse(headers(128)).isOk()
+  assert toml.parse(headers(129)) == Err(format.TooLarge { line: 1, column: 258, limit: "maxDepth", max: 128 })
+  assert toml.parse(dotted(129)).isOk()
+  assert toml.parse(dotted(130)) == Err(format.TooLarge { line: 1, column: 257, limit: "maxDepth", max: 128 })
+  assert toml.parse(inline(128)).isOk()
+  assert toml.parse(inline(129)).isErr()
+  assert toml.parse("a = [[1]]", maxDepth: 2).isOk() && toml.parse("a = [[[1]]]", maxDepth: 2).isErr()
+  assert toml.parse("a = 1", maxBytes: 5).isOk()
+  assert toml.parse("a = 12", maxBytes: 5) == Err(format.TooLarge { line: 1, column: 6, limit: "maxBytes", max: 5 })
+  assert "${format.TooLarge { line: 1, column: 6, limit: "maxDepth", max: 5 }}" == "line 1, column 6: it's nested more than 5 deep, which is the `maxDepth` it was given"
+  assert "${format.TooLarge { line: 1, column: 6, limit: "maxBytes", max: 5 }}" == "line 1, column 6: the text is longer than 5 bytes, which is the `maxBytes` it was given"
+}
+
+test "at its deepest it fits a task's stack" {
+  let texts = [
+    "a = ${"[".repeat(128)}${"]".repeat(128)}",
+    "a = ${"[{ a = ".repeat(63)}1${" }]".repeat(63)}",
+    "[${each(0, 128, _ => "a").join(".")}]\nb = 1",
+  ]
+  let done: Channel<bool> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => done.send(texts.all(text => toml.decode<Map<string, Value>>(text).isOk() && toml.write(read(text)).length > 0)))
+    assert done.recv() == Some(true)
+  }
+}
+
+type Owner: Marshal = { name: string, dob: time.Instant }
+type Database: Marshal = { ports: List<int>, data: List<List<Value>>, enabled: bool, limit: float = 1.0 }
+type Server: Marshal = { ip: string, role: string, started: time.PlainDate? }
+type Shape: Marshal =
+  | Circle { radius: float }
+  | Square { side: float }
+type Example: Marshal = {
+  title: string,
+  owner: Owner,
+  database: Database,
+  servers: Map<string, Server>,
+  shapes: List<Shape> = [],
+  wake: time.PlainTime = time.PlainTime.of(7, 0).expect("seven"),
+  missing: string?,
+  extra: Map<string, Value> = Map.empty(),
+}
+
+let EXAMPLE = ```
+  # This is a TOML document
+
+  title = "TOML Example"
+
+  [owner]
+  name = "Tom Preston-Werner"
+  dob = 1979-05-27T07:32:00-08:00
+
+  [database]
+  enabled = true
+  ports = [ 8000, 8001, 8002 ]
+  data = [ ["delta", "phi"], [3.14] ]
+
+  [servers.alpha]
+  ip = "10.0.0.1"
+  role = "frontend"
+  started = 2020-01-02
+
+  [servers.beta]
+  ip = "10.0.0.2"
+  role = "backend"
+
+  [[shapes]]
+  type = "Circle"
+  radius = 2
+
+  [extra]
+  anything = { at = 1987-07-05T17:45:00Z, list = [1, 2] }
+  ```
+
+test "the spec's example into a program's own type" {
+  let example = toml.decode<Example>(EXAMPLE).expect("an example")
+  assert example.owner.dob == time.Instant.parse("1979-05-27T15:32:00Z").expect("an instant")
+  assert example.database == Database { ports: [8000, 8001, 8002], data: [[Value.Text("delta"), Value.Text("phi")], [Value.Float(3.14)]], enabled: true }
+  assert example.servers.keys() == ["alpha", "beta"] && example.servers.get("alpha")?.started == Some(time.PlainDate.of(2020, 1, 2).expect("a date"))
+  assert example.shapes == [Shape.Circle { radius: 2.0 }] && example.wake == time.PlainTime.of(7, 0).expect("seven") && example.missing == None
+  // A `Value` read inside a record has its dates as text.
+  assert example.extra.get("anything")?.get("at") == Some(Value.Text("1987-07-05T17:45:00Z"))
+  // What doesn't fit says where, by line and column.
+  let said = match toml.decode<Example>("title = 1\nowner = { name = \"a\", dob = 1979-05-27 }\n[database]\nports = [1, \"2\"]\nenabled = \"yes\"\ndata = []\n[servers]") {
+    Ok(_) => []
+    Err(e) => "${e}".split("; ")
+  }
+  assert said == [
+    "title: line 1, column 9: this has to be text, and it's a number",
+    "owner.dob: line 2, column 29: `1979-05-27` isn't a moment like 2026-11-02T13:05:00Z",
+    "database.ports[1]: line 4, column 13: this has to be a whole number, and it's text",
+    "database.enabled: line 5, column 11: this has to be true or false, and it's text",
+  ]
+  // What isn't TOML is said as `parse` says it.
+  assert toml.decode<Example>("a = 1\na = 2").mapErr(e => "${e}") == Err("line 2, column 1: `a` is here twice")
+  assert toml.decode<Map<string, float>>("a = inf").mapErr(e => "${e}") == Err("a: line 1, column 5: this is infinite, which a `float` here can't be")
+  assert toml.decode<Map<string, float>>("a = -nan").mapErr(e => "${e}") == Err("a: line 1, column 5: this is NaN, which a `float` here can't be")
+  assert toml.parse("a = inf").expect("a table").get("a")?.decode<float>().mapErr(e => "${e}") == Some(Err("this is infinite, which a `float` here can't be"))
+  assert (toml.decode<Map<string, Value>>("a = -inf").expect("a table").get("a")?.asFloat() ?? 0.0) < -1e308
+  assert toml.decode<Map<string, float>>("a = 1").expect("a float") == Map.empty<string, float>().put("a", 1.0)
+}
+
+test "a `Value` and its methods" {
+  let doc = Value.Fields(read("a = { b = [1, 2.5, \"c\", true] }"))
+  let items = doc.get("a")?.get("b")?.items() ?? []
+  assert items.map(v => v.asInt()) == [Some(1), None, None, None]
+  assert items.map(v => v.asFloat()) == [Some(1.0), Some(2.5), None, None]
+  assert items.map(v => v.asString()) == [None, None, Some("c"), None]
+  assert items.map(v => v.asBool()) == [None, None, None, Some(true)]
+  assert doc.get("nothing") == None && Value.Int(1).get("a") == None && Value.Int(1).items() == [] && Value.Int(1).fields() == Map.empty()
+  assert doc.get("a")?.decode<Map<string, List<Value>>>().isOk() == Some(true)
+  assert Value.Fields(read("x = 1")).decode<Map<string, int>>() == Ok(Map.empty<string, int>().put("x", 1))
+  // On the wire, as JSON is.
+  assert json.encode(Value.Fields(read("a = [1, 1.5, \"x\", 1979-05-27]"))) == `{"a":[1,1.5,"x","1979-05-27"]}`
+  assert json.decode<Value>(`{"a":[1,1.5,"x",true,{"b":[]}]}`) == Ok(Value.Fields(read("a = [1, 1.5, \"x\", true, { b = [] }]")))
+  assert json.decode<Value>("null").isErr()
+}
+
+test "how a document is written" {
+  let doc = read(```
+    [server]
+    host = "example.org"
+    [server.tls]
+    cert = "a.pem"
+    [[server.routes]]
+    path = "/"
+    [[server.routes]]
+    path = "/api"
+    [empty]
+    [only.nested]
+    x = 1
+    ```)
+  assert toml.write(doc) == ```
+    [server]
+    host = "example.org"
+
+    [server.tls]
+    cert = "a.pem"
+
+    [[server.routes]]
+    path = "/"
+
+    [[server.routes]]
+    path = "/api"
+
+    [empty]
+
+    [only.nested]
+    x = 1
+
+    ```
+  // Keys come before tables, so a table written above a key goes after it.
+  assert toml.write(read("a = { b = 1 }\nc = 2")) == "c = 2\n\n[a]\nb = 1\n"
+  assert toml.write(Map.empty<string, Value>().put("a.b", Value.Int(1)).put("", Value.Int(2)).put("c d", Value.Fields(Map.empty<string, Value>().put("é", Value.Int(3))))) == "\"a.b\" = 1\n\"\" = 2\n\n[\"c d\"]\n\"é\" = 3\n"
+  assert toml.write(Map.empty<string, Value>().put("t", Value.Text("a\"b\\c\nd\te\u{7}f\u{7F}é"))) == "t = \"a\\\"b\\\\c\\nd\te\\u0007f\\u007Fé\"\n"
+  // An array that isn't all tables is written inline, tables and all.
+  assert toml.write(read("a = [1, { b = [{ c = 2 }] }, []]\nd = []")) == "a = [1, { b = [{ c = 2 }] }, []]\nd = []\n"
+  let zero = 0.0
+  assert toml.write(Map.empty<string, Value>().put("f", Value.Items([Value.Float(1.0), Value.Float(1e22), Value.Float(1.0 / zero), Value.Float(-1.0 / zero), Value.Float(-0.0)]))) == "f = [1.0, 1e+22, inf, -inf, -0.0]\n"
+  assert toml.write(read("i = 1979-05-27T07:32:00.5-01:00\nd = 1979-05-27 07:32:00\nt = 07:32:00.25")) == "i = 1979-05-27T08:32:00.5Z\nd = 1979-05-27T07:32:00\nt = 07:32:00.25\n"
+}
+
+test "what's written reads back as it was" {
+  let texts = [
+    EXAMPLE,
+    "a = \"\\u0000 \\\" \\\\ \\b \\f \\r \\n é 😀 \\u007F\"",
+    "\"a b\" = { \"c.d\" = [{}, { e = [] }] }\n[[x.y]]\n[[x.y]]\nz = 1\n[x.w]",
+    "[a]\n[a.b]\n[a.b.c]\nd = 1",
+  ]
+  for text in texts {
+    let doc = read(text)
+    let written = toml.write(doc)
+    assert toml.write(read(written)) == written
+    assert Value.Fields(read(written)) == Value.Fields(doc)
+  }
+}
+
+type Job: Marshal = { name: string, at: time.Instant, day: time.PlainDate, clock: time.PlainTime, local: time.PlainDateTime, note: string?, tags: List<string> = [], limits: Map<string, int> = Map.empty() }
+type Crontab: Marshal = { owner: string, jobs: List<Job>, wait: Duration = Duration.seconds(5) }
+
+test "a program's own type is written with its fields in order, and reads back" {
+  let tab = Crontab {
+    owner: "ops",
+    jobs: [
+      Job { name: "backup", at: time.Instant.parse("2026-11-02T13:05:00Z").expect("an instant"), day: time.PlainDate.of(2026, 11, 2).expect("a date"), clock: time.PlainTime.of(3, 0).expect("a time"), local: time.PlainDateTime.of(2026, 11, 2, 3, 0).expect("a date-time"), note: None, tags: ["db"], limits: Map.empty<string, int>().put("cpu", 2) },
+      Job { name: "report", at: time.Instant.parse("2026-11-03T08:00:00Z").expect("an instant"), day: time.PlainDate.of(2026, 11, 3).expect("a date"), clock: time.PlainTime.of(8, 0).expect("a time"), local: time.PlainDateTime.of(2026, 11, 3, 8, 0).expect("a date-time"), note: Some("weekly") },
+    ],
+  }
+  let written = toml.encode(tab)
+  assert written == ```
+    owner = "ops"
+    wait = "5s"
+
+    [[jobs]]
+    name = "backup"
+    at = 2026-11-02T13:05:00Z
+    day = 2026-11-02
+    clock = 03:00:00
+    local = 2026-11-02T03:00:00
+    tags = ["db"]
+
+    [jobs.limits]
+    cpu = 2
+
+    [[jobs]]
+    name = "report"
+    at = 2026-11-03T08:00:00Z
+    day = 2026-11-03
+    clock = 08:00:00
+    local = 2026-11-03T08:00:00
+    note = "weekly"
+    tags = []
+
+    [jobs.limits]
+
+    ```
+  assert toml.decode<Crontab>(written) == Ok(tab)
+  assert toml.encode(Map.empty<string, int>().put("a", 1)) == "a = 1\n"
+  // What TOML can't hold panics, as a NaN does in `json.encode`. A list that can hold a `None` doesn't compile: tests/err/toml_no_null.slop.
+  assert catchPanic(() => toml.encode([1, 2])).isErr()
+  assert catchPanic(() => toml.encode(Map.empty<string, u64>().put("a", u64(18446744073709551615)))).mapErr(e => e.message()) == Err("18446744073709551615 is too big for TOML, whose integers are 64 bits")
+}
+
+type Pool: Marshal = { max: int = 10, wait: Duration = Duration.seconds(5) }
+type Mode: Marshal = | Fast | Safe
+type Settings: Marshal = { port: int = 8080, mode: Mode = .Fast, pool: Pool = Pool {}, hosts: List<string> = [], started: time.PlainDate?, url: Redacted<string> }
+
+fn directory(): string {
+  let path = "${env.get("TOML_TEST_DIR").expect("TOML_TEST_DIR, which test.sh sets")}/${Uuid.v7()}"
+  fs.mkdir(path).expect("a directory")
+  return path
+}
+
+fn loaded(path: string, profiles: List<string>, set: Map<string, string> = Map.empty()): string {
+  return match config.loadFrom<Settings>(path, env: "SHOP", profiles: profiles, environment: name => set.get(name)) {
+    Ok(settings) => "${debug(settings)} ${settings.url.reveal()}"
+    Err(e) => e.message().replace(path.slice(0, to: (path.lastIndexOf("/") ?? 0) + 1), "")
+  }
+}
+
+test "settings from a `.toml` file, as from a `.scoop` one" {
+  let dir = directory()
+  defer { let _ = fs.removeTree(dir) }
+  let path = "${dir}/app.toml"
+  fs.writeText(path, "# settings\nport = 9090\nmode = \"Safe\"\nhosts = [\"a.example.org\"]\nstarted = 2026-11-02\nurl = \"postgres://localhost/shop\"\n\n[pool]\nmax = 20\nwait = \"2s\"\n").expect("written")
+  assert loaded(path, []) == "Settings { port: 9090, mode: Safe, pool: Pool { max: 20, wait: PT2S }, hosts: [\"a.example.org\"], started: Some(2026-11-02), url: *** } postgres://localhost/shop"
+  // A profile's file sets only what differs, and the environment wins over both.
+  fs.writeText("${dir}/app.prod.toml", "pool.max = 40\n").expect("written")
+  let prod = loaded(path, ["prod"], set: Map.empty<string, string>().put("SHOP_PORT", "7070"))
+  assert prod.contains("port: 7070") && prod.contains("Pool { max: 40, wait: PT2S }") && prod.contains("mode: Safe")
+  // What's wrong is said in its file, at its line and column, all at once.
+  fs.writeText("${dir}/app.bad.toml", "prot = 1\n[pool]\nmax = \"many\"\nwiat = \"3s\"\n").expect("written")
+  assert loaded(path, ["bad"]).split("\n  ") == [
+    "the configuration has 3 problems:",
+    "app.bad.toml:4:1: pool.wiat: there's no such setting, and what there is here is max, wait",
+    "app.bad.toml:1:1: prot: there's no such setting, and what there is here is port, mode, pool, hosts, started, url",
+    "app.bad.toml:3:7: pool.max: this has to be a whole number, and it's text",
+  ]
+  // What isn't TOML is one problem, where it is.
+  fs.writeText("${dir}/app.broken.toml", "port = 1\nport = 2\n").expect("written")
+  assert loaded(path, ["broken"]) == "the configuration has 1 problem:\n  app.broken.toml:2:1: `port` is here twice"
+  // A `.scoop` file beside it is still read as one.
+  fs.writeText("${dir}/app.scoop", "port: 1234\nurl: \"y\"\n").expect("written")
+  assert loaded("${dir}/app.scoop", []).startsWith("Settings { port: 1234,")
+}
+
+type Package: Marshal = { name: string, rustVersion: string, publishedOn: time.PlainDate?, features: Map<string, List<string>> = Map.empty() }
+type Cargo: Marshal = { package: Package }
+
+test "a casing spells a field's name both ways, and leaves a map's keys" {
+  let text = ```
+    [package]
+    name = "shop"
+    rust-version = "1.80"
+    published-on = 2026-11-02
+
+    [package.features]
+    serde_json = ["std"]
+
+    ```
+  let cargo = Cargo { package: Package { name: "shop", rustVersion: "1.80", publishedOn: Some(time.PlainDate.of(2026, 11, 2).expect("a date")), features: Map.empty<string, List<string>>().put("serde_json", ["std"]) } }
+  assert toml.decode<Cargo>(text, casing: .KebabCase) == Ok(cargo)
+  assert toml.encode(cargo, casing: .KebabCase) == text
+  for casing in [Casing.AsWritten, Casing.SnakeCase, Casing.KebabCase, Casing.PascalCase, Casing.CamelCase] {
+    assert toml.decode<Cargo>(toml.encode(cargo, casing: casing), casing: casing) == Ok(cargo)
+  }
+  // What doesn't fit says where with the document's names.
+  let said = if let Err(e) = toml.decode<Cargo>("[package]\nname = \"a\"\nrust-version = 1\n", casing: .KebabCase) { "${e}" } else { "read" }
+  assert said == "package[\"rust-version\"]: line 3, column 16: this has to be text, and it's a number"
+}

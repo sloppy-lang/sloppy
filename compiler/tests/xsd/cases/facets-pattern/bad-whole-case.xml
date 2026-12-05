@@ -1,0 +1,4 @@
+<!-- wrong: whole: capitals, and patterns tell case apart -->
+<root>
+  <whole>ABC</whole>
+</root>

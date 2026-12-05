@@ -1,0 +1,5 @@
+<!-- wrong: the second department has no code, which the key requires every department to have -->
+<company>
+  <department><code>7</code><name>Sales</name></department>
+  <department><name>Support</name></department>
+</company>

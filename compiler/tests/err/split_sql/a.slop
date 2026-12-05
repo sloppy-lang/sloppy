@@ -1,0 +1,10 @@
+import std/sql { Db }
+
+// A directory's files share one schema, and a mistake in a query is reported in its own file, on its own line.
+schema {
+  create table users (id int primary key, name text not null);
+}
+
+fn first(db: Db) {
+  return db.sql { select nope from users } // error: nope
+}

@@ -1,0 +1,8 @@
+// What's different about `cache` in a program that imports `otel`: each load runs in a span of its own, `cache.load` and the cache's name, under the span of
+// the caller, so a trace shows what a miss cost, and a failed load marks it as failed. It goes on the end of `cache.slop`, and a redefinition replaces the original.
+// A program without `otel` has none of this, and a hit has none of it either way.
+import std/otel
+
+fn Cache.loaded(self, load: mutable fn(): Result<V, E>): Result<V, E> {
+  return otel.span(name: "cache.load ${self.name}", f: () => load())
+}

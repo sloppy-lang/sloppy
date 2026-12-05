@@ -1,0 +1,59 @@
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    year integer
+  );
+}
+
+type Shelved =
+  | Missing
+  | Undated { title: string }
+  | Dated { title: string, age: int }
+
+fn find(db: Db, title: string) {
+  return db.sql {
+    select title, year from books where title = ${title} limit 1
+  }
+}
+
+fn look(db: Db, title: string, now: int): Result<Shelved, DbError> {
+  let book = try find(db, title) else { return Ok(Shelved.Missing) }
+  let year = book.year else { return Ok(Shelved.Undated { title: book.title }) }
+  return Ok(Shelved.Dated { title: book.title, age: now - year })
+}
+
+fn describe(found: Shelved): string {
+  return match found {
+    Shelved.Missing => "not on the shelf"
+    Shelved.Undated { title } => "${title}, and nobody wrote down when"
+    Shelved.Dated { title, age } => "${title}, ${age} years old"
+  }
+}
+
+fixture shelf(): Db {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql {
+    insert into books (title, year)
+    values ('Emma', 1815), ('Beowulf', null)
+  }
+  provide db
+}
+
+test "a dated book has an age" {
+  let db = try use(shelf)
+  assert try look(db, "Emma", 2026) == Shelved.Dated { title: "Emma", age: 211 }
+}
+
+test "an undated one says so" {
+  let db = try use(shelf)
+  assert describe(try look(db, "Beowulf", 2026)) == "Beowulf, and nobody wrote down when"
+}
+
+test "a book that isn't there is missing, not an error" {
+  let db = try use(shelf)
+  assert try look(db, "Dune", 2026) == Shelved.Missing
+}

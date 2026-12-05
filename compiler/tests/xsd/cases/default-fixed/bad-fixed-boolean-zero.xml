@@ -1,0 +1,4 @@
+<!-- wrong: enabled is 0, which is false, and it is fixed to true -->
+<settings>
+  <enabled>0</enabled>
+</settings>

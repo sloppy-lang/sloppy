@@ -1,0 +1,4 @@
+<!-- wrong: unsigned-byte: empty -->
+<root>
+  <unsigned-byte></unsigned-byte>
+</root>

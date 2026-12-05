@@ -1,0 +1,17 @@
+// `format` takes a pattern that's written out, as it's checked when the program is built: `rules_in_a_build_test.odin` has what a wrong one
+// says. One that's made as the program runs is `formatWith`'s, which gives a `Result`.
+import std/time
+
+let STAMP = "yyyy-MM-dd HH:mm"
+
+fn main() {
+  let day = time.PlainDate.of(2026, 11, 2).expect("a date")
+  let at = time.PlainDateTime.parse("2026-11-02T14:05").expect("a time")
+  print(day.format("yyyy-MM-dd"))
+  print(at.format(STAMP))
+  let hour = "HH"
+  print(day.format("yyyy ${hour}")) // error: `pattern` of `format` has to be written out
+  print(day.format(hour)) // error: `pattern` of `format` has to be written out
+  print(day.format(2026)) // error: expected `string`
+  print("${day.formatWith("yyyy ${hour}").isErr()}")
+}

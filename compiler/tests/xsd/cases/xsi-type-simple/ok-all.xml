@@ -1,0 +1,17 @@
+<values xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <number>1.5</number>
+  <number xsi:type="xs:decimal">1.5</number>
+  <number xsi:type="xs:integer">15</number>
+  <number xsi:type="xs:unsignedByte">255</number>
+  <number xsi:type="Small">9.99</number>
+  <code>12</code>
+  <code>twelve</code>
+  <code xsi:type="IntOrWord">twelve</code>
+  <simple>anything at all</simple>
+  <simple xsi:type="xs:date">2026-03-14</simple>
+  <simple xsi:type="Word">word</simple>
+  <simple xsi:type="IntOrWord">12</simple>
+  <anything xsi:type="xs:int">12</anything>
+  <anything xsi:type="WithUnit" unit="m">1.5</anything>
+  <anything xsi:type="xs:anyType"><x/>text</anything>
+</values>

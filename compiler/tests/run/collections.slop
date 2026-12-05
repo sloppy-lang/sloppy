@@ -1,0 +1,70 @@
+import std/collections { MutMap, Map, Set }
+
+// Maps and sets, including keys that are records and values that are shared.
+type Key = { a: int, b: string }
+
+fn counts(words: List<string>) {
+  let out = MutMap.empty()
+  for w in words { out.update(w, n => (n ?? 0) + 1) }
+  return out
+}
+
+mutable type Stack = { items: MutList<string> }
+fn Stack.push(self, item: string) { self.items.push(item) }
+
+fn main() {
+  let c = counts(["a", "b", "a", "c", "a"])
+  print("${debug(c.get("a"))} ${debug(c.get("zzz"))}") // expect: Some(3) None
+  print("${c.length}") // expect: 3
+  for e in c.entries() { print("${e.key}=${e.value}") }
+  // expect: a=3
+  // expect: b=1
+  // expect: c=1
+
+  let m = Map.empty().put("x", 1)
+  let m2 = m.put("y", 2)
+  let m3 = m2.put("x", 100)
+  print("${m} ${m2} ${m3}") // expect: {"x": 1} {"x": 1, "y": 2} {"x": 100, "y": 2}
+
+  let records = Map.empty().put(Key { a: 1, b: "k" }, "first")
+  print("${debug(records.get(Key { a: 1, b: "k" }))}") // expect: Some("first")
+  print("${debug(records.get(Key { a: 2, b: "k" }))}") // expect: None
+
+  let s = Set.empty().add(1).add(2).add(1)
+  print("${s.length} ${s.has(2)} ${s.has(3)} ${s}") // expect: 2 true false {1, 2}
+  for n in s { print("${n}") }
+  // expect: 1
+  // expect: 2
+
+  let big = MutMap.empty()
+  for i in 0..50000 { big.put(i, "${i}") }
+  print("${big.length} ${debug(big.get(49999))}") // expect: 50000 Some("49999")
+  let frozen = big.freeze()
+  print("${debug(frozen.get(7))}") // expect: Some("7")
+
+  let list = MutList.empty()
+  list.push("one")
+  list.push("two")
+  print("${debug(list.get(1))} ${debug(list.get(5))} ${list.length}") // expect: Some("two") None 2
+  let same = list
+  same.push("three")
+  print("${list.length}") // expect: 3
+  let snapshot = [1, 2].toMut()
+  snapshot.push(3)
+  print("${snapshot.freeze()}") // expect: [1, 2, 3]
+
+  let stack = Stack { items: MutList.empty() }
+  stack.push("s")
+  print("${stack.items.length}") // expect: 1
+  print("${[1, 2, 3].contains(2)} ${[1, 2].contains(5)} ${debug([1].first())} ${debug([1, 2].last())}") // expect: true false Some(1) Some(2)
+  print("${[[1], [2, 3]] == [[1], [2, 3]]} ${[1] == [2]}") // expect: true false
+  // Equal sets and maps are the same key, whatever order their entries went in.
+  let ab = Set.empty<int>().add(1).add(2)
+  let ba = Set.empty<int>().add(2).add(1)
+  let sets = Set.empty<Set<int>>().add(ab)
+  let xy = Map.empty<string, int>().put("x", 1).put("y", 2)
+  let yx = Map.empty<string, int>().put("y", 2).put("x", 1)
+  let other = Map.empty<string, int>().put("y", 3).put("x", 1)
+  let byMap = Map.empty<Map<string, int>, string>().put(xy, "found")
+  print("${sets.has(ba)} ${sets.add(ba).length} ${byMap.get(yx) ?? "missing"} ${byMap.get(other) ?? "missing"}") // expect: true 1 found missing
+}

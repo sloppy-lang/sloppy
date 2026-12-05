@@ -1,0 +1,4 @@
+<!-- wrong: not-name-start: a letter, which can start a name -->
+<root>
+  <not-name-start>1a</not-name-start>
+</root>

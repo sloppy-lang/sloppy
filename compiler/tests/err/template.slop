@@ -1,0 +1,28 @@
+// A `StringTemplate` only lasts as long as the call, because it's on the caller's stack.
+type Kept = { message: StringTemplate }
+
+fn fine(message: StringTemplate) { print(message.text()) }
+fn take<T>(value: T): T { return value }
+
+fn wrongOnes(message: StringTemplate, other: int) {
+  let copy = message // error: only lasts as long as the call
+  print(copy.text())
+  fine(message)
+  print("${message}") // error: only lasts as long as the call
+  let _ = take(message) // error: only lasts as long as the call
+  let _ = Kept { message } // error: only lasts as long as the call
+  let later = () => message.text() // error: only lasts as long as the call
+  print(later())
+  fine(other) // error: expected `string`
+  fine("${try failing()}") // error: `try` can't be used in a `StringTemplate`
+}
+
+fn failing(): Result<string> { return Ok("") }
+
+fn gives(message: StringTemplate): StringTemplate {
+  return message // error: only lasts as long as the call
+}
+
+fn defaulted(message: StringTemplate = "nope") { // error: this default: expected `StringTemplate`
+  print(message.text())
+}

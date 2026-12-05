@@ -1,0 +1,73 @@
+import std/tasks { Weak }
+
+type UserId(int)
+opaque type Token(string)
+pub type Port(int): Marshal
+type Tags(List<string>) where !self.isEmpty()
+alias Owner = UserId
+alias Handler = fn(int): int
+
+// `type X = T` doesn't say which of the two it is.
+type Score = int // error: `type Score = ...` is for a record, `{ ... }`, or a union, `| A | B`
+type Limit = int where self > 0 // error: a type with a rule is written `type Limit(int) where ...`
+type Failure = Token | UserId // error: or `alias Failure = Token | UserId` for another name for
+
+// In a rule, `self` is what a type of one value holds, as `self.value` is. See one_value_named.slop for what that doesn't cover.
+type Quantity(int) where self > 0
+type Email(string) where self.contains("@")
+type Short(string) where self.value.length < 4
+
+// A type can have a `check` of its own.
+type Code(int) where self.value > 0
+fn Code.check(raw: string): bool { return raw.length > 0 }
+
+type Pair(int, int) // error: a type of one value holds exactly one
+type Twice(int) = int // error: `type Twice(...)` already says what it holds
+alias Count = int where self > 0 // error: an alias can't have a `where`
+opaque alias Hidden = int // error: an alias can't be `mutable` or `opaque`
+
+fn takes(id: UserId): int { return id.value }
+
+// `.value` reads what it holds, so a method can't have that name. One that names what it holds `value` reads it by that name.
+fn Quantity.value(self): int { return 1 } // error: `Quantity` reads what it holds with `.value`
+type Boxed(value: int)
+fn Boxed.twice(self): int { return self.value * 2 }
+
+fn main() {
+  let id = UserId(1)
+  let b = float(id) // error: Write `float(id.value)`, which converts what it holds.
+  let d = string("x") // error: this is a `string` already, so `string(...)` has nothing to do
+  let f = Code.check("x")
+  let u = UserId.of(1) // error: Write `UserId(...)`.
+  let g = id + 1 // error: `+` needs both sides to match
+  let o: Owner = id
+  let UserId(n) = o
+  let h = match id {
+    UserId(1, 2) => 0 // error: `UserId` holds 1 value, but this pattern has 2
+    UserId(m) => m
+  }
+  print("${b} ${d} ${f} ${u} ${g} ${n} ${h} ${takes(Token("t"))}") // error: expected `UserId`, but this is `Token`
+  print("${Tags(["a"]).value.length} ${Port(1).value} ${Email("a@b").value} ${Pair(1).value} ${Twice(1).value} ${Count(1).value} ${Boxed(1).twice()}") // error: `int` has no field or method called `value`
+}
+
+// What an opaque type holds is its package's to see, apart from a primitive, which `.value` reads anywhere.
+mutable type Node = { var n: int }
+fn opaque_ones(bytes: Bytes) {
+  let a = bytes.value // error: `Bytes` might not be text
+  let w = Weak.new(Node { n: 1 }).value // error: `Weak` is opaque, so what it holds is only the prelude's to see
+  print("${a} ${Error("e").value} ${Token("t").value}")
+}
+
+// One that says it's `Arithmetic` gets the arithmetic of what it holds, with another of itself or what it holds, and nothing else does.
+type Amount(int): Arithmetic
+type Other(int): Arithmetic
+type Label(string): Arithmetic // error: `Label` conforms to `Arithmetic`, but it holds `string`, which isn't a number
+type Tally: Arithmetic = { n: int } // error: it isn't a type of one value that holds a number
+fn sums(a: Amount, o: Other, id: UserId) {
+  let x = a + 1 // error: Write `Amount(1)`.
+  let y = a + o // error: `+` needs both sides to match, but these are `Amount` and `Other`
+  let z = id + id // error: If it's an amount, write `type UserId(int): Arithmetic`
+  let w = a +% a // error: `+%` wraps integers, and `Amount` isn't an integer
+  let v = a * 1.5 // error: `*` needs both sides to match
+  print("${x} ${y} ${z} ${w} ${v} ${id < id}") // error: `UserId` has no order
+}

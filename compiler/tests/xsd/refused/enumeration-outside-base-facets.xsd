@@ -1,0 +1,15 @@
+<!-- Refused: The enumeration value 50 is outside the maxInclusive of the base type. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Small">
+    <xs:restriction base="xs:int">
+      <xs:maxInclusive value="10"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Picked">
+    <xs:restriction base="Small">
+      <xs:enumeration value="5"/>
+      <xs:enumeration value="50"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root" type="Picked"/>
+</xs:schema>

@@ -1,0 +1,4 @@
+<!-- wrong: nested: maybe is in no member type, however deep -->
+<root>
+  <nested>maybe</nested>
+</root>

@@ -1,0 +1,117 @@
+// `import std/crypto`'s one-time codes against RFC 4226's appendix D and RFC 6238's appendix B, then what `verify` takes and doesn't, keys, what panics, and the URIs
+// an authenticator app scans. What follows the clock is in tests/ok/crypto_otp.slop, as a `TestClock` is only for tests. None of this needs OpenSSL.
+import std/crypto
+import std/time { Instant }
+import std/format { Redacted }
+import std/tasks { catchPanic }
+
+fn key(text: string): crypto.OtpKey { return crypto.otpKey(text.toBytes()).expect("it's long enough") }
+
+fn at(seconds: int): Instant { return Instant.fromEpochSeconds(seconds) }
+
+fn counted(hotp: crypto.Hotp, to: int): string {
+  let out = MutList.empty<string>()
+  for counter in 0..to { out.push(hotp.code(counter)) }
+  return out.freeze().join(" ")
+}
+
+fn said<T>(result: Result<T, crypto.Failure>): string {
+  return match result {
+    Ok(_) => "ok"
+    Err(why) => "${why}"
+  }
+}
+
+fn main() {
+  // The RFCs' keys: the same digits, as long as each hash.
+  let sha1 = key("12345678901234567890")
+  let sha256 = key("12345678901234567890123456789012")
+  let sha512 = key("1234567890123456789012345678901234567890123456789012345678901234")
+
+  // RFC 4226, appendix D: counts 0 to 9. With 7 and 8 digits they're the ends of the decimal values its table has.
+  let hotp = crypto.Hotp { key: sha1 }
+  print(counted(hotp, 10)) // expect: 755224 287082 359152 969429 338314 254676 287922 162583 399871 520489
+  print(counted(hotp with { digits: 7 }, 10)) // expect: 4755224 4287082 7359152 6969429 0338314 8254676 8287922 2162583 3399871 5520489
+  print(counted(hotp with { digits: 8 }, 10)) // expect: 84755224 94287082 37359152 26969429 40338314 68254676 18287922 82162583 73399871 45520489
+
+  // RFC 6238, appendix B: 8 digits every 30 seconds, with SHA-1, SHA-256 and SHA-512.
+  let totp = crypto.Totp { key: sha1, digits: 8 }
+  let totp256 = crypto.Totp { key: sha256, digits: 8, hash: .Sha256 }
+  let totp512 = crypto.Totp { key: sha512, digits: 8, hash: .Sha512 }
+  for seconds in [59, 1111111109, 1111111111, 1234567890, 2000000000] {
+    print("${totp.code(at: at(seconds))} ${totp256.code(at: at(seconds))} ${totp512.code(at: at(seconds))}")
+  }
+  // expect: 94287082 46119246 90693936
+  // expect: 07081804 68084774 25091201
+  // expect: 14050471 67062674 99943326
+  // expect: 89005924 91819424 93441116
+  // expect: 69279037 90698825 38618901
+  // Its last is in the year 2603, past what an `Instant` holds, so by its count of periods.
+  print("${(hotp with { digits: 8 }).code(666666666)} ${crypto.Hotp { key: sha256, digits: 8, hash: .Sha256 }.code(666666666)} ${crypto.Hotp { key: sha512, digits: 8, hash: .Sha512 }.code(666666666)}") // expect: 65353130 77737706 47863826
+  // Other settings, a count past 32 bits, a key of 10 bytes, and codes that start with zeros. From a separate implementation on Python's `hmac`.
+  print("${crypto.Totp { key: sha1, period: Duration.minutes(1) }.code(at: at(1234567890))} ${crypto.Hotp { key: sha256, hash: .Sha256 }.code(5)} ${crypto.Hotp { key: sha512, digits: 7, hash: .Sha512 }.code(5)}") // expect: 713351 744399 9407012
+  print("${hotp.code(4611686018427387904)} ${crypto.Hotp { key: key("0123456789") }.code(1)} ${hotp.code(36)} ${hotp.code(44)}") // expect: 109307 866985 003784 000152
+
+  // Checking one: the period it's for, and one either side, which is the number of 30 seconds since 1970 that it gives back.
+  let code = "07081804"
+  print([1111111049, 1111111050, 1111111080, 1111111109, 1111111139, 1111111140].map(seconds => debug(totp.verify(code, at: at(seconds)))).join(" ")) // expect: None Some(37037036) Some(37037036) Some(37037036) Some(37037036) None
+  print([1111111079, 1111111080, 1111111109, 1111111110].map(seconds => debug(totp.verify(code, window: 0, at: at(seconds)))).join(" ")) // expect: None Some(37037036) Some(37037036) None
+  print([1111111019, 1111111020, 1111111169, 1111111170].map(seconds => debug(totp.verify(code, window: 2, at: at(seconds)))).join(" ")) // expect: None Some(37037036) Some(37037036) None
+  // The next period's code, a moment before it, is that period's.
+  print(debug(totp.verify("14050471", at: at(1111111109)))) // expect: Some(37037037)
+  // Not the code: a digit out, no leading zero, cut short, a digit more, spaces, nothing, letters, and another setting's code for the same moment.
+  print(["07081805", "17081804", "7081804", "0708180", "070818040", "07081804 ", " 07081804", "0708 1804", "", "abcdefgh", "68084774", "081804"].map(given => debug(totp.verify(given, at: at(1111111109)))).join(" ")) // expect: None None None None None None None None None None None None
+  print("${debug(totp256.verify("68084774", at: at(1111111109)))} ${debug(totp512.verify("25091201", at: at(1111111109)))} ${debug(totp256.verify("07081804", at: at(1111111109)))}") // expect: Some(37037036) Some(37037036) None
+
+  // What the number is for: a code that's been used isn't taken again, though it's still the right code, and the next one is.
+  var last = 0
+  let taken = MutList.empty<bool>()
+  for (given, seconds) in [("07081804", 1111111109), ("07081804", 1111111115), ("14050471", 1111111120), ("07081804", 1111111125), ("14050471", 1111111130)] {
+    let step = totp.verify(given, at: at(seconds)) ?? 0
+    taken.push(step > last)
+    if step > last { last = step }
+  }
+  print("${taken.freeze()}") // expect: [true, false, true, false, false]
+
+  // By count: the one expected, and as far ahead as asked, never behind.
+  print("${debug(hotp.verify("969429", 3))} ${debug(hotp.verify("254676", 3))} ${debug(hotp.verify("254676", 3, ahead: 1))} ${debug(hotp.verify("254676", 3, ahead: 2))} ${debug(hotp.verify("359152", 3, ahead: 5))} ${debug(hotp.verify("520489", 0, ahead: 9))}") // expect: Some(3) None None Some(5) None Some(9)
+  print("${debug(hotp.verify("000152", 44))} ${debug(hotp.verify("152", 44))} ${debug(hotp.verify("0000152", 44))} ${debug((hotp with { digits: 7 }).verify("0338314", 4))} ${debug(hotp.verify("0338314", 4))}") // expect: Some(44) None None Some(4) None
+
+  // Keys: at least 10 bytes, from bytes or from base32 as an app shows it, and never shown.
+  print("${said(crypto.otpKey("123456789".toBytes()))} | ${said(crypto.otpKey(Bytes.new([])))} | ${said(crypto.otpKey(Redacted.new("0123456789".toBytes())))}") // expect: this isn't a key that can be used: a key for one-time codes is at least 10 bytes, and this is 9 | this isn't a key that can be used: a key for one-time codes is at least 10 bytes, and this is 0 | ok
+  print("${sha1.base32().reveal()} ${key("0123456789a").base32().reveal()} ${sha1.base32()}") // expect: GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ GAYTEMZUGU3DOOBZME ***
+  let read = ["GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "gezdgnbvgy3tqojqgezdgnbvgy3tqojq", "GEZD GNBV GY3T QOJQ GEZD GNBV GY3T QOJQ", " gezd gnbv gy3t qojq gezd gnbv gy3t qojq "].map(given => crypto.otpKeyFromBase32(given).ok()?.reveal() == Some(sha1.reveal()))
+  print("${read} ${crypto.otpKeyFromBase32(Redacted.new("GAYTEMZUGU3DOOBZME======")).ok()?.reveal() == Some("0123456789a".toBytes())}") // expect: [true, true, true, true] true
+  print(said(crypto.otpKeyFromBase32("GEZD GNBV GY3T QOJ1"))) // expect: this isn't a key that can be used: its base32 is wrong, not counting spaces: a character that isn't in base32's alphabet, at byte 15
+  print(said(crypto.otpKeyFromBase32("GEZDGNBVGY3TQOJ"))) // expect: this isn't a key that can be used: its base32 is wrong, not counting spaces: its last character has bits set that no byte would leave, at byte 14
+  print("${said(crypto.otpKeyFromBase32("MZXW6YTB"))} | ${said(crypto.otpKeyFromBase32(""))}") // expect: this isn't a key that can be used: a key for one-time codes is at least 10 bytes, and this is 5 | this isn't a key that can be used: a key for one-time codes is at least 10 bytes, and this is 0
+  let made = crypto.generateOtpKey()
+  let again = crypto.otpKeyFromBase32(made.base32()).expect("it wrote that")
+  print("${made.reveal().length} ${made.base32().reveal().length} ${again.reveal() == made.reveal()} ${made.reveal() != crypto.generateOtpKey().reveal()} ${crypto.Totp { key: again }.verify(crypto.Totp { key: made }.code()).isSome()}") // expect: 20 32 true true true
+  print("${made} ${totp} ${hotp}") // expect: OtpKey { secret: *** } Totp { key: OtpKey { secret: *** }, digits: 8, period: PT30S, hash: Sha1 } Hotp { key: OtpKey { secret: *** }, digits: 6, hash: Sha1 }
+
+  // Settings no code can have.
+  print(debug(catchPanic(() => crypto.Totp { key: sha1, digits: 5 }.code(at: at(59))))) // expect: Err("a one-time code has 6 to 8 digits, and this asked for 5")
+  print(debug(catchPanic(() => crypto.Hotp { key: sha1, digits: 9 }.verify("123456789", 0)))) // expect: Err("a one-time code has 6 to 8 digits, and this asked for 9")
+  print(debug(catchPanic(() => crypto.Totp { key: sha1, hash: .Sha384 }.verify("123456", at: at(59))))) // expect: Err("one-time codes are made with SHA-1, SHA-256 or SHA-512, not SHA-384")
+  print(debug(catchPanic(() => crypto.Totp { key: sha1, period: Duration.seconds(0) }.code(at: at(59))))) // expect: Err("a TOTP period is a whole number of seconds, 1 or more, and this is 0 nanoseconds")
+  print(debug(catchPanic(() => crypto.Totp { key: sha1, period: Duration.millis(1500) }.verify("123456", at: at(59))))) // expect: Err("a TOTP period is a whole number of seconds, 1 or more, and this is 1500000000 nanoseconds")
+  print(debug(catchPanic(() => crypto.Totp { key: sha1, period: Duration.seconds(-30) }.uri(account: "ada", issuer: "Shop").reveal()))) // expect: Err("a TOTP period is a whole number of seconds, 1 or more, and this is -30000000000 nanoseconds")
+  print(debug(catchPanic(() => totp.verify("123456", window: -1, at: at(59))))) // expect: Err("a TOTP window is 0 or more periods either side, and this is -1")
+  print(debug(catchPanic(() => hotp.verify("123456", 0, ahead: -1)))) // expect: Err("an HOTP look-ahead is 0 or more counts, and this is -1")
+  print(debug(catchPanic(() => crypto.Hotp { key: sha1, digits: 10 }.uri(account: "ada", issuer: "Shop").reveal()))) // expect: Err("a one-time code has 6 to 8 digits, and this asked for 10")
+
+  // What an app scans. It has the key in it, so it isn't shown until it's revealed.
+  let plain = crypto.Totp { key: sha1 }
+  print("${plain.uri(account: "ada@example.com", issuer: "Shop")}") // expect: ***
+  print(plain.uri(account: "ada@example.com", issuer: "Shop").reveal()) // expect: otpauth://totp/Shop:ada%40example.com?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Shop&algorithm=SHA1&digits=6&period=30
+  print(totp256.uri(account: "ada", issuer: "Shop").reveal()) // expect: otpauth://totp/Shop:ada?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA&issuer=Shop&algorithm=SHA256&digits=8&period=30
+  print(crypto.Totp { key: key("0123456789a"), digits: 7, period: Duration.minutes(1), hash: .Sha512 }.uri(account: "ada", issuer: "Shop").reveal()) // expect: otpauth://totp/Shop:ada?secret=GAYTEMZUGU3DOOBZME&issuer=Shop&algorithm=SHA512&digits=7&period=60
+  // A label and an issuer of any text: spaces as `%20`, the `:` between them the only one left as it is, and every byte of a character that isn't ASCII.
+  print(plain.uri(account: "ada lovelace+test@example.com/x?y=1#z%", issuer: "Blåbær & Co: Shop").reveal()) // expect: otpauth://totp/Bl%C3%A5b%C3%A6r%20%26%20Co%3A%20Shop:ada%20lovelace%2Btest%40example.com%2Fx%3Fy%3D1%23z%25?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Bl%C3%A5b%C3%A6r%20%26%20Co%3A%20Shop&algorithm=SHA1&digits=6&period=30
+  print(plain.uri(account: "a-b.c_d~e", issuer: "日本").reveal()) // expect: otpauth://totp/%E6%97%A5%E6%9C%AC:a-b.c_d~e?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=%E6%97%A5%E6%9C%AC&algorithm=SHA1&digits=6&period=30
+  // With no issuer there's only the account.
+  print(plain.uri(account: "ada", issuer: "").reveal()) // expect: otpauth://totp/ada?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA1&digits=6&period=30
+  print(hotp.uri(account: "ada", issuer: "Shop").reveal()) // expect: otpauth://hotp/Shop:ada?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Shop&algorithm=SHA1&digits=6&counter=0
+  print((hotp with { digits: 8 }).uri(account: "ada", issuer: "Shop", counter: 42).reveal()) // expect: otpauth://hotp/Shop:ada?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issuer=Shop&algorithm=SHA1&digits=8&counter=42
+}

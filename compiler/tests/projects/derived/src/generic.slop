@@ -1,0 +1,34 @@
+// Views and changes of another package's generic record. Its fields' types are written here with what each view gives it, and the record's
+// bound, `T: Ord`, is carried by each.
+import std/format
+import std/json
+import shop
+
+type TaggedOut<T> = view shop.Tagged<T> { item, tags, price, to, top }
+type TaggedCard = view shop.Tagged<string> { item, top }
+type UpdateTagged<T> = changes shop.Tagged<T> { item, tags, price { cents }, to { city, street } }
+// Changes inside it of its generic records, which are generic too.
+type WrapPatch<T> = changes shop.Wrap<T> { inner { value }, maybe { value, note }, n }
+type WrapOut<T> = view shop.Wrap<T> { inner, maybe, n }
+
+fn generic(): Result<void, format.Problems> {
+  let tagged = try json.decode<shop.Tagged<int>>("{\"item\": 3, \"tags\": [5, 1], \"price\": {\"cents\": 150, \"currency\": \"NOK\"}, \"to\": null}")
+  print(json.encode(TaggedOut.from(tagged)))
+  let words = try json.decode<shop.Tagged<string>>("{\"item\": \"a\", \"tags\": [\"b\"], \"price\": {\"cents\": 1, \"currency\": \"NOK\"}, \"to\": null}")
+  print(json.encode(TaggedCard.from(words)))
+  let back = try json.decode<TaggedOut<int>>(json.encode(TaggedOut.from(tagged)))
+  print(json.encode(back))
+  let patch = try json.decode<UpdateTagged<int>>("{\"item\": 4, \"price\": {\"cents\": 99}, \"to\": {\"city\": \"Bergen\", \"street\": \"Side\"}}")
+  print(patch.setFields().join(", "))
+  print(json.encode(patch.applyTo(tagged).expect("it holds")))
+  let many: UpdateTagged<int> = UpdateTagged { tags: .Set([1, 2, 3, 4]) }
+  match many.applyTo(tagged) {
+    Ok(_) => print("applied")
+    Err(found) => print(found.toString())
+  }
+  let wrap = try json.decode<shop.Wrap<int>>("{\"inner\": {\"value\": 1, \"note\": \"a\"}, \"maybe\": null, \"n\": 2}")
+  let rewrap = try json.decode<WrapPatch<int>>("{\"inner\": {\"value\": 5}, \"maybe\": {\"value\": 7, \"note\": \"m\"}}")
+  print(rewrap.setFields().join(", "))
+  print(json.encode(WrapOut.from(rewrap.applyTo(wrap).expect("it holds"))))
+  return Ok()
+}

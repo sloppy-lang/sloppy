@@ -1,0 +1,41 @@
+import std/time
+
+sim test "a minute of sleeping takes no time" {
+  let before = time.Now.instant()
+  var total = 0
+  for _ in 0..60 {
+    sleep(Duration.seconds(1))
+    total = total + 1
+  }
+  assert total == 60
+  print(before.toString())
+  print(time.Now.instant().toString())
+}
+
+sim test "two tasks are run in either order" {
+  let out: Channel<string> = Channel.bounded(4)
+  scope s {
+    s.spawn(() => {
+      yield()
+      out.send("a")
+    })
+    s.spawn(() => {
+      yield()
+      out.send("b")
+    })
+  }
+  out.close()
+  var said = ""
+  while let x = out.recv() { said = "${said}${x}" }
+  print(said)
+  assert said == "ab" || said == "ba"
+}
+
+sim test "a limit runs out without waiting for it" {
+  let never: Channel<int> = Channel.bounded(1)
+  match never.recvWithin(Duration.seconds(3600)) {
+    .TimedOut => print("timed out")
+    .Item(_) => { assert false }
+    .Closed => { assert false }
+  }
+}

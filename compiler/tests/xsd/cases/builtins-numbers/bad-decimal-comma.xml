@@ -1,0 +1,4 @@
+<!-- wrong: decimal: a comma for the point -->
+<root>
+  <decimal>1,5</decimal>
+</root>

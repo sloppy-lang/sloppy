@@ -1,0 +1,15 @@
+fn main() {
+  let found: Channel<string> = Channel.bounded(1)
+  scope s {
+    for (name, ms) in [("slow", 300), ("quick", 10), ("slower", 600)] {
+      s.spawn(() => {
+        defer print("${name} is done with")
+        sleep(Duration.millis(ms))
+        found.send(name)
+      })
+    }
+    print("first: ${found.recv() ?? "nobody"}")
+    s.cancel()
+  }
+  print("after the scope")
+}

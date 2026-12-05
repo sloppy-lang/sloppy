@@ -1,0 +1,31 @@
+// A health check that changes, in a program with `import std/log`: a warning when it starts to fail and a line when it passes again, each once, from the logger `http.health`.
+import std/http
+import std/log
+import std/tasks { Atom }
+
+mutable type Shown: log.Sink = {}
+
+fn Shown.write(self, record: log.Record) { print("${record.level} ${record.logger}: ${record.message}") }
+
+fn Shown.flush(self) {}
+
+fn main() {
+  log.setup([log.sink(Shown {})])
+  let well = Atom.new(true)
+  let mail: fn(): Result<void, Error> = () => if well.get() { Ok() } else { Err(Error("the mail server said no")) }
+  let app = http.app().health("/readyz", checks: [http.check("mail", mail)])
+  for up in [true, false, false, false, true, true, false] {
+    well.set(up)
+    print("${app.handle(http.request("GET", "/readyz")).status}")
+  }
+  // expect: 200
+  // expect: warn http.health: `mail` on /readyz is failing: the mail server said no
+  // expect: 503
+  // expect: 503
+  // expect: 503
+  // expect: info http.health: `mail` on /readyz is passing again
+  // expect: 200
+  // expect: 200
+  // expect: warn http.health: `mail` on /readyz is failing: the mail server said no
+  // expect: 503
+}

@@ -1,0 +1,4 @@
+<!-- wrong: time: a T before the time -->
+<root>
+  <time>T12:00:00</time>
+</root>

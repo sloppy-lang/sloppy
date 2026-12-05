@@ -1,0 +1,75 @@
+// A worker running several jobs at once on PostgreSQL, where a handler waiting on the database lets the others go on.
+import std/queue
+import std/sql { Db, DbError }
+import std/env
+import std/program
+
+schema {
+  create table qc_started (id bigint generated always as identity primary key, job bigint not null);
+  create table qc_seen (id bigint generated always as identity primary key, running bigint not null);
+}
+
+let TOGETHER: queue.Kind<int> = queue.Kind { name: "together" }
+
+fn url(): string { return env.get("DATABASE_URL") ?? panic("DATABASE_URL isn't set") }
+
+// Waits until it sees three jobs started and none finished, which only happens if the worker has three going at once, and says how many it saw.
+fn together(db: Db, job: queue.Job, n: int): Result<void, DbError> {
+  let _ = n
+  let _ = try db.sql { insert into qc_started (job) values (${job.id}) }
+  var running = 0
+  var waited = 0
+  while running < 3 && waited < 250 {
+    running = try db.sql { select count(*) as n from qc_started }
+    if running < 3 {
+      sleep(Duration.millis(20))
+      waited += 1
+    }
+  }
+  let _ = try db.sql { insert into qc_seen (running) values (${running}) }
+  return Ok()
+}
+
+fn run(): Result<void, DbError> {
+  let db = try Db.connect(url())
+  try db.sql { drop table if exists queue_step }
+  try db.sql { drop table if exists queue_job }
+  try db.sql { drop table if exists queue_recurring }
+  try db.sql { drop table if exists qc_seen }
+  try db.sql { drop table if exists qc_started }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+  try queue.install(db)
+  for n in 0..3 {
+    let _ = try queue.enqueue(db, TOGETHER, n)
+  }
+  let ran: Channel<Result<void, DbError>> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      let worker = queue.worker(() => Db.connect(url()), concurrency: 3, poll: Duration.millis(20)).handle(TOGETHER, together, transaction: false)
+      ran.send(worker.run())
+    })
+    var waited = 0
+    while waited < 300 && (try db.sql { select count(*) as n from qc_seen }) < 3 {
+      sleep(Duration.millis(20))
+      waited += 1
+    }
+    program.stop()
+  }
+  let stopped = match ran.recv() {
+    Some(Ok(_)) => "stopped"
+    Some(Err(e)) => "failed: ${e.message}"
+    None => "never finished"
+  }
+  print(stopped) // expect: stopped
+  let seen = try db.sql { select running from qc_seen order by id }
+  print(seen.map(n => "${n}").join(", ")) // expect: 3, 3, 3
+  return Ok()
+}
+
+fn main() {
+  match run() {
+    Ok(_) => print("done") // expect: done
+    Err(e) => print("failed: ${e.state} ${e.message}")
+  }
+}

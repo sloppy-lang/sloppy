@@ -1,0 +1,4 @@
+<!-- wrong: duration: years after the T -->
+<root>
+  <duration>PT1Y</duration>
+</root>

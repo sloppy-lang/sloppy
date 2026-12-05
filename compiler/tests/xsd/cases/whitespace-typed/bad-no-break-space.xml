@@ -1,0 +1,2 @@
+<!-- wrong: count has a no-break space before it, which is not whitespace to XML and is not collapsed away -->
+<record><count>&#xA0;3</count><day>2026-03-14</day><done>true</done><state>open</state></record>

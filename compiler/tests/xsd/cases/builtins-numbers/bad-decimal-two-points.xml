@@ -1,0 +1,4 @@
+<!-- wrong: decimal: two points -->
+<root>
+  <decimal>1.2.3</decimal>
+</root>

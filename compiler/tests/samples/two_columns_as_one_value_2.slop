@@ -1,0 +1,15 @@
+import std/time { Instant, TimeZone, ZonedDateTime }
+import std/sql { Db }
+
+schema {
+  create table trips (id int primary key, leave_at timestamptz not null, leave_zone smallint not null references time_zone (key));
+  create index trips_by_zone on trips (leave_zone, leave_at);
+}
+
+column trips.leave: ZonedDateTime
+
+fn leaving(db: Db, zone: TimeZone, from: Instant, to: Instant) {
+  return db.sql { select id, leave_at, leave_zone from trips where leave_zone = ${zone} and leave_at >= ${from} and leave_at < ${to} }
+}
+
+fn main() {}

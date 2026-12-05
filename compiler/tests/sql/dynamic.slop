@@ -1,0 +1,284 @@
+// SQL known only when the program runs, on a real server: `import std/dynamicsql`, what it says about types, how it streams and what happens when it stops.
+import std/dynamicsql
+import std/sql { Db, DbError }
+import std/env
+import std/tasks { Cancel }
+
+fn cell(batch: dynamicsql.Batch, row: int, column: int): string {
+  return batch.text(row, column) ?? "<null>"
+}
+
+fn show(found: dynamicsql.Collected) {
+  print(found.columns.map(c => "${c.name}:${c.typeName}:${debug(c.kind)}").join(" "))
+  for batch in found.batches {
+    for row in 0..batch.rows {
+      let cells: MutList<string> = MutList.empty()
+      for column in 0..batch.columns { cells.push(cell(batch, row, column)) }
+      print(cells.freeze().join("|"))
+    }
+  }
+  print("${found.tag} (${found.affected})")
+}
+
+fn types(db: Db): Result<void, dynamicsql.Failure> {
+  // NULL isn't text that says so, a number too big for anything isn't rounded, and `bytea` is its text form.
+  show(try dynamicsql.collect(db, `select null::text as a, 'NULL'::text as b, 123456789012345678901234567890.123456789::numeric as big, 9007199254740993::bigint as int8max, 1.5::float8 as f, true as yes, '\xdeadbeef00'::bytea as blob, '{"a": [1]}'::jsonb as doc, 'ab'::char(2) as padded, array[1, null, 3] as arr, '2026-11-04'::date as day, '12:00'::time as noon`))
+  return Ok()
+}
+
+fn catalogKnowsItsOwn(db: Db): Result<void, dynamicsql.Failure> {
+  let _ = try dynamicsql.collect(db, `drop domain if exists dyn_cents; drop type if exists dyn_mood; create type dyn_mood as enum ('happy', 'sad'); create domain dyn_cents as bigint`)
+  let without = try dynamicsql.collect(db, `select 'happy'::dyn_mood as mood`)
+  print("${without.columns[0].typeName.startsWith("type ")}")
+  // A domain is reported as the type it's based on, so the catalog can't name it. Its values still read as that type.
+  let catalog = try dynamicsql.loadTypes(db)
+  show(try dynamicsql.collect(db, `select 'happy'::dyn_mood as mood, 5::dyn_cents as cents`, types: catalog))
+  return Ok()
+}
+
+fn params(db: Db): Result<void, dynamicsql.Failure> {
+  show(try dynamicsql.collect(db, `select $1::text as a, $2::int + 1 as b, $3::text as c`, params: ["'; drop table nothing; --", "41", None]))
+  return Ok()
+}
+
+fn commands(db: Db): Result<void, dynamicsql.Failure> {
+  // A script of statements with no parameters goes through them all, and each says its own end.
+  let q = dynamicsql.unchecked(db, `drop table if exists dyn_t; create table dyn_t (id int); insert into dyn_t select generate_series(1, 3); select id from dyn_t order by id; update dyn_t set id = id + 1; select 'zero' as none where false`)
+  defer q.close()
+  while let step = try q.next() {
+    match step {
+      .Columns(columns) => print("columns ${columns.map(c => c.name).join(",")}")
+      .Rows(batch) => print("rows ${batch.rows}")
+      .Copy(data) => print("copy ${data.length}")
+      .Finished { tag, affected } => print("finished ${tag} ${affected}")
+    }
+  }
+  return Ok()
+}
+
+fn failures(db: Db): Result<void, dynamicsql.Failure> {
+  // Where it's wrong, and the connection's still good.
+  if let Err(e) = dynamicsql.collect(db, "select 1 +") { print("${e.state} at ${e.position}: ${e.message}") }
+  if let Err(e) = dynamicsql.collect(db, "select * from nothing_here") { print("${e} at ${e.position}") }
+  // The rows before a failure did arrive.
+  let q = dynamicsql.unchecked(db, `select 1 / (2 - n) from generate_series(1, 2) n`)
+  defer q.close()
+  var rows = 0
+  while true {
+    match q.next() {
+      Ok(Some(.Rows(batch))) => rows += batch.rows
+      Ok(Some(_)) => {}
+      Ok(None) => break
+      Err(e) => {
+        print("${rows} rows, then ${e}")
+        break
+      }
+    }
+  }
+  q.close()
+  show(try dynamicsql.collect(db, "select 'still here' as note"))
+  return Ok()
+}
+
+// `next(rows:)` is the most a batch holds, and a batch is immutable, so it can cross a channel to whoever draws it.
+fn batches(db: Db): Result<void, dynamicsql.Failure> {
+  let q = dynamicsql.unchecked(db, `select generate_series(1, 250) as n`)
+  defer q.close()
+  let counts: MutList<int> = MutList.empty()
+  let first: Channel<dynamicsql.Batch> = Channel.bounded(1)
+  while true {
+    let maybe = q.next(rows: 100) else { break }
+    let step = maybe else { break }
+    if let .Rows(batch) = step {
+      counts.push(batch.rows)
+      if counts.length == 1 { first.send(batch) }
+    }
+  }
+  let got = first.recv() else { return Ok() }
+  print(counts.freeze().map(n => "${n}").join(","))
+  print("channel rows: ${got.rows}")
+  return Ok()
+}
+
+// Nothing's copied into memory ahead of being asked for: a query this size starts straight away and stops as soon as it's closed.
+fn stopsEarly(db: Db): Result<void, dynamicsql.Failure> {
+  let q = dynamicsql.unchecked(db, `select generate_series(1, 100000000) as n, repeat('x', 100) as filler`)
+  defer q.close()
+  var rows = 0
+  while let step = try q.next(rows: 100) {
+    if let .Rows(batch) = step { rows += batch.rows }
+    if rows >= 1000 { break }
+  }
+  q.close()
+  print("stopped at ${rows >= 1000}")
+  show(try dynamicsql.collect(db, "select 'next statement' as note"))
+  return Ok()
+}
+
+// A task cancelled in the middle of a query cleans up through its defers, and the cancellation drains what the server had started.
+fn cancelledTask(): Result<void, dynamicsql.Failure> {
+  scope s {
+    s.spawn(() => {
+      let db = Db.connect(env.get("DATABASE_URL") ?? "") ?? panic("no database")
+      let q = dynamicsql.unchecked(db, `select generate_series(1, 100000000) as n`)
+      defer q.close()
+      defer print("cancelled query cleaned up")
+      while true {
+        let step = q.next(rows: 100) else { break }
+        if let .Rows(_) = step { sleep(Duration.millis(1)) }
+      }
+    })
+    sleep(Duration.millis(50))
+    return Ok()
+  }
+  return Ok()
+}
+
+fn countsAMillion(db: Db): Result<void, dynamicsql.Failure> {
+  let q = dynamicsql.unchecked(db, `select n, n * 2 as twice, md5(n::text) as hash from generate_series(1, 1000000) n`)
+  defer q.close()
+  var rows = 0
+  var batches = 0
+  var last = ""
+  while let step = try q.next() {
+    if let .Rows(batch) = step {
+      rows += batch.rows
+      batches += 1
+      last = cell(batch, batch.rows - 1, 0)
+    }
+  }
+  print("${rows} rows, ${batches > 999} batches, ending at ${last}")
+  return Ok()
+}
+
+fn stateInEmpty(db: Db): Result<string, DbError> {
+  return db.transaction(() => Ok(debug(dynamicsql.transaction(db))))
+}
+
+// What the server says of the transaction after each statement, and a statement stopped by a `Cancel` from another task, as dbui's Stop is,
+// which is cancelled on the server and leaves this one's transaction as the server has it rather than closing it.
+fn transactions(db: Db): Result<void, dynamicsql.Failure> {
+  let states: MutList<string> = MutList.empty()
+  states.push(debug(dynamicsql.transaction(db)))
+  let _ = try dynamicsql.collect(db, "begin")
+  states.push(debug(dynamicsql.transaction(db)))
+  if let Err(e) = dynamicsql.collect(db, "select 1 / 0") { states.push(e.state) }
+  states.push(debug(dynamicsql.transaction(db)))
+  let _ = try dynamicsql.collect(db, "rollback")
+  states.push(debug(dynamicsql.transaction(db)))
+  print(states.freeze().join(" "))
+  // One that `db.transaction` began is open, though nothing has been sent yet.
+  print(stateInEmpty(db) ?? "failed")
+  let pid = dynamicsql.backendPid(db)
+  let mine = try dynamicsql.collect(db, "select pg_backend_pid()::text")
+  print("pid: ${mine.batches[0].text(0, 0) == Some("${pid}")}")
+  let url = env.get("DATABASE_URL") ?? ""
+  let stop = Cancel.new()
+  let _ = try dynamicsql.collect(db, "begin")
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(200))
+      stop.cancel()
+    })
+    if let Err(e) = stop.run(() => dynamicsql.collect(db, "select pg_sleep(30)")) { print("${e}, then ${debug(dynamicsql.transaction(db))}") }
+  }
+  let _ = try dynamicsql.collect(db, "rollback")
+  show(try dynamicsql.collect(db, "select 'still here' as note"))
+  // And rows being read, stopped between batches, outside a transaction.
+  let read = Cancel.after(Duration.millis(100)).run(() => {
+    let q = dynamicsql.unchecked(db, `select n from generate_series(1, 100000000) n`)
+    defer q.close()
+    while let _ = try q.next(rows: 100) { sleep(Duration.millis(1)) }
+    return Ok()
+  })
+  print("${if read.isErr() { "stopped" } else { "ran to the end" }}, then ${debug(dynamicsql.transaction(db))}")
+  show(try dynamicsql.collect(db, "select 'still here' as note"))
+  let gone = Db.connect(url) ?? panic("no database")
+  defer gone.close()
+  let _ = try dynamicsql.collect(db, "select pg_terminate_backend($1::int)", params: ["${dynamicsql.backendPid(gone)}"])
+  let _ = dynamicsql.collect(gone, "select 1")
+  print("after its backend went: ${debug(dynamicsql.transaction(gone))}")
+  return Ok()
+}
+
+// Where a result's columns come from, for nothing, and what they're called and say of themselves, when that's asked for.
+fn sources(db: Db): Result<void, dynamicsql.Failure> {
+  let _ = try dynamicsql.collect(db, "drop table if exists dyn_people; create table dyn_people (id int, email text); comment on column dyn_people.email is 'PII: email'")
+  let found = try dynamicsql.collect(db, "select p.email, p.id, p.id + 1 as next from dyn_people p")
+  print(found.columns.map(c => "${c.name}:${c.table != 0}:${c.tableColumn}").join(" "))
+  let named = try dynamicsql.columnSources(db, found.columns)
+  print(named.map(s => if let source = s { "${source.schema}.${source.table}.${source.column} '${source.comment}'" } else { "worked out" }).join(", "))
+  return Ok()
+}
+
+// A batch made here reads back as one from the server does.
+fn madeBatch() {
+  let batch = dynamicsql.Batch.of([["1", None, "ünïcode"], ["", "two", None]])
+  print("${batch.rows}x${batch.columns}: ${batch.text(0, 0) ?? "<null>"} ${batch.isNull(0, 1)} ${batch.text(0, 2) ?? "<null>"} '${batch.text(1, 0) ?? "<null>"}' ${batch.text(1, 1) ?? "<null>"} ${batch.isNull(1, 2)}")
+}
+
+fn main(): Result<void, dynamicsql.Failure> {
+  madeBatch()
+  let url = env.get("DATABASE_URL").expect("DATABASE_URL")
+  let db = Db.connect(url) ?? panic("no database")
+  try types(db)
+  try catalogKnowsItsOwn(db)
+  try params(db)
+  try commands(db)
+  try failures(db)
+  try batches(db)
+  try stopsEarly(db)
+  try cancelledTask()
+  try countsAMillion(db)
+  try transactions(db)
+  try sources(db)
+  return Ok()
+}
+// expect: 2x3: 1 true ünïcode '' two true
+// expect: a:text:Text b:text:Text big:numeric:Numeric int8max:int8:Integer f:float8:Float yes:bool:Bool blob:bytea:Binary doc:jsonb:Json padded:bpchar:Text arr:type 1007:Other day:date:Date noon:time:Time
+// expect: <null>|NULL|123456789012345678901234567890.123456789|9007199254740993|1.5|t|\xdeadbeef00|{"a": [1]}|ab|{1,NULL,3}|2026-11-04|12:00:00
+// expect: SELECT 1 (1)
+// expect: true
+// expect: mood:dyn_mood:Text cents:int8:Integer
+// expect: happy|5
+// expect: SELECT 1 (1)
+// expect: a:text:Text b:int4:Integer c:text:Text
+// expect: '; drop table nothing; --|42|<null>
+// expect: SELECT 1 (1)
+// expect: finished DROP TABLE 0
+// expect: finished CREATE TABLE 0
+// expect: finished INSERT 0 3 3
+// expect: columns id
+// expect: rows 3
+// expect: finished SELECT 3 3
+// expect: finished UPDATE 3 3
+// expect: columns none
+// expect: finished SELECT 0 0
+// expect: 42601 at 11: syntax error at end of input
+// expect: 42P01: relation "nothing_here" does not exist at 15
+// expect: 1 rows, then 22012: division by zero
+// expect: note:text:Text
+// expect: still here
+// expect: SELECT 1 (1)
+// expect: 100,100,50
+// expect: channel rows: 100
+// expect: stopped at true
+// expect: note:text:Text
+// expect: next statement
+// expect: SELECT 1 (1)
+// expect: cancelled query cleaned up
+// expect: 1000000 rows, true batches, ending at 1000000
+// expect: Idle Open 22012 Failed Idle
+// expect: Open
+// expect: pid: true
+// expect: it was cancelled, then Failed
+// expect: note:text:Text
+// expect: still here
+// expect: SELECT 1 (1)
+// expect: stopped, then Idle
+// expect: note:text:Text
+// expect: still here
+// expect: SELECT 1 (1)
+// expect: after its backend went: Gone
+// expect: email:true:2 id:true:1 next:false:0
+// expect: public.dyn_people.email 'PII: email', public.dyn_people.id '', worked out

@@ -1,0 +1,2 @@
+import a
+pub fn go() { a.go() }

@@ -1,0 +1,6 @@
+<!-- wrong: pages is 0, and the Count type from c.xsd starts at 1 -->
+<a:report xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c">
+  <b:section><b:title>One</b:title></b:section>
+  <c:stamp>2026-03-14T10:00:00Z</c:stamp>
+  <a:pages>0</a:pages>
+</a:report>

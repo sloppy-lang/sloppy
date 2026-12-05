@@ -1,0 +1,4 @@
+<!-- wrong: shaped: 10 is a member value, and the pattern on the union takes one digit -->
+<root>
+  <shaped>10</shaped>
+</root>

@@ -1,0 +1,235 @@
+// Patterns after `if`, `while` and `let`. Whatever a pattern binds is a copy, so these are about who holds what on each way out.
+type Maths =
+  | Value { text: string, n: int }
+  | Failed(string)
+  | Empty
+
+type Pair = { left: string, right: string }
+
+fn value(text: string): Maths { return Maths.Value { text: text.upper(), n: text.length } }
+fn failed(why: string): Maths { return Maths.Failed(why.upper()) }
+fn maybe(present: bool, text: string): string? {
+  if present { return Some(text.upper()) }
+  return None
+}
+fn check(r: bool): Result<string, string> {
+  if r { return Ok("fine".upper()) }
+  return Err("bad".upper())
+}
+
+fn field(m: Maths): string {
+  if let .Value { text, .. } = m { return text }
+  return "none"
+}
+
+fn renamed(m: Maths): string {
+  if let Maths.Value { text: t, n: 1 } = m { return "one ${t}" }
+  else if let .Value { text: t, n } = m { return "${n} ${t}" }
+  else if let .Failed(why) = m { return why }
+  return "empty"
+}
+
+fn asValue(m: Maths): string {
+  return if let .Value { text, .. } = m { text } else if let .Failed(why) = m { why } else { "neither" }
+}
+
+fn chain(a: string?, b: string?): string {
+  if let x = a, let y = b { return "${x}${y}" }
+  return "missing"
+}
+
+fn chainValue(a: string?, b: string?, limit: int): string {
+  return if let x = a, x.length > limit, let y = b, y != x { "${x}+${y}" } else { "no" }
+}
+
+// The value of a later clause can be built from what an earlier one bound, and is released on every way out.
+fn built(a: string?): string {
+  var out = "none"
+  if let x = a, let y = maybe(x.length > 1, x), let z = maybe(y.length > 2, "${y}!") {
+    out = z
+  } else if let x = a {
+    out = "only ${x}"
+  }
+  return out
+}
+
+fn own(s: string): string? {
+  return if s.length > 1 { Some(s) } else { None }
+}
+
+// If a later clause fails, the `else` runs, so that clause can't be what uses up something the `else` needs.
+fn elseNeedsIt(a: string?, s: string): string {
+  if let x = a, let y = own(s) { return "${x}${y}" }
+  else { return "else ${s}" }
+}
+
+fn insideOptional(o: (string, int)?, m: Maths?): string {
+  var out = ""
+  if let (s, n) = o { out = "${s}${n}" }
+  if let .Value { text, .. } = m { out = "${out} ${text}" }
+  if let Some(.Failed(why)) = m { out = "${out} ${why}" }
+  if let None = m { out = "${out} nothing" }
+  return out
+}
+
+fn results(ok: bool): string {
+  if let Ok(text) = check(ok) { return text }
+  if let Err(why) = check(ok) { return "err ${why}" }
+  return "unreachable"
+}
+
+fn letElse(m: Maths): string {
+  let .Value { text, n } = m else { return "not a value" }
+  return "${text} ${n}"
+}
+
+fn letElseInLoop(items: List<Maths>): string {
+  var out = ""
+  for m in items {
+    let .Failed(why) = m else { continue }
+    out = "${out}${why};"
+  }
+  return out
+}
+
+fn letRecord(p: Pair): string {
+  let Pair { left, right: r } = p
+  return "${r}${left}"
+}
+
+fn whileLet() {
+  let queue = MutList.empty()
+  queue.push(value("ab"))
+  queue.push(failed("no"))
+  queue.push(value("c"))
+  var total = 0
+  while let .Value { n, .. } = queue[0] {
+    total += n
+    let _ = queue.remove(0)
+  }
+  print("${total} ${queue.length}") // expect: 2 2
+  let stack = MutList.empty()
+  stack.push(("a".upper(), 1))
+  stack.push(("b".upper(), 2))
+  while let (name, n) = stack.pop() {
+    if n == 2 { print(name); continue } // expect: B
+    print(name) // expect: A
+  }
+}
+
+fn narrowing(m: Maths): string {
+  if m is .Value { return "${m.text} ${m.n}" }
+  if m is Maths.Failed || m is .Empty { return "other" }
+  return "unreachable"
+}
+
+fn takesValue(v: Maths.Value): string { return v.text }
+
+fn narrowedGoesWhereItsVariantDoes(m: Maths): string {
+  if m is .Value {
+    let closure = () => takesValue(m)
+    return "${closure()} ${takesValue(m)}"
+  }
+  return "no"
+}
+
+type Op =
+  | Add(int, string)
+  | Sub(int, string)
+  | Mul { by: int, note: string }
+  | Neg { by: int, note: string }
+  | Flip { note: string, by: int }
+  | Swap(string, int)
+  | Nop
+
+fn bothBind(op: Op): string {
+  return match op {
+    .Add(n, s) | .Sub(n, s) => "${n}${s}"
+    .Mul { by, note } | .Neg { by, note } | .Flip { note, by } => "${note}${by}"
+    .Swap(s, n) => "${s}${n}"
+    .Nop => "nop"
+  }
+}
+
+fn placesDiffer(op: Op): string {
+  return match op {
+    .Add(n, s) | .Swap(s, n) => "${s}${n}"
+    _ => "none"
+  }
+}
+
+fn nestedBind(r: Result<int, int>?): string {
+  return match r {
+    Some(Ok(n) | Err(n)) if n > 10 => "big ${n}"
+    Some(Ok(n) | Err(n)) => "small ${n}"
+    None => "none"
+  }
+}
+
+fn moveFromBoth(op: Op): List<string> {
+  return match op {
+    .Add(_, s) | .Sub(_, s) => [s].add("more".upper())
+    _ => []
+  }
+}
+
+fn orInIfLet(op: Op): string {
+  if let .Add(n, s) | .Sub(n, s) = op { return "${s}${n}" }
+  return "no"
+}
+
+fn main() {
+  whileLet()
+  print(field(value("ab"))) // expect: AB
+  print(field(failed("x"))) // expect: none
+  print(renamed(value("a"))) // expect: one A
+  print(renamed(value("abc"))) // expect: 3 ABC
+  print(renamed(failed("why"))) // expect: WHY
+  print(renamed(.Empty)) // expect: empty
+  print(asValue(value("v"))) // expect: V
+  print(asValue(failed("f"))) // expect: F
+  print(asValue(.Empty)) // expect: neither
+  print(chain(Some("a".upper()), Some("b".upper()))) // expect: AB
+  print(chain(None, Some("b".upper()))) // expect: missing
+  print(chain(Some("a".upper()), None)) // expect: missing
+  print(chainValue(Some("aa".upper()), Some("b".upper()), 1)) // expect: AA+B
+  print(chainValue(Some("aa".upper()), Some("AA"), 1)) // expect: no
+  print(chainValue(Some("a".upper()), Some("b".upper()), 1)) // expect: no
+  print(built(Some("abc".upper()))) // expect: ABC!
+  print(built(Some("ab".upper()))) // expect: only AB
+  print(built(Some("a".upper()))) // expect: only A
+  print(built(None)) // expect: none
+  print(elseNeedsIt(Some("a".upper()), "z".upper())) // expect: else Z
+  print(elseNeedsIt(Some("a".upper()), "zz".upper())) // expect: AZZ
+  print(elseNeedsIt(None, "y".upper())) // expect: else Y
+  print(insideOptional(Some(("t".upper(), 1)), Some(value("v")))) // expect: T1 V
+  print(insideOptional(None, Some(failed("w")))) // expect:  W
+  print(insideOptional(None, None)) // expect:  nothing
+  print(results(true)) // expect: FINE
+  print(results(false)) // expect: err BAD
+  print(letElse(value("xy"))) // expect: XY 2
+  print(letElse(.Empty)) // expect: not a value
+  print(letElseInLoop([value("a"), failed("one"), .Empty, failed("two")])) // expect: ONE;TWO;
+  print(letRecord(Pair { left: "l".upper(), right: "r".upper() })) // expect: RL
+  print(narrowing(value("n"))) // expect: N 1
+  print(narrowing(.Empty)) // expect: other
+  print(narrowedGoesWhereItsVariantDoes(value("q"))) // expect: Q Q
+  print(bothBind(Op.Add(1, "a".upper()))) // expect: 1A
+  print(bothBind(Op.Sub(2, "b".upper()))) // expect: 2B
+  print(bothBind(Op.Mul { by: 3, note: "c".upper() })) // expect: C3
+  print(bothBind(Op.Neg { by: 4, note: "d".upper() })) // expect: D4
+  print(bothBind(Op.Flip { note: "e".upper(), by: 5 })) // expect: E5
+  print(bothBind(.Nop)) // expect: nop
+  print(placesDiffer(Op.Add(6, "f".upper()))) // expect: F6
+  print(placesDiffer(Op.Swap("g".upper(), 7))) // expect: G7
+  print(placesDiffer(.Nop)) // expect: none
+  print(nestedBind(Some(Ok(11)))) // expect: big 11
+  print(nestedBind(Some(Err(2)))) // expect: small 2
+  print(nestedBind(None)) // expect: none
+  print("${moveFromBoth(Op.Sub(1, "s".upper()))}") // expect: ["S", "MORE"]
+  print(orInIfLet(Op.Sub(5, "z".upper()))) // expect: Z5
+  print(orInIfLet(.Nop)) // expect: no
+  let m = value("is")
+  let answer = m is .Value
+  print("${answer} ${value("x") is .Failed} ${Some(1) is None}") // expect: true false false
+}

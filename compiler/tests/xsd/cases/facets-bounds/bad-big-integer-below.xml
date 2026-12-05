@@ -1,0 +1,4 @@
+<!-- wrong: big-integer: one less than the lower bound, which is beyond 64 bits -->
+<root>
+  <big-integer>-100000000000000000000000000001</big-integer>
+</root>

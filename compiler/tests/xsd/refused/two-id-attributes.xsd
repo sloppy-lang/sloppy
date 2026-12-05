@@ -1,0 +1,9 @@
+<!-- Refused: One complex type has two attributes of type xs:ID, and an element can have one ID. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:attribute name="id" type="xs:ID"/>
+      <xs:attribute name="other" type="xs:ID"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

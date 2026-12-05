@@ -1,0 +1,14 @@
+// A view that leaves a field out can only be written, and an answer is only written: with a 201 or a 202 as with a 200.
+import std/http
+
+type User = { id: int, name: string, secret: string }
+type UserOut = view User { id, name }
+
+fn main(): Result<void> {
+  let u = User { id: 1, name: "Ada", secret: "x" }
+  return http.api()
+    .get("/u", _ => Ok(UserOut.from(u)))
+    .post("/u", _ => Ok(http.created(UserOut.from(u)).at("/u/1")))
+    .put("/u", _ => Ok(http.accepted(UserOut.from(u))))
+    .listen("127.0.0.1", 20001)
+}

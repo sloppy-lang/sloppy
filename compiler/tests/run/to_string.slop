@@ -1,0 +1,272 @@
+// `${value}` calls `toString`, at any depth. Written to break ownership: `toString` owns its `self`, while interpolation only borrows.
+import std/time.*
+import std/collections { Map, Set }
+
+type Name = { first: string, last: string }
+fn Name.toString(self): string { return "${self.first} ${self.last}" }
+fn name(first: string): Name { return Name { first: first.upper(), last: "lee".upper() } }
+
+// Each of these does something a `toString` may do with the `self` it owns
+
+// Gives it away, so if nothing retained it, whoever was showing it reads freed memory.
+type Gift = { text: string }
+fn eat(gift: Gift): string { return gift.text.lower() }
+fn Gift.toString(self): string { return eat(self) }
+
+// Updates in place if it thinks it holds the only reference, which would change the original.
+type Counter = { n: int, tag: string }
+fn Counter.toString(self): string {
+  let next = self with { n: self.n + 1 }
+  return "${next.n}/${next.tag}"
+}
+
+// Changes itself, which is allowed for a `mutable type`, and drops the field being read.
+mutable type Busy = { var shown: int, var label: string }
+fn Busy.toString(self): string {
+  self.shown += 1
+  self.label = "${self.label}!"
+  return self.label
+}
+type Holder = { busy: Busy }
+
+// Keeps a closure over itself past the call.
+type Later = { text: string }
+fn Later.toString(self): string {
+  let f = () => self.text
+  return "${f()}-${f()}"
+}
+
+// Returns a field, so the result outlives `self`.
+type Field = { text: string }
+fn Field.toString(self): string { return self.text }
+
+// A literal, which is immortal, so releasing the result has to be harmless.
+type Fixed = { n: int }
+fn Fixed.toString(self): string { return "fixed" }
+
+type Shape =
+  | Circle(float)
+  | Dot
+fn Shape.toString(self): string {
+  return match self {
+    .Circle(r) => "circle ${r}"
+    .Dot => "dot"
+  }
+}
+
+type NoMethod = { name: Name, count: int, note: string }
+
+type Mixed =
+  | One(Name)
+  | Two { left: Name, right: Name? }
+  | Three
+
+type Dollars(int)
+fn Dollars.toString(self): string { return "$${self.value}" }
+type Tag(string)
+fn Tag.toString(self): string { return "#${self.value}" }
+type Plain(string) // no method: it's a string, as it always was
+type Priced = { price: Dollars, tag: Tag, plain: Plain }
+
+interface Titled { fn toString(self): string }
+type Book: Titled = { title: string }
+fn Book.toString(self): string { return "book ${self.title}" }
+interface Untitled { fn size(self): int }
+type Crate: Untitled = { n: int }
+fn Crate.size(self): int { return self.n }
+fn Crate.toString(self): string { return "crate" }
+
+type Box<T> = { value: T }
+fn Box.toString(self): string { return "box of ${self.value}" }
+type Pair<A, B> = { left: A, right: B }
+
+type Tree =
+  | Leaf
+  | Node { left: Tree, value: int, right: Tree }
+fn Tree.toString(self): string {
+  return match self {
+    .Leaf => "."
+    .Node { left, value, right } => "(${left} ${value} ${right})"
+  }
+}
+
+// Not what `${}` is looking for, so these keep showing their fields.
+type TakesMore = { n: int }
+fn TakesMore.toString(self, base: int): string { return "${base}" }
+type WrongResult = { n: int }
+fn WrongResult.toString(self): int { return self.n }
+type Static = { n: int }
+fn Static.toString(): string { return "static" }
+
+type Inferred = { n: int }
+fn Inferred.toString(self) { return "inferred ${self.n}" }
+
+fn generic<T>(value: T): string { return "${value}" }
+fn twice<T>(value: T): string { return "${value} ${value}" }
+
+type Bad = { why: Name }
+fn Bad.toString(self): string { return "bad: ${self.why}" }
+type Worse = { code: int }
+fn Worse.toString(self): string { return "worse ${self.code}" }
+fn failing(code: int): Result<int, Bad | Worse> {
+  if code == 1 { return Err(Bad { why: name("a") }) }
+  if code == 2 { return Err(Worse { code }) }
+  return Ok(code)
+}
+fn both(a: Name, b: int, c: string): string { return "${a} ${b} ${c}" }
+fn inFlight(code: int): Result<string, Bad | Worse> {
+  // A temporary with a `toString` held while `try` leaves.
+  let n = name("flight")
+  return Ok(both(name("held"), try failing(code), "${n} ${n}"))
+}
+
+fn main() {
+  // Temporaries, which nothing else holds.
+  print("${name("temp")}") // expect: TEMP LEE
+  print("${name("a")}, ${name("b")}") // expect: A LEE, B LEE
+  print("${Gift { text: "GIFT".lower().upper() }}") // expect: gift
+  print("${NoMethod { name: name("x"), count: 1, note: "n" }.name}") // expect: X LEE
+
+  // A last use, which moves everywhere else, and a use after it.
+  let last = name("last")
+  print("${last}") // expect: LAST LEE
+  let again = name("again")
+  print("${again} ${again}") // expect: AGAIN LEE AGAIN LEE
+  print(again.first) // expect: AGAIN
+  let gift = Gift { text: "ONCE".lower().upper() }
+  print("${gift}") // expect: once
+  print(gift.text) // expect: ONCE
+  print("${gift}${gift}") // expect: onceonce
+
+  // It can't see the original change, whether or not anything else holds it.
+  let counter = Counter { n: 1, tag: "c".upper() }
+  print("${counter}") // expect: 2/C
+  print("${counter}") // expect: 2/C
+  print("${counter.n}") // expect: 1
+  print("${[counter, counter]}") // expect: [2/C, 2/C]
+  print("${Counter { n: 5, tag: "t".upper() }}") // expect: 6/T
+
+  // Reassigned, boxed and captured.
+  var moving = name("one")
+  print("${moving}") // expect: ONE LEE
+  moving = name("two")
+  print("${moving}") // expect: TWO LEE
+  let show = () => "${moving}"
+  moving = name("three")
+  print(show()) // expect: THREE LEE
+  let held = name("held")
+  let showHeld = () => "${held} ${held}"
+  print(showHeld()) // expect: HELD LEE HELD LEE
+  print(showHeld()) // expect: HELD LEE HELD LEE
+
+  let busy = Busy { shown: 0, label: "busy".upper() }
+  print("${busy}") // expect: BUSY!
+  print("${busy}") // expect: BUSY!!
+  print("${busy.shown}") // expect: 2
+  print("${Holder { busy }}") // expect: Holder { busy: BUSY!!! }
+  let busies = [busy, busy]
+  print("${busies}") // expect: [BUSY!!!!, BUSY!!!!!]
+
+  print("${Later { text: "later".upper() }}") // expect: LATER-LATER
+  print("${Field { text: "field".upper() }}") // expect: FIELD
+  print("${Fixed { n: 1 }}") // expect: fixed
+
+  // In branches, and through a block.
+  let flag = counter.n == 1
+  let yes = "yes"
+  let no = "no"
+  print("${if flag { name(yes) } else { name(no) }}") // expect: YES LEE
+  print("${match counter.n { 1 => name("m"), _ => last }}") // expect: M LEE
+
+  // Options and results.
+  print("${debug(Some(name("opt")))}") // expect: Some(OPT LEE)
+  let empty: Name? = None
+  print("${debug(empty)}") // expect: None
+  print("${empty ?? name("else")}") // expect: ELSE LEE
+  let nested: Option<Name?> = Some(Some(name("deep")))
+  print("${debug(nested)}") // expect: Some(Some(DEEP LEE))
+  let okay: Result<Name, Name> = Ok(name("ok"))
+  print("${debug(okay)}") // expect: Ok(OK LEE)
+  let notOkay: Result<Name, Name> = Err(name("err"))
+  print("${debug(notOkay)}") // expect: Err(ERR LEE)
+
+  // Inside other values. A string keeps its quotes, but a `toString` is the text to show.
+  print("${NoMethod { name: name("in"), count: 2, note: "n" }}") // expect: NoMethod { name: IN LEE, count: 2, note: "n" }
+  print("${[name("a"), name("b")]}") // expect: [A LEE, B LEE]
+  print("${Map.empty().put(name("k"), name("v"))}") // expect: {K LEE: V LEE}
+  print("${Set.empty().add(name("s"))}") // expect: {S LEE}
+  print("${Mixed.One(name("one"))}") // expect: One(ONE LEE)
+  print("${Mixed.Two { left: name("l"), right: Some(name("r")) }}") // expect: Two { left: L LEE, right: Some(R LEE) }
+  print("${Mixed.Three}") // expect: Three
+
+  // A union, as a whole and as one variant.
+  print("${Shape.Circle(1.5)}") // expect: circle 1.5
+  print("${Shape.Dot}") // expect: dot
+  let shapes = MutList.empty()
+  shapes.push(Shape.Dot)
+  shapes.push(Shape.Circle(2.0))
+  print("${shapes.freeze()}") // expect: [dot, circle 2.0]
+
+  // New types are their base in memory, so this has to go by the type.
+  print("${Dollars(5)}") // expect: $5
+  print("${Tag("t")}") // expect: #t
+  print("${Plain("p")}") // expect: p
+  print("${debug(Some(Dollars(5)))}") // expect: Some($5)
+  print("${[Tag("a"), Tag("b")]}") // expect: [#a, #b]
+  print("${Priced { price: Dollars(1), tag: Tag("x"), plain: Plain("y") }}") // expect: Priced { price: $1, tag: #x, plain: "y" }
+
+  // Through an interface, only if the interface has the method.
+  let titled: Titled = Book { title: "t".upper() }
+  print("${titled}") // expect: book T
+  print("${[titled, titled]}") // expect: [book T, book T]
+  print("${debug(Some(titled))}") // expect: Some(book T)
+  let untitled: Untitled = Crate { n: 1 }
+  print("${untitled}") // expect: <Untitled>
+
+  // Generics, once each is known.
+  print(generic(name("g"))) // expect: G LEE
+  print(generic(1)) // expect: 1
+  print(generic("plain")) // expect: plain
+  print(generic(Dollars(2))) // expect: $2
+  print(generic(Some(name("g")))) // expect: Some(G LEE)
+  print(generic(titled)) // expect: book T
+  print(twice(name("t"))) // expect: T LEE T LEE
+  print("${Box { value: 1 }}") // expect: box of 1
+  print("${Box { value: "s" }}") // expect: box of s
+  print("${Box { value: name("b") }}") // expect: box of B LEE
+  print("${Box { value: Box { value: name("b") } }}") // expect: box of box of B LEE
+  print("${Pair { left: Box { value: 1 }, right: yes }}") // expect: Pair { left: box of 1, right: "yes" }
+  print("${Pair { left: name("l"), right: Dollars(3) }}") // expect: Pair { left: L LEE, right: $3 }
+
+  // Recursion is the method's own business.
+  print("${Tree.Node { left: Tree.Leaf, value: 1, right: Tree.Node { left: .Leaf, value: 2, right: .Leaf } }}") // expect: (. 1 (. 2 .))
+
+  // Only `toString(self): string` counts.
+  print("${TakesMore { n: 1 }}") // expect: TakesMore { n: 1 }
+  print("${WrongResult { n: 1 }}") // expect: WrongResult { n: 1 }
+  print("${Static { n: 1 }}") // expect: Static { n: 1 }
+  print("${Inferred { n: 1 }}") // expect: inferred 1
+
+  // Numbers and strings aren't affected, though they do have a `toString`.
+  print("${1} ${1.5} ${"s"} ${true}") // expect: 1 1.5 s true
+  print("${debug(Some(1))} ${debug(Some("s"))}") // expect: Some(1) Some("s")
+
+  // A `Result` context reads `${e}` from inside the prelude, for whatever `E` turns out to be.
+  print("${debug(failing(2))}") // expect: Err(worse 2)
+  print("${debug(failing(1))}") // expect: Err(bad: A LEE)
+  print("${debug(failing(1).context("while testing"))}") // expect: Err("while testing: bad: A LEE")
+  print("${debug(inFlight(0))}") // expect: Ok("HELD LEE 0 FLIGHT LEE FLIGHT LEE")
+  print("${debug(inFlight(1))}") // expect: Err(bad: A LEE)
+  print("${debug(inFlight(2))}") // expect: Err(worse 2)
+
+  // What this is all for.
+  let date = PlainDate.of(2026, 11, 2) else { panic("not a date") }
+  let time = PlainTime.of(9, 30) else { panic("not a time") }
+  print("${date}") // expect: 2026-11-02
+  print("${debug(Some(date))}") // expect: Some(2026-11-02)
+  print("${[date, date]}") // expect: [2026-11-02, 2026-11-02]
+  print("${Box { value: date }}") // expect: box of 2026-11-02
+  print("${Pair { left: date, right: time }}") // expect: Pair { left: 2026-11-02, right: 09:30:00 }
+  print("${debug(PlainDate.of(2026, 2, 30))}") // expect: Err("2026-02 has no day 30")
+  print("${date.dayOfWeek()}") // expect: Monday
+}

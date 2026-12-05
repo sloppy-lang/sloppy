@@ -1,0 +1,153 @@
+---
+title: Running tests
+group: Tests
+order: 4
+---
+
+`sloppy test` with a path runs that file's or that package's tests. This page is about running them across a project: choosing which, watching for changes, layers, finding flaky tests, and finding what changed that no test ran.
+
+## A whole project
+
+`sloppy test` with no path runs the tests of every package in the project. `sloppy test ./...` runs those of every project in or under a directory, and `--only TEXT` runs only the tests with that text in their names. `sloppy test PATH` runs only the tests of that package, not those of the packages it imports.
+
+## Watching
+
+```sh
+sloppy test --watch
+```
+
+The first run is every test. After that, an edit runs only the tests that executed a function it changed, and reports how many it didn't run:
+
+```text
+[watch] src/shelf/shelf.slop changed, so these are starting again
+== unit: src/shelf
+1 of 2 tests are as they were, with everything they use, and aren't run
+ok      finds the longest
+1 passed, 0 failed
+```
+
+A test that failed last time, read a file or started a process is always run. Enter runs them all.
+
+A `lifetime: .Run` fixture stays up between runs, and is set up again only when what it depends on changes.
+
+Files that aren't source but that tests depend on can be named in `sloppy.scoop`, the file at the top of a project that [Packages](/docs/packages) describes. A change to one runs everything:
+
+```text
+test: {
+  rerunOn: ["testdata/**"]
+}
+```
+
+## Layers
+
+A project can put its tests in layers, in `sloppy.scoop`:
+
+```text
+test: {
+  layers: [
+    .Layer { name: "unit", paths: ["src"] },
+    .Layer { name: "slow", paths: ["tests/slow"], watch: false },
+  ]
+}
+```
+
+A test's file determines its layer. A file with tests must be in exactly one.
+
+```sh
+sloppy test
+sloppy test --layer unit
+```
+
+```text
+== unit: src/shelf
+ok      sorts
+1 passed, 0 failed
+== slow: tests/slow
+ok      sorts a file of titles
+1 passed, 0 failed
+2 passed, 0 failed, in 2 packages
+```
+
+A plain `sloppy test` runs every layer in order and doesn't stop at one that fails. Under `--watch` it stops at the first that fails, and a layer with `watch: false` runs only when it's named.
+
+## A test that sometimes fails
+
+`--repeat N` runs each test N times, each in a process of its own. A test that fails some of the runs is flaky. This one picks a title at random, and the first test depends on which:
+
+```slop fragment
+import std/crypto
+
+fn pick(titles: List<string>): string {
+  return titles[int(crypto.randomBytes(1).at(0)) % titles.length]
+}
+
+test "picks Emma" {
+  assert pick(["Emma", "Dune"]) == "Emma"
+}
+
+test "picks from one" {
+  assert pick(["Emma"]) == "Emma"
+}
+```
+
+```sh
+sloppy test --repeat 20 pick_test.slop
+```
+
+```text
+pick_test.slop:8: assertion failed: pick(["Emma", "Dune"]) == "Emma"
+  left:  "Dune"
+  right: "Emma"
+FLAKY   picks Emma (10 of 20 runs failed)
+ok      picks from one (20 runs)
+1 passed, 0 failed, 1 flaky
+```
+
+How many runs fail changes from one try to the next. A flaky test makes the run fail.
+
+`--repeat` can't be combined with `--watch`, `--bench` or `--counters`. Without `--timeout`, a package gets its usual time once per run. Each run is checked for leaks, so a leak that only happens sometimes shows as flaky.
+
+## What changed and no test ran
+
+`--since REV` compares the program with what it was at a git revision. After the tests, it lists each function that changed since then and that no test executed. Here `shelved` and `longest` were both edited, and only `shelved` has a test:
+
+```sh
+sloppy test --since main
+```
+
+```text
+== src/shelf
+ok      sorts
+1 passed, 0 failed
+1 passed, 0 failed, in 1 package
+changed since main and not run by any test:
+  src/shelf/shelf.slop:5  fn longest
+1 of 2 changed functions wasn't run
+```
+
+A second run with the same `--since` runs only the tests that an edit since the first can have changed. `--no-untested` makes such a function fail the run, for CI.
+
+## Other flags
+
+| Flag | What it does |
+|---|---|
+| `--no-skips` | a `skip` fails, for a run that must cover everything |
+| `--update` | writes each [snapshot](/docs/more-tests#snapshots) that differs as it is now |
+| `--seed N`, `--seeds N` | a [simulated test](/docs/more-tests#simulated-tests) on one seed, or on N |
+| `--tag NAME`, `--except-tag NAME` | only the [scenarios](/docs/gherkin#tags) with a tag, or all but those |
+| `--jobs N` | shares a package's tests out over N copies of its test program |
+| `--timeout SECONDS` | how long a package's tests get, 120 by default |
+| `--report junit:FILE` | writes the run as JUnit XML, for CI |
+| `--bench` | runs only the tests that call `bench() { ... }`, and times what's in it |
+| `--counters` | reports the CPU's performance counters for each test |
+
+- `--timeout 0` gives a package's tests no time limit. A package that runs out of time makes `sloppy test` exit with 124. A project's run counts it as unfinished and goes on.
+- `--report` can be given several times: `console`, `junit:FILE`, and `command:CMD`, which gets every event on stdin in the `--machine` format when the run ends. `--report junit:FILE` alone prints nothing but errors. `--report` can't be combined with `--machine` or `--watch`.
+- `test: { reports: [.Console, .JUnit { path: "..." }, .Command { run: [...] }] }` in `sloppy.scoop` sets the reports for a plain `sloppy test`. Paths are relative to that file, and a command runs there without a shell. `--report` replaces it for one run, and `--machine` and `--watch` ignore it.
+- `sloppy test --events FILE` makes the reports from `--machine` lines saved earlier, without running anything.
+- `--seed` and `--seeds` set `SLOPPY_SIM_SEED` and `SLOPPY_SIM_SEEDS`, which the test program reads, so a program started by a project's run gets them too.
+- A benchmark measures for one second by default. `SLOPPY_BENCH_MS=5000` makes it five.
+- `--counters` and `--bench` count only on Linux. They need `kernel.perf_event_paranoid` at 2 or less, and Docker's default seccomp profile refuses them. The NMI watchdog can hold a counter, and `sudo sysctl kernel.nmi_watchdog=0` frees it.
+- SIGINT, SIGTERM or SIGHUP stops `sloppy test` and `sloppy run --watch` with exit code 128 plus the signal. The tests get SIGTERM, then SIGKILL 2 seconds later.
+
+`sloppy help test` lists every flag.

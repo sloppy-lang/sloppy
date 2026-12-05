@@ -1,0 +1,4 @@
+<!-- wrong: xsi:type is GuardedRestricted, and the declared type has block="restriction" -->
+<root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <guarded xsi:type="GuardedRestricted"><a/></guarded>
+</root>

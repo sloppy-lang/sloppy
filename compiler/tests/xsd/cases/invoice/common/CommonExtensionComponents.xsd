@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A cut-down CommonExtensionComponents in the manner of UBL 2.1. -->
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+            xmlns="urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2"
+            xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+            targetNamespace="urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2"
+            elementFormDefault="qualified" attributeFormDefault="unqualified" version="2.1">
+  <xsd:import namespace="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2" schemaLocation="CommonBasicComponents.xsd"/>
+  <xsd:include schemaLocation="ExtensionContentDataType.xsd"/>
+  <xsd:element name="UBLExtensions" type="UBLExtensionsType"/>
+  <xsd:complexType name="UBLExtensionsType">
+    <xsd:sequence>
+      <xsd:element ref="UBLExtension" minOccurs="1" maxOccurs="unbounded"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:element name="UBLExtension" type="UBLExtensionType"/>
+  <xsd:complexType name="UBLExtensionType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ID" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:Name" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="ExtensionAgencyID" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="ExtensionReason" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="ExtensionContent" minOccurs="1" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:element name="ExtensionAgencyID" type="xsd:normalizedString"/>
+  <xsd:element name="ExtensionReason" type="xsd:string"/>
+  <xsd:element name="ExtensionContent" type="ExtensionContentType"/>
+</xsd:schema>

@@ -1,0 +1,4 @@
+<!-- wrong: value is in no namespace: the included schema takes elementFormDefault="qualified" of its own, in the namespace it was included into -->
+<m:payment xmlns:m="urn:example:main">
+  <m:amount currency="EUR"><value>12.50</value></m:amount>
+</m:payment>

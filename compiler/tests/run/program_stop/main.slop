@@ -1,0 +1,170 @@
+// A program with neither a server nor a window, being asked to stop. What a child did is in the marks it leaves, since it's the only thing that outlives it.
+import std/http
+import std/fs
+import std/io { stdout }
+import std/program
+
+link "h.c"
+extern "h.h" {
+  fn stop_test_fork(): int
+  fn stop_test_wait(pid: int): int
+  fn stop_test_signal(pid: int, sig: int)
+}
+
+let SIGTERM = 15
+let SIGINT = 2
+
+fn mark(name: string) { fs.writeText("build/program_stop/${name}", "yes").expect("writing a mark") }
+
+fn marked(name: string): bool { return fs.exists("build/program_stop/${name}") }
+
+// It takes a moment for a child to get to its first call, and a signal before that ends it the old way, so each says when it's ready.
+fn ready(name: string) {
+  while !marked(name) { sleep(Duration.millis(1)) }
+}
+
+fn forkInto(body: mutable fn()): int {
+  stdout.flush()
+  let pid = stop_test_fork()
+  if pid != 0 { return pid }
+  body()
+  exit(0)
+}
+
+// Parked with nothing else to do, which isn't a deadlock, and its `defer`s run on the way out.
+fn waitsThenStops(sig: int): string {
+  let child = forkInto(() => {
+    defer mark("waiting ${sig}")
+    let _ = program.stopping()
+    mark("ready ${sig}")
+    if !program.waitForStop() { panic("woke up without being asked") }
+  })
+  ready("ready ${sig}")
+  stop_test_signal(child, sig)
+  return "${stop_test_wait(child)} ${marked("waiting ${sig}")}"
+}
+
+fn main(): Result<void, Error> {
+  try fs.mkdir("build/program_stop")
+  for name in try fs.list("build/program_stop") { try fs.remove("build/program_stop/${name}") }
+
+  print(waitsThenStops(SIGTERM)) // expect: 0 true
+  print(waitsThenStops(SIGINT)) // expect: 0 true
+
+  // A limit that runs out, and says nobody asked. Nothing else can wake it, so it would hang if the limit did nothing.
+  let limited = forkInto(() => {
+    if program.waitForStop(within: Duration.millis(20)) { panic("nobody asked") }
+    if program.waitForStop(within: Duration.millis(0)) { panic("nobody asked") }
+    mark("limited")
+  })
+  print("${stop_test_wait(limited)} ${marked("limited")}") // expect: 0 true
+
+  // The program's own idea, with no signal, which wakes whoever's waiting.
+  let itsOwn = forkInto(() => {
+    scope s {
+      s.spawn(() => {
+        let _ = program.waitForStop()
+        mark("own stop")
+      })
+      yield()
+      program.stop()
+    }
+    if !program.stopping() { panic("it should still say so") }
+  })
+  print("${stop_test_wait(itsOwn)} ${marked("own stop")}") // expect: 0 true
+
+  // Being cancelled gets someone out of waiting.
+  let cancelled = forkInto(() => {
+    scope s {
+      s.spawn(() => {
+        defer mark("cancelled out")
+        let _ = program.waitForStop()
+        mark("cancelled heard")
+      })
+      yield()
+      s.cancel()
+    }
+  })
+  print("${stop_test_wait(cancelled)} ${marked("cancelled out")} ${marked("cancelled heard")}") // expect: 0 true false
+
+  // In a loop of its own work, looking now and then.
+  let loop = forkInto(() => {
+    defer mark("looping")
+    let _ = program.stopping()
+    mark("ready loop")
+    while !program.stopping() { sleep(Duration.millis(1)) }
+  })
+  ready("ready loop")
+  stop_test_signal(loop, SIGTERM)
+  print("${stop_test_wait(loop)} ${marked("looping")}") // expect: 0 true
+
+  // Tasks waiting along with it, and one with a limit a long way off.
+  let tasks = forkInto(() => {
+    defer mark("tasks done")
+    let _ = program.stopping()
+    scope s {
+      s.spawn(() => {
+        let _ = program.waitForStop()
+        mark("task one")
+      })
+      s.spawn(() => {
+        if program.waitForStop(within: Duration.seconds(60)) { mark("task two") }
+      })
+      yield()
+      mark("ready tasks")
+      let _ = program.waitForStop()
+    }
+  })
+  ready("ready tasks")
+  stop_test_signal(tasks, SIGTERM)
+  print("${stop_test_wait(tasks)} ${marked("task one")} ${marked("task two")} ${marked("tasks done")}") // expect: 0 true true true
+
+  // A server has the signals for itself, and whichever came first, this hears about them too and the server still stops.
+  let served = forkInto(() => {
+    let _ = program.stopping()
+    let server = http.bind("127.0.0.1", 0).expect("binding")
+    scope s {
+      s.spawn(() => {
+        http.app().get("/", req => "hello").serve(server)
+        mark("server stopped")
+      })
+      s.spawn(() => {
+        let _ = program.waitForStop()
+        mark("told too")
+      })
+      yield()
+      sleep(Duration.millis(20))
+      mark("ready server")
+    }
+  })
+  ready("ready server")
+  stop_test_signal(served, SIGTERM)
+  print("${stop_test_wait(served)} ${marked("server stopped")} ${marked("told too")}") // expect: 0 true true
+
+  // The second signal isn't asking.
+  let stubborn = forkInto(() => {
+    let _ = program.stopping()
+    mark("ready stuck")
+    let _ = program.waitForStop()
+    mark("stuck heard")
+    sleep(Duration.seconds(60))
+    mark("stuck finished")
+  })
+  ready("ready stuck")
+  stop_test_signal(stubborn, SIGTERM)
+  ready("stuck heard")
+  stop_test_signal(stubborn, SIGTERM)
+  print("${stop_test_wait(stubborn)} ${marked("stuck finished")}") // expect: 143 false
+
+  // A program that hasn't asked keeps what a signal has always done.
+  let plain = forkInto(() => {
+    mark("ready plain")
+    sleep(Duration.seconds(60))
+    mark("plain finished")
+  })
+  ready("ready plain")
+  stop_test_signal(plain, SIGTERM)
+  print("${stop_test_wait(plain)} ${marked("plain finished")}") // expect: 143 false
+  print("done") // expect: done
+  return Ok()
+}

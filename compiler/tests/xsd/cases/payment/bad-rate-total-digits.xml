@@ -1,0 +1,171 @@
+<!-- wrong: XchgRate has twelve digits, and at most eleven are allowed -->
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03">
+  <CstmrCdtTrfInitn>
+    <GrpHdr>
+      <MsgId>MSG-20260314-002</MsgId>
+      <CreDtTm>2026-03-14T09:30:47.125+01:00</CreDtTm>
+      <NbOfTxs>3</NbOfTxs>
+      <CtrlSum>6830.55</CtrlSum>
+      <InitgPty>
+        <Nm>Example Trading AS</Nm>
+        <PstlAdr>
+          <StrtNm>Storgata</StrtNm>
+          <BldgNb>12</BldgNb>
+          <PstCd>0155</PstCd>
+          <TwnNm>Oslo</TwnNm>
+          <Ctry>NO</Ctry>
+          <AdrLine>Postboks 100 Sentrum</AdrLine>
+        </PstlAdr>
+        <Id>
+          <OrgId>
+            <BICOrBEI>EXMPNO22XXX</BICOrBEI>
+            <Othr>
+              <Id>987654321</Id>
+              <SchmeNm>
+                <Cd>CUST</Cd>
+              </SchmeNm>
+              <Issr>Register of Business Enterprises</Issr>
+            </Othr>
+          </OrgId>
+        </Id>
+        <CtryOfRes>NO</CtryOfRes>
+        <CtctDtls>
+          <Nm>Treasury desk</Nm>
+          <PhneNb>+47-55501000</PhneNb>
+          <EmailAdr>treasury@trading.example</EmailAdr>
+        </CtctDtls>
+      </InitgPty>
+    </GrpHdr>
+    <PmtInf>
+      <PmtInfId>PMT-20260314-002</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <BtchBookg>true</BtchBookg>
+      <NbOfTxs>3</NbOfTxs>
+      <CtrlSum>6830.55</CtrlSum>
+      <PmtTpInf>
+        <InstrPrty>NORM</InstrPrty>
+        <SvcLvl>
+          <Cd>SEPA</Cd>
+        </SvcLvl>
+      </PmtTpInf>
+      <ReqdExctnDt>2026-03-16</ReqdExctnDt>
+      <Dbtr>
+        <Nm>Example Trading AS</Nm>
+        <Id>
+          <PrvtId>
+            <DtAndPlcOfBirth>
+              <BirthDt>1980-02-29</BirthDt>
+              <CityOfBirth>Bergen</CityOfBirth>
+              <CtryOfBirth>NO</CtryOfBirth>
+            </DtAndPlcOfBirth>
+          </PrvtId>
+        </Id>
+      </Dbtr>
+      <DbtrAcct>
+        <Id>
+          <IBAN>NO9386011117947</IBAN>
+        </Id>
+        <Ccy>EUR</Ccy>
+      </DbtrAcct>
+      <DbtrAgt>
+        <FinInstnId>
+          <BIC>EXMPNO22</BIC>
+        </FinInstnId>
+      </DbtrAgt>
+      <ChrgBr>SLEV</ChrgBr>
+      <CdtTrfTxInf>
+        <PmtId>
+          <InstrId>INSTR-0001</InstrId>
+          <EndToEndId>E2E-2026-0001</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="EUR">1830.55</InstdAmt>
+        </Amt>
+        <CdtrAgt>
+          <FinInstnId>
+            <BIC>EXMPDEFF</BIC>
+          </FinInstnId>
+        </CdtrAgt>
+        <Cdtr>
+          <Nm>Example Verlag GmbH</Nm>
+        </Cdtr>
+        <CdtrAcct>
+          <Id>
+            <IBAN>DE89370400440532013000</IBAN>
+          </Id>
+        </CdtrAcct>
+        <RmtInf>
+          <Ustrd>Invoice 4471</Ustrd>
+        </RmtInf>
+      </CdtTrfTxInf>
+      <CdtTrfTxInf>
+        <PmtId>
+          <InstrId>INSTR-0002</InstrId>
+          <EndToEndId>E2E-2026-0002</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="EUR">0.01</InstdAmt>
+        </Amt>
+        <CdtrAgt>
+          <FinInstnId>
+            <BIC>EXMPFRPPXXX</BIC>
+          </FinInstnId>
+        </CdtrAgt>
+        <Cdtr>
+          <Nm>Example Conseil SARL</Nm>
+        </Cdtr>
+        <CdtrAcct>
+          <Id>
+            <IBAN>FR1420041010050500013M02606</IBAN>
+          </Id>
+        </CdtrAcct>
+        <RmtInf>
+          <Ustrd>Invoice 4472 and 4473</Ustrd>
+        </RmtInf>
+      </CdtTrfTxInf>
+      <CdtTrfTxInf>
+        <PmtId>
+          <EndToEndId>NOTPROVIDED</EndToEndId>
+        </PmtId>
+        <Amt>
+          <EqvtAmt>
+            <Amt Ccy="USD">5000</Amt>
+            <CcyOfTrf>EUR</CcyOfTrf>
+          </EqvtAmt>
+        </Amt>
+        <XchgRateInf>
+          <XchgRate>12.3456789012</XchgRate>
+          <RateTp>AGRD</RateTp>
+          <CtrctId>FX-7781</CtrctId>
+        </XchgRateInf>
+        <ChrgBr>SHAR</ChrgBr>
+        <Cdtr>
+          <Nm>Example Parts Inc</Nm>
+          <PstlAdr>
+            <Ctry>US</Ctry>
+            <AdrLine>100 Main Street</AdrLine>
+            <AdrLine>Springfield</AdrLine>
+          </PstlAdr>
+        </Cdtr>
+        <CdtrAcct>
+          <Id>
+            <Othr>
+              <Id>000123456789</Id>
+            </Othr>
+          </Id>
+        </CdtrAcct>
+        <Purp>
+          <Cd>SUPP</Cd>
+        </Purp>
+        <RmtInf>
+          <Strd>
+            <CdtrRefInf>
+              <Ref>RF18539007547034</Ref>
+            </CdtrRefInf>
+            <AddtlRmtInf>Order 7781</AddtlRmtInf>
+          </Strd>
+        </RmtInf>
+      </CdtTrfTxInf>
+    </PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>

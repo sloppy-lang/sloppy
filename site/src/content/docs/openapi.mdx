@@ -1,0 +1,64 @@
+---
+title: OpenAPI
+group: Servers
+order: 4
+---
+
+`import std/openapi` generates an OpenAPI 3.1 document from the types an `http.api()` already has. A client generator can read it to make a client's types from the server's.
+
+<Sample file="openapi.slop" locked="it needs a server" />
+
+The path and its parameter come from the pattern and `Path`. The 200 is what the handler returns, the 404 is its error, and the 400 is there because the route decodes something.
+
+A comment on a type or a field is its `description`. `year` is an `int?`, so it isn't `required`.
+
+`.about` adds what the types can't express, such as a summary, to the route added before it.
+
+A document leaves out `.static` directories, HEAD, the server's own 404 and 405, `Location` headers, and rules JSON Schema can't express, such as a check digit or a comparison of two fields.
+
+## Serving it
+
+The document is text. A route can send it, and a build can write it to a file for a client generator:
+
+```slop fragment
+import std/fs
+import std/http
+import std/openapi
+
+fn serve(args: List<string>): Result<void> {
+  let api = http.api().get("/health", _ => Ok("up"))
+  let docs = openapi.document(api, title: "Library", version: "1.0.0")
+  if let path = args.first() { return fs.writeText(path, docs) }
+  return api.plain("GET", "/openapi.json", _ => http.rawJson(docs)).listen("127.0.0.1", 8080)
+}
+```
+
+## Authentication
+
+A guard's `scheme:` declares how it identifies the caller:
+
+```slop fragment
+import std/http { HttpError, Request }
+import std/openapi
+
+type Session = { user: string }
+type Unauthorized: Marshal, HttpError = {}
+
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+
+fn signedIn(request: Request): Result<Session, Unauthorized> {
+  let user = request.header("X-User") else { return Err(Unauthorized {}) }
+  return Ok(Session { user })
+}
+
+fn routes() {
+  return http.api()
+    .guard(signedIn, scheme: openapi.header("X-User"))
+    .get("/loans", req => Ok(req.ctx.user))
+}
+```
+
+Without `scheme:`, the document has the guard's 401 but no `security`.
+
+A group becomes a tag, and its `.describe` is the tag's description. [`openapi`](/library/openapi) has the rest.

@@ -1,0 +1,42 @@
+// A fixture that ends in a scope, on the simulated clock: its scope ends as soon as its last task does, so ending it takes no time at all, where looking every
+// so often would take a while for each test. test.sh counts the lines.
+import std/time
+
+type Client = { outbox: Channel<string> }
+
+fn connect(s: Scope): Client {
+  let c = Client { outbox: Channel.bounded(16) }
+  s.spawn(() => {
+    while let _ = c.outbox.recv() {}
+  })
+  s.onEnd(() => c.outbox.close())
+  return c
+}
+
+fixture bus(): Client {
+  let started = time.Now.instant()
+  defer print("the fixture took ${time.Now.instant().since(started).toShortString()}")
+  scope s {
+    provide connect(s)
+  }
+}
+
+// A task whose sleep ends just as its scope's 8 s limit does: on every seed, whichever the seed runs first, the tie goes to the task.
+fixture exact(): int {
+  let started = time.Now.instant()
+  defer print("the exact one took ${time.Now.instant().since(started).toShortString()}")
+  scope s {
+    s.spawn(() => sleep(Duration.seconds(8)))
+    s.spawn(() => sleep(Duration.millis(7999)))
+    provide 1
+  }
+}
+
+sim test "a task that ends at its fixture's limit" {
+  assert try use(exact) == 1
+}
+
+sim test "a test with a client from a fixture" {
+  let c = try use(bus)
+  c.outbox.send("one")
+}

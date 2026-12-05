@@ -1,0 +1,48 @@
+// Both engines in one program, each with its queries checked against its own schema, and each package's `Db` its schema's.
+import local
+import std/sql { Db, DbError, Pool }
+import std/env
+
+schema {
+  create table two_engine_names (name text primary key);
+}
+
+fn add(db: Db, name: string): Result<void, DbError> {
+  try db.sql { insert into two_engine_names (name) values (${name}) on conflict do nothing }
+  return Ok()
+}
+
+fn names(db: Db): Result<List<string>, DbError> {
+  return db.sql { select name from two_engine_names order by name }
+}
+
+fn run(): Result<void, DbError> {
+  let pg = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try pg.sql { drop table if exists two_engine_names }
+  try pg.sql { create table two_engine_names (name text primary key) }
+  let lite = try local.open()
+  let times: MutList<string> = MutList.empty()
+  for name in ["ada", "grace", "ada"] {
+    try add(pg, name)
+    times.push("${try local.see(lite, name)}")
+  }
+  print(times.freeze().join(",")) // expect: 1,1,2
+  print((try names(pg)).join(",")) // expect: ada,grace
+  print((try local.names(lite)).join(",")) // expect: ada,grace
+  // Each in a transaction of its own engine's, and a pool of each.
+  try pg.transaction(() => add(pg, "linus"))
+  let _ = try lite.transaction(() => local.see(lite, "linus"))
+  print((try names(pg)).join(",")) // expect: ada,grace,linus
+  print((try local.names(lite)).join(",")) // expect: ada,grace,linus
+  let url = env.get("DATABASE_URL") ?? ""
+  let pool = Pool.new(() => Db.connect(url), max: 2)
+  defer pool.close()
+  print("${(try pool.use(db => names(db))).length}") // expect: 3
+  print("${try local.pooled()}") // expect: 1
+  return Ok()
+}
+
+fn main() {
+  if let Err(e) = run() { panic("${e}") }
+  print("done") // expect: done
+}

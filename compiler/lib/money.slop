@@ -1,0 +1,393 @@
+// Amounts of money in a currency, as ISO 4217 lists them, with each currency's places, and splitting an amount without losing a cent.
+//
+//   import std/money { Money }
+//
+//   let price = Money { amount: 12.50, currency: .NOK } // checked when the program is built: 12.505 doesn't compile
+//   let total = try price.times(3).add(shipping)        // 86.50 NOK with 49 NOK of shipping, and a `CurrencyMismatch` if it isn't in NOK
+//   let vat = total.multiply(0.25, rounding: .HalfEven) // 21.62 NOK: rounded to NOK's 2 places, by the rounding given
+//   print(total.split(3).join(", "))                    // 28.84 NOK, 28.83 NOK, 28.83 NOK: the parts add up to the whole
+//   print("${try Money.parse("1234.50 NOK")}")          // 1234.50 NOK
+//
+// The amount is a whole number of the currency's minor unit, as a `numeric(10, 2)` column holds whole cents, so `Money { amount: 12.505, currency:
+// .NOK }` doesn't compile, and one created from values known only at runtime is a `Result`. `Money.new` rounds instead. The amount
+// is kept as it's given, so `12.5` stays `12.5`, and `12.500` is allowed too. `==` compares it by value, so both are `==` to 12.50 NOK, and they hash
+// the same.
+//
+// Amounts in two currencies don't mix: `add`, `subtract`, `isMoreThan`, `isLessThan` and `Money.sum` return a `CurrencyMismatch` for them, and `==` is
+// `false`. There's no `+` or `<`. The text is the amount, a space and the code, and it's encoded as `{"amount":"12.50","currency":"NOK"}`. Neither
+// depends on a locale: grouping, symbols and names for people aren't here.
+//
+// In a database it's two columns, as `total_amount numeric(19, 4), total_currency char(3)`, or `text(19, 4) collate decimal` and `text` in SQLite.
+// `column orders.total: Money` reads them into one field and writes `${m}` to both, and the currency's column can hold ISO 4217's number instead,
+// 578 for NOK, as a `smallint`. A query that sums, compares or orders amounts in different currencies doesn't compile, and a total for each currency
+// is a `Money`. `sloppy doc sql` has the rest.
+import std/decimal { Decimal }
+import std/collections { Map, MutMap }
+import std/test { Choices }
+
+// An amount in a currency, in whole minor units of it, so with at most the currency's places: 12.50 NOK, 3 JPY, 0.125 KWD. It's formatted with the
+// currency's places, so 12.5 NOK is 12.50 NOK.
+pub type Money: Marshal<MoneyOnWire> = { amount: Decimal, currency: Currency } where placesProblem(self.amount, self.currency) else "the amount has more places than its currency has"
+
+// An amount of money as it's encoded: the amount as decimal text with the currency's places, and the currency's ISO 4217 code, as
+// `{"amount":"12.50","currency":"NOK"}`. A number is decoded as the amount too.
+pub type MoneyOnWire = { amount: Decimal, currency: Currency }
+
+// Two amounts that aren't in the same currency, where they'd have to be. `left` is the one the method was called on, or the currency a sum is in, and `right` the other.
+// In a function that returns an `Error`, `try total.add(shipping).context("adding shipping")` converts it to one.
+pub type CurrencyMismatch = { left: Currency, right: Currency }
+
+pub fn CurrencyMismatch.toString(self): string { return "${self.left} and ${self.right} are different currencies" } // as `NOK and USD are different currencies`
+
+// `amount` rounded to the currency's places by `rounding`, or padded with zeros to them: `Money.new(2.675, .NOK, rounding: .HalfEven)` is 2.68 NOK.
+pub fn Money.new(amount: Decimal, currency: Currency, rounding: RoundingMode): Money { return made(amount.round(currency.places, rounding), currency) }
+
+pub fn Money.zero(currency: Currency): Money { return made(Decimal(0), currency) } // 0 in that currency, written `0.00 NOK`
+
+// Parses what `toString` returns: an amount, one space and a currency's code, as `1234.50 NOK`, `-3 JPY` or `0.5 KWD`. The amount is parsed as
+// `Decimal.parse` parses one, and can't have more places than the currency has.
+pub fn Money.parse(text: string): Result<Money> {
+  let (written, code) = text.splitOnce(" ") else { return Err(Error("`${text}` isn't an amount of money: write it as an amount, a space and a currency's code, as `12.50 NOK`")) }
+  let currency = Currency.parse(code) else why { return Err(Error("`${text}` isn't an amount of money: ${why.message()}")) }
+  let amount = Decimal.parse(written) else why { return Err(Error("`${text}` isn't an amount of money: ${why.message()}")) }
+  if let why = placesProblem(amount, currency) { return Err(Error("`${text}` isn't an amount of money: ${why}")) }
+  return Ok(made(amount, currency))
+}
+
+// The amount with the currency's places, a space and the code: `1234.50 NOK`, `-3 JPY`, `0.500 KWD`.
+pub fn Money.toString(self): string { return "${self.amount.round(self.currency.places, .Trunc)} ${self.currency}" }
+
+// This and `other` added, if they're in the same currency.
+pub fn Money.add(self, other: Money): Result<Money, CurrencyMismatch> {
+  if other.currency != self.currency { return Err(CurrencyMismatch { left: self.currency, right: other.currency }) }
+  return Ok(made(self.amount + other.amount, self.currency))
+}
+
+// `other` taken from this, if they're in the same currency.
+pub fn Money.subtract(self, other: Money): Result<Money, CurrencyMismatch> {
+  if other.currency != self.currency { return Err(CurrencyMismatch { left: self.currency, right: other.currency }) }
+  return Ok(made(self.amount - other.amount, self.currency))
+}
+
+pub fn Money.times(self, n: int): Money { return made(self.amount * n, self.currency) } // `n` of this, exactly: 12.50 NOK times 3 is 37.50 NOK
+
+// This times `by`, rounded to the currency's places by `rounding`: 12.50 NOK by `0.25` is 3.125, which is 3.12 NOK by `.HalfEven` and 3.13 NOK by
+// `.HalfExpand`. `times` takes an `int` and needs no rounding.
+pub fn Money.multiply(self, by: Decimal, rounding: RoundingMode): Money { return Money.new(self.amount * by, self.currency, rounding: rounding) }
+
+// This in another currency, at `rate` of `to` for one of this, rounded to its places by `rounding`: 100.00 NOK at 0.0912 is 9.12 USD. The program must
+// supply the rate, as a rate depends on where and when it's from.
+pub fn Money.convert(self, to: Currency, rate: Decimal, rounding: RoundingMode): Money { return Money.new(self.amount * rate, to, rounding: rounding) }
+
+pub fn Money.negated(self): Money { return made(-self.amount, self.currency) } // the same amount the other way: -12.50 NOK for 12.50 NOK
+pub fn Money.abs(self): Money { return made(self.amount.abs(), self.currency) } // without its sign
+
+// Whether this is more than `other`, if they're in the same currency. There's no `<`, since 1 NOK and 1 USD have no order, and `sortedBy(m => m.amount)`
+// sorts amounts of one currency.
+pub fn Money.isMoreThan(self, other: Money): Result<bool, CurrencyMismatch> {
+  if other.currency != self.currency { return Err(CurrencyMismatch { left: self.currency, right: other.currency }) }
+  return Ok(self.amount > other.amount)
+}
+
+pub fn Money.isLessThan(self, other: Money): Result<bool, CurrencyMismatch> { // as `isMoreThan`, the other way
+  if other.currency != self.currency { return Err(CurrencyMismatch { left: self.currency, right: other.currency }) }
+  return Ok(self.amount < other.amount)
+}
+
+// The items added up, if each is in `currency`, which is the currency of the 0 an empty list returns.
+pub fn Money.sum(items: List<Money>, currency: Currency): Result<Money, CurrencyMismatch> {
+  var total = Decimal(0)
+  for item in items {
+    if item.currency != currency { return Err(CurrencyMismatch { left: currency, right: item.currency }) }
+    total = total + item.amount
+  }
+  return Ok(made(total, currency))
+}
+
+// This in `parts` amounts as near the same as the currency's places allow, which add up to it: 100.00 NOK in 3 is 33.34, 33.33 and 33.33. Earlier parts
+// get the cents left over. Panics if `parts` is less than 1.
+pub fn Money.split(self, parts: int): List<Money> {
+  if parts < 1 { panic("can't split ${self} into ${parts} parts") }
+  let ones: MutList<int> = MutList.empty()
+  for _ in 0..parts { ones.push(1) }
+  return self.allocate(ones.freeze())
+}
+
+// This shared out by `ratios`, in the currency's places, so the parts add up to it: 100.00 NOK by `[1, 2]` is 33.33 and 66.67. Each part is its ratio's
+// share, cut to the currency's places, and what that leaves is a minor unit each to the parts that lost most, the earlier first. So a ratio of 0 gets
+// nothing, and the result doesn't depend on how the ratios are scaled. A negative amount is shared as its size, with each part negative. Panics if
+// there are no ratios, one is negative, or they're all 0.
+pub fn Money.allocate(self, ratios: List<int>): List<Money> {
+  if ratios.isEmpty() { panic("can't allocate ${self} by no ratios") }
+  var whole = 0
+  for r in ratios {
+    if r < 0 { panic("can't allocate ${self} by a negative ratio, ${r}") }
+    whole += r
+  }
+  if whole == 0 { panic("can't allocate ${self} by ratios that are all 0") }
+  let places = self.currency.places
+  let units = self.amount.abs().movePoint(places)
+  let shares: MutList<Decimal> = MutList.empty()
+  let cut: MutList<(Decimal, int)> = MutList.empty()
+  var given = Decimal(0)
+  for i, r in ratios {
+    let exact = units * r
+    let share = exact.divide(whole, scale: 0, rounding: .Trunc)
+    shares.push(share)
+    cut.push((share * whole - exact, i))
+    given = given + share
+  }
+  let left = int(units - given)
+  let order = cut.freeze().sortedBy(c => c[0])
+  for k in 0..left {
+    let at = order[k][1]
+    shares[at] = shares[at] + 1
+  }
+  let negative = self.amount.sign < 0
+  let out: MutList<Money> = MutList.empty()
+  for share in shares {
+    let amount = share.movePoint(-places)
+    out.push(made(if negative { -amount } else { amount }, self.currency))
+  }
+  return out.freeze()
+}
+
+pub fn Money.marshal(self): MoneyOnWire { return MoneyOnWire { amount: self.amount.round(self.currency.places, .Trunc), currency: self.currency } } // with the currency's places
+
+pub fn Money.unmarshal(raw: MoneyOnWire): Result<Money, Error> { // the amount can't have more places than the currency has
+  if let why = placesProblem(raw.amount, raw.currency) { return Err(Error(why)) }
+  return Ok(made(raw.amount, raw.currency))
+}
+
+fn placesProblem(amount: Decimal, currency: Currency): string? {
+  if amount.scale <= currency.places || amount.normalized().scale <= currency.places { return None }
+  return Some("`${amount}` has more places than ${currency}'s ${currency.places}")
+}
+
+fn made(amount: Decimal, currency: Currency): Money { return Money { amount: amount, currency: currency }.expect("an amount with no more places than its currency") }
+
+// A currency's code, as ISO 4217 writes it, such as `NOK`. A code ISO 4217 has, but with no minor unit, isn't a `Currency`: gold, silver,
+// platinum and palladium (`XAU`, `XAG`, `XPT`, `XPD`), the SDR (`XDR`), the bond market units (`XBA` to `XBD`), `XSU`, `XUA`, and the codes for
+// testing and for no currency (`XTS`, `XXX`). Nor is a code that's been withdrawn, as `HRK`, or one that isn't ISO's, as `BTC`.
+pub fn Currency.parse(code: string): Result<Currency> {
+  if let found = BY_CODE.get(code) { return Ok(found) }
+  if NO_MINOR_UNIT.contains(code) { return Err(Error("`${code}` is in ISO 4217, but has no minor unit, so it isn't a currency here")) }
+  if code.length == 3 && code.upper(ascii: true) != code {
+    if let found = Currency.parse(code.upper(ascii: true)) { return Err(Error("`${code}` isn't a currency's code: they're written in capitals, as `${found}`")) }
+  }
+  return Err(Error("`${code}` isn't the code of a currency in ISO 4217"))
+}
+
+// The currency ISO 4217 gives this number, as 578 for NOK. A number can pass to a new code: XCG has 532, which was ANG's until 2025.
+pub fn Currency.ofNumber(number: int): Result<Currency> {
+  if let found = BY_NUMBER.get(number) { return Ok(found) }
+  for i, n in NO_MINOR_UNIT_NUMBERS {
+    if n == number { return Err(Error("`${number}` is ISO 4217's number for ${NO_MINOR_UNIT[i]}, which has no minor unit, so it isn't a currency here")) }
+  }
+  return Err(Error("`${number}` isn't the number of a currency in ISO 4217"))
+}
+
+// How a `column` binding reads and writes one: the code in a text column, and the number in an integer one.
+pub fn Currency.__fromColumn(text: string): Result<Currency> { return Currency.parse(text) }
+pub fn Currency.__toColumn(self): string { return "${self}" }
+pub fn Currency.__fromColumnInt(number: int): Result<Currency> { return Currency.ofNumber(number) }
+pub fn Currency.__toColumnInt(self): int { return self.number }
+
+let BY_CODE = byCode()
+
+fn byCode(): Map<string, Currency> {
+  let out: MutMap<string, Currency> = MutMap.empty()
+  inline for v in variantsOf<Currency>() { out.put(v.name, v.value) }
+  return out.freeze()
+}
+
+let BY_NUMBER = byNumber()
+
+fn byNumber(): Map<int, Currency> {
+  let out: MutMap<int, Currency> = MutMap.empty()
+  inline for v in variantsOf<Currency>() { out.put(v.number, v.value) }
+  return out.freeze()
+}
+
+let NO_MINOR_UNIT = ["XAG", "XAU", "XBA", "XBB", "XBC", "XBD", "XDR", "XPD", "XPT", "XSU", "XTS", "XUA", "XXX"]
+let NO_MINOR_UNIT_NUMBERS = [961, 959, 955, 956, 957, 958, 960, 964, 962, 994, 963, 965, 999]
+
+// The list is iso-codes 4.20.1's, which is ISO 4217's list of currencies in use at the start of 2026, less the 13 codes with no minor unit, and the
+// places are ISO's, as Java 25's `Currency` has them, but for UYW's, which Java hasn't got: its 4 is CLDR 48's. The numbers are iso-codes' too.
+// Madagascar's and Mauritania's minor units are fifths, and ISO gives both 2 places. To move to a later list, change this one and the test in
+// tests/money/money.slop that holds it: a code that's gone breaks only what names it.
+
+// A currency's ISO 4217 code, with its places: the digits after the point its minor unit takes, 2 for NOK, 0 for JPY and 3 for KWD. `number` is
+// ISO's numeric code, 578 for NOK, which a `smallint` column holds where a `char(3)` holds the code.
+pub type Currency(places: int, number: int) =
+  | AED(2, 784) // UAE Dirham
+  | AFN(2, 971) // Afghani
+  | ALL(2, 8) // Lek
+  | AMD(2, 51) // Armenian Dram
+  | AOA(2, 973) // Kwanza
+  | ARS(2, 32) // Argentine Peso
+  | AUD(2, 36) // Australian Dollar
+  | AWG(2, 533) // Aruban Florin
+  | AZN(2, 944) // Azerbaijan Manat
+  | BAM(2, 977) // Convertible Mark
+  | BBD(2, 52) // Barbados Dollar
+  | BDT(2, 50) // Taka
+  | BHD(3, 48) // Bahraini Dinar
+  | BIF(0, 108) // Burundi Franc
+  | BMD(2, 60) // Bermudian Dollar
+  | BND(2, 96) // Brunei Dollar
+  | BOB(2, 68) // Boliviano
+  | BOV(2, 984) // Mvdol
+  | BRL(2, 986) // Brazilian Real
+  | BSD(2, 44) // Bahamian Dollar
+  | BTN(2, 64) // Ngultrum
+  | BWP(2, 72) // Pula
+  | BYN(2, 933) // Belarusian Ruble
+  | BZD(2, 84) // Belize Dollar
+  | CAD(2, 124) // Canadian Dollar
+  | CDF(2, 976) // Congolese Franc
+  | CHE(2, 947) // WIR Euro
+  | CHF(2, 756) // Swiss Franc
+  | CHW(2, 948) // WIR Franc
+  | CLF(4, 990) // Unidad de Fomento
+  | CLP(0, 152) // Chilean Peso
+  | CNY(2, 156) // Yuan Renminbi
+  | COP(2, 170) // Colombian Peso
+  | COU(2, 970) // Unidad de Valor Real
+  | CRC(2, 188) // Costa Rican Colon
+  | CUP(2, 192) // Cuban Peso
+  | CVE(2, 132) // Cabo Verde Escudo
+  | CZK(2, 203) // Czech Koruna
+  | DJF(0, 262) // Djibouti Franc
+  | DKK(2, 208) // Danish Krone
+  | DOP(2, 214) // Dominican Peso
+  | DZD(2, 12) // Algerian Dinar
+  | EGP(2, 818) // Egyptian Pound
+  | ERN(2, 232) // Nakfa
+  | ETB(2, 230) // Ethiopian Birr
+  | EUR(2, 978) // Euro
+  | FJD(2, 242) // Fiji Dollar
+  | FKP(2, 238) // Falkland Islands Pound
+  | GBP(2, 826) // Pound Sterling
+  | GEL(2, 981) // Lari
+  | GHS(2, 936) // Ghana Cedi
+  | GIP(2, 292) // Gibraltar Pound
+  | GMD(2, 270) // Dalasi
+  | GNF(0, 324) // Guinean Franc
+  | GTQ(2, 320) // Quetzal
+  | GYD(2, 328) // Guyana Dollar
+  | HKD(2, 344) // Hong Kong Dollar
+  | HNL(2, 340) // Lempira
+  | HTG(2, 332) // Gourde
+  | HUF(2, 348) // Forint
+  | IDR(2, 360) // Rupiah
+  | ILS(2, 376) // New Israeli Sheqel
+  | INR(2, 356) // Indian Rupee
+  | IQD(3, 368) // Iraqi Dinar
+  | IRR(2, 364) // Iranian Rial
+  | ISK(0, 352) // Iceland Krona
+  | JMD(2, 388) // Jamaican Dollar
+  | JOD(3, 400) // Jordanian Dinar
+  | JPY(0, 392) // Yen
+  | KES(2, 404) // Kenyan Shilling
+  | KGS(2, 417) // Som
+  | KHR(2, 116) // Riel
+  | KMF(0, 174) // Comorian Franc
+  | KPW(2, 408) // North Korean Won
+  | KRW(0, 410) // Won
+  | KWD(3, 414) // Kuwaiti Dinar
+  | KYD(2, 136) // Cayman Islands Dollar
+  | KZT(2, 398) // Tenge
+  | LAK(2, 418) // Lao Kip
+  | LBP(2, 422) // Lebanese Pound
+  | LKR(2, 144) // Sri Lanka Rupee
+  | LRD(2, 430) // Liberian Dollar
+  | LSL(2, 426) // Loti
+  | LYD(3, 434) // Libyan Dinar
+  | MAD(2, 504) // Moroccan Dirham
+  | MDL(2, 498) // Moldovan Leu
+  | MGA(2, 969) // Malagasy Ariary
+  | MKD(2, 807) // Denar
+  | MMK(2, 104) // Kyat
+  | MNT(2, 496) // Tugrik
+  | MOP(2, 446) // Pataca
+  | MRU(2, 929) // Ouguiya
+  | MUR(2, 480) // Mauritius Rupee
+  | MVR(2, 462) // Rufiyaa
+  | MWK(2, 454) // Malawi Kwacha
+  | MXN(2, 484) // Mexican Peso
+  | MXV(2, 979) // Mexican Unidad de Inversion (UDI)
+  | MYR(2, 458) // Malaysian Ringgit
+  | MZN(2, 943) // Mozambique Metical
+  | NAD(2, 516) // Namibia Dollar
+  | NGN(2, 566) // Naira
+  | NIO(2, 558) // Cordoba Oro
+  | NOK(2, 578) // Norwegian Krone
+  | NPR(2, 524) // Nepalese Rupee
+  | NZD(2, 554) // New Zealand Dollar
+  | OMR(3, 512) // Rial Omani
+  | PAB(2, 590) // Balboa
+  | PEN(2, 604) // Sol
+  | PGK(2, 598) // Kina
+  | PHP(2, 608) // Philippine Peso
+  | PKR(2, 586) // Pakistan Rupee
+  | PLN(2, 985) // Zloty
+  | PYG(0, 600) // Guarani
+  | QAR(2, 634) // Qatari Rial
+  | RON(2, 946) // Romanian Leu
+  | RSD(2, 941) // Serbian Dinar
+  | RUB(2, 643) // Russian Ruble
+  | RWF(0, 646) // Rwanda Franc
+  | SAR(2, 682) // Saudi Riyal
+  | SBD(2, 90) // Solomon Islands Dollar
+  | SCR(2, 690) // Seychelles Rupee
+  | SDG(2, 938) // Sudanese Pound
+  | SEK(2, 752) // Swedish Krona
+  | SGD(2, 702) // Singapore Dollar
+  | SHP(2, 654) // Saint Helena Pound
+  | SLE(2, 925) // Leone
+  | SOS(2, 706) // Somali Shilling
+  | SRD(2, 968) // Surinam Dollar
+  | SSP(2, 728) // South Sudanese Pound
+  | STN(2, 930) // Dobra
+  | SVC(2, 222) // El Salvador Colon
+  | SYP(2, 760) // Syrian Pound
+  | SZL(2, 748) // Lilangeni
+  | THB(2, 764) // Baht
+  | TJS(2, 972) // Somoni
+  | TMT(2, 934) // Turkmenistan New Manat
+  | TND(3, 788) // Tunisian Dinar
+  | TOP(2, 776) // Pa’anga
+  | TRY(2, 949) // Turkish Lira
+  | TTD(2, 780) // Trinidad and Tobago Dollar
+  | TWD(2, 901) // New Taiwan Dollar
+  | TZS(2, 834) // Tanzanian Shilling
+  | UAH(2, 980) // Hryvnia
+  | UGX(0, 800) // Uganda Shilling
+  | USD(2, 840) // US Dollar
+  | USN(2, 997) // US Dollar (Next day)
+  | UYI(0, 940) // Uruguay Peso en Unidades Indexadas (UI)
+  | UYU(2, 858) // Peso Uruguayo
+  | UYW(4, 927) // Unidad Previsional
+  | UZS(2, 860) // Uzbekistan Sum
+  | VED(2, 926) // Bolívar Soberano
+  | VES(2, 928) // Bolívar Soberano
+  | VND(0, 704) // Dong
+  | VUV(0, 548) // Vatu
+  | WST(2, 882) // Tala
+  | XAD(2, 396) // Arab Accounting Dinar
+  | XAF(0, 950) // CFA Franc BEAC
+  | XCD(2, 951) // East Caribbean Dollar
+  | XCG(2, 532) // Caribbean Guilder
+  | XOF(0, 952) // CFA Franc BCEAO
+  | XPF(0, 953) // CFP Franc
+  | YER(2, 886) // Yemeni Rial
+  | ZAR(2, 710) // Rand
+  | ZMW(2, 967) // Zambian Kwacha
+  | ZWG(2, 924) // Zimbabwe Gold
+
+// What `any<Money>()` generates in a `sim test`: any currency, and an amount with no more places than it has.
+test pub fn Money.any(c: Choices): Money {
+  let currency = c.any<Currency>()
+  return made(Decimal(c.any<int>()).movePoint(-c.number(0..=currency.places)), currency)
+}

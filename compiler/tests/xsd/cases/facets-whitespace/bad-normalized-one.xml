@@ -1,0 +1,4 @@
+<!-- wrong: normalized: one space where the value has two, and a normalizedString is not collapsed -->
+<root>
+  <normalized>a b</normalized>
+</root>

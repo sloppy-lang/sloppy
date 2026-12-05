@@ -1,0 +1,4 @@
+<!-- Refused: the root element is schema in a namespace that is not XML Schema's: the year in it is wrong. -->
+<xs:schema xmlns:xs="http://www.w3.org/2000/10/XMLSchema">
+  <xs:element name="root" type="xs:string"/>
+</xs:schema>

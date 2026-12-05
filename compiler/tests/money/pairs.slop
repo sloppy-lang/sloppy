@@ -1,0 +1,77 @@
+// Two columns that a row reads as one value, on SQLite: the queries of tests/sql/pairs.slop, which runs them on PostgreSQL, on a SQLite schema with
+// the same columns. A `Decimal` is text with the decimal collation, and an `Instant` text in UTC with six places.
+import std/decimal { Decimal }
+import std/money { Money, Currency }
+import std/time { Instant, TimeZone, ZonedDateTime }
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table pr_orders (id integer primary key, total_amount text(19, 4) collate decimal not null, total_currency text not null,
+    due_at text not null, due_zone text not null, price text(19, 4) collate decimal, price_ccy integer,
+    size_width text(10, 2) collate decimal not null, size_height text(10, 2) collate decimal not null);
+  create index pr_orders_total on pr_orders (total_currency, total_amount);
+}
+
+type Size = { width: Decimal, height: Decimal }
+type Order = { id: int, total: Money, due: ZonedDateTime }
+
+column pr_orders.total: Money
+column pr_orders.due: ZonedDateTime
+column pr_orders.price: Money { amount: price, currency: price_ccy }
+column pr_orders.size: Size
+
+fn add(db: Db, id: int, total: Money, due: ZonedDateTime, price: Money?, size: Size) {
+  return db.sql { insert into pr_orders (id, total_amount, total_currency, due_at, due_zone, price, price_ccy, size_width, size_height) values (${id}, ${total}, ${due}, ${price}, ${size}) }
+}
+
+fn opened(): Db {
+  let db = Db.open(":memory:").expect("open")
+  db.migrate().expect("migrate")
+  let oslo = TimeZone.of("Europe/Oslo").expect("Oslo")
+  let due = Instant.parse("2026-11-28T23:30:00Z").expect("a moment").toZonedDateTime(oslo)
+  let _ = add(db, 1, Money.parse("12.50 NOK").expect("NOK"), due, Some(Money.parse("300 JPY").expect("JPY")), Size { width: 2.5, height: 4 }).expect("add")
+  let _ = add(db, 2, Money.parse("300 JPY").expect("JPY"), due.withTimeZone(TimeZone.of("Asia/Tokyo").expect("Tokyo")), None, Size { width: 1, height: 1 }).expect("add")
+  return db
+}
+
+fn said(e: DbError): string { return "${e.state} ${e.message}" }
+
+test "what's stored is two plain columns each" {
+  let db = opened()
+  let raw = db.sql { select cast(total_amount as text) as amount, cast(total_currency as text) as currency, cast(due_at as text) as at, cast(due_zone as text) as zone, cast(price as text) as price, cast(price_ccy as text) as ccy from pr_orders order by id }.expect("raw")
+  assert raw.map(r => "${r.amount} ${r.currency} ${r.at} ${r.zone} ${r.price ?? "NULL"} ${r.ccy ?? "NULL"}") == [
+    "12.50 NOK 2026-11-28T23:30:00.000000Z Europe/Oslo 300 392",
+    "300 JPY 2026-11-28T23:30:00.000000Z Asia/Tokyo NULL NULL",
+  ]
+}
+
+test "a pair's columns are one field of its type" {
+  let db = opened()
+  let o = db.sql { select id, total_amount, total_currency, due_at, due_zone, price, price_ccy, size_width, size_height from pr_orders where id = 1 }.expect("read").expect("a row")
+  assert "${o.id} ${o.total} ${o.due} ${if let p = o.price { "${p}" } else { "none" }} ${o.size.width}x${o.size.height}" == "1 12.50 NOK 2026-11-29T00:30:00+01:00[Europe/Oslo] 300 JPY 2.5x4"
+  let all = db.sql { select * from pr_orders order by id }.expect("all")
+  assert all.map(o => "${o.total} ${o.due.zone.id} ${if let p = o.price { "${p}" } else { "none" }}") == ["12.50 NOK Europe/Oslo 300 JPY", "300 JPY Asia/Tokyo none"]
+  assert db.sql { select total_currency from pr_orders order by id }.expect("codes") == [Currency.NOK, Currency.JPY]
+  let orders = db.sql<Order> { select id, total_amount, total_currency, due_at, due_zone from pr_orders order by id }.expect("orders")
+  assert orders.map(o => "${o.id}: ${o.total}") == ["1: 12.50 NOK", "2: 300 JPY"]
+}
+
+test "a pair's value where its columns go is a parameter for each column" {
+  let db = opened()
+  let more = Money.parse("99.90 NOK").expect("NOK")
+  let _ = db.sql { update pr_orders set (total_amount, total_currency) = ${more} where id = 1 }.expect("update")
+  assert db.sql { select id from pr_orders where (total_amount, total_currency) = ${more} }.expect("found") == [1]
+  assert db.sql { select id from pr_orders where (total_currency, total_amount) = ${more} }.expect("reversed") == [1]
+  assert db.sql { select id from pr_orders where (total_amount, total_currency) <> ${more} }.expect("other") == [2]
+  // The decimal collation compares by value, so 99.9 finds 99.90.
+  assert db.sql { select id from pr_orders where (total_amount, total_currency) = ${Money.parse("99.9 NOK").expect("NOK")} }.expect("by value") == [1]
+}
+
+test "a row that breaks the rule, or half of a pair, isn't one" {
+  let db = opened()
+  let _ = db.sql { insert into pr_orders values (3, '1.005', 'NOK', '2026-11-28T23:30:00.000000Z', 'Europe/Oslo', '1.00', null, '1', '1'), (4, '1', 'NOK', '2026-11-28T23:30:00.000000Z', 'Europe/Olso', null, 578, '1', '1') }.expect("insert")
+  if let Err(e) = db.sql { select total_amount, total_currency from pr_orders where id = 3 } { assert said(e) == "SL002 column `total_amount, total_currency`: the amount has more places than its currency has" } else { assert false }
+  if let Err(e) = db.sql { select price, price_ccy from pr_orders where id = 3 } { assert said(e) == "SL002 column `price, price_ccy`: only some of these are NULL: a value needs all of them, and there's none when all are NULL" } else { assert false }
+  if let Err(e) = db.sql { select price, price_ccy from pr_orders where id = 4 } { assert e.state == "SL002" } else { assert false }
+  if let Err(e) = db.sql { select due_at, due_zone from pr_orders where id = 4 } { assert said(e) == "SL002 column `due_zone`: there's no time zone called `Europe/Olso`" } else { assert false }
+}

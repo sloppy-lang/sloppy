@@ -1,0 +1,43 @@
+// `cut` keeps the most of a string that fits in so many bytes and ends where a character starts, at every position of text with characters of one to four
+// bytes. It gives what the copies `http`, `fetch`, `mail`, `otel` and `xsd` had of it gave, so they use it now.
+
+// What `http` and `fetch` cut a WebSocket's close reason with before `cut`, as they had it.
+fn lengthWithin(text: string, limit: int): int {
+  if text.length <= limit { return text.length }
+  var end = limit
+  while end > 0 && (text.byteAt(end) & 0xC0) == 0x80 { end -= 1 }
+  return end
+}
+
+// What `mail` shortened a line with before, as it had it, with its limit given.
+fn shortened(line: string, limit: int): string {
+  if line.length <= limit { return line }
+  var end = limit
+  while end > 0 && (line.byteAt(end) & 192) == 128 { end -= 1 }
+  return "${line.slice(0, to: end)}..."
+}
+
+fn main() {
+  let text = "aø€😀b blåbær"
+  for at in -2..(text.length + 3) {
+    let cut = text.cut(at)
+    assert cut.length <= at.max(0)
+    assert text.startsWith(cut)
+    // Ends where a character starts, so the rest can be sliced off too, and the next character wouldn't fit.
+    assert text.slice(cut.length).length == text.length - cut.length
+    assert cut.length == text.length || cut.length + text.charAt(cut.length).byteLength() > at
+    if at >= 0 {
+      assert cut == text.slice(0, to: lengthWithin(text, at))
+      assert (if text.length <= at { text } else { "${cut}..." }) == shortened(text, at)
+    }
+  }
+  print("[${text.cut(0)}]") // expect: []
+  print("[${text.cut(-1)}]") // expect: []
+  print(text.cut(2)) // expect: a
+  print(text.cut(3)) // expect: aø
+  print(text.cut(6)) // expect: aø€
+  print(text.cut(9)) // expect: aø€
+  print(text.cut(10)) // expect: aø€😀
+  print(text.cut(1000)) // expect: aø€😀b blåbær
+  print("blåbær".cut(3)) // expect: bl
+}

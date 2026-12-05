@@ -1,0 +1,4 @@
+<!-- wrong: base64: four bytes where exactly three are needed -->
+<root>
+  <base64>QUJDRA==</base64>
+</root>

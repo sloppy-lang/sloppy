@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+package unmapped;
+
+import "google/protobuf/any.proto";
+
+// A field whose type has no mapping, so the build says so with where it is.
+message Carries {
+  google.protobuf.Any payload = 1;
+}

@@ -1,0 +1,4 @@
+<!-- wrong: base64: R before the padding: one byte leaves four bits of the second character unused, and they have to be zero, which only A, Q, g and w have -->
+<root xmlns:p="urn:example:p">
+  <base64>QR==</base64>
+</root>

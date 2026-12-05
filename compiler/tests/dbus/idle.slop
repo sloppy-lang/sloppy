@@ -1,0 +1,50 @@
+// A notification daemon on a layer surface, on the real frame loop, for tests/dbus/test.sh to measure: what it costs while nothing comes, and that a call
+// coming in is answered by a frame without anything polling. It says each call it takes, with how many frames there have been, on stdout.
+import std/dbus
+import std/gooey.*
+import std/io { stdout }
+
+let NOTIFICATIONS = dbus.Interface {
+  name: "org.freedesktop.Notifications",
+  methods: [
+    dbus.Method { name: "Notify", takes: "susssasa{sv}i", gives: "u" },
+    dbus.Method { name: "CloseNotification", takes: "u" },
+    dbus.Method { name: "GetCapabilities", gives: "as" },
+    dbus.Method { name: "GetServerInformation", gives: "ssss" },
+  ],
+  signals: [dbus.Emits { name: "NotificationClosed", carries: "uu" }, dbus.Emits { name: "ActionInvoked", carries: "us" }],
+}
+
+mutable type Daemon = { served: dbus.Object, var shown: List<string>, var next: int, var frames: int }
+
+component Popups(d: Daemon) {
+  d.frames += 1
+  for call in d.served.arrived() {
+    print("took ${call.member} in frame ${d.frames}")
+    stdout.flush()
+    match call.member {
+      "Notify" => {
+        d.shown = d.shown.add(call.arg<string>(3) ?? "")
+        call.reply([dbus.value(u32(d.next))])
+        d.next += 1
+      }
+      "GetCapabilities" => call.reply([dbus.value(["body"])])
+      "GetServerInformation" => call.reply([dbus.value("sloppy"), dbus.value("Sloppy"), dbus.value("1"), dbus.value("1.2")])
+      _ => call.reply([])
+    }
+  }
+  Surface("notifications", anchor: .TopRight, width: 300, height: 120) {
+    Box(direction: .Column, gap: 4, pad: 8, background: COLOR_GROUND) {
+      for summary in d.shown { Text(summary) }
+    }
+  }
+}
+
+fn main(args: List<string>) {
+  let bus = dbus.connect(args[0]).expect("the private bus is there")
+  let d = Daemon { served: bus.serve("/org/freedesktop/Notifications", [NOTIFICATIONS]), shown: [], next: 1, frames: 0 }
+  let owned = bus.requestName("org.freedesktop.Notifications").expect("the name can be asked for")
+  print("ready ${debug(owned)}")
+  stdout.flush()
+  runSurfaces(() => Popups(d))
+}

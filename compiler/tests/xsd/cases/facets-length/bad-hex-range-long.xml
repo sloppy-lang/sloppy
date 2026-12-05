@@ -1,0 +1,4 @@
+<!-- wrong: hex-range: three bytes where at most two are allowed -->
+<root>
+  <hex-range>0AFF01</hex-range>
+</root>

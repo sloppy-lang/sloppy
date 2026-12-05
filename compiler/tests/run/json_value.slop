@@ -1,0 +1,97 @@
+// A JSON document whose shape isn't known, read into `json.Value`, walked by key and place and by `match`, and written back.
+import std/decimal { Decimal }
+import std/format
+import std/json
+import std/collections { Map }
+import std/tasks { catchPanic }
+
+let PLAN = "[{\"Plan\": {\"Node Type\": \"Hash Join\", \"Total Cost\": 1234.5, \"Plan Rows\": 90071992547409930, \"Parallel Aware\": false, \"Plans\": [{\"Node Type\": \"Seq Scan\", \"Relation Name\": \"orders\"}, {\"Node Type\": \"Hash\", \"Output\": [\"a\", \"b\"]}]}, \"Planning Time\": 0.25, \"Settings\": {\"work_mem\": \"64MB\", \"enable_seqscan\": \"off\"}}]"
+
+fn shape(v: json.Value): string {
+  return match v {
+    .Null => "null"
+    .Flag(b) => "flag ${b}"
+    .Number(n) => "number ${n.text}"
+    .Text(s) => "text ${s}"
+    .Items(items) => "${items.length} items"
+    .Fields(fields) => "${fields.length} fields"
+  }
+}
+
+fn numeral(text: string): Result<json.Numeral> { return json.Numeral(text) }
+
+fn why(text: string): string { return if let Err(e) = json.parse(text) { "${e}" } else { "it's JSON" } }
+
+type Envelope: Marshal = { op: int, d: json.Value, s: int?, t: string? }
+type Hello: Marshal = { heartbeat_interval: int }
+type Maybe: Marshal = { d: json.Value? }
+type Many: Marshal = { all: List<json.Value>, named: Map<string, json.Value> }
+
+fn firstProblem<T>(result: Result<T, format.Problems>): string {
+  if let Err(e) = result, let p = e.problems.first() { return "${p.fields.join(",")} ${p.code}" }
+  return "no problems"
+}
+
+fn main() {
+  let doc = json.parse(PLAN).expect("it's JSON")
+  let top = doc.at(0).expect("a first item")
+  let plan = top.get("Plan").expect("a plan")
+  print(plan.get("Node Type")?.asString() ?? "?") // expect: Hash Join
+  print("${plan.get("Total Cost")?.asFloat() ?? 0.0}") // expect: 1234.5
+  print(shape(plan.get("Plan Rows") ?? .Null)) // expect: number 90071992547409930
+  print("${plan.get("Plan Rows")?.asInt() ?? 0}") // expect: 90071992547409930
+  print("${plan.get("Parallel Aware")?.asBool() ?? true}") // expect: false
+  print("${top.get("Planning Time")?.asInt() ?? -1}") // expect: -1
+  for child in plan.get("Plans")?.items() ?? [] { print(child.get("Node Type")?.asString() ?? "?") } // expect: Seq Scan
+  // expect: Hash
+  print((plan.get("Plans")?.at(1)?.get("Output")?.items() ?? []).map(shape).join(", ")) // expect: text a, text b
+  // A key that isn't there, or a place past the end, is `None`, and `?? .Null` reads it as a `null` that's there.
+  print(shape(plan.get("Plans")?.at(5)?.get("Anything") ?? .Null)) // expect: null
+  print("${plan.get("Missing") == None} ${plan.has("Plans")} ${plan.has("Missing")} ${doc.has("Plan")}") // expect: true true false false
+  let nulls = json.parse("{\"there\": null}").expect("it's JSON")
+  print("${nulls.get("there")?.isNull() ?? false} ${nulls.get("missing") == None} ${(nulls.get("missing") ?? .Null).isNull()}") // expect: true true true
+  print("${plan.get("Node Type")?.asFloat() ?? -1.0} ${shape(doc)} ${shape(top)}") // expect: -1.0 1 items 3 fields
+  // An object's keys are in the order they were written, and so is what `write` writes.
+  print((top.get("Settings")?.fields() ?? Map.empty()).entries().map(e => e.key).join(", ")) // expect: work_mem, enable_seqscan
+  print(json.write(top.get("Settings") ?? .Null)) // expect: {"work_mem":"64MB","enable_seqscan":"off"}
+  print(json.write(json.parse("{\"a\": [1, 2.50, null, true, \"x\\ny\"], \"b\": {}}").expect("it's JSON"))) // expect: {"a":[1,2.50,null,true,"x\ny"],"b":{}}
+  print(json.write(json.Value.Fields(Map.empty<string, json.Value>().put("n", .Number(json.Numeral("7")))))) // expect: {"n":7}
+  // A number is checked when it's made, so nothing but a number gets into what's written.
+  print(json.write(json.Value.Items([json.Value.number(-3), json.Value.number(0.5), json.Value.number(Decimal.parse("12.50").expect("a decimal"))]))) // expect: [-3,0.5,12.50]
+  print(json.write(json.parse("[1e400, -0.0, 123456789012345678901234567890]").expect("it's JSON"))) // expect: [1e400,-0.0,123456789012345678901234567890]
+  let refused = ["1}, \"x\": {", "", "01", "1.", ".5", "+1", "0x1F", "NaN", "1e"].filter(text => numeral(text).isErr())
+  print("${refused.length}") // expect: 9
+  if let Err(why) = numeral("") { print(why.message()) } // expect: this has to be a number as JSON writes one, such as `-12.5e3`
+  // YAML's `.inf` can be in a `Value`, and JSON can't have it.
+  print("${catchPanic(() => json.write(json.Value.Number(json.Numeral(".inf")))).isErr()}") // expect: true
+  // What isn't JSON says where.
+  print(why("{\"a\": 1,\n  b: 2}")) // expect: line 2, column 3: a key has to be in double quotes
+  print(why("{\"a\": 1, \"a\": 2}")) // expect: line 1, column 10: this key is here twice
+  // Depth and size are limited, as YAML's and TOML's are, and going past either is a `format.TooLarge`.
+  if let Err(e) = json.parse("[[[1]]]", maxDepth: 2) { print("${e} ${e is format.TooLarge}") } // expect: line 1, column 3: it's nested more than 2 deep, which is the `maxDepth` it was given true
+  if let Err(e) = json.parse("[1, 2]", maxBytes: 3) { print("${e}") } // expect: line 1, column 4: the text is longer than 3 bytes, which is the `maxBytes` it was given
+  match json.parse("[1,]") {
+    Err(wrong: format.Invalid) => print("${wrong.line} ${wrong.column} ${wrong.why}") // expect: 1 4 this isn't the start of a value
+    _ => print("it read")
+  }
+  // As a field: the JSON itself, with no tag, read later as what the rest says it is.
+  let hello = json.decode<Envelope>("{\"op\":10,\"d\":{\"heartbeat_interval\":41250,\"_trace\":[1.50,90071992547409930]},\"s\":null}").expect("it fits")
+  print("${hello.d.decode<Hello>().expect("a hello").heartbeat_interval}") // expect: 41250
+  print(json.encode(hello)) // expect: {"op":10,"d":{"heartbeat_interval":41250,"_trace":[1.50,90071992547409930]},"s":null,"t":null}
+  print(shape(json.decode<Envelope>("{\"op\":1,\"d\":null}").expect("null is a value").d)) // expect: null
+  print(shape(json.decode<Envelope>("{\"op\":1,\"d\":\"x\"}").expect("so is text").d)) // expect: text x
+  // Something has to be there, unless it's a `T?`, where `null` is nothing too.
+  print(firstProblem(json.decode<Envelope>("{\"op\":1}"))) // expect: d missing
+  print("${json.decode<Maybe>("{}").expect("it can be left out").d is None}") // expect: true
+  print("${json.decode<Maybe>("{\"d\":null}").expect("or null").d is None}") // expect: true
+  print(shape(json.decode<Maybe>("{\"d\":[1]}").expect("or there").d ?? .Null)) // expect: 1 items
+  // What `decode` finds on a part starts from that part.
+  print(firstProblem(hello.d.get("_trace").expect("a trace").decode<Hello>())) // expect:  wrong_type
+  print(firstProblem(json.parse("{}").expect("it's JSON").decode<Hello>())) // expect: heartbeat_interval missing
+  // Anywhere a `Marshal` type goes.
+  let many = json.decode<Many>("{\"all\":[1,\"a\",null,{}],\"named\":{\"x\":[true]}}").expect("it fits")
+  print(many.all.map(shape).join(", ")) // expect: number 1, text a, null, 0 fields
+  print(json.encode(many)) // expect: {"all":[1,"a",null,{}],"named":{"x":[true]}}
+  print(json.write(json.decode<json.Value>("[1, {\"a\": 2}]").expect("a whole document"))) // expect: [1,{"a":2}]
+  print(json.encode(json.parse("{\"b\":1,\"a\":2}").expect("it's JSON"))) // expect: {"b":1,"a":2}
+}

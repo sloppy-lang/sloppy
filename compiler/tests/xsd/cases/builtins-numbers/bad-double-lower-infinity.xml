@@ -1,0 +1,4 @@
+<!-- wrong: double: -inf in lower case -->
+<root>
+  <double>-inf</double>
+</root>

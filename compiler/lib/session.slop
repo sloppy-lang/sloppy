@@ -1,0 +1,244 @@
+// Sessions on the server, for a site whose browser holds only a cookie. The cookie is a random id, `HttpOnly`, `Secure` and `SameSite=Lax`. The store keeps the
+// id's SHA-256, so what's in it can't be sent as a cookie. What a session holds is a type of the program's own.
+//
+//   import std/http
+//   import std/session
+//
+//   type User = { name: string }
+//
+//   let sessions = session.sessions<User>(session.memory())
+//
+//   http.api()
+//     .plain("POST", "/login", req => sessions.start(req, http.redirect("/"), User { name: "ada" }, user: "ada") ?? http.status(.ServiceUnavailable, ""))
+//     .plain("POST", "/logout", req => {
+//       let _ = sessions.end(req)
+//       sessions.cleared(http.redirect("/", status: .SeeOther))
+//     })
+//     .guard(req => sessions.require(req))
+//     .get("/me", req => Ok(req.ctx))
+//
+// A session ends `idle` after it was last used and `absolute` after it started, whichever comes first, and a cookie that names none is the same as no cookie. `start`
+// always creates a new id and ends the one the browser had, so an id planted before a login is worth nothing after it.
+//
+// `session.memory()` keeps them in this process, for tests and for a program that runs alone and can lose them on a restart. In a program with a `schema`,
+// `session.database(pool)` keeps them in its own database, on either engine, after `session.install(db)` has created the table.
+//
+// Writes from other sites' pages are rejected by `http` itself, for every route: see `http.CrossOrigin`. The cookie adds `SameSite=Lax` for a browser too old to send
+// `Sec-Fetch-Site`, which that check reads. So a route that changes something must not be a `GET`.
+//
+// Not built yet: a new id for a session that goes on, as after a change of role, a limit on sessions per user, and a list of a user's sessions.
+import std/crypto
+import std/http { HttpError, Request, Response }
+import std/json
+import std/time { Instant, Now }
+import std/collections { Set, SharedMap }
+import std/tasks { Atom }
+
+// A session as a store keeps it. `key` is the hash of the cookie's id, and `data` is JSON. `idleExpires` is never after `expires`.
+pub type Row = { key: string, user: string?, external: string?, data: string, created: Instant, idleExpires: Instant, expires: Instant }
+
+// Where sessions are kept. `memory()` and `database(pool)` are the two here, and a program can have its own, as for Redis.
+pub interface Store {
+  fn insert(self, row: Row): Result<void, Error> // a new row, whose key nothing else has
+  fn find(self, key: string): Result<Row?, Error> // the row with that key, expired or not
+  // Runs `work` on the row with that key while no other `change` or removal of it can run, in this process or another. It keeps what `work` gives, or removes the
+  // row for `None`, and returns that. With no such row, `work` doesn't run.
+  fn change(self, key: string, work: mutable fn(Row): Row?): Result<Row?, Error>
+  fn remove(self, key: string): Result<Row?, Error> // what it was, if it was there
+  fn removeUser(self, user: string): Result<int, Error> // every row of that user, and how many there were
+  fn removeExternal(self, external: string): Result<int, Error> // every row with that external key, and how many
+  fn removeExpired(self, now: Instant): Result<int, Error> // every row whose `idleExpires` is at or before `now`, and how many
+}
+
+// A session as a program sees it. `user` and `external` are what `start` was passed.
+pub type Session<T> = { data: T, user: string?, external: string?, created: Instant, expires: Instant }
+
+// Why a guard rejected a request: a 401 with the code `unauthorized`, or a 503 with `unavailable` when the store couldn't be queried.
+pub type Refused: HttpError =
+  | NoSession
+  | Unavailable
+pub fn Refused.status(self): http.Status { // 401, or 503 when the store couldn't be queried
+  return match self {
+    .NoSession => .Unauthorized
+    .Unavailable => .ServiceUnavailable
+  }
+}
+pub fn Refused.code(self): string { // `unauthorized` or `unavailable`
+  return match self {
+    .NoSession => "unauthorized"
+    .Unavailable => "unavailable"
+  }
+}
+
+// A site's sessions: a store, and the rules for its cookie. A plain record, so handlers can capture it and `workers` share it.
+pub opaque type Sessions<T: Marshal> = { store: Store, pub cookie: string, pub idle: Duration, pub absolute: Duration, persist: bool, sweepEvery: Duration, swept: Atom<Instant> }
+
+// Sessions holding a `T`, kept in `store`. `cookie` is the cookie's name: on a site with TLS, `__Host-session` also stops a subdomain setting it. A session ends
+// `idle` after its last use, to within a tenth of that, and `absolute` after it started. With `persist`, the cookie outlives the browser closing, for `absolute`.
+// `start` removes expired sessions from the store when that was last done `sweepEvery` ago in this process, and `sweep` does it when called.
+pub fn sessions<T: Marshal>(
+  store: Store,
+  cookie: string = "session",
+  idle: Duration = Duration.minutes(30),
+  absolute: Duration = Duration.hours(8),
+  persist: bool = false,
+  sweepEvery: Duration = Duration.minutes(10),
+): Sessions<T> {
+  if idle.compare(Duration.seconds(0)) <= 0 || absolute.compare(Duration.seconds(0)) <= 0 { panic("a session's `idle` and `absolute` are both longer than nothing") }
+  return Sessions { store, cookie, idle: if idle.compare(absolute) < 0 { idle } else { absolute }, absolute, persist, sweepEvery, swept: Atom.new(Now.instant()) }
+}
+
+// An id is 32 random bytes in base64url, which is 43 characters. Anything else names no session, and isn't hashed or looked up.
+fn keyOf(id: string): string? {
+  if id.length != 43 || !id.chars().all(c => c.isAsciiLetter() || c.isAsciiDigit() || c is '-' | '_') { return None }
+  return crypto.sha256(id).toBase64(url: true, padding: false)
+}
+
+fn Sessions.keyIn(self, req: Request): string? {
+  let id = req.cookie(self.cookie) else { return None }
+  return keyOf(id)
+}
+
+fn later(a: Instant, b: Instant): bool { return a.compare(b) > 0 }
+
+fn Sessions.read(self, row: Row): Session<T>? {
+  let data = json.decode<T>(row.data).ok() else { return None }
+  return Session { data, user: row.user, external: row.external, created: row.created, expires: row.expires }
+}
+
+// A row that's still good at `now`. One that isn't is removed. `idleExpires` is never after `expires`, so it says both.
+fn Sessions.live(self, key: string, now: Instant): Result<Row?, Error> {
+  let row = try self.store.find(key) else { return Ok(None) }
+  if later(row.idleExpires, now) { return Ok(row) }
+  let _ = try self.store.remove(key)
+  return Ok(None)
+}
+
+// Starts a session holding `data`, and returns `res` with its cookie. The session the request's cookie named, if any, is ended. `user` is who it is, for `endUser`,
+// and `external` is what something else calls this session, such as an identity provider's `sid`, for `endExternal`.
+pub fn Sessions.start(self, req: Request, res: Response, data: T, user: string? = None, external: string? = None): Result<Response, Error> {
+  let now = Now.instant()
+  if let old = self.keyIn(req) { let _ = try self.store.remove(old) }
+  if self.swept.modify(last => if last.until(now).compare(self.sweepEvery) >= 0 { (now, true) } else { (last, false) }) { let _ = try self.store.removeExpired(now) }
+  let id = crypto.randomBytes(32).toBase64(url: true, padding: false)
+  let expires = now.add(self.absolute)
+  let key = keyOf(id) else { panic("a new session id isn't one") }
+  try self.store.insert(Row { key, user, external, data: json.encode(data), created: now, idleExpires: now.add(self.idle), expires })
+  return Ok(res.cookie(self.cookie, id, maxAge: if self.persist { Some(self.absolute) } else { None }))
+}
+
+// The request's session, or `None` if it has none, it has ended, or what it holds no longer reads as a `T`, as after a deploy that changed `T`. Using a session
+// moves its idle time on.
+pub fn Sessions.find(self, req: Request): Result<Session<T>?, Error> {
+  let key = self.keyIn(req) else { return Ok(None) }
+  let now = Now.instant()
+  let row = try self.live(key, now) else { return Ok(None) }
+  let found = self.read(row) else {
+    let _ = try self.store.remove(key)
+    return Ok(None)
+  }
+  // Written only once a tenth of `idle` has gone by, so a busy session isn't a write for each request.
+  let idleExpires = now.add(self.idle)
+  let moved = if later(idleExpires, row.expires) { row.expires } else { idleExpires }
+  if row.idleExpires.until(moved).compare(Duration.nanos(self.idle.totalNanos() / 10)) > 0 {
+    let _ = try self.store.change(key, kept => Some(kept with { idleExpires: moved }))
+  }
+  return Ok(Some(found))
+}
+
+// What the request's session holds, as a guard passes it to a route: `.guard(req => sessions.require(req))`.
+pub fn Sessions.require(self, req: Request): Result<T, Refused> {
+  return match self.find(req) {
+    Ok(Some(found)) => Ok(found.data)
+    Ok(None) => Err(.NoSession)
+    Err(_) => Err(.Unavailable)
+  }
+}
+
+// Runs `work` on the request's session while nothing else can change or end it, on this server or another with the same store. The session then holds what `work`
+// returns, or is ended for `None`. Returns the session as it is afterwards, or `None` if there's none now. Two requests that both need to do something once, such as
+// refreshing a token, do it one after the other, and the second sees what the first kept.
+pub fn Sessions.change(self, req: Request, work: mutable fn(Session<T>): T?): Result<Session<T>?, Error> {
+  let key = self.keyIn(req) else { return Ok(None) }
+  let now = Now.instant()
+  let kept = try self.store.change(key, row => {
+    if !later(row.idleExpires, now) { return None }
+    let held = self.read(row) else { return None }
+    let data = work(held) else { return None }
+    return Some(row with { data: json.encode(data) })
+  }) else { return Ok(None) }
+  return Ok(self.read(kept))
+}
+
+// Replaces what the request's session holds. False if it has no session.
+pub fn Sessions.update(self, req: Request, data: T): Result<bool, Error> {
+  return Ok((try self.change(req, _ => Some(data))) is Some(_))
+}
+
+// Ends the request's session, and returns what it was. `cleared` removes the cookie.
+pub fn Sessions.end(self, req: Request): Result<Session<T>?, Error> {
+  let key = self.keyIn(req) else { return Ok(None) }
+  let row = try self.store.remove(key) else { return Ok(None) }
+  return Ok(self.read(row))
+}
+
+pub fn Sessions.cleared(self, res: Response): Response { return res.clearCookie(self.cookie) } // `res`, removing the session's cookie from the browser
+
+// Ends every session that `start` was passed this `user` for, in every browser, and returns how many: for a changed password, or a user who's been removed.
+pub fn Sessions.endUser(self, user: string): Result<int, Error> { return self.store.removeUser(user) }
+
+// Ends every session that `start` was passed this `external` key for, and returns how many, as when an identity provider says its session has ended.
+pub fn Sessions.endExternal(self, external: string): Result<int, Error> { return self.store.removeExternal(external) }
+
+// Removes the sessions that have ended from the store, and returns how many. `start` does this every `sweepEvery`, so only a program that needs it at a time of
+// its own choosing calls this.
+pub fn Sessions.sweep(self): Result<int, Error> {
+  let now = Now.instant()
+  self.swept.set(now)
+  return self.store.removeExpired(now)
+}
+
+// A store in this process's memory, which `workers` share. Its sessions are gone when the process is, and another process has its own.
+pub opaque type Memory: Store = { rows: SharedMap<string, Row>, busy: Atom<Set<string>> }
+
+pub fn memory(): Store { return Memory { rows: SharedMap.empty(), busy: Atom.new(Set.empty()) } } // a new store in memory, with nothing in it
+
+// One task at a time has a key. The others ask again shortly, since what holds one can be waiting on another server.
+fn Memory.held<R>(self, key: string, work: mutable fn(): R): R {
+  while !self.busy.modify(busy => if busy.has(key) { (busy, false) } else { (busy.add(key), true) }) { sleep(Duration.millis(2)) }
+  defer self.busy.update(busy => busy.remove(key))
+  return work()
+}
+
+fn Memory.insert(self, row: Row): Result<void, Error> {
+  self.rows.put(row.key, row)
+  return Ok()
+}
+
+fn Memory.find(self, key: string): Result<Row?, Error> { return Ok(self.rows.get(key)) }
+
+fn Memory.change(self, key: string, work: mutable fn(Row): Row?): Result<Row?, Error> {
+  return Ok(self.held(key, () => {
+    let row = self.rows.get(key) else { return None }
+    let kept = work(row) else {
+      let _ = self.rows.remove(key)
+      return None
+    }
+    self.rows.put(key, kept)
+    return Some(kept)
+  }))
+}
+
+fn Memory.remove(self, key: string): Result<Row?, Error> { return Ok(self.held(key, () => self.rows.remove(key))) }
+
+fn Memory.removeWhere(self, gone: fn(Row): bool): int {
+  var count = 0
+  for (key, row) in self.rows.toMap().entries() {
+    if gone(row) && self.held(key, () => self.rows.remove(key)) is Some(_) { count += 1 }
+  }
+  return count
+}
+
+fn Memory.removeUser(self, user: string): Result<int, Error> { return Ok(self.removeWhere(row => row.user == Some(user))) }
+fn Memory.removeExternal(self, external: string): Result<int, Error> { return Ok(self.removeWhere(row => row.external == Some(external))) }
+fn Memory.removeExpired(self, now: Instant): Result<int, Error> { return Ok(self.removeWhere(row => !later(row.idleExpires, now))) }

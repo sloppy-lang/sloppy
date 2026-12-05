@@ -1,0 +1,11 @@
+// What OpenAPI says of an amount of money: an object of the amount as decimal text and the currency's code, one of a list of them.
+import std/money { Money }
+import std/http
+import std/openapi
+
+type Order = { id: int, total: Money }
+
+fn main() {
+  let api = http.api().get("/order", _ => Ok(Order { id: 1, total: Money { amount: 1.50, currency: .NOK } }))
+  print(openapi.document(api, title: "Shop", version: "1"))
+}

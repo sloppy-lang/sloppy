@@ -1,0 +1,5 @@
+pub type Thing = { name: string }
+
+pub fn make(): Thing {
+  return Thing { name: "made" }
+}

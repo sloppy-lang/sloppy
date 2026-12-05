@@ -1,0 +1,4 @@
+<!-- wrong: name: one in no namespace, where the value listed is one in urn:example:a -->
+<root xmlns:x="urn:example:a">
+  <name>one</name>
+</root>

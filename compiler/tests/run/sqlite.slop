@@ -1,0 +1,148 @@
+import std/sql { Db, DbError }
+
+// SQLite, in the same words as PostgreSQL. It needs no server, so these run with the rest.
+schema sqlite {
+  create table users (
+    id integer primary key,
+    name text not null,
+    nick text,
+    email text unique not null,
+    age integer,
+    active boolean not null default 1,
+    balance real not null default 0,
+    avatar blob,
+    created_at text not null default current_timestamp
+  );
+  create table posts (
+    id integer primary key,
+    user_id integer not null references users (id) on delete cascade,
+    title text not null,
+    score integer check (score >= 0)
+  ) strict;
+}
+
+fn addUser(db: Db, name: string, email: string) {
+  return db.sql { insert into users (name, email) values (${name}, ${email}) returning id }
+}
+
+fn findUser(db: Db, id: int) {
+  return db.sql { select name, nick, age, active, balance from users where id = ${id} }
+}
+
+fn addPost(db: Db, user: int, title: string, score: int) {
+  return db.sql { insert into posts (user_id, title, score) values (${user}, ${title}, ${score}) }
+}
+
+fn run(db: Db): Result<void, DbError> {
+  let ada = match addUser(db, "Ada", "ada@example.com") {
+    Ok(id) => id
+    Err(_) => panic("addUser")
+  }
+  print("${ada}") // expect: 1
+
+  // The unique column is in the type, so this has to be handled.
+  match addUser(db, "Other", "ada@example.com") {
+    Ok(_) => panic("should have conflicted")
+    Err(UniqueViolation { constraint, message: _ }) => print(constraint) // expect: users.email
+    Err(_) => panic("the wrong error")
+  }
+
+  let user = try findUser(db, ada)
+  match user {
+    Some(u) => print("${u.name} ${u.nick ?? "-"} ${u.age ?? 0} ${u.active} ${u.balance}") // expect: Ada - 0 true 0.0
+    None => panic("no user")
+  }
+  let nobody = try findUser(db, 99)
+  print("${nobody == None}") // expect: true
+
+  // Hostile text is only ever a parameter.
+  let hostile = "Robert'); drop table users;--\n\"$1\""
+  let bob = match addUser(db, hostile, "bob@example.com") {
+    Ok(id) => id
+    Err(_) => panic("addUser")
+  }
+  let found = try db.sql { select name from users where id = ${bob} }
+  print("${found == Some(hostile)}") // expect: true
+
+  // Parameters bind as what they are, so comparing with one isn't a comparison of text and a number.
+  let same = try db.sql { select ${ada} + 1 as next, id = ${ada} as same from users where id = ${ada} }
+  print("${debug(same?.next)} ${debug(same?.same)}") // expect: Some(2) Some(true)
+  let older = try db.sql { update users set age = ${Some(41)}, balance = ${1.5}, active = ${false} where id = ${ada} }
+  print("${older}") // expect: 1
+  let row = try db.sql { select age, balance, active, age + 1 as next, balance * 2 as twice from users where id = ${ada} }
+  print("${debug(row?.age)} ${debug(row?.balance)} ${debug(row?.active)} ${debug(row?.next)} ${debug(row?.twice)}") // expect: Some(41) Some(1.5) Some(false) Some(42) Some(3.0)
+
+  // Foreign keys are enforced, and checks are reported.
+  match addPost(db, 999, "orphan", 1) {
+    Err(ForeignKeyViolation { constraint: _, message }) => print(message) // expect: FOREIGN KEY constraint failed
+    _ => panic("should have failed")
+  }
+  match addPost(db, ada, "negative", -1) {
+    Err(CheckViolation { constraint: _, message: _ }) => print("check") // expect: check
+    _ => panic("should have failed")
+  }
+  match addPost(db, ada, "fine", 1) {
+    Ok(n) => print("${n}") // expect: 1
+    Err(_) => panic("addPost")
+  }
+
+  // Joins, aggregates, and a cascade.
+  let joined = try db.sql { select u.name, p.title from users u left join posts p on p.user_id = u.id order by u.id }
+  // expect: fine
+  // expect: none
+  for j in joined { print("${j.title ?? "none"}") }
+  let total = try db.sql { select count(*) from posts }
+  print("${total}") // expect: 1
+  let biggest = try db.sql { select max(score) from posts where id > ${100} }
+  print("${biggest ?? -1}") // expect: -1
+  let gone = try db.sql { delete from users where id = ${ada} }
+  print("${gone}") // expect: 1
+  let left = try db.sql { select count(*) from posts }
+  print("${left}") // expect: 0
+
+  // Blobs and transactions.
+  try db.sql { begin }
+  try db.sql { update users set avatar = x'00ff10' where id = ${bob} }
+  try db.sql { rollback }
+  let avatar = try db.sql { select avatar from users where id = ${bob} }
+  print("${avatar == Some(None)}") // expect: true
+
+  // A blob is `Bytes`, a zero byte and all, and text goes in as its bytes.
+  try db.sql { update users set avatar = x'00ff10' where id = ${bob} }
+  let literal = (try db.sql { select avatar from users where id = ${bob} }).expect("bob") ?? Bytes.new([])
+  print("${literal.length} ${literal.at(0)} ${literal.at(1)} ${literal.at(2)}") // expect: 3 0 255 16
+  let bytes = Bytes.new([0, 1, 0, 200])
+  try db.sql { update users set avatar = ${bytes} where id = ${bob} }
+  let back = (try db.sql { select avatar from users where id = ${bob} }).expect("bob") ?? Bytes.new([])
+  print("${back == bytes} ${back.length}") // expect: true 4
+  let kind = (try db.sql { select typeof(avatar) as kind, length(avatar) as size from users where id = ${bob} }).expect("bob")
+  print("${kind.kind} ${kind.size ?? -1}") // expect: blob 4
+  try db.sql { update users set avatar = ${"héllo"} where id = ${bob} }
+  let text = (try db.sql { select avatar from users where id = ${bob} }).expect("bob") ?? Bytes.new([])
+  print("${text.toText() ?? "?"} ${text.length}") // expect: héllo 6
+  let none: (string | Bytes)? = None
+  try db.sql { update users set avatar = ${none} where id = ${bob} }
+  let cleared = try db.sql { select avatar from users where id = ${bob} }
+  print("${cleared == Some(None)}") // expect: true
+  return Ok()
+}
+
+fn main() {
+  let db = match Db.open(":memory:") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match db.migrate() {
+    Ok(_) => {}
+    Err(e) => panic(e.message)
+  }
+  // Again is nothing, because the file knows how far it's got.
+  match db.migrate() {
+    Ok(_) => {}
+    Err(e) => panic(e.message)
+  }
+  match run(db) {
+    Ok(_) => print("done") // expect: done
+    Err(e) => panic(e.toString())
+  }
+}

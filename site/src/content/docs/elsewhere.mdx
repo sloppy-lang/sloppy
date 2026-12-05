@@ -1,0 +1,180 @@
+---
+title: Schemas from elsewhere
+group: SQL
+order: 6
+---
+
+The tables don't have to be written in the program. A `schema` can name files, another package can own it, or the database can already exist.
+
+Each of those is more than one file, which a card here can't hold, so nothing on this page runs. The projects are still checked when the site is built.
+
+## A folder of migrations
+
+`schema sqlite "db"` reads every `.sql` file in `db`, in name order. The path is relative to the program's own directory.
+
+```slop from lending/main.slop
+schema sqlite "db"
+
+fn lend(db: Db, title: string, reader: string): Result<void, DbError> {
+  let book = try db.sql { insert into books (title) values (${title}) returning id }
+  try db.sql { insert into loans (book_id, reader) values (${book}, ${reader}) }
+  return Ok()
+}
+
+fn out(db: Db) {
+  return db.sql { select title, reader from out_now order by title }
+}
+```
+
+That's `main.slop`. Beside it are `db/001_books.sql`:
+
+```sql from lending/db/001_books.sql
+create table books (
+  id integer primary key,
+  title text not null
+);
+```
+
+and `db/002_loans.sql`:
+
+```sql from lending/db/002_loans.sql
+create table loans (
+  book_id integer not null,
+  reader text not null,
+  returned text
+);
+
+create view out_now as
+  select b.title, l.reader
+  from loans l join books b on b.id = l.book_id
+  where l.returned is null;
+```
+
+Each file is a migration, as each inline block was. `db.migrate()` applies the ones a database hasn't had, and keeps track in its own table, `sloppy_migrations`. A file changed after it was applied is rejected, with `SL005`, the next time `migrate` runs. Put the change in a new file.
+
+They're plain SQL, so another tool can apply them, and then the program needn't call `migrate` at all.
+
+Without the word `sqlite` it's PostgreSQL: `schema "db"`. Either way there's no database when the program is compiled. For SQLite the compiler runs the files in one of its own. For PostgreSQL it parses them itself, against a catalog taken from PostgreSQL 17.
+
+## Another package's
+
+A `pub schema` with a name is a database that a package importing this one can write queries on. Here `orders/orders.slop` has the tables:
+
+```slop from shop/orders/orders.slop
+pub schema Orders sqlite {
+  create table orders (
+    id integer primary key,
+    customer text not null,
+    cents integer not null
+  );
+}
+
+pub type OrderId(int)
+column orders.id in Orders: OrderId
+
+pub fn open(): Result<Orders, DbError> {
+  let db = try Orders.open(":memory:")
+  try db.migrate()
+  return Ok(db)
+}
+
+pub fn place(db: Orders, customer: string, cents: int): Result<OrderId, DbError> {
+  return db.sql {
+    insert into orders (customer, cents) values (${customer}, ${cents}) returning id
+  }
+}
+```
+
+and `main.slop`, one directory up, has its own queries on them:
+
+```slop from shop/main.slop
+import orders { Orders, OrderId }
+import std/sql { DbError }
+
+fn spent(db: Orders, customer: string) {
+  return db.sql { select sum(cents) from orders where customer = ${customer} }
+}
+
+fn customer(db: Orders, id: OrderId) {
+  return db.sql { select customer from orders where id = ${id} }
+}
+```
+
+Both are checked against the schema in `orders`. The `column` line there makes `orders.id` an `OrderId` in every query that reads or takes it, and that holds here too.
+
+A `sloppy.scoop` beside `main.slop` makes imports resolve from its own directory:
+
+```text from shop/sloppy.scoop
+source: "."
+```
+
+The other way round is a library with its own tables, like `import std/queue`. It takes the caller's `Db`, its queries are checked against its own `schema`, and they run in the caller's transaction. `db.migrate()` applies only the calling package's migrations, so such a library has its own function for that. `queue` calls it `install(db)`.
+
+## An existing database
+
+`sloppy sql pull` prints a database's schema as SQL, for a `schema` to read.
+
+```sh
+sloppy sql pull shelf.db > db/schema.sql
+```
+
+For a small SQLite file, it wrote this:
+
+```sql from shelf/db/schema.sql
+-- A database's schema, from `sloppy sql pull`. Pull it again rather than changing it here.
+
+CREATE TABLE books (
+    id integer primary key,
+    title text not null,
+    year integer
+  );
+
+CREATE TABLE loans (
+    book_id integer not null references books (id),
+    reader text not null,
+    returned text
+  );
+
+CREATE INDEX loans_reader on loans (reader);
+```
+
+A `schema` can name one file as well as a folder:
+
+```slop from shelf/main.slop
+schema sqlite "db/schema.sql"
+
+fn lentTo(db: Db, reader: string) {
+  return db.sql {
+    select b.title
+    from loans l join books b on b.id = l.book_id
+    where l.reader = ${reader} and l.returned is null
+  }
+}
+```
+
+For PostgreSQL the source is a URL or a connection string, as in `sloppy sql pull "$DATABASE_URL"`. That runs `pg_dump`, so it needs PostgreSQL's client tools. `sloppy sql pull` leaves out `money_currency`, `time_zone` and the `sloppy_*` functions, as `db.migrate()` makes them.
+
+## Verifying a database
+
+`sloppy sql verify` compares a program's `schema` with a database.
+
+```sh
+sloppy sql verify . shelf.db
+```
+
+```text
+Db: the database matches its schema
+```
+
+A database whose `schema` has no name is called `Db`. Then someone, by hand, adds a column, drops another and creates a table:
+
+```text
+Db: the database differs from its schema
+  the database has `books.isbn`, which the schema doesn't
+  `loans.returned` is in the schema, and not in the database
+  the database has a table `readers`, which the schema doesn't
+```
+
+It exits with 1 when anything differs. A program with [several databases](/docs/databases) names each source, as in `Notes=notes.db`.
+
+Neither command is part of a build. A program that's never verified finds out when a query runs: `lentTo` on that changed file fails with `SQ1: no such column: l.returned`. A statement whose columns at runtime differ from what was compiled fails with `SL001`.

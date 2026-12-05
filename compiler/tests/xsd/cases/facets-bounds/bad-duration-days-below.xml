@@ -1,0 +1,4 @@
+<!-- wrong: duration-days: a second less than a day -->
+<root>
+  <duration-days>PT23H59M59S</duration-days>
+</root>

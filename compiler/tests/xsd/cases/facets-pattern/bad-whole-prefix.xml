@@ -1,0 +1,4 @@
+<!-- wrong: whole: xabc only ends with abc, and a pattern has to match the whole value -->
+<root>
+  <whole>xabc</whole>
+</root>

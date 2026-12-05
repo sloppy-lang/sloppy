@@ -1,0 +1,4 @@
+<!-- wrong: whole: abcx only starts with abc, and a pattern has to match the whole value -->
+<root>
+  <whole>abcx</whole>
+</root>

@@ -1,0 +1,16 @@
+// A program that reaches tasks, sockets, a child process and a C library, which is most of what could differ from one platform to another.
+import std/net
+import std/process
+import std/regex
+
+fn main(): Result<void> {
+  let results = Channel.bounded<int>(4)
+  scope s {
+    s.spawn(() => results.send(9))
+  }
+  let re = try regex.compile(`\d+`)
+  let listening = if (try net.listen("127.0.0.1", 0)).port > 0 { "listened" } else { "no" }
+  let _ = process.run(["true"])
+  print("hello ${re.find("a12")?.text ?? ""} ${results.recv() ?? -1} ${listening}")
+  return Ok()
+}

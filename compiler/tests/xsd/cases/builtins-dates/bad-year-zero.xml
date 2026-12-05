@@ -1,0 +1,4 @@
+<!-- wrong: year: the year 0000, which XML Schema 1.0 does not have -->
+<root>
+  <year>0000</year>
+</root>

@@ -1,0 +1,5 @@
+// A loop of the prelude's, in `map`, which `sloppy loops --std` reports and plain `sloppy loops` leaves out.
+fn main(args: List<string>) {
+  let doubled = args.map(a => a.length *% 2)
+  print("${doubled.length}")
+}

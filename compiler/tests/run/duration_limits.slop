@@ -1,0 +1,25 @@
+// The lowest and highest durations show, and read back, in each form. The lowest has no positive one, so nothing may negate it on the way.
+import std/json
+
+type Timing = { wait: Duration }
+
+fn main() {
+  let lowest = Duration.nanos(-9223372036854775807 - 1)
+  let highest = Duration.nanos(9223372036854775807)
+  print("${lowest}") // expect: -PT2562047H47M16.854775808S
+  print("${highest}") // expect: PT2562047H47M16.854775807S
+  print(lowest.toShortString()) // expect: -2562047h47m16.854775808s
+  print(Duration.nanos(-999999999).toShortString()) // expect: -999.999999ms
+  print(Duration.seconds(-1).toShortString()) // expect: -1s
+  for d in [lowest, highest, Duration.nanos(-1), Duration.nanos(0), Duration.millis(-1500)] {
+    assert Duration.parse(d.toString()) == Ok(d)
+    assert Duration.parse(d.toShortString()) == Ok(d)
+    assert json.decode<Timing>(json.encode(Timing { wait: d })).expect("decodes").wait == d
+  }
+  assert Duration.parse("-9223372036.854775808s") == Ok(lowest)
+  assert Duration.parse("-9223372036854775808ns").isErr() // more than 18 digits
+  for tooFar in ["2562047h47m16.854775808s", "-2562047h47m16.854775809s", "9223372036.854775808s", "-9223372036.854775809s", "9223372036s0.9s", "-9223372036s0.9s"] {
+    assert Duration.parse(tooFar).isErr()
+  }
+  print("done") // expect: done
+}

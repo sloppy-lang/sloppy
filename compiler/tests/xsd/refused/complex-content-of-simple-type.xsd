@@ -1,0 +1,12 @@
+<!-- Refused: xs:complexContent extends a simple type, which only xs:simpleContent can. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:complexContent>
+        <xs:extension base="xs:string">
+          <xs:attribute name="x" type="xs:string"/>
+        </xs:extension>
+      </xs:complexContent>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

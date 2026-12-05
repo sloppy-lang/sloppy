@@ -1,0 +1,4 @@
+<!-- wrong: instant: one second after the instant listed -->
+<root xmlns:x="urn:example:a">
+  <instant>2026-01-01T12:00:01Z</instant>
+</root>

@@ -1,0 +1,164 @@
+// A dynamic query and its connection on SQLite, in each order they can end: the connection closed under the query, the query closed first, the query dropped
+// without `close`, a pool closed while one of its connections has a query open in another task, a transaction undone under one, and a closed connection used
+// again. It runs sanitized with leaks counted, so a query that read freed memory or kept its statement would fail here. A `Query` can't go to another task, as
+// it holds a `Db`, so that order can't happen. tests/sql/dynamic_lifetime.slop does the same on PostgreSQL.
+// Its file is in the rollback journal, with `wal: false`, as in WAL mode a reader doesn't keep a writer out, which is what this looks at.
+import std/dynamicsql
+import std/sql { Db, DbError, Pool }
+import std/env
+import std/fs
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+
+// It reads the table, so while it's open the file can't be written by anyone else.
+let LONG = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 100000) select i, body from n, notes"
+
+fn said(next: Result<dynamicsql.Step?, dynamicsql.Failure>): string {
+  return match next {
+    Ok(Some(.Columns(columns))) => "columns ${columns.length}"
+    Ok(Some(.Rows(batch))) => "${batch.rows} rows"
+    Ok(Some(.Copy(_))) => "copy"
+    Ok(Some(.Finished { tag, affected: _ })) => tag
+    Ok(None) => "the end"
+    Err(e) => "${e}"
+  }
+}
+
+fn typed(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from notes }
+}
+
+// Whether a second connection can take the whole file, which it can't while a statement on another is still reading it.
+fn freeToWrite(path: string): Result<bool, DbError> {
+  let other = try Db.open(path, wal: false, lockTimeout: Duration.millis(100))
+  defer other.close()
+  if dynamicsql.collect(other, "begin exclusive").isErr() { return Ok(false) }
+  let _ = dynamicsql.collect(other, "commit")
+  return Ok(true)
+}
+
+// The connection closed under a query: what was read stays read, then `next` says the connection's gone, and `close` has nothing left to do.
+fn connectionFirst(path: string): Result<void, DbError> {
+  let db = try Db.open(path, wal: false)
+  let q = dynamicsql.unchecked(db, LONG)
+  print("before: ${said(q.next(rows: 10))}, ${said(q.next(rows: 10))}, file free: ${try freeToWrite(path)}")
+  db.close()
+  print("after: file free: ${try freeToWrite(path)}, ${said(q.next(rows: 10))}, then ${said(q.next(rows: 10))}")
+  q.close()
+  print("closed: ${said(q.next())}, ${debug(dynamicsql.transaction(db))}")
+  // Started on a closed connection, with parameters or without, it says the same.
+  print("${said(dynamicsql.unchecked(db, "select 1").next())}")
+  print("${said(dynamicsql.unchecked(db, "select $1", params: ["1"]).next())}")
+  if let Err(e) = dynamicsql.copyIn(db, "copy notes from stdin") { print("copyIn: ${e.state}") }
+  return Ok()
+}
+
+// The query closed first, then the connection. `next` after `close` is the end, on either side of the connection closing.
+fn queryFirst(path: string): Result<void, DbError> {
+  let db = try Db.open(path, wal: false)
+  let q = dynamicsql.unchecked(db, LONG)
+  let _ = q.next()
+  q.close()
+  print("closed: ${said(q.next())}, ${try typed(db)} notes, file free: ${try freeToWrite(path)}")
+  db.close()
+  print("and after the connection: ${said(q.next())}")
+  q.close()
+  return Ok()
+}
+
+fn readSome(db: Db): string {
+  let q = dynamicsql.unchecked(db, LONG)
+  return said(q.next(rows: 5))
+}
+
+// Dropped without `close`: its statement goes with its last reference, so the connection's free straight away, and nothing is left behind.
+fn dropped(path: string): Result<void, DbError> {
+  let db = try Db.open(path, wal: false)
+  print("dropped after ${readSome(db)}: ${debug(dynamicsql.transaction(db))}, ${try typed(db)} notes, file free: ${try freeToWrite(path)}")
+  // And dropped along with its connection, with nothing closed by hand.
+  let other = try Db.open(path, wal: false)
+  print("and with its connection: ${readSome(other)}")
+  return Ok()
+}
+
+// A pool closed by another task while a query is open on a connection it has lent. The connection's still lent, so the query goes on, and when it goes back the
+// pool ends the query and closes the connection.
+fn poolClosed(path: string): Result<void, DbError> {
+  let pool = Pool.new(() => Db.open(path, wal: false), max: 2)
+  let opened: Channel<bool> = Channel.bounded(1)
+  let closed: Channel<bool> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      let used = pool.use(db => {
+        let q = dynamicsql.unchecked(db, LONG)
+        let _ = q.next()
+        opened.send(true)
+        let _ = closed.recv()
+        print("lent while the pool closed: ${said(q.next(rows: 5))}")
+        return Ok(q)
+      })
+      if let Ok(q) = used {
+        print("after it went back: ${said(q.next(rows: 5))}")
+        q.close()
+      }
+    })
+    let _ = opened.recv()
+    pool.close()
+    closed.send(true)
+  }
+  print("pool: ${pool.stats().open} open, ${pool.stats().closed} closed, file free: ${try freeToWrite(path)}")
+  return Ok()
+}
+
+// A transaction undone under an open query takes the connection back and ends the query. Closing the connection later says nothing more to it.
+fn undone(path: string): Result<void, DbError | dynamicsql.Failure> {
+  let db = try Db.open(path, wal: false)
+  var open: dynamicsql.Query? = None
+  let failed = db.transaction(() => {
+    let q = dynamicsql.unchecked(db, LONG)
+    let _ = try q.next()
+    open = Some(q)
+    return Err(dynamicsql.Failure { state: "XX000", message: "changed my mind", detail: "", hint: "", position: 0 })
+  })
+  if let Err(e) = failed { print("${e}") }
+  if let q = open {
+    print("left open: ${said(q.next())}, then ${said(q.next())}, ${try typed(db)} notes")
+    db.close()
+    print("then closed: ${said(q.next())}")
+    q.close()
+  }
+  return Ok()
+}
+
+fn main(): Result<void, DbError | dynamicsql.Failure | Error> {
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/dynamicsql_lifetime"}.db"
+  if fs.exists(path) { try fs.remove(path) }
+  let db = try Db.open(path, wal: false)
+  try db.migrate()
+  let _ = try dynamicsql.collect(db, "insert into notes (body) values ('one'), ('two')")
+  db.close()
+  try connectionFirst(path)
+  try queryFirst(path)
+  try dropped(path)
+  try poolClosed(path)
+  try undone(path)
+  return Ok()
+}
+// expect: before: columns 2, 10 rows, file free: false
+// expect: after: file free: true, 08006: the connection was closed, so this query can't go on, then the end
+// expect: closed: the end, Gone
+// expect: 08006: the connection was closed, so this query can't go on
+// expect: 08006: the connection was closed, so this query can't go on
+// expect: copyIn: 0A000
+// expect: closed: the end, 2 notes, file free: true
+// expect: and after the connection: the end
+// expect: dropped after columns 2: Idle, 2 notes, file free: true
+// expect: and with its connection: columns 2
+// expect: lent while the pool closed: 5 rows
+// expect: after it went back: the end
+// expect: pool: 0 open, 1 closed, file free: true
+// expect: XX000: changed my mind
+// expect: left open: 1 rows, then the end, 2 notes
+// expect: then closed: the end

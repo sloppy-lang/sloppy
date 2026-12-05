@@ -1,0 +1,138 @@
+/* The figures in the docs: what each mark means is at the top of src/components/Figure.astro. Everything a drawing is made of is a class
+   here, in the page's own colours, so both themes are drawn by the same rules. */
+
+.diagram {
+  margin: 24px 0;
+}
+
+/* The drawing never shrinks, so a column narrower than it scrolls it sideways. A bar shows at the edge that has more beyond it: each end of
+   what scrolls carries a patch of the card's colour that covers its bar once that end is in view. */
+.diagram .frame {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding: 18px 8px;
+  border: 1.5px solid var(--border);
+  border-radius: 16px;
+  background:
+    linear-gradient(var(--card), var(--card)) left / 14px 100% no-repeat local,
+    linear-gradient(var(--card), var(--card)) right / 14px 100% no-repeat local,
+    linear-gradient(var(--contact), var(--contact)) left / 3px 100% no-repeat scroll,
+    linear-gradient(var(--contact), var(--contact)) right / 3px 100% no-repeat scroll,
+    var(--card);
+}
+
+.diagram svg {
+  display: block;
+  max-width: none;
+  margin: 0 auto;
+  overflow: visible;
+}
+
+.diagram figcaption {
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--muted);
+}
+
+/* Text: 13px, the caption's size, at the smallest. */
+.drawing text {
+  font: 13px "Geist Variable", system-ui, sans-serif;
+  fill: var(--text);
+}
+
+.drawing .code {
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  font-variant-ligatures: none;
+  fill: var(--strong);
+}
+
+.drawing text.name {
+  font-weight: 600;
+  fill: var(--strong);
+}
+
+.drawing text.muted {
+  fill: var(--muted);
+}
+
+.drawing text.no,
+.drawing text.no .code {
+  fill: var(--error);
+}
+
+.drawing text.mark,
+.drawing text.mark .code {
+  font-weight: 600;
+  fill: var(--slime-text);
+}
+
+.drawing .lane path {
+  fill: none;
+  stroke: var(--faint);
+  stroke-width: 1;
+}
+
+.drawing .box rect {
+  fill: var(--bar);
+  stroke: var(--contact);
+  stroke-width: 1.25;
+}
+
+.drawing .box.wait rect {
+  fill: var(--card);
+  stroke-dasharray: 5 4;
+}
+
+.drawing .box.no rect {
+  fill: var(--card);
+  stroke: var(--error);
+  stroke-dasharray: 5 4;
+}
+
+.drawing .box.quiet rect {
+  fill: none;
+  stroke: var(--faint);
+  stroke-width: 1;
+}
+
+.drawing .arrow path {
+  fill: none;
+  stroke: var(--text);
+  stroke-width: 1.5;
+}
+
+.drawing .arrow .head {
+  fill: var(--text);
+  stroke: none;
+}
+
+.drawing .arrow.wait path:not(.head) {
+  stroke-dasharray: 5 4;
+}
+
+.drawing .arrow.no path {
+  stroke: var(--error);
+}
+
+.drawing .arrow.no path:not(.cross) {
+  stroke-dasharray: 5 4;
+}
+
+.drawing .arrow.no .cross {
+  stroke-width: 2;
+}
+
+/* The moment that matters, across the lanes. */
+.drawing .moment {
+  fill: none;
+  stroke: var(--slime-text);
+  stroke-width: 1.5;
+}
+
+/* A plain line that belongs to no arrow: a bracket, a tick or a divide. */
+.drawing .rule {
+  fill: none;
+  stroke: var(--faint);
+  stroke-width: 1;
+}

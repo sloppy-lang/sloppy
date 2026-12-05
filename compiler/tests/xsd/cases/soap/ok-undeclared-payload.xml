@@ -1,0 +1,8 @@
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:xml-ish="urn:example:other" xml-ish:version="3" xml:lang="en">
+  <soap:Header xml-ish:x="y"/>
+  <soap:Body id="body-1" soap:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/ urn:example:second-style">
+    <ping>an element in no namespace, which ##any takes and nothing declares</ping>
+    <m:Order xmlns:m="urn:example:orders" m:rush="yes"><m:Item>3</m:Item> and mixed text below it</m:Order>
+  </soap:Body>
+  <m:Trailer xmlns:m="urn:example:orders"/>
+</soap:Envelope>

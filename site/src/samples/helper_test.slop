@@ -1,0 +1,16 @@
+type Book = { title: string, year: int? }
+
+// Not a test: a function that tests call.
+fn assertDated(book: Book) {
+  assert book.year != None
+}
+
+test "every book is dated" {
+  assertDated(Book { title: "Emma", year: 1815 })
+  assertDated(Book { title: "Beowulf", year: None })
+  print("not reached")
+}
+
+test "the next test still runs" {
+  assertDated(Book { title: "Dune", year: 1965 })
+}

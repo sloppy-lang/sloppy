@@ -1,0 +1,898 @@
+// `import std/oidc`, against a provider in this same program, on loopback, that does as it's told: the whole login, each thing that's refused and why, refreshing,
+// logging out at both ends, and logout tokens. The provider is a real one as far as a client can tell: a code is good once and only with its PKCE verifier, and a
+// refresh token is spent when it's used. Its tokens are signed with the fixed key in tests/jwt/keys.
+import std/crypto
+import std/fetch
+import std/http { Header, Request, Response }
+import std/oidc
+import std/session
+import std/time { Now, TestClock }
+import std/url
+import std/collections { Map }
+import std/sql { Pool, Db }
+import std/tasks { Atom, catchPanic }
+import std/fs
+import std/format { Redacted }
+import std/env
+
+let CLIENT = "shop"
+let SECRET = "not-a-secret-outside-this-file"
+let LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
+
+// What the provider does next.
+type Mode = {
+  id: string = "ok", // which ID token a code gets: see `Issuer.idToken`
+  refresh: string = "ok", // what a refresh gets: `ok`, `refused`, `down`, `broken`, `other-subject` or `with-id`
+  says: string? = None, // who the discovery document says it is, if not itself
+  tokensAt: string? = None, // where it says its token endpoint is
+  keysAt: string? = None,
+  methods: string? = None, // its `token_endpoint_auth_methods_supported`, as JSON
+  endSession: bool = true,
+  sendsIss: bool = false, // RFC 9207's `iss` on the way back
+  big: bool = false, // a discovery document over the limit
+}
+
+type Code = { challenge: string, nonce: string, redirect: string }
+
+type Issuer = {
+  address: Atom<string>, // where it's served, once it's started
+  mode: Atom<Mode>,
+  codes: Atom<Map<string, Code>>,
+  refreshToken: Atom<string>, // the one that's good now
+  refreshes: Atom<int>,
+  asked: Atom<int>, // of the token endpoint, for anything
+  auths: Atom<List<string>>, // how each caller of it said who it was
+}
+
+fn key(pem: string = "tests/jwt/keys/rsa.pem"): crypto.PrivateKey { return crypto.privateKeyFromPem(fs.readText(pem).expect("a key")).expect("a key that reads") }
+
+fn signed(payload: string, header: string = "{\"alg\":\"RS256\",\"kid\":\"rsa-1\"}", pem: string = "tests/jwt/keys/rsa.pem"): string {
+  let input = "${header.toBytes().toBase64(url: true, padding: false)}.${payload.toBytes().toBase64(url: true, padding: false)}"
+  return "${input}.${crypto.sign(.RS256, key(pem: pem), input).expect("a signature").toBase64(url: true, padding: false)}"
+}
+
+fn Issuer.idToken(self, kind: string, nonce: string, sub: string = "user-1"): string {
+  let now = Now.instant().epochSeconds()
+  let iss = if kind == "iss" { "http://127.0.0.1:1/other" } else { self.url() }
+  let aud = if kind == "aud" { "\"someone-else\"" } else if kind == "aud-list" || kind == "azp" { "[\"${CLIENT}\",\"someone-else\"]" } else { "\"${CLIENT}\"" }
+  let azp = if kind == "azp" { ",\"azp\":\"${CLIENT}\"" } else { "" }
+  let exp = if kind == "exp" { now - 300 } else { now + 60 }
+  let said = if kind == "no-nonce" { "" } else { ",\"nonce\":${http.jsonString(if kind == "nonce" { "someone-elses" } else { nonce })}" }
+  let name = if kind == "no-name" { "" } else { ",\"preferred_username\":\"${if kind == "nobody" { "nobody" } else { "ada" }}\"" }
+  let payload = "{\"iss\":${http.jsonString(iss)},\"aud\":${aud}${azp},\"exp\":${exp},\"sub\":\"${sub}\",\"sid\":\"sid-${sub}\"${name}${said}}"
+  if kind == "wrong-key" { return signed(payload, pem: "tests/jwt/keys/attacker.pem") }
+  if kind == "none" { return "${"{\"alg\":\"none\"}".toBytes().toBase64(url: true, padding: false)}.${payload.toBytes().toBase64(url: true, padding: false)}." }
+  if kind == "tampered" {
+    let parts = signed(payload).split(".")
+    return "${parts[0]}.${payload.replace("user-1", "user-2").toBytes().toBase64(url: true, padding: false)}.${parts[2]}"
+  }
+  if kind == "not-jwt" { return "only.two" }
+  return signed(payload)
+}
+
+// An access token for the API, as a provider whose access tokens are JWTs makes them.
+fn Issuer.accessToken(self, roles: string, audience: string = "shop-api"): string {
+  let now = Now.instant().epochSeconds()
+  return signed("{\"iss\":${http.jsonString(self.url())},\"aud\":[\"${audience}\",\"account\"],\"azp\":\"another-client\",\"exp\":${now + 60},\"sub\":\"user-1\",\"roles\":${roles}}")
+}
+
+fn Issuer.logoutToken(self, claims: string, aud: string = CLIENT, age: int = 0): string {
+  let now = Now.instant().epochSeconds() - age
+  return signed("{\"iss\":${http.jsonString(self.url())},\"aud\":\"${aud}\",\"iat\":${now},\"exp\":${now + 120},\"jti\":\"1\"${claims}}")
+}
+
+fn events(): string { return ",\"events\":{\"${LOGOUT_EVENT}\":{}}" }
+
+fn Issuer.discovery(self): Response {
+  let mode = self.mode.get()
+  let end = if mode.endSession { ",\"end_session_endpoint\":\"${self.url()}/logout\"" } else { "" }
+  let methods = if let list = mode.methods { ",\"token_endpoint_auth_methods_supported\":${list}" } else { "" }
+  let padding = if mode.big { ",\"padding\":\"${"x".repeat(1100000)}\"" } else { "" }
+  return http.rawJson("{\"issuer\":${http.jsonString(mode.says ?? self.url())},\"authorization_endpoint\":\"${self.url()}/authorize\",\"token_endpoint\":${http.jsonString(mode.tokensAt ?? "${self.url()}/token")},\"jwks_uri\":${http.jsonString(mode.keysAt ?? "${self.url()}/keys")},\"response_types_supported\":[\"code\"]${end}${methods}${padding}}")
+}
+
+// The login page, with the user already typing the right password: straight back with a code.
+fn Issuer.authorize(self, req: Request): Response {
+  let redirect = req.queryParam("redirect_uri") ?? ""
+  if req.queryParam("client_id") != Some(CLIENT) || req.queryParam("response_type") != Some("code") || req.queryParam("code_challenge_method") != Some("S256") || !(req.queryParam("scope") ?? "").split(" ").contains("openid") {
+    return http.status(.BadRequest, "that isn't a login this provider takes")
+  }
+  let code = crypto.randomBytes(16).toBase64(url: true, padding: false)
+  self.codes.update(all => all.put(code, Code { challenge: req.queryParam("code_challenge") ?? "", nonce: req.queryParam("nonce") ?? "", redirect }))
+  let iss = if self.mode.get().sendsIss { "&iss=${url.encodeQuery(self.url())}" } else { "" }
+  return http.redirect("${redirect}?state=${url.encodeQuery(req.queryParam("state") ?? "")}&code=${code}${iss}")
+}
+
+fn refused(error: string): Response { return http.status(.BadRequest, "{\"error\":\"${error}\"}").header("Content-Type", "application/json") }
+
+fn Issuer.token(self, req: Request): Response {
+  self.asked.update(n => n + 1)
+  let mode = self.mode.get()
+  let how = if let header = req.header("Authorization") { header } else if let secret = req.form("client_secret") { "post ${req.form("client_id") ?? ""} ${secret}" } else { "none ${req.form("client_id") ?? ""}" }
+  self.auths.update(all => all.add(how))
+  if req.form("grant_type") == Some("refresh_token") {
+    self.refreshes.update(n => n + 1)
+    // Long enough that requests at once are really at once.
+    sleep(Duration.millis(50))
+    if mode.refresh == "refused" { return refused("invalid_grant") }
+    if mode.refresh == "down" { return http.status(.ServiceUnavailable, "try later") }
+    if mode.refresh == "broken" { return http.rawJson("<html>") }
+    // A spent token is no good, which is what two refreshes at once would run into.
+    if req.form("refresh_token") != Some(self.refreshToken.get()) { return refused("invalid_grant") }
+    let next = "refresh-${self.refreshes.get()}"
+    self.refreshToken.set(next)
+    let id = if mode.refresh == "other-subject" { ",\"id_token\":\"${self.idToken("no-nonce", "", sub: "user-2")}\"" } else if mode.refresh == "with-id" { ",\"id_token\":\"${self.idToken("no-nonce", "")}\"" } else { "" }
+    return http.rawJson("{\"access_token\":\"${self.accessToken("[\"admin\"]")}\",\"refresh_token\":\"${next}\",\"expires_in\":\"60\",\"token_type\":\"Bearer\"${id}}")
+  }
+  let found = self.codes.modify(all => (all.remove(req.form("code") ?? ""), all.get(req.form("code") ?? "")))
+  let code = found else { return refused("invalid_grant") }
+  if crypto.sha256(req.form("code_verifier") ?? "").toBase64(url: true, padding: false) != code.challenge || req.form("redirect_uri") != Some(code.redirect) { return refused("invalid_grant") }
+  if mode.id == "refused" { return refused("invalid_client") }
+  if mode.id == "not-json" { return http.rawJson("<html>") }
+  if mode.id == "no-access-token" { return http.rawJson("{\"id_token\":\"${self.idToken("ok", code.nonce)}\"}") }
+  if mode.id == "no-id-token" { return http.rawJson("{\"access_token\":\"a\"}") }
+  self.refreshToken.set("refresh-0")
+  let lasts = if mode.id == "no-expiry" { "" } else { ",\"expires_in\":60" }
+  let refresh = if mode.id == "no-refresh" { "" } else { ",\"refresh_token\":\"refresh-0\"" }
+  return http.rawJson("{\"id_token\":\"${self.idToken(mode.id, code.nonce)}\",\"access_token\":\"${self.accessToken("[\"reader\"]")}\"${refresh}${lasts},\"token_type\":\"Bearer\",\"something_new\":[1,2]}")
+}
+
+fn Issuer.app(self): http.App {
+  return http.app()
+    .get("/.well-known/openid-configuration", _ => self.discovery())
+    .get("/authorize", req => self.authorize(req))
+    .post("/token", req => self.token(req))
+    .get("/keys", _ => http.rawJson(fs.readText("tests/jwt/keys/issuer.jwks").expect("the keys")))
+}
+
+// A provider of its own for a test, serving until the body of `s` is left.
+fn Issuer.start(s: Scope): Issuer {
+  let it = Issuer { address: Atom.new(""), mode: Atom.new(Mode {}), codes: Atom.new(Map.empty()), refreshToken: Atom.new(""), refreshes: Atom.new(0), asked: Atom.new(0), auths: Atom.new([]) }
+  let server = it.app().start(s, "127.0.0.1", 0).expect("a port")
+  it.address.set("http://127.0.0.1:${server.port}")
+  return it
+}
+
+fn Issuer.url(self): string { return self.address.get() } // known once it's started, before anyone can ask it anything
+
+type Claims = { preferredUsername: string }
+type AccessClaims = { roles: List<string> }
+type User = { name: string, roles: List<string> }
+
+fn asking(): fetch.Client { return fetch.client(timeout: Duration.seconds(5)) }
+
+fn provider(at: Issuer): oidc.Provider { return oidc.discover(asking(), at.url()).expect("discovery") }
+
+fn clientOf(at: Issuer): oidc.Client { return oidc.client(provider(at), CLIENT, "http://127.0.0.1:1/auth/callback", clientSecret: Some(Redacted.new(SECRET))) }
+
+fn headerOf(res: Response, name: string): List<string> {
+  let found = MutList.empty<string>()
+  for line in res.headers.value.split("\r\n") {
+    if let rest = line.stripPrefix("${name}: ") { found.push(rest) }
+  }
+  return found.freeze()
+}
+
+fn cookieIn(res: Response, name: string): string? {
+  for line in headerOf(res, "Set-Cookie") {
+    if let rest = line.stripPrefix("${name}=") { return rest.split(";")[0] }
+  }
+  return None
+}
+
+fn get(path: string, cookies: string = ""): Request { return http.request("GET", path, headers: if cookies.isEmpty() { [] } else { [Header { name: "Cookie", value: cookies }] }) }
+
+fn post(path: string, cookies: string = "", form: string = ""): Request {
+  return http.request("POST", path, body: form, headers: [Header { name: "Cookie", value: cookies }, Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }])
+}
+
+// What a browser has after `login` and the provider's page: the login cookie, and the address the provider sent it back to, from the path on.
+type Back = { cookie: string, callback: string, state: string }
+
+fn atProvider(started: Response): Back {
+  let location = headerOf(started, "Location").first().expect("somewhere to go")
+  let answer = asking().get(location).expect("the provider")
+  assert answer.status == 302
+  let back = answer.header("Location").expect("the way back")
+  let callback = back.stripPrefix("http://127.0.0.1:1").expect("this site")
+  return Back { cookie: cookieIn(started, "login").expect("a login cookie"), callback, state: http.request("GET", callback).queryParam("state") ?? "" }
+}
+
+fn why<T>(result: Result<T, oidc.Failure>): string {
+  return match result {
+    Ok(_) => "taken"
+    Err(e) => "${e}"
+  }
+}
+
+// A callback that the client refuses, and what it says.
+fn finishing(client: oidc.Client, back: Back, cookie: string? = None, callback: string? = None): string {
+  return why(client.finish<Claims>(get(callback ?? back.callback, cookies: "login=${cookie ?? back.cookie}")))
+}
+
+test "discovery, and what it won't rely on" {
+  scope s {
+    let at = Issuer.start(s)
+    let found = provider(at)
+    assert found.issuer == at.url()
+    assert why(oidc.discover(asking(), "http://elsewhere.invalid/realms/x")).startsWith("the issuer has to be `https://`")
+    assert why(oidc.discover(asking(), "http://127.0.0.1.elsewhere.invalid/realms/x")).startsWith("the issuer has to be `https://`")
+    assert why(oidc.discover(asking(), "http://127.0.0.1:1/nobody")).startsWith("asking the issuer what it has: ")
+    assert why(oidc.discover(asking(), "${at.url()}/elsewhere")) == "asking the issuer what it has: it said 404"
+    // The same provider by another name isn't the one that was asked for.
+    assert why(oidc.discover(asking(), "${at.url()}/")).contains("the issuer's discovery document says it's `${at.url()}`")
+    at.mode.set(Mode { says: Some("http://127.0.0.1:1/other") })
+    assert why(oidc.discover(asking(), at.url())).contains("the issuer's discovery document says it's `http://127.0.0.1:1/other`")
+    at.mode.set(Mode { says: Some("`\"><script>") })
+    assert why(oidc.discover(asking(), at.url())).contains("says it's `something else`")
+    at.mode.set(Mode { tokensAt: Some("http://elsewhere.invalid/token") })
+    assert why(oidc.discover(asking(), at.url())).contains("with its tokens at `http://elsewhere.invalid/token`")
+    at.mode.set(Mode { keysAt: Some("http://elsewhere.invalid/keys") })
+    assert why(oidc.discover(asking(), at.url())).startsWith("the issuer's keys: can't get the issuer's keys: a JWKS endpoint has to be `https://`")
+    at.mode.set(Mode { keysAt: Some("http://127.0.0.1:1/keys") })
+    assert why(oidc.discover(asking(), at.url())).startsWith("the issuer's keys: ")
+    at.mode.set(Mode { big: true })
+    assert why(oidc.discover(asking(), at.url())).startsWith("asking the issuer what it has: ")
+    assert why(oidc.discover(asking(), "${at.url()}/keys")).startsWith("asking the issuer what it has: it said 404")
+  }
+}
+
+test "the way to the provider" {
+  scope s {
+    let at = Issuer.start(s)
+    let client = clientOf(at)
+    let started = client.login(returnTo: "/cards/3?tab=mine")
+    assert started.status == .Found
+    let to = http.request("GET", headerOf(started, "Location")[0].stripPrefix(at.url()).expect("the provider's address"))
+    assert to.path == "/authorize"
+    assert to.queryParam("response_type") == Some("code")
+    assert to.queryParam("client_id") == Some(CLIENT)
+    assert to.queryParam("redirect_uri") == Some("http://127.0.0.1:1/auth/callback")
+    assert to.queryParam("scope") == Some("openid profile")
+    assert to.queryParam("code_challenge_method") == Some("S256")
+    let set = headerOf(started, "Set-Cookie")[0]
+    assert set.endsWith("; Path=/; Max-Age=600; HttpOnly; SameSite=Lax; Secure")
+    let parts = cookieIn(started, "login").expect("a login cookie").split(".")
+    assert parts.length == 4
+    assert to.queryParam("state") == Some(parts[0])
+    assert to.queryParam("nonce") == Some(parts[1])
+    // RFC 7636's own answer for its own verifier, and then this one's.
+    assert crypto.sha256("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk").toBase64(url: true, padding: false) == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    assert to.queryParam("code_challenge") == Some(crypto.sha256(parts[2]).toBase64(url: true, padding: false))
+    assert parts[0].length == 43 && parts[1].length == 43 && parts[2].length == 43
+    assert parts[0] != parts[1] && parts[1] != parts[2]
+    assert Bytes.fromBase64(parts[3], url: true).ok()?.toText() == Some("/cards/3?tab=mine")
+    let again = cookieIn(client.login(), "login").expect("a login cookie").split(".")
+    assert again[0] != parts[0] && again[1] != parts[1] && again[2] != parts[2]
+    let more = http.request("GET", headerOf(client.login(extra: [("prompt", "login"), ("audience", "a b&c")]), "Location")[0].stripPrefix(at.url()).expect("the provider's address"))
+    assert more.queryParam("prompt") == Some("login")
+    assert more.queryParam("audience") == Some("a b&c")
+  }
+}
+
+test "where a login can send someone back to" {
+  cases {
+    asked                        | lands
+    "/"                          | "/"
+    "/cards/3?tab=mine#top"      | "/cards/3?tab=mine#top"
+    "https://elsewhere.example/" | "/"
+    "//elsewhere.example/"       | "/"
+    "/\\elsewhere.example/"      | "/"
+    "/a\\b"                      | "/"
+    "\\\\elsewhere.example"      | "/"
+    "elsewhere.example"          | "/"
+    "javascript:alert(1)"        | "/"
+    "/\t/elsewhere.example"      | "/"
+    "/a\nb"                      | "/"
+    ""                           | "/"
+    " /"                         | "/"
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let client = clientOf(at)
+    let back = atProvider(client.login(returnTo: asked))
+    assert client.finish<Claims>(get(back.callback, cookies: "login=${back.cookie}")).expect("a login").returnTo == lands
+  }
+}
+
+test "a path too long to go back to, or one changed in the cookie, is the front page" {
+  scope s {
+    let at = Issuer.start(s)
+    let client = clientOf(at)
+    // Not even into the cookie, which a browser would drop for its size.
+    assert cookieIn(client.login(returnTo: "/${"a".repeat(1024)}"), "login")?.split(".").get(3) == Some("/".toBytes().toBase64(url: true, padding: false))
+    assert cookieIn(client.login(returnTo: "/${"a".repeat(1023)}"), "login")?.split(".").get(3) == Some("/${"a".repeat(1023)}".toBytes().toBase64(url: true, padding: false))
+    let long = atProvider(client.login(returnTo: "/${"a".repeat(1024)}"))
+    assert client.finish<Claims>(get(long.callback, cookies: "login=${long.cookie}")).expect("a login").returnTo == "/"
+    for planted in ["https://elsewhere.example/".toBytes().toBase64(url: true, padding: false), "//elsewhere.example".toBytes().toBase64(url: true, padding: false), "!!!", ""] {
+      let back = atProvider(client.login())
+      let parts = back.cookie.split(".")
+      assert client.finish<Claims>(get(back.callback, cookies: "login=${parts[0]}.${parts[1]}.${parts[2]}.${planted}")).expect("a login").returnTo == "/"
+    }
+  }
+}
+
+test "a login that checks out" {
+  scope s {
+    let at = Issuer.start(s)
+    let client = clientOf(at)
+    let back = atProvider(client.login(returnTo: "/cards"))
+    let login = client.finish<Claims>(get(back.callback, cookies: "other=1; login=${back.cookie}")).expect("a login")
+    assert login.claims.preferredUsername == "ada"
+    assert login.subject == "user-1"
+    assert login.sid == Some("sid-user-1")
+    assert login.returnTo == "/cards"
+    assert login.tokens.refreshToken?.reveal() == Some("refresh-0")
+    assert login.tokens.expiresIn == Some(Duration.seconds(60))
+    assert login.tokens.idToken == Some(login.idToken)
+    assert "${login.tokens}".contains("***") && !"${login.tokens}".contains("refresh-0")
+    assert at.auths.get() == ["post ${CLIENT} ${SECRET}"]
+    assert headerOf(client.cleared(http.redirect("/")), "Set-Cookie") == ["login=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"]
+    at.mode.set(Mode { id: "azp" })
+    assert finishing(client, atProvider(client.login())) == "taken"
+    at.mode.set(Mode { sendsIss: true })
+    assert finishing(client, atProvider(client.login())) == "taken"
+  }
+}
+
+test "what a callback is refused for, before anything is asked of the provider" {
+  scope s {
+    let at = Issuer.start(s)
+    let client = clientOf(at)
+    let back = atProvider(client.login())
+    let other = atProvider(client.login())
+    let parts = back.cookie.split(".")
+    assert why(client.finish<Claims>(get(back.callback))) == "no login in progress in this browser"
+    assert why(client.finish<Claims>(get(back.callback, cookies: "session=${back.cookie}"))) == "no login in progress in this browser"
+    assert finishing(client, back, cookie: "") == "no login in progress in this browser"
+    assert finishing(client, back, cookie: "${parts[0]}.${parts[1]}.${parts[2]}") == "no login in progress in this browser"
+    assert finishing(client, back, cookie: "...") == "no login in progress in this browser"
+    assert finishing(client, back, callback: back.callback.replace("state=", "state=x")) == "wrong state"
+    assert finishing(client, back, callback: back.callback.replace("state=${back.state}", "state=${back.state.slice(0, to: 42)}")) == "wrong state"
+    assert finishing(client, back, callback: back.callback.replace("state=${back.state}", "state=")) == "wrong state"
+    assert finishing(client, back, callback: back.callback.replace("state=", "other=")) == "no state"
+    // Someone else's login, slipped into this browser, and this browser's with someone else's cookie.
+    assert finishing(client, back, callback: other.callback) == "wrong state"
+    assert finishing(client, back, cookie: other.cookie) == "wrong state"
+    assert finishing(client, back, callback: back.callback.replace("&code=", "&other=")) == "no code"
+    assert finishing(client, back, callback: "${back.callback}&iss=${url.encodeQuery("http://127.0.0.1:1/other")}") == "the callback is from another issuer"
+    assert finishing(client, back, callback: "/auth/callback?state=${back.state}&error=access_denied&error_description=no") == "the provider said `access_denied`"
+    assert finishing(client, back, callback: "/auth/callback?state=${back.state}&error=${url.encodeQuery("`<script>\r\n")}") == "the provider said `something else`"
+    // An error is only believed with this browser's state.
+    assert finishing(client, back, callback: "/auth/callback?state=x&error=access_denied") == "wrong state"
+    assert at.asked.get() == 0
+    // After all that, the code is still good, as nothing spent it.
+    assert finishing(client, back) == "taken"
+  }
+}
+
+test "what the provider refuses: a code used twice, and a wrong PKCE verifier" {
+  scope s {
+    let at = Issuer.start(s)
+    let client = clientOf(at)
+    let back = atProvider(client.login())
+    assert finishing(client, back) == "taken"
+    assert finishing(client, back) == "the token endpoint said 400, `invalid_grant`"
+    let next = atProvider(client.login())
+    let parts = next.cookie.split(".")
+    assert finishing(client, next, cookie: "${parts[0]}.${parts[1]}.${"A".repeat(43)}.${parts[3]}") == "the token endpoint said 400, `invalid_grant`"
+    at.mode.set(Mode { id: "refused" })
+    assert finishing(client, atProvider(client.login())) == "the token endpoint said 400, `invalid_client`"
+  }
+}
+
+test "an ID token that doesn't check out" {
+  cases {
+    kind              | says
+    "iss"             | "the ID token: this token is from another issuer"
+    "aud"             | "the ID token: this token is for another audience"
+    "aud-list"        | "the ID token: this token has no `azp`"
+    "exp"             | "the ID token: this token has expired"
+    "nonce"           | "wrong nonce"
+    "no-nonce"        | "wrong nonce"
+    "wrong-key"       | "the ID token: this token's signature doesn't check out"
+    "tampered"        | "the ID token: this token's signature doesn't check out"
+    "none"            | "the ID token: this token's header is refused: its `alg` isn't one this can check"
+    "not-jwt"         | "the ID token: this isn't a JWT that can be read: it doesn't have three parts"
+    "no-name"         | "the ID token: this token's claims: `preferred_username`: this has to be there, as text"
+    "not-json"        | "the token response: line 1, column 1: this isn't the start of a value"
+    "no-access-token" | "the token response: it has no `access_token`"
+    "no-id-token"     | "the token response: it has no `id_token`"
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let client = clientOf(at)
+    at.mode.set(Mode { id: kind })
+    assert finishing(client, atProvider(client.login())) == says
+  }
+}
+
+test "a nonce changed in the cookie is another login's" {
+  scope s {
+    let at = Issuer.start(s)
+    let client = clientOf(at)
+    let back = atProvider(client.login())
+    let parts = back.cookie.split(".")
+    assert finishing(client, back, cookie: "${parts[0]}.${"A".repeat(43)}.${parts[2]}.${parts[3]}") == "wrong nonce"
+  }
+}
+
+test "a token endpoint that isn't there" {
+  scope s {
+    let at = Issuer.start(s)
+    let client = clientOf(at)
+    let back = atProvider(client.login())
+    // Its provider is gone by the time it's asked.
+    var lost: oidc.Client? = None
+    scope other {
+      let elsewhere = Issuer.start(other)
+      lost = Some(clientOf(elsewhere))
+    }
+    let dead = lost.expect("a client")
+    let said = finishing(dead, back)
+    assert said.startsWith("asking for tokens: ")
+    assert finishing(client, back) == "taken"
+  }
+}
+
+test "how the client says who it is" {
+  scope s {
+    let at = Issuer.start(s)
+    let awkward = Redacted.new("s3cr/t+&=é")
+    let basic = oidc.client(provider(at), "shop app", "http://127.0.0.1:1/auth/callback", clientSecret: Some(awkward), auth: Some(.Basic))
+    let _ = basic.refresh(Redacted.new("x"))
+    // RFC 6749 2.3.1, as Python's `urllib.parse.quote` and `base64` make it.
+    assert at.auths.get() == ["Basic c2hvcCUyMGFwcDpzM2NyJTJGdCUyQiUyNiUzRCVDMyVBOQ=="]
+    let posted = oidc.client(provider(at), "shop app", "http://127.0.0.1:1/auth/callback", clientSecret: Some(awkward))
+    let _ = posted.refresh(Redacted.new("x"))
+    assert at.auths.get()[1] == "post shop app s3cr/t+&=é"
+    let open = oidc.client(provider(at), "shop app", "http://127.0.0.1:1/auth/callback")
+    let _ = open.refresh(Redacted.new("x"))
+    assert at.auths.get()[2] == "none shop app"
+    // A provider that only takes the header gets the header.
+    at.mode.set(Mode { methods: Some("[\"client_secret_basic\",\"private_key_jwt\"]") })
+    let _ = oidc.client(provider(at), "a", "http://127.0.0.1:1/auth/callback", clientSecret: Some(Redacted.new("b"))).refresh(Redacted.new("x"))
+    assert at.auths.get()[3] == "Basic YTpi"
+    at.mode.set(Mode { methods: Some("[\"client_secret_basic\",\"client_secret_post\"]") })
+    let _ = oidc.client(provider(at), "a", "http://127.0.0.1:1/auth/callback", clientSecret: Some(Redacted.new("b"))).refresh(Redacted.new("x"))
+    assert at.auths.get()[4] == "post a b"
+    // And one whose base64 has a `+` in it, by OpenSSL.
+    let _ = oidc.client(provider(at), "k", "http://127.0.0.1:1/auth/callback", clientSecret: Some(Redacted.new("~~")), auth: Some(.Basic)).refresh(Redacted.new("x"))
+    assert at.auths.get()[5] == "Basic azp+fg=="
+  }
+}
+
+test "a logout token, and what isn't one" {
+  cases {
+    token: fn(Issuer): string                                                                                                 | says
+    at => at.logoutToken("${events()},\"sid\":\"sid-1\",\"nonce\":\"n\"")                                                     | "the logout token: a logout token has no nonce"
+    at => at.logoutToken("${events()},\"sid\":\"sid-1\",\"nonce\":\"\"")                                                      | "the logout token: a logout token has no nonce"
+    at => at.logoutToken(",\"events\":{\"http://schemas.openid.net/event/other\":{}},\"sid\":\"sid-1\"")                      | "the logout token: its `events` has no logout event"
+    at => at.logoutToken(",\"events\":{},\"sid\":\"sid-1\"")                                                                  | "the logout token: its `events` has no logout event"
+    at => at.logoutToken(",\"sid\":\"sid-1\"")                                                                                | "the logout token: this token's claims: `events`: this has to be there, as an object"
+    at => at.logoutToken(",\"events\":\"${LOGOUT_EVENT}\",\"sid\":\"sid-1\"")                                                 | "the logout token: this token's claims: `events`: this has to be an object, and it's text"
+    at => at.logoutToken(events())                                                                                            | "the logout token: it names no session and no user"
+    at => at.logoutToken("${events()},\"sid\":\"sid-1\"", aud: "someone-else")                                                | "the logout token: this token is for another audience"
+    at => at.logoutToken("${events()},\"sid\":\"sid-1\"", age: 600)                                                           | "the logout token: this token has expired"
+    at => at.idToken("ok", "a-nonce")                                                                                         | "the logout token: this token's claims: `events`: this has to be there, as an object"
+    at => at.idToken("wrong-key", "")                                                                                         | "the logout token: this token's signature doesn't check out"
+    at => signed("{\"iss\":\"http://127.0.0.1:1/other\",\"aud\":\"${CLIENT}\",\"exp\":99999999999${events()},\"sid\":\"s\"}") | "the logout token: this token is from another issuer"
+    _ => "not.a.token"                                                                                                        | "the logout token: this isn't a JWT that can be read: its header isn't base64url: its last character has bits set that no byte would leave, at byte 2"
+    _ => ""                                                                                                                   | "the logout token: this isn't a JWT that can be read: it doesn't have three parts"
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let client = clientOf(at)
+    assert why(client.logoutToken(token(at))) == says
+  }
+}
+
+test "a logout token that is one" {
+  scope s {
+    let at = Issuer.start(s)
+    let client = clientOf(at)
+    let good = client.logoutToken(at.logoutToken("${events()},\"sid\":\"sid-1\",\"sub\":\"user-1\"")).expect("a logout token")
+    assert good.sid == Some("sid-1") && good.subject == Some("user-1")
+    assert client.logoutToken(at.logoutToken("${events()},\"sub\":\"user-1\"")).expect("a logout token") == oidc.LoggedOut { subject: Some("user-1"), sid: None }
+    assert client.logoutToken(at.logoutToken("${events()},\"sid\":\"sid-1\"")).expect("a logout token") == oidc.LoggedOut { subject: None, sid: Some("sid-1") }
+  }
+}
+
+test "where logging out at the provider goes" {
+  scope s {
+    let at = Issuer.start(s)
+    let client = clientOf(at)
+    assert client.logoutUrl(idToken: "a.b.c", returnTo: "https://shop.example.com/?x=1&y=2") == Some("${at.url()}/logout?id_token_hint=a.b.c&post_logout_redirect_uri=https%3A%2F%2Fshop.example.com%2F%3Fx%3D1%26y%3D2&client_id=shop")
+    assert client.logoutUrl() == Some("${at.url()}/logout?client_id=shop")
+    at.mode.set(Mode { endSession: false })
+    assert clientOf(at).logoutUrl(idToken: "a.b.c") == None
+  }
+}
+
+test "an access token for an API, as a service sends one" {
+  scope s {
+    let at = Issuer.start(s)
+    let found = provider(at)
+    assert found.accessClaims<AccessClaims>(at.accessToken("[\"reader\"]"), audience: "shop-api").expect("claims").roles == ["reader"]
+    assert debug(found.accessClaims<AccessClaims>(at.accessToken("[]"), audience: "another-api")) == "Err(this token is for another audience)"
+    assert found.accessClaims<AccessClaims>(at.idToken("wrong-key", ""), audience: CLIENT).isErr()
+  }
+}
+
+// The site the rest is about: logins kept as sessions, a page's route behind them, and a count of what `refreshed` was asked.
+type Site = { logins: oidc.Logins<User>, app: http.App, store: session.Store }
+
+fn site(at: Issuer, store: session.Store = session.memory(), idle: Duration = Duration.minutes(30), absolute: Duration = Duration.hours(8)): Site {
+  let found = provider(at)
+  let logins = oidc.logins<Claims, User>(
+    oidc.client(found, CLIENT, "http://127.0.0.1:1/auth/callback", clientSecret: Some(Redacted.new(SECRET))),
+    store,
+    login => {
+      if login.claims.preferredUsername == "nobody" { return Err(Error("nobody isn't let in")) }
+      return Ok(User { name: login.claims.preferredUsername, roles: (try found.accessClaims<AccessClaims>(login.tokens.accessToken.reveal(), audience: "shop-api").context("the access token")).roles })
+    },
+    refreshed: (user, tokens) => Ok(user with { roles: (try found.accessClaims<AccessClaims>(tokens.accessToken.reveal(), audience: "shop-api").context("the access token")).roles }),
+    idle: idle,
+    absolute: absolute,
+  )
+  let app = http.api()
+    .group("Login", prefix: "/auth") { g => logins.routes(g) }
+    .guard(req => logins.user(req))
+    .get("/me", req => Ok(req.ctx))
+    .app
+  return Site { logins, app, store }
+}
+
+// All the way through, as a browser goes. Gives the session's cookie.
+fn Site.logIn(self, cookies: string = "", returnTo: string? = None): string {
+  let started = self.app.handle(get(if let to = returnTo { "/auth/login?returnTo=${url.encodeQuery(to)}" } else { "/auth/login" }))
+  let back = atProvider(started)
+  let done = self.app.handle(get(back.callback, cookies: "login=${back.cookie}${if cookies.isEmpty() { "" } else { "; ${cookies}" }}"))
+  assert done.status == .Found
+  return cookieIn(done, "session").expect("a session")
+}
+
+fn Site.me(self, id: string): string {
+  let res = self.app.handle(get("/me", cookies: "session=${id}"))
+  return "${res.status} ${res.body}"
+}
+
+test "logging in, a page's route, and logging out at both ends" {
+  scope s {
+    let at = Issuer.start(s)
+    let it = site(at)
+    assert it.app.handle(get("/me")).status == .Unauthorized
+    let started = it.app.handle(get("/auth/login?returnTo=%2Fcards"))
+    let back = atProvider(started)
+    let done = it.app.handle(get(back.callback, cookies: "login=${back.cookie}"))
+    assert done.status == .Found
+    assert headerOf(done, "Location") == ["/cards"]
+    let cookies = headerOf(done, "Set-Cookie")
+    assert cookies.length == 2
+    assert cookies.contains("login=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure")
+    let id = cookieIn(done, "session").expect("a session")
+    assert cookies.contains("session=${id}; Path=/; HttpOnly; SameSite=Lax; Secure")
+    assert it.me(id) == "200 {\"name\":\"ada\",\"roles\":[\"reader\"]}"
+    // The tokens are on the server, and nothing the browser was sent has one.
+    assert !done.headers.value.contains("eyJ") && !done.body.contains("eyJ")
+    let current = it.logins.current(get("/me", cookies: "session=${id}")).expect("who's asking")
+    assert current.subject == "user-1"
+    assert "${current}".contains("***")
+    assert it.me("A".repeat(43)) == "401 {\"type\":\"about:blank\",\"title\":\"Unauthorized\",\"status\":401,\"code\":\"unauthorized\"}"
+    // The same callback again, as from the browser's history, is a spent code.
+    assert it.app.handle(get(back.callback, cookies: "login=${back.cookie}")).status == .BadRequest
+
+    assert it.app.handle(get("/auth/logout", cookies: "session=${id}")).status == .MethodNotAllowed
+    let out = it.app.handle(post("/auth/logout", cookies: "session=${id}"))
+    assert out.status == .SeeOther
+    let to = headerOf(out, "Location")[0]
+    assert to.startsWith("${at.url()}/logout?id_token_hint=eyJ")
+    assert to.endsWith("&post_logout_redirect_uri=http%3A%2F%2F127.0.0.1%3A1%2F&client_id=shop")
+    assert headerOf(out, "Set-Cookie") == ["session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"]
+    assert it.me(id).startsWith("401 ")
+    let again = it.app.handle(post("/auth/logout", cookies: "session=${id}"))
+    assert again.status == .SeeOther && headerOf(again, "Location") == ["http://127.0.0.1:1/"]
+    assert it.app.handle(post("/auth/logout")).status == .SeeOther
+  }
+}
+
+test "a refused login leaves no session, and clears the login cookie" {
+  scope s {
+    let at = Issuer.start(s)
+    let it = site(at)
+    let back = atProvider(it.app.handle(get("/auth/login")))
+    let refused = it.app.handle(get(back.callback.replace("state=", "state=x"), cookies: "login=${back.cookie}"))
+    assert refused.status == .BadRequest
+    assert refused.body == "That login didn't work.\n"
+    assert headerOf(refused, "Set-Cookie") == ["login=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"]
+    at.mode.set(Mode { id: "aud" })
+    let other = atProvider(it.app.handle(get("/auth/login")))
+    let wrong = it.app.handle(get(other.callback, cookies: "login=${other.cookie}"))
+    assert wrong.status == .BadRequest && cookieIn(wrong, "session") == None
+    assert it.app.handle(get("/auth/callback")).status == .BadRequest
+    // One that checks out, and that the program won't have.
+    at.mode.set(Mode { id: "nobody" })
+    let nobody = atProvider(it.app.handle(get("/auth/login")))
+    let turned = it.app.handle(get(nobody.callback, cookies: "login=${nobody.cookie}"))
+    assert turned.status == .BadRequest && cookieIn(turned, "session") == None
+    assert headerOf(turned, "Set-Cookie") == ["login=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure"]
+  }
+}
+
+test "logging in again gives a new session, and ends the one the browser had" {
+  scope s {
+    let at = Issuer.start(s)
+    let it = site(at)
+    let planted = it.logIn()
+    let id = it.logIn(cookies: "session=${planted}")
+    assert id != planted
+    assert it.me(id).startsWith("200 ")
+    assert it.me(planted).startsWith("401 ")
+  }
+}
+
+test "a session that's been idle, or has lasted too long, is no session" {
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    // No refresh token, so only the session's own limits are at work.
+    at.mode.set(Mode { id: "no-refresh" })
+    let it = site(at, idle: Duration.minutes(30), absolute: Duration.hours(2))
+    let idle = it.logIn()
+    clock.advance(Duration.minutes(29))
+    assert it.me(idle).startsWith("200 ")
+    clock.advance(Duration.minutes(31))
+    assert it.me(idle).startsWith("401 ")
+    let busy = it.logIn()
+    for _ in 0..11 {
+      clock.advance(Duration.minutes(10))
+      assert it.me(busy).startsWith("200 ")
+    }
+    clock.advance(Duration.minutes(10))
+    assert it.me(busy).startsWith("401 ")
+    assert at.refreshes.get() == 0
+  }
+}
+
+test "an access token about to run out is refreshed first, and what the session holds follows" {
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let it = site(at)
+    let id = it.logIn()
+    clock.advance(Duration.seconds(29))
+    assert it.me(id) == "200 {\"name\":\"ada\",\"roles\":[\"reader\"]}"
+    assert at.refreshes.get() == 0
+    clock.advance(Duration.seconds(1))
+    assert it.me(id) == "200 {\"name\":\"ada\",\"roles\":[\"admin\"]}"
+    assert at.refreshes.get() == 1
+    assert it.me(id) == "200 {\"name\":\"ada\",\"roles\":[\"admin\"]}"
+    assert at.refreshes.get() == 1
+    // The new refresh token is the one kept.
+    clock.advance(Duration.seconds(31))
+    assert it.me(id).startsWith("200 ")
+    assert at.refreshes.get() == 2
+    // An ID token that comes back replaces the one logging out hands the provider.
+    at.mode.set(Mode { refresh: "with-id" })
+    let before = it.logins.current(get("/me", cookies: "session=${id}")).expect("who's asking").idToken
+    clock.advance(Duration.seconds(31))
+    let after = it.logins.current(get("/me", cookies: "session=${id}")).expect("who's asking")
+    assert after.idToken != before
+    assert after.accessToken.reveal().startsWith("eyJ")
+  }
+}
+
+test "requests at once refresh once" {
+  cases {
+    where
+    "memory"
+    "sqlite"
+  }
+  scope s {
+    let at = Issuer.start(s)
+    let store = if where == "memory" { session.memory() } else { inDatabase() }
+    {
+      let clock = TestClock.freeze()
+      let it = site(at, store: store)
+      let id = it.logIn()
+      let before = at.refreshes.get()
+      clock.advance(Duration.seconds(40))
+      let answers = Atom.new(List.empty<string>())
+      scope s {
+        for _ in 0..6 { s.spawn(() => {
+          let said = it.me(id)
+          answers.update(all => all.add(said))
+        }) }
+      }
+      assert answers.get() == [1, 2, 3, 4, 5, 6].map(_ => "200 {\"name\":\"ada\",\"roles\":[\"admin\"]}")
+      assert at.refreshes.get() - before == 1
+    }
+  }
+}
+
+test "a refresh the provider refuses ends the session" {
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let it = site(at)
+    let id = it.logIn()
+    at.mode.set(Mode { refresh: "refused" })
+    assert it.me(id).startsWith("200 ")
+    clock.advance(Duration.seconds(40))
+    assert it.me(id).startsWith("401 ")
+    at.mode.set(Mode {})
+    assert it.me(id).startsWith("401 ")
+    assert at.refreshes.get() == 1
+  }
+}
+
+test "a refresh that gives someone else's ID token ends the session" {
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let it = site(at)
+    let id = it.logIn()
+    at.mode.set(Mode { refresh: "other-subject" })
+    clock.advance(Duration.seconds(40))
+    assert it.me(id).startsWith("401 ")
+  }
+}
+
+test "a provider that's down doesn't end a session, and is asked again in a while" {
+  scope s {
+    let at = Issuer.start(s)
+    let clock = TestClock.freeze()
+    let it = site(at)
+    for trouble in ["down", "broken"] {
+      let id = it.logIn()
+      let before = at.refreshes.get()
+      at.mode.set(Mode { refresh: trouble })
+      clock.advance(Duration.seconds(40))
+      assert it.me(id) == "200 {\"name\":\"ada\",\"roles\":[\"reader\"]}"
+      assert it.me(id).startsWith("200 ")
+      assert at.refreshes.get() - before == 1
+      clock.advance(Duration.seconds(29))
+      assert it.me(id).startsWith("200 ")
+      assert at.refreshes.get() - before == 1
+      at.mode.set(Mode {})
+      clock.advance(Duration.seconds(1))
+      assert it.me(id) == "200 {\"name\":\"ada\",\"roles\":[\"admin\"]}"
+      assert at.refreshes.get() - before == 2
+    }
+  }
+}
+
+test "back-channel logout ends the sessions it names, and nothing else does" {
+  scope s {
+    let at = Issuer.start(s)
+    let it = site(at)
+    let (one, two) = (it.logIn(), it.logIn())
+    let send = (token: string) => it.app.handle(post("/auth/backchannel-logout", form: "logout_token=${url.encodeForm(token)}"))
+    for bad in [at.logoutToken("${events()},\"sid\":\"sid-user-1\",\"nonce\":\"n\""), at.idToken("ok", "n"), at.logoutToken(",\"sid\":\"sid-user-1\""), at.logoutToken("${events()},\"sid\":\"sid-user-1\"", aud: "someone-else"), "", "x"] {
+      let refused = send(bad)
+      assert refused.status == .BadRequest
+      assert headerOf(refused, "Cache-Control") == ["no-store"]
+    }
+    assert it.app.handle(post("/auth/backchannel-logout")).status == .BadRequest
+    assert it.me(one).startsWith("200 ") && it.me(two).startsWith("200 ")
+    // Another session at the provider isn't these.
+    assert send(at.logoutToken("${events()},\"sid\":\"sid-user-9\"")).status == .Ok
+    assert it.me(one).startsWith("200 ") && it.me(two).startsWith("200 ")
+    let ended = send(at.logoutToken("${events()},\"sid\":\"sid-user-1\""))
+    assert ended.status == .Ok
+    assert headerOf(ended, "Cache-Control") == ["no-store"]
+    assert it.me(one).startsWith("401 ") && it.me(two).startsWith("401 ")
+    // With no `sid`, it's everything of that user's.
+    let three = it.logIn()
+    assert send(at.logoutToken("${events()},\"sub\":\"user-9\"")).status == .Ok
+    assert it.me(three).startsWith("200 ")
+    assert send(at.logoutToken("${events()},\"sub\":\"user-1\"")).status == .Ok
+    assert it.me(three).startsWith("401 ")
+    // A page on another site can't post one, real or not.
+    let four = it.logIn()
+    let crossed = it.app.handle(http.request("POST", "/auth/backchannel-logout", body: "logout_token=${url.encodeForm(at.logoutToken("${events()},\"sub\":\"user-1\""))}", headers: [Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }, Header { name: "Sec-Fetch-Site", value: "cross-site" }]))
+    assert crossed.status == .Forbidden
+    assert it.me(four).startsWith("200 ")
+  }
+}
+
+test "a provider with nowhere to log out" {
+  scope s {
+    let at = Issuer.start(s)
+    at.mode.set(Mode { endSession: false })
+    let it = site(at)
+    let id = it.logIn()
+    let out = it.app.handle(post("/auth/logout", cookies: "session=${id}"))
+    assert out.status == .SeeOther && headerOf(out, "Location") == ["http://127.0.0.1:1/"]
+    assert it.me(id).startsWith("401 ")
+  }
+}
+
+test "sessions on an app without typed routes" {
+  scope s {
+    let at = Issuer.start(s)
+    let found = provider(at)
+    let logins = oidc.logins<Claims, string>(oidc.client(found, CLIENT, "http://127.0.0.1:1/callback", clientSecret: Some(Redacted.new(SECRET))), session.memory(), login => Ok(login.claims.preferredUsername), persist: true, absolute: Duration.hours(1))
+    let app = logins.appRoutes(http.app().get("/", req => "Hello, ${logins.user(req) ?? "nobody"}."))
+    let started = app.handle(get("/login"))
+    let location = headerOf(started, "Location")[0]
+    let back = asking().get(location).expect("the provider").header("Location").expect("the way back").stripPrefix("http://127.0.0.1:1").expect("this site")
+    let done = app.handle(get(back, cookies: "login=${cookieIn(started, "login") ?? ""}"))
+    let id = cookieIn(done, "session").expect("a session")
+    assert headerOf(done, "Set-Cookie").contains("session=${id}; Path=/; Max-Age=3600; HttpOnly; SameSite=Lax; Secure")
+    assert app.handle(get("/", cookies: "session=${id}")).body == "Hello, ada."
+    assert app.handle(post("/logout", cookies: "session=${id}")).status == .SeeOther
+    assert app.handle(get("/", cookies: "session=${id}")).body == "Hello, nobody."
+  }
+}
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null) strict;
+}
+
+fn inDatabase(): session.Store {
+  let path = env.get("OIDC_DB") ?? "build/oidc-test.db"
+  for suffix in ["", "-wal", "-shm"] { let _ = fs.remove("${path}${suffix}") }
+  let pool = Pool.new(() => Db.open(path), max: 8)
+  pool.use(db => session.install(db)).expect("installing")
+  return session.database(pool)
+}
+
+mutable type Dice = { var state: int }
+
+fn Dice.below(self, limit: int): int {
+  self.state = (self.state * 1103515245 + 12345) % 2147483648
+  return (self.state / 65536) % limit
+}
+
+fn Dice.text(self, most: int): string {
+  let alphabet = ".=&%;/\\?+ -_AZaz09\"'`<>{}é\t"
+  let chars = alphabet.chars().toList()
+  let out = MutList.empty<string>()
+  for _ in 0..self.below(most) { out.push("${chars[self.below(chars.length)]}") }
+  return out.freeze().join("")
+}
+
+test "whatever a browser sends back, a callback and a logout token are only ever refused" {
+  scope s {
+    let at = Issuer.start(s)
+    let it = site(at)
+    let client = it.logins.client
+    let back = atProvider(client.login())
+    let dice = Dice { state: 7 }
+    let asked = at.asked.get()
+    let rounds = env.get("OIDC_FUZZ")?.toInt() ?? 20000
+    for round in 0..rounds {
+      // So the provider's task gets a turn, and nothing thinks this one is stuck.
+      if round % 200 == 0 { yield() }
+      let parts = back.cookie.split(".")
+      // Some of it right, so what comes after the first check gets looked at too.
+      let cookie = match dice.below(4) {
+        0 => back.cookie
+        1 => "${parts[0]}.${dice.text(50)}.${dice.text(50)}.${dice.text(50)}"
+        2 => "${dice.text(50)}.${dice.text(50)}.${dice.text(50)}.${dice.text(50)}"
+        _ => dice.text(200).replace(";", "")
+      }
+      let query = match dice.below(4) {
+        0 => "state=${back.state}&error=${url.encodeQuery(dice.text(80))}"
+        1 => "state=${back.state}&iss=${url.encodeQuery(dice.text(80))}&code=x"
+        2 => "state=${url.encodeQuery(dice.text(60))}&code=${url.encodeQuery(dice.text(60))}"
+        _ => dice.text(120).replace(" ", "").replace("\t", "").replace("?", "")
+      }
+      assert client.finish<Claims>(get("/auth/callback?${query}", cookies: "login=${cookie.replace("\t", "")}")).isErr()
+      assert client.logoutToken(dice.text(300)).isErr()
+      assert it.me(dice.text(60).replace(";", "").replace("\t", "")).startsWith("401 ")
+    }
+    assert at.asked.get() == asked
+    assert finishing(client, back) == "taken"
+  }
+}
+
+test "what `login` and `client` won't be given" {
+  scope s {
+    let at = Issuer.start(s)
+    let found = provider(at)
+    assert catchPanic(() => oidc.client(found, CLIENT, "http://127.0.0.1:1/cb", scopes: ["profile"])).isErr()
+    assert catchPanic(() => oidc.client(found, CLIENT, "/cb")).isErr()
+  }
+}

@@ -1,0 +1,132 @@
+// What tests/websocket/test.sh talks to. It's told how many workers, and optionally a certificate and key, and it says its port.
+import std/http
+import std/tasks { Atom }
+import std/env
+import std/io { stdout }
+
+type Note: Marshal = { text: string }
+type RoomPath: Marshal = { room: string }
+type Refused: http.HttpError = { why: string }
+fn Refused.status(self): http.Status { return .Forbidden }
+fn Refused.code(self): string { return "refused" }
+
+fn gateKeeper(req: http.Request): Result<string, Refused> {
+  let key = req.header("X-Key") else { return Err(Refused { why: "no key" }) }
+  return Ok(key)
+}
+
+fn roomFor(name: string): Result<string, Refused> {
+  if name == "missing" { return Err(Refused { why: "no such room" }) }
+  return Ok(name)
+}
+
+fn main(args: List<string>): Result<void> {
+  let workers = args.get(0)?.toInt() ?? 1
+  let tls = if let cert = args.get(1), let key = args.get(2) { Some(http.tlsFiles(cert, key)) } else { None }
+  let handlers = Atom.new(0)
+  let finished = Atom.new(0)
+  let limits = http.defaultLimits()
+  let quick = limits with { readTimeout: Duration.millis(env.get("READ_TIMEOUT_MS")?.toInt() ?? limits.readTimeout.wholeMillis()), maxBody: 65536 }
+  let server = try http.bind("127.0.0.1", 0, workers: workers, tls: tls)
+  print("port ${server.port}")
+  stdout.flush()
+  let plain = http.app().webSocket("/plain", (req, socket) => {
+    while let text = socket.recv() { socket.send("plain ${text}") }
+  })
+  let app = http.api()
+    .withLimits(quick)
+    .get("/count", _ => Ok("${handlers.get()} ${finished.get()}"))
+    .webSocket("/echo", (req, socket) => {
+      handlers.update(n => n + 1)
+      defer finished.update(n => n + 1)
+      while let text = socket.recv() { socket.send(text) }
+      let how = socket.closing() else { return Ok() }
+      print("echo closed ${how.code} ${how.reason}")
+      stdout.flush()
+      return Ok()
+    })
+    .webSocket<In = Note, Out = Note>("/notes", (req, socket) => {
+      while let note = socket.recv() { socket.send(Note { text: note.text.upper() }) }
+      return Ok()
+    })
+    .webSocket<In = Bytes, Out = Bytes>("/bytes", (req, socket) => {
+      while let data = socket.recv() { socket.send(Bytes.join([data, Bytes.new([0, 255])])) }
+      return Ok()
+    })
+    .webSocket<Path = RoomPath>("/room/:room", (req, socket) => {
+      let room = try roomFor(req.path.room) // a 403, as it hasn't opened
+      socket.send("in ${room}")
+      while let _ = socket.recv() {}
+      return Ok()
+    })
+    .webSocket("/fails-late", (req, socket) => {
+      socket.send("about to fail")
+      let _ = try roomFor("missing")
+      return Ok()
+    })
+    .webSocket("/panics", (req, socket) => {
+      socket.send("about to panic")
+      panic("on purpose")
+    })
+    .webSocket("/closes", (req, socket) => {
+      socket.send("closing")
+      socket.close(code: 4001, reason: "bye now")
+      while let _ = socket.recv() {}
+      return Ok()
+    })
+    .webSocket<In = void>("/ticks", (req, socket) => {
+      handlers.update(n => n + 1)
+      defer finished.update(n => n + 1)
+      var n = 0
+      while true {
+        n += 1
+        socket.send("tick ${n}")
+        sleep(Duration.millis(20))
+      }
+    })
+    .webSocket<In = void>("/flood", (req, socket) => {
+      handlers.update(n => n + 1)
+      defer finished.update(n => n + 1)
+      let chunk = "f".repeat(16384)
+      while true { socket.send(chunk) }
+    })
+    .webSocket("/quiet", (req, socket) => {
+      handlers.update(n => n + 1)
+      defer finished.update(n => n + 1)
+      while true {
+        match socket.recvWithin(Duration.millis(100)) {
+          .Item(text) => socket.send(text)
+          .TimedOut => socket.ping()
+          .Closed => return Ok()
+        }
+      }
+    })
+    .webSocket("/nothing", (req, socket) => Ok())
+    .webSocket("/protocol", (req, socket) => {
+      socket.send(socket.protocol ?? "none")
+      while let _ = socket.recv() {}
+      return Ok()
+    }, protocols: ["chat.v2", "chat.v1"])
+    .webSocket("/elsewhere", (req, socket) => {
+      socket.send("from elsewhere")
+      while let _ = socket.recv() {}
+      return Ok()
+    }, origins: ["https://app.example.com"])
+    .group("Guarded", prefix: "/guarded") { g => g
+      .guard(gateKeeper)
+      .webSocket("/", (req, socket) => {
+        socket.send("hello ${req.ctx}")
+        while let _ = socket.recv() {}
+        return Ok()
+      })
+    }
+  app.app
+    .get("/plain", plain.routes[0].handler)
+    .get("/handled", _ => {
+      let answer = plain.handle(http.request("GET", "/plain", headers: [http.Header { name: "Upgrade", value: "websocket" }]))
+      return "handled ${answer.status}"
+    })
+    .serve(server)
+  print("finished ${finished.get()} of ${handlers.get()}")
+  return Ok()
+}

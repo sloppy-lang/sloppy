@@ -1,0 +1,4 @@
+<!-- wrong: zero-times: a b, which may occur zero times -->
+<root>
+  <zero-times>abd</zero-times>
+</root>

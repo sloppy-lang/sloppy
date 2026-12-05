@@ -1,0 +1,70 @@
+import std/fetch
+import std/http
+import std/fs
+
+// A server and its clients in one process, on a network of the test's own. Every request gets one whole answer, whatever order the tasks ran in and however the
+// bytes were cut up on the way, and the scope it was started on stops it when the test is done.
+sim test "every request gets its answer" {
+  let app = http.app()
+    .get("/hi", req => "hello\n")
+    .get("/big", req => "0123456789".repeat(20000))
+    .get("/slow", req => {
+      sleep(Duration.seconds(5))
+      return "at last\n"
+    })
+  let client = fetch.client(timeout: Duration.seconds(30))
+  let answers: Channel<string> = Channel.bounded(16)
+  scope s {
+    let port = (try app.start(s, "127.0.0.1", 0)).port
+    scope asking {
+      for path in ["/hi", "/big", "/slow", "/hi", "/nowhere", "/big"] {
+        asking.spawn(() => match client.get("http://127.0.0.1:${port}${path}") {
+          Ok(r) => answers.send("${path} ${r.status} ${r.text().length}")
+          Err(e) => answers.send("${path} failed: ${e.toString()}")
+        })
+      }
+    }
+  }
+  answers.close()
+  var heard: List<string> = []
+  while let answer = answers.recv() { heard = heard.add(answer) }
+  print("in the order they came: ${heard.join(", ")}")
+  print(heard.sorted().join(", "))
+  assert heard.sorted() == ["/big 200 200000", "/big 200 200000", "/hi 200 6", "/hi 200 6", "/nowhere 404 74", "/slow 200 8"]
+}
+
+sim test "a client gives up on a server that's too slow, without waiting for it" {
+  let app = http.app().get("/never", req => {
+    sleep(Duration.seconds(600))
+    return "too late\n"
+  })
+  let client = fetch.client(timeout: Duration.seconds(2))
+  scope s {
+    let port = (try app.start(s, "127.0.0.1", 0)).port
+    match client.get("http://127.0.0.1:${port}/never") {
+      Ok(r) => print("answered ${r.status}")
+      Err(_) => print("gave up")
+    }
+  }
+}
+
+// A file sent from its path, both ways: a static one served, and an upload. Here sendfile is a read and a write, so the network can cut up what each call sends,
+// and what's left has to be sent from where it stopped.
+sim test "a file goes whole, however each send is cut short" {
+  let root = "build/sim_test/http_files"
+  try fs.mkdir(root)
+  defer { let _ = fs.removeTree(root) }
+  let made = MutList.empty<string>()
+  for i in 0..30000 { made.push("${i % 10}") }
+  let text = made.freeze().join("abcdefghij")
+  try fs.writeText("${root}/file", text)
+  let app = http.app().put("/size", req => "${req.bytes.length} ${req.bytes == Bytes(text).slice(7)}").static("/", root).withLimits(http.defaultLimits() with { maxBody: 4194304 })
+  let client = fetch.client(timeout: Duration.seconds(30))
+  scope s {
+    let port = (try app.start(s, "127.0.0.1", 0)).port
+    let got = try client.get("http://127.0.0.1:${port}/file")
+    let sent = try client.send("PUT", "http://127.0.0.1:${port}/size", body: fetch.fromFile("${root}/file", offset: 7))
+    print("served ${got.text().length} ${got.text() == text}, uploaded ${sent.text()}")
+    assert got.text() == text && sent.text() == "329983 true"
+  }
+}

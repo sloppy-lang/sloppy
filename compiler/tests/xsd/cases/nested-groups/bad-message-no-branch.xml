@@ -1,0 +1,2 @@
+<!-- wrong: nothing stands between header and footer, and one branch of the choice is required -->
+<message><header>h</header><footer>f</footer></message>

@@ -1,0 +1,72 @@
+// A document for each version, with what that version has in it.
+import std/http
+import std/openapi
+import std/tasks { catchPanic }
+
+type UserPath: Marshal = { id: int }
+type OldUser: Marshal = { fullName: string }
+type NewUser: Marshal = { name: string }
+
+fn says(doc: string, part: string): string { return if doc.contains(part) { "yes" } else { "no" } }
+
+fn checks<Ctx>(api: http.Api<Ctx>, version: string): string {
+  return openapi.document(api, title: "T", version: version)
+}
+
+fn main() {
+  let HEADER = http.byHeader("API-Version")
+  let byHeader = http.api()
+    .get("/health", _ => Ok("up"))
+    .versions(["1", "2"], resolve: [HEADER], defaultVersion: "1")
+    .get<Path = UserPath>("/users/:id", _ => Ok(OldUser { fullName: "a" }))
+    .get<Path = UserPath>("/users/:id", _ => Ok(NewUser { name: "a" })).since("2")
+    .get("/added", _ => Ok("x")).since("2")
+    .group("G", prefix: "/g", defaultVersion: "2") { g => g.get("/in", _ => Ok("x")) }
+  let one = checks(byHeader, "1")
+  let two = checks(byHeader, "2")
+
+  // What's in force, and neither what's been replaced nor what's still to come.
+  print(says(one, "OldUser")) // expect: yes
+  print(says(one, "NewUser")) // expect: no
+  print(says(one, "/added")) // expect: no
+  print(says(two, "OldUser")) // expect: no
+  print(says(two, "NewUser")) // expect: yes
+  print(says(two, "/added")) // expect: yes
+  print(says(two, "/users/{id}")) // expect: yes
+
+  // How to ask for it, on a versioned route and not on another, optional because there's a default.
+  print(says(two, `"name": "API-Version"`)) // expect: yes
+  print(says(two, `"in": "header"`)) // expect: yes
+  print(says(two, `"default": "1"`)) // expect: yes
+  print(says(two, `"default": "2"`)) // expect: yes
+  print(says(two, `"required": false`)) // expect: yes
+  print(says(checks(http.api().get("/health", _ => Ok("up")).versions(["1"], resolve: [HEADER], defaultVersion: "1"), "1"), "API-Version")) // expect: no
+  print(says(checks(http.api().versions(["1"], resolve: [HEADER]).get("/x", _ => Ok("up")), "1"), `"required": true`)) // expect: yes
+
+  // A prefix is where it's said in a path, and a route from before `versions` hasn't got one.
+  let byPath = http.api()
+    .get("/health", _ => Ok("up"))
+    .versions(["1", "2"], resolve: [http.byPrefix("/v")])
+    .get<Path = UserPath>("/users/:id", _ => Ok("x"))
+  let pathed = checks(byPath, "2")
+  print(says(pathed, `"/v2/users/{id}"`)) // expect: yes
+  print(says(pathed, `"/users/{id}"`)) // expect: no
+  print(says(pathed, `"/health"`)) // expect: yes
+  print(says(pathed, "API-Version")) // expect: no
+
+  // The first that can be shown is, and what's in a function can't be.
+  let custom = http.resolver(_ => None)
+  let hidden = checks(http.api().versions(["1"], resolve: [custom]).get("/x", _ => Ok("x")), "1")
+  print(says(hidden, `"/x"`)) // expect: yes
+  print(says(hidden, `"parameters"`)) // expect: no
+  let past = checks(http.api().versions(["1"], resolve: [custom, http.byPrefix("/v")]).get("/x", _ => Ok("x")), "1")
+  print(says(past, `"/v1/x"`)) // expect: yes
+
+  // Versions of its own to go by, and it's only the API's own number when there aren't any.
+  print(debug(catchPanic(() => { let _ = checks(byHeader, "3") }).isErr())) // expect: true
+  print(says(checks(http.api().get("/x", _ => Ok("x")), "3.1.4"), `"version": "3.1.4"`)) // expect: yes
+
+  // And it's the same server as without a document.
+  let r = byHeader.app.handle(http.request("GET", "/users/1", headers: [http.Header { name: "API-Version", value: "2" }]))
+  print(r.body) // expect: {"name":"a"}
+}

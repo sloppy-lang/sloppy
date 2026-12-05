@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package keywords;
+
+// Every name that's one of Sloppy's keywords, as a field: each gets another word to be, and none is dropped.
+message Everything {
+  int32 fn = 1;
+  int32 type = 2;
+  int32 mutable = 3;
+  int32 opaque = 4;
+  int32 interface = 5;
+  int32 pub = 6;
+  int32 import = 7;
+  int32 let = 8;
+  int32 var = 9;
+  int32 if = 10;
+  int32 else = 11;
+  int32 match = 12;
+  int32 for = 13;
+  int32 in = 14;
+  int32 while = 15;
+  int32 return = 16;
+  int32 break = 17;
+  int32 continue = 18;
+  int32 defer = 19;
+  int32 try = 20;
+  int32 with = 21;
+  int32 is = 22;
+  int32 assert = 23;
+  int32 extern = 24;
+  int32 true = 25;
+  int32 false = 26;
+}
+
+// An enum whose values are small letters, as proto allows, which become capitalised variants.
+enum lower {
+  ok = 0;
+  no = 1;
+}
+
+// Rpcs named as keywords too, which become methods under their other words.
+service Words {
+  rpc match(Everything) returns (Everything);
+  rpc let(Everything) returns (Everything);
+}

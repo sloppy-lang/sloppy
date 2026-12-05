@@ -1,0 +1,4 @@
+<!-- wrong: xml:id is "1st", which is not an NCName -->
+<text xml:lang="en" xml:id="1st">
+  <p>Hello</p>
+</text>

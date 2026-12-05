@@ -1,0 +1,75 @@
+// Immutable values must never change under anyone holding them, whatever moves and reuse do.
+type Point = { x: int, y: int, label: string }
+
+fn moved(p: Point): Point { return p with { x: p.x + 1 } }
+
+fn keepsOld(items: List<int>): int {
+  let bigger = items.add(99)
+  return items.length * 100 + bigger.length
+}
+
+fn usedTwice(s: string): string { return "${s}${s}" }
+
+fn pair(a: string, b: string): string { return "${a}+${b}" }
+
+fn conditionalMove(flag: bool, s: string): string {
+  if flag { return s }
+  let copy = usedTwice(s)
+  return copy
+}
+
+fn moveInLoop(items: List<string>): string {
+  var last = "none"
+  for item in items { last = item }
+  return last
+}
+
+fn loopUsesOuter(outer: string, count: int): string {
+  var result = ""
+  for _ in 0..count { result = pair(result, outer) }
+  return result
+}
+
+fn main() {
+  let a = Point { x: 1, y: 2, label: "a" }
+  let b = a with { x: 10 }
+  print("${a.x} ${b.x}") // expect: 1 10
+  let c = moved(a)
+  print("${a.x} ${c.x}") // expect: 1 2
+  let d = moved(moved(moved(c)))
+  print("${d.x} ${d.label}") // expect: 5 a
+
+  let items = [1, 2, 3]
+  print("${keepsOld(items)}") // expect: 304
+  print("${items.length}") // expect: 3
+  let more = items.add(4)
+  let evenMore = more.add(5)
+  print("${items} ${more} ${evenMore}") // expect: [1, 2, 3] [1, 2, 3, 4] [1, 2, 3, 4, 5]
+
+  var growing = List.empty()
+  for i in 0..200000 { growing = growing.add(i) } // copying every time would take minutes
+  print("${growing.length}") // expect: 200000
+
+  let shared = "text"
+  print(pair(shared, shared)) // expect: text+text
+  print(conditionalMove(flag: true, s: shared)) // expect: text
+  print(conditionalMove(flag: false, s: shared)) // expect: texttext
+  print(shared) // expect: text
+  print(moveInLoop(["x", "y", "z"])) // expect: z
+  print(moveInLoop([])) // expect: none
+  print(loopUsesOuter("o", 3)) // expect: +o+o+o
+
+  // Uppercasing reuses a string nothing else holds, and must copy one that's shared.
+  let word = "${shared}!"
+  let loud = word.upper()
+  print("${word} ${loud}") // expect: text! TEXT!
+  print("${"${shared}?".upper()}") // expect: TEXT?
+
+  // Nested structure stays intact when its parts are shared.
+  let inner = [a, b]
+  let outer = [inner, inner]
+  let again = outer.add([c])
+  print("${outer.length} ${again.length} ${inner.length}") // expect: 2 3 2
+  print("${again.get(2)?.get(0)?.x ?? -1}") // expect: 2
+  print("${a == a} ${a == b} ${a == Point { x: 1, y: 2, label: "a" }}") // expect: true false true
+}

@@ -1,0 +1,42 @@
+// A character in a pattern on a byte, or compared with one, is that byte, so protocol and parser code reads as what it's looking for.
+fn kind(line: string): string {
+  return match line.byteAt(0) {
+    '+' => "simple"
+    '-' => "error"
+    ':' => "integer"
+    '$' | '*' => "bulk or array"
+    '0'..='9' => "a digit"
+    '\'' | '\\' | '\t' => "escaped"
+    _ => "unknown"
+  }
+}
+
+fn digits(text: string): int {
+  var n = 0
+  for at in 0..text.length {
+    let b = text.byteAt(at)
+    if b < '0' || '9' < b { break }
+    n = n * 10 + (b - 48)
+  }
+  return n
+}
+
+fn main() {
+  print(kind("+OK")) // expect: simple
+  print(kind("-ERR")) // expect: error
+  print(kind(":1")) // expect: integer
+  print(kind("*2")) // expect: bulk or array
+  print(kind("$5")) // expect: bulk or array
+  print(kind("7")) // expect: a digit
+  print(kind("'")) // expect: escaped
+  print(kind("\\")) // expect: escaped
+  print(kind("\t")) // expect: escaped
+  print(kind("?")) // expect: unknown
+  print("${digits("123x")}") // expect: 123
+  let small: u8 = 43
+  print("${match small { '+' => "plus", _ => "other" }}") // expect: plus
+  let held: int? = Some(58)
+  print("${match held { Some(':') => "colon", _ => "other" }}") // expect: colon
+  // A `Char` is still a `Char`.
+  print("${match 'x' { 'x' => "x", _ => "other" }}") // expect: x
+}

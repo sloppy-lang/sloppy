@@ -1,0 +1,49 @@
+// Routes that share state, described without it: `test.sh` compares the document with `described.json`. Making a `Store` takes a network here, so the
+// document can only be had from `openapi.describe`, which never makes one.
+import std/fetch
+import std/http { HttpError, Request }
+import std/openapi
+import std/tasks { Atom }
+import std/fs
+
+type Note: Marshal = { id: int, text: string }
+type NewNote: Marshal = { text: string }
+type NotePath: Marshal = { id: int }
+type Reader = { name: string }
+
+type NoKey: Marshal, HttpError = {}
+fn NoKey.status(self): http.Status { return .Unauthorized }
+fn NoKey.code(self) { return "no_key" }
+
+type Store = { client: fetch.Client, base: string, key: string, notes: Atom<List<Note>> }
+
+fn Store.connect(base: string): Result<Store> {
+  let client = fetch.client(timeout: Duration.seconds(2))
+  let answer = try client.get("${base}/key").context("asking for a key")
+  return Ok(Store { client, base, key: answer.text(), notes: Atom.new([]) })
+}
+
+fn Store.reader(self, req: Request): Result<Reader, NoKey> {
+  if req.header("X-Key") != Some(self.key) { return Err(NoKey {}) }
+  return Ok(Reader { name: "someone" })
+}
+
+fn routes(store: fn(): Store): http.Api<void> {
+  return http.api()
+    .get("/up", _ => Ok("yes"))
+    .group("Notes", prefix: "/notes") { g => g
+      .guard(req => store().reader(req), scheme: openapi.header("X-Key"))
+      .get("/", _ => Ok(store().notes.get()))
+      .post<Body = NewNote>("/", req => Ok(http.created(store().notes.modify(all => {
+        let note = Note { id: all.length + 1, text: req.body.text }
+        return (all.add(note), note)
+      }))))
+      .get<Path = NotePath>("/:id", req => Ok(store().notes.get().get(req.path.id - 1))).about(summary: "One note")
+    }
+}
+
+fn main(args: List<string>): Result<void> {
+  if let path = args.first() { return fs.writeText(path, openapi.describe(routes, title: "Notes", version: "1.0.0")) }
+  let store = try Store.connect("http://127.0.0.1:9")
+  return routes(() => store).listen("127.0.0.1", 8080)
+}

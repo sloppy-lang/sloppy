@@ -1,0 +1,40 @@
+---
+// time-sql.mdx, "A moment and its zone": the three types and how each is kept. From `sloppy doc time.*` (`PlainDateTime.toZonedDateTime`
+// gives a Result, `Instant.toZonedDateTime` doesn't, `ZonedDateTime.instant` is a field), instants_sql and zoned_sql's output, and a
+// PostgreSQL schema whose `timestamptz`, `date` and `timestamp` columns build as `Instant`, `PlainDate` and `PlainDateTime`.
+import Arrow from "./Arrow.astro";
+import Box from "./Box.astro";
+import T from "./T.astro";
+---
+
+{/* The types: a moment, a moment with its zone, and a wall clock. */}
+<Box x={60} y={36} w={110} h={30} text="`Instant`" />
+<Box x={300} y={36} w={140} h={30} text="`ZonedDateTime`" />
+<Box x={560} y={36} w={140} h={30} text="`PlainDateTime`" />
+<Arrow points={[[300, 44], [170, 44]]} />
+<T x={235} y={36} text="`.instant`" anchor="middle" />
+<Arrow points={[[170, 58], [300, 58]]} />
+<T x={235} y={82} text="`toZonedDateTime(zone)`" anchor="middle" />
+<Arrow points={[[560, 51], [440, 51]]} />
+<T x={500} y={30} text="`toZonedDateTime(zone)`" anchor="middle" />
+<T x={500} y={82} text="a `Result`" anchor="middle" kind="muted" />
+
+{/* How each is kept. */}
+<Arrow points={[[115, 66], [115, 120]]} />
+<Arrow points={[[365, 66], [365, 120]]} />
+<Arrow points={[[630, 66], [630, 120]]} />
+<T x={123} y={98} text="kept as" kind="muted" />
+<T x={373} y={98} text="kept as" kind="muted" />
+<T x={638} y={98} text="kept as" kind="muted" />
+
+<Box x={0} y={124} w={236} h={92} kind="quiet" />
+<T x={12} y={146} text="one column" kind="name" />
+<T x={12} y={168} text={"in SQLite, `text` in UTC:\n`2026-11-03T08:00:00.000000Z`\nin PostgreSQL, `timestamptz`"} />
+
+<Box x={252} y={124} w={226} h={92} kind="quiet" />
+<T x={264} y={146} text="two columns" kind="name" />
+<T x={264} y={168} text={"`leave_at`: the moment\n`leave_zone`: `Europe/Oslo`,\nor the zone's key, a number"} />
+
+<Box x={494} y={124} w={206} h={92} kind="quiet" />
+<T x={506} y={146} text="one column, no zone" kind="name" />
+<T x={506} y={168} text={"in PostgreSQL, `timestamp`;\na `date` is a `PlainDate`"} />

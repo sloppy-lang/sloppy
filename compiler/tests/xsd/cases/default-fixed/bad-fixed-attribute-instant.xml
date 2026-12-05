@@ -1,0 +1,4 @@
+<!-- wrong: when is an hour after the instant it is fixed to -->
+<settings>
+  <size when="2026-01-01T13:00:00Z"/>
+</settings>

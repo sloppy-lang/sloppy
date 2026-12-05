@@ -1,0 +1,252 @@
+// A list of rows goes to PostgreSQL as an array per column, in binary for numbers, bools, text and times, and as text for anything else.
+// What that could get wrong: a value that comes back other than a single row's would, the order of `returning`, a failure partway, a big
+// list, a timeout, and a row's value that comes from another list of rows on the same connection.
+schema {
+  create type brows_mood as enum ('sad', 'ok', 'happy');
+  create domain brows_positive as int8 check (value > 0);
+  create table brows_kinds (
+    k int8 not null, tag text not null, small int2 not null, mid int4 not null, big int8 not null, f float8 not null, yes bool not null,
+    words text, at timestamptz not null, short varchar(20) not null, pos brows_positive not null, mood brows_mood not null, primary key (tag, k)
+  );
+  create table brows_items (id serial primary key, sku text unique not null, qty int8 not null, note text);
+  create table brows_log (id serial primary key, what text not null);
+  create table brows_same (k int8 not null, tag text not null, f float8 not null, yes bool not null, words text, pos brows_positive not null, mood brows_mood not null, small int2 not null);
+}
+
+import std/time { Instant }
+import std/sql { Db, DbError, UniqueViolation, NotNullViolation, CheckViolation, Pool }
+import std/env
+
+type Kind = { k: int, tag: string, small: i16, mid: i32, big: int, f: float, yes: bool, words: string?, at: Instant, short: string, pos: int, mood: BrowsMood }
+type NewItem = { sku: string, qty: int, note: string? }
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists brows_kinds, brows_items, brows_log, brows_same }
+  try db.sql { drop domain if exists brows_positive }
+  try db.sql { drop type if exists brows_mood }
+  try db.sql { create type brows_mood as enum ('sad', 'ok', 'happy') }
+  try db.sql { create domain brows_positive as int8 check (value > 0) }
+  try db.sql {
+    create table brows_kinds (
+      k int8 not null, tag text not null, small int2 not null, mid int4 not null, big int8 not null, f float8 not null, yes bool not null,
+      words text, at timestamptz not null, short varchar(20) not null, pos brows_positive not null, mood brows_mood not null, primary key (tag, k)
+    )
+  }
+  try db.sql { create table brows_items (id serial primary key, sku text unique not null, qty int8 not null, note text) }
+  try db.sql { create table brows_log (id serial primary key, what text not null) }
+  try db.sql {
+    create table brows_same (k int8 not null, tag text not null, f float8 not null, yes bool not null, words text, pos brows_positive not null, mood brows_mood not null, small int2 not null)
+  }
+  return Ok()
+}
+
+// Each row takes the next of each column's awkward values, so every one goes through both ways.
+fn kinds(): List<Kind> {
+  let smalls = [i16(-32768), i16(32767), i16(0)]
+  let mids = [i32(-2147483648), i32(2147483647), i32(-1)]
+  let bigs = [-9223372036854775807 - 1, 9223372036854775807, 0]
+  let floats = [0.1, 1e300, -2.5e-310, 5e-324, -0.0, 123456.789, -1e-300]
+  let words = [None, Some(""), Some("Robert'); drop table x;--\n\t\"q\" \\ {b} [1,2] NULL é 日本"), Some("NULL"), Some(" spaced ")]
+  // Fractions of a microsecond, which the server rounds, and times before 1970 and in the first and last years an `Instant` holds.
+  let nanos = [0, 500, 1500, 2500, 999999500, -500, -1, -1000001500, 1795514400123456789, -9200000000000001500, 9200000000000000500, 1000000000500]
+  let shorts = ["", "x", "twenty characters ok"]
+  let positives = [1, 9223372036854775807]
+  let moods = [BrowsMood.Sad, BrowsMood.Ok, BrowsMood.Happy]
+  let out: MutList<Kind> = MutList.empty()
+  for k in 0..12 {
+    out.push(Kind {
+      k,
+      tag: "many",
+      small: smalls[k % smalls.length],
+      mid: mids[k % mids.length],
+      big: bigs[k % bigs.length],
+      f: floats[k % floats.length],
+      yes: k % 2 == 0,
+      words: words[k % words.length],
+      at: Instant.fromEpochNanos(nanos[k % nanos.length]),
+      short: shorts[k % shorts.length],
+      pos: positives[k % positives.length],
+      mood: moods[k % moods.length],
+    })
+  }
+  return out.freeze()
+}
+
+fn addKinds(db: Db, rows: List<Kind>) {
+  return db.sql {
+    insert into brows_kinds (k, tag, small, mid, big, f, yes, words, at, short, pos, mood) values ${rows}
+  }
+}
+
+fn addKind(db: Db, r: Kind) {
+  return db.sql {
+    insert into brows_kinds (k, tag, small, mid, big, f, yes, words, at, short, pos, mood)
+    values (${r.k}, 'one', ${r.small}, ${r.mid}, ${r.big}, ${r.f}, ${r.yes}, ${r.words}, ${r.at}, ${r.short}, ${r.pos}, ${r.mood})
+  }
+}
+
+fn kindsTagged(db: Db, tag: string) {
+  return db.sql { select k, small, mid, big, f, yes, words, at, short, pos, mood from brows_kinds where tag = ${tag} order by k }
+}
+
+fn addItems(db: Db, rows: List<NewItem>) {
+  return db.sql { insert into brows_items (sku, qty, note) values ${rows} returning sku }
+}
+
+// Over before the server has read the rows, so the first cancel comes while it's still reading them, which it ignores, and it's sent again until one lands.
+fn addSoon(db: Db, rows: List<NewItem>) {
+  return db.sql { insert into brows_items (sku, qty, note) values ${rows} }.timeout(Duration.millis(1))
+}
+
+fn addLog(db: Db, whats: List<string>) {
+  return db.sql { insert into brows_log (what) values ${whats} }
+}
+
+fn addLogged(db: Db, rows: List<NewItem>) {
+  return db.sql {
+    insert into brows_items (sku, qty, note)
+    values ${rows.map(r => (r.sku, addLog(db, ["for ${r.sku}", "and again"]) ?? -1, r.note))}
+  }
+}
+
+// What's the same in every row is sent once, after a row's value has run a query of its own, which sets parameters too.
+fn addLoggedAs(db: Db, note: string?, rows: List<NewItem>) {
+  return db.sql {
+    insert into brows_items (sku, qty, note)
+    values ${rows.map(r => (r.sku, addLog(db, ["for ${r.sku}"]) ?? -1, note))}
+    returning note
+  }
+}
+
+// Each kind of value that's the same in every row: a name, a literal of each kind, a negative number, `None` and a variant. `rows[0].small` is
+// read for each row, since an index isn't a name.
+fn addSame(db: Db, tag: string, rows: List<Kind>) {
+  return db.sql {
+    insert into brows_same (k, tag, f, yes, words, pos, mood, small)
+    values ${rows.map(r => (r.k, tag, -2.5, true, None, 7, BrowsMood.Happy, rows[0].small))}
+  }
+}
+
+fn sameRows(db: Db) {
+  return db.sql { select k, tag, f, yes, words, pos, mood, small from brows_same order by k }
+}
+
+// A list of rows as a table, typed by where its columns are used: an update, a delete and an insert that joins it.
+fn setQty(db: Db, changes: List<(string, int)>) {
+  return db.sql {
+    with r(sku, qty) as (values ${changes})
+    update brows_items set qty = r.qty from r where brows_items.sku = r.sku
+    returning brows_items.sku
+  }
+}
+
+fn dropSkus(db: Db, skus: List<string>) {
+  return db.sql { delete from brows_items using (values ${skus}) as gone(sku) where brows_items.sku = gone.sku }
+}
+
+fn logQty(db: Db, skus: List<string>) {
+  return db.sql {
+    insert into brows_log (what) select 'qty ' || i.qty from (values ${skus}) as r(sku) join brows_items i on i.sku = r.sku
+  }
+}
+
+fn counts(db: Db): Result<string, DbError> {
+  let n = try db.sql { select count(*) from brows_items }
+  let logged = try db.sql { select count(*) from brows_log }
+  return Ok("${n} ${logged}")
+}
+
+fn countIn(db: Db, skus: List<string>) {
+  return db.sql { select count(*) from brows_items where sku in (${skus}) }
+}
+
+fn countQty(db: Db, qtys: List<int>) {
+  return db.sql { select count(*) from brows_items where qty in (${qtys}) }
+}
+
+fn items(from: int, to: int): List<NewItem> {
+  let out: MutList<NewItem> = MutList.empty()
+  for i in from..to { out.push(NewItem { sku: "s${i}", qty: i, note: if i % 3 == 0 { None } else { Some("note ${i}") } }) }
+  return out.freeze()
+}
+
+fn run(db: Db): Result<void, UniqueViolation | NotNullViolation | CheckViolation | DbError> {
+  // Every value comes back as a single row's would.
+  let rows = kinds()
+  print("${try addKinds(db, rows)}") // expect: 12
+  for r in rows { let _ = try addKind(db, r) }
+  let many = try kindsTagged(db, "many")
+  let one = try kindsTagged(db, "one")
+  // `==` doesn't tell a zero's sign, and its text does.
+  print("${many == one} ${many.map(r => "${r.f}") == one.map(r => "${r.f}")} ${many[4].f}") // expect: true true -0.0
+  print("${many.map(r => r.at.epochNanos) == one.map(r => r.at.epochNanos)} ${many[1].at.epochNanos} ${many[3].at.epochNanos} ${many[4].at.epochNanos}") // expect: true 0 2000 1000000000
+
+  // `returning` in the order given, over many rows, and lists of numbers and text in `in (...)`.
+  let first = items(0, 10000)
+  let back = try addItems(db, first)
+  print("${back.length} ${back == first.map(r => r.sku)}") // expect: 10000 true
+  print("${try countIn(db, ["s1", "s2", "nope"])} ${try countQty(db, [1, 2, -3])} ${try countIn(db, [])}") // expect: 2 2 0
+
+  // A failure partway leaves nothing, outside a transaction and in one.
+  match addItems(db, items(20000, 27000).add(NewItem { sku: "s5", qty: 0, note: None }).concat(items(30000, 33000))) {
+    Ok(_) => panic("should have conflicted")
+    Err(UniqueViolation { constraint, message: _ }) => print("conflict on ${constraint}") // expect: conflict on brows_items_sku_key
+    Err(_) => panic("the wrong error")
+  }
+  let inside = db.transaction(() => {
+    let _ = try addLog(db, ["before"])
+    return addItems(db, items(40000, 45000).add(NewItem { sku: "s6", qty: 0, note: None }))
+  })
+  print("${inside.isErr()} ${try counts(db)}") // expect: true 10000 0
+
+  // Nothing at all, and a column of nothing but NULLs.
+  print("${(try addItems(db, [])).length} ${(try addItems(db, items(50000, 50003).map(r => r with { note: None }))).length}") // expect: 0 3
+
+  // A row's value from another list of rows on the same connection, in the middle of making this one.
+  print("${try addLogged(db, items(60000, 60100))} ${try counts(db)}") // expect: 100 10103 200
+
+  // A lot of rows, and a timeout partway through them, after which the connection still works.
+  print("${(try addItems(db, items(100000, 300000))).length}") // expect: 200000
+  match addSoon(db, items(400000, 700000)) {
+    Ok(_) => print("not stopped")
+    Err(e: DbError) => print("stopped: ${e.state}") // expect: stopped: 57014
+    Err(_) => panic("the wrong error")
+  }
+  print(try counts(db)) // expect: 210103 200
+
+  // On a pool's connection, as on any other.
+  let url = env.get("DATABASE_URL") ?? ""
+  let pool = Pool.new(() => Db.connect(url), max: 2)
+  print("${(try pool.use(own => addItems(own, items(800000, 800150)))).length} ${try counts(db)}") // expect: 150 210253 200
+
+  // Values the same in every row, sent once.
+  let noted = try addLoggedAs(db, Some("same"), items(900000, 900050))
+  print("${noted.length} ${noted.all(n => n == Some("same"))} ${try counts(db)}") // expect: 50 true 210303 250
+  let unnoted = try addLoggedAs(db, None, items(900100, 900110))
+  print("${unnoted.length} ${unnoted.all(n => n == None)} ${(try addLoggedAs(db, Some("x"), [])).length}") // expect: 10 true 0
+  print("${try addSame(db, "same", rows)}") // expect: 12
+  let same = try sameRows(db)
+  let fixed = same.all(r => r.tag == "same" && r.f == -2.5 && r.yes && r.words == None && r.pos == 7 && r.mood == BrowsMood.Happy && r.small == rows[0].small)
+  print("${same.map(r => r.k) == rows.map(r => r.k)} ${fixed}") // expect: true true
+
+  // As a table.
+  print("${try setQty(db, [("s1", -1001), ("s2", -1002), ("nope", 0)])} ${try countQty(db, [-1001, -1002])}") // expect: ["s1", "s2"] 2
+  print("${try logQty(db, ["s1", "s2", "nope"])} ${try dropSkus(db, ["s1", "s2", "nope"])} ${try countIn(db, ["s1", "s2"])}") // expect: 2 2 0
+  return Ok()
+}
+
+fn main() {
+  let db = match Db.connect(env.get("DATABASE_URL") ?? "") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match reset(db) {
+    Ok(_) => {}
+    Err(e) => panic(e.message)
+  }
+  match run(db) {
+    Ok(_) => print("done") // expect: done
+    Err(e: DbError) => panic(e.message)
+    Err(_) => panic("a list of rows failed")
+  }
+}

@@ -1,0 +1,316 @@
+// Logging people in through an OpenID Connect provider, as a relying party: the authorization code flow with PKCE, for a server that keeps the tokens to itself.
+// ID tokens are checked with `jwt`. Nothing here is one provider's own, so the program declares the claims it uses.
+//
+//   import std/fetch
+//   import std/http
+//   import std/oidc
+//
+//   type Claims = { preferredUsername: string }
+//
+//   let provider = try oidc.discover(fetch.client(tls: fetch.systemCerts()), "https://id.example.com/realms/shop")
+//   let client = oidc.client(provider, "shop", "https://shop.example.com/callback", clientSecret: Some(secret))
+//
+//   http.app()
+//     .get("/login", _ => client.login())
+//     .get("/callback", req => match client.finish<Claims>(req) {
+//       Ok(login) => client.cleared(http.redirect(login.returnTo)) // and start a session for `login.claims`
+//       Err(why) => client.cleared(http.status(.BadRequest, "That login didn't work.\n"))
+//     })
+//
+// `login` sends the browser to the provider with a state, a nonce and a PKCE challenge, and keeps their secrets in a short-lived cookie, so the server holds nothing
+// for someone who never comes back. `finish` compares the state, exchanges the code, and checks the ID token's signature, issuer, audience, dates and nonce.
+//
+// In a program that also imports `session`, `oidc.logins(client, store, user: ...)` ties the two together: its `routes` are the login, the callback, logging out
+// here and at the provider, and back-channel logout, and its `user` is a guard that refreshes tokens before they run out.
+//
+// Discovery determines whose keys are trusted, and the token endpoint is sent this client's secret, so both have to be `https://`. `http://127.0.0.1:` is accepted too, for
+// trying it out, and is only as safe as whatever can take that port on this machine. `http://localhost` is refused.
+//
+// Not built yet: a provider with no discovery document, `private_key_jwt` or mutual TLS for the client, `at_hash`, the userinfo endpoint, `max_age` and `acr`,
+// front-channel logout, and revoking tokens at logout. Tokens are kept unencrypted in the session's data.
+import std/crypto
+import std/fetch
+import std/http { Request, Response }
+import std/json
+import std/jwt
+import std/time { Instant, Now }
+import std/url
+import std/collections { Map }
+import std/format { Redacted }
+
+// OpenID Connect spells its names in snake_case, as `access_token` and `preferred_username`.
+let SNAKE = json.format(casing: .SnakeCase)
+
+// The most read from a provider's discovery document or token endpoint, or the client's `maxBody` if lower.
+let MAX_ANSWER = 1048576
+// The longest path `login` will send someone back to.
+let MAX_RETURN = 1024
+
+let LOGOUT_EVENT = "http://schemas.openid.net/event/backchannel-logout"
+
+// Why a login, a refresh or a logout token was rejected. Each is this library's own words or `jwt`'s, with nothing from a token in them, so all of it is safe to log.
+pub type Failure =
+  | Discovery { why: string } // the provider couldn't be queried, or its response can't be relied on
+  | NoLogin // the request has no login cookie, or not one `login` made: it took too long, or it's another browser
+  | Missing { name: string } // the callback has no `state` or no `code`
+  | WrongState // the callback's `state` isn't this browser's
+  | WrongIssuer // the callback claims it's from another issuer
+  | Denied { error: string } // the provider sent an error in place of a code, such as `access_denied`
+  | Unreachable { why: string } // the request to the token endpoint failed
+  | TokenRefused { status: int, error: string? } // the token endpoint rejected the request, as for a used code or an ended session, with its `error` if it sent one
+  | BadResponse { why: string } // what the token endpoint sent isn't a token response
+  | IdToken { why: jwt.Failure } // the ID token doesn't check out
+  | WrongNonce // the ID token is for another login
+  | WrongSubject // a refresh returned an ID token for someone else
+  | Refused { why: string } // the login checked out, and the program's own `user` rejected it
+  | NotLogoutToken { why: string } // a logout token that's signed, and isn't one
+
+pub fn Failure.toString(self): string { // what's wrong, in words
+  return match self {
+    Failure.Discovery { why } => why
+    Failure.NoLogin => "no login in progress in this browser"
+    Failure.Missing { name } => "no ${name}"
+    Failure.WrongState => "wrong state"
+    Failure.WrongIssuer => "the callback is from another issuer"
+    Failure.Denied { error } => "the provider said `${error}`"
+    Failure.Unreachable { why } => "asking for tokens: ${why}"
+    Failure.TokenRefused { status, error } => if let said = error { "the token endpoint said ${status}, `${said}`" } else { "the token endpoint said ${status}" }
+    Failure.BadResponse { why } => "the token response: ${why}"
+    Failure.IdToken { why } => "the ID token: ${why}"
+    Failure.WrongNonce => "wrong nonce"
+    Failure.WrongSubject => "the ID token from a refresh is for someone else"
+    Failure.Refused { why } => "this program turned it down: ${why}"
+    Failure.NotLogoutToken { why } => "the logout token: ${why}"
+  }
+}
+
+// How this client authenticates at the token endpoint.
+pub type ClientAuth =
+  | Post // `client_id` and `client_secret` in the form, which is `client_secret_post`
+  | Basic // an `Authorization: Basic` header, which is `client_secret_basic`
+
+type Discovered: Marshal = {
+  issuer: string,
+  authorizationEndpoint: string,
+  tokenEndpoint: string,
+  jwksUri: string,
+  endSessionEndpoint: string?,
+  tokenEndpointAuthMethodsSupported: List<string>?,
+}
+
+// A provider, as its discovery document describes it, with its keys. `keys` checks any token it signs, as `provider.keys.verify<Claims>(token, issuer: provider.issuer, ...)`.
+pub opaque type Provider = { pub issuer: string, pub keys: jwt.Keys, authorizationEndpoint: string, tokenEndpoint: string, endSessionEndpoint: string?, basicOnly: bool, http: fetch.Client }
+
+fn discovery(why: string): Failure { return Failure.Discovery { why } }
+
+// Fetches `issuer`'s discovery document, at its `/.well-known/openid-configuration`, and its keys. `issuer` is exactly what the provider calls itself, which is also what its
+// tokens say in `iss`. It's rejected unless the document has the same, and unless the issuer and every endpoint a secret or a browser is sent to have TLS. `client`
+// makes every request to the provider from then on, with `tls: fetch.systemCerts()` for `https://`.
+pub fn discover(client: fetch.Client, issuer: string): Result<Provider, Failure> {
+  if !jwt.__canTrust(issuer) { return Err(discovery("the issuer has to be `https://`, or `http://127.0.0.1:` to try it out, as it says whose keys to believe")) }
+  let asking = client with { maxBody: if client.maxBody < MAX_ANSWER { client.maxBody } else { MAX_ANSWER } }
+  let found = asking.get("${issuer.stripSuffix("/") ?? issuer}/.well-known/openid-configuration") else why { return Err(discovery("asking the issuer what it has: ${why}")) }
+  if !found.ok() { return Err(discovery("asking the issuer what it has: it said ${found.status}")) }
+  let said = found.json<Discovered>(format: SNAKE) else why { return Err(discovery("what the issuer has: ${why}")) }
+  let endpoints = [said.authorizationEndpoint, said.tokenEndpoint].concat(if let end = said.endSessionEndpoint { [end] } else { [] })
+  if said.issuer != issuer || !endpoints.all(jwt.__canTrust) {
+    return Err(discovery("the issuer's discovery document says it's `${shown(said.issuer)}`, with its tokens at `${shown(said.tokenEndpoint)}`, and that or another endpoint can't be relied on"))
+  }
+  let keys = jwt.remoteKeys(asking, said.jwksUri) else why { return Err(discovery("the issuer's keys: ${why}")) }
+  let methods = said.tokenEndpointAuthMethodsSupported ?? ["client_secret_basic"]
+  return Ok(Provider {
+    issuer,
+    keys,
+    authorizationEndpoint: said.authorizationEndpoint,
+    tokenEndpoint: said.tokenEndpoint,
+    endSessionEndpoint: said.endSessionEndpoint,
+    basicOnly: said.tokenEndpointAuthMethodsSupported is Some(_) && methods.contains("client_secret_basic") && !methods.contains("client_secret_post"),
+    http: asking,
+  })
+}
+
+// What someone else sent, cut short and with only what a URL or an error code is made of, to say in a message.
+fn shown(text: string): string {
+  let short = if text.length > 200 { "" } else { text }
+  return if short.chars().all(c => c > ' ' && c.code() < 0x7F && !(c is '`' | '"' | '<' | '>' | '\\')) { short } else { "something else" }
+}
+
+// This program as one of a provider's clients.
+pub opaque type Client = { pub provider: Provider, pub clientId: string, secret: Redacted<string>?, redirectUri: string, scope: string, auth: ClientAuth, cookie: string, loginWithin: Duration }
+
+// A client of `provider`, registered there as `clientId`, with `redirectUri` as where the provider sends a browser back: the address of the route that calls
+// `finish`, exactly as registered. Without a `clientSecret` it's a public client, which PKCE alone vouches for. `auth` is how the secret is sent, and by default
+// that's in the form, unless the provider's document says it only takes `client_secret_basic`. `cookie` names the cookie that holds a login in progress, for
+// `loginWithin`. Panics unless `scopes` has `openid`.
+pub fn client(
+  provider: Provider,
+  clientId: string,
+  redirectUri: string,
+  clientSecret: Redacted<string>? = None,
+  scopes: List<string> = ["openid", "profile"],
+  auth: ClientAuth? = None,
+  cookie: string = "login",
+  loginWithin: Duration = Duration.minutes(10),
+): Client {
+  if !scopes.contains("openid") { panic("an OpenID Connect login asks for the scope `openid`, and `scopes` is ${scopes}") }
+  if !redirectUri.startsWith("https://") && !redirectUri.startsWith("http://") { panic("`redirectUri` is a whole address, as in `https://shop.example.com/callback`") }
+  return Client { provider, clientId, secret: clientSecret, redirectUri, scope: scopes.join(" "), auth: auth ?? if provider.basicOnly { .Basic } else { .Post }, cookie, loginWithin }
+}
+
+fn secret(): string { return crypto.randomBytes(32).toBase64(url: true, padding: false) }
+
+// Whether `text` is a path on this site and nothing else, so sending a browser there can't take it to another one: it starts with one `/`, and has no `\`, which
+// some browsers read as `/`, and no control characters, which they drop. `url`'s `resolveWithin` would refuse more, such as a space or a `%` with no hex after it.
+fn localPath(text: string): bool {
+  if text.length > MAX_RETURN || !text.startsWith("/") || text.startsWith("//") { return false }
+  return text.chars().all(c => c >= ' ' && c.code() != 0x7F && c != '\\')
+}
+
+// Sends the browser to the provider to log in, with the cookie that `finish` needs when it comes back. `returnTo` is where `finish` says to go afterwards: a path
+// on this site, and anything else is `/`, so it can come from the request. `extra` is more for the provider's query, as `[("prompt", "login")]`, or an
+// `audience` for a provider that requires one.
+pub fn Client.login(self, returnTo: string = "/", extra: List<(string, string)> = []): Response {
+  let (state, nonce, verifier) = (secret(), secret(), secret())
+  let query = url.query([
+    ("response_type", "code"),
+    ("client_id", self.clientId),
+    ("redirect_uri", self.redirectUri),
+    ("scope", self.scope),
+    ("state", state),
+    ("nonce", nonce),
+    ("code_challenge", crypto.sha256(verifier).toBase64(url: true, padding: false)),
+    ("code_challenge_method", "S256"),
+  ].concat(extra))
+  let to = (if localPath(returnTo) { returnTo } else { "/" }).toBytes().toBase64(url: true, padding: false)
+  let endpoint = self.provider.authorizationEndpoint
+  return http.redirect("${endpoint}${if endpoint.contains("?") { "&" } else { "?" }}${query}").cookie(self.cookie, "${state}.${nonce}.${verifier}.${to}", maxAge: self.loginWithin)
+}
+
+pub fn Client.cleared(self, res: Response): Response { return res.clearCookie(self.cookie) } // `res`, removing the login cookie, for whatever response a callback returns
+
+// What a token endpoint returned. An access token is whatever the provider makes it, and only some are JWTs.
+pub type Tokens = { idToken: string?, accessToken: Redacted<string>, refreshToken: Redacted<string>?, expiresIn: Duration?, scope: string? }
+
+type TokenResponse: Marshal = { idToken: string?, accessToken: string?, refreshToken: string?, expiresIn: (int | string)?, scope: string? }
+type TokenError: Marshal = { error: string? }
+type IdClaims: Marshal = { sub: string, sid: string?, nonce: string? }
+type LogoutClaims: Marshal = { sub: string?, sid: string?, nonce: string?, events: Map<string, json.Value> }
+
+// A login that checked out. `claims` is the ID token's, as the program's own type, `subject` is its `sub`, which is who this is to the provider, and `sid` is the
+// provider's session, if it sends one. `returnTo` is the path `login` was passed.
+pub type Login<C> = { claims: C, subject: string, sid: string?, idToken: string, tokens: Tokens, returnTo: string }
+
+// RFC 6749 2.3.1: each is form-encoded first, then the pair is base64 with padding.
+fn basic(id: string, secret: string): string {
+  let pair = "${url.encodeQuery(id)}:${url.encodeQuery(secret)}".toBytes().toBase64()
+  return "Basic ${pair}"
+}
+
+// Asks the token endpoint, as this client, for a code's tokens or a refresh's.
+fn Client.tokens(self, form: List<(string, string)>): Result<Tokens, Failure> {
+  var fields = form
+  var headers: fetch.Headers = [("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json")]
+  if let secret = self.secret {
+    match self.auth {
+      .Post => { fields = fields.add(("client_id", self.clientId)).add(("client_secret", secret.reveal())) }
+      .Basic => { headers = headers.add(("Authorization", Redacted.new(basic(self.clientId, secret.reveal())))) }
+    }
+  } else {
+    fields = fields.add(("client_id", self.clientId))
+  }
+  let answer = self.provider.http.send("POST", self.provider.tokenEndpoint, body: url.form(fields), headers: headers) else why { return Err(Failure.Unreachable { why: "${why}" }) }
+  if !answer.ok() {
+    let error = answer.json<TokenError>().ok()?.error
+    return Err(Failure.TokenRefused { status: answer.status, error: if let said = error, said.length <= 64, said.chars().all(c => c.isAsciiLetter() || c.isAsciiDigit() || c == '_') { Some(said) } else { None } })
+  }
+  let sent = answer.json<TokenResponse>(format: SNAKE) else why { return Err(Failure.BadResponse { why: "${why}" }) }
+  let accessToken = sent.accessToken else { return Err(Failure.BadResponse { why: "it has no `access_token`" }) }
+  let seconds = match sent.expiresIn {
+    Some(n: int) => Some(n)
+    Some(text: string) => text.toInt()
+    None => None
+  }
+  return Ok(Tokens {
+    idToken: sent.idToken,
+    accessToken: Redacted.new(accessToken),
+    refreshToken: if let token = sent.refreshToken { Some(Redacted.new(token)) } else { None },
+    // A lifetime nobody could mean is no lifetime, so nothing is computed from it.
+    expiresIn: if let n = seconds, n >= 0, n <= 315360000 { Some(Duration.seconds(n)) } else { None },
+    scope: sent.scope,
+  })
+}
+
+// What an ID token says, as the program's type and as what this needs of it, once `jwt` has checked its signature, issuer, audience and dates. It's checked once,
+// and then its payload, which is the same bytes, is read a second time.
+fn Client.idClaims<C: Marshal>(self, idToken: string, format: json.Format): Result<(C, IdClaims), Failure> {
+  let claims = self.provider.keys.verify<C>(idToken, issuer: self.provider.issuer, audience: self.clientId, format: format) else why { return Err(Failure.IdToken { why }) }
+  let payload = Bytes.fromBase64(idToken.split(".").get(1) ?? "", url: true).ok()?.toText() ?? ""
+  let own = json.decode<IdClaims>(payload) else { return Err(Failure.IdToken { why: jwt.Failure.MissingClaim { name: "sub" } }) }
+  return Ok((claims, own))
+}
+
+// The callback: what the provider sent this browser back with, checked against the cookie `login` set. The `state` is compared, the code is exchanged with its
+// PKCE verifier, and the ID token is checked for its signature, issuer, audience, dates and nonce. `C` is the claims to decode from it, with `format` spelling its
+// fields, in snake_case by default, so `preferredUsername` decodes `preferred_username`. Whatever this returns, the response should go through `cleared`.
+pub fn Client.finish<C: Marshal>(self, req: Request, format: json.Format = json.format(casing: .SnakeCase)): Result<Login<C>, Failure> {
+  let login = (req.cookie(self.cookie) ?? "").split(".")
+  if login.length != 4 || login[0].length != 43 { return Err(Failure.NoLogin) }
+  let state = req.queryParam("state") else { return Err(Failure.Missing { name: "state" }) }
+  if !crypto.equal(state, login[0]) { return Err(Failure.WrongState) }
+  // RFC 9207: a provider that says who it is here has to be the one that was asked.
+  if let iss = req.queryParam("iss"), iss != self.provider.issuer { return Err(Failure.WrongIssuer) }
+  if let error = req.queryParam("error") { return Err(Failure.Denied { error: shown(error) }) }
+  let code = req.queryParam("code") else { return Err(Failure.Missing { name: "code" }) }
+  let tokens = try self.tokens([
+    ("grant_type", "authorization_code"),
+    ("code", code),
+    ("redirect_uri", self.redirectUri),
+    ("code_verifier", login[2]),
+  ])
+  let idToken = tokens.idToken else { return Err(Failure.BadResponse { why: "it has no `id_token`" }) }
+  let (claims, own) = try self.idClaims<C>(idToken, format)
+  if !crypto.equal(own.nonce ?? "", login[1]) { return Err(Failure.WrongNonce) }
+  let returnTo = Bytes.fromBase64(login[3], url: true).ok()?.toText() ?? "/"
+  return Ok(Login { claims, subject: own.sub, sid: own.sid, idToken, tokens, returnTo: if localPath(returnTo) { returnTo } else { "/" } })
+}
+
+// New tokens for a refresh token. A `TokenRefused` means the provider won't go on with this login: the user logged out there, was disabled, or the token ran
+// out. A provider that rotates refresh tokens returns a new one, and the old one is then spent, so two requests mustn't refresh at once: `logins` sees to that. An ID
+// token that comes back is checked like the first, except for its nonce, and has to be `subject`'s if that's passed.
+pub fn Client.refresh(self, refreshToken: Redacted<string>, subject: string? = None): Result<Tokens, Failure> {
+  let tokens = try self.tokens([("grant_type", "refresh_token"), ("refresh_token", refreshToken.reveal())])
+  if let idToken = tokens.idToken {
+    let own = (try self.idClaims<IdClaims>(idToken, SNAKE))[1]
+    if let expected = subject, own.sub != expected { return Err(Failure.WrongSubject) }
+  }
+  return Ok(tokens)
+}
+
+// Where to send a browser to end its session at the provider too, or `None` for a provider with no end-session endpoint. `idToken` identifies whose, so the provider doesn't
+// have to ask the user, and `returnTo` is where it sends the browser afterwards: a whole address, registered there for this client.
+pub fn Client.logoutUrl(self, idToken: string? = None, returnTo: string? = None): string? {
+  let endpoint = self.provider.endSessionEndpoint else { return None }
+  var fields: List<(string, string)> = []
+  if let hint = idToken { fields = fields.add(("id_token_hint", hint)) }
+  if let to = returnTo { fields = fields.add(("post_logout_redirect_uri", to)) }
+  return "${endpoint}${if endpoint.contains("?") { "&" } else { "?" }}${url.query(fields.add(("client_id", self.clientId)))}"
+}
+
+// Whose sessions a logout token ends: the provider's session `sid`, or else everything of `subject`.
+pub type LoggedOut = { subject: string?, sid: string? }
+
+// Checks a logout token, which a provider posts to a back-channel logout route as the form field `logout_token`: signed by the provider for this client, with
+// the logout event in `events`, no `nonce`, which is what keeps an ID token from passing for one, and a `sid` or a `sub`.
+pub fn Client.logoutToken(self, token: string): Result<LoggedOut, Failure> {
+  let claims = self.provider.keys.verify<LogoutClaims>(token, issuer: self.provider.issuer, audience: self.clientId) else why { return Err(Failure.NotLogoutToken { why: "${why}" }) }
+  if !claims.events.has(LOGOUT_EVENT) { return Err(Failure.NotLogoutToken { why: "its `events` has no logout event" }) }
+  if claims.nonce != None { return Err(Failure.NotLogoutToken { why: "a logout token has no nonce" }) }
+  if claims.sid == None && claims.sub == None { return Err(Failure.NotLogoutToken { why: "it names no session and no user" }) }
+  return Ok(LoggedOut { subject: claims.sub, sid: claims.sid })
+}
+
+// An access token's claims, for a route other services call with `Authorization: Bearer`, where the provider's access tokens are JWTs: signed by this provider,
+// for `audience`, which is what the provider calls this API, and in date. Any client may have asked for it, so its `azp` isn't checked.
+pub fn Provider.accessClaims<C: Marshal>(self, token: string, audience: string, format: json.Format = json.format(casing: .SnakeCase)): Result<C, jwt.Failure> {
+  return self.keys.verify<C>(token, issuer: self.issuer, audience: audience, anyParty: true, format: format)
+}

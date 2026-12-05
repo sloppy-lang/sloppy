@@ -1,0 +1,2 @@
+<!-- wrong: c:x is in urn:example:c, which is not in the list -->
+<w:listed xmlns:w="urn:example:w" xmlns:c="urn:example:c" c:x="1"/>

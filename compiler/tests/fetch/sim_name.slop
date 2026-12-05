@@ -1,0 +1,7 @@
+// A name to look up in a simulated test, which is refused: what it resolves to would be the system's, and could take the network. tests/fetch/test.sh checks
+// that the run stops and says so, where a certificate, which fetch loads the same way, is loaded where it's asked for.
+import std/fetch
+
+sim test "a name is looked up" {
+  print("${fetch.client().get("http://localhost:1/").isOk()}")
+}

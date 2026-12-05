@@ -1,0 +1,4 @@
+<!-- wrong: flag: false is a boolean, and the pattern takes only true and 1 -->
+<root>
+  <flag>false</flag>
+</root>

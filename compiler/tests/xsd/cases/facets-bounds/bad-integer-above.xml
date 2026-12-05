@@ -1,0 +1,4 @@
+<!-- wrong: integer: 6 is above 5 -->
+<root>
+  <integer>6</integer>
+</root>

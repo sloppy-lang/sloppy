@@ -1,0 +1,78 @@
+// `net.connect`'s time: a name looked up is under its timeout and can be walked away from, the time left is shared among a name's addresses, and loading
+// what TLS trusts is under the connection's timeout too. tests/net/lookups.c is the resolver, which makes a name hang or have two addresses.
+import std/net
+import std/time { Now }
+import std/tasks { Cancel }
+import std/env
+
+link "lookups.c"
+
+extern "lookups.h" {
+  fn blackhole_port(): int
+  fn release_cert_fifo()
+}
+
+test fn nowMs(): int { return Now.instant().epochMillis() }
+
+test fn why<T>(got: Result<T, Error>): string { return if let Err(e) = got { "${e}" } else { "it worked" } }
+
+test "a name that takes longer to look up than the timeout is a timeout, when it's due" (timeout: "10s") {
+  let started = nowMs()
+  let got = why(net.connect("hang.invalid", 9, timeout: Duration.millis(300)))
+  let took = nowMs() - started
+  assert got.contains("longer than the timeout")
+  // The lookup takes 2 s.
+  assert took >= 250 && took < 1500
+}
+
+test "a task cancelled while its name is looked up stops then" (timeout: "10s") {
+  let stop = Cancel.new()
+  let started = nowMs()
+  scope s {
+    s.spawn(() => {
+      let _ = stop.run(() => {
+        let _ = net.connect("hang.invalid", 9)
+        return Ok()
+      })
+    })
+    sleep(Duration.millis(100))
+    stop.cancel()
+  }
+  assert nowMs() - started < 1500
+}
+
+test "two addresses that never answer share the timeout between them" (timeout: "10s") {
+  let port = blackhole_port()
+  assert port > 0
+  let started = nowMs()
+  let got = why(net.connect("twice.invalid", port, timeout: Duration.seconds(1)))
+  let took = nowMs() - started
+  assert got.contains("timed out")
+  // Each on its own time would be 2 s.
+  assert took >= 900 && took < 1700
+}
+
+test "and one that answers gets its share" (timeout: "10s") {
+  let listener = try net.listen("127.0.0.1", 0)
+  let started = nowMs()
+  // Both are loopback, so both are the listener: the first answers.
+  let conn = try net.connect("twice.invalid", listener.port, timeout: Duration.seconds(1))
+  assert nowMs() - started < 900
+  conn.close()
+}
+
+// SSL_CERT_FILE is a FIFO nobody writes to, which test.sh makes, so loading the system's certificates waits until it's written.
+test "loading what TLS trusts is under the connection's timeout" (timeout: "10s") {
+  let fifo = env.get("NET_CERT_FIFO") else { skip "tests/net/test.sh makes the FIFO this needs" }
+  let listener = try net.listen("127.0.0.1", 0)
+  let conn = try net.connect("localhost", listener.port)
+  conn.setTimeout(Duration.millis(300))
+  let started = nowMs()
+  let got = why(conn.startTls("localhost", net.systemCerts()))
+  let took = nowMs() - started
+  // Lets the load that's still waiting go, which finds nothing there.
+  release_cert_fifo()
+  assert fifo != ""
+  assert got.contains("longer than the timeout")
+  assert took >= 250 && took < 1500
+}

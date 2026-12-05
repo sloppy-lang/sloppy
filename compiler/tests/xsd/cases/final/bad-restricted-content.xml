@@ -1,0 +1,5 @@
+<!-- wrong: member has an a, which its restricted type leaves out -->
+<root>
+  <member><a>x</a></member>
+  <n>9</n>
+</root>

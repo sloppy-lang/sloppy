@@ -1,0 +1,148 @@
+// `fetch`'s end of a WebSocket, against tests/websocket/server.slop: `client BASE SCENARIO [CA]`, printing what it hears for test.sh to compare.
+import std/fetch
+
+link "heap.c"
+
+extern "heap.h" {
+  fn heap_in_use(): int
+}
+
+type Note: Marshal = { text: string }
+
+fn shown<T>(result: Result<T, fetch.SocketFailure>): string {
+  return match result {
+    Ok(_) => "ok"
+    Err(declined: fetch.Declined) => "declined ${declined.status} ${declined.body}"
+    Err(bad: fetch.BadRequest) => "bad request: ${bad.why}"
+    Err(closed: fetch.Closed) => "closed: ${closed.why}"
+    Err(other) => "failed: ${debug(other)}"
+  }
+}
+
+fn main(args: List<string>): Result<void> {
+  let base = args[0]
+  let scenario = args[1]
+  let client = if let ca = args.get(2) { fetch.client(timeout: Duration.seconds(5), tls: fetch.caFile(ca)) } else { fetch.client(timeout: Duration.seconds(5)) }
+  match scenario {
+    "echo" => {
+      let heard = client.webSocket("${base}/echo") { socket =>
+        socket.send("one")
+        socket.send("twø")
+        let first = socket.recv() ?? "nothing"
+        let second = socket.recv() ?? "nothing"
+        "${first} ${second}"
+      }
+      print(heard ?? "failed: ${shown(heard)}")
+    }
+    "notes" => {
+      let heard = client.webSocket<In = Note, Out = Note>("${base}/notes") { socket =>
+        socket.send(Note { text: "quiet" })
+        socket.recv()?.text ?? "nothing"
+      }
+      print(heard ?? "failed: ${shown(heard)}")
+    }
+    "bytes" => {
+      let heard = client.webSocket<In = Bytes, Out = Bytes>("${base}/bytes") { socket =>
+        socket.send(Bytes.new([7, 0, 200]))
+        let back = socket.recv() ?? Bytes.new([])
+        "${back.length} ${back.at(0)} ${back.at(4)}"
+      }
+      print(heard ?? "failed: ${shown(heard)}")
+    }
+    "many" => {
+      // One task sends while this one reads, which is what a chat does.
+      let heard = client.webSocket("${base}/echo") { socket =>
+        var count = 0
+        scope s {
+          s.spawn(() => {
+            for n in 0..2000 { socket.send("n${n}") }
+          })
+          while count < 2000 {
+            let text = socket.recv() else { break }
+            if text != "n${count}" { print("out of order at ${count}: ${text}") }
+            count += 1
+          }
+        }
+        count
+      }
+      print("${heard ?? -1}")
+    }
+    "closes" => {
+      let heard = client.webSocket("${base}/closes") { socket =>
+        let first = socket.recv() ?? "nothing"
+        let after = socket.recv() ?? "nothing more"
+        let how = socket.closing()
+        "${first}, ${after}, ${how?.code ?? 0} ${how?.reason ?? ""}"
+      }
+      print(heard ?? "failed: ${shown(heard)}")
+    }
+    "sends-after-close" => {
+      // The server closes, and sending on regardless ends the block.
+      let heard = client.webSocket("${base}/closes") { socket =>
+        while true {
+          socket.send("still here")
+          sleep(Duration.millis(10))
+        }
+      }
+      print(shown(heard))
+    }
+    "declined" => print(shown(client.webSocket("${base}/room/missing") { socket => 1 }))
+    "not-a-socket" => print(shown(client.webSocket("${base}/count") { socket => 1 }))
+    "not-ws" => print(shown(client.webSocket("http://localhost/echo") { socket => 1 }))
+    "protocol" => {
+      let heard = client.webSocket("${base}/protocol", protocols: ["chat.v0", "chat.v1"]) { socket => "${socket.protocol ?? "none"} ${socket.recv() ?? "nothing"}" }
+      print(heard ?? "failed: ${shown(heard)}")
+    }
+    "guarded" => {
+      let heard = client.webSocket("${base}/guarded", headers: [("X-Key", "sesame")]) { socket => socket.recv() ?? "nothing" }
+      print(heard ?? "failed: ${shown(heard)}")
+    }
+    "large" => {
+      let sent = "z".repeat(60000)
+      let heard = client.webSocket("${base}/echo") { socket =>
+        socket.send(sent)
+        socket.recv() == Some(sent)
+      }
+      print("${heard ?? false}")
+    }
+    "bad-note" => {
+      let heard = client.webSocket<In = Note, Out = string>("${base}/notes") { socket =>
+        socket.send("not json")
+        let got = socket.recv()
+        let how = socket.closing()
+        "${got is None} ${how?.code ?? 0} ${how?.reason ?? ""}"
+      }
+      print(heard ?? "failed: ${shown(heard)}")
+    }
+    "liar" => print(shown(client.webSocket("${base}/") { socket => 1 }))
+    // Against liar.py's servers that switch as they should. A frame that says it's bigger than there's memory for is too big, and closed with 1009.
+    "huge" => {
+      let roomy = fetch.client(timeout: Duration.seconds(5), maxBody: 9223372036854775807)
+      let heard = roomy.webSocket("${base}/") { socket => "${socket.recv() is None}" }
+      print(heard ?? "failed: ${shown(heard)}")
+    }
+    // What a message of 4 MiB leaves behind once it's been taken. The reader's own buffer for a message keeps its size, as the server's does, and the
+    // connection's goes back to what it was.
+    "big-message" => {
+      let heard = client.webSocket("${base}/") { socket =>
+        let before = heap_in_use()
+        socket.send("go")
+        let length = (socket.recv() ?? "").length
+        sleep(Duration.millis(200))
+        "${length} ${heap_in_use() - before < 6000000}"
+      }
+      print(heard ?? "failed: ${shown(heard)}")
+    }
+    // 8 MiB to a server that reads it slowly, taking much longer than `timeout` in all, but always taking some.
+    "slow-send" => {
+      let quick = fetch.client(timeout: Duration.millis(500), tls: if let ca = args.get(2) { Some(fetch.caFile(ca)) } else { None })
+      let heard = quick.webSocket("${base}/") { socket =>
+        socket.send("s".repeat(8388608))
+        "sent"
+      }
+      print(heard ?? "failed: ${shown(heard)}")
+    }
+    _ => print("no such scenario ${scenario}")
+  }
+  return Ok()
+}

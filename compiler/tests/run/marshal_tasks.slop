@@ -1,0 +1,51 @@
+// A task has a small stack, and as much nesting as the reader lets in has to fit on one, at every optimization level.
+import std/json
+import std/tasks { catchPanic }
+
+type Deep: Marshal = { next: Deep? }
+
+fn nested(levels: int): string {
+  var text = "{\"next\":null}"
+  for _ in 0..levels { text = "{\"next\":${text}}" }
+  return text
+}
+
+fn read(text: string, maxDepth: int = 128): string {
+  return match json.decode<Deep>(text, maxDepth: maxDepth) {
+    Ok(deep) => "${json.encode(deep).length} bytes"
+    Err(found) => found.problems[0].message
+  }
+}
+
+fn chain(levels: int): Deep {
+  var deep = Deep { next: None }
+  for _ in 1..levels { deep = Deep { next: Some(deep) } }
+  return deep
+}
+
+fn main() {
+  let fits = nested(127)
+  let over = nested(128)
+  scope s {
+    s.spawn(() => print(read(fits))) // expect: 1156 bytes
+  }
+  scope s {
+    s.spawn(() => print(read(over))) // expect: line 1, column 1025: this is nested too deeply
+  }
+  // `maxDepth:` lets more in, or less, and a format's `decode` takes it too.
+  scope s {
+    s.spawn(() => print(read(nested(299), maxDepth: 300))) // expect: 2704 bytes
+  }
+  print(read(fits, maxDepth: 100)) // expect: line 1, column 801: this is nested too deeply
+  let snake = json.format(casing: .SnakeCase)
+  print("${snake.decode<Deep>(over).isErr()} ${snake.decode<Deep>(over, maxDepth: 200).isOk()}") // expect: true true
+  // Writing is limited too, to 1000 levels, so a value nested deeper panics rather than running a task out of stack.
+  scope s {
+    s.spawn(() => print("${json.encode(chain(1000)).length}")) // expect: 9004
+    s.spawn(() => print(debug(catchPanic(() => json.encode(chain(1001)).length)))) // expect: Err("this is nested more than 1000 deep, which is too deep to write as JSON")
+    s.spawn(() => print(debug(catchPanic(() => snake.encode(chain(100000)).length)))) // expect: Err("this is nested more than 1000 deep, which is too deep to write as JSON")
+    s.spawn(() => print(debug(catchPanic(() => json.encode([[[chain(998)]]]).length)))) // expect: Err("this is nested more than 1000 deep, which is too deep to write as JSON")
+  }
+  // and a writer that panicked can be followed by one that doesn't.
+  print(json.encode([chain(2)])) // expect: [{"next":{"next":null}}]
+}

@@ -1,0 +1,4 @@
+<!-- wrong: duration: a space inside -->
+<root>
+  <duration>P 1D</duration>
+</root>

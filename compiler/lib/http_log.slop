@@ -1,0 +1,13 @@
+// What's different about `http` in a program that imports `log`. It goes on the end of `http.slop`, where a repeated definition replaces the earlier one. A program without
+// `log` has none of it and doesn't link `log`.
+import std/log
+
+// Logs a warning when a check starts failing and an info line when it passes again, to the logger `http.health`. Without `log`, `http` writes both to standard
+// error. The logger is made here, not in a `let`, so a server with no health route doesn't have it.
+fn healthChanged(pattern: string, name: string, failure: string?) {
+  if let why = failure {
+    log.Logger("http.health").warn("`${name}` on ${pattern} is failing: ${why}")
+  } else {
+    log.Logger("http.health").info("`${name}` on ${pattern} is passing again")
+  }
+}

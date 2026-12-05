@@ -1,0 +1,30 @@
+<root>
+  <max-occurs>0</max-occurs>
+  <max-occurs>5</max-occurs>
+  <max-occurs>  12 </max-occurs>
+  <max-occurs>unbounded</max-occurs>
+  <max-occurs> unbounded </max-occurs>
+  <max-occurs>99999999999999999999999</max-occurs>
+  <ranges>0</ranges>
+  <ranges>9</ranges>
+  <ranges>100</ranges>
+  <ranges>199</ranges>
+  <ranges>007</ranges>
+  <anonymous>2026-03-14</anonymous>
+  <anonymous>2026</anonymous>
+  <anonymous>unknown</anonymous>
+  <picked>1</picked>
+  <picked>unbounded</picked>
+  <shaped>7</shaped>
+  <shaped>unbounded</shaped>
+  <nested>5</nested>
+  <nested>unbounded</nested>
+  <nested>true</nested>
+  <nested>false</nested>
+  <nested>150</nested>
+  <members-in-list>1 100 9 199</members-in-list>
+  <members-in-list></members-in-list>
+  <string-first>anything at all</string-first>
+  <string-first>12</string-first>
+  <string-first></string-first>
+</root>

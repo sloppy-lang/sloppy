@@ -1,0 +1,46 @@
+// A document for a server with a format says what's on the wire: its properties, what's required, a query's names and a union's tag, as the format spells them, and a `Map`'s keys as they are.
+import std/http { HttpError }
+import std/json
+import std/openapi
+import std/collections { Map }
+
+let wire = json.format(casing: .SnakeCase, unionTag: "kind")
+
+type NewLine: Marshal = { productId: string, quantity: int }
+type NewOrder: Marshal = { shipTo: string, lines: List<NewLine>, giftWrap: bool = false, notesByLine: Map<string, string> }
+type Paging: Marshal = { pageSize: int? }
+type Status: Marshal =
+  | Placed { orderId: int }
+  | Shipped { orderId: int, trackingCode: string }
+
+type Refused: Marshal, HttpError =
+  | TooLate { shippedAt: string }
+  | NotYours
+fn Refused.status(self): http.Status { return .Forbidden }
+fn Refused.code(self) { return "refused" }
+
+fn compact(value: json.Value?): string { return json.write(value ?? .Null) }
+
+fn main(): Result<void> {
+  let api = http.api(format: wire)
+    .post<Body = NewOrder>("/orders", _ => Ok(Status.Placed { orderId: 1 }))
+    .get<Query = Paging>("/orders", req => {
+      if req.query.pageSize == Some(0) { return Err(Refused.NotYours) }
+      return Ok(Status.Shipped { orderId: 1, trackingCode: "x" })
+    })
+    .delete("/orders/1", _ => {
+      if true { return Err(Refused.TooLate { shippedAt: "today" }) }
+      return Ok()
+    })
+  let docs = try json.parse(openapi.document(api, title: "Shop", version: "1")).context("the document")
+  let schemas = docs.get("components")?.get("schemas") ?? .Null
+  print((schemas.get("NewOrder")?.get("properties")?.fields() ?? Map.empty()).keys().join(", ")) // expect: ship_to, lines, gift_wrap, notes_by_line
+  print(compact(schemas.get("NewOrder")?.get("required"))) // expect: ["ship_to","lines","notes_by_line"]
+  print(compact(schemas.get("NewLine")?.get("required"))) // expect: ["product_id","quantity"]
+  print(compact(schemas.get("Status")?.get("oneOf")?.at(1))) // expect: {"$ref":"#/components/schemas/Status.Shipped"}
+  print(compact(schemas.get("Status")?.get("discriminator")?.get("propertyName"))) // expect: "kind"
+  print(compact(schemas.get("Status.Shipped"))) // expect: {"type":"object","properties":{"kind":{"const":"Shipped"},"order_id":{"type":"integer","format":"int64"},"tracking_code":{"type":"string"}},"required":["kind","order_id","tracking_code"]}
+  print(compact(docs.get("paths")?.get("/orders")?.get("get")?.get("parameters")?.at(0)?.get("name"))) // expect: "page_size"
+  print(compact(schemas.get("RefusedTooLateProblem")?.get("allOf")?.at(1)?.get("properties"))) // expect: {"status":{"const":403},"code":{"const":"refused"},"kind":{"const":"TooLate"},"shipped_at":{"type":"string"}}
+  return Ok()
+}

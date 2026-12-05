@@ -1,0 +1,265 @@
+// `Connection.split`: a connection's two halves, read and written by different tasks, with the server as a task of the same program.
+import std/net
+import std/resilience { withTimeout }
+import std/tasks { catchPanic, Cancel, Cancelled }
+
+fn line(result: Result<string?, Error>): string {
+  return match result {
+    Ok(Some(text)) => "[${text}]"
+    Ok(None) => "<end>"
+    Err(e) => "<${e.message()}>"
+  }
+}
+
+fn wrote(result: Result<void, Error>): string {
+  return match result {
+    Ok(_) => "written"
+    Err(e) => "<${e.message()}>"
+  }
+}
+
+// A listener's port, then what `serve` does with the one connection it gets.
+fn server(ports: Channel<int>, serve: fn(net.Connection)) {
+  let listener = net.listen("127.0.0.1", 0).expect("a free port")
+  ports.send(listener.port)
+  serve(listener.accept().expect("connected"))
+}
+
+// A connection to a server that does `serve`, split.
+fn halves(s: Scope, serve: fn(net.Connection)): (net.ReadHalf, net.WriteHalf) {
+  let ports: Channel<int> = Channel.bounded(1)
+  s.spawn(() => server(ports, serve))
+  return net.connect("127.0.0.1", ports.recv().expect("it says")).expect("connected").split()
+}
+
+fn echo(conn: net.Connection) {
+  while let Ok(Some(text)) = conn.readLine() { conn.write("${text}\n").expect("echoed") }
+  conn.close()
+}
+
+// Reads until the other end is done, says how much came, and then says one thing more.
+fn count(conn: net.Connection) {
+  var bytes = 0
+  while let Ok(Some(some)) = conn.read() { bytes += some.length }
+  let _ = conn.write("${bytes} bytes came\n")
+  conn.close()
+}
+
+fn silent(conn: net.Connection) {
+  let _ = conn.read()
+}
+
+// Keeps the connection open and reads nothing from it, until it's told the test is over.
+fn held(conn: net.Connection, done: Channel<bool>) {
+  let _ = done.recv()
+  conn.close()
+}
+
+fn main(): Result<void> {
+  // One task reads while this one writes.
+  scope s {
+    let (reader, writer) = halves(s, echo)
+    print("peers agree: ${reader.peer() == writer.peer() && reader.peer().startsWith("127.0.0.1:")}")
+    let heard: Channel<int> = Channel.bounded(1)
+    s.spawn(() => {
+      var sum = 0
+      while let Ok(Some(text)) = reader.readLine() { sum += text.toInt() ?? 0 }
+      heard.send(sum)
+    })
+    for i in 0..1000 { try writer.write("${i}\n") }
+    writer.close()
+    print("the reader heard ${heard.recv() ?? -1}")
+    print("writing after closing: ${wrote(writer.write("x"))}")
+  }
+
+  // Four tasks write, and each line arrives whole, though each is longer than the socket takes at once.
+  scope s {
+    let (reader, writer) = halves(s, echo)
+    let padding = "x".repeat(300000)
+    scope writers {
+      for k in 0..4 {
+        writers.spawn(() => {
+          for i in 0..5 { writer.write("${k}:${i}:${padding}\n").expect("written") }
+        })
+      }
+      var whole = 0
+      for _ in 0..20 {
+        let text = (try reader.readLine()) ?? ""
+        let parts = text.split(":")
+        if parts.length == 3 && parts[2] == padding { whole += 1 }
+      }
+      print("${whole} of 20 lines came back whole")
+    }
+    writer.closeBoth()
+  }
+
+  // The connection itself is spent, and can't be split again.
+  scope s {
+    let ports: Channel<int> = Channel.bounded(1)
+    s.spawn(() => server(ports, silent))
+    let conn = try net.connect("127.0.0.1", ports.recv().expect("it says"))
+    let (reader, writer) = conn.split()
+    print("the connection, after: ${line(conn.readLine())} ${wrote(conn.write("x"))}")
+    conn.close()
+    print("splitting twice: ${catchPanic(() => { let _ = conn.split() }).isErr()}")
+
+    // Two tasks reading one half is a mistake that's said.
+    let waiting: Channel<string> = Channel.bounded(1)
+    s.spawn(() => waiting.send(line(reader.readLine())))
+    sleep(Duration.millis(10))
+    match catchPanic(() => reader.readLine()) {
+      Ok(_) => print("two tasks read one half")
+      Err(e) => print(e.message().split(",")[0])
+    }
+    // Closing both from the writer stops the read that's waiting.
+    writer.closeBoth()
+    print("the waiting read: ${waiting.recv() ?? "nothing"}")
+    print("and the next: ${line(reader.readLine())}")
+    print("and a write: ${wrote(writer.write("x"))}")
+  }
+
+  // Closing the writing half tells the other end, and what it still says can be read.
+  scope s {
+    let (reader, writer) = halves(s, count)
+    try writer.write("12345")
+    writer.close()
+    writer.close()
+    print("after the writer closed: ${line(reader.readLine())} ${line(reader.readLine())}")
+  }
+
+  // Closing the reading half stops a read on another task, and the writing half goes on.
+  scope s {
+    let (reader, writer) = halves(s, echo)
+    let waiting: Channel<string> = Channel.bounded(1)
+    s.spawn(() => waiting.send(line(reader.readLine())))
+    sleep(Duration.millis(10))
+    reader.close()
+    print("the reader closed: ${waiting.recv() ?? "nothing"}, and writing: ${wrote(writer.write("still\n"))}")
+    writer.close()
+  }
+
+  // A half that nothing holds is closed, and the other end hears the writing half go.
+  scope s {
+    let said: Channel<string> = Channel.bounded(1)
+    let ports: Channel<int> = Channel.bounded(1)
+    s.spawn(() => server(ports, conn => said.send(line(conn.readLine()))))
+    let port = ports.recv().expect("it says")
+    let kept = {
+      let (reader, _) = (try net.connect("127.0.0.1", port)).split()
+      reader
+    }
+    print("the writer was dropped, and the other end saw: ${said.recv() ?? "nothing"}")
+    let _ = kept
+  }
+
+  // A read that runs out of time, or is stopped, keeps what it had taken in.
+  scope s {
+    let go: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => {
+      conn.write("abcd").expect("written")
+      let _ = go.recv()
+      conn.write("efghij\nhalf a li").expect("written")
+      let _ = go.recv()
+      conn.write("ne\n").expect("written")
+      let _ = conn.read()
+    })
+    reader.setTimeout(Duration.millis(20))
+    match reader.readExactly(10) {
+      Ok(_) => print("read what wasn't sent")
+      Err(e) => print("ten bytes, with four sent: ${e.message()}")
+    }
+    reader.setTimeout(None)
+    go.send(true)
+    print("and then: ${(try reader.readExactly(10)).toTextLossy()}")
+    print("the line's end: ${line(reader.readLine())}")
+    let stop = Cancel.new()
+    s.spawn(() => {
+      sleep(Duration.millis(20))
+      stop.cancel()
+    })
+    match stop.run(() => reader.readLine()) {
+      Ok(_) => print("read half a line as a whole one")
+      Err(_: Cancelled) => print("stopped half-way through a line")
+      Err(e: Error) => print(e.message())
+    }
+    go.send(true)
+    print("and then: ${line(reader.readLine())}")
+    match withTimeout(Duration.millis(20), () => reader.readLine()) {
+      Ok(_) => print("read what wasn't sent")
+      Err(_) => print("`withTimeout` can hold a half")
+    }
+    writer.closeBoth()
+  }
+
+  // A write the other end doesn't take runs out of time, and the half can't be used after part of it went.
+  scope s {
+    let done: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => held(conn, done))
+    writer.setTimeout(Duration.millis(30))
+    print("a write nobody reads: ${wrote(writer.write("x".repeat(8000000)))}")
+    print("and the next: ${wrote(writer.write("x"))}")
+    reader.closeBoth()
+    done.send(true)
+  }
+
+  // And one that's waiting is stopped by closing it from another task.
+  scope s {
+    let done: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => held(conn, done))
+    let waiting: Channel<string> = Channel.bounded(1)
+    s.spawn(() => waiting.send(wrote(writer.write("x".repeat(8000000)))))
+    sleep(Duration.millis(20))
+    reader.closeBoth()
+    print("a write that's closed under it: ${waiting.recv() ?? "nothing"}")
+    done.send(true)
+  }
+
+  // A half goes through a `Channel` to the task that will use it.
+  scope s {
+    let (reader, writer) = halves(s, echo)
+    let hand: Channel<net.WriteHalf> = Channel.bounded(1)
+    s.spawn(() => {
+      let mine = hand.recv().expect("handed over")
+      mine.write("handed over\n").expect("written")
+    })
+    hand.send(writer)
+    print("through a channel: ${line(reader.readLine())}")
+    reader.closeBoth()
+  }
+
+  // A connection that's closed gives halves that are.
+  scope s {
+    let ports: Channel<int> = Channel.bounded(1)
+    s.spawn(() => server(ports, silent))
+    let conn = try net.connect("127.0.0.1", ports.recv().expect("it says"))
+    conn.close()
+    let (reader, writer) = conn.split()
+    print("halves of a closed connection: ${line(reader.readLine())} ${wrote(writer.write("x"))}")
+  }
+  return Ok()
+}
+
+// expect: peers agree: true
+// expect: the reader heard 499500
+// expect: writing after closing: <this half of the connection is closed>
+// expect: 20 of 20 lines came back whole
+// expect: the connection, after: <this connection was split, and its halves read and write it now> <this connection was split, and its halves read and write it now>
+// expect: splitting twice: true
+// expect: two tasks are reading one `net.ReadHalf` at once
+// expect: the waiting read: <this half of the connection is closed>
+// expect: and the next: <this half of the connection is closed>
+// expect: and a write: <this half of the connection is closed>
+// expect: after the writer closed: [5 bytes came] <end>
+// expect: the reader closed: <this half of the connection is closed>, and writing: written
+// expect: the writer was dropped, and the other end saw: <end>
+// expect: ten bytes, with four sent: timed out
+// expect: and then: abcdefghij
+// expect: the line's end: []
+// expect: stopped half-way through a line
+// expect: and then: [half a line]
+// expect: `withTimeout` can hold a half
+// expect: a write nobody reads: <timed out>
+// expect: and the next: <an earlier write stopped part-way, so the other end can't tell where the next would start>
+// expect: a write that's closed under it: <this half of the connection is closed>
+// expect: through a channel: [handed over]
+// expect: halves of a closed connection: <this half of the connection is closed> <this half of the connection is closed>

@@ -1,0 +1,23 @@
+// `env.all()`: every variable, as `env.get` gives each. Run again as a child with only the variables `env -i` gives it, among them a name and a value that
+// aren't valid UTF-8, which it prints.
+import std/process
+import std/env
+import std/fs
+
+fn main(args: List<string>): Result<void> {
+  if args.first() == Some("child") {
+    for entry in env.all().entries().sortedBy(e => e.key) { print("${entry.key}=${entry.value}") }
+    return Ok()
+  }
+  let all = env.all()
+  print("agrees with get: ${all.entries().all(e => env.get(e.key) == Some(e.value))}") // expect: agrees with get: true
+  print("has PATH: ${all.get("PATH") == env.get("PATH") && all.has("PATH")}") // expect: has PATH: true
+
+  let self = try fs.realPath("/proc/self/exe")
+  let script = "exec env -i \"$(printf 'BAD\\377=1')\" \"$(printf 'VALUE=a\\377b')\" EMPTY= PLAIN=x \"$0\" child"
+  print(try process.text(["sh", "-c", script, self]))
+  // expect: EMPTY=
+  // expect: PLAIN=x
+  // expect: VALUE=a�b
+  return Ok()
+}

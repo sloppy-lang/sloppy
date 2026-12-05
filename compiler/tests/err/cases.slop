@@ -1,0 +1,168 @@
+// A `cases` table: where it goes, what its rows have to be, and what a cell has to fit.
+type Age(years: int) where self >= 0
+
+test "a row has a cell for each column" {
+  cases {
+    a | b
+    1 | 2 | 3 // error: this row has 3 cells, and the header has 2 columns
+    4 // error: this row has 1 cell, and the header has 2 columns
+    5 | 6
+  }
+  assert a == b
+}
+
+test "the bars go between cells" {
+  cases {
+    a | b
+    | 1 | 2 // error: a row doesn't start with `|`
+    3 | 4 | // error: a row doesn't end with `|`
+    5 | | 6 // error: there's no cell before this `|`
+    7 8 | 9 // error: expected `|` or the end of the row, but found `8`
+  }
+  assert a == b
+}
+
+test "a column is what its cells make it" {
+  cases {
+    a   | b
+    1   | 2 // related `1`: this row made it `int`
+    "x" | 4 // error: the column `a` holds `int`, but this is `string`
+    3   | None // related `None`: this row made it `int?`
+    4   | "s" // error `"s"`: the column `b` holds `int?`, but this is `string`
+  }
+  assert Some(a) == b
+}
+
+test "or what its header says" {
+  cases {
+    a: int | b: List<int> | age: Age
+    1      | []           | Age(1)
+    "x"    | [1]          | Age(2) // error: the column `a`: expected `int`, but this is `string`
+    3      | 2            | Age(3) // error: the column `b`: expected `List<int>`, but this is `int`
+    4      | []           | 4 // error: Write `Age(4)` to make one.
+  }
+  assert a == b.length && age.years > 0
+}
+
+test "a column nothing says the type of" {
+  cases {
+    a | b // error: can't infer what the column `b` holds, because no cell in it says
+    1 | None
+    2 | None
+  }
+  assert a == 1
+}
+
+test "it goes first" {
+  let x = 1
+  cases { // error: `cases` is the first thing in a test
+    a
+    1
+  }
+  assert a == x
+}
+
+fn outsideATest() {
+  cases { // error: `cases` is only for a `test`, as the first thing in it
+    a
+    1
+  }
+}
+
+test "there's one" {
+  cases {
+    a
+    1
+  }
+  cases { // error: a test has one `cases` table, and this is its second
+    b
+    1
+  }
+  assert a == 1
+}
+
+test "it has rows" {
+  cases {
+    a | b // error: this table has a header and no rows
+  }
+  assert a == b
+}
+
+test "and a header" {
+  cases { // error: this table is empty
+  }
+  assert 1 == 1
+}
+
+test "which is names" {
+  cases {
+    1 | 2 // error: the first row of a table names its columns, and this is a row of values
+    3 | 4
+  }
+  assert 1 == 1
+}
+
+test "with `|` between them" {
+  cases {
+    a, b // error: Columns are separated by `|`
+    1, 2
+  }
+  assert a == b
+}
+
+test "and no `|` around them" {
+  cases {
+    | a | b // error: the header doesn't start with `|`
+    1 | 2
+  }
+  assert a == b
+}
+
+test "every column has a name" {
+  cases {
+    a | _ // error: a column has a name, and `_` isn't one
+    1 | 2
+  }
+  assert a == 1
+}
+
+test "of its own" {
+  cases {
+    a | a // error: `a` is already declared in this block // related `a`: first declared here
+    1 | 2
+  }
+  assert a == 1
+}
+
+test "a cell is on one line" {
+  cases {
+    a | f
+    1 | (x: int) => { // error: a cell is on one line, as its row is
+      return x
+    }
+  }
+  assert f(a) == 1
+}
+
+test "and so is the end of a table" {
+  cases {
+    a | b
+    1 | 2 } // error: the `}` of a table is on a line of its own
+  assert a == b
+}
+
+test "there are at most eight columns" {
+  cases {
+    a | b | c | d | e | f | g | h | i // error: a table has at most 8 columns, and this has 9
+    1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
+  }
+  assert a + b + c + d + e + f + g + h == i
+}
+
+test "a `|` in a cell has parentheses" {
+  cases {
+    bits: u8 | want: u8
+    1 | 2    | 3 // error: this row has 3 cells, and the header has 2 columns
+  }
+  assert bits == want
+}

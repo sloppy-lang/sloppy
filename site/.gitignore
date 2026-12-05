@@ -1,0 +1,6 @@
+node_modules
+dist
+.astro
+.shots
+public/sloppy.wasm
+public/toolchain

@@ -1,0 +1,14 @@
+// Types with no place in XML, each of which has to stop the build at the call that makes its shape, in the library's own words. What depends on a
+// shape's settings is refused when it's made: see shape.slop. tests/xml/shape.sh checks what `sloppy check` says of this.
+import std/xml
+
+type Pair = { both: (int, int) }
+type Wide = { rows: List<List<int>> }
+type Fine = { name: string }
+
+fn main() {
+  let pair = xml.shape<Pair>()
+  let wide = xml.shape<Wide>()
+  let fine = xml.shape<Fine>()
+  print("${pair.toElement(Pair { both: (1, 2) })} ${wide.toElement(Wide { rows: [] })} ${fine.toElement(Fine { name: "a" })}")
+}

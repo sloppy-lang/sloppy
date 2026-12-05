@@ -1,0 +1,545 @@
+// The client half of tests/grpc: the packages `grpc.client` makes from the .proto files in cases/, put through their paces. The test
+// blocks are the wire itself, with no server: round trips of every shape a field can have, and bytes checked against protobuf's own
+// encoding. What `main` does is against the server server.slop writes, which it is told the port of. test.sh runs both, under the
+// sanitizers and again in --release.
+import std/binary
+import std/grpc
+import std/time
+import std/collections { Map }
+import std/tasks { Cancel }
+
+pub let billing = grpc.client("cases/billing.proto")
+pub let words = grpc.client("cases/keywords.proto")
+pub let shapes = grpc.client("cases/shapes.proto")
+
+fn listOf(bytes: Bytes): List<int> {
+  let out = MutList.empty<int>()
+  for at in 0..bytes.length { out.push(bytes.at(at)) }
+  return out.freeze()
+}
+
+test "every keyword-named field keeps its value under its other word" {
+  let everything = words.Everything {
+    function: 1,
+    kind: 2,
+    changeable: 3,
+    sealed: 4,
+    iface: 5,
+    public: 6,
+    imported: 7,
+    allow: 8,
+    variable: 9,
+    condition: 10,
+    otherwise: 11,
+    matcher: 12,
+    target: 13,
+    within: 14,
+    during: 15,
+    result: 16,
+    pause: 17,
+    resume: 18,
+    deferred: 19,
+    attempt: 20,
+    using: 21,
+    state: 22,
+    assertion: 23,
+    external: 24,
+    ifTrue: 25,
+    ifFalse: 26,
+  }
+  let back = words.Everything.decode(everything.encode()) else e { panic("didn't decode: ${e}") }
+  assert back == everything
+  assert listOf(words.Everything { kind: 2 }.encode()) == [16, 2]
+  assert listOf(words.Everything { ifFalse: 3 }.encode()) == [208, 1, 3]
+}
+
+test "a keyword whose other word is already a field gets Field after it" {
+  let crowded = shapes.Crowded { typeField: "t", kind: "k" }
+  assert listOf(crowded.encode()) == [10, 1, 116, 18, 1, 107]
+  assert shapes.Crowded.decode(crowded.encode()) == Ok(crowded)
+}
+
+test "bytes are protobuf's own, as its encoding guide writes them" {
+  assert listOf(shapes.Scalars { aInt32: 150 }.encode()) == [24, 150, 1]
+  assert listOf(shapes.Scalars { aString: "testing" }.encode()) == [114, 7, 116, 101, 115, 116, 105, 110, 103]
+  assert listOf(shapes.Repeateds { aInt32: [3, 270, 86942] }.encode()) == [26, 6, 3, 142, 2, 158, 167, 5]
+  assert listOf(shapes.Repeateds { unpacked: [1, 2] }.encode()) == [136, 1, 1, 136, 1, 2]
+  assert listOf(shapes.Scalars { aSint32: -2 }.encode()) == [56, 3]
+  assert listOf(shapes.Scalars { aInt32: -1 }.encode()) == [24, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1]
+  assert listOf(shapes.Scalars { aFixed32: 1 }.encode()) == [77, 1, 0, 0, 0]
+  assert listOf(shapes.Scalars { aSfixed32: -1 }.encode()) == [93, 255, 255, 255, 255]
+  assert listOf(shapes.Scalars { aBool: true }.encode()) == [104, 1]
+  assert listOf(shapes.Scalars { colour: shapes.Colour.GREEN }.encode()) == [128, 1, 2]
+  assert listOf(shapes.Scalars {}.encode()) == []
+  // A wrapper's own field is implicit, so a zero in it isn't written, as grpc-go and protoc's code write it.
+  assert listOf(shapes.WellKnown { aInt32: Some(0) }.encode()) == [58, 0]
+  assert listOf(shapes.WellKnown { aInt32: Some(5) }.encode()) == [58, 2, 8, 5]
+  assert listOf(shapes.WellKnown { aString: Some(""), aBool: Some(false), aDouble: Some(0.0) }.encode()) == [26, 0, 74, 0, 82, 0]
+  assert listOf(shapes.WellKnown { span: Some(Duration.millis(-1500)) }.encode()) == [18, 22, 8, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1, 16, 128, 182, 202, 145, 254, 255, 255, 255, 255, 1]
+  assert listOf(shapes.Optionals { aInt32: Some(0) }.encode()) == [24, 0]
+}
+
+test "every scalar keeps its value, at the ends of its range" {
+  cases {
+    a: shapes.Scalars
+    shapes.Scalars { aDouble: -1.5, aFloat: 0.25, aInt32: -2147483648, aInt64: -9223372036854775808, aUint32: 4294967295, aUint64: 9223372036854775807 }
+    shapes.Scalars { aSint32: -2147483648, aSint64: -9223372036854775808, aFixed32: 4294967295, aFixed64: 9223372036854775807, aSfixed32: -2147483648, aSfixed64: -9223372036854775808 }
+    shapes.Scalars { aInt32: 2147483647, aSint32: 2147483647, aSint64: 9223372036854775807, aSfixed32: 2147483647, aSfixed64: 9223372036854775807 }
+    shapes.Scalars { aBool: true, aString: "blåbær ✓", aBytes: Bytes.of([0, 255, 10]).expect("bytes"), colour: shapes.Colour.Unrecognized(-5) }
+  }
+  assert shapes.Scalars.decode(a.encode()) == Ok(a)
+}
+
+test "a negative zero is written, as protobuf compares a float's bits" {
+  let back = shapes.Scalars.decode(shapes.Scalars { aDouble: -0.0, aFloat: -0.0 }.encode()) else e { panic("${e}") }
+  assert back.aDouble.bits() == (-0.0).bits()
+  assert back.aFloat.bits32() == (-0.0).bits32()
+}
+
+test "an optional field set to its zero value says so, and an unset one stays unset" {
+  let zeros = shapes.Optionals {
+    aDouble: Some(0.0),
+    aFloat: Some(0.0),
+    aInt32: Some(0),
+    aInt64: Some(0),
+    aUint32: Some(0),
+    aUint64: Some(0),
+    aSint32: Some(0),
+    aSint64: Some(0),
+    aFixed32: Some(0),
+    aFixed64: Some(0),
+    aSfixed32: Some(0),
+    aSfixed64: Some(0),
+    aBool: Some(false),
+    aString: Some(""),
+    aBytes: Some(Bytes("")),
+    colour: Some(shapes.Colour.COLOUR_UNSET),
+  }
+  assert shapes.Optionals.decode(zeros.encode()) == Ok(zeros)
+  assert shapes.Optionals.decode(shapes.Optionals {}.encode()) == Ok(shapes.Optionals {})
+}
+
+test "repeated fields keep their order, packed or not, and read either way" {
+  let when = time.Instant.fromEpochSeconds(-86400).add(Duration.nanos(5))
+  let all = shapes.Repeateds {
+    aDouble: [1.5, -2.0],
+    aFloat: [0.5],
+    aInt32: [-1, 0, 1],
+    aInt64: [-9223372036854775808],
+    aUint32: [4294967295],
+    aUint64: [0, 9223372036854775807],
+    aSint32: [-3, 3],
+    aSint64: [-9223372036854775808],
+    aFixed32: [7],
+    aFixed64: [8],
+    aSfixed32: [-9],
+    aSfixed64: [-10],
+    aBool: [true, false, true],
+    aString: ["a", "", "c"],
+    aBytes: [Bytes("x"), Bytes("")],
+    colour: [shapes.Colour.RED, shapes.Colour.Unrecognized(77)],
+    unpacked: [1, 2, 3],
+    scalars: [shapes.Scalars { aInt32: 1 }, shapes.Scalars {}],
+    instants: [when, time.Instant.fromEpochNanos(0)],
+    spans: [Duration.millis(-1500), Duration.nanos(0)],
+    flags: [false, true],
+  }
+  assert shapes.Repeateds.decode(all.encode()) == Ok(all)
+  // An unpacked encoding of a packed field, and a packed one of an unpacked field, both read the same.
+  let w = binary.writer()
+  for n in [4, 5] {
+    w.uvarint(24)
+    w.uvarint(n)
+  }
+  w.uvarint(138)
+  w.uvarint(2)
+  w.uvarint(6)
+  w.uvarint(7)
+  let back = shapes.Repeateds.decode(w.finish()) else e { panic("${e}") }
+  assert back.aInt32 == [4, 5]
+  assert back.unpacked == [6, 7]
+}
+
+test "a timestamp, a duration and the wrappers keep their values, zero ones too" {
+  let full = shapes.WellKnown {
+    instant: Some(time.Instant.fromEpochSeconds(-1).add(Duration.nanos(999999999))),
+    span: Some(Duration.millis(-1500)),
+    aDouble: Some(0.0),
+    aFloat: Some(-1.25),
+    aInt64: Some(-9223372036854775808),
+    aUint64: Some(9223372036854775807),
+    aInt32: Some(0),
+    aUint32: Some(4294967295),
+    aBool: Some(false),
+    aString: Some(""),
+    aBytes: Some(Bytes("b")),
+  }
+  assert shapes.WellKnown.decode(full.encode()) == Ok(full)
+  assert shapes.WellKnown.decode(shapes.WellKnown {}.encode()) == Ok(shapes.WellKnown {})
+}
+
+test "maps keep every kind of value, and an entry without one has its zero" {
+  let maps = shapes.Maps {
+    names: Map.empty<string, string>().put("a", "b").put("", ""),
+    weights: Map.empty<int, float>().put(-1, 0.5),
+    blobs: Map.empty<bool, Bytes>().put(true, Bytes("t")).put(false, Bytes("")),
+    colours: Map.empty<int, shapes.Colour>().put(9223372036854775807, shapes.Colour.GREEN),
+    nested: Map.empty<string, shapes.Scalars>().put("n", shapes.Scalars { aInt64: 3 }),
+    mixed: Map.empty<int, int>().put(-7, 4294967295),
+  }
+  assert shapes.Maps.decode(maps.encode()) == Ok(maps)
+  let w = binary.writer()
+  w.uvarint(42)
+  w.uvarint(3)
+  w.uvarint(10)
+  w.uvarint(1)
+  w.text("k")
+  let back = shapes.Maps.decode(w.finish()) else e { panic("${e}") }
+  assert back.nested.get("k") == Some(shapes.Scalars {})
+}
+
+test "each member of a oneof is its own variant, and the last one read wins" {
+  cases {
+    choice: shapes.PickChoice
+    shapes.PickChoice.ADouble(0.0)
+    shapes.PickChoice.ABool(false)
+    shapes.PickChoice.AString("")
+    shapes.PickChoice.ABytes(Bytes("z"))
+    shapes.PickChoice.Colour(shapes.Colour.COLOUR_UNSET)
+    shapes.PickChoice.Scalars(shapes.Scalars {})
+    shapes.PickChoice.ASint32(-1)
+    shapes.PickChoice.Instant(time.Instant.fromEpochSeconds(1700000000))
+    shapes.PickChoice.Span(Duration.seconds(-3))
+  }
+  let pick = shapes.Pick { choice: Some(choice) }
+  assert shapes.Pick.decode(pick.encode()) == Ok(pick)
+  let both = Bytes.join([shapes.Pick { choice: Some(shapes.PickChoice.AString("first")) }.encode(), shapes.Pick { choice: Some(shapes.PickChoice.ASint32(2)) }.encode()])
+  assert shapes.Pick.decode(both) == Ok(shapes.Pick { choice: Some(shapes.PickChoice.ASint32(2)) })
+  let other = shapes.OtherPick { choice: Some(shapes.OtherPickChoice.Number(5)) }
+  assert shapes.OtherPick.decode(other.encode()) == Ok(other)
+}
+
+test "a message that holds itself, and one named as what its code calls its own things" {
+  let tree = shapes.Tree {
+    label: "root",
+    children: [shapes.Tree { label: "a" }, shapes.Tree { label: "b", parent: Some(shapes.Tree { label: "up" }) }],
+    named: Map.empty<string, shapes.Tree>().put("c", shapes.Tree { label: "c" }),
+  }
+  assert shapes.Tree.decode(tree.encode()) == Ok(tree)
+  let clash = shapes.Clash {
+    f: 1,
+    w: 2,
+    number: 3,
+    wire: 4,
+    len: 5,
+    part: Bytes("p"),
+    inner: 7,
+    seconds: 8,
+    nanos: 9,
+    key: "k",
+    value: "v",
+    entry: 12,
+    bytes: Bytes("b"),
+    grpc: 14,
+    binary: 15,
+    time: 16,
+    self: 17,
+    when: Some(time.Instant.fromEpochSeconds(5)),
+    table: Map.empty<string, int>().put("t", 19),
+    encode: 20,
+    decode: 21,
+  }
+  assert shapes.Clash.decode(clash.encode()) == Ok(clash)
+  assert shapes.Nothing.decode(shapes.Nothing {}.encode()) == Ok(shapes.Nothing {})
+  assert shapes.Empty.decode(Bytes("")) == Ok(shapes.Empty {})
+}
+
+test "enum values sharing a number read as the first, and a number the file doesn't name survives" {
+  assert shapes.Colour.CRIMSON.number() == 1
+  assert shapes.Colour.of(1) == shapes.Colour.RED
+  let kept = billing.Invoice { id: 1, kind: billing.Kind.Unrecognized(99) }
+  let back = billing.Invoice.decode(kept.encode()) else e { panic("didn't decode: ${e}") }
+  assert back.kind == billing.Kind.Unrecognized(99)
+  assert billing.Kind.of(1) == billing.Kind.CARD
+  assert words.lower.Ok.number() == 0
+  assert words.lower.of(1) == words.lower.No
+}
+
+test "a whole invoice goes over the wire" {
+  let when = time.Instant.fromEpochSeconds(1700000000).add(Duration.nanos(123456789))
+  let full = billing.Invoice {
+    id: 3,
+    who: "Ada",
+    createdAt: Some(when),
+    grace: Some(Duration.millis(1500)),
+    note: Some("thank you"),
+    totals: Map.empty<string, int>().put("net", 500).put("vat", 100),
+    payment: Some(billing.InvoicePayment.Iban("GB29")),
+    lines: [billing.Line { description: "rope", cents: 125, discount: -7, quantities: [1, 2] }],
+  }
+  assert billing.Invoice.decode(full.encode()) == Ok(full)
+}
+
+test "an int32 read from a longer varint keeps its low 32 bits, as protobuf does" {
+  let w = binary.writer()
+  w.uvarint(24)
+  w.uvarint(4294967297)
+  w.uvarint(40)
+  w.uvarint(-1)
+  let back = shapes.Scalars.decode(w.finish()) else e { panic("${e}") }
+  assert back.aInt32 == 1
+  assert back.aUint32 == 4294967295
+}
+
+test "fields a later schema added are skipped, in any wire shape" {
+  let w = binary.writer()
+  w.uvarint(8)
+  w.uvarint(9)
+  w.uvarint(106)
+  w.uvarint(2)
+  w.text("um")
+  w.uvarint(113)
+  w.i64le(7)
+  w.uvarint(117)
+  w.u32le(7)
+  w.uvarint(163)
+  w.uvarint(8)
+  w.uvarint(5)
+  w.uvarint(164)
+  let back = billing.GetInvoiceRequest.decode(w.finish()) else e { panic("didn't decode: ${e}") }
+  assert back.id == 9
+}
+
+test "what doesn't fit is an error, not a panic" {
+  cases {
+    raw: List<int>
+    [48, 255, 255, 255, 255, 255, 255, 255, 255, 255, 1]
+    [81, 255, 255, 255, 255, 255, 255, 255, 255]
+    [98]
+    [114, 5, 97]
+    [0]
+    [7]
+    [12]
+  }
+  assert shapes.Scalars.decode(Bytes.of(raw).expect("bytes")).isErr()
+}
+
+test "a timestamp or duration past what an int of nanoseconds holds is an error" {
+  cases {
+    raw: List<int>
+    [10, 10, 8, 128, 128, 128, 128, 128, 128, 128, 128, 1]
+    [18, 8, 8, 1, 16, 128, 148, 235, 220, 3]
+    [18, 10, 8, 128, 128, 128, 128, 128, 128, 128, 128, 1]
+  }
+  assert shapes.WellKnown.decode(Bytes.of(raw).expect("bytes")).isErr()
+}
+
+test "a broken message is an error, not a panic" {
+  assert billing.Invoice.decode(Bytes("garbage that isn't protobuf at all")).isErr()
+  let w = binary.writer()
+  w.uvarint(34)
+  w.uvarint(7)
+  w.uvarint(8)
+  w.uvarint(9999999999)
+  assert billing.Invoice.decode(w.finish()).isErr()
+}
+
+test "a failure says its status and what the server said" {
+  assert "${grpc.Failed { status: .NotFound, message: "no invoice 7" }}" == "not found: no invoice 7"
+  assert "${grpc.Failed { status: .Unrecognized(42), message: "" }}" == "status 42"
+  assert grpc.Status.fromCode(5) == .NotFound
+  assert grpc.Status.Unauthenticated.code() == 16
+}
+
+// The best of three, in nanoseconds, for a request of `n` empty messages that comes as one piece.
+test fn emptyMessages(n: int): int {
+  let frames = MutList.empty<Bytes>()
+  for _ in 0..n { frames.push(Bytes.new([0, 0, 0, 0, 0])) }
+  let piece = Bytes.join(frames.freeze())
+  var best = 0
+  for i in 0..3 {
+    let started = time.Now.instant()
+    assert grpc.messagesIn([piece]) == Ok(n)
+    let took = time.Now.instant().since(started).totalNanos()
+    if i == 0 || took < best { best = took }
+  }
+  return best
+}
+
+test "messages are taken from a piece without copying what's left of it" {
+  // Eight times the messages take about eight times as long, where copying the rest of the piece for each took sixty-four.
+  assert emptyMessages(32000) < emptyMessages(4000) * 24
+  assert grpc.messagesIn([Bytes.new([0, 0, 0, 0, 1, 7, 0]), Bytes.new([0, 0, 0, 2, 8]), Bytes.new([9, 0, 0, 0, 0, 0])]) == Ok(3)
+  assert grpc.messagesIn([Bytes.new([0, 0, 0, 0, 2, 7])]).isErr()
+}
+
+// The failure a call gave, or a panic if it didn't fail.
+fn failed<T, E>(call: Result<T, E>): E {
+  return match call {
+    Err(f) => f
+    Ok(_) => panic("the call should have failed"),
+  }
+}
+
+// A `grpc-timeout` in nanoseconds, as gRPC writes it.
+fn nanosOf(timeout: string): int {
+  if timeout.isEmpty() { return -1 }
+  let digits = timeout.slice(0, to: timeout.length - 1).toInt() ?? -1
+  return match timeout.slice(timeout.length - 1) {
+    "H" => digits * 3600000000000
+    "M" => digits * 60000000000
+    "S" => digits * 1000000000
+    "m" => digits * 1000000
+    "u" => digits * 1000
+    "n" => digits
+    _ => -1
+  }
+}
+
+// What the function writing a request can fail with, of its own.
+type GaveUp = { after: int }
+
+fn main(args: List<string>): Result<void, Error | grpc.Failed> {
+  let port = args.get(0)?.toInt() ?? 0
+  let conn = grpc.connect("http://127.0.0.1:${port}", timeout: Duration.seconds(20))
+  let api = billing.BillingService { conn }
+  let wordsApi = words.Words { conn }
+
+  // A unary call's answer, with no deadline, which sends no grpc-timeout.
+  let invoice = try api.getInvoice(billing.GetInvoiceRequest { id: 7 })
+  assert invoice.id == 7
+  assert invoice.who == "Ada"
+  assert invoice.kind == billing.Kind.CARD
+  assert invoice.sawTimeout == ""
+
+  // Metadata on every call, its names sent in lower case.
+  let named = try (api with { metadata: [("X-Who", "Grace")] }).getInvoice(billing.GetInvoiceRequest { id: 1 })
+  assert named.who == "Grace"
+
+  // A call's deadline goes to the server as grpc-timeout: what was left of it, rounded up.
+  let timed = try api.getInvoice(billing.GetInvoiceRequest { id: 8 }, cancel: Cancel.after(Duration.millis(250)))
+  let left = nanosOf(timed.sawTimeout)
+  assert left > 100000000 && left <= 250000000
+
+  // The status in the trailers, with metadata there too.
+  let fromTrailers = failed(api.fail(billing.FailRequest { status: 3, message: "no invoice 7", where: "trailers" }))
+  assert fromTrailers.status == .InvalidArgument
+  assert fromTrailers.message == "no invoice 7"
+  assert fromTrailers.trailers.any(m => m[0] == "x-trailer-meta" && m[1] == "secret")
+
+  // The status in the head, as a reply that is only trailers.
+  let fromHead = failed(api.fail(billing.FailRequest { status: 5, message: "no invoice 9", where: "head" }))
+  assert fromHead.status == .NotFound
+  assert fromHead.message == "no invoice 9"
+  assert fromHead.headers.any(m => m[0] == "x-head-meta" && m[1] == "here")
+
+  // A grpc-message's escapes undone a byte at a time, with a stray % kept.
+  let escaped = failed(api.fail(billing.FailRequest { status: 2, message: "caf%C3%A9 50% %zz", where: "raw" }))
+  assert escaped.message == "café 50% %zz"
+
+  // An HTTP status that isn't 2xx, which gRPC maps when there's no grpc-status at all.
+  assert failed(api.fail(billing.FailRequest { where: "http" })).status == .Unimplemented
+
+  // A 2xx that isn't gRPC.
+  let fromContent = failed(api.fail(billing.FailRequest { where: "content" }))
+  assert fromContent.status == .Internal
+  assert fromContent.message.contains("content-type")
+
+  // A status the codes don't name, kept as it is, and one that isn't a number.
+  assert failed(api.fail(billing.FailRequest { status: 42, where: "unknown" })).status == .Unrecognized(42)
+  let malformed = failed(api.fail(billing.FailRequest { where: "malformed" }))
+  assert malformed.status == .Unknown
+  assert malformed.message.contains("isn't a number")
+
+  // Replies that aren't one message: compressed, none, two, cut short, too big for maxMessage, and with no status at all.
+  for (where, status, says) in [
+    ("compressed", grpc.Status.Internal, "compressed"),
+    ("empty", grpc.Status.Unimplemented, "no reply"),
+    ("twice", grpc.Status.Unimplemented, "more than one"),
+    ("cut", grpc.Status.Internal, "part way"),
+    ("huge", grpc.Status.ResourceExhausted, "maxMessage"),
+    ("gone", grpc.Status.Internal, "without a grpc-status"),
+  ] {
+    let wrong = failed(api.fail(billing.FailRequest { where }))
+    assert wrong.status == status
+    assert wrong.message.contains(says)
+  }
+
+  // A call that runs out of time, by its own deadline and by the connection's timeout.
+  assert failed(api.slow(billing.SlowRequest { ms: 3000 }, cancel: Cancel.after(Duration.millis(150)))).status == .DeadlineExceeded
+  let impatient = billing.BillingService { conn: grpc.connect("http://127.0.0.1:${port}", timeout: Duration.millis(200)) }
+  let backstop = failed(impatient.slow(billing.SlowRequest { ms: 2000 }))
+  assert backstop.status == .DeadlineExceeded
+  assert backstop.cause is Some(_)
+
+  // A call that was cancelled, which stops before it starts.
+  let already = Cancel.new()
+  already.cancel()
+  assert failed(api.slow(billing.SlowRequest { ms: 3000 }, cancel: already)).status == .Cancelled
+
+  // A call that never gets there.
+  let nowhere = billing.BillingService { conn: grpc.connect("http://127.0.0.1:1", timeout: Duration.seconds(2), connectTimeout: Duration.seconds(1)) }
+  let refused = failed(nowhere.getInvoice(billing.GetInvoiceRequest { id: 1 }))
+  assert refused.status == .Unavailable
+  assert refused.cause is Some(_)
+
+  // A stream to read, with metadata in the head and in the trailers.
+  let watch = try api.watch(billing.WatchRequest { count: 4 })
+  assert watch.headers().any(m => m[0] == "x-stream-head" && m[1] == "watching")
+  var seen: List<int> = []
+  while let reply = try watch.next() { seen = seen.add(reply.n) }
+  assert seen == [1, 2, 3, 4]
+  assert watch.trailers().any(m => m[0] == "x-stream-trailer" && m[1] == "done")
+
+  // A stream of no replies, whose head is only trailers that say OK.
+  let none = try api.watch(billing.WatchRequest { count: 0 })
+  assert (try none.next()) == None
+
+  // A stream that ends with a failure after its messages: each message, then the failure.
+  let failing = try api.watch(billing.WatchRequest { count: -2 })
+  assert (try failing.next())?.n == Some(1)
+  assert (try failing.next())?.n == Some(2)
+  let ended = failed(failing.next())
+  assert ended.status == .FailedPrecondition
+  assert ended.trailers.any(m => m[0] == "grpc-status")
+
+  // A stream cancelled part way through gives no more, even what has already arrived.
+  let stop = Cancel.new()
+  let stopped = try api.watch(billing.WatchRequest { count: 3 }, cancel: stop)
+  assert (try stopped.next())?.n == Some(1)
+  stop.cancel()
+  assert failed(stopped.next()).status == .Cancelled
+
+  // A stream to write, closed when the writing is done, and its one reply.
+  let summary = try api.collect(out => {
+    for n in 1..=5 { out.send(billing.Chunk { n }) }
+    return Ok()
+  })
+  assert summary.count == 5
+
+  // The writing's own error is the call's, as it was.
+  let gaveUp = api.collect<GaveUp>(out => {
+    out.send(billing.Chunk { n: 1 })
+    return Err(GaveUp { after: 1 })
+  })
+  assert match gaveUp {
+    Err(why: GaveUp) => why.after == 1
+    _ => false
+  }
+
+  // Both ways: write the notes, then read every one of them back.
+  let replies = try api.chat(out => {
+    for n in 1..=3 { out.send(billing.Note { text: "note ${n}" }) }
+    return Ok()
+  })
+  var echoed: List<string> = []
+  while let note = try replies.next() { echoed = echoed.add(note.text) }
+  assert echoed == ["note 1", "note 2", "note 3"]
+
+  // Rpcs named as keywords, called as methods under their other words, with the fields under theirs.
+  assert (try wordsApi.matcher(words.Everything { kind: 5 })).matcher == 5
+  assert (try wordsApi.allow(words.Everything { allow: 8 })).allow == 8
+
+  print("grpc: every call answered as it should")
+  return Ok()
+}

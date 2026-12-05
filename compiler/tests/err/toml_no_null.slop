@@ -1,0 +1,31 @@
+// TOML has no null, so what would need one to be written is refused where it's given to `toml`, rather than panicking or dropping a clear.
+import std/toml
+import std/format { FieldChange }
+
+type User = { name: string, nickname: string?, home: Home? }
+type Home = { city: string, street: string? }
+type Clears = changes User { nickname }
+type Sets = changes User { name }
+type Moves = changes User { home { city } }
+type Wrap = { v: List<int?> }
+type Deeper = { rows: List<Wrap> }
+type Pair = { pair: (int, string?) }
+type Fine = { tags: List<string>, note: string?, homes: List<Home> }
+type Shape =
+  | Dot
+  | Line { points: List<int?> }
+type Held = { shape: Shape }
+
+fn main() {
+  let clears = Clears { nickname: FieldChange.Keep }
+  print(toml.encode(clears)) // error: toml.encode<Clears>: `nickname` is `FieldChange<string?>`, which can clear it with `Set(None)`, and TOML has no null to say that
+  print(debug(toml.decode<Clears>("").isOk())) // error: toml.decode<Clears>: `nickname` is `FieldChange<string?>`
+  print(toml.encode(Moves { home: .Keep })) // error: toml.encode<Moves>: `home` is `NestedChange<MovesHome>`, which can `Clear` it, and TOML has no null to say that
+  print(toml.encode(Wrap { v: [Some(1), None] })) // error: toml.encode<Wrap>: `v` is `List<int?>`, which can hold a `None`, and a list in TOML can't, as it has no null
+  print(debug(toml.decode<Deeper>("").isOk())) // error: toml.decode<Deeper>: `rows.v` is `List<int?>`
+  print(debug(toml.decode<Pair>("").isOk())) // error: `pair` is `(int, string?)`, which can hold a `None`
+  print(debug(toml.decode<Held>("").isOk())) // error: toml.decode<Held>: `shape.Line.points` is `List<int?>`
+  // What has no `None` in a list and clears nothing is fine.
+  print(toml.encode(Sets { name: .Set("ann") }))
+  print(toml.encode(Fine { tags: [], note: None, homes: [] }))
+}

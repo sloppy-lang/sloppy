@@ -1,0 +1,4 @@
+<!-- wrong: the book has no isbn, which its own type requires, though the head it stands in for has none -->
+<cart>
+  <book><name>A book</name></book>
+</cart>

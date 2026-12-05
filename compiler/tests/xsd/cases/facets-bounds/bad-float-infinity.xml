@@ -1,0 +1,4 @@
+<!-- wrong: float: INF is above 1e10 -->
+<root>
+  <float>INF</float>
+</root>

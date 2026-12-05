@@ -1,0 +1,76 @@
+// `SharedMap`: a map any core can change in place.
+import std/collections { SharedMap }
+import std/tasks { catchPanic }
+
+type Entry2 = { name: string, hits: int }
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn main() {
+  // On one thread it's an ordinary map.
+  let small: SharedMap<string, int> = SharedMap.empty()
+  small.put("a", 1)
+  small.put("b", 2)
+  small.put("a", 3)
+  print("${small.get("a") ?? 0} ${small.get("nope") ?? -1} ${small.has("b")} ${small.count()}")
+  print("${small.remove("b") ?? 0} ${small.has("b")} ${small.count()}")
+
+  // Nothing's lost, whichever core writes it.
+  let hits: SharedMap<string, int> = SharedMap.empty()
+  let _ = numbers(20000).parallelMap(n => {
+    hits.update("key${n % 100}", was => (was ?? 0) + 1)
+    return n
+  })
+  print("${hits.count()} ${hits.toMap().values().fold(0, (a, b) => a + b)} ${hits.get("key7") ?? 0}")
+
+  // What's put in is made there, and read on another core while it's being written.
+  let rows: SharedMap<int, Entry2> = SharedMap.empty()
+  let _ = numbers(4000).parallelMap(n => {
+    rows.put(n % 500, Entry2 { name: "row ${n % 500}", hits: n })
+    let seen = rows.get((n + 1) % 500)
+    return seen?.name.length ?? 0
+  })
+  print("${rows.count()} ${rows.get(3)?.name ?? "missing"}")
+
+  // Taken out again, on any core.
+  let _ = numbers(500).parallelMap(n => rows.remove(n)?.hits ?? 0)
+  print("${rows.count()}")
+
+  // What's there from before it crossed can be used by what it crossed to, and an `update` that fails lets go.
+  let early: SharedMap<string, string> = SharedMap.empty()
+  early.put("here", "made before")
+  print("${[1].parallelMap(n => early.get("here") ?? "nothing")}")
+  print("waiting in one: ${catchPanic(() => early.update("here", was => {
+    sleep(Duration.millis(1))
+    return was ?? ""
+  })).isErr()}")
+  early.put("after", "still works")
+  print(early.get("after") ?? "nothing")
+  // Changing the key being updated from inside would lose one change, so it panics and puts back what was there. Another key is fine.
+  let same = SharedMap.empty<string, int>()
+  same.put("k", 1)
+  let lost = catchPanic(() => same.update("k", v => {
+    same.put("k", 1000)
+    same.put("other", 2)
+    return (v ?? 0) + 1
+  }))
+  same.update("k", v => {
+    same.put("third", 3)
+    return (v ?? 0) + 10
+  })
+  print("${lost.isErr()} ${same.get("k") ?? -1} ${same.get("other") ?? -1} ${same.get("third") ?? -1}")
+}
+
+// expect: 3 -1 true 2
+// expect: 2 false 1
+// expect: 100 20000 200
+// expect: 500 row 3
+// expect: 0
+// expect: ["made before"]
+// expect: waiting in one: true
+// expect: still works
+// expect: true 11 2 3

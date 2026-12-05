@@ -1,0 +1,4 @@
+<!-- wrong: color: a space before red, and a string is compared with its whitespace -->
+<root xmlns:x="urn:example:a">
+  <color> red</color>
+</root>

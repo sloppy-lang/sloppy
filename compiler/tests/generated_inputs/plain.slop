@@ -1,0 +1,9 @@
+// A `sim test` that writes its values out, which has none of what `any` needs.
+import std/json
+
+type Line = { sku: string, quantity: int }
+
+sim test "a line survives JSON" {
+  let line = Line { sku: "a-1", quantity: 2 }
+  assert json.decode<Line>(json.encode(line)) == Ok(line)
+}

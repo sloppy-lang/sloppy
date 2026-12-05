@@ -1,0 +1,79 @@
+// What a document can read from a rule, which can be looser than the rule and never tighter, and what's said about `time`'s moments.
+import std/http
+import std/json
+import std/openapi
+import std/time { Instant, ZonedDateTime }
+
+let MAX = 10
+
+fn checkDigit(digits: string): bool { return !digits.isEmpty() }
+
+type Month(int) where self >= 1 && self <= 12
+type Small(int) where self < MAX
+type Even(int) where self % 2 == 0
+type Odd(int) where self % 2 == 1
+type OutOfBand(int) where self < 0 || self > 10
+type HalfRead(int) where self < 0 || self * self > 100
+type Partly(int) where (self > 0 && self * 2 < 9) || self < -5
+type Sku(string) where self.value.startsWith("SKU-") && self.value.endsWith(".v1") && self.value.length <= 20
+type Dollars(string) where self.value.contains("\${a}")
+type Password(string) where self.value.length >= 8
+type Gln(string) where self.value.isDigits() && self.value.length == 13 && checkDigit(self) else Invalid("bad_gln", "has to be a valid GLN")
+type Gtin(string) where self.value.isDigits() && (self.value.length == 8 || self.value.length == 13)
+
+type Everything: Marshal = {
+  month: Month, small: Small, even: Even, odd: Odd, outOfBand: OutOfBand, halfRead: HalfRead, partly: Partly,
+  sku: Sku, dollars: Dollars, password: Password, gln: Gln, gtin: Gtin,
+  at: Instant, zoned: ZonedDateTime,
+}
+
+type Stamp: Marshal = { at: Instant }
+type Placed: Marshal = { at: ZonedDateTime }
+
+fn says(docs: json.Value, name: string): string {
+  let shown = MutList.empty<string>()
+  let schema = docs.get("components")?.get("schemas")?.get(name) ?? .Null
+  for key in schema.fields().keys() {
+    let value = json.write(schema.get(key) ?? .Null)
+    if key != "description" && key != "type" && key != "x-problem-code" && value != "\"int64\"" { shown.push("${key}=${value}") }
+  }
+  return shown.freeze().join(" ")
+}
+
+fn refused<T>(texts: List<string>, parse: fn(string): Result<T, Error>): int {
+  return texts.filter(text => parse(text) is .Err).length
+}
+
+fn main(): Result<void> {
+  let docs = try json.parse(openapi.document(http.api().post<Body = Everything>("/x", _ => Ok("ok")), title: "T", version: "1")).context("the document")
+  print(says(docs, "Month")) // expect: minimum=1 maximum=12
+  print(says(docs, "Small")) // expect: exclusiveMaximum=10
+  print(says(docs, "Even")) // expect: multipleOf=2
+  print("[${says(docs, "Odd")}]") // expect: []
+  print(says(docs, "OutOfBand")) // expect: anyOf=[{"exclusiveMaximum":0},{"exclusiveMinimum":10}]
+  print("[${says(docs, "HalfRead")}]") // expect: []
+  print(says(docs, "Partly")) // expect: anyOf=[{"exclusiveMinimum":0},{"exclusiveMaximum":-5}]
+  print(says(docs, "Sku")) // expect: pattern="^SKU-" maxLength=20 allOf=[{"pattern":"\\.v1$"}]
+  print(says(docs, "Dollars")) // expect: pattern="\\$\\{a\\}"
+  print("[${says(docs, "Password")}]") // expect: []
+  print(says(docs, "Gln")) // expect: pattern="^[0-9]+$" minLength=13 maxLength=13
+  print(says(docs, "Gtin")) // expect: pattern="^[0-9]+$" anyOf=[{"minLength":8,"maxLength":8},{"minLength":13,"maxLength":13}]
+  print(says(docs, "Instant")) // expect: format="date-time"
+  print("[${says(docs, "ZonedDateTime")}]") // expect: []
+
+  print("${"0123".isDigits()} ${"".isDigits()} ${"12a".isDigits()} ${"١٢".isDigits()}") // expect: true false false false
+
+  let stamp = try json.decode<Stamp>("{\"at\":\"2026-11-02T14:05:00.5+01:00\"}").context("reading")
+  print(json.encode(stamp)) // expect: {"at":"2026-11-02T13:05:00.5Z"}
+  print("${stamp.at.epochNanos}") // expect: 1793624700500000000
+  let before = try json.decode<Stamp>("{\"at\":\"1969-12-31T23:59:59.5Z\"}").context("reading")
+  print("${before.at.epochNanos}") // expect: -500000000
+  print("${refused(["2026-11-02T14:05Z", "2026-11-02T14:05:00", "2026-11-02T14:05:00ZZ", "2026-11-02T14:05:00+24:00", "2026-11-02", "3000-01-01T00:00:00Z", "2026-11-02T14:05:00+00:53:28", "é", "2026-11-02Té"], Instant.parse)}") // expect: 9
+
+  let zoned = try ZonedDateTime.parse("2026-11-02T14:05:00+01:00[Europe/Oslo]")
+  print(zoned.toString()) // expect: 2026-11-02T14:05:00+01:00[Europe/Oslo]
+  print("${(try ZonedDateTime.parse(zoned.toString())).instant == zoned.instant}") // expect: true
+  print(json.encode(try json.decode<Placed>("{\"at\":\"2026-07-01T12:00:00+02:00[Europe/Oslo]\"}").context("reading"))) // expect: {"at":"2026-07-01T12:00:00+02:00[Europe/Oslo]"}
+  print("${refused(["2026-07-01T12:00:00+01:00[Europe/Oslo]", "2026-07-01T12:00:00+02:00[No/Where]", "2026-07-01T12:00:00+02:00[../../etc/passwd]", "2026-07-01T12:00:00+02:00", "[]", "2026-07-01T12:00:00+02:00[Europe/Oslo"], ZonedDateTime.parse)}") // expect: 6
+  return Ok()
+}

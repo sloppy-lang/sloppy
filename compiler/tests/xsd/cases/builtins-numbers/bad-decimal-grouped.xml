@@ -1,0 +1,4 @@
+<!-- wrong: decimal: a space inside the number -->
+<root>
+  <decimal>1 000</decimal>
+</root>

@@ -1,0 +1,4 @@
+<!-- wrong: float: -INF is below 1.5 -->
+<root>
+  <float>-INF</float>
+</root>

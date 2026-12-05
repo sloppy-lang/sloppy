@@ -1,0 +1,4 @@
+<!-- wrong: date: the 29th of February in 2100, which is not a leap year, as it divides by 100 and not by 400 -->
+<root>
+  <date>2100-02-29</date>
+</root>

@@ -1,0 +1,32 @@
+import std/format
+import std/json
+import std/collections { Set }
+
+type ProductId(int)
+type NewLine = { productId: ProductId, quantity: int }
+type Address = { street: string, city: string }
+type NewOrder = { lines: List<NewLine>, shipping: Address, billing: Address? }
+
+// It knows about an `Address`, and nothing of what one is in.
+fn checkAddress(address: Address, cities: Set<string>): format.FoundIn<Address> {
+  let problems = format.ProblemsIn.none<Address>()
+  if !cities.has(address.city) { problems.add(@.city, "unknown_city", "there's no such city") }
+  return problems.freeze()
+}
+
+fn resolve(order: NewOrder, products: Set<ProductId>, cities: Set<string>): Result<NewOrder, format.FoundIn<NewOrder>> {
+  let problems = format.ProblemsIn.none<NewOrder>()
+  for i, line in order.lines {
+    if !products.has(line.productId) { problems.add(@.lines[i].productId, "unknown_product", "there's no such product") }
+  }
+  problems.concat(checkAddress(order.shipping, cities).under(@.shipping))
+  if let billing = order.billing { problems.concat(checkAddress(billing, cities).under(@.billing)) }
+  return problems.orOk(order)
+}
+
+fn main() {
+  let order = NewOrder { lines: [NewLine { productId: ProductId(9), quantity: 1 }], shipping: Address { street: "1 High St", city: "Oslo" }, billing: Some(Address { street: "2 Low St", city: "Atlantis" }) }
+  if let Err(found) = resolve(order, Set.empty().add(ProductId(1)), Set.empty().add("Oslo")) { print(json.encode(found.render())) }
+  // {"problems":[{"fields":["lines[0].productId"],"code":"unknown_product","message":"there's no such product"},
+  //              {"fields":["billing.city"],"code":"unknown_city","message":"there's no such city"}]}
+}

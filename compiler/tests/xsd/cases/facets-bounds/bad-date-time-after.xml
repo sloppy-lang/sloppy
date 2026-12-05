@@ -1,0 +1,4 @@
+<!-- wrong: date-time: one second after the upper bound -->
+<root>
+  <date-time>2027-01-01T00:00:00Z</date-time>
+</root>

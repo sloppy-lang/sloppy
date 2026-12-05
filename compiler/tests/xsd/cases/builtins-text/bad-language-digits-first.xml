@@ -1,0 +1,4 @@
+<!-- wrong: language: digits in the first part, which takes letters only -->
+<root xmlns:p="urn:example:p">
+  <language>12</language>
+</root>

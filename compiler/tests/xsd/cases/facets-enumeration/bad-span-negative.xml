@@ -1,0 +1,4 @@
+<!-- wrong: span: minus one day where the value is one day -->
+<root xmlns:x="urn:example:a">
+  <span>-P1D</span>
+</root>

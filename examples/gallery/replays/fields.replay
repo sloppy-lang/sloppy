@@ -1,0 +1,75 @@
+# Typing, moving, selecting, the clipboard, composition, and more than fits.
+await 3
+@launcher type fire
+wait 1
+@launcher snapshot field_typed
+@launcher key Left
+@launcher key Left
+@launcher type x
+wait 1
+@launcher snapshot field_caret_middle
+@launcher key Backspace
+@launcher key Delete
+@launcher key End
+@launcher key Ctrl+N
+@launcher key Enter
+@launcher key Ctrl+A
+wait 1
+@launcher snapshot field_selected
+@launcher tree field_selected
+@launcher clipboard pasted words here
+@launcher key Ctrl+V
+@launcher key Ctrl+W
+@launcher key Home
+@launcher key Shift+Right
+@launcher key Shift+Right
+wait 1
+@launcher snapshot field_selection_shift
+@launcher key Ctrl+C
+@launcher key Ctrl+X
+@launcher key End
+@launcher key Shift+Left
+@launcher key Left
+@launcher key Ctrl+Left
+@launcher key Ctrl+Right
+@launcher key Ctrl+Backspace
+@launcher key Ctrl+U
+@launcher type thunder
+@launcher compose bird
+wait 1
+@launcher snapshot field_composing
+@launcher type bird
+wait 1
+@launcher key Ctrl+A
+@launcher key Backspace
+wait 1
+@launcher snapshot launcher_placeholder
+# Too long for the field, so it pans with the caret.
+@launcher type a query that goes on and on and on for far longer than this field has any room to show it
+wait 1
+@launcher snapshot field_panned
+@launcher key Ctrl+U
+# Placing the caret with the pointer, and dragging a selection.
+@launcher type fire
+wait 1
+@launcher click 58 31
+@launcher type Z
+@launcher key Backspace
+@launcher down 52 31
+@launcher move 74 31
+@launcher up 74 31
+wait 1
+@launcher snapshot field_dragged
+@launcher type W
+# A press off the field takes the keyboard from it, until autofocus gives it back, and two fields hand it over.
+@launcher key Ctrl+U
+@widgets click 100 229
+@widgets type one
+@widgets click 100 267
+@widgets type two
+wait 1
+@widgets snapshot two_fields
+# Esc closes.
+@launcher key Escape
+wait 1
+@bar expect bar,widgets

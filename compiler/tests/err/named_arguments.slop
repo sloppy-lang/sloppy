@@ -1,0 +1,33 @@
+// A parameter with a default is passed by name, and so is a literal `true` or `false` for a `bool`.
+fn box(label: string, width: int = 10, fill: Char = ' '): string {
+  var out = label
+  while out.length < width { out = "${out}${fill}" }
+  return "[${out}]"
+}
+
+fn fetchMore(tab: string, all: bool): string { return "${tab} ${all}" }
+fn flagFirst(on: bool, label: string): string { return "${on} ${label}" }
+fn only(flag: bool): bool { return flag }
+fn pick<T>(a: T, b: T): T { return a }
+fn around(f: fn(int): int, label: string = "="): string { return "${label}${f(1)}" }
+fn titled(label: string = "", body: fn(): string = () => ""): string { return "${label}${body()}" }
+
+type Switch = { on: bool }
+fn Switch.set(self, on: bool): Switch { return Switch { on } }
+
+fn main() {
+  print(box("ok", 4)) // error: `width` has a default, so it's passed by name
+  print(box("ok", (2 + 2), '.')) // error `(2 + 2)`: Write `width: (2 + 2), fill: '.'`.
+  print(box("ok", width: 4, fill: '.'))
+  print(fetchMore("orders", true)) // error: a `true` by position doesn't say what it's for, so `all` is passed by name
+  print(flagFirst(false, "x")) // error: Write `on: false, label: "x"`.
+  print(fetchMore("orders", 1 > 0))
+  print(fetchMore("orders", all: true))
+  // All a function takes, a type parameter, and a trailing block are as they were.
+  print("${only(true)} ${pick(true, false)} ${[true].add(false).length} ${Switch { on: false }.set(true).on}")
+  print(around() { n => n * 2 })
+  print(around((n) => n, "+")) // error: Write `label: "+"`.
+  print(titled() { "a block" })
+  print(titled(label: "b") { "lock" })
+  print("${Some(true).isSome()}")
+}

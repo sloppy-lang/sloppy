@@ -1,0 +1,25 @@
+import std/sql { Pool, Db }
+import std/tasks { Atom }
+
+// A pool's keeper on another core that panics as it's stopped at the end: that ends the program with the panic, as it would on the first thread.
+// expect-exit: 101
+// expect-stderr: panic: stopped while opening
+schema sqlite {
+  create table hits (id integer primary key) strict;
+}
+
+fn main() {
+  let opened = Atom.new(0)
+  let pool = Pool.new(() => {
+    if opened.modify(n => (n + 1, n + 1)) > 1 {
+      defer { panic("stopped while opening") }
+      sleep(Duration.seconds(30))
+    }
+    return Db.open(":memory:")
+  }, max: 4, min: 2)
+  scope s {
+    let t = s.parallel(() => { let _ = pool.use(db => db.sql { select count(*) as n from hits }) })
+    t.wait()
+  }
+  print("main's done") // expect: main's done
+}

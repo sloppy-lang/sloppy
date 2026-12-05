@@ -1,0 +1,16 @@
+import std/paths
+
+fn main() {
+  let photo = "/home/ada/Pictures/2026/../trip/beach.tar.gz"
+  print(paths.normalize(photo))
+  print("${paths.base(photo)}, ${paths.stem(photo)}, ${paths.ext(photo)}")
+  print(paths.parent(paths.normalize(photo)))
+
+  print(paths.join("/home/ada", "notes/todo.txt"))
+  print(paths.join("/home/ada", "/etc/passwd"))
+  print(paths.relative("/home/ada/Pictures", "/home/ada/notes/todo.txt") ?? "")
+
+  for p in ["src/main.slop", "src/lib/paths.slop", "src/.draft.slop", "README.md"] {
+    print("${p}: ${paths.matches("src/**/*.slop", p)}")
+  }
+}

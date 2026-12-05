@@ -1,0 +1,4 @@
+<!-- wrong: xml:space is "keep", and it is default or preserve -->
+<text xml:lang="en">
+  <p xml:space="keep">Hello</p>
+</text>

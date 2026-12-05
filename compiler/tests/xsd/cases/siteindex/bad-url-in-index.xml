@@ -1,0 +1,14 @@
+<!-- wrong: the index holds a url where it takes sitemap elements -->
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://www.example.com/sitemap1.xml.gz</loc>
+    <lastmod>2026-03-01T18:23:17+00:00</lastmod>
+  </url>
+  <sitemap>
+    <loc>https://www.example.com/sitemap2.xml.gz</loc>
+    <lastmod>2026-01-01</lastmod>
+  </sitemap>
+  <sitemap>
+    <loc>https://www.example.com/sitemap3.xml.gz</loc>
+  </sitemap>
+</sitemapindex>

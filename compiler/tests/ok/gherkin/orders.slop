@@ -1,0 +1,82 @@
+import std/gherkin
+
+// A change from a table, applied to an order that has everything a test doesn't say: `changes.feature` beside this file.
+
+type Street = { name: string, number: int }
+type Place = { city: string, street: Street, zip: string }
+type Home = { city: string, zip: string, note: string = "" }
+type Item = { sku: string, quantity: int = 1 }
+type Order = { id: int, note: string, nickname: string?, address: Place, home: Home?, items: List<Item> }
+type ChangeOrder = changes Order { note, nickname, address { city, street { number } }, home { city, zip }, items }
+
+mutable type Desk = { var order: Order }
+
+fn defaultOrder(): Order {
+  return Order {
+    id: 1,
+    note: "",
+    nickname: None,
+    address: Place { city: "Oslo", street: Street { name: "Main", number: 1 }, zip: "0150" },
+    home: None,
+    items: [Item { sku: "box" }],
+  }
+}
+
+fixture desk(): Desk {
+  provide Desk { order: defaultOrder() }
+}
+
+step "an order" (desk: Desk) {
+  assert desk.order.id == 1
+}
+
+step "the order is nicknamed {name}" (desk: Desk, name: string) {
+  desk.order = desk.order with { nickname: name }
+}
+
+step "the order has a home in {city}" (desk: Desk, city: string) {
+  desk.order = desk.order with { home: Home { city, zip: "9000" } }
+}
+
+// What a scenario doesn't say comes from the order there was, and a change that leaves it unable to be one fails with the path.
+step "the order changes" (desk: Desk, change: ChangeOrder) {
+  desk.order = try change.applyTo(desk.order)
+}
+
+step "these changes are made in turn" (desk: Desk, changes: List<ChangeOrder>) {
+  for change in changes {
+    desk.order = try change.applyTo(desk.order)
+  }
+}
+
+step "the order's city is {city}" (desk: Desk, city: string) {
+  assert desk.order.address.city == city
+}
+
+step "the order's street is {name} {number}" (desk: Desk, name: string, number: int) {
+  assert desk.order.address.street == Street { name, number }
+}
+
+step "the order's note is {note}" (desk: Desk, note: string) {
+  assert desk.order.note == note
+}
+
+step "the order has no nickname" (desk: Desk) {
+  assert desk.order.nickname == None
+}
+
+step "the order has no home" (desk: Desk) {
+  assert desk.order.home == None
+}
+
+step "the order's home is in {city}" (desk: Desk, city: string) {
+  assert desk.order.home?.city == Some(city)
+}
+
+step "the order has {n} items" (desk: Desk, n: int) {
+  var total = 0
+  for item in desk.order.items {
+    total += item.quantity
+  }
+  assert total == n
+}

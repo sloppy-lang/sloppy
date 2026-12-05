@@ -1,0 +1,14 @@
+<!-- wrong: lastmod of the first sitemap is a time without a date -->
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap>
+    <loc>https://www.example.com/sitemap1.xml.gz</loc>
+    <lastmod>18:23:17</lastmod>
+  </sitemap>
+  <sitemap>
+    <loc>https://www.example.com/sitemap2.xml.gz</loc>
+    <lastmod>2026-01-01</lastmod>
+  </sitemap>
+  <sitemap>
+    <loc>https://www.example.com/sitemap3.xml.gz</loc>
+  </sitemap>
+</sitemapindex>

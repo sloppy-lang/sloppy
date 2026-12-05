@@ -1,0 +1,123 @@
+// A value nothing uses was either forgotten, or never did anything.
+import std/gooey.*
+import std/collections { Map, Set, MutMap, MutSet }
+
+fn make(): int { return 1 }
+fn maybe(): int? { return None }
+fn fails(): Result<int> { return Ok(1) }
+fn nothing() {}
+fn pick<T>(x: T): T { return x }
+fn each<T, U>(xs: List<T>, f: fn(T): U) {
+  for x in xs {
+    f(x) // error: this is `U`, and nothing uses it
+    let _ = f(x)
+  }
+}
+
+mutable type Tally = { var n: int }
+fn Tally.bump(self): int {
+  self.n += 1
+  return self.n
+}
+
+fn copies(s: string, xs: List<int>, m: Map<string, int>, set: Set<int>) {
+  s.trim() // error: `trim` doesn't change what it's called on: it returns a new `string`
+  xs.add(1) // error: `add` doesn't change what it's called on: it returns a new `List<int>`
+  m.put("a", 1) // error: `put` doesn't change what it's called on: it returns a new `Map<string, int>`
+  set.add(1) // error: `add` doesn't change what it's called on: it returns a new `Set<int>`
+  // In a chain, it's the last call that's left unused.
+  xs
+    .map(x => x * 2)
+    .filter(x => x > 1) // error `filter(x => x > 1)`: `filter` doesn't change what it's called on
+  xs.map(x => x).first() // error `first()`: this is `int?`, and nothing uses it
+}
+
+// The list is of those four, not of anything with their names.
+mutable type Stack = { var n: int }
+fn Stack.pop(self): int { return self.n }
+fn Stack.remove(self, at: int): int { return at }
+
+fn sameNames(stack: Stack, list: List<int>, map: Map<string, int>, s: Set<int>) {
+  stack.pop() // error: this is `int`, and nothing uses it
+  stack.remove(0) // error: this is `int`, and nothing uses it
+  list.get(0) // error: this is `int?`, and nothing uses it
+  map.remove("a") // error: `remove` doesn't change what it's called on
+  s.remove(1) // error: `remove` doesn't change what it's called on
+}
+
+fn values(t: Tally, x: int, xs: MutList<int>, m: MutMap<string, int>) {
+  xs.get(0) // error: this is `int?`, and nothing uses it
+  m.get("a") // error: this is `int?`, and nothing uses it
+
+  make() // error: this is `int`, and nothing uses it
+  maybe() // error: this is `int?`, and nothing uses it
+  fails() // error: this returns a `Result`, and ignoring it would ignore a possible error
+  pick(1) // error: this is `int`, and nothing uses it
+  t.bump() // error: this is `int`, and nothing uses it
+  x + 1 // error: this is `int`, and nothing uses it
+  x // error: this is `int`, and nothing uses it
+  "text" // error: this is `string`, and nothing uses it
+}
+
+// None of these are errors: they're said out loud, or have nothing to drop.
+fn fine(xs: MutList<int>, m: MutMap<string, int>, set: MutSet<int>) {
+  nothing()
+  xs.push(1)
+  m.put("a", 1)
+  // A removal has done its work, and what it took out is there for whoever wants it.
+  let _ = xs.pop()
+  xs.pop()
+  xs.remove(0)
+  m.remove("a")
+  set.remove(1)
+  let last = xs.pop()
+  let was = set.remove(2)
+  print("${last ?? 0} ${was}")
+  defer xs.pop()
+  [1].forEach(x => { m.remove("b") })
+  [1].forEach(x => xs.pop())
+  if last.isSome() { xs.pop() } else { m.remove("c") }
+  let _ = make()
+  let _ = make()
+  let _ = xs.pop()
+  let _ = fails()
+  if make() > 0 { nothing() }
+}
+
+fn branches(a: bool, n: int) {
+  if a {
+    make() // error: this is `int`, and nothing uses it
+  } else {
+    nothing()
+  }
+  match n {
+    0 => make() // error: this is `int`, and nothing uses it
+    1 => { make() } // error: this is `int`, and nothing uses it
+    _ => nothing()
+  }
+  defer make() // error: this is `int`, and nothing uses it
+  defer { let _ = make() }
+}
+
+fn closures(xs: List<int>, out: List<int>) {
+  xs.forEach(x => nothing())
+  xs.forEach(x => make()) // error: this is `int`, and nothing uses it
+  xs.forEach(x => out.add(x)) // error: `add` doesn't change what it's called on
+  xs.forEach(x => {
+    nothing()
+    make() // error: this is `int`, and nothing uses it
+  })
+  xs.forEach(x => {
+    let _ = make()
+  })
+  xs.forEach(x => fails()) // error: this returns a `Result`
+}
+
+component Bare() {
+  Button("Add") // error: ignoring it would ignore what the user did
+  Box(direction: .Row) {
+    Button("Last") // error: ignoring it would ignore what the user did
+  }
+}
+
+fn main() {}

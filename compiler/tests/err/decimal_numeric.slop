@@ -1,0 +1,22 @@
+import std/sql { DbError, UniqueViolation, Db }
+
+// A number written for a `numeric(p,s)` column that PostgreSQL would round, or refuse as too big, doesn't compile, in the SQL or in `${...}`.
+schema {
+  create table prices (id bigint primary key, amount numeric(6, 2) not null, loose numeric, hundreds numeric(5, -2));
+}
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.connect("postgres://localhost/x")
+  try db.sql { insert into prices (id, amount) values (1, 12.505) } // error: `12.505` has more than 2 places, so it doesn't fit `prices.amount`, which is `numeric(6, 2)`
+  try db.sql { insert into prices (id, amount) values (2, -12345.5) } // error: `-12345.5` has more than 4 digits before the point
+  try db.sql { update prices set amount = 1e5 where id = 1 } // error: `1e5` has more than 4 digits before the point
+  try db.sql { update prices set amount = ${0.125} where id = 1 } // error: `0.125` has more than 2 places
+  try db.sql { update prices set amount = ${-99999} where id = 1 } // error: `-99999` has more than 4 digits before the point
+  try db.sql { update prices set hundreds = 150 where id = 1 } // error: `150` isn't a whole number of 100
+  try db.sql { insert into prices (id, amount, loose, hundreds) values (3, 9999.99, 0.123456789, 1200) }
+  try db.sql { update prices set amount = 12.500, hundreds = 1.2e3 where id = 1 }
+  try db.sql { update prices set amount = ${12.50} where id = 1 }
+  let found = try db.sql { select id from prices where amount = 12.505 }
+  print("${found.length}")
+  return Ok()
+}

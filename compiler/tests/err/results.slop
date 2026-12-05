@@ -1,0 +1,89 @@
+// Failure can't be ignored, and has to be declared.
+type ParseError = { line: int }
+type DbError = { code: int }
+
+fn parse(text: string): Result<int, ParseError> { return Ok(1) }
+fn load(): Result<string, DbError> { return Ok("x") }
+
+fn ignored() {
+  load() // error: ignoring it would ignore a possible error
+}
+
+fn ignoredOnPurpose() {
+  let _ = load()
+}
+
+fn usedAsValue(): string {
+  return load() // error: expected `string`, but this is `Result<string, DbError>`
+}
+
+fn tryInPlainFunction(): int {
+  return try parse("1") // error: `try` needs to return an error on failure
+}
+
+fn tryInVoidFunction(): int {
+  let x = try parse("1") // error: `try` needs to return an error
+  return x
+}
+
+fn undeclaredError(): Result<int, ParseError> {
+  let text = try load() // error: this `try` can return `DbError`, but `undeclaredError` only declares `ParseError`
+  return parse(text)
+}
+
+fn declaredBoth(): Result<int, ParseError | DbError> {
+  let text = try load()
+  return parse(text)
+}
+
+fn tryOnPlainValue(): Result<int, ParseError> {
+  let x = try 1 // error: `try` is for `Result`s, and `int` can't fail
+  return Ok(x)
+}
+
+fn tryOnOptional(a: int?): Result<int, ParseError> {
+  let x = try a // error: `try` is for `Result`s, and this is optional
+  return Ok(x)
+}
+
+fn plainValueReturned(): Result<int, ParseError> {
+  return 1 // error: expected `Result<int, ParseError>`
+}
+
+fn wrongErrorReturned(): Result<int, ParseError> {
+  return Err(DbError { code: 1 }) // error: this `Err` holds `DbError`, but only `ParseError` is declared here
+}
+
+fn wrongErrorInClosure() {
+  let f: fn(): Result<int, ParseError> = () => Err(DbError { code: 1 }) // error: this `Err` holds `DbError`, but only `ParseError` is declared here
+  let _ = f
+}
+
+fn sameError<E>(a: Result<int, E>, b: Result<int, E>): Result<int, E> { return a }
+
+// Nothing declared `ParseError` here: the first argument settled it.
+fn wrongErrorInGeneric() {
+  let _ = sameError(parse("1"), Err(DbError { code: 1 })) // error: this `Err` holds `DbError`, but `ParseError` is expected here
+}
+
+fn inferredThenChecked(): Result<int, ParseError> {
+  return both() // error: this return: expected `Result<int, ParseError>`
+}
+
+fn both() {
+  let text = try load()
+  return parse(text)
+}
+
+fn fallsOff(a: bool): int {
+  if a { return 1 } // error `}`: can reach the end without returning
+} // related `}`: the end it reaches
+
+fn missingOnOnePath(a: bool) {
+  if a { return 1 } // error `}`: returns `int` on other paths
+} // related `}`: the end it reaches
+
+fn conflictingReturns(a: bool) {
+  if a { return 1 } // related `1`: this returns `int`
+  return "x" // error: this returns `string`, but an earlier `return` returned `int`
+}

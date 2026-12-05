@@ -1,0 +1,4 @@
+<!-- wrong: fixed-lists: only the first two items of the second list -->
+<root>
+  <fixed-lists>3 4</fixed-lists>
+</root>

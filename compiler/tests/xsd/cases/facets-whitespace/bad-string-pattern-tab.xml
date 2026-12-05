@@ -1,0 +1,4 @@
+<!-- wrong: string-pattern: a tab, which a string keeps and the pattern does not take -->
+<root>
+  <string-pattern>a	b</string-pattern>
+</root>

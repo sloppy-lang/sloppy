@@ -1,0 +1,32 @@
+// What `sloppy lint` says of a `where` that takes a moment's date in one zone, which reads every row though an index on the moment could find them:
+// each with its range, as tests/time/test.sh holds `sloppy lint --machine` to dates.expect. Not each row's own zone, a moment with no index, or one
+// whose date has an index of its own. tests/sql/session_zone.slop runs the range against the date on days the clocks change.
+import std/time { PlainDate, TimeZone }
+import std/sql { Db, DbError }
+
+schema {
+  create table orders (id int primary key, due_at timestamptz not null, due_zone text not null, placed_at timestamptz not null);
+  create index orders_due on orders (due_at);
+  create table days (id int primary key, at timestamptz not null);
+  create index days_at on days (((at at time zone 'Europe/Oslo')::date));
+}
+
+type Order = { day: PlainDate }
+
+fn byDay(db: Db, day: PlainDate, first: PlainDate, last: PlainDate, zone: TimeZone, order: Order): Result<void, DbError> {
+  let _ = try db.sql { select id from orders where (due_at at time zone 'Europe/Oslo')::date = ${day} }
+  let _ = try db.sql { select id from orders where (due_at at time zone ${zone.id})::date between ${first} and ${last} }
+  let _ = try db.sql { select id from orders where ${day} < date(due_at at time zone 'Europe/Oslo') }
+  let _ = try db.sql { select id from orders where (due_at at time zone 'Europe/Oslo')::date <= '2026-03-29' }
+  let _ = try db.sql { select id from orders where (due_at at time zone 'Europe/Oslo')::date = ${order.day} }
+  let _ = try db.sql { select id from orders where (due_at at time zone due_zone)::date = ${day} }
+  let _ = try db.sql { select id from orders where (placed_at at time zone 'Europe/Oslo')::date = ${day} }
+  let _ = try db.sql { select id from days where (at at time zone 'Europe/Oslo')::date = ${day} }
+  return Ok()
+}
+
+fn main() {
+  let db = Db.connect("").expect("connect")
+  let day = PlainDate.parse("2026-03-29").expect("a date")
+  byDay(db, day, day, day, TimeZone.utc(), Order { day }).expect("asked")
+}

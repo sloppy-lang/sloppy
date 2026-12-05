@@ -1,0 +1,24 @@
+// Havana's offsets around its skipped midnight and its doubled one, in 2025, and where those days start, which tests/time/test.sh runs with each zone
+// database in TZDIR: the system's, and the same zones made slim and made fat by zic. A slim file has no changes listed after the year its rule,
+// `CST5CDT,M3.2.0/0,M11.1.0/1`, starts to hold, so these come from the rule there and from the table in a fat one. Both print the same.
+import std/time.*
+
+fn main() {
+  let havana = TimeZone.of("America/Havana").expect("a zone")
+  for text in ["2025-03-09T04:59:59Z", "2025-03-09T05:00:00Z", "2025-11-02T04:59:59Z", "2025-11-02T05:00:00Z", "2025-11-03T04:59:59Z"] {
+    let at = Instant.parse(text).expect("a moment")
+    print(at.toZonedDateTime(havana).toString())
+  }
+  for text in ["2025-03-09", "2025-03-10", "2025-11-02", "2025-11-03"] {
+    print("${text} starts ${PlainDate.parse(text).expect("a date").startOfDay(havana)}")
+  }
+}
+// expect: 2025-03-08T23:59:59-05:00[America/Havana]
+// expect: 2025-03-09T01:00:00-04:00[America/Havana]
+// expect: 2025-11-02T00:59:59-04:00[America/Havana]
+// expect: 2025-11-02T00:00:00-05:00[America/Havana]
+// expect: 2025-11-02T23:59:59-05:00[America/Havana]
+// expect: 2025-03-09 starts 2025-03-09T01:00:00-04:00[America/Havana]
+// expect: 2025-03-10 starts 2025-03-10T00:00:00-04:00[America/Havana]
+// expect: 2025-11-02 starts 2025-11-02T00:00:00-04:00[America/Havana]
+// expect: 2025-11-03 starts 2025-11-03T00:00:00-05:00[America/Havana]

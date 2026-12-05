@@ -1,0 +1,21 @@
+// SQLite's clock writes `2026-11-30 13:38:08`, and an `Instant` is kept as RFC 3339 text, so neither a default nor a query may put one in a column read as an `Instant`.
+import std/sql { Db }
+import std/time { Instant }
+
+schema sqlite {
+  create table events (id integer primary key, name text not null, at text not null default current_timestamp, seen text, done text default (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')));
+}
+
+column events.at: Instant // error: `events.at` defaults to `current_timestamp`
+column events.seen: Instant
+column events.done: Instant
+
+fn writes(db: Db, now: Instant) {
+  let _ = db.sql { update events set seen = current_timestamp } // error: SQLite writes this as `2026-11-30 13:38:08`
+  let _ = db.sql { update events set seen = datetime('now') } // error: SQLite writes this as `2026-11-30 13:38:08`
+  let _ = db.sql { insert into events (name, seen) values ('a', current_timestamp) } // error: SQLite writes this as `2026-11-30 13:38:08`
+  let _ = db.sql { update events set seen = strftime('%Y-%m-%dT%H:%M:%f000Z', 'now') }
+  let _ = db.sql { update events set seen = ${now} }
+}
+
+fn main() {}

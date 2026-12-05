@@ -1,0 +1,8 @@
+import std/http
+
+fn main() {
+  let _ = [1].parallelMap(n => {
+    let _ = http.app().get("/", req => "hello").listen("127.0.0.1", 0)
+    return n
+  })
+}

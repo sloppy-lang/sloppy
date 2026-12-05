@@ -1,0 +1,9 @@
+// Mistakes in an inline PostgreSQL schema are at the word it names.
+schema {
+  create table users (
+    id serial primary key,
+    email text not nul -- // error `nul`: syntax error at or near "nul"
+  );
+}
+
+fn main() {}

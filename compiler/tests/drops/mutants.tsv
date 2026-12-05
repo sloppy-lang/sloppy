@@ -1,0 +1,23 @@
+# For tests/mutate.sh, with what tests/drops/test.sh checks. Each leaves something that tells two kinds of object apart out of what decides that they share a drop, a `trace_` or a `share_`. Building the compiler each time is most of what each one takes:
+#   tests/mutate.sh --timeout 600 tests/drops/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && tests/drops/test.sh'
+# Three more aren't here, as nothing could catch them: leaving out a kind's `share_` C, or the room a list or a map has for the collector. A kind's
+# `share_` C follows from its drop's C and how it's laid out, and a list or map with that room has a row in the collector's table with its own name.
+# The last three do the same for closures that share a function. Leaving a closure's signature out of what's compared isn't here either: its body names
+# the type of what it returns, and of each thing it's given that it reads, so two that differ only there ignore what they're given, and run the same.
+refusal_name_not_in_key	compiler/src/codegen.odin	strings.write_string(&key, d.share.refuse)	strings.write_string(&key, "")
+cycle_row_not_in_key	compiler/src/codegen.odin	if d.trace != "" {	if false {
+cycle_name_not_in_key	compiler/src/codegen.odin	strings.write_string(&key, d.label)	strings.write_string(&key, "")
+layout_not_in_key	compiler/src/codegen.odin	strings.write_string(b, layout)	strings.write_string(b, "")
+same_names_not_in_key	compiler/src/codegen.odin	strings.write_int(b, same)	strings.write_int(b, 0)
+labels_not_in_key	compiler/src/codegen.odin	strings.write_string(b, c[from:i])	strings.write_string(b, "\"\"")
+struct_name_kept	compiler/src/codegen.odin	if word == struct_name {	if word == "" {
+every_place_a_pointer	compiler/src/codegen.odin	return ct.heap ? "*" : ct.name	return "*"
+record_places_left_out	compiler/src/codegen.odin	sbprintf(&layout, ", %s", place_of(fields[i]))	sbprintf(&layout, ", ")
+union_places_left_out	compiler/src/codegen.odin	sbprintf(&layout, " %s", place_of(slot.ct))	sbprintf(&layout, " ")
+closure_places_left_out	compiler/src/codegen.odin	sbprintf(&layout, ", %s", place_of(ct))	sbprintf(&layout, ", ")
+drops_shared_for_a_debugger	compiler/src/codegen.odin	if !debug_lines {	if true {
+traces_shared_for_a_debugger	compiler/src/codegen.odin	if !debug_lines do name = same_c_name("trace"	if true do name = same_c_name("trace"
+shares_shared_for_a_debugger	compiler/src/codegen.odin	if !debug_lines do name = same_c_name("share"	if true do name = same_c_name("share"
+closure_struct_not_by_what_it_holds	compiler/src/codegen.odin	stable_id(tprintf("env %s", strings.to_string(fields)))	stable_id("env")
+closure_body_not_in_key	compiler/src/codegen.odin	strings.write_string(&key, strings.to_string(ctx.b))	strings.write_string(&key, "")
+closures_merged_with_names	compiler/src/main.odin	merge_closures = options.release && !options.symbols && !options.sanitize && !options.tsan	merge_closures = true

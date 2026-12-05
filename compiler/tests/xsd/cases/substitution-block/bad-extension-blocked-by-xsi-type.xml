@@ -1,0 +1,4 @@
+<!-- wrong: narrow has xsi:type="Book", an extension, and the element has block="extension" -->
+<cart xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <narrow xsi:type="Book"><name>a</name><isbn>1</isbn></narrow>
+</cart>

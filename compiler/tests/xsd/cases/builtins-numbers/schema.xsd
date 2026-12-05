@@ -1,0 +1,27 @@
+<!-- What each built-in numeric type and boolean take as written, at the exact edges.
+     The root takes any of its children, any number of times, in any order: each child is one type under test. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element name="boolean" type="xs:boolean"/>
+        <xs:element name="decimal" type="xs:decimal"/>
+        <xs:element name="integer" type="xs:integer"/>
+        <xs:element name="byte" type="xs:byte"/>
+        <xs:element name="short" type="xs:short"/>
+        <xs:element name="int" type="xs:int"/>
+        <xs:element name="long" type="xs:long"/>
+        <xs:element name="unsigned-byte" type="xs:unsignedByte"/>
+        <xs:element name="unsigned-short" type="xs:unsignedShort"/>
+        <xs:element name="unsigned-int" type="xs:unsignedInt"/>
+        <xs:element name="unsigned-long" type="xs:unsignedLong"/>
+        <xs:element name="positive-integer" type="xs:positiveInteger"/>
+        <xs:element name="non-negative-integer" type="xs:nonNegativeInteger"/>
+        <xs:element name="negative-integer" type="xs:negativeInteger"/>
+        <xs:element name="non-positive-integer" type="xs:nonPositiveInteger"/>
+        <xs:element name="float" type="xs:float"/>
+        <xs:element name="double" type="xs:double"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

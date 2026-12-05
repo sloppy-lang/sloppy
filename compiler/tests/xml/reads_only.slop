@@ -1,0 +1,10 @@
+// A server that reads XML and never answers in it, for tests/xml/shape.sh: its C has to have the reader and no writer.
+import std/http
+import std/xml
+import std/fs
+
+fn main(args: List<string>): Result<void> {
+  let doc = try xml.parse(try fs.readText(args.first() ?? "listing.xml")).context("reading")
+  let count = doc.root.all("Contents").length
+  return http.app().get("/", req => "there are ${count}\n").listen("0.0.0.0", 8080)
+}

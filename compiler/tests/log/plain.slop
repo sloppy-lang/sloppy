@@ -1,0 +1,15 @@
+// The ways to end with no tasks anywhere in the program, where a panic goes straight to `exit` rather than unwinding back to `main`.
+import std/log
+
+let orders = log.Logger("orders")
+
+fn main(args: List<string>) {
+  log.setup([log.console(), log.file(args[1])])
+  orders.info("last line")
+  match args[0] {
+    "return" => {}
+    "exit" => exit(3)
+    "panic" => panic("on purpose")
+    _ => panic("what's `${args[0]}`?")
+  }
+}

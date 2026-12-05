@@ -1,0 +1,4 @@
+<!-- wrong: duration: hours with no T before them -->
+<root>
+  <duration>P1H</duration>
+</root>

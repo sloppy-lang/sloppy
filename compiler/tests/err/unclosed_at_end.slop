@@ -1,0 +1,4 @@
+// A block the file ends inside, said at its `{`.
+fn main() { // error `{`: this `{` is never closed
+  print("a")
+// related: the file ends here

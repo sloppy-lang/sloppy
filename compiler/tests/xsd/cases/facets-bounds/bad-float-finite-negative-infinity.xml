@@ -1,0 +1,4 @@
+<!-- wrong: float-finite: -INF is the bound itself, which is left out -->
+<root>
+  <float-finite>-INF</float-finite>
+</root>

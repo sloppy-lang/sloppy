@@ -1,0 +1,618 @@
+// `import std/xml`: walking real-shaped documents, namespaces, events a piece at a time, what's refused and why, each limit just under and just over, and writing:
+// escaping, names, namespaces declared where they're first used, indenting, and what's written being read back. conform.slop has each rule of the format.
+import std/format
+import std/xml
+import std/fs
+
+let S3 = "http://s3.amazonaws.com/doc/2006-03-01/"
+let ATOM = "http://www.w3.org/2005/Atom"
+let DC = "http://purl.org/dc/elements/1.1/"
+let XHTML = "http://www.w3.org/1999/xhtml"
+let SOAP = "http://www.w3.org/2003/05/soap-envelope"
+let SVG = "http://www.w3.org/2000/svg"
+let XLINK = "http://www.w3.org/1999/xlink"
+let XML = "http://www.w3.org/XML/1998/namespace"
+
+fn file(name: string): string { return fs.readText("tests/xml/docs/${name}").expect(name) }
+
+fn read(text: string): xml.Document { return xml.parse(text).expect("a document") }
+
+fn wrong(text: string): string {
+  return match xml.parse(text) {
+    Ok(_) => "read"
+    Err(e) => "${e}"
+  }
+}
+
+fn written(doc: xml.Document): string { return xml.write(doc, declaration: false).expect("a document that can be written") }
+
+fn unwritable(root: xml.Element): string {
+  return match xml.write(xml.document(root), declaration: false) {
+    Ok(text) => "wrote ${text}"
+    Err(e) => e.message()
+  }
+}
+
+fn shown(events: List<xml.Event>): string {
+  return events.map(event => match event {
+    xml.Event.Start { name, attributes, .. } => "<${name}${attributes.map(a => " ${a.name}=${a.value}").join("")}>"
+    xml.Event.End { name } => "</${name}>"
+    xml.Event.Text(text) => "'${text}'"
+    xml.Event.Comment(text) => "!${text}"
+    xml.Event.Instruction { target, data } => "?${target} ${data}"
+  }).join(" ")
+}
+
+// The same, with text that came as several events made one.
+fn joined(events: List<xml.Event>): string {
+  let out = MutList.empty<xml.Event>()
+  for event in events {
+    if let xml.Event.Text(more) = event, let Some(xml.Event.Text(text)) = out.last() {
+      out.set(out.length - 1, xml.Event.Text("${text}${more}"))
+    } else {
+      out.push(event)
+    }
+  }
+  return shown(out.freeze())
+}
+
+// Every event of `text`, fed `size` bytes at a time.
+fn inPieces(text: string, size: int, comments: bool = false): Result<List<xml.Event>, format.Invalid | format.TooLarge> {
+  let bytes = text.toBytes()
+  let reader = xml.reader(comments: comments, instructions: comments)
+  let out = MutList.empty<xml.Event>()
+  var at = 0
+  while at < bytes.length {
+    let to = (at + size).min(bytes.length)
+    for event in try reader.add(bytes.slice(at, to: to)) { out.push(event) }
+    at = to
+  }
+  for event in try reader.finish() { out.push(event) }
+  return Ok(out.freeze())
+}
+
+// What `f` makes of each number from `from` up to `to`.
+fn each(from: int, to: int, f: fn(int): string): List<string> {
+  let out = MutList.empty<string>()
+  for i in from..to { out.push(f(i)) }
+  return out.freeze()
+}
+
+fn utf16(text: string, big: bool): Bytes {
+  let out = MutList.empty<int>()
+  out.push(if big { 0xFE } else { 0xFF })
+  out.push(if big { 0xFF } else { 0xFE })
+  for _, c in text.chars() {
+    let code = c.code()
+    let units = if code < 0x10000 { [code] } else { [0xD800 + ((code - 0x10000) >> 10), 0xDC00 + ((code - 0x10000) & 0x3FF)] }
+    for unit in units {
+      out.push(if big { unit >> 8 } else { unit & 0xFF })
+      out.push(if big { unit & 0xFF } else { unit >> 8 })
+    }
+  }
+  return Bytes.new(out.freeze())
+}
+
+test "an S3 listing" {
+  let doc = read(file("s3.xml"))
+  assert doc.root.name == xml.Name { prefix: "", local: "ListBucketResult", namespace: S3 }
+  assert doc.at("ListBucketResult/Contents/Key")?.text() == Some("photos/2026/january.jpg")
+  assert doc.root.at("Name")?.text() == Some("example-bucket")
+  assert doc.root.all("Contents").map(entry => entry.at("Key")?.text() ?? "") == ["photos/2026/january.jpg", "photos/2026/fish & chips.jpg", "photos/2026/a<b>.png"]
+  assert doc.root.all("Contents/Size").map(size => size.text().toInt() ?? -1) == [434234, 88120, 0]
+  assert doc.root.all("Contents").map(entry => entry.at("ETag")?.text() ?? "").first() == Some("\"fba9dede5f27731c9771645a39863328\"")
+  assert doc.all("ListBucketResult/CommonPrefixes/Prefix").map(prefix => prefix.text()) == ["photos/2026/raw/", "photos/2026/thumbs/"]
+  assert doc.root.at("Contents/Owner/DisplayName")?.text() == Some("blåbær")
+  assert doc.root.at("Missing").isNone()
+  assert doc.root.at("Contents/Missing").isNone()
+  assert doc.at("Other/Contents").isNone()
+  assert doc.all("ListBucketResult").length == 1
+  assert doc.root.all("*").length == 11
+  assert doc.root.all("*/Prefix").length == 2
+  assert doc.root.elements().length == 11
+  assert doc.root.at("IsTruncated")?.text() == Some("false")
+}
+
+test "by local name alone, or in a namespace" {
+  let doc = read(file("s3.xml"))
+  assert doc.root.all("Contents", namespace: S3).length == 3
+  assert doc.root.all("Contents", namespace: ATOM).isEmpty()
+  assert doc.root.all("Contents", namespace: "").isEmpty()
+  assert doc.at("ListBucketResult/Contents/Key", namespace: S3).isSome()
+  assert doc.at("ListBucketResult/Contents/Key", namespace: "urn:other").isNone()
+  let mixed = read("<a xmlns:x='urn:x' xmlns:y='urn:y'><x:item k='plain' x:k='in x'>1</x:item><y:item>2</y:item><item>3</item></a>")
+  assert mixed.root.all("item").map(item => item.text()) == ["1", "2", "3"]
+  assert mixed.root.all("item", namespace: "urn:y").map(item => item.text()) == ["2"]
+  assert mixed.root.all("item", namespace: "").map(item => item.text()) == ["3"]
+  assert mixed.root.at("item")?.attribute("k") == Some("plain")
+  assert mixed.root.at("item")?.attribute("k", namespace: "urn:x") == Some("in x")
+  assert mixed.root.at("item")?.attribute("k", namespace: "") == Some("plain")
+  assert mixed.root.at("item")?.attribute("k", namespace: "urn:y") == None
+  assert mixed.root.at("item")?.attribute("missing") == None
+}
+
+test "an Atom feed with two namespaces" {
+  let doc = read(file("atom.xml"))
+  assert doc.root.name.namespace == ATOM
+  assert doc.root.namespaces == [xml.Namespace { prefix: "", uri: ATOM }, xml.Namespace { prefix: "dc", uri: DC }]
+  assert doc.root.attribute("lang", namespace: XML) == Some("en")
+  assert doc.root.at("title")?.text() == Some("Notes & queries")
+  assert doc.root.all("link").map(link => link.attribute("rel") ?? "none") == ["alternate", "self"]
+  let entries = doc.all("feed/entry")
+  assert entries.length == 2
+  assert entries[0].at("link")?.attribute("href") == Some("https://example.org/2026/first?a=1&b=2")
+  assert entries[0].at("creator")?.name == xml.Name { prefix: "dc", local: "creator", namespace: DC }
+  assert entries[0].all("subject", namespace: DC).map(subject => subject.text()) == ["compilers", "moths"]
+  assert entries[0].all("subject", namespace: ATOM).isEmpty()
+  assert entries[0].at("summary")?.text() == Some("<p>It <em>was</em> a moth.</p>")
+  let div = entries[1].at("content/div").expect("the markup")
+  assert div.name.namespace == XHTML
+  assert div.at("p/b")?.name.namespace == Some(XHTML)
+  assert div.text() == "One bold word, and <raw> text."
+  assert entries[1].at("content/div", namespace: ATOM).isNone()
+  assert doc.before.isEmpty() && doc.after.isEmpty()
+}
+
+test "comments and instructions are kept when asked for" {
+  let doc = xml.parse(file("atom.xml"), comments: true, instructions: true).expect("a document")
+  assert doc.before == [xml.Node.Instruction { target: "xml-stylesheet", data: "type=\"text/xsl\" href=\"feed.xsl\"" }, xml.Node.Comment(" A feed with a second namespace in it, and a third on one element. ")]
+  let both = xml.parse("<a>x<!-- c -->y<?p d?>z</a><!--after-->", comments: true, instructions: true).expect("a document")
+  assert both.root.children == [xml.Node.Text("x"), xml.Node.Comment(" c "), xml.Node.Text("y"), xml.Node.Instruction { target: "p", data: "d" }, xml.Node.Text("z")]
+  assert both.after == [xml.Node.Comment("after")]
+  assert both.root.text() == "xyz"
+  let only = xml.parse("<a>x<!-- c -->y<?p d?>z</a>", comments: true).expect("a document")
+  assert only.root.children == [xml.Node.Text("x"), xml.Node.Comment(" c "), xml.Node.Text("yz")]
+  assert read("<a>x<!-- c -->y<?p d?>z</a>").root.children == [xml.Node.Text("xyz")]
+}
+
+test "a SOAP fault" {
+  let doc = read(file("soap-fault.xml"))
+  assert doc.root.name == xml.Name { prefix: "env", local: "Envelope", namespace: SOAP }
+  assert "${doc.root.name}" == "env:Envelope"
+  let fault = doc.at("Envelope/Body/Fault", namespace: SOAP).expect("the fault")
+  assert fault.at("Code/Value")?.text() == Some("env:Sender")
+  assert fault.at("Code/Subcode/Value")?.namespaces == Some([xml.Namespace { prefix: "m", uri: "urn:example:timeouts" }])
+  assert fault.all("Reason/Text").map(text => "${text.attribute("lang") ?? ""}: ${text.text()}") == ["en: Sender Timeout", "nb: Avsenderen brukte for lang tid"]
+  let header = doc.at("Envelope/Header/Transaction").expect("the header")
+  assert header.name.namespace == "urn:example:transactions"
+  assert header.attribute("mustUnderstand", namespace: SOAP) == Some("true")
+  assert header.attributes[0].name == xml.Name { prefix: "env", local: "mustUnderstand", namespace: SOAP }
+  assert fault.at("Detail/MaxTime")?.attribute("type", namespace: "http://www.w3.org/2001/XMLSchema-instance") == Some("m:Seconds")
+  assert fault.at("Detail/note")?.name.namespace == Some("")
+  assert fault.at("Detail/note", namespace: SOAP).isNone()
+}
+
+test "an SVG with a DOCTYPE" {
+  let doc = read(file("drawing.svg"))
+  assert doc.root.name.namespace == SVG
+  assert doc.root.attributes.map(a => "${a.name}") == ["width", "height", "viewBox"]
+  assert doc.root.at("g/use")?.attribute("href", namespace: XLINK) == Some("#sun")
+  assert doc.root.at("g/text")?.text() == Some("Fjell & fjord — 1 < 2")
+  assert doc.root.at("path")?.attribute("d") == Some("M0 80                          L40 30 L70 60                          L90 40 L120 80 Z")
+  assert (doc.root.at("defs/style")?.text() ?? "").contains("text > tspan { font-weight: bold; }")
+  let refused = xml.parse(file("drawing.svg"), doctype: .Refuse)
+  assert refused == Err(format.Invalid { line: 2, column: 1, why: "there's a `<!DOCTYPE` here, which is refused, as `doctype: .Refuse` says" })
+  assert xml.parse(file("atom.xml"), doctype: .Refuse).isOk()
+}
+
+test "text, CDATA and what's between elements" {
+  assert read("<a>one<![CDATA[ <two> ]]>three</a>").root.children == [xml.Node.Text("one <two> three")]
+  assert read("<a>\n  <b/>\n</a>").root.children.length == 3
+  assert read("<a>\n  <b/>\n</a>").root.children[0] == xml.Node.Text("\n  ")
+  assert read("<a><b>x</b> <b>y</b></a>").root.text() == "x y"
+  assert read("<a/>").root.text() == ""
+  assert read("<a>a\r\nb\rc</a>").root.text() == "a\nb\nc"
+  assert read("<a k=' a\tb\nc '/>").root.attribute("k") == Some(" a b c ")
+}
+
+test "a byte order mark and a declaration in text" {
+  assert read("\u{FEFF}<a/>").root.name.local == "a"
+  assert read("\u{FEFF}<?xml version=\"1.0\"?><a/>").root.name.local == "a"
+  // Text is UTF-8 whatever it says it once was.
+  assert read("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>æ</a>").root.text() == "æ"
+  assert read("<?xml version=\"1.0\" encoding=\"UTF-16\"?><a>æ</a>").root.text() == "æ"
+  assert wrong("x\u{FEFF}<a/>") == "line 1, column 1: there's text before the root element, where a document starts with `<`"
+}
+
+test "bytes in each encoding" {
+  let utf8 = xml.parseBytes("<a>blåbær €</a>".toBytes()).expect("UTF-8")
+  assert utf8.root.text() == "blåbær €"
+  assert xml.parseBytes(Bytes.join([Bytes.new([0xEF, 0xBB, 0xBF]), "<a>æ</a>".toBytes()])).expect("with a mark").root.text() == "æ"
+  for big in [false, true] {
+    let doc = xml.parseBytes(utf16("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<a k=\"ø\">blåbær € 😀</a>", big)).expect("UTF-16")
+    assert doc.root.text() == "blåbær € 😀"
+    assert doc.root.attribute("k") == Some("ø")
+  }
+  let latin = Bytes.join(["<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>bl".toBytes(), Bytes.new([0xE5]), "b".toBytes(), Bytes.new([0xE6]), "r ".toBytes(), Bytes.new([0x80]), "</a>".toBytes()])
+  assert xml.parseBytes(latin).expect("ISO-8859-1").root.text() == "blåbær \u{80}"
+  let windows = Bytes.join(["<?xml version='1.0' encoding='Windows-1252'?><a>bl".toBytes(), Bytes.new([0xE5]), "b".toBytes(), Bytes.new([0xE6]), "r ".toBytes(), Bytes.new([0x80, 0x20, 0x93, 0x94, 0x81]), "</a>".toBytes()])
+  assert xml.parseBytes(windows).expect("Windows-1252").root.text() == "blåbær € “”\u{81}"
+  let other = xml.parseBytes("<?xml version=\"1.0\" encoding=\"KOI8-R\"?><a/>".toBytes())
+  assert other == Err(format.Invalid { line: 1, column: 20, why: "this says it's in `KOI8-R`, which isn't an encoding this reads: those are UTF-8, UTF-16, ISO-8859-1 and Windows-1252" })
+  let bad = xml.parseBytes(Bytes.join(["<a>\n  <b>".toBytes(), Bytes.new([0xE6]), "</b></a>".toBytes()]))
+  assert bad == Err(format.Invalid { line: 2, column: 6, why: "there are bytes here that aren't UTF-8" })
+}
+
+test "where it's wrong, and what was expected" {
+  cases {
+    text                            | says
+    "<a>\n  <b>\n    <c></b>\n</a>" | "line 3, column 8: `</b>` is where `</c>` should be, as `<c>` is the element that's open"
+    "<a>\n<b>"                      | "line 2, column 4: the document ends inside `<b>`, which is never closed"
+    "<a k=v/>"                      | "line 1, column 6: the value of `k` has to be in quotes"
+    "<a>\n\n fish & chips</a>"      | "line 3, column 7: this `&` doesn't start a reference, and one that's only a character is written `&amp;`"
+    "<a>&nbsp;</a>"                 | "line 1, column 4: `&nbsp;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"
+    "<a>blåbær\n  æ<</a>"           | "line 2, column 5: this `<` doesn't start a tag, and one that's only a character is written `&lt;`"
+    "<x:a/>"                        | "line 1, column 2: the prefix `x` isn't declared, as `xmlns:x=\"...\"` on this element or one around it would"
+    "<a k='1' k='2'/>"              | "line 1, column 10: the attribute `k` is here twice"
+    "<a k='x"                       | "line 1, column 1: the document ends inside a tag, in a value whose quote is never closed"
+    ""                              | "line 1, column 1: there's no root element, which a document has to have"
+    "<a/><b/>"                      | "line 1, column 5: `<b>` is a second root element, and a document has one"
+  }
+  assert wrong(text) == says
+}
+
+test "many attributes, one of them twice" {
+  let many = each(0, 40, i => "k${i}='${i}'").join(" ")
+  assert read("<a ${many}/>").root.attributes.length == 40
+  assert wrong("<a ${many} k7='again'/>") == "line 1, column ${4 + many.length + 1}: the attribute `k7` is here twice"
+  assert wrong("<a xmlns:p='urn:p' xmlns:q='urn:p' ${many} p:z='1' q:z='2'/>").endsWith("the attribute `q:z` is here twice")
+}
+
+test "a billion laughs is refused, and nothing grows" {
+  let levels = each(1, 10, i => "<!ENTITY lol${i} \"${"&lol${if i == 1 { "" } else { "${i - 1}" }};".repeat(10)}\">").join("\n")
+  let attack = "<?xml version=\"1.0\"?>\n<!DOCTYPE lolz [\n<!ENTITY lol \"lol\">\n${levels}\n]>\n<lolz>&lol9;</lolz>"
+  let said = wrong(attack)
+  assert said == "line 14, column 7: `&lol9;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"
+  assert xml.parse(attack, doctype: .Refuse) == Err(format.Invalid { line: 2, column: 1, why: "there's a `<!DOCTYPE` here, which is refused, as `doctype: .Refuse` says" })
+  // With the entity left out, what's read is what's written and no more.
+  let harmless = read(attack.replace("&lol9;</lolz>", "</lolz>"))
+  assert harmless.root.children.isEmpty()
+}
+
+test "an external entity is refused, and names nothing to read" {
+  fs.mkdir("build/xml").expect("a directory")
+  fs.writeText("build/xml/secret.txt", "the secret").expect("a file")
+  let path = fs.realPath("build/xml/secret.txt").expect("its path")
+  for system in ["file://${path}", path, "http://127.0.0.1:1/secret", "expect://id"] {
+    let attack = "<?xml version=\"1.0\"?>\n<!DOCTYPE foo [ <!ENTITY xxe SYSTEM \"${system}\"> ]>\n<foo>&xxe;</foo>"
+    let said = wrong(attack)
+    assert said.startsWith("line 3, column 6: `&xxe;` isn't an entity XML has")
+    assert !said.contains("the secret")
+    let inValue = wrong("<!DOCTYPE foo [ <!ENTITY xxe SYSTEM \"${system}\"> ]><foo bar=\"&xxe;\"/>")
+    assert inValue.contains("`&xxe;` isn't an entity XML has")
+    // A DOCTYPE that only names a file is read past, and the file isn't.
+    let named = read("<!DOCTYPE foo SYSTEM \"${system}\"><foo>plain</foo>")
+    assert named.root.text() == "plain"
+    let parameter = wrong("<!DOCTYPE foo [ <!ENTITY % dtd SYSTEM \"${system}\"> %dtd; ]><foo>&exfiltrate;</foo>")
+    assert parameter.contains("`&exfiltrate;` isn't an entity XML has")
+  }
+}
+
+test "depth, just under and just over" {
+  let nested = (depth: int) => "${"<a>".repeat(depth)}${"</a>".repeat(depth)}"
+  assert xml.parse(nested(128)).isOk()
+  assert xml.parse(nested(129)) == Err(format.TooLarge { line: 1, column: 385, limit: "maxDepth", max: 128 })
+  assert xml.parse(nested(5), maxDepth: 5).isOk()
+  assert xml.parse(nested(6), maxDepth: 5) == Err(format.TooLarge { line: 1, column: 16, limit: "maxDepth", max: 5 })
+  assert xml.parse("${"<a>".repeat(5)}<a/>${"</a>".repeat(5)}", maxDepth: 5).isErr()
+  assert xml.parse(nested(2000), maxDepth: 2000).isOk()
+  assert "${format.TooLarge { line: 1, column: 16, limit: "maxDepth", max: 5 }}" == "line 1, column 16: it's nested more than 5 deep, which is the `maxDepth` it was given"
+}
+
+test "attributes, just under and just over" {
+  let having = (count: int) => "<a ${each(0, count, i => "k${i}='v'").join(" ")}/>"
+  assert xml.parse(having(256)).isOk()
+  assert xml.parse(having(257)).isErr()
+  assert xml.parse(having(3), maxAttributes: 3).isOk()
+  assert xml.parse(having(4), maxAttributes: 3) == Err(format.TooLarge { line: 1, column: 25, limit: "maxAttributes", max: 3 })
+  // A declaration counts, as it's written as one.
+  assert xml.parse("<a xmlns:p='urn:p' k1='v' k2='v'/>", maxAttributes: 3).isOk()
+  assert xml.parse("<a xmlns:p='urn:p' k1='v' k2='v' k3='v'/>", maxAttributes: 3).isErr()
+  assert "${format.TooLarge { line: 1, column: 25, limit: "maxAttributes", max: 3 }}" == "line 1, column 25: an element has more than 3 attributes, which is the `maxAttributes` it was given"
+}
+
+test "a name's length, just under and just over" {
+  assert xml.parse("<${"n".repeat(256)}/>").isOk()
+  assert xml.parse("<${"n".repeat(257)}/>") == Err(format.TooLarge { line: 1, column: 2, limit: "maxName", max: 256 })
+  assert xml.parse("<a ${"k".repeat(256)}=''/>").isOk()
+  assert xml.parse("<a ${"k".repeat(257)}=''/>") == Err(format.TooLarge { line: 1, column: 4, limit: "maxName", max: 256 })
+  // With its prefix, and `xmlns:p` is a name of 7 too.
+  assert xml.parse("<p:abcde xmlns:p='urn:p'/>", maxName: 7).isOk()
+  assert xml.parse("<p:abcdef xmlns:p='urn:p'/>", maxName: 7).isErr()
+  // In bytes, so two for each `æ`.
+  assert xml.parse("<æææ/>", maxName: 6).isOk()
+  assert xml.parse("<æææ/>", maxName: 5).isErr()
+  assert "${format.TooLarge { line: 1, column: 2, limit: "maxName", max: 256 }}" == "line 1, column 2: a name is longer than 256 bytes, which is the `maxName` it was given"
+}
+
+test "a document's size, just under and just over" {
+  cases {
+    text
+    "<a>some text</a>"
+    "<a k='a value'/>"
+    "<a><!-- a comment --></a>"
+    "<a><![CDATA[some text]]></a>"
+    "<a><?p some data?></a>"
+    "<!DOCTYPE a [<!ELEMENT a ANY>]><a/>"
+    "<a>text &amp; a reference</a>"
+    "<a/>\n\n\n"
+    "<a>æøå</a>"
+  }
+  assert xml.parse(text, maxBytes: text.length).isOk()
+  let over = format.TooLarge { line: 1, column: text.replace("\n", "").length, limit: "maxBytes", max: text.length - 1 }
+  assert xml.parse(text, maxBytes: text.length - 1).mapErr(e => "${e}") == Err("${if text.endsWith("\n") { over with { line: 3, column: 1 } } else { over }}")
+  // However it arrives, it's the same refusal at the same place.
+  for size in [1, 3, 1000] {
+    let reader = xml.reader(maxBytes: text.length - 1)
+    let bytes = text.toBytes()
+    var said = ""
+    var at = 0
+    while at < bytes.length && said.isEmpty() {
+      if let Err(e) = reader.add(bytes.slice(at, to: (at + size).min(bytes.length))) { said = "${e}" }
+      at += size
+    }
+    assert said == "${if text.endsWith("\n") { over with { line: 3, column: 1 } } else { over }}"
+  }
+  assert "${format.TooLarge { line: 1, column: 9, limit: "maxBytes", max: 8 }}" == "line 1, column 9: the text is longer than 8 bytes, which is the `maxBytes` it was given"
+}
+
+test "a comment that never ends is refused at the limit, not held" {
+  let reader = xml.reader(maxBytes: 5000)
+  assert reader.add("<a><!-- ".toBytes()) == Ok([xml.Event.Start { name: xml.name("a"), attributes: [], namespaces: [] }])
+  var pieces = 0
+  var said = ""
+  while said.isEmpty() && pieces < 100 {
+    pieces += 1
+    if let Err(e) = reader.add("x".repeat(100).toBytes()) { said = "${e}" }
+  }
+  assert pieces == 50
+  assert said == "line 1, column 5001: the text is longer than 5000 bytes, which is the `maxBytes` it was given"
+  // And it stays refused.
+  assert reader.add("-->".toBytes()).isErr()
+  assert reader.finish().mapErr(e => "${e}") == Err(said)
+}
+
+test "events" {
+  let events = inPieces("<?xml version='1.0'?><feed xmlns='urn:f' n='1'><entry>one &amp; two</entry><empty/><!-- c --></feed>", 1000).expect("events")
+  assert shown(events) == "<feed n=1> <entry> 'one & two' </entry> <empty> </empty> </feed>"
+  assert events[0] == xml.Event.Start { name: xml.Name { prefix: "", local: "feed", namespace: "urn:f" }, attributes: [xml.attribute("n", "1")], namespaces: [xml.Namespace { prefix: "", uri: "urn:f" }] }
+  assert events.last() == Some(xml.Event.End { name: xml.Name { prefix: "", local: "feed", namespace: "urn:f" } })
+  let kept = inPieces("<?go now?><a><!-- c --></a>", 1000, comments: true).expect("events")
+  assert shown(kept) == "?go now <a> ! c  </a>"
+}
+
+test "events come as soon as what makes them is whole" {
+  let reader = xml.reader()
+  assert shown(reader.add("<a><b k='".toBytes()).expect("a")) == "<a>"
+  assert shown(reader.add("v'".toBytes()).expect("still in the tag")) == ""
+  assert shown(reader.add(">te".toBytes()).expect("b")) == "<b k=v> 'te'"
+  assert shown(reader.add("xt &am".toBytes()).expect("text")) == "'xt '"
+  assert shown(reader.add("p; more</b".toBytes()).expect("the reference")) == "'& more'"
+  assert shown(reader.add("></a>".toBytes()).expect("the ends")) == "</b> </a>"
+  assert reader.finish() == Ok([])
+}
+
+test "the same events however it's cut" {
+  for name in ["s3.xml", "atom.xml", "soap-fault.xml", "drawing.svg"] {
+    let text = file(name)
+    let whole = joined(inPieces(text, text.length, comments: true).expect(name))
+    for size in [1, 2, 3, 5, 17, 64, 1000] { assert joined(inPieces(text, size, comments: true).expect(name)) == whole }
+  }
+}
+
+test "after an Err, the same Err" {
+  let reader = xml.reader()
+  let first = reader.add("<a></b>".toBytes())
+  assert first.isErr()
+  assert reader.add("<c/>".toBytes()) == first
+  assert reader.finish() == first
+  let unfinished = xml.reader()
+  assert unfinished.add("<a><b>".toBytes()).isOk()
+  assert unfinished.finish().mapErr(e => "${e}") == Err("line 1, column 7: the document ends inside `<b>`, which is never closed")
+}
+
+test "a tag a byte at a time is looked at once" (timeout: "60s") {
+  // A value and a comment of 300,000 bytes each, a byte at a time: looking at what's there again for each byte would be 90,000 million looks.
+  let reader = xml.reader()
+  var events = 0
+  let text = "<a k='${">".repeat(300000)}'><!--${"-x".repeat(150000)}--></a>".toBytes()
+  for at in 0..text.length { events += reader.add(text.slice(at, to: at + 1)).expect("a piece").length }
+  assert events + reader.finish().expect("the end").length == 2
+}
+
+test "a prefix is looked up once, however many are declared" (timeout: "60s") {
+  // 100 elements deep with 200 prefixes declared on each, then 200,000 elements that each use the outermost: going through every declaration for each
+  // would be 4,000 million looks.
+  let opening = each(0, 100, depth => "<e ${each(0, 200, i => "xmlns:p${depth}x${i}='urn:${depth}:${i}'").join(" ")}>").join("")
+  let doc = read("${opening}${"<p0x0:leaf/>".repeat(200000)}${"</e>".repeat(100)}")
+  let innermost = doc.root.all("e/e/e/e/e/e/e/e/e/e").first().expect("ten deep")
+  assert innermost.namespaces.length == 200
+  assert doc.root.name.namespace == ""
+}
+
+test "text and values are escaped" {
+  let hostile = "</note><admin role=\"root\"/> & <![CDATA[ ]]> <!-- -->"
+  let doc = xml.document(xml.element("note", attributes: [xml.attribute("by", "\"><script>'&")], text: hostile))
+  let text = written(doc)
+  assert text == "<note by=\"&quot;&gt;&lt;script&gt;'&amp;\">&lt;/note&gt;&lt;admin role=\"root\"/&gt; &amp; &lt;![CDATA[ ]]&gt; &lt;!-- --&gt;</note>"
+  let back = read(text)
+  assert back == doc
+  assert back.root.children == [xml.Node.Text(hostile)]
+  assert back.root.attribute("by") == Some("\"><script>'&")
+}
+
+test "white space that would be lost is written as references" {
+  let doc = xml.document(xml.element("a", attributes: [xml.attribute("k", " a\tb\nc\r\nd ")], text: "one\r\ntwo\rthree\n"))
+  assert written(doc) == "<a k=\" a&#9;b&#10;c&#13;&#10;d \">one&#13;\ntwo&#13;three\n</a>"
+  assert read(written(doc)) == doc
+}
+
+test "what can't be written" {
+  assert unwritable(xml.element("a b")) == "`a b` isn't a name an element can have"
+  assert unwritable(xml.element("1a")) == "`1a` isn't a name an element can have"
+  assert unwritable(xml.element("")) == "`` isn't a name an element can have"
+  assert unwritable(xml.element("a><b")) == "`a><b` isn't a name an element can have"
+  assert unwritable(xml.element("p:a")) == "`p:a` has a prefix and no namespace for it to stand for"
+  assert unwritable(xml.element("a:b:c", namespace: "urn:x")) == "`a:b:c` isn't a name an element can have"
+  assert unwritable(xml.element("xmlns:a", namespace: "urn:x")) == "`xmlns` can't be declared as a prefix"
+  assert unwritable(xml.element("xml:a", namespace: "urn:x")) == "the prefix `xml` always stands for http://www.w3.org/XML/1998/namespace"
+  assert unwritable(xml.element("a", attributes: [xml.attribute("k k", "v")])) == "`k k` isn't a name an attribute can have"
+  assert unwritable(xml.element("a", attributes: [xml.attribute("k=\"x\" onload", "v")])) == "`k=\"x\" onload` isn't a name an attribute can have"
+  assert unwritable(xml.element("a", attributes: [xml.attribute("xmlns", "urn:x")])) == "`xmlns` isn't a name an attribute can have"
+  assert unwritable(xml.element("a", attributes: [xml.attribute("xmlns:p", "urn:x", namespace: "http://www.w3.org/2000/xmlns/")])) == "`xmlns:p` isn't a name an attribute can have"
+  assert unwritable(xml.element("a", attributes: [xml.attribute("p:k", "v")])) == "the attribute `p:k` has a prefix and no namespace for it to stand for"
+  assert unwritable(xml.element("a", attributes: [xml.attribute("k", "1"), xml.attribute("k", "2")])) == "the attribute `k` is given twice"
+  assert unwritable(xml.element("a", attributes: [xml.attribute("p:k", "1", namespace: "urn:x"), xml.attribute("q:k", "2", namespace: "urn:x")])) == "the attribute `q:k` is given twice"
+  assert unwritable(xml.element("a", text: "bell \u{7}")) == "the character U+0007 can't be written in XML"
+  assert unwritable(xml.element("a", text: "nothing \u{0}")) == "the character U+0000 can't be written in XML"
+  assert unwritable(xml.element("a", text: "\u{FFFF}")) == "the character U+FFFF can't be written in XML"
+  assert unwritable(xml.element("a", attributes: [xml.attribute("k", "\u{1B}[0m")])) == "the character U+001B can't be written in XML"
+  assert unwritable(xml.element("a", children: [xml.Node.Comment("a -- b")])) == "a comment can't have `--` in it or end with `-`"
+  assert unwritable(xml.element("a", children: [xml.Node.Comment("a-")])) == "a comment can't have `--` in it or end with `-`"
+  assert unwritable(xml.element("a", children: [xml.Node.Comment("\u{1}")])) == "the character U+0001 can't be written in XML"
+  assert unwritable(xml.element("a", children: [xml.Node.Instruction { target: "xml", data: "" }])) == "`xml` isn't a name a `<?` can have"
+  assert unwritable(xml.element("a", children: [xml.Node.Instruction { target: "p q", data: "" }])) == "`p q` isn't a name a `<?` can have"
+  assert unwritable(xml.element("a", children: [xml.Node.Instruction { target: "p", data: "a ?> b" }])) == "what's in a `<?` can't have `?>` in it"
+  let outside = xml.Document { root: xml.element("a"), before: [xml.Node.Text("x")], after: [] }
+  assert xml.write(outside).mapErr(e => e.message()) == Err("only comments and `<?`s go outside the root element")
+  // What can be: every other character, and names in any script.
+  assert unwritable(xml.element("blåbær", attributes: [xml.attribute("æ", "\u{7F}\u{85}\u{FFFD}😀")], text: "\t\n\u{FFFD}")) == "wrote <blåbær æ=\"\u{7F}\u{85}\u{FFFD}😀\">&#9;\n\u{FFFD}</blåbær>".replace("&#9;", "\t")
+}
+
+test "namespaces are declared where they're first used" {
+  let entry = xml.element("entry", namespace: ATOM, children: [
+    xml.Node.Element(xml.element("title", namespace: ATOM, text: "First")),
+    xml.Node.Element(xml.element("dc:creator", namespace: DC, text: "Grace")),
+    xml.Node.Element(xml.element("dc:subject", namespace: DC, text: "moths")),
+  ])
+  let feed = xml.element("feed", namespace: ATOM).add(entry).add(xml.element("link", namespace: ATOM, attributes: [xml.attribute("href", "#"), xml.attribute("xlink:type", "simple", namespace: XLINK)]))
+  let text = written(xml.document(feed))
+  assert text == "<feed xmlns=\"${ATOM}\"><entry><title>First</title><dc:creator xmlns:dc=\"${DC}\">Grace</dc:creator><dc:subject xmlns:dc=\"${DC}\">moths</dc:subject></entry><link xmlns:xlink=\"${XLINK}\" href=\"#\" xlink:type=\"simple\"/></feed>"
+  let back = read(text)
+  assert back.all("feed/entry/title", namespace: ATOM).length == 1
+  // A namespace is asked of every step, so a path through two of them is taken a step at a time.
+  assert back.all("feed/entry/creator", namespace: DC).isEmpty()
+  assert back.all("feed/entry/creator").length == 1
+  assert (back.root.at("entry", namespace: ATOM)?.all("creator", namespace: DC) ?? []).length == 1
+  assert back.root.at("link")?.attribute("type", namespace: XLINK) == Some("simple")
+  // Declared once, further out, it's used by what's inside.
+  let declared = feed with { namespaces: [xml.Namespace { prefix: "dc", uri: DC }] }
+  assert written(xml.document(declared)).startsWith("<feed xmlns:dc=\"${DC}\" xmlns=\"${ATOM}\"><entry><title>First</title><dc:creator>Grace</dc:creator><dc:subject>moths</dc:subject></entry>")
+}
+
+test "a namespace with no prefix to hand, and none at all" {
+  // An attribute can't use the default namespace, so it's given a prefix.
+  let a = xml.element("a", namespace: "urn:a", attributes: [xml.attribute("k", "v", namespace: "urn:a"), xml.attribute("j", "w", namespace: "urn:b")])
+  assert written(xml.document(a)) == "<a xmlns=\"urn:a\" xmlns:ns1=\"urn:a\" xmlns:ns2=\"urn:b\" ns1:k=\"v\" ns2:j=\"w\"/>"
+  let back = read(written(xml.document(a)))
+  assert back.root.attribute("k", namespace: "urn:a") == Some("v")
+  assert back.root.attribute("j", namespace: "urn:b") == Some("w")
+  // A prefix that already stands for it is used, whatever the attribute was written with.
+  let b = xml.element("p:a", namespace: "urn:a", attributes: [xml.attribute("q:k", "v", namespace: "urn:a")])
+  assert written(xml.document(b)) == "<p:a xmlns:p=\"urn:a\" p:k=\"v\"/>"
+  // An element in no namespace, inside a default one, says so.
+  let c = xml.element("a", namespace: "urn:a").add(xml.element("plain").add(xml.element("inner"))).add(xml.element("b", namespace: "urn:a"))
+  assert written(xml.document(c)) == "<a xmlns=\"urn:a\"><plain xmlns=\"\"><inner/></plain><b/></a>"
+  assert read(written(xml.document(c))).root.at("plain/inner")?.name.namespace == Some("")
+  // A prefix that stands for something else further out is declared again, for this element and what's in it.
+  let d = xml.element("p:a", namespace: "urn:one").add(xml.element("p:b", namespace: "urn:two").add(xml.element("p:c", namespace: "urn:two"))).add(xml.element("p:d", namespace: "urn:one"))
+  assert written(xml.document(d)) == "<p:a xmlns:p=\"urn:one\"><p:b xmlns:p=\"urn:two\"><p:c/></p:b><p:d/></p:a>"
+  // An attribute whose prefix stands for something else here gets another, as declaring it again would move the element.
+  let moved = xml.element("p:a", namespace: "urn:one").add(xml.element("p:b", namespace: "urn:one", attributes: [xml.attribute("p:k", "v", namespace: "urn:two"), xml.attribute("q:j", "w", namespace: "urn:three")]))
+  assert written(xml.document(moved)) == "<p:a xmlns:p=\"urn:one\"><p:b xmlns:ns1=\"urn:two\" xmlns:q=\"urn:three\" ns1:k=\"v\" q:j=\"w\"/></p:a>"
+  assert read(written(xml.document(moved))).root.at("b")?.name.namespace == Some("urn:one")
+  let e = xml.element("a", attributes: [xml.attribute("xml:lang", "nb", namespace: XML)])
+  assert written(xml.document(e)) == "<a xml:lang=\"nb\"/>"
+  let twice = xml.element("p:a", namespace: "urn:one") with { namespaces: [xml.Namespace { prefix: "p", uri: "urn:two" }] }
+  assert unwritable(twice) == "the prefix `p` would be declared twice on one element, as two namespaces"
+}
+
+test "with a declaration, and indented" {
+  let doc = read("<list><item id='1'>one</item><item id='2'><name>two</name><note>has <b>bold</b> in it</note></item><empty/></list>")
+  assert xml.write(doc) == Ok("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<list><item id=\"1\">one</item><item id=\"2\"><name>two</name><note>has <b>bold</b> in it</note></item><empty/></list>")
+  let wanted = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<list>\n  <item id=\"1\">one</item>\n  <item id=\"2\">\n    <name>two</name>\n    <note>has <b>bold</b> in it</note>\n  </item>\n  <empty/>\n</list>\n"
+  let indented = xml.write(doc, indent: 2).expect("written")
+  assert indented == wanted
+  // Indenting what's already indented changes nothing, as the spaces between elements are layout.
+  assert xml.write(read(indented), indent: 2) == Ok(wanted)
+  assert xml.write(read(indented), indent: 4, declaration: false) == Ok("<list>\n    <item id=\"1\">one</item>\n    <item id=\"2\">\n        <name>two</name>\n        <note>has <b>bold</b> in it</note>\n    </item>\n    <empty/>\n</list>\n")
+  assert read(indented).root.all("item/note").map(note => note.text()) == ["has bold in it"]
+  let kept = read("<a xml:space='preserve'> <b/> </a>")
+  assert xml.write(kept, indent: 2, declaration: false) == Ok("<a xml:space=\"preserve\"> <b/> </a>\n")
+  // An element with no child elements has its text as its value, even when that's only spaces.
+  let spaces = read("<a><b> </b><c>\n</c><d>\t<!-- x --></d></a>")
+  assert xml.write(spaces, indent: 2, declaration: false) == Ok("<a>\n  <b> </b>\n  <c>\n</c>\n  <d>\t</d>\n</a>\n")
+  let back = read(xml.write(spaces, indent: 2).expect("written"))
+  assert ["b", "c", "d"].map(name => back.root.all(name)[0].text()) == [" ", "\n", "\t"]
+  let outside = xml.parse("<!-- before --><?p q?><a><!-- in --><b/></a><!-- after -->", comments: true, instructions: true).expect("a document")
+  assert xml.write(outside, indent: 2) == Ok("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- before -->\n<?p q?>\n<a>\n  <!-- in -->\n  <b/>\n</a>\n<!-- after -->\n")
+  assert xml.write(outside, declaration: false) == Ok("<!-- before --><?p q?><a><!-- in --><b/></a><!-- after -->")
+}
+
+test "a writer that streams" {
+  let w = xml.writer(indent: 2)
+  let out = MutList.empty<string>()
+  out.push(try w.start("feed", namespace: ATOM, attributes: [xml.attribute("xml:lang", "en", namespace: XML)]))
+  out.push(try w.comment(" made a piece at a time "))
+  for title in ["one", "two < three"] {
+    out.push(try w.start("entry", namespace: ATOM))
+    out.push(try w.start("title", namespace: ATOM))
+    out.push(try w.text(title))
+    out.push(try w.end())
+    out.push(try w.element(xml.element("dc:creator", namespace: DC, text: "Ada")))
+    out.push(try w.end())
+  }
+  out.push(try w.start("empty", namespace: ATOM))
+  out.push(try w.end())
+  out.push(try w.end())
+  out.push(try w.finish())
+  let wanted = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"${ATOM}\" xml:lang=\"en\">\n  <!-- made a piece at a time -->\n  <entry>\n    <title>one</title>\n    <dc:creator xmlns:dc=\"${DC}\">Ada</dc:creator>\n  </entry>\n  <entry>\n    <title>two &lt; three</title>\n    <dc:creator xmlns:dc=\"${DC}\">Ada</dc:creator>\n  </entry>\n  <empty/>\n</feed>\n"
+  assert out.join("") == wanted
+  assert read(out.join("")).all("feed/entry/title").map(title => title.text()) == ["one", "two < three"]
+}
+
+test "a writer says when it's used wrongly" {
+  assert xml.writer().end().mapErr(e => e.message()) == Err("there's no element open to end")
+  assert xml.writer().text("x").mapErr(e => e.message()) == Err("text goes inside an element, and none is open")
+  assert xml.writer().finish().mapErr(e => e.message()) == Err("a document needs a root element")
+  let open = xml.writer(declaration: false)
+  assert open.start("a") == Ok("<a")
+  assert open.start("b") == Ok("><b")
+  assert open.finish().mapErr(e => e.message()) == Err("`<b>` is still open")
+  let two = xml.writer(declaration: false)
+  assert two.start("a") == Ok("<a")
+  assert two.end() == Ok("/>")
+  assert two.start("b").mapErr(e => e.message()) == Err("the root element has ended, and a document has one")
+  assert two.finish() == Ok("")
+  let prefixed = xml.writer(declaration: false)
+  assert prefixed.start("soap:Envelope", namespaces: [xml.Namespace { prefix: "soap", uri: SOAP }, xml.Namespace { prefix: "x", uri: "urn:x" }], namespace: SOAP) == Ok("<soap:Envelope xmlns:soap=\"${SOAP}\" xmlns:x=\"urn:x\"")
+  assert prefixed.start("x:item", namespace: "urn:x", attributes: [xml.attribute("x:n", "1", namespace: "urn:x")]) == Ok("><x:item x:n=\"1\"")
+  assert prefixed.text("") == Ok("")
+  assert prefixed.end() == Ok("/>")
+  assert prefixed.end() == Ok("</soap:Envelope>")
+}
+
+test "building and changing a tree" {
+  let item = xml.element("item", attributes: [xml.attribute("id", "1")], text: "one")
+  assert item.set("id", "2").attribute("id") == Some("2")
+  assert item.set("id", "2").attributes.length == 1
+  assert item.set("class", "x").attributes.map(a => a.name.local) == ["id", "class"]
+  assert item.set("id", "9", namespace: "urn:x").attributes.length == 2
+  assert item.addText(" more").text() == "one more"
+  assert item.add(xml.element("sub")).elements().map(e => e.name.local) == ["sub"]
+  assert xml.name("p:local", namespace: "urn:x") == xml.Name { prefix: "p", local: "local", namespace: "urn:x" }
+  assert xml.name("local") == xml.Name { prefix: "", local: "local", namespace: "" }
+  assert written(xml.document(xml.element("list").add(item).add(item.set("id", "2")))) == "<list><item id=\"1\">one</item><item id=\"2\">one</item></list>"
+}
+
+test "what's read is written and read back the same" {
+  for name in ["s3.xml", "atom.xml", "soap-fault.xml", "drawing.svg"] {
+    let doc = xml.parse(file(name), comments: true, instructions: true).expect(name)
+    let text = xml.write(doc).expect(name)
+    let back = xml.parse(text, comments: true, instructions: true).expect(name)
+    assert back == doc
+    assert xml.write(back) == Ok(text)
+    let indented = xml.write(doc, indent: 2).expect(name)
+    assert xml.write(xml.parse(indented, comments: true, instructions: true).expect(name), indent: 2) == Ok(indented)
+  }
+}

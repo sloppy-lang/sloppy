@@ -1,0 +1,24 @@
+import std/gooey.*
+
+mutable type Screen = { var open: bool, var volume: float, var draft: string }
+
+component Desktop(screen: Screen) {
+  Surface("bar", anchor: .TopEdge, height: 32, exclusive: 32) {
+    Box(padX: 12, alignY: .Center, background: COLOR_GROUND) {
+      if Button("Audio") { screen.open = true }
+    }
+  }
+  if screen.open {
+    Surface("audio", anchor: .TopRight, width: 280, height: 200, marginTop: 8, keyboard: .Exclusive, onDismiss: () => { screen.open = false }) {
+      Box(height: .Fit, direction: .Column, gap: 8, pad: 15, background: COLOR_GROUND, border: COLOR_HAIRLINE, radius: 10.0) {
+        screen.volume = Slider(screen.volume)
+        screen.draft = TextField(screen.draft, placeholder: "Name")
+      }
+    }
+  }
+}
+
+fn main() {
+  let screen = Screen { open: false, volume: 0.5, draft: "" }
+  runSurfaces(() => Desktop(screen))
+}

@@ -1,0 +1,160 @@
+// How many round trips each kind of work costs on PostgreSQL. test_sql.sh runs this with `SLOPPY_PG_TRACE` naming a file, where libpq writes each message
+// the connection sends or hears, and every round trip ends with the server's ReadyForQuery. tests/sql/trips_plain.slop is the same without tasks.
+import std/time { Duration }
+import std/sql { Db, UniqueViolation, DbError }
+import std/env
+import std/fs
+
+schema {
+  create table trips_notes (id bigint primary key, body text not null);
+}
+
+type Refused = { why: string }
+
+fn add(db: Db, id: int): Result<void, UniqueViolation | DbError> {
+  try db.sql { insert into trips_notes (id, body) values (${id}, 'x') }
+  return Ok()
+}
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from trips_notes }
+}
+
+fn one(db: Db): Result<int, DbError> {
+  return db.sql { select 1::bigint as one }
+}
+
+fn notes(db: Db) {
+  return db.sql { select id from trips_notes order by id }.stream(fetch: 2)
+}
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists trips_notes }
+  try db.sql { create table trips_notes (id bigint primary key, body text not null) }
+  return Ok()
+}
+
+// How many there have been, and so far, -1 if they can't be counted.
+fn trips(): int {
+  let path = env.get("SLOPPY_PG_TRACE") else { return -1 }
+  let text = fs.readText(path) else { return -1 }
+  return text.split("ReadyForQuery").length - 1
+}
+
+// Says how many there have been since `before`, and gives the count now.
+fn since(what: string, before: int): int {
+  let now = trips()
+  print("${what}: ${now - before}")
+  return now
+}
+
+fn three(db: Db): Result<void, UniqueViolation | DbError> {
+  return db.transaction(() => {
+    try add(db, 3)
+    try add(db, 4)
+    try add(db, 5)
+    return Ok()
+  })
+}
+
+fn nested(db: Db): Result<void, UniqueViolation | DbError> {
+  return db.transaction(() => {
+    try add(db, 6)
+    try db.transaction(() => add(db, 7))
+    try add(db, 8)
+    return Ok()
+  })
+}
+
+fn innerFails(db: Db): Result<void, UniqueViolation | DbError> {
+  return db.transaction(() => {
+    try add(db, 9)
+    let inner = db.transaction(() => add(db, 9))
+    print("the inner one failed: ${inner is Err(_)}")
+    try add(db, 10)
+    return Ok()
+  })
+}
+
+fn refused(db: Db): Result<void, Refused | UniqueViolation | DbError> {
+  return db.transaction(() => {
+    try add(db, 11)
+    return Err(Refused { why: "no" })
+  })
+}
+
+fn refusedEmpty(db: Db): Result<void, Refused | DbError> {
+  return db.transaction(() => Err(Refused { why: "no" }))
+}
+
+fn streamed(db: Db): Result<int, DbError> {
+  let rows = try notes(db)
+  defer rows.close()
+  var seen = 0
+  while let _ = try rows.next() {
+    seen += 1
+  }
+  return Ok(seen)
+}
+
+// What's left of a stream is read and dropped, to the end of its round trip, and the connection goes on.
+fn closedEarly(db: Db): Result<void, UniqueViolation | DbError> {
+  return db.transaction(() => {
+    let rows = try notes(db)
+    let _ = try rows.next()
+    rows.close()
+    try add(db, 13)
+    return Ok()
+  })
+}
+
+fn run(db: Db): Result<void, Refused | UniqueViolation | DbError> {
+  try reset(db)
+  var at = trips()
+  // Prepared and described in one, and then run.
+  let _ = try one(db)
+  at = since("first use of a statement", at) // expect: first use of a statement: 2
+  let _ = try one(db)
+  at = since("second use", at) // expect: second use: 1
+  // The `begin` goes with the first statement, and with its preparing if it's the first use.
+  try db.transaction(() => add(db, 1))
+  at = since("a transaction of one statement on its first use", at) // expect: a transaction of one statement on its first use: 3
+  try db.transaction(() => add(db, 2))
+  at = since("a transaction of one statement", at) // expect: a transaction of one statement: 2
+  try three(db)
+  at = since("a transaction of three", at) // expect: a transaction of three: 4
+  // The savepoint goes with the inner one's statement, and its release with the next.
+  try nested(db)
+  at = since("a nested transaction", at) // expect: a nested transaction: 4
+  try db.transaction(() => Ok())
+  at = since("a transaction with no statements", at) // expect: a transaction with no statements: 0
+  try db.transaction(() => db.transaction(() => Ok()))
+  at = since("an empty one inside an empty one", at) // expect: an empty one inside an empty one: 0
+  try db.transaction(() => add(db, 12), statementTimeout: Duration.seconds(5), isolation: .Serializable)
+  at = since("one statement with settings", at) // expect: one statement with settings: 2
+  try innerFails(db) // expect: the inner one failed: true
+  at = since("an inner one that fails", at) // expect: an inner one that fails: 5
+  let _ = refused(db)
+  at = since("undone after a statement", at) // expect: undone after a statement: 2
+  let _ = refusedEmpty(db)
+  at = since("undone with no statements", at) // expect: undone with no statements: 0
+  print("${try db.transaction(() => streamed(db))}") // expect: 11
+  at = since("a stream in a transaction on its first use", at) // expect: a stream in a transaction on its first use: 3
+  print("${try streamed(db)}") // expect: 11
+  at = since("a stream", at) // expect: a stream: 1
+  print("${try db.transaction(() => streamed(db))}") // expect: 11
+  at = since("a stream in a transaction", at) // expect: a stream in a transaction: 2
+  print("${try db.transaction(() => db.transaction(() => streamed(db)))}") // expect: 11
+  at = since("a stream in an inner one", at) // expect: a stream in an inner one: 2
+  try closedEarly(db)
+  at = since("a stream closed early in a transaction", at) // expect: a stream closed early in a transaction: 3
+  print("${try count(db)}") // expect: 12
+  return Ok()
+}
+
+fn main(): Result<void, Refused | UniqueViolation | DbError> {
+  yield()
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try run(db)
+  return Ok()
+}

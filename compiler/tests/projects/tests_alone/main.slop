@@ -1,0 +1,3 @@
+import lib
+fn main() { print("${lib.open()}") }
+test "the program's" { assert lib.open() == 1 }

@@ -1,0 +1,10 @@
+# For tests/mutate.sh: what the code generator leaves out of loops, and enums no longer counted, each put back wrong. tests/run/loop_shapes.slop is run under ASan
+# with leak checking, and what it prints is compared with its `// expect:` lines:
+#   tests/mutate.sh --timeout 600 tests/loops/shape_mutants.tsv -- bash -c 'mkdir -p build && odin build src -out:build/sloppy -debug && build/sloppy run --sanitize tests/run/loop_shapes.slop >build/shapes.out && grep -o "// expect: .*" tests/run/loop_shapes.slop | cut -c12- | diff - build/shapes.out'
+# All 6 are caught, and each builds, as the same command with only the build in it shows.
+enum_record_allocates	compiler/src/codegen.odin	if res.variant >= 0 && is_enum(res.info) do return unit_object(ct, res.variant)	if false do return unit_object(ct, res.variant)
+enum_with_copies	compiler/src/codegen.odin	held.kind == .Named && is_enum(held.info) {	held.kind == .Named && false {
+mutlist_read_once	compiler/src/codegen.odin	fixed := t.info.is_prelude && (t.info.name == "List" ||	fixed := t.info.is_prelude && (t.info.name == "MutList" || t.info.name == "List" ||
+var_list_in_range	compiler/src/codegen.odin	if !is_local || res.binding.is_var || res.binding.boxed do return nil	if !is_local || res.binding.boxed do return nil
+other_list_in_range	compiler/src/codegen.odin	for r in g.fc.in_range do if r.list == list && r.index == res.binding do return true	for r in g.fc.in_range do if r.index == res.binding do return true
+inclusive_in_range	compiler/src/codegen.odin	if r, is_range := v.iterable.v.(Range_Expr); is_range && !r.inclusive && !b.is_var {	if r, is_range := v.iterable.v.(Range_Expr); is_range && !b.is_var {

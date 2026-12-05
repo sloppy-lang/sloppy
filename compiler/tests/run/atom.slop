@@ -1,0 +1,191 @@
+// `Atom`: what a handler or a task can share, and what stops an update being lost.
+import std/collections { Map }
+import std/tasks { Atom, catchPanic }
+import std/fs
+
+type Session = { user: string, hits: int }
+
+fn counted(tasks: int, each: int): int {
+  let total = Atom.new(0)
+  scope s {
+    for _ in 0..tasks {
+      s.spawn(() => {
+        for _ in 0..each {
+          total.update(n => n + 1)
+          yield()
+        }
+      })
+    }
+  }
+  return total.get()
+}
+
+fn gaveWay(what: string, f: fn(int): int): string {
+  let value = Atom.new(1)
+  let caught = catchPanic(() => value.update(n => f(n)))
+  return match caught {
+    Ok(_) => "${what}: finished with ${value.get()}"
+    Err(why) => "${what}: panicked${if why.message().contains("give way") { " for giving way" } else { "" }}, still ${value.get()}"
+  }
+}
+
+fn main() {
+  // What's captured by a plain `fn`, as `spawn` and handlers take, and the same one seen by all of them.
+  print("counted ${counted(20, 50)}")
+
+  // Strings, lists and maps, which have counts to get right.
+  let sessions = Atom.new(Map.empty<string, Session>())
+  sessions.update(m => m.put("a", Session { user: "ada", hits: 1 }))
+  let before = sessions.get()
+  sessions.update(m => m.put("b", Session { user: "bob", hits: 2 }))
+  print("${before.length} then ${sessions.get().length}, and a is ${sessions.get().get("a")?.user ?? "gone"}")
+  let words = Atom.new(List.empty<string>())
+  for i in 0..100 { words.update(all => all.add("word ${i}")) }
+  print("${words.get().length} words, the last is ${words.get().last() ?? ""}")
+  words.set(["one"])
+  print("set to ${words.get().join(",")}")
+
+  // Something else out of it, in the same step.
+  let next = Atom.new(10)
+  let id = next.modify(n => (n + 1, "id ${n}"))
+  print("${id}, and next is ${next.get()}")
+
+  // Nothing that can wait, whether or not it would have had to.
+  print(gaveWay("sleep", n => { sleep(Duration.millis(1)); n + 1 }))
+  print(gaveWay("yield", n => { yield(); n + 1 }))
+  let room: Channel<int> = Channel.bounded(1)
+  print(gaveWay("send with room", n => { room.send(n); n + 1 }))
+  let waiting: Channel<int> = Channel.bounded(1)
+  waiting.send(5)
+  print(gaveWay("recv with something there", n => { n + (waiting.recv() ?? 0) }))
+  print(gaveWay("a scope", n => {
+    scope s { s.spawn(() => print("the task started")) }
+    n + 1
+  }))
+  print(gaveWay("catchPanic can't hide it", n => {
+    let _ = catchPanic(() => sleep(Duration.millis(1)))
+    n + 1
+  }))
+  print(gaveWay("reading a file", n => {
+    let _ = fs.readText("/dev/null")
+    n + 1
+  }))
+
+  // What doesn't wait, and a panic in what's there for one.
+  let open: Channel<int> = Channel.bounded(1)
+  print(gaveWay("trySend", n => { if open.trySend(n) { n + 1 } else { n } }))
+  print(gaveWay("trySend when full", n => { if open.trySend(n) { n + 1 } else { n + 2 } }))
+  print(gaveWay("close", n => { open.close(); n + 1 }))
+  print(gaveWay("a panic that's caught", n => {
+    let _ = catchPanic(() => panic("on purpose"))
+    n + 1
+  }))
+  print(gaveWay("a panic", n => { if n > 0 { panic("on purpose") }; n }))
+
+  // The same one again from inside, which would lose one of them. It panics, and what was changed inside is undone.
+  let same = Atom.new(1)
+  let inner = catchPanic(() => same.update(n => { same.update(m => m + 10); n + 1 }))
+  print("the same one inside: ${inner.isErr()}, now ${same.get()}")
+  let set = catchPanic(() => same.update(n => { same.set(100); n + 1 }))
+  print("set inside: ${set.isErr()}, now ${same.get()}")
+  // A different one inside is fine, and so is looking.
+  let other = Atom.new(1)
+  same.update(n => {
+    other.update(m => m + n)
+    n + same.get()
+  })
+  print("another inside: ${other.get()}, ${same.get()}")
+  // One inside another that gives way comes out of the outer one too.
+  let outer = catchPanic(() => same.update(n => {
+    other.update(m => { yield(); m })
+    n
+  }))
+  print("giving way two deep: ${outer.isErr()}, ${other.get()}")
+
+  // A `defer` of its own can't wait either, though cleanup can anywhere else, as another task would have its turn while this one held it. It panics there, so the other's cancelled.
+  let shielded = Atom.new(1)
+  let shieldedAgain = Atom.new(0)
+  let losing = catchPanic(() => {
+    scope s {
+      s.spawn(() => {
+        shielded.update(n => {
+          defer sleep(Duration.millis(5))
+          n + 1
+        })
+      })
+      s.spawn(() => {
+        sleep(Duration.millis(1))
+        shielded.update(n => n + 100)
+        shieldedAgain.set(1)
+      })
+    }
+  })
+  let lostWhy = match losing {
+    Ok(_) => "finished"
+    Err(why) => if why.message().contains("give way") { "panicked for giving way" } else { "panicked" }
+  }
+  print("giving way in its own defer: ${lostWhy}, now ${shielded.get()}, and the other ran: ${shieldedAgain.get()}")
+
+  // In a `defer`, where giving way would otherwise be allowed.
+  let inDefer = Atom.new(1)
+  let cleaning = catchPanic(() => {
+    defer {
+      inDefer.update(n => { sleep(Duration.millis(1)); n + 1 })
+    }
+  })
+  print("in a defer: ${cleaning.isErr()}, still ${inDefer.get()}")
+
+  // A task that's really being cancelled goes on being that, and isn't reported as a panic.
+  let cancelled = Atom.new(1)
+  let started: Channel<bool> = Channel.bounded(1)
+  let whole = catchPanic(() => {
+    scope s {
+      s.spawn(() => {
+        defer cancelled.update(n => { yield(); n + 1 })
+        started.send(true)
+        sleep(Duration.seconds(100))
+      })
+      let _ = started.recv()
+      s.cancel()
+    }
+  })
+  print("cancelled: ${whole.isErr()}, still ${cancelled.get()}")
+
+  // Nothing of it stays behind for what comes after.
+  let after = Atom.new(1)
+  sleep(Duration.millis(1))
+  after.update(n => n + 1)
+  yield()
+  let results: Channel<int> = Channel.bounded(1)
+  results.send(after.get())
+  print("afterwards ${results.recv() ?? 0}")
+  print("equal to itself: ${after == after}, and to another holding the same: ${after == Atom.new(2)}")
+}
+
+// expect: counted 1000
+// expect: 1 then 2, and a is ada
+// expect: 100 words, the last is word 99
+// expect: set to one
+// expect: id 10, and next is 11
+// expect: sleep: panicked for giving way, still 1
+// expect: yield: panicked for giving way, still 1
+// expect: send with room: panicked for giving way, still 1
+// expect: recv with something there: panicked for giving way, still 1
+// expect: the task started
+// expect: a scope: panicked for giving way, still 1
+// expect: catchPanic can't hide it: panicked for giving way, still 1
+// expect: reading a file: panicked for giving way, still 1
+// expect: trySend: finished with 2
+// expect: trySend when full: finished with 3
+// expect: close: finished with 2
+// expect: a panic that's caught: finished with 2
+// expect: a panic: panicked, still 1
+// expect: the same one inside: true, now 1
+// expect: set inside: true, now 1
+// expect: another inside: 2, 2
+// expect: giving way two deep: true, 2
+// expect: giving way in its own defer: panicked for giving way, now 1, and the other ran: 0
+// expect: in a defer: true, still 1
+// expect: cancelled: false, still 1
+// expect: afterwards 2
+// expect: equal to itself: true, and to another holding the same: false

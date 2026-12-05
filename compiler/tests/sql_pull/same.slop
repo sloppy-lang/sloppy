@@ -1,0 +1,12 @@
+// What make.slop makes, written another way, so it matches.
+schema sqlite {
+  create table people (id integer primary key, name text not null unique, born text);
+}
+
+schema sqlite {
+  create table pets (id integer primary key, owner integer not null references people (id), name text not null);
+  create table prices (id integer primary key, amount text(10, 2) collate decimal not null unique);
+  create view named as select id, name from people;
+}
+
+fn main() {}

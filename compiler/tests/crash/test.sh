@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# What a program says when it dies, as that's all there is to go on with nobody watching. Nothing here may be silent, and the exit code stays what it would have been.
+set -u
+guard_seconds=200
+. "$(dirname "$0")/../guard.sh"
+test_area=crash
+compiler=$(cd "$(dirname "$0")/../.." && pwd)
+sloppy=$compiler/build/sloppy
+here=$compiler/tests/crash
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+ulimit -S -c 0 # the soft limit, so one check below can say a stack overflow leaves no core dump where one would be allowed
+
+"$sloppy" build -o "$work/debug" "$here/crash.slop" || exit 1
+"$sloppy" build --release -o "$work/stripped" "$here/crash.slop" || exit 1
+"$sloppy" build --release -g -o "$work/symbols" "$here/crash.slop" || exit 1
+
+dies() { # what to call it, which build, which way, the exit code it has to have, then what it has to say
+    local what=$1 binary=$2 way=$3 code=$4 wanted=$5 got
+    got=$( (ulimit -v 1500000; "$work/$binary" "$way" 2>&1 >/dev/null); echo "exit=$?")
+    is "$what, by its exit code" "exit=$code" "$(printf '%s\n' "$got" | tail -1)"
+    check "$what, in what it says" bash -c 'grep -q -- "$1" <<<"$2"' _ "$wanted" "$got"
+}
+
+for build in debug stripped; do
+    dies "$build, stack overflow" "$build" stack 139 "stack overflow: too much recursion"
+    # The recursion is the program's own, and nothing sets where it is, as that would cost every call. So it doesn't blame a built-in, and leaves no core dump.
+    got=$("$work/$build" stack 2>&1 >/dev/null)
+    check "$build, a stack overflow doesn't blame a built-in function" bash -c '! grep -q "a built-in function" <<<"$1"' _ "$got"
+    check "$build, nor leave a core dump" python3 -c 'import os, subprocess, sys
+import resource
+hard = resource.getrlimit(resource.RLIMIT_CORE)[1]
+p = subprocess.Popen([sys.argv[1], "stack"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_CORE, (hard, hard)))
+_, status = os.waitpid(p.pid, 0)
+sys.exit(1 if os.WCOREDUMP(status) or not os.WIFSIGNALED(status) else 0)' "$work/$build"
+    dies "$build, out of memory" "$build" memory 134 "ran out of memory"
+    dies "$build, abort" "$build" abort 134 "the program stopped"
+    dies "$build, a task's stack" "$build" task-stack 101 "stack overflow in a task"
+    dies "$build, a panic still says where" "$build" index 101 "crash.slop:19: panic: index 5"
+    dies "$build, a rule broken by subtracting" "$build" rule 101 "crash.slop:[0-9]*: panic: this isn't a valid \`Stock\`, which has to satisfy \`self > 0\`"
+    # The runtime's own state, put wrong by `broken.c`: it stops where that's first seen, with the file, the line and what should have been true.
+    wrong="sloppy: the runtime's own state is wrong, which is a bug in it or in C it was linked with, at"
+    dies "$build, a channel that counts more than it holds" "$build" channel 101 "$wrong tasks.c:[0-9]*: (uint64_t)c->count < (uint64_t)c->capacity\$"
+    dies "$build, a scope whose count and list disagree" "$build" scope 101 "$wrong tasks.c:[0-9]*: s->active == 0 && !s->first && !s->remotes\$"
+    dies "$build, a wait on a descriptor that's a failed call's answer" "$build" descriptor 101 "$wrong tasks.c:[0-9]*: fd >= 0\$"
+    dies "$build, a retain of what's already freed" "$build" freed 101 "$wrong sloppy.c:[0-9]*: !block->next || "
+    dies "$build, a string with a negative length" "$build" length 101 "$wrong sloppy.c:[0-9]*: len >= 0\$"
+done
+
+# A top-level `let` is worked out before `main`, and a panic there says which, with and without tasks.
+"$sloppy" build -o "$work/starting" "$here/starting.slop" || exit 1
+for build in debug stripped starting; do
+    got=$( (CRASH_AT_START=x "$work/$build" start 2>&1 >/dev/null); echo "exit=$?")
+    is "$build, a panic before main, by its exit code" "exit=101" "$(printf '%s\n' "$got" | tail -1)"
+    check "$build, a panic before main says where and which let" bash -c 'grep -q -- "panic: CRASH_AT_START to be a number" <<<"$1" && grep -q -- "^while starting \`[A-Z]*\`, before \`main\`$" <<<"$1"' _ "$got"
+    is "$build, and without one it starts" "1" "$("$work/$build" start 2>/dev/null)"
+done
+
+trace() { SLOPPY_BACKTRACE=1 "$work/$1" "$2" 2>&1 >/dev/null; }
+if command -v addr2line >/dev/null && ldd "$work/symbols" >/dev/null 2>&1 && ldd "$work/symbols" | grep -q libc.so; then
+    check "a release build with symbols has some of it, as what's inlined can't always be told apart" bash -c 'grep -q "^  in serve$" <<<"$1"' _ "$(trace symbols index)"
+    for build in debug; do
+        for name in total handle serve; do
+            check "$build: a backtrace has $name" bash -c 'grep -q "^  in $1\$" <<<"$2"' _ "$name" "$(trace "$build" index)"
+        done
+        check "$build: and from a task" bash -c 'grep -q "^  in handle$" <<<"$1"' _ "$(trace "$build" task)"
+        check "$build: and from inside a closure" bash -c 'grep -q "^  in a closure in main$" <<<"$1"' _ "$(trace "$build" closure)"
+    done
+else
+    skip "backtraces: they need glibc and addr2line"
+fi
+
+is "without being asked for, there's no backtrace" "" "$("$work/debug" index 2>&1 >/dev/null | grep '^  in ')"
+is "a stripped build has none to give" "" "$(trace stripped index | grep '^  in ')"
+finish_tests

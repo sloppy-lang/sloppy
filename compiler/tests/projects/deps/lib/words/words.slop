@@ -1,0 +1,5 @@
+import extra/letters
+
+pub fn greeting(): string {
+  return "${letters.h()}ello"
+}

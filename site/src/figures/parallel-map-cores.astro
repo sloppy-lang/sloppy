@@ -1,0 +1,59 @@
+---
+// cores.mdx, "A list at once": what runs on the program's thread and what on the workers while `parallelMap` runs, and what may cross
+// between them. From runtime/tasks.c: `sl_parallel_for` parks the caller and tells min(CPUs, limit, items) workers, which
+// `workers_ensure` starts on first use; `run_items` takes from one counter, more at a time while items are quick; the last worker out
+// wakes the caller. A cancel isn't passed on (the `List.parallelMap` doc). What crosses is from the docs and from building it.
+import Arrow from "./Arrow.astro";
+import Box from "./Box.astro";
+import Lane from "./Lane.astro";
+import T from "./T.astro";
+---
+
+<Lane y={56} name="the caller" note="a task" from={110} to={700} />
+<Lane y={104} name="other tasks" note="same thread" from={110} to={700} />
+<Lane y={216} name="worker 1" from={176} to={540} />
+<Lane y={260} name="worker 2" from={176} to={540} />
+<Lane y={304} name="worker 3" from={176} to={540} />
+
+{/* The thread's edge: below it are other threads. */}
+<path class="rule" d="M110 146 H700" />
+<T x={0} y={150} text="the thread's edge" kind="muted" />
+
+{/* The caller hands out the items and is parked; the other tasks on its thread go on. */}
+<T x={176} y={24} text="`xs.parallelMap(f)`" anchor="middle" />
+<Box x={190} y={42} w={370} h={28} kind="wait" text="parked until every item is done" />
+<Arrow points={[[176, 56], [176, 216], [186, 216]]} />
+<Arrow points={[[176, 216], [176, 260], [186, 260]]} />
+<Arrow points={[[176, 260], [176, 304], [186, 304]]} />
+<Box x={206} y={92} w={56} h={24} text="runs" />
+<Box x={296} y={92} w={56} h={24} text="runs" />
+<Box x={440} y={92} w={56} h={24} text="runs" />
+
+{/* What may cross, and what may not. */}
+<T x={192} y={170} text={"crosses: what can't change, `Atom`,\n`Channel`, `Cancel`, `Pool`"} />
+<Arrow points={[[640, 112], [640, 146]]} kind="no" />
+<T x={700} y={170} text="`MutList`, `Db`, a `Task`" anchor="end" kind="no" />
+
+{/* A cancel stops at the edge. */}
+<T x={392} y={20} text="a cancel" anchor="middle" />
+<Arrow points={[[392, 25], [392, 42]]} />
+<Arrow points={[[392, 70], [392, 146]]} kind="no" />
+
+{/* Each worker takes the next item when it's free. */}
+<Box x={188} y={204} w={84} h={24} text="`f(xs[0])`" />
+<Box x={276} y={204} w={84} h={24} text="`f(xs[3])`" />
+<Box x={364} y={204} w={84} h={24} text="`f(xs[6])`" />
+<Box x={188} y={248} w={132} h={24} text="`f(xs[1])`" />
+<Box x={324} y={248} w={84} h={24} text="`f(xs[5])`" />
+<Box x={412} y={248} w={84} h={24} text="`f(xs[8])`" />
+<Box x={188} y={292} w={84} h={24} text="`f(xs[2])`" />
+<Box x={276} y={292} w={160} h={24} text="`f(xs[4])`" />
+<Box x={440} y={292} w={84} h={24} text="`f(xs[7])`" />
+
+{/* The results, in order, wake the caller. */}
+<path class="rule" d="M540 216 H548 M540 260 H548" />
+<Arrow points={[[540, 304], [548, 304], [548, 70]]} />
+<T x={558} y={234} text={"each result\nin its place"} />
+<T x={572} y={46} text="goes on" />
+<T x={0} y={346} text="A worker takes the next items from one counter whenever it's free, more at a time while they're quick." kind="muted" />
+<T x={0} y={364} text="There's a worker for each CPU the process may use, started the first time one's needed." kind="muted" />

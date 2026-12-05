@@ -1,0 +1,4 @@
+<!-- wrong: non-positive-integer: +1 is positive -->
+<root>
+  <non-positive-integer>+1</non-positive-integer>
+</root>

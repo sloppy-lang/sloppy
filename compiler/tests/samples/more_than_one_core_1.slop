@@ -1,0 +1,5 @@
+import std/http
+
+fn main(): Result<void> {
+  return http.app().get("/", req => "hello").listen("127.0.0.1", 8080, workers: http.cores())
+}

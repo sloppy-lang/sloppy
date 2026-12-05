@@ -1,0 +1,4 @@
+<!-- wrong: fixed-lists: the first list with one more item -->
+<root>
+  <fixed-lists>1 2 3</fixed-lists>
+</root>

@@ -1,0 +1,120 @@
+// `app.start(s, host, port)`: a server serving on the caller's scope, stopped when that scope's body is left, on every way out.
+import std/fetch
+import std/http
+import std/net
+import std/tasks { Atom, catchPanic }
+
+fn routes(started: Channel<bool>): http.App {
+  return http.app()
+    .get("/", _ => "hello")
+    .get("/slow", _ => {
+      started.send(true)
+      sleep(Duration.millis(200))
+      return "at last"
+    })
+}
+
+fn refused(port: int): bool { return net.connect("127.0.0.1", port, timeout: Duration.seconds(2)).isErr() }
+
+// The body's end stops it, so the scope doesn't wait for good, and a request in hand at that moment still gets its answer.
+fn endsWithItsScope(): Result<void> {
+  let started: Channel<bool> = Channel.bounded(1)
+  let answers: Channel<string> = Channel.bounded(2)
+  let client = fetch.client()
+  var port = 0
+  scope s {
+    let server = try routes(started).start(s, "127.0.0.1", 0)
+    port = server.port
+    let at = "http://127.0.0.1:${server.port}"
+    let first = try client.get("${at}/").context("asking")
+    print("${first.status} ${first.text()}")
+    s.spawn(() => answers.send(match client.get("${at}/slow") {
+      Ok(r) => "${r.status} ${r.text()}"
+      Err(e) => e.toString()
+    }))
+    let _ = started.recv()
+  }
+  print(answers.recv() ?? "no answer")
+  print("refused after: ${refused(port)}")
+  return Ok()
+}
+
+fn byTry(port: Atom<int>): Result<void> {
+  let started: Channel<bool> = Channel.bounded(1)
+  scope s {
+    let server = try routes(started).start(s, "127.0.0.1", 0)
+    port.set(server.port)
+    let bad: Result<int> = Err(Error("gave up"))
+    let _ = try bad
+  }
+  return Ok()
+}
+
+fn byPanic(port: Atom<int>): Result<void, Error> {
+  let started: Channel<bool> = Channel.bounded(1)
+  return catchPanic(() => {
+    scope s {
+      let server = routes(started).start(s, "127.0.0.1", 0).expect("bound")
+      port.set(server.port)
+      panic("the body's")
+    }
+  })
+}
+
+// Left early while a request from outside the scope is in hand: that request is cancelled with the rest, as a task of a scope left early is, and isn't drained.
+fn byTryInHand(): string {
+  let started: Channel<bool> = Channel.bounded(1)
+  let ports: Channel<int> = Channel.bounded(1)
+  let answer: Channel<string> = Channel.bounded(1)
+  scope outer {
+    outer.spawn(() => {
+      let port = ports.recv() ?? 0
+      answer.send(match fetch.client().get("http://127.0.0.1:${port}/slow") {
+        Ok(r) => "${r.status} ${r.text()}"
+        Err(_) => "no answer"
+      })
+    })
+    print("left by ${debug(leftEarly(started, ports))}")
+  }
+  return answer.recv() ?? "none"
+}
+
+fn leftEarly(started: Channel<bool>, ports: Channel<int>): Result<void> {
+  scope s {
+    let server = try routes(started).start(s, "127.0.0.1", 0)
+    ports.send(server.port)
+    let _ = started.recv()
+    let bad: Result<int> = Err(Error("gave up"))
+    let _ = try bad
+  }
+  return Ok()
+}
+
+// An `Api` starts the same way.
+fn anApi(): Result<void> {
+  scope s {
+    let server = try http.api().get("/n", _ => Ok(41)).start(s, "127.0.0.1", 0)
+    let answer = try fetch.client().get("http://127.0.0.1:${server.port}/n").context("asking")
+    print("api ${answer.text()}")
+  }
+  return Ok()
+}
+
+fn main(): Result<void> {
+  try endsWithItsScope()
+  // expect: 200 hello
+  // expect: 200 at last
+  // expect: refused after: true
+  let port = Atom.new(0)
+  print("${debug(byTry(port))}, refused after: ${refused(port.get())}")
+  // expect: Err("gave up"), refused after: true
+  print("${debug(byPanic(port))}, refused after: ${refused(port.get())}")
+  // expect: Err("the body's"), refused after: true
+  print(byTryInHand())
+  // expect: left by Err("gave up")
+  // expect: no answer
+  try anApi()
+  // expect: api 41
+  return Ok()
+}
+// expect-stderr: panic: the body's

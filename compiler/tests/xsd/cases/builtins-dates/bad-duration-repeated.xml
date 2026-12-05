@@ -1,0 +1,4 @@
+<!-- wrong: duration: days twice -->
+<root>
+  <duration>P1D1D</duration>
+</root>

@@ -1,0 +1,32 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Small">
+    <xs:restriction base="xs:decimal">
+      <xs:maxInclusive value="10"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Word">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="[a-z]+"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="IntOrWord">
+    <xs:union memberTypes="xs:int Word"/>
+  </xs:simpleType>
+  <xs:complexType name="WithUnit">
+    <xs:simpleContent>
+      <xs:extension base="xs:decimal">
+        <xs:attribute name="unit" type="xs:token"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <xs:element name="values">
+    <xs:complexType>
+      <xs:choice maxOccurs="unbounded">
+        <xs:element name="number" type="xs:decimal"/>
+        <xs:element name="code" type="IntOrWord"/>
+        <xs:element name="simple" type="xs:anySimpleType"/>
+        <xs:element name="anything" type="xs:anyType"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

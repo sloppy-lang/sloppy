@@ -1,0 +1,62 @@
+# Patterns for `format` in `time`, and what `time.patternProblem` says of each. `rules_in_a_build_test.odin` asks it of every one, as a program
+# running and as the compiler building a program that writes each out. A line is the type, a tab and the pattern, for one that's right; or for
+# one that isn't, then a tab, the bytes the mistake is at from and to, and a tab and what's said.
+PlainDate	yyyy-MM-dd
+PlainDate	EEEE d MMMM yyyy
+PlainDate	EEEEEE EEEEE EEE D DD DDD
+PlainDate	yy y yyyyyyyyy LLLLL MMMMM
+PlainDate	'week' D, 'it''s' ''
+PlainDate	''''
+PlainDate	é ü 日, 12.
+PlainYearMonth	MMM yyyy
+PlainMonthDay	d MMM
+PlainTime	h:mm:ss a
+PlainTime	HH:mm:ss.SSSSSSSSS aaa
+PlainDateTime	yyyy-MM-dd'T'HH:mm
+ZonedDateTime	X XX XXX XXXX XXXXX x xxxxx Z ZZZZ ZZZZZ
+ZonedDateTime	O OOOO z zz zzz zzzz VV
+Instant	yyyy-MM-dd HH:mm:ssXXX
+PlainDate	yyyy-MM-dd HH:mm	11	13	`HH` in `yyyy-MM-dd HH:mm` is an hour, which a `PlainDate` doesn't have
+PlainDate	HH ddd	0	2	`HH` in `HH ddd` is an hour, which a `PlainDate` doesn't have
+PlainDateTime	yyyy-MM-dd T HH:mm	11	12	`T` in `yyyy-MM-dd T HH:mm` isn't a letter patterns have, so to be written as it is it has to be in quotes, as 'T'
+PlainDate	'T' yyyy Q	9	10	`Q` in `'T' yyyy Q` isn't a letter patterns have, so to be written as it is it has to be in quotes, as 'Q'
+PlainDate	é T	3	4	`T` in `é T` isn't a letter patterns have, so to be written as it is it has to be in quotes, as 'T'
+Instant	qq	0	2	`q` in `qq` isn't a letter patterns have, so to be written as it is it has to be in quotes, as 'q'
+PlainDate	ddd	0	3	`ddd` in `ddd` has the wrong number of `d`s, which is 1 or 2
+PlainTime	ddd	0	3	`ddd` in `ddd` has the wrong number of `d`s, which is 1 or 2
+PlainDate	yyyyyyyyyy	0	10	`yyyyyyyyyy` in `yyyyyyyyyy` has the wrong number of `y`s, which is from 1 to 9
+PlainDate	MMMMMM	0	6	`MMMMMM` in `MMMMMM` has the wrong number of `M`s, which is from 1 to 5
+PlainDate	LLLLLL	0	6	`LLLLLL` in `LLLLLL` has the wrong number of `L`s, which is from 1 to 5
+PlainDate	DDDD	0	4	`DDDD` in `DDDD` has the wrong number of `D`s, which is from 1 to 3
+PlainDate	EEEEEEE	0	7	`EEEEEEE` in `EEEEEEE` has the wrong number of `E`s, which is from 1 to 6
+PlainTime	HHH	0	3	`HHH` in `HHH` has the wrong number of `H`s, which is 1 or 2
+PlainTime	hhh	0	3	`hhh` in `hhh` has the wrong number of `h`s, which is 1 or 2
+PlainTime	mmm	0	3	`mmm` in `mmm` has the wrong number of `m`s, which is 1 or 2
+PlainTime	sss	0	3	`sss` in `sss` has the wrong number of `s`s, which is 1 or 2
+PlainTime	SSSSSSSSSS	0	10	`SSSSSSSSSS` in `SSSSSSSSSS` has the wrong number of `S`s, which is from 1 to 9
+PlainTime	aaaa	0	4	`aaaa` in `aaaa` has the wrong number of `a`s, which is from 1 to 3
+ZonedDateTime	XXXXXX	0	6	`XXXXXX` in `XXXXXX` has the wrong number of `X`s, which is from 1 to 5
+ZonedDateTime	xxxxxx	0	6	`xxxxxx` in `xxxxxx` has the wrong number of `x`s, which is from 1 to 5
+ZonedDateTime	ZZZZZZ	0	6	`ZZZZZZ` in `ZZZZZZ` has the wrong number of `Z`s, which is from 1 to 5
+ZonedDateTime	zzzzz	0	5	`zzzzz` in `zzzzz` has the wrong number of `z`s, which is from 1 to 4
+ZonedDateTime	OO	0	2	`OO` in `OO` has the wrong number of `O`s, which is 1 or 4
+ZonedDateTime	OOO	0	3	`OOO` in `OOO` has the wrong number of `O`s, which is 1 or 4
+ZonedDateTime	OOOOO	0	5	`OOOOO` in `OOOOO` has the wrong number of `O`s, which is 1 or 4
+ZonedDateTime	V	0	1	`V` in `V` has the wrong number of `V`s, which is 2
+ZonedDateTime	VVV	0	3	`VVV` in `VVV` has the wrong number of `V`s, which is 2
+PlainDate	yyyy 'at	5	6	the quote at byte 5 of `yyyy 'at` isn't closed, and a quote on its own is written ''
+PlainDate	'it''s	0	1	the quote at byte 0 of `'it''s` isn't closed, and a quote on its own is written ''
+PlainDate	'''''	4	5	the quote at byte 4 of `'''''` isn't closed, and a quote on its own is written ''
+PlainDateTime	HH:mm XXX	6	9	`XXX` in `HH:mm XXX` is an offset, which a `PlainDateTime` doesn't have
+PlainYearMonth	EEE yyyy	0	3	`EEE` in `EEE yyyy` is the day of the week, which a `PlainYearMonth` doesn't have
+PlainYearMonth	d	0	1	`d` in `d` is a day of the month, which a `PlainYearMonth` doesn't have
+PlainMonthDay	d MMM yyyy	6	10	`yyyy` in `d MMM yyyy` is a year, which a `PlainMonthDay` doesn't have
+PlainMonthDay	D	0	1	`D` in `D` is the day of the year, which a `PlainMonthDay` doesn't have
+PlainTime	d	0	1	`d` in `d` is a day of the month, which a `PlainTime` doesn't have
+PlainTime	yy	0	2	`yy` in `yy` is a year, which a `PlainTime` doesn't have
+PlainTime	M	0	1	`M` in `M` is a month, which a `PlainTime` doesn't have
+PlainTime	VV	0	2	`VV` in `VV` is a time zone, which a `PlainTime` doesn't have
+PlainDate	a	0	1	`a` in `a` is AM or PM, which a `PlainDate` doesn't have
+PlainDate	SSS	0	3	`SSS` in `SSS` is a fraction of a second, which a `PlainDate` doesn't have
+PlainDateTime	HH VV	3	5	`VV` in `HH VV` is a time zone, which a `PlainDateTime` doesn't have
+Duration	HH	0	2	`time` has no type called `Duration` that can be formatted

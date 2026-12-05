@@ -1,0 +1,52 @@
+// A `DbStream` that nothing holds any more ends, as a `Db` does, so the connection is free for the next query: one left by a `return` from inside its loop,
+// one that was mapped, and one dropped after its connection closed.
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table t (id integer primary key, v text not null);
+}
+
+fn firstOne(db: Db): Result<string?, DbError> {
+  let rows = try db.sql { select v from t order by id }.stream(fetch: 1)
+  while let v = try rows.next() {
+    return Ok(Some(v))
+  }
+  return Ok(None)
+}
+
+fn firstShouted(db: Db): Result<string?, DbError> {
+  let rows = try db.sql { select v from t order by id }.stream(fetch: 1)
+  let shouted = rows.map(v => v.upper())
+  while let v = try shouted.next() {
+    return Ok(Some(v))
+  }
+  return Ok(None)
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into t (v) values ('a'), ('b') }
+  print(debug(try firstOne(db))) // expect: Some("a")
+  print(debug(db.sql { select count(*) as n from t })) // expect: Ok(2)
+  print(debug(try firstShouted(db))) // expect: Some("A")
+  print(debug(db.sql { select count(*) as n from t })) // expect: Ok(2)
+  // One read to its end, and one closed, are over already, and dropping them changes nothing.
+  let all = try db.sql { select v from t order by id }.stream()
+  while let _ = try all.next() {}
+  let closed = try db.sql { select v from t order by id }.stream()
+  closed.close()
+  print(debug(db.sql { select count(*) as n from t })) // expect: Ok(2)
+  return closedFirst()
+}
+
+// A stream whose connection closed first is dropped after it, and touches nothing.
+fn closedFirst(): Result<void, DbError> {
+  let other = try Db.open(":memory:")
+  try other.migrate()
+  try other.sql { insert into t (v) values ('c') }
+  let left = try other.sql { select v from t }.stream()
+  other.close()
+  print(debug(left == left)) // expect: true
+  return Ok()
+}

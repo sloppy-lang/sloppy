@@ -1,0 +1,4 @@
+<!-- wrong: decimal: 2.6 is above 2.5 -->
+<root>
+  <decimal>2.6</decimal>
+</root>

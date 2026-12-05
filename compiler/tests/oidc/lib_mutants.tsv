@@ -1,0 +1,9 @@
+# What `tests/mutate.sh` puts into what the example needs from the libraries, to see that `test.sh --only programs_produce_the_right_output` notices.
+padding at the wrong length	compiler/lib/sl_crypto.c	int size = left < 56 ? 64 : 128;	int size = left < 55 ? 64 : 128;
+equal only looks at the last byte	compiler/lib/sl_crypto.c	differs |= (unsigned char)a->bytes[i]	differs = (unsigned char)a->bytes[i]
+leftover bits are fine	compiler/lib/sl_crypto.c	if ((group & ((1u << bits) - 1)) != 0) {	if (false) {
+a character alone is fine	compiler/lib/sl_crypto.c	if (text->len % 4 == 1) return NULL;	if (false) return NULL;
+any cookie value is fine	compiler/lib/http.slop	if !value.chars().all(isCookieChar) {	if false {
+any cookie name is fine	compiler/lib/http.slop	if name.isEmpty() || !name.chars().all(isTokenChar) {	if name.isEmpty() {
+a cookie found by the end of its name	compiler/lib/http.slop	if key == name { return value }	if key.endsWith(name) { return value }
+a form leaves in what it should encode	compiler/lib/fetch.slop	byte == 0x5F || byte == 0x7E {	byte == 0x5F || byte == 0x7E || byte == 0x2F {

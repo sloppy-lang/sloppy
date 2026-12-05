@@ -1,0 +1,2 @@
+<!-- wrong: ref comes before b, and the elements of the base type come first even in mixed content -->
+<note>see <ref>http://example.com/</ref> and <b>this</b></note>

@@ -1,0 +1,26 @@
+import std/gherkin
+
+type Line = { sku: string, quantity: int = 1 }
+mutable type Cart = { var lines: List<Line> }
+
+fixture cart(): Cart {
+  provide Cart { lines: [] }
+}
+
+step "I add {n} of {sku}" (cart: Cart, n: int, sku: string) {
+  cart.lines = cart.lines.add(Line { sku, quantity: n })
+}
+
+step "these lines" (cart: Cart, lines: List<Line>) {
+  cart.lines = cart.lines.concat(lines)
+}
+
+step "the cart holds {n} items" (cart: Cart, n: int) {
+  var total = 0
+  for line in cart.lines {
+    total += line.quantity
+  }
+  assert total == n
+}
+
+fn main() {}

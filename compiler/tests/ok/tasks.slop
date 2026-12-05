@@ -1,0 +1,41 @@
+import std/tasks { catchPanic }
+
+// Tasks from a test block, and the pipeline's shape without its stand-ins.
+fn sum(numbers: List<int>, workers: int): int {
+  let jobs = Channel.bounded(workers)
+  let results = Channel.bounded(workers)
+  var total = 0
+  scope s {
+    s.spawn(() => {
+      defer jobs.close()
+      for n in numbers { jobs.send(n) }
+    })
+    s.spawn(() => {
+      defer results.close()
+      scope w {
+        for _ in 0..workers {
+          w.spawn(() => {
+            while let n = jobs.recv() { results.send(n * n) }
+          })
+        }
+      }
+    })
+    while let squared = results.recv() { total += squared }
+  }
+  return total
+}
+
+test "workers pass through channels" {
+  assert sum([1, 2, 3, 4], 2) == 30
+}
+
+test "a panic can be caught in a test" {
+  let result = catchPanic(() => { panic("no") })
+  assert result.isErr()
+}
+
+test "sleep waits" {
+  scope s {
+    s.spawn(() => sleep(Duration.millis(1)))
+  }
+}

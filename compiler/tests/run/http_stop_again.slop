@@ -1,0 +1,38 @@
+// `server.stop()` after the scope that served it has ended does nothing, however often, and doesn't reach a server bound since, whose sockets
+// can have the old one's numbers. With one thread and with several.
+import std/http
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+
+fn body(port: int): string { return client_exchange(port, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").split("\r\n\r\n").last() ?? "" }
+
+fn main() {
+  let app = http.app().get("/", _ => "hi")
+  for workers in [1, 2] {
+    let first = http.bind("127.0.0.1", 0, workers: workers).expect("binding")
+    scope s {
+      s.spawn(() => app.serve(first))
+      print("first: ${body(first.port)}")
+      first.stop()
+    }
+    first.stop()
+    let second = http.bind("127.0.0.1", 0, workers: workers).expect("binding again")
+    first.stop()
+    scope s {
+      s.spawn(() => app.serve(second))
+      first.stop()
+      print("second: ${body(second.port)}")
+      second.stop()
+    }
+    first.stop()
+    second.stop()
+  }
+}
+// expect: first: hi
+// expect: second: hi
+// expect: first: hi
+// expect: second: hi

@@ -1,0 +1,95 @@
+"""A server that says it's switching to a WebSocket, but with the wrong `Sec-WebSocket-Accept`, or none of the rest: `python3 -I liar.py KIND [CERT KEY]`. Prints
+its port, then answers one connection, over TLS if it's given a certificate.
+
+Or one that switches as it should, and then:
+  huge-frame    sends the head of a frame that says it's 4 EiB, and prints the code of the close it gets back
+  big-message   waits for a message, sends one of 4 MiB, and waits for the close
+  slow-reader   reads a message 64 KiB every 20 ms, from a socket with a small buffer, and prints how much of it came
+
+It gives up after a minute, and on a client that leaves before it's asked, so a client that never came can't leave the test waiting on it for ever."""
+import base64
+import hashlib
+import socket
+import ssl
+import sys
+import time
+
+kind = sys.argv[1]
+listener = socket.socket()
+if kind == "slow-reader":
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+listener.bind(("127.0.0.1", 0))
+listener.listen(1)
+listener.settimeout(60)
+print(listener.getsockname()[1], flush=True)
+conn, _ = listener.accept()
+conn.settimeout(60)
+if len(sys.argv) > 3:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(sys.argv[2], sys.argv[3])
+    conn = context.wrap_socket(conn, server_side=True)
+head = b""
+while b"\r\n\r\n" not in head:
+    more = conn.recv(1024)
+    if not more:
+        sys.exit(1)
+    head += more
+
+
+def exactly(n, pause=0.0):
+    """`n` bytes, and with `pause`, that long a wait after each 64 KiB."""
+    got = bytearray()
+    since = 0
+    while len(got) < n:
+        more = conn.recv(min(65536, n - len(got)))
+        if not more:
+            raise EOFError
+        got += more
+        since += len(more)
+        if pause and since >= 65536:
+            time.sleep(pause)
+            since = 0
+    return bytes(got)
+
+
+def frame(pause=0.0):
+    """A client's frame: its opcode and its payload, unmasked."""
+    first, second = exactly(2)
+    length = second & 0x7F
+    if length == 126:
+        length = int.from_bytes(exactly(2), "big")
+    elif length == 127:
+        length = int.from_bytes(exactly(8), "big")
+    mask = exactly(4)
+    payload = exactly(length, pause=pause)
+    return first & 0x0F, bytes(b ^ mask[i % 4] for i, b in enumerate(payload)) if length < 1000 else payload
+
+
+if kind == "wrong-accept":
+    conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n")
+elif kind == "not-websocket":
+    conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n\r\n")
+else:
+    key = [line.split(b":", 1)[1].strip() for line in head.split(b"\r\n") if line.lower().startswith(b"sec-websocket-key:")][0]
+    accept = base64.b64encode(hashlib.sha1(key + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest())
+    conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + b"\r\n\r\n")
+    try:
+        if kind == "huge-frame":
+            conn.sendall(b"\x82\x7f" + (1 << 62).to_bytes(8, "big"))
+            opcode, payload = frame()
+            print(f"close {int.from_bytes(payload[:2], 'big')}" if opcode == 8 else f"opcode {opcode}", flush=True)
+        elif kind == "big-message":
+            frame()
+            conn.sendall(b"\x81\x7f" + (4 << 20).to_bytes(8, "big") + b"m" * (4 << 20))
+            while frame()[0] != 8:
+                pass
+            conn.sendall(b"\x88\x02\x03\xe8")
+        elif kind == "slow-reader":
+            opcode, payload = frame(pause=0.02)
+            print(f"got {len(payload)}", flush=True)
+            conn.sendall(b"\x88\x02\x03\xe8")
+            while frame()[0] != 8:
+                pass
+    except (EOFError, OSError, ValueError) as e:
+        print(f"ended {type(e).__name__}", flush=True)
+conn.close()

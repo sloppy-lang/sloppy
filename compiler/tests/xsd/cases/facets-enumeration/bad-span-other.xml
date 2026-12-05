@@ -1,0 +1,4 @@
+<!-- wrong: span: 25 hours is neither a day nor ninety minutes -->
+<root xmlns:x="urn:example:a">
+  <span>PT25H</span>
+</root>

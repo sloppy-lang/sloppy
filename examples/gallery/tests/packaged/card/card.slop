@@ -1,0 +1,10 @@
+import std/gooey { Box, Direction, Font, Text, View }
+
+pub let WIDTH = 180
+
+pub component Card(title: string, font: Font = .Sans(13), children: View) {
+  Box(width: .Fixed(float(WIDTH)), direction: .Column) {
+    Text(title, font: font)
+    children()
+  }
+}

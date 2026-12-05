@@ -1,0 +1,19 @@
+pub type Cart = { n: int, hidden: Secret } // error: `pub type Cart` uses the private type `Secret`
+pub fn Cart.size(self): int { return self.n }
+fn Cart.peek(self): int { return self.n }
+fn Cart.internal(): int { return 1 }
+let Cart.LIMIT = 10
+
+type Secret = { n: int }
+fn Secret.make(): Secret { return Secret { n: 1 } }
+type Code(string)
+fn secret(): int { return 1 }
+let HIDDEN = 1
+
+pub opaque type Id(string)
+pub opaque type Sealed = { n: int, pub shown: int, call: fn(): int }
+pub mutable opaque type Tally = { var count: int, pub var seen: int }
+pub opaque type Other = { n: int, pub also: int }
+pub opaque type Choice =
+  | Yes
+  | No(int)

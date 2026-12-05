@@ -1,0 +1,13 @@
+// DESIGN.md's example, in a program that never waits, so nothing collects them: SLOPPY_CHECK_LEAKS says which cycles were left, by type and field.
+mutable type Node = { var next: Node?, value: int }
+
+fn main() {
+  let a = Node { next: None, value: 1 }
+  let b = Node { next: Some(a), value: 2 }
+  a.next = Some(b)
+  var f: mutable fn(): int = () => 1
+  f = () => f()
+  print("${a.value}") // expect: 1
+}
+// expect-exit: 99
+// expect-stderr: leaked cycle: Node.next -> Node.next

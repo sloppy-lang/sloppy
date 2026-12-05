@@ -1,0 +1,17 @@
+import std/sql { Db, DbError, UniqueViolation }
+
+schema "db"
+
+pub fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists package_notes }
+  try db.sql { create table package_notes (id int primary key, body text not null) }
+  return Ok()
+}
+
+pub fn add(db: Db, id: i32, text: string): Result<int, UniqueViolation | DbError> {
+  return db.sql { insert into package_notes (id, body) values (${id}, ${text}) }
+}
+
+pub fn body(db: Db, id: i32): Result<string?, DbError> {
+  return db.sql { select body from package_notes where id = ${id} }
+}

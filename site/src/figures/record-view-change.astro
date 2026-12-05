@@ -1,0 +1,47 @@
+---
+// views.mdx, after the first sample: views.slop's `User`, what goes out through `UserCard` and what comes in through `UpdateUser`, with
+// the sample's own output. `set ${patch}` in SQL isn't drawn: this `UpdateUser` can set `age`, which the rule reads, so the compiler
+// refuses it straight into an `update`, as the page says further down.
+import Arrow from "./Arrow.astro";
+import Box from "./Box.astro";
+import T from "./T.astro";
+---
+
+{/* The record, the one source. */}
+<Box x={0} y={30} w={210} h={206} kind="quiet" />
+<T x={14} y={52} text="`User`" kind="name" />
+<T x={14} y={78} text={"`id`\n`name`\n`nickname`\n`email`\n`age`\n`label()`"} />
+<T x={84} y={132} text="never sent" kind="muted" />
+<T x={14} y={196} text="`where self.age >= 0`" />
+<T x={14} y={220} text="its rule" kind="muted" />
+
+{/* Out: the view copies `id` and calls `label`, and nothing else leaves. */}
+<Box x={290} y={30} w={176} h={76} kind="quiet" />
+<T x={304} y={52} text="`UserCard`" kind="name" />
+<T x={304} y={74} text="`id`" />
+<T x={304} y={92} text="`shown = label`" />
+<Arrow points={[[44, 74], [284, 74]]} />
+<T x={248} y={66} text="copied" anchor="middle" kind="muted" />
+<Arrow points={[[90, 164], [244, 164], [244, 88], [284, 88]]} />
+<T x={250} y={136} text="called" kind="muted" />
+<Arrow points={[[466, 68], [496, 68]]} />
+<T x={502} y={50} text="`UserCard.from(user)`" kind="muted" />
+<T x={502} y={72} text={"`{\"id\":1,\"shown\":\"Ada\"}`"} />
+
+{/* In: a change of the fields it lists, made into a new `User` that the rule is asked of. */}
+<Box x={290} y={144} w={176} h={76} kind="quiet" />
+<T x={304} y={166} text="`UpdateUser`" kind="name" />
+<T x={304} y={188} text="`name`, `nickname`, `age`" />
+<T x={304} y={206} text="each kept, or `.Set`" kind="muted" />
+<T x={502} y={160} text="JSON Merge Patch" kind="muted" />
+<T x={502} y={182} text={"`{\"nickname\":\"Countess\"}`"} />
+<Arrow points={[[496, 178], [470, 178]]} />
+<T x={502} y={212} text={"`{\"email\":\"eve@…\"}`"} kind="no" />
+<Arrow points={[[496, 208], [470, 208]]} kind="no" />
+<T x={502} y={230} text="can't be changed here" kind="no" />
+
+<Arrow points={[[378, 220], [378, 266], [216, 266]]} />
+<T x={384} y={250} text="`patch.applyTo(user)`" kind="muted" />
+<Box x={60} y={252} w={150} h={28} text="`Result<User>`" />
+<Arrow points={[[135, 280], [135, 306]]} kind="no" />
+<T x={147} y={310} text={"`{\"age\": -1}`: an `Err`, from the rule"} kind="no" />

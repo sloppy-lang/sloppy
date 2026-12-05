@@ -1,0 +1,217 @@
+<!-- A restriction that is one, by each of XML Schema 1.0's rules: an element and wildcards for a wildcard, a choice for a choice, a sequence for an all
+     and for a choice, an element that stands in for another, groups that make no difference, attributes for a wildcard, text, and no content. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="head" type="xs:string"/>
+  <xs:element name="member" type="xs:string" substitutionGroup="head"/>
+  <xs:simpleType name="Amount">
+    <xs:restriction base="xs:decimal"/>
+  </xs:simpleType>
+  <xs:simpleType name="SmallAmount">
+    <xs:restriction base="Amount">
+      <xs:maxInclusive value="100"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:complexType name="Open">
+    <xs:sequence>
+      <xs:any processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+    <xs:anyAttribute processContents="lax"/>
+  </xs:complexType>
+  <!-- NSRecurseCheckCardinality, NSCompat and NSSubset: an element and a narrower wildcard for a wildcard. -->
+  <xs:complexType name="Wild">
+    <xs:complexContent>
+      <xs:restriction base="Open">
+        <xs:sequence>
+          <xs:element name="a" type="xs:string" maxOccurs="2"/>
+          <xs:any namespace="##other" processContents="lax" minOccurs="0"/>
+        </xs:sequence>
+        <xs:attribute name="extra" type="xs:int"/>
+        <xs:anyAttribute namespace="##other" processContents="lax"/>
+      </xs:restriction>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <xs:complexType name="Pick">
+    <xs:choice minOccurs="0" maxOccurs="unbounded">
+      <xs:element name="a" type="xs:string"/>
+      <xs:element name="b" type="xs:string"/>
+      <xs:element name="c" type="xs:string"/>
+    </xs:choice>
+  </xs:complexType>
+  <!-- RecurseLax: a choice of fewer, in the same order, fewer times. -->
+  <xs:complexType name="FewerPicks">
+    <xs:complexContent>
+      <xs:restriction base="Pick">
+        <xs:choice maxOccurs="3">
+          <xs:element name="a" type="xs:string"/>
+          <xs:element name="c" type="xs:string"/>
+        </xs:choice>
+      </xs:restriction>
+    </xs:complexContent>
+  </xs:complexType>
+  <!-- MapAndSum: a sequence, each of whose parts is one of the choice's. -->
+  <xs:complexType name="PickedInOrder">
+    <xs:complexContent>
+      <xs:restriction base="Pick">
+        <xs:sequence>
+          <xs:element name="b" type="xs:string"/>
+          <xs:element name="a" type="xs:string"/>
+          <xs:element name="b" type="xs:string"/>
+        </xs:sequence>
+      </xs:restriction>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <xs:complexType name="Any3">
+    <xs:all>
+      <xs:element name="a" type="xs:string"/>
+      <xs:element name="b" type="xs:string" minOccurs="0"/>
+      <xs:element name="c" type="xs:string" minOccurs="0"/>
+    </xs:all>
+  </xs:complexType>
+  <!-- RecurseUnordered: a sequence for an all, in another order, leaving out what can be. -->
+  <xs:complexType name="CThenA">
+    <xs:complexContent>
+      <xs:restriction base="Any3">
+        <xs:sequence>
+          <xs:element name="c" type="xs:string"/>
+          <xs:element name="a" type="xs:string"/>
+        </xs:sequence>
+      </xs:restriction>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <xs:complexType name="Heads">
+    <xs:sequence>
+      <xs:element ref="head" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+  <!-- An element with a substitution group counts as a choice of its members. -->
+  <xs:complexType name="OneMember">
+    <xs:complexContent>
+      <xs:restriction base="Heads">
+        <xs:sequence>
+          <xs:element ref="member"/>
+        </xs:sequence>
+      </xs:restriction>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <xs:complexType name="Nested">
+    <xs:sequence>
+      <xs:sequence>
+        <xs:element name="a" type="Amount"/>
+        <xs:element name="b" type="xs:string" fixed="x"/>
+      </xs:sequence>
+      <xs:element name="c" type="xs:string" minOccurs="0"/>
+    </xs:sequence>
+    <xs:attribute name="unit" type="xs:token" fixed="kg"/>
+  </xs:complexType>
+  <!-- Groups that make no difference are left out, a fixed value stays, a type narrows, and what can be left out is. -->
+  <xs:complexType name="Flat">
+    <xs:complexContent>
+      <xs:restriction base="Nested">
+        <xs:sequence>
+          <xs:element name="a" type="SmallAmount"/>
+          <xs:sequence>
+            <xs:element name="b" type="xs:string" fixed="x"/>
+          </xs:sequence>
+        </xs:sequence>
+        <xs:attribute name="unit" type="xs:token" fixed="kg"/>
+      </xs:restriction>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <xs:complexType name="Price">
+    <xs:simpleContent>
+      <xs:extension base="xs:decimal">
+        <xs:attribute name="currency" type="xs:token"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <!-- Text: a type written inside that's derived from the base's, with a facet more. -->
+  <xs:complexType name="SmallPrice">
+    <xs:simpleContent>
+      <xs:restriction base="Price">
+        <xs:simpleType>
+          <xs:restriction base="xs:integer">
+            <xs:maxInclusive value="99"/>
+          </xs:restriction>
+        </xs:simpleType>
+        <xs:minInclusive value="1"/>
+        <xs:attribute name="currency" type="xs:token" use="required"/>
+      </xs:restriction>
+    </xs:simpleContent>
+  </xs:complexType>
+
+  <xs:complexType name="Notes" mixed="true">
+    <xs:sequence>
+      <xs:element name="b" type="xs:string" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+  <!-- No content: text only, for a mixed type whose elements can all be left out, and nothing at all. -->
+  <xs:complexType name="PlainNotes" mixed="true">
+    <xs:complexContent>
+      <xs:restriction base="Notes"/>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="NoNotes">
+    <xs:complexContent>
+      <xs:restriction base="Notes"/>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <xs:complexType name="Lines">
+    <xs:sequence>
+      <xs:element name="line" maxOccurs="unbounded">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="qty">
+              <xs:simpleType>
+                <xs:restriction base="xs:decimal">
+                  <xs:maxInclusive value="1000"/>
+                </xs:restriction>
+              </xs:simpleType>
+            </xs:element>
+          </xs:sequence>
+          <xs:attribute name="id" type="xs:token"/>
+        </xs:complexType>
+      </xs:element>
+    </xs:sequence>
+  </xs:complexType>
+  <!-- Types written inside elements, two levels deep, that allow less than the base's: fewer lines, a required id and smaller quantities. -->
+  <xs:complexType name="FewLines">
+    <xs:complexContent>
+      <xs:restriction base="Lines">
+        <xs:sequence>
+          <xs:element name="line" maxOccurs="2">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="qty">
+                  <xs:simpleType>
+                    <xs:restriction base="xs:decimal">
+                      <xs:maxInclusive value="100"/>
+                    </xs:restriction>
+                  </xs:simpleType>
+                </xs:element>
+              </xs:sequence>
+              <xs:attribute name="id" type="xs:token" use="required"/>
+            </xs:complexType>
+          </xs:element>
+        </xs:sequence>
+      </xs:restriction>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <xs:element name="wild" type="Wild"/>
+  <xs:element name="fewer" type="FewerPicks"/>
+  <xs:element name="ordered" type="PickedInOrder"/>
+  <xs:element name="unordered" type="CThenA"/>
+  <xs:element name="member-only" type="OneMember"/>
+  <xs:element name="flat" type="Flat"/>
+  <xs:element name="price" type="SmallPrice"/>
+  <xs:element name="plain" type="PlainNotes"/>
+  <xs:element name="none" type="NoNotes"/>
+  <xs:element name="lines" type="FewLines"/>
+</xs:schema>

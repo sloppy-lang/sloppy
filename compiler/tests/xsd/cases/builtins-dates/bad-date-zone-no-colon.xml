@@ -1,0 +1,4 @@
+<!-- wrong: date: the time zone without a colon -->
+<root>
+  <date>2026-03-14+0500</date>
+</root>

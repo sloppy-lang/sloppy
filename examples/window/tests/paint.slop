@@ -1,0 +1,26 @@
+// A box a program draws in itself: rectangles and a grid of text, cut off at its edges, and drawn again when only the words have changed.
+import std/gooey.*
+
+mutable type Words = { var text: string }
+
+fn main() {
+  let words = Words { text: "first" }
+  runSurfaces(() => {
+    Window("paint", width: 240, height: 80) {
+      for press in keyPresses() {
+        if press.key == .A { words.text = "other" }
+      }
+      Box(pad: 8, gap: 8, background: Color(0x303030FF)) {
+        Paint(width: .Fixed(120.0)) {
+          let cell = monoCell(.Mono(13))
+          paintRect(0.0, 0.0, 400.0, 20.0, Color(0x505050FF))
+          paintRect(-4.0, 24.0, 40.0, 20.0, Color(0x6FA8E0FF), radius: 4.0)
+          paintMono("words that go on past its edge", 2.0, 0.0, .Mono(13), COLOR_TEXT, 20)
+          paintMono(words.text, cell * 6.0, 24.0, .Mono(13), COLOR_TEXT, 20)
+          paintMono("é€>=", cell * 6.0, 44.0, .MonoMedium(13), COLOR_MUTED, 20)
+        }
+        Box(background: Color(0x202020FF)) {}
+      }
+    }
+  })
+}

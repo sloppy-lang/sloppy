@@ -1,0 +1,10 @@
+---
+// What a thing's comment says: its paragraphs, and the code it shows, coloured and not checked, as it's part of a comment.
+import Slop from "./Slop.astro";
+import Prose from "./Prose.astro";
+import type { Block } from "../library";
+
+const { comment, pkg } = Astro.props as { comment: Block[]; pkg: string };
+---
+
+{comment.map(block => (block.code ? <Slop code={block.text} /> : <Prose text={block.text} pkg={pkg} />))}

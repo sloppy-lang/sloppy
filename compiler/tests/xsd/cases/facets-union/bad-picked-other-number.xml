@@ -1,0 +1,4 @@
+<!-- wrong: picked: 2 is a member value, and the enumeration on the union lists only 1 and unbounded -->
+<root>
+  <picked>2</picked>
+</root>

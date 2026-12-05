@@ -1,0 +1,14 @@
+<root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <open xsi:type="Extended"><a/><c/></open>
+  <open xsi:type="Restricted"><a/></open>
+  <open xsi:type="RestrictedThenExtended"><a/><d/></open>
+  <no-extension><a/><b/></no-extension>
+  <no-extension xsi:type="Base"><a/></no-extension>
+  <no-extension xsi:type="Restricted"><a/></no-extension>
+  <no-restriction xsi:type="Extended"><a/><c/></no-restriction>
+  <closed><a/></closed>
+  <closed xsi:type="Base"><a/></closed>
+  <guarded><a/><b/></guarded>
+  <guarded xsi:type="GuardedExtended"><a/><c/></guarded>
+  <text>long text</text>
+</root>

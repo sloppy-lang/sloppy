@@ -1,0 +1,284 @@
+import std/decimal { Decimal }
+import std/time
+import std/collections { Map }
+import std/sql { JsonText, Db, DbError, UniqueViolation, ForeignKeyViolation }
+import std/env
+// JSON a query builds is typed as far as the query says, and a column that holds JSON can be bound to what's in it.
+schema {
+  create type mood as enum ('calm', 'loud');
+  create table j_authors (id bigint primary key, name text not null, since timestamptz not null, born timestamp not null, mood mood not null, tags text[] not null, balance numeric not null);
+  create table j_posts (id bigint primary key, author_id bigint not null references j_authors(id), title text not null, note text, meta jsonb not null, extra jsonb);
+  create table j_attrs (product bigint not null, name text not null, value text not null);
+  create view j_cards as select a.id, json_build_object('name', a.name, 'tags', array_remove(a.tags, null)) as card, (select json_agg(p.title order by p.id) from j_posts p where p.author_id = a.id) as titles from j_authors a;
+}
+
+type AuthorId(int)
+type Meta: Marshal = { tags: List<string>, rank: int = 0 }
+type Post = { title: string, note: string? }
+type Author = { name: string, posts: List<Post>, lonely: List<i32?> }
+type Unread = { posts: JsonText }
+type Attrs: Marshal = { color: string, size: string? }
+type Product = { product: int, attrs: Attrs }
+type Free(List<int>): Marshal
+type Holder = { free: Free? }
+type Card = { name: string, tags: List<string> }
+type Carded = { card: Card, titles: List<string>? }
+type Standing = { balance: Decimal, joined: time.Instant, tags: List<string>, pair: (AuthorId, string?) }
+type Profile = { name: string, standing: Standing }
+
+column j_authors.id: AuthorId
+column j_posts.meta: Meta
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop view if exists j_cards }
+  try db.sql { drop table if exists j_attrs }
+  try db.sql { drop table if exists j_posts }
+  try db.sql { drop table if exists j_authors }
+  try db.sql { drop type if exists mood }
+  try db.sql { create type mood as enum ('calm', 'loud') }
+  try db.sql { create table j_authors (id bigint primary key, name text not null, since timestamptz not null, born timestamp not null, mood mood not null, tags text[] not null, balance numeric not null) }
+  try db.sql { create table j_posts (id bigint primary key, author_id bigint not null references j_authors(id), title text not null, note text, meta jsonb not null, extra jsonb) }
+  try db.sql { create table j_attrs (product bigint not null, name text not null, value text not null) }
+  try db.sql { create view j_cards as select a.id, json_build_object('name', a.name, 'tags', array_remove(a.tags, null)) as card, (select json_agg(p.title order by p.id) from j_posts p where p.author_id = a.id) as titles from j_authors a }
+  try db.sql { set time zone 'UTC' }
+  return Ok()
+}
+
+fn fill(db: Db): Result<void, DbError | UniqueViolation | ForeignKeyViolation> {
+  try db.sql {
+    insert into j_authors (id, name, since, born, mood, tags, balance)
+    values (9007199254740993, 'Ada', '2024-03-04 05:06:07.5+00', '1815-12-10 01:02:03', 'calm', '{x,y}', 12345678901234567890.25),
+           (2, 'Grace', '2024-03-04 05:06:07+05:30', '1906-12-09 00:00:00', 'loud', '{}', 0)
+  }
+  let meta = Meta { tags: ["a"], rank: 3 }
+  try db.sql { insert into j_posts (id, author_id, title, note, meta, extra) values (1, 9007199254740993, 'First', 'n', ${meta}, '{"free": [1, 2]}') }
+  let plain = Meta { tags: [] }
+  try db.sql { insert into j_posts (id, author_id, title, note, meta, extra) values (2, 9007199254740993, 'Second', null, ${plain}, null) }
+  return Ok()
+}
+
+fn lateral(db: Db): Result<void, DbError> {
+  let rows = try db.sql {
+    select a.name, coalesce(p.items, '[]'::json) as posts
+    from j_authors a
+    left join lateral (
+      select json_agg(json_build_object('title', x.title, 'note', x.note) order by x.id) as items
+      from j_posts x where x.author_id = a.id
+    ) p on true
+    order by a.name
+  }
+  for row in rows {
+    print("${row.name} ${row.posts.length}") // expect: Ada 2
+  }                                          // expect: Grace 0
+  print(rows[0].posts[1].title)              // expect: Second
+  print(rows[0].posts[1].note ?? "-")        // expect: -
+  return Ok()
+}
+
+fn sameAsAColumn(db: Db): Result<void, DbError> {
+  // What a value is shouldn't depend on whether it came through JSON.
+  let rows = try db.sql {
+    select a.since, a.born, a.balance, a.mood, a.tags, a.id,
+      json_build_object('since', a.since, 'born', a.born, 'balance', a.balance, 'mood', a.mood, 'tags', a.tags, 'id', a.id) as j
+    from j_authors a order by a.name
+  }
+  for r in rows {
+    print("${r.since == r.j.since} ${r.born == r.j.born}") // expect: true true
+    print("${r.balance == r.j.balance && "${r.balance}" == "${r.j.balance}"} ${r.mood == r.j.mood} ${r.tags == r.j.tags} ${r.id == r.j.id}") // expect: true true true true
+  }                                                                 // expect: true true
+                                                                    // expect: true true true true
+  print("${rows[0].j.id.value}")                                        // expect: 9007199254740993
+  print("${rows[1].j.since}")                                      // expect: 2024-03-03T23:36:07Z
+  return Ok()
+}
+
+fn wholeRows(db: Db): Result<void, DbError> {
+  let rows = try db.sql { select row_to_json(p) as post from j_posts p order by p.id }
+  print(rows[0].title)                       // expect: First
+  print(rows[0].meta.tags.join(","))         // expect: a
+  print(rows[1].note ?? "-")                 // expect: -
+  let all = try db.sql { select jsonb_agg(p order by p.id) from j_posts p }
+  print("${(all ?? []).length}")             // expect: 2
+  let picked = try db.sql { select to_jsonb(s) as j from (select p.title as big_title from j_posts p order by p.id) s }
+  print(picked[0].bigTitle)                  // expect: First
+  return Ok()
+}
+
+fn stored(db: Db): Result<void, DbError> {
+  let rows = try db.sql { select p.meta, p.extra from j_posts p order by p.id }
+  print("${rows[0].meta.rank}")              // expect: 3
+  print(rows[0].extra?.value ?? "-")             // expect: {"free": [1, 2]}
+  let nested = try db.sql {
+    select json_agg(json_build_object('meta', p.meta, 'extra', p.extra) order by p.id) from j_posts p
+  }
+  let items = nested ?? []
+  print("${items[0].meta.rank}")             // expect: 3
+  print(items[0].extra?.value ?? "-")            // expect: {"free":[1,2]}
+  return Ok()
+}
+
+fn intoRecords(db: Db): Result<void, DbError> {
+  let authors = try db.sql<Author> {
+    select a.name,
+      coalesce((select json_agg(json_build_object('title', p.title, 'note', p.note) order by p.id) from j_posts p where p.author_id = a.id), '[]') as posts,
+      json_agg(1) as lonely
+    from j_authors a where a.name = 'Ada' group by a.name, a.id
+  }
+  print(authors[0].posts[0].title)           // expect: First
+  print("${authors[0].lonely.length}")       // expect: 1
+  // A field that says `JsonText` takes it as it is.
+  let unread = try db.sql<Unread> { select json_agg(p.title order by p.id) as posts from j_posts p group by p.author_id }
+  print(unread[0].posts.value)                   // expect: ["First", "Second"]
+  return Ok()
+}
+
+fn keptAsJson(db: Db): Result<void, DbError> {
+  // A cast means it's only being passed along, so it isn't read.
+  let text = try db.sql { select json_agg(p.title order by p.id)::text from j_posts p }
+  print(text ?? "-")                         // expect: ["First", "Second"]
+  let doc = try db.sql { select json_agg(p.title order by p.id)::jsonb from j_posts p }
+  print(doc?.value ?? "-")                       // expect: ["First", "Second"]
+  // Different shapes either side of a `union`, or keys only known when it runs, can't be said by a type.
+  let either = try db.sql {
+    select json_build_object('a', 1) as j union all select json_build_object('b', 2)
+  }
+  print("${either.length}")                  // expect: 2
+  let keyed = try db.sql { select json_build_object(p.title, 1) as j from j_posts p order by p.id }
+  print(keyed[0].value)                          // expect: {"First" : 1}
+  return Ok()
+}
+
+fn oneOfSeveral(db: Db): Result<void, DbError> {
+  let rows = try db.sql {
+    select case when a.name = 'Ada'
+      then json_build_object('who', a.name)
+      else json_build_object('who', 'someone')
+    end as j from j_authors a order by a.name
+  }
+  print(rows[1].who)                         // expect: someone
+  let maybe = try db.sql { select case when a.name = 'Ada' then json_build_object('n', 1) end as j from j_authors a order by a.name }
+  print("${maybe[0]?.n ?? -1} ${maybe[1]?.n ?? -1}") // expect: 1 -1
+  return Ok()
+}
+
+fn maps(db: Db): Result<void, DbError> {
+  let byTitle = try db.sql { select coalesce(json_object_agg(p.title, p.note), '{}') from j_posts p }
+  print(byTitle.get("First") ?? Some("absent") ?? "null")   // expect: n
+  print("${byTitle.has("Second")} ${byTitle.length}")       // expect: true 2
+  let none = try db.sql { select coalesce(jsonb_object_agg(p.title, p.id), '{}'::jsonb) from j_posts p where p.id < 0 }
+  print("${none.length}")                                   // expect: 0
+  let nested = try db.sql { select json_object_agg(p.title, json_build_object('id', p.id)) from j_posts p }
+  print("${(nested ?? Map.empty()).get("Second")?.id ?? -1}") // expect: 2
+  return Ok()
+}
+
+fn tuples(db: Db): Result<void, DbError> {
+  let rows = try db.sql { select json_build_array(p.id, p.note, array[p.title]) as t from j_posts p order by p.id }
+  print("${rows[0][0]} ${rows[0][1] ?? "-"} ${rows[0][2].join(",")}") // expect: 1 n First
+  print("${rows[1][1] ?? "-"}")                                     // expect: -
+  let one = try db.sql { select json_build_array(p.title) from j_posts p where p.id = 1 }
+  print("${(one ?? []).length}")                                   // expect: 1
+  return Ok()
+}
+
+// A row's columns needn't be what the program's types are: this builds the program's own type out of them.
+fn domainModel(db: Db): Result<void, DbError> {
+  let rows = try db.sql<Profile> {
+    select a.name, json_build_object(
+      'balance', a.balance, 'joined', a.since, 'tags', array_remove(a.tags, null), 'pair', json_build_array(a.id, null::text)
+    ) as standing
+    from j_authors a order by a.name
+  }
+  print(rows[0].standing.tags.join(","))     // expect: x,y
+  print("${rows[0].standing.balance}")          // expect: 12345678901234567890.25
+  print("${rows[1].standing.pair[0].value}")      // expect: 2
+  return Ok()
+}
+
+// Keys that come from rows can't be fields as far as the query knows, so the program says what they make.
+fn pivot(db: Db): Result<void, DbError> {
+  try db.sql { insert into j_attrs (product, name, value) values (1, 'color', 'red'), (1, 'size', 'L'), (2, 'size', 'S') }
+  let one = try db.sql<Product> { select a.product, json_object_agg(a.name, a.value) as attrs from j_attrs a where a.product = 1 group by a.product }
+  print("${one[0].attrs.color} ${one[0].attrs.size ?? "-"}") // expect: red L
+  match db.sql<Product> { select a.product, json_object_agg(a.name, a.value) as attrs from j_attrs a group by a.product } {
+    Ok(rows) => print("read ${rows.length}")
+    Err(e) => print(e.toString())            // expect: SL002: column `attrs`: color: this has to be there, as text
+  }
+  let held = try db.sql<Holder> { select p.extra -> 'free' as free from j_posts p order by p.id }
+  print("${held[0].free?.value.length ?? -1} ${held[1].free?.value.length ?? -1}") // expect: 2 -1
+  return Ok()
+}
+
+fn views(db: Db): Result<void, DbError> {
+  let rows = try db.sql { select c.card, c.titles from j_cards c order by c.id }
+  print(rows[1].card.name)                   // expect: Ada
+  print("${(rows[1].titles ?? []).length} ${(rows[0].titles ?? []).length}") // expect: 2 0
+  let carded = try db.sql<Carded> { select c.card, c.titles from j_cards c order by c.id }
+  print(carded[1].card.tags.join(","))       // expect: x,y
+  let all = try db.sql { select json_agg(c.card order by c.id) from j_cards c }
+  print((all ?? [])[0].name)                 // expect: Grace
+  return Ok()
+}
+
+fn parameters(db: Db, n: int): Result<void, DbError> {
+  let row = try db.sql { select json_build_object('n', ${n}::bigint) as j }
+  print("${(row.n ?? 0) + 1}")               // expect: 42
+  return Ok()
+}
+
+fn many(db: Db): Result<void, DbError | UniqueViolation | ForeignKeyViolation> {
+  let rows = [(10, AuthorId(2), "Batch", Meta { tags: ["z"], rank: 7 })]
+  try db.sql { insert into j_posts (id, author_id, title, meta) values ${rows} }
+  let one = try db.sql { select p.meta from j_posts p where p.id = 10 }
+  print("${one?.rank ?? -1}")                // expect: 7
+  try db.sql { delete from j_posts where id = 10 }
+  return Ok()
+}
+
+fn badDocument(db: Db): Result<void, DbError> {
+  try db.sql { update j_posts set meta = '{"rank": "high", "tags": []}' where id = 2 }
+  match db.sql { select p.meta from j_posts p order by p.id } {
+    Ok(rows) => print("read ${rows.length}")
+    Err(e) => print(e.toString())            // expect: SL002: column `meta`: rank: this has to be a whole number, and it's text
+  }
+  let stream = try db.sql { select p.meta from j_posts p order by p.id }.stream()
+  print("${(try stream.next())?.rank ?? -1}") // expect: 3
+  match stream.next() {
+    Ok(_) => print("read")
+    Err(e) => print(e.state)                 // expect: SL002
+  }
+  stream.close()
+  return Ok()
+}
+
+fn run(db: Db): Result<void, DbError | UniqueViolation | ForeignKeyViolation> {
+  try reset(db)
+  try fill(db)
+  try lateral(db)
+  try sameAsAColumn(db)
+  try wholeRows(db)
+  try stored(db)
+  try intoRecords(db)
+  try keptAsJson(db)
+  try oneOfSeveral(db)
+  try maps(db)
+  try tuples(db)
+  try domainModel(db)
+  try pivot(db)
+  try views(db)
+  try parameters(db, 41)
+  try many(db)
+  try badDocument(db)
+  return Ok()
+}
+
+fn main() {
+  let db = match Db.connect(env.get("DATABASE_URL") ?? "") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match run(db) {
+    Ok(_) => {}
+    Err(e) => panic("${e}")
+  }
+}

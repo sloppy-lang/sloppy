@@ -1,0 +1,2 @@
+<!-- wrong: there is a vat attribute, which is not declared -->
+<price currency="EUR" vat="25">12.50</price>

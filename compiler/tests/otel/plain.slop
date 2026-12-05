@@ -1,0 +1,8 @@
+// `import std/otel` with no `tls:`, which is what doesn't link OpenSSL.
+import std/otel
+
+fn main() {
+  let telemetry = otel.exporter("plain")
+  telemetry.run(() => otel.span(name: "in the clear") {})
+  print(debug(telemetry.stats()))
+}

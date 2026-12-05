@@ -1,0 +1,17 @@
+// What a failed import was going to bring in isn't reported again each time it's used.
+import nowhere { thing, Thing, LIMIT } // error: there's no package called `nowhere`
+import std/time { secret, Hidden } // error: `time` has nothing public called `secret` // error: `time` has nothing public called `Hidden`
+
+fn uses(a: Thing, b: Hidden): int {
+  let c = thing()
+  let d = Thing { n: LIMIT }
+  let e = secret(1)
+  let f = Hidden { n: 1 }
+  print("${c} ${d} ${e} ${f} ${a} ${b}")
+  return 0
+}
+
+// Anything else is still wrong.
+fn other(): Thingy { // error: there's no type called `Thingy`
+  return thingy() // error: there's nothing called `thingy` here
+}

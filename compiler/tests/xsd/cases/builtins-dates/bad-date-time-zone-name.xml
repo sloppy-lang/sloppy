@@ -1,0 +1,4 @@
+<!-- wrong: date-time: a time zone by name -->
+<root>
+  <date-time>2026-03-14T09:30:00 CET</date-time>
+</root>

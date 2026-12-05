@@ -1,0 +1,4 @@
+<!-- wrong: duration: empty -->
+<root>
+  <duration></duration>
+</root>

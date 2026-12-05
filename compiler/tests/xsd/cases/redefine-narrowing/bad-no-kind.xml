@@ -1,0 +1,2 @@
+<!-- wrong: the new Contact requires kind -->
+<n:customer xmlns:n="urn:example:narrow"><contact><phone>1</phone></contact><city>Oslo</city><country>NO</country></n:customer>

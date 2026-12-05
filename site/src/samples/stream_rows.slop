@@ -1,0 +1,44 @@
+import std/fetch
+import std/http
+import std/sql { Db, Pool }
+import std/fs
+
+schema sqlite {
+  create table orders (
+    id integer primary key,
+    total integer not null
+  );
+}
+
+type Stored = { id: int, total: int }
+type Order = { orderId: int, totalCents: int }
+
+fn main(): Result<void> {
+  let path = "orders.db"
+  defer { let _ = fs.remove(path) }
+  let db = try Db.open(path).context("opening ${path}")
+  try db.migrate().context("migrating")
+  try db.sql { insert into orders (total) values (900), (1200), (450) }.context("filling")
+  db.close()
+
+  let pool = Pool.new(() => Db.open(path), max: 2)
+  let server = try http.bind("127.0.0.1", 0)
+  let api = http.api()
+    .jsonArray<Item = Order>("/orders", (_, out) => pool.use(db => {
+      let rows = try db.sql<Stored> { select id, total from orders order by id }.stream(fetch: 2)
+      defer rows.close()
+      let orders = rows.map(row => Order { orderId: row.id, totalCents: row.total })
+      while let order = try orders.next() { out.send(order) }
+      return Ok()
+    }))
+
+  scope s {
+    s.spawn(() => api.serve(server))
+    let answer = try fetch.client().get("http://127.0.0.1:${server.port}/orders").context("asking")
+    print("${answer.status} ${answer.header("Content-Type") ?? ""}")
+    print(answer.text())
+    server.stop()
+  }
+  pool.close()
+  return Ok()
+}

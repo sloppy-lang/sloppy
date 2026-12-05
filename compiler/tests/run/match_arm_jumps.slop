@@ -1,0 +1,120 @@
+// What leaves needs no block around it to be a `match` arm.
+fn counted(items: List<Recv<int>>): int {
+  var total = 0
+  for item in items {
+    match item {
+      .Item(n) if n < 0 => return -1
+      .Item(n) => { total += n }
+      .TimedOut => continue
+      .Closed => break
+    }
+    total += 100
+  }
+  return total
+}
+
+fn nothing(x: int) {
+  match x {
+    0 => return
+    _ => print("not zero: ${x}")
+  }
+  print("after")
+}
+
+fn commas(x: int) {
+  match x {
+    0 => return,
+    1 => print("one"),
+    _ => { print("more") },
+  }
+  print("left the match")
+  for i in 0..3 {
+    match i {
+      0 => continue,
+      1 => break,
+      _ => panic("past it"),
+    }
+  }
+}
+
+fn asValue(x: int): string {
+  let word = match x {
+    0 => return "none",
+    1 => "one",
+    _ => panic("too many"),
+  }
+  return "just ${word}"
+}
+
+fn tries(x: int): Result<int> {
+  let got = match x {
+    0 => return Err(Error("zero"))
+    n => n
+  }
+  return Ok(got + 1)
+}
+
+fn inClosure(): List<int> {
+  return [1, 2, 3].map(n => {
+    match n {
+      2 => return 20
+      _ => {}
+    }
+    n
+  })
+}
+
+fn withDefer(x: int): int {
+  defer print("left")
+  match x {
+    0 => return 7
+    _ => {}
+  }
+  return 8
+}
+
+fn inWhile(): int {
+  var n = 0
+  while true {
+    n += 1
+    match n {
+      1 | 2 => continue
+      3 => break
+      _ => panic("past it")
+    }
+  }
+  return n
+}
+
+fn main() {
+  print("${counted([.Item(1), .TimedOut, .Item(2), .Closed, .Item(4)])}")
+  print("${counted([.Item(1), .Item(-1)])}")
+  nothing(0)
+  nothing(1)
+  commas(0)
+  commas(1)
+  print(asValue(0))
+  print(asValue(1))
+  print(debug(tries(0).isErr()))
+  print(debug(tries(1).ok()))
+  print("${inClosure()}")
+  print("${withDefer(0)}")
+  print("${withDefer(1)}")
+  print("${inWhile()}")
+}
+// expect: 203
+// expect: -1
+// expect: not zero: 1
+// expect: after
+// expect: one
+// expect: left the match
+// expect: none
+// expect: just one
+// expect: true
+// expect: Some(2)
+// expect: [1, 20, 3]
+// expect: left
+// expect: 7
+// expect: left
+// expect: 8
+// expect: 3

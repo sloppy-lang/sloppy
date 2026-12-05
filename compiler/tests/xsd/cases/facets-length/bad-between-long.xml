@@ -1,0 +1,4 @@
+<!-- wrong: between: five characters where at most four are allowed -->
+<root>
+  <between>abcde</between>
+</root>

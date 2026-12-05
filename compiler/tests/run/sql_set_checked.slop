@@ -1,0 +1,119 @@
+// `set ${...}` given a change whose type isn't written where it's declared, which checking works out: a field of something, a call's
+// result, a `let` with no type, a `for` loop's item, a closure's parameter, a `match` arm's binding, a generic function's `T`, a route's
+// body, one written straight in, and a change of a record inside one. Each is written out as the change it turns out to be, so only what
+// it sets is sent, and its errors are what that change can break.
+import std/http
+import std/json
+import std/sql { Db, DbError, UniqueViolation, Pool }
+
+schema sqlite {
+  create table users (id integer primary key, name text not null, email text not null unique, display_name text, home text);
+  create table homes (user_id integer primary key, city text, street text);
+  create table writes (id integer primary key, what text not null);
+  create trigger name_written after update of name on users begin insert into writes (what) values ('name'); end;
+}
+
+type Home: Marshal = { city: string, street: string? }
+type User = { id: int, name: string, email: string, displayName: string?, home: Home? }
+type UpdateUser: Marshal = changes User { name, email, displayName, home { city, street } }
+type Rename: Marshal = changes User { name }
+type Holder = { patch: UpdateUser }
+type UserPath: Marshal = { id: int }
+type Shown: Marshal = { name: string, email: string }
+type Message =
+  | Patch(UpdateUser)
+  | Nothing
+
+column users.home: Home
+
+fn patchFor(name: string): UpdateUser {
+  return UpdateUser { name: .Set(name) }
+}
+
+fn byCall(db: Db, id: int, name: string) {
+  return db.sql { update users set ${patchFor(name)} where id = ${id} returning name }
+}
+
+fn byField(db: Db, id: int, holder: Holder) {
+  return db.sql { update users set ${holder.patch} where id = ${id} returning name, display_name }
+}
+
+// A `Rename` can't set `email`, so this can't be a `UniqueViolation`.
+fn byLet(db: Db, id: int, text: string): Result<int, DbError> {
+  let patch = json.decode<Rename>(text).expect("a patch")
+  return db.sql { update users set ${patch} where id = ${id} }
+}
+
+fn byArm(db: Db, id: int, message: Message): Result<int, UniqueViolation | DbError> {
+  return match message {
+    Message.Patch(patch) => db.sql { update users set ${patch} where id = ${id} }
+    Message.Nothing => Ok(0)
+  }
+}
+
+// Which change `P` is, is asked when this is made for a type, and its errors are any of theirs.
+fn byParam<P>(db: Db, id: int, patch: P) {
+  return db.sql { update users set ${patch} where id = ${id} returning name }
+}
+
+// The `home` part of the change, into the column of JSON that holds it.
+fn home(db: Db, id: int, holder: Holder) {
+  return db.sql { update users set ${holder.patch.home} where id = ${id} returning home }
+}
+
+// And into a table of homes, a field to a column, where clearing it writes NULL to each.
+fn homes(db: Db, id: int, holder: Holder) {
+  return db.sql { update homes set ${holder.patch.home} where user_id = ${id} returning city, street }
+}
+
+fn open(): Result<Db, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into users (name, email) values ('Ada', 'ada@example.com') on conflict do nothing }
+  return Ok(db)
+}
+
+fn routes(pool: Pool<Db>) {
+  return http.api()
+    .patch<Body = UpdateUser, Path = UserPath>("/users/:id", req => pool.use(db => db.sql<Shown> { update users set ${req.body} where id = ${req.path.id} returning name, email }))
+}
+
+fn writes(db: Db): Result<string, DbError> {
+  let rows = try db.sql { select what from writes order by id }
+  try db.sql { delete from writes }
+  return Ok(rows.join(","))
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try open()
+  try db.sql { insert into homes (user_id, city) values (1, 'Bergen') }
+  print(debug(try byCall(db, 1, "Countess"))) // expect: Some("Countess")
+  print(debug(try byField(db, 1, Holder { patch: UpdateUser { displayName: .Set(Some("Lovelace")) } }))) // expect: Some({ name: "Countess", displayName: Some("Lovelace") })
+  print("[${try writes(db)}]") // expect: [name]
+  print("${try byLet(db, 1, "{\"name\": \"Ada\"}")} ${try byLet(db, 1, "{}")}") // expect: 1 0
+  print("${try byArm(db, 1, Message.Patch(UpdateUser { email: .Set("ada@lovelace.org") }))}") // expect: 1
+  print(debug(try byParam(db, 1, Rename { name: .Set("Ada L") }))) // expect: Some("Ada L")
+  print(debug(try byParam(db, 1, UpdateUser {}))) // expect: Some("Ada L")
+  print(debug(try home(db, 1, Holder { patch: UpdateUser { home: .Merge(UpdateUserHome { city: .Set("London") }) } }))) // expect: Some(Some(Home { city: "London", street: None }))
+  print(debug(try homes(db, 1, Holder { patch: UpdateUser { home: .Merge(UpdateUserHome { street: .Set(Some("Strand")) }) } }))) // expect: Some({ city: Some("Bergen"), street: Some("Strand") })
+  print(debug(try homes(db, 1, Holder { patch: UpdateUser { home: .Clear } }))) // expect: Some({ city: None, street: None })
+  for patch in [Rename { name: .Set("Ada") }, Rename {}] {
+    print(debug(try db.sql { update users set ${patch} where id = 1 returning name }))
+  }
+  // expect: Some("Ada")
+  // expect: Some("Ada")
+  let renamed = [Rename { name: .Set("Augusta") }].map(each => db.sql { update users set ${each} where id = 1 returning name })
+  print(debug(renamed)) // expect: [Ok(Some("Augusta"))]
+  print(debug(try db.sql { update users set ${UpdateUser { displayName: .Set(None) }} where id = 1 returning display_name })) // expect: Some(None)
+  print("[${try writes(db)}]") // expect: [name,name,name,name]
+
+  let api = routes(Pool.new(() => open(), max: 1))
+  for body in ["{\"name\": \"Grace\"}", "{}", "{\"email\": 7}"] {
+    let answer = api.app.handle(http.request("PATCH", "/users/1", body: body))
+    print("${answer.status} ${answer.body}")
+  }
+  // expect: 200 {"name":"Grace","email":"ada@example.com"}
+  // expect: 200 {"name":"Grace","email":"ada@example.com"}
+  // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["email"],"code":"wrong_type","message":"this has to be text, and it's a number","in":"body"}]}
+  return Ok()
+}

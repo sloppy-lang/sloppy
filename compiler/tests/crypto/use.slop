@@ -1,0 +1,171 @@
+// What `import std/crypto` does with OpenSSL, as a program uses it: keys read from PEM and JWK, made, written and read back, signatures each way and of each kind,
+// sealing and opening, and passwords, with what's refused along the way. The keys are tests/jwt's. test.sh checks the signatures this prints with the `openssl`
+// tool, and runs the test below with `sloppy test`.
+import std/crypto
+import std/time { Instant, TestClock }
+import std/fs
+import std/format { Redacted }
+import std/tasks { Atom }
+import std/uuid { Uuid }
+
+let KEYS = "tests/jwt/keys"
+
+fn said<T>(result: Result<T, crypto.Failure>): string {
+  return match result {
+    Ok(_) => "ok"
+    Err(why) => "${why}"
+  }
+}
+
+fn pem(name: string): string { return fs.readText("${KEYS}/${name}").expect("tests/jwt's keys are there") }
+
+fn private(name: string): crypto.PrivateKey { return crypto.privateKeyFromPem(Redacted.new(pem(name))).expect("it's one of tests/jwt's keys") }
+
+// Signed and checked with each algorithm, by its own kind of key, and refused by the other kinds.
+fn roundTrips(keys: List<(crypto.Algorithm, crypto.PrivateKey)>): string {
+  let out = MutList.empty<string>()
+  for (algorithm, key) in keys {
+    let signature = crypto.sign(algorithm, key, "a message").expect("it's that kind of key")
+    out.push(said(crypto.verify(algorithm, key.publicKey(), "a message", signature)))
+    out.push(said(crypto.verify(algorithm, key.publicKey(), "a messagE", signature)))
+    for (other, otherKey) in keys {
+      if otherKey.kind != key.kind {
+        out.push(said(crypto.verify(other, key.publicKey(), "a message", signature)))
+        out.push(said(crypto.sign(other, key, "a message")))
+      }
+    }
+  }
+  return out.freeze().join("\n")
+}
+
+fn main(args: List<string>) {
+  let rsa = private("rsa.pem")
+  let ec = private("ec.pem")
+  let ed = private("ed.pem")
+  print("${rsa.kind} ${ec.kind} ${ed.kind} ${rsa} ${ec.toPem()}") // expect: Rsa P256 Ed25519 PrivateKey { kind: Rsa, der: *** } ***
+  // The public half of a private key is the one in its own file, written out the same.
+  let rsaPublic = crypto.publicKeyFromPem(pem("rsa_public.pem")).expect("it's an RSA public key")
+  print("${rsa.publicKey() == rsaPublic} ${rsaPublic.toPem() == pem("rsa_public.pem")}") // expect: true true
+  // And they read back in whichever form.
+  print("${crypto.privateKeyFromPem(ec.toPem()).ok()?.publicKey() == Some(ec.publicKey())} ${crypto.publicKeyFromPem(ed.publicKey().toPem()).ok() == Some(ed.publicKey())}") // expect: true true
+
+  let keys = [(crypto.Algorithm.RS256, rsa), (crypto.Algorithm.PS256, rsa), (crypto.Algorithm.ES256, ec), (crypto.Algorithm.Ed25519, ed)]
+  print(roundTrips(keys))
+  // expect: ok
+  // expect: the signature doesn't match
+  // expect: this needs a P-256 key, and this is an RSA key
+  // expect: this needs a P-256 key, and this is an RSA key
+  // expect: this needs an Ed25519 key, and this is an RSA key
+  // expect: this needs an Ed25519 key, and this is an RSA key
+  // expect: ok
+  // expect: the signature doesn't match
+  // expect: this needs a P-256 key, and this is an RSA key
+  // expect: this needs a P-256 key, and this is an RSA key
+  // expect: this needs an Ed25519 key, and this is an RSA key
+  // expect: this needs an Ed25519 key, and this is an RSA key
+  // expect: ok
+  // expect: the signature doesn't match
+  // expect: this needs an RSA key, and this is a P-256 key
+  // expect: this needs an RSA key, and this is a P-256 key
+  // expect: this needs an RSA key, and this is a P-256 key
+  // expect: this needs an RSA key, and this is a P-256 key
+  // expect: this needs an Ed25519 key, and this is a P-256 key
+  // expect: this needs an Ed25519 key, and this is a P-256 key
+  // expect: ok
+  // expect: the signature doesn't match
+  // expect: this needs an RSA key, and this is an Ed25519 key
+  // expect: this needs an RSA key, and this is an Ed25519 key
+  // expect: this needs an RSA key, and this is an Ed25519 key
+  // expect: this needs an RSA key, and this is an Ed25519 key
+  // expect: this needs a P-256 key, and this is an Ed25519 key
+  // expect: this needs a P-256 key, and this is an Ed25519 key
+
+  // RS256 and PKCS #1 v1.5 sign the same every time, and the others don't, as PSS's salt and ECDSA's nonce are random. An RS256 and a PS256 signature are each
+  // the other's wrong signature, and a signature's size is the key's.
+  let rs = crypto.sign(.RS256, rsa, "a message").expect("an RSA key")
+  print("${rs == crypto.sign(.RS256, rsa, "a message").expect("an RSA key")} ${crypto.sign(.PS256, rsa, "x").ok() != crypto.sign(.PS256, rsa, "x").ok()} ${crypto.sign(.ES256, ec, "x").ok() != crypto.sign(.ES256, ec, "x").ok()}") // expect: true true true
+  print("${said(crypto.verify(.PS256, rsaPublic, "a message", rs))} | ${said(crypto.verify(.RS256, rsaPublic, "a message", rs.slice(1)))} | ${said(crypto.verify(.ES256, ec.publicKey(), "a message", Bytes.new([])))}") // expect: the signature doesn't match | a signature by this key is 256 bytes, and this one is 255 | a signature by this key is 64 bytes, and this one is 0
+
+  // Keys that aren't, or aren't usable: the wrong sizes, a private key's PEM where a public one goes, other text, an encrypted key, a 1024-bit RSA key and
+  // other curves. And JWKs.
+  print(said(crypto.ed25519PublicKey(Bytes.new([1, 2, 3])))) // expect: this isn't a key that can be used: an Ed25519 public key is 32 bytes, and this is 3
+  print(said(crypto.ed25519PrivateKey(Redacted.new(crypto.randomBytes(31))))) // expect: this isn't a key that can be used: an Ed25519 private key is 32 bytes, and this is 31
+  print(said(crypto.publicKeyFromPem(pem("rsa.pem")))) // expect: this isn't a key that can be used: this isn't a `PUBLIC KEY` PEM, or it has to be Ed25519, P-256, or RSA of 2048 to 8192 bits
+  print(said(crypto.privateKeyFromPem(pem("rsa_public.pem")))) // expect: this isn't a key that can be used: this isn't a `PRIVATE KEY` PEM without a passphrase, or it has to be Ed25519, P-256, or RSA of 2048 to 8192 bits
+  print("${said(crypto.publicKeyFromPem(""))} | ${said(crypto.publicKeyFromPem("-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n"))}") // expect: this isn't a key that can be used: this isn't a `PUBLIC KEY` PEM, or it has to be Ed25519, P-256, or RSA of 2048 to 8192 bits | this isn't a key that can be used: this isn't a `PUBLIC KEY` PEM, or it has to be Ed25519, P-256, or RSA of 2048 to 8192 bits
+  for name in args { print("${name}: ${said(crypto.privateKeyFromPem(fs.readText(name).expect("test.sh made it")))}") }
+  print(said(crypto.publicKeyFromJwk(`{"kty":"OKP","crv":"Ed25519","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}`))) // expect: ok
+  print(said(crypto.publicKeyFromJwk(`{"kty":"EC","crv":"P-256","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}`))) // expect: ok
+  print(said(crypto.publicKeyFromJwk(`{"kty":"EC","crv":"P-384","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}`))) // expect: this isn't a key that can be used: a JWK here is RSA, EC on P-256, or OKP on Ed25519
+  print(said(crypto.publicKeyFromJwk(`{"kty":"RSA","n":"AQAB"}`))) // expect: this isn't a key that can be used: this JWK has no `e`
+  print(said(crypto.publicKeyFromJwk(`{"kty":"RSA","n":"AQAB","e":"AQAB"}`))) // expect: this isn't a key that can be used: an RSA key here is 2048 to 8192 bits, with an odd exponent above 1
+  print(said(crypto.publicKeyFromJwk(`{"kty":"OKP","crv":"Ed25519","x":"11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo"}`))) // expect: this isn't a key that can be used: this JWK's `x` isn't base64url: a character that isn't in base64url's alphabet, at byte 13
+  print(said(crypto.publicKeyFromJwk("not json"))) // expect: this isn't a key that can be used: this isn't the JSON of a JWK
+
+  // Made here: each signs, and the public half checks it.
+  let made = crypto.generateEd25519()
+  let p256 = crypto.generateP256()
+  print("${made.kind} ${p256.kind} ${made.publicKey() != crypto.generateEd25519().publicKey()} ${said(crypto.verify(.Ed25519, made.publicKey(), "x", crypto.sign(.Ed25519, made, "x").expect("an Ed25519 key")))} ${said(crypto.verify(.ES256, p256.publicKey(), "x", crypto.sign(.ES256, p256, "x").expect("a P-256 key")))}") // expect: Ed25519 P256 true ok ok
+
+  // Sealing: a round trip, with and without associated data, of nothing and of a lot, and each box is new. A key's bytes make the same key again.
+  let key = crypto.generateAesKey()
+  let box = key.seal("secret", associated: "user 1")
+  print("${box.length} ${key.open(box, associated: "user 1").ok()?.toText() == Some("secret")} ${key.seal("secret", associated: "user 1") != box} ${key}") // expect: 34 true true AesKey { secret: *** }
+  print("${key.open(key.seal("")).ok() == Some(Bytes.new([]))} ${key.open(key.seal(crypto.randomBytes(0)), associated: "").isOk()}") // expect: true true
+  let large = crypto.randomBytes(1000000)
+  print("${key.open(key.seal(large, associated: large)).isErr()} ${key.open(key.seal(large, associated: large), associated: large).ok() == Some(large)}") // expect: true true
+  let again = crypto.aesKey(Redacted.new(key.reveal())).expect("it's 32 bytes")
+  print("${again.open(box, associated: "user 1").isOk()} ${said(crypto.generateAesKey().open(box, associated: "user 1"))}") // expect: true this can't be opened: it was changed, cut short, or sealed with another key or other associated data
+  print("${said(crypto.aesKey(crypto.randomBytes(16)))} | ${said(crypto.aesKey(crypto.randomBytes(33)))}") // expect: this isn't a key that can be used: an AES-256 key is 32 bytes, and this is 16 | this isn't a key that can be used: an AES-256 key is 32 bytes, and this is 33
+
+  // Passwords: OWASP's settings, a new salt each time, and stored hashes that can't be read, with what could take a server down among them.
+  let stored = crypto.hashPassword(Redacted.new("hunter2"))
+  print("${stored.startsWith("$argon2id$v=19$m=19456,t=2,p=1$")} ${stored.length} ${crypto.hashPassword("hunter2") != stored} ${crypto.needsRehash(stored)}") // expect: true 97 true false
+  print("${crypto.verifyPassword("hunter2", stored) == Ok(true)} ${crypto.verifyPassword("hunter3", stored) == Ok(false)} ${crypto.verifyPassword("", stored) == Ok(false)}") // expect: true true true
+  let salt = "c29tZXNhbHRzb21lc2FsdA"
+  let hash = "iwYEG+mmUZ1om/HZ4aJudXdowLuotmECmQ4aBJGZ1/U"
+  for bad in ["", "hunter2", "$argon2i$v=19$m=19456,t=2,p=1$${salt}$${hash}", "$argon2id$v=16$m=19456,t=2,p=1$${salt}$${hash}", "$argon2id$m=19456,t=2,p=1$${salt}$${hash}", "$argon2id$v=19$m=19456,t=2$${salt}$${hash}", "$argon2id$v=19$t=2,m=19456,p=1$${salt}$${hash}", "$argon2id$v=19$m=019456,t=2,p=1$${salt}$${hash}", "$argon2id$v=19$m=+19456,t=2,p=1$${salt}$${hash}", "$argon2id$v=19$m=4194304,t=2,p=1$${salt}$${hash}", "$argon2id$v=19$m=19456,t=1000,p=1$${salt}$${hash}", "$argon2id$v=19$m=19456,t=0,p=1$${salt}$${hash}", "$argon2id$v=19$m=16,t=2,p=4$${salt}$${hash}", "$argon2id$v=19$m=19456,t=2,p=1$${salt}=$${hash}", "$argon2id$v=19$m=19456,t=2,p=1$c29tZQ$${hash}", "$argon2id$v=19$m=19456,t=2,p=1$${salt}$c29tZQ", "$argon2id$v=19$m=19456,t=2,p=1$${salt}$${hash.replace("+", "-")}", "$argon2id$v=19$m=19456,t=2,p=1$${salt}$${hash}$"] {
+    print("${said(crypto.verifyPassword("x", bad))} ${crypto.needsRehash(bad)}")
+  }
+  // expect: this password hash can't be read: it isn't Argon2id's PHC string, `$argon2id$v=19$m=...,t=...,p=...$salt$hash` true
+  // expect: this password hash can't be read: it isn't Argon2id's PHC string, `$argon2id$v=19$m=...,t=...,p=...$salt$hash` true
+  // expect: this password hash can't be read: it isn't Argon2id's PHC string, `$argon2id$v=19$m=...,t=...,p=...$salt$hash` true
+  // expect: this password hash can't be read: only version 19 of Argon2 is read, as `v=19` true
+  // expect: this password hash can't be read: it isn't Argon2id's PHC string, `$argon2id$v=19$m=...,t=...,p=...$salt$hash` true
+  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
+  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
+  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
+  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
+  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
+  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
+  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
+  // expect: this password hash can't be read: its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes true
+  // expect: this password hash can't be read: its salt isn't base64 true
+  // expect: this password hash can't be read: its salt is 4 bytes, and it has to be from 8 to 64 true
+  // expect: this password hash can't be read: its hash is 4 bytes, and it has to be from 16 to 128 true
+  // expect: this password hash can't be read: its hash isn't base64 true
+  // expect: this password hash can't be read: it isn't Argon2id's PHC string, `$argon2id$v=19$m=...,t=...,p=...$salt$hash` true
+
+  // Hashing waits on the blocking pool, so another task gets to run meanwhile. Here it ticks, and it couldn't if the hash held its thread.
+  let ticks = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      for _ in 0..1000 {
+        sleep(Duration.millis(1))
+        ticks.update(n => n + 1)
+      }
+    })
+    yield()
+    let before = ticks.get()
+    let _ = crypto.hashPassword("hunter2")
+    print("${ticks.get() > before}") // expect: true
+    s.cancel()
+  }
+}
+
+test "a version 7 UUID says the time the clock says" {
+  let clock = TestClock.freeze(at: Instant.fromEpochMillis(1645557742000))
+  assert Uuid.v7().toString().startsWith("017f22e2-79b0-7")
+  clock.advance(Duration.millis(1))
+  assert Uuid.v7().toString().startsWith("017f22e2-79b1-7")
+}

@@ -1,0 +1,22 @@
+import std/http
+import std/uuid { Uuid }
+
+// Every file in the form, kept under a name of the program's own.
+fn kept(form: http.Multipart): Result<int, http.UploadError> {
+  var files = 0
+  while let part = try form.next() {
+    if part.filename.isNone() { continue }
+    let saved = try part.save()
+    if saved.moveTo("uploads/${Uuid.v7()}").isOk() { files += 1 }
+  }
+  return Ok(files)
+}
+
+fn main(): Result<void> {
+  return http.app()
+    .upload("/files", (req, form) => match kept(form) {
+      Ok(files) => "${files} kept"
+      Err(why) => why.response()
+    })
+    .listen("127.0.0.1", 8080)
+}

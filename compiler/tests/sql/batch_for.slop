@@ -1,0 +1,148 @@
+import std/sql { Db, UniqueViolation, DbError }
+import std/env
+
+// Many rows at once. The same program runs against SQLite in tests/run/sqlite_batch.slop.
+schema {
+  create table items (id serial primary key, sku text unique not null, qty bigint not null, note text, price float8 not null, active boolean not null);
+}
+
+type NewItem = { sku: string, qty: int, note: string?, price: float, active: bool }
+
+// Each field goes to the column with its name and is checked against it, and every field has to have one.
+fn addItems(db: Db, items: List<NewItem>) {
+  return db.sql {
+    insert into items (sku, qty, note, price, active)
+    values ${items}
+    returning id
+  }
+}
+
+// `on conflict` and `returning` are what they always are, for every row.
+fn upsertItems(db: Db, items: List<NewItem>) {
+  return db.sql {
+    insert into items (sku, qty, note, price, active)
+    values ${items.map(item => (item.sku, item.qty, item.note, item.price, item.active))}
+    on conflict (sku) do update set qty = excluded.qty
+    returning sku, qty
+  }
+}
+
+fn addIfNew(db: Db, skus: List<string>) {
+  return db.sql {
+    insert into items (sku, qty, price, active)
+    values ${skus.map(sku => (sku, 0, 0.0, true))}
+    on conflict do nothing
+    returning sku
+  }
+}
+
+// Tuples go by position, whatever made them.
+fn addTuples(db: Db, rows: List<(string, int, float, bool)>) {
+  return db.sql { insert into items (sku, qty, price, active) values ${rows} }
+}
+
+fn countIn(db: Db, skus: List<string>) {
+  return db.sql { select count(*) from items where sku in (${skus}) }
+}
+
+fn removeAll(db: Db, skus: List<string>) {
+  return db.sql { delete from items where sku in (${skus}) }
+}
+
+fn qtyOf(db: Db, sku: string) {
+  return db.sql { select qty from items where sku = ${sku} }
+}
+
+fn noteOf(db: Db, sku: string) {
+  return db.sql { select note, price, active from items where sku = ${sku} }
+}
+
+// Other parameters sit around it, and its values can use what's in scope.
+fn bump(db: Db, skus: List<string>, by: int, minimum: int) {
+  return db.sql {
+    update items set qty = qty + ${by}
+    where sku in (${skus}) and qty >= ${minimum}
+    returning qty
+  }
+}
+
+fn doubled(db: Db, items: List<NewItem>, factor: int) {
+  return db.sql {
+    insert into items (sku, qty, price, active)
+    values ${items.map(item => ("x-${item.sku}", (item.qty + 1) * factor, item.price, item.active))}
+    returning qty
+  }
+}
+
+fn run(db: Db): Result<void, UniqueViolation | DbError> {
+  let hostile = "Robert'); drop table items;--\n\t\"quoted\" \\ back {braces} [1,2] ${"$"}1 é 日本"
+  let a = NewItem { sku: "a", qty: 1, note: None, price: 0.1, active: true }
+  let b = NewItem { sku: hostile, qty: -2, note: Some(hostile), price: 1e300, active: false }
+  let ids = try addItems(db, [a, b])
+  print("${ids.length}") // expect: 2
+
+  // Everything came back as it went in, including the awkward text and the float's precision.
+  let back = try noteOf(db, hostile)
+  print("${back?.note == Some(hostile)} ${back?.price == Some(1e300)} ${debug(back?.active)}") // expect: true true Some(false)
+  let first = try noteOf(db, "a")
+  print("${first?.note == None} ${first?.price == Some(0.1)} ${debug(first?.active)}") // expect: true true Some(true)
+
+  // Nothing's half done: the second row conflicts, so the first isn't there either.
+  let c = NewItem { sku: "c", qty: 3, note: None, price: 1.5, active: true }
+  match addItems(db, [c, a]) {
+    Ok(_) => panic("should have conflicted")
+    Err(UniqueViolation { constraint: _, message: _ }) => print("conflict") // expect: conflict
+    Err(_) => panic("the wrong error")
+  }
+  print("${debug(try qtyOf(db, "c"))}") // expect: None
+
+  let upserted = try upsertItems(db, [a with { qty: 10 }, c])
+  print("${upserted.length} ${debug(try qtyOf(db, "a"))} ${debug(try qtyOf(db, "c"))}") // expect: 2 Some(10) Some(3)
+
+  let added = try addIfNew(db, ["a", "d", "e"])
+  print("${added.length}") // expect: 2
+  print("${try countIn(db, ["a", "d", "nope"])}") // expect: 2
+
+  // An empty list is no rows, not a mistake.
+  let none = try addItems(db, [])
+  print("${none.length} ${try countIn(db, [])}") // expect: 0 0
+
+  let bumped = try bump(db, ["a", "c", "d"], 5, 1)
+  print("${bumped.length}") // expect: 2
+  let twice = try doubled(db, [a, c], 2)
+  print("${twice.length}") // expect: 2
+
+  print("${try addTuples(db, [("t1", 1, 0.5, true), ("t2", 2, 1.5, false)])} ${debug(try qtyOf(db, "t2"))}") // expect: 2 Some(2)
+
+  // A lot of rows.
+  let many: MutList<NewItem> = MutList.empty()
+  for i in 0..5000 {
+    many.push(NewItem { sku: "n${i}", qty: i, note: Some("note ${i}"), price: float(i) / 2.0, active: i % 2 == 0 })
+  }
+  let manyIds = try addItems(db, many.freeze())
+  print("${manyIds.length}") // expect: 5000
+  print("${debug(try qtyOf(db, "n4999"))}") // expect: Some(4999)
+  print("${try removeAll(db, ["n1", "n2", "missing"])}") // expect: 2
+  return Ok()
+}
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists items }
+  try db.sql { create table items (id serial primary key, sku text unique not null, qty bigint not null, note text, price float8 not null, active boolean not null) }
+  return Ok()
+}
+
+fn main() {
+  let db = match Db.connect(env.get("DATABASE_URL") ?? "") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match reset(db) {
+    Ok(_) => {}
+    Err(e) => panic(e.message)
+  }
+  match run(db) {
+    Ok(_) => print("done") // expect: done
+    Err(_) => panic("the batch failed")
+  }
+}

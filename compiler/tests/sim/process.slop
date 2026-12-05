@@ -1,0 +1,7 @@
+import std/process
+
+// What another process says comes down a pipe, in the system's own time, so a simulated test can't have one.
+sim test "another process is refused" {
+  let said = try process.text(["echo", "hello"])
+  print(said)
+}

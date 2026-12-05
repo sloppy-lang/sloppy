@@ -1,0 +1,4 @@
+// Marks the root of this project: `import redis` starts here. A project that depends on this one, as `deps: { redis: "../redis" }`, gets it.
+source: "."
+name: "redis"
+exports: ["redis"]

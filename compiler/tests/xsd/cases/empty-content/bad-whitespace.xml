@@ -1,0 +1,2 @@
+<!-- wrong: br has a space in it: a type with empty content takes no characters at all, not even whitespace -->
+<doc><br> </br></doc>

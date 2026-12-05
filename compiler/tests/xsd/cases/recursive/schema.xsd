@@ -1,0 +1,25 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="node" type="Node"/>
+  <xs:complexType name="Node">
+    <xs:sequence>
+      <xs:element name="value" type="xs:int" minOccurs="0"/>
+      <xs:element ref="node" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+    <xs:attribute name="name" type="xs:NCName" use="required"/>
+  </xs:complexType>
+  <!-- The same through a local element and an anonymous type that refers to the group it is in. -->
+  <xs:group name="branches">
+    <xs:sequence>
+      <xs:element name="branch" minOccurs="0" maxOccurs="unbounded">
+        <xs:complexType>
+          <xs:group ref="branches"/>
+        </xs:complexType>
+      </xs:element>
+    </xs:sequence>
+  </xs:group>
+  <xs:element name="trunk">
+    <xs:complexType>
+      <xs:group ref="branches"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

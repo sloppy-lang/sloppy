@@ -1,0 +1,5 @@
+// An enum's values are a union's variants, so a value that isn't a name is made one, as `Europe/Oslo` is `EuropeOslo`, and two that come to the same
+// name can't both be.
+schema { create type offsets as enum ('Etc/GMT+5', 'Etc/GMT-5'); create table placed (id int primary key, offset_name offsets not null); } // error: the enum `offsets` is a union here, and `Etc/GMT+5` and `Etc/GMT-5` would both be the variant `EtcGMT5`
+
+fn main() {}

@@ -1,0 +1,39 @@
+---
+// schemas.mdx: where a query's types come from. The compiler runs the migrations in a SQLite of its own, or replays PostgreSQL's DDL into a
+// catalog dumped from PostgreSQL 17, and turns each query into a generated function (compiler/docs/internals.md, "SQL"). A parameter's
+// type comes from where it goes in the SQL, and the `${...}` is checked against it ("this query parameter: expected `int`"), and a
+// select gives a `Result<List<{ ... }>, DbError>`. Only the program meets a database, and `db.migrate()` keeps `sloppy_migrations`.
+import Arrow from "./Arrow.astro";
+import Box from "./Box.astro";
+import Lane from "./Lane.astro";
+import T from "./T.astro";
+---
+
+<Lane y={56} name="the compiler" note="no database" from={110} to={700} />
+<Lane y={196} name="the program" from={110} to={700} />
+<Lane y={262} name="the database" from={110} to={700} />
+
+{/* In the build: migrations make tables, and the tables type each query. */}
+<Box x={140} y={42} w={120} h={28} text="the migrations" />
+<T x={140} y={94} text={"`schema` blocks or files,\nin order"} kind="muted" />
+<Arrow points={[[260, 56], [318, 56]]} />
+<T x={289} y={47} text="run" anchor="middle" />
+<Box x={322} y={42} w={100} h={28} text="the tables" />
+<T x={322} y={94} text={"in its own SQLite, or\na PostgreSQL 17\ncatalog; `column`\nlines add types"} kind="muted" />
+<Arrow points={[[422, 56], [478, 56]]} />
+<T x={450} y={47} text="type" anchor="middle" />
+<Box x={482} y={42} w={218} h={28} text="a function for each `db.sql`" />
+<T x={482} y={94} text={"each `${…}` checked against\nwhere it goes in the SQL;\nit returns `Result<…, DbError>`"} kind="muted" />
+
+{/* When it runs: the same function, and the database for the first time. */}
+<T x={140} y={186} text="`db.migrate()`" />
+<Arrow points={[[160, 196], [160, 248]]} />
+<T x={168} y={226} text="applies what's missing" />
+<Box x={140} y={248} w={250} h={28} text="its tables, and `sloppy_migrations`" />
+<T x={482} y={186} text="the query's function" />
+<Arrow points={[[492, 196], [492, 248]]} />
+<T x={500} y={218} text={"sends the SQL and\nits parameters"} />
+<Box x={482} y={248} w={218} h={28} text="runs it" />
+<Arrow points={[[690, 248], [690, 210]]} />
+<T x={684} y={232} text="rows" anchor="end" />
+<Box x={620} y={182} w={80} h={28} text="typed rows" />

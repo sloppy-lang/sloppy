@@ -1,0 +1,76 @@
+// `Decimal` is `Arithmetic` but for `/`: `xs.sum()`, a `T: Arithmetic` made for one, and an amount over one, at both sizes. tests/err/decimal.slop
+// has what a function that divides its `T` gets.
+import std/decimal { Decimal }
+import std/tasks { catchPanic }
+
+type Money(Decimal): Arithmetic
+type Price(Decimal): Arithmetic where self.scale <= 2 && self >= 0
+
+fn total<T: Arithmetic>(xs: List<T>): T {
+  var sum: T = 0
+  for x in xs { sum += x }
+  return sum
+}
+
+fn negated<T: Arithmetic>(x: T): T { return -x * 2 }
+fn rest<T: Arithmetic>(a: T, b: T): T { return a % b }
+fn larger<T: Arithmetic>(a: T, b: T): T { return if a < b { b } else { a } }
+
+// By a number written out of 2s and 5s, as `price / 4` is, `/` is exact for a `Decimal` too.
+fn half<T: Arithmetic>(x: T): T { return x / 2 }
+fn quartered<T: Arithmetic>(x: T): T {
+  var y = x
+  y /= -4
+  return y
+}
+fn halfOf<T: Arithmetic>(x: T): T { return half(x) }
+
+// A `match type` arm is checked for the type it takes, so the other arm's `/ 3` isn't a `Decimal`'s.
+fn third<T: Arithmetic>(x: T): string {
+  return match type T {
+    Decimal => "${x.divide(3, scale: 2, rounding: .HalfEven)}"
+    _ => "${x / 3}"
+  }
+}
+
+fn shown<T>(value: T): string {
+  return match type T {
+    Arithmetic => "${value * 2}"
+    _ => "not a number"
+  }
+}
+
+fn main() {
+  let prices: List<Decimal> = [1.50, 2.25, 0.125]
+  print("${prices.sum()} ${total(prices)} ${negated(prices[0])} ${rest(prices[1], prices[0])} ${larger(prices[0], prices[1])}") // expect: 3.875 3.875 -3.00 0.75 2.25
+  let none: List<Decimal> = []
+  print("${none.sum()} ${none.sum().scale} ${total(none)}") // expect: 0 0 0
+  let big: List<Decimal> = [12345678901234567890123456789012345.5, 0.25, -0.75]
+  print("${big.sum()} ${total(big)} ${negated(big[0])}") // expect: 12345678901234567890123456789012345.00 12345678901234567890123456789012345.00 -24691357802469135780246913578024691.0
+  print("${total([1, 2, 3])} ${total([1.5, 2.25])} ${half(7)} ${half(1.5)} ${quartered(8)} ${third(10)}") // expect: 6 3.75 3 0.75 -2 3
+  print("${half(prices[0])} ${quartered(prices[0])} ${halfOf(big[0])} ${third(prices[1])}") // expect: 0.750 -0.3750 6172839450617283945061728394506172.75 0.75
+  print("${shown(prices[0])} ${shown("x")}") // expect: 3.00 not a number
+
+  let wallet = [Money(1.50), Money(2.25)]
+  print("${wallet.sum().value} ${total(wallet).value} ${negated(wallet[0]).value} ${half(wallet[1]).value}") // expect: 3.75 3.75 -3.00 1.125
+  let noMoney: List<Money> = []
+  print("${noMoney.sum().value} ${(wallet.max() ?? Money(0)).value} ${wallet.sorted().map(m => m.value)}") // expect: 0 2.25 [1.50, 2.25]
+  let m = Money(10.00)
+  let qty = 3
+  print("${(m * qty).value} ${(qty * m).value} ${(m * 2).value} ${(m / 4).value} ${(m * 1.5).value} ${(-m).value}") // expect: 30.00 30.00 20.00 2.5000 15.000 -10.00
+  print("${(m % Money(3)).value} ${(m + m).value} ${(m - Money(0.5)).value} ${(m * m).value} ${m < Money(11)} ${m == Money(10)}") // expect: 1.00 20.00 9.50 100.0000 true true
+  var w = Money(1.00)
+  w *= qty
+  w /= 2
+  w += m
+  w -= Money(0.5)
+  print("${w.value}") // expect: 11.000
+  let rich = [Money(12345678901234567890123456789012345.5), Money(1)]
+  print("${rich.sum().value} ${(rich[0] * qty).value} ${(rich[0] / 2).value}") // expect: 12345678901234567890123456789012346.5 37037036703703703670370370367037036.5 6172839450617283945061728394506172.75
+
+  // Every result is checked against the rule, so `Price * Price`, at scale 4, panics. Round what it holds and make a new one.
+  let p = Price(12.50)
+  print("${[p, p].sum().value} ${(p + p).value} ${(p * 2).value}") // expect: 25.00 25.00 25.00
+  print("${catchPanic(() => (p * p).value).isErr()} ${catchPanic(() => (-p).value).isErr()}") // expect: true true
+  print("${Price((p.value * p.value).round(2, .HalfEven)).expect("a price").value}") // expect: 156.25
+}

@@ -1,0 +1,18 @@
+import std/decimal { Decimal }
+
+fn main() {
+  print("${0.1 + 0.2}")
+
+  let price: Decimal = 0.10
+  let total = price + 0.20
+  print("${total}, ${total == 0.3}")
+
+  let pen: Decimal = 1.50
+  print("${pen * 3}, ${pen * 1.10}, ${pen - 2}")
+  print("${[pen, 2.25, 0.05].sum()}")
+
+  let bill: Decimal = 100
+  print("${bill / 8}, ${bill.divide(3, scale: 2, rounding: .HalfEven)}")
+  let rate: Decimal = 2.675
+  print("${rate.round(2, .HalfEven)}, ${rate.round(2, .Trunc)}")
+}

@@ -1,0 +1,9 @@
+<!-- Refused: whiteSpace="preserve" on a type derived from xs:token, which collapses: it can only get stricter. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="T">
+    <xs:restriction base="xs:token">
+      <xs:whiteSpace value="preserve"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root" type="T"/>
+</xs:schema>

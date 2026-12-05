@@ -1,0 +1,112 @@
+// Only a literal `true` promises not to fall through.
+fn hasACondition(n: int): int {
+  while n > 0 {
+    return n
+  } // error `}`: `hasACondition` should return `int`, but it can reach the end without returning
+} // related `}`: the end it reaches
+
+let ALWAYS = true
+fn isAConstant(): int {
+  while ALWAYS {
+    return 1
+  } // error `}`: `isAConstant` should return `int`, but it can reach the end without returning
+} // related `}`: the end it reaches
+
+fn isAVariable(): int {
+  let always = true
+  while always {
+    return 1
+  } // error `}`: `isAVariable` should return `int`, but it can reach the end without returning
+} // related `}`: the end it reaches
+
+fn isAnExpression(): int {
+  while !false {
+    return 1
+  } // error `}`: `isAnExpression` should return `int`, but it can reach the end without returning
+} // related `}`: the end it reaches
+
+fn isFalse(): int {
+  while false {
+    return 1
+  } // error `}`: `isFalse` should return `int`, but it can reach the end without returning
+} // related `}`: the end it reaches
+
+fn whileLet(items: List<int>): int {
+  while let x = items.first() {
+    return x
+  } // error `}`: `whileLet` should return `int`, but it can reach the end without returning
+} // related `}`: the end it reaches
+
+fn onlyOneBranch(flag: bool): int {
+  if flag {
+    while true {}
+  } // error `}`: `onlyOneBranch` should return `int`, but it can reach the end without returning
+} // related `}`: the end it reaches
+
+fn inAFor(items: List<int>): int {
+  for x in items {
+    while true {}
+  } // error `}`: `inAFor` should return `int`, but it can reach the end without returning
+} // related `}`: the end it reaches
+
+fn inAClosure(): int {
+  let f = () => {
+    while true {}
+  }
+} // error: `inAClosure` should return `int`, but it can reach the end without returning
+
+fn inferredToo(flag: bool) {
+  if flag { return 1 }
+  while flag {} // error `}`: this function returns `int` on other paths
+} // related `}`: the end it reaches
+
+// A `break` is a way out, but only of the loop it's in.
+fn hasABreak(): int {
+  while true {
+    break // error `break`: `hasABreak` should return `int`, but it can reach the end without returning
+  }
+} // related `}`: the end it reaches
+
+fn hasABreakInABranch(flag: bool): int {
+  while true {
+    if flag { break } // error `break`: `hasABreakInABranch` should return `int`, but it can reach the end without returning
+  }
+} // related `}`: the end it reaches
+
+fn hasABreakInLetElse(opt: int?): int {
+  while true {
+    let x = opt else { break } // error `break`: `hasABreakInLetElse` should return `int`, but it can reach the end without returning
+    return x
+  }
+} // related `}`: the end it reaches
+
+fn hasABreakInAMatch(opt: int?): int {
+  while true {
+    match opt {
+      Some(x) => { return x }
+      None => { break } // error `break`: `hasABreakInAMatch` should return `int`, but it can reach the end without returning
+    }
+  }
+} // related `}`: the end it reaches
+
+fn hasABreakInsideAValue(flag: bool): int {
+  while true {
+    let x = if flag { 1 } else { break } // error `break`: `hasABreakInsideAValue` should return `int`, but it can reach the end without returning
+    return x
+  }
+} // related `}`: the end it reaches
+
+fn outerBreaksPastAnInnerLoop(flag: bool): int {
+  while true {
+    while true {
+      if flag { return 1 }
+    }
+    break // error `break`: `outerBreaksPastAnInnerLoop` should return `int`, but it can reach the end without returning
+  }
+} // related `}`: the end it reaches
+
+fn innerStillFallsThrough(flag: bool): int {
+  while flag {
+    while true { break }
+  } // error `}`: `innerStillFallsThrough` should return `int`, but it can reach the end without returning
+} // related `}`: the end it reaches

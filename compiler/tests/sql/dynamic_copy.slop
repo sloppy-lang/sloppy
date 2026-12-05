@@ -1,0 +1,122 @@
+// COPY through `import std/dynamicsql`, on a real server: out as `Copy` steps, in through `copyIn`, from one connection to another as a transfer
+// does, and what a failure, closing early and a cancel leave behind, which is a connection that still works.
+import std/dynamicsql
+import std/sql { Db }
+import std/tasks { Cancel }
+import std/env
+
+fn one(db: Db, sql: string): Result<string, dynamicsql.Failure> {
+  let found = try dynamicsql.collect(db, sql)
+  return Ok(found.batches.first()?.text(0, 0) ?? "<none>")
+}
+
+fn copyOut(db: Db): Result<void, dynamicsql.Failure> {
+  // Pieces of the server's text, each ending where a row does, and then the statement's tag.
+  let q = dynamicsql.unchecked(db, "copy (select id, note from copy_from order by id) to stdout with (format csv)")
+  defer q.close()
+  var pieces = 0
+  var bytes = 0
+  var whole = true
+  var first = ""
+  while let step = try q.next() {
+    match step {
+      .Copy(data) => {
+        pieces += 1
+        bytes += data.length
+        whole = whole && data.at(data.length - 1) == 10
+        if first.split("\n").length < 4 { first = "${first}${data.toTextLossy()}" }
+      }
+      .Finished { tag, affected } => print("${tag} ${affected}")
+      _ => print("something else")
+    }
+  }
+  print(first.split("\n").take(3).join(" | "))
+  print("${pieces > 1} pieces, ${bytes} bytes, each ending a row: ${whole}")
+  return Ok()
+}
+
+// COPY to COPY, as dbui's Transfer does between two servers: the source's pieces go to the target as they are.
+fn transfer(db: Db, other: Db): Result<void, dynamicsql.Failure> {
+  let into = try dynamicsql.copyIn(other, "copy copy_to (id, note) from stdin with (format csv)")
+  defer into.close()
+  let out = dynamicsql.unchecked(db, "copy copy_from to stdout with (format csv)")
+  defer out.close()
+  while let step = try out.next() {
+    if let .Copy(data) = step { try into.send(data) }
+  }
+  print("copied ${try into.end()}")
+  print(try one(other, "select count(*) || ' ' || sum(id) || ' ' || count(note) || ' ' || bool_or(note = 'a \"quoted\", note') from copy_to"))
+  return Ok()
+}
+
+fn failures(db: Db): Result<void, dynamicsql.Failure> {
+  // What isn't a COPY FROM STDIN never runs, and each of these leaves the connection as it was.
+  if let Err(e) = dynamicsql.copyIn(db, "delete from copy_to") { print("'${e.state}' ${e.message}") }
+  if let Err(e) = dynamicsql.copyIn(db, "copy copy_from to stdout") { print("'${e.state}' ${e.message}") }
+  if let Err(e) = dynamicsql.copyIn(db, "copy nothing_here from stdin") { print("${e}") }
+  // Rows the server can't take are said by `end`, and in a transaction they leave it failed, as the server has it.
+  let _ = try dynamicsql.collect(db, "begin")
+  let bad = try dynamicsql.copyIn(db, "copy copy_to (id, note) from stdin with (format csv)")
+  try bad.send("1,fine\n".toBytes())
+  try bad.send("x,not a number\n".toBytes())
+  if let Err(e) = bad.end() { print("${e}, then ${debug(dynamicsql.transaction(db))}") }
+  let _ = try dynamicsql.collect(db, "rollback")
+  // Closed before it ends, none of it goes in.
+  let closed = try dynamicsql.copyIn(db, "copy copy_to (id, note) from stdin")
+  try closed.send("9999999\tnever\n".toBytes())
+  closed.close()
+  print("${try one(db, "select count(*)::text from copy_to where id = 9999999")} of it, then ${debug(dynamicsql.transaction(db))}")
+  print(try one(db, "select 'still here'"))
+  return Ok()
+}
+
+// A `Cancel` stops a COPY either way, and the connection goes on.
+fn cancelled(db: Db): Result<void, dynamicsql.Failure> {
+  let read = Cancel.after(Duration.millis(100)).run(() => {
+    let q = dynamicsql.unchecked(db, "copy (select n, repeat('x', 100) from generate_series(1, 100000000) n) to stdout")
+    defer q.close()
+    while let _ = try q.next() { sleep(Duration.millis(1)) }
+    return Ok()
+  })
+  print("${if read.isErr() { "stopped reading" } else { "read it all" }}, then ${debug(dynamicsql.transaction(db))}")
+  let before = try one(db, "select count(*)::text from copy_to")
+  let wrote = Cancel.after(Duration.millis(100)).run(() => {
+    let c = try dynamicsql.copyIn(db, "copy copy_to (id, note) from stdin")
+    defer c.close()
+    while true {
+      try c.send("1\tagain\n".repeat(1000).toBytes())
+      sleep(Duration.millis(1))
+    }
+    return Ok()
+  })
+  let after = try one(db, "select count(*)::text from copy_to")
+  print("${if wrote.isErr() { "stopped writing" } else { "wrote it all" }}, then ${debug(dynamicsql.transaction(db))}, with ${if after == before { "nothing" } else { "some" }} of it in")
+  print(try one(db, "select 'still here'"))
+  return Ok()
+}
+
+fn main(): Result<void, dynamicsql.Failure> {
+  let url = env.get("DATABASE_URL").expect("DATABASE_URL")
+  let db = Db.connect(url) ?? panic("no database")
+  let other = Db.connect(url) ?? panic("no database")
+  let _ = try dynamicsql.collect(db, "drop table if exists copy_from; drop table if exists copy_to; create table copy_from (id int, note text); create table copy_to (id int, note text); insert into copy_from select n, 'row ' || n from generate_series(1, 100000) n; insert into copy_from values (0, null), (-1, 'a \"quoted\", note')")
+  try copyOut(db)
+  try transfer(db, other)
+  try failures(db)
+  try cancelled(db)
+  return Ok()
+}
+// expect: COPY 100002 100002
+// expect: -1,"a ""quoted"", note" | 0, | 1,row 1
+// expect: true pieces, 1577817 bytes, each ending a row: true
+// expect: copied 100002
+// expect: 100002 5000049999 100001 true
+// expect: '' `copyIn` is for a COPY ... FROM STDIN, and this doesn't start with COPY
+// expect: '' this COPY sends rows rather than taking them, and `unchecked` reads those
+// expect: 42P01: relation "nothing_here" does not exist
+// expect: 22P02: invalid input syntax for type integer: "x", then Failed
+// expect: 0 of it, then Idle
+// expect: still here
+// expect: stopped reading, then Idle
+// expect: stopped writing, then Idle, with nothing of it in
+// expect: still here

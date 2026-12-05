@@ -1,0 +1,13 @@
+<!-- Refused: An xs:sequence is nested inside an xs:all, which takes only elements. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:all>
+        <xs:element name="a" type="xs:string"/>
+        <xs:sequence>
+          <xs:element name="b" type="xs:string"/>
+        </xs:sequence>
+      </xs:all>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

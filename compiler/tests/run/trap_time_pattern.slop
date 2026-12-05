@@ -1,0 +1,15 @@
+// `format` takes a pattern that's written out, so a wrong one doesn't compile. One made as the program runs goes to `formatWith`, which says
+// what's wrong with it in an `Err`. Making a `Pattern` of it by hand gives a `Result`, as making any value with a rule from what's only known
+// when the program runs does, and `.expect` is a panic if it's wrong.
+import std/time.*
+
+fn main() {
+  let day = PlainDate.of(2026, 11, 2).expect("a date")
+  print(day.format("yyyy-MM-dd")) // expect: 2026-11-02
+  let time = " HH:mm"
+  print(debug(day.formatWith("yyyy-MM-dd${time}"))) // expect: Err("`HH` in `yyyy-MM-dd HH:mm` is an hour, which a `PlainDate` doesn't have")
+  print(debug(day.formatWith("d MMM${time.slice(0, to: 0)}"))) // expect: Ok("2 Nov")
+  let made: Result<Pattern<PlainDate>, Error> = Pattern("yyyy-MM-dd${time}")
+  print(made.expect("a pattern").value) // expect-stderr: this isn't a valid `Pattern`, which has to satisfy `patternProblemFor<T>(self)`
+}
+// expect-exit: 101

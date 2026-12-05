@@ -1,0 +1,108 @@
+// `import std/binary`: numbers in bytes, each way round.
+import std/binary
+import std/tasks { catchPanic }
+
+fn hex(data: Bytes): string {
+  let digits = "0123456789abcdef"
+  let out: MutList<string> = MutList.empty()
+  for i in 0..data.length {
+    out.push(digits.slice(data.at(i) >> 4, to: (data.at(i) >> 4) + 1))
+    out.push(digits.slice(data.at(i) & 15, to: (data.at(i) & 15) + 1))
+  }
+  return out.freeze().join("")
+}
+
+fn panics(what: string, f: fn()) {
+  match catchPanic(() => f()) {
+    Ok(_) => print("${what}: fine")
+    Err(why) => print("${what}: ${why.message()}")
+  }
+}
+
+fn main() {
+  let w = binary.writer()
+  w.u8(0xAB)
+  w.i8(-2)
+  w.u16be(0x0102)
+  w.u16le(0x0102)
+  w.i16be(-3)
+  w.i16le(-3)
+  w.u32be(0x01020304)
+  w.u32le(0x01020304)
+  w.i32be(-4)
+  w.i32le(-4)
+  w.i64be(0x0102030405060708)
+  w.i64le(-5)
+  w.text("hé")
+  w.bytes(Bytes.new([255, 0]))
+  print("size: ${w.size()}")
+  let out = w.finish()
+  print(hex(out))
+  print("started again: ${w.size()} ${w.finish().length}")
+
+  let r = binary.reader(out)
+  print("${r.u8() ?? -1} ${r.i8() ?? -1} ${r.u16be() ?? -1} ${r.u16le() ?? -1} ${r.i16be() ?? -1} ${r.i16le() ?? -1}")
+  print("${r.u32be() ?? -1} ${r.u32le() ?? -1} ${r.i32be() ?? -1} ${r.i32le() ?? -1}")
+  print("${r.i64be() ?? -1} ${r.i64le() ?? -1} at ${r.position()}, ${r.remaining()} left")
+  print("${(r.take(3) ?? Bytes.new([])).toText() ?? "?"} ${hex(r.take(2) ?? Bytes.new([]))} ${r.remaining()}")
+
+  let short = binary.reader(Bytes.new([1, 2, 3]))
+  print("too few: ${short.u32be().isErr()}, and it's still at ${short.position()}")
+  print("too many: ${short.take(4).isErr()}, negative: ${short.take(-1).isErr()}")
+  print("what's there: ${short.u16be() ?? -1} ${short.u8() ?? -1}, then ${short.u8().isErr()}")
+  short.seek(1)
+  print("back: ${short.u8() ?? -1}")
+
+  let most = binary.writer()
+  most.i64be(-9223372036854775807 - 1)
+  most.i64be(9223372036854775807)
+  most.u32be(4294967295)
+  let extremes = binary.reader(most.finish())
+  print("${extremes.i64be() ?? 0} ${extremes.i64be() ?? 0} ${extremes.u32be() ?? 0}")
+
+  panics("u8 too big", () => binary.writer().u8(256))
+  panics("u8 negative", () => binary.writer().u8(-1))
+  panics("i8 too big", () => binary.writer().i8(128))
+  panics("i8 too small", () => binary.writer().i8(-129))
+  panics("u16 too big", () => binary.writer().u16be(65536))
+  panics("u32 too big", () => binary.writer().u32le(4294967296))
+  panics("i32 too small", () => binary.writer().i32be(-2147483649))
+  panics("edge values", () => {
+    let e = binary.writer()
+    e.u8(255)
+    e.i8(-128)
+    e.i8(127)
+    e.u16be(65535)
+    e.i32le(-2147483648)
+  })
+  panics("seek past the end", () => binary.reader(Bytes.new([1])).seek(2))
+
+  // A byte at a time shouldn't be quadratic.
+  let many = binary.writer()
+  for n in 0..1000000 { many.u8(n & 255) }
+  let big = many.finish()
+  print("a million: ${big.length} ${big.at(999999)}")
+}
+
+// expect: size: 47
+// expect: abfe01020201fffdfdff0102030404030201fffffffcfcffffff0102030405060708fbffffffffffffff68c3a9ff00
+// expect: started again: 0 0
+// expect: 171 -2 258 258 -3 -3
+// expect: 16909060 16909060 -4 -4
+// expect: 72623859790382856 -5 at 42, 5 left
+// expect: hé ff00 0
+// expect: too few: true, and it's still at 0
+// expect: too many: true, negative: true
+// expect: what's there: 258 3, then true
+// expect: back: 2
+// expect: -9223372036854775808 9223372036854775807 4294967295
+// expect: u8 too big: 256 doesn't fit in a `u8`
+// expect: u8 negative: -1 doesn't fit in a `u8`
+// expect: i8 too big: 128 doesn't fit in an `i8`
+// expect: i8 too small: -129 doesn't fit in an `i8`
+// expect: u16 too big: 65536 doesn't fit in a `u16`
+// expect: u32 too big: 4294967296 doesn't fit in a `u32`
+// expect: i32 too small: -2147483649 doesn't fit in an `i32`
+// expect: edge values: fine
+// expect: seek past the end: can't go to byte 2 of 1
+// expect: a million: 1000000 63

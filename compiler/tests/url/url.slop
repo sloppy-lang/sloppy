@@ -1,0 +1,1062 @@
+// `import std/url`: each part of a URL, what's refused and where it says that was, RFC 3986's resolution examples, cases from the WHATWG's `urltestdata` written out by hand,
+// each encoding, and then hostile input: every cut of good URLs, mutated ones and random references, which may be refused and may never panic or lead off a site.
+import std/json
+import std/url
+import std/collections { Map }
+import std/format { Redacted }
+
+fn href(text: string): string {
+  return match url.parse(text) {
+    Ok(read) => "${read}"
+    Err(e) => "refused: ${e.why}"
+  }
+}
+
+fn refusedAt(text: string, maxLength: int = 8192): int? {
+  return match url.parse(text, maxLength: maxLength) {
+    Ok(_) => None
+    Err(e) => Some(e.at)
+  }
+}
+
+fn joined(base: string, reference: string): string {
+  let from = url.parse(base).expect("a base")
+  return match from.resolve(reference) {
+    Ok(read) => "${read}"
+    Err(_) => "refused"
+  }
+}
+
+mutable type Dice = { var state: int }
+
+fn Dice.below(self, limit: int): int {
+  self.state = (self.state * 1103515245 + 12345) % 2147483648
+  return (self.state / 65536) % limit
+}
+
+fn Dice.pick(self, from: List<string>): string { return from[self.below(from.length)] }
+
+test "the parts of a URL" {
+  let read = url.parse("https://ada:s3cret@Example.COM:8443/a/b%20c?x=1&y=2#top").expect("a URL")
+  assert read.scheme == "https"
+  assert read.host == Some("example.com")
+  assert read.port == Some(8443)
+  assert read.path == "/a/b%20c"
+  assert read.query == Some("x=1&y=2")
+  assert read.fragment == Some("top")
+  assert read.user() == Some("ada")
+  assert read.password().expect("a password").reveal() == "s3cret"
+  assert "${debug(read.password())}" == "Some(***)"
+  assert read.segments() == ["a", "b c"]
+  assert read.queryPairs() == [("x", "1"), ("y", "2")]
+  assert read.queryParam("y") == Some("2")
+  assert read.queryParam("z") == None
+  assert "${read}" == "https://ada:s3cret@example.com:8443/a/b%20c?x=1&y=2#top"
+}
+
+test "a part that isn't there is None, and one that's empty isn't" {
+  let plain = url.parse("https://example.com/").expect("a URL")
+  assert plain.query == None && plain.fragment == None && plain.user() == None && plain.password().isNone()
+  let empty = url.parse("https://example.com/?#").expect("a URL")
+  assert empty.query == Some("") && empty.fragment == Some("")
+  assert "${empty}" == "https://example.com/?#"
+  assert empty.queryPairs() == []
+  assert url.parse("https://example.com/?a").expect("a URL").queryParam("a") == Some("")
+  assert url.parse("https://ada@example.com/").expect("a URL").password().isNone()
+  assert url.parse("https://example.com/").expect("a URL").segments() == []
+  assert url.parse("https://example.com/a/").expect("a URL").segments() == ["a", ""]
+  assert url.parse("https://example.com/a%2Fb/c").expect("a URL").segments() == ["a/b", "c"]
+}
+
+test "what http and https share with a browser" {
+  for (text, want) in [
+    ("HTTP://EXAMPLE.com", "http://example.com/"),
+    ("hTtPs://Example.Com/A/b", "https://example.com/A/b"),
+    ("http://example.com:80/", "http://example.com/"),
+    ("https://example.com:443/", "https://example.com/"),
+    ("ws://example.com:80/", "ws://example.com/"),
+    ("wss://example.com:443/", "wss://example.com/"),
+    ("ftp://example.com:21/", "ftp://example.com/"),
+    ("http://example.com:443/", "http://example.com:443/"),
+    ("https://example.com:80/", "https://example.com:80/"),
+    ("http://example.com:8080", "http://example.com:8080/"),
+    ("http://example.com?q", "http://example.com/?q"),
+    ("http://example.com#f", "http://example.com/#f"),
+    ("http://example.com/a/./b/../c", "http://example.com/a/c"),
+    ("http://example.com/a/b/..", "http://example.com/a/"),
+    ("http://example.com/a/b/.", "http://example.com/a/b/"),
+    ("http://example.com/../../a", "http://example.com/a"),
+    ("http://example.com/a/%2e%2E/b", "http://example.com/b"),
+    ("http://example.com/a/%2e/b", "http://example.com/a/b"),
+    ("http://example.com/a/.%2e/b", "http://example.com/b"),
+    ("http://example.com/a/..b/.c/d..", "http://example.com/a/..b/.c/d.."),
+    ("http://example.com/a?b/../c#d/./e", "http://example.com/a?b/../c#d/./e"),
+    ("http://example.com./", "http://example.com./"),
+    ("http://my_host-1.example/", "http://my_host-1.example/"),
+    ("http://192.0.2.1/", "http://192.0.2.1/"),
+    ("http://0.0.0.0/", "http://0.0.0.0/"),
+    ("http://255.255.255.255:1/", "http://255.255.255.255:1/"),
+  ] {
+    assert href(text) == want
+    assert href(want) == want
+  }
+  assert url.parse("https://example.com").expect("a URL").port == Some(443)
+  assert url.parse("http://example.com").expect("a URL").port == Some(80)
+  assert url.parse("https://example.com:443").expect("a URL") == url.parse("HTTPS://EXAMPLE.COM/").expect("a URL")
+}
+
+test "other schemes keep what they're given" {
+  for (text, want) in [
+    ("mailto:Ada@Example.com", "mailto:Ada@Example.com"),
+    ("MAILTO:ada@example.com?subject=Hi%20there", "mailto:ada@example.com?subject=Hi%20there"),
+    ("urn:isbn:0451450523", "urn:isbn:0451450523"),
+    ("data:text/plain,hi", "data:text/plain,hi"),
+    ("x:", "x:"),
+    ("file:///etc/hosts", "file:///etc/hosts"),
+    ("file:/etc/hosts", "file:/etc/hosts"),
+    ("postgres://app:p%40ss@db.internal:5432/shop?sslmode=require", "postgres://app:p%40ss@db.internal:5432/shop?sslmode=require"),
+    ("redis://Cache.Internal", "redis://cache.internal"),
+    ("x://host/a/../b", "x://host/b"),
+    ("x:/a/./b", "x:/a/b"),
+    ("x:a/../b", "x:a/../b"),
+    ("x:/.//not-a-host", "x:/.//not-a-host"),
+    ("x:/a/..//not-a-host", "x:/.//not-a-host"),
+    ("a+b-c.1://host", "a+b-c.1://host"),
+  ] {
+    assert href(text) == want
+    assert href(want) == want
+  }
+  let mail = url.parse("mailto:ada@example.com").expect("a URL")
+  assert mail.host == None && mail.port == None && mail.path == "ada@example.com" && mail.origin() == None
+  let file = url.parse("file:///etc/hosts").expect("a URL")
+  assert file.host == Some("") && file.path == "/etc/hosts"
+  let unsafe = url.parse("x:/a/..//not-a-host").expect("a URL")
+  assert unsafe.host == None && unsafe.path == "//not-a-host"
+  let db = url.parse("postgres://app:p%40ss@db.internal/shop").expect("a URL")
+  assert db.user() == Some("app") && db.password().expect("one").reveal() == "p@ss" && db.port == None
+}
+
+test "IPv6 addresses" {
+  for (text, want) in [
+    ("http://[::1]/", "http://[::1]/"),
+    ("http://[::]/", "http://[::]/"),
+    ("http://[0::0]/", "http://[::]/"),
+    ("http://[1:0::]/", "http://[1::]/"),
+    ("http://[2001:DB8:0:0:0:0:0:1]:8080/", "http://[2001:db8::1]:8080/"),
+    ("http://[2001:db8:0:0:1:0:0:1]/", "http://[2001:db8::1:0:0:1]/"),
+    ("http://[1:2:0:0:5:0:0:0]/", "http://[1:2:0:0:5::]/"),
+    ("http://[1:0:3:0:5:0:7:0]/", "http://[1:0:3:0:5:0:7:0]/"),
+    ("http://[0:0:0:0:0:0:13.1.68.3]/", "http://[::d01:4403]/"),
+    ("http://[::127.0.0.1]/", "http://[::7f00:1]/"),
+    ("http://[::ffff:192.0.2.1]/", "http://[::ffff:c000:201]/"),
+    ("http://[1:2:3:4:5:6:7:8]:80/", "http://[1:2:3:4:5:6:7:8]/"),
+    ("http://[000A:00b:0:0:0:0:0:FFFF]/", "http://[a:b::ffff]/"),
+  ] {
+    assert href(text) == want
+    assert href(want) == want
+  }
+  for text in [
+    "http://[::1", "http://::1]/", "http://[]/", "http://[:]/", "http://[:::]/", "http://[1::2::3]/", "http://[1:2:3:4:5:6:7]/", "http://[1:2:3:4:5:6:7:8:9]/",
+    "http://[12345::]/", "http://[g::]/", "http://[::1.2.3]/", "http://[::1.2.3.4.5]/", "http://[::1.2.3.256]/", "http://[::01.2.3.4]/", "http://[::1.2.3.4x]/",
+    "http://[::1.2.3.]/", "http://[::.1.2]/", "http://[1:2:3:4:5:6:7:1.2.3.4]/", "http://[::%31]/", "http://[::1%25eth0]/", "http://[::1]x/", "http://[::1]:x/",
+    "http://[1:]/", "http://[1:2:3:4:5:6:7:]/", "http://[google.com]/", "http://[1::2]:3:4/", "http://2001::1/", "http://[::1]]/",
+  ] {
+    assert url.parse(text).isErr()
+  }
+}
+
+test "what's refused says where" {
+  for (text, at, why) in [
+    ("", 0, "a URL starts with a scheme"),
+    ("example.com/a", 0, "a URL starts with a scheme"),
+    ("/a/b", 0, "a URL starts with a scheme"),
+    ("//example.com/", 0, "a URL starts with a scheme"),
+    (":80", 0, "there's no scheme"),
+    ("1http://a/", 0, "a scheme is a letter"),
+    ("ht_tp://a/", 2, "a scheme is a letter"),
+    ("http://a b/", 8, "a space"),
+    ("http://a/b c", 10, "a space"),
+    (" http://a/", 0, "a space"),
+    ("http://a/ ", 9, "a space"),
+    ("http://a/\tb", 9, "a tab, a line break"),
+    ("java\nscript:alert(1)", 4, "a tab, a line break"),
+    ("http://a/\u{0}", 9, "control character"),
+    ("http://a/\u{7F}", 9, "control character"),
+    ("http:\\\\a\\b", 5, "a `\\`"),
+    ("http://a/b\\c", 10, "a `\\`"),
+    ("http:a", 5, "has `//` and a host"),
+    ("http:/a", 5, "has `//` and a host"),
+    ("https:example.com", 6, "has `//` and a host"),
+    ("http://", 7, "needs a host"),
+    ("http:///a", 7, "needs a host"),
+    ("http://:80/", 7, "needs a host"),
+    ("http://user@/a", 12, "needs a host"),
+    ("http://a@b@c/", 10, "one `@`"),
+    ("http://a..b/", 9, "an empty part"),
+    ("http://.a/", 7, "an empty part"),
+    ("http://a.b../", 11, "an empty part"),
+    ("http://bücher.example/", 8, "`xn--` form"),
+    ("http://a%2Eb/", 8, "only letters, digits"),
+    ("http://a,b/", 8, "only letters, digits"),
+    ("http://a:b/", 9, "a port is a number"),
+    ("http://a:65536/", 9, "a port is a number"),
+    ("http://a:-1/", 9, "a port is a number"),
+    ("http://a:1:2/", 10, "one `:`"),
+    ("http://127.1/", 7, "a whole IPv4 address"),
+    ("http://2130706433/", 7, "a whole IPv4 address"),
+    ("http://0x7f.0.0.1/", 7, "a whole IPv4 address"),
+    ("http://0x7f000001/", 7, "a whole IPv4 address"),
+    ("http://0177.0.0.1/", 7, "a whole IPv4 address"),
+    ("http://1.2.3.256/", 7, "a whole IPv4 address"),
+    ("http://1.2.3.4.5/", 7, "a whole IPv4 address"),
+    ("http://1.2.3.4./", 7, "a whole IPv4 address"),
+    ("http://example.0x/", 7, "a whole IPv4 address"),
+    ("http://example.09/", 7, "a whole IPv4 address"),
+    ("http://a/%", 9, "two hex digits"),
+    ("http://a/%4", 9, "two hex digits"),
+    ("http://a/%zz", 9, "two hex digits"),
+    ("http://a/?q=%4g", 12, "two hex digits"),
+    ("http://a/#%", 10, "two hex digits"),
+    ("http://us%er@a/", 9, "two hex digits"),
+    ("http://[::1/", 7, "ends with `]`"),
+    ("http://[::g]/", 8, "isn't an IPv6 address"),
+    ("http://[::1]a/", 12, "only a `:` and a port"),
+  ] {
+    let wrong = url.parse(text).err() else {
+      assert false
+      continue
+    }
+    assert wrong.at == at
+    assert wrong.why.contains(why)
+    assert "${wrong}" == "at byte ${at}: ${wrong.why}"
+  }
+  let long = "a".repeat(64)
+  assert url.parse("http://${long}.example/").isErr()
+  assert url.parse("http://${long.slice(1)}.example/").isOk()
+  let wide = "${"a.".repeat(126)}b" // 253
+  assert url.parse("http://${wide}/").isOk()
+  assert url.parse("http://${wide}c/").isErr()
+}
+
+test "nothing of the URL is in what's said about it" {
+  for text in ["http://user:hunter2@exa mple.com/", "hunter2://a b", "http://hunter2..example/", "http://example.com:hunter2/", "http://example.com/hunter2%", "http://[hunter2]/"] {
+    let wrong = url.parse(text).err().expect("refused")
+    assert !"${wrong}".contains("hunter2")
+  }
+}
+
+test "the limit on length" {
+  // Kept out of the asserts, which would show all of it.
+  let most = "http://example.com/${"a".repeat(8192 - 19)}"
+  let fits = url.parse(most).isOk()
+  let over = refusedAt("${most}a")
+  let allowed = url.parse("${most}a", maxLength: 8193).isOk()
+  assert fits && over == Some(8192) && allowed
+  assert url.parse("http://example.com/", maxLength: 19).isOk()
+  assert refusedAt("http://example.com/", maxLength: 18) == Some(18)
+  assert url.parse("http://example.com/", maxLength: 0).isErr()
+  assert url.parse("", maxLength: 0).isErr()
+  let base = url.parse("http://example.com/").expect("a URL")
+  let relative = base.resolve(most.slice(19)).isOk()
+  let tooLong = base.resolve("${most}a").err()?.at
+  assert relative && tooLong == Some(8192)
+  assert base.resolve("abcdef", maxLength: 6).isOk() && base.resolve("abcdef", maxLength: 5).isErr()
+}
+
+test "what a URL can't hold is encoded, and what's encoded is left" {
+  for (text, want) in [
+    ("http://example.com/blåbær", "http://example.com/bl%C3%A5b%C3%A6r"),
+    ("http://example.com/你好你好", "http://example.com/%E4%BD%A0%E5%A5%BD%E4%BD%A0%E5%A5%BD"),
+    ("http://example.com/‥/foo", "http://example.com/%E2%80%A5/foo"),
+    ("http://example.com/?q=å#ø", "http://example.com/?q=%C3%A5#%C3%B8"),
+    ("http://example.com/\"<>^`{|}", "http://example.com/%22%3C%3E%5E%60%7B%7C%7D"),
+    ("http://example.com/?\"<>^`{|}", "http://example.com/?%22%3C%3E%5E%60%7B%7C%7D"),
+    ("http://example.com/#a#b", "http://example.com/#a%23b"),
+    ("http://example.com/a[1]?b[]=1", "http://example.com/a[1]?b[]=1"),
+    ("http://example.com/foo%41%7a", "http://example.com/foo%41%7a"),
+    ("http://example.com/(%28:%3A%29)", "http://example.com/(%28:%3A%29)"),
+    ("http://example.com/%3A%3a%3C%3c", "http://example.com/%3A%3a%3C%3c"),
+    ("http://example.com/@asdf%40", "http://example.com/@asdf%40"),
+    ("http://example.com/%7Ffp3%3Eju%3Dduvgw%3Dd", "http://example.com/%7Ffp3%3Eju%3Dduvgw%3Dd"),
+    ("http://example.com/-._~!$&'()*+,;=:@", "http://example.com/-._~!$&'()*+,;=:@"),
+    ("http://example.com/?/?-._~!$&'()*+,;=:@", "http://example.com/?/?-._~!$&'()*+,;=:@"),
+    ("http://foo:💩@example.com/bar", "http://foo:%F0%9F%92%A9@example.com/bar"),
+    ("http://a[b]:c[d]@example.com/", "http://a%5Bb%5D:c%5Bd%5D@example.com/"),
+  ] {
+    assert href(text) == want
+    assert href(want) == want
+  }
+}
+
+test "a user and a password" {
+  for (text, want) in [
+    ("http://user:pass@foo:21/bar;par?b#c", "http://user:pass@foo:21/bar;par?b#c"),
+    ("http://a:b@www.example.com", "http://a:b@www.example.com/"),
+    ("http://@pple.com", "http://pple.com/"),
+    ("http://:b@www.example.com", "http://:b@www.example.com/"),
+    ("http://user:@www.example.com", "http://user@www.example.com/"),
+    ("http://:@www.example.com", "http://www.example.com/"),
+    ("http://www.@pple.com", "http://www.@pple.com/"),
+    ("http://a:b:c@example.com", "http://a:b:c@example.com/"),
+  ] {
+    assert href(text) == want
+    assert href(want) == want
+  }
+  let both = url.parse("http://a%3Ab:c%40d:e@example.com/").expect("a URL")
+  assert both.user() == Some("a:b") && both.password().expect("one").reveal() == "c@d:e"
+  let onlyPassword = url.parse("http://:b@example.com/").expect("a URL")
+  assert onlyPassword.user() == Some("") && onlyPassword.password().expect("one").reveal() == "b"
+  assert both.origin() == Some("http://example.com")
+}
+
+test "a password is kept out of what's for a log" {
+  cases {
+    text                                                          | want
+    "postgres://app:s3cret@db.internal:5432/shop?sslmode=require" | "postgres://app:***@db.internal:5432/shop?sslmode=require"
+    "http://a%3Ab:c%40d:e@example.com/x"                          | "http://a%3Ab:***@example.com/x"
+    "http://:b@example.com/"                                      | "http://:***@example.com/"
+    "http://ada@example.com/"                                     | "http://ada@example.com/"
+    "http://user:@example.com/"                                   | "http://user@example.com/"
+    "https://example.com/a?b#c"                                   | "https://example.com/a?b#c"
+    "mailto:ada@example.com"                                      | "mailto:ada@example.com"
+  }
+  let read = url.parse(text).expect("a URL")
+  assert read.redacted() == want
+  // What it shows still reads as a URL, with the same user.
+  assert url.parse(want).expect("a URL").user() == read.user()
+}
+
+test type Replica = { at: url.Url, backup: url.Url? }
+test type Database = { primary: url.Url, replicas: List<Replica>, byRegion: Map<string, url.Url> }
+test type Shop = { name: string, database: Database, site: url.Url }
+test type Dsn(url.Url)
+
+test "debug() shows a URL as redacted() does, wherever it is, and `${u}` still shows all of it" {
+  let db = url.parse("postgres://app:s3cret@db.internal:5432/shop").expect("a URL")
+  let settings = Shop {
+    name: "shop",
+    database: Database { primary: db, replicas: [Replica { at: db, backup: Some(db) }], byRegion: Map.empty().put("eu", db) },
+    site: url.parse("https://shop.example.com/").expect("a URL"),
+  }
+  let shown = debug(settings)
+  assert !shown.contains("s3cret")
+  assert shown.split("postgres://app:***@db.internal:5432/shop").length == 5
+  assert shown.contains("site: https://shop.example.com/")
+  assert debug(db) == "postgres://app:***@db.internal:5432/shop" && debug(Some(db)) == "Some(postgres://app:***@db.internal:5432/shop)"
+  assert debug(Dsn(db)) == debug(db) && debug([[db]]) == "[[postgres://app:***@db.internal:5432/shop]]"
+  assert !"${settings}".contains("s3cret")
+  // What makes a connection still has it.
+  assert "${db}" == "postgres://app:s3cret@db.internal:5432/shop" && db.toString() == "${db}" && "${Dsn(db)}" == "${db}"
+}
+
+test "a password made from parts is kept out too" {
+  let made = url.of("postgres", "db.internal", path: ["shop"], user: "app", password: Redacted.new("p@ss:/word")).expect("a URL")
+  assert made.redacted() == "postgres://app:***@db.internal/shop"
+  assert !made.redacted().contains("word") && "${made}".contains("p%40ss")
+}
+
+// RFC 3986, section 5.4, against `http://a/b/c/d;p?q`.
+let RFC_EXAMPLES = [
+  ("g:h", "g:h"),
+  ("g", "http://a/b/c/g"),
+  ("./g", "http://a/b/c/g"),
+  ("g/", "http://a/b/c/g/"),
+  ("/g", "http://a/g"),
+  ("//g", "http://g"),
+  ("?y", "http://a/b/c/d;p?y"),
+  ("g?y", "http://a/b/c/g?y"),
+  ("#s", "http://a/b/c/d;p?q#s"),
+  ("g#s", "http://a/b/c/g#s"),
+  ("g?y#s", "http://a/b/c/g?y#s"),
+  (";x", "http://a/b/c/;x"),
+  ("g;x", "http://a/b/c/g;x"),
+  ("g;x?y#s", "http://a/b/c/g;x?y#s"),
+  ("", "http://a/b/c/d;p?q"),
+  (".", "http://a/b/c/"),
+  ("./", "http://a/b/c/"),
+  ("..", "http://a/b/"),
+  ("../", "http://a/b/"),
+  ("../g", "http://a/b/g"),
+  ("../..", "http://a/"),
+  ("../../", "http://a/"),
+  ("../../g", "http://a/g"),
+  ("../../../g", "http://a/g"),
+  ("../../../../g", "http://a/g"),
+  ("/./g", "http://a/g"),
+  ("/../g", "http://a/g"),
+  ("g.", "http://a/b/c/g."),
+  (".g", "http://a/b/c/.g"),
+  ("g..", "http://a/b/c/g.."),
+  ("..g", "http://a/b/c/..g"),
+  ("./../g", "http://a/b/g"),
+  ("./g/.", "http://a/b/c/g/"),
+  ("g/./h", "http://a/b/c/g/h"),
+  ("g/../h", "http://a/b/c/h"),
+  ("g;x=1/./y", "http://a/b/c/g;x=1/y"),
+  ("g;x=1/../y", "http://a/b/c/y"),
+  ("g?y/./x", "http://a/b/c/g?y/./x"),
+  ("g?y/../x", "http://a/b/c/g?y/../x"),
+  ("g#s/./x", "http://a/b/c/g#s/./x"),
+  ("g#s/../x", "http://a/b/c/g#s/../x"),
+  ("http:g", "http:g"),
+]
+
+test "RFC 3986's examples, as written, for a scheme with no rules of its own" {
+  assert RFC_EXAMPLES.length == 42
+  for (reference, want) in RFC_EXAMPLES {
+    assert joined("x://a/b/c/d;p?q", reference.replace("http:", "x:")) == want.replace("http:", "x:")
+  }
+}
+
+test "RFC 3986's examples for http, which differ in two" {
+  for (reference, want) in RFC_EXAMPLES {
+    let got = joined("http://a/b/c/d;p?q", reference)
+    if reference == "//g" {
+      assert got == "http://g/" // an empty path is `/`
+    } else if reference == "http:g" {
+      assert got == "refused" // a browser reads it as `g`, and the RFC as a URL with no host
+    } else {
+      assert got == want
+    }
+  }
+}
+
+test "references, from the WHATWG's cases" {
+  for (reference, base, want) in [
+    ("", "http://example.org/foo/bar", "http://example.org/foo/bar"),
+    ("#β", "http://example.org/foo/bar", "http://example.org/foo/bar#%CE%B2"),
+    ("#", "http://example.org/foo/bar?q#old", "http://example.org/foo/bar?q#"),
+    ("?", "http://example.org/foo/bar?q#old", "http://example.org/foo/bar?"),
+    ("/", "http://www.example.com/test", "http://www.example.com/"),
+    ("/test.txt", "http://www.example.com/test", "http://www.example.com/test.txt"),
+    (".", "http://www.example.com/test", "http://www.example.com/"),
+    ("..", "http://www.example.com/test", "http://www.example.com/"),
+    ("test.txt", "http://www.example.com/test", "http://www.example.com/test.txt"),
+    ("./test.txt", "http://www.example.com/test", "http://www.example.com/test.txt"),
+    ("../test.txt", "http://www.example.com/test", "http://www.example.com/test.txt"),
+    ("../aaa/test.txt", "http://www.example.com/test", "http://www.example.com/aaa/test.txt"),
+    ("../../test.txt", "http://www.example.com/test", "http://www.example.com/test.txt"),
+    ("中/test.txt", "http://www.example.com/test", "http://www.example.com/%E4%B8%AD/test.txt"),
+    ("http://www.example2.com", "http://www.example.com/test", "http://www.example2.com/"),
+    ("//www.example2.com", "http://www.example.com/test", "http://www.example2.com/"),
+    ("//user:pw@Other.Example:8080/a/../b", "https://www.example.com/test", "https://user:pw@other.example:8080/b"),
+    ("http://ExAmPlE.CoM", "http://other.com/", "http://example.com/"),
+    ("foo/%2e%2E/bar", "http://example.org/a/b", "http://example.org/a/bar"),
+    ("a", "http://example.org", "http://example.org/a"),
+    ("a/b", "x://host", "x://host/a/b"),
+    ("#", "test:test", "test:test#"),
+    ("#x", "mailto:x@x.com", "mailto:x@x.com#x"),
+    ("#x", "data:,", "data:,#x"),
+    ("#x", "about:blank", "about:blank#x"),
+    ("?y", "mailto:x@x.com?z", "mailto:x@x.com?y"),
+    ("/a", "mailto:x@x.com", "mailto:/a"),
+    (".//not-a-host", "x:/a", "x:/.//not-a-host"),
+    ("b", "x:/a", "x:/b"),
+    ("./1:2", "http://a/b", "http://a/1:2"),
+  ] {
+    assert joined(base, reference) == want
+  }
+  for (reference, base) in [
+    ("a", "mailto:x@x.com"),
+    ("../a", "x:"),
+    ("1:2", "http://a/b"),
+    (":foo.com/", "http://example.org/foo/bar"),
+    ("http:foo.com", "http://example.org/foo/bar"),
+    ("http:/example.com/", "http://example.org/foo/bar"),
+    ("///x", "http://example.org/foo/bar"),
+    ("//@x", "x://y"),
+    ("/a b", "http://example.org/"),
+    ("\\\\evil.example", "http://example.org/"),
+    ("/\\evil.example", "http://example.org/"),
+  ] {
+    if reference == "//@x" {
+      assert joined(base, reference) == "x://x"
+      continue
+    }
+    assert joined(base, reference) == "refused"
+  }
+  let wrong = url.parse("http://a/b").expect("a base").resolve("1:2").err().expect("refused")
+  assert wrong.at == 0 && wrong.why.contains("starts with `./`")
+}
+
+test "where a browser repairs and this refuses" {
+  // Each of these is a URL to the WHATWG standard, which reads it as the comment says.
+  for text in [
+    "http://example\t.\norg", // http://example.org/
+    "http://f:21/ b ? d # e ", // http://f:21/%20b%20?%20d%20#%20e
+    "http:\\\\example.com\\foo", // http://example.com/foo
+    "http:example.com/", // http://example.com/
+    "http:/example.com/", // http://example.com/
+    "http:///example.com/", // http://example.com/
+    "http://192.0x00A80001", // http://192.168.0.1/
+    "http://0x.0x.0", // http://0.0.0.0/
+    "http://1.2.3.4./", // http://1.2.3.4/
+    "http://%41.com", // http://a.com/
+    "http://www.foo。bar.com", // http://www.foo.bar.com/
+    "http://example.com/foo%", // itself
+    "http://example.com/foo%2zbar", // itself
+    "http://a@b@c/", // http://a%40b@c/
+    "sc://ñ", // sc://%C3%B1
+  ] {
+    assert url.parse(text).isErr()
+  }
+}
+
+test "ports, from the WHATWG's cases" {
+  for (text, want) in [
+    ("http://f:/c", "http://f/c"),
+    ("http://f:0/c", "http://f:0/c"),
+    ("http://f:00000000000000/c", "http://f:0/c"),
+    ("http://f:00000000000000000000080/c", "http://f/c"),
+    ("http://f:65535/c", "http://f:65535/c"),
+    ("x://f:080/c", "x://f:80/c"),
+  ] {
+    assert href(text) == want
+  }
+  for text in ["http://f:b/c", "http://f: /c", "http://f:999999/c", "http://f:65536/c", "https://example.com:demo", "http://f:1e3/", "http://f:+1/", "http://f:99999999999999999999999999/"] {
+    assert url.parse(text).isErr()
+  }
+  assert url.parse("http://f:0/c").expect("a URL").port == Some(0)
+  assert url.parse("x://f/").expect("a URL").port == None
+}
+
+test "dot segments, from the WHATWG's cases" {
+  for (text, want) in [
+    ("http://example.com/foo/%2e./%2e%2e/.%2e/%2e.bar", "http://example.com/%2e.bar"),
+    ("http://example.com////../..", "http://example.com//"),
+    ("http://example.com/foo/bar//../..", "http://example.com/foo/"),
+    ("http://example.com/foo/bar//..", "http://example.com/foo/bar/"),
+    ("http://www/foo%2Ehtml", "http://www/foo%2Ehtml"),
+    ("http://www/foo/%2E/html", "http://www/foo/html"),
+    ("http://example.com/a/..%2Fb", "http://example.com/a/..%2Fb"),
+    ("http://example.com/a/%2e%2e%2Fb", "http://example.com/a/%2e%2e%2Fb"),
+    ("http://example.com/...", "http://example.com/..."),
+    ("http://example.com/./", "http://example.com/"),
+    ("http://example.com/..", "http://example.com/"),
+  ] {
+    assert href(text) == want
+    assert href(want) == want
+  }
+}
+
+test "an origin, and whether two share one" {
+  for (text, want) in [
+    ("https://example.com/a?b#c", Some("https://example.com")),
+    ("https://user:pw@Example.com:443/", Some("https://example.com")),
+    ("http://example.com:8080/", Some("http://example.com:8080")),
+    ("http://[::1]:3000/", Some("http://[::1]:3000")),
+    ("wss://example.com/socket", Some("wss://example.com")),
+    ("ftp://example.com/", Some("ftp://example.com")),
+    ("file:///etc/hosts", None),
+    ("mailto:a@example.com", None),
+    ("x://example.com/", None),
+  ] {
+    assert url.parse(text).expect("a URL").origin() == want
+  }
+  let site = url.parse("https://example.com/app").expect("a URL")
+  for (other, same) in [
+    ("https://example.com/", true),
+    ("https://EXAMPLE.com:443/x?y", true),
+    ("https://user@example.com/", true),
+    ("http://example.com/", false),
+    ("https://example.com:8443/", false),
+    ("https://example.com./", false),
+    ("https://www.example.com/", false),
+    ("https://example.com.evil.example/", false),
+    ("wss://example.com/", false),
+    ("x://example.com/", false),
+  ] {
+    assert site.sameOrigin(url.parse(other).expect("a URL")) == same
+  }
+  let other = url.parse("x://example.com/").expect("a URL")
+  assert !other.sameOrigin(other)
+  assert site.isHttp() && url.parse("http://a/").expect("a URL").isHttp()
+  assert !url.parse("ftp://a/").expect("a URL").isHttp() && !url.parse("wss://a/").expect("a URL").isHttp() && !url.parse("httpx://a/").expect("a URL").isHttp()
+}
+
+// What someone puts in `?next=` to be sent somewhere else after logging in.
+let OFF_SITE = [
+  "//evil.example",
+  "//evil.example/",
+  "///evil.example",
+  "////evil.example",
+  "/\\evil.example",
+  "\\\\evil.example",
+  "\\/evil.example",
+  "/\t/evil.example",
+  "/\n/evil.example",
+  "\t//evil.example",
+  " //evil.example",
+  "https://evil.example",
+  "https://evil.example/",
+  "HTTPS://evil.example",
+  "http://example.com/",
+  "https://example.com:8443/",
+  "https://example.com.evil.example/",
+  "https://example.com@evil.example/",
+  "https://example.com:443@evil.example/",
+  "//example.com@evil.example/",
+  "//example.com:pw@evil.example/",
+  "https:evil.example",
+  "https:/evil.example",
+  "https:///evil.example",
+  "https:\\\\evil.example",
+  "javascript:alert(1)",
+  "JavaScript:alert(1)",
+  "java\tscript:alert(1)",
+  "java\nscript:alert(1)",
+  " javascript:alert(1)",
+  "data:text/html,<script>alert(1)</script>",
+  "vbscript:x",
+  "file:///etc/passwd",
+  "mailto:a@evil.example",
+  "x:y",
+  "//evil.example\\@example.com",
+  "//evil.example#@example.com",
+  "//evil.example?@example.com",
+  "/%",
+  "//[::1]/",
+  "//2130706433/",
+  "//0x7f.1/",
+  "//evil。example/",
+  "//evil%2Eexample/",
+  "http://[::ffff:example.com]/",
+  ".:/x",
+  "%2F%2Fevil.example:x",
+]
+
+test "a redirect target stays on the site or isn't one" {
+  let site = url.parse("https://example.com/app/login?x=1").expect("a URL")
+  for target in OFF_SITE {
+    assert site.resolveWithin(target).isNone()
+  }
+  for (target, want) in [
+    ("/", "https://example.com/"),
+    ("", "https://example.com/app/login?x=1"),
+    ("/orders/7?tab=2#top", "https://example.com/orders/7?tab=2#top"),
+    ("orders", "https://example.com/app/orders"),
+    ("../orders", "https://example.com/orders"),
+    ("../../../../orders", "https://example.com/orders"),
+    ("?y=2", "https://example.com/app/login?y=2"),
+    ("#top", "https://example.com/app/login?x=1#top"),
+    ("https://example.com/orders", "https://example.com/orders"),
+    ("https://EXAMPLE.com:443/orders", "https://example.com/orders"),
+    ("//example.com/orders", "https://example.com/orders"),
+    ("/%2F%2Fevil.example", "https://example.com/%2F%2Fevil.example"),
+    ("/%5Cevil.example", "https://example.com/%5Cevil.example"),
+    ("/.//evil.example", "https://example.com//evil.example"),
+    ("/x/..//evil.example", "https://example.com//evil.example"),
+    ("/https://evil.example", "https://example.com/https://evil.example"),
+    ("/?next=https://evil.example", "https://example.com/?next=https://evil.example"),
+    ("./a:b", "https://example.com/app/a:b"),
+  ] {
+    let to = site.resolveWithin(target) else {
+      assert target == "never"
+      continue
+    }
+    assert "${to}" == want
+    assert to.sameOrigin(site)
+  }
+}
+
+test "encoding a path segment" {
+  for (plain, want) in [
+    ("", ""),
+    ("abc-._~XYZ019", "abc-._~XYZ019"),
+    ("a b", "a%20b"),
+    ("a/b", "a%2Fb"),
+    ("a?b#c", "a%3Fb%23c"),
+    ("100%", "100%25"),
+    ("%2F", "%252F"),
+    ("!$&'()*+,;=:@", "!$&'()*+,;=:@"),
+    ("[]\"<>\\^`{|}", "%5B%5D%22%3C%3E%5C%5E%60%7B%7C%7D"),
+    ("blåbær", "bl%C3%A5b%C3%A6r"),
+    ("💩", "%F0%9F%92%A9"),
+    ("a\nb\tc\u{0}d\u{7F}", "a%0Ab%09c%00d%7F"),
+    ("..", ".."),
+  ] {
+    assert url.encodeSegment(plain) == want
+    assert url.decode(want) == plain
+  }
+}
+
+test "encoding a query's name or value" {
+  for (plain, want) in [
+    ("", ""),
+    ("abc-._~XYZ019", "abc-._~XYZ019"),
+    ("a b", "a%20b"),
+    ("a+b", "a%2Bb"),
+    ("a&b=c", "a%26b%3Dc"),
+    ("!$'()*,;:@/?", "%21%24%27%28%29%2A%2C%3B%3A%40%2F%3F"),
+    ("https://example.com/cb?x=1", "https%3A%2F%2Fexample.com%2Fcb%3Fx%3D1"),
+    ("openid profile email", "openid%20profile%20email"),
+    ("blåbær", "bl%C3%A5b%C3%A6r"),
+    ("100%", "100%25"),
+  ] {
+    assert url.encodeQuery(plain) == want
+    assert url.decode(want) == plain
+    assert url.decodeForm(want) == plain
+  }
+}
+
+test "encoding a form's name or value" {
+  for (plain, want) in [
+    ("", ""),
+    ("abc-._*XYZ019", "abc-._*XYZ019"),
+    ("a b", "a+b"),
+    ("a+b", "a%2Bb"),
+    ("a~b", "a%7Eb"),
+    ("a&b=c", "a%26b%3Dc"),
+    ("  ", "++"),
+    ("blåbær", "bl%C3%A5b%C3%A6r"),
+    ("line\r\nbreak", "line%0D%0Abreak"),
+  ] {
+    assert url.encodeForm(plain) == want
+    assert url.decodeForm(want) == plain
+  }
+}
+
+test "decoding never fails" {
+  for (text, want) in [
+    ("", ""),
+    ("abc", "abc"),
+    ("a%20b", "a b"),
+    ("a+b", "a+b"),
+    ("%41%42%43", "ABC"),
+    ("%e4%bd%a0", "你"),
+    ("%E4%BD%A0%e5%a5%bd", "你好"),
+    ("%", "%"),
+    ("%4", "%4"),
+    ("%zz", "%zz"),
+    ("%4%41", "%4A"),
+    ("%%41", "%A"),
+    ("100%", "100%"),
+    ("%25", "%"),
+    ("%2541", "%41"),
+    ("a%00b", "a\u{0}b"),
+    ("%FF", "\u{FFFD}"),
+    ("a%FFb", "a\u{FFFD}b"),
+    ("%C3", "\u{FFFD}"),
+    ("%C3(", "\u{FFFD}("),
+    ("blå%C3%A5", "blåå"),
+    ("å%", "å%"),
+    ("%å", "%å"),
+    ("%4å", "%4å"),
+  ] {
+    assert url.decode(text) == want
+  }
+  assert url.decodeForm("a+b%2Bc+") == "a b+c "
+  assert url.decodeForm("+") == " "
+}
+
+test "a query to pairs and back" {
+  for (text, want) in [
+    ("", []),
+    ("a=1", [("a", "1")]),
+    ("a=1&b=2", [("a", "1"), ("b", "2")]),
+    ("a=1&a=2&a=1", [("a", "1"), ("a", "2"), ("a", "1")]),
+    ("b=2&a=1", [("b", "2"), ("a", "1")]),
+    ("a", [("a", "")]),
+    ("a=", [("a", "")]),
+    ("=b", [("", "b")]),
+    ("=", [("", "")]),
+    ("a=b=c", [("a", "b=c")]),
+    ("&&a=1&&&b=2&", [("a", "1"), ("b", "2")]),
+    ("a+b=c+d", [("a b", "c d")]),
+    ("a%20b=c%2Bd", [("a b", "c+d")]),
+    ("a%26b=c%3Dd", [("a&b", "c=d")]),
+    ("a;b=c", [("a;b", "c")]),
+    ("%=%", [("%", "%")]),
+    ("q=bl%C3%A5b%C3%A6r", [("q", "blåbær")]),
+    ("q=%FF", [("q", "\u{FFFD}")]),
+  ] {
+    assert url.pairs(text) == want
+  }
+  let fields = [("q", "a&b=c d"), ("redirect_uri", "https://example.com/cb?x=1"), ("q", "again"), ("empty", ""), ("", "no name"), ("blåbær", "+~*")]
+  assert url.query(fields) == "q=a%26b%3Dc%20d&redirect_uri=https%3A%2F%2Fexample.com%2Fcb%3Fx%3D1&q=again&empty=&=no%20name&bl%C3%A5b%C3%A6r=%2B~%2A"
+  assert url.form(fields) == "q=a%26b%3Dc+d&redirect_uri=https%3A%2F%2Fexample.com%2Fcb%3Fx%3D1&q=again&empty=&=no+name&bl%C3%A5b%C3%A6r=%2B%7E*"
+  assert url.pairs(url.query(fields)) == fields
+  assert url.pairs(url.form(fields)) == fields
+  assert url.query([]) == "" && url.form([]) == ""
+}
+
+test "changing a URL" {
+  let api = url.parse("https://api.example.com/v1").expect("a URL")
+  assert "${api.append(["users"]).expect("a URL")}" == "https://api.example.com/v1/users"
+  assert "${api.append(["users", "Ada L", "a/b", "100%", "?#"]).expect("a URL")}" == "https://api.example.com/v1/users/Ada%20L/a%2Fb/100%25/%3F%23"
+  assert api.append(["a/b"]).expect("a URL").segments() == ["v1", "a/b"]
+  assert api.append([]).expect("a URL") == api
+  let slashed = url.parse("https://api.example.com/v1/").expect("a URL")
+  assert "${slashed.append(["users"]).expect("a URL")}" == "https://api.example.com/v1/users"
+  assert "${slashed.append([]).expect("a URL")}" == "https://api.example.com/v1/"
+  assert "${api.append(["users", ""]).expect("a URL")}" == "https://api.example.com/v1/users/"
+  let root = url.parse("https://api.example.com").expect("a URL")
+  assert "${root.append(["a"]).expect("a URL")}" == "https://api.example.com/a"
+  assert "${url.parse("x://host").expect("a URL").append(["a"]).expect("a URL")}" == "x://host/a"
+  for bad in [".", "..", "%2e", "%2E%2e", ".%2E", "%2e."] {
+    assert api.append(["users", bad]).isErr()
+  }
+  assert api.append(["..."]).isOk() && api.append([".a"]).isOk() && api.append(["%2f"]).isOk()
+  assert url.parse("mailto:a@example.com").expect("a URL").append(["x"]).isErr()
+  let kept = api.append(["x"]).expect("a URL")
+  assert url.parse("${kept}").expect("a URL") == kept
+
+  let asked = url.parse("https://example.com/search?old=1#top").expect("a URL")
+  assert "${asked.withQuery([("q", "a b"), ("q", "c&d")])}" == "https://example.com/search?q=a%20b&q=c%26d#top"
+  assert "${asked.withQuery([])}" == "https://example.com/search#top"
+  assert "${asked.addQuery([("q", "a b")])}" == "https://example.com/search?old=1&q=a%20b#top"
+  assert "${asked.addQuery([])}" == "https://example.com/search?old=1#top"
+  assert "${asked.withQuery([]).addQuery([("q", "1")])}" == "https://example.com/search?q=1#top"
+  assert "${url.parse("https://example.com/?").expect("a URL").addQuery([("q", "1")])}" == "https://example.com/?q=1"
+  assert asked.addQuery([("q", "a b")]).queryPairs() == [("old", "1"), ("q", "a b")]
+  assert "${asked.withFragment(None)}" == "https://example.com/search?old=1"
+  assert "${asked.withFragment("a b#c%")}" == "https://example.com/search?old=1#a%20b%23c%25"
+  assert "${asked.withFragment("")}" == "https://example.com/search?old=1#"
+}
+
+test "a URL from its parts" {
+  assert "${url.of("https", "example.com").expect("a URL")}" == "https://example.com/"
+  assert "${url.of("HTTPS", "Example.COM", port: 443).expect("a URL")}" == "https://example.com/"
+  assert "${url.of("http", "localhost", port: 8080, path: ["a b", "c/d"], query: [("q", "x&y")], fragment: "top").expect("a URL")}" == "http://localhost:8080/a%20b/c%2Fd?q=x%26y#top"
+  assert "${url.of("http", "[::0:1]", port: 80).expect("a URL")}" == "http://[::1]/"
+  assert "${url.of("postgres", "db.internal", port: 5432, path: ["shop"], user: "app", password: Redacted.new("p@ss:/word")).expect("a URL")}" == "postgres://app:p%40ss%3A%2Fword@db.internal:5432/shop"
+  assert "${url.of("x", "h", user: "a:b").expect("a URL")}" == "x://a%3Ab@h"
+  assert "${url.of("x", "h", user: "", password: Redacted.new("")).expect("a URL")}" == "x://h"
+  assert "${url.of("x", "h", password: Redacted.new("pw")).expect("a URL")}" == "x://:pw@h"
+  assert "${url.of("file", "", path: ["etc", "hosts"]).expect("a URL")}" == "file:///etc/hosts"
+  for (scheme, host) in [
+    ("", "a"), ("1x", "a"), ("ht tp", "a"), ("http:", "a"), ("http", ""), ("http", "a/b"), ("http", "a:80"), ("http", "a@b"), ("http", "a b"), ("http", "a?b"), ("http", "a#b"),
+    ("http", "evil.example/"), ("http", "bücher.example"), ("http", "[::1"), ("http", "[::1]:80"), ("http", "[x]"), ("http", "127.1"), ("http", "a\\b"), ("http", "a\nb"),
+  ] {
+    assert url.of(scheme, host).isErr()
+  }
+  assert url.of("http", "a", port: 65536).isErr() && url.of("http", "a", port: -1).isErr() && url.of("http", "a", port: 0).isOk()
+  assert url.of("http", "a", path: [".."]).isErr()
+  let built = url.of("https", "example.com", path: ["a?b", "#c"], query: [("x", "#&")], fragment: "?/", user: "u@x", password: Redacted.new("p/w")).expect("a URL")
+  assert url.parse("${built}").expect("a URL") == built
+  assert built.host == Some("example.com") && built.segments() == ["a?b", "#c"] && built.queryPairs() == [("x", "#&")] && built.user() == Some("u@x")
+}
+
+type Settings = { site: url.Url, others: List<url.Url> }
+
+test "on the wire it's text" {
+  let settings = json.decode<Settings>("{\"site\":\"HTTPS://Example.com\",\"others\":[\"mailto:a@example.com\"]}").expect("settings")
+  assert settings.site.host == Some("example.com")
+  assert json.encode(settings) == "{\"site\":\"https://example.com/\",\"others\":[\"mailto:a@example.com\"]}"
+  assert json.decode<Settings>("{\"site\":\"example.com\",\"others\":[]}").isErr()
+  assert json.decode<Settings>("{\"site\":\"http://a b\",\"others\":[]}").isErr()
+}
+
+// Checks that hold for anything that was read: it's ASCII a request line can hold, it reads back as itself, and its parts are where they say.
+fn sound(read: url.Url): string? {
+  let text = "${read}"
+  for at in 0..text.length {
+    let b = text.byteAt(at)
+    let fine = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || "-._~!$&'()*+,;=:@/?[]%#".contains(text.slice(at, to: at + 1))
+    if b >= 0x80 || !fine { return "`${text}` has a byte no URL has, at ${at}" }
+  }
+  let again = url.parse(text, maxLength: 1000000) else e { return "`${text}` was written and can't be read: ${e}" }
+  if again != read { return "`${text}` reads back as `${again}`, with other parts" }
+  if "${again}" != text { return "`${text}` reads back as `${again}`" }
+  if read.path.contains("/../") || read.path.contains("/./") || read.path.endsWith("/..") || read.path.endsWith("/.") {
+    if read.path.startsWith("/") { return "`${text}` still has a dot segment" }
+  }
+  if read.isHttp() {
+    let host = read.host ?? ""
+    if host.isEmpty() || !read.path.startsWith("/") || read.origin().isNone() { return "`${text}` is http with no host, path or origin" }
+    if host != host.lower() || host.contains("/") || host.contains("@") || host.contains("\\") { return "`${text}` has a host that isn't one" }
+    if !text.startsWith("${read.origin() ?? "?"}/") && read.user().isNone() { return "`${text}` doesn't start with its origin" }
+  }
+  return None
+}
+
+let GOOD = [
+  "https://ada:s3cret@example.com:8443/a/b%20c/../d?x=1&y=2#top",
+  "http://[2001:db8::1:0:0:1]:8080/a/./b?q=%C3%A5#f",
+  "http://[::ffff:192.0.2.1]/x",
+  "HTTP://EXAMPLE.COM./a%2e%2E/b/%2e/c?x#y",
+  "http://192.0.2.1:80/a;b=c/d,e?f[]=1&g=[2]",
+  "https://example.com/blåbær/你好?q=💩#ø",
+  "postgres://app:p%40ss@db.internal:5432/shop?sslmode=require",
+  "mailto:ada@example.com?subject=Hi%20there",
+  "file:///etc/hosts",
+  "x:/a/..//b/./c",
+  "urn:isbn:0451450523",
+  "ws://localhost:3000/socket?token=abc",
+]
+
+test "every cut of a good URL is read or refused" {
+  var read = 0
+  for text in GOOD {
+    assert sound(url.parse(text).expect("a good one")) == None
+    for cut in 0..text.length {
+      if (text.byteAt(cut) & 0xC0) == 0x80 { continue }
+      for piece in [text.slice(0, to: cut), text.slice(cut)] {
+        match url.parse(piece) {
+          Ok(found) => {
+            read += 1
+            assert sound(found) == None
+          }
+          Err(e) => {
+            assert e.at >= 0 && e.at <= piece.length && !e.why.isEmpty()
+          }
+        }
+      }
+    }
+  }
+  assert read > 300
+}
+
+let SPICE = [
+  "/", "/", "//", "/./", "/../", "..", ".", "%2e", "%2E%2e", "%2f", "%5c", "%", "%4", "%zz", "%00", "%0a", ":", ":", "@", "@", "?", "#", "[", "]", "[::1]", "[::", "\\", " ", "\t", "\n",
+  "\u{0}", "\u{7F}", "å", "💩", "。", "\u{200B}", "0x7f", "127.1", "1.2.3.4", "65536", ":80", ":0", "http:", "https://", "javascript:", "x:", "evil.example", "example.com",
+  "user:pw@", "&", "=", "+", ";", "a", "Z", "9", "-", "_", "~", "\"", "<", ">", "^", "`", "{", "|", "}", "xn--", "..%2f", "%c3", "%ff",
+]
+
+fn mutated(dice: Dice, text: string): string {
+  var out = text
+  for _ in 0..(1 + dice.below(3)) {
+    var cut = dice.below(out.length + 1)
+    while cut < out.length && (out.byteAt(cut) & 0xC0) == 0x80 { cut += 1 }
+    let kind = dice.below(4)
+    let spice = dice.pick(SPICE)
+    if kind == 0 {
+      out = "${out.slice(0, to: cut)}${spice}${out.slice(cut)}"
+    } else if kind == 1 {
+      var end = (cut + 1 + dice.below(4)).min(out.length)
+      while end < out.length && (out.byteAt(end) & 0xC0) == 0x80 { end += 1 }
+      out = "${out.slice(0, to: cut)}${out.slice(end)}"
+    } else if kind == 2 {
+      var end = (cut + 1).min(out.length)
+      while end < out.length && (out.byteAt(end) & 0xC0) == 0x80 { end += 1 }
+      out = "${out.slice(0, to: cut)}${spice}${out.slice(end)}"
+    } else {
+      out = "${out.slice(cut)}${spice}${out.slice(0, to: cut)}"
+    }
+  }
+  return out
+}
+
+test "mutated URLs are read or refused, and what's read is sound" {
+  let dice = Dice { state: 20261120 }
+  var read = 0
+  var refused = 0
+  for _ in 0..30000 {
+    let text = mutated(dice, dice.pick(GOOD))
+    match url.parse(text) {
+      Ok(found) => {
+        read += 1
+        let problem = sound(found)
+        if problem.isSome() { assert "${text}: ${problem ?? ""}" == "" }
+      }
+      Err(e) => {
+        refused += 1
+        if e.at < 0 || e.at > text.length || e.why.isEmpty() { assert "${text}: ${e}" == "" }
+      }
+    }
+  }
+  assert read > 3000 && refused > 3000
+}
+
+fn randomReference(dice: Dice): string {
+  let parts = MutList.empty<string>()
+  for _ in 0..(1 + dice.below(6)) { parts.push(dice.pick(SPICE)) }
+  return parts.join("")
+}
+
+test "random references are resolved or refused, and never leave a site unnoticed" {
+  let dice = Dice { state: 5 }
+  let bases = GOOD.map(text => url.parse(text).expect("a good one"))
+  var resolved = 0
+  var within = 0
+  var refused = 0
+  for round in 0..40000 {
+    let base = bases[dice.below(bases.length)]
+    let reference = if round % 4 == 0 { mutated(dice, dice.pick(OFF_SITE)) } else { randomReference(dice) }
+    let to = base.resolve(reference) else e {
+      refused += 1
+      if e.at < 0 || e.at > reference.length || e.why.isEmpty() { assert "${reference}: ${e}" == "" }
+      assert base.resolveWithin(reference).isNone()
+      continue
+    }
+    resolved += 1
+    let problem = sound(to)
+    if problem.isSome() { assert "${base} + ${reference}: ${problem ?? ""}" == "" }
+    let stays = base.resolveWithin(reference) else { continue }
+    within += 1
+    // On the site means the same scheme, host and port, in the text itself, with a path after them.
+    if stays != to || stays.scheme != base.scheme || stays.host != base.host || stays.port != base.port || !stays.path.startsWith("/") || base.origin().isNone() {
+      assert "${base} + ${reference} = ${stays}" == ""
+    }
+  }
+  assert resolved > 4000 && within > 1000 && refused > 4000
+}
+
+fn randomText(dice: Dice): string {
+  let parts = MutList.empty<string>()
+  for _ in 0..dice.below(8) {
+    let kind = dice.below(4)
+    let code = if kind == 0 { dice.below(128) } else if kind == 1 { 0x80 + dice.below(0x700) } else if kind == 2 { 0x4E00 + dice.below(0x1000) } else { 0x1F300 + dice.below(0x300) }
+    parts.push("${Char.fromCode(code).expect("a character")}")
+  }
+  return parts.join("")
+}
+
+test "any text goes through each encoding and comes back" {
+  let dice = Dice { state: 77 }
+  let site = url.parse("https://example.com/base/").expect("a URL")
+  for _ in 0..20000 {
+    let a = randomText(dice)
+    let b = randomText(dice)
+    assert url.decode(url.encodeSegment(a)) == a
+    assert url.decode(url.encodeQuery(a)) == a
+    assert url.decodeForm(url.encodeQuery(a)) == a
+    assert url.decodeForm(url.encodeForm(a)) == a
+    let fields = [(a, b), (b, a), (a, b)]
+    assert url.pairs(url.query(fields)) == fields
+    assert url.pairs(url.form(fields)) == fields
+    let changed = site.withQuery(fields).withFragment(a)
+    assert sound(changed) == None
+    assert changed.queryPairs() == fields
+    assert url.decode(changed.fragment ?? "") == a
+    match site.append([a, b]) {
+      Ok(longer) => {
+        assert sound(longer) == None
+        assert longer.segments() == ["base", a, b]
+        assert longer.sameOrigin(site)
+      }
+      Err(_) => {
+        assert a == "." || a == ".." || b == "." || b == ".."
+      }
+    }
+    match url.of("https", "example.com", path: [a], query: [(a, b)], fragment: b, user: a, password: Redacted.new(b)) {
+      Ok(built) => {
+        assert sound(built) == None
+        assert built.host == Some("example.com") && built.segments() == (if a.isEmpty() { [] } else { [a] }) && built.queryPairs() == [(a, b)]
+        assert (built.user() ?? "") == (if a.isEmpty() && b.isEmpty() { "" } else { a }) && (built.password()?.reveal() ?? "") == b
+      }
+      Err(_) => {
+        assert a == "." || a == ".."
+      }
+    }
+  }
+}
+
+test "a lot of anything takes time in proportion" (timeout: "20s") {
+  let dots = "/..".repeat(100000)
+  assert "${url.parse("http://a/x${dots}/y", maxLength: 1000000).expect("a URL")}" == "http://a/y"
+  let deep = "/a".repeat(100000)
+  assert url.parse("http://a${deep}${dots}", maxLength: 1000000).expect("a URL").path == "/"
+  let many = url.pairs("a=1&".repeat(200000))
+  assert many.length == 200000
+  assert url.pairs("&".repeat(1000000)) == []
+  assert url.decode("%41".repeat(300000)).length == 300000
+  assert url.decode("%".repeat(300000)).length == 300000
+  assert url.encodeQuery("å".repeat(100000)).length == 600000
+  assert url.parse("http://a/?${"%".repeat(5000)}").isErr()
+  assert url.parse("http://${"a.".repeat(4000)}/").isErr()
+  assert url.parse("http://[${":".repeat(8000)}]/").isErr()
+  assert url.parse("http://${"@".repeat(8000)}/").isErr()
+  assert url.parse("http://a:${"9".repeat(8000)}/").isErr()
+  assert url.parse("${"a".repeat(8000)}:").isOk()
+}

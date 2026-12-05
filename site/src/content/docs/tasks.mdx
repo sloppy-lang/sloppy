@@ -1,0 +1,109 @@
+---
+title: Tasks and channels
+group: Language
+order: 7
+---
+
+A task is a function running concurrently with others, for doing several things that wait at once: requests, queries, timers. There's no `async` and no `await`. Any function can wait, and while it does, other tasks run.
+
+Tasks live in a `scope`, which doesn't end until they have:
+
+```slop
+fn main() {
+  scope s {
+    for title in ["Emma", "Dune"] {
+      s.spawn(() => print("${title} is shelved"))
+    }
+    print("both started")
+  }
+  print("both are done")
+}
+```
+
+`s.spawn` starts a task in the scope. A new task runs once the current one waits, here at the end of the scope, so `both started` comes first and `both are done` last.
+
+A task waits, and lets the others run, on a channel, a socket, `sleep`, `stdin`, a database, the file system, or a C function declared `blocking fn`.
+
+## Channels
+
+Tasks pass values to each other through a channel. Here one task hands out paths, two take them and send back pages, and `main` adds up what comes back:
+
+<Sample file="tasks.slop" />
+
+`Channel.bounded(n)` holds up to `n` values, and a `send` to a full one waits.
+
+`recv()` returns a `T?`. It's `None` once the channel is closed and empty, which ends each worker's `while let`. The task that hands out paths closes `jobs` with a [`defer`](/docs/changing#defer), so the channel closes when that task is done, however it ends.
+
+`main` takes one result for each path, so `results` needs no closing.
+
+A task can't capture anything mutable:
+
+```slop fails "captures"
+fn main() {
+  var count = 0
+  scope s {
+    s.spawn(() => { count += 1 })
+  }
+  print("${count}")
+}
+```
+
+Tasks share values through a [`Channel`](/library/prelude#Channel) or an [`Atom`](/docs/changing#between-tasks).
+
+## Timeouts
+
+<Sample file="timeout.slop" />
+
+`withTimeout` runs something in its own task, and cancels it if it takes too long. It comes with `import std/resilience`, and returns a `Result`, whose `Err` is a `resilience.TimedOut` when it timed out.
+
+`recvWithin` is a `recv` with a time limit. It returns a `Recv`, which is one of `.Item(value)`, `.Closed` or `.TimedOut`.
+
+## Cancelling a scope
+
+<Sample file="cancel.slop" />
+
+`s.cancel()` cancels the scope's tasks, as leaving the scope early would. A `return`, a `try` that fails, a `break` or a panic in the scope's block leaves it early too.
+
+A cancelled task stops at the next place it waits, and its `defer`s still run. Above, the two slower tasks stop in their `sleep`, and each still prints that it's done. The scope then waits for them as usual, so `after the scope` comes last.
+
+A task that never waits can't be stopped. A long loop can call `yield()` now and then, which lets other tasks run and gives a cancel a point where it can stop the task.
+
+<Figure id="scope-and-cancel" />
+
+## Stopping one piece of work
+
+A `Cancel`, from `import std/tasks`, stops work without ending the task that runs it. `c.run(work)` runs the work on this task, and `c.cancel()`, from any task, stops it at its next wait. `Cancel.after(d)` cancels itself once `d` has passed:
+
+```slop
+import std/tasks { Cancel, Cancelled }
+
+fn shelve(titles: List<string>): Result<int> {
+  for title in titles {
+    sleep(Duration.millis(10))
+    print("shelved ${title}")
+  }
+  return Ok(titles.length)
+}
+
+fn main() {
+  let stop = Cancel.after(Duration.millis(25))
+  match stop.run(() => shelve(["Emma", "Dune", "Beowulf", "Ulysses"])) {
+    Ok(n) => print("${n} shelved")
+    Err(_: Cancelled) => print("stopped")
+    Err(e: Error) => print(e.message())
+  }
+  print("and the task goes on")
+}
+```
+
+`run` returns the work's own `Result`, with `Cancelled` added to its errors.
+
+Tasks take turns on one thread. For other cores there's `s.parallel` and `xs.parallelMap`, on [Parallelism](/docs/cores).
+
+## Limits
+
+- Each task has a 1 MiB stack, enough for about 3,400 recursive calls at `-O0` and 13,000 at `-O2`. `SLOPPY_STACK_KB` changes it. Overflowing it exits with 101 and can't be caught, so it takes a server down.
+- The watchdog prints which task held a thread for over a second, where it was started, and what it's waiting in, then again when the thread is back. `SLOPPY_WATCHDOG_MS=off` or `0` turns it off. It doesn't fire in a program with only one task on the thread, or while stopped in a debugger.
+- Two tasks reading stdin at the same time is a panic.
+- Running out of memory aborts the process.
+- A reference cycle through what's queued in a channel, or through an `Atom` shared with another core, is never collected.

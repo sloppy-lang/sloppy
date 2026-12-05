@@ -1,0 +1,6 @@
+<!-- wrong: the document is in no namespace at all -->
+<urlset>
+  <url>
+    <loc>https://www.example.com/</loc>
+  </url>
+</urlset>

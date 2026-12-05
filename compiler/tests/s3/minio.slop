@@ -1,0 +1,138 @@
+// `import std/s3` against a real MinIO, which ../test_containers.sh runs where there's Docker. The image is pinned by digest, and the keys are made up for it.
+import std/container
+import std/crypto
+import std/fetch
+import std/process
+import std/s3
+import std/collections { Map }
+import std/fs
+import std/env
+import std/format { Redacted }
+
+let IMAGE = "cgr.dev/chainguard/minio@sha256:e9cf6b99c226e9539ed0f14b6f00e37b07da153c7ba1f4f8709c807574b471ec"
+let USER = "sloppy-test"
+let PASSWORD = "not-a-secret-outside-this-file"
+let MIB = 1048576
+
+fixture minio(lifetime: .Run): string {
+  if !container.available() { skip "no Docker here" }
+  let settings = Map.empty<string, string>().put("MINIO_ROOT_USER", USER).put("MINIO_ROOT_PASSWORD", PASSWORD)
+  let c = try container.start(IMAGE, ports: [9000], env: settings, command: ["server", "/data"], wait: .Log("API:"), memory: "512m", cpus: 1.0)
+  defer c.stop()
+  let _ = fs.append(env.get("CONTAINER_IDS") ?? "/dev/null", "${c.id}\n")
+  provide "http://127.0.0.1:${try c.port(9000)}"
+}
+
+// The same over `https://`, where a body isn't signed, with a certificate made here for 127.0.0.1. Its address, and the certificate to trust.
+fixture minioTls(lifetime: .Run): (string, string) {
+  if !container.available() { skip "no Docker here" }
+  let dir = try fs.createTempDir(prefix: "s3-minio-certs.")
+  defer { let _ = fs.removeTree(dir) }
+  let made = try process.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "${dir}/private.key", "-out", "${dir}/public.crt", "-days", "2", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1"])
+  if made.code != 0 { return Err(Error("openssl: ${made.stderr}")) }
+  // MinIO reads them as a user of its own. They're made for this run and guard nothing.
+  let _ = try process.run(["chmod", "755", dir])
+  let _ = try process.run(["chmod", "644", "${dir}/private.key"])
+  let settings = Map.empty<string, string>().put("MINIO_ROOT_USER", USER).put("MINIO_ROOT_PASSWORD", PASSWORD)
+  let c = try container.start(IMAGE, ports: [9000], env: settings, command: ["server", "/data", "--certs-dir", "/certs"], volumes: ["${dir}:/certs:ro"], wait: .Log("API:"), memory: "512m", cpus: 1.0)
+  defer c.stop()
+  let _ = fs.append(env.get("CONTAINER_IDS") ?? "/dev/null", "${c.id}\n")
+  provide ("https://127.0.0.1:${try c.port(9000)}", "${dir}/public.crt")
+}
+
+fn clientOf(endpoint: string, secret: string = PASSWORD, ca: string? = None): s3.Client {
+  let http = fetch.client(timeout: Duration.seconds(30), tls: if let path = ca { Some(fetch.caFile(path)) } else { None })
+  return s3.client(http, region: "us-east-1", credentials: s3.Credentials { accessKey: USER, secret: Redacted.new(secret) }, endpoint: endpoint, pathStyle: true)
+}
+
+// MinIO answers once it has said where, but can take a moment to take a bucket.
+fn bucket(endpoint: string, name: string, ca: string? = None): Result<s3.Bucket, s3.Failure> {
+  let made = clientOf(endpoint, ca: ca).bucket(name)
+  var tries = 0
+  while true {
+    match made.create() {
+      Ok(_) => return Ok(made)
+      Err(.Refused { code: "BucketAlreadyOwnedByYou", .. }) => return Ok(made)
+      Err(e) => {
+        tries += 1
+        if tries > 50 { return Err(e) }
+        sleep(Duration.millis(200))
+      }
+    }
+  }
+}
+
+test "objects, listings, copies and links" {
+  let box = try bucket(try use(minio), "box")
+  try box.put("a b/hello.txt", "hello there", contentType: "text/plain", metadata: [("owner", "ada")])
+  assert (try box.get("a b/hello.txt")).toText() == Some("hello there")
+  assert (try box.get("a b/hello.txt", offset: 6, length: 3)).toText() == Some("the")
+  let info = try box.head("a b/hello.txt")
+  assert info.size == 11 && info.contentType == "text/plain" && info.metadata.get("owner") == Some("ada")
+  let reading = try box.stream("a b/hello.txt", offset: 6)
+  assert reading.size == 11
+  var text = ""
+  while let piece = try reading.next() { text = "${text}${piece.toTextLossy()}" }
+  assert text == "there"
+  try box.copy("a b/hello.txt", "copy+of it")
+  for key in ["logs/1", "logs/2", "logs/sub/3", "ü/ñ"] { try box.put(key, key) }
+  let top = try box.list(delimiter: "/")
+  assert top.objects.map(o => o.key) == ["copy+of it"]
+  assert top.prefixes == ["a b/", "logs/", "ü/"]
+  let first = try box.list(prefix: "logs/", max: 2)
+  assert first.objects.map(o => o.key) == ["logs/1", "logs/2"] && first.next != None
+  let rest = try box.list(prefix: "logs/", max: 2, token: first.next)
+  assert rest.objects.map(o => o.key) == ["logs/sub/3"] && rest.next == None
+  let link = try box.presignGet("a b/hello.txt", expiresIn: Duration.minutes(1))
+  assert (try fetch.client().get(link)).text() == "hello there"
+  let upload = try box.presignPut("given", expiresIn: Duration.minutes(1))
+  assert (try fetch.client().send("PUT", upload, body: "from a link")).status == 200
+  assert (try box.get("given")).toText() == Some("from a link")
+  try box.delete("given")
+  let gone = box.get("given").err()
+  assert gone is Some(.NoSuchKey { key: "given", .. })
+  assert !"${gone ?? s3.Failure.BadAnswer { why: "" }}".endsWith("(request )")
+}
+
+test "what MinIO refuses" {
+  let endpoint = try use(minio)
+  let _ = try bucket(endpoint, "box")
+  let missing = clientOf(endpoint).bucket("box").get("nothing").err()
+  assert missing is Some(.NoSuchKey { .. })
+  assert clientOf(endpoint).bucket("none-here").get("x").err() is Some(.NoSuchBucket { .. })
+  assert clientOf(endpoint, secret: "wrong").bucket("box").get("x").err() is Some(.SignatureDoesNotMatch { .. })
+}
+
+// Over `https://` a body goes as `UNSIGNED-PAYLOAD`, and MinIO still checks the rest of each signature.
+test "over https" {
+  let (endpoint, ca) = try use(minioTls)
+  let box = try bucket(endpoint, "box", ca: Some(ca))
+  try box.put("text", "hello there", contentType: "text/plain")
+  let data = crypto.randomBytes(3 * MIB + 5)
+  try box.put("raw", data)
+  assert (try box.get("text")).toText() == Some("hello there")
+  assert try box.get("raw") == data
+  assert (try box.head("raw")).size == data.length
+  try box.copy("text", "copied")
+  assert (try box.list()).objects.map(o => o.key) == ["copied", "raw", "text"]
+  try box.delete("copied")
+  assert clientOf(endpoint, secret: "wrong", ca: Some(ca)).bucket("box").put("x", "y").err() is Some(.SignatureDoesNotMatch { .. })
+}
+
+test "a file in parts" (timeout: "120s") {
+  let box = try bucket(try use(minio), "box")
+  let dir = try fs.createTempDir(prefix: "s3-minio.")
+  defer { let _ = fs.removeTree(dir) }
+  let data = crypto.randomBytes(11 * MIB + 3)
+  try fs.writeBytes("${dir}/big", data)
+  try box.putFile("big", "${dir}/big", partSize: 5 * MIB)
+  let info = try box.head("big")
+  assert info.size == data.length && info.etag.endsWith("-3")
+  assert crypto.sha256(try box.get("big")).toHex() == crypto.sha256(data).toHex()
+  // Parts too small for S3 are refused when they're put together.
+  let upload = try box.startUpload("small")
+  let a = try upload.part(1, "a")
+  let b = try upload.part(2, "b")
+  assert upload.complete([a, b]).err() is Some(.Refused { code: "EntityTooSmall", .. })
+  try upload.abort()
+}

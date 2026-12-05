@@ -1,0 +1,32 @@
+import std/format
+import std/json
+
+pub type Address: Marshal = { street: string, city: string }
+pub type Site: Marshal = { name: string, address: Address }
+
+// What it is on the wire stays in here, so another package can point at a `Stay` and not into one.
+type StayOnWire: Marshal = { from: string, to: string }
+pub type Stay: Marshal<StayOnWire> = { start: string, end: string }
+fn Stay.marshal(self): StayOnWire { return StayOnWire { from: self.start, to: self.end } }
+fn Stay.unmarshal(raw: StayOnWire): Result<Stay> { return Ok(Stay { start: raw.from, end: raw.to }) }
+
+pub fn checkAddress(address: Address): format.FoundIn<Address> {
+  let problems = format.ProblemsIn.none()
+  if address.city.isEmpty() { problems.add(@Address.city, "no_city", "has to say a city") }
+  return problems.freeze()
+}
+
+pub fn checkStay(stay: Stay): format.FoundIn<Stay> {
+  let problems = format.ProblemsIn.none()
+  if stay.end < stay.start { problems.add(@Stay.to, "backwards", "has to end after it starts") }
+  return problems.freeze()
+}
+
+// A generic one, whose paths another package writes as `@places.Page<Site>.total`, and whose own functions reach for any `T`.
+pub type Page<T>: Marshal = { items: List<T>, total: int }
+
+pub fn checkPage<T>(page: Page<T>): format.FoundIn<Page<T>> {
+  let problems = format.ProblemsIn.none()
+  if page.total < page.items.length { problems.add(@Page.total, "too_few", "is less than the items sent") }
+  return problems.freeze()
+}

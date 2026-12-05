@@ -1,0 +1,4 @@
+<!-- wrong: qname: empty -->
+<root xmlns:p="urn:example:p">
+  <qname></qname>
+</root>

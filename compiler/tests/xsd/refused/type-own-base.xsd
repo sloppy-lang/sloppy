@@ -1,0 +1,13 @@
+<!-- Refused: The complex type Node is an extension of itself. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:complexType name="Node">
+    <xs:complexContent>
+      <xs:extension base="Node">
+        <xs:sequence>
+          <xs:element name="a" type="xs:string"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:element name="root" type="Node"/>
+</xs:schema>

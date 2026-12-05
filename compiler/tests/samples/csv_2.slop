@@ -1,0 +1,20 @@
+import std/csv
+import std/fs
+
+type Reading: Marshal = { station: string, celsius: float }
+
+fn main(): Result<void> {
+  let path = "readings.csv"
+  let decoder = csv.decoder<Reading>(separator: ';')
+  var at = 0
+  var warmest = -273.15
+  while true {
+    let piece = try fs.readAt(path, at, 262144)
+    if piece.isEmpty() { break }
+    at += piece.length
+    for reading in try decoder.add(piece).context(path) { warmest = warmest.max(reading.celsius) }
+  }
+  for reading in try decoder.finish().context(path) { warmest = warmest.max(reading.celsius) }
+  print("${warmest}")
+  return Ok()
+}

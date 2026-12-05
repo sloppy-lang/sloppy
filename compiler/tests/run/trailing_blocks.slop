@@ -1,0 +1,100 @@
+// A block after a call is a closure for the last parameter, everywhere a call can be.
+fn twice(f: mutable fn()) {
+  f()
+  f()
+}
+
+fn labelled(name: string, count: int = 1, f: mutable fn()) {
+  print("${name} ${count}")
+  f()
+}
+
+fn each(items: List<int>, f: mutable fn(int)) {
+  for item in items { f(item) }
+}
+
+fn pair(a: int, b: int, f: fn(int, int): int): int {
+  return f(a, b)
+}
+
+mutable type Counter = { var total: int }
+
+fn Counter.apply(self, f: mutable fn(int): int) {
+  self.total = f(self.total)
+}
+
+fn finds(items: List<int>): string {
+  var seen = 0
+  each(items) { item =>
+    seen += item
+  }
+  return "seen ${seen}"
+}
+
+fn main() {
+  // A captured `var`, changed from inside, is seen outside.
+  var count = 0
+  twice() {
+    count += 1
+  }
+  print("count ${count}") // expect: count 2
+
+  // The argument before the block, by name and by default.
+  labelled("a") { print("in a") } // expect: a 1
+  // expect: in a
+  labelled("b", count: 7) { print("in b") } // expect: b 7
+  // expect: in b
+
+  // Parameters, and one or several of them.
+  var sum = 0
+  each([1, 2, 3]) { item => sum += item }
+  print("sum ${sum}") // expect: sum 6
+  print("pair ${pair(3, 4) { a, b => a * b }}") // expect: pair 12
+
+  // Last use of a string inside the block: it must not be moved out by the call before it.
+  let text = "still here"
+  print(text) // expect: still here
+  twice() { print(text) } // expect: still here
+  // expect: still here
+
+  // A value that's used after the block must survive it, and one owned only by it must be freed.
+  let kept = "kept ${count}"
+  twice() { let copy = kept; print(copy) } // expect: kept 2
+  // expect: kept 2
+  print(kept) // expect: kept 2
+
+  // Methods, and closures held in a variable.
+  let counter = Counter { total: 10 }
+  counter.apply() { value => return value + 5 }
+  print("total ${counter.total}") // expect: total 15
+  let run: mutable fn(mutable fn()) = (f: mutable fn()) => f()
+  run() { print("through a value") } // expect: through a value
+
+  // Nesting, and the next line isn't a block for the call before it.
+  twice() {
+    twice() { count += 1 }
+  }
+  print("nested ${count}") // expect: nested 6
+  print(finds([4, 5])) // expect: seen 9
+
+  // In a condition, the block belongs to the `if`.
+  if isSmall(count) {
+    print("small") // expect: small
+  }
+  let component = "just a name"
+  print(component) // expect: just a name
+}
+
+fn isSmall(value: int): bool {
+  return value < 100
+}
+
+test "hex literals" {
+  assert (0xFF == 255)
+  assert (0x10_00 == 4096)
+  let top: u8 = 0xff
+  assert (int(top) == 255)
+  assert (-0x10 == -16)
+  let big: u64 = 0xFFFFFFFFFFFFFFFF
+  assert (big == u64(0) -% u64(1))
+}

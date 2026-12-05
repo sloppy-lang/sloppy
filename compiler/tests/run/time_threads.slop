@@ -1,0 +1,15 @@
+// Looking up zones from several threads at once. C drives the threads, because Sloppy's tasks don't exist yet.
+import std/time.*
+import std/env
+link "support/tz_threads.c"
+
+extern "support/tz_threads.h" {
+  fn tz_threads_failures(): i32
+}
+
+fn main() {
+  // What the threads call is `time`'s C, which a program only has if it calls it too.
+  print("${TimeZone.of("UTC").isOk()}") // expect: true
+  print("${tz_threads_failures()}") // expect: 0
+  print("${env.get("TZ") == env.get("TZ")}") // expect: true
+}

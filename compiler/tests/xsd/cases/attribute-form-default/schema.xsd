@@ -1,0 +1,10 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:forms" xmlns:f="urn:example:forms">
+  <xs:attribute name="global" type="xs:int"/>
+  <xs:element name="e">
+    <xs:complexType>
+      <xs:attribute name="plain" type="xs:int"/>
+      <xs:attribute name="forced" type="xs:int" form="qualified"/>
+      <xs:attribute ref="f:global"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

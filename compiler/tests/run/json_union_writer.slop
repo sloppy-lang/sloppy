@@ -1,0 +1,49 @@
+// A `Marshal` union's plain JSON writer is the prelude's `__writeJsonUnion`, an `inline for` over its variants that asks which one the
+// value is and hands it to `__writeJsonVariant`, or `__writeJsonNames` for a union of names. check_test.odin has the C of
+// `__writeJsonVariant<Kind.Box>` be what `boxJson`'s is, which is what the compiler wrote for that variant before, by hand, and the
+// union's be a test of the tag for each variant, with nothing made to hold the answer.
+import std/json
+
+type Kind: Marshal =
+  | Box { size: int, label: string }
+  | Count(int)
+  | Loose
+
+type Color: Marshal =
+  | Red
+  | Green
+
+type Page<T>: Marshal =
+  | Items { items: List<T>, next: string? }
+  | Last(T)
+  | Empty
+
+type Held: Marshal = { kind: Kind, color: Color, colors: List<Color> }
+
+fn boxJson(value: Kind.Box, out: __JsonOut) {
+  __jsonRaw(out, "{\"type\":\"Box\",\"size\":")
+  __writeJson(value.size, out)
+  __jsonRaw(out, ",\"label\":")
+  __writeJson(value.label, out)
+  __jsonRaw(out, "}")
+}
+
+fn main() {
+  let box = Kind.Box { size: 3, label: "a" }
+  print(json.encode(box)) // expect: {"type":"Box","size":3,"label":"a"}
+  let out = sl_json_new()
+  boxJson(box, out)
+  print(sl_json_take(out)) // expect: {"type":"Box","size":3,"label":"a"}
+  print(json.encode(Kind.Count(2))) // expect: {"type":"Count","value":2}
+  print(json.encode(Kind.Loose)) // expect: {"type":"Loose"}
+  print(json.encode(Color.Green)) // expect: "Green"
+  print(json.encode(Held { kind: Kind.Loose, color: Color.Red, colors: [Color.Green, Color.Red] })) // expect: {"kind":{"type":"Loose"},"color":"Red","colors":["Green","Red"]}
+  let page: Page<Kind> = Page.Items { items: [box], next: None }
+  print(json.encode(page)) // expect: {"type":"Items","items":[{"type":"Box","size":3,"label":"a"}],"next":null}
+  let last: Page<int> = Page.Last(4)
+  print(json.encode(last)) // expect: {"type":"Last","value":4}
+  let empty: Page<int> = Page.Empty
+  print(json.encode(empty)) // expect: {"type":"Empty"}
+  let back = json.decode<Page<Kind>>(json.encode(page)) ?? Page.Empty
+  print(if json.encode(back) == json.encode(page) { "same" } else { "different" }) // expect: same
+}

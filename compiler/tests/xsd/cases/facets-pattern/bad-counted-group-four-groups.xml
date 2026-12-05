@@ -1,0 +1,4 @@
+<!-- wrong: counted-group: four groups before the last pair, and at most three are allowed -->
+<root>
+  <counted-group>12-34-56-78-90</counted-group>
+</root>

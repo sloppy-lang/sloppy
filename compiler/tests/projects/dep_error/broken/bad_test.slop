@@ -1,0 +1,1 @@
+test "not looked at from outside" { let x: string = 1 }

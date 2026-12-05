@@ -1,0 +1,27 @@
+type Shape =
+  | Circle { radius: int }
+  | Square(int)
+  | Dot
+
+fn describe<U>(value: U): string {
+  inline for v in variantsOf<U>() {
+    if let x = v.of(value) {
+      return "${v.name}(${fields(x)})"
+    }
+  }
+  return ""
+}
+
+// What the variant holds, as each pass's `x` is a value of the variant's own type.
+fn fields<V>(value: V): string {
+  var out = ""
+  inline for i, f in fieldsOf<V>() {
+    out = "${out}${if i == 0 { "" } else { ", " }}${f.name}=${f.get(value)}"
+  }
+  return out
+}
+
+fn main() {
+  print(describe(Shape.Circle { radius: 2 })) // Circle(radius=2)
+  print(describe(Shape.Square(3))) // Square(0=3)
+}

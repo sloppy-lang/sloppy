@@ -1,0 +1,4 @@
+<!-- wrong: retries is "many", which is not an int, and a default is only for an empty element -->
+<settings>
+  <retries>many</retries>
+</settings>

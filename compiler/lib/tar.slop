@@ -1,0 +1,556 @@
+// Tar archives, read and written as a stream, so one of any size goes through in pieces.
+//
+//   import std/tar
+//
+//   let bundle = try tar.open("backup.tar.gz") // gzip is noticed and read through, and zstd in a program that imports it
+//   while let entry = try bundle.next() {
+//     if entry.name == "manifest.json" { use(try bundle.bytes()) }
+//   }
+//
+//   let count = try (try tar.open("upload.tar")).extract("uploads/42") // strict: see `sloppy doc archive`
+//
+//   let w = tar.writer()
+//   send(w.add("notes.txt", "hello".toBytes()))
+//   send(w.finish())
+//
+// A tar is its entries one after another, each a header and then its content, so reading is in order: `next` goes to the next entry, and `piece` or `bytes` read
+// the content of the one it's at. `open` reads a file, `read` takes `Bytes`, and `from` takes a function that returns the next piece, for one that's arriving.
+// `import std/archive` has the entry and error types.
+//
+// It reads ustar, pax extended headers and GNU long names, and writes ustar with a pax header for what ustar can't express: a name over 100 bytes or not ASCII, or a
+// size from 8 GiB. Every header's checksum is checked, and an archive has to end with its two empty blocks, so one that's cut short is an `archive.Invalid`
+// wherever the cut is. One in gzip or zstd is read to its end, which checks its content against its checksum, as a tar has none for content. A sparse file, in either the GNU or the pax form, is an `archive.Unsupported`. A name that isn't UTF-8 is read as Latin-1.
+//
+// Owners are never written and never read: an entry unpacks as whoever runs the program.
+
+import std/archive { EntryInfo, Failed, Failure, Invalid, Kind, Links, OverLimit, Unsupported }
+import std/binary
+import std/gzip
+import std/collections { MutMap }
+import std/fs
+
+let BLOCK = 512
+let ZEROS = Bytes("\0".repeat(512))
+let MOST_EXTENDED = 1 << 20 // the longest pax or long-name record that's read, which a name is far under
+
+// A tar being read, an entry at a time. After an `Err` it's done.
+pub mutable opaque type Reader = {
+  source: mutable fn(): Result<Bytes?, Error>,
+  maxRatio: int,
+  window: int,
+  var unzip: Unpacker?,
+  var started: bool,
+  var ended: bool, // the source has given its last
+  var done: bool, // the end of the archive has been read
+  var buffer: Bytes,
+  var at: int,
+  var name: string,
+  var left: int, // what's unread of this entry's content
+  var padding: int,
+  var index: int,
+  var packed: int,
+  var unpacked: int,
+}
+
+// The tar made up of the pieces `next` returns, where `None` is the end: for one that's arriving, such as a download. If it starts as gzip or zstd does, it's
+// decompressed as it's read, and once it has produced more than `maxRatio` times what went in, and over 1 MiB, that's an `archive.OverLimit`. `window` is the most
+// zstd may hold of it, in bytes, as `zstd.decompressor` takes it: Arch's packages need 32 MiB.
+pub fn from(next: mutable fn(): Result<Bytes?, Error>, maxRatio: int = 200, window: int = 8 << 20): Reader {
+  return Reader { source: next, maxRatio, window, unzip: None, started: false, ended: false, done: false, buffer: Bytes(""), at: 0, name: "", left: 0, padding: 0, index: 0, packed: 0, unpacked: 0 }
+}
+
+// The tar in the file at `path`, read 256 KiB at a time, as `from` reads one.
+pub fn open(path: string, maxRatio: int = 200, window: int = 8 << 20): Result<Reader, Failure> {
+  if let Err(error) = fs.size(path) { return Err(Failed { entry: None, error }) }
+  var at = 0
+  return Ok(from(() => {
+    let piece = try fs.readAt(path, at, 262144)
+    at += piece.length
+    return Ok(if piece.isEmpty() { None } else { Some(piece) })
+  }, maxRatio: maxRatio, window: window))
+}
+
+// The tar that `data` is, as `from` reads one.
+pub fn read(data: Bytes, maxRatio: int = 200, window: int = 8 << 20): Reader {
+  var given = false
+  return from(() => {
+    if given { return Ok(None) }
+    given = true
+    return Ok(Some(data))
+  }, maxRatio: maxRatio, window: window)
+}
+
+// What a compressed tar is read through, a piece at a time.
+mutable type Unpacker = { name: string, add: mutable fn(Bytes), end: mutable fn(), next: mutable fn(): Result<Bytes?, string> }
+
+fn gunzipper(first: Bytes): Unpacker {
+  let d = gzip.decompressor()
+  d.add(first)
+  return Unpacker { name: "gzip", add: piece => d.add(piece), end: () => d.end(), next: () => d.next().mapErr(why => "${why}") }
+}
+
+// zstd's, which a program has only when it imports `zstd`: see tar_zstd.slop.
+fn zstdUnpacker(first: Bytes, window: int): Unpacker? { return None }
+
+fn Reader.wrong(self, why: string): Failure {
+  self.done = true
+  return Invalid { entry: if self.name.isEmpty() { None } else { Some(self.name) }, why }
+}
+
+fn Reader.unsupported(self, what: string): Failure {
+  self.done = true
+  return Unsupported { entry: self.name, what }
+}
+
+fn Reader.raw(self): Result<Bytes?, Failure> {
+  if self.ended { return Ok(None) }
+  let source = self.source
+  let piece = source() else error {
+    self.done = true
+    return Err(Failed { entry: None, error })
+  }
+  if let given = piece {
+    self.packed += given.length
+    return Ok(Some(given))
+  }
+  self.ended = true
+  return Ok(None)
+}
+
+// The next piece of the tar itself, out of its gzip or zstd if it's in one.
+fn Reader.more(self): Result<Bytes?, Failure> {
+  if !self.started {
+    self.started = true
+    var first = Bytes("")
+    while first.length < 4 {
+      let piece = (try self.raw()) else { break }
+      first = Bytes.join([first, piece])
+    }
+    if first.length >= 2 && first.at(0) == 0x1F && first.at(1) == 0x8B {
+      self.unzip = Some(gunzipper(first))
+    } else if first.length >= 4 && first.slice(0, to: 4) == Bytes.new([0x28, 0xB5, 0x2F, 0xFD]) {
+      let u = zstdUnpacker(first, self.window) else { return Err(self.unsupported("zstd, which a program reads with `import std/zstd`")) }
+      self.unzip = Some(u)
+    } else {
+      return Ok(if first.isEmpty() { None } else { Some(first) })
+    }
+  }
+  let d = self.unzip else { return self.raw() }
+  while true {
+    let next = d.next
+    let out = next() else why { return Err(self.wrong("its ${d.name} is wrong: ${why}")) }
+    if let piece = out {
+      self.unpacked += piece.length
+      if self.unpacked > (1 << 20) && self.unpacked / self.maxRatio > self.packed {
+        self.done = true
+        return Err(OverLimit { entry: None, limit: .Ratio, max: self.maxRatio })
+      }
+      return Ok(Some(piece))
+    }
+    if self.ended { return Ok(None) }
+    if let piece = try self.raw() {
+      let add = d.add
+      add(piece)
+    } else {
+      let end = d.end
+      end()
+    }
+  }
+  return Ok(None)
+}
+
+// Whether `count` unread bytes are in the buffer now, reading more if they aren't. False if the tar ends first.
+fn Reader.need(self, count: int): Result<bool, Failure> {
+  while self.buffer.length - self.at < count {
+    let piece = (try self.more()) else { return Ok(false) }
+    self.buffer = if self.at == self.buffer.length { piece } else { Bytes.join([self.buffer.slice(self.at), piece]) }
+    self.at = 0
+  }
+  return Ok(true)
+}
+
+fn Reader.take(self, count: int): Result<Bytes, Failure> {
+  if !(try self.need(count)) { return Err(self.wrong("it's cut short")) }
+  let out = self.buffer.slice(self.at, to: self.at + count)
+  self.at += count
+  return Ok(out)
+}
+
+fn Reader.skip(self, count: int): Result<void, Failure> {
+  var left = count
+  while left > 0 {
+    if !(try self.need(1)) { return Err(self.wrong("it's cut short")) }
+    let here = self.buffer.length - self.at
+    let now = if here < left { here } else { left }
+    self.at += now
+    left -= now
+  }
+  return Ok()
+}
+
+// A header's text field: what's before its first NUL.
+fn field(block: Bytes, at: int, length: int): Bytes {
+  var end = at
+  while end < at + length && block.at(end) != 0 { end += 1 }
+  return block.slice(at, to: end)
+}
+
+// A header's number: octal digits with spaces or NULs around them, or, with the top bit of the first byte set, the rest as a binary number, as GNU tar writes
+// one too large for the digits. `None` if it's neither, or is negative.
+fn number(block: Bytes, at: int, length: int): int? {
+  if block.at(at) >= 0x80 {
+    if block.at(at) != 0x80 { return None }
+    var value = 0
+    for i in at + 1..at + length {
+      if value >= (1 << 54) { return None }
+      value = (value << 8) | block.at(i)
+    }
+    return value
+  }
+  var i = at
+  let end = at + length
+  while i < end && block.at(i) == 0x20 { i += 1 }
+  var value = 0
+  while i < end && block.at(i) >= 0x30 && block.at(i) <= 0x37 {
+    value = (value << 3) | (block.at(i) - 0x30)
+    i += 1
+  }
+  while i < end {
+    if block.at(i) != 0x20 && block.at(i) != 0 { return None }
+    i += 1
+  }
+  return value
+}
+
+// The sum a header's checksum has to equal: every byte, with the checksum's own eight counted as spaces. Old tars summed the bytes as signed, which is the second.
+fn sums(block: Bytes): (int, int) {
+  var plain = 0
+  var signed = 0
+  for i in 0..BLOCK {
+    let b = if i >= 148 && i < 156 { 0x20 } else { block.at(i) }
+    plain += b
+    signed += if b >= 0x80 { b - 256 } else { b }
+  }
+  return (plain, signed)
+}
+
+// A pax time, as `1700000000.25`, in nanoseconds.
+fn paxTime(text: string): int? {
+  let parts = text.splitOnce(".") ?? (text, "")
+  let seconds = parts[0].toInt() else { return None }
+  if !parts[1].isEmpty() && !parts[1].isDigits() { return None }
+  let digits = if parts[1].length > 9 { parts[1].slice(0, to: 9) } else { parts[1].padEnd(9, "0") }
+  let fraction = digits.toInt() else { return None }
+  if seconds < -(1 << 32) || seconds > (1 << 32) || fraction < 0 { return None }
+  return seconds * 1000000000 + (if text.startsWith("-") { -fraction } else { fraction })
+}
+
+// The records of a pax extended header that say something about an entry here: each is its own length, a space, `key=value` and a line break.
+fn Reader.pax(self, data: Bytes, into: MutMap<string, Bytes>): Result<void, Failure> {
+  var at = 0
+  while at < data.length {
+    var length = 0
+    var i = at
+    while i < data.length && data.at(i) >= 0x30 && data.at(i) <= 0x39 && length < MOST_EXTENDED {
+      length = length * 10 + data.at(i) - 0x30
+      i += 1
+    }
+    if i == at || i >= data.length || data.at(i) != 0x20 || length <= i + 1 - at || at + length > data.length || data.at(at + length - 1) != 0x0A {
+      return Err(self.wrong("a record of its extended header is wrong"))
+    }
+    let record = data.slice(i + 1, to: at + length - 1)
+    let equals = record.indexOf(Bytes("=")) else { return Err(self.wrong("a record of its extended header has no `=`")) }
+    let key = record.slice(0, to: equals).toText() else { return Err(self.wrong("a record of its extended header has a key that isn't text")) }
+    if key.startsWith("GNU.sparse.") { into.put(if key == "GNU.sparse.name" { key } else { "GNU.sparse" }, record.slice(equals + 1)) }
+    if key == "path" || key == "linkpath" || key == "size" || key == "mtime" { into.put(key, record.slice(equals + 1)) }
+    at += length
+  }
+  return Ok()
+}
+
+fn padded(size: int): int { return (size + BLOCK - 1) / BLOCK * BLOCK }
+
+// The next entry, past whatever of the one before wasn't read, or `None` at the end of the archive.
+pub fn Reader.next(self): Result<EntryInfo?, Failure> {
+  if self.done { return Ok(None) }
+  try self.skip(self.left + self.padding)
+  self.left = 0
+  self.padding = 0
+  self.name = ""
+  var longName: Bytes? = None
+  var longLink: Bytes? = None
+  let pax = MutMap.empty<string, Bytes>()
+  while true {
+    if !(try self.need(BLOCK)) { return Err(self.wrong("it ends without the two empty blocks a tar ends with, so it's cut short")) }
+    let block = try self.take(BLOCK)
+    if block == ZEROS {
+      if !(try self.need(BLOCK)) || (try self.take(BLOCK)) != ZEROS { return Err(self.wrong("it has one empty block where a tar ends with two")) }
+      // What's after the end isn't looked at, but a gzip is read to its own end, as its checksum is the only one a file's content has.
+      if self.unzip.isSome() {
+        while let _ = try self.more() {}
+      }
+      self.done = true
+      return Ok(None)
+    }
+    let header = self.index + 1
+    let stored = number(block, 148, 8) else { return Err(self.wrong("header ${header} has a checksum that isn't a number")) }
+    let found = sums(block)
+    if stored != found[0] && stored != found[1] { return Err(self.wrong("the checksum of header ${header} is wrong")) }
+    let flag = block.at(156)
+    let ustar = block.slice(257, to: 262) == Bytes("ustar")
+    var rawName = field(block, 0, 100)
+    if ustar && block.at(345) != 0 { rawName = Bytes.join([field(block, 345, 155), Bytes("/"), rawName]) }
+    self.name = archive.__entryName(rawName)
+    let size = number(block, 124, 12) else { return Err(self.wrong("header ${header} has a size that isn't one")) }
+    if flag == 0x78 || flag == 0x67 || flag == 0x4C || flag == 0x4B {
+      if size > MOST_EXTENDED { return Err(self.wrong("header ${header} is an extended header of ${size} bytes, and one over ${MOST_EXTENDED} isn't read")) }
+      let data = (try self.take(padded(size))).slice(0, to: size)
+      if flag == 0x78 { try self.pax(data, pax) }
+      if flag == 0x67 { try self.pax(data, MutMap.empty()) }
+      if flag == 0x4C { longName = Some(field(data, 0, data.length)) }
+      if flag == 0x4B { longLink = Some(field(data, 0, data.length)) }
+      self.name = ""
+      continue
+    }
+    let name = archive.__entryName(pax.get("GNU.sparse.name") ?? pax.get("path") ?? longName ?? rawName)
+    self.name = name
+    if pax.has("GNU.sparse") || pax.has("GNU.sparse.name") {
+      self.done = true
+      return Err(Unsupported { entry: name, what: "a sparse file" })
+    }
+    let target = archive.__entryName(pax.get("linkpath") ?? longLink ?? field(block, 157, 100))
+    var content = size
+    if let text = pax.get("size") {
+      let given = (text.toText() ?? "").toInt() else { return Err(self.wrong("its extended header has a size that isn't a number")) }
+      if given < 0 { return Err(self.wrong("its extended header has a size that isn't a number")) }
+      content = given
+    }
+    var modified = (number(block, 136, 12) ?? 0) * 1000000000
+    if let text = pax.get("mtime") {
+      let given = paxTime(text.toText() ?? "") else { return Err(self.wrong("its extended header has a time that isn't a number")) }
+      modified = given
+    }
+    let mode = (number(block, 100, 8) ?? 0) & 0xFFF
+    let kind = match flag {
+      0x30 | 0 | 0x37 => if name.endsWith("/") { Kind.Dir } else { .File }
+      0x31 => .HardLink
+      0x32 => .Link
+      0x33 | 0x34 | 0x36 => .Other
+      0x35 => .Dir
+      0x53 => return Err(self.unsupported("a sparse file"))
+      0x4D => return Err(self.unsupported("an archive in several volumes"))
+      _ => return Err(self.unsupported("an entry of type ${flag}"))
+    }
+    if !(kind is .File) { content = 0 }
+    self.left = content
+    self.padding = padded(content) - content
+    let entry = EntryInfo { name, kind, size: content, modified, mode, target: if kind is .Link || kind is .HardLink { Some(target) } else { None }, index: self.index }
+    self.index += 1
+    return Ok(Some(entry))
+  }
+  return Ok(None)
+}
+
+// The next piece of the content of the entry `next` returned, or `None` after the last of it.
+pub fn Reader.piece(self): Result<Bytes?, Failure> {
+  if self.left == 0 || self.done { return Ok(None) }
+  if !(try self.need(1)) { return Err(self.wrong("its content is cut short")) }
+  let here = self.buffer.length - self.at
+  let count = if here < self.left { here } else { self.left }
+  let out = self.buffer.slice(self.at, to: self.at + count)
+  self.at += count
+  self.left -= count
+  return Ok(Some(out))
+}
+
+// All that's unread of the content of the entry `next` returned. More than `maxBytes` is an `archive.OverLimit`, and none of it is read.
+pub fn Reader.bytes(self, maxBytes: int = 64 << 20): Result<Bytes, Failure> {
+  if self.left > maxBytes { return Err(OverLimit { entry: Some(self.name), limit: .Bytes, max: maxBytes }) }
+  let parts = MutList.empty<Bytes>()
+  while let piece = try self.piece() { parts.push(piece) }
+  return Ok(Bytes.join(parts.freeze()))
+}
+
+// Every entry from here to the end, without its content. More than `maxEntries` is an `archive.OverLimit`.
+pub fn Reader.list(self, maxEntries: int = 100000): Result<List<EntryInfo>, Failure> {
+  let entries = MutList.empty<EntryInfo>()
+  while let entry = try self.next() {
+    if entries.length == maxEntries { return Err(OverLimit { entry: Some(entry.name), limit: .Entries, max: maxEntries }) }
+    entries.push(entry)
+  }
+  return Ok(entries.freeze())
+}
+
+// Unpacks every entry from here to the end under `to`, which is created if it doesn't exist, and returns how many there were. It's strict about names, links
+// and what's already there, as `sloppy doc archive` says, and each rejection is one of `archive.Failure`. A tar says nothing ahead of its entries, so the limits are
+// met as they're reached, with what came before already unpacked.
+pub fn Reader.extract(self, to: string, links: Links = .Refuse, maxEntries: int = 100000, maxBytes: int = 1 << 30, maxNameLength: int = 4096): Result<int, Failure> {
+  let out = try archive.unpacker(to, links: links, maxEntries: maxEntries, maxBytes: maxBytes, maxNameLength: maxNameLength)
+  while let entry = try self.next() {
+    if !(try out.start(entry)) { continue }
+    while let piece = try self.piece() { try out.write(piece) }
+    try out.finish()
+  }
+  return Ok(out.count())
+}
+
+// A tar being written. Each call returns the next bytes of the archive, to send or append in that order, and `finish` returns the last of them. For a
+// `.tar.gz`, put each through a `gzip.Compressor`.
+//
+// A name is a path with `/` between its parts, and one that `extract` would reject panics, as does adding to a writer that's finished. `modified` is in
+// nanoseconds since 1970, written to the second, and now if it's left out. `mode` is the permission bits, as `fs.setMode` takes them.
+pub mutable opaque type Writer = { var left: int, var padding: int, var open: bool, var finished: bool }
+
+pub fn writer(): Writer { return Writer { left: 0, padding: 0, open: false, finished: false } } // a new one for each archive
+
+fn octal(value: int, digits: int): string { return value.toString(radix: 8).padStart(digits, "0") } // what's given here always fits
+
+fn put(w: binary.Writer, text: Bytes, width: int) {
+  w.bytes(text)
+  w.bytes(ZEROS.slice(0, to: width - text.length))
+}
+
+fn sumOf(data: Bytes): int {
+  var sum = 0
+  for i in 0..data.length { sum += data.at(i) }
+  return sum
+}
+
+// One header block. `name` and `link` have to fit their 100 bytes.
+fn block(name: Bytes, flag: int, size: int, seconds: int, mode: int, link: Bytes): Bytes {
+  let before = binary.writer()
+  put(before, name, 100)
+  before.text("${octal(mode & 0xFFF, 7)}\0${octal(0, 7)}\0${octal(0, 7)}\0${octal(size, 11)}\0${octal(seconds, 11)}\0")
+  let after = binary.writer()
+  after.u8(flag)
+  put(after, link, 100)
+  after.text("ustar\x0000")
+  after.bytes(ZEROS.slice(0, to: 247))
+  let first = before.finish()
+  let second = after.finish()
+  return Bytes.join([first, Bytes("${octal(sumOf(first) + sumOf(second) + 8 * 0x20, 6)}\0 "), second])
+}
+
+fn paxRecord(key: string, value: string): string {
+  let body = " ${key}=${value}\n"
+  var length = body.length + 1
+  while "${length}".length + body.length != length { length = "${length}".length + body.length }
+  return "${length}${body}"
+}
+
+// What fits a header's 100 bytes of a name that needs a pax record: its ASCII, cut short.
+fn short(name: string): Bytes {
+  let ascii = name.chars().filter(c => c.code() < 0x80 && c.code() >= 0x20).map(c => "${c}").join("")
+  return Bytes(if ascii.length > 100 { ascii.slice(0, to: 100) } else if ascii.isEmpty() { "entry" } else { ascii })
+}
+
+fn fits(text: string): bool { return text.length <= 100 && text.chars().all(c => c.code() < 0x80) }
+
+fn Writer.header(self, name: string, dir: bool, flag: int, size: int, modified: int?, mode: int, link: string): Bytes {
+  if self.finished { panic("this tar is finished, so nothing can be added to it") }
+  if self.open { panic("the entry before `${name}` was begun and hasn't been ended") }
+  let parts = archive.__safePath(name) else why { panic("`${name}` can't be an entry: ${why}") }
+  if parts.isEmpty() { panic("`${name}` can't be an entry: its name is the directory itself") }
+  if link.contains("\0") { panic("what `${name}` links to has a NUL in it") }
+  if size < 0 { panic("`${name}` can't have a negative size") }
+  let path = "${parts.join("/")}${if dir { "/" } else { "" }}"
+  let at = (modified ?? archive.__now()) / 1000000000
+  let seconds = if at < 0 || at >= (1 << 33) { 0 } else { at }
+  var records = ""
+  if !fits(path) { records = "${records}${paxRecord("path", path)}" }
+  if !fits(link) { records = "${records}${paxRecord("linkpath", link)}" }
+  if size >= (1 << 33) { records = "${records}${paxRecord("size", "${size}")}" }
+  if seconds != at { records = "${records}${paxRecord("mtime", "${at}")}" }
+  let main = block(if fits(path) { Bytes(path) } else { short(path) }, flag, if size >= (1 << 33) { 0 } else { size }, seconds, mode, if fits(link) { Bytes(link) } else { short(link) })
+  if records.isEmpty() { return main }
+  let extended = Bytes(records)
+  return Bytes.join([block(Bytes("PaxHeaders/entry"), 0x78, extended.length, seconds, 0x1A4, Bytes("")), extended, ZEROS.slice(0, to: padded(extended.length) - extended.length), main])
+}
+
+// A file named `name` holding `data`.
+pub fn Writer.add(self, name: string, data: Bytes, modified: int? = None, mode: int = 0x1A4): Bytes {
+  return Bytes.join([self.header(name, dir: false, flag: 0x30, size: data.length, modified: modified, mode: mode, link: ""), data, ZEROS.slice(0, to: padded(data.length) - data.length)])
+}
+
+// A directory, which only needs adding if it's empty or its mode or time matter, as a file's name makes the directories on the way to it.
+pub fn Writer.addDir(self, name: string, modified: int? = None, mode: int = 0x1ED): Bytes {
+  return self.header(name, dir: true, flag: 0x35, size: 0, modified: modified, mode: mode, link: "")
+}
+
+// A symbolic link at `name` to `target`, as it's written. Whoever unpacks it decides whether to make it.
+pub fn Writer.addLink(self, name: string, target: string, modified: int? = None): Bytes {
+  return self.header(name, dir: false, flag: 0x32, size: 0, modified: modified, mode: 0x1FF, link: target)
+}
+
+// Another name for the file added earlier as `target`.
+pub fn Writer.addHardLink(self, name: string, target: string, modified: int? = None): Bytes {
+  let to = archive.__safePath(target) else why { panic("`${name}` can't link to `${target}`: ${why}") }
+  return self.header(name, dir: false, flag: 0x31, size: 0, modified: modified, mode: 0x1A4, link: to.join("/"))
+}
+
+// Starts a file of `size` bytes whose content comes a piece at a time: `write` for each piece, then `end`. A tar stores the size first, so it has to be known.
+pub fn Writer.begin(self, name: string, size: int, modified: int? = None, mode: int = 0x1A4): Bytes {
+  let head = self.header(name, dir: false, flag: 0x30, size: size, modified: modified, mode: mode, link: "")
+  self.open = true
+  self.left = size
+  self.padding = padded(size) - size
+  return head
+}
+
+// The next piece of the content of the file `begin` started. Panics past the size it was begun with.
+pub fn Writer.write(self, piece: Bytes): Bytes {
+  if !self.open { panic("`write` is for the content of an entry that `begin` started") }
+  if piece.length > self.left { panic("this is more content than the size the entry was begun with") }
+  self.left -= piece.length
+  return piece
+}
+
+// Ends the file `begin` started. Panics if it got less content than the size it was begun with.
+pub fn Writer.end(self): Bytes {
+  if !self.open { panic("`end` is for an entry that `begin` started") }
+  if self.left > 0 { panic("this entry is ${self.left} bytes short of the size it was begun with") }
+  self.open = false
+  return ZEROS.slice(0, to: self.padding)
+}
+
+// A file from disk being added, a piece at a time, so it's never held whole.
+pub mutable opaque type Adding = { writer: Writer, path: string, name: string, modified: int, mode: int, size: int, var at: int, var stage: int }
+
+// Adds the file at `path` as `name`, with its time and mode, to be read as `next` is called:
+//
+//   let file = try w.addFile("data/big.bin", "/srv/big.bin")
+//   while let piece = try file.next() { send(piece) }
+//
+// Its size is taken now. If it's shorter by the time it's read, `next` is an `Err`, and the archive can't be finished.
+pub fn Writer.addFile(self, name: string, path: string): Result<Adding, Error> {
+  if !fs.isFile(path) { return Err(Error("${path} isn't a file")) }
+  let info = try fs.info(path)
+  let mode = if info.kind is .File { info.mode } else { 0x1A4 }
+  return Ok(Adding { writer: self, path, name, modified: try fs.mtime(path), mode, size: try fs.size(path), at: 0, stage: 0 })
+}
+
+// The next bytes of the archive, or `None` once the file is all in.
+pub fn Adding.next(self): Result<Bytes?, Error> {
+  if self.stage == 0 {
+    self.stage = 1
+    return Ok(Some(self.writer.begin(self.name, self.size, modified: Some(self.modified), mode: self.mode)))
+  }
+  if self.stage == 2 { return Ok(None) }
+  if self.at == self.size {
+    self.stage = 2
+    return Ok(Some(self.writer.end()))
+  }
+  let want = if self.size - self.at < 262144 { self.size - self.at } else { 262144 }
+  let piece = try fs.readAt(self.path, self.at, want)
+  if piece.length != want { return Err(Error("${self.path} got shorter while it was being added")) }
+  self.at += want
+  return Ok(Some(self.writer.write(piece)))
+}
+
+// The two empty blocks a tar ends with. Without them, a reader takes the archive for one that's cut short.
+pub fn Writer.finish(self): Bytes {
+  if self.finished { panic("this tar is finished already") }
+  if self.open { panic("the last entry was begun and hasn't been ended") }
+  self.finished = true
+  return Bytes.join([ZEROS, ZEROS])
+}

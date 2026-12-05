@@ -1,0 +1,4 @@
+<!-- wrong: date: the 29th of February in 2026, which is not a leap year -->
+<root>
+  <date>2026-02-29</date>
+</root>

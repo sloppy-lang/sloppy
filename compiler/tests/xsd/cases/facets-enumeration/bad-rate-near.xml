@@ -1,0 +1,4 @@
+<!-- wrong: rate: 1.01 is not 1.0, 2.50 or -3 -->
+<root xmlns:x="urn:example:a">
+  <rate>1.01</rate>
+</root>

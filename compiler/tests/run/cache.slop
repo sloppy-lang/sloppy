@@ -1,0 +1,168 @@
+// `import std/cache`: what a single task sees of it. Eviction order as known answers, weights, loading, failures and counts. What needs a clock, other tasks or
+// other cores is in tests/cache.
+import std/cache { Cache, CacheStats }
+import std/tasks { catchPanic }
+
+type User = { id: int, name: string }
+type Missing = { id: int }
+
+fn held(letters: Cache<string, int>, keys: List<string>): string {
+  return keys.filter(key => letters.get(key) != None).join("")
+}
+
+fn counts(s: CacheStats): string {
+  return "hits ${s.hits} misses ${s.misses} loads ${s.loads} failed ${s.loadFailures} evicted ${s.evictions} expired ${s.expired} size ${s.size} weight ${s.weight}"
+}
+
+fn main() {
+  // In the order they came in, when nothing's been used.
+  let fifo: Cache<string, int> = Cache.new("fifo", max: 3)
+  for i, key in ["a", "b", "c", "d", "e"] { fifo.put(key, i) }
+  print("fifo: ${held(fifo, ["a", "b", "c", "d", "e"])}")
+
+  // One that's been used is passed over once: `a` stays, `b` goes, and next time round `a` has had its chance.
+  let clock: Cache<string, int> = Cache.new("clock", max: 3)
+  for i, key in ["a", "b", "c"] { clock.put(key, i) }
+  print("${clock.get("a") ?? -1}")
+  clock.put("d", 3)
+  print("after d: ${["a", "b", "c", "d"].filter(key => clock.remove(key) != None).join("")}")
+
+  let second: Cache<string, int> = Cache.new("second", max: 3)
+  for i, key in ["a", "b", "c"] { second.put(key, i) }
+  let _ = second.get("a")
+  second.put("d", 3)
+  second.put("e", 4)
+  second.put("f", 5)
+  second.put("g", 6)
+  print("after g: ${["a", "b", "c", "d", "e", "f", "g"].filter(key => second.remove(key) != None).join("")}")
+
+  // When everything's been used, the oldest goes, not the one coming in.
+  let all: Cache<string, int> = Cache.new("all", max: 2)
+  all.put("a", 0)
+  all.put("b", 1)
+  let _ = all.get("a")
+  let _ = all.get("b")
+  all.put("c", 2)
+  print("all used: ${["a", "b", "c"].filter(key => all.remove(key) != None).join("")}")
+
+  // Putting again replaces the value where it stands, and counts once.
+  let again: Cache<string, int> = Cache.new("again", max: 2)
+  again.put("a", 1)
+  again.put("b", 2)
+  for n in 0..1000 { again.put("a", n) }
+  print("again: ${again.get("a") ?? -1} ${again.get("b") ?? -1} ${counts(again.stats())}")
+  again.put("c", 3)
+  print("again: ${["a", "b", "c"].filter(key => again.remove(key) != None).join("")} ${again.remove("a") ?? -1}")
+  again.put("x", 1)
+  again.put("y", 2)
+  again.clear()
+  print("cleared: ${counts(again.stats())}")
+  again.put("z", 26)
+  print("and used again: ${again.get("z") ?? -1}")
+
+  // By weight: at most 10 letters in all.
+  let words: Cache<int, string> = Cache.new("words", max: 10, weigh: (_, word) => word.length)
+  words.put(1, "four")
+  words.put(2, "five5")
+  print("words: ${words.stats().size} weighing ${words.stats().weight}")
+  words.put(3, "xy")
+  print("words: ${[1, 2, 3].filter(key => words.get(key) != None)} weighing ${words.stats().weight}")
+  words.put(3, "sevenly")
+  print("words: ${[1, 2, 3].filter(key => words.get(key) != None)} weighing ${words.stats().weight}")
+  // One that could never fit isn't kept, and takes nothing else with it. Nor does it leave what it replaced.
+  words.put(4, "far too long for it")
+  print("words: ${[1, 2, 3, 4].filter(key => words.get(key) != None)} weighing ${words.stats().weight}")
+  words.put(3, "also far too long")
+  print("words: ${[1, 2, 3, 4].filter(key => words.get(key) != None)} weighing ${words.stats().weight} evicted ${words.stats().evictions}")
+  words.put(5, "")
+  print("words: nothing weighs ${words.stats().weight}, and is there: ${words.get(5) == Some("")}")
+
+  // Loading: once, then from the cache. The value that comes back is the one that went in.
+  let users: Cache<int, User, Missing> = Cache.new("users", max: 100)
+  var asked = 0
+  let find = (id: int): Result<User, Missing> => {
+    asked += 1
+    if id < 0 { return Err(Missing { id }) }
+    return Ok(User { id, name: "user ${id}" })
+  }
+  for _ in 0..3 {
+    match users.getOrLoad(7, () => find(7)) {
+      Ok(user) => print("${user.name}, asked ${asked}")
+      Err(e) => print("missing ${e.id}")
+    }
+  }
+  // A failure isn't kept, so it's asked again.
+  for _ in 0..2 {
+    match users.getOrLoad(-1, () => find(-1)) {
+      Ok(user) => print(user.name)
+      Err(e) => print("missing ${e.id}, asked ${asked}")
+    }
+  }
+  print(users.getOrCompute(8, () => User { id: 8, name: "made" }).name)
+  print(users.getOrCompute(8, () => User { id: 8, name: "made again" }).name)
+  print("users: ${counts(users.stats())}")
+
+  // Unless it's remembered: then it comes back without asking.
+  let flaky: Cache<int, User, Missing> = Cache.new("flaky", max: 100, rememberFailures: Duration.seconds(30))
+  asked = 0
+  for _ in 0..3 {
+    if let Err(e) = flaky.getOrLoad(-2, () => find(-2)) { print("missing ${e.id}, asked ${asked}") }
+  }
+  print("a remembered failure isn't a value: ${flaky.get(-2) == None}, ${flaky.remove(-2) == None}")
+  if let Ok(user) = flaky.getOrLoad(-2, () => find(2)) { print("and once it's gone: ${user.name}") }
+  // Something that can't fail has no use for a remembered failure, and puts what it makes in its place: a miss and a load.
+  if let Err(e) = flaky.getOrLoad(-5, () => find(-5)) { print("missing ${e.id}") }
+  print(flaky.getOrCompute(-5, () => User { id: 5, name: "made in its place" }).name)
+  if let Ok(user) = flaky.getOrLoad(-5, () => find(-5)) { print("and it stays: ${user.name}, asked ${asked}") }
+  print("flaky: ${counts(flaky.stats())}")
+
+  // What's wrong with how one is made says so.
+  print(debug(catchPanic(() => {
+    let none: Cache<int, int> = Cache.new("none", max: 0)
+    none.put(1, 1)
+  }).isErr()))
+  print(debug(catchPanic(() => {
+    let never: Cache<int, int> = Cache.new("never", max: 1, ttl: Duration.seconds(0))
+    never.put(1, 1)
+  }).isErr()))
+  print(debug(catchPanic(() => {
+    let lighter: Cache<int, int> = Cache.new("lighter", max: 1, weigh: (_, _) => -1)
+    lighter.put(1, 1)
+  }).isErr()))
+}
+
+// expect: fifo: cde
+// expect: 0
+// expect: after d: acd
+// expect: after g: efg
+// expect: all used: bc
+// expect: again: 999 2 hits 2 misses 0 loads 0 failed 0 evicted 0 expired 0 size 2 weight 2
+// expect: again: bc -1
+// expect: cleared: hits 2 misses 0 loads 0 failed 0 evicted 1 expired 0 size 0 weight 0
+// expect: and used again: 26
+// expect: words: 2 weighing 9
+// expect: words: [2, 3] weighing 7
+// expect: words: [3] weighing 7
+// expect: words: [3] weighing 7
+// expect: words: [] weighing 0 evicted 4
+// expect: words: nothing weighs 0, and is there: true
+// expect: user 7, asked 1
+// expect: user 7, asked 1
+// expect: user 7, asked 1
+// expect: missing -1, asked 2
+// expect: missing -1, asked 3
+// expect: made
+// expect: made
+// expect: users: hits 3 misses 4 loads 4 failed 2 evicted 0 expired 0 size 2 weight 2
+// expect: missing -2, asked 1
+// expect: missing -2, asked 1
+// expect: missing -2, asked 1
+// expect: a remembered failure isn't a value: true, true
+// expect: and once it's gone: user 2
+// expect: missing -5
+// expect: made in its place
+// expect: and it stays: made in its place, asked 3
+// expect: flaky: hits 3 misses 5 loads 4 failed 2 evicted 0 expired 0 size 2 weight 2
+// expect: true
+// expect: true
+// expect: true

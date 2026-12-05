@@ -1,0 +1,23 @@
+import std/sql { DbError }
+
+pub schema Shop sqlite {
+  create table orders (id integer primary key, customer text not null);
+  create table notes (id integer primary key, body text not null);
+  create table docs (id integer primary key, body text not null);
+}
+
+schema Hidden sqlite {
+  create table secrets (id integer primary key);
+}
+
+pub type OrderId(int)
+column orders.id in Shop: OrderId
+
+type NoteId(int)
+column notes.id in Shop: NoteId
+
+// Nothing here writes it, so only decoding is asked here, and encoding is asked where another package writes it.
+pub type Hooked = { name: string, run: fn(): void }
+column docs.body in Shop: Hooked // error `Hooked`: column docs.body: `run` is a function, so `Hooked` can't be decoded
+
+pub fn hidden(): Result<Hidden, DbError> { return Hidden.open(":memory:") }

@@ -1,0 +1,12 @@
+<!-- wrong: two entries have the id 7, the second written +07 -->
+<ledger xmlns="urn:example:ledger">
+  <accounts>
+    <account currency="NOK"><number>1920</number></account>
+  </accounts>
+  <entry id="7">
+    <line account="1920" currency="NOK"/>
+  </entry>
+  <entry id="+07">
+    <line account="1920" currency="NOK"/>
+  </entry>
+</ledger>

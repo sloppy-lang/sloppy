@@ -1,0 +1,37 @@
+type Book = { title: string, year: int, lent: bool }
+
+fn table<T>(rows: List<T>) {
+  var head = ""
+  inline for f in fieldsOf<T>() {
+    head = "${head}${f.name.padEnd(10, " ")}"
+  }
+  print(head.trimEnd())
+  for row in rows {
+    var line = ""
+    inline for f in fieldsOf<T>() {
+      line = "${line}${"${f.get(row)}".padEnd(10, " ")}"
+    }
+    print(line.trimEnd())
+  }
+}
+
+fn changed<T>(before: T, after: T): List<string> {
+  let found: MutList<string> = MutList.empty()
+  inline for f in fieldsOf<T>() {
+    if f.get(before) != f.get(after) {
+      found.push("${f.name}: ${f.get(before)} to ${f.get(after)}")
+    }
+  }
+  return found.freeze()
+}
+
+fn main() {
+  let emma = Book { title: "Emma", year: 1815, lent: false }
+  let dune = Book { title: "Dune", year: 1965, lent: true }
+  table([emma, dune])
+
+  print("")
+  for line in changed(emma, emma with { year: 1816, lent: true }) {
+    print(line)
+  }
+}

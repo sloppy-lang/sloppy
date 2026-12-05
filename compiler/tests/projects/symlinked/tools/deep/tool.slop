@@ -1,0 +1,4 @@
+// Further down the project than a package, and the root is found all the same.
+import real
+
+fn main() { print("${real.make().n}") }

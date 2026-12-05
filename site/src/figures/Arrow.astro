@@ -1,0 +1,21 @@
+---
+// An arrow through `points`, in straight lines. `kind` is "go" (solid: goes to, or causes), "wait" (dashed: waits for) or "no"
+// (dashed, in the colour for mistakes, ending in a cross: refused, or fails).
+import { cross, head, shortened, through, type Point } from "./draw";
+
+const { points, kind = "go" } = Astro.props as { points: Point[]; kind?: "go" | "wait" | "no" };
+---
+
+{
+  kind === "no" ? (
+    <g class="arrow no">
+      <path d={through(shortened(points, 6))} />
+      <path class="cross" d={cross(points)} />
+    </g>
+  ) : (
+    <g class={`arrow ${kind}`}>
+      <path d={through(shortened(points, 6))} />
+      <path class="head" d={head(points)} />
+    </g>
+  )
+}

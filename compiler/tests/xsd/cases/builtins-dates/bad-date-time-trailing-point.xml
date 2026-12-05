@@ -1,0 +1,4 @@
+<!-- wrong: date-time: a point with no fraction after it -->
+<root>
+  <date-time>2026-03-14T09:30:00.</date-time>
+</root>

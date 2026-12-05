@@ -1,0 +1,14 @@
+import std/csv
+import std/fs
+
+type Person: Marshal = { name: string, age: int, email: string? }
+
+fn main(): Result<void> {
+  let text = try fs.readText("people.csv")
+  for row in try csv.parse(text).context("people.csv") { print(row.join(" | ")) }
+
+  let people = try csv.decode<Person>(text).context("people.csv")
+  let adults = people.filter(p => p.age >= 18)
+  try fs.writeText("adults.csv", csv.encode(adults))
+  return fs.writeText("names.tsv", csv.write(adults.map(p => [p.name, p.email ?? ""]), separator: '\t'))
+}

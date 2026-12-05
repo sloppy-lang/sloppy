@@ -1,0 +1,73 @@
+// What `import std/crypto` does with OpenSSL, against what's published: RFC 8032's Ed25519 examples, RFC 6979's P-256 ones, the AES-256 cases of the GCM
+// specification (McGrew and Viega, test cases 13 to 16), and Argon2id hashes from the reference implementation's own `argon2` tool. RFC 9106's Argon2id example
+// needs a secret and associated data, which `verifyPassword` has no way to take.
+import std/crypto
+import std/format { Redacted }
+
+fn h(text: string): Bytes { return Bytes.fromHex(text).expect("the hex here is right") }
+
+fn filled(byte: int, count: int): Bytes {
+  let out = MutList.empty<int>()
+  for _ in 0..count { out.push(byte) }
+  return Bytes.new(out.freeze())
+}
+
+fn said<T>(result: Result<T, crypto.Failure>): string {
+  return match result {
+    Ok(_) => "ok"
+    Err(why) => "${why}"
+  }
+}
+
+// A seed, its public key, a message and its signature, from RFC 8032 7.1. The signature is the same every time, so signing gives it back.
+fn ed25519(seed: string, public: string, message: string, signature: string): string {
+  let key = crypto.ed25519PrivateKey(h(seed)).expect("a seed is 32 bytes")
+  let given = crypto.ed25519PublicKey(h(public)).expect("a public key is 32 bytes")
+  let signed = crypto.sign(.Ed25519, key, h(message)).expect("it's an Ed25519 key")
+  return "${key.publicKey() == given} ${signed.toHex() == signature} ${said(crypto.verify(.Ed25519, given, h(message), h(signature)))}"
+}
+
+// With one bit changed, in the message, then in each half of the signature.
+fn flipped(bytes: Bytes, at: int): Bytes { return Bytes.join([bytes.slice(0, to: at), Bytes.new([bytes.at(at) ^ 1]), bytes.slice(at + 1)]) }
+
+fn main() {
+  print(ed25519("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "", "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b")) // expect: true true ok
+  print(ed25519("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "72", "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00")) // expect: true true ok
+  print(ed25519("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7", "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025", "af82", "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a")) // expect: true true ok
+  let edKey = crypto.ed25519PublicKey(h("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c")).expect("it's 32 bytes")
+  let edSignature = h("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00")
+  print("${said(crypto.verify(.Ed25519, edKey, h("73"), edSignature))} | ${said(crypto.verify(.Ed25519, edKey, h("72"), flipped(edSignature, 3)))} | ${said(crypto.verify(.Ed25519, edKey, h("72"), flipped(edSignature, 40)))}") // expect: the signature doesn't match | the signature doesn't match | the signature doesn't match
+
+  // RFC 6979 A.2.5: P-256 with SHA-256, over "sample" and "test". As `R || S`.
+  let p256 = crypto.p256PublicKey(h("60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6"), h("7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299")).expect("it's on the curve")
+  let sample = h("efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8")
+  let test = h("f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083")
+  print("${said(crypto.verify(.ES256, p256, "sample", sample))} ${said(crypto.verify(.ES256, p256, "test", test))}") // expect: ok ok
+  print("${said(crypto.verify(.ES256, p256, "test", sample))} | ${said(crypto.verify(.ES256, p256, "sample", flipped(sample, 0)))} | ${said(crypto.verify(.ES256, p256, "sample", flipped(sample, 63)))}") // expect: the signature doesn't match | the signature doesn't match | the signature doesn't match
+  // What ECDSA can't have: zeros, and R or S of all ones, past the curve's order.
+  print("${said(crypto.verify(.ES256, p256, "sample", filled(0, 64)))} | ${said(crypto.verify(.ES256, p256, "sample", Bytes.join([sample.slice(0, to: 32), filled(255, 32)])))}") // expect: the signature doesn't match | the signature doesn't match
+  // The same point moved off the curve.
+  print(said(crypto.p256PublicKey(h("60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6"), h("7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462298")))) // expect: this isn't a key that can be used: this isn't a point on P-256, as 32 bytes for each of `x` and `y`
+
+  // The GCM specification's AES-256 cases, sealed as `seal` makes them: the nonce, the ciphertext and the tag.
+  let zeros = crypto.aesKey(filled(0, 32)).expect("it's 32 bytes")
+  print(said(zeros.open(h("000000000000000000000000530f8afbc74536b9a963b4f1c4cb738b")))) // expect: ok
+  print(zeros.open(h("000000000000000000000000cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919")).expect("case 14").toHex()) // expect: 00000000000000000000000000000000
+  let key = crypto.aesKey(h("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")).expect("it's 32 bytes")
+  let case15 = h("cafebabefacedbaddecaf888522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662898015adb094dac5d93471bdec1a502270e3cc6c")
+  print(key.open(case15).expect("case 15").toHex()) // expect: d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b391aafd255
+  let case16 = h("cafebabefacedbaddecaf888522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b")
+  let associated = h("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+  print(key.open(case16, associated: associated).expect("case 16").toHex()) // expect: d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39
+  // Each with a bit changed, in the nonce, the ciphertext, the tag and the associated data, cut short, or with nothing but the nonce, or with the other key.
+  print([said(key.open(flipped(case16, 0), associated: associated)), said(key.open(flipped(case16, 20), associated: associated)), said(key.open(flipped(case16, case16.length - 1), associated: associated)), said(key.open(case16, associated: flipped(associated, 5))), said(key.open(case16)), said(key.open(case16.slice(0, to: case16.length - 1), associated: associated)), said(key.open(case16.slice(0, to: 12), associated: associated)), said(key.open(Bytes.new([]))), said(zeros.open(case15))].join(" | ")) // expect: this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data | this can't be opened: it was changed, cut short, or sealed with another key or other associated data
+
+  // From the reference implementation's `argon2` tool: its own test's example, four lanes, and OWASP's settings with a password that isn't ASCII.
+  let reference = "$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc"
+  let lanes = "$argon2id$v=19$m=64,t=3,p=4$c2FsdHNhbHRzYWx0c2FsdA$J6rOp0uRPYZ0wNbYYDsezB06q/di10m/0dw24OZUhC0"
+  let owasp = "$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHRzb21lc2FsdA$iwYEG+mmUZ1om/HZ4aJudXdowLuotmECmQ4aBJGZ1/U"
+  print("${crypto.verifyPassword("password", reference) == Ok(true)} ${crypto.verifyPassword("correct horse", lanes) == Ok(true)} ${crypto.verifyPassword(Redacted.new("pässwörd"), owasp) == Ok(true)}") // expect: true true true
+  print("${crypto.verifyPassword("Password", reference) == Ok(false)} ${crypto.verifyPassword("correct horse ", lanes) == Ok(false)} ${crypto.verifyPassword("passwörd", owasp) == Ok(false)}") // expect: true true true
+  // The first two are below OWASP's settings: the first's salt is 8 bytes, and the second has too little memory.
+  print("${crypto.needsRehash(reference)} ${crypto.needsRehash(lanes)} ${crypto.needsRehash(owasp)}") // expect: true true false
+}

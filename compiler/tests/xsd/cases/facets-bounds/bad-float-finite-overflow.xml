@@ -1,0 +1,4 @@
+<!-- wrong: float-finite: 1e39 is beyond what a float holds, so its value is INF -->
+<root>
+  <float-finite>1e39</float-finite>
+</root>

@@ -1,0 +1,41 @@
+// What's wrong with how a record is made a field at a time, said where it's written, whatever type it's made for.
+type Address = { street: string, city: string }
+
+fn ofVariants<T>(): T {
+  return T { inline for v in variantsOf<T>() { v: 1 } } // error: an `inline for` where a value goes is over a type's fields
+}
+
+fn ofAnother<T, U>(): T {
+  return T { inline for f in fieldsOf<U>() { f: "" } } // error: this makes a `T` from the fields of `U`
+}
+
+fn otherName<T>(): Result<T> {
+  return T { inline for f in fieldsOf<T>() { g: "" } } // error `g`: each pass gives the field it's about, which is `f`
+}
+
+fn kept<T>(): int {
+  let parts = (inline for f in fieldsOf<T>() { f.name })
+  let all = parts // error: `parts` holds a value for each field, so it isn't one value to pass or return
+  var n = all.length
+  inline for i, f in fieldsOf<T>() { n += parts[i].length + f.name.length }
+  return n + parts[0].length // error: `parts` holds a value for each field, and which one is said by an `inline for`'s position
+}
+
+fn unnamed<T>(): string {
+  return (inline for f in fieldsOf<T>() { f.name }) // error: a value for each field has to be given a name, as it isn't one value
+}
+
+fn changing<T>(): int {
+  var parts: string = (inline for f in fieldsOf<T>() { f.name }) // error: a value for each field is kept as it is: a plain `let` or `var`, with no type and no `else`
+  var n = 0
+  inline for i, f in fieldsOf<T>() { n += parts[i].length + f.name.length }
+  return n
+}
+
+fn main() {
+  let a: Result<Address> = otherName()
+  print("${kept<Address>()} ${debug(a)} ${unnamed<Address>()} ${changing<Address>()}")
+  let b: Address = ofVariants()
+  let c: Address = ofAnother<Address, Address>()
+  print("${debug(b)} ${debug(c)}")
+}

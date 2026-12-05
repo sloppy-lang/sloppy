@@ -1,0 +1,4 @@
+<!-- wrong: hex: four bytes where exactly two are needed -->
+<root>
+  <hex>0AFF0102</hex>
+</root>

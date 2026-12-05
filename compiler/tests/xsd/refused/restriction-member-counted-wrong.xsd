@@ -1,0 +1,20 @@
+<!-- Refused: A restriction has an element of a substitution group where its base type has the group's head. XML Schema 1.0 counts the head as a choice of members each there once, so a member that can be left out is not a restriction. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="head" type="xs:string"/>
+  <xs:element name="member" type="xs:string" substitutionGroup="head"/>
+  <xs:complexType name="Base">
+    <xs:sequence>
+      <xs:element ref="head" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="Derived">
+    <xs:complexContent>
+      <xs:restriction base="Base">
+        <xs:sequence>
+          <xs:element ref="member" minOccurs="0"/>
+        </xs:sequence>
+      </xs:restriction>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:element name="root" type="Derived"/>
+</xs:schema>

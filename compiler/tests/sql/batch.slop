@@ -1,0 +1,106 @@
+import std/sql { Db, DbError, UniqueViolation, NotNullViolation }
+import std/env
+
+// Writing many rows at once, and what `returning` and `on conflict` do to a statement's type.
+schema {
+  create table items (id serial primary key, sku text unique not null, qty int not null);
+}
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists items }
+  try db.sql { create table items (id serial primary key, sku text unique not null, qty int not null) }
+  return Ok()
+}
+
+// The lists could differ in length, which pads with NULLs, so a NOT NULL column can fail here. That's in the type.
+fn insertMany(db: Db, skus: List<string>, qtys: List<i32>): Result<List<i32>, UniqueViolation | NotNullViolation | DbError> {
+  return db.sql {
+    insert into items (sku, qty)
+    select * from unnest(${skus}::text[], ${qtys}::int[])
+    returning id
+  }
+}
+
+// A conflict on the only unique key is handled, so it isn't an error any more, and only the row count comes back.
+fn upsertMany(db: Db, skus: List<string>, qtys: List<i32>): Result<int, NotNullViolation | DbError> {
+  return db.sql {
+    insert into items (sku, qty)
+    select * from unnest(${skus}::text[], ${qtys}::int[])
+    on conflict (sku) do update set qty = excluded.qty
+  }
+}
+
+fn updateMany(db: Db, skus: List<string>, qtys: List<i32>): Result<int, DbError> {
+  return db.sql {
+    update items set qty = coalesce(t.q, 0)
+    from unnest(${skus}::text[], ${qtys}::int[]) as t(s, q)
+    where items.sku = t.s
+  }
+}
+
+fn deleteMany(db: Db, skus: List<string>): Result<int, DbError> {
+  return db.sql { delete from items where sku = any(${skus}) }
+}
+
+// Inserting one row with `returning` is the value itself, and `do nothing` means there might not be one.
+fn insertOne(db: Db, sku: string): Result<i32, UniqueViolation | DbError> {
+  return db.sql { insert into items (sku, qty) values (${sku}, 1) returning id }
+}
+
+fn insertIfNew(db: Db, sku: string): Result<i32?, DbError> {
+  return db.sql { insert into items (sku, qty) values (${sku}, 1) on conflict do nothing returning id }
+}
+
+fn run(db: Db) {
+  match reset(db) { Ok(_) => {} Err(e) => panic(e.message) }
+
+  match insertMany(db, ["a", "b", "c"], [i32(1), i32(2), i32(3)]) {
+    Ok(ids) => print("${ids.length} ids") // expect: 3 ids
+    Err(_) => panic("insertMany")
+  }
+  // Nothing is half done: the second row of a batch conflicts, and neither goes in.
+  match insertMany(db, ["d", "a"], [i32(4), i32(5)]) {
+    Ok(_) => panic("should have conflicted")
+    Err(UniqueViolation { constraint, .. }) => print("conflict on ${constraint}") // expect: conflict on items_sku_key
+    Err(_) => panic("the wrong error")
+  }
+  // Lists of different lengths pad with NULL, which the type warned about.
+  match insertMany(db, ["e", "f"], [i32(6)]) {
+    Ok(_) => panic("should have failed")
+    Err(NotNullViolation { message: _ }) => print("a NULL was refused") // expect: a NULL was refused
+    Err(_) => panic("the wrong error")
+  }
+  match upsertMany(db, ["a", "z"], [i32(10), i32(26)]) {
+    Ok(n) => print("upserted ${n}") // expect: upserted 2
+    Err(_) => panic("upsertMany")
+  }
+  match updateMany(db, ["b", "c", "missing"], [i32(20), i32(30), i32(99)]) {
+    Ok(n) => print("updated ${n}") // expect: updated 2
+    Err(e) => panic(e.message)
+  }
+  match insertIfNew(db, "new") {
+    Ok(id) => print("new row: ${id != None}") // expect: new row: true
+    Err(e) => panic(e.message)
+  }
+  match insertIfNew(db, "new") {
+    Ok(id) => print("again: ${id != None}") // expect: again: false
+    Err(e) => panic(e.message)
+  }
+  match insertOne(db, "new") {
+    Ok(_) => panic("should have conflicted")
+    Err(UniqueViolation { constraint: _, .. }) => print("insertOne conflicts") // expect: insertOne conflicts
+    Err(_) => panic("the wrong error")
+  }
+  match deleteMany(db, ["a", "z", "new", "b", "c"]) {
+    Ok(n) => print("deleted ${n}") // expect: deleted 5
+    Err(e) => panic(e.message)
+  }
+}
+
+fn main() {
+  let db = match Db.connect(env.get("DATABASE_URL") ?? "") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  run(db)
+}

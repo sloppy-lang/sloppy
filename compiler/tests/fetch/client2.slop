@@ -1,0 +1,1544 @@
+// What `tests/fetch/test.sh` runs against `hostile2.c`, which speaks HTTP/2 and is wrong on purpose. It's one program, so that what's leaked, kept open or left unfinished by
+// any of this shows at the end of it.
+//
+//   client2 all GOOD FEW NOACK NOSETTINGS SILENT HTTP1 WIDE NONE STALLFIRST BOTH DIRECTORY
+import std/fetch
+import std/format
+import std/json
+import std/resilience { withTimeout }
+import std/time { Duration, Now }
+import std/collections { Map }
+import std/tasks { Cancel }
+import std/fs
+import std/uuid { Uuid }
+import std/env
+
+mutable type Tally = { var failed: int, var passed: int }
+
+fn Tally.check(self, what: string, good: bool, shown: string = "") {
+  if good {
+    self.passed += 1
+  } else {
+    self.failed += 1
+    print("FAILED fetch over HTTP/2: ${what}${if shown.isEmpty() { "" } else { ": ${shown}" }}")
+  }
+}
+
+fn Tally.same(self, what: string, got: string, wanted: string) {
+  self.check(what, got == wanted, shown: "wanted `${wanted}`, and got `${got}`")
+}
+
+type Places = {
+  good: string,
+  goodPort: string,
+  few: string,
+  noAck: string,
+  noSettings: string,
+  silent: string,
+  http1: string, // a server over TLS that only has HTTP/1.1
+  wide: string,
+  none: string,
+  stallFirst: string,
+  both: string,
+  ca: fetch.Trust,
+}
+
+fn kindOfFailure(e: fetch.Failure): string {
+  return match e {
+    _: fetch.BadRequest => "BadRequest"
+    _: fetch.Dns => "Dns"
+    _: fetch.Refused => "Refused"
+    _: fetch.Unreachable => "Unreachable"
+    t: fetch.TimedOut => if t.stage is .Connecting { "Timeout connecting" } else { "Timeout exchanging" }
+    _: fetch.TlsFailed => "TlsFailed"
+    _: fetch.BrokenResponse => "BrokenResponse"
+    big: fetch.TooLarge => "TooLarge ${big.limit}"
+    closed: fetch.Closed => if closed.responded { "Closed responded" } else { "Closed" }
+    _: format.Problems => "Problems"
+  }
+}
+
+fn kindOf(result: Result<fetch.Response, fetch.Failure>): string {
+  return match result {
+    Ok(res) => "${res.status} ${res.text()}"
+    Err(e) => kindOfFailure(e)
+  }
+}
+
+fn body(result: Result<fetch.Response, fetch.Failure>): string {
+  return if let Ok(res) = result { res.text() } else { "" }
+}
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+fn openFds(): int { return (fs.list("/proc/self/fd") ?? []).length }
+
+// Which of the server's connections a request went on, which it numbers as they arrive.
+fn connOf(client: fetch.Client, base: string): string {
+  let said = body(client.get("${base}/where"))
+  return if let (conn, _) = said.splitOnce(" ") { conn } else { "none: ${said}" }
+}
+
+// What the server has counted since it was last asked.
+fn counts(client: fetch.Client, at: Places): Map<string, string> {
+  var found: Map<string, string> = Map.empty()
+  for part in body(client.get("${at.good}/counts")).split(" ") {
+    if let (name, value) = part.splitOnce("=") { found = found.put(name, value) }
+  }
+  return found
+}
+
+fn counted(client: fetch.Client, at: Places, name: string): string { return counts(client, at).get(name) ?? "" }
+
+type Posted: Marshal = { name: string }
+
+fn basics(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca)
+  let first = client.get("${at.good}/ok")
+  t.same("a GET", kindOf(first), "200 hi")
+  t.same("says what it came over", if let Ok(res) = first { res.protocol } else { "" }, "HTTP/2")
+  t.check("a `debug()` of it says so too, and nothing of its headers", debug(first).contains("HTTP/2") && !debug(first).contains("content-length"), shown: debug(first))
+
+  let seen = body(client.get("${at.good}/echo-head?x=1", headers: [("X-Mine", "here"), ("Authorization", "Bearer abc")]))
+  let lines = seen.split("\n")
+  t.same("the method", lines[0], ":method: GET")
+  t.same("the scheme", lines[1], ":scheme: https")
+  t.same("where it's for", lines[2], ":authority: localhost:${at.goodPort}")
+  t.same("the path, with what it asks", lines[3], ":path: /echo-head?x=1")
+  t.check("a header's name goes in lower case", lines.contains("x-mine: here"), shown: seen)
+  t.check("a secret still goes", lines.contains("authorization: Bearer abc"), shown: seen)
+  t.check("the defaults go", lines.contains("user-agent: sloppy") && lines.contains("accept: */*"), shown: seen)
+  t.check("nothing about an HTTP/1.1 connection goes", !seen.contains("\nhost:") && !seen.contains("connection") && !seen.contains("content-length"), shown: seen)
+  let named = body(client.get("${at.good}/echo-head", headers: [("Host", "other.example")]))
+  t.check("a `Host` is where it says it's for", named.contains(":authority: other.example\n") && !named.contains("host:"), shown: named)
+  let posted = body(client.post("${at.good}/echo-head", json: Posted { name: "Ada" }))
+  t.check("a POST says what it's sending", posted.contains(":method: POST\n") && posted.contains("content-type: application/json\n") && posted.contains("content-length: 14\n"), shown: posted)
+  let empty = body(client.send("POST", "${at.good}/echo-head"))
+  t.check("a POST of nothing says that too", empty.contains("content-length: 0\n"), shown: empty)
+
+  let wide = body(client.get("${at.good}/head-size", headers: [("X-Wide", "y".repeat(40000))]))
+  t.check("a head bigger than a frame goes in several", (wide.toInt() ?? 0) > 40000 && (wide.toInt() ?? 0) < 40200, shown: "the server counted `${wide}`")
+  t.same("a body bigger than any window goes up",kindOf(client.send("POST", "${at.good}/echo-size", body: "x".repeat(300000))), "200 300000")
+  let path = "/tmp/sloppy-fetch-upload-${Uuid.v7()}"
+  let _ = fs.writeText(path, "z".repeat(200000))
+  let without = body(client.upload("${at.good}/echo-size", [fetch.formField("a", "1"), fetch.formBytes("f", "".toBytes(), "f"), fetch.formField("b", "2")])).toInt() ?? 0
+  let whole = body(client.upload("${at.good}/echo-size", [fetch.formField("a", "1"), fetch.formFile("f", path, filename: Some("f")), fetch.formField("b", "2")])).toInt() ?? -1
+  t.same("a form with a file read from its path goes up, a frame at a time", "${whole - without}", "200000")
+  let said = body(client.upload("${at.good}/echo-head", [fetch.formFile("f", path)]))
+  t.check("and says what it is and how long", said.contains("content-type: multipart/form-data; boundary=sloppy-") && said.contains("content-length: 200"), shown: said)
+  let _ = fs.remove(path)
+  t.same("and one comes down", "${body(client.get("${at.good}/length-n/1000000")).length}", "1000000")
+  t.same("a body with no length", "${body(client.get("${at.good}/no-length-n/5000")).length}", "5000")
+  let head = client.head("${at.good}/head")
+  t.same("a HEAD has no body", kindOf(head), "200 ")
+  t.same("and has its headers", if let Ok(res) = head { res.header("Content-Length") ?? "" } else { "" }, "5")
+  t.same("a HEAD that's answered with a body", kindOf(client.head("${at.good}/head-with-body")), "BrokenResponse")
+  t.same("a 204 that's answered with a body", kindOf(client.get("${at.good}/no-content-body")), "BrokenResponse")
+  t.same("trailers are read and dropped", kindOf(client.get("${at.good}/trailers")), "200 body")
+  t.same("interim responses are passed over", kindOf(client.get("${at.good}/interim")), "200 ok")
+  t.same("padding and a priority are taken off", kindOf(client.get("${at.good}/padded")), "200 data")
+  let continued = client.get("${at.good}/continued")
+  t.same("a head in four frames, one of them empty", kindOf(continued), "200 ok")
+  t.same("has all its headers", if let Ok(res) = continued { "${res.header("x-one") ?? ""}${res.header("X-Two") ?? ""}" } else { "" }, "12")
+  t.same("PRIORITY and frames nobody knows are ignored", kindOf(client.get("${at.good}/ignored-frames")), "200 ok")
+  t.same("a PING is answered", kindOf(client.get("${at.good}/ping")), "200 acked")
+  let cookies = client.get("${at.good}/two-cookies")
+  t.same("two headers of one name are both there", if let Ok(res) = cookies { res.headers().filter(h => h[0] == "set-cookie").map(h => h[1]).join(",") } else { "" }, "a=1,b=2")
+  t.same("a 404 is a response", kindOf(client.get("${at.good}/nothing-here")), "404 ")
+  t.same("a server's early answer is the answer", kindOf(client.send("POST", "${at.good}/early-answer", body: "x".repeat(500000))), "413 no")
+
+  let one = body(client.get("${at.good}/where"))
+  let two = body(client.get("${at.good}/where"))
+  t.check("one request after another uses one connection", one.splitOnce(" ")?.[0] == two.splitOnce(" ")?.[0] && one != two, shown: "${one}, then ${two}")
+
+  t.same("a server with only HTTP/1.1 is spoken to in that", if let Ok(res) = client.get("${at.http1}/ok") { "${res.status} ${res.protocol}" } else { "failed" }, "200 HTTP/1.1")
+  t.same("a client that won't offer HTTP/2 doesn't", kindOf(fetch.client(tls: at.ca, http2: false).get("${at.good}/ok")), "TlsFailed")
+  t.same("nor does one that keeps no connections, which has nothing to share", kindOf(fetch.client(tls: at.ca, maxIdlePerHost: 0).get("${at.good}/ok")), "TlsFailed")
+  fetch.closeIdle()
+}
+
+// What's wrong with one response, which is that request's problem and nobody else's, each with some of what the failure has to say, so that it can't pass for another.
+let ONE_STREAM = [
+  ("upper-header", "lower-case"),
+  ("connection-header", "about an HTTP/1.1 connection"),
+  ("transfer-encoding", "about an HTTP/1.1 connection"),
+  ("status-late", "pseudo-header after other headers"),
+  ("no-status", "has no `:status`"),
+  ("two-status", "two `:status`"),
+  ("bad-status", "status isn't a number"),
+  ("status-low", "status isn't a number"),
+  ("status-101", "switch protocols"),
+  ("pseudo-other", "a response can't have"),
+  ("value-newline", "control character"),
+  ("value-nul", "control character"),
+  ("value-space", "starts or ends with a space"),
+  ("name-colon", "lower-case"),
+  ("cl-short", "ended before it was as long"),
+  ("cl-short-no-body", "ended before it was as long"),
+  ("cl-long", "more than its `content-length`"),
+  ("cl-two", "two different values"),
+  ("cl-bad", "isn't a number that makes sense"),
+  ("data-first", "a body before any headers"),
+  ("headers-twice", "headers twice"),
+  ("trailers-pseudo", "trailers have a pseudo-header"),
+  ("interim-endless", "too many interim"),
+  ("interim-end", "interim response was the end"),
+  ("window-zero-stream", "WINDOW_UPDATE of nothing"),
+  ("window-overflow-stream", "a stream's window past"),
+]
+
+// What's wrong with the connection, for everyone on it.
+let WHOLE_CONNECTION = [
+  ("frame-too-big", "bigger than it was told"),
+  ("frame-says-huge", "bigger than it was told"),
+  ("window-overflow", "the connection's window past"),
+  ("window-zero", "WINDOW_UPDATE of nothing"),
+  ("settings-window-overflow", "SETTINGS has a window past"),
+  ("settings-bad-size", "SETTINGS frame of a size"),
+  ("settings-push", "ENABLE_PUSH"),
+  ("hpack-bad-index", "isn't in the table"),
+  ("hpack-zero-index", "isn't in the table"),
+  ("hpack-table-grow", "bigger than it's allowed"),
+  ("continuation-interrupted", "in the middle of a header block"),
+  ("continuation-alone", "no header block to carry on"),
+  ("unopened-stream", "never opened"),
+  ("even-stream", "never opened"),
+  ("push", "pushed"),
+  ("data-on-zero", "on the connection itself"),
+  ("padding-too-long", "more padding than frame"),
+  ("goaway-up", "goodbye twice"),
+]
+
+// What never stops coming, and does nothing.
+let FLOODS = ["ping-flood", "settings-flood", "rst-flood", "empty-data-flood", "unknown-flood", "window-flood"]
+
+// A failure as its kind, and whether it says what it should.
+fn brokenBy(result: Result<fetch.Response, fetch.Failure>, words: string): string {
+  let kind = kindOf(result)
+  if kind != "BrokenResponse" { return kind }
+  return if debug(result).contains(words) { "BrokenResponse, saying so" } else { "BrokenResponse, but ${debug(result)}" }
+}
+
+fn malformed(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(10))
+  let conn = connOf(client, at.good)
+  for (path, words) in ONE_STREAM {
+    t.same("/${path}", brokenBy(client.get("${at.good}/${path}"), words), "BrokenResponse, saying so")
+  }
+  t.same("and after all of those, the connection is the one it was", connOf(client, at.good), conn)
+  t.same("headers that expand past the limit are too large", kindOf(client.get("${at.good}/hpack-bomb")), "TooLarge maxHead")
+  t.same("and the connection is still the one it was", connOf(client, at.good), conn)
+
+  for (path, words) in WHOLE_CONNECTION {
+    let before = connOf(client, at.good)
+    let started = nowMs()
+    t.same("/${path}", brokenBy(client.get("${at.good}/${path}"), words), "BrokenResponse, saying so")
+    t.check("/${path} didn't have to wait to be told", nowMs() - started < 2000, shown: "${nowMs() - started} ms")
+    t.check("/${path} ends its connection", connOf(client, at.good) != before)
+  }
+  for path in FLOODS {
+    let before = connOf(client, at.good)
+    let started = nowMs()
+    t.same("/${path}", brokenBy(client.get("${at.good}/${path}"), "a thousand frames in a second"), "BrokenResponse, saying so")
+    t.check("/${path} was over long before its time ran out", nowMs() - started < 4000, shown: "${nowMs() - started} ms")
+    t.check("/${path} ends its connection", connOf(client, at.good) != before)
+  }
+  // 1200 PINGs, which do nothing, but 400 a second are a server keeping its connection alive, as on a long stream, and not a flood.
+  let pinged = client.get("${at.good}/pings-apart")
+  t.same("PINGs a second apart, more of them in all than a flood", kindOf(pinged), "200 hi")
+  t.same("a header block that never ends", kindOf(client.get("${at.good}/continuation-flood")), "TooLarge maxHead")
+  let started = nowMs()
+  t.same("nor does one made of frames with nothing in them", kindOf(client.get("${at.good}/continuation-empty-flood")), "TooLarge maxHead")
+  t.check("which is known after a few of them", nowMs() - started < 2000, shown: "${nowMs() - started} ms")
+  t.same("a `content-length` of a gigabyte isn't waited for", kindOf(client.get("${at.good}/big-length")), "TooLarge maxBody")
+
+  // Someone else's request, on a connection that another one breaks.
+  let other: Channel<string> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => other.send(kindOf(client.get("${at.good}/hold"))))
+    sleep(Duration.millis(100))
+    t.same("a connection broken by one request", kindOf(client.get("${at.good}/frame-too-big")), "BrokenResponse")
+    t.same("is broken for whoever else was on it", other.recv() ?? "", "BrokenResponse")
+  }
+  t.same("and the next request is fine", kindOf(client.get("${at.good}/ok")), "200 hi")
+  fetch.closeIdle()
+}
+
+fn limits(t: Tally, at: Places) {
+  for size in [3000, 40000] {
+    t.same("a head of exactly ${size}", kindOf(fetch.client(tls: at.ca, maxHead: size).get("${at.good}/head-exact/${size}")), "200 ")
+    t.same("a head of one more than ${size - 1}", kindOf(fetch.client(tls: at.ca, maxHead: size - 1).get("${at.good}/head-exact/${size}")), "TooLarge maxHead")
+  }
+  t.same("a body of exactly the limit", "${body(fetch.client(tls: at.ca, maxBody: 50000).get("${at.good}/length-n/50000")).length}", "50000")
+  t.same("a body of one more", kindOf(fetch.client(tls: at.ca, maxBody: 49999).get("${at.good}/length-n/50000")), "TooLarge maxBody")
+  t.same("a body with no length, of exactly the limit", "${body(fetch.client(tls: at.ca, maxBody: 50000).get("${at.good}/no-length-n/50000")).length}", "50000")
+  t.same("and of one more", kindOf(fetch.client(tls: at.ca, maxBody: 49999).get("${at.good}/no-length-n/50000")), "TooLarge maxBody")
+  let (whole, _) = streamed(fetch.client(tls: at.ca, maxBody: 50000), "${at.good}/no-length-n/50000")
+  t.same("a streamed body of exactly the limit", whole, "200 50000")
+  let (over, _) = streamed(fetch.client(tls: at.ca, maxBody: 49999), "${at.good}/no-length-n/50000")
+  t.same("and of one more", over, "TooLarge maxBody")
+  t.same("the connection outlived all of that", kindOf(fetch.client(tls: at.ca).get("${at.good}/ok")), "200 hi")
+  fetch.closeIdle()
+}
+
+// A streamed body, as its status and how long it was, or how it failed, and in how many pieces.
+fn streamed(client: fetch.Client, url: string): (string, int) {
+  let res = client.stream("GET", url) else e { return (kindOfFailure(e), 0) }
+  var total = 0
+  var pieces = 0
+  while true {
+    match res.next() {
+      Ok(Some(piece)) => {
+        total += piece.length
+        pieces += 1
+      }
+      Ok(None) => break
+      Err(e) => return (kindOfFailure(e), pieces)
+    }
+  }
+  return ("${res.status} ${total}", pieces)
+}
+
+fn timeouts(t: Tally, at: Places) {
+  let quick = fetch.client(tls: at.ca, timeout: Duration.millis(300), connectTimeout: Duration.millis(300))
+  let patient = fetch.client(tls: at.ca)
+  var started = nowMs()
+  t.same("a server that never answers a stream", kindOf(quick.get("${at.good}/hold")), "Timeout exchanging")
+  t.check("is given up on when the time's up", nowMs() - started >= 290 && nowMs() - started < 1500, shown: "${nowMs() - started} ms")
+  started = nowMs()
+  t.same("a body that drips", kindOf(quick.get("${at.good}/drip")), "Timeout exchanging")
+  t.check("gets no more time for making progress", nowMs() - started < 1500, shown: "${nowMs() - started} ms")
+  t.same("a body that's never read by the server", kindOf(quick.send("POST", "${at.good}/no-read", body: "x".repeat(400000))), "Timeout exchanging")
+  let (stalled, _) = streamed(quick, "${at.good}/hold-after-head")
+  t.same("a streamed body that stops", stalled, "Timeout exchanging")
+
+  started = nowMs()
+  t.same("a server that chose HTTP/2 and says nothing", kindOf(quick.get("${at.silent}/ok")), "Timeout connecting")
+  t.check("isn't waited for past the time to connect", nowMs() - started < 1500, shown: "${nowMs() - started} ms")
+  t.same("a server whose first frame isn't SETTINGS", kindOf(patient.get("${at.noSettings}/ok")), "BrokenResponse")
+  t.same("a server that doesn't acknowledge SETTINGS is fine at first", kindOf(quick.get("${at.noAck}/ok")), "200 hi")
+  let late = fetch.client(tls: at.ca, connectTimeout: Duration.millis(300))
+  fetch.closeIdle()
+  started = nowMs()
+  let unacknowledged = late.get("${at.noAck}/slow/2000")
+  t.same("and has as long as connecting does to do it", kindOf(unacknowledged), "BrokenResponse")
+  t.check("which is said in words", debug(unacknowledged).contains("never acknowledged"), shown: debug(unacknowledged))
+  t.check("and no longer", nowMs() - started < 1500, shown: "${nowMs() - started} ms")
+
+  // One request out of time, while others on the same connection carry on.
+  let conn = connOf(patient, at.good)
+  let slow: Channel<string> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => slow.send(kindOf(quick.get("${at.good}/hold"))))
+    for _ in 0..6 { t.check("others carry on while one waits", body(patient.get("${at.good}/slow/60")).startsWith("conn="), shown: "") }
+    t.same("the one that waited timed out", slow.recv() ?? "", "Timeout exchanging")
+  }
+  t.same("and the connection is the one it was", connOf(patient, at.good), conn)
+  fetch.closeIdle()
+}
+
+fn leaveEarly(client: fetch.Client, method: string, url: string, sent: string) {
+  scope s {
+    s.spawn(() => { let _ = client.send(method, url, body: sent) })
+    sleep(Duration.millis(50))
+    return
+  }
+}
+
+fn cancelling(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(20), connectTimeout: Duration.seconds(20))
+  let big = "x".repeat(5000000)
+  let stages: List<(string, string, string)> = [
+    ("the server's SETTINGS", "GET", "${at.silent}/ok"),
+    ("waiting for a response", "GET", "${at.good}/hold"),
+    ("partway through a body", "GET", "${at.good}/hold-after-head"),
+    ("sending a request", "POST", "${at.good}/no-read"),
+  ]
+  for (name, method, url) in stages {
+    let _ = client.get("${at.good}/ok")
+    let _ = counts(client, at)
+    let conn = connOf(client, at.good)
+    let before = openFds()
+    let sent = if method == "POST" { big } else { "" }
+    let started = nowMs()
+    let got = withTimeout(Duration.millis(150), () => client.send(method, url, body: sent))
+    t.check("${name}: `withTimeout` is the one that ended it", got.isErr(), shown: debug(got))
+    t.check("${name}: and it didn't wait for anything else", nowMs() - started < 1000, shown: "${nowMs() - started} ms")
+    t.same("${name}: nothing's left open", "${openFds()}", "${before}")
+    let first = nowMs()
+    leaveEarly(client, method, url, sent)
+    t.check("${name}: leaving a scope doesn't wait", nowMs() - first < 1000, shown: "${nowMs() - first} ms")
+    t.same("${name}: leaving a scope leaves nothing open", "${openFds()}", "${before}")
+    if url.startsWith(at.good) && method == "GET" {
+      t.same("${name}: the connection it was on is still the one in use", connOf(client, at.good), conn)
+      t.same("${name}: and the server was told, each time", counted(client, at, "resets"), "2")
+    } else {
+      t.same("${name}: another request is fine", kindOf(client.get("${at.good}/ok")), "200 hi")
+    }
+    fetch.closeIdle()
+  }
+
+  // One of many, cancelled, and the rest have to get their answers.
+  let wrong: Channel<string> = Channel.bounded(64)
+  scope s {
+    for n in 0..20 {
+      s.spawn(() => {
+        if n % 4 == 0 {
+          let _ = withTimeout(Duration.millis(30 + n), () => client.get("${at.good}/hold"))
+        } else {
+          let got = kindOf(client.get("${at.good}/slow/${n * 5}"))
+          if !got.startsWith("200 conn=") { let _ = wrong.trySend(got) }
+        }
+      })
+    }
+  }
+  wrong.close()
+  while let what = wrong.recv() { t.check("beside requests that were cancelled", good: false, shown: what) }
+  t.same("after which there was still one connection", counted(client, at, "conns"), "1")
+  fetch.closeIdle()
+}
+
+fn sharing(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca)
+  fetch.closeIdle()
+  let _ = counts(client, at)
+  fetch.closeIdle()
+  let before = openFds()
+  let wrong: Channel<string> = Channel.bounded(1024)
+  scope s {
+    for task in 0..60 {
+      s.spawn(() => {
+        for i in 0..6 {
+          let size = 1000 + task * 37 + i
+          let got = client.get("${at.good}/length-n/${size}")
+          if body(got).length != size { let _ = wrong.trySend("task ${task}-${i} got `${kindOf(got).cut(40)}`") }
+          if i % 3 == 0 {
+            let failed = kindOf(client.get("${at.good}/cl-short"))
+            if failed != "BrokenResponse" { let _ = wrong.trySend("a short body came to ${failed}") }
+          }
+        }
+      })
+    }
+  }
+  wrong.close()
+  while let what = wrong.recv() { t.check("many at once", good: false, shown: what) }
+  t.same("60 tasks starting at once made one connection", "${openFds() - before}", "1")
+  // Asked on that same connection, which is the only one since the server was last asked.
+  t.same("and the server saw only that", counted(client, at, "conns"), "1")
+  fetch.closeIdle()
+  t.same("which can go", "${openFds()}", "${before}")
+
+  // A server that will only have two at once.
+  let fewWrong: Channel<string> = Channel.bounded(64)
+  scope s {
+    for _ in 0..12 {
+      s.spawn(() => {
+        let got = kindOf(client.get("${at.few}/slow/40"))
+        if !got.startsWith("200 conn=") { let _ = fewWrong.trySend(got) }
+      })
+    }
+  }
+  fewWrong.close()
+  while let what = fewWrong.recv() { t.check("a server that allows two streams at once", good: false, shown: what) }
+  t.same("more than that many at once waited for room on one connection", "${openFds() - before}", "1")
+  let seen = counts(client, at)
+  t.same("and it never had a third on one connection", "${seen.get("peak") ?? ""} at once, ${seen.get("over") ?? ""} turned away", "2 at once, 0 turned away")
+  t.same("its windows of a thousand bytes are kept to", kindOf(client.send("POST", "${at.few}/echo-size", body: "x".repeat(50000))), "200 50000")
+  t.same("and so is its header table of nothing", kindOf(client.get("${at.few}/ok", headers: [("X-Kept", "one")])), "200 hi")
+  t.same("the second time too", kindOf(client.get("${at.few}/ok", headers: [("X-Kept", "one")])), "200 hi")
+  fetch.closeIdle()
+  t.same("and they all go", "${openFds()}", "${before}")
+
+  // The pool's limits, which are the ones HTTP/1.1 has.
+  let two = fetch.client(tls: at.ca, maxIdlePerHost: 2)
+  scope s {
+    for _ in 0..12 {
+      s.spawn(() => { let _ = two.get("${at.few}/slow/40") })
+    }
+  }
+  t.check("no more connections are kept than `maxIdlePerHost`", openFds() - before <= 2 && openFds() > before, shown: "${openFds() - before} kept")
+  fetch.closeIdle()
+  let brief = fetch.client(tls: at.ca, idleTimeout: Duration.millis(100))
+  let first = connOf(brief, at.good)
+  t.same("a kept connection is used again", connOf(brief, at.good), first)
+  sleep(Duration.millis(200))
+  t.check("and not after `idleTimeout`", connOf(brief, at.good) != first)
+  t.same("when the old one was closed", "${openFds() - before}", "1")
+  fetch.closeIdle()
+  t.same("and nothing's left", "${openFds()}", "${before}")
+}
+
+// A request for `together`: with `cancelAfter`, it's in a `withTimeout` of that many milliseconds, and with `delay` it's asked that much later than its turn.
+type Ask = { client: fetch.Client, url: string, method: string = "GET", cancelAfter: int = 0, delay: int = 0 }
+
+// Each asked on a task of its own, 30 ms apart so they're asked in that order, and what each came to, with how long after the first was asked it ended.
+fn together(asks: List<Ask>): List<Late> {
+  let started = nowMs()
+  let ends: List<Channel<Late>> = asks.map(_ => Channel.bounded(1))
+  scope s {
+    for i, ask in asks {
+      s.spawn(() => {
+        if ask.delay > 0 { sleep(Duration.millis(ask.delay)) }
+        let got = if ask.cancelAfter > 0 {
+          match withTimeout(Duration.millis(ask.cancelAfter), () => ask.client.send(ask.method, ask.url)) {
+            Ok(result) => kindOf(result)
+            Err(_) => "cancelled"
+          }
+        } else {
+          kindOf(ask.client.send(ask.method, ask.url))
+        }
+        ends[i].send(Late { got, took: nowMs() - started })
+      })
+      sleep(Duration.millis(30))
+    }
+  }
+  return ends.map(end => end.recv() ?? Late { got: "nothing", took: 0 })
+}
+
+fn tooks(went: List<Late>): string { return went.map(w => "${w.got} at ${w.took}").join(", ") }
+
+// What a request does when the connection it would go on has as many streams as the server allows: it waits for one there, rather than making another
+// connection, and is woken by each thing that can end that wait. The server allows two at once, and says in `peak` and `over` whether a client kept to that.
+fn waiting(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca)
+  // What's only made once, the blocking pool's threads and their wake, before anything's counted, for when this runs alone as CLIENT2_PART=waiting.
+  let _ = counts(client, at)
+  fetch.closeIdle()
+  let before = openFds()
+  let _ = counts(client, at)
+
+  // A stream that ends: the next in line has its place.
+  var went = together([0, 1, 2, 3, 4, 5, 6, 7].map(_ => Ask { client, url: "${at.few}/slow/80" }))
+  let conn = went[0].got
+  t.check("eight at once to a server that allows two all go on one connection", conn.startsWith("200 conn=") && went.all(w => w.got == conn), shown: tooks(went))
+  t.check("taking turns, two at a time", went[7].took >= 300, shown: tooks(went))
+  t.check("in the order they came", went[5].took < went[7].took && went[3].took < went[5].took && went[1].took < went[3].took, shown: tooks(went))
+  var seen = counts(client, at)
+  t.same("and the server had that one, and never a third stream on it", "${seen.get("conns") ?? ""} connection, ${seen.get("peak") ?? ""} at once, ${seen.get("over") ?? ""} turned away", "1 connection, 2 at once, 0 turned away")
+
+  // Its time running out, and its task being cancelled, with another waiting behind it: neither was sent, and the one behind still gets its turn.
+  let quick = fetch.client(tls: at.ca, timeout: Duration.millis(300))
+  went = together([
+    Ask { client, url: "${at.few}/slow/900" },
+    Ask { client, url: "${at.few}/slow/900" },
+    Ask { client: quick, url: "${at.few}/count/timed-out" },
+    Ask { client, url: "${at.few}/count/cancelled", cancelAfter: 200 },
+    Ask { client, url: "${at.few}/slow/0" },
+  ])
+  t.same("one whose time runs out while it waits", went[2].got, "Timeout exchanging")
+  t.check("is given up on when its time is up", went[2].took >= 340 && went[2].took < 900, shown: tooks(went))
+  t.same("one that's cancelled while it waits", went[3].got, "cancelled")
+  t.check("stops when it's cancelled", went[3].took >= 280 && went[3].took < 900, shown: tooks(went))
+  t.same("and the one behind them gets its turn", went[4].got, conn)
+  t.check("when a stream ends", went[4].took >= 900, shown: tooks(went))
+  seen = counts(client, at)
+  t.same("neither of those was ever sent", "${seen.get("GET") ?? ""} sent, ${seen.get("over") ?? ""} turned away", "0 sent, 0 turned away")
+  t.same("and the connection is the one it was", connOf(client, at.few), conn.slice(4))
+
+  // Many waiting, some cancelled at all sorts of moments, including just as a stream is kept for them: the rest are all answered, two at a time.
+  let wrong: Channel<string> = Channel.bounded(64)
+  let storm = nowMs()
+  scope s {
+    for n in 0..30 {
+      s.spawn(() => {
+        if n % 3 == 0 {
+          let _ = withTimeout(Duration.millis(10 + n * 9), () => client.get("${at.few}/slow/30"))
+        } else {
+          let got = kindOf(client.get("${at.few}/slow/30"))
+          if got != conn { let _ = wrong.trySend(got) }
+        }
+      })
+    }
+  }
+  wrong.close()
+  while let what = wrong.recv() { t.check("beside waiting requests that were cancelled", good: false, shown: what) }
+  t.check("which didn't hold the rest up", nowMs() - storm < 4000, shown: "${nowMs() - storm} ms")
+  seen = counts(client, at)
+  t.same("on the one connection, never more than two at once", "${seen.get("conns") ?? ""} connection, ${seen.get("peak") ?? ""} at once, ${seen.get("over") ?? ""} turned away", "0 connection, 2 at once, 0 turned away")
+
+  // The connection closing: what waited goes on a new one at once, a POST too, as neither was ever sent, and each is sent once.
+  went = together([
+    Ask { client, url: "${at.few}/close-after/300", method: "POST" },
+    Ask { client, url: "${at.few}/hold", method: "POST" },
+    Ask { client, url: "${at.few}/slow/0" },
+    Ask { client, url: "${at.few}/count/moved", method: "POST" },
+  ])
+  t.check("a connection that closes under two streams", went[0].got.startsWith("Closed") && went[1].got.startsWith("Closed"), shown: tooks(went))
+  t.check("sends what waited on another connection", went[2].got.startsWith("200 conn=") && went[2].got != conn, shown: tooks(went))
+  t.check("as soon as it closes", went[2].took < 1500 && went[3].took < 1500, shown: tooks(went))
+  t.same("a POST that waited is sent there too", went[3].got, "404 ")
+  seen = counts(client, at)
+  t.same("once", "${seen.get("POST") ?? ""} sent, ${seen.get("conns") ?? ""} connection made", "1 sent, 1 connection made")
+  let second = connOf(client, at.few)
+
+  // A GOAWAY: what waited goes on another connection, without waiting for the streams the GOAWAY lets finish, which do.
+  went = together([
+    Ask { client, url: "${at.few}/goaway-after/200" },
+    Ask { client, url: "${at.few}/slow/700" },
+    Ask { client, url: "${at.few}/slow/0" },
+  ])
+  t.check("the streams a GOAWAY lets finish do", went[0].got == "200 ${second}" && went[1].got == "200 ${second}", shown: "on ${second}: ${tooks(went)}")
+  t.check("and what was waiting goes on another connection", went[2].got.startsWith("200 conn=") && went[2].got != "200 ${second}", shown: tooks(went))
+  t.check("as soon as the GOAWAY comes", went[2].took < 550, shown: tooks(went))
+  fetch.closeIdle()
+
+  // SETTINGS that lower the limit to one while two are going and two wait: nothing goes past it once the server has said, and the rest go one at a time.
+  let _ = counts(client, at)
+  went = together([
+    Ask { client, url: "${at.few}/streams-later/100/1" },
+    Ask { client, url: "${at.few}/slow/250" },
+    Ask { client, url: "${at.few}/slow/50" },
+    Ask { client, url: "${at.few}/slow/50" },
+  ])
+  let lowered = went[0].got
+  t.check("a limit lowered while streams wait", went.all(w => w.got == lowered) && lowered.startsWith("200 conn="), shown: tooks(went))
+  t.check("is kept to: the first waiting goes once there's one stream going and it's ended", went[2].took >= 500 && went[3].took >= went[2].took + 40, shown: tooks(went))
+  // And raised again, to three, with one going and two waiting: those go as soon as the server says so.
+  went = together([
+    Ask { client, url: "${at.few}/streams-later/150/3" },
+    Ask { client, url: "${at.few}/slow/50" },
+    Ask { client, url: "${at.few}/slow/50" },
+  ])
+  t.check("a limit raised while streams wait", went.all(w => w.got == lowered), shown: tooks(went))
+  t.check("lets them go as soon as it's said", went[1].took >= 180 && went[1].took < 450 && went[2].took < 450, shown: tooks(went))
+  seen = counts(client, at)
+  t.same("on one connection, and never past what was allowed", "${seen.get("conns") ?? ""} connection, ${seen.get("over") ?? ""} turned away", "1 connection, 0 turned away")
+  fetch.closeIdle()
+
+  // A stream's end and SETTINGS lowering the limit, read together: the stream kept for the first in line can't be had after all, and it stays first,
+  // ahead of the two behind it.
+  let _ = counts(client, at)
+  went = together([
+    Ask { client, url: "${at.few}/slow/700" },
+    Ask { client, url: "${at.few}/end-then-lower/250/1" },
+    Ask { client, url: "${at.few}/slow/40" },
+    Ask { client, url: "${at.few}/slow/40" },
+    Ask { client, url: "${at.few}/slow/40" },
+  ])
+  t.check("a stream kept for one in line that a lowered limit takes back", went[1].got == "200 " && went[2].took >= 700, shown: tooks(went))
+  t.check("leaves it first in line", went[2].got.startsWith("200 conn=") && went[3].took >= went[2].took + 30 && went[4].took >= went[3].took + 30, shown: tooks(went))
+  t.same("with the one behind it waiting on the same connection, as the place kept for it will come free", went[3].got, went[2].got)
+  seen = counts(client, at)
+  t.same("and nothing went past the limit", seen.get("over") ?? "", "0")
+  fetch.closeIdle()
+
+  // SETTINGS raising the limit and putting it back, read together, with three waiting: the two who had places kept for them, which they can't have after
+  // all, keep their order in line.
+  went = together([
+    Ask { client, url: "${at.few}/raise-lower/150/4" },
+    Ask { client, url: "${at.few}/slow/600" },
+    Ask { client, url: "${at.few}/slow/100" },
+    Ask { client, url: "${at.few}/slow/100" },
+    Ask { client, url: "${at.few}/slow/100" },
+  ])
+  t.check("places kept for two that a lower limit takes back", went.all(w => w.got.startsWith("200")) && went[2].took >= 600, shown: tooks(went))
+  t.check("leave them in the order they came", went[2].took + 30 <= went[3].took, shown: tooks(went))
+  seen = counts(client, at)
+  t.same("with nothing past the limit", seen.get("over") ?? "", "0")
+  fetch.closeIdle()
+
+  onlyWaitersLeft(t, at)
+  fetch.closeIdle()
+
+  behindUnread(t, at)
+  fetch.closeIdle()
+  behindLetGo(t, at)
+  fetch.closeIdle()
+  keptThenCancelled(t, at)
+  fetch.closeIdle()
+  notOvertaken(t, at)
+  fetch.closeIdle()
+
+  // The last in line leaving, and another coming after it: that one is in line behind the rest, and has its turn.
+  let three = fetch.client(tls: at.ca, timeout: Duration.seconds(3))
+  went = together([
+    Ask { client: three, url: "${at.few}/slow/400" },
+    Ask { client: three, url: "${at.few}/slow/400" },
+    Ask { client: three, url: "${at.few}/slow/0" },
+    Ask { client: three, url: "${at.few}/slow/0", cancelAfter: 20 },
+    Ask { client: three, url: "${at.few}/slow/0" },
+  ])
+  t.check("one that comes after the last in line left", went[3].got == "cancelled" && went[2].got.startsWith("200 conn=") && went[4].got.startsWith("200 conn="), shown: tooks(went))
+  t.check("has its turn when a stream ends", went[4].took >= 380 && went[4].took < 1500, shown: tooks(went))
+  fetch.closeIdle()
+  goneWithOnlyWaiters(t, at)
+  limitOfNone(t, at)
+  noEndInSight(t, at)
+  fetch.closeIdle()
+  acrossConnections(t, at)
+  fetch.closeIdle()
+  partlyTakenBack(t, at)
+  fetch.closeIdle()
+  refusedKeepsItsPlace(t, at)
+  fetch.closeIdle()
+  ownUnread(t, at)
+  fetch.closeIdle()
+  dialsStayFew(t, at)
+  fetch.closeIdle()
+  deadAfterKeeping(t, at)
+  fetch.closeIdle()
+  keptForAnother(t, at)
+  fetch.closeIdle()
+  takenBackForOne(t, at)
+  fetch.closeIdle()
+  failedDials(t, at)
+  fetch.closeIdle()
+  t.same("and nothing's left open", "${openFds()}", "${before}")
+}
+
+// When nothing on a connection but what waits is left to hear what happens to it.
+fn onlyWaitersLeft(t: Tally, at: Places) {
+  // A limit of one, and the one stream ending and the connection closing in one write, with two waiting: the first has the place, which is gone, and the
+  // second is sent elsewhere as the connection dies, with nothing on it then but what waits.
+  let brief = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let went = together([
+    Ask { client: brief, url: "${at.few}/lower-end-close/300/1" },
+    Ask { client: brief, url: "${at.few}/slow/0", delay: 20 },
+    Ask { client: brief, url: "${at.few}/slow/0", delay: 20 },
+  ])
+  t.check("a connection that dies as its only stream ends, with two waiting", went[0].got == "200 " && went[1].got.startsWith("200 conn=") && went[2].got.startsWith("200 conn="), shown: tooks(went))
+  t.check("sends both elsewhere at once", went[1].took < 1500 && went[2].took < 1500, shown: tooks(went))
+  fetch.closeIdle()
+  behindEnding(t, at)
+  fetch.closeIdle()
+  endingInTurn(t, at)
+  fetch.closeIdle()
+  keptWhileReading(t, at)
+}
+
+// Two streams nobody reads and two waiting. The first end comes with a limit of one, which takes back the place kept for the first in line, and leaves the
+// second reading the connection. When the next end frees a place for the first, the second, which hears it, waits for that one's turn on the same
+// connection, as a place kept for someone is one that comes free.
+fn keptWhileReading(t: Tally, at: Places) {
+  let quiet = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let unread = [held(quiet, "${at.few}/head-then-end/700"), held(quiet, "${at.few}/head-end-lower/250/1")]
+  let went = together([
+    Ask { client: quiet, url: "${at.few}/slow/50", delay: 60 },
+    Ask { client: quiet, url: "${at.few}/slow/0", delay: 60 },
+  ])
+  t.check("one reading the connection behind a place kept for another", went.all(w => w.got.startsWith("200 conn=")) && unread.length == 2, shown: tooks(went))
+  t.same("waits for that one's turn on the same connection", went[1].got, went[0].got)
+}
+
+// Two streams nobody reads, ending at 200 and 500 ms, and two waiting: the first reads the first end and takes that place for a stream it doesn't read
+// either, and the second has to read the connection after it, as nobody else does, to hear the second end.
+fn endingInTurn(t: Tally, at: Places) {
+  let quiet = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let ending = [held(quiet, "${at.few}/head-then-end/200"), held(quiet, "${at.few}/head-then-end/500")]
+  let second: Channel<Late> = Channel.bounded(1)
+  let started = nowMs()
+  scope s {
+    s.spawn(() => holdFor(quiet, "${at.few}/hold-after-head", 1500))
+    s.spawn(() => {
+      sleep(Duration.millis(30))
+      let got = kindOf(quiet.get("${at.few}/slow/0"))
+      second.send(Late { got, took: nowMs() - started })
+    })
+  }
+  let late = second.recv() ?? Late { got: "nothing", took: 0 }
+  t.check("one waiting behind streams that end in turn while nobody reads them", late.got.startsWith("200 conn=") && ending.length == 2, shown: late.got)
+  t.check("hears the second end", late.took >= 400 && late.took < 1400, shown: "after ${late.took} ms")
+}
+
+// Streams nobody reads whose ends come while a request waits: the one waiting reads them, as nobody else does, and has its place.
+fn behindEnding(t: Tally, at: Places) {
+  let quiet = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let ending = [held(quiet, "${at.few}/head-then-end/300"), held(quiet, "${at.few}/head-then-end/300")]
+  let reading = onAnother(() => kindOf(quiet.get("${at.few}/slow/0")))
+  t.check("one waiting behind streams that end while nobody reads them", reading.got.startsWith("200 conn=") && reading.took >= 250 && reading.took < 1500 && ending.length == 2, shown: "${reading.got} after ${reading.took} ms")
+}
+
+// Two connections to one place: room that comes free on one goes to the one that has waited longest on the other, and a request that comes after it
+// doesn't go first. One connection has two event streams, one of which ends at 250 ms; the other has two long requests and two waiting.
+fn acrossConnections(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let first = endless(patient, "${at.few}/events")
+  let ending = endless(patient, "${at.few}/events-end/250")
+  let went = together([
+    Ask { client: patient, url: "${at.few}/slow/1200" },
+    Ask { client: patient, url: "${at.few}/slow/1200" },
+    Ask { client: patient, url: "${at.few}/slow/0" },
+    Ask { client: patient, url: "${at.few}/slow/0" },
+    Ask { client: patient, url: "${at.few}/slow/0", delay: 300 },
+  ])
+  t.check("two waiting on one connection when a place comes free on another to the same place", went[2].got.startsWith("200 conn=") && went[3].got.startsWith("200 conn="), shown: tooks(went))
+  t.check("have it, before the long requests they waited behind end", went[2].took < 900 && went[3].took < 900, shown: tooks(went))
+  t.check("and one that comes after them doesn't go first", went[4].took >= went[3].took, shown: tooks(went))
+  let _ = debug(first)
+  let _ = debug(ending)
+}
+
+// The limit raised to four and brought back to three in one read, with two waiting: one of the two places kept for them is taken back, and the one that
+// came first still goes first.
+fn partlyTakenBack(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let went = together([
+    Ask { client, url: "${at.few}/raise-lower/150/4/3" },
+    Ask { client, url: "${at.few}/slow/800" },
+    Ask { client, url: "${at.few}/slow/100" },
+    Ask { client, url: "${at.few}/slow/100" },
+  ])
+  t.check("a lower limit that takes back one of two kept places", went.all(w => w.got.startsWith("200")), shown: tooks(went))
+  t.check("leaves the first waiting first", went[2].took + 50 <= went[3].took, shown: tooks(went))
+}
+
+// One turned away as never looked at, which waits again behind others: it keeps its place in line, ahead of one that came after it.
+fn refusedKeepsItsPlace(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let _ = counts(client, at)
+  let went = together([
+    Ask { client, url: "${at.few}/slow/600" },
+    Ask { client, url: "${at.few}/refused-once-after/100" },
+    Ask { client, url: "${at.few}/slow/900" },
+    Ask { client, url: "${at.few}/slow/50" },
+  ])
+  t.check("one turned away and sent again", went[1].got.startsWith("200 conn=") && went[3].got.startsWith("200 conn="), shown: tooks(went))
+  t.check("keeps its place ahead of one that came after it", went[1].took + 30 <= went[3].took, shown: tooks(went))
+}
+
+// A task holding unread streams at the limit, asking the same place again: those streams can't end while it waits, as it's the one that would read them,
+// so it goes on another connection, as a list read a piece at a time with a request for each piece does. Two from other tasks wait for those streams
+// already, and the new connection's other place goes to the first of them as soon as it's made, without going past its limit.
+fn ownUnread(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let _ = counts(client, at)
+  let mine = [held(client, "${at.few}/hold-after-head"), held(client, "${at.few}/hold-after-head")]
+  let others: Channel<Late> = Channel.bounded(2)
+  var next = Late { got: "nothing", took: 0 }
+  scope s {
+    for _ in 0..2 { s.spawn(() => others.send(timed(() => kindOf(client.get("${at.few}/slow/300"))))) }
+    sleep(Duration.millis(50))
+    next = timed(() => kindOf(client.get("${at.few}/slow/300")))
+  }
+  t.check("a task holding unread streams at the limit, asking again", next.got.startsWith("200 conn=") && mine.length == 2, shown: next.got)
+  t.check("goes on another connection at once", next.took < 1500, shown: "after ${next.took} ms")
+  let first = others.recv() ?? Late { got: "nothing", took: 0 }
+  let second = others.recv() ?? Late { got: "nothing", took: 0 }
+  t.check("two from other tasks waiting there", first.got.startsWith("200 conn=") && second.got.startsWith("200 conn="), shown: "${first.got}, ${second.got}")
+  t.check("have the new connection's places as they come", first.took < 550 && second.took < 1500, shown: "after ${first.took} and ${second.took} ms")
+  t.same("and nobody went past the limit", counted(client, at, "over"), "0")
+}
+
+// Forty at once to a server that allows two, and two GOAWAYs while most of them wait: each time, one connects and the rest wait for that, however often
+// they've waited before.
+fn dialsStayFew(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(10))
+  let _ = counts(client, at)
+  let wrong: Channel<string> = Channel.bounded(64)
+  scope s {
+    for _ in 0..40 {
+      s.spawn(() => {
+        let got = kindOf(client.get("${at.few}/slow/60"))
+        if !got.startsWith("200 conn=") { let _ = wrong.trySend(got) }
+      })
+    }
+    sleep(Duration.millis(150))
+    let _ = client.get("${at.good}/goaway-few")
+    sleep(Duration.millis(200))
+    let _ = client.get("${at.good}/goaway-few")
+  }
+  wrong.close()
+  while let what = wrong.recv() { t.check("forty at once with two GOAWAYs", good: false, shown: what) }
+  let made = counted(client, at, "conns").toInt() ?? 0
+  print("seen: forty at once with two GOAWAYs made ${made} connections")
+  t.check("connect once each time", made >= 2 && made <= 6, shown: "${made} connections")
+}
+
+// Servers whose connections allow one stream each. A connection holding this task's own unread body, which ends at 700 ms, and one waiting there from
+// another task; then a connection whose only stream, also this task's, ends at 350 ms with the connection closing in the same write, and two waiting there,
+// one reading it and one parked. The end keeps its place for the one on the other connection, who waited longest, and the close sends whoever's left
+// elsewhere. The reader waits on the socket between the end and the close, so the one the place was kept for has its stream by then.
+fn deadAfterKeeping(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(3))
+  let _ = client.get("${at.good}/few-limit/1")
+  let mine = held(client, "${at.few}/head-then-end/700")
+  let done: Channel<Late> = Channel.bounded(3)
+  scope s {
+    s.spawn(() => done.send(timed(() => kindOf(client.get("${at.few}/slow/0")))))
+    sleep(Duration.millis(50))
+    let closing = held(client, "${at.few}/head-then-close/300")
+    scope two {
+      for _ in 0..2 {
+        two.spawn(() => done.send(timed(() => kindOf(client.get("${at.few}/slow/0")))))
+        sleep(Duration.millis(30))
+      }
+    }
+    let _ = debug(closing)
+  }
+  let _ = client.get("${at.good}/few-limit/2")
+  done.close()
+  var answered = 0
+  while let one = done.recv() {
+    answered += 1
+    t.check("three waiting when a connection closes just after its last stream's place is kept", one.got.startsWith("200 conn=") && one.took < 2000, shown: "${one.got} at ${one.took} ms")
+  }
+  t.same("all answered", "${answered}", "3")
+  let _ = debug(mine)
+}
+
+// A stream with no end and one that ends while another task waits: the place is kept for that one, and the task whose stream ended asks again before
+// it runs. A kept place is one that comes free, so it waits on that connection rather than making another.
+fn keptForAnother(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let _ = counts(client, at)
+  let first = endless(client, "${at.few}/events")
+  let again: Channel<Late> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      let _ = client.get("${at.few}/slow/200")
+      again.send(timed(() => kindOf(client.get("${at.few}/slow/0"))))
+    })
+    sleep(Duration.millis(50))
+    s.spawn(() => { let _ = client.get("${at.few}/slow/100") })
+  }
+  let next = again.recv() ?? Late { got: "nothing", took: 0 }
+  t.check("a task asking again as its stream's place is kept for another", next.got.startsWith("200 conn="), shown: next.got)
+  t.same("waits there for it, on the one connection", counted(client, at, "conns"), "1")
+  let _ = debug(first)
+}
+
+// A stream with no end, one whose end comes with SETTINGS lowering the limit to one, and two waiting, the first an event stream: its kept place is taken
+// back, and it opens a connection that allows one stream, where it has no end in sight. The second, left behind the stream with no end, goes elsewhere
+// then rather than waiting there for its time.
+fn takenBackForOne(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(3))
+  let first = endless(client, "${at.few}/events")
+  let _ = client.get("${at.good}/few-limit/1")
+  let second: Channel<Late> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => { let _ = client.get("${at.few}/end-then-lower/250/1") })
+    sleep(Duration.millis(50))
+    s.spawn(() => {
+      let events = endless(client, "${at.few}/events")
+      sleep(Duration.millis(1200))
+      let _ = debug(events)
+    })
+    sleep(Duration.millis(50))
+    s.spawn(() => second.send(timed(() => kindOf(client.get("${at.few}/slow/0")))))
+  }
+  let _ = client.get("${at.good}/few-limit/2")
+  let left = second.recv() ?? Late { got: "nothing", took: 0 }
+  t.check("one left behind a stream with no end when a lower limit takes back the place kept for the one before it", left.got.startsWith("200 conn="), shown: left.got)
+  t.check("goes elsewhere then", left.took < 1200, shown: "after ${left.took} ms")
+  let _ = debug(first)
+}
+
+// Connections that can't be made, each closed 150 ms in, while the one there is has only streams with no end: each request waits for at most two of those
+// to fail and then connects for itself, so none runs out of time to connect while it waits.
+fn failedDials(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, connectTimeout: Duration.seconds(1))
+  let first = [endless(client, "${at.few}/events"), endless(client, "${at.few}/events")]
+  let _ = client.get("${at.good}/few-refuse/100")
+  var asks: List<Ask> = []
+  for _ in 0..10 { asks = asks.add(Ask { client, url: "${at.few}/slow/0" }) }
+  let went = together(asks)
+  let _ = client.get("${at.good}/few-refuse/0")
+  t.check("ten at once while connections can't be made", went.all(w => !w.got.startsWith("200")), shown: tooks(went))
+  t.check("each connects for itself in time", went.all(w => w.got != "Timeout connecting"), shown: tooks(went))
+  let _ = debug(first)
+}
+
+// `work` timed on a task of its own, as a request from a task that holds none of the streams in its way.
+fn onAnother(work: fn(): string): Late {
+  let done: Channel<Late> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => done.send(timed(work)))
+  }
+  return done.recv() ?? Late { got: "nothing", took: 0 }
+}
+
+// A GOAWAY that sends what waits elsewhere from a connection with no streams left: the last to leave puts the connection away, so nothing stays open.
+fn goneWithOnlyWaiters(t: Tally, at: Places) {
+  fetch.closeIdle()
+  let before = openFds()
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let went = together([
+    Ask { client, url: "${at.few}/streams-then-goaway/0/0" },
+    Ask { client, url: "${at.few}/slow/0" },
+  ])
+  t.check("a GOAWAY on a connection with only what waits on it", went[0].got.startsWith("200 conn=") && went[1].got.startsWith("200 conn="), shown: tooks(went))
+  fetch.closeIdle()
+  t.same("leaves nothing open", "${openFds()}", "${before}")
+}
+
+// SETTINGS that say no streams at all, after the first: what comes after goes elsewhere at once, as does what waits, and the connection takes streams again
+// once the limit is raised.
+fn limitOfNone(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  fetch.closeIdle()
+  var went = together([
+    Ask { client, url: "${at.few}/streams-later/0/0" },
+    Ask { client, url: "${at.few}/slow/0" },
+  ])
+  t.check("a request to a connection that allows no streams now", went[1].got.startsWith("200 conn=") && went[1].got != went[0].got, shown: tooks(went))
+  t.check("goes on another at once", went[1].took < 350, shown: tooks(went))
+  fetch.closeIdle()
+  let _ = counts(client, at)
+  went = together([
+    Ask { client, url: "${at.few}/zero-then/150/2" },
+    Ask { client, url: "${at.few}/slow/200" },
+    Ask { client, url: "${at.few}/slow/0" },
+    Ask { client, url: "${at.few}/slow/0", delay: 300 },
+  ])
+  t.check("one waiting when the limit drops to none goes on another connection", went[2].got.startsWith("200 conn=") && went[2].got != went[0].got, shown: tooks(went))
+  t.check("as soon as it drops", went[2].took < 330, shown: tooks(went))
+  t.same("and the connection takes streams again once the limit is raised", went[3].got, went[0].got)
+  t.same("never past what it allowed", counted(client, at, "over"), "0")
+  fetch.closeIdle()
+}
+
+// Streams with no end in sight, which hold their places for as long as they go: waiting behind those would be for ever, so a request goes on another
+// connection, as it does when it's already waiting and the last of what turns over stops doing so.
+fn noEndInSight(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  fetch.closeIdle()
+  let _ = counts(patient, at)
+  let both = [endless(patient, "${at.few}/events"), endless(patient, "${at.few}/events")]
+  let mine = timed(() => kindOf(patient.get("${at.few}/slow/0")))
+  t.check("a request on the task holding streams with no end at the limit", mine.got.startsWith("200 conn="), shown: mine.got)
+  t.check("goes on another connection at once", mine.took < 1500, shown: "after ${mine.took} ms")
+  let next = connOf(patient, at.few)
+  t.same("and the next takes the room on that one", "200 ${next}", mine.got)
+  t.same("which is two connections", counted(patient, at, "conns"), "2")
+  t.check("the streams are still there", both.length == 2)
+  fetch.closeIdle()
+  lastLimitGoes(t, at, patient)
+  fetch.closeIdle()
+  takenAndEndless(t, at, patient)
+  fetch.closeIdle()
+  keptPlaceTurns(t, at, patient)
+  fetch.closeIdle()
+  takenBackBesideEndless(t, at, patient)
+}
+
+// A stream with no end and one whose end comes with SETTINGS lowering the limit to one, with two waiting: the place kept for the first is taken back, and
+// what's left has no end, so both go on another connection then.
+fn takenBackBesideEndless(t: Tally, at: Places, patient: fetch.Client) {
+  let first = endless(patient, "${at.few}/events")
+  let went = together([
+    Ask { client: patient, url: "${at.few}/end-then-lower/250/1" },
+    Ask { client: patient, url: "${at.few}/slow/0" },
+    Ask { client: patient, url: "${at.few}/slow/0" },
+  ])
+  t.check("two waiting when a lower limit takes back a place beside a stream with no end", went[1].got.startsWith("200 conn=") && went[2].got.startsWith("200 conn="), shown: tooks(went))
+  t.check("both go elsewhere then", went[1].took < 1200 && went[2].took < 1200, shown: tooks(went))
+  let _ = debug(first)
+}
+
+// One stream with no end and a request with a limit, and two waiting: when the request ends its place is kept for the first, which will end too, so the
+// second waits for it on the same connection.
+fn keptPlaceTurns(t: Tally, at: Places, patient: fetch.Client) {
+  let _ = counts(patient, at)
+  let first = endless(patient, "${at.few}/events")
+  let went = together([
+    Ask { client: patient, url: "${at.few}/slow/200" },
+    Ask { client: patient, url: "${at.few}/slow/100" },
+    Ask { client: patient, url: "${at.few}/slow/0" },
+  ])
+  t.check("two waiting behind a stream with no end and one with a limit", went.all(w => w.got == went[0].got) && went[2].took >= 280, shown: tooks(went))
+  t.same("stay on its connection", counted(patient, at, "conns"), "1")
+  let _ = debug(first)
+}
+
+// An event stream, with its first event read: from then on it has no limit on its time.
+fn endless(client: fetch.Client, url: string): fetch.EventStream {
+  let events = client.eventStream(url)
+  let _ = events.next()
+  return events
+}
+
+// Holds an event stream for `ms` once its first event is in.
+fn holdEvents(client: fetch.Client, url: string, ms: int) {
+  let events = endless(client, url)
+  sleep(Duration.millis(ms))
+  let _ = debug(events)
+}
+
+// One waiting behind a stream with no end and one whose head is still to come, when that one's comes and it has no end either.
+fn lastLimitGoes(t: Tally, at: Places, patient: fetch.Client) {
+  let first = endless(patient, "${at.few}/events")
+  let behind: Channel<Late> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => holdEvents(patient, "${at.few}/events-later/250", 800))
+    s.spawn(() => {
+      sleep(Duration.millis(80))
+      behind.send(timed(() => kindOf(patient.get("${at.few}/slow/0"))))
+    })
+  }
+  let late = behind.recv() ?? Late { got: "nothing", took: 0 }
+  t.check("one waiting when the last stream with a limit loses it", late.got.startsWith("200 conn="), shown: late.got)
+  t.check("goes on another connection then", late.took >= 120 && late.took < 1200, shown: "after ${late.took} ms")
+  let _ = debug(first)
+}
+
+// One behind another that waits, when that one has the place a request with a limit leaves, and has no end either.
+fn takenAndEndless(t: Tally, at: Places, patient: fetch.Client) {
+  let first = endless(patient, "${at.few}/events")
+  let second: Channel<Late> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => { let _ = patient.get("${at.few}/slow/200") })
+    s.spawn(() => {
+      sleep(Duration.millis(50))
+      holdEvents(patient, "${at.few}/events", 800)
+    })
+    s.spawn(() => {
+      sleep(Duration.millis(100))
+      second.send(timed(() => kindOf(patient.get("${at.few}/slow/0"))))
+    })
+  }
+  let last = second.recv() ?? Late { got: "nothing", took: 0 }
+  t.check("one behind another that takes a place and has no end", last.got.startsWith("200 conn="), shown: last.got)
+  t.check("goes on another connection once it has", last.took < 800, shown: "after ${last.took} ms")
+  let _ = debug(first)
+}
+
+// A stream let go of and the first in line cancelled, by one task with no wait between: the place kept for that one goes to the next.
+fn keptThenCancelled(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let kept = held(patient, "${at.few}/hold-after-head")
+  let stop = Cancel.new()
+  let first: Channel<string> = Channel.bounded(1)
+  let next: Channel<Late> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      letGoThenCancel(patient, "${at.few}/hold-after-head", stop)
+    })
+    s.spawn(() => {
+      sleep(Duration.millis(50))
+      first.send(match stop.run(() => Ok(kindOf(patient.get("${at.few}/slow/0")))) {
+        Ok(got) => got
+        Err(_) => "cancelled"
+      })
+    })
+    sleep(Duration.millis(100))
+    next.send(timed(() => kindOf(patient.get("${at.few}/slow/0"))))
+  }
+  let behind = next.recv() ?? Late { got: "nothing", took: 0 }
+  t.same("the first in line, cancelled as a stream is kept for it", first.recv() ?? "", "cancelled")
+  t.check("gives that stream to the next", behind.got.startsWith("200 conn=") && kept.isOk(), shown: behind.got)
+  t.check("at once", behind.took < 1000, shown: "after ${behind.took} ms")
+}
+
+// Holds a stream for a while, then lets go of it as `holdFor` returns and cancels `stop`, with nothing between that waits.
+fn letGoThenCancel(client: fetch.Client, url: string, stop: Cancel) {
+  holdFor(client, url, 250)
+  stop.cancel()
+}
+
+fn holdFor(client: fetch.Client, url: string, ms: int) {
+  let mine = held(client, url)
+  sleep(Duration.millis(ms))
+  let _ = mine.isOk()
+}
+
+// A task that lets go of a stream and asks again at once, with one waiting: what it asks goes behind that one, not into the place kept for it.
+fn notOvertaken(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let kept = held(client, "${at.few}/hold-after-head")
+  let waited: Channel<Late> = Channel.bounded(1)
+  let again: Channel<Late> = Channel.bounded(1)
+  let started = nowMs()
+  scope s {
+    s.spawn(() => {
+      holdFor(client, "${at.few}/hold-after-head", 250)
+      let got = kindOf(client.get("${at.few}/slow/300"))
+      again.send(Late { got, took: nowMs() - started })
+    })
+    sleep(Duration.millis(50))
+    let got = kindOf(client.get("${at.few}/slow/0"))
+    waited.send(Late { got, took: nowMs() - started })
+  }
+  let one = waited.recv() ?? Late { got: "nothing", took: 0 }
+  let next = again.recv() ?? Late { got: "nothing", took: 0 }
+  t.check("one waiting when another task lets go of a stream and asks again", one.got.startsWith("200 conn=") && next.got.startsWith("200 conn=") && kept.isOk(), shown: "${one.got}, ${next.got}")
+  t.check("goes first", one.took >= 240 && one.took < 450 && next.took >= one.took + 250, shown: "${one.took} ms, then ${next.took}")
+}
+
+// Streams whose bodies nobody reads hold their places until their own `timeout`, when the one waiting, which reads the connection meanwhile,
+// resets them and has its turn.
+fn behindUnread(t: Tally, at: Places) {
+  let brief = fetch.client(tls: at.ca, timeout: Duration.millis(400))
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let unread = [held(brief, "${at.few}/hold-after-head"), held(brief, "${at.few}/hold-after-head")]
+  let waited = onAnother(() => kindOf(patient.get("${at.few}/slow/0")))
+  t.check("a request from another task behind two bodies nobody reads", waited.got.startsWith("200 conn="), shown: waited.got)
+  t.check("has its turn when their time is up", waited.took >= 300 && waited.took < 2500, shown: "after ${waited.took} ms")
+  for one in unread {
+    if let Ok(res) = one { t.same("and reading one of them then is a timeout", if let Err(e) = res.next() { kindOfFailure(e) } else { "it read" }, "Timeout exchanging") }
+  }
+}
+
+// One of those let go of by another task, while the one waiting reads the connection: it has its turn then.
+fn behindLetGo(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  let kept = held(patient, "${at.few}/hold-after-head")
+  var soon = Late { got: "nothing", took: 0 }
+  scope s {
+    s.spawn(() => {
+      let mine = held(patient, "${at.few}/hold-after-head")
+      sleep(Duration.millis(250))
+      let _ = mine.isOk()
+    })
+    sleep(Duration.millis(50))
+    soon = timed(() => kindOf(patient.get("${at.few}/slow/0")))
+  }
+  t.check("a stream another task lets go of", soon.got.startsWith("200 conn=") && kept.isOk(), shown: soon.got)
+  t.check("lets the one waiting go then", soon.took >= 150 && soon.took < 1200, shown: "after ${soon.took} ms")
+}
+
+fn held(client: fetch.Client, url: string): Result<fetch.Streaming, fetch.Failure> { return client.stream("GET", url) }
+
+fn dropped(client: fetch.Client, url: string) {
+  if let Ok(res) = client.stream("GET", url) { let _ = res.next() }
+}
+
+fn slowReaders(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca)
+  fetch.closeIdle()
+  let _ = counts(client, at)
+
+  // A body that isn't being read, while others on the same connection are.
+  let waiting = held(client, "${at.good}/length-n/3000000")
+  t.check("a stream opens", waiting.isOk(), shown: debug(waiting))
+  for n in 0..12 {
+    t.same("another body comes while one isn't read (${n})", "${body(client.get("${at.good}/length-n/400000")).length}", "400000")
+  }
+  if let Ok(res) = waiting {
+    var total = 0
+    var failed = ""
+    while true {
+      match res.next() {
+        Ok(Some(piece)) => total += piece.length
+        Ok(None) => break
+        Err(e) => {
+          failed = kindOfFailure(e)
+          break
+        }
+      }
+    }
+    t.same("and the one that waited is all there when it's read", "${total}${failed}", "3000000")
+  }
+  t.same("all on the connection that was there, with no other made", counted(client, at, "conns"), "0")
+
+  // What a stream's window is for: a server that sends past it, to someone who isn't reading, is found out by whoever reads the connection next.
+  let flooded = held(client, "${at.good}/past-stream-window")
+  t.same("a request beside a stream that's sent too much", kindOf(client.get("${at.good}/slow/200")).slice(0, to: 8), "200 conn")
+  if let Ok(res) = flooded {
+    var ended = ""
+    while ended.isEmpty() {
+      match res.next() {
+        Ok(Some(_)) => {}
+        Ok(None) => ended = "it all came"
+        Err(e) => ended = kindOfFailure(e)
+      }
+    }
+    t.same("more than a stream's window is that stream's failure", ended, "BrokenResponse")
+  }
+
+  // One that's never read at all: it has its own time, and then it's reset, by whoever comes next.
+  let brief = fetch.client(tls: at.ca, timeout: Duration.millis(400))
+  let _ = counts(client, at)
+  let conn = connOf(client, at.good)
+  let never = held(brief, "${at.good}/length-n/3000000")
+  for n in 0..5 {
+    t.same("requests go on beside a body nobody reads (${n})", "${body(client.get("${at.good}/length-n/400000")).length}", "400000")
+  }
+  sleep(Duration.millis(500))
+  t.same("and after its time", kindOf(client.get("${at.good}/ok")), "200 hi")
+  let after = counts(client, at)
+  t.same("the server was told to stop sending it", after.get("resets") ?? "", "1")
+  if let Ok(res) = never {
+    t.same("reading it then is a timeout", if let Err(e) = res.next() { kindOfFailure(e) } else { "it read" }, "Timeout exchanging")
+  }
+  t.same("the connection is the one it was", connOf(client, at.good), conn)
+
+  // One that's dropped.
+  dropped(client, "${at.good}/length-n/3000000")
+  t.same("a stream that's dropped is reset", counted(client, at, "resets"), "1")
+  t.same("on a connection that carries on", connOf(client, at.good), conn)
+  fetch.closeIdle()
+}
+
+fn watched(seen: Channel<fetch.Finished>, ca: fetch.Trust): fetch.Client {
+  return fetch.client(tls: ca, onFinish: done => {
+    let _ = seen.trySend(done)
+  })
+}
+
+fn retries(t: Tally, at: Places) {
+  let seen: Channel<fetch.Finished> = Channel.bounded(64)
+  let client = watched(seen, at.ca)
+  let quiet = fetch.client(tls: at.ca)
+  fetch.closeIdle()
+  let _ = counts(quiet, at)
+
+  t.same("a POST the server says it never looked at is sent again", kindOf(client.send("POST", "${at.good}/count/refused-once")).slice(0, to: 8), "200 conn")
+  let again = seen.recv().expect("the hook wasn't called")
+  t.check("and a hook is told it was", again.retried && again.protocol == Some("HTTP/2"), shown: debug(again))
+  t.same("which is twice", counted(quiet, at, "POST"), "2")
+  t.same("one that's turned away every time", kindOf(client.send("POST", "${at.good}/count/refused-always")), "Closed")
+  t.same("is sent four times and no more", counted(quiet, at, "POST"), "4")
+  t.same("REFUSED_STREAM after an answer has started isn't believed", kindOf(client.get("${at.good}/refused-after-head")), "Closed responded")
+
+  let reset = client.send("POST", "${at.good}/rst/2")
+  t.same("a stream the server resets", kindOf(reset), "Closed")
+  t.check("says with what, by name", debug(reset).contains("INTERNAL_ERROR"), shown: debug(reset))
+  t.same("a reset partway through a body", kindOf(client.get("${at.good}/rst-after-head")), "Closed responded")
+  t.same("and the connection outlives those", kindOf(client.get("${at.good}/ok")), "200 hi")
+
+  // A goodbye that says this request wasn't looked at.
+  let _ = counts(quiet, at)
+  let before = connOf(quiet, at.good)
+  let moved = body(client.send("POST", "${at.good}/count/goaway-unprocessed"))
+  t.check("a POST past a GOAWAY's last stream goes on another connection", moved.startsWith("conn=") && moved != before, shown: "${moved}, from ${before}")
+  t.same("having been sent twice", counted(quiet, at, "POST"), "2")
+
+  // And one that says it was.
+  t.same("a POST a GOAWAY says was looked at, with no answer", kindOf(client.send("POST", "${at.good}/count/goaway-processed")), "Closed")
+  t.same("is sent once", counted(quiet, at, "POST"), "1")
+  fetch.closeIdle()
+  t.same("a GET on a new connection that does the same isn't tried again", kindOf(client.get("${at.good}/count/goaway-processed")), "Closed")
+  t.same("so that's once", counted(quiet, at, "GET"), "1")
+  let _ = quiet.get("${at.good}/ok")
+  t.same("a GET on a kept connection that does it is tried once more", kindOf(client.get("${at.good}/count/goaway-processed")), "Closed")
+  t.same("so that's twice", counted(quiet, at, "GET"), "2")
+
+  // A kept connection that closes as it's used.
+  let _ = counts(quiet, at)
+  fetch.closeIdle()
+  t.same("the first request on a connection", kindOf(client.get("${at.good}/count/close-on-second")), "200 hi")
+  t.same("a GET on a kept connection that closes is sent again on a new one", kindOf(client.get("${at.good}/count/close-on-second")), "200 hi")
+  t.same("which is three in all", counted(quiet, at, "GET"), "3")
+  t.same("a POST on one that closes isn't", kindOf(client.send("POST", "${at.good}/count/close-now")), "Closed")
+  t.same("and was sent once", counted(quiet, at, "POST"), "1")
+
+  let leaving = connOf(quiet, at.good)
+  let finished = body(client.get("${at.good}/goaway-then-finish"))
+  t.same("a request a GOAWAY allows is finished", finished, leaving)
+  t.check("and the next goes on another connection", connOf(quiet, at.good) != leaving)
+  let _ = quiet.get("${at.good}/ok")
+  let goodbye = client.get("${at.good}/goaway-code")
+  t.same("a goodbye in the middle of a response", kindOf(goodbye), "Closed responded")
+  t.check("says with what, by name", debug(goodbye).contains("ENHANCE_YOUR_CALM"), shown: debug(goodbye))
+  fetch.closeIdle()
+}
+
+// A response with a few bytes changed, and then the connection closed, 150 times. What that has to come to is a response whose body is as long as it said, or a failure that
+// says the response was broken, too large or cut off, and to be known as soon as the server has closed, not when the time runs out. Under the sanitizers it's also what shows
+// a changed byte being trusted as a length.
+fn fuzzed(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(5))
+  var answered = 0
+  var broken = 0
+  var closed = 0
+  for n in 0..150 {
+    let started = nowMs()
+    let got = client.get("${at.good}/fuzz/${n}")
+    let took = nowMs() - started
+    match got {
+      Ok(res) => {
+        answered += 1
+        let said = res.header("content-length")
+        t.check("mutated response ${n} is as long as it says", said.isNone() || said == Some("${res.bytes.length}"), shown: "${said ?? "nothing"}, and ${res.bytes.length} came")
+      }
+      Err(e) => {
+        let kind = kindOfFailure(e)
+        if kind == "BrokenResponse" { broken += 1 }
+        if kind.startsWith("Closed") { closed += 1 }
+        t.check("mutated response ${n} fails as something a response can", kind == "BrokenResponse" || kind.startsWith("Closed") || kind.startsWith("TooLarge"), shown: kind)
+      }
+    }
+    t.check("mutated response ${n} is over when the server has closed", took < 2000, shown: "${took} ms")
+  }
+  t.check("some were still responses, some were broken and some were cut off", answered > 0 && broken > 0 && closed > 0, shown: "${answered} responses, ${broken} broken, ${closed} closed")
+  t.same("and a request after them is fine", kindOf(client.get("${at.good}/ok")), "200 hi")
+  fetch.closeIdle()
+}
+
+type Late = { got: string, took: int }
+
+fn timed(work: fn(): string): Late {
+  let started = nowMs()
+  let got = work()
+  return Late { got, took: nowMs() - started }
+}
+
+// A body that's all acknowledgements coming back: the server answers each frame with more window for the connection and for the stream, and nothing else until the end.
+fn uploads(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, timeout: Duration.seconds(120))
+  fetch.closeIdle()
+  let conn = connOf(client, at.good)
+  let big = "x".repeat(67108864)
+  t.same("64 MiB goes up, a window at a time", kindOf(client.send("POST", "${at.good}/echo-size", body: big)), "200 67108864")
+  let part = "y".repeat(8388608)
+  let sizes: Channel<string> = Channel.bounded(4)
+  scope s {
+    for _ in 0..4 {
+      s.spawn(() => {
+        let got = client.send("POST", "${at.good}/echo-size", body: part)
+        sizes.send(if got.isOk() { kindOf(got) } else { debug(got) })
+      })
+    }
+  }
+  for n in 0..4 { t.same("and four of 8 MiB at once (${n})", sizes.recv() ?? "", "200 8388608") }
+  t.same("on the connection it started on", connOf(client, at.good), conn)
+  fetch.closeIdle()
+}
+
+// What only happens once the socket itself is full, which needs a server that stops reading it and windows that aren't what stops a client first.
+fn fullSockets(t: Tally, at: Places) {
+  let patient = fetch.client(tls: at.ca, timeout: Duration.seconds(8))
+  let load = "x".repeat(30000000)
+  fetch.closeIdle()
+
+  // Two uploads that the server stops reading and then turns down, with one task waiting for the socket and the other waiting behind it.
+  let early: Channel<Late> = Channel.bounded(2)
+  scope s {
+    for _ in 0..2 {
+      s.spawn(() => early.send(timed(() => kindOf(patient.send("POST", "${at.wide}/early-answer-deaf", body: load)))))
+    }
+  }
+  for n in 0..2 {
+    let late = early.recv() ?? Late { got: "nothing", took: 0 }
+    t.same("an answer that comes while the socket's full is the answer (${n})", late.got, "413 no")
+    t.check("and is had when it comes, not when the time's up (${n})", late.took < 4000, shown: "${late.took} ms")
+  }
+  fetch.closeIdle()
+
+  // A download that needs to say it has room for more, while what it has to say is stuck behind someone else's upload to a server that isn't reading for a while.
+  let brief = fetch.client(tls: at.ca, timeout: Duration.millis(500))
+  let down: Channel<Late> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => down.send(timed(() => "${body(patient.get("${at.wide}/trickle/40")).length}")))
+    sleep(Duration.millis(150))
+    t.same("an upload the server stops reading for a while", kindOf(brief.send("POST", "${at.wide}/pause-reading/1500", body: load)), "Timeout exchanging")
+    let late = down.recv() ?? Late { got: "nothing", took: 0 }
+    t.same("a download beside it gets to the end once the server reads again", late.got, "4000000")
+    t.check("without waiting for its own time to run out", late.took < 7000, shown: "${late.took} ms")
+  }
+  fetch.closeIdle()
+}
+
+fn dialling(t: Tally, at: Places) {
+  let client = fetch.client(tls: at.ca, connectTimeout: Duration.seconds(2))
+  fetch.closeIdle()
+  let _ = counts(client, at)
+  // The first to connect gets no handshake, and the five that started with it aren't to go down with it.
+  let results: Channel<Late> = Channel.bounded(6)
+  scope s {
+    for _ in 0..6 {
+      s.spawn(() => results.send(timed(() => kindOf(client.get("${at.stallFirst}/ok")))))
+    }
+  }
+  var fine = 0
+  var late = 0
+  var slowest = 0
+  for _ in 0..6 {
+    let one = results.recv() ?? Late { got: "nothing", took: 0 }
+    if one.got == "200 hi" { fine += 1 }
+    if one.got == "Timeout connecting" { late += 1 }
+    if one.got == "200 hi" && one.took > slowest { slowest = one.took }
+  }
+  t.same("one handshake that never finishes fails the one request that was making it", "${fine} fine, ${late} out of time", "5 fine, 1 out of time")
+  t.check("and the rest didn't wait for it to", slowest < 1800, shown: "${slowest} ms")
+  t.same("and went on one connection between them", counted(client, at, "conns"), "2")
+  fetch.closeIdle()
+
+  // A server with only HTTP/1.1, once that's known, is one where each makes its own connection at once, as before.
+  let _ = client.get("${at.http1}/ok")
+  fetch.closeIdle()
+  let old: Channel<string> = Channel.bounded(8)
+  scope s {
+    for _ in 0..8 {
+      s.spawn(() => old.send(kindOf(client.get("${at.http1}/ok"))))
+    }
+  }
+  for n in 0..8 { t.same("eight at once to a server with only HTTP/1.1 (${n})", old.recv() ?? "", "200 hi") }
+  fetch.closeIdle()
+}
+
+fn smaller(t: Tally, at: Places) {
+  let seen: Channel<fetch.Finished> = Channel.bounded(8)
+  let client = watched(seen, at.ca)
+  let quiet = fetch.client(tls: at.ca)
+  fetch.closeIdle()
+
+  // Half of a frame that's nothing to do with any request, left behind a response.
+  let conn = connOf(quiet, at.good)
+  t.same("a response with the start of another frame behind it", kindOf(quiet.get("${at.good}/split-frame")), "200 ")
+  sleep(Duration.millis(300))
+  t.same("leaves a connection that the next request can use", kindOf(quiet.send("POST", "${at.good}/echo-size", body: "abc")), "200 3")
+  t.same("which is the one it was", connOf(quiet, at.good), conn)
+
+  let _ = counts(quiet, at)
+  let none = quiet.get("${at.none}/count/anything")
+  t.same("a server that allows no streams", kindOf(none), "Closed")
+  t.check("is said to", debug(none).contains("no requests"), shown: debug(none))
+  t.same("and isn't sent one to turn away", counted(quiet, at, "over"), "0")
+
+  t.same("a limit on a head that's as big as a number gets", kindOf(fetch.client(tls: at.ca, maxHead: 9223372036854775807).get("${at.good}/head-exact/3000")), "200 ")
+  let padded = body(quiet.get("${at.good}/echo-head", headers: [("X-Pad", "  padded \t"), ("X-Blank", "   ")]))
+  t.check("a header's value goes without the space around it", padded.contains("\nx-pad: padded\n") && padded.contains("\nx-blank: \n"), shown: padded)
+
+  // A server that wants one thing asked over HTTP/1.1.
+  let _ = counts(quiet, at)
+  let moved = client.send("POST", "${at.both}/count/needs-1.1")
+  t.same("a request the server wants over HTTP/1.1 is sent again that way", kindOf(moved), "200 over 1.1")
+  t.same("and says it was", if let Ok(res) = moved { res.protocol } else { "" }, "HTTP/1.1")
+  let hook = seen.recv().expect("the hook wasn't called")
+  t.check("as a hook hears", hook.retried && hook.protocol == Some("HTTP/1.1"), shown: debug(hook))
+  t.same("having gone over HTTP/2 once", counted(quiet, at, "POST"), "1")
+  t.same("and the next to that server doesn't try HTTP/2 first", if let Ok(res) = client.get("${at.both}/count/needs-1.1") { res.protocol } else { "" }, "HTTP/1.1")
+  t.same("so nothing more was turned away", counted(quiet, at, "GET"), "0")
+  fetch.closeIdle()
+}
+
+fn everything(args: List<string>): int {
+  let t = Tally { failed: 0, passed: 0 }
+  let at = Places {
+    good: "https://localhost:${args[1]}",
+    goodPort: args[1],
+    few: "https://localhost:${args[2]}",
+    noAck: "https://localhost:${args[3]}",
+    noSettings: "https://localhost:${args[4]}",
+    silent: "https://localhost:${args[5]}",
+    http1: "https://localhost:${args[6]}",
+    wide: "https://localhost:${args[7]}",
+    none: "https://localhost:${args[8]}",
+    stallFirst: "https://localhost:${args[9]}",
+    both: "https://localhost:${args[10]}",
+    ca: fetch.caFile("${args[11]}/good-cert.pem"),
+  }
+  // CLIENT2_PART=waiting is `waiting` alone, and CLIENT2_PART=others the rest, which tests/fetch/test.sh runs alongside each other, each against a hostile2 of
+  // its own, as each is about half of all the waiting this does on purpose.
+  let part = env.get("CLIENT2_PART") ?? ""
+  if part != "waiting" {
+    basics(t, at)
+    malformed(t, at)
+    limits(t, at)
+    timeouts(t, at)
+    cancelling(t, at)
+    sharing(t, at)
+  }
+  if part != "others" { waiting(t, at) }
+  if part != "waiting" {
+    slowReaders(t, at)
+    retries(t, at)
+    fuzzed(t, at)
+    uploads(t, at)
+    fullSockets(t, at)
+    dialling(t, at)
+    smaller(t, at)
+  }
+  print("${t.passed} passed, ${t.failed} failed")
+  return t.failed
+}
+
+fn main(args: List<string>) {
+  match args[0] {
+    "all" => {
+      if everything(args) != 0 { exit(1) }
+    }
+    _ => panic("no such thing to do")
+  }
+}

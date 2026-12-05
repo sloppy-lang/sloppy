@@ -1,0 +1,35 @@
+// Paths into a type another package declares: through its name with the package in front, through one imported by name, and under a path of this package's own.
+import std/format
+import std/json
+import places
+import places { Site, Page }
+
+type Booking: Marshal = { shipping: places.Address, site: Site, sites: List<Site>, stay: places.Stay }
+
+fn said<Root>(found: format.FoundIn<Root>): string { return found.render().problems.map(p => "${p.code} ${p.fields.join(" ")}").join("; ") }
+
+fn main() {
+  let nowhere = places.Address { street: "1 High St", city: "" }
+  let problems = format.ProblemsIn.none<Booking>()
+  problems.add(@Booking.shipping.city, "a", "x")
+  problems.add(@Booking.site.address.street, "b", "x")
+  problems.add(@Booking.sites[2].name, "c", "x")
+  problems.add(@Booking.stay, "d", "x")
+  print(said(problems.freeze())) // expect: a shipping.city; b site.address.street; c sites[2].name; d stay
+  print(said(places.checkAddress(nowhere).under(@Booking.shipping))) // expect: no_city shipping.city
+  print(said(places.checkAddress(nowhere).under(@Booking.sites[1].address))) // expect: no_city sites[1].address.city
+  print(said(places.checkAddress(nowhere).under(@Site.address))) // expect: no_city address.city
+  let streets = format.ProblemsIn.none()
+  streets.add(@places.Address.street, "e", "x")
+  print(said(streets.freeze())) // expect: e street
+  print(said(places.checkStay(places.Stay { start: "b", end: "a" }).under(@Booking.stay))) // expect: backwards stay.to
+  // A generic type of another package's, with what it holds worked out here, written, or taken from what the path goes to.
+  let pages = format.ProblemsIn.none<places.Page<Site>>()
+  pages.add(@places.Page.total, "f", "x")
+  pages.add(@places.Page<Site>.items[1].address.city, "i", "x")
+  pages.add(@.items[2].name, "j", "x")
+  pages.add(@Site.name.under(@places.Page.items[3]), "g", "x")
+  pages.add(@places.Address.city.under(@Site.address).under(@Page.items[0]), "h", "x")
+  print(said(pages.freeze())) // expect: f total; i items[1].address.city; j items[2].name; g items[3].name; h items[0].address.city
+  print(said(places.checkPage(Page { items: [1, 2], total: 1 }))) // expect: too_few total
+}

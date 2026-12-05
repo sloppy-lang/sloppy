@@ -1,0 +1,16 @@
+import std/sql { DbError, Db }
+import std/env
+
+// Makes the database the other programs here are compared with, at `$PULL_DB`.
+schema sqlite {
+  create table people (id integer primary key, name text not null unique, born text);
+  create table pets (id integer primary key, owner integer not null references people (id), name text not null);
+  create table prices (id integer primary key, amount text(10, 2) collate decimal not null unique);
+  create view named as select id, name from people;
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(env.get("PULL_DB") ?? "")
+  try db.migrate()
+  return Ok()
+}

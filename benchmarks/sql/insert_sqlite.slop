@@ -1,0 +1,125 @@
+// What `insert ... values ${rows}` costs a program on SQLite, in a file, against a loop of single inserts in a transaction. The same as insert.slop,
+// with SQLite's types: `sloppy run --release benchmarks/sql/insert_sqlite.slop 7 0 /tmp/insert.db`.
+schema sqlite {
+  create table bench_narrow (id integer primary key, a integer not null, b integer not null);
+  create table bench_wide (id integer primary key, sku text not null unique, qty integer not null, note text, price real not null, active boolean not null, at timestamp not null);
+}
+
+import std/time { Now }
+import std/sql { UniqueViolation, DbError, Db }
+import std/fs
+
+alias Failed = UniqueViolation | DbError
+
+type Narrow = { a: int, b: int }
+type Wide = { sku: string, qty: int, note: string?, price: float, active: bool, at: string }
+
+fn narrowRows(n: int): List<Narrow> {
+  let rows: MutList<Narrow> = MutList.empty()
+  for k in 0..n { rows.push(Narrow { a: k, b: k * 7 }) }
+  return rows.freeze()
+}
+
+fn wideRows(n: int): List<Wide> {
+  let base = time.Instant.fromEpochSeconds(1795514400)
+  let rows: MutList<Wide> = MutList.empty()
+  for k in 0..n {
+    rows.push(Wide {
+      sku: "sku-${k}",
+      qty: k,
+      note: if k % 3 == 0 { None } else { Some("note ${k}") },
+      price: float(k) * 0.5 + 0.25,
+      active: k % 2 == 1,
+      at: "${base.add(Duration.nanos(k * 1000001000))}",
+    })
+  }
+  return rows.freeze()
+}
+
+fn addNarrow(db: Db, rows: List<Narrow>) {
+  return db.sql { insert into bench_narrow (a, b) values ${rows} }
+}
+
+fn addNarrowReturning(db: Db, rows: List<Narrow>) {
+  return db.sql { insert into bench_narrow (a, b) values ${rows} returning id }
+}
+
+fn addWide(db: Db, rows: List<Wide>) {
+  return db.sql { insert into bench_wide (sku, qty, note, price, active, at) values ${rows} }
+}
+
+fn addWideReturning(db: Db, rows: List<Wide>) {
+  return db.sql { insert into bench_wide (sku, qty, note, price, active, at) values ${rows} returning id }
+}
+
+fn upsertWide(db: Db, rows: List<Wide>) {
+  return db.sql {
+    insert into bench_wide (sku, qty, note, price, active, at) values ${rows}
+    on conflict (sku) do update set qty = excluded.qty
+    returning id
+  }
+}
+
+fn addWideOne(db: Db, row: Wide) {
+  return db.sql { insert into bench_wide (sku, qty, note, price, active, at) values (${row.sku}, ${row.qty}, ${row.note}, ${row.price}, ${row.active}, ${row.at}) }
+}
+
+fn reset(db: Db): Result<void, Failed> {
+  try db.sql { delete from bench_narrow }
+  try db.sql { delete from bench_wide }
+  return Ok()
+}
+
+// The median and the fastest of `runs`, after one that isn't counted. `prepare` runs before each, untimed.
+fn timed(label: string, runs: int, prepare: mutable fn(): Result<void, Failed>, work: mutable fn(): Result<int, Failed>): Result<void, Failed> {
+  let times: MutList<int> = MutList.empty()
+  for r in 0..runs + 1 {
+    try prepare()
+    let started = Now.instant()
+    let _ = try work()
+    let took = Now.instant().since(started).totalNanos()
+    if r > 0 { times.push(took) }
+  }
+  let sorted = times.freeze().sortedBy(t => t)
+  print("${label}\t${ms(sorted[sorted.length / 2])}\t${ms(sorted[0])}")
+  return Ok()
+}
+
+fn ms(nanos: int): string {
+  let tenths = (nanos + 50000) / 100000
+  return "${tenths / 10}.${tenths % 10}"
+}
+
+fn main(args: List<string>): Result<void, Failed> {
+  let runs = (args.first() ?? "7").toInt() ?? 7
+  let only = (args.get(1) ?? "0").toInt() ?? 0
+  let path = args.get(2) ?? "insert.db"
+  let _ = fs.remove(path)
+  let db = try Db.open(path)
+  try db.migrate()
+  for n in [10000, 100000] {
+    if only != 0 && n != only { continue }
+    let narrow = narrowRows(n)
+    let wide = wideRows(n)
+    let evens = wide.filter(row => (row.qty % 2) == 0)
+    let clean = () => reset(db)
+    try timed("narrow\t${n}\tplain\tvalues list", runs, clean, () => addNarrow(db, narrow))
+    try timed("narrow\t${n}\treturning\tvalues list", runs, clean, () => Ok((try addNarrowReturning(db, narrow)).length))
+    try timed("wide\t${n}\tplain\tvalues list", runs, clean, () => addWide(db, wide))
+    try timed("wide\t${n}\treturning\tvalues list", runs, clean, () => Ok((try addWideReturning(db, wide)).length))
+    // Half the rows are there already, so half conflict.
+    let halfThere = () => {
+      try reset(db)
+      let _ = try addWide(db, evens)
+      return Ok()
+    }
+    try timed("wide\t${n}\ton conflict\tvalues list", runs, halfThere, () => Ok((try upsertWide(db, wide)).length))
+    try timed("wide\t${n}\tplain\tloop of single inserts", runs, clean, () => db.transaction(() => {
+      for row in wide { let _ = try addWideOne(db, row) }
+      return Ok(0)
+    }))
+  }
+  db.close()
+  let _ = fs.remove(path)
+  return Ok()
+}

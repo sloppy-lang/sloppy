@@ -1,0 +1,40 @@
+import std/tasks { catchPanic }
+
+// Truncation toward zero, right up to each type's edges. Just past each edge it panics, which catchPanic turns into text.
+fn shown(f: mutable fn(): string): string {
+  return match catchPanic(f) {
+    Ok(text) => text
+    Err(why) => "panic: ${why}"
+  }
+}
+
+fn main() {
+  print("${int(2.9)} ${int(-2.9)}") // expect: 2 -2
+  print("${u8(255.9)} ${u8(-0.9)}") // expect: 255 0
+  print("${i8(127.9)} ${i8(-128.9)}") // expect: 127 -128
+  print("${i16(32767.5)} ${i16(-32768.5)}") // expect: 32767 -32768
+  print("${u16(65535.5)} ${i32(2147483647.5)} ${i32(-2147483648.5)}") // expect: 65535 2147483647 -2147483648
+  print("${u32(4294967295.5)}") // expect: 4294967295
+  print("${u64(18446744073709549568.0)}") // expect: 18446744073709549568
+  print("${int(-9223372036854775808.0)}") // expect: -9223372036854775808
+  print("${int(f32(1.5))}") // expect: 1
+  print(shown(() => "${u8(256.0)}")) // expect: panic: 256 doesn't fit in `u8`
+  print(shown(() => "${u8(-1.0)}")) // expect: panic: -1 doesn't fit in `u8`
+  print(shown(() => "${i8(128.0)}")) // expect: panic: 128 doesn't fit in `i8`
+  print(shown(() => "${i8(-129.0)}")) // expect: panic: -129 doesn't fit in `i8`
+  print(shown(() => "${i16(32768.0)}")) // expect: panic: 32768 doesn't fit in `i16`
+  print(shown(() => "${i16(-32769.0)}")) // expect: panic: -32769 doesn't fit in `i16`
+  print(shown(() => "${u16(65536.0)}")) // expect: panic: 65536 doesn't fit in `u16`
+  print(shown(() => "${i32(2147483648.0)}")) // expect: panic: 2.14748e+09 doesn't fit in `i32`
+  print(shown(() => "${i32(-2147483649.0)}")) // expect: panic: -2.14748e+09 doesn't fit in `i32`
+  print(shown(() => "${u32(4294967296.0)}")) // expect: panic: 4.29497e+09 doesn't fit in `u32`
+  print(shown(() => "${u64(18446744073709551616.0)}")) // expect: panic: 1.84467e+19 doesn't fit in `u64`
+  print(shown(() => "${int(9223372036854775808.0)}")) // expect: panic: 9.22337e+18 doesn't fit in `int`
+  print(shown(() => "${int(1.0 / 0.0)}")) // expect: panic: inf doesn't fit in `int`
+  print(shown(() => "${int(-1.0 / 0.0)}")) // expect: panic: -inf doesn't fit in `int`
+  print(shown(() => {
+    let n = u8(256.0)
+    print("carried on")
+    return "${n}"
+  })) // expect: panic: 256 doesn't fit in `u8`
+}

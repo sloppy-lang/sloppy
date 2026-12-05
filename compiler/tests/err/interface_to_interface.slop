@@ -1,0 +1,20 @@
+// An interface's value can't become another interface's, even one whose methods it has: what it holds is only known when the program runs.
+// It can still be a `T: Shown`, which calls through what it is: tests/run/bounds.slop has that.
+interface Shown for Measured { fn label(self): string }
+interface Measured {
+  fn label(self): string
+  fn size(self): int
+}
+
+type Point: Measured = { x: int }
+fn Point.label(self): string { return "p${self.x}" }
+fn Point.size(self): int { return self.x }
+
+fn labelOf<T: Shown>(x: T): string { return x.label() }
+
+fn main() {
+  let m: Measured = Point { x: 2 }
+  let s: Shown = m // error: a `Measured` can't become a `Shown` here
+  let same: Measured = m
+  print("${s.label()} ${labelOf(m)} ${same.size()}")
+}

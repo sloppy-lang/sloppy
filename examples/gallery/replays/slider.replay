@@ -1,0 +1,37 @@
+# A press jumps there, the drag follows, and it's clamped however far it goes, even off the surface.
+await 3
+@audio down 140 58
+wait 1
+@audio snapshot slider_half
+@audio move 200 58
+@audio move 900 400
+@audio move -50 58
+@audio move 202 200
+wait 1
+@audio up 202 200
+wait 1
+@audio snapshot slider_after_drag
+# After letting go, moving does nothing.
+@audio move 40 58
+wait 1
+# Notches of the wheel, and none when it isn't over the slider.
+@audio wheel 1
+@audio wheel -2
+@audio move 100 120
+@audio wheel 5
+wait 1
+# The other parts of the panel.
+@audio click 100 120
+@audio click 75 156
+wait 1
+@audio snapshot audio_after
+# A command, run without waiting, and its result shown.
+@audio click 205 156
+await 5
+wait 2
+@audio snapshot audio_read
+# On another surface, with another range and a disabled one under it.
+@widgets down 160 144
+@widgets up 160 144
+@widgets click 160 172
+wait 1

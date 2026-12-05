@@ -1,0 +1,9 @@
+// A `Regex` replaces through a `regex.Replacement`, which is checked against the pattern before anything is replaced, so the help says how to make one.
+import std/regex
+
+fn main(args: List<string>) {
+  let re = regex.of(`(\d+)-(\d+)`)
+  print(re.replace("1-2", "$2-$1")) // error: `regex.rewrite(.{ pattern: ..., to: "$2-$1" })`
+  print(re.replaceFirst("1-2", args[0])) // error: `re.replacement(args[0])` gives a `Result`
+  print(regex.rewrite(.{ pattern: `(\d+)`, to: args[0] }).replace("1")) // error: `pair` of `regex.rewrite` has to be written out
+}

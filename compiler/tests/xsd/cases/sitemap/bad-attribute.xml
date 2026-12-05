@@ -1,0 +1,6 @@
+<!-- wrong: the urlset has a version attribute, which is not declared -->
+<urlset version="0.9" xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>https://www.example.com/</loc>
+  </url>
+</urlset>

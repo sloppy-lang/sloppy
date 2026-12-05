@@ -1,0 +1,4 @@
+<!-- wrong: date-time-local: the upper bound itself, which is left out -->
+<root>
+  <date-time-local>2026-03-14T17:00:00.000</date-time-local>
+</root>

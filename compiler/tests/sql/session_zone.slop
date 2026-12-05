@@ -1,0 +1,111 @@
+// The session's time zone, against a database whose own default is New York: a connection is UTC, or the zone `timeZone` names, and `timeZone: None`
+// leaves it to the server. A `TimeZone` in the URL is the one it has whatever `timeZone` says, and `timeZone` can only be a zone's name. What's read of a
+// `timestamptz` is the same moment in every zone, and `reset all`, as a pool does, goes back to the zone it was given. Then the business-date lint's range,
+// from `PlainDate.startOfDay`, gives the same rows as the date it replaces, on Oslo's two days of changes and on Havana's, whose clocks skip midnight in
+// March and have it twice in November, and the index on the time finds them. The range is the program's zone database's and the date the server's, so
+// Havana's days are 2025's, which every tzdata here agrees on: Alpine 3.22's 2026f keeps Cuba on summer time from March 2026 to November 2027.
+import std/dynamicsql
+import std/time { Instant, PlainDate, TimeZone }
+import std/sql { Db, DbError, UniqueViolation }
+import std/env
+
+schema {
+  create table tz_deliveries (id int primary key, due_at timestamptz not null);
+  create index tz_deliveries_due on tz_deliveries (due_at);
+}
+
+// The same server's database of another name, as `postgres://.../sloppy_zones`.
+fn named(url: string, database: string): string {
+  let slash = url.lastIndexOf("/") ?? panic("a URL with a database")
+  let rest = url.slice(slash + 1)
+  let query = if let at = rest.indexOf("?") { rest.slice(at) } else { "" }
+  return "${url.slice(0, to: slash + 1)}${database}${query}"
+}
+
+fn zoneOf(db: Db): string {
+  return db.sql { select current_setting('TimeZone') as zone }.expect("asked") ?? ""
+}
+
+fn plan(db: Db, query: string, params: List<string?>): string {
+  let found = dynamicsql.collect(db, "explain (costs off) ${query}", params: params).expect("explain")
+  var lines = ""
+  for batch in found.batches {
+    for row in 0..batch.rows { lines = "${lines}${batch.text(row, 0) ?? ""}\n" }
+  }
+  return lines
+}
+
+fn main(): Result<void, Error | DbError | UniqueViolation> {
+  let url = env.get("DATABASE_URL").expect("DATABASE_URL")
+  let admin = try Db.connect(url)
+  try admin.sql { drop database if exists sloppy_zones }
+  try admin.sql { create database sloppy_zones }
+  try admin.sql { alter database sloppy_zones set timezone to 'America/New_York' }
+  let there = named(url, "sloppy_zones")
+
+  let utc = try Db.connect(there)
+  let server = try Db.connect(there, timeZone: None)
+  let oslo = try Db.connect(there, timeZone: (try TimeZone.of("Europe/Oslo")).id)
+  print("${zoneOf(utc)} ${zoneOf(server)} ${zoneOf(oslo)}") // expect: UTC America/New_York Europe/Oslo
+  let joiner = if there.contains("?") { "&" } else { "?" }
+  let tokyo = try Db.connect("${there}${joiner}options=-c%20TimeZone%3DAsia/Tokyo", timeZone: "Europe/Oslo")
+  print(zoneOf(tokyo)) // expect: Asia/Tokyo
+  // Nothing but a zone's name gets into the options it's sent in.
+  let sneaked = Db.connect(there, timeZone: "UTC -c search_path=elsewhere")
+  print("${sneaked.err()?.state ?? "connected"} ${sneaked.err()?.message ?? ""}") // expect: 22023 `timeZone` has to be a zone's name, of letters, digits, `/`, `_`, `+` and `-`
+  try oslo.sql { set timezone to 'Asia/Tokyo' }
+  try oslo.sql { reset all }
+  print(zoneOf(oslo)) // expect: Europe/Oslo
+  oslo.close()
+  // What changes is what SQL makes of the session's zone; the moment read is the same.
+  let at = try Instant.parse("2026-06-01T12:00:00Z")
+  let shownUtc = try utc.sql { select s.at::text as shown from (select ${at}::timestamptz as at) s }
+  let shownServer = try server.sql { select s.at::text as shown from (select ${at}::timestamptz as at) s }
+  print("${shownUtc ?? ""} ${shownServer ?? ""}") // expect: 2026-06-01 12:00:00+00 2026-06-01 08:00:00-04
+  let readUtc = try utc.sql { select ${at}::timestamptz as at }
+  let readServer = try server.sql { select ${at}::timestamptz as at }
+  print("${readUtc == at} ${readServer == at}") // expect: true true
+  try utc.sql { set timezone to 'Asia/Tokyo' }
+  try utc.sql { reset all }
+  print(zoneOf(utc)) // expect: UTC
+  utc.close()
+  server.close()
+  tokyo.close()
+  try admin.sql { drop database sloppy_zones }
+
+  let db = admin
+  try db.sql { drop table if exists tz_deliveries }
+  try db.sql { create table tz_deliveries (id int primary key, due_at timestamptz not null) }
+  try db.sql { create index tz_deliveries_due on tz_deliveries (due_at) }
+  let moments = [
+    // Oslo's 2026-03-29 is 23 hours, from 03-28T23:00Z to 03-29T22:00Z, and 10-25 is 25, from 10-24T22:00Z to 10-25T23:00Z.
+    "2026-03-28T22:59:59Z", "2026-03-28T23:00:00Z", "2026-03-29T00:30:00Z", "2026-03-29T01:00:00Z", "2026-03-29T21:59:59Z", "2026-03-29T22:00:00Z",
+    "2026-10-24T21:59:59Z", "2026-10-24T22:00:00Z", "2026-10-25T00:30:00Z", "2026-10-25T01:30:00Z", "2026-10-25T22:59:59Z", "2026-10-25T23:00:00Z",
+    // Havana's 2025-03-09 starts at 01:00, 05:00Z, and 11-02 at the first of its two midnights, 04:00Z, and ends at 11-03T05:00Z.
+    "2025-03-09T04:59:59Z", "2025-03-09T05:00:00Z", "2025-03-10T03:59:59Z", "2025-03-10T04:00:00Z",
+    "2025-11-02T03:59:59Z", "2025-11-02T04:00:00Z", "2025-11-02T05:00:00Z", "2025-11-03T04:59:59Z", "2025-11-03T05:00:00Z",
+  ]
+  for i, text in moments {
+    let due = try Instant.parse(text)
+    try db.sql { insert into tz_deliveries (id, due_at) values (${i32(i + 1)}, ${due}) }
+  }
+  for (id, text) in [("Europe/Oslo", "2026-03-29"), ("Europe/Oslo", "2026-10-25"), ("America/Havana", "2025-03-09"), ("America/Havana", "2025-11-02")] {
+    let zone = try TimeZone.of(id)
+    let day = try PlainDate.parse(text)
+    let byDate = try db.sql { select id from tz_deliveries where (due_at at time zone ${zone.id})::date = ${day} order by id }
+    let byRange = try db.sql { select id from tz_deliveries where due_at >= ${day.startOfDay(zone).instant} and due_at < ${day.add(days: 1).startOfDay(zone).instant} order by id }
+    print("${id} ${text}: ${byDate} ${byDate == byRange}")
+  }
+  // expect: Europe/Oslo 2026-03-29: [2, 3, 4, 5] true
+  // expect: Europe/Oslo 2026-10-25: [8, 9, 10, 11] true
+  // expect: America/Havana 2025-03-09: [14, 15] true
+  // expect: America/Havana 2025-11-02: [18, 19, 20] true
+
+  // The range is what the index on `due_at` answers, which the date can't be, with sequential scans off.
+  let _ = dynamicsql.collect(db, "set enable_seqscan = off").expect("set")
+  let byRange = plan(db, "select id from tz_deliveries where due_at >= $1 and due_at < $2", [Some("2026-03-28T23:00:00Z"), Some("2026-03-29T22:00:00Z")])
+  let byDate = plan(db, "select id from tz_deliveries where (due_at at time zone 'Europe/Oslo')::date = $1", [Some("2026-03-29")])
+  print("${byRange.contains("tz_deliveries_due")} ${byDate.contains("tz_deliveries_due")}") // expect: true false
+  let _ = dynamicsql.collect(db, "reset enable_seqscan").expect("reset")
+  return Ok()
+}

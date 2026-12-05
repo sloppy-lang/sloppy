@@ -1,0 +1,9 @@
+<!-- wrong: the second address has a street and no city -->
+<person>
+  <name>Someone</name>
+  <street>Storgata 1</street>
+  <city>Oslo</city>
+  <street>Havnegata 4</street>
+  <phone>+47 555 01 000</phone>
+  <email>someone@example.com</email>
+</person>

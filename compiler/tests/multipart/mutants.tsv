@@ -1,0 +1,28 @@
+# For tests/mutate.sh, with what tests/multipart/test.sh checks. Building the compiler each time is most of what each one takes:
+#   tests/mutate.sh --timeout 900 tests/multipart/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && nice -n 19 odin build src -out:build/sloppy -debug && SLOPPY_MULTIPART_ONE_RUN=1 tests/multipart/test.sh'
+no_limit_on_a_body_left_on_its_connection	compiler/lib/http.c	} else if (c->large > max_total) {	} else if (false) {
+no_limit_on_a_body_that_has_arrived	compiler/lib/http.c	} else if (body->len > max_total) {	} else if (false) {
+a_file_over_its_limit_is_kept	compiler/lib/http.c	mp_fail(m, MP_TOO_LARGE, MP_LIMIT_FILE, limit, NULL);	(void)0;
+a_field_over_its_limit_is_cut	compiler/lib/http.c	mp_fail(m, MP_TOO_LARGE, (int)which, limit, NULL);	(void)0;
+any_number_of_parts	compiler/lib/http.c	if (++m->parts > m->max_parts)	if (++m->parts > m->max_parts && false)
+any_size_of_part_headers	compiler/lib/http.c	if ((int64_t)lines + 2 > m->max_part_head)	if ((int64_t)lines + 2 > m->max_part_head && false)
+part_headers_that_never_end_are_waited_for	compiler/lib/http.c	if ((int64_t)have >= m->max_part_head)	if ((int64_t)have >= m->max_part_head && false)
+a_file_name_keeps_its_path	compiler/lib/http.c	if (raw[i] == '/' || raw[i] == '\\') from = i + 1;	if (false) from = i + 1;
+a_file_name_can_end_in_dots	compiler/lib/http.c	while (n > 0 && (out[n - 1] == '.' || out[n - 1] == ' ')) n--;	
+saved_files_are_left	compiler/lib/http.c	for (int64_t i = 0; i < m->saved; i++) {	for (int64_t i = 0; i < 0; i++) {
+any_route_is_left_a_long_body	compiler/lib/http.c	if (!found) return false;	if (false) return false;
+control_characters_in_a_part_header	compiler/lib/http.c	if ((ch < 0x20 && ch != '\t') || ch == 0x7f) wrong = MP_CONTROL;	if (false) wrong = MP_CONTROL;
+two_names_and_the_last_wins	compiler/lib/http.c	if (m->name) wrong = MP_TWO_NAMES;	if (false) wrong = MP_TWO_NAMES;
+a_boundary_split_between_reads_is_missed	compiler/lib/http.c	have >= n ? have - (n - 1) : 0	have
+a_line_that_starts_like_a_boundary_is_refused	compiler/lib/http.c	if (q == p && d[p] != '\r' && d[p] != '-') return MP_IS_CONTENT;	if (q == p && d[p] != '\r' && d[p] != '-') return mp_fail(m, MP_MALFORMED, 0, 0, MP_AFTER_BOUNDARY);
+saved_files_anyone_can_read	compiler/lib/http.c	O_NOFOLLOW, 0600);	O_NOFOLLOW, 0644);
+fetch_writes_a_quote_in_a_name_as_it_is	compiler/lib/fetch.slop	fn quoted(text: string): string { return text.replace("\\", "\\\\").replace("\"", "\\\"") }	fn quoted(text: string): string { return text }
+fetch_sends_a_control_character_in_a_name	compiler/lib/fetch.slop	if byte < 0x20 || byte == 0x7F { return true }	if byte == 0x7F { return true }
+a_file_name_keeps_what_turns_text_round	compiler/lib/http.c	if (skip) {	if (skip && s[i] < 0x80) {
+lines_like_a_boundary_go_out_one_at_a_time	compiler/lib/http.c	                from = safe + 2;	                safe += 2; break;
+an_upload_route_can_follow_one_that_hides_it	compiler/lib/http.slop	  self.clearForUpload(method, pattern, "upload")	
+an_upload_route_can_be_one_version_of_several	compiler/lib/http.slop	if sl_http_large_has(app.large.value, route.method, route.pattern) { panic(	if false { panic(
+patterns_only_meet_when_they_are_the_same	compiler/lib/http.slop	    if x == "*" || y == "*" { return true }	    if x == "*" && y == "*" { return true }
+a_client_is_asked_for_its_body_before_the_handler_runs	compiler/lib/http.c	            m->deadline = sl_deadline_ms(timeout_ms);	            m->deadline = sl_deadline_ms(timeout_ms); m->asked = true; (void)say_continue(c);
+fetch_counts_on_a_window_another_upload_has_used	compiler/lib/fetch_h2.c	h->send_window -= room;	sl_yield(); h->send_window -= room;
+fetch_lets_a_caller_replace_the_form_type	compiler/lib/fetch.slop	if headers.any(header => header[0].lower() == "content-type") {	if headers.any(header => header[0].lower() == "content-type" && false) {

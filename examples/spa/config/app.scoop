@@ -1,0 +1,5 @@
+// Settings for trying it out on this machine, as README.md runs it. `SPA_ISSUER=...` and the like change any of them.
+issuer: "http://127.0.0.1:18080/realms/spa"
+clientSecret: "not-a-secret-outside-this-repository"
+database: "postgres://postgres:postgres@127.0.0.1:15433/postgres"
+openapiFile: "web/openapi.json" // for `bun run dev`, which makes the page's types again from it

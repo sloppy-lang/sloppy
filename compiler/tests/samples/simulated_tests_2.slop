@@ -1,0 +1,16 @@
+import std/fetch
+import std/http
+
+sim test "a client gives up on a slow server" {
+  let app = http.app().get("/never", req => {
+    sleep(Duration.seconds(600))
+    return "too late\n"
+  })
+  let client = fetch.client(timeout: Duration.seconds(2))
+  scope s {
+    let server = try app.start(s, "127.0.0.1", 0)
+    assert client.get("http://127.0.0.1:${server.port}/never").isErr()
+  }
+}
+
+fn main() {}

@@ -1,0 +1,1311 @@
+// proto3 `.proto` files parsed into a tree, with every type's name resolved, for a program that generates code from one, as a mapper does.
+//
+// ```slop
+// import std/fs
+// import std/proto
+//
+// let schema = try proto.load("billing.proto", path => fs.readText("protos/${path}"))
+// for message in schema.file.messages {
+//   print("${message.fullName}: ${message.fields.map(f => f.name).join(", ")}")
+// }
+// ```
+//
+// `load` reads the file and each one it imports through the function passed to it, with the path as the `import` writes it, so the caller sees every
+// file read. Google's well-known types, `google/protobuf/` `any`, `duration`, `empty`, `field_mask`, `struct`, `timestamp` and `wrappers` from protobuf
+// v29.3, are in the library and never read. Of `google/protobuf/descriptor.proto` it has only the option messages, so a custom option's `extend` works.
+//
+// Options are kept as written and not acted on. proto2 and editions are rejected. A comment just before a message, field, enum, value, service or rpc,
+// with no blank line between, is kept as its `comment`.
+import std/collections { Map, MutMap, MutSet }
+
+// Where something is in its file. Both count from 1, and `column` counts bytes.
+pub type Position = { line: int, column: int }
+
+// What's wrong, and where: `file` is the path as it was passed to `load` or an `import` has it. A `line` of 0 is a file that couldn't be read at all.
+pub type Problem = { file: string, line: int, column: int, why: string }
+
+pub fn Problem.toString(self): string { // as "billing.proto:12:3: why"
+  return if self.line == 0 { "${self.file}: ${self.why}" } else { "${self.file}:${self.line}:${self.column}: ${self.why}" }
+}
+
+// Why there's no tree: a file that isn't a `.proto` stops at its first problem, and names that don't resolve and numbers that clash are all listed.
+pub type Problems = { problems: List<Problem> }
+
+pub fn Problems.toString(self): string { return self.problems.map(p => p.toString()).join("\n") } // a line for each
+
+// A field's type when it's one of protobuf's own.
+pub type Scalar = | Double | Float | Int32 | Int64 | Uint32 | Uint64 | Sint32 | Sint64 | Fixed32 | Fixed64 | Sfixed32 | Sfixed64 | Bool | String | Bytes
+
+// A message's or an enum's name as written, and the whole name `load` found for it, without a leading dot, as `billing.Invoice.Line`. `parse` leaves `full` empty.
+pub type Ref = { written: string, full: string }
+
+// What a field holds.
+pub type FieldType =
+  | Scalar(Scalar)
+  | Message(Ref)
+  | Enum(Ref)
+  | Named(Ref) // a message or an enum, in what `parse` returns: `load` resolves which
+  | Map { key: Scalar, value: FieldType } // a key of an integer type, `bool` or `string`, and a value that isn't a map
+
+// `Implicit` is a field with no label, which can't express that it wasn't set. A map is `Implicit`.
+pub type Label = | Implicit | Optional | Repeated
+
+// An option's value, as written.
+pub type Value =
+  | Text(string) // a string, with its escapes undone
+  | Number(string) // with its sign: `-12`, `0x1F`, `1.5e3`, `inf`
+  | Name(string) // `true`, an enum value, or another name
+  | Aggregate(string) // a message in text format, as written between its braces
+
+// An `option` line, or one setting in a field's `[...]`. `name` is as written, with its brackets: `java_package`, `(google.api.http).get`.
+pub type Setting = { name: string, value: Value, at: Position }
+
+// A message's field, or one an `extend` adds.
+pub type Field = {
+  name: string,
+  number: int,
+  label: Label,
+  kind: FieldType,
+  oneof: string?, // the `oneof` it's in
+  jsonName: string, // its `json_name` option, or the name protoc gives it: `user_id` is `userId`
+  options: List<Setting>,
+  comment: string, // what the comment just before it says, without `//` or `/* */`, and "" if there's none
+  at: Position,
+}
+
+// Fields of which at most one is set. They're in the message's `fields` too.
+pub type Oneof = { name: string, fields: List<Field>, options: List<Setting>, comment: string, at: Position }
+
+// Numbers from `from` to `to`, both in. `max` is written as the largest number there can be.
+pub type ReservedRange = { from: int, to: int, at: Position }
+
+// The numbers and names a message's fields or an enum's values can't have.
+pub type Reserved = { ranges: List<ReservedRange>, names: List<string> }
+
+// A message, with what's nested in it.
+pub type Message = {
+  name: string,
+  fullName: string, // with its package and the messages it's in, as `billing.Invoice.Line`
+  fields: List<Field>, // in the order written, with those in a `oneof`
+  oneofs: List<Oneof>,
+  messages: List<Message>,
+  enums: List<Enum>,
+  extends: List<Extend>,
+  reserved: Reserved,
+  options: List<Setting>,
+  comment: string,
+  at: Position,
+}
+
+// One of an enum's values.
+pub type EnumValue = { name: string, number: int, options: List<Setting>, comment: string, at: Position }
+
+// An enum, whose values are in the order written.
+pub type Enum = {
+  name: string,
+  fullName: string,
+  values: List<EnumValue>,
+  allowAlias: bool, // `option allow_alias = true;`, which lets two values have one number
+  reserved: Reserved,
+  options: List<Setting>,
+  comment: string,
+  at: Position,
+}
+
+// `input` and `output` are messages. A `stream` on a side is `clientStreams` or `serverStreams`.
+pub type Rpc = { name: string, input: Ref, output: Ref, clientStreams: bool, serverStreams: bool, options: List<Setting>, comment: string, at: Position }
+
+// A service and its rpcs.
+pub type Service = { name: string, fullName: string, rpcs: List<Rpc>, options: List<Setting>, comment: string, at: Position }
+
+// Fields added to one of `descriptor.proto`'s option messages, for a custom option. That's all proto3 has `extend` for.
+pub type Extend = { extendee: Ref, fields: List<Field>, comment: string, at: Position }
+
+// `import`, `import public`, which passes what it imports on to whoever imports this file, or `import weak`, which is read as a plain one.
+pub type ImportKind = | Plain | Public | Weak
+
+// An `import`, and where it is.
+pub type Import = { path: string, kind: ImportKind, at: Position }
+
+// One `.proto` file. Its messages, enums and services are those at its top, with nested ones inside them.
+pub type File = {
+  name: string, // as it was passed to `load` or an `import` has it
+  syntax: string, // always `proto3`
+  package: string, // "" if it has none
+  imports: List<Import>,
+  options: List<Setting>,
+  messages: List<Message>,
+  enums: List<Enum>,
+  services: List<Service>,
+  extends: List<Extend>,
+}
+
+// A file with what it imports, and every name in them resolved. `files` has each file once, each after what it imports, so `file` is last. The maps
+// have every message, enum and service in all of them, nested ones too, by their `fullName`.
+pub type Schema = {
+  file: File,
+  files: List<File>,
+  messages: Map<string, Message>,
+  enums: Map<string, Enum>,
+  services: Map<string, Service>,
+}
+
+let MAX_FIELD = 536870911
+let MAX_ENUM = 2147483647
+let MAX_DEPTH = 64
+
+// One file, with nothing it imports read and no names resolved: each message or enum a field names is `Named`.
+pub fn parse(text: string, name: string = "input.proto"): Result<File, Problems> {
+  return match parseFile(text, name) {
+    Ok(file) => Ok(file)
+    Err(p) => Err(Problems { problems: [p] })
+  }
+}
+
+// The file at `path` and all it imports, with each name resolved as protoc does and checked: numbers in range and not reserved, none used twice, and so on.
+// `read` is passed each path to read, as the `import` writes it, apart from Google's well-known types.
+pub fn load(path: string, read: fn(string): Result<string>): Result<Schema, Problems> {
+  let loader = Loader { read, files: MutMap.empty(), order: MutList.empty(), reading: MutList.empty() }
+  if let Err(p) = loader.file(path, None) { return Err(Problems { problems: [p] }) }
+  let files = loader.order.freeze()
+  let r = Resolver { symbols: MutMap.empty(), problems: MutList.empty(), files: loader.files.freeze(), visible: MutSet.empty(), file: "" }
+  for file in files { r.declarePackage(file) }
+  for file in files { r.declare(file) }
+  let resolved = files.map(file => r.resolveFile(file))
+  for file in resolved { r.checkFile(file) }
+  if !r.problems.isEmpty() { return Err(Problems { problems: r.problems.freeze() }) }
+  let messages = MutMap.empty<string, Message>()
+  let enums = MutMap.empty<string, Enum>()
+  let services = MutMap.empty<string, Service>()
+  for file in resolved {
+    for m in file.messages { collect(m, messages, enums) }
+    for e in file.enums { enums.put(e.fullName, e) }
+    for s in file.services { services.put(s.fullName, s) }
+  }
+  return Ok(Schema { file: resolved.last().expect("the file asked for is there"), files: resolved, messages: messages.freeze(), enums: enums.freeze(), services: services.freeze() })
+}
+
+fn collect(m: Message, messages: MutMap<string, Message>, enums: MutMap<string, Enum>) {
+  messages.put(m.fullName, m)
+  for e in m.enums { enums.put(e.fullName, e) }
+  for n in m.messages { collect(n, messages, enums) }
+}
+
+// Reading text into tokens.
+
+type Tok = | Name | Int | Float | Text | Symbol | End
+
+// `text` is a string's value with its escapes undone, and otherwise the token as written. `comment` is the comment just before it.
+type Token = { kind: Tok, text: string, at: int, end: int, line: int, column: int, comment: string }
+
+fn Token.position(self): Position { return Position { line: self.line, column: self.column } }
+
+mutable type Lexer = { text: string, file: string, var at: int, var line: int, var lineStart: int }
+
+fn Lexer.b(self, at: int): int { return if at >= 0 && at < self.text.length { self.text.byteAt(at) } else { -1 } } // the byte there, or -1 past either end
+
+fn Lexer.problem(self, at: int, why: string): Problem {
+  var line = self.line
+  var start = self.lineStart
+  // `at` can be on an earlier line than the lexer, inside a string or a comment that went over one.
+  while at < start && start > 0 {
+    line -= 1
+    start = (self.text.slice(0, to: start - 1).lastIndexOf("\n") ?? -1) + 1
+  }
+  return Problem { file: self.file, line, column: at - start + 1, why }
+}
+
+fn isLetter(b: int): bool { return (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95 }
+fn isDigit(b: int): bool { return b >= 48 && b <= 57 }
+fn isHex(b: int): bool { return isDigit(b) || (b >= 97 && b <= 102) || (b >= 65 && b <= 70) }
+fn hexValue(b: int): int { return if isDigit(b) { b - 48 } else if b >= 97 { b - 87 } else { b - 55 } }
+
+fn lex(text: string, file: string): Result<List<Token>, Problem> {
+  let l = Lexer { text, file, at: 0, line: 1, lineStart: 0 }
+  let tokens = MutList.empty<Token>()
+  let pending = MutList.empty<string>()
+  var breaks = 2 // line breaks since the last token or comment, where two is a blank line
+  var lastLine = 0
+  while true {
+    let b = l.b(l.at)
+    if b == -1 {
+      tokens.push(Token { kind: .End, text: "", at: l.at, end: l.at, line: l.line, column: l.at - l.lineStart + 1, comment: "" })
+      break
+    }
+    if b == 10 {
+      breaks += 1
+      if breaks >= 2 { pending.clear() }
+      l.at += 1
+      l.line += 1
+      l.lineStart = l.at
+      continue
+    }
+    if b == 32 || b == 9 || b == 13 || b == 11 || b == 12 {
+      l.at += 1
+      continue
+    }
+    if b == 47 && (l.b(l.at + 1) == 47 || l.b(l.at + 1) == 42) {
+      let trailing = l.line == lastLine && breaks == 0
+      let said = try l.comment()
+      if !trailing { pending.push(said) }
+      breaks = 0
+      continue
+    }
+    let line = l.line
+    let column = l.at - l.lineStart + 1
+    let start = l.at
+    var kind = Tok.Symbol
+    var value = ""
+    if isLetter(b) {
+      while isLetter(l.b(l.at)) || isDigit(l.b(l.at)) { l.at += 1 }
+      kind = .Name
+      value = text.slice(start, to: l.at)
+    } else if isDigit(b) || (b == 46 && isDigit(l.b(l.at + 1))) {
+      let (k, v) = try l.number()
+      kind = k
+      value = v
+    } else if b == 34 || b == 39 {
+      value = try l.string(b)
+      kind = .Text
+    } else if b < 128 && b > 32 && b != 127 && "=;{}[]()<>,.:-+/".contains(text.slice(l.at, to: l.at + 1)) {
+      l.at += 1
+      value = text.slice(start, to: l.at)
+    } else {
+      let shown = if b < 128 { text.slice(l.at, to: l.at + 1) } else { text.charAt(l.at).toString() }
+      return Err(l.problem(l.at, if b < 32 || b == 127 { "a control character can't be here" } else { "`${shown}` can't be here" }))
+    }
+    tokens.push(Token { kind, text: value, at: start, end: l.at, line, column, comment: pending.join("\n") })
+    pending.clear()
+    breaks = 0
+    lastLine = l.line
+  }
+  return Ok(tokens.freeze())
+}
+
+// A comment, from its `//` or `/*`, as what it says: without the markers, one space after `//`, or the `*` a line of a block starts with.
+fn Lexer.comment(self): Result<string, Problem> {
+  let start = self.at
+  if self.b(self.at + 1) == 47 {
+    let end = self.text.indexOf("\n", from: self.at) ?? self.text.length
+    self.at = end
+    let said = self.text.slice(start + 2, to: end).trimEnd()
+    return Ok(said.stripPrefix(" ") ?? said)
+  }
+  let end = self.text.indexOf("*/", from: start + 2) else { return Err(self.problem(start, "this comment has no `*/`")) }
+  let inner = self.text.slice(start + 2, to: end)
+  for i in start..end {
+    if self.text.byteAt(i) == 10 {
+      self.line += 1
+      self.lineStart = i + 1
+    }
+  }
+  self.at = end + 2
+  let lines = MutList.empty<string>()
+  for line in inner.split("\n") {
+    let bare = line.trim()
+    let unstarred = bare.stripPrefix("*") ?? bare
+    lines.push((unstarred.stripPrefix(" ") ?? unstarred).trimEnd())
+  }
+  while lines.first() == Some("") { let _ = lines.remove(0) }
+  while lines.last() == Some("") { let _ = lines.pop() }
+  return Ok(lines.join("\n"))
+}
+
+// A number as written, checked: decimal, octal from a `0`, hex from `0x`, or a float with a `.` or an exponent.
+fn Lexer.number(self): Result<(Tok, string), Problem> {
+  let start = self.at
+  let hex = self.b(start) == 48 && (self.b(start + 1) == 120 || self.b(start + 1) == 88)
+  while true {
+    let b = self.b(self.at)
+    let signed = (b == 43 || b == 45) && !hex && (self.b(self.at - 1) == 101 || self.b(self.at - 1) == 69)
+    if !(isLetter(b) || isDigit(b) || b == 46 || signed) { break }
+    self.at += 1
+  }
+  let word = self.text.slice(start, to: self.at)
+  let wrong = Err(self.problem(start, "`${word}` isn't a number"))
+  if hex {
+    if word.length == 2 { return wrong }
+    for i in 2..word.length { if !isHex(word.byteAt(i)) { return wrong } }
+    return Ok((Tok.Int, word))
+  }
+  if word.contains(".") || word.contains("e") || word.contains("E") {
+    var i = 0
+    var digits = 0
+    while i < word.length && isDigit(word.byteAt(i)) { i += 1; digits += 1 }
+    if i < word.length && word.byteAt(i) == 46 {
+      i += 1
+      while i < word.length && isDigit(word.byteAt(i)) { i += 1; digits += 1 }
+    }
+    if digits == 0 { return wrong }
+    if i < word.length && (word.byteAt(i) == 101 || word.byteAt(i) == 69) {
+      i += 1
+      if i < word.length && (word.byteAt(i) == 43 || word.byteAt(i) == 45) { i += 1 }
+      let from = i
+      while i < word.length && isDigit(word.byteAt(i)) { i += 1 }
+      if i == from { return wrong }
+    }
+    return if i == word.length { Ok((Tok.Float, word)) } else { wrong }
+  }
+  let octal = word.length > 1 && word.byteAt(0) == 48
+  for i in 0..word.length {
+    let b = word.byteAt(i)
+    if !isDigit(b) || (octal && b > 55) { return wrong }
+  }
+  return Ok((Tok.Int, word))
+}
+
+// A string's value, from its opening quote, with its escapes undone. What isn't UTF-8 once they are is U+FFFD.
+fn Lexer.string(self, quote: int): Result<string, Problem> {
+  let start = self.at
+  self.at += 1
+  let out = MutBytes.empty()
+  var run = self.at
+  var escaped = false
+  while true {
+    let b = self.b(self.at)
+    if b == -1 || b == 10 { return Err(self.problem(start, "this string has no closing quote on its line")) }
+    if b == quote { break }
+    if b != 92 {
+      self.at += 1
+      continue
+    }
+    escaped = true
+    out.pushAll(self.text.slice(run, to: self.at).toBytes())
+    let at = self.at
+    let e = self.b(at + 1)
+    self.at += 2
+    match e {
+      97 => out.push(7)
+      98 => out.push(8)
+      102 => out.push(12)
+      110 => out.push(10)
+      114 => out.push(13)
+      116 => out.push(9)
+      118 => out.push(11)
+      92 | 39 | 34 | 63 => out.push(e)
+      120 | 88 => {
+        if !isHex(self.b(self.at)) { return Err(self.problem(at, "`\\x` needs a hex digit after it")) }
+        var n = hexValue(self.b(self.at))
+        self.at += 1
+        if isHex(self.b(self.at)) {
+          n = n * 16 + hexValue(self.b(self.at))
+          self.at += 1
+        }
+        out.push(n)
+      }
+      117 | 85 => {
+        let count = if e == 117 { 4 } else { 8 }
+        var n = 0
+        for _ in 0..count {
+          if !isHex(self.b(self.at)) { return Err(self.problem(at, "`\\${if e == 117 { "u" } else { "U" }}` needs ${count} hex digits after it")) }
+          n = n * 16 + hexValue(self.b(self.at))
+          self.at += 1
+        }
+        let c = Char.fromCode(n) else { return Err(self.problem(at, "`${self.text.slice(at, to: self.at)}` isn't a character")) }
+        out.pushAll(c.toString().toBytes())
+      }
+      _ => {
+        if e >= 48 && e <= 55 {
+          var n = e - 48
+          var more = 0
+          while more < 2 && self.b(self.at) >= 48 && self.b(self.at) <= 55 {
+            n = n * 8 + self.b(self.at) - 48
+            self.at += 1
+            more += 1
+          }
+          if n > 255 { return Err(self.problem(at, "`${self.text.slice(at, to: self.at)}` is more than a byte")) }
+          out.push(n)
+        } else {
+          let shown = if e == -1 || e == 10 { "" } else if e < 128 { self.text.slice(at + 1, to: at + 2) } else { self.text.charAt(at + 1).toString() }
+          return Err(self.problem(at, "`\\${shown}` isn't an escape that protobuf has"))
+        }
+      }
+    }
+    run = self.at
+  }
+  let end = self.at
+  self.at += 1
+  if !escaped { return Ok(self.text.slice(start + 1, to: end)) }
+  out.pushAll(self.text.slice(run, to: end).toBytes())
+  return Ok(out.freeze().toTextLossy())
+}
+
+// Reading tokens into a file.
+
+mutable type Parser = { tokens: List<Token>, source: string, file: string, var at: int, var depth: int }
+
+fn Parser.peek(self): Token { return self.tokens[self.at] }
+fn Parser.ahead(self, n: int): Token { return self.tokens.get(self.at + n) ?? self.tokens[self.tokens.length - 1] }
+
+fn Parser.next(self): Token {
+  let t = self.tokens[self.at]
+  if t.kind != .End { self.at += 1 }
+  return t
+}
+
+fn isWord(t: Token, text: string): bool { return (t.kind == .Name || t.kind == .Symbol) && t.text == text }
+
+fn Parser.is(self, text: string): bool { return isWord(self.peek(), text) }
+
+fn Parser.eat(self, text: string): bool {
+  if !self.is(text) { return false }
+  let _ = self.next()
+  return true
+}
+
+fn Parser.fail(self, t: Token, why: string): Problem { return Problem { file: self.file, line: t.line, column: t.column, why } }
+
+fn shown(t: Token): string {
+  return match t.kind {
+    .End => "the end of the file"
+    .Text => "a string"
+    _ => "`${t.text}`"
+  }
+}
+
+fn Parser.expect(self, text: string, after: string): Result<Token, Problem> {
+  let t = self.peek()
+  if !isWord(t, text) { return Err(self.fail(t, "`${text}` goes ${after}, and this is ${shown(t)}")) }
+  return Ok(self.next())
+}
+
+fn Parser.name(self, what: string): Result<Token, Problem> {
+  let t = self.peek()
+  if t.kind != .Name { return Err(self.fail(t, "${what} goes here, and this is ${shown(t)}")) }
+  return Ok(self.next())
+}
+
+// A name with dots in it, as a package or an option's value has.
+fn Parser.dotted(self, what: string): Result<string, Problem> {
+  let parts = MutList.empty<string>()
+  parts.push((try self.name(what)).text)
+  while self.eat(".") { parts.push((try self.name("a name after `.`")).text) }
+  return Ok(parts.join("."))
+}
+
+// A message's or an enum's name as written, which may start with a `.`.
+fn Parser.typeName(self, what: string): Result<string, Problem> {
+  let dot = self.eat(".")
+  let name = try self.dotted(what)
+  return Ok(if dot { ".${name}" } else { name })
+}
+
+fn Parser.text(self, what: string): Result<string, Problem> {
+  let t = self.peek()
+  if t.kind != .Text { return Err(self.fail(t, "${what} goes here, in quotes, and this is ${shown(t)}")) }
+  var value = self.next().text
+  while self.peek().kind == .Text { value = "${value}${self.next().text}" } // adjacent strings are one, as in C
+  return Ok(value)
+}
+
+fn Parser.end(self, what: string): Result<void, Problem> {
+  let _ = try self.expect(";", "after ${what}")
+  return Ok()
+}
+
+fn Parser.deeper(self, t: Token): Result<void, Problem> {
+  self.depth += 1
+  if self.depth > MAX_DEPTH { return Err(self.fail(t, "messages are nested more than ${MAX_DEPTH} deep")) }
+  return Ok()
+}
+
+fn intOf(t: Token): int? {
+  if let hex = t.text.stripPrefix("0x") ?? t.text.stripPrefix("0X") { return hex.toInt(radix: 16) }
+  if t.text.length > 1 && t.text.startsWith("0") { return t.text.slice(1).toInt(radix: 8) }
+  return t.text.toInt()
+}
+
+// A whole number, with a `-` if `negative` allows one. Past an `int` it's `MAX_ENUM + 1`, which every check refuses.
+fn Parser.number(self, what: string, negative: bool): Result<int, Problem> {
+  let minus = negative && self.eat("-")
+  let t = self.peek()
+  if t.kind != .Int { return Err(self.fail(t, "${what} goes here, and this is ${shown(t)}")) }
+  let _ = self.next()
+  let n = intOf(t) ?? (MAX_ENUM + 1)
+  return Ok(if minus { -n } else { n })
+}
+
+fn scalarOf(name: string): Scalar? {
+  return match name {
+    "double" => .Double
+    "float" => .Float
+    "int32" => .Int32
+    "int64" => .Int64
+    "uint32" => .Uint32
+    "uint64" => .Uint64
+    "sint32" => .Sint32
+    "sint64" => .Sint64
+    "fixed32" => .Fixed32
+    "fixed64" => .Fixed64
+    "sfixed32" => .Sfixed32
+    "sfixed64" => .Sfixed64
+    "bool" => .Bool
+    "string" => .String
+    "bytes" => .Bytes
+    _ => None
+  }
+}
+
+fn parseFile(text: string, name: string): Result<File, Problem> {
+  let p = Parser { tokens: try lex(text, name), source: text, file: name, at: 0, depth: 0 }
+  let first = p.peek()
+  if p.is("edition") { return Err(p.fail(first, "editions aren't read yet, only proto3")) }
+  if !p.is("syntax") { return Err(p.fail(first, "a file that doesn't start with `syntax = \"proto3\";` is proto2, which isn't read yet")) }
+  let _ = p.next()
+  let _ = try p.expect("=", "after `syntax`")
+  let at = p.peek()
+  let syntax = try p.text("`\"proto3\"`")
+  if syntax == "proto2" { return Err(p.fail(at, "proto2 isn't read yet, only proto3")) }
+  if syntax != "proto3" { return Err(p.fail(at, "`${syntax}` isn't a syntax: this reads `proto3`")) }
+  try p.end("the syntax")
+  var package: string? = None
+  let imports = MutList.empty<Import>()
+  let options = MutList.empty<Setting>()
+  let messages = MutList.empty<Message>()
+  let enums = MutList.empty<Enum>()
+  let services = MutList.empty<Service>()
+  let extends = MutList.empty<Extend>()
+  while true {
+    let t = p.peek()
+    if t.kind == .End { break }
+    if p.eat(";") { continue }
+    if t.kind != .Name { return Err(p.fail(t, "a file has `import`, `package`, `option`, `message`, `enum`, `service` and `extend` in it, and this is ${shown(t)}")) }
+    match t.text {
+      "import" => imports.push(try p.importLine())
+      "package" => {
+        if package != None { return Err(p.fail(t, "a file has one `package`")) }
+        let _ = p.next()
+        package = Some(try p.dotted("the package's name"))
+        try p.end("the package")
+      }
+      "option" => {
+        let _ = p.next()
+        options.push(try p.setting())
+        try p.end("an option")
+      }
+      "message" => messages.push(try p.message())
+      "enum" => enums.push(try p.enumeration())
+      "service" => services.push(try p.service())
+      "extend" => extends.push(try p.extend())
+      "syntax" | "edition" => return Err(p.fail(t, "`${t.text}` comes first, once"))
+      _ => return Err(p.fail(t, "a file has `import`, `package`, `option`, `message`, `enum`, `service` and `extend` in it, and not `${t.text}`"))
+    }
+  }
+  let scope = package ?? ""
+  return Ok(File {
+    name,
+    syntax,
+    package: scope,
+    imports: imports.freeze(),
+    options: options.freeze(),
+    messages: messages.freeze().map(m => named(m, scope)),
+    enums: enums.freeze().map(e => e with { fullName: join(scope, e.name) }),
+    services: services.freeze().map(s => s with { fullName: join(scope, s.name) }),
+    extends: extends.freeze(),
+  })
+}
+
+fn join(scope: string, name: string): string { return if scope.isEmpty() { name } else { "${scope}.${name}" } }
+
+// The message with its whole name, and its nested ones', now that the package is known.
+fn named(m: Message, scope: string): Message {
+  let full = join(scope, m.name)
+  return m with { fullName: full, messages: m.messages.map(n => named(n, full)), enums: m.enums.map(e => e with { fullName: join(full, e.name) }) }
+}
+
+fn Parser.importLine(self): Result<Import, Problem> {
+  let start = self.next()
+  var kind = ImportKind.Plain
+  if self.eat("public") {
+    kind = .Public
+  } else if self.eat("weak") {
+    kind = .Weak
+  }
+  let path = try self.text("the file to import")
+  try self.end("an import")
+  return Ok(Import { path, kind, at: start.position() })
+}
+
+// An option's name and value, after `option` or in `[...]`.
+fn Parser.setting(self): Result<Setting, Problem> {
+  let start = self.peek()
+  let parts = MutList.empty<string>()
+  while true {
+    if self.eat("(") {
+      let inner = try self.typeName("an option's name")
+      let _ = try self.expect(")", "after a custom option's name")
+      parts.push("(${inner})")
+    } else {
+      parts.push((try self.name("an option's name")).text)
+    }
+    if !self.eat(".") { break }
+  }
+  let _ = try self.expect("=", "after an option's name")
+  return Ok(Setting { name: parts.join("."), value: try self.constant(), at: start.position() })
+}
+
+fn Parser.constant(self): Result<Value, Problem> {
+  let t = self.peek()
+  if self.is("-") || self.is("+") {
+    let sign = self.next()
+    let n = self.peek()
+    if n.kind == .Int || n.kind == .Float || isWord(n, "inf") || isWord(n, "nan") {
+      let _ = self.next()
+      return Ok(.Number(if sign.text == "-" { "-${n.text}" } else { n.text }))
+    }
+    return Err(self.fail(n, "a number goes after `${sign.text}`, and this is ${shown(n)}"))
+  }
+  return match t.kind {
+    .Int | .Float => {
+      let _ = self.next()
+      Ok(.Number(t.text))
+    }
+    .Text => Ok(.Text(try self.text("a string")))
+    .Name => {
+      if t.text == "inf" || t.text == "nan" {
+        let _ = self.next()
+        return Ok(.Number(t.text))
+      }
+      Ok(.Name(try self.dotted("a name")))
+    }
+    _ => {
+      if !self.is("{") { return Err(self.fail(t, "an option's value is a number, a string, a name or `{ ... }`, and this is ${shown(t)}")) }
+      let open = self.next()
+      var depth = 1
+      while depth > 0 {
+        let n = self.next()
+        if n.kind == .End { return Err(self.fail(open, "this `{` has no `}`")) }
+        if isWord(n, "{") { depth += 1 }
+        if isWord(n, "}") { depth -= 1 }
+      }
+      let close = self.tokens[self.at - 1]
+      Ok(.Aggregate(self.source.slice(open.end, to: close.at).trim()))
+    }
+  }
+}
+
+// `[a = 1, (b).c = "x"]` after a field or an enum value, if it's there.
+fn Parser.settings(self): Result<List<Setting>, Problem> {
+  if !self.eat("[") { return Ok([]) }
+  let out = MutList.empty<Setting>()
+  while true {
+    let at = self.peek()
+    let s = try self.setting()
+    if s.name == "default" { return Err(self.fail(at, "proto3 has no default values: an unset field reads as zero")) }
+    out.push(s)
+    if self.eat(",") { continue }
+    let _ = try self.expect("]", "after a field's options")
+    break
+  }
+  return Ok(out.freeze())
+}
+
+fn jsonNameOf(name: string, options: List<Setting>): string {
+  for s in options {
+    if s.name == "json_name", let .Text(given) = s.value { return given }
+  }
+  let out = MutList.empty<string>()
+  var up = false
+  for c in name.chars() {
+    if c == '_' {
+      up = true
+    } else {
+      out.push(if up { c.upper().toString() } else { c.toString() })
+      up = false
+    }
+  }
+  return out.join("")
+}
+
+fn Parser.message(self): Result<Message, Problem> {
+  let start = self.next()
+  let name = try self.name("a message's name")
+  try self.deeper(start)
+  let _ = try self.expect("{", "after a message's name")
+  let fields = MutList.empty<Field>()
+  let oneofs = MutList.empty<Oneof>()
+  let messages = MutList.empty<Message>()
+  let enums = MutList.empty<Enum>()
+  let extends = MutList.empty<Extend>()
+  let options = MutList.empty<Setting>()
+  let ranges = MutList.empty<ReservedRange>()
+  let names = MutList.empty<string>()
+  while true {
+    let t = self.peek()
+    if t.kind == .End { return Err(self.fail(start, "this message has no `}`")) }
+    if self.eat("}") { break }
+    if self.eat(";") { continue }
+    if t.kind != .Name && !self.is(".") { return Err(self.fail(t, "a field or a declaration goes here, and this is ${shown(t)}")) }
+    match t.text {
+      "message" => messages.push(try self.message())
+      "enum" => enums.push(try self.enumeration())
+      "extend" => extends.push(try self.extend())
+      "option" => {
+        let _ = self.next()
+        options.push(try self.setting())
+        try self.end("an option")
+      }
+      "oneof" => {
+        let o = try self.oneof()
+        oneofs.push(o)
+        for f in o.fields { fields.push(f) }
+      }
+      "reserved" => try self.reserved(ranges, names, MAX_FIELD)
+      "extensions" => return Err(self.fail(t, "extension ranges are proto2's"))
+      _ => fields.push(try self.field(None))
+    }
+  }
+  self.depth -= 1
+  return Ok(Message {
+    name: name.text,
+    fullName: name.text,
+    fields: fields.freeze(),
+    oneofs: oneofs.freeze(),
+    messages: messages.freeze(),
+    enums: enums.freeze(),
+    extends: extends.freeze(),
+    reserved: Reserved { ranges: ranges.freeze(), names: names.freeze() },
+    options: options.freeze(),
+    comment: start.comment,
+    at: start.position(),
+  })
+}
+
+fn Parser.fieldType(self): Result<FieldType, Problem> {
+  let t = self.peek()
+  if isWord(t, "map") && isWord(self.ahead(1), "<") {
+    let _ = self.next()
+    let _ = self.next()
+    let keyAt = self.peek()
+    let key = try self.typeName("a map's key type")
+    let scalar = scalarOf(key) else { return Err(self.fail(keyAt, "a map's key is an integer type, `bool` or `string`, and not `${key}`")) }
+    if scalar == .Double || scalar == .Float || scalar == .Bytes { return Err(self.fail(keyAt, "a map's key is an integer type, `bool` or `string`, and not `${key}`")) }
+    let _ = try self.expect(",", "after a map's key type")
+    let valueAt = self.peek()
+    if isWord(valueAt, "map") && isWord(self.ahead(1), "<") { return Err(self.fail(valueAt, "a map's value can't be a map")) }
+    let value = try self.fieldType()
+    let _ = try self.expect(">", "after a map's value type")
+    return Ok(.Map { key: scalar, value })
+  }
+  let written = try self.typeName("a field's type")
+  if let scalar = scalarOf(written) { return Ok(.Scalar(scalar)) }
+  return Ok(.Named(Ref { written, full: "" }))
+}
+
+fn Parser.field(self, oneof: string?): Result<Field, Problem> {
+  let start = self.peek()
+  var label = Label.Implicit
+  if self.is("optional") || self.is("repeated") {
+    if oneof != None { return Err(self.fail(start, "a field in a `oneof` has no label")) }
+    label = if self.next().text == "optional" { .Optional } else { .Repeated }
+    if self.is("map") && isWord(self.ahead(1), "<") { return Err(self.fail(start, "a map field has no label")) }
+  } else if self.is("required") {
+    return Err(self.fail(start, "`required` is proto2's: proto3 has `optional`, or no label"))
+  }
+  let typeAt = self.peek()
+  if self.is("group") && self.ahead(1).kind == .Name && isWord(self.ahead(2), "=") { return Err(self.fail(typeAt, "groups are proto2's")) }
+  let kind = try self.fieldType()
+  if oneof != None, let .Map { .. } = kind { return Err(self.fail(typeAt, "a map can't be in a `oneof`")) }
+  let name = try self.name("a field's name")
+  let _ = try self.expect("=", "after a field's name")
+  let number = try self.number("a field's number", negative: true)
+  let options = try self.settings()
+  try self.end("a field")
+  return Ok(Field { name: name.text, number, label, kind, oneof, jsonName: jsonNameOf(name.text, options), options, comment: start.comment, at: start.position() })
+}
+
+fn Parser.oneof(self): Result<Oneof, Problem> {
+  let start = self.next()
+  let name = try self.name("a `oneof`'s name")
+  let _ = try self.expect("{", "after a `oneof`'s name")
+  let fields = MutList.empty<Field>()
+  let options = MutList.empty<Setting>()
+  while true {
+    let t = self.peek()
+    if t.kind == .End { return Err(self.fail(start, "this `oneof` has no `}`")) }
+    if self.eat("}") { break }
+    if self.eat(";") { continue }
+    if self.is("option") {
+      let _ = self.next()
+      options.push(try self.setting())
+      try self.end("an option")
+      continue
+    }
+    fields.push(try self.field(Some(name.text)))
+  }
+  if fields.isEmpty() { return Err(self.fail(start, "a `oneof` needs at least one field")) }
+  return Ok(Oneof { name: name.text, fields: fields.freeze(), options: options.freeze(), comment: start.comment, at: start.position() })
+}
+
+// `reserved 2, 9 to 11, 40 to max;` or `reserved "a", "b";`, added to what's there.
+fn Parser.reserved(self, ranges: MutList<ReservedRange>, names: MutList<string>, max: int): Result<void, Problem> {
+  let _ = self.next()
+  if self.peek().kind == .Text {
+    while true {
+      let at = self.peek()
+      let name = try self.text("a reserved name")
+      if name.isEmpty() || !isLetter(name.byteAt(0)) || !name.chars().all(c => c.isLetter() || c.isDigit() || c == '_') { return Err(self.fail(at, "`${name}` isn't a name")) }
+      names.push(name)
+      if !self.eat(",") { break }
+    }
+  } else if self.peek().kind == .Name {
+    return Err(self.fail(self.peek(), "a reserved name goes in quotes in proto3"))
+  } else {
+    while true {
+      let at = self.peek()
+      let from = try self.number("a reserved number", negative: true)
+      var to = from
+      if self.eat("to") {
+        to = if self.eat("max") { max } else { try self.number("the end of a reserved range", negative: true) }
+      }
+      ranges.push(ReservedRange { from, to, at: at.position() })
+      if !self.eat(",") { break }
+    }
+  }
+  try self.end("what's reserved")
+  return Ok()
+}
+
+fn Parser.enumeration(self): Result<Enum, Problem> {
+  let start = self.next()
+  let name = try self.name("an enum's name")
+  let _ = try self.expect("{", "after an enum's name")
+  let values = MutList.empty<EnumValue>()
+  let options = MutList.empty<Setting>()
+  let ranges = MutList.empty<ReservedRange>()
+  let names = MutList.empty<string>()
+  while true {
+    let t = self.peek()
+    if t.kind == .End { return Err(self.fail(start, "this enum has no `}`")) }
+    if self.eat("}") { break }
+    if self.eat(";") { continue }
+    if self.is("option") {
+      let _ = self.next()
+      options.push(try self.setting())
+      try self.end("an option")
+    } else if self.is("reserved") {
+      try self.reserved(ranges, names, MAX_ENUM)
+    } else {
+      let value = try self.name("an enum value's name")
+      let _ = try self.expect("=", "after an enum value's name")
+      let number = try self.number("an enum value's number", negative: true)
+      let settings = try self.settings()
+      try self.end("an enum value")
+      values.push(EnumValue { name: value.text, number, options: settings, comment: value.comment, at: value.position() })
+    }
+  }
+  let frozen = options.freeze()
+  let allowAlias = frozen.any(s => s.name == "allow_alias" && s.value == .Name("true"))
+  return Ok(Enum {
+    name: name.text,
+    fullName: name.text,
+    values: values.freeze(),
+    allowAlias,
+    reserved: Reserved { ranges: ranges.freeze(), names: names.freeze() },
+    options: frozen,
+    comment: start.comment,
+    at: start.position(),
+  })
+}
+
+fn Parser.service(self): Result<Service, Problem> {
+  let start = self.next()
+  let name = try self.name("a service's name")
+  let _ = try self.expect("{", "after a service's name")
+  let rpcs = MutList.empty<Rpc>()
+  let options = MutList.empty<Setting>()
+  while true {
+    let t = self.peek()
+    if t.kind == .End { return Err(self.fail(start, "this service has no `}`")) }
+    if self.eat("}") { break }
+    if self.eat(";") { continue }
+    if self.is("option") {
+      let _ = self.next()
+      options.push(try self.setting())
+      try self.end("an option")
+    } else if self.is("rpc") {
+      rpcs.push(try self.rpc())
+    } else {
+      return Err(self.fail(t, "a service has `rpc` and `option` in it, and this is ${shown(t)}"))
+    }
+  }
+  return Ok(Service { name: name.text, fullName: name.text, rpcs: rpcs.freeze(), options: options.freeze(), comment: start.comment, at: start.position() })
+}
+
+// One side of an rpc: `(stream Name)`, giving whether it streams and the type.
+fn Parser.side(self, after: string): Result<(bool, Ref), Problem> {
+  let _ = try self.expect("(", after)
+  let streams = self.is("stream") && (self.ahead(1).kind == .Name || isWord(self.ahead(1), "."))
+  if streams { let _ = self.next() }
+  let written = try self.typeName("a message's name")
+  let _ = try self.expect(")", "after an rpc's message")
+  return Ok((streams, Ref { written, full: "" }))
+}
+
+fn Parser.rpc(self): Result<Rpc, Problem> {
+  let start = self.next()
+  let name = try self.name("an rpc's name")
+  let (clientStreams, input) = try self.side("after an rpc's name")
+  let _ = try self.expect("returns", "after what an rpc takes")
+  let (serverStreams, output) = try self.side("after `returns`")
+  let options = MutList.empty<Setting>()
+  if self.eat("{") {
+    while true {
+      let t = self.peek()
+      if t.kind == .End { return Err(self.fail(start, "this rpc has no `}`")) }
+      if self.eat("}") { break }
+      if self.eat(";") { continue }
+      let _ = try self.expect("option", "in an rpc's braces")
+      options.push(try self.setting())
+      try self.end("an option")
+    }
+  } else {
+    try self.end("an rpc")
+  }
+  return Ok(Rpc { name: name.text, input, output, clientStreams, serverStreams, options: options.freeze(), comment: start.comment, at: start.position() })
+}
+
+fn Parser.extend(self): Result<Extend, Problem> {
+  let start = self.next()
+  let written = try self.typeName("the message it extends")
+  let _ = try self.expect("{", "after what an `extend` extends")
+  let fields = MutList.empty<Field>()
+  while true {
+    let t = self.peek()
+    if t.kind == .End { return Err(self.fail(start, "this `extend` has no `}`")) }
+    if self.eat("}") { break }
+    if self.eat(";") { continue }
+    fields.push(try self.field(None))
+  }
+  return Ok(Extend { extendee: Ref { written, full: "" }, fields: fields.freeze(), comment: start.comment, at: start.position() })
+}
+
+// Following imports.
+
+mutable type Loader = { read: fn(string): Result<string>, files: MutMap<string, File>, order: MutList<File>, reading: MutList<string> }
+
+// `path` and what it imports, each once, in the order a file comes after its imports. `from` is the file and import that asked for it.
+fn Loader.file(self, path: string, from: (string, Import)?): Result<void, Problem> {
+  if self.files.has(path) { return Ok() }
+  let at = if let (file, i) = from { Problem { file, line: i.at.line, column: i.at.column, why: "" } } else { Problem { file: path, line: 0, column: 0, why: "" } }
+  if let cycle = self.reading.indexOf(path) {
+    let chain = self.reading.freeze().slice(cycle).map(p => "`${p}`").join(" imports ")
+    return Err(at with { why: "${chain} imports `${path}`, which is a cycle" })
+  }
+  let text = bundled(path) ?? match self.read(path) {
+    Ok(text) => text
+    Err(e) => return Err(at with { why: "can't read `${path}`: ${e.message()}" })
+  }
+  let file = try parseFile(text, path)
+  self.reading.push(path)
+  let seen = MutSet.empty<string>()
+  for i in file.imports {
+    if seen.has(i.path) { return Err(Problem { file: path, line: i.at.line, column: i.at.column, why: "`${i.path}` is imported twice" }) }
+    seen.add(i.path)
+    try self.file(i.path, Some((path, i)))
+  }
+  let _ = self.reading.pop()
+  self.files.put(path, file)
+  self.order.push(file)
+  return Ok()
+}
+
+// Working out names, and checking.
+
+type SymKind = | Package | Message | Enum | EnumValue | Service | Rpc | Field | Oneof
+
+type Symbol = { kind: SymKind, name: string, file: string, at: Position }
+
+fn SymKind.words(self): string {
+  return match self {
+    .Package => "a package"
+    .Message => "a message"
+    .Enum => "an enum"
+    .EnumValue => "an enum value"
+    .Service => "a service"
+    .Rpc => "an rpc"
+    .Field => "a field"
+    .Oneof => "a `oneof`"
+  }
+}
+
+fn Symbol.isType(self): bool { return self.kind == .Message || self.kind == .Enum }
+
+mutable type Resolver = {
+  symbols: MutMap<string, Symbol>,
+  problems: MutList<Problem>,
+  files: Map<string, File>,
+  var visible: MutSet<string>, // the files the one being resolved can see into
+  var file: string,
+}
+
+fn Resolver.problem(self, file: string, at: Position, why: string) {
+  if self.problems.length < 100 { self.problems.push(Problem { file, line: at.line, column: at.column, why }) }
+}
+
+fn Resolver.define(self, kind: SymKind, name: string, file: string, at: Position, note: string = "") {
+  if let was = self.symbols.get(name) {
+    let where = if was.kind == .Package { "a package" } else { "${was.kind.words()} at ${was.file}:${was.at.line}:${was.at.column}" }
+    self.problem(file, at, "`${name}` is already ${where}${note}")
+    return
+  }
+  self.symbols.put(name, Symbol { kind, name, file, at })
+}
+
+// Packages go in first, as a name is a package however late the file that says so comes.
+fn Resolver.declarePackage(self, file: File) {
+  if file.package.isEmpty() { return }
+  let parts = file.package.split(".")
+  for i in 1..=parts.length { self.symbols.put(parts.slice(0, to: i).join("."), Symbol { kind: .Package, name: parts.slice(0, to: i).join("."), file: file.name, at: Position { line: 0, column: 0 } }) }
+}
+
+fn Resolver.declare(self, file: File) {
+  for m in file.messages { self.declareMessage(m, file.name) }
+  for e in file.enums { self.declareEnum(e, file.package, file.name) }
+  for s in file.services {
+    self.define(.Service, s.fullName, file.name, s.at)
+    for r in s.rpcs { self.define(.Rpc, join(s.fullName, r.name), file.name, r.at) }
+  }
+}
+
+fn Resolver.declareMessage(self, m: Message, file: string) {
+  self.define(.Message, m.fullName, file, m.at)
+  for f in m.fields { self.define(.Field, join(m.fullName, f.name), file, f.at) }
+  for o in m.oneofs { self.define(.Oneof, join(m.fullName, o.name), file, o.at) }
+  for n in m.messages { self.declareMessage(n, file) }
+  for e in m.enums { self.declareEnum(e, m.fullName, file) }
+}
+
+fn Resolver.declareEnum(self, e: Enum, scope: string, file: string) {
+  self.define(.Enum, e.fullName, file, e.at)
+  for v in e.values {
+    self.define(.EnumValue, join(scope, v.name), file, v.at, note: ": an enum's values are in the scope that holds the enum, as in C++, so two enums there can't share a value's name")
+  }
+}
+
+// The files `file` can see into: itself, what it imports, and what those import with `public`, and so on.
+fn Resolver.see(self, file: File) {
+  self.visible = MutSet.empty()
+  self.visible.add(file.name)
+  for i in file.imports { self.seePublic(i.path) }
+}
+
+fn Resolver.seePublic(self, path: string) {
+  if self.visible.has(path) { return }
+  self.visible.add(path)
+  let file = self.files.get(path) else { return }
+  for i in file.imports {
+    if i.kind == .Public { self.seePublic(i.path) }
+  }
+}
+
+// What a name means in `scope`, as protoc has it: the scope's own names first, then its parent's, and on out. Once the first part of a dotted name is
+// found, the rest has to be inside that. A field's type passes over a name that isn't a type, and an rpc's and an `extend`'s, with `anything`, take the
+// first name found, as protoc's do, so an rpc named as the message it takes is the rpc. `None` having said why.
+fn Resolver.find(self, written: string, scope: string, at: Position, anything: bool = false): Symbol? {
+  if let full = written.stripPrefix(".") { return self.exact(full, written, at) }
+  let first = if let (head, _) = written.splitOnce(".") { head } else { written }
+  let dotted = first.length < written.length
+  var outer = scope
+  var hidden: Symbol? = None
+  var other: Symbol? = None
+  while true {
+    let candidate = join(outer, first)
+    if let sym = self.symbols.get(candidate) {
+      if sym.kind == .Package || self.visible.has(sym.file) {
+        if !dotted && sym.isType() { return sym }
+        if !dotted && other == None { other = Some(sym) }
+        if !dotted && anything { break }
+        if dotted && sym.kind != .Field && sym.kind != .Oneof && sym.kind != .EnumValue && sym.kind != .Rpc { return self.exact(join(outer, written), written, at) }
+      } else if hidden == None && (dotted || sym.isType()) {
+        hidden = Some(sym)
+      }
+    }
+    if outer.isEmpty() { break }
+    outer = outer.slice(0, to: outer.lastIndexOf(".") ?? 0)
+  }
+  if let sym = hidden {
+    self.problem(self.file, at, "`${written}` is in `${sym.file}`, which this file doesn't import")
+  } else if let sym = other {
+    self.problem(self.file, at, "`${written}` is ${sym.kind.words()}, not a message or an enum")
+  } else {
+    self.problem(self.file, at, "there's no message or enum `${written}` here")
+  }
+  return None
+}
+
+fn Resolver.exact(self, full: string, written: string, at: Position): Symbol? {
+  let sym = self.symbols.get(full) else {
+    self.problem(self.file, at, "there's no message or enum `${full}`")
+    return None
+  }
+  if sym.kind != .Package && !self.visible.has(sym.file) {
+    self.problem(self.file, at, "`${written}` is in `${sym.file}`, which this file doesn't import")
+    return None
+  }
+  if !sym.isType() {
+    self.problem(self.file, at, "`${written}` is ${sym.kind.words()}, not a message or an enum")
+    return None
+  }
+  return sym
+}
+
+fn Resolver.fieldType(self, kind: FieldType, scope: string, at: Position): FieldType {
+  return match kind {
+    .Named(ref) => {
+      let sym = self.find(ref.written, scope, at) else { return kind }
+      let found = ref with { full: sym.name }
+      if sym.kind == .Message { FieldType.Message(found) } else { FieldType.Enum(found) }
+    }
+    .Map { key, value } => FieldType.Map { key, value: self.fieldType(value, scope, at) }
+    _ => kind
+  }
+}
+
+fn Resolver.field(self, f: Field, scope: string): Field { return f with { kind: self.fieldType(f.kind, scope, f.at) } }
+
+fn Resolver.message(self, m: Message): Message {
+  return m with {
+    fields: m.fields.map(f => self.field(f, m.fullName)),
+    oneofs: m.oneofs.map(o => o with { fields: o.fields.map(f => self.field(f, m.fullName)) }),
+    messages: m.messages.map(n => self.message(n)),
+    extends: m.extends.map(x => self.extend(x, m.fullName)),
+  }
+}
+
+fn Resolver.messageRef(self, ref: Ref, scope: string, at: Position): Ref {
+  let sym = self.find(ref.written, scope, at, anything: true) else { return ref }
+  if sym.kind != .Message { self.problem(self.file, at, "an rpc takes and gives messages, and `${ref.written}` is an enum") }
+  return ref with { full: sym.name }
+}
+
+fn Resolver.extend(self, x: Extend, scope: string): Extend {
+  let extendee = self.messageRef(x.extendee, scope, x.at)
+  return x with { extendee, fields: x.fields.map(f => self.field(f, scope)) }
+}
+
+fn Resolver.resolveFile(self, file: File): File {
+  self.file = file.name
+  self.see(file)
+  return file with {
+    messages: file.messages.map(m => self.message(m)),
+    services: file.services.map(s => s with { rpcs: s.rpcs.map(r => r with { input: self.messageRef(r.input, s.fullName, r.at), output: self.messageRef(r.output, s.fullName, r.at) }) }),
+    extends: file.extends.map(x => self.extend(x, file.package)),
+  }
+}
+
+let OPTION_MESSAGES = ["FileOptions", "MessageOptions", "FieldOptions", "OneofOptions", "EnumOptions", "EnumValueOptions", "ServiceOptions", "MethodOptions", "ExtensionRangeOptions"]
+
+fn Resolver.checkFile(self, file: File) {
+  self.file = file.name
+  for m in file.messages { self.checkMessage(m) }
+  for e in file.enums { self.checkEnum(e) }
+  for x in file.extends { self.checkExtend(x) }
+}
+
+fn Resolver.checkNumber(self, f: Field) {
+  if f.number < 1 || f.number > MAX_FIELD {
+    self.problem(self.file, f.at, "`${f.name}` is ${f.number}, and a field's number goes from 1 to ${MAX_FIELD}")
+  } else if f.number >= 19000 && f.number <= 19999 {
+    self.problem(self.file, f.at, "`${f.name}` is ${f.number}, and 19000 to 19999 are kept for protobuf itself")
+  }
+}
+
+fn Resolver.checkReserved(self, reserved: Reserved, least: int, most: int, what: string) {
+  for i, r in reserved.ranges {
+    if r.from > r.to {
+      self.problem(self.file, r.at, "this range goes from ${r.from} down to ${r.to}, and a range goes up")
+    } else if r.from < least || r.to > most {
+      self.problem(self.file, r.at, "a reserved ${what} number goes from ${least} to ${most}")
+    }
+    for other in reserved.ranges.slice(0, to: i) {
+      if r.from <= other.to && other.from <= r.to { self.problem(self.file, r.at, "this range overlaps the one at line ${other.at.line}") }
+    }
+  }
+}
+
+fn reservedAt(reserved: Reserved, n: int): ReservedRange? { return reserved.ranges.find(r => n >= r.from && n <= r.to) }
+
+fn Resolver.checkMessage(self, m: Message) {
+  self.checkReserved(m.reserved, 1, MAX_FIELD, "field")
+  let numbers = MutMap.empty<int, string>()
+  let json = MutMap.empty<string, string>()
+  for f in m.fields {
+    self.checkNumber(f)
+    if let other = numbers.get(f.number) {
+      self.problem(self.file, f.at, "`${f.name}` is ${f.number}, as `${other}` is")
+    } else {
+      numbers.put(f.number, f.name)
+    }
+    if let r = reservedAt(m.reserved, f.number) { self.problem(self.file, f.at, "`${f.name}` is ${f.number}, which line ${r.at.line} reserves") }
+    if m.reserved.names.contains(f.name) { self.problem(self.file, f.at, "`${f.name}` is a reserved name") }
+    if let other = json.get(f.jsonName) {
+      self.problem(self.file, f.at, "`${f.name}` and `${other}` are both `${f.jsonName}` in JSON")
+    } else {
+      json.put(f.jsonName, f.name)
+    }
+  }
+  for n in m.messages { self.checkMessage(n) }
+  for e in m.enums { self.checkEnum(e) }
+  for x in m.extends { self.checkExtend(x) }
+}
+
+fn Resolver.checkEnum(self, e: Enum) {
+  self.checkReserved(e.reserved, -MAX_ENUM - 1, MAX_ENUM, "enum")
+  let first = e.values.first() else {
+    self.problem(self.file, e.at, "`${e.name}` needs at least one value")
+    return
+  }
+  if first.number != 0 { self.problem(self.file, first.at, "`${first.name}` is ${first.number}, and a proto3 enum's first value is 0, as that's what an unset field reads as") }
+  let numbers = MutMap.empty<int, string>()
+  var aliased = false
+  for v in e.values {
+    if v.number < -MAX_ENUM - 1 || v.number > MAX_ENUM { self.problem(self.file, v.at, "`${v.name}` is ${v.number}, which is past what an enum value can be, a 32-bit number") }
+    if let other = numbers.get(v.number) {
+      aliased = true
+      if !e.allowAlias { self.problem(self.file, v.at, "`${v.name}` is ${v.number}, as `${other}` is, which needs `option allow_alias = true;`") }
+    } else {
+      numbers.put(v.number, v.name)
+    }
+    if let r = reservedAt(e.reserved, v.number) { self.problem(self.file, v.at, "`${v.name}` is ${v.number}, which line ${r.at.line} reserves") }
+    if e.reserved.names.contains(v.name) { self.problem(self.file, v.at, "`${v.name}` is a reserved name") }
+  }
+  if e.allowAlias && !aliased { self.problem(self.file, e.at, "`${e.name}` allows aliases and no two of its values share a number") }
+}
+
+fn Resolver.checkExtend(self, x: Extend) {
+  if !x.extendee.full.isEmpty() && !OPTION_MESSAGES.any(name => x.extendee.full == "google.protobuf.${name}") {
+    self.problem(self.file, x.at, "proto3 only extends `descriptor.proto`'s option messages, for a custom option, and `${x.extendee.full}` isn't one")
+  }
+  for f in x.fields { self.checkNumber(f) }
+}
+
+// Google's files that are in the library. The compiler adds each well-known type's text, from lib/protobuf, after this file as a `let`.
+fn bundled(path: string): string? {
+  return match path {
+    "google/protobuf/any.proto" => ANY_PROTO
+    "google/protobuf/duration.proto" => DURATION_PROTO
+    "google/protobuf/empty.proto" => EMPTY_PROTO
+    "google/protobuf/field_mask.proto" => FIELD_MASK_PROTO
+    "google/protobuf/struct.proto" => STRUCT_PROTO
+    "google/protobuf/timestamp.proto" => TIMESTAMP_PROTO
+    "google/protobuf/wrappers.proto" => WRAPPERS_PROTO
+    "google/protobuf/descriptor.proto" => DESCRIPTOR_OPTIONS
+    _ => None
+  }
+}
+
+// What a custom option's `extend` needs of `descriptor.proto`, which is proto2 and so isn't read.
+let DESCRIPTOR_OPTIONS = """
+  syntax = "proto3";
+  package google.protobuf;
+  message FileOptions {}
+  message MessageOptions {}
+  message FieldOptions {}
+  message OneofOptions {}
+  message EnumOptions {}
+  message EnumValueOptions {}
+  message ServiceOptions {}
+  message MethodOptions {}
+  message ExtensionRangeOptions {}
+  """

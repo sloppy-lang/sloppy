@@ -1,0 +1,78 @@
+// What a `Decimal` column costs on SQLite against an `integer` column of cents, in nanoseconds a row over 100,000 rows in memory, the fastest of
+// ROUNDS runs: written in one statement, read back, and summed by SQLite. A decimal column is text with SQLite's decimal collation, so each value
+// goes as text both ways. run.sh runs it beside ops.slop.
+//
+//     sloppy run --release benchmarks/decimal/sql.slop [ROUNDS]
+import std/decimal { Decimal }
+import std/time { Now }
+import std/sql { UniqueViolation, DbError, Db }
+
+alias Failed = UniqueViolation | DbError
+
+schema sqlite {
+  create table priced (id integer primary key, price text(10, 2) collate decimal not null);
+  create table cented (id integer primary key, cents integer not null);
+}
+
+fn nanos(): int { return Now.instant().epochNanos }
+
+fn timed(name: string, rounds: int, count: int, work: mutable fn(): Result<int, Failed>): Result<void, Failed> {
+  var best = 0.0
+  var keep = 0
+  for r in 0..rounds {
+    let start = nanos()
+    keep = keep +% (try work())
+    let took = float(nanos() - start) / float(count)
+    if r == 0 || took < best { best = took }
+  }
+  print("${name}\t${best}")
+  if keep == 7171717171 { print("") }
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void, Failed> {
+  let rounds = (args.first() ?? "5").toInt() ?? 5
+  let n = 100000
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  let prices: MutList<(int, Decimal)> = MutList.empty()
+  let cents: MutList<(int, int)> = MutList.empty()
+  for i in 0..n {
+    let c = i % 100000 + 1
+    prices.push((i, Decimal(c).movePoint(-2)))
+    cents.push((i, c))
+  }
+  let ps = prices.freeze()
+  let cs = cents.freeze()
+  try timed("SQLite write int cents", rounds, n, () => {
+    try db.sql { delete from cented }
+    try db.sql { insert into cented (id, cents) values ${cs} }
+    return Ok(n)
+  })
+  try timed("SQLite write", rounds, n, () => {
+    try db.sql { delete from priced }
+    try db.sql { insert into priced (id, price) values ${ps} }
+    return Ok(n)
+  })
+  try timed("SQLite read int cents", rounds, n, () => {
+    let rows = try db.sql { select id, cents from cented }
+    var t = 0
+    for row in rows { t += row.cents }
+    return Ok(t)
+  })
+  try timed("SQLite read", rounds, n, () => {
+    let rows = try db.sql { select id, price from priced }
+    var t: Decimal = 0
+    for row in rows { t = t + row.price }
+    return Ok(int(t))
+  })
+  try timed("SQLite sum int cents", rounds, n, () => {
+    let total = try db.sql { select sum(cents) as total from cented }
+    return Ok(total ?? 0)
+  })
+  try timed("SQLite sum", rounds, n, () => {
+    let total = try db.sql { select sum(price) as total from priced }
+    return Ok(int(total ?? 0))
+  })
+  return Ok()
+}

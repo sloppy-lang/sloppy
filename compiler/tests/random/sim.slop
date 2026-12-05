@@ -1,0 +1,11 @@
+// In a `sim test`, `random` is seeded from the test's seed, so tests/random/test.sh can check that a seed gives the same numbers alone as in a run of many,
+// whichever test ran before.
+import std/random
+
+sim test "first" {
+  print("first ${random.number(0..1000000)} ${random.Rng.fromEntropy().number(0..1000000)}")
+}
+
+sim test "second" {
+  print("second ${random.number(0..1000000)} ${random.Rng.fromEntropy().number(0..1000000)}")
+}

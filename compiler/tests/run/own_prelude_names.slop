@@ -1,0 +1,51 @@
+import std/fs
+
+// The prelude's `StringTemplate` and the types under `fs` leave their old names, and the bare names the `fs` types now have, to the
+// program, beside the prelude's own. Each is a type of its own, in C too.
+type Template = { text: string }
+type TimeLimit = { seconds: int }
+type FileInfo = { path: string }
+type FileKind =
+  | Plain
+  | Folder
+type CopyProgress = { done: int }
+type DiskSpace = { gigabytes: int }
+type Info = { note: string }
+type Kind =
+  | Small
+  | Large
+type Progress = { percent: int }
+type Space = { rooms: int }
+
+fn named(kind: fs.Kind): string {
+  return match kind {
+    .File => "file"
+    .Dir => "dir"
+    fs.Kind.Link => "link"
+    .Other => "other"
+  }
+}
+
+fn said(message: StringTemplate) { print(message.text()) }
+
+fn mine(kind: Kind): string {
+  return match kind {
+    .Small => "small"
+    Kind.Large => "large"
+  }
+}
+
+fn main() {
+  let dir = fs.createTempDir().expect("a directory")
+  fs.writeText("${dir}/a.txt", "hello").expect("a file")
+  let found: fs.Info = fs.info("${dir}/a.txt").expect("its info")
+  let theirs = Info { note: "mine" }
+  print("${named(found.kind)} ${found.size} ${theirs.note} ${mine(.Large)} ${found.kind is .File} ${fs.info(dir).expect("dir").kind == fs.Kind.Dir}") // expect: file 5 mine large true true
+  print("${Template { text: "t" }.text} ${TimeLimit { seconds: 2 }.seconds} ${FileInfo { path: "p" }.path} ${FileKind.Folder} ${CopyProgress { done: 1 }.done} ${DiskSpace { gigabytes: 3 }.gigabytes}") // expect: t 2 p Folder 1 3
+  var heard: List<fs.Progress> = []
+  fs.copy("${dir}/a.txt", "${dir}/b.txt") { p => heard = heard.add(p) }.expect("a copy")
+  let space: fs.Space = fs.space(dir).expect("its space")
+  print("${heard.last()?.bytes ?? -1} ${space.total >= space.free} ${Progress { percent: 50 }.percent} ${Space { rooms: 4 }.rooms}") // expect: 5 true 50 4
+  said("the prelude's: ${Template { text: "mine" }.text}") // expect: the prelude's: mine
+  fs.removeTree(dir).expect("cleaned up")
+}

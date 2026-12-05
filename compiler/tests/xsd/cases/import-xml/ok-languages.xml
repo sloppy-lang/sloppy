@@ -1,0 +1,5 @@
+<text xml:lang="en" xml:base="http://example.com/texts/" xml:id="t1">
+  <p>Hello</p>
+  <p xml:lang="nb-NO" xml:space="preserve">  Hei  </p>
+  <p xml:lang="">no language</p>
+</text>

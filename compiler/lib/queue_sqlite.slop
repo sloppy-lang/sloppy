@@ -1,0 +1,121 @@
+// What `import std/queue` is on SQLite. There's one writer at a time, so a handler in a transaction blocks all other writes while it runs.
+import std/sql { Db, DbError }
+
+// Migration 1. It says `if not exists` because `install` created these before it was a migration.
+schema sqlite {
+  create table if not exists queue_job (
+    id integer primary key,
+    kind text not null,
+    payload text not null,
+    state text not null default 'pending',
+    attempt integer not null default 0,
+    claim integer not null default 0,
+    run_at integer not null,
+    idempotency_key text,
+    locked_by text,
+    heartbeat_at integer,
+    last_error text,
+    created_at integer not null,
+    finished_at integer
+  ) strict;
+  create index if not exists queue_due on queue_job (run_at, id) where state = 'pending';
+  create index if not exists queue_heartbeat on queue_job (heartbeat_at) where state = 'running';
+  create unique index if not exists queue_key on queue_job (kind, idempotency_key) where idempotency_key is not null;
+}
+
+// Migration 2: named queues, priorities, coalescing, exclusive keys and cancelling. Only a never-started job can be coalesced into, and only one job
+// with an exclusive key can run at once in its queue.
+schema sqlite {
+  alter table queue_job add column queue text not null default 'default';
+  alter table queue_job add column priority integer not null default 0;
+  alter table queue_job add column coalesce_key text;
+  alter table queue_job add column exclusive_key text;
+  alter table queue_job add column cancel_requested_at integer;
+  drop index queue_due;
+  create index queue_due on queue_job (queue, priority desc, run_at, id) where state = 'pending';
+  create unique index queue_coalesce on queue_job (queue, kind, coalesce_key) where state = 'pending' and claim = 0 and coalesce_key is not null;
+  create unique index queue_exclusive on queue_job (queue, exclusive_key) where state = 'running' and exclusive_key is not null;
+}
+
+// Migration 3: what a job keeps between runs, as JSON. Each step's result is its own row, and goes with its job.
+schema sqlite {
+  alter table queue_job add column checkpoint text;
+  alter table queue_job add column progress text;
+  create table queue_step (
+    job integer not null references queue_job (id) on delete cascade,
+    name text not null,
+    value text not null,
+    primary key (job, name)
+  ) strict;
+}
+
+// Migration 4: recurring jobs. A job made by one records which, so the next can tell whether it's still waiting or running.
+schema sqlite {
+  alter table queue_job add column recurring text;
+  create index queue_recurring_runs on queue_job (recurring) where recurring is not null and state in ('pending', 'running');
+  create table queue_recurring (
+    name text not null primary key,
+    queue text not null,
+    kind text not null,
+    payload text not null,
+    priority integer not null,
+    schedule text not null,
+    overlap text not null,
+    catch_up text not null,
+    enabled boolean not null,
+    next_run_at integer not null,
+    last_scheduled_at integer
+  );
+  create index queue_recurring_due on queue_recurring (queue, next_run_at) where enabled;
+}
+
+// One statement takes the write lock, so there's nothing to skip, and nothing else can start a job with the same exclusive key meanwhile. It's only taken
+// once a read has found something due: a worker with nothing to do asks every `poll`, and holding the lock each time kept other workers' heartbeats out.
+fn claimNext(db: Db, me: string, queue: string, kinds: List<string>, now: int): Result<Job?, DbError> {
+  let names = json.encode(kinds)
+  let due = try db.sql {
+    select exists (
+      select 1 from queue_job where state = 'pending' and queue = ${queue} and run_at <= ${now} and kind in (select value from json_each(${names}))
+    ) as due
+  }
+  if !due { return Ok(None) }
+  let rows = try unbroken(db.sql<Job> {
+    update queue_job
+    set state = 'running', claim = claim + 1, locked_by = ${me}, heartbeat_at = ${now}
+    where id = (
+      select id from queue_job w
+      where state = 'pending' and queue = ${queue} and run_at <= ${now} and kind in (select value from json_each(${names}))
+        and (exclusive_key is null or not exists (
+          select 1 from queue_job r where r.state = 'running' and r.queue = w.queue and r.exclusive_key = w.exclusive_key
+        ))
+      order by priority desc, run_at, id
+      limit 1
+    )
+    returning id, kind, attempt, claim, payload
+  })
+  return Ok(rows.get(0))
+}
+
+// A due schedule, or nothing if it no longer is. The enclosing transaction already holds the write lock, so nobody else can be making its job.
+fn lockDue(db: Db, name: string, now: int): Result<DueSchedule?, DbError> {
+  return db.sql<DueSchedule> {
+    select name, queue, kind, payload, priority, schedule, overlap, catch_up, next_run_at from queue_recurring
+    where name = ${name} and enabled and next_run_at <= ${now}
+  }
+}
+
+// A heartbeat needs the write lock, which a commit holds for as long as the disk takes. One that won't wait for it can miss every time until the lease
+// runs out, so it waits up to `within`, when the next is due. A worker with no job in hand only reads, so it doesn't keep the lock from one that has.
+fn heartbeat(db: Db, me: string, within: Duration): Result<int, DbError> {
+  sl_sqlite_lock_timeout(db, within.wholeMillis())
+  defer sl_sqlite_lock_timeout(db, 0)
+  let holding = try db.sql { select exists (select 1 from queue_job where state = 'running' and locked_by = ${me}) as holding }
+  if !holding { return Ok(0) }
+  return beat(db, me, nowMs())
+}
+
+// Housekeeping shouldn't wait for a lock: its next round is soon. A heartbeat is the exception.
+fn quietWhenBusy(db: Db): Result<void, DbError> {
+  sl_sqlite_lock_timeout(db, 0)
+  return Ok()
+}

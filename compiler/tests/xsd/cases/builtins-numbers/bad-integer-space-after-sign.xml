@@ -1,0 +1,4 @@
+<!-- wrong: integer: a space between the sign and the digit -->
+<root>
+  <integer>- 1</integer>
+</root>

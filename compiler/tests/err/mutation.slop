@@ -1,0 +1,60 @@
+// Immutable by default: mutation has to be declared in the type or the binding.
+type Point = { x: int, y: int }
+mutable type Counter = { var count: int, label: string }
+
+fn letCantChange() {
+  let a = 1
+  a = 2 // error: `a` can't be reassigned, because it isn't a `var`
+}
+
+fn parameterCantChange(a: int) {
+  a = 2 // error: `a` can't be reassigned
+}
+
+fn fieldOfImmutable(p: Point) {
+  p.x = 2 // error: the field `x` of `Point` can't change
+}
+
+fn nonVarField(c: Counter) {
+  c.label = "x" // error: the field `label` of `Counter` can't change
+  c.count = 1
+  c.count += 1
+}
+
+fn withUpdates(p: Point): Point {
+  return p with { x: 1 }
+}
+
+fn withUnknownField(p: Point): Point {
+  return p with { z: 1 } // error: `Point` has no field called `z`
+}
+
+fn withWrongType(p: Point): Point {
+  return p with { x: "one" } // error: the field `x`: expected `int`, but this is `string`
+}
+
+fn withOnMutable(c: Counter): Counter {
+  return c with { count: 1 } // error: `with` wouldn't be a real copy
+}
+
+fn varIsFine(): int {
+  var total = 0
+  total = 1
+  total += 2
+  return total
+}
+
+fn stringAssign(): string {
+  var text = "x"
+  text = 1 // error: expected `string`, but this is `int`
+  text += "y" // error: this operator needs a number
+  return text
+}
+
+mutable type Bad = { x: int }
+type AlsoBad = { var x: int } // error: only a `mutable type` can have `var` fields
+
+let LIMIT = 10
+fn constantCantChange() {
+  LIMIT = 11 // error: `LIMIT` is a constant
+}

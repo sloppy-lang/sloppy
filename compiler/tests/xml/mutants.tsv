@@ -1,0 +1,36 @@
+# Bugs for tests/mutate.sh to put into `import std/xml` one at a time, each of which tests/xml/test.sh has to notice. See the top of that script for the command.
+unknown_entity_is_nothing	compiler/lib/xml.slop	return Err(self.wrong(at, "`&${name};` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read"))	return Ok("")
+doctype_never_refused	compiler/lib/xml.slop	if self.refuse { return Err(	if self.refuse && false { return Err(
+second_doctype_allowed	compiler/lib/xml.slop	if self.doctyped { return Err(	if self.doctyped && false { return Err(
+forbidden_reference_allowed	compiler/lib/xml.slop	if !legal(code) { return Err(	if !legal(code) && code > 0x10FFFF { return Err(
+control_character_in_text	compiler/lib/xml.slop	if b != 0x26 && b != 0x0D { return Err(self.forbidden(p)) }	if b != 0x26 && b != 0x0D { p += 1; continue }
+control_character_in_value	compiler/lib/xml.slop	if b != 0x26 && b != 0x0D && b != 0x0A && b != 0x09 { return Err(self.forbidden(p)) }	if b != 0x26 && b != 0x0D && b != 0x0A && b != 0x09 { p += 1; continue }
+lt_in_value	compiler/lib/xml.slop	if b == 0x3C { return Err(self.wrong(p, "a `<` in a value is written `&lt;`")) }	if b == 0x3C && false { return Err(self.wrong(p, "a `<` in a value is written `&lt;`")) }
+cdata_end_in_text	compiler/lib/xml.slop	if closes == 1 { return Err(	if closes == 1 && false { return Err(
+depth_off_by_one	compiler/lib/xml.slop	if self.open.length >= self.maxDepth {	if self.open.length > self.maxDepth {
+attributes_off_by_one	compiler/lib/xml.slop	if made.length >= self.maxAttributes {	if made.length > self.maxAttributes {
+name_off_by_one	compiler/lib/xml.slop	if p - at - 1 > self.maxName {	if p - at - 1 > self.maxName + 1 {
+attribute_name_unlimited	compiler/lib/xml.slop	if named - p > self.maxName {	if named - p > self.maxName && false {
+size_off_by_one	compiler/lib/xml.slop	else { end + 1 }) > self.maxBytes {	else { end + 1 }) > self.maxBytes + 1 {
+text_past_the_size	compiler/lib/xml.slop	let n = whole.min(self.maxBytes - self.used)	let n = whole
+markup_held_without_limit	compiler/lib/xml.slop	    if self.used + self.held > self.maxBytes {	    if self.used + self.held > self.maxBytes && false {
+end_tag_not_matched	compiler/lib/xml.slop	if top.qname != qname {	if top.qname != qname && false {
+second_root_allowed	compiler/lib/xml.slop	if self.state == 3 { return Err(self.wrong(at, "`<${qname}>` is a second root element	if self.state == 4 { return Err(self.wrong(at, "`<${qname}>` is a second root element
+undeclared_prefix_allowed	compiler/lib/xml.slop	let namespace = self.uriOf(prefix) else { return Err(self.wrong(at, "the prefix `${prefix}` isn't declared, as `xmlns:${prefix}=\"...\"` on this element or one around it would")) }	let namespace = self.uriOf(prefix) ?? ""
+name_outlives_a_declaration	compiler/lib/xml.slop	if declared.length == 1 { self.forget() }	if declared.length == 0 { self.forget() }
+name_outlives_its_scope	compiler/lib/xml.slop	if self.shadowed.length > scope { self.forget() }	if self.shadowed.length > scope && false { self.forget() }
+declaration_outlives_its_element	compiler/lib/xml.slop	      self.bound.put(last.prefix, was)	      self.bound.put(last.prefix, self.bound.get(last.prefix) ?? was)
+same_attribute_by_two_prefixes	compiler/lib/xml.slop	if found[i].name.local == found[j].name.local && found[i].name.namespace == found[j].name.namespace {	if found[i].name.local == found[j].name.local && found[i].name.prefix == found[j].name.prefix {
+xml_prefix_rebound	compiler/lib/xml.slop	if prefix == "xml" && uri != XML_NS {	if prefix == "xml" && uri != XML_NS && false {
+declared_encoding_ignored	compiler/lib/xml.slop	if !self.fromText && said != have {	if !self.fromText && said != have && false {
+lone_surrogate_in_utf16	compiler/lib/xml.slop	if low < 0xDC00 || low > 0xDFFF {	if low < 0xDC00 && low > 0xDFFF {
+lt_not_escaped	compiler/lib/xml.slop	0x3C => "&lt;"	0x3C => ""
+amp_not_escaped	compiler/lib/xml.slop	0x26 => "&amp;"	0x26 => ""
+quote_not_escaped	compiler/lib/xml.slop	0x22 => if quoted { "&quot;" } else { "" }	0x22 => ""
+gt_not_escaped	compiler/lib/xml.slop	0x3E => "&gt;"	0x3E => ""
+element_name_not_checked	compiler/lib/xml.slop	if !isName(written.local) || (name.contains(":") && !isName(written.prefix)) {	if false && (!isName(written.local) || (name.contains(":") && !isName(written.prefix))) {
+attribute_name_not_checked	compiler/lib/xml.slop	if !isName(a.name.local) || a.name.prefix == "xmlns" || (a.name.local == "xmlns" && a.name.namespace.isEmpty()) {	if false && (!isName(a.name.local) || a.name.prefix == "xmlns" || (a.name.local == "xmlns" && a.name.namespace.isEmpty())) {
+control_character_written	compiler/lib/xml.slop	if b < 0x20 && b != 0x09 && b != 0x0A { return Err(	if b < 0x20 && b != 0x09 && b != 0x0A && false { return Err(
+comment_dashes_written	compiler/lib/xml.slop	if text.contains("--") || text.endsWith("-") { return Err(	if false && (text.contains("--") || text.endsWith("-")) { return Err(
+instruction_end_written	compiler/lib/xml.slop	if data.contains("?>") { return Err(	if false && data.contains("?>") { return Err(
+default_namespace_leaks	compiler/lib/xml.slop	if uriOf(self.bindings, written.prefix) != Some(namespace) { try self.declare(declared, written.prefix, namespace) }	if uriOf(self.bindings, written.prefix) != Some(namespace) && !namespace.isEmpty() { try self.declare(declared, written.prefix, namespace) }

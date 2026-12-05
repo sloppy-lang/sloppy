@@ -1,0 +1,4 @@
+<!-- wrong: ncname: two names -->
+<root xmlns:p="urn:example:p">
+  <ncname>a b</ncname>
+</root>

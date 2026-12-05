@@ -1,0 +1,56 @@
+// Where two values meet without a type written: an `int` and `None` are an `int?`, and a `var` is the narrowest type that covers all it's given.
+type Shape =
+  | Dot
+  | Circle(float)
+
+fn radius(c: Shape.Circle): float {
+  return match c { .Circle(r) => r }
+}
+
+fn found(n: int) {
+  if n > 3 { return None }
+  return n * 2
+}
+
+fn pick(n: int) {
+  if n == 0 { return None }
+  if n == 1 { return Shape.Dot }
+  return Shape.Circle(1.0)
+}
+
+fn main() {
+  print("${debug(found(1))} ${debug(found(5))}") // expect: Some(2) None
+  print("${debug(pick(0))} ${debug(pick(1))} ${debug(pick(2))}") // expect: None Some(Dot) Some(Circle(1.0))
+  let a = found(1)
+  let b = if a == Some(2) { 1 } else { None }
+  let c = match a {
+    Some(n) if n > 5 => "big"
+    Some(_) => None
+    None => "none"
+  }
+  let d = [1, None, 3]
+  let e = (n: int) => {
+    if n > 1 { return None }
+    n
+  }
+  print("${debug(b)} ${debug(c)} ${debug(d)} ${debug(e(0))} ${debug(e(4))}") // expect: Some(1) None [Some(1), None, Some(3)] Some(0) None
+
+  // Only `Circle`s, so it stays one, and `radius` takes it.
+  var s = Shape.Circle(2.0)
+  s = Shape.Circle(3.0)
+  print("${radius(s)}") // expect: 3.0
+  // A `Dot` later makes it a `Shape` from the start.
+  var t = Shape.Circle(1.0)
+  print(debug(t)) // expect: Circle(1.0)
+  t = .Dot
+  print(debug(t)) // expect: Dot
+  var n = 5
+  n = None
+  print(debug(n)) // expect: None
+  n = 7
+  print(debug(n)) // expect: Some(7)
+  var u = Shape.Dot
+  let paint = () => { u = Shape.Circle(4.0) }
+  paint()
+  print(debug(u)) // expect: Circle(4.0)
+}

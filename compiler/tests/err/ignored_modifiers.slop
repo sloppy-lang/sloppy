@@ -1,0 +1,18 @@
+// Writing `pub`, `mutable` or `opaque` where it means nothing is a mistake, not a choice that gets quietly ignored.
+pub test "a" { // error: `test` can't be `pub`
+}
+pub link "b.c" // error: `link` can't be `pub`
+pub schema "t.sql" // error: `schema` can't be `pub` // error: can't read `
+pub column a.b: int // error: `column` can't be `pub` // error: there's no table named `a`
+mutable test "c" { // error: only types can be `mutable` or `opaque`
+}
+opaque link "d.c" // error: only types can be `mutable` or `opaque`
+mutable let e = 1 // error: only types can be `mutable` or `opaque`
+opaque let f = 1 // error: only types can be `mutable` or `opaque`
+mutable import std/time // error: only types can be `mutable` or `opaque`
+opaque extern "h.h" { // error: only types can be `mutable` or `opaque`
+}
+mutable fn g() { // error: only types can be `mutable` or `opaque`
+}
+opaque component H() { // error: only types can be `mutable` or `opaque`
+}

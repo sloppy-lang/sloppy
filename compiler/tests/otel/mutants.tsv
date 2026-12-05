@@ -1,0 +1,29 @@
+# For tests/mutate.sh, with what tests/otel/test.sh checks:
+#   tests/mutate.sh --timeout 500 tests/otel/mutants.tsv -- bash -c 'mkdir -p build && odin build src -out:build/sloppy -debug && tests/otel/test.sh release'
+parent_ignored	compiler/lib/otel.slop	let above = if let said = parent { parseTraceparent(said) } else { None }	let above: SpanContext? = None
+unsampled_sent	compiler/lib/otel.slop	if !self.context.sampled { return }	if false { return }
+gauge_takes_nan	compiler/lib/otel.slop	if !value.isFinite() { return } // and the latest	if false { return } // and the latest
+half_a_character	compiler/lib/otel.slop	if !fits { return None }	if !fits && at < 53 { return None }
+worker_never_gives_way	compiler/lib/queue_otel.slop	  yield()	  let _ = 0
+post_not_resent	compiler/lib/otel.slop	if gone.responded { first } else { client.send("POST", url, body: body, headers: headers) }	if gone.responded { first } else { first }
+nothing_at_the_end	compiler/lib/otel.slop	defer self.lastTry(spans, logs)	defer stdout.flush()
+stream_stays_open	compiler/lib/http_otel.slop	if sl_http_stream_unsent(stream) { otel.__streamOpened(200) }	if false { otel.__streamOpened(200) }
+metric_by_raw_path	compiler/lib/otel.slop	keyed("${shown} ${route} ${scheme} ${status}", () => requestAttributes(shown, route, scheme, status))	keyed("${shown} ${path} ${scheme} ${status}", () => requestAttributes(shown, path, scheme, status))
+bound_in_upper_bucket	compiler/lib/otel.slop	value > bounds[at]	value >= bounds[at]
+no_traceparent_out	compiler/lib/fetch_otel.slop	if !traceparent.isEmpty() { sl_fetch_add_header	if false { sl_fetch_add_header
+job_not_linked	compiler/lib/otel.slop	let links = if let from = carried(payload) { [from] } else { [] }	let links: List<SpanContext> = []
+drop_not_counted	compiler/lib/otel.slop	if !self.items.get().trySend(item) { self.lost(1) }	let _ = self.items.get().trySend(item)
+hanging_asked_each_time	compiler/lib/otel.slop	return !(posted is .Unreachable)	return true
+socket_stays_open	compiler/lib/http_otel.slop	if started { otel.__streamOpened(101) }	if false { otel.__streamOpened(101) }
+socket_handshake_untraced	compiler/lib/fetch_otel.slop	let around = __AROUND.get() else { return previous(call, tls, protocols, connectMs, totalMs, maxHead, maxMessage) }	let around: fn(string, string, string, int, mutable fn(string): __Sent) = (a, b, c, d, send) => { let _ = send("") }
+query_has_no_span	compiler/lib/otel.slop	span = Some(telemetry.newSpan(if table	let _ = Some(telemetry.newSpan(if table
+query_outside_anything_has_a_span	compiler/lib/otel.slop	if let parent = context.span?.context {	if let parent = Some(context.span?.context ?? SpanContext { traceId: newId(16), spanId: newId(8), sampled: true }) {
+query_failure_unsaid	compiler/src/sql_lower.odin	"    __dbQueryEnd(__q, sl_db_error_state(db))\n"	"    __dbQueryEnd(__q, \"\")\n"
+commit_unseen	compiler/src/sql_lower.odin	traced ? PRELUDE_ENGINE_OTEL : ""	""
+pool_wait_unsaid	compiler/src/prelude_sql_otel.slop	otel.__poolLent(self.id, float(sl_db_clock_ms() - asked) / 1000.0, self.total.get())	let _ = asked
+pool_timeout_uncounted	compiler/src/prelude_sql_otel.slop	if !lent && 	if !lent && false && 
+refused_not_counted	compiler/lib/http.c	    count_refused(status);	    (void)status;
+scheme_always_http	compiler/lib/http_otel.slop	let scheme = if sl_http_answering_tls(request.path, request.headerBlock) { "https" } else { "http" }	let scheme = "http"
+metric_not_by_server	compiler/lib/otel.slop	let attributes = server.concat(outcome).add(	let attributes = outcome.add(
+failure_has_a_status	compiler/lib/otel.slop	var outcome = [__part("error.type", sent.failure)]	var outcome = [__part("http.response.status_code", sent.status)]
+send_not_what_it_carries	compiler/lib/otel.slop	return CURRENT.holding(context with { span: Some(span) }, () => span.around(work))	return span.around(work)

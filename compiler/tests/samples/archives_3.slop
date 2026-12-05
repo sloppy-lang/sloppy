@@ -1,0 +1,14 @@
+import std/gzip
+import std/tar
+import std/fs
+
+fn main(): Result<void> {
+  let w = tar.writer()
+  let c = gzip.compressor()
+  let out = "backup.tar.gz"
+  try fs.writeBytes(out, c.add(w.add("notes.txt", Bytes("hello\n"))))
+  let file = try w.addFile("data/big.bin", "/srv/big.bin")
+  while let piece = try file.next() { try fs.appendBytes(out, c.add(piece)) }
+  try fs.appendBytes(out, c.add(w.finish()))
+  return fs.appendBytes(out, c.finish())
+}

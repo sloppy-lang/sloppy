@@ -1,0 +1,315 @@
+// Gooey near what it can hold, and the odd surfaces tests/wayland.sh needs. test.sh checks what this prints; the first argument is a mode.
+import std/gooey.*
+import std/time
+import std/env
+
+// What only a test has any business asking.
+extern "gooey.h" {
+  fn gooey_item_w(id: int): float
+  fn gooey_item_x(id: int): float
+  fn gooey_composition(): string
+}
+
+mutable type State = {
+  mode: string,
+  var frame: int,
+  var field: string,
+  var outputs: int,
+  var told: bool,
+  var volume: float,
+  var cards: int,
+  var osd: bool,
+  var fading: int,
+}
+
+// Notifications in the top-right corner, in a surface that grows and shrinks with them and takes the pointer only on a card. A press on the
+// first card adds one, and on any other removes the last. The surface moves in from the edge with each card, so its margin changes too.
+// `layerFollows` puts it on another layer with each card, which can't change in place.
+component Stack(state: State, input: Input, layerFollows: bool) {
+  let cards = state.cards
+  Surface("stack", layer: if layerFollows && cards % 2 == 0 { .Overlay } else { .Top }, anchor: .TopRight, width: 300, height: cards * 70 - 10, marginTop: 10, marginRight: 10 * cards, input: input) {
+    Box(direction: .Column, gap: 10) {
+      for i in 0..cards {
+        let it = interact()
+        Box(height: .Fixed(60.0), background: COLOR_GROUND, radius: 8.0, pad: 10) { Text("card ${i}") }
+        if it.clicked {
+          state.cards = if i == 0 { cards + 1 } else { cards - 1 }
+          print("cards ${state.cards}")
+        }
+      }
+    }
+  }
+}
+
+// A volume OSD that no press ever lands on and that fades before it goes, toggled by a press on the strip at the top. Once it's gone, it
+// prints how many frames the fade took.
+component Osd(state: State) {
+  let t = ease("osd", state.osd)
+  Surface("toggle", anchor: .TopEdge, height: 20) {
+    let it = interact()
+    Box(background: COLOR_GROUND) {}
+    if it.clicked { state.osd = !state.osd }
+  }
+  if t > 0.0 && t < 1.0 { state.fading += 1 }
+  if t > 0.0 {
+    Surface("osd", layer: .Overlay, anchor: .Bottom, width: 200, height: 60, marginBottom: 80, input: .None) {
+      Opacity(t) { Box(background: COLOR_GROUND, radius: 12.0, pad: 20) { Text("volume 50") } }
+    }
+  } else if state.fading >= 0 && !state.osd {
+    print("faded over ${state.fading} frames")
+    state.fading = -1
+  }
+}
+
+// The width of a box around this, from last frame's layout. How wide Clay thinks text is decides everything lined up with it.
+component Measured(text: string, frame: int, width: mutable fn(float)) {
+  let it = interact()
+  Box(width: .Fit, height: .Fit) { Text(text, font: .Sans(22)) }
+  if frame > 1 { width(gooey_item_w(it.id)) }
+}
+
+component Hash(state: State) {
+  var short = 0.0
+  var long = 0.0
+  Box(direction: .Column) {
+    Measured("x".repeat(16), state.frame, (w) => { short = w })
+    Measured("x".repeat(32), state.frame, (w) => { long = w })
+  }
+  if state.frame == 3 { print(if long > short * 1.5 { "32 letters measure more than 16" } else { "32 letters measure the same as 16" }) }
+}
+
+// As wide as it's drawn, or right-aligned text goes past its edge. AV and To are kerned, also in the word before a space.
+component WholeWidth(state: State) {
+  let text = "To AV To AV Ty. To AV"
+  var measured = 0.0
+  Measured(text, state.frame, (w) => { measured = w })
+  if state.frame == 3 { print("measured as drawn: ${int(measured) == textWidth(text, font: .Sans(22))}") }
+}
+
+component Words(state: State, line: string) {
+  Box(direction: .Column) {
+    // Lines use up all of Clay's words, which must come back when that text goes. A long line uses none, however long it stays.
+    if !line.contains("\n") { Text(line.repeat(2100), font: .Sans(11)) }
+    if line.contains("\n") && state.frame < 3 { Text(line.repeat(1100), font: .Sans(11)) }
+    var width = 0.0
+    if state.frame > 3 {
+      Measured("new text", state.frame, (w) => { width = w })
+      Measured("two\nlines", state.frame, (w) => { if width > 0.0 { width = w } })
+    }
+    if state.frame == 8 { print(if width > 0.0 { "new text after a long one: measured" } else { "new text after a long one: nothing" }) }
+  }
+}
+
+component ManyTexts(count: int) {
+  Box(direction: .Column) {
+    if Button("Press") { print("clicked") }
+    for _ in 0..count { Text("x", font: .Sans(11)) }
+  }
+}
+
+// Only the icon changes, and that must reach the screen, or a mute button wouldn't show being pressed.
+component IconChanges(state: State) {
+  Box(background: COLOR_GROUND) {
+    Icon(if state.frame < 3 { .Mic } else { .MicMuted })
+  }
+}
+
+// More clipped boxes than Clay had room for: 10.
+component Clips(state: State) {
+  var right = 0
+  Box(direction: .Column) {
+    for _ in 0..12 {
+      Box(width: .Fixed(100.0), height: .Fixed(10.0), clipX: true, offsetX: 20.0) {
+        let inside = interact()
+        Box(width: .Fixed(50.0), height: .Fixed(10.0)) {}
+        if gooey_item_x(inside.id) == 20.0 { right += 1 }
+      }
+    }
+  }
+  if state.frame == 3 { print("clipped boxes with their offset: ${right}") }
+}
+
+// Each has a background and a border, which take two of Clay's places for one box.
+component Configs() {
+  Box(direction: .Column) {
+    for _ in 0..600 { Box(width: .Fixed(1.0), height: .Fixed(1.0), background: COLOR_RAISED, border: COLOR_HAIRLINE) {} }
+  }
+}
+
+// Every frame's boxes are at new positions, so their ids are new, and Clay never lets go of one.
+component NewIds(state: State) {
+  let spacers = if state.frame < 180 { state.frame } else { 180 }
+  Box(direction: .Column) {
+    for _ in 0..spacers { Box(width: .Fixed(0.0), height: .Fixed(0.0)) {} }
+    Box(height: .Fixed(10.0)) {
+      for _ in 0..50 { Box(width: .Fixed(1.0)) {} }
+    }
+    if Button("Press") { print("clicked") }
+  }
+}
+
+component Field(state: State) {
+  state.field = TextField(state.field, autofocus: true)
+  if state.frame == 8 { print("the field has: ${state.field}") }
+}
+
+component Composing(state: State) {
+  let composing = gooey_composition()
+  if state.frame == 3 { print("composing ${composing.length} bytes") }
+}
+
+component TooManyItems(state: State) {
+  Box(direction: .Column) {
+    for i in 0..600 {
+      let it = interact()
+      Box(width: .Fixed(1.0), height: .Fixed(1.0)) {}
+      if it.clicked { print("clicked ${i}") }
+    }
+    state.volume = Slider(state.volume)
+  }
+}
+
+// What's narrower than the ellipsis gets the ellipsis, and none of the text.
+component FitsNothing(state: State) {
+  let it = interact()
+  let room = textWidth("...")
+  Box(width: .Fit, height: .Fit) { FitText("text that goes on for some way", room) }
+  if state.frame == 3 { print("in just the room for the ellipsis: ${int(gooey_item_w(it.id)) == room}") }
+}
+
+// The right, middle and side buttons, and a cursor asked for while one is held. The left button reports the same in a replay as live, and
+// a side button is never the left one, so nothing under it is clicked.
+component Mouse() {
+  Box(width: .Fixed(100.0), height: .Fixed(100.0)) {
+    if mousePressed() { print("left pressed, down: ${mouseDown()}") }
+    if mouseReleased() { print("left released, down: ${mouseDown()}") }
+    if mousePressed(button: .Right) { print("right pressed") }
+    if mouseReleased(button: .Right) { print("right released") }
+    if mousePressed(button: .Middle) { print("middle pressed") }
+    if mouseReleased(button: .Middle) { print("middle released") }
+    if mousePressed(button: .Back) { print("back pressed, down: ${mouseDown(button: .Back)}, forward down: ${mouseDown(button: .Forward)}") }
+    if mouseReleased(button: .Back) { print("back released") }
+    if mousePressed(button: .Forward) { print("forward pressed") }
+    if mouseReleased(button: .Forward) { print("forward released") }
+    setCursor(if mouseDown(button: .Right) { .NotAllowed } else { .Default })
+  }
+}
+
+// Rows that light up under the pointer and a square that follows it, for GOOEY_MOTION to sweep over. Gooey reports the cost and where the last frame saw it.
+component Pointer() {
+  Box(direction: .Column) {
+    for i in 0..20 {
+      let it = interact()
+      Box(height: .Fixed(20.0), background: if it.hovered { COLOR_RAISED } else { COLOR_GROUND }) { Text("row ${i}") }
+    }
+    Absolute(x: mouseX(), y: mouseY()) { Box(width: .Fixed(8.0), height: .Fixed(8.0), background: COLOR_ACCENT) {} }
+  }
+}
+
+// The outer clip is narrower than the inner one, so only clipping by both leaves 50 points of the row.
+component NestedClips(state: State) {
+  var x = 0.0
+  var width = 0.0
+  Box(width: .Fixed(100.0), height: .Fixed(50.0), clipX: true) {
+    Box(width: .Fixed(200.0), height: .Fixed(50.0), clipX: true, offsetX: 50.0) {
+      let inner = interact()
+      Box(width: .Fixed(200.0), height: .Fixed(10.0)) {}
+      if state.frame > 1 {
+        x = gooey_item_x(inner.id)
+        width = gooey_item_w(inner.id)
+      }
+    }
+  }
+  if state.frame == 3 { print("nested clip: x ${int(x)}, width ${int(width)}") }
+}
+
+// What's drawn, rather than what's hit: inside a 100-wide clip, a clip that ends, one entirely off the surface, then a bar 300 wide, of
+// which only the 100 inside the outer clip may show. Either clip used to end the outer one for what came after.
+component DrawnClips() {
+  Box(width: .Fixed(100.0), height: .Fixed(60.0), direction: .Column, clipX: true) {
+    Box(width: .Fixed(50.0), height: .Fixed(10.0), clipX: true) { Box(width: .Fixed(80.0), height: .Fixed(10.0)) {} }
+    Box(width: .Fixed(50.0), height: .Fixed(10.0), clipX: true, offsetX: -5000.0) { Box(width: .Fixed(80.0), height: .Fixed(10.0)) {} }
+    Box(width: .Fixed(50.0), height: .Fixed(10.0), clipY: true, offsetY: -5000.0) { Box(width: .Fixed(80.0), height: .Fixed(10.0)) {} }
+    Box(width: .Fixed(300.0), height: .Fixed(30.0), background: Color(0xFFFFFFFF)) {}
+  }
+}
+
+component Limits(state: State) {
+  state.frame += 1
+  match state.mode {
+    "--no-surfaces" => {}
+    "--outputs" => {
+      let outputs = outputCount()
+      if outputs != state.outputs {
+        state.outputs = outputs
+        print("outputs: ${outputs}, first ${outputName(0)}")
+      }
+      for i in 0..outputs {
+        Surface("out-${i}", anchor: .TopEdge, height: 20, output: i) { Box(background: COLOR_GROUND) {} }
+      }
+    }
+    "--plain" => Surface("plain", anchor: .TopEdge, height: 20) { Box(background: COLOR_GROUND) {} }
+    "--told" => Surface("told", anchor: .TopEdge, height: 20, onDismiss: Some(() => print("told"))) { Box(background: COLOR_GROUND) {} }
+    "--pressable" => Surface("pressable", anchor: .Top, width: 100, height: 40, keyboard: .Exclusive, onDismiss: Some(() => print("outside"))) {
+      let it = interact()
+      Box(background: COLOR_GROUND) {}
+      if it.pressed { print("pressed") }
+    }
+    "--long-name" => Surface("a-surface-with-a-name-that-goes-on-for-more-than-sixty-four-bytes-which-is-as-long-as-there-was-room-for", width: 200, height: 100) {
+      if Button("Press") { print("clicked") }
+    }
+    "--pointer" => Window("pointer", width: 640, height: 400) { Pointer() }
+    "--pointer-surface" => Surface("pointer", width: 640, height: 400) { Pointer() }
+    "--stack" => Stack(state, .Drawn, layerFollows: false)
+    "--stack-whole" => Stack(state, .Whole, layerFollows: false)
+    "--stack-layer" => Stack(state, .Drawn, layerFollows: true)
+    "--osd" => Osd(state)
+    _ => Surface("limits", width: 640, height: 400) {
+      match state.mode {
+        "--hash" => Hash(state)
+        "--icon-changes" => IconChanges(state)
+        "--whole-width" => WholeWidth(state)
+        "--words" => Words(state, "word ")
+        "--lines" => Words(state, "word\n")
+        "--too-many" => ManyTexts(1100)
+        "--far-too-many" => ManyTexts(40000)
+        "--clips" => Clips(state)
+        "--nested-clips" => NestedClips(state)
+        "--mouse" => Mouse()
+        "--drawn-clips" => DrawnClips()
+        "--configs" => Configs()
+        "--ids" => NewIds(state)
+        "--field" => Field(state)
+        "--composing" => Composing(state)
+        "--fits-nothing" => FitsNothing(state)
+        "--too-many-items" => TooManyItems(state)
+        "--unrenderable" => Text(env.get("UNRENDERABLE") ?? "")
+        _ => panic("what's ${state.mode}?")
+      }
+    }
+  }
+}
+
+fn main(args: List<string>) {
+  let mode = args.get(0) ?? panic("say which")
+  if mode == "--measure-first" {
+    print("before anything's open: ${textWidth("x") > 0}")
+    runSurfaces(() => quit())
+    return
+  }
+  if mode == "--clock" {
+    // A replay's `wait 300ms` takes that long, with frames going on and the clock standing still.
+    let started = time.Now.instant().epochMillis()
+    var frames = 0
+    var clock = 0.0
+    runSurfaces(() => {
+      Surface("clock", anchor: .TopEdge, height: 20) { Box(background: COLOR_GROUND) {} }
+      frames += 1
+      clock = frameTime()
+    })
+    print("the clock moved ${int(clock * 60.0 + 0.5)} frames, more were drawn: ${frames > 3}, and 300 ms went by: ${time.Now.instant().epochMillis() - started >= 300}")
+    return
+  }
+  let state = State { mode: mode, frame: 0, field: "", outputs: -1, told: false, volume: 0.5, cards: 1, osd: true, fading: 0 }
+  runSurfaces(() => Limits(state))
+}

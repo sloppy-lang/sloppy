@@ -1,0 +1,4 @@
+<!-- wrong: not-letters: a letter -->
+<root>
+  <not-letters>1a</not-letters>
+</root>

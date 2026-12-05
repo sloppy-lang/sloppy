@@ -1,0 +1,4 @@
+<!-- wrong: name: two names -->
+<root xmlns:p="urn:example:p">
+  <name>a b</name>
+</root>

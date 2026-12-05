@@ -1,0 +1,103 @@
+---
+// A sample as it is before the editor takes it over, and for a reader with no script: the code, what the compiler worked out of its
+// queries and tables, and what it said, all asked at build time. `locked` is why a page can't run it, as a server can't be built in
+// one: the card then says so, with a lock, and stays as it was built, with what the program printed here when it was.
+import Slop from "./Slop.astro";
+import { sample } from "../samples";
+import { coded, pieces, status, title } from "../shown";
+
+// `breaks` is an edit the card offers to make, which the compiler then refuses: a button named `label` puts `to` where `from` is.
+const { file, locked, breaks } = Astro.props as { file: string; locked?: string; breaks?: { label: string; from: string; to: string } };
+const shown = sample(file);
+const queries = (shown.answer.types?.queries ?? []).filter(query => query.takes.length > 0 || query.gives.some(field => field.name !== ""));
+const tables = shown.answer.types?.tables ?? [];
+if (breaks && !shown.code.includes(breaks.from)) throw new Error(`src/samples/${file} has no \`${breaks.from}\` for \`${breaks.label}\` to change`);
+---
+
+<div class:list={["card", { readonly: locked }]} data-sample={locked ? undefined : JSON.stringify(shown)} data-break={breaks ? JSON.stringify(breaks) : undefined}>
+  <header>
+    <span class="file">{shown.file}</span>
+    {
+      locked ? (
+        <span class="locked">
+          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 5V3.75a2.5 2.5 0 0 1 5 0V5h.25c.55 0 1 .45 1 1v3.5c0 .55-.45 1-1 1h-5.5c-.55 0-1-.45-1-1V6c0-.55.45-1 1-1zm1.25 0h2.5V3.75a1.25 1.25 0 0 0-2.5 0z"></path></svg>
+          Read only: {locked}
+        </span>
+      ) : (
+        <Fragment>
+          <span class:list={["status", { bad: shown.answer.problems.length > 0 }]}><i></i>{status(shown.answer)}</span>
+          <span class="spacer"></span>
+          <a class="quiet" href={`/playground#${shown.file.replace(".slop", "")}`}>Open in playground</a>
+        </Fragment>
+      )
+    }
+  </header>
+  <div class="body">
+    <div class="code"><Slop code={shown.code} /></div>
+    <aside>
+      {
+        queries.map(query => (
+          <section>
+            <div class="heading">
+              <b>{query.text}</b>
+              <span>line {query.line}</span>
+            </div>
+            <div class="rows">
+              {query.takes.map((field, at) => (
+                <div>
+                  <i>{at === 0 ? "in" : ""}</i>
+                  <span title={field.name}>{field.name}</span>
+                  <em>{field.type}</em>
+                </div>
+              ))}
+              {query.gives.map((field, at) => (
+                <div>
+                  <i>{at === 0 ? "out" : ""}</i>
+                  {field.name !== "" && <span title={field.name}>{field.name}</span>}
+                  <em>{field.type}</em>
+                </div>
+              ))}
+            </div>
+          </section>
+        ))
+      }
+      {
+        tables.map(table => (
+          <section>
+            <div class="heading">
+              <b>{table.name}</b>
+              <span>schema</span>
+            </div>
+            <div class="rows">
+              {table.columns.map(column => (
+                <div>
+                  <span title={column.name}>{column.name}</span>
+                  <u>{column.sql}</u>
+                  <em>{column.type}</em>
+                </div>
+              ))}
+            </div>
+          </section>
+        ))
+      }
+      <section class="said">
+        <div class="heading"><b>{title(shown.answer)}</b></div>
+        {
+          shown.answer.problems.length > 0 ? (
+            <ol class="problems">
+              {shown.answer.problems.map(problem => (
+                <li>
+                  <button>{problem.file ? `${problem.file}:` : ""}{problem.line}:{problem.column}</button>
+                  <p>{coded(problem.message).map(piece => (piece.code ? <code>{piece.text}</code> : piece.text))}</p>
+                  {problem.help && <p class="help">{coded(problem.help).map(piece => (piece.code ? <code>{piece.text}</code> : piece.text))}</p>}
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <pre>{pieces(shown.answer.output ?? "", shown.file.endsWith("_test.slop")).map(piece => <span class={piece.as}>{piece.text}</span>)}</pre>
+          )
+        }
+      </section>
+    </aside>
+  </div>
+</div>

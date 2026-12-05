@@ -1,0 +1,118 @@
+// What `import std/queue` is on PostgreSQL.
+import std/sql { Db, DbError, UniqueViolation }
+
+// Migration 1. It says `if not exists` because `install` created these before it was a migration.
+schema {
+  create table if not exists queue_job (
+    id bigint generated always as identity primary key,
+    kind text not null,
+    payload text not null,
+    state text not null default 'pending',
+    attempt bigint not null default 0,
+    claim bigint not null default 0,
+    run_at bigint not null,
+    idempotency_key text,
+    locked_by text,
+    heartbeat_at bigint,
+    last_error text,
+    created_at bigint not null,
+    finished_at bigint
+  ) with (fillfactor = 70);
+  create index if not exists queue_due on queue_job (run_at, id) where state = 'pending';
+  create index if not exists queue_heartbeat on queue_job (heartbeat_at) where state = 'running';
+  create unique index if not exists queue_key on queue_job (kind, idempotency_key) where idempotency_key is not null;
+}
+
+// Migration 2: named queues, priorities, coalescing, exclusive keys and cancelling. Only a never-started job can be coalesced into, and only one job
+// with an exclusive key can run at once in its queue.
+schema {
+  alter table queue_job add column queue text not null default 'default';
+  alter table queue_job add column priority bigint not null default 0;
+  alter table queue_job add column coalesce_key text;
+  alter table queue_job add column exclusive_key text;
+  alter table queue_job add column cancel_requested_at bigint;
+  drop index queue_due;
+  create index queue_due on queue_job (queue, priority desc, run_at, id) where state = 'pending';
+  create unique index queue_coalesce on queue_job (queue, kind, coalesce_key) where state = 'pending' and claim = 0 and coalesce_key is not null;
+  create unique index queue_exclusive on queue_job (queue, exclusive_key) where state = 'running' and exclusive_key is not null;
+}
+
+// Migration 3: what a job keeps between runs, as JSON. Each step's result is its own row, and goes with its job.
+schema {
+  alter table queue_job add column checkpoint text;
+  alter table queue_job add column progress text;
+  create table queue_step (
+    job bigint not null references queue_job (id) on delete cascade,
+    name text not null,
+    value text not null,
+    primary key (job, name)
+  );
+}
+
+// Migration 4: recurring jobs. A job made by one records which, so the next can tell whether it's still waiting or running.
+schema {
+  alter table queue_job add column recurring text;
+  create index queue_recurring_runs on queue_job (recurring) where recurring is not null and state in ('pending', 'running');
+  create table queue_recurring (
+    name text not null primary key,
+    queue text not null,
+    kind text not null,
+    payload text not null,
+    priority bigint not null,
+    schedule text not null,
+    overlap text not null,
+    catch_up text not null,
+    enabled boolean not null,
+    next_run_at bigint not null,
+    last_scheduled_at bigint
+  );
+  create index queue_recurring_due on queue_recurring (queue, next_run_at) where enabled;
+}
+
+// Workers skip rows another has locked, so they don't queue up behind each other. Two can still each pick a job with the same exclusive key at
+// once; then the second one's update breaks `queue_exclusive`, which counts as nothing to do yet.
+fn claimNext(db: Db, me: string, queue: string, kinds: List<string>, now: int): Result<Job?, DbError> {
+  let claimed = db.sql<Job> {
+    with due as (
+      select id from queue_job w
+      where state = 'pending' and queue = ${queue} and run_at <= ${now} and kind = any(${kinds})
+        and (exclusive_key is null or not exists (
+          select 1 from queue_job r where r.state = 'running' and r.queue = w.queue and r.exclusive_key = w.exclusive_key
+        ))
+      order by priority desc, run_at, id
+      for update skip locked
+      limit 1
+    )
+    update queue_job j
+    set state = 'running', claim = j.claim + 1, locked_by = ${me}, heartbeat_at = ${now}
+    from due
+    where j.id = due.id
+    returning j.id, j.kind, j.attempt, j.claim, j.payload
+  }
+  return match claimed {
+    Ok(job) => Ok(job)
+    Err(_: UniqueViolation) => Ok(None)
+    Err(e: DbError) => Err(e)
+  }
+}
+
+// A due schedule, locked for this transaction, or nothing if another process has it or it's no longer due.
+fn lockDue(db: Db, name: string, now: int): Result<DueSchedule?, DbError> {
+  return db.sql<DueSchedule> {
+    select name, queue, kind, payload, priority, schedule, overlap, catch_up, next_run_at from queue_recurring
+    where name = ${name} and enabled and next_run_at <= ${now}
+    for update skip locked
+  }
+}
+
+// An update that matches no row takes no lock here, so there's nothing to read first, and nothing to wait for, as below.
+fn heartbeat(db: Db, me: string, within: Duration): Result<int, DbError> {
+  let _ = within
+  return beat(db, me, nowMs())
+}
+
+// PostgreSQL has nothing a heartbeat must wait for: the handler's row lock only comes with its last statement.
+fn quietWhenBusy(db: Db): Result<void, DbError> {
+  let _ = db
+  return Ok()
+}

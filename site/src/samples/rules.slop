@@ -1,0 +1,14 @@
+type Age(int) where self >= 0 && self < 150
+
+fn describe(n: int): string {
+  return match Age(n) {
+    Ok(age) => "${age.value} is an age"
+    Err(_) => "${n} isn't"
+  }
+}
+
+fn main() {
+  for n in [41, -3, 200] {
+    print(describe(n))
+  }
+}

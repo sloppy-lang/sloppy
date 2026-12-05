@@ -1,0 +1,4 @@
+<!-- wrong: qname: two colons -->
+<root xmlns:p="urn:example:p">
+  <qname>p:a:b</qname>
+</root>

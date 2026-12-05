@@ -1,0 +1,56 @@
+import std/collections { Map }
+
+// A value widens into a union however deep inside what's expected it is, as it does into one alone. src/widening_test.odin makes
+// up many more of these.
+type N = { a: int }
+type M =
+  | Has(int)
+  | Empty
+
+fn nested(x: Option<N | int> | int): string {
+  return match x {
+    Some(n: N) => "N ${n.a}"
+    Some(i: int) => "some ${i}"
+    None => "none"
+    i: int => "int ${i}"
+  }
+}
+
+fn variant(x: M? | int): string {
+  return match x {
+    Some(.Has(n)) => "has ${n}"
+    Some(.Empty) => "empty"
+    None => "none"
+    i: int => "int ${i}"
+  }
+}
+
+fn firsts(xs: List<Result<M | int>> | string): string {
+  return match xs {
+    list: List<Result<M | int>> => "${list.length} ${debug(list.first())}"
+    text: string => text
+  }
+}
+
+fn main() {
+  print(nested(Some(N { a: 1 }))) // expect: N 1
+  print(nested(N { a: 2 })) // expect: N 2
+  print(nested(Some(3))) // expect: some 3
+  print(nested(4)) // expect: int 4
+  print(nested(None)) // expect: none
+
+  print(variant(Some(M.Has(5)))) // expect: has 5
+  print(variant(Some(.Has(6)))) // expect: has 6
+  print(variant(M.Has(7))) // expect: has 7
+  print(variant(.Empty)) // expect: empty
+  print(variant(8)) // expect: int 8
+
+  print(firsts([Ok(.Has(9)), Ok(10)])) // expect: 2 Some(Ok(Has(9)))
+  print(firsts("none")) // expect: none
+
+  let n = N { a: 11 }
+  let kept: (Option<N | int>, M?) | int = (Some(n), .Empty)
+  print(debug(kept)) // expect: (Some(N { a: 11 }), Some(Empty))
+  let made: Result<Map<string, List<N | int>>> | int = Ok(Map.empty().put("k", [n, 12]))
+  print(debug(made)) // expect: Ok({"k": [N { a: 11 }, 12]})
+}

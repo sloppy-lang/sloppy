@@ -1,0 +1,71 @@
+// What a calendar in a status bar needs from `import std/time`: a month as a grid, Monday first, with paging.
+import std/time.*
+
+// The weeks of a month, with `0` for the days that belong to the months around it.
+fn weeksOf(month: PlainYearMonth): List<List<int>> {
+  var weeks: List<List<int>> = []
+  var week: List<int> = []
+  var blanks = month.firstDay().dayOfWeek().number() - 1
+  while blanks > 0 {
+    week = week.add(0)
+    blanks -= 1
+  }
+  var day = 1
+  while day <= month.daysInMonth() {
+    week = week.add(day)
+    if week.length == 7 {
+      weeks = weeks.add(week)
+      week = []
+    }
+    day += 1
+  }
+  if week.isEmpty() { return weeks }
+  while week.length < 7 { week = week.add(0) }
+  return weeks.add(week)
+}
+
+fn monthOf(text: string): PlainYearMonth {
+  return match PlainYearMonth.parse(text) {
+    Ok(month) => month
+    Err(e) => panic("${e}")
+  }
+}
+
+test "November 2026 starts on a Sunday, so the first week is nearly empty" {
+  let weeks = weeksOf(monthOf("2026-11"))
+  assert weeks.length == 6
+  assert weeks.first() == Some([0, 0, 0, 0, 0, 0, 1])
+  assert weeks.last() == Some([30, 0, 0, 0, 0, 0, 0])
+}
+
+test "February 2021 fits in exactly four weeks" {
+  assert weeksOf(monthOf("2021-02")).length == 4
+}
+
+test "paging over a year boundary and back" {
+  let december = monthOf("2026-12")
+  assert december.add(months: 1) == monthOf("2027-01")
+  assert december.add(months: 1).add(months: -1) == december
+}
+
+test "the seven days of a week are in ISO order" {
+  let monday = match PlainDate.parse("2026-11-02") {
+    Ok(date) => date
+    Err(e) => panic("${e}")
+  }
+  assert monday.dayOfWeek() == .Monday
+  assert monday.add(days: 6).dayOfWeek() == .Sunday
+  assert monday.add(days: 7).dayOfWeek() == .Monday
+  assert monday.add(days: -1).dayOfWeek().number() == 7
+}
+
+fn nextMeeting(): Result<string, Error> {
+  let oslo = try TimeZone.of("Europe/Oslo")
+  let start = try PlainDateTime.parse("2026-11-02T14:05")
+  let zoned = try start.toZonedDateTime(oslo)
+  return Ok(zoned.toPlainTime().toMinuteString())
+}
+
+test "a meeting's time, through a zone and back" {
+  assert nextMeeting() == Ok("14:05")
+}

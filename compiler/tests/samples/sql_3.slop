@@ -1,0 +1,24 @@
+import std/sql { Db, UniqueViolation, DbError }
+
+schema sqlite {
+  create table people (id integer primary key, name text not null, home text);
+}
+
+type Home: Marshal = { city: string, street: string? }
+type Person = { id: int, name: string, home: Home? }
+type UpdatePerson = changes Person { name, home { city, street } }
+
+column people.home: Home
+
+fn update(db: Db, id: int, patch: UpdatePerson) {
+  return db.sql { update people set ${patch} where id = ${id} returning home }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into people (name, home) values ('Ada', '{"city":"London","street":"Strand"}') }
+  print(debug(try update(db, 1, UpdatePerson { home: .Merge(UpdatePersonHome { city: .Set("Paris") }) }))) // the street is kept
+  print(debug(try update(db, 1, UpdatePerson { home: .Clear }))) // NULL
+  return Ok()
+}

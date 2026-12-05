@@ -1,0 +1,128 @@
+// `maxBodiesHeld`: what all of a server's request bodies hold at once, counted as they arrive, refused past it, and given back however a request ends.
+import std/http { Server }
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  type Client
+  fn client_connect(port: int): Client
+  fn client_send(c: Client, text: string)
+  fn client_read_all(c: Client, timeoutMs: int): string
+  fn client_close(c: Client)
+  fn client_reset(c: Client)
+  fn client_exchange(port: int, request: string): string
+}
+
+fn firstLine(text: string): string { return (text.lines().first() ?? "").trim() }
+fn lastLine(text: string): string { return (text.lines().last() ?? "").trim() }
+
+// What's held once it's come to `want`, which takes the connections' tasks a moment, or what it is after two seconds.
+fn settled(server: Server, want: int): int {
+  for _ in 0..200 {
+    if server.bodiesHeld() == want { return want }
+    sleep(Duration.millis(10))
+  }
+  return server.bodiesHeld()
+}
+
+fn post(path: string, body: string): string { return "POST ${path} HTTP/1.1\r\nHost: a\r\nContent-Length: ${body.length}\r\n\r\n${body}" }
+
+// A chunked body of `count` chunks of `size` bytes, and its end.
+fn chunked(path: string, size: int, count: int): string {
+  let chunk = "${size.toString(radix: 16)}\r\n${"c".repeat(size)}\r\n"
+  return "POST ${path} HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n${chunk.repeat(count)}0\r\n\r\n"
+}
+
+// Each part's name and size, read a piece at a time.
+fn counted(form: http.Multipart): http.Reply {
+  var lines = ""
+  while true {
+    let part = match form.next() {
+      Ok(Some(part)) => part
+      Ok(None) => { break }
+      Err(why) => { return why.response() }
+    }
+    var size = 0
+    while true {
+      let piece = match part.read() {
+        Ok(Some(piece)) => piece
+        Ok(None) => { break }
+        Err(why) => { return why.response() }
+      }
+      size += piece.length
+    }
+    lines = "${lines}${part.name} ${size}"
+  }
+  return lines
+}
+
+fn main(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0)
+  let port = server.port
+  let limits = http.defaultLimits() with { maxBody: 60000, maxBodiesHeld: 50000, readTimeout: Duration.millis(600) }
+  let app = http.app()
+    .withLimits(limits)
+    .upload("/count", (_, form) => counted(form), limits: http.UploadLimits { maxTotal: 1000000, maxFile: 1000000 })
+    .post("/length", req => "${req.bytes.length}")
+    .post("/panic", req => {
+      panic("on purpose, with ${req.bytes.length} bytes")
+      return "never"
+    })
+  scope s {
+    s.spawn(() => app.serve(server))
+    print("held to start with: ${server.bodiesHeld()}") // expect: held to start with: 0
+
+    // Two clients each send 20000 bytes of a 30000-byte body, and wait.
+    let a = client_connect(port)
+    client_send(a, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 30000\r\n\r\n${"a".repeat(20000)}")
+    let b = client_connect(port)
+    client_send(b, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 30000\r\n\r\n${"b".repeat(20000)}")
+    print("held by two slow senders: ${settled(server, 40000)}") // expect: held by two slow senders: 40000
+
+    // A body that would take it past 50000 is refused, with the problem JSON the server's other refusals have, whether it says its length or comes in chunks.
+    let refused = client_exchange(port, post("/length", "c".repeat(20000)))
+    print("${firstLine(refused)} ${refused.contains("Content-Type: application/problem+json")} ${refused.contains("Connection: close")}") // expect: HTTP/1.1 503 Service Unavailable true true
+    print(lastLine(refused)) // expect: {"type":"about:blank","title":"Service Unavailable","status":503,"code":"service_unavailable"}
+    print(firstLine(client_exchange(port, chunked("/length", 5000, 3)))) // expect: HTTP/1.1 503 Service Unavailable
+    // One that fits goes through, and so does one within 4 KiB, which isn't counted.
+    print(lastLine(client_exchange(port, post("/length", "d".repeat(8000))))) // expect: 8000
+    print(lastLine(client_exchange(port, post("/length", "e".repeat(4096))))) // expect: 4096
+    print(lastLine(client_exchange(port, chunked("/length", 1000, 4)))) // expect: 4000
+    print("held after those: ${settled(server, 40000)}") // expect: held after those: 40000
+    // A body read as it comes counts only what's waiting, so one far past the budget goes through beside them.
+    let file = "f".repeat(300000)
+    let form = "--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f.bin\"\r\n\r\n${file}\r\n--b--\r\n"
+    let upload = "POST /count HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: ${form.length}\r\n\r\n${form}"
+    print(lastLine(client_exchange(port, upload))) // expect: f 300000
+    print("held after it: ${settled(server, 40000)}") // expect: held after it: 40000
+
+    // The first finishes its body and is answered, on a connection that's kept: its body is given back as soon as it's answered.
+    client_send(a, "a".repeat(10000))
+    print("held once one is answered: ${settled(server, 20000)}") // expect: held once one is answered: 20000
+    client_send(a, "GET /length HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+    let answered = client_read_all(a, 5000)
+    print("${firstLine(answered)} ${answered.contains("\r\n\r\n30000HTTP/1.1 405")}") // expect: HTTP/1.1 200 OK true
+    client_close(a)
+    // The second's client goes, with a reset.
+    client_reset(b)
+    print("held once a client's gone: ${settled(server, 0)}") // expect: held once a client's gone: 0
+
+    // With nothing else held, one body of `maxBody` always gets through, past the budget as it is.
+    print(lastLine(client_exchange(port, post("/length", "g".repeat(55000))))) // expect: 55000
+    // A body that stops coming gets a 408 after `readTimeout`, one over `maxBody` in chunks a 413 once its chunks say so, and a handler's panic a 500.
+    let stalled = client_connect(port)
+    client_send(stalled, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 10000\r\n\r\n${"h".repeat(6000)}")
+    print(firstLine(client_read_all(stalled, 5000))) // expect: HTTP/1.1 408 Request Timeout
+    client_close(stalled)
+    print(firstLine(client_exchange(port, chunked("/length", 10000, 7)))) // expect: HTTP/1.1 413 Content Too Large
+    print(firstLine(client_exchange(port, post("/panic", "i".repeat(10000))))) // expect: HTTP/1.1 500 Internal Server Error
+    // A client that closes in the middle of a body.
+    let cut = client_connect(port)
+    client_send(cut, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 30000\r\n\r\n${"j".repeat(9000)}")
+    print("held by one cut short: ${settled(server, 9000)}") // expect: held by one cut short: 9000
+    client_close(cut)
+    print("held at the end: ${settled(server, 0)}") // expect: held at the end: 0
+    server.stop()
+  }
+  return Ok()
+}

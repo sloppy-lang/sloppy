@@ -1,0 +1,2 @@
+<!-- wrong: pay holds both card and cash, and it is a choice of one -->
+<pay><card>4111</card><cash/></pay>

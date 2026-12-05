@@ -1,0 +1,32 @@
+// `import std/fetch` asking as fast as it can, for comparing with `curl` and `ab`: `bench URL TASKS SECONDS [KEEP] [CA_FILE] [http1]`. It prints how many requests a second it got, keeping
+// that many connections for each host, which with 0 is a new connection for each request. With `http1` it doesn't offer HTTP/2, for a server that has both. A failure stops it.
+import std/fetch
+import std/program
+
+fn main(args: List<string>) {
+  let url = args[0]
+  let tasks = args[1].toInt() ?? 1
+  let seconds = args[2].toInt() ?? 5
+  let keep = (args.get(3) ?? "").toInt() ?? tasks
+  let trust = if let file = args.get(4) { Some(fetch.caFile(file)) } else { None }
+  let client = fetch.client(maxIdlePerHost: keep, tls: trust, http2: args.get(5) != Some("http1"))
+  let finished: Channel<int> = Channel.bounded(tasks)
+  scope s {
+    for _ in 0..tasks {
+      s.spawn(() => {
+        var done = 0
+        while !program.stopping() {
+          let res = client.get(url).expect("a request failed")
+          if res.status != 200 { panic("a status of ${res.status}") }
+          done += 1
+        }
+        finished.send(done)
+      })
+    }
+    sleep(Duration.millis(seconds * 1000))
+    program.stop()
+  }
+  var total = 0
+  for _ in 0..tasks { total += finished.recv() ?? 0 }
+  print("${total / seconds}")
+}

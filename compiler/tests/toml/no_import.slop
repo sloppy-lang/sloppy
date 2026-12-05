@@ -1,0 +1,11 @@
+// A program with `import std/config` and no `import std/toml`: it has no TOML reader in it, and says so when it's given a `.toml` file.
+import std/config
+
+type App: Marshal = { port: int = 8080 }
+
+fn main(args: List<string>) {
+  match config.loadFrom<App>(args.get(0) ?? "", profiles: []) {
+    Ok(app) => print("port ${app.port}")
+    Err(e) => print(e.message())
+  }
+}

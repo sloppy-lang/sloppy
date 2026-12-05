@@ -1,0 +1,4 @@
+<!-- wrong: triple: two items where exactly three are needed -->
+<root>
+  <triple>1 2</triple>
+</root>

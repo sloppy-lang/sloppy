@@ -1,0 +1,4 @@
+<!-- wrong: int: 1.0 has a decimal point, which an integer type does not take -->
+<root>
+  <int>1.0</int>
+</root>

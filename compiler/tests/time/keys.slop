@@ -1,0 +1,80 @@
+// A zone's key in an integer column, on SQLite: alone and as a `ZonedDateTime`'s zone, with `time_zone` named by a key so SQLite checks what any
+// client writes. tests/time/test.sh runs it with `TZ=:Mars/Olympus`, a zone the list hasn't got, as the system's. tests/sql/zone_keys.slop does
+// the same on PostgreSQL.
+import std/time { Instant, TimeZone, ZonedDateTime }
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table zk_trips (id integer primary key, home integer, leave_at text not null, leave_zone integer not null references time_zone (key));
+}
+
+column zk_trips.home: TimeZone
+column zk_trips.leave: ZonedDateTime
+
+fn opened(): Db {
+  let db = Db.open(":memory:").expect("open")
+  db.migrate().expect("migrate")
+  return db
+}
+
+fn zone(name: string): TimeZone { return TimeZone.of(name).expect(name) }
+
+fn said(e: DbError): string { return "${e.state} ${e.message}" }
+
+test "a zone is written as its key and reads back as the name it was written with" {
+  let db = opened()
+  let at = Instant.parse("2026-11-28T23:30:00Z").expect("a moment")
+  let _ = db.sql { insert into zk_trips (id, home, leave_at, leave_zone) values (1, ${zone("Europe/Oslo")}, ${at.toZonedDateTime(zone("Europe/Kiev"))}) }.expect("insert")
+  let _ = db.sql { insert into zk_trips (id, home, leave_at, leave_zone) values (2, ${zone("Europe/Kyiv")}, ${at.toZonedDateTime(zone("Africa/Abidjan"))}) }.expect("insert")
+  let _ = db.sql { insert into zk_trips (id, home, leave_at, leave_zone) values (3, ${zone("Zulu")}, ${at.toZonedDateTime(TimeZone.utc())}) }.expect("insert")
+  // What's stored is the key, which `time_zone` names.
+  let raw = db.sql { select cast(t.home as text) as home, cast(t.leave_zone as text) as leave, z.name from zk_trips t join time_zone z on z.key = t.leave_zone order by t.id }.expect("raw")
+  assert raw.map(r => "${r.home ?? ""} ${r.leave} ${r.name}") == ["464 450 Europe/Kiev", "452 1 Africa/Abidjan", "598 594 UTC"]
+  let back = db.sql { select id, home, leave_at, leave_zone from zk_trips order by id }.expect("read")
+  assert back.map(r => "${r.home?.id ?? ""} ${r.leave}") == [
+    "Europe/Oslo 2026-11-29T01:30:00+02:00[Europe/Kiev]", "Europe/Kyiv 2026-11-28T23:30:00+00:00[Africa/Abidjan]", "Zulu 2026-11-28T23:30:00+00:00[UTC]",
+  ]
+  // A query by a zone sends its key.
+  assert db.sql { select id from zk_trips where leave_zone = ${zone("Europe/Kiev")} }.expect("by zone") == [1]
+  assert db.sql { select id from zk_trips where home = ${zone("Europe/Kyiv")} }.expect("by zone") == [2]
+  // The table has every zone the list has, by key.
+  assert db.sql { select count(*) as n from time_zone }.expect("count") == Some(598)
+}
+
+// The table is made by the compiler from the list, and the program finds a key in it by halving: each gives every zone the same key.
+test "every zone's key in the program is its key in time_zone" {
+  let db = opened()
+  let zones = db.sql { select key, name from time_zone order by key }.expect("zones")
+  assert zones.length == 598
+  var checked = 0
+  for z in zones {
+    // A name the system's tzdata hasn't got can't be a `TimeZone` here, though it has a key.
+    let found = TimeZone.of(z.name) else { continue }
+    let _ = db.sql { insert into zk_trips (id, home, leave_at, leave_zone) values (${z.key}, ${found}, '2026-11-28T23:30:00.000000Z', ${z.key}) }.expect(z.name)
+    let back = db.sql { select home from zk_trips where id = ${z.key} and home = leave_zone }.expect(z.name).expect(z.name)
+    assert back.id == z.name
+    checked += 1
+  }
+  assert checked > 500
+}
+
+test "a key the list hasn't got fails the row, and SQLite keeps it out of a column with a key to time_zone" {
+  let db = opened()
+  let _ = db.sql { insert into zk_trips (id, home, leave_at, leave_zone) values (1, 700, '2026-11-28T23:30:00.000000Z', 1), (2, 0, '2026-11-28T23:30:00.000000Z', 1) }.expect("insert")
+  if let Err(e) = db.sql { select home from zk_trips where id = 1 } { assert said(e) == "SL002 column `home`: `700` isn't a zone's key: this build's are 1 to 598, and a newer Sloppy's may go further" } else { assert false }
+  if let Err(e) = db.sql { select home from zk_trips where id = 2 } { assert said(e) == "SL002 column `home`: `0` isn't a zone's key: this build's are 1 to 598, and a newer Sloppy's may go further" } else { assert false }
+  assert db.sql { insert into zk_trips (id, leave_at, leave_zone) values (3, '2026-11-28T23:30:00.000000Z', 700) }.isErr()
+}
+
+test "a zone with no key fails the statement before it's sent" {
+  let db = opened()
+  let mars = TimeZone.system()
+  assert mars.id == "Mars/Olympus"
+  let alone = db.sql { insert into zk_trips (id, home, leave_at, leave_zone) values (1, ${mars}, '2026-11-28T23:30:00.000000Z', 1) }
+  assert match alone { Err(e: DbError) => said(e), _ => "sent" } == "22023 column `home`: `Mars/Olympus` has no key in this build's list of zones: a newer Sloppy's may have it, and a `text` column holds any zone's name"
+  let at = Instant.parse("2026-11-28T23:30:00Z").expect("a moment").toZonedDateTime(mars)
+  let paired = db.sql { insert into zk_trips (id, leave_at, leave_zone) values (2, ${at}) }
+  assert match paired { Err(e: DbError) => said(e), _ => "sent" } == "22023 column `leave_zone`: `Mars/Olympus` has no key in this build's list of zones: a newer Sloppy's may have it, and a `text` column holds any zone's name"
+  if let Err(e) = db.sql { select id from zk_trips where home = ${mars} } { assert e.state == "22023" } else { assert false }
+  assert db.sql { select count(*) as n from zk_trips }.expect("count") == Some(0)
+}

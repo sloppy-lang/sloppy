@@ -1,0 +1,30 @@
+---
+// Gooey needs a real window, so nothing of it runs in a page, and this card says so: no editor, no Run, and a lock where the others
+// say how the code checked. It's a small component and the picture `samples/gooey/counter_test.slop` takes of it, with no display, after
+// two clicks. That test fails if the picture stops being what the code draws.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import Slop from "./Slop.astro";
+import { Image } from "astro:assets";
+import picture from "../samples/gooey/counter.png";
+
+const code = readFileSync(resolve("src/samples/gooey/counter.slop"), "utf8").trimEnd();
+---
+
+<div class="card gooey">
+  <header>
+    <span class="file">counter.slop</span>
+    <span class="locked">
+      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 5V3.75a2.5 2.5 0 0 1 5 0V5h.25c.55 0 1 .45 1 1v3.5c0 .55-.45 1-1 1h-5.5c-.55 0-1-.45-1-1V6c0-.55.45-1 1-1zm1.25 0h2.5V3.75a1.25 1.25 0 0 0-2.5 0z"></path></svg>
+      Read only: it needs a window
+    </span>
+    <span class="spacer"></span>
+    <a class="quiet" href="/docs/gooey">Gooey in the docs</a>
+  </header>
+  <div class="body">
+    <div class="code"><Slop code={code} /></div>
+    <aside>
+      <Image src={picture} alt="A small dark window that says Clicked 2 times, over a button that says Add one" width={picture.width} height={picture.height} />
+    </aside>
+  </div>
+</div>

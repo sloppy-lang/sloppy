@@ -1,0 +1,4 @@
+<!-- wrong: either: a letter and a digit: one of the two patterns has to match all of it, and neither does -->
+<root>
+  <either>a1</either>
+</root>

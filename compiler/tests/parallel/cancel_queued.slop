@@ -1,0 +1,35 @@
+// Cancelling an `s.parallel` that has reached its worker and is waiting there for its turn, run on one CPU so both go to the same worker. The first keeps it busy,
+// and gives way only when told: once so the second is taken in, and again once the scope's been cancelled, with that cancel taken in before the second has run.
+import std/time
+import std/tasks { Atom }
+
+// Long enough that the worker looks at what it's been sent when this gives way.
+fn busy() {
+  let began = time.Now.instant()
+  while began.until(time.Now.instant()).wholeMillis() < 5 {}
+}
+
+fn main() {
+  let phase = Atom.new(0)
+  scope s {
+    let _ = s.parallel(() => {
+      phase.set(1)
+      while phase.get() < 2 {}
+      busy()
+      yield()
+      phase.set(3)
+      while phase.get() < 4 {}
+      busy()
+      yield()
+    })
+    while phase.get() < 1 { sleep(Duration.millis(1)) }
+    let _ = s.parallel(() => {
+      while true { sleep(Duration.millis(10)) }
+    })
+    phase.set(2)
+    while phase.get() < 3 { sleep(Duration.millis(1)) }
+    s.cancel()
+    phase.set(4)
+  }
+  print("ended")
+}

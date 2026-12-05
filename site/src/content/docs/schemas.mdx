@@ -1,0 +1,162 @@
+---
+title: Schemas
+group: SQL
+order: 2
+---
+
+A `schema sqlite { ... }` block is SQL that creates tables. Each block is a migration, one change to the tables, and they run in the order written. `db.migrate()` applies the ones a database hasn't had yet.
+
+<Sample file="migrations.slop" />
+
+Queries are checked against the result of all the migrations. There's no database when the program is compiled: the compiler runs the migrations in a SQLite of its own, and checks each query there.
+
+<Figure id="query-types-at-build" />
+
+`id integer primary key` is SQLite's row id. Leave it out of an insert and one is assigned. It's read as an `int` and never an `int?`.
+
+A column of prices is [`text collate decimal`](/docs/decimals#in-sqlite), which is read as an exact `Decimal`.
+
+Outside a page, a schema is more often [a folder of `.sql` files](/docs/elsewhere), written `schema sqlite "db"`.
+
+## When a migration changes
+
+Every query that reads the table is checked again. Here `year` has become `not null`, and a `??` that covered a missing year has nothing left to do:
+
+```slop fails "is neither"
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    year integer not null
+  );
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  let rows = try db.sql { select title, year from books }
+  for row in rows {
+    print("${row.title}, ${row.year ?? 0}")
+  }
+  return Ok()
+}
+```
+
+A column that's gone is found the same way:
+
+```slop fails "no such column"
+import std/sql { Db }
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    year integer
+  );
+}
+
+schema sqlite {
+  alter table books drop column year;
+}
+
+fn dated(db: Db) {
+  return db.sql { select title, year from books }
+}
+```
+
+## A column of your own type
+
+A type of one value, as `UserId` in [Types with rules](/docs/rules), can be what a column holds. `column users.id: UserId` declares it, after the schema:
+
+```slop
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table users (id integer primary key, name text not null);
+}
+
+type UserId(int)
+column users.id: UserId
+
+fn add(db: Db, name: string): Result<UserId, DbError> {
+  return db.sql { insert into users (name) values (${name}) returning id }
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  let ada = try add(db, "Ada")
+  let name = try db.sql { select name from users where id = ${ada} }
+  print("${ada.value}: ${name ?? "gone"}")
+  return Ok()
+}
+```
+
+Every query that reads `users.id` gets a `UserId`, and `${ada}` goes in as the `int` it holds. A plain `int` where the column expects a `UserId` is an error, as it is anywhere else.
+
+## Schemas inside a database
+
+PostgreSQL has its own schemas: named groups of tables. A table in one is like any other, found by its full name:
+
+```slop fragment
+import std/sql { Db }
+
+schema {
+  create schema billing;
+  create table users (id bigint generated always as identity primary key, name text not null);
+  create table billing.users (id bigint primary key references users (id), vat text);
+  create table billing.invoices (
+    id bigint generated always as identity primary key,
+    user_id bigint not null references billing.users (id),
+    cents int not null
+  );
+}
+
+fn owed(db: Db) {
+  return db.sql {
+    select u.name, b.vat, sum(i.cents)::int as cents
+    from users u
+    join billing.users b on b.id = u.id
+    join billing.invoices i on i.user_id = b.id
+    group by u.name, b.vat
+  }
+}
+```
+
+`users` and `billing.users` are two tables. A name with no schema is in `public`, so `invoices` alone isn't found here.
+
+A schema must be created before a table goes in it. PostgreSQL would report it when the migration runs, and the compiler reports it sooner:
+
+```slop fails "no schema named"
+import std/sql { Db }
+
+schema {
+  create table billing.invoices (id bigint primary key, cents int not null);
+}
+
+fn cents(db: Db) {
+  return db.sql { select cents from billing.invoices }
+}
+```
+
+`set search_path` changes how an unqualified name is resolved, for the connection that runs it. The compiler doesn't follow it, so it's an error in a schema: the tables after it would be created where the compiler doesn't look:
+
+```slop fails "isn't followed"
+import std/sql { Db }
+
+schema {
+  create schema billing;
+  set search_path to billing, public;
+  create table invoices (id bigint primary key, cents int not null);
+}
+
+fn cents(db: Db) {
+  return db.sql { select cents from invoices }
+}
+```
+
+Nor does it follow one a program runs on its own connection. Queries are checked as if it were never set, so put the schema in the name.
+
+In SQLite, schemas are the files a connection has attached, and `main.books` is `books`.

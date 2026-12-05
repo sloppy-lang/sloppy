@@ -1,0 +1,4 @@
+<!-- wrong: cents: three decimals where at most two are allowed -->
+<root>
+  <cents>0.001</cents>
+</root>

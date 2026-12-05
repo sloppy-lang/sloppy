@@ -1,0 +1,12 @@
+import std/http
+
+fn main(): Result<void> {
+  return http.api()
+    .cors(["https://app.example.com"], credentials: true, headers: ["Authorization"])
+    .post<Body = string>("/orders", req => Ok(http.created(req.body)))
+    .group("Payments", prefix: "/pay") { g => g
+      .crossOrigin(.Allow) // the payment provider's page posts back here
+      .post("/done", _ => Ok("paid"))
+    }
+    .listen("127.0.0.1", 8080)
+}

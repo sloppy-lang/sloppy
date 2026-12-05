@@ -1,0 +1,4 @@
+<!-- wrong: integer: a thousands separator -->
+<root>
+  <integer>1,000</integer>
+</root>

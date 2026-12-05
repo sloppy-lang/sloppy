@@ -1,0 +1,4 @@
+<!-- wrong: item stands on the shelf, which takes book: a head does not stand in for its members -->
+<shelf>
+  <item><name>pen</name></item>
+</shelf>

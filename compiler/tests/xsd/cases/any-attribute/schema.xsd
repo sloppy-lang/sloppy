@@ -1,0 +1,45 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:w" elementFormDefault="qualified">
+  <xs:attribute name="level" type="xs:int"/>
+  <xs:element name="strict">
+    <xs:complexType>
+      <xs:attribute name="own" type="xs:int"/>
+      <xs:anyAttribute namespace="##any" processContents="strict"/>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="lax">
+    <xs:complexType>
+      <xs:attribute name="own" type="xs:int"/>
+      <xs:anyAttribute namespace="##any" processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="skip">
+    <xs:complexType>
+      <xs:attribute name="own" type="xs:int"/>
+      <xs:anyAttribute namespace="##any" processContents="skip"/>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="other">
+    <xs:complexType>
+      <xs:attribute name="own" type="xs:int"/>
+      <xs:anyAttribute namespace="##other" processContents="skip"/>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="local">
+    <xs:complexType>
+      <xs:attribute name="own" type="xs:int"/>
+      <xs:anyAttribute namespace="##local" processContents="skip"/>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="target">
+    <xs:complexType>
+      <xs:attribute name="own" type="xs:int"/>
+      <xs:anyAttribute namespace="##targetNamespace" processContents="lax"/>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="listed">
+    <xs:complexType>
+      <xs:attribute name="own" type="xs:int"/>
+      <xs:anyAttribute namespace="urn:example:a urn:example:b" processContents="skip"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

@@ -1,0 +1,42 @@
+// Cookies both ways, redirects and escaping, with no socket. What's refused is what could start another header, cookie or attribute.
+import std/html
+import std/http
+import std/tasks { catchPanic }
+
+fn sent(cookies: string): http.Request {
+  return http.request("GET", "/", headers: [http.Header { name: "Cookie", value: cookies }])
+}
+
+fn headers(r: http.Response): string { return r.headers.value.replace("\r\n", "|") }
+
+fn refused(name: string, value: string): bool { return catchPanic(() => http.text("").cookie(name, value)).isErr() }
+
+fn main() {
+  print(debug(sent("a=1; session=abc; b=2").cookie("session"))) // expect: Some("abc")
+  print(debug(sent("a=1;b=2").cookie("b"))) // expect: Some("2")
+  print(debug(sent("a=1; a=2").cookie("a"))) // expect: Some("1")
+  print(debug(sent("a=").cookie("a"))) // expect: Some("")
+  print(debug(sent("x=a=b").cookie("x"))) // expect: Some("a=b")
+  print(debug(sent("notsession=abc; session2=abc").cookie("session"))) // expect: None
+  print(debug(sent("session").cookie("session"))) // expect: None
+  print(debug(http.request("GET", "/").cookie("session"))) // expect: None
+  print(debug(http.request("GET", "/", headers: [http.Header { name: "COOKIE", value: "a=1" }]).cookie("a"))) // expect: Some("1")
+
+  print(headers(http.text("").cookie("id", "abc-_.~"))) // expect: Content-Type: text/plain; charset=utf-8|Set-Cookie: id=abc-_.~; Path=/; HttpOnly; SameSite=Lax; Secure|
+  print(http.redirect("/").cookie("a", "1", secure: false, maxAge: Duration.seconds(60)).headers.value.lines()[1]) // expect: Set-Cookie: a=1; Path=/; Max-Age=60; HttpOnly; SameSite=Lax
+  print(http.redirect("/").cookie("a", "", maxAge: Duration.seconds(0), secure: false).headers.value.lines()[1]) // expect: Set-Cookie: a=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax
+  // Two of them, as each is a header of its own.
+  print(headers(http.redirect("/").cookie("a", "1").cookie("b", "2", secure: false))) // expect: Location: /|Set-Cookie: a=1; Path=/; HttpOnly; SameSite=Lax; Secure|Set-Cookie: b=2; Path=/; HttpOnly; SameSite=Lax|
+
+  print(["a b", "a\tb", "a;b", "a,b", "a\"b", "a\\b", "a\r\nb", "a\nSet-Cookie: b=1", "a\u{7f}", "é", "a\u{0}b"].map(value => "${refused("id", value)}").join(" ")) // expect: true true true true true true true true true true true
+  print(["", "a b", "a=b", "a;b", "a,b", "a\r\nb", "a/b", "a:b", "(a)", "[a]", "{a}", "<a>", "a?", "a@", "a\\", "\"a\"", "é", "a\u{7f}"].map(name => "${refused(name, "v")}").join(" ")) // expect: true true true true true true true true true true true true true true true true true true
+  print(["a", "__Host-id", "a.b_c-d", "A1!#$%&'*+^`|~"].map(name => "${refused(name, "v")}").join(" ")) // expect: false false false false
+  print(["", "abc", "a=b", "a/b:c", "!#$%&'()*+-./:<=>?@[]^_`{|}~"].map(value => "${refused("id", value)}").join(" ")) // expect: false false false false false
+
+  let away = http.redirect("/there?a=1")
+  print("${away.status} ${headers(away)} [${away.body}]") // expect: 302 Location: /there?a=1| []
+  print("${http.redirect("/", status: .SeeOther).status}") // expect: 303
+  print("${catchPanic(() => http.redirect("/\r\nSet-Cookie: a=1")).isErr()}") // expect: true
+
+  print(html.escape("<a href=\"x\" id='y'>&amp;</a>")) // expect: &lt;a href=&quot;x&quot; id=&#39;y&#39;&gt;&amp;amp;&lt;/a&gt;
+}

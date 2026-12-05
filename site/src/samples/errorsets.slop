@@ -1,0 +1,27 @@
+type Empty = { field: string }
+type TooLong = { field: string, most: int }
+
+fn filled(field: string, text: string): Result<string, Empty> {
+  if text.trim() == "" { return Err(Empty { field }) }
+  return Ok(text.trim())
+}
+
+fn short(field: string, text: string, most: int): Result<string, TooLong> {
+  if text.length > most { return Err(TooLong { field, most }) }
+  return Ok(text)
+}
+
+fn title(text: string) {
+  let trimmed = try filled("title", text)
+  return short("title", trimmed, 12)
+}
+
+fn main() {
+  for text in ["  Emma ", "", "The Mysteries of Udolpho"] {
+    match title(text) {
+      Ok(good) => print("ok: ${good}")
+      Err(e: Empty) => print("${e.field} is empty")
+      Err(e: TooLong) => print("${e.field} is over ${e.most} bytes")
+    }
+  }
+}

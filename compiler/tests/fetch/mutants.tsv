@@ -1,0 +1,84 @@
+# What `tests/mutate.sh` puts into `import std/fetch`, to see that `tests/fetch/test.sh` notices. See "Mutation checks" in CONTRIBUTING.md.
+no certificate check	compiler/lib/fetch_tls.c	SSL_CTX_set_verify(context, SSL_VERIFY_PEER, NULL);	SSL_CTX_set_verify(context, SSL_VERIFY_NONE, NULL);
+no hostname check	compiler/lib/fetch_tls.c	const int named = host_is_ip ? X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host) : SSL_set1_host(ssl, host);	const int named = 1;
+no check of an address	compiler/lib/fetch_tls.c	const int named = host_is_ip ? X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host) : SSL_set1_host(ssl, host);	const int named = host_is_ip ? 1 : SSL_set1_host(ssl, host);
+a name in the subject counts	compiler/lib/fetch_tls.c	X509_CHECK_FLAG_NEVER_CHECK_SUBJECT | X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS	X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS
+a CA file is ignored	compiler/lib/fetch_tls.c	loaded = SSL_CTX_load_verify_locations(context, l->file, NULL) == 1;	loaded = SSL_CTX_set_default_verify_paths(context) == 1;
+a FIFO gets opened	compiler/lib/fetch_tls.c	} else if (!S_ISREG(seen.st_mode)) {	} else if (false) {
+an empty image doesn't say so	compiler/lib/fetch_tls.c	} else if (!system_has_certificates()) {	} else if (false) {
+no SNI	compiler/lib/fetch_tls.c	const int told = host_is_ip ? 1 : (int)SSL_set_tlsext_host_name(ssl, host);	const int told = 1;
+cut short counts as said goodbye	compiler/lib/fetch_tls.c	case SSL_ERROR_WANT_READ: return s->saw_eof ? FETCH_TLS_CUT_SHORT : FETCH_TLS_WANT_READ;	case SSL_ERROR_WANT_READ: return s->saw_eof ? FETCH_TLS_EOF : FETCH_TLS_WANT_READ;
+goodbye while idle isn't noticed	compiler/lib/fetch_tls.c	return io == FETCH_TLS_WANT_READ || io == FETCH_TLS_WANT_WRITE ? FETCH_IDLE_QUIET : FETCH_IDLE_CLOSED;	return FETCH_IDLE_QUIET;
+data while idle isn't noticed	compiler/lib/fetch_tls.c	if (SSL_peek_ex(s->ssl, &one, 1, &got) == 1) return FETCH_IDLE_DATA;	if (SSL_peek_ex(s->ssl, &one, 1, &got) == 1) return FETCH_IDLE_QUIET;
+a NUL in a path to certificates	compiler/lib/fetch_tls.c	if (strlen(trust_sets[id].file) != trust_sets[id].file_len) {	if (false) {
+header value not checked	compiler/lib/fetch.c	if (is_control((unsigned char)value->bytes[i])) {	if (false) {
+header name not checked	compiler/lib/fetch.c	for (size_t i = 0; good && i < len; i++) good = TCHAR[(unsigned char)n[i]];
+framing headers allowed	compiler/lib/fetch.c	if (name_is(n, len, OURS[i])) {	if (false) {
+two Hosts allowed	compiler/lib/fetch.c	if (is_host) {	if (false) {
+method not checked	compiler/lib/fetch.c	for (int64_t i = 0; good && i < method->len; i++) good = TCHAR[(unsigned char)method->bytes[i]];
+CONNECT allowed	compiler/lib/fetch.c	bool good = method->len > 0 && !name_is(c->method, c->method_len, "CONNECT");	bool good = method->len > 0;
+URL bytes not checked first	compiler/lib/fetch.c	if ((unsigned char)u[i] <= 0x20 || (unsigned char)u[i] >= 0x7f) return	if (false) return
+URL characters not checked	compiler/lib/fetch.c	if (!url_char((unsigned char)u[i])) return	if (false) return
+percent not checked	compiler/lib/fetch.c	if (u[i] == '%' && (i + 2 >= n || !isxdigit((unsigned char)u[i + 1]) || !isxdigit((unsigned char)u[i + 2]))) return	if (false) return
+credentials allowed by the first check	compiler/lib/fetch.c	if (memchr(u + at, '@', end - at)) return	if (false) return
+numbers for a host	compiler/lib/fetch.c	if (numeric || (len - last > 2 && o->host[last] == '0' && o->host[last + 1] == 'x')) {	if (false) {
+port range	compiler/lib/fetch.c	if (port < 1 || port > 65535) return	if (false) return
+body limit from Content-Length	compiler/lib/fetch.c	if (c->head.content_length > c->max_body) {	if (false) {
+body limit as it arrives	compiler/lib/fetch.c	if (total > (size_t)c->max_body) {	if (false) {
+body limit off by one	compiler/lib/fetch.c	if (total > (size_t)c->max_body) {	if (total >= (size_t)c->max_body) {
+Content-Length limit off by one	compiler/lib/fetch.c	if (c->head.content_length > c->max_body) {	if (c->head.content_length >= c->max_body) {
+head limit while reading	compiler/lib/fetch.c	if ((int64_t)(conn->len - conn->pos) >= c->max_head) {	if (false) {
+head limit once it's there	compiler/lib/fetch.c	if (found > c->max_head) {	if (false) {
+head limit off by one	compiler/lib/fetch.c	if (found > c->max_head) {	if (found >= c->max_head) {
+trailer limit	compiler/lib/fetch.c	if (s->state >= CHUNK_TRAILER && ++s->trailers > max_trailers) return	if (false) return
+chunk line limit	compiler/lib/fetch.c	if (++s->line > MAX_CHUNK_LINE) return	if (false) return
+chunk size wraps around	compiler/lib/fetch.c	if (s->digits == 16) return	if (false) return
+interim responses without end	compiler/lib/fetch.c	if (interim == MAX_INTERIM) {	if (false) {
+no limit on a whole request	compiler/lib/fetch.c	c->finish_by = sl_deadline_ms(total_ms);	c->finish_by = sl_deadline_ms(total_ms * 1000);
+no limit on connecting	compiler/lib/fetch.c	const uint64_t connect_by = sl_deadline_ms(connect_ms);	const uint64_t connect_by = sl_deadline_ms(connect_ms * 1000);
+the shorter limit isn't used	compiler/lib/fetch.c	c->connect_by = connect_by < c->finish_by ? connect_by : c->finish_by;	c->connect_by = connect_by;
+a flood has no limit	compiler/lib/fetch.c	if (sl_now_ns() >= c->finish_by) return MOVED_TIMEOUT;
+waiting to read has no limitcompiler/lib/fetch.c	const SlFdWait waited = sl_fd_wait(conn->fd, false, c->finish_by);	const SlFdWait waited = sl_fd_wait(conn->fd, false, 0);
+waiting to connect has no limit	compiler/lib/fetch.c	const SlFdWait waited = sl_fd_wait(fd, true, give_up);	const SlFdWait waited = sl_fd_wait(fd, true, 0);
+waiting for a name has no limit	compiler/lib/fetch.c	SOCK_STREAM, false, c->connect_by, &waited, &wrong);	SOCK_STREAM, false, 0, &waited, &wrong);
+a handshake has no limit	compiler/lib/fetch.c	const SlFdWait waited = sl_fd_wait(conn->fd, done == FETCH_TLS_WANT_WRITE, c->connect_by);	const SlFdWait waited = sl_fd_wait(conn->fd, done == FETCH_TLS_WANT_WRITE, 0);
+sends what isn't safe twice	compiler/lib/fetch.c	if (done == EXCHANGE_STALE && c->reused && c->idempotent) {	if (done == EXCHANGE_STALE && c->reused) {
+retries a new connection	compiler/lib/fetch.c	if (done == EXCHANGE_STALE && c->reused && c->idempotent) {	if (done == EXCHANGE_STALE && c->idempotent) {
+never retries	compiler/lib/fetch.c	if (done == EXCHANGE_STALE && c->reused && c->idempotent) {	if (false) {
+POST counts as safe	compiler/lib/fetch.c	c->idempotent = c->is_head || strcmp(c->method, "GET") == 0	c->idempotent = strcmp(c->method, "POST") == 0 || c->is_head || strcmp(c->method, "GET") == 0
+DELETE isn't	compiler/lib/fetch.c	strcmp(c->method, "DELETE") == 0 ||
+a response that's started counts as stale	compiler/lib/fetch.c	if (!c->responded && (moved == MOVED_EOF	if ((moved == MOVED_EOF
+what's kept isn't looked at	compiler/lib/fetch.c	return got < 0 && errno == EAGAIN;	return true;
+extra bytes in the buffer	compiler/lib/fetch.c	if (conn->pos < conn->len) return false;
+extra bytes in the socket	compiler/lib/fetch.c	return recv(conn->fd, &one, 1, MSG_PEEK | MSG_DONTWAIT) <= 0;	return true;
+Connection close isn't heard	compiler/lib/fetch.c	h->keep_alive = !close && (!http10 || keep);	h->keep_alive = (!http10 || keep);
+old HTTP is kept	compiler/lib/fetch.c	h->keep_alive = !close && (!http10 || keep);	h->keep_alive = !close;
+a body to its end is kept	compiler/lib/fetch.c	*reusable = framed && c->head.keep_alive && wrote == MOVED_DATA && c->max_idle > 0;	*reusable = c->head.keep_alive && wrote == MOVED_DATA && c->max_idle > 0;
+pool doesn't look at what's trusted	compiler/lib/fetch.c	return conn->port == port && conn->tls_config == tls_config && strcmp(conn->host, host) == 0;	return conn->port == port && strcmp(conn->host, host) == 0;
+pool doesn't look at the port	compiler/lib/fetch.c	return conn->port == port && conn->tls_config == tls_config && strcmp(conn->host, host) == 0;	return conn->tls_config == tls_config && strcmp(conn->host, host) == 0;
+pool doesn't look at the host	compiler/lib/fetch.c	return conn->port == port && conn->tls_config == tls_config && strcmp(conn->host, host) == 0;	return conn->port == port && conn->tls_config == tls_config;
+no cap for a host	compiler/lib/fetch.c	if (same >= c->max_idle) {	if (false) {
+kept for ever	compiler/lib/fetch.c	if (conn->idle_until <= now) {	if (false) {
+forked connections are used	compiler/lib/fetch.c	if (idle.pid == now) return;	return;
+a plain URL with a TLS client	compiler/lib/fetch.c	const int64_t config = c->parsed.https ? tls_config : 0;	const int64_t config = tls_config;
+https with no TLS is plain	compiler/lib/fetch.c	if (c->parsed.https && !tls_config) {	if (false) {
+a HEAD has a body	compiler/lib/fetch.c	if (c->is_head || c->head.status == 204 || c->head.status == 304) {	if (c->head.status == 204 || c->head.status == 304) {
+a 204 has a body	compiler/lib/fetch.c	if (c->is_head || c->head.status == 204 || c->head.status == 304) {	if (c->is_head || c->head.status == 304) {
+a chunk with no end after it	compiler/lib/fetch.c	if (ch != '\r') return "a chunk is longer than it said";
+a bare LF in a head	compiler/lib/fetch.c	if (at == i || data[at - 1] != '\r') return -1;	if (at == i) return -1;
+both lengths	compiler/lib/fetch.c	if (encoded && h->has_length) return	if (false) return
+two lengths	compiler/lib/fetch.c	if (h->has_length && parsed != h->content_length) return	if (false) return
+a status below 100	compiler/lib/fetch.c	if (d[9] < '1' || d[9] > '9' || d[10] < '0'	if (d[10] < '0'
+switching protocols	compiler/lib/fetch.c	if (c->head.status == 101) {	if (false) {
+a body with no goodbye over TLS	compiler/lib/fetch.c	if (moved == MOVED_CUT_SHORT && conn->tls) {	if (false) {
+the pipe for a name stays open	compiler/lib/fetch.c	    close(ends[0]);
+the other end of it stays open	compiler/lib/fetch.c	    close(d->tell);
+a lookup is freed too early	compiler/lib/fetch.c	if (waited == SL_FD_READY) d->drop = NULL;
+nothing gets a turn	compiler/lib/fetch.c	if (c->burst < BURST_BYTES) return true;	return true;
+a query is shown	compiler/lib/fetch.c	while (path < u->target_len && c->url[u->target_at + path] != '?') path++;	path = u->target_len;
+a secret given as plain text is shown	compiler/lib/fetch.slop	if !isSecret(name) { return header }	return header
+a request's own headers are shown	compiler/lib/fetch.slop	let seen = Request { method, url: sl_fetch_shown_url(call), headers: covered(headers) }	let seen = Request { method, url: sl_fetch_shown_url(call), headers }
+a client's own headers are shown	compiler/lib/fetch.slop	headers: covered(headers), tls, onFinish }	headers, tls, onFinish }
+a client's headers aren't sent	compiler/lib/fetch.slop	for (name, value) in self.headers { addHeader(call, name, value, ifAbsent: true) }
+a client's headers win	compiler/lib/fetch.slop	for (name, value) in self.headers { addHeader(call, name, value, ifAbsent: true) }	for (name, value) in self.headers { addHeader(call, name, value, ifAbsent: false) }
+a hook hears nothing	compiler/lib/fetch.slop	if let hook = self.onFinish { hook(self.finished(call, method, headers, failure)) }

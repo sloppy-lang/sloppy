@@ -1,0 +1,9 @@
+<!-- Refused: The pattern "a]" is not a regular expression: a closing bracket outside a class has to be escaped. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="T">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="a]"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root" type="T"/>
+</xs:schema>

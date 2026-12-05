@@ -1,0 +1,4 @@
+<!-- wrong: nmtoken: two tokens -->
+<root xmlns:p="urn:example:p">
+  <nmtoken>a b</nmtoken>
+</root>

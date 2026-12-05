@@ -1,0 +1,6 @@
+// What's different about `resilience` in a program that imports `otel`: a call a guard rejects is noted on the span it's in, as `resilience.refused`, with
+// which guard it was, such as `breaker payments`. It goes on the end of `resilience.slop`, and a redefinition replaces the original. A program without
+// `otel` has none of this.
+import std/otel
+
+fn refusedCall(guard: string, name: string) { otel.note("resilience.refused", "${guard} ${name}") }

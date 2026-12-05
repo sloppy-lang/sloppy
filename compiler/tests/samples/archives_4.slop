@@ -1,0 +1,20 @@
+import std/http
+import std/zip
+
+type Refused: http.HttpError = { why: string }
+fn Refused.status(self): http.Status { return .Conflict }
+fn Refused.code(self): string { return "refused" }
+
+fn export(out: http.Rows<Bytes>): Result<void, Refused> {
+  let w = zip.writer()
+  out.send(w.add("readme.txt", Bytes("what's in here\n")))
+  out.send(w.begin("orders.csv"))
+  for n in 0..100000 { out.send(w.write(Bytes("${n},shipped\n"))) }
+  out.send(w.end())
+  out.send(w.finish())
+  return Ok()
+}
+
+fn main(): Result<void> {
+  return http.api().download("/export.zip", (_, out) => export(out), contentType: "application/zip", filename: "export.zip").listen("0.0.0.0", 8080)
+}

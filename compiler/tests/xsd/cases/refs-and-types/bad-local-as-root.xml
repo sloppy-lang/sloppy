@@ -1,0 +1,2 @@
+<!-- wrong: the root is title, which is local to book and not a global element -->
+<title xmlns="urn:example:library">Alone</title>

@@ -1,0 +1,10 @@
+// The same package, with its own imports: what `main.slop` imports means nothing here.
+import base as numbers
+import base as corner // but a name of this package's own comes first
+
+type Corner = { x: int }
+let corner = Corner { x: 3 }
+
+fn helperInAnotherFile(): string {
+  return "another file: ${numbers.twice(4)} ${corner.x}"
+}

@@ -1,0 +1,4 @@
+<!-- wrong: nothing: a character, where the empty pattern matches only the empty string -->
+<root>
+  <nothing>a</nothing>
+</root>

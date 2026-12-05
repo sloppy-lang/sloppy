@@ -1,0 +1,7 @@
+// A panic reports the file it happened in, not the first one.
+fn main() {
+  print("before") // expect: before
+  print("${divide(1, 0)}")
+}
+// expect-exit: 101
+// expect-stderr: tests/run/trap_split_panic/b.slop:5

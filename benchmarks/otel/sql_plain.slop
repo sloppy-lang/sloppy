@@ -1,0 +1,18 @@
+// What a statement costs in a program that has nothing to do with `otel`, for benchmarks/otel/run.sh to compare with sql.slop.
+import std/time { Now }
+import std/sql { DbError, Db }
+
+schema sqlite {
+  create table notes (id integer primary key, name text not null);
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.sql { create table notes (id integer primary key, name text not null) }
+  let _ = db.sql { insert into notes (id, name) values (1, 'a') }
+  let count = 2000000
+  let began = Now.instant().epochNanos
+  for _ in 0..count { let _ = try db.sql { select name from notes where id = ${1} } }
+  print("no import otel: ${(Now.instant().epochNanos - began) / count} ns")
+  return Ok()
+}

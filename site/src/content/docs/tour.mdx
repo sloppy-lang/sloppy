@@ -1,0 +1,98 @@
+---
+title: A tour
+group: Start
+order: 1
+---
+
+One small program, a piece at a time: a shelf of books in SQLite, and a function that reports how old one is. Each piece is a few lines of the whole sample further down, which runs in this page.
+
+## A table
+
+```slop from tour.slop
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    year integer
+  );
+}
+```
+
+The schema is part of the program, so the compiler reads it before any query. `year` has no `not null`, which matters two steps from now.
+
+## A query
+
+```slop from tour.slop
+fn find(db: Db, title: string) {
+  return db.sql {
+    select title, year from books where title = ${title} limit 1
+  }
+}
+```
+
+No return type is written. With `limit 1` it's one row or none, and `year` can be null, so the compiler infers `Result<{ title: string, year: int? }?, DbError>`. `${title}` is sent as a parameter, and never pasted into the SQL.
+
+## A union
+
+```slop from tour.slop
+type Shelved =
+  | Missing
+  | Undated { title: string }
+  | Dated { title: string, age: int }
+```
+
+The three things that can be true of a book someone asks about.
+
+## A function that can fail
+
+```slop from tour.slop
+fn look(db: Db, title: string, now: int): Result<Shelved, DbError> {
+  let book = try find(db, title) else { return Ok(Shelved.Missing) }
+  let year = book.year else { return Ok(Shelved.Undated { title: book.title }) }
+  return Ok(Shelved.Dated { title: book.title, age: now - year })
+}
+```
+
+`try` passes a `DbError` on to the caller. Each `let ... else` handles one missing value: no row, then no year. Its block must exit, here with a `return`, so after them `book` and `year` are plain values, with nothing left to check.
+
+## A match
+
+```slop from tour.slop
+fn describe(found: Shelved): string {
+  return match found {
+    Shelved.Missing => "not on the shelf"
+    Shelved.Undated { title } => "${title}, and nobody wrote down when"
+    Shelved.Dated { title, age } => "${title}, ${age} years old"
+  }
+}
+```
+
+A `match` must cover every variant. Add a fourth to `Shelved` and this stops compiling until it has an arm.
+
+## All of it
+
+<Sample file="tour.slop" />
+
+The first line, `import std/sql { Db, DbError }`, is there because the program names those two types. The `schema` and the query need no import.
+
+`main` returns a `Result` too, so it can `try`. An error returned from `main` is printed, and the program exits with 1.
+
+## Tests
+
+<Sample file="tour_test.slop" />
+
+A `fixture` is setup that a test gets by calling `use`. Each test gets one of its own, so all three start from the same two books. A card runs one file at a time, so the program is repeated above its tests.
+
+## Where to go from here
+
+The rest of the docs follow this program outwards, in the order of the menu:
+
+- **Language** takes its pieces one at a time: records and unions, text, optionals and errors, and then what the tour didn't need.
+- **SQL** is its database: queries, schemas, and what the compiler checks in them.
+- **Tests** is how to check it, from a `test` block to scenarios in Gherkin.
+- **Servers** puts it behind HTTP.
+- **Libraries** has the rest, such as dates, decimals and command-line tools.
+
+[Install](/docs/install) is next, but most samples run in the page, so it can wait.
+
+[Tools](/docs/tools) has `sloppy`'s commands, and [the reference](/docs/reference) is the whole language on one page, for when the pieces are familiar.

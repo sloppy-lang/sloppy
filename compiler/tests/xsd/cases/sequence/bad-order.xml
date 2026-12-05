@@ -1,0 +1,2 @@
+<!-- wrong: b comes before a -->
+<s><b/><a/><c/></s>

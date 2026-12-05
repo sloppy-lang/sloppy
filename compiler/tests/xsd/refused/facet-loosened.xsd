@@ -1,0 +1,14 @@
+<!-- Refused: The derived type has maxLength="10", which is looser than the 5 of its base. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Short">
+    <xs:restriction base="xs:string">
+      <xs:maxLength value="5"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Longer">
+    <xs:restriction base="Short">
+      <xs:maxLength value="10"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root" type="Longer"/>
+</xs:schema>

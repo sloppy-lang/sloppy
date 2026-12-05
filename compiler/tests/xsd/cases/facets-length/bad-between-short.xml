@@ -1,0 +1,4 @@
+<!-- wrong: between: one character where at least two are needed -->
+<root>
+  <between>a</between>
+</root>

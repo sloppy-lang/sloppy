@@ -1,0 +1,4 @@
+<!-- wrong: five: six digits where at most five are allowed, one before the point and five after -->
+<root>
+  <five>1.23456</five>
+</root>

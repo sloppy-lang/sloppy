@@ -1,0 +1,73 @@
+import std/sql { Db, DbError }
+import std/env
+
+// A directory program with a folder of migrations, on a real file, opened twice.
+schema sqlite "db"
+
+extern "unistd.h" {
+  fn unlink(path: string): i32
+}
+
+fn path(): string { return "${env.get("TMPDIR") ?? "/tmp"}/sloppy_sqlite_file_test.db" }
+
+fn open(): Db {
+  let db = match Db.open(path()) {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match db.migrate() {
+    Ok(_) => {}
+    Err(e) => panic(e.message)
+  }
+  return db
+}
+
+fn fail(e: DbError): void { panic(e.toString()) }
+
+fn first() {
+  let db = open()
+  match addNote(db, "kept", pinned: true) {
+    Ok(n) => print("${n}") // expect: 1
+    Err(e) => fail(e)
+  }
+}
+
+fn second() {
+  let db = open()
+  match pinned(db) {
+    Ok(notes) => print("${notes.length} ${notes.get(0)?.body ?? "?"}") // expect: 1 kept
+    Err(e) => fail(e)
+  }
+
+  // Only a STRICT table enforces its types. What doesn't fit is a clear error, not a wrong value.
+  match badData(db) {
+    Ok(_) => {}
+    Err(e) => fail(e)
+  }
+  match loose(db) {
+    Ok(_) => print("should have failed")
+    Err(e) => print("${e.state} ${e.message}") // expect: SL002 column `value`: `abc` isn't an integer
+  }
+  match loosePrice(db) {
+    Ok(_) => print("should have failed")
+    Err(e) => print("${e.state} ${e.message}") // expect: SL002 column `price`: `abc` isn't a number
+  }
+
+  // A database that isn't what this was compiled against. SQLite prepares `*` again, and it doesn't fit.
+  match addColumn(db) {
+    Ok(_) => {}
+    Err(e) => fail(e)
+  }
+  match everyNote(db) {
+    Ok(_) => print("should have failed")
+    Err(e) => print(e.state) // expect: SL001
+  }
+}
+
+fn main() {
+  // A leftover from a run that was killed would make this start from the wrong place.
+  let _ = unlink(path())
+  first()
+  second()
+  print("${unlink(path())}") // expect: 0
+}

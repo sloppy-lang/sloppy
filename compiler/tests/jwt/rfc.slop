@@ -1,0 +1,56 @@
+// What's published: RFC 7515's appendices and RFC 8037's. None has an `aud`, and RFC 8037's payload isn't JSON, so how far each gets is what says its signature was good.
+import std/jwt
+import std/time { Instant }
+
+type Nothing: Marshal = {}
+
+let RSA_JWKS = `{"keys":[{"kty":"RSA","n":"ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddxHmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMsD1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0LOL-bSf63kpaSHSXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uDZlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8NAco9_h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQ","e":"AQAB"}]}`
+let RS256 = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.cC4hiUPoj9Eetdgtv3hF80EGrhuB__dzERat0XF9g2VtQgr9PJbu3XOiZj5RZmh7AAuHIm4Bh-0Qc_lF5YKt_O8W2Fp5jujGbds9uJdbF9CUAr7t1dnZcAcQjbKBYNX4BAynRFdiuB--f_nZLgrnbyTyWzO75vRK5h6xBArLIARNPvkSjtQBMHlb1L07Qe7K0GarZRmB_eSN9383LcOLn6_dO--xi12jzDwusC-eOkHWEsqtFZESc6BfI7noOPqvhJ1phCnvWh6IeYI2w9QOYEUipUTI8np6LbgGY9Fs98rqVt5AXLIhWkWywlVmtVrBp0igcN_IoypGlUPQGe77Rw"
+let EC_JWKS = `{"keys":[{"kty":"EC","crv":"P-256","x":"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU","y":"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"}]}`
+let ES256 = "eyJhbGciOiJFUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q"
+let ED_JWKS = `{"keys":[{"kty":"OKP","crv":"Ed25519","x":"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}]}`
+let EDDSA = "eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg"
+// A.1 is HS256, with the same claims, A.4 is ES512, and A.5 is `none`.
+let HS256 = "eyJ0eXAiOiJKV1QiLA0KICJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+let HS256_JWKS = `{"keys":[{"kty":"oct","k":"AyM1SysPpbyDfgZld3umj1qzKObwVMkoqQ-EstJQLr_T-1qS0gZH75aKtMN3Yj0iPS4hcgUuTwjAzZr1Z9CAow"}]}`
+let ES512 = "eyJhbGciOiJFUzUxMiJ9.UGF5bG9hZA.AdwMgeerwtHoh-l192l60hp9wAHZFVJbLfD_UxMi70cwnZOYaRI1bKPWROc-mZZqwqT2SI-KGDKB34XO0aw_7XdtAG8GaSwFKdCAPZgoXD2YBJZCPEX3xKpRwcdOO8KpEHwJjyqOgzDO7iKvU8vcnwNrmxYbSW9ERBXukOXolLzeO_Jn"
+let NONE = "eyJhbGciOiJub25lIn0.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ."
+
+fn said(jwks: string, token: string): string {
+  let keys = jwt.keys(jwks).expect("the published key should read")
+  // A moment before its `exp`.
+  return match keys.verify<Nothing>(token, issuer: "joe", audience: "anyone", now: Instant.fromEpochSeconds(1300819370)) {
+    Ok(_) => "ok"
+    Err(why) => "${why}"
+  }
+}
+
+// With a bit of its signature flipped, and of its payload.
+fn tampered(token: string): (string, string) {
+  let parts = token.split(".")
+  let last = parts[2]
+  let flip = if last.slice(0, to: 1) == "A" { "B" } else { "A" }
+  let payloadFlip = if parts[1].slice(0, to: 1) == "e" { "f" } else { "e" }
+  return ("${parts[0]}.${parts[1]}.${flip}${last.slice(1)}", "${parts[0]}.${payloadFlip}${parts[1].slice(1)}.${last}")
+}
+
+fn main() {
+  print(said(RSA_JWKS, RS256)) // expect: this token has no `aud`
+  print(said(RSA_JWKS, tampered(RS256)[0])) // expect: this token's signature doesn't check out
+  print(said(RSA_JWKS, tampered(RS256)[1])) // expect: this token's signature doesn't check out
+  print(said(EC_JWKS, ES256)) // expect: this token has no `aud`
+  print(said(EC_JWKS, tampered(ES256)[0])) // expect: this token's signature doesn't check out
+  print(said(EC_JWKS, tampered(ES256)[1])) // expect: this token's signature doesn't check out
+  print(said(ED_JWKS, EDDSA)) // expect: this isn't a JWT that can be read: its payload isn't JSON, or has the same key twice
+  print(said(ED_JWKS, tampered(EDDSA)[0])) // expect: this token's signature doesn't check out
+  print(said(ED_JWKS, tampered(EDDSA)[1])) // expect: this token's signature doesn't check out
+  // What's published and has to be refused, whichever key is there for it.
+  print(said(HS256_JWKS, HS256)) // expect: this token's header is refused: its `alg` isn't one this can check
+  print(said(RSA_JWKS, HS256)) // expect: this token's header is refused: its `alg` isn't one this can check
+  print(said(RSA_JWKS, ES512)) // expect: this token's header is refused: its `alg` isn't one this can check
+  print(said(RSA_JWKS, NONE)) // expect: this token's header is refused: its `alg` isn't one this can check
+  // One algorithm's token with another's key: nothing suits it, so there's nothing to check it with.
+  print(said(EC_JWKS, RS256)) // expect: no key for this token: it isn't one of the issuer's keys
+  print(said(RSA_JWKS, ES256)) // expect: no key for this token: it isn't one of the issuer's keys
+  print(said(RSA_JWKS, EDDSA)) // expect: no key for this token: it isn't one of the issuer's keys
+}

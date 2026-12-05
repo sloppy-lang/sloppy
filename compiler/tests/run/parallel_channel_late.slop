@@ -1,0 +1,65 @@
+import std/tasks { Atom }
+
+// A channel that goes to other cores while tasks are already waiting on it. Those take its lock once they're woken, as tasks that came later do, so nothing's
+// lost or given twice.
+fn main() {
+  var total = 0
+  var want = 0
+  for _ in 0..300 {
+    let ch: Channel<int> = Channel.bounded(64)
+    let got = Atom.new(0)
+    scope s {
+      for _ in 0..8 {
+        s.spawn(() => {
+          while let n = ch.recv() { got.update(g => g + n) }
+        })
+      }
+      // Each of those is waiting on the channel before it goes anywhere.
+      yield()
+      let a = s.parallel(() => {
+        for i in 0..400 { ch.send(i) }
+      })
+      let b = s.parallel(() => {
+        for i in 0..400 { ch.send(i) }
+      })
+      a.wait()
+      b.wait()
+      ch.close()
+    }
+    total += got.get()
+    want += 2 * 79800
+  }
+  print("${total == want}")
+
+  // And senders that wait for room before it goes, with receivers on other cores.
+  var sent = 0
+  for _ in 0..300 {
+    let ch: Channel<int> = Channel.bounded(4)
+    let got = Atom.new(0)
+    scope s {
+      for _ in 0..8 {
+        s.spawn(() => {
+          for i in 0..50 { ch.send(i) }
+        })
+      }
+      yield()
+      let a = s.parallel(() => {
+        while let n = ch.recv() { got.update(g => g + n) }
+      })
+      let b = s.parallel(() => {
+        while let n = ch.recv() { got.update(g => g + n) }
+      })
+      s.spawn(() => {
+        while got.get() < 8 * 1225 { sleep(Duration.millis(1)) }
+        ch.close()
+      })
+      a.wait()
+      b.wait()
+    }
+    sent += got.get()
+  }
+  print("${sent == 300 * 8 * 1225}")
+}
+
+// expect: true
+// expect: true

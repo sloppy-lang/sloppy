@@ -1,0 +1,32 @@
+# For tests/mutate.sh, with what tests/sendfile/test.sh checks of files sent with sendfile: the range arithmetic, a send that's short, the wait for room, a file
+# that gets shorter, going the other way when sendfile is refused, how long a send may wait, the way to a static file, and TLS offering the kernel its keys.
+# What's done once the kernel has them isn't here, as it can't be run without its tls module. Building the compiler is most of what
+# each takes, and SENDFILE_QUICK=1 runs only the release builds:
+#   tests/mutate.sh --timeout 900 tests/sendfile/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && SENDFILE_QUICK=1 SENDFILE_FAIL_FAST=1 tests/sendfile/test.sh'
+shorter file carries on	compiler/lib/http.c	        if (sent == 0) return false; /* the file ends before its size said, so it got shorter */	        if (sent == 0) return true; /* the file ends before its size said, so it got shorter */
+no wait for room	compiler/lib/http.c	        if (errno == EAGAIN) { /* the socket is full: wait for room, as a write does */	        if (errno == EAGAIN && false) { /* the socket is full: wait for room, as a write does */
+short send counted as whole	compiler/lib/http.c	            len -= sent;	            len -= (int64_t)run;
+refused not sent the other way	compiler/lib/http.c	            direct = false;	            return false;
+one piece edge	compiler/lib/http.c	    } else if (!kernel_sends(c) || size <= FILE_PIECE) {	    } else if (!kernel_sends(c) || size < FILE_PIECE) {
+rest of a piece from the start	compiler/lib/http.c	send_file_body(c, file, (int64_t)first, size - (int64_t)first, &deadline, &piece);	send_file_body(c, file, 0, size - (int64_t)first, &deadline, &piece);
+where sendfile stopped is lost	compiler/runtime/tasks.c	    s->at = (int64_t)at;	    (void)at;
+upload range from the file's start	compiler/lib/fetch.c	            *from = f->from + (at - starts);	            *from = at - starts;
+upload body bytes taken for a file	compiler/lib/fetch.c	        if (at < starts) return NULL;	        if (at < starts && false) return NULL;
+upload short send counted as whole	compiler/lib/fetch.c	            *sent += (uint64_t)n;	            *sent += run;
+upload shorter file carries on	compiler/lib/fetch.c	        if (n == 0) { /* the file ends before the part of it that was to go: it got shorter */	        if (n == 0 && false) { /* the file ends before the part of it that was to go: it got shorter */
+a send's time not moved on by a file	compiler/lib/http.c	            *deadline = sending_deadline(c); /* some went, so the client is reading */	            /* some went, so the client is reading */
+a send's time not moved on in memory	compiler/lib/http.c	        if (sent > 0) *deadline = sending_deadline(c);	        if (sent < 0) *deadline = sending_deadline(c);
+the 403 loses an error page that's a file	compiler/lib/http.slop	bytes: shown.bytes, __file: shown.__file }	bytes: shown.bytes }
+the 429 loses an error page that's a file	compiler/lib/http_resilience.slop	body, bytes: shown.bytes, __file: shown.__file }	body, bytes: shown.bytes }
+a response with its own body still sends the file	compiler/lib/http.c	    return body->len == 0 && status != 204 && status != 304 && respond ? respond(c, status, headers, file) : sl_http_respond(c, status, headers, body);	    return body->len == 0 && respond ? respond(c, status, headers, file) : sl_http_respond(c, status, headers, body);
+a file renamed over keeps its old tag	compiler/lib/http.c	    SlString *changed = was && (plain || strncmp(was, tag, tag_len) != 0 || was[tag_len] != ' ') ? retagged(headers, tag, mtime_s, plain) : NULL;	    SlString *changed = was && plain ? retagged(headers, tag, mtime_s, plain) : NULL;
+a compressed copy that's gone is a 404	compiler/lib/http.c	    if (fd < 0 && !sl_unwinding && spec->bytes[0] == 'c' && name_len > 3	    if (fd < 0 && !sl_unwinding && spec->bytes[0] == 'x' && name_len > 3
+a refused RESOLVE_CACHED is an answer	compiler/lib/http.c	        if (o.fd >= 0 || error == ENOENT || error == ENOTDIR || error == EACCES) goto opened;	        if (o.fd >= 0 || error == ENOENT || error == ENOTDIR || error == EACCES || error == EINVAL) goto opened;
+the quick way opens what isn't a regular file	compiler/lib/http.c	        fd = fstat(named, info) == 0 && S_ISREG(info->st_mode) ? (to_read ? open_to_read(named, *dir, name, info) : named) : -1;	        fd = fstat(named, info) == 0 ? (to_read ? open_to_read(named, *dir, name, info) : named) : -1;
+the walk opens what isn't a regular file	compiler/lib/http.c	        if (S_ISREG(found.st_mode) && !*rest) {	        if (!S_ISDIR(found.st_mode) && !*rest) {
+the walk takes a link's dotted part	compiler/lib/http.c	        if (part[0] == '.' || fstatat(dirs[depth], part, &found, AT_SYMLINK_NOFOLLOW) != 0) break;	        if (fstatat(dirs[depth], part, &found, AT_SYMLINK_NOFOLLOW) != 0) break;
+a client taking from the queue doesn't count	compiler/lib/http.c	    if (queued >= 0 && c->unsent_seen >= 0 && queued < c->unsent_seen) *deadline = sending_deadline(c); /* the client took some */	    (void)queued; /* the client took some */
+sent gives the plain file for a gone compressed copy	compiler/lib/http.c	    if (fd >= 0 && plain) { close(fd); return sl_string_copy("", 0); } /* the plain file, as the copy's gone */	    /* the plain file, as the copy's gone */
+the server doesn't offer the kernel its keys	compiler/lib/http_tls.c	        SSL_CTX_set_client_hello_cb(config, offer_keys_for_tls13, NULL); /* the kernel encrypts what's sent, where it can: see ktls.h */	        /* the kernel encrypts what's sent, where it can: see ktls.h */
+the BIO doesn't hand the kernel the keys	compiler/lib/ktls.h	    case KTLS_TAKE_KEYS: {	    case KTLS_TAKE_KEYS + 1000: {
+a kernel that can't take new keys is offered the keys	compiler/lib/http_tls.c	    if (ktls_kernel_rekeys() && SSL_client_hello_get0_ext(	    if (SSL_client_hello_get0_ext(

@@ -1,0 +1,51 @@
+// The concurrent pipeline from DESIGN.md, with `fetchPage` standing in for the network.
+type Url = { path: string }
+type Page = { url: Url, bytes: int }
+
+type Stats = { pages: int, bytes: int }
+fn Stats.add(self, page: Page) {
+  return Stats { pages: self.pages + 1, bytes: self.bytes + page.bytes }
+}
+
+fn fetchPage(url: Url): Page {
+  sleep(Duration.millis(1))
+  return Page { url, bytes: url.path.length }
+}
+
+fn crawl(urls: List<Url>, workers: int): Stats {
+  let jobs = Channel.bounded(workers)
+  let results = Channel.bounded(workers)
+
+  scope s {
+    s.spawn(() => {
+      defer jobs.close()
+      for url in urls { jobs.send(url) }
+    })
+
+    s.spawn(() => {
+      defer results.close() // the inner scope ends when all workers do
+      scope w {
+        for _ in 0..workers {
+          w.spawn(() => {
+            while let url = jobs.recv() {
+              results.send(fetchPage(url))
+            }
+          })
+        }
+      }
+    })
+
+    var stats = Stats { pages: 0, bytes: 0 }
+    while let result = results.recv() {
+      stats = stats.add(result)
+    }
+    return stats
+  }
+}
+
+fn main() {
+  var urls = List.empty()
+  for i in 0..50 { urls = urls.add(Url { path: "/page/${i}" }) }
+  let stats = crawl(urls, 4)
+  print("${stats.pages} pages, ${stats.bytes} bytes") // expect: 50 pages, 390 bytes
+}

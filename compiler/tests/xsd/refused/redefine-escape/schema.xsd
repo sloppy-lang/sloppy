@@ -1,0 +1,11 @@
+<!-- Refused: The redefine names ../../outside/outside.xsd, a file outside the directory of the schema. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:escape" xmlns:e="urn:example:escape">
+  <xs:redefine schemaLocation="../../outside/outside.xsd">
+    <xs:simpleType name="Leaked">
+      <xs:restriction base="e:Leaked">
+        <xs:maxLength value="3"/>
+      </xs:restriction>
+    </xs:simpleType>
+  </xs:redefine>
+  <xs:element name="root" type="e:Leaked"/>
+</xs:schema>

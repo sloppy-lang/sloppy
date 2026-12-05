@@ -1,0 +1,14 @@
+// Rounded borders on all four corners, opaque and see-through, at any number of pixels to a point. A see-through one has to be even all the way round, with nothing painted twice.
+import std/gooey.*
+
+fn main() {
+  runSurfaces(() => {
+    Window("borders", width: 240, height: 120) {
+      Box(pad: 12, gap: 12, background: Color(0x505050FF)) {
+        Box(width: .Fixed(64.0), height: .Fixed(64.0), border: Color(0xEFEFEFFF), radius: 12.0) {}
+        Box(width: .Fixed(64.0), height: .Fixed(64.0), border: Color(0xFFFFFF80), radius: 12.0) {}
+        Box(width: .Fixed(64.0), height: .Fixed(64.0), border: Color(0x00000080), radius: 3.0) {}
+      }
+    }
+  })
+}

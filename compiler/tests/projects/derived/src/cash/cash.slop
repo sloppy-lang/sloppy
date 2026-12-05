@@ -1,0 +1,2 @@
+pub type Money: Marshal = { cents: int, currency: string }
+pub fn Money.times(self, n: int): Money { return Money { cents: self.cents * n, currency: self.currency } }

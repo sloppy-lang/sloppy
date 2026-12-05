@@ -1,0 +1,4 @@
+<!-- wrong: label: one character where at least two are needed -->
+<root>
+  <label>a</label>
+</root>

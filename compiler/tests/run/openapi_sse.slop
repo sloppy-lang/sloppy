@@ -1,0 +1,76 @@
+// A stream in a document: what's in each event, and what it can fail with, which is only what it can before it's started.
+import std/http
+import std/openapi
+
+type Note: Marshal = { text: string }
+type RoomPath: Marshal = { room: string }
+type Refused: http.HttpError = { why: string }
+fn Refused.status(self): http.Status { return .Forbidden }
+fn Refused.code(self): string { return "refused" }
+
+type Gone: http.HttpError = {}
+fn Gone.status(self): http.Status { return .Gone }
+fn Gone.code(self): string { return "gone" }
+fn gone(): Result<int, Gone> { return Err(Gone {}) }
+
+fn says(doc: string, part: string): string { return if doc.contains(part) { "yes" } else { "no" } }
+
+fn between(doc: string, from: string, to: string): string {
+  let start = doc.indexOf(from) ?? panic("no ${from}")
+  let rest = doc.slice(start)
+  return rest.slice(0, to: rest.indexOf(to) ?? rest.length)
+}
+
+fn main() {
+  let api = http.api()
+    .get("/plain", _ => Ok("x"))
+    .eventStream("/raw", (req, stream) => {
+      stream.send("x")
+      return Ok()
+    }).about(summary: "No type")
+    .eventStream("/failing", (req, stream) => {
+      let _ = try gone()
+      return Ok()
+    })
+    .group("Rooms", prefix: "/rooms") { g => g
+      .guard(_ => Err(Refused { why: "no" }))
+      .eventStream<Event = Note, Path = RoomPath>("/:room", (req, stream) => {
+        stream.send(Note { text: "x" })
+        return Ok()
+      })
+    }
+  let doc = openapi.document(api, title: "T", version: "1")
+
+  // What its handler can fail with is said too, as it can until it's sent something.
+  let failing = between(doc, `"/failing"`, `"/rooms/{room}"`)
+  print(says(failing, `"text/event-stream"`)) // expect: yes
+  print(says(failing, `"410"`)) // expect: yes
+  print(says(failing, "application/problem+json")) // expect: yes
+
+  // One with nothing said is text. It says what it is, and it isn't a 204, as what it runs on would have it.
+  let raw = between(doc, `"/raw"`, `"/failing"`)
+  print(says(raw, `"text/event-stream"`)) // expect: yes
+  print(says(raw, `"type": "string"`)) // expect: yes
+  print(says(raw, `"204"`)) // expect: no
+  print(says(raw, `"application/json"`)) // expect: no
+  print(says(raw, `"summary": "No type"`)) // expect: yes
+  print(says(raw, `"500"`)) // expect: no
+
+  // One that says has its type in the document, which is what a generator gets to use.
+  let room = between(doc, `"/rooms/{room}"`, `"components"`)
+  print(says(room, `"text/event-stream"`)) // expect: yes
+  print(says(room, `"$ref": "#/components/schemas/Note"`)) // expect: yes
+  print(says(doc, `"Note": {`)) // expect: yes
+  print(says(room, "each with this in its `data`")) // expect: yes
+  print(says(room, `"operationId": "getRoomsByRoom"`)) // expect: yes
+  print(says(room, `"tags"`)) // expect: yes
+  print(says(room, `"room"`)) // expect: yes
+
+  // What's refused before it starts is still said, as a problem as usual, with the guard's own and the one for its path.
+  print(says(room, `"403"`)) // expect: yes
+  print(says(room, `"400"`)) // expect: yes
+  print(says(room, "application/problem+json")) // expect: yes
+
+  // Others are as they were.
+  print(says(between(doc, `"/plain"`, `"/raw"`), `"application/json"`)) // expect: yes
+}

@@ -1,0 +1,38 @@
+interface Status { fn status(self): int }
+
+type A: Status = { x: int }
+fn A.status(self) { return 404 }
+type B = { y: int }
+type C = { z: int }
+
+// `B` isn't covered by asking about `Status`.
+fn notAll(e: A | B): int {
+  return match e { // error: this `match` doesn't handle `B`
+    s: Status => s.status()
+  }
+}
+
+// Nothing here could ever be one.
+fn none(e: B | C): int {
+  return match e {
+    s: Status => s.status() // error: this value is `B | C`, so it can never be `Status`
+    _ => 1
+  }
+}
+
+// Anything at all could be a `T`, so something has to deal with the rest.
+fn noRest<E>(e: E): int {
+  return match e { // error: this `match` doesn't handle `_`
+    s: Status => s.status()
+  }
+}
+
+// Asking doesn't change what can be said about what's known.
+fn known(e: B): int {
+  return match e {
+    a: A => a.x // error: this value is `B`, so it can never be `A`
+    _ => 1
+  }
+}
+
+fn main() {}

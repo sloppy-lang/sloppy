@@ -1,0 +1,46 @@
+// What's different about `http` in a program that imports `resilience`. It goes on the end of `http.slop`, where a repeated definition replaces the earlier one
+// and `previous` calls the one it replaced. A program without `resilience` has none of it, not even a field: routes can have a rate limit only here.
+import std/resilience
+
+// What applies to a route besides its handler, which `cors`, `crossOrigin` and `rateLimit` set for the routes added after them.
+pub opaque type Policy = { cors: Cors? = None, anySite: bool = false, preflight: bool = false, limit: Option<fn(Request, fn(Status): Response): Response?> = None }
+
+// Limits how often each client can call the routes added after this, until the end of the group, with `limiter`'s rate for each key. They share the limiter,
+// so a client's calls to any of them count together, and a limiter passed to two `rateLimit`s is shared by both. A call over the limit gets a 429 through `errors`,
+// with `Retry-After` saying in how many seconds the next one can go, and an IETF `RateLimit` header saying the same. It comes before anything else, guards
+// included, so a client that's over can't make the server do any work for it.
+//
+//   let perClient = resilience.keyedLimiter("api", rate: 100, per: Duration.minutes(1), burst: 20)
+//   http.api().rateLimit(perClient).post("/orders", req => ...)
+//
+// `key` decides whose calls count together: the client's address by default, which behind a proxy is the proxy's. `req => req.clientAddress(proxies: 1) ?? ""`
+// is the address the proxy saw, for a server that only that proxy can reach. A key can be anything, such as a user's id from a cookie.
+pub fn App.rateLimit(self, limiter: resilience.KeyedLimiter, key: fn(Request): string = clientKey): App {
+  // A function, given how the app shows errors, so a program that imports `resilience` and never calls this carries none of this code.
+  let limit: fn(Request, fn(Status): Response): Response? = (request, render) => if let over = limiter.tryAcquire(key(request)).err() { Some(tooMany(over, render)) } else { None }
+  return self with { policy: self.policy with { limit: Some(limit) } }
+}
+
+pub fn Api.rateLimit(self, limiter: resilience.KeyedLimiter, key: fn(Request): string = clientKey): Api<Ctx> { return self with { app: self.app.rateLimit(limiter, key: key) } } // `App.rateLimit`
+pub fn Group.rateLimit(self, limiter: resilience.KeyedLimiter, key: fn(Request): string = clientKey): Group<Ctx> { return self with { api: self.api.rateLimit(limiter, key: key) } } // `App.rateLimit`, until the end of this group
+
+// The client's own address, with no proxy trusted. A request with no connection, as from `handle`, counts as one client.
+fn clientKey(request: Request): string { return request.clientAddress() ?? "" }
+
+fn App.answerRoute(self, route: Route, request: Request): Response {
+  if let limit = route.policy.limit {
+    if let refused = limit(request, self.render) { return refused }
+  }
+  return previous(route, request)
+}
+
+// The 429, through `errors`. If `errors` gives what it would by default, a `detail` says when to try again.
+fn tooMany(over: resilience.RateLimited, render: fn(Status): Response): Response {
+  let seconds = over.retryAfterSeconds()
+  let shown = render(.TooManyRequests)
+  let body = if shown.body == sl_http_own_problem(429) { sl_http_own_problem_saying(429, "this client has sent too many requests: the next can go in ${seconds} s") } else { shown.body }
+  let name = over.name.replace("\\", "\\\\").replace("\"", "\\\"")
+  return Response { status: .TooManyRequests, headers: shown.headers, body, bytes: shown.bytes, __file: shown.__file }
+    .header("Retry-After", "${seconds}")
+    .header("RateLimit", "\"${name}\";r=0;t=${seconds}")
+}

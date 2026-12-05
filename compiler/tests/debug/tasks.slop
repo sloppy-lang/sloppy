@@ -1,0 +1,40 @@
+fn square(n: int): int {
+  let doubled = n * n
+  return doubled
+}
+
+fn worker(results: Channel<int>, n: int) {
+  let value = square(n)
+  sleep(Duration.millis(20))
+  results.send(value)
+}
+
+fn boom(n: int): int {
+  if n > 2 {
+    panic("too big: ${n}")
+  }
+  return n
+}
+
+fn main(args: List<string>) {
+  let results: Channel<int> = Channel.bounded(10)
+  scope s {
+    for n in 1..4 {
+      s.spawn(() => worker(results, n))
+    }
+    var sum = 0
+    for _ in 1..4 {
+      let got = results.recv() ?? 0
+      sum += got
+    }
+    print("${sum}")
+  }
+  let squares = [1, 2, 3].map(x => {
+    let y = square(x)
+    y + 1
+  })
+  print("${squares.length}")
+  if args.length > 0 {
+    print("${boom(3)}")
+  }
+}

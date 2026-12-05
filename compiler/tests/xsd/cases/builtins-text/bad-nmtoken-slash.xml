@@ -1,0 +1,4 @@
+<!-- wrong: nmtoken: a slash -->
+<root xmlns:p="urn:example:p">
+  <nmtoken>a/b</nmtoken>
+</root>

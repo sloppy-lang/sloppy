@@ -1,0 +1,21 @@
+import std/sql { Db, DbError }
+
+// A library with tables of its own, in whatever database it's handed.
+schema sqlite {
+  create table stock (sku text primary key, qty integer not null);
+}
+
+schema sqlite {
+  alter table stock add column note text;
+}
+
+pub fn install(db: Db): Result<void, DbError> { return db.migrate() }
+
+pub fn put(db: Db, sku: string, qty: int): Result<void, DbError> {
+  try db.sql { insert into stock (sku, qty, note) values (${sku}, ${qty}, 'new') on conflict (sku) do update set qty = excluded.qty }
+  return Ok()
+}
+
+pub fn total(db: Db): Result<int, DbError> {
+  return db.sql { select coalesce(sum(qty), 0) as n from stock }
+}

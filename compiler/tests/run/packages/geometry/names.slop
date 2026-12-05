@@ -1,0 +1,42 @@
+import base
+
+// What's in the other file needs no import, and what this file imports isn't that file's.
+pub fn origin(): Point { return Point { x: 0, y: base.twice(0) } }
+pub fn manhattan(p: Point): int { return p.x + p.y }
+pub fn repeat(times: int, action: mutable fn()) {
+  for _ in 0..times { action() }
+}
+pub fn adderOf(n: int): fn(int): int { return x => x + n }
+pub fn total(items: List<Sized>): int {
+  var sum = 0
+  for item in items { sum += item.size() }
+  return sum
+}
+pub fn tripled(n: int): int { return geometry_double(n) + n }
+
+pub opaque type Email(string)
+pub fn Email.parse(text: string): Email? {
+  if !text.contains("@") { return None }
+  return Email(text)
+}
+pub fn Email.fallback(): Email { return Email("nobody@example.com") }
+
+// What it keeps to itself can be private, and it still compares, shows and hashes as a whole.
+type Inner = { value: int }
+type Kind =
+  | Small
+  | Large(Inner)
+pub opaque type Sealed = { inner: Inner, kind: Kind, pub label: string }
+pub fn Sealed.of(n: int, label: string): Sealed {
+  return Sealed { inner: Inner { value: n }, kind: if n > 9 { .Large(Inner { value: n }) } else { .Small }, label: label }
+}
+pub fn Sealed.value(self): int { return self.inner.value }
+pub fn Sealed.relabelled(self, label: string): Sealed { return self with { label: label } }
+
+pub mutable opaque type Counter = { var count: int, pub var last: int }
+pub fn Counter.start(): Counter { return Counter { count: 0, last: 0 } }
+pub fn Counter.add(self, n: int): int {
+  self.count += n
+  self.last = n
+  return self.count
+}

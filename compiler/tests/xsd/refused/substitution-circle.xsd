@@ -1,0 +1,5 @@
+<!-- Refused: The elements a and b are each in the substitution group of the other. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="a" type="xs:string" substitutionGroup="b"/>
+  <xs:element name="b" type="xs:string" substitutionGroup="a"/>
+</xs:schema>

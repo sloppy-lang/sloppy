@@ -1,0 +1,42 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:shapes" xmlns:s="urn:example:shapes">
+  <xs:element name="shape" type="s:Shape"/>
+  <xs:complexType name="Shape">
+    <xs:sequence>
+      <xs:element name="name" type="xs:string"/>
+      <xs:element name="note" type="xs:string" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="Circle">
+    <xs:complexContent>
+      <xs:extension base="s:Shape">
+        <xs:sequence>
+          <xs:element name="radius" type="xs:decimal"/>
+        </xs:sequence>
+        <xs:attribute name="filled" type="xs:boolean"/>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="Disc">
+    <xs:complexContent>
+      <xs:extension base="s:Circle">
+        <xs:sequence>
+          <xs:element name="thickness" type="xs:decimal"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="Bare">
+    <xs:complexContent>
+      <xs:restriction base="s:Shape">
+        <xs:sequence>
+          <xs:element name="name" type="xs:string"/>
+        </xs:sequence>
+      </xs:restriction>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:complexType name="Other">
+    <xs:sequence>
+      <xs:element name="name" type="xs:string"/>
+    </xs:sequence>
+  </xs:complexType>
+</xs:schema>

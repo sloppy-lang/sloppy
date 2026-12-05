@@ -1,0 +1,16 @@
+// Handlers. This file's lines have to be the ones a panic reports.
+import std/http { App }
+
+type Shape = { name: string, size: int }
+fn Shape.toString(self): string { return "${self.name} of ${self.size}" }
+
+fn routes(): App {
+  return http.app()
+    .get("/", req => "hello from b")
+    .get("/stamp", req => "stamp was a shape: ${Shape { name: "Circle", size: 2 }}")
+    .get("/boom", req => {
+      panic("a handler panicked")
+    })
+    .get("/slice", req => "abc".slice(0, to: req.path.length + 10))
+    .get("/again", req => "still serving")
+}

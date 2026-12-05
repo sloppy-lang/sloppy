@@ -1,0 +1,455 @@
+// What tests/otel/test.sh sends to a collector, one way of using `otel` for each argument.
+import std/fetch
+import std/http
+import std/log
+import std/otel
+import std/queue
+import std/resilience
+import std/time { Duration, Now }
+import std/sql { Db, Pool }
+import std/format { Redacted }
+import std/tasks { catchPanic, Atom }
+import std/io { stdout }
+import std/program
+
+schema sqlite {
+  create table notes (id integer primary key, name text not null unique);
+}
+
+let logger = log.Logger("app")
+
+type Order: Marshal = { id: int, site: string }
+type Reading: Marshal = { label: string, value: float }
+type Login: Marshal = { user: string, password: Redacted<string> }
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+fn exporter(service: string, every: Duration = Duration.seconds(60), queue: int = 4096, maxSeries: int = 1000): otel.Telemetry {
+  return otel.exporter(service, every: every, queue: queue, maxSeries: maxSeries, attributes: [otel.attr("deployment.environment.name", "test")])
+}
+
+fn inSpan(): string {
+  let span = otel.enter(name: "entered", attrs: [otel.attr("how", "enter")])
+  defer span.end()
+  return otel.span(name: "under entered") { otel.traceparent() ?? "none" }
+}
+
+// Spans with no name, named after where they're written, and failed by the `Err` they return.
+fn charge(cents: int): Result<int> {
+  return otel.span(f: () => {
+    if cents < 0 { return Err(Error("no negative charges")) }
+    return Ok(cents)
+  })
+}
+
+fn Order.ship(self): Result<void> {
+  let span = otel.enter()
+  defer span.end()
+  return [1].map(n => otel.span(f: () => if self.id > n { Err(Error("said by Err")) } else { Ok() }))[0]
+}
+
+fn refund(): Result<void> {
+  return otel.span(f: () => {
+    otel.failed("said first")
+    return Err(Error("said by Err"))
+  })
+}
+
+fn basics() {
+  let telemetry = exporter("basics")
+  log.setup([log.console(), telemetry.logs()])
+  let placed = telemetry.counter("orders.placed", unit: "{order}", description: "How many")
+  let bound = placed.bound([otel.attr("site", "bound")])
+  let took = telemetry.histogram("orders.took", unit: "ms")
+  let fast = telemetry.histogram("orders.fast", bounds: [1.0, 2.0])
+  let depth = telemetry.gauge("orders.depth")
+  let few = telemetry.counter("few.series")
+  let never = telemetry.counter("never.counted")
+  let _ = never
+  telemetry.run(() => {
+    otel.span(name: "outer", attrs: [otel.attr("order.id", 7), otel.attr("ratio", 1.5), otel.attr("ok", true), otel.attr("order", Order { id: 7, site: "oslo" }), otel.attr("tags", ["a", "b"])], kind: .Producer) {
+      print("parent ${inSpan()}")
+      otel.note("noted", "later")
+      scope s {
+        s.spawn(() => otel.span(name: "spawned") { logger.info("from a task") })
+      }
+      log.context("requestId", "r1", () => logger.warn("site ${"oslo"} has ${3} left", cause: Error("why")))
+      otel.failed("it went wrong")
+    }
+    let caught = catchPanic(() => otel.span(name: "panics") { panic("on purpose") })
+    print("charged ${charge(5) ?? 0} ${charge(-1) ?? 0}")
+    let _ = Order { id: 7, site: "oslo" }.ship()
+    let _ = refund()
+    print("caught ${caught.isErr()}")
+    logger.info("outside any span")
+    logger.info("long ${"é".repeat(9000)}")
+    placed.add()
+    placed.add(amount: 2)
+    placed.add(amount: -5)
+    placed.add(attrs: [otel.attr("a", 1), otel.attr("b", 2)])
+    placed.add(attrs: [otel.attr("b", 2), otel.attr("a", 1)])
+    bound.add(amount: 4)
+    took.record(12.5)
+    took.record(7.0, attrs: [otel.attr("site", "oslo")])
+    fast.record(0.5)
+    fast.record(1.0)
+    fast.record(1.5)
+    fast.record(99.0)
+    depth.set(3.0)
+    depth.set(4.5)
+    depth.set(1.5, attrs: [otel.attr("site", "oslo")])
+    for n in 0..1100 { few.add(attrs: [otel.attr("n", n)]) }
+  })
+  print(debug(telemetry.stats()))
+}
+
+fn notRunning() {
+  print(otel.span(name: "nothing to send it") { "ran" })
+  let span = otel.enter(name: "nor this")
+  span.end()
+  otel.note("nowhere", 1)
+  otel.failed("nowhere")
+  print(otel.traceparent() ?? "no parent")
+}
+
+fn notNumbers() {
+  let telemetry = exporter("nan")
+  log.setup([telemetry.logs()])
+  let nan = 0.0 / 0.0
+  let inf = 1.0 / 0.0
+  let depth = telemetry.gauge("nan.gauge")
+  let took = telemetry.histogram("nan.histogram")
+  let only = telemetry.gauge("nan.only")
+  let never = telemetry.histogram("nan.never")
+  telemetry.run(() => {
+    depth.set(nan)
+    depth.set(inf)
+    took.record(nan)
+    took.record(-inf)
+    took.record(2.0)
+    depth.set(2.0)
+    only.set(nan)
+    never.record(inf)
+    otel.span(name: "nan attribute", attrs: [otel.attr("nan", nan), otel.attr("inf", inf)]) { otel.note("noted", nan) }
+    logger.info("a float that isn't one: ${nan}")
+    let inside = catchPanic(() => logger.info("in a record: ${Reading { label: "x", value: nan }}"))
+    print("in a record: ${inside.isErr()}")
+    otel.span(name: "afterwards") { print("still going") }
+  })
+  print(debug(telemetry.stats()))
+  logger.info("after it's over")
+  print("afterwards, it's lost ${telemetry.stats().dropped}")
+}
+
+fn secrets() {
+  let telemetry = otel.exporter("secrets", every: Duration.seconds(60), headers: [("X-Key", Redacted.new("the-collector-key"))], attributes: [otel.attr("resource.secret", Redacted.new("hunter2"))])
+  log.setup([telemetry.logs()])
+  let secret = Redacted.new("hunter2")
+  let login = Login { user: "ada", password: secret }
+  let counter = telemetry.counter("secret.counter")
+  let took = telemetry.histogram("secret.histogram")
+  let depth = telemetry.gauge("secret.gauge")
+  telemetry.run(() => {
+    logger.info("signing in: ${secret} ${login}")
+    log.context("who", login, () => logger.warn("in a context", cause: Error("${secret}")))
+    otel.span(name: "a span", attrs: [otel.attr("secret", secret), otel.attr("login", login), otel.attr("many", [secret])]) {
+      otel.note("noted", login)
+      otel.failed("failed: ${secret}")
+    }
+    counter.add(attrs: [otel.attr("secret", secret), otel.attr("login", login)])
+    took.record(1.0, attrs: [otel.attr("secret", secret)])
+    depth.set(1.0, attrs: [otel.attr("secret", secret)])
+  })
+}
+
+// Goes on for a while, and says how late a task that does nothing else got, and how long the end took.
+fn steady(service: string, ms: int) {
+  let telemetry = exporter(service, every: Duration.millis(100))
+  log.setup([telemetry.logs()])
+  let counted = telemetry.counter("steady.count")
+  let worst = Atom.new(0)
+  let began = Atom.new(nowMs())
+  var ended = 0
+  telemetry.run(() => {
+    scope s {
+      s.spawn(() => {
+        var last = nowMs()
+        while nowMs() - began.get() < ms {
+          sleep(Duration.millis(1))
+          let now = nowMs()
+          worst.update(w => w.max(now - last))
+          last = now
+        }
+      })
+      while nowMs() - began.get() < ms {
+        otel.span(name: "work") { logger.info("working") }
+        counted.add()
+        sleep(Duration.millis(1))
+      }
+    }
+    ended = nowMs()
+  })
+  print("late by ${worst.get()} ms at worst")
+  print("ending took ${nowMs() - ended} ms")
+  print(debug(telemetry.stats()))
+  if let Err(why) = telemetry.check() { print("check: ${why.message()}") } else { print("check: ok") }
+}
+
+// As many as it can without giving way, so that they can't go anywhere until it's over.
+fn flood(service: string, count: int) {
+  let telemetry = exporter(service, queue: 16)
+  let began = Now.instant().epochNanos
+  telemetry.run(() => {
+    for n in 0..count { otel.span(name: "flood", attrs: [otel.attr("n", n)]) {} }
+  })
+  print("each took ${(Now.instant().epochNanos - began) / count} ns")
+  print(debug(telemetry.stats()))
+}
+
+// Told to stop, and nothing else ends it.
+fn waiting() {
+  let telemetry = exporter("waiting")
+  telemetry.run(() => {
+    otel.span(name: "before stopping") {}
+    print("ready")
+    stdout.flush()
+    let _ = program.waitForStop()
+    otel.span(name: "after stopping") {}
+  })
+}
+
+fn panicking() {
+  let telemetry = exporter("panicking")
+  telemetry.run(() => {
+    otel.span(name: "before the panic") {}
+    panic("on purpose")
+  })
+}
+
+fn again() {
+  let telemetry = exporter("sent often", every: Duration.millis(50))
+  telemetry.run(() => {
+    for _ in 0..4 {
+      otel.span(name: "each time") {}
+      sleep(Duration.millis(120))
+    }
+  })
+  print(debug(telemetry.stats()))
+}
+
+type Refused: http.HttpError = { why: string }
+fn Refused.status(self): http.Status { return .Unauthorized }
+fn Refused.code(self): string { return "refused" }
+
+fn nobodyHere(): Result<string, Refused> { return Err(Refused { why: "nobody" }) }
+
+fn auth(req: http.Request): Result<string, Refused> {
+  let who = req.header("X-Who") else { return Err(Refused { why: "who's asking" }) }
+  return Ok(who)
+}
+
+type UserPath: Marshal = { id: int }
+type Made: Marshal = { name: string }
+
+fn mailDown(): Result<void, Refused> { return Err(Refused { why: "nobody" }) }
+
+fn routes(client: fetch.Client, base: string): http.Api<string> {
+  let open = http.api()
+    .health("/livez")
+    .health("/seen", traced: true)
+    .health("/unready", checks: [http.check("mail", mailDown)])
+    .get("/open", req => {
+      logger.info("in a handler")
+      return Ok(Made { name: "open" })
+    })
+    .eventStream("/events", (req, stream) => {
+      logger.info("the stream is open")
+      stream.send("one")
+      while true { sleep(Duration.seconds(1)) }
+    })
+    .eventStream("/no-events", (req, stream) => {
+      let _ = try nobodyHere()
+      return Ok()
+    })
+  return open
+    .guard(auth)
+    .get<Path = UserPath>("/users/:id", req => Ok(Made { name: "${req.ctx} ${req.path.id}" }))
+    .group("Orders", prefix: "/orders") { g => g.post<Body = Made>("/", req => Ok(http.created(req.body))) }
+    .get("/upstream", req => {
+      let res = client.get("${base}/open").expect("it's there")
+      return Ok(Made { name: "${res.status}" })
+    })
+    .get("/pieces-out", req => {
+      // A body that's made as it's sent, which is a request in steps, and has to be one span all the same. It says how long it is, as this server reads
+      // no body that comes in chunks.
+      let body = fetch.fromPieces(out => {
+        out.send("{\"name\":")
+        out.send("\"in pieces\"}")
+        return Ok()
+      }, length: Some(20))
+      let res = client.send("POST", "${base}/orders", body: body, headers: [("Content-Type", "application/json"), ("X-Who", "ada")]).expect("it's there")
+      return Ok(Made { name: "${res.status}" })
+    })
+    .get("/nobody", req => {
+      let res = client.get("http://127.0.0.1:1/here?token=hunter2")
+      return Ok(Made { name: "${res.isErr()}" })
+    })
+    .get("/socket-out", req => {
+      let said = client.webSocket<string, string, string>("${base.replace("http:", "ws:")}/socket") { socket => socket.recv() ?? "nothing" }
+      return Ok(Made { name: said.expect("it opens") })
+    })
+}
+
+fn serving(workers: int) {
+  let telemetry = exporter("server", every: Duration.seconds(1))
+  log.setup([log.console(), telemetry.logs()])
+  let boots = telemetry.counter("server.boots")
+  boots.add()
+  let server = http.bind("127.0.0.1", 0, workers: workers).expect("it binds")
+  let client = fetch.client()
+  let api = routes(client, "http://127.0.0.1:${server.port}")
+  let app = api.app.get("/boom", req => { panic("on purpose") }).get("/plain/:name", req => "hello").webSocket("/socket", (req, socket) => {
+    socket.send("hello")
+    let _ = socket.recv()
+  })
+  print("port ${server.port}")
+  stdout.flush()
+  telemetry.run(() => app.http2().serve(server))
+  print("stopped")
+}
+
+fn noRetries(e: Error): resilience.RetryPolicy {
+  let _ = e
+  return resilience.noRetries()
+}
+
+fn handleShip(fail: string): fn(Db, queue.Job, Order): Result<void, Error> {
+  return (db, job, order) => {
+    logger.info("shipping ${order.id}")
+    if order.site == fail { return Err(Error("no such site")) }
+    if order.site == "panic" { panic("on purpose") }
+    return Ok()
+  }
+}
+
+let SHIP: queue.Kind<Order> = queue.Kind { name: "ship" }
+
+fn jobs(path: string) {
+  let telemetry = exporter("jobs", queue: 16)
+  log.setup([log.console(), telemetry.logs()])
+  let db = Db.open(path).expect("it opens")
+  queue.install(db).expect("it installs")
+  let worker = queue.worker(() => Db.open(path), lease: Duration.minutes(5)).handle(SHIP, handleShip("nowhere"), retry: noRetries, crash: resilience.noRetries())
+  let now = nowMs()
+  telemetry.run(() => {
+    otel.span(name: "asking") {
+      print("asked by ${otel.traceparent() ?? "nobody"}")
+      let id = queue.enqueue(db, SHIP, Order { id: 1, site: "oslo" }, now: time.Instant.fromEpochMillis(now)).expect("it goes in").expect("it's new")
+      let row = queue.find(db, id).expect("it can be read").expect("it's there")
+      print("payload ${row.payload}")
+      let _ = queue.enqueue(db, SHIP, Order { id: 2, site: "nowhere" }, now: time.Instant.fromEpochMillis(now)).expect("it goes in")
+      let _ = queue.enqueue(db, SHIP, Order { id: 3, site: "panic" }, now: time.Instant.fromEpochMillis(now)).expect("it goes in")
+    }
+    print("ran ${worker.runDue(db, now: time.Instant.fromEpochMillis(now)).expect("it runs")}")
+
+    // Its lease runs out, someone else takes it back, and this one comes back to it too late.
+    let _ = queue.enqueue(db, SHIP, Order { id: 4, site: "oslo" }, now: time.Instant.fromEpochMillis(now)).expect("it goes in")
+    let job = worker.claim(db, now: time.Instant.fromEpochMillis(now)).expect("it claims").expect("there's one")
+    print("recovered ${worker.recover(db, now: time.Instant.fromEpochMillis(now + Duration.minutes(6).wholeMillis())).expect("it recovers")}")
+    print("then ${debug(worker.runClaimed(db, job, now: time.Instant.fromEpochMillis(now)).expect("it runs"))}")
+
+    // More than the queue holds, with nothing else to give way to, which would lose them if a worker never did.
+    for n in 0..100 {
+      let _ = queue.enqueue(db, SHIP, Order { id: 100 + n, site: "busy" }, now: time.Instant.fromEpochMillis(now)).expect("it goes in")
+      yield() // this is about what a worker does, and SQLite doesn't give way by itself
+    }
+    print("ran ${worker.runDue(db, now: time.Instant.fromEpochMillis(now + Duration.minutes(30).wholeMillis())).expect("it runs")}")
+
+    // What's due and how long it's waited, which a worker looks at with what's gone stale. What isn't due yet doesn't count.
+    let backlog = queue.worker(() => Db.open(path), queue: "backlog")
+    for n in 0..2 { let _ = queue.enqueue(db, SHIP, Order { id: 900 + n, site: "oslo" }, queue: "backlog", now: time.Instant.fromEpochMillis(now)).expect("it goes in") }
+    let _ = queue.enqueue(db, SHIP, Order { id: 902, site: "oslo" }, queue: "backlog", after: Duration.hours(1), now: time.Instant.fromEpochMillis(now)).expect("it goes in")
+    let _ = backlog.recover(db, now: time.Instant.fromEpochMillis(now + Duration.seconds(60).wholeMillis())).expect("it looks")
+
+    // And a queue that's emptied says so, or the last number it had would go on being sent.
+    let emptied = queue.worker(() => Db.open(path), queue: "emptied")
+    let only = queue.enqueue(db, SHIP, Order { id: 903, site: "oslo" }, queue: "emptied", now: time.Instant.fromEpochMillis(now)).expect("it goes in").expect("it's new")
+    let _ = emptied.recover(db, now: time.Instant.fromEpochMillis(now)).expect("it looks")
+    print("cancelled ${queue.cancel(db, only, now: time.Instant.fromEpochMillis(now)).expect("it cancels")}")
+    let _ = emptied.recover(db, now: time.Instant.fromEpochMillis(now)).expect("it looks")
+  })
+  print(debug(telemetry.stats()))
+}
+
+fn working(path: string) {
+  let telemetry = exporter("worker", every: Duration.millis(100))
+  log.setup([telemetry.logs()])
+  let db = Db.open(path).expect("it opens")
+  queue.install(db).expect("it installs")
+  for n in 0..5 { let _ = queue.enqueue(db, SHIP, Order { id: n, site: "oslo" }).expect("it goes in") }
+  telemetry.run(() => queue.worker(() => Db.open(path), poll: Duration.millis(20)).handle(SHIP, handleShip("nowhere")).run().expect("it runs"))
+}
+
+// A statement inside something, one outside anything, each way one can go, and a pool.
+fn queries(path: string) {
+  let telemetry = exporter("queries")
+  let db = Db.open(path).expect("it opens")
+  let _ = db.sql { create table notes (id integer primary key, name text not null unique) }.expect("it makes it")
+  telemetry.run(() => {
+    let _ = db.sql { select count(*) as total from notes where id > ${-1} }.expect("it counts")
+    otel.span(name: "asking") {
+      let _ = db.sql { insert into notes (name) values (${"first"}) }.expect("it goes in")
+      let twice = db.sql { insert into notes (name) values (${"first"}) }
+      print("twice ${twice.isErr()}")
+      let found = db.sql { select id, name from notes where name = ${"first"} }.expect("it reads")
+      print("found ${found?.name ?? "nothing"}")
+      let rows = db.sql { select name from notes }.stream().expect("it starts")
+      while let row = rows.next().expect("it reads") { print("row ${row}") }
+      let kept = db.transaction(() => db.sql { update notes set name = ${"second"} where id = ${1} })
+      print("kept ${kept.isOk()}")
+      let pool = Pool.new(() => Db.open(path), max: 1, waitTimeout: Duration.millis(20))
+      let held = pool.use(conn => {
+        let inside = pool.use(other => Ok(0))
+        print("waited ${inside.isErr()}")
+        return conn.sql { delete from notes where id = ${2} }
+      })
+      print("held ${held.isOk()}")
+    }
+  })
+  print(debug(telemetry.stats()))
+}
+
+// A server with TLS, which says so.
+fn servingTls(cert: string, key: string) {
+  let telemetry = exporter("tls server", every: Duration.millis(100))
+  let server = http.bind("127.0.0.1", 0, tls: Some(http.tlsFiles(cert, key))).expect("it binds")
+  print("port ${server.port}")
+  stdout.flush()
+  telemetry.run(() => http.app().get("/secure", req => "hello").serve(server))
+}
+
+fn main(args: List<string>) {
+  match args[0] {
+    "queries" => queries(args[1])
+    "tls-server" => servingTls(args[1], args[2])
+    "worker" => working(args[1])
+    "tls" => {
+      let telemetry = otel.exporter("tls", tls: Some(fetch.caFile(args[1])))
+      telemetry.run(() => otel.span(name: "over TLS") {})
+      print(debug(telemetry.stats()))
+    }
+    "basics" => basics()
+    "not-running" => notRunning()
+    "not-numbers" => notNumbers()
+    "secrets" => secrets()
+    "steady" => steady(args[1], args[2].toInt() ?? 0)
+    "flood" => flood(args[1], args[2].toInt() ?? 0)
+    "waiting" => waiting()
+    "panicking" => panicking()
+    "again" => again()
+    "server" => serving(1)
+    "workers" => serving(args[1].toInt() ?? 1)
+    "jobs" => jobs(args[1])
+    _ => panic("what's `${args[0]}`?")
+  }
+}

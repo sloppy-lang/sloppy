@@ -1,0 +1,210 @@
+// `zstd`: every level read back, pieces of every size either way, frames made elsewhere by hand, each way of being wrong, the window and the limit.
+import std/zstd
+import std/tasks { catchPanic }
+
+let HELLO = Bytes("hello")
+
+fn said(result: Result<Bytes, zstd.Failure>): string {
+  return match result {
+    Ok(data) => "${data.length} bytes"
+    Err(zstd.TooLarge { .. }) => "too large"
+    Err(e) => "${e}"
+  }
+}
+
+fn noise(count: int, seed: int): Bytes {
+  let out = MutList.empty<int>()
+  var state = seed
+  for _ in 0..count {
+    state = (state * 1103515245 + 12345) % 2147483648
+    out.push((state / 65536) % 256)
+  }
+  return Bytes.new(out.freeze())
+}
+
+fn sample(): Bytes {
+  var text = ""
+  for n in 0..6000 { text = "${text}${n * 7919 % 1000} is a number and so is ${n}\n" }
+  return Bytes.join([Bytes(text), Bytes("\0".repeat(200000)), noise(70000, 7), Bytes(text)])
+}
+
+// `packed` given `step` bytes at a time, with `window`.
+fn inPieces(packed: Bytes, step: int, window: int = 8 << 20, limit: int? = None): Result<Bytes, zstd.Failure> {
+  let d = zstd.decompressor(maxBytes: limit, window: window)
+  let parts = MutList.empty<Bytes>()
+  var at = 0
+  while at < packed.length {
+    let to = if at + step < packed.length { at + step } else { packed.length }
+    d.add(packed.slice(at, to: to))
+    at = to
+    while let out = try d.next() {
+      if out.length > 65536 { panic("a piece of ${out.length} bytes") }
+      parts.push(out)
+    }
+  }
+  if d.done() { panic("it's done before it's been told the end") }
+  d.end()
+  while let out = try d.next() { parts.push(out) }
+  if !d.done() { panic("it gave everything and isn't done") }
+  return Ok(Bytes.join(parts.freeze()))
+}
+
+// `data` through a compressor, cut at `sizes` and then the rest.
+fn made(c: zstd.Compressor, data: Bytes, sizes: List<int>): Bytes {
+  let parts = MutList.empty<Bytes>()
+  var at = 0
+  for size in sizes {
+    let to = if at + size < data.length { at + size } else { data.length }
+    parts.push(c.add(data.slice(at, to: to)))
+    at = to
+  }
+  parts.push(c.add(data.slice(at)))
+  parts.push(c.finish())
+  return Bytes.join(parts.freeze())
+}
+
+fn changed(data: Bytes, at: int, to: int): Bytes { return Bytes.join([data.slice(0, to: at), Bytes.new([to]), data.slice(at + 1)]) }
+
+test "every level reads back, and the higher ones are smaller" {
+  let data = sample().slice(0, to: 150000)
+  let made = MutList.empty<int>()
+  for level in 1..=22 {
+    let packed = zstd.compress(data, level: level)
+    assert zstd.decompress(packed, maxBytes: data.length) == Ok(data)
+    assert inPieces(packed, 9999) == Ok(data)
+    made.push(packed.length)
+  }
+  let sizes = made.freeze()
+  assert sizes[18] < sizes[0]
+  assert zstd.compress(data).length == sizes[2] // 3 by default
+  assert sizes[0] < data.length / 4
+}
+
+test "levels outside 1 to 22 panic" {
+  assert catchPanic(() => { let _ = zstd.compress(HELLO, level: 0) }).isErr()
+  assert catchPanic(() => { let _ = zstd.compress(HELLO, level: 23) }).isErr()
+  assert catchPanic(() => { let _ = zstd.compressor(level: -1) }).isErr()
+}
+
+test "what's written is read back, however it's cut" {
+  let data = sample()
+  let whole = zstd.compress(data)
+  for step in [1, 2, 9, 100, 4096, 65536, 131073, 10000000] { assert inPieces(whole, step) == Ok(data) }
+  // A frame per piece, some of them empty, and one frame with a window kept across pieces, which says no size and goes the slow way all at once.
+  let sizes = [0, 1, 70000, 0, 5, 300000]
+  let perPiece = made(zstd.compressor(), data, sizes)
+  let kept = made(zstd.compressor(window: Some(1 << 17)), data, sizes)
+  assert kept.length < perPiece.length
+  for packed in [perPiece, kept] {
+    assert zstd.decompress(packed, maxBytes: data.length) == Ok(data)
+    for step in [1, 7, 1000, 65536, 300001] { assert inPieces(packed, step) == Ok(data) }
+  }
+  // Small ones, and nothing at all, which is still a frame.
+  for size in [0, 1, 2, 3, 100, 65535, 65536, 65537, 131072, 131073] {
+    let small = data.slice(0, to: size)
+    assert zstd.decompress(zstd.compress(small), maxBytes: size) == Ok(small)
+    assert zstd.decompress(made(zstd.compressor(window: Some(1024)), small, [7]), maxBytes: size) == Ok(small)
+  }
+  let nothing = zstd.compressor().finish()
+  assert nothing.length > 0 && zstd.decompress(nothing, maxBytes: 0) == Ok(Bytes(""))
+  assert zstd.compressor(window: Some(1 << 20)).finish().length > 0
+  // Frames one after another are their contents one after another, whatever made them.
+  assert zstd.decompress(Bytes.join([zstd.compress(HELLO), kept, zstd.compress(HELLO, level: 19)]), maxBytes: 1 << 30) == Ok(Bytes.join([HELLO, data, HELLO]))
+}
+
+test "frames written out by hand" {
+  // RFC 8878: a frame with one raw block, with its size and without; a frame with an RLE block; a skippable frame, which says nothing.
+  let raw = Bytes.new([0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x05, 0x29, 0x00, 0x00, 0x68, 0x65, 0x6C, 0x6C, 0x6F])
+  assert zstd.decompress(raw, maxBytes: 5) == Ok(HELLO)
+  let unsized = Bytes.new([0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00, 0x29, 0x00, 0x00, 0x68, 0x65, 0x6C, 0x6C, 0x6F])
+  assert zstd.decompress(unsized, maxBytes: 5) == Ok(HELLO)
+  let rle = Bytes.new([0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x04, 0x23, 0x00, 0x00, 0x7A])
+  assert zstd.decompress(rle, maxBytes: 4) == Ok(Bytes("zzzz"))
+  let skipped = Bytes.new([0x50, 0x2A, 0x4D, 0x18, 0x03, 0x00, 0x00, 0x00, 1, 2, 3])
+  assert zstd.decompress(Bytes.join([skipped, raw, skipped, rle]), maxBytes: 9) == Ok(Bytes("hellozzzz"))
+  assert inPieces(Bytes.join([skipped, raw, skipped, rle]), 1) == Ok(Bytes("hellozzzz"))
+  assert said(zstd.decompress(skipped, maxBytes: 9)) == "0 bytes"
+}
+
+test "each way of being wrong" {
+  let data = sample()
+  let packed = zstd.compress(data)
+  let limit = data.length
+  assert said(zstd.decompress(Bytes(""), maxBytes: limit)) == "it's cut short"
+  assert said(inPieces(Bytes(""), 10)) == "it's cut short"
+  assert said(zstd.decompress(Bytes("not zstd at all"), maxBytes: limit)) == "it isn't zstd"
+  assert said(inPieces(Bytes("not zstd at all"), 3)) == "it isn't zstd"
+  assert said(zstd.decompress(Bytes.join([packed, Bytes("the rest")]), maxBytes: limit)) == "it isn't zstd"
+  assert said(inPieces(Bytes.join([packed, Bytes("the rest")]), 1000)) == "it isn't zstd"
+  assert said(zstd.decompress(changed(packed, packed.length - 1, packed.at(packed.length - 1) ^ 1), maxBytes: limit)) == "its checksum is wrong"
+  assert said(inPieces(changed(packed, packed.length - 2, packed.at(packed.length - 2) ^ 0x40), 500)) == "its checksum is wrong"
+  assert said(zstd.decompress(changed(packed, 4, packed.at(4) | 0x08), maxBytes: limit)) == "its frame header has flags that mean nothing" // a reserved bit
+  // A frame that needs a dictionary.
+  let wantsDictionary = Bytes.new([0x28, 0xB5, 0x2F, 0xFD, 0x21, 0x07, 0x05, 0x29, 0x00, 0x00, 0x68, 0x65, 0x6C, 0x6C, 0x6F])
+  assert said(zstd.decompress(wantsDictionary, maxBytes: 5)) == "it was made with a dictionary, which isn't read"
+  for cut in 0..200 {
+    let at = cut * (packed.length / 200)
+    assert said(zstd.decompress(packed.slice(0, to: at), maxBytes: limit)) == "it's cut short"
+    assert said(inPieces(packed.slice(0, to: at), 777)) == "it's cut short"
+  }
+  for n in 0..400 {
+    // Whatever a changed byte does, it's an answer, and the checksum means it's never the wrong data.
+    let at = n * (packed.length / 400)
+    for to in [packed.at(at) ^ 0x20, 0, 0xFF] {
+      if to == packed.at(at) { continue }
+      let other = changed(packed, at, to)
+      let whole = zstd.decompress(other, maxBytes: limit)
+      assert whole.isErr() || whole == Ok(data)
+      let streamed = inPieces(other, 4093)
+      assert streamed.isErr() || streamed == Ok(data)
+    }
+  }
+}
+
+test "a frame that needs more than its window" {
+  let data = Bytes.join([noise(300000, 5), noise(300000, 5)])
+  let packed = made(zstd.compressor(level: 1, window: Some(1 << 20)), data, [100000])
+  assert inPieces(packed, 65536, window: 1 << 20) == Ok(data)
+  assert said(inPieces(packed, 65536, window: 1 << 19)) == "a frame in it needs a window of 1048576 bytes, more than the 524288 it's allowed: `window: 1048576` takes it"
+  assert said(inPieces(packed, 65536, window: (1 << 20) - 1)) == "a frame in it needs a window of 1048576 bytes, more than the 1048575 it's allowed: `window: 1048576` takes it"
+  // All at once, it's held anyway, so the window doesn't count.
+  assert zstd.decompress(packed, maxBytes: data.length) == Ok(data)
+  // The repeat is 300000 bytes back, so a 256 KiB window can't make this, and the compressor didn't try.
+  let small = made(zstd.compressor(level: 1, window: Some(1 << 18)), data, [100000])
+  assert small.length > packed.length + 200000
+}
+
+test "the limit" {
+  // 1 GiB of zeros, in a few kilobytes: nothing reads past the limit.
+  let mib = Bytes("\0".repeat(1 << 20))
+  let c = zstd.compressor(level: 1)
+  let parts = MutList.empty<Bytes>()
+  for _ in 0..1024 { parts.push(c.add(mib)) }
+  parts.push(c.finish())
+  let bomb = Bytes.join(parts.freeze())
+  assert bomb.length < 100000
+  assert said(zstd.decompress(bomb, maxBytes: 1 << 20)) == "too large"
+  assert said(zstd.decompress(bomb, maxBytes: (1 << 30) - 1)) == "too large"
+  let one = zstd.compress(mib)
+  assert said(zstd.decompress(one, maxBytes: (1 << 20) - 1)) == "too large"
+  assert zstd.decompress(one, maxBytes: 1 << 20).map(d => d.length) == Ok(1 << 20)
+  // The same frame with no size, the slow way.
+  let unsized = made(zstd.compressor(window: Some(1 << 20)), mib, [])
+  assert said(zstd.decompress(unsized, maxBytes: (1 << 20) - 1)) == "too large"
+  assert zstd.decompress(unsized, maxBytes: 1 << 20).map(d => d.length) == Ok(1 << 20)
+  let d = zstd.decompressor(maxBytes: Some(100000))
+  d.add(bomb)
+  var given = 0
+  var stopped = false
+  while !stopped {
+    match d.next() {
+      Ok(Some(piece)) => given += piece.length
+      Ok(None) => panic("it wanted more with all of it there")
+      Err(e) => {
+        stopped = true
+        assert e is zstd.TooLarge { .. }
+      }
+    }
+  }
+  assert given <= 100000 // what was over the limit was never handed out
+}

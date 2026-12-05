@@ -1,0 +1,88 @@
+import std/tasks { Weak, Atom }
+
+// Cycles that only mutation can close, dropped, and collected while the program waits. The leak check at the end only passes if they were.
+mutable type Node = { var next: Node?, value: int }
+mutable type Link = { var prev: Link?, var next: Link?, value: int }
+mutable type Holder = { var wrapped: Wrapper? }
+type Wrapper = { holder: Holder, name: string }
+type Tree = { kids: MutList<Tree>, name: string }
+type Leaf = { kids: List<Leaf>, n: int }
+mutable type Keeper = { var leaves: Leaf }
+
+fn ring(): Node {
+  let a = Node { next: None, value: 1 }
+  let b = Node { next: Some(a), value: 2 }
+  a.next = Some(b)
+  return a
+}
+
+fn chain(n: int): Link {
+  let first = Link { prev: None, next: None, value: 0 }
+  var last = first
+  for i in 1..n {
+    let link = Link { prev: Some(last), next: None, value: i }
+    last.next = Some(link)
+    last = link
+  }
+  return first
+}
+
+fn sum(first: Link): int {
+  var total = 0
+  var at: Link? = Some(first)
+  while let link = at {
+    total += link.value
+    at = link.next
+  }
+  return total
+}
+
+fn leaves(depth: int): Leaf {
+  if depth == 0 { return Leaf { kids: [], n: 1 } }
+  return Leaf { kids: [leaves(depth - 1), leaves(depth - 1)], n: depth }
+}
+
+// Only lent: `n` is the caller's, and it waits with it, so the collector runs while this holds a pointer it doesn't count.
+fn later(n: Node): int {
+  sleep(Duration.millis(2))
+  return n.value + (n.next?.value ?? 0) + (n.next?.next?.value ?? 0)
+}
+
+// All of this is garbage once it returns, and the `Weak` says when the first cycle has gone.
+fn garbage(): (string, Weak<Node>) {
+  // DESIGN.md's example.
+  let a = ring()
+  var f: mutable fn(): int = () => 1
+  f = () => f()
+  // A doubly linked list, a closure that refers to itself through an `Atom`, a cycle through an immutable record, and one through a `MutList`.
+  let first = chain(1000)
+  let atom: Atom<fn(): int> = Atom.new(() => 0)
+  atom.set(() => atom.get()() + 1)
+  let holder = Holder { wrapped: None }
+  holder.wrapped = Some(Wrapper { holder, name: "w" })
+  let tree = Tree { kids: MutList.empty(), name: "t" }
+  tree.kids.push(tree)
+  // A large graph that can't be on a cycle, held by a mutable object that can't be either.
+  let keeper = Keeper { leaves: leaves(14) }
+  return ("${sum(first)} ${keeper.leaves.n} ${tree.kids.length} ${a.value}", Weak.new(a))
+}
+
+// Live while tasks wait with it lent: what one made, and what's reached through another's.
+fn lent(): string {
+  let live = ring()
+  let theirs: Channel<int> = Channel.bounded(1)
+  var mine = 0
+  scope s {
+    s.spawn(() => theirs.send(later(ring())))
+    mine = later(live.next ?? live)
+  }
+  return "${theirs.recv() ?? 0} ${mine} ${later(ring())}"
+}
+
+fn main() {
+  let (said, first) = garbage()
+  print(said) // expect: 499500 14 1 1
+  print(lent()) // expect: 4 5 4
+  sleep(Duration.millis(500)) // the collector wakes the scheduler for its next share, which waits 50 times as long as the last took
+  print("${first.get().isSome()}") // expect: false
+}

@@ -1,0 +1,18 @@
+// A program with all of the vector code in it, which tests/vector/test.sh builds for ARM64 to see it compiles there.
+import std/binary
+import std/gzip
+import std/http
+import std/json
+
+type Note = { text: string }
+
+fn main(args: List<string>): Result<void> {
+  let wire = json.encode(Note { text: args.join(" ") })
+  let note = json.decode<Note>(wire).ok()
+  let bytes = Bytes(wire)
+  print("${binary.crc32(bytes)} ${binary.crc32c(bytes)} ${gzip.compress(bytes).length} ${bytes.toText() != None} ${note?.text ?? ""}")
+  if args.length > 5 {
+    return http.app().get("/", req => "hello\n").listen("127.0.0.1", 0)
+  }
+  return Ok()
+}

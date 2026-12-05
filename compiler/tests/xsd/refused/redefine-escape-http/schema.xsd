@@ -1,0 +1,11 @@
+<!-- Refused: The redefine names http://example.invalid/x.xsd, which is not fetched. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:escape" xmlns:e="urn:example:escape">
+  <xs:redefine schemaLocation="http://example.invalid/x.xsd">
+    <xs:simpleType name="Leaked">
+      <xs:restriction base="e:Leaked">
+        <xs:maxLength value="3"/>
+      </xs:restriction>
+    </xs:simpleType>
+  </xs:redefine>
+  <xs:element name="root" type="e:Leaked"/>
+</xs:schema>

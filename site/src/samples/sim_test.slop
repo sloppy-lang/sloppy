@@ -1,0 +1,27 @@
+fn ask(answers: Channel<string>): string {
+  return match answers.recvWithin(Duration.seconds(30)) {
+    .Item(answer) => answer
+    .TimedOut => "gave up"
+    .Closed => "closed"
+  }
+}
+
+sim test "a slow answer is given up on" {
+  let answers: Channel<string> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.seconds(90))
+      answers.send("too late")
+    })
+    assert ask(answers) == "gave up"
+  }
+}
+
+sim test "whoever is first wins" {
+  let answers: Channel<string> = Channel.bounded(2)
+  scope s {
+    s.spawn(() => answers.send("Emma"))
+    s.spawn(() => answers.send("Dune"))
+    assert ask(answers) == "Emma"
+  }
+}

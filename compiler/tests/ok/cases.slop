@@ -1,0 +1,128 @@
+// A `cases` table, first in a test: the first row names the columns, each row under it is one case, and the rest of the test runs once for each.
+// It's the loop over a list of tuples in `tables.slop`, written as a table. A column is as wide as its cells need: `41` and `None` make an `int?`.
+type Email(string) where self.contains("@")
+
+type Shape =
+  | Dot
+  | Circle(float)
+  | Square { side: float }
+
+type Flags(u8)
+
+fn area(shape: Shape): float {
+  return match shape {
+    .Dot => 0.0
+    .Circle(r) => r * r * 3.0
+    .Square { side } => side * side
+  }
+}
+
+fn parseAge(text: string): Result<int> {
+  let age = text.toInt() else { return Err(Error("`${text}` isn't a number")) }
+  if age < 0 { return Err(Error("too young")) }
+  return Ok(age)
+}
+
+// A function can still be called `cases`, and so can a variable.
+fn cases(n: int): int {
+  let cases = n + 1
+  return cases
+}
+
+fixture seen(): MutList<string> {
+  let it: MutList<string> = MutList.empty()
+  provide it
+}
+
+test "email validity" {
+  cases {
+    input    | valid
+    "a@b.no" | true
+    "no-at"  | false
+    ""       | false
+  }
+  assert Email(input).isOk() == valid
+}
+
+test "ages" {
+  cases {
+    text: string | want: int?
+    "41"         | 41
+    "x"          | None
+    "-1"         | None
+  }
+  assert parseAge(text).ok() == want
+}
+
+// A variant's short form is one of the union an earlier row named, and a row can start with one.
+test "areas" {
+  cases {
+    // what it is, and what it covers
+    shape                 | want | big
+
+    Shape.Dot             | 0.0  | false || false
+    .Circle(1.0)          | 3    | true
+    .Square { side: 2.0 } | 4    | [1, 2].any(n => n > 1) // a closure in a cell
+
+    // a `match` in a cell has its own `|`, inside its braces
+    .Dot                  | 0    | match cases(1) { 1 | 2 => false, _ => true }
+  }
+  assert area(shape) == want
+  assert (area(shape) > 2.0) == big
+}
+
+// A `|` that isn't between two cells is in parentheses.
+test "bits" {
+  cases {
+    bits: u8 | want: u8
+    (1 | 2)  | 3
+    (4 | 0)  | 4
+  }
+  assert bits == want
+}
+
+test "one column" {
+  cases {
+    n
+    1
+    2
+    3
+  }
+  assert n > 0 && cases(n) == n + 1
+}
+
+// What a list has to be told, a header tells a column.
+test "written types" {
+  cases {
+    items: List<int> | first: int? | flags: Flags
+    []               | None        | Flags(0)
+    [7, 8]           | 7           | Flags(1)
+  }
+  assert items.first() == first
+  assert flags.value <= 1
+}
+
+// The rest of the test is a loop's body: a `defer` runs after each row, a fixture is the test's, and `continue` goes on to the next row.
+test "each row" {
+  cases {
+    word   | length
+    "a"    | 1
+    "skip" | 0
+    "abc"  | 3
+  }
+  let log = try use(seen)
+  defer log.push(word)
+  if word == "skip" { continue }
+  let age = try parseAge("${length}")
+  assert word.length == age
+  assert log.length < 3
+}
+
+// A column can have the name of something outside the test, as a loop's variable can.
+test "shadowing" {
+  cases {
+    area | parseAge
+    1    | "1"
+  }
+  assert "${area}" == parseAge
+}

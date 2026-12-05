@@ -1,0 +1,32 @@
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    year integer
+  );
+}
+
+fn dated(db: Db, after: int) {
+  return db.sql {
+    select title, year from books
+    where year is not null and year > ${after}
+    order by year
+  }
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+
+  try db.sql {
+    insert into books (title, year)
+    values ('Emma', 1815), ('Dune', 1965), ('Beowulf', null)
+  }
+
+  for row in try dated(db, 1900) {
+    print("${row.title} is ${2026 - row.year} years old")
+  }
+  return Ok()
+}

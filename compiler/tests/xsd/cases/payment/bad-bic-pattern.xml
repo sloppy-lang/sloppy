@@ -1,0 +1,39 @@
+<!-- wrong: the BIC is EXMPNO2, seven characters where a BIC has eight or eleven -->
+<Document xmlns="urn:iso:std:iso:20022:tech:xsd:pain.001.001.03">
+  <CstmrCdtTrfInitn>
+    <GrpHdr>
+      <MsgId>MSG-20260314-001</MsgId>
+      <CreDtTm>2026-03-14T09:30:47</CreDtTm>
+      <NbOfTxs>1</NbOfTxs>
+      <InitgPty>
+        <Nm>Example Trading AS</Nm>
+      </InitgPty>
+    </GrpHdr>
+    <PmtInf>
+      <PmtInfId>PMT-20260314-001</PmtInfId>
+      <PmtMtd>TRF</PmtMtd>
+      <ReqdExctnDt>2026-03-16</ReqdExctnDt>
+      <Dbtr>
+        <Nm>Example Trading AS</Nm>
+      </Dbtr>
+      <DbtrAcct>
+        <Id>
+          <IBAN>NO9386011117947</IBAN>
+        </Id>
+      </DbtrAcct>
+      <DbtrAgt>
+        <FinInstnId>
+          <BIC>EXMPNO2</BIC>
+        </FinInstnId>
+      </DbtrAgt>
+      <CdtTrfTxInf>
+        <PmtId>
+          <EndToEndId>E2E-2026-0001</EndToEndId>
+        </PmtId>
+        <Amt>
+          <InstdAmt Ccy="NOK">1250.00</InstdAmt>
+        </Amt>
+      </CdtTrfTxInf>
+    </PmtInf>
+  </CstmrCdtTrfInitn>
+</Document>

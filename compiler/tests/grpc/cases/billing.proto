@@ -1,0 +1,86 @@
+syntax = "proto3";
+
+package billing;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/wrappers.proto";
+
+// How an invoice is paid.
+enum Kind {
+  KIND_UNSET = 0;
+  CARD = 1;
+  CASH = 2;
+}
+
+// A line of an invoice.
+message Line {
+  string description = 1;
+  int64 cents = 2;
+  sint32 discount = 3;
+  repeated int32 quantities = 4;
+}
+
+// An invoice.
+message Invoice {
+  int64 id = 1;
+  string who = 2;
+  repeated Line lines = 3;
+  google.protobuf.Timestamp created_at = 4;
+  google.protobuf.Duration grace = 5;
+  google.protobuf.StringValue note = 6;
+  map<string, int64> totals = 7;
+  Kind kind = 8;
+  string saw_timeout = 9;
+  oneof payment {
+    Line card = 10;
+    string iban = 11;
+  }
+}
+
+// One asked for by id.
+message GetInvoiceRequest {
+  int64 id = 1;
+}
+
+// How the server should fail, so every way a call can is tried: `where` picks the shape.
+message FailRequest {
+  int32 status = 1;
+  string message = 2;
+  string where = 3;
+}
+
+// One that takes longer than the caller waits.
+message SlowRequest {
+  int32 ms = 1;
+}
+
+// A stream of replies to read.
+message WatchRequest {
+  int32 count = 1;
+}
+
+message WatchReply {
+  int32 n = 1;
+}
+
+message Chunk {
+  int32 n = 1;
+}
+
+message Summary {
+  int32 count = 1;
+}
+
+message Note {
+  string text = 1;
+}
+
+service BillingService {
+  rpc GetInvoice(GetInvoiceRequest) returns (Invoice);
+  rpc Fail(FailRequest) returns (Invoice);
+  rpc Slow(SlowRequest) returns (Invoice);
+  rpc Watch(WatchRequest) returns (stream WatchReply);
+  rpc Collect(stream Chunk) returns (Summary);
+  rpc Chat(stream Note) returns (stream Note);
+}

@@ -1,0 +1,91 @@
+// `with` can change a generic argument, if every field holding it is given.
+type Box<T> = { name: string, value: T, n: int }
+type Two<T> = { first: T, second: List<T>, label: string }
+type Both<A, B> = { a: A, b: B, keep: string }
+type Runs<C> = { name: string, run: fn(int): Result<C, string> }
+
+fn Box.holding<U>(self, value: U): Box<U> { return self with { value } }
+fn Runs.then<U>(self, next: fn(C): U): Runs<U> {
+  let run = self.run
+  return self with {
+    run: n => {
+      if let Err(why) = run(n) { return Err(why) }
+      return match run(n) {
+        Ok(c) => Ok(next(c))
+        Err(why) => Err(why)
+      }
+    },
+  }
+}
+
+fn main() {
+  let box = Box { name: "x", value: 1, n: 2 }
+  // Told by what's wanted.
+  let text: Box<string> = box with { value: "s" }
+  print("${text.name} ${text.value} ${text.n}")
+  // By a function's return type.
+  let other = box.holding([1.5])
+  print("${other.value}")
+  // By what's given, with nothing else to go on.
+  let found = box with { value: "found" }
+  print(found.value)
+  // Nothing changes when what's given fits what it held, and that includes what has to be made to fit.
+  let same = box with { value: 5 }
+  assert same == Box { name: "x", value: 5, n: 2 }
+  let maybe: Box<int?> = Box { name: "m", value: None, n: 0 }
+  let filled = maybe with { value: 3 }
+  print(debug(filled.value))
+  let widened: Box<int | string> = Box { name: "w", value: 1, n: 0 }
+  let stillWide = widened with { value: "s" }
+  let alsoWide: Box<int | string> = stillWide
+  print(debug(alsoWide.value))
+  // What's held in more than one field, and a list that says what `T` is for all of them.
+  let two = Two { first: 1, second: [2], label: "two" }
+  let words = two with { first: "a", second: ["b", "c"] }
+  print("${words.first} ${words.second} ${words.label}")
+  // Only one of two.
+  let both = Both { a: 1, b: "b", keep: "k" }
+  let left = both with { a: true }
+  print("${left.a} ${left.b} ${left.keep}")
+  let right = left with { b: [1] }
+  print("${right.a} ${right.b} ${right.keep}")
+  let swapped = right with { a: "a", b: 2 }
+  print("${swapped.a} ${swapped.b} ${swapped.keep}")
+  // With a closure, whose type comes from where it's going.
+  let runs = Runs { name: "r", run: n => Ok(n * 2) }
+  let shown = runs.then(n => "got ${n}")
+  print(debug(shown.run(4)))
+  print(shown.name)
+  // What's shared with the old one still lives after it goes, and the old one is still itself.
+  let shared = {
+    let inner = Box { name: "shared ${box.n}", value: "old value", n: 1 }
+    let changed = inner with { value: [inner.value] }
+    print(inner.value)
+    changed
+  }
+  print("${shared.name} ${shared.value}")
+  // On something that's only there for this.
+  print((Box { name: "temporary ${box.n}", value: 1, n: 0 } with { value: "new" }).name)
+  // In a loop, where what's old goes each time.
+  var last = Box { name: "loop", value: "a", n: 0 }
+  for i in 0..3 {
+    let asList = last with { value: ["${i}"] }
+    last = asList with { value: asList.value[0] }
+  }
+  print(last.value)
+}
+// expect: x s 2
+// expect: [1.5]
+// expect: found
+// expect: Some(3)
+// expect: "s"
+// expect: a ["b", "c"] two
+// expect: true b k
+// expect: true [1] k
+// expect: a 2 k
+// expect: Ok("got 8")
+// expect: r
+// expect: old value
+// expect: shared 2 ["old value"]
+// expect: temporary 2
+// expect: 2

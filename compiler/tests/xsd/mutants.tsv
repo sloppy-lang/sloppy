@@ -1,0 +1,98 @@
+# Bugs for tests/mutate.sh to put into `import std/xsd` one at a time, each of which tests/xsd/test.sh has to notice. See the top of that script for the command.
+a_count_with_no_upper_limit_starts_again	compiler/lib/xsd.slop	{ self.min.max(1) } else { count } }	{ 1 } else { count } }
+content_can_end_before_a_count_is_reached	compiler/lib/xsd.slop	if was.counts[level] < node.min && !node.emptyBody { return false }	if false { return false }
+a_lower_count_always_covers_a_higher	compiler/lib/xsd.slop	if count > b.counts[i] || count < self.nodes[path[i]].min { return false }	if count > b.counts[i] || (count < self.nodes[path[i]].min && false) { return false }
+a_repeat_isnt_counted	compiler/lib/xsd.slop	node.counted(had + 1)	node.counted(had)
+a_required_sibling_can_be_passed	compiler/lib/xsd.slop	if !self.nodes[sibling].nullable { return }	
+content_can_end_before_a_required_sibling	compiler/lib/xsd.slop	if !self.nodes[parent.children[k]].nullable { return false }	if !self.nodes[parent.children[k]].nullable && false { return false }
+other_takes_no_namespace	compiler/lib/xsd.slop	W_NOT => !namespace.isEmpty() && namespace != self.namespaces[0]	W_NOT => namespace != self.namespaces[0]
+an_element_matches_in_any_namespace	compiler/lib/xsd.slop	if decl.local == name.local && decl.namespace == name.namespace { return node.decl }	if decl.local == name.local { return node.decl }
+a_member_matches_in_any_namespace	compiler/lib/xsd.slop	if elements[member].local == name.local && elements[member].namespace == name.namespace { return member }	if elements[member].local == name.local { return member }
+an_attribute_matches_in_any_namespace	compiler/lib/xsd.slop	if has.attributes[at].namespace == name.namespace { use = Some(has.attributes[at]) }	if true { use = Some(has.attributes[at]) }
+a_global_element_matches_in_any_namespace	compiler/lib/xsd.slop	if self.elements[id].namespace == name.namespace { return id }	if true { return id }
+a_wildcard_set_takes_everything	compiler/lib/xsd.slop	_ => self.namespaces.contains(namespace)	_ => true
+max_length_off_by_one	compiler/lib/xsd.slop	Facet.MaxLength(n) => if size > n {	Facet.MaxLength(n) => if size > n + 1 {
+min_length_off_by_one	compiler/lib/xsd.slop	Facet.MinLength(n) => if size < n {	Facet.MinLength(n) => if size < n - 1 {
+length_only_a_least	compiler/lib/xsd.slop	Facet.Length(n) => if size != n {	Facet.Length(n) => if size < n {
+fraction_digits_off_by_one	compiler/lib/xsd.slop	if number.fraction.length > n {	if number.fraction.length > n + 1 {
+total_digits_leaves_out_the_fraction	compiler/lib/xsd.slop	let digits = number.whole.length + number.fraction.length	let digits = number.whole.length
+an_exclusive_bound_takes_the_bound	compiler/lib/xsd.slop	if upper { found < 0 || (inclusive && found == 0) }	if upper { found <= 0 }
+a_lower_bound_isnt_checked	compiler/lib/xsd.slop	else { found > 0 || (inclusive && found == 0) } } else { false }	else { true } } else { false }
+values_with_no_order_pass_a_bound	compiler/lib/xsd.slop	else { found > 0 || (inclusive && found == 0) } } else { false }	else { found > 0 || (inclusive && found == 0) } } else { true }
+a_pattern_is_never_checked	compiler/lib/xsd.slop	if !any.any(re => re.isMatch(text)) {	if !any.any(re => re.isMatch(text)) && false {
+a_pattern_matches_a_part	compiler/lib/xsd.slop	rx.out.push(")$")	rx.out.push(")")
+a_pattern_matches_an_end	compiler/lib/xsd.slop	rx.out.push("^(?:")	rx.out.push("(?:")
+an_enumeration_is_never_checked	compiler/lib/xsd.slop	if !values.any(v => same(v, checked.value)) {	if !values.any(v => same(v, checked.value)) && false {
+an_enumeration_is_compared_as_text	compiler/lib/xsd.slop	Value.Number(x) => if let Value.Number(y) = b { return Some(orderDecimals(x, y)) }	Value.Number(x) => if let Value.Number(y) = b { return if x.whole == y.whole && x.fraction.length == y.fraction.length { Some(orderDecimals(x, y)) } else { None } }
+longer_numbers_arent_larger	compiler/lib/xsd.slop	if a.whole.length != b.whole.length {	if false {
+every_february_has_29_days	compiler/lib/xsd.slop	2 => if leapYear(year) { 29 } else { 28 }	2 => 29
+a_zone_past_14_hours	compiler/lib/xsd.slop	if !self.done() || minutes > 59 || hours > 14 || (hours == 14 && minutes != 0) { return None }	if !self.done() || minutes > 59 { return None }
+a_repeated_id_passes	compiler/lib/xsd.slop	if self.ids.has(id) { self.report(	if false { self.report(
+an_idref_to_nothing_passes	compiler/lib/xsd.slop	if self.ids.has(ref.id) || self.more { continue }	if true { continue }
+any_type_can_be_an_xsi_type	compiler/lib/xsd.slop	if typeId >= 0 && !derives(schema.types, found, typeId, block) {	if false {
+block_on_a_type_is_ignored	compiler/lib/xsd.slop	if (complex.derivation & block) != 0 { return false }	
+anything_can_be_nil	compiler/lib/xsd.slop	} else if !schema.elements[frame.decl].nillable {	} else if false {
+a_required_attribute_can_be_missing	compiler/lib/xsd.slop	if required == has.required { return }	if required == has.required || true { return }
+a_fixed_value_isnt_compared	compiler/lib/xsd.slop	if !same(checked.value, must.value) {	if !same(checked.value, must.value) && false {
+an_abstract_element_can_be_there	compiler/lib/xsd.slop	if decl.abstract { self.report(	if false { self.report(
+a_blocked_substitution_is_taken	compiler/lib/xsd.slop	if (above.block & B_SUBSTITUTION) == 0 && derives(	if derives(
+strict_needs_no_declaration	compiler/lib/xsd.slop	if process == STRICT && !typed { self.report(	if false { self.report(
+skip_is_checked_anyway	compiler/lib/xsd.slop	if process == SKIP { return (-1, M_SKIP) }	
+an_all_takes_an_element_twice	compiler/lib/xsd.slop	if let hit = hits.first(), !above.seen.contains(hit[0]) {	if let hit = hits.first() {
+text_among_elements_passes	compiler/lib/xsd.slop	if frame.content == C_ELEMENTS && !frame.nil && frame.text.isEmpty() && blank(text) { return }	if frame.content == C_ELEMENTS { return }
+a_key_can_repeat	compiler/lib/xsd.slop	} else if scope.table.has(row) {	} else if false {
+a_keyref_to_nothing_passes	compiler/lib/xsd.slop	if !(table?.keys.has(row.key) ?? false) {	if !(table?.keys.has(row.key) ?? false) && false {
+a_link_out_of_the_directory_is_followed	compiler/lib/xsd.slop	if !real.startsWith(root) { return Err(	if false { return Err(
+dots_lead_above_the_top	compiler/lib/xsd.slop	let _ = parts.pop() else { return None }	let _ = parts.pop() else { continue }
+content_that_isnt_deterministic_loads	compiler/lib/xsd.slop	if let clash = model.ambiguity(elements) { return Err(	if let clash = model.ambiguity(elements), false { return Err(
+a_fixed_count_is_taken_as_any	compiler/lib/xsd.slop	if node.max < 0 || node.min < node.max || (node.emptyBody && node.max > 1) { continue }	if node.max < 0 || node.min < node.max || (node.emptyBody && node.max > 1) || true { continue }
+an_unknown_attribute_of_a_schema_is_ignored	compiler/lib/xsd.slop	if allowed.contains(name) { continue }	if true { continue }
+an_unimported_namespace_is_reached	compiler/lib/xsd.slop	if namespace != XS && namespace != doc.target && !doc.imports.contains(namespace) {	if false {
+a_redefined_document_can_be_another_namespace	compiler/lib/xsd.slop	if self.docs[redefined].target != target {	if false {
+a_document_can_redefine_itself	compiler/lib/xsd.slop	if redefined == at { return Err(	if false { return Err(
+a_redefinition_isnt_put_in_place	compiler/lib/xsd.slop	nodes.put(wanted, child)	nodes.put(wanted, old)
+a_redefinition_refers_to_itself	compiler/lib/xsd.slop	for reference in refers { self.olds.put(place(reference), moved) }	for reference in refers { self.olds.put(place(reference), wanted) }
+a_type_base_isnt_looked_up_as_the_old_one	compiler/lib/xsd.slop	if let id = self.typeIds.get(self.olds.get(place(node)) ?? key(namespace, local)) { return Ok(id) }	if let id = self.typeIds.get(key(namespace, local)) { return Ok(id) }
+a_group_can_refer_to_itself_twice	compiler/lib/xsd.slop	if refers.length > 1 { return Err(	if refers.length > 2 { return Err(
+a_group_can_refer_to_itself_counted	compiler/lib/xsd.slop	if (only.attributes.get("minOccurs") ?? "1").trim() != "1" || (only.attributes.get("maxOccurs") ?? "1").trim() != "1" {	if false {
+a_redefinition_without_a_reference_isnt_a_restriction	compiler/lib/xsd.slop	if refers.isEmpty() { (if child.tag == "group"	if false { (if child.tag == "group"
+a_definition_can_be_redefined_twice	compiler/lib/xsd.slop	if !inside.has(old.doc) {	if !inside.has(old.doc) && false {
+what_a_redefined_document_includes_isnt_in_it	compiler/lib/xsd.slop	self.parts[at].push(included)	let _ = included
+a_simple_type_redefinition_needs_no_base_of_its_own	compiler/lib/xsd.slop	if let written = base, try self.qname(child, written) == (target, name), let restriction = how {	if let written = base, try self.qname(child, written) != ("", ""), let restriction = how {
+element_names_are_compared_without_namespaces	compiler/lib/xsd.slop	if mine.local != theirs.local || mine.namespace != theirs.namespace {	if mine.local != theirs.local {
+an_element_can_become_nillable	compiler/lib/xsd.slop	if mine.nillable && !theirs.nillable {	if false {
+a_count_can_start_lower	compiler/lib/xsd.slop	if min >= least && (most < 0 || (max >= 0 && max <= most)) { return None }	if (most < 0 || (max >= 0 && max <= most)) { return None }
+an_unbounded_count_is_within_any	compiler/lib/xsd.slop	if min >= least && (most < 0 || (max >= 0 && max <= most)) { return None }	if min >= least && (most < 0 || max <= most) { return None }
+a_fixed_element_can_be_dropped	compiler/lib/xsd.slop	if let was = theirs.fixed {	if let was = theirs.fixed, false {
+an_element_can_block_less	compiler/lib/xsd.slop	if (theirs.block & ~mine.block) != 0 {	if false {
+an_element_can_add_a_key	compiler/lib/xsd.slop	if !mine.constraints.all(c => theirs.constraints.contains(c)) {	if false {
+an_element_type_is_never_compared	compiler/lib/xsd.slop	if mine.typeId != theirs.typeId && !self.narrower(mine.typeId, theirs.typeId) {	if false {
+an_element_type_can_be_extended	compiler/lib/xsd.slop	theirs == ANY_TYPE || derives(self.types, mine, theirs, B_EXTENSION)	theirs == ANY_TYPE || derives(self.types, mine, theirs, 0)
+a_wildcard_takes_an_element_from_anywhere	compiler/lib/xsd.slop	if !wildcard.takes(found.namespace) {	if !wildcard.takes(found.namespace) && false {
+a_wildcard_can_widen	compiler/lib/xsd.slop	if !wildcard.within(wide) {	if false {
+any_namespace_is_within_a_list	compiler/lib/xsd.slop	if self.mode == W_ANY { return false }	if false { return false }
+a_list_is_within_another_namespace_always	compiler/lib/xsd.slop	return self.namespaces.all(n => !n.isEmpty() && n != other.namespaces[0])	return true
+a_wildcard_can_check_less	compiler/lib/xsd.slop	if wildcard.process > wide.process {	if false {
+a_group_for_a_wildcard_isnt_counted	compiler/lib/xsd.slop	let (low, high) = mine.total()	let (low, high) = (least, most)
+a_sequence_for_a_choice_counts_once	compiler/lib/xsd.slop	let (low, high) = (product(min, n), if n == 0 { 0 } else if max < 0 { -1 } else { product(max, n) })	let (low, high) = (min, max)
+a_mapping_can_pass_over_what_is_required	compiler/lib/xsd.slop	if !empty[k] { break }	if false { break }
+what_is_left_of_the_base_can_be_required	compiler/lib/xsd.slop	if !theirs[k].emptiable() {	if false {
+a_choice_can_be_reordered	compiler/lib/xsd.slop	{ return Some("${self.shown(child)} is in a different place in the base's `choice`, and a restriction keeps its order") }	{ return None }
+an_all_takes_any_part_for_any	compiler/lib/xsd.slop	if !rows[at][k] || seen[k] { continue }	if seen[k] { continue }
+an_all_can_lose_what_it_requires	compiler/lib/xsd.slop	if option.emptiable() { continue }	if true { continue }
+a_sequence_in_a_sequence_stays_apart	compiler/lib/xsd.slop	if parent == kind && kind != N_ALL { return kept.freeze() }	if false { return kept.freeze() }
+a_group_of_one_stays_a_group	compiler/lib/xsd.slop	if kept.length == 1 { return pointless(kept[0], parent) }	if false { return pointless(kept[0], parent) }
+a_substitution_group_head_is_only_itself	compiler/lib/xsd.slop	if members.isEmpty() { return particle }	if true { return particle }
+an_attribute_type_is_never_compared	compiler/lib/xsd.slop	if use.typeId != before.typeId && !derives(self.types, use.typeId, before.typeId, 0) {	if false {
+a_fixed_attribute_can_change	compiler/lib/xsd.slop	if let was = before.fixed {	if let was = before.fixed, false {
+an_any_attribute_needs_none_in_the_base	compiler/lib/xsd.slop	let theirs = wide else { return Some("it has an `anyAttribute`, and the base has none") }	let theirs = wide ?? mine
+an_any_attribute_can_widen	compiler/lib/xsd.slop	if !mine.within(theirs) {	if false {
+an_any_attribute_can_check_less	compiler/lib/xsd.slop	if mine.process > theirs.process {	if false {
+text_of_any_type_restricts_text	compiler/lib/xsd.slop	if !derives(self.types, ownText, baseText, 0) {	if false {
+mixed_restricts_element_only	compiler/lib/xsd.slop	if mine.content == C_MIXED && theirs.content != C_MIXED {	if false {
+elements_restrict_no_content	compiler/lib/xsd.slop	let wide = self.prepared(theirs) else { return Some("the base has no elements, and this has ${self.shown(narrowed)}") }	let wide = self.prepared(theirs) ?? narrowed
+no_content_restricts_required_elements	compiler/lib/xsd.slop	if let base = theirs, !base.emptiable() {	if let base = theirs, base.emptiable() && false {
+a_sequence_needs_nothing	compiler/lib/xsd.slop	least = if kind == N_CHOICE { least.min(low) } else { (least + low).min(MANY) }	least = if kind == N_CHOICE { least.min(low) } else { 0 }
+restrictions_arent_checked	compiler/lib/xsd.slop	if complex.derivation != B_RESTRICTION || complex.base == ANY_TYPE { continue }	if true { continue }
+types_written_inside_are_never_compared	compiler/lib/xsd.slop	if !self.named.has(mine.typeId) && !self.named.has(theirs.typeId) {	if false {
+a_looser_facet_written_inside_is_taken	compiler/lib/xsd.slop	Facet.MaxLength(n) => if let Facet.MaxLength(m) = own { m <= n }	Facet.MaxLength(n) => if let Facet.MaxLength(m) = own { m <= n || true }

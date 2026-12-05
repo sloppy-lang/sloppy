@@ -1,0 +1,4 @@
+<!-- wrong: duration: a sign on the months -->
+<root>
+  <duration>P1Y-2M</duration>
+</root>

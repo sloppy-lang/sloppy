@@ -1,0 +1,5 @@
+// A program that asks for `ascii:` only. A release build carries none of sl_unicode.c: the parameter is a constant at the call, and the C compiler
+// takes the branch that would reach it out, as the one emitted C file holds the runtime and the program together.
+fn main() {
+  print("${"  Straße  ".upper(ascii: true).trim(ascii: true)}")
+}

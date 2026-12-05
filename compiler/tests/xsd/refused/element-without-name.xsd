@@ -1,0 +1,4 @@
+<!-- Refused: A global xs:element has no name. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element type="xs:string"/>
+</xs:schema>

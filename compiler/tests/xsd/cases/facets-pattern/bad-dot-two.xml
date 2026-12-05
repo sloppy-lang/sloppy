@@ -1,0 +1,4 @@
+<!-- wrong: dot: two characters between a and c -->
+<root>
+  <dot>abbc</dot>
+</root>

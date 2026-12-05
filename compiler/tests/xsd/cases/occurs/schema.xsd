@@ -1,0 +1,52 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <!-- A sequence group that occurs two to five times. -->
+  <xs:element name="pairs">
+    <xs:complexType>
+      <xs:sequence minOccurs="2" maxOccurs="5">
+        <xs:element name="key" type="xs:string"/>
+        <xs:element name="value" type="xs:string"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <!-- An unbounded choice of unbounded elements. -->
+  <xs:element name="stream">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element name="a" maxOccurs="unbounded"/>
+        <xs:element name="b" maxOccurs="unbounded"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+  <!-- An optional group between two required elements. -->
+  <xs:element name="maybe">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="first"/>
+        <xs:sequence minOccurs="0">
+          <xs:element name="x"/>
+          <xs:element name="y"/>
+        </xs:sequence>
+        <xs:element name="last"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <!-- A particle that can occur zero times at most. -->
+  <xs:element name="never">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a"/>
+        <xs:element name="b" minOccurs="0" maxOccurs="0"/>
+        <xs:element name="c"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <!-- An element that occurs two to four times. -->
+  <xs:element name="items">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="item" minOccurs="2" maxOccurs="4"/>
+        <xs:element name="end" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

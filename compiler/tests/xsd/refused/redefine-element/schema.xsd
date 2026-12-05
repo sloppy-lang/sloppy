@@ -1,0 +1,6 @@
+<!-- Refused: A redefine has an element in it, and only types, groups and attribute groups can be redefined. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:redefine" xmlns:r="urn:example:redefine">
+  <xs:redefine schemaLocation="base.xsd">
+    <xs:element name="party" type="xs:string"/>
+  </xs:redefine>
+</xs:schema>

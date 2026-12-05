@@ -1,0 +1,19 @@
+<!-- What each built-in date and time type takes as written.
+     The root takes any of its children, any number of times, in any order: each child is one type under test. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element name="date" type="xs:date"/>
+        <xs:element name="time" type="xs:time"/>
+        <xs:element name="date-time" type="xs:dateTime"/>
+        <xs:element name="duration" type="xs:duration"/>
+        <xs:element name="year" type="xs:gYear"/>
+        <xs:element name="year-month" type="xs:gYearMonth"/>
+        <xs:element name="month" type="xs:gMonth"/>
+        <xs:element name="month-day" type="xs:gMonthDay"/>
+        <xs:element name="day" type="xs:gDay"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

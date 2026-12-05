@@ -1,0 +1,2 @@
+<!-- wrong: PlainNotes holds only text -->
+<plain>text <b>bold</b></plain>

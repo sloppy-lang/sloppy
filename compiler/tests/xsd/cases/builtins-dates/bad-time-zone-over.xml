@@ -1,0 +1,4 @@
+<!-- wrong: time: the time zone +14:30, beyond the +14:00 allowed -->
+<root>
+  <time>12:00:00+14:30</time>
+</root>

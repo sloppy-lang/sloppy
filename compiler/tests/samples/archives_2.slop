@@ -1,0 +1,10 @@
+import std/archive
+import std/tar
+
+fn main(): Result<void, archive.Failure> {
+  let backup = try tar.open("backup.tar.gz")
+  while let entry = try backup.next() {
+    if entry.name.endsWith(".json") { print("${entry.name}: ${(try backup.bytes()).length} bytes") }
+  }
+  return Ok()
+}

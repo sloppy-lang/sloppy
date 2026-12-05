@@ -1,0 +1,16 @@
+// An alias is another name for its type, so a method or a constant goes on the type, by its own name.
+type Shape =
+  | Dot
+  | Circle(float)
+type Box<T> = { v: T }
+
+alias S = Shape
+alias IntBox = Box<int>
+alias Handler = fn(int): string
+
+fn S.area(self): float { return 0.0 } // error `S`: `S` is another name for `Shape`, so what's declared on it goes on `Shape`
+fn IntBox.twice(self): int { return self.v * 2 } // error: `IntBox` is another name for `Box<int>`, so what's declared on it goes on `Box`
+fn Handler.run(self): string { return "" } // error: `Handler` is another name for `fn(int): string`, which can't have a method of its own
+let S.UNIT = 1.0 // error `S`: Write `let Shape.UNIT`.
+
+fn main() {}

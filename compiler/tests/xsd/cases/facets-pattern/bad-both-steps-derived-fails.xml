@@ -1,0 +1,4 @@
+<!-- wrong: both-steps: two letters: it matches the pattern of the base type and not the pattern of the derived one -->
+<root>
+  <both-steps>ab</both-steps>
+</root>

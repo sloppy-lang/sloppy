@@ -1,0 +1,19 @@
+import std/sql { Db, DbError }
+
+// A `set ${patch}` in a generic function, given a `P` that's only known when the function is made for a type: what that type can't be is
+// said at the query, as it is for a change whose type is written.
+schema sqlite {
+  create table users (id integer primary key, name text not null, plan text not null, days integer);
+}
+type User = { id: int, name: string, plan: string, days: int?, shoe: int }
+type UpdateShoe = changes User { name, shoe }
+type UpdateName = changes User { name }
+fn save<P>(db: Db, patch: P) { return db.sql { update users set ${patch} where id = 1 } } // error: a `set` takes a change whole, and this is `int`
+fn shoe<P>(db: Db, patch: P) { return db.sql { update users set ${patch} where id = 1 } } // error: `UpdateShoe` can set `shoe`, and `users` has no column for it
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  let _ = try save(db, 5)
+  let _ = try save(db, UpdateName {})
+  let _ = try shoe(db, UpdateShoe {})
+  return Ok()
+}

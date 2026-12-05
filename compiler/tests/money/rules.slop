@@ -1,0 +1,46 @@
+// Money's rules in queries, on SQLite: the queries of tests/sql/money_rules.slop, which runs them on PostgreSQL, where SQLite has them. A total for
+// each currency is a `Money`, and `decimal(x)` makes an amount a number, as `x::numeric` does there.
+import std/money { Money, Currency }
+import std/sql { Db }
+
+schema sqlite {
+  create table mr_orders (id integer primary key, total_amount text(19, 4) collate decimal not null, total_currency text not null);
+  create index mr_orders_total on mr_orders (total_currency, total_amount);
+  create table mr_rates (currency text primary key, rate text collate decimal not null);
+}
+
+column mr_orders.total: Money
+
+fn m(text: string): Money { return Money.parse(text).expect("an amount") }
+
+fn opened(): Db {
+  let db = Db.open(":memory:").expect("open")
+  db.migrate().expect("migrate")
+  for i, total in [m("12.50 NOK"), m("300 JPY"), m("7.25 NOK"), m("19.99 USD"), m("0.50 USD"), m("1200 JPY")] {
+    let _ = db.sql { insert into mr_orders (id, total_amount, total_currency) values (${i}, ${total}) }.expect("insert")
+  }
+  let _ = db.sql { insert into mr_rates (currency, rate) values ('NOK', '1'), ('JPY', '0.0712'), ('USD', '10.85') }.expect("rates")
+  return db
+}
+
+test "a total for each currency is a Money, and so are min and max" {
+  let db = opened()
+  let totals = db.sql { select total_currency, sum(total_amount) as total_amount from mr_orders group by total_currency order by total_currency }.expect("totals")
+  assert totals == [m("1500 JPY"), m("19.75 NOK"), m("20.49 USD")]
+  let most = db.sql { select total_currency, max(total_amount) as total_amount, count(*) as n from mr_orders group by total_currency order by total_currency }.expect("most")
+  assert most.map(r => "${r.total} of ${r.n}") == ["1200 JPY of 2", "12.50 NOK of 2", "19.99 USD of 2"]
+  let least = db.sql { select min(total_amount) as total_amount, total_currency from mr_orders group by total_currency order by total_currency }.expect("least")
+  assert least == [m("300 JPY"), m("7.25 NOK"), m("0.50 USD")]
+  let plain = db.sql { select total_currency, sum(total_amount) as total from mr_orders group by total_currency order by total_currency }.expect("plain")
+  assert plain.map(p => "${p.totalCurrency} ${p.total}") == ["JPY 1500", "NOK 19.75", "USD 20.49"]
+}
+
+test "one currency's, and a number across them" {
+  let db = opened()
+  assert "${db.sql { select sum(total_amount) as total from mr_orders where total_currency = ${Currency.NOK} }.expect("nok") ?? 0}" == "19.75"
+  assert "${db.sql { select sum(decimal(total_amount)) as n from mr_orders }.expect("mixed") ?? 0}" == "1540.24"
+  let converted = db.sql { select sum(decimal_mul(decimal(o.total_amount), r.rate)) as nok from mr_orders o join mr_rates r on r.currency = o.total_currency }.expect("converted")
+  assert "${converted ?? 0}" == "348.8665"
+  assert db.sql { select id from mr_orders order by total_currency, total_amount desc }.expect("ordered") == [5, 1, 0, 2, 3, 4]
+  assert db.sql { select id from mr_orders where total_currency = ${Currency.USD} and total_amount > 1 }.expect("over") == [3]
+}

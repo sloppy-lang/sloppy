@@ -1,0 +1,17 @@
+<!-- wrong: the first price has five decimals where the payload schema allows four -->
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/">
+  <SOAP-ENV:Body>
+    <GetQuoteResponse xmlns="urn:example:stockquote">
+      <quote>
+        <symbol>ABC</symbol>
+        <price>101.25001</price>
+        <time>2026-03-14T09:30:00Z</time>
+      </quote>
+      <quote>
+        <symbol>XYZ</symbol>
+        <price>0.0375</price>
+        <time>2026-03-14T09:30:00.250+01:00</time>
+      </quote>
+    </GetQuoteResponse>
+  </SOAP-ENV:Body>
+</SOAP-ENV:Envelope>

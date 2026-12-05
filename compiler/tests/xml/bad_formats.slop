@@ -1,0 +1,32 @@
+// Formats that can't be, each of which has to stop the build with its own words at its own line: a pattern with a mistake in it, one for a type that has
+// no pattern, one asking for what the field's type hasn't got, and one a value can't be read back from. tests/xml/shape.sh checks what `sloppy check`
+// says of this.
+import std/xml
+import std/time { Instant, PlainDate, PlainDateTime, ZonedDateTime }
+import std/collections { Map }
+type Invoice = {
+  issued: PlainDate,
+  due: PlainDate?,
+  paid: List<Instant>,
+  at: PlainDateTime,
+  zoned: ZonedDateTime,
+  number: int,
+  note: string?,
+  tags: Map<string, PlainDate>,
+}
+
+let invoice = xml.shape<Invoice>(at: [
+  xml.field(@.issued, "issued", format: "dd.MM.yyyy Q"),
+  xml.field(@.due, "due", format: "yyyy-MM-dd XXX"),
+  xml.field(@.paid, "paid", format: "yyyy-MM-dd HH:mm"),
+  xml.field(@.at, "at", format: "d MMMMM yyyy HH:mm"),
+  xml.field(@.zoned, "zoned", format: "yyyy-MM-dd HH:mmXXX"),
+  xml.field(@.number, "number", format: "0.00"),
+  xml.field(@.note, "note", format: "dd.MM.yyyy"),
+  xml.field(@.tags, "tags", format: "dd.MM.yyyy"),
+])
+
+fn main() {
+  let local = xml.shape<Invoice>(at: [xml.field(@.issued, "issued", format: "hh:mm dd.MM.yyyy")])
+  print("${invoice.decode("<Invoice/>").isOk()} ${local.decode("<Invoice/>").isOk()}")
+}

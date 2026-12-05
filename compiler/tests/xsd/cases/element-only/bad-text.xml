@@ -1,0 +1,6 @@
+<!-- wrong: there is text between the items -->
+<list>
+  <item>a</item>
+  and
+  <item>b</item>
+</list>

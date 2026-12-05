@@ -1,0 +1,15 @@
+// What `build.files` takes in is read when the program is built, so the directory has to be there and be written out, and the call has to be all of a
+// top-level `let`.
+import std/build
+
+let missing = build.files("no_such_dir") // error: `no_such_dir` isn't there, so `missing` can't be made
+let notYet = build.files("no_such_dir", optional: true)
+let DIR = "err"
+let named = build.files(DIR) // error: the directory `build.files` takes in has to be written out
+let file = build.files("build_files.slop") // error: `build_files.slop` is a file, and `build.files` takes in a directory
+let wrong = build.files("../http_static/built", quietly: true) // error: `build.files` has no parameter called `quietly`
+
+fn main() {
+  let inside = build.files("../http_static/built") // error: `build.files` has to be all of a top-level `let`
+  print("${missing.names().length} ${notYet.names().length} ${named.names().length} ${file.names().length} ${wrong.names().length} ${inside.names().length}")
+}

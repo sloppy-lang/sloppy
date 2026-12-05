@@ -1,0 +1,33 @@
+import std/collections { Map, Set }
+
+fn main() {
+  let shelf = ["Emma", "Dune", "Beowulf"]
+  print("${shelf[0]}, ${shelf.get(7) ?? "nothing"}, ${shelf.contains("Dune")}, ${shelf.length}")
+
+  let years = Map.empty<string, int>().put("Emma", 1815).put("Dune", 1965)
+  print("${years.get("Emma") ?? 0}, ${years.has("Beowulf")}, ${years}")
+
+  let lent = Set.empty<string>().add("Dune").add("Dune")
+  print("${lent.has("Dune")}, ${lent.length}")
+
+  let pair = ("Emma", 1815)
+  let (title, year) = pair
+  print("${pair[0]}, ${pair[1]}, ${title}, ${year}, ${pair}")
+
+  for i, book in shelf {
+    print("${i + 1}. ${book}")
+  }
+  for entry in years.entries() {
+    print("${entry.key} is from ${entry.value}")
+  }
+  for n in 1..=3 {
+    print("${n * n}")
+  }
+
+  var left = shelf.length
+  while left > 0 {
+    print("${left} left to shelve")
+    left -= 1
+  }
+  print("${(0..5).length}")
+}

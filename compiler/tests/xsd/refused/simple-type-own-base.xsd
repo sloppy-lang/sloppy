@@ -1,0 +1,9 @@
+<!-- Refused: The simple type Code is a restriction of itself. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Code">
+    <xs:restriction base="Code">
+      <xs:maxLength value="3"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root" type="Code"/>
+</xs:schema>

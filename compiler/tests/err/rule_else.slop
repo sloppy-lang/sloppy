@@ -1,0 +1,17 @@
+// A value written out that breaks a rule with an `else` is told the author's text, as it would be when the program runs, and the rule is the help.
+import std/decimal { Decimal }
+
+type Age(int) where self >= 0 else "an age can't be negative"
+type Price(Decimal) where self.scale <= 2 else Invalid("too_precise", "a price has at most two places")
+type Span = { from: int, to: int } where self.to >= self.from else "a span can't end before it starts"
+type Plain(int) where self >= 0
+
+let OLDEST = Age(-1) // error: this isn't a valid `Age`: an age can't be negative
+
+fn main() {
+  let a = Age(-3) // error: this isn't a valid `Age`: an age can't be negative
+  let b = Price(1.234) // error: this isn't a valid `Price`: a price has at most two places
+  let c = Span { from: 3, to: 1 } // error: this isn't a valid `Span`: a span can't end before it starts
+  let d = Plain(-1) // error: this isn't a valid `Plain`, which has to satisfy `self >= 0`
+  print("${a.value} ${b.value} ${c.to} ${d.value} ${OLDEST.value}")
+}

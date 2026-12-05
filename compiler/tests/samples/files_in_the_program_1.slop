@@ -1,0 +1,12 @@
+import std/build
+import std/http
+
+let page = build.files("web/dist", optional: true)
+
+fn main(): Result<void> {
+  let index = page.text("index.html") ?? "<p>The page isn't built yet.</p>"
+  return http.app()
+    .get("/", _ => http.rawHtml(index))
+    .static("/assets", page.under("assets"), immutable: ["/assets"])
+    .listen("127.0.0.1", 8080)
+}

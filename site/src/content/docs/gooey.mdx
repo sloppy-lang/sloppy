@@ -1,0 +1,123 @@
+---
+title: Gooey
+group: Libraries
+order: 8
+---
+
+`import std/gooey` is the desktop UI library the other examples are made with: a bar, a launcher, a file browser, a database client. It needs a real window, so nothing here runs in the page. These are pictures.
+
+```slop fragment
+import std/gooey.*
+
+mutable type Counter = { var count: int }
+
+component CounterView(c: Counter) {
+  Window("counter", width: 260, height: 112) {
+    Box(direction: .Column, gap: 10, padLeft: 16, padTop: 16) {
+      Text("Clicked ${c.count} times")
+      if Button("Add one") { c.count += 1 }
+    }
+  }
+}
+
+fn main() {
+  let c = Counter { count: 0 }
+  runSurfaces(() => CounterView(c))
+}
+```
+
+![A small dark window that says Clicked 2 times, over a button that says Add one](../../samples/gooey/counter.png)
+
+`import std/gooey.*` makes every public name in it bare, so it's `Window` and not `gooey.Window`.
+
+A `component` declares what's on screen. Every frame it runs again from the top, and Gooey lays out and draws what it declared. Nothing is kept between frames, so the count lives in a `mutable type` that's passed in. A frame is only made when something happens, such as a click, a key or a task waking it, or while something moves. The program sleeps in between.
+
+`if Button("Add one")` declares the button, and is true in the frame that receives the click. Part of that frame was declared before the count changed, so another frame follows straight after, and that one shows the new count.
+
+<Figure id="gooey-frame" />
+
+`runSurfaces` runs the view until something asks it to stop. A component can only be called from another component or from a closure passed to something like `runSurfaces`.
+
+A `Button` whose result is ignored would lose the click, so it's an error:
+
+```slop fails "ignoring it would ignore what the user did"
+import std/gooey.*
+
+component Toolbar() {
+  Window("toolbar", width: 200, height: 60) {
+    Button("Save")
+  }
+}
+
+fn main() {
+  runSurfaces(() => Toolbar())
+}
+```
+
+## Limits
+
+- On a Mac, a `Surface` stops with a message, and only `Window` works. `run()` makes a `Surface`, so a Mac program uses `runSurfaces` with a `Window`.
+- When a character isn't in Gooey's fonts, it asks `fc-match` for one that has it. Without fontconfig or such a font, the character shows as a box. A Mac has no `fc-match`, so non-Latin text and emoji show blank there.
+- Emoji joined with zero-width joiners show as separate pictures, and skin tones are dropped.
+- On Linux, `openFile`, `saveFile` and `openFolder` need a desktop portal or zenity. Without one, `failure()` says why.
+- On a compositor without `xdg-decoration`, such as GNOME, a `Window` has no title bar.
+- A surface can hold up to 32,768 boxes and pieces of text in a frame. Past that it draws blank and says why once.
+- Gooey and tasks share one thread. A task that never waits holds up drawing, so slow file work, such as listing a large folder, goes in a task that sends the frame what it found.
+- A `bus.call` made in a frame holds that frame until the answer comes. A call that may be slow belongs in a task of its own.
+
+## Replays and settings
+
+`GOOEY_REPLAY=FILE` runs a program with no display, from a file of input lines, as [`gooey`](/library/gooey) describes. A replay file can also have:
+
+- `@name` in front, to aim a line at one surface;
+- `click "label"`, with a role first if two share a name, as `click menuitem "Copy"`;
+- `rightclick`, `middleclick`, `backclick` and `forwardclick`;
+- `resize w h`, `scale n`, `close`, `hide`, `show`, `down` and `up`;
+- `hold Shift` or `hold none`;
+- `expect a,b`, for the surfaces that exist;
+- `snapshot name` and `tree name`;
+- `outputs a,b`, `settle`, `wait 300ms`, `advance 14s`, `motion` and `await n`.
+
+A `type` line takes at most 127 bytes.
+
+| Variable | What it does |
+|---|---|
+| `GOOEY_SNAPSHOT_DIR` | where a replay's `snapshot` lines save pictures |
+| `GOOEY_HEADLESS_SCALE`, `GOOEY_HEADLESS_OUTPUTS` | the starting scale and outputs of a run with no display |
+| `GOOEY_NO_EXCLUSIVE` | keeps windows from moving, and leaves input on |
+| `GOOEY_CHECK_FIT` | says on stderr when something drawn goes past its surface's edge |
+| `GOOEY_REPORT` | prints frame times and commit counts |
+| `GOOEY_FRAME_LOG=path` | writes a line for each frame that had input, changed the picture or took over 4 ms, with latency, cost and missed refreshes, then a summary |
+| `GOOEY_MOTION=hz,seconds` | sweeps a fake pointer over the first surface, prints a `GOOEY motion:` line and quits |
+| `SDL_VIDEODRIVER` | picks the driver for windows |
+| `GOOEY_SDL_SURFACE=1` | draws a window through SDL's own surface instead of shared memory, which uses far more memory |
+
+A program started with `GOOEY_CLICK_THROUGH` or `GOOEY_NO_KEYBOARD` set refuses to run, and says to use `GOOEY_INERT`.
+
+## What's been made with it
+
+Each is in the apps repository. Each picture is a snapshot from its own tests, drawn with no display.
+
+### dbui
+
+A PostgreSQL client.
+
+![dbui, with a query above a grid of its rows](../../figures/apps/dbui.png)
+
+### files
+
+A file browser.
+
+![files, with a list of folders and files](../../figures/apps/files.png)
+
+### splat
+
+A launcher.
+
+![splat, with a calculation and the applications that match](../../figures/apps/splat.png)
+
+### goobar
+
+A bar. This is its popup for the system.
+
+![goobar's popup, with processor and memory use, load, disk and uptime](../../figures/apps/goobar.png)

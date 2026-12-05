@@ -1,0 +1,6 @@
+# For tests/mutate.sh, with tests/sql/session.slop against a PostgreSQL, as test_sql.sh runs it with DATABASE_URL set: the store's own statements, which tests/session can't reach.
+in PostgreSQL, changes don't take turns	compiler/lib/session_postgres.slop	from session_row where key = ${key} for update }	from session_row where key = ${key} }
+in PostgreSQL, sweeping takes the live ones	compiler/lib/session_postgres.slop	delete from session_row where idle_expires <= ${now.epochMillis()}	delete from session_row where idle_expires >= ${now.epochMillis()}
+in PostgreSQL, a user's sessions are found by the external key	compiler/lib/session_postgres.slop	delete from session_row where subject = ${user}	delete from session_row where external = ${user}
+in PostgreSQL, a change keeps nothing	compiler/lib/session_postgres.slop	expires = ${row.expires.epochMillis()} where key = ${key} }	expires = ${row.expires.epochMillis()} where key = ${key} and key is null }
+in PostgreSQL, ending a session leaves it	compiler/lib/session_postgres.slop	delete from session_row where key = ${key} returning key,	delete from session_row where key = ${key} and key is null returning key,

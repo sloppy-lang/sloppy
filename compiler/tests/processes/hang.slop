@@ -1,0 +1,16 @@
+import std/env
+
+// A program stuck in a loop, for `sloppy run`. test.sh says the rest through the environment.
+link "support.c"
+
+extern "support.h" {
+  fn proc_hang()
+  fn proc_die_of_a_signal()
+}
+
+fn main(args: List<string>) {
+  if args.get(0) == Some("exit-3") { exit(3) }
+  if args.get(0) == Some("abort") { proc_die_of_a_signal() }
+  if args.get(0) == Some("sloppy") { print(env.get("SLOPPY") ?? "") }
+  if args.length == 0 { proc_hang() }
+}

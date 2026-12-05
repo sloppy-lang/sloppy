@@ -1,0 +1,24 @@
+interface Shape {
+  fn area(self): float
+  fn name(self): string
+}
+
+type Circle: Shape = { radius: float }
+type Square: Shape = { side: float }
+
+fn Circle.area(self) { return 3.14159 * self.radius * self.radius }
+fn Circle.name(self) { return "circle" }
+
+fn Square.area(self) { return self.side * self.side }
+fn Square.name(self) { return "square" }
+
+fn describe(shape: Shape): string {
+  return "a ${shape.name()} of ${shape.area()}"
+}
+
+fn main() {
+  let shapes: List<Shape> = [Circle { radius: 1.0 }, Square { side: 2.0 }]
+  for shape in shapes {
+    print(describe(shape))
+  }
+}

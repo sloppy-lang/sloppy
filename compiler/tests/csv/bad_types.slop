@@ -1,0 +1,16 @@
+// Types that can't be rows, each of which has to stop the build at the program's call, in the library's own words. tests/csv/test.sh checks what
+// `sloppy check` says of this.
+import std/csv
+
+type Tagged = { name: string, tags: List<string> }
+type Plan = | Free | Team
+type Fine = { name: string, age: int }
+
+fn main() {
+  print(csv.encode([Tagged { name: "a", tags: [] }]))
+  print(debug(csv.decode<(int, int)>("a,b\n1,2\n")))
+  let lists = csv.decoder<List<string>>()
+  let plans = csv.encoder<Plan>()
+  print(csv.encode([Fine { name: "a", age: 1 }]))
+  print("${lists.finish().isOk()} ${plans.header()}")
+}

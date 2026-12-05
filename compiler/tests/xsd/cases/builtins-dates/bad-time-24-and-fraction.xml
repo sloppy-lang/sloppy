@@ -1,0 +1,4 @@
+<!-- wrong: time: a fraction of a second past 24:00:00 -->
+<root>
+  <time>24:00:00.1</time>
+</root>

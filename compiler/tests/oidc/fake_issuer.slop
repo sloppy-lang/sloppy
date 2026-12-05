@@ -1,0 +1,80 @@
+// Stands in for an issuer in test_oidc.sh, to hand the example the ID tokens a real one never would. The authorization code says which: `KIND.NONCE`. Each is signed with the fixed key its JWKS
+// endpoint has, unless what's being tried is signing it some other way.
+import std/http
+import std/time { Now }
+import std/env
+import std/fs
+import std/tasks { Atom }
+import std/io { stderr }
+
+link "../jwt/sign.c"
+link "pkg:libcrypto"
+extern "../jwt/sign.h" {
+  fn jwt_test_sign(alg: string, pem: string, input: string): string
+}
+
+let RSA = "tests/jwt/keys/rsa.pem"
+let ATTACKER = "tests/jwt/keys/attacker.pem"
+let PUBLIC = "tests/jwt/keys/rsa_public.pem"
+
+fn claims(kind: string, nonce: string, issuer: string): string {
+  let now = Now.instant().epochSeconds()
+  let iss = if kind == "iss" { "http://127.0.0.1:1/other" } else { issuer }
+  let aud = if kind == "aud" { "\"someone-else\"" } else if kind == "aud-list" || kind == "azp" { "[\"sloppy-example\",\"someone-else\"]" } else { "\"sloppy-example\"" }
+  let azp = if kind == "azp" { ",\"azp\":\"sloppy-example\"" } else { "" }
+  let exp = if kind == "exp" { ",\"exp\":${now - 300}" } else if kind == "no-exp" { "" } else { ",\"exp\":${now + 60}.5" }
+  let user = if kind == "html" { "<b>ada</b>" } else { "ada" }
+  let said = if kind == "no-nonce" { "" } else { ",\"nonce\":${http.jsonString(if kind == "nonce" { "someone-elses" } else { nonce })}" }
+  return "{\"iss\":${http.jsonString(iss)},\"aud\":${aud}${azp}${exp},\"sub\":\"user-1\",\"preferred_username\":${http.jsonString(user)}${said}}"
+}
+
+fn signed(header: string, payload: string, alg: string = "RS256", pem: string = RSA): string {
+  let input = "${header.toBytes().toBase64(url: true, padding: false)}.${payload.toBytes().toBase64(url: true, padding: false)}"
+  return "${input}.${jwt_test_sign(alg, pem, input)}"
+}
+
+fn idToken(kind: string, nonce: string, issuer: string): string {
+  let good = claims(kind, nonce, issuer)
+  let header = "{\"alg\":\"RS256\",\"kid\":\"rsa-1\"}"
+  if kind == "not-jwt" { return "only.two" }
+  if kind == "not-base64" { return "a.!!!.c" }
+  if kind == "wrong-key" { return signed(header, good, pem: ATTACKER) }
+  if kind == "unknown-kid" { return signed("{\"alg\":\"RS256\",\"kid\":\"nobody-knows\"}", good, pem: ATTACKER) }
+  if kind == "none" { return "${"{\"alg\":\"none\"}".toBytes().toBase64(url: true, padding: false)}.${good.toBytes().toBase64(url: true, padding: false)}." }
+  if kind == "hs256" { return signed("{\"alg\":\"HS256\",\"kid\":\"rsa-1\"}", good, alg: "HS256", pem: PUBLIC) }
+  if kind == "crit" { return signed("{\"alg\":\"RS256\",\"kid\":\"rsa-1\",\"crit\":[\"x\"]}", good) }
+  if kind == "tampered" {
+    let parts = signed(header, good).split(".")
+    return "${parts[0]}.${good.replace("\"ada\"", "\"root\"").toBytes().toBase64(url: true, padding: false)}.${parts[2]}"
+  }
+  return signed(header, good)
+}
+
+fn token(req: http.Request, issuer: string): http.Response {
+  let code = req.form("code") ?? ""
+  let (kind, nonce) = code.splitOnce(".") ?? (code, "")
+  if kind == "refused" { return http.status(.BadRequest, "{\"error\":\"invalid_grant\"}") }
+  return http.rawJson(if kind == "not-json" { "<html>" } else { "{\"access_token\":\"opaque\",\"token_type\":\"Bearer\",\"id_token\":${http.jsonString(idToken(kind, nonce, issuer))}}" })
+}
+
+fn main(): Result<void> {
+  let tls = if let cert = env.get("FAKE_CERT") { Some(http.tlsFiles(cert, env.get("FAKE_KEY").expect("a key to go with it"))) } else { None }
+  let server = try http.bind("127.0.0.1", 0, tls: tls)
+  let here = "${if tls is Some(_) { "https" } else { "http" }}://127.0.0.1:${server.port}"
+  let issuer = env.get("FAKE_ISSUER") ?? here
+  let tokens = env.get("FAKE_TOKEN_ENDPOINT") ?? "${here}/token"
+  let keys = env.get("FAKE_JWKS") ?? "${here}/keys"
+  let jwks = try fs.readText("tests/jwt/keys/issuer.jwks")
+  let asked = Atom.new(0)
+  stderr.print("issuer at ${here}")
+  http.app()
+    .get("/.well-known/openid-configuration", _ => http.rawJson("{\"issuer\":${http.jsonString(issuer)},\"authorization_endpoint\":${http.jsonString("${here}/authorize")},\"token_endpoint\":${http.jsonString(tokens)},\"jwks_uri\":${http.jsonString(keys)}}"))
+    .post("/token", req => token(req, here))
+    .get("/keys", _ => {
+      asked.update(n => n + 1)
+      http.rawJson(jwks)
+    })
+    .get("/keys-asked", _ => "${asked.get()}\n")
+    .serve(server)
+  return Ok()
+}

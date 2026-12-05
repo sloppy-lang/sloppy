@@ -1,0 +1,4 @@
+<!-- wrong: members-in-list: the second item is 50, which is in neither range -->
+<root>
+  <members-in-list>1 50</members-in-list>
+</root>

@@ -1,0 +1,35 @@
+import std/sql { DbError, UniqueViolation, CheckViolation }
+
+// A database named in public, which a package that imports this one can run its own queries on.
+pub schema Shop sqlite {
+  create table orders (id integer primary key, customer text not null, status text not null check (status in ('draft', 'paid')), total integer not null);
+  create table notes (id integer primary key, body text not null);
+  create table receipts (id integer primary key, doc text not null);
+}
+
+pub type OrderId(int)
+column orders.id in Shop: OrderId
+
+// Kept here, so a query elsewhere can't give one.
+type NoteId(int)
+column notes.id in Shop: NoteId
+
+pub type Total(int) where self.value >= 0
+column orders.total in Shop: Total
+
+pub type Receipt: Marshal = { lines: List<string> }
+column receipts.doc in Shop: Receipt
+
+pub fn open(): Result<Shop, DbError> {
+  let db = try Shop.open(":memory:")
+  try db.migrate()
+  return Ok(db)
+}
+
+pub fn receipt(db: Shop, doc: Receipt): Result<int, DbError | UniqueViolation> {
+  return db.sql { insert into receipts (doc) values (${doc}) }
+}
+
+pub fn order(db: Shop, customer: string, total: Total): Result<OrderId, DbError | CheckViolation> {
+  return db.sql { insert into orders (customer, status, total) values (${customer}, 'draft', ${total}) returning id }
+}

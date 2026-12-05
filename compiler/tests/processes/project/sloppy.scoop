@@ -1,0 +1,2 @@
+// A project with one package that hangs, between two that don't, for `sloppy test` with no path.
+source: "."

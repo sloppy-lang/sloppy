@@ -1,0 +1,21 @@
+
+// What's different about a program's SQL support when it imports `otel`; it goes on the end of prelude_sql.slop, as a library's `with` does. The compiler only writes calls
+// to the first two in such a program, so no other program has these, or checks whether to use them.
+import std/otel
+
+fn __dbQuery(system: string, operation: string, table: string, text: string): otel.__Query? { return otel.__query(system, operation, table, text) }
+fn __dbQueryEnd(query: otel.__Query?, failure: string) { otel.__queryEnd(query, failure) }
+
+// Records the wait, where a too-small pool shows up first, and how many connections are open across the process, unlike `stats`, which is per thread.
+pub fn Pool.use<T, E>(self, work: mutable fn(C): Result<T, E>): Result<T, E | DbError> {
+  if !otel.__on() { return previous(work) }
+  let asked = sl_db_clock_ms()
+  var lent = false
+  let done = previous(db => {
+    lent = true
+    otel.__poolLent(self.id, float(sl_db_clock_ms() - asked) / 1000.0, self.total.get())
+    return work(db)
+  })
+  if !lent && sl_db_clock_ms() - asked >= self.waitMs { otel.__poolTimedOut(self.id) }
+  return done
+}

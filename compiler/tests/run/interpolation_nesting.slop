@@ -1,0 +1,60 @@
+// What's in a `${...}` is code, so a `}` in a string, a character or a comment closes nothing, and a record's braces match up.
+type Rank = { n: int }
+
+fn Rank.toString(self): string { return "rank ${self.n}" }
+
+type Shape =
+  | Circle
+  | Square
+
+fn square(): Shape { return .Square }
+
+fn main() {
+  let c = '}'
+  print("${c == '}'}") // expect: true
+  print("${c == '{'}") // expect: false
+  print("${'"' == c}!") // expect: false!
+  let a: string? = None
+  print("${a ?? "}"}x") // expect: }x
+  print("${a ?? "{"}x") // expect: {x
+  print("${a ?? "\"}"}x") // expect: "}x
+  print("${"x" /* } */}y") // expect: xy
+  print("${"x" /* /* } */ } */}y") // expect: xy
+  print("${Rank { n: 1 }}") // expect: rank 1
+  print("[${Rank { n: 2 }}]") // expect: [rank 2]
+  print("${[Rank { n: 3 }].map((r) => r.n)}") // expect: [3]
+  print("${`}`}x") // expect: }x
+  print("${`"`}x") // expect: "x
+  print("${"${"${"deep}"}"}"}") // expect: deep}
+  print("${"a${'}'}"}") // expect: a}
+  print("${
+    "x" // a comment with a } and a " in it
+  }y") // expect: xy
+
+  // A `match` over several lines, with strings in it.
+  let shape = square()
+  print("is ${match shape {
+    .Circle => "round }"
+    .Square => "square {"
+  }}.") // expect: is square {.
+
+  // The same in a multi-line string.
+  print("""
+    ${c == '}'} and ${a ?? "}"}
+    ${match shape {
+      .Circle => "o"
+      .Square => "["
+    }}
+    ${"""
+      inner }
+      """}
+    """)
+  // expect: true and }
+  // expect: [
+  // expect: inner }
+
+  // A comment or a character outside of `${}` is only text.
+  print("/* ' ${1} */") // expect: /* ' 1 */
+  print("// ${2}") // expect: // 2
+  print("it's ${3}") // expect: it's 3
+}

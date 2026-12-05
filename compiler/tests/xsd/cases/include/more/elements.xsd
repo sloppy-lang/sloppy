@@ -1,0 +1,12 @@
+<!-- Included by schema.xsd, from a subdirectory: its own include is relative to this file, not to the one that included it. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:inc" xmlns:t="urn:example:inc" elementFormDefault="qualified">
+  <xs:include schemaLocation="../types.xsd"/>
+  <xs:element name="line">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="price" type="t:Money"/>
+      </xs:sequence>
+      <xs:attribute name="sku" type="t:Sku" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

@@ -1,0 +1,4 @@
+<!-- wrong: number: a space inside the number, which collapsing leaves there -->
+<root>
+  <number>1 0</number>
+</root>

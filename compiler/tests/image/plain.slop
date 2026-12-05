@@ -1,0 +1,6 @@
+// The smallest server there is: what a program with no TLS and no database comes to.
+import std/http
+
+fn main(): Result<void> {
+  return http.app().get("/", req => "hello\n").listen("0.0.0.0", 8080)
+}

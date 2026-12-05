@@ -1,0 +1,4 @@
+<!-- wrong: animal: fish is not one of the three -->
+<root>
+  <animal>fish</animal>
+</root>

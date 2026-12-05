@@ -1,0 +1,19 @@
+import std/collections { Map }
+import std/tasks { Atom }
+
+type Hit = { path: string, count: int }
+
+fn main() {
+  let hits = Atom.new(Map.empty<string, Hit>())
+  scope s {
+    for path in ["/a", "/b", "/a"] {
+      s.spawn(() => {
+        hits.update(all => all.put(path, Hit { path, count: (all.get(path)?.count ?? 0) + 1 }))
+      })
+    }
+  }
+  print("${hits.get().get("/a")?.count ?? 0}")
+  let next = Atom.new(1)
+  let id = next.modify(n => (n + 1, "order-${n}"))
+  print(id)
+}

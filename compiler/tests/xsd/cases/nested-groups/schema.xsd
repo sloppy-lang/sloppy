@@ -1,0 +1,39 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <!-- A choice of sequences. -->
+  <xs:element name="route">
+    <xs:complexType>
+      <xs:choice>
+        <xs:sequence>
+          <xs:element name="airline" type="xs:string"/>
+          <xs:element name="flight" type="xs:string"/>
+        </xs:sequence>
+        <xs:sequence>
+          <xs:element name="ship" type="xs:string"/>
+          <xs:element name="port" type="xs:string" minOccurs="0"/>
+        </xs:sequence>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+  <!-- A sequence in a choice in a sequence. -->
+  <xs:element name="message">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="header" type="xs:string"/>
+        <xs:choice>
+          <xs:sequence>
+            <xs:element name="text" type="xs:string"/>
+            <xs:element name="signature" type="xs:string" minOccurs="0"/>
+          </xs:sequence>
+          <xs:sequence>
+            <xs:element name="image" type="xs:anyURI"/>
+            <xs:element name="caption" type="xs:string"/>
+          </xs:sequence>
+          <xs:element name="nothing">
+            <xs:complexType/>
+          </xs:element>
+        </xs:choice>
+        <xs:element name="footer" type="xs:string"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

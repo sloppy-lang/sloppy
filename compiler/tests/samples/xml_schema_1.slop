@@ -1,0 +1,15 @@
+import std/xml
+import std/xsd
+
+fn main(): Result<void> {
+  let schema = xsd.load("<xs:schema xmlns:xs='http://www.w3.org/2001/XMLSchema'><xs:element name='order'><xs:complexType><xs:sequence><xs:element name='sku' type='xs:NCName'/><xs:element name='quantity' type='xs:positiveInteger'/></xs:sequence><xs:attribute name='currency' use='required'><xs:simpleType><xs:restriction base='xs:string'><xs:pattern value='[A-Z]{3}'/></xs:restriction></xs:simpleType></xs:attribute></xs:complexType></xs:element></xs:schema>").expect("the schema is right")
+  match schema.parseBytes(Bytes("<order currency='nok'>\n  <sku>A-1</sku>\n  <quantity>0</quantity>\n</order>")) {
+    Ok(doc) => print("an order for ${doc.at("order/sku")?.text() ?? ""}")
+    Err(violations: xsd.Violations) => print("${violations}")
+    Err(_) => print("that isn't XML")
+  }
+  // What a program is about to send is checked as the tree it built.
+  let order = xml.element("order", attributes: [xml.attribute("currency", "NOK")]).add(xml.element("sku", text: "A-1")).add(xml.element("quantity", text: "2"))
+  try schema.validate(xml.document(order)).mapErr(invalid => Error("${invalid}"))
+  return Ok()
+}

@@ -1,0 +1,114 @@
+// A string under construction, or anything else half built, has to go when something inside it fails. Run under ASan's leak checks.
+type Pair = { left: string, right: string }
+mutable type Box = { var text: string }
+
+fn Box.joined(self, other: string): string { return "${self.text} ${other}" }
+
+fn fresh(text: string): string { return text.upper() }
+fn bad(): Result<string, Error> { return Err(Error("no")) }
+fn good(): Result<string, Error> { return Ok(fresh("yes")) }
+fn say(text: string): string {
+  print(text)
+  return text
+}
+
+fn plain(): Result<string, Error> { return Ok("${1} ${try bad()}") }
+fn firstPart(): Result<string, Error> { return Ok("${try bad()} ${1}") }
+fn afterText(): Result<string, Error> { return Ok("some text first ${try bad()} and after") }
+fn succeeds(): Result<string, Error> { return Ok("${1} ${try good()} ${2}") }
+
+// Grown past the builder's first buffer, so the buffer to free isn't the first one.
+fn grown(): Result<string, Error> {
+  let long = fresh("x").repeat(1000)
+  return Ok("${long} ${long} ${try bad()}")
+}
+
+fn withTemporaries(): Result<string, Error> { return Ok("${fresh("a")} ${fresh("b")} ${try bad()} ${fresh("c")}") }
+fn nested(): Result<string, Error> { return Ok("${fresh("a")} ${"${1} ${"${2} ${try bad()}"}"}") }
+fn inACall(): Result<string, Error> { return Ok(say("${fresh("not printed")} ${try bad()}")) }
+fn inAList(): Result<List<string>, Error> { return Ok([fresh("a"), "${1} ${try bad()}", fresh("c")]) }
+fn inARecord(): Result<Pair, Error> { return Ok(Pair { left: "${1}${fresh("a")}", right: "${2} ${try bad()}" }) }
+fn inAWith(pair: Pair): Result<Pair, Error> { return Ok(pair with { right: "${2} ${try bad()}" }) }
+fn inAVariant(): Result<string?, Error> { return Ok(Some("${1} ${try bad()}")) }
+fn inAClosure(): Result<string, Error> {
+  let f: fn(): Result<string, Error> = () => {
+    let text = "${1} ${try bad()}"
+    return Ok(text)
+  }
+  return f()
+}
+
+// `return` from inside a part, which isn't a `try` but leaves the same way.
+fn returnFromAPart(flag: bool): string {
+  return "${fresh("a")} ${if flag { return "left" } else { 1 }}"
+}
+
+fn matchInAPart(n: int): Result<string, Error> {
+  return Ok("${fresh("a")} ${match n {
+    0 => try bad(),
+    _ => fresh("b"),
+  }}")
+}
+
+// `?.`: only runs if there's a value, and what it's running on has to go too.
+fn optionalCall(box: Box?): Result<string?, Error> { return Ok(box?.joined(try bad())) }
+fn optionalCallInAString(box: Box?): Result<string, Error> { return Ok("${1} ${debug(box?.joined(try bad()))}") }
+fn optionalCallOnAFresh(): Result<string?, Error> { return Ok(Some(Box { text: fresh("a") })?.joined("${1} ${try bad()}")) }
+fn optionalField(box: Box?): Result<string, Error> { return Ok("${debug(box?.text)} ${try bad()}") }
+
+// `??`: the same.
+fn coalesced(opt: string?): Result<string, Error> { return Ok(opt ?? try bad()) }
+fn coalescedInAString(opt: string?): Result<string, Error> { return Ok("${1} ${opt ?? try bad()}") }
+fn coalescedBuilding(opt: string?): Result<string, Error> { return Ok(opt ?? "${1} ${try bad()}") }
+fn coalescedOnAFresh(): Result<string, Error> {
+  let empty: string? = None
+  return Ok("${debug(Some(fresh("a")))} ${empty ?? try bad()}")
+}
+
+// `let ... else`, `if` and `match` with an interpolation being built in what they test.
+fn inACondition(): Result<string, Error> {
+  if "${1} ${try bad()}" == "x" { return Ok("x") }
+  return Ok("y")
+}
+
+fn deferredAlsoRuns(): Result<string, Error> {
+  defer print("${fresh("deferred")} ${1}")
+  return Ok("${fresh("a")} ${try bad()}")
+}
+
+fn main() {
+  print("${debug(plain())}") // expect: Err("no")
+  print("${debug(firstPart())}") // expect: Err("no")
+  print("${debug(afterText())}") // expect: Err("no")
+  print("${debug(succeeds())}") // expect: Ok("1 YES 2")
+  print("${debug(grown())}") // expect: Err("no")
+  print("${debug(withTemporaries())}") // expect: Err("no")
+  print("${debug(nested())}") // expect: Err("no")
+  print("${debug(inACall())}") // expect: Err("no")
+  print("${debug(inAList())}") // expect: Err("no")
+  print("${debug(inARecord())}") // expect: Err("no")
+  print("${debug(inAWith(Pair { left: fresh("a"), right: fresh("b") }))}") // expect: Err("no")
+  print("${debug(inAVariant())}") // expect: Err("no")
+  print("${debug(inAClosure())}") // expect: Err("no")
+  print(returnFromAPart(true)) // expect: left
+  print(returnFromAPart(false)) // expect: A 1
+  print("${debug(matchInAPart(0))}") // expect: Err("no")
+  print("${debug(matchInAPart(1))}") // expect: Ok("A B")
+  let box = Box { text: fresh("box") }
+  print("${debug(optionalCall(Some(box)))}") // expect: Err("no")
+  print("${debug(optionalCall(None))}") // expect: Ok(None)
+  print("${debug(optionalCallInAString(Some(box)))}") // expect: Err("no")
+  print("${debug(optionalCallInAString(None))}") // expect: Ok("1 None")
+  print("${debug(optionalCallOnAFresh())}") // expect: Err("no")
+  print("${debug(optionalField(Some(box)))}") // expect: Err("no")
+  print("${debug(coalesced(Some(fresh("a"))))}") // expect: Ok("A")
+  print("${debug(coalesced(None))}") // expect: Err("no")
+  print("${debug(coalescedInAString(Some(fresh("a"))))}") // expect: Ok("1 A")
+  print("${debug(coalescedInAString(None))}") // expect: Err("no")
+  print("${debug(coalescedBuilding(None))}") // expect: Err("no")
+  print("${debug(coalescedOnAFresh())}") // expect: Err("no")
+  print("${debug(inACondition())}") // expect: Err("no")
+  print("${debug(deferredAlsoRuns())}")
+  // expect: DEFERRED 1
+  // expect: Err("no")
+}

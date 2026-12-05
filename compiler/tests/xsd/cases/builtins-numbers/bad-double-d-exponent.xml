@@ -1,0 +1,4 @@
+<!-- wrong: double: d for the exponent -->
+<root>
+  <double>1d5</double>
+</root>

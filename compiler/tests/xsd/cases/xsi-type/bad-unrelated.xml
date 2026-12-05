@@ -1,0 +1,2 @@
+<!-- wrong: xsi:type is s:Other, which is not derived from the declared type, though its content is the same -->
+<s:shape xmlns:s="urn:example:shapes" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="s:Other"><name>a</name></s:shape>

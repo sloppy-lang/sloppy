@@ -1,0 +1,4 @@
+<!-- wrong: fixed-lists: the items of the first list in the other order -->
+<root>
+  <fixed-lists>2 1</fixed-lists>
+</root>

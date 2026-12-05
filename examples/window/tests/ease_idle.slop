@@ -1,0 +1,36 @@
+// On the frame loop a person gets, with nothing happening but the clock: what's easing asks for its own frames, and when it's there, it stops asking.
+import std/gooey.*
+
+let FLIP = 0.3
+let END = 1.0
+
+mutable type Counted = { var before: int, var moving: int, var after: int, var firstStep: float }
+
+fn main() {
+  let counted = Counted { before: 0, moving: 0, after: 0, firstStep: 0.0 }
+  runSurfaces(() => {
+    Window("ease", width: 200, height: 100) {
+      let time = frameTime()
+      let value = ease("thing", time >= FLIP)
+      if time < FLIP {
+        counted.before += 1
+        wakeAt(FLIP)
+      } else if value < 1.0 {
+        if counted.moving == 0 { counted.firstStep = value }
+        counted.moving += 1
+      } else {
+        counted.after += 1
+        wakeAt(END)
+      }
+      // What it paints changes as it goes, or a frame might as well not have happened.
+      Box(width: .Fixed(200.0 * value), background: Color(0xFFFFFFFF)) {}
+      if time >= END {
+        print("before ${counted.before}")
+        print("moving ${counted.moving}")
+        print("after ${counted.after}")
+        print("first step ${int(counted.firstStep * 100.0)}")
+        quit()
+      }
+    }
+  })
+}

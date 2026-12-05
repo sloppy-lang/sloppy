@@ -1,0 +1,4 @@
+<!-- wrong: sealed-book stands in for sealed, which has block="substitution" -->
+<cart>
+  <sealed-book><name>a</name><isbn>1</isbn></sealed-book>
+</cart>

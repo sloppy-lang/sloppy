@@ -1,0 +1,26 @@
+import std/xml
+import std/fs
+
+fn main(): Result<void> {
+  let path = "listing.xml"
+  let reader = xml.reader(maxBytes: 1 << 40)
+  var at = 0
+  var inKey = false
+  var keys = 0
+  while true {
+    let piece = try fs.readAt(path, at, 262144)
+    if piece.isEmpty() { break }
+    at += piece.length
+    for event in try reader.add(piece).context(path) {
+      match event {
+        xml.Event.Start { name, .. } => inKey = name.local == "Key"
+        xml.Event.End { .. } => inKey = false
+        xml.Event.Text(_) => if inKey { keys += 1 }
+        _ => {}
+      }
+    }
+  }
+  let _ = try reader.finish().context(path)
+  print("${keys} keys")
+  return Ok()
+}

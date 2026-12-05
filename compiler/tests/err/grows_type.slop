@@ -1,0 +1,13 @@
+// A generic type that holds itself at a bigger type would need a type for every depth, so it's refused where it's declared, once, and nothing
+// that uses it is looked at.
+type Nest<T> = // error `Nest`: `Nest<T>` holds a `Nest<List<T>>`, which holds a bigger one, without end
+  | Flat(T)
+  | Deeper(Nest<List<T>>)
+
+type Fine<T> = { value: T, next: Fine<T>?, ints: Fine<int>? }
+
+fn main() {
+  let n: Nest<int> = .Flat(1)
+  let f = Fine { value: 1, next: None, ints: None }
+  print("${debug(n)} ${f.value}")
+}

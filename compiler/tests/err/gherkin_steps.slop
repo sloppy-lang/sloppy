@@ -1,0 +1,64 @@
+import std/gherkin
+
+type Cart = { count: int }
+
+fixture cart(): Cart {
+  provide Cart { count: 0 }
+}
+
+step "a cart with {n} apples" (cart: Cart, n: int) {
+  assert cart.count + n >= 0
+}
+
+step "a cart with {count} pears" (cart: Cart) { // error `{count}`: `{count}` is no parameter of this step
+  assert cart.count >= 0
+}
+
+// A fixture's parameter is what the fixture provides, which is said at the step, not at each line that uses it.
+step "a cart counted as a number" (cart: int) { // error `int`: `cart` is a fixture that provides a `Cart`, and this step takes it as an `int`
+  assert cart >= 0
+}
+
+step "nothing to do" (cart: Cart) // error: `step "nothing to do"` has no body
+
+step "an empty cart" (cart: Cart, extra: int) { // error `extra`: `extra` is neither a hole in this step's sentence nor a fixture
+  assert cart.count == 0
+}
+
+step "a {kind apples" (kind: string) { // error: this hole isn't closed
+  assert kind != ""
+}
+
+step "{a}{b} apples" (a: int, b: int) { // error `{b}`: two holes side by side can't tell where one ends
+  assert a + b >= 0
+}
+
+step "{n} and {n}" (n: int) { // error: `{n}` is in this sentence twice
+  assert n >= 0
+}
+
+step "{9lives}" (n: int) { // error: `{9lives}` isn't a hole // error `n`: `n` is neither a hole
+  assert n >= 0
+}
+
+step "costs \$5" { // error: a step's sentence is plain words and `{name}` holes
+  assert true
+}
+
+fn three(): Result<int> {
+  return Ok(3)
+}
+
+// With no return type, a step gives a `Result<void>`, so `try` works in it as it does in a test.
+step "it can fail" {
+  let n = try three()
+  assert n == 3
+}
+
+// One that gives a value says so, and can't then `try` unless that's a `Result` too.
+step "a count" (): int {
+  let n = try three() // error: `try` needs to return an error on failure, but `step "a count"` returns `int`
+  return n
+}
+
+fn main() {}

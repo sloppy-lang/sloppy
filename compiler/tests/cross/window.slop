@@ -1,0 +1,5 @@
+import std/gooey.*
+
+fn main() {
+  runSurfaces(() => Window("w") {})
+}

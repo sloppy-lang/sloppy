@@ -1,0 +1,4 @@
+name: "acme/lib"
+exports: ["api", "needs_deep"]
+deps: { deep: "../deep" }
+source: "."

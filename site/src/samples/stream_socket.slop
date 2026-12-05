@@ -1,0 +1,31 @@
+import std/fetch
+import std/http
+
+type Say = { text: string }
+type Note = { from: string, text: string }
+
+fn main(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0)
+  let api = http.api()
+    .webSocket<In = Say, Out = Note>("/echo", (_, socket) => {
+      while let said = socket.recv() {
+        socket.send(Note { from: "server", text: said.text.upper() })
+      }
+      return Ok()
+    })
+
+  scope s {
+    s.spawn(() => api.serve(server))
+    let heard = fetch.client().webSocket<In = Note, Out = Say>("ws://127.0.0.1:${server.port}/echo") { socket =>
+      let all: MutList<string> = MutList.empty()
+      for text in ["hello", "is anyone there"] {
+        socket.send(Say { text })
+        if let note = socket.recv() { all.push("${note.from}: ${note.text}") }
+      }
+      all.freeze()
+    }.context("opening the socket")
+    for line in try heard { print(line) }
+    server.stop()
+  }
+  return Ok()
+}

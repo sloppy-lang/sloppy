@@ -1,0 +1,30 @@
+// A long chain has to free without overflowing the stack, and mutual recursion works.
+type Chain =
+  | End
+  | Link { next: Chain, n: int }
+
+fn build(n: int): Chain {
+  var chain = Chain.End
+  for i in 0..n { chain = Chain.Link { next: chain, n: i } }
+  return chain
+}
+
+fn isEven(n: int): bool {
+  if n == 0 { return true }
+  return isOdd(n - 1)
+}
+
+fn isOdd(n: int) {
+  if n == 0 { return false }
+  return isEven(n - 1)
+}
+
+fn main() {
+  let chain = build(1000000)
+  let head = match chain {
+    .Link { n, .. } => n
+    .End => -1
+  }
+  print("${head}") // expect: 999999
+  print("${isEven(1000)} ${isOdd(7)}") // expect: true true
+}

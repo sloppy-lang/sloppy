@@ -1,0 +1,37 @@
+// Each fails at its `assert` for a list of four or more, and on the way down shrinking tries lists that crash, deadlock or never end. Those take only
+// the process they're tried in, so each test still fails with its seed and what it made, and the test after them runs.
+import std/test { any }
+
+fn forever(n: int): int {
+  return forever(n + 1) + 1
+}
+
+sim test "a shrink that overflows the stack" {
+  let xs = any<List<u8>>()
+  if xs.length == 2 {
+    assert forever(0) > 0
+  }
+  assert xs.length < 4
+}
+
+sim test "a shrink that deadlocks" {
+  let xs = any<List<u8>>()
+  if xs.length == 2 {
+    let never: Channel<int> = Channel.bounded(1)
+    assert never.recv() == Some(1)
+  }
+  assert xs.length < 4
+}
+
+sim test "a shrink that never ends" {
+  let xs = any<List<u8>>()
+  if xs == [0, 0] {
+    var n = 0
+    while n >= 0 { n = (n +% 1) & 1023 }
+  }
+  assert xs.length < 4
+}
+
+test "an ordinary one after them still runs" {
+  assert 1 + 1 == 2
+}

@@ -1,0 +1,89 @@
+---
+title: Queries
+group: SQL
+order: 1
+---
+
+The tour's shelf was a table and a query. This group of pages is SQL in a program: what the compiler checks in a query, and what it infers from one.
+
+`db.sql { ... }` is a query written in the program. The compiler checks it against the `schema` block, which declares the tables, and infers the query's parameters and what each row holds. Below the code is what it inferred.
+
+<Sample file="books.slop" />
+
+`Db.open(":memory:")` is a SQLite database that lasts as long as the program, and `db.migrate()` creates its tables. [Schemas](/docs/schemas) and [Connections](/docs/connections) have more on each.
+
+A value goes in only as `${value}`. It's sent beside the SQL as a parameter, not pasted into it, so nothing needs quoting. A column `created_at` is a field `createdAt`.
+
+## How many rows
+
+```slop fragment
+import std/sql { Db }
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    year integer
+  );
+}
+
+fn after(db: Db, year: int) {
+  return db.sql { select title from books where year > ${year} }
+}
+
+fn one(db: Db, id: int) {
+  return db.sql { select title, year from books where id = ${id} }
+}
+
+fn count(db: Db) {
+  return db.sql { select count(*) from books }
+}
+```
+
+None of these declares a return type. The compiler infers each one from how many rows the query can return:
+
+- A query that can match many rows returns a list, so `after` is a `Result<List<string>, DbError>`.
+- One that matches on the primary key or a `unique` column, or has `limit 1`, returns one row or none. `one` is a `Result<{ title: string, year: int? }?, DbError>`.
+- An aggregate with no `group by` returns the value itself, so `count` is a `Result<int, DbError>`.
+
+A row of one column is that column's value. A row of several is a record, with a field for each column.
+
+## A list of values
+
+A list goes in as one parameter, as `in (${ids})` takes it. `values ${books}` takes a list of records and adds a row for each, sending one parameter for each column, however many rows there are:
+
+```slop fragment
+import std/sql { Db }
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    year integer
+  );
+}
+
+type NewBook = { title: string, year: int? }
+
+fn titles(db: Db, ids: List<int>) {
+  return db.sql { select title from books where id in (${ids}) }
+}
+
+fn addAll(db: Db, books: List<NewBook>) {
+  return db.sql { insert into books (title, year) values ${books} }
+}
+```
+
+A query can have at most 256 parameters, and one with more doesn't compile. The same `${name}` twice is one parameter.
+
+## What needs an import
+
+The `schema` and `db.sql { ... }` need no import. `Db`, `DbError`, `Pool` and the rest of what comes with a `schema` are named after `import std/sql { Db }`, or as `sql.Db` after `import std/sql`. Using a connection without naming its type needs no import either, as in `pool.use(db => db.sql { ... })`.
+
+## PostgreSQL
+
+Everything on these pages is SQLite, because that fits in a page. PostgreSQL works the same way, with `schema { ... }` and `Db.connect(url)`, but can't run here. What a `Db` has is under [sql](/library/sql).
+
+On PostgreSQL, `int2` and `int4` columns are read as `i16` and `i32`. A record field can be the wider `int`, but an `int8` into an `i32` field is an error: cast it with `::int4`, or make the field an `int`. On SQLite every whole number is an `int`.
+
+An extension's functions, such as PostGIS's, aren't known, so a query that calls one doesn't compile unless the schema declares the function.

@@ -1,0 +1,2 @@
+<!-- wrong: there is a character reference to the letter x before the item -->
+<list>&#120;<item>a</item></list>

@@ -1,0 +1,173 @@
+import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation }
+
+// JSON a query builds is typed as far as the query says, and a column that holds JSON can be bound to what's in it.
+schema sqlite {
+  create table authors (id integer primary key, name text not null);
+  create table posts (
+    id integer primary key,
+    author_id integer not null references authors(id),
+    title text not null,
+    note text,
+    pinned boolean not null,
+    meta text not null
+  );
+  create table attrs (product integer not null, name text not null, value text not null);
+  create view cards as select id, json_object('name', name) as card, (select json_group_array(p.title) from posts p where p.author_id = a.id) as titles from authors a;
+}
+
+type AuthorId(int)
+type Meta = { tags: List<string>, rank: int = 0 }
+
+column authors.id: AuthorId
+column posts.meta: Meta
+
+type Post = { title: string, note: string? }
+type Author = { name: string, posts: List<Post> }
+type Attrs = { color: string, size: string? }
+type Product = { attrs: Attrs }
+
+fn fill(db: Db): Result<void, DbError | UniqueViolation | ForeignKeyViolation> {
+  try db.migrate()
+  try db.sql { insert into authors (id, name) values (1, 'Ada'), (2, 'Grace') }
+  let meta = Meta { tags: ["a", "b"], rank: 3 }
+  try db.sql { insert into posts (id, author_id, title, note, pinned, meta) values (1, 1, 'First', 'n', true, ${meta}) }
+  let plain = Meta { tags: [] }
+  try db.sql { insert into posts (id, author_id, title, note, pinned, meta) values (2, 1, 'Second', null, false, ${plain}) }
+  return Ok()
+}
+
+fn nested(db: Db): Result<void, DbError> {
+  let rows = try db.sql {
+    select a.id, a.name, (
+      select json_group_array(json_object('title', p.title, 'note', p.note, 'pinned', p.pinned, 'author', p.author_id))
+      from posts p where p.author_id = a.id
+    ) as posts
+    from authors a order by a.id
+  }
+  for row in rows {
+    print("${row.name} ${row.posts.length}") // expect: Ada 2
+    for post in row.posts {                  // expect: First n true 1
+      print("${post.title} ${post.note ?? "-"} ${post.pinned} ${post.author.value}") // expect: Second - false 1
+    }
+  }                                          // expect: Grace 0
+  return Ok()
+}
+
+fn overSubquery(db: Db): Result<void, DbError> {
+  // SQLite forgets this is JSON once it's a subquery's column, and writes it as a string.
+  let lists = try db.sql {
+    select json_group_array(x.o) from (select json_object('title', p.title) as o from posts p order by p.id) x
+  }
+  print("${lists.length}")                  // expect: 2
+  print(lists[1].title)                      // expect: Second
+  return Ok()
+}
+
+fn wholeRows(db: Db): Result<void, DbError> {
+  let rows = try db.sql {
+    select json_group_array(json_object('name', a.name, 'id', a.id)) from authors a
+  }
+  print("${rows[0].id.value + 1}")              // expect: 2
+  return Ok()
+}
+
+fn stored(db: Db): Result<void, DbError> {
+  let rows = try db.sql { select p.title, p.meta from posts p order by p.id }
+  print(rows[0].meta.tags.join(","))         // expect: a,b
+  print("${rows[1].meta.rank}")             // expect: 0
+  let inner = try db.sql {
+    select json_group_array(json_object('meta', p.meta)) from posts p
+  }
+  print("${inner[0].meta.rank}")            // expect: 3
+  return Ok()
+}
+
+fn intoRecords(db: Db): Result<void, DbError> {
+  let authors = try db.sql<Author> {
+    select a.name, (
+      select json_group_array(json_object('title', p.title, 'note', p.note)) from posts p where p.author_id = a.id
+    ) as posts
+    from authors a order by a.id
+  }
+  print(authors[0].posts[0].note ?? "-")     // expect: n
+  return Ok()
+}
+
+fn many(db: Db): Result<void, DbError | UniqueViolation | ForeignKeyViolation> {
+  let rows = [(10, AuthorId(1), "Batch", false, Meta { tags: ["z"], rank: 7 })]
+  try db.sql { insert into posts (id, author_id, title, pinned, meta) values ${rows} }
+  let one = try db.sql { select p.meta from posts p where p.id = 10 }
+  print("${one?.rank ?? -1}")                // expect: 7
+  try db.sql { delete from posts where id = 10 }
+  return Ok()
+}
+
+fn severalShapes(db: Db): Result<void, DbError> {
+  let picked = try db.sql { select iif(p.pinned, json_object('t', p.title), json_object('t', 'other')) from posts p order by p.id }
+  print(picked[1].t)                         // expect: other
+  let cased = try db.sql { select case when p.pinned then json_object('t', p.title) end from posts p order by p.id }
+  print("${cased[0]?.t ?? "-"} ${cased[1]?.t ?? "-"}") // expect: First -
+  let map = try db.sql { select json_group_object(p.title, p.note) from posts p }
+  print("${map.has("First")} ${map.get("Second")?? Some("absent") ?? "null"}") // expect: true null
+  let pairs = try db.sql { select json_array(p.id, p.title, p.pinned) as t from posts p order by p.id }
+  print("${pairs[0][0]} ${pairs[0][1]} ${pairs[0][2]}") // expect: 1 First true
+  // Through a subquery, where SQLite writes them as strings.
+  let through = try db.sql { select json_group_array(x.t) from (select json_array(p.id, p.title) as t from posts p order by p.id) x }
+  print(through[1][1])                        // expect: Second
+  return Ok()
+}
+
+fn pivotAndViews(db: Db): Result<void, DbError | UniqueViolation> {
+  try db.sql { insert into attrs (product, name, value) values (1, 'color', 'red'), (1, 'size', 'L') }
+  let one = try db.sql<Product> { select json_group_object(a.name, a.value) as attrs from attrs a group by a.product }
+  print("${one[0].attrs.color} ${one[0].attrs.size ?? "-"}") // expect: red L
+  let cards = try db.sql { select c.card, c.titles from cards c order by c.id }
+  print("${cards[0].card.name} ${cards[0].titles[1]}") // expect: Ada Second
+  return Ok()
+}
+
+fn optOut(db: Db): Result<void, DbError> {
+  // A cast keeps it as text, unread, for something that's only passing it along.
+  let text = try db.sql { select cast(json_object('title', p.title) as text) from posts p where p.id = 1 }
+  print(text ?? "-")                         // expect: {"title":"First"}
+  return Ok()
+}
+
+fn badDocument(db: Db): Result<void, DbError | UniqueViolation | ForeignKeyViolation> {
+  try db.sql { insert into authors (id, name) values (3, 'Bad') }
+  try db.sql { update posts set meta = '{"rank": 1}' where id = 2 }
+  let result = db.sql { select p.title, p.meta from posts p order by p.id }
+  match result {
+    Ok(rows) => print("read ${rows.length}")
+    Err(e) => print(e.toString())            // expect: SL002: column `meta`: tags: this has to be there, as a list
+  }
+  let raw = try db.sql { select p.title, cast(p.meta as text) as meta from posts p where p.id = 2 }
+  print(raw?.meta ?? "-")                    // expect: {"rank": 1}
+  return Ok()
+}
+
+fn run(db: Db): Result<void, DbError | UniqueViolation | ForeignKeyViolation> {
+  try fill(db)
+  try nested(db)
+  try overSubquery(db)
+  try wholeRows(db)
+  try stored(db)
+  try intoRecords(db)
+  try many(db)
+  try severalShapes(db)
+  try pivotAndViews(db)
+  try optOut(db)
+  try badDocument(db)
+  return Ok()
+}
+
+fn main() {
+  let db = match Db.open(":memory:") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match run(db) {
+    Ok(_) => {}
+    Err(e) => panic("${e}")
+  }
+}

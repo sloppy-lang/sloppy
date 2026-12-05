@@ -1,0 +1,74 @@
+---
+title: Text and collections
+group: Language
+order: 2
+---
+
+A `string` is bytes that are always valid UTF-8. Lists, tuples and ranges are built in and need no import. Maps and sets come from `import std/collections`.
+
+## Text
+
+<Sample file="text.slop" />
+
+`"${...}"` puts any expression into text, and there's no `+` for strings. A string in backquotes is raw, and keeps `${` and `\n` as they're written.
+
+`.chars()` iterates over the characters, one `Char` at a time, written `'a'`. `.chars().count()` walks the text to count them.
+
+`upper`, `lower` and `trim` follow Unicode, so the `ø` above became `Ø`. With `ascii: true` they only touch ASCII letters and ASCII whitespace, for names in a protocol or a file format.
+
+### Lengths and positions are in bytes
+
+`.length` counts bytes, and so does every position that `slice`, `indexOf` and `charAt` take or return. That's why the title has more bytes than characters:
+
+- `ø` is two bytes, so six characters took a `slice` of seven.
+- A `slice` that would cut a character in half panics.
+- `cut(3)` never does. It returns as much as fits in three bytes, ending on a character boundary, so it printed `Fr`, without the `ø`.
+
+`.graphemes()` iterates over what a reader sees as one character, so a flag is one, where it's two `Char`s.
+
+There's no `s[0]`, as it could only mean a byte:
+
+```slop fails "can't be indexed"
+fn main() {
+  let title = "Emma"
+  print("${title[0]}")
+}
+```
+
+## Collections
+
+<Sample file="collections.slop" />
+
+`[a, b]` is a `List`. A `Map` and a `Set` have no literal and start from `Map.empty()` and `Set.empty()`. Both keep the order things were added in.
+
+`List` is always there. The others come from `import std/collections { Map, Set }`, which a file needs only to write their names. A map that a function returns needs no import to use.
+
+All three are immutable: `put` and `add` return a new one. `MutList`, `MutMap` and `MutSet` change in place, and [Mutability](/docs/changing) has both.
+
+`.length` is a field on all of them, with no parentheses. `has` is for a `Map` or a `Set`, which look the key up. `contains` is for a `List` or a `string`, which have to be searched.
+
+## Something that might not be there
+
+<Sample file="out_of_range.slop" exit={101} />
+
+`shelf[5]` panics when out of range, and a panic ends the program. When it might really not be there, `shelf.get(5)` returns a `T?`, like a map's `get`.
+
+## Tuples
+
+`("Emma", 1815)` is a tuple, and each part has a type of its own. `pair[0]` reads one, `pair?.[0]` reads one of an optional tuple, and `let (title, year) = pair` destructures it. A tuple has at most eight parts. Past two or three, a record with names is clearer.
+
+The number in `pair[0]` must be written out, since it determines the type of the result:
+
+```slop fails "has to be a number written here"
+fn main() {
+  let pair = ("Emma", 1815)
+  let i = 0
+  print("${pair[i]}")
+}
+```
+
+## Loops
+
+`for x in xs` iterates over a list, a set, a range or `chars()`, and `for i, x in xs` has the position as well. For a map, `for (k, v) in map.entries()` takes each entry apart.
+
+`1..4` stops before 4, and `1..=3` includes its end. There's no three-part `for`. `while` is the other loop, and `while true` with a `break` is for a loop whose end isn't known in advance.

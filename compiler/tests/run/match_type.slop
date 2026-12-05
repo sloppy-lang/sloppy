@@ -1,0 +1,200 @@
+// `match type T { ... }`: the first arm that takes `T` is what the function is for that type, checked as ordinary code where `T` is that
+// type, and the other arms aren't there at all.
+import std/json
+
+interface Labelled { fn label(self): string }
+interface Shown for int { fn toString(self): string }
+
+type Address = { street: string, city: string }
+type User = { name: string, tags: List<string>, address: Address }
+type Shape =
+  | Circle { radius: float }
+  | Dot
+type Cat: Labelled = { name: string }
+fn Cat.label(self): string { return "cat ${self.name}" }
+type Money(int)
+fn Money.toWire(self): string { return "${self.value} kr" }
+type Point: Marshal = { x: int, y: int }
+type Secret = { x: int }
+type Hooked = { x: int, hook: fn(): int } // a function can't go on the wire, so this isn't `Marshal`
+type Held = { circle: Shape.Circle } // a field that holds one variant
+
+// One arm of each kind, in the order they're asked.
+fn kind<T>(value: T): string {
+  return match type T {
+    int => "an int, one less than ${value + 1}"
+    string => "text, shouted: ${value.upper()}"
+    List<int> => "numbers adding up to ${value.sum()}"
+    List => "a list of ${value.length}"
+    Labelled => value.label()
+    has toWire => "on the wire as ${value.toWire()}"
+    record => "a record"
+    union => "a union"
+    _ => "something else"
+  }
+}
+
+// Bounds, as a `T: Arithmetic` would have them, so an `Arithmetic` arm can do arithmetic.
+fn doubled<T>(value: T): string {
+  return match type T {
+    Arithmetic => "${value * 2}"
+    Marshal => json.encode(value)
+    Ord => "ordered"
+    _ => "neither"
+  }
+}
+
+// A value of an interface is its own type, and a boxed number in one takes the interface's arm.
+fn shown<T>(value: T): string {
+  return match type T {
+    int => "a bare int"
+    Shown => "shown: ${value.toString()}"
+    _ => "not shown"
+  }
+}
+
+// `has` asks for a method, a built-in type's too.
+fn absolute<T>(value: T): string {
+  return match type T {
+    has abs => "${value.abs()}"
+    _ => "no abs"
+  }
+}
+
+// Recursive, over nested records and lists, with an `inline for` in one arm.
+fn describe<T>(value: T): string {
+  return match type T {
+    string => "\"${value}\""
+    List => "[${value.map(item => describe(item)).join(", ")}]"
+    record => {
+      var out = ""
+      inline for i, f in fieldsOf<T>() {
+        out = "${out}${if i == 0 { "" } else { ", " }}${f.name}: ${describe(f.get(value))}"
+      }
+      "{ ${out} }"
+    }
+    _ => "${value}"
+  }
+}
+
+// A printer for any type, which goes from a union to what its variant holds. The variant takes `record`, so it reads that variant's fields
+// and ends, where `union` would take it again for ever.
+fn show<T>(value: T): string {
+  return match type T {
+    List => "[${value.map(item => show(item)).join(", ")}]"
+    record => {
+      var out = ""
+      inline for i, f in fieldsOf<T>() { out = "${out}${if i == 0 { "" } else { ", " }}${f.name}: ${show(f.get(value))}" }
+      " { ${out} }"
+    }
+    union => {
+      var out = ""
+      inline for v in variantsOf<T>() {
+        if let held = v.of(value) { out = "${v.name}${show(held)}" }
+      }
+      out
+    }
+    float => "${value}"
+    _ => ""
+  }
+}
+
+fn itself<T>(value: T): T { return value }
+
+// As a statement, and with `return` in an arm.
+fn noted<T>(value: T, out: MutList<string>) {
+  match type T {
+    int => out.push("int ${value}")
+    string => return
+    _ => {}
+  }
+  out.push("after")
+}
+
+// One inside another, about different types.
+fn pair<A, B>(a: A, b: B): string {
+  return match type A {
+    int => match type B {
+      int => "two ints making ${a + b}"
+      _ => "an int and something"
+    }
+    _ => "something first"
+  }
+}
+
+// What an instance is: the arm, and nothing else. check_test.odin has the C of `twice<int>` be what `twiceInt`'s is, which is written that
+// way by hand.
+fn twice<T>(value: T): int {
+  return match type T {
+    string => value.length
+    int => value * 2
+    _ => 0
+  }
+}
+fn twiceInt(value: int): int {
+  return value * 2
+}
+
+// A local only some arms use is used: the `string` instance, which has only the `_` arm, doesn't say it isn't.
+fn padded<T>(value: T, prefix: string): string {
+  let pad = "${prefix}: "
+  return match type T {
+    int => "${pad}${value}"
+    _ => "other"
+  }
+}
+
+fn main() {
+  print("${padded(1, "n")} ${padded("s", "t")}") // expect: n: 1 other
+  print(kind(41)) // expect: an int, one less than 42
+  print(kind("hi")) // expect: text, shouted: HI
+  print(kind([1, 2, 3])) // expect: numbers adding up to 6
+  print(kind(["a", "b"])) // expect: a list of 2
+  print(kind(Cat { name: "Tom" })) // expect: cat Tom
+  print(kind(Money(3))) // expect: on the wire as 3 kr
+  print(kind(Address { street: "Main", city: "Oslo" })) // expect: a record
+  let shape: Shape = Shape.Dot
+  print(kind(shape)) // expect: a union
+  // A function that asks what a type is sees the union when it's handed a variant, with fields or not. Written out, `T` is the variant, which
+  // `record` takes when it has fields. `union` takes only a whole union.
+  print(kind(Shape.Dot)) // expect: a union
+  print(kind(Shape.Circle { radius: 1.0 })) // expect: a union
+  print(kind<Shape.Circle>(Shape.Circle { radius: 1.0 })) // expect: a record
+  print(kind<Shape.Dot>(Shape.Dot)) // expect: something else
+  // What `show` takes apart itself, `v.of(value)`, stays that variant, so it takes `record` and the printer ends.
+  print(show(Shape.Circle { radius: 2.0 })) // expect: Circle { radius: 2.0 }
+  let circle = Shape.Circle { radius: 3.0 }
+  print(show(circle)) // expect: Circle { radius: 3.0 }
+  // So does a field it read with `f.get(value)`, whose type is the variant.
+  print("[${show(Held { circle })}]") // expect: [ { circle:  { radius: 3.0 } }]
+  // An ordinary generic keeps what it's given: this is a `Shape.Circle`.
+  let same: Shape.Circle = itself(circle)
+  print("${same.radius}") // expect: 3.0
+  print(show([shape, Shape.Circle { radius: 1.5 }])) // expect: [Dot, Circle { radius: 1.5 }]
+  print(kind(true)) // expect: something else
+  print(doubled(21)) // expect: 42
+  print(doubled(1.5)) // expect: 3.0
+  print(doubled(Point { x: 1, y: 2 })) // expect: {"x":1,"y":2}
+  print(doubled("b")) // expect: "b"
+  print(doubled(Hooked { x: 1, hook: () => 2 })) // expect: neither
+  print(doubled(Secret { x: 1 })) // expect: {"x":1}
+  let boxed: Shown = 5
+  print(shown(boxed)) // expect: shown: 5
+  print(shown(5)) // expect: a bare int
+  print(shown(Secret { x: 1 })) // expect: not shown
+  print(absolute(-3)) // expect: 3
+  print(absolute(-2.5)) // expect: 2.5
+  print(absolute("x")) // expect: no abs
+  let user = User { name: "Ada", tags: ["admin", "ops"], address: Address { street: "Main", city: "Oslo" } }
+  print(describe(user)) // expect: { name: "Ada", tags: ["admin", "ops"], address: { street: "Main", city: "Oslo" } }
+  print(describe([user.address])) // expect: [{ street: "Main", city: "Oslo" }]
+  let notes = MutList.empty<string>()
+  noted(7, notes)
+  noted("skipped", notes)
+  noted(true, notes)
+  print(notes.freeze().join(", ")) // expect: int 7, after, after
+  print(pair(1, 2)) // expect: two ints making 3
+  print(pair(1, "x")) // expect: an int and something
+  print(pair("x", 1)) // expect: something first
+  print("${twice(21)} ${twiceInt(21)} ${twice("abc")}") // expect: 42 42 3
+}

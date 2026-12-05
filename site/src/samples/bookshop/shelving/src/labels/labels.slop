@@ -1,0 +1,3 @@
+pub fn spine(title: string): string {
+  return title.upper()
+}

@@ -1,0 +1,7 @@
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table s (id integer primary key) strict;
+}
+
+pub fn migrate(db: Db): Result<void, DbError> { return db.migrate() }

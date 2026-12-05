@@ -1,0 +1,61 @@
+// `db.sql` and `dynamicsql` on PostgreSQL in a program that imports `otel`. tests/otel/test.sh has the rest of it, on SQLite.
+import std/dynamicsql
+import std/http
+import std/otel
+import std/sql { Db, DbError }
+import std/env
+import std/tasks { Atom }
+
+schema {
+  create table otel_notes (id integer primary key, name text not null unique);
+}
+
+fn work(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists otel_notes }
+  try db.sql { create table otel_notes (id integer primary key, name text not null unique) }
+  otel.span(name: "asking") {
+    let _ = db.sql { insert into otel_notes (id, name) values (${1}, ${"a value that stays here"}) }.expect("it goes in")
+    let twice = db.sql { insert into otel_notes (id, name) values (${1}, ${"again"}) }
+    print("twice ${twice.isErr()}") // expect: twice true
+    let kept = dynamicsql.collect(db, "select name /* only here */ from otel_notes where id = $1", params: [Some("1")]).expect("it reads")
+    print("rows ${kept.rows()}") // expect: rows 1
+    print("nowhere ${dynamicsql.collect(db, "select 1 from there_is_no_such_table").isErr()}") // expect: nowhere true
+    let copy = dynamicsql.copyIn(db, "copy otel_notes (id, name) from stdin").expect("it starts")
+    copy.send("2\tb\n".toBytes()).expect("it goes")
+    print("copied ${copy.end().expect("it ends")}") // expect: copied 1
+  }
+  return Ok()
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  let server = http.bind("127.0.0.1", 0).expect("it binds")
+  let telemetry = otel.exporter("queries", endpoint: "http://127.0.0.1:${server.port}")
+  let traces = Atom.new("")
+  let metrics = Atom.new("")
+  scope s {
+    s.spawn(() => http.app().post("/v1/traces", req => {
+      traces.update(all => "${all}${req.body()}")
+      return http.rawJson("{}")
+    }).post("/v1/metrics", req => {
+      metrics.update(all => "${all}${req.body()}")
+      return http.rawJson("{}")
+    }).serve(server))
+    try telemetry.run(() => work(db))
+    server.stop()
+  }
+  let sent = traces.get()
+  print("what it did ${sent.contains("\"name\":\"INSERT otel_notes\"")}") // expect: what it did true
+  print("on what ${sent.contains("\"stringValue\":\"postgresql\"")}") // expect: on what true
+  print("the statement ${sent.contains("insert into otel_notes (id, name) values ($1")}") // expect: the statement true
+  print("not its values ${!sent.contains("a value that stays here")}") // expect: not its values true
+  print("how it failed ${sent.contains("\"stringValue\":\"23505\"")}") // expect: how it failed true
+  print("a dynamic statement ${sent.contains("\"name\":\"SELECT\"")}") // expect: a dynamic statement true
+  print("without its text ${!sent.contains("only here")}") // expect: without its text true
+  print("and how that failed ${sent.contains("\"stringValue\":\"42P01\"")}") // expect: and how that failed true
+  print("a copy ${sent.contains("\"name\":\"COPY\"")}") // expect: a copy true
+  print("how long ${metrics.get().contains("db.client.operation.duration")}") // expect: how long true
+  print("lost ${telemetry.stats().dropped}") // expect: lost 0
+  print("failed ${telemetry.stats().failures}") // expect: failed 0
+  return Ok()
+}

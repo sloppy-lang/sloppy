@@ -1,0 +1,22 @@
+<settings>
+  <country>NO</country>
+  <country/>
+  <country></country>
+  <version>1.0</version>
+  <version/>
+  <token>a b</token>
+  <enabled>true</enabled>
+  <enabled/>
+  <mode/>
+  <mode>manual</mode>
+  <mode></mode>
+  <retries/>
+  <retries>0</retries>
+  <size/>
+  <size unit="cm" scale="1.0" lang="nb"/>
+  <size scale="1"/>
+  <size scale=" 01.00 "/>
+  <size when="2026-01-01T13:00:00+01:00"/>
+  <label>none</label>
+  <label/>
+</settings>

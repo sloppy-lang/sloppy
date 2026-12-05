@@ -1,0 +1,14 @@
+# For tests/mutate.sh: bugs in what the server makes of frames on their way to a stream it has reset, for tests/h2/test.sh to catch.
+#   tests/mutate.sh --timeout 900 compiler/tests/h2/mutants.tsv -- RUNNER, where RUNNER builds the copy's compiler and runs tests/h2/test.sh
+# Two more aren't here, as nothing could catch them: a frame past the window not ending the record, as each frame after it is past it too, and a
+# check that the stream isn't 0, which `on_frame` made sure of already and which was removed.
+a_reset_stream_isnt_remembered	compiler/lib/http_h2.c	        if (!s->ended && s->recv_window > 0) {	        if (false) {
+a_stream_the_client_ended_is_remembered	compiler/lib/http_h2.c	        if (!s->ended && s->recv_window > 0) {	        if (s->recv_window > 0) {
+only_one_reset_stream_is_remembered	compiler/lib/http_h2.c	            h->late_next = (h->late_next + 1) % LATE_STREAMS;
+what_was_late_isnt_held_to_the_window	compiler/lib/http_h2.c	        const bool fits = cost <= l->left;	        const bool fits = true;
+the_window_is_one_byte_short	compiler/lib/http_h2.c	        const bool fits = cost <= l->left;	        const bool fits = cost < l->left;
+what_was_late_takes_nothing_from_the_window	compiler/lib/http_h2.c	        l->left -= cost;
+the_end_of_what_was_late_isnt_the_end	compiler/lib/http_h2.c	        if (!fits || last) l->id = 0;	        if (!fits) l->id = 0;
+a_late_reset_is_a_nuisance	compiler/lib/http_h2.c	        if (!late_frame(h, f->stream, 1, true)) nuisance(h);	        nuisance(h);
+a_late_window_update_is_a_nuisance	compiler/lib/http_h2.c	        if (!late_frame(h, f->stream, 1, false)) nuisance(h);	        nuisance(h);
+late_data_is_a_nuisance	compiler/lib/http_h2.c	        if (!late_frame(h, f->stream, f->length > 0 ? f->length : 1, ends)) nuisance(h);	        nuisance(h);

@@ -1,0 +1,2 @@
+<!-- wrong: xsi:type is t:Circle, and nothing declares the prefix t -->
+<s:shape xmlns:s="urn:example:shapes" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="t:Circle"><name>a</name><radius>1</radius></s:shape>

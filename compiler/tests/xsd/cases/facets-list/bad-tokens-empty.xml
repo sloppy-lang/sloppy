@@ -1,0 +1,4 @@
+<!-- wrong: tokens: empty, and NMTOKENS needs at least one item -->
+<root>
+  <tokens></tokens>
+</root>

@@ -1,0 +1,18 @@
+// Sends a file as a request's body, over and over: upload.slop URL FILE COUNT. Prints the rate.
+import std/fetch
+import std/time
+import std/fs
+
+fn main(args: List<string>) {
+  let client = fetch.client(timeout: Duration.seconds(300))
+  let count = args.get(2)?.toInt() ?? 1
+  let began = time.Now.instant()
+  var sent = 0
+  for _ in 0..count {
+    let res = client.send("PUT", args[0], body: fetch.fromFile(args[1])).expect("uploading")
+    if res.status != 200 { panic("the sink said ${res.status}") }
+    sent += fs.info(args[1]).expect("its size").size
+  }
+  let seconds = began.until(time.Now.instant()).totalSeconds()
+  print("bytes=${sent} seconds=${seconds} mb_per_s=${float(sent) / seconds / 1000000.0}")
+}

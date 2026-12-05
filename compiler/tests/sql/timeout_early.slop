@@ -1,0 +1,116 @@
+// A timeout or a cancel that comes while the server is still reading a statement's parameters, which it drops, still stops the statement. Each statement here
+// sends about 8 MB of parameters and then sleeps for 4 s on the server, and each has 1 ms to run, so the first cancel always comes too early. It has to end with
+// the timeout well before its natural end, and the next statement on the connection has to run as usual. A program with tasks, as here, waits on the reactor;
+// tests/sql/timeout_early_plain.slop is the same without tasks.
+import std/time
+import std/dynamicsql
+import std/sql { Db, DbError }
+import std/env
+import std/tasks { Cancel }
+
+schema {}
+
+// Four seconds of sleeping on the server, after it has read a million numbers.
+fn slow(db: Db, ids: List<int>) {
+  return db.sql { select count(*) as n from generate_series(1::bigint, 8) g, lateral (select pg_sleep(0.5 + g * 0)) s where g in (${ids}) }
+}
+
+fn slowWithin(db: Db, ids: List<int>, ms: int) {
+  return db.sql { select count(*) as n from generate_series(1::bigint, 8) g, lateral (select pg_sleep(0.5 + g * 0)) s where g in (${ids}) }.timeout(Duration.millis(ms))
+}
+
+fn slowStream(db: Db, ids: List<int>, ms: int) {
+  return db.sql { select g from generate_series(1::bigint, 8) g, lateral (select pg_sleep(0.5 + g * 0)) s where g in (${ids}) }.stream(fetch: 1).timeout(Duration.millis(ms))
+}
+
+fn quick(db: Db): Result<int, DbError> {
+  return db.sql { select 1::bigint as one }
+}
+
+fn nap(db: Db, ms: int) {
+  return db.sql { select pg_sleep(0.1) }.timeout(Duration.millis(ms))
+}
+
+fn napAfter(db: Db) {
+  return db.sql { select pg_sleep(0.03) }
+}
+
+// How it ended and whether that was well before the statement's natural end, then whether the connection still works.
+fn ended(state: string, began: time.Instant, db: Db): string {
+  let soon = time.Now.instant().since(began).wholeMillis() < 2000
+  return "${state}, soon: ${soon}, then ${quick(db) ?? -1}"
+}
+
+fn stateOf<T>(result: Result<T, DbError>): string {
+  return match result {
+    Ok(_) => "ran to the end"
+    Err(e) => e.state
+  }
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  let ids: MutList<int> = MutList.empty()
+  for i in 0..1000000 { ids.push(i) }
+  let many = ids.freeze()
+  // Prepared once without a deadline, so what's timed below is only the statement.
+  print("prepared: ${try slowWithin(db, [1], 10000)}")
+
+  for _ in 0..3 {
+    let began = time.Now.instant()
+    print("timeout: ${ended(stateOf(slowWithin(db, many, 1)), began, db)}")
+  }
+
+  // In a transaction, which the timeout fails, and which is then rolled back.
+  let began = time.Now.instant()
+  let inside = db.transaction(() => slowWithin(db, many, 1))
+  print("in a transaction: ${ended(stateOf(inside), began, db)}, ${debug(dynamicsql.transaction(db))}")
+
+  // A stream's timeout, before its first row.
+  let streamed = time.Now.instant()
+  let first = match slowStream(db, many, 1) {
+    Ok(rows) => {
+      defer rows.close()
+      stateOf(rows.next())
+    }
+    Err(e) => e.state
+  }
+  print("stream: ${ended(first, streamed, db)}")
+
+  // A task's own cancel, from a `Cancel` that fires as the statement is being sent.
+  let stopped = time.Now.instant()
+  let cancelled = Cancel.after(Duration.millis(1)).run(() => slow(db, many))
+  print("cancelled: ${ended(if cancelled.isErr() { "stopped" } else { "ran to the end" }, stopped, db)}")
+
+  // Dynamic SQL, under a `Cancel` and closed straight after it's sent.
+  let text = "{${many.map(i => "${i}").join(",")}}"
+  let sql = "select count(*) from generate_series(1::bigint, 8) g, lateral (select pg_sleep(0.5 + g * 0)) s where g = any($1::bigint[])"
+  let dynamic = time.Now.instant()
+  let collected = Cancel.after(Duration.millis(1)).run(() => dynamicsql.collect(db, sql, params: [text]))
+  print("dynamic, cancelled: ${ended(if collected.isErr() { "stopped" } else { "ran to the end" }, dynamic, db)}")
+  let closing = time.Now.instant()
+  let q = dynamicsql.unchecked(db, sql, params: [text])
+  q.close()
+  print("dynamic, closed: ${ended("closed", closing, db)}")
+
+  // A statement that ends around its deadline, which may have a cancel on its way when it does, followed straight away by one with no timeout. The cancel
+  // must never land on that one. A deadline is looked at on the reactor's sweep, every 100 ms, so they're spread over more than that.
+  var hit = 0
+  var timedOut = 0
+  for i in 0..50 {
+    if nap(db, 40 + i * 37 % 120) is Err(_) { timedOut += 1 }
+    if napAfter(db) is Err(_) { hit += 1 }
+  }
+  print("cancels that landed on the next statement: ${hit}, of 50, with some timed out: ${timedOut > 0} and some not: ${timedOut < 50}")
+  return Ok()
+}
+// expect: prepared: 1
+// expect: timeout: 57014, soon: true, then 1
+// expect: timeout: 57014, soon: true, then 1
+// expect: timeout: 57014, soon: true, then 1
+// expect: in a transaction: 57014, soon: true, then 1, Idle
+// expect: stream: 57014, soon: true, then 1
+// expect: cancelled: stopped, soon: true, then 1
+// expect: dynamic, cancelled: stopped, soon: true, then 1
+// expect: dynamic, closed: closed, soon: true, then 1
+// expect: cancels that landed on the next statement: 0, of 50, with some timed out: true and some not: true

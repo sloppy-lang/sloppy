@@ -1,0 +1,4 @@
+<!-- wrong: string-length: seven characters, and a string keeps its spaces -->
+<root>
+  <string-length>  abc  </string-length>
+</root>

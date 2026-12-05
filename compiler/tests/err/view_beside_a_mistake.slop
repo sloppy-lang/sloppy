@@ -1,0 +1,20 @@
+// A view's fields are worked out only in a file with no mistakes yet, so one somewhere else is the only error: the query isn't told the view has none.
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table users (id integer primary key, name text not null, nick text);
+}
+
+type User = { id: int, name: string, nick: string? }
+type Card = view User { id, name, shown = label }
+fn User.label(self): string { return self.nick ?? self.name }
+
+fn viaView(db: Db): Result<List<Card>, DbError> {
+  return db.sql<Card> { select id, name, name as shown from users order by id }
+}
+
+fn broken(xs: List<User>): List<User> {
+  return xs.map(u => u as User) // error: Sloppy has no `as`
+}
+
+fn main() {}

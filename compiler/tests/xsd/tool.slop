@@ -1,0 +1,215 @@
+// What tests/xsd/test.sh runs on the schemas and documents in tests/xsd.
+//
+//   tool check SCHEMA DOC...    what's wrong with each document, checked three ways that have to agree: read and checked in one pass, a piece at a time
+//                               through a `Checker`, and as a tree
+//   tool load SCHEMA...         whether each schema loads, and why not
+//   tool verdicts SCHEMA LIST   `valid`, `invalid` or `malformed` for each document named in the file LIST, one a line
+//   tool time SCHEMA DOC        how long checking a large document takes, a megabyte at a time, without a tree
+//   tool fuzz COUNT SEED FILE...   the schemas among the files cut, flipped and spliced COUNT times and loaded, and where one still loads, a document
+//                               changed the same way checked against it. Whatever comes of it is an answer: nothing may panic or go on for ever
+import std/format
+import std/xml
+import std/xsd
+import std/collections { MutMap }
+import std/fs
+
+fn base(path: string): string { return if let slash = path.lastIndexOf("/") { path.slice(slash + 1) } else { path } }
+
+// A document through a `Checker`, in pieces of `size` bytes.
+fn pieces(schema: xsd.Schema, data: Bytes, size: int): Result<void, xsd.Failure> {
+  let reader = xml.reader(positions: true)
+  let checker = schema.checker()
+  var at = 0
+  while at < data.length {
+    let to = (at + size).min(data.length)
+    checker.take(try reader.add(data.slice(at, to: to)), positions: reader.positions())
+    at = to
+  }
+  checker.take(try reader.finish(), positions: reader.positions())
+  try checker.finish()
+  return Ok()
+}
+
+fn said(result: Result<void, xsd.Failure>): string {
+  if let Err(failure) = result {
+    return match failure {
+      invalid: xsd.Violations => "invalid\n${invalid.problems.map(problem => "  ${problem}").join("\n")}${if invalid.more { "\n  and more" } else { "" }}"
+      other: format.Invalid => "malformed: ${other}"
+      other: format.TooLarge => "malformed: ${other}"
+    }
+  }
+  return "valid"
+}
+
+fn check(schema: xsd.Schema, path: string): Result<string, Error> {
+  let data = try fs.readBytes(path)
+  let whole = said(schema.parseBytes(data).map(_ => {}))
+  for size in [1, 7, 4096] {
+    let cut = said(pieces(schema, data, size))
+    if cut != whole { return Ok("DIFFERS in pieces of ${size}:\n${whole}\n---\n${cut}") }
+  }
+  // A tree has no lines, so its problems are compared by path and words.
+  if let Ok(doc) = xml.parseBytes(data) {
+    let flat = match schema.parseBytes(data) {
+      Err(invalid: xsd.Violations) => invalid.problems.map(problem => "${problem.path}: ${problem.why}").join("\n")
+      _ => ""
+    }
+    let tree = match schema.validate(doc) {
+      Err(invalid) => invalid.problems.map(problem => "${problem}").join("\n")
+      Ok(_) => ""
+    }
+    if tree != flat { return Ok("DIFFERS as a tree:\n${flat}\n---\n${tree}") }
+  }
+  return Ok(whole)
+}
+
+mutable type Dice = { var state: int }
+
+fn Dice.below(self, limit: int): int {
+  self.state = (self.state * 1103515245 + 12345) % 2147483648
+  return (self.state / 65536) % limit
+}
+
+let TOKENS = [
+  "<xs:element name='x'/>", "maxOccurs='unbounded'", "minOccurs='0'", "<xs:sequence>", "</xs:sequence>", "<xs:choice maxOccurs='99999'>", "</xs:complexType>", "type='xs:int'",
+  "<xs:any/>", "<xs:pattern value='(a*)*b'/>", "ref='", "base='", "substitutionGroup='", "<xs:group ref='", "xsi:type='", "xsi:nil='true'", "mixed='true'", "&#x0;", "]]>", "<", ">", "'",
+  "\"", "xmlns=''", "9999999999999999999999", "-1", "\\p{L}", "[a-z-[", "{0,1000}", "<xs:all>", "<xs:key name='k'><xs:selector xpath='.//*'/><xs:field xpath='@*'/></xs:key>",
+]
+
+fn mutated(seeds: List<Bytes>, dice: Dice): Bytes {
+  var data = seeds[dice.below(seeds.length)]
+  for _ in 0..=dice.below(3) {
+    let n = data.length
+    if n == 0 { return data }
+    let at = dice.below(n)
+    let span = (1 + dice.below(40)).min(n - at)
+    data = match dice.below(7) {
+      0 => data.slice(0, to: at)
+      1 => Bytes.join([data.slice(0, to: at), Bytes.new([data.at(at) ^ (1 << dice.below(7))]), data.slice(at + 1)])
+      2 => Bytes.join([data.slice(0, to: at), data.slice(at + span)])
+      3 => Bytes.join([data.slice(0, to: at + span), data.slice(at)])
+      4 => Bytes.join([data.slice(0, to: at), TOKENS[dice.below(TOKENS.length)].toBytes(), data.slice(at)])
+      5 => {
+        let other = seeds[dice.below(seeds.length)]
+        let from = dice.below(other.length + 1)
+        Bytes.join([data.slice(0, to: at), other.slice(from, to: (from + 1 + dice.below(200)).min(other.length)), data.slice(at)])
+      }
+      _ => Bytes.join([data.slice(0, to: at), data.slice(at, to: at + span), data.slice(at, to: at + span), data.slice(at + span)])
+    }
+  }
+  return data
+}
+
+// A schema changed in ways that mostly leave it XML, so what's wrong with it is for the loader to find: a line dropped, repeated or moved, and a value
+// in quotes swapped for one from another place.
+fn reshaped(seeds: List<Bytes>, dice: Dice): string {
+  let lines = (seeds[dice.below(seeds.length)].toText() ?? "").lines().toMut()
+  for _ in 0..=dice.below(3) {
+    if lines.length < 2 { break }
+    let at = dice.below(lines.length)
+    match dice.below(5) {
+      0 => { let _ = lines.remove(at) }
+      1 => lines.insert(dice.below(lines.length), lines[at])
+      2 => {
+        let moved = lines.remove(at)
+        lines.insert(dice.below(lines.length + 1), moved)
+      }
+      _ => {
+        let other = lines[dice.below(lines.length)]
+        let line = lines[at]
+        let (before, rest) = line.splitOnce("=\"") else { continue }
+        let (_, after) = rest.splitOnce("\"") else { continue }
+        let value = if dice.below(3) == 0 { TOKENS[dice.below(TOKENS.length)].replace("\"", "").replace("<", "").replace("&", "") } else if let (_, tail) = other.splitOnce("=\""), let (taken, _) = tail.splitOnce("\"") { taken } else { "0" }
+        lines.set(at, "${before}=\"${value}\"${after}")
+      }
+    }
+  }
+  return lines.join("\n")
+}
+
+fn fuzz(count: int, seed: int, paths: List<string>): Result<void> {
+  let schemas = MutList.empty<Bytes>()
+  let documents = MutList.empty<Bytes>()
+  // The schemas that are more than one document, each a `schema.xsd` and the documents beside it, which it includes, imports or redefines.
+  let sets = MutMap.empty<string, List<xsd.Source>>()
+  for path in paths {
+    if path.endsWith(".xsd") { schemas.push(try fs.readBytes(path)) } else { documents.push(try fs.readBytes(path)) }
+    if path.endsWith(".xsd") {
+      let source = xsd.Source { name: base(path), text: try fs.readText(path) }
+      sets.update(path.slice(0, to: path.length - source.name.length), had => if source.name == "schema.xsd" { [source].concat(had ?? []) } else { (had ?? []).add(source) })
+    }
+  }
+  let several = sets.values().filter(set => set.length > 1 && set[0].name == "schema.xsd")
+  let dice = Dice { state: seed }
+  var loaded = 0
+  var valid = 0
+  var invalid = 0
+  for _ in 0..count {
+    var others: List<xsd.Source> = []
+    var text = if dice.below(4) == 0 { mutated(schemas.freeze(), dice).toText() ?? "" } else { reshaped(schemas.freeze(), dice) }
+    // One in four is one of those with one of its documents changed.
+    if !several.isEmpty() && dice.below(4) == 0 {
+      let set = several[dice.below(several.length)]
+      let changed = dice.below(set.length)
+      let made = set.toMut()
+      made.set(changed, set[changed] with { text: reshaped([set[changed].text.toBytes()], dice) })
+      text = made[0].text
+      others = made.freeze().drop(1)
+    }
+    let schema = xsd.load(text, others: others, maxSize: 200000) else { continue }
+    loaded += 1
+    for _ in 0..3 {
+      match schema.parseBytes(mutated(documents.freeze(), dice)) {
+        Ok(_) => valid += 1
+        Err(_) => invalid += 1
+      }
+    }
+  }
+  print("${count} schemas cut, flipped and spliced: ${loaded} still load and ${count - loaded} are refused, and of ${valid + invalid} changed documents checked against those, ${valid} fit")
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let mode = args.first() ?? ""
+  if mode == "fuzz" { return fuzz((args.get(1) ?? "").toInt() ?? 1000, (args.get(2) ?? "").toInt() ?? 1, args.drop(3)) }
+  if mode == "load" {
+    for path in args.drop(1) {
+      match xsd.loadFile(path) {
+        Ok(_) => print("${base(path)}: loads")
+        Err(refused) => print("${base(path)}: refused: ${refused}")
+      }
+    }
+    return Ok()
+  }
+  let path = args.get(1) else { return Err(Error("usage: tool check|load|verdicts|time SCHEMA ...")) }
+  let schema = xsd.loadFile(path) else refused { return Err(Error("${refused}")) }
+  if mode == "check" {
+    for doc in args.drop(2) { print("${base(doc)}: ${try check(schema, doc)}") }
+  } else if mode == "verdicts" {
+    for doc in (try fs.readText(args.get(2) ?? "")).lines() {
+      let verdict = match schema.parseBytes(try fs.readBytes(doc)) {
+        Ok(_) => "valid"
+        Err(_: xsd.Violations) => "invalid"
+        Err(_) => "malformed"
+      }
+      print(verdict)
+    }
+  } else if mode == "time" {
+    let doc = args.get(2) ?? ""
+    let size = try fs.size(doc)
+    let reader = xml.reader(positions: true, maxBytes: size + 1)
+    let checker = schema.checker()
+    var at = 0
+    while at < size {
+      let piece = try fs.readAt(doc, at, 1 << 20)
+      checker.take(try reader.add(piece).mapErr(e => Error("${e}")), positions: reader.positions())
+      at += piece.length
+    }
+    checker.take(try reader.finish().mapErr(e => Error("${e}")), positions: reader.positions())
+    print(match checker.finish() {
+      Ok(_) => "valid"
+      Err(invalid) => "invalid: ${invalid.problems.length} problems, the first: ${invalid.problems[0]}"
+    })
+  }
+  return Ok()
+}

@@ -1,0 +1,39 @@
+// `onEnd` in a simulated test, where the clock moves only when no task can run. A client given the test's scope keeps a heartbeat going until it's closed, so a
+// scope that waited for its tasks before running `onEnd` would never end.
+import std/time
+import std/tasks { Atom }
+
+type Client = { outbox: Channel<string>, closed: Atom<bool>, written: Atom<int> }
+
+fn connect(s: Scope): Client {
+  let c = Client { outbox: Channel.bounded(16), closed: Atom.new(false), written: Atom.new(0) }
+  s.spawn(() => {
+    while !c.closed.get() { sleep(Duration.seconds(1)) }
+  })
+  // Each line takes a second to write, and what's queued is written before it stops.
+  s.spawn(() => {
+    while let _ = c.outbox.recv() {
+      sleep(Duration.seconds(1))
+      c.written.update(n => n + 1)
+    }
+  })
+  s.onEnd(() => {
+    c.closed.set(true)
+    c.outbox.close()
+  })
+  return c
+}
+
+sim test "a client's tasks stop when its scope's body is left, after what it queued is written" {
+  let started = time.Now.instant()
+  let written: Atom<int> = Atom.new(-1)
+  scope s {
+    let c = connect(s)
+    for i in 0..3 { c.outbox.send("${i}") }
+    s.onEnd(() => written.set(c.written.get()))
+  }
+  // The last given ran first, before any line was written, and the scope then waited for all three.
+  assert written.get() == 0
+  let took = time.Now.instant().since(started)
+  assert took >= Duration.seconds(3) && took <= Duration.seconds(4)
+}

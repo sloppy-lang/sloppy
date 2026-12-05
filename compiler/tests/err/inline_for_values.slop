@@ -1,0 +1,50 @@
+// An `inline for` over a value is a loop that a build may unroll, so its body can't leave it early, and what it goes over is what a
+// `for` goes over.
+fn words(text: string): List<string> { return text.split(" ") }
+
+fn first(comptime text: string): string {
+  inline for word in words(text) {
+    if word.length > 3 { break } // error: `break`
+  }
+  inline for word in text { // error: `string` can't be looped over
+    print(word)
+  }
+  return text
+}
+
+// What it goes over can't name what a build can't know, such as `self` or a local, as then no call could have it unrolled.
+type Note = { text: string }
+
+fn Note.joined(self, comptime sep: string): string {
+  var out = ""
+  inline for word in words(self.text) { out = "${out}${sep}${word}" } // error: a build can't know `self`, so it can't know what this `inline for` goes over
+  return out
+}
+
+fn fromALocal(comptime text: string): int {
+  let all = words(text)
+  var n = 0
+  inline for word in all { n = n + word.length } // error: Of the function's own names, a build only knows its `comptime` parameters
+  return n
+}
+
+fn notWrittenOut(text: string): int {
+  var n = 0
+  inline for word in words(text) { n = n + word.length } // error: or make the parameter `comptime text: string`
+  return n
+}
+
+// Unrolled for a call that writes `text` out, and a loop for one that passes its own on, so nothing is said of either.
+fn counted(comptime text: string): int {
+  var n = 0
+  inline for word in words(text) { n = n + word.length }
+  return n
+}
+
+fn passedOn(comptime text: string): int { return counted(text) + 1 }
+
+fn main() {
+  print(first("a bb"))
+  print(Note { text: "a b" }.joined(","))
+  print("${fromALocal("a b")} ${notWrittenOut("a b")} ${counted("a b")} ${passedOn("a b")}")
+}

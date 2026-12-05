@@ -1,0 +1,33 @@
+// A union of names in a `text` column is the name alone, as SQL writes it, so a row from either side is found by the other. One written with
+// JSON's quotes still reads, and a union with fields is JSON as before.
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table things (id integer primary key, color text not null, shape text);
+}
+
+type Color = | Red | Green
+type Shape = | Dot | Box { side: int }
+type NewThing = { color: Color }
+
+column things.color: Color
+column things.shape: Shape
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into things (color) values ('Red') }
+  try db.sql { insert into things (color, shape) values (${Color.Green}, ${Shape.Box { side: 2 }}) }
+  try db.sql { insert into things (color) values ('"Green"') }
+  print(debug(try db.sql { select color from things order by id })) // expect: [Red, Green, Green]
+  print(debug(try db.sql { select id from things where color = ${Color.Red} })) // expect: [1]
+  print(debug(try db.sql { select id from things where color = 'Green' })) // expect: [2]
+  print(debug(try db.sql { select shape from things where id = 2 })) // expect: Some(Some(Box { side: 2 }))
+  print(debug(try db.sql { select json_object('color', color) as made from things where id = 2 })) // expect: Some({ color: Green })
+  let rows = [NewThing { color: .Red }, NewThing { color: .Green }]
+  try db.sql { insert into things (color) values ${rows} }
+  print(debug(try db.sql { select count(*) from things where color in ('Red', 'Green') })) // expect: 4
+  try db.sql { insert into things (color) values ('Blue') }
+  print(debug(db.sql { select color from things })) // expect: Err(SL002: column `color`: this has to be one of Red, Green)
+  return Ok()
+}

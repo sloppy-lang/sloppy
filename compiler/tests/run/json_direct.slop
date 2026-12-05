@@ -1,0 +1,79 @@
+// `json.encode` writes straight into a buffer, by code generated beside `__marshal`, and these have to come to the same text as `__marshal` and then writing the tree.
+import std/json
+import std/collections { Map }
+import std/format { Redacted }
+
+type Id(int)
+type Age(int) where self >= 0
+type Tag(string)
+type Point: Marshal = { x: int, y: int }
+type Empty: Marshal = {}
+type Inner: Marshal = { name: string, note: string?, points: List<Point> }
+type Outer: Marshal = { id: Id, age: Age, tag: Tag, inner: Inner, flags: List<bool>, nothing: Empty, rate: float, small: i8, big: u64, letter: Char, wait: Duration, secret: Redacted<string>, table: Map<string, int>, named: Map<Tag, string>, list2: List<List<int>> }
+
+type Status: Marshal = | Draft | Paid | Cancelled
+type Shape: Marshal = | Dot | Circle(float) | Rect { w: int, h: int } | Label { text: string? }
+
+type Page<T>: Marshal = { items: List<T>, next: string? }
+
+type Cents: Marshal<string> = { value: int }
+fn Cents.marshal(self): string { return "${self.value} cents" }
+fn Cents.unmarshal(raw: string): Result<Cents, Error> { return Ok(Cents { value: raw.length }) }
+
+alias NumberOrName = int | string
+type Holder: Marshal = { either: NumberOrName, again: NumberOrName, cents: Cents, kind: Status, doc: json.Value }
+
+fn same<T: Marshal>(what: string, value: T) {
+  let direct = json.encode(value)
+  let tree = json.__encode(__marshal(value))
+  if direct != tree {
+    print("${what} differs:\n direct ${direct}\n tree   ${tree}")
+    return
+  }
+  print("${what}: ${direct}")
+}
+
+fn main() {
+  same("escapes", "quote \" back \\ tab \t line \n cr \r bell \u{7} æøå 🙂")
+  same("empty text", "")
+  same("int", 0 - 9007199254740993)
+  same("lowest", 0 - 9223372036854775807 - 1)
+  same("float", 1.5)
+  same("whole float", 2.0)
+  let nothing: int? = None
+  same("none", nothing)
+  same("some", Some(3))
+  same("empty list", List.empty<int>())
+  let inner = Inner { name: "a\"b", note: None, points: [Point { x: 1, y: -2 }, Point { x: 3, y: 4 }] }
+  let outer = Outer {
+    id: Id(7), age: Age(41), tag: Tag("t"), inner, flags: [true, false], nothing: Empty {}, rate: 0.25, small: i8(-5), big: u64(18446744073709551615), letter: 'é',
+    wait: Duration.seconds(90), secret: Redacted.new("hidden"), table: Map.empty<string, int>().put("b", 1).put("a\n", 2), named: Map.empty<Tag, string>().put(Tag("k"), "two"), list2: [[], [1], [2, 3]],
+  }
+  same("outer", outer)
+  same("names", [Status.Draft, Status.Paid, Status.Cancelled])
+  same("variants", [Shape.Dot, Shape.Circle(1.25), Shape.Rect { w: 2, h: 3 }, Shape.Label { text: None }, Shape.Label { text: Some("x") }])
+  same("generic", Page { items: [Point { x: 0, y: 0 }], next: Some("more") })
+  same("generic of a union", Page { items: [Status.Paid], next: None })
+  let doc = json.parse("{\"a\":[1,2.5,null,true],\"b\":{\"c\":\"d\\n\"}}").expect("it's valid")
+  same("holder", Holder { either: 3, again: "name", cents: Cents { value: 5 }, kind: .Paid, doc })
+  same("a value", doc)
+  print("written: ${json.write(doc)}")
+}
+
+// expect: escapes: "quote \" back \\ tab \t line \n cr \r bell \u0007 æøå 🙂"
+// expect: empty text: ""
+// expect: int: -9007199254740993
+// expect: lowest: -9223372036854775808
+// expect: float: 1.5
+// expect: whole float: 2.0
+// expect: none: null
+// expect: some: 3
+// expect: empty list: []
+// expect: outer: {"id":7,"age":41,"tag":"t","inner":{"name":"a\"b","note":null,"points":[{"x":1,"y":-2},{"x":3,"y":4}]},"flags":[true,false],"nothing":{},"rate":0.25,"small":-5,"big":18446744073709551615,"letter":"é","wait":"1m30s","secret":"***","table":{"b":1,"a\n":2},"named":{"k":"two"},"list2":[[],[1],[2,3]]}
+// expect: names: ["Draft","Paid","Cancelled"]
+// expect: variants: [{"type":"Dot"},{"type":"Circle","value":1.25},{"type":"Rect","w":2,"h":3},{"type":"Label","text":null},{"type":"Label","text":"x"}]
+// expect: generic: {"items":[{"x":0,"y":0}],"next":"more"}
+// expect: generic of a union: {"items":["Paid"],"next":null}
+// expect: holder: {"either":3,"again":"name","cents":"5 cents","kind":"Paid","doc":{"a":[1,2.5,null,true],"b":{"c":"d\n"}}}
+// expect: a value: {"a":[1,2.5,null,true],"b":{"c":"d\n"}}
+// expect: written: {"a":[1,2.5,null,true],"b":{"c":"d\n"}}

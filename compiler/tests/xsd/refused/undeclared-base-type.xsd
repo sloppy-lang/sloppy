@@ -1,0 +1,7 @@
+<!-- Refused: The base type Missing is not defined. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Code">
+    <xs:restriction base="Missing"/>
+  </xs:simpleType>
+  <xs:element name="root" type="Code"/>
+</xs:schema>

@@ -1,0 +1,43 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <!-- (a{2,3}){2}: four, five or six a. Five can only be split as 2+3 or 3+2, so a matcher that fills the first group greedily and never moves on gets it wrong. -->
+  <xs:element name="plain">
+    <xs:complexType>
+      <xs:sequence minOccurs="2" maxOccurs="2">
+        <xs:element name="a" minOccurs="2" maxOccurs="3"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <!-- ((a{2,3}, b)){2}: the b says where each group ends. -->
+  <xs:element name="separated">
+    <xs:complexType>
+      <xs:sequence minOccurs="2" maxOccurs="2">
+        <xs:element name="a" minOccurs="2" maxOccurs="3"/>
+        <xs:element name="b"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <!-- ((a, b{0,2}){2,3}, c): each a starts a new group. -->
+  <xs:element name="led">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:sequence minOccurs="2" maxOccurs="3">
+          <xs:element name="a"/>
+          <xs:element name="b" minOccurs="0" maxOccurs="2"/>
+        </xs:sequence>
+        <xs:element name="c"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <!-- (((a, b){2}, c){2}): counted groups inside counted groups. -->
+  <xs:element name="deep">
+    <xs:complexType>
+      <xs:sequence minOccurs="2" maxOccurs="2">
+        <xs:sequence minOccurs="2" maxOccurs="2">
+          <xs:element name="a"/>
+          <xs:element name="b"/>
+        </xs:sequence>
+        <xs:element name="c"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

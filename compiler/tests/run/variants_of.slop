@@ -1,0 +1,106 @@
+// `inline for v in variantsOf<U>()`: a copy of the body for each variant of a union, where `v.name` is its name and `v.of(x)` is `x` as
+// that variant, or `None`. Inside, the variant's own fields are `fieldsOf<V>()` in a function that takes it, as each pass's `x` is a
+// value of that variant's type, and what it holds by position is its fields `0`, `1` and on.
+
+type Shape =
+  | Circle { radius: int }
+  | Square(int)
+  | Line { from: int, to: int }
+  | Dot
+
+type Wrapped<T> =
+  | One(T)
+  | Two { first: T, second: T }
+  | Nothing
+
+fn names<U>(): List<string> {
+  let out = MutList.empty<string>()
+  inline for v in variantsOf<U>() {
+    out.push(v.name)
+  }
+  return out.freeze()
+}
+
+// Which variant a value is, by its name, and what it holds, through a function that reads the variant's own fields.
+fn describe<U>(value: U): string {
+  inline for v in variantsOf<U>() {
+    if let x = v.of(value) {
+      return "${v.name}(${fields(x)})"
+    }
+  }
+  return "?"
+}
+
+fn fields<V>(value: V): string {
+  var out = ""
+  inline for i, f in fieldsOf<V>() {
+    out = "${out}${if i == 0 { "" } else { ", " }}${f.name}=${f.get(value)}"
+  }
+  return out
+}
+
+// `v.of(x)` is a value too, a `U.V?`.
+fn circles(shapes: List<Shape>): int {
+  var n = 0
+  for shape in shapes {
+    inline for v in variantsOf<Shape>() {
+      if v.name == "Circle" {
+        let circle = v.of(shape)
+        if circle != None { n += 1 }
+      }
+    }
+  }
+  return n
+}
+
+// `i` is the variant's position, and `if` on what's known in each pass is decided there.
+fn positions<U>(): string {
+  var out = ""
+  inline for i, v in variantsOf<U>() {
+    if i > 0 && v.name != "Dot" {
+      out = "${out} ${i}:${v.name}"
+    } else if i == 0 {
+      out = "${v.name}"
+    }
+  }
+  return out
+}
+
+// A variant's own type has one variant to give, itself. Handed a variant, `V` would be its union, so the call writes it out.
+fn whichOf<V>(value: V): string {
+  var out = ""
+  inline for v in variantsOf<V>() {
+    out = "${v.name}:${fieldsOf<V>().length}"
+  }
+  return out
+}
+
+// How many there are is known once it's made for a type.
+fn counted<U>(): string {
+  return "${variantsOf<U>().length} variants, ${fieldsOf<Shape.Line>().length} fields in a line"
+}
+
+// What a variant holds by position is read with `[0]`, once it's known to be that variant.
+fn side(shape: Shape): int {
+  if let square: Shape.Square = shape {
+    return square[0]
+  }
+  return 0
+}
+
+fn main() {
+  print(names<Shape>().join(",")) // expect: Circle,Square,Line,Dot
+  print(describe(Shape.Circle { radius: 2 })) // expect: Circle(radius=2)
+  print(describe(Shape.Square(3))) // expect: Square(0=3)
+  print(describe(Shape.Line { from: 1, to: 5 })) // expect: Line(from=1, to=5)
+  print(describe(Shape.Dot)) // expect: Dot()
+  let w: Wrapped<string> = Wrapped.Two { first: "a", second: "b" }
+  print(describe(w)) // expect: Two(first=a, second=b)
+  let one: Wrapped<int> = Wrapped.One(7)
+  print(describe(one)) // expect: One(0=7)
+  print("${circles([Shape.Circle { radius: 1 }, Shape.Dot, Shape.Circle { radius: 3 }])}") // expect: 2
+  print(positions<Shape>()) // expect: Circle 1:Square 2:Line
+  print(whichOf<Shape.Line>(Shape.Line { from: 1, to: 2 })) // expect: Line:2
+  print(counted<Shape>()) // expect: 4 variants, 2 fields in a line
+  print("${side(Shape.Square(9))} ${side(Shape.Dot)}") // expect: 9 0
+}

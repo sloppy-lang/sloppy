@@ -1,0 +1,11 @@
+// A top-level name that's given a `Package` is that package, made when the program is built, so what it's made from has to be there and
+// be written out.
+import std/openapi
+
+let nothing = openapi.client("no_such_file.json") // error: `nothing` can't be made
+let PATH = "openapi_client.json"
+let later = openapi.client(PATH) // error: what `later` is made from has to be written out
+
+fn main() {
+  print("x")
+}

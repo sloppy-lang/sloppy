@@ -1,0 +1,48 @@
+// Math on `float`: roots, powers, trigonometry in radians, logarithms and rounding, from C's math library, with `PI` and `E`. Domain errors
+// behave as they do in C: `math.sqrt(-1.0)` is NaN, not a panic.
+//
+//   import std/math
+//
+//   let length = math.sqrt(x * x + y * y)
+//   let degrees = math.atan2(y, x) * 180.0 / math.PI
+//
+// `int` and `float` have `abs`, `min` and `max` of their own, as `n.abs()`, with no import.
+
+pub let PI = 3.141592653589793 // pi
+pub let E = 2.718281828459045 // Euler's number
+
+// Each of these is the C function of the same name.
+extern "math.h" {
+  pub fn sqrt(x: float): float // NaN for a negative `x`
+  pub fn pow(base: float, exponent: float): float // `base` raised to `exponent`
+  pub fn sin(x: float): float // `x` in radians
+  pub fn cos(x: float): float // `x` in radians
+  pub fn tan(x: float): float // `x` in radians
+  pub fn atan(x: float): float // in radians, -pi/2 to pi/2
+  pub fn atan2(y: float, x: float): float // the angle of (x, y) from the x axis, in radians, -pi to pi
+  pub fn cbrt(x: float): float // the cube root, negative for a negative `x`
+  pub fn log(x: float): float // natural logarithm; NaN below 0, and negative infinity at 0
+  pub fn log10(x: float): float // base 10; NaN below 0, and negative infinity at 0
+  pub fn exp(x: float): float // e raised to `x`
+  pub fn floor(x: float): float // rounds toward negative infinity
+  pub fn ceil(x: float): float // rounds toward positive infinity
+  pub fn round(x: float): float // halfway cases go away from zero: -2.5 rounds to -3.0
+}
+
+pub fn abs(x: float): float { // `x` without its sign
+  if x == 0.0 { return 0.0 }
+  return if x < 0.0 { -x } else { x }
+}
+
+// NaN if either is NaN, as in JavaScript. C's `fmin` hides it.
+pub fn min(a: float, b: float): float {
+  if a != a { return a }
+  if b != b { return b }
+  return if b < a { b } else { a }
+}
+
+pub fn max(a: float, b: float): float { // NaN if either is NaN, as with `min`
+  if a != a { return a }
+  if b != b { return b }
+  return if b > a { b } else { a }
+}

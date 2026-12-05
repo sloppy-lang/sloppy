@@ -1,0 +1,217 @@
+---
+title: Packages and projects
+group: Language
+order: 9
+---
+
+So far every program has been one file. A bigger one is split into packages, and a project holds them.
+
+A directory is a package: every `.slop` file directly in it, sharing what they declare. A project is a directory with a `sloppy.scoop` at its top, which is where import paths are resolved from.
+
+A card here can't hold a project of several files, so nothing on this page runs in the page. It's still checked when the site is built.
+
+## A package
+
+This project has a `src` directory with `main.slop` in it, and a package beside that in `src/catalog`. One of the package's two files is `catalog.slop`:
+
+```slop from bookshop/src/catalog/catalog.slop
+import std/time { PlainDate }
+
+pub type Book = { title: string, cents: int, added: PlainDate }
+
+pub fn find(title: string): Book? {
+  return all().find(book => book.title == title)
+}
+
+fn all(): List<Book> {
+  let day = PlainDate.of(2026, 11, 3).expect("a real day")
+  return [
+    Book { title: "Emma", cents: 900, added: day },
+    Book { title: "Dune", cents: 1200, added: day },
+  ]
+}
+```
+
+and the other is `prices.slop`:
+
+```slop from bookshop/src/catalog/prices.slop
+pub fn Book.price(self): string {
+  return "${self.cents / 100}.${pad(self.cents % 100)}"
+}
+
+fn pad(n: int): string {
+  return if n < 10 { "0${n}" } else { "${n}" }
+}
+```
+
+`prices.slop` uses `Book` without importing anything, since the two files are one package, named by its directory. An `import` belongs to one file, so `PlainDate` is a bare name only in `catalog.slop`.
+
+## What's public
+
+Everything is private to its package unless it's declared `pub`. `find` and `price` can be called from outside, but `all` and `pad` can't. A `pub` type's fields are public too, and a `pub` function that returns something must write its return type.
+
+The libraries are held to the same rule:
+
+```slop fails "is private to"
+import std/time
+
+fn main() {
+  print("${time.daysIn(2026, 2)}")
+}
+```
+
+## Imports
+
+```slop from bookshop/src/main.slop
+import catalog { Book }
+import shelving/shelf as shelves
+
+fn label(book: Book): string {
+  return "${book.title}, ${book.price()}, added ${book.added}"
+}
+
+fn main() {
+  var hall = shelves.empty("hall")
+  for title in ["Emma", "Dune", "Ulysses"] {
+    if let book = catalog.find(title) {
+      print(label(book))
+      hall = hall.plus(book.title)
+    }
+  }
+  print("${hall}")
+}
+```
+
+An import names a package, and what's in it is accessed as `catalog.find`. Names listed in braces can also be written bare, like `Book`. `as` gives a package another name in this file.
+
+These need an import to be named:
+
+- `Map`, `MutMap`, `Set`, `MutSet` and `SharedMap`: `import std/collections`.
+- `stdin`, `stdout` and `stderr`: `import std/io`.
+- `Atom`, `TaskLocal`, `Weak`, `Cancel` and `catchPanic`: `import std/tasks`.
+- `Redacted`, `FieldChange`, `NestedChange` and `FieldPath`: `import std/format`.
+
+A value of one of them, such as the `Map` from `env.all()`, needs no import.
+
+`sloppy run .` at the top of the project runs it:
+
+```sh
+sloppy run .
+```
+
+```text
+Emma, 9.00, added 2026-11-03
+Dune, 12.00, added 2026-11-03
+Shelf { name: "hall", titles: ["EMMA", "DUNE"] }
+```
+
+At the top of a project, `.` in `sloppy run .`, `build .`, `check .` and `test .` means its source directory, and the built program is named after the project.
+
+## How an import is resolved
+
+That depends on how its path starts:
+
+- `std/` is a standard library, as in `import std/time`.
+- The name of a project in `deps`, as `shelving` above, is a package of that project. [Another project](#another-project) has how.
+- Anything else is a package of this project, found from its `src` directory. `source: "lib"` in `sloppy.scoop` names another directory, and `source: "."` means the top itself.
+
+<Figure id="import-paths" />
+
+So a project can have a package called `time` of its own, beside `std/time`. A standard library imported without `std/` is an error, and the help says what to write:
+
+```slop fails "no package called"
+import time
+
+fn main() {
+  print("${time.Instant.fromEpochSeconds(0)}")
+}
+```
+
+A path can't contain `..`. With no `sloppy.scoop` anywhere above, only the standard libraries can be imported.
+
+## One name, one thing
+
+Nothing is private to a file, so a name declared in two files of a package is an error at the second. Here `titles.slop` was added to `catalog` with a `pad` of its own:
+
+```text
+src/catalog/titles.slop:5:4: error: `pad` is declared here and in prices.slop
+  fn pad(n: int): string {
+     ^^^
+  src/catalog/prices.slop:5:4: first declared here, and what every use means
+    fn pad(n: int): string {
+       ^^^
+  help: Only titles.slop writes this one, so renaming it changes nothing else: `sloppy rename src/catalog/titles.slop:5:4 titlesPad`.
+```
+
+Two imports that bring in the same name are fine until the name is used:
+
+```slop fails "could be from"
+import std/fetch { Response }
+import std/http { Response }
+
+fn status(response: Response): int {
+  return response.status
+}
+
+fn main() {}
+```
+
+Packages can't import each other in a circle.
+
+## Another project
+
+`shelving` isn't a directory in `src`. It's a separate project, and this one's `sloppy.scoop` says where:
+
+```text from bookshop/sloppy.scoop
+deps: { shelving: "shelving" }
+```
+
+The path is relative to that file, and would more often be `"../shelving"`. An import that starts with the name on the left refers to that project, so the name can't also be one of this project's packages.
+
+The other project declares its name and what it exports, in its own `sloppy.scoop`:
+
+```text from bookshop/shelving/sloppy.scoop
+name: "shelving"
+exports: ["shelf"]
+```
+
+It has a second package, `labels`, that `shelf` uses but `exports` doesn't list. Importing that from outside is an error:
+
+```text
+src/main.slop:2:8: error: `shelving` doesn't export `labels`
+  import shelving/labels
+         ^^^^^^^^^^^^^^^
+  help: It offers `shelving/shelf`. To offer this too, add it to `exports` in `shelving/sloppy.scoop`.
+```
+
+A project with no `exports` exports nothing.
+
+`deps` isn't transitive. To import a package of a dependency's dependency, name that project in your own `deps` too. `sloppy test`, `fmt` and `rename` stay inside the project, even with `deps`. `sloppy doc` lists what the dependencies export.
+
+## From a git repository
+
+A dependency can be a commit:
+
+```text
+deps: {
+  titles: { git: "https://example.org/someone/titles", tag: "v1.0.0" },
+}
+```
+
+```sh
+sloppy install --update titles
+```
+
+That resolves the tag to a commit, writes it into `sloppy.scoop` as `rev` (a full SHA), and copies the library into `vendor/titles`. After that, a plain `sloppy install` fetches what `sloppy.scoop` names and `vendor/` lacks. It's the only command that uses `git` or the network.
+
+A build reads `vendor/` and nothing else. A missing library, or one at another commit, is an error that says to run `sloppy install`. So is a vendored file that's been edited.
+
+Only `--update` resolves a tag, so a build never moves to a newer commit by itself. There are no version ranges, and a program gets one commit of each library.
+
+- `git` is a full URL starting `https://`, `ssh://`, `git://`, `http://` or `file://`.
+- `path` names the library's directory in the repository when it isn't the top.
+- `branch` can replace `tag`, and with neither, `--update` takes the default branch.
+- `sloppy install --update` with no names updates every git dependency. `sloppy install` also removes from `vendor/` what nothing asks for now.
+- `sloppy install` uses the `git` on `PATH`, with the user's settings, credential helpers and SSH agent. It never asks anything on the terminal.
+- It refuses a repository with links, submodules, or file names containing `..`, `.git`, `:`, `$`, a quote, a backslash or a control character. It also refuses one over 512 MB (`--max-mb N` changes that), over 50,000 files, or that takes longer than 15 minutes to fetch.
+- Git hooks, filters and attributes never run.

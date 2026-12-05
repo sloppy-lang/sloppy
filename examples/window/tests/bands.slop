@@ -1,0 +1,29 @@
+// What's drawn again when one word changes has to come out as if all of it were. There's nothing behind the first word, its glyphs stand far out of its box, and a see-through box in a clip goes well past what changes.
+import std/gooey.*
+
+mutable type Shown = { var other: bool }
+
+fn main() {
+  let shown = Shown { other: false }
+  runSurfaces(() => {
+    Window("bands", width: 300, height: 400, background: COLOR_CLEAR) {
+      for press in keyPresses() {
+        if press.key == .A { shown.other = !shown.other }
+      }
+      let word = if shown.other { "other" } else { "gyph" }
+      Box(direction: .Column, padTop: 40, gap: 40) {
+        Text(word, font: .Sans(32), color: COLOR_TEXT, lineHeight: 6)
+        Box(height: .Fixed(120.0), clipX: true, clipY: true) {
+          Box(height: .Fixed(400.0), direction: .Column, background: Color(0xFFFFFF40)) {
+            Text(word, color: COLOR_TEXT)
+          }
+        }
+        Text("this never changes", color: COLOR_MUTED)
+        Paint(height: .Fixed(60.0)) {
+          paintRect(0.0, 0.0, 200.0, 60.0, Color(0xFFFFFF40))
+          paintMono(word, 0.0, 20.0, .Mono(32), COLOR_TEXT, 6)
+        }
+      }
+    }
+  })
+}

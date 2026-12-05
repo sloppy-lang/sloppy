@@ -1,0 +1,83 @@
+// The friendly side of `tests/fetch/test.sh`: the language's own server, on one port with TLS and one without. It takes a certificate and a key.
+import std/http
+import std/io { stdout }
+
+type User: Marshal = { id: int, name: string }
+
+fn zipped(bytes: List<int>): http.Response { // what `gzip` makes of it, and said so
+  return (http.text("") with { bytes: Some(Bytes.new(bytes)) }).header("Content-Encoding", "gzip")
+}
+
+fn app(): http.App {
+  return http.app()
+    .withLimits(http.defaultLimits() with { maxBody: 8388608, maxConnections: 8192, idleTimeout: Duration.seconds(1) })
+    .get("/hello", req => "hello")
+    .get("/to/:n", req => {
+      let n = req.param("n")?.toInt() ?? 0
+      return if n > 0 { http.redirect("/to/${n - 1}") } else { http.text("arrived") }
+    })
+    .get("/loop", req => http.redirect("/loop"))
+    .get("/here/a/b", req => http.redirect("../c?x=1#gone"))
+    .get("/here/c", req => http.text("c ${req.queryParam("x") ?? ""}"))
+    .get("/query", req => http.redirect("?y=2"))
+    .get("/absolute", req => http.redirect("/hello"))
+    .get("/away", req => http.redirect(req.queryParam("to") ?? "/"))
+    .get("/permanent", req => http.redirect("/hello", status: .PermanentRedirect))
+    .get("/no-location", req => http.status(.Found, "nowhere"))
+    .post("/moved/:code", req => http.redirect("/method", status: http.Status.fromCode(req.param("code")?.toInt() ?? 302) ?? .Found))
+    .put("/moved/:code", req => http.redirect("/method", status: http.Status.fromCode(req.param("code")?.toInt() ?? 302) ?? .Found))
+    .get("/method", req => http.text("GET [${req.body()}] ${req.header("X-Keep") ?? "-"} ${req.header("Content-Type") ?? "no type"}"))
+    .post("/method", req => http.text("POST [${req.body()}] ${req.header("X-Keep") ?? "-"} ${req.header("Content-Type") ?? "no type"}"))
+    .put("/method", req => http.text("PUT [${req.body()}]"))
+    .route("HEAD", "/method", req => http.status(.NoContent, ""))
+    .get("/who", req => http.text("${req.header("Authorization") ?? "-"} ${req.header("Cookie") ?? "-"} ${req.header("X-Api-Token") ?? "-"} ${req.header("X-Plain") ?? "-"} ${req.header("X-Client") ?? "-"} ${req.header("X-Client-Secret") ?? "-"}"))
+    .get("/encoding", req => http.text(req.header("Accept-Encoding") ?? "none"))
+    .get("/gz/hello", req => zipped([31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 203, 72, 205, 201, 201, 87, 72, 43, 202, 207, 85, 72, 175, 202, 44, 0, 0, 100, 170, 142, 181, 15, 0, 0, 0]))
+    .get("/gz/long", req => zipped([31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 168, 24, 5, 163, 96, 20, 140, 130, 81, 48, 10, 70, 193, 80, 7, 0, 122, 101, 8, 41, 208, 7, 0, 0]))
+    .get("/gz/bad-checksum", req => zipped([31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 203, 72, 205, 201, 201, 87, 72, 43, 202, 207, 85, 72, 175, 202, 44, 0, 0, 100, 170, 142, 180, 15, 0, 0, 0]))
+    .get("/gz/not-gzip", req => zipped([104, 105]))
+    .get("/gz/redirected", req => http.redirect("/gz/hello"))
+    .get("/user", req => http.rawJson("{\"id\":7,\"name\":\"Ada\"}"))
+    .get("/not-a-user", req => http.rawJson("{\"id\":\"seven\"}"))
+    .get("/not-json", req => http.text("{oops"))
+    .get("/bytes", req => http.text("x".repeat(req.queryParam("n")?.toInt() ?? 0)))
+    .get("/say", req => http.text(req.queryParam("what") ?? ""))
+    .get("/slow", req => {
+      sleep(Duration.millis(req.queryParam("ms")?.toInt() ?? 100))
+      return "done"
+    })
+    .get("/status/:code", req => http.status(http.Status.fromCode(req.param("code")?.toInt() ?? 500) ?? .InternalServerError, "as asked"))
+    .route("HEAD", "/headed", req => http.text("no body goes with this"))
+    .route("OPTIONS", "/anything", req => http.status(.NoContent, ""))
+    .post("/echo", req => http.text(req.body()))
+    .post("/seen", req => http.text("${req.header("Content-Type") ?? "no type"}\n${req.body()}"))
+    .put("/echo", req => http.text(req.body()))
+    .patch("/echo", req => http.text(req.body()))
+    .delete("/echo", req => http.status(.NoContent, ""))
+    .eventStream("/events", (req, stream) => {
+      for n in 0..3 {
+        stream.send("event ${n}")
+        sleep(Duration.millis(40))
+      }
+    })
+    .eventStream("/answer", (req, stream) => stream.send("you said ${req.body()}"), method: "POST")
+    .eventStream("/endless", (req, stream) => {
+      while true {
+        stream.send("more")
+        sleep(Duration.millis(20))
+      }
+    })
+}
+
+fn main(args: List<string>): Result<void> {
+  let plain = try http.bind("127.0.0.1", 0)
+  let secure = try http.bind("127.0.0.1", 0, tls: http.tlsFiles(args[0], args[1]))
+  print("port ${plain.port}")
+  print("tls ${secure.port}")
+  stdout.flush()
+  scope s {
+    s.spawn(() => app().serve(plain))
+    s.spawn(() => app().serve(secure))
+  }
+  return Ok()
+}

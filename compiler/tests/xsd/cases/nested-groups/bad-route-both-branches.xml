@@ -1,0 +1,2 @@
+<!-- wrong: both the air branch and the sea branch are there -->
+<route><airline>XA</airline><flight>XA123</flight><ship>Example Star</ship></route>

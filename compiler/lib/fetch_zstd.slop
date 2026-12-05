@@ -1,0 +1,16 @@
+// What `fetch` adds in a program that imports `zstd`. It goes on the end of `fetch.slop`; a program without `zstd` has none of it.
+import std/zstd as zstdFormat
+
+// Requests zstd with `Accept-Encoding` and returns the body decompressed, as `gunzip` does gzip. `maxBody` caps the decompressed size, and a body that isn't
+// zstd is returned as it came.
+pub fn unzstd(): Decoder { return Decoder { accept: "zstd", run: (client, call, raw, lines) => client.unzstded(call, raw, lines) } }
+
+fn Client.unzstded(self, call: FetchCall, raw: Bytes, lines: string): Result<Bytes, Failure> {
+  let coding = (sl_fetch_header(lines, "Content-Encoding") ?? "").trim().lower()
+  if raw.length == 0 || coding != "zstd" { return Ok(raw) }
+  return match zstdFormat.decompress(raw, self.maxBody) {
+    Ok(plain) => Ok(plain)
+    Err(_: zstdFormat.TooLarge) => Err(TooLarge { host: sl_fetch_host(call), limit: "maxBody", max: self.maxBody })
+    Err(wrong: zstdFormat.Invalid) => Err(BrokenResponse { host: sl_fetch_host(call), why: "its body isn't zstd: ${wrong.why}" })
+  }
+}

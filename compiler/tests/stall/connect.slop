@@ -1,0 +1,65 @@
+// What connecting to PostgreSQL does to the other tasks when there's no server to be had, which is nothing: a name that takes a second to look up, with the resolver the fetch
+// tests have, and something that accepts and never says a word. tests/sql/stall.slop is what a real server's queries do.
+import std/net
+import std/resilience { withTimeout }
+import std/time { Duration, Now }
+import std/sql { Db }
+import std/env
+
+link "../fetch/names.c"
+
+schema {}
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+// The longest other tasks had to wait while this went on.
+fn worstGap(work: fn()): int {
+  let done: Channel<int> = Channel.bounded(1)
+  let gap: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      var last = nowMs()
+      var worst = 0
+      while done.recvWithin(Duration.millis(2)) is .TimedOut {
+        let now = nowMs()
+        worst = worst.max(now - last)
+        last = now
+      }
+      gap.send(worst.max(nowMs() - last))
+    })
+    s.spawn(() => {
+      work()
+      done.close()
+    })
+  }
+  return gap.recv() ?? -1
+}
+
+fn say(what: string, good: bool, shown: string) {
+  print(if good { "ok ${what}" } else { "FAILED ${what}: ${shown}" })
+}
+
+fn main(): Result<void> {
+  let limit = (env.get("STALL_LIMIT_MS") ?? "").toInt() ?? 200
+  let took: Channel<int> = Channel.bounded(1)
+  var gap = worstGap(() => {
+    let began = nowMs()
+    let failed = Db.connect("postgres://nobody@hang.invalid/nothing").isErr()
+    took.send(if failed { nowMs() - began } else { -1 })
+  })
+  say("other tasks keep going while a server's name is looked up", gap >= 0 && gap < limit, shown: "they waited ${gap} ms")
+  let looked = took.recv() ?? -1
+  say("which took its second and failed", looked >= 900, shown: "${looked} ms")
+
+  let quiet = try net.listen("localhost", 0)
+  let port = quiet.port
+  gap = worstGap(() => {
+    let began = nowMs()
+    let _ = withTimeout(Duration.millis(300), () => { let _ = Db.connect("postgres://nobody@localhost:${port}/nothing") })
+    took.send(nowMs() - began)
+  })
+  say("or while one that says nothing is waited for", gap >= 0 && gap < limit, shown: "they waited ${gap} ms")
+  let waited = took.recv() ?? -1
+  say("until it's given up on", waited >= 250 && waited < 1500, shown: "${waited} ms")
+  return Ok()
+}

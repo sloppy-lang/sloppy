@@ -1,0 +1,71 @@
+// `type Update = changes T { ... }`: the fields of a `T` that can change, each a `FieldChange<F>` that keeps or sets. A literal leaves out what
+// it keeps, `applyTo` gives the changed value or what's wrong with it, asking the rule of what it made without a panic, `setFields`
+// lists what's set, and `then` makes one change of two. On the wire it's JSON Merge Patch.
+import std/format
+import std/json
+
+type Plan: Marshal =
+  | Free
+  | Trial
+
+type Address: Marshal = { street: string, city: string } where self.city != "" else Invalid("no_city", "an address needs a city")
+
+type User: Marshal = {
+  id: int,
+  name: string,
+  nickname: string?,
+  plan: Plan,
+  trialDays: int?,
+  address: Address,
+  tags: List<string>,
+} where self.plan != Plan.Trial || self.trialDays != None else Invalid("trial_needs_days", "a trial needs its days")
+
+type UpdateProfile: Marshal = changes User { name, nickname, tags, address { city, street } }
+type UpdatePlan: Marshal = changes User { plan, trialDays }
+// A change of a record's own, named, and gone through by name.
+type Move: Marshal = changes Address { city }
+type Moved: Marshal = changes User { address: Move }
+
+fn show<C>(result: Result<User, format.FoundIn<C>>) {
+  match result {
+    Ok(user) => print(json.encode(user))
+    Err(found) => print(json.encode(found.render()))
+  }
+}
+
+fn main(): Result<void, format.Problems> {
+  let ada = User { id: 1, name: "Ada", nickname: Some("A"), plan: Plan.Free, trialDays: None, address: Address { street: "Main", city: "Oslo" }, tags: ["a"] }
+
+  // What a record of optionals can't say: clear this, and leave the rest.
+  let clear = UpdateProfile { nickname: .Set(None) }
+  print(clear.setFields().join(", ")) // expect: nickname
+  show(clear.applyTo(ada)) // expect: {"id":1,"name":"Ada","nickname":null,"plan":"Free","trialDays":null,"address":{"street":"Main","city":"Oslo"},"tags":["a"]}
+  print("${clear.name.isSet()} ${clear.nickname.isSet()} ${clear.name.or("kept")}") // expect: false true kept
+
+  // Read from what a client sent: what's left out is kept, a list is replaced whole, and a record is gone into.
+  let patch = try json.decode<UpdateProfile>("{\"name\": \"Ada L\", \"address\": {\"city\": \"Bergen\"}, \"tags\": []}")
+  print(patch.setFields().join(", ")) // expect: name, tags, address.city
+  print(json.encode(patch)) // expect: {"name":"Ada L","tags":[],"address":{"city":"Bergen"}}
+  show(patch.applyTo(ada)) // expect: {"id":1,"name":"Ada L","nickname":"A","plan":"Free","trialDays":null,"address":{"street":"Main","city":"Bergen"},"tags":[]}
+  print(json.encode(UpdateProfile {})) // expect: {"address":{}}
+  show(UpdateProfile {}.applyTo(ada)) // expect: {"id":1,"name":"Ada","nickname":"A","plan":"Free","trialDays":null,"address":{"street":"Main","city":"Oslo"},"tags":["a"]}
+
+  // The rule of what's changed is asked of what was made, and says where: at what the change set of what the rule reads.
+  show(UpdatePlan { plan: .Set(Plan.Trial) }.applyTo(ada)) // expect: {"problems":[{"fields":["plan"],"code":"trial_needs_days","message":"a trial needs its days"}]}
+  show(UpdatePlan { plan: .Set(Plan.Trial), trialDays: .Set(Some(14)) }.applyTo(ada)) // expect: {"id":1,"name":"Ada","nickname":"A","plan":"Trial","trialDays":14,"address":{"street":"Main","city":"Oslo"},"tags":["a"]}
+  // And a record's inside it is asked first, and said under its field.
+  let nowhere = try json.decode<UpdateProfile>("{\"address\": {\"city\": \"\"}}")
+  show(nowhere.applyTo(ada)) // expect: {"problems":[{"fields":["address.city"],"code":"no_city","message":"an address needs a city"}]}
+  show(Moved { address: Move { city: .Set("Bergen") } }.applyTo(ada)) // expect: {"id":1,"name":"Ada","nickname":"A","plan":"Free","trialDays":null,"address":{"street":"Main","city":"Bergen"},"tags":["a"]}
+
+  // What can't be sent: a field the change doesn't list, and `null` for one that has to be there. A field nothing has is passed over.
+  match json.decode<UpdateProfile>("{\"id\": 2, \"name\": null, \"nickname\": null, \"shoeSize\": 44}") {
+    Ok(_) => print("took it")
+    Err(problems) => print(json.encode(problems)) // expect: {"problems":[{"fields":["id"],"code":"not_patchable","message":"this can't be changed here"},{"fields":["name"],"code":"required","message":"this can't be cleared, as it has to be there"}]}
+  }
+
+  // Two as one, the later counting where both set.
+  let both = UpdateProfile { name: .Set("B"), tags: .Set(["x"]) }.then(UpdateProfile { nickname: .Set(None), name: .Set("C") })
+  print(json.encode(both)) // expect: {"name":"C","nickname":null,"tags":["x"],"address":{}}
+  return Ok()
+}

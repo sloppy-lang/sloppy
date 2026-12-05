@@ -1,0 +1,54 @@
+// A chat room. Messages are kept in memory, and what's new reaches everyone over server-sent events. README.md says how to run it.
+import std/http
+import std/openapi
+import std/tasks { Atom }
+import std/fs
+import std/env
+import std/io { stderr }
+
+type NewMessage: Marshal = { author: string, text: string }
+type Message: Marshal = { id: int, author: string, text: string }
+type Since: Marshal = { after: int? } // what a browser already has when it first connects
+
+// One `Atom` for all of it, so adding a message and sending it to the clients are one step.
+type Room = { messages: List<Message>, clients: List<Channel<Message>> }
+
+let KEPT = 50
+
+// Nobody waits for a slow client. Its inbox is closed instead, ending its stream, and its browser reconnects and asks for what it missed.
+fn Room.say(self, new: NewMessage): (Room, Message) {
+  let message = Message { id: (self.messages.last()?.id ?? 0) + 1, author: new.author, text: new.text }
+  return (Room { messages: self.messages.takeLast(KEPT - 1).add(message), clients: self.clients.filter(client => client.sendOrClose(message)) }, message)
+}
+
+fn main(args: List<string>): Result<void> {
+  let room = Atom.new(Room { messages: [], clients: [] })
+  let api = http.api()
+    .group("Messages", prefix: "/api/messages") { g => g
+      .get("/", _ => Ok(room.get().messages))
+      .post<Body = NewMessage>("/", req => Ok(http.created(room.modify(r => r.say(req.body)))))
+      .eventStream<Event = Message, Query = Since>("/stream", (req, stream) => {
+        // It asks from the newest id it has: on a reconnect that's `Last-Event-ID`, which is ahead of the URL's `after`.
+        // After that, it gets anything it hasn't seen.
+        let seen = req.request.header("Last-Event-ID")?.toInt() ?? req.query.after ?? 0
+        let inbox = Channel.bounded<Message>(32)
+        let missed = room.modify(r => (r with { clients: r.clients.add(inbox) }, r.messages.filter(m => m.id > seen)))
+        defer room.update(r => r with { clients: r.clients.filter(c => c != inbox) })
+        stream.comment("connected")
+        for message in missed { stream.send(message, id: "${message.id}") }
+        while true {
+          match inbox.recvWithin(Duration.seconds(15)) {
+            .Item(message) => stream.send(message, id: "${message.id}")
+            .TimedOut => stream.comment("still here") // otherwise a proxy may decide it's over
+            .Closed => return Ok()
+          }
+        }
+      })
+    }
+  let document = openapi.document(api, title: "Chat", version: "1.0.0")
+  if let path = args.first() { return fs.writeText(path, document) } // for the client's types, made before there's a `web/dist` to serve
+  return api
+    .plain("GET", "/api/openapi.json", _ => http.rawJson(document))
+    .static("/", "web/dist", fallback: "index.html", except: ["/api"])
+    .listen("127.0.0.1", env.get("PORT")?.toInt() ?? 8000, ready: server => stderr.print("listening on http://127.0.0.1:${server.port}"))
+}

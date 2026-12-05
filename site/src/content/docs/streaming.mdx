@@ -1,0 +1,65 @@
+---
+title: Streaming and sockets
+group: Servers
+order: 5
+---
+
+Three kinds of route send their response a piece at a time: a JSON array sent as it's built, a stream of events, and a WebSocket. They're for responses too big to hold at once, or that last for as long as the client stays connected. Each needs a real connection, so `api.app.handle` can't show them, and each sample here listens on its own port and sends requests to itself.
+
+<Figure id="streamed-answers" />
+
+## A JSON array
+
+<Sample file="stream_rows.slop" locked="it needs a server" />
+
+`.jsonArray` is a `GET` whose response is one array. Its handler gets the request and then `out`, an `http.Rows` that the array goes to, and `out.send` sends one item of it. The client ends up with a list, and the server never holds all of it.
+
+`db.sql { ... }.stream(fetch: 2)` reads rows two at a time, where a plain query reads them all. `rows.next()` returns the next one, or `None`. The stream holds the connection until it's read to the end or closed, so the `defer` closes it.
+
+`rows.map` is a stream of a function's result for each row, as it's read.
+
+A client that reads slowly makes `send` wait, so `next` isn't called and nothing piles up. The connection stays out of the [pool](/docs/connections#a-pool) for as long as that takes.
+
+Items are buffered until there are 64 KiB of them, or until a `send` comes a second or more after the last flush. That determines what an `Err` does:
+
+- Before the first part is sent, an `Err` gets its usual response. An array that's still all buffered when the handler returns is sent as one ordinary response.
+- After it, the status has been sent too. An `Err` leaves the client with an incomplete array, and the server prints what failed to stderr.
+
+`encodings: [http.gzip()]` lets a route compress if the client asks. It's off by default.
+
+`.jsonArray` is only on `http.api()` and groups, not on a plain `App`. There's no newline-delimited JSON, and no headers of the route's own, yet.
+
+## Events
+
+<Sample file="stream_events.slop" locked="it needs a server" />
+
+`.eventStream` is what a browser's `EventSource` reads. The handler's second parameter, `stream`, is where its events go. `stream.send(value, event:, id:)` sends one event, as JSON unless it's a string. `stream.comment` sends a line the client ignores, which keeps a proxy from timing out a quiet connection.
+
+The handler runs in its own task, and returning ends the stream. When the client disconnects, the handler is cancelled wherever it's waiting, and its `defer`s run.
+
+Nothing is sent before the first event or comment, so an `Err` before that is a 404 or whatever it would be anywhere else. After it, the client only sees the stream end.
+
+To send to everyone, each handler puts its own `Channel` in an [`Atom`](/docs/changing#between-tasks) that the other routes can reach. An idle stream costs two parked tasks and a buffer.
+
+An event stream can't send a `retry:` field or headers of its own yet.
+
+## A WebSocket
+
+<Sample file="stream_socket.slop" locked="it needs a server" />
+
+`.webSocket` is a `GET` that a browser's `new WebSocket(url)` opens. `In` is what the socket receives and `Out` what it sends, each as JSON in a text message. With neither it's strings both ways, and `Bytes` is binary. The handler's second parameter, `socket`, is the server's end of it.
+
+`socket.recv()` waits for a message, and returns `None` once either side has closed. A message that doesn't fit `In` closes the socket, and the client is told why.
+
+The `101` goes out at the handler's first `send`, `recv`, `recvWithin`, `ping` or `close`. Until then it's handling an ordinary request, so it can reject it with an `Err`. When the handler returns:
+
+- `Ok` closes the socket with 1000, opening it first if nothing did.
+- An `Err` after the socket is open closes it with 1011, and the error goes to stderr.
+
+A page from another site is rejected unless its origin is in the route's `origins: [...]`.
+
+There's no `select`. A handler that sends and receives at once uses two tasks in a `scope`, and leaving the scope cancels whichever is still running. A socket takes text or binary, not both, and there's no compression. A message can be at most the server's `maxBody`, 1 MiB by default, and a larger one closes the socket with 1009.
+
+WebSockets don't work over HTTP/2. A socket's route answers an HTTP/2 request with a 426, and browsers then use HTTP/1.1. The server's HTTP/2 has no server push, and ignores priorities.
+
+The client in these samples is [`import std/fetch`](/library/fetch). Its `stream` reads a body as it comes, and its `webSocket` is the other end.

@@ -1,0 +1,4 @@
+<!-- wrong: xsi:type is xs:double, which is not derived from xs:decimal -->
+<values xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <number xsi:type="xs:double">1.5</number>
+</values>

@@ -1,0 +1,4 @@
+<!-- wrong: duration: a fraction of minutes, where only seconds can have one -->
+<root>
+  <duration>PT1.5M</duration>
+</root>

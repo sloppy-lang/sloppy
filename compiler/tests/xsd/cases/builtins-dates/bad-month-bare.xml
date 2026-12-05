@@ -1,0 +1,4 @@
+<!-- wrong: month: no hyphens before the month -->
+<root>
+  <month>03</month>
+</root>

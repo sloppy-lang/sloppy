@@ -1,0 +1,191 @@
+import std/sql { Db, UniqueViolation, DbError, ForeignKeyViolation }
+import std/tasks { catchPanic }
+import std/fs
+
+// `db.transaction`: committed on `Ok`, undone on `Err`, panic or cancelling, and a savepoint inside another one.
+schema sqlite {
+  create table notes (id integer primary key, body text not null) strict;
+  create table parent (id integer primary key) strict;
+  create table child (id integer primary key, parent_id integer not null references parent (id) deferrable initially deferred) strict;
+}
+
+type Refused = { why: string }
+
+fn add(db: Db, id: int, body: string): Result<void, UniqueViolation | DbError> {
+  try db.sql { insert into notes (id, body) values (${id}, ${body}) }
+  return Ok()
+}
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from notes }
+}
+
+fn wipe(db: Db): Result<void, DbError> {
+  try db.sql { delete from notes }
+  return Ok()
+}
+
+// The error type is worked out from what can fail in the closure, and `DbError` is only there once.
+fn commits(db: Db) {
+  return db.transaction(() => {
+    try add(db, 1, "kept")
+    if false { return Err(Refused { why: "never" }) }
+    return Ok(7)
+  })
+}
+
+fn refused(db: Db): Result<int, Refused | UniqueViolation | DbError> {
+  return db.transaction(() => {
+    try add(db, 2, "undone")
+    return Err(Refused { why: "no" })
+  })
+}
+
+fn duplicate(db: Db) {
+  return db.transaction(() => {
+    try add(db, 3, "undone")
+    try add(db, 3, "twice")
+    return Ok()
+  })
+}
+
+fn panics(db: Db, id: int): int {
+  let r = db.transaction(() => {
+    try add(db, id, "undone")
+    if id > 0 { panic("in the middle") }
+    return Ok(0)
+  })
+  return match r {
+    Ok(n) => n
+    Err(_) => -1
+  }
+}
+
+fn nested(db: Db, inner: bool, outer: bool) {
+  return db.transaction(() => {
+    try add(db, 10, "outer")
+    let kept = db.transaction(() => {
+      try add(db, 11, "inner")
+      if inner { return Err(Refused { why: "inner" }) }
+      return Ok(1)
+    })
+    // The inner one's failure is the outer one's to deal with, and what came first is still there.
+    let survived = match kept {
+      Ok(_) => "inner kept"
+      Err(_: Refused) => "inner undone"
+      Err(_) => "other"
+    }
+    print(survived)
+    try add(db, 12, "after")
+    if outer { return Err(Refused { why: "outer" }) }
+    return Ok()
+  })
+}
+
+// A panic in the inner one, caught by the outer one, which carries on.
+fn nestedPanic(db: Db) {
+  return db.transaction(() => {
+    try add(db, 20, "outer")
+    let caught = catchPanic(() => panics(db, 21))
+    print("${caught is Err(_)}")
+    return Ok()
+  })
+}
+
+// A foreign key checked at the end means it's the commit itself that fails.
+fn failsAtCommit(db: Db) {
+  return db.transaction(() => {
+    try add(db, 30, "undone")
+    try db.sql { insert into child (id, parent_id) values (1, 999) }
+    return Ok()
+  })
+}
+
+// Cancelled while parked, on a connection of its own.
+fn cancelled(path: string): Result<void, DbError> {
+  let db = try Db.open(path)
+  defer db.close()
+  let started = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      let mine = Db.open(path) else { return }
+      let r = mine.transaction(() => {
+        try add(mine, 40, "undone")
+        started.send(true)
+        sleep(Duration.seconds(60))
+        return Ok()
+      })
+      print("never ${r is Ok(_)}")
+    })
+    let _ = started.recv()
+    return Ok() // leaving cancels the task, which has to give up the write lock for what comes next
+  }
+}
+
+fn run(path: string): Result<void, Refused | UniqueViolation | ForeignKeyViolation | DbError | Error> {
+  let db = try Db.open(path)
+  try db.migrate()
+
+  print("${try commits(db)} ${try count(db)}") // expect: 7 1
+  print("${refused(db) is Err(_)} ${try count(db)}") // expect: true 1
+
+  match duplicate(db) {
+    Ok(_) => print("no")
+    Err(_: UniqueViolation) => print("unique, ${try count(db)}") // expect: unique, 1
+    Err(_) => print("other")
+  }
+
+  // A panic comes out the far side of the transaction, which is gone, and the connection still works.
+  print("${catchPanic(() => panics(db, 4)) is Err(_)} ${try count(db)}") // expect: true 1
+  print("${try commits2(db)}") // expect: 8
+  // The block goes to the work, which is the last function it takes, and not to the last setting.
+  let read: Result<int, DbError> = db.transaction(readOnly: true) { count(db) }
+  print("${try read}") // expect: 1
+
+  try wipe(db)
+  try nested(db, inner: true, outer: false) // expect: inner undone
+  print("${try count(db)}") // expect: 2
+  try wipe(db)
+  try nested(db, inner: false, outer: false) // expect: inner kept
+  print("${try count(db)}") // expect: 3
+  try wipe(db)
+  print("${nested(db, inner: false, outer: true) is Err(_)} ${try count(db)}") // expect: inner kept
+  // expect: true 0
+
+  try nestedPanic(db) // expect: true
+  print("${try count(db)}") // expect: 1
+
+  try wipe(db)
+  match failsAtCommit(db) {
+    Ok(_) => print("no")
+    Err(e: DbError) => print("${e.state != ""} ${try count(db)}") // expect: true 0
+    Err(_) => print("other")
+  }
+
+  // Under a `begin` of its own, so it's a savepoint and doesn't commit that.
+  try db.sql { begin immediate }
+  let inner = db.transaction(() => add(db, 50, "undone by the rollback"))
+  print("${inner is Ok(_)}") // expect: true
+  try db.sql { rollback }
+  print("${try count(db)}") // expect: 0
+
+  try cancelled(path)
+  print("${try count(db)}") // expect: 0
+  try add(db, 41, "the write lock was given back")
+  print("${try count(db)}") // expect: 1
+  return Ok()
+}
+
+// `Ok()` and a value, written where the closure can't fail.
+fn commits2(db: Db): Result<int, DbError> {
+  return db.transaction(() => Ok(8))
+}
+
+fn main(): Result<void, Refused | UniqueViolation | ForeignKeyViolation | DbError | Error> {
+  try fs.mkdir("build/sqlite_transaction")
+  let path = "build/sqlite_transaction/t.db"
+  if fs.exists(path) { try fs.remove(path) }
+  try run(path)
+  print("done") // expect: done
+  return Ok()
+}

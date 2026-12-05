@@ -1,0 +1,136 @@
+// `import std/random`: numbers pinned to the reference C of xoshiro256** and SplitMix64 (https://prng.di.unimi.it), with ranges by Lemire's method, so a seed gives
+// these numbers on every machine and in every build. Then each function's edges, and the thread's generator against an `Rng`.
+import std/random
+import std/tasks { catchPanic }
+
+let MIN = -9223372036854775807 - 1
+let MAX = 9223372036854775807
+
+fn draws(rng: random.Rng, n: int): List<int> {
+  let out = MutList.empty()
+  for _ in 0..n { out.push(rng.number(MIN..=MAX)) }
+  return out.freeze()
+}
+
+fn times<T>(n: int, f: mutable fn(): T): List<T> {
+  let out = MutList.empty()
+  for _ in 0..n { out.push(f()) }
+  return out.freeze()
+}
+
+fn upTo(n: int): List<int> {
+  let out = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn panicked<T>(f: mutable fn(): T): string {
+  return match catchPanic(f) {
+    Err(e) => e.message()
+    Ok(_) => "no panic"
+  }
+}
+
+test "a seed gives the reference numbers" {
+  cases {
+    seed | want
+    0    | [-7355399402456485196, -4652746763540216534, 1900383378846508768, 7684712102626143532, -4925340083591827879, -4640532413560118]
+    42   | [1546998764402558742, 6990951692964543102, -5902157311460992607, -1389169964527427423, -151191095644234140, -4247557243643801032]
+    -1   | [-8118546653352383224, -4290065566684577747, -9088772293754075490, -4655159067405239249, -7983312046894832854, -4948507577611999963]
+  }
+  assert draws(random.Rng.new(seed), 6) == want
+}
+
+test "ranges, fractions, coins and shuffles are pinned too" {
+  let dice = random.Rng.new(42)
+  assert times(12, () => dice.number(1..=6)) == [1, 3, 5, 6, 6, 5, 5, 6, 5, 4, 5, 2]
+  let fractions = random.Rng.new(42)
+  assert times(3, () => fractions.fraction()) == [0.083862971059882163, 0.37898025066266861, 0.68004341102813937]
+  let coins = random.Rng.new(42)
+  assert times(8, () => coins.coin()) == [false, false, true, true, true, true, true, true]
+  assert random.Rng.new(42).shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) == [10, 2, 5, 3, 9, 8, 7, 6, 4, 1]
+  assert random.Rng.new(42).sample([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 4) == [1, 5, 8, 10]
+  let wide = random.Rng.new(7)
+  assert times(4, () => wide.number(MIN..=4611686018427387904)) == [-5366832594103688803, 2392922643014703921, 4350171946632107440, 4485237445473796690]
+  assert times(6, () => wide.number(-5..=-1)) == [-1, -5, -5, -3, -5, -3]
+  assert times(4, () => wide.number(0..1000000007)) == [731858212, 938965605, 880850767, 451419655]
+}
+
+test "numbers stay in their range" {
+  let rng = random.Rng.new(1)
+  for _ in 0..2000 {
+    let a = rng.number(0..10)
+    assert a >= 0 && a < 10
+    let b = rng.number(-3..=3)
+    assert b >= -3 && b <= 3
+    let c = rng.number(MIN..=-1)
+    assert c < 0
+    let d = rng.number(MAX - 1..=MAX)
+    assert d >= MAX - 1
+    let f = rng.fraction()
+    assert f >= 0.0 && f < 1.0
+  }
+  assert rng.number(5..=5) == 5
+  assert rng.number(5..6) == 5
+}
+
+test "each face of a die comes up about as often" {
+  let rng = random.Rng.new(3)
+  let counts = MutList.empty()
+  for _ in 0..6 { counts.push(0) }
+  for _ in 0..60000 {
+    let face = rng.number(1..=6)
+    counts[face - 1] = counts[face - 1] + 1
+  }
+  for count in counts.freeze() { assert count > 9600 && count < 10400 }
+}
+
+test "an empty range panics and says why" {
+  let rng = random.Rng.new(1)
+  assert panicked(() => rng.number(3..3)) == "`number` can't pick from `3..3`, which has no numbers in it"
+  assert panicked(() => random.number(3..=1)) == "`number` can't pick from `3..=1`, which has no numbers in it"
+}
+
+test "shuffle keeps every item" {
+  let rng = random.Rng.new(5)
+  let xs = upTo(50)
+  let mixed: List<int> = rng.shuffle(xs)
+  assert mixed != xs
+  assert mixed.sortedBy(x => x) == xs
+  assert rng.shuffle(List.empty<int>()) == []
+  assert rng.shuffle(["one"]) == ["one"]
+}
+
+test "choice and sample" {
+  let rng = random.Rng.new(9)
+  assert rng.choice(List.empty<string>()) == None
+  for _ in 0..100 { assert ["a", "b", "c"].contains(rng.choice(["a", "b", "c"]) ?? "") }
+  let picked = rng.sample(upTo(20), 20)
+  assert picked.sortedBy(x => x) == upTo(20)
+  assert rng.sample([1, 2, 3], 0) == []
+  let some = rng.sample([1, 2, 3, 4, 5], 3)
+  let sorted = some.sortedBy(x => x)
+  assert some.length == 3 && sorted[0] < sorted[1] && sorted[1] < sorted[2]
+  assert panicked(() => rng.sample([1, 2], 3)) == "`sample` can't take 3 items from a list of 2"
+  assert rng.sample([1, 2], -1) == []
+}
+
+test "the thread's generator is the same xoshiro256** as an Rng" {
+  random.seed(42)
+  let rng = random.Rng.new(42)
+  assert times(6, () => random.number(MIN..=MAX)) == draws(rng, 6)
+  random.seed(42)
+  let again = random.Rng.new(42)
+  assert random.number(1..=6) == again.number(1..=6)
+  assert random.fraction() == again.fraction()
+  assert random.coin() == again.coin()
+  assert random.shuffle([1, 2, 3, 4, 5]) == again.shuffle([1, 2, 3, 4, 5])
+  assert random.choice([1, 2, 3, 4, 5]) == again.choice([1, 2, 3, 4, 5])
+  assert random.sample([1, 2, 3, 4, 5], 2) == again.sample([1, 2, 3, 4, 5], 2)
+}
+
+test "from the system, each generator differs" {
+  let a = random.Rng.fromEntropy()
+  let b = random.Rng.fromEntropy()
+  assert draws(a, 2) != draws(b, 2)
+}

@@ -1,0 +1,15 @@
+import std/test { snapshot }
+
+type Order = { id: int, lines: List<string> }
+
+fn page(order: Order): string {
+  return "<h1>Order ${order.id}</h1>\n${order.lines.join("\n")}\n"
+}
+
+test "an order's page" {
+  let order = Order { id: 7, lines: ["tea", "milk"] }
+  snapshot("page", page(order))
+  snapshot("order", debug(order))
+}
+
+fn main() {}

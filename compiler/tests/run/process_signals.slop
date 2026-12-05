@@ -1,0 +1,61 @@
+// `import std/process`'s signals: `kill` to a child this program started, by the pid it printed, and `onSignal` hearing what a child sends this program with
+// `kill -USR1 $PPID`. Nothing is sent to any other process.
+import std/process
+import std/tasks { catchPanic }
+
+fn sh(script: string): List<string> { return ["sh", "-c", script] }
+
+// A child that says its pid, then sleeps, and what it ended with after `signals` were sent to it by that pid.
+fn signalled(signals: List<process.Signal>): Result<string> {
+  let child = try process.start(sh("echo $$; exec sleep 30"))
+  let pid = child.readLine()?.toInt() else { return Err(Error("the child didn't say its pid")) }
+  for signal in signals {
+    if let Err(e) = process.kill(pid, signal) { return Err(Error("${e}")) }
+  }
+  return Ok("${child.wait()}")
+}
+
+// Sends this program `name` from a child, and waits at most 10 s for `count` values on `heard`.
+fn send(name: string, heard: Channel<int>, count: int): List<int> {
+  let _ = process.run(sh("kill -${name} $PPID")).expect("sh runs")
+  let got = MutList.empty<int>()
+  for _ in 0..count {
+    let value = match heard.recvWithin(Duration.seconds(10)) {
+      .Item(v) => v
+      _ => break
+    }
+    got.push(value)
+  }
+  return got.freeze().sorted()
+}
+
+fn main(): Result<void> {
+  print("term: ${try signalled([.Term])}") // expect: term: 143
+  print("usr2 ends it: ${(try signalled([.Usr2])).toInt() ?? 0 > 128}") // expect: usr2 ends it: true
+  print("kill: ${try signalled([.Kill])}") // expect: kill: 137
+  print("stopped and continued: ${try signalled([.Stop, .Cont, .Term])}") // expect: stopped and continued: 143
+
+  for pid in [0, -1] {
+    print("${pid}: ${debug(process.kill(pid, .Term))}") // expect: 0: Err(0 isn't a process id: `kill` signals one process, whose id is above 0)
+    // expect: -1: Err(-1 isn't a process id: `kill` signals one process, whose id is above 0)
+  }
+  if let Err(e) = process.kill(1099511627776, .Term) { print("${e}") } // expect: there's no process 1099511627776
+
+  let heard: Channel<int> = Channel.bounded(16)
+  process.onSignal(.Usr1, () => { let _ = heard.trySend(1) })
+  print("usr1 heard: ${send("USR1", heard, 1)}") // expect: usr1 heard: [1]
+  print("and again: ${send("USR1", heard, 1)}") // expect: and again: [1]
+
+  // Two for one signal both run.
+  process.onSignal(.Usr2, () => { let _ = heard.trySend(2) })
+  process.onSignal(.Usr2, () => { let _ = heard.trySend(3) })
+  print("usr2 heard: ${send("USR2", heard, 2)}") // expect: usr2 heard: [2, 3]
+
+  process.onSignal(.Hup, () => { let _ = heard.trySend(4) })
+  print("hup heard: ${send("HUP", heard, 1)}") // expect: hup heard: [4]
+  print("nothing else: ${heard.recvWithin(Duration.millis(50)) is .TimedOut}") // expect: nothing else: true
+
+  let refused = catchPanic(() => process.onSignal(.Term, () => {}))
+  if let Err(why) = refused { print(why.message()) } // expect: `onSignal` can't take SIGTERM or SIGINT: they're `program`'s, which `program.waitForStop()` hears
+  return Ok()
+}

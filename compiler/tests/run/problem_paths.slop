@@ -1,0 +1,51 @@
+// Where `problems` say something is: as JavaScript would reach it unless a pointer was asked for, and for a rule, at the fields it reads.
+import std/format
+import std/http
+import std/json
+import std/time { PlainDate }
+import std/collections { Map }
+
+type DateRange: Marshal = { from: PlainDate, to: PlainDate } where self.from <= self.to else Invalid("backwards", "has to start before it ends")
+fn DateRange.days(self): int { return self.from.until(self.to) }
+
+type Stay(DateRange): Marshal where self.value.days() <= 31 else Invalid("too_long", "can be at most 31 days")
+type Spelled(DateRange): Marshal where self.value.from.until(self.value.to) <= 31 else Invalid("too_long", "can be at most 31 days")
+type Year(PlainDate): Marshal where self.value.year > 2000
+type ByYear: Marshal = { a: PlainDate, b: PlainDate } where self.a.year == self.b.year else "the same year"
+type Whole: Marshal = { a: int, b: int } where sum(self) > 0
+type Some1: Marshal = { a: int, b: int } where sum2(self.a, self.b) > 0 && self.a != 3
+
+fn sum(w: Whole): int { return w.a + w.b }
+fn sum2(a: int, b: int): int { return a + b }
+
+type Line: Marshal = { quantity: int }
+type Booking: Marshal = { lines: List<Line>, stay: DateRange, longer: Stay, spelled: Spelled, prices: Map<string, int> }
+
+fn fieldsOf<T: Marshal>(text: string, pathForm: format.PathForm = format.PathForm.Accessor): string {
+  return match json.decode<T>(text, pathForm: pathForm) {
+    Ok(_) => "fine"
+    Err(found) => found.problems.map(p => "${p.code} ${p.fields.join(" ")}".trim()).join("; ")
+  }
+}
+
+let BAD = `{"lines":[{"quantity":1},{"quantity":"x"}],"stay":{"from":"2026-02-01","to":"2026-01-01"},"longer":{"from":"2026-01-01","to":"2026-03-01"},"spelled":{"from":"2026-01-01","to":"2026-03-01"},"prices":{"a.b":"x","ok":"y","it's":"z"}}`
+
+fn main() {
+  print(fieldsOf<Booking>(BAD)) // expect: wrong_type lines[1].quantity; backwards stay.from stay.to; too_long longer; too_long spelled.from spelled.to; wrong_type prices["a.b"]; wrong_type prices.ok; wrong_type prices["it's"]
+  print(fieldsOf<Booking>(BAD, pathForm: .Pointer)) // expect: wrong_type /lines/1/quantity; backwards /stay/from /stay/to; too_long /longer; too_long /spelled/from /spelled/to; wrong_type /prices/a.b; wrong_type /prices/ok; wrong_type /prices/it's
+
+  print(fieldsOf<DateRange>(`{"from":"2026-02-01","to":"2026-01-01"}`)) // expect: backwards from to
+  print(fieldsOf<ByYear>(`{"a":"2025-02-01","b":"2026-01-01"}`)) // expect: invalid a b
+  print(fieldsOf<Whole>(`{"a":0,"b":0}`)) // expect: invalid
+  print(fieldsOf<Some1>(`{"a":0,"b":0}`)) // expect: invalid a b
+  print(fieldsOf<Year>(`"1999-01-01"`)) // expect: invalid
+  // As one line, each place is whole, so a rule at two of them doesn't read as one path.
+  if let Err(found) = json.decode<Booking>(BAD) { print(found.problems.slice(1, to: 2).map(p => format.Problems { problems: [p] }.toString()).join("")) } // expect: stay.from, stay.to: has to start before it ends
+
+  let tell = (pathForm: format.PathForm): string => {
+    let app = http.api(pathForm: pathForm).post<Body = DateRange>("/x", _ => Ok("ok")).app
+    return app.handle(http.request("POST", "/x", body: `{"from":"2026-02-01","to":"2026-01-01"}`)).body
+  }
+  print(tell(.Accessor).contains(`"fields":["from","to"]`).toString()) // expect: true
+  print(tell(.Pointer).contains(`"fields":["/from","/to"]`).toString()) // expect: true
+}

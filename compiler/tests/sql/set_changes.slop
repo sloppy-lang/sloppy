@@ -1,0 +1,92 @@
+import std/sql { Db, UniqueViolation, DbError }
+import std/env
+
+// An `update` whose `set` takes changes: only what's set is sent, as a statement of its own for each combination, numbered as PostgreSQL
+// wants a statement's parameters numbered, and a change that sets nothing sends no `update` and reads the row instead.
+schema {
+  create table set_users (
+    id int primary key,
+    name text not null,
+    email text not null unique,
+    display_name text,
+    trial_ends int,
+    touched int not null default 0
+  );
+  create table set_teams (id int primary key, name text not null);
+}
+
+type User = { id: i32, name: string, email: string, displayName: string?, trialEnds: i32? }
+type UpdateProfile = changes User { name, email, displayName, trialEnds }
+
+fn reset(db: Db): Result<void, UniqueViolation | DbError> {
+  try db.sql { drop table if exists set_users }
+  try db.sql { drop table if exists set_teams }
+  try db.sql { create table set_users (id int primary key, name text not null, email text not null unique, display_name text, trial_ends int, touched int not null default 0) }
+  try db.sql { create table set_teams (id int primary key, name text not null) }
+  try db.sql { insert into set_users (id, name, email) values (1, 'Ada', 'ada@x'), (2, 'Bo', 'bo@x') }
+  try db.sql { insert into set_teams (id, name) values (1, 'red'), (2, 'blue') }
+  return Ok()
+}
+
+// `update ... from`, with the table under another name: nothing set reads the same rows, joined to the same tables.
+fn byTeam(db: Db, team: string, patch: UpdateProfile) {
+  return db.sql {
+    update set_users as u set ${patch}
+    from set_teams t
+    where t.id = u.id and t.name = ${team}
+    returning u.name, u.display_name
+  }
+}
+
+fn nickByTeam(db: Db, team: string, patch: UpdateProfile) {
+  return db.sql { update set_users set display_name = ${patch.displayName}, touched = touched + 1 from set_teams where set_teams.id = set_users.id and set_teams.name = ${team} }
+}
+
+// Each column by itself, with one that's always set between them.
+fn update(db: Db, id: i32, patch: UpdateProfile) {
+  return db.sql {
+    update set_users set
+      name = ${patch.name},
+      touched = touched + 1,
+      email = ${patch.email},
+      display_name = ${patch.displayName}
+    where id = ${id}
+    returning name, email, display_name, touched
+  }
+}
+
+// The change whole, and a value where a change could be.
+fn whole(db: Db, id: i32, patch: UpdateProfile) {
+  return db.sql { update set_users set ${patch} where id = ${id} returning name, email, display_name, trial_ends }
+}
+
+fn rename(db: Db, id: i32, name: string) {
+  return db.sql { update set_users set name = ${name} where id = ${id} }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try reset(db)
+  print(debug(try update(db, 1, UpdateProfile { displayName: .Set(Some("Countess")) }))) // expect: Some({ name: "Ada", email: "ada@x", displayName: Some("Countess"), touched: 1 })
+  print(debug(try update(db, 1, UpdateProfile { name: .Set("Ada L"), displayName: .Set(None) }))) // expect: Some({ name: "Ada L", email: "ada@x", displayName: None, touched: 2 })
+  print(debug(try update(db, 1, UpdateProfile { name: .Set("A"), email: .Set("a@x"), displayName: .Set(Some("n")) }))) // expect: Some({ name: "A", email: "a@x", displayName: Some("n"), touched: 3 })
+  // Nothing set in the three that can be left out still sets what's always set.
+  print(debug(try update(db, 1, UpdateProfile {}))) // expect: Some({ name: "A", email: "a@x", displayName: Some("n"), touched: 4 })
+  print(debug(try update(db, 9, UpdateProfile { name: .Set("nobody") }))) // expect: None
+  match update(db, 2, UpdateProfile { email: .Set("a@x") }) {
+    Ok(_) => print("took it")
+    Err(_) => print("refused") // expect: refused
+  }
+  print(debug(try whole(db, 2, UpdateProfile { trialEnds: .Set(Some(30)), displayName: .Set(Some("B")) }))) // expect: Some({ name: "Bo", email: "bo@x", displayName: Some("B"), trialEnds: Some(30) })
+  // Nothing set at all is no `update`: the row as it is, and nothing for one that isn't there.
+  print(debug(try whole(db, 2, UpdateProfile {}))) // expect: Some({ name: "Bo", email: "bo@x", displayName: Some("B"), trialEnds: Some(30) })
+  print(debug(try whole(db, 9, UpdateProfile {}))) // expect: None
+  print("${try rename(db, 2, "Bob")} ${try rename(db, 9, "Bob")}") // expect: 1 0
+  print(debug(try byTeam(db, "blue", UpdateProfile { displayName: .Set(Some("Blue")) }))) // expect: [{ name: "Bob", displayName: Some("Blue") }]
+  print(debug(try byTeam(db, "blue", UpdateProfile {}))) // expect: [{ name: "Bob", displayName: Some("Blue") }]
+  print(debug(try byTeam(db, "green", UpdateProfile {}))) // expect: []
+  // What's set whatever the change says is still sent.
+  print("${try nickByTeam(db, "red", UpdateProfile {})} ${try nickByTeam(db, "red", UpdateProfile { displayName: .Set(None) })}") // expect: 1 1
+  print(debug(try db.sql { select display_name, touched from set_users where id = 1 })) // expect: Some({ displayName: None, touched: 6 })
+  return Ok()
+}

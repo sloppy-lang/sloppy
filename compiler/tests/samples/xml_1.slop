@@ -1,0 +1,15 @@
+import std/xml
+import std/fs
+
+fn main(): Result<void> {
+  let doc = try xml.parse(try fs.readText("listing.xml")).context("listing.xml")
+  for entry in doc.root.all("Contents") {
+    print("${entry.at("Key")?.text() ?? ""}: ${entry.at("Size")?.text() ?? "?"} bytes")
+  }
+  print(doc.at("ListBucketResult/Name")?.text() ?? "no name")
+
+  let feed = xml.element("feed", namespace: "http://www.w3.org/2005/Atom")
+    .add(xml.element("title", namespace: "http://www.w3.org/2005/Atom", text: "Fish & chips"))
+    .add(xml.element("link", namespace: "http://www.w3.org/2005/Atom", attributes: [xml.attribute("href", "https://example.org/?a=1&b=2")]))
+  return fs.writeText("feed.atom", try xml.write(xml.document(feed), indent: 2))
+}

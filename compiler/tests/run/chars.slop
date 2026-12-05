@@ -1,0 +1,181 @@
+import std/collections { MutMap, Set }
+import std/tasks { catchPanic }
+
+// Characters, and scanning text by byte offset, on text that isn't all ASCII.
+type Tok =
+  | Word(string)
+  | Num(string)
+  | Sym(Char)
+
+let SPACE = ' '
+let VOWELS = ['a', 'e', 'i', 'o', 'u']
+
+fn kind(c: Char): string {
+  return match c {
+    'a'..='z' | 'A'..='Z' | '_' => "letter"
+    '0'..='9' => "digit"
+    ' ' | '\t' | '\n' => "space"
+    'é' => "e acute"
+    '日'..='本' => "between"
+    '🙂' => "smile"
+    _ => "other"
+  }
+}
+
+fn tokens(text: string): List<Tok> {
+  let out = MutList.empty()
+  var at = 0
+  while at < text.length {
+    let c = text.charAt(at)
+    let start = at
+    match c {
+      'a'..='z' | 'A'..='Z' => {
+        while at < text.length && text.charAt(at).isLetter() { at += text.charAt(at).byteLength() }
+        out.push(Tok.Word(text.slice(start, to: at)))
+      }
+      '0'..='9' => {
+        while at < text.length && text.charAt(at).isDigit() { at += 1 }
+        out.push(Tok.Num(text.slice(start, to: at)))
+      }
+      ' ' => { at += 1 }
+      _ => {
+        at += c.byteLength()
+        out.push(Tok.Sym(c))
+      }
+    }
+  }
+  return out.freeze()
+}
+
+fn main() {
+  // Offsets are bytes, and each is where `slice` needs it to be.
+  let text = "aé日🙂z"
+  for at, c in text.chars() {
+    print("${at} ${c} ${c.code()} ${c.byteLength()} ${text.slice(at, to: at + c.byteLength())}")
+  }
+  // expect: 0 a 97 1 a
+  // expect: 1 é 233 2 é
+  // expect: 3 日 26085 3 日
+  // expect: 6 🙂 128578 4 🙂
+  // expect: 10 z 122 1 z
+  for c in "ab".chars() { print("${c}") }
+  // expect: a
+  // expect: b
+  for c in "".chars() { print("never ${c}") }
+  print("${text.chars().count()} ${text.length} ${"".chars().count()}") // expect: 5 11 0
+
+  // A loop with `continue`, `break` and a value that outlives the loop's text.
+  var kept = ""
+  for at, c in "${text}!".chars() {
+    if c == 'a' { continue }
+    if at > 6 { break }
+    kept = "${kept}${c}"
+  }
+  print(kept) // expect: é日🙂
+
+  let chars = text.chars()
+  for c in chars { print("${c.isLetter()}") } // `é` and `日` are letters, and `🙂` isn't
+  // expect: true
+  // expect: true
+  // expect: true
+  // expect: false
+  // expect: true
+  print("${chars.count()}") // expect: 5
+
+  // As values: lists, maps, sets, optionals, records, sorting and equality.
+  let list = text.chars().toList()
+  print("${list}") // expect: ['a', 'é', '日', '🙂', 'z']
+  print(list.join("-")) // expect: a-é-日-🙂-z
+  print(debug(list.first())) // expect: Some('a')
+  print("${list.sortedBy(c => c).reverse()}") // expect: ['🙂', '日', 'é', 'z', 'a']
+  print("${'a' < 'b'} ${'é' > 'z'} ${'a' == 'a'} ${'a' != 'a'}") // expect: true true true false
+  print("${SPACE == ' '} ${VOWELS.contains('e')} ${VOWELS.contains('x')}") // expect: true true false
+  let counts = MutMap.empty()
+  for c in "abca".chars() { counts.update(c) { n => (n ?? 0) + 1 } }
+  print("${counts.get('a') ?? 0} ${counts.get('c') ?? 0} ${counts.get('z') ?? 0}") // expect: 2 1 0
+  let seen = Set.empty().add('x')
+  print("${seen.has('x')} ${seen.has('y')}") // expect: true false
+
+  // Escapes and quotes.
+  print("[${'\n'.code()} ${'\t'.code()} ${'\r'.code()} ${'\0'.code()} ${'\\'} ${'\''} ${'\"'} ${'"'} ${'$'}]") // expect: [10 9 13 0 \ ' " " $]
+  print('x'.toString()) // expect: x
+  print('é'.toString()) // expect: é
+  print("${'x'.toString().length} ${'é'.toString().length} ${'🙂'.toString().length}") // expect: 1 2 4
+
+  // Classifiers are Unicode's, the same as `string.lower`, and the `ascii` ones only know ASCII.
+  print("${'7'.isDigit()} ${'0'.isDigit()} ${'9'.isDigit()} ${'a'.isDigit()} ${'٣'.isDigit()} ${'²'.isDigit()}") // expect: true true true false true false
+  print("${'a'.isLower()} ${'A'.isLower()} ${'A'.isUpper()} ${'é'.isLetter()} ${'中'.isLetter()} ${'É'.isUpper()} ${'ß'.isLower()} ${'中'.isUpper()}") // expect: true false true true true true true false
+  print("${'٣'.isAsciiDigit()} ${'é'.isAsciiLetter()} ${'É'.isAsciiUpper()} ${'7'.isAsciiDigit()} ${'q'.isAsciiLower()} ${'a'.isAlphanumeric()} ${'٣'.isAlphanumeric()} ${'-'.isAlphanumeric()}") // expect: false false false true true true true false
+  print("${' '.isWhitespace()} ${'\n'.isWhitespace()} ${'\u{a0}'.isWhitespace()} ${'\u{3000}'.isWhitespace()} ${'a'.isWhitespace()} ${'\u{200b}'.isWhitespace()}") // expect: true true true true false false
+  print("${' '.isAsciiWhitespace()} ${'\t'.isAsciiWhitespace()} ${'\r'.isAsciiWhitespace()} ${'\u{c}'.isAsciiWhitespace()} ${'\u{a0}'.isAsciiWhitespace()}") // expect: true true true true false
+  print("${'a'.upper()} ${'Z'.lower()} ${'1'.upper()} ${'é'.upper()} ${'Σ'.lower()} ${'ß'.upper()} ${'ǅ'.upper()} ${'é'.upper(ascii: true)} ${'q'.upper(ascii: true)}") // expect: A z 1 É σ ß Ǆ é Q
+
+  // Numbers and characters.
+  print(debug(Char.fromCode(97))) // expect: Some('a')
+  print(debug(Char.fromCode(0x1F642))) // expect: Some('🙂')
+  print(debug(Char.fromCode(-1))) // expect: None
+  print(debug(Char.fromCode(0xD800))) // expect: None
+  print(debug(Char.fromCode(0xDFFF))) // expect: None
+  print(debug(Char.fromCode(0x10FFFF).isSome())) // expect: true
+  print(debug(Char.fromCode(0x110000))) // expect: None
+
+  // The edges of each length, there and back.
+  for code in [0x7F, 0x80, 0x7FF, 0x800, 0xFFFF, 0x10000, 0x10FFFF] {
+    let c = Char.fromCode(code).expect("a character")
+    let shown = "${c}"
+    print("${shown.length} ${c.byteLength()} ${shown.charAt(0).code() == code} ${shown.chars().toList()[0] == c}")
+  }
+  // expect: 1 1 true true
+  // expect: 2 2 true true
+  // expect: 2 2 true true
+  // expect: 3 3 true true
+  // expect: 3 3 true true
+  // expect: 4 4 true true
+  // expect: 4 4 true true
+
+  // Matching.
+  print(kind('q')) // expect: letter
+  print(kind('Z')) // expect: letter
+  print(kind('_')) // expect: letter
+  print(kind('5')) // expect: digit
+  print(kind('\n')) // expect: space
+  print(kind('é')) // expect: e acute
+  print(kind('日')) // expect: between
+  print(kind('本')) // expect: between
+  print(kind('🙂')) // expect: smile
+  print(kind('!')) // expect: other
+  print(kind('{')) // expect: other
+  print("${'x' is 'a'..='z'} ${'X' is 'a'..='z'} ${'x' is 'x'} ${'x' is 'y' | 'x'}") // expect: true false true true
+  if let 'a'..='c' = 'b' { print("in range") } // expect: in range
+  let pair = ('a', 'é')
+  let answer = match pair {
+    ('a', 'a'..='z') => "ascii"
+    ('a', _) => "other"
+    _ => "no"
+  }
+  print(answer) // expect: other
+
+  // Scanning, with the byte tools.
+  print("${tokens("foo 12 é+bar")}") // expect: [Word("foo"), Num("12"), Sym('é'), Sym('+'), Word("bar")]
+  print("${"héllo".byteAt(0)} ${"héllo".byteAt(1)} ${"héllo".byteAt(2)}") // expect: 104 195 169
+  print("${"héllo".charAt(1)} ${"héllo".charAt(3)}") // expect: é l
+  print(debug("abcabc".indexOf("b"))) // expect: Some(1)
+  print(debug("abcabc".indexOf("b", from: 2))) // expect: Some(4)
+  print(debug("abcabc".indexOf("b", from: 5))) // expect: None
+  print(debug("abc".indexOf("", from: 3))) // expect: Some(3)
+  print(debug("abc".indexOf("", from: 4))) // expect: None
+  print(debug("abc".indexOf("a", from: -5))) // expect: Some(0)
+  print(debug("日本語日".indexOf("日", from: 1))) // expect: Some(9)
+
+  // Each of these panics at the right place, without taking the rest down.
+  print(debug(catchPanic(() => "abc".byteAt(3)))) // expect: Err("byte 3 is out of range for a string of 3 bytes")
+  print(debug(catchPanic(() => "abc".byteAt(-1)))) // expect: Err("byte -1 is out of range for a string of 3 bytes")
+  print(debug(catchPanic(() => "abc".charAt(3)))) // expect: Err("byte 3 is out of range for a string of 3 bytes")
+  print(debug(catchPanic(() => "é".charAt(1)))) // expect: Err("byte 1 is in the middle of a character")
+
+  // What used to take a list of strings still reads well.
+  print("x".padStart(4, "é🙂")) // expect: é🙂éx
+  print("x".padEnd(4, "é🙂")) // expect: xé🙂é
+  print("日本".padStart(3, "-")) // expect: -日本
+  print("${"a,b".split("")}") // expect: ["a", ",", "b"]
+}

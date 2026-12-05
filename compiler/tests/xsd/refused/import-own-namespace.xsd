@@ -1,0 +1,5 @@
+<!-- Refused: The schema imports its own target namespace, which is for xs:include. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:t">
+  <xs:import namespace="urn:example:t"/>
+  <xs:element name="root" type="xs:string"/>
+</xs:schema>

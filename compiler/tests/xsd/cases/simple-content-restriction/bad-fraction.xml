@@ -1,0 +1,2 @@
+<!-- wrong: the content has two decimals, and the restriction allows one -->
+<length unit="m">1.25</length>

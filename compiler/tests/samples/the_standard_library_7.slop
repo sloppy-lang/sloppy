@@ -1,0 +1,19 @@
+import std/format
+import std/json
+
+type Job = { title: string }
+type Page<T> = { items: List<T>, total: int }
+
+fn check(page: Page<Job>): Result<Page<Job>, format.FoundIn<Page<Job>>> {
+  let problems = format.ProblemsIn.none()
+  if page.total < page.items.length { problems.add(@.total, "too_few", "is less than the items sent") }
+  for i, job in page.items {
+    if job.title.isEmpty() { problems.add(@.items[i].title, "blank", "has to say something") }
+  }
+  return problems.orOk(page)
+}
+
+fn main() {
+  if let Err(found) = check(Page { items: [Job { title: "" }], total: 0 }) { print(json.encode(found.render())) }
+  // {"problems":[{"fields":["total"],"code":"too_few",...},{"fields":["items[0].title"],"code":"blank",...}]}
+}

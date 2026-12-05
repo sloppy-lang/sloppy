@@ -1,0 +1,74 @@
+import std/dbus
+import std/gooey.*
+import std/collections { Map }
+
+let NOTIFICATIONS = "org.freedesktop.Notifications"
+let SPEC = dbus.Interface {
+  name: NOTIFICATIONS,
+  methods: [
+    dbus.Method { name: "Notify", takes: "susssasa{sv}i", gives: "u" },
+    dbus.Method { name: "CloseNotification", takes: "u" },
+    dbus.Method { name: "GetCapabilities", gives: "as" },
+    dbus.Method { name: "GetServerInformation", gives: "ssss" },
+  ],
+  signals: [dbus.Emits { name: "NotificationClosed", carries: "uu" }, dbus.Emits { name: "ActionInvoked", carries: "us" }],
+}
+
+type Note = { id: u32, summary: string, body: string, actions: List<string>, pixels: Bytes? }
+mutable type Daemon = { served: dbus.Object, var notes: List<Note>, var next: int }
+
+fn Daemon.take(self, call: dbus.Call) {
+  match call.member {
+    "Notify" => {
+      let replaces = call.arg<u32>(1) ?? u32(0)
+      let id = if replaces != u32(0) { replaces } else { u32(self.next) }
+      if replaces == u32(0) { self.next += 1 }
+      let hints = call.arg<Map<string, dbus.Value>>(6) ?? Map.empty()
+      // `image-data` is `(iiibiiay)`, and its pixels come as one `Bytes`, however large.
+      let pixels = hints.get("image-data")?.as<List<dbus.Value>>()?.get(6)?.as<Bytes>()
+      let note = Note { id, summary: call.arg<string>(3) ?? "", body: call.arg<string>(4) ?? "", actions: call.arg<List<string>>(5) ?? [], pixels }
+      self.notes = self.notes.filter(n => n.id != id).add(note)
+      call.reply([dbus.value(id)])
+    }
+    "CloseNotification" => {
+      self.close(call.arg<u32>(0) ?? u32(0), reason: 3)
+      call.reply([])
+    }
+    "GetCapabilities" => call.reply([dbus.value(["body", "actions"])])
+    "GetServerInformation" => call.reply([dbus.value("notes"), dbus.value("Example"), dbus.value("1.0"), dbus.value("1.2")])
+    _ => call.fail("org.freedesktop.DBus.Error.UnknownMethod", "there's no `${call.member}`")
+  }
+}
+
+fn Daemon.close(self, id: u32, reason: int) {
+  if !self.notes.any(n => n.id == id) { return }
+  self.notes = self.notes.filter(n => n.id != id)
+  self.served.emit(NOTIFICATIONS, "NotificationClosed", [dbus.value(id), dbus.value(u32(reason))])
+}
+
+component Popups(d: Daemon) {
+  for call in d.served.arrived() { d.take(call) } // a call coming in is what woke this frame
+  if !d.notes.isEmpty() {
+    Surface("notifications", anchor: .TopRight, width: 360, height: 400, marginTop: 8) {
+      Box(height: .Fit, direction: .Column, gap: 8, pad: 12, background: COLOR_GROUND, radius: 10.0) {
+        for note in d.notes {
+          Text(note.summary)
+          Text(note.body)
+          for i in 0..(note.actions.length / 2) {
+            if Button(note.actions[2 * i + 1]) { d.served.emit(NOTIFICATIONS, "ActionInvoked", [dbus.value(note.id), dbus.value(note.actions[2 * i])]) }
+          }
+          if Button("Dismiss", name: "Dismiss ${note.id}") { d.close(note.id, reason: 2) }
+        }
+      }
+    }
+  }
+}
+
+fn main(): Result<void, Error | dbus.Failure> {
+  let bus = try dbus.session()
+  let d = Daemon { served: bus.serve("/org/freedesktop/Notifications", [SPEC]), notes: [], next: 1 }
+  let owned = try bus.requestName(NOTIFICATIONS, replace: true)
+  if owned != dbus.NameReply.Owner { return Err(Error("another notification daemon has the name, and won't let it go")) }
+  runSurfaces(() => Popups(d))
+  return Ok()
+}

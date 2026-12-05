@@ -1,0 +1,2 @@
+<!-- wrong: pay holds card twice -->
+<pay><card>4111</card><card>4222</card></pay>

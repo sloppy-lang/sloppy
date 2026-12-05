@@ -1,0 +1,72 @@
+// HTTP statuses by name, for `http` and `fetch`, which each give `Status` as their own: `http.Status` and `fetch.Status` are this one type.
+// It's here because neither can import the other, and it's no library to a program, which imports one of those.
+
+// A status, by its name in RFC 9110, with its number and its words: `.NotFound` is 404, `status.code`, and "Not Found", `status.title`. Only registered ones can be sent.
+// `SwitchingProtocols` is how a WebSocket route describes itself, as its upgrade responds with it. A handler that responds with it is treated as one that panicked.
+pub type Status(code: int, title: string) =
+  | SwitchingProtocols(101, "Switching Protocols")
+  | Ok(200, "OK")
+  | Created(201, "Created")
+  | Accepted(202, "Accepted")
+  | NonAuthoritativeInformation(203, "Non-Authoritative Information")
+  | NoContent(204, "No Content")
+  | ResetContent(205, "Reset Content")
+  | PartialContent(206, "Partial Content")
+  | MultiStatus(207, "Multi-Status")
+  | AlreadyReported(208, "Already Reported")
+  | ImUsed(226, "IM Used")
+  | MultipleChoices(300, "Multiple Choices")
+  | MovedPermanently(301, "Moved Permanently")
+  | Found(302, "Found")
+  | SeeOther(303, "See Other")
+  | NotModified(304, "Not Modified")
+  | TemporaryRedirect(307, "Temporary Redirect")
+  | PermanentRedirect(308, "Permanent Redirect")
+  | BadRequest(400, "Bad Request")
+  | Unauthorized(401, "Unauthorized")
+  | PaymentRequired(402, "Payment Required")
+  | Forbidden(403, "Forbidden")
+  | NotFound(404, "Not Found")
+  | MethodNotAllowed(405, "Method Not Allowed")
+  | NotAcceptable(406, "Not Acceptable")
+  | ProxyAuthenticationRequired(407, "Proxy Authentication Required")
+  | RequestTimeout(408, "Request Timeout")
+  | Conflict(409, "Conflict")
+  | Gone(410, "Gone")
+  | LengthRequired(411, "Length Required")
+  | PreconditionFailed(412, "Precondition Failed")
+  | ContentTooLarge(413, "Content Too Large")
+  | UriTooLong(414, "URI Too Long")
+  | UnsupportedMediaType(415, "Unsupported Media Type")
+  | RangeNotSatisfiable(416, "Range Not Satisfiable")
+  | ExpectationFailed(417, "Expectation Failed")
+  | MisdirectedRequest(421, "Misdirected Request")
+  | UnprocessableContent(422, "Unprocessable Content")
+  | Locked(423, "Locked")
+  | FailedDependency(424, "Failed Dependency")
+  | TooEarly(425, "Too Early")
+  | UpgradeRequired(426, "Upgrade Required")
+  | PreconditionRequired(428, "Precondition Required")
+  | TooManyRequests(429, "Too Many Requests")
+  | RequestHeaderFieldsTooLarge(431, "Request Header Fields Too Large")
+  | UnavailableForLegalReasons(451, "Unavailable For Legal Reasons")
+  | InternalServerError(500, "Internal Server Error")
+  | NotImplemented(501, "Not Implemented")
+  | BadGateway(502, "Bad Gateway")
+  | ServiceUnavailable(503, "Service Unavailable")
+  | GatewayTimeout(504, "Gateway Timeout")
+  | HttpVersionNotSupported(505, "HTTP Version Not Supported")
+  | VariantAlsoNegotiates(506, "Variant Also Negotiates")
+  | InsufficientStorage(507, "Insufficient Storage")
+  | LoopDetected(508, "Loop Detected")
+  | NotExtended(510, "Not Extended")
+  | NetworkAuthenticationRequired(511, "Network Authentication Required")
+
+pub fn Status.toString(self): string { return "${self.code}" } // its number, as it's encoded, so a log line says `404`
+
+pub fn Status.fromCode(code: int): Status? { // the status with this number, or `None` for one that isn't registered
+  inline for v in variantsOf<Status>() {
+    if v.code == code { return Some(v.value) }
+  }
+  return None
+}

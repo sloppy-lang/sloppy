@@ -1,0 +1,4 @@
+<!-- wrong: date-time: one second before the lower bound, though the date and time written are after it -->
+<root>
+  <date-time>2026-01-01T00:59:59+01:00</date-time>
+</root>

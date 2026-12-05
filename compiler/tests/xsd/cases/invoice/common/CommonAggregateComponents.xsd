@@ -1,0 +1,277 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A cut-down CommonAggregateComponents in the manner of UBL 2.1: global elements, named types, and every child by reference. -->
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+            xmlns="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+            xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"
+            targetNamespace="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"
+            elementFormDefault="qualified" attributeFormDefault="unqualified" version="2.1">
+  <xsd:import namespace="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2" schemaLocation="CommonBasicComponents.xsd"/>
+  <xsd:element name="AccountingCustomerParty" type="CustomerPartyType"/>
+  <xsd:element name="AccountingSupplierParty" type="SupplierPartyType"/>
+  <xsd:element name="AdditionalItemProperty" type="ItemPropertyType"/>
+  <xsd:element name="Address" type="AddressType"/>
+  <xsd:element name="AllowanceCharge" type="AllowanceChargeType"/>
+  <xsd:element name="Branch" type="BranchType"/>
+  <xsd:element name="BuyersItemIdentification" type="ItemIdentificationType"/>
+  <xsd:element name="ClassifiedTaxCategory" type="TaxCategoryType"/>
+  <xsd:element name="CommodityClassification" type="CommodityClassificationType"/>
+  <xsd:element name="Contact" type="ContactType"/>
+  <xsd:element name="Country" type="CountryType"/>
+  <xsd:element name="CustomerParty" type="CustomerPartyType"/>
+  <xsd:element name="Delivery" type="DeliveryType"/>
+  <xsd:element name="DeliveryLocation" type="LocationType"/>
+  <xsd:element name="FinancialAccount" type="FinancialAccountType"/>
+  <xsd:element name="FinancialInstitutionBranch" type="BranchType"/>
+  <xsd:element name="InvoiceLine" type="InvoiceLineType"/>
+  <xsd:element name="InvoicePeriod" type="PeriodType"/>
+  <xsd:element name="Item" type="ItemType"/>
+  <xsd:element name="ItemIdentification" type="ItemIdentificationType"/>
+  <xsd:element name="ItemProperty" type="ItemPropertyType"/>
+  <xsd:element name="LegalMonetaryTotal" type="MonetaryTotalType"/>
+  <xsd:element name="Location" type="LocationType"/>
+  <xsd:element name="MonetaryTotal" type="MonetaryTotalType"/>
+  <xsd:element name="OrderLineReference" type="OrderLineReferenceType"/>
+  <xsd:element name="OrderReference" type="OrderReferenceType"/>
+  <xsd:element name="OriginCountry" type="CountryType"/>
+  <xsd:element name="Party" type="PartyType"/>
+  <xsd:element name="PartyIdentification" type="PartyIdentificationType"/>
+  <xsd:element name="PartyLegalEntity" type="PartyLegalEntityType"/>
+  <xsd:element name="PartyName" type="PartyNameType"/>
+  <xsd:element name="PartyTaxScheme" type="PartyTaxSchemeType"/>
+  <xsd:element name="PayeeFinancialAccount" type="FinancialAccountType"/>
+  <xsd:element name="PaymentMeans" type="PaymentMeansType"/>
+  <xsd:element name="PaymentTerms" type="PaymentTermsType"/>
+  <xsd:element name="Period" type="PeriodType"/>
+  <xsd:element name="PostalAddress" type="AddressType"/>
+  <xsd:element name="Price" type="PriceType"/>
+  <xsd:element name="SellersItemIdentification" type="ItemIdentificationType"/>
+  <xsd:element name="StandardItemIdentification" type="ItemIdentificationType"/>
+  <xsd:element name="SupplierParty" type="SupplierPartyType"/>
+  <xsd:element name="TaxCategory" type="TaxCategoryType"/>
+  <xsd:element name="TaxScheme" type="TaxSchemeType"/>
+  <xsd:element name="TaxSubtotal" type="TaxSubtotalType"/>
+  <xsd:element name="TaxTotal" type="TaxTotalType"/>
+  <xsd:complexType name="AddressType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:StreetName" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:AdditionalStreetName" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:CityName" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:PostalZone" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:CountrySubentity" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="Country" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="AllowanceChargeType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ChargeIndicator" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cbc:AllowanceChargeReasonCode" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:AllowanceChargeReason" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="cbc:MultiplierFactorNumeric" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:Amount" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cbc:BaseAmount" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="TaxCategory" minOccurs="0" maxOccurs="unbounded"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="BranchType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ID" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:Name" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="CommodityClassificationType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ItemClassificationCode" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="ContactType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:Name" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:Telephone" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:ElectronicMail" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="CountryType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:IdentificationCode" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:Name" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="CustomerPartyType">
+    <xsd:sequence>
+      <xsd:element ref="Party" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="DeliveryType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ActualDeliveryDate" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="DeliveryLocation" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="FinancialAccountType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ID" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:Name" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="FinancialInstitutionBranch" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="InvoiceLineType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ID" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cbc:Note" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="cbc:InvoicedQuantity" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:LineExtensionAmount" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cbc:AccountingCost" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="InvoicePeriod" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="OrderLineReference" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="AllowanceCharge" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="TaxTotal" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="Item" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="Price" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="ItemType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:Description" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="cbc:Name" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="BuyersItemIdentification" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="SellersItemIdentification" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="StandardItemIdentification" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="OriginCountry" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="CommodityClassification" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="ClassifiedTaxCategory" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="AdditionalItemProperty" minOccurs="0" maxOccurs="unbounded"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="ItemIdentificationType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ID" minOccurs="1" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="ItemPropertyType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:Name" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cbc:Value" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="LocationType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ID" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="Address" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="MonetaryTotalType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:LineExtensionAmount" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:TaxExclusiveAmount" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:TaxInclusiveAmount" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:AllowanceTotalAmount" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:ChargeTotalAmount" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:PrepaidAmount" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:PayableRoundingAmount" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:PayableAmount" minOccurs="1" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="OrderLineReferenceType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:LineID" minOccurs="1" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="OrderReferenceType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ID" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cbc:SalesOrderID" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="PartyType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:EndpointID" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="PartyIdentification" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="PartyName" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="PostalAddress" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="PartyTaxScheme" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="PartyLegalEntity" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="Contact" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="PartyIdentificationType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ID" minOccurs="1" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="PartyLegalEntityType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:RegistrationName" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:CompanyID" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="PartyNameType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:Name" minOccurs="1" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="PartyTaxSchemeType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:CompanyID" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="TaxScheme" minOccurs="1" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="PaymentMeansType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:PaymentMeansCode" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cbc:PaymentDueDate" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:PaymentID" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="PayeeFinancialAccount" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="PaymentTermsType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:Note" minOccurs="0" maxOccurs="unbounded"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="PeriodType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:StartDate" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:EndDate" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="PriceType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:PriceAmount" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="cbc:BaseQuantity" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="AllowanceCharge" minOccurs="0" maxOccurs="unbounded"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="SupplierPartyType">
+    <xsd:sequence>
+      <xsd:element ref="Party" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="TaxCategoryType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ID" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:Percent" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:TaxExemptionReasonCode" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:TaxExemptionReason" minOccurs="0" maxOccurs="unbounded"/>
+      <xsd:element ref="TaxScheme" minOccurs="1" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="TaxSchemeType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:ID" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:Name" minOccurs="0" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="TaxSubtotalType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:TaxableAmount" minOccurs="0" maxOccurs="1"/>
+      <xsd:element ref="cbc:TaxAmount" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="TaxCategory" minOccurs="1" maxOccurs="1"/>
+    </xsd:sequence>
+  </xsd:complexType>
+  <xsd:complexType name="TaxTotalType">
+    <xsd:sequence>
+      <xsd:element ref="cbc:TaxAmount" minOccurs="1" maxOccurs="1"/>
+      <xsd:element ref="TaxSubtotal" minOccurs="0" maxOccurs="unbounded"/>
+    </xsd:sequence>
+  </xsd:complexType>
+</xsd:schema>

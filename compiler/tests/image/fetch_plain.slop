@@ -1,0 +1,8 @@
+// A client that only speaks plain HTTP, which is what `test_alpine.sh` weighs against one with TLS. It takes a URL.
+import std/fetch
+
+fn main(args: List<string>): Result<void, fetch.Failure> {
+  let res = try fetch.client().get(args[0])
+  print("${res.status} ${res.text()}")
+  return Ok()
+}

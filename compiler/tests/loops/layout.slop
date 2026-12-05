@@ -1,0 +1,52 @@
+// A loop over a list of each kind of type, so `sloppy loops --machine` gives each one's layout, which tests/loops/test.sh checks against the C compiler's
+// own `sizeof` and `offsetof` for the same C.
+import std/collections { Map }
+
+interface Shown {
+  fn shown(self): string
+}
+
+type Flags: Shown = { on: bool, count: i32, ratio: f32, name: string, age: int?, small: u8 }
+type Shape =
+  | Dot
+  | Circle(float)
+  | Rect { w: float, h: float, label: string }
+type Pair = { left: Flags, right: Shape }
+type Tag(int)
+
+mutable type Node = { var next: Node?, value: int }
+
+fn Flags.shown(self): string {
+  return self.name
+}
+
+fn main(args: List<string>) {
+  let flags = [Flags { on: true, count: 1, ratio: 0.5, name: "a", age: None, small: 2 }]
+  let shapes = [Shape.Dot, Shape.Circle(1.0), Shape.Rect { w: 1.0, h: 2.0, label: "r" }]
+  let maybe: List<Flags?> = [None, flags[0]]
+  let results: List<Result<int>> = [Ok(1), Err(Error("no"))]
+  let pairs = [(1, "one"), (2, "two")]
+  let either: List<int | string> = [1, "two"]
+  let shown: List<Shown> = [flags[0]]
+  let nodes = [Node { next: None, value: 1 }]
+  let maps = [Map.empty().put("a", 1)]
+  let bytes: List<u8> = [1, 2]
+  let chars = ['a', 'b']
+  let tags = [Tag(1), Tag(2)]
+  let wrapped = [Pair { left: flags[0], right: shapes[0] }]
+  var n = 0
+  for f in flags { n = n +% int(f.count) }
+  for s in shapes { if s is .Dot { n = n +% 1 } }
+  for m in maybe { n = n +% int(m?.count ?? 0) }
+  for r in results { n = n +% (r ?? 0) }
+  for p in pairs { n = n +% p[0] }
+  for e in either { n = n +% match e { i: int => i, _ => 0 } }
+  for s in shown { n = n +% s.shown().length }
+  for node in nodes { n = n +% node.value }
+  for m in maps { n = n +% m.length }
+  for b in bytes { n = n +% int(b) }
+  for c in chars { n = n +% c.code() }
+  for t in tags { n = n +% t.value }
+  for w in wrapped { n = n +% int(w.left.count) }
+  print("${n} ${args.length}")
+}

@@ -1,0 +1,4 @@
+<!-- wrong: rate: 3 where the value is -3 -->
+<root xmlns:x="urn:example:a">
+  <rate>3</rate>
+</root>

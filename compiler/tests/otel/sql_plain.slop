@@ -1,0 +1,15 @@
+import std/sql { DbError, Db }
+
+// A program with SQL that has nothing to do with `otel`, for what tests/otel/test.sh looks for in its C.
+schema sqlite {
+  create table notes (id integer primary key, name text not null);
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.sql { create table notes (id integer primary key, name text not null) }
+  try db.sql { insert into notes (name) values (${"a"}) }
+  let rows = try db.sql { select id, name from notes }
+  print("${rows.length}")
+  return Ok()
+}

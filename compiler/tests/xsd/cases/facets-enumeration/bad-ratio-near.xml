@@ -1,0 +1,4 @@
+<!-- wrong: ratio: 1.4999 is not 1.5 -->
+<root xmlns:x="urn:example:a">
+  <ratio>1.4999</ratio>
+</root>

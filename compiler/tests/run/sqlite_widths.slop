@@ -1,0 +1,18 @@
+import std/sql { DbError, Db }
+
+// On SQLite every whole number is 64-bit, whatever the column says, so `int2` and `int4` columns are an `int`, and so is a number the query works out. A `real` is a
+// `float`, and a `varchar(n)` a `string`. tests/sql/widening.slop is the same on PostgreSQL, where they're smaller.
+schema sqlite {
+  create table things (id integer primary key, small int2 not null, mid int4 not null, ratio real not null, label varchar(10) not null);
+}
+
+type Thing = { id: int, small: int, mid: int, ratio: float, label: string, one: int, size: int }
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into things (small, mid, ratio, label) values (3, 2147483648, 0.5, 'abc') }
+  let rows = try db.sql<Thing> { select id, small, mid, ratio, label, 1 as one, length(label) as size from things }
+  for t in rows { print("${t.id} ${t.small} ${t.mid} ${t.ratio} ${t.label} ${t.one} ${t.size}") } // expect: 1 3 2147483648 0.5 abc 1 3
+  return Ok()
+}

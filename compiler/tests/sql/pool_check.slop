@@ -1,0 +1,151 @@
+// `pool.check()` and `db.check()` on the real thing: a pool with nothing to lend, a connection the server dropped, a server that isn't there, and one that's stopped answering, which is
+// a proxy here that stops passing anything on. A check that's late takes its timeout, 300 ms, and one that waited for a cancel to be heard would take 5 s more, so 3 s is clear of both.
+import std/net
+import std/time { Now }
+import std/sql { Db, DbError, Pool }
+import std/tasks { Atom }
+import std/env
+
+schema {}
+
+fn backend(db: Db): Result<int?, DbError> {
+  return db.sql { select pg_backend_pid()::bigint as pid }
+}
+
+fn nap(db: Db): Result<void, DbError> {
+  let _ = try db.sql { select pg_sleep(1.5) }
+  return Ok()
+}
+
+fn end(db: Db, pid: int): Result<void, DbError> {
+  let _ = try db.sql { select pg_terminate_backend(${i32(pid)}) }
+  return Ok()
+}
+
+fn stats(pool: Pool<Db>): string {
+  let s = pool.stats()
+  return "open ${s.open}, idle ${s.idle}, leased ${s.leased}, opened ${s.opened}, closed ${s.closed}, timed out ${s.timedOut}"
+}
+
+fn said<T>(r: Result<T, DbError>): string {
+  return match r {
+    Ok(_) => "ok"
+    Err(e) => e.state
+  }
+}
+
+// How long it took, as "soon" if that's what a timeout of 300 ms should come to.
+fn timed(work: mutable fn(): Result<void, DbError>): string {
+  let began = Now.instant().epochMillis()
+  let done = work()
+  let took = Now.instant().epochMillis() - began
+  return "${said(done)} ${if took >= 290 && took < 3000 { "in time" } else { "after ${took} ms" }}"
+}
+
+// Where the server is, from a URL like the fixture's: `postgres://user:password@host:port/database`.
+fn serverOf(url: string): (string, int) {
+  let (_, rest) = url.splitOnce("@") ?? panic("this needs a DATABASE_URL with a host in it")
+  let place = rest.split("/")[0]
+  let (host, port) = place.splitOnce(":") ?? (place, "5432")
+  return (host, port.toInt() ?? 5432)
+}
+
+let PASSING = 0
+let FROZEN = 1
+let OVER = 2
+
+// One connection at a time, passed on both ways for as long as `mode` says to. While it's frozen nothing is read, sent or accepted, which is what a server that's stopped answering looks like
+// from here: what's connected hears nothing, and a new connection is taken by the system and then hears nothing too.
+fn proxy(host: string, port: int, mode: Atom<int>, listening: Channel<int>) {
+  let listener = net.listen("127.0.0.1", 0).expect("listens")
+  listener.setTimeout(Some(Duration.millis(20)))
+  listening.send(listener.port)
+  while mode.get() != OVER {
+    if mode.get() == FROZEN {
+      sleep(Duration.millis(5))
+      continue
+    }
+    let client = listener.accept().ok() else { continue }
+    let server = net.connect(host, port).expect("the database is there")
+    client.setTimeout(Some(Duration.millis(2)))
+    server.setTimeout(Some(Duration.millis(2)))
+    var open = true
+    while open && mode.get() != OVER {
+      if mode.get() == FROZEN {
+        sleep(Duration.millis(5))
+        continue
+      }
+      open = passOn(client, server, mode) && passOn(server, client, mode)
+    }
+  }
+}
+
+// False once either end has gone. What arrives as it freezes is lost, as it would be on its way to a server that had.
+fn passOn(from: net.Connection, to: net.Connection, mode: Atom<int>): bool {
+  return match from.read() {
+    Ok(Some(data)) => mode.get() == FROZEN || to.write(data).isOk()
+    Ok(None) => false
+    Err(e) => e.message().contains("timed out")
+  }
+}
+
+fn main(): Result<void, DbError | Error> {
+  let url = env.get("DATABASE_URL") ?? ""
+  let other = try Db.connect(url)
+  print("a connection: ${said(other.check())}")
+
+  // With its one connection lent out, it waits for its timeout and opens nothing.
+  let pool = Pool.new(() => Db.connect(url), max: 1)
+  print("first: ${said(pool.check())}, ${stats(pool)}")
+  scope s {
+    s.spawn(() => { let _ = pool.use(db => nap(db)) })
+    sleep(Duration.millis(100))
+    print("nothing to lend: ${timed(() => pool.check(timeout: Duration.millis(300)))}, ${stats(pool)}")
+  }
+
+  // One the server dropped while it sat there is passed over for a new one.
+  let first = try pool.use(db => backend(db)) ?? 0
+  try end(other, first)
+  sleep(Duration.millis(200))
+  print("dropped: ${said(pool.check())}, ${stats(pool)}")
+  pool.close()
+
+  // Nothing listening is an error straight away, each time, and leaves nothing open.
+  let (host, port) = serverOf(url)
+  let free = try net.listen("127.0.0.1", 0)
+  let nowhere = url.replace("@${host}:${port}/", "@127.0.0.1:${free.port}/")
+  free.close()
+  let refused = Pool.new(() => Db.connect(nowhere), max: 1)
+  print("nobody there: ${said(refused.check())} ${said(refused.check())}, ${stats(refused)}")
+  refused.close()
+
+  // A server that's stopped answering costs a check its timeout and no more, whether it's asked on a connection it had or has to open one, and the connection that didn't answer isn't kept.
+  let mode = Atom.new(PASSING)
+  let listening: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => proxy(host, port, mode, listening))
+    let through = url.replace("@${host}:${port}/", "@127.0.0.1:${listening.recv() ?? 0}/")
+    let quiet = Pool.new(() => Db.connect(through), max: 2)
+    print("through a proxy: ${said(quiet.check())}, ${stats(quiet)}")
+    mode.set(FROZEN)
+    print("no answer: ${timed(() => quiet.check(timeout: Duration.millis(300)))}, ${stats(quiet)}")
+    print("no answer to a new one: ${timed(() => quiet.check(timeout: Duration.millis(300)))}, ${stats(quiet)}")
+    mode.set(PASSING)
+    print("answering again: ${said(quiet.check())}, ${quiet.stats().open} open")
+    let own = try quiet.use(db => backend(db)) ?? 0
+    print("and usable: ${own != 0}")
+    quiet.close()
+    mode.set(OVER)
+  }
+  return Ok()
+}
+// expect: a connection: ok
+// expect: first: ok, open 1, idle 1, leased 0, opened 1, closed 0, timed out 0
+// expect: nothing to lend: SLP02 in time, open 1, idle 0, leased 1, opened 1, closed 0, timed out 1
+// expect: dropped: ok, open 1, idle 1, leased 0, opened 2, closed 1, timed out 1
+// expect: nobody there: 08000 08000, open 0, idle 0, leased 0, opened 0, closed 0, timed out 0
+// expect: through a proxy: ok, open 1, idle 1, leased 0, opened 1, closed 0, timed out 0
+// expect: no answer: 57014 in time, open 0, idle 0, leased 0, opened 1, closed 1, timed out 0
+// expect: no answer to a new one: 57014 in time, open 0, idle 0, leased 0, opened 1, closed 1, timed out 0
+// expect: answering again: ok, 1 open
+// expect: and usable: true

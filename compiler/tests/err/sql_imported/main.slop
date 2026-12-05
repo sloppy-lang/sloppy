@@ -1,0 +1,31 @@
+// Queries on a database another package named: checked against that package's schema, with its types, and only what it makes public.
+import shop { Shop, OrderId, Hooked }
+import std/sql { DbError }
+
+fn customer(db: Shop, id: OrderId) {
+  return db.sql { select customer from orders where id = ${id} }
+}
+
+fn note(db: Shop, id: int) {
+  return db.sql { select body from notes where id = ${id} } // error: a value here is a `NoteId`, which `shop` doesn't make public
+}
+
+fn noteIds(db: Shop) {
+  return db.sql { select id from notes } // error: `id` is a `NoteId`, which `shop` doesn't make public
+}
+
+fn writesHooked(db: Shop, h: Hooked) {
+  return db.sql { insert into docs (id, body) values (1, ${h}) } // error: this query writes `shop.Hooked` as JSON: `run` is a function, so `shop.Hooked` can't be encoded
+}
+
+fn wrong(db: Shop) {
+  return db.sql { select nope from orders } // error: checked against the schema of `Shop`
+}
+
+// `Hidden` isn't `pub schema`, so nothing here can be on it.
+fn secret(): Result<int, DbError> {
+  let db = try shop.hidden()
+  return db.sql { select count(*) from secrets } // error: `Hidden`'s `schema` in `shop` isn't `pub schema`
+}
+
+fn main() {}

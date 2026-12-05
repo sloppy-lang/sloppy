@@ -1,0 +1,107 @@
+// A field's default: what a literal that leaves it out gets, and what reading gets when it isn't there.
+import std/http
+import std/json
+import std/openapi
+
+let LIMIT = 7
+
+fn fifteen(): int { return 15 }
+
+type Pool: Marshal = { max: int = 10, cap: int = LIMIT, extra: int = fifteen(), name: string = "main" }
+type Db: Marshal = { url: string, pool: Pool = Pool {}, note: string? = None, port: int? = Some(5432) }
+type Box<T> = { items: List<T> = [], tag: string = "t" }
+type Timing: Marshal = { wait: Duration = Duration.seconds(5) }
+type Port(int) where self > 0
+type Listen = { port: Port = Port(8080) }
+mutable type Counter = { var hits: int = 0, step: int = 1 }
+
+type Shape: Marshal =
+  | Dot
+  | Circle { r: float = 1.5, label: string = "c" }
+
+type Plain = { a: int = 1, b: string = "two", c: int? = None }
+let CONST = Plain { a: 5 }
+
+fn circleLabel(s: Shape): string {
+  return match s {
+    Shape.Circle { r: _, label } => label
+    Shape.Dot => "dot"
+  }
+}
+
+fn literals() {
+  let p = Pool {}
+  assert p.max == 10 && p.cap == 7 && p.extra == 15 && p.name == "main"
+  let q = Pool { max: 3 }
+  assert q.max == 3 && q.name == "main"
+  assert (Db { url: "u" }).pool.cap == 7
+  assert (Db { url: "u" }).note == None && (Db { url: "u" }).port == Some(5432)
+  assert (Listen {}).port.value == 8080
+  assert CONST.a == 5 && CONST.b == "two" && CONST.c == None
+}
+
+fn otherKinds() {
+  let b: Box<int> = Box {}
+  assert b.items.length == 0 && b.tag == "t"
+  let s: Box<string> = Box { items: ["a"] }
+  assert s.items.length == 1 && s.tag == "t"
+  assert circleLabel(Shape.Circle { r: 2.0 }) == "c"
+  let one = Counter {}
+  let two = Counter {}
+  one.hits += 1
+  assert one.hits == 1 && two.hits == 0 // each literal has its own
+}
+
+fn reading() {
+  let plain = json.decode<Db>("{\"url\":\"a\"}").expect("decodes")
+  assert plain.pool.max == 10 && plain.port == Some(5432)
+  let given = json.decode<Db>("{\"url\":\"a\",\"pool\":{\"max\":2},\"port\":null,\"note\":\"n\"}").expect("decodes")
+  assert given.pool.max == 2 && given.pool.name == "main" && given.port == None && given.note == Some("n")
+  let shape = json.decode<Shape>("{\"type\":\"Circle\",\"label\":\"x\"}").expect("decodes")
+  assert circleLabel(shape) == "x"
+  assert json.decode<Pool>("{\"max\":null}").isErr() // being there and being nothing is not being left out
+  let bad = json.decode<Db>("{\"pool\":{\"max\":\"no\"}}")
+  assert match bad {
+    Err(e) => e.problems.length == 2
+    Ok(_) => false
+  }
+}
+
+fn durations() {
+  assert Duration.parse("5s") == Ok(Duration.seconds(5))
+  assert Duration.parse("200ms") == Ok(Duration.millis(200))
+  assert Duration.parse("1h30m") == Ok(Duration.minutes(90))
+  assert Duration.parse("1.5s") == Ok(Duration.millis(1500))
+  assert Duration.parse("-2m") == Ok(Duration.minutes(2).negated())
+  assert Duration.parse("1.5h") == Ok(Duration.minutes(90))
+  assert Duration.parse("7ns") == Ok(Duration.nanos(7))
+  for bad in ["", "-", "5", "s", "5x", "1.s", ".5s", "1.5ns", "5 s", "99999999999999999999s", "9000000000h", "1h-1m"] {
+    assert Duration.parse(bad).isErr()
+  }
+  for d in [Duration.seconds(5), Duration.millis(200), Duration.hours(1).add(Duration.seconds(65)), Duration.nanos(1), Duration.nanos(0), Duration.millis(1500).negated()] {
+    assert json.decode<Timing>(json.encode(Timing { wait: d })).expect("decodes").wait == d
+  }
+  assert json.encode(Timing { wait: Duration.hours(1).add(Duration.millis(61500)) }) == "{\"wait\":\"1h1m1.5s\"}"
+  assert json.encode(Timing { wait: Duration.nanos(0) }) == "{\"wait\":\"0s\"}"
+  assert json.encode(Timing {}) == "{\"wait\":\"5s\"}"
+  assert json.decode<Timing>("{\"wait\":\"2s\"}").expect("decodes").wait == Duration.seconds(2)
+  assert json.decode<Timing>("{}").expect("decodes").wait == Duration.seconds(5)
+  assert json.decode<Timing>("{\"wait\":\"soon\"}").isErr()
+}
+
+type NewItem: Marshal = { name: string, count: int = 1, note: string? }
+
+// What a client can leave out, it isn't told it has to send.
+fn described() {
+  let api = http.api().post<Body = NewItem>("/items", req => Ok(req.body.count))
+  assert openapi.document(api, title: "T", version: "1").contains("\"required\": [\n          \"name\"\n        ]")
+}
+
+fn main() {
+  described()
+  literals()
+  otherKinds()
+  reading()
+  durations()
+  print("done") // expect: done
+}

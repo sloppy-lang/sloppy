@@ -1,0 +1,13 @@
+// tests/otel/test.sh edits what this says, and looks for what the run that's being replaced had still to send.
+import std/http
+import std/otel
+import std/io { stdout }
+
+fn main(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0)
+  print("port ${server.port}")
+  stdout.flush()
+  let telemetry = otel.exporter("watched")
+  telemetry.run(() => http.app().get("/which", req => "first run").serve(server))
+  return Ok()
+}

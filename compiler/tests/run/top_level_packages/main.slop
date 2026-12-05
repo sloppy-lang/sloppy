@@ -1,0 +1,16 @@
+// What another package made at start, and what this one's other file made from it, in the order they need each other.
+import settings
+
+let VERSION = "${settings.CONFIG.major}.${MINOR}"
+
+fn main() {
+  print(BANNER)
+  print("${settings.CONFIG.name} ${settings.CONFIG.ports}")
+  print("${settings.portCount()}")
+}
+
+// expect: making defaults
+// expect: loading shop
+// expect: shop 1.2 on 2 ports
+// expect: shop [80, 443]
+// expect: 2

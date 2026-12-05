@@ -1,0 +1,2 @@
+<!-- wrong: FewLines's quantities are at most 100 -->
+<lines><line id="a"><qty>101</qty></line></lines>

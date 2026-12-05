@@ -1,0 +1,313 @@
+// Colors, keys and prompts for a program run in a terminal.
+//
+//   import std/term
+//
+//   print(term.green("done"))
+//   let name = term.ask("Name?") ?? "nobody"
+//   if term.confirm("Delete ${name}?") { ... }
+//   let size = term.choose("Size?", ["small", "medium", "large"])
+//
+// Colors are only written where they'll show:
+// - off where the stream isn't a terminal, or where `NO_COLOR` is set or `TERM` is `dumb`
+// - on, whatever else, where `FORCE_COLOR` is set and isn't `0`
+//
+// A prompt writes to stderr, so stdout can go to a file. Where stdin isn't a terminal, each prompt reads a plain line instead.
+import std/io { stderr, stdin, stdout }
+
+extern "sl_term.h" {
+  fn sl_term_is_terminal(fd: int): bool
+  fn sl_term_colors(fd: int): bool
+  fn sl_term_size(): int
+  fn sl_term_mode(mode: int): int
+  fn sl_term_read_key(): int
+  fn sl_term_interrupt()
+}
+
+// Where text comes from or goes.
+pub type Stream =
+  | Stdin
+  | Stdout
+  | Stderr
+
+fn Stream.fd(self): int {
+  return match self {
+    .Stdin => 0
+    .Stdout => 1
+    .Stderr => 2
+  }
+}
+
+// Whether the stream is a terminal, and not a file or a pipe.
+pub fn isTerminal(stream: Stream): bool {
+  return sl_term_is_terminal(stream.fd())
+}
+
+// How big a terminal is, in characters.
+pub type Size = { columns: int, rows: int }
+
+// The size of the terminal, from the first of stdout, stderr and stdin that is one, or `None` if none is. It's read each time, so it's right after a resize.
+pub fn size(): Size? {
+  let both = sl_term_size()
+  if both < 0 { return None }
+  return Size { columns: both >> 32, rows: both & 0xFFFFFFFF }
+}
+
+// Whether styles add color to text for the stream. It's decided once, by the rules at the top of `sloppy doc term`.
+pub fn usesColor(stream: Stream): bool {
+  return sl_term_colors(stream.fd())
+}
+
+// A color for text or its background. `Ansi256` is one of the 256 most terminals have, and `Rgb` needs a terminal with 24-bit color.
+pub type Color =
+  | Black
+  | Red
+  | Green
+  | Yellow
+  | Blue
+  | Magenta
+  | Cyan
+  | White
+  | BrightBlack
+  | BrightRed
+  | BrightGreen
+  | BrightYellow
+  | BrightBlue
+  | BrightMagenta
+  | BrightCyan
+  | BrightWhite
+  | Ansi256(int) // from 0 to 255
+  | Rgb { r: int, g: int, b: int } // each from 0 to 255
+
+fn Color.code(self, base: int): string {
+  return match self {
+    .Black => "${base}"
+    .Red => "${base + 1}"
+    .Green => "${base + 2}"
+    .Yellow => "${base + 3}"
+    .Blue => "${base + 4}"
+    .Magenta => "${base + 5}"
+    .Cyan => "${base + 6}"
+    .White => "${base + 7}"
+    .BrightBlack => "${base + 60}"
+    .BrightRed => "${base + 61}"
+    .BrightGreen => "${base + 62}"
+    .BrightYellow => "${base + 63}"
+    .BrightBlue => "${base + 64}"
+    .BrightMagenta => "${base + 65}"
+    .BrightCyan => "${base + 66}"
+    .BrightWhite => "${base + 67}"
+    .Ansi256(n) => "${base + 8};5;${byte(n)}"
+    .Rgb { r, g, b } => "${base + 8};2;${byte(r)};${byte(g)};${byte(b)}"
+  }
+}
+
+fn byte(n: int): int {
+  return n.max(0).min(255)
+}
+
+// How text looks: `term.Style { color: .Yellow, bold: true }.apply("careful")`.
+pub type Style = {
+  color: Color? = None,
+  background: Color? = None,
+  bold: bool = false,
+  dim: bool = false,
+  italic: bool = false,
+  underline: bool = false,
+}
+
+// The text in this style, if the stream it's going to shows color. Styles can be put inside each other.
+pub fn Style.apply(self, text: string, on: Stream = .Stdout): string {
+  if !usesColor(on) { return text }
+  var out = text
+  if let c = self.color { out = wrapped(out, c.code(30), "39") }
+  if let c = self.background { out = wrapped(out, c.code(40), "49") }
+  if self.bold { out = wrapped(out, "1", "22") }
+  if self.dim { out = wrapped(out, "2", "22") }
+  if self.italic { out = wrapped(out, "3", "23") }
+  if self.underline { out = wrapped(out, "4", "24") }
+  return out
+}
+
+// Text styled inside goes back to this style where it ends.
+fn wrapped(text: string, open: string, close: string): string {
+  let start = "\u{1B}[${open}m"
+  let end = "\u{1B}[${close}m"
+  let inside = if text.contains(end) { text.replace(end, "${end}${start}") } else { text }
+  return "${start}${inside}${end}"
+}
+
+pub fn red(text: string, on: Stream = .Stdout): string { return Style { color: .Red }.apply(text, on: on) } // the text in red, if `on` shows color
+pub fn green(text: string, on: Stream = .Stdout): string { return Style { color: .Green }.apply(text, on: on) } // the text in green, if `on` shows color
+pub fn yellow(text: string, on: Stream = .Stdout): string { return Style { color: .Yellow }.apply(text, on: on) } // the text in yellow, if `on` shows color
+pub fn blue(text: string, on: Stream = .Stdout): string { return Style { color: .Blue }.apply(text, on: on) } // the text in blue, if `on` shows color
+pub fn magenta(text: string, on: Stream = .Stdout): string { return Style { color: .Magenta }.apply(text, on: on) } // the text in magenta, if `on` shows color
+pub fn cyan(text: string, on: Stream = .Stdout): string { return Style { color: .Cyan }.apply(text, on: on) } // the text in cyan, if `on` shows color
+pub fn gray(text: string, on: Stream = .Stdout): string { return Style { color: .BrightBlack }.apply(text, on: on) } // the text in gray, if `on` shows color
+pub fn bold(text: string, on: Stream = .Stdout): string { return Style { bold: true }.apply(text, on: on) } // the text in bold, if `on` shows color
+pub fn dim(text: string, on: Stream = .Stdout): string { return Style { dim: true }.apply(text, on: on) } // the text fainter, if `on` shows color
+pub fn italic(text: string, on: Stream = .Stdout): string { return Style { italic: true }.apply(text, on: on) } // the text in italics, if `on` shows color
+pub fn underline(text: string, on: Stream = .Stdout): string { return Style { underline: true }.apply(text, on: on) } // the text underlined, if `on` shows color
+
+// Runs `f` with the terminal in raw mode, and puts it back as it was when `f` returns or panics, at `exit`, and when a signal ends or stops the program. In raw mode:
+// - each key comes as it's pressed, for `readKey`, and isn't shown
+// - Ctrl+C is a key, `.Ctrl('c')`, and doesn't stop the program
+// - output is as it was, so `print` still starts a new line
+//
+// If stdin isn't a terminal, `f` runs as it is.
+pub fn raw<R>(f: mutable fn(): R): R {
+  let was = sl_term_mode(1)
+  defer { let _ = sl_term_mode(was) }
+  return f()
+}
+
+// A key, as `readKey` returns it.
+pub type Key =
+  | Char(Char) // a character typed, Shift included: `'a'`, `'A'` or `'é'`
+  | Ctrl(Char) // a letter with Ctrl held, as `.Ctrl('c')`. Ctrl+H, I, J and M come as Backspace, Tab, Enter and Enter
+  | Alt(Char) // a character with Alt held
+  | Enter
+  | Tab
+  | BackTab // Shift+Tab
+  | Backspace
+  | Escape
+  | Up
+  | Down
+  | Left
+  | Right
+  | Home
+  | End
+  | PageUp
+  | PageDown
+  | Insert
+  | Delete
+  | F(int) // F1 to F12
+
+let NAMED: List<Key> = [.Enter, .Tab, .BackTab, .Backspace, .Escape, .Up, .Down, .Left, .Right, .Home, .End, .PageUp, .PageDown, .Insert, .Delete]
+
+// Waits for the next key on stdin, which is `None` at the end of the input. Use it inside `raw`, or keys only come once Enter is pressed. Escape alone is
+// distinguished from the start of a longer key by waiting 50 ms for the rest. Unrecognized keys are skipped.
+pub fn readKey(): Key? {
+  stdout.flush()
+  __stdinOnTasks()
+  let code = sl_term_read_key()
+  if code < 0 { return None }
+  let n = code & 0xFFFFFF
+  let c = Char.fromCode(n) ?? '?'
+  return match code >> 24 {
+    0 => Key.Char(c)
+    1 => Key.Ctrl(c)
+    2 => Key.Alt(c)
+    4 => Key.F(n)
+    _ => NAMED[n]
+  }
+}
+
+fn prompt(text: string) {
+  stdout.flush()
+  stderr.write(text)
+}
+
+// Asks for a line of text and returns what's typed, or `default` for an empty line. `None` at the end of the input.
+pub fn ask(question: string, default: string? = None): string? {
+  prompt(if let d = default { "${question} [${d}] " } else { "${question} " })
+  let line = stdin.readLine() else { return None }
+  if line.isEmpty() { if let d = default { return d } }
+  return line
+}
+
+// Asks a yes or no question, until the answer is `y`, `yes`, `n` or `no`, in any case. An empty line, or the end of the input, is `default`.
+pub fn confirm(question: string, default: bool = false): bool {
+  prompt("${question} ${if default { "[Y/n]" } else { "[y/N]" }} ")
+  while true {
+    let line = stdin.readLine() else { return default }
+    let answer = line.trim(ascii: true).lower(ascii: true)
+    if answer.isEmpty() { return default }
+    if answer == "y" || answer == "yes" { return true }
+    if answer == "n" || answer == "no" { return false }
+    prompt("Please answer y or n. ")
+  }
+  return default
+}
+
+// Asks for a line without showing what's typed. `None` at the end of the input.
+pub fn password(question: string): string? {
+  prompt("${question} ")
+  let was = sl_term_mode(2)
+  defer { let _ = sl_term_mode(was) }
+  return stdin.readLine()
+}
+
+// Asks to pick one of `options`, and returns its position. The highlight starts at `start`. On a terminal:
+// - the arrow keys, or `k` and `j`, move it, and Enter picks
+// - Escape returns `None`, and Ctrl+C stops the program as it would anywhere else
+//
+// Without a terminal, the options are listed with numbers, and a line with a number or an option's text picks it. `None` at the end of the input.
+pub fn choose(question: string, options: List<string>, start: int = 0): int? {
+  if options.isEmpty() { return None }
+  if !isTerminal(.Stdin) || !isTerminal(.Stderr) { return chosenFromLines(question, options) }
+  let rows = (size()?.rows ?? 24) - 1
+  let shown = options.length.min(rows.max(1))
+  let width = (size()?.columns ?? 80) - 3
+  prompt("${question}\n")
+  return raw(() => {
+    var at = start.max(0).min(options.length - 1)
+    var top = 0
+    var drawn = false
+    while true {
+      top = top.min(at).max(at - shown + 1)
+      let lines = MutList.empty<string>()
+      if drawn { lines.push("\u{1B}[${shown}A") }
+      for i in top..top + shown {
+        let text = fitted(options[i], width)
+        lines.push(if i == at { "\r\u{1B}[2K${Style { bold: true }.apply("> ${text}", on: .Stderr)}\n" } else { "\r\u{1B}[2K  ${text}\n" })
+      }
+      stderr.write(lines.freeze().join(""))
+      drawn = true
+      let key = readKey() else { break }
+      match key {
+        .Up | .Char('k') => at = if at == 0 { options.length - 1 } else { at - 1 }
+        .Down | .Char('j') | .Tab => at = (at + 1) % options.length
+        .Home => at = 0
+        .End => at = options.length - 1
+        .Enter => {
+          stderr.write("\u{1B}[${shown}A\u{1B}[J  ${fitted(options[at], width)}\n")
+          return Some(at)
+        }
+        .Escape => break
+        .Ctrl('c') => {
+          stderr.write("\u{1B}[${shown}A\u{1B}[J")
+          sl_term_interrupt()
+          return None
+        }
+        _ => {}
+      }
+    }
+    stderr.write("\u{1B}[${shown}A\u{1B}[J")
+    return None
+  })
+}
+
+// As much of the text as fits in `width` characters.
+fn fitted(text: string, width: int): string {
+  if text.length <= width { return text }
+  let out = MutList.empty<string>()
+  for i, c in text.chars().toList() {
+    if i >= width { break }
+    out.push("${c}")
+  }
+  return out.freeze().join("")
+}
+
+fn chosenFromLines(question: string, options: List<string>): int? {
+  let listed = MutList.empty<string>()
+  for i, option in options { listed.push("  ${i + 1}) ${option}\n") }
+  prompt("${question}\n${listed.freeze().join("")}[1-${options.length}] ")
+  while true {
+    let line = stdin.readLine() else { return None }
+    let answer = line.trim(ascii: true)
+    if let n = answer.toInt(), n >= 1 && n <= options.length { return Some(n - 1) }
+    if let i = options.indexOf(answer) { return Some(i) }
+    prompt("Please answer a number from 1 to ${options.length}. ")
+  }
+  return None
+}

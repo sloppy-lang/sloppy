@@ -1,0 +1,10 @@
+<!-- Refused: A union has a member type with final="union". -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Base" final="union">
+    <xs:restriction base="xs:int"/>
+  </xs:simpleType>
+  <xs:simpleType name="Derived">
+    <xs:union memberTypes="Base xs:boolean"/>
+  </xs:simpleType>
+  <xs:element name="root" type="Derived"/>
+</xs:schema>

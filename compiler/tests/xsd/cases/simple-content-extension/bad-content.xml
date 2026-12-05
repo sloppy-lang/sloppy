@@ -1,0 +1,2 @@
+<!-- wrong: the content is "twelve", which is not a decimal -->
+<price currency="EUR">twelve</price>

@@ -1,0 +1,15 @@
+import std/json
+
+type Quantity(int) where self > 0
+type Line: Marshal = { productId: string, quantity: Quantity, note: string? }
+type Order: Marshal = { shipTo: int, lines: List<Line> }
+
+fn main() {
+  match json.decode<Order>(`{"lines": [{"productId": 3, "quantity": 0}]}`) {
+    Ok(order) => print(json.encode(order))
+    Err(problems) => print(json.encode(problems))
+  }
+  // {"problems":[{"fields":["shipTo"],"code":"missing",...},
+  //              {"fields":["lines[0].productId"],"code":"wrong_type",...},
+  //              {"fields":["lines[0].quantity"],"code":"invalid",...}]}
+}

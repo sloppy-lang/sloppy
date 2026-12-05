@@ -1,0 +1,65 @@
+// An `extern` type that `drops` is closed by its last release, once, however it got there: going out of scope, closed by hand first, held by a closure, or in a
+// cycle that the collector frees. The leak check counts them as objects, so one that's never released fails it.
+link "support/ffi_helper.c"
+
+extern "support/ffi_helper.h" {
+  type Counter drops counter_free
+  fn counter_new(name: string): Counter
+  fn counter_maybe(make: bool): Counter?
+  fn counter_add(c: Counter, n: i32)
+  fn counter_value(c: Counter): i32
+  fn counter_free(c: Counter)
+  fn live_counters(): i32
+}
+
+mutable type Holder = { var other: Holder?, counter: Counter }
+
+fn count(name: string): i32 {
+  let c = counter_new(name)
+  counter_add(c, 2)
+  return counter_value(c)
+}
+
+fn adder(n: i32): mutable fn(): i32 {
+  let c = counter_new("adder")
+  return () => {
+    counter_add(c, n)
+    counter_value(c)
+  }
+}
+
+// Two holders that hold each other, each with a counter, which nothing else holds once this returns.
+fn cycle(): i32 {
+  let a = Holder { other: None, counter: counter_new("a") }
+  let b = Holder { other: Some(a), counter: counter_new("b") }
+  a.other = Some(b)
+  return live_counters()
+}
+
+fn main() {
+  print("${count("a")} ${live_counters()}") // expect: 2 0
+
+  // Closed by hand, twice, and then released: closed once.
+  let b = counter_new("b")
+  counter_free(b)
+  counter_free(b)
+  print("${live_counters()}") // expect: 0
+
+  // Held by a closure, and closed when that goes.
+  var f = adder(3)
+  print("${f()} ${f()} ${live_counters()}") // expect: 3 6 1
+  f = () => 0
+  print("${f()} ${live_counters()}") // expect: 0 0
+
+  // Optional, from C.
+  if let m = counter_maybe(true) {
+    counter_add(m, 1)
+    print("${counter_value(m)} ${live_counters()}") // expect: 1 1
+  }
+  print("${counter_maybe(false).isSome()} ${live_counters()}") // expect: false 0
+
+  // In a cycle, which the collector frees while this waits, and its free closes them.
+  print("${cycle()}") // expect: 2
+  sleep(Duration.millis(500))
+  print("${live_counters()}") // expect: 0
+}

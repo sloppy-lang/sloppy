@@ -1,0 +1,4 @@
+<!-- wrong: thing stands on the shelf, which takes book: thing is a member of the group of item, not of book -->
+<shelf>
+  <thing><name>thing</name></thing>
+</shelf>

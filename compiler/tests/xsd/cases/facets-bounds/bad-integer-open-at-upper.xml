@@ -1,0 +1,4 @@
+<!-- wrong: integer-open: 5 is the bound itself, which is left out -->
+<root>
+  <integer-open>5</integer-open>
+</root>

@@ -1,0 +1,381 @@
+// Tests `events` on a real PostgreSQL. Time is passed in, so only the worker at the end waits. Each test starts from a copy of a database set up once.
+import std/time
+import std/container
+import events
+import std/queue
+import std/resilience
+import std/sql { Db, DbError }
+import std/env
+import std/program
+
+schema {
+  create table ev_seen (id bigint generated always as identity primary key, consumer text not null, event bigint not null, note text not null);
+  create table ev_fixed (event bigint primary key);
+}
+
+type OrderPlaced: Marshal = { orderId: int }
+type OrderCancelled: Marshal = { orderId: int }
+type Flaky: Marshal = { note: string }
+
+type NotReady = { why: string }
+type Rejected = { why: string }
+
+let T0 = 1000000
+
+let ORDERS = events.Queue { name: "orders" }
+let PLACED: events.Event<OrderPlaced> = events.Event { queue: "orders", name: "placed" }
+let CANCELLED: events.Event<OrderCancelled> = events.Event { queue: "orders", name: "cancelled" }
+let FLAKY: events.Event<Flaky> = events.Event { queue: "orders", name: "flaky" }
+let PING: events.Event<string> = events.Event { queue: "other", name: "ping" }
+
+// What it writes first is undone if it then fails.
+fn billFlaky(db: Db, d: events.Delivery, e: Flaky): Result<void, NotReady | Rejected | DbError> {
+  try saw(db, "billing", d, "tried ${e.note} ${d.retries}")
+  if e.note == "boom" { panic("boom") }
+  if e.note == "wait" && d.retries == 0 { return Err(NotReady { why: "not yet" }) }
+  if e.note == "bad" && (try db.sql { select event from ev_fixed where event = ${d.id} }) == None { return Err(Rejected { why: "unfixable" }) }
+  return Ok()
+}
+
+// Two consumers of one queue, each seeing every event, and each running only what it has a handler for.
+fn billing(): events.Consumer {
+  return events.consumer(ORDERS, "billing")
+    .on(PLACED, (db, d, e) => saw(db, "billing", d, "placed ${e.orderId}"))
+    .on(CANCELLED, (db, d, e) => saw(db, "billing", d, "cancelled ${e.orderId}"))
+    .on(FLAKY, billFlaky, retry: flakyRetry, crash: resilience.retryEvery(Duration.seconds(1), retries: 1))
+}
+
+fn shipping(): events.Consumer {
+  return events.consumer(ORDERS, "shipping")
+    .on(PLACED, (db, d, e) => saw(db, "shipping", d, "placed ${e.orderId}"))
+    .on(FLAKY, (db, d, e) => saw(db, "shipping", d, "flaky ${e.note}"))
+}
+
+// Stops at a failed event until its retry has worked.
+fn ledger(): events.Consumer {
+  return events.consumer(ORDERS, "ledger", ordered: true)
+    .on(PLACED, ledgerPlaced, retry: flakyRetry)
+    .on(CANCELLED, (db, d, e) => saw(db, "ledger", d, "cancelled ${e.orderId}"))
+}
+
+fn ledgerPlaced(db: Db, d: events.Delivery, e: OrderPlaced): Result<void, NotReady | Rejected | DbError> {
+  if e.orderId == 6 && d.retries == 0 { return Err(NotReady { why: "order 6 isn't paid yet" }) }
+  return saw(db, "ledger", d, "placed ${e.orderId}")
+}
+
+// What a publisher said about each event.
+fn audit(): events.Consumer {
+  return events.consumer(ORDERS, "audit").on(PLACED, (db, d, e) => saw(db, "audit", d, "${e.orderId} from ${d.source}/${d.tenant}/${d.correlation ?? "-"}"))
+}
+
+fn flakyRetry(e: NotReady | Rejected | DbError): resilience.RetryPolicy {
+  return match e {
+    _: NotReady => resilience.retryEvery(Duration.seconds(1), retries: 3)
+    _: Rejected => resilience.noRetries()
+    _: DbError => queue.defaultRetry()
+  }
+}
+
+fn saw(db: Db, consumer: string, d: events.Delivery, note: string): Result<void, DbError> {
+  let _ = try db.sql { insert into ev_seen (consumer, event, note) values (${consumer}, ${d.id}, ${note}) }
+  return Ok()
+}
+
+// What's been seen since last asked, as `billing 1 placed 1; ...`.
+fn seen(db: Db): Result<string, DbError> {
+  let rows = try db.sql { select consumer, event, note from ev_seen order by consumer, id }
+  let _ = try db.sql { delete from ev_seen }
+  return Ok(rows.map(r => "${r.consumer} ${r.event} ${r.note}").join("; "))
+}
+
+fn show(batch: events.Batch?): string {
+  return match batch {
+    Some(b) => "${b.events} events, ${b.failed} failed${if b.blocked { ", blocked" } else { "" }}"
+    None => "none"
+  }
+}
+
+// The partitions once nothing is left draining. A slot is emptied when no consumer could still read from before it was retired, and a transaction anywhere on
+// the server holds that back, whichever database it's in: the test beside this one has its database dropped when it ends, which is such a transaction and
+// takes a second on a server that writes to disk. So this asks again, with a tick that's taken after it and every consumer caught up to that, until it's so.
+test fn settled(db: Db, now: int): Result<string, DbError> {
+  for _ in 0..200 {
+    try events.maintain(db, now: now)
+    let partitions = try events.partitions(db)
+    if !partitions.contains("draining") { return Ok(partitions) }
+    sleep(Duration.millis(50))
+    let _ = try events.tick(db, now: now, idle: Duration.seconds(0))
+    for c in [billing(), shipping(), ledger(), audit()] {
+      let _ = try catchUp(c, db, now)
+    }
+  }
+  return events.partitions(db)
+}
+
+// Runs every ready batch in turn, as a worker would, and adds them up.
+fn catchUp(consumer: events.Consumer, db: Db, now: int): Result<string, DbError> {
+  var batches = 0
+  var total = 0
+  var failed = 0
+  while let batch = try consumer.runBatch(db, now: now) {
+    batches += 1
+    total += batch.events
+    failed += batch.failed
+    if batch.blocked { break }
+  }
+  return Ok(if batches == 0 { "none" } else { "${total} events, ${failed} failed" })
+}
+
+// Its own PostgreSQL, so `sloppy test` alone needs nothing but Docker. Its data stays in memory, since nothing here is kept.
+fixture server(lifetime: .Run): container.Postgres {
+  if !container.available() { skip "no Docker here" }
+  let pg = try container.postgres(inMemory: true)
+  defer pg.stop()
+  provide pg
+}
+
+// The database every test starts from a copy of, set up once. It's on the server `DATABASE_URL` names, if any, as where Docker can't be used; otherwise on its own server.
+// Under `--watch` it's set up again only when this or the migrations change.
+fixture golden(lifetime: .Run): string {
+  let url = env.get("DATABASE_URL") ?? (try use(server)).url(database: "sloppy_events")
+  try container.freshDatabase(url)
+  let db = try Db.connect(url)
+  try db.migrate()
+  try events.install(db)
+  db.close() // as nothing can be connected to what's copied
+  provide url
+}
+
+// Each test's own copy, so its ids start from 1 and a worker in it sees nothing of another test's.
+fixture database(lifetime: .Test): string {
+  let url = try container.cloneDatabase(try use(golden))
+  defer container.dropDatabase(url)
+  provide url
+}
+
+test fn run(url: string): Result<void, DbError> {
+  let db = try Db.connect(url)
+  let other = try Db.connect(url)
+  try events.install(db) // the golden database already has this, so it changes nothing
+  try billing().subscribe(db, now: T0)
+  try shipping().subscribe(db, now: T0)
+  let retries = events.retryWorker(() => Db.connect(url), [billing(), shipping(), ledger()])
+
+  // Fan-out.
+  try db.transaction(() => {
+    let _ = try events.publish(db, PLACED, OrderPlaced { orderId: 1 }, now: T0)
+    let _ = try events.publish(db, CANCELLED, OrderCancelled { orderId: 1 }, now: T0)
+    let _ = try events.publish(db, PLACED, OrderPlaced { orderId: 2 }, now: T0)
+    let _ = try events.publish(db, PING, "on another queue", now: T0)
+    return Ok()
+  })
+  // Up to the tick shipping subscribed with, which is before any of those.
+  assert (try catchUp(billing(), db, T0)) == "0 events, 0 failed"
+  assert (try events.tick(db, now: T0))
+  assert !(try events.tick(db, now: T0))
+  assert (try catchUp(billing(), db, T0)) == "3 events, 0 failed"
+  assert (try catchUp(shipping(), db, T0)) == "2 events, 0 failed"
+  assert (try catchUp(billing(), db, T0)) == "none"
+  assert (try seen(db)) == "billing 1 placed 1; billing 2 cancelled 1; billing 3 placed 2; shipping 1 placed 1; shipping 3 placed 2"
+
+  // Not until it commits.
+  try other.transaction(() => {
+    let _ = try events.publish(other, PLACED, OrderPlaced { orderId: 3 }, now: T0)
+    assert (try events.tick(db, now: T0 + 1))
+    assert (try catchUp(shipping(), db, T0)) == "0 events, 0 failed"
+    return Ok()
+  })
+  // Its id was taken before the last tick, so only its commit since then gives the tick something to take.
+  assert (try events.tick(db, now: T0 + 2))
+  assert (try catchUp(shipping(), db, T0)) == "1 events, 0 failed"
+  assert (try catchUp(billing(), db, T0)) == "1 events, 0 failed"
+  assert (try seen(db)) == "billing 5 placed 3; shipping 5 placed 3"
+
+  // Retried, as a job, for its consumer alone.
+  let _ = try events.publish(db, FLAKY, Flaky { note: "wait" }, now: T0)
+  let _ = try events.tick(db, now: T0 + 3)
+  assert (try catchUp(billing(), db, T0 + 3)) == "1 events, 1 failed"
+  assert (try catchUp(shipping(), db, T0 + 3)) == "1 events, 0 failed"
+  assert (try seen(db)) == "shipping 6 flaky wait"
+  assert (try retries.runDue(db, now: time.Instant.fromEpochMillis(T0 + 1002))) == 0
+  assert (try retries.runDue(db, now: time.Instant.fromEpochMillis(T0 + 1003))) == 1
+  assert (try seen(db)) == "billing 6 tried wait 1"
+
+  // Dead, and revived.
+  let _ = try events.publish(db, FLAKY, Flaky { note: "bad" }, now: T0)
+  let _ = try events.tick(db, now: T0 + 1004)
+  assert (try catchUp(billing(), db, T0 + 1004)) == "1 events, 1 failed"
+  assert (try catchUp(shipping(), db, T0 + 1004)) == "1 events, 0 failed"
+  assert (try billing().dead(db)).map(d => "${d.event} ${d.kind} ${d.retries}: ${d.reason}").join("; ") == "7 flaky 1: Rejected { why: \"unfixable\" }"
+  let _ = try db.sql { insert into ev_fixed (event) values (7) on conflict (event) do nothing }
+  assert (try billing().revive(db, 7, now: T0 + 1005))
+  assert !(try billing().revive(db, 7, now: T0 + 1005))
+  assert (try retries.runDue(db, now: time.Instant.fromEpochMillis(T0 + 1005))) == 1
+  assert (try seen(db)) == "billing 7 tried bad 0; shipping 7 flaky bad"
+
+  // A panic is a crash.
+  let _ = try events.publish(db, FLAKY, Flaky { note: "boom" }, now: T0)
+  let _ = try events.tick(db, now: T0 + 1006)
+  assert (try catchUp(billing(), db, T0 + 1006)) == "1 events, 1 failed"
+  assert (try retries.runDue(db, now: time.Instant.fromEpochMillis(T0 + 2006))) == 1
+  assert (try billing().dead(db)).map(d => "${d.event} ${d.retries}: ${d.reason}").join("; ") == "8 2: boom"
+  assert (try catchUp(shipping(), db, T0 + 2006)) == "1 events, 0 failed"
+  assert (try seen(db)) == "shipping 8 flaky boom"
+
+  // Workers take turns.
+  let _ = try events.publish(db, PLACED, OrderPlaced { orderId: 4 }, now: T0)
+  let _ = try events.tick(db, now: T0 + 2007)
+  let died = db.transaction(() => {
+    assert show(try billing().runBatch(db, now: T0 + 2007)) == "1 events, 0 failed"
+    assert show(try billing().runBatch(other, now: T0 + 2007)) == "none"
+    return Err(DbError { state: "XX000", message: "its worker died" })
+  })
+  assert died.isErr()
+  assert (try catchUp(billing(), other, T0 + 2007)) == "1 events, 0 failed"
+  assert (try catchUp(shipping(), db, T0 + 2007)) == "1 events, 0 failed"
+  assert (try seen(db)) == "billing 9 placed 4; shipping 9 placed 4"
+
+  // In order.
+  try ledger().subscribe(db, now: T0 + 2008)
+  try db.transaction(() => {
+    let _ = try events.publish(db, PLACED, OrderPlaced { orderId: 5 }, now: T0)
+    let _ = try events.publish(db, PLACED, OrderPlaced { orderId: 6 }, now: T0)
+    let _ = try events.publish(db, CANCELLED, OrderCancelled { orderId: 6 }, now: T0)
+    return Ok()
+  })
+  let _ = try events.tick(db, now: T0 + 2008)
+  assert show(try ledger().runBatch(db, now: T0 + 2008)) == "2 events, 1 failed, blocked"
+  assert show(try ledger().runBatch(db, now: T0 + 2008)) == "none"
+  assert (try retries.runDue(db, now: time.Instant.fromEpochMillis(T0 + 3008))) == 1
+  assert show(try ledger().runBatch(db, now: T0 + 3008)) == "1 events, 0 failed"
+  assert (try catchUp(billing(), db, T0 + 3008)) == "3 events, 0 failed"
+  assert (try catchUp(shipping(), db, T0 + 3008)) == "2 events, 0 failed"
+  assert (try seen(db)) == "billing 10 placed 5; billing 11 placed 6; billing 12 cancelled 6; ledger 10 placed 5; ledger 11 placed 6; ledger 12 cancelled 6; shipping 10 placed 5; shipping 11 placed 6"
+
+  // A publisher's key.
+  try audit().subscribe(db, now: T0 + 3009)
+  let first = try events.publish(db, PLACED, OrderPlaced { orderId: 7 }, key: "order 7", source: "shop", correlation: "c-1", now: T0)
+  let again = try events.publish(db, PLACED, OrderPlaced { orderId: 7 }, key: "order 7", source: "shop", correlation: "c-1", now: T0)
+  let elsewhere = try events.publish(db, PLACED, OrderPlaced { orderId: 7 }, key: "order 7", source: "shop", tenant: "north", now: T0)
+  let plain = try events.publish(db, PLACED, OrderPlaced { orderId: 8 }, now: T0)
+  // The duplicate took an id before its key was found taken, and a sequence doesn't give one back.
+  assert first == 13
+  assert again == 13
+  assert elsewhere == 15
+  assert plain == 16
+  let _ = try events.tick(db, now: T0 + 3010)
+  assert (try catchUp(audit(), db, T0 + 3010)) == "3 events, 0 failed"
+  assert (try catchUp(billing(), db, T0 + 3010)) == "3 events, 0 failed"
+  assert (try catchUp(shipping(), db, T0 + 3010)) == "3 events, 0 failed"
+  assert (try catchUp(ledger(), db, T0 + 3010)) == "3 events, 0 failed"
+  let _ = try db.sql { delete from ev_seen where consumer <> 'audit' }
+  assert (try seen(db)) == "audit 13 7 from shop//c-1; audit 15 7 from shop/north/-; audit 16 8 from //-"
+
+  // Partitions.
+  assert (try events.partitions(db)) == "0 current 15, 1 empty 0, 2 empty 0"
+  try events.maintain(db, now: T0 + 3011, rotate: Duration.seconds(0))
+  let _ = try events.publish(db, PLACED, OrderPlaced { orderId: 9 }, now: T0)
+  try events.maintain(db, now: T0 + 3012)
+  assert (try events.partitions(db)) == "0 draining 15, 1 current 1, 2 empty 0"
+  let _ = try events.tick(db, now: T0 + 3013)
+  assert (try catchUp(billing(), db, T0 + 3013)) == "1 events, 0 failed"
+  try events.maintain(db, now: T0 + 3013)
+  assert (try events.partitions(db)) == "0 draining 15, 1 current 1, 2 empty 0"
+  assert (try catchUp(shipping(), db, T0 + 3013)) == "1 events, 0 failed"
+  assert (try catchUp(ledger(), db, T0 + 3013)) == "1 events, 0 failed"
+  assert (try catchUp(audit(), db, T0 + 3013)) == "1 events, 0 failed"
+  assert (try settled(db, T0 + 3013)) == "0 empty 0, 1 current 1, 2 empty 0"
+  let _ = try seen(db)
+
+  // A consumer that's gone.
+  let lazy = events.consumer(ORDERS, "lazy")
+  try lazy.subscribe(db, now: T0 + 3014)
+  try events.maintain(db, now: T0 + 3014, rotate: Duration.seconds(0))
+  try events.maintain(db, now: T0 + 3015)
+  let _ = try events.tick(db, now: T0 + 3015, idle: Duration.seconds(0))
+  for c in [billing(), shipping(), ledger(), audit()] {
+    let _ = try catchUp(c, db, T0 + 3015)
+  }
+  try events.maintain(db, now: T0 + 3015)
+  assert (try events.partitions(db)) == "0 empty 0, 1 draining 1, 2 current 0"
+  try lazy.unsubscribe(db)
+  assert (try settled(db, T0 + 3015)) == "0 empty 0, 1 empty 0, 2 current 0"
+  assert (try events.ticks(db)) == 1
+
+  // A worker.
+  let ran: Channel<Result<void, DbError>> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      let worker = events.worker(() => Db.connect(url), poll: Duration.millis(20), tick: Duration.millis(20))
+      ran.send(worker.consume(billing()).consume(shipping()).run())
+    })
+    let id = try events.publish(db, PLACED, OrderPlaced { orderId: 10 }, now: T0)
+    var waited = 0
+    while waited < 250 && (try db.sql { select count(*) as n from ev_seen where event = ${id} }) < 2 {
+      sleep(Duration.millis(20))
+      waited += 1
+    }
+    program.stop()
+  }
+  let stopped = match ran.recv() {
+    Some(Ok(_)) => "stopped"
+    Some(Err(e)) => "failed: ${e.message}"
+    None => "never finished"
+  }
+  assert stopped == "stopped"
+  assert (try seen(db)) == "billing 18 placed 10; shipping 18 placed 10"
+  return Ok()
+}
+
+test "events on PostgreSQL" {
+  let url = try use(database)
+  try run(url)
+}
+
+// Many in one statement, of more than one kind: an id for each, in order. A key taken before, or earlier in the list, gives that event's id
+// and publishes nothing.
+test "publishing many at once" {
+  let url = try use(database)
+  let db = try Db.connect(url)
+  try audit().subscribe(db, now: T0)
+  try billing().subscribe(db, now: T0)
+  let before = try events.publish(db, PLACED, OrderPlaced { orderId: 1 }, key: "k1", source: "shop", now: T0)
+  let placed = (n: int) => PLACED.event(OrderPlaced { orderId: n }, key: if n == 4 { None } else { Some("k${n}") })
+  let outgoing = [placed(1), placed(2), CANCELLED.event(OrderCancelled { orderId: 2 }), placed(3), placed(2), placed(4)]
+  let ids = try events.publishAll(db, outgoing, source: "shop", correlation: "c-9", now: T0)
+  assert ids.length == 6 && ids[0] == before && ids[4] == ids[1]
+  assert ids[1] < ids[2] && ids[2] < ids[3] && ids[3] < ids[5]
+  assert (try events.publishAll(db, [], now: T0)) == []
+  let _ = try events.tick(db, now: T0 + 1)
+  assert (try catchUp(audit(), db, T0 + 1)) == "4 events, 0 failed"
+  assert (try catchUp(billing(), db, T0 + 1)) == "5 events, 0 failed"
+  let audited = "audit ${before} 1 from shop//-; audit ${ids[1]} 2 from shop//c-9; audit ${ids[3]} 3 from shop//c-9; audit ${ids[5]} 4 from shop//c-9"
+  let billed = "billing ${before} placed 1; billing ${ids[1]} placed 2; billing ${ids[2]} cancelled 2; billing ${ids[3]} placed 3; billing ${ids[5]} placed 4"
+  assert (try seen(db)) == "${audited}; ${billed}"
+}
+
+// Runs alongside the test above under `--jobs 2`, on the same server. Each has its own database, so this worker's first event is the first there is.
+test "a worker in another test sees only its own events" {
+  let url = try use(database)
+  let db = try Db.connect(url)
+  try billing().subscribe(db, now: T0)
+  try shipping().subscribe(db, now: T0)
+  let ran: Channel<Result<void, DbError>> = Channel.bounded(1)
+  var id = 0
+  scope s {
+    s.spawn(() => {
+      let worker = events.worker(() => Db.connect(url), poll: Duration.millis(20), tick: Duration.millis(20))
+      ran.send(worker.consume(billing()).consume(shipping()).run())
+    })
+    id = try events.publish(db, PLACED, OrderPlaced { orderId: 11 }, now: T0)
+    var waited = 0
+    while waited < 250 && (try db.sql { select count(*) as n from ev_seen }) < 2 {
+      sleep(Duration.millis(20))
+      waited += 1
+    }
+    program.stop()
+  }
+  assert id == 1
+  assert ran.recv() is Some(Ok(_))
+  assert (try seen(db)) == "billing 1 placed 11; shipping 1 placed 11"
+}

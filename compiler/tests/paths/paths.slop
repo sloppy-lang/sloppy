@@ -1,0 +1,274 @@
+// `import std/paths` and `fs.glob`: each function on ordinary paths and on the odd ones, the matcher without a disk, and globs over a tree made under the
+// directory in `PATHS_TEST_DIR`, which tests/paths/test.sh makes and removes.
+import std/paths
+import std/env
+import std/fs
+
+test "join" {
+  cases {
+    base   | part      | want
+    "a"    | "b"       | "a/b"
+    "a/"   | "b"       | "a/b"
+    "/"    | "etc"     | "/etc"
+    ""     | "b"       | "b"
+    "a"    | ""        | "a"
+    ""     | ""        | ""
+    "/srv" | "/etc"    | "/etc"
+    "a"    | "../b"    | "a/../b"
+    "a"    | "b/c.txt" | "a/b/c.txt"
+  }
+  assert paths.join(base, part) == want
+}
+
+test "parent and base" {
+  cases {
+    path        | parent | base
+    "a/b/c.txt" | "a/b"  | "c.txt"
+    "a/b/"      | "a"    | "b"
+    "a//b"      | "a"    | "b"
+    "/a"        | "/"    | "a"
+    "/"         | "/"    | "/"
+    "///"       | "/"    | "/"
+    "a"         | "."    | "a"
+    ""          | "."    | ""
+    "."         | "."    | "."
+    ".."        | "."    | ".."
+    "/a/b//"    | "/a"   | "b"
+  }
+  assert paths.parent(path) == parent
+  assert paths.base(path) == base
+}
+
+test "ext and stem" {
+  cases {
+    path           | ext     | stem
+    "a/b.txt"      | ".txt"  | "b"
+    "a.tar.gz"     | ".gz"   | "a.tar"
+    ".bashrc"      | ""      | ".bashrc"
+    "..bashrc"     | ""      | "..bashrc"
+    ".config.toml" | ".toml" | ".config"
+    "a."           | "."     | "a"
+    "a"            | ""      | "a"
+    ""             | ""      | ""
+    "."            | ""      | "."
+    ".."           | ""      | ".."
+    "dir.d/file"   | ""      | "file"
+    "dir/b.txt/"   | ".txt"  | "b"
+    "blåbær.jpg"   | ".jpg"  | "blåbær"
+  }
+  assert paths.ext(path) == ext
+  assert paths.stem(path) == stem
+}
+
+test "isAbsolute" {
+  assert paths.isAbsolute("/a")
+  assert paths.isAbsolute("/")
+  assert !paths.isAbsolute("a/b")
+  assert !paths.isAbsolute("")
+  assert !paths.isAbsolute("./a")
+}
+
+test "normalize" {
+  cases {
+    path            | want
+    "a/./b"         | "a/b"
+    "a//b/"         | "a/b"
+    "a/b/../c"      | "a/c"
+    "a/.."          | "."
+    ""              | "."
+    "."             | "."
+    "./"            | "."
+    "/"             | "/"
+    "//a"           | "/a"
+    "/.."           | "/"
+    "/../../a"      | "/a"
+    "/a/../.."      | "/"
+    ".."            | ".."
+    "../a"          | "../a"
+    "a/../../b"     | "../b"
+    "../../a/../b"  | "../../b"
+    "a/b/c/../../d" | "a/d"
+  }
+  assert paths.normalize(path) == want
+}
+
+test "relative" {
+  cases {
+    from       | to          | want: string?
+    "/a/b"     | "/a/c/d"    | Some("../c/d")
+    "/a/b"     | "/a/b"      | Some(".")
+    "/a/b"     | "/a/b/c"    | Some("c")
+    "/a/b/c"   | "/a"        | Some("../..")
+    "/usr/lib" | "/home/ada" | Some("../../home/ada")
+    "/"        | "/a/b"      | Some("a/b")
+    "/a/b"     | "/"         | Some("../..")
+    "a/b"      | "a/c"       | Some("../c")
+    "a"        | "b"         | Some("../b")
+    ""         | "a"         | Some("a")
+    "a/"       | "a/./b//"   | Some("b")
+    "../a"     | "../b"      | Some("../b")
+    "a"        | "../b"      | Some("../../b")
+    ".."       | "a"         | None
+    "../x"     | "a"         | None
+    "/a"       | "a"         | None
+    "a"        | "/a"        | None
+  }
+  assert paths.relative(from, to) == want
+}
+
+test "split" {
+  assert paths.split("/a//b/./c") == ["/", "a", "b", "c"]
+  assert paths.split("a/b/") == ["a", "b"]
+  assert paths.split("../a") == ["..", "a"]
+  assert paths.split("/") == ["/"]
+  assert paths.split("") == []
+  assert paths.split(".") == []
+}
+
+test "matches" {
+  cases {
+    pattern             | path             | want
+    "*.txt"             | "a.txt"          | true
+    "*.txt"             | "a.txt.bak"      | false
+    "*.txt"             | "dir/a.txt"      | false
+    "*"                 | ""               | false
+    ""                  | ""               | true
+    "a?c"               | "abc"            | true
+    "a?c"               | "ac"             | false
+    "a?c"               | "aåc"            | true
+    "[abc]x"            | "bx"             | true
+    "[abc]x"            | "dx"             | false
+    "[a-c]x"            | "cx"             | true
+    "[!a-c]x"           | "dx"             | true
+    "[^a-c]x"           | "ax"             | false
+    "[]]"               | "]"              | true
+    "[!]]"              | "a"              | true
+    "[a-]"              | "-"              | true
+    "[æøå]"             | "ø"              | true
+    "[a"                | "[a"             | true
+    "\\*"               | "*"              | true
+    "\\*"               | "a"              | false
+    "a\\[b]"            | "a[b]"           | true
+    "*a*b*c"            | "xxaxxbxxbxc"    | true
+    "*a*b*c"            | "xxaxxbxxbx"     | false
+    "**"                | "a/b/c"          | true
+    "**/*.slop"         | "a.slop"         | true
+    "**/*.slop"         | "a/b/c.slop"     | true
+    "src/**/*.slop"     | "src/a.slop"     | true
+    "src/**/*.slop"     | "src/x/y/a.slop" | true
+    "src/**/*.slop"     | "lib/a.slop"     | false
+    "src/**"            | "src"            | true
+    "a/**/b/**/c"       | "a/x/b/y/z/c"    | true
+    "a/**/b"            | "a/b/b/c"        | false
+    "{src,test}/*.slop" | "test/a.slop"    | true
+    "*.{c,h}"           | "a.h"            | true
+    "*.{c,h}"           | "a.o"            | false
+    "{a,b{c,d}}"        | "bd"             | true
+    "{a}"               | "{a}"            | true
+    "\\{a,b}"           | "{a,b}"          | true
+    "x{,y}"             | "x"              | true
+    "{a/b,c}/d"         | "a/b/d"          | true
+    "*"                 | ".hidden"        | false
+    ".*"                | ".hidden"        | true
+    "?hidden"           | ".hidden"        | false
+    "[.]hidden"         | ".hidden"        | false
+    "\\.hidden"         | ".hidden"        | true
+    "**/*.txt"          | "a/.git/b.txt"   | false
+    "**/.git/*"         | "a/.git/b"       | true
+    "a/*/c"             | "a/./c"          | false
+    "*.txt"             | "./a.txt"        | true
+    "./*.txt"           | "a.txt"          | true
+    "a/"                | "a"              | true
+    "a"                 | "a/"             | true
+    "../*.txt"          | "../a.txt"       | true
+    "*/a.txt"           | "../a.txt"       | false
+    "/a/*"              | "/a/b"           | true
+    "/a/*"              | "a/b"            | false
+    "a/*"               | "/a/b"           | false
+    "*"                 | "/"              | false
+    "**"                | "/a"             | true
+    "**/*.slop"         | "/home/a/x.slop" | true
+    "/**"               | "/a/b"           | true
+    "**/b"              | "a//b"           | true
+  }
+  assert paths.matches(pattern, path) == want
+}
+
+test "a long name against many stars is quick" {
+  let name = "a".repeat(2000)
+  assert !paths.matches("*a*a*a*a*a*a*a*a*b", name)
+  assert paths.matches("*a*a*a*a*a*a*a*a*", name)
+}
+
+fn tree(name: string): string {
+  let root = "${env.get("PATHS_TEST_DIR").expect("tests/paths/test.sh sets PATHS_TEST_DIR")}/${name}"
+  for dir in ["src/net", "src/ui/widgets", "test", ".git/objects", "src/.cache", "empty", "b[1]"] {
+    fs.mkdir("${root}/${dir}").expect("a directory")
+  }
+  for file in ["src/main.slop", "src/net/http.slop", "src/net/http.c", "src/ui/widgets/button.slop", "src/ui/README", "src/.hidden.slop",
+    "src/.cache/x.slop", "test/main_test.slop", ".git/objects/1.slop", "top.txt", ".env", "b[1]/x", "a-b.txt"] {
+    fs.writeText("${root}/${file}", "").expect("a file")
+  }
+  return root
+}
+
+fn globbed(root: string, pattern: string): List<string> {
+  return fs.glob("${root}/${pattern}").expect("a glob").map(p => p.stripPrefix("${root}/") ?? p)
+}
+
+test "glob" {
+  cases {
+    pattern                 | want
+    "*.txt"                 | ["a-b.txt", "top.txt"]
+    "*"                     | ["a-b.txt", "b[1]", "empty", "src", "test", "top.txt"]
+    ".*"                    | [".env", ".git"]
+    "src/*.slop"            | ["src/main.slop"]
+    "src/**/*.slop"         | ["src/main.slop", "src/net/http.slop", "src/ui/widgets/button.slop"]
+    "**/*.slop"             | ["src/main.slop", "src/net/http.slop", "src/ui/widgets/button.slop", "test/main_test.slop"]
+    "src/**/.*"             | ["src/.cache", "src/.hidden.slop"]
+    "**/.cache/*"           | ["src/.cache/x.slop"]
+    "src/net/http.{slop,c}" | ["src/net/http.c", "src/net/http.slop"]
+    "{src,test}/main*"      | ["src/main.slop", "test/main_test.slop"]
+    "src/*/"                | ["src/net/", "src/ui/"]
+    "*/"                    | ["b[1]/", "empty/", "src/", "test/"]
+    "src/ui/**"             | ["src/ui", "src/ui/README", "src/ui/widgets", "src/ui/widgets/button.slop"]
+    "src/ui/**/"            | ["src/ui/", "src/ui/widgets/"]
+    "src/**/README"         | ["src/ui/README"]
+    "src/n?t/*.c"           | ["src/net/http.c"]
+    "src/[mn]*"             | ["src/main.slop", "src/net"]
+    "b\\[1]/x"              | ["b[1]/x"]
+    "b[[]1]/x"              | ["b[1]/x"]
+    "top.txt"               | ["top.txt"]
+    "top.txt/"              | []
+    "src/"                  | ["src/"]
+    "nothing/*"             | []
+    "nothing"               | []
+    "empty/**"              | ["empty"]
+    "empty/*"               | []
+    "src//net/./*.c"        | ["src/net/./http.c"]
+    "src/**/**/*.c"         | ["src/net/http.c"]
+  }
+  let root = tree("glob")
+  assert globbed(root, pattern) == want
+}
+
+test "glob keeps the pattern's start" {
+  let root = tree("start")
+  let found = fs.glob("${root}/./src/net/../*.slop").expect("a glob")
+  assert found == ["${root}/./src/net/../main.slop"]
+  assert fs.glob("${root}/").expect("a glob") == ["${root}/"]
+  assert fs.glob("/").expect("a glob") == ["/"]
+  assert fs.glob("").expect("a glob") == []
+}
+
+test "glob goes only where the pattern can" {
+  let root = tree("locked")
+  // An unreadable directory that nothing in the pattern reaches isn't read, so it isn't an error.
+  fs.mkdir("${root}/locked/inside").expect("a directory")
+  fs.setMode("${root}/locked", 0).expect("a mode")
+  let found = fs.glob("${root}/src/*.slop")
+  let deep = fs.glob("${root}/**/*.txt")
+  fs.setMode("${root}/locked", 0x1ED).expect("a mode")
+  assert found.expect("a glob").length == 1
+  assert deep.isErr()
+}

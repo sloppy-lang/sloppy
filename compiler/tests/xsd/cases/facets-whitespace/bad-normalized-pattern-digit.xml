@@ -1,0 +1,4 @@
+<!-- wrong: normalized-pattern: a digit, which the pattern does not take -->
+<root>
+  <normalized-pattern>a	1</normalized-pattern>
+</root>

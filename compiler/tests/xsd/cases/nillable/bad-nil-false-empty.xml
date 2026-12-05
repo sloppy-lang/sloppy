@@ -1,0 +1,5 @@
+<!-- wrong: due has xsi:nil="false" and is empty, which is not a date -->
+<task xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <title>Paint the fence</title>
+  <due xsi:nil="false"/>
+</task>

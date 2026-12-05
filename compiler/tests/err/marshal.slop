@@ -1,0 +1,147 @@
+// What can't go on the wire doesn't compile, and says why from where it was written or read, or where it says it's `Marshal`.
+import std/json
+import std/collections { Map, Set }
+import std/format { Redacted }
+
+opaque type Secret(string)
+type Plain = { name: string }
+type Hooked = { name: string, hook: fn(): int }
+mutable type Live = { var n: int }
+interface Named { fn name(self): string }
+
+type Holds: Marshal = {
+  hash: Secret, // error: `Holds` conforms to `Marshal`, but its field `hash` can't be encoded: `Secret` is opaque, and doesn't declare how it's encoded
+  plain: Plain,
+  hooks: List<Hooked>, // error: its field `hooks` can't be encoded: `hook` is a function
+  call: fn(int): int, // error: its field `call` can't be encoded: `fn(int): int` is a function
+  live: Live, // error: its field `live` can't be encoded: `Live` is a `mutable type`
+  named: Named, // error: its field `named` can't be encoded: `Named` is an interface
+  twice: Option<int?>, // error: would encode `None` and `Some(None)` the same way
+  counts: Map<int, int>, // error: the keys of `Map<int, int>` aren't text
+  result: Result<int>, // error: its field `result` can't be encoded: `Result<int>` has no encoded form
+  pair: (int, fn(int): int), // error: its field `pair` can't be encoded: `fn(int): int` is a function
+  set: Set<Hooked>, // error: its field `set` can't be encoded: `hook` is a function
+  fine2: (Set<string>, Bytes, (int, string?)),
+  fine: List<string?>,
+}
+
+mutable type Changes: Marshal = { var n: int } // error: `Changes` is a `mutable type`, so it can't be `Marshal` yet
+
+opaque type Hidden: Marshal = { n: int } // error: `Hidden` is opaque, so encoding it field by field would bypass what makes one
+
+type Clash: Marshal =
+  | Tagged { type: string } // error: `Tagged` has a field called `type`
+  | Many(int, int) // error: `Many` holds more than one value without naming them
+  | One(Hooked) // error: `Clash` conforms to `Marshal`, but `One` can't be encoded: `hook` is a function
+
+opaque type NoMethods(string): Marshal<string> // error: it needs `fn NoMethods.marshal(self): string`
+opaque type OnlyOut(string): Marshal<string> // error: it needs `fn OnlyOut.unmarshal(raw: string): Result<OnlyOut, E>`
+fn OnlyOut.marshal(self): string { return self.value }
+opaque type WrongOut(string): Marshal<string> // error: `WrongOut.marshal` has to return `string`
+fn WrongOut.marshal(self): int { return 1 }
+fn WrongOut.unmarshal(raw: string): Result<WrongOut, Error> { return Ok(WrongOut(raw)) }
+opaque type WrongIn(string): Marshal<string> // error: `WrongIn.unmarshal` has to take `string`
+fn WrongIn.marshal(self): string { return self.value }
+fn WrongIn.unmarshal(raw: int): Result<WrongIn, Error> { return Err(Error("${raw}")) }
+opaque type WrongBack(string): Marshal<string> // error: `WrongBack.unmarshal` has to return a `Result` of `WrongBack`
+fn WrongBack.marshal(self): string { return self.value }
+fn WrongBack.unmarshal(raw: string): WrongBack { return WrongBack(raw) }
+opaque type BadWire(string): Marshal<Hooked> // error: declares how it's encoded, but that type can't be encoded: `hook` is a function
+fn BadWire.marshal(self): Hooked { return Hooked { name: self.value, hook: () => 1 } }
+fn BadWire.unmarshal(raw: Hooked): Result<BadWire, Error> { return Ok(BadWire(raw.name)) }
+
+// A new type of something that can't be, asking to be anyway.
+type Wrapped(Hooked): Marshal where self.value.name != "" // error: `Wrapped` conforms to `Marshal`, but what it's made of can't be encoded
+
+fn generic<T>(value: T): string {
+  return json.encode(value) // error: `json.encode` needs its `T` to be `Marshal`, but `T` isn't declared `T: Marshal`
+}
+
+fn inList<T>(value: List<T>): string {
+  return json.encode(value) // error: `T` isn't declared `T: Marshal`
+}
+
+fn constrained<T: Marshal>(value: T): string { return json.encode([value]) }
+
+fn notWhatItIs<T: Named>(value: T): string { return json.encode(value) } // error: Write `<T: Named + Marshal>`.
+// What a type is on the wire is said where it's declared, once, and a bound only asks that it can go there.
+fn onTheWire<T: Marshal<string>>(value: T): string { return json.encode(value) } // error: a bound can't ask how a type is encoded
+type Twice: Marshal, Marshal<string> = { n: int } // error: `Twice` conforms to `Marshal` and `Marshal<string>`, but a type has one encoded form
+
+type Page<T>: Marshal = { items: List<T> }
+type Bare<T> = { items: List<T> }
+
+// A new type of anything that can go on the wire goes there too, without asking, and an opaque one has to say what it is there.
+type Tags(List<string>) where !self.value.isEmpty()
+type HasTags: Marshal = { tags: Tags }
+opaque type Id(int)
+type HasId: Marshal = { id: Id } // error: its field `id` can't be encoded: `Id` is opaque
+
+// Having a form of its own is said with `Marshal<W>`, which is what has `marshal` and `unmarshal` used.
+type Own = { n: int }
+fn Own.marshal(self): int { return self.n }
+
+// A variant's field can't take the name of the key that says which variant it is.
+type Event = | Click { type: string } | Key { code: int }
+
+fn main() {
+  print(json.encode(Plain { name: "a" }))
+  print(json.encode(Hooked { name: "a", hook: () => 1 })) // error: json.encode<Hooked>: `hook` is a function, so `Hooked` can't be encoded
+  print(json.encode(1))
+  print(json.encode([Secret("a")])) // error: json.encode<List<Secret>>: `Secret` is opaque, and doesn't declare how it's encoded, so `List<Secret>` can't be encoded
+  print(debug(json.decode<Hooked>("{}").isOk())) // error: json.decode<Hooked>: `hook` is a function, so `Hooked` can't be decoded
+  print(debug(json.decode<Page<Hooked>>("{}").isOk())) // error: `hook` is a function
+  print(debug(json.decode<Bare<Hooked>>("{}").isOk())) // error: json.decode<Bare<Hooked>>: `hook` is a function
+  print(debug(json.decode<Page<int>>("{}").isOk()))
+  print(debug(json.decode<Bare<Plain>>("{}").isOk()))
+  print(json.encode(Page { items: [() => 1] })) // error: is a function
+  print(json.encode(Event.Key { code: 1 })) // error: json.encode<Event>: `Click.type` has the name the encoding uses for the variant, so `Event` can't be encoded
+  print(json.encode(Own { n: 1 })) // error: `Own` has a `marshal` or an `unmarshal` of its own, but doesn't declare `Marshal<...>`
+  print(json.encode(Live { n: 1 })) // error: `Live` is a `mutable type`
+  print(constrained(Hooked { name: "a", hook: () => 1 })) // error: constrained<Hooked>: `hook` is a function
+  print(constrained(Plain { name: "a" }))
+  print(constrained(1))
+  print(generic(1))
+  print(inList([1]))
+}
+
+// An unnamed union has nothing on the wire to say which it is, so only what looks different there can be one.
+type NewText(string)
+opaque type Stamp(string): Marshal<string>
+fn Stamp.marshal(self): string { return self.value }
+fn Stamp.unmarshal(raw: string): Result<Stamp> { return Ok(Stamp(raw)) }
+type Colour: Marshal =
+  | Red
+  | Green
+type Tagged: Marshal =
+  | One { n: int }
+  | Other
+type RecordA: Marshal = { a: int }
+type RecordB: Marshal = { b: int }
+type ListNew(List<int>): Marshal
+type Unions: Marshal = {
+  fine: string | List<string>,
+  numbers: int | float, // error: `int | float` can't be told apart once encoded, as `int` and `float` can look the same
+  sized: u8 | i64, // error: `u8 | i64` can't be told apart once encoded
+  texts: string | NewText, // error: can't be told apart once encoded, as `string` and `NewText` can look the same
+  stamped: string | Stamp, // error: can't be told apart once encoded, as `string` and `Stamp` can look the same
+  names: string | Colour, // error: can't be told apart once encoded, as `string` and `Colour` can look the same
+  character: string | Char, // error: can't be told apart once encoded
+  records: RecordA | RecordB, // error: can't be told apart once encoded, as `RecordA` and `RecordB` can look the same
+  tagged: RecordA | Tagged, // error: can't be told apart once encoded
+  maps: RecordA | Map<string, int>, // error: can't be told apart once encoded
+  lists: ListNew | List<string>, // error: can't be told apart once encoded
+  maybes: string? | int?, // error: can't be told apart once encoded
+  variants: Colour.Red | Colour.Green, // error: `Colour.Red` is one variant of a union
+  hidden: Redacted<int> | string, // error: can't be told apart once encoded
+  withBad: string | Hooked, // error: `hook` is a function
+  withPlain: string | Plain,
+}
+type HoldsUnion<T>: Marshal = { value: T | int } // error: `T | int` can't be told apart once encoded, since `T` could be any of its members
+fn noUnion<T: Marshal>(value: T | int): string {
+  return json.encode(value) // error: can't be told apart once encoded
+}
+fn unionThroughGeneric() {
+  print(constrained<int | float>(1)) // error: can't be told apart once encoded
+  print(debug(json.decode<RecordA | RecordB>("{}").isOk())) // error: can't be told apart once encoded
+}

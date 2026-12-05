@@ -1,0 +1,214 @@
+---
+title: Time in SQL
+group: SQL
+order: 5
+---
+
+This page is how times are kept in a table, and which queries don't compile because their answer would depend on a time zone they don't name. It uses three types of `import std/time`: an `Instant` is an exact moment, a `PlainDate` is a date on a calendar, and a `ZonedDateTime` is a moment with the zone it's read in. [Dates and times](/docs/time) has all of them.
+
+## A moment in SQLite
+
+SQLite has no type for a moment, so `column events.at: Instant` keeps one as text, in UTC with six places. That text sorts in time order, and SQLite's date functions read it.
+
+<Sample file="instants_sql.slop" />
+
+`date(at)` is the date in UTC. `closed` was at 00:30 on 4 November in Oslo, and its date here is the 3rd. A date in a zone is computed in the program, with that zone, and passed in as `${...}`.
+
+SQLite's `'localtime'` and `'utc'` modifiers read the zone of the computer the program runs on, so they don't compile:
+
+```slop fails "is the zone of the computer"
+import std/time { Instant }
+import std/sql { Db }
+
+schema sqlite {
+  create table events (id integer primary key, at text not null);
+}
+
+column events.at: Instant
+
+fn days(db: Db) {
+  return db.sql { select date(at, 'localtime') as day from events }
+}
+```
+
+## A moment and its zone
+
+A `ZonedDateTime` is kept as two columns: the moment, and the zone it was meant in.
+
+<Sample file="zoned_sql.slop" locked="it needs the system's time zones" />
+
+`column trips.leave: ZonedDateTime` makes `leave_at` and `leave_zone` one field, `leave`. In the `values` row, `${oslo}` is two parameters, one for each column. The zone's column holds its IANA name, such as `Europe/Oslo`. A row is read through `TimeZone.of`, so a name that isn't a zone is an error when it's read.
+
+You don't write the `time_zone` table. A schema that names it gets it, with a row for each zone's name, and `db.migrate()` creates it before the schema's own migrations. `references time_zone (name)` then keeps out a name that isn't a zone. The last insert writes `Europe/Olso`, and the database rejects it.
+
+The moment is what's ordered and indexed. A zone's rules come from the system's time zone database at runtime, so an update there changes how a moment reads, and not the moment.
+
+<Figure id="moment-zone-columns" />
+
+## On PostgreSQL
+
+A `timestamptz` is a moment, and keeps no zone. Its date, its clock time and its fields are computed in the session's time zone, which each connection has. So the same query can return another date on another server. Each such form doesn't compile, and the help names the zone to write. These don't run here, but they're checked:
+
+```slop fails "in the session's time zone"
+import std/time { PlainDate }
+import std/sql { Db }
+
+schema {
+  create table orders (id int primary key, due_at timestamptz not null, due_zone text not null);
+}
+
+fn dueOn(db: Db, day: PlainDate) {
+  return db.sql { select id from orders where due_at::date = ${day} }
+}
+```
+
+The same goes for:
+
+- `date_trunc` and `extract` with no zone;
+- `to_char`, `age` and `current_date`;
+- a `date` or a `timestamp` beside a moment;
+- text with no offset, such as `'2026-03-29'`, read as a moment.
+
+A moment and an interval, as `now() - interval '7 days'`, compiles.
+
+### The session's zone
+
+Each connection sets its session's zone to UTC. So SQL that the compiler doesn't check, such as a function's body, returns the same result on every server. `Db.connect(url, timeZone: "Europe/Oslo")` names another zone, and `timeZone: None` leaves it to the server. It doesn't change what's read of a `timestamptz`, which is the same moment in any zone.
+
+### Writing a zone
+
+`at time zone` takes a zone's name, and only some ways of writing one compile:
+
+| Written | Compiles | Why |
+|---|---|---|
+| `'Europe/Oslo'` | yes | a place's zone, which follows its summer time |
+| `'europe/oslo'` | no | the zone database spells it `'Europe/Oslo'` |
+| `'EST'` | no | an abbreviation is one offset all year |
+| `'+05:00'` | no | POSIX counts hours west, so this is UTC-05:00 |
+
+The error for the last one says what to write instead:
+
+```slop fails "as POSIX counts hours west"
+import std/sql { Db }
+
+schema {
+  create table orders (id int primary key, due_at timestamptz not null);
+}
+
+fn there(db: Db) {
+  return db.sql { select id, due_at at time zone '+05:00' as clock from orders }
+}
+```
+
+### A day in a zone
+
+A range of moments finds a day's rows with the index on `due_at`:
+
+```slop fragment
+import std/time { PlainDate, TimeZone }
+import std/sql { Db }
+
+schema {
+  create table orders (id int primary key, due_at timestamptz not null, due_zone text not null);
+  create index orders_due on orders (due_at);
+}
+
+fn dueOn(db: Db, day: PlainDate, zone: TimeZone) {
+  return db.sql {
+    select id, (due_at at time zone due_zone)::date as there from orders
+    where due_at >= ${day.startOfDay(zone).instant} and due_at < ${day.add(days: 1).startOfDay(zone).instant}
+  }
+}
+```
+
+`PlainDate.startOfDay(zone)` is the day's first moment there, as a `ZonedDateTime`, and a `timestamptz` takes its `.instant`.
+
+Written as `(due_at at time zone 'Europe/Oslo')::date = ${day}`, the date is computed on every row, so the index can't be used. `sloppy lint` flags it, and suggests the range instead.
+
+The range is computed with the program's time zone database, and the date with the server's. They return the same rows only when both have the same tzdata release. On a day the clocks change, they can differ.
+
+### Keeping the zone
+
+A zone's column can be one of three kinds:
+
+| The zone's column | `Europe/Oslo` takes | What keeps out a name that isn't a zone | A zone newer than Sloppy's list |
+|---|---|---|---|
+| `text` | 12 bytes | nothing, and reading the row fails | can be written |
+| `text` with `check (sloppy_is_zone(...))` | 12 bytes | the check, for every client | is rejected by the check |
+| `smallint references time_zone (key)` | 2 bytes | the key, for every client | can't be written |
+
+`sloppy lint` flags a pair whose zone has neither the check nor the key.
+
+A key is `import std/time`'s own number for the zone's name. It's the same in every database, and the list of keys is only added to.
+
+```slop fragment
+import std/time { Instant, TimeZone, ZonedDateTime }
+import std/sql { Db }
+
+schema {
+  create table trips (
+    id int primary key,
+    leave_at timestamptz not null,
+    leave_zone smallint not null references time_zone (key)
+  );
+  create index trips_by_zone on trips (leave_zone, leave_at);
+}
+
+column trips.leave: ZonedDateTime
+
+fn leaving(db: Db, zone: TimeZone, from: Instant, to: Instant) {
+  return db.sql {
+    select id, leave_at, leave_zone from trips
+    where leave_zone = ${zone} and leave_at >= ${from} and leave_at < ${to}
+  }
+}
+```
+
+`${zone}` sends its key, and a row is read as the name it was written with. A name compared with a key doesn't compile, since PostgreSQL can't read it as a number:
+
+```slop fails "holds a zone's key"
+import std/time { ZonedDateTime }
+import std/sql { Db }
+
+schema {
+  create table trips (
+    id int primary key,
+    leave_at timestamptz not null,
+    leave_zone smallint not null references time_zone (key)
+  );
+}
+
+column trips.leave: ZonedDateTime
+
+fn inOslo(db: Db) {
+  return db.sql { select id from trips where leave_zone = 'Europe/Oslo' }
+}
+```
+
+`time_zone` has the key and the name of each zone, for psql and reports. A view can give other readers the names: `create view trips_named as select t.*, z.name as leave_zone_name from trips t join time_zone z on z.key = t.leave_zone`.
+
+Only the names are pinned, and the rules still come from the system's tzdata.
+
+A `text` zone with a check keeps other clients to the names in `import std/time`'s list:
+
+```slop fragment
+import std/time { ZonedDateTime }
+
+schema {
+  create table orders (
+    id int primary key,
+    due_at timestamptz not null,
+    due_zone text not null check (sloppy_is_zone(due_zone))
+  );
+}
+
+column orders.due: ZonedDateTime
+```
+
+`sloppy_is_zone` is generated from the library's list, not from the server's tzdata. So keep the server's tzdata as new as the program's: a name the server hasn't got passes the check, and `at time zone` with it then fails.
+
+## What isn't checked
+
+The compiler checks the program's own queries. It doesn't check a view or a `default` in the schema, or SQL it doesn't see, as psql, a report or `dynamicsql`.
+
+An index or a generated column on a moment's date in a zone holds that zone's rules from when it was created. After a tzdata update that changes them, it needs a `reindex`.

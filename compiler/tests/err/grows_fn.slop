@@ -1,0 +1,9 @@
+// A generic function is made once for each type it's given, so one that calls itself with a bigger type each time is refused at that call.
+fn nest<T>(x: T, n: int): string {
+  if n == 0 { return "${x}" }
+  return nest([x], n - 1) // error `nest([x], n - 1)`: `nest` is given a type 49 deep here
+}
+
+fn main() {
+  print(nest(1, 3))
+}

@@ -1,0 +1,4 @@
+<!-- wrong: marks: two x, and at most one is allowed -->
+<root>
+  <marks>xxz</marks>
+</root>

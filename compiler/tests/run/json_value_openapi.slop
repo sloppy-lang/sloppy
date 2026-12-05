@@ -1,0 +1,13 @@
+// A `json.Value` in a document is a schema of nothing, since it can be any JSON at all, and not the union it is in memory.
+import std/http
+import std/json
+import std/openapi
+
+type Envelope: Marshal = { op: int, d: json.Value }
+
+fn main() {
+  let api = http.api().post<Body = Envelope>("/events", req => Ok(req.body))
+  let doc = openapi.document(api, title: "Events", version: "1.0.0")
+  print("${doc.contains("#/components/schemas/Value")}") // expect: true
+  print("${doc.contains("Flag")}") // expect: false
+}

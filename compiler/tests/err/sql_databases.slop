@@ -1,0 +1,29 @@
+import std/sql { DbError, Db }
+
+// Databases named by their `schema`: a query on one is checked against that one, and a `Db` doesn't become one.
+schema Notes sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+schema Stats sqlite { -- // related `schema`: the other one is here
+  create table counts (name text primary key, total integer not null);
+}
+schema Stats { create table other (id int); } // error `schema Stats`: the other `schema Stats` says `sqlite`, and one database is on one engine
+column counts.nope: int // error `nope`: `counts` has no column named `nope`
+column notes.id in Nope: int // error `Nope`: this package has no database called `Nope`
+column missing.id: int // error `missing`: none of this package's databases has a table named `missing`
+
+fn wrong(db: Stats): Result<List<string>, DbError> {
+  return db.sql { select body from notes } // error: checked against the schema of `Stats`
+}
+
+fn right(db: Notes): Result<List<string>, DbError> {
+  return db.sql { select body from notes }
+}
+
+fn plain(db: Db): Result<List<string>, DbError> {
+  return db.sql { select body from notes } // error: and this package's queries are on `Notes` or `Stats`
+}
+
+fn narrowed(db: Db): Stats {
+  return db // error: A `Db` can be any database, so it doesn't become a `Stats`
+}

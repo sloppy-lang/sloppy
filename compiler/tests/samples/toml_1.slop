@@ -1,0 +1,15 @@
+import std/toml
+import std/collections { Map }
+import std/fs
+
+type Package = { name: string, version: string }
+type Cargo = { package: Package, dependencies: Map<string, toml.Value> = Map.empty() }
+
+fn main(): Result<void> {
+  let text = try fs.readText("Cargo.toml")
+  let cargo = try toml.decode<Cargo>(text).context("Cargo.toml")
+  print("${cargo.package.name} ${cargo.package.version}")
+  let doc = try toml.parse(text).context("Cargo.toml")
+  print("${doc.get("dependencies")?.fields().length ?? 0} dependencies")
+  return fs.writeText("Cargo.out.toml", toml.encode(cargo))
+}

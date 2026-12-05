@@ -1,0 +1,15 @@
+// What `fetch`'s `eventStream` makes of `/wire`, printed as tests/sse/eventsource.mjs prints what a real `EventSource` makes of it, for test.sh to compare.
+// `/wire` ends after its events, so this reconnects, saying the last id it saw, and stops at the `seen` event that says so. A second argument is a CA file,
+// for `https://`.
+import std/fetch
+import std/json
+
+fn main(args: List<string>): Result<void, fetch.EventFailure> {
+  let client = if let ca = args.get(1) { fetch.client(tls: fetch.caFile(ca)) } else { fetch.client() }
+  let events = client.eventStream(args[0], retry: Duration.millis(10))
+  while let event = try events.next() {
+    print(json.encode([event.event, event.data, event.id]))
+    if event.event == "seen" && event.data != "no id" { return Ok() }
+  }
+  return Ok()
+}

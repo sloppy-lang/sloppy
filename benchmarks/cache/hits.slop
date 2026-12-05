@@ -1,0 +1,59 @@
+// How many hits a second `import std/cache` gives: hits.slop CORES [MILLIONS_PER_CORE] [KEYS]. Each core asks for keys it picks from the same KEYS, all of which
+// are there, so every `get` is a hit. A `SharedMap` in place of the cache is beside it, as that's the least a shared lookup costs here. Then puts of keys that
+// aren't there into the full cache, each of which evicts one, a tenth as many.
+import std/cache { Cache }
+import std/time
+import std/collections { SharedMap }
+
+type Row = { id: int, name: string }
+
+fn spin(cores: int, each: int, work: fn(int, int): int): float {
+  let began = time.Now.instant()
+  var done = 0
+  scope s {
+    let tasks: MutList<Task<int>> = MutList.empty()
+    for core in 0..cores { tasks.push(s.parallel(() => work(core, each))) }
+    for task in tasks.freeze() { done += task.wait() }
+  }
+  let seconds = began.until(time.Now.instant()).totalSeconds()
+  if done != cores * each { panic("only ${done} of ${cores * each}") }
+  return float(done) / seconds / 1000000.0
+}
+
+fn main(args: List<string>) {
+  let cores = args.get(0)?.toInt() ?? 1
+  let each = (args.get(1)?.toInt() ?? 5) * 1000000
+  let keys = args.get(2)?.toInt() ?? 1000
+  let rows: Cache<int, Row> = Cache.new("rows", max: keys)
+  let plain: SharedMap<int, Row> = SharedMap.empty()
+  for id in 0..keys {
+    rows.put(id, Row { id, name: "row ${id}" })
+    plain.put(id, Row { id, name: "row ${id}" })
+  }
+  let cached = spin(cores, each, (core, n) => {
+    var found = 0
+    var key = core * 7919
+    for _ in 0..n {
+      key = (key * 31 + 17) % keys
+      if let row = rows.get(key), row.id == key { found += 1 }
+    }
+    return found
+  })
+  let mapped = spin(cores, each, (core, n) => {
+    var found = 0
+    var key = core * 7919
+    for _ in 0..n {
+      key = (key * 31 + 17) % keys
+      if let row = plain.get(key), row.id == key { found += 1 }
+    }
+    return found
+  })
+  let put = spin(cores, each / 10, (core, n) => {
+    let from = keys + core * n
+    for id in from..from + n { rows.put(id, Row { id, name: "new" }) }
+    return n
+  })
+  let stats = rows.stats()
+  if stats.hits != cores * each || stats.evictions != cores * (each / 10) || stats.size != keys { panic("it counted ${debug(stats)}") }
+  print("${cores} cores, ${keys} keys: ${cached.fixed(1)} million hits a second (a SharedMap alone: ${mapped.fixed(1)}), ${put.fixed(1)} million evicting puts")
+}

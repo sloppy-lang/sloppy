@@ -1,0 +1,11 @@
+// A string left open in the file before can't swallow this one, and neither can this one's swallow what's next.
+fn third(): int {
+  return "still checked" // error: expected `int`
+}
+
+// What the file before declares again means the first, and saying so is that file's error.
+fn usesShared(): int {
+  return shared()
+}
+
+let OPEN = "never closed // error: this string is never closed

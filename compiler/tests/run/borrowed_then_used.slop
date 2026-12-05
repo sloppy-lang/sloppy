@@ -1,0 +1,58 @@
+// What's borrowed is read as text after the rest of the expression has run, so the rest can't be what uses it up. Each of these crashed.
+type P = { n: int }
+
+type U =
+  | A(string)
+  | B
+
+fn same(p: P): P { return p }
+fn no(u: U): bool { return false }
+fn sameU(u: U): U { return u }
+fn apply(f: fn(): int): int { return f() + 1 }
+
+fn compared(): bool {
+  let a = P { n: "x".length }
+  return a == same(a)
+}
+
+fn orderedAfterCall(): bool {
+  let a = "x".upper()
+  return a < "${a}y".upper()
+}
+
+fn guarded(u: U): int {
+  return match u {
+    .A(_) if no(u) => 1
+    .B => 2
+    .A(_) => 3
+  }
+}
+
+fn calledWithItself(): int {
+  let f = () => 1
+  return f() + apply(f)
+}
+
+fn count(f: fn(int): int): int { return f(1) }
+
+fn passedItself(): int {
+  let f = (n: int) => n + 1
+  return f(count(f))
+}
+
+// Worked out before the temporary it asks about is released.
+fn asked(): bool {
+  let u: U = U.A("y".upper())
+  let answer = sameU(u) is .A
+  return answer
+}
+
+fn main() {
+  print("${compared()}") // expect: true
+  print("${orderedAfterCall()}") // expect: true
+  print("${guarded(U.A("x".upper()))}") // expect: 3
+  print("${guarded(.B)}") // expect: 2
+  print("${calledWithItself()}") // expect: 3
+  print("${passedItself()}") // expect: 3
+  print("${asked()}") // expect: true
+}

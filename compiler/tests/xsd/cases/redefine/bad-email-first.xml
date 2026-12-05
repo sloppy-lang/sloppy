@@ -1,0 +1,2 @@
+<!-- wrong: the redefined Party extends the one it replaces, so email comes after its elements -->
+<party xmlns="urn:example:redefine" by="bo"><email>bo@example.com</email><name>Bo</name><code>X</code></party>

@@ -1,0 +1,28 @@
+import std/fs
+
+// The other cores make every row and this thread lets go of them, round after round, which only stays this small if what's freed here gets back to them.
+type Row = { id: int, name: string }
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn peakKb(): int {
+  let status = fs.readText("/proc/self/status") ?? ""
+  for line in status.lines() {
+    if line.startsWith("VmHWM:") { return line.replace("VmHWM:", "").replace("kB", "").trim().toInt() ?? 0 }
+  }
+  return 0
+}
+
+fn main() {
+  let items = numbers(50000)
+  for round in 0..150 {
+    let rows = items.parallelMap(n => Row { id: n + round, name: "row ${n}" })
+    if rows.length != 50000 { panic("short") }
+    if round == 20 { print("early ${peakKb()}") }
+  }
+  print("late ${peakKb()}")
+}

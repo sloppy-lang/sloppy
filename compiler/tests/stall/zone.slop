@@ -1,0 +1,46 @@
+// What reading a time zone's file does to the other tasks, which is nothing. test.sh sets TZDIR to a directory where `Slow/Zone` is a FIFO, which it
+// writes a real zone's file into after 0.6 s, so opening it waits until then.
+import std/time { Duration, Instant, Now, TimeZone }
+import std/env
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+// The longest other tasks had to wait while this went on.
+fn worstGap(work: fn()): int {
+  let done: Channel<int> = Channel.bounded(1)
+  let gap: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      var last = nowMs()
+      var worst = 0
+      while done.recvWithin(Duration.millis(2)) is .TimedOut {
+        let now = nowMs()
+        worst = worst.max(now - last)
+        last = now
+      }
+      gap.send(worst.max(nowMs() - last))
+    })
+    s.spawn(() => {
+      work()
+      done.close()
+    })
+  }
+  return gap.recv() ?? -1
+}
+
+fn say(what: string, good: bool, shown: string) {
+  print(if good { "ok ${what}" } else { "FAILED ${what}: ${shown}" })
+}
+
+fn main() {
+  let limit = (env.get("STALL_LIMIT_MS") ?? "").toInt() ?? 200
+  let found: Channel<string> = Channel.bounded(1)
+  let gap = worstGap(() => {
+    let zone = TimeZone.of("Slow/Zone") else { found.send("no zone"); return }
+    found.send("${zone.offsetSecondsAt(Instant.fromEpochSeconds(1767225600))}")
+  })
+  say("other tasks keep going while a zone's file is read", gap >= 0 && gap < limit, shown: "they waited ${gap} ms")
+  say("and it's the zone", found.recv() == Some("3600"), shown: "it wasn't")
+  // Read once, it's kept, so asking again reads nothing, and the FIFO has nothing more to give.
+  say("and it's only read once", TimeZone.of("Slow/Zone").isOk(), shown: "it wasn't there")
+}

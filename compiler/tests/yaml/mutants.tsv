@@ -1,0 +1,67 @@
+# Bugs for tests/mutate.sh to put into `import std/yaml` one at a time, each of which tests/yaml/test.sh has to notice. See the top of that script for the command.
+tilde_is_text	compiler/lib/yaml.slop	if text.isEmpty() || text == "~" || text == "null"	if text.isEmpty() || text == "null"
+capital_null_is_text	compiler/lib/yaml.slop	 || text == "Null" || text == "NULL" { return "!!null" }	 || text == "Null" { return "!!null" }
+empty_is_text	compiler/lib/yaml.slop	if text.isEmpty() || text == "~"	if text == "~"
+yes_is_a_flag	compiler/lib/yaml.slop	if text == "true" || text == "True"	if text == "yes" || text == "true" || text == "True"
+capital_false_is_text	compiler/lib/yaml.slop	 || text == "False" || text == "FALSE" { return "!!bool" }	 || text == "False" { return "!!bool" }
+capital_true_reads_false	compiler/lib/yaml.slop	text.byteAt(0) == 0x74 || text.byteAt(0) == 0x54	text.byteAt(0) == 0x74
+octal_takes_an_eight	compiler/lib/yaml.slop	if digit < 0 || digit >= base { return "!!str" }	if digit < 0 || digit >= base + 8 { return "!!str" }
+signed_hex_is_a_number	compiler/lib/yaml.slop	let rest = text.slice(signed)	let rest = text.slice(signed); if signed == 1 && rest.startsWith("0x") && rest.length > 2 { return "!!int" }
+hex_too_big_goes_on	compiler/lib/yaml.slop	{ 16 } else { 8 }) else { return bad(at,	{ 16 } else { 8 }) ?? 0; if false { return bad(at,
+leading_zeros_kept	compiler/lib/yaml.slop	while whole.length > 1 && whole.startsWith("0") { whole = whole.slice(1) }	while false && whole.startsWith("0") { whole = whole.slice(1) }
+minus_lost	compiler/lib/yaml.slop	let sign = if text.startsWith("-") { "-" } else { "" }	let sign = ""
+inf_in_any_capitals	compiler/lib/yaml.slop	if rest == ".inf" || rest == ".Inf" || rest == ".INF" || 	if rest.lower() == ".inf" || 
+signed_nan	compiler/lib/yaml.slop	text == ".nan" || text == ".NaN" || text == ".NAN" { return "!!float" }	rest == ".nan" || text == ".NaN" || text == ".NAN" { return "!!float" }
+exponent_without_digits	compiler/lib/yaml.slop	if exponent == at { return "!!str" }	if false && exponent == at { return "!!str" }
+a_point_alone_is_a_number	compiler/lib/yaml.slop	if whole == 0 && fraction == 0 { return "!!str" }	if false { return "!!str" }
+text_after_a_number_is_one	compiler/lib/yaml.slop	return if at == text.length { "!!float" } else { "!!str" }	return "!!float"
+point_five_keeps_no_zero	compiler/lib/yaml.slop	${if whole.isEmpty() { "0" } else { whole }}	${whole}
+five_point_gets_no_zero	compiler/lib/yaml.slop	text.slice(point, to: exponent) } else { ".0" }	text.slice(point, to: exponent) } else { "." }
+quoted_reads_as_a_number	compiler/lib/yaml.slop	_ => Ok(__Wire.Text(node.text() ?? ""))	_ => resolved(node.text() ?? "", node.at())
+a_string_field_gets_the_number	compiler/lib/yaml.slop	.Plain { text, at } => if wantsText(shape) { Ok(__Wire.Text(text)) } else { resolved(text, at) }	.Plain { text, at } => resolved(text, at)
+a_number_field_gets_text	compiler/lib/yaml.slop	!["int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "float", "f32", "bool"].contains(kind)	![""].contains(kind)
+a_union_name_reads_by_the_schema	compiler/lib/yaml.slop	__Shape.Names(_) => true	__Shape.Names(_) => false
+an_optional_string_keeps_its_tilde	compiler/lib/yaml.slop	if let Node.Plain { text, .. } = node, kindOf(text) == "!!null" { return None }	if let Node.Plain { text, .. } = node, kindOf(text) == "!!nil" { return None }
+a_record_field_reads_by_the_schema	compiler/lib/yaml.slop	if let field = known.find(f => f.name == key) { return field.shape }	if let field = known.find(f => f.name == key && f.name != key) { return field.shape }
+a_list_of_strings_reads_by_the_schema	compiler/lib/yaml.slop	__Shape.Items(each) => each	__Shape.Items(_) => __Shape.Anything
+a_map_of_strings_reads_by_the_schema	compiler/lib/yaml.slop	__Shape.Keyed(inner) => return inner	__Shape.Keyed(_) => return __Shape.Anything
+a_secret_reads_by_the_schema	compiler/lib/yaml.slop	__Shape.Secret(inner) => at = inner	__Shape.Secret(_) => at = __Shape.Anything
+a_key_twice_is_the_last	compiler/lib/yaml.slop	if fields.has(key) { return bad(at, "`${key}` is here twice") }	if false && fields.has(key) { return bad(at, "`${key}` is here twice") }
+a_merge_replaces_what_is_there	compiler/lib/yaml.slop	        if !fields.has(key) {	        if true {
+a_second_merge_is_taken	compiler/lib/yaml.slop	if !merges.isEmpty() { return bad(	if false && !merges.isEmpty() { return bad(
+a_quoted_merge_merges	compiler/lib/yaml.slop	if key == "<<" && plain {	if key == "<<" {
+a_list_in_a_merged_list_is_taken	compiler/lib/yaml.slop	.Items { items, .. } if !inList => {	.Items { items, .. } => {
+a_merge_of_a_scalar_is_nothing	compiler/lib/yaml.slop	_ => return bad(at, "`<<` takes a map or a list of maps to merge in, usually as an alias")	_ => {}
+depth_has_no_limit	compiler/lib/yaml.slop	if depth > self.maxDepth { return past(self.at, "maxDepth", self.maxDepth) }	if false && depth > self.maxDepth { return past(self.at, "maxDepth", self.maxDepth) }
+depth_is_one_more	compiler/lib/yaml.slop	if depth > self.maxDepth { return past(self.at	if depth > self.maxDepth + 1 { return past(self.at
+depth_through_an_alias_is_not_counted	compiler/lib/yaml.slop	if depth >= self.maxDepth && node.text() == None {	if false && node.text() == None {
+a_key_has_no_limit	compiler/lib/yaml.slop	if text.length > self.maxKey {	if false && text.length > self.maxKey {
+a_key_is_one_more	compiler/lib/yaml.slop	if text.length > self.maxKey {	if text.length > self.maxKey + 1 {
+aliases_stand_for_one_more	compiler/lib/yaml.slop	if self.aliased > self.maxAliasNodes {	if self.aliased > self.maxAliasNodes + 1 {
+an_alias_counts_as_one_node	compiler/lib/yaml.slop	self.aliased += node.size()	self.aliased += 1
+a_map_under_its_key_is_one_node	compiler/lib/yaml.slop	size += value.size()	size += 0
+a_map_in_braces_is_one_node	compiler/lib/yaml.slop	added = v.size()	added = 0
+the_size_has_no_limit	compiler/lib/yaml.slop	if text.length > maxBytes {	if false && text.length > maxBytes {
+the_size_is_one_less	compiler/lib/yaml.slop	if text.length > maxBytes {	if text.length >= maxBytes {
+a_second_document_is_dropped	compiler/lib/yaml.slop	if let second = documents.get(1) {	if let second = documents.get(2) {
+an_anchor_lasts_into_the_next_document	compiler/lib/yaml.slop	self.anchors.clear()	let _ = self.anchors.length
+a_tag_is_not_checked	compiler/lib/yaml.slop	} else if kind == tag || (tag == "!!float" && kind == "!!int") {	} else if kind == tag || kind != tag {
+any_tag_is_taken	compiler/lib/yaml.slop	if !TAGS.contains(tag) { return bad(	if false && !TAGS.contains(tag) { return bad(
+a_tab_can_indent	compiler/lib/yaml.slop	&& self.text.slice(tab - self.column(tab), to: tab).trim().isEmpty() { return bad(	&& false { return bad(
+a_hash_is_always_a_comment	compiler/lib/yaml.slop	return self.b(self.at) == 0x23 && (self.at == 0 || isSpaceOrEnd(self.text.byteAt(self.at - 1)))	return self.b(self.at) == 0x23
+text_after_a_value_is_dropped	compiler/lib/yaml.slop	if b == 0x0A || b == -1 || self.comment() { return Ok() }	if b != 0x3A { self.toLineEnd(); return Ok() }
+a_control_character_in_quotes_is_taken	compiler/lib/yaml.slop	} else if b < 0x20 && b != 0x09 {	} else if false {
+a_control_character_is_taken	compiler/lib/yaml.slop	if b < 0x20 && b != 0x09 { return bad(i	if false { return bad(i
+no_is_written_plain	compiler/lib/yaml.slop	["y", "n", "yes", "no", "on", "off", "=", "<<"]	["y", "n", "yes", "on", "off", "=", "<<"]
+a_number_in_text_is_written_plain	compiler/lib/yaml.slop	 || kindOf(lower.replace("_", "").replace(",", "")) != "!!str" { return true }	 { return true }
+a_date_is_written_plain	compiler/lib/yaml.slop	return digits == 4 && text.length >= 8	return false && text.length >= 8
+a_time_is_written_plain	compiler/lib/yaml.slop	if text.contains(":") && text.chars().all(	if false && text.chars().all(
+a_colon_and_space_are_written_plain	compiler/lib/yaml.slop	(before == 0x3A && code == 0x20)	false
+a_hash_after_space_is_written_plain	compiler/lib/yaml.slop	(code == 0x23 && before == 0x20)	false
+a_leading_dash_is_written_plain	compiler/lib/yaml.slop	last == 0x3A || first == 0x2D || 	last == 0x3A || 
+a_trailing_space_is_written_plain	compiler/lib/yaml.slop	if first == 0x20 || last == 0x20 || 	if first == 0x20 || 
+a_control_character_is_written_raw	compiler/lib/yaml.slop	fn escaped(code: int): bool { return code < 0x20 || 	fn escaped(code: int): bool { return 
+a_quote_is_not_escaped	compiler/lib/yaml.slop	'"' => "\\\""	'"' => "\""
+line_breaks_at_the_end_are_lost	compiler/lib/yaml.slop	else if text.endsWith("\n\n") { "+" } else { "" }	else { "" }
+a_block_starting_with_space	compiler/lib/yaml.slop	lines[0].isEmpty() || isBlank(lines[0].byteAt(0)) || 	lines[0].isEmpty() || 
+an_empty_list_is_nothing	compiler/lib/yaml.slop	__Wire.Items(_) => "[]"	__Wire.Items(_) => ""

@@ -1,0 +1,9 @@
+// NaN has no integer to become. This runs at -O0 under the sanitizers here, and `float_conversions_trap_in_release` builds it at -O2 too.
+fn nothing(): float { return 0.0 / 0.0 }
+
+fn main() {
+  print("before") // expect: before
+  print("${int(nothing())}") // expect-stderr: trap_float_nan.slop:6: panic: nan doesn't fit in `int`
+  print("after")
+}
+// expect-exit: 101

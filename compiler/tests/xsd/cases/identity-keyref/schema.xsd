@@ -1,0 +1,31 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="company">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="department" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:attribute name="id" type="xs:token" use="required"/>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="employee" minOccurs="0" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:simpleContent>
+              <xs:extension base="xs:string">
+                <xs:attribute name="department" type="xs:token"/>
+              </xs:extension>
+            </xs:simpleContent>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+    <xs:key name="department-id">
+      <xs:selector xpath="department"/>
+      <xs:field xpath="@id"/>
+    </xs:key>
+    <!-- The department of an employee is the id of one of the departments. An employee with none is fine. -->
+    <xs:keyref name="employee-department" refer="department-id">
+      <xs:selector xpath="employee"/>
+      <xs:field xpath="@department"/>
+    </xs:keyref>
+  </xs:element>
+</xs:schema>

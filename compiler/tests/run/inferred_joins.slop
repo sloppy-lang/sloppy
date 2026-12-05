@@ -1,0 +1,85 @@
+// What branches, list items and returns join to when nothing's written: whole numbers beside floats, what implements an interface that's
+// written, and what can only fail.
+interface Shape {
+  fn area(self): float
+}
+type Square: Shape = { side: float }
+type Circle: Shape = { r: float }
+fn Square.area(self) { return self.side * self.side }
+fn Circle.area(self) { return self.r * 3.0 }
+
+type Missing = { id: int }
+type Denied = { who: string }
+
+fn halfOrQuarter(whole: bool) {
+  if whole { return 3 / 2 }
+  return 0.25
+}
+
+fn shapeOf(n: int): Shape {
+  return match n {
+    0 => Square { side: 2.0 }
+    _ => Circle { r: 1.0 }
+  }
+}
+
+fn refuse(missing: bool) {
+  if missing { return Err(Missing { id: 1 }) }
+  return Err(Denied { who: "x" })
+}
+
+fn refuseThenTry(missing: bool) {
+  try refuse(missing)
+  return Err(Missing { id: 2 })
+}
+
+fn run<T, E>(f: fn(): Result<T, E>): Result<T, E> { return f() }
+fn runWith<T, E>(f: fn(): Result<T, E>, fallback: T): Result<T, E> { return f() }
+
+fn described(r: Result<never, Missing | Denied>): string {
+  return match r {
+    Ok(_) => "ok"
+    Err(e: Missing) => "missing ${e.id}"
+    Err(e: Denied) => "denied ${e.who}"
+  }
+}
+
+fn main() {
+  let x = 0.5
+  print("${[1, 2.5]} ${[2.5, 1]} ${[7 / 2, x]}") // expect: [1.0, 2.5] [2.5, 1.0] [3.5, 0.5]
+  print("${if true { 3 / 2 } else { 2.5 }} ${if false { 2.5 } else if true { 1 } else { 2 }}") // expect: 1.5 1.0
+  let arm = match 3 {
+    1 => 1
+    2 => -4
+    _ => 0.5
+  }
+  print("${arm} ${halfOrQuarter(true)}") // expect: 0.5 1.5
+  let early = (n: int) => {
+    if n > 0 { return 9 / 2 }
+    return 0.5
+  }
+  print("${early(1)}") // expect: 4.5
+  print("${[1, 2, 3]} ${if true { 7 / 2 } else { 1 }}") // expect: [1, 2, 3] 3
+
+  let s: Shape = if true { Square { side: 3.0 } } else { Circle { r: 1.0 } }
+  let t: Shape = match 1 {
+    0 => Square { side: 1.0 }
+    _ => Circle { r: 2.0 }
+  }
+  print("${s.area()} ${t.area()} ${shapeOf(0).area()} ${shapeOf(1).area()}") // expect: 9.0 6.0 4.0 3.0
+
+  let r = refuse(false)
+  print(described(r)) // expect: denied x
+  print(described(refuseThenTry(false))) // expect: denied x
+  print(described(refuseThenTry(true))) // expect: missing 1
+  let fails = () => Err(Missing { id: 3 })
+  let viaRun = run(() => Err(Denied { who: "run" }))
+  let blocks = run(() => {
+    if true { return Err(Missing { id: 4 }) }
+    return Err(Missing { id: 5 })
+  })
+  let known = runWith(() => Err(Denied { who: "known" }), 7)
+  print("${debug(fails())} ${debug(viaRun)} ${debug(blocks)} ${debug(known)}") // expect: Err(Missing { id: 3 }) Err(Denied { who: "run" }) Err(Missing { id: 4 }) Err(Denied { who: "known" })
+  let n: int = known ?? 0
+  print("${n}") // expect: 0
+}

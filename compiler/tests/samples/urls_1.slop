@@ -1,0 +1,13 @@
+import std/url
+
+fn main(): Result<void, url.Invalid> {
+  let api = try url.parse("https://api.example.com/v1")
+  let search = (try api.append(["users", "Ada L"])).withQuery([("q", "a&b"), ("page", "2")])
+  print("${search}") // https://api.example.com/v1/users/Ada%20L?q=a%26b&page=2
+  print("${search.host ?? ""} ${search.path} ${search.queryParam("q") ?? ""}") // api.example.com /v1/users/Ada%20L a&b
+
+  let page = try url.parse("HTTPS://Example.com:443/docs/guide/../start?lang=en")
+  let logo = try page.resolve("../img/logo.png")
+  print("${page} ${logo}") // https://example.com/docs/start?lang=en https://example.com/img/logo.png
+  return Ok()
+}

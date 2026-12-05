@@ -1,0 +1,49 @@
+// What a top-level `let` can't hold.
+mutable type Screen = { var open: bool }
+mutable type Holder = { list: MutList<int> }
+type P = { n: int, f: fn(): int }
+type Plain = { n: int }
+
+type Either =
+  | Left(int)
+  | Right
+
+interface Named {
+  fn name(self): string
+}
+
+fn make(): Plain { return Plain { n: 1 } }
+fn Named2(n: int): int { return n }
+
+let ok = [1, 2]
+let X = [make()] // worked out at start, as `Y` to `NAMED`, `LAMBDA` and `CONVERTED` are
+let Y = Plain { n: make().n }
+let Z = [1 + 2]
+let SHOWN = ["${ok}"]
+let NAMED = Named2(1)
+let SCREEN = Screen { open: false } // error: `SCREEN` would be shared by the whole program, and `Screen` can change
+let LOOP = [LOOP2]
+let LOOP2 = [LOOP] // error: the type of `LOOP` depends on itself
+let NONE = None // error: can't infer the type of `NONE`
+let EMPTY = [] // error: can't infer the type of `EMPTY`
+let WRONG: List<string> = [1] // error: a list item: expected `string`, but this is `int`
+let LAMBDA = [() => 1]
+let CONVERTED = [u8(1)]
+let DOTTED = .Left(1) // error: `.Left(...)` needs a known type here
+let MISSING = Plain { } // error: `Plain` is missing `n`
+
+// It has one type, whoever uses it, unlike a local that a later use can decide.
+let ONE = [1]
+fn settled() {
+  let a: List<u8> = ONE // error: expected `List<u8>`, but this is `List<int>`
+}
+
+fn cantAssign() {
+  ok = [3] // error: `ok` is a constant, so it can't be assigned to
+}
+
+fn stillReadOnly() {
+  ok[0] = 3 // error: a `List` can't change, so this can't be assigned to
+}
+
+var state = [1] // error: a package can't have top-level `var`s // error: expected a declaration, but found `state`

@@ -1,0 +1,4 @@
+<!-- wrong: color: empty, which is not one of the values -->
+<root xmlns:x="urn:example:a">
+  <color></color>
+</root>

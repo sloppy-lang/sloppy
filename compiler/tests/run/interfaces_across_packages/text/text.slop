@@ -1,0 +1,8 @@
+// An interface, with the types this package says are one.
+pub interface Shown for int, string { fn toString(self): string }
+
+pub fn show(x: Shown): string { return x.toString() }
+pub fn all<T: Shown>(xs: List<T>): string { return xs.map(x => x.toString()).join(", ") }
+
+// A public type that gets `toString` from what it holds, which another package can call as the type's own.
+pub type Code(string): Shown

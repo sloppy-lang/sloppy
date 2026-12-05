@@ -1,0 +1,4 @@
+<!-- Refused: The element a is in its own substitution group. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="a" type="xs:string" substitutionGroup="a"/>
+</xs:schema>

@@ -1,0 +1,71 @@
+// What the vector code is behind, as a program sees it: JSON strings with something to escape at every place, text checked as UTF-8 around the edges of a vector,
+// and checksums in pieces. tests/vector/unit.c compares the C with its plain version directly; this is the same thing through the library.
+import std/binary
+import std/gzip
+import std/json
+
+type Note = { text: string }
+
+let SPECIALS = ["\"", "\\", "\n", "\t", "\u{1}", "\u{1F}", "é", "€", "🎉", "/"]
+
+test "a JSON string with something to escape at every place round trips" {
+  var checked = 0
+  for length in 0..40 {
+    for at in 0..(length + 1) {
+      for special in SPECIALS {
+        let text = "${"a".repeat(at)}${special}${"b".repeat(length - at)}"
+        let wire = json.encode(Note { text })
+        let back = json.decode<Note>(wire).ok()
+        assert back?.text == Some(text)
+        let value = json.parse(wire).ok()
+        assert value?.get("text")?.asString() == Some(text)
+        checked += 1
+      }
+    }
+  }
+  assert checked == 8200
+}
+
+test "an unescaped control character or a cut string isn't JSON" {
+  for length in 0..40 {
+    let pad = "x".repeat(length)
+    assert json.decode<Note>("{\"text\": \"${pad}\u{1}\"}").isErr()
+    assert json.decode<Note>("{\"text\": \"${pad}").isErr()
+    assert json.decode<Note>("{\"text\": \"${pad}\\").isErr()
+    assert json.decode<Note>("{\"te${pad}\u{1}xt\": \"\"}").isErr()
+    assert json.decode<Note>("{\"text\": \"${pad}\\u00e9\"}").ok()?.text == Some("${pad}é")
+  }
+}
+
+test "bytes become text only when they're UTF-8, wherever the bad byte is" {
+  let bad = [[0x80], [0xC0, 0x80], [0xED, 0xA0, 0x80], [0xF4, 0x90, 0x80, 0x80], [0xE2, 0x82], [0xFF]]
+  let good = [[0xC3, 0xA9], [0xE2, 0x82, 0xAC], [0xF0, 0x9F, 0x8E, 0x89]]
+  for length in 0..40 {
+    for at in 0..(length + 1) {
+      for b in bad {
+        let bytes = Bytes.join([Bytes("a".repeat(at)), Bytes.new(b), Bytes("z".repeat(length - at))])
+        assert bytes.toText() == None
+        assert bytes.toTextLossy().contains("\u{FFFD}")
+      }
+      for g in good {
+        let bytes = Bytes.join([Bytes("a".repeat(at)), Bytes.new(g), Bytes("z".repeat(length - at))])
+        assert bytes.toText() != None
+      }
+    }
+  }
+}
+
+test "checksums are the same whole and in pieces" {
+  assert binary.crc32(Bytes("123456789")) == 0xCBF43926
+  assert binary.crc32c(Bytes("123456789")) == 0xE3069283
+  let data = Bytes("The quick brown fox jumps over the lazy dog. ".repeat(300))
+  let whole = binary.crc32(data)
+  let wholeC = binary.crc32c(data)
+  for cut in [0, 1, 15, 16, 17, 63, 64, 65, 1000, data.length] {
+    assert binary.crc32(data.slice(cut), continuing: binary.crc32(data.slice(0, to: cut))) == whole
+    assert binary.crc32c(data.slice(cut), continuing: binary.crc32c(data.slice(0, to: cut))) == wholeC
+  }
+  assert binary.crc32(data) == 0x67E75415 // Python's zlib.crc32 says so
+  let packed = gzip.compress(data)
+  assert gzip.decompress(packed, maxBytes: 1 << 20).ok() == Some(data)
+}

@@ -1,0 +1,2 @@
+fn f(): Result<int> { return Err(Error("x")) }
+fn main() { match f() { Ok(_) => {} Err(e) => print(e.message) } }

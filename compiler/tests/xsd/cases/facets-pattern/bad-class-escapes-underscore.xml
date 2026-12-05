@@ -1,0 +1,4 @@
+<!-- wrong: class-escapes: an underscore, which is not a digit, a hyphen or a full stop -->
+<root>
+  <class-escapes>1_2</class-escapes>
+</root>

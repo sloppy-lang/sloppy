@@ -1,0 +1,9 @@
+import std/sql { Db }
+
+// With no queries here, a name of its own that SQL also has is just this package's, and `db.migrate()` has nothing to run.
+pub type IntervalText = { value: string }
+
+pub fn same(db: Db): bool {
+  let _ = db
+  return true
+}

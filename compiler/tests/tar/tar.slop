@@ -1,0 +1,392 @@
+// `import std/tar`, and `gzip.decompressor` under it: what's written is read back however it's cut up, each way an archive can be wrong and what that's called, and
+// what unpacking does. tests/tar/test.sh runs it with TAR_WORK naming a directory of its own, which is where everything here is unpacked. tests/zip/zip.slop has
+// what `archive` refuses, a case at a time.
+import std/archive
+import std/gzip
+import std/tar
+import std/env
+import std/fs
+import std/tasks { catchPanic }
+
+let WHEN = 1700000000000000000
+let ALPHA = "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n"
+
+fn work(name: string): string {
+  let dir = "${env.get("TAR_WORK") ?? "build/tar/unit"}/${name}"
+  if fs.exists(dir) { fs.removeTree(dir).expect("an empty place to unpack") }
+  return dir
+}
+
+fn kindOf(problem: archive.Failure): string {
+  return match problem {
+    archive.Invalid { .. } => "Invalid"
+    archive.Unsupported { .. } => "Unsupported"
+    archive.Escapes { .. } => "Escapes"
+    archive.Clash { .. } => "Clash"
+    archive.NotAllowed { .. } => "NotAllowed"
+    archive.OverLimit { .. } => "OverLimit"
+    archive.Failed { .. } => "Failed"
+  }
+}
+
+fn problem<T>(result: Result<T, archive.Failure>): string {
+  return match result {
+    Ok(_) => "nothing was wrong"
+    Err(e) => "${kindOf(e)}: ${e}"
+  }
+}
+
+// A reader of `data` that gets it `step` bytes at a time.
+fn inPieces(data: Bytes, step: int): tar.Reader {
+  var at = 0
+  return tar.from(() => {
+    if at >= data.length { return Ok(None) }
+    let to = if at + step < data.length { at + step } else { data.length }
+    let piece = data.slice(at, to: to)
+    at = to
+    return Ok(Some(piece))
+  })
+}
+
+// Every entry as a line, with its content's length and first bytes.
+fn told(from: tar.Reader): Result<List<string>, archive.Failure> {
+  let out = MutList.empty<string>()
+  while let e = try from.next() {
+    let content = try from.bytes()
+    let start = content.slice(0, to: if content.length < 8 { content.length } else { 8 }).toTextLossy()
+    out.push("${e.index} ${debug(e.kind)} ${e.name} ${e.size} ${e.modified / 1000000000} ${e.mode} ${e.target ?? "-"} ${content.length} ${start.trim()}")
+  }
+  return Ok(out.freeze())
+}
+
+let LONG = "long/${"abcdefghij/".repeat(30)}x.txt"
+
+fn sample(): Bytes {
+  let w = tar.writer()
+  let parts = MutList.empty<Bytes>()
+  parts.push(w.add("a.txt", Bytes(ALPHA), modified: WHEN, mode: 0x180))
+  parts.push(w.add("empty", Bytes(""), modified: WHEN))
+  for size in [1, 511, 512, 513] { parts.push(w.add("sizes/${size}", Bytes("s".repeat(size)), modified: WHEN)) }
+  parts.push(w.add("blåbær/日本.txt", Bytes("berries"), modified: WHEN))
+  parts.push(w.add(LONG, Bytes("long"), modified: WHEN))
+  parts.push(w.addDir("nothing/in/here", modified: WHEN))
+  parts.push(w.addLink("link", "a.txt", modified: WHEN))
+  parts.push(w.addLink("far", LONG, modified: WHEN))
+  parts.push(w.addHardLink("hard", "./a.txt", modified: WHEN))
+  parts.push(w.begin("pieces.txt", 3000, modified: WHEN + 999999999))
+  for _ in 0..3 { parts.push(w.write(Bytes("p".repeat(1000)))) }
+  parts.push(w.end())
+  parts.push(w.finish())
+  return Bytes.join(parts.freeze())
+}
+
+test "what's written is read back, however it arrives" {
+  let data = sample()
+  assert data.length % 512 == 0
+  let whole = told(tar.read(data)).expect("a tar")
+  assert whole == [
+    "0 File a.txt ${ALPHA.length} 1700000000 384 - ${ALPHA.length} alpha al",
+    "1 File empty 0 1700000000 420 - 0 ",
+    "2 File sizes/1 1 1700000000 420 - 1 s",
+    "3 File sizes/511 511 1700000000 420 - 511 ssssssss",
+    "4 File sizes/512 512 1700000000 420 - 512 ssssssss",
+    "5 File sizes/513 513 1700000000 420 - 513 ssssssss",
+    "6 File blåbær/日本.txt 7 1700000000 420 - 7 berries",
+    "7 File ${LONG} 4 1700000000 420 - 4 long",
+    "8 Dir nothing/in/here/ 0 1700000000 493 - 0 ",
+    "9 Link link 0 1700000000 511 a.txt 0 ",
+    "10 Link far 0 1700000000 511 ${LONG} 0 ",
+    "11 HardLink hard 0 1700000000 420 a.txt 0 ",
+    "12 File pieces.txt 3000 1700000000 420 - 3000 pppppppp",
+  ]
+  for step in [1, 7, 511, 512, 513, 5000, 1000000] { assert told(inPieces(data, step)) == Ok(whole) }
+  let zipped = gzip.compress(data)
+  assert zipped.length < data.length / 4
+  assert told(tar.read(zipped)) == Ok(whole)
+  for step in [1, 3, 600, 100000] { assert told(inPieces(zipped, step)) == Ok(whole) }
+  assert tar.read(data).list().map(entries => entries.length) == Ok(13)
+  assert problem(tar.read(data).list(maxEntries: 12)) == "OverLimit: `pieces.txt`: it has more than 12 entries, which is the `maxEntries` it was given"
+}
+
+test "content a piece at a time, some of it, or none" {
+  let w = tar.writer()
+  let big = Bytes("${ALPHA.repeat(5000)}the end")
+  let data = Bytes.join([w.add("first", big), w.add("second", Bytes("2")), w.add("third", Bytes("3")), w.finish()])
+  let from = inPieces(data, 10000)
+  assert from.piece() == Ok(None) // before any entry
+  assert (from.next().expect("an entry")).expect("the first").name == "first"
+  let parts = MutList.empty<Bytes>()
+  let some = from.piece().expect("a piece").expect("some of it")
+  assert some.length > 0 && some.length < big.length
+  parts.push(some)
+  while let piece = from.piece().expect("a piece") { parts.push(piece) }
+  assert Bytes.join(parts.freeze()) == big
+  assert from.piece() == Ok(None) && from.bytes() == Ok(Bytes(""))
+  assert (from.next().expect("an entry")).expect("the second").name == "second" // whose content isn't read
+  assert (from.next().expect("an entry")).expect("the third").name == "third"
+  assert from.bytes() == Ok(Bytes("3"))
+  assert from.next() == Ok(None) && from.next() == Ok(None)
+  let limited = tar.read(data)
+  let _ = limited.next()
+  assert problem(limited.bytes(maxBytes: big.length - 1)) == "OverLimit: `first`: it comes to more than ${big.length - 1} bytes, which is the `maxBytes` it was given"
+  assert limited.bytes(maxBytes: big.length) == Ok(big)
+}
+
+fn changed(data: Bytes, at: int, to: List<int>): Bytes { return Bytes.join([data.slice(0, to: at), Bytes.new(to), data.slice(at + to.length)]) }
+
+fn text(data: Bytes, at: int, to: string): Bytes { return Bytes.join([data.slice(0, to: at), Bytes(to), data.slice(at + to.length)]) }
+
+// The header at `at` with its checksum worked out again, counting bytes as signed if asked, as tars once did.
+fn summed(data: Bytes, at: int, signed: bool = false): Bytes {
+  var sum = 8 * 0x20
+  for i in 0..512 {
+    if i >= 148 && i < 156 { continue }
+    let b = data.at(at + i)
+    sum += if signed && b >= 0x80 { b - 256 } else { b }
+  }
+  var digits = ""
+  for shift in [15, 12, 9, 6, 3, 0] { digits = "${digits}${(sum >> shift) & 7}" }
+  return text(data, at + 148, "${digits}\0 ")
+}
+
+fn first(data: Bytes): string {
+  let from = tar.read(data)
+  return match from.next() {
+    Ok(Some(e)) => match from.bytes() {
+      Ok(content) => "${debug(e.kind)} ${e.name} ${e.size} ${content.length}"
+      Err(why) => "${kindOf(why)}: ${why}"
+    }
+    Ok(None) => "the end"
+    Err(why) => "${kindOf(why)}: ${why}"
+  }
+}
+
+fn all(data: Bytes): string { return problem(told(tar.read(data))) }
+
+// An entry of some other type, with content: an extended header, say.
+fn typed(flag: int, content: string, name: string = "x"): Bytes {
+  let w = tar.writer()
+  let whole = w.add(name, Bytes(content), modified: WHEN)
+  return summed(changed(whole, 156, [flag]), 0)
+}
+
+type Wrong = { what: string, data: Bytes, says: string }
+
+test "each way of being wrong" {
+  let w = tar.writer()
+  let one = w.add("a.txt", Bytes(ALPHA), modified: WHEN)
+  let end = w.finish()
+  let good = Bytes.join([one, end])
+  let after = Bytes.join([typed(0x30, "real", name: "real.txt"), end])
+  assert all(good) == "nothing was wrong" && first(good) == "File a.txt ${ALPHA.length} ${ALPHA.length}"
+  let cases = [
+    Wrong { what: "nothing", data: Bytes(""), says: "Invalid: it ends without the two empty blocks a tar ends with, so it's cut short" },
+    Wrong { what: "text", data: Bytes(ALPHA.repeat(20)), says: "Invalid: header 1 has a checksum that isn't a number" },
+    Wrong { what: "no end", data: one, says: "Invalid: it ends without the two empty blocks a tar ends with, so it's cut short" },
+    Wrong { what: "half an end", data: good.slice(0, to: good.length - 512), says: "Invalid: it has one empty block where a tar ends with two" },
+    Wrong { what: "an end with something in it", data: changed(good, good.length - 1, [1]), says: "Invalid: it has one empty block where a tar ends with two" },
+    Wrong { what: "a changed name", data: changed(good, 0, [0x62]), says: "Invalid: the checksum of header 1 is wrong" },
+    Wrong { what: "a changed size", data: changed(good, 134, [0x37]), says: "Invalid: the checksum of header 1 is wrong" },
+    Wrong { what: "a changed checksum", data: changed(good, 150, [0x37]), says: "Invalid: the checksum of header 1 is wrong" },
+    Wrong { what: "a checksum that isn't a number", data: text(good, 148, "sum"), says: "Invalid: header 1 has a checksum that isn't a number" },
+    Wrong { what: "a size that isn't a number", data: summed(text(good, 124, "12x"), 0), says: "Invalid: `a.txt`: header 1 has a size that isn't one" },
+    Wrong { what: "a negative size", data: summed(changed(good, 124, [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]), 0), says: "Invalid: `a.txt`: header 1 has a size that isn't one" },
+    Wrong { what: "a size larger than what's there", data: summed(text(good, 124, "00000007777"), 0), says: "Invalid: `a.txt`: its content is cut short" },
+    Wrong { what: "a size past any file", data: summed(changed(good, 124, [0x80, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]), 0), says: "Invalid: `a.txt`: header 1 has a size that isn't one" },
+    Wrong { what: "a sparse file", data: summed(changed(good, 156, [0x53]), 0), says: "Unsupported: `a.txt` uses a sparse file, which isn't read" },
+    Wrong { what: "a sparse file, as pax says it", data: Bytes.join([typed(0x78, "22 GNU.sparse.major=1\n29 GNU.sparse.name=holes.bin\n"), after]), says: "Unsupported: `holes.bin` uses a sparse file, which isn't read" },
+    Wrong { what: "a volume of several", data: summed(changed(good, 156, [0x4D]), 0), says: "Unsupported: `a.txt` uses an archive in several volumes, which isn't read" },
+    Wrong { what: "a type nobody knows", data: summed(changed(good, 156, [0x5A]), 0), says: "Unsupported: `a.txt` uses an entry of type 90, which isn't read" },
+    Wrong { what: "a pax record with the wrong length", data: Bytes.join([typed(0x78, "99 path=b\n"), after]), says: "Invalid: `x`: a record of its extended header is wrong" },
+    Wrong { what: "a pax record with no length", data: Bytes.join([typed(0x78, "path=b\n"), after]), says: "Invalid: `x`: a record of its extended header is wrong" },
+    Wrong { what: "a pax record with no line break", data: Bytes.join([typed(0x78, "10 path=bc "), after]), says: "Invalid: `x`: a record of its extended header is wrong" },
+    Wrong { what: "a pax record with no =", data: Bytes.join([typed(0x78, "8 pathb\n"), after]), says: "Invalid: `x`: a record of its extended header has no `=`" },
+    Wrong { what: "a pax size that isn't a number", data: Bytes.join([typed(0x78, "12 size=big\n"), after]), says: "Invalid: `real.txt`: its extended header has a size that isn't a number" },
+    Wrong { what: "a pax size that's negative", data: Bytes.join([typed(0x78, "11 size=-4\n"), after]), says: "Invalid: `real.txt`: its extended header has a size that isn't a number" },
+    Wrong { what: "a pax size that's past what's there", data: Bytes.join([typed(0x78, "14 size=99999\n"), after]), says: "Invalid: `real.txt`: its content is cut short" },
+    Wrong { what: "a pax time that isn't a number", data: Bytes.join([typed(0x78, "14 mtime=then\n"), after]), says: "Invalid: `real.txt`: its extended header has a time that isn't a number" },
+    Wrong { what: "a pax time whose fraction isn't digits", data: Bytes.join([typed(0x78, "22 mtime=1.ééééé\n"), after]), says: "Invalid: `real.txt`: its extended header has a time that isn't a number" },
+    Wrong { what: "a pax time whose fraction has a sign", data: Bytes.join([typed(0x78, "14 mtime=1.+5\n"), after]), says: "Invalid: `real.txt`: its extended header has a time that isn't a number" },
+    Wrong { what: "an extended header with no end", data: summed(text(typed(0x78, "10 path=b\n"), 124, "00000007777"), 0), says: "Invalid: `x`: it's cut short" },
+    Wrong { what: "an extended header of 8 GiB", data: summed(text(typed(0x4C, "name"), 124, "77777777777"), 0), says: "Invalid: `x`: header 1 is an extended header of 8589934591 bytes, and one over 1048576 isn't read" },
+  ]
+  for c in cases { assert all(c.data).startsWith(c.says) }
+  for cut in 0..good.length { assert all(good.slice(0, to: cut)).startsWith("Invalid: ") }
+  for at in 0..512 {
+    // No byte of a header can change without its checksum saying so.
+    assert all(changed(good, at, [good.at(at) ^ 0x04])).contains("checksum")
+  }
+}
+
+test "what other tars write" {
+  let w = tar.writer()
+  let end = w.finish()
+  let real = typed(0x30, "real", name: "real.txt")
+  // GNU's long name and long link, each an entry of its own before the one it's for.
+  let longName = Bytes.join([typed(0x4C, "${LONG}\0"), real, end])
+  assert first(longName) == "File ${LONG} 4 4"
+  let longLink = Bytes.join([typed(0x4B, "${LONG}\0"), summed(changed(real, 156, [0x32]), 0).slice(0, to: 512), end])
+  assert told(tar.read(longLink)) == Ok(["0 Link real.txt 0 1700000000 420 ${LONG} 0 "])
+  // pax: a path, a size and a time that go over what the header says, and a record nobody asked for.
+  let pax = Bytes.join([typed(0x78, "17 path=påx.txt\n10 size=2\n23 mtime=1600000000.75\n19 comment=ignored\n"), real, end])
+  let from = tar.read(pax)
+  let e = (from.next().expect("an entry")).expect("the first")
+  assert e.name == "påx.txt" && e.size == 2 && e.modified == 1600000000750000000
+  assert from.bytes() == Ok(Bytes("re"))
+  // A global header says nothing about an entry here.
+  assert first(Bytes.join([typed(0x67, "10 path=g\n"), real, end])) == "File real.txt 4 4"
+  // ustar's prefix, which goes before the name.
+  assert first(Bytes.join([summed(text(real, 345, "in/a/prefix"), 0), end])) == "File in/a/prefix/real.txt 4 4"
+  // A size as a binary number, as GNU tar writes one that the digits can't hold.
+  assert first(Bytes.join([summed(changed(real, 124, [0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]), 0), end])) == "File real.txt 4 4"
+  // A checksum counted with signed bytes, and a name that isn't UTF-8, which is read as Latin-1.
+  let latin = changed(real, 0, [0xE5])
+  assert first(Bytes.join([summed(latin, 0, signed: true), end])) == "File åeal.txt 4 4"
+  assert first(Bytes.join([summed(latin, 0), end])) == "File åeal.txt 4 4"
+  // An old tar: no `ustar`, and a directory is a name that ends in a slash.
+  let old = summed(text(text(changed(real, 156, [0]), 257, "\0\0\0\0\0\0\0\0"), 0, "olddir/\0"), 0)
+  assert first(Bytes.join([summed(text(old, 124, "00000000000"), 0), end])) == "Dir olddir/ 0 0"
+  // What's only a header has no content, whatever size it says: a directory, here.
+  let dir = summed(changed(real, 156, [0x35]), 0).slice(0, to: 512)
+  assert told(tar.read(Bytes.join([dir, real, end]))) == Ok(["0 Dir real.txt 0 1700000000 420 - 0 ", "1 File real.txt 4 1700000000 420 - 4 real"])
+  // Devices and FIFOs are listed, for a caller to decide about.
+  assert first(Bytes.join([summed(changed(text(real, 124, "00000000000"), 156, [0x33]), 0), end])) == "Other real.txt 0 0"
+  // Whatever comes after the end isn't looked at.
+  assert told(tar.read(Bytes.join([real, end, Bytes("anything at all")]))).map(lines => lines.length) == Ok(1)
+}
+
+fn unzipped(packed: Bytes, step: int, limit: int? = None): Result<Bytes, gzip.Failure> {
+  let d = gzip.decompressor(maxBytes: limit)
+  let parts = MutList.empty<Bytes>()
+  var at = 0
+  while at < packed.length {
+    let to = if at + step < packed.length { at + step } else { packed.length }
+    d.add(packed.slice(at, to: to))
+    at = to
+    while let out = try d.next() {
+      if out.length > 66000 { panic("a piece of ${out.length} bytes") }
+      parts.push(out)
+    }
+  }
+  d.end()
+  while let out = try d.next() { parts.push(out) }
+  return Ok(Bytes.join(parts.freeze()))
+}
+
+fn said(result: Result<Bytes, gzip.Failure>): string {
+  return match result {
+    Ok(data) => "${data.length} bytes"
+    Err(e) => "${e}"
+  }
+}
+
+test "gzip a piece at a time" {
+  var mixed = ""
+  for n in 0..20000 { mixed = "${mixed}${n * 7919 % 1000} is a number and so is ${n}\n" }
+  let plain = Bytes.join([Bytes(mixed), Bytes("\0".repeat(300000)), Bytes(ALPHA.repeat(2000))])
+  let packed = gzip.compress(plain)
+  for step in [1, 2, 9, 100, 4096, 65536, 10000000] { assert unzipped(packed, step) == Ok(plain) }
+  // One made a piece at a time, which is many blocks, some of them stored, and two files one after the other.
+  let c = gzip.compressor()
+  let pieces = Bytes.join([c.add(Bytes("tiny")), c.add(Bytes(mixed)), c.add(Bytes("")), c.add(Bytes("\0".repeat(70000))), c.finish()])
+  let both = Bytes.join([pieces, packed, gzip.compress(Bytes(""))])
+  let wanted = Bytes.join([Bytes("tiny"), Bytes(mixed), Bytes("\0".repeat(70000)), plain])
+  for step in [1, 5, 1000, 10000000] { assert unzipped(both, step) == Ok(wanted) }
+  assert unzipped(gzip.compress(Bytes("")), 1) == Ok(Bytes(""))
+  // Nothing to compress, so it's stored as it is, and a cut in the middle of that is a cut all the same.
+  let noise = MutList.empty<int>()
+  var state = 12345
+  for _ in 0..5000 {
+    state = (state * 1103515245 + 12345) % 2147483648
+    noise.push((state / 65536) % 256)
+  }
+  let stored = gzip.compress(Bytes.new(noise.freeze()))
+  assert stored.length > 5000
+  assert unzipped(stored, 100) == Ok(Bytes.new(noise.freeze()))
+  assert said(unzipped(stored.slice(0, to: 2500), 100)) == "it ends too soon"
+  assert said(unzipped(Bytes(""), 1)) == "it isn't gzip"
+  assert said(unzipped(Bytes("hello there, this is text"), 3)) == "it isn't gzip"
+  assert said(unzipped(Bytes.join([packed, Bytes("x")]), 1000)) == "it isn't gzip"
+  assert said(unzipped(Bytes.join([packed, Bytes.new([0x1F])]), 1000)) == "it ends too soon"
+  assert said(unzipped(packed.slice(0, to: packed.length - 1), 1000)) == "it ends too soon"
+  assert said(unzipped(packed.slice(0, to: packed.length / 2), 1000)) == "it ends too soon"
+  assert said(unzipped(packed.slice(0, to: 5), 1)) == "it ends too soon"
+  let wrongSum = Bytes.join([packed.slice(0, to: packed.length - 8), Bytes.new([packed.at(packed.length - 8) ^ 1]), packed.slice(packed.length - 7)])
+  assert said(unzipped(wrongSum, 1000)) == "its checksum is wrong"
+  let wrongSize = Bytes.join([packed.slice(0, to: packed.length - 4), Bytes.new([packed.at(packed.length - 4) ^ 1]), packed.slice(packed.length - 3)])
+  assert said(unzipped(wrongSize, 1000)) == "its length is wrong"
+  assert said(unzipped(packed, 1000, limit: Some(plain.length - 1))) == "it comes to more than ${plain.length - 1} bytes, which is the `maxBytes` it was given: `gzip.decompress(data, maxBytes: ...)` takes more"
+  assert unzipped(packed, 1000, limit: Some(plain.length)) == Ok(plain)
+  for cut in 0..200 { assert unzipped(packed.slice(0, to: cut * (packed.length / 200)), 777).isErr() }
+  for at in 0..300 {
+    // Whatever a changed byte does, it's an answer, and the whole-file reader gives the same one.
+    let other = Bytes.join([packed.slice(0, to: at * 7), Bytes.new([packed.at(at * 7) ^ 0x20]), packed.slice(at * 7 + 1)])
+    assert unzipped(other, 5000).isOk() == gzip.decompress(other, maxBytes: 1 << 30).isOk()
+  }
+}
+
+test "a whole archive unpacked" {
+  let data = sample()
+  assert problem(tar.read(data).extract(work("refused"))) == "NotAllowed: `link` isn't unpacked: it's a symbolic link, and `links: .Skip` leaves those out or `links: .Create` makes them"
+  let skipped = work("skipped")
+  assert tar.read(data).extract(skipped, links: .Skip) == Ok(13)
+  assert fs.list(skipped) == Ok(["a.txt", "blåbær", "empty", "long", "nothing", "pieces.txt", "sizes"])
+  let dir = work("whole")
+  assert inPieces(gzip.compress(data), 700).extract(dir, links: .Create) == Ok(13)
+  assert fs.list(dir) == Ok(["a.txt", "blåbær", "empty", "far", "hard", "link", "long", "nothing", "pieces.txt", "sizes"])
+  assert fs.readText("${dir}/a.txt") == Ok(ALPHA)
+  assert fs.mtime("${dir}/a.txt") == Ok(WHEN)
+  assert (fs.info("${dir}/a.txt").expect("there")).mode == 0x180
+  assert (fs.info("${dir}/a.txt").expect("there")).links == 2
+  assert fs.readText("${dir}/hard") == Ok(ALPHA)
+  assert (fs.info("${dir}/link").expect("there")).target == Some("a.txt")
+  assert fs.readText("${dir}/${LONG}") == Ok("long")
+  assert fs.size("${dir}/sizes/513") == Ok(513)
+  assert fs.isDir("${dir}/nothing/in/here")
+  assert problem(tar.read(data).extract(dir, links: .Create)) == "Clash: `a.txt` isn't unpacked: it's there already, and nothing is replaced"
+  assert problem(tar.read(data).extract(work("few"), links: .Create, maxEntries: 3)) == "OverLimit: `sizes/511`: it has more than 3 entries, which is the `maxEntries` it was given"
+  let small = work("small")
+  assert problem(tar.read(data).extract(small, links: .Create, maxBytes: 600)) == "OverLimit: `sizes/512`: it comes to more than 600 bytes, which is the `maxBytes` it was given"
+  assert fs.exists("${small}/sizes/511") // a tar says nothing ahead, so what came before the limit is there
+}
+
+test "a gzip that expands too far" {
+  let w = tar.writer()
+  let data = gzip.compress(Bytes.join([w.add("zeros", Bytes("\0".repeat(8 << 20))), w.finish()]))
+  assert data.length < 20000
+  assert problem(tar.read(data).extract(work("ratio"))) == "OverLimit: it expands to more than 200 times its size, which is the `maxRatio` it was given"
+  assert problem(tar.read(data).list()) == "OverLimit: it expands to more than 200 times its size, which is the `maxRatio` it was given"
+  let dir = work("ratio")
+  assert tar.read(data, maxRatio: 2000).extract(dir) == Ok(1)
+  assert fs.size("${dir}/zeros") == Ok(8 << 20)
+  assert problem(told(tar.read(data.slice(0, to: data.length - 9), maxRatio: 2000))) == "Invalid: its gzip is wrong: it ends too soon"
+}
+
+fn panics(f: mutable fn(): Bytes): string {
+  return match catchPanic(f) {
+    Ok(_) => "no panic"
+    Err(e) => e.message()
+  }
+}
+
+test "what a writer won't write" {
+  let w = tar.writer()
+  assert panics(() => w.add("../up", Bytes("x"))).contains("`../up` can't be an entry: its name has a `..` in it")
+  assert panics(() => w.addDir("/abs")).contains("its name is an absolute path")
+  assert panics(() => w.addHardLink("hard", "../out")).contains("`hard` can't link to `../out`: its name has a `..` in it")
+  assert panics(() => w.addLink("link", "a\0b")).contains("what `link` links to has a NUL in it")
+  assert panics(() => w.begin("minus", -1)).contains("`minus` can't have a negative size")
+  assert panics(() => w.write(Bytes("x"))).contains("`write` is for the content of an entry that `begin` started")
+  assert panics(() => w.end()).contains("`end` is for an entry that `begin` started")
+  let _ = w.begin("open", 3)
+  assert panics(() => w.add("next", Bytes("x"))).contains("the entry before `next` was begun and hasn't been ended")
+  assert panics(() => w.write(Bytes("four"))).contains("this is more content than the size the entry was begun with")
+  let _ = w.write(Bytes("on"))
+  assert panics(() => w.end()).contains("this entry is 1 bytes short of the size it was begun with")
+  assert panics(() => w.finish()).contains("the last entry was begun and hasn't been ended")
+  let _ = w.write(Bytes("e"))
+  let _ = w.end()
+  let _ = w.finish()
+  assert panics(() => w.finish()).contains("this tar is finished already")
+  assert panics(() => w.add("late", Bytes("x"))).contains("this tar is finished, so nothing can be added to it")
+}

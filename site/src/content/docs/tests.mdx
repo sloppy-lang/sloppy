@@ -1,0 +1,64 @@
+---
+title: Tests and fixtures
+group: Tests
+order: 1
+---
+
+A `test` block sits in the file beside what it tests, and `sloppy test` runs them. There's no test library to pick. This page has the common case: tests, what a failure says, tables of cases, and fixtures for setup. The tour's tests at the end of [A tour](/docs/tour#tests) are one of each.
+
+## What a failure says
+
+<Sample file="asserts_test.slop" exit={1} />
+
+Two of these fail on purpose. A failed `assert` shows both sides and each piece that went into them. Inside a `for` it says which item it was on and carries on with the next. That's only for a `for` directly in the test's own body: in a `while`, in a closure or outside a loop, a failed `assert` ends the test.
+
+`try` in a test fails it on an `Err`.
+
+`sloppy test` sets `$SLOPPY_TEST_DIR` to the full path of the package under test, so a test can find files kept beside it from any working directory.
+
+## A failure in a helper
+
+<Sample file="helper_test.slop" exit={1} />
+
+An `assert` in a function a test calls fails that test, where it is, and the rest of the test doesn't run. The tests after it still do. The same goes for a panic, and for a failure in a closure or a fixture's setup.
+
+## A table of cases
+
+<Sample file="cases_test.slop" exit={1} />
+
+`cases` goes first in a test. Its first row names the columns, and each row under it is one case. The rest of the test runs once for each. One row here is wrong on purpose: a `case:` line says which, and the rows after it still run. It counts as one test, whatever its rows do.
+
+A column's type comes from its cells, so `41` and `None` make an `int?`. A header can declare the type anyway, as in `want: int?`. It must for a column of `[]` or of only `None`. A cell that doesn't fit its column is an error at that cell.
+
+`sloppy fmt` lines the bars up. A `|` inside a cell goes in parentheses. A `|` at the start or end of a row is refused, and `sloppy fix` removes it.
+
+A table has at most eight columns, and each row is one line. A cell that needs several lines goes in a function or a `test let`.
+
+Underneath, it's the `for` above over a list of rows, so `try`, `defer` and fixtures work as they do in a loop.
+
+## A fixture for each test
+
+<Sample file="fixture_test.slop" />
+
+A `fixture` is setup that a test gets by calling `use`. Nothing is injected by name, and a test that doesn't call `use` doesn't get one.
+
+The fixture runs up to `provide`, and the test gets what it provides. When the test ends, the fixture's `defer`s run, so each test's `db: gone` comes before its `ok`.
+
+Each test that uses it gets its own, so the second test's `delete` affects no other test.
+
+A fixture's tasks still running 8 seconds after its test are named and cancelled, and that fails the test. A fixture has 10 seconds to end.
+
+## One for the whole run
+
+<Sample file="shelf_test.slop" />
+
+`lifetime: .Run` makes one fixture for all the tests, when the first one uses it, and ends it once the run is over. Here `golden` makes a database once, so `golden: made` is printed once, and `db` provides each test with a copy of it. A copy costs less than migrating every time.
+
+<Figure id="fixture-lifetimes" />
+
+What the sample does, step by step:
+
+- `golden` runs in a process of its own, so what it provides must be plain data that can be [encoded](/docs/wire), such as text, numbers and records of those. Here that's a path, not a `Db`.
+- It closes the database before it provides the path, as a file is copied only when nothing has it open.
+- `db` copies the file with `fs`, under a random name from `crypto`, and opens the copy.
+- When the test ends, `db` closes the copy and deletes it, so no file is left behind.

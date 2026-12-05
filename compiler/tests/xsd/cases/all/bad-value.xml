@@ -1,0 +1,2 @@
+<!-- wrong: born is "eighty", which is not a year -->
+<person><first>A</first><last>B</last><born>eighty</born></person>

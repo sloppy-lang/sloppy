@@ -1,0 +1,133 @@
+// `import std/queue`'s options on SQLite, with time passed in: named queues, priorities, coalescing and exclusive keys, and cancelling.
+import std/time
+import std/queue
+import std/resilience
+import std/sql { Db, DbError }
+import std/fs
+
+schema sqlite {
+  create table runs (id integer primary key, job integer not null, text text not null) strict;
+}
+
+let WORK: queue.Kind<string> = queue.Kind { name: "work" }
+let DOOMED: queue.Kind<string> = queue.Kind { name: "doomed" }
+
+let T0 = 1000000000
+
+fn work(db: Db, job: queue.Job, text: string): Result<void, Error | DbError> {
+  let _ = try db.sql { insert into runs (job, text) values (${job.id}, ${text}) }
+  if text.startsWith("fail") { return Err(Error("failed ${text}")) }
+  return Ok()
+}
+
+// What's run since last asked, in order.
+fn ran(db: Db): Result<string, DbError> {
+  let texts = try db.sql { select text from runs order by id }
+  let _ = try db.sql { delete from runs }
+  return Ok(texts.join(", "))
+}
+
+fn soon(e: Error | DbError): resilience.RetryPolicy {
+  let _ = e
+  return resilience.retryEvery(Duration.seconds(1), retries: 3)
+}
+
+fn never(e: Error | DbError): resilience.RetryPolicy {
+  let _ = e
+  return resilience.noRetries()
+}
+
+fn worker(path: string, lane: string = "default"): queue.Worker {
+  return queue.worker(() => Db.open(path), queue: lane)
+    .handle(WORK, work, retry: soon)
+    .handle(DOOMED, work, retry: never)
+}
+
+fn add(db: Db, text: string, lane: string = "default", priority: int = 0, coalesce: string? = None, exclusive: string? = None, after: Duration = Duration.seconds(0)): Result<int, DbError> {
+  let id = try queue.enqueue(db, WORK, text, after: after, queue: lane, priority: priority, coalesce: coalesce, exclusive: exclusive, now: time.Instant.fromEpochMillis(T0))
+  return Ok(id ?? -1)
+}
+
+fn state(db: Db, id: int): Result<string, DbError> {
+  let row = try queue.find(db, id) else { return Ok("missing") }
+  return Ok("${row.state} ${row.payload} priority ${row.priority} at +${row.runAt.epochMillis() - T0}")
+}
+
+fn run(path: string): Result<void, DbError> {
+  let db = try Db.open(path)
+  try db.migrate()
+  try queue.install(db)
+  let w = worker(path)
+
+  print("priorities") // expect: priorities
+  let _ = try add(db, "low")
+  let _ = try add(db, "high", priority: 5)
+  let _ = try add(db, "middle", priority: 1)
+  let _ = try add(db, "highest, later", priority: 9, after: Duration.seconds(1))
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))}: ${try ran(db)}") // expect: 3: high, middle, low
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 1000))}: ${try ran(db)}") // expect: 1: highest, later
+
+  print("queues") // expect: queues
+  let _ = try add(db, "elsewhere", lane: "reports")
+  let _ = try add(db, "here")
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))}: ${try ran(db)}") // expect: 1: here
+  print("${try worker(path, lane: "reports").runDue(db, now: time.Instant.fromEpochMillis(T0))}: ${try ran(db)}") // expect: 1: elsewhere
+
+  print("coalescing") // expect: coalescing
+  let first = try add(db, "first", coalesce: "c", after: Duration.seconds(10))
+  let second = try add(db, "second", priority: 3, coalesce: "c", after: Duration.seconds(20))
+  print("${first == second} ${try state(db, first)}") // expect: true pending "second" priority 3 at +20000
+  let other = try add(db, "another key", coalesce: "d")
+  print("${other == first}") // expect: false
+  // Its priority came with it, so it goes first.
+  let started = try w.claim(db, now: time.Instant.fromEpochMillis(T0 + 20000)) ?? panic("nothing to claim")
+  print("${started.id == first}") // expect: true
+  // It's started, so a new one with its key is a job of its own.
+  let third = try add(db, "third", coalesce: "c")
+  print("${third == first}") // expect: false
+  let _ = try w.runClaimed(db, started, now: time.Instant.fromEpochMillis(T0 + 20000))
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 20000))}: ${try ran(db)}") // expect: 2: second, another key, third
+
+  print("exclusive") // expect: exclusive
+  let _ = try add(db, "k first", exclusive: "k")
+  let _ = try add(db, "k second", exclusive: "k")
+  let _ = try add(db, "other key", exclusive: "other")
+  let one = try w.claim(db, now: time.Instant.fromEpochMillis(T0)) ?? panic("nothing to claim")
+  let two = try w.claim(db, now: time.Instant.fromEpochMillis(T0)) ?? panic("nothing to claim")
+  print("${try w.claim(db, now: time.Instant.fromEpochMillis(T0)) is Some(_)}") // expect: false
+  let _ = try w.runClaimed(db, one, now: time.Instant.fromEpochMillis(T0))
+  let _ = try w.runClaimed(db, two, now: time.Instant.fromEpochMillis(T0))
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))}: ${try ran(db)}") // expect: 1: k first, other key, k second
+
+  print("cancelling") // expect: cancelling
+  let waiting = try add(db, "never run")
+  print("${try queue.cancel(db, waiting, now: time.Instant.fromEpochMillis(T0))} ${try queue.cancel(db, waiting, now: time.Instant.fromEpochMillis(T0))}") // expect: true false
+  print(try state(db, waiting)) // expect: cancelled "never run" priority 0 at +0
+  let failing = try add(db, "fail while asked to stop")
+  let failingJob = try w.claim(db, now: time.Instant.fromEpochMillis(T0)) ?? panic("nothing to claim")
+  print("${try queue.cancel(db, failing, now: time.Instant.fromEpochMillis(T0))} ${try state(db, failing)}") // expect: true running "fail while asked to stop" priority 0 at +0
+  print(debug(try w.runClaimed(db, failingJob, now: time.Instant.fromEpochMillis(T0)))) // expect: Cancelled
+  print(try state(db, failing)) // expect: cancelled "fail while asked to stop" priority 0 at +1000
+  let finishing = try add(db, "finish while asked to stop")
+  let finishingJob = try w.claim(db, now: time.Instant.fromEpochMillis(T0)) ?? panic("nothing to claim")
+  let _ = try queue.cancel(db, finishing, now: time.Instant.fromEpochMillis(T0))
+  print(debug(try w.runClaimed(db, finishingJob, now: time.Instant.fromEpochMillis(T0)))) // expect: Done
+  print("${try ran(db)}") // expect: finish while asked to stop
+  let doomed = try queue.enqueue(db, DOOMED, "fail for good", now: time.Instant.fromEpochMillis(T0)) ?? -1
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))} ${try state(db, doomed)}") // expect: 1 dead "fail for good" priority 0 at +0
+  print("${try queue.cancel(db, doomed, now: time.Instant.fromEpochMillis(T0))} ${try queue.retry(db, doomed, now: time.Instant.fromEpochMillis(T0))}") // expect: true false
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 60000))}") // expect: 0
+  print("${try queue.purge(db, time.Instant.fromEpochMillis(T0 + 1))} purged") // expect: 12 purged
+  return Ok()
+}
+
+fn main(): Result<void, Error> {
+  try fs.mkdir("build/queue_test")
+  let path = "build/queue_test/options.db"
+  if fs.exists(path) { try fs.remove(path) }
+  match run(path) {
+    Ok(_) => print("done") // expect: done
+    Err(e) => print("failed: ${e.state} ${e.message}")
+  }
+  return Ok()
+}

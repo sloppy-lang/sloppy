@@ -1,0 +1,26 @@
+// `json.format(noneForm: .LeftOut)` writes nothing for a `None` in a record, a variant or a map, with its key. In a list it's still `null`,
+// as is a `null` a `json.Value` holds and a `None` that's the whole value. Reading takes a field that's missing or `null` either way.
+import std/collections { Map }
+import std/json
+
+type Inner = { a: int?, b: string? }
+type Shape = | Dot | Box { side: int?, name: string? }
+type Thing = { first: string?, name: string, note: string?, inner: Inner, items: List<int?>, shape: Shape, by: Map<string, int?>, raw: json.Value, userId: int?, last: int? }
+
+fn main() {
+  let sparse = json.format(noneForm: .LeftOut)
+  let by = Map.empty<string, int?>().put("x", None).put("y", Some(2))
+  let thing = Thing { first: None, name: "a", note: None, inner: Inner { a: None, b: None }, items: [Some(1), None], shape: Shape.Box { side: None, name: None }, by, raw: json.parse("{\"k\":null}").expect("json"), userId: None, last: None }
+  print(sparse.encode(thing)) // expect: {"name":"a","inner":{},"items":[1,null],"shape":{"type":"Box"},"by":{"y":2},"raw":{"k":null}}
+  // With another setting beside it, and the first and last fields there.
+  let snake = json.format(noneForm: .LeftOut, casing: .SnakeCase)
+  print(snake.encode(thing with { first: Some("f"), userId: Some(3), last: Some(4), inner: Inner { a: None, b: Some("b") } }))
+  // expect: {"first":"f","name":"a","inner":{"b":"b"},"items":[1,null],"shape":{"type":"Box"},"by":{"y":2},"raw":{"k":null},"user_id":3,"last":4}
+  // A key with a quote in it goes whole.
+  print(sparse.encode(Map.empty<string, int?>().put("a\"b:", None).put("c", Some(1)).put("d\\", None))) // expect: {"c":1}
+  let none: int? = None
+  print(sparse.encode(none)) // expect: null
+  print(debug(sparse.decode<Inner>("{}"))) // expect: Ok(Inner { a: None, b: None })
+  print(debug(sparse.decode<Inner>("{\"a\":null,\"b\":\"x\"}"))) // expect: Ok(Inner { a: None, b: Some("x") })
+  print(json.encode(Inner { a: None, b: None })) // expect: {"a":null,"b":null}
+}

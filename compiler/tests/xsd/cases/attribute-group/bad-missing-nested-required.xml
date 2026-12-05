@@ -1,0 +1,2 @@
+<!-- wrong: there is no id, which the core group, two references away, requires -->
+<link href="/">Home</link>

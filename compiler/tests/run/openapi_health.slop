@@ -1,0 +1,23 @@
+// A health route in a document: left out unless it says otherwise, and then a 200 and a 503 with the same body.
+import std/http
+import std/openapi
+
+fn up(): Result<void, Error> { return Ok() }
+
+fn main() {
+  let api = http.api()
+    .health("/livez")
+    .health("/readyz", checks: [http.check("db", up)], documented: true)
+    .get("/plain", _ => Ok("x"))
+  // Without its line breaks and spaces, to have each part on a line here.
+  let doc = openapi.document(api, title: "Shop", version: "1.0.0").replace("\n", "").replace(" ", "")
+  print("${doc.contains("/livez")} ${doc.contains("/plain")}") // expect: false true
+  let rest = doc.slice(doc.indexOf("\"/readyz\"") ?? panic("it isn't there"))
+  print(rest.slice(0, to: rest.indexOf(",\"/plain\"") ?? rest.length))
+  // expect: "/readyz":{"get":{"operationId":"getReadyz","responses":{"200":{"description":"Success","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Health"}}}},"503":{"description":"Acheckisfailing,ortheprogramisstopping","content":{"application/json":{"schema":{"$ref":"#/components/schemas/Health"}}}}}}}
+  let schemas = doc.slice(doc.indexOf("\"CheckResult\":") ?? panic("its schema isn't there"))
+  print(schemas.slice(0, to: schemas.indexOf(",\"required\"") ?? 0))
+  // expect: "CheckResult":{"type":"object","properties":{"status":{"type":"string"},"ms":{"type":"integer","format":"int64"},"error":{"oneOf":[{"type":"string"},{"type":"null"}]}}
+  // It's the route it was, whatever the document says.
+  print("${api.app.handle(http.request("GET", "/readyz")).status}") // expect: 200
+}

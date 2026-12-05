@@ -1,0 +1,217 @@
+// `Bytes`'s base32 and standard base64 against RFC 4648's section 10, then what isn't either, with where each says it goes wrong, and round trips: every
+// length that matters, valid text cut at every point, and 20,000 strings of mostly the right characters. None of this needs OpenSSL.
+import std/crypto
+
+let WORDS = ["", "f", "fo", "foo", "foob", "fooba", "foobar"]
+
+fn said(result: Result<Bytes, Error>): string {
+  return match result {
+    Ok(bytes) => "${bytes.length} bytes"
+    Err(why) => "${why}"
+  }
+}
+
+// With its line breaks written out, so each case is a line.
+fn shown(given: string): string { return given.replace("\n", "\\n").replace("\r", "\\r") }
+
+fn text(result: Result<Bytes, Error>): string { return result.expect("it's what the RFC has").toTextLossy() }
+
+fn filled(byte: int, count: int): Bytes {
+  let out = MutList.empty<int>()
+  for _ in 0..count { out.push(byte) }
+  return Bytes.new(out.freeze())
+}
+
+// Where an error says the text went wrong, as it ends `, at byte 3`, or -1 if it doesn't say.
+fn place(why: Error): int {
+  let said = why.message()
+  let at = said.lastIndexOf(", at byte ") else { return -1 }
+  return said.slice(at + 10).toInt() ?? -1
+}
+
+// What decodes is one way of writing its bytes, so writing them again gives it back, but for its case and its padding. What doesn't says where, inside the text.
+fn sound32(given: string): bool {
+  return match Bytes.fromBase32(given) {
+    Ok(bytes) => bytes.toBase32(padding: given.contains("=")) == given.upper()
+    Err(why) => place(why) >= 0 && place(why) <= given.length
+  }
+}
+
+fn sound64(given: string): bool {
+  return match Bytes.fromBase64(given) {
+    Ok(bytes) => bytes.toBase64() == given || bytes.toBase64().replace("=", "") == given
+    Err(why) => place(why) >= 0 && place(why) <= given.length
+  }
+}
+
+// Mostly from the alphabets, with padding and what's in neither.
+let POOL = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567abcdefghijklmnopqrstuvwxyz===== 0189+/-_\n\t.,"
+
+fn junk(length: int): string {
+  let bytes = crypto.randomBytes(length)
+  let out = MutList.empty<string>()
+  for at in 0..length {
+    let pick = bytes.at(at) % POOL.length
+    out.push(POOL.slice(pick, to: pick + 1))
+  }
+  return out.freeze().join("")
+}
+
+fn main() {
+  // RFC 4648, section 10.
+  print(WORDS.map(word => word.toBytes().toBase32()).join(" ")) // expect:  MY====== MZXQ==== MZXW6=== MZXW6YQ= MZXW6YTB MZXW6YTBOI======
+  print(WORDS.map(word => word.toBytes().toBase32(padding: false)).join(" ")) // expect:  MY MZXQ MZXW6 MZXW6YQ MZXW6YTB MZXW6YTBOI
+  print(WORDS.map(word => word.toBytes().toBase64()).join(" ")) // expect:  Zg== Zm8= Zm9v Zm9vYg== Zm9vYmE= Zm9vYmFy
+  print(["", "MY======", "MZXQ====", "MZXW6===", "MZXW6YQ=", "MZXW6YTB", "MZXW6YTBOI======"].map(given => text(Bytes.fromBase32(given))).join(" ")) // expect:  f fo foo foob fooba foobar
+  print(["", "MY", "MZXQ", "MZXW6", "MZXW6YQ", "MZXW6YTB", "MZXW6YTBOI"].map(given => text(Bytes.fromBase32(given))).join(" ")) // expect:  f fo foo foob fooba foobar
+  print(["my======", "mzxq", "MzXw6===", "mzxw6yq=", "mzxw6ytb", "mZxW6yTbOi"].map(given => text(Bytes.fromBase32(given))).join(" ")) // expect: f fo foo foob fooba foobar
+  print(["", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"].map(given => text(Bytes.fromBase64(given))).join(" ")) // expect:  f fo foo foob fooba foobar
+  print(["", "Zg", "Zm8", "Zm9v", "Zm9vYg", "Zm9vYmE", "Zm9vYmFy"].map(given => text(Bytes.fromBase64(given))).join(" ")) // expect:  f fo foo foob fooba foobar
+  // The ends of each alphabet, and bytes that aren't text.
+  print("${filled(0, 5).toBase32()} ${filled(0xFF, 5).toBase32()} ${Bytes.new([0xD6, 0xB5, 0xAD, 0x6B, 0x5A]).toBase32()} ${Bytes.new([0xCE, 0x73, 0x9C, 0xE7, 0x39]).toBase32()}") // expect: AAAAAAAA 77777777 22222222 ZZZZZZZZ
+  print("${Bytes.new([0xFB, 0xFF, 0xFE]).toBase64()} ${filled(0, 3).toBase64()} ${Bytes.fromBase64("+//+") == Ok(Bytes.new([0xFB, 0xFF, 0xFE]))} ${Bytes.fromBase32("77777777") == Ok(filled(0xFF, 5))}") // expect: +//+ AAAA true true
+
+  // What isn't base32: a length no number of bytes has, padding that's partly there, too much, in the middle or alone, more after it, what's outside the alphabet,
+  // including base64's other characters and the digits that look like letters, and a last character with bits no byte left.
+  for given in ["M", "MZX", "MZXW6Y", "MZXW6YTBO", "MY=====", "MY=======", "MY====", "MY==", "MZXW6YTB=", "MZXW6YTB========", "=", "========", "MY======MY======", "MZ=Q====", "MY=====A", "M1", "MZXW 6YTB", "MZXW6YTB\n", " MY", "0Y", "8Y", "9Y", "MY-", "M/", "M+", "@Y", "[Y", "`Y", "{Y", "mzxw6ytbø", "MZ", "MZ======", "MZXW7", "MZXW6YR", "MZXW6YTBOJ"] {
+    print("${shown(given)}: ${said(Bytes.fromBase32(given))}")
+  }
+  // expect: M: it ends partway through a byte, so some of it is missing, at byte 1
+  // expect: MZX: it ends partway through a byte, so some of it is missing, at byte 3
+  // expect: MZXW6Y: it ends partway through a byte, so some of it is missing, at byte 6
+  // expect: MZXW6YTBO: it ends partway through a byte, so some of it is missing, at byte 9
+  // expect: MY=====: its `=` padding is in the wrong place or isn't all there, at byte 2
+  // expect: MY=======: its `=` padding is in the wrong place or isn't all there, at byte 2
+  // expect: MY====: its `=` padding is in the wrong place or isn't all there, at byte 2
+  // expect: MY==: its `=` padding is in the wrong place or isn't all there, at byte 2
+  // expect: MZXW6YTB=: its `=` padding is in the wrong place or isn't all there, at byte 8
+  // expect: MZXW6YTB========: its `=` padding is in the wrong place or isn't all there, at byte 8
+  // expect: =: its `=` padding is in the wrong place or isn't all there, at byte 0
+  // expect: ========: its `=` padding is in the wrong place or isn't all there, at byte 0
+  // expect: MY======MY======: its `=` padding is in the wrong place or isn't all there, at byte 8
+  // expect: MZ=Q====: its `=` padding is in the wrong place or isn't all there, at byte 3
+  // expect: MY=====A: its `=` padding is in the wrong place or isn't all there, at byte 7
+  // expect: M1: a character that isn't in base32's alphabet, at byte 1
+  // expect: MZXW 6YTB: a character that isn't in base32's alphabet, at byte 4
+  // expect: MZXW6YTB\n: a character that isn't in base32's alphabet, at byte 8
+  // expect:  MY: a character that isn't in base32's alphabet, at byte 0
+  // expect: 0Y: a character that isn't in base32's alphabet, at byte 0
+  // expect: 8Y: a character that isn't in base32's alphabet, at byte 0
+  // expect: 9Y: a character that isn't in base32's alphabet, at byte 0
+  // expect: MY-: a character that isn't in base32's alphabet, at byte 2
+  // expect: M/: a character that isn't in base32's alphabet, at byte 1
+  // expect: M+: a character that isn't in base32's alphabet, at byte 1
+  // expect: @Y: a character that isn't in base32's alphabet, at byte 0
+  // expect: [Y: a character that isn't in base32's alphabet, at byte 0
+  // expect: `Y: a character that isn't in base32's alphabet, at byte 0
+  // expect: {Y: a character that isn't in base32's alphabet, at byte 0
+  // expect: mzxw6ytbø: a character that isn't in base32's alphabet, at byte 8
+  // expect: MZ: its last character has bits set that no byte would leave, at byte 1
+  // expect: MZ======: its last character has bits set that no byte would leave, at byte 1
+  // expect: MZXW7: its last character has bits set that no byte would leave, at byte 4
+  // expect: MZXW6YR: its last character has bits set that no byte would leave, at byte 6
+  // expect: MZXW6YTBOJ: its last character has bits set that no byte would leave, at byte 9
+
+  // And what isn't base64, the same way, with the URL-safe alphabet's two characters.
+  for given in ["Z", "Zm9vY", "Zg=", "Zg===", "Zm8==", "Zm9v=", "Zm9v====", "=", "====", "Zg==Zg==", "Zg=a", "Z=g=", "Z g=", "Zg==\n", "Zm9v\r\nYmFy", "-A", "_A", "Zm9v-", "@A", "[A", "`A", "{A", ":A", ",A", ".A", "Zø", "Zh", "Zh==", "Zm9", "Zm9=", "Zm9vYh"] {
+    print("${shown(given)}: ${said(Bytes.fromBase64(given))}")
+  }
+  // expect: Z: it ends partway through a byte, so some of it is missing, at byte 1
+  // expect: Zm9vY: it ends partway through a byte, so some of it is missing, at byte 5
+  // expect: Zg=: its `=` padding is in the wrong place or isn't all there, at byte 2
+  // expect: Zg===: its `=` padding is in the wrong place or isn't all there, at byte 2
+  // expect: Zm8==: its `=` padding is in the wrong place or isn't all there, at byte 3
+  // expect: Zm9v=: its `=` padding is in the wrong place or isn't all there, at byte 4
+  // expect: Zm9v====: its `=` padding is in the wrong place or isn't all there, at byte 4
+  // expect: =: its `=` padding is in the wrong place or isn't all there, at byte 0
+  // expect: ====: its `=` padding is in the wrong place or isn't all there, at byte 0
+  // expect: Zg==Zg==: its `=` padding is in the wrong place or isn't all there, at byte 4
+  // expect: Zg=a: its `=` padding is in the wrong place or isn't all there, at byte 3
+  // expect: Z=g=: it ends partway through a byte, so some of it is missing, at byte 1
+  // expect: Z g=: a character that isn't in base64's alphabet, at byte 1
+  // expect: Zg==\n: its `=` padding is in the wrong place or isn't all there, at byte 4
+  // expect: Zm9v\r\nYmFy: a character that isn't in base64's alphabet, at byte 4
+  // expect: -A: a character that isn't in base64's alphabet, at byte 0
+  // expect: _A: a character that isn't in base64's alphabet, at byte 0
+  // expect: Zm9v-: a character that isn't in base64's alphabet, at byte 4
+  // expect: @A: a character that isn't in base64's alphabet, at byte 0
+  // expect: [A: a character that isn't in base64's alphabet, at byte 0
+  // expect: `A: a character that isn't in base64's alphabet, at byte 0
+  // expect: {A: a character that isn't in base64's alphabet, at byte 0
+  // expect: :A: a character that isn't in base64's alphabet, at byte 0
+  // expect: ,A: a character that isn't in base64's alphabet, at byte 0
+  // expect: .A: a character that isn't in base64's alphabet, at byte 0
+  // expect: Zø: a character that isn't in base64's alphabet, at byte 1
+  // expect: Zh: its last character has bits set that no byte would leave, at byte 1
+  // expect: Zh==: its last character has bits set that no byte would leave, at byte 1
+  // expect: Zm9: its last character has bits set that no byte would leave, at byte 2
+  // expect: Zm9=: its last character has bits set that no byte would leave, at byte 2
+  // expect: Zm9vYh: its last character has bits set that no byte would leave, at byte 5
+  // Long text is read a whole group at a time, and what's wrong in it is still said at its byte: in the middle, just before the end, and in its last group.
+  let zeros = "0".repeat(1000)
+  let letters = "A".repeat(1000)
+  print("${said(Bytes.fromHex("${zeros.slice(0, to: 517)}g${zeros.slice(518)}"))} | ${said(Bytes.fromBase64("${letters.slice(0, to: 517)}-${letters.slice(518)}"))} | ${said(Bytes.fromBase64("${letters.slice(0, to: 517)}+${letters.slice(518)}", url: true))} | ${said(Bytes.fromBase32("${letters.slice(0, to: 517)}1${letters.slice(518)}"))}") // expect: a character that isn't a hex digit, at byte 517 | a character that isn't in base64's alphabet, at byte 517 | a character that isn't in base64url's alphabet, at byte 517 | a character that isn't in base32's alphabet, at byte 517
+  print("${said(Bytes.fromBase64("${letters}Zg=a"))} | ${said(Bytes.fromBase64("${letters}Zh=="))} | ${said(Bytes.fromBase64("${letters}Z"))} | ${said(Bytes.fromBase32("${letters}MY====="))} | ${said(Bytes.fromHex("${zeros}0"))}") // expect: its `=` padding is in the wrong place or isn't all there, at byte 1003 | its last character has bits set that no byte would leave, at byte 1001 | it ends partway through a byte, so some of it is missing, at byte 1001 | its `=` padding is in the wrong place or isn't all there, at byte 1002 | it ends partway through a byte, so some of it is missing, at byte 1001
+  print("${said(Bytes.fromBase64("${letters}Zg=="))} ${said(Bytes.fromBase64("${letters}Zg==", url: true))} ${said(Bytes.fromBase64("${letters}Zg", url: true))} ${said(Bytes.fromBase32("${letters}MY======"))} ${said(Bytes.fromHex(zeros))}") // expect: 751 bytes 751 bytes 751 bytes 626 bytes 500 bytes
+
+  // An error has none of the text in it, which may be a key.
+  let secret = Bytes.fromBase32("JBSWY3DPEHPK3PX!")
+  print("${secret.isErr()} ${"${said(secret)}".contains("JBSW")}") // expect: true false
+
+  // Going all the way around, at every length that matters, both ways of padding, in either case, and the same as base64url but for its two characters.
+  var round = true
+  for size in 0..70 {
+    let bytes = crypto.randomBytes(size)
+    let padded = bytes.toBase32()
+    let bare = bytes.toBase32(padding: false)
+    round = round && padded.length == (size + 4) / 5 * 8 && bare == padded.replace("=", "") && Bytes.fromBase32(padded) == Ok(bytes) && Bytes.fromBase32(bare) == Ok(bytes) && Bytes.fromBase32(bare.lower()) == Ok(bytes)
+    let plain = bytes.toBase64()
+    round = round && plain.length == (size + 2) / 3 * 4 && Bytes.fromBase64(plain) == Ok(bytes) && Bytes.fromBase64(plain.replace("=", "")) == Ok(bytes) && plain.replace("=", "").replace("+", "-").replace("/", "_") == bytes.toBase64(url: true, padding: false)
+  }
+  print("${round}") // expect: true
+
+  // Hex of every byte, from three starting points and at every length either side of what's done 16 or 32 at a time, against hex worked out here.
+  let values = MutList.empty<int>()
+  for b in 0..256 { values.push(b) }
+  let everyByte = Bytes.new(values.freeze())
+  let digits = MutList.empty<string>()
+  for b in 0..256 { digits.push(b.toString(radix: 16).padStart(2, "0")) }
+  let wanted = digits.freeze().join("")
+  var hexed = everyByte.toHex() == wanted && Bytes.fromHex(wanted) == Ok(everyByte) && Bytes.fromHex(wanted.upper()) == Ok(everyByte)
+  for from in 0..3 {
+    for to in from..=from + 70 {
+      hexed = hexed && everyByte.slice(from, to: to).toHex() == wanted.slice(from * 2, to: to * 2)
+    }
+  }
+  print("${hexed} ${"".toBytes().toHex()}|") // expect: true |
+
+  // Valid text cut at every point, which is either what a shorter run of bytes makes or is refused, and never read past its end.
+  var cuts = true
+  var refused = 0
+  for size in 0..40 {
+    let bytes = crypto.randomBytes(size)
+    for encoded in [bytes.toBase32(), bytes.toBase32(padding: false)] {
+      for cut in 0..=encoded.length {
+        cuts = cuts && sound32(encoded.slice(0, to: cut)) && sound32(encoded.slice(cut))
+        if Bytes.fromBase32(encoded.slice(0, to: cut)).isErr() { refused += 1 }
+      }
+    }
+    for encoded in [bytes.toBase64(), bytes.toBase64().replace("=", "")] {
+      for cut in 0..=encoded.length {
+        cuts = cuts && sound64(encoded.slice(0, to: cut)) && sound64(encoded.slice(cut))
+        if Bytes.fromBase64(encoded.slice(0, to: cut)).isErr() { refused += 1 }
+      }
+    }
+  }
+  print("${cuts} ${refused > 1000}") // expect: true true
+
+  // Strings of mostly the right characters. Some decode, and all of them are sound.
+  var sound = true
+  var decoded = 0
+  for n in 0..20000 {
+    let given = junk(n % 20)
+    sound = sound && sound32(given) && sound64(given)
+    if Bytes.fromBase32(given).isOk() || Bytes.fromBase64(given).isOk() { decoded += 1 }
+  }
+  print("${sound} ${decoded > 1000} ${decoded < 19000}") // expect: true true true
+}

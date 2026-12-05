@@ -1,0 +1,4 @@
+<!-- wrong: byte: 128 is one more than the largest byte -->
+<root>
+  <byte>128</byte>
+</root>

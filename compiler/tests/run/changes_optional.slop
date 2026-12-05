@@ -1,0 +1,51 @@
+// A change into a record that can be missing has three things to say: keep it, clear it, or change what's in it. `null` clears it. Into
+// one that isn't there, the change makes one, so it has to set everything one needs, and what it doesn't is `required`. A field with a
+// default gets it, and the record's own rule is asked of what was made, as it is of one that was there.
+import std/format
+import std/json
+
+type Home: Marshal = { street: string, city: string, floor: int = 1, note: string? } where self.city != "" else Invalid("no_city", "a home needs a city")
+type User: Marshal = { id: int, name: string, home: Home? }
+type UpdateUser: Marshal = changes User { name, home { street, city, floor, note } }
+
+fn show(result: Result<User, format.FoundIn<UpdateUser>>) {
+  match result {
+    Ok(user) => print(json.encode(user))
+    Err(found) => print(json.encode(found.render()))
+  }
+}
+
+fn main(): Result<void, format.Problems> {
+  let homeless = User { id: 1, name: "Ada", home: None }
+  let housed = User { id: 2, name: "Bo", home: Some(Home { street: "Main", city: "Oslo", floor: 3, note: Some("ring twice") }) }
+  for text in ["{}", "{\"home\": null}", "{\"home\": {\"city\": \"Bergen\"}}", "{\"home\": {\"city\": \"Bergen\", \"street\": \"Kai\"}}", "{\"home\": {\"city\": \"\", \"street\": \"Kai\"}}", "{\"home\": {\"note\": null}}"] {
+    let patch = try json.decode<UpdateUser>(text)
+    print("${text} sets [${patch.setFields().join(", ")}] and is ${json.encode(patch)}")
+    show(patch.applyTo(homeless))
+    show(patch.applyTo(housed))
+  }
+  // expect: {} sets [] and is {}
+  // expect: {"id":1,"name":"Ada","home":null}
+  // expect: {"id":2,"name":"Bo","home":{"street":"Main","city":"Oslo","floor":3,"note":"ring twice"}}
+  // expect: {"home": null} sets [home] and is {"home":null}
+  // expect: {"id":1,"name":"Ada","home":null}
+  // expect: {"id":2,"name":"Bo","home":null}
+  // expect: {"home": {"city": "Bergen"}} sets [home.city] and is {"home":{"city":"Bergen"}}
+  // expect: {"problems":[{"fields":["home.street"],"code":"required","message":"this has to be set, as there's nothing there to keep"}]}
+  // expect: {"id":2,"name":"Bo","home":{"street":"Main","city":"Bergen","floor":3,"note":"ring twice"}}
+  // expect: {"home": {"city": "Bergen", "street": "Kai"}} sets [home.street, home.city] and is {"home":{"street":"Kai","city":"Bergen"}}
+  // expect: {"id":1,"name":"Ada","home":{"street":"Kai","city":"Bergen","floor":1,"note":null}}
+  // expect: {"id":2,"name":"Bo","home":{"street":"Kai","city":"Bergen","floor":3,"note":"ring twice"}}
+  // expect: {"home": {"city": "", "street": "Kai"}} sets [home.street, home.city] and is {"home":{"street":"Kai","city":""}}
+  // expect: {"problems":[{"fields":["home.city"],"code":"no_city","message":"a home needs a city"}]}
+  // expect: {"problems":[{"fields":["home.city"],"code":"no_city","message":"a home needs a city"}]}
+  // expect: {"home": {"note": null}} sets [home.note] and is {"home":{"note":null}}
+  // expect: {"problems":[{"fields":["home.street"],"code":"required","message":"this has to be set, as there's nothing there to keep"},{"fields":["home.city"],"code":"required","message":"this has to be set, as there's nothing there to keep"}]}
+  // expect: {"id":2,"name":"Bo","home":{"street":"Main","city":"Oslo","floor":3,"note":null}}
+  let move = UpdateUser { home: .Merge(UpdateUserHome { city: .Set("Bergen") }) }
+  let then = move.then(UpdateUser { home: .Merge(UpdateUserHome { street: .Set("Kai") }) })
+  print(json.encode(then)) // expect: {"home":{"street":"Kai","city":"Bergen"}}
+  print(json.encode(move.then(UpdateUser { home: .Clear }))) // expect: {"home":null}
+  print(json.encode(UpdateUser { home: .Clear }.then(move))) // expect: {"home":{"city":"Bergen"}}
+  return Ok()
+}

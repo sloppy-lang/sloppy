@@ -1,0 +1,129 @@
+import std/tasks { catchPanic }
+
+// In a program with tasks a panic comes back, so what's in flight when one happens has to be let go of on the way out. These hold values at
+// each point where the newer constructs can stop. Leak checking and the sanitizers do the rest.
+type Rank = { n: int, name: string }
+
+fn Rank.compare(self, other: Rank): int {
+  if self.n == 0 || other.n == 0 {
+    print("about to panic")
+    panic("can't compare".upper())
+  }
+  return self.n - other.n
+}
+
+type Boom = { why: string }
+
+fn Boom.toString(self): string {
+  panic("showing ${self.why}")
+  return ""
+}
+
+type Shape =
+  | Value { text: string }
+  | Other
+
+fn text(s: string): string { return s.upper() }
+fn fails(s: string): string { panic(text(s)); return "" }
+fn opt(s: string): string? { return Some(text(s)) }
+fn pair(a: string, b: string): (string, string) { return (text(a), text(b)) }
+fn shown(f: mutable fn(): string): string {
+  return match catchPanic(f) {
+    Ok(t) => t
+    Err(why) => "panic: ${why}"
+  }
+}
+
+fn tried(s: string): Result<string, Error> { return Err(Error(text(s))) }
+
+fn tryInClause(): Result<string, Error> {
+  let held = text("held")
+  if let a = opt("a"), let b = opt(try tried("in clause")) { return Ok("${a}${b}${held}") }
+  return Ok(held)
+}
+
+fn tryInElse(): Result<string, Error> {
+  let (a, b) = pair("x", "y")
+  let other: Shape = .Other
+  let .Value { text: t } = other else {
+    let lost = try tried("in else ${a}${b}")
+    return Ok(lost)
+  }
+  return Ok(t)
+}
+
+fn tryInIndexAssign(): Result<int, Error> {
+  let xs = MutList.empty()
+  xs.push(text("one"))
+  xs[0] = try tried("in assign")
+  return Ok(xs.length)
+}
+
+fn main() {
+  print(shown(() => [text("a")][1])) // expect: panic: index 1 is out of range for a list of 1 item
+  print(shown(() => {
+    let xs = MutList.empty()
+    xs.push(text("a"))
+    xs[5] = text("dropped")
+    return "no"
+  })) // expect: panic: index 5 is out of range for a list of 1 item
+  print(shown(() => {
+    let xs = MutList.empty()
+    xs.push(text("a"))
+    xs[0] = fails("in value")
+    return "no"
+  })) // expect: panic: IN VALUE
+  print(shown(() => {
+    let (a, _) = (text("a"), fails("in tuple"))
+    return a
+  })) // expect: panic: IN TUPLE
+  print(shown(() => {
+    if let a = opt("a"), let b = opt(fails("in second")) { return "${a}${b}" }
+    return "no"
+  })) // expect: panic: IN SECOND
+  print(shown(() => {
+    let s: Shape = Shape.Value { text: text("v") }
+    let .Value { text: t } = s else { return "no" }
+    return "${t}${fails("after pattern")}"
+  })) // expect: panic: AFTER PATTERN
+  print(shown(() => {
+    let items = MutList.empty()
+    items.push(text("i"))
+    while let (a, b) = Some(pair("p", "q")) {
+      items.push(fails("in while ${a}${b}"))
+    }
+    return "no"
+  })) // expect: panic: IN WHILE PQ
+  // expect: about to panic
+  print(shown(() => {
+    let low = Rank { n: 0, name: text("r") }
+    let high = Rank { n: 1, name: text("s") }
+    return "${low < high}"
+  })) // expect: panic: CAN'T COMPARE
+  // expect: about to panic
+  print(shown(() => {
+    let sorted = [Rank { n: 0, name: text("a") }, Rank { n: 1, name: text("b") }, Rank { n: 2, name: text("c") }].sortedBy((r) => r)
+    return "${sorted.length}"
+  })) // expect: panic: CAN'T COMPARE
+  // expect: about to panic
+  print(shown(() => {
+    let sorted = [(1, Rank { n: 0, name: text("t") }), (1, Rank { n: 1, name: text("u") })].sortedBy((p) => p)
+    return "${sorted.length}"
+  })) // expect: panic: CAN'T COMPARE
+  print(shown(() => text("x").slice(9))) // expect: panic: slice(9, 1) is out of range for a string of 1 bytes
+  print(shown(() => "${1.5.fixed(-1)}")) // expect: panic: -1 digits is out of range
+  print(shown(() => "${(0.0 / 0.0).roundToInt()}")) // expect: panic: nan doesn't fit in `int`
+  let none: string? = None
+  print(shown(() => none.expect(text("why")))) // expect: panic: WHY
+  print(shown(() => tried("e").expect(text("why")))) // expect: panic: WHY: E
+  let boom: Result<string, Boom> = Err(Boom { why: text("b") })
+  print(shown(() => boom.expect(text("why")))) // expect: panic: showing B
+  print(shown(() => "${Some(1) is None}")) // expect: false
+  print("${debug(tryInClause())}") // expect: Err("IN CLAUSE")
+  print("${debug(tryInElse())}") // expect: Err("IN ELSE XY")
+  print("${debug(tryInIndexAssign())}") // expect: Err("IN ASSIGN")
+  let shift = catchPanic(() => 1 << 99)
+  print("${debug(shift)}") // expect: Err("a shift has to be by less than the type's width, and not negative")
+  let big = catchPanic(() => int(1e30))
+  print("${debug(big)}") // expect: Err("1e+30 doesn't fit in `int`")
+}

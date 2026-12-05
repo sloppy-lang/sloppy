@@ -1,0 +1,55 @@
+// Where a `${...}` of a fragment or a page can't go, because escaping it wouldn't be enough there, and what one can't hold.
+import std/html { fragment, Html }
+import std/http
+
+fn wrong(): Result<string> { return Ok("x") }
+
+fn main(): Result<void> {
+  let x = "x"
+  let who: string? = None
+  let piece = fragment("<b>${x}</b>")
+  let pieces: List<Html?> = [Some(piece)]
+
+  // What it holds.
+  let _ = fragment("<p>${who}</p>") // error: this is `string?`, so it might be empty
+  let _ = fragment("<p>${wrong()}</p>") // error: this is `Result<string>`, so it might have failed
+  let _ = fragment("<ul>${["a", "b"]}</ul>") // error: this is `List<string>`, which would show as a list, brackets and all
+  let _ = http.page("<ul>${[1, 2]}</ul>") // error: this is `List<int>`, which would show as a list, brackets and all
+  let _ = fragment("<ul>${pieces}</ul>") // error: this is `List<Html?>`, which would show as a list, brackets and all
+  let _ = fragment("<p>${try wrong()}</p>") // error: `try` can't be used in a `StringTemplate`
+
+  // Code and CSS.
+  let _ = fragment("<script>let name = \"${x}\"</script>") // error: a `${...}` inside `<script>` would be read as code
+  let _ = http.page("<SCRIPT type=\"module\">${x}</SCRIPT>") // error: a `${...}` inside `<script>` would be read as code
+  let _ = fragment("<style>p { color: ${x} }</style>") // error: a `${...}` inside `<style>` would be read as CSS
+  let _ = fragment("<p style=\"color: ${x}\">") // error: `style` holds CSS, and a `string` there could be any of it, so only a number goes in
+  let _ = fragment("<p style=\"width: ${3}%; height: ${1.5}em; ${html.raw("color: red")}\">")
+  let _ = fragment("<button onclick=\"remove('${x}')\">x</button>") // error: `onclick` holds code
+  let _ = fragment("<body OnLoad='${x}'>") // error: `onload` holds code
+  let _ = fragment("<form hx-on:submit=\"${x}\"></form>") // error: `hx-on:submit` holds code
+  let _ = fragment("<iframe srcdoc=\"${x}\"></iframe>") // error: `srcdoc` holds a page of its own
+
+  // A value with no quotes, and what isn't a value.
+  let _ = fragment("<p class=${x}>") // error: a `${...}` that's an attribute's value needs quotes around it
+  let _ = fragment("<p class=a-${x}>") // error: a `${...}` that's an attribute's value needs quotes around it
+  let _ = fragment("<p class = ${x} id=\"a\">") // error: a `${...}` that's an attribute's value needs quotes around it
+  let _ = fragment("<${x}>") // error: a `${...}` can't be a tag's name
+  let _ = fragment("<h${x}>") // error: a `${...}` can't be a tag's name
+  let _ = fragment("<p></${x}>") // error: a `${...}` can't be a tag's name
+  let _ = fragment("<input ${x}>") // error: a `${...}` can't be an attribute or its name
+  let _ = fragment("<input data-${x}=\"1\">") // error: a `${...}` can't be an attribute or its name
+  let _ = fragment("<input type=\"text\"${x}>") // error: a `${...}` can't be an attribute or its name
+
+  // A link that starts in pieces.
+  let _ = fragment("<a href=\"${x}${x}\">") // error: the link in `href` has started before this `${...}`
+  let _ = fragment("<img src=\"java${x}\">") // error: the link in `src` has started before this `${...}`
+  let _ = fragment("<img srcset=\"/a.png 1x, java${x} 2x\">") // error: the link in `srcset` has started before this `${...}`
+
+  // Markup that stops in the middle of something.
+  let _ = fragment("<p class=\"a") // error: this HTML ends inside a tag
+  let _ = fragment("<p>${x}</p") // error: this HTML ends inside a tag
+  let _ = fragment("a <b") // error: this HTML ends inside a tag
+  let _ = fragment("<script>go()") // error: this HTML ends inside `<script>`
+  let _ = http.page("<!-- ${x}") // error: this HTML ends inside a comment
+  return Ok()
+}

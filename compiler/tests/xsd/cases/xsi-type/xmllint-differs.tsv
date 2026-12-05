@@ -1,0 +1,1 @@
+ok-padded-value.xml	xsi:type is declared as an xs:QName (Structures 2.6.1), whose whiteSpace is collapse, so the spaces around s:Circle go before the prefix is looked up; libxml2 looks up the prefix of the value with its spaces

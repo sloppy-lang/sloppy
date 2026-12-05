@@ -1,0 +1,4 @@
+<!-- wrong: duration: months before years -->
+<root>
+  <duration>P1M2Y</duration>
+</root>

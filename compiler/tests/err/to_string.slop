@@ -1,0 +1,19 @@
+// `${value}` calls `toString`, so a `toString` can't be written with its own `${self}`.
+type Loops = { n: int }
+fn Loops.toString(self): string {
+  return "${self}" // error: this would call itself forever
+}
+
+type LoopsToo = { n: int }
+fn LoopsToo.toString(self) {
+  return "<${self}>" // error: this would call itself forever
+}
+
+// None of these call themselves.
+type Fine = { n: int, next: Fine? }
+fn Fine.toString(self): string { return "${self.n} ${debug(self.next)}" }
+type NotTheOne = { n: int }
+fn NotTheOne.toString(self, base: int): string { return "${self}" }
+type CallsIt = { n: int }
+fn CallsIt.toString(self): string { return "${self.n}" }
+fn CallsIt.other(self): string { return "${self}" } // only a `toString` calling itself goes on forever

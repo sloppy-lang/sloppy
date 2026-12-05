@@ -1,0 +1,28 @@
+# Comes up, takes a click and some typing, and lays itself out again at each new size and on a display with twice the pixels.
+wait 2
+snapshot first
+click 75 133
+click 75 133
+wait 1
+type Sloppy
+key Shift+Left
+wait 1
+snapshot used
+click 62 178
+wait 1
+snapshot caret_moved
+resize 720 480
+wait 2
+snapshot bigger
+resize 300 200
+wait 2
+snapshot smaller
+resize 560 360
+scale 2
+wait 2
+snapshot moved_to_hidpi
+scale 1
+wait 2
+snapshot back
+close
+wait 1

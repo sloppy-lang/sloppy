@@ -1,0 +1,5 @@
+<!-- wrong: body is in a namespace, and the schema has no target namespace -->
+<note>
+  <to>someone</to>
+  <n:body xmlns:n="urn:example:notes">hello</n:body>
+</note>

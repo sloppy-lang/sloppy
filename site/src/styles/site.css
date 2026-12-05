@@ -1,0 +1,2648 @@
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/jetbrains-mono";
+@import "@fontsource-variable/fredoka";
+
+/* The goo C boards' values, from Paper. Slime is the same in both themes. */
+:root {
+  /* How far in from the window's edge the page starts: the bar's name, a page's text and the playground's list all start there. */
+  --gutter: 32px;
+  /* Where the bar's contents and a page start, so that both are centred when the window is wider than the site: never less than the gutter. */
+  --edge: max(var(--gutter), calc((100vw - 1240px) / 2));
+  /* Where a page starts: under the bar and the lowest of its slime, which is what `--reach` is, with room to spare. What stays in place
+     as a page scrolls stays there. */
+  --top: calc(64px + var(--reach, 32px) + 20px);
+  /* 0 in the light theme and 1 in the dark, for what's drawn differently in each. */
+  --dark: 0;
+
+  --slime: #a6d63a;
+  --slime-deep: #94c42b;
+  --on-slime: #1e260c;
+  --on-slime-strong: #11130d;
+  --on-slime-faint: #46591a;
+
+  --ground: #f1f2ee;
+  --ground-docs: #f1f2ee;
+  --card: #ffffff;
+  --bar: #f4f5f1;
+  --well: #e4e6de;
+  --slime-text: #4a7612;
+  --inferred: #4e7c0e;
+  --link: #3e6410;
+  --ok: #4e8a1f;
+  --border: #d3d6c8;
+  --divider: #e2e4da;
+  --text: #4a5240;
+  --muted: #56603f;
+  --faint: #8a927c;
+  --contact: #6e7560;
+  --strong: #1d2410;
+  --code: #262626;
+  --line-number: #a9b095;
+  --hint: #5f9a8f;
+  --error: #c2262d;
+  --progress: #6fa51c;
+  --scroll-thumb: #c3cca8;
+  --here-text: #1d2410;
+  --here-bar: #5f9a14;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --ground: #11130d;
+    --ground-docs: #11130d;
+    --card: #171a12;
+    --bar: #1c2017;
+    --well: #1b1f14;
+    --slime-text: #c9f06b;
+    --inferred: #b9e35a;
+    --link: #c9f06b;
+    --ok: #a6d63a;
+    --border: #34402a;
+    --divider: #2b3322;
+    --text: #b3baa3;
+    --muted: #9c9c9c;
+    --faint: #6e6e6e;
+    --contact: #7c8570;
+    --strong: #efefef;
+    --code: #d4d4d4;
+    --line-number: #4e4e4e;
+    --hint: #4f9c92;
+    --error: #ff6b70;
+    --progress: #a6d63a;
+    --scroll-thumb: #3a4a2c;
+    --here-text: #c9f06b;
+    --here-bar: #a6d63a;
+    --dark: 1;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --ground: #11130d;
+  --ground-docs: #11130d;
+  --card: #171a12;
+  --bar: #1c2017;
+  --well: #1b1f14;
+  --slime-text: #c9f06b;
+  --inferred: #b9e35a;
+  --link: #c9f06b;
+  --ok: #a6d63a;
+  --border: #34402a;
+  --divider: #2b3322;
+  --text: #b3baa3;
+  --muted: #9c9c9c;
+  --faint: #6e6e6e;
+  --contact: #7c8570;
+  --strong: #efefef;
+  --code: #d4d4d4;
+  --line-number: #4e4e4e;
+  --hint: #4f9c92;
+  --error: #ff6b70;
+  --progress: #a6d63a;
+  --scroll-thumb: #3a4a2c;
+  --here-text: #c9f06b;
+  --here-bar: #a6d63a;
+  --dark: 1;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+/* Scrollbars in the theme's colours, and thin for what scrolls inside a page. It's inherited, so this is all of them. */
+:root {
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+
+body * {
+  scrollbar-width: thin;
+}
+
+body {
+  margin: 0;
+  /* A phone's address bar comes and goes: `svh` is the screen with it showing, so nothing jumps as it does. */
+  min-height: 100vh;
+  min-height: 100svh;
+  display: flex;
+  flex-direction: column;
+  background: var(--ground);
+  color: var(--text);
+  font: 15px/23px "Geist Variable", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--link);
+}
+
+code,
+pre {
+  font-family: "JetBrains Mono Variable", ui-monospace, monospace;
+  font-variant-ligatures: none;
+}
+
+pre {
+  margin: 0;
+  font-size: 13px;
+  line-height: 21px;
+}
+
+.astro-code {
+  background: var(--card) !important;
+  overflow-x: auto;
+}
+
+.astro-code span,
+.token {
+  color: var(--shiki-light);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) :is(.astro-code span, .token) {
+    color: var(--shiki-dark);
+  }
+}
+
+:root[data-theme="dark"] :is(.astro-code span, .token) {
+  color: var(--shiki-dark);
+}
+
+.nav {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--slime);
+  color: var(--on-slime);
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  height: 64px;
+  flex-shrink: 0;
+  padding-inline: var(--edge);
+}
+
+.nav > a,
+.places > a {
+  color: inherit;
+  text-decoration: none;
+  font: 500 14px/18px "Geist Variable", sans-serif;
+}
+
+/* The site's places, which on a phone scroll sideways rather than push the search and the theme off the bar. */
+.places {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+}
+
+/* The page that's open, or the part of the site it's in. */
+.places > a {
+  padding: 6px 12px;
+  margin-inline: -12px 0;
+  border-radius: 999px;
+}
+
+/* Hover only where a pointer hovers: on a phone, a tap leaves `:hover` on until the next tap somewhere else. */
+@media (hover: hover) {
+  .places > a:hover {
+    background: var(--slime-deep);
+  }
+}
+
+/* The part that's open is dark on the slime, in its colour, in either theme. */
+.places > a[aria-current="page"] {
+  position: relative;
+  color: var(--slime);
+  font-weight: 600;
+}
+
+@media (hover: hover) {
+  .places > a[aria-current="page"]:hover {
+    background: none;
+  }
+}
+
+/* A part's name takes the room its heavier, open self does, so opening one moves none of the others. */
+.nav .label {
+  display: inline-grid;
+}
+
+.nav .label::after {
+  content: attr(data-text);
+  grid-area: 1 / 1;
+  height: 0;
+  font-weight: 600;
+  visibility: hidden;
+}
+
+.nav .pill {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: 999px;
+  background: var(--on-slime-strong);
+}
+
+.nav .spacer {
+  flex: 1;
+}
+
+.nav button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--on-slime);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .nav button:hover {
+    background: var(--slime-deep);
+  }
+}
+
+/* The theme's: a sun in the light one, and in the dark one a moon, which the sun turns into. Its rays draw in, it swells, and a bite is
+   taken out of it. */
+[data-theme-toggle] svg * {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition:
+    scale 420ms cubic-bezier(0.34, 1.4, 0.5, 1),
+    rotate 420ms cubic-bezier(0.34, 1.4, 0.5, 1),
+    translate 420ms cubic-bezier(0.3, 0.9, 0.4, 1),
+    opacity 200ms;
+}
+
+[data-theme-toggle] .core {
+  scale: calc(1 + 0.8 * var(--dark));
+}
+
+[data-theme-toggle] .rays {
+  opacity: calc(1 - var(--dark));
+  scale: calc(1 - 0.5 * var(--dark));
+  rotate: calc(var(--dark) * -60deg);
+}
+
+[data-theme-toggle] .bite {
+  translate: calc(var(--dark) * -12px) 0;
+}
+
+.nav .wordmark {
+  font: 650 23px/28px "Fredoka Variable", sans-serif;
+  letter-spacing: -0.02em;
+  color: var(--on-slime-strong);
+  margin-right: 12px;
+}
+
+/* Over what's under the nav, and never in the way of a click. It starts two pixels up, on the nav's own colour, so there's no seam. It
+   hangs from the bar wherever the page is scrolled to, and the page goes up under it. */
+.drips {
+  position: fixed;
+  top: 62px;
+  left: 0;
+  width: 100%;
+  fill: var(--slime);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Going to another part of the site, the pill behind the part that's open slides to the next one, squashed by the run, the slime pulls
+   back up into the bar and the next part's runs down out of it: each part has its own, so they're different drips. The bar's words change
+   at once, and where the bar is laid out differently, as it is over a tool, they slide to where they are there. Nothing fades, but the
+   page under the bar. To another page of the same part nothing moves: see Base.astro. A browser that can't do this just goes to the page. */
+@view-transition {
+  navigation: auto;
+}
+
+
+.nav {
+  view-transition-name: bar;
+}
+
+.nav .pill {
+  view-transition-name: pill;
+}
+
+.drips {
+  view-transition-name: slime;
+}
+
+.nav .wordmark {
+  view-transition-name: wordmark;
+}
+
+.nav .search {
+  view-transition-name: search;
+}
+
+.nav > button {
+  view-transition-name: theme;
+}
+
+/* What's in the bar, each thing by itself: the parts' names are over the pill as it passes under them. */
+.nav :is(.wordmark, .label, .search),
+.nav > button {
+  view-transition-class: inbar;
+}
+
+::view-transition-group(.inbar) {
+  z-index: 2;
+  animation-duration: 400ms;
+  animation-timing-function: cubic-bezier(0.3, 0.9, 0.4, 1);
+}
+
+::view-transition-old(.inbar),
+::view-transition-old(bar) {
+  display: none;
+}
+
+::view-transition-new(.inbar) {
+  animation: none;
+}
+
+::view-transition-new(bar) {
+  animation: none;
+}
+
+/* Both the old and the new are whole slime, so where they overlap is slime, and not the lighter of the two added up. */
+::view-transition-old(slime),
+::view-transition-new(slime) {
+  mix-blend-mode: normal;
+}
+
+::view-transition-group(slime) {
+  animation: none;
+}
+
+::view-transition-old(slime) {
+  transform-origin: top;
+  animation: slime-back 160ms cubic-bezier(0.5, 0, 0.9, 0.6) both;
+}
+
+::view-transition-new(slime) {
+  transform-origin: top;
+  animation: slime-runs 520ms cubic-bezier(0.25, 0.8, 0.3, 1) 120ms both;
+}
+
+::view-transition-group(pill) {
+  animation-duration: 400ms;
+  animation-timing-function: cubic-bezier(0.34, 1.36, 0.5, 1);
+}
+
+::view-transition-image-pair(pill) {
+  animation: pill-squash 400ms ease-in-out;
+}
+
+/* The pill is one colour, so only the new one is shown, as big as the run has it then: its picture is stretched to that, and doesn't keep
+   its own shape, which would make it taller when it widens. */
+::view-transition-old(pill),
+::view-transition-new(pill) {
+  width: 100%;
+  height: 100%;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(pill) {
+  display: none;
+}
+
+::view-transition-new(pill) {
+  animation: none;
+}
+
+/* To a page that's in none of the parts, it shrinks away where it was, and from one it swells where it'll be. */
+::view-transition-old(pill):only-child {
+  display: block;
+  animation: pill-out 180ms ease-in both;
+}
+
+::view-transition-new(pill):only-child {
+  animation: pill-in 380ms cubic-bezier(0.34, 1.5, 0.5, 1) both;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 160ms;
+}
+
+@keyframes slime-back {
+  to {
+    transform: scaleY(0);
+  }
+}
+
+@keyframes slime-runs {
+  from {
+    transform: scaleY(0);
+  }
+  65% {
+    transform: scaleY(1.08);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes pill-squash {
+  40% {
+    transform: scale(1.06, 0.72);
+  }
+}
+
+@keyframes pill-out {
+  to {
+    transform: scale(0.3, 0.1);
+    opacity: 0;
+  }
+}
+
+@keyframes pill-in {
+  from {
+    transform: scale(0.3, 0.1);
+    opacity: 0;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+
+/* The other theme is run down the page by slime: see src/theming.ts, which makes up the slime's shape and how it moves each time.
+   Behind the two pictures of the page is slime. The bar is by itself, over them, so nothing runs across its name, and nothing in it
+   is by itself as it is between pages. */
+:root.theming * {
+  view-transition-name: none !important;
+}
+
+:root.theming .nav {
+  view-transition-name: bar !important;
+}
+
+:root.theming::view-transition {
+  background: var(--slime);
+}
+
+:root.theming::view-transition-old(bar) {
+  display: none;
+}
+
+:root.theming::view-transition-new(bar),
+:root.theming::view-transition-group(bar) {
+  animation: none;
+}
+
+:root.theming::view-transition-old(root),
+:root.theming::view-transition-new(root) {
+  mix-blend-mode: normal;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @view-transition {
+    navigation: none;
+  }
+}
+
+/* Where the light catches a drop. */
+.drips .glint {
+  fill: #e6f7b0;
+  opacity: 0.85;
+}
+
+main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: calc(var(--top) - 64px) var(--edge) 28px;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1.5px solid var(--border);
+  border-radius: 24px;
+  overflow: clip;
+  background: var(--card);
+}
+
+.card header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 46px;
+  flex-shrink: 0;
+  padding: 0 12px 0 20px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--divider);
+  font: 13px/16px "Geist Variable", sans-serif;
+  color: var(--muted);
+}
+
+.card .file {
+  font-family: "JetBrains Mono Variable", monospace;
+  color: var(--strong);
+}
+
+.card .edited {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--faint);
+  margin-left: -8px;
+}
+
+.card .status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.card .status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--ok);
+}
+
+.card .status.bad i {
+  background: var(--error);
+}
+
+.card .spacer {
+  flex: 1;
+}
+
+.card button {
+  font: inherit;
+  cursor: pointer;
+  border: 0;
+}
+
+.card .quiet {
+  background: none;
+  color: var(--muted);
+  height: 30px;
+  padding-inline: 10px;
+}
+
+/* An edit the card offers to make, which the compiler then refuses. */
+.card .break {
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: 30px;
+  padding-inline: 12px;
+  border: 1.5px dashed var(--border);
+  border-radius: 15px;
+  background: none;
+  color: var(--muted);
+  font: 500 13px/16px "Geist Variable", sans-serif;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .card .break:hover {
+    border-color: var(--error);
+    color: var(--error);
+  }
+}
+
+.card .run {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  background: var(--slime);
+  color: var(--on-slime-strong);
+  font-weight: 500;
+}
+
+.card .run svg {
+  fill: currentColor;
+}
+
+.card .run:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.card .body {
+  display: flex;
+  min-height: 0;
+}
+
+.card .code {
+  flex: 1;
+  min-width: 0;
+}
+
+.card .code > pre {
+  padding: 18px 20px 20px 54px;
+}
+
+.card aside {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex-shrink: 0;
+  width: 300px;
+  padding: 18px 22px 20px;
+  background: var(--bar);
+  border-left: 1px solid var(--divider);
+}
+
+.card aside .heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font: 13px/16px "Geist Variable", sans-serif;
+}
+
+.card aside .heading b {
+  font-weight: 500;
+  color: var(--strong);
+}
+
+.card aside .heading span {
+  font: 12px/16px "JetBrains Mono Variable", monospace;
+  color: var(--faint);
+}
+
+.card aside pre {
+  color: var(--code);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.card aside pre.bad {
+  color: var(--error);
+}
+
+.cm-editor {
+  background: transparent;
+  color: var(--code);
+  font: 13px/21px "JetBrains Mono Variable", monospace;
+  font-variant-ligatures: none;
+}
+
+.cm-editor.cm-focused {
+  outline: none;
+}
+
+.cm-editor .cm-scroller {
+  font-family: inherit;
+  line-height: 21px;
+  padding: 18px 0 20px;
+}
+
+/* The numbers stay where they are while a long line is scrolled along, so they have the ground of what they're in behind them, or the
+   code would show through. */
+.cm-editor .cm-gutters {
+  background: var(--code-ground, var(--card));
+  border: 0;
+  color: var(--line-number);
+  padding-left: 8px;
+  padding-right: 10px;
+}
+
+.cm-editor .cm-content {
+  caret-color: var(--strong);
+  padding: 0 20px 0 0;
+}
+
+.cm-editor .cm-cursor {
+  border-left-color: var(--strong);
+}
+
+.cm-editor .cm-tooltip {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--strong);
+  white-space: pre-wrap;
+}
+
+.switcher {
+  display: flex;
+  align-self: start;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--well);
+  margin-bottom: 14px;
+}
+
+.switcher button {
+  height: 28px;
+  padding-inline: 12px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--muted);
+  font: 13px/16px "Geist Variable", sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.switcher button[aria-selected="true"] {
+  background: var(--slime);
+  color: var(--on-slime-strong);
+  font-weight: 500;
+}
+
+.landing {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 64px;
+}
+
+.landing .intro {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  width: 330px;
+  flex-shrink: 0;
+}
+
+.landing h1 {
+  font: 620 54px/54px "Fredoka Variable", sans-serif;
+  letter-spacing: -0.015em;
+  color: var(--slime-text);
+  margin: 0;
+}
+
+.landing p {
+  margin: 0;
+}
+
+.landing .ways {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding-top: 6px;
+}
+
+.landing .ways a {
+  font: 500 14px/18px "Geist Variable", sans-serif;
+  text-decoration: none;
+}
+
+.landing .ways a:first-child {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  padding-inline: 18px;
+  border-radius: 999px;
+  background: var(--slime);
+  color: var(--on-slime-strong);
+}
+
+.landing .example {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+
+/* A page to read: its menu on the left, the page, and on the right what it has in it, with what's on screen marked. The docs and the
+   library are both this, and the menu and that stay where they are as the page scrolls. */
+.reading {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr) 200px;
+  gap: 48px;
+  align-items: start;
+}
+
+.reading.alone {
+  grid-template-columns: minmax(0, 740px);
+  justify-content: center;
+}
+
+.reading.alone > article {
+  grid-column: 1;
+}
+
+.reading > nav,
+.reading > .toc {
+  position: sticky;
+  top: var(--top);
+  max-height: calc(100vh - var(--top) - 24px);
+  max-height: calc(100dvh - var(--top) - 24px);
+  overflow-y: auto;
+}
+
+.reading > nav {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  /* It scrolls on its own, which would cut off the ten pixels a page's pill reaches out: its box reaches out as far, and no further. */
+  margin-inline: -10px;
+  padding: 0 10px 8px;
+  font-size: 14px;
+}
+
+.reading > nav div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.reading > nav b {
+  font: 500 12px/16px "Geist Variable", sans-serif;
+  color: var(--faint);
+  margin-bottom: 2px;
+}
+
+/* A page in the menu is a row, and the open one a pill of slime, as an example in the playground's list is. Its name starts where the
+   group's does: the pill reaches ten pixels further out. */
+.reading > nav a {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  margin-inline: -10px;
+  padding: 0 10px;
+  border-radius: 999px;
+  text-decoration: none;
+  color: var(--text);
+}
+
+@media (hover: hover) {
+  .reading > nav a:hover {
+    color: var(--strong);
+  }
+}
+
+@media (hover: hover) {
+  .reading > nav a[aria-current="page"]:hover {
+    color: var(--on-slime-strong);
+  }
+}
+
+.reading > nav a[aria-current="page"] {
+  background: var(--slime);
+  color: var(--on-slime-strong);
+  font-weight: 500;
+}
+
+.library > nav div {
+  gap: 1px;
+}
+
+.library > nav a {
+  min-height: 28px;
+  font: 13px/20px "JetBrains Mono Variable", monospace;
+}
+
+.reading > article {
+  grid-column: 2;
+  grid-row: 1;
+  max-width: 740px;
+}
+
+.toc {
+  grid-column: 3;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 0 0 8px 16px;
+  /* The line down its side is drawn inside it, as what scrolls cuts off anything outside: the bar is on the line, and as wide. */
+  box-shadow: inset 2px 0 var(--divider);
+}
+
+/* On the line, beside what's on screen, from the first of it to the last: it slides and stretches as the page scrolls. */
+.toc .thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--here-bar);
+  /* It moves by `translate`, which needs no layout. Its height is laid out, as scaling it would stretch its round ends along it, and it's
+     one small box. */
+  transition:
+    translate 220ms cubic-bezier(0.3, 0.9, 0.4, 1),
+    height 220ms cubic-bezier(0.3, 0.9, 0.4, 1);
+}
+
+.toc div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.toc a {
+  font: 13px/19px "Geist Variable", sans-serif;
+  color: var(--faint);
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 160ms;
+}
+
+.toc a:not(.head) {
+  padding-left: 12px;
+}
+
+@media (hover: hover) {
+  .toc a:hover {
+    color: var(--strong);
+  }
+}
+
+.toc a[data-seen] {
+  color: var(--here-text);
+}
+
+/* A package's: its parts are headings over the names of what's in them. */
+.toc.code div {
+  gap: 2px;
+}
+
+.toc.code a.head {
+  font: 500 12px/16px "Geist Variable", sans-serif;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+
+.toc.code a:not(.head) {
+  padding-left: 0;
+  font: 12.5px/19px "JetBrains Mono Variable", monospace;
+}
+
+.toc.code a.head[data-seen] {
+  color: var(--here-text);
+}
+
+/* Narrower, there's no room on the right: the page's headings are its parts. */
+@media (max-width: 1080px) {
+  .reading {
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 40px;
+  }
+
+  .toc {
+    display: none;
+  }
+}
+
+/* On a phone the menu is above the page, a line for each group, its name and then its pages side by side. */
+@media (max-width: 900px) {
+  .reading {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+
+  .reading > nav {
+    position: static;
+    max-height: none;
+    overflow: visible;
+    gap: 6px;
+  }
+
+  .reading > nav div {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 14px;
+  }
+
+  .reading > nav b {
+    width: 84px;
+    margin: 0;
+  }
+
+  .reading > article {
+    grid-row: 2;
+    grid-column: 1;
+  }
+
+  .library .here {
+    display: none;
+  }
+}
+
+/* A page of reading is set alike whichever it is, the docs, the library or a page by itself: its title, its headings, its code,
+   pictures and tables. What's a kind's own, as the docs' way to the next page, is under `.docs` or `.library`. */
+.reading h1 {
+  font: 620 40px/44px "Fredoka Variable", sans-serif;
+  letter-spacing: -0.015em;
+  color: var(--slime-text);
+  margin: 0 0 16px;
+}
+
+.reading h2 {
+  color: var(--strong);
+  margin-top: 32px;
+}
+
+.reading article > pre {
+  border: 1.5px solid var(--border);
+  border-radius: 16px;
+  padding: 18px 20px;
+  margin: 16px 0;
+}
+
+/* Code in a line of text is set into it. */
+.reading article :not(pre) > code {
+  /* A long call has nowhere to break, and on a phone runs past its line: it breaks anywhere, and only where it has to. */
+  overflow-wrap: anywhere;
+  padding: 2px 5px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--strong) 8%, transparent);
+  font-size: 0.88em;
+  color: var(--strong);
+}
+
+@media (max-width: 900px) {
+  :root {
+    --gutter: 16px;
+  }
+
+  main {
+    padding-bottom: 24px;
+  }
+
+  .landing {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 32px;
+  }
+
+  .landing .intro {
+    width: auto;
+  }
+
+  .landing h1 {
+    font-size: 40px;
+    line-height: 42px;
+  }
+
+  .landing .example {
+    flex: none;
+  }
+
+  .card .body {
+    flex-direction: column;
+  }
+
+  .card aside {
+    width: auto;
+    border-left: 0;
+    border-top: 1px solid var(--divider);
+  }
+
+}
+
+/* What a query takes and gives, and a table's columns: a name, then for a column what SQL calls it, then the type the compiler worked out. */
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: 12.5px/20px "JetBrains Mono Variable", monospace;
+}
+
+.rows > div {
+  display: flex;
+}
+
+.rows i {
+  width: 36px;
+  flex-shrink: 0;
+  font: 12px/20px "Geist Variable", sans-serif;
+  color: var(--faint);
+}
+
+.rows span {
+  width: 84px;
+  flex-shrink: 0;
+  color: var(--code);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* A long type, as `text(10, 2) collate decimal`, takes the room it needs and goes onto another line where there's none. */
+.rows u {
+  box-sizing: border-box;
+  min-width: 80px;
+  padding-right: 8px;
+  color: var(--faint);
+  text-decoration: none;
+}
+
+.rows em {
+  color: var(--inferred);
+  font-style: normal;
+}
+
+.card a.quiet {
+  display: flex;
+  align-items: center;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.card aside {
+  gap: 0;
+  padding: 0;
+  background: none;
+}
+
+.card aside section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 22px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.card aside section.said {
+  flex: 1;
+  background: var(--bar);
+  border-bottom: 0;
+}
+
+.card aside .heading b {
+  font: 12.5px/16px "JetBrains Mono Variable", monospace;
+}
+
+.card aside .said .heading b {
+  font: 500 13px/16px "Geist Variable", sans-serif;
+}
+
+body.app {
+  /* What's on screen now, so the panel at the bottom isn't under a phone's address bar. */
+  height: 100vh;
+  height: 100dvh;
+  background: var(--card);
+}
+
+/* A tool has the whole window, and its bar starts where its own things do. */
+body.app .nav {
+  padding-inline: var(--gutter);
+}
+
+#playground {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#playground .spacer {
+  flex: 1;
+}
+
+#playground .status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-inline: 12px;
+}
+
+#playground .status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--ok);
+}
+
+#playground .status.bad i {
+  background: var(--error);
+}
+
+#playground button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+/* What's done to the program, at the end of the row its name is in. */
+#playground .tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 46px;
+  padding-right: 8px;
+  font: 13px/16px "Geist Variable", sans-serif;
+  color: var(--muted);
+}
+
+#playground .tools button {
+  height: 28px;
+  padding-inline: 10px;
+}
+
+#playground .tools .run {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: 6px;
+  padding: 0 12px 0 10px;
+  border-radius: 999px;
+  background: var(--slime);
+  color: var(--on-slime-strong);
+  font-weight: 500;
+}
+
+#playground .tools .run svg {
+  fill: currentColor;
+}
+
+#playground .tools .run:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+#playground .tools .run,
+#playground .status {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+
+
+#playground .work {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  /* Under the lowest of the bar's sagging edge. */
+  padding-top: var(--reach);
+  background: var(--ground);
+}
+
+#playground .examples {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  width: 228px;
+  flex-shrink: 0;
+  /* A name in the list starts at the gutter: the pill around it reaches ten pixels further out. */
+  padding: 16px 10px 16px calc(var(--gutter) - 10px);
+  background: var(--ground);
+  border-right: 1px solid var(--divider);
+  overflow-y: auto;
+}
+
+#playground .examples > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+#playground .examples b,
+#playground .inspector .group > b {
+  font: 500 12px/16px "Geist Variable", sans-serif;
+  color: var(--faint);
+  padding: 0 10px 6px;
+}
+
+#playground .examples button {
+  height: 30px;
+  padding-inline: 10px;
+  border-radius: 999px;
+  text-align: left;
+  font: 13px/16px "Geist Variable", sans-serif;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+#playground .examples button[aria-current] {
+  background: var(--slime);
+  color: var(--on-slime-strong);
+  font-weight: 500;
+}
+
+#playground .editing {
+  background: var(--card);
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* The row the program's name is in: the name is a tab, set in from the row's edges and with room over it, so that it's a tab of the
+   editor under it and nothing of the bar's. */
+#playground .files {
+  display: flex;
+  align-items: end;
+  height: 46px;
+  flex-shrink: 0;
+  padding-left: 12px;
+  background: var(--ground);
+  border-bottom: 1px solid var(--divider);
+}
+
+#playground .files .file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding-inline: 16px;
+  background: var(--card);
+  border: 1px solid var(--divider);
+  border-bottom: 0;
+  border-radius: 10px 10px 0 0;
+  box-shadow: var(--card) 0 1px 0;
+  font: 13px/16px "JetBrains Mono Variable", monospace;
+  color: var(--strong);
+}
+
+/* A file that isn't the one shown: its name alone, which is pressed to show it. */
+#playground .files .file.other {
+  background: none;
+  border-color: transparent;
+  box-shadow: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+#playground .files .edited {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--faint);
+}
+
+#playground .files button {
+  color: var(--muted);
+  padding: 0;
+}
+
+/* At a phone's width the row of files hasn't room for what's done to the program as well, which goes on a row of its own above it:
+   what the compiler says at its start, and the buttons at its end. */
+@media (max-width: 600px) {
+  #playground .files {
+    flex-wrap: wrap;
+    height: auto;
+  }
+
+  #playground .files > .spacer {
+    display: none;
+  }
+
+  #playground .tools {
+    order: -1;
+    width: 100%;
+    height: 44px;
+  }
+
+  #playground .tools .status {
+    margin-right: auto;
+    padding-left: 0;
+  }
+}
+
+#playground .code {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+#playground .cm-editor {
+  min-height: 100%;
+}
+
+#playground .panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 176px;
+  flex-shrink: 0;
+  background: var(--bar);
+  border-top: 1px solid var(--divider);
+}
+
+/* Its top edge is what it's pulled by: a few pixels either side of the line, which is slime while it's pointed at or held. */
+#playground .panel .grip {
+  position: absolute;
+  inset: -5px 0 auto;
+  height: 9px;
+  z-index: 1;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+#playground .panel .grip::after {
+  content: "";
+  position: absolute;
+  inset: 3px 0;
+  background: var(--slime);
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+#playground .panel .grip:is(:active, :focus-visible)::after {
+  opacity: 1;
+}
+
+@media (hover: hover) {
+  #playground .panel .grip:hover::after {
+    opacity: 1;
+  }
+}
+
+#playground .panel .grip:focus {
+  outline: none;
+}
+
+#playground .panel .tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  flex-shrink: 0;
+  padding: 0 16px 0 8px;
+}
+
+#playground .panel .tabs button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding-inline: 10px;
+  border-radius: 999px;
+  font: 12.5px/16px "Geist Variable", sans-serif;
+  color: var(--muted);
+}
+
+#playground .panel .tabs button[aria-selected="true"] {
+  background: var(--divider);
+  color: var(--strong);
+  font-weight: 500;
+}
+
+#playground .panel .tabs i {
+  font-style: normal;
+  color: var(--error);
+}
+
+#playground .panel .meta {
+  font: 12px/16px "JetBrains Mono Variable", monospace;
+  color: var(--faint);
+}
+
+#playground .panel pre {
+  flex: 1;
+  overflow: auto;
+  padding: 6px 18px 12px;
+  color: var(--code);
+  white-space: pre-wrap;
+}
+
+#playground .panel pre.bad {
+  color: var(--error);
+}
+
+#playground .inspector {
+  display: flex;
+  flex-direction: column;
+  width: 340px;
+  flex-shrink: 0;
+  background: var(--ground);
+  border-left: 1px solid var(--divider);
+  overflow-y: auto;
+}
+
+#playground .inspector .title {
+  display: flex;
+  align-items: center;
+  height: 46px;
+  flex-shrink: 0;
+  padding-inline: 16px;
+  border-bottom: 1px solid var(--divider);
+  font: 500 12.5px/16px "Geist Variable", sans-serif;
+  color: var(--strong);
+}
+
+#playground .inspector .group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 12px 8px;
+}
+
+#playground .inspector .group > b {
+  padding: 0 8px 4px;
+}
+
+#playground .inspector section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--card);
+}
+
+#playground .inspector .heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font: 12.5px/16px "JetBrains Mono Variable", monospace;
+  color: var(--strong);
+}
+
+#playground .inspector .heading span:last-child {
+  font-size: 12px;
+  color: var(--faint);
+}
+
+@media (max-width: 900px) {
+  body.app {
+    height: auto;
+  }
+
+  #playground .work {
+    flex-direction: column;
+  }
+
+  #playground .examples {
+    flex-direction: row;
+    width: auto;
+    padding: 10px 10px 10px calc(var(--gutter) - 10px);
+    border-right: 0;
+    border-bottom: 1px solid var(--divider);
+    overflow-x: auto;
+  }
+
+  #playground .examples > div {
+    flex-direction: row;
+    align-items: center;
+  }
+
+  #playground .examples b {
+    padding: 0 6px 0 10px;
+  }
+
+  #playground .code {
+    flex: none;
+  }
+
+  #playground .inspector {
+    width: auto;
+    border-left: 0;
+    border-top: 1px solid var(--divider);
+  }
+}
+
+/* The one card that can't be edited: its code is set back, as something to read, with no place for a caret. */
+.card:is(.gooey, .readonly) .code {
+  --code-ground: var(--bar);
+  background: var(--bar);
+  cursor: default;
+}
+
+.card:is(.gooey, .readonly) .code > pre {
+  padding-left: 20px;
+  background: none !important;
+}
+
+.card:is(.gooey, .readonly) .locked {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.card:is(.gooey, .readonly) .locked svg {
+  fill: currentColor;
+}
+
+.card.gooey aside {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 300px;
+  padding: 28px;
+  background: var(--card);
+}
+
+.card.gooey aside img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 10px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.18);
+}
+
+/* One frame: a long sample scrolls inside its card. */
+.landing .card :is(.code, aside) {
+  max-height: 520px;
+  overflow: auto;
+}
+
+/* What the compiler says of what's under the pointer. */
+.cm-editor .cm-tooltip.cm-tooltip-hover {
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.12);
+}
+
+.cm-editor .hover {
+  padding: 8px 12px;
+  max-width: 560px;
+  font: 12.5px/20px "JetBrains Mono Variable", monospace;
+  white-space: pre-wrap;
+}
+
+/* What its comment says, under a line, in the page's own font. */
+.cm-editor .hover p {
+  margin: 8px -12px 0;
+  padding: 8px 12px 0;
+  border-top: 1px solid var(--divider);
+  font: 13px/19px "Geist Variable", sans-serif;
+  color: var(--muted);
+}
+
+.cm-editor .hover p code {
+  font-size: 12px;
+  color: var(--strong);
+}
+
+/* Stop, in the place of Run. */
+.run > i {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+/* A run that hasn't started: the toolchain arriving, and then the program being compiled. */
+.progress {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.progress > div:first-child {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.progress b {
+  font: 500 13.5px/18px "Geist Variable", sans-serif;
+  color: var(--strong);
+}
+
+.progress span {
+  font: 12px/16px "JetBrains Mono Variable", monospace;
+  color: var(--contact);
+  white-space: nowrap;
+}
+
+.progress .bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--divider);
+  overflow: clip;
+}
+
+.progress .bar i {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--progress);
+}
+
+.progress .bar.going i {
+  width: 30%;
+  animation: going 1.1s ease-in-out infinite alternate;
+}
+
+@keyframes going {
+  from {
+    margin-left: 0;
+  }
+  to {
+    margin-left: 70%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress .bar.going i {
+    margin-left: 38%;
+    animation: none;
+  }
+}
+
+#playground .panel .progress {
+  width: 440px;
+  max-width: 100%;
+  padding: 10px 18px 12px;
+}
+
+/* A problem in the code: a dot by its line, a wavy line under the place, and over it what's wrong and what to write instead. */
+.cm-editor .cm-lintRange-error {
+  background-image: none;
+  text-decoration: underline wavy var(--error);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: none;
+}
+
+.cm-editor .cm-gutter-lint {
+  width: 12px;
+}
+
+.cm-editor .cm-lint-marker-error {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin: 8px 0 0 4px;
+  border-radius: 3px;
+  background: var(--error);
+}
+
+.cm-editor .cm-tooltip-lint {
+  border-radius: 10px;
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.12);
+  overflow: hidden;
+}
+
+.cm-editor .cm-diagnostic {
+  padding: 8px 12px;
+  border-left: 3px solid var(--error);
+  max-width: 560px;
+  font: 12.5px/20px "JetBrains Mono Variable", monospace;
+  white-space: pre-wrap;
+}
+
+.cm-editor .cm-diagnostic p {
+  margin: 0;
+  color: var(--strong);
+}
+
+.cm-editor .cm-diagnostic small {
+  display: block;
+  font-size: inherit;
+  color: var(--muted);
+}
+
+/* What's selected, in the page and in the editor: the slime, thinned, so the code's own colours still read through it in both themes. */
+::selection {
+  background: color-mix(in srgb, var(--slime) 34%, transparent);
+}
+
+.cm-editor .cm-selectionBackground,
+.cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground {
+  background: color-mix(in srgb, var(--slime) 34%, transparent);
+}
+
+.cm-editor .cm-content ::selection {
+  background: transparent;
+}
+
+/* `=>` and `==` stay two characters each. JetBrains Mono joins them through `calt`, which turning ligatures off alone leaves on. */
+code,
+pre,
+.cm-editor,
+.rows,
+.card .file,
+.card aside .heading,
+#playground .files .file,
+#playground .panel pre,
+#playground .inspector .heading {
+  font-variant-ligatures: none;
+  font-feature-settings: "calt" 0, "liga" 0;
+}
+
+/* A picture in a page of docs: an app as its tests drew it, at no more than its own size. */
+.reading article img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 16px 0;
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+}
+
+.reading h3 {
+  color: var(--strong);
+  margin: 28px 0 4px;
+}
+
+/* splat is a small box near the top of a screen that's otherwise clear, so only that part of its picture is kept. */
+.reading article img[alt^="splat"] {
+  aspect-ratio: 1440 / 440;
+  object-fit: cover;
+  object-position: top;
+}
+
+/* Under the landing page's first screen: a few more things, each a way into the playground or the docs. */
+.landing {
+  flex: none;
+  min-height: calc(100vh - 64px - var(--reach, 32px) - 110px);
+  min-height: calc(100svh - 64px - var(--reach, 32px) - 110px);
+}
+
+.more {
+  margin-top: 72px;
+}
+
+.more h2 {
+  margin: 0 0 16px;
+  font: 600 22px/28px "Fredoka Variable", sans-serif;
+  color: var(--slime-text);
+}
+
+.more a {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  text-decoration: none;
+  border: 1.5px solid var(--border);
+  border-radius: 18px;
+  overflow: clip;
+  background: var(--card);
+}
+
+@media (hover: hover) {
+  .more a:hover {
+    border-color: var(--slime);
+  }
+}
+
+.more a b {
+  padding: 12px 16px;
+  font: 500 14px/18px "Geist Variable", sans-serif;
+  color: var(--strong);
+}
+
+.also {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.also a b {
+  background: var(--bar);
+  border-bottom: 1px solid var(--divider);
+}
+
+.also pre {
+  flex: 1;
+  padding: 14px 16px 16px;
+  font-size: 12.5px;
+  line-height: 20px;
+  overflow: hidden;
+}
+
+/* A card that's there for a mistake says so: a mark beside its name, and under the code what the compiler said. */
+.also a b {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.also a b i {
+  font: 500 12px/16px "Geist Variable", sans-serif;
+  color: var(--error);
+}
+
+.also a .says {
+  margin: 0;
+  padding: 10px 16px 12px;
+  border-top: 1px solid var(--divider);
+  background: var(--bar);
+  color: var(--error);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.also a .says code {
+  font: 12.5px/18px "JetBrains Mono Variable", monospace;
+}
+
+.made {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 16px;
+}
+
+.made img {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  object-position: top left;
+  border-bottom: 1px solid var(--divider);
+}
+
+.made img[alt="splat"] {
+  object-position: top;
+  background: var(--bar);
+}
+
+main > .more:last-of-type {
+  margin-bottom: 48px;
+}
+
+/* A line too long for its card fades out at the edge, and the whole of it is a click away. */
+.also pre {
+  mask-image: linear-gradient(to right, #000 calc(100% - 48px), transparent);
+}
+
+/* The landing page, stacked: what it is across the top, in the middle, and the example under it, as wide as the site, as everything
+   below it is. */
+.landing {
+  flex-direction: column;
+  align-items: center;
+  gap: 44px;
+  min-height: 0;
+  padding-top: 28px;
+}
+
+.landing .intro {
+  width: auto;
+  max-width: 760px;
+  align-items: center;
+  text-align: center;
+  gap: 18px;
+}
+
+.landing h1 {
+  font-size: 64px;
+  line-height: 64px;
+}
+
+.landing .ways {
+  justify-content: center;
+}
+
+.landing .example,
+.more {
+  width: 100%;
+}
+
+.landing .example {
+  flex: none;
+}
+
+.landing .switcher {
+  margin-inline: auto;
+}
+
+.landing .card :is(.code, aside) {
+  max-height: 440px;
+}
+
+@media (max-width: 900px) {
+  .landing {
+    gap: 28px;
+    padding-top: 0;
+  }
+
+  .landing h1 {
+    font-size: 40px;
+    line-height: 42px;
+  }
+}
+
+.landing h1 {
+  text-wrap: balance;
+}
+
+/* What it is, said quietly: the example under it is what the page is for. */
+.landing {
+  gap: 28px;
+  padding-top: 4px;
+}
+
+.landing .intro {
+  gap: 10px;
+}
+
+.landing h1 {
+  font-size: 34px;
+  line-height: 40px;
+}
+
+.landing .ways {
+  padding-top: 8px;
+}
+
+@media (max-width: 900px) {
+  .landing h1 {
+    font-size: 28px;
+    line-height: 34px;
+  }
+}
+
+/* A sample in a page of docs is as wide as the text, so what the compiler says of it goes under its code. */
+.reading article > .card {
+  margin: 20px 0;
+}
+
+.reading article > .card .body {
+  flex-direction: column;
+}
+
+.reading article > .card aside {
+  width: auto;
+  border-left: 0;
+  border-top: 1px solid var(--divider);
+}
+
+.reading article > .card :is(.code, aside) {
+  max-height: 560px;
+  overflow: auto;
+}
+
+/* What the compiler says of a block that's there for its mistake, joined on under it. */
+.reading article > pre:has(+ pre.says) {
+  margin-bottom: 0;
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.reading article > pre.says {
+  margin-top: 0;
+  border-top: 0;
+  border-radius: 0 0 16px 16px;
+  background: var(--bar);
+  color: var(--error);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* A table wider than a phone scrolls by itself, and the page stays put. */
+.reading article table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-size: 14px;
+}
+
+.reading article :is(th, td) {
+  padding: 6px 16px 6px 0;
+  border-bottom: 1px solid var(--divider);
+  text-align: left;
+  vertical-align: top;
+}
+
+.reading article th {
+  color: var(--strong);
+  font-weight: 500;
+}
+
+/* The pages before and after this one in the menu. */
+.docs .turn {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 48px;
+  padding-top: 16px;
+  border-top: 1px solid var(--divider);
+  font-size: 14px;
+}
+
+.docs .turn a {
+  text-decoration: none;
+}
+
+.docs .turn .next {
+  margin-left: auto;
+  text-align: right;
+}
+
+.library .prose a {
+  text-decoration: none;
+}
+
+.library .prose a code {
+  color: var(--link);
+}
+
+@media (hover: hover) {
+  .library .prose a:hover code {
+    text-decoration: underline;
+  }
+}
+
+.library .prose {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.library h2 {
+  font: 600 24px/30px "Fredoka Variable", sans-serif;
+  color: var(--strong);
+  margin: 56px 0 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--divider);
+}
+
+.library .entry {
+  position: relative;
+  margin-top: 22px;
+}
+
+.library .entry h3 {
+  margin: 40px 0 12px;
+  font: 500 17px/24px "JetBrains Mono Variable", monospace;
+}
+
+.library .entry h3 a {
+  color: var(--strong);
+  text-decoration: none;
+}
+
+.library .entry pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 9px 14px;
+  border: 1px solid var(--divider);
+  border-radius: 10px;
+}
+
+/* A name in a signature is a link to what it names, and looks it only when pointed at. */
+.library .entry pre a {
+  color: inherit;
+  text-decoration: none;
+}
+
+@media (hover: hover) {
+  .library .entry pre a:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--faint);
+  }
+}
+
+/* What a parameter or a field says, in its signature, in the page's own font: beside its line, all of them in a column, and under it on a
+   phone. Its line's code is as wide as the longest of the signature's, up to a point. */
+.library .signature pre .said {
+  font: 13.5px/20px "Geist Variable", sans-serif;
+  color: var(--muted);
+  white-space: normal;
+}
+
+.library .signature pre .said code {
+  font: 12.5px/20px "JetBrains Mono Variable", monospace;
+  color: var(--strong);
+}
+
+.library .signature pre .said a {
+  text-decoration: none;
+}
+
+.library .signature pre .said a code {
+  color: var(--link);
+}
+
+/* A union's variants are one to a line, and one too long for its line goes on under its own name, not under the `|`. As a grid, each
+   line is a block, and the line breaks between them take no room. */
+.library .signature.union pre code {
+  display: grid;
+}
+
+.library .signature.union pre .line {
+  padding-left: 4ch;
+  text-indent: -4ch;
+}
+
+.library .signature.woven pre .line:has(> .said) {
+  display: inline-flex;
+  width: 100%;
+  align-items: baseline;
+}
+
+.library .signature.woven pre .line > .code:has(+ .said) {
+  flex: none;
+  width: var(--code);
+}
+
+.library .signature.woven pre .line > .said {
+  flex: 1;
+  min-width: 0;
+  padding: 0 0 8px 16px;
+}
+
+@media (max-width: 600px) {
+  .library .signature.woven pre .line:has(> .said) {
+    display: inline;
+  }
+
+  .library .signature.woven pre .line > .said {
+    display: block;
+    /* The line break after it is already a line's worth of room. */
+    margin: 1px 0 -12px 2ch;
+    padding: 0 0 0 10px;
+    border-left: 2px solid var(--divider);
+  }
+}
+
+.library .entry .lead .prose {
+  margin: 0 0 12px;
+  font-size: 16px;
+  line-height: 24px;
+  color: var(--strong);
+}
+
+.library .entry .prose {
+  margin: 6px 0 0 14px;
+}
+
+.library .member {
+  position: relative;
+  margin: 18px 0 0 14px;
+}
+
+/* Each thing's own link, to the left of it, shown when it's pointed at. */
+.library .here {
+  position: absolute;
+  left: -20px;
+  top: 0;
+  width: 16px;
+  font: 13px/21px "JetBrains Mono Variable", monospace;
+  color: var(--faint);
+  text-decoration: none;
+  text-align: right;
+  opacity: 0;
+}
+
+.library .here:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: hover) {
+  .library :is(.entry, .member):hover > .here {
+    opacity: 1;
+  }
+}
+
+/* What a link goes to is under the bar, which stays at the top, and not behind it. */
+html {
+  scroll-padding-top: var(--top);
+}
+
+/* What a link went to. */
+.library :is(.entry:not(.headed), .member):target,
+.library .entry.headed:target > h3 {
+  background: color-mix(in srgb, var(--slime) 14%, transparent);
+  box-shadow: 0 0 0 8px color-mix(in srgb, var(--slime) 14%, transparent);
+  border-radius: 2px;
+}
+
+/* The search, at the right of the bar: on its slime, and lighter when it's typed into. What it finds hangs under it, over the page. */
+.search {
+  position: relative;
+}
+
+.search button {
+  display: none;
+}
+
+/* A field of the page's own ground, set into the slime, with its magnifier in it. */
+.search input {
+  width: 240px;
+  height: 34px;
+  padding: 0 14px 0 36px;
+  border: 1.5px solid var(--slime-deep);
+  border-radius: 999px;
+  background: var(--ground);
+  color: var(--strong);
+  font: 14px/20px "Geist Variable", sans-serif;
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 0.12);
+  transition: width 200ms ease;
+}
+
+.search .glass {
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  translate: 0 -50%;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.search input::placeholder {
+  color: var(--muted);
+}
+
+.search input:focus {
+  outline: none;
+  width: 320px;
+  border-color: var(--on-slime-strong);
+}
+
+.search .found {
+  position: absolute;
+  top: calc(100% + 14px);
+  right: 0;
+  width: min(540px, calc(100vw - 2 * var(--gutter)));
+  max-height: min(520px, 72vh);
+  overflow-y: auto;
+  padding: 6px;
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 14px 36px rgb(0 0 0 / 0.16);
+  color: var(--text);
+}
+
+.search .found b {
+  display: block;
+  padding: 8px 10px 4px;
+  font: 500 12px/16px "Geist Variable", sans-serif;
+  color: var(--faint);
+}
+
+.search .found a {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  text-decoration: none;
+}
+
+.search .found a[aria-selected="true"] {
+  background: var(--well);
+}
+
+.search .found a > code {
+  font-size: 13px;
+  color: var(--strong);
+  overflow-wrap: anywhere;
+}
+
+.search .found a > strong {
+  font: 500 14px/20px "Geist Variable", sans-serif;
+  color: var(--strong);
+}
+
+.search .found a > span {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search .found span code {
+  font-size: 0.92em;
+}
+
+.search mark {
+  background: none;
+  color: var(--slime-text);
+  font-weight: 650;
+}
+
+.search .found p {
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--faint);
+  font-size: 13px;
+}
+
+/* At a phone's width the bar has a button for it, and it opens over the bar's places. */
+@media (max-width: 760px) {
+  .search button {
+    display: flex;
+    width: 34px;
+    height: 34px;
+    background: var(--ground);
+    color: var(--strong);
+    box-shadow: inset 0 0 0 1.5px var(--slime-deep);
+  }
+
+  @media (hover: hover) {
+    .search button:hover {
+      background: var(--ground);
+    }
+  }
+
+  .search input,
+  .search .glass {
+    display: none;
+  }
+
+  .search.open .glass {
+    display: block;
+  }
+
+  .search.open {
+    position: absolute;
+    /* Over the bar's places and the theme, whose `view-transition-name` makes each a layer of its own that would show through. */
+    z-index: 1;
+    inset: 0 var(--gutter);
+    display: flex;
+    align-items: center;
+    background: var(--slime);
+  }
+
+  .search.open button {
+    display: none;
+  }
+
+  .search.open input,
+  .search.open input:focus {
+    display: block;
+    width: 100%;
+  }
+
+  .search .found {
+    top: calc(100% - 6px);
+    width: 100%;
+  }
+}
+
+/* At a phone's width the bar's name, its four places, the search and the theme fit with less between them, from 390px across. On a
+   narrower phone the places scroll sideways, and the name, the search and the theme keep their size. */
+@media (max-width: 600px) {
+  .nav {
+    gap: 2px;
+  }
+
+  .nav .wordmark,
+  .nav .search,
+  .nav > button {
+    flex-shrink: 0;
+  }
+
+  .places {
+    gap: 0;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+    /* Room inside what scrolls for a focused place's ring, which would otherwise be cut off. */
+    padding: 4px 2px;
+  }
+
+  .places > a {
+    flex-shrink: 0;
+    padding-inline: 4px;
+    margin-inline: 0;
+    font-size: 13.5px;
+  }
+
+  .nav .wordmark {
+    margin-right: 2px;
+    font-size: 20px;
+  }
+
+  .nav .spacer {
+    display: none;
+  }
+
+  .nav .search {
+    margin-left: auto;
+  }
+
+  .nav .search button {
+    width: 30px;
+    height: 30px;
+  }
+
+  .nav > button {
+    width: 28px;
+  }
+}
+
+/* At a phone's width a card's bar has room for its file, what the compiler says and Run, and not for the way to the playground. With
+   an edit to offer as well, that and Run go on a second row, at its end. */
+@media (max-width: 600px) {
+  .card header a.quiet {
+    display: none;
+  }
+
+  .card header {
+    flex-wrap: wrap;
+    row-gap: 8px;
+    height: auto;
+    min-height: 46px;
+    padding-block: 8px;
+  }
+
+  .card .break {
+    margin-left: auto;
+  }
+
+  .card .status {
+    white-space: nowrap;
+  }
+}
+
+/* A test run's own words, in what it printed: which passed, which didn't, where, and the labels of what an assertion saw. */
+pre span.ok {
+  color: var(--ok);
+}
+
+pre span.bad {
+  color: var(--error);
+}
+
+pre span.dim {
+  color: var(--faint);
+}
+
+pre span.strong {
+  color: var(--strong);
+}
+
+/* What's wrong with a program, a row for each problem: its place, which is a way there, what's wrong, and under that what to write
+   instead. Code in either is set into it, as it is in a line of a page. */
+.problems {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 13.5px/20px "Geist Variable", sans-serif;
+}
+
+.problems li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 10px;
+}
+
+/* Over what a card or the playground says of its own buttons. */
+:is(#playground, .card) .problems button {
+  grid-row: span 2;
+  align-self: start;
+  min-width: 44px;
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--error) 12%, transparent);
+  color: var(--error);
+  font: 12px/20px "JetBrains Mono Variable", monospace;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  :is(#playground, .card) .problems button:hover {
+    background: color-mix(in srgb, var(--error) 22%, transparent);
+  }
+}
+
+.problems p {
+  grid-column: 2;
+  margin: 0;
+  color: var(--strong);
+  overflow-wrap: anywhere;
+}
+
+.problems p.help {
+  color: var(--muted);
+}
+
+.problems code {
+  padding: 1px 4px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--strong) 8%, transparent);
+  font-size: 12px;
+  color: var(--strong);
+}
+
+#playground .panel .problems {
+  flex: 1;
+  overflow: auto;
+  padding: 8px 18px 14px;
+}
+
+/* In a block that's there for its mistake, the place the compiler means, marked as the editor marks it. */
+.astro-code .problem {
+  text-decoration: underline wavy var(--error);
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 3px;
+  text-decoration-skip-ink: none;
+}

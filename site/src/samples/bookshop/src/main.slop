@@ -1,0 +1,17 @@
+import catalog { Book }
+import shelving/shelf as shelves
+
+fn label(book: Book): string {
+  return "${book.title}, ${book.price()}, added ${book.added}"
+}
+
+fn main() {
+  var hall = shelves.empty("hall")
+  for title in ["Emma", "Dune", "Ulysses"] {
+    if let book = catalog.find(title) {
+      print(label(book))
+      hall = hall.plus(book.title)
+    }
+  }
+  print("${hall}")
+}

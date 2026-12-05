@@ -1,0 +1,54 @@
+// What reading rows costs a program on PostgreSQL today, where every value comes as text and is decoded from it, for one column of each common type. run.sh runs it
+// beside formats_pg.c, which times the same queries' text and binary forms in C, so what's here past C's text is what Sloppy's decoding and lists cost.
+// Each line is a type, a row count, and the median and fastest of the runs in milliseconds, after one that isn't counted.
+import std/time { Now }
+import std/sql { Db, DbError }
+import std/env
+
+schema {}
+
+fn int8s(db: Db, n: int) { return db.sql { select g::int8 * 1000003 as v from generate_series(1, ${n}::int8) g } }
+fn int4s(db: Db, n: int) { return db.sql { select g::int4 as v from generate_series(1, ${n}::int8) g } }
+fn float8s(db: Db, n: int) { return db.sql { select g / 7.0::float8 as v from generate_series(1, ${n}::int8) g } }
+fn bools(db: Db, n: int) { return db.sql { select g % 2 = 0 as v from generate_series(1, ${n}::int8) g } }
+fn times(db: Db, n: int) { return db.sql { select timestamptz '2020-01-01 00:00:00+00' + g * interval '1.234567 second' as v from generate_series(1, ${n}::int8) g } }
+fn uuids(db: Db, n: int) { return db.sql { select md5(g::text)::uuid as v from generate_series(1, ${n}::int8) g } }
+fn numerics(db: Db, n: int) { return db.sql { select (g * 1.37)::numeric(12, 2) as v from generate_series(1, ${n}::int8) g } }
+fn texts(db: Db, n: int) { return db.sql { select 'item ' || g as v from generate_series(1, ${n}::int8) g } }
+fn documents(db: Db, n: int) { return db.sql { select jsonb_build_object('id', g, 'name', 'item ' || g, 'ok', g % 2 = 0) as v from generate_series(1, ${n}::int8) g } }
+
+fn timed(label: string, runs: int, n: int, work: mutable fn(): Result<int, DbError>): Result<void, DbError> {
+  let took: MutList<int> = MutList.empty()
+  for r in 0..runs + 1 {
+    let started = Now.instant()
+    let got = try work()
+    let nanos = Now.instant().since(started).totalNanos()
+    if got != n { panic("${label}: ${got} rows, not ${n}") }
+    if r > 0 { took.push(nanos) }
+  }
+  let sorted = took.freeze().sortedBy(t => t)
+  print("${label}\t${n}\t${ms(sorted[sorted.length / 2])}\t${ms(sorted[0])}")
+  return Ok()
+}
+
+fn ms(nanos: int): string {
+  let hundredths = (nanos + 5000) / 10000
+  return "${hundredths / 100}.${if hundredths % 100 < 10 { "0" } else { "" }}${hundredths % 100}"
+}
+
+fn main(args: List<string>): Result<void, DbError> {
+  let url = env.get("DATABASE_URL") ?? panic("set DATABASE_URL")
+  let runs = (args.first() ?? "7").toInt() ?? 7
+  let n = (args.get(1) ?? "100000").toInt() ?? 100000
+  let db = try Db.connect(url)
+  try timed("int8", runs, n, () => Ok((try int8s(db, n)).length))
+  try timed("int4", runs, n, () => Ok((try int4s(db, n)).length))
+  try timed("float8", runs, n, () => Ok((try float8s(db, n)).length))
+  try timed("bool", runs, n, () => Ok((try bools(db, n)).length))
+  try timed("timestamptz", runs, n, () => Ok((try times(db, n)).length))
+  try timed("uuid", runs, n, () => Ok((try uuids(db, n)).length))
+  try timed("numeric", runs, n, () => Ok((try numerics(db, n)).length))
+  try timed("short text", runs, n, () => Ok((try texts(db, n)).length))
+  try timed("jsonb", runs, n, () => Ok((try documents(db, n)).length))
+  return Ok()
+}

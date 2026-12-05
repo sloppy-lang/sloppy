@@ -1,0 +1,10 @@
+// A library's type written with no import of it: the help names the library, for the compiler's own `Decimal`, for a type that has methods declared
+// before it, for `sql`'s in a program with no `schema`, and for a name two libraries have.
+type A = { a: Decimal } // error `Decimal`: Write `import std/decimal { Decimal }`
+type B = { b: Currency } // error `Currency`: Write `import std/money { Currency }`
+type C = { c: Db } // error `Db`: It's in `sql`, which comes with a `schema`.
+type D = { d: Pool<int> } // error `Pool`: and `import std/sql { Pool }`
+type E = { e: DbError } // error `DbError`: and `import std/sql { DbError }`
+type F = { f: Problems } // error `Problems`: 2 standard libraries have one
+
+fn main() {}

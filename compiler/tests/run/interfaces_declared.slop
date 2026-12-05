@@ -1,0 +1,83 @@
+// A type is an interface only if it says so, or the interface's own package lists it. A type of one value that says so gets the interface's
+// methods it doesn't write from what it holds.
+interface Shown for int, string { fn toString(self): string }
+// A generic type alone is listed with any type arguments, and with them only as that.
+interface Empty for List { fn isEmpty(self): bool }
+interface Summed for List<int> { fn sum(self): int }
+interface Status { fn status(self): int }
+interface Plus<T> { fn plus(self, other: T): T }
+mutable interface Sink { fn write(self, line: string) }
+// An interface's value can be listed for another interface whose methods it has, which a `T` bound by that one can be given.
+interface Named for Shown { fn toString(self): string }
+
+type Cat: Shown, Status = { name: string }
+fn Cat.toString(self): string { return "cat ${self.name}" }
+fn Cat.status(self): int { return 200 }
+
+type Count: Plus<Count>, Shown = { n: int }
+fn Count.plus(self, other: Count): Count { return Count { n: self.n + other.n } }
+fn Count.toString(self): string { return "${self.n}" }
+
+// From what it holds: `toString` from the `string`, as `int` and `string` are built in and can't say they're anything.
+type Email(string): Shown
+// Its own `toString` wins over the `int`'s.
+type Cents(int): Shown
+fn Cents.toString(self): string { return "${self.value} cents" }
+// A parameter and a return of the type itself are unwrapped and wrapped: `plus` takes and gives a `Tally`.
+type Tally(Count): Plus<Tally>, Shown
+// A `T` that's bound by the interface, and a value of the interface itself.
+type Wrap<T: Shown>(T): Shown
+type Held(Shown): Shown
+// Through a `mutable interface`, to what can change.
+mutable type Lines: Sink = { var all: List<string> }
+fn Lines.write(self, line: string) { self.all = self.all.add(line) }
+type Logged(Lines): Sink
+// One that's held by another of this package's, which gets its methods first.
+type Inner(int): Shown
+type Outer(Inner): Shown
+
+fn shown<T: Shown>(x: T): string { return x.toString() }
+fn named<T: Named>(x: T): string { return x.toString() }
+
+// What a `T` turns out to be is asked: one that has the methods and doesn't say so is the rest.
+type Quiet = { n: int }
+fn Quiet.status(self): int { return self.n }
+fn statusOr<T>(x: T): int {
+  return match x {
+    s: Status => s.status()
+    _ => -1
+  }
+}
+
+fn statusOf(x: Cat | int): int {
+  return match x {
+    s: Status => s.status()
+    n: int => n
+  }
+}
+
+fn main() {
+  let things: List<Shown> = [Cat { name: "Tom" }, 5, "text", Email("a@b"), Cents(3), Wrap(Cents(4)), Held(Email("c@d")), Outer(Inner(9))]
+  print(things.map(t => t.toString()).join(", ")) // expect: cat Tom, 5, text, a@b, 3 cents, 4 cents, c@d, 9
+  print("${shown(Email("e@f"))} ${shown(7)} ${shown(Tally(Count { n: 1 }))}") // expect: e@f 7 1
+  let t = Tally(Count { n: 2 }).plus(Tally(Count { n: 3 }))
+  print("${t.value.n} ${t}") // expect: 5 5
+  let sum: Plus<Tally> = t
+  print("${sum.plus(t).value.n}") // expect: 10
+  let empties: List<Empty> = [[1], ["a"], List.empty<int>()]
+  let sums: List<Summed> = [[1, 2], [3]]
+  print("${empties.map(e => e.isEmpty())} ${sums.map(s => s.sum())}") // expect: [false, false, true] [3, 3]
+  print("${statusOf(Cat { name: "Kit" })} ${statusOf(404)}") // expect: 200 404
+  print("${statusOr(Cat { name: "Kit" })} ${statusOr(Quiet { n: 3 })} ${Quiet { n: 4 }.status()}") // expect: 200 -1 4
+  let lines = Lines { all: [] }
+  let sink: Sink = Logged(lines)
+  sink.write("one")
+  Logged(lines).write("two")
+  print("${lines.all}") // expect: ["one", "two"]
+  let boxed: Shown = Cents(8)
+  print("${named(boxed)} ${boxed}") // expect: 8 cents 8 cents
+  // What isn't an object is boxed where it becomes one, a type of one value holding one too.
+  let counts = MutList.empty<Shown>()
+  for i in 0..3 { counts.push(Inner(i)) }
+  print("${counts.freeze()}") // expect: [0, 1, 2]
+}

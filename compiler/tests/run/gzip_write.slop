@@ -1,0 +1,64 @@
+// What `gzip.Compressor` makes, read back here and by the `gzip` program, for what's easy to compress, what isn't, and how it's cut up.
+import std/gzip
+import std/process
+import std/fs
+
+fn pack(pieces: List<Bytes>): Bytes {
+  let c = gzip.compressor()
+  let parts = MutList.empty<Bytes>()
+  for piece in pieces { parts.push(c.add(piece)) }
+  parts.push(c.finish())
+  return Bytes.join(parts.freeze())
+}
+
+fn back(packed: Bytes): Bytes? {
+  return match gzip.decompress(packed, maxBytes: 100000000) {
+    Ok(out) => Some(out)
+    Err(_) => None
+  }
+}
+
+fn check(what: string, root: string, pieces: List<Bytes>): Result<void> {
+  let original = Bytes.join(pieces)
+  let packed = pack(pieces)
+  let here = back(packed) == Some(original)
+  let file = "${root}/packed.gz"
+  try fs.writeBytes(file, packed)
+  let _ = try process.run(["sh", "-c", "gzip -dc ${file} > ${root}/unpacked"])
+  let theirs = try fs.readBytes("${root}/unpacked")
+  print("${what}: here ${here}, gzip ${theirs == original}, smaller ${packed.length < original.length}")
+  return Ok()
+}
+
+fn main(): Result<void> {
+  let root = "/tmp/sloppy-gzip-write-test-${try process.text(["sh", "-c", "echo $PPID"])}"
+  try fs.mkdir(root)
+  defer { let _ = process.run(["rm", "-rf", root]) }
+  let _ = try process.run(["sh", "-c", "head -c 200000 /dev/urandom > ${root}/noise; seq 1 60000 > ${root}/numbers"])
+  let noise = try fs.readBytes("${root}/noise")
+  let numbers = try fs.readBytes("${root}/numbers")
+  let rows = Bytes("{\"id\":1,\"name\":\"somebody\",\"note\":null},".repeat(4000))
+
+  try check("rows", root, [rows])
+  try check("numbers", root, [numbers])
+  try check("a long run", root, [Bytes("a".repeat(300000))])
+  try check("rows cut up", root, [rows.slice(0, to: 7), rows.slice(7, to: 70000), rows.slice(70000)])
+
+  print("nothing: ${back(pack([]))?.length ?? -1}")
+  print("one byte: ${back(pack([Bytes("x")]))?.toTextLossy() ?? "failed"}")
+  let wild = pack([noise])
+  print("noise: back ${back(wild) == Some(noise)}, grew by at most 64: ${wild.length - noise.length <= 64}")
+
+  let cut = pack([rows])
+  print("cut short: ${back(cut.slice(0, to: cut.length - 8)).isNone()}")
+  return Ok()
+}
+
+// expect: rows: here true, gzip true, smaller true
+// expect: numbers: here true, gzip true, smaller true
+// expect: a long run: here true, gzip true, smaller true
+// expect: rows cut up: here true, gzip true, smaller true
+// expect: nothing: 0
+// expect: one byte: x
+// expect: noise: back true, grew by at most 64: true
+// expect: cut short: true

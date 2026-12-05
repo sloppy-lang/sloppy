@@ -1,0 +1,25 @@
+// A variant a template took apart and handed to an ordinary generic is that variant in what the generic calls. So a template whose
+// `match type` takes only a union is refused for each variant, where one instance of the generic for the union and its variants hid it.
+
+type Kinds =
+  | Gone { what: string }
+  | Late
+
+fn onlyUnions<E>(x: E): string {
+  return match type E { // related `match type E`: here, in `onlyUnions<Kinds.Late>` // related `match type E`: here, in `onlyUnions<Kinds.Gone>`
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = plain(held) }
+      }
+      out
+    }
+  }
+}
+
+fn plain<E>(x: E): string { return onlyUnions(x) } // error: `onlyUnions` doesn't take `Kinds.Late`, as no arm of its `match type` does // error: `onlyUnions` doesn't take `Kinds.Gone`, as no arm of its `match type` does
+
+fn main() {
+  let k: Kinds = Kinds.Late
+  print(plain(k)) // related `plain(k)`: `plain<Kinds>` is asked for here // related `plain(k)`: `plain<Kinds>` is asked for here
+}

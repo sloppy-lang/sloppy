@@ -1,0 +1,9 @@
+// A panic from something built in names the line that called it.
+fn parse(): Result<int, Error> { return Err(Error("not a number")) }
+
+fn main() {
+  print("before") // expect: before
+  print("${parse().expect("reading the count")}") // expect-stderr: trap_expect.slop:6: panic: reading the count: not a number
+  print("after")
+}
+// expect-exit: 101

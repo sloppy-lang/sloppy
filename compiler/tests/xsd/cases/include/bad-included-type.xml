@@ -1,0 +1,5 @@
+<!-- wrong: total has three decimals, and the type from types.xsd allows two -->
+<order xmlns="urn:example:inc">
+  <line sku="AB-123"><price>10.00</price></line>
+  <total>10.001</total>
+</order>

@@ -1,0 +1,31 @@
+// tests/sse/test.sh edits what this says, and watches the stream of the run that's being replaced go.
+import std/http
+import std/time { Now }
+import std/io { stdout }
+import std/tasks { Atom }
+import std/program
+
+fn millis(): int { return Now.instant().epochMillis() }
+
+fn main(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0)
+  print("port ${server.port}")
+  stdout.flush()
+  let told = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      let _ = program.waitForStop()
+      told.set(millis())
+    })
+    http.app()
+      .eventStream("/events", (req, stream) => {
+        stream.send("first run")
+        let never: Channel<int> = Channel.bounded(1)
+        let _ = never.recv()
+      })
+      .eventStream("/once", (req, stream) => stream.send("first run"))
+      .serve(server)
+  }
+  print("stopped in ${millis() - told.get()}")
+  return Ok()
+}

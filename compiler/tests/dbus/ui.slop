@@ -1,0 +1,144 @@
+// `import std/dbus` in a Gooey program: a notification daemon whose frames take the calls as they arrive, with `notify-send` on a private bus as the program
+// that sends them. A call coming in is what wakes the frame that answers it, and a press in a frame is what sends `ActionInvoked` and `NotificationClosed`.
+import std/crypto
+import std/dbus
+import std/gooey.*
+import std/process
+import std/collections { Map }
+import std/fs
+import std/env
+
+let NOTIFICATIONS = dbus.Interface {
+  name: "org.freedesktop.Notifications",
+  methods: [
+    dbus.Method { name: "Notify", takes: "susssasa{sv}i", gives: "u" },
+    dbus.Method { name: "CloseNotification", takes: "u" },
+    dbus.Method { name: "GetCapabilities", gives: "as" },
+    dbus.Method { name: "GetServerInformation", gives: "ssss" },
+  ],
+  signals: [dbus.Emits { name: "NotificationClosed", carries: "uu" }, dbus.Emits { name: "ActionInvoked", carries: "us" }],
+}
+
+type Note = { id: int, summary: string, body: string, actions: List<string> }
+
+mutable type Daemon = { served: dbus.Object, var notes: List<Note>, var next: int }
+
+fn Daemon.take(self) {
+  for call in self.served.arrived() {
+    match call.member {
+      "Notify" => {
+        let replaces = int(call.arg<u32>(1) ?? u32(0))
+        let id = if replaces > 0 { replaces } else { self.next }
+        if replaces == 0 { self.next += 1 }
+        let note = Note { id, summary: call.arg<string>(3) ?? "", body: call.arg<string>(4) ?? "", actions: call.arg<List<string>>(5) ?? [] }
+        self.notes = self.notes.filter(n => n.id != id).add(note)
+        call.reply([dbus.value(u32(id))])
+      }
+      "CloseNotification" => {
+        self.close(int(call.arg<u32>(0) ?? u32(0)), reason: 3)
+        call.reply([])
+      }
+      "GetCapabilities" => call.reply([dbus.value(["body", "actions"])])
+      "GetServerInformation" => call.reply([dbus.value("sloppy"), dbus.value("Sloppy"), dbus.value("1"), dbus.value("1.2")])
+      _ => call.fail("org.freedesktop.DBus.Error.UnknownMethod", "there's no `${call.member}`")
+    }
+  }
+}
+
+fn Daemon.close(self, id: int, reason: int) {
+  if !self.notes.any(n => n.id == id) { return }
+  self.notes = self.notes.filter(n => n.id != id)
+  self.served.emit("org.freedesktop.Notifications", "NotificationClosed", [dbus.value(u32(id)), dbus.value(u32(reason))])
+}
+
+component Popups(d: Daemon) {
+  d.take()
+  Window("notifications", width: 360, height: 300) {
+    Box(direction: .Column, gap: 8, pad: 12) {
+      for note in d.notes {
+        Text(note.summary)
+        Text(note.body)
+        for i in 0..(note.actions.length / 2) {
+          if Button(note.actions[2 * i + 1]) {
+            d.served.emit("org.freedesktop.Notifications", "ActionInvoked", [dbus.value(u32(note.id)), dbus.value(note.actions[2 * i])])
+          }
+        }
+        if Button("Dismiss ${note.id}") { d.close(note.id, reason: 2) }
+      }
+    }
+  }
+}
+
+fixture privateBus(): string {
+  let dir = "/tmp/sloppy-dbus-${crypto.randomBytes(6).toHex()}"
+  try fs.mkdir(dir)
+  defer {
+    let _ = fs.remove("${dir}/bus")
+    let _ = fs.remove(dir)
+  }
+  let conf = env.get("DBUS_TEST_CONF") ?? "tests/dbus/bus.conf"
+  let daemon = process.start(["dbus-daemon", "--config-file=${conf}", "--nofork", "--print-address", "--address=unix:path=${dir}/bus"]) else e { skip "there's no dbus-daemon to start here: ${e}" }
+  defer {
+    daemon.terminate()
+    let _ = daemon.wait()
+  }
+  provide daemon.readLine() ?? panic("dbus-daemon said nothing")
+}
+
+fn tool(name: string): bool { return process.run(["sh", "-c", "command -v \"$1\" >/dev/null", "sh", name]).ok()?.code == Some(0) }
+
+test "a Gooey notification daemon: calls wake the frames that answer them, and presses send signals" {
+  if !tool("notify-send") { skip "notify-send isn't installed" }
+  let address = try use(privateBus)
+  let bus = try dbus.connect(address)
+  let d = Daemon { served: bus.serve("/org/freedesktop/Notifications", [NOTIFICATIONS]), notes: [], next: 1 }
+  assert try bus.requestName("org.freedesktop.Notifications") == dbus.NameReply.Owner
+  let listener = try dbus.connect(address)
+  let closed = try listener.subscribe(dbus.Match { interface: Some("org.freedesktop.Notifications"), member: Some("NotificationClosed") })
+  let only = Map.empty<string, string>().put("DBUS_SESSION_BUS_ADDRESS", address)
+  let ui = UiTest.open(() => Popups(d))
+  let plain = try process.start(["notify-send", "-p", "Hello", "from outside"], env: only)
+  assert ui.shows("Hello")
+  assert ui.shows("from outside")
+  assert plain.readLine() == Some("1")
+  assert plain.wait() == 0
+  assert ui.click("Dismiss 1")
+  assert ui.gone("Hello")
+  let heard = closed.signals.recvWithin(Duration.seconds(5))
+  assert match heard { .Item(s) => s.args == [dbus.value(u32(1)), dbus.value(u32(2))], _ => false }
+  // With an action, notify-send waits for it, says which, and closes what it sent.
+  let asking = try process.start(["notify-send", "-p", "-A", "open=Open it", "Question", "open it?"], env: only)
+  assert ui.shows("Open it")
+  assert asking.readLine() == Some("2")
+  assert ui.click("Open it")
+  assert ui.gone("Question")
+  assert asking.readLine() == Some("open")
+  assert asking.wait() == 0
+  let reason = closed.signals.recvWithin(Duration.seconds(5))
+  assert match reason { .Item(s) => s.args == [dbus.value(u32(2)), dbus.value(u32(3))], _ => false }
+}
+
+mutable type Asker = { bus: dbus.Bus, var said: string }
+
+// A call made from a frame, as a quick-settings panel makes one when a button's pressed: the frame waits for the answer, and the connection's tasks run meanwhile.
+component AskView(a: Asker) {
+  Window("asker", width: 300, height: 120) {
+    Box(direction: .Column, gap: 8, pad: 12) {
+      if Button("Ask the bus") {
+        a.said = match a.bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner", args: [dbus.value("org.freedesktop.DBus")]) {
+          Ok(reply) => "owner ${reply.arg<string>(0) ?? "?"}"
+          Err(f) => "failed ${f}"
+        }
+      }
+      Text(a.said)
+    }
+  }
+}
+
+test "a call from a frame waits for its answer there" {
+  let address = try use(privateBus)
+  let a = Asker { bus: try dbus.connect(address), said: "nothing yet" }
+  let ui = UiTest.open(() => AskView(a))
+  assert ui.click("Ask the bus")
+  assert ui.shows("owner org.freedesktop.DBus")
+}

@@ -1,0 +1,29 @@
+// In a match arm, a line starting with `.` is the next arm only if a `=>` follows it, outside any bracket. Otherwise it goes on with the chain.
+type Shape =
+  | Dot
+  | Line { from: int, to: int }
+  | Many(List<int>)
+
+fn lengths(shape: Shape, rows: List<int>): List<int> {
+  return match shape {
+    .Dot => rows
+      .map(r => r + 1)
+      .filter(r => r > 1)
+    .Line {
+      from,
+      to,
+    } if to > from => rows
+      .map(r => r * (to - from))
+    .Line { from: _, to: _ }
+      | .Many(_) => rows
+      .map(r => r + 2)
+      .take(1)
+  }
+}
+
+fn main() {
+  print("${lengths(.Dot, [0, 1, 2])}") // expect: [2, 3]
+  print("${lengths(.Line { from: 1, to: 3 }, [1, 2])}") // expect: [2, 4]
+  print("${lengths(.Line { from: 3, to: 1 }, [1, 2])}") // expect: [3]
+  print("${lengths(.Many([]), [1])}") // expect: [3]
+}

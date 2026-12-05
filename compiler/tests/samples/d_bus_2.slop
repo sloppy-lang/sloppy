@@ -1,0 +1,15 @@
+import std/dbus
+import std/collections { Map }
+
+fn main(): Result<void, Error | dbus.Failure> {
+  let bus = try dbus.session()
+  let closed = try bus.subscribe(dbus.Match { interface: Some("org.freedesktop.Notifications"), member: Some("NotificationClosed") })
+  let hints = Map.empty<string, dbus.Value>().put("urgency", dbus.value(u8(1)))
+  let args = [dbus.value("build"), dbus.value(u32(0)), dbus.value(""), dbus.value("Built"), dbus.value("in 3.2 s"), dbus.value(List.empty<string>()), dbus.value(hints), dbus.value(i32(-1))]
+  let sent = try bus.call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify", args: args)
+  let id = try sent.arg<u32>(0)
+  while let signal = closed.next() {
+    if signal.arg<u32>(0) == Ok(id) { break }
+  }
+  return Ok()
+}

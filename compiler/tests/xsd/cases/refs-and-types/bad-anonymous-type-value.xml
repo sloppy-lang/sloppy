@@ -1,0 +1,12 @@
+<!-- wrong: isbn has twelve digits, and its anonymous type wants thirteen -->
+<r:library xmlns:r="urn:example:library">
+  <r:book r:lang="en" isbn="978000000000">
+    <r:title>A first book</r:title>
+    <r:author>First Author</r:author>
+    <r:author>Second Author</r:author>
+  </r:book>
+  <r:book>
+    <r:title>A second book</r:title>
+    <r:author>Third Author</r:author>
+  </r:book>
+</r:library>

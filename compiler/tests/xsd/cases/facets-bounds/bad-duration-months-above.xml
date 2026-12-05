@@ -1,0 +1,4 @@
+<!-- wrong: duration-months: 25 months -->
+<root>
+  <duration-months>P25M</duration-months>
+</root>

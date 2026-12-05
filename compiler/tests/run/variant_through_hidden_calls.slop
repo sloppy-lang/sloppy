@@ -1,0 +1,86 @@
+// A generic that shows or orders a `Box<T>` calls `Box`'s `toString` or `compare` with no call written, and one with a bound calls a method
+// its type has. Given a `Box` of a variant a template took apart, at any depth, those are made for the variant, so a printer that goes from a
+// union to what its variant holds ends.
+
+type Kinds =
+  | Gone { what: string }
+  | Late
+
+interface Labelled { fn label(self): string }
+
+type Box<T>: Ord, Labelled = { v: T }
+fn Box.toString(self): string { return said(self.v) }
+fn Box.compare(self, other: Box<T>): int { return weight(self.v) - weight(other.v) }
+fn Box.label(self): string { return labelOf(self.v) }
+
+fn said<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = "${v.name}>${shown(Box { v: held })}" }
+      }
+      out
+    }
+    _ => "leaf"
+  }
+}
+
+fn weight<E>(x: E): int {
+  return match type E {
+    union => {
+      var out = 0
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = if less(Box { v: held }, Box { v: held }) { 100 } else { 10 + sortedLength([Box { v: held }]) } }
+      }
+      out
+    }
+    _ => 1
+  }
+}
+
+// Two levels down: a list of boxes, sorted and shown by generics that never name `Box`.
+fn deep<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = "${v.name}>${shownWhole([Box { v: held }])}/${sortedItems([Box { v: held }])}" }
+      }
+      out
+    }
+    _ => "leaf"
+  }
+}
+
+fn labelOf<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = "${v.name}>${labelled(Box { v: held })}" }
+      }
+      out
+    }
+    _ => "leaf"
+  }
+}
+
+fn shown<T>(b: Box<T>): string { return "${b}" }
+fn less<T>(a: Box<T>, b: Box<T>): bool { return a < b }
+fn sortedLength<T>(xs: List<Box<T>>): int { return xs.sorted().length }
+fn shownWhole<T>(x: T): string { return passedOn(x) }
+fn passedOn<T>(x: T): string { return "${x}" }
+fn sortedItems<T: Ord>(xs: List<T>): int { return xs.sorted().length }
+fn labelled<T: Labelled>(x: T): string { return x.label() }
+
+fn main() {
+  let k: Kinds = Kinds.Late
+  print(shown(Box { v: k })) // expect: Late>leaf
+  print("${less(Box { v: k }, Box { v: k })}") // expect: false
+  print("${sortedLength([Box { v: k }, Box { v: k }])}") // expect: 2
+  print("${weight(k)}") // expect: 11
+  print(deep(k)) // expect: Late>[leaf]/1
+  print(shownWhole([Box { v: k }])) // expect: [Late>leaf]
+  print(labelled(Box { v: k })) // expect: Late>leaf
+}

@@ -1,0 +1,2 @@
+<!-- wrong: four groups before c, and at most three are allowed -->
+<led><a/><a/><a/><a/><c/></led>

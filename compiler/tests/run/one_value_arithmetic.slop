@@ -1,0 +1,30 @@
+import std/tasks { catchPanic }
+
+// A type of one value that says it's `Arithmetic` gets the arithmetic and order of what it holds, stays itself through them, and keeps its rule.
+type Quantity(int): Arithmetic where self > 0
+type Weight(float): Arithmetic
+type Cents(i32): Arithmetic
+
+fn scaled(q: Quantity, by: int): Quantity { return q * by }
+
+// A negative float is still written where it's used, so it can be part of a constant's data.
+let BELOW = (-1.5, Some(-2.0))
+
+fn main() {
+  let a = Quantity(3)
+  let b = Quantity(4)
+  print("${(a + b).value} ${(b - a).value} ${(a * b).value} ${(b / a).value} ${(b % a).value}") // expect: 7 1 12 1 1
+  print("${(a * 2).value} ${(2 * a).value} ${(b / 2).value} ${scaled(a, 5).value}") // expect: 6 6 2 15
+  print("${a < b} ${a >= b} ${[b, a, Quantity(9)].sorted().map(q => q.value)}") // expect: true false [3, 4, 9]
+  let w = Weight(1.5)
+  print("${(w * 2).value} ${(w / 4.0).value} ${(-w).value} ${(w + Weight(0.25)).value} ${w > Weight(1.0)}") // expect: 3.0 0.375 -1.5 1.75 true
+  var total = Quantity(1)
+  total += a
+  total *= 2
+  print("${total.value} ${[a, b].sum().value} ${([a, b].max() ?? a).value}") // expect: 8 7 4
+  let c = Cents(100) * 3
+  print("${c.value} ${(c - Cents(1)).value}") // expect: 300 299
+  let broken = catchPanic(() => (a - a).value)
+  print("${broken.isErr()}") // expect: true
+  print("${BELOW[0]} ${BELOW[1] ?? 0.0}") // expect: -1.5 -2.0
+}

@@ -1,0 +1,25 @@
+type Line = { sku: string, qty: int, cents: int }
+
+fn units(counts: List<int>): int {
+  var total = 0
+  for n in counts {
+    total = total +% n
+  }
+  return total
+}
+
+fn revenue(lines: List<Line>): int {
+  var total = 0
+  for line in lines {
+    total += line.cents
+  }
+  return total
+}
+
+fn main(args: List<string>) {
+  var lines: List<Line> = []
+  for i in 0..args.length + 1000 {
+    lines = lines.add(Line { sku: "apple", qty: i % 5, cents: i })
+  }
+  print("${units(lines.map(l => l.qty))} ${revenue(lines)}")
+}

@@ -1,0 +1,19 @@
+import std/test { any, Choices }
+import std/json
+
+type Quantity(int) where self >= 1 && self <= 999
+type Line = { sku: string, quantity: Quantity }
+type Email(string) where self.contains("@")
+type Order = { lines: List<Line>, contact: Email, note: string? }
+
+// Retrying rarely finds an `@`, so this says how one is made, and it's used wherever an `Email` is.
+test fn Email.any(c: Choices): Email {
+  return Email("${c.choice(["ada", "bo"]) ?? "x"}${c.number(1..=99)}@example.com").expect("it has an @")
+}
+
+sim test "an order survives JSON" {
+  let order = any<Order>()
+  assert json.decode<Order>(json.encode(order)) == Ok(order)
+}
+
+fn main() {}

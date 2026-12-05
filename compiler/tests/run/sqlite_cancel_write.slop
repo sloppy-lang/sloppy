@@ -1,0 +1,40 @@
+import std/sql { DbError, Db }
+import std/tasks { Atom }
+import std/fs
+
+// A write on a file waits on the blocking pool, and a task cancelled while it does has nowhere to give its rows: they mustn't leak. What a queue worker's
+// housekeeping does when `run` ends. Under ASan with leak checks, the leak is the failure.
+schema sqlite {
+  create table beats (id integer primary key, at integer not null) strict;
+}
+
+// The writer is always in the middle of a statement, so leaving the scope early cancels it there.
+fn round(path: string, at: int): int {
+  let writes = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      let own = Db.open(path).expect("its own connection")
+      while true {
+        let _ = own.sql { update beats set at = ${at} where id = 1 }
+        writes.update(n => n + 1)
+      }
+    })
+    while writes.get() < 3 { sleep(Duration.millis(1)) }
+    return writes.get()
+  }
+}
+
+fn main(): Result<void, DbError | Error> {
+  try fs.mkdir("build/sqlite_cancel_write")
+  let path = "build/sqlite_cancel_write/beats.db"
+  if fs.exists(path) { try fs.remove(path) }
+  let db = try Db.open(path)
+  try db.migrate()
+  try db.sql { insert into beats (at) values (0) }
+  var rounds = 0
+  for at in 0..40 {
+    if round(path, at) >= 3 { rounds += 1 }
+  }
+  print("${rounds}") // expect: 40
+  return Ok()
+}

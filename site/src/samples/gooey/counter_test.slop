@@ -1,0 +1,11 @@
+// This draws the picture shown beside the code on the site, with no display. It has to keep looking the same.
+import std/gooey.*
+
+test "the counter, clicked twice" {
+  let c = Counter { count: 0 }
+  let ui = UiTest.open(() => CounterView(c))
+  assert ui.click("Add one")
+  assert ui.click("Add one")
+  assert ui.shows("Clicked 2 times")
+  assert ui.looksLike("counter.png")
+}

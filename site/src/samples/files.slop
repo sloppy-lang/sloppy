@@ -1,0 +1,18 @@
+import std/paths
+import std/fs
+
+fn main(): Result<void> {
+  let dir = try fs.createTempDir(prefix: "notes.")
+  defer { let _ = fs.removeTree(dir) }
+  try fs.mkdir(paths.join(dir, "2026/march"))
+  try fs.writeText(paths.join(dir, "todo.txt"), "milk")
+  try fs.writeText(paths.join(dir, "2026/march/taxes.txt"), "filed")
+  try fs.writeText(paths.join(dir, "2026/plan.md"), "# Plan")
+
+  for found in try fs.glob(paths.join(dir, "**/*.txt")) {
+    print("${paths.relative(dir, found) ?? found}: ${try fs.readText(found)}")
+  }
+  let notes = try fs.glob(paths.join(dir, "2026/*.{md,txt}"))
+  print("${notes.map(p => paths.base(p))}")
+  return Ok()
+}

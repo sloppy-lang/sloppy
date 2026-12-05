@@ -1,0 +1,18 @@
+import std/sql { Db }
+
+fn second(db: Db, id: int) {
+  return db.sql {
+    select name
+    from nothing_here -- // error: nothing_here
+    where id = ${id}
+  }
+}
+
+fn third(db: Db, id: int) {
+  let a = db.sql { select * from gone } // error: there's no table named `gone`
+  let b = db.sql { select g.a, g.b from gone g where g.c = ${id} } // error: there's no table named `gone`
+  let c = db.sql { update gone set a = 1 where b = ${id} } // error: there's no table named `gone`
+  let d = db.sql { delete from gone where b = ${id} returning a } // error: there's no table named `gone`
+  let e = db.sql { insert into gone (a) values (${id}) returning a } // error: there's no table named `gone`
+  let f = db.sql { select 1 from users u join gone g on g.id = u.id } // error: there's no table named `gone`
+}

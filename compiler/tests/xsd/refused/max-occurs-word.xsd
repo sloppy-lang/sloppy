@@ -1,0 +1,10 @@
+<!-- Refused: maxOccurs="many" is neither a count nor "unbounded". -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" type="xs:string" maxOccurs="many"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

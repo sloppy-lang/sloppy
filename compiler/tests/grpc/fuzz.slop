@@ -1,0 +1,101 @@
+// Fuzzes the decoders `grpc.client` writes: messages with a field of every shape are taken apart a byte at a time — bytes changed,
+// dropped, added, or the message started part way — and each mess is decoded by every decoder, which must give an answer or an error,
+// never a panic or a hang, under the sanitizers. The first argument says how many rounds, and the seed comes after it.
+import std/grpc
+import std/time
+import std/collections { Map }
+import std/tasks { catchPanic }
+
+pub let billing = grpc.client("cases/billing.proto")
+pub let words = grpc.client("cases/keywords.proto")
+pub let shapes = grpc.client("cases/shapes.proto")
+
+// A number that changes, from the seed, as SplitMix64 mixes.
+fn draw(seed: int): int {
+  var z = seed +% -7046029254386353131
+  z = (z ^ ((z >> 30) & 17179869183)) *% -4658895280553007687
+  z = (z ^ ((z >> 27) & 137438953471)) *% -7723572293110705685
+  return z ^ ((z >> 31) & 8589934591)
+}
+
+// A copy of `raw`, changed one way: a byte changed, one dropped, a few added at the end, or the start cut off.
+fn mutate(raw: Bytes, seed: int): Bytes {
+  let way = (seed >> 4) & 3
+  let at = if raw.length > 0 { ((seed >> 8) & 2147483647) % raw.length } else { 0 }
+  let byte = (seed >> 40) & 255
+  let out = MutBytes.empty()
+  for i in 0..raw.length {
+    if way == 0 && i == at {
+      out.push(byte)
+    } else if way != 1 || i != at {
+      out.push(raw.at(i))
+    }
+  }
+  if way == 2 {
+    for i in 0..((seed >> 50) & 7) { out.push((byte + i * 37) & 255) }
+  }
+  let changed = out.freeze()
+  return if way == 3 { changed.slice(at) } else { changed }
+}
+
+// What decoding one mess gave: 0 a message, 1 an error, 2 a panic, which there must never be.
+fn attempt<T>(read: fn(Bytes): Result<T, grpc.BadMessage>, mess: Bytes): int {
+  return match catchPanic(() => read(mess)) {
+    Err(_) => 2
+    Ok(Ok(_)) => 0
+    Ok(Err(_)) => 1
+  }
+}
+
+fn main(args: List<string>): Result<void> {
+  let rounds = args.get(0)?.toInt() ?? 1000
+  var seed = args.get(1)?.toInt() ?? 1
+  let when = time.Instant.fromEpochSeconds(1700000000).add(Duration.nanos(5))
+  let samples = [
+    billing.Invoice {
+      id: 7,
+      who: "Ada",
+      lines: [billing.Line { description: "rope", cents: 125, discount: -7, quantities: [1, 2] }],
+      createdAt: Some(when),
+      totals: Map.empty<string, int>().put("net", 500),
+      note: Some("thank you"),
+      grace: Some(Duration.millis(1500)),
+      kind: billing.Kind.Unrecognized(99),
+      payment: Some(billing.InvoicePayment.Iban("GB29")),
+    }.encode(),
+    words.Everything { function: 1, kind: 2, ifTrue: 25, matcher: 12 }.encode(),
+    shapes.Scalars { aDouble: 1.5, aFloat: 2.5, aInt32: -1, aUint64: 9, aSint64: -9, aFixed32: 3, aFixed64: 4, aSfixed32: -5, aSfixed64: -6, aBool: true, aString: "s", aBytes: Bytes("b"), colour: shapes.Colour.GREEN }.encode(),
+    shapes.Repeateds { aInt32: [1, -1, 300], aDouble: [1.0], aFloat: [2.0], aFixed64: [9], aString: ["x"], unpacked: [1, 2], instants: [when], spans: [Duration.seconds(-2)], flags: [true] }.encode(),
+    shapes.WellKnown { instant: Some(when), span: Some(Duration.millis(-1)), aInt32: Some(0), aString: Some("w"), aUint64: Some(5) }.encode(),
+    shapes.Maps { names: Map.empty<string, string>().put("a", "b"), colours: Map.empty<int, shapes.Colour>().put(1, shapes.Colour.RED), nested: Map.empty<string, shapes.Scalars>().put("n", shapes.Scalars { aInt64: 3 }) }.encode(),
+    shapes.Pick { choice: Some(shapes.PickChoice.Instant(when)) }.encode(),
+    shapes.Tree { label: "r", children: [shapes.Tree { label: "c", parent: Some(shapes.Tree {}) }], named: Map.empty<string, shapes.Tree>().put("k", shapes.Tree {}) }.encode(),
+  ]
+  var read = 0
+  var refused = 0
+  var panicked = 0
+  for _ in 0..rounds {
+    seed = draw(seed)
+    let mess = mutate(samples[((seed >> 20) & 2147483647) % samples.length], seed)
+    for gave in [
+      attempt(billing.Invoice.decode, mess),
+      attempt(words.Everything.decode, mess),
+      attempt(shapes.Scalars.decode, mess),
+      attempt(shapes.Optionals.decode, mess),
+      attempt(shapes.Repeateds.decode, mess),
+      attempt(shapes.WellKnown.decode, mess),
+      attempt(shapes.Maps.decode, mess),
+      attempt(shapes.Pick.decode, mess),
+      attempt(shapes.Tree.decode, mess),
+    ] {
+      match gave {
+        0 => read += 1
+        1 => refused += 1
+        _ => panicked += 1
+      }
+    }
+  }
+  print("fuzzed ${rounds} messes with 9 decoders: ${read} read as messages, ${refused} refused, ${panicked} panicked")
+  assert panicked == 0
+  return Ok()
+}

@@ -1,0 +1,11 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="size">
+    <xs:complexType>
+      <xs:all minOccurs="0">
+        <xs:element name="width" type="xs:int"/>
+        <xs:element name="height" type="xs:int"/>
+      </xs:all>
+      <xs:attribute name="unit" type="xs:token"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

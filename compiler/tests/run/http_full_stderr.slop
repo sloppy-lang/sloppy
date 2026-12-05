@@ -1,0 +1,44 @@
+// Nobody is reading stderr, and panics have something to say. A server has to carry on, without the message if need be.
+import std/http
+import std/tasks { catchPanic }
+link "support/http_client.c"
+link "support/stress.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+extern "support/stress.h" {
+  fn stress_die_after(seconds: int)
+  fn stress_stderr_to_full_pipe()
+  fn stress_restore_stderr()
+}
+
+fn firstLine(text: string): string { return (text.lines().first() ?? "").trim() }
+
+fn main(): Result<void> {
+  stress_die_after(20) // what this guards against is a hang
+  let app = http.app()
+    .get("/crash", req => { panic("a handler's panic") })
+    .get("/", req => "hello")
+  let server = try http.bind("127.0.0.1", 0)
+  stress_stderr_to_full_pipe()
+  scope s {
+    s.spawn(() => app.serve(server))
+    var errors = 0
+    for _ in 0..50 {
+      if firstLine(client_exchange(server.port, "GET /crash HTTP/1.1\r\nHost: a\r\n\r\n")) == "HTTP/1.1 500 Internal Server Error" { errors += 1 }
+    }
+    print("${errors} panics answered") // expect: 50 panics answered
+    print(firstLine(client_exchange(server.port, "GET / HTTP/1.1\r\nHost: a\r\n\r\n"))) // expect: HTTP/1.1 200 OK
+    server.stop()
+  }
+  stress_restore_stderr()
+
+  // A message longer than can be written in one go gets cut short there, but is whole for whoever catches it.
+  let long = catchPanic(() => { panic("x".repeat(10000)) })
+  match long {
+    Ok(_) => print("no panic")
+    Err(e) => print("${e.message().length}") // expect: 10000
+  }
+  return Ok()
+}

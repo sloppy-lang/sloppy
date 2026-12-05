@@ -1,0 +1,5 @@
+<!-- wrong: xml:lang on the second p is "norsk bokmal", which is not a language -->
+<text xml:lang="en">
+  <p>Hello</p>
+  <p xml:lang="norsk bokmal">Hei</p>
+</text>

@@ -1,0 +1,4 @@
+<!-- wrong: bytes: only the first byte of 0AFF -->
+<root xmlns:x="urn:example:a">
+  <bytes>0A</bytes>
+</root>

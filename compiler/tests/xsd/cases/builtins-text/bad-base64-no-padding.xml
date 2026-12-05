@@ -1,0 +1,4 @@
+<!-- wrong: base64: two characters and no padding -->
+<root xmlns:p="urn:example:p">
+  <base64>QQ</base64>
+</root>

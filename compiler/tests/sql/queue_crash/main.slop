@@ -1,0 +1,210 @@
+// Real processes on PostgreSQL: workers killed in the middle of a job, several starting at once on a database with no queue yet, and two competing for work.
+import std/queue
+import std/resilience
+import std/time { Duration }
+import std/sql { Db, DbError, UniqueViolation }
+import std/env
+import std/io { stdout }
+
+link "h.c"
+extern "h.h" {
+  fn queue_test_fork(): int
+  fn queue_test_wait(pid: int): int
+  fn queue_test_die()
+}
+
+schema {
+  create table qc_runs (job bigint primary key, worker bigint not null);
+  create table qc_gate (id bigint primary key);
+}
+
+let DIES_ONCE: queue.Kind<string> = queue.Kind { name: "dies once" }
+let ALWAYS_DIES: queue.Kind<string> = queue.Kind { name: "always dies" }
+let COMPETED: queue.Kind<int> = queue.Kind { name: "competed" }
+let SLOWLY: queue.Kind<int> = queue.Kind { name: "slowly" }
+
+let T0 = 1000000000
+
+fn url(): string { return env.get("DATABASE_URL") ?? panic("DATABASE_URL isn't set") }
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists queue_step }
+  try db.sql { drop table if exists queue_job }
+  try db.sql { drop table if exists queue_recurring }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.sql { drop table if exists qc_runs }
+  try db.sql { drop table if exists qc_gate }
+  try db.sql { create table qc_runs (job bigint primary key, worker bigint not null) }
+  try db.sql { create table qc_gate (id bigint primary key) }
+  return Ok()
+}
+
+fn recordRun(db: Db, job: queue.Job, worker: int): Result<void, UniqueViolation | DbError> {
+  try db.sql { insert into qc_runs (job, worker) values (${job.id}, ${worker}) }
+  return Ok()
+}
+
+fn runsOf(db: Db, job: int): Result<int, DbError> {
+  return db.sql { select count(*) as n from qc_runs where job = ${job} }
+}
+
+fn dies(db: Db, job: queue.Job, how: string): Result<void, UniqueViolation | DbError> {
+  try recordRun(db, job, 0)
+  // Its write is in the transaction that's about to be lost with it.
+  if how == "always" || job.attempt == 0 { queue_test_die() }
+  return Ok()
+}
+
+fn compete(db: Db, job: queue.Job, worker: int): Result<void, UniqueViolation | DbError> {
+  return recordRun(db, job, worker)
+}
+
+fn slowly(db: Db, job: queue.Job, worker: int): Result<void, UniqueViolation | DbError> {
+  try recordRun(db, job, worker)
+  sleep(Duration.millis(20))
+  return Ok()
+}
+
+fn crashes(): queue.Worker {
+  return queue.worker(() => Db.connect(url()), lease: Duration.minutes(5)).handle(DIES_ONCE, dies, crash: steady()).handle(ALWAYS_DIES, dies, crash: steady())
+}
+
+fn state(db: Db, id: int): Result<string, DbError> {
+  let entry = try queue.find(db, id) else { return Ok("missing") }
+  return Ok("${entry.state} attempt ${entry.attempt} claim ${entry.claim} at +${entry.runAt.epochMillis() - T0}")
+}
+
+fn runInChild(now: int): int {
+  stdout.flush()
+  let pid = queue_test_fork()
+  if pid != 0 { return pid }
+  let db = Db.connect(url()).expect("the child's connection")
+  let _ = crashes().runDue(db, now: time.Instant.fromEpochMillis(now)).expect("running in the child")
+  exit(0)
+}
+
+// The first run of a queue, from everywhere at once.
+fn installing(): Result<void, DbError> {
+  let children: MutList<int> = MutList.empty()
+  for _ in 0..4 {
+    stdout.flush()
+    let pid = queue_test_fork()
+    if pid == 0 {
+      let db = Db.connect(url()).expect("the child's connection")
+      queue.install(db).expect("installing")
+      exit(0)
+    }
+    children.push(pid)
+  }
+  var clean = 0
+  for pid in children.freeze() {
+    if queue_test_wait(pid) == 0 { clean += 1 }
+  }
+  print("${clean}") // expect: 4
+  return Ok()
+}
+
+fn crashAndRecover(): Result<void, DbError> {
+  let db = try Db.connect(url())
+  let id = try queue.enqueue(db, DIES_ONCE, "once", now: time.Instant.fromEpochMillis(T0)) ?? -1
+  print("${queue_test_wait(runInChild(T0))}") // expect: 137
+
+  // It's still its worker's, with its write gone along with its connection.
+  print(try state(db, id)) // expect: running attempt 0 claim 1 at +0
+  print("${try runsOf(db, id)}") // expect: 0
+
+  // Nobody can tell a dead worker from a slow one until its lease is up.
+  let w = crashes()
+  print("${try w.recover(db, now: time.Instant.fromEpochMillis(T0 + 300000))}") // expect: 0
+  print("${try w.recover(db, now: time.Instant.fromEpochMillis(T0 + 300001))}") // expect: 1
+  print(try state(db, id)) // expect: pending attempt 1 claim 1 at +330001
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 330000))}") // expect: 0
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 330001))}") // expect: 1
+  print(try state(db, id)) // expect: done attempt 1 claim 2 at +330001
+  print("${try runsOf(db, id)}") // expect: 1
+  return Ok()
+}
+
+fn killsEveryone(): Result<void, DbError> {
+  let db = try Db.connect(url())
+  let id = try queue.enqueue(db, ALWAYS_DIES, "always", now: time.Instant.fromEpochMillis(T0)) ?? -1
+  var now = T0
+  var seen = 0
+  var left = "running"
+  while left == "running" || left == "pending" {
+    let status = queue_test_wait(runInChild(now))
+    if status != 137 { panic("a child ended with ${status}") }
+    seen += 1
+    now += 300001
+    let _ = try crashes().recover(db, now: time.Instant.fromEpochMillis(now))
+    let entry = try queue.find(db, id) ?? panic("gone")
+    left = entry.state
+    now = entry.runAt.epochMillis()
+  }
+  let entry = try queue.find(db, id) ?? panic("gone")
+  print("${seen} ${entry.state} ${entry.attempt} ${entry.claim}") // expect: 6 dead 6 6
+  print("${try runsOf(db, id)}") // expect: 0
+  return Ok()
+}
+
+fn competitor(worker: int): int {
+  stdout.flush()
+  let pid = queue_test_fork()
+  if pid != 0 { return pid }
+  let db = Db.connect(url()).expect("the child's connection")
+  while gateCount(db).expect("looking at the gate") == 0 { sleep(Duration.millis(1)) }
+  let w = queue.worker(() => Db.connect(url()))
+    .handle(COMPETED, (d, j, _) => compete(d, j, worker))
+    .handle(SLOWLY, (d, j, _) => slowly(d, j, worker))
+  let _ = w.runDue(db, now: time.Instant.fromEpochMillis(T0)).expect("competing")
+  exit(0)
+}
+
+fn gateCount(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from qc_gate }
+}
+
+// Exactly once each, or the primary key says so. A job takes a moment, inside its transaction, and neither has to wait for the other.
+fn competing(kind: queue.Kind<int>, jobs: int): Result<string, UniqueViolation | DbError> {
+  let db = try Db.connect(url())
+  try db.sql { delete from qc_runs }
+  try db.sql { delete from qc_gate }
+  let ids: MutList<int> = MutList.empty()
+  for n in 0..jobs { ids.push(try queue.enqueue(db, kind, n, now: time.Instant.fromEpochMillis(T0)) ?? -1) }
+
+  let one = competitor(1)
+  let two = competitor(2)
+  try db.sql { insert into qc_gate (id) values (1) }
+  let first = queue_test_wait(one)
+  let second = queue_test_wait(two)
+
+  var once = 0
+  for id in ids.freeze() {
+    let entry = try queue.find(db, id) ?? panic("gone")
+    if entry.state == "done" && entry.attempt == 0 && entry.claim == 1 && try runsOf(db, id) == 1 { once += 1 }
+  }
+  let workers = try workersSeen(db)
+  print("${first} ${second} ${once == jobs}")
+  return Ok("${workers}")
+}
+
+fn workersSeen(db: Db): Result<int, DbError> {
+  return db.sql { select count(distinct worker) as n from qc_runs }
+}
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.connect(url())
+  try reset(db)
+  db.close()
+  try installing()
+  try crashAndRecover()
+  try killsEveryone()
+  let _ = try competing(COMPETED, 200) // expect: 0 0 true
+  print(try competing(SLOWLY, 30)) // expect: 0 0 true
+  // expect: 2
+  print("done") // expect: done
+  return Ok()
+}
+
+// The default policy without its jitter, so what's checked here happens at times that can be written down.
+fn steady(): resilience.RetryPolicy { return resilience.backoff(Duration.seconds(30), retries: 5, jitter: .Exact) }

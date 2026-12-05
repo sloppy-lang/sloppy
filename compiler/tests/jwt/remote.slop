@@ -1,0 +1,249 @@
+// `jwt.remoteKeys` against a JWKS endpoint in this same program, on loopback, so that a test can say what it answers, count what it's asked, and see what's left at the end.
+import std/fetch
+import std/http
+import std/jwt
+import std/resilience { withTimeout }
+import std/time { Duration, Now }
+import std/tasks { Atom }
+import std/fs
+
+link "sign.c"
+link "pkg:libcrypto"
+extern "sign.h" {
+  fn jwt_test_sign(alg: string, pem: string, input: string): string
+}
+
+type Claims: Marshal = { sub: string }
+
+let ISSUER = "https://issuer.example"
+let AUDIENCE = "this-client"
+let RSA = "tests/jwt/keys/rsa.pem"
+let ROTATED = "tests/jwt/keys/rotated.pem"
+let UNKNOWN = "no key for this token: it isn't one of the issuer's keys"
+
+fn check(good: bool, what: string) {
+  if good {
+    print("ok jwt: ${what}")
+  } else {
+    // A panic, where `exit` would leave at once: it unwinds, so the server stops, its connections are cancelled and what they hold is released. After an `exit`,
+    // the leak check would report everything a request still in hand holds, at such length that it hid this line.
+    panic("FAILED jwt: ${what}")
+  }
+}
+
+// What the endpoint does next, and what it's been asked.
+type Endpoint = { answer: Atom<string>, status: Atom<int>, delayMs: Atom<int>, asked: Atom<int> }
+
+fn Endpoint.respond(self): http.Response {
+  self.asked.update(n => n + 1)
+  let delay = self.delayMs.get()
+  if delay > 0 { sleep(Duration.millis(delay)) }
+  return http.status(http.Status.fromCode(self.status.get()) ?? .InternalServerError, self.answer.get())
+}
+
+fn token(kid: string, pem: string = RSA): string {
+  let now = Now.instant().epochSeconds()
+  let input = "${"{\"alg\":\"RS256\",\"kid\":\"${kid}\"}".toBytes().toBase64(url: true, padding: false)}.${"{\"sub\":\"ada\",\"iss\":\"${ISSUER}\",\"aud\":\"${AUDIENCE}\",\"exp\":${now + 3600}.5}".toBytes().toBase64(url: true, padding: false)}"
+  return "${input}.${jwt_test_sign("RS256", pem, input)}"
+}
+
+fn said(keys: jwt.Keys, token: string): string {
+  return match keys.verify<Claims>(token, issuer: ISSUER, audience: AUDIENCE) {
+    Ok(claims) => "ok ${claims.sub}"
+    Err(why) => "${why}"
+  }
+}
+
+fn mustFail(what: string, client: fetch.Client, url: string, says: string) {
+  match jwt.remoteKeys(client, url) {
+    Ok(_) => check(good: false, what: "${what}: it was taken")
+    Err(why) => check("${why}".contains(says), "${what}: `${why}`")
+  }
+}
+
+fn refusedPlainly(client: fetch.Client, endpoint: Endpoint) {
+  let says = "has to be `https://`"
+  let before = endpoint.asked.get()
+  mustFail("plain http elsewhere", client, "http://example.invalid/keys", says)
+  mustFail("plain http by name, even this machine's", client, "http://localhost:1/keys", says)
+  mustFail("plain http to what only starts like loopback", client, "http://127.0.0.1.example.invalid/keys", says)
+  mustFail("plain http with loopback as a user", client, "http://127.0.0.1@example.invalid/keys", says)
+  mustFail("plain http to another of loopback's addresses, which `hasTls` wouldn't take either", client, "http://127.0.0.2:1/keys", says)
+  mustFail("another scheme", client, "ftp://127.0.0.1:1/keys", says)
+  mustFail("no scheme", client, "127.0.0.1:1/keys", says)
+  mustFail("nothing", client, "", says)
+  mustFail("IPv6's loopback, which `hasTls` wouldn't take either", client, "http://[::1]:1/keys", says)
+  mustFail("loopback with no port", client, "http://127.0.0.1/keys", says)
+  check(endpoint.asked.get() == before, "nothing's asked of what's refused")
+  // Past that, it's for `fetch` to say.
+  mustFail("https, with no `tls:` on the client", client, "https://127.0.0.1:1/keys", "https://")
+  mustFail("loopback, with credentials", client, "http://127.0.0.1:x@example.invalid/keys", "can't be sent")
+  mustFail("loopback, where nothing's listening", client, "http://127.0.0.1:1/keys", "refused")
+}
+
+fn firstAsking(client: fetch.Client, url: string, endpoint: Endpoint, rsaSet: string) {
+  endpoint.status.set(500)
+  mustFail("the first answer is a 500", client, url, "said 500")
+  endpoint.status.set(200)
+  endpoint.answer.set("not json")
+  mustFail("the first answer isn't JSON", client, url, "isn't JSON")
+  endpoint.answer.set("{\"keys\":1}")
+  mustFail("the first answer has no list of keys", client, url, "no `keys` list")
+  endpoint.answer.set("x".repeat(1048577))
+  mustFail("the first answer is too big for a client that would take it", client, url, "of more than 1048576 bytes")
+  mustFail("the first answer is too big for a client's own limit", fetch.client(maxBody: 1024), url, "of more than 1024 bytes")
+  endpoint.answer.set(rsaSet)
+  // The endpoint hangs for longer than anything will wait, which is 5 s unless the client says less. That's what's being measured, so it's asked to say less, and the longer one goes after.
+  endpoint.delayMs.set(10000)
+  let began = Now.instant()
+  mustFail("the first answer never comes", client, url, "took longer than 5000 ms")
+  let took = began.until(Now.instant()).totalSeconds()
+  check(took >= 4.9 && took < 7, "that's 5 s, with a client that would wait 30: ${took} s")
+  let quick = client with { timeout: Duration.millis(200) }
+  mustFail("the client says less", quick, url, "took longer than 200 ms")
+  endpoint.delayMs.set(0)
+}
+
+fn rotation(client: fetch.Client, url: string, endpoint: Endpoint, rsaSet: string, rotatedSet: string) {
+  endpoint.answer.set(rsaSet)
+  let keys = jwt.remoteKeys(client, url, cooldown: Duration.millis(400)).expect("the endpoint is up")
+  let before = endpoint.asked.get()
+  check(said(keys, token("rsa-1")) == "ok ada", "a token with a key that's known")
+  check(endpoint.asked.get() == before, "and that doesn't ask")
+
+  // The issuer moves to a new key.
+  endpoint.answer.set(rotatedSet)
+  check(said(keys, token("rsa-2", pem: ROTATED)) == "ok ada", "a new `kid` is asked about straight away")
+  check(endpoint.asked.get() == before + 1, "and that's once")
+  check(said(keys, token("rsa-2", pem: ROTATED)) == "ok ada", "and it's kept")
+  check(endpoint.asked.get() == before + 1, "so that doesn't ask")
+  check(said(keys, token("rsa-1")) == UNKNOWN, "the old key has gone")
+  check(endpoint.asked.get() == before + 1, "and looking for it isn't allowed to ask yet")
+
+  // A stream of bad tokens gets one request. They're signed first, as signing 200 takes a quarter of `cooldown` here, and all of it on a loaded machine.
+  let unknown = [token("nothing-0"), token("nothing-1"), token("nothing-2")]
+  sleep(Duration.millis(450))
+  let asked = endpoint.asked.get()
+  var refused = 0
+  for n in 0..200 {
+    if said(keys, unknown[n % 3]) == UNKNOWN { refused += 1 }
+  }
+  check(refused == 200, "they're all refused")
+  check(endpoint.asked.get() - asked == 1, "200 tokens with unknown keys ask once in `cooldown`: ${endpoint.asked.get() - asked}")
+  sleep(Duration.millis(450))
+  check(said(keys, token("nothing")) == UNKNOWN, "a bad `kid` after `cooldown`")
+  check(endpoint.asked.get() - asked == 2, "and it's asked again after `cooldown`")
+
+  // Bad tokens with a good `kid` don't ask at all.
+  sleep(Duration.millis(450))
+  let settled = endpoint.asked.get()
+  check(said(keys, token("rsa-2")).contains("signature"), "the wrong signature with a good `kid`")
+  check(said(keys, "${"{\"alg\":\"none\"}".toBytes().toBase64(url: true, padding: false)}.e30.").contains("`alg`"), "`none`")
+  check(said(keys, "a.b").contains("three parts"), "not a token")
+  check(endpoint.asked.get() == settled, "and they don't ask")
+}
+
+fn together(client: fetch.Client, url: string, endpoint: Endpoint, rsaSet: string) {
+  endpoint.answer.set(rsaSet)
+  let keys = jwt.remoteKeys(client, url, cooldown: Duration.seconds(30)).expect("the endpoint is up")
+  let before = endpoint.asked.get()
+  endpoint.delayMs.set(300)
+  // One goes to ask, and has to wait. What's going on meanwhile mustn't wait with it.
+  let bad = token("not-yet-known")
+  let good = token("rsa-1")
+  let began = Now.instant()
+  let tookFor = Atom.new(0.0)
+  scope s {
+    s.spawn(() => { let _ = said(keys, bad) })
+    yield()
+    s.spawn(() => {
+      for _ in 0..50 {
+        if said(keys, good) != "ok ada" { check(good: false, what: "a good token, while it's asking") }
+        // A verify doesn't give way, so this is what lets the rest run.
+        yield()
+      }
+      tookFor.set(began.until(Now.instant()).totalMillis())
+    })
+    for _ in 0..20 {
+      s.spawn(() => { let _ = said(keys, bad) })
+    }
+  }
+  endpoint.delayMs.set(0)
+  check(endpoint.asked.get() - before == 1, "21 tasks with the same unknown `kid` ask once: ${endpoint.asked.get() - before}")
+  check(tookFor.get() < 250, "good tokens don't wait while it's asking: ${tookFor.get()} ms, and it takes 300")
+}
+
+// A task that's cancelled while it asks leaves things so that the next one can.
+fn cancelled(client: fetch.Client, url: string, endpoint: Endpoint, rsaSet: string, rotatedSet: string) {
+  endpoint.answer.set(rsaSet)
+  let keys = jwt.remoteKeys(client, url, cooldown: Duration.millis(200)).expect("the endpoint is up")
+  endpoint.answer.set(rotatedSet)
+  endpoint.delayMs.set(2000)
+  let got = withTimeout(Duration.millis(50), () => said(keys, token("rsa-2", pem: ROTATED)))
+  check(got.isErr(), "what's asking can be cancelled")
+  endpoint.delayMs.set(0)
+  sleep(Duration.millis(250))
+  check(said(keys, token("rsa-2", pem: ROTATED)) == "ok ada", "and it's asked again after that")
+}
+
+fn downAndBack(client: fetch.Client, url: string, endpoint: Endpoint, rsaSet: string, rotatedSet: string) {
+  endpoint.answer.set(rsaSet)
+  let keys = jwt.remoteKeys(client, url, refreshEvery: Duration.millis(100), keepFor: Duration.millis(800), cooldown: Duration.millis(100)).expect("the endpoint is up")
+  let before = endpoint.asked.get()
+  endpoint.status.set(503)
+  sleep(Duration.millis(150))
+  check(said(keys, token("rsa-1")) == "ok ada", "a dead endpoint: what's kept goes on working")
+  check(endpoint.asked.get() - before == 1, "and it was asked")
+  check(said(keys, token("nothing")).contains("said 503"), "a dead endpoint: an unknown `kid` says what the trouble is: ${said(keys, token("nothing"))}")
+  endpoint.status.set(200)
+  endpoint.answer.set("not json")
+  sleep(Duration.millis(150))
+  check(said(keys, token("rsa-1")) == "ok ada", "an endpoint talking nonsense: what's kept goes on working")
+  endpoint.answer.set(rsaSet)
+  sleep(Duration.millis(150))
+  check(said(keys, token("rsa-1")) == "ok ada", "it's back")
+  check(said(keys, token("nothing")) == UNKNOWN, "and there's no trouble to report any more")
+
+  // Then it goes for longer than what's kept lasts.
+  endpoint.status.set(503)
+  sleep(Duration.seconds(1))
+  let late = said(keys, token("rsa-1"))
+  check(late.contains("past `keepFor`") && late.contains("said 503"), "after `keepFor`, nothing's accepted, and it says why: `${late}`")
+
+  // And when it's back, so is everything, on the next token.
+  endpoint.status.set(200)
+  sleep(Duration.millis(150))
+  check(said(keys, token("rsa-1")) == "ok ada", "and the first token after it's back brings the keys back")
+
+  // A key the issuer has taken away goes without anything having to ask about it, once it's `refreshEvery` old.
+  endpoint.answer.set(rotatedSet)
+  sleep(Duration.millis(150))
+  check(said(keys, token("rsa-1")) == UNKNOWN, "a key that's gone from the set goes on the next refresh")
+
+  // A set with nothing in it is what the issuer says, so it's believed.
+  endpoint.answer.set("{\"keys\":[]}")
+  sleep(Duration.millis(150))
+  check(said(keys, token("rsa-2", pem: ROTATED)) == UNKNOWN, "an empty set means no keys")
+}
+
+fn main() {
+  let rsaSet = fs.readText("tests/jwt/keys/issuer.jwks").expect("the fixture")
+  let rotatedSet = fs.readText("tests/jwt/keys/rotated.jwks").expect("the fixture")
+  let endpoint = Endpoint { answer: Atom.new(rsaSet), status: Atom.new(200), delayMs: Atom.new(0), asked: Atom.new(0) }
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  let url = "http://127.0.0.1:${server.port}/keys"
+  let client = fetch.client()
+  let app = http.app().get("/keys", _ => endpoint.respond())
+  scope s {
+    s.spawn(() => app.serve(server))
+    refusedPlainly(client, endpoint)
+    firstAsking(client, url, endpoint, rsaSet)
+    rotation(client, url, endpoint, rsaSet, rotatedSet)
+    together(client, url, endpoint, rsaSet)
+    cancelled(client, url, endpoint, rsaSet, rotatedSet)
+    downAndBack(client, url, endpoint, rsaSet, rotatedSet)
+    server.stop()
+  }
+  fetch.closeIdle()
+  print("all of it came out as it should")
+}

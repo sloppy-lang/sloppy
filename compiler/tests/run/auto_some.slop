@@ -1,0 +1,156 @@
+// A value goes where an optional is expected without saying `Some`, as long as the expected type is known.
+type Color =
+  | Red
+  | Tint(int)
+
+type Shape = { name: string, color: Color?, note: string? }
+interface Named { fn name(self): string }
+type Pet: Named = { title: string }
+fn Pet.name(self): string { return self.title }
+
+fn find(name: string): string? {
+  if name == "" { return None }
+  return name
+}
+
+fn first(xs: List<int>): int? {
+  if xs.isEmpty() { return None }
+  return xs[0]
+}
+
+fn color(dark: bool): Color? {
+  if dark { return .Red }
+  return .Tint(3)
+}
+
+fn pick(a: bool): int? {
+  return if a { 1 } else { None }
+}
+
+fn arm(n: int): string? {
+  return match n {
+    0 => "zero"
+    1 => {
+      let text = "one"
+      text
+    }
+    _ => None
+  }
+}
+
+fn wrapped(x: int? = 5): int { return x ?? 0 }
+fn named(x: Named?): string { return x?.name() ?? "nobody" }
+fn fails(ok: bool): Result<int?> {
+  if !ok { return Err(Error("no")) }
+  return Ok(1)
+}
+
+type Cat = { name: string }
+type Dog = { name: string }
+fn either(cat: bool): (Cat | Dog)? {
+  if cat { return Cat { name: "c" } }
+  return Dog { name: "d" }
+}
+
+fn generic<T>(x: T): T? { return x }
+fn takes<T>(x: T?): string { return "${x.isSome()}" }
+
+let LIMIT: int? = 10
+let TINT: Color? = .Tint(1)
+
+fn main() {
+  print(find("a") ?? "-") // expect: a
+  print(find("") ?? "-") // expect: -
+  print("${first([4]) ?? -1}") // expect: 4
+  print("${first([]) ?? -1}") // expect: -1
+  print(debug(color(true))) // expect: Some(Red)
+  print(debug(color(false))) // expect: Some(Tint(3))
+  print(debug(pick(true))) // expect: Some(1)
+  print(debug(pick(false))) // expect: None
+  print(debug(arm(0))) // expect: Some("zero")
+  print(debug(arm(1))) // expect: Some("one")
+  print(debug(arm(2))) // expect: None
+
+  // Lets, assignments and list items.
+  let a: float? = 1
+  print(debug(a)) // expect: Some(1.0)
+  let b: float? = -2
+  print(debug(b)) // expect: Some(-2.0)
+  let c: Color? = .Red
+  print(debug(c)) // expect: Some(Red)
+  let d: List<int>? = [1, 2]
+  print(debug(d)) // expect: Some([1, 2])
+  var e: int? = None
+  e = 3
+  print(debug(e)) // expect: Some(3)
+  let items: List<int?> = [1, None, 2]
+  print(debug(items)) // expect: [Some(1), None, Some(2)]
+  let mutable_items: MutList<string?> = MutList.empty()
+  mutable_items.push("x")
+  mutable_items[0] = "y"
+  print(debug(mutable_items)) // expect: [Some("y")]
+
+  // Fields, defaults and arguments.
+  let shape = Shape { name: "a", color: .Red, note: "n" }
+  print(debug(shape.note)) // expect: Some("n")
+  let later = shape with { color: .Tint(1) }
+  print(debug(later.color)) // expect: Some(Tint(1))
+  print("${wrapped()}") // expect: 5
+  print("${wrapped(x: 6)}") // expect: 6
+  print("${wrapped(x: None)}") // expect: 0
+  print(named(Pet { title: "rex" })) // expect: rex
+  print(named(None)) // expect: nobody
+
+  // Inside other generics, and through a closure's result.
+  print(debug(fails(true))) // expect: Ok(Some(1))
+  print(debug(generic(1))) // expect: Some(1)
+  print(debug(generic(Some(1)))) // expect: Some(Some(1))
+  print(takes(1)) // expect: true
+  let f: fn(): int? = () => 1
+  print(debug(f())) // expect: Some(1)
+  let g: fn(bool): string? = (yes) => {
+    if yes { return "y" }
+    None
+  }
+  print(debug(g(true))) // expect: Some("y")
+  print(debug(g(false))) // expect: None
+  let h: (fn(): int)? = () => 2
+  print("${h.map(run => run()) ?? 0}") // expect: 2
+
+  // An `if let` in a lifted `if` keeps what it binds.
+  let found: string? = if let name = find("n") { name } else { "none" }
+  print(debug(found)) // expect: Some("n")
+
+  print("${either(true)?.name ?? "-"} ${either(false)?.name ?? "-"}") // expect: c d
+
+  // What's checked later, once its types are known, still gets checked.
+  let sorted: List<int>? = [2, 1].sortedBy(x => x)
+  print(debug(sorted)) // expect: Some([1, 2])
+  let channel: Channel<int>? = Channel.bounded(1)
+  print("${channel.isSome()}") // expect: true
+
+  // Something that isn't known yet isn't taken to be anything less than optional.
+  let unknown = MutList.empty()
+  if unknown.length > 0 {
+    let item: int? = unknown[0]
+    print(debug(item))
+  }
+  unknown.push(None)
+  print(debug(unknown)) // expect: [None]
+
+  // Empty is still empty, and said with a dot.
+  let dotted: int? = .None
+  print(debug(dotted)) // expect: None
+  let full: int? = .Some(1)
+  print(debug(full)) // expect: Some(1)
+
+  // A second layer is written out.
+  let twice: Option<int?> = Some(1)
+  print(debug(twice)) // expect: Some(Some(1))
+  let noLayers: Option<int?> = None
+  print(debug(noLayers)) // expect: None
+  let innerEmpty: Option<int?> = Some(None)
+  print(debug(innerEmpty)) // expect: Some(None)
+  print(debug(LIMIT)) // expect: Some(10)
+  print(debug(TINT)) // expect: Some(Tint(1))
+}

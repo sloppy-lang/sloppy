@@ -1,0 +1,26 @@
+// A keyword can name a field, but it's still a keyword everywhere a variable could go.
+type Event = { type: string, fn: int }
+
+fn notAVariable(e: Event): string {
+  return match e {
+    Event { type, fn: _ } => "x" // error: `type` is a keyword, so it can't be a variable
+  }
+}
+
+fn stillNeedsItsField(e: Event): int {
+  return e.match // error: `Event` has no field or method called `match`
+}
+
+fn nextLineIsNotAField(e: Event) {
+  // The `.` has nothing after it, and the next statement still parses.
+  let a = e.
+  let b = 1 // error: expected a field or method's name, but found `let`
+}
+
+type Unclosed = { // error `{`: a `}` is probably missing for this `{`
+  a: int
+  fn stillParsed(): int { return 1 } // error: expected `}`, but found `fn`
+
+fn stillChecked(): int { // related `fn`: the next declaration starts here
+  return "x" // error: expected `int`, but this is `string`
+}

@@ -1,0 +1,2 @@
+<!-- wrong: there is a batch among the entries, which flat does not have -->
+<flat><entry>a</entry><batch>b</batch><entry>c</entry></flat>

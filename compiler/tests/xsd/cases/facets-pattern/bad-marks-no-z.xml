@@ -1,0 +1,4 @@
+<!-- wrong: marks: no z, and at least one is needed -->
+<root>
+  <marks>xy</marks>
+</root>

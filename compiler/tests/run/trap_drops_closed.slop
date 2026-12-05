@@ -1,0 +1,17 @@
+// What's been closed by hand can't be used, as C would be given what it's freed.
+link "support/ffi_helper.c"
+
+extern "support/ffi_helper.h" {
+  type Counter drops counter_free
+  fn counter_new(name: string): Counter
+  fn counter_value(c: Counter): i32
+  fn counter_free(c: Counter)
+}
+
+fn main() {
+  let c = counter_new("c")
+  print("${counter_value(c)}") // expect: 0
+  counter_free(c)
+  print("${counter_value(c)}") // expect-stderr: trap_drops_closed.slop:15: panic: this `Counter` was used after `counter_free` closed it
+}
+// expect-exit: 101

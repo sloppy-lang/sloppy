@@ -1,0 +1,34 @@
+// The word count sample from DESIGN.md: local mutation, inference, and `let ... else`.
+import std/collections { MutMap }
+import std/fs
+
+type Count = { word: string, n: int }
+
+mutable type Tally = {
+  counts: MutMap<string, int>,
+  var total: int,
+}
+
+fn Tally.add(self, word: string) {
+  self.counts.update(word, n => (n ?? 0) + 1)
+  self.total += 1
+}
+
+fn topWords(text: string, limit: int) {
+  let tally = Tally { counts: MutMap.empty(), total: 0 }
+  for word in text.lower().words() { tally.add(word) }
+
+  return tally.counts.entries()
+    .map(e => Count { word: e.key, n: e.value })
+    .sortedBy(c => -c.n)
+    .take(limit)
+}
+
+fn main(args: List<string>): Result<void> {
+  let path = args.first() else {
+    return Err(Error("usage: wc <file>"))
+  }
+  let text = try fs.readText(path).context("reading ${path}")
+  for c in topWords(text, 10) { print("${c.n}\t${c.word}") }
+  return Ok()
+}

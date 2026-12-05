@@ -1,0 +1,4 @@
+<!-- wrong: digits: a letter -->
+<root>
+  <digits>12a</digits>
+</root>

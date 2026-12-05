@@ -1,0 +1,15 @@
+<!-- wrong: the third sitemap has a priority, which only a url in a urlset has -->
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap>
+    <loc>https://www.example.com/sitemap1.xml.gz</loc>
+    <lastmod>2026-03-01T18:23:17+00:00</lastmod>
+  </sitemap>
+  <sitemap>
+    <loc>https://www.example.com/sitemap2.xml.gz</loc>
+    <lastmod>2026-01-01</lastmod>
+  </sitemap>
+  <sitemap>
+    <loc>https://www.example.com/sitemap3.xml.gz</loc>
+    <priority>0.5</priority>
+  </sitemap>
+</sitemapindex>

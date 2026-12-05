@@ -1,0 +1,17 @@
+<!-- wrong: the Envelope has two Body elements -->
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/" xmlns:q="urn:example:stockquote">
+  <soap:Header>
+    <q:Session soap:mustUnderstand="1" soap:actor="http://schemas.xmlsoap.org/soap/actor/next">a81f-22c0</q:Session>
+    <t:Trace xmlns:t="urn:example:tracing" soap:mustUnderstand="0">
+      <t:Span id="7">an element nothing declares, which lax lets through</t:Span>
+    </t:Trace>
+  </soap:Header>
+  <soap:Body soap:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+    <q:GetQuote detailed="true">
+      <q:symbol>ABC</q:symbol>
+      <q:symbol>XYZ</q:symbol>
+      <q:currency>EUR</q:currency>
+    </q:GetQuote>
+  </soap:Body>
+  <soap:Body/>
+</soap:Envelope>

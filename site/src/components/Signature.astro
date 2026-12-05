@@ -1,0 +1,14 @@
+---
+// A thing's signature on its package's page, laid out, its names linked, and what its parameters or fields say woven in: see src/signatures.ts.
+import Slop from "./Slop.astro";
+import type { Entry } from "../library";
+import { linkNames } from "../names";
+import { codeWidth, laidOut, woven } from "../signatures";
+
+const { entry, pkg } = Astro.props as { entry: Entry; pkg: string };
+const laid = laidOut(entry.signature, entry.parts, entry.kind);
+---
+
+<div class:list={["signature", { woven: entry.parts.length > 0, union: laid.includes("\n  | ") }]} style={`--code: ${codeWidth(laid)}`}>
+  <Slop code={laid} transformers={[linkNames(pkg), woven(entry.parts, pkg)]} />
+</div>

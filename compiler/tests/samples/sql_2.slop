@@ -1,0 +1,26 @@
+import std/sql { Db, UniqueViolation, DbError }
+
+schema sqlite {
+  create table users (id integer primary key, name text not null, email text not null unique, display_name text);
+}
+
+type User = { id: int, name: string, email: string, displayName: string? }
+type UpdateUser = changes User { name, email, displayName }
+
+fn update(db: Db, id: int, patch: UpdateUser) {
+  return db.sql { update users set ${patch} where id = ${id} returning name, email, display_name }
+}
+
+fn rename(db: Db, id: int, patch: UpdateUser) {
+  return db.sql { update users set name = ${patch.name} where id = ${id} }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into users (name, email) values ('Ada', 'ada@example.com') }
+  print(debug(try update(db, 1, UpdateUser { displayName: .Set(Some("Countess")) })))
+  print(debug(try update(db, 1, UpdateUser {}))) // the row as it is, and no `update`
+  print("${try rename(db, 1, UpdateUser {})}") // 0
+  return Ok()
+}

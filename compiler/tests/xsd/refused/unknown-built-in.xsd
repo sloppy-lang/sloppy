@@ -1,0 +1,4 @@
+<!-- Refused: There is no built-in type xs:text. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" type="xs:text"/>
+</xs:schema>

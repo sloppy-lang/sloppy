@@ -1,0 +1,87 @@
+// A top-level `let` that calls something: worked out once before `main`, after the ones it needs, whatever order they're written in, and then
+// immortal, so every core reads it without counting.
+import std/collections { Map }
+
+type Settings = { name: string, ports: List<int>, tags: Map<string, int> }
+type Port(int) where self > 0 && self < 65536
+
+// Written out, but a `Cat` has to become a `Named` to go there, which static data can't do, so these are worked out at start too.
+interface Named { fn name(self): string }
+type Cat: Named = { n: string }
+fn Cat.name(self): string { return "cat ${self.n}" }
+let PET: Named = Cat { n: "x" }
+let PETS: List<Named> = [Cat { n: "a" }, Cat { n: "b" }]
+// One whose method reads a `let` written after it.
+type Dog: Named = { n: string }
+fn Dog.name(self): string { return "${KIND} ${self.n}" }
+let DOG: Named = Dog { n: "rex" }
+let KIND = "dog"
+
+fn ports(): List<int> {
+  print("making ports")
+  return [8080, 8081].map(p => p + OFFSET)
+}
+
+fn load(): Settings {
+  print("loading ${PREFIX}")
+  return Settings { name: "${PREFIX}-shop", ports: PORTS, tags: Map.empty().put("a", 1).put("b", 2) }
+}
+
+fn plain(n: int): int { return n * 2 }
+
+// Each needs the one after it, through a function.
+let SETTINGS = load()
+let PORTS = ports()
+let PREFIX = ["s", "h"].join("")
+let OFFSET = plain(5) - 10
+let PORT = Port(SETTINGS.ports[0]).expect("the first port of the settings")
+let NAMES: List<string> = SETTINGS.tags.keys().sorted()
+let SHOWN = ["${OFFSET}"]
+let NEVER_USED = panicNow() // never reached, so it never runs
+
+fn panicNow(): int {
+  panic("this never runs")
+}
+
+let FROM_A_SCOPE = {
+  let results: Channel<int> = Channel.bounded(4)
+  scope s {
+    for n in 1..4 { s.spawn(() => results.send(n * n)) }
+  }
+  var sum = 0
+  for _ in 1..4 { sum += results.recv() ?? 0 }
+  sum
+}
+
+fn total(n: int): int {
+  return n + SETTINGS.ports.length + PORT.value
+}
+
+fn main() {
+  print("main starts")
+  print("${SETTINGS.name} ${SETTINGS.ports} ${NAMES} ${PORT.value} ${SHOWN}")
+  print("${FROM_A_SCOPE}")
+  let counted = [1, 2, 3].parallelMap(n => total(n))
+  print("${counted}")
+  scope s {
+    let t = s.parallel(() => SETTINGS.name.length + NAMES.length)
+    print("${t.wait()}")
+    s.spawn(() => print("spawned ${PREFIX}"))
+  }
+  let more = SETTINGS.ports.add(1)
+  print("${more} ${SETTINGS.ports}")
+  print("${PET.name()} ${PETS.map(p => p.name())} ${DOG.name()}")
+  print("${PETS.parallelMap(p => p.name().length)}")
+}
+
+// expect: making ports
+// expect: loading sh
+// expect: main starts
+// expect: sh-shop [8080, 8081] ["a", "b"] 8080 ["0"]
+// expect: 14
+// expect: [8083, 8084, 8085]
+// expect: 9
+// expect: spawned sh
+// expect: [8080, 8081, 1] [8080, 8081]
+// expect: cat x ["cat a", "cat b"] dog rex
+// expect: [5, 5]

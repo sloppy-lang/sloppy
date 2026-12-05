@@ -1,0 +1,63 @@
+---
+title: Parallelism
+group: Language
+order: 8
+---
+
+[Tasks](/docs/tasks) take turns on one thread, which suits waiting on many things. CPU-bound work can run on other cores, but never automatically. A page here has one thread and can't start another, so these samples show how they ran when the site was built.
+
+## A list at once
+
+<Sample file="cores.slop" locked="it needs more than one thread" />
+
+`parallelMap` runs the function on each item on other cores at once, and returns the results in order. The task that called it waits, and the other tasks on its thread go on.
+
+<Figure id="parallel-map-cores" />
+
+`xs.parallelMap(f, limit: 2)` runs at most two at a time, for work that needs a lot of memory.
+
+Cancelling doesn't reach the other cores, so a [`Cancel`](/docs/tasks#stopping-one-piece-of-work)'s deadline, or a [`withTimeout`](/docs/tasks#timeouts) around a request's work, only stops the caller once every item is done.
+
+It's for items that each take a while. For quick ones it's slower than a `map`, as the cores spend their time on what they share. There's a thread for each CPU the process may use, started on first use. A program that never uses it has none and pays nothing.
+
+## One thing
+
+<Sample file="cores_shared.slop" locked="it needs more than one thread" />
+
+`s.parallel` starts one piece of work on another core, in a scope, and returns a `Task`. It takes a plain `fn`. `wait()` returns its result, and only the task that calls it waits. The scope waits for it like any other task, and cancels it if the scope is left early.
+
+## What can cross between cores
+
+Immutable values can cross, and so can things made to be shared: an `Atom`, a `Channel`, a `Cancel` and a [`Pool`](/docs/connections#a-pool) of database connections. Above, the work reports through a channel and keeps a running best in an `Atom`.
+
+Anything that [changes in place](/docs/changing) can't, the same rule as for `spawn`. Some things a `spawn` could capture can't cross either, because they belong to the thread that created them:
+
+```slop fails "only safe on the thread that made it"
+fn main() {
+  scope s {
+    let inner = s.parallel(() => 1)
+    let outer = s.parallel(() => inner.wait() + 1)
+    print("${outer.wait()}")
+  }
+}
+```
+
+## An Atom between cores
+
+On one thread, nothing comes between a `get` and a `set` unless the task waits. Across cores, something can. So what reads and then writes should be an `update`. `sloppy lint` flags a `set` whose value comes from a `get` of the same `Atom`, as in `seen.set(seen.get() + 1)`.
+
+Inside the `update` of an `Atom` that has gone to another core, changing another such `Atom` is a panic, as two cores doing that in opposite orders would deadlock. Reading one is fine. What has to change together goes in one `Atom`.
+
+Once a value has crossed, it's copied when it's changed, and its reference counts are atomic. A big `Map` in an `Atom` that several cores write is copied on every write.
+
+## A server
+
+`.listen(host, port, workers: http.cores())` serves from one thread per core, where `workers:` is how many threads serve. [Serving](/docs/routes#serving) has the rest of `.listen`. Each connection stays on the thread that accepted it, and every worker sees the same `Atom`. A crash in one takes the rest with it, as they're one process.
+
+- `workers: n` is capped at the number of CPUs the process may use. `http.cores()` follows `taskset` and a cgroup's CPU quota.
+- With several workers, a value a handler captures must be able to go to other threads. When the compiler can't see that it can't, the server panics before it starts.
+- Several workers have only been tested on Linux. On macOS, all workers take turns at one socket.
+- Starting a server or opening a window from another core is a panic.
+- Log lines from another core go to the console if what `log.setup` was given can't take them there.
+
+Tasks don't move between threads, so one busy core doesn't hand its tasks to an idle one.

@@ -1,0 +1,8 @@
+<!-- Refused: The attribute missing, which a ref names, is not declared. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:attribute ref="missing"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

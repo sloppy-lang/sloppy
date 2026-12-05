@@ -1,0 +1,4 @@
+<!-- wrong: hex: G is not a hexadecimal digit -->
+<root xmlns:p="urn:example:p">
+  <hex>0G</hex>
+</root>

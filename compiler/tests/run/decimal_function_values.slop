@@ -1,0 +1,73 @@
+// `Decimal`s through function values. On x86-64, one that doesn't fit the six registers left after the closure is passed by a pointer to the
+// caller's copy, so each kind of function value is called with them at both sizes: a 50-digit value is counted, and has to be kept and let go
+// exactly once, which the leak check sees.
+import std/decimal { Decimal }
+
+fn lineTotal(total: Decimal, price: Decimal, qty: Decimal): Decimal {
+  return total + price * qty
+}
+
+fn last(a: Decimal, b: Decimal, c: Decimal): Decimal { return c }
+
+fn mixed(n: int, a: Decimal, x: float, b: Decimal, c: Decimal, d: Decimal, m: int): string {
+  return "${n} ${a} ${x} ${b} ${c} ${d} ${m}"
+}
+
+fn firstOf<T>(a: T, b: T, c: T): T { return a }
+
+type Line = { price: Decimal, qty: Decimal }
+
+fn Line.plus(self, total: Decimal, more: Decimal, rate: Decimal): Decimal {
+  return total + self.price * self.qty + more * rate
+}
+
+fn apply(f: fn(Decimal, Decimal, Decimal): Decimal, a: Decimal, b: Decimal, c: Decimal): Decimal {
+  return f(a, b, c)
+}
+
+fn main() {
+  let big = Decimal.parse("1234567890123456789012345678901234567890.1234567890").expect("50 digits")
+  let price: Decimal = 12.50
+  let qty: Decimal = 3
+
+  let called: fn(Decimal, Decimal, Decimal): Decimal = lineTotal
+  print("${called(1.00, price, qty)}") // expect: 38.50
+  print("${called(big, price, qty)}") // expect: 1234567890123456789012345678901234567927.6234567890
+  print("${called(price, qty, big)}") // expect: 3703703670370370367037037036703703703682.8703703670
+  print("${apply(lineTotal, price, big, qty)}") // expect: 3703703670370370367037037036703703703682.8703703670
+
+  // The last one is the pointer's: returned, it has to be the closure's own reference.
+  let picked: fn(Decimal, Decimal, Decimal): Decimal = last
+  let kept = picked(price, qty, big)
+  print("${kept == big}") // expect: true
+  let items = [picked(qty, price, big), picked(big, big, price), picked(price, big, big)]
+  print("${items[0] == items[2]} ${items[1]}") // expect: true 12.50
+
+  // A lambda, with a capture beside it, keeping the third in a list.
+  let scale: Decimal = 2
+  let seen: MutList<Decimal> = MutList.empty()
+  let lambda = (a: Decimal, b: Decimal, c: Decimal): Decimal => {
+    seen.push(c)
+    a + b * c * scale
+  }
+  print("${lambda(price, qty, big)}") // expect: 7407407340740740734074074073407407407353.2407407340
+  print("${lambda(big, big, qty)}") // expect: 8641975230864197523086419752308641975230.8641975230
+  print("${seen.length} ${seen[0] == big} ${seen[1]}") // expect: 2 true 3
+
+  // Floats go in registers of their own, and an int after the pointer still goes where it would.
+  let shown: fn(int, Decimal, float, Decimal, Decimal, Decimal, int): string = mixed
+  print(shown(1, price, 0.5, qty, big, price, 7)) // expect: 1 12.50 0.5 3 1234567890123456789012345678901234567890.1234567890 12.50 7
+  let inline = (n: int, a: Decimal, x: float, b: Decimal, c: Decimal, d: Decimal, m: int): string => "${n + m} ${a + b + c + d} ${x}"
+  print(inline(1, price, 0.5, qty, big, big, 2)) // expect: 3 2469135780246913578024691357802469135795.7469135780 0.5
+
+  // A generic function made for a `Decimal`, and a lambda over a method, with a record before its three.
+  let first: fn(Decimal, Decimal, Decimal): Decimal = firstOf
+  print("${first(price, qty, big)} ${first(big, qty, price) == big}") // expect: 12.50 true
+  let line = Line { price: price, qty: qty }
+  let method = (l: Line, total: Decimal, more: Decimal, rate: Decimal): Decimal => l.plus(total, more, rate)
+  print("${method(line, 1, big, 2)}") // expect: 2469135780246913578024691357802469135818.7469135780
+
+  // Optional ones are bigger than a `Decimal`, and stay as they were.
+  let maybe = (a: Decimal?, b: Decimal?, c: Decimal?): string => "${a ?? 0} ${b ?? 0} ${c ?? big}"
+  print(maybe(price, None, None)) // expect: 12.50 0 1234567890123456789012345678901234567890.1234567890
+}

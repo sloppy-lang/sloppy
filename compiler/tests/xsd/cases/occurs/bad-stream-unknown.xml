@@ -1,0 +1,2 @@
+<!-- wrong: a c among the a and b elements -->
+<stream><a/><b/><c/><a/></stream>

@@ -1,0 +1,265 @@
+// Containers through the `docker` command, for a test that needs a real service or a program that starts one.
+//
+// ```slop
+// import std/container
+//
+// fixture database(lifetime: .Run): container.Postgres {
+//   if !container.available() { skip "no Docker here" }
+//   let pg = try container.postgres()
+//   defer pg.stop()
+//   provide pg
+// }
+// ```
+//
+// Every container has a memory and a CPU limit, with defaults that can be changed but not turned off. Published ports are only on the loopback address. Each is
+// labelled with the program that started it, so one left behind by a killed program is removed the next time anything here starts another.
+//
+// In a program that uses PostgreSQL there's also `freshDatabase`, `cloneDatabase` and `dropDatabase`, for a database set up once and copied for each test.
+
+import std/process
+import std/collections { Map }
+import std/resilience { withTimeout }
+
+// How to know it's ready, since a started container only means its program has started.
+pub type Wait =
+  | Port(int) // something in it listens on this port; needs `sh` and `grep` in the image
+  | Log(string) // this text has appeared in its output
+  | Command(List<string>) // this command, run inside it, exits with 0
+
+// Plain data, so a whole-run fixture can provide one.
+pub type Container: Marshal = { id: string, ports: Map<string, int> }
+
+// Whether this machine can start one, for a test to `skip` if it can't.
+pub fn available(): bool {
+  let done = process.run(["docker", "version", "--format", "{{.Server.Version}}"]) else { return false }
+  return done.code == 0
+}
+
+// This program, as written on a label: the machine, the process, and its start time, since process numbers get reused.
+fn owner(): Result<string, Error> {
+  return process.text(["sh", "-c", "echo \"$(uname -n)|$PPID|$(ps -o lstart= -p \"$PPID\" 2>/dev/null)\""])
+}
+
+fn still_running(pid: string, started: string): bool {
+  let said = process.text(["sh", "-c", "ps -o lstart= -p \"$1\" 2>/dev/null", "sh", pid]) else { return false }
+  return !said.isEmpty() && said == started
+}
+
+fn remove_listed(host: string, list: List<string>, remove: List<string>) {
+  let listed = process.text(list.concat(["--filter", "label=sloppy.owner", "--format", "{{.ID}}|{{.Label \"sloppy.owner\"}}"])) else { return }
+  for line in listed.lines() {
+    let parts = line.split("|")
+    // Without a start time, as from a `ps` that can't give one, there's no telling, and removing something in use isn't worth the risk.
+    if parts.length < 4 || parts[1] != host || parts[3].isEmpty() { continue }
+    if !still_running(parts[2], parts[3]) {
+      let _ = process.run(remove.add(parts[0]))
+    }
+  }
+}
+
+// What a program on this machine that's gone left behind. One from another machine, on a shared Docker, isn't this one's to judge. Containers go first, since a
+// network can't be removed while anything's on it.
+fn remove_abandoned(mine: string) {
+  let (host, _) = mine.splitOnce("|") else { return }
+  remove_listed(host, ["docker", "ps", "-a"], ["docker", "rm", "-f"])
+  remove_listed(host, ["docker", "network", "ls"], ["docker", "network", "rm"])
+}
+
+fn hex_of(port: int): string { return port.toString(radix: 16).upper(ascii: true).padStart(4, "0") }
+
+fn is_ready(id: string, wait: Wait): bool {
+  match wait {
+    .Port(port) => {
+      let listening = ":${hex_of(port)} [0-9A-F]+:[0-9A-F]+ 0A"
+      let done = process.run(["docker", "exec", id, "sh", "-c", "grep -Eqs '${listening}' /proc/net/tcp /proc/net/tcp6"]) else { return false }
+      return done.code == 0
+    }
+    .Log(text) => {
+      let done = process.run(["docker", "logs", id]) else { return false }
+      return done.stdout.contains(text) || done.stderr.contains(text)
+    }
+    .Command(command) => {
+      let done = process.run(["docker", "exec", id].concat(command)) else { return false }
+      return done.code == 0
+    }
+  }
+}
+
+fn is_running(id: string): bool {
+  let said = process.text(["docker", "inspect", "-f", "{{.State.Running}}", id]) else { return false }
+  return said == "true"
+}
+
+fn tail_of(text: string): string {
+  let lines = text.trim(ascii: true).lines()
+  return lines.slice(if lines.length > 10 { lines.length - 10 } else { 0 }).join("\n")
+}
+
+fn wait_until_ready(id: string, wait: Wait): Result<void, Error> {
+  while true {
+    if is_ready(id, wait) { return Ok() }
+    if !is_running(id) {
+      let done = try process.run(["docker", "logs", id])
+      return Err(Error("it ended before it was ready:\n${tail_of("${done.stdout}${done.stderr}")}"))
+    }
+    sleep(Duration.millis(100))
+  }
+  return Ok()
+}
+
+fn published(id: string, port: int): Result<int, Error> {
+  // One line per address it's on, and an address can contain colons.
+  let said = try process.text(["docker", "port", id, "${port}/tcp"])
+  let first = said.lines()[0]
+  let at = first.lastIndexOf(":") ?? -1
+  let found = first.slice(at + 1).toInt() else { return Err(Error("`docker port` said `${first}`")) }
+  return Ok(found)
+}
+
+fn limits_are_real(memory: string, cpus: float): Result<void, Error> {
+  // A number, perhaps with one letter for its unit.
+  let amount = memory.toInt() ?? (if memory.isEmpty() || memory.byteAt(memory.length - 1) >= 0x80 { 0 } else { memory.slice(0, to: memory.length - 1).toInt() ?? 0 })
+  if amount <= 0 { return Err(Error("`${memory}` isn't a memory limit, and a container has to have one, such as \"512m\"")) }
+  if cpus <= 0.0 { return Err(Error("${cpus} isn't a CPU limit, and a container has to have one, such as 1.0")) }
+  return Ok()
+}
+
+fn set_up(id: string, ports: List<int>, wait: Wait?, timeout: Duration): Result<Container, Error> {
+  var found: Map<string, int> = Map.empty()
+  for port in ports {
+    found = found.put("${port}", try published(id, port))
+  }
+  if let wanted = wait {
+    let waited = withTimeout(timeout, () => wait_until_ready(id, wanted)) else {
+      let done = try process.run(["docker", "logs", id])
+      return Err(Error("it wasn't ready after ${timeout.__inWords()}:\n${tail_of("${done.stdout}${done.stderr}")}"))
+    }
+    try waited
+  }
+  return Ok(Container { id, ports: found })
+}
+
+// A private network where containers find each other by `alias`. Labelled like a container, so one left by a killed program is removed too.
+pub type Network: Marshal = { name: string }
+
+pub fn network(): Result<Network, Error> { // makes one with its own name; an `Err` if `docker` can't
+  let mine = try owner()
+  remove_abandoned(mine)
+  let name = try process.text(["sh", "-c", "echo \"sloppy-$PPID-$(date +%s%N)\""])
+  let _ = try process.text(["docker", "network", "create", "--label", "sloppy.owner=${mine}", name])
+  return Ok(Network { name })
+}
+
+// Removes it, if nothing's on it any more.
+pub fn Network.remove(self) {
+  let _ = process.run(["docker", "network", "rm", self.name])
+}
+
+// Starts one and returns once it's ready, or removes it and returns an `Err` saying why. `volumes` are as `docker run -v` takes them, and a host path must be absolute. Each `tmpfs`
+// entry is a path inside it kept in memory, which counts towards its limit. The memory limit covers swap too, so a container that goes over it is killed rather than swapped.
+pub fn start(
+  image: string,
+  ports: List<int> = [],
+  env: Map<string, string>? = None,
+  command: List<string> = [],
+  volumes: List<string> = [],
+  tmpfs: List<string> = [],
+  network: Network? = None,
+  alias: string? = None,
+  wait: Wait? = None,
+  memory: string = "512m",
+  cpus: float = 1.0,
+  timeout: Duration = Duration.seconds(60),
+): Result<Container, Error> {
+  try limits_are_real(memory, cpus)
+  let mine = try owner()
+  remove_abandoned(mine)
+
+  var args = ["docker", "run", "-d", "--memory", memory, "--memory-swap", memory, "--cpus", "${cpus}", "--label", "sloppy.owner=${mine}"]
+  if let joined = network {
+    args = args.concat(["--network", joined.name])
+  }
+  if let name = alias {
+    args = args.concat(["--network-alias", name])
+  }
+  for volume in volumes {
+    args = args.concat(["-v", volume])
+  }
+  for path in tmpfs {
+    args = args.concat(["--tmpfs", path])
+  }
+  for port in ports {
+    args = args.concat(["-p", "127.0.0.1::${port}"])
+  }
+  if let variables = env {
+    for entry in variables.entries() {
+      args = args.concat(["-e", "${entry.key}=${entry.value}"])
+    }
+  }
+  let id = try process.text(args.add(image).concat(command)).context("starting `${image}`")
+  let ready = set_up(id, ports, wait, timeout)
+  if ready.isErr() {
+    let _ = process.run(["docker", "rm", "-f", id])
+  }
+  return ready.context("`${image}`")
+}
+
+// The port on this machine that `inner` is published on.
+pub fn Container.port(self, inner: int): Result<int, Error> {
+  let found = self.ports.get("${inner}") else { return Err(Error("port ${inner} wasn't published when it was started")) }
+  return Ok(found)
+}
+
+// What it's written so far, stdout and stderr together.
+pub fn Container.logs(self): Result<string, Error> {
+  let done = try process.run(["docker", "logs", self.id])
+  return Ok("${done.stdout}${done.stderr}")
+}
+
+// Runs a command inside it.
+pub fn Container.exec(self, command: List<string>): Result<process.Output, Error> {
+  return process.run(["docker", "exec", self.id].concat(command))
+}
+
+// Stops and removes it; fine if it's already gone.
+pub fn Container.stop(self) {
+  let _ = process.run(["docker", "rm", "-f", self.id])
+}
+
+// A PostgreSQL server of its own, whose data goes with it.
+pub type Postgres: Marshal = { container: Container, port: int }
+
+// `inMemory` is for tests: its data is in memory and nothing waits for a disk, so making and copying databases is several times faster, but everything must fit in
+// `memory` beside the server itself, and a server crash loses it all.
+pub fn postgres(image: string = "postgres:17-alpine", command: List<string> = [], inMemory: bool = false, memory: string = "1g", cpus: float = 2.0, timeout: Duration = Duration.seconds(60)): Result<Postgres, Error> {
+  var settings = Map.empty<string, string>().put("POSTGRES_PASSWORD", "sloppy")
+  // A directory of its own, since where an image keeps its data differs between versions, and is a volume that a tmpfs over its parent wouldn't cover.
+  if inMemory { settings = settings.put("PGDATA", "/sloppy-data") }
+  let started = try start(
+    image,
+    ports: [5432],
+    env: settings,
+    command: if inMemory { ["-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"].concat(command) } else { command },
+    tmpfs: if inMemory { ["/sloppy-data"] } else { [] },
+    wait: Wait.Command(["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]),
+    memory: memory,
+    cpus: cpus,
+    timeout: timeout,
+  )
+  return Ok(Postgres { container: started, port: try started.port(5432) })
+}
+
+// How to connect to one of its databases.
+pub fn Postgres.url(self, database: string = "postgres"): string {
+  return "postgres://postgres:sloppy@127.0.0.1:${self.port}/${database}"
+}
+
+pub fn Postgres.createDatabase(self, name: string): Result<void, Error> { // a new, empty database on it; an `Err` with what `createdb` said if it can't, as when one of that name exists
+  let done = try self.container.exec(["createdb", "-U", "postgres", "--", name])
+  if done.code != 0 { return Err(Error("creating `${name}`: ${done.stderr.trim(ascii: true)}")) }
+  return Ok()
+}
+
+pub fn Postgres.stop(self) { // stops and removes the server and its data; fine if it's already gone
+  self.container.stop()
+}

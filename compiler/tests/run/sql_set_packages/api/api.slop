@@ -1,0 +1,18 @@
+// What a client sent, read here, so the package with the queries never names the change it gets.
+import std/json
+import people
+
+pub type Sent = { patch: people.UpdatePerson }
+pub type Renamed = { patch: people.Rename }
+
+pub fn read(text: string): Sent {
+  return Sent { patch: json.decode<people.UpdatePerson>(text).expect("a change") }
+}
+
+pub fn renamed(text: string): Renamed {
+  return Renamed { patch: json.decode<people.Rename>(text).expect("a change") }
+}
+
+pub fn rename(name: string): people.Rename {
+  return people.Rename { name: .Set(name) }
+}

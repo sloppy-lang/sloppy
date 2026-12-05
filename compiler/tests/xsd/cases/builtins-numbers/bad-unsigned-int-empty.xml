@@ -1,0 +1,4 @@
+<!-- wrong: unsigned-int: empty -->
+<root>
+  <unsigned-int></unsigned-int>
+</root>

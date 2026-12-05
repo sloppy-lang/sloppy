@@ -1,0 +1,629 @@
+// Zip archives, read from a file or from memory and written as a stream.
+//
+//   import std/zip
+//
+//   let bundle = try zip.open("upload.zip")
+//   for entry in bundle.entries() { print("${entry.name}: ${entry.size} bytes") }
+//   let count = try bundle.extract("uploads/42") // strict: see `sloppy doc archive`
+//
+//   let w = zip.writer()
+//   send(w.add("notes.txt", "hello".toBytes()))
+//   send(w.finish())
+//
+// Reading goes by the directory at the end of the file, so it needs all of it: `open` reads a file a piece at a time, and `read` takes `Bytes`. An entry's content
+// comes all at once with `bytes` or a piece at a time with `pieces`, and both check its size and its CRC-32. `import std/archive` has the entry and error types.
+//
+// Writing returns the bytes to send or append, in order, so an archive of any size can go out as it's made, and what a `Writer` holds is a line for each
+// entry. An entry added a piece at a time is written with its sizes after it, as Zip64.
+//
+// It reads and writes stored and deflated entries, Zip64, UTF-8 names and the extended timestamp. An encrypted entry, or one compressed some other way, is an
+// `archive.Unsupported` when its content is read, so the rest can still be read. A name marked as UTF-8 has to be. One that isn't marked is taken as UTF-8 if
+// it is, and as code page 437 if not. A time is the extended timestamp if there is one, and otherwise the DOS time, which is taken as UTC, as nothing records its zone.
+//
+// An archive whose entries overlap, or whose sizes disagree with its content or between its two headers, is an `archive.Invalid`.
+
+import std/archive { EntryInfo, Failed, Failure, Invalid, Kind, Links, OverLimit, Unsupported }
+import std/binary
+import std/gzip
+import std/fs
+
+let LOCAL = 0x04034B50
+let CENTRAL = 0x02014B50
+let END = 0x06054B50
+let END64 = 0x06064B50
+let LOCATOR64 = 0x07064B50
+let DESCRIPTOR = 0x08074B50
+let MAX32 = 0xFFFFFFFF
+let PIECE = 65536
+
+// Code page 437's upper half, as Unicode.
+let CP437 = [
+  0xC7, 0xFC, 0xE9, 0xE2, 0xE4, 0xE0, 0xE5, 0xE7, 0xEA, 0xEB, 0xE8, 0xEF, 0xEE, 0xEC, 0xC4, 0xC5, 0xC9, 0xE6, 0xC6, 0xF4, 0xF6, 0xF2, 0xFB, 0xF9, 0xFF, 0xD6, 0xDC, 0xA2, 0xA3, 0xA5, 0x20A7, 0x192,
+  0xE1, 0xED, 0xF3, 0xFA, 0xF1, 0xD1, 0xAA, 0xBA, 0xBF, 0x2310, 0xAC, 0xBD, 0xBC, 0xA1, 0xAB, 0xBB, 0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556, 0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510,
+  0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F, 0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567, 0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B, 0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580,
+  0x3B1, 0xDF, 0x393, 0x3C0, 0x3A3, 0x3C3, 0xB5, 0x3C4, 0x3A6, 0x398, 0x3A9, 0x3B4, 0x221E, 0x3C6, 0x3B5, 0x2229, 0x2261, 0xB1, 0x2265, 0x2264, 0x2320, 0x2321, 0xF7, 0x2248, 0xB0, 0x2219, 0xB7, 0x221A, 0x207F, 0xB2, 0x25A0, 0xA0,
+]
+
+type Source = | OnDisk { path: string } | InMemory { data: Bytes }
+
+// Up to `length` bytes from `at`, fewer at the end.
+fn Source.at(self, at: int, length: int): Result<Bytes, Failure> {
+  match self {
+    Source.OnDisk { path } => {
+      let piece = fs.readAt(path, at, length) else error { return Err(Failed { entry: None, error }) }
+      return Ok(piece)
+    }
+    Source.InMemory { data } => {
+      if at >= data.length { return Ok(Bytes("")) }
+      return Ok(data.slice(at, to: if at + length < data.length { at + length } else { data.length }))
+    }
+  }
+}
+
+fn Source.exactly(self, at: int, length: int, entry: string?): Result<Bytes, Failure> {
+  let piece = try self.at(at, length)
+  if piece.length != length { return Err(Invalid { entry, why: "it's cut short" }) }
+  return Ok(piece)
+}
+
+fn le16(b: Bytes, at: int): int { return b.at(at) | (b.at(at + 1) << 8) }
+fn le32(b: Bytes, at: int): int { return le16(b, at) | (le16(b, at + 2) << 16) }
+
+// 8 bytes as a size or a place, which is never negative.
+fn le64(b: Bytes, at: int, entry: string?): Result<int, Failure> {
+  if b.at(at + 7) >= 0x80 { return Err(Invalid { entry, why: "a size in it is larger than any file" }) }
+  return Ok(le32(b, at) | (le32(b, at + 4) << 32))
+}
+
+fn daysFromCivil(year: int, month: int, day: int): int {
+  let y = if month <= 2 { year - 1 } else { year }
+  let era = y / 400
+  let yoe = y - era * 400
+  let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1
+  return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+// A DOS date and time as nanoseconds since 1970, taking it as UTC.
+fn fromDos(date: int, time: int): int {
+  let month = (date >> 5) & 15
+  let day = date & 31
+  let days = daysFromCivil(1980 + (date >> 9), if month == 0 { 1 } else { month }, if day == 0 { 1 } else { day })
+  return (days * 86400 + (time >> 11) * 3600 + ((time >> 5) & 63) * 60 + (time & 31) * 2) * 1000000000
+}
+
+// Nanoseconds since 1970 as a DOS date and time, which starts in 1980 and ends in 2107.
+fn toDos(modified: int): (int, int) {
+  let seconds = modified / 1000000000
+  if seconds < 315532800 { return (0x21, 0) }
+  let z = seconds / 86400 + 719468
+  let era = z / 146097
+  let doe = z - era * 146097
+  let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp = (5 * doy + 2) / 153
+  let day = doy - (153 * mp + 2) / 5 + 1
+  let month = if mp < 10 { mp + 3 } else { mp - 9 }
+  let year = yoe + era * 400 + (if month <= 2 { 1 } else { 0 })
+  if year > 2107 { return (0xFF9F, 0xBF7D) }
+  let rest = seconds % 86400
+  return (((year - 1980) << 9) | (month << 5) | day, ((rest / 3600) << 11) | (((rest % 3600) / 60) << 5) | ((rest % 60) / 2))
+}
+
+fn methodName(method: int): string {
+  return match method {
+    1 => "compression method 1, shrink"
+    6 => "compression method 6, implode"
+    9 => "compression method 9, deflate64"
+    12 => "compression method 12, bzip2"
+    14 => "compression method 14, LZMA"
+    93 => "compression method 93, Zstandard"
+    95 => "compression method 95, XZ"
+    98 => "compression method 98, PPMd"
+    99 => "method 99, AES encryption"
+    _ => "compression method ${method}"
+  }
+}
+
+type Place = { at: int, packed: int, crc: int, method: int, flags: int, rawName: Bytes }
+
+// A zip that's been opened: its entries are known and their content is still where it was.
+pub opaque type Archive = { source: Source, entries: List<EntryInfo>, places: List<Place>, directoryAt: int }
+
+// The zip in the file at `path`. Its directory is read now, and content when it's requested. More than `maxEntries` entries is an `archive.OverLimit`.
+pub fn open(path: string, maxEntries: int = 100000): Result<Archive, Failure> {
+  let size = fs.size(path) else error { return Err(Failed { entry: None, error }) }
+  return load(Source.OnDisk { path }, size, maxEntries)
+}
+
+// The zip that `data` is, as `open` reads one from a file.
+pub fn read(data: Bytes, maxEntries: int = 100000): Result<Archive, Failure> { return load(Source.InMemory { data }, data.length, maxEntries) }
+
+fn wrong(why: string): Failure { return Invalid { entry: None, why } }
+
+fn load(source: Source, size: int, maxEntries: int): Result<Archive, Failure> {
+  if size < 22 { return Err(wrong("it's too short to be a zip")) }
+  let tailAt = if size > 65557 { size - 65557 } else { 0 }
+  let tail = try source.exactly(tailAt, size - tailAt, None)
+  var found = tail.length - 22
+  while found >= 0 && !(tail.at(found) == 0x50 && le32(tail, found) == END && le16(tail, found + 20) == tail.length - found - 22) { found -= 1 }
+  if found < 0 { return Err(wrong("it has no end record, so it isn't a zip or it's cut short")) }
+  var endAt = tailAt + found
+  var count = le16(tail, found + 10)
+  var directorySize = le32(tail, found + 12)
+  var directoryAt = le32(tail, found + 16)
+  if le16(tail, found + 4) != 0 || le16(tail, found + 6) != 0 || le16(tail, found + 8) != count { return Err(wrong("it's one part of an archive in several")) }
+  if endAt >= 20 {
+    let locator = try source.exactly(endAt - 20, 20, None)
+    if le32(locator, 0) == LOCATOR64 {
+      let at = try le64(locator, 8, None)
+      if le32(locator, 4) != 0 || at > endAt - 76 { return Err(wrong("its Zip64 end record isn't where it says")) }
+      let end = try source.exactly(at, 56, None)
+      if le32(end, 0) != END64 { return Err(wrong("its Zip64 end record isn't where it says")) }
+      if le32(end, 16) != 0 || le32(end, 20) != 0 { return Err(wrong("it's one part of an archive in several")) }
+      count = try le64(end, 32, None)
+      directorySize = try le64(end, 40, None)
+      directoryAt = try le64(end, 48, None)
+      endAt = at
+    }
+  }
+  if count > maxEntries { return Err(OverLimit { entry: None, limit: .Entries, max: maxEntries }) }
+  if directoryAt > endAt || directorySize > endAt - directoryAt || directorySize / 46 < count { return Err(wrong("its directory isn't where it says, or is too small for the entries it counts")) }
+  if directorySize > 65536 + maxEntries * 512 { return Err(OverLimit { entry: None, limit: .Entries, max: maxEntries }) }
+  let directory = try source.exactly(directoryAt, directorySize, None)
+  let entries = MutList.empty<EntryInfo>()
+  let places = MutList.empty<Place>()
+  var at = 0
+  for index in 0..count {
+    if directory.length - at < 46 || le32(directory, at) != CENTRAL { return Err(wrong("its directory ends before entry ${index + 1} of ${count}")) }
+    let nameLength = le16(directory, at + 28)
+    let extraLength = le16(directory, at + 30)
+    let next = at + 46 + nameLength + extraLength + le16(directory, at + 32)
+    if next > directory.length { return Err(wrong("its directory ends before entry ${index + 1} of ${count}")) }
+    let flags = le16(directory, at + 8)
+    let rawName = directory.slice(at + 46, to: at + 46 + nameLength)
+    var name = archive.__entryName(rawName, high: CP437)
+    if (flags & 0x800) != 0 {
+      let marked = rawName.toText() else { return Err(wrong("the name of entry ${index + 1} is marked as UTF-8 and isn't")) }
+      name = marked
+    }
+    var entrySize = le32(directory, at + 24)
+    var packed = le32(directory, at + 20)
+    var place = le32(directory, at + 42)
+    var modified = fromDos(le16(directory, at + 14), le16(directory, at + 12))
+    var extra = at + 46 + nameLength
+    let extraEnd = extra + extraLength
+    while extraEnd - extra >= 4 {
+      let id = le16(directory, extra)
+      let length = le16(directory, extra + 2)
+      var field = extra + 4
+      extra = field + length
+      if extra > extraEnd { return Err(Invalid { entry: Some(name), why: "its extra fields run past their end" }) }
+      if id == 1 {
+        if entrySize == MAX32 && extra - field >= 8 {
+          entrySize = try le64(directory, field, Some(name))
+          field += 8
+        }
+        if packed == MAX32 && extra - field >= 8 {
+          packed = try le64(directory, field, Some(name))
+          field += 8
+        }
+        if place == MAX32 && extra - field >= 8 { place = try le64(directory, field, Some(name)) }
+      } else if id == 0x5455 && length >= 5 && (directory.at(field) & 1) != 0 {
+        let seconds = le32(directory, field + 1)
+        modified = (if seconds >= 0x80000000 { seconds - 0x100000000 } else { seconds }) * 1000000000
+      }
+    }
+    let unix = le16(directory, at + 4) >> 8 == 3 || le16(directory, at + 4) >> 8 == 19
+    let bits = if unix { le32(directory, at + 38) >> 16 } else { 0 }
+    let isDir = name.endsWith("/") || (le32(directory, at + 38) & 0x10) != 0
+    let kind = match bits & 0xF000 {
+      0xA000 => Kind.Link
+      0x4000 => .Dir
+      0x8000 | 0 => if isDir { .Dir } else { .File }
+      _ => .Other
+    }
+    let mode = if (bits & 0xFFF) != 0 { bits & 0xFFF } else if kind is .Dir { 0x1ED } else { 0x1A4 }
+    entries.push(EntryInfo { name, kind, size: entrySize, modified, mode, target: None, index })
+    places.push(Place { at: place, packed, crc: le32(directory, at + 16), method: le16(directory, at + 10), flags, rawName })
+    at = next
+  }
+  if at != directory.length { return Err(wrong("its directory holds more than the ${count} entries it counts")) }
+  // Each entry's header and content, in the order they're in the file, has to end before the next starts.
+  var end = 0
+  var before = ""
+  let frozen = places.freeze()
+  let order = MutList.empty<int>()
+  for index in 0..count { order.push(index) }
+  for index in order.sortedBy(i => frozen[i].at) {
+    let p = frozen[index]
+    let name = entries[index].name
+    if p.at < end { return Err(Invalid { entry: Some(name), why: "it overlaps `${before}`, as the entries of a zip made to expand do" }) }
+    end = p.at + 30 + p.rawName.length + p.packed
+    if end > directoryAt || end < p.at { return Err(Invalid { entry: Some(name), why: "its content would run into the directory" }) }
+    before = name
+  }
+  return Ok(Archive { source, entries: entries.freeze(), places: frozen, directoryAt })
+}
+
+pub fn Archive.entries(self): List<EntryInfo> { return self.entries } // everything in it, in the directory's order. A link's `target` is `None`: it's the entry's content
+
+pub fn Archive.find(self, name: string): EntryInfo? { return self.entries.find(entry => entry.name == name) } // the first entry with exactly that name
+
+// An entry's content, a piece at a time, checked as it goes. After an `Err` it's done.
+pub mutable opaque type Pieces = {
+  source: Source,
+  name: string,
+  crc: int,
+  size: int,
+  z: gzip.Decompressor?,
+  var at: int,
+  var packedLeft: int,
+  var made: int,
+  var sum: int,
+  var done: bool,
+}
+
+// The content of `entry`, which has to be one of this archive's `entries()`, to read with `next`. An `Err` if the entry's own header isn't where the directory
+// says or disagrees with it, or it's encrypted or compressed some way this doesn't read.
+pub fn Archive.pieces(self, entry: EntryInfo): Result<Pieces, Failure> {
+  if entry.index < 0 || entry.index >= self.entries.length || self.entries[entry.index].name != entry.name { panic("`${entry.name}` isn't an entry of this archive") }
+  let place = self.places[entry.index]
+  let name = Some(entry.name)
+  if (place.flags & 0x41) != 0 { return Err(Unsupported { entry: entry.name, what: "encryption" }) }
+  if place.method != 0 && place.method != 8 { return Err(Unsupported { entry: entry.name, what: methodName(place.method) }) }
+  let head = try self.source.exactly(place.at, 30, name)
+  if le32(head, 0) != LOCAL { return Err(Invalid { entry: name, why: "its own header isn't where the directory says" }) }
+  let rawName = try self.source.exactly(place.at + 30, le16(head, 26), name)
+  if rawName != place.rawName { return Err(Invalid { entry: name, why: "its own header has another name than the directory" }) }
+  if le16(head, 8) != place.method || (le16(head, 6) & 0x41) != 0 { return Err(Invalid { entry: name, why: "its own header disagrees with the directory on how it's stored" }) }
+  if (le16(head, 6) & 8) == 0 && ((le32(head, 18) != MAX32 && le32(head, 18) != place.packed) || (le32(head, 22) != MAX32 && le32(head, 22) != entry.size)) {
+    return Err(Invalid { entry: name, why: "its own header disagrees with the directory on its size" })
+  }
+  let at = place.at + 30 + rawName.length + le16(head, 28)
+  if at + place.packed > self.directoryAt { return Err(Invalid { entry: name, why: "its content would run into the directory" }) }
+  if place.method == 0 && place.packed != entry.size { return Err(Invalid { entry: name, why: "it's stored as it is, and its two sizes differ" }) }
+  let z = if place.method == 8 { Some(gzip.inflater()) } else { None }
+  if let inflating = z, place.packed == 0 { inflating.end() }
+  return Ok(Pieces { source: self.source, name: entry.name, crc: place.crc, size: entry.size, z, at, packedLeft: place.packed, made: 0, sum: 0, done: false })
+}
+
+fn Pieces.wrong(self, why: string): Failure {
+  self.done = true
+  return Invalid { entry: Some(self.name), why }
+}
+
+fn Pieces.packed(self): Result<Bytes, Failure> {
+  let length = if self.packedLeft < PIECE { self.packedLeft } else { PIECE }
+  let piece = try self.source.exactly(self.at, length, Some(self.name))
+  self.at += length
+  self.packedLeft -= length
+  return Ok(piece)
+}
+
+// The next piece of it, 64 KiB or so at most, or `None` after the last, by when its size and checksum have been checked.
+pub fn Pieces.next(self): Result<Bytes?, Failure> {
+  if self.done { return Ok(None) }
+  var piece = Bytes("")
+  if let z = self.z {
+    while piece.isEmpty() && !z.done() {
+      let out = z.next() else why { return Err(self.wrong("its compressed content is wrong: ${why}")) }
+      if let made = out {
+        piece = made
+      } else if !z.done() {
+        if self.packedLeft == 0 { return Err(self.wrong("its compressed content ends too soon")) }
+        z.add(try self.packed())
+        if self.packedLeft == 0 { z.end() }
+      }
+    }
+    if piece.isEmpty() && (self.packedLeft > 0 || z.unused() > 0) { return Err(self.wrong("its compressed content ends before its size says")) }
+  } else if self.packedLeft > 0 {
+    piece = try self.packed()
+  }
+  if piece.isEmpty() {
+    if self.made != self.size { return Err(self.wrong("it holds less than its size says")) }
+    if self.sum != self.crc { return Err(self.wrong("its checksum is wrong")) }
+    self.done = true
+    return Ok(None)
+  }
+  self.made += piece.length
+  if self.made > self.size { return Err(self.wrong("it holds more than its size says")) }
+  self.sum = binary.crc32(piece, continuing: self.sum)
+  return Ok(Some(piece))
+}
+
+// All of an entry's content. One whose recorded size is over `maxBytes` is an `archive.OverLimit`, and none of it is read.
+pub fn Archive.bytes(self, entry: EntryInfo, maxBytes: int = 64 << 20): Result<Bytes, Failure> {
+  if entry.size > maxBytes { return Err(OverLimit { entry: Some(entry.name), limit: .Bytes, max: maxBytes }) }
+  let from = try self.pieces(entry)
+  let parts = MutList.empty<Bytes>()
+  while let piece = try from.next() { parts.push(piece) }
+  return Ok(Bytes.join(parts.freeze()))
+}
+
+// Unpacks every entry under `to`, which is created if it doesn't exist, and returns how many there were. It's strict about names, links and what's already
+// there, as `sloppy doc archive` says, and each rejection is one of `archive.Failure`. The limits are checked against what the directory says before anything is written: an
+// entry over 1 MiB that's more than `maxRatio` times its compressed size is an `archive.OverLimit`, and so is more than `maxBytes` in all.
+pub fn Archive.extract(self, to: string, links: Links = .Refuse, maxEntries: int = 100000, maxBytes: int = 1 << 30, maxRatio: int = 200, maxNameLength: int = 4096): Result<int, Failure> {
+  var total = 0
+  if self.entries.length > maxEntries { return Err(OverLimit { entry: None, limit: .Entries, max: maxEntries }) }
+  for entry in self.entries {
+    if !(entry.kind is .File) { continue }
+    if entry.size > (1 << 20) && entry.size / maxRatio > self.places[entry.index].packed { return Err(OverLimit { entry: Some(entry.name), limit: .Ratio, max: maxRatio }) }
+    total += entry.size
+    if total > maxBytes { return Err(OverLimit { entry: Some(entry.name), limit: .Bytes, max: maxBytes }) }
+  }
+  let out = try archive.unpacker(to, links: links, maxEntries: maxEntries, maxBytes: maxBytes, maxNameLength: maxNameLength)
+  for entry in self.entries {
+    var given = entry
+    if entry.kind is .Link && links is .Create {
+      let target = (try self.bytes(entry, maxBytes: 4096)).toText() else { return Err(Invalid { entry: Some(entry.name), why: "what it links to isn't UTF-8" }) }
+      given = entry with { target: Some(target) }
+    }
+    if !(try out.start(given)) { continue }
+    let from = try self.pieces(entry)
+    while let piece = try from.next() { try out.write(piece) }
+    try out.finish()
+  }
+  return Ok(out.count())
+}
+
+// How an entry's content is written: as it is, or compressed with deflate.
+pub type Method = | Stored | Deflate
+
+type Written = { rawName: Bytes, flags: int, method: int, modified: int, crc: int, packed: int, size: int, at: int, external: int, large: bool }
+
+// A zip being written. Each call returns the next bytes of the archive, to send or append in that order, and `finish` returns the last of them.
+//
+// A name is a path with `/` between its parts, and one that `extract` would reject panics, as does adding to a writer that's finished. `modified` is in
+// nanoseconds since 1970, and now if it's left out. `mode` is the permission bits, as `fs.setMode` takes them.
+pub mutable opaque type Writer = { written: MutList<Written>, held: MutList<Bytes>, var deflater: gzip.Deflater, var holding: int, var at: int, var open: Written?, var finished: bool }
+
+pub fn writer(): Writer { return Writer { written: MutList.empty(), held: MutList.empty(), deflater: gzip.deflater(), holding: 0, at: 0, open: None, finished: false } } // a new one for each archive
+
+fn Writer.entry(self, name: string, dir: bool, method: int, modified: int?, mode: int, fileType: int): Written {
+  if self.finished { panic("this zip is finished, so nothing can be added to it") }
+  if self.open.isSome() { panic("the entry before `${name}` was begun and hasn't been ended") }
+  let parts = archive.__safePath(name) else why { panic("`${name}` can't be an entry: ${why}") }
+  if parts.isEmpty() { panic("`${name}` can't be an entry: its name is the directory itself") }
+  let path = "${parts.join("/")}${if dir { "/" } else { "" }}"
+  if path.length > 65535 { panic("an entry's name can be at most 65535 bytes") }
+  let flags = if path.chars().all(c => c.code() < 0x80) { 0 } else { 0x800 }
+  let external = ((fileType | (mode & 0xFFF)) << 16) | (if dir { 0x10 } else { 0 })
+  return Written { rawName: Bytes(path), flags, method, modified: modified ?? archive.__now(), crc: 0, packed: 0, size: 0, at: self.at, external, large: false }
+}
+
+fn timeField(w: binary.Writer, e: Written) {
+  let seconds = e.modified / 1000000000
+  if seconds < 0 || seconds >= 0x80000000 { return }
+  w.u16le(0x5455)
+  w.u16le(5)
+  w.u8(1)
+  w.u32le(seconds)
+}
+
+// An entry's own header. One whose sizes come after its content says so in its flags, and has zeros here.
+fn Writer.head(self, e: Written): Bytes {
+  let w = binary.writer()
+  let extra = binary.writer()
+  if e.large {
+    extra.u16le(1)
+    extra.u16le(16)
+    extra.i64le(e.size)
+    extra.i64le(e.packed)
+  }
+  timeField(extra, e)
+  let fields = extra.finish()
+  let stamp = toDos(e.modified)
+  w.u32le(LOCAL)
+  w.u16le(if e.large { 45 } else { 20 })
+  w.u16le(e.flags)
+  w.u16le(e.method)
+  w.u16le(stamp[1])
+  w.u16le(stamp[0])
+  w.u32le(e.crc)
+  w.u32le(if e.large { MAX32 } else { e.packed })
+  w.u32le(if e.large { MAX32 } else { e.size })
+  w.u16le(e.rawName.length)
+  w.u16le(fields.length)
+  w.bytes(e.rawName)
+  w.bytes(fields)
+  return w.finish()
+}
+
+fn Writer.sent(self, piece: Bytes): Bytes {
+  self.at += piece.length
+  return piece
+}
+
+fn Writer.whole(self, e: Written, content: Bytes): Bytes {
+  let entry = e with { crc: binary.crc32(content), packed: content.length, large: content.length >= MAX32 || e.size >= MAX32 }
+  self.written.push(entry)
+  return self.sent(Bytes.join([self.head(entry), content]))
+}
+
+// A file named `name` holding `data`, compressed unless that makes it no smaller.
+pub fn Writer.add(self, name: string, data: Bytes, method: Method = .Deflate, modified: int? = None, mode: int = 0x1A4): Bytes {
+  let e = self.entry(name, dir: false, method: 0, modified: modified, mode: mode, fileType: 0x8000) with { size: data.length }
+  if method is .Deflate {
+    let packed = gzip.deflate(data)
+    if packed.length < data.length {
+      let crc = binary.crc32(data)
+      let entry = e with { method: 8, crc, packed: packed.length, large: data.length >= MAX32 }
+      self.written.push(entry)
+      return self.sent(Bytes.join([self.head(entry), packed]))
+    }
+  }
+  return self.whole(e, data)
+}
+
+// A directory, which only needs adding if it's empty or its mode or time matter, as a file's name makes the directories on the way to it.
+pub fn Writer.addDir(self, name: string, modified: int? = None, mode: int = 0x1ED): Bytes {
+  return self.whole(self.entry(name, dir: true, method: 0, modified: modified, mode: mode, fileType: 0x4000), Bytes(""))
+}
+
+// A symbolic link at `name` to `target`, as it's written. Whoever unpacks it decides whether to make it.
+pub fn Writer.addLink(self, name: string, target: string, modified: int? = None): Bytes {
+  return self.whole(self.entry(name, dir: false, method: 0, modified: modified, mode: 0x1FF, fileType: 0xA000) with { size: target.length }, Bytes(target))
+}
+
+fn Writer.start(self, name: string, method: Method, modified: int?, mode: int, large: bool): Bytes {
+  let e = self.entry(name, dir: false, method: if method is .Deflate { 8 } else { 0 }, modified: modified, mode: mode, fileType: 0x8000)
+  let entry = e with { flags: e.flags | 8, large }
+  self.open = Some(entry)
+  self.deflater = gzip.deflater()
+  return self.sent(self.head(entry))
+}
+
+// Starts a file whose content comes a piece at a time: `write` for each piece, then `end`. Its size isn't known yet, so it's written as Zip64, which holds any.
+pub fn Writer.begin(self, name: string, method: Method = .Deflate, modified: int? = None, mode: int = 0x1A4): Bytes {
+  return self.start(name, method, modified, mode, large: true)
+}
+
+// The next piece of the content of the file `begin` started. What's compressed is held until there's 64 KiB of it, so this can return nothing, and small pieces
+// compress as well as large ones.
+pub fn Writer.write(self, piece: Bytes): Bytes {
+  let e = self.open else { panic("`write` is for the content of an entry that `begin` started") }
+  self.open = Some(e with { crc: binary.crc32(piece, continuing: e.crc), size: e.size + piece.length })
+  if e.method != 8 { return self.packed(piece) }
+  self.held.push(piece)
+  self.holding += piece.length
+  if self.holding < PIECE { return Bytes("") }
+  return self.packed(self.deflateHeld())
+}
+
+fn Writer.deflateHeld(self): Bytes {
+  let out = self.deflater.add(Bytes.join(self.held.freeze()))
+  self.held.clear()
+  self.holding = 0
+  return out
+}
+
+fn Writer.packed(self, out: Bytes): Bytes {
+  if let e = self.open { self.open = Some(e with { packed: e.packed + out.length }) }
+  return self.sent(out)
+}
+
+// Ends the file `begin` started, with its checksum and sizes.
+pub fn Writer.end(self): Bytes {
+  let rest = if self.holding > 0 { self.packed(self.deflateHeld()) } else { Bytes("") }
+  let open = self.open else { panic("`end` is for an entry that `begin` started") }
+  let last = if open.method == 8 { self.deflater.finish() } else { Bytes("") }
+  let e = open with { packed: open.packed + last.length }
+  if !e.large && (e.size >= MAX32 || e.packed >= MAX32) { panic("`${e.rawName.toTextLossy()}` grew past 4 GiB while it was being added") }
+  self.open = None
+  self.written.push(e)
+  let w = binary.writer()
+  w.bytes(last)
+  w.u32le(DESCRIPTOR)
+  w.u32le(e.crc)
+  if e.large {
+    w.i64le(e.packed)
+    w.i64le(e.size)
+  } else {
+    w.u32le(e.packed)
+    w.u32le(e.size)
+  }
+  return Bytes.join([rest, self.sent(w.finish())])
+}
+
+// A file from disk being added, a piece at a time, so it's never held whole.
+pub mutable opaque type Adding = { writer: Writer, path: string, name: string, method: Method, modified: int, mode: int, size: int, var at: int, var stage: int }
+
+// Adds the file at `path` as `name`, with its time and mode, to be read as `next` is called:
+//
+//   let file = try w.addFile("data/big.bin", "/srv/big.bin")
+//   while let piece = try file.next() { send(piece) }
+//
+// Its size is taken now. If it's shorter by the time it's read, `next` is an `Err`, and the archive can't be finished.
+pub fn Writer.addFile(self, name: string, path: string, method: Method = .Deflate): Result<Adding, Error> {
+  if !fs.isFile(path) { return Err(Error("${path} isn't a file")) }
+  let info = try fs.info(path)
+  let mode = if info.kind is .File { info.mode } else { 0x1A4 }
+  return Ok(Adding { writer: self, path, name, method, modified: try fs.mtime(path), mode, size: try fs.size(path), at: 0, stage: 0 })
+}
+
+// The next bytes of the archive, or `None` once the file is all in.
+pub fn Adding.next(self): Result<Bytes?, Error> {
+  if self.stage == 0 {
+    self.stage = 1
+    return Ok(Some(self.writer.start(self.name, self.method, Some(self.modified), self.mode, large: self.size >= 0xFFF00000)))
+  }
+  if self.stage == 2 { return Ok(None) }
+  if self.at == self.size {
+    self.stage = 2
+    return Ok(Some(self.writer.end()))
+  }
+  let want = if self.size - self.at < 4 * PIECE { self.size - self.at } else { 4 * PIECE }
+  let piece = try fs.readAt(self.path, self.at, want)
+  if piece.length != want { return Err(Error("${self.path} got shorter while it was being added")) }
+  self.at += want
+  return Ok(Some(self.writer.write(piece)))
+}
+
+// The directory and the end of the archive. Without it, there's no zip: a reader finds the entries from here.
+pub fn Writer.finish(self): Bytes {
+  if self.finished { panic("this zip is finished already") }
+  if self.open.isSome() { panic("the last entry was begun and hasn't been ended") }
+  self.finished = true
+  let w = binary.writer()
+  for e in self.written {
+    let extra = binary.writer()
+    let wide = e.size >= MAX32 || e.packed >= MAX32 || e.at >= MAX32
+    if wide {
+      extra.u16le(1)
+      extra.u16le(24)
+      extra.i64le(e.size)
+      extra.i64le(e.packed)
+      extra.i64le(e.at)
+    }
+    timeField(extra, e)
+    let fields = extra.finish()
+    let stamp = toDos(e.modified)
+    w.u32le(CENTRAL)
+    w.u16le(0x32D)
+    w.u16le(if e.large || wide { 45 } else { 20 })
+    w.u16le(e.flags)
+    w.u16le(e.method)
+    w.u16le(stamp[1])
+    w.u16le(stamp[0])
+    w.u32le(e.crc)
+    w.u32le(if wide { MAX32 } else { e.packed })
+    w.u32le(if wide { MAX32 } else { e.size })
+    w.u16le(e.rawName.length)
+    w.u16le(fields.length)
+    w.u16le(0)
+    w.u16le(0)
+    w.u16le(0)
+    w.u32le(e.external)
+    w.u32le(if wide { MAX32 } else { e.at })
+    w.bytes(e.rawName)
+    w.bytes(fields)
+  }
+  let size = w.size()
+  let count = self.written.length
+  if count >= 0xFFFF || size >= MAX32 || self.at >= MAX32 {
+    w.u32le(END64)
+    w.i64le(44)
+    w.u16le(0x32D)
+    w.u16le(45)
+    w.u32le(0)
+    w.u32le(0)
+    w.i64le(count)
+    w.i64le(count)
+    w.i64le(size)
+    w.i64le(self.at)
+    w.u32le(LOCATOR64)
+    w.u32le(0)
+    w.i64le(self.at + size)
+    w.u32le(1)
+  }
+  w.u32le(END)
+  w.u16le(0)
+  w.u16le(0)
+  w.u16le(if count < 0xFFFF { count } else { 0xFFFF })
+  w.u16le(if count < 0xFFFF { count } else { 0xFFFF })
+  w.u32le(if size < MAX32 { size } else { MAX32 })
+  w.u32le(if self.at < MAX32 { self.at } else { MAX32 })
+  w.u16le(0)
+  return self.sent(w.finish())
+}

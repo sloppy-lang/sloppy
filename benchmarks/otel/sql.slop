@@ -1,0 +1,35 @@
+// What a statement costs in a program that imports `otel`: outside `run`, inside it with nothing to be part of, and inside a span. Giving way every so often is so that what's sending gets a turn, as SQLite doesn't.
+import std/otel
+import std/time { Now }
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table notes (id integer primary key, name text not null);
+}
+
+fn selects(db: Db, count: int): Result<void, DbError> {
+  for n in 0..count {
+    let _ = try db.sql { select name from notes where id = ${1} }
+    if n % 64 == 0 { yield() }
+  }
+  return Ok()
+}
+
+fn timed(what: string, count: int, work: mutable fn(): Result<void, DbError>): Result<void, DbError> {
+  let began = Now.instant().epochNanos
+  try work()
+  print("${what}: ${(Now.instant().epochNanos - began) / count} ns")
+  return Ok()
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.sql { create table notes (id integer primary key, name text not null) }
+  let _ = db.sql { insert into notes (id, name) values (1, 'a') }
+  try timed("import otel, outside run", 2000000, () => selects(db, 2000000))
+  let telemetry = otel.exporter("sql")
+  return telemetry.run(() => {
+    try timed("in run, with no span around it", 2000000, () => selects(db, 2000000))
+    return otel.span(name: "around them") { timed("in run, in a span", 200000, () => selects(db, 200000)) }
+  })
+}

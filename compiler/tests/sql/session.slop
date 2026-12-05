@@ -1,0 +1,128 @@
+// `import std/session` with its store in PostgreSQL: the table made by several connections at once, sessions seen through another pool, as another server would, each
+// way of ending one, running out, and two servers changing one session, which the row's lock makes take turns.
+import std/crypto
+import std/http { Request }
+import std/session
+import std/sql { Db, Pool }
+import std/env
+import std/tasks { Atom }
+
+schema {
+  create table ss_notes (id bigint generated always as identity primary key, body text not null);
+}
+
+type User = { name: string, visits: int }
+
+fn url(): string { return env.get("DATABASE_URL") ?? panic("DATABASE_URL isn't set") }
+
+fn having(id: string): Request { return http.request("GET", "/", headers: [http.Header { name: "Cookie", value: "session=${id}" }]) }
+
+fn begin(sessions: session.Sessions<User>, user: string, external: string? = None, from: Request = http.request("GET", "/")): Result<string> {
+  let res = try sessions.start(from, http.redirect("/"), User { name: user, visits: 0 }, user: Some(user), external: external)
+  let cookie = res.headers.value.split("\r\n").filterMap(line => line.stripPrefix("Set-Cookie: session=")).first() ?? ""
+  return Ok(cookie.split(";")[0])
+}
+
+fn name(sessions: session.Sessions<User>, id: string): string {
+  return match sessions.find(having(id)) {
+    Ok(Some(found)) => found.data.name
+    Ok(None) => "nobody"
+    Err(e) => "failed: ${e.message()}"
+  }
+}
+
+fn main(): Result<void> {
+  let db = try Db.connect(url()).context("connecting")
+  try db.sql { drop table if exists session_row }.context("clearing")
+  try db.sql { drop table if exists ss_notes }.context("clearing")
+  try db.sql { drop table if exists sloppy_migrations }.context("clearing")
+  db.close()
+
+  // Four servers starting at once.
+  let installed = Task.all([1, 2, 3, 4].map(_ => () => {
+    let own = try Db.connect(url())
+    return session.install(own)
+  }))
+  print(if installed.isOk() { "installed four times at once" } else { "installing failed: ${debug(installed)}" }) // expect: installed four times at once
+
+  let here = Pool.new(() => Db.connect(url()), max: 8)
+  let there = Pool.new(() => Db.connect(url()), max: 8)
+  try here.use(db => db.migrate()).context("the program's own tables")
+  let store = session.database(here)
+  let sessions = session.sessions<User>(store, idle: Duration.minutes(30))
+  let elsewhere = session.sessions<User>(session.database(there), idle: Duration.minutes(30))
+
+  let id = try begin(sessions, "ada", external: "sid-1")
+  print("${id.length} characters") // expect: 43 characters
+  let key = crypto.sha256(id).toBase64(url: true, padding: false)
+  print("${if (try store.find(key)) is Some(_) { 1 } else { 0 }} by its hash, ${if (try store.find(id)) is Some(_) { 1 } else { 0 }} by its id, and its id in what's kept: ${(try store.find(key))?.data.contains(id) ?? true}") // expect: 1 by its hash, 0 by its id, and its id in what's kept: false
+  print(name(elsewhere, id)) // expect: ada
+  print(name(elsewhere, "A".repeat(43))) // expect: nobody
+  print(name(elsewhere, "'; drop table session_row; --")) // expect: nobody
+
+  // A new start ends the one the browser had.
+  let next = try begin(elsewhere, "ada", external: "sid-2", from: having(id))
+  print("${name(sessions, id)}, ${name(sessions, next)}") // expect: nobody, ada
+
+  let grace = try begin(sessions, "grace", external: "sid-3")
+  let again = try begin(sessions, "ada", external: "sid-2")
+  print("${try elsewhere.endExternal("sid-3")} by an external key") // expect: 1 by an external key
+  print("${try elsewhere.endUser("ada")} of a user's") // expect: 2 of a user's
+  print("${name(sessions, grace)}, ${name(sessions, next)}, ${name(sessions, again)}") // expect: nobody, nobody, nobody
+
+  let one = try begin(sessions, "ada")
+  print((try elsewhere.end(having(one)))?.data.name ?? "nobody") // expect: ada
+  print((try elsewhere.end(having(one)))?.data.name ?? "nobody") // expect: nobody
+
+  // Two servers, six requests, one session: each sees what the one before kept.
+  let shared = try begin(sessions, "ada")
+  let inside = Atom.new(0)
+  let most = Atom.new(0)
+  scope s {
+    for n in 0..6 {
+      s.spawn(() => {
+        let from = if n % 2 == 0 { sessions } else { elsewhere }
+        let _ = from.change(having(shared), held => {
+          inside.update(count => count + 1)
+          most.update(count => if inside.get() > count { inside.get() } else { count })
+          sleep(Duration.millis(30))
+          inside.update(count => count - 1)
+          return Some(held.data with { visits: held.data.visits + 1 })
+        })
+      })
+    }
+  }
+  print("${(try sessions.find(having(shared)))?.data.visits ?? -1} visits, ${most.get()} at a time") // expect: 6 visits, 1 at a time
+
+  // Ended in the middle of a change, it stays ended.
+  scope s {
+    s.spawn(() => {
+      let _ = sessions.change(having(shared), held => {
+        sleep(Duration.millis(150))
+        return Some(held.data)
+      })
+    })
+    sleep(Duration.millis(50))
+    let _ = elsewhere.end(having(shared))
+  }
+  print(name(sessions, shared)) // expect: nobody
+
+  // Running out, and being taken out.
+  let brief = session.sessions<User>(store, idle: Duration.millis(300), absolute: Duration.hours(1))
+  let short = try begin(brief, "ada")
+  let lasting = try begin(sessions, "grace")
+  print(name(brief, short)) // expect: ada
+  sleep(Duration.millis(600))
+  print("${try sessions.sweep()} swept, then ${try sessions.sweep()}") // expect: 1 swept, then 0
+  print("${name(brief, short)}, ${name(sessions, lasting)}") // expect: nobody, grace
+  let capped = session.sessions<User>(store, idle: Duration.hours(1), absolute: Duration.millis(300))
+  let limited = try begin(capped, "ada")
+  sleep(Duration.millis(600))
+  print(name(capped, limited)) // expect: nobody
+
+  let notes = try here.use(db => db.sql { select count(*) from ss_notes }).context("the program's own table")
+  print("${notes} notes, beside the sessions") // expect: 0 notes, beside the sessions
+  here.close()
+  there.close()
+  return Ok()
+}

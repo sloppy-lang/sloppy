@@ -1,0 +1,25 @@
+import std/sql { Db, DbError }
+
+// What `db.migrate()` records, for looking at and for spoiling. This package never migrates: its schema is only what its queries are checked against.
+schema {
+  create table sloppy_migrations (package text not null, database text not null, number bigint not null, checksum text not null, applied_at timestamptz not null default now(), primary key (package, database, number));
+}
+
+// The database is every test's, so this starts from nothing of its own.
+pub fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop function if exists shelf_total() }
+  try db.sql { drop table if exists shelf_stock }
+  try db.sql { drop table if exists mp_items }
+  try db.sql { drop table if exists sloppy_migrations }
+  return Ok()
+}
+
+pub fn applied(db: Db): Result<List<string>, DbError> {
+  let rows = try db.sql { select package, number from sloppy_migrations where package in ('', 'shelf') order by package, number }
+  return Ok(rows.map(row => "${if row.package == "" { "(program)" } else { row.package }} ${row.number}"))
+}
+
+pub fn spoil(db: Db, package: string, number: int): Result<void, DbError> {
+  try db.sql { update sloppy_migrations set checksum = 'edited' where package = ${package} and number = ${number} }
+  return Ok()
+}

@@ -1,0 +1,17 @@
+<!-- Refused: The content model is not deterministic (Unique Particle Attribution): ((a, b) | (a, c)), where the a does not say which branch it is. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice>
+        <xs:sequence>
+          <xs:element name="a" type="xs:string"/>
+          <xs:element name="b" type="xs:string"/>
+        </xs:sequence>
+        <xs:sequence>
+          <xs:element name="a" type="xs:string"/>
+          <xs:element name="c" type="xs:string"/>
+        </xs:sequence>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

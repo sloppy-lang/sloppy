@@ -1,0 +1,5 @@
+import deep/inner
+
+pub fn word(): string {
+  return inner.word()
+}

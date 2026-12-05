@@ -1,0 +1,20 @@
+// A rule that asks a `Decimal` written out how many places it has is asked in the build, by the places it's written with.
+import std/decimal { Decimal }
+
+type Price(Decimal) where self.scale <= 2 && self >= 0
+type Line = { price: Decimal, qty: int } where self.price.scale <= 2
+type Rate(Decimal) where self.scale == 4
+
+let CAP = 1.255
+
+fn main() {
+  let a = Price(12.50)
+  let b = Price(12.505) // error: this isn't a valid `Price`, which has to satisfy `self.scale <= 2 && self >= 0`
+  let c = Line { price: 0.125, qty: 1 } // error: this isn't a valid `Line`, which has to satisfy `self.price.scale <= 2`
+  let d = Line { price: -1_000.12, qty: 1 }
+  let e = Rate(1.50e-2)
+  let f = Rate(0.0150e1) // error: this isn't a valid `Rate`, which has to satisfy `self.scale == 4`
+  let g = Rate(CAP) // error: this isn't a valid `Rate`, which has to satisfy `self.scale == 4`
+  let h = Price(12)
+  print("${a.value} ${b.value} ${c.qty} ${d.qty} ${e.value} ${f.value} ${g.value} ${h.value}")
+}

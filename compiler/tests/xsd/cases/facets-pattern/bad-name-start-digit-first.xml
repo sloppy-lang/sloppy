@@ -1,0 +1,4 @@
+<!-- wrong: name-start: a digit first, which is a name character but not one that can start a name -->
+<root>
+  <name-start>1a</name-start>
+</root>

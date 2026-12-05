@@ -1,0 +1,17 @@
+import std/yaml
+import std/collections { Map }
+import std/fs
+
+type Meta = { name: string, labels: Map<string, string> = Map.empty() }
+type Manifest = { apiVersion: string, kind: string, metadata: Meta }
+
+fn main(): Result<void> {
+  let text = try fs.readText("deploy.yaml")
+  for manifest in try yaml.decodeAll<Manifest>(text).context("deploy.yaml") {
+    print("${manifest.kind} ${manifest.metadata.name}: ${manifest.metadata.labels.get("version") ?? "no version"}")
+  }
+  for document in try yaml.parseAll(text).context("deploy.yaml") {
+    print("${document.get("spec")?.get("replicas")?.asInt() ?? 1} replicas")
+  }
+  return fs.writeText("first.yaml", yaml.encode(Manifest { apiVersion: "v1", kind: "Service", metadata: Meta { name: "shop" } }))
+}

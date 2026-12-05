@@ -1,0 +1,22 @@
+test "it has a timeout" (timeout: "30s") {
+  assert true
+}
+
+test "it can't run here" {
+  skip "no Docker here"
+}
+
+test "it can be skipped from a `let`" (timeout: "500ms") {
+  let found: int? = None
+  let value = found else { skip "nothing found" }
+  assert value == 1
+}
+
+fn skipped(): int {
+  let skip = 2
+  return skip
+}
+
+test "its timeout can be a Duration" (timeout: Duration.seconds(30)) {
+  assert 1 + 1 == 2
+}

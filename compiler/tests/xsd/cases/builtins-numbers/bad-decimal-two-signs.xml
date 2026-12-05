@@ -1,0 +1,4 @@
+<!-- wrong: decimal: two signs -->
+<root>
+  <decimal>+-1</decimal>
+</root>

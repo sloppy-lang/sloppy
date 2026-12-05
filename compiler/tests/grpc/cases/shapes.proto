@@ -1,0 +1,175 @@
+syntax = "proto3";
+
+package shapes;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/wrappers.proto";
+
+// Every scalar, with no label.
+message Scalars {
+  double a_double = 1;
+  float a_float = 2;
+  int32 a_int32 = 3;
+  int64 a_int64 = 4;
+  uint32 a_uint32 = 5;
+  uint64 a_uint64 = 6;
+  sint32 a_sint32 = 7;
+  sint64 a_sint64 = 8;
+  fixed32 a_fixed32 = 9;
+  fixed64 a_fixed64 = 10;
+  sfixed32 a_sfixed32 = 11;
+  sfixed64 a_sfixed64 = 12;
+  bool a_bool = 13;
+  string a_string = 14;
+  bytes a_bytes = 15;
+  Colour colour = 16;
+}
+
+// Every scalar, `optional`.
+message Optionals {
+  optional double a_double = 1;
+  optional float a_float = 2;
+  optional int32 a_int32 = 3;
+  optional int64 a_int64 = 4;
+  optional uint32 a_uint32 = 5;
+  optional uint64 a_uint64 = 6;
+  optional sint32 a_sint32 = 7;
+  optional sint64 a_sint64 = 8;
+  optional fixed32 a_fixed32 = 9;
+  optional fixed64 a_fixed64 = 10;
+  optional sfixed32 a_sfixed32 = 11;
+  optional sfixed64 a_sfixed64 = 12;
+  optional bool a_bool = 13;
+  optional string a_string = 14;
+  optional bytes a_bytes = 15;
+  optional Colour colour = 16;
+}
+
+// Every scalar, repeated: the numbers packed, as proto3 writes them, and one that says not to be.
+message Repeateds {
+  repeated double a_double = 1;
+  repeated float a_float = 2;
+  repeated int32 a_int32 = 3;
+  repeated int64 a_int64 = 4;
+  repeated uint32 a_uint32 = 5;
+  repeated uint64 a_uint64 = 6;
+  repeated sint32 a_sint32 = 7;
+  repeated sint64 a_sint64 = 8;
+  repeated fixed32 a_fixed32 = 9;
+  repeated fixed64 a_fixed64 = 10;
+  repeated sfixed32 a_sfixed32 = 11;
+  repeated sfixed64 a_sfixed64 = 12;
+  repeated bool a_bool = 13;
+  repeated string a_string = 14;
+  repeated bytes a_bytes = 15;
+  repeated Colour colour = 16;
+  repeated int32 unpacked = 17 [packed = false];
+  repeated Scalars scalars = 18;
+  repeated google.protobuf.Timestamp instants = 19;
+  repeated google.protobuf.Duration spans = 20;
+  repeated google.protobuf.BoolValue flags = 21;
+}
+
+// Each well-known type that maps to something smaller.
+message WellKnown {
+  google.protobuf.Timestamp instant = 1;
+  google.protobuf.Duration span = 2;
+  google.protobuf.DoubleValue a_double = 3;
+  google.protobuf.FloatValue a_float = 4;
+  google.protobuf.Int64Value a_int64 = 5;
+  google.protobuf.UInt64Value a_uint64 = 6;
+  google.protobuf.Int32Value a_int32 = 7;
+  google.protobuf.UInt32Value a_uint32 = 8;
+  google.protobuf.BoolValue a_bool = 9;
+  google.protobuf.StringValue a_string = 10;
+  google.protobuf.BytesValue a_bytes = 11;
+}
+
+// Maps with each kind of value.
+message Maps {
+  map<string, string> names = 1;
+  map<int32, double> weights = 2;
+  map<bool, bytes> blobs = 3;
+  map<uint64, Colour> colours = 4;
+  map<string, Scalars> nested = 5;
+  map<sint64, fixed32> mixed = 6;
+}
+
+// Two messages with a oneof of the same name, and every kind of member.
+message Pick {
+  oneof choice {
+    double a_double = 1;
+    bool a_bool = 2;
+    string a_string = 3;
+    bytes a_bytes = 4;
+    Colour colour = 5;
+    Scalars scalars = 6;
+    sint32 a_sint32 = 7;
+    google.protobuf.Timestamp instant = 8;
+    google.protobuf.Duration span = 9;
+  }
+}
+
+message OtherPick {
+  oneof choice {
+    int64 number = 1;
+  }
+}
+
+// A message that holds itself, a list of itself and a map of itself.
+message Tree {
+  string label = 1;
+  Tree parent = 2;
+  repeated Tree children = 3;
+  map<string, Tree> named = 4;
+}
+
+// Fields named as what the encoder and decoder call their own things, and as the packages they use.
+message Clash {
+  int32 f = 1;
+  int32 w = 2;
+  int32 number = 3;
+  int32 wire = 4;
+  int32 len = 5;
+  bytes part = 6;
+  int32 inner = 7;
+  int64 seconds = 8;
+  int32 nanos = 9;
+  string key = 10;
+  string value = 11;
+  int32 entry = 12;
+  bytes bytes = 13;
+  int32 grpc = 14;
+  int32 binary = 15;
+  int32 time = 16;
+  int32 self = 17;
+  google.protobuf.Timestamp when = 18;
+  map<string, int32> table = 19;
+  int32 encode = 20;
+  int32 decode = 21;
+}
+
+// A field named as a keyword beside one already named as its other word.
+message Crowded {
+  string type = 1;
+  string kind = 2;
+}
+
+// Values sharing a number, which `allow_alias` lets an enum have.
+enum Colour {
+  option allow_alias = true;
+  COLOUR_UNSET = 0;
+  RED = 1;
+  CRIMSON = 1;
+  GREEN = 2;
+}
+
+// What nothing at all is, as gRPC services often take.
+message Nothing {}
+
+service Shapes {
+  rpc Echo(Scalars) returns (Scalars);
+  rpc Ping(google.protobuf.Empty) returns (google.protobuf.Empty);
+}

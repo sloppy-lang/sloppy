@@ -1,0 +1,13 @@
+import std/program
+
+// A task on another core can wait to be told to stop, which a queue's worker does.
+fn main() {
+  scope s {
+    let waited = s.parallel(() => program.waitForStop(within: Duration.millis(30)))
+    print("${waited.wait()}")
+    let waiting = s.parallel(() => program.waitForStop())
+    sleep(Duration.millis(30))
+    program.stop()
+    print("${waiting.wait()}")
+  }
+}

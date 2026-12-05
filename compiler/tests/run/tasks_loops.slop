@@ -1,0 +1,250 @@
+import std/tasks { catchPanic }
+
+// `break`, `continue` and `try` leave part of a function, and panics and cancellation leave all of it. These mix them, in tasks.
+fn note(s: string) { print(s) }
+
+fn fails(): Result<int, Error> { return Err(Error("failed")) }
+
+// Cancelled at a blocking call in a loop: the `defer` in the loop's body runs, once, and nothing after the loop does.
+fn cancelledInLoop(): int {
+  let never: Channel<string> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      defer note("task's own defer")
+      for i in 0..3 {
+        let held = "round ${i}"
+        defer note("loop's defer, ${held}")
+        match never.recv() {
+          Some(v) => { note(v) }
+          None => { break }
+        }
+        note("never reached in the loop")
+      }
+      note("never reached after the loop")
+    })
+    yield()
+    note("returning")
+    return 1
+  }
+}
+
+// The same, with a list the loop is holding on to and a `while let`.
+fn cancelledWhileHolding(): int {
+  let never: Channel<string> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      let names = ["a", "b"].map(n => "${n}!")
+      for name in names {
+        defer note("done with ${name}")
+        if name == "z!" { continue }
+        while let got = never.recv() {
+          note(got)
+          break
+        }
+        note("never reached after the while")
+      }
+    })
+    yield()
+    return 2
+  }
+}
+
+// `break` itself, with the blocking call after the jump's cleanup: a `defer` that parks while the loop is left normally.
+fn deferThatParksOnBreak(): int {
+  var rounds = 0
+  scope s {
+    s.spawn(() => {
+      for i in 0..5 {
+        defer sleep(Duration.millis(1))
+        defer note("leaving round ${i}")
+        if i == 1 { break }
+      }
+      note("the loop ended normally")
+    })
+  }
+  rounds += 1
+  return rounds
+}
+
+// A `defer` run by a `break` that panics: it's a panic like any other, and the rest still unwinds.
+fn deferPanicsOnBreak(): Result<int, Error> {
+  return catchPanic(() => {
+    let kept = "kept"
+    defer note("outer defer, ${kept}")
+    for i in 0..3 {
+      defer note("first defer in the loop")
+      defer panic("panic in a defer, round ${i}")
+      if i == 0 { break }
+    }
+    note("never reached after a panicking defer")
+    return 1
+  })
+}
+
+// Leaving a `scope` by `break` cancels its task, and if that panics while cleaning up, it comes out right there. That has to stop more
+// than the loop.
+fn breakOutOfScopeMeetsPanic(): Result<int, Error> {
+  return catchPanic(() => {
+    var rounds = 0
+    defer note("outer of break")
+    while true {
+      defer note("loop of break")
+      scope s {
+        s.spawn(() => {
+          defer panic("a task's panic, met by a break")
+          sleep(Duration.seconds(100))
+        })
+        yield()
+        break
+      }
+    }
+    note("never reached after the break")
+    return rounds
+  })
+}
+
+fn continueOutOfScopeMeetsPanic(): Result<int, Error> {
+  return catchPanic(() => {
+    for i in 0..3 {
+      defer note("loop of continue ${i}")
+      scope s {
+        s.spawn(() => {
+          defer panic("a task's panic, met by a continue")
+          sleep(Duration.seconds(100))
+        })
+        yield()
+        continue
+      }
+    }
+    note("never reached after the continue")
+    return 1
+  })
+}
+
+// With nothing going wrong, `break` and `continue` out of a scope cancel its tasks and carry on.
+fn jumpsOutOfScopes(): int {
+  var total = 0
+  for i in 0..4 {
+    let label = "scope ${i}"
+    let never: Channel<int> = Channel.bounded(1)
+    scope s {
+      s.spawn(() => {
+        defer note("ended in ${label}")
+        let _ = never.recv()
+      })
+      yield()
+      if i == 0 { continue }
+      if i == 2 { break }
+      total += 10
+      never.close()
+    }
+    total += 1
+  }
+  return total
+}
+
+// A loop inside a scope, inside a task: `break` here stays in the task.
+fn loopsInTasks(): int {
+  let out = Channel.bounded(8)
+  scope s {
+    s.spawn(() => {
+      for i in 0..100 {
+        if i % 2 == 0 { continue }
+        if i > 6 { break }
+        out.send("odd ${i}")
+      }
+      out.close()
+    })
+    while let line = out.recv() {
+      if line == "odd 5" { break }
+      note(line)
+    }
+  }
+  return 3
+}
+
+// `try` from inside loops in a scope, with a task parked and values in flight.
+fn tryInLoop(): Result<int, Error> {
+  let never: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      defer note("cancelled by try")
+      let _ = never.recv()
+    })
+    yield()
+    for name in ["x", "y"].map(n => "${n}${n}") {
+      defer note("try leaves ${name}")
+      let value = try fails()
+      note("never ${value}")
+    }
+  }
+  return Ok(1)
+}
+
+// A task panics at arithmetic inside loops, past a `continue` that already ran its defers.
+fn panicAfterContinue(): Result<int, Error> {
+  var seen = 0
+  scope s {
+    s.spawn(() => {
+      let outcome = catchPanic(() => {
+        var divisor = 2
+        for i in 0..4 {
+          defer note("arith round ${i}")
+          divisor -= 1
+          if i == 0 { continue }
+          let q = 10 / divisor
+          note("q is ${q}")
+        }
+        return 0
+      })
+      note("caught: ${debug(outcome)}")
+    })
+  }
+  seen += 1
+  return Ok(seen)
+}
+
+fn main() {
+  print("${cancelledInLoop()}")
+  // expect: returning
+  // expect: loop's defer, round 0
+  // expect: task's own defer
+  // expect: 1
+  print("${cancelledWhileHolding()}")
+  // expect: done with a!
+  // expect: 2
+  print("${deferThatParksOnBreak()}")
+  // expect: leaving round 0
+  // expect: leaving round 1
+  // expect: the loop ended normally
+  // expect: 1
+  print("${debug(deferPanicsOnBreak())}")
+  // expect: first defer in the loop
+  // expect: outer defer, kept
+  // expect: Err("panic in a defer, round 0")
+  print("${debug(breakOutOfScopeMeetsPanic())}")
+  // expect: loop of break
+  // expect: outer of break
+  // expect: Err("a task's panic, met by a break")
+  print("${debug(continueOutOfScopeMeetsPanic())}")
+  // expect: loop of continue 0
+  // expect: Err("a task's panic, met by a continue")
+  print("${jumpsOutOfScopes()}")
+  // expect: ended in scope 0
+  // expect: ended in scope 1
+  // expect: ended in scope 2
+  // expect: 11
+  print("${loopsInTasks()}")
+  // expect: odd 1
+  // expect: odd 3
+  // expect: 3
+  print("${debug(tryInLoop())}")
+  // expect: try leaves xx
+  // expect: cancelled by try
+  // expect: Err("failed")
+  print("${debug(panicAfterContinue())}")
+  // expect: arith round 0
+  // expect: arith round 1
+  // expect: caught: Err("division by zero")
+  // expect: Ok(1)
+}

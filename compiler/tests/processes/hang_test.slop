@@ -1,0 +1,14 @@
+// Tests stuck in a loop, for `sloppy test`.
+link "support.c"
+
+extern "support.h" {
+  fn proc_hang()
+}
+
+test "this one's fine" {
+  assert 1 + 1 == 2
+}
+
+test "this one never ends" {
+  proc_hang()
+}

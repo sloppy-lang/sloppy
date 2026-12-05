@@ -1,0 +1,16 @@
+import std/tasks { Atom }
+
+// What a `MutBytes` can't do: be made from a string, be read as one, have its length set, or be shared.
+let shared = MutBytes.empty() // error: `shared` would be shared by the whole program, and `MutBytes` can change
+
+fn main() {
+  let b = MutBytes.empty()
+  let made = MutBytes("text") // error: `MutBytes` is opaque, so only the prelude can make one
+  let text = b.value // error: `MutBytes` is opaque, so what it holds is only the prelude's to see
+  b.length = 3 // error: the field `length` of `MutBytes` can't change
+  scope s {
+    s.spawn(() => b.push(1)) // error `b`: this closure captures `b`, which can change // related `() => b.push(1)`: the closure
+  }
+  let held = Atom.new(b) // error: an `Atom` can't hold `MutBytes`, because it can change
+  let _ = (made, text, held, shared)
+}

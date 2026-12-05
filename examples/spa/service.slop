@@ -1,0 +1,29 @@
+// Another service reading the board: it gets an access token of its own from Keycloak with the client credentials grant, and sends it as a bearer token.
+// `sloppy run service.slop`, with the board running. The same settings as the server's, by the same names, say where both are.
+import std/fetch
+import std/json
+import std/url
+import std/env
+import std/format { Redacted }
+
+type Tokens: Marshal = { accessToken: string }
+type Card: Marshal = { title: string, owner: string, done: bool }
+
+fn main(): Result<void> {
+  let issuer = env.get("SPA_ISSUER") ?? "http://127.0.0.1:18080/realms/spa"
+  let board = env.get("SPA_BASE") ?? "http://127.0.0.1:8000"
+  let client = fetch.client(timeout: Duration.seconds(10), tls: fetch.systemCerts())
+  let answer = try client.send("POST", "${issuer}/protocol/openid-connect/token", body: url.form([
+    ("grant_type", "client_credentials"),
+    ("client_id", "spa-service"),
+    ("client_secret", env.get("SERVICE_SECRET") ?? "another-not-a-secret"),
+  ]), headers: [("Content-Type", "application/x-www-form-urlencoded")]).context("asking Keycloak for a token")
+  if !answer.ok() { return Err(Error("Keycloak said ${answer.status}: ${answer.text()}")) }
+  let token = (try answer.json<Tokens>(format: json.format(casing: .SnakeCase)).context("Keycloak's answer")).accessToken
+  let cards = try client.get("${board}/api/service/cards", headers: [("Authorization", Redacted.new("Bearer ${token}"))]).context("asking the board")
+  if !cards.ok() { return Err(Error("the board said ${cards.status}: ${cards.text()}")) }
+  for card in try cards.json<List<Card>>().context("the board's answer") {
+    print("${if card.done { "[x]" } else { "[ ]" }} ${card.title} (${card.owner})")
+  }
+  return Ok()
+}

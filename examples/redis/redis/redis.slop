@@ -1,0 +1,229 @@
+// A Redis client built on nothing but `net` and `binary`, to prove those are enough for a real protocol. It speaks RESP2, which every Redis does.
+//
+//   let r = try redis.connect("127.0.0.1", 6379)
+//   try r.set("greeting", "hello", expires: Duration.seconds(60))
+//   print(try r.getText("greeting") ?? "gone")
+//
+// A `Redis` stays with the task that made it. Anything without a method here is `r.call(["OBJECT", "ENCODING", "key"])`.
+import std/binary
+import std/net
+import std/collections { Map }
+
+// What a server can reply. A value can be any bytes, and a status is text, as in `+OK`.
+pub type Reply =
+  | Status(string)
+  | Number(int)
+  | Value(Bytes)
+  | Nothing
+  | Several(List<Reply>)
+  | Refused(string) // an error about this one command, only ever seen in a pipeline, since `call` makes it an `Err`
+
+pub alias Arg = string | Bytes | int
+
+let MAX_LINE = 65536
+let MAX_VALUE = 536870912 // Redis's own limit, so a server's reply can't ask for more
+let MAX_ITEMS = 16777216
+let MAX_DEPTH = 32
+
+pub opaque type Redis = { conn: net.Connection }
+
+// Connects, then sends `AUTH` with `password` and `SELECT` with `database`, if given.
+pub fn connect(host: string, port: int, password: string? = None, database: int? = None): Result<Redis, Error> {
+  let r = Redis { conn: try net.connect(host, port).context("Redis") }
+  if let secret = password { let _ = try r.call(["AUTH", secret]) }
+  if let index = database { let _ = try r.call(["SELECT", index]) }
+  return Ok(r)
+}
+
+fn encoded(w: binary.Writer, command: List<Arg>) {
+  w.text("*${command.length}\r\n")
+  for arg in command {
+    let data = match arg {
+      text: string => text.toBytes()
+      raw: Bytes => raw
+      n: int => "${n}".toBytes()
+    }
+    w.text("\$${data.length}\r\n")
+    w.bytes(data)
+    w.text("\r\n")
+  }
+}
+
+fn Redis.readReply(self, depth: int): Result<Reply, Error> {
+  if depth > MAX_DEPTH { return Err(Error("the server's reply is nested too deeply")) }
+  let line = try self.conn.readLine(max: MAX_LINE) else { return Err(Error("the server hung up")) }
+  if line.isEmpty() { return Err(Error("the server sent an empty line")) }
+  let rest = line.slice(1)
+  return match line.byteAt(0) {
+    43 => Ok(Reply.Status(rest)) // +
+    45 => Ok(Reply.Refused(rest)) // -
+    58 => { // :
+      let n = rest.toInt() else { return Err(Error("the server sent `${rest}` as a number")) }
+      Ok(Reply.Number(n))
+    }
+    36 => { // $
+      let size = rest.toInt() else { return Err(Error("the server sent `${rest}` as a length")) }
+      if size == -1 { return Ok(Reply.Nothing) }
+      if size < 0 || size > MAX_VALUE { return Err(Error("the server sent ${size} as a length")) }
+      let value = try self.conn.readExactly(size, max: MAX_VALUE)
+      let end = try self.conn.readExactly(2)
+      if end.toTextLossy() != "\r\n" { return Err(Error("the server's value doesn't end where it said it would")) }
+      Ok(Reply.Value(value))
+    }
+    42 => { // *
+      let count = rest.toInt() else { return Err(Error("the server sent `${rest}` as a count")) }
+      if count == -1 { return Ok(Reply.Nothing) }
+      if count < 0 || count > MAX_ITEMS { return Err(Error("the server sent ${count} as a count")) }
+      let items: MutList<Reply> = MutList.empty()
+      for _ in 0..count { items.push(try self.readReply(depth + 1)) }
+      Ok(Reply.Several(items.freeze()))
+    }
+    _ => Err(Error("the server sent something that isn't a reply: `${line}`"))
+  }
+}
+
+// Reads the next reply, for what comes unasked, such as messages published to a subscribed connection.
+pub fn Redis.next(self): Result<Reply, Error> { return self.readReply(0) }
+
+// Sends any command and returns the reply. An error from the server is an `Err`.
+pub fn Redis.call(self, command: List<Arg>): Result<Reply, Error> {
+  let w = binary.writer()
+  encoded(w, command)
+  try self.conn.write(w.finish())
+  let reply = try self.next()
+  if let Reply.Refused(why) = reply { return Err(Error(why)) }
+  return Ok(reply)
+}
+
+// Sends all the commands at once, then reads the replies in order, saving a round trip each. A command the server refuses gets a `Reply.Refused` in its place, and the rest still run.
+pub fn Redis.pipeline(self, commands: List<List<Arg>>): Result<List<Reply>, Error> {
+  let w = binary.writer()
+  for command in commands { encoded(w, command) }
+  try self.conn.write(w.finish())
+  let replies: MutList<Reply> = MutList.empty()
+  for _ in commands { replies.push(try self.next()) }
+  return Ok(replies.freeze())
+}
+
+fn wrong<T>(what: string, reply: Reply): Result<T, Error> { return Err(Error("expected ${what}, and the server said ${reply}")) }
+
+fn numberOf(reply: Reply): Result<int, Error> {
+  return match reply {
+    Reply.Number(n) => Ok(n)
+    other => wrong("a number", other)
+  }
+}
+
+fn valueOf(reply: Reply): Result<Bytes?, Error> {
+  return match reply {
+    Reply.Value(data) => Ok(Some(data))
+    Reply.Nothing => Ok(None)
+    other => wrong("a value", other)
+  }
+}
+
+fn valuesOf(reply: Reply): Result<List<Bytes>, Error> {
+  let Reply.Several(items) = reply else { return wrong("a list", reply) }
+  let out: MutList<Bytes> = MutList.empty()
+  for item in items {
+    let Reply.Value(data) = item else { return wrong("a value", item) }
+    out.push(data)
+  }
+  return Ok(out.freeze())
+}
+
+pub fn Redis.ping(self): Result<void, Error> { let _ = try self.call(["PING"]); return Ok() } // checks the server's there
+
+pub fn Redis.get(self, key: string): Result<Bytes?, Error> { return valueOf(try self.call(["GET", key])) } // `None` if there isn't one
+
+pub fn Redis.getText(self, key: string): Result<string?, Error> { // the same, as text, with U+FFFD for what isn't UTF-8
+  return Ok((try self.get(key))?.toTextLossy())
+}
+
+pub fn Redis.set(self, key: string, value: string | Bytes | int, expires: Duration? = None): Result<void, Error> {
+  let arg: Arg = match value {
+    text: string => text
+    raw: Bytes => raw
+    n: int => n
+  }
+  if let after = expires {
+    let _ = try self.call(["SET", key, arg, "PX", after.wholeMillis()])
+  } else {
+    let _ = try self.call(["SET", key, arg])
+  }
+  return Ok()
+}
+
+pub fn Redis.del(self, keys: List<string>): Result<int, Error> { // how many of them existed
+  let command: List<Arg> = ["DEL"]
+  return numberOf(try self.call(command.concat(keys.map(k => { let a: Arg = k; a }))))
+}
+
+pub fn Redis.exists(self, key: string): Result<bool, Error> { return Ok((try numberOf(try self.call(["EXISTS", key]))) == 1) } // whether it's there
+
+pub fn Redis.incr(self, key: string, by: int = 1): Result<int, Error> { return numberOf(try self.call(["INCRBY", key, by])) } // the new value
+
+pub fn Redis.expire(self, key: string, after: Duration): Result<bool, Error> { // whether there was one to expire
+  return Ok((try numberOf(try self.call(["PEXPIRE", key, after.wholeMillis()]))) == 1)
+}
+
+pub fn Redis.rpush(self, key: string, value: string | Bytes): Result<int, Error> { // appends to a list, and returns its new length
+  let arg: Arg = match value {
+    text: string => text
+    raw: Bytes => raw
+  }
+  return numberOf(try self.call(["RPUSH", key, arg]))
+}
+
+pub fn Redis.lrange(self, key: string, from: int = 0, to: int = -1): Result<List<Bytes>, Error> { // both ends included, and negatives are from the end
+  return valuesOf(try self.call(["LRANGE", key, from, to]))
+}
+
+pub fn Redis.hset(self, key: string, field: string, value: string | Bytes): Result<void, Error> {
+  let arg: Arg = match value {
+    text: string => text
+    raw: Bytes => raw
+  }
+  let _ = try self.call(["HSET", key, field, arg])
+  return Ok()
+}
+
+pub fn Redis.hget(self, key: string, field: string): Result<Bytes?, Error> { return valueOf(try self.call(["HGET", key, field])) } // `None` if there isn't one
+
+pub fn Redis.hgetAll(self, key: string): Result<Map<string, Bytes>, Error> { // every field and its value
+  let values = try valuesOf(try self.call(["HGETALL", key]))
+  var out: Map<string, Bytes> = Map.empty()
+  var at = 0
+  while at + 1 < values.length {
+    out = out.put(values[at].toTextLossy(), values[at + 1])
+    at += 2
+  }
+  return Ok(out)
+}
+
+pub type Message = { channel: string, data: Bytes }
+
+// From here on, this connection only hears what's published, by way of `nextMessage`.
+pub fn Redis.subscribe(self, channel: string): Result<void, Error> {
+  let reply = try self.call(["SUBSCRIBE", channel])
+  if reply is Reply.Several(_) { return Ok() }
+  return wrong("a subscription", reply)
+}
+
+// Waits for the next message on a subscribed channel.
+pub fn Redis.nextMessage(self): Result<Message, Error> {
+  let reply = try self.next()
+  let Reply.Several(parts) = reply else { return wrong("a message", reply) }
+  if parts.length != 3 { return wrong("a message", reply) }
+  let Reply.Value(channel) = parts[1] else { return wrong("a message", reply) }
+  let Reply.Value(data) = parts[2] else { return wrong("a message", reply) }
+  return Ok(Message { channel: channel.toTextLossy(), data })
+}
+
+pub fn Redis.publish(self, channel: string, data: string | Bytes): Result<int, Error> { // how many heard it
+  let arg: Arg = match data {
+    text: string => text
+    raw: Bytes => raw
+  }
+  return numberOf(try self.call(["PUBLISH", channel, arg]))
+}

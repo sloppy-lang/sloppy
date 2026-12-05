@@ -1,0 +1,2 @@
+<!-- wrong: a b comes before the first a -->
+<led><b/><a/><a/><c/></led>

@@ -1,0 +1,7 @@
+<!-- Refused: The member type Missing of a union is not defined. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Code">
+    <xs:union memberTypes="xs:int Missing"/>
+  </xs:simpleType>
+  <xs:element name="root" type="Code"/>
+</xs:schema>

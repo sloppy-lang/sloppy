@@ -1,0 +1,4 @@
+<!-- wrong: float: inf in lower case -->
+<root>
+  <float>inf</float>
+</root>

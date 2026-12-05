@@ -1,0 +1,27 @@
+// What tests/brotli/test.sh runs: `.static` serving the directory it's given, where `app.js.br` is beside `app.js`, read back with `fetch.unbrotli()`. It prints
+// what it found, and then its port, for curl.
+import std/brotli
+import std/fetch
+import std/http
+
+fn main(args: List<string>): Result<void> {
+  let app = http.api().static("/", args[0]).app
+  let server = try http.bind("127.0.0.1", 0)
+  scope s {
+    s.spawn(() => {
+      app.serve(server)
+    })
+    let base = "http://127.0.0.1:${server.port}"
+    let plain = try fetch.client(maxBody: 64 << 20).get("${base}/app.js").context("asking for it plain")
+    let client = fetch.client(maxBody: 64 << 20, decode: Some(fetch.unbrotli()))
+    let unbrotlied = try client.get("${base}/app.js").context("asking for it in brotli")
+    print("fetch.unbrotli /app.js: ${unbrotlied.status} ${unbrotlied.header("Content-Encoding") ?? "-"} ${unbrotlied.bytes == plain.bytes}")
+    // One with no `.br` beside it comes as it is.
+    let other = try client.get("${base}/other.txt").context("asking for other.txt")
+    print("fetch.unbrotli /other.txt: ${other.status} ${other.header("Content-Encoding") ?? "-"} ${other.text()}")
+    let small = fetch.client(maxBody: 1000, decode: Some(fetch.unbrotli()))
+    if let Err(e) = small.get("${base}/app.js") { print("fetch.unbrotli over maxBody: ${e}") }
+    print("port ${server.port}")
+  }
+  return Ok()
+}

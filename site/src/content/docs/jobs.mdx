@@ -1,0 +1,87 @@
+---
+title: Background jobs
+group: Libraries
+order: 4
+---
+
+`import std/queue` is a job queue: work to be done later, kept as rows in the program's own database. There's no broker to run. The cost is that every job is a few statements on that database.
+
+<Sample file="jobs.slop" />
+
+`queue.install(db)` creates the queue's tables, and can be called every time a program starts. A `Kind` is a job's name and the type it carries. That type is stored as JSON, so it must be a type that can be encoded.
+
+## In the same transaction
+
+`queue.enqueue` is a statement on the `Db` it's passed. Inside a transaction, the job is there only if the transaction commits. The order for "Dune" was rolled back, and its receipt with it.
+
+`queue.enqueueAll` adds many jobs, of any kinds, in one statement: `queue.enqueueAll(db, orders.map(id => RECEIPT.job(SendReceipt { orderId: id })))`.
+
+A handler runs in a transaction too, and marking its job done is its last statement, so what it wrote and the job being done commit together. A handler that calls another server shouldn't hold a transaction open while it waits. `transaction: false` on `handle` runs it without one, but then a job that fails late and runs again does some of its work twice.
+
+## A worker
+
+`worker.runDue(db)` runs what's due now, one job at a time, on the `Db` it's passed, and returns. The samples here use it, as a test would, so the function they pass to `queue.worker` for opening connections is never called. A program that keeps going calls `run`, which does call it:
+
+```slop fragment
+import std/queue
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table notes (id integer primary key, text text not null);
+}
+
+let REMIND: queue.Kind<string> = queue.Kind { name: "remind" }
+
+fn note(db: Db, job: queue.Job, text: string): Result<void, DbError> {
+  try db.sql { insert into notes (text) values (${"${text}, from job ${job.id}"}) }
+  return Ok()
+}
+
+fn work(path: string): Result<void, DbError> {
+  return queue.worker(() => Db.open(path), concurrency: 4)
+    .handle(REMIND, note)
+    .run()
+}
+```
+
+`run` takes jobs until the program is told to stop, each in its own task with its own connection. On SIGTERM it stops taking new ones and gives the ones in hand 10 seconds, or `drain:` if given.
+
+It polls for work once a second, so a job can wait that long. It only takes kinds it has a handler for.
+
+A worker that stops responding loses its jobs after 5 minutes, and they're requeued. So a handler can run more than once for one job. That counts as a failure, so a job that keeps ending its worker dies after a few tries.
+
+SQLite has one writer, so `concurrency` only helps handlers that read or wait. And it needs a file: `:memory:` is a new database for each connection.
+
+A worker is meant to run as its own process. Running workers on several threads without an HTTP server isn't built yet.
+
+## Failures and retries
+
+<Sample file="jobs_retry.slop" />
+
+A handler's error type lists what can go wrong, and `retry:` maps each to a retry policy from [`import std/resilience`](/library/resilience). The `match` must cover them all, so a new kind of failure doesn't compile until it has a policy.
+
+`resilience.retryEvery` waits the same each time. `resilience.backoff` doubles, and picks each wait at random up to that. Without `retry:` it's `queue.defaultRetry()`: five retries, doubling from 30 seconds, with each wait picked at random up to that.
+
+A job that's out of retries is dead. Its row stays, with its last error. `queue.dead(db)` lists them, and `queue.retry(db, id)` requeues one with a fresh count of failures. Finished jobs stay too, until `queue.purge(db, before)` is called.
+
+<Figure id="job-life" />
+
+Every function takes `now:`, so this sample gets through a minute without waiting.
+
+## Delayed, unique and scheduled jobs
+
+<Sample file="jobs_later.slop" />
+
+`after:` is how long a job waits before it's due.
+
+`key:` makes a job the only one of its kind with that key, so the second `enqueue` returns `None` and adds nothing. A key lasts as long as its row, which outlives the job being done.
+
+`queue.schedule` is a named job that recurs. `every:` is one of:
+
+- `.Rate(d)`, counted from when it was scheduled;
+- `.Delay(d)`, that long after the last one was enqueued;
+- `.Cron { expression: "30 7 * * 1", zone: "Europe/Oslo" }`, with the usual five fields. Cron has no field for seconds.
+
+A worker enqueues each one only once, however many processes are running.
+
+All of this is the same on PostgreSQL. [`queue`](/library/queue) has the rest: priorities, steps and checkpoints for long jobs, and a health check for a worker.

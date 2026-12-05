@@ -1,0 +1,4 @@
+<!-- wrong: month: October, the month after the last one -->
+<root>
+  <month>--10</month>
+</root>

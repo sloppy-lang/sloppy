@@ -1,0 +1,69 @@
+// Whole numbers past 32 bits, which is all the compiler's own `int` holds when it's WebAssembly. A program's `int` is 64 bits wherever it was compiled, so each
+// of these has to be checked, worked out and written into the C as the native compiler does it. tests/wasm/test.sh compares the two.
+
+let MOST = 9223372036854775807
+let LEAST = -9223372036854775808
+let MOST_HEX = 0x7fffffffffffffff
+let MOST_U64: u64 = 18446744073709551615
+let PAST_32 = 4_294_967_296
+let MOST_I32: i32 = 2147483647
+let LEAST_I32: i32 = -2147483648
+
+// A rule over a top-level value is worked out by the compiler, in 64 bits and wider where two of them are multiplied.
+type Wide(int) where self > 4294967296 && self * 2 < MOST
+type Product(int) where self == 3037000499 * 3037000499
+let WIDE = Wide(4294967297)
+let PRODUCT = Product(9223372030926249001)
+
+// 4294967296 and 0 are the same number in 32 bits, and two arms for the same number would be an error.
+fn size(n: int): string {
+  return match n {
+    0 => "none"
+    4294967296 => "two to the 32"
+    2147483648..=4294967295 => "past an i32"
+    -9223372036854775808..=-2147483649 => "below an i32"
+    9223372036854775807 => "the most"
+    _ => "something else"
+  }
+}
+
+type Three = { a: string, b: string, c: string }
+
+// An `if` on `i` is decided for each field. None of them is field 4294967296, which is field 0 in 32 bits.
+fn firstInWrongWidth<T>(value: T): string {
+  var out = "none of them"
+  inline for i, f in fieldsOf<T>() {
+    if i == 4294967296 { out = f.name }
+  }
+  return out
+}
+
+fn main() {
+  print("${MOST}")
+  print("${LEAST}")
+  print("${MOST_HEX}")
+  print("${MOST_U64}")
+  print("${PAST_32 * 2147483647}")
+  print("${MOST_I32}")
+  print("${LEAST_I32}")
+  print("${WIDE.value}")
+  print("${PRODUCT.value}")
+  print(size(4294967296))
+  print(size(0))
+  print(size(3000000000))
+  print(size(-3000000000))
+  print(size(MOST))
+  print(firstInWrongWidth(Three { a: "x", b: "y", c: "z" }))
+  print("${1 << 40}")
+  print("${MOST -% 1 +% 2}")
+  print("${'\u{10FFFF}'}")
+}
+
+// 25 days is 2160000000 ms, which is past 32 bits, and 4294967296 ms is none at all in them.
+test "a long wait" (timeout: "600h") {
+  assert size(0) == "none"
+}
+
+test "a wait that's a multiple of two to the 32" (timeout: "4294967296ms") {
+  assert size(MOST) == "the most"
+}

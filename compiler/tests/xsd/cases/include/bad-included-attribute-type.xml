@@ -1,0 +1,5 @@
+<!-- wrong: sku is "ab-123", which the Sku type from types.xsd refuses -->
+<order xmlns="urn:example:inc">
+  <line sku="ab-123"><price>10.00</price></line>
+  <total>10.00</total>
+</order>

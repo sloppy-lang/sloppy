@@ -1,0 +1,158 @@
+// Numbers that look random, for games, simulations, sampling and tests. Not for secrets: anyone who sees a few of them can predict the rest. For keys, tokens
+// and passwords, use `crypto.randomBytes`.
+//
+//   import std/random
+//
+//   let roll = random.number(1..=6)
+//   let deck = random.shuffle(cards)
+//
+//   let rng = random.Rng.new(42) // the same numbers on every run, machine and build
+//   let x = rng.fraction()
+//
+// - `random.number` and the rest draw from a generator each thread has, seeded from the system the first time.
+// - An `Rng` is one of your own. It changes as it's drawn from, so it stays on its task: pass another task a seed instead.
+// - In a `sim test`, both are seeded from the test's seed, so a failing seed fails the same way again.
+//
+// The generator is xoshiro256**, seeded through SplitMix64.
+
+extern "sl_random.h" {
+  fn sl_random_seed(): int
+  fn sl_random_ready(): bool
+  fn sl_random_start(a: int, b: int, c: int, d: int)
+  fn sl_random_next(): int
+  fn sl_random_high(x: int, n: int): int
+  fn sl_random_floor(n: int): int
+}
+
+// A generator of your own. The same seed gives the same numbers, on every machine and in every build.
+pub mutable opaque type Rng: Source = { var a: int, var b: int, var c: int, var d: int }
+
+// One that starts from `seed`.
+pub fn Rng.new(seed: int): Rng {
+  return Rng { a: mix(seed +% GOLDEN), b: mix(seed +% 2 *% GOLDEN), c: mix(seed +% 3 *% GOLDEN), d: mix(seed +% 4 *% GOLDEN) }
+}
+
+// One seeded from the system, so each run differs. In a `sim test`, it's seeded from the test's seed.
+pub fn Rng.fromEntropy(): Rng { return Rng.new(sl_random_seed()) }
+
+pub fn Rng.number(self, range: Range): int { return numberIn(self, range) } // A whole number in `range`, as `random.number` returns.
+pub fn Rng.fraction(self): float { return fractionOf(self.next()) } // A number from 0 up to but not including 1.
+pub fn Rng.coin(self): bool { return self.next() < 0 } // `true` or `false`, each half the time.
+pub fn Rng.shuffle<T>(self, xs: List<T>): List<T> { return shuffled(self, xs) } // The same items in a random order.
+pub fn Rng.choice<T>(self, xs: List<T>): T? { return chosen(self, xs) } // One item, or `None` if `xs` is empty.
+pub fn Rng.sample<T>(self, xs: List<T>, n: int): List<T> { return sampled(self, xs, n) } // `n` items, as `random.sample` returns.
+
+// A whole number in `range`, each as likely as the next: `random.number(1..=6)` is a die. Panics if `range` is empty, as `1..1` is.
+pub fn number(range: Range): int { return numberIn(Here(0), range) }
+
+pub fn fraction(): float { return fractionOf(Here(0).next()) } // A number from 0 up to but not including 1, with 53 random bits.
+pub fn coin(): bool { return Here(0).next() < 0 } // `true` or `false`, each half the time.
+pub fn shuffle<T>(xs: List<T>): List<T> { return shuffled(Here(0), xs) } // The same items in a random order.
+pub fn choice<T>(xs: List<T>): T? { return chosen(Here(0), xs) } // One item, or `None` if `xs` is empty.
+
+// `n` items from different places in `xs`, in a random order. An empty list if `n` is negative, as `take` returns, and a panic if it's more than `xs` has.
+pub fn sample<T>(xs: List<T>, n: int): List<T> { return sampled(Here(0), xs, n) }
+
+// Starts this thread's generator from `seed`, so that `random.number` and the rest give the same numbers each time the test runs.
+test pub fn seed(seed: int) { start(seed) }
+
+fn start(seed: int) {
+  let r = Rng.new(seed)
+  sl_random_start(r.a, r.b, r.c, r.d)
+}
+
+let GOLDEN = -7046029254386353131 // 0x9e3779b97f4a7c15
+let SIGN = -9223372036854775807 - 1
+
+mutable interface Source { fn next(self): int }
+
+// xoshiro256**: https://prng.di.unimi.it/xoshiro256starstar.c. `sl_random_next` in lib/sl_random.h is the same.
+fn Rng.next(self): int {
+  let result = rotl(self.b *% 5, 7) *% 9
+  let t = self.b << 17
+  self.c = self.c ^ self.a
+  self.d = self.d ^ self.b
+  self.b = self.b ^ self.c
+  self.a = self.a ^ self.d
+  self.c = self.c ^ t
+  self.d = rotl(self.d, 45)
+  return result
+}
+
+// The thread's own generator.
+type Here(int): Source
+
+fn Here.next(self): int {
+  if !sl_random_ready() { start(sl_random_seed()) }
+  return sl_random_next()
+}
+
+// Bits from the left come back on the right. `>>` keeps the sign, so the mask takes it off.
+fn rotl(x: int, k: int): int { return (x << k) | ((x >> (64 - k)) & ((1 << k) - 1)) }
+
+// SplitMix64's output: https://prng.di.unimi.it/splitmix64.c
+fn mix(seed: int): int {
+  var z = seed
+  z = (z ^ ((z >> 30) & 17179869183)) *% -4658895280553007687
+  z = (z ^ ((z >> 27) & 137438953471)) *% -7723592293110705685
+  return z ^ ((z >> 31) & 8589934591)
+}
+
+fn fractionOf(bits: int): float { return float((bits >> 11) & 9007199254740991) / 9007199254740992.0 }
+
+fn numberIn<S: Source>(s: S, range: Range): int {
+  if range.isEmpty() {
+    let shown = if range.inclusive { "${range.from}..=${range.to}" } else { "${range.from}..${range.to}" }
+    panic("`number` can't pick from `${shown}`, which has no numbers in it")
+  }
+  let last = if range.inclusive { range.to } else { range.to - 1 }
+  let span = (last -% range.from) +% 1 // read as unsigned, and 0 for all 2^64
+  if span == 0 { return s.next() }
+  return range.from +% below(s, span)
+}
+
+// A number from 0 to `n - 1`, with `n` read as unsigned and not 0, by Lemire's method: https://arxiv.org/abs/1805.10941. It's unbiased, and asks for
+// another draw only when the first lands in the few that would make it biased.
+fn below<S: Source>(s: S, n: int): int {
+  var x = s.next()
+  var low = x *% n
+  if (low ^ SIGN) < (n ^ SIGN) {
+    let floor = sl_random_floor(n)
+    while (low ^ SIGN) < (floor ^ SIGN) {
+      x = s.next()
+      low = x *% n
+    }
+  }
+  return sl_random_high(x, n)
+}
+
+// Fisher and Yates's shuffle, from the end.
+fn shuffled<S: Source, T>(s: S, xs: List<T>): List<T> {
+  let m = xs.toMut()
+  var i = m.length - 1
+  while i > 0 {
+    swap(m, i, below(s, i + 1))
+    i -= 1
+  }
+  return m.freeze()
+}
+
+fn chosen<S: Source, T>(s: S, xs: List<T>): T? {
+  if xs.isEmpty() { return None }
+  return xs[below(s, xs.length)]
+}
+
+// The first `n` steps of a shuffle, from the front.
+fn sampled<S: Source, T>(s: S, xs: List<T>, n: int): List<T> {
+  if n < 0 { return [] }
+  if n > xs.length { panic("`sample` can't take ${n} items from a list of ${xs.length}") }
+  let m = xs.toMut()
+  for i in 0..n { swap(m, i, i + below(s, m.length - i)) }
+  return m.freeze().slice(0, to: n)
+}
+
+fn swap<T>(m: MutList<T>, i: int, j: int) {
+  let t = m[i]
+  m[i] = m[j]
+  m[j] = t
+}

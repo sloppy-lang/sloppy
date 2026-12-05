@@ -1,0 +1,4 @@
+<!-- wrong: replaced: a space before a, which replacing does not take away -->
+<root>
+  <replaced> a  b</replaced>
+</root>

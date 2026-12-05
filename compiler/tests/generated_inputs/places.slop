@@ -1,0 +1,14 @@
+// A failure that's a `try` and not an `assert` says where too: this one fails at the `try` for a list of four or more, and shrinking makes their items
+// 0 and drops one, which fails at the `assert` instead. That's another bug, so that shrink isn't kept.
+import std/test { any }
+
+fn short(xs: List<u8>): Result<void> {
+  if xs.length >= 4 { return Err(Error("too long")) }
+  return Ok()
+}
+
+sim test "short lists that don't start with 0" {
+  let xs = any<List<u8>>()
+  try short(xs)
+  assert !(xs.length == 3 && xs[0] == 0)
+}

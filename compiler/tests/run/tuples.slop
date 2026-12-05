@@ -1,0 +1,120 @@
+import std/collections { MutMap, Set }
+
+// A tuple is a reference counted record underneath, so these are about who holds what.
+type Item = { name: string, rank: int }
+
+type Stop =
+  | Go
+  | Halt(string)
+
+fn pair(): (string, int) { return ("x".upper(), 1) }
+fn three(a: string): (string, string, int) { return (a, a.lower(), a.length) }
+fn nested(): ((string, int), string) { return (pair(), "n".upper()) }
+fn maybe(present: bool): (string, int)? {
+  if present { return Some(pair()) }
+  return None
+}
+
+fn takeApart() {
+  let (a, b) = pair()
+  print("${a} ${b}") // expect: X 1
+  let ((c, d), e) = nested()
+  print("${c} ${d} ${e}") // expect: X 1 N
+  let (_, f, _) = three("Hi".upper())
+  print(f) // expect: hi
+  let held = pair()
+  let (g, _) = held
+  print("${g} ${held[0]} ${held[1]}") // expect: X X 1
+  let (h, i): (string, float) = ("y".upper(), 2)
+  print("${h} ${i}") // expect: Y 2.0
+}
+
+// Once it's been taken apart, what came out has only one holder, so it can be updated in place.
+fn piecesAreUnique() {
+  let (list, n) = ([1, 2, 3], 7)
+  let more = list.add(n)
+  print("${more}") // expect: [1, 2, 3, 7]
+}
+
+fn asValues() {
+  let p = (1, "a".upper())
+  let q = p
+  print("${p} ${q == p} ${q != (1, "A")}") // expect: (1, "A") true false
+  print("${p[0] + 1} ${p[1]}") // expect: 2 A
+  print("${nested()[0][1]}") // expect: 1
+  let items = [("a".upper(), 1), ("b".upper(), 2)]
+  print("${items}") // expect: [("A", 1), ("B", 2)]
+  print("${(1.5, true, Stop.Halt("h".upper()))}") // expect: (1.5, true, Halt("H"))
+  let seen = MutMap.empty()
+  seen.put((1, "k".upper()), "found".upper())
+  print("${seen.get((1, "K")) ?? "missing"} ${seen.get((2, "K")) ?? "missing"}") // expect: FOUND missing
+}
+
+fn withElse(present: bool): string {
+  let (name, n) = maybe(present) else { return "nothing" }
+  return "${name} ${n}"
+}
+
+fn describe(s: Stop, n: int?): string {
+  return match (s, n) {
+    (.Go, Some(1)) => "go one"
+    (.Go, _) => "go"
+    (.Halt(why), None) => why
+    (.Halt(_), Some(x)) => "halt ${x}"
+  }
+}
+
+fn elses() {
+  print(withElse(true)) // expect: X 1
+  print(withElse(false)) // expect: nothing
+  print(describe(.Go, Some(1))) // expect: go one
+  print(describe(.Go, None)) // expect: go
+  print(describe(Stop.Halt("why".upper()), None)) // expect: WHY
+  print(describe(Stop.Halt("why".upper()), Some(5))) // expect: halt 5
+}
+
+fn sortKeys() {
+  let items = [
+    Item { name: "b".upper(), rank: 2 },
+    Item { name: "a".upper(), rank: 2 },
+    Item { name: "c".upper(), rank: 1 },
+    Item { name: "a".upper(), rank: 1 },
+  ]
+  let sorted = items.sortedBy((i) => (i.rank, i.name))
+  print(sorted.map((i) => "${i.rank}${i.name}").join(" ")) // expect: 1A 1C 2A 2B
+  let deep = items.sortedBy((i) => ((i.name, 0 - i.rank), 1.5))
+  print(deep.map((i) => "${i.rank}${i.name}").join(" ")) // expect: 2A 1A 2B 1C
+  print("${(1, "b") < (1, "c")} ${(2, "a") < (1, "z")} ${(1, 2) <= (1, 2)} ${(1, 2) > (1, 1)} ${(1, 2) >= (2, 0)}") // expect: true false true true false
+}
+
+fn indexedFor() {
+  let words = ["a".upper(), "b".upper()]
+  for i, w in words { print("${i} ${w}") }
+  // expect: 0 A
+  // expect: 1 B
+  var total = 0
+  for i, n in [10, 20, 30] {
+    if i == 1 { continue }
+    total += i * n
+    if i == 2 { break }
+  }
+  print("${total}") // expect: 60
+  let m = MutList.empty()
+  m.push("x".upper())
+  for i, _ in m { if i == 0 { m.push("y".upper()) } }
+  print("${m.length}") // expect: 2
+  let fns = MutList.empty()
+  for i, w in words { fns.push(() => "${i}${w}") }
+  print(fns[1]()) // expect: 1B
+  let s = Set.empty().add("only".upper())
+  for i, v in s { print("${i} ${v}") } // expect: 0 ONLY
+}
+
+fn main() {
+  takeApart()
+  piecesAreUnique()
+  asValues()
+  elses()
+  sortKeys()
+  indexedFor()
+}

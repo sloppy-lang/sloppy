@@ -1,0 +1,4 @@
+<!-- wrong: xml:lang is missing on text, where the schema requires it -->
+<text>
+  <p>Hello</p>
+</text>

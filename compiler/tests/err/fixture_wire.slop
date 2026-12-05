@@ -1,0 +1,17 @@
+// What a fixture for the whole run provides goes to the tests encoded, and each reads it back, so the errors say that rather than
+// naming the calls made for it.
+mutable type Handle = { var n: int }
+fixture handle(lifetime: .Run): Handle { // error `handle`: what a fixture for the whole run provides is encoded, to reach the tests: `Handle` is a `mutable type`, which can't be encoded yet
+  provide Handle { n: 1 }
+}
+
+type Account = { id: int, secret: string }
+type AccountCard = view Account { id }
+fixture card(lifetime: .Run): AccountCard { // error `card`: what a fixture for the whole run provides is decoded in each test: `AccountCard` leaves out `Account.secret`, so it can't be decoded
+  provide AccountCard { id: 1 }
+}
+
+type Job = { id: int, onDone: fn(): int }
+fixture job(lifetime: .Run): Job { // error `job`: what a fixture for the whole run provides is encoded, to reach the tests: `onDone` is a function, so `Job` can't be encoded
+  provide Job { id: 1, onDone: () => 1 }
+}

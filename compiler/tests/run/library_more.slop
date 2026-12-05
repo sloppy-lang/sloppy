@@ -1,0 +1,114 @@
+// Lists, strings and numbers: known answers, the edges, and that nothing's held on to.
+import std/time.*
+
+type Tag = { name: string }
+
+type Color =
+  | Red
+  | Dark { depth: int }
+
+mutable type Counter = { var n: int }
+
+fn tag(name: string): Tag { return Tag { name: name.upper() } }
+fn fails(): Result<int, Error> { return Err(Error("no".upper())) }
+fn works(): Result<string, Error> { return Ok("yes".upper()) }
+
+fn lists() {
+  let xs = [tag("a"), tag("b"), tag("c"), tag("d")]
+  print("${debug(xs.find((t) => t.name == "C")?.name)}") // expect: Some("C")
+  print("${debug(xs.find((t) => t.name == "Z")?.name)}") // expect: None
+  print("${xs.any((t) => t.name == "B")} ${xs.any((t) => t.name == "Z")}") // expect: true false
+  print("${xs.all((t) => t.name != "Z")} ${xs.all((t) => t.name == "A")}") // expect: true false
+  print("${[0].drop(0).length} ${xs.drop(1).length} ${xs.drop(9).length} ${xs.drop(-1).length}") // expect: 1 3 0 4
+  print(xs.drop(3)[0].name) // expect: D
+  print("${xs.takeLast(2).map((t) => t.name)}") // expect: ["C", "D"]
+  print("${xs.takeLast(9).length} ${xs.takeLast(0).length} ${xs.takeLast(-1).length}") // expect: 4 0 0
+  print("${xs.reverse().map((t) => t.name)} ${[1].reverse()}") // expect: ["D", "C", "B", "A"] [1]
+  let none: List<int> = []
+  print("${none.reverse()} ${debug(none.find((n) => true))} ${none.any((n) => true)} ${none.all((n) => false)}") // expect: [] None false true
+  print("${debug([1, 2, 1].indexOf(1))} ${debug([1, 2, 1].indexOf(2))} ${debug([1].indexOf(9))}") // expect: Some(0) Some(1) None
+  print("${debug(["a", "b"].indexOf("b".lower()))}") // expect: Some(1)
+  print("${[1, 2].flatMap((n) => [n, n * 10])} ${none.flatMap((n) => [n])}") // expect: [1, 10, 2, 20] []
+  print("${[tag("x")].flatMap((t) => [t.name, t.name.lower()])}") // expect: ["X", "x"]
+}
+
+fn strings() {
+  print("${debug("Name: Ada".stripPrefix("Name: "))} ${debug("Ada".stripPrefix("Name: "))} ${debug("x".stripPrefix(""))}") // expect: Some("Ada") None Some("x")
+  print("${debug("a.txt".stripSuffix(".txt"))} ${debug("a".stripSuffix(".txt"))} ${debug("æøå".stripSuffix("å"))}") // expect: Some("a") None Some("æø")
+  if let rest = "\tName: x".stripPrefix("\tName: ") { print(rest) } // expect: x
+  let (key, value) = "a=b=c".splitOnce("=") else { return }
+  print("${key} ${value}") // expect: a b=c
+  print("${debug("none".splitOnce("="))} ${debug("=x".splitOnce("="))} ${debug("x=".splitOnce("="))}") // expect: None Some(("", "x")) Some(("x", ""))
+  print("[${"  a b  ".trimStart()}] [${"  a b  ".trimEnd()}] [${"  a b  ".trim()}] [${"   ".trimStart()}]") // expect: [a b  ] [  a b] [a b] []
+  print("${debug("a/b/c".lastIndexOf("/"))} ${debug("abc".lastIndexOf("x"))} ${debug("abc".lastIndexOf(""))} ${debug("".lastIndexOf("a"))} ${debug("aa".lastIndexOf("aa"))} ${debug("a".lastIndexOf("aa"))}") // expect: Some(3) None Some(3) None Some(0) None
+  print("[${"5".padEnd(3, "0")}] [${"ab".padEnd(1, "0")}] [${"æ".padEnd(4, "xy")}] [${"a".padEnd(3, "")}]") // expect: [500] [ab] [æxyx] [a]
+  print("${"hello".slice(1)} ${"hello".slice(5)} ${"hello".slice(1, to: 3)} ${"æb".slice(2)}") // expect: ello  el b
+}
+
+fn numbers() {
+  print("${3.min(5)} ${3.max(5)} ${5.min(3)} ${5.max(3)} ${(-3).abs()} ${3.abs()} ${0.abs()}") // expect: 3 5 3 5 3 3 0
+  print("${7.clamp(0, 5)} ${-1.clamp(0, 5)} ${3.clamp(0, 5)} ${3.clamp(5, 0)}") // expect: 5 -1 3 0
+  print("${1.5.min(2.5)} ${1.5.max(2.5)} ${2.5.min(1.5)} ${2.5.max(1.5)} ${(-1.5).abs()} ${1.5.abs()} ${(-0.0).abs()}") // expect: 1.5 2.5 1.5 2.5 1.5 1.5 0.0
+  let nan = 0.0 / 0.0
+  print("${nan.min(1)} ${1.0.min(nan)} ${nan.max(1)} ${1.0.max(nan)} ${nan.clamp(0, 1)}") // expect: nan nan nan nan nan
+  print("${1.5.clamp(0, 1)} ${(-1.5).clamp(0, 1)} ${0.5.clamp(0, 1)}") // expect: 1.0 0.0 0.5
+  print("${1.5.floor()} ${(-1.5).floor()} ${1.5.ceil()} ${(-1.5).ceil()} ${2.5.round()} ${(-2.5).round()}") // expect: 1.0 -2.0 2.0 -1.0 3.0 -3.0
+  print("${2.5.roundToInt()} ${(-2.5).roundToInt()} ${2.4.roundToInt()}") // expect: 3 -3 2
+}
+
+fn showing() {
+  print(tag("a").toString()) // expect: Tag { name: "A" }
+  print(true.toString()) // expect: true
+  print(Color.Red.toString()) // expect: Red
+  let dark: Color = Color.Dark { depth: 2 }
+  print(dark.toString().slice(0, to: 4)) // expect: Dark
+  print("x".toString()) // expect: x
+  print(u8(3).toString()) // expect: 3
+  print([1, 2].toString()) // expect: [1, 2]
+  print((1, "a").toString()) // expect: (1, "a")
+  print(Counter { n: 1 }.toString()) // expect: Counter { n: 1 }
+  print(1.toString()) // expect: 1
+  print(1.5.toString()) // expect: 1.5
+  print(PlainDate.of(2026, 1, 2).expect("a real date").toString()) // expect: 2026-01-02
+  print(generic(1)) // expect: 1
+  print(generic("s")) // expect: s
+  print(generic(tag("t"))) // expect: Tag { name: "T" }
+  print(toStringOwned()) // expect: Tag { name: "O" }
+}
+
+fn generic<T>(x: T): string { return x.toString() }
+fn toStringOwned(): string {
+  let t = tag("o")
+  let text = t.toString()
+  return text
+}
+
+fn results() {
+  print("${fails() ?? 7} ${works() ?? "fallback"}") // expect: 7 YES
+  let e: Result<string, Error> = Err(Error("x".upper()))
+  print(e ?? "other".upper()) // expect: OTHER
+  print(works().expect("it works".upper())) // expect: YES
+  print("${Some("in".upper()).expect("there".upper())}") // expect: IN
+  let none: string? = None
+  print(none ?? "still".upper()) // expect: STILL
+  let unit: Result<void, Error> = Ok()
+  unit.expect("nothing to see")
+}
+
+fn order() {
+  let a = PlainDate.of(2026, 1, 2).expect("a")
+  let b = PlainDate.of(2026, 3, 1).expect("b")
+  print("${a < b} ${b < a} ${a <= a} ${a >= b} ${a > b}") // expect: true false true false false
+  print("${[b, a].sortedBy((d) => d)}") // expect: [2026-01-02, 2026-03-01]
+  print("${[(b, 1), (a, 2), (a, 1)].sortedBy((p) => p)}") // expect: [(2026-01-02, 1), (2026-01-02, 2), (2026-03-01, 1)]
+  print("${(a, 1) < (a, 2)}") // expect: true
+}
+
+fn main() {
+  lists()
+  strings()
+  numbers()
+  showing()
+  results()
+  order()
+}

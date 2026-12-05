@@ -1,0 +1,884 @@
+// `break` and `continue`, written to break ownership. Everything that matters is a fresh string or a record on the heap, as a literal is
+// immortal and would hide a mistake. Under ASan and leak checks, a value moved too early reads as null, one released twice is a use after
+// free, and one forgotten is a leak.
+import std/collections { Set }
+
+type Pair = { left: string, right: string }
+type Shape = | Round { name: string } | Plain
+
+fn fresh(text: string): string { return text.upper() }
+fn take(text: string): string { return "took ${text}" } // owns its parameter, so a last use moves into it
+fn note(text: string) { print(text) }
+fn both(a: string, b: string): string { return "${a}+${b}" }
+fn parse(text: string): Result<int, Error> { return text.toInt().orErr(Error("not a number: ${text}")) }
+
+fn basics() {
+  var i = 0
+  while i < 10 {
+    i += 1
+    if i == 2 { continue }
+    if i == 4 { break }
+    print("while ${i}")
+  }
+  for x in ["a", "b", "c", "d"] {
+    if x == "b" { continue }
+    if x == "d" { break }
+    print("list ${x}")
+  }
+  for n in 0..10 {
+    if n == 1 { continue }
+    if n == 3 { break }
+    print("range ${n}")
+  }
+  for s in Set.empty<string>().add("p").add("q").add("r") {
+    if s == "q" { continue }
+    print("set ${s}")
+  }
+}
+// expect: while 1
+// expect: while 3
+// expect: list a
+// expect: list c
+// expect: range 0
+// expect: range 2
+// expect: set p
+// expect: set r
+
+// The use before `continue` looks like the last one in the text, but the next time around needs it.
+fn useBeforeContinue(): string {
+  let held = fresh("held")
+  var i = 0
+  while i < 3 {
+    i += 1
+    if i == 1 {
+      note(take(held))
+      continue
+    }
+    note(held)
+  }
+  return "done"
+}
+
+// The `continue` skips the only later use, and there's nothing after the loop.
+fn continueSkipsAUse(): int {
+  let held = fresh("skipped")
+  var total = 0
+  for n in 0..4 {
+    if n % 2 == 0 { continue }
+    total += take(held).length
+  }
+  return total
+}
+
+// A use before `break` isn't the last if something after the loop wants it too.
+fn useBeforeBreak(): string {
+  let held = fresh("kept")
+  var i = 0
+  while i < 5 {
+    i += 1
+    if i == 2 {
+      note(take(held))
+      break
+    }
+  }
+  return held
+}
+
+// And here it is the last one, on one path: it can be moved there, as long as the other path still has it.
+fn lastUseOnTheBreak(): string {
+  let held = fresh("moved")
+  var i = 0
+  var out = ""
+  while true {
+    i += 1
+    if i == 3 {
+      out = take(held)
+      break
+    }
+    note(held)
+  }
+  return out
+}
+
+// What falls through to here leaves the function, so only `continue` can tell that the top of the loop needs it.
+fn onlyTheContinueComesBack(): string {
+  let held = fresh("top")
+  var i = 0
+  while i < 3 {
+    note(held)
+    i += 1
+    if i == 1 {
+      note(take(held))
+      continue
+    }
+    return "returned at ${i}"
+  }
+  return "end"
+}
+
+// In a `for`, the same.
+fn forUseBeforeContinue(items: List<string>) {
+  let held = fresh("for")
+  for x in items {
+    if x == "a" {
+      note(take(held))
+      continue
+    }
+    if x == "c" {
+      note(take(held))
+      break
+    }
+    note(held)
+  }
+}
+
+fn forUseBeforeBreak(items: List<string>): string {
+  let held = fresh("for")
+  for x in items {
+    if x == "b" {
+      note(take(held))
+      break
+    }
+  }
+  return held
+}
+
+// Only `continue` reaches the use at the top, and it comes first in the text.
+fn useAtTheTopOfTheNextTime(): int {
+  var text = fresh("x")
+  var n = 0
+  while n < 3 {
+    note(text)
+    n += 1
+    if n == 1 {
+      text = take(text)
+      continue
+    }
+    text = fresh("y")
+  }
+  return n
+}
+
+// Assigning on the path that continues: the variable's old value goes, and the new one has to last.
+fn replacedAndContinued(items: List<string>): string {
+  var acc = fresh("start")
+  for x in items {
+    if x == "skip" { continue }
+    if x == "stop" {
+      acc = "${acc} stopped"
+      break
+    }
+    acc = "${acc} ${x}"
+  }
+  return acc
+}
+
+// A condition that reads it runs again after a `continue`.
+fn usedInTheCondition(): int {
+  let limit = fresh("abc")
+  var n = 0
+  while n < limit.length {
+    n += 1
+    if n == 1 { continue }
+    if n == 2 {
+      note(take(limit))
+      continue
+    }
+  }
+  return n
+}
+
+fn deferInTheBody(items: List<string>) {
+  defer note("function's deferred")
+  for x in items {
+    let local = fresh(x)
+    defer note("deferred ${local}")
+    if x == "b" { continue }
+    if x == "c" {
+      note("breaking")
+      break
+    }
+    note("end of body ${x}")
+  }
+  note("after the loop")
+}
+
+// What's in a `defer` has to outlast a later last use, on every way out.
+fn deferReadsWhatsMoved(items: List<string>) {
+  for x in items {
+    let local = fresh(x)
+    defer note(local)
+    defer note("again ${local}")
+    if x == "a" {
+      note(take(local))
+      continue
+    }
+    if x == "b" {
+      note(take(local))
+      break
+    }
+    note(take(local))
+  }
+}
+
+fn deferInAnInnerBlock(): int {
+  var n = 0
+  while true {
+    n += 1
+    let outer = fresh("outer")
+    defer note("end of ${outer} ${n}")
+    if n == 1 {
+      let inner = fresh("inner")
+      defer note("end of ${inner}")
+      continue
+    }
+    {
+      defer note("end of the block")
+      if n == 2 { break }
+    }
+  }
+  return n
+}
+
+// A `defer` with a loop of its own, whose `break` is written out again on each way out of the scope around it.
+fn deferWithALoop(items: List<string>) {
+  for x in items {
+    let local = fresh(x)
+    defer {
+      for y in items {
+        let copy = fresh(y)
+        if y == x { break }
+        note("before ${local}: ${copy}")
+      }
+    }
+    if x == "a" { continue }
+    if x == "b" { break }
+  }
+}
+
+// Not reached, so not run: a `defer` only counts from where it is.
+fn deferAfterTheJump(items: List<string>) {
+  for x in items {
+    if x == "a" { continue }
+    if x == "b" { break }
+    defer note("never")
+  }
+}
+
+fn outerDeferKeptByInnerBreak() {
+  for a in 0..2 {
+    defer note("outer deferred ${a}")
+    for b in 0..3 {
+      defer note("inner deferred ${a} ${b}")
+      if b == 1 { break }
+    }
+    note("after inner ${a}")
+  }
+}
+
+fn run(f: fn()) { f() }
+
+// A `defer` only reaches this through a closure.
+fn deferCapturesWhatsMoved(items: List<string>) {
+  for x in items {
+    let local = fresh(x)
+    defer run(() => note("captured ${local}"))
+    if x == "a" {
+      note(take(local))
+      continue
+    }
+    note(take(local))
+    break
+  }
+}
+
+// No loop needed for this one.
+fn deferOutlastsALastUse() {
+  let held = fresh("straight")
+  defer note(held)
+  note(take(held))
+}
+
+fn returnAlsoMoves(): string {
+  let held = fresh("returned")
+  defer note("after ${held}")
+  return held
+}
+
+fn closures() {
+  let captured = fresh("captured")
+  var count = 0
+  let made = MutList.empty<mutable fn(): string>()
+  for i in 0..5 {
+    let local = fresh("local${i}")
+    var inBody = i * 10 // boxed, and made fresh each time around
+    let f = () => {
+      count += 1
+      inBody += 1
+      return "${captured} ${local} ${inBody} ${count}"
+    }
+    if i == 1 {
+      made.push(f)
+      continue
+    }
+    if i == 3 {
+      made.push(f)
+      break
+    }
+    note(f())
+  }
+  note(captured)
+  for f in made.freeze() { note(f()) }
+  note("${count}")
+}
+
+// A closure's own loop, inside a loop, jumps in its own function and leaves the outer one's values alone.
+fn closuresOwnLoop(items: List<string>) {
+  let held = fresh("held")
+  for x in items {
+    let first = (limit: int) => {
+      var out = ""
+      for y in items {
+        let copy = fresh(y)
+        if copy.length > limit { continue }
+        out = "${out}${copy}${held}"
+        break
+      }
+      return out
+    }
+    if x == "b" { break }
+    note(first(1))
+  }
+  note(held)
+}
+
+// The last use in the closure isn't a move, as it's called again.
+fn capturedAndUsedOnBreak(): string {
+  let held = fresh("both")
+  let read = () => held
+  var i = 0
+  while true {
+    i += 1
+    note(read())
+    if i == 2 {
+      note(take(held))
+      break
+    }
+  }
+  return read()
+}
+
+fn tried(texts: List<string>): Result<int, Error> {
+  var total = 0
+  for text in texts {
+    let held = fresh(text)
+    defer note("left ${held}")
+    if text == "skip" { continue }
+    if text == "stop" { break }
+    total += try parse(text)
+  }
+  return Ok(total)
+}
+
+fn triedWithWhile(texts: List<string>): Result<string, Error> {
+  var at = 0
+  var out = fresh("out")
+  while let text = texts.get(at) {
+    at += 1
+    if text == "skip" { continue }
+    if text == "stop" { break }
+    let n = try parse(text)
+    out = "${out} ${n}"
+  }
+  return Ok(out)
+}
+
+fn letElse(texts: List<string>): string {
+  var out = fresh("seen")
+  for text in texts {
+    let n = parse(text) else e {
+      out = "${out} ${e}"
+      if text == "last" { break }
+      continue
+    }
+    out = "${out} ${n}"
+  }
+  return out
+}
+
+fn optionalElse(items: List<string?>): int {
+  var count = 0
+  for item in items {
+    let text = item else { break }
+    let copy = fresh(text)
+    if copy == "SKIP" { continue }
+    count += 1
+  }
+  return count
+}
+
+// Each of these has something half built, or waiting to be used, when the jump happens.
+fn inFlight(flag: int) {
+  for i in 0..3 {
+    let call = both(fresh("a"), if flag == 0 && i == 1 { break } else { fresh("b") })
+    let list = [fresh("a"), if flag == 1 && i == 1 { continue } else { fresh("b") }]
+    let pair = Pair { left: fresh("a"), right: if flag == 2 && i == 1 { break } else { fresh("b") } }
+    let changed = pair with { right: if flag == 3 && i == 1 { continue } else { fresh("c") } }
+    let text = "${fresh("a")} ${if flag == 4 && i == 1 { break } else { 2 }} ${fresh("c")}"
+    let some = Some(if flag == 5 && i == 1 { break } else { fresh("d") })
+    let viaOptional = some?.padStart(if flag == 6 && i == 1 { continue } else { 3 }, fresh("-"))
+    let coalesced = Some(fresh("e")) ?? if flag == 7 { break } else { fresh("f") } // has a value, so this never breaks
+    let empty: string? = None
+    let fallback = empty ?? if flag == 8 && i == 1 { break } else { fresh("g") }
+    note("${i} ${call} ${list} ${changed} ${text} ${debug(viaOptional)} ${coalesced} ${fallback}")
+  }
+}
+
+fn inPatterns(items: List<Shape>) {
+  for item in items {
+    let name = match item {
+      Shape.Round { name } if name == "SKIP" => { continue }
+      Shape.Round { name } if name == "STOP" => {
+        let copy = fresh(name)
+        note("stopping at ${copy}")
+        break
+      }
+      Shape.Round { name } => name
+      .Plain => { continue }
+    }
+    note(name)
+  }
+}
+
+fn inIfLet(items: List<string?>) {
+  var at = 0
+  while at < items.length {
+    let item = items.get(at) ?? None
+    at += 1
+    if let text = item {
+      let copy = fresh(text)
+      if copy == "SKIP" { continue }
+      if copy == "STOP" { break }
+      note(copy)
+    } else {
+      continue
+    }
+  }
+}
+
+// `while let`: what it's bound to goes when the loop does.
+fn whileLet() {
+  let queue = ["one", "two", "skip", "stop", "unseen"].map((s) => fresh(s))
+  var at = 0
+  let next = () => {
+    at += 1
+    return queue.get(at - 1)
+  }
+  while let item = next() {
+    if item == "SKIP" { continue }
+    if item == "STOP" { break }
+    note(item)
+  }
+  note("${at}")
+}
+
+fn nested(): string {
+  let held = fresh("held")
+  for a in 0..3 {
+    let outer = fresh("outer${a}")
+    for b in 0..3 {
+      let inner = fresh("inner${b}")
+      if b == 1 {
+        note(take(held)) // the outer loop comes back to this
+        break
+      }
+      if a == 1 { continue }
+      note("${outer} ${inner}")
+    }
+    if a == 1 { continue }
+    note(outer)
+  }
+  return held
+}
+
+// After an inner loop, `break` and `continue` are the outer loop's again. What the inner loop has to keep here is nothing, as a `return` follows
+// it, and the walk backwards reaches these jumps after that loop.
+fn breakBeforeAnInnerLoop(): string {
+  let held = fresh("held")
+  for a in 0..2 {
+    if a == 0 {
+      note(take(held))
+      break
+    }
+    for b in 0..2 {
+      if b == 0 { continue }
+    }
+    return "not reached"
+  }
+  return held
+}
+
+fn continueBeforeAnInnerLoop(): string {
+  let held = fresh("held")
+  var a = 0
+  while a < 2 {
+    note(held)
+    a += 1
+    if a == 1 {
+      note(take(held))
+      continue
+    }
+    while true { break }
+    return "out"
+  }
+  return "end"
+}
+
+// And in the code too: the outer loop's jumps have to release its own values after an inner `while` or `for`.
+fn jumpsAfterInnerLoops() {
+  var a = 0
+  while a < 3 {
+    a += 1
+    let afterWhile = fresh("w")
+    while true { break }
+    if a == 1 { continue }
+    for _ in 0..1 { break }
+    let afterFor = fresh("f")
+    if a == 2 { break }
+    if a == 9 { print("${afterWhile}${afterFor}") } // never runs, but it keeps both of these alive across the `break` and `continue` above
+  }
+}
+
+// The inner `break` skips the outer `break` below it.
+fn innerBreakOnly(): int {
+  var count = 0
+  while true {
+    count += 1
+    while true { break }
+    if count == 3 { break }
+  }
+  return count
+}
+
+// `continue` isn't a way out, and neither is a `break` of another loop, so nothing has to follow these.
+fn continueIsNoWayOut(limit: int): int {
+  var n = 0
+  while true {
+    n += 1
+    if n < limit { continue }
+    return n
+  }
+}
+
+fn innerBreaksAreNoWayOut(limit: int): int {
+  var n = 0
+  while true {
+    n += 1
+    while true { break }
+    for _ in 0..2 { break }
+    for s in ["a"] {
+      if s == "a" { break }
+    }
+    if n == limit { return n }
+  }
+}
+
+// `while true` with its own `break` falls through to what's next, even with another loop inside that never does.
+fn outerEndsAfterForever(limit: int): string {
+  var n = 0
+  while true {
+    if n == limit { break }
+    n += 1
+    if n == 100 {
+      while true { panic("not reached") }
+    }
+  }
+  return "out at ${n}"
+}
+
+// In a value: it goes on past the `while true`.
+fn asValue(n: int): int {
+  let value = {
+    var i = 0
+    while true {
+      i += 1
+      if i == n { break }
+    }
+    i * 2
+  }
+  return value
+}
+
+fn makeList(): List<string> { return ["a", "b", "c"].map((s) => fresh(s)) }
+
+// The loop holds the only reference, and has to let it go whichever way it ends.
+fn listOnlyTheLoopHolds() {
+  for _ in makeList() { break }
+  for _ in makeList() { continue }
+  for x in makeList() {
+    if x == "B" { break }
+    note(x)
+  }
+}
+
+// The item outlives the list that held it.
+fn itemOutlivesList(): string {
+  var kept = ""
+  for x in makeList() {
+    if x == "B" {
+      kept = x
+      break
+    }
+  }
+  return kept
+}
+
+// Moved in, as it's the last use, and nothing else lets it go.
+fn listMovedIn(items: List<string>): int {
+  var count = 0
+  for _ in items {
+    count += 1
+    if count == 2 { break }
+  }
+  return count
+}
+
+// Still wanted after the loop, or next time around.
+fn listUsedAgain() {
+  let items = makeList()
+  var rounds = 0
+  while rounds < 2 {
+    rounds += 1
+    for x in items {
+      if x == "A" { continue }
+      note(x)
+      break
+    }
+    if rounds == 1 { continue }
+    break
+  }
+  note("${items}")
+}
+
+// A new list each time around goes with that time around.
+fn listPerRound() {
+  for round in 0..3 {
+    let items = makeList()
+    for x in items {
+      if round == 1 { break }
+      if x == "B" { break }
+    }
+    if round == 1 { continue }
+    for _ in makeList() {
+      if round == 2 { break }
+    }
+  }
+}
+
+// What a range's ends were read from stays alive until after it.
+fn rangeOverTemporaries() {
+  for i in fresh("").length..fresh("abcd").length {
+    if i == 1 { continue }
+    if i == 2 { break }
+    note("${i}")
+  }
+}
+
+// A `break` from what the `for` loops over is the outer loop's, and the outer loop's values go with it.
+fn breakInTheIterable(items: List<string>) {
+  var i = 0
+  while i < 3 {
+    i += 1
+    let local = fresh("round${i}")
+    for x in if i == 2 { break } else { items } {
+      note("${local} ${x}")
+    }
+  }
+}
+
+fn main() {
+  basics()
+
+  print(useBeforeContinue())
+  // expect: took HELD
+  // expect: HELD
+  // expect: HELD
+  // expect: done
+  print("${continueSkipsAUse()}") // expect: 24
+  print(useBeforeBreak())
+  // expect: took KEPT
+  // expect: KEPT
+  print(lastUseOnTheBreak())
+  // expect: MOVED
+  // expect: MOVED
+  // expect: took MOVED
+  forUseBeforeContinue(["a", "b", "c", "d"])
+  // expect: took FOR
+  // expect: FOR
+  // expect: took FOR
+  print(onlyTheContinueComesBack())
+  // expect: TOP
+  // expect: took TOP
+  // expect: TOP
+  // expect: returned at 2
+  print(forUseBeforeBreak(["a", "b", "c"]))
+  // expect: took FOR
+  // expect: FOR
+  print("${useAtTheTopOfTheNextTime()}")
+  // expect: X
+  // expect: took X
+  // expect: Y
+  // expect: 3
+  print(replacedAndContinued(["one", "skip", "two", "stop", "three"])) // expect: START one two stopped
+  print("${usedInTheCondition()}")
+  // expect: took ABC
+  // expect: 3
+
+  deferInTheBody(["a", "b", "c", "d"])
+  // expect: end of body a
+  // expect: deferred A
+  // expect: deferred B
+  // expect: breaking
+  // expect: deferred C
+  // expect: after the loop
+  // expect: function's deferred
+  deferReadsWhatsMoved(["a", "b", "c"])
+  // expect: took A
+  // expect: again A
+  // expect: A
+  // expect: took B
+  // expect: again B
+  // expect: B
+  print("${deferInAnInnerBlock()}")
+  // expect: end of INNER
+  // expect: end of OUTER 1
+  // expect: end of the block
+  // expect: end of OUTER 2
+  // expect: 2
+  deferWithALoop(["a", "b", "c"])
+  // expect: before B: A
+  deferAfterTheJump(["a", "b", "c"])
+  outerDeferKeptByInnerBreak()
+  // expect: inner deferred 0 0
+  // expect: inner deferred 0 1
+  // expect: after inner 0
+  // expect: outer deferred 0
+  // expect: inner deferred 1 0
+  // expect: inner deferred 1 1
+  // expect: after inner 1
+  // expect: outer deferred 1
+  deferCapturesWhatsMoved(["a", "b", "c"])
+  // expect: took A
+  // expect: captured A
+  // expect: took B
+  // expect: captured B
+  deferOutlastsALastUse()
+  // expect: took STRAIGHT
+  // expect: STRAIGHT
+  print(returnAlsoMoves())
+  // expect: after RETURNED
+  // expect: RETURNED
+
+  closures()
+  // expect: CAPTURED LOCAL0 1 1
+  // expect: CAPTURED LOCAL2 21 2
+  // expect: CAPTURED
+  // expect: CAPTURED LOCAL1 11 3
+  // expect: CAPTURED LOCAL3 31 4
+  // expect: 4
+  closuresOwnLoop(["a", "b"])
+  // expect: AHELD
+  // expect: HELD
+  print(capturedAndUsedOnBreak())
+  // expect: BOTH
+  // expect: BOTH
+  // expect: took BOTH
+  // expect: BOTH
+
+  print("${debug(tried(["1", "skip", "2", "stop", "x"]))}")
+  // expect: left 1
+  // expect: left SKIP
+  // expect: left 2
+  // expect: left STOP
+  // expect: Ok(3)
+  print("${debug(tried(["1", "x", "stop"]))}")
+  // expect: left 1
+  // expect: left X
+  // expect: Err("not a number: x")
+  print("${debug(triedWithWhile(["1", "skip", "2", "stop", "x"]))}") // expect: Ok("OUT 1 2")
+  print("${debug(triedWithWhile(["1", "x", "stop"]))}") // expect: Err("not a number: x")
+  print(letElse(["1", "x", "2", "last", "3"])) // expect: SEEN 1 not a number: x 2 not a number: last
+  print("${optionalElse([Some("a"), Some("skip"), Some("b"), None, Some("c")])}") // expect: 2
+
+  inFlight(0)
+  // expect: 0 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  inFlight(1)
+  // expect: 0 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 2 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  inFlight(9)
+  // expect: 0 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 1 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 2 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  for flag in 2..9 { inFlight(flag) }
+  // expect: 0 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 0 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 2 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 0 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 0 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 0 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 2 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 0 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 1 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 2 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+  // expect: 0 A+B ["A", "B"] Pair { left: "A", right: "C" } A 2 C Some("--D") E G
+
+  inPatterns([Shape.Round { name: fresh("one") }, Shape.Plain, Shape.Round { name: fresh("skip") }, Shape.Round { name: fresh("two") }, Shape.Round { name: fresh("stop") }, Shape.Round { name: fresh("three") }])
+  // expect: ONE
+  // expect: TWO
+  // expect: stopping at STOP
+  inIfLet([Some("a"), None, Some("skip"), Some("b"), Some("stop"), Some("c")])
+  // expect: A
+  // expect: B
+  whileLet()
+  // expect: ONE
+  // expect: TWO
+  // expect: 4
+
+  print(nested())
+  // expect: OUTER0 INNER0
+  // expect: took HELD
+  // expect: OUTER0
+  // expect: took HELD
+  // expect: OUTER2 INNER0
+  // expect: took HELD
+  // expect: OUTER2
+  // expect: HELD
+  print(breakBeforeAnInnerLoop())
+  // expect: took HELD
+  // expect: HELD
+  print(continueBeforeAnInnerLoop())
+  // expect: HELD
+  // expect: took HELD
+  // expect: HELD
+  // expect: out
+  jumpsAfterInnerLoops()
+  print("${innerBreakOnly()}") // expect: 3
+  print("${continueIsNoWayOut(2)}") // expect: 2
+  print("${innerBreaksAreNoWayOut(2)}") // expect: 2
+  print(outerEndsAfterForever(2)) // expect: out at 2
+  print("${asValue(3)}") // expect: 6
+
+  listOnlyTheLoopHolds()
+  // expect: A
+  print(itemOutlivesList()) // expect: B
+  print("${listMovedIn(makeList())}") // expect: 2
+  listUsedAgain()
+  // expect: B
+  // expect: B
+  // expect: ["A", "B", "C"]
+  listPerRound()
+  rangeOverTemporaries()
+  // expect: 0
+  breakInTheIterable(["x"])
+  // expect: ROUND1 x
+}

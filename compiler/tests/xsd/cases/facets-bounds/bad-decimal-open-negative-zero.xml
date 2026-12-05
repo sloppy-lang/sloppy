@@ -1,0 +1,4 @@
+<!-- wrong: decimal-open: -0 is zero, the bound itself -->
+<root>
+  <decimal-open>-0</decimal-open>
+</root>

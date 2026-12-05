@@ -1,0 +1,12 @@
+type Thumb = { name: string, bytes: int }
+
+fn thumbnail(name: string): Thumb {
+  return Thumb { name, bytes: name.length * 100 }
+}
+
+fn main() {
+  let files = ["a.png", "b.png", "c.png"]
+  let thumbs = files.parallelMap(f => thumbnail(f))
+  let fewer = files.parallelMap(f => thumbnail(f), limit: 2) // at most 2 at a time, for work that uses a lot of memory
+  print("${thumbs.length} ${fewer[2].name}")
+}

@@ -1,0 +1,4 @@
+<!-- wrong: time: a comma before the fraction -->
+<root>
+  <time>12:00:00,5</time>
+</root>

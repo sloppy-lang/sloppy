@@ -1,0 +1,4 @@
+// Importing the library and using only its plain parts still builds.
+import std/http { Response }
+
+fn greeting(): Response { return http.text("hi") }

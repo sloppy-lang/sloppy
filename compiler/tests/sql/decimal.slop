@@ -1,0 +1,82 @@
+import std/sql { DbError, UniqueViolation, Db }
+import std/env
+
+// A `numeric` column is a `Decimal`, in a file that doesn't import `decimal`: read exactly, written as its text, and refused before it's sent when a
+// `numeric(p,s)` would have to round it. NaN and the infinities fail the row, saying what was read. decimal_rows.slop reads rows into a record.
+schema {
+  create table d_items (id bigint primary key, price numeric(10, 2) not null, rate numeric(6, 4), loose numeric, whole numeric(5), hundreds numeric(5, -2), tags numeric(8, 2)[]);
+}
+
+fn refused(result: Result<int, DbError>): string {
+  return match result {
+    Ok(_) => "sent"
+    Err(e) => "${e.state} ${e.message}"
+  }
+}
+
+fn refusedInsert(result: Result<int, UniqueViolation | DbError>): string {
+  return match result {
+    Ok(_) => "sent"
+    Err(e) => match e {
+      d: DbError => "${d.state} ${d.message}"
+      u: UniqueViolation => u.message
+    }
+  }
+}
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { drop table if exists d_items }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+  let wide = try db.sql { select 12345678901234567890.123456789012345678901234567890::numeric as n }
+  let price = wide - wide + 12.50
+  try db.sql { insert into d_items (id, price, rate, loose, whole, hundreds, tags) values (1, ${price}, 0.0725, ${wide}, 99999, 1200, array[1.10, 2.00]::numeric(8, 2)[]) }
+  try db.sql { insert into d_items (id, price, loose) values (2, 0.10, ${wide * -1}) }
+  let rows = try db.sql { select id, price, rate, loose, whole, hundreds, array_remove(tags, NULL) as tags from d_items order by id }
+  print("${rows[0].price} ${rows[0].price.scale} ${rows[0].rate ?? 0} ${rows[0].whole ?? 0} ${rows[0].hundreds ?? 0}") // expect: 12.50 2 0.0725 99999 1200
+  print("${rows[0].loose ?? 0} ${rows[1].loose ?? 0}") // expect: 12345678901234567890.123456789012345678901234567890 -12345678901234567890.123456789012345678901234567890
+  print("${rows[0].tags ?? []} ${rows[1].tags == None}") // expect: [1.10, 2.00] true
+  // Arithmetic with what was read, with no `import std/decimal` here.
+  let total = rows[0].price * 3 + rows[1].price
+  print("${total} ${total.divide(7, scale: 2, rounding: .HalfEven)} ${total > 30}") // expect: 37.60 5.37 true
+
+  // What's read back is what was written, digit for digit, through an update and an upsert.
+  try db.sql { update d_items set price = ${total}, rate = ${rows[0].rate} where id = 1 }
+  try db.sql { insert into d_items (id, price) values (2, ${total - 1}) on conflict (id) do update set price = ${total + 1} }
+  let after = try db.sql { select price from d_items order by id }
+  print("${after}") // expect: [37.60, 38.60]
+
+  // Aggregates are `numeric`, so they're `Decimal` too.
+  let sums = try db.sql { select sum(price) as total, avg(price) as mean, min(price) as least, sum(whole) as wholes from d_items }
+  print("${sums.total ?? 0} ${sums.mean ?? 0} ${sums.least ?? 0} ${sums.wholes ?? 0}") // expect: 76.20 38.1000000000000000 37.60 99999
+  let counted = try db.sql { select sum(id) as ids, 1.5 as literal from d_items }
+  print("${counted.ids ?? 0} ${counted.literal}") // expect: 3 1.5
+
+  // Too many places, or too many digits before the point, is refused as PostgreSQL refuses too many digits, before anything is sent.
+  let cents = rows[0].price + 0.001
+  print(refused(db.sql { update d_items set price = ${cents} where id = 1 })) // expect: 22003 numeric field overflow: `12.501` has more than 2 places, so it doesn't fit `d_items.price`, which is `numeric(10, 2)`
+  print(refused(db.sql { update d_items set rate = ${rows[0].price} where id = 1 })) // expect: sent
+  print(refused(db.sql { update d_items set rate = ${rows[0].price * 10} where id = 1 })) // expect: 22003 numeric field overflow: `125.00` has more than 2 digits before the point, so it doesn't fit `d_items.rate`, which is `numeric(6, 4)`
+  print(refused(db.sql { update d_items set whole = ${rows[0].price} where id = 1 })) // expect: 22003 numeric field overflow: `12.50` has more than 0 places, so it doesn't fit `d_items.whole`, which is `numeric(5, 0)`
+  print(refused(db.sql { update d_items set hundreds = ${rows[0].whole ?? 0} where id = 1 })) // expect: 22003 numeric field overflow: `99999` isn't a whole number of 100, so it doesn't fit `d_items.hundreds`, which is `numeric(5, -2)`
+  let manyRows = [(3, cents)]
+  print(refusedInsert(db.sql { insert into d_items (id, price) values ${manyRows} })) // expect: 22003 numeric field overflow: `12.501` has more than 2 places, so it doesn't fit `d_items.price`, which is `numeric(10, 2)`
+  // Trailing zeros past the scale lose nothing, so they're sent.
+  let zeros = rows[0].price.round(5, .HalfEven)
+  print(refused(db.sql { update d_items set price = ${zeros} where id = 1 })) // expect: sent
+  let kept = try db.sql { select price, price::text as text from d_items where id = 1 }
+  print("${kept?.price ?? 0} ${kept?.text ?? ""}") // expect: 12.50 12.50
+  // A comparison isn't a write, so nothing's refused there.
+  let found = try db.sql { select id from d_items where price = ${cents} }
+  print("${found.length}") // expect: 0
+
+  // NaN and the infinities fail the query, saying what was read.
+  let nan = db.sql { select 'NaN'::numeric as n }
+  print(if let Err(e) = nan { e.message } else { "read" }) // expect: column `n`: `NaN` was read, and a `Decimal` has no NaN or infinity: add a `check` to the column, or read it with `::text`
+  let inf = db.sql { select '-Infinity'::numeric as n }
+  print(if let Err(e) = inf { e.state } else { "read" }) // expect: SL002
+  let asText = try db.sql { select 'NaN'::numeric::text as n }
+  print(asText) // expect: NaN
+  return Ok()
+}

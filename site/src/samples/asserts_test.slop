@@ -1,0 +1,28 @@
+type Line = { title: string, cents: int }
+
+fn total(lines: List<Line>): int {
+  return lines.fold(0, (sum, line) => sum + line.cents)
+}
+
+test "adds up" {
+  let lines = [
+    Line { title: "Emma", cents: 900 },
+    Line { title: "Dune", cents: 1100 },
+  ]
+  assert total(lines) == 2 * 900 + 1100
+}
+
+test "every line costs something" {
+  let lines = [
+    Line { title: "Emma", cents: 900 },
+    Line { title: "A bookmark", cents: 0 },
+    Line { title: "Dune", cents: 1100 },
+  ]
+  for line in lines {
+    assert line.cents > 0
+  }
+}
+
+test "the rest still run" {
+  assert total([]) == 0
+}

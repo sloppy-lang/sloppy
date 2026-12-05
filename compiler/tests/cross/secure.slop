@@ -1,0 +1,5 @@
+import std/fetch
+
+fn main() {
+  print("${fetch.client(tls: fetch.systemCerts()).get("https://example.com").isOk()}")
+}

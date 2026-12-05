@@ -1,0 +1,4 @@
+<!-- wrong: word: a hyphen, which is punctuation -->
+<root>
+  <word>a-b</word>
+</root>

@@ -1,0 +1,103 @@
+// The S3 client's throughput, against whatever store ENDPOINT is: bench.slop MODE ENDPOINT COUNT TASKS [CA] [FILE] [PARALLEL] [VERSIONS].
+//
+//   put       COUNT 8 MiB objects from memory, as `Bytes`, which `put` signs with the body's SHA-256
+//   unsigned  the same 8 MiB from memory through `fetch.fromPieces` with its length, which goes as UNSIGNED-PAYLOAD, so no hash
+//   get       COUNT `get`s of the 8 MiB objects `put` left
+//   stream    COUNT `stream`s of them, read to the end
+//   putfile   `putFile` of FILE, COUNT times, PARALLEL parts at a time (4 if not given)
+//
+// TASKS share the COUNT between them, each one request after another. CA is a certificate to trust, for `https://`, or `-` for none. VERSIONS `1` is HTTP/1.1
+// only, with `http2: false`. Keys are `obj-0` to `obj-15`, over and over, and `big` for the file, so a real store keeps at most 17 objects. Prints one line:
+// what moved and how fast.
+import std/crypto
+import std/fetch
+import std/s3
+import std/time
+import std/tasks { Atom }
+import std/format { Redacted }
+import std/fs
+
+let MIB = 1048576
+let SIZE = 8 * MIB
+let KEYS = 16
+
+fn main(args: List<string>) {
+  let mode = args[0]
+  let endpoint = args[1]
+  let count = args.get(2)?.toInt() ?? 200
+  let tasks = args.get(3)?.toInt() ?? 1
+  let ca = args.get(4) ?? "-"
+  let file = args.get(5) ?? ""
+  let parallel = args.get(6)?.toInt() ?? 4
+  let http2 = (args.get(7) ?? "2") != "1"
+  // Whether each request went on a connection kept from before, and over which protocol.
+  let reused = Atom.new(0)
+  let opened = Atom.new(0)
+  let protocols = Atom.new("")
+  let seen = (done: fetch.Finished) => {
+    if done.reused { reused.update(n => n + 1) } else { opened.update(n => n + 1) }
+    let p = done.protocol ?? "none"
+    protocols.update(all => if all.contains(p) { all } else { "${all}${p} " })
+  }
+  let http = if ca == "-" {
+    fetch.client(timeout: Duration.seconds(600), maxBody: 2 * SIZE, http2: http2, onFinish: Some(seen))
+  } else {
+    fetch.client(tls: fetch.caFile(ca), timeout: Duration.seconds(600), maxBody: 2 * SIZE, http2: http2, onFinish: Some(seen))
+  }
+  let keys = s3.Credentials { accessKey: "benchkey", secret: Redacted.new("bench-secret-not-real") }
+  let box = s3.client(http, region: "us-east-1", credentials: keys, endpoint: endpoint, pathStyle: true).bucket("bench")
+  match box.create() {
+    Ok(_) => {}
+    Err(.Refused { code: "BucketAlreadyOwnedByYou", .. }) => {}
+    Err(e) => panic("making the bucket: ${e}")
+  }
+  // 64 KiB of random bytes over and over, as 8 MiB from getentropy is 32768 system calls, which would be counted with the client's own time.
+  let piece = crypto.randomBytes(65536)
+  let copies = MutList.empty<Bytes>()
+  for _ in 0..(SIZE / 65536) { copies.push(piece) }
+  let data = Bytes.join(copies.freeze())
+  let each = if mode == "putfile" { fs.size(file).expect("the file's size") } else { SIZE }
+  let began = time.Now.instant()
+  let work = MutList.empty<fn(): Result<int, s3.Failure>>()
+  for t in 0..tasks {
+    work.push(() => run(box, mode, data, file, parallel, t, tasks, count))
+  }
+  let done = Task.all(work.freeze()).expect("the requests")
+  let seconds = began.until(time.Now.instant()).totalSeconds()
+  var requests = 0
+  for n in done { requests += n }
+  let bytes = requests * each
+  print("mode=${mode} tasks=${tasks} requests=${requests} bytes=${bytes} seconds=${seconds} mib_per_s=${float(bytes) / seconds / float(MIB)} reused=${reused.get()} opened=${opened.get()} protocols=${protocols.get().trim()}")
+}
+
+// One task's share: the requests numbered t, t + tasks, t + 2 * tasks and so on, below count.
+fn run(box: s3.Bucket, mode: string, data: Bytes, file: string, parallel: int, t: int, tasks: int, count: int): Result<int, s3.Failure> {
+  var n = 0
+  var i = t
+  while i < count {
+    let key = "obj-${i % KEYS}"
+    if mode == "put" {
+      try box.put(key, data)
+    } else if mode == "unsigned" {
+      try box.put(key, fetch.fromPieces(out => {
+        out.send(data)
+        return Ok()
+      }, length: data.length))
+    } else if mode == "get" {
+      let got = try box.get(key)
+      if got.length != SIZE { panic("got ${got.length} bytes") }
+    } else if mode == "stream" {
+      let reading = try box.stream(key)
+      var size = 0
+      while let piece = try reading.next() { size += piece.length }
+      if size != SIZE { panic("streamed ${size} bytes") }
+    } else if mode == "putfile" {
+      try box.putFile("big", file, parallel: parallel)
+    } else {
+      panic("no mode `${mode}`")
+    }
+    n += 1
+    i += tasks
+  }
+  return Ok(n)
+}

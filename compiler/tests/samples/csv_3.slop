@@ -1,0 +1,23 @@
+import std/csv
+import std/http
+import std/sql { Pool, Db }
+
+schema sqlite {
+  create table orders (id integer primary key, customer text not null, total integer not null) strict;
+}
+
+type Stored = { id: int, customer: string, total: int }
+type Line: Marshal = { orderId: int, customer: string, totalCents: int }
+
+fn main(): Result<void> {
+  let pool = Pool.new(() => Db.open("shop.db"), max: 8)
+  return http.api()
+    .csv<Item = Line>("/orders.csv", (req, out) => pool.use(db => {
+      let rows = try db.sql<Stored> { select id, customer, total from orders order by id }.stream(fetch: 500)
+      defer rows.close()
+      let lines = rows.map(row => Line { orderId: row.id, customer: row.customer, totalCents: row.total })
+      while let line = try lines.next() { out.send(line) }
+      return Ok()
+    }), encodings: [http.gzip()], guardFormulas: true, columns: [("Order", "orderId"), ("Total (cents)", "totalCents")])
+    .listen("127.0.0.1", 8080)
+}

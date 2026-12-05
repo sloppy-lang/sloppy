@@ -1,0 +1,2 @@
+<!-- wrong: urgent is in the Flags that's replaced, and not in the new one -->
+<n:customer xmlns:n="urn:example:narrow" urgent="true"><contact kind="home"><phone>1</phone></contact><city>Oslo</city><country>NO</country></n:customer>

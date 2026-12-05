@@ -1,0 +1,2 @@
+<!-- wrong: must is empty, which is not an int -->
+<base must=""/>

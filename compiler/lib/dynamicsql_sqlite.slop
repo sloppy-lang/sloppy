@@ -1,0 +1,73 @@
+import std/collections { Map }
+import std/sql { Db }
+
+// What it needs from C, and what's different, on SQLite.
+schema sqlite {}
+
+extern "sl_dynamicsql.h" {
+  type DynamicHandle drops sl_dyn_free
+  fn sl_dyn_free(query: DynamicHandle)
+  fn sl_dyn_param(db: Db, index: int, value: string?)
+  fn sl_dyn_start(db: Db, sql: string, params: int): DynamicHandle
+  fn sl_dyn_next(query: DynamicHandle, rows: int): int
+  fn sl_dyn_take_copy(query: DynamicHandle): Bytes
+  fn sl_dyn_copy_wait(query: DynamicHandle): int
+  fn sl_dyn_copy_send(query: DynamicHandle, data: Bytes): int
+  fn sl_dyn_copy_end(query: DynamicHandle): int
+  fn sl_dyn_column_count(query: DynamicHandle): int
+  fn sl_dyn_column_name(query: DynamicHandle, column: int): string
+  fn sl_dyn_column_type(query: DynamicHandle, column: int): int
+  fn sl_dyn_column_type_name(query: DynamicHandle, column: int): string
+  fn sl_dyn_column_mod(query: DynamicHandle, column: int): int
+  fn sl_dyn_column_table(query: DynamicHandle, column: int): int
+  fn sl_dyn_column_table_column(query: DynamicHandle, column: int): int
+  fn sl_dyn_rows_ready(query: DynamicHandle): int
+  fn sl_dyn_width_ready(query: DynamicHandle): int
+  fn sl_dyn_take_rows(query: DynamicHandle): Bytes
+  fn sl_dyn_tag(query: DynamicHandle): string
+  fn sl_dyn_affected(query: DynamicHandle): int
+  fn sl_dyn_error(query: DynamicHandle, field: int): string
+  fn sl_dyn_close(query: DynamicHandle)
+  fn sl_dyn_cell(data: Bytes, row: int, column: int): string?
+  fn sl_dyn_cell_is_null(data: Bytes, row: int, column: int): bool
+  fn sl_dyn_transaction(db: Db): int
+  fn sl_dyn_backend_pid(db: Db): int
+  fn sl_dyn_keep_notices(db: Db)
+  fn sl_dyn_next_notice(db: Db): string
+}
+
+fn setParam(db: Db, index: int, value: string?) { sl_dyn_param(db, index, value) }
+
+// What OpenTelemetry calls it.
+fn systemName(): string { return "sqlite" }
+
+// The declared type, as written but in lower case, or for a column with none, what its first row holds.
+fn columnType(handle: DynamicHandle, column: int, catalog: TypeCatalog?): TypeInfo {
+  let name = sl_dyn_column_type_name(handle, column)
+  return TypeInfo { typeName: name, kind: kindOf(name) }
+}
+
+fn catalogOf(db: Db): Result<TypeCatalog, Failure> { return Ok(TypeCatalog { types: Map.empty() }) }
+
+// The usual names first, then SQLite's own rules for which storage a declared type gets, as the compiler reads them.
+fn kindOf(name: string): ColumnKind {
+  let base = name.split("(")[0].trim(ascii: true)
+  let named: ColumnKind? = match base {
+    "date" => Some(.Date)
+    "time" => Some(.Time)
+    "datetime" | "timestamp" => Some(.Timestamp)
+    "timestamptz" => Some(.Timestamptz)
+    "interval" => Some(.Interval)
+    "uuid" => Some(.Uuid)
+    "json" | "jsonb" => Some(.Json)
+    _ => None
+  }
+  if let kind = named { return kind }
+  if base.contains("bool") { return .Bool }
+  if base.contains("int") { return .Integer }
+  if base.contains("char") || base.contains("clob") || base.contains("text") { return .Text }
+  if base.contains("blob") { return .Binary }
+  if base.contains("real") || base.contains("floa") || base.contains("doub") { return .Float }
+  if base.contains("numeric") || base.contains("decimal") { return .Numeric }
+  return .Other
+}

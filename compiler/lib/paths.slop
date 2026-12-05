@@ -1,0 +1,125 @@
+// Paths split and joined as text, with `/` between parts. Nothing here reads the disk, so `..` is resolved from the text alone.
+//
+//   import std/fs
+//   import std/paths
+//
+//   let config = paths.join(home, ".config/app/settings.toml")
+//   print(paths.base(config)) // settings.toml
+//   print(paths.ext(config)) // .toml
+//   print(paths.parent(config)) // /home/ada/.config/app
+//
+//   let sources = (try fs.walk("src")).filter(p => paths.matches("**/*.slop", p))
+//
+// It's `paths`, not `path`, so that a function can take a `path` and still call these on it.
+
+// `part` after `base`, with one `/` between them.
+//
+// - An absolute `part` replaces `base`, as `cd` would: `join("/srv", "/etc")` is `/etc`.
+// - An empty one adds nothing: `join("a", "")` is `a`.
+// - Nothing else changes, so `..` stays: `normalize` resolves it.
+pub fn join(base: string, part: string): string {
+  if base == "" || part.startsWith("/") { return part }
+  if part == "" { return base }
+  return if base.endsWith("/") { "${base}${part}" } else { "${base}/${part}" }
+}
+
+// The path without its last part: `parent("a/b/c.txt")` is `a/b`. Slashes at the end don't count.
+//
+// - A path of one part has `.` as its parent, and so does `""`.
+// - `/` is its own parent.
+pub fn parent(path: string): string {
+  let trimmed = trimSlashes(path)
+  if trimmed == "" { return if path.startsWith("/") { "/" } else { "." } }
+  let at = trimmed.lastIndexOf("/") else { return "." }
+  let head = trimSlashes(trimmed.slice(0, to: at))
+  return if head == "" { "/" } else { head }
+}
+
+// The last part: `base("a/b/c.txt")` is `c.txt`, and `base("a/b/")` is `b`. `base("/")` is `/`, and `base("")` is `""`.
+pub fn base(path: string): string {
+  let trimmed = trimSlashes(path)
+  if trimmed == "" { return if path.startsWith("/") { "/" } else { "" } }
+  let at = trimmed.lastIndexOf("/") else { return trimmed }
+  return trimmed.slice(at + 1)
+}
+
+// The last part's extension, from its last `.`, as `.gz` in `a.tar.gz`. It's `""` if there's none. Dots a name starts with don't count, so `.bashrc` has none.
+pub fn ext(path: string): string {
+  let name = base(path)
+  var start = 0
+  while start < name.length && name.byteAt(start) == '.' { start += 1 }
+  let dot = name.lastIndexOf(".") else { return "" }
+  return if dot < start { "" } else { name.slice(dot) }
+}
+
+// The last part without its extension: `stem("a/b.tar.gz")` is `b.tar`, and `stem(".bashrc")` is `.bashrc`.
+pub fn stem(path: string): string {
+  let name = base(path)
+  return name.slice(0, to: name.length - ext(name).length)
+}
+
+// Whether it starts with `/`.
+pub fn isAbsolute(path: string): bool { return path.startsWith("/") }
+
+// The same path, written the shortest way, without reading the disk.
+//
+// - Each `.` and empty part goes, and so does a `/` at the end.
+// - A `..` takes away the part before it. One above `/` is dropped, and one at the start of a relative path stays.
+// - Nothing left is `.`.
+//
+// A `..` after a link goes back from where the link points, so this can differ from `fs.realPath`.
+pub fn normalize(path: string): string {
+  let absolute = path.startsWith("/")
+  let kept: MutList<string> = MutList.empty()
+  for part in path.split("/") {
+    if part == "" || part == "." { continue }
+    if part == ".." {
+      if kept.length > 0 && kept.last() != Some("..") {
+        let _ = kept.pop()
+      } else if !absolute {
+        kept.push("..")
+      }
+      continue
+    }
+    kept.push(part)
+  }
+  let joined = kept.join("/")
+  if absolute { return "/${joined}" }
+  return if joined == "" { "." } else { joined }
+}
+
+// The path that leads from `from` to `to`: `relative("/a/b", "/a/c/d")` is `../c/d`, and from a path to itself it's `.`.
+// It's `None` when the answer depends on the disk: when one is absolute and the other isn't, or when `from` goes up past where they part, as in `relative("..", "a")`.
+pub fn relative(from: string, to: string): string? {
+  if isAbsolute(from) != isAbsolute(to) { return None }
+  let a = split(normalize(from))
+  let b = split(normalize(to))
+  var same = 0
+  while same < a.length && same < b.length && a[same] == b[same] { same += 1 }
+  let parts: MutList<string> = MutList.empty()
+  for part in a.drop(same) {
+    if part == ".." { return None }
+    parts.push("..")
+  }
+  for part in b.drop(same) { parts.push(part) }
+  return if parts.isEmpty() { "." } else { parts.join("/") }
+}
+
+// The parts of a path, without empty or `.` ones: `split("/a//b/./c")` is `["/", "a", "b", "c"]`, where the first `/` marks it as absolute. `..` stays.
+pub fn split(path: string): List<string> { return __pathParts(path) }
+
+// Whether a path matches a pattern, without looking at the disk, as in `paths.matches("src/**/*.slop", p)`.
+//
+// The pattern is written as for `fs.glob`, with the same rule for hidden names.
+//
+// - A `/` at the end of either doesn't count, and `.` parts are left out, so `./a.txt` matches `*.txt`.
+// - A path that starts with `/` matches a pattern that does, or one that starts with `**`.
+// - `**` doesn't go past a hidden name anywhere in the path, so match only what's under the directory that was walked, as in
+//   `paths.matches("**/*.slop", paths.relative(root, p) ?? p)`.
+pub fn matches(pattern: string, path: string): bool { return __globMatch(pattern, path) }
+
+fn trimSlashes(path: string): string {
+  var end = path.length
+  while end > 0 && path.byteAt(end - 1) == '/' { end -= 1 }
+  return path.slice(0, to: end)
+}

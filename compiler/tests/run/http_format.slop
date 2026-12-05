@@ -1,0 +1,131 @@
+// Typed routes with a format: a body, an answer, a query, problems and where they are, events, a JSON array and a socket's messages, all in snake_case and with a union tagged `kind`.
+// Then `fetch` as their client, with the same format for what it sends and what it reads.
+import std/format
+import std/http { Api, App, HttpError, Request }
+import std/json
+import std/fetch
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+
+let wire = json.format(casing: .SnakeCase, unionTag: "kind")
+
+type NewLine: Marshal = { productId: string, quantity: int }
+type NewOrder: Marshal = { shipTo: string, lines: List<NewLine>, giftWrap: bool = false }
+type OrderOut: Marshal = { orderId: int, shipTo: string, lineCount: int }
+type Paging: Marshal = { pageSize: int? }
+type Status: Marshal =
+  | Placed { orderId: int }
+  | Shipped { orderId: int, trackingCode: string }
+
+type OutOfStock: Marshal, HttpError = { productId: string, inStock: int }
+fn OutOfStock.status(self): http.Status { return .Conflict }
+fn OutOfStock.code(self) { return "out_of_stock" }
+
+type Refused: Marshal, HttpError =
+  | TooLate { shippedAt: string }
+  | NotYours
+fn Refused.status(self): http.Status { return .Forbidden }
+fn Refused.code(self) { return "refused" }
+
+type Ping: Marshal = { sentBy: string }
+
+fn check(order: NewOrder): Result<NewOrder, format.FoundIn<NewOrder>> {
+  let problems = format.ProblemsIn.none<NewOrder>()
+  for i, line in order.lines {
+    if line.productId == "unicorn" { problems.add(@NewOrder.lines[i].productId, "unknown_product", "there's no such product") }
+  }
+  return problems.orOk(order)
+}
+
+fn routes(): Api<void> {
+  return http.api(format: wire)
+    .post<Body = NewOrder>("/orders", req => {
+      let order = try check(req.body)
+      if order.lines.any(l => l.productId == "pear") { return Err(OutOfStock { productId: "pear", inStock: 0 }) }
+      return Ok(http.created(OrderOut { orderId: 7, shipTo: order.shipTo, lineCount: order.lines.length }))
+    })
+    .get<Query = Paging>("/orders", req => Ok([OrderOut { orderId: req.query.pageSize ?? 1, shipTo: "Oslo", lineCount: 0 }]))
+    .get("/orders/7/status", _ => Ok(Status.Shipped { orderId: 7, trackingCode: "XY" }))
+    .delete("/orders/7", _ => {
+      if true { return Err(Refused.TooLate { shippedAt: "today" }) }
+      return Ok()
+    })
+    .eventStream<Event = Status>("/orders/7/events", (_, stream) => {
+      stream.send(Status.Placed { orderId: 7 })
+      return Ok()
+    })
+    .jsonArray<Item = OrderOut>("/orders/all", (_, out) => {
+      out.send(OrderOut { orderId: 1, shipTo: "Oslo", lineCount: 2 })
+      return Ok()
+    })
+    .webSocket<In = Ping, Out = Ping>("/pings", (_, socket) => {
+      while let ping = socket.recv() { socket.send(ping with { sentBy: "server, after ${ping.sentBy}" }) }
+      return Ok()
+    })
+}
+
+fn post(app: App, target: string, body: string): string { return show(app.handle(http.request("POST", target, body: body))) }
+fn get(app: App, method: string, target: string): string { return show(app.handle(http.request(method, target))) }
+
+fn show(r: http.Response): string {
+  return "${r.status} ${r.body}"
+}
+
+fn main() {
+  let app = routes().app
+
+  print(post(app, "/orders", `{"ship_to":"Oslo","lines":[{"product_id":"apple","quantity":2}]}`)) // expect: 201 {"order_id":7,"ship_to":"Oslo","line_count":1}
+  // The program's own names aren't the API's.
+  print(post(app, "/orders", `{"shipTo":"Oslo","lines":[{"productId":"apple","quantity":2}]}`)) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["ship_to"],"code":"missing","message":"this has to be there, as text","in":"body"},{"fields":["lines[0].product_id"],"code":"missing","message":"this has to be there, as text","in":"body"}]}
+  // What a handler found, by a path from the type, is written with the API's names too.
+  print(post(app, "/orders", `{"ship_to":"Oslo","lines":[{"product_id":"apple","quantity":1},{"product_id":"unicorn","quantity":1}]}`)) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["lines[1].product_id"],"code":"unknown_product","message":"there's no such product"}]}
+  // An error's fields beside the problem's own.
+  print(post(app, "/orders", `{"ship_to":"Oslo","lines":[{"product_id":"pear","quantity":1}]}`)) // expect: 409 {"type":"about:blank","title":"Conflict","status":409,"code":"out_of_stock","product_id":"pear","in_stock":0}
+  print(get(app, "DELETE", "/orders/7")) // expect: 403 {"type":"about:blank","title":"Forbidden","status":403,"code":"refused","kind":"TooLate","shipped_at":"today"}
+  // A query's names are the API's.
+  print(get(app, "GET", "/orders?page_size=3")) // expect: 200 [{"order_id":3,"ship_to":"Oslo","line_count":0}]
+  print(get(app, "GET", "/orders?page_size=x")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["page_size"],"code":"wrong_type","message":"this has to be a whole number, and it's text","in":"query"}]}
+  print(get(app, "GET", "/orders/7/status")) // expect: 200 {"kind":"Shipped","order_id":7,"tracking_code":"XY"}
+
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => app.serve(server))
+    let events = client_exchange(server.port, "GET /orders/7/events HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print(events.split("\r\n\r\n")[1].trim()) // expect: data: {"kind":"Placed","order_id":7}
+    let all = client_exchange(server.port, "GET /orders/all HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print(debug(all.contains(`[{"order_id":1,"ship_to":"Oslo","line_count":2}]`))) // expect: true
+    let heard = fetch.client(timeout: Duration.seconds(5)).webSocket("ws://127.0.0.1:${server.port}/pings") { socket =>
+      socket.send(`{"sent_by":"client"}`)
+      socket.recv() ?? "nothing"
+    }
+    print(heard ?? "the socket failed") // expect: {"sent_by":"server, after client"}
+    asClient(server.port)
+    server.stop()
+  }
+}
+
+fn asClient(port: int) {
+  let client = fetch.client(timeout: Duration.seconds(5))
+  let base = "http://127.0.0.1:${port}"
+  let made = client.post("${base}/orders", json: NewOrder { shipTo: "Bergen", lines: [NewLine { productId: "apple", quantity: 1 }] }, format: wire).expect("an answer")
+  print(made.text()) // expect: {"order_id":7,"ship_to":"Bergen","line_count":1}
+  let order = made.json<OrderOut>(format: wire).expect("an order")
+  print("${order.orderId} ${order.shipTo}") // expect: 7 Bergen
+  // Read as the program spells it, the API's names are missing.
+  print(made.json<OrderOut>().err()?.toString() ?? "it read") // expect: orderId: this has to be there, as a whole number; shipTo: this has to be there, as text; lineCount: this has to be there, as a whole number
+  // Its union is tagged as the API tags it.
+  let status = client.get("${base}/orders/7/status").expect("an answer").json<Status>(format: wire).expect("a status")
+  print(debug(status)) // expect: Shipped { orderId: 7, trackingCode: "XY" }
+  // A body sent the program's way isn't the API's.
+  let refused = client.post("${base}/orders", json: NewOrder { shipTo: "Bergen", lines: [] }).expect("an answer")
+  print("${refused.status} ${refused.text()}") // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"invalid_request","problems":[{"fields":["ship_to"],"code":"missing","message":"this has to be there, as text","in":"body"}]}
+  let heard = client.webSocket<In = Ping, Out = Ping>("ws://127.0.0.1:${port}/pings", format: wire) { socket =>
+    socket.send(Ping { sentBy: "fetch" })
+    socket.recv()
+  }
+  print((heard.expect("the socket") ?? Ping { sentBy: "nothing" }).sentBy) // expect: server, after fetch
+}

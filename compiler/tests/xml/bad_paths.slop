@@ -1,0 +1,17 @@
+// Paths that can't be read, each of which has to stop the build with its own words at its own line: in a shape that's a top-level `let`, in one made in a
+// function, and for a decoder. tests/xml/test.sh checks what `sloppy check` says of this.
+import std/xml
+
+type Object = { key: string, size: int, tags: List<string> }
+
+let top = xml.shape<Object>(at: [
+  xml.field(@.size, "Size/"),
+  xml.field(@.key, "@id/Key"),
+  xml.field(@.tags, "s3:Tag"),
+])
+
+fn main() {
+  let local = xml.shape<Object>(at: [xml.field(@.key, "Owner//ID")])
+  let records = top.decoder("ListBucketResult/{urn:x")
+  print("${local.toElement(Object { key: "k", size: 1, tags: [] })} ${records.finish().isOk()}")
+}

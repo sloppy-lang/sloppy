@@ -1,0 +1,21 @@
+import std/time { Instant, PlainDate, PlainTime }
+
+fn main(): Result<void> {
+  let lent = try PlainDate.parse("2026-01-31")
+  let due = lent.add(months: 1)
+  print("lent ${lent}, due ${due}, ${lent.until(due)} days later")
+  print(due.format("EEEE d MMMM yyyy"))
+  print(debug(PlainDate.of(2026, 2, 30)))
+  print("${lent < due}, ${due.dayOfWeek()}, week ${due.weekOfYear()}")
+
+  let closes = try PlainTime.of(17, 30)
+  print("${closes}, or ${closes.format("h:mm a")}")
+
+  let sent = try Instant.parse("2026-11-03T09:00:00+01:00")
+  let answered = sent.add(Duration.minutes(90).add(Duration.seconds(30)))
+  let took = sent.until(answered)
+  print("${sent} to ${answered}")
+  print("${took}, or ${took.toShortString()}, or ${took.totalMinutes()} minutes")
+  print("${try Duration.parse("1h30m") < took}")
+  return Ok()
+}

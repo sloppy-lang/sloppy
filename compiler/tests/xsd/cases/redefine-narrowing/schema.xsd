@@ -1,0 +1,25 @@
+<!-- Redefines a document with no namespace into this one's. A complex type restricts the one it replaces, and a group and an attribute group are
+     restrictions of theirs without referring to them. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:narrow" xmlns="urn:example:narrow">
+  <xs:redefine schemaLocation="base.xsd">
+    <xs:complexType name="Contact">
+      <xs:complexContent>
+        <xs:restriction base="Contact">
+          <xs:sequence>
+            <xs:element name="phone" type="xs:string" maxOccurs="2"/>
+          </xs:sequence>
+          <xs:attribute name="kind" type="xs:token" use="required"/>
+        </xs:restriction>
+      </xs:complexContent>
+    </xs:complexType>
+    <xs:group name="Address">
+      <xs:sequence>
+        <xs:element name="city" type="xs:string"/>
+        <xs:element name="country" type="xs:string"/>
+      </xs:sequence>
+    </xs:group>
+    <xs:attributeGroup name="Flags">
+      <xs:attribute name="level" type="xs:nonNegativeInteger"/>
+    </xs:attributeGroup>
+  </xs:redefine>
+</xs:schema>

@@ -1,0 +1,90 @@
+// Wall clock times, exact moments and amounts of time.
+import std/time.*
+
+fn time(text: string): PlainTime {
+  return match PlainTime.parse(text) {
+    Ok(t) => t
+    Err(e) => panic("${e}")
+  }
+}
+
+fn main() {
+  // PlainTime: built, checked and printed.
+  print("${debug(PlainTime.of(14, 5).map((t) => t.toString()))}") // expect: Ok("14:05:00")
+  print("${debug(PlainTime.of(14, 5, second: 9).map((t) => t.toMinuteString()))}") // expect: Ok("14:05")
+  print("${debug(PlainTime.of(0, 0).map((t) => t.toMinuteString()))} ${debug(PlainTime.of(23, 59, second: 59, nanosecond: 999999999).map((t) => t.toString()))}") // expect: Ok("00:00") Ok("23:59:59.999999999")
+  print("${debug(PlainTime.of(24, 0))}") // expect: Err("the hour 24 isn't from 0 to 23")
+  print("${debug(PlainTime.of(-1, 0))}") // expect: Err("the hour -1 isn't from 0 to 23")
+  print("${debug(PlainTime.of(12, 60))}") // expect: Err("the minute 60 isn't from 0 to 59")
+  print("${debug(PlainTime.of(12, 0, second: 60))}") // expect: Err("the second 60 isn't from 0 to 59")
+  print("${debug(PlainTime.of(12, 0, second: 0, nanosecond: 1000000000))}") // expect: Err("the nanosecond 1000000000 isn't from 0 to 999999999")
+  print("${PlainTime.of(12, 0, nanosecond: -1).isErr()}") // expect: true
+
+  let t = time("14:05:30.25")
+  print("${t.hour} ${t.minute} ${t.second} ${t.nanosecond}") // expect: 14 5 30 250000000
+  print("${t.toString()} ${time("14:05").toString()} ${time("14:05:30").toString()} ${time("00:00:00.000000001").toString()} ${time("00:00:00.100").toString()}") // expect: 14:05:30.25 14:05:00 14:05:30 00:00:00.000000001 00:00:00.1
+  print("${time("09:00").compare(time("09:00:01"))} ${time("09:00").compare(time("09:00"))} ${time("09:00:00.5").compare(time("09:00:00.25"))} ${time("09:00") == time("09:00:00")}") // expect: -1 0 1 true
+  let badTimes = ["", "14", "14:5", "1:05", "14:05:3", "14:05:30.", "14:05:30.1234567890", "14:05:30.x", "24:00", "14:60", "14:05:61", "14:05:30:00", "14-05", "T14:05", " 14:05", "١٤:05", "14:05:30.5.5", "+4:05"]
+  print("${badTimes.filter((text) => PlainTime.parse(text).isOk())}") // expect: []
+
+  // PlainDateTime.
+  let meeting = match PlainDateTime.of(2026, 11, 2, 14, 5) {
+    Ok(dt) => dt
+    Err(e) => panic("${e}")
+  }
+  print("${meeting.toString()} ${meeting.toMinuteString()} ${meeting.date.toString()} ${meeting.time.toMinuteString()}") // expect: 2026-11-02T14:05:00 2026-11-02T14:05 2026-11-02 14:05
+  print("${debug(PlainDateTime.of(2026, 2, 30, 14, 5))}") // expect: Err("2026-02 has no day 30")
+  print("${debug(PlainDateTime.of(2026, 2, 28, 25, 5))}") // expect: Err("the hour 25 isn't from 0 to 23")
+  print("${PlainDateTime.parse("2026-11-02T14:05") == Ok(meeting)} ${debug(PlainDateTime.parse("2026-11-02T14:05:30.5").map((dt) => dt.toString()))}") // expect: true Ok("2026-11-02T14:05:30.5")
+  let badDateTimes = ["2026-11-02", "14:05", "2026-11-02 14:05", "2026-11-02t14:05", "2026-11-02T", "T14:05", "2026-11-02T14:05T14:05", "2026-02-30T14:05", "2026-11-02T24:00"]
+  print("${badDateTimes.filter((text) => PlainDateTime.parse(text).isOk())}") // expect: []
+  let later = match PlainDateTime.parse("2026-11-02T14:05:01") {
+    Ok(dt) => dt
+    Err(e) => panic("${e}")
+  }
+  let nextDay = match PlainDateTime.parse("2026-11-03T00:00") {
+    Ok(dt) => dt
+    Err(e) => panic("${e}")
+  }
+  print("${meeting.compare(later)} ${later.compare(meeting)} ${meeting.compare(meeting)} ${later.compare(nextDay)}") // expect: -1 1 0 -1
+  print("${meeting.date.toPlainDateTime(meeting.time) == meeting}") // expect: true
+
+  // Duration: constructors agree with each other, and negative amounts have one form.
+  print("${Duration.seconds(5).wholeSeconds()} ${Duration.seconds(5).nanosOfSecond()}") // expect: 5 0
+  print("${Duration.millis(1500) == Duration.seconds(1).add(Duration.nanos(500000000))} ${Duration.nanos(1500000000) == Duration.millis(1500)} ${Duration.minutes(2) == Duration.seconds(120)} ${Duration.hours(1) == Duration.minutes(60)}") // expect: true true true true
+  let minus = Duration.millis(-1500)
+  print("${minus.wholeSeconds()} ${minus.nanosOfSecond()} ${minus == Duration.nanos(-1500000000)} ${minus == Duration.seconds(-1).add(Duration.millis(-500))}") // expect: -2 500000000 true true
+  print("${minus.negated() == Duration.millis(1500)} ${Duration.seconds(1).add(Duration.seconds(1).negated()) == Duration.seconds(0)}") // expect: true true
+  print("${Duration.millis(999).add(Duration.millis(2)) == Duration.millis(1001)}") // expect: true
+
+  print("${Duration.millis(1500).totalSeconds()} ${Duration.millis(1500).totalMillis()} ${Duration.millis(1500).totalNanos()} ${Duration.minutes(90).totalHours()} ${Duration.seconds(90).totalMinutes()}") // expect: 1.5 1500.0 1500000000 1.5 1.5
+  print("${minus.totalSeconds()} ${minus.totalMillis()} ${minus.totalNanos()}") // expect: -1.5 -1500.0 -1500000000
+  print("${Duration.millis(1500).wholeMillis()} ${minus.wholeMillis()} ${Duration.nanos(1999999).wholeMillis()} ${Duration.nanos(-1).wholeMillis()}") // expect: 1500 -1500 1 -1
+  print("${Instant.fromEpochMillis(1500).epochNanos} ${Instant.fromEpochMillis(1500).epochMillis()} ${Instant.fromEpochNanos(1999999).epochMillis()} ${Instant.fromEpochNanos(-1).epochMillis()}") // expect: 1500000000 1500 1 -1
+
+  print("${Duration.seconds(1).compare(Duration.seconds(2))} ${Duration.seconds(2).compare(Duration.seconds(1))} ${Duration.seconds(1).compare(Duration.seconds(1))} ${Duration.millis(1500).compare(Duration.millis(1400))} ${minus.compare(Duration.seconds(-1))}") // expect: -1 1 0 1 -1
+
+  print("${Duration.seconds(0).toString()} ${Duration.seconds(5).toString()} ${Duration.millis(5500).toString()} ${Duration.seconds(3661).toString()} ${Duration.hours(100).toString()} ${Duration.minutes(5).toString()}") // expect: PT0S PT5S PT5.5S PT1H1M1S PT100H PT5M
+  print("${minus.toString()} ${Duration.nanos(1).toString()} ${Duration.nanos(-1).toString()} ${Duration.hours(-1).toString()} ${Duration.seconds(3600).add(Duration.nanos(1000)).toString()}") // expect: -PT1.5S PT0.000000001S -PT0.000000001S -PT1H PT1H0.000001S
+
+  // Instant.
+  let start = Instant.fromEpochSeconds(1793624700)
+  print("${start.epochNanos} ${start.toString()}") // expect: 1793624700000000000 2026-11-02T13:05:00Z
+  print("${Instant.fromEpochNanos(0).toString()} ${Instant.fromEpochNanos(-1).toString()} ${Instant.fromEpochNanos(1500000000).toString()}") // expect: 1970-01-01T00:00:00Z 1969-12-31T23:59:59.999999999Z 1970-01-01T00:00:01.5Z
+  print("${Instant.fromEpochSeconds(951782400).toString()} ${Instant.fromEpochSeconds(-2203977600).toString()} ${Instant.fromEpochSeconds(4107542399).toString()}") // expect: 2000-02-29T00:00:00Z 1900-02-28T00:00:00Z 2100-02-28T23:59:59Z
+  print("${Instant.fromEpochNanos(9223372036854775807).toString()} ${Instant.fromEpochNanos(-9223372036854775807 - 1).toString()}") // expect: 2262-04-11T23:47:16.854775807Z 1677-09-21T00:12:43.145224192Z
+  print("${start.add(Duration.seconds(5)).toString()} ${start.add(Duration.millis(-1)).toString()} ${start.add(Duration.hours(24)).toString()}") // expect: 2026-11-02T13:05:05Z 2026-11-02T13:04:59.999Z 2026-11-03T13:05:00Z
+  print("${start.until(start.add(Duration.seconds(5))).toString()} ${start.add(Duration.seconds(5)).until(start).toString()} ${start.until(start).toString()}") // expect: PT5S -PT5S PT0S
+  // The two ends are further apart than an `int` of nanoseconds can say, which `Duration` can.
+  print("${Instant.fromEpochNanos(0).until(Instant.fromEpochNanos(9223372036854775807)).wholeSeconds()} ${Instant.fromEpochNanos(9223372036854775807).until(Instant.fromEpochNanos(0))}") // expect: 9223372036 -PT2562047H47M16.854775807S
+  print("${Instant.fromEpochNanos(-1).until(Instant.fromEpochNanos(1)) == Duration.nanos(2)}") // expect: true
+  print("${start.compare(start.add(Duration.nanos(1)))} ${start.compare(start)} ${start.compare(start.add(Duration.nanos(-1)))} ${start == Instant.fromEpochNanos(1793624700000000000)}") // expect: -1 0 1 true
+
+  // The clock itself can only be tested for being about right, and not going backwards between two looks at this speed.
+  let now = Now.instant()
+  let again = Now.instant()
+  print("${now.compare(Instant.fromEpochSeconds(1767225600)) > 0} ${now.compare(again) <= 0} ${now.until(again).totalSeconds() < 60.0}") // expect: true true true
+  let zonedNow = Now.zoned()
+  print("${zonedNow.instant.until(Now.instant()).totalSeconds() < 60.0} ${zonedNow.zone == TimeZone.system()} ${zonedNow.toPlainDate().year >= 2026}") // expect: true true true
+  print("${Now.plainDate().year == Now.plainDateTime().date.year} ${Now.plainTime().hour < 24}") // expect: true true
+}

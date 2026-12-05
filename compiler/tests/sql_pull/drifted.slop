@@ -1,0 +1,9 @@
+// What make.slop makes, but changed: each line of drifted.expected is one of these.
+schema Lite sqlite {
+  create table people (id integer primary key, name text not null, born text not null, nickname text);
+  create table pets (id integer primary key, owner integer not null, name text not null);
+  create table prices (id integer primary key, amount text not null unique);
+  create table toys (id integer primary key);
+}
+
+fn main() {}

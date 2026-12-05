@@ -1,0 +1,21 @@
+import std/money { Money }
+import std/sql { Db, DbError, UniqueViolation }
+
+schema sqlite {
+  create table orders (id integer primary key, total_amount text(19, 4) collate decimal not null, total_currency text not null);
+}
+
+column orders.total: Money
+
+fn main(): Result<void, Error | DbError | UniqueViolation> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  for i, text in ["12.50 NOK", "300 JPY", "7.25 NOK"] {
+    let total = try Money.parse(text)
+    try db.sql { insert into orders (id, total_amount, total_currency) values (${i}, ${total}) }
+  }
+  // `select sum(total_amount) from orders` doesn't build: it adds up amounts in different currencies.
+  let totals = try db.sql { select total_currency, sum(total_amount) as total_amount from orders group by total_currency order by total_currency }
+  print(totals.map(t => "${t}").join(", ")) // 300 JPY, 19.75 NOK
+  return Ok()
+}

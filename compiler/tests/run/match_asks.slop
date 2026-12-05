@@ -1,0 +1,120 @@
+// A `match` can ask what a value turns out to be: what a `T` is once it's known, and whether something implements an interface.
+interface Status { fn status(self): int }
+
+type A: Status = { x: int }
+fn A.status(self) { return 404 }
+type Empty: Status = {}
+fn Empty.status(self) { return 410 }
+type B = { y: int }
+type Kind: Status =
+  | One
+  | Two(int)
+fn Kind.status(self) {
+  return match self {
+    .One => 1
+    .Two(n) => n
+  }
+}
+type Celsius(float): Status
+fn Celsius.status(self) { return 37 }
+
+// Every member is handled, so this needs no `_`, and adding another that doesn't implement `Status` would stop it compiling.
+fn exact(e: A | B | Empty): int {
+  return match e {
+    s: Status => s.status()
+    b: B => b.y
+  }
+}
+
+// One type that implements it is covered too, whether it's a record, a union, one of its variants or a type of one value.
+fn one(a: A, k: Kind, two: Kind.Two, c: Celsius): List<int> {
+  return [
+    match a { s: Status => s.status() },
+    match k { s: Status => s.status() },
+    match two { s: Status => s.status() },
+    match c { s: Status => s.status() },
+  ]
+}
+
+fn generic<E>(e: E): string {
+  return match e {
+    s: Status => "status ${s.status()}"
+    n: int => "int ${n}"
+    t: string => "text ${t}"
+    a: List<int> => "list of ${a.length}"
+    _ => "something else"
+  }
+}
+
+fn nested<R, E>(r: Result<R, E>): string {
+  return match r {
+    Ok(_) => "fine"
+    Err(s: Status) => "failed ${s.status()}"
+    Err(_) => "failed, no status"
+  }
+}
+
+fn make(n: int): Result<int, A | B> {
+  if n == 0 { return Err(A { x: 1 }) }
+  if n == 1 { return Err(B { y: 1 }) }
+  return Ok(n)
+}
+
+// What's bound has to last as long as anything that holds on to it.
+fn keep<E>(e: E): List<Status> {
+  return match e {
+    s: Status => [s]
+    _ => []
+  }
+}
+
+fn variantOf<E>(e: E): string {
+  return match e {
+    _: Kind.Two => "two"
+    _ => "not two"
+  }
+}
+
+fn mixedUp(n: int): A | int | string { return n }
+
+fn main() {
+  print(debug(exact(A { x: 1 }))) // expect: 404
+  print(debug(exact(B { y: 9 }))) // expect: 9
+  print(debug(exact(Empty {}))) // expect: 410
+  print(debug(one(A { x: 1 }, .Two(5), Kind.Two(6), Celsius(1.0)))) // expect: [404, 5, 6, 37]
+
+  print(generic(A { x: 1 })) // expect: status 404
+  print(generic(Empty {})) // expect: status 410
+  print(generic(Kind.Two(7))) // expect: status 7
+  print(generic(Kind.One)) // expect: status 1
+  print(generic(3)) // expect: int 3
+  print(generic("x")) // expect: text x
+  print(generic([1, 2])) // expect: list of 2
+  print(generic(["a"])) // expect: something else
+  print(generic(B { y: 1 })) // expect: something else
+  print(generic(1.5)) // expect: something else
+
+  // A new type of a number has the methods, so it's boxed, and is that, rather than the number it holds.
+  print(generic(Celsius(1.5))) // expect: status 37
+  print(debug(keep(Celsius(2.0)).map(s => s.status()))) // expect: [37]
+
+  // A union that's given to a `T` gets looked through.
+  let isA: A | B = A { x: 1 }
+  let isB: A | B = B { y: 1 }
+  print(generic(isA)) // expect: status 404
+  print(generic(isB)) // expect: something else
+  print(generic(mixedUp(5))) // expect: int 5
+  print(generic(make(0))) // expect: something else
+
+  print(nested(make(0))) // expect: failed 404
+  print(nested(make(1))) // expect: failed, no status
+  print(nested(make(2))) // expect: fine
+
+  print(debug(keep(A { x: 5 }).map(s => s.status()))) // expect: [404]
+  print(debug(keep(isA).map(s => s.status()))) // expect: [404]
+  print(debug(keep(B { y: 5 }).length)) // expect: 0
+
+  print(variantOf(Kind.Two(1))) // expect: two
+  print(variantOf(Kind.One)) // expect: not two
+  print(variantOf(3)) // expect: not two
+}

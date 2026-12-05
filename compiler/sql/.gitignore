@@ -1,0 +1,6 @@
+lib/libpg_query.a
+lib/libpg_query_runtime.a
+lib/.tag
+lib/libsqlite3.a
+lib/.sqlite-tag
+lib/wasm/

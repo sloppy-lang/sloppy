@@ -1,0 +1,4 @@
+<!-- wrong: scores: the second item is 2.5, which is not an int -->
+<root>
+  <scores>1 2.5</scores>
+</root>

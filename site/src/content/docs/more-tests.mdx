@@ -1,0 +1,171 @@
+---
+title: More kinds of test
+group: Tests
+order: 2
+---
+
+[Tests and fixtures](/docs/tests) covered a plain `test`. This page has the other kinds, one section each: tests with a time limit or that can't run everywhere, code that's only for tests, a frozen clock, snapshots, samples in comments, simulated tests and containers.
+
+## Timeouts and skips
+
+<Sample file="slow_test.slop" exit={1} />
+
+`(timeout: "200ms")` after a test's name fails it if it takes longer. The tests after it still run.
+
+`skip "why"` ends a test as neither a pass nor a failure, and it isn't counted. `sloppy test --no-skips` makes each skip a failure, for a run that must cover everything.
+
+## Only for tests
+
+<Sample file="clock_test.slop" />
+
+`test` before a `let`, a `type` or a `fn` makes it usable only by tests. `test pub fn` lets another package's tests use it too. A program is built without any of it.
+
+Anything else that uses one is an error:
+
+```slop fails "is only for tests"
+test fn deskWith(titles: List<string>): int {
+  return titles.length
+}
+
+fn main() {
+  print("${deskWith(["Emma"])}")
+}
+```
+
+## A frozen clock
+
+Code that reads the time with `Now`, the clock in `import std/time`, as in `Now.instant()`, can be tested without passing a clock in. In the sample above, `TestClock.freeze(at:)` freezes the clock until the test ends, and `advance` moves it. `Now` returns the frozen time in every task, so two weeks pass without waiting. `time.TestClock` is itself a `test type`, so a program can't use it.
+
+Only `Now` follows it. `sleep`, a timeout and a database's own `now()` don't.
+
+## Snapshots
+
+A snapshot holds text that's too long for an `assert`, such as a page or a JSON body, to a file kept beside the test:
+
+```slop fragment
+import std/test { snapshot }
+
+type Book = { title: string, year: int? }
+
+fn label(book: Book): string {
+  return "${book.title}\n${book.year ?? 0}\n"
+}
+
+test "a label" {
+  snapshot("emma", label(Book { title: "Emma", year: 1815 }))
+}
+```
+
+The first run writes the file, here `snapshots/label_test/emma.txt` beside `label_test.slop`, and says `new snapshot` with its path. After that, a run compares the text with the file. When `1815` became `1816`, the test failed:
+
+```text
+/home/me/shelf/snapshots/label_test/emma.txt:2: the snapshot `emma` differs
+  kept: 1815
+  now:  1816
+  help: `sloppy test --update` keeps what it is now.
+FAILED  a label
+0 passed, 1 failed
+```
+
+`sloppy test --update` writes the new text, so the change shows as a diff to review. Where `CI` is set, a missing snapshot fails the test instead of being written.
+
+`snapshot` takes text. Any other value goes through `debug(value)` first. It needs `import std/test`, so a program can have a `snapshot` of its own.
+
+## Samples in comments
+
+A ` ```slop ` fence in a comment is a test of that file. `sloppy check` checks it and `sloppy test` runs it:
+
+````slop
+// The titles in the order they stand on a shelf.
+//
+// ```slop
+// assert shelved(["Emma", "Dune"]) == ["Dune", "Emma"]
+// ```
+fn shelved(titles: List<string>): List<string> {
+  return titles.sorted()
+}
+
+fn main() {
+  print("${shelved(["Emma", "Dune", "Beowulf"])}")
+}
+````
+
+```text
+ok      shelved (example)
+1 passed, 0 failed
+```
+
+The sample is part of the file, so it uses the file's names and imports, and a mistake in it is reported at its own line. It's named after what the comment is on. An indented sample isn't read, so it can be a sketch.
+
+## Simulated tests
+
+<Sample file="sim_test.slop" exit={1} locked="it needs a runtime the page doesn't have" />
+
+`sim` before a test runs it once for each of 100 seeds. Time there moves only when no task can run, then jumps to the next thing anyone is waiting for, so the first test's 30 seconds take none.
+
+The seed picks which task goes next. The second test only passes when its tasks run in the order they were spawned, and seed 1 runs them the other way round. `sloppy test --seed 1` replays it, the same way every time. `--seeds 1000` tries more.
+
+A program with a `sim test` is built with its own runtime, which a page here doesn't have. `http`, `fetch` and `net` work in it, over a network that never leaves the process. TLS, another process and a server with `workers` don't. Nor do datagrams, names that need a DNS lookup, or faults such as a reset or a stalled connection, yet. A pipe or another process stops the run and says to drop `sim`. `fs` reads and writes the real file system: there's no simulated one.
+
+## Generated values
+
+<Sample file="any_test.slop" exit={1} locked="it needs a runtime the page doesn't have" />
+
+In a `sim test`, `any<T>()` from `import std/test` is a value of `T` generated from the seed, so each seed tries another. It satisfies the type's rule, so every `Year` here is from 0 to 2100.
+
+When a test fails, the value is shrunk to the smallest that still fails in the same place: a book from 2099 became one from 2027, with an empty title. The failure names the seed that reproduces it.
+
+A type can define how its values are generated, with a `test fn T.any(c: test.Choices): T`. [`test`](/library/test) has how.
+
+## Containers
+
+```slop fragment
+import std/container
+import std/crypto
+import std/sql { Db }
+
+schema {
+  create table books (
+    id bigint generated always as identity primary key,
+    title text not null
+  );
+}
+
+fixture server(lifetime: .Run): container.Postgres {
+  if !container.available() { skip "no Docker here" }
+  let pg = try container.postgres(inMemory: true, memory: "256m", cpus: 1.0)
+  defer pg.stop()
+  provide pg
+}
+
+fixture db(): Db {
+  let pg = try use(server)
+  let name = "shop_${crypto.randomBytes(4).toHex()}"
+  try pg.createDatabase(name)
+  let db = try Db.connect(pg.url(database: name))
+  try db.migrate()
+  provide db
+}
+
+test "starts empty" {
+  let db = try use(db)
+  assert try db.sql { select count(*) from books } == 0
+}
+
+test "keeps a title" {
+  let db = try use(db)
+  let id = try db.sql { insert into books (title) values ('Emma') returning id }
+  assert try db.sql { select title from books where id = ${id} } == Some("Emma")
+}
+
+test "and nobody else sees it" {
+  let db = try use(db)
+  assert try db.sql { select count(*) from books } == 0
+}
+```
+
+`import std/container` starts containers through the `docker` command. `container.postgres()` is a PostgreSQL server that's thrown away with its data, and `container.start(image, ...)` is anything else.
+
+The server is a fixture for the whole run, so it starts once. What it provides is plain data, and each test creates its own database on it and connects itself.
+
+A container has memory and CPU limits that can be changed but not turned off, and its ports are only on the loopback address. Without Docker these three tests are skipped.

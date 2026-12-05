@@ -1,0 +1,15 @@
+// `Currency`, `TimeZone` and other library types bound to one column, where they can't be, each said at the binding with what to write.
+import std/money { Currency }
+import std/time { TimeZone }
+
+schema {
+  create table priced (id int primary key, ccy numeric, zone_key smallint, zone_number numeric, took interval, due_at timestamptz not null);
+}
+
+column priced.ccy: Currency // error `Currency`: `Currency` is kept as text, in a `text`, `varchar` or `char` column or an enum, or as a number, in an integer column, and `priced.ccy` is `numeric`
+column priced.zone_number: TimeZone // error `TimeZone`: `TimeZone` is kept as text, in a `text`, `varchar` or `char` column or an enum, or as a number, in an integer column, and `priced.zone_number` is `numeric`
+column priced.zone_key: TimeZone
+column priced.took: time.PlainYearMonth // error `time.PlainYearMonth`: `PlainYearMonth` can't be kept in a column
+column priced.due_at: time.Instant
+
+fn main() {}

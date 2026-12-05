@@ -1,0 +1,4 @@
+<!-- wrong: decimal: hexadecimal notation -->
+<root>
+  <decimal>0x10</decimal>
+</root>

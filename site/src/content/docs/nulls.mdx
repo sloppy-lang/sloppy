@@ -1,0 +1,173 @@
+---
+title: Null columns and narrowing
+group: SQL
+order: 3
+---
+
+A column that can be null is a `T?` in a row. A `where` that rules null out removes the `?`.
+
+<Sample file="narrow.slop" />
+
+`year` is an `integer` with no `not null`, so the schema has it as `int?`. In `dated`, `year is not null` rules out a missing year, so there it's an `int` and `2026 - row.year` needs no `??`. A comparison does the same: `where year > ${after}` alone would have been enough.
+
+A `left join` goes the other way, and adds a `?`:
+
+```slop fragment
+import std/sql { Db }
+
+schema sqlite {
+  create table authors (id integer primary key, name text not null);
+  create table books (
+    id integer primary key,
+    title text not null,
+    author_id integer references authors (id)
+  );
+}
+
+fn listed(db: Db) {
+  return db.sql {
+    select b.title, a.name
+    from books b left join authors a on a.id = b.author_id
+  }
+}
+```
+
+`name` is `not null` in its table and a `string?` in this row, because a book with no author is still returned, with no name.
+
+## Optionals as parameters
+
+An optional value is fine for a column that can be null. For one that can't, it's an error:
+
+```slop fails "this query parameter"
+import std/sql { Db }
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    year integer
+  );
+}
+
+fn add(db: Db, title: string?, year: int?) {
+  return db.sql {
+    insert into books (title, year) values (${title}, ${year})
+  }
+}
+```
+
+So is the word `null` itself:
+
+```slop fails "can't be NULL"
+import std/sql { Db }
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    year integer
+  );
+}
+
+fn add(db: Db) {
+  return db.sql {
+    insert into books (title, year) values (null, 1815)
+  }
+}
+```
+
+## Comparing with an optional
+
+`year = ${year}` with an optional is an error as well, since comparing with null is never true. Handling the missing case explicitly is allowed, and it's still one parameter:
+
+```slop fragment
+import std/sql { Db }
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    year integer
+  );
+}
+
+fn from(db: Db, year: int?) {
+  return db.sql {
+    select title from books where ${year} is null or year = ${year}
+  }
+}
+```
+
+## Arrays on PostgreSQL
+
+PostgreSQL keeps no `not null` for what's in an array. `tags text[] not null` means there's always an array, but any element in it can still be NULL, as `array_agg` over a `left join` often makes them. So a `text[]` is a `List<string?>` in a row, and a NULL element is `None`.
+
+It's a `List<string>` where something guarantees no element is NULL:
+
+- The query leaves them out, as `array_remove(tags, NULL)` does.
+- The query builds the array from what can't be NULL: `array[...]` of such values, `array_agg(x)` of a `not null` column read through no outer join, or `array_agg(x) filter (where x is not null)`.
+- The query's `where` rules them out, with `array_position(tags, NULL) is null`.
+- A `check` on the column rules them out. The compiler recognizes two forms, `check (array_position(tags, NULL) is null)` and `check (cardinality(array_remove(tags, NULL)) = cardinality(tags))`. Any other leaves the elements optional.
+- A `column` line declares it, as below. Nothing checks it in the database.
+
+```slop fragment
+import std/sql { Db }
+
+schema {
+  create table posts (
+    id bigint primary key,
+    tags text[] not null check (array_position(tags, NULL) is null),
+    labels text[] not null,
+    notes text[] not null
+  );
+}
+
+column posts.labels: List<string>
+
+fn listed(db: Db) {
+  return db.sql { select id, tags, labels, array_remove(notes, NULL) as notes from posts }
+}
+```
+
+Each of the three is a `List<string>` here, and `notes` alone would be a `List<string?>`. Putting that into a record's `List<string>` is an error:
+
+```slop fails "an element of the column"
+import std/sql { Db }
+
+schema {
+  create table posts (id bigint primary key, notes text[] not null);
+}
+
+type Post = { id: int, notes: List<string> }
+
+fn posts(db: Db) {
+  return db.sql<Post> { select id, notes from posts }
+}
+```
+
+A row whose `labels` has a NULL fails the query that reads it. The [`DbError`](/library/sql#DbError) has the `state` `SL002`, which is a code of Sloppy's own beside the SQLSTATE codes a server sends, and its message says which element it was:
+
+```
+column `labels`: element 2 of this array is NULL, and `column posts.labels: List<string>` says none is. `array_remove(labels, NULL)` in the query leaves them out, or without the line they're read as `None`
+```
+
+A `List<string?>` can be written to a column whose elements can be NULL, each `None` as a NULL element, so what was read can be written as it is:
+
+```slop fragment
+import std/sql { Db }
+
+schema {
+  create table posts (id bigint primary key, tags text[] not null);
+}
+
+fn retag(db: Db, id: int, tags: List<string?>) {
+  return db.sql { update posts set tags = ${tags} where id = ${id} }
+}
+```
+
+Anywhere else it's an error:
+
+- into a column whose `check` or `column` line keeps NULL out;
+- into `in (${ids})` or `= any(${ids})`, where the NULL would match nothing. There `.filterMap(x => x)` leaves the `None`s out.
+
+An array of more than one dimension fails the query, as a list has one.

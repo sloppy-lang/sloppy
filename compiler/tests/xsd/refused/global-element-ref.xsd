@@ -1,0 +1,5 @@
+<!-- Refused: A global xs:element has ref, which only a local one can have. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="a" type="xs:string"/>
+  <xs:element ref="a"/>
+</xs:schema>

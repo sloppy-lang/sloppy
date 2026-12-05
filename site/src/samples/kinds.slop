@@ -1,0 +1,38 @@
+type Payment =
+  | Card { last4: string, cents: int }
+  | Invoice { number: int }
+  | Free
+
+type Order = { title: string, tags: List<string>, paid: Payment }
+
+fn held<V>(value: V): string {
+  var out = ""
+  inline for i, f in fieldsOf<V>() {
+    out = "${out}${if i == 0 { "" } else { ", " }}${f.name} ${shown(f.get(value))}"
+  }
+  return out
+}
+
+fn shown<T>(value: T): string {
+  return match type T {
+    string => "\"${value}\""
+    Arithmetic => "${value}"
+    List => "[${value.map(item => shown(item)).join(", ")}]"
+    union => {
+      inline for v in variantsOf<T>() {
+        if let found = v.of(value) {
+          return "${v.name}(${held(found)})"
+        }
+      }
+      "nothing"
+    }
+    record => "{ ${held(value)} }"
+  }
+}
+
+fn main() {
+  let paid = Payment.Card { last4: "4242", cents: 900 }
+  print(shown(Order { title: "Emma", tags: ["novel", "gift"], paid }))
+  print(shown(Payment.Free))
+  print(shown(Payment.Invoice { number: 7 }))
+}

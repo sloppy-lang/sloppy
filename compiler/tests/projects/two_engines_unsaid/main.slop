@@ -1,0 +1,6 @@
+import lite
+import big
+
+fn main() {
+  let _: Db? = None
+}

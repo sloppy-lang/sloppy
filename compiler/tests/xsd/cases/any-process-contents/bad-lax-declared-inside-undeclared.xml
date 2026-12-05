@@ -1,0 +1,2 @@
+<!-- wrong: the p:known inside the undeclared element is "twelve": lax goes on into what it lets through, and checks what it finds a declaration for -->
+<p:lax xmlns:p="urn:example:w"><unknown><deeper><p:known>twelve</p:known></deeper></unknown></p:lax>

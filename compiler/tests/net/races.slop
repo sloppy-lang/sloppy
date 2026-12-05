@@ -1,0 +1,127 @@
+// `Connection.split` for ThreadSanitizer, which tests/net/test.sh builds this with: a server, a reader and writers each on a core of their own, halves closed and
+// let go from cores that didn't make them, and the same over TLS when the script has a server for it. Nothing here is cancelled and nothing panics, as
+// ThreadSanitizer can't follow either.
+import std/net
+import std/env
+
+fn echo(ports: Channel<int>) {
+  let listener = net.listen("127.0.0.1", 0).expect("a free port")
+  ports.send(listener.port)
+  let conn = listener.accept().expect("connected")
+  while let Ok(Some(some)) = conn.read() {
+    if conn.write(some).isErr() { break }
+  }
+  conn.close()
+}
+
+// Takes a connection and reads nothing from it, until it's told that's enough.
+fn hold(ports: Channel<int>, over: Channel<bool>) {
+  let listener = net.listen("127.0.0.1", 0).expect("a free port")
+  ports.send(listener.port)
+  let conn = listener.accept().expect("connected")
+  let _ = over.recv()
+  conn.close()
+}
+
+fn lines(reader: net.ReadHalf, count: int): int {
+  var got = 0
+  while got < count {
+    let text = reader.readLine() ?? None else { break }
+    if !text.isEmpty() { got += 1 }
+  }
+  return got
+}
+
+fn main(): Result<void> {
+  // Four cores write through one half while a fifth reads the other.
+  let each = 5000
+  var whole = 0
+  scope s {
+    let ports: Channel<int> = Channel.bounded(1)
+    let server = s.parallel(() => echo(ports))
+    let (reader, writer) = (try net.connect("127.0.0.1", ports.recv().expect("a port"))).split()
+    reader.setTimeout(Duration.seconds(60))
+    writer.setTimeout(Duration.seconds(60))
+    let reading = s.parallel(() => lines(reader, 4 * each))
+    scope writers {
+      for core in 0..4 {
+        let _ = writers.parallel(() => {
+          for i in 0..each { writer.write("${core}:${i}:${"x".repeat(i % 300)}\n").expect("written") }
+        })
+      }
+    }
+    whole = reading.wait()
+    // Closed from a core that has done nothing else with it.
+    let closing = s.parallel(() => writer.closeBoth())
+    closing.wait()
+    server.wait()
+  }
+  print("${whole} lines through four writers")
+
+  // A read that's waiting on one core, closed from another through either half, many times over, with each half let go on whichever core finishes last.
+  var stopped = 0
+  for round in 0..200 {
+    scope s {
+      let ports: Channel<int> = Channel.bounded(1)
+      s.spawn(() => echo(ports))
+      let (reader, writer) = (try net.connect("127.0.0.1", ports.recv().expect("a port"))).split()
+      let waiting = s.parallel(() => reader.readLine().isErr())
+      let writing = s.parallel(() => writer.write("no line break").isOk())
+      if writing.wait() {
+        if round % 2 == 0 {
+          writer.closeBoth()
+        } else {
+          reader.closeBoth()
+        }
+      }
+      if waiting.wait() { stopped += 1 }
+    }
+  }
+  print("${stopped} waiting reads stopped")
+
+  // A write that's waiting on one core, to an end that reads nothing, with both halves closed from another: the task is woken on the thread it's parked on.
+  let big = "x".repeat(8000000)
+  var woken = 0
+  for round in 0..60 {
+    scope s {
+      let ports: Channel<int> = Channel.bounded(1)
+      let over: Channel<bool> = Channel.bounded(1)
+      s.spawn(() => hold(ports, over))
+      let (reader, writer) = (try net.connect("127.0.0.1", ports.recv().expect("a port"))).split()
+      let writing = s.parallel(() => writer.write(big).isErr())
+      sleep(Duration.millis(5))
+      let closing = s.parallel(() => {
+        if round % 2 == 0 {
+          reader.closeBoth()
+        } else {
+          writer.closeBoth()
+        }
+      })
+      closing.wait()
+      if writing.wait() { woken += 1 }
+      over.send(true)
+    }
+  }
+  print("${woken} waiting writes stopped")
+
+  if let port = (env.get("NET_TLS_REV") ?? "").toInt() {
+    let (reader, writer) = (try net.connectTls("localhost", port, net.caFile(env.get("NET_TLS_CA") ?? ""))).split()
+    var back = 0
+    scope s {
+      let reading = s.parallel(() => lines(reader, 20000))
+      let writing = s.parallel(() => {
+        for i in 0..20000 { writer.write("${i}\n").expect("written") }
+      })
+      writing.wait()
+      back = reading.wait()
+      let closing = s.parallel(() => writer.close())
+      closing.wait()
+    }
+    print("${back} lines back over TLS")
+  }
+  return Ok()
+}
+
+// expect: 20000 lines through four writers
+// expect: 200 waiting reads stopped
+// expect: 60 waiting writes stopped

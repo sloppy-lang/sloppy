@@ -1,0 +1,37 @@
+// `import std/csv` as a program would use it. tests/csv has each rule of the format, and runs under the sanitizers.
+import std/csv
+
+type Person: Marshal = { name: string, age: int, email: string? }
+
+fn main(): Result<void, csv.Invalid> {
+  let text = "name,age,email\r\n\"Hopper, Grace\",85,\r\nAda,36,ada@example.org\r\n"
+  for row in try csv.parse(text) { print("[${row.join(" | ")}]") }
+
+  let people = try csv.decode<Person>(text)
+  print("${people[0].name} is ${people[0].age}, ${people[1].email ?? "-"}")
+  print(csv.encode(people, separator: ';').trimEnd())
+
+  let reader = csv.reader()
+  var found = 0
+  for piece in ["a,\"b", "\nc\"\n1", ",2"] { found += (try reader.add(piece.toBytes())).length }
+  print("${found} and then ${(try reader.finish()).length}")
+
+  let writer = csv.writer(guardFormulas: true)
+  print(writer.row(["=1+1", "said \"hi\"", ""]).trimEnd())
+
+  if let Err(e) = csv.decode<Person>("name,age\nAda,36\nBob,\"4\"1\n") { print("${e}") }
+  if let Err(e) = csv.decode<Person>("name,age\nAda,36\nBob,old\n") { print("${e}") }
+  return Ok()
+}
+
+// expect: [name | age | email]
+// expect: [Hopper, Grace | 85 | ]
+// expect: [Ada | 36 | ada@example.org]
+// expect: Hopper, Grace is 85, ada@example.org
+// expect: name;age;email
+// expect: Hopper, Grace;85;
+// expect: Ada;36;ada@example.org
+// expect: 1 and then 1
+// expect: '=1+1,"said ""hi""",
+// expect: record 3, on line 3: there's something after a field's closing quote, where a separator or the end of the line should be
+// expect: record 3, on line 3, column `age`: this has to be a whole number

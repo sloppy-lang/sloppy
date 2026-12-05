@@ -1,0 +1,83 @@
+{
+	"realm": "spa",
+	"enabled": true,
+	"sslRequired": "none",
+	"loginWithEmailAllowed": false,
+	"accessTokenLifespan": 300,
+	"roles": {
+		"realm": [
+			{"name": "board-admin", "description": "Can remove anyone's card"},
+			{"name": "cards-reader", "description": "A service that can read the board"}
+		]
+	},
+	"clients": [
+		{
+			"clientId": "spa",
+			"secret": "not-a-secret-outside-this-repository",
+			"publicClient": false,
+			"standardFlowEnabled": true,
+			"directAccessGrantsEnabled": false,
+			"redirectUris": ["http://127.0.0.1:*"],
+			"frontchannelLogout": false,
+			"attributes": {
+				"pkce.code.challenge.method": "S256",
+				"post.logout.redirect.uris": "http://127.0.0.1:*",
+				"backchannel.logout.url": "http://127.0.0.1:8000/auth/backchannel-logout",
+				"backchannel.logout.session.required": "true",
+				"backchannel.logout.revoke.offline.tokens": "false"
+			},
+			"protocolMappers": [
+				{
+					"name": "for the API",
+					"protocol": "openid-connect",
+					"protocolMapper": "oidc-audience-mapper",
+					"config": {"included.custom.audience": "spa-api", "access.token.claim": "true", "id.token.claim": "false"}
+				}
+			]
+		},
+		{
+			"clientId": "spa-service",
+			"secret": "another-not-a-secret",
+			"publicClient": false,
+			"standardFlowEnabled": false,
+			"directAccessGrantsEnabled": false,
+			"serviceAccountsEnabled": true,
+			"protocolMappers": [
+				{
+					"name": "for the API",
+					"protocol": "openid-connect",
+					"protocolMapper": "oidc-audience-mapper",
+					"config": {"included.custom.audience": "spa-api", "access.token.claim": "true", "id.token.claim": "false"}
+				}
+			]
+		}
+	],
+	"users": [
+		{
+			"username": "ada",
+			"enabled": true,
+			"email": "ada@example.test",
+			"emailVerified": true,
+			"firstName": "Ada",
+			"lastName": "Lovelace",
+			"realmRoles": ["default-roles-spa", "board-admin"],
+			"credentials": [{"type": "password", "value": "lovelace", "temporary": false}]
+		},
+		{
+			"username": "grace",
+			"enabled": true,
+			"email": "grace@example.test",
+			"emailVerified": true,
+			"firstName": "Grace",
+			"lastName": "Hopper",
+			"realmRoles": ["default-roles-spa"],
+			"credentials": [{"type": "password", "value": "hopper", "temporary": false}]
+		},
+		{
+			"username": "service-account-spa-service",
+			"enabled": true,
+			"serviceAccountClientId": "spa-service",
+			"realmRoles": ["default-roles-spa", "cards-reader"]
+		}
+	]
+}

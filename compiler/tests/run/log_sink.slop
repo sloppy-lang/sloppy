@@ -1,0 +1,130 @@
+// `import std/log` as a sink of a program's own sees it, which is also what something like an OpenTelemetry exporter would be.
+import std/log
+import std/json
+import std/tasks { TaskLocal }
+import std/format { Redacted }
+
+let orders = log.Logger("orders")
+let billing = log.Logger("orders.billing")
+let ordersoon = log.Logger("ordersoon")
+let other = log.Logger("other")
+
+let SPAN: TaskLocal<string> = TaskLocal { name: "span" }
+
+type Order: Marshal = { id: int, site: string }
+
+mutable type Mine: log.Sink = { name: string, var flushes: int }
+
+fn Mine.write(self, record: log.Record) {
+  let fields = record.fields.map(f => "${f.name}=${json.encode(f.value)}").join(",")
+  let context = record.context.map(f => "${f.name}=${json.encode(f.value)}").join(",")
+  print("${self.name} ${record.level} ${record.logger} [${record.message}] {${fields}} {${context}} ${record.cause ?? "-"} ${SPAN.get() ?? "-"} ${record.at > 1000000000000000000}")
+}
+
+fn Mine.flush(self) { self.flushes += 1 }
+
+fn expensive(counter: Mine): string {
+  counter.flushes += 100
+  return "dear"
+}
+
+fn main() {
+  let sink = Mine { name: "a", flushes: 0 }
+  log.setup([log.sink(sink)], levels: "info,orders=debug,orders.billing=trace,other=off")
+  print("${sink.flushes}") // expect: 0
+
+  orders.info("one")
+  // expect: a info orders [one] {} {} - - true
+  orders.debug("two")
+  // expect: a debug orders [two] {} {} - - true
+  orders.trace("not this")
+  billing.trace("three")
+  // expect: a trace orders.billing [three] {} {} - - true
+  ordersoon.debug("not this either, which isn't under `orders`")
+  ordersoon.info("four")
+  // expect: a info ordersoon [four] {} {} - - true
+  other.error("nothing from this one")
+
+  let order = Order { id: 7, site: "oslo" }
+  orders.info("placed ${order.id} for ${order.site}")
+  // expect: a info orders [placed 7 for oslo] {order.id=7,order.site="oslo"} {} - - true
+  orders.warn("whole ${order}")
+  // expect: a warn orders [whole Order { id: 7, site: "oslo" }] {order={"id":7,"site":"oslo"}} {} - - true
+  orders.error("failed", cause: Error("no stock"))
+  // expect: a error orders [failed] {} {} no stock - true
+  orders.error("failed", cause: "just text")
+  // expect: a error orders [failed] {} {} just text - true
+  orders.warn("no value in it", cause: 42)
+  // expect: a warn orders [no value in it] {} {} 42 - true
+
+  // Off means not run, at every level.
+  other.trace("${expensive(sink)}")
+  other.debug("${expensive(sink)}")
+  other.info("${expensive(sink)}")
+  other.warn("${expensive(sink)}")
+  other.error("${expensive(sink)}")
+  orders.trace("${expensive(sink)}")
+  print("${sink.flushes}") // expect: 0
+  orders.debug("${expensive(sink)}")
+  // expect: a debug orders [dear] {expensive(sink)="dear"} {} - - true
+  print("${sink.flushes}") // expect: 100
+
+  log.context("requestId", "a1", () => {
+    orders.info("in one")
+    // expect: a info orders [in one] {} {requestId="a1"} - - true
+    log.context("user", 5, () => {
+      log.context("requestId", "a2", () => {
+        orders.info("in three")
+        // expect: a info orders [in three] {} {user=5,requestId="a2"} - - true
+      })
+    })
+    SPAN.holding("span-1", () => orders.info("with a span"))
+    // expect: a info orders [with a span] {} {requestId="a1"} - span-1 true
+    scope s {
+      s.spawn(() => orders.info("in a task"))
+      // expect: a info orders [in a task] {} {requestId="a1"} - - true
+    }
+  })
+  orders.info("out again")
+  // expect: a info orders [out again] {} {} - - true
+  print(log.context("key", "value", () => "what it gives back")) // expect: what it gives back
+  log.context("password", Redacted.new("hunter2"), () => {
+    orders.info("safe ${Redacted.new("hunter2")}")
+    // expect: a info orders [safe ***] {Redacted.new("hunter2")="***"} {password="***"} - - true
+  })
+
+  // A sink's own level, on top of what a logger produces.
+  let quiet = Mine { name: "q", flushes: 0 }
+  let all = Mine { name: "b", flushes: 0 }
+  log.setup([log.sink(quiet, level: .Warn), log.sink(all, level: .Debug)])
+  orders.debug("for the one that wants it")
+  // expect: b debug orders [for the one that wants it] {} {} - - true
+  orders.warn("for both")
+  // expect: q warn orders [for both] {} {} - - true
+  // expect: b warn orders [for both] {} {} - - true
+  orders.trace("for neither")
+
+  // Replacing what's set up tells the old one to finish.
+  print("${quiet.flushes} ${all.flushes} ${sink.flushes}") // expect: 0 0 101
+  log.flush()
+  print("${quiet.flushes} ${all.flushes}") // expect: 1 1
+  print(log.Level.Warn.toString()) // expect: warn
+  print(log.textLine(log.Record { at: 0, level: .Warn, logger: "", message: "a\nb", fields: [], context: [], cause: None }).slice(23)) // expect:  WARN  a\nb
+  // expect:
+  // Every other control character is escaped too, in a message, a value and a cause, so none can move a terminal's cursor or change its colours.
+  log.setup([log.sink(Lines {})])
+  log.context("user", "bob\u{1B}[2J\u{7F}", () => orders.warn("hi\u{1B}[31m\tthere\u{7F}", cause: "x\u{7}\r\n"))
+  // expect: orders: hi\x1b[31m\tthere\x7f user="bob\u001b[2J\u007f" cause: x\x07\r\n
+
+  // And what's set up when the program ends is told to finish, once.
+  log.setup([log.sink(Last { name: "last" })])
+  // expect: last flushed
+}
+
+type Lines: log.Sink = {}
+fn Lines.write(self, record: log.Record) { print(log.textLine(record).slice(30).trimEnd()) }
+fn Lines.flush(self) {}
+
+type Last: log.Sink = { name: string }
+fn Last.write(self, record: log.Record) { print("${self.name} ${record.message}") }
+fn Last.flush(self) { print("${self.name} flushed") }

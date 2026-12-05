@@ -1,0 +1,28 @@
+// A union of types has members, which are types: `variantsOf` goes over them, and what's wrong with asking more of one is said.
+type Said = { why: string }
+type Quiet = { secret: string }
+
+fn fields<T>(value: T): string {
+  var out = ""
+  inline for f in fieldsOf<T>() { out = f.name } // error: `Quiet | Said` is a union, so it has members, not fields
+  return out
+}
+
+fn values<U>(): string {
+  var out = ""
+  inline for v in variantsOf<U>() { out = "${v.value}" } // error: a member of `Quiet | Said` is a type, so it has no one value
+  return out
+}
+
+fn notOne<T>(value: T): string {
+  var out = ""
+  inline for v in variantsOf<T>() { out = v.name } // error: `int` isn't a union, so `variantsOf` has no variants to give
+  return out
+}
+
+fn main() {
+  let one: Said | Quiet = Said { why: "w" }
+  print(fields(one)) // related `fields(one)`: `fields<Quiet | Said>` is asked for here
+  print(values<Said | Quiet>()) // related `values<Said | Quiet>()`: `values<Quiet | Said>` is asked for here
+  print(notOne(3)) // related `notOne(3)`: `notOne<int>` is asked for here
+}

@@ -1,0 +1,1 @@
+fn main() { let (a, b) = all(() => 1, () => 2); print("${a}${b}") }

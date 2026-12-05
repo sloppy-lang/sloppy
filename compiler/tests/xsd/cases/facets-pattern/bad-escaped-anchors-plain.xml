@@ -1,0 +1,4 @@
+<!-- wrong: escaped-anchors: a alone, without the circumflex and the dollar sign -->
+<root>
+  <escaped-anchors>a</escaped-anchors>
+</root>

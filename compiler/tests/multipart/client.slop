@@ -1,0 +1,109 @@
+// `fetch`'s `upload` against tests/multipart/server.slop, for tests/multipart/test.sh: the server's address, a small file, a big one, and where the server moves files to.
+// Each check prints a line, and the script counts the ones that start with `ok`. With a fifth argument, it only sends that file, and says how much memory this
+// program ever had, as the kernel counts it. With `MULTIPART_OTHER` set to another server's address, it only sends that one a form, and prints what it says.
+import std/fetch
+import std/env
+import std/fs
+
+fn check(what: string, wanted: string, got: string) {
+  if wanted == got { print("ok ${what}") } else { print("FAILED ${what}: expected `${wanted}`, got `${got}`") }
+}
+
+fn body(answer: Result<fetch.Response, fetch.Failure>): string {
+  return match answer {
+    Ok(response) => "${response.status} ${response.text()}"
+    Err(why) => "failed: ${why}"
+  }
+}
+
+fn main(args: List<string>): Result<void> {
+  let url = args.get(0) ?? panic("say where the server is")
+  let small = args.get(1) ?? panic("say where the small file is")
+  let big = args.get(2) ?? panic("say where the big file is")
+  let kept = args.get(3) ?? panic("say where the server moves files to")
+  let client = fetch.client()
+
+  if let other = env.get("MULTIPART_OTHER") {
+    print(body(client.upload(other, [
+      fetch.formField("title", "Blåbær \"jam\""),
+      fetch.formFile("big", big, contentType: "application/x-big"),
+      fetch.formField("empty", ""),
+      fetch.formBytes("small", (try fs.readText(small)).toBytes(), "sm all.txt", contentType: "text/plain"),
+    ])))
+    return Ok()
+  }
+
+  if let huge = args.get(4) {
+    let size = try fs.size(huge)
+    check("a very big file from a path", "200 one ${size} pieces\n", body(fetch.client(timeout: Duration.minutes(5)).upload("${url}/count", [fetch.formFile("one", huge)])))
+    for line in (try fs.readText("/proc/self/status")).split("\n") {
+      if line.startsWith("VmHWM:") { print("peak ${line.slice(6).trim().split(" ")[0]}") }
+    }
+    return Ok()
+  }
+
+  check("fields and a file in memory", "200 \"title\" - - 3 \"Cat\"\n\"photo\" \"cat.txt\" \"text/plain\" 4 \"meow\"\n", body(client.upload("${url}/parts", [
+    fetch.formField("title", "Cat"),
+    fetch.formBytes("photo", "meow".toBytes(), "cat.txt", contentType: "text/plain"),
+  ])))
+
+  let content = try fs.readText(small)
+  check("a file from a path, named by its last part", "200 \"doc\" \"small.txt\" \"application/octet-stream\" ${content.length} ${json(content)}\n", body(client.upload("${url}/parts", [fetch.formFile("doc", small)])))
+  check("and by the name it's given", "200 \"doc\" \"other.txt\" \"text/x-other\" ${content.length} ${json(content)}\n", body(client.upload("${url}/parts", [fetch.formFile("doc", small, filename: Some("other.txt"), contentType: "text/x-other")])))
+
+  check("a quote and a backslash in a name come back as they were", "200 \"a\\\"b\\\\c\" - - 1 \"x\"\n\"f\" \"q\\\"uote.txt\" \"application/octet-stream\" 1 \"y\"\n", body(client.upload("${url}/parts", [
+    fetch.formField("a\"b\\c", "x"),
+    fetch.formBytes("f", "y".toBytes(), "q\"uote.txt"),
+  ])))
+  check("text that isn't ASCII", "200 \"navn\" - - 17 \"blåbærsyltetøy\"\n", body(client.upload("${url}/parts", [fetch.formField("navn", "blåbærsyltetøy")])))
+  check("no parts at all", "200 ", body(client.upload("${url}/parts", [])))
+  check("an empty field and an empty file", "200 \"a\" - - 0 \"\"\n\"b\" \"\" \"application/octet-stream\" 0 \"\"\n", body(client.upload("${url}/parts", [fetch.formField("a", ""), fetch.formBytes("b", "".toBytes(), "")])))
+  check("another method", "200 \"a\" - - 1 \"1\"\n", body(client.upload("${url}/put", [fetch.formField("a", "1")], method: "PUT")))
+
+  // A file that's read as it's sent, between two fields, and twice in one body.
+  let size = try fs.size(big)
+  let sent = client.upload("${url}/save", [fetch.formField("before", "1"), fetch.formFile("one", big), fetch.formField("between", "2"), fetch.formFile("two", big), fetch.formFile("three", small)])
+  let lines = match sent {
+    Ok(response) => response.text().split("\n")
+    Err(why) => ["failed: ${why}"]
+  }
+  check("a big file from a path arrives whole", "${size} \"big.bin\"", afterPath(lines.get(0)))
+  check("and again after a field", "${size} \"big.bin\"", afterPath(lines.get(1)))
+  check("and a small one after it", "${content.length} \"small.txt\"", afterPath(lines.get(2)))
+  check("the first copy is what was sent", "true", "${(try fs.readBytes("${kept}/0")) == (try fs.readBytes(big))}")
+  check("and the second", "true", "${(try fs.readBytes("${kept}/1")) == (try fs.readBytes(big))}")
+  check("and the third", content, try fs.readText("${kept}/2"))
+
+  check("a file that isn't there is refused before anything is sent", "failed: that request can't be sent: a file for the body can't be read: No such file or directory", body(client.upload("${url}/parts", [fetch.formFile("doc", "${small}.missing")])))
+  check("so is a directory", "failed: that request can't be sent: a file for the body can't be read: what's there isn't a file", body(client.upload("${url}/parts", [fetch.formFile("doc", kept)])))
+  let control = "failed: that request can't be sent: a part's name, file name and type can't have a control character in them, such as a line break"
+  check("and a name with a line break", control, body(client.upload("${url}/parts", [fetch.formField("a\r\nb", "x")])))
+  check("and a file name with one", control, body(client.upload("${url}/parts", [fetch.formBytes("a", "x".toBytes(), "b\nc")])))
+  check("and a name with a tab", control, body(client.upload("${url}/parts", [fetch.formField("a\tb", "x")])))
+  check("and a type with an escape", control, body(client.upload("${url}/parts", [fetch.formBytes("a", "x".toBytes(), "b", contentType: "text/\u{1b}plain")])))
+  check("and a Content-Type of the caller's own", "failed: that request can't be sent: a form says what its own `Content-Type` is, so `upload` can't be given one", body(client.upload("${url}/parts", [fetch.formField("a", "x")], headers: [("content-type", "text/plain")])))
+  let own = fetch.client(headers: [("Content-Type", "text/plain"), ("X-Other", "1")])
+  check("one the client sends with everything gives way", "200 \"a\" - - 1 \"x\"\n", body(own.upload("${url}/parts", [fetch.formField("a", "x")])))
+
+  // One connection, kept, for many uploads after each other, which only works if each body was read to its end.
+  var reused = 0
+  let counting = fetch.client(onFinish: Some(done => { if done.reused { print("reused") } }))
+  for _ in 0..5 {
+    if let Ok(response) = counting.upload("${url}/count", [fetch.formFile("one", big)]) {
+      if response.status == 200 { reused += 1 }
+    }
+  }
+  check("five big uploads one after another", "5", "${reused}")
+  return Ok()
+}
+
+// A line of what `/save` answers without the path it starts with, or all of it if it isn't one.
+fn afterPath(line: string?): string {
+  let said = line ?? ""
+  if let (_, rest) = said.splitOnce(" ") { return rest }
+  return said
+}
+
+fn json(text: string): string {
+  return "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\""
+}

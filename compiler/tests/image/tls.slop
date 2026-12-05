@@ -1,0 +1,5 @@
+import std/http
+
+fn main(): Result<void> {
+  return http.app().get("/", req => "hello over TLS\n").listen("0.0.0.0", 8443, tls: http.tlsFiles("/certs/cert.pem", "/certs/key.pem"))
+}

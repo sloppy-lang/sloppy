@@ -1,0 +1,1 @@
+fn main() { let xs = MutList.empty(); xs.push(1); scope s { s.spawn(() => { xs.push(2) }) } }

@@ -1,0 +1,4 @@
+<!-- wrong: time: second 60, a leap second, which XML Schema does not have -->
+<root>
+  <time>23:59:60</time>
+</root>

@@ -1,0 +1,24 @@
+// A name is letters, digits and `_`, in any script. Characters that look like Sloppy's syntax, or can't be seen, are one error each, which
+// says what to type. Curly quotes that pair up on a line are one error for both.
+fn names(): int {
+  let größe = 3
+  let 名前 = 4
+  return größe + 名前
+}
+
+fn lookalikes(a: int): int {
+  print(“hello”) // error `“hello”`: these are curly quotes (U+201C)
+  let c = ‘x’ // error `‘x’`: these are curly quotes (U+2018)
+  let b = a − 1 // error `−`: this is a minus sign (U+2212)
+  let d = a × 2 // error `×`: this is a multiplication sign (U+00D7)
+  let e = a + 1 // error ` `: this is an unusual space (U+00A0)
+  let f = a​ + 1 // error `​`: this is an invisible character (U+200B)
+  let g = a ≠ 1 // error `≠`: this is a not-equal sign (U+2260)
+  print("${c} ${g}")
+  return b + d + e + f
+}
+
+fn notSyntax(): int {
+  let x = §1 // error `§`: this character isn't part of Sloppy's syntax
+  return x
+}

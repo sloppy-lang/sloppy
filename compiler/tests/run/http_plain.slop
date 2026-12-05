@@ -1,0 +1,6 @@
+// Using only the plain parts of the library brings in none of the C, or the scheduler.
+import std/http
+
+fn main() {
+  print(http.text("hi").body) // expect: hi
+}

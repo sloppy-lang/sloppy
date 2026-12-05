@@ -1,0 +1,4 @@
+<!-- wrong: exact: four b, and exactly three are needed -->
+<root>
+  <exact>bbbb</exact>
+</root>

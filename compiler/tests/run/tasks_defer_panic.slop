@@ -1,0 +1,96 @@
+import std/tasks { catchPanic }
+
+// A `catchPanic` in a `defer` while a panic is unwinding. It can only catch what the cleanup itself does, and the first panic carries on.
+fn note(s: string) { print(s) }
+
+fn caughtInCleanup(): Result<void, Error> {
+  return catchPanic(() => {
+    defer note("the cleanup's catch got ${debug(catchPanic(() => { panic("inner") }))}")
+    panic("outer")
+  })
+}
+
+fn quietCatchInCleanup(): Result<void, Error> {
+  return catchPanic(() => {
+    defer note("the cleanup's catch got ${debug(catchPanic(() => 5))}")
+    panic("outer")
+  })
+}
+
+fn uncaughtInCleanup(): Result<void, Error> {
+  return catchPanic(() => {
+    defer { panic("inner") }
+    panic("outer")
+  })
+}
+
+fn nestedCleanups(): Result<void, Error> {
+  return catchPanic(() => {
+    defer {
+      defer note("innermost got ${debug(catchPanic(() => { panic("third") }))}")
+      note("middle got ${debug(catchPanic(() => { panic("second") }))}")
+    }
+    panic("first")
+  })
+}
+
+// Only a panic in the cleanup is there to be seen, so this is that panic.
+fn panicOnlyInCleanup(): Result<void, Error> {
+  return catchPanic(() => {
+    defer { panic("just the cleanup") }
+    note("body finished")
+  })
+}
+
+// While cancelled: catching in the cleanup leaves it cancelled, and a panic in the cleanup takes over.
+fn duringCancel() {
+  scope s {
+    s.spawn(() => {
+      defer note("a cancelled task's catch got ${debug(catchPanic(() => { panic("inner") }))}")
+      sleep(Duration.seconds(100))
+      note("not reached")
+    })
+    yield()
+    return
+  }
+}
+
+// A task's panic still gets out of its scope, and cancels its siblings, with a catch in its cleanup.
+fn inATask(): Result<void, Error> {
+  return catchPanic(() => {
+    scope s {
+      s.spawn(() => {
+        sleep(Duration.seconds(100))
+        note("the sibling wasn't cancelled")
+      })
+      s.spawn(() => {
+        defer { let _ = catchPanic(() => { panic("inner") }) }
+        panic("the task's")
+      })
+    }
+    note("not reached")
+  })
+}
+
+fn main() {
+  print("${debug(caughtInCleanup())}")
+  // expect: the cleanup's catch got Err("inner")
+  // expect: Err("outer")
+  print("${debug(quietCatchInCleanup())}")
+  // expect: the cleanup's catch got Ok(5)
+  // expect: Err("outer")
+  print("${debug(uncaughtInCleanup())}")
+  // expect: Err("outer")
+  print("${debug(nestedCleanups())}")
+  // expect: middle got Err("second")
+  // expect: innermost got Err("third")
+  // expect: Err("first")
+  print("${debug(panicOnlyInCleanup())}")
+  // expect: body finished
+  // expect: Err("just the cleanup")
+  duringCancel()
+  // expect: a cancelled task's catch got Err("inner")
+  print("${debug(inATask())}")
+  // expect: Err("the task's")
+  print("carried on") // expect: carried on
+}

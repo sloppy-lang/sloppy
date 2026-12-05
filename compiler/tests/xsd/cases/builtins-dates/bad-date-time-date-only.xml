@@ -1,0 +1,4 @@
+<!-- wrong: date-time: a date with no time -->
+<root>
+  <date-time>2026-03-14</date-time>
+</root>

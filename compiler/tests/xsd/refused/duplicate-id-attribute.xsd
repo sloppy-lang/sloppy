@@ -1,0 +1,5 @@
+<!-- Refused: Two components of the schema have the same id attribute, which is an xs:ID. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" type="xs:string" id="same"/>
+  <xs:element name="other" type="xs:string" id="same"/>
+</xs:schema>

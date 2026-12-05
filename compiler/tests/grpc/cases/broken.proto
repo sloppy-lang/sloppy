@@ -1,0 +1,9 @@
+syntax = "proto3";
+
+package broken;
+
+// A file that stops parsing part way through, so the error says where.
+message Half {
+  int32 fine = 1;
+  oops
+}

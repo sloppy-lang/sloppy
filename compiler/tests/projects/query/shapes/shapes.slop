@@ -1,0 +1,47 @@
+// Something for the compiler's questions to find their way around.
+pub let UNIT = 1
+
+// A shape someone can measure.
+pub type Shape =
+  | Circle { radius: int }
+  | Square { side: int }
+  | Dot
+
+pub type Point = { x: int, y: int }
+
+pub interface Named {
+  fn label(self): string
+}
+
+pub type Box<T> = { held: T, tag: string }
+
+pub fn Box.first(self, other: T): T {
+  return self.held
+}
+
+pub fn Point.label(self): string {
+  return "point"
+}
+
+fn hidden(): int {
+  return UNIT
+}
+
+// How much room it takes.
+pub fn area(shape: Shape, scale: int = 1): int {
+  return match shape {
+    .Circle { radius } => radius * radius * 3 * scale
+    Shape.Square { side: width } => width * width * scale
+    .Dot => hidden()
+  }
+}
+
+pub fn origin(): Point {
+  return Point { x: 0, y: 0 }
+}
+
+test "the area of a square" {
+  assert area(Shape.Square { side: 2 }) == 4
+}
+
+pub fn emptyOf<Kept = int>(): List<Kept> { return [] }

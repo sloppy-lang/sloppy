@@ -1,0 +1,88 @@
+// Inference: locals, generic arguments from later use, closure parameters, generics and private return types.
+import std/collections { MutMap }
+
+type Pair<A, B> = { first: A, second: B }
+
+fn swap<A, B>(pair: Pair<A, B>): Pair<B, A> {
+  return Pair { first: pair.second, second: pair.first }
+}
+
+fn identity<T>(value: T): T { return value }
+
+fn twice<T>(value: T, apply: fn(T): T): T {
+  return apply(apply(value))
+}
+
+fn laterUse() {
+  let counts = MutMap.empty() // MutMap<string, int>, from the line below
+  counts.put("a", 1)
+  return counts
+}
+
+fn usesInferred(): int {
+  return laterUse().get("a") ?? 0
+}
+
+fn closures(numbers: List<int>) {
+  let doubled = numbers.map(n => n * 2)
+  let total = doubled.fold(0, (sum, n) => sum + n)
+  let strings = numbers.map(n => "${n}")
+  return Pair { first: total, second: strings }
+}
+
+fn usePair(): string {
+  let swapped = swap(closures([1, 2, 3]))
+  return swapped.first.first() ?? "none"
+}
+
+// Mutually recursive functions need an explicit return type on at least one.
+fn isEven(n: int): bool {
+  if n == 0 { return true }
+  return isOdd(n - 1)
+}
+
+fn isOdd(n: int) {
+  if n == 0 { return false }
+  return isEven(n - 1)
+}
+
+fn branches(flag: bool) {
+  let label = if flag { "yes" } else { "no" }
+  let size = match label {
+    "yes" => 3
+    _ => 2
+  }
+  return size + identity(1)
+}
+
+mutable type Counter = { var count: int }
+
+fn Counter.increment(self) {
+  self.count += 1
+}
+
+// A closure that captures mutable state is fine where it can't escape to another task.
+fn localMutation(names: List<string>): int {
+  let counter = Counter { count: 0 }
+  names.forEach(name => counter.increment())
+  var total = 0
+  for name in names { total += name.length }
+  return total + counter.count
+}
+
+fn background(numbers: List<int>) {
+  let doubled = numbers.map(n => n * 2)
+  scope s { s.spawn(() => { print("${doubled.length}") }) }
+}
+
+fn wrapping(a: i32, b: i32): i32 {
+  return a +% b
+}
+
+let LIMIT = 10
+let GREETING: string = "hello"
+
+fn usesConstants(): string {
+  if LIMIT > 5 { return GREETING }
+  return "bye"
+}

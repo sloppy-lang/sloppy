@@ -1,0 +1,2391 @@
+// gRPC clients and services, as packages generated at compile time from the `.proto` file that describes the service.
+//
+//   import std/grpc
+//   import std/tasks { Cancel }
+//
+//   pub let billing = grpc.client("protos/billing.proto")
+//
+//   fn main(): Result<void, grpc.Failed> {
+//     let api = billing.BillingService { conn: grpc.connect("http://localhost:50051") }
+//     let invoice = try api.getInvoice(billing.GetInvoiceRequest { id: 7 }, cancel: Cancel.after(Duration.seconds(2)))
+//     print("${invoice.who}")
+//     return Ok()
+//   }
+//
+// The path is from the directory of the file that's written in, and each file its `import` lines name is read from beside it, so a `.proto`
+// and what it imports travel together. Google's well-known types are in the compiler and never read.
+//
+// The package has a record for each message, with the fields the `.proto` names in `camelCase` and a zero value for each, a union for each
+// `oneof`, named after its message and itself as `InvoicePayment`, and an enum for each `enum` with one more variant, `Unrecognized`, that
+// keeps a number the file doesn't name, so a value from a newer server survives being decoded and encoded again. A nested message or enum is
+// named after the one it's in, as `Invoice.Line` is `InvoiceLine`. Each message has `encode` and `decode`, its protobuf bytes; decoding
+// skips fields a `.proto` written later added. `google.protobuf.Timestamp` is a `time.Instant`, `Duration` a `Duration` and the wrappers
+// `T?`; `Any`, `Struct` and `Value` are an error at compile time, with the file, line and column.
+//
+// Each `service` is a record with `conn`, a `grpc.Connection` made by `grpc.connect`, and `metadata` sent on every call, and a method for
+// each `rpc`, named in `camelCase`. Every call takes `cancel:`, a `Cancel` that stops it; one with a deadline, as `Cancel.after` makes, also
+// goes to the server as `grpc-timeout`. A call that fails returns a `grpc.Failed`:
+// - unary: `api.getInvoice(request)` returns `Result<Invoice, grpc.Failed>`;
+// - the reply streams: `api.watch(request)` returns a `grpc.Replies` to read with `while let reply = try replies.next() { ... }`;
+// - the request streams: `api.collect(out => { out.send(chunk); return Ok() })` returns the one reply once the function has returned;
+// - both: `api.chat(out => { ... })` returns the `Replies` as soon as the call has started
+//
+// Over HTTP/2 the function of a call both ways runs on a task of its own while the replies are read, so a message can wait for the reply to
+// the last, passed to the function through a `Channel`:
+//
+//   let turns: Channel<billing.Note> = Channel.bounded(1)
+//   let replies = try api.chat(out => {
+//     while let note = turns.recv() { out.send(note) }
+//     return Ok()
+//   })
+//   turns.send(billing.Note { text: "hello" })
+//   print((try replies.next())?.text ?? "the call ended")
+//   turns.close()
+//
+// It's stopped at its next wait when the call ends, early or not, or is cancelled, or the last reference to the `Replies` is dropped. Over HTTP/1.1 it writes
+// every message before the call returns.
+//
+// The function that writes can fail with an error of its own, which the call returns unchanged: from the call that streams its
+// request, and from `next` for one both ways. What the server sends back as metadata is on the `Failed`, or on the `Replies`. A call with
+// one reply returns the message alone, and a `grpc.Received` passed as `received:` has the reply's metadata once it has succeeded.
+//
+// `grpc.service` generates the same package with the server half: an interface for each `service`, and `serveBillingService(impl)` for
+// `http.App.grpc` to mount, in a program that imports `http`. Its client is `BillingServiceClient`, so a program that serves and calls
+// one service has one set of types.
+//
+//   import std/grpc
+//   import std/http
+//
+//   pub let billing = grpc.service("protos/billing.proto")
+//
+//   type Billing: billing.BillingService = {}
+//
+//   fn Billing.getInvoice(self, request: billing.GetInvoiceRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> {
+//     if request.id == 0 { return Err(grpc.Failed { status: .NotFound, message: "no invoice 0" }) }
+//     return Ok(billing.Invoice { id: request.id, who: call.value("x-who") ?? "Ada" })
+//   }
+//
+//   fn main(): Result<void> {
+//     return http.app().grpc(billing.serveBillingService(Billing {})).http2().listen("0.0.0.0", 50051)
+//   }
+//
+// The interface is `BillingService<E = grpc.Failed | Error>`, `E` being what its methods fail with, and a method for each rpc takes:
+// - unary: the request and the `grpc.Call`, and returns the reply;
+// - the reply streams: the request, a `grpc.Writer` to `send` each reply to, and the call;
+// - the request streams: a `grpc.Requests`, read with `while let chunk = try requests.next() { ... }`, and the call, and returns the reply;
+// - both: the `Requests`, the `Writer` and the call, reading and sending in any order, both at once over HTTP/2.
+//
+// A `grpc.Failed` a method returns is the call's status and message. A `Cancelled` is `DeadlineExceeded` or `Cancelled`, and any other
+// error is `Unknown`, with nothing sent to the caller and the error on standard error, as an unmapped error on a typed route is a 500. A
+// panic is `Internal`. An rpc the service hasn't got is `Unimplemented`.
+//
+// gRPC's own health service and server reflection are services to mount the same way, each only where it's written:
+//
+//   http.app()
+//     .grpc(billing.serveBillingService(Billing {}))
+//     .grpc(grpc.health(checks: [http.check("db", () => pool.check())]))
+//     .grpc(grpc.reflection([billing.descriptors(), grpc.healthDescriptors()]))
+//
+// `health` is what load balancers and Kubernetes query, and `reflection` what `grpcurl` queries, so it can call the service with no `.proto`.
+//
+// `.grpcWeb` in place of `.grpc` serves gRPC-Web too, which a page in a browser calls with `fetch`, over HTTP/1.1 or HTTP/2:
+//
+//   http.app()
+//     .cors(["https://app.example.com"], headers: ["authorization"])
+//     .grpcWeb(billing.serveBillingService(Billing {}))
+//
+// - `application/grpc-web` has the messages as bytes, and `application/grpc-web-text` in base64;
+// - the status and the trailers' metadata go in a last message marked 0x80, or in the head of a reply with no messages;
+// - a page calls unary rpcs and those whose replies stream, as a browser can't stream a request;
+// - a page on another site needs a `cors` before it, which then lets it send and read what gRPC-Web needs.
+//
+// A `.proto` name that's one of Sloppy's keywords gets another word, for a field, a oneof and an rpc: fn function, type kind, mutable
+// changeable, opaque sealed, interface iface, pub public, import imported, let allow, var variable, if condition, else otherwise, match
+// matcher, for target, in within, while during, return result, break pause, continue resume, defer deferred, try attempt, with using, is
+// state, assert assertion, extern external, true ifTrue, false ifFalse. When the message already has a field of that word, the keyword gets
+// `Field` after it instead, as `typeField`. An enum value is a variant, its first letter made capital, as `ok` becomes `Ok`, so it's never
+// a keyword.
+//
+// The protocol is gRPC's own over HTTP/2: a POST to `/package.Service/Method`, `content-type: application/grpc`, messages five-byte-prefixed and
+// never compressed, and the status in the trailers, or in the head of a reply that is only trailers. A `grpc-status` the codes don't name is
+// kept as it is, and an HTTP status that isn't 2xx is mapped as gRPC maps it when there's no `grpc-status` at all.
+import std/binary
+import std/build
+import std/fetch
+import std/proto
+import std/time
+import std/collections { MutMap, MutSet, Map }
+import std/tasks { Atom, Cancel, Cancelled, catchPanic }
+import std/fs
+import std/program
+import std/io { stderr }
+
+// A gRPC status, as a call fails with one. The OK status isn't here, as a call that has it doesn't fail; a number the codes don't name is
+// `.Unrecognized`, kept so it can be matched, logged and sent back.
+pub type Status =
+  | Cancelled
+  | Unknown
+  | InvalidArgument
+  | DeadlineExceeded
+  | NotFound
+  | AlreadyExists
+  | PermissionDenied
+  | ResourceExhausted
+  | FailedPrecondition
+  | Aborted
+  | OutOfRange
+  | Unimplemented
+  | Internal
+  | Unavailable
+  | DataLoss
+  | Unauthenticated
+  | Unrecognized(int)
+
+pub fn Status.fromCode(code: int): Status { // the status with that code, as gRPC numbers them, or `.Unrecognized` for one it doesn't name
+  return match code {
+    1 => .Cancelled
+    2 => .Unknown
+    3 => .InvalidArgument
+    4 => .DeadlineExceeded
+    5 => .NotFound
+    6 => .AlreadyExists
+    7 => .PermissionDenied
+    8 => .ResourceExhausted
+    9 => .FailedPrecondition
+    10 => .Aborted
+    11 => .OutOfRange
+    12 => .Unimplemented
+    13 => .Internal
+    14 => .Unavailable
+    15 => .DataLoss
+    16 => .Unauthenticated
+    _ => .Unrecognized(code)
+  }
+}
+
+pub fn Status.code(self): int { // its number in gRPC
+  return match self {
+    .Cancelled => 1
+    .Unknown => 2
+    .InvalidArgument => 3
+    .DeadlineExceeded => 4
+    .NotFound => 5
+    .AlreadyExists => 6
+    .PermissionDenied => 7
+    .ResourceExhausted => 8
+    .FailedPrecondition => 9
+    .Aborted => 10
+    .OutOfRange => 11
+    .Unimplemented => 12
+    .Internal => 13
+    .Unavailable => 14
+    .DataLoss => 15
+    .Unauthenticated => 16
+    .Unrecognized(code) => code
+  }
+}
+
+pub fn Status.toString(self): string { // the code's own words, as "not found"
+  return match self {
+    .Cancelled => "cancelled"
+    .Unknown => "unknown"
+    .InvalidArgument => "invalid argument"
+    .DeadlineExceeded => "deadline exceeded"
+    .NotFound => "not found"
+    .AlreadyExists => "already exists"
+    .PermissionDenied => "permission denied"
+    .ResourceExhausted => "resource exhausted"
+    .FailedPrecondition => "failed precondition"
+    .Aborted => "aborted"
+    .OutOfRange => "out of range"
+    .Unimplemented => "unimplemented"
+    .Internal => "internal"
+    .Unavailable => "unavailable"
+    .DataLoss => "data loss"
+    .Unauthenticated => "unauthenticated"
+    .Unrecognized(number) => "status ${number}"
+  }
+}
+
+// Metadata, as a call sends it or as it comes back: names and values in order. Names go out in lower case, as HTTP/2 has them. A name
+// ending in `-bin` is binary metadata, whose value is base64 both when encoded and here.
+pub alias Metadata = List<(string, string)>
+
+// Why a call returned no result, whichever way it went: the status from the trailers, or derived from an HTTP status or from the call never
+// getting there, and what the server said with `grpc-message`, or what happened in words. `headers` and `trailers` are the metadata each
+// part of the reply carried, and `cause` is what failed underneath a call that never got an answer, kept for a log.
+pub type Failed = {
+  status: Status,
+  message: string,
+  headers: Metadata = [],
+  trailers: Metadata = [],
+  cause: fetch.Failure? = None,
+}
+
+pub fn Failed.toString(self): string { // what happened, in words
+  return if self.message.isEmpty() { "${self.status}" } else { "${self.status}: ${self.message}" }
+}
+
+// The metadata of a call's one reply, for a caller that passes one, as a unary call and one whose request streams return the message alone. It's
+// filled in when the call succeeds; a failure's is on the `Failed`.
+//
+//   let got = grpc.Received {}
+//   let invoice = try api.getInvoice(request, received: got)
+//   let region = got.headers ...
+pub mutable type Received = { var headers: Metadata = [], var trailers: Metadata = [] }
+
+// How a call with one reply went, with what the reply carried kept in `received` when it went well. Nothing's read for it otherwise.
+fn answered<T>(replies: Replies<T>, received: Received?): Result<T, Failed> {
+  let answer = try single(replies)
+  if let into = received {
+    into.headers = replies.headers()
+    into.trailers = replies.trailers()
+  }
+  return Ok(answer)
+}
+
+// Why bytes aren't the message they say they are: a field that ran past the end, a length that lied, a number that doesn't fit.
+pub type BadMessage = { why: string }
+
+pub fn BadMessage.toString(self): string { return self.why } // what was wrong, in words
+
+// Where a service is and how to reach it. Make one with `grpc.connect`, or write the record when `fetch` needs more settings than that.
+// `maxMessage` is the most one message of a reply can be, in bytes, as gRPC's own 4 MiB is.
+pub type Connection = { client: fetch.Client, base: string, maxMessage: int = 4194304 }
+
+// A connection to a gRPC server. `http://` speaks HTTP/2 with no TLS, by prior knowledge, as gRPC inside a cluster does; `https://` speaks it
+// over TLS, and needs `tls:` as `fetch` does. `timeout` is the backstop for a server that doesn't respond: it covers a unary call and the
+// writing of a request that streams, and a reply that streams until its head has come, after which only a `cancel:` stops it. A call both
+// ways is covered until the head of its reply, writing and all.
+pub fn connect(
+  base: string,
+  timeout: Duration = Duration.seconds(30),
+  connectTimeout: Duration = Duration.seconds(10),
+  tls: fetch.Trust? = None,
+  maxMessage: int = 4194304,
+): Connection {
+  // The body's own limit is lifted, as the messages in it are each held to `maxMessage` here and a stream of them can go on for ever.
+  let client = if base.startsWith("http://") {
+    fetch.client(timeout: timeout, connectTimeout: connectTimeout, tls: tls, plain: fetch.http2(), maxBody: 9223372036854775807)
+  } else {
+    fetch.client(timeout: timeout, connectTimeout: connectTimeout, tls: tls, maxBody: 9223372036854775807)
+  }
+  return Connection { client, base, maxMessage }
+}
+
+fn url(conn: Connection, path: string): string {
+  return if conn.base.endsWith("/") { "${conn.base.slice(0, to: conn.base.length - 1)}${path}" } else { "${conn.base}${path}" }
+}
+
+// The headers a call sends: gRPC's content-type, trailers asked for by name, the time left on the call's `Cancel` as `grpc-timeout`
+// when it has a deadline, and the metadata, its names in lower case.
+fn asking(metadata: Metadata, left: Duration?): fetch.Headers {
+  var head: fetch.Headers = [("content-type", "application/grpc"), ("te", "trailers")]
+  if let time = left { head = head.add(("grpc-timeout", timeoutOf(time))) }
+  for (name, value) in metadata { head = head.add((name.lower(ascii: true), value)) }
+  return head
+}
+
+// Time left as gRPC's `grpc-timeout`: at most eight digits, in the finest unit they fit, rounded up so the server never gives up first.
+fn timeoutOf(left: Duration): string {
+  let nanos = left.totalNanos()
+  if nanos <= 0 { return "0n" }
+  for (size, unit) in [(1, "n"), (1000, "u"), (1000000, "m"), (1000000000, "S"), (60000000000, "M")] {
+    let count = (nanos + size - 1) / size
+    if count <= 99999999 { return "${count}${unit}" }
+  }
+  let hours = (nanos + 3599999999999) / 3600000000000
+  return "${if hours > 99999999 { 99999999 } else { hours }}H"
+}
+
+// One message as it goes on the wire: a byte saying it isn't compressed, four saying how long it is, then the message.
+fn framed(message: Bytes): Bytes {
+  let w = binary.writer()
+  w.u8(0)
+  w.u32be(message.length)
+  w.bytes(message)
+  return w.finish()
+}
+
+fn valueOf(metadata: Metadata, name: string): string? {
+  for (key, value) in metadata {
+    if key.lower(ascii: true) == name { return Some(value) }
+  }
+  return None
+}
+
+fn speaksGrpc(kind: string?): bool {
+  let whole = kind ?? ""
+  let media = if let (before, _) = whole.splitOnce(";") { before } else { whole }
+  let trimmed = media.trim(ascii: true).lower(ascii: true)
+  return trimmed == "application/grpc" || trimmed.startsWith("application/grpc+")
+}
+
+// gRPC's own mapping of an HTTP status to a code, for a reply that says nothing about itself.
+fn forHttp(status: int): Status {
+  return match status {
+    400 => .Internal
+    401 => .Unauthenticated
+    403 => .PermissionDenied
+    404 => .Unimplemented
+    429 | 502 | 503 | 504 => .Unavailable
+    _ => .Unknown
+  }
+}
+
+fn hexDigit(b: int): int? { // the value of a hex digit's byte
+  return match b {
+    48..=57 => Some(b - 48)
+    65..=70 => Some(b - 55)
+    97..=102 => Some(b - 87)
+    _ => None
+  }
+}
+
+// `grpc-message` with its percent-escapes undone, a byte at a time, as a server's message can be anything.
+fn unpercented(text: string): string {
+  if !text.contains("%") { return text }
+  let raw = text.toBytes()
+  let out = MutBytes.empty()
+  var at = 0
+  while at < raw.length {
+    if raw.at(at) == '%' && at + 2 < raw.length, let high = hexDigit(raw.at(at + 1)), let low = hexDigit(raw.at(at + 2)) {
+      out.push(high * 16 + low)
+      at += 3
+    } else {
+      out.push(raw.at(at))
+      at += 1
+    }
+  }
+  return out.freeze().toTextLossy()
+}
+
+// A call that couldn't be made or went wrong underneath, with what failed kept as the cause: gRPC says that's unavailable, unless it was
+// the connection's `timeout`, which is a deadline, or a request that couldn't be sent as it was, which is this end's fault.
+fn transport(failure: fetch.Failure): Failed {
+  let status: Status = match failure {
+    _: fetch.TimedOut => .DeadlineExceeded
+    _: fetch.BadRequest => .Internal
+    _ => .Unavailable
+  }
+  return Failed { status, message: "${failure}", cause: Some(failure) }
+}
+
+fn stoppedBy(timedOut: bool): Failed {
+  return if timedOut {
+    Failed { status: .DeadlineExceeded, message: "the call's deadline passed" }
+  } else {
+    Failed { status: .Cancelled, message: "the call was cancelled" }
+  }
+}
+
+// What a `grpc-status` says, from the metadata that had it: nothing for OK, or the failure.
+fn statusIn(raw: string, said: Metadata, head: Metadata, trailers: Metadata): Failed? {
+  let number = raw.trim(ascii: true).toInt() else {
+    return Some(Failed { status: .Unknown, message: "its grpc-status was `${raw}`, which isn't a number", headers: head, trailers })
+  }
+  if number == 0 { return None }
+  return Some(Failed { status: Status.fromCode(number), message: unpercented(valueOf(said, "grpc-message") ?? ""), headers: head, trailers })
+}
+
+// How a call that ended went: the trailers' `grpc-status`, or the head's for a reply that is only trailers, or else the HTTP status.
+fn endedWith(head: Metadata, trailers: Metadata, http: int): Failed? {
+  if let raw = valueOf(trailers, "grpc-status") { return statusIn(raw, trailers, head, trailers) }
+  if let raw = valueOf(head, "grpc-status") { return statusIn(raw, head, head, trailers) }
+  if http < 200 || http > 299 {
+    return Some(Failed { status: forHttp(http), message: "the server answered ${http}, which gRPC takes as ${forHttp(http)}", headers: head, trailers })
+  }
+  return Some(Failed { status: .Internal, message: "the call ended without a grpc-status", headers: head, trailers })
+}
+
+// A call whose reply streams, as far as its head: an HTTP status that isn't 2xx, a content-type that isn't gRPC, or a status in the head
+// ends it there.
+fn opened(conn: Connection, path: string, body: fetch.Body, metadata: Metadata, ask: Cancel): Result<fetch.Streaming, Failed> {
+  let call = match conn.client.stream("POST", url(conn, path), body: body, headers: asking(metadata, ask.__due())) {
+    Ok(call) => call
+    Err(failure) => return Err(transport(failure))
+  }
+  return headed(call)
+}
+
+fn headed(call: fetch.Streaming): Result<fetch.Streaming, Failed> {
+  let head = call.headers()
+  if call.status < 200 || call.status > 299 { return Err(endedWith(head, [], call.status) ?? Failed { status: .Unknown, message: "" }) }
+  // A head that is only trailers ends the call there, and one that says OK is a stream of no replies, as a server sends one.
+  if let raw = valueOf(head, "grpc-status"), let failed = statusIn(raw, head, head, []) { return Err(failed) }
+  if !speaksGrpc(call.header("content-type")) {
+    return Err(Failed { status: .Internal, message: "the server answered with content-type `${call.header("content-type") ?? "none"}`, which isn't gRPC", headers: head })
+  }
+  return Ok(call)
+}
+
+// The replies of a call, to read one at a time: `while let reply = try replies.next() { ... }`. `headers` is what the head of the reply
+// carried, and `trailers` what the call ended with, once `next` has returned `None` or an `Err`. Dropping it before the end resets the call.
+// `E` is what the function writing a call both ways can fail with, which `next` returns unchanged, and it's `Failed` for the rest.
+pub mutable opaque type Replies<T, E = Failed> = {
+  var call: fetch.Streaming,
+  read: fn(Bytes): Result<T, BadMessage>,
+  cancel: Cancel,
+  maxMessage: int,
+  var held: Bytes, // what's arrived and isn't a message yet, joined, from `at`
+  var at: int, // where in `held` the next message starts, so taking one copies only it
+  pieces: MutList<Bytes>, // what's arrived since, joined only once there's enough of it for what's needed next
+  var arrived: int, // the length of `pieces`
+  // For a call both ways, what waits for the head of the reply and looks at it, which its first `next` does, and what the function writing it failed with.
+  // Only a call both ways makes these, so a program without one has none of it.
+  var answer: Option<mutable fn(): Result<fetch.Streaming, Failed>>,
+  stopped: Option<fn(): E?>,
+}
+
+fn replies<T>(call: fetch.Streaming, read: fn(Bytes): Result<T, BadMessage>, cancel: Cancel, maxMessage: int): Replies<T> {
+  return Replies { call, read, cancel, maxMessage, held: Bytes(""), at: 0, pieces: MutList.empty(), arrived: 0, answer: None, stopped: None }
+}
+
+// What the head of the reply carried. For a call both ways, that's once `next` has been called, as the head can wait for the first message.
+pub fn Replies.headers(self): Metadata { return self.call.headers() }
+
+pub fn Replies.trailers(self): Metadata { return self.call.trailers() } // what the call ended with
+
+fn Replies.failed(self, status: Status, message: string): Failed {
+  return Failed { status, message, headers: self.headers(), trailers: self.trailers() }
+}
+
+// How the call failed: as the function writing it did, if it did, as that stopped the call.
+fn Replies.ended(self, failed: Failed): E | Failed {
+  if let stopped = self.stopped, let why = stopped() { return why }
+  return failed
+}
+
+// The next message, or `None` once the call has ended with an OK status. An end with another status, a message that can't be decoded,
+// and the call's `Cancel` stopping it are the `Err` this returns, and for a call both ways, the function writing it failing.
+pub fn Replies.next(self): Result<T?, E | Failed> {
+  if self.cancel.cancelled() { return Err(self.ended((stoppedBy(self.cancel.timedOut())) with { headers: self.headers() })) }
+  if let answer = self.answer {
+    self.call = match self.cancel.run(answer) {
+      Ok(answered) => answered
+      Err(Cancelled { timedOut }) => return Err(self.ended(stoppedBy(timedOut)))
+      Err(failed: Failed) => return Err(self.ended(failed))
+    }
+    self.answer = None
+  }
+  while true {
+    var need = 5
+    let at = self.at
+    let left = self.held.length - at
+    if left >= 5 {
+      if self.held.at(at) != 0 { return Err(self.failed(.Internal, "the reply is compressed, which this client didn't ask for")) }
+      let size = (self.held.at(at + 1) << 24) + (self.held.at(at + 2) << 16) + (self.held.at(at + 3) << 8) + self.held.at(at + 4)
+      if size > self.maxMessage {
+        return Err(self.failed(.ResourceExhausted, "the reply's message is ${size} bytes, more than ${self.maxMessage}, which is the connection's `maxMessage`"))
+      }
+      need = 5 + size
+      if left >= need {
+        let message = self.held.slice(at + 5, to: at + need)
+        self.at = at + need
+        return match self.read(message) {
+          Ok(value) => Ok(Some(value))
+          Err(wrong) => Err(self.failed(.Internal, "the reply couldn't be read: ${wrong.why}"))
+        }
+      }
+    }
+    if left + self.arrived >= need {
+      let all = MutList.empty<Bytes>()
+      all.push(if at == 0 { self.held } else { self.held.slice(at) })
+      for piece in self.pieces.freeze() { all.push(piece) }
+      self.held = Bytes.join(all.freeze())
+      self.at = 0
+      self.pieces.clear()
+      self.arrived = 0
+      continue
+    }
+    let call = self.call
+    let read = () => match call.next() {
+      Ok(piece) => Ok(piece)
+      Err(failure) => Err(transport(failure))
+    }
+    let piece = match self.cancel.run(read) {
+      Ok(Some(piece)) => piece
+      Ok(None) => {
+        if left + self.arrived > 0 { return Err(self.failed(.Internal, "the reply ended part way through a message")) }
+        if let failed = endedWith(self.headers(), self.trailers(), self.call.status) { return Err(failed) }
+        return Ok(None)
+      }
+      Err(Cancelled { timedOut }) => return Err(self.ended((stoppedBy(timedOut)) with { headers: self.headers() }))
+      Err(failed: Failed) => return Err(self.ended(failed with { headers: self.headers() }))
+    }
+    self.pieces.push(piece)
+    self.arrived += piece.length
+  }
+}
+
+// The one message a call that doesn't stream its answer ends with: one, and then an end that went well.
+fn single<T>(replies: Replies<T>): Result<T, Failed> {
+  let answer = (try replies.next()) else { return Err(replies.failed(.Unimplemented, "the call went well and sent no reply, where it should send one")) }
+  if (try replies.next()) is Some(_) { return Err(replies.failed(.Unimplemented, "the call sent more than one reply, where it should send one")) }
+  return Ok(answer)
+}
+
+// A unary call: one request and its one reply, and what came with it in `received`, if that's passed.
+pub fn unary<T>(conn: Connection, path: string, request: Bytes, read: fn(Bytes): Result<T, BadMessage>, metadata: Metadata = [], cancel: Cancel? = None, received: Received? = None): Result<T, Failed> {
+  let ask = cancel ?? Cancel.new()
+  let call = match ask.run(() => opened(conn, path, framed(request), metadata, ask)) {
+    Ok(call) => call
+    Err(Cancelled { timedOut }) => return Err(stoppedBy(timedOut))
+    Err(failed: Failed) => return Err(failed)
+  }
+  return answered(replies(call, read, ask, conn.maxMessage), received)
+}
+
+// A call whose reply streams.
+pub fn streamed<T>(conn: Connection, path: string, request: Bytes, read: fn(Bytes): Result<T, BadMessage>, metadata: Metadata = [], cancel: Cancel? = None): Result<Replies<T>, Failed> {
+  let ask = cancel ?? Cancel.new()
+  let call = match ask.run(() => opened(conn, path, framed(request), metadata, ask)) {
+    Ok(call) => call
+    Err(Cancelled { timedOut }) => return Err(stoppedBy(timedOut))
+    Err(failed: Failed) => return Err(failed)
+  }
+  call.__unlimit()
+  return Ok(replies(call, read, ask, conn.maxMessage))
+}
+
+// Where a call writes its messages, one `send` at a time: a client's request that streams, or a server's replies that do. A `send`
+// returns once the message has gone. If the call has failed or been stopped, what's writing is ended at its next `send`.
+pub mutable opaque type Writer<T> = { put: mutable fn(Bytes), encode: fn(T): Bytes }
+
+pub fn Writer.send(self, message: T) { self.put(framed(self.encode(message))) } // the next message
+
+// The request of a call that streams: the caller's function, writing, with its own error kept to give back as it is.
+fn sending<Req, E>(encode: fn(Req): Bytes, write: fn(Writer<Req>): Result<void, E>, stopped: Atom<E?>): fetch.Streamed {
+  return fetch.fromPieces(out => match write(Writer { put: piece => out.send(piece), encode }) {
+    Ok(_) => Ok()
+    Err(why) => {
+      stopped.set(Some(why))
+      return Err("the function writing the request failed")
+    }
+  })
+}
+
+// A call whose request streams: the call as far as the head of its reply, or the error the writing stopped with.
+fn written<Req, E>(conn: Connection, path: string, encode: fn(Req): Bytes, write: fn(Writer<Req>): Result<void, E>, metadata: Metadata, ask: Cancel): Result<fetch.Streaming, E | Failed> {
+  let stopped = Atom.new<E?>(None)
+  let call = ask.run(() => opened(conn, path, sending(encode, write, stopped), metadata, ask))
+  if let why = stopped.get() { return Err(why) }
+  return match call {
+    Ok(call) => Ok(call)
+    Err(Cancelled { timedOut }) => Err(stoppedBy(timedOut))
+    Err(failed: Failed) => Err(failed)
+  }
+}
+
+// A call whose request streams and that has one reply, and what came with it in `received`, if that's passed.
+pub fn collected<Req, Rep, E>(conn: Connection, path: string, encode: fn(Req): Bytes, read: fn(Bytes): Result<Rep, BadMessage>, write: fn(Writer<Req>): Result<void, E>, metadata: Metadata = [], cancel: Cancel? = None, received: Received? = None): Result<Rep, E | Failed> {
+  let ask = cancel ?? Cancel.new()
+  let call = try written(conn, path, encode, write, metadata, ask)
+  return match answered(replies(call, read, ask, conn.maxMessage), received) {
+    Ok(answer) => Ok(answer)
+    Err(failed) => Err(failed)
+  }
+}
+
+// A call whose request and reply both stream. Over HTTP/2, `write` runs on a task of its own from when the call starts, and this returns
+// then, without waiting for the head of the reply, as a server can wait for the first message before it responds. So the replies
+// are read as the messages are written, and a `send` can wait for the reply to the last. `write` is stopped at its next wait when the call
+// ends, or its `Cancel` stops it, or the last reference to the `Replies` is dropped. Over HTTP/1.1, `write` writes every message before this returns.
+pub fn duplex<Req, Rep, E>(conn: Connection, path: string, encode: fn(Req): Bytes, read: fn(Bytes): Result<Rep, BadMessage>, write: fn(Writer<Req>): Result<void, E>, metadata: Metadata = [], cancel: Cancel? = None): Result<Replies<Rep, E>, Failed> {
+  let ask = cancel ?? Cancel.new()
+  let stopped = Atom.new<E?>(None)
+  let body = alongside(encode, write, stopped, ask)
+  let begun = ask.run(() => match conn.client.__streamLater("POST", url(conn, path), body, headers: asking(metadata, ask.__due())) {
+    Ok(call) => Ok(call)
+    Err(failure) => Err(transport(failure))
+  })
+  let call = match begun {
+    Ok(call) => call
+    Err(Cancelled { timedOut }) => return Err(stoppedBy(timedOut))
+    Err(failed: Failed) => return Err(failed)
+  }
+  let answer: mutable fn(): Result<fetch.Streaming, Failed> = () => match call.__answered() {
+    Ok(answered) => headed(answered)
+    Err(failure) => Err(transport(failure))
+  }
+  return Ok(Replies { call, read, cancel: ask, maxMessage: conn.maxMessage, held: Bytes(""), at: 0, pieces: MutList.empty(), arrived: 0, answer: Some(answer), stopped: Some(() => stopped.get()) })
+}
+
+// The request of a call both ways: the caller's function under the call's `Cancel`, as it runs on a task of its own, with its own error
+// kept for `Replies.next` to give back as it is.
+fn alongside<Req, E>(encode: fn(Req): Bytes, write: fn(Writer<Req>): Result<void, E>, stopped: Atom<E?>, ask: Cancel): fetch.Streamed {
+  return fetch.fromPieces(out => match ask.run(() => Ok(write(Writer { put: piece => out.send(piece), encode }))) {
+    Ok(Ok(_)) => Ok()
+    Ok(Err(why)) => {
+      stopped.set(Some(why))
+      return Err("the function writing the request failed")
+    }
+    Err(_) => Err("the call was stopped")
+  })
+}
+
+// What a handler of `grpc.service` is passed beside its messages. `metadata` is what the caller sent, its names in lower case and
+// without gRPC's own, and `cancel` is the caller's deadline from `grpc-timeout`, to pass on as `cancel: call.cancel` to a call this one
+// makes, so it gets what time is left. The handler is stopped at its next wait when that runs out or the caller goes, as `Cancel.run`
+// stops work. `header` and `trailer` add metadata to the reply.
+pub opaque type Call = {
+  pub metadata: Metadata,
+  pub cancel: Cancel,
+  headers: Atom<Metadata>,
+  trailers: Atom<Metadata>,
+  headed: Atom<bool>,
+  maxMessage: int,
+}
+
+// A call for a server's transport to pass to a method: what `grpc-timeout` said, or no deadline.
+pub fn __call(metadata: Metadata, left: Duration?, maxMessage: int): Call {
+  let cancel = if let time = left { Cancel.after(time) } else { Cancel.new() }
+  return Call { metadata, cancel, headers: Atom.new([]), trailers: Atom.new([]), headed: Atom.new(false), maxMessage }
+}
+
+pub fn Call.value(self, name: string): string? { return valueOf(self.metadata, name.lower(ascii: true)) } // the first value sent by that name
+
+pub fn Call.left(self): Duration? { return self.cancel.__due() } // how long the caller's deadline has left, or `None` if it set none
+
+// metadata for the head of the reply. It goes with the first message, so after that it panics.
+pub fn Call.header(self, name: string, value: string) {
+  if self.headed.get() { panic("the reply's head went with its first message, so `${name}` can't be added to it now: send it as a trailer") }
+  let line = metadataLine(name, value)
+  self.headers.update(all => all.add(line))
+}
+
+pub fn Call.trailer(self, name: string, value: string) { // metadata for the end of the reply, sent with its status
+  let line = metadataLine(name, value)
+  self.trailers.update(all => all.add(line))
+}
+
+// A name is lower case letters, digits, `-`, `_` and `.`, and not one of gRPC's own `grpc-` names; a value is printable ASCII.
+fn metadataLine(name: string, value: string): (string, string) {
+  let lower = name.lower(ascii: true)
+  let named = !lower.isEmpty() && bytesAll(lower, b => b == '-' || b == '_' || b == '.' || (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z'))
+  if !named || lower.startsWith("grpc-") { panic("`${name}` can't be a metadata name: it takes letters, digits, `-`, `_` and `.`, and `grpc-` names are gRPC's own") }
+  if !bytesAll(value, b => b >= 32 && b < 127) { panic("metadata's value can only be printable ASCII: a `-bin` name's is base64") }
+  return (lower, value)
+}
+
+// The head's metadata, once: the first message is going.
+pub fn Call.__heading(self): Metadata {
+  self.headed.set(true)
+  return self.headers.get()
+}
+
+// What ends the reply: its status and message, then the trailers' metadata. When nothing has been sent yet, it all goes in the head instead.
+pub fn Call.__ending(self, failed: Failed?): Metadata {
+  let status: Metadata = if let f = failed {
+    let said = percented(f.message)
+    if said.isEmpty() { [("grpc-status", "${f.status.code()}")] } else { [("grpc-status", "${f.status.code()}"), ("grpc-message", said)] }
+  } else {
+    [("grpc-status", "0")]
+  }
+  let own = if self.headed.get() { self.trailers.get() } else { self.headers.get().concat(self.trailers.get()) }
+  return status.concat(own)
+}
+
+pub fn __percented(text: string): string { return percented(text) } // for a server's transport to say a status's message with
+
+// The end of a gRPC-Web reply, which has no trailers of HTTP's own: the status and trailers' metadata as header lines, in one more message
+// marked 0x80.
+pub fn __webTrailers(lines: string): Bytes {
+  let w = binary.writer()
+  w.u8(128)
+  w.u32be(lines.length)
+  w.bytes(Bytes(lines))
+  return w.finish()
+}
+
+// `grpc-message` as it goes on the wire: UTF-8 with `%` and anything that isn't printable ASCII percent-escaped.
+fn percented(text: string): string {
+  if bytesAll(text, b => b >= 32 && b < 127 && b != '%') { return text }
+  let raw = text.toBytes()
+  let hex = "0123456789ABCDEF".toBytes()
+  let out = MutBytes.empty()
+  for at in 0..raw.length {
+    let b = raw.at(at)
+    if b >= 32 && b < 127 && b != '%' {
+      out.push(b)
+    } else {
+      out.push('%'.code())
+      out.push(hex.at(b >> 4))
+      out.push(hex.at(b & 15))
+    }
+  }
+  return out.freeze().toTextLossy()
+}
+
+// The messages of a request that streams, read one at a time on the server: `while let chunk = try requests.next() { ... }`.
+pub mutable opaque type Requests<T> = {
+  take: mutable fn(): Result<Bytes?, Failed>,
+  read: fn(Bytes): Result<T, BadMessage>,
+  maxMessage: int,
+  var held: Bytes,
+  var at: int,
+  pieces: MutList<Bytes>,
+  var arrived: int,
+}
+
+fn requests<T>(take: mutable fn(): Result<Bytes?, Failed>, read: fn(Bytes): Result<T, BadMessage>, maxMessage: int): Requests<T> {
+  return Requests { take, read, maxMessage, held: Bytes(""), at: 0, pieces: MutList.empty(), arrived: 0 }
+}
+
+// How many messages a request that streams has, when its body comes as `pieces`, or why it's wrong, as `Requests` reads it.
+test pub fn messagesIn(pieces: List<Bytes>): Result<int, Failed> {
+  let next = MutList.empty<int>()
+  next.push(0)
+  let take: mutable fn(): Result<Bytes?, Failed> = () => {
+    let i = next[0]
+    if i >= pieces.length { return Ok(None) }
+    next.set(0, i + 1)
+    return Ok(Some(pieces[i]))
+  }
+  let read: fn(Bytes): Result<int, BadMessage> = message => Ok(message.length)
+  let r = requests(take, read, 4194304)
+  var count = 0
+  while let _ = try r.next() { count += 1 }
+  return Ok(count)
+}
+
+// The next message, or `None` once the caller has ended its request. A message over the server's `maxMessage`, one that can't be decoded and
+// a request cut short are the `Err`, with the status the call then ends with if the handler returns it with `try`.
+pub fn Requests.next(self): Result<T?, Failed> {
+  while true {
+    var need = 5
+    let at = self.at
+    let left = self.held.length - at
+    if left >= 5 {
+      let flag = self.held.at(at)
+      if flag == 1 { return Err(Failed { status: .Internal, message: "a request's message is compressed, which this server doesn't take" }) }
+      if flag != 0 { return Err(Failed { status: .Internal, message: "a request's message starts with a flag gRPC hasn't got: only 0, or 1 for one that's compressed" }) }
+      let size = (self.held.at(at + 1) << 24) + (self.held.at(at + 2) << 16) + (self.held.at(at + 3) << 8) + self.held.at(at + 4)
+      if size > self.maxMessage { return Err(__oversized(size, self.maxMessage)) }
+      need = 5 + size
+      if left >= need {
+        let message = self.held.slice(at + 5, to: at + need)
+        self.at = at + need
+        return match self.read(message) {
+          Ok(value) => Ok(Some(value))
+          Err(wrong) => Err(Failed { status: .Internal, message: "a request's message couldn't be read: ${wrong.why}" })
+        }
+      }
+    }
+    if left + self.arrived >= need {
+      let all = MutList.empty<Bytes>()
+      all.push(if at == 0 { self.held } else { self.held.slice(at) })
+      for piece in self.pieces.freeze() { all.push(piece) }
+      self.held = Bytes.join(all.freeze())
+      self.at = 0
+      self.pieces.clear()
+      self.arrived = 0
+      continue
+    }
+    let piece = (try self.take()) else {
+      if left + self.arrived > 0 { return Err(Failed { status: .Internal, message: "the request ended part way through a message" }) }
+      return Ok(None)
+    }
+    self.pieces.push(piece)
+    self.arrived += piece.length
+  }
+}
+
+// A request's message over the server's `maxMessage`, as its prefix says, for a server's transport to reject before the rest of it comes.
+pub fn __oversized(size: int, maxMessage: int): Failed {
+  return Failed { status: .ResourceExhausted, message: "a request's message is ${size} bytes, more than ${maxMessage}, which is the server's `maxMessage`" }
+}
+
+// The one message a request that doesn't stream has: one, and then its end.
+fn only<T>(requests: Requests<T>): Result<T, Failed> {
+  let first = (try requests.next()) else { return Err(Failed { status: .Internal, message: "the request had no message, where it should have one" }) }
+  if (try requests.next()) is Some(_) { return Err(Failed { status: .Internal, message: "the request had more than one message, where it should have one" }) }
+  return Ok(first)
+}
+
+// A service as `http.App.grpc` mounts it, created by the code `grpc.service` generates: its whole name, as `billing.BillingService`, and
+// a method for each rpc.
+pub type Service = { name: string, methods: List<Method> }
+
+// One rpc of a service, by its name in the `.proto`, as one of `serveUnary`, `serveStreamed`, `serveCollected` and `serveDuplex` makes it.
+pub opaque type Method = { pub name: string, run: fn(Call, mutable fn(): Result<Bytes?, Failed>, fn(Bytes)): Failed? }
+
+// What an error says on standard error: its own `toString` or `Error` message, or else only its type's name, as it can hold anything.
+// An `E` that's a union says what the member that's there says.
+fn described<E>(why: E): string {
+  return match why {
+    plain: Error => plain.message()
+    _ => ownText(why)
+  }
+}
+
+// Its own `toString`, or what the member of a union that's there says, or its name. A template, so apart from `described`, which asks
+// what a value is.
+fn ownText<E>(why: E): string {
+  return match type E {
+    has toString => why.toString()
+    union => {
+      var said = __typeName(why)
+      inline for v in variantsOf<E>() {
+        if let held = v.of(why) { said = memberText(held, said) }
+      }
+      said
+    }
+    _ => __typeName(why)
+  }
+}
+
+// A member's own `toString`, or what it says if it's a union itself, or else `name`, which is the member's for a union of types and the
+// union's for one of its variants.
+fn memberText<M>(held: M, name: string): string {
+  return match type M {
+    has toString => held.toString()
+    union => ownText(held)
+    _ => name
+  }
+}
+
+// An error a handler gave back, as the status the call ends with: a `Failed` says its own, a `Cancelled` is the deadline or the caller,
+// and anything else is `Unknown`, with nothing said to the caller and what it was on standard error, as an unmapped error on a typed
+// route is a 500.
+fn endingFor<E>(why: E, method: string): Failed {
+  return match why {
+    f: Failed => Failed { status: f.status, message: f.message }
+    c: Cancelled => stoppedBy(c.timedOut)
+    _ => {
+      let what = described(why)
+      stderr.print("a gRPC call to ${method} failed, and it ended Unknown because this isn't a `grpc.Failed`: ${what}")
+      Failed { status: .Unknown, message: "" }
+    }
+  }
+}
+
+// How a method ends: `None` for OK, or the status of the handler's error, `Internal` after a panic, `Cancelled`, or `DeadlineExceeded`.
+pub fn Method.__serve(self, call: Call, take: mutable fn(): Result<Bytes?, Failed>, put: fn(Bytes)): Failed? {
+  let run = self.run
+  let ended = match catchPanic(() => call.cancel.run(() => Ok(run(call, take, put)))) {
+    Ok(Ok(failed)) => failed
+    Ok(Err(Cancelled { timedOut })) => Some(stoppedBy(timedOut))
+    Err(_) => Some(Failed { status: .Internal, message: "the handler panicked" })
+  }
+  return if call.cancel.timedOut() { Some(stoppedBy(true)) } else { ended }
+}
+
+// What each method is created with, in the code `grpc.service` generates: the rpc's name, how its request is decoded and its reply
+// encoded, and the handler. A unary rpc's handler takes the request and returns the reply.
+pub fn serveUnary<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMessage>, write: fn(Rep): Bytes, handle: fn(Req, Call): Result<Rep, E>): Method {
+  return Method { name, run: (call, take, put) => {
+    let request = match only(requests(take, read, call.maxMessage)) {
+      Ok(request) => request
+      Err(failed) => return Some(failed)
+    }
+    return match handle(request, call) {
+      Ok(reply) => {
+        put(framed(write(reply)))
+        None
+      }
+      Err(why) => Some(endingFor(why, name))
+    }
+  } }
+}
+
+// An rpc whose reply streams: the handler takes the request and sends each reply to a `Writer`.
+pub fn serveStreamed<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMessage>, write: fn(Rep): Bytes, handle: fn(Req, Writer<Rep>, Call): Result<void, E>): Method {
+  return Method { name, run: (call, take, put) => {
+    let request = match only(requests(take, read, call.maxMessage)) {
+      Ok(request) => request
+      Err(failed) => return Some(failed)
+    }
+    return match handle(request, Writer { put, encode: write }, call) {
+      Ok(_) => None
+      Err(why) => Some(endingFor(why, name))
+    }
+  } }
+}
+
+// An rpc whose request streams: the handler reads each message from a `Requests` and returns the one reply.
+pub fn serveCollected<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMessage>, write: fn(Rep): Bytes, handle: fn(Requests<Req>, Call): Result<Rep, E>): Method {
+  return Method { name, run: (call, take, put) => match handle(requests(take, read, call.maxMessage), call) {
+    Ok(reply) => {
+      put(framed(write(reply)))
+      None
+    }
+    Err(why) => Some(endingFor(why, name))
+  } }
+}
+
+// An rpc that streams both ways: the handler reads from a `Requests` and sends to a `Writer`, in any order, both at once over HTTP/2.
+pub fn serveDuplex<Req, Rep, E>(name: string, read: fn(Bytes): Result<Req, BadMessage>, write: fn(Rep): Bytes, handle: fn(Requests<Req>, Writer<Rep>, Call): Result<void, E>): Method {
+  return Method { name, run: (call, take, put) => match handle(requests(take, read, call.maxMessage), Writer { put, encode: write }, call) {
+    Ok(_) => None
+    Err(why) => Some(endingFor(why, name))
+  } }
+}
+
+// What `health` runs: a check that `http.check` creates, as `http.check("db", () => pool.check())`, in a program that imports `http` too,
+// which is where a service is mounted. It's run as an `http` health route runs it, with its timeout, and a panic in it counts as failing.
+pub interface HealthCheck {
+  fn __outcome(self): (string, string?) // its name, and why it failed or `None`
+}
+
+// A check's outcome. `http.Check` can't say it's a `HealthCheck`, as `http` doesn't import this package and this one can't import `http`,
+// so a check is asked whether it has the method instead.
+fn outcomeOf<C>(check: C): (string, string?) {
+  return match type C {
+    has __outcome => check.__outcome()
+  }
+}
+
+// The statuses of `grpc.health.v1`, by their numbers there.
+let SERVING = 1
+let NOT_SERVING = 2
+let SERVICE_UNKNOWN = 3
+
+// The gRPC health service, `grpc.health.v1.Health`, which load balancers and Kubernetes' gRPC probes call, for `http.App.grpc` to
+// mount beside the program's own services:
+//
+//   app.grpc(grpc.health(checks: [http.check("db", () => pool.check())]))
+//
+// A caller queries a service by name, and `""` is the whole server, whose status `checks` determine: SERVING while each of them passes,
+// and NOT_SERVING while one fails, times out or panics, and once the program has been asked to stop, so no more calls come its way. With no
+// checks it's SERVING whatever else is going on, as a liveness route is. `services` gives other names checks of their own, as
+// `[("billing.BillingService", [...])]`, or none, as `[("live", [])]` for a probe of liveness beside one of readiness. A name that's in neither
+// is `NotFound` to `Check`, and SERVICE_UNKNOWN to `Watch`. Nothing is registered by itself: a service is only known here if it's named.
+//
+// `Check` runs the checks each time it's called, at once, each in a task of its own, and `List` does for every name. `Watch` sends the
+// status at once and again whenever it changes, which it finds by running the checks every `every`. A check that starts or stops failing is
+// reported on standard error once.
+pub fn health<C = HealthCheck>(checks: List<C> = [], services: List<(string, List<C>)> = [], every: Duration = Duration.seconds(5)): Service {
+  // A list rather than a map, as there are a few at most, and a program that has no map pays nothing for one.
+  let all = [("", checks)].concat(services.filter(named => named[0] != ""))
+  let failing: Atom<List<string>> = Atom.new([])
+  let statusOf = (service: string) => if let named = all.find(named => named[0] == service) { healthOf(service, named[1], failing) } else { SERVICE_UNKNOWN }
+  // Each takes and gives bytes, read and written here, so the methods share their code with each other and with reflection's.
+  let check = serveUnary<Bytes, Bytes, Failed>("Check", unread, unwritten, (request, call) => {
+    let service = try healthAsked(request)
+    let status = statusOf(service)
+    if status == SERVICE_UNKNOWN { return Err(Failed { status: .NotFound, message: "the health service knows of no service `${service}`" }) }
+    return Ok(healthSaid(status))
+  })
+  let list = serveUnary<Bytes, Bytes, Failed>("List", unread, unwritten, (_, call) => {
+    return Ok(healthListed(all.map(named => (named[0], statusOf(named[0])))))
+  })
+  let watch = serveStreamed<Bytes, Bytes, Failed>("Watch", unread, unwritten, (request, out, call) => {
+    let service = try healthAsked(request)
+    var last = 0
+    while true {
+      let status = statusOf(service)
+      if status != last { out.send(healthSaid(status)) }
+      last = status
+      sleep(every)
+    }
+    return Ok()
+  })
+  return Service { name: "grpc.health.v1.Health", methods: [check, list, watch] }
+}
+
+// A `grpc.health.v1.HealthListResponse`: each service named and its status, as entries of the map in field 1.
+fn healthListed(statuses: List<(string, int)>): Bytes {
+  let w = binary.writer()
+  for (service, status) in statuses {
+    let entry = binary.writer()
+    putNamed(entry, 1, service)
+    putKeyed(entry, 2, healthSaid(status))
+    putKeyed(w, 1, entry.finish())
+  }
+  return w.finish()
+}
+
+// How a service is, by its checks, with each that starts or stops failing said once.
+fn healthOf<C>(service: string, checks: List<C>, failing: Atom<List<string>>): int {
+  if checks.isEmpty() { return SERVING }
+  if program.stopping() { return NOT_SERVING }
+  let done: Channel<(string, string?)> = Channel.bounded(checks.length)
+  scope s {
+    for check in checks { s.spawn(() => done.send(outcomeOf(check))) }
+  }
+  var healthy = true
+  for _ in checks {
+    let (name, why) = done.recv() ?? ("", Some("it gave no answer"))
+    let key = "${service}\u{0}${name}"
+    let was = failing.modify(all => (if why == None { all.filter(k => k != key) } else if all.contains(key) { all } else { all.add(key) }, all.contains(key)))
+    if let reason = why {
+      healthy = false
+      if !was { stderr.print("grpc: the health check `${name}` of `${service}` is failing: ${reason}") }
+    } else if was {
+      stderr.print("grpc: the health check `${name}` of `${service}` is passing again")
+    }
+  }
+  return if healthy { SERVING } else { NOT_SERVING }
+}
+
+// A message as its bytes, for a service that reads and writes its own.
+fn unread(bytes: Bytes): Result<Bytes, BadMessage> { return Ok(bytes) }
+
+fn unwritten(bytes: Bytes): Bytes { return bytes }
+
+// A `grpc.health.v1.HealthCheckRequest`: the name of the service asked about, field 1.
+fn healthAsked(bytes: Bytes): Result<string, Failed> {
+  let f = fields(bytes)
+  var service = ""
+  while !f.done() {
+    let (number, wire) = try understood(f.key())
+    if number == 1 && wire == 2 { service = try understood(f.text()) } else { try understood(f.skip(wire)) }
+  }
+  return Ok(service)
+}
+
+// A `grpc.health.v1.HealthCheckResponse`: the status, field 1.
+fn healthSaid(status: int): Bytes {
+  let w = binary.writer()
+  w.uvarint(8)
+  w.uvarint(status)
+  return w.finish()
+}
+
+// One `.proto` file as `reflection` serves it: its name as the files that import it write it, the files it imports, the whole name of each
+// message, enum, service and method in it, and its `FileDescriptorProto`, protobuf's own description of a file, in base64, which
+// `grpc.service` generates at compile time.
+pub type FileDescriptor = { name: string, imports: List<string>, symbols: List<string>, base64: string }
+
+// What `reflection` serves of one package: the services it has, by their whole names, and the files they're described in. A package that
+// `grpc.service` generated returns its own from `descriptors()`, and `healthDescriptors()` is the health service's.
+pub type Descriptors = { services: List<string>, files: List<FileDescriptor> }
+
+// gRPC's server reflection, `grpc.reflection.v1.ServerReflection`, which `grpcurl`, Postman and other tools query for what a server has and how its
+// messages are encoded, so they can call it with no `.proto` of their own:
+//
+//   app.grpc(billing.serveBillingService(impl)).grpc(grpc.reflection([billing.descriptors()]))
+//
+// It serves the services and files of each package passed to it, and itself; one that isn't passed isn't listed. A package lists every
+// service its files have, mounted or not, so `billing.descriptors() with { services: ["billing.BillingService"] }` lists only that one. It
+// tells anyone who can reach it everything the `.proto` files say, so it's for development and for servers only something trusted can
+// reach. A program that doesn't call it carries none of it, and none of the descriptors either.
+//
+// The files are as protoc would describe them, but for their options: only `packed`, `allow_alias`, `deprecated` and a map entry's are
+// kept, and `extend` blocks are left out, with the import of `descriptor.proto` they need. There are no comments in them.
+pub fn reflection(packages: List<Descriptors>): Service {
+  let files = MutMap.empty<string, FileDescriptor>()
+  let services = MutList.empty<string>()
+  let seen = MutSet.empty<string>()
+  for p in packages.add(reflectionDescriptors()) {
+    for s in p.services {
+      if !seen.has(s) { services.push(s) }
+      seen.add(s)
+    }
+    for f in p.files { files.put(f.name, f) }
+  }
+  let byName = files.freeze()
+  let bySymbol = MutMap.empty<string, string>()
+  for f in byName.values() {
+    for s in f.symbols { bySymbol.put(s, f.name) }
+  }
+  let symbols = bySymbol.freeze()
+  let listed = services.freeze()
+  let info = serveDuplex<Bytes, Bytes, Failed>("ServerReflectionInfo", unread, unwritten, (requests, out, call) => {
+    let sent = MutSet.empty<string>()
+    while let request = try requests.next() { out.send(try reflected(request, byName, symbols, listed, sent)) }
+    return Ok()
+  })
+  return Service { name: "grpc.reflection.v1.ServerReflection", methods: [info] }
+}
+
+// One answer of reflection's, to a `ServerReflectionRequest`'s bytes: the request itself is in it, as field 2, and then what was asked for.
+// Of the files, each goes once a stream, with the files it imports that haven't gone yet after it, as a client needs them to read it.
+fn reflected(request: Bytes, files: Map<string, FileDescriptor>, symbols: Map<string, string>, services: List<string>, sent: MutSet<string>): Result<Bytes, Failed> {
+  let f = fields(request)
+  var host = ""
+  var what = 0
+  var name = ""
+  while !f.done() {
+    let (number, wire) = try understood(f.key())
+    if number == 1 && wire == 2 {
+      host = try understood(f.text())
+    } else if number >= 3 && number <= 7 && number != 5 && wire == 2 {
+      what = number
+      name = try understood(f.text())
+    } else if number == 5 && wire == 2 {
+      what = 5
+      let _ = try understood(f.bytes())
+    } else {
+      try understood(f.skip(wire))
+    }
+  }
+  let w = binary.writer()
+  putNamed(w, 1, host)
+  putKeyed(w, 2, request)
+  match what {
+    3 | 4 => {
+      let fileName = if what == 3 { name } else { symbols.get(name) ?? "" }
+      if let file = files.get(fileName) {
+        let answer = binary.writer()
+        sendFile(answer, file, files, sent, asked: true)
+        putKeyed(w, 4, answer.finish())
+      } else {
+        notFound(w, if what == 3 { "there's no file `${name}` here" } else { "there's no symbol `${name}` here" })
+      }
+    }
+    6 => {
+      if symbols.has(name) {
+        let answer = binary.writer()
+        putNamed(answer, 1, name)
+        putKeyed(w, 5, answer.finish())
+      } else {
+        notFound(w, "there's no message `${name}` here")
+      }
+    }
+    7 => {
+      let answer = binary.writer()
+      for s in services {
+        let one = binary.writer()
+        putNamed(one, 1, s)
+        putKeyed(answer, 1, one.finish())
+      }
+      putKeyed(w, 6, answer.finish())
+    }
+    5 => notFound(w, "proto3 has no extensions, so there's none here")
+    _ => notFound(w, "the request asked for nothing this server knows")
+  }
+  return Ok(w.finish())
+}
+
+fn understood<T>(read: Result<T, BadMessage>): Result<T, Failed> {
+  return match read {
+    Ok(value) => Ok(value)
+    Err(wrong) => Err(Failed { status: .InvalidArgument, message: "the request couldn't be read: ${wrong.why}" })
+  }
+}
+
+// An ErrorResponse, as field 7: NOT_FOUND, and why.
+fn notFound(w: binary.Writer, message: string) {
+  let error = binary.writer()
+  putNumber(error, 1, 5)
+  putNamed(error, 2, message)
+  putKeyed(w, 7, error.finish())
+}
+
+// A file into a FileDescriptorResponse, and what it imports after it, each that hasn't gone on this stream already. The one asked for goes
+// whether it has or not.
+fn sendFile(answer: binary.Writer, file: FileDescriptor, files: Map<string, FileDescriptor>, sent: MutSet<string>, asked: bool) {
+  if sent.has(file.name) && !asked { return }
+  sent.add(file.name)
+  putKeyed(answer, 1, Bytes.fromBase64(file.base64).expect("a `FileDescriptor`'s `base64` is what the mapper wrote"))
+  for name in file.imports {
+    if let imported = files.get(name) { sendFile(answer, imported, files, sent, asked: false) }
+  }
+}
+
+// What `reflection` serves of the health service, `grpc.health.v1.Health`, for a program that mounts `health` too.
+pub fn healthDescriptors(): Descriptors {
+  return Descriptors {
+    services: ["grpc.health.v1.Health"],
+    files: [FileDescriptor {
+      name: "grpc/health/v1/health.proto",
+      imports: [],
+      symbols: [
+        "grpc.health.v1.HealthCheckRequest", "grpc.health.v1.HealthCheckResponse", "grpc.health.v1.HealthCheckResponse.ServingStatus",
+        "grpc.health.v1.HealthListRequest", "grpc.health.v1.HealthListResponse", "grpc.health.v1.HealthListResponse.StatusesEntry",
+        "grpc.health.v1.Health", "grpc.health.v1.Health.Check", "grpc.health.v1.Health.List", "grpc.health.v1.Health.Watch",
+      ],
+      base64: HEALTH_DESCRIPTOR,
+    }],
+  }
+}
+
+// Reflection's own, which it serves beside what it's given.
+fn reflectionDescriptors(): Descriptors {
+  return Descriptors {
+    services: ["grpc.reflection.v1.ServerReflection"],
+    files: [FileDescriptor {
+      name: "grpc/reflection/v1/reflection.proto",
+      imports: [],
+      symbols: [
+        "grpc.reflection.v1.ServerReflectionRequest", "grpc.reflection.v1.ExtensionRequest", "grpc.reflection.v1.ServerReflectionResponse",
+        "grpc.reflection.v1.FileDescriptorResponse", "grpc.reflection.v1.ExtensionNumberResponse", "grpc.reflection.v1.ListServiceResponse",
+        "grpc.reflection.v1.ServiceResponse", "grpc.reflection.v1.ErrorResponse", "grpc.reflection.v1.ServerReflection",
+        "grpc.reflection.v1.ServerReflection.ServerReflectionInfo",
+      ],
+      base64: REFLECTION_DESCRIPTOR,
+    }],
+  }
+}
+
+// What `grpc.service` makes of tests/grpc/cases/health.proto and reflection.proto, which say what gRPC's own do; test.sh checks they're the
+// same, and grpc-go's descriptors of gRPC's own files against them.
+let HEALTH_DESCRIPTOR = "ChtncnBjL2hlYWx0aC92MS9oZWFsdGgucHJvdG8SDmdycGMuaGVhbHRoLnYxIi4KEkhlYWx0aENoZWNrUmVxdWVzdBIYCgdzZXJ2aWNlGAEgASgJUgdzZXJ2aWNlIrEBChNIZWFsdGhDaGVja1Jlc3BvbnNlEkkKBnN0YXR1cxgBIAEoDjIxLmdycGMuaGVhbHRoLnYxLkhlYWx0aENoZWNrUmVzcG9uc2UuU2VydmluZ1N0YXR1c1IGc3RhdHVzIk8KDVNlcnZpbmdTdGF0dXMSCwoHVU5LTk9XThAAEgsKB1NFUlZJTkcQARIPCgtOT1RfU0VSVklORxACEhMKD1NFUlZJQ0VfVU5LTk9XThADIhMKEUhlYWx0aExpc3RSZXF1ZXN0IsQBChJIZWFsdGhMaXN0UmVzcG9uc2USTAoIc3RhdHVzZXMYASADKAsyMC5ncnBjLmhlYWx0aC52MS5IZWFsdGhMaXN0UmVzcG9uc2UuU3RhdHVzZXNFbnRyeVIIc3RhdHVzZXMaYAoNU3RhdHVzZXNFbnRyeRIQCgNrZXkYASABKAlSA2tleRI5CgV2YWx1ZRgCIAEoCzIjLmdycGMuaGVhbHRoLnYxLkhlYWx0aENoZWNrUmVzcG9uc2VSBXZhbHVlOgI4ATL9AQoGSGVhbHRoElAKBUNoZWNrEiIuZ3JwYy5oZWFsdGgudjEuSGVhbHRoQ2hlY2tSZXF1ZXN0GiMuZ3JwYy5oZWFsdGgudjEuSGVhbHRoQ2hlY2tSZXNwb25zZRJNCgRMaXN0EiEuZ3JwYy5oZWFsdGgudjEuSGVhbHRoTGlzdFJlcXVlc3QaIi5ncnBjLmhlYWx0aC52MS5IZWFsdGhMaXN0UmVzcG9uc2USUgoFV2F0Y2gSIi5ncnBjLmhlYWx0aC52MS5IZWFsdGhDaGVja1JlcXVlc3QaIy5ncnBjLmhlYWx0aC52MS5IZWFsdGhDaGVja1Jlc3BvbnNlMAFiBnByb3RvMw=="
+let REFLECTION_DESCRIPTOR = "CiNncnBjL3JlZmxlY3Rpb24vdjEvcmVmbGVjdGlvbi5wcm90bxISZ3JwYy5yZWZsZWN0aW9uLnYxIvMCChdTZXJ2ZXJSZWZsZWN0aW9uUmVxdWVzdBISCgRob3N0GAEgASgJUgRob3N0EioKEGZpbGVfYnlfZmlsZW5hbWUYAyABKAlIAFIOZmlsZUJ5RmlsZW5hbWUSNgoWZmlsZV9jb250YWluaW5nX3N5bWJvbBgEIAEoCUgAUhRmaWxlQ29udGFpbmluZ1N5bWJvbBJiChlmaWxlX2NvbnRhaW5pbmdfZXh0ZW5zaW9uGAUgASgLMiQuZ3JwYy5yZWZsZWN0aW9uLnYxLkV4dGVuc2lvblJlcXVlc3RIAFIXZmlsZUNvbnRhaW5pbmdFeHRlbnNpb24SQgodYWxsX2V4dGVuc2lvbl9udW1iZXJzX29mX3R5cGUYBiABKAlIAFIZYWxsRXh0ZW5zaW9uTnVtYmVyc09mVHlwZRIlCg1saXN0X3NlcnZpY2VzGAcgASgJSABSDGxpc3RTZXJ2aWNlc0IRCg9tZXNzYWdlX3JlcXVlc3QiZgoQRXh0ZW5zaW9uUmVxdWVzdBInCg9jb250YWluaW5nX3R5cGUYASABKAlSDmNvbnRhaW5pbmdUeXBlEikKEGV4dGVuc2lvbl9udW1iZXIYAiABKAVSD2V4dGVuc2lvbk51bWJlciKuBAoYU2VydmVyUmVmbGVjdGlvblJlc3BvbnNlEh0KCnZhbGlkX2hvc3QYASABKAlSCXZhbGlkSG9zdBJWChBvcmlnaW5hbF9yZXF1ZXN0GAIgASgLMisuZ3JwYy5yZWZsZWN0aW9uLnYxLlNlcnZlclJlZmxlY3Rpb25SZXF1ZXN0Ug9vcmlnaW5hbFJlcXVlc3QSZgoYZmlsZV9kZXNjcmlwdG9yX3Jlc3BvbnNlGAQgASgLMiouZ3JwYy5yZWZsZWN0aW9uLnYxLkZpbGVEZXNjcmlwdG9yUmVzcG9uc2VIAFIWZmlsZURlc2NyaXB0b3JSZXNwb25zZRJyCh5hbGxfZXh0ZW5zaW9uX251bWJlcnNfcmVzcG9uc2UYBSABKAsyKy5ncnBjLnJlZmxlY3Rpb24udjEuRXh0ZW5zaW9uTnVtYmVyUmVzcG9uc2VIAFIbYWxsRXh0ZW5zaW9uTnVtYmVyc1Jlc3BvbnNlEl8KFmxpc3Rfc2VydmljZXNfcmVzcG9uc2UYBiABKAsyJy5ncnBjLnJlZmxlY3Rpb24udjEuTGlzdFNlcnZpY2VSZXNwb25zZUgAUhRsaXN0U2VydmljZXNSZXNwb25zZRJKCg5lcnJvcl9yZXNwb25zZRgHIAEoCzIhLmdycGMucmVmbGVjdGlvbi52MS5FcnJvclJlc3BvbnNlSABSDWVycm9yUmVzcG9uc2VCEgoQbWVzc2FnZV9yZXNwb25zZSJMChZGaWxlRGVzY3JpcHRvclJlc3BvbnNlEjIKFWZpbGVfZGVzY3JpcHRvcl9wcm90bxgBIAMoDFITZmlsZURlc2NyaXB0b3JQcm90byJqChdFeHRlbnNpb25OdW1iZXJSZXNwb25zZRIkCg5iYXNlX3R5cGVfbmFtZRgBIAEoCVIMYmFzZVR5cGVOYW1lEikKEGV4dGVuc2lvbl9udW1iZXIYAiADKAVSD2V4dGVuc2lvbk51bWJlciJUChNMaXN0U2VydmljZVJlc3BvbnNlEj0KB3NlcnZpY2UYASADKAsyIy5ncnBjLnJlZmxlY3Rpb24udjEuU2VydmljZVJlc3BvbnNlUgdzZXJ2aWNlIiUKD1NlcnZpY2VSZXNwb25zZRISCgRuYW1lGAEgASgJUgRuYW1lIlMKDUVycm9yUmVzcG9uc2USHQoKZXJyb3JfY29kZRgBIAEoBVIJZXJyb3JDb2RlEiMKDWVycm9yX21lc3NhZ2UYAiABKAlSDGVycm9yTWVzc2FnZTKJAQoQU2VydmVyUmVmbGVjdGlvbhJ1ChRTZXJ2ZXJSZWZsZWN0aW9uSW5mbxIrLmdycGMucmVmbGVjdGlvbi52MS5TZXJ2ZXJSZWZsZWN0aW9uUmVxdWVzdBosLmdycGMucmVmbGVjdGlvbi52MS5TZXJ2ZXJSZWZsZWN0aW9uUmVzcG9uc2UoATABYgZwcm90bzM="
+
+// `grpc-timeout` as a duration: at most eight digits and a unit, `H`, `M`, `S`, `m`, `u` or `n`, or `None` for anything else.
+// One past what an `int` of nanoseconds holds, 292 years, is as long as it holds.
+pub fn __timeout(text: string): Duration? {
+  // A header can end in a character of several bytes, which the unit's cut would go through.
+  if text.length < 2 || text.length > 9 || text.byteAt(text.length - 1) >= 0x80 { return None }
+  let digits = text.slice(0, to: text.length - 1)
+  if !bytesAll(digits, b => b >= '0' && b <= '9') { return None }
+  let count = digits.toInt() else { return None }
+  let size = match text.slice(text.length - 1) {
+    "H" => 3600000000000
+    "M" => 60000000000
+    "S" => 1000000000
+    "m" => 1000000
+    "u" => 1000
+    "n" => 1
+    _ => return None
+  }
+  return Some(Duration.nanos(if count > 9223372036854775807 / size { 9223372036854775807 } else { count * size }))
+}
+
+fn bytesAll(text: string, test: fn(int): bool): bool { // whether every byte of it passes
+  let raw = text.toBytes()
+  for at in 0..raw.length {
+    if !test(raw.at(at)) { return false }
+  }
+  return true
+}
+
+// Whether a request's `content-type` is gRPC's.
+pub fn __speaks(kind: string?): bool { return speaksGrpc(kind) }
+
+// A message's bytes, read a field at a time, as the code `grpc.client` generates decodes them. Each read is of one value of a field whose key
+// `key` has read: `bytes` is a length and that many bytes, `int32` is the varint's low 32 bits, and so on.
+pub mutable opaque type Fields = { reader: binary.Reader }
+
+pub fn fields(bytes: Bytes): Fields { return Fields { reader: binary.reader(bytes) } } // one at the start of a message's bytes
+
+fn trying<T>(read: Result<T>): Result<T, BadMessage> {
+  return match read {
+    Ok(value) => Ok(value)
+    Err(wrong) => Err(BadMessage { why: wrong.message() })
+  }
+}
+
+fn Fields.wrong(self, why: string): BadMessage { return BadMessage { why: "${why}, at byte ${self.reader.position()}" } }
+
+pub fn Fields.done(self): bool { return self.reader.remaining() == 0 } // whether the message has all been read
+
+// The next field's number and wire type, as protobuf encodes them in one varint. Wire types: 0 a varint, 1 eight bytes, 2 a length and
+// that many bytes, 5 four bytes, 3 and 4 a group's start and end.
+pub fn Fields.key(self): Result<(int, int), BadMessage> {
+  let key = try trying(self.reader.uvarint())
+  if key < 8 || key > 4294967295 { return Err(self.wrong("a field number of ${key >> 3}")) }
+  return Ok((key >> 3, key & 7))
+}
+
+pub fn Fields.varint(self): Result<int, BadMessage> { return trying(self.reader.uvarint()) } // an int64, negative as its 64 bits
+
+pub fn Fields.int32(self): Result<int, BadMessage> { // an int32, or an enum's number: the low 32 bits, as protobuf keeps them
+  let low = (try self.varint()) & 4294967295
+  return Ok(if low >= 2147483648 { low - 4294967296 } else { low })
+}
+
+pub fn Fields.uint32(self): Result<int, BadMessage> { return Ok((try self.varint()) & 4294967295) } // a uint32: the low 32 bits
+
+pub fn Fields.uint64(self): Result<int, BadMessage> { // a uint64, which is an error past what an `int` holds
+  let value = try self.varint()
+  if value < 0 { return Err(self.wrong("a uint64 past what an `int` holds")) }
+  return Ok(value)
+}
+
+pub fn Fields.zigzag(self): Result<int, BadMessage> { return trying(self.reader.varint()) } // a sint32 or sint64
+
+pub fn Fields.boolean(self): Result<bool, BadMessage> { return Ok((try self.varint()) != 0) } // a bool
+
+pub fn Fields.fixed32(self): Result<int, BadMessage> { return trying(self.reader.u32le()) } // a fixed32, least significant first
+
+pub fn Fields.sfixed32(self): Result<int, BadMessage> { return trying(self.reader.i32le()) } // an sfixed32
+
+pub fn Fields.fixed64(self): Result<int, BadMessage> { // a fixed64, which is an error past what an `int` holds
+  let value = try trying(self.reader.i64le())
+  if value < 0 { return Err(self.wrong("a fixed64 past what an `int` holds")) }
+  return Ok(value)
+}
+
+pub fn Fields.sfixed64(self): Result<int, BadMessage> { return trying(self.reader.i64le()) } // an sfixed64
+
+pub fn Fields.f32(self): Result<float, BadMessage> { return trying(self.reader.f32le()) } // a float
+
+pub fn Fields.f64(self): Result<float, BadMessage> { return trying(self.reader.f64le()) } // a double
+
+pub fn Fields.bytes(self): Result<Bytes, BadMessage> { // a length and that many bytes: a `bytes` field, or a message's
+  let length = try self.varint()
+  if length < 0 || length > self.reader.remaining() { return Err(self.wrong("a length of ${length} with ${self.reader.remaining()} bytes left")) }
+  return trying(self.reader.take(length))
+}
+
+pub fn Fields.text(self): Result<string, BadMessage> { return Ok((try self.bytes()).toTextLossy()) } // a string, U+FFFD for what isn't UTF-8
+
+// Seconds and nanoseconds, as a Timestamp and a Duration both hold them, as nanoseconds in all, or an error past what an `int` holds.
+fn Fields.secondsAndNanos(self, what: string): Result<int, BadMessage> {
+  let inner = fields(try self.bytes())
+  var seconds = 0
+  var nanos = 0
+  while !inner.done() {
+    let (number, wire) = try inner.key()
+    if number == 1 && wire == 0 {
+      seconds = try inner.varint()
+    } else if number == 2 && wire == 0 {
+      nanos = try inner.int32()
+    } else {
+      try inner.skip(wire)
+    }
+  }
+  if seconds < -9223372035 || seconds > 9223372035 || nanos < -999999999 || nanos > 999999999 {
+    return Err(self.wrong("a ${what} of ${seconds} s and ${nanos} ns, outside the 292 years an `int` of nanoseconds holds"))
+  }
+  return Ok(seconds * 1000000000 + nanos)
+}
+
+pub fn Fields.instant(self): Result<time.Instant, BadMessage> { // a google.protobuf.Timestamp
+  return Ok(time.Instant.fromEpochNanos(try self.secondsAndNanos("timestamp")))
+}
+
+pub fn Fields.span(self): Result<Duration, BadMessage> { // a google.protobuf.Duration
+  return Ok(Duration.nanos(try self.secondsAndNanos("duration")))
+}
+
+// One of the wrapper types, as `google.protobuf.Int32Value`: its field 1 read by `read` if it's of the wire type `wire`, or `zero`.
+pub fn Fields.wrapped<T>(self, zero: T, wire: int, read: fn(Fields): Result<T, BadMessage>): Result<T, BadMessage> {
+  let inner = fields(try self.bytes())
+  var value = zero
+  while !inner.done() {
+    let (number, kind) = try inner.key()
+    if number == 1 && kind == wire { value = try read(inner) } else { try inner.skip(kind) }
+  }
+  return Ok(value)
+}
+
+// A field skipped, whatever its wire type says it holds.
+pub fn Fields.skip(self, wire: int): Result<void, BadMessage> {
+  match wire {
+    0 => { let _ = try self.varint() }
+    1 => { let _ = try trying(self.reader.take(8)) }
+    2 => { let _ = try self.bytes() }
+    5 => { let _ = try trying(self.reader.take(4)) }
+    3 => {
+      while true {
+        let (_, next) = try self.key()
+        if next == 4 { return Ok() }
+        try self.skip(next)
+      }
+    }
+    4 => return Err(self.wrong("a group's end without its start"))
+    _ => return Err(self.wrong("wire type ${wire}, which protobuf doesn't have"))
+  }
+  return Ok()
+}
+
+// What the code `grpc.client` writes encodes with: each writes one value of a field whose key is already written.
+
+pub fn putBytes(w: binary.Writer, bytes: Bytes) { // a length and the bytes: a `bytes` field, or a message's
+  w.uvarint(bytes.length)
+  w.bytes(bytes)
+}
+
+pub fn putText(w: binary.Writer, text: string) { // a string, as its UTF-8
+  w.uvarint(text.length)
+  w.text(text)
+}
+
+fn putSecondsAndNanos(w: binary.Writer, seconds: int, nanos: int) {
+  let inner = binary.writer()
+  if seconds != 0 {
+    inner.uvarint(8)
+    inner.uvarint(seconds)
+  }
+  if nanos != 0 {
+    inner.uvarint(16)
+    inner.uvarint(nanos)
+  }
+  putBytes(w, inner.finish())
+}
+
+pub fn putInstant(w: binary.Writer, at: time.Instant) { // a google.protobuf.Timestamp: whole seconds rounded down, and nanoseconds after
+  let nanos = at.since(time.Instant.fromEpochNanos(0)).totalNanos()
+  let seconds = at.epochSeconds()
+  putSecondsAndNanos(w, seconds, nanos - seconds * 1000000000)
+}
+
+pub fn putSpan(w: binary.Writer, span: Duration) { // a google.protobuf.Duration: its seconds and nanoseconds both of its sign
+  let nanos = span.totalNanos()
+  putSecondsAndNanos(w, nanos / 1000000000, nanos % 1000000000)
+}
+
+pub fn wrapper(write: fn(binary.Writer)): Bytes { // a wrapper type's bytes, of what `write` writes
+  let inner = binary.writer()
+  write(inner)
+  return inner.finish()
+}
+
+// Making the package: names, how each field maps, and the code written for each message, enum and service.
+
+// The word a keyword becomes, or `None` for a name that isn't one.
+fn renamed(name: string): string? {
+  return match name {
+    "fn" => Some("function")
+    "type" => Some("kind")
+    "mutable" => Some("changeable")
+    "opaque" => Some("sealed")
+    "interface" => Some("iface")
+    "pub" => Some("public")
+    "import" => Some("imported")
+    "let" => Some("allow")
+    "var" => Some("variable")
+    "if" => Some("condition")
+    "else" => Some("otherwise")
+    "match" => Some("matcher")
+    "for" => Some("target")
+    "in" => Some("within")
+    "while" => Some("during")
+    "return" => Some("result")
+    "break" => Some("pause")
+    "continue" => Some("resume")
+    "defer" => Some("deferred")
+    "try" => Some("attempt")
+    "with" => Some("using")
+    "is" => Some("state")
+    "assert" => Some("assertion")
+    "extern" => Some("external")
+    "true" => Some("ifTrue")
+    "false" => Some("ifFalse")
+    _ => None
+  }
+}
+
+// A name with `_` as a word break and the letter after it capitalised.
+fn cased(name: string): string {
+  let out = MutList.empty<string>()
+  var up = false
+  for c in name.chars() {
+    if c == '_' {
+      up = true
+    } else {
+      out.push(if up { c.upper().toString() } else { c.toString() })
+      up = false
+    }
+  }
+  return out.join("")
+}
+
+// A field's, a oneof's or an rpc's name before a keyword is renamed: `cased`, with its first letter small.
+fn camelOf(name: string): string { return withFirst(cased(name), upper: false) }
+
+// `word` with its first character in upper or lower case, which can be more than one byte.
+fn withFirst(word: string, upper: bool): string {
+  if word.isEmpty() { return word }
+  let first = word.charAt(0)
+  return "${if upper { first.upper(ascii: true) } else { first.lower(ascii: true) }}${word.slice(first.byteLength())}"
+}
+
+// The names a set of fields or rpcs get, by their names in the `.proto`, or the first two that would be the same name. A keyword is
+// renamed, or gets `Field` after it when one of the others already has its word; `kept` are names the record or client already has.
+fn namesOf(written: List<string>, kept: List<string>): Result<Map<string, string>, (string, string, string)> {
+  let plain = MutSet.empty<string>()
+  for name in written {
+    let word = camelOf(name)
+    if renamed(word) == None { plain.add(word) }
+  }
+  let out = MutMap.empty<string, string>()
+  let taken = MutMap.empty<string, string>()
+  for name in kept { taken.put(name, "") }
+  for name in written {
+    let word = camelOf(name)
+    let chosen = if let other = renamed(word) { if plain.has(other) { "${word}Field" } else { other } } else { word }
+    if let was = taken.get(chosen) { return Err((name, chosen, was)) }
+    taken.put(chosen, name)
+    out.put(name, chosen)
+  }
+  return Ok(out.freeze())
+}
+
+// A oneof's name, as the union it becomes after its message's: `cased`, with its first letter capital.
+fn pascalOf(name: string): string { return withFirst(cased(name), upper: true) }
+
+// An enum value's name, as the variant it becomes: as written, with its first letter capital if it wasn't, as a variant's name has to.
+fn variantOf(name: string): string { return withFirst(name, upper: true) }
+
+// A message's, an enum's or a service's Sloppy name: its whole name without its package and with the dots gone, as `billing.Invoice.Line`
+// becomes `InvoiceLine`.
+fn typeNameOf(full: string, package: string): string {
+  let without = if package.isEmpty() || !full.startsWith("${package}.") { full } else { full.slice(package.length + 1) }
+  return without.replace(".", "")
+}
+
+// Whether a type name is one the language, or a package the generated code imports, already has, so it can't be one made here. The
+// compiler refuses these too, but there the error would be about the made package rather than the `.proto`.
+fn takenByTheLanguage(name: string): bool {
+  return match name {
+    "Arithmetic" | "Atom" | "Bytes" | "Cancel" | "Cancelled" | "Channel" | "Char" | "Chars" | "Duration" | "Error" => true
+    "FieldChange" | "FieldPath" | "Graphemes" | "Html" | "List" | "Located" | "Map" | "Marshal" | "MutBytes" => true
+    "MutList" | "MutMap" | "MutSet" | "NestedChange" | "NormalForm" | "Option" | "Ord" | "Range" | "Recv" | "Redacted" => true
+    "RenderedTemplate" | "Result" | "RoundingMode" | "Scope" | "Set" | "SharedMap" | "StringTemplate" | "Task" | "TaskLocal" | "TemplatePart" => true
+    "Uuid" | "Weak" | "int" | "float" | "bool" | "string" | "void" => true
+    "binary" | "grpc" | "time" | "env" | "fs" | "program" | "stdin" | "stdout" | "stderr" => true
+    _ => renamed(name) != None
+  }
+}
+
+// A `//` comment, from what the `.proto` said, with nothing when it said nothing.
+fn said(comment: string): string {
+  if comment.isEmpty() { return "" }
+  return "${comment.split("\n").map(line => "// ${line}".trimEnd(ascii: true)).join("\n")}\n"
+}
+
+// What one value of a field is: one of protobuf's own scalars, an enum or a message of the schema by its Sloppy name, or one of the
+// well-known types that map to something smaller.
+type Value =
+  | Scalar(proto.Scalar)
+  | Enum { name: string, zero: string }
+  | Message(string)
+  | Instant
+  | Span
+  | Wrapped(proto.Scalar)
+
+// What the package is being made from, and what it has found it needs.
+mutable type Making = {
+  schema: proto.Schema,
+  names: Map<string, string>,
+  var time: bool, // whether anything is a `time.Instant`, so the package imports `time`
+  var maps: bool = false, // whether a field is a map, so the package imports `Map` and `MutMap`
+}
+
+// What a field's type maps to, or why it maps to nothing.
+fn Making.valueOf(self, kind: proto.FieldType): Result<Value, string> {
+  let ref = match kind {
+    .Scalar(s) => return Ok(.Scalar(s))
+    .Map { .. } => return Err("a map, where one can't be")
+    .Enum(ref) => ref
+    .Message(ref) => ref
+    .Named(ref) => ref
+  }
+  return match ref.full {
+    "google.protobuf.Timestamp" => {
+      self.time = true
+      return Ok(.Instant)
+    }
+    "google.protobuf.Duration" => Ok(.Span)
+    "google.protobuf.DoubleValue" => Ok(.Wrapped(.Double))
+    "google.protobuf.FloatValue" => Ok(.Wrapped(.Float))
+    "google.protobuf.Int64Value" => Ok(.Wrapped(.Int64))
+    "google.protobuf.UInt64Value" => Ok(.Wrapped(.Uint64))
+    "google.protobuf.Int32Value" => Ok(.Wrapped(.Int32))
+    "google.protobuf.UInt32Value" => Ok(.Wrapped(.Uint32))
+    "google.protobuf.BoolValue" => Ok(.Wrapped(.Bool))
+    "google.protobuf.StringValue" => Ok(.Wrapped(.String))
+    "google.protobuf.BytesValue" => Ok(.Wrapped(.Bytes))
+    "google.protobuf.Any" => Err("a google.protobuf.Any, whose contents are only known when the program runs")
+    "google.protobuf.Struct" | "google.protobuf.Value" | "google.protobuf.ListValue" | "google.protobuf.NullValue" => Err("`${ref.full}`, protobuf's JSON, which has no mapping here yet")
+    _ => {
+      let name = self.names.get(ref.full) else { return Err("`${ref.full}`, which this schema doesn't name") }
+      if let e = self.schema.enums.get(ref.full) {
+        let first = e.values.first() else { return Err("`${ref.full}`, an enum with no values") }
+        return Ok(.Enum { name, zero: "${name}.${variantOf(first.name)}" })
+      }
+      return Ok(.Message(name))
+    }
+  }
+}
+
+fn wireOf(s: proto.Scalar): int {
+  return match s {
+    .Double | .Fixed64 | .Sfixed64 => 1
+    .Float | .Fixed32 | .Sfixed32 => 5
+    .String | .Bytes => 2
+    _ => 0
+  }
+}
+
+fn Value.wire(self): int {
+  return match self {
+    .Scalar(s) => wireOf(s)
+    .Enum { .. } => 0
+    _ => 2
+  }
+}
+
+fn Value.packs(self): bool { return self.wire() != 2 } // whether a repeated field of it is packed, as proto3 does by default
+
+fn scalarType(s: proto.Scalar): string {
+  return match s {
+    .Double | .Float => "float"
+    .Bool => "bool"
+    .String => "string"
+    .Bytes => "Bytes"
+    _ => "int"
+  }
+}
+
+fn scalarZero(s: proto.Scalar): string {
+  return match s {
+    .Double | .Float => "0.0"
+    .Bool => "false"
+    .String => "\"\""
+    .Bytes => "Bytes(\"\")"
+    _ => "0"
+  }
+}
+
+fn Value.typeName(self): string {
+  return match self {
+    .Scalar(s) => scalarType(s)
+    .Enum { name, .. } => name
+    .Message(name) => name
+    .Instant => "time.Instant"
+    .Span => "Duration"
+    .Wrapped(s) => scalarType(s)
+  }
+}
+
+// Its zero value, as a map's entry that leaves its value out has.
+fn Value.zero(self): string {
+  return match self {
+    .Scalar(s) => scalarZero(s)
+    .Enum { zero, .. } => zero
+    .Message(name) => "${name} {}"
+    .Instant => "time.Instant.fromEpochNanos(0)"
+    .Span => "Duration.nanos(0)"
+    .Wrapped(s) => scalarZero(s)
+  }
+}
+
+// Whether a field with no label is written: not when it's its zero value, as protobuf's implicit fields aren't.
+fn scalarWritten(s: proto.Scalar, value: string): string {
+  return match s {
+    .Double => "${value}.bits() != 0"
+    .Float => "${value}.bits32() != 0"
+    .Bool => value
+    .String | .Bytes => "!${value}.isEmpty()"
+    _ => "${value} != 0"
+  }
+}
+
+fn scalarRead(s: proto.Scalar, from: string): string {
+  return match s {
+    .Double => "try ${from}.f64()"
+    .Float => "try ${from}.f32()"
+    .Int32 => "try ${from}.int32()"
+    .Int64 => "try ${from}.varint()"
+    .Uint32 => "try ${from}.uint32()"
+    .Uint64 => "try ${from}.uint64()"
+    .Sint32 | .Sint64 => "try ${from}.zigzag()"
+    .Fixed32 => "try ${from}.fixed32()"
+    .Sfixed32 => "try ${from}.sfixed32()"
+    .Fixed64 => "try ${from}.fixed64()"
+    .Sfixed64 => "try ${from}.sfixed64()"
+    .Bool => "try ${from}.boolean()"
+    .String => "try ${from}.text()"
+    .Bytes => "try ${from}.bytes()"
+  }
+}
+
+// What reads one of it from the `grpc.Fields` named `from`, as an expression, once its key is read.
+fn Value.read(self, from: string): string {
+  return match self {
+    .Scalar(s) => scalarRead(s, from)
+    .Enum { name, .. } => "${name}.of(try ${from}.int32())"
+    .Message(name) => "try ${name}.decode(try ${from}.bytes())"
+    .Instant => "try ${from}.instant()"
+    .Span => "try ${from}.span()"
+    .Wrapped(s) => "try ${from}.wrapped(${scalarZero(s)}, ${wireOf(s)}, inner => Ok(${scalarRead(s, "inner")}))"
+  }
+}
+
+// What writes `value` to the `binary.Writer` named `into`, as a statement, once its key is written. A fixed32's 32 bits are its low ones.
+fn scalarWrite(s: proto.Scalar, value: string, into: string): string {
+  return match s {
+    .Double => "${into}.f64le(${value})"
+    .Float => "${into}.f32le(${value})"
+    .Sint32 | .Sint64 => "${into}.varint(${value})"
+    .Fixed32 | .Sfixed32 => "${into}.u32le(${value} & 4294967295)"
+    .Fixed64 | .Sfixed64 => "${into}.i64le(${value})"
+    .Bool => "${into}.uvarint(if ${value} { 1 } else { 0 })"
+    .String => "grpc.putText(${into}, ${value})"
+    .Bytes => "grpc.putBytes(${into}, ${value})"
+    _ => "${into}.uvarint(${value})"
+  }
+}
+
+fn Value.write(self, value: string, into: string): string {
+  return match self {
+    .Scalar(s) => scalarWrite(s, value, into)
+    .Enum { .. } => "${into}.uvarint(${value}.number())"
+    .Message(_) => "grpc.putBytes(${into}, ${value}.encode())"
+    .Instant => "grpc.putInstant(${into}, ${value})"
+    .Span => "grpc.putSpan(${into}, ${value})"
+    // A wrapper's `value` is an implicit field, so its zero isn't written, as protoc's code leaves it out.
+    .Wrapped(s) => "grpc.putBytes(${into}, grpc.wrapper(inner => { if ${scalarWritten(s, value)} { inner.uvarint(${8 + wireOf(s)}); ${scalarWrite(s, value, "inner")} } }))"
+  }
+}
+
+// The code written for one message: its record's fields, and the lines of its encoder, of its decoder's locals, of the arms of its
+// decoder's `match` on a field's number, and of what it makes at the end.
+type Parts = { record: MutList<string>, encode: MutList<string>, locals: MutList<string>, arms: MutList<string>, made: MutList<string> }
+
+fn parts(): Parts {
+  return Parts { record: MutList.empty(), encode: MutList.empty(), locals: MutList.empty(), arms: MutList.empty(), made: MutList.empty() }
+}
+
+// The arm of the decoder for a field of number `number` whose value is of wire type `wire`: `body`, or the field passed over.
+fn arm(number: int, wire: int, body: string): string {
+  return "      ${number} => { if wire == ${wire} { ${body} } else { try f.skip(wire) } }"
+}
+
+// One field, as its record's line and what writes and reads it. Its local in the decoder has `_` after its name, which no field's name
+// can have, so it can't be any other name the decoder uses.
+fn Making.field(self, at: string, f: proto.Field, name: string, target: Parts): Result<void, Error> {
+  let local = "${name}_"
+  let key = f.number * 8
+  if f.kind is .Map {
+    let (k, v) = match f.kind {
+      .Map { key, value } => (key, value)
+      _ => return Ok()
+    }
+    let keyValue = Value.Scalar(k)
+    let value = self.valueOf(v) else why { return Err(Error("${at}: the field `${f.name}` is a map whose values are ${why}, which has no mapping here")) }
+    self.maps = true
+    let shape = "Map<${keyValue.typeName()}, ${value.typeName()}>"
+    target.record.push("  ${name}: ${shape} = Map.empty()")
+    target.locals.push("  let ${local} = MutMap.empty<${keyValue.typeName()}, ${value.typeName()}>()")
+    target.made.push("${name}: ${local}.freeze()")
+    target.encode.push("  for (key, value) in self.${name}.entries() {")
+    target.encode.push("    let entry = binary.writer()")
+    target.encode.push("    entry.uvarint(${8 + keyValue.wire()})")
+    target.encode.push("    ${keyValue.write("key", "entry")}")
+    target.encode.push("    entry.uvarint(${16 + value.wire()})")
+    target.encode.push("    ${value.write("value", "entry")}")
+    target.encode.push("    w.uvarint(${key + 2})")
+    target.encode.push("    grpc.putBytes(w, entry.finish())")
+    target.encode.push("  }")
+    target.arms.push("      ${f.number} => {")
+    target.arms.push("        if wire == 2 {")
+    target.arms.push("          let entry = grpc.fields(try f.bytes())")
+    target.arms.push("          var key: ${keyValue.typeName()} = ${keyValue.zero()}")
+    target.arms.push("          var value: ${value.typeName()} = ${value.zero()}")
+    target.arms.push("          while !entry.done() {")
+    target.arms.push("            let (n, w) = try entry.key()")
+    target.arms.push("            if n == 1 && w == ${keyValue.wire()} {")
+    target.arms.push("              key = ${keyValue.read("entry")}")
+    target.arms.push("            } else if n == 2 && w == ${value.wire()} {")
+    target.arms.push("              value = ${value.read("entry")}")
+    target.arms.push("            } else {")
+    target.arms.push("              try entry.skip(w)")
+    target.arms.push("            }")
+    target.arms.push("          }")
+    target.arms.push("          ${local}.put(key, value)")
+    target.arms.push("        } else {")
+    target.arms.push("          try f.skip(wire)")
+    target.arms.push("        }")
+    target.arms.push("      }")
+    return Ok()
+  }
+  let value = self.valueOf(f.kind) else why { return Err(Error("${at}: the field `${f.name}` is ${why}, which has no mapping here")) }
+  let valueType = value.typeName()
+  if f.label is .Repeated {
+    let unpacked = f.options.any(o => o.name == "packed" && o.value == .Name("false"))
+    target.record.push("  ${name}: List<${valueType}> = []")
+    target.locals.push("  let ${local} = MutList.empty<${valueType}>()")
+    target.made.push("${name}: ${local}.freeze()")
+    if value.packs() {
+      if unpacked {
+        target.encode.push("  for value in self.${name} { w.uvarint(${key + value.wire()}); ${value.write("value", "w")} }")
+      } else {
+        target.encode.push("  if !self.${name}.isEmpty() {")
+        target.encode.push("    let packed = binary.writer()")
+        target.encode.push("    for value in self.${name} { ${value.write("value", "packed")} }")
+        target.encode.push("    w.uvarint(${key + 2})")
+        target.encode.push("    grpc.putBytes(w, packed.finish())")
+        target.encode.push("  }")
+      }
+      target.arms.push("      ${f.number} => {")
+      target.arms.push("        if wire == 2 {")
+      target.arms.push("          let packed = grpc.fields(try f.bytes())")
+      target.arms.push("          while !packed.done() { ${local}.push(${value.read("packed")}) }")
+      target.arms.push("        } else if wire == ${value.wire()} {")
+      target.arms.push("          ${local}.push(${value.read("f")})")
+      target.arms.push("        } else {")
+      target.arms.push("          try f.skip(wire)")
+      target.arms.push("        }")
+      target.arms.push("      }")
+    } else {
+      target.encode.push("  for value in self.${name} { w.uvarint(${key + 2}); ${value.write("value", "w")} }")
+      target.arms.push(arm(f.number, 2, "${local}.push(${value.read("f")})"))
+    }
+    return Ok()
+  }
+  target.made.push("${name}: ${local}")
+  target.arms.push(arm(f.number, value.wire(), "${local} = ${value.read("f")}"))
+  let presence = f.label is .Optional || !(value is .Scalar || value is .Enum)
+  if presence {
+    target.record.push("  ${name}: ${valueType}? = None")
+    target.locals.push("  var ${local}: ${valueType}? = None")
+    target.encode.push("  if let value = self.${name} { w.uvarint(${key + value.wire()}); ${value.write("value", "w")} }")
+  } else {
+    let written = match value {
+      .Scalar(s) => scalarWritten(s, "self.${name}")
+      _ => "self.${name}.number() != 0"
+    }
+    target.record.push("  ${name}: ${valueType} = ${value.zero()}")
+    target.locals.push("  var ${local}: ${valueType} = ${value.zero()}")
+    target.encode.push("  if ${written} { w.uvarint(${key + value.wire()}); ${value.write("self.${name}", "w")} }")
+  }
+  return Ok()
+}
+
+// One `oneof`, as the union it becomes, named `union`, and its message's field of it, named `name`, with what writes and reads each member.
+fn Making.oneof(self, file: string, o: proto.Oneof, name: string, union: string, target: Parts, types: MutList<string>): Result<void, Error> {
+  let local = "${name}_"
+  let variants = MutList.empty<string>()
+  let taken = MutSet.empty<string>()
+  target.encode.push("  match self.${name} {")
+  for member in o.fields {
+    let at = "${file}:${member.at.line}:${member.at.column}"
+    let variant = pascalOf(member.name)
+    if variant.isEmpty() || taken.has(variant) {
+      return Err(Error("${at}: the field `${member.name}` of the oneof `${o.name}` would be the variant `${variant}`, which is taken"))
+    }
+    taken.add(variant)
+    let value = self.valueOf(member.kind) else why { return Err(Error("${at}: the field `${member.name}` of the oneof `${o.name}` is ${why}, which has no mapping here")) }
+    variants.push("  | ${variant}(${value.typeName()})")
+    target.encode.push("    Some(.${variant}(value)) => { w.uvarint(${member.number * 8 + value.wire()}); ${value.write("value", "w")} }")
+    target.arms.push(arm(member.number, value.wire(), "${local} = Some(.${variant}(${value.read("f")}))"))
+  }
+  target.encode.push("    None => {}")
+  target.encode.push("  }")
+  types.push("${said(o.comment)}pub type ${union} =\n${variants.join("\n")}")
+  target.record.push("  ${name}: ${union}? = None")
+  target.locals.push("  var ${local}: ${union}? = None")
+  target.made.push("${name}: ${local}")
+  return Ok()
+}
+
+// One message: its record, its oneofs' unions, and its `encode` and `decode`.
+fn Making.message(self, file: string, m: proto.Message, name: string, unions: Map<string, string>, types: MutList<string>, fns: MutList<string>): Result<void, Error> {
+  let at = "${file}:${m.at.line}:${m.at.column}"
+  let written = MutList.empty<string>()
+  for f in m.fields {
+    if f.oneof == None { written.push(f.name) }
+  }
+  for o in m.oneofs { written.push(o.name) }
+  let names = match namesOf(written.freeze(), []) {
+    Ok(names) => names
+    Err((first, chosen, was)) => return Err(Error("${at}: `${first}` of the message `${m.fullName}` would be called `${chosen}`, as `${was}` is"))
+  }
+  let target = parts()
+  let oneofsDone = MutSet.empty<string>()
+  for f in m.fields {
+    if let oneof = f.oneof {
+      if oneofsDone.has(oneof) { continue }
+      oneofsDone.add(oneof)
+      let o = m.oneofs.find(candidate => candidate.name == oneof) else { return Err(Error("${at}: the oneof `${oneof}` isn't in the message")) }
+      try self.oneof(file, o, names.get(oneof) ?? oneof, unions.get("${m.fullName}.${oneof}") ?? oneof, target, types)
+      continue
+    }
+    try self.field("${file}:${f.at.line}:${f.at.column}", f, names.get(f.name) ?? f.name, target)
+  }
+  let record = if target.record.isEmpty() { "{}" } else { "{\n${target.record.join(",\n")},\n}" }
+  types.push("${said(m.comment)}pub type ${name} = ${record}")
+  let encodeLines = target.encode.freeze()
+  fns.push("pub fn ${name}.encode(self): Bytes {\n  let w = binary.writer()\n${encodeLines.map(line => "${line}\n").join("")}  return w.finish()\n}")
+  let made = if target.made.isEmpty() { "${name} {}" } else { "${name} { ${target.made.join(", ")} }" }
+  let decode = MutList.empty<string>()
+  decode.push("pub fn ${name}.decode(bytes: Bytes): Result<${name}, grpc.BadMessage> {")
+  decode.push("  let f = grpc.fields(bytes)")
+  for line in target.locals.freeze() { decode.push(line) }
+  decode.push("  while !f.done() {")
+  decode.push("    let (number, wire) = try f.key()")
+  decode.push("    match number {")
+  for line in target.arms.freeze() { decode.push(line) }
+  decode.push("      _ => { try f.skip(wire) }")
+  decode.push("    }")
+  decode.push("  }")
+  decode.push("  return Ok(${made})")
+  decode.push("}")
+  fns.push(decode.join("\n"))
+  return Ok()
+}
+
+// One enum: a variant for each of its values and the one kept for a number it doesn't name, `of`, and `number`, which `of` undoes. Values
+// sharing a number, as `allow_alias` lets them, each give theirs, and the first written is what the number reads as.
+fn enumInto(at: string, name: string, e: proto.Enum, types: MutList<string>, fns: MutList<string>): Result<void, Error> {
+  let variants = MutList.empty<string>()
+  let ofArms = MutList.empty<string>()
+  let numberArms = MutList.empty<string>()
+  let seen = MutSet.empty<string>()
+  let numbers = MutSet.empty<int>()
+  for v in e.values {
+    let variant = variantOf(v.name)
+    if variant == "Unrecognized" {
+      return Err(Error("${at}: the value `${v.name}` of `${e.name}` would be the variant `Unrecognized`, which is the one kept for a number the file doesn't name"))
+    }
+    if seen.has(variant) { return Err(Error("${at}: two of `${e.name}`'s values would both be the variant `${variant}`")) }
+    seen.add(variant)
+    variants.push("${said(v.comment)}  | ${variant}")
+    if !numbers.has(v.number) { ofArms.push("    ${v.number} => .${variant}") }
+    numbers.add(v.number)
+    numberArms.push("    .${variant} => ${v.number}")
+  }
+  variants.push("  | Unrecognized(int)")
+  types.push("${said(e.comment)}pub type ${name} =\n${variants.join("\n")}")
+  ofArms.push("    _ => .Unrecognized(number)")
+  numberArms.push("    .Unrecognized(number) => number")
+  fns.push("pub fn ${name}.of(number: int): ${name} { // the value of that number, as the wire has it\n  return match number {\n${ofArms.join("\n")}\n  }\n}")
+  fns.push("pub fn ${name}.number(self): int { // the number of this value, as the wire has it\n  return match self {\n${numberArms.join("\n")}\n  }\n}")
+  return Ok()
+}
+
+// The method each rpc of a service becomes, on its client and on its interface alike: `camelCase`, with a keyword renamed.
+fn methodsOf(file: string, s: proto.Service): Result<Map<string, string>, Error> {
+  return match namesOf(s.rpcs.map(r => r.name), ["conn", "metadata"]) {
+    Ok(names) => Ok(names)
+    Err((first, chosen, was)) => {
+      let other = if was.isEmpty() { "the client's own field" } else { "`${was}`" }
+      return Err(Error("${file}:${s.at.line}:${s.at.column}: the rpc `${first}` of `${s.fullName}` would be the method `${chosen}`, as ${other} is"))
+    }
+  }
+}
+
+// An rpc's request and reply types, by their names in the package.
+fn Making.typesOf(self, file: string, r: proto.Rpc): Result<(string, string), Error> {
+  let at = "${file}:${r.at.line}:${r.at.column}"
+  let asks = self.names.get(r.input.full) else { return Err(Error("${at}: the rpc `${r.name}` takes `${r.input.full}`, which has no mapping as a whole request")) }
+  let gives = self.names.get(r.output.full) else { return Err(Error("${at}: the rpc `${r.name}` gives `${r.output.full}`, which has no mapping as a whole answer")) }
+  return Ok((asks, gives))
+}
+
+// One service, as the interface a server implements, with a method for each rpc, and the function that makes the `grpc.Service` that
+// `http.App.grpc` mounts from an implementation of it.
+fn Making.server(self, file: string, s: proto.Service, name: string, out: MutList<string>): Result<void, Error> {
+  let methods = try methodsOf(file, s)
+  let lines = MutList.empty<string>()
+  let made = MutList.empty<string>()
+  for r in s.rpcs {
+    let method = methods.get(r.name) ?? r.name
+    let (asks, gives) = try self.typesOf(file, r)
+    let comment = said(r.comment).split("\n").filter(line => !line.isEmpty()).map(line => "  ${line}\n").join("")
+    let coding = "<${asks}, ${gives}, E>(\"${r.name}\", ${asks}.decode, reply => reply.encode()"
+    if r.clientStreams && r.serverStreams {
+      lines.push("${comment}  fn ${method}(self, requests: grpc.Requests<${asks}>, out: grpc.Writer<${gives}>, call: grpc.Call): Result<void, E>")
+      made.push("    grpc.serveDuplex${coding}, (requests, out, call) => impl.${method}(requests, out, call)),")
+    } else if r.clientStreams {
+      lines.push("${comment}  fn ${method}(self, requests: grpc.Requests<${asks}>, call: grpc.Call): Result<${gives}, E>")
+      made.push("    grpc.serveCollected${coding}, (requests, call) => impl.${method}(requests, call)),")
+    } else if r.serverStreams {
+      lines.push("${comment}  fn ${method}(self, request: ${asks}, out: grpc.Writer<${gives}>, call: grpc.Call): Result<void, E>")
+      made.push("    grpc.serveStreamed${coding}, (request, out, call) => impl.${method}(request, out, call)),")
+    } else {
+      lines.push("${comment}  fn ${method}(self, request: ${asks}, call: grpc.Call): Result<${gives}, E>")
+      made.push("    grpc.serveUnary${coding}, (request, call) => impl.${method}(request, call)),")
+    }
+  }
+  let body = if lines.isEmpty() { "{}" } else { "{\n${lines.join("\n")}\n}" }
+  out.push("${said(s.comment)}pub interface ${name}<E = grpc.Failed | Error> ${body}")
+  let all = if made.isEmpty() { "[]" } else { "[\n${made.join("\n")}\n  ]" }
+  out.push("// `impl` answering `${s.fullName}`, for `http.App.grpc` to mount.\npub fn serve${name}<E>(impl: ${name}<E>): grpc.Service {\n  return grpc.Service { name: \"${s.fullName}\", methods: ${all} }\n}")
+  return Ok()
+}
+
+// One service, as the record its client is and the method each of its rpcs becomes.
+fn Making.client(self, file: string, s: proto.Service, name: string, out: MutList<string>): Result<void, Error> {
+  out.push("${said(s.comment)}pub type ${name} = { conn: grpc.Connection, metadata: grpc.Metadata = [] }")
+  let methods = try methodsOf(file, s)
+  for r in s.rpcs {
+    let method = methods.get(r.name) ?? r.name
+    let (asks, gives) = try self.typesOf(file, r)
+    let path = "\"/${s.fullName}/${r.name}\""
+    let head = "${said(r.comment)}pub fn ${name}.${method}"
+    let coding = "(value: ${asks}) => value.encode(), ${gives}.decode, write, metadata: self.metadata, cancel: cancel"
+    if r.clientStreams && r.serverStreams {
+      out.push("${head}<E = Error>(self, write: fn(grpc.Writer<${asks}>): Result<void, E>, cancel: Cancel? = None): Result<grpc.Replies<${gives}, E>, grpc.Failed> {\n  return grpc.duplex<${asks}, ${gives}, E>(self.conn, ${path}, ${coding})\n}")
+    } else if r.clientStreams {
+      out.push("${head}<E = Error>(self, write: fn(grpc.Writer<${asks}>): Result<void, E>, cancel: Cancel? = None, received: grpc.Received? = None): Result<${gives}, E | grpc.Failed> {\n  return grpc.collected<${asks}, ${gives}, E>(self.conn, ${path}, ${coding}, received: received)\n}")
+    } else if r.serverStreams {
+      out.push("${head}(self, request: ${asks}, cancel: Cancel? = None): Result<grpc.Replies<${gives}>, grpc.Failed> {\n  return grpc.streamed(self.conn, ${path}, request.encode(), ${gives}.decode, metadata: self.metadata, cancel: cancel)\n}")
+    } else {
+      out.push("${head}(self, request: ${asks}, cancel: Cancel? = None, received: grpc.Received? = None): Result<${gives}, grpc.Failed> {\n  return grpc.unary(self.conn, ${path}, request.encode(), ${gives}.decode, metadata: self.metadata, cancel: cancel, received: received)\n}")
+    }
+  }
+  return Ok()
+}
+
+// The messages nested in one, outer ones first, with the file each is in.
+fn collectMessages(file: string, m: proto.Message, into: MutList<(string, proto.Message)>) {
+  for nested in m.messages {
+    into.push((file, nested))
+    collectMessages(file, nested, into)
+  }
+}
+
+// The enums of a message and those nested in it, with the file each is in.
+fn collectEnums(file: string, m: proto.Message, into: MutList<(string, proto.Enum)>) {
+  for e in m.enums { into.push((file, e)) }
+  for nested in m.messages { collectEnums(file, nested, into) }
+}
+
+// Whether a well-known type maps to something smaller, or is refused, and so never names a type of its own; `descriptor.proto`'s option
+// messages, which a custom option's `extend` needs, are never one either.
+fn mappedAway(full: string, file: string): bool {
+  if file == "google/protobuf/descriptor.proto" { return true }
+  return match full {
+    "google.protobuf.Timestamp" | "google.protobuf.Duration" | "google.protobuf.Any" | "google.protobuf.Struct" | "google.protobuf.Value" => true
+    "google.protobuf.ListValue" | "google.protobuf.NullValue" | "google.protobuf.DoubleValue" | "google.protobuf.FloatValue" => true
+    "google.protobuf.Int64Value" | "google.protobuf.UInt64Value" | "google.protobuf.Int32Value" | "google.protobuf.UInt32Value" => true
+    "google.protobuf.BoolValue" | "google.protobuf.StringValue" | "google.protobuf.BytesValue" => true
+    _ => false
+  }
+}
+
+// A type's name in the package, `called`, unless the language or another type already has it: `taken` holds each one given so far.
+fn nameOf(called: string, full: string, at: string, what: string, taken: MutMap<string, string>): Result<string, Error> {
+  if called.isEmpty() { return Err(Error("${at}: the ${what} `${full}` has a name nothing can be made of")) }
+  if takenByTheLanguage(called) { return Err(Error("${at}: the ${what} `${full}` would be called `${called}`, which the language already has")) }
+  if let was = taken.get(called) { return Err(Error("${at}: the ${what} `${full}` would be called `${called}`, as `${was}` is")) }
+  taken.put(called, full)
+  return Ok(called)
+}
+
+// Descriptors: each `.proto` file as protobuf's own `FileDescriptorProto` from `google/protobuf/descriptor.proto`, which `reflection` serves,
+// made here when the package is, as the parsed file is at hand. Its messages are proto2, so a field is written when it's set, zero or not,
+// and each message's fields go in the order of their numbers, as protoc writes them. Of the options only those that change how a message is
+// read or say it's deprecated are kept: `packed`, `allow_alias`, `deprecated` and the `map_entry` of a map's entry. The rest, custom ones
+// included, are left out, and so are `extend` blocks and the import of `descriptor.proto` they need.
+
+fn putKeyed(w: binary.Writer, number: int, inner: Bytes) { // a length-delimited field: a string's, a message's or bytes
+  w.uvarint(number * 8 + 2)
+  putBytes(w, inner)
+}
+
+fn putNamed(w: binary.Writer, number: int, text: string) {
+  w.uvarint(number * 8 + 2)
+  putText(w, text)
+}
+
+fn putNumber(w: binary.Writer, number: int, value: int) { // an int32, an enum or a bool, as a varint
+  w.uvarint(number * 8)
+  w.uvarint(value)
+}
+
+// The options kept, as a `*Options` message's bytes, by what each name is numbered there; `None` if none of them is set.
+fn optionsOf(settings: List<proto.Setting>, numbers: List<(string, int)>): Bytes? {
+  let w = binary.writer()
+  for (name, number) in numbers {
+    if let s = settings.find(s => s.name == name), let set = match s.value {
+      .Name("true") => Some(1)
+      .Name("false") => Some(0)
+      _ => None
+    } {
+      putNumber(w, number, set)
+    }
+  }
+  return if w.size() == 0 { None } else { Some(w.finish()) }
+}
+
+fn scalarKind(s: proto.Scalar): int { // a FieldDescriptorProto.Type
+  return match s {
+    .Double => 1
+    .Float => 2
+    .Int64 => 3
+    .Uint64 => 4
+    .Int32 => 5
+    .Fixed64 => 6
+    .Fixed32 => 7
+    .Bool => 8
+    .String => 9
+    .Bytes => 12
+    .Uint32 => 13
+    .Sfixed32 => 15
+    .Sfixed64 => 16
+    .Sint32 => 17
+    .Sint64 => 18
+  }
+}
+
+// A field's type and, for a message or an enum, its whole name with a dot before it.
+fn kindOf(kind: proto.FieldType): (int, string?) {
+  return match kind {
+    .Scalar(s) => (scalarKind(s), None)
+    .Message(ref) => (11, Some(".${ref.full}"))
+    .Enum(ref) => (14, Some(".${ref.full}"))
+    .Named(ref) => (11, Some(".${ref.full}"))
+    .Map { .. } => (11, None)
+  }
+}
+
+// What protoc calls a map field's entry: its name in `CamelCase` with `Entry` after it, as `totals` has `TotalsEntry`.
+fn entryOf(field: string): string { return "${pascalOf(field)}Entry" }
+
+// A FieldDescriptorProto. `oneof` is the index of the oneof it's in, real or the one proto3 makes for an `optional` field.
+fn fieldDescriptor(name: string, number: int, label: int, kind: int, typeName: string?, json: string, options: Bytes?, oneof: int?, synthetic: bool): Bytes {
+  let w = binary.writer()
+  putNamed(w, 1, name)
+  putNumber(w, 3, number)
+  putNumber(w, 4, label)
+  putNumber(w, 5, kind)
+  if let t = typeName { putNamed(w, 6, t) }
+  if let o = options { putKeyed(w, 8, o) }
+  if let index = oneof { putNumber(w, 9, index) }
+  putNamed(w, 10, json)
+  if synthetic { putNumber(w, 17, 1) }
+  return w.finish()
+}
+
+fn rangesOf(w: binary.Writer, number: int, ranges: List<proto.ReservedRange>, past: int) { // `past` is 1 where the end is exclusive
+  for r in ranges {
+    let inner = binary.writer()
+    putNumber(inner, 1, r.from)
+    putNumber(inner, 2, r.to + past)
+    putKeyed(w, number, inner.finish())
+  }
+}
+
+fn enumDescriptor(e: proto.Enum): Bytes {
+  let w = binary.writer()
+  putNamed(w, 1, e.name)
+  for v in e.values {
+    let value = binary.writer()
+    putNamed(value, 1, v.name)
+    putNumber(value, 2, v.number)
+    if let o = optionsOf(v.options, [("deprecated", 1)]) { putKeyed(value, 3, o) }
+    putKeyed(w, 2, value.finish())
+  }
+  if let o = optionsOf(e.options, [("allow_alias", 2), ("deprecated", 3)]) { putKeyed(w, 3, o) }
+  rangesOf(w, 4, e.reserved.ranges, 0)
+  for name in e.reserved.names { putNamed(w, 5, name) }
+  return w.finish()
+}
+
+fn positionOf<T>(items: List<T>, test: fn(T): bool): int? { // where the first item `test` says yes to is
+  for i, item in items {
+    if test(item) { return Some(i) }
+  }
+  return None
+}
+
+fn before(a: proto.Position, b: proto.Position): bool { return a.line < b.line || (a.line == b.line && a.column < b.column) }
+
+// A DescriptorProto, with its nested messages, a map field's entry among them where the field is written, as protoc puts it.
+fn messageDescriptor(m: proto.Message): Bytes {
+  let w = binary.writer()
+  putNamed(w, 1, m.name)
+  // proto3's `optional` fields each have a oneof of their own, after the real ones, named after the field with `_` before it.
+  let optionals = m.fields.filter(f => f.label is .Optional && f.oneof == None)
+  for f in m.fields {
+    let options = optionsOf(f.options, [("packed", 2), ("deprecated", 3)])
+    let oneof = if let o = f.oneof {
+      positionOf(m.oneofs, candidate => candidate.name == o)
+    } else if f.label is .Optional {
+      if let at = positionOf(optionals, candidate => candidate.name == f.name) { Some(m.oneofs.length + at) } else { None }
+    } else {
+      None
+    }
+    let label = if f.label is .Repeated || f.kind is .Map { 3 } else { 1 }
+    let (kind, typeName) = kindOf(f.kind)
+    let named = if f.kind is .Map { Some(".${m.fullName}.${entryOf(f.name)}") } else { typeName }
+    putKeyed(w, 2, fieldDescriptor(f.name, f.number, label, kind, named, f.jsonName, options, oneof, f.label is .Optional && f.oneof == None))
+  }
+  // Nested messages and maps' entries, in the order they're written.
+  var nested: List<(proto.Position, Bytes)> = m.messages.map(n => (n.at, messageDescriptor(n)))
+  for f in m.fields {
+    if let (key, value) = match f.kind {
+      .Map { key, value } => Some((key, value))
+      _ => None
+    } {
+      let entry = binary.writer()
+      putNamed(entry, 1, entryOf(f.name))
+      putKeyed(entry, 2, fieldDescriptor("key", 1, 1, scalarKind(key), None, "key", None, None, synthetic: false))
+      let (kind, typeName) = kindOf(value)
+      putKeyed(entry, 2, fieldDescriptor("value", 2, 1, kind, typeName, "value", None, None, synthetic: false))
+      let options = binary.writer()
+      putNumber(options, 7, 1)
+      putKeyed(entry, 7, options.finish())
+      let at = positionOf(nested, n => before(f.at, n[0])) ?? nested.length
+      nested = nested.take(at).add((f.at, entry.finish())).concat(nested.slice(at))
+    }
+  }
+  for (_, bytes) in nested { putKeyed(w, 3, bytes) }
+  for e in m.enums { putKeyed(w, 4, enumDescriptor(e)) }
+  if let o = optionsOf(m.options, [("deprecated", 3)]) { putKeyed(w, 7, o) }
+  for o in m.oneofs {
+    let inner = binary.writer()
+    putNamed(inner, 1, o.name)
+    putKeyed(w, 8, inner.finish())
+  }
+  for f in optionals {
+    let inner = binary.writer()
+    putNamed(inner, 1, "_${f.name}")
+    putKeyed(w, 8, inner.finish())
+  }
+  rangesOf(w, 9, m.reserved.ranges, 1)
+  for name in m.reserved.names { putNamed(w, 10, name) }
+  return w.finish()
+}
+
+fn serviceDescriptor(s: proto.Service): Bytes {
+  let w = binary.writer()
+  putNamed(w, 1, s.name)
+  for r in s.rpcs {
+    let method = binary.writer()
+    putNamed(method, 1, r.name)
+    putNamed(method, 2, ".${r.input.full}")
+    putNamed(method, 3, ".${r.output.full}")
+    if let o = optionsOf(r.options, [("deprecated", 33)]) { putKeyed(method, 4, o) }
+    if r.clientStreams { putNumber(method, 5, 1) }
+    if r.serverStreams { putNumber(method, 6, 1) }
+    putKeyed(w, 2, method.finish())
+  }
+  if let o = optionsOf(s.options, [("deprecated", 33)]) { putKeyed(w, 3, o) }
+  return w.finish()
+}
+
+// What a file imports, but for `descriptor.proto`, whose only use in proto3 is the `extend` blocks left out.
+fn importsOf(file: proto.File): List<proto.Import> { return file.imports.filter(i => i.path != "google/protobuf/descriptor.proto") }
+
+// A FileDescriptorProto, named `name`.
+fn fileDescriptor(file: proto.File, name: string): Bytes {
+  let w = binary.writer()
+  putNamed(w, 1, name)
+  if !file.package.isEmpty() { putNamed(w, 2, file.package) }
+  let imports = importsOf(file)
+  for i in imports { putNamed(w, 3, i.path) }
+  for m in file.messages { putKeyed(w, 4, messageDescriptor(m)) }
+  for e in file.enums { putKeyed(w, 5, enumDescriptor(e)) }
+  for s in file.services { putKeyed(w, 6, serviceDescriptor(s)) }
+  if let o = optionsOf(file.options, [("deprecated", 23)]) { putKeyed(w, 8, o) }
+  for i, at in imports {
+    if at.kind is .Public { putNumber(w, 10, i) }
+  }
+  putNamed(w, 12, "proto3")
+  return w.finish()
+}
+
+// Every name in a file that reflection can be asked for: its messages, a map's entries, its enums, its services and their methods.
+fn symbolsOf(file: proto.File): List<string> {
+  let out = MutList.empty<string>()
+  let messages = MutList.empty<(string, proto.Message)>()
+  for m in file.messages {
+    messages.push((file.name, m))
+    collectMessages(file.name, m, messages)
+  }
+  for (_, m) in messages.freeze() {
+    out.push(m.fullName)
+    for f in m.fields {
+      if f.kind is .Map { out.push("${m.fullName}.${entryOf(f.name)}") }
+    }
+    for e in m.enums { out.push(e.fullName) }
+  }
+  for e in file.enums { out.push(e.fullName) }
+  for s in file.services {
+    out.push(s.fullName)
+    for r in s.rpcs { out.push("${s.fullName}.${r.name}") }
+  }
+  return out.freeze()
+}
+
+// What the package's `descriptors` gives: its services, and each file, as code that makes them. `root` is taken off the name of the file the
+// mapper was given, so it's named as the files it imports are, from the directory it's in.
+fn descriptorsCode(schema: proto.Schema, top: string, root: string): string {
+  let services = MutList.empty<string>()
+  let files = MutList.empty<string>()
+  for file in schema.files {
+    for s in file.services { services.push("\"${s.fullName}\"") }
+    let name = if file.name == top && top.startsWith(root) { top.slice(root.length) } else { file.name }
+    let imports = importsOf(file).map(i => "\"${i.path}\"").join(", ")
+    let symbols = symbolsOf(file).map(s => "\"${s}\"").join(", ")
+    files.push("    grpc.FileDescriptor {\n      name: \"${name}\",\n      imports: [${imports}],\n      symbols: [${symbols}],\n      base64: \"${fileDescriptor(file, name).toBase64()}\",\n    },")
+  }
+  return "// What `grpc.reflection` serves of this package: its services, and the `.proto` files they're described in.\npub fn descriptors(): grpc.Descriptors {\n  return grpc.Descriptors {\n    services: [${services.join(", ")}],\n    files: [\n${files.join("\n")}\n    ],\n  }\n}"
+}
+
+// A client for a service that a `.proto` file describes, as a package generated at compile time, as this library's doc comment describes.
+// What can't be mapped is an error with the file, the line and the column it's at.
+pub fn client(path: string): Result<build.PackageSource, Error> { return made(path, serving: false) }
+
+// The server half of `client`: the same package, with an interface for each `service` and `serveName` to mount an implementation of
+// it, and the client record named with `Client` after it, so a program that serves and calls the same service has one set of types. Its
+// `descriptors()` is what `reflection` serves of it: every service in the file and the files it imports, and each of those files. A program
+// that doesn't serve them carries none of it.
+pub fn service(path: string): Result<build.PackageSource, Error> { return made(path, serving: true) }
+
+fn made(path: string, serving: bool): Result<build.PackageSource, Error> {
+  let root = if let cut = path.lastIndexOf("/") { path.slice(0, to: cut + 1) } else { "" }
+  let schema = proto.load(path, p => fs.readText(if p == path { p } else { "${root}${p}" })) else problems {
+    return Err(Error(problems.toString()))
+  }
+  let messages = MutList.empty<(string, proto.Message)>()
+  let enums = MutList.empty<(string, proto.Enum)>()
+  for file in schema.files {
+    for m in file.messages {
+      messages.push((file.name, m))
+      collectMessages(file.name, m, messages)
+      collectEnums(file.name, m, enums)
+    }
+    for e in file.enums { enums.push((file.name, e)) }
+  }
+  // Every type the package has, named before any is written, so what a field points at has its name, and no two have the same one.
+  let names = MutMap.empty<string, string>()
+  let unions = MutMap.empty<string, string>()
+  let taken = MutMap.empty<string, string>()
+  if serving { taken.put("descriptors", "the package's own function") }
+  let packages = MutMap.empty<string, string>()
+  for file in schema.files { packages.put(file.name, file.package) }
+  for (file, m) in messages.freeze() {
+    if mappedAway(m.fullName, file) { continue }
+    let at = "${file}:${m.at.line}:${m.at.column}"
+    names.put(m.fullName, try nameOf(typeNameOf(m.fullName, packages.get(file) ?? ""), m.fullName, at, "message", taken))
+  }
+  for (file, e) in enums.freeze() {
+    if mappedAway(e.fullName, file) { continue }
+    let at = "${file}:${e.at.line}:${e.at.column}"
+    names.put(e.fullName, try nameOf(typeNameOf(e.fullName, packages.get(file) ?? ""), e.fullName, at, "enum", taken))
+  }
+  let clients = MutMap.empty<string, string>()
+  for file in schema.files {
+    for s in file.services {
+      let at = "${file.name}:${s.at.line}:${s.at.column}"
+      let name = try nameOf(typeNameOf(s.fullName, file.package), s.fullName, at, "service", taken)
+      names.put(s.fullName, name)
+      clients.put(s.fullName, if serving { try nameOf("${name}Client", s.fullName, at, "service's client", taken) } else { name })
+    }
+  }
+  for (file, m) in messages.freeze() {
+    if mappedAway(m.fullName, file) { continue }
+    for o in m.oneofs {
+      let at = "${file}:${o.at.line}:${o.at.column}"
+      let union = "${names.get(m.fullName) ?? ""}${pascalOf(o.name)}"
+      unions.put("${m.fullName}.${o.name}", try nameOf(union, "${m.fullName}.${o.name}", at, "oneof", taken))
+    }
+  }
+  let making = Making { schema, names: names.freeze(), time: false }
+  let unionNames = unions.freeze()
+  let types = MutList.empty<string>()
+  let fns = MutList.empty<string>()
+  let services = MutList.empty<string>()
+  for (file, m) in messages.freeze() {
+    if mappedAway(m.fullName, file) { continue }
+    try making.message(file, m, making.names.get(m.fullName) ?? m.name, unionNames, types, fns)
+  }
+  for (file, e) in enums.freeze() {
+    if mappedAway(e.fullName, file) { continue }
+    try enumInto("${file}:${e.at.line}:${e.at.column}", making.names.get(e.fullName) ?? e.name, e, types, fns)
+  }
+  var anyClient = false
+  for file in schema.files {
+    for s in file.services {
+      if serving { try making.server(file.name, s, making.names.get(s.fullName) ?? s.name, services) }
+      try making.client(file.name, s, clients.get(s.fullName) ?? s.name, services)
+      anyClient = true
+    }
+  }
+  if serving { services.push(descriptorsCode(schema, path, root)) }
+  let out = MutList.empty<string>()
+  out.push("// Made by `grpc.${if serving { "service" } else { "client" }}` from ${path}, when the program that names it is built. Change the .proto file, not this.")
+  let imports = MutList.empty<string>()
+  if !fns.isEmpty() { imports.push("import std/binary") }
+  if !fns.isEmpty() || !services.isEmpty() { imports.push("import std/grpc") }
+  if making.time { imports.push("import std/time") }
+  if making.maps { imports.push("import std/collections { Map, MutMap }") }
+  if anyClient { imports.push("import std/tasks { Cancel }") } // what a client's methods take as `cancel:`
+  if !imports.isEmpty() { out.push(imports.join("\n")) }
+  for block in types.freeze() { out.push(block) }
+  for block in fns.freeze() { out.push(block) }
+  for block in services.freeze() { out.push(block) }
+  return Ok(build.PackageSource.of(out.join("\n\n")))
+}

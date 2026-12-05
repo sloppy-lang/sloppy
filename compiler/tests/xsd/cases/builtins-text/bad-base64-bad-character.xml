@@ -1,0 +1,4 @@
+<!-- wrong: base64: an exclamation mark -->
+<root xmlns:p="urn:example:p">
+  <base64>QUJ!</base64>
+</root>

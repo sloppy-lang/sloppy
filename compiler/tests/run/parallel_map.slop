@@ -1,0 +1,161 @@
+// `parallelMap`: other cores at once, with immutable values going there and coming back, and what's only safe on one thread kept off them.
+import std/collections { Map }
+import std/tasks { TaskLocal, Weak, catchPanic }
+import std/fs
+
+type Point = { x: int, label: string }
+
+type Shape =
+  | Circle { radius: int }
+  | Square { side: int, name: string }
+
+interface Area { fn area(self): int }
+type Sq: Area = { side: int }
+fn Sq.area(self): int { return self.side * self.side }
+
+type Chain = { value: int, next: Chain? }
+type Holder = { act: fn(int): int }
+
+let SPAN: TaskLocal<string> = TaskLocal { name: "span" }
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn work(p: Point, factor: int): Point {
+  var total = 0
+  for i in 0..500 { total = (total + i * p.x * factor) % 1000003 }
+  return Point { x: total, label: "${p.label}!" }
+}
+
+fn chainOf(n: int): Chain {
+  var chain = Chain { value: 0, next: None }
+  for i in 1..n { chain = Chain { value: i, next: Some(chain) } }
+  return chain
+}
+
+fn chainSum(chain: Chain): int {
+  var total = chain.value
+  var at = chain.next
+  while true {
+    let here = at else { break }
+    total += here.value
+    at = here.next
+  }
+  return total
+}
+
+fn nested(n: int): int {
+  return [n, n + 1, n + 2].parallelMap(x => x * 2).fold(0, (a, b) => a + b)
+}
+
+fn main() {
+  let points = numbers(1000).map(i => Point { x: i, label: "p${i}" })
+  let factor = 7
+  let table = Map.empty<string, int>().put("a", 1).put("b", 2)
+  let shape: Shape = Shape.Square { side: 3, name: "sq" }
+  let area: Area = Sq { side: 4 }
+
+  // What it captures can be records, maps, unions, interfaces and closures, and the answers are what they'd be on one core.
+  let out = points.parallelMap(p => {
+    let extra = table.get("b") ?? 0
+    let side = match shape {
+      Shape.Circle { radius } => radius
+      Shape.Square { side, name } => side + name.length
+    }
+    return work(p, factor + extra + side + area.area())
+  })
+  print("${out.length} ${out[0].label} ${out[999].label}")
+  print("same as one at a time: ${out == points.map(p => work(p, factor + 2 + 5 + 16))}")
+
+  print("${[1, 2, 3, 4, 5].parallelMap(n => n * 2, limit: 2)}")
+  let empty: List<int> = []
+  print("${empty.parallelMap(n => n + 1)}")
+  print("${[1, 2, 3].parallelMap(n => nested(n))}")
+  print("${[1, 2].parallelMap(n => { let _ = n }).length}")
+
+  // A walk over something long doesn't use a stack as deep as it is, whichever thread lets go of it.
+  let chain = chainOf(200000)
+  print("${[1, 2, 3].parallelMap(n => chainSum(chain) + n)}")
+
+  // A result can hold what was captured as well as what was made there, and it's an ordinary value afterwards.
+  let held = [1, 2].parallelMap(n => Point { x: n, label: points[n].label })
+  print("${held[1].label}")
+  print("${[3, 4].parallelMap(n => [n, n + 1]).map(l => l.add(9))}")
+
+  // Tasks still work there, and files, as a task on another core has a scheduler of its own.
+  let inside = [1, 2, 3].parallelMap(n => {
+    let results: Channel<int> = Channel.bounded(4)
+    scope s {
+      s.spawn(() => results.send(n * 10))
+      s.spawn(() => {
+        sleep(Duration.millis(1))
+        results.send(n * 100)
+      })
+    }
+    results.close()
+    var total = 0
+    while true {
+      let got = results.recv() else { break }
+      total += got
+    }
+    return total
+  })
+  print("${inside}")
+  let read = [1, 2, 3, 4].parallelMap(n => fs.exists("/") && n > 0)
+  print("${read}")
+
+  // What a task holds goes with it.
+  print("${SPAN.holding("trace-1", () => [1, 2].parallelMap(n => "${SPAN.get() ?? "none"} ${n}"))}")
+
+  // An object with a `Weak` can still go, as its last release can be anywhere.
+  let target = Point { x: 5, label: "weakly held" }
+  let weak = Weak.new(target)
+  print("${[1, 2].parallelMap(n => target.x + n)}")
+  print("${(weak.get()?.label) ?? "gone"}")
+
+  // A panic comes back and stops what hadn't begun.
+  let caught = catchPanic(() => numbers(4).parallelMap(n => {
+    if n == 2 { panic("two is out") }
+    return n
+  }))
+  print("caught: ${caught.isErr()}")
+  print("afterwards: ${[1, 2].parallelMap(n => n + 1)}")
+  print("no limit below 1: ${catchPanic(() => [1].parallelMap(n => n, limit: 0)).isErr()}")
+
+  // What can't be seen from a closure's type is refused when it's walked.
+  let seen = Weak.new(target)
+  let hidden: fn(int): int = n => (seen.get()?.x ?? 0) + n
+  let holder = Holder { act: hidden }
+  print("refused: ${catchPanic(() => [1, 2].parallelMap(n => holder.act(n))).isErr()}")
+
+  // Over and over, so that blocks freed on one thread and made on another get about.
+  var rounds = 0
+  for r in 0..30 {
+    let got = points.parallelMap(p => Point { x: p.x + r, label: "${p.label}${r}" })
+    rounds += got.length
+  }
+  print("${rounds}")
+}
+
+// expect: 1000 p0! p999!
+// expect: same as one at a time: true
+// expect: [2, 4, 6, 8, 10]
+// expect: []
+// expect: [12, 18, 24]
+// expect: 2
+// expect: [19999900001, 19999900002, 19999900003]
+// expect: p2
+// expect: [[3, 4, 9], [4, 5, 9]]
+// expect: [110, 220, 330]
+// expect: [true, true, true, true]
+// expect: ["trace-1 1", "trace-1 2"]
+// expect: [6, 7]
+// expect: weakly held
+// expect: caught: true
+// expect: afterwards: [2, 3]
+// expect: no limit below 1: true
+// expect: refused: true
+// expect: 30000

@@ -1,0 +1,35 @@
+// A program's metrics and spans from every core, with nothing listening, including from inside the `update` of an `Atom` that's crossed, which a counter has no reason to care about.
+import std/otel
+import std/tasks { Atom }
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn main() {
+  let telemetry = otel.exporter("parallel", endpoint: "http://127.0.0.1:9", every: Duration.millis(5))
+  let placed = telemetry.counter("placed")
+  let times = telemetry.histogram("times")
+  let level = telemetry.gauge("level")
+  let bound = placed.bound([otel.attr("k", "v")])
+  let hits = Atom.new(0)
+  telemetry.run(() => {
+    let done = numbers(4000).parallelMap(n => {
+      placed.add(amount: 1, attrs: [otel.attr("a", "b${n % 5}")])
+      bound.add()
+      times.record(1.0)
+      level.set(float(n))
+      if n % 16 == 0 {
+        otel.span(name: "work") { otel.note("n", n) }
+      }
+      hits.update(v => {
+        placed.add()
+        return v + 1
+      })
+      return 1
+    })
+    print("${done.length} ${hits.get()}")
+  })
+}

@@ -1,0 +1,77 @@
+<root>
+  <date>2026-03-14</date>
+  <date>2024-02-29</date>
+  <date>2000-02-29</date>
+  <date>2026-03-14Z</date>
+  <date>2026-03-14+14:00</date>
+  <date>2026-03-14-14:00</date>
+  <date>2026-03-14+05:30</date>
+  <date>2026-03-14-00:00</date>
+  <date>12026-01-01</date>
+  <date>-0044-03-15</date>
+  <date>0001-01-01</date>
+  <date>9999-12-31</date>
+  <date> 2026-03-14 </date>
+  <time>00:00:00</time>
+  <time>23:59:59</time>
+  <time>24:00:00</time>
+  <time>12:30:45.123456789</time>
+  <time>12:00:00.0</time>
+  <time>12:00:00Z</time>
+  <time>12:00:00+14:00</time>
+  <time>12:00:00-14:00</time>
+  <time>12:00:00+00:00</time>
+  <time> 09:30:00 </time>
+  <date-time>2026-03-14T09:30:00</date-time>
+  <date-time>2026-03-14T09:30:00Z</date-time>
+  <date-time>2026-03-14T09:30:00.5</date-time>
+  <date-time>2026-03-14T09:30:00.123456789+01:00</date-time>
+  <date-time>2026-12-31T24:00:00</date-time>
+  <date-time>2024-02-29T23:59:59-14:00</date-time>
+  <date-time>-0001-01-01T00:00:00</date-time>
+  <date-time>10000-01-01T00:00:00Z</date-time>
+  <date-time>0001-01-01T00:00:00</date-time>
+  <date-time> 2026-03-14T09:30:00 </date-time>
+  <duration>P1Y2M3DT4H5M6.7S</duration>
+  <duration>P1Y</duration>
+  <duration>P1M</duration>
+  <duration>P1D</duration>
+  <duration>PT1H</duration>
+  <duration>PT1M</duration>
+  <duration>PT1S</duration>
+  <duration>PT0.5S</duration>
+  <duration>-P1D</duration>
+  <duration>-PT0.001S</duration>
+  <duration>P0D</duration>
+  <duration>PT0S</duration>
+  <duration>P400D</duration>
+  <duration>PT36H</duration>
+  <duration>P0Y0M0DT0H0M0S</duration>
+  <duration>P1YT1S</duration>
+  <duration>P99999999Y</duration>
+  <duration>PT1.000000000000000001S</duration>
+  <duration> P1D </duration>
+  <year>2026</year>
+  <year>0001</year>
+  <year>-0001</year>
+  <year>12026</year>
+  <year>2026Z</year>
+  <year>2026+02:00</year>
+  <year>2026-14:00</year>
+  <year-month>2026-03</year-month>
+  <year-month>2026-12Z</year-month>
+  <year-month>-0044-03</year-month>
+  <year-month>12026-01+01:00</year-month>
+  <month>--01</month>
+  <month>--12</month>
+  <month>--03Z</month>
+  <month>--03+01:00</month>
+  <month-day>--03-14</month-day>
+  <month-day>--02-29</month-day>
+  <month-day>--12-31Z</month-day>
+  <month-day>--01-01-05:00</month-day>
+  <day>---01</day>
+  <day>---31</day>
+  <day>---15+01:00</day>
+  <day>---15Z</day>
+</root>

@@ -1,0 +1,19 @@
+import std/log
+
+let logger = log.Logger("orders")
+
+type Order: Marshal = { id: int, site: string }
+
+fn place(order: Order) {
+  logger.info("placed ${order.id} for ${order.site}") // 2026-11-03 14:02:11.041 INFO  orders: placed 7 for oslo requestId=a1
+  logger.debug("what's in it: ${order}") // only run if debug is on, and it's on for the file here
+  logger.error("can't ship ${order.id}", cause: Error("no stock"))
+}
+
+fn main() {
+  log.setup([
+    log.console(),
+    log.file("app.log", rotate: .Daily, keep: 7, level: .Debug),
+  ])
+  log.context("requestId", "a1", () => place(Order { id: 7, site: "oslo" }))
+}

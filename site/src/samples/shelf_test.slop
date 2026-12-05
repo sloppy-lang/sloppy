@@ -1,0 +1,57 @@
+import std/crypto
+import std/sql { Db }
+import std/fs
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    year integer
+  );
+}
+
+fn count(db: Db) {
+  return db.sql { select count(*) from books }
+}
+
+fixture golden(lifetime: .Run): string {
+  let path = "golden.db"
+  print("golden: made")
+  let db = try Db.open(path)
+  try db.migrate()
+  try db.sql {
+    insert into books (title, year)
+    values ('Emma', 1815), ('Dune', 1965)
+  }
+  db.close()
+  defer { let _ = fs.remove(path) }
+  provide path
+}
+
+fixture db(): Db {
+  let copy = "${crypto.randomBytes(4).toHex()}.db"
+  try fs.copy(try use(golden), copy)
+  print("db: a copy of golden")
+  let db = try Db.open(copy)
+  defer {
+    db.close()
+    let _ = fs.remove(copy)
+  }
+  provide db
+}
+
+test "starts with the golden books" {
+  let db = try use(db)
+  assert try count(db) == 2
+}
+
+test "can add one" {
+  let db = try use(db)
+  try db.sql { insert into books (title) values ('Beowulf') }
+  assert try count(db) == 3
+}
+
+test "and nobody else sees it" {
+  let db = try use(db)
+  assert try count(db) == 2
+}

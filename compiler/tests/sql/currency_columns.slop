@@ -1,0 +1,76 @@
+// `Currency` and `TimeZone` bound to one column, on PostgreSQL. The column's type says the form: a `char(3)`, `varchar(3)` or an enum holds the code
+// and a `smallint` or `int` ISO 4217's number, and a `text` or an enum holds a zone's name. The program's code is the same for each, and what's sent
+// is what the column takes. tests/money/columns.slop does it on SQLite.
+import std/money { Currency }
+import std/time { TimeZone }
+import std/sql { Db, DbError, UniqueViolation }
+import std/env
+
+schema {
+  create type cc_code as enum ('NOK', 'EUR', 'XAU');
+  create type cc_zone as enum ('Europe/Oslo', 'Asia/Tokyo');
+  create table cc_prices (id int primary key, code char(3), code_v varchar(3), code_e cc_code, num smallint, num_i int, zone text, zone_e cc_zone);
+}
+
+column cc_prices.code: Currency
+column cc_prices.code_v: Currency
+column cc_prices.code_e: Currency
+column cc_prices.num: Currency
+column cc_prices.num_i: money.Currency
+column cc_prices.zone: TimeZone
+column cc_prices.zone_e: TimeZone
+
+fn store(db: Db, id: i32, c: Currency, zone: TimeZone): Result<void, DbError | UniqueViolation> {
+  let n = c
+  let i = c
+  let e = c
+  let v = c
+  let z = zone
+  try db.sql { insert into cc_prices (id, code, code_v, code_e, num, num_i, zone, zone_e) values (${id}, ${c}, ${v}, ${e}, ${n}, ${i}, ${zone}, ${z}) }
+  return Ok()
+}
+
+fn said(e: DbError): string { return "${e.state} ${e.message}" }
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { drop table if exists cc_prices }
+  try db.sql { drop type if exists cc_code }
+  try db.sql { drop type if exists cc_zone }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+  let oslo = TimeZone.of("Europe/Oslo").expect("Oslo")
+  try store(db, 1, .NOK, oslo)
+
+  // What's in the table is what anyone else would write: the code, ISO's number and the zone's name.
+  let raw = try db.sql { select code::text as code, code_v::text as v, code_e::text as e, num::text as num, num_i::text as num_i, zone::text as zone, zone_e::text as z from cc_prices }
+  print(raw.map(r => "${r.code ?? ""} ${r.v ?? ""} ${r.e ?? ""} ${r.num ?? ""} ${r.numI ?? ""} ${r.zone ?? ""} ${r.z ?? ""}").join(", ")) // expect: NOK NOK NOK 578 578 Europe/Oslo Europe/Oslo
+
+  // And it reads back as the same `Currency` and `TimeZone`, whichever the form.
+  let row = try db.sql { select code, code_v, code_e, num, num_i, zone, zone_e from cc_prices where id = 1 }
+  if let r = row {
+    print("${r.code == Some(Currency.NOK)} ${r.codeV == Some(Currency.NOK)} ${r.codeE == Some(Currency.NOK)} ${r.num == Some(Currency.NOK)} ${r.numI == Some(Currency.NOK)} ${r.zone?.id ?? ""} ${r.zoneE?.id ?? ""}") // expect: true true true true true Europe/Oslo Europe/Oslo
+  }
+
+  // A query by a currency sends what the column holds, so `num = ${c}` finds the row by 578.
+  let nok = Currency.NOK
+  let byNumber = try db.sql { select id from cc_prices where num = ${nok} }
+  let byCode = try db.sql { select id from cc_prices where code = ${Currency.NOK} }
+  print("${byNumber} ${byCode}") // expect: [1] [1]
+
+  // What isn't a currency or a zone fails the row, in the words of `Currency.parse`, `Currency.ofNumber` and `TimeZone.of`.
+  try db.sql { insert into cc_prices (id, code, num, zone, code_e) values (2, 'XAU', 959, 'europe/oslo', 'XAU'), (3, 'nok', 999, 'Europe/Olso', null) }
+  for id in [2, 3] {
+    print(if let Err(e) = db.sql { select code from cc_prices where id = ${id} } { said(e) } else { "read" })
+    print(if let Err(e) = db.sql { select num from cc_prices where id = ${id} } { said(e) } else { "read" })
+    print(if let Err(e) = db.sql { select zone from cc_prices where id = ${id} } { said(e) } else { "read" })
+  }
+  // expect: SL002 column `code`: `XAU` is in ISO 4217, but has no minor unit, so it isn't a currency here
+  // expect: SL002 column `num`: `959` is ISO 4217's number for XAU, which has no minor unit, so it isn't a currency here
+  // expect: SL002 column `zone`: there's no time zone called `europe/oslo`
+  // expect: SL002 column `code`: `nok` isn't a currency's code: they're written in capitals, as `NOK`
+  // expect: SL002 column `num`: `999` is ISO 4217's number for XXX, which has no minor unit, so it isn't a currency here
+  // expect: SL002 column `zone`: there's no time zone called `Europe/Olso`
+  print(if let Err(e) = db.sql { select code_e from cc_prices where id = 2 } { said(e) } else { "read" }) // expect: SL002 column `code_e`: `XAU` is in ISO 4217, but has no minor unit, so it isn't a currency here
+  return Ok()
+}

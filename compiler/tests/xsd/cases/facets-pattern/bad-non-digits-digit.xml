@@ -1,0 +1,4 @@
+<!-- wrong: non-digits: a digit -->
+<root>
+  <non-digits>a1c</non-digits>
+</root>

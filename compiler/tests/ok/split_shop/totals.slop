@@ -1,0 +1,12 @@
+let BASE_LIMIT = 50
+
+fn rate(): float { return 1.0 }
+
+fn total(items: List<Item>): float {
+  return items.fold(0.0, (sum, item) => sum + item.price)
+}
+
+test "the second file's tests run too" {
+  assert FREE_LIMIT == 100
+  assert !Item { name: "pen", price: 1.0 }.isFree()
+}

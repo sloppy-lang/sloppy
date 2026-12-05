@@ -1,0 +1,75 @@
+// What `import std/session` adds in a program that uses PostgreSQL: a store in the program's own database, so sessions outlive a restart and every server
+// behind a load balancer sees the same ones. Times are milliseconds since 1970, set by the program, so the database's clock doesn't matter.
+import std/sql { Db, DbError, Pool }
+
+schema {
+  create table session_row (
+    key text primary key, -- the cookie's id hashed
+    subject text,
+    external text,
+    data text not null,
+    created_at bigint not null,
+    idle_expires bigint not null,
+    expires bigint not null
+  );
+  create index session_row_subject on session_row (subject) where subject is not null;
+  create index session_row_external on session_row (external) where external is not null;
+  create index session_row_idle on session_row (idle_expires);
+}
+
+// Creates or updates the table sessions are kept in, `session_row`. It's safe to run as often as you like, from many processes at once. What's applied is recorded
+// under `std/session` in `sloppy_migrations`, apart from the program's own `db.migrate()`.
+pub fn install(db: Db): Result<void, DbError> { return db.migrate() }
+
+type Kept = { key: string, subject: string?, external: string?, data: string, createdAt: int, idleExpires: int, expires: int }
+
+fn Kept.row(self): Row {
+  return Row { key: self.key, user: self.subject, external: self.external, data: self.data, created: Instant.fromEpochMillis(self.createdAt), idleExpires: Instant.fromEpochMillis(self.idleExpires), expires: Instant.fromEpochMillis(self.expires) }
+}
+
+// A store in the program's database, through `pool`. `change` holds one of the pool's connections, with the row locked, for as long as its work takes.
+pub opaque type Database: Store = { pool: Pool<Db> }
+
+pub fn database(pool: Pool<Db>): Store { return Database { pool } } // sessions in the database `pool` connects to, once `install` has run there
+
+fn Database.insert(self, row: Row): Result<void, Error> {
+  let _ = try self.pool.use(db => db.sql {
+    insert into session_row (key, subject, external, data, created_at, idle_expires, expires)
+    values (${row.key}, ${row.user}, ${row.external}, ${row.data}, ${row.created.epochMillis()}, ${row.idleExpires.epochMillis()}, ${row.expires.epochMillis()})
+  }).context("keeping a session")
+  return Ok()
+}
+
+fn Database.find(self, key: string): Result<Row?, Error> {
+  let kept = try self.pool.use(db => db.sql<Kept> { select key, subject, external, data, created_at, idle_expires, expires from session_row where key = ${key} }).context("finding a session")
+  return Ok(kept?.row())
+}
+
+fn Database.change(self, key: string, work: mutable fn(Row): Row?): Result<Row?, Error> {
+  return self.pool.use(db => db.transaction(() => {
+    let kept = try db.sql<Kept> { select key, subject, external, data, created_at, idle_expires, expires from session_row where key = ${key} for update } else { return Ok(None) }
+    let row = work(kept.row()) else {
+      let _ = try db.sql { delete from session_row where key = ${key} }
+      return Ok(None)
+    }
+    let _ = try db.sql { update session_row set data = ${row.data}, idle_expires = ${row.idleExpires.epochMillis()}, expires = ${row.expires.epochMillis()} where key = ${key} }
+    return Ok(Some(row))
+  })).context("changing a session")
+}
+
+fn Database.remove(self, key: string): Result<Row?, Error> {
+  let kept = try self.pool.use(db => db.sql<Kept> { delete from session_row where key = ${key} returning key, subject, external, data, created_at, idle_expires, expires }).context("ending a session")
+  return Ok(kept?.row())
+}
+
+fn Database.removeUser(self, user: string): Result<int, Error> {
+  return self.pool.use(db => db.sql { delete from session_row where subject = ${user} }).context("ending a user's sessions")
+}
+
+fn Database.removeExternal(self, external: string): Result<int, Error> {
+  return self.pool.use(db => db.sql { delete from session_row where external = ${external} }).context("ending the sessions with an external key")
+}
+
+fn Database.removeExpired(self, now: Instant): Result<int, Error> {
+  return self.pool.use(db => db.sql { delete from session_row where idle_expires <= ${now.epochMillis()} }).context("removing ended sessions")
+}

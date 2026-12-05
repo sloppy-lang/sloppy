@@ -1,0 +1,4 @@
+<!-- wrong: wide: the value is what 0.1 becomes as a float, and as a double it is not 0.1 -->
+<root xmlns:x="urn:example:a">
+  <wide>0.10000000149011612</wide>
+</root>

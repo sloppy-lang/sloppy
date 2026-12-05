@@ -1,0 +1,19 @@
+// A CSV file as a package, made when the program is built: a field for each column, named as a field is and typed by what the column
+// holds, and the rows as they were then. A column with an empty cell is optional.
+import std/csv
+
+let people = csv.table("csv_table.csv")
+
+fn tallest(rows: List<people.Row>): people.Row? { return rows.sortedBy(row => row.heightM).last() }
+
+fn main() {
+  for person in people.rows() {
+    print("${person.name} ${person.age ?? 0} ${person.heightM} ${person.member} ${person.lastNote ?? "-"}")
+  }
+  // expect: Ada 36 1.7 true says "hi", $5
+  // expect: Grace 45 1.62 false -
+  // expect: Linus 0 1.8 true x
+  print(tallest(people.rows())?.name ?? "") // expect: Linus
+  let made = people.Row { name: "Mary", age: None, heightM: 1.6, member: false, lastNote: None }
+  print("${made.name} ${people.rows().length}") // expect: Mary 3
+}

@@ -1,0 +1,76 @@
+// What `import` can name, and what a library's names and types keep you from doing.
+import nothing // error: there's no package called `nothing`
+import std/math
+import std/time.*
+import std/math
+import std/mail
+
+type LocalDuration = { x: int }
+fn sl_time_now_nanos(): int { return 0 } // what a library keeps to itself is no business of a program's
+
+// Constants that live on a type.
+let Missing.X = 1 // error: there's no type called `Missing`
+let string.X = 1 // error: there's no type called `string`
+let Option.X = 1 // error: can't add constants to `Option` here
+type Box = {}
+let Box.LIMIT = 1
+let Box.LIMIT = 2 // error: `Box` already has a constant called `LIMIT`
+
+fn constants() {
+  math.PI = 3.0 // error: `math` is a package, not a value
+  let wrong: int = math.PI // error: expected `int`, but this is `float`
+  print("${math.TAU}") // error: `math` has nothing public called `TAU`
+}
+
+// There's no overloading and no conversion: math is on floats.
+fn wrongNumbers() {
+  let two = 2
+  let a: float = math.sqrt(two) // error: expected `float`
+  let b: int = math.floor(2.5) // error: expected `int`, but this is `float`
+  let c = math.nope(1.0) // error: `math` has nothing public called `nope`
+}
+
+fn notWithoutAMatch() {
+  let date = PlainDate.of(2026, 2, 28)
+  print("${date.year}") // error: this is a `Result`, which might be an error, so `year` can't be read directly
+}
+
+fn monthsAreNumbers(): Result<PlainDate, Error> {
+  return PlainDate.of(2026, "February", 28) // error: expected `int`
+}
+
+fn typesDontMix(date: PlainDate, time: PlainTime, instant: Instant) {
+  print("${date.compare(time)}") // error: expected `time.PlainDate`, but this is `time.PlainTime`
+  print("${date == time}") // error: these can't be compared, because they're `time.PlainDate` and `time.PlainTime`
+  let d: Duration = instant // error: expected `Duration`, but this is `time.Instant`
+  let i = instant.add(5) // error: expected `Duration`
+  let t = time.toZonedDateTime(TimeZone.utc()) // error: `time.PlainTime` has no field or method called `toZonedDateTime`
+}
+
+fn offsetsCanBeUnavailable(dateTime: PlainDateTime, zone: TimeZone): string {
+  return dateTime.toZonedDateTime(zone).toString() // error: this is a `Result`, which might be an error, so `toString` can't be read directly
+}
+
+fn weekdaysAreExhaustive(day: Weekday): int {
+  return match day { // error: doesn't handle
+    .Monday => 1
+  }
+}
+
+fn stringsHaveNoIntegers(text: string): string {
+  let at: int = text.indexOf("x") // error: expected `int`, but this is `int?`
+  let n: int = text.toInt() // error: expected `int`, but this is `int?`
+  return text.slice("a", to: 2) // error: expected `int`
+}
+
+// An exponent makes a float, and needs digits.
+fn exponents() {
+  let a: int = 1e3 // error: expected `int`, but this is `float`
+  let b = 1e // error: expected the end of this statement, but found `e`
+}
+
+// A mail address that isn't written out is a `Result`, as its rule is asked when the program runs. tests/err/mail_addresses.slop has ones that are.
+fn mailAddresses(text: string) {
+  let unknown: mail.Address = mail.Address(text) // error: expected `mail.Address`, but this is `Result<mail.Address>`
+  print(unknown.email())
+}

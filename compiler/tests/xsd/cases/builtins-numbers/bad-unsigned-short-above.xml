@@ -1,0 +1,4 @@
+<!-- wrong: unsigned-short: 65536 is one more than the largest unsignedShort -->
+<root>
+  <unsigned-short>65536</unsigned-short>
+</root>

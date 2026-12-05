@@ -1,0 +1,13 @@
+fn parsePort(text: string): Result<int> {
+  let port = text.toInt() else { return Err(Error("`${text}` isn't a number")) }
+  if port < 1 || port > 65535 { return Err(Error("${port} isn't a port")) }
+  return Ok(port)
+}
+
+fn main(): Result<void> {
+  for text in ["8080", "http"] {
+    let port = try parsePort(text).context("reading the port")
+    print("listening on ${port}, in spirit")
+  }
+  return Ok()
+}

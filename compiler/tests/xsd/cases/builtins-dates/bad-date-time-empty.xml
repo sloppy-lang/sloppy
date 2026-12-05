@@ -1,0 +1,4 @@
+<!-- wrong: date-time: empty -->
+<root>
+  <date-time></date-time>
+</root>

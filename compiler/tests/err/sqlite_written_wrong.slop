@@ -1,0 +1,33 @@
+// Queries written the way another engine or a first try would, each with the error at what's wrong and what to write.
+import std/sql { Db }
+import std/collections { Set }
+
+schema sqlite {
+  create table users (id integer primary key, name text not null, age integer, price integer, meta text);
+}
+
+fn counts(db: Db) {
+  let _ = db.sql { insert into users (name, age) values (${"a"}) } // error `${"a"}`: 1 value for 2 columns
+  let _ = db.sql { insert into users (name) values (${"a"}, ${1}) } // error `${1}`: 2 values for 1 column
+}
+
+fn parameters(db: Db, xs: List<string>, set: Set<string>, x: int?) {
+  let _ = db.sql { select id from users where name in ${xs} } // error: `in` takes its values in parentheses: `in (${xs})`
+  let _ = db.sql { select id from users where name in (${set}) } // error: a `List` goes here, and this is `Set<string>`
+  let _ = db.sql { select id from users where price is ${x} } // error: SQLite's `is` takes a value
+  let _ = db.sql { select id from users where price is not distinct from ${x} }
+  let _ = db.sql { select json_extract(meta, '$.a') + 1 as n from users } // error: there's no `+` for `text` and `integer`
+}
+
+// Where nothing in the query says a parameter's type, SQLite binds it as text, and a cast says what it is.
+fn untyped(db: Db, changes: List<(string, int)>) {
+  let _ = db.sql { select ${7} as n } // error: this query parameter: expected `string`, but this is `int`
+  let _ = db.sql { select cast(${7} as integer) as n, cast(${1.5} as real) as ratio, cast(${true} as boolean) as flag }
+  // A subquery's value is typed by where it goes.
+  let _ = db.sql {
+    with r(name, age) as (values ${changes})
+    update users set age = (select r.age from r where r.name = users.name) where name in (select name from r)
+  }
+}
+
+fn main() {}

@@ -1,0 +1,45 @@
+// Every key a program can be told about, and commands given something on stdin: small, more than a pipe holds, to one that won't read it, and what can't be passed.
+import std/gooey.*
+import std/collections { MutMap }
+
+mutable type Check = {
+  commands: MutList<Command>,
+  said: MutMap<int, string>,
+  var printed: bool,
+}
+
+fn manyLines(): string {
+  let line = "x".repeat(999)
+  let lines: MutList<string> = MutList.empty()
+  for _ in 0..3000 { lines.push(line) }
+  return lines.freeze().join("\n")
+}
+
+// They finish in their own time, so what they said is held back until they all have, to come out in order.
+fn results(check: Check) {
+  for i, command in check.commands.freeze() {
+    if let result = command.take() { check.said.put(i, "${result.exitCode}: ${result.output.length}: [${result.output.slice(0, to: result.output.length.min(7)).replace("\n", "|")}]") }
+  }
+  if check.printed || check.said.length < check.commands.length { return }
+  check.printed = true
+  for i, name in ["fed", "big", "unread", "refused"] { print("${name}: ${check.said.get(i) ?? ""}") }
+}
+
+fn main() {
+  let check = Check { commands: MutList.empty(), said: MutMap.empty(), printed: false }
+  check.commands.push(startCommand(["cat"], input: "one\ntwo"))
+  check.commands.push(startCommand(["cat"], input: manyLines()))
+  check.commands.push(startCommand(["true"], input: manyLines()))
+  check.commands.push(startCommand(["cat"], input: "a\0b"))
+  runSurfaces(() => {
+    Window("input", width: 200, height: 100) {
+      for press in keyPresses() {
+        print("${press.key} ctrl=${press.ctrl} shift=${press.shift} alt=${press.alt} super=${press.super}")
+      }
+      results(check)
+      if !typedText().isEmpty() { print("typed: ${typedText()}") }
+      if wheelX() != 0.0 { print("sideways: ${wheelX()}") }
+      if mouseDown() { print("shift held: ${shiftHeld()}") }
+    }
+  })
+}

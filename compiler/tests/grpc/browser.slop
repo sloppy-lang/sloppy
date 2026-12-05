@@ -1,0 +1,50 @@
+// gRPC-Web for a page in a real browser, which browser.mjs drives: a service mounted with `grpcWeb` that serves the page too, for a page of
+// its own origin, and a server with only the page, for one of another site, `localhost` to the service's `127.0.0.1`, let in by `cors`. It
+// says the page's port as `page N` and the service's as `port N`, and serves until it's stopped.
+import std/build
+import std/grpc
+import std/http
+import std/program
+
+pub let billing = grpc.service("cases/billing.proto")
+
+let page = build.files("browser")
+
+type Billing: billing.BillingService = {}
+
+fn Billing.getInvoice(self, request: billing.GetInvoiceRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> {
+  call.header("x-head", "from-the-head")
+  call.trailer("x-tail", "from-the-end")
+  let seen = "${call.value("x-user-agent") ?? "nothing"}/${call.value("x-grpc-web") ?? "none"}"
+  return Ok(billing.Invoice { id: request.id, who: "Ada", sawTimeout: seen })
+}
+
+fn Billing.watch(self, request: billing.WatchRequest, out: grpc.Writer<billing.WatchReply>, call: grpc.Call): Result<void, grpc.Failed | Error> {
+  call.header("x-stream-head", "watching")
+  for n in 1..=request.count { out.send(billing.WatchReply { n }) }
+  call.trailer("x-stream-trailer", "done")
+  return Ok()
+}
+
+fn Billing.fail(self, request: billing.FailRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> { return Err(grpc.Failed { status: .Unimplemented, message: "" }) }
+
+fn Billing.slow(self, request: billing.SlowRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> { return Err(grpc.Failed { status: .Unimplemented, message: "" }) }
+
+fn Billing.collect(self, requests: grpc.Requests<billing.Chunk>, call: grpc.Call): Result<billing.Summary, grpc.Failed | Error> { return Err(grpc.Failed { status: .Unimplemented, message: "" }) }
+
+fn Billing.chat(self, requests: grpc.Requests<billing.Note>, out: grpc.Writer<billing.Note>, call: grpc.Call): Result<void, grpc.Failed | Error> { return Err(grpc.Failed { status: .Unimplemented, message: "" }) }
+
+fn main(): Result<void> {
+  scope s {
+    let other = try http.app().static("/", page).start(s, "127.0.0.1", 0)
+    let service = http.app()
+      .static("/", page)
+      .cors(["http://localhost:${other.port}"], exposed: ["x-head", "x-stream-head"])
+      .grpcWeb(billing.serveBillingService(Billing {}))
+    let served = try service.start(s, "127.0.0.1", 0)
+    print("page ${other.port}")
+    print("port ${served.port}")
+    let _ = program.waitForStop()
+  }
+  return Ok()
+}

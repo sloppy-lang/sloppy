@@ -1,0 +1,9 @@
+// What `main` returns goes through `toString` too.
+type Problem = { why: string }
+fn Problem.toString(self): string { return "problem: ${self.why}" }
+fn main(): Result<void, Problem> {
+  print("started") // expect: started
+  return Err(Problem { why: "it failed".upper() })
+}
+// expect-exit: 1
+// expect-stderr: error: problem: IT FAILED

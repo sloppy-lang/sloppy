@@ -1,0 +1,12 @@
+---
+// A comment as the compiler printed it: its line breaks kept, and what's between backquotes as code, which links to what it names when
+// that's in the library. `pkg` is the package whose comment it is, where `Instant` means its own, and with no `pkg` nothing links, as in
+// something that's a link itself. It's all on one line, as the paragraph's white space is kept.
+import { hrefOf } from "../names";
+
+const { text, pkg } = Astro.props;
+const pieces = String(text).split("`");
+const linked = pieces.map((piece, at) => ({ piece, code: at % 2 === 1, href: at % 2 === 1 && pkg ? hrefOf(piece, pkg) : undefined }));
+---
+
+<p class="prose">{linked.map(({ piece, code, href }) => (!code ? piece : href ? <a href={href}><code>{piece}</code></a> : <code>{piece}</code>))}</p>

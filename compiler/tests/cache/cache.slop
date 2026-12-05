@@ -1,0 +1,494 @@
+// `import std/cache` where it takes a clock or other tasks: expiry on a `TestClock`, many tasks missing one key, loads that fail, waiters and loaders that are
+// cancelled, and a cache let go of with loads still running. tests/run/cache.slop is what one task sees, and cores.slop is other cores.
+import std/cache { Cache }
+import std/resilience { withTimeout }
+import std/time { TestClock }
+import std/tasks { Atom, Cancel, catchPanic, Weak }
+
+type Page = { url: string, body: string }
+type Down = { why: string }
+
+fn slowly(loads: Atom<int>, url: string, wait: Duration): Result<Page, Down> {
+  loads.update(n => n + 1)
+  sleep(wait)
+  if url.startsWith("bad") { return Err(Down { why: "${url} is down" }) }
+  return Ok(Page { url, body: "the body of ${url}" })
+}
+
+test "an entry is there until its time to live is over, to the nanosecond" {
+  let clock = TestClock.freeze()
+  let pages: Cache<string, int> = Cache.new("pages", max: 10, ttl: Duration.seconds(60))
+  pages.put("a", 1)
+  clock.advance(Duration.seconds(59))
+  assert pages.get("a") == Some(1)
+  clock.advance(Duration.nanos(999999999))
+  assert pages.get("a") == Some(1)
+  clock.advance(Duration.nanos(1))
+  assert pages.get("a") == None
+  let stats = pages.stats()
+  assert stats.hits == 2 && stats.misses == 1 && stats.expired == 1 && stats.evictions == 0 && stats.size == 0 && stats.weight == 0
+  // Counted once, however often it's asked for after that.
+  assert pages.get("a") == None
+  assert pages.stats().expired == 1
+}
+
+test "an entry's own time to live is used in place of the cache's, and putting again starts it over" {
+  let clock = TestClock.freeze()
+  let pages: Cache<string, int> = Cache.new("pages", max: 10, ttl: Duration.seconds(60))
+  pages.put("short", 1, ttl: Duration.seconds(5))
+  pages.put("long", 2, ttl: Duration.hours(2))
+  pages.put("usual", 3)
+  clock.advance(Duration.seconds(5))
+  assert pages.get("short") == None && pages.get("long") == Some(2) && pages.get("usual") == Some(3)
+  clock.advance(Duration.seconds(50))
+  pages.put("usual", 4)
+  clock.advance(Duration.seconds(59))
+  assert pages.get("usual") == Some(4)
+  clock.advance(Duration.hours(1))
+  assert pages.get("usual") == None && pages.get("long") == Some(2)
+  clock.advance(Duration.hours(1))
+  assert pages.get("long") == None
+  // With no time to live at all, it stays.
+  let kept: Cache<string, int> = Cache.new("kept", max: 10)
+  kept.put("a", 1)
+  kept.put("b", 2, ttl: Duration.seconds(1))
+  clock.advance(Duration.hours(100000))
+  assert kept.get("a") == Some(1) && kept.get("b") == None
+}
+
+test "what's past its time goes when room is needed, used or not, and isn't loaded from" {
+  let clock = TestClock.freeze()
+  let pages: Cache<string, int> = Cache.new("pages", max: 3)
+  pages.put("old", 1, ttl: Duration.seconds(1))
+  pages.put("b", 2)
+  pages.put("c", 3)
+  assert pages.get("old") == Some(1)
+  clock.advance(Duration.seconds(2))
+  pages.put("d", 4)
+  // `old` had been used, which would have kept it one more round and cost `b` its place.
+  assert pages.get("b") == Some(2) && pages.get("c") == Some(3) && pages.get("d") == Some(4)
+  assert pages.stats().expired == 1 && pages.stats().evictions == 0
+  assert pages.remove("old") == None
+  pages.put("gone", 5, ttl: Duration.seconds(1))
+  clock.advance(Duration.seconds(1))
+  assert pages.remove("gone") == None
+  var asked = 0
+  pages.put("stale", 6, ttl: Duration.seconds(1))
+  clock.advance(Duration.seconds(1))
+  let fresh = pages.getOrCompute("stale", () => {
+    asked += 1
+    return 7
+  })
+  assert fresh == 7 && asked == 1 && pages.get("stale") == Some(7)
+}
+
+test "a load's result has the time to live it was asked for" {
+  let clock = TestClock.freeze()
+  let pages: Cache<string, int, Down> = Cache.new("pages", max: 10, ttl: Duration.seconds(60))
+  var asked = 0
+  let load = (): Result<int, Down> => {
+    asked += 1
+    return Ok(asked)
+  }
+  assert pages.getOrLoad("a", load, ttl: Duration.seconds(5)) == Ok(1)
+  assert pages.getOrLoad("b", load) == Ok(2)
+  clock.advance(Duration.seconds(5))
+  assert pages.getOrLoad("a", load, ttl: Duration.seconds(5)) == Ok(3)
+  assert pages.getOrLoad("b", load) == Ok(2)
+}
+
+test "a failure is remembered for as long as was asked, and then it's loaded again" {
+  let clock = TestClock.freeze()
+  let pages: Cache<string, Page, Down> = Cache.new("pages", max: 10, rememberFailures: Duration.seconds(10))
+  let loads = Atom.new(0)
+  for _ in 0..5 { assert pages.getOrLoad("bad", () => slowly(loads, "bad", Duration.millis(1))) == Err(Down { why: "bad is down" }) }
+  assert loads.get() == 1
+  clock.advance(Duration.seconds(10))
+  assert pages.getOrLoad("bad", () => slowly(loads, "bad", Duration.millis(1))).isErr()
+  assert loads.get() == 2
+  let stats = pages.stats()
+  assert stats.hits == 4 && stats.misses == 2 && stats.loads == 2 && stats.loadFailures == 2 && stats.expired == 1 && stats.size == 1
+  // A value put there takes its place.
+  pages.put("bad", Page { url: "bad", body: "fixed by hand" })
+  assert pages.getOrLoad("bad", () => slowly(loads, "bad", Duration.millis(1))).isOk() && loads.get() == 2
+}
+
+test "a thousand tasks missing one key run one load, and all get the value that went in" {
+  let pages: Cache<string, Page, Down> = Cache.new("pages", max: 10)
+  let loads = Atom.new(0)
+  let got: Channel<string> = Channel.bounded(1000)
+  scope s {
+    for _ in 0..1000 {
+      s.spawn(() => {
+        match pages.getOrLoad("/home", () => slowly(loads, "/home", Duration.millis(30))) {
+          Ok(page) => got.send(page.body)
+          Err(e) => got.send(e.why)
+        }
+      })
+    }
+  }
+  got.close()
+  var right = 0
+  while let body = got.recv() {
+    if body == "the body of /home" { right += 1 }
+  }
+  assert right == 1000
+  assert loads.get() == 1
+  let stats = pages.stats()
+  assert stats.hits == 0 && stats.misses == 1000 && stats.loads == 1 && stats.loadFailures == 0 && stats.size == 1
+  assert pages.getOrLoad("/home", () => slowly(loads, "/home", Duration.millis(30))).isOk() && loads.get() == 1
+}
+
+test "different keys load at the same time" {
+  let pages: Cache<int, Page, Down> = Cache.new("pages", max: 100)
+  let loads = Atom.new(0)
+  let began = time.Now.instant()
+  scope s {
+    for n in 0..50 {
+      for _ in 0..4 {
+        s.spawn(() => { let _ = pages.getOrLoad(n, () => slowly(loads, "/${n}", Duration.millis(200))) })
+      }
+    }
+  }
+  assert loads.get() == 50
+  // One after another would be ten seconds.
+  assert began.until(time.Now.instant()) < Duration.seconds(5)
+  assert pages.stats().size == 50
+}
+
+test "a load that fails fails for everyone waiting, and nothing is kept" {
+  let pages: Cache<string, Page, Down> = Cache.new("pages", max: 10)
+  let loads = Atom.new(0)
+  let failed = Atom.new(0)
+  scope s {
+    for _ in 0..200 {
+      s.spawn(() => {
+        if pages.getOrLoad("bad", () => slowly(loads, "bad", Duration.millis(20))) == Err(Down { why: "bad is down" }) { failed.update(n => n + 1) }
+      })
+    }
+  }
+  assert failed.get() == 200 && loads.get() == 1
+  let stats = pages.stats()
+  assert stats.size == 0 && stats.loads == 1 && stats.loadFailures == 1 && stats.misses == 200
+  // So the next one to ask loads again.
+  assert pages.getOrLoad("bad", () => slowly(loads, "bad", Duration.millis(1))).isErr() && loads.get() == 2
+}
+
+test "a waiter that's cancelled stops waiting, and the load goes on for the rest" {
+  let pages: Cache<string, Page, Down> = Cache.new("pages", max: 10)
+  let loads = Atom.new(0)
+  let got = Atom.new(0)
+  let stop = Cancel.new()
+  scope s {
+    s.spawn(() => {
+      if pages.getOrLoad("/slow", () => slowly(loads, "/slow", Duration.millis(1500))).isOk() { got.update(n => n + 1) }
+    })
+    sleep(Duration.millis(20))
+    for _ in 0..5 {
+      s.spawn(() => {
+        if pages.getOrLoad("/slow", () => slowly(loads, "/slow", Duration.millis(1500))).isOk() { got.update(n => n + 1) }
+      })
+    }
+    // One gives up after a while, and one is stopped from outside.
+    let limited = withTimeout(Duration.millis(40), () => pages.getOrLoad("/slow", () => slowly(loads, "/slow", Duration.millis(1500))).isOk())
+    assert limited.isErr()
+    s.spawn(() => {
+      sleep(Duration.millis(20))
+      stop.cancel()
+    })
+    let stopped = stop.run(() => pages.getOrLoad("/slow", () => slowly(loads, "/slow", Duration.millis(1500))))
+    assert stopped.isErr() && stop.cancelled() && !stop.timedOut()
+    // Both were back before the load was over, which went on.
+    assert loads.get() == 1 && pages.stats().size == 0
+  }
+  assert got.get() == 6 && loads.get() == 1
+  assert pages.get("/slow")?.body == Some("the body of /slow")
+}
+
+test "when the task that's loading is cancelled, one of those waiting loads instead" {
+  let pages: Cache<string, Page, Down> = Cache.new("pages", max: 10)
+  let loads = Atom.new(0)
+  let got = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      let first = withTimeout(Duration.millis(50), () => pages.getOrLoad("/slow", () => slowly(loads, "/slow", Duration.millis(5000))).isOk())
+      assert first.isErr()
+    })
+    sleep(Duration.millis(10))
+    for _ in 0..20 {
+      s.spawn(() => {
+        if pages.getOrLoad("/slow", () => slowly(loads, "/slow", Duration.millis(30))).isOk() { got.update(n => n + 1) }
+      })
+    }
+  }
+  assert got.get() == 20
+  assert loads.get() == 2
+  let stats = pages.stats()
+  assert stats.misses == 21 && stats.hits == 0 && stats.loads == 2 && stats.size == 1
+}
+
+test "a load that panics takes only its own task with it" {
+  let pages: Cache<string, Page, Down> = Cache.new("pages", max: 10)
+  let loads = Atom.new(0)
+  let got = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      let first = catchPanic(() => pages.getOrLoad("/odd", (): Result<Page, Down> => {
+        sleep(Duration.millis(30))
+        panic("the loader broke")
+      }).isOk())
+      assert first.isErr()
+    })
+    sleep(Duration.millis(5))
+    for _ in 0..10 {
+      s.spawn(() => {
+        if pages.getOrLoad("/odd", () => slowly(loads, "/odd", Duration.millis(10))).isOk() { got.update(n => n + 1) }
+      })
+    }
+  }
+  assert got.get() == 10 && loads.get() == 1
+}
+
+test "something that can't fail makes its own value where a load failed, remembered or waited for" {
+  let pages: Cache<string, Page, Down> = Cache.new("pages", max: 10, rememberFailures: Duration.minutes(1))
+  let loads = Atom.new(0)
+  let made = Atom.new(0)
+  scope s {
+    s.spawn(() => { assert pages.getOrLoad("bad", () => slowly(loads, "bad", Duration.millis(40))) == Err(Down { why: "bad is down" }) })
+    sleep(Duration.millis(5))
+    // This one waits for the load above, which fails.
+    s.spawn(() => {
+      let page = pages.getOrCompute("bad", () => {
+        made.update(n => n + 1)
+        return Page { url: "bad", body: "made while waiting" }
+      })
+      assert page.body == "made while waiting"
+    })
+  }
+  assert loads.get() == 1 && made.get() == 1
+  assert pages.get("bad")?.body == Some("made while waiting")
+  // And this one finds a failure that's being remembered.
+  assert pages.getOrLoad("worse", () => slowly(loads, "bad again", Duration.millis(1))).isErr()
+  assert pages.getOrLoad("worse", () => slowly(loads, "bad again", Duration.millis(1))).isErr() && loads.get() == 2
+  assert pages.getOrCompute("worse", () => Page { url: "worse", body: "made over it" }).body == "made over it"
+  assert pages.getOrLoad("worse", () => slowly(loads, "bad again", Duration.millis(1))) == Ok(Page { url: "worse", body: "made over it" })
+  assert loads.get() == 2
+}
+
+test "many that make their value where a load failed make it once between them" {
+  let pages: Cache<string, Page, Down> = Cache.new("pages", max: 10, rememberFailures: Duration.minutes(1))
+  let loads = Atom.new(0)
+  let made = Atom.new(0)
+  let make = (url: string): Page => {
+    made.update(n => n + 1)
+    sleep(Duration.millis(20))
+    return Page { url, body: "made once" }
+  }
+  scope s {
+    s.spawn(() => { assert pages.getOrLoad("bad", () => slowly(loads, "bad", Duration.millis(60))).isErr() })
+    sleep(Duration.millis(5))
+    // Ten wait for the load above, which fails.
+    for _ in 0..10 {
+      s.spawn(() => { assert pages.getOrCompute("bad", () => make("bad")).body == "made once" })
+    }
+  }
+  assert loads.get() == 1 && made.get() == 1 && pages.stats().loads == 2
+  // And ten at once find a failure that's being remembered.
+  assert pages.getOrLoad("worse", () => slowly(loads, "bad again", Duration.millis(1))).isErr()
+  scope s {
+    for _ in 0..10 {
+      s.spawn(() => { assert pages.getOrCompute("worse", () => make("worse")).body == "made once" })
+    }
+  }
+  assert loads.get() == 2 && made.get() == 2 && pages.stats().loads == 4
+  assert pages.audit() == None
+}
+
+// One task retries a load that keeps failing, and another makes its value for the same key once the first load is under way.
+test fn behindRetries(): int {
+  let pages: Cache<string, Page, Down> = Cache.new("pages", max: 10)
+  let loads = Atom.new(0)
+  let loadsBeforeMade = Atom.new(-1)
+  let tries = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      for _ in 0..20 {
+        tries.update(n => n + 1)
+        let _ = pages.getOrLoad("k", () => {
+          loads.update(n => n + 1)
+          sleep(Duration.millis(10))
+          return Err(Down { why: "down" })
+        })
+      }
+    })
+    s.spawn(() => {
+      sleep(Duration.millis(1))
+      let page = pages.getOrCompute("k", () => {
+        loadsBeforeMade.set(loads.get())
+        return Page { url: "k", body: "made" }
+      })
+      assert page.body == "made"
+    })
+  }
+  // The retries after the make found its value, and loaded nothing.
+  assert tries.get() == 20 && loads.get() == loadsBeforeMade.get()
+  assert pages.audit() == None
+  return loadsBeforeMade.get()
+}
+
+sim test "a value is made after the first failed load it waited for, however often other tasks try again" {
+  assert behindRetries() == 1
+}
+
+test "and with real time" {
+  assert behindRetries() <= 2
+}
+
+sim test "one that would make the value, cancelled as the load it waited for fails, leaves nothing that holds up the next" {
+  let pages: Cache<string, Page, Down> = Cache.new("pages", max: 10)
+  scope s {
+    s.spawn(() => {
+      let _ = pages.getOrLoad("k", () => {
+        sleep(Duration.millis(10))
+        return Err(Down { why: "down" })
+      })
+    })
+    // Its time is up at the moment the load fails, so the seed says which comes first.
+    s.spawn(() => {
+      sleep(Duration.millis(1))
+      let _ = withTimeout(Duration.millis(9), () => pages.getOrCompute("k", () => Page { url: "k", body: "made" }).body)
+    })
+  }
+  assert pages.audit() == None
+  let after = withTimeout(Duration.seconds(5), () => pages.getOrLoad("k", () => Ok(Page { url: "k", body: "loaded" })).isOk())
+  assert after == Ok(true)
+}
+
+// Loads that fail and values made, for one key from twelve tasks at once.
+test fn mixed(remember: bool) {
+  let pages: Cache<string, Page, Down> = if remember { Cache.new("pages", max: 10, rememberFailures: Duration.millis(3)) } else { Cache.new("pages", max: 10) }
+  let made = Atom.new(0)
+  scope s {
+    for i in 0..12 {
+      s.spawn(() => {
+        sleep(Duration.millis(i % 4))
+        if i % 3 == 0 {
+          let _ = pages.getOrLoad("k", () => {
+            sleep(Duration.millis(2))
+            return Err(Down { why: "down" })
+          })
+        } else {
+          let page = pages.getOrCompute("k", () => {
+            made.update(n => n + 1)
+            sleep(Duration.millis(1))
+            return Page { url: "k", body: "made" }
+          })
+          assert page.body == "made"
+        }
+      })
+    }
+  }
+  assert made.get() == 1
+  assert pages.audit() == None
+  let stats = pages.stats()
+  assert stats.hits + stats.misses == 12
+}
+
+sim test "a value is made once among loads that fail, whichever order they run in" { mixed(false) }
+sim test "and the same when the failures are remembered" { mixed(true) }
+
+test "a waiter whose loader was cancelled is counted once, whatever it finds when it looks again" {
+  let pages: Cache<string, Page, Down> = Cache.new("pages", max: 10)
+  let loads = Atom.new(0)
+  let got = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      let first = withTimeout(Duration.millis(60), () => pages.getOrLoad("/slow", () => slowly(loads, "/slow", Duration.millis(5000))).isOk())
+      assert first.isErr()
+    })
+    sleep(Duration.millis(10))
+    for _ in 0..10 {
+      s.spawn(() => {
+        if pages.getOrLoad("/slow", () => slowly(loads, "/slow", Duration.millis(5000))) == Ok(Page { url: "/slow", body: "put by hand" }) { got.update(n => n + 1) }
+      })
+    }
+    sleep(Duration.millis(10))
+    // By the time the ten look again, it's there, and none of them loads.
+    pages.put("/slow", Page { url: "/slow", body: "put by hand" })
+  }
+  assert got.get() == 10 && loads.get() == 1
+  let stats = pages.stats()
+  assert stats.hits == 0 && stats.misses == 11 && stats.loads == 1
+}
+
+test "a cache let go of while loads are running leaves nothing behind" {
+  let loads = Atom.new(0)
+  scope s {
+    let pages: Cache<int, Page, Down> = Cache.new("pages", max: 4)
+    for n in 0..40 {
+      s.spawn(() => { let _ = pages.getOrLoad(n % 8, () => slowly(loads, "/${n}", Duration.seconds(30))) })
+    }
+    sleep(Duration.millis(30))
+    assert pages.stats().loads == 8
+    s.cancel()
+  }
+  assert loads.get() == 8
+  // And one whose scope ends by a panic in the middle of a load.
+  let broke = catchPanic(() => {
+    let pages: Cache<int, Page, Down> = Cache.new("pages", max: 4)
+    scope s {
+      for n in 0..10 {
+        s.spawn(() => { let _ = pages.getOrLoad(n % 2, () => slowly(loads, "/${n}", Duration.seconds(30))) })
+      }
+      sleep(Duration.millis(20))
+      panic("no more")
+    }
+  })
+  assert broke.isErr()
+}
+
+test "a load can use the cache for other keys, and put its own" {
+  let pages: Cache<int, int> = Cache.new("pages", max: 100)
+  let chained = pages.getOrCompute(3, () => pages.getOrCompute(2, () => 20) + pages.getOrCompute(1, () => 10))
+  assert chained == 30 && pages.get(2) == Some(20) && pages.stats().loads == 3
+  // What a load puts for its own key is replaced by what it returns.
+  let own = pages.getOrCompute(9, () => {
+    pages.put(9, -1)
+    return 34
+  })
+  assert own == 34 && pages.get(9) == Some(34)
+}
+
+test "values are the program's own, and come back as the same value, not a copy" {
+  let pages: Cache<string, List<Page>> = Cache.new("pages", max: 10)
+  let many = [Page { url: "/a", body: "a".repeat(100000) }, Page { url: "/b", body: "b".repeat(100000) }]
+  pages.put("all", many)
+  let back = pages.get("all") ?? []
+  assert back == many
+  // Had it been copied, a `Weak` to what went in wouldn't be what came out.
+  assert Weak.new(back) == Weak.new(many)
+  let keys: Cache<Page, int> = Cache.new("keys", max: 10)
+  keys.put(Page { url: "/a", body: "" }, 1)
+  assert keys.get(Page { url: "/a", body: "" }) == Some(1) && keys.get(Page { url: "/a", body: "x" }) == None
+}
+
+sim test "time to live in a simulated test runs out while tasks sleep, in whatever order they run" {
+  let pages: Cache<string, Page, Down> = Cache.new("pages", max: 10, ttl: Duration.minutes(10))
+  let loads = Atom.new(0)
+  scope s {
+    for _ in 0..6 {
+      s.spawn(() => { assert pages.getOrLoad("/home", () => slowly(loads, "/home", Duration.seconds(2))).isOk() })
+    }
+  }
+  assert loads.get() == 1
+  sleep(Duration.minutes(9))
+  assert pages.get("/home") != None
+  sleep(Duration.minutes(1))
+  assert pages.get("/home") == None
+  scope s {
+    for _ in 0..6 {
+      s.spawn(() => { assert pages.getOrLoad("/home", () => slowly(loads, "/home", Duration.hours(1))).isOk() })
+    }
+  }
+  assert loads.get() == 2 && pages.stats().expired == 1
+}

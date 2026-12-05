@@ -1,0 +1,4 @@
+<!-- wrong: hex: base64 where hexadecimal is wanted -->
+<root xmlns:p="urn:example:p">
+  <hex>QUJD</hex>
+</root>

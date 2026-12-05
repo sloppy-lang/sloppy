@@ -1,0 +1,8 @@
+// What a panic says is the rule, and not the value, which could be a password.
+type Password(string) where self.value.length >= 8
+
+fn main(args: List<string>) {
+  print(Password("secret${args.length}").expect("a password").value)
+}
+// expect-exit: 101
+// expect-stderr: this isn't a valid `Password`, which has to satisfy `self.value.length >= 8`

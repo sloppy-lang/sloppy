@@ -1,0 +1,4 @@
+<!-- wrong: not-basic-latin: an a, which is in the Basic Latin block -->
+<root>
+  <not-basic-latin>&#xE9;a</not-basic-latin>
+</root>

@@ -1,0 +1,5 @@
+<!-- wrong: n is 10, above the maxInclusive of its type -->
+<root>
+  <head/>
+  <n>10</n>
+</root>

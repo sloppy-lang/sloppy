@@ -1,0 +1,8 @@
+<!-- Refused: The default "soon" of an attribute is not valid for its type xs:date. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:attribute name="a" type="xs:date" default="soon"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

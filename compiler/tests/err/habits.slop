@@ -1,0 +1,183 @@
+// What people bring from other languages, and exactly what to write instead. See `src/habits.odin`.
+
+function one() {} // error: Functions start with `fn`: `fn one(a: int): int { ... }`.
+def two() {} // error: Functions start with `fn`
+async fn three() {} // error: delete `async`
+export fn four() {} // error: Write `pub`
+private fn five() {} // error: Delete this.
+const SIX = 6 // error: Write `let SIX = ...`. A top-level `let`
+class Seven { } // error: Write `type Seven = { field: int }`, with methods after it as `fn Seven.name(self) { ... }`.
+struct Eight { a: int } // error: Write `type Eight = { field: int }`
+enum Nine { Up, Down } // error: Write `type Nine = | Up | Down`.
+impl Ten { } // error: `fn Ten.name(self) { ... }`
+trait Eleven { } // error: Write `interface Eleven { fn name(self): int }`.
+use time // error: Write `import std/time`.
+from time import Instant // error: Write `import std/time { Instant }`.
+package thing // error: A package is its directory
+import { Instant } from "time" // error: Write `import std/time { Instant }`.
+import * as t from "time" // error: Write `import std/time as t`
+import t2 from "time" // error: Write `import std/time as t2`.
+import std/collections { Set, Map }
+import std/uuid { Uuid as Id } // error `as Id`: Leave out `as Id`. Only a package can be: `import std/uuid as t`, and then `t.Uuid`.
+import std/fs
+print("top") // error: Put it in `fn main() { ... }`.
+@Override // error: Sloppy has no annotations
+# a comment // error: Comments start with `//`. // error: expected a declaration, but found `a`
+type Point = { x: int, fn m(self) { } } // error: Write `fn Point.m(self) { ... }` after the `}`.
+
+fn arrow() -> int { return 1 } // error: Write `fn arrow(): int`.
+fn goStyle() int { return 1 } // error: Write `fn goStyle(): int`.
+fn paramStyle(a int): int { return a } // error: Write `a: int`.
+fn listType(a: []int, b: [string], c: string[]): int { return a.length + b.length + c.length } // error: Write `List<int>`. // error: a list's type is written `List<T>` // error: a list's type is written `List<T>`
+
+fn words(xs: List<int>): int {
+  const a = 1 // error: Write `let a = ...`, or `var a = ...` if it changes.
+  let mut b = 2 // error: Write `var b = ...`.
+  b = a
+  val c = b // error: Write `let c = ...`
+  return xs.length + c
+}
+
+fn forms(f: fn(): int, xs: List<int>, flag: bool) {
+  await f() // error `await`: so call it: `f()`.
+  go f() // error `go`: `scope s { s.spawn(() => f()) }`
+  throw "bad" // error: `return Err(Error("bad"))`
+  try { print("x") } catch (e) { print("y") } // error: Sloppy has no `try` block
+  let a = not flag // error: Write `!flag`.
+  let b = flag and flag // error: Write `&&`.
+  let c = flag or flag // error: Write `||`.
+  let d = 1 === 1 // error: Write `==`.
+  let e = 1 !== 1 // error: Write `!=`.
+  let g = flag ? 1 : 2 // error: Write `if flag { 1 } else { 2 }`.
+  let h = xs.map(x -> x + 1) // error: Write `x => x + 1`.
+  let i = xs.map(|x| x + 1) // error: Write `(x) => x + 1`.
+  let j = fn(x: int) { return x } // error: Write `(x: int) => { ... }`
+  let k = { "a": 1 } // error: `Map.empty().put("a", value)`
+  let l = { a: 1 } // error: `type T = { a: int }`
+  let m = Color::Red // error `:`: Write `Color.Red`.
+  loop { print("x") } // error: Write `while true { ... }`.
+  print("${a}${b}${c}${d}${e}${g}${h}${i}${j}${k}${l}${m}")
+}
+
+fn increments() {
+  var x = 1
+  x++ // error: Write `x += 1`.
+  x-- // error: Write `x -= 1`.
+  ++x // error: Write `x += 1`
+  let y = x++ // error: Write `x += 1`
+  print("${x}${y}")
+}
+
+fn loops(xs: List<int>) {
+  for (let i = 0; i < 3; i++) { print("${i}") } // error: Write `for i in 0..3 { ... }`
+  for (;;) { break } // error: Write `while true { ... }`.
+  for (const x of xs) { print("${x}") } // error: Write `for x in xs { ... }`.
+  for (x in xs) { print("${x}") } // error: Write `for x in xs { ... }`.
+  for x of xs { print("${x}") } // error: Write `for x in xs { ... }`.
+  for x : xs { print("${x}") } // error: Write `for x in xs { ... }`.
+  for (a, b) in [(1, 2)] { print("${a}${b}") } // this one's fine
+  if xs.isEmpty() print("empty") // error: Add braces, even around one statement
+}
+
+fn results(g: fn(): Result<int>): Result<int> {
+  let x = g()? // error: Write `try g()`
+  let y: int? = 1
+  let z = y!! // error: Write `y.expect("why it can't be empty")`
+  println!("x") // error `!`: Write `println(...)`, without the `!`
+  return Ok(x)
+}
+
+fn names(): int {
+  let a = null // error: Write `None`, in a type written `T?`
+  let b = nil // error: Write `None`, in a type written `T?`
+  let c = this // error: Write `self`
+  println("x") // error: Write `print("text")`
+  let d = len("x") // error: `x.length`
+  let e = str(1) // error: `"${x}"`
+  let f = parseInt("1") // error: `text.toInt()`
+  spawn(() => {}) // error: Tasks run in a scope
+  let g = chan // error: `Channel.bounded(10)`
+  let h = args // error: `fn main(args: List<string>)`
+  let i = sys // error: Files are `fs`, with `import std/fs`
+  let i2 = os // error: It's in `system`
+  let j = readFile("x") // error: `fs.readText(path)`
+  let k = range(3) // error: `for i in 0..n { ... }`
+  let l = HashMap() // error: `Map.empty().put(key, value)`
+  let m = True // error: Write `true`.
+  let n = sum([1]) // error: `xs.fold(0, (total, x) => total + x)`
+  switch (1) { } // error: Write `match x { pattern => value, _ => other }`.
+  return 1
+}
+
+fn types(a: number, b: Int, c: String, d: boolean, e: Vec<int>, f: HashMap<int, int>, g: Optional<int>, h: any) {} // error: Write `int` or `float`. // error: there's no type called `Int` // error: there's no type called `String` // error: there's no type called `boolean` // error: there's no type called `Vec` // error: there's no type called `HashMap` // error: there's no type called `Optional` // error: there's no type called `any`
+fn types2(a: boolean) {} // error: Write `bool`.
+fn types3(a: Vec<int>) {} // error: Write `List<T>`
+fn types4(a: HashMap<int, int>) {} // error: Write `Map<K, V>`
+fn types5(a: any) {} // error: Sloppy has no type for anything at all
+fn types6(a: Promise<int>) {} // error: any function can block
+
+type Color = | Red | Blue
+type Row = { id: int }
+fn synonyms(s: string, xs: List<int>, m: MutList<int>, set: Set<int>, b: Bytes, map: Map<string, int>, e: Error, c: Channel<int>) {
+  print("${s.len()}") // error: Write `.length`, a field.
+  print("${xs.size()}") // error: Write `.length`, a field.
+  print("${s.length()}") // error: Write `s.length`.
+  print(e.message) // error: Write `e.message()`.
+  xs.push(1) // error: Write `.add(...)`, which returns a new `List`, or use `MutList`
+  m.append(1) // error: Write `.push(...)`.
+  print(s.toUpperCase()) // error: Write `.upper()`.
+  print(s.substring(1)) // error: Write `.slice(...)`.
+  print("${set.contains(1)}") // error: Write `.has(...)`.
+  print("${xs.has(1)}") // error: Write `.contains(...)`.
+  print("${map.containsKey("a")}") // error: Write `.has(...)`.
+  print("${xs.sort()}") // error: Write `.sortedBy(...)`.
+  print(fs.read("x")) // error: Write `fs.readText(...)`.
+  print(fs.nothingLikeThis("x")) // error: It has `append`, `appendBytes`, `copy`, `create`
+  let d = Channel.new(3) // error: Write `Channel.bounded(...)`.
+  let f = Map.of() // error: Write `Map.empty(...)`.
+  let g = List.of(1) // error: `[1, 2]`
+  let h = int.parse("1") // error: Write `text.toInt()`
+  let i = Red // error: Write `Color.Red`
+  let j = .Blue // error: Write `Color.Blue`
+  let k = Row { idd: 1 } // error `idd`: Did you mean `id`?
+  let l = Row { q: 1 } // error `q`: It has `id`.
+  let n = Color.Green // error: `Red`
+  print("${d}${f}${g}${h}${i}${j}${k}${l}${n}${c}")
+}
+
+fn values(a: int, n: int, x: float) {
+  print(1) // error: `"${1}"`
+  print(n) // error: `"${n}"`
+  print("a" + 1) // error: `"a${1}"`
+  print("a" + "b") // error: `"ab"`
+  print("n" + "${n}") // error: `"n${n}"`
+  let b: float = a // error: Write `float(a)`
+  let c: int = x // error: Write `int(x)`
+  sleep(1.second) // error: Numbers have no units. Write `Duration.seconds(1)`.
+  sleep(5.minutes) // error: Write `Duration.minutes(5)`
+  sleep(250.ms) // error: Write `Duration.millis(250)`
+  print("${b}${c}")
+}
+
+// `as` is read on as the conversion it means, so the `i8` it makes is what `small` takes.
+fn small(xs: List<i8>): int { return xs.length }
+fn casts(n: int) {
+  let _ = small([1 as i8, n as i8]) // error `as i8`: A conversion is `i8(1)`, which panics if the value doesn't fit. // error `as i8`: A conversion is `i8(n)`
+  let _ = n as Error // error `as Error`: Use `float(n)` or `int(x)` to convert a number
+}
+
+fn takesTwo(a: int, b: int = 1) { print("${a}${b}") }
+fn calls() {
+  takesTwo(b: 2, 1) // error: Write `takesTwo(1, b: 2)`.
+  takesTwo() // error: It's `takesTwo(a: int, b: int = ...)`.
+  takesTwo(1, 2, 3) // error: It's `takesTwo(a: int, b: int = ...)`.
+}
+
+fn returnsOne(a: int): int { return a }
+fn takesReply(f: fn(int): int | string) { print("${f(1)}") }
+fn functionsThatNeedConverting() {
+  takesReply(returnsOne) // by name, it's made into a closure that converts it
+  let held = returnsOne
+  takesReply(held) // error: A closure does that: `(a1) => held(a1)`.
+  takesReply(a => held(a)) // this is how
+}

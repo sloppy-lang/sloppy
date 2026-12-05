@@ -1,0 +1,71 @@
+// What PostgreSQL works out with a `numeric` itself, read back as a `Decimal`: aggregates, arithmetic, and a quotient with all the places it gives.
+// Comparisons in `where` with values that have more places than the column, which aren't writes and so aren't refused. And `numeric(p,s)[]` items,
+// read one at a time and written. decimal.slop has what's refused when a single value is written.
+import std/decimal { Decimal }
+import std/sql { DbError, UniqueViolation, Db }
+import std/env
+
+schema {
+  create table d_calc (id bigint primary key, price numeric(10, 2) not null, qty bigint not null, tags numeric(8, 2)[]);
+}
+
+fn said(result: Result<int, DbError>): string {
+  return match result {
+    Ok(n) => "${n} written"
+    Err(e) => "${e.state} ${e.message}"
+  }
+}
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { drop table if exists d_calc }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+  let rows: List<(int, Decimal, int)> = [(1, 12.50, 3), (2, 0.99, 7), (3, 100.00, 1), (4, 0.05, 2)]
+  try db.sql { insert into d_calc (id, price, qty) values ${rows} }
+
+  // Aggregates and arithmetic, each as PostgreSQL gives it: `avg` and `/` with as many places as it chose, and `*` exact.
+  let worked = try db.sql {
+    select sum(price * qty) as total, avg(price) as mean, sum(price) / count(*) as share, max(price * qty) as most,
+      round(avg(price * qty), 2) as rounded, sum(price) filter (where qty > 5) as many
+    from d_calc
+  }
+  print("${worked.total ?? 0} ${worked.mean ?? 0} ${worked.share ?? 0} ${worked.most ?? 0} ${worked.rounded ?? 0} ${worked.many ?? 0}") // expect: 144.53 28.3850000000000000 28.3850000000000000 100.00 36.13 0.99
+  let each = try db.sql { select id, price * qty as line, price / 3 as third, price * ${1.125} as taxed, -price as negated, price % 0.3 as rest from d_calc order by id }
+  print("${each.map(r => r.line)} ${each[0].third} ${each[0].taxed} ${each[0].negated} ${each[0].rest}") // expect: [37.50, 6.93, 100.00, 0.10] 4.1666666666666667 14.06250 -12.50 0.20
+  print("${each.map(r => r.line).sum()} ${each[1].third * 3}") // expect: 144.53 0.99000000000000000000
+  let empty = try db.sql { select sum(price) as total, avg(price) as mean from d_calc where id > 100 }
+  print("${empty.total == None} ${empty.mean == None}") // expect: true true
+
+  // A comparison isn't a write, so a value with more places than the column is compared as it is, exactly.
+  let cut: Decimal = 12.505
+  let above = try db.sql { select id from d_calc where price > ${cut} order by id }
+  let below = try db.sql { select id from d_calc where price < ${cut} and price >= ${0.050} order by id }
+  let between = try db.sql { select id from d_calc where price between ${0.989} and ${12.500} order by id }
+  let listed: List<Decimal> = [0.990, 100, 12.5]
+  let among = try db.sql { select id from d_calc where price in (${listed}) order by id }
+  let any = try db.sql { select id from d_calc where price = any(${listed}) order by id }
+  let exact = try db.sql { select id from d_calc where price * qty = ${37.5000} }
+  print("${above} ${below} ${between} ${among} ${any} ${exact}") // expect: [3] [1, 2, 4] [1, 2] [1, 2, 3] [1, 2, 3] [1]
+
+  // `numeric(8, 2)[]`: written from a list, read back whole and an item at a time.
+  let tags: List<Decimal> = [1.10, 2.00, 0.5]
+  try db.sql { update d_calc set tags = ${tags} where id = 1 }
+  let read = try db.sql { select array_remove(tags, NULL) as tags, tags[2] as second, array_length(tags, 1) as n from d_calc where id = 1 }
+  print("${read?.tags ?? []} ${read?.second ?? 0} ${read?.n ?? 0}") // expect: [1.10, 2.00, 0.50] 2.00 3
+  let summed = try db.sql { select sum(t) as total from d_calc, unnest(tags) as t }
+  print("${summed ?? 0}") // expect: 3.60
+  // An item with more places than the column keeps is refused before it's sent, as a single value is.
+  let fine: List<Decimal> = [1.10, 2.005]
+  print(said(db.sql { update d_calc set tags = ${fine} where id = 2 })) // expect: 22003 numeric field overflow: `2.005` has more than 2 places, so it doesn't fit `d_calc.tags`, which is `numeric(8, 2)[]`
+  let long: List<Decimal> = [1234567.00]
+  print(said(db.sql { update d_calc set tags = ${long} where id = 2 })) // expect: 22003 numeric field overflow: `1234567.00` has more than 6 digits before the point, so it doesn't fit `d_calc.tags`, which is `numeric(8, 2)[]`
+  let after = try db.sql { select tags is null as untouched from d_calc where id = 2 }
+  print("${after ?? false}") // expect: true
+
+  // What SQL works out and writes to a `numeric(p,s)` column isn't seen by the program, so PostgreSQL rounds it, half away from zero.
+  try db.sql { update d_calc set price = price * ${1.125} where id = 1 }
+  let rounded = try db.sql { select price from d_calc where id = 1 }
+  print("${rounded ?? 0}") // expect: 14.06
+  return Ok()
+}

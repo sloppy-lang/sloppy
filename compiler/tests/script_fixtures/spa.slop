@@ -1,0 +1,40 @@
+// The Keycloak and the PostgreSQL that `test_spa.sh` runs against when it isn't told of them. Keycloak's limits are what the script checks at the end.
+import std/container
+import std/process
+import std/collections { Map }
+import std/fs
+import std/env
+
+fixture keycloak(lifetime: .Run): container.Container {
+  let realm = try fs.realPath("../examples/spa/realm.json")
+  let kc = try container.start(
+    "quay.io/keycloak/keycloak:26.7.4",
+    ports: [8080],
+    env: Map.empty<string, string>().put("KC_BOOTSTRAP_ADMIN_USERNAME", "admin").put("KC_BOOTSTRAP_ADMIN_PASSWORD", "admin").put("JAVA_OPTS_KC_HEAP", "-Xms64m -Xmx256m"),
+    command: ["start-dev", "--import-realm"],
+    volumes: ["${realm}:/opt/keycloak/data/import/realm.json:ro"],
+    wait: .Log("Listening on:"),
+    memory: "1g",
+    cpus: 2.0,
+    timeout: Duration.seconds(180),
+  )
+  defer kc.stop()
+  provide kc
+}
+
+fixture database(lifetime: .Run): container.Postgres {
+  let pg = try container.postgres(memory: "512m", cpus: 1.0)
+  defer pg.stop()
+  provide pg
+}
+
+test "test_spa.sh, on a Keycloak and a PostgreSQL of its own" {
+  let kc = try use(keycloak)
+  let pg = try use(database)
+  let told = Map.empty<string, string>()
+    .put("KEYCLOAK_URL", "http://127.0.0.1:${try kc.port(8080)}")
+    .put("KEYCLOAK_CONTAINER", kc.id)
+    .put("DATABASE_URL", pg.url())
+  let code = try process.call(["bash", "-c", env.get("SLOPPY_RERUN") ?? panic("this is for `run_under_fixture`, in the script that uses it")], env: told)
+  assert code == 0
+}

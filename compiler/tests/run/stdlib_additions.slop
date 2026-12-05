@@ -1,0 +1,74 @@
+// Things added so that each collection and text type has what its siblings have.
+import std/gzip
+import std/json
+import std/collections { Set, MutSet, Map, MutMap }
+import std/resilience { withTimeout }
+
+type Point: Marshal = { x: int }
+
+fn main() {
+  let xs = MutList.empty<int>()
+  for n in [3, 1, 2] { xs.push(n) }
+  print("${xs.join(", ")} ${xs.map(n => n * 2).join(" ")} ${xs.filter(n => n > 1).length} ${xs.sortedBy(n => n).join("")}")
+  print("${xs.find(n => n > 1) ?? -1} ${xs.any(n => n == 2)} ${xs.all(n => n > 1)} ${xs.indexOf(1) ?? -1} ${xs.indexOf(9).isNone()}")
+  print("${xs.length} still")
+  // A test that empties the list still sees what it held when the search began, as `map` and `filter` do.
+  let shrinking = MutList.empty<int>()
+  for n in [1, 2, 3] { shrinking.push(n) }
+  print("${shrinking.find(n => { shrinking.clear(); n > 1 }) ?? -1} ${shrinking.length}")
+  for n in [1, 2, 3] { shrinking.push(n) }
+  print("${shrinking.any(n => { let _ = shrinking.pop(); n > 2 })} ${shrinking.all(n => { shrinking.clear(); n > 0 })}")
+
+  let set = Set.empty<string>().add("b").add("a").add("b")
+  print("${set.toList().join(",")} ${set.isEmpty()} ${Set.empty<int>().isEmpty()}")
+  let grow = MutSet.empty<int>()
+  print("${grow.isEmpty()}")
+  grow.add(7)
+  grow.add(8)
+  print("${grow.toList().join(",")} ${grow.isEmpty()}")
+
+  print("${Map.empty<string, int>().isEmpty()} ${Map.empty<string, int>().put("a", 1).isEmpty()}")
+  print("${MutMap.empty<string, int>().isEmpty()}")
+
+  print("${[3, 1, 2].sorted().join("")} ${[1, 2, 3, 4].count(n => n % 2 == 0)}")
+
+  let bytes = Bytes("hello")
+  print("${bytes.isEmpty()} ${Bytes("").isEmpty()} ${bytes.get(1) ?? -1} ${bytes.get(9).isNone()} ${bytes.get(-1).isNone()}")
+  print("${bytes.startsWith(Bytes("he"))} ${bytes.startsWith(Bytes("x"))} ${bytes.indexOf(Bytes("ll")) ?? -1} ${bytes.contains(Bytes("z"))}")
+
+  for d in [Duration.seconds(90), Duration.millis(1500), Duration.hours(2), Duration.seconds(0), Duration.seconds(-5)] {
+    print("${d} back ${Duration.parse(d.toString()) == Ok(d)}")
+  }
+  print("${Duration.parse("PT").isErr()} ${Duration.seconds(5).sub(Duration.seconds(7))}")
+
+  if let Err(why) = withTimeout(Duration.millis(1), () => sleep(Duration.seconds(5))) { print("${why}") }
+  let problems = json.decode<Point>("{\"x\":\"no\"}")
+  if let Err(why) = problems { print("${why}") }
+
+  let original = Bytes("some text that repeats, some text that repeats, some text that repeats")
+  let packed = gzip.compress(original)
+  print("${packed.length < original.length} ${gzip.decompress(packed, maxBytes: 1000) == Ok(original)}")
+}
+
+// expect: 3, 1, 2 6 2 4 2 123
+// expect: 3 true false 1 true
+// expect: 3 still
+// expect: 2 0
+// expect: true true
+// expect: b,a false true
+// expect: true
+// expect: 7,8 false
+// expect: true false
+// expect: true
+// expect: 123 2
+// expect: false true 101 true true
+// expect: true false 2 false
+// expect: PT1M30S back true
+// expect: PT1.5S back true
+// expect: PT2H back true
+// expect: PT0S back true
+// expect: -PT5S back true
+// expect: true -PT2S
+// expect: it took longer than 1 ms
+// expect: x: this has to be a whole number, and it's text
+// expect: true true

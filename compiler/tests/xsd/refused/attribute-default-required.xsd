@@ -1,0 +1,8 @@
+<!-- Refused: An xs:attribute has a default and use="required": a default needs use="optional". -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:attribute name="a" type="xs:string" default="x" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

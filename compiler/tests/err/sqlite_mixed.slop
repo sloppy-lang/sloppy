@@ -1,0 +1,4 @@
+schema sqlite { -- // related `schema`: the other one is here
+  create table a (id integer primary key);
+}
+schema "tests/sql/migrations" // error: and one database is on one engine

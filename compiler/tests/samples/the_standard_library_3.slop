@@ -1,0 +1,9 @@
+import std/crypto
+
+fn fromDiscord(publicKeyHex: string, timestamp: string, body: string, signatureHex: string): bool {
+  let key = crypto.ed25519PublicKey(Bytes.fromHex(publicKeyHex) ?? Bytes.new([])) else { return false }
+  let signature = Bytes.fromHex(signatureHex) else { return false }
+  return crypto.verify(.Ed25519, key, "${timestamp}${body}", signature).isOk()
+}
+
+fn main() {}

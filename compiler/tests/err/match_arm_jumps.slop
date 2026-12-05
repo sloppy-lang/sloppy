@@ -1,0 +1,35 @@
+// An arm that leaves has the same rules as the block it stands for.
+fn notInALoop(x: int) {
+  match x {
+    0 => break // error: `break` has to be in the body of a loop
+    1 => continue // error: `continue` has to be in the body of a loop
+    _ => {}
+  }
+}
+
+fn wrongValue(x: int): int {
+  match x {
+    0 => return "text" // error: this return: expected `int`, but this is `string`
+    _ => {}
+  }
+  return 0
+}
+
+fn noValue(x: int): int {
+  match x {
+    0 => return // error: `noValue` should return `int`, but this returns nothing
+    _ => {}
+  }
+  return 0
+}
+
+fn main() {
+  for i in 0..3 {
+    match i {
+      0 => continue
+      _ => print("${i}")
+    }
+    notInALoop(i)
+  }
+  print("${wrongValue(0)} ${noValue(0)}")
+}

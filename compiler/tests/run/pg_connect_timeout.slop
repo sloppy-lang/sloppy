@@ -1,0 +1,47 @@
+// Connecting to PostgreSQL gives up after `connect_timeout`, or 10 s when the URL doesn't say, on a server that takes the connection and never answers
+// and on one that never finishes it, as a host that's gone. libpq only keeps to that in its own blocking connect, and a program with tasks connects on the
+// reactor. They wait at once, so the program takes as long as the longest. pg_connect_timeout_plain.slop is a program without tasks.
+import std/time { Duration, Now }
+import std/sql { Db }
+
+link "support/fake_pg.c"
+
+extern "support/fake_pg.h" {
+  fn fake_pg_silent(): int
+  fn fake_pg_gone(): int
+  fn fake_pg_refusing(): int
+}
+
+schema {
+  create table t (id bigint primary key);
+}
+
+// What a connect said, and whether it took from `least` to a few seconds more.
+fn tried(url: string, least: int): string {
+  let began = Now.instant()
+  let connected = Db.connect(url)
+  let ms = Now.instant().since(began).totalNanos() / 1000000
+  let timely = ms >= least * 1000 - 100 && ms < least * 1000 + 4000
+  return match connected {
+    Ok(_) => "connected"
+    Err(e) => "${e.state} ${e.message.contains("timeout expired")} ${e.message.contains("refused")} ${timely}"
+  }
+}
+
+fn main() {
+  let refusing = fake_pg_refusing()
+  let silent = fake_pg_silent()
+  let gone = fake_pg_gone()
+  let said = Task.allSettled([
+    () => tried("postgresql://u@127.0.0.1:${silent}/d?connect_timeout=2", 2),
+    () => tried("postgresql://u@127.0.0.1:${gone}/d?connect_timeout=2", 2),
+    // A host that's gone is given up on, and the next is tried.
+    () => tried("postgresql://u@127.0.0.1:${gone},127.0.0.1:${refusing}/d?connect_timeout=2", 2),
+    () => tried("postgresql://u@127.0.0.1:${silent}/d", 10),
+  ])
+  for line in said { print(line) }
+  // expect: 08000 true false true
+  // expect: 08000 true false true
+  // expect: 08000 true true true
+  // expect: 08000 true false true
+}

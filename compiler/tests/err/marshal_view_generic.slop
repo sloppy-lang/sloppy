@@ -1,0 +1,8 @@
+// A generic record written through a view of itself, whatever it holds, needs a view of every one, given the record's own parameters.
+type Wrapped<T>: Marshal<WrappedOut> = { inner: T } // error: `Wrapped<T>` is written through `WrappedOut` whatever it holds, and `WrappedOut` is a view of `Wrapped<int>`
+type WrappedOut = view Wrapped<int> { inner }
+
+type Swapped<A, B>: Marshal<SwappedOut<B, A>> = { first: A, second: B } // error: `Swapped<A, B>` is written through `SwappedOut<B, A>` whatever it holds, and `SwappedOut` is a view of `Swapped<A, B>`
+type SwappedOut<A, B> = view Swapped<A, B> { first, second }
+
+fn main() {}

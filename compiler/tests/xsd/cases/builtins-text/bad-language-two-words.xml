@@ -1,0 +1,4 @@
+<!-- wrong: language: a space -->
+<root xmlns:p="urn:example:p">
+  <language>en US</language>
+</root>

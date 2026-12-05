@@ -1,0 +1,21 @@
+import std/json
+
+opaque type Email(string): Marshal<string>
+
+fn Email.parse(text: string): Result<Email> {
+  if !text.contains("@") { return Err(Error("`${text}` has no @")) }
+  return Ok(Email(text.lower()))
+}
+
+fn Email.marshal(self) { return self.value }
+fn Email.unmarshal(raw) { return Email.parse(raw) }
+
+type Signup = { name: string, email: Email }
+
+fn main() {
+  let ada = json.decode<Signup>(`{"name": "Ada", "email": "Ada@Example.org"}`)
+  print(debug(ada))
+  if let Ok(signup) = ada { print(json.encode(signup)) }
+
+  print(debug(json.decode<Signup>(`{"name": "Bo", "email": "nobody"}`)))
+}

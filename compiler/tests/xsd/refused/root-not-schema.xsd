@@ -1,0 +1,2 @@
+<!-- Refused: the root element is xs:element, and a schema document starts with xs:schema. -->
+<xs:element xmlns:xs="http://www.w3.org/2001/XMLSchema" name="root" type="xs:string"/>

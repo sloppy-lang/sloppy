@@ -1,0 +1,13 @@
+// A test with a timeout runs in a process of its own, forked from the one that ran the tests before it. If one of those used another
+// core, the new process has to start its own, as the threads it had don't come with it.
+
+fn answer(): int { return 41 + 1 }
+
+test "another core, before" {
+  scope s { assert s.parallel(() => answer()).wait() == 42 }
+}
+
+test "another core again, in a test with a timeout" (timeout: "20s") {
+  scope s { assert s.parallel(() => answer()).wait() == 42 }
+  assert [1, 2, 3].parallelMap(n => n * 2) == [2, 4, 6]
+}

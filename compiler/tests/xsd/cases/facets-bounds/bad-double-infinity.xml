@@ -1,0 +1,4 @@
+<!-- wrong: double: INF is above 1e300 -->
+<root>
+  <double>INF</double>
+</root>

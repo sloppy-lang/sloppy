@@ -1,0 +1,41 @@
+// What the rest of the repository doesn't happen to have, for test.sh to hold the grammar to. It only has to be read, and it doesn't check. A comment 🎉
+import time { PlainDate }
+schema sqlite {
+  -- a } in a comment
+  create table items (id integer primary key, name text not null default '}');
+}
+schema Cache sqlite {
+  create table seen (name text primary key);
+}
+
+/* outer /* inner */ still */
+pub type Item = { id: int, type: string }
+type Id(int) where self.value > 0
+
+fn Item.show(self): string {
+  let é = 0x1F + 1_000 + 1.5e-7 + pair.0.1
+  let raw = `no ${escape} \n`
+  let multi = """
+    líne ${é + "nested ${"deep ${é}"}"} \n \q
+    """
+  let block = "${ { let x = { a: 1 }; x } } after"
+  let unclosed = "this one stops
+  let ok = 'a'
+  let esc = '\n'
+  let items = db.sql<Item> {
+    select id, name, 'it''s } ${x}' from items where id = ${é + { 1 }} and $tag$ } $tag$ = 1 -- }
+    and "quo}ted" = $$ } $$ /* } */
+  }
+  let more = try db.sql { update items set name = ${"🎉}"} }
+  print("${try db.sql { select name from items where id > 5 order by id }}")
+  print("${try db.sql { select name from items where id = ${é} }}")
+  print("n ${try db.sql { select count(*) from items where name = ${"x}"}}}")
+  return event.type + E { type: 1 }.if
+}
+
+component Thing(a: int) {
+  let done = a >= 1 && a ?? 2 ?. x
+  let n = parse(a) else e { return }
+  for i in 0..=a { n %= i }
+  let r = match a { 1..=9 => 'a', _ => 'b' }
+}

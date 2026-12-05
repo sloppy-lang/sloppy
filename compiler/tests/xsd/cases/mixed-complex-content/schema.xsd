@@ -1,0 +1,31 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:complexType name="Inline" mixed="true">
+    <xs:sequence>
+      <xs:element name="b" type="xs:string" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+  </xs:complexType>
+  <!-- An extension of a mixed type is mixed too, and has to say so. -->
+  <xs:complexType name="Note">
+    <xs:complexContent mixed="true">
+      <xs:extension base="Inline">
+        <xs:sequence>
+          <xs:element name="ref" type="xs:anyURI" minOccurs="0"/>
+        </xs:sequence>
+        <xs:attribute name="kind" type="xs:token"/>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+  <!-- A restriction of a mixed type may be element-only. -->
+  <xs:complexType name="Strict">
+    <xs:complexContent>
+      <xs:restriction base="Inline">
+        <xs:sequence>
+          <xs:element name="b" type="xs:string" minOccurs="1" maxOccurs="2"/>
+        </xs:sequence>
+      </xs:restriction>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:element name="inline" type="Inline"/>
+  <xs:element name="note" type="Note"/>
+  <xs:element name="strict" type="Strict"/>
+</xs:schema>

@@ -1,0 +1,4 @@
+<!-- wrong: backtrack: abab does not end with abb -->
+<root>
+  <backtrack>abab</backtrack>
+</root>

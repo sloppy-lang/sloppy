@@ -1,0 +1,45 @@
+import std/sql { Db }
+
+// A row that breaks a column's rule is a decode error, because what's in a database isn't the program's to promise.
+schema sqlite {
+  create table items (
+    id integer primary key,
+    qty integer not null,
+    name text not null
+  );
+}
+
+type Quantity(int) where self > 0
+type ItemName(string) where self != ""
+column items.qty: Quantity
+column items.name: ItemName
+
+fn add(db: Db, qty: Quantity, name: ItemName) {
+  return db.sql { insert into items (qty, name) values (${qty}, ${name}) returning id }
+}
+
+fn addBroken(db: Db) {
+  return db.sql { insert into items (qty, name) values (-1, 'bad') returning id }
+}
+
+fn quantity(db: Db, id: int) {
+  return db.sql { select qty from items where id = ${id} }
+}
+
+fn main() {
+  let db = match Db.open(":memory:") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match db.migrate() {
+    Ok(_) => {}
+    Err(e) => panic(e.message)
+  }
+  let good = add(db, Quantity(3), ItemName("ok")).expect("adding")
+  print("${(quantity(db, good).expect("reading") ?? Quantity(1)).value}") // expect: 3
+  let bad = addBroken(db).expect("adding")
+  match quantity(db, bad) {
+    Ok(_) => print("read a row that breaks its rule")
+    Err(e) => print(e.message) // expect: column `qty`: this isn't a valid `Quantity`, which has to satisfy `self > 0`
+  }
+}

@@ -1,0 +1,78 @@
+fixture good(): int {
+  provide 1
+}
+
+fn helper(): int {
+  return 1
+}
+
+fixture noProvide(): int { // error: a fixture says `provide` once
+  let x = 1
+  print("${x}")
+}
+
+fixture twice(): int { // error: a fixture says `provide` once
+  provide 1
+  provide 2
+}
+
+fixture onePerTest(): int {
+  provide 1
+}
+
+fixture sharedForARun(lifetime: .Run): int {
+  let inner = try use(onePerTest) // error: a fixture for the whole run can't use `onePerTest`
+  provide inner
+}
+
+fixture perFile(lifetime: .File): int { // error: there's no `.File` lifetime
+  provide 1
+}
+
+fixture inAScope(): int {
+  defer print("ended")
+  scope s {
+    s.onEnd(() => print("closed"))
+    provide 1
+  }
+}
+
+fixture notLastInTheScope(): int { // error: a fixture says `provide` once
+  scope s {
+    provide 1
+    s.onEnd(() => print("closed"))
+  }
+}
+
+fixture aScopeThatIsntLast(): int { // error: a fixture says `provide` once
+  scope s {
+    provide 1
+  }
+  print("after")
+}
+
+fixture inAScopeInAScope(): int { // error: a fixture says `provide` once
+  scope outer {
+    scope inner {
+      provide 1
+    }
+  }
+}
+
+fixture takesSomething(n: int): int { // error: a fixture takes nothing but its `lifetime`
+  provide 1
+}
+
+fn notATest(): int {
+  return use(good) // error: `use` // error: `good` is only for tests
+}
+
+test "called directly" {
+  let x = good() // error: `good` is a fixture, so it's reached with `use`
+  assert x.isOk()
+}
+
+test "use of something else" {
+  let x = use(helper) // error: `helper` isn't a fixture
+  print("${x}")
+}

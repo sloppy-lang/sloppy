@@ -1,0 +1,4 @@
+<!-- Refused: A redefine names a document that is not there. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:redefine" xmlns:r="urn:example:redefine">
+  <xs:redefine schemaLocation="nothing.xsd"/>
+</xs:schema>

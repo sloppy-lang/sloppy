@@ -1,0 +1,21 @@
+import std/term
+
+fn main() {
+  print("${term.green("passed")} 41, ${term.red("failed")} 1")
+  print(term.Style { color: .Yellow, bold: true }.apply("careful"))
+  print("a terminal: ${term.isTerminal(.Stdout)}, ${debug(term.size())}")
+
+  let name = term.ask("Name?", default: "notes") ?? "notes"
+  let sizes = ["small", "medium", "large"]
+  let size = sizes[term.choose("Size?", sizes) ?? 0]
+  if !term.confirm("Make ${name}, ${size}?", default: true) { return }
+
+  term.raw(() => {
+    while let key = term.readKey() {
+      match key {
+        .Char('q') | .Escape => break
+        _ => print(debug(key))
+      }
+    }
+  })
+}

@@ -1,0 +1,4 @@
+<!-- wrong: country is SE, and it is fixed to NO -->
+<settings>
+  <country>SE</country>
+</settings>

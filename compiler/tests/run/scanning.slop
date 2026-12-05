@@ -1,0 +1,82 @@
+import std/tasks { catchPanic }
+
+// Scanning text from anywhere in it, without tripping over the middle of a character.
+fn wordEnd(text: string, from: int): int {
+  var at = from
+  while let c = text.peek(at) {
+    if !c.isLetter() { break }
+    at += c.byteLength()
+  }
+  return at
+}
+
+fn firstSpace(text: string, from: int): int {
+  for at, c in text.chars(from: from) {
+    if c == ' ' { return at }
+  }
+  return text.length
+}
+
+fn main() {
+  let text = "é🙂 ab"
+
+  // `peek` says `None` where `charAt` panics.
+  print("${debug(text.peek(0))}") // expect: Some('é')
+  print("${debug(text.peek(1))}") // expect: None
+  print("${debug(text.peek(2))}") // expect: Some('🙂')
+  print("${debug(text.peek(3))}") // expect: None
+  print("${debug(text.peek(4))}") // expect: None
+  print("${debug(text.peek(5))}") // expect: None
+  print("${debug(text.peek(6))}") // expect: Some(' ')
+  print("${debug(text.peek(8))}") // expect: Some('b')
+  print("${debug(text.peek(9))}") // expect: None
+  print("${debug(text.peek(-1))}") // expect: None
+  print("${debug(text.peek(9223372036854775807))}") // expect: None
+  print("${debug("".peek(0))}") // expect: None
+
+  // Offsets are from the start of the text, wherever the loop starts.
+  for at, c in text.chars(from: 2) { print("${at} [${c}]") }
+  // expect: 2 [🙂]
+  // expect: 6 [ ]
+  // expect: 7 [a]
+  // expect: 8 [b]
+  for c in "abc".chars(from: 1) { print("${c}") }
+  // expect: b
+  // expect: c
+  for _ in "abc".chars(from: 3) { print("never") }
+  for _ in "".chars() { print("never") }
+  for _ in "".chars(from: 0) { print("never") }
+
+  print("${"é🙂 ab".chars(from: 2).count()}") // expect: 4
+  print("${"abc".chars(from: 1).toList()}") // expect: ['b', 'c']
+  print("${"abc".chars().count()} ${"abc".chars(from: 3).count()}") // expect: 3 0
+
+  print("${wordEnd("abc def", 0)} ${wordEnd("abc def", 4)} ${wordEnd("abc", 3)}") // expect: 3 7 3
+  print("${firstSpace("é b", 0)} ${firstSpace("é b", 2)} ${firstSpace("éb", 0)}") // expect: 2 2 3
+  print("${wordEnd("日本語", 0)} ${wordEnd("日本語 x", 3)}") // expect: 9 9
+
+  // The text stays alive for the loop, even if nothing else is holding it.
+  for at, c in "${text}!".chars(from: 8) { print("${at} ${c}") }
+  // expect: 8 b
+  // expect: 9 !
+
+  // Breaking out, and returning from a loop, gives everything back.
+  for c in "${text}?".chars(from: 7) {
+    if c == 'b' { break }
+  }
+
+  // These two panic, and tell you what's wrong.
+  let middle = catchPanic(() => "é".chars(from: 1))
+  print("${middle is Err}") // expect: true
+  let past = catchPanic(() => "é".chars(from: 3))
+  print("${past is Err}") // expect: true
+  let before = catchPanic(() => "é".chars(from: -1))
+  print("${before is Err}") // expect: true
+
+  // Lists have these too, when they can still change.
+  let items = MutList.empty<string>()
+  print("${debug(items.first())} ${debug(items.last())}") // expect: None None
+  items.push("a")
+  items.push("b")
+  print("${debug(items.first())} ${debug(items.last())}") // expect: Some("a") Some("b")
+}

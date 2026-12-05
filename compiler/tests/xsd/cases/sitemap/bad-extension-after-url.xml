@@ -1,0 +1,16 @@
+<!-- wrong: image:generator comes after the url, and the extensions of urlset come before -->
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="urn:example:sitemap-image">
+  <url>
+    <loc>https://www.example.com/gallery</loc>
+    <lastmod>2026-01-05</lastmod>
+    <image:image>
+      <image:loc>https://www.example.com/img/harbour.jpg</image:loc>
+      <image:caption>The harbour at dusk</image:caption>
+      <image:width>1600</image:width>
+    </image:image>
+    <image:image>
+      <image:loc>https://www.example.com/img/pier.jpg</image:loc>
+    </image:image>
+  </url>
+  <image:generator>sitemap-tool 2</image:generator>
+</urlset>

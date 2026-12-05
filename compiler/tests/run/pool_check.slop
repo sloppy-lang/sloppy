@@ -1,0 +1,88 @@
+// `pool.check()` and `db.check()` on SQLite: a connection borrowed and put back, never more than `max`, a pool with none to lend, one that can't open, a file that's locked, and one that's closed.
+// Its file is in the rollback journal, with `wal: false`, as in WAL mode a reader doesn't keep a writer out, which is what this looks at.
+import std/time
+import std/sql { Db, Pool, DbError }
+import std/env
+import std/fs
+
+schema sqlite {
+  create table hits (id integer primary key, note text not null) strict;
+}
+
+fn stats(pool: Pool<Db>): string {
+  let s = pool.stats()
+  return "open ${s.open}, idle ${s.idle}, leased ${s.leased}, opened ${s.opened}, closed ${s.closed}, timed out ${s.timedOut}"
+}
+
+fn said<T>(r: Result<T, DbError>): string {
+  return match r {
+    Ok(_) => "ok"
+    Err(e) => e.state
+  }
+}
+
+// What a health route is given: a plain `fn`, which can capture a pool.
+fn ready(pool: Pool<Db>): fn(): Result<void, DbError> {
+  return () => pool.check()
+}
+
+fn main(): Result<void, DbError | Error> {
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/pool_check"}.db"
+  if fs.exists(path) { try fs.remove(path) }
+  let setup = try Db.open(path, wal: false)
+  try setup.migrate()
+  print(said(setup.check())) // expect: ok
+
+  // It opens one if there's none, and uses the one that's there after that.
+  let pool = Pool.new(() => Db.open(path, wal: false), max: 2)
+  let check = ready(pool)
+  print("${said(check())}, ${stats(pool)}") // expect: ok, open 1, idle 1, leased 0, opened 1, closed 0, timed out 0
+  print("${said(check())}, ${stats(pool)}") // expect: ok, open 1, idle 1, leased 0, opened 1, closed 0, timed out 0
+
+  // With one lent out it opens the second, and with both lent out it waits for its timeout and no longer, without opening a third.
+  scope s {
+    for _ in 0..2 {
+      s.spawn(() => {
+        let _ = pool.use(_ => {
+          sleep(Duration.millis(1000))
+          return Ok<void, DbError>()
+        })
+      })
+      sleep(Duration.millis(20))
+      if pool.stats().leased == 1 { print("${said(check())}, ${stats(pool)}") } // expect: ok, open 2, idle 1, leased 1, opened 2, closed 0, timed out 0
+    }
+    let began = time.Now.instant()
+    let full = pool.check(timeout: Duration.millis(50))
+    let took = began.until(time.Now.instant())
+    print("${said(full)}, ${took >= Duration.millis(50) && took < Duration.millis(700)}, ${stats(pool)}") // expect: SLP02, true, open 2, idle 0, leased 2, opened 2, closed 0, timed out 1
+    if let Err(e) = full { print("${e.message.startsWith("no connection was free within 50 ms: all 2 of this process's are in use, and one has been for ")}") } // expect: true
+  }
+  print("${said(check())}, ${stats(pool)}") // expect: ok, open 2, idle 2, leased 0, opened 2, closed 0, timed out 1
+
+  // One that can't open is the error, and gives its turn back each time.
+  let broken = Pool.new(() => Db.open("${path}.missing/x.db"), max: 1)
+  print("${said(broken.check())} ${said(broken.check())}, ${stats(broken)}") // expect: SQ14 SQ14, open 0, idle 0, leased 0, opened 0, closed 0, timed out 0
+
+  // Another connection writing doesn't stop it, and one that has the whole file does, for as long as the check was given and no longer than that.
+  try setup.transaction(() => {
+    try setup.sql { insert into hits (note) values ('held') }
+    print(said(check())) // expect: ok
+    return Ok<void, DbError>()
+  })
+  try setup.sql { pragma locking_mode = exclusive }
+  try setup.sql { insert into hits (note) values ('kept') }
+  let began = time.Now.instant()
+  let locked = pool.check(timeout: Duration.millis(100))
+  let took = began.until(time.Now.instant())
+  print("${said(locked)}, ${took >= Duration.millis(90) && took < Duration.millis(1500)}") // expect: 57014, true
+  setup.close()
+  print(said(check())) // expect: ok
+
+  // Closed, it says so.
+  pool.close()
+  let closed = pool.stats()
+  print("${said(check())}, ${closed.open} open, ${closed.opened - closed.closed} left") // expect: SLP01, 0 open, 0 left
+  broken.close()
+  print("done") // expect: done
+  return Ok()
+}

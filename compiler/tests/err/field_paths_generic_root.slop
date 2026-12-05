@@ -1,0 +1,36 @@
+// A path that starts at a generic type can leave out what it holds, which is worked out from where the path goes, and is an error where nothing
+// says. What's written there has to agree with where the path goes.
+import std/format { Located, FieldPath }
+import std/json
+
+type Job = { title: string }
+type Order = { id: int }
+type Page<T> = { items: List<T>, total: int }
+type Pair<A, B> = { left: A, right: B }
+
+fn fields<Root, T>(path: Located<Root, T>): string {
+  return format.problemAt(path, "bad", "no").render().fields.join(",")
+}
+
+fn main() {
+  let p = @Page.total // error: can't infer what `T` is in this path into `Page<T>`, because nothing uses it in a way that says
+  print(fields(p))
+  print(fields(@Pair.left)) // error: Write it after the `@`, as in `@Pair<..., ...>`.
+  let left: FieldPath<Pair<int, Job>, int> = @Pair.left
+  print(fields(left))
+  let problems = format.ProblemsIn.none<Order>()
+  problems.add(@Page.total, "x", "y") // error: this is a place in `Page`, and what goes here is one in `Order`
+  print(fields(@Page.items[0].title)) // error: nothing says what this path goes through here, so it can't go into it with `title`
+  print(fields(@Page.nope)) // error: `Page` has no encoded field called `nope`, so there's no path to one
+  let typed: FieldPath<Page<Order>, int> = @Page<Job>.total // error: this is a place in `Page<Job>`, and what goes here is one in `Page<Order>`
+  print(fields(typed))
+  let jobs = format.ProblemsIn.none<Page<Job>>()
+  jobs.add(@.items[0].nope, "x", "y") // error: `Job` has no encoded field called `nope`
+  print(problems.freeze().toString())
+  print(jobs.freeze().toString())
+}
+
+fn pairs() {
+  let one: Pair<int, string> = Pair { left: 1, right: "a" }
+  print(fields(@Pair.left.under(@Page.items[one.left]))) // error: can't infer what `A` or `B` is in this path into `Pair<A, B>`
+}

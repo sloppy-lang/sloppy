@@ -1,0 +1,4 @@
+fn main() {
+  let doubled = [1, 2, 3].parallelMap(n => n * 2, limit: 1000)
+  if doubled != [2, 4, 6] { panic("${doubled}") }
+}

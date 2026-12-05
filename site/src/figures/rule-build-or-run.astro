@@ -1,0 +1,34 @@
+---
+// rules.mdx, "A rule": the same rule, asked by the compiler for a value written out and by the program for one it only knows as it runs.
+// What comes out differs: an `Age`, or a `Result<Age>`. Checked by building
+// `Age(41)`, `Age(200)` and `Age(n)`.
+import Arrow from "./Arrow.astro";
+import Box from "./Box.astro";
+import Lane from "./Lane.astro";
+import T from "./T.astro";
+---
+
+<Lane y={72} name="the compiler" note="as it builds" from={0} to={0} />
+<Lane y={170} name="the program" note="as it runs" from={0} to={0} />
+<path class="rule" d="M0 124 H680" />
+
+{/* Written out: asked in the build. One that holds is an Age, one that breaks it doesn't compile. */}
+<T x={130} y={52} text="`Age(41)`" />
+<Arrow points={[[194, 48], [340, 48]]} />
+<T x={267} y={39} text="asks the rule" anchor="middle" />
+<Box x={340} y={34} w={96} h={28} text="an `Age`" />
+
+<T x={130} y={96} text="`Age(200)`" />
+<Arrow points={[[210, 92], [340, 92]]} kind="no" />
+<T x={275} y={83} text="breaks it" anchor="middle" kind="no" />
+<T x={352} y={96} text="doesn't compile" kind="no" />
+
+{/* Only known as it runs: asked as it's made, and what comes out is a Result. */}
+<T x={130} y={174} text="`Age(n)`" />
+<Arrow points={[[186, 170], [340, 170]]} />
+<T x={263} y={161} text="asks the rule" anchor="middle" />
+<Box x={340} y={156} w={116} h={28} text="`Result<Age>`" />
+<Arrow points={[[456, 170], [476, 170], [476, 148], [512, 148]]} />
+<Arrow points={[[476, 170], [476, 192], [512, 192]]} />
+<T x={520} y={152} text="`Ok`: an `Age`" />
+<T x={520} y={196} text="`Err`: names the rule" />

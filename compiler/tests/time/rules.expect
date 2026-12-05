@@ -1,0 +1,59 @@
+# tests/err/sql_time.slop
+15	`due_at::date` is its date in the session's time zone	Name the zone: `(due_at at time zone 'Europe/Oslo')::date`, or each row's own: `(due_at at time zone due_zone)::date`.
+17	`cast(due_at as timestamp)` is its clock time in the session's time zone	Name the zone: `due_at at time zone 'Europe/Oslo'`, or each row's own: `due_at at time zone due_zone`.
+19	`due_at::time` is its time of day in the session's time zone	Name the zone: `(due_at at time zone 'Europe/Oslo')::time`, or each row's own: `(due_at at time zone due_zone)::time`.
+21	`date(due_at)` is its date in the session's time zone	Name the zone: `(due_at at time zone 'Europe/Oslo')::date`, or each row's own: `(due_at at time zone due_zone)::date`.
+23	`wall` is a `timestamp`, cast to a `timestamptz` in the session's time zone	Name the zone it's in: `wall at time zone 'Europe/Oslo'`.
+25	`placed` is a `date`, cast to a `timestamptz` as midnight in the session's time zone	Name the zone of its midnight: `placed::timestamp at time zone 'Europe/Oslo'`, or pass the moment as `${...}`, from `PlainDate.startOfDay(zone).instant`. `placed::timestamp` is a time with no zone.
+32	`date_trunc('day', due_at)` truncates it in the session's time zone	Name the zone: `date_trunc('day', due_at, 'Europe/Oslo')`.
+34	`extract(hour from due_at)` reads it in the session's time zone	Name the zone: `extract(hour from due_at at time zone 'Europe/Oslo')`. Only `epoch` is the same in every zone.
+36	`date_part('dow', due_at)` reads it in the session's time zone	Name the zone: `date_part('dow', due_at at time zone 'Europe/Oslo')`. Only `epoch` is the same in every zone.
+38	`to_char(due_at, ...)` writes it in the session's time zone	Name the zone: `to_char(due_at at time zone 'Europe/Oslo', ...)`.
+40	`age(due_at)` counts from midnight today in the session's time zone	Name the zone: `age((now() at time zone 'Europe/Oslo')::date, due_at at time zone 'Europe/Oslo')`.
+42	`age(wall)` counts from midnight today in the session's time zone	Name the zone: `age((now() at time zone 'Europe/Oslo')::date, wall)`.
+44	`age` of two moments counts its months and days in the session's time zone	Name the zone: `age(now() at time zone 'Europe/Oslo', due_at at time zone 'Europe/Oslo')`.
+46	`due_at at local` is in the session's time zone	Name the zone: `due_at at time zone 'Europe/Oslo'`.
+47	`make_timestamptz` with no zone reads the time in the session's time zone	Name the zone, as its last argument: `make_timestamptz(..., 'Europe/Oslo')`.
+49	`placed` is a `date`, made a `timestamptz` for `date_trunc` as midnight in the session's time zone	Name the zone of its midnight: `placed::timestamp at time zone 'Europe/Oslo'`, or pass the moment as `${...}`, from `PlainDate.startOfDay(zone).instant`. `placed::timestamp` is a time with no zone.
+51	`placed` is a `date`, made a `timestamptz` for `at time zone` as midnight in the session's time zone	Name the zone of its midnight: `placed::timestamp at time zone 'Europe/Oslo'`, or pass the moment as `${...}`, from `PlainDate.startOfDay(zone).instant`. `placed::timestamp` is a time with no zone.
+53	`due_at::date` is its date in the session's time zone	Name the zone: `(due_at at time zone 'Europe/Oslo')::date`, or each row's own: `(due_at at time zone due_zone)::date`.
+59	this query parameter: expected `time.Instant`, but this is `time.ZonedDateTime`	Write `${day.startOfDay(zone).instant}`, as a `timestamptz` holds the moment and not its zone. To keep the zone too, store it in a column of its own and bind the two with `column t.x: ZonedDateTime`.
+64	`current_date` is today in the session's time zone	Name the zone: `(now() at time zone 'Europe/Oslo')::date`, or pass the date as `${...}`, computed in the program.
+66	`localtimestamp` is the clock time in the session's time zone	Name the zone: `now() at time zone 'Europe/Oslo'`.
+68	`localtime` is the time of day in the session's time zone	Name the zone: `(now() at time zone 'Europe/Oslo')::time`.
+69	`current_time` is the time of day in the session's time zone	Name the zone: `(now() at time zone 'Europe/Oslo')::time`.
+74	`placed` is a `date`, made a `timestamptz` beside `due_at` as midnight in the session's time zone	Name the zone of its midnight: `placed::timestamp at time zone 'Europe/Oslo'`, or pass the moment as `${...}`, from `PlainDate.startOfDay(zone).instant`. `placed::timestamp` is a time with no zone.
+76	`wall` is a `timestamp`, made a `timestamptz` beside `now()` in the session's time zone	Name the zone it's in: `wall at time zone 'Europe/Oslo'`.
+78	`'2026-03-29'` has no offset, so as a `timestamptz` it's read in the session's time zone	Write its offset, as `'2026-03-29 00:00+00'`, or name its zone: `timestamp '2026-03-29 00:00' at time zone 'Europe/Oslo'`.
+80	`'2026-03-29T00:00:00'` has no offset, so as a `timestamptz` it's read in the session's time zone	Write its offset, as `'2026-03-29T00:00:00+00'`, or name its zone: `timestamp '2026-03-29T00:00:00' at time zone 'Europe/Oslo'`.
+82	`'today'` as a `date` is today in the session's time zone	Name the zone: `(now() at time zone 'Europe/Oslo')::date`, or pass it as `${...}`, computed in the program.
+83	`'2026-03-29'` has no offset, so as a `timestamptz` it's read in the session's time zone	Write its offset, as `'2026-03-29 00:00+00'`, or name its zone: `timestamp '2026-03-29 00:00' at time zone 'Europe/Oslo'`.
+84	`wall` is a `timestamp`, made a `timestamptz` beside the others in the session's time zone	Name the zone it's in: `wall at time zone 'Europe/Oslo'`.
+91	`due_at`, written to `placed`, is its date in the session's time zone	Name the zone: `(due_at at time zone 'Europe/Oslo')::date`, or each row's own: `(due_at at time zone due_zone)::date`.
+93	`wall` is a `timestamp`, written to `due_at`, a `timestamptz`, in the session's time zone	Name the zone it's in: `wall at time zone 'Europe/Oslo'`.
+95	`'2026-03-29 12:00'` has no offset, so as a `timestamptz` it's read in the session's time zone	Write its offset, as `'2026-03-29 12:00+00'`, or name its zone: `timestamp '2026-03-29 12:00' at time zone 'Europe/Oslo'`.
+97	`now()`, written to `placed`, is its date in the session's time zone	Name the zone: `(now() at time zone 'Europe/Oslo')::date`.
+102	`'+05:00'` is UTC-05:00, as POSIX counts hours west of UTC	Write `interval '+05:00'` for UTC+05:00, or `interval '-05:00'` for UTC-05:00, which count as ISO 8601 does. A zone's name, as `'Europe/Oslo'`, also follows its summer time.
+104	`'UTC+5'` is UTC-05:00, as POSIX counts hours west of UTC	Write `interval '+05:00'` for UTC+05:00, or `interval '-05:00'` for UTC-05:00, which count as ISO 8601 does. A zone's name, as `'Europe/Oslo'`, also follows its summer time.
+105	`'Etc/GMT+5'` is UTC-05:00, as IANA's names for offsets count hours west of UTC, as POSIX does	Write `interval '+05:00'` for UTC+05:00, or `interval '-05:00'` for UTC-05:00, which count as ISO 8601 does. A zone's name, as `'Europe/Oslo'`, also follows its summer time.
+106	`'EST'` is an abbreviation, which PostgreSQL reads as one offset all year	Name the zone, as `'America/New_York'`, which follows its summer time.
+108	`'EST5EDT'` is a POSIX rule, not a place	Name the zone, as `'America/New_York'`, which follows its summer time.
+110	`'Factory'` isn't a place's zone	Name the zone, as `'Europe/Oslo'`, which follows its summer time.
+# tests/err/sqlite_time.slop
+13	`'localtime'` is the zone of the computer the program runs on	Compute the date or time in a zone in the program, as `instant.toZonedDateTime(zone).toPlainDate()`, and pass it as `${...}`. SQLite has no other zone.
+15	`'localtime'` is the zone of the computer the program runs on	Compute the date or time in a zone in the program, as `instant.toZonedDateTime(zone).toPlainDate()`, and pass it as `${...}`. SQLite has no other zone.
+17	`'utc'` reads the time as a clock in the zone of the computer the program runs on	Leave it out, as an `Instant` is in UTC already. For a clock time in a zone, make the moment in the program with `toZonedDateTime(zone)`, and pass it as `${...}`.
+# tests/err/sql_zone_names.slop
+11	`'europe/oslo'` is written `'Europe/Oslo'` in the zone database	Write `'Europe/Oslo'`, as `TimeZone` reads it.
+12	there's no time zone called `'Europe/Olso'`	Name a zone in the IANA database, as `'Europe/Oslo'`.
+13	`'utc'` is written `'UTC'` in the zone database	Write `'UTC'`, as `TimeZone` reads it.
+# tests/err/sql_zone_keys.slop
+16	`leave_zone` holds a zone's key, and `'Europe/Oslo'` is a name	Pass the zone as `${zone}`, which sends its key, or join `time_zone` for its name: `join time_zone z on z.key = leave_zone ... where z.name = 'Europe/Oslo'`.
+17	`leave_zone` holds a zone's key, and `'Europe/Oslo'` is a name	Pass the zone as `${zone}`, which sends its key, or join `time_zone` for its name: `join time_zone z on z.key = leave_zone ... where z.name = 'Europe/Oslo'`.
+18	`total_currency` holds a currency's number, and `'NOK'` is a code	Pass the currency as `${Currency.NOK}`, which sends its number, or join `money_currency` for its code: `join money_currency c on c.number = total_currency ... where c.code = 'NOK'`.
+# tests/time/dates.slop
+17	this computes the date of `due_at` on every row, so its index can't be used	Ask for a range of `due_at`, which its index can find: `due_at >= ${day.startOfDay(zone).instant} and due_at < ${day.add(days: 1).startOfDay(zone).instant}`, with `zone` the `TimeZone` for `Europe/Oslo`. On a day the clocks change it finds the same rows too, if the program and the server have the same tzdata.	date-without-range
+18	this computes the date of `due_at` on every row, so its index can't be used	Ask for a range of `due_at`, which its index can find: `due_at >= ${first.startOfDay(zone).instant} and due_at < ${last.add(days: 1).startOfDay(zone).instant}`, with `zone` the `TimeZone` that `${zone.id}` names. On a day the clocks change it finds the same rows too, if the program and the server have the same tzdata.	date-without-range
+19	this computes the date of `due_at` on every row, so its index can't be used	Ask for a range of `due_at`, which its index can find: `due_at >= ${day.add(days: 1).startOfDay(zone).instant}`, with `zone` the `TimeZone` for `Europe/Oslo`. On a day the clocks change it finds the same rows too, if the program and the server have the same tzdata.	date-without-range
+20	this computes the date of `due_at` on every row, so its index can't be used	Ask for a range of `due_at`, which its index can find: `due_at < ${day.add(days: 1).startOfDay(zone).instant}`, with `day` the `PlainDate` 2026-03-29 and `zone` the `TimeZone` for `Europe/Oslo`. On a day the clocks change it finds the same rows too, if the program and the server have the same tzdata.	date-without-range
+21	this computes the date of `due_at` on every row, so its index can't be used	Ask for a range of `due_at`, which its index can find: `due_at >= ${order.day.startOfDay(zone).instant} and due_at < ${order.day.add(days: 1).startOfDay(zone).instant}`, with `zone` the `TimeZone` for `Europe/Oslo`. On a day the clocks change it finds the same rows too, if the program and the server have the same tzdata.	date-without-range

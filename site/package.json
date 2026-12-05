@@ -1,0 +1,36 @@
+{
+  "name": "sloppy-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bunx --bun astro dev",
+    "build": "bunx --bun astro build",
+    "preview": "bunx --bun astro preview",
+    "check": "tsc --noEmit",
+    "wasm": "cp ../compiler/build/sloppy.wasm public/sloppy.wasm",
+    "toolchain": "./toolchain.sh"
+  },
+  "dependencies": {
+    "@astrojs/mdx": "8.1.6",
+    "@bjorn3/browser_wasi_shim": "0.4.2",
+    "@codemirror/commands": "6.11.1",
+    "@codemirror/lint": "6.9.8",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.43.15",
+    "@fontsource-variable/fredoka": "5.3.0",
+    "@fontsource-variable/geist": "5.3.0",
+    "@fontsource-variable/jetbrains-mono": "5.3.0",
+    "@solidjs/web": "2.0.3",
+    "codemirror": "6.0.2",
+    "shiki": "4.6.0",
+    "solid-js": "2.0.3"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1",
+    "@types/node": "26.6.6",
+    "@yowasp/clang": "22.0.0-git20542-10",
+    "astro": "7.4.12",
+    "playwright-core": "1.65.1",
+    "typescript": "5.9.3"
+  }
+}

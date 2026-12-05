@@ -1,0 +1,171 @@
+import std/sql { Db, DbError, ForeignKeyViolation }
+
+// A small shop, with queries whose types come from the schema below and nowhere else.
+schema {
+  create type order_status as enum ('draft', 'paid', 'shipped');
+
+  create table users (
+    id bigserial primary key,
+    name text not null,
+    email text not null unique,
+    nickname text,
+    age int,
+    tags text[] not null default '{}',
+    created_at timestamptz not null default now()
+  );
+
+  create table orders (
+    id bigserial primary key,
+    user_id bigint not null references users (id),
+    status order_status not null default 'draft',
+    note text
+  );
+}
+
+type UserId(int)
+column users.id: UserId
+
+type Person = { name: string, email: string, nickname: string? }
+
+fn addUser(db: Db, name: string, email: string, nickname: string?) {
+  return db.sql {
+    insert into users (name, email, nickname)
+    values (${name}, ${email}, ${nickname})
+    returning id
+  }
+}
+
+fn findPerson(db: Db, id: UserId) {
+  return db.sql<Person> {
+    select name, email, nickname from users where id = ${id}
+  }
+}
+
+fn summary(db: Db, status: OrderStatus): Result<string, DbError> {
+  let total = try db.sql { select count(*) from orders where status = ${status} }
+  return Ok("${total} orders")
+}
+
+fn run(db: Db): Result<void, ForeignKeyViolation | DbError> {
+  try db.sql { drop table if exists orders cascade }
+  try db.sql { drop table if exists users cascade }
+  try db.sql { drop type if exists order_status }
+  try db.sql { create type order_status as enum ('draft', 'paid', 'shipped') }
+  try db.sql {
+    create table users (
+      id bigserial primary key, name text not null, email text not null unique, nickname text, age int,
+      tags text[] not null default '{}', created_at timestamptz not null default now()
+    )
+  }
+  try db.sql {
+    create table orders (
+      id bigserial primary key, user_id bigint not null references users (id),
+      status order_status not null default 'draft', note text
+    )
+  }
+
+  // A row comes back with the id as a `UserId`, not an `int`.
+  let ada = match addUser(db, "Ada", "ada@x.no", Some("ada")) {
+    Ok(id) => id
+    Err(UniqueViolation { constraint, .. }) => panic("taken: ${constraint}")
+    Err(e: DbError) => { return Err(e) }
+  }
+  let bob = match addUser(db, "Bob; drop table users; --", "bob@x.no", None) {
+    Ok(id) => id
+    Err(UniqueViolation { constraint, .. }) => panic("taken: ${constraint}")
+    Err(e: DbError) => { return Err(e) }
+  }
+
+  // The same email again is an error the type says can happen, so it has to be handled.
+  match addUser(db, "Eve", "ada@x.no", None) {
+    Ok(_) => print("should have failed")
+    Err(UniqueViolation { constraint, .. }) => print("taken: ${constraint}") // expect: taken: users_email_key
+    Err(e: DbError) => { return Err(e) }
+  }
+
+  // A primary key means at most one, so this is `Person?`, and it's a declared record.
+  let person = try findPerson(db, ada) else { return Ok() }
+  print("${person.name} ${person.email} ${person.nickname ?? "-"}") // expect: Ada ada@x.no ada
+  let nobody = try findPerson(db, UserId(999))
+  print("${nobody?.name ?? "nobody"}") // expect: nobody
+
+  // Parameters can't become SQL.
+  let hostile = try db.sql { select name from users where id = ${bob} }
+  print("${hostile ?? "?"}") // expect: Bob; drop table users; --
+
+  // `count(*)` is one value, never NULL and never absent. `max` can be NULL, so it's optional.
+  let count = try db.sql { select count(*) from users }
+  print("${count + 1}") // expect: 3
+  let oldest = try db.sql { select max(age) from users }
+  print("${oldest ?? 0}") // expect: 0
+
+  // Several columns make a record, with camelCase names, and an outer join makes the far side optional.
+  try db.sql { insert into orders (user_id, status, note) values (${ada}, ${OrderStatus.Paid}, ${Some("gift")}) }
+  try db.sql { insert into orders (user_id) values (${ada}) }
+  let rows = try db.sql {
+    select u.id as user_id, u.name, o.status, o.note, u.tags
+    from users u
+    left join orders o on o.user_id = u.id
+    order by u.id, o.id
+  }
+  for row in rows {
+    let status = match row.status {
+      Some(.Paid) => "paid"
+      Some(.Draft) => "draft"
+      Some(.Shipped) => "shipped"
+      None => "none"
+    }
+    print("${row.name} ${status} ${row.note ?? "-"} ${row.tags.length}")
+  }
+  // expect: Ada paid gift 0
+  // expect: Ada draft - 0
+  // expect: Bob; drop table users; -- none - 0
+
+  print(try summary(db, .Paid)) // expect: 1 orders
+
+  // Optional filters, with one value used twice, and a list as a parameter.
+  let name: string? = None
+  let everyone = try db.sql {
+    select name from users where ${name} is null or name = ${name} order by id
+  }
+  print("${everyone.length}") // expect: 2
+  let ids = [ada, bob]
+  let chosen = try db.sql { select email from users where id = any(${ids}) order by id }
+  print("${chosen.first() ?? "?"}") // expect: ada@x.no
+
+  // Text with every awkward character survives the round trip.
+  let awkward = "it's \"quoted\", \\ and ${"$"}1"
+  let echoed = try db.sql { select ${awkward}::text as echo }
+  print("${echoed == awkward}") // expect: true
+
+  // An array comes back as a list, of `string?` as an element can be NULL, unless the query leaves those out.
+  let tagged = try db.sql {
+    update users set tags = ${["a", "b,c", "d\"e"]} where id = ${ada} returning array_remove(tags, NULL) as tags
+  }
+  match tagged {
+    Some(tags) => print("${tags.length} ${tags.get(1) ?? "?"} ${tags.get(2) ?? "?"}") // expect: 3 b,c d"e
+    None => print("no user")
+  }
+
+  // Writes without `returning` say how many rows they touched.
+  let deleted = try db.sql { delete from orders where user_id = ${ada} }
+  print("${deleted}") // expect: 2
+  return Ok()
+}
+
+fn main() {
+  let url = getenv("DATABASE_URL") ?? ""
+  let db = match Db.connect(url) {
+    Ok(db) => db
+    Err(e) => panic("can't connect: ${e.message}")
+  }
+  match run(db) {
+    Ok(_) => print("done") // expect: done
+    Err(ForeignKeyViolation { constraint, .. }) => panic("no such row: ${constraint}")
+    Err(e: DbError) => panic("${e.toString()}")
+  }
+}
+
+extern "stdlib.h" {
+  fn getenv(name: string): string?
+}

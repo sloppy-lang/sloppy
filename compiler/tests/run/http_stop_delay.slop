@@ -1,0 +1,45 @@
+// `program.stop()` stops a server as SIGTERM does, after its `stopDelay`. Until then readiness says it's stopping, liveness doesn't, and every answer ends its connection.
+// Then `serve` returns and the `defer`s run.
+import std/http
+import std/program
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+  fn client_now_ms(): int
+}
+
+fn firstLine(reply: string): string { return reply.split("\r\n")[0] }
+
+fn says(reply: string, line: string): bool { return reply.contains("\r\n${line}\r\n") }
+
+fn main() {
+  let limits = http.defaultLimits() with { stopDelay: Duration.millis(300) }
+  let app = http.app()
+    .withLimits(limits)
+    .health("/livez")
+    .health("/readyz", checks: [http.check("always", () => Ok())])
+    .get("/", _ => "hello")
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  defer print("defer ran")
+  var stoppedAt = 0
+  scope s {
+    s.spawn(() => {
+      let ready = client_exchange(server.port, "GET /readyz HTTP/1.1\r\nHost: x\r\n\r\n")
+      print("${firstLine(ready)} ${says(ready, "Connection: close")}") // expect: HTTP/1.1 200 OK false
+      program.stop()
+      let stopping = client_exchange(server.port, "GET /readyz HTTP/1.1\r\nHost: x\r\n\r\n")
+      print("${firstLine(stopping)} ${stopping.contains("\"status\":\"stopping\"")} ${says(stopping, "Connection: close")}") // expect: HTTP/1.1 503 Service Unavailable true true
+      let alive = client_exchange(server.port, "GET /livez HTTP/1.1\r\nHost: x\r\n\r\n")
+      print("${firstLine(alive)} ${says(alive, "Connection: close")}") // expect: HTTP/1.1 200 OK true
+      let page = client_exchange(server.port, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+      print("${firstLine(page)} ${says(page, "Connection: close")}") // expect: HTTP/1.1 200 OK true
+    })
+    let began = client_now_ms()
+    app.serve(server)
+    stoppedAt = client_now_ms() - began
+  }
+  print("served until the delay was over: ${stoppedAt >= 300}") // expect: served until the delay was over: true
+}
+// expect: defer ran

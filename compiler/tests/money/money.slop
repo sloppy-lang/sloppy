@@ -1,0 +1,363 @@
+// `import std/money`: amounts in a currency made, mixed, rounded, shared out, written and read, in currencies of 0, 2, 3 and 4 places.
+import std/money { Money, Currency, CurrencyMismatch, MoneyOnWire }
+import std/decimal { Decimal }
+import std/json
+import std/yaml
+import std/toml
+import std/random
+import std/collections { Set }
+import std/tasks { catchPanic }
+
+fn m(text: string): Money { return Money.parse(text).expect(text) }
+
+fn d(text: string): Decimal { return Decimal.parse(text).expect(text) }
+
+type Order = { id: int, total: Money }
+
+test "written out, an amount is checked in the build and is a Money" {
+  let price = Money { amount: 12.50, currency: .NOK }
+  assert price.amount == d("12.50") && price.currency == .NOK
+  assert "${Money { amount: 12.5, currency: .NOK }}" == "12.50 NOK"
+  assert "${Money { amount: 3, currency: .JPY }}" == "3 JPY"
+  assert "${Money { amount: 0.125, currency: .KWD }}" == "0.125 KWD"
+  assert "${Money { amount: 1.5, currency: .CLF }}" == "1.5000 CLF"
+}
+
+test "made from values, it's a Result" {
+  cases {
+    amount    | currency     | ok
+    "12.50"   | Currency.NOK | true
+    "12.500"  | Currency.NOK | true
+    "12.505"  | Currency.NOK | false
+    "1"       | Currency.JPY | true
+    "1.0"     | Currency.JPY | true
+    "0.5"     | Currency.JPY | false
+    "1.125"   | Currency.KWD | true
+    "1.1255"  | Currency.KWD | false
+    "-0.0001" | Currency.UYW | true
+  }
+  let made = Money { amount: d(amount), currency: currency }
+  assert made.isOk() == ok
+  if let Err(e) = made { assert e.message() == "the amount has more places than its currency has" }
+}
+
+test "new rounds by the mode it's given, and zero is nothing in a currency" {
+  assert "${Money.new(2.675, .NOK, rounding: .HalfEven)}" == "2.68 NOK"
+  assert "${Money.new(2.665, .NOK, rounding: .HalfEven)}" == "2.66 NOK"
+  assert "${Money.new(2.665, .NOK, rounding: .HalfExpand)}" == "2.67 NOK"
+  assert "${Money.new(-2.5, .JPY, rounding: .HalfEven)}" == "-2 JPY"
+  assert "${Money.new(-2.5, .JPY, rounding: .Floor)}" == "-3 JPY"
+  assert "${Money.new(1.23456, .KWD, rounding: .Trunc)}" == "1.234 KWD"
+  assert "${Money.new(7, .NOK, rounding: .HalfEven)}" == "7.00 NOK"
+  assert Money.new(7, .NOK, rounding: .HalfEven).amount.scale == 2
+  assert "${Money.zero(.NOK)} ${Money.zero(.JPY)} ${Money.zero(.BHD)}" == "0.00 NOK 0 JPY 0.000 BHD"
+  assert Money.zero(.NOK).amount.isZero()
+}
+
+test "adding and taking away in one currency, and a mismatch names both" {
+  let a = m("12.50 NOK")
+  let b = m("0.75 NOK")
+  assert a.add(b) == Ok(m("13.25 NOK"))
+  assert a.subtract(b) == Ok(m("11.75 NOK"))
+  assert b.subtract(a) == Ok(m("-11.75 NOK"))
+  assert m("1 JPY").add(m("2 JPY")) == Ok(m("3 JPY"))
+  assert m("0.001 KWD").add(m("0.999 KWD")) == Ok(m("1.000 KWD"))
+  let usd = m("5.00 USD")
+  assert a.add(usd) == Err(CurrencyMismatch { left: .NOK, right: .USD })
+  assert usd.subtract(a) == Err(CurrencyMismatch { left: .USD, right: .NOK })
+  if let Err(e) = a.add(usd) { assert "${e}" == "NOK and USD are different currencies" }
+}
+
+fn withShipping(price: Money, shipping: Money): Result<Money> {
+  return Ok(try price.add(shipping).context("adding shipping"))
+}
+
+test "a mismatch becomes an Error with what was being done" {
+  let total = withShipping(m("10.00 NOK"), m("1 JPY"))
+  assert total.isErr()
+  if let Err(e) = total { assert e.message() == "adding shipping: NOK and JPY are different currencies" }
+}
+
+test "times is exact, and multiply rounds" {
+  assert m("12.50 NOK").times(3) == m("37.50 NOK")
+  assert m("12.50 NOK").times(-2) == m("-25.00 NOK")
+  assert m("7 JPY").times(0) == m("0 JPY")
+  let price = m("12.50 NOK")
+  assert "${price.multiply(0.25, rounding: .HalfEven)}" == "3.12 NOK"
+  assert "${price.multiply(0.25, rounding: .HalfExpand)}" == "3.13 NOK"
+  assert "${m("100 JPY").multiply(0.333, rounding: .HalfEven)}" == "33 JPY"
+  assert "${m("1.000 KWD").multiply(0.0005, rounding: .Ceil)}" == "0.001 KWD"
+  assert "${m("1.00 NOK").multiply(2, rounding: .HalfEven)}" == "2.00 NOK"
+}
+
+test "convert is at a rate the program gives, rounded to the new currency's places" {
+  assert "${m("100.00 NOK").convert(to: .USD, rate: 0.0912, rounding: .HalfEven)}" == "9.12 USD"
+  assert "${m("12.50 NOK").convert(to: .JPY, rate: 14.37, rounding: .HalfEven)}" == "180 JPY"
+  assert "${m("12.50 NOK").convert(to: .JPY, rate: 14.37, rounding: .Floor)}" == "179 JPY"
+  assert "${m("1 JPY").convert(to: .KWD, rate: 0.00205, rounding: .HalfExpand)}" == "0.002 KWD"
+  assert m("10.00 EUR").convert(to: .EUR, rate: 1, rounding: .HalfEven) == m("10.00 EUR")
+}
+
+test "sign, comparing and equality" {
+  assert m("12.50 NOK").negated() == m("-12.50 NOK")
+  assert m("-3 JPY").abs() == m("3 JPY")
+  assert m("0.00 NOK").negated().amount.sign == 0
+  assert m("-0.01 NOK").amount.sign == -1
+  assert m("2.00 NOK").isMoreThan(m("1.99 NOK")) == Ok(true)
+  assert m("2.00 NOK").isLessThan(m("1.99 NOK")) == Ok(false)
+  assert m("2.00 NOK").isMoreThan(m("2.0 NOK")) == Ok(false)
+  assert m("2 NOK").isLessThan(m("2 SEK")) == Err(CurrencyMismatch { left: .NOK, right: .SEK })
+  assert m("12.5 NOK") == m("12.50 NOK")
+  assert m("1.00 NOK") != m("1.00 SEK")
+  let set = Set.empty().add(m("12.5 NOK")).add(m("12.50 NOK")).add(m("12.500 NOK")).add(m("12.50 SEK"))
+  assert set.length == 2
+  let sorted = [m("3 NOK"), m("1 NOK"), m("2 NOK")].sortedBy(x => x.amount)
+  assert sorted.join(" ") == "1.00 NOK 2.00 NOK 3.00 NOK"
+}
+
+test "sum is in the currency it's asked for" {
+  assert Money.sum([m("1.10 NOK"), m("2.20 NOK"), m("0.05 NOK")], .NOK) == Ok(m("3.35 NOK"))
+  assert "${Money.sum([], .EUR).expect("empty")}" == "0.00 EUR"
+  assert "${Money.sum([], .JPY).expect("empty")}" == "0 JPY"
+  assert Money.sum([m("1 NOK"), m("1 EUR")], .NOK) == Err(CurrencyMismatch { left: .NOK, right: .EUR })
+  assert Money.sum([m("1 EUR")], .NOK) == Err(CurrencyMismatch { left: .NOK, right: .EUR })
+}
+
+test "split and allocate, with the cents left over" {
+  cases {
+    whole        | ratios       | want
+    "100.00 NOK" | [1, 1, 1]    | "33.34 NOK, 33.33 NOK, 33.33 NOK"
+    "100.00 NOK" | [1, 2]       | "33.33 NOK, 66.67 NOK"
+    "0.05 NOK"   | [1, 3]       | "0.01 NOK, 0.04 NOK"
+    "-0.05 NOK"  | [1, 3]       | "-0.01 NOK, -0.04 NOK"
+    "0.05 NOK"   | [1, 1]       | "0.03 NOK, 0.02 NOK"
+    "10 JPY"     | [1, 1, 1]    | "4 JPY, 3 JPY, 3 JPY"
+    "1.000 KWD"  | [1, 1, 1]    | "0.334 KWD, 0.333 KWD, 0.333 KWD"
+    "1 CLF"      | [1, 2]       | "0.3333 CLF, 0.6667 CLF"
+    "5.00 NOK"   | [0, 1, 0]    | "0.00 NOK, 5.00 NOK, 0.00 NOK"
+    "0.01 NOK"   | [0, 1, 1]    | "0.00 NOK, 0.01 NOK, 0.00 NOK"
+    "0.02 NOK"   | [70, 20, 10] | "0.02 NOK, 0.00 NOK, 0.00 NOK"
+    "12.5 NOK"   | [1]          | "12.50 NOK"
+  }
+  assert m(whole).allocate(ratios).join(", ") == want
+}
+
+test "split makes n parts that differ by a minor unit at most, the larger first" {
+  assert m("100.00 NOK").split(3).join(", ") == "33.34 NOK, 33.33 NOK, 33.33 NOK"
+  assert m("0.02 NOK").split(3).join(", ") == "0.01 NOK, 0.01 NOK, 0.00 NOK"
+  assert m("-7 JPY").split(2).join(", ") == "-4 JPY, -3 JPY"
+  assert m("5 JPY").split(1).join(", ") == "5 JPY"
+}
+
+test "allocating can't be asked to do the impossible" {
+  assert catchPanic(() => m("1 NOK").allocate([])) == Err(Error("can't allocate 1.00 NOK by no ratios"))
+  assert catchPanic(() => m("1 NOK").allocate([1, -1])) == Err(Error("can't allocate 1.00 NOK by a negative ratio, -1"))
+  assert catchPanic(() => m("1 NOK").allocate([0, 0])) == Err(Error("can't allocate 1.00 NOK by ratios that are all 0"))
+  assert catchPanic(() => m("1 NOK").split(0)) == Err(Error("can't split 1.00 NOK into 0 parts"))
+}
+
+fn unitsOf(x: Money): Decimal { return x.amount.movePoint(x.currency.places) }
+
+// For many amounts, currencies and ratios: the parts add up to the whole, each is whole minor units, each is less than a minor unit from its exact
+// share, a ratio of 0 gets nothing, and scaling the ratios changes nothing.
+test "allocation keeps every minor unit, for any ratios" {
+  let rng = random.Rng.new(20261127)
+  let currencies: List<Currency> = [.JPY, .NOK, .KWD, .CLF]
+  for _ in 0..2000 {
+    let currency = rng.choice(currencies).expect("four")
+    let units = rng.number(-100000..100000)
+    let whole = Money { amount: Decimal(units).movePoint(-currency.places), currency: currency }.expect("whole units")
+    let ratios: MutList<int> = MutList.empty()
+    for _ in 0..rng.number(1..7) { ratios.push(rng.number(0..30)) }
+    var any = 0
+    for r in ratios { any += r }
+    if any == 0 { ratios.push(1) }
+    let given = ratios.freeze()
+    let parts = whole.allocate(given)
+    assert parts.length == given.length
+    assert Money.sum(parts, currency) == Ok(whole)
+    var total = 0
+    for r in given { total += r }
+    for i, part in parts {
+      assert part.currency == currency
+      assert unitsOf(part).normalized().scale == 0
+      let exact = Decimal(units) * given[i]
+      let off = (unitsOf(part) * total - exact).abs()
+      assert off < Decimal(total)
+      if given[i] == 0 { assert part.amount.isZero() }
+    }
+    let scaled = given.map(r => r * 3)
+    assert whole.allocate(scaled) == parts
+  }
+}
+
+test "text is read back as it's written" {
+  cases {
+    text
+    "1234.50 NOK"
+    "-3 JPY"
+    "0.500 KWD"
+    "0.0001 CLF"
+    "0.00 EUR"
+    "-0.01 USD"
+  }
+  assert "${m(text)}" == text
+}
+
+test "text that isn't an amount of money says why" {
+  cases {
+    text        | why
+    "12.50"     | "`12.50` isn't an amount of money: write it as an amount, a space and a currency's code, as `12.50 NOK`"
+    "1.005 NOK" | "`1.005 NOK` isn't an amount of money: `1.005` has more places than NOK's 2"
+    "0.5 JPY"   | "`0.5 JPY` isn't an amount of money: `0.5` has more places than JPY's 0"
+    "1 nok"     | "`1 nok` isn't an amount of money: `nok` isn't a currency's code: they're written in capitals, as `NOK`"
+    "1 XAU"     | "`1 XAU` isn't an amount of money: `XAU` is in ISO 4217, but has no minor unit, so it isn't a currency here"
+    "1 BTC"     | "`1 BTC` isn't an amount of money: `BTC` isn't the code of a currency in ISO 4217"
+    "1 HRK"     | "`1 HRK` isn't an amount of money: `HRK` isn't the code of a currency in ISO 4217"
+    "x NOK"     | "`x NOK` isn't an amount of money: `x` isn't a decimal number"
+    "NOK 12.50" | "`NOK 12.50` isn't an amount of money: `12.50` isn't the code of a currency in ISO 4217"
+    "1  NOK"    | "`1  NOK` isn't an amount of money: ` NOK` isn't the code of a currency in ISO 4217"
+  }
+  let read = Money.parse(text)
+  assert read.isErr()
+  if let Err(e) = read { assert e.message() == why }
+}
+
+// How many currencies there are, and how many don't read back from their code or don't write it.
+fn codesThatDontReadBack(): (int, int) {
+  var count = 0
+  var wrong = 0
+  inline for v in variantsOf<Currency>() {
+    if Currency.parse(v.name) != Ok(v.value) || "${v.value}" != v.name { wrong += 1 }
+    count += 1
+  }
+  return (count, wrong)
+}
+
+test "every currency reads back from its code" {
+  assert codesThatDontReadBack() == (165, 0)
+  for code in ["XAU", "XAG", "XPT", "XPD", "XDR", "XBA", "XBB", "XBC", "XBD", "XSU", "XUA", "XTS", "XXX"] {
+    assert Currency.parse(code).isErr()
+  }
+  assert Currency.parse("").isErr() && Currency.parse("NOKK").isErr() && Currency.parse("no").isErr()
+}
+
+test "a currency has ISO 4217's places" {
+  cases {
+    code  | places
+    "NOK" | 2
+    "USD" | 2
+    "EUR" | 2
+    "JPY" | 0
+    "KRW" | 0
+    "ISK" | 0
+    "VND" | 0
+    "XOF" | 0
+    "BHD" | 3
+    "KWD" | 3
+    "TND" | 3
+    "IQD" | 3
+    "CLF" | 4
+    "UYW" | 4
+    "MGA" | 2
+  }
+  assert Currency.parse(code).expect(code).places == places
+}
+
+fn codesPlacesAndNumbers(): List<string> {
+  let out: MutList<string> = MutList.empty()
+  inline for v in variantsOf<Currency>() { out.push("${v.name} ${v.places} ${v.number}") }
+  return out.freeze()
+}
+
+// The whole table, in its order, so a code, a place or a number that slips shows. Written out from iso-codes 4.20.1's list less the 13 with no minor
+// unit, with its numbers, Java 25's places, and UYW's 4 from CLDR 48, as Java hasn't got it.
+test "the table is ISO 4217's, with each currency's places and number" {
+  let want = [
+    "AED 2 784", "AFN 2 971", "ALL 2 8", "AMD 2 51", "AOA 2 973", "ARS 2 32", "AUD 2 36", "AWG 2 533", "AZN 2 944", "BAM 2 977", "BBD 2 52", "BDT 2 50",
+    "BHD 3 48", "BIF 0 108", "BMD 2 60", "BND 2 96", "BOB 2 68", "BOV 2 984", "BRL 2 986", "BSD 2 44", "BTN 2 64", "BWP 2 72", "BYN 2 933", "BZD 2 84",
+    "CAD 2 124", "CDF 2 976", "CHE 2 947", "CHF 2 756", "CHW 2 948", "CLF 4 990", "CLP 0 152", "CNY 2 156", "COP 2 170", "COU 2 970", "CRC 2 188", "CUP 2 192",
+    "CVE 2 132", "CZK 2 203", "DJF 0 262", "DKK 2 208", "DOP 2 214", "DZD 2 12", "EGP 2 818", "ERN 2 232", "ETB 2 230", "EUR 2 978", "FJD 2 242", "FKP 2 238",
+    "GBP 2 826", "GEL 2 981", "GHS 2 936", "GIP 2 292", "GMD 2 270", "GNF 0 324", "GTQ 2 320", "GYD 2 328", "HKD 2 344", "HNL 2 340", "HTG 2 332", "HUF 2 348",
+    "IDR 2 360", "ILS 2 376", "INR 2 356", "IQD 3 368", "IRR 2 364", "ISK 0 352", "JMD 2 388", "JOD 3 400", "JPY 0 392", "KES 2 404", "KGS 2 417", "KHR 2 116",
+    "KMF 0 174", "KPW 2 408", "KRW 0 410", "KWD 3 414", "KYD 2 136", "KZT 2 398", "LAK 2 418", "LBP 2 422", "LKR 2 144", "LRD 2 430", "LSL 2 426", "LYD 3 434",
+    "MAD 2 504", "MDL 2 498", "MGA 2 969", "MKD 2 807", "MMK 2 104", "MNT 2 496", "MOP 2 446", "MRU 2 929", "MUR 2 480", "MVR 2 462", "MWK 2 454", "MXN 2 484",
+    "MXV 2 979", "MYR 2 458", "MZN 2 943", "NAD 2 516", "NGN 2 566", "NIO 2 558", "NOK 2 578", "NPR 2 524", "NZD 2 554", "OMR 3 512", "PAB 2 590", "PEN 2 604",
+    "PGK 2 598", "PHP 2 608", "PKR 2 586", "PLN 2 985", "PYG 0 600", "QAR 2 634", "RON 2 946", "RSD 2 941", "RUB 2 643", "RWF 0 646", "SAR 2 682", "SBD 2 90",
+    "SCR 2 690", "SDG 2 938", "SEK 2 752", "SGD 2 702", "SHP 2 654", "SLE 2 925", "SOS 2 706", "SRD 2 968", "SSP 2 728", "STN 2 930", "SVC 2 222", "SYP 2 760",
+    "SZL 2 748", "THB 2 764", "TJS 2 972", "TMT 2 934", "TND 3 788", "TOP 2 776", "TRY 2 949", "TTD 2 780", "TWD 2 901", "TZS 2 834", "UAH 2 980", "UGX 0 800",
+    "USD 2 840", "USN 2 997", "UYI 0 940", "UYU 2 858", "UYW 4 927", "UZS 2 860", "VED 2 926", "VES 2 928", "VND 0 704", "VUV 0 548", "WST 2 882", "XAD 2 396",
+    "XAF 0 950", "XCD 2 951", "XCG 2 532", "XOF 0 952", "XPF 0 953", "YER 2 886", "ZAR 2 710", "ZMW 2 967", "ZWG 2 924",
+  ]
+  let got = codesPlacesAndNumbers()
+  assert got.length == 165
+  for i, line in want { assert got[i] == line }
+  // Withdrawn by then, each for another code: BGN for EUR, ANG for XCG, CUC for CUP, HRK for EUR, SLL for SLE and ZWL for ZWG. Their numbers are
+  // refused too, but for ANG's 532, which XCG was given.
+  for code in ["BGN", "ANG", "CUC", "HRK", "SLL", "ZWL"] {
+    assert Currency.parse(code).isErr()
+  }
+  for number in [975, 931, 191, 694, 932] {
+    assert Currency.ofNumber(number).isErr()
+  }
+  assert Currency.ofNumber(532) == Ok(Currency.XCG)
+}
+
+test "a currency by its number" {
+  assert Currency.ofNumber(578) == Ok(Currency.NOK)
+  assert Currency.ofNumber(8) == Ok(Currency.ALL)
+  assert Currency.NOK.number == 578
+  if let Err(e) = Currency.ofNumber(959) { assert e.message() == "`959` is ISO 4217's number for XAU, which has no minor unit, so it isn't a currency here" }
+  if let Err(e) = Currency.ofNumber(1000) { assert e.message() == "`1000` isn't the number of a currency in ISO 4217" }
+  assert Currency.ofNumber(959).isErr()
+  assert Currency.ofNumber(1000).isErr()
+}
+
+test "JSON: an object with the amount as text, at the currency's places" {
+  assert json.encode(m("12.5 NOK")) == "{\"amount\":\"12.50\",\"currency\":\"NOK\"}"
+  assert json.encode(m("3 JPY")) == "{\"amount\":\"3\",\"currency\":\"JPY\"}"
+  assert json.encode(Order { id: 1, total: m("0.1 KWD") }) == "{\"id\":1,\"total\":{\"amount\":\"0.100\",\"currency\":\"KWD\"}}"
+  assert json.decode<Money>("{\"amount\":12.5,\"currency\":\"NOK\"}") == Ok(m("12.50 NOK"))
+  assert json.decode<List<Money>>("[{\"amount\":\"1\",\"currency\":\"EUR\"}]") == Ok([m("1 EUR")])
+}
+
+test "JSON reads back what it writes" {
+  cases {
+    text
+    "12.50 NOK"
+    "-3 JPY"
+    "0.125 KWD"
+    "1.0000 CLF"
+  }
+  assert json.decode<Money>(json.encode(m(text))) == Ok(m(text))
+}
+
+test "JSON that isn't an amount of money says where and why, briefly" {
+  cases {
+    text                                          | why
+    "{\"amount\":\"1.005\",\"currency\":\"NOK\"}" | "`1.005` has more places than NOK's 2"
+    "{\"amount\":\"1\",\"currency\":\"XAU\"}"     | "currency: this has to be one of 165 names, from AED to ZWG"
+    "{\"amount\":\"x\",\"currency\":\"NOK\"}"     | "amount: `x` isn't a decimal number"
+    "{\"amount\":\"1\"}"                          | "currency: this has to be there, as text"
+  }
+  let read = json.decode<Money>(text)
+  assert read.isErr()
+  if let Err(e) = read { assert "${e}" == why }
+  if let Err(e) = json.decode<Order>("{\"id\":1,\"total\":{\"amount\":\"0.5\",\"currency\":\"JPY\"}}") { assert "${e}" == "total: `0.5` has more places than JPY's 0" }
+}
+
+test "YAML and TOML through the same shape" {
+  let order = Order { id: 7, total: m("19.9 NOK") }
+  let back = yaml.decode<Order>(yaml.encode(order))
+  assert back == Ok(order)
+  assert yaml.encode(order).contains("19.90")
+  let fromToml = toml.decode<Order>(toml.encode(order))
+  assert fromToml == Ok(order)
+  assert toml.decode<Order>("id = 1\n[total]\namount = 1.005\ncurrency = \"NOK\"\n").isErr()
+}
+
+test "the wire shape is its own type, for code that reads it" {
+  let wire = MoneyOnWire { amount: d("1.5"), currency: .NOK }
+  assert Money.unmarshal(wire) == Ok(m("1.50 NOK"))
+  assert m("1.5 NOK").marshal() == MoneyOnWire { amount: d("1.50"), currency: .NOK }
+}

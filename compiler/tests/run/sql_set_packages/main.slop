@@ -1,0 +1,34 @@
+// `set ${...}` given changes declared in another package, and reached through a third: they're found where checking says they're from,
+// and a generic function's `P` asks among them too.
+import api
+import std/sql { Db, UniqueViolation, DbError }
+
+schema sqlite {
+  create table people (id integer primary key, name text not null);
+  create table homes (person_id integer primary key, city text, street text);
+}
+
+fn update(db: Db, id: int, sent: api.Renamed) {
+  return db.sql { update people set ${sent.patch} where id = ${id} returning name }
+}
+
+fn move(db: Db, id: int, sent: api.Sent) {
+  return db.sql { update homes set ${sent.patch.home} where person_id = ${id} returning city, street }
+}
+
+fn byParam<P>(db: Db, id: int, patch: P) {
+  return db.sql { update people set ${patch} where id = ${id} returning name }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into people (name) values ('Ada') }
+  try db.sql { insert into homes (person_id, city) values (1, 'Bergen') }
+  print(debug(try update(db, 1, api.renamed("{\"name\": \"Grace\"}")))) // expect: Some("Grace")
+  print(debug(try move(db, 1, api.read("{\"home\": {\"street\": \"Main\"}}")))) // expect: Some({ city: Some("Bergen"), street: Some("Main") })
+  print(debug(try byParam(db, 1, api.rename("Ada")))) // expect: Some("Ada")
+  print(debug(try byParam(db, 1, api.renamed("{}").patch))) // expect: Some("Ada")
+  print(debug(try db.sql { update people set ${api.rename("Augusta")} where id = 1 returning name })) // expect: Some("Augusta")
+  return Ok()
+}

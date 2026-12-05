@@ -1,0 +1,4 @@
+<!-- wrong: short: 32768 is one more than the largest short -->
+<root>
+  <short>32768</short>
+</root>

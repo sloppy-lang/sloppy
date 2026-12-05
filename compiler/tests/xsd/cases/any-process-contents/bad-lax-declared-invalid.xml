@@ -1,0 +1,2 @@
+<!-- wrong: p:known is "twelve": a lax wildcard checks an element that has a declaration -->
+<p:lax xmlns:p="urn:example:w"><p:known>twelve</p:known></p:lax>

@@ -1,0 +1,33 @@
+import std/gherkin
+
+type Book = { title: string, year: int? = None }
+
+mutable type Shelf = { var books: List<Book>, var lent: List<string> }
+
+fn Shelf.lend(self, title: string): Result<void> {
+  if !self.books.any(book => book.title == title) { return Err(Error("${title} isn't on the shelf")) }
+  if self.lent.contains(title) { return Err(Error("${title} is already lent")) }
+  self.lent = self.lent.add(title)
+  return Ok()
+}
+
+fixture shelf(): Shelf {
+  provide Shelf { books: [], lent: [] }
+}
+
+// What lines of lending_test.feature say. A `{hole}` takes its parameter's type, and a table fills the last parameter.
+step "a shelf with these books" (shelf: Shelf, books: List<Book>) {
+  shelf.books = books
+}
+
+step "a reader borrows {title}" (shelf: Shelf, title: string) {
+  try shelf.lend(title)
+}
+
+step "borrowing {title} fails" (shelf: Shelf, title: string) {
+  assert shelf.lend(title).isErr()
+}
+
+step "the shelf has {n} left" (shelf: Shelf, n: int) {
+  assert shelf.books.length - shelf.lent.length == n
+}

@@ -1,0 +1,14 @@
+<!-- Refused: The group g refers to itself, with no element between. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:group name="g">
+    <xs:sequence>
+      <xs:element name="a" type="xs:string"/>
+      <xs:group ref="g" minOccurs="0"/>
+    </xs:sequence>
+  </xs:group>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:group ref="g"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

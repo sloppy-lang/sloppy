@@ -1,0 +1,34 @@
+// The README's sample under "Counters and benchmarks", with a test that doesn't benchmark beside it, which `--bench` leaves out.
+type Point = { x: float, y: float, z: float }
+
+fn sumX(points: List<Point>): float {
+  var total = 0.0
+  for p in points { total += p.x }
+  return total
+}
+
+fn sum(xs: List<float>): float {
+  var total = 0.0
+  for x in xs { total += x }
+  return total
+}
+
+test "the sum of x" {
+  let n = 1000000
+  let making: MutList<Point> = MutList.empty()
+  for i in 0..n { making.push(Point { x: float(i), y: 0.0, z: 0.0 }) }
+  let made = making.freeze()
+  // Every point once, each 7919 on from the last, round to the start.
+  let jumbling: MutList<Point> = MutList.empty()
+  for i in 0..n { jumbling.push(made[i * 7919 % n]) }
+  let jumbled = jumbling.freeze()
+  let xs = made.map(p => p.x)
+  assert sumX(jumbled) == sum(xs)
+  bench(label: "floats") { sum(xs) }
+  bench(label: "records in order") { sumX(made) }
+  bench(label: "records jumbled") { sumX(jumbled) }
+}
+
+test "not a benchmark" {
+  assert sum([1.0, 2.0]) == 3.0
+}

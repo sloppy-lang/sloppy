@@ -1,0 +1,4 @@
+<!-- Refused: The name "my root" of an element is not an NCName. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="my root" type="xs:string"/>
+</xs:schema>

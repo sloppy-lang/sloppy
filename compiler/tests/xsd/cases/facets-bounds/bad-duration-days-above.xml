@@ -1,0 +1,4 @@
+<!-- wrong: duration-days: a second more than thirty days -->
+<root>
+  <duration-days>P30DT1S</duration-days>
+</root>

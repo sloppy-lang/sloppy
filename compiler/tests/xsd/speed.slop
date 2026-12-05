@@ -1,0 +1,24 @@
+import std/fs
+
+// Makes a large invoice for tests/xsd/test.sh --speed: a valid one from cases/invoice with its last line repeated until it's as many megabytes as asked.
+//
+//   speed TEMPLATE OUT MEGABYTES
+fn main(args: List<string>): Result<void> {
+  let template = try fs.readText(args.get(0) ?? "")
+  let megabytes = (args.get(2) ?? "30").toInt() ?? 30
+  let from = template.lastIndexOf("<cac:InvoiceLine>") else { return Err(Error("the template has no <cac:InvoiceLine>")) }
+  let close = "</cac:InvoiceLine>"
+  let last = template.lastIndexOf(close) else { return Err(Error("the template has no </cac:InvoiceLine>")) }
+  let to = last + close.length
+  let line = "\n  ${template.slice(from, to: to)}"
+  let out = args.get(1) ?? ""
+  try fs.writeText(out, template.slice(0, to: to))
+  var written = to
+  let batch = line.repeat(200)
+  while written < megabytes * 1000000 {
+    try fs.append(out, batch)
+    written += batch.length
+  }
+  try fs.append(out, template.slice(to))
+  return Ok()
+}

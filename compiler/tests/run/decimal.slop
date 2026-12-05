@@ -1,0 +1,67 @@
+// `Decimal` where other values go: in records, constants, lists, maps, an interface's values, patterns and another core. tests/decimal has the arithmetic.
+import std/decimal { Decimal }
+import std/collections { Map }
+
+interface Shown for Decimal {
+  fn toString(self): string
+}
+
+type Line = { sku: string, price: Decimal, qty: int }
+
+let RATE: Decimal = 0.25
+let NEG: Decimal = -1.50
+let RATES: List<Decimal> = [0.1, 0.2, -3]
+let ONE = Decimal(1)
+let HUGE: Decimal = 123456789012345678901234567890123456789
+
+fn biggest<T: Ord>(xs: List<T>): T? {
+  return xs.max()
+}
+
+fn kind(x: Decimal): string {
+  return match x {
+    0 => "zero"
+    1.5 => "one and a half"
+    2..=3 => "two to three"
+    _ => "other"
+  }
+}
+
+fn lineTotal(price: Decimal, qty: int): Decimal {
+  return price * qty
+}
+
+fn main() {
+  let lines = [Line { sku: "a", price: 12.50, qty: 2 }, Line { sku: "b", price: 0.99, qty: 10 }]
+  var total: Decimal = 0
+  for l in lines { total += lineTotal(l.price, l.qty) }
+  print("${total} ${RATE} ${NEG} ${RATES} ${ONE}") // expect: 34.90 0.25 -1.50 [0.1, 0.2, -3] 1
+  let shown: List<Shown> = [total, RATE]
+  print("${shown.map(s => s.toString())}") // expect: ["34.90", "0.25"]
+  let maybe: Decimal? = if total > 30 { Some(total) } else { None }
+  print("${maybe ?? 0} ${debug(maybe)} ${debug(lines[0])}") // expect: 34.90 Some(34.90) Line { sku: "a", price: 12.50, qty: 2 }
+  print("${biggest(RATES) ?? 0} ${kind(0.0)} ${kind(1.50)} ${kind(2.5)} ${kind(4)}") // expect: 0.2 zero one and a half two to three other
+  print("${lines.sortedBy(l => l.price).map(l => l.sku)}") // expect: ["b", "a"]
+  let rate = 0.2
+  print("${total * rate} ${total.scale} ${(-total).sign}") // expect: 6.980 2 -1
+  scope s {
+    let fixed = total
+    let t = s.parallel(() => fixed * 2)
+    print("${t.wait()}") // expect: 69.80
+  }
+  let m: Map<Decimal, string> = Map.empty().put(1.0, "one")
+  print("${m.get(1) ?? "none"} ${lines == lines} ${(1.0, RATE) == (1.00, RATE)}") // expect: one true true
+  // Past 34 digits, the heap form, in the same places.
+  let wide = Line { sku: "w", price: HUGE * 2, qty: 1 }
+  let wides: List<Decimal> = [HUGE, wide.price, -HUGE]
+  let some: Decimal? = Some(HUGE + 1)
+  print("${wide.price} ${wides.sorted()[0]} ${some ?? 0} ${kind(HUGE - HUGE)} ${biggest(wides) ?? 0}") // expect: 246913578024691357802469135780246913578 -123456789012345678901234567890123456789 123456789012345678901234567890123456790 zero 246913578024691357802469135780246913578
+  let shownWide: Shown = HUGE
+  print("${shownWide.toString()} ${debug(wide)}") // expect: 123456789012345678901234567890123456789 Line { sku: "w", price: 246913578024691357802469135780246913578, qty: 1 }
+  scope w {
+    let p = w.parallel(() => wides.map(x => x * x))
+    print("${p.wait()[0]}") // expect: 15241578753238836750495351562566681945005334557625361987875019051998750190521
+  }
+  let wm: Map<Decimal, string> = Map.empty().put(HUGE, "huge")
+  print("${wm.get(HUGE * 1.000) ?? "none"}") // expect: huge
+}

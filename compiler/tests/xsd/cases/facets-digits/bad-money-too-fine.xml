@@ -1,0 +1,4 @@
+<!-- wrong: money: three decimals where at most two are allowed -->
+<root>
+  <money>1.234</money>
+</root>

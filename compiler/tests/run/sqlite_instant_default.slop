@@ -1,0 +1,22 @@
+// The default the compiler names for a SQLite column read as an `Instant` writes text that one is read from, ordered as the program's own.
+import std/sql { Db, DbError }
+import std/time { Instant }
+
+schema sqlite {
+  create table events (id integer primary key, name text not null, at text not null default (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now')));
+}
+
+column events.at: Instant
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into events (name) values ('a') }
+  let before = Instant.parse("2000-01-01T00:00:00Z").expect("a moment")
+  try db.sql { insert into events (name, at) values ('b', ${before}) }
+  let rows = try db.sql { select name, at from events order by at }
+  for row in rows { print("${row.name} ${row.at > before}") }
+  return Ok()
+}
+// expect: b false
+// expect: a true

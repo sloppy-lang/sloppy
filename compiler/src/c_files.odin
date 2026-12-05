@@ -1,0 +1,593 @@
+package sloppy
+
+import "core:hash"
+import "core:hash/xxhash"
+import "core:os"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+
+// Where the parts of the last generated C are, for split_c.
+C_Layout :: struct {
+	includes_end: int, // the includes and defines everything needs; the types follow
+	protos:       int, // from here, prototypes and data
+	funcs:        int, // the functions
+	tail:         int, // after them, the cycle collector's tables and `main`
+	cuts:         [dynamic]Cut, // each work item's name and where its definitions end, between `funcs` and `tail`
+}
+
+c_layout: C_Layout
+
+// Roughly how much C each file gets in a debug build, so each file's fixed cost (about 60 ms for clang and the headers) is small next
+// to its share of the work.
+SPLIT_BYTES :: 160_000
+
+// How many files a debug build's C is split into: one per `SPLIT_BYTES`, however much there is, so what an edit to one function
+// recompiles stays the same size as a program grows. Each core compiles one file at a time. The count used to be capped at two per core,
+// which made dbui's 48 files 390 KB each and an edit's two files 300 ms. `SLOPPY_SPLIT_BYTES` sets the size per file so tests can split
+// small programs too. Then the count is capped at two per core, or the default count if that's more, since each file pays for its headers again.
+c_file_count :: proc(c_source: string) -> int {
+	size := SPLIT_BYTES
+	if n, ok := strconv.parse_int(os.get_env("SLOPPY_SPLIT_BYTES", context.temp_allocator)); ok && n > 0 do size = n
+	most := max(2 * max(os.get_processor_core_count(), 1), len(c_source) / SPLIT_BYTES)
+	return clamp(len(c_source) / size, 1, most)
+}
+
+// Something a file can hold on its own: a work item's functions, a test, a piece of data, or the tail. Its text is as the generator
+// wrote it; `statics` marks the lines starting with a `static ` that a file of its own leaves out.
+@(private = "file")
+C_Unit :: struct {
+	name:    string,
+	text:    string,
+	key:     u32, // a hash of its name, used to sort them, since names are long and start alike
+	hash:    u64, // of its text
+	uses:    [2]u32, // the range of its names in `uses`
+	statics: [2]u32, // the range of its `static `s in `statics`
+}
+
+// A debug build's C, taken apart: the declarations, each with the names it needs, and the units by file. Names are numbers here, so
+// what a file needs is found by following numbers. A file's own name is a hash of its pieces' hashes, so its text is only assembled
+// when it has to be compiled.
+C_Split :: struct {
+	includes:      string,
+	includes_hash: u64,
+	declared:      C_Names, // every name a declaration declares
+	name_first:    [dynamic]i32, // a declared name's first declaration; decl_next has the rest
+	name_last:     [dynamic]i32,
+	name_forward:  [dynamic]i32, // the declaration that only says it's a struct, or -1
+	name_tagged:   [dynamic]bool, // a tagged struct with no such declaration, which one line can stand in for
+	// A declaration a file might need: one of the types, or a line of prototypes and data.
+	decl_text:     [dynamic]string,
+	decl_hash:     [dynamic]u64,
+	decl_type:     [dynamic]bool,
+	decl_next:     [dynamic]i32, // another declaration of the same name (a struct is declared before it's defined), or -1
+	decl_name:     [dynamic]i32, // a type's name
+	decl_uses:     [dynamic]u32, // where its names start in `uses`, which is where the previous one's end
+	// A name's number times two, plus one if the whole type is needed: one held by value or reached into. A type that's only pointed at
+	// just needs declaring as a struct, so a change to its fields leaves a file that never looks at them unchanged.
+	uses:          [dynamic]u32,
+	statics:       [dynamic]u32,
+	seen:          []u32, // by name: the scan that last saw it, times two, plus one if it needed the whole type
+	scan:          u32,
+	files:         [][dynamic]C_Unit, // the last is the positions, which need nothing declared
+}
+
+// A debug build's C, split so the C compiler can run on all of it at once, and so a file's text depends only on what's in it: an edit
+// leaves the other files unchanged and their objects can be kept. Each work item, closure, test and piece of data goes in a file picked by
+// a hash of its name, and each file keeps them in name order. Positions get a file of their own, since a line added above something
+// changes them. Each file starts with the types, prototypes and `extern`s it needs, worked out from the names in it, so a file holds
+// no more than it uses. Functions and data aren't `static` here, so the files can see each other's; they're hidden, so nothing outside
+// the program can. Only one-line functions stay `static`, copied into each file that uses them.
+split_c :: proc(text: string, files: int) -> ^C_Split {
+	l := c_layout
+	s := new(C_Split)
+	s.includes = strings.concatenate({text[:l.includes_end], "#pragma GCC visibility push(hidden)\n"})
+	s.includes_hash = xxhash.XXH3_64(transmute([]u8)s.includes)
+	name_it :: proc(s: ^C_Split, name: string, index: i32) -> i32 {
+		h := hash_name(name)
+		id := find_name(&s.declared, name, h)
+		if id < 0 {
+			id = add_name(&s.declared, name, h)
+			append(&s.name_first, index)
+			append(&s.name_last, index)
+			append(&s.name_forward, -1)
+			append(&s.name_tagged, false)
+		} else if s.name_last[id] != index {
+			s.decl_next[s.name_last[id]] = index
+			s.name_last[id] = index
+		}
+		return id
+	}
+	add_decl :: proc(s: ^C_Split, decl: string, type: bool) -> i32 {
+		append(&s.decl_text, decl)
+		append(&s.decl_hash, xxhash.XXH3_64(transmute([]u8)decl))
+		append(&s.decl_type, type)
+		append(&s.decl_next, -1)
+		append(&s.decl_name, -1)
+		append(&s.decl_uses, 0)
+		return i32(len(s.decl_text) - 1)
+	}
+	// The types, one declaration at a time: each ends where its braces close on a `;`. All their names are known before any is scanned
+	// for what it uses, since a list is written before the record it's a list of.
+	types := text[l.includes_end:l.protos]
+	{
+		start, depth, line_start := 0, 0, 0
+		for i := 0; i < len(types); i += 1 {
+			switch types[i] {
+			case '{': depth += 1
+			case '}': depth -= 1
+			case '\n':
+				line := strings.trim_space(types[line_start:i])
+				line_start = i + 1
+				if comment := strings.index(line, "/*"); comment >= 0 do line = strings.trim_space(line[:comment])
+				if depth != 0 || !strings.has_suffix(line, ";") do continue
+				decl := types[start:i + 1]
+				start = i + 1
+				index := add_decl(s, decl, true)
+				tag, name := type_names_defined(decl)
+				braces := strings.index_byte(decl, '{') >= 0
+				if tag != "" {
+					id := name_it(s, tag, index)
+					s.decl_name[index] = id
+					if name == tag && strings.has_prefix(decl, "typedef struct ") {
+						if !braces && s.name_forward[id] < 0 do s.name_forward[id] = index
+						if braces do s.name_tagged[id] = true
+					}
+				}
+				if name != "" && name != tag do s.decl_name[index] = name_it(s, name, index)
+			}
+		}
+	}
+	// The prototypes and data, a line each. Data is defined once and `extern` everywhere.
+	Data :: struct {
+		name, text: string,
+	}
+	data := make([dynamic]Data, context.temp_allocator)
+	protos := text[l.protos:l.funcs]
+	for line in strings.split_lines_iterator(&protos) {
+		if strings.trim_space(line) == "" do continue
+		declared, definition := line, ""
+		if strings.has_prefix(line, "static ") {
+			rest := line[len("static "):]
+			eq := strings.index(rest, " = ")
+			paren := strings.index_byte(rest, '(')
+			switch {
+			case strings.has_prefix(rest, "void *const ") && eq < 0:
+				// A table of methods, defined with the functions that come after it.
+				declared = aprintf("extern %s", rest)
+			case eq >= 0 && (paren < 0 || eq < paren):
+				declared = aprintf("extern %s;", rest[:eq])
+				definition = rest
+			case strings.has_suffix(rest, ");"):
+				declared = rest
+			case strings.has_suffix(rest, ";"):
+				declared = aprintf("extern %s", rest)
+				definition = rest
+			}
+		}
+		name := declared_name(declared)
+		index := add_decl(s, strings.concatenate({declared, "\n"}), false)
+		if name != "" do name_it(s, name, index)
+		if definition != "" do append(&data, Data{name, strings.concatenate({definition, "\n"})})
+	}
+	append(&s.decl_uses, 0)
+
+	// What each declaration names. One that only declares a struct needs nothing, and a one-line function is scanned as code.
+	s.seen = make([]u32, len(s.declared.names))
+	for index in 0 ..< len(s.decl_text) {
+		s.decl_uses[index] = u32(len(s.uses))
+		decl := s.decl_text[index]
+		if s.decl_type[index] {
+			name := s.decl_name[index]
+			if name >= 0 && s.name_forward[name] == i32(index) do continue
+			scan_c(s, decl, .Declaration)
+		} else {
+			scan_c(s, decl, strings.index_byte(decl, '{') < 0 ? .Declaration : .Code)
+		}
+	}
+	s.decl_uses[len(s.decl_text)] = u32(len(s.uses))
+
+	// The functions, by work item, with what's after the last one as "rest"; then the data and the tail the same way. An owned entry
+	// that nothing kept names is left out.
+	unit_of :: proc(s: ^C_Split, name, chunk: string, needs: []string = nil) -> C_Unit {
+		unit := C_Unit{name = name, text = chunk, key = hash.fnv32a(transmute([]u8)name), hash = xxhash.XXH3_64(transmute([]u8)chunk)}
+		unit.uses[0], unit.statics[0] = u32(len(s.uses)), u32(len(s.statics))
+		scan_c(s, chunk, .Unit)
+		// What its code reaches into without naming: the generator knows this, and the text doesn't show it.
+		for need in needs {
+			if id := find_name(&s.declared, need, hash_name(need)); id >= 0 do append(&s.uses, u32(id) << 1 | 1)
+		}
+		unit.uses[1], unit.statics[1] = u32(len(s.uses)), u32(len(s.statics))
+		return unit
+	}
+	cut_units := make([dynamic]C_Unit, 0, len(l.cuts) + len(data) + 2, context.temp_allocator)
+	owned := make([dynamic]string, 0, len(l.cuts) + len(data) + 2, context.temp_allocator)
+	from := l.funcs
+	for cut in l.cuts {
+		if cut.end > from {
+			append(&cut_units, unit_of(s, cut.name, text[from:cut.end], cut.needs))
+			append(&owned, cut.only_function)
+		}
+		from = cut.end
+	}
+	if l.tail > from {
+		append(&cut_units, unit_of(s, "rest", text[from:l.tail]))
+		append(&owned, "")
+	}
+	if len(text) > l.tail {
+		append(&cut_units, unit_of(s, "tail", text[l.tail:]))
+		append(&owned, "")
+	}
+	positions := make([dynamic]C_Unit)
+	for d in data {
+		if strings.has_prefix(d.text, "const char ") {
+			append(&positions, C_Unit{name = d.name, text = d.text, key = hash.fnv32a(transmute([]u8)d.name), hash = xxhash.XXH3_64(transmute([]u8)d.text)})
+		} else {
+			append(&cut_units, unit_of(s, d.name, d.text))
+			append(&owned, "")
+		}
+	}
+	named := make([]bool, len(s.declared.names), context.temp_allocator)
+	for unit, i in cut_units {
+		if owned[i] != "" do continue
+		for use in s.uses[unit.uses[0]:unit.uses[1]] do named[use >> 1] = true
+	}
+	function_files := max(files - 1, 1)
+	s.files = make([][dynamic]C_Unit, function_files + 1)
+	for unit, i in cut_units {
+		if owned[i] != "" {
+			// What's lent is the function itself, and only an owned entry can be left out.
+			id := find_name(&s.declared, owned[i], hash_name(owned[i]))
+			if id >= 0 && !named[id] do continue
+		}
+		append(&s.files[int(unit.key % u32(function_files))], unit)
+	}
+	s.files[function_files] = positions
+	by_unit_name :: proc(a, b: C_Unit) -> bool {return a.key != b.key ? a.key < b.key : a.name < b.name}
+	for &file in s.files do slice.sort_by(file[:], by_unit_name)
+	return s
+}
+
+@(private = "file")
+hash_name :: proc(name: string) -> u32 {
+	h: u32 = 2166136261
+	for i in 0 ..< len(name) do h = (h ~ u32(name[i])) * 16777619
+	return h
+}
+
+// Names by number, found through `slots`: each holds a name's number plus one, at its hash or the next free slot after it.
+@(private = "file")
+C_Names :: struct {
+	names:  [dynamic]string,
+	hashes: [dynamic]u32,
+	slots:  []u32,
+}
+
+// A name's number, or -1.
+@(private = "file")
+find_name :: proc(n: ^C_Names, name: string, h: u32) -> i32 {
+	if len(n.slots) == 0 do return -1
+	mask := u32(len(n.slots) - 1)
+	for at := h & mask;; at = (at + 1) & mask {
+		slot := n.slots[at]
+		if slot == 0 do return -1
+		if n.hashes[slot - 1] == h && n.names[slot - 1] == name do return i32(slot - 1)
+	}
+}
+
+@(private = "file")
+add_name :: proc(n: ^C_Names, name: string, h: u32) -> i32 {
+	append(&n.names, name)
+	append(&n.hashes, h)
+	if 2 * len(n.names) > len(n.slots) {
+		delete(n.slots)
+		n.slots = make([]u32, max(1024, 4 * len(n.slots)))
+		mask := u32(len(n.slots) - 1)
+		for hash, id in n.hashes {
+			at := hash & mask
+			for n.slots[at] != 0 do at = (at + 1) & mask
+			n.slots[at] = u32(id) + 1
+		}
+	} else {
+		mask := u32(len(n.slots) - 1)
+		at := h & mask
+		for n.slots[at] != 0 do at = (at + 1) & mask
+		n.slots[at] = u32(len(n.names))
+	}
+	return i32(len(n.names) - 1)
+}
+
+// What a file starts with: the declarations its units name, and the ones those name, in the order they were written. A type a
+// declaration only points at appears as one line declaring it a struct; `forward` has those with no such line written. With
+// `whole`, every type is there in full, as before any of this.
+@(private = "file")
+declarations_of :: proc(s: ^C_Split, file: int, wanted, forward: []bool, whole := false) {
+	queue := make([dynamic]i32, context.temp_allocator)
+	want :: proc(s: ^C_Split, uses: []u32, wanted, forward: []bool, queue: ^[dynamic]i32, whole: bool) {
+		for use in uses {
+			name := use >> 1
+			if use & 1 == 0 && !whole {
+				if said := s.name_forward[name]; said >= 0 {
+					wanted[said] = true
+					continue
+				}
+				if s.name_tagged[name] {
+					forward[s.name_first[name]] = true
+					continue
+				}
+			}
+			for index := s.name_first[name]; index >= 0; index = s.decl_next[index] {
+				if wanted[index] do continue
+				wanted[index] = true
+				append(queue, index)
+			}
+		}
+	}
+	for unit in s.files[file] do want(s, s.uses[unit.uses[0]:unit.uses[1]], wanted, forward, &queue, whole)
+	for len(queue) > 0 {
+		index := pop(&queue)
+		want(s, s.uses[s.decl_uses[index]:s.decl_uses[index + 1]], wanted, forward, &queue, whole)
+	}
+}
+
+// The key for a file's text, and so its object: each piece's hash in text order, plus `seed` for what every file's object also
+// depends on.
+part_key :: proc(s: ^C_Split, file: int, seed: u64) -> u64 {
+	pieces := make([dynamic]u64, context.temp_allocator)
+	if file < len(s.files) - 1 {
+		wanted := make([]bool, len(s.decl_text), context.temp_allocator)
+		forward := make([]bool, len(s.decl_text), context.temp_allocator)
+		declarations_of(s, file, wanted, forward)
+		append(&pieces, s.includes_hash)
+		for type in ([]bool{true, false}) {
+			for index in 0 ..< len(s.decl_text) {
+				if s.decl_type[index] != type do continue
+				if wanted[index] do append(&pieces, s.decl_hash[index])
+				else if forward[index] do append(&pieces, u64(s.declared.hashes[s.decl_name[index]]))
+			}
+			append(&pieces, 0)
+		}
+	}
+	for unit in s.files[file] do append(&pieces, unit.hash)
+	append(&pieces, u64(len(s.files[file]))) // a file with nothing in it is still a file
+	return xxhash.XXH3_64_with_seed(slice.to_bytes(pieces[:]), seed)
+}
+
+// A file's text. `whole` is for a file the C compiler said reaches into a struct it was only given the name of; see compile_parts.
+part_text :: proc(s: ^C_Split, file: int, whole := false) -> string {
+	b := strings.builder_make()
+	if file < len(s.files) - 1 {
+		wanted := make([]bool, len(s.decl_text), context.temp_allocator)
+		forward := make([]bool, len(s.decl_text), context.temp_allocator)
+		declarations_of(s, file, wanted, forward, whole)
+		strings.write_string(&b, s.includes)
+		for type in ([]bool{true, false}) {
+			for index in 0 ..< len(s.decl_text) {
+				if s.decl_type[index] != type do continue
+				if wanted[index] {
+					strings.write_string(&b, s.decl_text[index])
+				} else if forward[index] {
+					name := s.declared.names[s.decl_name[index]]
+					strings.write_string(&b, "typedef struct ")
+					strings.write_string(&b, name)
+					strings.write_string(&b, " ")
+					strings.write_string(&b, name)
+					strings.write_string(&b, ";\n")
+				}
+			}
+		}
+	} else {
+		strings.write_string(&b, "#pragma GCC visibility push(hidden)\n")
+	}
+	for unit in s.files[file] {
+		from := u32(0)
+		for at in s.statics[unit.statics[0]:unit.statics[1]] {
+			strings.write_string(&b, unit.text[from:at])
+			from = at + len("static ")
+		}
+		strings.write_string(&b, unit.text[from:])
+	}
+	return strings.to_string(b)
+}
+
+@(private = "file")
+C_NAME_START := [256]bool{'_' = true, 'a' ..= 'z' = true, 'A' ..= 'Z' = true}
+@(private = "file")
+C_NAME_PART := [256]bool{'_' = true, 'a' ..= 'z' = true, 'A' ..= 'Z' = true, '0' ..= '9' = true}
+
+@(private = "file")
+C_Scan :: enum {
+	Declaration, // a name with a `*` after it is only pointed at
+	Code,
+	Unit, // code, with each line that starts with `static ` noted
+}
+
+// Appends each declared name in some C to `uses`, once, skipping its strings and comments and names that can't be declared at the top
+// level, such as a local's `t12` or a field's `f_name`.
+@(private = "file")
+scan_c :: proc(s: ^C_Split, c: string, mode: C_Scan) {
+	s.scan += 1
+	if mode == .Unit && strings.has_prefix(c, "static ") do append(&s.statics, 0)
+	for i := 0; i < len(c); {
+		ch := c[i]
+		switch {
+		case C_NAME_START[ch]:
+			from := i
+			h: u32 = 2166136261
+			for i < len(c) && C_NAME_PART[c[i]] {
+				h = (h ~ u32(c[i])) * 16777619
+				i += 1
+			}
+			word := c[from:i]
+			// A local or a field is never declared at the top level.
+			id := i32(-1)
+			if !(len(word) >= 2 && (word[0] >= 'a' && word[0] <= 'z' && word[1] >= '0' && word[1] <= '9' || word[0] == 'f' && word[1] == '_')) {
+				id = find_name(&s.declared, word, h)
+			}
+			if id < 0 do continue
+			whole := u32(1)
+			if mode == .Declaration {
+				after := i
+				for after < len(c) && c[after] == ' ' do after += 1
+				if after < len(c) && c[after] == '*' do whole = 0
+			}
+			seen := s.seen[id]
+			if seen >> 1 == s.scan && seen & 1 >= whole do continue
+			s.seen[id] = s.scan << 1 | whole
+			append(&s.uses, u32(id) << 1 | whole)
+		case ch == '"' || ch == '\'':
+			i += 1
+			for i < len(c) && c[i] != ch {
+				if c[i] == '\\' do i += 1
+				i += 1
+			}
+			i += 1
+		case ch == '/' && i + 1 < len(c) && c[i + 1] == '*':
+			end := strings.index(c[i + 2:], "*/")
+			i = end < 0 ? len(c) : i + 2 + end + 2
+		case ch == '/' && i + 1 < len(c) && c[i + 1] == '/':
+			// To the end of its line, as an apostrophe in one would otherwise open a character that swallows the code after it.
+			end := strings.index_byte(c[i:], '\n')
+			i = end < 0 ? len(c) : i + end
+		case ch == '\n':
+			i += 1
+			if mode == .Unit && strings.has_prefix(c[i:], "static ") do append(&s.statics, u32(i))
+		case:
+			i += 1
+		}
+	}
+}
+
+/*
+The generator writes a type's definition when it's reached, and reaching one type can define others in the middle of it: `Node?` reached first defines
+`Node`, whose struct holds a `Node?`, before `Node?`'s own definition is written. So the types are put in an order C can take once they're all written.
+What a definition holds by value, as a field, a union's member, a list's or a map's items or entries, at any depth, is defined in full before it, and
+what it only points at is declared before it, with one line saying it's a struct where there's none. A struct with no tag, as `typedef struct { ... } T5;`
+is, can't be declared before it's defined, so pointing at one needs it in full too. Otherwise the order is the order they were written in.
+*/
+order_types :: proc(text: string) -> string {
+	Decl :: struct {
+		text:      string,
+		tag, name: string, // what it defines: a struct's tag, and a typedef's name
+		full:      bool, // a struct in full, not just its name
+		state:     u8, // 0 to write, 1 being written, 2 written
+	}
+	decls := make([dynamic]Decl, context.temp_allocator)
+	{
+		start, depth, line_start := 0, 0, 0
+		for i := 0; i < len(text); i += 1 {
+			switch text[i] {
+			case '{': depth += 1
+			case '}': depth -= 1
+			case '\n':
+				line := strings.trim_space(text[line_start:i])
+				line_start = i + 1
+				if comment := strings.index(line, "/*"); comment >= 0 do line = strings.trim_space(line[:comment])
+				if depth != 0 || !strings.has_suffix(line, ";") do continue
+				decl := text[start:i + 1]
+				start = i + 1
+				tag, name := type_names_defined(decl)
+				append(&decls, Decl{text = decl, tag = tag, name = name, full = strings.index_byte(decl, '{') >= 0})
+			}
+		}
+		if start < len(text) do append(&decls, Decl{text = text[start:]})
+	}
+	// By the name code uses for it: the declaration in full, and one that says only that it's a struct.
+	full := make(map[string]int, len(decls), context.temp_allocator)
+	only := make(map[string]int, len(decls), context.temp_allocator)
+	for d, i in decls {
+		for name in ([]string{d.tag, d.name}) {
+			if name == "" do continue
+			if d.full {
+				if name not_in full do full[name] = i
+			} else if name not_in only {
+				only[name] = i
+			}
+		}
+	}
+	declared := make(map[string]bool, len(decls), context.temp_allocator)
+	b := strings.builder_make(0, len(text) + len(text) / 8)
+	write :: proc(b: ^strings.Builder, decls: []Decl, at: int, full, only: map[string]int, declared: ^map[string]bool) {
+		d := &decls[at]
+		if d.state != 0 do return // a definition can't hold itself by value, so this is only a pointer back
+		d.state = 1
+		c := d.full ? d.text : "" // one that only says it's a struct needs nothing
+		for i := 0; i < len(c); {
+			ch := c[i]
+			switch {
+			case ch == '_' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z':
+				from := i
+				for i < len(c) && C_NAME_PART[c[i]] do i += 1
+				word := c[from:i]
+				defined, is_type := full[word]
+				if !is_type do continue
+				after := i
+				for after < len(c) && c[after] == ' ' do after += 1
+				pointed := after < len(c) && c[after] == '*'
+				if defined != at && (!pointed || decls[defined].tag == "") do write(b, decls, defined, full, only, declared)
+				// A struct with a tag only needs its name declared, which one written in full with no typedef doesn't do.
+				if !declared[word] && decls[defined].tag != "" && word != d.name {
+					if forward, ok := only[word]; ok {
+						write(b, decls, forward, full, only, declared)
+					} else {
+						strings.write_string(b, "typedef struct ")
+						strings.write_string(b, decls[defined].tag)
+						strings.write_string(b, " ")
+						strings.write_string(b, word)
+						strings.write_string(b, ";\n")
+						declared[word] = true
+					}
+				}
+			case ch >= '0' && ch <= '9':
+				for i < len(c) && C_NAME_PART[c[i]] do i += 1
+			case ch == '/' && i + 1 < len(c) && c[i + 1] == '*':
+				end := strings.index(c[i + 2:], "*/")
+				i = end < 0 ? len(c) : i + 2 + end + 2
+			case:
+				i += 1
+			}
+		}
+		strings.write_string(b, d.text)
+		d.state = 2
+		if d.name != "" do declared[d.name] = true
+	}
+	for _, i in decls do write(&b, decls[:], i, full, only, &declared)
+	return strings.to_string(b)
+}
+
+// What a declaration of the types names: a struct's tag, and what a typedef calls it.
+@(private = "file")
+type_names_defined :: proc(decl: string) -> (tag, name: string) {
+	is_part :: proc(c: u8) -> bool {return C_NAME_PART[c]}
+	text := strings.trim_left_space(decl)
+	rest := text
+	if strings.has_prefix(rest, "typedef ") do rest = rest[len("typedef "):]
+	for kind in ([]string{"struct ", "union ", "enum "}) {
+		if !strings.has_prefix(rest, kind) do continue
+		rest = rest[len(kind):]
+		end := 0
+		for end < len(rest) && is_part(rest[end]) do end += 1
+		tag = rest[:end]
+	}
+	if strings.has_prefix(text, "typedef ") {
+		end := strings.last_index_byte(text, ';')
+		for end > 0 && text[end - 1] == ' ' do end -= 1
+		start := end
+		for start > 0 && is_part(text[start - 1]) do start -= 1
+		name = text[start:end]
+	}
+	return
+}
+
+// What a prototype or an `extern` declares: the name before its parameters, its size, or its `;`.
+@(private = "file")
+declared_name :: proc(line: string) -> string {
+	end := len(line)
+	if paren := strings.index_byte(line, '('); paren >= 0 do end = paren
+	if bracket := strings.index_byte(line[:end], '['); bracket >= 0 do end = bracket
+	if semi := strings.index_byte(line[:end], ';'); semi >= 0 do end = semi
+	for end > 0 && line[end - 1] == ' ' do end -= 1
+	start := end
+	for start > 0 && (line[start - 1] == '_' || (line[start - 1] >= 'a' && line[start - 1] <= 'z') || (line[start - 1] >= 'A' && line[start - 1] <= 'Z') || (line[start - 1] >= '0' && line[start - 1] <= '9')) do start -= 1
+	return line[start:end]
+}

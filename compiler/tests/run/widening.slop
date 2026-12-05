@@ -1,0 +1,159 @@
+import std/collections { Map, MutMap, Set }
+
+// A collection of unknown type holds the whole union, whatever variant is put in first.
+type Shape =
+  | Circle(float)
+  | Square(float)
+  | Dot
+  | Named { name: string }
+
+fn area(shape: Shape): float {
+  return match shape {
+    .Circle(r) => r * r * 3.0
+    .Square(s) => s * s
+    .Dot => 0.0
+    .Named { name } => 1.0 * float(name.length)
+  }
+}
+
+fn total(shapes: List<Shape>): float {
+  return shapes.fold(0.0, (sum, s) => sum + area(s))
+}
+
+type Order =
+  | Draft { note: string }
+  | Paid { amount: int }
+
+fn pay(draft: Order.Draft): Order.Paid { return Order.Paid { amount: draft.note.length } }
+fn payAll(drafts: List<Order.Draft>): int { return drafts.fold(0, (sum, d) => sum + pay(d).amount) }
+
+// One kind of variant is still a list of the union, so it goes where one is wanted, and returns as one.
+fn onlyCircles(): List<Shape> {
+  let out = MutList.empty()
+  out.push(Shape.Circle(1.0))
+  return out.freeze()
+}
+
+fn keep<T>(items: MutList<T>): MutList<T> { return items }
+
+// Generic types that aren't the prelude's get the same.
+type Stack<T> = { items: List<T> }
+fn Stack.empty(): Stack<T> { return Stack { items: List.empty() } }
+fn Stack.push(self, item: T): Stack<T> { return Stack { items: self.items.add(item) } }
+
+fn generic<T>(items: List<T>): int { return items.length }
+
+fn main() {
+  let pushed = MutList.empty()
+  pushed.push(Shape.Circle(1.0))
+  pushed.push(Shape.Square(2.0))
+  pushed.push(Shape.Dot)
+  pushed.push(Shape.Named { name: "abc" })
+  pushed.push(.Dot) // the type's known by now
+  print("${total(pushed.freeze())}") // expect: 10.0
+
+  let added = List.empty().add(Shape.Dot).add(Shape.Square(3.0))
+  print("${total(added)}") // expect: 9.0
+
+  var growing = List.empty()
+  growing = growing.add(Shape.Dot)
+  growing = growing.add(Shape.Circle(1.0))
+  print("${growing.length}") // expect: 2
+
+  let map = Map.empty().put("a", Shape.Dot).put("b", Shape.Square(2.0))
+  print("${debug(map.get("b"))}") // expect: Some(Square(2.0))
+  let keys = Map.empty().put(Shape.Dot, 1).put(Shape.Square(2.0), 2)
+  print("${debug(keys.get(Shape.Square(2.0)))}") // expect: Some(2)
+
+  let mutMap = MutMap.empty()
+  mutMap.put("a", Shape.Dot)
+  mutMap.put("b", Shape.Circle(1.0))
+  print("${mutMap.length}") // expect: 2
+
+  // Through a closure's result as well as an argument.
+  let updated = MutMap.empty()
+  updated.update("a", (old) => Shape.Dot)
+  updated.update("b", (old) => Shape.Square(1.0))
+  print("${debug(updated.get("b"))}") // expect: Some(Square(1.0))
+
+  // Passed through something generic while still unknown, it's still free to widen.
+  let kept = keep(MutList.empty())
+  kept.push(Shape.Dot)
+  kept.push(Shape.Square(1.0))
+  print("${kept.length}") // expect: 2
+
+  let set = Set.empty().add(Shape.Dot).add(Shape.Square(1.0))
+  print("${set.has(Shape.Square(1.0))} ${set.has(Shape.Circle(1.0))}") // expect: true false
+
+  // A list literal, on its own, added to, or where an unknown is expected.
+  let two = [Shape.Dot, Shape.Square(1.0)]
+  print("${two.length}") // expect: 2
+  let one = [Shape.Dot]
+  print("${one.add(Shape.Square(1.0)).length}") // expect: 2
+  print("${total(one)}") // expect: 0.0
+  var fromEmpty = []
+  fromEmpty = fromEmpty.add(Shape.Dot)
+  fromEmpty = fromEmpty.add(Shape.Circle(1.0))
+  print("${fromEmpty.length}") // expect: 2
+  print("${List.empty().concat([Shape.Dot, Shape.Square(1.0)]).length}") // expect: 2
+  print("${generic([Shape.Dot, Shape.Square(1.0)])}") // expect: 2
+  print("${generic([1, 2, 3])}") // expect: 3
+  print("${[[Shape.Dot], [Shape.Square(1.0)]].length}") // expect: 2
+
+  // With only one kind ever pushed: it's a list of the union, which the rest of the program can treat as one.
+  let lone = MutList.empty()
+  lone.push(Shape.Circle(1.0))
+  let frozen = lone.freeze()
+  print("${total(frozen)}") // expect: 3.0
+  print("${total(onlyCircles())}") // expect: 3.0
+  print("${match frozen.get(0) { Some(.Circle(r)) => r, Some(_) => 0.0, None => -1.0 }}") // expect: 1.0
+
+  // Other kinds of value are what they were.
+  let numbers = MutList.empty()
+  numbers.push(1)
+  print("${debug(numbers.get(0))}") // expect: Some(1)
+  let empties = MutList.empty()
+  empties.push(Some(1))
+  empties.push(None)
+  print("${empties.length}") // expect: 2
+
+  print("${Stack.empty().push(Shape.Dot).push(Shape.Square(1.0)).items.length}") // expect: 2
+
+  // Annotated, it's as narrow as it says, and the variant's own fields can be read.
+  let drafts: MutList<Order.Draft> = MutList.empty()
+  drafts.push(Order.Draft { note: "abc" })
+  print("${debug(drafts.get(0)?.note)}") // expect: Some("abc")
+  print("${payAll(drafts.freeze())}") // expect: 3
+  let literal: List<Order.Draft> = [Order.Draft { note: "abcd" }]
+  print("${payAll(literal)}") // expect: 4
+  print("${payAll([Order.Draft { note: "ab" }])}") // expect: 2
+  print("${payAll(MutList.empty().freeze())}") // expect: 0
+  print("${payAll(List.empty())}") // expect: 0
+  let explicit = MutList.empty<Order.Draft>()
+  explicit.push(Order.Draft { note: "a" })
+  print("${payAll(explicit.freeze())}") // expect: 1
+
+  // And a `let` of one variant, or `Some` of one, stay exact.
+  let draft = Order.Draft { note: "abcde" }
+  print("${pay(draft).amount}") // expect: 5
+  let held = Some(draft)
+  print("${match held { Some(d) => pay(d).amount, None => 0 }}") // expect: 5
+
+  // A `var` covers what it's given inside an optional, a tuple or a `Result` too, and stays exact while it's given only one variant.
+  var found = None
+  for s in [Shape.Dot, Shape.Circle(2.0), Shape.Square(1.0)] {
+    if s is .Circle { found = s }
+  }
+  found = Shape.Dot
+  print(debug(found)) // expect: Some(Dot)
+  var pair = (1, Shape.Dot)
+  pair = (2, Shape.Circle(3.0))
+  var outcome = Ok(Shape.Dot)
+  outcome = Ok(Shape.Named { name: "n" })
+  print("${debug(pair)} ${debug(outcome)}") // expect: (2, Circle(3.0)) Ok(Named { name: "n" })
+  var same = Some(Order.Draft { note: "ab" })
+  same = Some(Order.Draft { note: "abc" })
+  var both = (0, draft)
+  both = (1, Order.Draft { note: "a" })
+  print("${match same { Some(d) => pay(d).amount, None => 0 }} ${pay(both[1]).amount}") // expect: 3 1
+}

@@ -1,0 +1,28 @@
+// A schema's enum is a union of names, and goes on the wire as any union of names does, by its variants' names, so a record that holds one is an answer as
+// it is. A query's rows aren't for the wire, as what a client sees is a type the program wrote.
+import std/json
+import std/sql { Db }
+
+schema {
+  create type order_status as enum ('draft', 'paid', 'on_hold');
+  create table orders (id bigserial primary key, status order_status not null default 'draft', note text);
+}
+
+type OrderOut = { id: int, status: OrderStatus, was: List<OrderStatus> }
+
+fn find(db: Db, id: int) {
+  return db.sql<OrderOut> { select id, status, array[status] as was from orders where id = ${id} }
+}
+
+fn main() {
+  print(json.encode(OrderOut { id: 1, status: .OnHold, was: [.Draft, .Paid] })) // expect: {"id":1,"status":"OnHold","was":["Draft","Paid"]}
+  print(json.encode(OrderStatus.Paid)) // expect: "Paid"
+  match json.decode<OrderOut>("{\"id\": 2, \"status\": \"Paid\", \"was\": []}") {
+    Ok(order) => print("${order.id} ${order.status}") // expect: 2 Paid
+    Err(problems) => print(json.encode(problems))
+  }
+  match json.decode<OrderOut>("{\"id\": 2, \"status\": \"paid\", \"was\": [\"Gone\"]}") {
+    Ok(order) => print("${order.id}")
+    Err(problems) => print(json.encode(problems)) // expect: {"problems":[{"fields":["status"],"code":"unknown_variant","message":"this has to be one of Draft, Paid, OnHold"},{"fields":["was[0]"],"code":"unknown_variant","message":"this has to be one of Draft, Paid, OnHold"}]}
+  }
+}

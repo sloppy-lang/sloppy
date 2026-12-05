@@ -1,0 +1,11 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="s">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a"/>
+        <xs:element name="b" minOccurs="0"/>
+        <xs:element name="c" maxOccurs="unbounded"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

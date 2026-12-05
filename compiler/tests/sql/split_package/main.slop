@@ -1,0 +1,29 @@
+// `db.sql` in a package that isn't the program, against the real thing, on the program's own connection.
+import store
+import std/sql { Db, UniqueViolation, DbError }
+import std/env
+
+fn run(db: Db): Result<void, UniqueViolation | DbError> {
+  try store.reset(db)
+  let _ = try store.add(db, 1, "hello")
+  print(try store.body(db, 1) ?? "missing") // expect: hello
+
+  // In a transaction this package started, and undone with it.
+  try db.sql { begin }
+  let _ = try store.add(db, 2, "gone")
+  print(try store.body(db, 2) ?? "missing") // expect: gone
+  try db.sql { rollback }
+  print(try store.body(db, 2) ?? "missing") // expect: missing
+  return Ok()
+}
+
+fn main() {
+  let db = match Db.connect(env.get("DATABASE_URL") ?? "") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match run(db) {
+    Ok(_) => print("done") // expect: done
+    Err(_) => panic("the query failed")
+  }
+}

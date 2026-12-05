@@ -1,0 +1,2 @@
+<!-- wrong: there is a u element, and mixed content still takes only the declared children -->
+<p>Some <u>underlined</u> text.</p>

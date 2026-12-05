@@ -1,0 +1,4 @@
+<!-- wrong: label has a child element, and an element with a fixed value may not -->
+<settings>
+  <label>no<b/>ne</label>
+</settings>

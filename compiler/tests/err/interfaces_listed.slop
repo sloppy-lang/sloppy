@@ -1,0 +1,16 @@
+// An interface's own package can list types that can't say they're one, and each has to have its methods.
+interface Shape { fn area(self): float }
+type Odd = { side: float }
+fn Odd.area(self): float { return self.side }
+type Ask =
+  | Yes
+  | No
+
+interface Shown for int, Odd, List<int> { fn toString(self): string } // error `Odd`: `Odd` is listed for `Shown`, but it has no method `toString` // error `List<int>`: `List<int>` is listed for `Shown`, but it has no method `toString`
+interface Areas for Odd, Shape, string { fn area(self): float } // error `string`: `string` is listed for `Areas`, but it has no method `area`
+interface Sized<T> for int { fn size(self): T } // error: `Sized` has type parameters, so a list can't say which `Sized` each type is
+interface Answer for Ask.Yes { fn toString(self): string } // error: `Ask.Yes` is a variant, and only a whole type can be listed for `Answer`
+interface Itself for Itself { fn toString(self): string } // error: `Itself` can't list itself
+interface Unknown for Nowhere { fn toString(self): string } // error: there's no type called `Nowhere`
+
+fn main() {}

@@ -1,0 +1,8 @@
+// For test.sh: a field whose type has no mapping, which the mapper must refuse at build time with the file and the line.
+import std/grpc
+
+pub let unmapped = grpc.client("cases/anyfield.proto")
+
+fn main(): Result<void> {
+  return Ok()
+}

@@ -1,0 +1,103 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>gRPC-Web from a page</title>
+<script>
+// Asks the service at `?api=` with plain `fetch`, as gRPC-Web, its framing and protobuf written by hand, a unary rpc and one whose replies
+// stream, in bytes and in base64, and leaves a line for each in `window.report`, which browser.mjs reads.
+const api = new URLSearchParams(location.search).get("api");
+
+function frame(message) {
+  const out = new Uint8Array(5 + message.length);
+  new DataView(out.buffer).setUint32(1, message.length);
+  out.set(message, 5);
+  return out;
+}
+
+const toBase64 = bytes => btoa(String.fromCharCode(...bytes));
+
+// Base64 as gRPC-Web sends it: each message in base64 of its own, padded, one after another.
+function fromBase64(text) {
+  const out = [];
+  let rest = text;
+  while (rest.length > 0) {
+    const pad = rest.indexOf("=");
+    const cut = pad < 0 ? rest.length : Math.floor(pad / 4) * 4 + 4;
+    for (const c of atob(rest.slice(0, cut))) out.push(c.charCodeAt(0));
+    rest = rest.slice(cut);
+  }
+  return new Uint8Array(out);
+}
+
+// A message's fields by number: a varint as a number, and what has a length as text.
+function fields(bytes) {
+  const found = {};
+  let at = 0;
+  const varint = () => {
+    let n = 0, shift = 0, b;
+    do {
+      b = bytes[at++];
+      n += (b & 127) * 2 ** shift;
+      shift += 7;
+    } while (b & 128);
+    return n;
+  };
+  while (at < bytes.length) {
+    const key = varint();
+    if ((key & 7) === 0) {
+      found[key >> 3] = varint();
+    } else if ((key & 7) === 2) {
+      const len = varint();
+      found[key >> 3] = new TextDecoder().decode(bytes.slice(at, at + len));
+      at += len;
+    } else {
+      throw new Error("a wire type this page doesn't read: " + (key & 7));
+    }
+  }
+  return found;
+}
+
+// One call: the HTTP status and type, the messages, and the trailers' lines from the frame marked 0x80, by name.
+async function call(path, message, text) {
+  const res = await fetch(api + path, {
+    method: "POST",
+    body: text ? toBase64(frame(message)) : frame(message),
+    headers: { "content-type": text ? "application/grpc-web-text" : "application/grpc-web+proto", "x-grpc-web": "1", "x-user-agent": "a-page" },
+  });
+  const raw = text ? fromBase64(await res.text()) : new Uint8Array(await res.arrayBuffer());
+  const messages = [];
+  const trailers = {};
+  for (let at = 0; at + 5 <= raw.length; ) {
+    const size = new DataView(raw.buffer, raw.byteOffset + at + 1, 4).getUint32(0);
+    const payload = raw.slice(at + 5, at + 5 + size);
+    if (raw[at] & 128) {
+      for (const line of new TextDecoder().decode(payload).split("\r\n")) {
+        const colon = line.indexOf(": ");
+        if (colon > 0) trailers[line.slice(0, colon)] = line.slice(colon + 2);
+      }
+    } else {
+      messages.push(fields(payload));
+    }
+    at += 5 + size;
+  }
+  return { head: res.status + " " + res.headers.get("content-type"), headers: res.headers, messages, trailers };
+}
+
+async function run() {
+  const lines = [];
+  for (const text of [false, true]) {
+    const kind = text ? "text" : "bytes";
+    // GetInvoice { id: 7 }, and its Invoice: id, who and saw_timeout, which is what the handler saw of x-user-agent and x-grpc-web.
+    const one = await call("/billing.BillingService/GetInvoice", new Uint8Array([8, 7]), text);
+    const invoice = one.messages[0] || {};
+    lines.push(kind + " unary: " + one.head + ", " + one.messages.length + " message, invoice " + invoice[1] + " for " + invoice[2] + " who saw " + invoice[9] +
+      ", x-head " + one.headers.get("x-head") + ", grpc-status " + one.trailers["grpc-status"] + ", x-tail " + one.trailers["x-tail"]);
+    // Watch { count: 3 }, and three WatchReply { n }.
+    const many = await call("/billing.BillingService/Watch", new Uint8Array([8, 3]), text);
+    lines.push(kind + " streaming: " + many.head + ", replies " + many.messages.map(m => m[1]).join(" ") + ", x-stream-head " + many.headers.get("x-stream-head") +
+      ", grpc-status " + many.trailers["grpc-status"] + ", x-stream-trailer " + many.trailers["x-stream-trailer"]);
+  }
+  return lines;
+}
+
+window.report = run().catch(error => ["the page failed: " + error]);
+</script>

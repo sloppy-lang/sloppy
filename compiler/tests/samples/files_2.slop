@@ -1,0 +1,7 @@
+import std/http
+
+fn main(): Result<void> {
+  return http.app()
+    .get("/backup", _ => http.file("/var/backups/latest.tar", contentType: "application/x-tar", filename: "latest.tar"))
+    .listen("127.0.0.1", 8080)
+}

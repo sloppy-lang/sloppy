@@ -1,0 +1,4 @@
+<!-- wrong: double: +INF: XML Schema 1.0 writes positive infinity INF, with no sign -->
+<root>
+  <double>+INF</double>
+</root>

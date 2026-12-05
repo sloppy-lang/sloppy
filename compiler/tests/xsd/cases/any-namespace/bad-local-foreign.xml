@@ -1,0 +1,2 @@
+<!-- wrong: the child is in urn:example:a, and ##local takes only elements in no namespace -->
+<w:local xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c"><a:x/></w:local>

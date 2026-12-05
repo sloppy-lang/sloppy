@@ -1,0 +1,4 @@
+<!-- wrong: currency is "euro", which the Currency type that common.xsd refers to without a prefix refuses -->
+<m:payment xmlns:m="urn:example:main">
+  <m:amount currency="euro"><m:value>12.50</m:value></m:amount>
+</m:payment>

@@ -1,0 +1,127 @@
+// A `Pool` on several cores with more tasks than connections: each thread keeps what it has, where a connection used to be closed on one thread and opened on
+// another for nearly every `use`. With more threads than connections too, and every thread still gets turns. And on one thread, connections go to tasks in
+// the order they asked.
+import std/time { Duration, Now }
+import std/sql { Db, DbError, Pool }
+import std/tasks { Atom }
+import std/env
+import std/fs
+
+schema sqlite {
+  create table hits (id integer primary key, note text not null) strict;
+}
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from hits }
+}
+
+// Eight tasks at once on this thread, each using the pool forty times and holding what it gets for a moment.
+fn busy(pool: Pool<Db>): int {
+  let failed = Atom.new(0)
+  scope s {
+    for _ in 0..8 {
+      s.spawn(() => {
+        for _ in 0..40 {
+          let used = pool.use(db => {
+            sleep(Duration.millis(1))
+            return count(db)
+          })
+          if used.isErr() { failed.update(n => n + 1) }
+        }
+      })
+    }
+  }
+  return failed.get()
+}
+
+// Four tasks on this thread using it without a pause for `ms`, and how many uses each thread got, or -1 if one failed.
+fn steady(pool: Pool<Db>, ms: int): int {
+  let began = Now.instant()
+  let used = Atom.new(0)
+  scope s {
+    for _ in 0..4 {
+      s.spawn(() => {
+        while Now.instant().since(began) < Duration.millis(ms) {
+          let got = pool.use(db => {
+            sleep(Duration.millis(1))
+            return count(db)
+          })
+          used.update(n => if got.isErr() || n < 0 { -1 } else { n + 1 })
+        }
+      })
+    }
+  }
+  return used.get()
+}
+
+// Three threads at once, each `busy` or `steady` on the pool, and what they did.
+fn three(pool: Pool<Db>, work: fn(Pool<Db>): int): List<int> {
+  var did: List<int> = List.empty()
+  scope s {
+    let a = s.parallel(() => work(pool))
+    let b = s.parallel(() => work(pool))
+    let c = s.parallel(() => work(pool))
+    did = [a.wait(), b.wait(), c.wait()]
+  }
+  return did
+}
+
+fn main(): Result<void, DbError> {
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/pool_cores"}.db"
+  if fs.exists(path) { let _ = fs.remove(path) }
+  let first = try Db.open(path)
+  try first.migrate()
+  first.close()
+
+  let pool = Pool.new(() => Db.open(path), max: 4)
+  var failed = 0
+  scope s {
+    let a = s.parallel(() => busy(pool))
+    let b = s.parallel(() => busy(pool))
+    let c = s.parallel(() => busy(pool))
+    failed = a.wait() + b.wait() + c.wait()
+  }
+  print("${failed} failed") // expect: 0 failed
+  pool.close()
+  // Each thread's keeper notices within 50 ms, and what it counted is then in the pool's own totals.
+  sleep(Duration.millis(300))
+  let after = pool.stats()
+  // 960 uses. Sharing four out between three threads takes a few more than four to be opened, and nothing like one for each use.
+  print("${after.opened >= 3 && after.opened <= 24}, ${after.opened == after.closed}") // expect: true, true
+
+  // Two connections for three threads: there's no share to settle on, and a connection only moves once it's been on a thread a second, where one used to be
+  // closed and opened again for 641 of the 960 uses.
+  let fewer = Pool.new(() => Db.open(path), max: 2)
+  let fewerFailed = three(fewer, busy)
+  fewer.close()
+  sleep(Duration.millis(300))
+  print("${fewerFailed[0] + fewerFailed[1] + fewerFailed[2]} failed, ${fewer.stats().opened <= 12}") // expect: 0 failed, true
+
+  // One connection for three threads, each using it without a pause for 3.5 s: it goes round, and each thread gets turns.
+  let single = Pool.new(() => Db.open(path), max: 1)
+  let turns = three(single, p => steady(p, 3500))
+  single.close()
+  sleep(Duration.millis(300))
+  print("${turns[0] > 0 && turns[1] > 0 && turns[2] > 0}, ${single.stats().opened <= 8}") // expect: true, true
+
+  // One thread, one connection, three tasks: whoever asked first gets it next, even when the task giving it back asks again at once.
+  let one = Pool.new(() => Db.open(path), max: 1)
+  let order = Atom.new("")
+  scope s {
+    for name in ["a", "b", "c"] {
+      s.spawn(() => {
+        for _ in 0..3 {
+          let _ = one.use(db => {
+            order.update(text => "${text}${name}")
+            sleep(Duration.millis(2))
+            return count(db)
+          })
+        }
+      })
+    }
+  }
+  print(order.get()) // expect: abcabcabc
+  one.close()
+  let _ = fs.remove(path)
+  return Ok()
+}

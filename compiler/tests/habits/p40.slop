@@ -1,0 +1,3 @@
+type T = { a: int }
+fn T.m() { return self.a }
+fn main() {}

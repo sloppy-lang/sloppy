@@ -1,0 +1,30 @@
+// Strings.
+fn unknownEscape(): string {
+  return "a\qb" // error: isn't an escape Sloppy knows
+}
+
+fn emptyInterpolation(): string {
+  return "a${}b" // error: `${}` needs an expression inside it
+}
+
+fn interpolationIsChecked(): string {
+  return "a${missing}b" // error: there's nothing called `missing`
+}
+
+fn addingToInterpolated(q: string): string {
+  return "${q}" + 1 // error: Build text with interpolation: `"${q}${1}"`.
+}
+
+fn addingToText(): string {
+  return "a\"b" + 1 // error: Build text with interpolation: `"a\"b${1}"`.
+}
+
+fn appending(): string {
+  var s = "a"
+  s += "b" // error: Build text with interpolation: `s = "${s}b"`.
+  return s
+}
+
+fn addingToRawText(): string {
+  return `a\d` + 1 // error: Build text with interpolation: `"${`a\d`}${1}"`.
+}

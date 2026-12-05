@@ -1,0 +1,5 @@
+// A program that calls `lower` and `upper` and nothing else of sl_unicode.c.
+fn main(args: List<string>) {
+  let text = args.first() ?? "Hello"
+  print("${text.lower()} ${text.upper()}")
+}

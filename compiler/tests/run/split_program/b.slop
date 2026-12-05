@@ -1,0 +1,13 @@
+import std/math
+
+link "support/split_helper.c"
+
+extern "support/split_helper.h" {
+  fn split_triple(n: int): int
+}
+
+type Pair = { left: int, right: int }
+
+fn describe(pair: Pair): string { return "${pair.left} and ${pair.right}" }
+fn tripled(n: int): int { return split_triple(n) }
+fn rooted(x: float): string { return "${math.sqrt(x)}" }

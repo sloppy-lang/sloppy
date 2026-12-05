@@ -1,0 +1,88 @@
+// Errors as values: unions that widen, `try`, absence, opaque types and structural interfaces.
+
+opaque type Email(string)
+type InvalidEmail = { raw: string }
+type Duplicate = { email: Email }
+type DbError = { code: int }
+type UserId(int)
+type User = { id: UserId, name: string, email: Email }
+
+fn Email.parse(raw: string): Result<Email, InvalidEmail> {
+  if !raw.contains("@") { return Err(InvalidEmail { raw }) }
+  return Ok(Email(raw))
+}
+
+interface UserStore {
+  fn find(self, id: UserId): Result<User?, DbError>
+  fn insert(self, name: string, email: Email): Result<User, Duplicate | DbError>
+}
+
+// The return type is inferred: Result<User, InvalidEmail | Duplicate | DbError>
+fn createUser(store: UserStore, name: string, raw: string) {
+  let email = try Email.parse(raw)
+  return store.insert(name, email)
+}
+
+fn describe(store: UserStore): string {
+  return match createUser(store, "Ada", "a@b.no") {
+    Ok(user) => user.name
+    Err(InvalidEmail { raw }) => "invalid email: ${raw}"
+    Err(Duplicate { email: _ }) => "taken"
+    Err(e: DbError) => "database error ${e.code}"
+  }
+}
+
+fn nameOf(store: UserStore, id: UserId): string {
+  let result = store.find(id)
+  return match result {
+    Ok(Some(user)) => user.name
+    Ok(None) => "nobody"
+    Err(e) => "failed with ${e.code}"
+  }
+}
+
+fn loudName(user: User?): string {
+  return user?.name.upper() ?? "anonymous"
+}
+
+// `None` and `Some(None)` stay different: "no entry", and "an entry with no value".
+fn nested(entry: Option<string?>): string {
+  return match entry {
+    None => "no entry"
+    Some(None) => "empty entry"
+    Some(Some(s)) => s
+  }
+}
+
+fn firstEven(numbers: List<int>): int? {
+  for n in numbers {
+    if n % 2 == 0 { return Some(n) }
+  }
+  return None
+}
+
+fn guarded(value: int?, limit: int): string {
+  return match value {
+    Some(n) if n > limit => "big"
+    Some(_) => "small"
+    None => "nothing"
+  }
+}
+
+type FakeStore: UserStore = { taken: List<string> }
+
+fn FakeStore.find(self, id) {
+  return Ok(None)
+}
+
+fn FakeStore.insert(self, name, email) {
+  if self.taken.contains(name) { return Err(Duplicate { email }) }
+  return Ok(User { id: UserId(1), name, email })
+}
+
+test "a duplicate is reported" {
+  let store = FakeStore { taken: ["Ada"] }
+  let email = try Email.parse("a@b.no")
+  assert store.insert("Ada", email) is Err(Duplicate { email: _ })
+  assert describe(store) == "taken"
+}

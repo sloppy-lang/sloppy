@@ -1,0 +1,2 @@
+<!-- wrong: there is no name, which the base type requires -->
+<employee id="e1"><employer>Example AS</employer></employee>

@@ -1,0 +1,4 @@
+<!-- wrong: three-steps: a vowel first, which the third step refuses -->
+<root>
+  <three-steps>abc</three-steps>
+</root>

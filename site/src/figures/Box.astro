@@ -1,0 +1,24 @@
+---
+// A state: a rounded box, with its text centred in it, a line or more. `kind` is "state", "wait" (dashed: waiting there), "no" (dashed, in
+// the colour for mistakes: what fails) or "quiet" (a frame around other parts, as a process or a thread).
+import T from "./T.astro";
+import { LINE } from "./draw";
+
+const { x, y, w, h, text = "", kind = "state", anchor = "middle" } = Astro.props as {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  text?: string;
+  kind?: "state" | "wait" | "no" | "quiet";
+  anchor?: "start" | "middle";
+};
+const count = text === "" ? 0 : text.split("\n").length;
+// The first baseline, so the lines sit in the middle: 13px text is about 9px above its baseline.
+const first = y + h / 2 - ((count - 1) * LINE) / 2 + 4.5;
+---
+
+<g class={`box ${kind}`}>
+  <rect x={x} y={y} width={w} height={h} rx="8" />
+  {count > 0 && <T x={anchor === "middle" ? x + w / 2 : x + 10} y={first} text={text} anchor={anchor} kind={kind === "no" ? "no" : ""} />}
+</g>

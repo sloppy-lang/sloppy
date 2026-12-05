@@ -1,0 +1,4 @@
+<!-- wrong: three-digit: four digits where at most three are allowed -->
+<root>
+  <three-digit>-1000</three-digit>
+</root>

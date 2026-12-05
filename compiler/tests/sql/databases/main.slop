@@ -1,0 +1,94 @@
+// Databases named by their `schema`, on both engines in one package, beside the program's own `Db`: each query is checked against
+// the database it's on, and a named one is a `Db` to a package that takes one.
+import lib
+import ledger { Ledger, DbLedgerKind }
+import std/sql { DbError, Db, Pool }
+import std/env
+
+schema {
+  create table db_main_names (name text primary key);
+}
+
+schema Orders {
+  create table db_orders (id bigserial primary key, customer text not null, total int8 not null);
+}
+
+schema Cache sqlite {
+  create table seen (name text primary key, times integer not null);
+}
+
+type OrderId(int)
+column db_orders.id in Orders: OrderId
+
+fn order(db: Orders, customer: string, total: int): Result<OrderId, DbError> {
+  return db.sql { insert into db_orders (customer, total) values (${customer}, ${total}) returning id }
+}
+
+fn totals(db: Orders): Result<List<Total>, DbError> {
+  return db.sql<Total> { select customer, sum(total)::int8 as total from db_orders group by customer order by customer }
+}
+
+type Total = { customer: string, total: int }
+
+fn see(db: Cache, name: string): Result<int, DbError> {
+  try db.sql { insert into seen (name, times) values (${name}, 1) on conflict (name) do update set times = times + 1 }
+  return Ok(try db.sql { select times from seen where name = ${name} } ?? 0)
+}
+
+// The same words on `Db` and on `Orders`, each checked against its own.
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) from db_main_names }
+}
+
+// Queries on a database `ledger` named, checked against its schema there.
+fn post(db: Ledger, amount: int, kind: DbLedgerKind) {
+  return db.sql { insert into db_ledger (amount, kind) values (${amount}, ${kind}) returning id }
+}
+
+fn kinds(db: Ledger) {
+  return db.sql { select kind, sum(amount)::int8 as total from db_ledger group by kind order by kind }
+}
+
+fn run(): Result<void, DbError> {
+  let url = env.get("DATABASE_URL") ?? ""
+  let main = try Db.connect(url)
+  try main.sql { drop table if exists db_main_names }
+  try main.sql { create table db_main_names (name text primary key) }
+  let orders = try Orders.connect(url, applicationName: "orders")
+  try orders.sql { drop table if exists db_orders }
+  try orders.sql { create table db_orders (id bigserial primary key, customer text not null, total int8 not null) }
+  let cache = try Cache.open(":memory:")
+  try cache.migrate()
+
+  let first = try orders.transaction(() => order(orders, "ada", 3))
+  let _ = try order(orders, "ada", 4)
+  let _ = try order(orders, "grace", 5)
+  print("${first.value}") // expect: 1
+  for t in try totals(orders) {
+    print("${t.customer} ${t.total}") // expect: ada 7
+  } // expect: grace 5
+  let _ = try see(cache, "ada")
+  print("${try see(cache, "ada")}") // expect: 2
+  print("${try count(main)}") // expect: 0
+  // A library takes a `Db`, and its statements are part of the caller's transaction.
+  try lib.reset(orders)
+  try lib.note(orders, "hello")
+  print("${try lib.notes(orders)}") // expect: 1
+  let books = try Ledger.connect(url)
+  try ledger.reset(books)
+  let _ = try post(books, 5, .Credit)
+  let _ = try post(books, 2, .Debit)
+  let _ = try post(books, 4, .Credit)
+  for k in try kinds(books) {
+    print("${k.kind} ${k.total}") // expect: Credit 9
+  } // expect: Debit 2
+  let pool = Pool.new(() => Orders.connect(url), max: 2)
+  defer pool.close()
+  print("${(try pool.use(db => totals(db))).length}") // expect: 2
+  return Ok()
+}
+
+fn main() {
+  if let Err(e) = run() { panic("${e}") }
+  print("done") // expect: done
+}

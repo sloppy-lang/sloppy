@@ -1,0 +1,67 @@
+// What tests/crypto/test.sh compares with the system's own tools. Given `files` and paths: each file's hashes, its HMACs under `KEY`, and its base32 and base64, in
+// lines the script makes again with `sha1sum`, `openssl` and `base32`, and whether what those tools wrote beside it, as `.b32` and `.b64`, reads back as the file.
+// Each hash is also taken by the file's path, and each HMAC a piece at a time, which have to come to the same lines. Given `otp`, a key in hex and times: the
+// codes for each, which the script makes again with `openssl` and arithmetic. Given `big` and a path: its SHA-256 by path, and this process's peak memory in kB.
+import std/crypto
+import std/time { Instant }
+import std/fs
+
+let KEY = "a key for the tools"
+
+fn files(paths: List<string>): Result<void> {
+  for path in paths {
+    let data = try fs.readBytes(path)
+    for (name, hash) in [("sha1", crypto.Hash.Sha1), ("sha256", crypto.Hash.Sha256), ("sha384", crypto.Hash.Sha384), ("sha512", crypto.Hash.Sha512)] {
+      print("${name} ${path} ${hash.digest(data).toHex()}")
+      print("hmac-${name} ${path} ${crypto.hmac(hash, KEY, data).toHex()}")
+      print("file-${name} ${path} ${(try crypto.hashFile(hash, path)).toHex()}")
+      let tag = crypto.hmacHasher(hash, KEY)
+      var at = 0
+      while at < data.length {
+        tag.add(data.slice(at, to: (at + 700).clamp(0, data.length)))
+        at += 700
+      }
+      print("pieces-hmac-${name} ${path} ${tag.finish().toHex()}")
+    }
+    print("sha3-256 ${path} ${crypto.sha3_256(data).toHex()}")
+    print("sha3-512 ${path} ${crypto.sha3_512(data).toHex()}")
+    print("base32 ${path} ${data.toBase32()}")
+    print("base64 ${path} ${data.toBase64()}")
+    let back32 = Bytes.fromBase32(try fs.readText("${path}.b32")) == Ok(data)
+    let back64 = Bytes.fromBase64(try fs.readText("${path}.b64")) == Ok(data)
+    print("back ${path} ${back32} ${back64}")
+  }
+  return Ok()
+}
+
+fn otp(keyHex: string, times: List<string>): Result<void> {
+  let key = crypto.otpKey(Bytes.fromHex(keyHex) ?? Bytes.new([])).expect("the script's key is long enough")
+  for text in times {
+    let seconds = text.toInt() else { return Err(Error("`${text}` isn't a time")) }
+    for (name, hash) in [("sha1", crypto.Hash.Sha1), ("sha256", crypto.Hash.Sha256), ("sha512", crypto.Hash.Sha512)] {
+      for digits in 6..=8 {
+        let totp = crypto.Totp { key, digits, hash }
+        print("${name} ${digits} ${seconds} ${totp.code(at: Instant.fromEpochSeconds(seconds))}")
+      }
+    }
+  }
+  return Ok()
+}
+
+fn big(path: string): Result<void> {
+  let digest = (try crypto.hashFile(.Sha256, path)).toHex()
+  let peak = (try fs.readText("/proc/self/status")).lines().find(line => line.startsWith("VmHWM:"))?.words().get(1) ?? "?"
+  print("${digest} ${peak}")
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  if args.first() == Some("files") { return files(args.slice(1)) }
+  if args.first() == Some("big") { return big(args[1]) }
+  if args.first() == Some("otp") { return otp(args[1], args.slice(2)) }
+  // PBKDF2 with each hash, as `openssl kdf` makes it.
+  for (name, hash) in [("SHA1", crypto.Hash.Sha1), ("SHA256", crypto.Hash.Sha256), ("SHA384", crypto.Hash.Sha384), ("SHA512", crypto.Hash.Sha512)] {
+    print("${name} ${crypto.pbkdf2(hash, "correct horse", "battery staple", 1234, 70).toHex()}")
+  }
+  return Ok()
+}

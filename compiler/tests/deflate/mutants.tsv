@@ -1,0 +1,18 @@
+# For tests/mutate.sh, with what tests/deflate/test.sh checks: zlib's header and checksum, what's after a stream, and the three checksums. From compiler/:
+#   tests/mutate.sh --timeout 300 tests/deflate/mutants.tsv -- bash -c 'mkdir -p build && flock /tmp/sloppy-build.lock odin build src -out:build/sloppy -debug && SLOPPY_DEFLATE_FLAVOURS=sanitize tests/deflate/test.sh'
+# tests/tar/mutants.tsv has gzip's own checks and the limit, and tests/zip/mutants.tsv what `zip` makes of a deflate stream that's wrong.
+zlib_no_checksum	compiler/lib/sl_gzip.c	if (z->adler != ((uint32_t)t[0] << 24	if (0 && z->adler != ((uint32_t)t[0] << 24
+zlib_any_header	compiler/lib/sl_gzip.c	|| (p[0] << 8 | p[1]) % 31 != 0) give_up	) give_up
+zlib_any_method	compiler/lib/sl_gzip.c	if ((p[0] & 0x0F) != 8 || p[0] >> 4 > 7 ||	if (p[0] >> 4 > 7 ||
+zlib_any_window	compiler/lib/sl_gzip.c	(p[0] & 0x0F) != 8 || p[0] >> 4 > 7 ||	(p[0] & 0x0F) != 8 ||
+zlib_dictionary_ignored	compiler/lib/sl_gzip.c	if (p[1] & 0x20) give_up(s, "it needs a dictionary that isn't here");	
+zlib_cut_header_is_fine	compiler/lib/sl_gzip.c	if (s->last) give_up(s, have ? "it ends too soon" : "it isn't zlib");	
+zlib_checksum_of_gzips	compiler/lib/sl_gzip.c	if (z->wrap == 2 && more) z->adler = adler32_more	if (z->wrap == 1 && more) z->adler = adler32_more
+zlib_tail_of_eight	compiler/lib/sl_gzip.c	if (have < (z->wrap == 2 ? 4u : 8u)) {	if (have < 8u) {
+more_after_the_end	compiler/lib/gzip.slop	if d.unused() > 0 {	if d.unused() < 0 {
+deflate_adler_from_zero	compiler/lib/gzip.slop	return Deflater { zlib, adler: 1, started: false }	return Deflater { zlib, adler: 0, started: false }
+deflate_no_zlib_header	compiler/lib/gzip.slop	let first = !self.started && self.zlib	let first = !self.started && !self.zlib
+crc32c_is_crc32	compiler/lib/sl_binary.c	{0xEDB88320u, 0x82F63B78u}	{0xEDB88320u, 0xEDB88320u}
+crc_starts_again	compiler/lib/sl_binary.c	uint32_t crc = ~(uint32_t)so_far;	uint32_t crc = ~(uint32_t)0;
+crc_a_byte_at_a_time_only	compiler/lib/sl_binary.c	for (; size >= 8; data += 8, size -= 8) {	for (; size >= 8; data += 8, size -= 9) {
+adler_starts_again	compiler/lib/sl_binary.c	uint32_t a = (uint32_t)so_far & 0xFFFF, b = (uint32_t)so_far >> 16 & 0xFFFF;	uint32_t a = 1, b = 0;

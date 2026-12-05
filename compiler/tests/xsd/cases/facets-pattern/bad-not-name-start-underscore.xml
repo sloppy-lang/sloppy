@@ -1,0 +1,4 @@
+<!-- wrong: not-name-start: an underscore, which can start a name -->
+<root>
+  <not-name-start>_</not-name-start>
+</root>

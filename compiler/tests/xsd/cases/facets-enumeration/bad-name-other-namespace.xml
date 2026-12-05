@@ -1,0 +1,4 @@
+<!-- wrong: name: the prefix x is bound to urn:example:b here, and the value listed is one in urn:example:a -->
+<root xmlns:x="urn:example:b">
+  <name>x:one</name>
+</root>

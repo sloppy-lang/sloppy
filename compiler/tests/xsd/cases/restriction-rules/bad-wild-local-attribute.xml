@@ -1,0 +1,2 @@
+<!-- wrong: Wild's anyAttribute takes only other namespaces, and other is in none -->
+<wild other="1"><a>1</a></wild>

@@ -1,0 +1,9 @@
+<!-- Refused: The xs:assertion facet is XML Schema 1.1. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Even">
+    <xs:restriction base="xs:int">
+      <xs:assertion test="$value mod 2 = 0"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root" type="Even"/>
+</xs:schema>

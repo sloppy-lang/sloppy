@@ -1,0 +1,46 @@
+// What a union costs to write and read: a list of forty events, each a variant with fields, one value or nothing, with a union of names in some.
+// `sloppy run --release benchmarks/json/unions.slop`.
+import std/json
+import std/time { Now }
+
+type Level: Marshal =
+  | Low
+  | High
+
+type Event: Marshal =
+  | Placed { orderId: int, customer: string, level: Level }
+  | Paid { orderId: int, cents: int }
+  | Note(string)
+  | Closed
+
+fn events(): List<Event> {
+  var out = List.empty<Event>()
+  for i in 0..10 {
+    out = out.add(Event.Placed { orderId: i, customer: "customer-${i}", level: if i % 2 == 0 { Level.Low } else { Level.High } })
+    out = out.add(Event.Paid { orderId: i, cents: 1250 + i })
+    out = out.add(Event.Note("left at the door"))
+    out = out.add(Event.Closed)
+  }
+  return out
+}
+
+fn timed(what: string, rounds: int, work: fn(): int) {
+  let started = Now.instant()
+  var bytes = 0
+  for _ in 0..rounds { bytes += work() }
+  let nanos = Now.instant().since(started).totalNanos()
+  print("${what}: ${nanos / rounds} ns each, ${bytes / rounds} bytes")
+}
+
+fn main() {
+  let value = events()
+  let text = json.encode(value)
+  let wire = json.__read(text).expect("valid JSON")
+  let rounds = 20000
+  for _ in 0..2 {
+    timed("encode", rounds, () => json.encode(value).length)
+    timed("tree", rounds, () => json.__encode(__marshal(value)).length)
+    timed("decode", rounds, () => if json.decode<List<Event>>(text).isOk() { text.length } else { 0 })
+    timed("tree decode", rounds, () => if json.__from<List<Event>>(wire).isOk() { text.length } else { 0 })
+  }
+}

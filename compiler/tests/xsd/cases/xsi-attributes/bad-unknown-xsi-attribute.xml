@@ -1,0 +1,2 @@
+<!-- wrong: xsi:schemaLocations, with an s, is not one of the four attributes the xsi namespace has -->
+<root xmlns="urn:example:located" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocations="urn:example:located a.xsd"/>

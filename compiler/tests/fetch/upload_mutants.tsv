@@ -1,0 +1,45 @@
+# For tests/mutate.sh, with what tests/fetch/test.sh checks of request bodies that are sent as they're read or made: what a body in pieces has to come to, what
+# a file has to be, a server that answers before it has a body, HTTP/2's windows, and what's sent again. Building the compiler each time is most of what each one
+# takes, and FETCH_ONLY=upload leaves out the rest of fetch's tests, which none of these would change:
+#   tests/mutate.sh --timeout 900 tests/fetch/upload_mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && FETCH_ONLY=upload FETCH_BIG=0 SLOPPY_FETCH_ONE_RUN=1 FETCH_FAIL_FAST=1 tests/fetch/test.sh'
+# A few are caught by a request that waits out its 30 seconds, as what they break is how one ends, and FETCH_FAIL_FAST ends upload.slop at the first of those.
+# Two more aren't here, as nothing could catch them: letting go of an answer cancelling what makes its body, which the stream's reset does too, and a body
+# that fails after its answer ended not failing the request, which can't fail then, as the answer ending stops it at its next wait.
+pieces_a_byte_over_their_length_go	compiler/lib/fetch.c	if (len > (uint64_t)c->push_length - c->pushed) {	if (len > (uint64_t)c->push_length - c->pushed + 1) {
+pieces_a_byte_short_of_their_length_pass	compiler/lib/fetch.c	if (c->push_length >= 0 && c->pushed < (uint64_t)c->push_length) {	if (c->push_length >= 0 && c->pushed + 1 < (uint64_t)c->push_length) {
+the_piece_that_ends_a_body_goes_before_its_end_is_known	compiler/lib/fetch.c	if (c->pushed == (uint64_t)c->push_length) {	if (c->pushed == (uint64_t)c->push_length + 1) {
+a_failure_of_this_ends_own_waits_for_an_answer	compiler/lib/fetch.c	const Exchanged done = c->kind ? EXCHANGE_FAILED : answered(c, conn, (Moved)c->up_moved, &reusable);	const Exchanged done = answered(c, conn, (Moved)c->up_moved, &reusable);
+a_failure_of_this_ends_own_leaves_its_stream_open	compiler/lib/fetch.c	fetch_h2_ops->close(c, c->kind ? MOVED_CANCELLED : (Moved)c->up_moved))	fetch_h2_ops->close(c, (Moved)c->up_moved))
+a_chunks_size_in_decimal	compiler/lib/fetch.c	snprintf(size, sizeof size, "%zx\r\n", len)	snprintf(size, sizeof size, "%zu\r\n", len)
+a_chunk_too_big_for_where_its_joined	compiler/lib/fetch.c	if (len + 32 <= FILE_PIECE) {	if (len + 32 <= FILE_PIECE + 64) {
+a_body_of_no_known_length_says_one	compiler/lib/fetch.c	c->push_length = length < 0 ? -1 : length;	c->push_length = length < 0 ? 0 : length;
+a_length_past_a_files_end_is_taken	compiler/lib/fetch.c	} else if (offset > found.st_size || (length >= 0 && length > found.st_size - offset)) {	} else if (offset > found.st_size) {
+a_files_offset_is_ignored	compiler/lib/fetch.c	.at = (off_t)(f->from + (at - starts))}	.at = (off_t)(at - starts)}
+a_negative_offset_is_taken	compiler/lib/fetch.c	if (offset < 0 || length < -1) {	if (length < -1) {
+an_early_refusal_isnt_noticed	compiler/lib/fetch.c	if (head.status >= 300 || head.status == 101) return MOVED_EOF;	if (head.status >= 600 || head.status == 101) return MOVED_EOF;
+an_early_200_stops_the_body	compiler/lib/fetch.c	if (head.status >= 300 || head.status == 101) return MOVED_EOF;	if (head.status >= 200 || head.status == 101) return MOVED_EOF;
+nothing_is_looked_at_while_the_socket_takes_everything	compiler/lib/fetch.c	if (c->pushing || c->since_look >= FILE_PIECE) {	if (conn->tls == (void *)c) {
+only_a_files_run_apart_is_anything_looked_at	compiler/lib/fetch.c	if (c->pushing || c->since_look >= FILE_PIECE) {	if (c->since_look >= FILE_PIECE) {
+a_connection_with_half_a_body_on_it_is_kept	compiler/lib/fetch.c	*reusable = framed && c->head.keep_alive && wrote == MOVED_DATA && c->max_idle > 0;	*reusable = framed && c->head.keep_alive && wrote != MOVED_GONE && c->max_idle > 0;
+a_park_between_reading_a_window_and_taking_from_it	compiler/lib/fetch_h2.c	h->send_window -= room;	sl_yield(); h->send_window -= room;
+nothing_is_taken_from_the_connections_window	compiler/lib/fetch_h2.c	h->send_window -= room;	h->send_window -= 0;
+nothing_is_taken_from_a_streams_window	compiler/lib/fetch_h2.c	s->send_window -= room;	s->send_window -= 0;
+every_run_ends_the_stream	compiler/lib/fetch_h2.c	const bool last = ends && sent + (size_t)room == len;	const bool last = sent + (size_t)room == len;
+a_body_of_no_known_length_never_ends	compiler/lib/fetch_h2.c	if (len == 0 && ends && !s->done && !s->sent_end) {	if (len == 0 && ends && !s->done && s->sent_end) {
+a_body_of_no_known_length_says_its_nothing	compiler/lib/fetch_h2.c	if (length > 0 || (length == 0 && c->wants_length)) {	if (length > 0 || (length <= 0 && c->wants_length)) {
+pieces_follow_a_redirect_that_keeps_its_body	compiler/lib/fetch.slop	streamed: Streamed => !streamed.again	streamed: Streamed => !streamed.again && false
+a_file_doesnt_follow_one	compiler/lib/fetch.slop	    again: true,	    again: false,
+a_negative_length_is_taken_for_none	compiler/lib/fetch.slop	if (length ?? 0) < 0 { return Err(BadRequest { why: "a body's `length` can't be negative" }) }	if (length ?? 0) < -1 { return Err(BadRequest { why: "a body's `length` can't be negative" }) }
+what_makes_pieces_carries_on_after_no_more_are_wanted	compiler/lib/fetch.slop	  if !sl_fetch_wants(self.call) {	  if !sl_fetch_wants(self.call) && false {
+pieces_can_take_longer_than_a_request_has	compiler/lib/fetch.c	if (sl_now_ns() >= c->finish_by) {	if (sl_now_ns() >= c->finish_by && c->kind) {
+a_full_socket_is_waited_on_without_a_look	compiler/lib/fetch.c	const Moved said = look_early(c, conn);	const Moved said = MOVED_DATA;
+a_piece_waits_in_a_buffer_for_the_next	compiler/lib/fetch_h2.c	if (c->pushing && moved == MOVED_DATA && !s->done) moved = flush_wait(h, &c->sender, s, h->out_added, c->finish_by);	if (c->pushing && moved == MOVED_DATA && s->done) moved = flush_wait(h, &c->sender, s, h->out_added, c->finish_by);
+nothing_is_looked_at_as_a_body_goes_over_http2	compiler/lib/fetch_h2.c	if (c->since_look >= FETCH_FILE_PIECE || (c->pushing && !looked)) {	if (h->dead && (c->since_look >= FETCH_FILE_PIECE || (c->pushing && !looked))) {
+nothing_is_looked_at_while_another_task_reads	compiler/lib/fetch_h2.c	if (c->since_look >= FETCH_FILE_PIECE || (c->pushing && !looked)) {	if (!h->reader && (c->since_look >= FETCH_FILE_PIECE || (c->pushing && !looked))) {
+a_wait_with_no_limit_on_its_time_doesnt_wait	compiler/lib/fetch_h2.c	deadline && deadline - now <= (uint64_t)INT64_MAX ? (int64_t)(deadline - now) : INT64_MAX	deadline ? (int64_t)(deadline - now) : INT64_MAX
+what_was_on_its_way_to_a_reset_stream_is_a_nuisance	compiler/lib/fetch_h2.c	if (f->length > 0 && h->after_reset >= (int64_t)f->length) {	if (false) {
+what_makes_pieces_is_stopped_only_when_it_sends	compiler/lib/fetch.slop	stop: Cancel.after(Duration.millis(sl_fetch_time_left_ms(sending)))	stop: Cancel.new()
+the_room_goes_to_whoever_runs_first	compiler/lib/fetch_h2.c	if (deferred < MAX_DEFERS && waited_longer(h, s)) {	if (deferred < MAX_DEFERS && waited_longer(h, s) && false) {
+an_answer_that_ends_leaves_what_makes_the_body_going	compiler/lib/fetch_h2.c	if (s->call->stop_sending) sl_cancel_cancel(s->call->stop_sending);	if (s->call->stop_sending && false) sl_cancel_cancel(s->call->stop_sending);
+one_wait_on_a_stream_takes_what_the_other_was_woken_for	compiler/lib/fetch_h2.c	c->waiter.changed = c->sender.changed = true;	c->waiter.changed = true;
+what_was_on_its_way_to_reset_streams_can_be_saved_up	compiler/lib/fetch_h2.c	if (s->conn->after_reset > CONN_WINDOW) s->conn->after_reset = CONN_WINDOW;	if (false) s->conn->after_reset = CONN_WINDOW;

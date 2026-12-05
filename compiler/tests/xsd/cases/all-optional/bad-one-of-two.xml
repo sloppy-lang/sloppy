@@ -1,0 +1,2 @@
+<!-- wrong: there is a width and no height: the group as a whole is optional, and inside it both are required -->
+<size><width>3</width></size>

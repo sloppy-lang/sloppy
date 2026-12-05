@@ -1,0 +1,4 @@
+<!-- wrong: name: a full stop first -->
+<root xmlns:p="urn:example:p">
+  <name>.a</name>
+</root>

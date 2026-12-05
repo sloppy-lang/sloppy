@@ -1,0 +1,4 @@
+<garage xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <vehicle xsi:type="Car"><wheels>4</wheels><doors>5</doors></vehicle>
+  <vehicle xsi:type="Bike"><wheels>2</wheels></vehicle>
+</garage>

@@ -1,0 +1,4 @@
+<!-- wrong: long: 9223372036854775808 is one more than the largest long -->
+<root>
+  <long>9223372036854775808</long>
+</root>

@@ -1,0 +1,23 @@
+import std/sql { Db, DbError }
+
+// Mistakes in an inline SQLite schema are at the word SQLite names, in the statement that has it.
+schema sqlite {
+  create table users (id integer primary key, name text not null);
+  create index users_name on users (nmae); -- // error `nmae`: no such column: nmae
+}
+
+schema sqlite {
+  create table users (id integer primary key); -- // error `users`: table users already exists
+}
+
+schema sqlite {
+  create tabel orders (id integer primary key); -- // error `tabel`: near "tabel": syntax error
+}
+
+// A broken schema leaves its queries without types, and that says nothing more about them.
+fn names(db: Db): Result<List<string>, DbError> {
+  let rows = try db.sql { select id, name from users }
+  return Ok(rows.map(row => row.name))
+}
+
+fn main() {}

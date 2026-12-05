@@ -1,0 +1,675 @@
+// The HTTP server, from inside the same process: a raw client on the same scheduler sends it good and deliberately broken requests.
+// All of it runs under ASan and UBSan with leak checking, and the server has to be stopped cleanly at the end.
+import std/http { App, Limits, Request, Server }
+import std/fs
+import std/tasks { catchPanic }
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  type Client
+  fn client_connect(port: int): Client
+  fn client_send(c: Client, text: string)
+  fn client_send_nul(c: Client)
+  fn client_send_byte(c: Client, byte: int)
+  fn client_finish_sending(c: Client)
+  fn client_read_all(c: Client, timeoutMs: int): string
+  fn client_read_some(c: Client, bytes: int, timeoutMs: int): string
+  fn client_close(c: Client)
+  fn client_reset(c: Client)
+  fn client_exchange(port: int, request: string): string
+  fn fuzz_parser(seed: int, iterations: int): int
+  fn fuzz_dechunk(seed: int, iterations: int): int
+  fn fuzz_socket(port: int, seed: int, iterations: int): int
+  fn fuzz_accepted(): int
+  fn fuzz_rejected(): int
+  fn client_now_ms(): int
+  fn client_spin_ms(ms: int)
+  fn client_flood(port: int, connections: int)
+  fn client_flood_close()
+  fn client_mark()
+  fn client_marks(): int
+  fn client_backlog_at_first_mark(): int
+}
+
+// Strings going into C can't have a NUL in them, so one is sent on its own.
+fn exchangeBytes(port: int, request: string): string {
+  let c = client_connect(port)
+  defer client_close(c)
+  var first = true
+  for piece in request.split("\0") {
+    if !first { client_send_nul(c) }
+    first = false
+    client_send(c, piece)
+  }
+  client_finish_sending(c)
+  return client_read_all(c, 5000)
+}
+
+// A request with one byte in it that isn't text.
+fn exchangeNotText(port: int, before: string, byte: int, after: string): string {
+  let c = client_connect(port)
+  defer client_close(c)
+  client_send(c, before)
+  client_send_byte(c, byte)
+  client_send(c, after)
+  client_finish_sending(c)
+  return client_read_all(c, 5000)
+}
+
+fn note(s: string) { print(s) }
+fn firstLine(text: string): string { return (text.lines().first() ?? "").trim() }
+
+// Just the status line of each response, and the last line, which is usually where the body ended up.
+fn summary(text: string): string {
+  let lines = text.lines()
+  return "${(lines.first() ?? "").trim()} | ${(lines.last() ?? "").trim()}"
+}
+
+fn readPicture(name: string): string {
+  return match fs.readText("${name}.png") {
+    Ok(text) => "read ${text.length}"
+    Err(e) => e.message()
+  }
+}
+
+fn crash(req: Request): string {
+  panic("handler panic on ${req.path}")
+}
+
+fn routes() {
+  return http.app()
+    .get("/", req => "hello")
+    .get("/json", req => http.rawJson("{\"message\":${http.jsonString("a \"quoted\"\nline")}}"))
+    .get("/users/:id", req => "user ${req.param("id") ?? "?"}")
+    .get("/users/:id/posts/:post", req => "${req.param("id") ?? "?"}/${req.param("post") ?? "?"}/${req.param("nope") ?? "none"}")
+    .get("/query", req => "${req.query} a=${req.queryParam("a") ?? "?"} b=${req.queryParam("b") ?? "?"} c=${req.queryParam("c") ?? "none"}")
+    .get("/headers", req => "${req.header("X-One") ?? "?"} ${req.header("x-ONE") ?? "?"} ${req.header("nope") ?? "none"} ${req.headers().length}")
+    .post("/echo", req => http.text(req.body()))
+    .post("/length", req => "${req.method} ${req.body().length}")
+    .post("/bytes", req => "${req.bytes.length} ${req.bytes.at(1)} ${req.body().length} ${req.body().charAt(1).code()}")
+    .get("/not-text", req => "${req.path.length} ${(req.header("X-Bad") ?? "").length} ${req.query.length} ${(req.queryParam("q") ?? "").length}")
+    .get("/raw/:name", req => "${req.path.length} ${(req.param("name") ?? "").length}")
+    .put("/thing", req => http.status(.Created, "made")
+      .header("X-Made", "yes"))
+    .delete("/thing", req => http.status(.NoContent, "ignored"))
+    .get("/thing", req => "got it")
+    .get("/crash", req => crash(req))
+    .get("/injected", req => http.text("x").header("X-Bad", "a\r\nSet-Cookie: evil=1"))
+    .get("/slow", req => { sleep(Duration.millis(40)); return "slow" })
+    .get("/fast", req => "fast")
+    .get("/big", req => "0123456789abcdef".repeat(1048576))
+    .get("/tasks", req => {
+      let c = Channel.bounded(4)
+      scope s {
+        for i in 0..4 { s.spawn(() => { c.send(i * i) }) }
+      }
+      var total = 0
+      for _ in 0..4 { total += c.recv() ?? 0 }
+      return "${total}"
+    })
+    .get("/taskcrash", req => {
+      scope s {
+        s.spawn(() => { panic("a task in a handler") })
+        sleep(Duration.seconds(100))
+      }
+      return "not reached"
+    })
+    .get("/deep", req => "${recurse(0, 400)}")
+    .get("/a:b", req => "literal colon")
+    .get("/picture/:name", req => readPicture(req.param("name") ?? ""))
+    .get("/picture", req => readPicture(req.queryParam("name") ?? ""))
+    .get("/decoded/:name", req => req.param("name") ?? "")
+    .get("/spin", req => { client_spin_ms(2); return "spun" })
+    .get("/mark", req => { client_mark(); return "marked" })
+    .get("/unframed", req => http.text("x").header("X-A", req.queryParam("v") ?? ""))
+    .get("/framing/length", req => http.text("x").header("Content-Length", "0"))
+    .get("/framing/chunked", req => http.text("x").header("transfer-encoding", "chunked"))
+    .get("/interim", req => http.status(.SwitchingProtocols, "more to come"))
+}
+
+fn recurse(n: int, limit: int): int {
+  if n >= limit { return n }
+  return recurse(n + 1, limit)
+}
+
+fn valid(port: int) {
+  note(summary(client_exchange(port, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | hello
+  note(summary(client_exchange(port, "GET /json HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | {"message":"a \"quoted\"\nline"}
+  note(summary(client_exchange(port, "GET /users/a%20b HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | user a b
+  note(summary(client_exchange(port, "GET /users/7/posts/9 HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | 7/9/none
+  note(summary(client_exchange(port, "GET /query?a=1+2&b=%41%zz&d HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | a=1+2&b=%41%zz&d a=1 2 b=A%zz c=none
+  note(summary(client_exchange(port, "GET /headers HTTP/1.1\r\nHost: a\r\nX-One:   spaced  \r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | spaced spaced none 2
+  note(summary(client_exchange(port, "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\n\r\nhello")))
+  // expect: HTTP/1.1 200 OK | hello
+  // Text with a NUL in it survives the trip, since nothing measures it with strlen.
+  let reply = exchangeBytes(port, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\na\0b")
+  note(summary(reply))
+  // expect: HTTP/1.1 200 OK | POST 3
+  note(firstLine(client_exchange(port, "GET /thing HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK
+  let put = client_exchange(port, "PUT /thing HTTP/1.1\r\nHost: a\r\n\r\n")
+  note("${firstLine(put)} ${put.contains("X-Made: yes")}")
+  // expect: HTTP/1.1 201 Created true
+  let deleted = client_exchange(port, "DELETE /thing HTTP/1.1\r\nHost: a\r\n\r\n")
+  note("${firstLine(deleted)} ${deleted.contains("Content-Length")} ${deleted.contains("ignored")}")
+  // expect: HTTP/1.1 204 No Content false false
+  let head = client_exchange(port, "HEAD / HTTP/1.1\r\nHost: a\r\n\r\n")
+  note("${firstLine(head)} ${head.contains("Content-Length: 5")} ${head.contains("hello")}")
+  // expect: HTTP/1.1 200 OK true false
+  note(firstLine(client_exchange(port, "GET /nothing HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 404 Not Found
+  let wrongMethod = client_exchange(port, "PATCH /thing HTTP/1.1\r\nHost: a\r\n\r\n")
+  note("${firstLine(wrongMethod)} ${wrongMethod.contains("Allow: PUT, DELETE, GET")}")
+  // expect: HTTP/1.1 405 Method Not Allowed true
+  note(firstLine(client_exchange(port, "\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK
+  let expected = client_exchange(port, "POST /echo HTTP/1.1\r\nHost: a\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n")
+  note(firstLine(expected))
+  // expect: HTTP/1.1 100 Continue
+  note(summary(client_exchange(port, "GET /tasks HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | 14
+  note(summary(client_exchange(port, "GET /deep HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | 400
+  // Bigger than the connection's first buffer, in the head and in the body.
+  let big = "h".repeat(9000)
+  note(summary(client_exchange(port, "GET /headers HTTP/1.1\r\nHost: a\r\nX-One: x\r\nX-Big: ${big}\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | x x none 3
+  note(summary(client_exchange(port, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\n${"b".repeat(100000)}")))
+  // expect: HTTP/1.1 200 OK | POST 100000
+  // A colon is only a parameter at the start of a segment.
+  note(firstLine(client_exchange(port, "GET /a:b HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK
+  note(firstLine(client_exchange(port, "GET /aXb HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 404 Not Found
+}
+
+fn keepAlive(port: int) {
+  let c = client_connect(port)
+  defer client_close(c)
+  // Two in a row on one connection.
+  client_send(c, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+  sleep(Duration.millis(5))
+  client_send(c, "GET /fast HTTP/1.1\r\nHost: a\r\n\r\n")
+  sleep(Duration.millis(5))
+  // Three at once: pipelining. They're answered in order, one after another.
+  client_send(c, "GET /slow HTTP/1.1\r\nHost: a\r\n\r\nGET /fast HTTP/1.1\r\nHost: a\r\n\r\nPOST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi")
+  let text = client_read_all(c, 2000)
+  note("${text.lines().filter(l => l.contains("HTTP/1.1 ")).length} responses")
+  // expect: 5 responses
+  note("${text.contains("Connection: close")}")
+  // expect: true
+  let lines = text.lines()
+  note("${(lines.last() ?? "")}")
+  // expect: hi
+}
+
+fn http10(port: int) {
+  let plain = client_exchange(port, "GET / HTTP/1.0\r\n\r\n")
+  note("${firstLine(plain)} ${plain.contains("Connection: close")}")
+  // expect: HTTP/1.1 200 OK true
+  let c = client_connect(port)
+  defer client_close(c)
+  client_send(c, "GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n")
+  let kept = client_read_some(c, 100, 100)
+  note("${kept.contains("Connection: keep-alive")}")
+  // expect: true
+}
+
+// (name, what to send). Each gets an error response, the connection ends, and nothing crashes.
+fn malformed(port: int) {
+  let cases = [
+    "garbage\r\n\r\n",
+    "\0\0\0\r\n\r\n",
+    "GET\r\n\r\n",
+    "GET /\r\n\r\n",
+    "GET  / HTTP/1.1\r\nHost: a\r\n\r\n",
+    "GET / http/1.1\r\nHost: a\r\n\r\n",
+    "GET / HTTP/1.1 \r\nHost: a\r\n\r\n",
+    "GET / HTTP/1.1\r\n\r\n",
+    "G@T / HTTP/1.1\r\nHost: a\r\n\r\n",
+    "GET http://a HTTP/1.1\r\nHost: a\r\n\r\n", // the absolute form is routed by its path, and this has none
+    "OPTIONS * HTTP/1.1\r\nHost: a\r\n\r\n",
+    "GET /a#b HTTP/1.1\r\nHost: a\r\n\r\n",
+    "GET /a\tb HTTP/1.1\r\nHost: a\r\n\r\n",
+    "GET / HTTP/1.1\nHost: a\n\n",
+    "GET / HTTP/1.1\r\nHost: a\nX: y\r\n\r\n",
+    "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n",
+    "GET / HTTP/1.1\r\nHost: a\r\nX Y: z\r\n\r\n",
+    "GET / HTTP/1.1\r\nHost : a\r\n\r\n",
+    "GET / HTTP/1.1\r\nHost: a\r\n: novalue\r\n\r\n",
+    "GET / HTTP/1.1\r\nHost: a\r\nNo-Colon\r\n\r\n",
+    "GET / HTTP/1.1\r\nHost: a\r\nX: 1\r\n  folded\r\n\r\n",
+    "GET / HTTP/1.1\r\nHost: a\r\nX: a\0b\r\n\r\n",
+    "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: -1\r\n\r\n",
+    "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: abc\r\n\r\n",
+    "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 1, 1\r\n\r\nx",
+    "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length:\r\n\r\n",
+    "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 99999999999999999999999\r\n\r\n",
+    "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nxy",
+  ]
+  var wrong = 0
+  for request in cases {
+    let reply = exchangeBytes(port, request)
+    if firstLine(reply) != "HTTP/1.1 400 Bad Request" || !reply.contains("Connection: close") {
+      note("wanted a 400 for ${request} but got ${firstLine(reply)}")
+      wrong += 1
+    }
+  }
+  note("${cases.length} malformed, ${wrong} answered wrongly")
+  // expect: 28 malformed, 0 answered wrongly
+
+  // Where the parser knows why, the problem says so as its `detail`, and where it doesn't, it has none.
+  for request in [
+    "GET / HTTP/1.1\r\n\r\n",
+    "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n",
+    "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\nhello",
+    "POST /echo HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+    "GET / HTTP/1.1\nHost: a\n\n",
+    "GET / HTTP/1.1\r\nHost: a\r\nX: 1\r\n  folded\r\n\r\n",
+    "garbage\r\n\r\n",
+  ] {
+    note((exchangeBytes(port, request).lines().last() ?? "").trim())
+  }
+  // expect: {"type":"about:blank","title":"Bad Request","status":400,"code":"bad_request","detail":"an HTTP/1.1 request has a `Host` header, and this has none"}
+  // expect: {"type":"about:blank","title":"Bad Request","status":400,"code":"bad_request","detail":"a request has one `Host` header, and this has more"}
+  // expect: {"type":"about:blank","title":"Bad Request","status":400,"code":"bad_request","detail":"a body's length is said by `Content-Length` or `Transfer-Encoding`, and this has both"}
+  // expect: {"type":"about:blank","title":"Bad Request","status":400,"code":"bad_request","detail":"HTTP/1.0 has no `Transfer-Encoding`"}
+  // expect: {"type":"about:blank","title":"Bad Request","status":400,"code":"bad_request","detail":"a line ends with CRLF, and this has an LF alone"}
+  // expect: {"type":"about:blank","title":"Bad Request","status":400,"code":"bad_request","detail":"a header can't go on over a line that starts with a space or a tab"}
+  // expect: {"type":"about:blank","title":"Bad Request","status":400,"code":"bad_request"}
+
+  // A chunked body is read as any other. tests/chunked has the rest.
+  note(summary(client_exchange(port, "POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | hello
+  note(firstLine(client_exchange(port, "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\nhello")))
+  // expect: HTTP/1.1 400 Bad Request
+  note(firstLine(client_exchange(port, "POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n")))
+  // expect: HTTP/1.1 400 Bad Request
+  note(firstLine(client_exchange(port, "GET / HTTP/2.0\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 505 HTTP Version Not Supported
+  note(firstLine(client_exchange(port, "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")))
+  // expect: HTTP/1.1 505 HTTP Version Not Supported
+  note(firstLine(client_exchange(port, "POST /echo HTTP/1.1\r\nHost: a\r\nExpect: tea\r\n\r\n")))
+  // expect: HTTP/1.1 417 Expectation Failed
+}
+
+fn limits(port: int) {
+  // Over the head limit, whether in a value, a long path, or a head that never ends.
+  note(firstLine(client_exchange(port, "GET / HTTP/1.1\r\nHost: a\r\nX: ${"a".repeat(2000)}\r\n\r\n")))
+  // expect: HTTP/1.1 431 Request Header Fields Too Large
+  note(firstLine(client_exchange(port, "GET /${"a".repeat(2000)} HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 431 Request Header Fields Too Large
+  note(firstLine(client_exchange(port, "GET / HTTP/1.1\r\n${"X: y\r\n".repeat(2000)}")))
+  // expect: HTTP/1.1 431 Request Header Fields Too Large
+  // Too many headers, each of them small.
+  note(firstLine(client_exchange(port, "GET / HTTP/1.1\r\nHost: a\r\n${"X:\r\n".repeat(150)}\r\n")))
+  // expect: HTTP/1.1 431 Request Header Fields Too Large
+  // A body declared too big is refused without reading it, and one at the limit is fine.
+  note(firstLine(client_exchange(port, "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 2001\r\n\r\n")))
+  // expect: HTTP/1.1 413 Content Too Large
+  note(summary(client_exchange(port, "POST /length HTTP/1.1\r\nHost: a\r\nContent-Length: 2000\r\n\r\n${"b".repeat(2000)}")))
+  // expect: HTTP/1.1 200 OK | POST 2000
+  // The client hasn't finished sending, but the refusal still reaches it.
+  let c = client_connect(port)
+  defer client_close(c)
+  client_send(c, "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 5000\r\n\r\n${"z".repeat(5000)}")
+  note(firstLine(client_read_all(c, 2000)))
+  // expect: HTTP/1.1 413 Content Too Large
+}
+
+fn slowClients(port: int) {
+  // Bytes dripping in don't reset the clock: this is on its way to 408, however it's going.
+  let drip = client_connect(port)
+  defer client_close(drip)
+  let started = client_now_ms()
+  client_send(drip, "GET / HT")
+  for _ in 0..100 {
+    sleep(Duration.millis(5))
+    client_send(drip, "X")
+  }
+  note(firstLine(client_read_all(drip, 2000)))
+  // expect: HTTP/1.1 408 Request Timeout
+  let tookMs = client_now_ms() - started
+  note("${tookMs < 1500}")
+  // expect: true
+
+  // A body that never finishes arriving.
+  let body = client_connect(port)
+  defer client_close(body)
+  client_send(body, "POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nhi")
+  note(firstLine(client_read_all(body, 2000)))
+  // expect: HTTP/1.1 408 Request Timeout
+
+  // An idle connection just gets closed.
+  let idle = client_connect(port)
+  defer client_close(idle)
+  note("idle reply length ${client_read_all(idle, 2000).length}")
+  // expect: idle reply length 0
+}
+
+// A client that stops reading in the middle of a big response is dropped when the time is up, and one that leaves is no problem.
+fn clientsThatLeave(port: int, patient: int) {
+  let stuck = client_connect(port)
+  defer client_close(stuck)
+  client_send(stuck, "GET /big HTTP/1.1\r\nHost: a\r\n\r\n")
+  // From its first byte, as making it can take a loaded machine longer than this waits.
+  let first = client_read_some(stuck, 1, 30000)
+  sleep(Duration.millis(400)) // longer than the time allowed to write it
+  let partial = client_read_all(stuck, 2000)
+  note("stopped early: ${first.length == 1 && first.length + partial.length < 16777216}")
+  // expect: stopped early: true
+
+  for _ in 0..4 {
+    let gone = client_connect(port)
+    client_send(gone, "GET /big HTTP/1.1\r\nHost: a\r\n\r\n")
+    let _ = client_read_some(gone, 1000, 100)
+    client_reset(gone) // mid-write, with an RST, which is what gives writers EPIPE and ECONNRESET
+  }
+  // Half-closed, then gone with an RST before the handler has answered: this is the case where a write raises SIGPIPE.
+  for _ in 0..3 {
+    let late = client_connect(patient)
+    client_send(late, "GET /slow HTTP/1.1\r\nHost: a\r\n\r\n")
+    client_finish_sending(late)
+    sleep(Duration.millis(5))
+    client_reset(late)
+  }
+  sleep(Duration.millis(60))
+  // A client that reads slowly but keeps going gets all of it, because the writer parks.
+  let whole = client_exchange(patient, "GET /big HTTP/1.1\r\nHost: a\r\n\r\n")
+  note("got all of it: ${whole.length > 16777216}")
+  // expect: got all of it: true
+  // It's still answering.
+  note(firstLine(client_exchange(port, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK
+}
+
+fn panics(port: int) {
+  let c = client_connect(port)
+  defer client_close(c)
+  client_send(c, "GET /crash HTTP/1.1\r\nHost: a\r\n\r\n")
+  sleep(Duration.millis(5))
+  // The same connection keeps working after a handler's panic.
+  client_send(c, "GET /users/9 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+  let text = client_read_all(c, 2000)
+  note("${firstLine(text)} | ${(text.lines().last() ?? "").trim()}")
+  // expect: HTTP/1.1 500 Internal Server Error | user 9
+  // A panic in one of a handler's own tasks is the same, and doesn't leave the connection's task cancelled.
+  let t = client_connect(port)
+  defer client_close(t)
+  client_send(t, "GET /taskcrash HTTP/1.1\r\nHost: a\r\n\r\n")
+  sleep(Duration.millis(5))
+  client_send(t, "GET /users/10 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+  let both = client_read_all(t, 2000)
+  note("${firstLine(both)} | ${(both.lines().last() ?? "").trim()}")
+  // expect: HTTP/1.1 500 Internal Server Error | user 10
+  // A response header can't smuggle in another one.
+  let injected = client_exchange(port, "GET /injected HTTP/1.1\r\nHost: a\r\n\r\n")
+  note("${firstLine(injected)} ${injected.contains("evil")}")
+  // expect: HTTP/1.1 500 Internal Server Error false
+}
+
+// One connection waiting doesn't hold up another.
+fn concurrent(port: int) {
+  let done = Channel.bounded(2)
+  scope s {
+    s.spawn(() => {
+      let reply = client_exchange(port, "GET /slow HTTP/1.1\r\nHost: a\r\n\r\n")
+      done.send((reply.lines().last() ?? "").trim())
+    })
+    s.spawn(() => {
+      yield()
+      let reply = client_exchange(port, "GET /fast HTTP/1.1\r\nHost: a\r\n\r\n")
+      done.send((reply.lines().last() ?? "").trim())
+    })
+    note("${done.recv() ?? "?"} first, then ${done.recv() ?? "?"}")
+    // expect: fast first, then slow
+  }
+}
+
+fn connectionCap(port: int) {
+  let a = client_connect(port)
+  defer client_close(a)
+  let b = client_connect(port)
+  defer client_close(b)
+  sleep(Duration.millis(10))
+  // Both slots are taken, and one more gets turned away rather than queued.
+  let third = client_connect(port)
+  defer client_close(third)
+  note(firstLine(client_read_all(third, 1000)))
+  // expect: HTTP/1.1 503 Service Unavailable
+}
+
+// What a client chose for a path, decoded, going into `fs`.
+fn picturePaths(port: int) {
+  note(summary(client_exchange(port, "GET /picture/%2Fproc%2Fstat%00 HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | can't read /proc/stat: Invalid argument
+  note(summary(client_exchange(port, "GET /picture?name=%2Fproc%2Fstat%00 HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | can't read /proc/stat: Invalid argument
+  // Routes match before decoding, so a segment can decode to more than one. A handler has to look for that itself.
+  note(summary(client_exchange(port, "GET /decoded/..%2F..%2Fetc HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | ../../etc
+  // What a client sends isn't always text. The exact bytes of a body are there, and every string is valid.
+  note(summary(exchangeNotText(port, "POST /bytes HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\na", 0xFF, "b"))) // expect: HTTP/1.1 200 OK | 3 255 5 65533
+  note(summary(client_exchange(port, "GET /raw/%FFa HTTP/1.1\r\nHost: a\r\n\r\n"))) // expect: HTTP/1.1 200 OK | 9 4
+  note(summary(exchangeNotText(port, "GET /raw/a", 0xFF, " HTTP/1.1\r\nHost: a\r\n\r\n"))) // expect: HTTP/1.1 200 OK | 9 4
+  note(summary(exchangeNotText(port, "GET /not-text?q=", 0xFE, " HTTP/1.1\r\nHost: a\r\n\r\n"))) // expect: HTTP/1.1 200 OK | 9 0 5 3
+  note(summary(exchangeNotText(port, "GET /not-text HTTP/1.1\r\nHost: a\r\nX-Bad: a", 0xC0, "b\r\n\r\n"))) // expect: HTTP/1.1 200 OK | 9 5 0 0
+  // The message has to stay inside its buffer, with nothing from beyond it going back to the client.
+  let long = "a".repeat(5000)
+  let reply = client_exchange(port, "GET /picture/${long} HTTP/1.1\r\nHost: a\r\n\r\n")
+  let body = reply.lines().last() ?? ""
+  note("${firstLine(reply)} ${reply.contains("Content-Length: ${body.length}")} ${(body.stripSuffix(": File name too long") ?? body.stripSuffix(": Filename too long") ?? "").length}") // glibc and musl word it differently
+  // expect: HTTP/1.1 200 OK true 1035
+}
+
+// A connection with plenty pipelined, and a handler that takes a while, doesn't stop anyone else being heard. What it doesn't get to, it
+// doesn't need any more: the reset ends it.
+fn pipelineDoesntStarve(port: int) {
+  let busy = client_connect(port)
+  let started = client_now_ms()
+  client_send(busy, "GET /spin HTTP/1.1\r\nHost: a\r\n\r\n".repeat(1000)) // 2 seconds of work
+  note(summary(client_exchange(port, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK | hello
+  note("heard in time: ${client_now_ms() - started < 800}")
+  // expect: heard in time: true
+  client_reset(busy)
+}
+
+// While there's a backlog of connections, the tasks already started for it get to run.
+fn acceptYields(port: int) {
+  client_flood(port, 200)
+  while client_marks() < 200 { sleep(Duration.millis(1)) }
+  note("backlog left at the first answer: ${client_backlog_at_first_mark() > 0}")
+  // expect: backlog left at the first answer: true
+  client_flood_close()
+}
+
+fn silentConnections(quick: Server) {
+  // It never said anything, so it gets as long as a request gets, not as long as a client that's already been served.
+  let silent = client_connect(quick.port)
+  defer client_close(silent)
+  let started = client_now_ms()
+  note("[${client_read_all(silent, 2000)}]")
+  // expect: []
+  note("closed in time: ${client_now_ms() - started < 1000}")
+  // expect: closed in time: true
+  // Having been served, it can stay quiet for longer than that.
+  let kept = client_connect(quick.port)
+  defer client_close(kept)
+  client_send(kept, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")
+  note(firstLine(client_read_some(kept, 15, 500)))
+  // expect: HTTP/1.1 200 OK
+  sleep(Duration.millis(250))
+  client_send(kept, "GET /users/5 HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+  note((client_read_all(kept, 500).lines().last() ?? "").trim())
+  // expect: user 5
+}
+
+// How long a response is, and whether it's the only one, is the server's to say.
+fn framing(port: int) {
+  // What a client sent can't bring its own line breaks into a header.
+  let injected = client_exchange(port, "GET /unframed?v=a%0aSet-Cookie:%20evil=1 HTTP/1.1\r\nHost: a\r\n\r\n")
+  note("${firstLine(injected)} ${injected.contains("evil")}")
+  // expect: HTTP/1.1 500 Internal Server Error false
+  let carriage = client_exchange(port, "GET /unframed?v=a%0dSet-Cookie:%20evil=1 HTTP/1.1\r\nHost: a\r\n\r\n")
+  note("${firstLine(carriage)} ${carriage.contains("evil")}")
+  // expect: HTTP/1.1 500 Internal Server Error false
+  let fine = client_exchange(port, "GET /unframed?v=fine HTTP/1.1\r\nHost: a\r\n\r\n")
+  note("${firstLine(fine)} ${fine.contains("X-A: fine\r\n")}")
+  // expect: HTTP/1.1 200 OK true
+  note(firstLine(client_exchange(port, "GET /framing/length HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 500 Internal Server Error
+  note(firstLine(client_exchange(port, "GET /framing/chunked HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 500 Internal Server Error
+  // An interim status would have the client wait for another response, and take the next one for this one.
+  let c = client_connect(port)
+  defer client_close(c)
+  client_send(c, "GET /interim HTTP/1.1\r\nHost: a\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+  let both = client_read_all(c, 2000)
+  note("${firstLine(both)} | ${both.contains("more to come")} | ${(both.lines().last() ?? "").trim()}")
+  // expect: HTTP/1.1 500 Internal Server Error | false | hello
+}
+
+// A `Server` stays itself after it's closed, whoever gets its descriptor's number next, and there's only one task serving it.
+fn serverHandles(app: App): Result<void> {
+  let first = try http.bind("127.0.0.1", 0)
+  scope s {
+    s.spawn(() => app.serve(first))
+    yield()
+    first.stop()
+  }
+  let second = try http.bind("127.0.0.1", 0)
+  scope s {
+    s.spawn(() => app.serve(second))
+    yield()
+    first.stop()
+    note(firstLine(client_exchange(second.port, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")))
+    // expect: HTTP/1.1 200 OK
+    note("${debug(catchPanic(() => app.serve(second)))}")
+    // expect: Err("this server is already being served, or has been closed")
+    note(firstLine(client_exchange(second.port, "GET / HTTP/1.1\r\nHost: a\r\n\r\n")))
+    // expect: HTTP/1.1 200 OK
+    second.stop()
+  }
+  note("${debug(catchPanic(() => app.serve(first)))}")
+  // expect: Err("this server is already being served, or has been closed")
+  first.stop()
+  return Ok()
+}
+
+// A last response, to a client that has sent something more. Closing with that unread would reset the connection under the response.
+fn lingeringClose(port: int) {
+  let c = client_connect(port)
+  defer client_close(c)
+  client_send(c, "GET /big HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+  sleep(Duration.millis(20)) // the server is in the middle of writing, and isn't reading
+  client_send(c, "something it won't read")
+  note("got all of it: ${client_read_all(c, 5000).length > 16777216}")
+  // expect: got all of it: true
+}
+
+fn misbehaving(port: int, strictPort: int) {
+  // HTTP/1.0 has no interim responses, so all it gets is the end when its body never comes.
+  note("[${firstLine(client_exchange(port, "POST /echo HTTP/1.0\r\nExpect: 100-continue\r\nContent-Length: 2\r\n\r\n"))}]")
+  // expect: []
+  // Blank lines before a request are allowed, but not without end.
+  note(firstLine(client_exchange(strictPort, "${"\r\n".repeat(600)}GET / HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 431 Request Header Fields Too Large
+  note(firstLine(client_exchange(strictPort, "${"\r\n".repeat(100)}GET / HTTP/1.1\r\nHost: a\r\n\r\n")))
+  // expect: HTTP/1.1 200 OK
+}
+
+fn fuzz(port: int) {
+  note("parser: ${fuzz_parser(1, 300000)} bad")
+  // expect: parser: 0 bad
+  // It has to be exercising both sides.
+  note("${fuzz_accepted() > 1000} ${fuzz_rejected() > 1000}")
+  // expect: true true
+  note("chunks: ${fuzz_dechunk(3, 200000)} bad")
+  // expect: chunks: 0 bad
+  note("${fuzz_accepted() > 1000} ${fuzz_rejected() > 1000}")
+  // expect: true true
+  note("socket: ${fuzz_socket(port, 2, 3000)} bad")
+  // expect: socket: 0 bad
+  note("${fuzz_accepted() > 100} ${fuzz_rejected() > 100}")
+  // expect: true true
+}
+
+fn main(): Result<void> {
+  let app = routes().withLimits(http.defaultLimits() with { drainTimeout: Duration.millis(100) })
+  let strict = app.withLimits(Limits {
+    maxHead: 1024,
+    maxBody: 2000,
+    readTimeout: Duration.millis(200),
+    idleTimeout: Duration.millis(100),
+    maxConnections: 4096,
+    drainTimeout: Duration.millis(100),
+  })
+  let few = app.withLimits(http.defaultLimits() with { maxConnections: 2 })
+  let quick = app.withLimits(http.defaultLimits() with { readTimeout: Duration.millis(100), idleTimeout: Duration.seconds(5) })
+
+  let server = try http.bind("127.0.0.1", 0)
+  let strictServer = try http.bind("127.0.0.1", 0)
+  let fewServer = try http.bind("127.0.0.1", 0)
+  let quickServer = try http.bind("127.0.0.1", 0)
+
+  var stoppingAt = 0
+  // Outside the scope, so it stays open until after the server has stopped: it can't be what ends the connection.
+  let held = client_connect(server.port)
+  defer client_close(held)
+  scope s {
+    s.spawn(() => app.serve(server))
+    s.spawn(() => strict.serve(strictServer))
+    s.spawn(() => few.serve(fewServer))
+    s.spawn(() => quick.serve(quickServer))
+    valid(server.port)
+    keepAlive(server.port)
+    http10(server.port)
+    malformed(server.port)
+    limits(strictServer.port)
+    slowClients(strictServer.port)
+    clientsThatLeave(strictServer.port, server.port)
+    panics(server.port)
+    concurrent(server.port)
+    connectionCap(fewServer.port)
+    picturePaths(server.port)
+    pipelineDoesntStarve(server.port)
+    acceptYields(server.port)
+    silentConnections(quickServer)
+    framing(server.port)
+    try serverHandles(app)
+    lingeringClose(server.port)
+    misbehaving(server.port, strictServer.port)
+    fuzz(server.port)
+
+    note("bound ${server.port > 0}")
+    // expect: bound true
+
+    // Asking for what's already taken is an error like any other, not a crash.
+    let taken = http.bind("127.0.0.1", server.port)
+    note("${taken.isErr()}")
+    // expect: true
+
+    // With a connection still open: stopping ends it too, and everything is released.
+    client_send(held, "GET / HT")
+    sleep(Duration.millis(5))
+    stoppingAt = client_now_ms()
+    server.stop()
+    strictServer.stop()
+    fewServer.stop()
+    quickServer.stop()
+    note("stopping")
+    // expect: stopping
+  }
+  // Half a request isn't worth waiting for: past `drainTimeoutMs` it's cancelled where it was parked, rather than left to reach its 10 second timeout.
+  note("stopped in time: ${client_now_ms() - stoppingAt < 2000}")
+  // expect: stopped in time: true
+  return Ok()
+}

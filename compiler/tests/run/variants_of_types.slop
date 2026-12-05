@@ -1,0 +1,93 @@
+// A union of types, `A | B`, is a union to `variantsOf` and to `match type`'s `union` arm: each member is a pass, with `v.name` its type's
+// name, `v.Type` the member and `v.of(x)` `x` as that member, or `None`. Members go in the order the compiler keeps the union in, by name,
+// however it was written, and one inside another, through an alias or not, is the one union.
+
+type Said = { why: string }
+fn Said.toString(self): string { return "said ${self.why}" }
+type Quiet = { secret: string }
+type Kinds =
+  | Gone { what: string }
+  | Late
+type Told =
+  | Missing
+  | Slow
+fn Told.toString(self): string { return "told" }
+
+alias Inner = Said | Quiet
+alias Outer = Inner | Error
+
+fn names<U>(): string {
+  var out = ""
+  inline for i, v in variantsOf<U>() {
+    out = if i == 0 { v.name } else { "${out},${v.name}" }
+  }
+  return "${variantsOf<U>().length}: ${out}"
+}
+
+// What a value says: a member's own `toString`, an `Error`'s message, a declared union's variant, or the member's name.
+fn said<E>(why: E): string {
+  return match type E {
+    has toString => why.toString()
+    Error => why.message()
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(why) { out = "${v.name}/${said(held)}" }
+      }
+      out
+    }
+    record => "a record"
+    _ => "something else"
+  }
+}
+
+// `v.Type` names the member where a type goes.
+fn defaults<U>(): string {
+  var out = ""
+  inline for v in variantsOf<U>() { out = "${out}[${zero<v.Type>()}]" }
+  return out
+}
+
+fn zero<T>(): string {
+  return match type T {
+    int => "0"
+    string => "empty"
+    _ => "none"
+  }
+}
+
+// A union of types written out in a function that takes none.
+fn which(value: int | string): string {
+  var out = ""
+  inline for v in variantsOf<int | string>() {
+    if v.of(value) != None { out = v.name }
+  }
+  return out
+}
+
+// `has` asks the union itself, which has no methods, even when every member has the one asked for.
+fn shown<T>(value: T): string {
+  return match type T {
+    has toString => "has toString"
+    union => "a union"
+    _ => "other"
+  }
+}
+
+fn main() {
+  print(names<Said | Quiet | Error>()) // expect: 3: Error,Quiet,Said
+  print(names<Quiet | Error | Said>()) // expect: 3: Error,Quiet,Said
+  print(names<Outer>()) // expect: 3: Error,Quiet,Said
+  print(names<int | string | Kinds>()) // expect: 3: Kinds,int,string
+  let values: List<Said | Error | Quiet | Kinds | Told> = [Said { why: "w" }, Error("e"), Quiet { secret: "s" }, Kinds.Gone { what: "x" }, Told.Slow]
+  for v in values { print(said(v)) }
+  // expect: Said/said w
+  // expect: Error/e
+  // expect: Quiet/a record
+  // expect: Kinds/Gone/a record
+  // expect: Told/told
+  print(defaults<int | string | Said>()) // expect: [none][0][empty]
+  print("${which(3)} ${which("x")}") // expect: int string
+  let both: Said | Told = Told.Slow
+  print("${shown(both)} ${shown(Told.Slow)} ${shown(Said { why: "w" })}") // expect: a union has toString has toString
+}

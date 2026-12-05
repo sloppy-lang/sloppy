@@ -1,0 +1,138 @@
+// `import std/fetch` speaking HTTP/2 without TLS, by prior knowledge, as tests/h2/test.sh runs it: `plain sloppy PORT OLDPORT` against tests/h2/server.slop, or
+// `plain node PORT OLDPORT SILENTPORT` against plain.mjs. Each line it prints is `ok` or `FAILED`, then what.
+import std/fetch
+import std/time
+
+fn nowMs(): int { return time.Now.instant().epochMillis() }
+
+fn check(what: string, good: bool, seen: string) {
+  if good { print("ok ${what}") } else { print("FAILED ${what}: ${seen}") }
+}
+
+fn streamed(res: fetch.Streaming): Result<(string, int), fetch.Failure> {
+  var text = ""
+  var pieces = 0
+  while let piece = try res.next() {
+    text = "${text}${piece.toTextLossy()}"
+    pieces += 1
+  }
+  return Ok((text, pieces))
+}
+
+// What both servers answer the same way.
+fn common(client: fetch.Client, base: string, old: string, who: string): Result<void> {
+  let up = "0123456789abcdef".repeat(65536)
+  let echoed = try client.send("POST", "${base}/echo", body: fetch.fromPieces(out => {
+    for i in 0..16 { out.send(up.slice(i * 65536, to: (i + 1) * 65536)) }
+    return Ok()
+  })).context("echoing pieces")
+  check("${who}: a body sent in pieces comes back", echoed.protocol == "HTTP/2" && echoed.text() == up, "${echoed.status} ${echoed.protocol} ${echoed.bytes.length}")
+
+  // A server that only speaks HTTP/1.1: said in words, at once, and never asked again over HTTP/1.1.
+  let before = nowMs()
+  match client.get("${old}/") {
+    Ok(res) => check("${who}: a server without HTTP/2", good: false, seen: "${res.status} ${res.protocol}")
+    Err(e: fetch.BrokenResponse) => check("${who}: a server without HTTP/2 is a BrokenResponse that says why", e.why.contains("HTTP/1.1") && e.why.contains("plain:"), e.why)
+    Err(e: fetch.Closed) => check("${who}: a server without HTTP/2 closes", e.why.contains("HTTP/2"), e.why)
+    Err(e) => check("${who}: a server without HTTP/2", good: false, seen: "${e}")
+  }
+  check("${who}: and with no wait", nowMs() - before < 3000, "${(nowMs() - before)} ms")
+  return Ok()
+}
+
+fn sloppy(client: fetch.Client, base: string, old: string): Result<void> {
+  let hello = try client.get("${base}/?q=plain").context("asking for /")
+  check("sloppy: a GET over HTTP/2 without TLS", hello.status == 200 && hello.protocol == "HTTP/2" && hello.text().contains(" plain"), "${hello.status} ${hello.protocol} ${hello.text()}")
+
+  let trailed = try client.get("${base}/trailers").context("asking for trailers")
+  check("sloppy: trailers", trailed.text() == "with trailers\n" && trailed.trailers() == [("grpc-status", "0"), ("grpc-message", "all good")], "${trailed.trailers()}")
+  let res = try client.stream("GET", "${base}/trailers").context("streaming trailers")
+  let (text, _) = try streamed(res).context("reading it")
+  check("sloppy: trailers on a streamed body", text == "with trailers\n" && res.trailer("grpc-status") == Some("0"), "${text} ${res.trailers()}")
+
+  let big = try client.stream("GET", "${base}/big?n=3000000").context("streaming a big one")
+  let (body, pieces) = try streamed(big).context("reading it")
+  check("sloppy: a big body read as it comes", body.length == 3000000 && pieces > 1, "${body.length} in ${pieces}")
+
+  let results: Channel<bool> = Channel.bounded(64)
+  scope s {
+    for i in 0..64 {
+      s.spawn(() => {
+        results.send(match client.get("${base}/slow?ms=${50 + i}") {
+          Ok(r) => r.status == 200 && r.text() == "slept ${50 + i}\n" && r.protocol == "HTTP/2"
+          Err(_) => false
+        })
+      })
+    }
+    var good = 0
+    for _ in 0..64 { if results.recv() ?? false { good += 1 } }
+    check("sloppy: 64 at once", good == 64, "${good}")
+  }
+  try common(client, base, old, "sloppy")
+
+  // Without `plain:`, the same server is asked in HTTP/1.1, as before.
+  let old1 = try fetch.client().get("${base}/").context("asking without plain:")
+  check("sloppy: a client without `plain:` speaks HTTP/1.1", old1.protocol == "HTTP/1.1", old1.protocol)
+  let off = try fetch.client(http2: false, plain: fetch.http2()).get("${base}/").context("asking with http2: false")
+  check("sloppy: `http2: false` wins over `plain:`", off.protocol == "HTTP/1.1", off.protocol)
+  return Ok()
+}
+
+fn node(client: fetch.Client, base: string, old: string, silent: string): Result<void> {
+  let hello = try client.get("${base}/").context("asking node")
+  check("node: a GET over HTTP/2 without TLS", hello.status == 200 && hello.protocol == "HTTP/2" && hello.text() == "hello /\n", "${hello.status} ${hello.protocol} ${hello.text()}")
+  let first = try client.get("${base}/sessions").context("counting sessions")
+
+  let results: Channel<bool> = Channel.bounded(50)
+  scope s {
+    for i in 0..50 {
+      s.spawn(() => {
+        results.send(match client.get("${base}/n${i}") {
+          Ok(r) => r.text() == "hello /n${i}\n" && r.protocol == "HTTP/2"
+          Err(_) => false
+        })
+      })
+    }
+    var good = 0
+    for _ in 0..50 { if results.recv() ?? false { good += 1 } }
+    check("node: 50 at once", good == 50, "${good}")
+  }
+  for i in 0..20 { let _ = try client.get("${base}/again${i}").context("asking again") }
+  let after = try client.get("${base}/sessions").context("counting sessions again")
+  check("node: 72 requests on one connection", first.text() == after.text(), "${first.text()} then ${after.text()}")
+
+  let trailed = try client.get("${base}/trailers").context("node's trailers")
+  check("node: trailers", trailed.text() == "node says hi\n" && trailed.trailers() == [("grpc-status", "0"), ("grpc-message", "from node")], "${trailed.trailers()}")
+
+  let drip = try client.stream("GET", "${base}/drip").context("a body in pieces")
+  let (text, pieces) = try streamed(drip).context("reading it")
+  check("node: a body read as it comes", text == "piece 0\npiece 1\npiece 2\npiece 3\npiece 4\n" && pieces >= 3, "${pieces}: ${text}")
+
+  // A GOAWAY after an answer: that answer's whole, and the next request gets a new connection.
+  let bye = try client.get("${base}/goaway").context("asking for a GOAWAY")
+  check("node: the answer before a GOAWAY", bye.text() == "bye\n", bye.text())
+  sleep(Duration.millis(100))
+  let next = try client.get("${base}/sessions").context("after the GOAWAY")
+  check("node: a new connection after it", next.protocol == "HTTP/2" && (next.text().toInt() ?? 0) == (after.text().toInt() ?? 0) + 1, "${after.text()} then ${next.text()}")
+
+  try common(client, base, old, "node")
+
+  // One that takes the connection and says nothing: a `TimedOut` while connecting, which is waiting for its SETTINGS.
+  let quick = fetch.client(plain: fetch.http2(), connectTimeout: Duration.millis(500))
+  let before = nowMs()
+  match quick.get("${silent}/") {
+    Ok(res) => check("node: a server that says nothing", good: false, seen: "${res.status}")
+    Err(e: fetch.TimedOut) => check("node: a server that says nothing is a TimedOut while connecting", e.stage is .Connecting, "${e}")
+    Err(e) => check("node: a server that says nothing", good: false, seen: "${e}")
+  }
+  check("node: after connectTimeout", nowMs() - before < 2000, "${(nowMs() - before)} ms")
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let client = fetch.client(plain: fetch.http2())
+  let base = "http://127.0.0.1:${args.get(1) ?? "0"}"
+  let old = "http://127.0.0.1:${args.get(2) ?? "0"}"
+  if args.get(0) == Some("node") { return node(client, base, old, "http://127.0.0.1:${args.get(3) ?? "0"}") }
+  return sloppy(client, base, old)
+}

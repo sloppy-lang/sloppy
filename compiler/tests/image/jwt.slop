@@ -1,0 +1,11 @@
+// A program that verifies with keys it's given, which is all a verify needs, and it takes a set and a token.
+import std/jwt
+
+type Claims: Marshal = { sub: string }
+
+fn main(args: List<string>): Result<void, jwt.Failure> {
+  let keys = try jwt.keys(args[0])
+  let claims = try keys.verify<Claims>(args[1], issuer: "https://issuer.example", audience: "this-client")
+  print(claims.sub)
+  return Ok()
+}

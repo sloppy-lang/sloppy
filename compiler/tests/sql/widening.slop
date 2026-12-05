@@ -1,0 +1,62 @@
+import std/sql { DbError, Db }
+import std/env
+
+// A whole number from a smaller column goes into a field that holds more, as `int4` and `int2` into an `int`, since nothing is lost: as a row's field, in JSON
+// a query builds, through a type bound to the column, and as rows read as they come. A `real` is a `float`, and `varchar`, `char` and `text` are `string`.
+schema {
+  create table counts (
+    id serial primary key,
+    small int2 not null,
+    medium int4 not null,
+    big int8 not null,
+    ratio real not null,
+    label varchar(20) not null,
+    code char(3) not null,
+    note text,
+    owner int4 not null
+  );
+}
+
+type OwnerId(int)
+column counts.owner: OwnerId
+
+type Count = { id: int, small: int, medium: int, big: int, ratio: float, label: string, code: string, note: string?, owner: OwnerId }
+type Halfway = { small: i32, medium: int }
+type Summary = { owner: int, items: List<Item> }
+type Item = { id: int, small: int }
+
+fn main(): Result<void, DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  // The other programs here migrate this database too, each with its own schema, so this one starts over as they do.
+  try db.sql { drop table if exists counts }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+  // The most each column holds, which an `int` holds too. The owner is an `int` that fits an `int4`.
+  let owner = OwnerId(2147483647)
+  try db.sql { insert into counts (small, medium, big, ratio, label, code, note, owner) values (32767, 2147483647, 9223372036854775807, 0.5, 'a label', 'abc', null, ${owner}) }
+  try db.sql { insert into counts (small, medium, big, ratio, label, code, note, owner) values (-32768, -2147483648, 1, 1.25, 'b', 'de', 'noted', 7) }
+  let rows = try db.sql<Count> { select id, small, medium, big, ratio, label, code, note, owner from counts order by id }
+  for row in rows { print("${row.id} ${row.small} ${row.medium} ${row.big} ${row.ratio} ${row.label} [${row.code}] ${row.note ?? "-"} ${row.owner.value}") }
+  // expect: 1 32767 2147483647 9223372036854775807 0.5 a label [abc] - 2147483647
+  // expect: 2 -32768 -2147483648 1 1.25 b [de ] noted 7
+  // An `int2` into an `i32` loses nothing either.
+  let halfway = try db.sql<Halfway> { select small, medium from counts where owner = ${owner} }
+  print("${halfway.map(h => h.small)} ${halfway.map(h => h.medium + 1)}") // expect: [32767] [2147483648]
+  // JSON the query builds, with an `int4` in it.
+  let summaries = try db.sql<Summary> {
+    select c.owner::int8 as owner, json_agg(json_build_object('id', c.id, 'small', c.small) order by c.id) as items
+    from counts c group by c.owner order by c.owner
+  }
+  for s in summaries { print("${s.owner} ${s.items.map(i => i.id * 10 + i.small)}") }
+  // expect: 7 [-32748]
+  // expect: 2147483647 [32777]
+  // As rows come.
+  let stream = try db.sql<Count> { select id, small, medium, big, ratio, label, code, note, owner from counts order by id }.stream(fetch: 1)
+  var total = 0
+  while let row = try stream.next() { total += row.medium }
+  print("${total}") // expect: -1
+  // Too big for the column it's bound to, which the database refuses.
+  let tooBig = db.sql { insert into counts (small, medium, big, ratio, label, code, owner) values (1, 1, 1, 1, 'x', 'x', ${OwnerId(2147483648)}) }
+  print("${tooBig.isErr()}") // expect: true
+  return Ok()
+}

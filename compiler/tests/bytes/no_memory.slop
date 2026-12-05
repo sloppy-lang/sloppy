@@ -1,0 +1,14 @@
+import std/tasks { catchPanic }
+
+// A `MutBytes` that can't get the memory it needs panics, and the panic can be caught. `test.sh` runs it with its address space limited.
+fn main() {
+  let piece = MutBytes.empty()
+  for i in 0..(1 << 20) { piece.push(i & 255) }
+  let chunk = piece.freeze()
+  let b = MutBytes.empty()
+  let grown = catchPanic(() => {
+    while true { b.pushAll(chunk) }
+  })
+  print(grown.err()?.message() ?? "it never ran out") // expect: there's no memory for that many bytes
+  print("${b.length > 1000000} ${b.length % (1 << 20)} ${b.at(b.length - 1)}") // expect: true 0 255
+}

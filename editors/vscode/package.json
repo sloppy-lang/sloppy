@@ -1,0 +1,80 @@
+{
+  "name": "sloppy",
+  "displayName": "Sloppy",
+  "description": "The Sloppy language: highlighting, what `sloppy lsp` answers, and debugging",
+  "version": "0.0.1",
+  "publisher": "sloppy-lang",
+  "private": true,
+  "repository": { "type": "git", "url": "https://github.com/thedatasnok/sloppy" },
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages", "Formatters", "Linters", "Debuggers"],
+  "main": "./extension.js",
+  "activationEvents": ["onDebugResolve:sloppy"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "sloppy",
+        "aliases": ["Sloppy"],
+        "extensions": [".slop", ".scoop"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "sloppy",
+        "scopeName": "source.sloppy",
+        "path": "./syntaxes/sloppy.tmLanguage.json",
+        "embeddedLanguages": { "meta.embedded.block.sql": "sql" }
+      }
+    ],
+    "breakpoints": [{ "language": "sloppy" }],
+    "debuggers": [
+      {
+        "type": "sloppy",
+        "label": "Sloppy",
+        "languages": ["sloppy"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": { "type": "string", "description": "The `.slop` file to build with `sloppy build -g` and run, or a directory that's one program.", "default": "${file}" },
+              "args": { "type": "array", "items": { "type": "string" }, "description": "The program's arguments.", "default": [] },
+              "cwd": { "type": "string", "description": "Where it runs, and where it's built from. The workspace's folder if this is left out." },
+              "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Environment variables to add." }
+            }
+          },
+          "attach": {
+            "properties": {
+              "pid": { "type": "number", "description": "A running program, built with `sloppy build -g`." },
+              "target": { "type": "string", "description": "A program under `gdbserver` on another machine, as HOST:PORT. `program` is then the same build, here." },
+              "program": { "type": "string", "description": "The program that's running, as `sloppy build -g -o` made it." }
+            }
+          }
+        },
+        "initialConfigurations": [{ "type": "sloppy", "request": "launch", "name": "Debug this file", "program": "${file}" }],
+        "configurationSnippets": [
+          { "label": "Sloppy: debug this file", "body": { "type": "sloppy", "request": "launch", "name": "Debug this file", "program": "^\"\\${file}\"" } },
+          { "label": "Sloppy: attach to a program on another machine", "body": { "type": "sloppy", "request": "attach", "name": "Attach to ${1:host}", "target": "${1:host}:${2:2345}", "program": "^\"\\${workspaceFolder}/${3:app}\"" } }
+        ]
+      }
+    ],
+    "configuration": {
+      "title": "Sloppy",
+      "properties": {
+        "sloppy.path": {
+          "type": "string",
+          "default": "sloppy",
+          "description": "The `sloppy` to start for `sloppy lsp`, and to build with before debugging. A whole path, unless it's on PATH."
+        },
+        "sloppy.debugger": {
+          "type": "string",
+          "default": "",
+          "description": "The debugger a session starts: `gdb` (14 or later), which is run as `gdb -i dap`, or `lldb-dap`. Left empty, it's `gdb`, and `lldb-dap` on a Mac."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  }
+}

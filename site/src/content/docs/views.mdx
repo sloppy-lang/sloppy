@@ -1,0 +1,208 @@
+---
+title: Views and changes
+group: Servers
+order: 3
+---
+
+What's stored isn't always what a client should see, or what it may change. A view is what a client sees of a record, and a change is what it may write to one. Each is a type declared from the record, by listing which of its fields it has.
+
+<Sample file="views.slop" />
+
+<Figure id="record-view-change" />
+
+## A view
+
+`view User { id, shown = label }` is what a client sees of a `User`. `id` is a field, and it's copied. `label` is a method that takes only `self`, and it's called. `shown = label` gives it another name.
+
+`UserCard.from(user)` creates one. `email` isn't in the list, so it isn't shown. Nor is a field added to `User` later, until someone lists it.
+
+A field can be mapped through another view, and so can each item of a list and what an optional holds:
+
+```slop fragment
+type Product = { sku: string, name: string, cost: int }
+type ProductCard = view Product { sku, name }
+
+type Order = { id: int, items: List<Product>, gift: Product? }
+type OrderOut = view Order { id, items: ProductCard, gift: ProductCard }
+```
+
+`OrderOut.items` is a `List<ProductCard>`, and `gift` a `ProductCard?`.
+
+## Encoding through a view
+
+<Sample file="views_wire.slop" />
+
+`type Product: Marshal<ProductOut>` encodes a `Product` through that view wherever one is encoded, inside an `Order` too. `id = sku` gives a field another name there.
+
+`ProductOut` lists every field of a `Product`, so it can be decoded as well. What's decoded is converted into a `Product`, which is checked against its rule. `label` came from a method, so what a client sends for it is ignored, and an [OpenAPI](/docs/openapi) document marks it `readOnly`.
+
+A view that leaves a field out can only be encoded:
+
+```slop fails "can't be decoded"
+import std/format
+import std/json
+
+type User = { id: int, name: string, email: string }
+type UserCard = view User { id, name }
+
+fn main(): Result<void, format.Problems> {
+  let card = try json.decode<UserCard>(`{"id": 1, "name": "Ada"}`)
+  print(json.encode(card))
+  return Ok()
+}
+```
+
+## A change
+
+`changes User { name, nickname, age }` is what a client may write. Each field it lists is either kept as it is or set, as `.Set(value)`. A literal leaves out the fields it keeps:
+
+```slop fragment
+type User = { id: int, name: string, nickname: string? }
+type UpdateUser = changes User { name, nickname }
+
+fn clear(user: User) {
+  let patch = UpdateUser { nickname: .Set(None) }
+  return patch.applyTo(user)
+}
+```
+
+That clears a nickname and touches nothing else.
+
+`patch.applyTo(user)` returns the changed `User`, or what's wrong with it, as a `Result`. The result is checked against the record's rule, so the first sample's `{"age": -1}` is rejected, at the field the change set.
+
+`patch.setFields()` lists the fields it sets.
+
+## What a client sends
+
+A change is decoded as JSON Merge Patch. A field that's left out is kept, a value sets it, and `null` clears one that can be missing.
+
+`email` isn't in the list. Sending it is rejected, not ignored.
+
+## A record inside one
+
+```slop fragment
+type Address = { street: string, city: string } where self.city != ""
+type User = { id: int, name: string, address: Address }
+
+type UpdateUser = changes User { name, address { city } }
+
+fn move(user: User) {
+  let patch = UpdateUser { address: UpdateUserAddress { city: .Set("Bergen") } }
+  return patch.applyTo(user)
+}
+```
+
+`address { city }` changes the city inside the address, and keeps its street. That needs a change of the address, which this line generates, so nothing else declares it. Its name combines the change's and the field's: `UpdateUser` and `address` make `UpdateUserAddress`, which the sample uses. `address: SomeChange` uses one that's already declared instead.
+
+`address` alone is an error:
+
+```slop fails "which of its fields"
+type Address = { street: string, city: string }
+type User = { id: int, name: string, address: Address }
+type UpdateUser = changes User { name, address }
+
+fn main() {}
+```
+
+A list is a value, and is replaced whole.
+
+Where the record can be missing, a change of it is one of three things. It's kept when it's left out, `.Clear` removes it, and `.Merge` changes what's inside:
+
+```slop fragment
+type Home = { street: string, city: string }
+type User = { id: int, name: string, home: Home? }
+
+type UpdateUser = changes User { home { street, city } }
+
+fn examples() {
+  let keep = UpdateUser {}
+  let clear = UpdateUser { home: .Clear }
+  let move = UpdateUser { home: .Merge(UpdateUserHome { city: .Set("Bergen") }) }
+  return [keep, clear, move]
+}
+```
+
+`null` from a client is `.Clear`. Into a missing home, `.Merge` creates one, so it must set the street too. Any field it doesn't set is rejected as `required`.
+
+## In a route
+
+```slop fragment
+import std/http
+
+type User = { id: int, name: string, nickname: string? }
+type UserCard = view User { id, name }
+type UpdateUser = changes User { name, nickname }
+type UserPath = { id: int }
+
+fn find(id: int): User { return User { id, name: "Ada", nickname: None } }
+
+fn routes() {
+  return http.api()
+    .patch<Body = UpdateUser, Path = UserPath>("/users/:id", req => {
+      let updated = try req.body.applyTo(find(req.path.id))
+      return Ok(UserCard.from(updated))
+    })
+}
+```
+
+What `applyTo` rejects is a 400, like any other bad request. In an [OpenAPI](/docs/openapi) document every property of a change is optional.
+
+## Straight into SQL
+
+<Sample file="patch_sql.slop" />
+
+`set ${patch}` assigns each field the change can set to the column a row reads that field from: `displayName` is `display_name`. Only what's set is sent, so the first `update` writes one column.
+
+A change that sets nothing sends no `update`. With a `returning`, the row is read as it is: that's the second result.
+
+A single column can take a change too, where it would take a value:
+
+```slop fragment
+import std/sql { Db }
+
+schema sqlite {
+  create table users (id integer primary key, name text not null, seen integer not null);
+}
+
+type User = { id: int, name: string }
+type UpdateUser = changes User { name }
+
+fn rename(db: Db, id: int, patch: UpdateUser, now: int) {
+  return db.sql { update users set name = ${patch.name}, seen = ${now} where id = ${id} }
+}
+```
+
+`set ${patch}` takes anything whose type is a change: a parameter, a `let`, a field as in `set ${req.body}`, or what a call returns.
+
+Nothing creates the record on this path, so nothing checks its rule. A change that can set a field the record's rule reads is an error:
+
+```slop fails "straight from a change never asks that rule"
+import std/sql { Db }
+
+schema sqlite {
+  create table users (id integer primary key, name text not null, age integer not null);
+}
+
+type User = { id: int, name: string, age: int } where self.age >= 0
+type UpdateUser = changes User { name, age }
+
+fn update(db: Db, id: int, patch: UpdateUser) {
+  return db.sql { update users set ${patch} where id = ${id} }
+}
+```
+
+Load the record, `applyTo` it and write the result, or make the rule a `check` in the schema.
+
+## A record in a column, and a version
+
+<Sample file="patch_home.slop" />
+
+`column users.home: Home` declares that the `home` column holds a `Home` as JSON. The database merges a change of the record inside into that column: the first `update` sets the city, and the street is still there. `.Clear` writes NULL. `set ${patch.home}` is that part of the change alone. A change of a record inside another can't yet be written to columns of its own in the same table: it goes to one JSON column.
+
+Nothing loads the row first. A `.Merge` into a missing home writes one with only what it set, and reading it later fails if a field is missing.
+
+There's no type for a version. `${patch}` can sit beside other assignments, so a version is an ordinary column: `version = version + 1` in the `set`, and the version that was read in the `where`. The second `update` was made against an old copy and returns no row. So does a row that's gone. Where it matters, a `select` distinguishes the two.
+
+The version is incremented even when the change sets nothing, as that assignment is always sent.
+
+`update ... from` takes a change the same way.

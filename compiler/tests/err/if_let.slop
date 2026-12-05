@@ -1,0 +1,117 @@
+// `if let` and `while let` take a pattern, and looking inside an optional is what a plain name does. Each of these is one mistake,
+// so it gets one error, and what it meant to bind is still there for the body.
+type Shape =
+  | Circle(float)
+  | Square { side: float }
+
+fn stillChecksTheBody(opt: int?): string {
+  if let Some(x) = opt {
+    return x // error: this return: expected `string`, but this is `int`
+  }
+  return ""
+}
+
+fn stillChecksTheValue() {
+  if let Some(x) = missing { // error: there's nothing called `missing` here
+    print("${x}")
+  }
+}
+
+fn nameIsStillRequired(opt: int?) {
+  if let = opt { } // error: expected a name or a pattern, but found `=`
+}
+
+fn equalsIsStillRequired(opt: int?) {
+  if let x opt { } // error: expected `=`, but found `opt`
+}
+
+fn secondNeedsAValueToo(a: int?, b: int?) {
+  if let x = a, let y { print("${x} ${y}") } // error: expected `=`, but found `{`
+}
+
+fn firstNeedsAValue(a: int?, b: int?) {
+  if let a, let b { print("${a} ${b}") } // error: `if let` needs a value, as in `if let x = value`. // error: this is `int?`, so it might be empty, and the text would say so with `Some(...)` or `None`
+}
+
+fn nameNeedsAnOptional(n: int) {
+  if let x = n { print("${x}") } // error: `if let` needs an optional value, but this is `int`, which is never empty
+}
+
+fn nameNeedsAnOptionalInAChain(a: int?, n: int) {
+  if let x = a, let y = n { print("${x} ${y}") } // error: `if let` needs an optional value, but this is `int`
+}
+
+fn whileNameNeedsAnOptional(n: int) {
+  while let x = n { print("${x}") } // error: `while let` needs an optional value, but this is `int`
+}
+
+fn wrongVariant(s: Shape) {
+  if let .Triangle(x) = s { print("${x}") } // error: `Shape` can't be `Triangle`
+  if let .Squar = s { print("x") } // error `.Squar`: `Shape` can't be `Squar`
+}
+
+fn alwaysMatches(p: (int, int), s: Square2) {
+  if let (a, b) = p { print("${a}") } // error: this pattern always matches, so `if let` has nothing to ask
+  while let Square2 { n } = s { print("${n}") } // error: this pattern always matches, so `while let` has nothing to ask
+}
+
+type Square2 = { n: int }
+
+fn conditionsAreConditions(a: int?, n: int) {
+  if let x = a, n { print("${x}") } // error: an `if` condition: expected `bool`, but this is `int`
+}
+
+fn namesLastOnlyInTheBlock(a: int?) {
+  if let x = a { print("${x}") } else { print("${x}") } // error: there's nothing called `x` here
+}
+
+fn isTakesNoNames(s: Shape) {
+  let a = s is .Circle(r) // error: `is` only asks what something is, so it can't bind a name
+  let b = s is whatever // error: `is` only asks what something is, so it can't bind a name
+}
+
+fn narrowsOnlyInside(s: Shape, t: Shape) {
+  if s is .Square { print("${s.side}") }
+  print("${s.side}") // error: `Shape` has no field or method called `side`
+  if s is .Circle { print("${s.side}") } // error: `Shape.Circle` has no field or method called `side`
+  var v = t
+  if v is .Square { print("${v.side}") } // error: `Shape` has no field or method called `side`
+}
+
+fn fieldsAfterIsNeedParens(s: Shape) {
+  if (s is .Square { side }) { } // error: `is` only asks what something is, so it can't bind a name
+}
+
+fn bits(f: float, s: string, n: int, b: u8) {
+  let a = f & 1.0 // error: `&` works on integers, and this is `float`
+  let c = f | 1.0 // error: `|` works on integers, and this is `float`
+  let d = f ^ 1.0 // error: `^` works on integers, and this is `float`
+  let e = ~f // error: `~` works on integers, and this is `float`
+  let g = f << 1 // error: `<<` works on integers, and this is `float`
+  let h = f >> 1 // error: `>>` works on integers, and this is `float`
+  let i = n << 1.5 // error: how far to shift has to be an integer, and this is `float`
+  let j = n & b // error: `&` needs both sides to match, but these are `int` and `u8`
+  let k = s & s // error: `&` needs numbers, but this is `string`
+  var x = 1.5
+  x &= 1.0 // error: this operator works on integers, and this is `float`
+  x <<= 1 // error: this operator works on integers, and this is `float`
+  x %= 2.0
+  var y: int = 1
+  y <<= 1.5 // error: how far to shift has to be an integer, and this is `float`
+  y |= b // error: expected `int`, but this is `u8`
+}
+
+fn stray( { // error: expected a parameter's name, but found `{`
+  print("the body is still a body")
+}
+
+fn strayLater(a: int, { // error: expected a parameter's name, but found `{`
+  print("${a}")
+}
+
+fn notAName(1, "two"): int { // error: expected a parameter's name, but found `1`
+  return 1
+}
+
+fn keywordsStillCarryOn(type: int) { // error: `type` is a keyword, so it can't be used as a parameter's name
+}

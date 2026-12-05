@@ -1,0 +1,7 @@
+import std/sql { Db }
+
+// Checked before any package with a `schema` has been, and it can name `Db` all the same.
+pub fn ping(db: Db): string {
+  let _ = db
+  return "pong"
+}

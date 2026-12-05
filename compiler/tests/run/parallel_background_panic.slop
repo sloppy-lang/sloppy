@@ -1,0 +1,26 @@
+import std/sql { Pool, Db }
+import std/tasks { Atom }
+
+// A panic in a pool's keeper on another core ends the program, as one on the first thread does, and when it happens: the task waiting on that core is
+// stopped, and nothing after it runs.
+// expect-exit: 101
+// expect-stderr: panic: the keeper's open
+schema sqlite {
+  create table hits (id integer primary key) strict;
+}
+
+fn main() {
+  let opened = Atom.new(0)
+  let pool = Pool.new(() => {
+    if opened.modify(n => (n + 1, n + 1)) > 1 { panic("the keeper's open") }
+    return Db.open(":memory:")
+  }, max: 4, min: 2)
+  scope s {
+    let t = s.parallel(() => {
+      let _ = pool.use(db => db.sql { select count(*) as n from hits })
+      sleep(Duration.seconds(5))
+    })
+    t.wait()
+  }
+  print("never")
+}

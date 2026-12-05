@@ -1,0 +1,16 @@
+sim test "a slow answer is given up on" {
+  let answers: Channel<string> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.seconds(90))
+      answers.send("too late")
+    })
+    match answers.recvWithin(Duration.seconds(30)) {
+      .TimedOut => print("gave up")
+      .Item(answer) => print(answer)
+      .Closed => print("closed")
+    }
+  }
+}
+
+fn main() {}

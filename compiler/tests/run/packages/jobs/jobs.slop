@@ -1,0 +1,16 @@
+import std/time
+
+pub fn dayOff(): time.Weekday { return .Sunday }
+
+pub fn sumOnTasks(items: List<int>): int {
+  let results: Channel<int> = Channel.bounded(items.length)
+  scope tasks {
+    for item in items {
+      tasks.spawn(() => results.send(item))
+    }
+  }
+  results.close()
+  var sum = 0
+  while let n = results.recv() { sum += n }
+  return sum
+}

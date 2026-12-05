@@ -1,0 +1,16 @@
+<!-- wrong: the second q:quote has no price -->
+<SOAP-ENV:Envelope xmlns:SOAP-ENV="http://schemas.xmlsoap.org/soap/envelope/">
+  <SOAP-ENV:Body>
+    <GetQuoteResponse xmlns="urn:example:stockquote">
+      <quote>
+        <symbol>ABC</symbol>
+        <price>101.25</price>
+        <time>2026-03-14T09:30:00Z</time>
+      </quote>
+      <quote>
+        <symbol>XYZ</symbol>
+        <time>2026-03-14T09:30:00.250+01:00</time>
+      </quote>
+    </GetQuoteResponse>
+  </SOAP-ENV:Body>
+</SOAP-ENV:Envelope>

@@ -1,0 +1,100 @@
+// A single-page app with an API beside it, on a typed `Api` from start to end, and a server that says where it is.
+import std/http
+import std/tasks { Atom, catchPanic }
+
+type Health: Marshal = { ok: bool }
+
+let PUBLIC = "tests/http_static/public"
+let NOT_THERE = "tests/http_static/not-there"
+
+fn status(app: http.App, path: string): string {
+  let answer = app.handle(http.request("GET", path))
+  return "${answer.status} ${answer.sent().toTextLossy().trim()}"
+}
+
+fn main(): Result<void> {
+  let site = http.app()
+    .get("/api/known", _ => "known")
+    .static("/", PUBLIC, fallback: "index.html", except: ["/api", "/other/deep"])
+  print(status(site, "/api/known")) // expect: 200 known
+  print(status(site, "/")) // expect: 200 <h1>home</h1>
+  print(status(site, "/orders/7/edit")) // expect: 200 <h1>home</h1>
+  print(status(site, "/app.js")) // expect: 200 console.log(1)
+  // Under what's left out, it's a real file or a 404.
+  print(status(site, "/api/nope")) // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(status(site, "/api")) // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(status(site, "/other/deep/x")) // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  // Only the whole of a segment counts.
+  print(status(site, "/apiary")) // expect: 200 <h1>home</h1>
+  print(status(site, "/other/deeper")) // expect: 200 <h1>home</h1>
+  print(status(site, "/other")) // expect: 200 <h1>home</h1>
+  // What's never served still isn't.
+  print(status(site, "/.env")) // expect: 200 <h1>home</h1>
+  print(status(http.app().static("/", PUBLIC, fallback: "index.html", except: ["/"]), "/sub/nothing")) // expect: 200 <h1>home</h1>
+  print(status(http.app().static("/", PUBLIC, fallback: "index.html"), "/api/nope")) // expect: 200 <h1>home</h1>
+  // With nothing to fall back on, there's nothing for `except` to change.
+  print(status(http.app().static("/", PUBLIC, except: ["/api"]), "/nope")) // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+
+  // A directory that isn't there is only a problem once it's going to be served, so what doesn't serve can go first.
+  let missing = http.app().static("/", NOT_THERE, fallback: "index.html")
+  print(status(missing, "/")) // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  let readied = Atom.new(false)
+  print("${catchPanic(() => missing.listen("127.0.0.1", 0, ready: _ => readied.set(true))).isErr()} ${readied.get()}") // expect: true false
+  let unserved = try http.bind("127.0.0.1", 0)
+  print("${catchPanic(() => missing.serve(unserved)).isErr()}") // expect: true
+  unserved.stop()
+  // However many there are, and whatever comes after them.
+  let another = http.app().static("/a", NOT_THERE).static("/b", PUBLIC).get("/", _ => "hi")
+  print("${catchPanic(() => another.listen("127.0.0.1", 0, ready: s => s.stop())).isErr()}") // expect: true
+  let later = http.app().static("/a", PUBLIC).static("/b", NOT_THERE).withLimits(http.defaultLimits())
+  print("${catchPanic(() => later.listen("127.0.0.1", 0, ready: s => s.stop())).isErr()}") // expect: true
+  let fine = http.app().static("/a", PUBLIC).static("/b", PUBLIC)
+  print("${catchPanic(() => fine.listen("127.0.0.1", 0, ready: s => s.stop())).isErr()}") // expect: false
+  // An `Api` and a group's are the same.
+  let typed = http.api().get("/x", _ => Ok("x")).static("/", NOT_THERE)
+  print("${catchPanic(() => typed.listen("127.0.0.1", 0, ready: s => s.stop())).isErr()}") // expect: true
+  let grouped = http.api().group("Files", prefix: "/files") { g => g.static("/", NOT_THERE) }
+  print("${catchPanic(() => grouped.listen("127.0.0.1", 0, ready: s => s.stop())).isErr()}") // expect: true
+
+  // A route as it comes on an `Api`, behind what's before it, and the whole thing stays one.
+  let api = http.api()
+    .get("/api/typed", _ => Ok(Health { ok: true }))
+    .plain("GET", "/api/raw", _ => http.text("raw"))
+    .guard(req => {
+      if req.header("X-Key") == None { return Err(Error("no key")) }
+      return Ok()
+    })
+    .plain("GET", "/api/guarded", _ => "guarded")
+    .static("/", PUBLIC, fallback: "index.html", except: ["/api"])
+  print(status(api.app, "/api/typed")) // expect: 200 {"ok":true}
+  print(status(api.app, "/api/raw")) // expect: 200 raw
+  print("${api.app.handle(http.request("GET", "/api/guarded")).status}") // expect: 500
+  print("${api.app.handle(http.request("GET", "/whatever")).status}") // expect: 500
+  let key = [http.Header { name: "X-Key", value: "k" }]
+  print(api.app.handle(http.request("GET", "/api/guarded", headers: key)).body) // expect: guarded
+  print("${api.app.handle(http.request("GET", "/api/nope", headers: key)).status}") // expect: 404
+  print("${api.app.handle(http.request("GET", "/whatever", headers: key)).status}") // expect: 200
+
+  // It says where it is, and it's listening by then. Stopped before it serves, it goes straight through.
+  let said = Atom.new(0)
+  try http.app().get("/", _ => "hi").listen("127.0.0.1", 0, ready: server => {
+    said.set(server.port)
+    server.stop()
+  })
+  print("${said.get() > 0}") // expect: true
+  try api.listen("127.0.0.1", 0, ready: server => server.stop())
+  let cannot = http.app().listen("not-an-address", 0, ready: _ => said.set(-1))
+  print("${cannot.isErr()} ${said.get() > 0}") // expect: true true
+  let server = try http.bind("127.0.0.1", 0)
+  server.stop()
+  api.serve(server)
+  // Both of those look at what `versions` was told, as `listen` does.
+  let twice = http.api().versions(["1"], resolve: [http.byHeader("V")], defaultVersion: "1").get("/x", _ => Ok("a")).get("/x", _ => Ok("b"))
+  print("${catchPanic(() => twice.listen("127.0.0.1", 0, ready: s => s.stop())).isErr()}") // expect: true
+  let spare = try http.bind("127.0.0.1", 0)
+  print("${catchPanic(() => twice.serve(spare)).isErr()}") // expect: true
+  spare.stop()
+  print("${[1, 2, 3, 4].filterMap(n => if n % 2 == 0 { Some(n * 10) } else { None })}") // expect: [20, 40]
+  print("${List.empty<int>().filterMap(n => Some(n)).isEmpty()}") // expect: true
+  return Ok()
+}

@@ -1,0 +1,42 @@
+// A view can give a field a key that isn't a name, as `"user-id" = userId`. The program still calls it `userId`, and the key is what's written, read, said in
+// a problem and in a path, and left alone by a format, which only respells names.
+import std/format
+import std/json
+
+type Event = { userId: int, kind: string, createdAt: string, note: string? }
+fn Event.label(self): string { return "${self.kind} by ${self.userId}" }
+
+type EventOut: Marshal = view Event { "user-id" = userId, kind, "created.at" = createdAt, note, "the label" = label }
+type EventIn: Marshal = view Event { "user-id" = userId, kind, "created.at" = createdAt, note }
+// A record that's on the wire as a view of itself has the view's keys, both ways.
+type Stay: Marshal<StayOut> = { checkIn: string, nights: int }
+type StayOut = view Stay { "check-in" = checkIn, nights }
+
+fn main() {
+  let event = Event { userId: 7, kind: "opened", createdAt: "2026-11-16", note: None }
+  let out = EventOut.from(event)
+  print("${out.userId} ${out.createdAt} ${out.label}") // expect: 7 2026-11-16 opened by 7
+  print(json.encode(out)) // expect: {"user-id":7,"kind":"opened","created.at":"2026-11-16","note":null,"the label":"opened by 7"}
+  let snake = json.format(casing: .SnakeCase)
+  print(snake.encode(out)) // expect: {"user-id":7,"kind":"opened","created.at":"2026-11-16","note":null,"the label":"opened by 7"}
+
+  // A view that lists every field is read back, by its keys.
+  match json.decode<EventIn>("{\"user-id\": 9, \"kind\": \"closed\", \"created.at\": \"2026-11-17\"}") {
+    Ok(read) => print("${read.userId} ${read.kind} ${read.createdAt} ${read.note ?? "-"}") // expect: 9 closed 2026-11-17 -
+    Err(problems) => print(json.encode(problems))
+  }
+  match snake.decode<EventIn>("{\"user-id\": 9, \"kind\": \"closed\", \"created.at\": \"2026-11-17\", \"note\": \"n\"}") {
+    Ok(read) => print("${read.userId} ${read.note ?? "-"}") // expect: 9 n
+    Err(problems) => print(json.encode(problems))
+  }
+  match json.decode<EventIn>("{\"userId\": 9, \"kind\": 1, \"created.at\": \"x\"}") {
+    Ok(read) => print("${read.userId}")
+    Err(problems) => print(json.encode(problems)) // expect: {"problems":[{"fields":["[\"user-id\"]"],"code":"missing","message":"this has to be there, as a whole number"},{"fields":["kind"],"code":"wrong_type","message":"this has to be text, and it's a number"}]}
+  }
+  print(json.encode(Stay { checkIn: "mon", nights: 2 })) // expect: {"check-in":"mon","nights":2}
+  match json.decode<Stay>("{\"check-in\": \"tue\", \"nights\": 1}") {
+    Ok(stay) => print("${stay.checkIn} ${stay.nights}") // expect: tue 1
+    Err(problems) => print(json.encode(problems))
+  }
+  print("${format.problemAt(@EventIn.userId, "taken", "it's taken").render().fields}") // expect: ["[\"user-id\"]"]
+}

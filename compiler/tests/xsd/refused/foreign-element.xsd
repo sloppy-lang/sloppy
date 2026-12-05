@@ -1,0 +1,5 @@
+<!-- Refused: An element in another namespace stands where only XML Schema elements can: outside xs:appinfo and xs:documentation. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <ext:hint xmlns:ext="urn:example:ext">not here</ext:hint>
+  <xs:element name="root" type="xs:string"/>
+</xs:schema>

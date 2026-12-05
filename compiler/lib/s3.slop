@@ -1,0 +1,556 @@
+// Amazon S3, and stores with the same API, such as MinIO, Cloudflare R2 and Google Cloud Storage: objects read, written and listed, big files sent in parts, and
+// links that let someone else read or write one object for a while.
+//
+// ```slop
+// import std/fetch
+// import std/s3
+//
+// let store = try s3.fromEnv(fetch.client(tls: fetch.systemCerts()))
+// let notes = store.bucket("notes")
+// try notes.put("today.txt", "Bought milk.", contentType: "text/plain")
+// let today = try notes.get("today.txt")
+// try notes.putFile("backups/today.tar", "today.tar")
+// let link = try notes.presignGet("today.txt", expiresIn: Duration.minutes(15))
+// ```
+//
+// For another store, give its address, and say if the bucket goes in the path:
+//
+//   let minio = s3.client(fetch.client(), region: "us-east-1", credentials: keys, endpoint: "http://127.0.0.1:9000", pathStyle: true)
+//
+// Every request is signed with AWS Signature Version 4. Over `https://` its body isn't: it goes as `UNSIGNED-PAYLOAD`, as the AWS SDKs send it, since TLS
+// already keeps it from being changed and hashing it took longer than sending it. Over `http://` nothing else does, so a body in memory is signed with its
+// hash. One read as it's sent, from a file or in pieces, is `UNSIGNED-PAYLOAD` either way, as hashing it first would read it twice.
+//
+// Nothing is read from the environment unless the program calls `fromEnv`.
+import std/crypto
+import std/fetch
+import std/time { Instant, Now }
+import std/url
+import std/xml
+import std/collections { Map, MutMap }
+import std/tasks { Atom }
+import std/format { Redacted }
+import std/env
+import std/fs
+
+let ALGORITHM = "AWS4-HMAC-SHA256"
+let UNSIGNED = "UNSIGNED-PAYLOAD"
+let NAMESPACE = "http://s3.amazonaws.com/doc/2006-03-01/"
+// S3 takes no part under 5 MiB but the last, and finds out only once every part has been sent.
+let MIN_PART = 5242880
+// The most parts one upload can have.
+let MAX_PARTS = 10000
+// The most a link can last: 7 days.
+let MAX_EXPIRY = 604800
+// 16 MiB, twice what the AWS CLI sends: half as many requests, and still only 16 MiB in memory for each part being sent from somewhere other than a file.
+let PART_SIZE = 16777216
+let MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+// Why a request failed. The first four are S3's error codes that programs most often act on, and `Refused` is any other, by its code. `requestId` is what AWS
+// support asks for.
+pub type Failure =
+  | NoSuchKey { key: string, requestId: string } // there's no object with that key
+  | NoSuchBucket { bucket: string, requestId: string } // there's no bucket with that name
+  | AccessDenied { message: string, requestId: string } // these credentials may not do that
+  | SignatureDoesNotMatch { message: string, requestId: string } // the secret key is wrong
+  | Refused { status: int, code: string, message: string, requestId: string } // any other error S3 sent, such as `InvalidRange` or `EntityTooSmall`
+  | Fetch(fetch.Failure) // the request got no response, as `fetch.Failure` says
+  | BadAnswer { why: string } // S3 responded with something this can't parse
+  | BadRequest { why: string } // this can't be sent as it was given, such as an empty key or a part under 5 MiB
+
+pub fn Failure.toString(self): string { // what's wrong, in words
+  return match self {
+    Failure.NoSuchKey { key, requestId } => "there's no object `${key}`${idOf(requestId)}"
+    Failure.NoSuchBucket { bucket, requestId } => "there's no bucket `${bucket}`${idOf(requestId)}"
+    Failure.AccessDenied { message, requestId } => "access denied${saying(message)}${idOf(requestId)}"
+    Failure.SignatureDoesNotMatch { message, requestId } => "the signature doesn't match, so the secret key is likely wrong${saying(message)}${idOf(requestId)}"
+    Failure.Refused { status, code, message, requestId } => "S3 said ${status}${if code.isEmpty() { "" } else { " ${code}" }}${saying(message)}${idOf(requestId)}"
+    Failure.Fetch(why) => "${why}"
+    Failure.BadAnswer { why } => "S3 sent something this can't read: ${why}"
+    Failure.BadRequest { why } => "that can't be sent: ${why}"
+  }
+}
+
+fn idOf(requestId: string): string { return if requestId.isEmpty() { "" } else { " (request ${requestId})" } }
+fn saying(message: string): string { return if message.isEmpty() { "" } else { ": ${message}" } }
+fn bad(why: string): Failure { return Failure.BadRequest { why } }
+fn unreadable(why: string): Failure { return Failure.BadAnswer { why } }
+
+// The keys a request is signed with. A session token comes with keys that expire, as from AWS STS.
+pub type Credentials = { accessKey: string, secret: Redacted<string>, sessionToken: Redacted<string>? = None }
+
+// A store and the keys for it. A plain value, so tasks can share it.
+pub opaque type Client = {
+  pub region: string,
+  pub endpoint: string,
+  pub pathStyle: bool, // whether the bucket goes in the path, as `/photos/tom.jpg`, or in the host, as `photos.s3.eu-north-1.amazonaws.com`
+  credentials: Credentials,
+  http: fetch.Client,
+  scheme: string,
+  authority: string,
+  base: string,
+  problem: string?,
+}
+
+// A client of the store at `endpoint`, which is AWS in `region` if it's not given. `http` makes the requests: it needs `tls:` for `https://`, and its `timeout`
+// covers a whole object, so a big one needs a longer one.
+//
+// - `pathStyle: true` puts the bucket in the path. MinIO needs it, and so does a bucket with a `.` in its name over `https://`.
+// - R2 takes `region: "auto"`, as does Google Cloud Storage at `https://storage.googleapis.com` with HMAC keys.
+//
+// An endpoint that isn't `http://` or `https://` and a host is a `BadRequest` from each request.
+pub fn client(http: fetch.Client, region: string, credentials: Credentials, endpoint: string? = None, pathStyle: bool = false): Client {
+  let given = endpoint ?? "https://s3.${region}.amazonaws.com"
+  let parts = endpointOf(given)
+  return Client {
+    region,
+    endpoint: given,
+    pathStyle,
+    credentials,
+    http,
+    scheme: parts?.scheme ?? "",
+    authority: parts?.authority ?? "",
+    base: parts?.base ?? "",
+    problem: if parts is None { Some("the endpoint `${given}` has to be `https://` or `http://` and a host, with nothing after the path") } else if region.isEmpty() { Some("the region is empty") } else { None },
+  }
+}
+
+// A client with the keys and region from `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` (if set) and `AWS_REGION`, the variables every AWS
+// tool reads. A `BadRequest` names one that's missing.
+pub fn fromEnv(http: fetch.Client, endpoint: string? = None, pathStyle: bool = false): Result<Client, Failure> {
+  let accessKey = setting("AWS_ACCESS_KEY_ID") else { return Err(bad("`AWS_ACCESS_KEY_ID` isn't set")) }
+  let secret = setting("AWS_SECRET_ACCESS_KEY") else { return Err(bad("`AWS_SECRET_ACCESS_KEY` isn't set")) }
+  let region = setting("AWS_REGION") else { return Err(bad("`AWS_REGION` isn't set")) }
+  let token = setting("AWS_SESSION_TOKEN")
+  let credentials = Credentials { accessKey, secret: Redacted.new(secret), sessionToken: if let t = token { Some(Redacted.new(t)) } else { None } }
+  return Ok(client(http, region, credentials, endpoint: endpoint, pathStyle: pathStyle))
+}
+
+fn setting(name: string): string? {
+  let value = env.get(name) ?? ""
+  return if value.isEmpty() { None } else { Some(value) }
+}
+
+type Endpoint = { scheme: string, authority: string, base: string }
+
+fn endpointOf(text: string): Endpoint? {
+  let scheme = if text.startsWith("https://") { "https" } else if text.startsWith("http://") { "http" } else { return None }
+  let rest = text.slice(scheme.length + 3)
+  let cut = rest.indexOf("/") ?? rest.length
+  let authority = rest.slice(0, to: cut)
+  let path = rest.slice(cut)
+  if authority.isEmpty() || authority.contains("@") || rest.contains("?") || rest.contains("#") { return None }
+  return Endpoint { scheme, authority, base: path.stripSuffix("/") ?? path }
+}
+
+// One bucket of a store. It's only a name until a request is made.
+pub opaque type Bucket = { pub name: string, client: Client }
+
+pub fn Client.bucket(self, name: string): Bucket { return Bucket { name, client: self } } // the bucket called `name`, whether or not there is one
+
+// What `head` returns about an object. `etag` is without its quotes, and `metadata` has the names in lower case, without `x-amz-meta-`.
+pub type Info = { size: int, etag: string, contentType: string, lastModified: Instant, metadata: Map<string, string> }
+
+// An object listed by `list`.
+pub type Listed = { key: string, size: int, etag: string, lastModified: Instant }
+
+// One page of a listing. `prefixes` are the common prefixes a `delimiter` makes, as folders, and `next` is the token for the page after, or `None` on the last.
+pub type Page = { objects: List<Listed>, prefixes: List<string>, next: string? }
+
+// An object being read as it arrives, from `stream`. `size` is the whole object's, even for a range.
+pub opaque type Reading = { pub size: int, pub etag: string, pub contentType: string, pub lastModified: Instant, body: fetch.Streaming }
+
+// The next piece, as much as has arrived, or `None` at the end.
+pub fn Reading.next(self): Result<Bytes?, Failure> { return self.body.next().mapErr(why => Failure.Fetch(why)) }
+
+// What a request sends, besides its method and key.
+type Ask = { query: List<(string, string)> = [], headers: List<(string, string)> = [], body: fetch.Body = "" }
+
+fn objectKey(key: string): Result<string, Failure> {
+  if key.isEmpty() { return Err(bad("a key can't be empty")) }
+  if key.length > 1024 { return Err(bad("a key can be at most 1024 bytes")) }
+  return Ok(key)
+}
+
+// A key as a path, with each part between `/`s encoded as SigV4 has it.
+fn keyPath(key: string): string {
+  if key.isEmpty() { return "" }
+  return "/${key.split("/").map(part => url.encodeQuery(part)).join("/")}"
+}
+
+// The host and the path a request for `key` goes to.
+fn Bucket.place(self, key: string): Result<(string, string), Failure> {
+  let c = self.client
+  if let why = c.problem { return Err(bad(why)) }
+  if self.name.isEmpty() || self.name.contains("/") { return Err(bad("`${self.name}` isn't a bucket's name")) }
+  let path = keyPath(key)
+  if c.pathStyle { return Ok((c.authority, "${c.base}/${self.name}${path}")) }
+  return Ok(("${self.name}.${c.authority}", "${c.base}${if path.isEmpty() { "/" } else { path }}"))
+}
+
+// The address and signed headers for a request.
+fn Bucket.prepared(self, method: string, key: string, ask: Ask): Result<(string, fetch.Headers), Failure> {
+  let (host, path) = try self.place(key)
+  let c = self.client
+  let payload = if c.scheme == "https" {
+    UNSIGNED
+  } else {
+    match ask.body {
+      text: string => crypto.sha256(text).toHex()
+      raw: Bytes => crypto.sha256(raw).toHex()
+      _ => UNSIGNED
+    }
+  }
+  let stamp = amzDate(Now.instant())
+  let token: List<(string, string)> = if let t = c.credentials.sessionToken { [("x-amz-security-token", t.reveal())] } else { [] }
+  let signing = ask.headers.concat([("host", host), ("x-amz-content-sha256", payload), ("x-amz-date", stamp)]).concat(token)
+  let made = signed(c.credentials, c.region, "s3", method, path, ask.query, signing, payload, stamp)
+  let auth = "${ALGORITHM} Credential=${c.credentials.accessKey}/${made.scope}, SignedHeaders=${made.names}, Signature=${made.signature}"
+  let headers: fetch.Headers = signing.filter(h => h[0] != "host").map((h): (string, fetch.HeaderValue) => (h[0], h[1])).add(("Authorization", Redacted.new(auth)))
+  let query = canonicalQuery(ask.query)
+  return Ok(("${c.scheme}://${host}${path}${if query.isEmpty() { "" } else { "?${query}" }}", headers))
+}
+
+// Sends a request, and turns an answer that isn't 2xx into its `Failure`.
+fn Bucket.send(self, method: string, key: string, ask: Ask): Result<fetch.Response, Failure> {
+  let (address, headers) = try self.prepared(method, key, ask)
+  let res = self.client.http.send(method, address, body: ask.body, headers: headers) else why { return Err(Failure.Fetch(why)) }
+  if !res.ok() { return Err(failureOf(res.status, res.header("x-amz-request-id") ?? "", res.text(), self.name, key)) }
+  return Ok(res)
+}
+
+// The failure an error's XML says, or its status says when there's no body, as for `HEAD`.
+fn failureOf(status: int, requestId: string, body: string, bucket: string, key: string): Failure {
+  let root = xml.parse(body).ok()?.root
+  let said = (name: string) => root?.at(name)?.text() ?? ""
+  let code = if root?.name.local == Some("Error") { said("Code") } else { "" }
+  let id = if said("RequestId").isEmpty() { requestId } else { said("RequestId") }
+  let message = said("Message")
+  return match code {
+    "NoSuchKey" => Failure.NoSuchKey { key, requestId: id }
+    "NoSuchBucket" => Failure.NoSuchBucket { bucket, requestId: id }
+    "AccessDenied" => Failure.AccessDenied { message, requestId: id }
+    "SignatureDoesNotMatch" => Failure.SignatureDoesNotMatch { message, requestId: id }
+    "" => if status == 404 && !key.isEmpty() {
+      Failure.NoSuchKey { key, requestId: id }
+    } else if status == 404 {
+      Failure.NoSuchBucket { bucket, requestId: id }
+    } else if status == 403 {
+      Failure.AccessDenied { message, requestId: id }
+    } else {
+      Failure.Refused { status, code, message, requestId: id }
+    }
+    _ => Failure.Refused { status, code, message, requestId: id }
+  }
+}
+
+// An error inside a 200, which S3 sends when it fails after it has started answering, as a copy or a finished upload can.
+fn errorInside(res: fetch.Response, bucket: string, key: string): Result<void, Failure> {
+  let text = res.text()
+  if !text.contains("<Error>") { return Ok() }
+  let root = xml.parse(text) else { return Ok() }
+  if root.root.name.local != "Error" { return Ok() }
+  return Err(failureOf(res.status, res.header("x-amz-request-id") ?? "", text, bucket, key))
+}
+
+// Writes an object. `body` is text or bytes in memory, or `fetch.fromFile(path)` or `fetch.fromPieces(make, length: n)` to send it as it's read. S3 needs to
+// know the length first, so pieces without a `length` are rejected. One `put` takes up to 5 GiB: `putFile` takes more.
+pub fn Bucket.put(self, key: string, body: fetch.Body, contentType: string = "application/octet-stream", metadata: List<(string, string)> = []): Result<void, Failure> {
+  let _ = try self.send("PUT", try objectKey(key), ask: Ask { headers: objectHeaders(contentType, metadata), body })
+  return Ok()
+}
+
+fn objectHeaders(contentType: string, metadata: List<(string, string)>): List<(string, string)> {
+  return [("content-type", contentType)].concat(metadata.map(m => ("x-amz-meta-${m[0].lower(ascii: true)}", m[1])))
+}
+
+// An object's bytes, or `length` bytes of it from `offset`. A whole one has to fit in the fetch client's `maxBody`: `stream` reads one of any size.
+pub fn Bucket.get(self, key: string, offset: int = 0, length: int? = None): Result<Bytes, Failure> {
+  let res = try self.send("GET", try objectKey(key), ask: Ask { headers: try ranged(offset, length) })
+  return Ok(res.bytes)
+}
+
+fn ranged(offset: int, length: int?): Result<List<(string, string)>, Failure> {
+  if offset < 0 { return Err(bad("an offset can't be negative")) }
+  if let n = length {
+    if n < 1 { return Err(bad("a length has to be at least 1")) }
+    return Ok([("range", "bytes=${offset}-${offset + n - 1}")])
+  }
+  return Ok(if offset == 0 { [] } else { [("range", "bytes=${offset}-")] })
+}
+
+// Starts reading an object, or `length` bytes of it from `offset`, as it arrives: `while let piece = try reading.next() { ... }`.
+pub fn Bucket.stream(self, key: string, offset: int = 0, length: int? = None): Result<Reading, Failure> {
+  let ask = Ask { headers: try ranged(offset, length) }
+  let (address, headers) = try self.prepared("GET", try objectKey(key), ask)
+  let res = self.client.http.stream("GET", address, headers: headers) else why { return Err(Failure.Fetch(why)) }
+  if !res.ok() { return Err(failureOf(res.status, res.header("x-amz-request-id") ?? "", drained(res), self.name, key)) }
+  let modified = httpDate(res.header("Last-Modified") ?? "") else { return Err(unreadable("no `Last-Modified` that can be read")) }
+  let size = try sizeOf(res.header("Content-Range"), res.header("Content-Length"))
+  return Ok(Reading { size, etag: unquoted(res.header("ETag") ?? ""), contentType: res.header("Content-Type") ?? "", lastModified: modified, body: res })
+}
+
+// An error's body, which is small.
+fn drained(res: fetch.Streaming): string {
+  let pieces = MutList.empty<Bytes>()
+  var size = 0
+  while size < 65536 {
+    let piece = res.next() ?? None else { break }
+    pieces.push(piece)
+    size += piece.length
+  }
+  return Bytes.join(pieces.freeze()).toTextLossy()
+}
+
+// The whole object's size, from a range's `Content-Range` or else `Content-Length`.
+fn sizeOf(range: string?, length: string?): Result<int, Failure> {
+  if let (_, total) = range?.splitOnce("/"), let n = total.toInt() { return Ok(n) }
+  let size = (length ?? "").toInt() else { return Err(unreadable("no `Content-Length`")) }
+  return Ok(size)
+}
+
+fn unquoted(etag: string): string { return etag.stripPrefix("\"")?.stripSuffix("\"") ?? etag }
+
+// What there is to know about an object, without its bytes.
+pub fn Bucket.head(self, key: string): Result<Info, Failure> {
+  let res = try self.send("HEAD", try objectKey(key), ask: Ask {})
+  let modified = httpDate(res.header("Last-Modified") ?? "") else { return Err(unreadable("no `Last-Modified` that can be read")) }
+  let metadata = MutMap.empty<string, string>()
+  for (name, value) in res.headers() {
+    if let rest = name.lower(ascii: true).stripPrefix("x-amz-meta-") { metadata.put(rest, value) }
+  }
+  return Ok(Info {
+    size: try sizeOf(res.header("Content-Range"), res.header("Content-Length")),
+    etag: unquoted(res.header("ETag") ?? ""),
+    contentType: res.header("Content-Type") ?? "",
+    lastModified: modified,
+    metadata: metadata.freeze(),
+  })
+}
+
+// Deletes an object. S3 reports no error if there was none.
+pub fn Bucket.delete(self, key: string): Result<void, Failure> {
+  let _ = try self.send("DELETE", try objectKey(key), ask: Ask {})
+  return Ok()
+}
+
+// Copies `from` in this bucket to `to` in `into`, or in this bucket, without the bytes passing through here. Up to 5 GiB, with its content type and metadata.
+pub fn Bucket.copy(self, from: string, to: string, into: Bucket? = None): Result<void, Failure> {
+  let target = into ?? self
+  let source = "/${self.name}${keyPath(try objectKey(from))}"
+  let res = try target.send("PUT", try objectKey(to), ask: Ask { headers: [("x-amz-copy-source", source)] })
+  return errorInside(res, target.name, to)
+}
+
+// Creates the bucket, in the client's region.
+pub fn Bucket.create(self): Result<void, Failure> {
+  let region = self.client.region
+  let body = if region == "us-east-1" || region == "auto" {
+    ""
+  } else {
+    "<CreateBucketConfiguration xmlns=\"${NAMESPACE}\"><LocationConstraint>${escaped(region)}</LocationConstraint></CreateBucketConfiguration>"
+  }
+  let _ = try self.send("PUT", "", ask: Ask { body })
+  return Ok()
+}
+
+fn escaped(text: string): string { return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+// One page of the objects whose keys start with `prefix`, in key order, up to `max` of them. With a `delimiter`, such as `/`, keys with one after the prefix are
+// left out and their part up to it is in `prefixes` once, as a folder. `token` is the `next` of the page before. `pages` goes through all of them.
+pub fn Bucket.list(self, prefix: string = "", delimiter: string = "", token: string? = None, max: int = 1000): Result<Page, Failure> {
+  if max < 1 || max > 1000 { return Err(bad("`max` has to be from 1 to 1000")) }
+  var query = [("list-type", "2"), ("encoding-type", "url"), ("max-keys", "${max}")]
+  if !prefix.isEmpty() { query = query.add(("prefix", prefix)) }
+  if !delimiter.isEmpty() { query = query.add(("delimiter", delimiter)) }
+  if let t = token { query = query.add(("continuation-token", t)) }
+  let res = try self.send("GET", "", ask: Ask { query })
+  return pageOf(res.text())
+}
+
+fn pageOf(text: string): Result<Page, Failure> {
+  let doc = xml.parse(text) else why { return Err(unreadable("a listing that isn't XML: ${why}")) }
+  let root = doc.root
+  let encoded = root.at("EncodingType")?.text() == Some("url")
+  let decoded = (s: string) => if encoded { url.decodeForm(s) } else { s }
+  let objects = MutList.empty<Listed>()
+  for entry in root.all("Contents") {
+    let size = (entry.at("Size")?.text() ?? "").toInt() else { return Err(unreadable("an object with no size")) }
+    let modified = Instant.parse(entry.at("LastModified")?.text() ?? "") else { return Err(unreadable("an object with no time it was changed")) }
+    objects.push(Listed { key: decoded(entry.at("Key")?.text() ?? ""), size, etag: unquoted(entry.at("ETag")?.text() ?? ""), lastModified: modified })
+  }
+  let prefixes = root.all("CommonPrefixes").map(p => decoded(p.at("Prefix")?.text() ?? ""))
+  let truncated = root.at("IsTruncated")?.text() == Some("true")
+  let next = if truncated { root.at("NextContinuationToken")?.text() } else { None }
+  if truncated && next is None { return Err(unreadable("a listing that goes on, with no token for the rest")) }
+  return Ok(Page { objects: objects.freeze(), prefixes, next })
+}
+
+// Every page of a listing, one request at a time: `while let page = try pages.next() { ... }`.
+pub mutable opaque type Pages = { bucket: Bucket, prefix: string, delimiter: string, var token: string?, var done: bool }
+
+// Lists every page of what `list` would, from the first.
+pub fn Bucket.pages(self, prefix: string = "", delimiter: string = ""): Pages { return Pages { bucket: self, prefix, delimiter, token: None, done: false } }
+
+pub fn Pages.next(self): Result<Page?, Failure> { // the next page, or `None` after the last
+  if self.done { return Ok(None) }
+  let page = try self.bucket.list(prefix: self.prefix, delimiter: self.delimiter, token: self.token)
+  self.token = page.next
+  self.done = page.next is None
+  return Ok(Some(page))
+}
+
+// An upload in parts, for an object too big for one `put`. `putFile` does all of it for a file. For anything else:
+//
+//   let upload = try bucket.startUpload("big.bin")
+//   var done = false
+//   defer { if !done { let _ = upload.abort() } }
+//   let first = try upload.part(1, chunk1)
+//   let second = try upload.part(2, chunk2)
+//   try upload.complete([first, second])
+//   done = true
+//
+// Every part but the last has to be at least 5 MiB, and there can be 10,000. Parts that are never completed or aborted are kept, and billed, until a bucket's
+// lifecycle rule removes them.
+pub opaque type Upload = { pub key: string, pub id: string, bucket: Bucket }
+
+// A part that's been sent, as `complete` needs it.
+pub type Part = { number: int, etag: string }
+
+// Starts an upload in parts. `contentType` and `metadata` are the finished object's.
+pub fn Bucket.startUpload(self, key: string, contentType: string = "application/octet-stream", metadata: List<(string, string)> = []): Result<Upload, Failure> {
+  let res = try self.send("POST", try objectKey(key), ask: Ask { query: [("uploads", "")], headers: objectHeaders(contentType, metadata) })
+  let doc = xml.parse(res.text()) else why { return Err(unreadable("an upload's start that isn't XML: ${why}")) }
+  let id = doc.root.at("UploadId")?.text() else { return Err(unreadable("an upload's start with no `UploadId`")) }
+  return Ok(Upload { key, id, bucket: self })
+}
+
+// Sends part `number`, from 1 to 10,000, which says where it goes. A part sent again with the same number replaces it.
+pub fn Upload.part(self, number: int, body: fetch.Body): Result<Part, Failure> {
+  if number < 1 || number > MAX_PARTS { return Err(bad("a part's number has to be from 1 to 10000")) }
+  let res = try self.bucket.send("PUT", self.key, ask: Ask { query: [("partNumber", "${number}"), ("uploadId", self.id)], body })
+  let etag = res.header("ETag") else { return Err(unreadable("a part with no `ETag`")) }
+  return Ok(Part { number, etag: unquoted(etag) })
+}
+
+// Puts the parts together, in order of their numbers, as the object.
+pub fn Upload.complete(self, parts: List<Part>): Result<void, Failure> {
+  if parts.isEmpty() { return Err(bad("an upload needs at least one part")) }
+  let listed = parts.sortedBy(p => p.number).map(p => "<Part><PartNumber>${p.number}</PartNumber><ETag>\"${escaped(p.etag)}\"</ETag></Part>").join("")
+  let body = "<CompleteMultipartUpload xmlns=\"${NAMESPACE}\">${listed}</CompleteMultipartUpload>"
+  let res = try self.bucket.send("POST", self.key, ask: Ask { query: [("uploadId", self.id)], headers: [("content-type", "application/xml")], body })
+  return errorInside(res, self.bucket.name, self.key)
+}
+
+// Ends the upload and drops the parts sent so far.
+pub fn Upload.abort(self): Result<void, Failure> {
+  let _ = try self.bucket.send("DELETE", self.key, ask: Ask { query: [("uploadId", self.id)] })
+  return Ok()
+}
+
+// Writes a file as an object, read as it's sent, so it never has to fit in memory. Up to `partSize` it's one `put`. Past that it's sent in parts, `parallel`
+// at a time, each read from the file where it is. Parts grow past `partSize` if a file needs more than 10,000 of them. If anything fails, or the task is
+// cancelled, the upload is aborted, so no parts are left behind.
+pub fn Bucket.putFile(self, key: string, path: string, contentType: string = "application/octet-stream", metadata: List<(string, string)> = [], partSize: int = 16777216, parallel: int = 4): Result<void, Failure> {
+  if partSize < MIN_PART { return Err(bad("a part has to be at least 5 MiB")) }
+  if parallel < 1 { return Err(bad("`parallel` has to be at least 1")) }
+  let size = fs.size(path) else why { return Err(bad("can't read `${path}`: ${why}")) }
+  if size <= partSize { return self.put(key, fetch.fromFile(path), contentType: contentType, metadata: metadata) }
+  let least = (size + MAX_PARTS - 1) / MAX_PARTS
+  let each = if least > partSize { least } else { partSize }
+  let count = (size + each - 1) / each
+  let upload = try self.startUpload(key, contentType: contentType, metadata: metadata)
+  var done = false
+  defer {
+    if !done { let _ = upload.abort() }
+  }
+  let next = Atom.new(1)
+  let senders = MutList.empty<fn(): Result<List<Part>, Failure>>()
+  for _ in 0..(if parallel < count { parallel } else { count }) {
+    senders.push(() => sendParts(upload, path, size, each, count, next))
+  }
+  let sent = try Task.all(senders.freeze())
+  try upload.complete(sent.flatMap(parts => parts))
+  done = true
+  return Ok()
+}
+
+// Sends the parts no other sender has taken, until there are none left.
+fn sendParts(upload: Upload, path: string, size: int, each: int, count: int, next: Atom<int>): Result<List<Part>, Failure> {
+  let mine = MutList.empty<Part>()
+  while true {
+    let number = next.modify(n => (n + 1, n))
+    if number > count { break }
+    let offset = (number - 1) * each
+    let length = if size - offset < each { size - offset } else { each }
+    mine.push(try upload.part(number, fetch.fromFile(path, offset: offset, length: length)))
+  }
+  return Ok(mine.freeze())
+}
+
+// A link anyone can use to read the object, until it expires, from 1 second to 7 days on. It's signed with this client's keys, which must still be good then:
+// one made with a session token lasts only as long as the token does.
+pub fn Bucket.presignGet(self, key: string, expiresIn: Duration): Result<string, Failure> { return self.presigned("GET", key, expiresIn) }
+
+// A link anyone can use to write the object with a `PUT`, until it expires, as `presignGet` says.
+pub fn Bucket.presignPut(self, key: string, expiresIn: Duration): Result<string, Failure> { return self.presigned("PUT", key, expiresIn) }
+
+fn Bucket.presigned(self, method: string, key: string, expiresIn: Duration): Result<string, Failure> {
+  let seconds = expiresIn.wholeSeconds()
+  if seconds < 1 || seconds > MAX_EXPIRY { return Err(bad("a link can last from 1 second to 7 days")) }
+  let (host, path) = try self.place(try objectKey(key))
+  let c = self.client
+  let stamp = amzDate(Now.instant())
+  let token: List<(string, string)> = if let t = c.credentials.sessionToken { [("X-Amz-Security-Token", t.reveal())] } else { [] }
+  let query = [
+    ("X-Amz-Algorithm", ALGORITHM),
+    ("X-Amz-Credential", "${c.credentials.accessKey}/${scopeOf(stamp, c.region, "s3")}"),
+    ("X-Amz-Date", stamp),
+    ("X-Amz-Expires", "${seconds}"),
+    ("X-Amz-SignedHeaders", "host"),
+  ].concat(token)
+  let made = signed(c.credentials, c.region, "s3", method, path, query, [("host", host)], UNSIGNED, stamp)
+  return Ok("${c.scheme}://${host}${path}?${canonicalQuery(query)}&X-Amz-Signature=${made.signature}")
+}
+
+// What's needed of a signature: the scope, the signed headers' names and the signature itself.
+type Signed = { scope: string, names: string, signature: string }
+
+fn amzDate(at: Instant): string { return at.format("yyyyMMdd'T'HHmmss'Z'") }
+
+fn scopeOf(stamp: string, region: string, service: string): string { return "${stamp.slice(0, to: 8)}/${region}/${service}/aws4_request" }
+
+// A query as SigV4 signs it: names and values encoded, sorted by name and then value.
+fn canonicalQuery(query: List<(string, string)>): string {
+  let encoded = query.map(p => (url.encodeQuery(p[0]), url.encodeQuery(p[1])))
+  return encoded.sortedBy(p => p[1]).sortedBy(p => p[0]).map(p => "${p[0]}=${p[1]}").join("&")
+}
+
+// AWS Signature Version 4, for `path` already encoded and `headers` that are all signed.
+fn signed(credentials: Credentials, region: string, service: string, method: string, path: string, query: List<(string, string)>, headers: List<(string, string)>, payload: string, stamp: string): Signed {
+  let sorted = headers.map(h => (h[0].lower(ascii: true), h[1].trim(ascii: true).words().join(" "))).sortedBy(h => h[0])
+  let names = sorted.map(h => h[0]).join(";")
+  let lines = sorted.map(h => "${h[0]}:${h[1]}\n").join("")
+  let request = "${method}\n${path}\n${canonicalQuery(query)}\n${lines}\n${names}\n${payload}"
+  let scope = scopeOf(stamp, region, service)
+  let toSign = "${ALGORITHM}\n${stamp}\n${scope}\n${crypto.sha256(request).toHex()}"
+  let day = crypto.hmacSha256("AWS4${credentials.secret.reveal()}", stamp.slice(0, to: 8))
+  let key = crypto.hmacSha256(crypto.hmacSha256(crypto.hmacSha256(day, region), service), "aws4_request")
+  return Signed { scope, names, signature: crypto.hmacSha256(key, toSign).toHex() }
+}
+
+// The `Authorization` header for a request, for checking the signing against AWS's published examples. `path` is encoded, and `headers` are all signed.
+test pub fn authorization(method: string, path: string, query: List<(string, string)>, headers: List<(string, string)>, payload: string, accessKey: string, secret: string, region: string, service: string, at: Instant): string {
+  let credentials = Credentials { accessKey, secret: Redacted.new(secret) }
+  let made = signed(credentials, region, service, method, path, query, headers, payload, amzDate(at))
+  return "${ALGORITHM} Credential=${accessKey}/${made.scope}, SignedHeaders=${made.names}, Signature=${made.signature}"
+}
+
+// An HTTP date, as `Wed, 21 Oct 2015 07:28:00 GMT`.
+fn httpDate(text: string): Instant? {
+  let parts = text.words()
+  if parts.length != 6 || parts[5] != "GMT" { return None }
+  let month = MONTHS.indexOf(parts[2]) else { return None }
+  let day = parts[1].padStart(2, "0")
+  return Instant.parse("${parts[3]}-${"${month + 1}".padStart(2, "0")}-${day}T${parts[4]}Z").ok()
+}

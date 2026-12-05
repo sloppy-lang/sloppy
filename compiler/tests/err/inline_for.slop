@@ -1,0 +1,152 @@
+// What `inline for` refuses where a template is written. What it refuses only once it's made for a type is in check_test.odin.
+type User = { name: string, age: int }
+type Shape =
+  | Circle { radius: float }
+  | Dot
+
+fn names<T>(value: T): List<string> {
+  let out = MutList.empty<string>()
+  inline for f in fieldsOf<T>() {
+    out.push(f.name)
+    let _ = f.get(value)
+  }
+  return out.freeze()
+}
+
+fn notInAHeader(): int {
+  let fields = fieldsOf<User>() // error: `fieldsOf` only goes in the header of an `inline for`
+  return 0
+}
+
+fn overAList() {
+  // Over a value it's a loop a build may unroll, so it can't be left early: see inline_for_values.slop.
+  inline for x in [1, 2] {
+    if x > 1 { continue } // error: `continue`
+    print("${x}")
+  }
+}
+
+fn leaving<T>(value: T) {
+  inline for f in fieldsOf<T>() {
+    if f.name == "age" { break } // error: `break` can't leave an `inline for`
+    if f.name == "name" { continue } // error: `continue` can't leave an `inline for`
+    for _ in 0..2 {
+      break
+    }
+    print("${f.get(value)}")
+  }
+}
+
+fn notARecord() {
+  inline for f in fieldsOf<int>() { // error: `int` isn't a record
+    print(f.name)
+  }
+}
+
+fn aUnion() {
+  inline for f in fieldsOf<Shape>() { // error: `Shape` is a union, so it has variants, not fields
+    print(f.name)
+  }
+}
+
+fn somebodyElses() {
+  inline for f in fieldsOf<Chars>() { // error: `Chars` is `opaque`
+    print(f.name)
+  }
+}
+
+fn bare<T>(value: T): List<string> {
+  let out = MutList.empty<string>()
+  inline for f in fieldsOf<T>() {
+    let _ = f // a value, its path, as `FieldPath<T, F>`
+    out.push(f.nme) // error: a field has `name`, `get`, `hasDefault`, `default` and `Type`, and not `nme`
+    let _ = f.get // error: a field has `name`, `get`, `hasDefault`, `default` and `Type`, and not `get`
+    let _ = f.set(value) // error: `f.get(x)` is what a field can be called for
+  }
+  return out.freeze()
+}
+
+fn inferred<T>(value: T) { // error: `inferred` has an `inline for`, so its return type has to be written
+  inline for f in fieldsOf<T>() {
+    if f.name == "id" { return f.name }
+  }
+  return ""
+}
+
+type Box<T> = { value: T }
+fn Box.fields(self): List<string> {
+  let out = MutList.empty<string>()
+  inline for f in fieldsOf<T>() { // error: `Box.fields` is a method of a generic type
+    out.push(f.name)
+  }
+  return out.freeze()
+}
+
+fn patterned<T>(value: T) {
+  inline for (a, b) in fieldsOf<T>() { // error: an `inline for` takes a name for each field
+    print("${a}")
+  }
+}
+
+// The same over a union's variants.
+fn variantNames<T>(value: T): List<string> {
+  let out = MutList.empty<string>()
+  inline for v in variantsOf<T>() {
+    out.push(v.name)
+    if let _ = v.of(value) { out.push("this") }
+    let _ = v // error: `v` is a variant of a type, which can't be used as a value
+    let _ = v.of // error: a variant has `name` and `of`, and not `of`
+    let _ = v.get(value) // error: `v.of(x)` is what a variant can be called for
+    if v.name == "Dot" { break } // error: `break` can't leave an `inline for`
+  }
+  return out.freeze()
+}
+
+fn notInAHeaderEither(): int {
+  let variants = variantsOf<Shape>() // error: `variantsOf` only goes in the header of an `inline for`
+  return fieldsOf<int>().length // error: `int` isn't a record
+}
+
+fn aRecord() {
+  inline for v in variantsOf<User>() { // error: `User` is a record, so it has fields, not variants
+    print(v.name)
+  }
+}
+
+fn notAUnion() {
+  inline for v in variantsOf<string>() { // error: `string` isn't a union, so `variantsOf` has no variants to give
+    print(v.name)
+  }
+}
+
+fn inferredToo<T>(value: T) { // error: `inferredToo` has an `inline for`, so its return type has to be written
+  inline for v in variantsOf<T>() {
+    if let _ = v.of(value) { return v.name }
+  }
+  return ""
+}
+
+fn Box.variants(self): List<string> {
+  let out = MutList.empty<string>()
+  inline for v in variantsOf<T>() { // error: `Box.variants` is a method of a generic type
+    out.push(v.name)
+  }
+  return out.freeze()
+}
+
+test "variants in a test" {
+  inline for v in variantsOf<Shape>() { // error: an `inline for` only goes in a function
+    print(v.name)
+  }
+}
+
+test "in a test" {
+  inline for f in fieldsOf<User>() { // error: an `inline for` only goes in a function
+    print(f.name)
+  }
+}
+
+fn main() {
+  print(names(User { name: "Ada", age: 41 }).join(","))
+  let _ = notInAHeader()
+}

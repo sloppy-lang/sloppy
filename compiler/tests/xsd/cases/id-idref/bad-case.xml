@@ -1,0 +1,12 @@
+<!-- wrong: see on the first section is "Details" with a capital, and IDs are compared as written -->
+<doc>
+  <section id="intro" see="Details">
+    <ref>details</ref>
+    <ref>intro</ref>
+  </section>
+  <section id="details" see="intro" all="intro details  appendix"/>
+  <section id="appendix">
+    <anchor>a1</anchor>
+    <ref>a1</ref>
+  </section>
+</doc>

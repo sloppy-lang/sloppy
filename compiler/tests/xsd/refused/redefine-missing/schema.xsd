@@ -1,0 +1,8 @@
+<!-- Refused: A redefine has a type called Missing, and the document it redefines has none. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:redefine" xmlns:r="urn:example:redefine">
+  <xs:redefine schemaLocation="base.xsd">
+    <xs:simpleType name="Missing">
+      <xs:restriction base="r:Missing"/>
+    </xs:simpleType>
+  </xs:redefine>
+</xs:schema>

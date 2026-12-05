@@ -1,0 +1,4 @@
+<!-- wrong: short-digits: three digits where at most two are allowed -->
+<root>
+  <short-digits>100</short-digits>
+</root>

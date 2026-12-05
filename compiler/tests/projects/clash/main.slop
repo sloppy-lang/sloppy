@@ -1,0 +1,8 @@
+// One mistake, one error: nothing after it pretends to know which was meant.
+import one.*
+import two.*
+
+fn main() {
+  let b: Both = 1
+  print("${b}")
+}

@@ -1,0 +1,2 @@
+fn f(a: int?): int { return match a { 1 => 2, _ => 3 } }
+fn main() { print("${f(1)}") }

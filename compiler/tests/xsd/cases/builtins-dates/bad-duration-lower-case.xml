@@ -1,0 +1,4 @@
+<!-- wrong: duration: lower case -->
+<root>
+  <duration>p1d</duration>
+</root>

@@ -1,0 +1,49 @@
+// A generic type holding a variant a template took apart calls its methods for that variant through an interface's table and through `<`, though
+// in C it's the same type as when it holds the union.
+
+type Kinds =
+  | Gone { what: string }
+  | Late
+
+interface Says { fn say(self): string }
+
+type Box<T>: Says, Ord = { v: T }
+fn Box.say(self): string { return said(self.v) }
+fn Box.compare(self, other: Box<T>): int { return weight(self.v) - weight(other.v) }
+
+fn said<E>(x: E): string {
+  return match type E {
+    union => {
+      var out = "?"
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) {
+          let s: Says = Box { v: held }
+          out = "${v.name}>${s.say()}"
+        }
+      }
+      out
+    }
+    _ => "leaf"
+  }
+}
+
+fn weight<E>(x: E): int {
+  return match type E {
+    union => {
+      var out = 0
+      inline for v in variantsOf<E>() {
+        if let held = v.of(x) { out = if (Box { v: held }) < (Box { v: held }) { 100 } else { 10 } }
+      }
+      out
+    }
+    _ => 1
+  }
+}
+
+fn main() {
+  let k: Kinds = Kinds.Late
+  let s: Says = Box { v: k }
+  print(s.say()) // expect: Late>leaf
+  print("${weight(k)}") // expect: 10
+  print("${(Box { v: k }) < (Box { v: k })}") // expect: false
+}

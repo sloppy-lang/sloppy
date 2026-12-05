@@ -1,0 +1,33 @@
+// A command read through a stream in a window, on anything a window runs on, and a window that asks before it closes.
+import std/gooey.*
+
+mutable type Check = {
+  var stream: Stream?,
+  var closes: int,
+  var ended: bool,
+}
+
+fn main() {
+  let check = Check { stream: None, closes: 0, ended: false }
+  runSurfaces(() => {
+    if !check.ended && check.stream.isNone() {
+      check.stream = startStream(["sh", "-c", "echo one; printf 'two without an end'; exit 3"])
+    }
+    Window("streams", title: "Streams ${check.closes}", width: 200 + check.closes * 50, height: 100, resizable: false, onClose: () => {
+      check.closes += 1
+      print("asked to close ${check.closes}")
+      if check.closes == 2 { quit() }
+    }) {
+      if let stream = check.stream {
+        for line in stream.lines() { print("line: ${line}") }
+        if let code = stream.exitCode() {
+          print("exit ${code}")
+          stream.close()
+          check.stream = None
+          check.ended = true
+        }
+      }
+      Text(if check.ended { "ended" } else { "running" })
+    }
+  })
+}

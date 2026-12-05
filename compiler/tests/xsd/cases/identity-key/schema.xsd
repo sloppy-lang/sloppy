@@ -1,0 +1,21 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="company">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="department" maxOccurs="unbounded">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="code" type="xs:int" minOccurs="0"/>
+              <xs:element name="name" type="xs:string"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+    <!-- Every department has a code, and no two have the same: compared as numbers, so 7 and 07 are the same code. -->
+    <xs:key name="department-code">
+      <xs:selector xpath="department"/>
+      <xs:field xpath="code"/>
+    </xs:key>
+  </xs:element>
+</xs:schema>

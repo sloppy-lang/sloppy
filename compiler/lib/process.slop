@@ -1,0 +1,241 @@
+// Runs other programs without holding up this one, and sends and handles signals. A task waiting on a child yields, as it would on a socket.
+//
+// ```slop
+// import std/process
+//
+// let branch = try process.text(["git", "branch", "--show-current"])
+// let tests = try process.run(["make", "test"], cwd: "app")
+// if tests.code != 0 { print(tests.stderr) }
+//
+// let code = try process.call(["vim", "notes.txt"]) // on this program's terminal
+// ```
+//
+// A command is a list: the program, then each argument as is. No shell sees it, so arguments need no quoting. The program is found on `PATH`. For a shell,
+// run `["sh", "-c", text]`, and never build that text from user input. A child still running when its last reference is dropped, or when its task is cancelled, is
+// killed. On Linux it also dies when this program does, however that happens.
+import std/collections { Map }
+import std/tasks { Atom }
+import std/io { stdout }
+
+extern "sl_process.h" {
+  type Proc drops sl_process_free
+  fn sl_process_new(): Proc
+  fn sl_process_free(p: Proc)
+  fn sl_process_arg(p: Proc, arg: string)
+  fn sl_process_env(p: Proc, name: string, value: string)
+  fn sl_process_dir(p: Proc, path: string)
+  fn sl_process_start(p: Proc, input: int, output: int, errors: int)
+  fn sl_process_failure(p: Proc): string?
+  fn sl_process_handle(p: Proc): int
+  fn sl_process_drain(handle: int, stream: int, max: int): bool
+  fn sl_process_feed(handle: int, data: string)
+  fn sl_process_drained(p: Proc, stream: int): string
+  fn sl_process_read_line(p: Proc): string?
+  fn sl_process_read(p: Proc): string?
+  fn sl_process_write(p: Proc, data: string): bool
+  fn sl_process_close_input(p: Proc)
+  fn sl_process_wait(p: Proc): int
+  fn sl_process_signal(p: Proc, hard: bool)
+  fn sl_process_lend_terminal(lend: bool)
+}
+
+let THEIRS = 0 // what this program has
+let PIPED = 1
+let NOTHING = 2
+
+// What a finished command did. `code` is its exit code, or 128 + the signal that killed it. Each output is text, with U+FFFD for invalid UTF-8; for
+// binary output, use `start` and `Child.read`.
+pub type Output = { code: int, stdout: string, stderr: string }
+
+fn started(command: List<string>, cwd: string?, env: Map<string, string>?, input: int, output: int, errors: int): Result<Proc, Error> {
+  if command.isEmpty() { return Err(Error("there's no program to run in an empty command")) }
+  if command.any(arg => arg.contains("\0")) { return Err(Error("`${command[0]}` can't be given an argument with a NUL in it")) }
+  let proc = sl_process_new()
+  for arg in command { sl_process_arg(proc, arg) }
+  if let dir = cwd {
+    if dir.contains("\0") { return Err(Error("`${dir}` can't be a directory: it has a NUL in it")) }
+    sl_process_dir(proc, dir)
+  }
+  if let added = env {
+    for entry in added.entries() {
+      if entry.key.isEmpty() || entry.key.contains("=") || entry.key.contains("\0") || entry.value.contains("\0") {
+        return Err(Error("`${entry.key}` can't be set in a program's environment"))
+      }
+      sl_process_env(proc, entry.key, entry.value)
+    }
+  }
+  sl_process_start(proc, input, output, errors)
+  if let why = sl_process_failure(proc) { return Err(Error(why)) }
+  return Ok(proc)
+}
+
+// Runs a command to the end and keeps what it wrote. `input` is its stdin; without it, stdin is empty. `cwd` is the directory it starts in. `env` is added
+// on top of this program's environment. `Err` means the command couldn't start; one that ran and failed is `Ok` with its `code` (use `text` to make that an
+// error). `maxOutput` caps stdout and stderr each, in bytes. A command that writes more is killed and returns an `Err`, so it can't fill this program's memory.
+// To read output as it comes, use `start`.
+pub fn run(command: List<string>, input: string? = None, cwd: string? = None, env: Map<string, string>? = None, maxOutput: int = 67108864): Result<Output, Error> {
+  let proc = try started(command, cwd, env, if input.isSome() { PIPED } else { NOTHING }, PIPED, PIPED)
+  let held = sl_process_handle(proc) // a `Proc` can't be captured by a task, and this can: it's good until the scope ends, and `proc` is still used after that
+  let over: Atom<string?> = Atom.new(None)
+  scope s {
+    s.spawn(() => {
+      if !sl_process_drain(held, 0, maxOutput) { over.set(Some("stdout")) }
+    })
+    s.spawn(() => {
+      if !sl_process_drain(held, 1, maxOutput) { over.set(Some("stderr")) }
+    })
+    if let text = input {
+      s.spawn(() => sl_process_feed(held, text))
+    }
+  }
+  let code = sl_process_wait(proc)
+  if let which = over.get() {
+    return Err(Error("`${command[0]}` wrote more than ${maxOutput} bytes to ${which}, which is `maxOutput`, so it was killed: `process.run(command, maxOutput: ...)` keeps more, and `process.start` reads it as it comes"))
+  }
+  return Ok(Output { code, stdout: sl_process_drained(proc, 0), stderr: sl_process_drained(proc, 1) })
+}
+
+// What a command printed, without trailing white space, as `$(...)` gives it in a shell. A nonzero exit code is an `Err` with what it wrote to stderr.
+// `maxOutput` is as in `run`.
+pub fn text(command: List<string>, input: string? = None, cwd: string? = None, env: Map<string, string>? = None, maxOutput: int = 67108864): Result<string, Error> {
+  let done = try run(command, input: input, cwd: cwd, env: env, maxOutput: maxOutput)
+  if done.code != 0 {
+    let said = done.stderr.trim(ascii: true)
+    return Err(Error("`${command[0]}` exited with ${done.code}${if said.isEmpty() { "" } else { ": ${said}" }}"))
+  }
+  return Ok(done.stdout.trimEnd(ascii: true))
+}
+
+// Runs a command on this program's own terminal (stdin, stdout and stderr), for one meant to be seen or typed at. Returns its exit code. Inside `term.raw`, the
+// terminal is as it was before while the command runs.
+pub fn call(command: List<string>, cwd: string? = None, env: Map<string, string>? = None): Result<int, Error> {
+  stdout.flush() // or what's been printed would come out after what it prints
+  sl_process_lend_terminal(true)
+  defer sl_process_lend_terminal(false)
+  let proc = try started(command, cwd, env, THEIRS, THEIRS, THEIRS)
+  return Ok(sl_process_wait(proc))
+}
+
+// A running program to talk to. It's killed when the last reference to it is dropped. It stays with the task that started it, since a task can't capture one.
+pub opaque type Child = { proc: Proc }
+
+// Starts a command and leaves it running. Its stdin and stdout go to this `Child`; its stderr is this program's.
+pub fn start(command: List<string>, cwd: string? = None, env: Map<string, string>? = None): Result<Child, Error> {
+  return Ok(Child { proc: try started(command, cwd, env, PIPED, PIPED, THEIRS) })
+}
+
+pub fn Child.readLine(self): string? { // the next line of its output without its `\n`, or `None` at the end
+  return sl_process_read_line(self.proc)
+}
+
+pub fn Child.read(self): Bytes? { // what it's written since the last read, waiting until there's something, or `None` at the end
+  let some = sl_process_read(self.proc) else { return None }
+  return Bytes(some)
+}
+
+pub fn Child.write(self, data: string | Bytes): bool { // to its stdin, waiting while the pipe is full; false if it's stopped reading
+  return sl_process_write(self.proc, match data {
+    text: string => text
+    bytes: Bytes => __unchecked(bytes)
+  })
+}
+
+pub fn Child.closeInput(self) { // ends its stdin, which many programs wait for
+  sl_process_close_input(self.proc)
+}
+
+// Waits for it to end and returns its exit code, or `-1` if this task was cancelled while waiting. Read its output first: a child with more output than a
+// pipe holds never ends.
+pub fn Child.wait(self): int {
+  return sl_process_wait(self.proc)
+}
+
+pub fn Child.terminate(self) { // asks it to stop with SIGTERM, so it can tidy up
+  sl_process_signal(self.proc, hard: false)
+}
+
+pub fn Child.kill(self) { // stops it now, with SIGKILL
+  sl_process_signal(self.proc, hard: true)
+}
+
+extern "sl_process.h" {
+  fn sl_process_kill(pid: int, signal: int): int
+  fn sl_process_listen(signal: int): int
+  fn sl_process_signal_wait(slot: int): bool
+  fn sl_process_unlisten(slot: int)
+}
+
+// A signal, for `kill` to send and `onSignal` to handle.
+pub type Signal =
+  | Hup // SIGHUP: the terminal went away, or by custom a daemon should read its settings again
+  | Int // SIGINT: Ctrl+C
+  | Term // SIGTERM: asks a program to stop, so it can tidy up
+  | Kill // SIGKILL: stops it now, and can't be caught
+  | Usr1 // SIGUSR1: means what the program says it means
+  | Usr2 // SIGUSR2: the same
+  | Stop // SIGSTOP: pauses it until `Cont`, and can't be caught
+  | Cont // SIGCONT: lets a paused program go on
+
+// Its number in lib/sl_process.c.
+fn Signal.code(self): int {
+  return match self {
+    .Hup => 0
+    .Int => 1
+    .Term => 2
+    .Kill => 3
+    .Usr1 => 4
+    .Usr2 => 5
+    .Stop => 6
+    .Cont => 7
+  }
+}
+
+// Why `kill` couldn't send a signal.
+pub type KillError =
+  | NoSuchProcess { pid: int } // it has ended, or there never was one
+  | NotPermitted { pid: int } // it's another user's, and this program isn't allowed to signal it
+  | BadPid { pid: int } // 0 or less, which the system takes as a group of processes or all of them
+
+pub fn KillError.toString(self): string { // what went wrong, in words
+  return match self {
+    .NoSuchProcess { pid } => "there's no process ${pid}"
+    .NotPermitted { pid } => "this program isn't allowed to signal process ${pid}"
+    .BadPid { pid } => "${pid} isn't a process id: `kill` signals one process, whose id is above 0"
+  }
+}
+
+// Sends `signal` to the process with that id, as the `kill` command does. It's for one this program didn't start, such as a pid from a pid file: a `Child` has
+// `terminate` and `kill`. A signal is only sent, so `Ok` doesn't mean the process has acted on it.
+//
+//   let pid = (try fs.readText("/run/app.pid")).trim().toInt() ?? 0
+//   if let Err(e) = process.kill(pid, .Hup) { print("not reloaded: ${e}") }
+pub fn kill(pid: int, signal: Signal): Result<void, KillError> {
+  if pid <= 0 { return Err(KillError.BadPid { pid }) }
+  let code = sl_process_kill(pid, signal.code())
+  if code == 0 { return Ok() }
+  return Err(if code == ESRCH { KillError.NoSuchProcess { pid } } else { KillError.NotPermitted { pid } })
+}
+
+let ESRCH = 3 // the same on Linux and macOS
+
+// Runs `handler` each time this program gets `signal`, which is `.Hup`, `.Usr1` or `.Usr2`. It runs as ordinary code on a task of its own, never inside the
+// signal handler, so it can log, read files or send on a channel:
+//
+//   process.onSignal(.Hup, () => reload(settings))
+//
+// - Signals that come while it runs make it run once more after, not once each.
+// - A handler passed twice, or two for one signal, all run, each on its own task.
+// - Its task ends with the program, or with the `test` that started it. With no handler left, a signal does what it would without one.
+//
+// SIGTERM and SIGINT are `program`'s, which `program.waitForStop()` handles. SIGKILL and SIGSTOP can't be caught. Inside `term.raw`, the terminal is put back while
+// a SIGHUP is passed on here.
+pub fn onSignal(signal: Signal, handler: fn()) {
+  if signal is .Term || signal is .Int { panic("`onSignal` can't take SIGTERM or SIGINT: they're `program`'s, which `program.waitForStop()` hears") }
+  if signal is .Kill || signal is .Stop || signal is .Cont { panic("`onSignal` takes `.Hup`, `.Usr1` and `.Usr2`: SIGKILL and SIGSTOP can't be caught, and SIGCONT needs no handler") }
+  let slot = sl_process_listen(signal.code())
+  if slot < 0 { panic("`onSignal` has 64 handlers already, which is as many as it keeps") }
+  __background(() => {
+    defer sl_process_unlisten(slot)
+    while sl_process_signal_wait(slot) { handler() }
+  })
+}

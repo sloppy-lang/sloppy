@@ -1,0 +1,20 @@
+// What eases, frame by frame: a value, and the wheel's notches. It's exact on a replay's clock with a `motion` line, and all there at once without one.
+import std/gooey.*
+
+mutable type Moved = { var on: bool, var scrolled: float, var sideways: float }
+
+fn main() {
+  let moved = Moved { on: false, scrolled: 0.0, sideways: 0.0 }
+  print("${Color(0x000000FF).mix(Color(0xFF0080FF), 0.5)} ${Color(0x000000FF).mix(Color(0xFF0080FF), 0.0)} ${Color(0x000000FF).mix(Color(0xFF0080FF), 1.0)}")
+  runSurfaces(() => {
+    Window("ease", width: 200, height: 100) {
+      for press in keyPresses() {
+        if press.key == .A { moved.on = !moved.on }
+      }
+      moved.scrolled += smoothWheel()
+      moved.sideways += smoothWheelX()
+      print("${int(ease("thing", moved.on) * 10000.0)} ${int(moved.scrolled * 1000.0)} ${int(moved.sideways * 1000.0)} ${wheel()}")
+      Box(background: Color(0x303030FF)) {}
+    }
+  })
+}

@@ -1,0 +1,4 @@
+<!-- wrong: basic-latin: an e with an acute accent, which is in the Latin-1 Supplement block -->
+<root>
+  <basic-latin>caf&#xE9;</basic-latin>
+</root>

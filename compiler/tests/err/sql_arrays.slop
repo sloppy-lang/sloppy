@@ -1,0 +1,52 @@
+import std/sql { Db, DbError }
+
+// A PostgreSQL array's elements can be NULL unless something says they can't, so a `text[]` is a `List<string?>`. What's said where a program
+// wanted a `List<string>`, what's said of a `column` line that would say so but doesn't fit, and where a list of optionals can't go in: anywhere
+// but a column that can hold a NULL element, as a value that can be NULL only goes into a column that can be.
+schema {
+  create table posts (id bigint primary key, title text not null, tags text[] not null, nums int[] not null, labels text[] not null);
+}
+
+column posts.nums: List<string> // error: `posts.nums` holds `integer`, so a list of them is a `List<i32>`
+column posts.title: List<string> // error: `posts.title` isn't an array, so it isn't read as a list
+column posts.labels: List<string>
+
+type Post = { id: int, tags: List<string> }
+type Labelled = { id: int, labels: List<string> }
+
+fn strict(db: Db): Result<List<Post>, DbError> {
+  return db.sql<Post> { select id, tags from posts } // error `tags`: an element of the column `tags` can be NULL, but `Post.tags` is `List<string>`
+}
+
+fn helped(db: Db): Result<List<Post>, DbError> {
+  return db.sql<Post> { select id, tags from posts where id > 0 } // error `tags`: `array_remove(tags, NULL)` in the query, or say none ever is with `column posts.tags: List<string>`
+}
+
+fn copied(db: Db): Result<Post?, DbError> {
+  let row = (try db.sql { select id, tags from posts where id = 1 }) else { return Ok(None) }
+  return Ok(Some(Post { id: row.id, tags: row.tags })) // error `row.tags`: the field `tags`: expected `List<string>`, but this is `List<string?>`
+}
+
+fn json(db: Db): Result<List<Carded>, DbError> {
+  return db.sql<Carded> { select id, json_build_object('tags', tags) as card from posts } // error `card`: an item of `card.tags` can be NULL, but where it's going is `List<string>`
+}
+
+type Card = { tags: List<string> }
+type Carded = { id: int, card: Card }
+
+// What a `column` line, a `check` or the query says needs nothing more.
+fn stated(db: Db): Result<List<Labelled>, DbError> {
+  return db.sql<Labelled> { select id, labels from posts }
+}
+
+fn removed(db: Db): Result<List<Post>, DbError> {
+  return db.sql<Post> { select id, array_remove(tags, NULL) as tags from posts }
+}
+
+fn written(db: Db, tags: List<string?>, ids: List<int?>, numbers: List<int?>): Result<int, DbError> {
+  let _ = try db.sql { update posts set tags = ${tags} where id = 1 }
+  let _ = try db.sql { select id from posts where id in (${ids}) } // error `ids`: A `None` here would match nothing, as `x in (1, NULL)` never matches the NULL
+  let _ = try db.sql { select id from posts where id = any(${ids}) } // error `ids`: this query parameter: expected `List<int>`, but this is `List<int?>`
+  let _ = try db.sql { update posts set labels = ${tags} where id = 1 } // error `tags`: A `None` is written as NULL only to an array column that can hold one
+  return db.sql { update posts set tags = ${numbers} where id = 1 } // error `numbers`: this query parameter: expected `List<string>`, but this is `List<int?>`
+}

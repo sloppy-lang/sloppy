@@ -1,0 +1,18 @@
+import std/collections { Map }
+
+// A map's entries come apart into a key and a value, and nothing else.
+fn f(m: Map<string, int>) {
+  for (a, b, c) in m.entries() { print("${a} ${b} ${c}") } // error: this pattern takes a tuple apart, but the value is `MapEntry<string, int>`
+  for (k, v) in m.entries() { print("${k + 1} ${v}") } // error: `+`
+}
+
+type Pair = { key: string, value: int }
+
+fn g(pairs: List<Pair>) {
+  for (k, v) in pairs { print("${k} ${v}") } // error: this pattern takes a tuple apart, but the value is `Pair`
+}
+
+fn main() {
+  f(Map.empty())
+  g([])
+}

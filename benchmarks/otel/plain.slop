@@ -1,0 +1,6 @@
+// `/plaintext` with no `import std/otel`, to compare with server.slop.
+import std/http
+
+fn main(): Result<void> {
+  return http.app().get("/plaintext", req => "Hello, World!").listen("127.0.0.1", 8091)
+}

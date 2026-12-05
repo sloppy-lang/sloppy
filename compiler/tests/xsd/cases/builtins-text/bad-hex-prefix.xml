@@ -1,0 +1,4 @@
+<!-- wrong: hex: a 0x prefix -->
+<root xmlns:p="urn:example:p">
+  <hex>0x0A</hex>
+</root>

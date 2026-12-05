@@ -1,0 +1,4 @@
+<!-- wrong: time: a one-digit hour -->
+<root>
+  <time>9:30:00</time>
+</root>

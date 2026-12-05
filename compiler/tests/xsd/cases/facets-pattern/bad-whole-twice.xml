@@ -1,0 +1,4 @@
+<!-- wrong: whole: abc twice -->
+<root>
+  <whole>abcabc</whole>
+</root>

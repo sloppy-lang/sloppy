@@ -1,0 +1,27 @@
+# Nothing moves until `motion` says so, and that's on the replay's clock.
+wait 1
+key A
+wait 1
+key A
+wait 1
+wheel 1
+wait 1
+motion
+wait 1
+key A
+wait 10
+# Flipping midway goes back from where it's got to.
+key A
+wait 3
+key A
+wait 10
+wheel 2
+wait 10
+wheelx -1
+wait 10
+# What isn't a whole notch is already smooth, and more notches add to what's left.
+wheel 0.5
+wait 1
+wheel 1
+wheel -1
+wait 10

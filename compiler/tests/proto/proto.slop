@@ -1,0 +1,387 @@
+// `import std/proto`, run by tests/proto/test.sh from compiler/: every construct, the well-known types, a file like a real API's, and what's refused, with where.
+import std/proto
+import std/collections { MutMap }
+import std/fs
+
+fn cases(path: string): Result<string> { return fs.readText("tests/proto/cases/${path}") }
+
+// A reader of the files given, as path and text, and of nothing else.
+fn only(files: List<(string, string)>): fn(string): Result<string> {
+  let known = MutMap.empty<string, string>()
+  for (path, text) in files { known.put(path, text) }
+  let frozen = known.freeze()
+  return path => if let text = frozen.get(path) { Ok(text) } else { Err(Error("no such file")) }
+}
+
+// What `load` says of `main.proto` holding `text`, beside `files`: "ok", or each problem on a line.
+fn said(text: string, files: List<(string, string)> = []): string {
+  return match proto.load("main.proto", only(files.add(("main.proto", text)))) {
+    Ok(_) => "ok"
+    Err(problems) => problems.toString()
+  }
+}
+
+fn p3(body: string): string { return said("syntax = \"proto3\";\n${body}") }
+
+fn field(m: proto.Message, name: string): proto.Field { return m.fields.find(f => f.name == name).expect("there's a field `${name}`") }
+
+test "every construct" {
+  let schema = try proto.load("everything.proto", cases)
+  let file = schema.file
+  assert file.name == "everything.proto"
+  assert file.syntax == "proto3"
+  assert file.package == "shop.v1"
+  assert schema.files.map(f => f.name) == ["google/protobuf/timestamp.proto", "google/protobuf/duration.proto", "shop/money.proto", "shop/internal.proto", "shop/common.proto", "shop/legacy.proto", "google/protobuf/descriptor.proto", "everything.proto"]
+  assert file.imports.map(i => (i.path, i.kind)) == [("google/protobuf/timestamp.proto", proto.ImportKind.Plain), ("google/protobuf/duration.proto", .Plain), ("shop/common.proto", .Public), ("shop/legacy.proto", .Weak), ("google/protobuf/descriptor.proto", .Plain)]
+  assert file.imports[2].at == proto.Position { line: 9, column: 1 }
+  assert file.options.map(o => o.name) == ["java_package", "java_multiple_files", "optimize_for", "(shop.v1.file_note)"]
+  assert file.options[0].value == .Text("com.example.shop.v1")
+  assert file.options[1].value == .Name("true")
+  assert file.options[2].value == .Name("SPEED")
+
+  let order = schema.messages.get("shop.v1.Order").expect("there's an order")
+  assert order.comment == "An order, as a customer placed it.\nTwo lines of comment."
+  assert order.at == proto.Position { line: 29, column: 1 }
+  assert order.options == [proto.Setting { name: "deprecated", value: .Name("false"), at: proto.Position { line: 30, column: 10 } }]
+  assert field(order, "id").comment == "The order's own id.\nA block comment."
+  assert field(order, "id").kind == .Scalar(.Int64)
+  let customer = field(order, "customer_id")
+  assert customer.jsonName == "customer"
+  assert customer.options.map(o => o.name) == ["json_name", "deprecated", "(visible)"]
+  assert field(order, "lines").label == .Repeated
+  assert field(order, "lines").kind == .Message(proto.Ref { written: "Line", full: "shop.v1.Order.Line" })
+  let note = field(order, "note")
+  assert note.label == .Optional
+  assert note.comment == ""
+  assert field(order, "totals").kind == .Map { key: .String, value: .Message(proto.Ref { written: "Money", full: "shop.v1.Money" }) }
+  assert field(order, "placed_at").kind == .Message(proto.Ref { written: "google.protobuf.Timestamp", full: "google.protobuf.Timestamp" })
+  assert field(order, "placed_at").jsonName == "placedAt"
+  assert field(order, "hold").kind == .Message(proto.Ref { written: ".google.protobuf.Duration", full: "google.protobuf.Duration" })
+  assert field(order, "status").kind == .Enum(proto.Ref { written: "Status", full: "shop.v1.Status" })
+  assert field(order, "ship_to").kind == .Message(proto.Ref { written: "shop.v1.Address", full: "shop.v1.Address" })
+  assert field(order, "first_kind").kind == .Enum(proto.Ref { written: "Order.Line.Kind", full: "shop.v1.Order.Line.Kind" })
+  assert field(order, "blob").number == 11
+  assert field(order, "d").number == 12
+  let scalars = order.fields.filter(f => f.number >= 11 && f.number <= 24).map(f => f.kind)
+  assert scalars == [.Scalar(.Bytes), .Scalar(.Double), .Scalar(.Float), .Scalar(.Sint32), .Scalar(.Sint64), .Scalar(.Fixed32), .Scalar(.Fixed64), .Scalar(.Sfixed32), .Scalar(.Sfixed64), .Scalar(.Uint32), .Scalar(.Uint64), .Scalar(.Bool), .Scalar(.Int32)]
+  assert field(order, "kinds").kind == .Map { key: .Int64, value: .Enum(proto.Ref { written: "Line.Kind", full: "shop.v1.Order.Line.Kind" }) }
+  assert field(order, "flags").kind == .Map { key: .Bool, value: .Scalar(.Bytes) }
+
+  assert order.oneofs.length == 1
+  let payment = order.oneofs[0]
+  assert payment.name == "payment"
+  assert payment.comment == "Exactly one way to pay."
+  assert payment.options.map(o => (o.name, o.value)) == [("(shop.v1.oneof_note)", proto.Value.Number("3"))]
+  assert payment.fields.map(f => f.name) == ["card", "voucher"]
+  assert payment.fields[0].comment == "By card."
+  assert payment.fields[0].kind == .Message(proto.Ref { written: "Card", full: "shop.v1.Order.Card" })
+  assert field(order, "voucher").oneof == Some("payment")
+  assert field(order, "id").oneof == None
+
+  assert order.reserved.ranges.map(r => (r.from, r.to)) == [(40, 40), (45, 47), (100, 536870911)]
+  assert order.reserved.names == ["old_total", "legacy"]
+  assert order.messages.map(m => m.fullName) == ["shop.v1.Order.Line", "shop.v1.Order.Card"]
+  assert order.messages[0].comment == "One line of an order."
+  let kind = schema.enums.get("shop.v1.Order.Line.Kind").expect("there's a kind")
+  assert kind.values.map(v => (v.name, v.number)) == [("KIND_UNSPECIFIED", 0), ("KIND_GOODS", 1), ("KIND_SERVICE", 2)]
+  assert kind.values[2].options.map(o => o.name) == ["(shop.v1.value_note)"]
+  assert schema.messages.has("shop.v1.Order.Card.Empty")
+
+  let status = schema.enums.get("shop.v1.Status").expect("there's a status")
+  assert status.allowAlias
+  assert status.comment == "Where an order is."
+  assert status.values.map(v => v.number) == [0, 1, 1, 2, -1]
+  assert status.reserved.ranges.map(r => (r.from, r.to)) == [(5, 5), (9, 11), (100, 2147483647)]
+  assert status.reserved.names == ["STATUS_LOST"]
+
+  let orders = schema.services.get("shop.v1.Orders").expect("there's a service")
+  assert orders.comment == "Orders, read and changed."
+  assert orders.options.length == 1
+  assert orders.rpcs.map(r => (r.name, r.input.full, r.output.full, r.clientStreams, r.serverStreams)) == [
+    ("GetOrder", "shop.v1.GetOrderRequest", "shop.v1.Order", false, false),
+    ("ListOrders", "shop.v1.ListOrdersRequest", "shop.v1.Order", false, true),
+    ("Upload", "shop.v1.Line", "shop.v1.ListOrdersResponse", true, false),
+    ("Chat", "shop.v1.Order", "shop.v1.Order.Line", true, true),
+  ]
+  assert orders.rpcs[0].comment == "One order."
+  let list = orders.rpcs[1]
+  assert list.options.map(o => o.name) == ["idempotency_level", "(shop.v1.http)"]
+  assert list.options[1].value == .Aggregate("get: \"/v1/orders\" additional_bindings { post: \"/v1/orders:list\" body: \"*\" }")
+
+  assert file.extends.length == 6
+  assert file.extends[0].extendee == proto.Ref { written: "google.protobuf.FieldOptions", full: "google.protobuf.FieldOptions" }
+  assert file.extends[0].fields[0].comment == "Whether a field is shown to customers."
+  assert file.extends[0].fields[0].number == 50001
+
+  let strings = schema.messages.get("shop.v1.Strings").expect("there's strings")
+  assert strings.options.map(o => o.value) == [
+    .Text("tab\there, A, A, é, 😀, 'single' \"double\" and more"),
+    .Number("-12"),
+    .Number("1.5e3"),
+    .Number("-inf"),
+    .Number(".5"),
+  ]
+}
+
+test "parse alone leaves names as written" {
+  let file = try proto.parse(try cases("everything.proto"), name: "everything.proto")
+  let order = file.messages[0]
+  assert order.fullName == "shop.v1.Order"
+  assert field(order, "lines").kind == .Named(proto.Ref { written: "Line", full: "" })
+  assert order.messages[0].fullName == "shop.v1.Order.Line"
+  assert file.enums[0].fullName == "shop.v1.Status"
+  assert file.services[0].rpcs[0].input == proto.Ref { written: "GetOrderRequest", full: "" }
+  // It reads nothing, so an import of a file that isn't there is fine.
+  assert proto.parse("syntax = \"proto3\"; import \"nowhere.proto\";").isOk()
+}
+
+test "the well-known types need no file" {
+  let main = """
+    syntax = "proto3";
+    import "google/protobuf/any.proto";
+    import "google/protobuf/duration.proto";
+    import "google/protobuf/empty.proto";
+    import "google/protobuf/field_mask.proto";
+    import "google/protobuf/struct.proto";
+    import "google/protobuf/timestamp.proto";
+    import "google/protobuf/wrappers.proto";
+    message All {
+      google.protobuf.Any any = 1;
+      google.protobuf.Duration duration = 2;
+      google.protobuf.Empty empty = 3;
+      google.protobuf.FieldMask mask = 4;
+      google.protobuf.Struct struct = 5;
+      google.protobuf.Value value = 6;
+      google.protobuf.ListValue list = 7;
+      google.protobuf.NullValue null = 8;
+      google.protobuf.Timestamp timestamp = 9;
+      google.protobuf.Int64Value wrapped = 10;
+    }
+    """
+  let schema = try proto.load("main.proto", only([("main.proto", main)]))
+  let all = schema.messages.get("All").expect("All is there")
+  assert all.fields.map(f => f.kind is .Enum) == [false, false, false, false, false, false, false, true, false, false]
+  let timestamp = schema.messages.get("google.protobuf.Timestamp").expect("Timestamp is there")
+  assert timestamp.fields.map(f => (f.name, f.number, f.kind)) == [("seconds", 1, proto.FieldType.Scalar(.Int64)), ("nanos", 2, .Scalar(.Int32))]
+  assert timestamp.comment.startsWith("A Timestamp represents a point in time")
+  assert field(timestamp, "seconds").comment.startsWith("Represents seconds of UTC time since Unix epoch")
+  let value = schema.messages.get("google.protobuf.Value").expect("Value is there")
+  assert value.oneofs.map(o => o.name) == ["kind"]
+  assert value.oneofs[0].fields.map(f => f.name) == ["null_value", "number_value", "string_value", "bool_value", "struct_value", "list_value"]
+  assert field(schema.messages.get("google.protobuf.Struct").expect("Struct"), "fields").kind == .Map { key: .String, value: .Message(proto.Ref { written: "Value", full: "google.protobuf.Value" }) }
+  let wrappers = ["Double", "Float", "Int64", "UInt64", "Int32", "UInt32", "Bool", "String", "Bytes"]
+  for name in wrappers { assert schema.messages.has("google.protobuf.${name}Value") }
+  assert schema.messages.get("google.protobuf.Any").expect("Any").fields.map(f => f.name) == ["type_url", "value"]
+  assert field(schema.messages.get("google.protobuf.FieldMask").expect("FieldMask"), "paths").label == .Repeated
+  assert schema.messages.get("google.protobuf.Empty").expect("Empty").fields.isEmpty()
+  // Each one is a file of its own, which nothing reads.
+  for name in ["any", "duration", "empty", "field_mask", "struct", "timestamp", "wrappers"] {
+    assert proto.load("google/protobuf/${name}.proto", only([])).isOk()
+  }
+}
+
+test "a file like a real API's" {
+  let schema = try proto.load("realworld/library.proto", cases)
+  assert schema.services.length == 2
+  assert schema.messages.length > 40
+  for s in schema.services.values() {
+    for r in s.rpcs { assert !r.input.full.isEmpty() && !r.output.full.isEmpty() && !r.comment.isEmpty() }
+  }
+  // Every named type there is resolved.
+  for m in schema.messages.values() {
+    for f in m.fields { assert !(f.kind is .Named) }
+  }
+}
+
+test "a big file" {
+  let lines = MutList.empty<string>()
+  lines.push("syntax = \"proto3\";\npackage big;\nimport \"google/protobuf/timestamp.proto\";")
+  for i in 0..3000 {
+    lines.push("// Message ${i}.\nmessage M${i} {\n  int64 id = 1;\n  repeated M${(i + 1) % 3000} next = 2;\n  map<string, E${i % 10}> tags = 3;\n  google.protobuf.Timestamp at = 4;\n  oneof pick { string a = 5; Inner b = 6; }\n  message Inner { E${i % 10} e = 1; }\n}")
+  }
+  for i in 0..10 { lines.push("enum E${i} { E${i}_ZERO = 0; E${i}_ONE = 1; }") }
+  lines.push("service Big {")
+  for i in 0..500 { lines.push("  rpc Call${i}(M${i}) returns (stream M${i}.Inner);") }
+  lines.push("}")
+  let schema = try proto.load("big.proto", only([("big.proto", lines.join("\n"))]))
+  assert schema.messages.length == 6000 + 1 // and Timestamp
+  assert schema.messages.get("big.M2999").expect("the last").fields[1].kind == .Message(proto.Ref { written: "M0", full: "big.M0" })
+  assert schema.services.get("big.Big").expect("the service").rpcs.length == 500
+}
+
+test "names resolve from the inside out" {
+  let main = """
+    syntax = "proto3";
+    package a.b;
+    message Outer {
+      message Inner { int32 x = 1; }
+      Inner one = 1;
+      Outer.Inner two = 2;
+      b.Outer.Inner three = 3;
+      a.b.Outer four = 4;
+      .a.b.Outer.Inner five = 5;
+      Top six = 6;
+      message Top {}
+      Other seven = 7;
+    }
+    message Top {}
+    message Other { Inner inner = 1; message Inner {} }
+    """
+  let schema = try proto.load("main.proto", only([("main.proto", main)]))
+  let outer = schema.messages.get("a.b.Outer").expect("Outer")
+  assert outer.fields.map(f => match f.kind {
+    .Message(ref) => ref.full
+    _ => "?"
+  }) == ["a.b.Outer.Inner", "a.b.Outer.Inner", "a.b.Outer.Inner", "a.b.Outer", "a.b.Outer.Inner", "a.b.Outer.Top", "a.b.Other"]
+  assert field(schema.messages.get("a.b.Other").expect("Other"), "inner").kind == .Message(proto.Ref { written: "Inner", full: "a.b.Other.Inner" })
+  // `b` is the package's last part, found from inside it.
+  assert p3("package x.b; message M { b.Thing t = 1; } message Thing {}") == "ok"
+  // Once `b` is found, the rest has to be in it: protoc doesn't look further out, where `a.b.Thing` is.
+  assert p3("package a.b; message M { message b {} b.Thing t = 1; } message Thing {}") == "main.proto:2:39: there's no message or enum `a.b.M.b.Thing`"
+}
+
+test "what's wrong, and where" {
+  let none = "main.proto:1:1: a file that doesn't start with `syntax = \"proto3\";` is proto2, which isn't read yet"
+  assert said("") == none
+  assert said("message A {}") == none
+  assert said("// only a comment\n") == none.replace("1:1", "2:1")
+  assert said("syntax = \"proto2\";") == "main.proto:1:10: proto2 isn't read yet, only proto3"
+  assert said("edition = \"2023\";") == "main.proto:1:1: editions aren't read yet, only proto3"
+  assert said("syntax = \"proto4\";") == "main.proto:1:10: `proto4` isn't a syntax: this reads `proto3`"
+  assert said("syntax = proto3;") == "main.proto:1:10: `\"proto3\"` goes here, in quotes, and this is `proto3`"
+  assert p3("syntax = \"proto3\";") == "main.proto:2:1: `syntax` comes first, once"
+  assert p3("package a; package b;") == "main.proto:2:12: a file has one `package`"
+  assert p3("message A { int32 a = 1 }") == "main.proto:2:25: `;` goes after a field, and this is `}`"
+  assert p3("message A { int32 a = 1;") == "main.proto:2:1: this message has no `}`"
+  assert p3("message A { int32 a = b; }") == "main.proto:2:23: a field's number goes here, and this is `b`"
+  assert p3("message A {\n  int32 a = 0;\n}") == "main.proto:3:3: `a` is 0, and a field's number goes from 1 to 536870911"
+  assert p3("message A { int32 a = 536870912; }") == "main.proto:2:13: `a` is 536870912, and a field's number goes from 1 to 536870911"
+  assert p3("message A { int32 a = 0x20000000; }") == "main.proto:2:13: `a` is 536870912, and a field's number goes from 1 to 536870911"
+  assert p3("message A { int32 a = -1; }") == "main.proto:2:13: `a` is -1, and a field's number goes from 1 to 536870911"
+  assert p3("message A { int32 a = 99999999999999999999; }") == "main.proto:2:13: `a` is 2147483648, and a field's number goes from 1 to 536870911"
+  assert p3("message A { int32 a = 19000; int32 b = 19999; int32 c = 20000; }") == "main.proto:2:13: `a` is 19000, and 19000 to 19999 are kept for protobuf itself\nmain.proto:2:30: `b` is 19999, and 19000 to 19999 are kept for protobuf itself"
+  assert p3("message A { int32 a = 1; string b = 1; }") == "main.proto:2:26: `b` is 1, as `a` is"
+  assert p3("message A { oneof o { int32 a = 1; } int32 b = 1; }") == "main.proto:2:38: `b` is 1, as `a` is"
+  assert p3("message A { reserved 2 to 4; int32 a = 3; }") == "main.proto:2:30: `a` is 3, which line 2 reserves"
+  assert p3("message A { reserved \"a\"; int32 a = 3; }") == "main.proto:2:27: `a` is a reserved name"
+  assert p3("message A { reserved 2 to 4, 4 to 6; }") == "main.proto:2:30: this range overlaps the one at line 2"
+  assert p3("message A { reserved 5 to 2; }") == "main.proto:2:22: this range goes from 5 down to 2, and a range goes up"
+  assert p3("message A { reserved 0; }") == "main.proto:2:22: a reserved field number goes from 1 to 536870911"
+  assert p3("message A { reserved a; }") == "main.proto:2:22: a reserved name goes in quotes in proto3"
+  assert p3("message A { reserved \"1a\"; }") == "main.proto:2:22: `1a` isn't a name"
+  assert p3("message A { int32 foo_bar = 1; int32 fooBar = 2; }") == "main.proto:2:32: `fooBar` and `foo_bar` are both `fooBar` in JSON"
+  assert p3("message A { int32 a = 1 [json_name = \"x\"]; int32 x = 2; }") == "main.proto:2:44: `x` and `a` are both `x` in JSON"
+  assert p3("message A { int32 a = 1 [default = 2]; }") == "main.proto:2:26: proto3 has no default values: an unset field reads as zero"
+  assert p3("message A { required int32 a = 1; }") == "main.proto:2:13: `required` is proto2's: proto3 has `optional`, or no label"
+  assert p3("message A { optional group G = 1 {} }") == "main.proto:2:22: groups are proto2's"
+  assert p3("message A { extensions 100 to 200; }") == "main.proto:2:13: extension ranges are proto2's"
+  assert p3("message A { map<float, string> m = 1; }") == "main.proto:2:17: a map's key is an integer type, `bool` or `string`, and not `float`"
+  assert p3("message A { map<A, string> m = 1; }") == "main.proto:2:17: a map's key is an integer type, `bool` or `string`, and not `A`"
+  assert p3("message A { map<string, map<string, string>> m = 1; }") == "main.proto:2:25: a map's value can't be a map"
+  assert p3("message A { repeated map<string, string> m = 1; }") == "main.proto:2:13: a map field has no label"
+  assert p3("message A { oneof o { map<string, string> m = 1; } }") == "main.proto:2:23: a map can't be in a `oneof`"
+  assert p3("message A { oneof o { optional int32 a = 1; } }") == "main.proto:2:23: a field in a `oneof` has no label"
+  assert p3("message A { oneof o { } }") == "main.proto:2:13: a `oneof` needs at least one field"
+  assert p3("message A { B b = 1; }") == "main.proto:2:13: there's no message or enum `B` here"
+  assert p3("message A { B b = 1; C c = 2; }") == "main.proto:2:13: there's no message or enum `B` here\nmain.proto:2:22: there's no message or enum `C` here"
+  assert p3("message A { .A.B b = 1; }") == "main.proto:2:13: there's no message or enum `A.B`"
+  assert p3("message A { int32 b = 1; A.b c = 2; }") == "main.proto:2:26: `A.b` is a field, not a message or an enum"
+  assert p3("service S { rpc R(A) returns (A); } message A { S s = 1; }") == "main.proto:2:49: `S` is a service, not a message or an enum"
+  assert p3("message A {} message A {}") == "main.proto:2:14: `A` is already a message at main.proto:2:1"
+  assert p3("message A { int32 B = 1; message B {} }") == "main.proto:2:26: `A.B` is already a field at main.proto:2:13"
+  assert p3("package a; message a {}") == "ok" // that's `a.a`
+  assert said("syntax = \"proto3\";\nimport \"c.proto\";\npackage a.b;", files: [("c.proto", "syntax = \"proto3\";\nmessage a {}")]) == "c.proto:2:1: `a` is already a package"
+  assert p3("enum E { A = 1; }") == "main.proto:2:10: `A` is 1, and a proto3 enum's first value is 0, as that's what an unset field reads as"
+  assert p3("enum E { }") == "main.proto:2:1: `E` needs at least one value"
+  assert p3("enum E { A = 0; B = 0; }") == "main.proto:2:17: `B` is 0, as `A` is, which needs `option allow_alias = true;`"
+  assert p3("enum E { option allow_alias = true; A = 0; B = 1; }") == "main.proto:2:1: `E` allows aliases and no two of its values share a number"
+  assert p3("enum E { A = 0; B = 2147483648; }") == "main.proto:2:17: `B` is 2147483648, which is past what an enum value can be, a 32-bit number"
+  assert p3("enum E { A = 0; B = 3; reserved 3; }") == "main.proto:2:17: `B` is 3, which line 2 reserves"
+  assert p3("enum E { A = 0; } enum F { A = 0; }") == "main.proto:2:28: `A` is already an enum value at main.proto:2:10: an enum's values are in the scope that holds the enum, as in C++, so two enums there can't share a value's name"
+  assert p3("enum E { A = 0; } service S { rpc R(E) returns (E); }") == "main.proto:2:31: an rpc takes and gives messages, and `E` is an enum\nmain.proto:2:31: an rpc takes and gives messages, and `E` is an enum"
+  // An rpc's types are looked for as protoc looks for them, from the rpc itself and taking the first name found, so one named as its message
+  // is the rpc. A field's type passes over what isn't a type.
+  assert p3("message Kept {} service S { rpc Kept(Kept) returns (Kept); }") == "main.proto:2:29: `Kept` is an rpc, not a message or an enum\nmain.proto:2:29: `Kept` is an rpc, not a message or an enum"
+  assert p3("message Kept {} service S { rpc Keep(Kept) returns (Kept); }") == "ok"
+  assert p3("message A { int32 B = 1; message C { B b = 1; } } message B {}") == "ok"
+  assert p3("service S { rpc R(A) returns (A); rpc R(A) returns (A); } message A {}") == "main.proto:2:35: `S.R` is already an rpc at main.proto:2:13"
+  assert p3("service S { int32 a = 1; }") == "main.proto:2:13: a service has `rpc` and `option` in it, and this is `int32`"
+  assert p3("message A {} extend A { int32 b = 1; }") == "main.proto:2:14: proto3 only extends `descriptor.proto`'s option messages, for a custom option, and `A` isn't one"
+  assert p3("message A { string s = 1 [(x = 1]; }") == "main.proto:2:30: `)` goes after a custom option's name, and this is `=`"
+  assert p3("option x = ;") == "main.proto:2:12: an option's value is a number, a string, a name or `{ ... }`, and this is `;`"
+  assert p3("option x = { a: 1;") == "main.proto:2:12: this `{` has no `}`"
+  assert p3("option x = -y;") == "main.proto:2:13: a number goes after `-`, and this is `y`"
+  assert p3("frobnicate;") == "main.proto:2:1: a file has `import`, `package`, `option`, `message`, `enum`, `service` and `extend` in it, and not `frobnicate`"
+  assert p3("message A { int32 a = 1; } }") == "main.proto:2:28: a file has `import`, `package`, `option`, `message`, `enum`, `service` and `extend` in it, and this is `}`"
+}
+
+test "what's wrong with the text itself" {
+  assert p3("option x = \"no end;") == "main.proto:2:12: this string has no closing quote on its line"
+  assert p3("option x = \"a\nb\";") == "main.proto:2:12: this string has no closing quote on its line"
+  assert p3("option x = \"\\q\";") == "main.proto:2:13: `\\q` isn't an escape that protobuf has"
+  assert p3("option x = \"\\x\";") == "main.proto:2:13: `\\x` needs a hex digit after it"
+  assert p3("option x = \"\\u12\";") == "main.proto:2:13: `\\u` needs 4 hex digits after it"
+  assert p3("option x = \"\\U00110000\";") == "main.proto:2:13: `\\U00110000` isn't a character"
+  assert p3("option x = \"\\777\";") == "main.proto:2:13: `\\777` is more than a byte"
+  assert p3("option x = \"\\xff\";") == "ok"
+  assert p3("message A { int32 a = 12ab; }") == "main.proto:2:23: `12ab` isn't a number"
+  assert p3("message A { int32 a = 08; }") == "main.proto:2:23: `08` isn't a number"
+  assert p3("message A { int32 a = 0x; }") == "main.proto:2:23: `0x` isn't a number"
+  assert p3("option x = 1e;") == "main.proto:2:12: `1e` isn't a number"
+  assert p3("option x = 1.5e-3;") == "ok"
+  assert p3("message A {\n  int32 a = 1; /* never\n  ends") == "main.proto:3:16: this comment has no `*/`"
+  assert p3("message A { int32 é = 1; }") == "main.proto:2:19: `é` can't be here"
+  assert p3("message A { int32 a = 1 @; }") == "main.proto:2:25: `@` can't be here"
+  assert p3("message A {\u{1} }") == "main.proto:2:12: a control character can't be here"
+  // A byte order mark isn't a proto3 thing either.
+  assert said("\u{FEFF}syntax = \"proto3\";") == "main.proto:1:1: `\u{FEFF}` can't be here"
+  let deep = "${"message A { ".repeat(70)}${"}".repeat(70)}"
+  assert p3(deep) == "main.proto:2:769: messages are nested more than 64 deep"
+}
+
+test "imports" {
+  let a = "syntax = \"proto3\";\nimport \"b.proto\";\nmessage A { B b = 1; C c = 2; }"
+  let b = "syntax = \"proto3\";\nimport \"c.proto\";\nmessage B {}"
+  let c = "syntax = \"proto3\";\nmessage C {}"
+  assert said(a, files: [("b.proto", b), ("c.proto", c)]) == "main.proto:3:22: `C` is in `c.proto`, which this file doesn't import"
+  let publicly = b.replace("import \"c.proto\"", "import public \"c.proto\"")
+  assert said(a, files: [("b.proto", publicly), ("c.proto", c)]) == "ok"
+  assert said(a, files: [("c.proto", c)]) == "main.proto:2:1: can't read `b.proto`: no such file"
+  assert said(a, files: [("b.proto", "syntax = \"proto3\";\nmessage B { int32 x = ; }")]) == "b.proto:2:23: a field's number goes here, and this is `;`"
+  assert said(a, files: [("b.proto", "syntax = \"proto3\";\nimport \"main.proto\";\nmessage B {}")]) == "b.proto:2:1: `main.proto` imports `b.proto` imports `main.proto`, which is a cycle"
+  assert said("syntax = \"proto3\";\nimport \"c.proto\";\nimport \"c.proto\";", files: [("c.proto", c)]) == "main.proto:3:1: `c.proto` is imported twice"
+  assert said("syntax = \"proto3\";\nimport \"c.proto\";\nmessage C {}", files: [("c.proto", c)]) == "main.proto:3:1: `C` is already a message at c.proto:2:1"
+  assert said("syntax = \"proto3\";\nimport \"google/protobuf/nothing.proto\";") == "main.proto:2:1: can't read `google/protobuf/nothing.proto`: no such file"
+  assert proto.load("missing.proto", only([])).err().map(p => p.toString()) == Some("missing.proto: can't read `missing.proto`: no such file")
+  // A package shared by two files is one package.
+  assert said("syntax = \"proto3\";\npackage p;\nimport \"q.proto\";\nmessage A { Q q = 1; }", files: [("q.proto", "syntax = \"proto3\";\npackage p;\nmessage Q {}")]) == "ok"
+}
+
+test "comments" {
+  let text = """
+    syntax = "proto3";
+
+    // Detached: a blank line comes after it.
+
+    // Kept.
+    message A {
+      int32 a = 1; // trailing, so not kept
+      // Kept for b, not a's trailing.
+      int32 b = 2;
+      /* one */ /* two */ int32 c = 3;
+      //no space
+      //   more space
+      int32 d = 4;
+      /**
+       * Javadoc style.
+       *
+       * Second paragraph.
+       */
+      int32 e = 5;
+    }
+    """
+  let file = try proto.parse(text)
+  let a = file.messages[0]
+  assert a.comment == "Kept."
+  assert a.fields.map(f => f.comment) == ["", "Kept for b, not a's trailing.", "one\ntwo", "no space\n  more space", "Javadoc style.\n\nSecond paragraph."]
+}

@@ -1,0 +1,148 @@
+// A collector that's only as much of one as a test needs: it reads what it's sent as OTLP's JSON, with types, and writes one line for each thing it found, and `BAD` for what isn't right.
+// With MODE=fail it answers 500, with MODE=no-traces it does that for traces only, with MODE=hang it never answers, and with MODE=quiet it only says yes.
+import std/http
+import std/json
+import std/io { stdout }
+import std/env
+
+type Pair: Marshal = { key: string, value: AnyValue }
+type Values: Marshal = { values: List<AnyValue> }
+type Pairs: Marshal = { values: List<Pair> }
+type AnyValue: Marshal = { stringValue: string?, intValue: string?, doubleValue: float?, boolValue: bool?, arrayValue: Values?, kvlistValue: Pairs? }
+
+type Resource: Marshal = { attributes: List<Pair> }
+type ScopeName: Marshal = { name: string }
+
+type Link: Marshal = { traceId: string, spanId: string }
+type Status: Marshal = { code: int, message: string? }
+type Span: Marshal = { traceId: string, spanId: string, parentSpanId: string?, name: string, kind: int, startTimeUnixNano: string, endTimeUnixNano: string, attributes: List<Pair>, links: List<Link>?, status: Status }
+type ScopeSpans: Marshal = { scope: ScopeName, spans: List<Span> }
+type ResourceSpans: Marshal = { resource: Resource, scopeSpans: List<ScopeSpans> }
+type Traces: Marshal = { resourceSpans: List<ResourceSpans> }
+
+type LogRecord: Marshal = { timeUnixNano: string, severityNumber: int, severityText: string, body: AnyValue, attributes: List<Pair>, traceId: string?, spanId: string? }
+type ScopeLogs: Marshal = { scope: ScopeName, logRecords: List<LogRecord> }
+type ResourceLogs: Marshal = { resource: Resource, scopeLogs: List<ScopeLogs> }
+type Logs: Marshal = { resourceLogs: List<ResourceLogs> }
+
+type Point: Marshal = { attributes: List<Pair>?, startTimeUnixNano: string?, timeUnixNano: string, asInt: string?, asDouble: float?, count: string?, sum: float?, bucketCounts: List<string>?, explicitBounds: List<float>? }
+type Points: Marshal = { aggregationTemporality: int?, isMonotonic: bool?, dataPoints: List<Point> }
+type Metric: Marshal = { name: string, unit: string, sum: Points?, gauge: Points?, histogram: Points? }
+type ScopeMetrics: Marshal = { scope: ScopeName, metrics: List<Metric> }
+type ResourceMetrics: Marshal = { resource: Resource, scopeMetrics: List<ScopeMetrics> }
+type Metrics: Marshal = { resourceMetrics: List<ResourceMetrics> }
+
+fn valueText(value: AnyValue): string {
+  if let text = value.stringValue { return text }
+  if let whole = value.intValue { return whole }
+  if let number = value.doubleValue { return "${number}" }
+  if let flag = value.boolValue { return "${flag}" }
+  if let items = value.arrayValue { return "[${items.values.map(item => valueText(item)).join(",")}]" }
+  if let pairs = value.kvlistValue { return "{${pairsText(pairs.values)}}" }
+  return ""
+}
+
+fn pairsText(pairs: List<Pair>): string { return pairs.sortedBy(pair => pair.key).map(pair => "${pair.key}=${valueText(pair.value)}").join(" ") }
+
+fn isHexOf(text: string, size: int): bool {
+  if text.length != size { return false }
+  return text.chars().toList().all(c => c.isDigit() || (c >= 'a' && c <= 'f'))
+}
+
+fn say(line: string) {
+  print(line)
+  stdout.flush()
+}
+
+fn resourceText(resource: Resource): string { return pairsText(resource.attributes.filter(pair => pair.key != "telemetry.sdk.name" && pair.key != "telemetry.sdk.language")) }
+
+fn readTraces(text: string) {
+  match json.decode<Traces>(text) {
+    Err(why) => say("BAD traces: ${why.problems[0].message} ${why.problems[0].fields}")
+    Ok(traces) => {
+      for resource in traces.resourceSpans {
+        for scope in resource.scopeSpans {
+          for span in scope.spans {
+            if !isHexOf(span.traceId, 32) || !isHexOf(span.spanId, 16) { say("BAD ids of a span: ${span.traceId} ${span.spanId}") }
+            let start = span.startTimeUnixNano.toInt() ?? 0
+            let end = span.endTimeUnixNano.toInt() ?? 0
+            if start <= 0 || end < start { say("BAD times of a span: ${start} ${end}") }
+            let links = (span.links ?? []).map(link => "${link.traceId}:${link.spanId}").join(",")
+            say("SPAN ${span.name} | trace=${span.traceId} span=${span.spanId} parent=${span.parentSpanId ?? ""} kind=${span.kind} status=${span.status.code} message=${span.status.message ?? ""} links=${links} | ${pairsText(span.attributes)} | ${resourceText(resource.resource)}")
+          }
+        }
+      }
+    }
+  }
+}
+
+fn readLogs(text: string) {
+  match json.decode<Logs>(text) {
+    Err(why) => say("BAD logs: ${why.problems[0].message} ${why.problems[0].fields}")
+    Ok(logs) => {
+      for resource in logs.resourceLogs {
+        for scope in resource.scopeLogs {
+          for record in scope.logRecords {
+            if (record.timeUnixNano.toInt() ?? 0) <= 0 { say("BAD time of a log record: ${record.timeUnixNano}") }
+            say("LOG ${valueText(record.body)} | logger=${scope.scope.name} severity=${record.severityNumber} text=${record.severityText} trace=${record.traceId ?? ""} span=${record.spanId ?? ""} | ${pairsText(record.attributes)} | ${resourceText(resource.resource)}")
+          }
+        }
+      }
+    }
+  }
+}
+
+fn readPoint(metric: Metric, kind: string, points: Points, point: Point, resource: Resource) {
+  if (point.timeUnixNano.toInt() ?? 0) <= 0 { say("BAD time of a point: ${point.timeUnixNano}") }
+  let value = if let whole = point.asInt { whole } else if let number = point.asDouble { "${number}" } else if let count = point.count { "count=${count} sum=${point.sum ?? 0.0} buckets=${(point.bucketCounts ?? []).join(",")}" } else { "" }
+  if let counts = point.bucketCounts {
+    var total = 0
+    for count in counts { total += count.toInt() ?? 0 }
+    if counts.length != (point.explicitBounds ?? []).length + 1 || "${total}" != (point.count ?? "") { say("BAD buckets of ${metric.name}: ${value}") }
+  }
+  say("METRIC ${metric.name} | ${kind} temporality=${points.aggregationTemporality ?? 0} monotonic=${points.isMonotonic ?? false} unit=${metric.unit} value=${value} | ${pairsText(point.attributes ?? [])} | ${resourceText(resource)}")
+}
+
+fn readMetrics(text: string) {
+  match json.decode<Metrics>(text) {
+    Err(why) => say("BAD metrics: ${why.problems[0].message} ${why.problems[0].fields}")
+    Ok(metrics) => {
+      for resource in metrics.resourceMetrics {
+        for scope in resource.scopeMetrics {
+          for metric in scope.metrics {
+            if let points = metric.sum { for point in points.dataPoints { readPoint(metric, "sum", points, point, resource.resource) } }
+            if let points = metric.gauge { for point in points.dataPoints { readPoint(metric, "gauge", points, point, resource.resource) } }
+            if let points = metric.histogram { for point in points.dataPoints { readPoint(metric, "histogram", points, point, resource.resource) } }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn main(): Result<void> {
+  let mode = env.get("MODE") ?? "ok"
+  let limits = http.defaultLimits() with { maxBody: 67108864 }
+  let receive: http.Handler = req => {
+    if mode == "quiet" { return http.rawJson("{}") }
+    say("RAW ${req.path} ${req.body()}")
+    if req.header("Content-Type") != "application/json" { say("BAD content type on ${req.path}") }
+    if let key = req.header("X-Key") { say("KEY ${key}") }
+    if mode == "fail" { return http.status(.InternalServerError, "no") }
+    if mode == "no-traces" && req.path == "/v1/traces" { return http.status(.NotFound, "no") }
+    if mode == "hang" { sleep(Duration.seconds(600)) }
+    match req.path {
+      "/v1/traces" => readTraces(req.body())
+      "/v1/logs" => readLogs(req.body())
+      "/v1/metrics" => readMetrics(req.body())
+      _ => say("BAD path ${req.path}")
+    }
+    return http.rawJson("{}")
+  }
+  let app = http.app().withLimits(limits).post("/v1/traces", receive).post("/v1/logs", receive).post("/v1/metrics", receive)
+  let tls = if let cert = env.get("TLS_CERT") { Some(http.tlsFiles(cert, env.get("TLS_KEY") ?? "")) } else { None }
+  let server = try http.bind("127.0.0.1", 0, tls: tls)
+  say("port ${server.port}")
+  app.serve(server)
+  return Ok()
+}

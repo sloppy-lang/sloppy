@@ -1,0 +1,4 @@
+pub fn open(): int { return hidden() }
+fn hidden(): int { return 1 }
+test "the package's, with its private names" { assert hidden() == 1 }
+test "another of the package's" { assert open() == 1 }

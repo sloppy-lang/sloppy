@@ -1,0 +1,32 @@
+// `if let x = result` and `while let x = result` bind what the `Ok` holds, as `let x = result else { }` does.
+fn parse(text: string): Result<int> {
+  let n = text.toInt() else { return Err(Error("`${text}` isn't a number")) }
+  return Ok(n)
+}
+
+fn next(items: MutList<string>): Result<string> {
+  let item = items.pop() else { return Err(Error("empty")) }
+  return Ok(item)
+}
+
+fn label(text: string): string {
+  return if let n = parse(text) { "number ${n}" } else { "text" }
+}
+
+fn main() {
+  if let v = parse("2") { print("${v}") } // expect: 2
+  if let v = parse("x") { print("${v}") } else { print("no") } // expect: no
+  if let v = parse("7"), v > 5 { print("big ${v}") } // expect: big 7
+  if let Err(e) = parse("x") { print(e.message()) } // expect: `x` isn't a number
+  print(label("4")) // expect: number 4
+  print(label("four")) // expect: text
+
+  let items: MutList<string> = MutList.empty()
+  items.push("a")
+  var taken = ""
+  while let item = next(items) { taken = "${taken}${item}" }
+  print(taken) // expect: a
+
+  let maybe: int? = 3
+  if let m = maybe { print("${m}") } // expect: 3
+}

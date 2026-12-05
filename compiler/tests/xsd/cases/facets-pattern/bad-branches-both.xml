@@ -1,0 +1,4 @@
+<!-- wrong: branches: both branches one after the other -->
+<root>
+  <branches>abcd</branches>
+</root>

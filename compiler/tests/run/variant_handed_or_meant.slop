@@ -1,0 +1,90 @@
+// A variant handed to a function that asks what a type is is its union there, however many generics it goes through on the way. One that was
+// matched out, or written as a type anywhere, stays the variant.
+
+type Kinds =
+  | Gone { what: string }
+  | Late
+
+fn kind<E>(x: E): string {
+  return match type E {
+    union => "union"
+    _ => "variant"
+  }
+}
+
+fn passes<E>(x: E): string { return kind(x) }
+fn twice<E>(x: E): string { return passes(x) }
+fn namesIt<E>(x: E): string { return kind<E>(x) }
+fn asksFirst<E>(x: E): string {
+  return match type E {
+    _ => kind(x)
+  }
+}
+type Box<T> = { v: T }
+fn Box.kindOf(self): string { return kind(self.v) }
+fn byValue<E>(x: E): string {
+  let f: fn(E): string = kind
+  return f(x)
+}
+
+fn fromMatch(k: Kinds): string {
+  return match k {
+    late: Kinds.Late => passes(late)
+    _ => "?"
+  }
+}
+
+fn fromIs(k: Kinds): string {
+  if k is .Late { return passes(k) }
+  return "?"
+}
+
+fn fromIfLet(k: Kinds): string {
+  if let late: Kinds.Late = k { return passes(late) }
+  return "?"
+}
+
+// A variant written as a type, anywhere, is meant too.
+fn annotated(k: Kinds): string {
+  if let late: Kinds.Late = k {
+    let again: Kinds.Late = late
+    var still: Kinds.Late = Kinds.Late
+    let wide: Kinds = late
+    return "${passes(again)} ${passes(still)} ${passes(wide)}"
+  }
+  return "?"
+}
+
+fn takesLate(x: Kinds.Late): string { return passes(x) }
+fn made(): Kinds.Late { return Kinds.Late }
+type Holder = { late: Kinds.Late }
+
+fn main() {
+  let k: Kinds = Kinds.Late
+  print(kind(Kinds.Late)) // expect: union
+  print(passes(Kinds.Late)) // expect: union
+  print(twice(Kinds.Late)) // expect: union
+  print(namesIt(Kinds.Late)) // expect: union
+  print(asksFirst(Kinds.Late)) // expect: union
+  print(Box { v: Kinds.Late }.kindOf()) // expect: union
+  print(byValue(Kinds.Late)) // expect: union
+  print(asksFirst<Kinds.Late>(Kinds.Late)) // expect: variant
+  print(passes<Kinds.Late>(Kinds.Late)) // expect: variant
+  let b: Box<Kinds.Late> = Box { v: Kinds.Late }
+  print(b.kindOf()) // expect: variant
+  print(fromMatch(k)) // expect: variant
+  print(fromIs(k)) // expect: variant
+  print(fromIfLet(k)) // expect: variant
+  print(annotated(k)) // expect: variant variant union
+  print(takesLate(Kinds.Late)) // expect: variant
+  print(passes(made())) // expect: variant
+  let h = Holder { late: Kinds.Late }
+  print(passes(h.late)) // expect: variant
+  let f: fn(Kinds.Late): string = kind
+  print(f(Kinds.Late)) // expect: variant
+  // A variant whose type was only worked out from what it is stays handed.
+  let inferred = Kinds.Late
+  print(passes(inferred)) // expect: union
+  // Both kinds through the same generics, in either order, are each what they are.
+  print("${twice(Kinds.Late)} ${fromIfLet(k)} ${twice(Kinds.Late)}") // expect: union variant union
+}

@@ -1,0 +1,43 @@
+# For tests/mutate.sh, with what tests/zip/test.sh checks: the path rules, what unpacking refuses, the limits, and a zip's checksum and sizes. From compiler/:
+#   tests/mutate.sh --timeout 300 tests/zip/mutants.tsv -- bash -c 'mkdir -p build && flock /tmp/sloppy-build.lock odin build src -out:build/sloppy -debug && SLOPPY_ZIP_FLAVOURS=sanitize ZIP_BIG=0 ZIP_FUZZ=40 tests/zip/test.sh'
+# Not here, as each is checked twice and one bug can only take out one: a name that's in the archive twice, which the system refuses too, and a `..` or a NUL getting as far as C, which looks again.
+absolute_names_unpack	compiler/lib/archive.slop	if name.startsWith("/") { return Err("its name is an absolute path") }	
+dotdot_is_left_out	compiler/lib/archive.slop	if part == ".." { return Err("its name has a `..` in it") }	if part == ".." { continue }
+backslashes_unpack	compiler/lib/archive.slop	if name.contains("\\") { return Err("its name has a backslash in it, which separates parts on Windows") }	
+drive_letters_unpack	compiler/lib/archive.slop	if name.length >= 2 && name.byteAt(1) == 0x3A && isLetter(name.byteAt(0)) { return Err("its name starts with a drive letter") }	
+nul_in_a_name	compiler/lib/archive.slop	if name.contains("\0") { return Err("its name has a NUL in it") }	
+a_part_of_any_length	compiler/lib/archive.slop	if part.length > 255 {	if part.length > 100000 {
+empty_name	compiler/lib/archive.slop	if name.isEmpty() { return Err("it has no name") }	
+the_directory_itself_refused	compiler/lib/archive.slop	if entry.kind is .Dir { return Ok(false) }	
+link_targets_unchecked	compiler/lib/archive.slop	if let Err(why) = safeTarget(parts, target) { return Err(Escapes { entry: name, why }) }	
+link_one_level_out	compiler/lib/archive.slop	if depth < 0 {	if depth < -1 {
+link_to_an_absolute_path	compiler/lib/archive.slop	if target.startsWith("/") { return Err("it's a link to an absolute path") }	
+case_doesnt_clash	compiler/lib/archive.slop	let key = path.lower()	let key = path
+links_made_unasked	compiler/lib/archive.slop	.Refuse => return Err(NotAllowed { entry: name, kind: entry.kind })	.Refuse => {}
+devices_become_files	compiler/lib/archive.slop	.Other => return Err(NotAllowed { entry: name, kind: entry.kind })	.Other => {}
+no_limit_on_entries	compiler/lib/archive.slop	if self.count > self.maxEntries {	if self.count < 0 {
+no_limit_on_bytes	compiler/lib/archive.slop	if self.bytes > self.maxBytes {	if self.bytes < 0 {
+no_limit_on_a_name	compiler/lib/archive.slop	if name.length > self.maxNameLength {	if name.length < 0 {
+more_than_its_size_is_written	compiler/lib/archive.slop	if self.left < 0 {	if self.left < -(1 << 40) {
+less_than_its_size_is_fine	compiler/lib/archive.slop	if self.left > 0 {	if self.left > (1 << 40) {
+files_are_replaced	compiler/lib/sl_archive.c	O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC	O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC
+links_to_directories_followed	compiler/lib/sl_archive.c	O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC	O_RDONLY | O_DIRECTORY | O_CLOEXEC
+setuid_kept	compiler/lib/sl_archive.c	(mode_t)(mode & 0777)	(mode_t)(mode & 07777)
+hard_link_to_anything	compiler/lib/sl_archive.c	if (fstatat(to_parent, to_last, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) code = SL_ARCHIVE_NOT_A_FILE;	if (fstatat(to_parent, to_last, &st, AT_SYMLINK_NOFOLLOW) != 0) code = SL_ARCHIVE_NOT_A_FILE;
+a_directory_where_a_link_is	compiler/lib/sl_archive.c	else if (S_ISLNK(st.st_mode)) code = SL_ARCHIVE_THROUGH_LINK;	
+no_crc_check	compiler/lib/zip.slop	if self.sum != self.crc { return Err(self.wrong("its checksum is wrong")) }	
+more_than_its_size_is_read	compiler/lib/zip.slop	if self.made > self.size { return Err(self.wrong("it holds more than its size says")) }	
+less_than_its_size_is_read	compiler/lib/zip.slop	if self.made != self.size { return Err(self.wrong("it holds less than its size says")) }	
+compressed_content_left_over	compiler/lib/zip.slop	if piece.isEmpty() && (self.packedLeft > 0 || z.unused() > 0) {	if piece.isEmpty() && self.packedLeft < 0 {
+entries_overlap	compiler/lib/zip.slop	if p.at < end { return Err(Invalid { entry: Some(name), why: "it overlaps	if p.at < 0 { return Err(Invalid { entry: Some(name), why: "it overlaps
+content_into_the_directory	compiler/lib/zip.slop	if end > directoryAt || end < p.at {	if end < p.at {
+another_name_in_its_own_header	compiler/lib/zip.slop	if rawName != place.rawName { return Err(Invalid { entry: name, why: "its own header has another name than the directory" }) }	
+sizes_differ_between_headers	compiler/lib/zip.slop	if (le16(head, 6) & 8) == 0 && ((le32(head, 18) != MAX32	if (le16(head, 6) & 8) == 99 && ((le32(head, 18) != MAX32
+stored_sizes_differ	compiler/lib/zip.slop	if place.method == 0 && place.packed != entry.size {	if place.method == 99 && place.packed != entry.size {
+encrypted_is_read	compiler/lib/zip.slop	if (place.flags & 0x41) != 0 { return Err(Unsupported { entry: entry.name, what: "encryption" }) }	
+no_ratio_limit	compiler/lib/zip.slop	if entry.size > (1 << 20) && entry.size / maxRatio	if entry.size > (1 << 62) && entry.size / maxRatio
+no_limit_on_bytes_ahead	compiler/lib/zip.slop	if total > maxBytes {	if total < 0 {
+more_entries_than_room	compiler/lib/zip.slop	 || directorySize / 46 < count {	 {
+more_in_the_directory_than_counted	compiler/lib/zip.slop	if at != directory.length { return Err(wrong("its directory holds more than the ${count} entries it counts")) }	
+marked_utf8_and_not	compiler/lib/zip.slop	let marked = rawName.toText() else { return Err(wrong("the name of entry ${index + 1} is marked as UTF-8 and isn't")) }	let marked = rawName.toTextLossy()
+no_limit_on_entries_read	compiler/lib/zip.slop	if count > maxEntries {	if count < 0 {

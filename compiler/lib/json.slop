@@ -1,0 +1,467 @@
+// JSON for anything that's `Marshal`, and a `Value` to walk when a document's shape isn't known. Decoding continues past an invalid field and reports every one, each with
+// a pointer to where it is, as a `format.Problems`. Problems only a lookup can find go in a `format.ProblemsIn`, which locates each with a path, as
+// `@NewOrder.lines[2].productId`.
+
+import std/decimal { Decimal }
+import std/format { Casing, DecimalForm, Invalid, NoneForm, PathForm, Problem, Problems, TooLarge }
+import std/collections { Map, MutMap }
+
+pub fn decode<T: Marshal>(text: string, pathForm: PathForm = PathForm.Accessor, maxDepth: int = 128): Result<T, Problems> { // `Err` lists every problem; text that isn't JSON, or is nested more than `maxDepth` deep, is one `invalid_json`
+  if let value = __decodeJson<T>(text, maxDepth: maxDepth) { return Ok(value) } // valid input is read directly; only invalid input needs the rest, to say why
+  let wire = try __read(text, maxDepth: maxDepth)
+  return __from<T>(wire, pathForm: pathForm)
+}
+
+// `decode` in two steps, for code that must inspect what's there before deciding what it is, including what no type could distinguish from a missing value.
+pub fn __read(text: string, maxDepth: int = MAX_DEPTH): Result<__Wire, Problems> {
+  let reader = Reader { text, maxDepth, at: 0 }
+  let wire = reader.document() else why { return Err(Problems { problems: [Problem { fields: [], code: "invalid_json", message: reader.say(why) }] }) }
+  return Ok(wire)
+}
+
+// A document as it is, for one whose shape isn't known before reading, like EXPLAIN output, a webhook or an OpenAPI file. `parse` reads one, a `match` or the methods
+// below walk it, and `write` writes it. An object keeps its keys in written order, each once. It's `Marshal` as plain JSON, so a record can type what it's sure of and
+// hold the rest as one: `type Envelope: Marshal = { op: int, d: json.Value }`, then `envelope.d.decode<Hello>()` once `op` shows what it is.
+pub type Value: Marshal<__Wire> =
+  | Null
+  | Flag(bool)
+  | Number(Numeral) // as written, so a big integer or a long decimal isn't squeezed through a float
+  | Text(string)
+  | Items(List<Value>)
+  | Fields(Map<string, Value>)
+
+// A number as JSON writes it, kept as its text, as `-12.50` or `1e400`, or as YAML's `.inf`, `-.inf` and `.nan`, which `import std/yaml` reads into a `Value` and
+// JSON has none of, so `write` and `encode` panic for one. `json.Numeral("12.50")` is checked at compile time, and one that isn't written out is a
+// `Result`: `try json.Numeral(text)`. `Value.number(n)` creates a number `Value` from an `int`, a `float` or a `Decimal`.
+pub type Numeral(text: string) where isNumeral(self) else "this has to be a number as JSON writes one, such as `-12.5e3`"
+
+fn isNumeral(text: string): bool { return __isNumber(text) || text == ".inf" || text == "-.inf" || text == ".nan" }
+
+// A number, as `json.Value.number(3)`, `json.Value.number(0.5)` or `json.Value.number(price)` for a `Decimal` with all its places. Panics for a NaN or an
+// infinity, as `encode` does.
+pub fn Value.number(n: int | float | Decimal): Value {
+  let text = match n {
+    whole: int => "${whole}"
+    x: float => {
+      if !x.isFinite() { panic("JSON has no NaN or infinity") }
+      "${x}"
+    }
+    d: Decimal => "${d}"
+  }
+  return .Number(Numeral(text).expect("a number's text is JSON"))
+}
+
+// The `Err` gives the position, as "line 3, column 14: a key has to be in double quotes". Depth and the text's size are limited, as `yaml` and `toml` limit them.
+pub fn parse(text: string, maxDepth: int = 128, maxBytes: int = 16777216): Result<Value, Invalid | TooLarge> {
+  let reader = Reader { text, maxDepth, at: 0 }
+  if text.length > maxBytes {
+    let (line, column) = reader.place(maxBytes)
+    return Err(TooLarge { line, column, limit: "maxBytes", max: maxBytes })
+  }
+  let wire = reader.document() else why {
+    let (line, column) = reader.place(why.at)
+    if why.deep { return Err(TooLarge { line, column, limit: "maxDepth", max: maxDepth }) }
+    return Err(Invalid { line, column, why: why.message })
+  }
+  return Ok(valueOf(wire))
+}
+
+fn valueOf(wire: __Wire): Value {
+  return match wire {
+    __Wire.Absent | __Wire.Null => Value.Null
+    __Wire.Flag(b) => .Flag(b)
+    __Wire.Number(n) => if let numeral = Numeral(n) { .Number(numeral) } else { .Text(n) } // never text, from the readers here
+    __Wire.Text(s) => .Text(s)
+    __Wire.Items(items) => .Items(items.map(valueOf))
+    __Wire.Fields(fields) => {
+      let out = MutMap.empty<string, Value>()
+      for (key, value) in fields.entries() { out.put(key, valueOf(value)) }
+      .Fields(out.freeze())
+    }
+  }
+}
+
+// Compact JSON, as `encode` writes.
+pub fn write(value: Value): string { return __encodeWire(wireOf(value)) }
+
+fn wireOf(value: Value): __Wire {
+  return match value {
+    .Null => __Wire.Null
+    .Flag(b) => __Wire.Flag(b)
+    .Number(n) => __Wire.Number(n.text)
+    .Text(s) => __Wire.Text(s)
+    .Items(items) => __Wire.Items(items.map(wireOf))
+    .Fields(fields) => {
+      let out = MutMap.empty<string, __Wire>()
+      for (key, item) in fields.entries() { out.put(key, wireOf(item)) }
+      __Wire.Fields(out.freeze())
+    }
+  }
+}
+
+pub fn Value.marshal(self): __Wire { return wireOf(self) } // the document itself
+pub fn Value.unmarshal(raw: __Wire): Result<Value, Error> { return Ok(valueOf(raw)) } // the document as read
+
+// This as a `T`, with the same problems `decode` would find, their pointers starting from here.
+pub fn Value.decode<T: Marshal>(self, pathForm: PathForm = PathForm.Accessor): Result<T, Problems> { return __from<T>(wireOf(self), pathForm: pathForm) }
+
+pub fn Value.get(self, key: string): Value? { // an object's value for `key`, or `None` if it's missing or this isn't an object
+  return if let .Fields(fields) = self { fields.get(key) } else { None }
+}
+
+pub fn Value.has(self, key: string): bool { // whether this is an object with `key`, even if its value is `null`
+  return if let .Fields(fields) = self { fields.has(key) } else { false }
+}
+
+pub fn Value.at(self, index: int): Value? { // a list's item, or `None` past its end or if this isn't a list
+  return if let .Items(items) = self { items.get(index) } else { None }
+}
+
+pub fn Value.items(self): List<Value> { // a list's items, or none if this isn't a list
+  return if let .Items(items) = self { items } else { [] }
+}
+
+pub fn Value.fields(self): Map<string, Value> { // an object's keys and values, in order, or none if this isn't an object
+  return if let .Fields(fields) = self { fields } else { Map.empty() }
+}
+
+pub fn Value.asString(self): string? { return if let .Text(s) = self { s } else { None } } // text only
+pub fn Value.asBool(self): bool? { return if let .Flag(b) = self { b } else { None } } // `true` or `false` only
+pub fn Value.asFloat(self): float? { return if let .Number(n) = self { n.text.toFloat() } else { None } } // a number
+pub fn Value.asInt(self): int? { return if let .Number(n) = self { n.text.toInt() } else { None } } // a number written as a whole number that fits
+// A number decoded from its text, so `12.50` keeps its two places, or text that parses as one, as a `Decimal` is encoded.
+pub fn Value.asDecimal(self): Decimal? {
+  return match self {
+    .Number(n) => Decimal.parse(n.text).ok()
+    .Text(n) => Decimal.parse(n).ok()
+    _ => None
+  }
+}
+pub fn Value.isNull(self): bool { return self is .Null } // `null`. A missing value is `None` from `get` and `at`, and `v.get(key) ?? .Null` reads one as `null`
+
+// Where decoding starts, for a format if there is one. `fromText` is for values that only come as text, as in a query.
+pub fn __decodingFor(format: Format?, pointers: bool, fromText: bool = false): __Decoding {
+  return __decoding(pointers: pointers, casing: format?.casing.__number() ?? 0, tag: format?.unionTag ?? "type", fromText: fromText)
+}
+
+pub fn __from<T: Marshal>(wire: __Wire, pathForm: PathForm = PathForm.Accessor, format: Format? = None): Result<T, Problems> {
+  let d = __decodingFor(format, pointers: pathForm is .Pointer)
+  if let value = __unmarshal<T>(wire, d) { return Ok(value) }
+  let problems = MutList.empty<Problem>()
+  for p in d.problems { problems.push(Problem { fields: p.fields, code: p.code, message: p.message }) }
+  return Err(Problems { problems: problems.freeze() })
+}
+
+// For JSON built by hand, such as an envelope around something else.
+pub fn __encode(wire: __Wire): string { return __encodeWire(wire) }
+
+pub fn encode<T: Marshal>(value: T): string { return __encodeJson(value) } // compact JSON; panics for a NaN or infinity, or for a value nested more than 1000 deep
+
+// Settings for all of an API's JSON, when its names aren't spelled the way the program's are, or its decimals are numbers: `let github = json.format(casing: .SnakeCase)`, then
+// `github.decode<User>(body)` and `github.encode(event)`, or `http.api(format: github)` for a server's bodies, responses, problems and document. It covers a whole API.
+// A union's variants keep their names, whatever the casing. A union tagged differently from the rest, a field with its own name, or a key that isn't a name, as
+// `user-id`, needs a `Marshal<Wire>` conversion. It's `Marshal`, so a program's settings can choose one. A union's tag can't be empty.
+pub type Format: Marshal = {
+  casing: Casing = Casing.AsWritten, // how each field's name is spelled
+  unionTag: string = "type", // the key that names a union's variant, as in `{"kind":"Opened",...}`
+  decimalForm: DecimalForm = DecimalForm.Text, // how a `Decimal` is encoded; either is decoded
+  noneForm: NoneForm = NoneForm.Null, // whether a field that's `None` is encoded as `null` or left out; either is decoded
+} where !self.unionTag.isEmpty() else "a union's tag needs a name"
+
+// A `Decimal` encoded as a JSON number, where the rest of an API encodes them as text: a view's method that returns one changes one field, as
+// `type OrderOut = view Order { id, total = totalNumber }` with `fn Order.totalNumber(self): json.Number { return json.Number(self.total) }`.
+pub type Number(Decimal): Marshal<__Wire>
+pub fn Number.marshal(self): __Wire { return __Wire.Number("${self.value}") } // `12.50`, with all its places
+pub fn Number.unmarshal(raw: __Wire): Result<Number, Error> { // a number or text, as a `Decimal` is decoded
+  let text = match raw {
+    __Wire.Number(n) | __Wire.Text(n) => n
+    _ => return Err(Error("this has to be a decimal number"))
+  }
+  return Ok(Number(try Decimal.parse(text)))
+}
+
+// A `Format`, as `json.format(casing: .SnakeCase)`; panics for an empty `unionTag`.
+pub fn format(casing: Casing = Casing.AsWritten, unionTag: string = "type", decimalForm: DecimalForm = DecimalForm.Text, noneForm: NoneForm = NoneForm.Null): Format {
+  return Format { casing, unionTag, decimalForm, noneForm }.expect("json.format")
+}
+pub fn Format.__plain(self): bool { return self.casing is .AsWritten && self.unionTag == "type" } // whether it decodes as `json.decode` does
+
+// `json.encode`, spelled this way, at about the same cost.
+pub fn Format.encode<T: Marshal>(self, value: T): string {
+  if self.__plain() && self.decimalForm is .Text && self.noneForm is .Null { return __encodeJson(value) }
+  let out = self.__out()
+  __writeJsonSpelled(value, out)
+  return __jsonTake(out)
+}
+
+// What `__marshal` returns, spelled this way, for `yaml` and `toml` to encode with: encoded as JSON and decoded again, as only a type's encoder has which keys are names.
+pub fn Format.__wire<T: Marshal>(self, value: T): __Wire {
+  if self.__plain() { return __marshal(value) }
+  return __read(self.encode(value)).expect("JSON that was just written")
+}
+
+// Where to write JSON spelled this way. Each type's `__writeJsonSpelled` calls it to spell each key.
+pub fn Format.__out(self): __JsonOut {
+  let out = __jsonSpelling(self.casing.__number(), self.unionTag)
+  if self.decimalForm is .Number { __jsonNumbers(out) }
+  if self.noneForm is .LeftOut { __jsonSparse(out) }
+  return out
+}
+
+// `json.decode`, spelled this way. Problems are located with the encoded names, as `lines[0].product_id`.
+pub fn Format.decode<T: Marshal>(self, text: string, pathForm: PathForm = PathForm.Accessor, maxDepth: int = 128): Result<T, Problems> {
+  if self.__plain() { return decode<T>(text, pathForm: pathForm, maxDepth: maxDepth) }
+  if let value = __decodeSpelled<T>(text, self.casing.__number(), self.unionTag, maxDepth: maxDepth) { return Ok(value) }
+  let wire = try __read(text, maxDepth: maxDepth)
+  return __from<T>(wire, pathForm: pathForm, format: self)
+}
+
+// Deep enough for any real document, and `maxDepth:` raises it. Each level takes a few calls, so this stays well inside a task's stack.
+let MAX_DEPTH = 128
+
+// `deep` is for one past `maxDepth`, which `parse` reports as a `TooLarge`.
+type Failure = { at: int, message: string, deep: bool = false }
+
+mutable type Reader = { text: string, maxDepth: int, var at: int }
+
+// The line and column of `at`, as `(line, column)`, the column in bytes from 1.
+fn Reader.place(self, at: int): (int, int) {
+  var line = 1
+  var start = 0
+  for i in 0..at {
+    if self.text.byteAt(i) == 0x0A {
+      line = line + 1
+      start = i + 1
+    }
+  }
+  return (line, at - start + 1)
+}
+
+fn Reader.say(self, why: Failure): string {
+  let (line, column) = self.place(why.at)
+  return "line ${line}, column ${column}: ${why.message}"
+}
+
+fn Reader.fail(self, message: string): Failure { return Failure { at: self.at, message } }
+
+fn Reader.document(self): Result<__Wire, Failure> {
+  let value = try self.value(0)
+  self.skipSpace()
+  if self.at < self.text.length { return Err(self.fail("there's more here after the end of the value")) }
+  return Ok(value)
+}
+
+fn Reader.skipSpace(self) {
+  while self.at < self.text.length {
+    let b = self.text.byteAt(self.at)
+    if b != 0x20 && b != 0x0A && b != 0x0D && b != 0x09 { return }
+    self.at = self.at + 1
+  }
+}
+
+fn Reader.next(self): int? {
+  if self.at < self.text.length { return Some(self.text.byteAt(self.at)) }
+  return None
+}
+
+fn Reader.value(self, depth: int): Result<__Wire, Failure> {
+  self.skipSpace()
+  let b = self.next() else { return Err(self.fail("the text ends where a value should be")) }
+  if b == 0x22 {
+    let text = try self.string()
+    return Ok(__Wire.Text(text))
+  }
+  if b == 0x7B || b == 0x5B {
+    if depth >= self.maxDepth { return Err(Failure { at: self.at, message: "this is nested too deeply", deep: true }) }
+    if b == 0x7B { return self.object(depth) }
+    return self.array(depth)
+  }
+  if b == 0x2D || isDigit(b) { return self.number() }
+  if self.accept("true") { return Ok(__Wire.Flag(true)) }
+  if self.accept("false") { return Ok(__Wire.Flag(false)) }
+  if self.accept("null") { return Ok(__Wire.Null) }
+  return Err(self.fail("this isn't the start of a value"))
+}
+
+fn isDigit(b: int): bool { return b >= 0x30 && b <= 0x39 }
+
+// By bytes, since a slice could land mid-character here.
+fn Reader.accept(self, word: string): bool {
+  if self.at + word.length > self.text.length { return false }
+  for i in 0..word.length {
+    if self.text.byteAt(self.at + i) != word.byteAt(i) { return false }
+  }
+  self.at = self.at + word.length
+  return true
+}
+
+fn Reader.array(self, depth: int): Result<__Wire, Failure> {
+  self.at = self.at + 1
+  let items = MutList.empty<__Wire>()
+  self.skipSpace()
+  if self.next() == Some(0x5D) {
+    self.at = self.at + 1
+    return Ok(__Wire.Items(items.freeze()))
+  }
+  while true {
+    let item = try self.value(depth + 1)
+    items.push(item)
+    self.skipSpace()
+    if self.next() == Some(0x2C) {
+      self.at = self.at + 1
+    } else if self.next() == Some(0x5D) {
+      self.at = self.at + 1
+      return Ok(__Wire.Items(items.freeze()))
+    } else {
+      return Err(self.fail("a list goes on with a comma or ends with `]`"))
+    }
+  }
+  return Err(self.fail("a list goes on with a comma or ends with `]`"))
+}
+
+fn Reader.object(self, depth: int): Result<__Wire, Failure> {
+  self.at = self.at + 1
+  let fields = MutMap.empty<string, __Wire>()
+  self.skipSpace()
+  if self.next() == Some(0x7D) {
+    self.at = self.at + 1
+    return Ok(__Wire.Fields(fields.freeze()))
+  }
+  while true {
+    self.skipSpace()
+    if self.next() != Some(0x22) { return Err(self.fail("a key has to be in double quotes")) }
+    let start = self.at
+    let key = try self.string()
+    // Two readers that handle a repeated key differently could see different requests, so it's refused.
+    if fields.has(key) { return Err(Failure { at: start, message: "this key is here twice" }) }
+    self.skipSpace()
+    if self.next() != Some(0x3A) { return Err(self.fail("a key is followed by `:`")) }
+    self.at = self.at + 1
+    let value = try self.value(depth + 1)
+    fields.put(key, value)
+    self.skipSpace()
+    if self.next() == Some(0x2C) {
+      self.at = self.at + 1
+    } else if self.next() == Some(0x7D) {
+      self.at = self.at + 1
+      return Ok(__Wire.Fields(fields.freeze()))
+    } else {
+      return Err(self.fail("an object goes on with a comma or ends with `}`"))
+    }
+  }
+  return Err(self.fail("an object goes on with a comma or ends with `}`"))
+}
+
+fn Reader.digits(self): int {
+  let start = self.at
+  while self.at < self.text.length && isDigit(self.text.byteAt(self.at)) { self.at = self.at + 1 }
+  return self.at - start
+}
+
+fn Reader.number(self): Result<__Wire, Failure> {
+  let start = self.at
+  if self.next() == Some(0x2D) { self.at = self.at + 1 }
+  let first = self.next()
+  let whole = self.digits()
+  if whole == 0 { return Err(self.fail("a number needs digits here")) }
+  if first == Some(0x30) && whole > 1 { return Err(Failure { at: start, message: "a number can't start with a zero" }) }
+  if self.next() == Some(0x2E) {
+    self.at = self.at + 1
+    if self.digits() == 0 { return Err(self.fail("a number needs digits after its point")) }
+  }
+  if self.next() == Some(0x65) || self.next() == Some(0x45) {
+    self.at = self.at + 1
+    if self.next() == Some(0x2B) || self.next() == Some(0x2D) { self.at = self.at + 1 }
+    if self.digits() == 0 { return Err(self.fail("a number needs digits in its exponent")) }
+  }
+  return Ok(__Wire.Number(self.text.slice(start, to: self.at)))
+}
+
+fn Reader.string(self): Result<string, Failure> {
+  let start = self.at + 1
+  self.at = start
+  while self.at < self.text.length {
+    let b = self.text.byteAt(self.at)
+    if b == 0x22 {
+      let text = self.text.slice(start, to: self.at)
+      self.at = self.at + 1
+      return Ok(text)
+    }
+    if b == 0x5C { return self.escaped(start) }
+    if b < 0x20 { return Err(self.fail("a control character in a string has to be escaped")) }
+    self.at = self.at + 1
+  }
+  return Err(self.fail("this string never ends"))
+}
+
+// Most strings have nothing to unescape, so they skip this.
+fn Reader.escaped(self, start: int): Result<string, Failure> {
+  let parts = MutList.empty<string>()
+  var from = start
+  while self.at < self.text.length {
+    let b = self.text.byteAt(self.at)
+    if b == 0x22 {
+      parts.push(self.text.slice(from, to: self.at))
+      self.at = self.at + 1
+      return Ok(parts.freeze().join(""))
+    }
+    if b < 0x20 { return Err(self.fail("a control character in a string has to be escaped")) }
+    if b != 0x5C {
+      self.at = self.at + 1
+      continue
+    }
+    parts.push(self.text.slice(from, to: self.at))
+    self.at = self.at + 1
+    let e = self.next() else { return Err(self.fail("this string never ends")) }
+    if e == 0x75 {
+      self.at = self.at + 1
+      parts.push(try self.unicode())
+    } else {
+      let plain = escape(e) else { return Err(self.fail("this isn't an escape JSON has")) }
+      parts.push(plain)
+      self.at = self.at + 1
+    }
+    from = self.at
+  }
+  return Err(self.fail("this string never ends"))
+}
+
+fn escape(b: int): string? {
+  return match b {
+    0x22 => Some("\"")
+    0x5C => Some("\\")
+    0x2F => Some("/")
+    0x62 => Some("\u{8}")
+    0x66 => Some("\u{C}")
+    0x6E => Some("\n")
+    0x72 => Some("\r")
+    0x74 => Some("\t")
+    _ => None
+  }
+}
+
+fn Reader.hex4(self): Result<int, Failure> {
+  var code = 0
+  for _ in 0..4 {
+    let b = self.next() else { return Err(self.fail("`\\u` is followed by four hex digits")) }
+    let digit = if isDigit(b) { b - 0x30 } else if b >= 0x61 && b <= 0x66 { b - 0x61 + 10 } else if b >= 0x41 && b <= 0x46 { b - 0x41 + 10 } else { -1 }
+    if digit < 0 { return Err(self.fail("`\\u` is followed by four hex digits")) }
+    code = code * 16 + digit
+    self.at = self.at + 1
+  }
+  return Ok(code)
+}
+
+// A character past U+FFFF is written as a surrogate pair, and a lone half isn't a character at all.
+fn Reader.unicode(self): Result<string, Failure> {
+  let start = self.at
+  var code = try self.hex4()
+  if code >= 0xD800 && code <= 0xDBFF {
+    if !self.accept("\\u") { return Err(Failure { at: start, message: "this is half of a character" }) }
+    let low = try self.hex4()
+    if low < 0xDC00 || low > 0xDFFF { return Err(Failure { at: start, message: "this is half of a character" }) }
+    code = 0x10000 + (code - 0xD800) * 0x400 + (low - 0xDC00)
+  }
+  let c = Char.fromCode(code) else { return Err(Failure { at: start, message: "this is half of a character" }) }
+  return Ok("${c}")
+}

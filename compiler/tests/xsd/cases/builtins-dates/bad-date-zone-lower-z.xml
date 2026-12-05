@@ -1,0 +1,4 @@
+<!-- wrong: date: a lower-case z for the time zone -->
+<root>
+  <date>2026-03-14z</date>
+</root>

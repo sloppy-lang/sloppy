@@ -1,0 +1,64 @@
+// `db.migrate()` on PostgreSQL: each package with a `schema` applies its own and is counted under its own name, and processes starting at once don't race.
+import shelf
+import peek
+import std/sql { DbError, Db }
+import std/env
+
+schema {
+  create table mp_items (id bigint generated always as identity primary key, name text not null);
+}
+
+fn url(): string { return env.get("DATABASE_URL") ?? panic("DATABASE_URL isn't set") }
+
+// Two connections at once, as two workers starting together would be. The lock makes one wait for the other, so `create table` runs once.
+fn together(): List<string> {
+  let said: Channel<string> = Channel.bounded(2)
+  scope s {
+    for _ in 0..2 {
+      s.spawn(() => {
+        let db = Db.connect(url()) ?? panic("no database")
+        let done = shelf.install(db)
+        said.send(if done.isOk() { "installed" } else { "failed" })
+      })
+    }
+  }
+  return [said.recv() ?? "", said.recv() ?? ""]
+}
+
+fn run(): Result<void, DbError> {
+  let db = try Db.connect(url())
+  try peek.reset(db)
+  print(together().join(", ")) // expect: installed, installed
+  try db.migrate()
+  print((try peek.applied(db)).join(", ")) // expect: (program) 1, shelf 1, shelf 2
+
+  // Again changes nothing, where `create table` would fail if it ran twice.
+  try db.migrate()
+  try shelf.install(db)
+  try shelf.put(db, "a", 3)
+  print("${try shelf.total(db) ?? 0}") // expect: 3
+
+  // Inside a transaction of the caller's, it's part of that.
+  let undone = db.transaction(() => {
+    try peek.reset(db)
+    try shelf.install(db)
+    return Err(DbError { state: "XX000", message: "undo it" })
+  })
+  print("${undone.isErr()}, ${(try peek.applied(db)).join(", ")}") // expect: true, (program) 1, shelf 1, shelf 2
+
+  // A migration that isn't what was applied stops it, before anything else is.
+  try peek.spoil(db, "shelf", 2)
+  match shelf.install(db) {
+    Ok(_) => print("applied over a changed migration")
+    Err(e) => print("${e.state}: ${e.message}") // expect: SL005: migration 2 of `shelf` isn't what this database had applied, so it's been changed since: put the change in a new migration instead
+  }
+  try peek.reset(db)
+  return Ok()
+}
+
+fn main() {
+  match run() {
+    Ok(_) => print("done") // expect: done
+    Err(e) => print("failed: ${e.state} ${e.message}")
+  }
+}

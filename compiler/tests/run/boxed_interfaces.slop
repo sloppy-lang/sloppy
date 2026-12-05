@@ -1,0 +1,115 @@
+// A value that isn't an object, such as an `int` or a type of one value that's one, can be an interface's value: it's boxed where it becomes one, and a call through
+// the table is what a record's is. A `string`, `Bytes` and a type of one value that's one of those are objects already, and need no box.
+interface Shown for int, float, string, bool, Char, Bytes, u8 { fn toString(self): string }
+interface Labelled { fn label(self): string }
+interface Capped for int { fn max(self, other: int): int }
+
+type Cat: Shown, Labelled = { name: string }
+fn Cat.toString(self) { return "cat ${self.name}" }
+fn Cat.label(self) { return "a cat" }
+type Qty(int): Shown, Labelled
+fn Qty.toString(self) { return "${self.value} pcs" }
+fn Qty.label(self) { return "a quantity" }
+type Age(int): Shown where self >= 0
+fn Age.toString(self) { return "${self.value} years" }
+type Name(string): Shown
+fn Name.toString(self) { return "called ${self.value}" }
+type Pick(string?): Shown
+fn Pick.toString(self) { return self.value ?? "nothing" }
+type Tag = { what: Shown }
+
+// A top-level one is made at start, as a record that becomes one is.
+let ONE: Shown = 1
+let WORD: Shown = "word"
+let LISTED: List<Shown> = [Cat { name: "Kit" }, 2, Qty(4)]
+
+fn show(x: Shown): string { return x.toString() }
+fn either(n: int): Shown {
+  if n > 0 { return n }
+  return Cat { name: "none" }
+}
+
+fn main() {
+  let things: List<Shown> = [Cat { name: "Tom" }, 5, 2.5, "text", true, 'c', Qty(3), Age(41), Name("Ada"), Pick("held"), Pick(None), "ab".toBytes(), u8(7)]
+  for t in things { print(t.toString()) }
+  // expect: cat Tom
+  // expect: 5
+  // expect: 2.5
+  // expect: text
+  // expect: true
+  // expect: c
+  // expect: 3 pcs
+  // expect: 41 years
+  // expect: called Ada
+  // expect: held
+  // expect: nothing
+  // expect: <2 bytes>
+  // expect: 7
+  print("${things}") // expect: [cat Tom, 5, 2.5, text, true, c, 3 pcs, 41 years, called Ada, held, nothing, <2 bytes>, 7]
+
+  print("${ONE} ${WORD} ${LISTED}") // expect: 1 word [cat Kit, 2, 4 pcs]
+  print(show(42)) // expect: 42
+  print(show(Qty(1))) // expect: 1 pcs
+  print(either(9).toString()) // expect: 9
+  print(either(0).toString()) // expect: cat none
+  let tag = Tag { what: -1 }
+  print("${tag.what} ${tag}") // expect: -1 Tag { what: -1 }
+  let maybe: Shown? = 8
+  print(maybe?.toString() ?? "none") // expect: 8
+
+  // Without a `toString` of its own, a boxed value shows as a record does through the same interface.
+  let labelled: List<Labelled> = [Cat { name: "Tom" }, Qty(2)]
+  print("${labelled} ${labelled.map(l => l.label())}") // expect: [<Labelled>, <Labelled>] ["a cat", "a quantity"]
+  let capped: Capped = 3
+  print("${capped.max(5)} ${capped.max(1)}") // expect: 5 3
+
+  // `==` is whether it's the same value, as it is for a record through an interface: a copy is, and another that's equal isn't.
+  let five: Shown = 5
+  let same = five
+  let other: Shown = 5
+  let cat: Shown = Cat { name: "Tom" }
+  let otherCat: Shown = Cat { name: "Tom" }
+  print("${five == same} ${five == other} ${cat == cat} ${cat == otherCat}") // expect: true false true false
+  // The reference's example: `contains` is `==` on each item, so a list holding a `5` doesn't contain another.
+  let held: List<Shown> = [cat, 5]
+  print("${held.contains(5)} ${held.contains(cat)}") // expect: false true
+
+  // What implements an interface is that, when a `match` asks, and a number is too now.
+  let mixed: int | Cat = 4
+  match mixed {
+    s: Shown => print("shown ${s}") // expect: shown 4
+  }
+
+  // Boxes can't change, so they go to other tasks and other cores, as what a plain interface holds has to.
+  let results: Channel<string> = Channel.bounded(things.length)
+  scope s {
+    for t in things {
+      s.spawn(() => results.send(t.toString()))
+    }
+  }
+  var got: List<string> = []
+  for _ in 0..things.length { got = got.add(results.recv() ?? "") }
+  print("${got.sorted().join(",")}") // expect: 2.5,3 pcs,41 years,5,7,<2 bytes>,c,called Ada,cat Tom,held,nothing,text,true
+  print("${things.parallelMap(t => t.toString().length)}") // expect: [7, 1, 3, 4, 4, 1, 5, 8, 10, 4, 7, 9, 1]
+  let fromCores = [0, 1, 2, 3].parallelMap(n => {
+    let held: Shown = Qty(n)
+    return held
+  })
+  print("${fromCores}") // expect: [0 pcs, 1 pcs, 2 pcs, 3 pcs]
+
+  // A box that holds what can reach a cycle is traced, so the cycle is still collected while the program waits.
+  for _ in 0..100 { tie() }
+  sleep(Duration.millis(50))
+}
+
+mutable interface Thing { fn toString(self): string }
+mutable type Node: Thing = { var next: Thing? }
+fn Node.toString(self) { return "node" }
+type Link(Thing?): Thing
+fn Link.toString(self) { return "link" }
+
+fn tie() {
+  let node = Node { next: None }
+  let inner: Thing = node
+  node.next = Link(Some(inner))
+}

@@ -1,0 +1,11 @@
+<!-- wrong: the second line refers to account 3000 in EUR, and that account is only there in NOK -->
+<ledger xmlns="urn:example:ledger">
+  <accounts>
+    <account currency="NOK"><number>1920</number></account>
+    <account currency="NOK"><number>3000</number></account>
+  </accounts>
+  <entry id="1">
+    <line account="1920" currency="NOK"/>
+    <line account="3000" currency="EUR"/>
+  </entry>
+</ledger>

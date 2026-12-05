@@ -1,0 +1,142 @@
+// Tests the client against a real Redis from a fixture, then against a server that sends what no Redis should.
+import std/container
+import std/net
+import redis { Reply }
+
+fn text(data: Bytes?): string { return data?.toTextLossy() ?? "<none>" }
+
+fn replying(answers: List<string>, ports: Channel<int>) {
+  let listener = net.listen("127.0.0.1", 0).expect("a free port")
+  ports.send(listener.port)
+  for answer in answers {
+    let conn = listener.accept().expect("connected")
+    let _ = conn.read()
+    let _ = conn.write(answer)
+    sleep(Duration.millis(5))
+    conn.close()
+  }
+}
+
+fn hostile(): Result<void> {
+  let answers = [
+    "\$-2\r\n",
+    "\$99999999999\r\n",
+    "\$3\r\nabcXY",
+    "\$5\r\nab",
+    "*-5\r\n",
+    "*999999999\r\n",
+    ":twelve\r\n",
+    "?what\r\n",
+    "\r\n",
+    "${"*1\r\n".repeat(50)}:1\r\n",
+    "${"x".repeat(70000)}\r\n",
+    "",
+  ]
+  let ports: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => replying(answers, ports))
+    let port = ports.recv().expect("it says")
+    for _ in answers {
+      let r = try redis.connect("127.0.0.1", port)
+      match r.call(["GET", "k"]) {
+        Ok(reply) => print("accepted: ${reply}")
+        Err(e) => print(e.message())
+      }
+    }
+  }
+  return Ok()
+}
+
+// One that can't use much memory or CPU.
+fixture server(lifetime: .Run): container.Container {
+  let c = try container.start("redis:7-alpine", ports: [6379], wait: .Command(["redis-cli", "ping"]), memory: "256m", cpus: 1.0)
+  defer c.stop()
+  provide c
+}
+
+test "the client on a real Redis" {
+  let c = try use(server)
+  try against(try c.port(6379))
+}
+
+fn against(port: int): Result<void> {
+  let r = try redis.connect("127.0.0.1", port, database: 3)
+  let _ = try r.call(["FLUSHDB"])
+  try r.ping()
+
+  try r.set("greeting", "hello")
+  print(text(try r.get("greeting")))
+  print("${try r.getText("nothing here") ?? "<none>"}")
+  print("exists: ${try r.exists("greeting")} ${try r.exists("nothing here")}")
+
+  let binary = Bytes.new([0, 255, 13, 10, 0, 200])
+  try r.set("binary", binary)
+  print("binary-safe: ${(try r.get("binary")) == Some(binary)}")
+  let large = "x".repeat(5000000)
+  try r.set("large", large)
+  print("large: ${(try r.get("large"))?.length ?? 0}")
+
+  print("incr: ${try r.incr("count")} ${try r.incr("count", by: 41)}")
+  try r.set("number", 7)
+  print("an int: ${text(try r.get("number"))}")
+
+  try r.set("brief", "x", expires: Duration.millis(40))
+  print("before: ${try r.exists("brief")}")
+  sleep(Duration.millis(120))
+  print("after: ${try r.exists("brief")}")
+  print("expire: ${try r.expire("greeting", Duration.seconds(100))} ${try r.expire("nothing here", Duration.seconds(100))}")
+
+  print("push: ${try r.rpush("list", "a")} ${try r.rpush("list", Bytes.new([98]))} ${try r.rpush("list", "c")}")
+  print((try r.lrange("list")).map(v => v.toTextLossy()).join(","))
+  print((try r.lrange("list", from: 1, to: 1)).map(v => v.toTextLossy()).join(","))
+
+  try r.hset("hash", "a", "1")
+  try r.hset("hash", "b", Bytes.new([50]))
+  print("${text(try r.hget("hash", "a"))} ${text(try r.hget("hash", "z"))}")
+  print((try r.hgetAll("hash")).entries().sortedBy(e => e.key).map(e => "${e.key}=${e.value.toTextLossy()}").join(","))
+
+  print("deleted: ${try r.del(["greeting", "binary", "nothing here"])}")
+
+  match r.call(["NOSUCHCOMMAND"]) {
+    Ok(reply) => print("accepted: ${reply}")
+    Err(e) => print("refused: ${e.message().contains("unknown command")}")
+  }
+  match r.rpush("hash", "wrong type") {
+    Ok(_) => print("pushed onto a hash")
+    Err(e) => print("refused: ${e.message().startsWith("WRONGTYPE")}")
+  }
+  try r.ping() // and it can still be used after being told no
+
+  let replies = try r.pipeline([["SET", "p", "1"], ["INCR", "p"], ["NOSUCHCOMMAND"], ["GET", "p"]])
+  print("pipeline: ${replies.length}")
+  for reply in replies {
+    match reply {
+      Reply.Status(s) => print("  status ${s}")
+      Reply.Number(n) => print("  number ${n}")
+      Reply.Value(v) => print("  value ${v.toTextLossy()}")
+      Reply.Nothing => print("  nothing")
+      Reply.Several(_) => print("  several")
+      Reply.Refused(_) => print("  refused")
+    }
+  }
+  let many: MutList<List<redis.Arg>> = MutList.empty()
+  for _ in 0..10000 { many.push(["INCR", "fast"]) }
+  print("10000 in one go: ${(try r.pipeline(many.freeze())).last() == Some(Reply.Number(10000))}")
+
+  let listening = try redis.connect("127.0.0.1", port)
+  try listening.subscribe("news")
+  print("heard by ${try r.publish("news", "first")}")
+  let _ = try r.publish("news", Bytes.new([104, 105]))
+  let m = try listening.nextMessage()
+  print("${m.channel}: ${m.data.toTextLossy()}")
+  print((try listening.nextMessage()).data.toTextLossy())
+
+  match redis.connect("127.0.0.1", port, password: "wrong") {
+    Ok(_) => print("logged in without one")
+    Err(_) => print("a password it doesn't want: refused")
+  }
+
+  try hostile()
+  print("done")
+  return Ok()
+}

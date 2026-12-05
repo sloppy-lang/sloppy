@@ -1,0 +1,5 @@
+<!-- Refused: The include names sub/../../../outside/outside.xsd, which starts inside the directory of the schema and ends outside it. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:escape" xmlns:e="urn:example:escape">
+  <xs:include schemaLocation="sub/../../../outside/outside.xsd"/>
+  <xs:element name="root" type="e:Leaked"/>
+</xs:schema>

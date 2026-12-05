@@ -1,0 +1,4 @@
+<!-- wrong: both-steps: three digits: it matches the pattern of the derived type and not the pattern of its base -->
+<root>
+  <both-steps>123</both-steps>
+</root>

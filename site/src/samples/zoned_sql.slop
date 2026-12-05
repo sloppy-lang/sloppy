@@ -1,0 +1,28 @@
+import std/time { Instant, TimeZone, ZonedDateTime }
+import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation }
+
+schema sqlite {
+  create table trips (
+    id integer primary key,
+    leave_at text not null,
+    leave_zone text not null references time_zone (name)
+  );
+}
+
+column trips.leave: ZonedDateTime
+
+fn main(): Result<void, Error | DbError | UniqueViolation | ForeignKeyViolation> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  let at = try Instant.parse("2026-11-28T16:30:00Z")
+  let oslo = at.toZonedDateTime(try TimeZone.of("Europe/Oslo"))
+  let tokyo = at.toZonedDateTime(try TimeZone.of("Asia/Tokyo"))
+  try db.sql { insert into trips (id, leave_at, leave_zone) values (1, ${oslo}) }
+  try db.sql { insert into trips (id, leave_at, leave_zone) values (2, ${tokyo}) }
+
+  for t in try db.sql { select * from trips order by id } {
+    print("${t.id}: ${t.leave}, on ${t.leave.toPlainDate()} there")
+  }
+  print(debug(db.sql { insert into trips (id, leave_at, leave_zone) values (3, '2026-11-28T16:30:00Z', 'Europe/Olso') }))
+  return Ok()
+}

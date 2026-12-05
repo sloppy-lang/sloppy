@@ -1,0 +1,2 @@
+<!-- wrong: schemaLocation has no prefix, so it is an ordinary attribute, which the type does not declare -->
+<root xmlns="urn:example:located" schemaLocation="urn:example:located a.xsd"/>

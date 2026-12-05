@@ -1,0 +1,123 @@
+// Mutable state can't cross into another task.
+mutable type Counter = { var count: int }
+type Holder = { counter: Counter }
+
+fn capturesMutableType() {
+  let counter = Counter { count: 0 }
+  scope s { s.spawn(() => { counter.count += 1 }) } // error `counter`: this closure captures `counter`, which can change // related `() => { counter.count += 1 }`: the closure
+}
+
+fn capturesVar() {
+  var total = 0
+  scope s { s.spawn(() => { total += 1 }) } // error `total`: this closure captures `total` // related `() => { total += 1 }`: the closure
+}
+
+// What it only reads can be copied first, and what it writes has to be shared.
+fn readsVar() {
+  var total = 0
+  total += 1
+  scope s { s.spawn(() => { print("${total}") }) } // error `total`: Copy what it needs into a `let` of immutable data first. // related `() => { print("${total}") }`: the closure
+}
+
+fn writesVar() {
+  var seen = 0
+  var total = 0
+  scope s { s.spawn(() => { print("${seen}"); total = 1 }) } // error `total`: Send the changes through a `Channel`, or share `total` in an `Atom`: `let total = tasks.Atom.new(...)`, and `total.update(...)` in the closure. // related `() => { print("${seen}"); total = 1 }`: the closure
+}
+
+fn writesField() {
+  let counter = Counter { count: 0 }
+  scope s { s.spawn(() => { counter.count = 2 }) } // error `counter`: share `counter` in an `Atom` // related `() => { counter.count = 2 }`: the closure
+}
+
+fn capturesHolder(holder: Holder) {
+  scope s { s.spawn(() => { print("${holder.counter.count}") }) } // error `holder`: this closure captures `holder` // related `() => { print("${holder.counter.count}") }`: the closure
+}
+
+fn capturesMutableCollection() {
+  let items = MutList.empty()
+  items.push(1)
+  scope s { s.spawn(() => { print("${items.length}") }) } // error `items`: this closure captures `items` // related `() => { print("${items.length}") }`: the closure
+}
+
+fn capturesImmutableIsFine(items: List<int>) {
+  let label = "x"
+  scope s { s.spawn(() => { print("${items.length} ${label}") }) }
+}
+
+fn localClosureIsFine(items: List<int>) {
+  let counter = Counter { count: 0 }
+  items.forEach(n => counter.count += n)
+}
+
+fn plainFnValue(run: mutable fn()) {
+  scope s { s.spawn(run) } // error: a `mutable fn` can't be used where a plain `fn` is expected
+}
+
+// A mutable type can't implement a plain interface, or it could be shared through it.
+interface Store {
+  fn size(self): int
+}
+
+mutable interface Sink {
+  fn write(self, text: string)
+}
+
+type Fixed: Store = { n: int }
+fn Fixed.size(self) { return self.n }
+
+mutable type Growing: Store = { var n: int } // error: `Growing` is a `mutable type`, and `Store` isn't a `mutable interface`
+fn Growing.size(self) { return self.n }
+
+mutable type Buffer: Sink = { var text: string }
+fn Buffer.write(self, text: string) { self.text = text }
+
+fn takesStore(store: Store) {}
+fn takesSink(sink: Sink) {}
+
+fn passes(fixed: Fixed, growing: Growing, buffer: Buffer) {
+  takesStore(fixed)
+  takesStore(growing) // error: doesn't implement `Store`
+  takesSink(buffer)
+}
+
+// Nor can what holds something that can change, or a plain `fn` could capture that through the interface, where its type doesn't show it.
+type Wrapped: Store = { counter: Counter } // error: its field `counter` is `Counter`, which can change, and `Store` isn't a `mutable interface`
+fn Wrapped.size(self) { return self.counter.count }
+
+type Deeper = { wrapped: Holder }
+fn Deeper.size(self) { return self.wrapped.counter.count }
+
+type Box<T>: Store = { item: T }
+fn Box.size(self) { return 1 }
+
+type Slot =
+  | Empty
+  | Full { items: MutList<int> }
+fn Slot.size(self) { return 0 }
+
+type Pending =
+  | Waiting(MutList<int>)
+  | Done
+fn Pending.size(self) { return 0 }
+
+type Callback = { run: mutable fn() }
+fn Callback.size(self) { return 0 }
+
+type Locked: Sink = { counter: Counter }
+fn Locked.write(self, text: string) { self.counter.count = text.length }
+
+fn sizeOf<T: Store>(x: T): int { return x.size() }
+
+fn hidden(holder: Holder, deeper: Deeper, slot: Slot, pending: Pending, callback: Callback, locked: Locked) {
+  takesStore(deeper) // error: its field `wrapped` is `Holder`, which has something in it that can change
+  takesStore(Box { item: holder }) // error: its field `item` is `Holder`
+  takesStore(Box { item: 1 })
+  takesStore(slot) // error: `Slot.Full`'s `items` is `MutList<int>`, which can change
+  takesStore(pending) // error: `Pending.Waiting` holds `MutList<int>`
+  takesStore(callback) // error: its field `run` is `mutable fn()`, which can change
+  takesSink(locked)
+  let _ = sizeOf(deeper) // error: `sizeOf` needs its `T` to implement `Store`, and `Deeper` doesn't
+  let stores: List<Store> = [Box { item: 1 }, deeper] // error: doesn't implement `Store`
+  print("${stores.length}")
+}

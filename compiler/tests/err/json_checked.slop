@@ -1,0 +1,12 @@
+// What `json` takes in place of what it had: a number is a checked `json.Numeral`, and how a format spells names is `format.Casing`, which was the prelude's
+// `Naming`. json_value.slop has what a number's rule refuses.
+import std/json
+
+fn main() {
+  print(json.write(json.Value.Number("7"))) // error: expected `json.Numeral`, but this is `string`
+  let _ = json.Casing.SnakeCase // error `Casing`: `format` has one: `format.Casing`, with `import std/format`.
+  let _ = Naming.SnakeCase // error `Naming`: How a format spells names is `Casing`, after `import std/format { Casing }`
+  let _ = json.format(naming: json.format().casing) // error `naming`: Did you mean `casing`?
+}
+
+fn spelled(_: Naming) {} // error `Naming`: there's no type called `Naming`

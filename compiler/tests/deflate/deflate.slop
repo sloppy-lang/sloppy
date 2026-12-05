@@ -1,0 +1,211 @@
+// `gzip.inflate`, `gzip.deflate` and what they are a piece at a time, with and without zlib around them, and `binary`'s three checksums: the published answers,
+// what's written read back however it's cut, each way a stream can be wrong, and the limit.
+import std/binary
+import std/gzip
+
+let DIGITS = Bytes("123456789")
+let HELLO = Bytes("hello")
+
+fn said(result: Result<Bytes, gzip.Failure>): string {
+  return match result {
+    Ok(data) => "${data.length} bytes"
+    Err(gzip.TooLarge { .. }) => "too large"
+    Err(e) => "${e}"
+  }
+}
+
+// `packed` given `step` bytes at a time. Also what was left over once it was done.
+fn inPieces(packed: Bytes, step: int, zlib: bool): Result<(Bytes, int), gzip.Failure> {
+  let d = gzip.inflater(zlib: zlib)
+  let parts = MutList.empty<Bytes>()
+  var at = 0
+  while at < packed.length {
+    let to = if at + step < packed.length { at + step } else { packed.length }
+    d.add(packed.slice(at, to: to))
+    at = to
+    while let out = try d.next() {
+      if out.length > 66000 { panic("a piece of ${out.length} bytes") }
+      parts.push(out)
+    }
+  }
+  d.end()
+  while let out = try d.next() { parts.push(out) }
+  if !d.done() { panic("it gave everything and isn't done") }
+  return Ok((Bytes.join(parts.freeze()), d.unused()))
+}
+
+fn noise(count: int, seed: int): Bytes {
+  let out = MutList.empty<int>()
+  var state = seed
+  for _ in 0..count {
+    state = (state * 1103515245 + 12345) % 2147483648
+    out.push((state / 65536) % 256)
+  }
+  return Bytes.new(out.freeze())
+}
+
+fn filled(count: int, each: fn(int): int): Bytes {
+  let out = MutList.empty<int>()
+  for n in 0..count { out.push(each(n)) }
+  return Bytes.new(out.freeze())
+}
+
+fn sample(): Bytes {
+  var text = ""
+  for n in 0..6000 { text = "${text}${n * 7919 % 1000} is a number and so is ${n}\n" }
+  return Bytes.join([Bytes(text), Bytes("\0".repeat(200000)), noise(70000, 7), Bytes(text)])
+}
+
+test "the checksums' published answers" {
+  assert binary.crc32(DIGITS) == 0xCBF43926
+  assert binary.crc32c(DIGITS) == 0xE3069283
+  assert binary.adler32(DIGITS) == 0x091E01DE
+  assert binary.crc32(Bytes("")) == 0 && binary.crc32c(Bytes("")) == 0 && binary.adler32(Bytes("")) == 1
+  assert binary.crc32(Bytes("The quick brown fox jumps over the lazy dog")) == 0x414FA339
+  assert binary.adler32(Bytes("Wikipedia")) == 0x11E60398
+  // RFC 3720's, for CRC-32C: 32 bytes of zeros, of ones, and counting up.
+  assert binary.crc32c(Bytes("\0".repeat(32))) == 0x8A9136AA
+  assert binary.crc32c(filled(32, _ => 0xFF)) == 0x62A8AB43
+  assert binary.crc32c(filled(32, n => n)) == 0x46DD794E
+}
+
+test "a checksum of pieces is the checksum of the whole" {
+  let data = Bytes.join([noise(20000, 3), filled(9000, _ => 0xFF)])
+  for step in [1, 3, 7, 8, 9, 64, 5551, 5552, 5553, 28999] {
+    var crc = 0
+    var castagnoli = 0
+    var adler = 1
+    var at = 0
+    while at < data.length {
+      let to = if at + step < data.length { at + step } else { data.length }
+      let piece = data.slice(at, to: to)
+      crc = binary.crc32(piece, continuing: crc)
+      castagnoli = binary.crc32c(piece, continuing: castagnoli)
+      adler = binary.adler32(piece, continuing: adler)
+      at = to
+    }
+    assert crc == binary.crc32(data) && castagnoli == binary.crc32c(data) && adler == binary.adler32(data)
+  }
+  assert binary.crc32(data) != binary.crc32c(data)
+}
+
+test "streams written out by hand" {
+  // RFC 1951: a stored block, a block with the fixed codes, and nothing at all.
+  assert gzip.inflate(Bytes.new([1, 5, 0, 0xFA, 0xFF, 0x68, 0x65, 0x6C, 0x6C, 0x6F]), maxBytes: 100) == Ok(HELLO)
+  assert gzip.inflate(Bytes.new([0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00]), maxBytes: 100) == Ok(HELLO)
+  assert gzip.inflate(Bytes.new([3, 0]), maxBytes: 100) == Ok(Bytes(""))
+  // RFC 1950 around each: the default header, the fastest one's, and the best one's.
+  let sum = [0x06, 0x2C, 0x02, 0x15]
+  assert binary.adler32(HELLO) == 0x062C0215
+  assert gzip.inflate(Bytes.join([Bytes.new([0x78, 0x9C, 0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x07, 0x00]), Bytes.new(sum)]), maxBytes: 100, zlib: true) == Ok(HELLO)
+  assert gzip.inflate(Bytes.join([Bytes.new([0x78, 0x01, 1, 5, 0, 0xFA, 0xFF, 0x68, 0x65, 0x6C, 0x6C, 0x6F]), Bytes.new(sum)]), maxBytes: 100, zlib: true) == Ok(HELLO)
+  assert gzip.inflate(Bytes.new([0x78, 0xDA, 3, 0, 0, 0, 0, 1]), maxBytes: 100, zlib: true) == Ok(Bytes(""))
+  assert gzip.inflate(Bytes.new([0x08, 0x1D, 3, 0, 0, 0, 0, 1]), maxBytes: 100, zlib: true) == Ok(Bytes("")) // a window of 256 bytes
+  // What's written here: zlib's header, then blocks, then the last block and the checksum.
+  let written = gzip.deflate(HELLO, zlib: true)
+  assert written.slice(0, to: 2) == Bytes.new([0x78, 0x9C]) && written.slice(written.length - 4) == Bytes.new(sum)
+  assert gzip.deflate(Bytes("")) == Bytes.new([1, 0, 0, 0xFF, 0xFF])
+  assert gzip.deflate(Bytes(""), zlib: true) == Bytes.new([0x78, 0x9C, 1, 0, 0, 0xFF, 0xFF, 0, 0, 0, 1])
+}
+
+test "what's written is read back, however it's cut" {
+  let data = sample()
+  for zlib in [false, true] {
+    let packed = gzip.deflate(data, zlib: zlib)
+    assert packed.length < data.length / 2
+    assert gzip.inflate(packed, maxBytes: data.length, zlib: zlib) == Ok(data)
+    for step in [1, 2, 9, 100, 4096, 65536, 10000000] { assert inPieces(packed, step, zlib) == Ok((data, 0)) }
+    // Made a piece at a time, some of them empty.
+    let d = gzip.deflater(zlib: zlib)
+    let parts = MutList.empty<Bytes>()
+    var at = 0
+    for size in [0, 1, 70000, 0, 5, 300000] {
+      parts.push(d.add(data.slice(at, to: at + size)))
+      at += size
+    }
+    parts.push(d.add(data.slice(at)))
+    parts.push(d.finish())
+    assert gzip.inflate(Bytes.join(parts.freeze()), maxBytes: data.length, zlib: zlib) == Ok(data)
+    for size in [0, 1, 2, 3, 100, 65535, 65536, 65537] {
+      let small = data.slice(0, to: size)
+      assert gzip.inflate(gzip.deflate(small, zlib: zlib), maxBytes: size, zlib: zlib) == Ok(small)
+    }
+  }
+  // One isn't the other.
+  assert gzip.inflate(gzip.deflate(data), maxBytes: data.length, zlib: true).isErr()
+  assert gzip.inflate(gzip.deflate(data, zlib: true), maxBytes: data.length).isErr()
+  assert gzip.decompress(gzip.deflate(data, zlib: true), maxBytes: data.length).isErr()
+  assert gzip.inflate(gzip.compress(data), maxBytes: data.length, zlib: true).isErr()
+}
+
+test "what comes after a stream's end is left alone" {
+  for zlib in [false, true] {
+    let packed = Bytes.join([gzip.deflate(HELLO, zlib: zlib), Bytes("the rest")])
+    assert said(gzip.inflate(packed, maxBytes: 100, zlib: zlib)) == "there's something after its end"
+    for step in [1, 3, 1000] { assert inPieces(packed, step, zlib) == Ok((HELLO, 8)) }
+  }
+}
+
+fn changed(data: Bytes, at: int, to: int): Bytes { return Bytes.join([data.slice(0, to: at), Bytes.new([to]), data.slice(at + 1)]) }
+
+test "each way of being wrong" {
+  let data = sample()
+  let zlib = gzip.deflate(data, zlib: true)
+  let raw = gzip.deflate(data)
+  let limit = data.length
+  assert said(gzip.inflate(Bytes(""), maxBytes: limit, zlib: true)) == "it isn't zlib"
+  assert said(gzip.inflate(Bytes.new([0x78]), maxBytes: limit, zlib: true)) == "it ends too soon"
+  assert said(gzip.inflate(changed(zlib, 1, 0x9D), maxBytes: limit, zlib: true)) == "it isn't zlib" // not a multiple of 31
+  assert said(gzip.inflate(changed(changed(zlib, 0, 0x79), 1, 0x18), maxBytes: limit, zlib: true)) == "it isn't zlib" // a method other than deflate
+  assert said(gzip.inflate(changed(changed(zlib, 0, 0x88), 1, 0x1C), maxBytes: limit, zlib: true)) == "it isn't zlib" // a window past 32 KiB
+  assert said(gzip.inflate(changed(zlib, 1, 0x20), maxBytes: limit, zlib: true)) == "it needs a dictionary that isn't here"
+  assert said(gzip.inflate(changed(zlib, zlib.length - 1, zlib.at(zlib.length - 1) ^ 1), maxBytes: limit, zlib: true)) == "its checksum is wrong"
+  assert said(gzip.inflate(changed(zlib, zlib.length - 4, zlib.at(zlib.length - 4) ^ 0x80), maxBytes: limit, zlib: true)) == "its checksum is wrong"
+  assert said(gzip.inflate(zlib.slice(0, to: zlib.length - 1), maxBytes: limit, zlib: true)) == "it ends too soon"
+  assert said(gzip.inflate(zlib.slice(0, to: zlib.length - 4), maxBytes: limit, zlib: true)) == "it ends too soon"
+  assert said(gzip.inflate(Bytes(""), maxBytes: limit)) == "it ends too soon"
+  assert said(gzip.inflate(Bytes.new([7]), maxBytes: limit)) == "a block's type means nothing"
+  assert said(gzip.inflate(Bytes.new([1, 5, 0, 0xFA, 0xFE, 0x68, 0x65, 0x6C, 0x6C, 0x6F]), maxBytes: limit)) == "a stored block's length is wrong"
+  assert said(gzip.inflate(Bytes.new([1, 5, 0, 0xFA, 0xFF, 0x68, 0x65]), maxBytes: limit)) == "it ends too soon"
+  assert said(gzip.inflate(Bytes.new([0x03, 0x02, 0x00]), maxBytes: limit)) == "it refers to before its start" // a match with nothing before it to copy
+  assert said(gzip.inflate(raw.slice(0, to: raw.length - 5), maxBytes: limit)) == "it ends too soon" // all but its last block
+  for cut in 0..300 {
+    let at = cut * (raw.length / 300)
+    assert gzip.inflate(raw.slice(0, to: at), maxBytes: limit).isErr()
+    assert gzip.inflate(zlib.slice(0, to: at), maxBytes: limit, zlib: true).isErr()
+    assert inPieces(zlib.slice(0, to: at), 777, zlib: true).isErr()
+  }
+  for n in 0..400 {
+    // Whatever a changed byte does, it's an answer, and zlib's checksum means it's never the wrong data.
+    let at = n * (zlib.length / 400)
+    let other = gzip.inflate(changed(zlib, at, zlib.at(at) ^ 0x20), maxBytes: limit, zlib: true)
+    if at != 1 { assert other.isErr() } // the header's second byte has bits nothing reads
+    let _ = gzip.inflate(changed(raw, n * (raw.length / 400), 0x55), maxBytes: limit)
+  }
+}
+
+test "the limit" {
+  let zeros = Bytes("\0".repeat(8 << 20))
+  for zlib in [false, true] {
+    let packed = gzip.deflate(zeros, zlib: zlib)
+    assert packed.length < 20000
+    assert said(gzip.inflate(packed, maxBytes: (8 << 20) - 1, zlib: zlib)) == "too large"
+    assert said(gzip.inflate(packed, maxBytes: 1000, zlib: zlib)) == "too large"
+    assert gzip.inflate(packed, maxBytes: 8 << 20, zlib: zlib).map(d => d.length) == Ok(8 << 20)
+    let d = gzip.inflater(maxBytes: Some(100000), zlib: zlib)
+    d.add(packed)
+    var made = 0
+    var stopped = false
+    while !stopped {
+      match d.next() {
+        Ok(Some(piece)) => made += piece.length
+        Ok(None) => panic("it wanted more with all of it there")
+        Err(e) => {
+          stopped = true
+          assert e is gzip.TooLarge { .. }
+        }
+      }
+    }
+    assert made <= 100000 // what was over the limit was never handed out
+  }
+}

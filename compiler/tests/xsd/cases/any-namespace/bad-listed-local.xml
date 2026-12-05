@@ -1,0 +1,2 @@
+<!-- wrong: the child is in no namespace, which is not in the list -->
+<w:listed xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c"><x/></w:listed>

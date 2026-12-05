@@ -1,0 +1,356 @@
+// Checks a signed JSON Web Token against an issuer's public keys. Signatures are `crypto.verify`'s, on OpenSSL, which is linked only into programs that call
+// something here.
+//
+//   import std/fetch
+//   import std/jwt
+//
+//   type Claims = { sub: string, nonce: string }
+//
+//   let keys = try jwt.remoteKeys(fetch.client(tls: fetch.systemCerts()), provider.jwksUri)
+//   let claims = try keys.verify<Claims>(idToken, issuer: provider.issuer, audience: clientId)
+//
+// The token's `alg` is only compared with what's allowed and what the key is for, and nothing else in its header is trusted, so `none`, HS256 and a key sent with the
+// token are all rejected. A failure contains nothing from the token. `remoteKeys` fetches the issuer's keys again when they're 10 minutes old or a
+// token names an unknown key, at most once in 30 s, and keeps using the last keys it fetched for 24 hours if fetching fails.
+//
+// It only checks tokens, and can't make one: `crypto.sign` makes a signature. It has no ES384, ES512 or encrypted tokens, and ignores `key_ops` and `typ`.
+// `remoteKeys` takes `http://` only as `http://127.0.0.1:PORT`, and refuses `http://localhost`.
+import std/crypto
+import std/fetch
+import std/format
+import std/json
+import std/time { Instant, Now }
+import std/tasks { Atom }
+
+// Algorithms `verify`'s `algorithms:` can name. Each takes one kind of key. HS256 and `none` are left out because they aren't safe with any.
+pub type Algorithm =
+  | RS256
+  | PS256
+  | ES256
+  | EdDSA
+
+// Why a token was rejected, or keys couldn't be fetched. Each `why` is this library's own words, so all of it is safe to log.
+pub type Failure =
+  | Malformed { why: string } // not a readable JWT: its size, its three parts, base64url or JSON, including a duplicated key
+  | RefusedHeader { why: string } // an `alg` that isn't allowed or doesn't suit the key, or a `crit` or `b64`
+  | UnknownKey { why: string } // no key has that `kid`, even after fetching again if that was allowed yet
+  | BadSignature // the key was found, and the signature doesn't match
+  | MissingClaim { name: string } // a required claim is missing
+  | BadClaims { why: string } // the signature is good, but the claims are the wrong shape or don't fit `T`
+  | WrongIssuer // `iss` isn't exactly `issuer`
+  | WrongAudience // `audience` isn't in `aud`
+  | WrongParty // `aud` has several, and `azp` isn't the expected party
+  | Expired // past `exp`, allowing for `leeway`
+  | NotYetValid // before `nbf`, or `iat` is in the future, allowing for `leeway`
+  | KeysUnavailable { why: string } // for `remoteKeys`, or when the kept keys are older than `keepFor`
+
+pub fn Failure.toString(self): string { // what's wrong, in words
+  return match self {
+    Failure.Malformed { why } => "this isn't a JWT that can be read: ${why}"
+    Failure.RefusedHeader { why } => "this token's header is refused: ${why}"
+    Failure.UnknownKey { why } => "no key for this token: ${why}"
+    Failure.BadSignature => "this token's signature doesn't check out"
+    Failure.MissingClaim { name } => "this token has no `${name}`"
+    Failure.BadClaims { why } => "this token's claims: ${why}"
+    Failure.WrongIssuer => "this token is from another issuer"
+    Failure.WrongAudience => "this token is for another audience"
+    Failure.WrongParty => "this token has several audiences, and `azp` isn't this one"
+    Failure.Expired => "this token has expired"
+    Failure.NotYetValid => "this token isn't valid yet"
+    Failure.KeysUnavailable { why } => "can't get the issuer's keys: ${why}"
+  }
+}
+
+// A JWK that has been read and found usable, with the algorithms it can be used with. That list is only ever narrower than its type allows.
+type Key = { kid: string?, suits: List<Algorithm>, key: crypto.PublicKey }
+
+type Jwk: Marshal = { kty: string, kid: string?, use: string?, alg: string?, n: string?, e: string?, crv: string?, x: string?, y: string? }
+
+type Registered: Marshal = { iss: string?, aud: (string | List<string>)?, azp: string?, exp: float?, nbf: float?, iat: float? }
+
+// The kept keys, and when: `asked` is the last attempt, however it went, and `fetched` is the last answer.
+type Held = { keys: List<Key>, fetched: Instant, asked: Instant, trouble: string? }
+
+type Source = { get: fn(): Result<List<Key>, Failure>, refreshEvery: Duration, keepFor: Duration, cooldown: Duration }
+
+// An issuer's keys. A plain record to share between tasks and pass to a handler, which `workers` share.
+pub opaque type Keys = { source: Source?, held: Atom<Held> }
+
+// The longest token accepted: more than a server takes in a header, so a real token won't hit it.
+let MAX_TOKEN = 65536
+// The most read from a JWKS endpoint, or `client`'s `maxBody` if lower. It's parsed on the scheduler, so this caps how much of it one issuer can take up.
+let MAX_JWKS = 1048576
+
+fn Algorithm.signing(self): crypto.Algorithm {
+  return match self {
+    Algorithm.RS256 => crypto.Algorithm.RS256
+    Algorithm.PS256 => crypto.Algorithm.PS256
+    Algorithm.ES256 => crypto.Algorithm.ES256
+    Algorithm.EdDSA => crypto.Algorithm.Ed25519
+  }
+}
+
+fn algorithmNamed(name: string): Algorithm? {
+  if name == "RS256" { return Some(Algorithm.RS256) }
+  if name == "PS256" { return Some(Algorithm.PS256) }
+  if name == "ES256" { return Some(Algorithm.ES256) }
+  if name == "EdDSA" { return Some(Algorithm.EdDSA) }
+  return None
+}
+
+// One JWK, or `None` for what RFC 7517 5 says to ignore: another `kty` or curve, a missing or wrong member, or a key meant for something else.
+fn keyFrom(jwk: Jwk): Key? {
+  if jwk.use is Some(_) && jwk.use != Some("sig") { return None }
+  let (kinds, first, second) = if jwk.kty == "RSA" {
+    ([Algorithm.RS256, Algorithm.PS256], jwk.n, jwk.e)
+  } else if jwk.kty == "EC" && jwk.crv == Some("P-256") {
+    ([Algorithm.ES256], jwk.x, jwk.y)
+  } else if jwk.kty == "OKP" && jwk.crv == Some("Ed25519") {
+    ([Algorithm.EdDSA], jwk.x, Some(""))
+  } else {
+    (List.empty<Algorithm>(), None, None)
+  }
+  let a = Bytes.fromBase64(first ?? "!", url: true) else { return None }
+  let b = Bytes.fromBase64(second ?? "!", url: true) else { return None }
+  // A key that says what it's for is for that only, and one for something unknown here is for nothing.
+  let suits = if let named = jwk.alg {
+    let only = algorithmNamed(named) else { return None }
+    kinds.filter(kind => kind == only)
+  } else {
+    kinds
+  }
+  let any = suits.first() else { return None }
+  // `crypto` checks an RSA key's size and exponent, and that a point is on its curve.
+  let made = match any {
+    Algorithm.RS256 | Algorithm.PS256 => crypto.rsaPublicKey(a, b)
+    Algorithm.ES256 => crypto.p256PublicKey(a, b)
+    Algorithm.EdDSA => crypto.ed25519PublicKey(a)
+  }
+  let key = made.ok() else { return None }
+  return Some(Key { kid: jwk.kid, suits, key })
+}
+
+fn parseSet(text: string): Result<List<Key>, Failure> {
+  let wire = json.__read(text) else { return Err(Failure.KeysUnavailable { why: "what came back isn't JSON" }) }
+  let fields = match wire {
+    __Wire.Fields(fields) => fields
+    _ => { return Err(Failure.KeysUnavailable { why: "what came back isn't a JWK set" }) }
+  }
+  let items = match fields.get("keys") ?? __Wire.Null {
+    __Wire.Items(items) => items
+    _ => { return Err(Failure.KeysUnavailable { why: "what came back has no `keys` list" }) }
+  }
+  let keys = MutList.empty<Key>()
+  for item in items {
+    if let jwk = json.__from<Jwk>(item).ok() {
+      if let key = keyFrom(jwk) { keys.push(key) }
+    }
+  }
+  return Ok(keys.freeze())
+}
+
+// Keys that never change, from the text of a JWK set. Nothing is fetched, so nothing here reaches `fetch`.
+pub fn keys(jwks: string): Result<Keys, Failure> {
+  let found = try parseSet(jwks)
+  let now = Now.instant()
+  return Ok(Keys { source: None, held: Atom.new(Held { keys: found, fetched: now, asked: now, trouble: None }) })
+}
+
+// `fetch` checks the certificate for `https://` and nothing for `http://`, so anyone in between could hand over their own keys, and checking with them would be
+// pointless. So `http://` is rejected, except on loopback, where it's only as safe as whatever can take that port on this machine. `oidc` holds an issuer and its
+// endpoints to the same. It's the text as written, as `url.parse` would also take `HTTPS://`, and makes `http://127.0.0.1:80` a URL with no port.
+pub fn __canTrust(url: string): bool { return url.startsWith("https://") || url.startsWith("http://127.0.0.1:") }
+
+fn shorter(a: Duration, b: Duration): Duration { return if a.compare(b) < 0 { a } else { b } }
+
+// An issuer's keys from its JWKS endpoint, or `Err` if they can't be fetched now. They're fetched again when a verify finds them `refreshEvery` old or sees an unknown
+// `kid`, but at most once per `cooldown`, whatever tokens come. The verify that noticed waits for the response, up to 5 s, while other tasks carry on with the kept keys.
+// If fetching fails, the kept keys stay in use for `keepFor` after the last response, and then every token is `KeysUnavailable`.
+pub fn remoteKeys(
+  client: fetch.Client,
+  url: string,
+  refreshEvery: Duration = Duration.minutes(10),
+  keepFor: Duration = Duration.hours(24),
+  cooldown: Duration = Duration.seconds(30),
+): Result<Keys, Failure> {
+  if !__canTrust(url) { return Err(Failure.KeysUnavailable { why: "a JWKS endpoint has to be `https://`, or `http://127.0.0.1:` to try it out, as nothing's checked over `http://`" }) }
+  let limit = Duration.seconds(5)
+  let asking = client with { timeout: shorter(client.timeout, limit), connectTimeout: shorter(client.connectTimeout, limit), maxBody: if client.maxBody < MAX_JWKS { client.maxBody } else { MAX_JWKS } }
+  let get: fn(): Result<List<Key>, Failure> = () => {
+    let res = asking.get(url) else why { return Err(Failure.KeysUnavailable { why: "${why}" }) }
+    if !res.ok() { return Err(Failure.KeysUnavailable { why: "the JWKS endpoint said ${res.status}" }) }
+    return parseSet(res.bytes.toText() ?? "")
+  }
+  let found = try get()
+  let now = Now.instant()
+  // Counts as never asked for `cooldown`, so the first unknown `kid` after starting is looked up at once.
+  let held = Held { keys: found, fetched: now, asked: now.add(cooldown.negated()), trouble: None }
+  return Ok(Keys { source: Some(Source { get, refreshEvery, keepFor, cooldown }), held: Atom.new(held) })
+}
+
+// Whether `wait` has passed since `since`. A clock set back counts as passed, or nothing would be fetched until it caught up.
+fn gone(since: Instant, now: Instant, wait: Duration): bool {
+  let passed = since.until(now)
+  return passed.compare(wait) >= 0 || passed.compare(Duration.seconds(0)) < 0
+}
+
+// Fetches again, if it's this task's turn. A bad token can trigger this, so the turn is decided before anything is sent, and it counts from when this started, so a task
+// cancelled on the way leaves nothing to clean up. The `Atom` is never held during this, since the function given to `update` can't yield.
+fn Keys.refresh(self, source: Source) {
+  let now = Now.instant()
+  let mine = self.held.modify(held => {
+    if !gone(held.asked, now, source.cooldown) { return (held, false) }
+    return (held with { asked: now }, true)
+  })
+  if !mine { return }
+  match source.get() {
+    Ok(found) => self.held.update(held => held with { keys: found, fetched: Now.instant(), trouble: None })
+    Err(why) => self.held.update(held => held with { trouble: Some("${why}") })
+  }
+}
+
+// The key for a token: by `kid` if it has one, and otherwise only if exactly one key could match. A known `kid` that doesn't suit is the token's fault, so nothing is fetched.
+fn pick(keys: List<Key>, algorithm: Algorithm, kid: string?): Result<Key?, Failure> {
+  let named = if kid is Some(_) { keys.filter(key => key.kid == kid) } else { keys }
+  let fits = named.filter(key => key.suits.contains(algorithm))
+  if kid is Some(_) && !named.isEmpty() && fits.isEmpty() { return Err(Failure.RefusedHeader { why: "`alg` doesn't suit the key that `kid` names" }) }
+  if fits.length > 1 && kid is None { return Err(Failure.UnknownKey { why: "the token has no `kid`, and more than one key suits its `alg`" }) }
+  return Ok(fits.first())
+}
+
+fn Keys.keyFor(self, algorithm: Algorithm, kid: string?): Result<Key, Failure> {
+  if let source = self.source {
+    if gone(self.held.get().fetched, Now.instant(), source.refreshEvery) { self.refresh(source) }
+    let held = self.held.get()
+    if held.fetched.until(Now.instant()).compare(source.keepFor) >= 0 {
+      return Err(Failure.KeysUnavailable { why: "what's kept is past `keepFor`, and the last try said: ${held.trouble ?? "nothing yet"}" })
+    }
+  }
+  if let found = try pick(self.held.get().keys, algorithm, kid) { return Ok(found) }
+  if let source = self.source {
+    self.refresh(source)
+    if let found = try pick(self.held.get().keys, algorithm, kid) { return Ok(found) }
+  }
+  let trouble = self.held.get().trouble
+  return Err(Failure.UnknownKey { why: if let said = trouble { "and the last try at the issuer's keys said: ${said}" } else { "it isn't one of the issuer's keys" } })
+}
+
+fn malformed(why: string): Failure { return Failure.Malformed { why } }
+
+// A part of the token as bytes. RFC 7515 writes them in base64url with no `=`, so a token has one way to be written, and here `=` is a character the alphabet
+// doesn't have: what's wrong is said of whichever comes first, as for any other.
+fn decoded(part: string, what: string): Result<Bytes, Failure> {
+  let padded = part.indexOf("=")
+  let why = match Bytes.fromBase64(part.slice(0, to: padded ?? part.length), url: true) {
+    Ok(bytes) => if padded.isNone() { return Ok(bytes) } else { None }
+    Err(e) => if padded.isNone() || e.message().startsWith("a character") { Some(e.message()) } else { None }
+  }
+  return Err(malformed("its ${what} isn't base64url: ${why ?? "a character that isn't in base64url's alphabet, at byte ${padded ?? 0}"}"))
+}
+
+// The JSON in one part of the token.
+fn jsonIn(part: string, what: string): Result<__Wire, Failure> {
+  let bytes = try decoded(part, what)
+  let text = bytes.toText() else { return Err(malformed("its ${what} isn't text")) }
+  return json.__read(text).mapErr(_ => malformed("its ${what} isn't JSON, or has the same key twice"))
+}
+
+// Its algorithm, from those allowed, and its `kid`. RFC 7515 4.1.11 says `crit` lists what must be understood, and nothing here understands any of it. RFC 7797's
+// `b64: false` would change what the signature covers.
+fn readHeader(part: string, allowed: List<Algorithm>): Result<(Algorithm, string?), Failure> {
+  let fields = match try jsonIn(part, "header") {
+    __Wire.Fields(fields) => fields
+    _ => { return Err(malformed("its header isn't an object")) }
+  }
+  if fields.has("crit") { return Err(Failure.RefusedHeader { why: "it has a `crit`" }) }
+  if let b64 = fields.get("b64") {
+    if b64 != __Wire.Flag(true) { return Err(Failure.RefusedHeader { why: "it has a `b64` that isn't true" }) }
+  }
+  let name = match fields.get("alg") ?? __Wire.Absent {
+    __Wire.Text(name) => name
+    _ => { return Err(malformed("its header has no `alg`")) }
+  }
+  let algorithm = algorithmNamed(name) else { return Err(Failure.RefusedHeader { why: "its `alg` isn't one this can check" }) }
+  if !allowed.contains(algorithm) { return Err(Failure.RefusedHeader { why: "its `alg` isn't one of those allowed" }) }
+  return match fields.get("kid") ?? __Wire.Absent {
+    __Wire.Absent => Ok((algorithm, None))
+    __Wire.Text(kid) => Ok((algorithm, Some(kid)))
+    _ => Err(malformed("its `kid` isn't text"))
+  }
+}
+
+// What a token says, if it's signed by one of these keys. Nothing is read from its claims before that. The bytes received are checked, not anything rebuilt from them.
+fn Keys.signedClaims(self, token: string, allowed: List<Algorithm>): Result<__Wire, Failure> {
+  if token.length > MAX_TOKEN { return Err(malformed("it's longer than ${MAX_TOKEN} bytes")) }
+  let parts = token.split(".")
+  if parts.length != 3 { return Err(malformed("it doesn't have three parts")) }
+  let (algorithm, kid) = try readHeader(parts[0], allowed)
+  let signature = try decoded(parts[2], "signature")
+  let key = try self.keyFor(algorithm, kid)
+  if crypto.verify(algorithm.signing(), key.key, token.slice(0, to: parts[0].length + 1 + parts[1].length), signature).isErr() { return Err(Failure.BadSignature) }
+  return jsonIn(parts[1], "payload")
+}
+
+fn problemsIn(problems: format.Problems): Failure {
+  return Failure.BadClaims { why: problems.problems.map(p => if p.fields.isEmpty() { p.message } else { "`${p.fields.join("`, `")}`: ${p.message}" }).join("; ") }
+}
+
+fn checkClaims(wire: __Wire, issuer: string, audience: string, party: string?, anyParty: bool, leeway: Duration, requireExp: bool, now: Instant): Result<void, Failure> {
+  let claims = json.__from<Registered>(wire) else problems { return Err(problemsIn(problems)) }
+  let iss = claims.iss else { return Err(Failure.MissingClaim { name: "iss" }) }
+  if iss != issuer { return Err(Failure.WrongIssuer) }
+  let aud = claims.aud else { return Err(Failure.MissingClaim { name: "aud" }) }
+  let audiences = match aud {
+    one: string => [one]
+    many: List<string> => many
+  }
+  if !audiences.contains(audience) { return Err(Failure.WrongAudience) }
+  if audiences.length > 1 && !anyParty {
+    let azp = claims.azp else { return Err(Failure.MissingClaim { name: "azp" }) }
+    if azp != (party ?? audience) { return Err(Failure.WrongParty) }
+  }
+  // Floats, since RFC 7519's NumericDate can have a fraction. JSON can't express infinity, and numbers too big to read have already been refused.
+  let seconds = float(now.epochMillis()) / 1000
+  let skew = leeway.totalSeconds()
+  if let exp = claims.exp {
+    if seconds >= exp + skew { return Err(Failure.Expired) }
+  } else if requireExp {
+    return Err(Failure.MissingClaim { name: "exp" })
+  }
+  if let nbf = claims.nbf {
+    if seconds + skew < nbf { return Err(Failure.NotYetValid) }
+  }
+  if let iat = claims.iat {
+    if seconds + skew < iat { return Err(Failure.NotYetValid) }
+  }
+  return Ok()
+}
+
+// A token's claims, as a `T`, if it's signed by one of these keys with an allowed algorithm, comes from `issuer`, is for `audience`, and is in date. `T` only needs
+// the claims the program uses, and an `int` can't decode an `exp` with a fraction, so leave those out. `aud` can be a list, and then `azp` must be `authorizedParty`, which defaults to
+// `audience`, as OpenID Connect requires of an ID token. An access token for an API can be for several, as Keycloak's are, and any client may have asked for it, so
+// `anyParty: true` doesn't check its `azp`. `requireExp: false` is for a token meant to last, and `now` is for checking an old one. `format` spells `T`'s fields as the
+// issuer does, so `realmAccess` decodes Keycloak's `realm_access`:
+//
+//   let snake = json.format(casing: .SnakeCase)
+//   let claims = try keys.verify<AccessClaims>(token, issuer: issuer, audience: "api", format: snake)
+//
+// This takes 20 µs for RS256 to 70 µs for EdDSA, and nothing else runs on its core meanwhile, as for `crypto.sha256`.
+pub fn Keys.verify<T: Marshal>(
+  self,
+  token: string,
+  issuer: string,
+  audience: string,
+  algorithms: List<Algorithm> = [Algorithm.RS256, Algorithm.PS256, Algorithm.ES256, Algorithm.EdDSA],
+  leeway: Duration = Duration.seconds(30),
+  requireExp: bool = true,
+  authorizedParty: string? = None,
+  anyParty: bool = false,
+  now: Instant = Now.instant(),
+  format: json.Format? = None,
+): Result<T, Failure> {
+  if anyParty && authorizedParty != None { panic("`anyParty: true` doesn't look at `azp`, so it can't be `authorizedParty` too") }
+  let wire = try self.signedClaims(token, algorithms)
+  try checkClaims(wire, issuer, audience, authorizedParty, anyParty, leeway, requireExp, now)
+  return json.__from<T>(wire, format: format).mapErr(problemsIn)
+}

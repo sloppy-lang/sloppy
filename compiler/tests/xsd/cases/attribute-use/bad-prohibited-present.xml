@@ -1,0 +1,2 @@
+<!-- wrong: legacy is there, and the restricted type prohibits it -->
+<modern must="1" legacy="4"/>

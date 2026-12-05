@@ -1,0 +1,4 @@
+<!-- wrong: xsi:type is Extended, and the element has block="#all" -->
+<root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <closed xsi:type="Extended"><a/><c/></closed>
+</root>

@@ -1,0 +1,122 @@
+// A PostgreSQL array's elements can be NULL, so a `text[]` is a `List<string?>` unless something says none is: the query, a `check`, or a `column`
+// line. What the server sends for each, read back: a NULL element, the word "NULL", an empty string, an empty array, one that starts at 0, one of two
+// dimensions, and `array_agg` over a `left join`, which is where NULL elements most often come from. A list of optionals goes back in, each `None` a NULL
+// element, of each kind of element, and reads back the same.
+import std/decimal { Decimal }
+import std/time { Instant }
+import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation, CheckViolation }
+import std/env
+
+schema {
+  create type ar_mood as enum ('calm', 'loud');
+  create table ar_kinds (id bigint primary key, words text[], counts int[] not null, bigs bigint[] not null, flags bool[] not null,
+    prices numeric(8, 2)[] not null, moods ar_mood[] not null, ats timestamptz[] not null);
+  create table ar_authors (id bigint primary key, name text not null);
+  create table ar_posts (
+    id bigint primary key,
+    author bigint references ar_authors (id),
+    tags text[] not null,
+    sure text[] not null check (array_position(sure, null) is null),
+    said text[] not null,
+    nums int[] not null
+  );
+}
+
+column ar_posts.said: List<string>
+
+type Post = { id: int, sure: List<string>, said: List<string>, tags: List<string?> }
+type Kinds = { id: int, words: List<string?>?, counts: List<i32?>, bigs: List<int?>, flags: List<bool?>, prices: List<Decimal?>, moods: List<ArMood?>, ats: List<Instant?> }
+type Rewords = changes Kinds { words }
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists ar_kinds }
+  try db.sql { drop type if exists ar_mood }
+  try db.sql { create type ar_mood as enum ('calm', 'loud') }
+  try db.sql { create table ar_kinds (id bigint primary key, words text[], counts int[] not null, bigs bigint[] not null, flags bool[] not null, prices numeric(8, 2)[] not null, moods ar_mood[] not null, ats timestamptz[] not null) }
+  try db.sql { drop table if exists ar_posts }
+  try db.sql { drop table if exists ar_authors }
+  try db.sql { create table ar_authors (id bigint primary key, name text not null) }
+  try db.sql { create table ar_posts (id bigint primary key, author bigint references ar_authors (id), tags text[] not null, sure text[] not null check (array_position(sure, null) is null), said text[] not null, nums int[] not null) }
+  return Ok()
+}
+
+fn main(): Result<void, DbError | UniqueViolation | ForeignKeyViolation | CheckViolation> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try reset(db)
+  try db.sql { insert into ar_authors (id, name) values (1, 'Ada'), (2, 'Grace'), (3, 'Hedy') }
+  // A list goes in as it always did, and the word "NULL" in it is text.
+  try db.sql { insert into ar_posts (id, author, tags, sure, said, nums) values (1, 1, ${["a", "NULL", "", "b c"]}, ${["x"]}, ${["s"]}, ${[1, 2]}) }
+  try db.sql { insert into ar_posts (id, author, tags, sure, said, nums) values (2, 2, '{z,NULL}', '{}', '{t,NULL}', '{3}') }
+
+  let tags = try db.sql { select tags from ar_posts where id = 1 }
+  for tag in tags ?? [] { print(debug(tag)) }
+  // expect: Some("a")
+  // expect: Some("NULL")
+  // expect: Some("")
+  // expect: Some("b c")
+  print(debug(try db.sql { select tags from ar_posts where id = 2 })) // expect: Some([Some("z"), None])
+  print(debug(try db.sql { select array_remove(tags, NULL) as tags from ar_posts where id = 2 })) // expect: Some(["z"])
+  print(debug(try db.sql { select sure from ar_posts order by id })) // expect: [["x"], []]
+  print(debug(try db.sql { select nums from ar_posts order by id })) // expect: [[Some(1), Some(2)], [Some(3)]]
+
+  // The `check` keeps a NULL out, so the type can say there's none.
+  match db.sql { update ar_posts set sure = '{x,NULL}' where id = 1 } {
+    Err(e) => print(match e {
+      v: CheckViolation => v.constraint
+      other: DbError => other.state
+    }) // expect: ar_posts_sure_check
+    Ok(n) => print("updated ${n}")
+  }
+
+  // `array_agg` over a `left join` has a NULL where a row found nothing, and a `filter` leaves those out.
+  let authors = try db.sql {
+    select a.id, array_agg(p.id order by p.id) as posts, array_agg(p.id) filter (where p.id is not null) as found
+    from ar_authors a left join ar_posts p on p.author = a.id group by a.id order by a.id
+  }
+  for a in authors { print("${a.id} ${debug(a.posts)} ${debug(a.found)}") }
+  // expect: 1 Some([Some(1)]) Some([1])
+  // expect: 2 Some([Some(2)]) Some([2])
+  // expect: 3 Some([None]) None
+
+  // A record says what it wants, and an array with none of its elements NULL can go where they could be.
+  let posts = try db.sql<Post> { select id, sure, said, array_remove(tags, NULL) as tags from ar_posts where id = 1 }
+  print(debug(posts)) // expect: Some(Post { id: 1, sure: ["x"], said: ["s"], tags: [Some("a"), Some("NULL"), Some(""), Some("b c")] })
+
+  // The `column` line is the program's word, and a NULL where it says there's none fails the query, naming it.
+  match db.sql { select said from ar_posts order by id } {
+    Err(e) => print(e.toString()) // expect: SL002: column `said`: element 2 of this array is NULL, and `column ar_posts.said: List<string>` says none is. `array_remove(said, NULL)` in the query leaves them out, or without the line they're read as `None`
+    Ok(rows) => print("read ${rows.length}")
+  }
+
+  // An array that starts at 0 is its elements, and one of two dimensions isn't a list.
+  print(debug(try db.sql { select '[0:2]={7,8,9}'::int[] as shifted })) // expect: [7, 8, 9]
+  match db.sql { select '{{1,2},{3,4}}'::int[] as grid } {
+    Err(e) => print(e.toString()) // expect: SL002: column `grid`: this isn't an array of one dimension, which is what a list holds. `grid::text` reads it as text, and `array(select unnest(grid))` as one list
+    Ok(grid) => print("read ${grid.length}")
+  }
+
+  // JSON built from an array says the same of its items.
+  let card = try db.sql { select json_build_object('tags', tags, 'sure', sure) as card from ar_posts where id = 2 }
+  if let c = card { print("${debug(c.tags)} ${debug(c.sure)}") } // expect: [Some("z"), None] []
+
+  // Lists of optionals go in, each `None` a NULL element, and come back as they went.
+  let at = Instant.parse("2026-11-30T12:00:00Z").expect("a moment")
+  let price: Decimal = 1.25
+  let kinds = Kinds { id: 1, words: ["NULL", None, "", "a \"b\" \\ c, {d}"], counts: [1, None], bigs: [None], flags: [true, None], prices: [price, None], moods: [None, .Loud], ats: [at, None] }
+  try db.sql { insert into ar_kinds (id, words, counts, bigs, flags, prices, moods, ats) values (${kinds.id}, ${kinds.words}, ${kinds.counts}, ${kinds.bigs}, ${kinds.flags}, ${kinds.prices}, ${kinds.moods}, ${kinds.ats}) }
+  let back = try db.sql<Kinds> { select id, words, counts, bigs, flags, prices, moods, ats from ar_kinds where id = 1 }
+  print("${back == Some(kinds)}") // expect: true
+  print(debug(try db.sql { select words::text as words from ar_kinds where id = 1 })) // expect: Some(Some("{"NULL",NULL,"","a \"b\" \\ c, {d}"}"))
+  // What's read goes straight back, an empty list and one of only `None`s too, and a list that isn't there is NULL.
+  let row = back ?? kinds
+  try db.sql { insert into ar_kinds (id, words, counts, bigs, flags, prices, moods, ats) values (2, ${row.words}, ${row.counts}, ${[]}, ${[None, None]}, ${row.prices}, ${row.moods}, ${row.ats}) }
+  let copied = (try db.sql<Kinds> { select id, words, counts, bigs, flags, prices, moods, ats from ar_kinds where id = 2 }) ?? kinds
+  print("${copied.words == kinds.words} ${debug(copied.bigs)} ${debug(copied.flags)} ${copied.prices == kinds.prices}") // expect: true [] [None, None] true
+  try db.sql { update ar_kinds set words = ${None} where id = 2 }
+  try db.sql { update ar_kinds set words = ${Rewords { words: .Set(["x", None]) }.words} where id = 1 }
+  for k in try db.sql { select id, words from ar_kinds order by id } { print("${k.id} ${debug(k.words)}") }
+  // expect: 1 Some([Some("x"), None])
+  // expect: 2 None
+  try reset(db)
+  return Ok()
+}

@@ -1,0 +1,1 @@
+fn main() { try { print("x") } catch (e) { } }

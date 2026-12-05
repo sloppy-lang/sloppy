@@ -1,0 +1,85 @@
+// Widening inference and channels: a `Channel` whose type is worked out from what's sent, all the way to the union.
+type Shape =
+  | Circle(float)
+  | Square(float)
+  | Dot
+
+fn area(s: Shape): float {
+  return match s {
+    .Circle(r) => r * r
+    .Square(a) => a * a
+    .Dot => 0.0
+  }
+}
+
+fn typedByUse(): float {
+  let shapes = Channel.bounded(4)
+  shapes.send(Shape.Circle(1.0))
+  shapes.send(Shape.Square(2.0))
+  shapes.send(Shape.Dot)
+  shapes.close()
+  var total = 0.0
+  while let s = shapes.recv() { total += area(s) }
+  return total
+}
+
+fn acrossTasks(): float {
+  let shapes = Channel.bounded(1)
+  let sums = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      shapes.send(Shape.Square(3.0))
+      shapes.send(Shape.Circle(2.0))
+      shapes.send(.Dot) // the type's known by now
+      shapes.close()
+    })
+    s.spawn(() => {
+      var total = 0.0
+      while let shape = shapes.recv() { total += area(shape) }
+      sums.send(total)
+    })
+    return sums.recv() ?? -1.0
+  }
+}
+
+// Mutable collections typed by what's pushed, turned into something a channel can carry.
+fn frozenThrough(): int {
+  let pushed = MutList.empty()
+  pushed.push(Shape.Dot)
+  pushed.push(Shape.Circle(1.0))
+  let out = Channel.bounded(1)
+  out.send(pushed.freeze())
+  let got = out.recv() ?? []
+  return got.length
+}
+
+// A channel of channels: the inner one's item type comes from a send later on.
+fn channelInChannel(): string {
+  let inner = Channel.bounded(1)
+  let outer = Channel.bounded(1)
+  outer.send(inner)
+  inner.send("through both")
+  let again = outer.recv()
+  return match again {
+    Some(c) => c.recv() ?? "closed"
+    None => "none"
+  }
+}
+
+// Integer literals follow the item type.
+fn smallNumbers(): u8 {
+  let small: Channel<u8> = Channel.bounded(2)
+  small.send(200)
+  small.send(55)
+  let a = small.recv() ?? 0
+  let b = small.recv() ?? 0
+  return a + b
+}
+
+fn main() {
+  print("${typedByUse()}") // expect: 5.0
+  print("${acrossTasks()}") // expect: 13.0
+  print("${frozenThrough()}") // expect: 2
+  print("${channelInChannel()}") // expect: through both
+  print("${smallNumbers()}") // expect: 255
+}

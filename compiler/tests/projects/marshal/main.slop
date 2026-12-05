@@ -1,0 +1,10 @@
+import std/json
+import shop
+import util as u
+
+fn main() {
+  print(json.encode(u.Holder.Full { item: 3 }))
+  print(debug(json.decode<u.Holder<int>>(`{"type":"Boxed","value":2}`).ok()))
+  print(debug(json.decode<shop.Item>(`{"id":"","kind":"Book","when":{"count":-1,"on":"nope"}}`).err().expect("it's wrong").problems.map(p => "${p.fields.join(",")} ${p.code}")))
+  print(debug(json.decode<shop.Item>(`{"id":"x","kind":"Film","when":{"count":1,"on":"2026-11-03"}}`).isOk()))
+}

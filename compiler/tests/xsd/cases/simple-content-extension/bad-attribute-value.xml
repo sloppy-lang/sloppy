@@ -1,0 +1,2 @@
+<!-- wrong: currency is "euro", which the pattern refuses -->
+<price currency="euro">12.50</price>

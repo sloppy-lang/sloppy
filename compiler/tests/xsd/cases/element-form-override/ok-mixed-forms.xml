@@ -1,0 +1,4 @@
+<f:order xmlns:f="urn:example:forms">
+  <f:item>bolts</f:item>
+  <note>by Friday</note>
+</f:order>

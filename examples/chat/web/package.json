@@ -1,0 +1,22 @@
+{
+  "name": "chat-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "types": "${SLOPPY:-sloppy} run ../main.slop openapi.json && openapi-typescript openapi.json -o src/api.d.ts",
+    "check": "tsc --noEmit",
+    "build": "vite build",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "@solidjs/web": "2.0.3",
+    "openapi-fetch": "0.17.0",
+    "solid-js": "2.0.3"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1",
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3",
+    "vite": "8.3.5"
+  }
+}

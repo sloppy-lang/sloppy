@@ -1,0 +1,40 @@
+# For tests/mutate.sh, with what tests/jwt/test.sh checks. A check that's gone still reads what it read, or it wouldn't compile. Building the compiler each time is most of what each one takes:
+#   tests/mutate.sh --timeout 400 tests/jwt/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && SLOPPY_JWT_FLAVOURS=sanitize SLOPPY_JWT_FUZZ=2000 tests/jwt/test.sh'
+no_signature_check	compiler/lib/jwt.slop	if crypto.verify(algorithm.signing(), key.key, token.slice(0, to: parts[0].length + 1 + parts[1].length), signature).isErr() { return Err(Failure.BadSignature) }	let _ = crypto.verify(algorithm.signing(), key.key, token.slice(0, to: parts[0].length + 1 + parts[1].length), signature)
+trusts_the_alg_over_the_key	compiler/lib/jwt.slop	let fits = named.filter(key => key.suits.contains(algorithm))	let fits = named.filter(key => key.suits.contains(algorithm) || true)
+allowlist_ignored	compiler/lib/jwt.slop	if !allowed.contains(algorithm) {	if !allowed.contains(algorithm) && false {
+key_alg_ignored	compiler/lib/jwt.slop	kinds.filter(kind => kind == only)	kinds.filter(kind => kind == only || true)
+key_use_ignored	compiler/lib/jwt.slop	if jwk.use is Some(_) && jwk.use != Some("sig") { return None }	if false { return None }
+kid_ignored	compiler/lib/jwt.slop	let named = if kid is Some(_) { keys.filter(key => key.kid == kid) } else { keys }	let named = keys
+two_keys_and_no_kid	compiler/lib/jwt.slop	if fits.length > 1 && kid is None {	if false {
+crit_ignored	compiler/lib/jwt.slop	if fields.has("crit") {	if false {
+b64_ignored	compiler/lib/jwt.slop	if b64 != __Wire.Flag(true) {	if b64 == __Wire.Absent {
+twice_the_same_key	compiler/lib/json.slop	if fields.has(key) { return Err(Failure { at: start, message: "this key is here twice" }) }	if fields.has(key) && start < 0 { return Err(Failure { at: start, message: "this key is here twice" }) }
+no_size_limit	compiler/lib/jwt.slop	if token.length > MAX_TOKEN {	if false {
+es256_length_unchecked	compiler/lib/sl_crypto_openssl.c	if (key && signature->len != want) {	if (key && signature->len < want) {
+es256_r_and_s_swapped	compiler/lib/sl_crypto_openssl.c	BIGNUM *r = BN_bin2bn((const unsigned char *)signature->bytes, P256_SIDE, NULL);	BIGNUM *r = BN_bin2bn((const unsigned char *)signature->bytes + P256_SIDE, P256_SIDE, NULL);
+pss_any_salt	compiler/lib/sl_crypto_openssl.c	EVP_PKEY_CTX_set_rsa_pss_saltlen(options, RSA_PSS_SALTLEN_DIGEST) == 1	EVP_PKEY_CTX_set_rsa_pss_saltlen(options, RSA_PSS_SALTLEN_AUTO) == 1
+pss_is_pkcs1	compiler/lib/sl_crypto_openssl.c	return scheme != PS256 ||	return scheme == PS256 ||
+small_rsa_key	compiler/lib/sl_crypto_openssl.c	bool good = bits >= RSA_MIN_BITS &&	bool good = bits >= 2 &&
+exponent_of_one	compiler/lib/sl_crypto_openssl.c	BN_is_odd(e) && !BN_is_one(e);	BN_is_odd(e) && !BN_is_zero(e);
+exp_skipped	compiler/lib/jwt.slop	if seconds >= exp + skew {	if exp < exp {
+exp_not_required	compiler/lib/jwt.slop	} else if requireExp {	} else if requireExp && false {
+exp_no_leeway	compiler/lib/jwt.slop	if seconds >= exp + skew {	if seconds >= exp {
+exp_a_moment_late	compiler/lib/jwt.slop	if seconds >= exp + skew {	if seconds > exp + skew {
+nbf_skipped	compiler/lib/jwt.slop	if seconds + skew < nbf {	if nbf < nbf {
+iat_skipped	compiler/lib/jwt.slop	if seconds + skew < iat {	if iat < iat {
+iss_skipped	compiler/lib/jwt.slop	if iss != issuer {	if iss == "" {
+aud_skipped	compiler/lib/jwt.slop	if !audiences.contains(audience) {	if audience == "" {
+azp_skipped	compiler/lib/jwt.slop	if audiences.length > 1 {	if false {
+azp_party_ignored	compiler/lib/jwt.slop	if azp != (party ?? audience) {	if azp != (if party is None { audience } else { audience }) {
+http_taken	compiler/lib/jwt.slop	if !canTrust(url) {	if !canTrust(url) && false {
+looks_like_loopback	compiler/lib/jwt.slop	|| url.startsWith("http://127.0.0.1:") }	|| url.startsWith("http://127.0.0.1") }
+no_refetch_for_a_kid	compiler/lib/jwt.slop	    self.refresh(source)	    let _ = source
+no_periodic_refetch	compiler/lib/jwt.slop	if gone(self.held.get().fetched, Now.instant(), source.refreshEvery) { self.refresh(source) }	if gone(self.held.get().fetched, Now.instant(), source.refreshEvery) { let _ = source }
+no_cooldown	compiler/lib/jwt.slop	if !gone(held.asked, now, source.cooldown) { return (held, false) }	if false { return (held, false) }
+cooldown_at_start	compiler/lib/jwt.slop	asked: now.add(cooldown.negated()), trouble: None }	asked: now, trouble: None }
+kept_forever	compiler/lib/jwt.slop	if held.fetched.until(Now.instant()).compare(source.keepFor) >= 0 {	if false {
+failure_loses_keys	compiler/lib/jwt.slop	Err(why) => self.held.update(held => held with { trouble: Some("${why}") })	Err(why) => self.held.update(held => held with { keys: [], trouble: Some("${why}") })
+any_status_will_do	compiler/lib/jwt.slop	if !res.ok() {	if false {
+no_fetch_time_limit	compiler/lib/jwt.slop	timeout: shorter(client.timeout, limit),	timeout: client.timeout,
+no_fetch_size_limit	compiler/lib/jwt.slop	maxBody: if client.maxBody < MAX_JWKS { client.maxBody } else { MAX_JWKS } }	maxBody: client.maxBody }

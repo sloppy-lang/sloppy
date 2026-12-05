@@ -1,0 +1,7 @@
+// What's built in can say which line asked for it, like every other panic.
+fn main() {
+  print("hello".slice(1, to: 2)) // expect: e
+  print("hello".slice(9, to: 2)) // expect-stderr: trap_slice_where.slop:4: panic: slice(9, 2) is out of range for a string of 5 bytes
+  print("after")
+}
+// expect-exit: 101

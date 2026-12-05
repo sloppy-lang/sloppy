@@ -1,0 +1,38 @@
+// A `comptime` parameter takes what's written out. A literal there is the value of the parameter's type, so one function can ask for a checked
+// value and be called with what it holds, and what comes from outside goes through a function that gives a `Result`. Both end in the same code.
+import std/regex
+
+fn portProblem(text: string): string? {
+  let n = text.toInt() else { return Some("`${text}` isn't a number") }
+  if n < 1 || n > 65535 { return Some("${n} is out of range") }
+  return None
+}
+
+type Port(string) where portProblem(self)
+type Retries(int) where self >= 0
+
+fn listenOn(port: Port): string { return "listening on ${port.value}" }
+fn listen(comptime port: Port): string { return listenOn(port) }
+fn listenWith(port: string): Result<string, Error> {
+  if let why = portProblem(port) { return Err(Error(why)) }
+  return Ok(listenOn(Port(port).expect("its problem was asked for above")))
+}
+fn twice(comptime port: Port, comptime times: Retries = 2): string { return "${listen(port)}, ${times.value} times" }
+
+let ADMIN = Port("9000")
+
+fn main(args: List<string>) {
+  print(listen("8080")) // expect: listening on 8080
+  print(twice("9090")) // expect: listening on 9090, 2 times
+  print(twice("9090", times: 3)) // expect: listening on 9090, 3 times
+  print(listen(ADMIN)) // expect: listening on 9000
+  let given = "${args.length + 70000}"
+  print("${listenWith(given).isErr()}") // expect: true
+  print("${listenWith("443").isOk()}") // expect: true
+
+  let word = regex.of("[a-z]+")
+  print("${word.isMatch("hello")} ${word.isMatch("123")}") // expect: true false
+  let date = regex.of("(?<year>\\d{4})-(\\d{2})")
+  if let found = date.find("on 2026-11-16") { print(found.text) } // expect: 2026-11
+  print("${regex.compile("[a-z").isErr()}") // expect: true
+}

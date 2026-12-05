@@ -1,0 +1,10 @@
+// A valid date past an `Instant`'s years has no first moment to give, and the panic says which date and why, not an overflow inside the library.
+import std/time { PlainDate, TimeZone }
+
+fn main() {
+  print("${PlainDate.of(2262, 1, 1).expect("valid").startOfDay(TimeZone.utc())}") // expect: 2262-01-01T00:00:00+00:00[UTC]
+  print("${PlainDate.of(1678, 1, 1).expect("valid").startOfDay(TimeZone.utc())}") // expect: 1678-01-01T00:00:00+00:00[UTC]
+  print("${PlainDate.of(2300, 1, 1).expect("valid").startOfDay(TimeZone.utc())}")
+}
+// expect-exit: 101
+// expect-stderr: 2300-01-01 is too far from 1970 for `startOfDay`, as an `Instant` holds only the years 1677 to 2262

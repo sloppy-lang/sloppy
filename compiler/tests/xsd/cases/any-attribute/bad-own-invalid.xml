@@ -1,0 +1,2 @@
+<!-- wrong: own is "x": an attribute the type declares is checked against that, whatever the wildcard says -->
+<w:skip xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" own="x"/>

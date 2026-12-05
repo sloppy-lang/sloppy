@@ -1,0 +1,218 @@
+// `import std/resilience`: each guard on its own, on a clock that tests move, and stacked, as a program uses them.
+import std/resilience { BreakerOpen, BulkheadFull, RateLimited }
+import std/time { TestClock }
+import std/tasks { Atom, Cancel }
+
+type Down = { why: string }
+type Missing = {}
+
+fn failing(): Result<int, Down> { return Err(Down { why: "down" }) }
+fn working(): Result<int, Down> { return Ok(1) }
+
+test "a breaker opens at its share of failures, and not before its least number of calls" {
+  let _ = TestClock.freeze()
+  let b = resilience.breaker("payments", opensAt: .Rate(0.5), window: 10, minCalls: 4)
+  for _ in 0..3 { let _ = b.run(() => failing()) }
+  assert b.state() == .Closed
+  let _ = b.run(() => failing())
+  assert b.state() == .Open
+  let stats = b.stats()
+  assert stats.failed == 4 && stats.opened == 1 && stats.calls == 0
+}
+
+test "an open breaker refuses at once, says how long for, and fails its check" {
+  let clock = TestClock.freeze()
+  let b = resilience.breaker("payments", opensAt: .Failures(2), window: 5, minCalls: 1, openFor: Duration.seconds(30))
+  var called = 0
+  let call = () => b.run(() => {
+    called += 1
+    return failing()
+  })
+  let _ = call()
+  let _ = call()
+  clock.advance(Duration.seconds(10))
+  let refused = call()
+  assert called == 2
+  match refused {
+    Err(e: BreakerOpen) => {
+      assert e.retryAfter == Duration.seconds(20)
+      assert e.retryAfterSeconds() == 20
+      assert "${e}" == "payments is open for another 20s"
+    }
+    _ => { assert false }
+  }
+  assert b.check().isErr()
+  assert b.stats().refused == 1
+}
+
+test "after its wait, a breaker lets trials through, and closes once they all succeed" {
+  let clock = TestClock.freeze()
+  let b = resilience.breaker("search", opensAt: .Failures(1), window: 1, minCalls: 1, openFor: Duration.seconds(5), trials: 2)
+  let _ = b.run(() => failing())
+  assert b.state() == .Open
+  clock.advance(Duration.seconds(5))
+  assert b.state() == .HalfOpen && b.check().isOk()
+  assert b.run(() => working()) == Ok(1)
+  assert b.state() == .HalfOpen
+  assert b.run(() => working()) == Ok(1)
+  assert b.state() == .Closed
+}
+
+test "a failed trial opens it again for another wait" {
+  let clock = TestClock.freeze()
+  let b = resilience.breaker("search", opensAt: .Failures(1), window: 1, minCalls: 1, openFor: Duration.seconds(5))
+  let _ = b.run(() => failing())
+  clock.advance(Duration.seconds(6))
+  let _ = b.run(() => failing())
+  assert b.state() == .Open && b.stats().opened == 2
+  clock.advance(Duration.seconds(4))
+  assert b.state() == .Open
+}
+
+test "an error `when` turns down counts as a success" {
+  let _ = TestClock.freeze()
+  let b = resilience.breaker("users", opensAt: .Failures(1), window: 1, minCalls: 1)
+  let missing: Result<int, Missing> = Err(Missing {})
+  let _ = b.run(() => missing, when: e => !(e is Missing))
+  assert b.state() == .Closed && b.stats().succeeded == 1
+}
+
+test "a breaker only counts the window's last calls" {
+  let _ = TestClock.freeze()
+  let b = resilience.breaker("users", opensAt: .Failures(3), window: 4, minCalls: 1)
+  for ok in [false, false, true, true, true, false, false, true] {
+    let _ = b.run(() => if ok { working() } else { failing() })
+  }
+  assert b.state() == .Closed && b.stats().failures == 2
+  let _ = b.run(() => failing())
+  assert b.state() == .Open
+}
+
+test "one breaker is shared by every core that calls through it" {
+  let _ = TestClock.freeze()
+  let b = resilience.breaker("shared", opensAt: .Failures(62), window: 62, minCalls: 62)
+  let numbers = MutList.empty<int>()
+  for n in 0..200 { numbers.push(n) }
+  let ran = numbers.freeze().parallelMap(n => b.run(() => if n % 2 == 0 { working() } else { failing() }).isOk())
+  let stats = b.stats()
+  assert stats.succeeded + stats.failed + stats.refused == 200
+  assert ran.filter(ok => ok).length == stats.succeeded
+}
+
+test "a bulkhead without a wait refuses what doesn't fit, and frees its slot after" {
+  let slots = resilience.bulkhead("reports", max: 1)
+  let inner = slots.run(() => slots.run(() => working()))
+  match inner {
+    Err(e: BulkheadFull) => { assert e.max == 1 && "${e}" == "reports already has 1 calls out" }
+    _ => { assert false }
+  }
+  assert slots.stats() == resilience.BulkheadStats { active: 0, refused: 1 }
+  assert slots.run(() => working()) == Ok(1)
+}
+
+sim test "a bulkhead holds calls to its max, and a call waits its turn as long as it's allowed" {
+  let slots = resilience.bulkhead("exports", max: 2, wait: Duration.millis(500))
+  let most = Atom.new(0)
+  let refused = Atom.new(0)
+  scope s {
+    for _ in 0..6 {
+      s.spawn(() => {
+        let done = slots.run(() => {
+          most.update(m => m.max(slots.stats().active))
+          sleep(Duration.millis(400))
+          return working()
+        })
+        if done.isErr() { refused.update(n => n + 1) }
+      })
+    }
+  }
+  assert most.get() == 2
+  assert refused.get() == 2 && slots.stats().refused == 2
+}
+
+test "a limiter lets its burst through, then says how long until the next" {
+  let clock = TestClock.freeze()
+  let limiter = resilience.limiter("search", rate: 2, per: Duration.seconds(1), burst: 3)
+  assert [1, 2, 3].map(_ => limiter.tryAcquire().isOk()) == [true, true, true]
+  match limiter.tryAcquire() {
+    Err(e) => { assert e.retryAfter == Duration.millis(500) && e.retryAfterSeconds() == 1 }
+    Ok(_) => { assert false }
+  }
+  clock.advance(Duration.millis(500))
+  assert limiter.tryAcquire().isOk()
+  assert limiter.stats() == resilience.LimiterStats { allowed: 4, refused: 1 }
+}
+
+sim test "a limiter that waits spaces calls out at its rate" {
+  let limiter = resilience.limiter("crawler", rate: 10, per: Duration.seconds(1), burst: 1)
+  let started = time.Now.instant()
+  for _ in 0..5 { limiter.acquire() }
+  assert time.Now.instant().since(started) == Duration.millis(400)
+  assert limiter.tryAcquire(within: Duration.millis(50)).isErr()
+  assert limiter.tryAcquire(within: Duration.millis(100)).isOk()
+  assert time.Now.instant().since(started) == Duration.millis(500)
+}
+
+test "a keyed limiter keeps a bucket for each key, and forgets the full ones" {
+  let clock = TestClock.freeze()
+  let perUser = resilience.keyedLimiter("per user", rate: 1, per: Duration.seconds(1), maxKeys: 2)
+  assert perUser.tryAcquire("ada").isOk()
+  assert perUser.tryAcquire("ada").isErr()
+  assert perUser.tryAcquire("bob").isOk()
+  match perUser.tryAcquire("cy") {
+    Err(e: RateLimited) => { assert e.retryAfter == Duration.seconds(1) }
+    Ok(_) => { assert false }
+  }
+  assert perUser.stats() == resilience.KeyedLimiterStats { keys: 2, refused: 2 }
+  clock.advance(Duration.seconds(2))
+  assert perUser.tryAcquire("cy").isOk()
+  assert perUser.stats().keys == 1
+}
+
+fn fetchQuote(attempt: Atom<int>): Result<int, Down> {
+  let n = attempt.modify(n => (n + 1, n + 1))
+  return if n < 3 { Err(Down { why: "busy" }) } else { Ok(n) }
+}
+
+sim test "they stack: retry around a breaker around a bulkhead around a time limit" {
+  let payments = resilience.breaker("payments", opensAt: .Failures(5), window: 5, minCalls: 5)
+  let slots = resilience.bulkhead("payments", max: 4)
+  let policy = resilience.backoff(Duration.millis(100), retries: 10)
+  let attempts = Atom.new(0)
+  let quote = resilience.retry(policy, () => payments.run(() => slots.run(() => Cancel.after(Duration.seconds(2)).run(() => fetchQuote(attempts)))), when: e => !(e is BreakerOpen))
+  assert quote.isOk() && attempts.get() == 3
+  let stuck = resilience.retry(policy, () => payments.run(() => slots.run(() => Cancel.after(Duration.millis(50)).run(() => {
+    sleep(Duration.seconds(1))
+    return working()
+  }))), when: e => !(e is BreakerOpen))
+  match stuck {
+    Err(e: BreakerOpen) => { assert e.name == "payments" }
+    _ => { assert false }
+  }
+  assert payments.stats().opened == 1
+}
+
+test "a trial that's cancelled gives its place back" {
+  let clock = TestClock.freeze()
+  let b = resilience.breaker("search", opensAt: .Failures(1), window: 1, minCalls: 1, openFor: Duration.seconds(5), trials: 1)
+  let _ = b.run(() => failing())
+  clock.advance(Duration.seconds(5))
+  let stopped = Cancel.after(Duration.millis(10)).run(() => b.run(() => {
+    sleep(Duration.seconds(5))
+    return working()
+  }))
+  assert stopped.isErr() && b.state() == .HalfOpen
+  assert b.run(() => working()) == Ok(1)
+  assert b.state() == .Closed
+}
+
+test "limiters are shared by every core that calls through them" {
+  let _ = TestClock.freeze()
+  let one = resilience.limiter("one", rate: 1, per: Duration.hours(1), burst: 10)
+  let perUser = resilience.keyedLimiter("per user", rate: 1, per: Duration.hours(1), burst: 10)
+  let numbers = MutList.empty<int>()
+  for n in 0..100 { numbers.push(n) }
+  let ran = numbers.freeze().parallelMap(n => (one.tryAcquire().isOk(), perUser.tryAcquire("user ${n % 2}").isOk()))
+  assert ran.filter(r => r[0]).length == 10 && one.stats() == resilience.LimiterStats { allowed: 10, refused: 90 }
+  assert ran.filter(r => r[1]).length == 20 && perUser.stats() == resilience.KeyedLimiterStats { keys: 2, refused: 80 }
+}

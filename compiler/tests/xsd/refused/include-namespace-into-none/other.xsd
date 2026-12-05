@@ -1,0 +1,3 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:other">
+  <xs:element name="other" type="xs:string"/>
+</xs:schema>

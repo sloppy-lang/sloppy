@@ -1,0 +1,90 @@
+// Groups in a program with no `import std/openapi`, where they're a prefix and an end for guards, and what's only for a document is taken and forgotten.
+import std/http { Group, App, HttpError, Request }
+import std/tasks { catchPanic }
+
+type Refused: Marshal, HttpError = {}
+type Session = { user: string }
+type Admin = { name: string }
+type SitePath: Marshal = { site: string, id: int }
+type Asked: Marshal = { name: string }
+
+fn Refused.status(self): http.Status { return .Unauthorized }
+fn Refused.code(self) { return "refused" }
+
+fn auth(request: Request): Result<Session, Refused> {
+  if request.header("X-User") == None { return Err(Refused {}) }
+  return Ok(Session { user: "ann" })
+}
+
+fn admin(request: Request): Result<Admin, Refused> {
+  if request.header("X-Admin") == None { return Err(Refused {}) }
+  return Ok(Admin { name: "root" })
+}
+
+// A group's routes can be a function of their own, for a large program.
+fn orders(g: Group<void>): Group<Session> {
+  return g
+    .guard(auth)
+    .get("/", req => Ok(req.ctx.user))
+    .post<Body = string>("/", req => Ok(http.created(req.body)))
+    .get<Query = Asked>("/q", req => Ok(req.query.name)).example("a")
+}
+
+fn main() {
+  let api = http.api()
+    .get("/open", _ => Ok("ungrouped")).about(summary: "Taken and forgotten", id: "x")
+    .group("Orders", prefix: "/orders", routes: orders)
+    // The same name, and another prefix, whose guards are its own.
+    .group("Orders", prefix: "/admin") { g => g
+      .describe("Taken and forgotten too.")
+      .guard(admin)
+      .get("/", req => Ok(req.ctx.name))
+    }
+    .group("Sites", prefix: "/sites/:site") { g => g
+      .get<Path = SitePath>("/things/:id", req => Ok(req.path.site))
+      .group("Inner", prefix: "/inner") { h => h
+        .guard(auth)
+        .delete("/gone", _ => Ok())
+      }
+      // Not behind `auth`, which ended with what's above.
+      .put("/after", _ => Ok("open"))
+    }
+    .group("No prefix") { g => g.get("/stray", _ => Ok("stray")) }
+    .group("Files", prefix: "/files") { g => g.static("/assets", "tests/http_static/public") }
+    .get("/still-open", _ => Ok("no guard"))
+  let app = api.app
+
+  print(show(app, "GET", "/open")) // expect: 200 "ungrouped"
+  print(show(app, "GET", "/orders")) // expect: 401 {"type":"about:blank","title":"Unauthorized","status":401,"code":"refused"}
+  print(as(app, "GET", "/orders", "X-User")) // expect: 200 "ann"
+  print(as(app, "POST", "/orders", "X-User", body: `"x"`)) // expect: 201 "x"
+  print(as(app, "GET", "/orders/q?name=n&value=v", "X-User")) // expect: 200 "n"
+  // `/admin` asks for what it asked for, and not what `/orders` did.
+  print(show(app, "GET", "/admin")) // expect: 401 {"type":"about:blank","title":"Unauthorized","status":401,"code":"refused"}
+  print(as(app, "GET", "/admin", "X-User")) // expect: 401 {"type":"about:blank","title":"Unauthorized","status":401,"code":"refused"}
+  print(as(app, "GET", "/admin", "X-Admin")) // expect: 200 "root"
+  // A prefix counts for what `Path` needs, so this isn't a route that could never be filled.
+  print(show(app, "GET", "/sites/north/things/3")) // expect: 200 "north"
+  print(show(app, "DELETE", "/sites/north/inner/gone")) // expect: 401 {"type":"about:blank","title":"Unauthorized","status":401,"code":"refused"}
+  print(as(app, "DELETE", "/sites/north/inner/gone", "X-User")) // expect: 204
+  print(show(app, "PUT", "/sites/north/after")) // expect: 200 "open"
+  print(show(app, "GET", "/stray")) // expect: 200 "stray"
+  print("${app.handle(http.request("GET", "/files/assets/app.js")).status}") // expect: 200
+  print(show(app, "GET", "/still-open")) // expect: 200 "no guard"
+
+  // A `Path` that can't be filled by the prefix and the pattern between them is still a mistake to hear about when starting.
+  let wrong = catchPanic(() => {
+    let _ = http.api().group("G", prefix: "/a") { g => g.get<Path = SitePath>("/:id", _ => Ok(1)) }
+  })
+  print(debug(wrong.isErr())) // expect: true
+}
+
+fn show(app: App, method: string, target: string): string {
+  let r = app.handle(http.request(method, target))
+  return "${r.status} ${r.body}".trim()
+}
+
+fn as(app: App, method: string, target: string, header: string, body: string = ""): string {
+  let r = app.handle(http.request(method, target, body: body, headers: [http.Header { name: header, value: "yes" }]))
+  return "${r.status} ${r.body}".trim()
+}

@@ -1,0 +1,135 @@
+// An unnamed union on the wire, with nothing to say which it is but what's there. A JWT's `aud` is the reason.
+import std/json
+import std/collections { Map }
+
+type Claims: Marshal = { iss: string, aud: string | List<string>, exp: int? }
+type Note: Marshal = { text: string }
+type Colour: Marshal =
+  | Red
+  | Green
+type Tagged: Marshal =
+  | Plain { text: string }
+  | Marked(int)
+type Id(int) where self > 0
+opaque type Stamp(string): Marshal<string>
+fn Stamp.marshal(self): string { return self.value }
+fn Stamp.unmarshal(raw: string): Result<Stamp> { return Ok(Stamp(raw)) }
+type Everything: Marshal = {
+  scalar: int | bool | string,
+  numberOrItems: Id | List<Note>,
+  noteOrItems: Note | List<int>,
+  named: Colour | int,
+  tagged: Tagged | string,
+  optional: (string | int)?,
+  inList: List<string | int>,
+  stamped: Stamp | int,
+  nested: Map<string, bool | float>,
+}
+type Query: Marshal = { n: int | bool, s: string | int, m: (int | bool)? }
+opaque type Audience(List<string>): Marshal<string | List<string>>
+fn Audience.marshal(self): string | List<string> {
+  let all = __as<Audience, List<string>>(self)
+  return if all.length == 1 { all[0] } else { all }
+}
+fn Audience.unmarshal(raw: string | List<string>): Result<Audience> {
+  return Ok(Audience(match raw {
+    one: string => [one]
+    many: List<string> => many
+  }))
+}
+fn Audience.has(self, who: string): bool { return __as<Audience, List<string>>(self).contains(who) }
+type Token: Marshal = { aud: Audience }
+
+fn roundTrip(text: string) {
+  match json.decode<Claims>(text) {
+    Ok(claims) => {
+      print(json.encode(claims))
+      assert json.decode<Claims>(json.encode(claims)) == Ok(claims)
+      print(match claims.aud {
+        one: string => "one: ${one}"
+        many: List<string> => "${many.length} of them: ${many.join(",")}."
+      })
+    }
+    Err(problems) => print(json.encode(problems))
+  }
+}
+
+fn main() {
+  roundTrip(`{"iss":"a","aud":"me","exp":1}`)
+  roundTrip(`{"iss":"a","aud":["me","you"]}`)
+  roundTrip(`{"iss":"a","aud":[]}`)
+  // Each way of being wrong, and it says what would have done.
+  roundTrip(`{"iss":"a","aud":7}`)
+  roundTrip(`{"iss":"a","aud":null}`)
+  roundTrip(`{"iss":"a"}`)
+  roundTrip(`{"iss":"a","aud":{"x":1}}`)
+  roundTrip(`{"iss":"a","aud":["me",7]}`)
+
+  let all = Everything {
+    scalar: 1,
+    numberOrItems: [Note { text: "n" }],
+    noteOrItems: Note { text: "n" },
+    named: Colour.Green,
+    tagged: Tagged.Marked(3),
+    optional: None,
+    inList: ["a", 1],
+    stamped: Stamp("then"),
+    nested: Map.empty().put("x", true),
+  }
+  let written = json.encode(all)
+  print(written)
+  assert json.decode<Everything>(written) == Ok(all)
+  let other = all with { scalar: "s", numberOrItems: Id(4), noteOrItems: [1, 2], named: 2, tagged: "t", optional: "o", stamped: 5, nested: Map.empty().put("y", 1.5) }
+  let writtenOther = json.encode(other)
+  print(writtenOther)
+  assert json.decode<Everything>(writtenOther) == Ok(other)
+  // A member's own rule and its own problems still count.
+  print(json.encode(json.decode<Everything>(`{"scalar":false,"numberOrItems":-1,"noteOrItems":{},"named":"Blue","tagged":{"type":"Nope"},"inList":[true],"stamped":[],"nested":{"k":"v"}}`).err()))
+
+  // By itself, through a generic, and with nothing around it.
+  let alone: string | int = 3
+  print(json.encode(alone))
+  print(debug(json.decode<string | int>(`"x"`).ok()))
+  print(debug(json.decode<string | int>(`true`).isErr()))
+
+  // What only comes as text can be spelled as what's wanted, and text itself stays text.
+  let d = __decodingText()
+  let query = __unmarshal<Query>(__object([("n", __Wire.Text("7")), ("s", __Wire.Text("7"))]), d)
+  print(debug(query))
+  let flag = __decodingText()
+  print(debug(__unmarshal<Query>(__object([("n", __Wire.Text("true")), ("s", __Wire.Text("x")), ("m", __Wire.Text("false"))]), flag)))
+  let bad = __decodingText()
+  print(debug(__unmarshal<Query>(__object([("n", __Wire.Text("x")), ("s", __Wire.Text("x"))]), bad)))
+  print(bad.problems[0].message)
+
+  // As what a type says it is on the wire.
+  let token = json.decode<Token>(`{"aud":"me"}`).expect("it reads")
+  assert token.aud.has("me")
+  print(json.encode(token))
+  let tokens = json.decode<Token>(`{"aud":["me","you"]}`).expect("it reads")
+  assert tokens.aud.has("you")
+  print(json.encode(tokens))
+}
+// expect: {"iss":"a","aud":"me","exp":1}
+// expect: one: me
+// expect: {"iss":"a","aud":["me","you"],"exp":null}
+// expect: 2 of them: me,you.
+// expect: {"iss":"a","aud":[],"exp":null}
+// expect: 0 of them: .
+// expect: {"problems":[{"fields":["aud"],"code":"wrong_type","message":"this has to be text or a list, and it's a number"}]}
+// expect: {"problems":[{"fields":["aud"],"code":"wrong_type","message":"this has to be text or a list, and it's null"}]}
+// expect: {"problems":[{"fields":["aud"],"code":"missing","message":"this has to be there, as text or a list"}]}
+// expect: {"problems":[{"fields":["aud"],"code":"wrong_type","message":"this has to be text or a list, and it's an object"}]}
+// expect: {"problems":[{"fields":["aud[1]"],"code":"wrong_type","message":"this has to be text, and it's a number"}]}
+// expect: {"scalar":1,"numberOrItems":[{"text":"n"}],"noteOrItems":{"text":"n"},"named":"Green","tagged":{"type":"Marked","value":3},"optional":null,"inList":["a",1],"stamped":"then","nested":{"x":true}}
+// expect: {"scalar":"s","numberOrItems":4,"noteOrItems":[1,2],"named":2,"tagged":"t","optional":"o","inList":["a",1],"stamped":5,"nested":{"y":1.5}}
+// expect: {"problems":[{"fields":["numberOrItems"],"code":"invalid","message":"this value isn't valid"},{"fields":["noteOrItems.text"],"code":"missing","message":"this has to be there, as text"},{"fields":["named"],"code":"unknown_variant","message":"this has to be one of Red, Green"},{"fields":["tagged.type"],"code":"unknown_variant","message":"this has to be one of Plain, Marked"},{"fields":["inList[0]"],"code":"wrong_type","message":"this has to be a number or text, and it's true or false"},{"fields":["stamped"],"code":"wrong_type","message":"this has to be a number or text, and it's a list"},{"fields":["nested.k"],"code":"wrong_type","message":"this has to be true or false or a number, and it's text"}]}
+// expect: 3
+// expect: Some("x")
+// expect: true
+// expect: Some(Query { n: 7, s: "7", m: None })
+// expect: Some(Query { n: true, s: "x", m: Some(false) })
+// expect: None
+// expect: this has to be true or false or a number, and it's text
+// expect: {"aud":"me"}
+// expect: {"aud":["me","you"]}

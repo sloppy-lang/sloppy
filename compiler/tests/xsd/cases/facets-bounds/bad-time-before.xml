@@ -1,0 +1,4 @@
+<!-- wrong: time: a millisecond before nine -->
+<root>
+  <time>08:59:59.999</time>
+</root>

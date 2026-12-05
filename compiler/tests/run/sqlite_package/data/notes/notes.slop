@@ -1,0 +1,19 @@
+import std/sql { Db, DbError, UniqueViolation }
+
+schema sqlite "db"
+
+// `db.migrate()` is the migrations of the package that says it.
+pub fn migrate(db: Db): Result<void, DbError> { return db.migrate() }
+
+pub fn add(db: Db, id: int, text: string): Result<void, UniqueViolation | DbError> {
+  try db.sql { insert into notes (id, body) values (${id}, ${text}) }
+  return Ok()
+}
+
+pub fn body(db: Db, id: int): Result<string?, DbError> {
+  return db.sql { select body from notes where id = ${id} }
+}
+
+pub fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from notes }
+}

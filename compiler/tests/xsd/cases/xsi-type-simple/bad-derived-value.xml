@@ -1,0 +1,4 @@
+<!-- wrong: xsi:type is xs:integer and the content is 1.5, which the declared type would take -->
+<values xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <number xsi:type="xs:integer">1.5</number>
+</values>

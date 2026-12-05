@@ -1,0 +1,65 @@
+import std/tasks { catchPanic }
+
+// Bit operators, tighter than comparing, and shifts that say so when they're out of range.
+let MASK = 1 << 4
+
+fn shown(f: mutable fn(): int): string {
+  return match catchPanic(f) {
+    Ok(n) => "${n}"
+    Err(why) => "panic: ${why}"
+  }
+}
+
+fn main() {
+  print("${6 & 3} ${6 | 3} ${6 ^ 3} ${~0} ${1 << 4} ${256 >> 4}") // expect: 2 7 5 -1 16 16
+  print("${5 & 1 == 1} ${1 + 2 & 3} ${1 | 2 + 4} ${1 << 2 + 1}") // expect: true 3 7 5
+  print("${-16 >> 2} ${MASK}") // expect: -4 16
+  let u: u8 = 0xF0
+  print("${u}") // expect: 240
+  let small: u8 = 240
+  let shifted = small >> 4
+  print("${shifted} ${small << 1} ${~small}") // expect: 15 224 15
+  let byCount = 3
+  print("${small >> byCount} ${small >> u8(1)}") // expect: 30 120
+  let nested: List<List<int>> = [[1 << 2]]
+  print("${nested}") // expect: [[4]]
+  var x = 12
+  x &= 10
+  print("${x}") // expect: 8
+  x |= 3
+  print("${x}") // expect: 11
+  x ^= 1
+  print("${x}") // expect: 10
+  x <<= 2
+  print("${x}") // expect: 40
+  x >>= 3
+  print("${x}") // expect: 5
+  var w: u8 = 250
+  w = w +% 10
+  print("${w}") // expect: 4
+  w = w -% 5
+  print("${w}") // expect: 255
+  w = w *% 2
+  print("${w}") // expect: 254
+  let list = MutList.empty()
+  list.push(1)
+  list[0] <<= 3
+  print("${list[0]}") // expect: 8
+  print(shown(() => 1 << 64)) // expect: panic: a shift has to be by less than the type's width, and not negative
+  print(shown(() => 1 >> 64)) // expect: panic: a shift has to be by less than the type's width, and not negative
+  print(shown(() => { let n = -1; return 1 << n })) // expect: panic: a shift has to be by less than the type's width, and not negative
+  print(shown(() => { var a = 1; a <<= 100; return a })) // expect: panic: a shift has to be by less than the type's width, and not negative
+  print(shown(() => int(small << 8))) // expect: panic: a shift has to be by less than the type's width, and not negative
+  print(shown(() => 1 << 63)) // expect: -9223372036854775808
+  print(shown(() => {
+    let n = 1 << 64
+    print("carried on")
+    return n
+  })) // expect: panic: a shift has to be by less than the type's width, and not negative
+  print(shown(() => {
+    var a = 1
+    a >>= 64
+    print("carried on")
+    return a
+  })) // expect: panic: a shift has to be by less than the type's width, and not negative
+}

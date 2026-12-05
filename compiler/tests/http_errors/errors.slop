@@ -1,0 +1,63 @@
+// Handlers whose errors aren't `HttpError`s, each answered with a 500 and said on standard error, which test.sh reads. What's said is the
+// error's own `toString`, an `Error`'s message, or else only its type's name. An error that's a union says what the member that's there
+// says, a union inside it too, and a declared union without a `toString` says its own name.
+import std/http
+
+type Said = { why: string }
+fn Said.toString(self): string { return "said ${self.why}" }
+type Quiet = { secret: string }
+type Spoken(string)
+fn Spoken.toString(self): string { return "spoken ${self.value}" }
+type Kinds =
+  | Gone { what: string }
+  | Late
+type Told =
+  | Missing { what: string }
+  | Slow
+fn Told.toString(self): string { return "told" }
+alias Inner = Said | Quiet
+alias Outer = Inner | Error
+
+fn main() {
+  let app = http.api()
+    .get("/union", req => {
+      let failed: Result<string, Said | Error | Quiet> = match req.request.queryParam("k") ?? "" {
+        "said" => Err(Said { why: "its own words" })
+        "error" => Err(Error("an error's message"))
+        _ => Err(Quiet { secret: "hunter2" })
+      }
+      failed
+    })
+    .get("/nested", req => {
+      let failed: Result<string, Outer> = match req.request.queryParam("k") ?? "" {
+        "said" => Err(Said { why: "nested words" })
+        "error" => Err(Error("a nested error"))
+        _ => Err(Quiet { secret: "hunter2" })
+      }
+      failed
+    })
+    .get("/members", req => {
+      let failed: Result<string, Spoken | Kinds | Told> = match req.request.queryParam("k") ?? "" {
+        "spoken" => Err(Spoken("aloud"))
+        "kinds" => Err(Kinds.Gone { what: "hunter2" })
+        _ => Err(Told.Missing { what: "hunter2" })
+      }
+      failed
+    })
+    .get("/alone", req => {
+      let failed: Result<string, Said> = Err(Said { why: "alone" })
+      failed
+    })
+    .get("/quiet", req => {
+      let failed: Result<string, Quiet> = Err(Quiet { secret: "hunter2" })
+      failed
+    })
+    .get("/declared", req => {
+      let failed: Result<string, Kinds> = Err(Kinds.Late)
+      failed
+    })
+    .app
+  for path in ["/union?k=said", "/union?k=error", "/union?k=quiet", "/nested?k=said", "/nested?k=error", "/nested?k=quiet", "/members?k=spoken", "/members?k=kinds", "/members?k=told", "/alone", "/quiet", "/declared"] {
+    print("${path} ${app.handle(http.request("GET", path)).status}")
+  }
+}

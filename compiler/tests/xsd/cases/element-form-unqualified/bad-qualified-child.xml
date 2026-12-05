@@ -1,0 +1,5 @@
+<!-- wrong: item is written f:item, and without elementFormDefault a local element is in no namespace -->
+<f:order xmlns:f="urn:example:forms">
+  <f:item>bolts</f:item>
+  <f:total>12.50</f:total>
+</f:order>

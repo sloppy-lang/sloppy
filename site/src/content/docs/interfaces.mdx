@@ -1,0 +1,166 @@
+---
+title: Interfaces and generics
+group: Language
+order: 5
+---
+
+An interface lets a function take any type that has certain methods, and generics let it take any type at all. Both are checked at compile time.
+
+An `interface` is a list of methods. A type conforms to one only if it declares it, as in `type Square: Shape`, and has its methods. There's no inheritance.
+
+## An interface
+
+<Sample file="interfaces.slop" />
+
+`Circle` and `Square` both declare `: Shape`. A type that has the methods but doesn't declare the interface doesn't conform to it, and the error says what to write:
+
+```slop fails "its declaration doesn't name it"
+interface Shape {
+  fn area(self): float
+}
+
+type Odd = { side: float }
+
+fn Odd.area(self) { return self.side }
+
+fn main() {
+  let shapes: List<Shape> = [Odd { side: 1.0 }]
+  print("${shapes.length}")
+}
+```
+
+A type that declares the interface but lacks a method is an error at the type:
+
+```slop fails "has no method"
+interface Shape {
+  fn area(self): float
+  fn name(self): string
+}
+
+type Square: Shape = { side: float }
+
+fn Square.area(self) { return self.side * self.side }
+
+fn main() {
+  print("${Square { side: 2.0 }.area()}")
+}
+```
+
+Its methods can leave out their parameter and return types, which come from the interface.
+
+A `List<Shape>` holds different types at once.
+
+## A type that can't declare it
+
+A number or a string has no declaration of yours to add `: Shown` to. The interface lists them instead:
+
+```slop
+interface Shown for int, string {
+  fn toString(self): string
+}
+
+type Cat: Shown = { name: string }
+
+fn Cat.toString(self) { return "cat ${self.name}" }
+
+fn main() {
+  let things: List<Shown> = [Cat { name: "Tom" }, 5, "five"]
+  print("${things}")
+}
+```
+
+Only the package that declares an interface can list types for it, and each must have the methods. A number is boxed to get there.
+
+## Wrapping a type
+
+Methods can't be added to a built-in type or to another package's type. For an interface from another package, wrap the type. A type of one value that conforms to an interface gets the methods it doesn't define from the value it holds:
+
+```slop
+interface Shown {
+  fn toString(self): string
+}
+
+type Email(string): Shown
+type Cents(int): Shown
+
+fn Cents.toString(self) { return "${self.value} cents" }
+
+fn main() {
+  let shown: List<Shown> = [Email("ada@example.com"), Cents(250)]
+  print("${shown.map(s => s.toString())}")
+}
+```
+
+`Email` gets `toString` from the string, and `Cents` writes its own. Only the named interface's methods come along, so an `Email` isn't a `string`.
+
+## Generics
+
+<Sample file="generics.slop" />
+
+A type or a function takes type parameters in `<...>`, and they're inferred from the arguments. `Pair { first: 1, second: "one" }` is a `Pair<int, string>` without writing the types.
+
+A `T` can be compared with `==` and shown in a string. Anything more needs a bound, which is an interface after the name:
+
+```slop fails "has no order here"
+fn largest<T>(a: T, b: T): T {
+  return if a < b { b } else { a }
+}
+
+fn main() {
+  print("${largest(3, 7)}")
+}
+```
+
+`T: Priced` can call `cents()`. Several bounds are written `T: Ord + Priced`.
+
+Each call gets a copy of the function compiled for its types, so `a < b` on two ints is the comparison C would do. Nothing is boxed and there's no dynamic dispatch.
+
+## Order and arithmetic
+
+Two bounds are built into the compiler. `Ord` means `<` and the rest, and being sortable. `Arithmetic` means `+`, `-`, `*`, `/`, `%` and `-x`.
+
+Numbers, strings, characters and tuples of those have an order. A type gets one from a `compare` method, and a type of one value gets arithmetic from the value it holds by declaring `: Arithmetic`, as it gets any interface's methods:
+
+```slop
+type Version = { major: int, minor: int }
+
+fn Version.compare(self, other: Version): int {
+  return if self.major != other.major { self.major - other.major } else { self.minor - other.minor }
+}
+
+type Cents(int): Arithmetic
+
+fn main() {
+  let versions = [Version { major: 2, minor: 0 }, Version { major: 1, minor: 4 }]
+  print("${versions.sorted()}")
+  print("${Version { major: 1, minor: 0 } < Version { major: 1, minor: 2 }}")
+  let price = Cents(250)
+  print("${price * 2 + Cents(50)}")
+}
+```
+
+`price + 50` is still an error, because `50` might not be cents.
+
+Arguments are checked where they're passed, so the error is on the caller's line:
+
+```slop fails "doesn't"
+type Point = { x: int, y: int }
+
+fn largest<T: Ord>(a: T, b: T): T {
+  return if a < b { b } else { a }
+}
+
+fn main() {
+  print("${largest(Point { x: 1, y: 2 }, Point { x: 3, y: 4 })}")
+}
+```
+
+There's no `Eq`, `Hash` or `ToString` to write. Every type has `==`, and every type but an optional or a `Result` can be put in a string. A map's keys are hashed as well, and a key type that can't be, such as a function, is an error where the map is made.
+
+## Exceptions
+
+`Ord` and `Marshal` aren't declared. A type has an order from its `compare` method, and can be encoded if its fields can.
+
+Values of an interface's type compare by identity, not by the value they hold. Another boxed `5` isn't the first one, so a list of them that holds a `5` still returns `false` from `contains(5)`.
+
+An interface has no `Self` and no associated types.

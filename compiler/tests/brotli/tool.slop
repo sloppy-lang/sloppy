@@ -1,0 +1,30 @@
+// What tests/brotli/test.sh runs against the `brotli` tool:
+//
+//   tool IN OUT STEP WINDOW   IN decompressed into OUT, given STEP bytes at a time with a window of WINDOW, or all at once with a STEP of 0
+import std/brotli
+import std/fs
+
+fn main(args: List<string>): Result<void> {
+  let data = try fs.readBytes(args[0])
+  let out = args[1]
+  let step = args[2].toInt() ?? 0
+  if step == 0 {
+    let whole = brotli.decompress(data, maxBytes: 1 << 30) else e { return Err(Error("${e}")) }
+    return fs.writeBytes(out, whole)
+  }
+  let d = brotli.decompressor(window: args[3].toInt() ?? (16 << 20))
+  try fs.writeBytes(out, Bytes(""))
+  var at = 0
+  while at <= data.length {
+    let to = if at + step < data.length { at + step } else { data.length }
+    if at < data.length { d.add(data.slice(at, to: to)) } else { d.end() }
+    at = if at < data.length { to } else { at + 1 }
+    while true {
+      let piece = d.next() else e { return Err(Error("${e}")) }
+      let made = piece else { break }
+      try fs.appendBytes(out, made)
+    }
+  }
+  if !d.done() { return Err(Error("it isn't done")) }
+  return Ok()
+}

@@ -1,0 +1,5 @@
+<!-- wrong: the two departments have the codes 7 and 07, which are the same int -->
+<company>
+  <department><code>7</code><name>Sales</name></department>
+  <department><code>07</code><name>Support</name></department>
+</company>

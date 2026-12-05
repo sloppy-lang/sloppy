@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="120" height="80" viewBox="0 0 120 80">
+  <title>A drawing</title>
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8ecae6"/>
+      <stop offset="1" stop-color="#ffffff"/>
+    </linearGradient>
+    <style type="text/css"><![CDATA[
+      .hill { fill: #2a9d8f; }
+      text > tspan { font-weight: bold; }
+    ]]></style>
+  </defs>
+  <rect width="120" height="80" fill="url(#sky)"/>
+  <path class="hill" d="M0 80
+                         L40 30 L70 60
+                         L90 40 L120 80 Z"/>
+  <g transform="translate(10 20)">
+    <text x="0" y="0" font-size="8">Fjell &amp; <tspan>fjord</tspan> — 1 &lt; 2</text>
+    <use xlink:href="#sun" x="80"/>
+  </g>
+  <circle id="sun" cx="20" cy="15" r="8" fill="#ffb703"/>
+</svg>

@@ -1,0 +1,4 @@
+<!-- wrong: simple has a child element, and xs:anySimpleType is still simple -->
+<root>
+  <simple>text <b/></simple>
+</root>

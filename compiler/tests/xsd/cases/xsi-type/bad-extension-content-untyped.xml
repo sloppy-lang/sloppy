@@ -1,0 +1,2 @@
+<!-- wrong: there is a radius and no xsi:type, and the declared type has none -->
+<s:shape xmlns:s="urn:example:shapes" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><name>a</name><radius>2.5</radius></s:shape>

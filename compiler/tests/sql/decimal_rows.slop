@@ -1,0 +1,33 @@
+// Rows with a `numeric` read into a record that says `Decimal`, a `column` binding to a type over one, and JSON a query builds.
+import std/decimal { Decimal }
+import std/sql { DbError, UniqueViolation, Db }
+import std/env
+
+schema {
+  create table d_lines (id bigint primary key, price numeric(10, 2) not null, cost numeric(10, 2));
+}
+
+type Price(Decimal) where self >= 0
+type Line = { id: int, price: Decimal, cost: Decimal? }
+type Priced = { id: int, total: Decimal }
+
+column d_lines.cost: Price
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { drop table if exists d_lines }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+  let lines: List<(int, Decimal)> = [(1, 12.50), (2, 0.99)]
+  try db.sql { insert into d_lines (id, price) values ${lines} }
+  try db.sql { update d_lines set cost = ${Price(4.20)} where id = 1 }
+  let read = try db.sql<Line> { select id, price, cost::numeric as cost from d_lines order by id }
+  print("${read.map(l => l.price)} ${read[0].cost ?? 0}") // expect: [12.50, 0.99] 4.20
+  let bound = try db.sql { select cost from d_lines order by id }
+  print("${bound[0]?.value ?? 0} ${bound[1] == None}") // expect: 4.20 true
+  let priced = try db.sql<Priced> { select id, price * 2 as total from d_lines order by id }
+  print("${priced.map(p => p.total)}") // expect: [25.00, 1.98]
+  let built = try db.sql { select json_agg(json_build_object('id', id, 'price', price) order by id) as items from d_lines }
+  print("${(built ?? []).map(i => i.price)}") // expect: [12.50, 0.99]
+  return Ok()
+}

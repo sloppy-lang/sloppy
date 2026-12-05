@@ -1,0 +1,2 @@
+<!-- wrong: text of the first branch is followed by caption of the second -->
+<message><header>h</header><text>t</text><caption>c</caption><footer>f</footer></message>

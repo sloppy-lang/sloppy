@@ -1,0 +1,26 @@
+// A worker with a job that would take ten minutes. SIGTERM has to get it out well before then, with the job back in line.
+import std/queue
+import std/time { Duration }
+import std/sql { Db, DbError }
+import std/io { stdout }
+
+schema sqlite {}
+
+let NAP: queue.Kind<string> = queue.Kind { name: "nap" }
+
+fn nap(db: Db, job: queue.Job, text: string): Result<void, DbError> {
+  print("${text}, attempt ${job.attempt}")
+  stdout.flush()
+  sleep(Duration.seconds(600))
+  return Ok()
+}
+
+fn connect(): Result<Db, DbError> { return Db.open("/data/queue.db") }
+
+fn main(): Result<void, DbError> {
+  let db = try connect()
+  try queue.install(db)
+  let _ = try queue.enqueue(db, NAP, "napping", key: "only")
+  db.close()
+  return queue.worker(connect).handle(NAP, nap).run(drain: Duration.seconds(2))
+}

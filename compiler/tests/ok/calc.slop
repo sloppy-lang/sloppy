@@ -1,0 +1,714 @@
+// A calculator, as Splat (a launcher written in Sloppy) has it: `calc.eval(text)` works out what a search field's text means as maths. It needs only
+// `math`, so it can be tested alone: `sloppy test tests/ok/calc.slop`.
+//
+// The grammar, loosest first. Numbers are decimals like `2`, `0.5`, `.5` and `2.`. Words ignore case.
+//
+//   sum     = product (("+" | "-") product)*
+//   product = unary (("*" | "/" | "%") unary)*
+//   unary   = "-"* power                        so -2^2 is -4, and 2*-3 and 2^-1 work
+//   power   = atom ("^" unary)?                 so 2^3^2 is 512
+//   atom    = number | pi | e | "(" sum ")" | function "(" sum ")"
+//   function: sqrt sin cos tan log ln exp abs floor ceil round
+//
+// - `×`, `÷` and `−` mean `*`, `/` and `-`.
+// - `%` is the remainder, with the sign of the right side as in Python, so -7 % 3 is 2. It's never a percentage: `50%` is unfinished,
+//   and `50% of 200` is not maths at all.
+// - `log` is base 10, and `ln` is natural. Angles are in radians. `round` takes halves away from zero, so round(2.5) is 3.
+// - There's no implicit multiplication and there are no exponents, so `2pi` and `1e5` are not maths at all.
+
+import std/math
+
+// What to do with it:
+// - NotMaths: search for apps, and show no calculator row. See `isCalculation` for where the line is.
+// - Unfinished: it looks like maths but has no answer as typed, as with `2 +`, `sqrt(`, `(1 + 2` and `2 + * 3`. The reason is short enough
+//   to show, but `e-` is on its way to `e-mail`, so keep showing apps and stay quiet about it.
+// - Undefined: complete, but no number answers it. `1/0` shows "division by zero" rather than `inf`.
+// - Value: `text` is what to show and what to copy, and is always finite.
+pub type CalcResult =
+  | NotMaths
+  | Unfinished(string)
+  | Undefined(string)
+  | Value { text: string }
+
+pub fn eval(text: string): CalcResult {
+  let tokens = tokenize(text) else { return .NotMaths }
+  if !isCalculation(tokens) { return .NotMaths }
+  let parser = CalcParser { tokens, at: 0, depth: 0, problem: None }
+  return match parser.whole() {
+    Err(why) => .Unfinished(why)
+    Ok(value) => match parser.problem {
+      Some(why) => .Undefined(why)
+      None => .Value { text: format(value) }
+    }
+  }
+}
+
+type CalcToken =
+  | Number(string)
+  | Word(string) // a constant or function, in lower case
+  | Symbol(string) // + - * / ^ % ( )
+
+// None if anything in it isn't in the grammar: a launcher sees far more app names than sums.
+fn tokenize(text: string): List<CalcToken>? {
+  let plain = text.replace("×", "*").replace("÷", "/").replace("−", "-")
+  // First, so that everything left is a byte each.
+  for c in plain.chars() {
+    if !isKnown(c) { return None }
+  }
+  let tokens = MutList.empty()
+  var i = 0
+  while i < plain.length {
+    let c = plain.charAt(i)
+    var count = 1
+    if c.isAsciiDigit() || (c == '.' && charOr(plain, i + 1).isAsciiDigit()) {
+      count = endOfNumber(plain, i) - i
+      tokens.push(CalcToken.Number(plain.slice(i, to: i + count)))
+    } else if c.isAsciiLetter() {
+      while charOr(plain, i + count).isAsciiLetter() { count += 1 }
+      let word = plain.slice(i, to: i + count).lower(ascii: true)
+      if !isConstant(word) && !isFunction(word) { return None }
+      tokens.push(CalcToken.Word(word))
+    } else if c is '+' | '-' | '*' | '/' | '^' | '%' | '(' | ')' {
+      tokens.push(CalcToken.Symbol("${c}"))
+    } else if c == '.' {
+      return None
+    }
+    i += count
+  }
+  return tokens.freeze()
+}
+
+fn isKnown(c: Char): bool {
+  return c.isAsciiLetter() || c.isAsciiDigit() || c.isAsciiWhitespace() || c is '.' | '+' | '-' | '*' | '/' | '^' | '%' | '(' | ')'
+}
+
+// A space past the end, which isn't part of a number or a word.
+fn charOr(text: string, at: int): Char {
+  return if at < text.length { text.charAt(at) } else { ' ' }
+}
+
+fn isConstant(word: string): bool { return word == "pi" || word == "e" }
+fn isFunction(word: string): bool {
+  return ["sqrt", "sin", "cos", "tan", "log", "ln", "exp", "abs", "floor", "ceil", "round"].contains(word)
+}
+
+// One dot at most, so `1.2.3` is two numbers side by side.
+fn endOfNumber(text: string, from: int): int {
+  var at = from
+  var seenDot = false
+  while true {
+    let c = charOr(text, at)
+    if c == '.' && !seenDot {
+      seenDot = true
+    } else if !c.isAsciiDigit() {
+      return at
+    }
+    at += 1
+  }
+}
+
+// Whether to answer at all, once every token is one the grammar knows. A row should appear when something was calculated:
+// - Bare numbers and bare words aren't calculations. "42" would only repeat itself and "2048" may be a game. "e", "log" and "pi" are
+//   where typing "evince", "logseq" and "pinta" starts, so a row there would flicker over the search on every such name, for a value
+//   few people ask a launcher for. "pi*1" or "(pi)" gets it, and "2*pi" is what people really want.
+// - Two of those side by side at the start read as text, not maths: "2 3", "1.2.3", "2pi", "log 2".
+// - With no number or word, nothing has started yet: "", "-", "(".
+fn isCalculation(tokens: List<CalcToken>): bool {
+  var at = 0
+  while isMinus(tokens.get(at)) { at += 1 }
+  if !isOperand(tokens.get(at)) {
+    return tokens.filter((token) => isOperand(Some(token))).length > 0
+  }
+  let next = tokens.get(at + 1)
+  return next.isSome() && !isOperand(next)
+}
+
+fn isMinus(token: CalcToken?): bool {
+  return match token {
+    Some(.Symbol("-")) => true
+    _ => false
+  }
+}
+
+fn isOperand(token: CalcToken?): bool {
+  return match token {
+    Some(.Number(_)) => true
+    Some(.Word(_)) => true
+    _ => false
+  }
+}
+
+// It works out the answer while parsing, so there's no tree to keep.
+mutable type CalcParser = {
+  tokens: List<CalcToken>,
+  var at: int,
+  var depth: int,
+  // The first thing with no answer. Parsing carries on, because `1/0 +` is still unfinished.
+  var problem: string?,
+}
+
+// A launcher must not crash on a pasted wall of brackets, so recursion stops here. Every cycle in the grammar goes through `unary`.
+// Nobody needs this much for a sum, and at this depth it takes under 256 KB of stack at -O0.
+let CALC_MAX_DEPTH = 64
+
+fn CalcParser.whole(self): Result<float, string> {
+  let value = try self.sum()
+  return match self.tokens.get(self.at) {
+    None => Ok(value)
+    Some(.Symbol(")")) => Err("there's no `(` for this `)`")
+    Some(_) => Err("use `*` to multiply")
+  }
+}
+
+fn CalcParser.accept(self, symbol: string): bool {
+  let found = match self.tokens.get(self.at) {
+    Some(.Symbol(s)) => s == symbol
+    _ => false
+  }
+  if found { self.at += 1 }
+  return found
+}
+
+fn CalcParser.sum(self): Result<float, string> {
+  var total = try self.product()
+  while true {
+    if self.accept("+") {
+      total = self.checked(add(total, try self.product()))
+    } else if self.accept("-") {
+      total = self.checked(add(total, -(try self.product())))
+    } else {
+      return Ok(total)
+    }
+  }
+}
+
+fn CalcParser.product(self): Result<float, string> {
+  var total = try self.unary()
+  while true {
+    if self.accept("*") {
+      total = self.checked(total * (try self.unary()))
+    } else if self.accept("/") {
+      let by = try self.unary()
+      if by == 0.0 { self.note("division by zero") }
+      total = self.checked(total / by)
+    } else if self.accept("%") {
+      let by = try self.unary()
+      if by == 0.0 { self.note("division by zero") }
+      total = self.checked(remainder(total, by))
+    } else {
+      return Ok(total)
+    }
+  }
+}
+
+fn CalcParser.unary(self): Result<float, string> {
+  var negative = false
+  while self.accept("-") { negative = !negative }
+  self.depth += 1
+  if self.depth > CALC_MAX_DEPTH { return Err("that's nested too deeply") }
+  let value = try self.power()
+  self.depth -= 1
+  return Ok(if negative { -value } else { value })
+}
+
+fn CalcParser.power(self): Result<float, string> {
+  let base = try self.atom()
+  if !self.accept("^") { return Ok(base) }
+  let exponent = try self.unary()
+  if base == 0.0 && exponent < 0.0 { self.note("division by zero") }
+  return Ok(self.checked(math.pow(base, exponent)))
+}
+
+fn CalcParser.atom(self): Result<float, string> {
+  let token = self.tokens.get(self.at) else { return Err("it isn't finished") }
+  self.at += 1
+  return match token {
+    .Number(digits) => Ok(self.number(digits))
+    .Word("pi") => Ok(math.PI)
+    .Word("e") => Ok(math.E)
+    .Word(name) => self.call(name)
+    .Symbol("(") => self.bracketed()
+    .Symbol(s) => Err("expected a number before `${s}`")
+  }
+}
+
+fn CalcParser.number(self, digits: string): float {
+  // Only the shape was checked. A number too long for a float is the one thing `toFloat` refuses.
+  if let value = digits.toFloat() { return value }
+  self.note("that number is too large")
+  return 0.0
+}
+
+fn CalcParser.bracketed(self): Result<float, string> {
+  let value = try self.sum()
+  if !self.accept(")") { return Err("it needs a closing `)`") }
+  return Ok(value)
+}
+
+fn CalcParser.call(self, name: string): Result<float, string> {
+  if !self.accept("(") { return Err("`${name}` needs brackets, like `${name}(2)`") }
+  let x = try self.bracketed()
+  return Ok(self.checked(self.apply(name, x)))
+}
+
+fn CalcParser.apply(self, name: string, x: float): float {
+  return match name {
+    "sqrt" => {
+      if x < 0.0 { self.note("the square root of a negative number") }
+      math.sqrt(x)
+    }
+    "sin" => noiseless(math.sin(x), x)
+    "cos" => noiseless(math.cos(x), x)
+    "tan" => {
+      if noiseless(math.cos(x), x) == 0.0 { self.note("tan is undefined there") }
+      noiseless(math.tan(x), x)
+    }
+    "log" => {
+      self.noteLogProblem(x)
+      math.log10(x)
+    }
+    "ln" => {
+      self.noteLogProblem(x)
+      math.log(x)
+    }
+    "exp" => math.exp(x)
+    "abs" => math.abs(x)
+    "floor" => math.floor(x)
+    "ceil" => math.ceil(x)
+    _ => math.round(x)
+  }
+}
+
+fn CalcParser.noteLogProblem(self, x: float) {
+  if x == 0.0 { self.note("the logarithm of zero") }
+  if x < 0.0 { self.note("the logarithm of a negative number") }
+}
+
+fn CalcParser.note(self, why: string) {
+  if self.problem.isNone() { self.problem = why }
+}
+
+// Whatever else went wrong, NaN and infinity never reach `Value`.
+fn CalcParser.checked(self, value: float): float {
+  if value.isNaN() { self.note("that's not a real number") }
+  else if !value.isFinite() { self.note("the result is too large") }
+  return value
+}
+
+// Subtracting nearly equal floats leaves only rounding error, so 0.1 + 0.2 - 0.3 is 0, not 5.5e-17. It can't hide a meaningful answer:
+// at this size the digits are noise.
+fn add(a: float, b: float): float {
+  let sum = a + b
+  let larger = math.max(math.abs(a), math.abs(b))
+  return if math.abs(sum) < larger * 1e-15 { 0.0 } else { sum }
+}
+
+// sin(pi) is 1.2e-16, because `pi` is slightly off. The error in x grows with x, and the real sin(1e-20) is 1e-20, so this is relative
+// to x, up to a point: from about 1e6 it would start to swallow real answers.
+fn noiseless(result: float, x: float): float {
+  return if math.abs(result) < math.min(math.abs(x) * 1e-15, 1e-9) { 0.0 } else { result }
+}
+
+// C's `%` has the sign of the left side. Python's, which is the one people mean by -7 % 3 = 2, has the sign of the right.
+fn remainder(a: float, b: float): float {
+  let r = a % b
+  return if r != 0.0 && (r < 0.0) != (b < 0.0) { r + b } else { r }
+}
+
+// What a person expects to read and paste. It rounds the decimal digits a float prints as, half up, rather than using `fixed`, which
+// rounds the exact binary value with ties to even. This keeps 1.005 as it is, and rounds a tie like 0.12345678905 up, to 0.1234567891.
+// - Whole numbers below 1e15 show every digit, with no `.0`.
+// - Anything else has up to 10 significant digits, which removes the noise from 0.30000000000000004.
+// - From 1e15, below 1e-6, and for fractions too large to show 10 digits and a point, it's exponent form: 1e+21, 1.5e-7.
+fn format(value: float): string {
+  if !value.isFinite() { return "undefined" }
+  let sign = if value < 0.0 { "-" } else { "" }
+  let size = math.abs(value)
+  if size < 1e15 && math.floor(size) == size {
+    let shown = "${size}"
+    return "${sign}${shown.slice(0, to: shown.length - 2)}"
+  }
+
+  // Digits, and where the point goes: 0.25 is "25" and 0, 1.5e-7 is "15" and -6.
+  let parts = "${size}".split("e")
+  let mantissa = (parts.get(0) ?? "0").split(".")
+  let whole = mantissa.get(0) ?? "0"
+  var digits = "${whole}${mantissa.get(1) ?? ""}"
+  var point = whole.length + ((parts.get(1) ?? "0").toInt() ?? 0)
+  while digits.startsWith("0") {
+    digits = digits.slice(1, to: digits.length)
+    point -= 1
+  }
+
+  if digits.length > 10 {
+    let kept = (digits.slice(0, to: 10).toInt() ?? 0) + if digits.charAt(10) >= '5' { 1 } else { 0 }
+    digits = "${kept}"
+    if digits.length > 10 { point += 1 } // 9999999999 and one more
+  }
+  while digits.endsWith("0") { digits = digits.slice(0, to: digits.length - 1) }
+
+  if point > 10 || point < -5 {
+    let rest = if digits.length > 1 { ".${digits.slice(1, to: digits.length)}" } else { "" }
+    let exponent = point - 1
+    let exponentSign = if exponent < 0 { "" } else { "+" }
+    return "${sign}${digits.slice(0, to: 1)}${rest}e${exponentSign}${exponent}"
+  }
+  if point <= 0 { return "${sign}0.${"0".repeat(-point)}${digits}" }
+  if digits.length <= point { return "${sign}${digits}${"0".repeat(point - digits.length)}" }
+  return "${sign}${digits.slice(0, to: point)}.${digits.slice(point, to: digits.length)}"
+}
+
+// A word for each outcome, or the value's text.
+pub fn shown(text: string): string {
+  return match eval(text) {
+    .NotMaths => "not maths"
+    .Unfinished(_) => "unfinished"
+    .Undefined(_) => "undefined"
+    .Value { text } => text
+  }
+}
+
+fn why(text: string): string {
+  return match eval(text) {
+    .Unfinished(why) => why
+    .Undefined(why) => why
+    _ => "no reason"
+  }
+}
+
+test "precedence" {
+  assert shown("1 + 2 * 3") == "7"
+  assert shown("(1 + 2) * 3") == "9"
+  assert shown("2 * 3 ^ 2") == "18"
+  assert shown("10 - 2 * 3") == "4"
+  assert shown("2 + 7 % 4") == "5"
+  assert shown("2 * 7 % 4") == "2"
+  assert shown("2 ^ 3 * 2") == "16"
+  assert shown("sqrt(4) * 3") == "6"
+  assert shown("2 * sqrt(4) ^ 2") == "8"
+}
+
+test "associativity" {
+  assert shown("10 - 3 - 2") == "5"
+  assert shown("100 / 10 / 2") == "5"
+  assert shown("100 / 10 * 2") == "20"
+  assert shown("17 % 7 % 2") == "1"
+  assert shown("2 ^ 3 ^ 2") == "512"
+  assert shown("(2 ^ 3) ^ 2") == "64"
+}
+
+test "unary minus binds looser than ^ and tighter than the rest" {
+  assert shown("-2^2") == "-4"
+  assert shown("(-2)^2") == "4"
+  assert shown("2^-1") == "0.5"
+  assert shown("2^-2^2") == "0.0625"
+  assert shown("--2 + 1") == "3"
+  assert shown("---2 + 1") == "-1"
+  assert shown("2 * -3") == "-6"
+  assert shown("2 - -3") == "5"
+  assert shown("2 + -3") == "-1"
+  assert shown("-(1 + 2)") == "-3"
+  assert shown("-pi * 0") == "0"
+  assert shown("-sqrt(4)") == "-2"
+}
+
+test "the remainder has the sign of the right side, and isn't a percentage" {
+  assert shown("7 % 3") == "1"
+  assert shown("-7 % 3") == "2"
+  assert shown("7 % -3") == "-2"
+  assert shown("-7 % -3") == "-1"
+  assert shown("6 % 3") == "0"
+  assert shown("7.5 % 2") == "1.5"
+  assert shown("50%") == "unfinished"
+  assert shown("50% of 200") == "not maths"
+}
+
+test "functions and constants" {
+  assert shown("sqrt(16)") == "4"
+  assert shown("sin(0)") == "0"
+  assert shown("cos(0)") == "1"
+  assert shown("tan(0)") == "0"
+  assert shown("log(1000)") == "3"
+  assert shown("ln(e)") == "1"
+  assert shown("exp(0)") == "1"
+  assert shown("abs(-3)") == "3"
+  assert shown("floor(2.7)") == "2"
+  assert shown("floor(-2.1)") == "-3"
+  assert shown("ceil(2.1)") == "3"
+  assert shown("ceil(-0.5)") == "0"
+  assert shown("round(2.5)") == "3"
+  assert shown("round(3.5)") == "4"
+  assert shown("round(-2.5)") == "-3"
+  assert shown("2 * pi") == "6.283185307"
+  assert shown("e + 0") == "2.718281828"
+  assert shown("sqrt(sqrt(16))") == "2"
+  assert shown("SQRT(16) + Pi*0") == "4"
+}
+
+test "the unicode operators are aliases" {
+  assert shown("6 × 7") == "42"
+  assert shown("7 ÷ 2") == "3.5"
+  assert shown("7 − 2") == "5"
+  assert shown("−2^2") == "-4"
+  assert shown("3×4÷2−1") == "5"
+  assert shown("(1+2)×π") == "not maths"
+}
+
+test "decimals" {
+  assert shown("0.5 + .5") == "1"
+  assert shown("2. + 1") == "3"
+  assert shown("1.5 * 2") == "3"
+  assert shown("(1.5)") == "1.5"
+}
+
+test "whitespace doesn't matter" {
+  assert shown("1+2") == "3"
+  assert shown("  1  +\t2\n") == "3"
+  assert shown("sqrt (16)") == "4"
+}
+
+test "what isn't maths keeps searching for apps" {
+  for text in ["", "   ", "firefox", "Firefox", "2 cool", "1password", "7zip", "e-mail", "pi-hole", "log file", "C++", "mp3", "2x3", "foo(1)", "1 + foo",
+    "2 = 2", "2,5", "$5", "1 + 2 !", "π", "café", "日本語", "2²", "a.b", ".", "..", "1..2"] {
+    assert shown(text) == "not maths"
+  }
+}
+
+test "bare numbers aren't worth a row" {
+  for text in ["42", "3.14", ".5", "2.", "0", "-5", "--5", " 42 ", "2048", "99999999999999999999999999"] {
+    assert shown(text) == "not maths"
+  }
+  // Brackets say it's on purpose.
+  assert shown("(42)") == "42"
+}
+
+test "bare words don't hijack the search" {
+  for text in ["e", "E", "pi", "PI", "-pi", "log", "ln", "sin", "cos", "tan", "abs", "exp", "sqrt", "floor", "ceil", "round"] {
+    assert shown(text) == "not maths"
+  }
+  // Asked for on purpose, they work.
+  assert shown("(pi)") == "3.141592654"
+  assert shown("pi * 1") == "3.141592654"
+  assert shown("e^1") == "2.718281828"
+}
+
+test "side by side at the start reads as text" {
+  for text in ["2 3", "1.2.3", "2pi", "2 pi", "2e", "1e5", "e 5", "pi pi", "log 2", "sin 30", "sqrt 16", "2 sin(1)", "-2 3", "12 25 2026"] {
+    assert shown(text) == "not maths"
+  }
+}
+
+test "nothing has started yet" {
+  for text in ["-", "+", "*", "/", "%", "^", "(", ")", "()", "((", "))", "- -", "×", "()()"] {
+    assert shown(text) == "not maths"
+  }
+}
+
+test "unfinished while typing" {
+  for text in ["2 +", "2 -", "2 *", "2 /", "2 ^", "2 %", "2 + -", "(1", "(1 + 2", "((1)", "sqrt(", "sqrt(2", "1 + sqrt", "1 + sqrt 16", "2 + (", "e-", "(pi", "2^(1+"] {
+    assert shown(text) == "unfinished"
+  }
+  assert why("2 +") == "it isn't finished"
+  assert why("(1") == "it needs a closing `)`"
+  assert why("1 + sqrt") == "`sqrt` needs brackets, like `sqrt(2)`"
+}
+
+test "invalid" {
+  for text in ["2 + * 3", "* 3", "+5", "/ 2", "2 * / 3", "2)", "(1))", "1 + 2)", "()1", "(1)(2)", "2(3)", "(2)3", "(2 3)", "1 + 2 3", "1 + 2pi", "pi(2)", "sqrt()", "2 ** 3", "2 ^ * 3"] {
+    assert shown(text) == "unfinished"
+  }
+  assert why("2)") == "there's no `(` for this `)`"
+  assert why("2(3)") == "use `*` to multiply"
+  assert why("2 + * 3") == "expected a number before `*`"
+}
+
+test "complete, with no number for an answer" {
+  assert why("1/0") == "division by zero"
+  assert why("1 ÷ 0") == "division by zero"
+  assert why("0/0") == "division by zero"
+  assert why("-1/0") == "division by zero"
+  assert why("5 % 0") == "division by zero"
+  assert why("0^-1") == "division by zero"
+  assert why("sqrt(-1)") == "the square root of a negative number"
+  assert why("log(0)") == "the logarithm of zero"
+  assert why("ln(0)") == "the logarithm of zero"
+  assert why("log(-1)") == "the logarithm of a negative number"
+  assert why("ln(-1)") == "the logarithm of a negative number"
+  assert why("(-8)^(1/3)") == "that's not a real number"
+  assert why("10^400") == "the result is too large"
+  assert why("-10^400") == "the result is too large"
+  assert why("exp(1000)") == "the result is too large"
+  assert why("1000000^100 * 1000000^100") == "the result is too large"
+  assert why("tan(pi/2)") == "tan is undefined there"
+  // The first problem is the one reported, and what it leads to doesn't hide it.
+  assert why("1/0 - 1/0") == "division by zero"
+  assert why("1/(1/0)") == "division by zero"
+  assert why("sqrt(-1) + 1/0") == "the square root of a negative number"
+  assert why("sin(1/0)") == "division by zero"
+  // A number too long for a float.
+  assert why("1${"0".repeat(400)} + 1") == "that number is too large"
+  // All of those are complete. Still typing wins over having no answer.
+  assert shown("1/0 +") == "unfinished"
+}
+
+test "some things have an answer even though they look like they don't" {
+  assert shown("0^0") == "1"
+  assert shown("0 * 5") == "0"
+  assert shown("0 / 5") == "0"
+  assert shown("2^-1074") == "5e-324"
+  assert shown("2^-1080") == "0"
+}
+
+test "no float noise" {
+  assert shown("0.1 + 0.2") == "0.3"
+  assert shown("0.1 * 3") == "0.3"
+  assert shown("1.1 + 2.2") == "3.3"
+  assert shown("0.1 + 0.2 - 0.3") == "0"
+  assert shown("1 - 0.9 - 0.1") == "0"
+  assert shown("sqrt(2)^2") == "2"
+  assert shown("sin(pi)") == "0"
+  assert shown("cos(pi/2)") == "0"
+  assert shown("tan(pi)") == "0"
+  assert shown("sin(100*pi)") == "0"
+  assert shown("sin(pi/2)") == "1"
+  assert shown("cos(pi)") == "-1"
+  assert shown("0.07 * 100") == "7"
+  assert shown("1.15 * 100") == "115"
+  assert shown("4.35 * 100") == "435"
+  assert shown("3 * (1/3)") == "1"
+  // But a big angle's answer is an answer, whatever the error in the angle.
+  assert shown("tan(64^10)") == "1.491837396"
+  // And so is a really small one.
+  assert shown("sin(0.00000001)") == "1e-8"
+  assert shown("0.000000001 + 0.000000002") == "3e-9"
+}
+
+test "formatting whole numbers" {
+  assert format(0.0) == "0"
+  assert format(-0.0) == "0"
+  assert format(1.0) == "1"
+  assert format(-1.0) == "-1"
+  assert format(100.0) == "100"
+  assert format(1234567890.0) == "1234567890"
+  assert format(1099511627776.0) == "1099511627776"
+  assert format(-1099511627776.0) == "-1099511627776"
+  assert format(999999999999999.0) == "999999999999999"
+  assert format(1e15) == "1e+15"
+  assert format(1e21) == "1e+21"
+  assert format(-1e21) == "-1e+21"
+  assert format(18446744073709551616.0) == "1.844674407e+19"
+  assert format(1.7976931348623157e308) == "1.797693135e+308"
+}
+
+test "formatting fractions" {
+  assert format(0.5) == "0.5"
+  assert format(-0.5) == "-0.5"
+  assert format(1.5) == "1.5"
+  assert format(1.0 / 3.0) == "0.3333333333"
+  assert format(2.0 / 3.0) == "0.6666666667"
+  assert format(100.0 / 3.0) == "33.33333333"
+  assert format(0.001) == "0.001"
+  assert format(0.000001) == "0.000001"
+  assert format(0.0000015) == "0.0000015"
+  assert format(0.0000001) == "1e-7"
+  assert format(1.5e-7) == "1.5e-7"
+  assert format(-1.5e-7) == "-1.5e-7"
+  assert format(5e-324) == "5e-324"
+  assert format(1234567.125) == "1234567.125"
+  assert format(123456789.5) == "123456789.5"
+  assert format(1234567890.5) == "1234567891"
+  assert format(12345678901.5) == "1.23456789e+10"
+  assert format(100000000000000.0 / 3.0) == "3.333333333e+13"
+  assert format(1e15 + 0.5) == "1e+15"
+}
+
+test "rounding is what a person expects, not what `fixed` does" {
+  // `fixed` has these as 2, 1.00 and 0.12, from ties to even and the exact binary value.
+  assert 2.5.fixed(0) == "2"
+  assert format(2.5) == "2.5"
+  assert 1.005.fixed(2) == "1.00"
+  assert format(1.005) == "1.005"
+  // On the tenth digit: up from 5, down from 4, and carrying all the way through.
+  assert format(0.12345678905) == "0.1234567891"
+  assert format(0.12345678904) == "0.123456789"
+  assert format(0.12345678915) == "0.1234567892"
+  assert format(1.00000000049) == "1"
+  assert format(1.0000000005) == "1.000000001"
+  assert format(9.99999999949) == "9.999999999"
+  assert format(9.99999999951) == "10"
+  assert format(0.99999999999) == "1"
+  assert format(999999999.99) == "1000000000"
+  assert format(9999999999.5) == "1e+10"
+  assert format(0.0000099999999999) == "0.00001"
+  assert format(0.00000099999999999) == "0.000001"
+}
+
+test "non-finite values never print as such" {
+  assert format(1.0 / 0.0) == "undefined"
+  assert format(-1.0 / 0.0) == "undefined"
+  assert format(0.0 / 0.0) == "undefined"
+}
+
+// Every kind of recursion in the grammar, each at a size that would overflow the stack if recursion weren't bounded.
+test "deep nesting is refused, not a crash" {
+  let n = 100000
+  let opens = "(".repeat(n)
+  let closes = ")".repeat(n)
+  assert why("${opens}1${closes}") == "that's nested too deeply"
+  assert why(opens) == "no reason" // no number yet, so not maths
+  assert why("${opens}1") == "that's nested too deeply"
+  assert why("${"2^".repeat(n)}2") == "that's nested too deeply"
+  assert why("${"abs(".repeat(n)}1${closes}") == "that's nested too deeply"
+  assert why("1 + ${"-(".repeat(n)}1${closes}") == "that's nested too deeply"
+  // A run of minus signs and a long sum aren't nesting, so they just work.
+  assert shown("${"-".repeat(n)}(1) + 1") == "2"
+  assert shown("1${"+1".repeat(n)}") == "100001"
+  assert shown("1${"*1".repeat(n)}") == "1"
+  assert shown("${"1".repeat(n)} + 1") == "undefined"
+}
+
+test "nesting is fine up to the limit" {
+  // `depth` counts the outer `unary` too, and the innermost number's.
+  let deepest = CALC_MAX_DEPTH - 1
+  assert shown("${"(".repeat(deepest)}7${")".repeat(deepest)}") == "7"
+  assert why("${"(".repeat(deepest + 1)}7${")".repeat(deepest + 1)}") == "that's nested too deeply"
+  // Closing a bracket gives its depth back: this is long, but never deep.
+  assert shown("(1)${"+(1)".repeat(1000)}") == "1001"
+}
+
+// `Value` exists to be safe to show: check what it holds for anything a keyboard can produce, however wrong.
+test "junk never panics, and any value reads back as finite" {
+  let operands = ["0", "1", "2", "9", ".5", "2.", "pi", "e", "99999999999", "0.000001", "(1)", "sqrt(", "sin(", "cos(", "tan(", "log(", "ln(", "exp(", "abs(", "floor(", "ceil(", "round(", "(", ")"]
+  let operators = ["+", "-", "*", "/", "^", "%", "×", "÷", "−", " ", ")", "--"]
+  let anything = operands.concat(operators).concat(["x", "foo", "π", "日本", "\n", "\t", "\0", "\"", "😀", "1e5", "$", "=", ",", "."])
+  var seed = 12345
+  var values = 0
+  var notMaths = 0
+  var i = 0
+  while i < 20000 {
+    var text = ""
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    var left = seed / 65536 % 12
+    while left > 0 {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      // Half are shaped like sums, so some get as far as an answer, and half are anything at all.
+      let pieces = if i % 2 == 1 { anything } else if left % 2 == 0 { operators } else { operands }
+      text = "${text}${pieces.get(seed / 65536 % pieces.length) ?? ""}"
+      left -= 1
+    }
+    match eval(text) {
+      .Value { text: shown } => {
+        values += 1
+        assert !shown.contains("n") // neither nan nor inf
+        assert (shown.toFloat() ?? (0.0 / 0.0)).isFinite()
+      }
+      .NotMaths => { notMaths += 1 }
+      .Unfinished(why) => { assert !why.isEmpty() }
+      .Undefined(why) => { assert !why.isEmpty() }
+    }
+    i += 1
+  }
+  // It must have tried more than one kind of thing.
+  assert values > 100
+  assert notMaths > 100
+}

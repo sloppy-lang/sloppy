@@ -1,0 +1,9 @@
+<!-- Refused: An attribute group in a redefine does not refer to the Audit it replaces, and adds an attribute, so it is not a restriction of it. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:redefine" xmlns:r="urn:example:redefine">
+  <xs:redefine schemaLocation="base.xsd">
+    <xs:attributeGroup name="Audit">
+      <xs:attribute name="created" type="xs:date"/>
+      <xs:attribute name="by" type="xs:string"/>
+    </xs:attributeGroup>
+  </xs:redefine>
+</xs:schema>

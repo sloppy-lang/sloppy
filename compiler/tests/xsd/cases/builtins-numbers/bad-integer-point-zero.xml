@@ -1,0 +1,4 @@
+<!-- wrong: integer: 1.0 has a decimal point -->
+<root>
+  <integer>1.0</integer>
+</root>

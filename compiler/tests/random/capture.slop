@@ -1,0 +1,9 @@
+// An `Rng` changes as it's drawn from, so another task can't take one: tests/random/test.sh checks that this doesn't compile.
+import std/random
+
+fn main() {
+  let rng = random.Rng.new(1)
+  scope s {
+    s.spawn(() => print("${rng.number(1..=6)}"))
+  }
+}

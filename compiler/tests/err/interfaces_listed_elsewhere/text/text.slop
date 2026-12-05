@@ -1,0 +1,4 @@
+// Shown here, with the types this package says are one.
+pub interface Shown for int { fn toString(self): string }
+
+pub fn show(x: Shown): string { return x.toString() }

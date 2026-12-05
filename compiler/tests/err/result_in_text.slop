@@ -1,0 +1,35 @@
+// Text that says `Ok(5)` or `Err(...)` is what comes of using a `Result` as if it had been handled.
+type Oops = { why: string }
+
+fn load(): Result<int, Oops> { return Ok(5) }
+
+fn plain(): string {
+  return "got ${load()}" // error: this is `Result<int, Oops>`, so it might have failed
+}
+
+fn stored(): string {
+  let r = load()
+  return "got ${r}" // error: use `debug(x)` to show it as it is
+}
+
+fn empty(): string {
+  let done: Result<void> = Ok()
+  return "${done}" // error: `??` or `match`
+}
+
+fn handled(): Result<string, Oops> {
+  let n = try load()
+  return Ok("${n} ${load() ?? 0} ${debug(load())} ${[load()]} ${load().isOk()}")
+}
+
+fn generic<T>(x: T): string {
+  return "${x}"
+}
+
+fn main() {
+  print(plain())
+  print(stored())
+  print(empty())
+  print(debug(handled()))
+  print(generic(load()))
+}

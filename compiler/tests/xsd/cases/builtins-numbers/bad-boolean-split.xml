@@ -1,0 +1,4 @@
+<!-- wrong: boolean: a space inside the word -->
+<root>
+  <boolean>tr ue</boolean>
+</root>

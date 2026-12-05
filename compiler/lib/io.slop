@@ -1,0 +1,7 @@
+// Standard input and output: `stdin`, `stdout` and `stderr`. `print` needs no import.
+//
+// ```slop
+// import std/io { stdout }
+//
+// stdout.write("no line break")
+// ```

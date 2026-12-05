@@ -1,0 +1,115 @@
+// What tests/shutdown/test.sh stops: a server with every kind of connection, a pool, a queue worker with jobs in hand, a schedule, a logger, telemetry and
+// `defer`s in `main`, all in one process, as a real service has them. It's given a directory for its database, and says its port.
+import std/http
+import std/log
+import std/otel
+import std/queue
+import std/sql { Db, DbError, Pool }
+import std/io { stdout }
+import std/program
+
+schema sqlite {
+  create table hits (id integer primary key, path text not null);
+}
+
+type Nap: Marshal = { name: string, millis: int }
+let NAP: queue.Kind<Nap> = queue.Kind { name: "nap" }
+type Tick: Marshal = { n: int }
+let TICK: queue.Kind<Tick> = queue.Kind { name: "tick" }
+
+let logger = log.Logger("shutdown")
+
+fn said(text: string) {
+  print(text)
+  stdout.flush()
+}
+
+fn nap(db: Db, job: queue.Job, nap: Nap): Result<void, DbError> {
+  said("job started ${nap.name}")
+  sleep(Duration.millis(nap.millis))
+  let _ = try db.sql { insert into hits (path) values (${"job ${nap.name}"}) }
+  said("job finished ${nap.name}")
+  return Ok()
+}
+
+fn tick(db: Db, job: queue.Job, t: Tick): Result<void, DbError> {
+  said("tick ran")
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let dir = args.first() ?? "."
+  let workers = args.get(1)?.toInt() ?? 2
+  let stopDelay = Duration.millis(args.get(2)?.toInt() ?? 0)
+  let started = args.get(3) == Some("start")
+  let telemetry = otel.exporter("shutdown", every: Duration.seconds(30))
+  log.setup([log.console(), telemetry.logs()])
+  defer said("defer main")
+  return telemetry.run(() => serve(dir, workers, stopDelay, started))
+}
+
+// With `started`, the server is started on the scope, whose body waits for the stop, as a program that does more than serve would.
+fn serve(dir: string, workers: int, stopDelay: Duration, started: bool): Result<void> {
+  let file = "${dir}/app.db"
+  let pool = Pool.new(() => Db.open(file), max: 4)
+  defer {
+    pool.close()
+    said("defer pool closed")
+  }
+  try pool.use(db => {
+    try db.migrate()
+    try queue.install(db)
+    let _ = try queue.enqueue(db, NAP, Nap { name: "short", millis: 1500 })
+    let _ = try queue.enqueue(db, NAP, Nap { name: "long", millis: 60000 })
+    try queue.schedule(db, "ticker", TICK, Tick { n: 1 }, every: .Rate(Duration.seconds(1)), overlap: .Enqueue)
+    return Ok()
+  }).context("setting up")
+  let worker = queue.worker(() => Db.open(file), concurrency: 2, poll: Duration.millis(100))
+    .handle(NAP, nap, transaction: false) // so a 60 s job doesn't hold SQLite's one writer for a minute
+    .handle(TICK, tick)
+  let limits = http.defaultLimits() with { drainTimeout: Duration.seconds(3), stopDelay }
+  let app = http.app()
+    .withLimits(limits)
+    .health("/livez")
+    .health("/readyz", checks: [http.check("db", () => pool.check())])
+    .get("/", _ => {
+      logger.info("hello")
+      return "hello"
+    })
+    .get("/slow", req => {
+      sleep(Duration.millis(req.queryParam("ms")?.toInt() ?? 1500))
+      let _ = pool.use(db => db.sql { select count(*) as n from hits })
+      return "slow done"
+    })
+    .eventStream("/events", (req, stream) => {
+      defer said("events handler ended")
+      var n = 0
+      while true {
+        n += 1
+        stream.send("event ${n}")
+        sleep(Duration.millis(200))
+      }
+    })
+    .webSocket("/ws", (req, socket) => {
+      while let text = socket.recv() { socket.send(text) }
+      let how = socket.closing() else { return }
+      said("ws handler saw close ${how.code}")
+    })
+  scope s {
+    s.spawn(() => {
+      if let Err(e) = worker.run(drain: Duration.seconds(2)) { said("worker failed ${e}") }
+      said("worker returned")
+    })
+    if started {
+      let server = try app.start(s, "127.0.0.1", 0, workers: workers)
+      said("port ${server.port}")
+      let _ = program.waitForStop()
+    } else {
+      try app.listen("127.0.0.1", 0, workers: workers, ready: server => said("port ${server.port}"))
+      said("listen returned")
+    }
+  }
+  if started { said("listen returned") }
+  logger.info("stopped")
+  return Ok()
+}

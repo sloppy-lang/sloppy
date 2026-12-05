@@ -1,0 +1,71 @@
+// A path into a request is checked where it's written, so one that's wrong doesn't compile, and says so in terms of the type it's into.
+import std/format
+import std/json
+import std/collections { Map, Set }
+
+type NewLine = { productId: int, quantity: int }
+type Address = { street: string, city: string }
+type Tree = { value: int, left: Tree? }
+type Payment = | Card { number: string, expires: int } | Invoice { expires: string } | Cash
+type NewOrder = { shipTo: int, lines: List<NewLine>, prices: Map<string, int>, shipping: Address, tree: Tree, page: Page<NewLine>, payment: Payment, ids: Set<int>, pair: (int, Address) }
+type Page<T> = { items: List<T> }
+type Quantity(int) where self.value > 0
+type Colour = | Red | Green
+mutable type Counter = { var n: int }
+opaque type Secret = { code: string }
+type Own: Marshal<string> = { text: string }
+fn Own.marshal(self): string { return self.text }
+fn Own.unmarshal(text: string): Result<Own> { return Ok(Own { text }) }
+
+fn fields(order: NewOrder): format.FoundIn<NewOrder> {
+  let problems = format.ProblemsIn.none<NewOrder>()
+  problems.add(@NewOrder.nope, "x", "y") // error: `NewOrder` has no encoded field called `nope`, so there's no path to one
+  problems.add(@.shiping.city, "x", "y") // error: Did you mean `shipping`?
+  problems.add(@.lines[0].quantty, "x", "y") // error: `NewLine` has no encoded field called `quantty`
+  problems.add(@.zebra, "x", "y") // error: It has `shipTo`, `lines`, `prices`, `shipping`, `tree`, `page`, `payment`, `ids`, `pair`.
+  problems.add(@.shipTo.city, "x", "y") // error: this path ends at `int`, which is encoded as one value, so it has nothing called `city`
+  problems.add(@.lines.quantity, "x", "y") // error: this is the path to a whole list, which has no `quantity`
+  problems.add(@.lines.productId, "x", "y") // error: Say which item first, as in `@.lines[0].productId`.
+  problems.add(@.prices.eur, "x", "y") // error: Say which key first, as in `@.prices[key].eur`.
+  problems.add(@.shipping[0], "x", "y") // error: `[...]` takes a list's item, a tuple's part or a map's key, and this path is at `Address`, which has fields
+  problems.add(@.shipTo[0], "x", "y") // error: `[...]` takes a list's item, a tuple's part or a map's key, and this path is at `int`, which is encoded as one value
+  problems.add(@.ids[0], "x", "y") // error: is encoded as a list with no order, so it has no item to name
+  problems.add(@.pair[2].city, "x", "y") // error: a tuple's part is named by its position written out, and this one has `[0]` to `[1]`
+  problems.add(@.pair[order.shipTo], "x", "y") // error: Write the position as a number, as in `[1]`.
+  problems.add(@.pair.city, "x", "y") // error: this is the path to a whole tuple, which has no `city`
+  problems.add(@.pair[0].city, "x", "y") // error: this path ends at `int`, which is encoded as one value, so it has nothing called `city`
+  problems.add(@.lines["a"].quantity, "x", "y") // error: a list's position: expected `int`, but this is `string`
+  problems.add(@.prices[1], "x", "y") // error: a key of this map: expected `string`, but this is `int`
+  problems.add(@.page.items[0].nope, "x", "y") // error: `NewLine` has no encoded field called `nope`
+  problems.add(@.payment.expires.x, "x", "y") // error: Its variants give `expires` different types, so the path names where it is, and not what's there.
+  problems.add(@.shipping.city.under, "x", "y") // error: `under` is a path's own method, so it's called, as in `.under(...)`
+  problems.add(@.shipping?.city, "x", "y") // error: a path goes into what's optional as if it were there, so it has no `?.`
+  return problems.freeze()
+}
+
+fn shapes(order: NewOrder): format.FoundIn<NewOrder> {
+  let problems = format.ProblemsIn.none<NewOrder>()
+  problems.add(@NewLine.quantity, "x", "y") // error: this is a place in `NewLine`, and what goes here is one in `NewOrder`
+  problems.add(@Address, "x", "y") // error: Start from `@NewOrder`, or write `@.` and let this say where it starts.
+  problems.add("lines[0].quantity", "x", "y") // error: a path goes here, and this is `string`
+  problems.add(order.shipTo, "x", "y") // error: A path is written with `@`, as `@NewOrder.lines[0].quantity`
+  problems.addProblem(format.problemAt(@Address.city, "x", "y")) // error: this is a place in `Address`, and what goes here is one in `NewOrder`
+  problems.concat(format.ProblemsIn.none<Address>().freeze().under(@NewOrder.lines[0])) // error: this path leads to `NewLine`, and what goes here is one that leads to `Address`
+  problems.concat(format.ProblemsIn.none<Address>().freeze().under(@NewOrder.shipping.city)) // error: `under` takes the place of what the problems were found in, which is `Address`.
+  let _ = @Address.city.under(@NewOrder.lines[0]) // error: this path leads to `NewLine`, and what goes here is one that leads to `Address`
+  return problems.freeze()
+}
+
+fn none(problems: format.ProblemsIn<NewOrder>) {
+  let _ = @.shipTo // error: nothing here says what this path starts from
+  let _ = format.problemAt(@.shipTo, "x", "y") // error: Write the type it goes into after the `@`, as in `@Order.shipTo`.
+  let _ = @Quantity // error: `Quantity` is encoded as one value, so there's no path into it
+  let _ = @Colour // error: `Colour` is encoded as one of its names, so there's no path into it
+  let _ = @Counter.n // error: `Counter` is a `mutable type`, which can't be encoded yet, so there's no path into it
+  let _ = @Secret.code // error: `Secret` is opaque, so only its package knows what's inside it
+  let _ = @Own.text // error: `Own` is encoded as one value, so there's no path into it
+  let _ = @Page.items // error: can't infer what `T` is in this path into `Page<T>`, because nothing uses it in a way that says
+  let _ = @Page.items[0].productId // error: nothing says what this path goes through here, so it can't go into it with `productId`
+  let _ = @Adress.city // error: there's no type called `Adress`
+  problems.add(@NewOrder.tree.left.value, "x", "y")
+}

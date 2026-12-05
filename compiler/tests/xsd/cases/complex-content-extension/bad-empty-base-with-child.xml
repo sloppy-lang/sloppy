@@ -1,0 +1,2 @@
+<!-- wrong: a marker has a text child, and only the extended type has one -->
+<marker><text>looks fine</text></marker>

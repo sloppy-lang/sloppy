@@ -1,0 +1,23 @@
+// A shape's table is checked when the program is built: a field that isn't there, a field of another type, and a path or a format that isn't written out. A
+// path or a format that's written out and can't be is asked by its own rule, which tests/xml/bad_paths.slop and bad_formats.slop have.
+import std/xml
+
+type Owner = { id: string, name: string }
+type Object = { key: string, size: int, owner: Owner?, tags: List<string> }
+
+let fine = xml.shape<Object>(casing: .PascalCase, at: [xml.field(@.owner, "Owner"), xml.field(@.tags, "Tagging/Tag")])
+
+let misspelled = xml.shape<Object>(at: [xml.field(@.sise, "Size")]) // error: `Object` has no encoded field called `sise`, so there's no path to one
+
+let otherType = xml.shape<Object>(at: [xml.field(@Owner.id, "ID")]) // error: this is a place in `Owner`, and what goes here is one in `Object`
+
+let annotated = xml.shape<Object>(at: [("size", "Size")]) // error: expected `xml.Place<Object>`, but this is `(string, string)`
+
+fn main(args: List<string>) {
+  let given = args.first() ?? "Key"
+  let late = xml.shape<Object>(at: [xml.field(@.key, given)]) // error: `path` of `xml.field` has to be written out, as it's read when the program is built
+  let records = fine.decoder(given) // error: has to be written out
+  let formatted = xml.shape<Object>(at: [xml.field(@.key, "Key", format: given)]) // error: `format` of `xml.field` has to be written out, as it's read when the program is built
+  let all = xml.shape<Owner>(using: [misspelled, otherType, late, annotated, formatted])
+  print("${fine.toElement(Object { key: given, size: 1, owner: None, tags: [] })} ${all.toElement(Owner { id: "1", name: "n" })} ${records.finish().isOk()}")
+}

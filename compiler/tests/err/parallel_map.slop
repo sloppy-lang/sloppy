@@ -1,0 +1,77 @@
+// What's only safe on one thread can't go to another core, even where a task on this one could have it.
+import std/http
+import std/tasks { Weak, Atom }
+import std/collections { SharedMap }
+
+mutable type Counter = { var count: int }
+
+fn captures() {
+  let w = Weak.new("x")
+  let _ = [1].parallelMap(n => w.get() ?? "${n}") // error `w`: this closure captures `w` // related `n => w.get() ?? "${n}"`: the closure
+}
+
+fn parallelToo() {
+  scope s {
+    let u = s.parallel(() => 3)
+    let v = s.parallel(() => u.wait()) // error `u`: this closure captures `u` // related `() => u.wait()`: the closure
+    let _ = v.wait()
+    let _ = s.parallel(() => { // error: `parallel` can't use `MutList<int>`
+      let list: MutList<int> = MutList.empty()
+      return list
+    })
+    s.parallel(() => 4) // error: nothing uses it
+  }
+}
+
+fn theScope() {
+  scope s {
+    let _ = [1].parallelMap(n => { // related `n =>`: the closure
+      s.spawn(() => print("x")) // error `s`: this closure captures `s`
+      return n
+    })
+  }
+}
+
+fn cantComeBack() {
+  let _ = [1].parallelMap(n => { // error: `parallelMap` can't use `MutList<int>`
+    let list: MutList<int> = MutList.empty()
+    list.push(n)
+    return list
+  })
+}
+
+fn aConnection(socket: http.WebSocket) {
+  let _ = [1].parallelMap(n => { // related `n =>`: the closure
+    socket.send("x") // error `socket`: this closure captures `socket`
+    return n
+  })
+}
+
+fn aConnectionKept() {
+  let _ = Atom.new(List.empty<http.WebSocket>()) // error: an `Atom` can't hold `List<http.WebSocket<string, string>>`
+}
+
+fn aConnectionSent() {
+  let _: Channel<http.Stream> = Channel.bounded(1) // error: a `Channel` can't hold `http.Stream<string>`
+}
+
+fn notInASharedMap() {
+  let _ = SharedMap.empty<string, MutList<int>>() // error: a `SharedMap` can't hold `MutList<int>`
+}
+
+fn cantGoThere() {
+  let counters = [Counter { count: 1 }]
+  let _ = counters.parallelMap(c => c.count) // error: `parallelMap` can't use `Counter`
+}
+
+fn main() {
+  captures()
+  parallelToo()
+  theScope()
+  aConnection(panic("not reached"))
+  aConnectionKept()
+  aConnectionSent()
+  cantComeBack()
+  notInASharedMap()
+  cantGoThere()
+}

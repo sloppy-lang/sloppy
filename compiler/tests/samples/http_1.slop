@@ -1,0 +1,9 @@
+import std/http
+
+fn main(): Result<void> {
+  return http.app()
+    .get("/", req => "hello")
+    .get("/users/:id", req => http.rawJson("{\"id\":${http.jsonString(req.param("id") ?? "")}}"))
+    .post("/echo", req => http.text(req.body()))
+    .listen("127.0.0.1", 8080)
+}

@@ -1,0 +1,2 @@
+<!-- wrong: xml:lang is not a language code -->
+<text xml:lang="two words">hello</text>

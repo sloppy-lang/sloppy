@@ -1,0 +1,76 @@
+// `import std/cache` for ThreadSanitizer, which tests/cache/test.sh builds this with: every operation from eight cores at once, on a cache small enough that
+// eviction is always under way, with weights and a time to live, and loads that other cores wait for. Nothing here is cancelled and nothing panics, as
+// ThreadSanitizer can't follow either.
+import std/cache { Cache, CacheStats }
+import std/tasks { Atom }
+
+type Row = { id: int, text: string }
+type Down = { id: int }
+
+fn row(id: int): Row { return Row { id, text: "row ${id}" } }
+
+fn next(seed: int): int { return (seed *% 6364136223846793005 +% 1442695040888963407) & 9223372036854775807 }
+
+fn onEveryCore(cores: int, work: fn(int): int): int {
+  var total = 0
+  scope s {
+    let tasks: MutList<Task<int>> = MutList.empty()
+    for core in 0..cores { tasks.push(s.parallel(() => work(core))) }
+    for task in tasks.freeze() { total += task.wait() }
+  }
+  return total
+}
+
+fn main() {
+  let small: Cache<int, Row, Down> = Cache.new("small", max: 8, weigh: (_, found) => found.text.length / 4, ttl: Duration.millis(3), rememberFailures: Duration.millis(1))
+  let wrong = onEveryCore(8, core => {
+    var seed = core + 1
+    var wrong = 0
+    var seen = CacheStats { hits: 0, misses: 0, loads: 0, loadFailures: 0, evictions: 0, expired: 0, size: 0, weight: 0 }
+    for turn in 0..3000 {
+      seed = next(seed)
+      let key = (seed >> 16) % 24
+      match (seed >> 40) % 8 {
+        0 => small.put(key, row(key))
+        1 => small.put(key, row(key), ttl: Duration.seconds(30))
+        2 => { let _ = small.remove(key) }
+        3 => {
+          if let Ok(found) = small.getOrLoad(key, (): Result<Row, Down> => if key % 5 == 0 { Err(Down { id: key }) } else { Ok(row(key)) }), found.id != key { wrong += 1 }
+        }
+        4 => { seen = small.stats() }
+        _ => {
+          if let found = small.get(key), found.id != key { wrong += 1 }
+        }
+      }
+      if turn == 1500 && core == 3 { small.clear() }
+    }
+    return wrong + (if seen.hits < 0 { 1 } else { 0 })
+  })
+  print("${wrong} wrong")
+
+  // Tasks on every core waiting for the same loads, which sleep.
+  let slow: Cache<int, Row, Down> = Cache.new("slow", max: 100)
+  let loads = Atom.new(0)
+  let got = onEveryCore(8, _ => {
+    let mine = Atom.new(0)
+    scope s {
+      for n in 0..10 {
+        s.spawn(() => {
+          for key in 0..5 {
+            let found = slow.getOrLoad((key + n) % 5, (): Result<Row, Down> => {
+              loads.update(l => l + 1)
+              sleep(Duration.millis(5))
+              return Ok(row((key + n) % 5))
+            })
+            if found.isOk() { mine.update(m => m + 1) }
+          }
+        })
+      }
+    }
+    return mine.get()
+  })
+  print("${got} answers from ${loads.get()} loads")
+}
+
+// expect: 0 wrong
+// expect: 400 answers from 5 loads

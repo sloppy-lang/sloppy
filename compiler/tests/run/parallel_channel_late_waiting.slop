@@ -1,0 +1,30 @@
+import std/sql { Pool, Db }
+import std/tasks { Atom }
+
+// A task waiting on a channel that then goes to another core can be woken from there, so it isn't a deadlock while it waits, even with nothing else on its
+// thread. Here what wakes it is a pool's keeper on a worker, which opens a connection once the task on that core has finished.
+schema sqlite {
+  create table hits (id integer primary key) strict;
+}
+
+fn main() {
+  let ch: Channel<int> = Channel.bounded(1)
+  let opened = Atom.new(0)
+  let pool = Pool.new(() => {
+    if opened.modify(n => (n + 1, n + 1)) == 2 {
+      sleep(Duration.millis(100))
+      let _ = ch.trySend(2)
+    }
+    return Db.open(":memory:")
+  }, max: 4, min: 2)
+  scope s {
+    s.spawn(() => print("got ${ch.recv() ?? -1}"))
+    // It's waiting before the channel goes anywhere.
+    yield()
+    let t = s.parallel(() => { let _ = pool.use(db => db.sql { select count(*) as n from hits }) })
+    t.wait()
+    print("used") // expect: used
+  }
+  // expect: got 2
+  print("done") // expect: done
+}

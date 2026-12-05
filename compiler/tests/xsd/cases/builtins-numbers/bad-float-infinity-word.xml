@@ -1,0 +1,4 @@
+<!-- wrong: float: Infinity spelled out -->
+<root>
+  <float>Infinity</float>
+</root>

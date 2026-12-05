@@ -1,0 +1,71 @@
+import std/fs
+import std/env
+
+// Searching, splitting and slicing strings, in bytes where it says so and characters where it says so.
+fn built(text: string): string { return "${text}${""}" }
+
+fn main() {
+  print("${"a,b,c".split(",")}") // expect: ["a", "b", "c"]
+  print("${"a,b,".split(",")}") // expect: ["a", "b", ""]
+  print("${",a".split(",")}") // expect: ["", "a"]
+  print("${"".split(",")}") // expect: [""]
+  print("${"abc".split("x")}") // expect: ["abc"]
+  print(debug("a\r\nb\n\r\nc".lines())) // expect: ["a", "b", "", "c"]
+  print(debug("\r\n".lines())) // expect: [""]
+  print(debug("a\rb\r".lines().map(line => line.length))) // expect: [4]
+  print("${"a--b---c".split("--")}") // expect: ["a", "b", "-c"]
+  print("${"hé".split("")}") // expect: ["h", "é"]
+  print("${"🙂é x".split("é")}") // expect: ["🙂", " x"]
+
+  print("${"hello".startsWith("he")} ${"hello".startsWith("hello!")} ${"hello".startsWith("")} ${"".startsWith("a")}") // expect: true false true false
+  print("${"hello".endsWith("lo")} ${"hello".endsWith("ohello")} ${"hello".endsWith("")} ${"".endsWith("a")}") // expect: true false true false
+
+  print("${debug("hello".indexOf("l"))} ${debug("hello".indexOf("z"))} ${debug("hello".indexOf(""))} ${debug("".indexOf("a"))}") // expect: Some(2) None Some(0) None
+  print("${debug("héllo".indexOf("l"))} ${debug("hello".indexOf("hello!"))}") // expect: Some(3) None
+
+  print("a-b-c".replace("-", "+")) // expect: a+b+c
+  print("aaa".replace("aa", "b")) // expect: ba
+  print("abc".replace("z", "y")) // expect: abc
+  print("abc".replace("", "y")) // expect: abc
+  print("abc".replace("b", "")) // expect: ac
+  print("héhé".replace("é", "ee")) // expect: heehee
+  let original = "x.x"
+  print("${original.replace(".", "-")} ${original}") // expect: x-x x.x
+
+  print("${"héllo 🙂".chars().toList()}") // expect: ['h', 'é', 'l', 'l', 'o', ' ', '🙂']
+  print("${"".chars().toList()}") // expect: []
+  print("${"日本語".chars().count()} ${"日本語".length}") // expect: 3 9
+
+  print("héllo".slice(0, to: 3)) // expect: hé
+  print("héllo".slice(3, to: 6)) // expect: llo
+  print("[${"abc".slice(1, to: 1)}]") // expect: []
+  print("abc".slice(0, to: 3)) // expect: abc
+  print("[${"abc".slice(3, to: 3)}]") // expect: []
+
+  print("5".padStart(3, "0")) // expect: 005
+  print("12345".padStart(3, "0")) // expect: 12345
+  print("x".padStart(6, "ab")) // expect: ababax
+  print("é".padStart(3, "🙂")) // expect: 🙂🙂é
+  print("x".padStart(3, "")) // expect: x
+  print("x".padStart(-1, "0")) // expect: x
+
+  // The same with text that was built, not literals, which are never freed. The leak check is what's watching here.
+  let comma = built(",")
+  let abc = built("a,b,c")
+  print("${abc.split(comma)} ${abc.split(built(""))}") // expect: ["a", "b", "c"] ["a", ",", "b", ",", "c"]
+  print("${abc.startsWith(built("a"))} ${abc.endsWith(built("c"))} ${debug(abc.indexOf(comma))} ${debug(abc.indexOf(built("z")))}") // expect: true true Some(1) None
+  print("${abc.replace(comma, built("+"))} ${abc.replace(built("z"), built("y"))} ${abc.replace(built(""), built("y"))}") // expect: a+b+c a,b,c a,b,c
+  print("${abc.chars().count()} ${abc.slice(2, to: 3)} ${abc.padStart(7, built("xy"))} ${abc.padStart(1, built("xy"))} ${abc.padStart(9, built(""))}") // expect: 5 b xya,b,c a,b,c a,b,c
+  print("${debug(built("12").toInt())} ${debug(built("x").toInt())} ${debug(built("1.5").toFloat())} ${debug(built("x").toFloat())}") // expect: Some(12) None Some(1.5) None
+  print("${fs.exists(built("tests"))} ${fs.list(built("tests/nope")).isErr()} ${fs.list(built("tests/run/support")).isOk()} ${debug(env.get(built("SLOPPY_NOT_SET_ANYWHERE")))} ${debug(env.get(built("SLOPPY_CHECK_LEAKS")))}") // expect: true true true None Some("1")
+
+  // Text from outside is checked on the way in, and with the lossy way out, a stray byte is a character of its own.
+  print("${fs.readText("tests/run/support/not_utf8.txt").isErr()}") // expect: true
+  let stray = match fs.readBytes("tests/run/support/not_utf8.txt") {
+    Ok(bytes) => bytes
+    Err(e) => panic("no fixture: ${e}")
+  }
+  let pieces = stray.toTextLossy().chars().toList()
+  print("${pieces.length} ${stray.length}") // expect: 5 5
+  print("${pieces[0] == 'a'} ${pieces[1].code()}") // expect: true 65533
+}

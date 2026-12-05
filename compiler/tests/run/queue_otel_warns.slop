@@ -1,0 +1,48 @@
+// What a queue says in a program with `otel` and `log`, on the way through what it says again in `lib/queue_otel.slop`, around what `lib/queue.slop` does. With no `Telemetry.run` there are no spans, and those are in tests/otel.
+import std/time
+import std/log
+import std/otel
+import std/queue
+import std/sql { Db, DbError }
+import std/fs
+
+schema sqlite {}
+
+type Said: log.Sink = {}
+fn Said.write(self, record: log.Record) { print("${record.logger}: ${record.message}") }
+fn Said.flush(self) {}
+
+type Rejected = { reason: string }
+
+let FAILS: queue.Kind<int> = queue.Kind { name: "fails" }
+let T0 = 1000000000
+
+fn fails(db: Db, job: queue.Job, n: int): Result<void, Rejected> {
+  let _ = db
+  let _ = job
+  return Err(Rejected { reason: "try ${n}" })
+}
+
+fn main(): Result<void, DbError | Error> {
+  log.setup([log.sink(Said {})])
+  try fs.mkdir("build/queue_otel_warns")
+  let path = "build/queue_otel_warns/queue.db"
+  if fs.exists(path) { try fs.remove(path) }
+  let db = try Db.open(path)
+  try queue.install(db)
+  let a = queue.worker(() => Db.open(path)).handle(FAILS, fails)
+  let b = queue.worker(() => Db.open(path)).handle(FAILS, fails)
+
+  // It stops answering, and someone else finds out.
+  let _ = try queue.enqueue(db, FAILS, 1, now: time.Instant.fromEpochMillis(T0))
+  let held = try a.claim(db, now: time.Instant.fromEpochMillis(T0)) ?? panic("nothing to claim")
+  print("${try b.recover(db, now: time.Instant.fromEpochMillis(T0 + 300001))}")
+  // expect: queue: job 1 of fails was recovered, as its worker stopped answering
+  // expect: 1
+
+  // It comes back, and its failure isn't one to count any more.
+  print(debug(try a.runClaimed(db, held, now: time.Instant.fromEpochMillis(T0 + 300002))))
+  // expect: queue: job 1 of fails was fenced: someone else has it now
+  // expect: Fenced
+  return Ok()
+}

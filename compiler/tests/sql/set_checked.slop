@@ -1,0 +1,92 @@
+// `set ${...}` on PostgreSQL given a change whose type isn't written where it's declared, which checking works out: a field of something,
+// a call's result, a `let` with no type, a closure's parameter, a `match` arm's binding, a generic function's `T`, and a change of a
+// record inside one, into its `jsonb` column a key at a time. Only what's set is sent, numbered as PostgreSQL wants.
+import std/json
+import std/sql { Db, UniqueViolation, DbError }
+import std/env
+
+schema {
+  create table checked_users (id int primary key, name text not null, email text not null unique, home jsonb, version int not null default 1);
+  create table checked_homes (user_id int primary key, city text, street text);
+}
+
+type Home: Marshal = { city: string, street: string? }
+type User = { id: i32, name: string, email: string, home: Home? }
+type UpdateUser: Marshal = changes User { name, email, home { city, street } }
+type Rename: Marshal = changes User { name }
+type Holder = { patch: UpdateUser }
+type Message =
+  | Patch(UpdateUser)
+  | Nothing
+
+column checked_users.home: Home
+
+fn reset(db: Db): Result<void, UniqueViolation | DbError> {
+  try db.sql { drop table if exists checked_users }
+  try db.sql { drop table if exists checked_homes }
+  try db.sql { create table checked_users (id int primary key, name text not null, email text not null unique, home jsonb, version int not null default 1) }
+  try db.sql { create table checked_homes (user_id int primary key, city text, street text) }
+  try db.sql { insert into checked_users (id, name, email, home) values (1, 'Ada', 'ada@x', '{"city":"London","street":"Strand"}') }
+  try db.sql { insert into checked_homes (user_id, city) values (1, 'Bergen') }
+  return Ok()
+}
+
+fn patchFor(name: string): UpdateUser {
+  return UpdateUser { name: .Set(name) }
+}
+
+fn byCall(db: Db, id: i32, name: string) {
+  return db.sql { update checked_users set ${patchFor(name)} where id = ${id} returning name }
+}
+
+fn byField(db: Db, id: i32, holder: Holder) {
+  return db.sql { update checked_users set ${holder.patch} where id = ${id} returning name, email, home }
+}
+
+// A `Rename` can't set `email`, so this can't be a `UniqueViolation`.
+fn byLet(db: Db, id: i32, text: string): Result<int, DbError> {
+  let patch = json.decode<Rename>(text).expect("a patch")
+  return db.sql { update checked_users set ${patch} where id = ${id} }
+}
+
+fn byArm(db: Db, id: i32, message: Message): Result<int, UniqueViolation | DbError> {
+  return match message {
+    Message.Patch(patch) => db.sql { update checked_users set ${patch} where id = ${id} }
+    Message.Nothing => Ok(0)
+  }
+}
+
+fn byParam<P>(db: Db, id: i32, patch: P) {
+  return db.sql { update checked_users set ${patch}, version = version + 1 where id = ${id} returning name, version }
+}
+
+fn home(db: Db, id: i32, holder: Holder) {
+  return db.sql { update checked_users set ${holder.patch.home} where id = ${id} returning home }
+}
+
+fn homes(db: Db, id: i32, holder: Holder) {
+  return db.sql { update checked_homes set ${holder.patch.home} where user_id = ${id} returning city, street }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try reset(db)
+  print(debug(try byCall(db, 1, "Countess"))) // expect: Some("Countess")
+  print(debug(try byField(db, 1, Holder { patch: UpdateUser { email: .Set("ada@lovelace.org"), home: .Merge(UpdateUserHome { city: .Set("Paris") }) } }))) // expect: Some({ name: "Countess", email: "ada@lovelace.org", home: Some(Home { city: "Paris", street: Some("Strand") }) })
+  print("${try byLet(db, 1, "{\"name\": \"Ada\"}")} ${try byLet(db, 1, "{}")} ${try byLet(db, 9, "{\"name\": \"Nobody\"}")}") // expect: 1 0 0
+  print("${try byArm(db, 1, Message.Patch(UpdateUser { name: .Set("Ada L") }))}") // expect: 1
+  print(debug(try byParam(db, 1, Rename { name: .Set("Ada") }))) // expect: Some({ name: "Ada", version: 2 })
+  print(debug(try byParam(db, 1, UpdateUser {}))) // expect: Some({ name: "Ada", version: 3 })
+  print(debug(try home(db, 1, Holder { patch: UpdateUser { home: .Merge(UpdateUserHome { street: .Set(None) }) } }))) // expect: Some(Some(Home { city: "Paris", street: None }))
+  print(debug(try home(db, 1, Holder { patch: UpdateUser { home: .Clear } }))) // expect: Some(None)
+  print(debug(try homes(db, 1, Holder { patch: UpdateUser { home: .Merge(UpdateUserHome { street: .Set(Some("Main")) }) } }))) // expect: Some({ city: Some("Bergen"), street: Some("Main") })
+  let renamed = [Rename { name: .Set("Augusta") }, Rename {}].map(each => db.sql { update checked_users set ${each} where id = 1 returning name })
+  print(debug(renamed)) // expect: [Ok(Some("Augusta")), Ok(Some("Augusta"))]
+  try db.sql { insert into checked_users (id, name, email) values (2, 'Bo', 'bo@x') }
+  match byArm(db, 2, Message.Patch(UpdateUser { email: .Set("ada@lovelace.org") })) {
+    Ok(_) => print("updated")
+    Err(UniqueViolation { constraint, message: _ }) => print(constraint) // expect: checked_users_email_key
+    Err(DbError { state, message: _ }) => print(state)
+  }
+  return Ok()
+}

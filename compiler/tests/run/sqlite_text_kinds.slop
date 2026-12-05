@@ -1,0 +1,37 @@
+// A `Uuid`, a `PlainDate`, a `PlainDateTime` and a `PlainTime` in SQLite's text columns, as an `Instant` is: written as `toString` writes them, so they sort
+// as time does and SQL can compare them, and read back as they were.
+import std/sql { Db, DbError, UniqueViolation }
+import std/time { PlainDate, PlainDateTime, PlainTime }
+import std/uuid { Uuid }
+
+schema sqlite {
+  create table visits (id text primary key not null, day text not null, at text not null, opens text not null);
+}
+
+column visits.id: Uuid
+column visits.day: PlainDate
+column visits.at: PlainDateTime
+column visits.opens: PlainTime
+
+fn main(): Result<void, DbError | UniqueViolation | Error> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  let first = try Uuid.parse("0193A7B2-C4D5-7E6F-8A1B-2C3D4E5F6071")
+  let day = try PlainDate.parse("2026-11-30")
+  let at = try PlainDateTime.parse("2026-11-30T13:05:00.25")
+  let opens = try PlainTime.parse("09:30:00")
+  try db.sql { insert into visits (id, day, at, opens) values (${first}, ${day}, ${at}, ${opens}) }
+  // SQL's own text reads too, a date and time with SQLite's space among it.
+  try db.sql { insert into visits (id, day, at, opens) values ('00000000-0000-7000-8000-000000000001', '2026-12-01', '2026-11-29 08:00:00', '10:00:00') }
+  let raw = try db.sql { select id || '' as id, day || '' as day, at || '' as at, opens || '' as opens from visits where id = ${first} } else { return Err(Error("no row")) }
+  print("${raw.id} ${raw.day} ${raw.at} ${raw.opens}") // expect: 0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071 2026-11-30 2026-11-30T13:05:00.25 09:30:00
+  let ten = try PlainTime.of(10, 0)
+  let rows = try db.sql { select id, day, at, opens from visits where day >= ${day} and opens < ${ten} order by at }
+  for r in rows { print("${r.id} ${r.day} ${r.at} ${r.opens} ${r.id == first}") } // expect: 0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071 2026-11-30 2026-11-30T13:05:00.25 09:30:00 true
+  let sorted = try db.sql { select at from visits order by at }
+  print(sorted.map(at => at.toString()).join(", ")) // expect: 2026-11-29T08:00:00, 2026-11-30T13:05:00.25
+  // Text that isn't one fails the query, naming the column.
+  try db.sql { update visits set day = 'soon' where id = ${first} }
+  print("${db.sql { select day from visits }.isErr()}") // expect: true
+  return Ok()
+}

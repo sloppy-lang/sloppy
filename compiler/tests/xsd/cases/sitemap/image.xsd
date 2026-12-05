@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A made-up image extension for sitemaps, for the strict wildcards to find. -->
+<xsd:schema xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+            targetNamespace="urn:example:sitemap-image"
+            xmlns="urn:example:sitemap-image"
+            elementFormDefault="qualified">
+  <xsd:element name="image">
+    <xsd:complexType>
+      <xsd:sequence>
+        <xsd:element name="loc" type="xsd:anyURI"/>
+        <xsd:element name="caption" type="xsd:string" minOccurs="0"/>
+        <xsd:element name="width" type="xsd:positiveInteger" minOccurs="0"/>
+      </xsd:sequence>
+    </xsd:complexType>
+  </xsd:element>
+  <xsd:element name="generator" type="xsd:token"/>
+</xsd:schema>

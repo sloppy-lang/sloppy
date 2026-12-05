@@ -1,0 +1,96 @@
+// How fast `import std/yaml` reads and writes: `make PATH MEGABYTES` writes a stream of manifests of that size, `parse PATH` reads them as values,
+// `decode PATH` reads them into a type, and `write PATH` reads them and writes them again. Each says what it found.
+import std/json { Value }
+import std/yaml
+import std/collections { Map }
+
+type Meta: Marshal = { name: string, namespace: string = "default", labels: Map<string, string> = Map.empty() }
+type Manifest: Marshal = { apiVersion: string, kind: string, metadata: Meta, spec: Value }
+
+fn manifest(id: int): string {
+  return """
+  ---
+  # Deployment ${id}
+  apiVersion: apps/v1
+  kind: Deployment
+  metadata:
+    name: shop-${id}
+    namespace: team-${id % 40}
+    labels: &labels
+      app.kubernetes.io/name: shop-${id}
+      app.kubernetes.io/version: 1.${id % 100}
+      tier: "web"
+  spec:
+    replicas: ${id % 7 + 1}
+    selector:
+      matchLabels: *labels
+    template:
+      metadata:
+        labels:
+          <<: *labels
+          pod: 'yes'
+      spec:
+        containers:
+        - name: shop
+          image: registry.example.org/shop:1.${id % 100}
+          args: ["--port=8080", "--log", info, --id=${id}]
+          env:
+          - {name: DATABASE_URL, value: "postgres://db-${id % 9}/shop"}
+          - name: GREETING
+            value: >-
+              Hello from deployment ${id},
+              in a value that's folded.
+          resources:
+            requests: {cpu: 250m, memory: 128Mi}
+            limits: {cpu: "1", memory: 512Mi}
+          command:
+          - /bin/sh
+          - -c
+          - |
+            set -eu
+            exec shop --id ${id}  # not a comment
+
+  """
+}
+
+fn make(path: string, megabytes: int): Result<void> {
+  try fs.writeText(path, "")
+  var id = 0
+  var size = 0
+  while size < megabytes * 1000000 {
+    let parts = MutList.empty<string>()
+    for _ in 0..500 {
+      id += 1
+      parts.push(manifest(id))
+    }
+    let piece = parts.join("")
+    try fs.append(path, piece)
+    size += piece.length
+  }
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let path = args.get(1) ?? ""
+  let mode = args.first() ?? ""
+  if mode == "make" { return make(path, (args.get(2) ?? "5").toInt() ?? 5) }
+  let text = try fs.readText(path)
+  if mode == "decode" {
+    let manifests = yaml.decodeAll<Manifest>(text, maxBytes: 1 << 40, maxAliasNodes: 1 << 40) else e { return Err(Error("${e}")) }
+    var replicas = 0
+    for each in manifests { replicas += each.spec.get("replicas")?.asInt() ?? 0 }
+    print("${manifests.length} manifests, ${replicas} replicas, the last version ${manifests.last()?.metadata.labels.get("app.kubernetes.io/version") ?? ""}")
+    return Ok()
+  }
+  let documents = yaml.parseAll(text, maxBytes: 1 << 40, maxAliasNodes: 1 << 40) else e { return Err(Error("${e}")) }
+  if mode == "write" {
+    var bytes = 0
+    for document in documents { bytes += yaml.write(document).length }
+    print("${documents.length} documents, written as ${bytes} bytes")
+    return Ok()
+  }
+  var replicas = 0
+  for document in documents { replicas += document.get("spec")?.get("replicas")?.asInt() ?? 0 }
+  print("${documents.length} documents, ${replicas} replicas")
+  return Ok()
+}

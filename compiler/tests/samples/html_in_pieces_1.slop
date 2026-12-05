@@ -1,0 +1,34 @@
+import std/html { fragment, Html }
+import std/http
+
+type Order = { id: int, customer: string, total: float, paid: bool }
+type OrderPath: Marshal = { id: int }
+type NoSuchOrder: http.HttpError = { id: int }
+fn NoSuchOrder.status(self): http.Status { return .NotFound }
+fn NoSuchOrder.code(self): string { return "no_such_order" }
+
+fn row(o: Order): Html {
+  let badge = if o.paid { Some(fragment("<b>paid</b>")) } else { None }
+  return fragment("<tr id=\"order-${o.id}\"><td><a href=\"/orders/${o.id}\">${o.customer}</a></td><td>${o.total} ${badge}</td></tr>")
+}
+
+fn layout(title: string, body: Html): Html {
+  return fragment("<!doctype html><title>${title}</title><main>${body}</main>")
+}
+
+fn main(): Result<void> {
+  let orders = [Order { id: 1, customer: "Ada <ada@example.com>", total: 9.5, paid: true }]
+  let news: Channel<Order> = Channel.bounded(8)
+  return http.api()
+    .get<Path = OrderPath>("/orders/:id/row", req => {
+      let found = orders.find(o => o.id == req.path.id) else { return Err(NoSuchOrder { id: req.path.id }) }
+      return Ok(row(found))
+    })
+    .eventStream<Event = Html>("/orders/new", (_, stream) => {
+      while let order = news.recv() { stream.send(row(order), event: "order") }
+      return Ok()
+    })
+    .plain("GET", "/orders", _ => http.page("${layout("Orders", fragment("<table>${orders.map(row)}</table>"))}"))
+    .plain("GET", "/orders/first", _ => row(orders[0]))
+    .listen("127.0.0.1", 8080)
+}

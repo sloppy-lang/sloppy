@@ -1,0 +1,8 @@
+<!-- wrong: the innermost file has size "big", which is not a number -->
+<a:folder xmlns:a="urn:example:a" xmlns:b="urn:example:b" name="top">
+  <b:file size="0">
+    <a:folder name="linked">
+      <b:file size="big"/>
+    </a:folder>
+  </b:file>
+</a:folder>

@@ -1,0 +1,118 @@
+// Reads and writes zstd, as the `zstd` tool, `.tar.zst` files and servers make it, all at once or a piece at a time.
+//
+//   import std/zstd
+//
+//   let packed = zstd.compress(text.toBytes(), level: 3)
+//   let original = try zstd.decompress(packed, maxBytes: 1 << 30).context("unpacking")
+//
+// The decoder is zstd's own. The encoder is built only in a program that compresses, and only with what the levels it passes need: written out from 1 to 4, or
+// left to the default, it's about a third of the size and compiles in a fraction of the time. A level from 5 to 22, or one computed at runtime, builds
+// all of it.
+
+extern "sl_zstd.h" {
+  fn sl_zstd_decompress(data: string, maxBytes: int): string?
+  fn sl_zstd_too_large(): bool
+  fn sl_zstd_error(): string
+  fn sl_zstd_enc_frame(data: string, level: int): string
+}
+
+pub type TooLarge = { max: int } // it decompresses to more than `max` bytes, as a small file made to expand would
+pub type Invalid = { why: string } // it isn't zstd, it's cut short, its checksum doesn't match, or a frame needs a larger window than it's allowed
+
+pub alias Failure = TooLarge | Invalid // why decompressing failed
+
+pub fn TooLarge.toString(self): string { return "it comes to more than ${self.max} bytes, which is the `maxBytes` it was given: `zstd.decompress(data, maxBytes: ...)` takes more" } // what's wrong, in words
+pub fn Invalid.toString(self): string { return self.why } // what's wrong, in words
+
+fn levelChecked(level: int): int {
+  if level < 1 || level > 22 { panic("zstd's levels are 1 to 22, and this is ${level}") }
+  return level
+}
+
+// `data` decompressed. `maxBytes` caps the result; past it, this returns `TooLarge`. It's required because a few kilobytes can decompress to gigabytes.
+// It runs on another thread, so a big one doesn't hold up other tasks. As all of it is held anyway, a frame may have a window up to `maxBytes`.
+pub fn decompress(data: Bytes, maxBytes: int): Result<Bytes, Failure> {
+  let out = sl_zstd_decompress(__unchecked(data), maxBytes) else {
+    if sl_zstd_too_large() { return Err(TooLarge { max: maxBytes }) }
+    return Err(Invalid { why: sl_zstd_error() })
+  }
+  return Ok(Bytes(out))
+}
+
+// All of `data` as one frame, with its size and a checksum. `level` is 1 to 22: 1 is fastest, 3 is the `zstd` tool's, and 19 and up are slow and small, for
+// files made once. A big one doesn't hold up other tasks.
+pub fn compress(data: Bytes, level: int = 3): Bytes { return Bytes(sl_zstd_enc_frame(__unchecked(data), levelChecked(level))) }
+
+extern "sl_zstd.h" {
+  type ZstdStream drops sl_zstd_enc_stream_free
+  fn sl_zstd_enc_stream_new(level: int, window: int): ZstdStream
+  fn sl_zstd_enc_stream_free(s: ZstdStream)
+  fn sl_zstd_enc_stream_add(s: ZstdStream, data: string): string
+  fn sl_zstd_enc_stream_end(s: ZstdStream): string
+}
+
+// zstd, made a piece at a time. By default each piece is a frame of its own, so the reader can use it as soon as it arrives and nothing is kept between pieces,
+// which suits a response. With `window`, it's one frame that remembers that many bytes of what came before: 7 to 10% smaller, for 1 to 2 MiB held while it runs.
+pub mutable opaque type Compressor = { level: int, stream: ZstdStream?, var started: bool }
+
+// A new one; start one per file or response.
+pub fn compressor(level: int = 3, window: int? = None): Compressor {
+  let checked = levelChecked(level)
+  return Compressor { level: checked, stream: window.map(w => sl_zstd_enc_stream_new(checked, w)), started: false }
+}
+
+// `data` compressed, to send or write next. A piece of 256 KiB or more is compressed on another thread.
+pub fn Compressor.add(self, data: Bytes): Bytes {
+  if data.length == 0 { return Bytes("") }
+  self.started = true
+  if let s = self.stream { return Bytes(sl_zstd_enc_stream_add(s, __unchecked(data))) }
+  return Bytes(sl_zstd_enc_frame(__unchecked(data), self.level))
+}
+
+// What has to come last: the end of the frame with `window`, or an empty frame if nothing was added, as zstd is at least one frame.
+pub fn Compressor.finish(self): Bytes {
+  if let s = self.stream {
+    self.started = true
+    return Bytes(sl_zstd_enc_stream_end(s))
+  }
+  if self.started { return Bytes("") }
+  self.started = true
+  return Bytes(sl_zstd_enc_frame("", self.level))
+}
+
+extern "sl_zstd.h" {
+  type UnzstdState drops sl_unzstd_free
+  fn sl_unzstd_new(window: int): UnzstdState
+  fn sl_unzstd_free(z: UnzstdState)
+  fn sl_unzstd_feed(z: UnzstdState, data: string)
+  fn sl_unzstd_next(z: UnzstdState, last: bool): string?
+  fn sl_unzstd_done(z: UnzstdState): bool
+}
+
+// zstd read a piece at a time, for one too big to hold, such as a `.tar.zst` going into `tar`:
+//
+//   let d = zstd.decompressor()
+//   d.add(piece)
+//   while let out = try d.next() { use(out) }
+//
+// It holds the frame's window, up to `window` bytes, and a block. A frame that needs a larger window is an `Invalid` that says what `window` takes it: 8 MiB is
+// what HTTP allows, the `zstd` tool's levels up to 19 use at most that, and Arch's packages need 32 MiB. After an `Err` it's done.
+pub mutable opaque type Decompressor = { z: UnzstdState, maxBytes: int?, var made: int, var ended: bool }
+
+// A new one for each file. Past `maxBytes` bytes of output, if there is one, `next` is a `TooLarge`.
+pub fn decompressor(maxBytes: int? = None, window: int = 8 << 20): Decompressor { return Decompressor { z: sl_unzstd_new(window), maxBytes, made: 0, ended: false } }
+
+pub fn Decompressor.add(self, piece: Bytes) { sl_unzstd_feed(self.z, __unchecked(piece)) } // more of it, cut anywhere
+
+pub fn Decompressor.end(self) { self.ended = true } // no more is coming: `next` returns what's left, and an `Err` if it was cut short
+
+// The next piece of what it decompresses to, 64 KiB at most, or `None` when it needs more input, or after `end`, when it's all been returned.
+pub fn Decompressor.next(self): Result<Bytes?, Failure> {
+  let out = sl_unzstd_next(self.z, last: self.ended) else { return Err(Invalid { why: sl_zstd_error() }) }
+  if out.isEmpty() { return Ok(None) }
+  self.made += out.length
+  if let max = self.maxBytes, self.made > max { return Err(TooLarge { max }) }
+  return Ok(Some(Bytes(out)))
+}
+
+pub fn Decompressor.done(self): bool { return sl_unzstd_done(self.z) } // whether its end has been read: only after `end`, as another frame can follow

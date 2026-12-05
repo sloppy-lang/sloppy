@@ -1,0 +1,5 @@
+<!-- Refused: The include names linked.xsd, which is in the directory of the schema and is a symbolic link to ../../outside/outside.xsd. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:escape" xmlns:e="urn:example:escape">
+  <xs:include schemaLocation="linked.xsd"/>
+  <xs:element name="root" type="e:Leaked"/>
+</xs:schema>

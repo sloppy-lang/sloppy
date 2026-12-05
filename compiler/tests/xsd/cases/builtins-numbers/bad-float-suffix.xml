@@ -1,0 +1,4 @@
+<!-- wrong: float: a type suffix -->
+<root>
+  <float>1.5f</float>
+</root>

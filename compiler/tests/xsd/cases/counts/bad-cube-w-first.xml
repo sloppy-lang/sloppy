@@ -1,0 +1,2 @@
+<!-- wrong: a w comes straight after y, with no z before it -->
+<cube><x/><y/><w/></cube>

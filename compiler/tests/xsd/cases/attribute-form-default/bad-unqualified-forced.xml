@@ -1,0 +1,2 @@
+<!-- wrong: the attribute forced is in no namespace, and it has form="qualified" -->
+<f:e xmlns:f="urn:example:forms" forced="2"/>

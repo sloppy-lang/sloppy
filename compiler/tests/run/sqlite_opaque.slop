@@ -1,0 +1,61 @@
+import std/sql { Db }
+
+// An opaque type bound to a column is made by its own `unmarshal`, so a row is refused as a decoded document would be, and can't go around what makes one.
+// It's written by its `marshal`, so what a row holds is what its JSON would say.
+schema sqlite {
+  create table people (
+    id integer primary key,
+    email text not null
+  );
+}
+
+// It keeps what it was given, and says it in lower case on the wire, as a database is.
+opaque type Email(string): Marshal<string>
+fn Email.parse(text: string): Result<Email> {
+  if !text.contains("@") { return Err(Error("`${text}` has no @ in it")) }
+  return Ok(Email(text))
+}
+fn Email.marshal(self) { return self.value.lower() }
+fn Email.unmarshal(raw: string) { return Email.parse(raw) }
+fn Email.shown(self) { return self.value }
+
+column people.email: Email
+
+fn add(db: Db, email: Email) {
+  return db.sql { insert into people (email) values (${email}) returning id }
+}
+
+fn addBroken(db: Db) {
+  return db.sql { insert into people (email) values ('nobody') returning id }
+}
+
+fn emailOf(db: Db, id: int) {
+  return db.sql { select email from people where id = ${id} }
+}
+
+fn stored(db: Db, id: int) {
+  return db.sql { select email || '' as raw from people where id = ${id} }
+}
+
+fn byEmail(db: Db, email: Email) {
+  return db.sql { select id from people where email = ${email} }
+}
+
+fn main() {
+  let db = Db.open(":memory:").expect("opening")
+  db.migrate().expect("migrating")
+  let good = add(db, Email.parse("Ada@Example.org").expect("parsing")).expect("adding")
+  // What's stored is what `marshal` gave, and what's read back is what `unmarshal` made of that.
+  print(stored(db, good).expect("reading") ?? "none") // expect: ada@example.org
+  print((emailOf(db, good).expect("reading") ?? Email.parse("x@y").expect("parsing")).shown()) // expect: ada@example.org
+  // A parameter goes the same way, so it finds the row whichever case it's in.
+  print("${byEmail(db, Email.parse("ADA@example.ORG").expect("parsing")).expect("finding") == [good]}") // expect: true
+  // Written in another case by SQL itself, it comes back through `unmarshal`, as it is.
+  let _ = db.sql { update people set email = 'Bob@Example.org' where id = ${good} }.expect("updating")
+  print((emailOf(db, good).expect("reading") ?? Email.parse("x@y").expect("parsing")).shown()) // expect: Bob@Example.org
+  let bad = addBroken(db).expect("adding")
+  match emailOf(db, bad) {
+    Ok(_) => print("read a row that its type refuses")
+    Err(e) => print(e.message) // expect: column `email`: `nobody` has no @ in it
+  }
+}

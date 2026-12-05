@@ -1,0 +1,104 @@
+// Exact numbers, for money and quantities, with as many places as they were given.
+//
+// ```slop
+// import std/decimal { Decimal }
+//
+// let price: Decimal = 12.50
+// let total = price * 3 + 0.99 // 38.49: `+`, `-` and `*` are exact, and mix with an `int`
+// print("${total.divide(4, scale: 2, rounding: .HalfEven)}") // 9.62
+// print("${(try Decimal.parse("1.5E-3")) + 1}") // 1.0015
+// ```
+//
+// A number written where a `Decimal` goes is one, so `price * 1.2` and `total == 0` need nothing more. `/` is only by a number written out of 2s
+// and 5s, as `/ 4`, which is exact; anything else is `divide`, which takes where to stop and which way to round. Without `{ Decimal }`, it's
+// `decimal.Decimal`.
+//
+// It's `Arithmetic`, with that `/`: `prices.sum()` works, and so does `type Money(Decimal): Arithmetic`, but a generic function that divides
+// its `T` by anything else can't be passed one.
+import std/test { Choices }
+
+// Parses `-12.50`, `+3`, `.5`, `5.` and `1.5E-3`, as PostgreSQL and Java do. Spaces, `_`, `,`, `NaN` and `Infinity` are rejected, and so is
+// anything past PostgreSQL's limits: 131072 digits before the point and 16383 after.
+pub fn Decimal.parse(text: string): Result<Decimal, Error> {
+  return match Decimal.__parse(text) {
+    Ok(d) => Ok(d)
+    Err(why) => Err(Error("`${text}` ${why}"))
+  }
+}
+fn Decimal.__parse(text: string): Result<Decimal, string>
+
+pub fn Decimal.fromFloat(x: float): Decimal? // the shortest number that converts back to `x`, so `0.1` is `0.1`; `None` for NaN and the infinities
+pub fn Decimal.toString(self): string { return "${self}" } // with all its places, and never an exponent: `2.50`, `0.0000001`
+
+// To exactly `scale` places, rounding by `rounding` or adding zeros: to 2 places, 12.345 is 12.34 by `.HalfEven` and 12.35 by `.HalfExpand`, and 2.5
+// is 2.50. Panics if `scale` is negative.
+pub fn Decimal.round(self, scale: int, rounding: RoundingMode): Decimal
+
+// This divided by `by`, a `Decimal` or an `int`, to `scale` places, rounded once by `rounding`: `Decimal(1).divide(3, scale: 4, rounding: .HalfEven)`
+// is `0.3333`. Panics if `by` is zero.
+pub fn Decimal.divide(self, by: Decimal | int, scale: int, rounding: RoundingMode): Decimal
+
+pub fn Decimal.normalized(self): Decimal // without zeros at the end: `2.50` is `2.5`, and `100` stays `100`
+pub fn Decimal.movePoint(self, places: int): Decimal // times 10 to the `places`, exactly: `Decimal(1250).movePoint(-2)` is `12.50`
+pub fn Decimal.abs(self): Decimal // without its sign
+pub fn Decimal.isZero(self): bool { return self.sign == 0 } // whether it's 0, at any scale
+
+// On the wire it's text with all its places, as `"12.50"`, since a JavaScript client would read a JSON number into a float. A number is read too, from its
+// text, so `12.50` keeps its two places. `json.format(decimalForm: .Number)` writes numbers. The code generator sends a `Decimal`'s `__marshal` and the rest here.
+fn __marshalDecimal(value: Decimal): __Wire { return __Wire.Text("${value}") }
+
+fn __unmarshalDecimal(wire: __Wire, d: __Decoding): Decimal? {
+  let text = match wire {
+    __Wire.Text(t) => t
+    __Wire.Number(n) => n
+    _ => {
+      d.wrong(wire, "a decimal number, as text or a number")
+      return None
+    }
+  }
+  return match Decimal.__parse(text) {
+    Ok(value) => Some(value)
+    Err(why) => {
+      d.problem("invalid", "`${text}` ${why}")
+      None
+    }
+  }
+}
+
+fn __writeJsonDecimal(value: Decimal, out: __JsonOut) { __jsonDecimal(out, "${value}") }
+
+fn __readJsonDecimal(r: __JsonIn): Decimal? {
+  let text = __jsonInNumberOrText(r) else { return None }
+  return Decimal.__parse(text).ok()
+}
+
+fn __describeDecimal(_: __Types): __Shape { return __Shape.Prim("Decimal") }
+
+// PostgreSQL's `numeric` as its text, where `NaN` and the infinities, which a `Decimal` hasn't got, are rejected by name.
+pub fn Decimal.__fromPostgres(text: string): Result<Decimal, Error> {
+  if text == "NaN" || text.endsWith("Infinity") { return Err(Error("`${text}` was read, and a `Decimal` has no NaN or infinity: add a `check` to the column, or read it with `::text`")) }
+  return Decimal.parse(text)
+}
+
+// This as the text for a `numeric(precision, scale)` column, or why it doesn't fit as it is: generated SQL checks before it sends one, as PostgreSQL would
+// silently round extra places away. `below` is 10 to the `precision - scale`.
+pub fn Decimal.__toNumeric(self, precision: int, scale: int, below: Decimal): Result<string, string> {
+  let text = "${self}"
+  if self.scale > scale && self.movePoint(scale).normalized().scale > 0 {
+    if scale < 0 { return Err("`${text}` isn't a whole number of ${Decimal(1).movePoint(-scale)}") }
+    return Err("`${text}` has more than ${scale} places")
+  }
+  if self.abs() >= below {
+    if precision > scale { return Err("`${text}` has more than ${precision - scale} digits before the point") }
+    return Err("`${text}` has to be less than ${below}")
+  }
+  return Ok(text)
+}
+
+// What `any<Decimal>()` generates in a `sim test`: a whole number as `any<int>()` generates one, sometimes times itself for more digits than an `int`
+// holds, with up to 20 places, so the simplest is `0`.
+test pub fn Decimal.any(c: Choices): Decimal {
+  let n = Decimal(c.any<int>())
+  let digits = if c.coin() { n * Decimal(c.any<int>()) } else { n }
+  return digits.movePoint(-c.number(0..=20))
+}

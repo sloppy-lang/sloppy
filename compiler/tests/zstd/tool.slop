@@ -1,0 +1,47 @@
+// What tests/zstd/test.sh runs against the `zstd` tool:
+//
+//   tool decompress IN OUT STEP WINDOW         IN decompressed into OUT, given STEP bytes at a time with a window of WINDOW, or all at once with a STEP of 0
+//   tool compress IN OUT LEVEL STEP WINDOW     IN compressed into OUT: all at once with a STEP of 0, or STEP bytes at a time, keeping WINDOW bytes if it isn't 0
+import std/zstd
+import std/fs
+
+fn decompress(data: Bytes, out: string, step: int, window: int): Result<void> {
+  if step == 0 {
+    let whole = zstd.decompress(data, maxBytes: 1 << 30) else e { return Err(Error("${e}")) }
+    return fs.writeBytes(out, whole)
+  }
+  let d = zstd.decompressor(window: window)
+  try fs.writeBytes(out, Bytes(""))
+  var at = 0
+  while at <= data.length {
+    let to = if at + step < data.length { at + step } else { data.length }
+    if at < data.length { d.add(data.slice(at, to: to)) } else { d.end() }
+    at = if at < data.length { to } else { at + 1 }
+    while true {
+      let piece = d.next() else e { return Err(Error("${e}")) }
+      let made = piece else { break }
+      try fs.appendBytes(out, made)
+    }
+  }
+  if !d.done() { return Err(Error("it isn't done")) }
+  return Ok()
+}
+
+fn compress(data: Bytes, out: string, level: int, step: int, window: int): Result<void> {
+  if step == 0 { return fs.writeBytes(out, zstd.compress(data, level: level)) }
+  let c = zstd.compressor(level: level, window: if window == 0 { None } else { Some(window) })
+  try fs.writeBytes(out, Bytes(""))
+  var at = 0
+  while at < data.length {
+    let to = if at + step < data.length { at + step } else { data.length }
+    try fs.appendBytes(out, c.add(data.slice(at, to: to)))
+    at = to
+  }
+  return fs.appendBytes(out, c.finish())
+}
+
+fn main(args: List<string>): Result<void> {
+  let data = try fs.readBytes(args[1])
+  if args[0] == "decompress" { return decompress(data, args[2], args[3].toInt() ?? 0, args[4].toInt() ?? (8 << 20)) }
+  return compress(data, args[2], args[3].toInt() ?? 3, args[4].toInt() ?? 0, args[5].toInt() ?? 0)
+}

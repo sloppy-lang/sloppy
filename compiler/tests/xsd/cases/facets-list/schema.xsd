@@ -1,0 +1,90 @@
+<!-- List types: items separated by whitespace, each checked against the item type, and facets that count or compare items.
+     The root takes any of its children, any number of times, in any order: each child is one type under test. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element name="scores" type="Scores"/>
+        <xs:element name="sizes" type="Sizes"/>
+        <xs:element name="triple">
+          <xs:simpleType>
+            <xs:restriction base="Scores">
+              <xs:length value="3"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="some">
+          <xs:simpleType>
+            <xs:restriction base="Scores">
+              <xs:minLength value="1"/>
+              <xs:maxLength value="2"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="fixed-lists">
+          <xs:simpleType>
+            <xs:restriction base="Ints">
+              <xs:enumeration value="1 2"/>
+              <xs:enumeration value="3 4 5"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="list-pattern">
+          <xs:simpleType>
+            <xs:restriction base="Ints">
+              <xs:pattern value="\d+( \d+)*"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="counts">
+          <xs:simpleType>
+            <xs:list itemType="CountOrNone"/>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="tokens" type="xs:NMTOKENS"/>
+        <xs:element name="anonymous-item">
+          <xs:simpleType>
+            <xs:list>
+              <xs:simpleType>
+                <xs:restriction base="xs:date">
+                  <xs:minInclusive value="2026-01-01"/>
+                </xs:restriction>
+              </xs:simpleType>
+            </xs:list>
+          </xs:simpleType>
+        </xs:element>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+  <xs:simpleType name="Score">
+    <xs:restriction base="xs:int">
+      <xs:minInclusive value="0"/>
+      <xs:maxInclusive value="100"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Scores">
+    <xs:list itemType="Score"/>
+  </xs:simpleType>
+  <xs:simpleType name="Size">
+    <xs:restriction base="xs:token">
+      <xs:enumeration value="S"/>
+      <xs:enumeration value="M"/>
+      <xs:enumeration value="L"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Sizes">
+    <xs:list itemType="Size"/>
+  </xs:simpleType>
+  <xs:simpleType name="Ints">
+    <xs:list itemType="xs:int"/>
+  </xs:simpleType>
+  <xs:simpleType name="CountOrNone">
+    <xs:union memberTypes="xs:nonNegativeInteger">
+      <xs:simpleType>
+        <xs:restriction base="xs:token">
+          <xs:enumeration value="none"/>
+        </xs:restriction>
+      </xs:simpleType>
+    </xs:union>
+  </xs:simpleType>
+</xs:schema>

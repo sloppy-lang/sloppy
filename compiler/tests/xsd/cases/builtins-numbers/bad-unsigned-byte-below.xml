@@ -1,0 +1,4 @@
+<!-- wrong: unsigned-byte: -1 is one less than the smallest unsignedByte -->
+<root>
+  <unsigned-byte>-1</unsigned-byte>
+</root>

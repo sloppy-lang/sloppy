@@ -1,0 +1,9 @@
+<log>
+  <batch>one</batch>
+  <entry>a</entry>
+  <entry>b</entry>
+  <batch>two</batch>
+  <entry>c</entry>
+  <entry>d</entry>
+  <entry>e</entry>
+</log>

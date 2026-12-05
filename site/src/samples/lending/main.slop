@@ -1,0 +1,24 @@
+import std/sql { Db, DbError }
+
+schema sqlite "db"
+
+fn lend(db: Db, title: string, reader: string): Result<void, DbError> {
+  let book = try db.sql { insert into books (title) values (${title}) returning id }
+  try db.sql { insert into loans (book_id, reader) values (${book}, ${reader}) }
+  return Ok()
+}
+
+fn out(db: Db) {
+  return db.sql { select title, reader from out_now order by title }
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try lend(db, "Emma", "ada")
+  try lend(db, "Dune", "grace")
+  for row in try out(db) {
+    print("${row.title} is with ${row.reader}")
+  }
+  return Ok()
+}

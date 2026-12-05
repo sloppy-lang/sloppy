@@ -1,0 +1,307 @@
+// What of `import std/fetch` is about time, as `sim test`s: a server of the test's own on its own network, and a clock that moves only when every task waits. A request's
+// limit runs out at the moment it should, however busy the machine is, and in no time at all, and the server says what it made of each request on a channel, so
+// nothing has to ask it afterwards and race the request it's asking about. tests/fetch/test.sh runs this under ASan and UBSan, and the real sockets of
+// upload.slop keep the same over TLS and HTTP/2.
+import std/fetch
+import std/http
+import std/net
+import std/resilience
+import std/time { Now }
+import std/tasks { Atom, Cancel }
+import std/env
+
+// What the server made of one request, once it knew: its path, how much of its body came, and `whole` or `cut`.
+type Heard = { path: string, got: int, how: string }
+
+test fn nowMs(): int { return Now.instant().epochMillis() }
+
+// An HTTP/1.1 server that reads a body by its Content-Length or in chunks, and tells `heard` what it made of each request. What it does is what the path says:
+//   /count   reads all of the body and answers with how much it was
+//   /stall   reads the head and nothing more, and never answers
+//   /silent  reads all of the body and never answers
+//   /close   reads all of the body and closes, with no answer
+test fn server(s: Scope, heard: Channel<Heard>): int {
+  let ports: Channel<int> = Channel.bounded(1)
+  s.spawn(() => {
+    let listener = net.listen("127.0.0.1", 0).expect("a free port")
+    ports.send(listener.port)
+    scope each {
+      while let Ok(conn) = listener.accept() {
+        let (reader, writer) = conn.split()
+        each.spawn(() => serve(reader, writer, heard))
+      }
+    }
+  })
+  return ports.recv().expect("a port")
+}
+
+// A transport, what to call it, where its server is and the client to ask it with.
+type Over = { how: string, base: string, client: fetch.Client }
+
+// The server above over plain HTTP/1.1, and the language's own over TLS and over HTTP/2 with TLS, which read a body before they answer with its length. The
+// certificates are in FETCH_SIM_DIR, which tests/fetch/test.sh made.
+test fn transports(s: Scope, heard: Channel<Heard>, timeout: Duration): List<Over> {
+  let dir = env.get("FETCH_SIM_DIR") ?? "build/fetch"
+  let files = http.tlsFiles("${dir}/good-cert.pem", "${dir}/good-key.pem")
+  let app = http.app().put("/count", req => "${req.bytes.length}")
+  let tls = app.start(s, "127.0.0.1", 0, tls: files).expect("a server over TLS")
+  let h2 = app.http2().start(s, "127.0.0.1", 0, tls: files).expect("a server over HTTP/2")
+  let trusted = fetch.client(timeout: timeout, tls: fetch.caFile("${dir}/good-cert.pem"))
+  return [
+    Over { how: "plain", base: "http://127.0.0.1:${server(s, heard)}", client: fetch.client(timeout: timeout) },
+    Over { how: "TLS", base: "https://127.0.0.1:${tls.port}", client: trusted },
+    Over { how: "HTTP/2", base: "https://127.0.0.1:${h2.port}", client: trusted },
+  ]
+}
+
+test fn serve(reader: net.ReadHalf, writer: net.WriteHalf, heard: Channel<Heard>) {
+  while let Ok(Some(line)) = reader.readLine() {
+    let path = line.split(" ").get(1) ?? ""
+    var length = 0
+    var chunked = false
+    while let Ok(Some(header)) = reader.readLine() {
+      if header.isEmpty() { break }
+      let lower = header.lower()
+      if lower.startsWith("content-length:") { length = lower.slice(15).trim().toInt() ?? 0 }
+      if lower.startsWith("transfer-encoding:") { chunked = true }
+    }
+    if path == "/stall" {
+      sleep(Duration.hours(1))
+      return
+    }
+    let (got, whole) = if chunked { chunks(reader) } else { exactly(reader, length) }
+    heard.send(Heard { path, got, how: if whole { "whole" } else { "cut" } })
+    if !whole { return }
+    if path == "/silent" {
+      sleep(Duration.hours(1))
+      return
+    }
+    if path == "/close" {
+      writer.closeBoth()
+      return
+    }
+    let said = "${got}"
+    if writer.write("HTTP/1.1 200 OK\r\nContent-Length: ${said.length}\r\n\r\n${said}").isErr() { return }
+  }
+}
+
+// A body of `length` bytes: how much of it came, and whether all of it did.
+test fn exactly(reader: net.ReadHalf, length: int): (int, bool) {
+  var got = 0
+  while got < length {
+    match reader.read() {
+      Ok(Some(piece)) => got += piece.length
+      _ => return (got, false)
+    }
+  }
+  return (got, true)
+}
+
+// A body in chunks, counted a chunk at a time: what's been read of all of them, and whether it got as far as the last.
+test fn chunks(reader: net.ReadHalf): (int, bool) {
+  var got = 0
+  while true {
+    let size = reader.readLine() else { return (got, false) }
+    let n = (size ?? "").toInt(radix: 16) else { return (got, false) }
+    if n == 0 {
+      let _ = reader.readLine()
+      return (got, true)
+    }
+    if reader.readExactly(n).isErr() { return (got, false) }
+    got += n
+    if reader.readLine().isErr() { return (got, false) }
+  }
+  return (got, false)
+}
+
+test fn kindOf(result: Result<fetch.Response, fetch.Failure>): string {
+  return match result {
+    Ok(res) => "${res.status} ${res.text()}"
+    Err(e: fetch.BadRequest) => "BadRequest: ${e.why}"
+    Err(t: fetch.TimedOut) => if t.stage is .Connecting { "Timeout connecting" } else { "Timeout exchanging" }
+    Err(_: fetch.Closed) => "Closed"
+    Err(e) => "failed: ${e.toString()}"
+  }
+}
+
+// A body of those pieces, which counts how many it got as far as making, can take its time over each, and can fail in place of piece `failAt`, or of ending.
+test fn pieces(parts: List<string>, length: int? = None, asked: Atom<int> = Atom.new(0), failAt: int? = None, wait: Duration? = None): fetch.Streamed {
+  return fetch.fromPieces(out => {
+    for at, part in parts {
+      asked.update(n => n + 1)
+      if let slow = wait { sleep(slow) }
+      if failAt == Some(at) { return Err(Error("the disk is on fire")) }
+      out.send(part)
+    }
+    if failAt == Some(parts.length) { return Err(Error("the disk is on fire")) }
+    return Ok()
+  }, length: length)
+}
+
+// Leaves a scope with a request still going in it, which cancels it.
+test fn leaveEarly(client: fetch.Client, url: string, body: fetch.Body) {
+  scope s {
+    s.spawn(() => { let _ = client.send("PUT", url, body: body) })
+    sleep(Duration.millis(100))
+    return
+  }
+}
+
+test fn shown(heard: Heard): string { return "${heard.path} ${heard.got} ${heard.how}" }
+
+sim test "what the server has of a body that fails or is the wrong length" {
+  let heard: Channel<Heard> = Channel.bounded(16)
+  let client = fetch.client(timeout: Duration.seconds(30))
+  scope s {
+    let base = "http://127.0.0.1:${server(s, heard)}"
+    let parts = ["a".repeat(1000), "b".repeat(1000), "c".repeat(1000)]
+    for (failAt, seen) in [(0, "/count 0 cut"), (2, "/count 2000 cut"), (3, "/count 3000 cut")] {
+      assert kindOf(client.send("PUT", "${base}/count", body: pieces(parts, failAt: Some(failAt)))) == "BadRequest: its body couldn't be made: the disk is on fire"
+      assert shown(heard.recv().expect("a request")) == seen
+    }
+    // With all of its length given, the last piece has to wait until the maker says it's over, or the server would take the body for whole.
+    assert kindOf(client.send("PUT", "${base}/count", body: pieces(["abc", "def"], length: Some(6), failAt: Some(2)))) == "BadRequest: its body couldn't be made: the disk is on fire"
+    assert shown(heard.recv().expect("a request")) == "/count 3 cut"
+    let wrong: List<(List<string>, int, string, string)> = [
+      (["hello", "abc"], 9, "its body ended after 8 bytes, and its `length` said 9", "/count 8 cut"),
+      ([], 5, "its body ended after 0 bytes, and its `length` said 5", "/count 0 cut"),
+      (["hello", "abc"], 7, "its body is more than the 7 bytes its `length` said", "/count 5 cut"),
+      (["hello", "abc", "!"], 8, "its body is more than the 8 bytes its `length` said", "/count 5 cut"),
+      (["hello, there"], 3, "its body is more than the 3 bytes its `length` said", "/count 0 cut"),
+    ]
+    for (parts, length, why, seen) in wrong {
+      assert kindOf(client.send("PUT", "${base}/count", body: pieces(parts, length: Some(length)))) == "BadRequest: ${why}"
+      assert shown(heard.recv().expect("a request")) == seen
+    }
+    assert kindOf(client.send("PUT", "${base}/count", body: pieces(["abc", "def"], length: Some(6)))) == "200 6"
+    assert shown(heard.recv().expect("a request")) == "/count 6 whole"
+    s.cancel()
+  }
+}
+
+sim test "pieces that stop coming end when the request's time is up, and not before" {
+  let heard: Channel<Heard> = Channel.bounded(16)
+  scope s {
+    for over in transports(s, heard, Duration.millis(400)) {
+      // Waiting for ever, and asleep for longer than the request has. A maker that holds the thread past it, which only push_now's own look at the time stops,
+      // can't be had on a clock that moves only when every task waits, so upload.slop does that one on a real clock.
+      for stall in [None, Some(Duration.seconds(3))] {
+        let stalls = fetch.fromPieces(out => {
+          out.send("first")
+          if let asleep = stall {
+            sleep(asleep)
+          } else {
+            let never: Channel<int> = Channel.bounded(1)
+            let _ = never.recv()
+          }
+          out.send("late")
+          return Ok()
+        })
+        let began = nowMs()
+        assert "${over.how}: ${kindOf(over.client.send("PUT", "${over.base}/count", body: stalls))}" == "${over.how}: Timeout exchanging"
+        assert "${over.how}: ${nowMs() - began}" == "${over.how}: 400"
+        if over.how == "plain" { assert shown(heard.recv().expect("a request")) == "/count 5 cut" }
+      }
+      let nothing = fetch.fromPieces(_ => {
+        sleep(Duration.seconds(3))
+        return Ok()
+      }, length: Some(0))
+      let began = nowMs()
+      assert "${over.how}: ${kindOf(over.client.send("PUT", "${over.base}/count", body: nothing))}" == "${over.how}: Timeout exchanging"
+      assert "${over.how}: ${nowMs() - began}" == "${over.how}: 400"
+    }
+    s.cancel()
+  }
+}
+
+sim test "pieces that take longer than the request has stop being made, and slow ones in its time all go" {
+  let heard: Channel<Heard> = Channel.bounded(16)
+  scope s {
+    let patients = transports(s, heard, Duration.seconds(10))
+    let hurried = transports(s, heard, Duration.millis(400))
+    for n, over in patients {
+      let began = nowMs()
+      assert "${over.how}: ${kindOf(over.client.send("PUT", "${over.base}/count", body: pieces(["a", "b", "c"], wait: Some(Duration.millis(60)))))}" == "${over.how}: 200 3"
+      assert "${over.how}: ${nowMs() - began}" == "${over.how}: 180"
+      if over.how == "plain" { assert shown(heard.recv().expect("a request")) == "/count 3 whole" }
+      // Forty at 100 ms each would be four seconds, and every one would go: only the request's time can stop them, at its 400 ms, as the fourth is asleep.
+      let quick = hurried[n]
+      let made = Atom.new(0)
+      let forty = MutList.empty<string>()
+      for _ in 0..40 { forty.push("slow") }
+      let started = nowMs()
+      assert "${quick.how}: ${kindOf(quick.client.send("PUT", "${quick.base}/count", body: pieces(forty.freeze(), asked: made, wait: Some(Duration.millis(100)))))}" == "${quick.how}: Timeout exchanging"
+      assert "${quick.how}: ${nowMs() - started}" == "${quick.how}: 400"
+      assert "${quick.how}: ${made.get()} made" == "${quick.how}: 4 made"
+      if quick.how == "plain" { assert shown(heard.recv().expect("a request")) == "/count 12 cut" }
+    }
+    s.cancel()
+  }
+}
+
+// A server that never reads a body: the socket fills, and what's left of the request's time is all it waits.
+sim test "a server that reads none of a body takes the time a request has, and no more" {
+  let heard: Channel<Heard> = Channel.bounded(16)
+  let piece = "p".repeat(32768)
+  let lots = MutList.empty<string>()
+  for _ in 0..200 { lots.push(piece) }
+  let many = lots.freeze()
+  scope s {
+    let base = "http://127.0.0.1:${server(s, heard)}"
+    let brief = fetch.client(timeout: Duration.millis(600))
+    let asked = Atom.new(0)
+    let started = nowMs()
+    assert kindOf(brief.send("PUT", "${base}/stall", body: pieces(many, asked: asked))) == "Timeout exchanging"
+    assert nowMs() - started == 600
+    assert asked.get() < 200
+    // Ended by `withTimeout`, by a `Cancel` and by leaving a scope, each at its own moment, and none of them made the rest.
+    let patient = fetch.client(timeout: Duration.seconds(20))
+    let timed = Atom.new(0)
+    let from = nowMs()
+    assert resilience.withTimeout(Duration.millis(200), () => patient.send("PUT", "${base}/stall", body: pieces(many, asked: timed))).isErr()
+    assert nowMs() - from == 200
+    assert timed.get() < 200
+    let stop = Cancel.new()
+    let cancelled = Atom.new(0)
+    let at = nowMs()
+    scope c {
+      c.spawn(() => {
+        sleep(Duration.millis(150))
+        stop.cancel()
+      })
+      assert stop.run(() => patient.send("PUT", "${base}/stall", body: pieces(many, asked: cancelled))).isErr()
+    }
+    assert nowMs() - at == 150
+    assert cancelled.get() < 200
+    let left = Atom.new(0)
+    let leaving = nowMs()
+    leaveEarly(patient, "${base}/stall", pieces(many, asked: left))
+    assert nowMs() - leaving == 100
+    assert left.get() < 200
+    assert kindOf(patient.send("PUT", "${base}/count", body: "after")) == "200 5"
+    s.cancel()
+  }
+}
+
+sim test "a response that never comes ends at the request's time, and a retry waits as its policy says" {
+  let heard: Channel<Heard> = Channel.bounded(16)
+  scope s {
+    let base = "http://127.0.0.1:${server(s, heard)}"
+    let quick = fetch.client(timeout: Duration.millis(300))
+    let began = nowMs()
+    assert kindOf(quick.send("PUT", "${base}/silent", body: "hello")) == "Timeout exchanging"
+    assert nowMs() - began == 300
+    assert shown(heard.recv().expect("a request")) == "/silent 5 whole"
+    // The first try closes with no answer, and a POST isn't sent again by fetch itself, so it's the retry that does, after its own wait.
+    let client = fetch.client(timeout: Duration.seconds(5))
+    var tries = 0
+    let from = nowMs()
+    let again = resilience.retry(resilience.retryEvery(Duration.millis(250), retries: 2), () => {
+      tries += 1
+      return client.send("POST", if tries == 1 { "${base}/close" } else { "${base}/count" }, body: "twice")
+    })
+    assert "${kindOf(again)} after ${tries}" == "200 5 after 2"
+    assert nowMs() - from == 250
+    s.cancel()
+  }
+}

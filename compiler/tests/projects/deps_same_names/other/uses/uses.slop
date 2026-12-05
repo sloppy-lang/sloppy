@@ -1,0 +1,5 @@
+import util
+
+pub fn name(): string {
+  return util.name()
+}

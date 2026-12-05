@@ -1,0 +1,2390 @@
+== abstract
+ok-concrete-types.xml: valid
+ok-empty.xml: valid
+ok-member-as-root.xml: valid
+ok-members.xml: valid
+bad-abstract-element-as-root.xml: invalid
+  /shape, line 2, column 1: `<shape>` is abstract, so an element that can stand in for it has to be here in its place
+bad-abstract-element.xml: invalid
+  /garage/shape, line 3, column 3: `<shape>` is abstract, so an element that can stand in for it has to be here in its place
+bad-abstract-type-as-root.xml: invalid
+  /vehicle, line 2, column 1: the type of `<vehicle>`, `Vehicle`, is abstract, so an `xsi:type` has to name a type derived from it
+bad-abstract-type-named.xml: invalid
+  /garage/vehicle, line 3, column 3: the type of `<vehicle>`, `Vehicle`, is abstract, so an `xsi:type` has to name a type derived from it
+bad-abstract-type.xml: invalid
+  /garage/vehicle, line 3, column 3: the type of `<vehicle>`, `Vehicle`, is abstract, so an `xsi:type` has to name a type derived from it
+bad-concrete-type-invalid.xml: invalid
+  /garage/vehicle/wheels, line 3, column 28: this is `3`, and the schema fixes it as `2`
+== all-optional
+ok-both-reversed.xml: valid
+ok-both.xml: valid
+ok-empty.xml: valid
+bad-one-of-two.xml: invalid
+  /size, line 2, column 1: `<size>` ends too soon: it still needs `height`
+bad-twice-through.xml: invalid
+  /size/width[2], line 2, column 41: `<width>` is here twice, and `<size>` can have it once
+== all
+ok-declared-order.xml: valid
+ok-other-order.xml: valid
+ok-required-only.xml: valid
+bad-empty.xml: invalid
+  /person, line 2, column 1: `<person>` has no elements in it, and needs `first` and `last`
+bad-missing.xml: invalid
+  /person, line 2, column 1: `<person>` ends too soon: it still needs `last`
+bad-optional-twice.xml: invalid
+  /person/middle[2], line 2, column 43: `<middle>` is here twice, and `<person>` can have it once
+bad-twice.xml: invalid
+  /person/first[2], line 2, column 39: `<first>` is here twice, and `<person>` can have it once
+bad-unknown.xml: invalid
+  /person/title, line 2, column 25: `<title>` isn't something `<person>` can hold here: what can come here is `last`, `middle` or `born`
+bad-value.xml: invalid
+  /person/born, line 2, column 39: `eighty` isn't a year, as `2026`
+== any-attribute
+ok-lax-declared.xml: valid
+ok-lax-undeclared.xml: valid
+ok-listed.xml: valid
+ok-local.xml: valid
+ok-none.xml: valid
+ok-other.xml: valid
+ok-skip-declared-invalid.xml: valid
+ok-strict-declared.xml: valid
+ok-target.xml: valid
+bad-lax-declared-invalid.xml: invalid
+  /w:lax/@w:level, line 2, column 1: the attribute `w:level`: `high` isn't a whole number, as `12`
+bad-listed-unlisted.xml: invalid
+  /w:listed/@c:x, line 2, column 1: `<w:listed>` has no attribute called `c:x`: it can have `own`
+bad-local-namespaced.xml: invalid
+  /w:local/@a:x, line 2, column 1: `<w:local>` has no attribute called `a:x`: it can have `own`
+bad-other-local.xml: invalid
+  /w:other/@plain, line 2, column 1: `<w:other>` has no attribute called `plain`: it can have `own`
+bad-other-target.xml: invalid
+  /w:other/@w:level, line 2, column 1: `<w:other>` has no attribute called `w:level`: it can have `own`
+bad-own-invalid.xml: invalid
+  /w:skip/@own, line 2, column 1: the attribute `own`: `x` isn't a whole number, as `12`
+bad-strict-declared-invalid.xml: invalid
+  /w:strict/@w:level, line 2, column 1: the attribute `w:level`: `high` isn't a whole number, as `12`
+bad-strict-undeclared-local.xml: invalid
+  /w:strict/@plain, line 2, column 1: the attribute `plain` is allowed here only if the schema declares it, and it has no attribute called `plain` in no namespace
+bad-strict-undeclared.xml: invalid
+  /w:strict/@a:x, line 2, column 1: the attribute `a:x` is allowed here only if the schema declares it, and it has no attribute called `x` in the namespace `urn:example:a`
+bad-target-foreign.xml: invalid
+  /w:target/@a:x, line 2, column 1: `<w:target>` has no attribute called `a:x`: it can have `own`
+== any-namespace
+ok-any-foreign.xml: valid
+ok-any-local.xml: valid
+ok-any-target.xml: valid
+ok-combined-listed.xml: valid
+ok-combined-local.xml: valid
+ok-combined-target.xml: valid
+ok-listed-first.xml: valid
+ok-listed-second.xml: valid
+ok-local.xml: valid
+ok-other.xml: valid
+ok-target.xml: valid
+bad-any-none.xml: invalid
+  /w:any, line 2, column 1: `<w:any>` has no elements in it, and needs any element
+bad-any-two.xml: invalid
+  /w:any/a:y, line 2, column 110: `<a:y>` isn't something `<w:any>` can hold here: nothing more can come in `<w:any>`
+bad-combined-unlisted.xml: invalid
+  /w:combined/b:x, line 2, column 109: `<b:x>` isn't something `<w:combined>` can hold here: what can come here is an element from `urn:example:w` or no namespace or `urn:example:a`
+bad-listed-local.xml: invalid
+  /w:listed/x, line 2, column 107: `<x>` isn't something `<w:listed>` can hold here: what can come here is an element from `urn:example:a` or `urn:example:b`
+bad-listed-target.xml: invalid
+  /w:listed/w:x, line 2, column 107: `<w:x>` isn't something `<w:listed>` can hold here: what can come here is an element from `urn:example:a` or `urn:example:b`
+bad-listed-unlisted.xml: invalid
+  /w:listed/c:x, line 2, column 107: `<c:x>` isn't something `<w:listed>` can hold here: what can come here is an element from `urn:example:a` or `urn:example:b`
+bad-local-foreign.xml: invalid
+  /w:local/a:x, line 2, column 106: `<a:x>` isn't something `<w:local>` can hold here: what can come here is an element from no namespace
+bad-local-target.xml: invalid
+  /w:local/w:x, line 2, column 106: `<w:x>` isn't something `<w:local>` can hold here: what can come here is an element from no namespace
+bad-other-local.xml: invalid
+  /w:other/x, line 2, column 106: `<x>` isn't something `<w:other>` can hold here: what can come here is an element from another namespace
+bad-other-target.xml: invalid
+  /w:other/w:x, line 2, column 106: `<w:x>` isn't something `<w:other>` can hold here: what can come here is an element from another namespace
+bad-target-foreign.xml: invalid
+  /w:target/a:x, line 2, column 107: `<a:x>` isn't something `<w:target>` can hold here: what can come here is an element from `urn:example:w`
+bad-target-local.xml: invalid
+  /w:target/x, line 2, column 107: `<x>` isn't something `<w:target>` can hold here: what can come here is an element from `urn:example:w`
+== any-occurs
+ok-bag-empty.xml: valid
+ok-bag-many.xml: valid
+ok-three.xml: valid
+ok-two.xml: valid
+bad-bag-namespaced.xml: invalid
+  /w:bag/a:x[2], line 2, column 108: `<a:x>` isn't something `<w:bag>` can hold here: what can come here is an element from no namespace
+bad-four.xml: invalid
+  /w:envelope/a:x[4], line 2, column 145: `<a:x>` isn't something `<w:envelope>` can hold here: what can come here is `tail`
+bad-none.xml: invalid
+  /w:envelope/w:tail, line 2, column 127: `<w:tail>` can't come here, as it's out of order or there too many times: what can come here is an element from another namespace
+bad-one.xml: invalid
+  /w:envelope/w:tail, line 2, column 133: `<w:tail>` can't come here, as it's out of order or there too many times: what can come here is an element from another namespace
+bad-own-namespace.xml: invalid
+  /w:envelope/w:x[2], line 2, column 133: `<w:x>` isn't something `<w:envelope>` can hold here: what can come here is an element from another namespace
+== any-process-contents
+ok-lax-declared.xml: valid
+ok-lax-undeclared-holding-declared.xml: valid
+ok-lax-undeclared.xml: valid
+ok-skip-declared-invalid.xml: valid
+ok-skip-undeclared.xml: valid
+ok-strict-declared-complex.xml: valid
+ok-strict-declared.xml: valid
+bad-lax-declared-inside-undeclared.xml: invalid
+  /p:lax/unknown/deeper/p:known, line 2, column 49: `twelve` isn't a whole number, as `12`
+bad-lax-declared-invalid.xml: invalid
+  /p:lax/p:known, line 2, column 32: `twelve` isn't a whole number, as `12`
+bad-lax-xsi-type.xml: invalid
+  /p:lax/unknown, line 2, column 130: `twelve` isn't a whole number, as `12`
+bad-strict-declared-complex-invalid.xml: invalid
+  /p:strict/p:pair, line 2, column 35: `<p:pair>` ends too soon: it still needs `known`
+bad-strict-declared-invalid.xml: invalid
+  /p:strict/p:known, line 2, column 35: `twelve` isn't a whole number, as `12`
+bad-strict-undeclared-local.xml: invalid
+  /p:strict/unknown, line 2, column 35: `<unknown>` is allowed here only if the schema declares it, and it has no element called `unknown` in no namespace
+bad-strict-undeclared.xml: invalid
+  /p:strict/p:unknown, line 2, column 35: `<p:unknown>` is allowed here only if the schema declares it, and it has no element called `unknown` in the namespace `urn:example:w`
+== any-type
+ok-all.xml: valid
+bad-declared-inside-any-type.xml: invalid
+  /root/anything/known, line 3, column 13: `twelve` isn't a whole number, as `12`
+bad-declared-inside-untyped.xml: invalid
+  /root/untyped/deep/known, line 3, column 18: `twelve` isn't a whole number, as `12`
+bad-simple-with-attribute.xml: invalid
+  /root/simple/@x, line 3, column 3: the attribute `x` is on an element that can have none
+bad-simple-with-child.xml: invalid
+  /root/simple/b, line 3, column 16: `<b>` is inside an element that holds only text
+== attribute-form-default
+ok-all.xml: valid
+ok-default-namespace-is-not-for-attributes.xml: valid
+ok-none.xml: valid
+bad-qualified-plain.xml: invalid
+  /f:e/@f:plain, line 2, column 1: the attribute `f:plain` is in the namespace `urn:example:forms`, and the one `<f:e>` has is in no namespace
+bad-unqualified-forced.xml: invalid
+  /f:e/@forced, line 2, column 1: the attribute `forced` is in no namespace, and the one `<f:e>` has is in the namespace `urn:example:forms`
+bad-unqualified-global.xml: invalid
+  /f:e/@global, line 2, column 1: the attribute `global` is in no namespace, and the one `<f:e>` has is in the namespace `urn:example:forms`
+== attribute-form-qualified
+ok-both.xml: valid
+bad-qualified-bare.xml: invalid
+  /f:e/@f:bare, line 2, column 1: the attribute `f:bare` is in the namespace `urn:example:forms`, and the one `<f:e>` has is in no namespace
+bad-unqualified-plain.xml: invalid
+  /f:e/@plain, line 2, column 1: the attribute `plain` is in no namespace, and the one `<f:e>` has is in the namespace `urn:example:forms`
+== attribute-group
+ok-all.xml: valid
+ok-required-only.xml: valid
+bad-core-value.xml: invalid
+  /link/@id, line 2, column 1: the attribute `id`: `1st` isn't a name with no `:`, which starts with a letter and has no spaces
+bad-missing-nested-required.xml: invalid
+  /link, line 2, column 1: `<link>` needs the attribute `id`
+bad-missing-own-required.xml: invalid
+  /link, line 2, column 1: `<link>` needs the attribute `href`
+bad-nested-value.xml: invalid
+  /link/@dir, line 2, column 1: the attribute `dir`: `up` isn't one of the values allowed, which are `ltr` or `rtl`
+bad-unknown.xml: invalid
+  /link/@target, line 2, column 1: `<link>` has no attribute called `target`: it can have `href`, `id`, `class`, `lang` or `dir`
+== attribute-use
+ok-all.xml: valid
+ok-any-order.xml: valid
+ok-required-only.xml: valid
+ok-restricted.xml: valid
+bad-prohibited-present.xml: invalid
+  /modern/@legacy, line 2, column 1: `<modern>` has no attribute called `legacy`: it can have `must`, `may` or `plain`
+bad-required-empty.xml: invalid
+  /base/@must, line 2, column 1: the attribute `must`: this is empty, and has to be a whole number, as `12`
+bad-required-missing-in-restriction.xml: invalid
+  /modern, line 2, column 1: `<modern>` needs the attribute `must`
+bad-required-missing.xml: invalid
+  /base, line 2, column 1: `<base>` needs the attribute `must`
+bad-undeclared.xml: invalid
+  /base/@other, line 2, column 1: `<base>` has no attribute called `other`: it can have `must`, `may`, `plain` or `legacy`
+== builtins-dates
+ok-all.xml: valid
+bad-date-april-31.xml: invalid
+  /root/date, line 3, column 3: `2026-04-31` isn't a date, as `2026-11-20`
+bad-date-compact.xml: invalid
+  /root/date, line 3, column 3: `20260314` isn't a date, as `2026-11-20`
+bad-date-day-32.xml: invalid
+  /root/date, line 3, column 3: `2026-01-32` isn't a date, as `2026-11-20`
+bad-date-day-first.xml: invalid
+  /root/date, line 3, column 3: `14-03-2026` isn't a date, as `2026-11-20`
+bad-date-day-zero.xml: invalid
+  /root/date, line 3, column 3: `2026-01-00` isn't a date, as `2026-11-20`
+bad-date-empty.xml: invalid
+  /root/date, line 3, column 3: this is empty, and has to be a date, as `2026-11-20`
+bad-date-feb-29-1900.xml: invalid
+  /root/date, line 3, column 3: `1900-02-29` isn't a date, as `2026-11-20`
+bad-date-feb-29-2100.xml: invalid
+  /root/date, line 3, column 3: `2100-02-29` isn't a date, as `2026-11-20`
+bad-date-feb-29-common.xml: invalid
+  /root/date, line 3, column 3: `2026-02-29` isn't a date, as `2026-11-20`
+bad-date-feb-30.xml: invalid
+  /root/date, line 3, column 3: `2024-02-30` isn't a date, as `2026-11-20`
+bad-date-inner-space.xml: invalid
+  /root/date, line 3, column 3: `2026-03- 14` isn't a date, as `2026-11-20`
+bad-date-leading-zero.xml: invalid
+  /root/date, line 3, column 3: `02026-03-14` isn't a date, as `2026-11-20`
+bad-date-month-13.xml: invalid
+  /root/date, line 3, column 3: `2026-13-01` isn't a date, as `2026-11-20`
+bad-date-month-zero.xml: invalid
+  /root/date, line 3, column 3: `2026-00-10` isn't a date, as `2026-11-20`
+bad-date-one-digit-month.xml: invalid
+  /root/date, line 3, column 3: `2026-3-14` isn't a date, as `2026-11-20`
+bad-date-plus-sign.xml: invalid
+  /root/date, line 3, column 3: `+2026-03-14` isn't a date, as `2026-11-20`
+bad-date-slashes.xml: invalid
+  /root/date, line 3, column 3: `2026/03/14` isn't a date, as `2026-11-20`
+bad-date-time-24-and-seconds.xml: invalid
+  /root/date-time, line 3, column 3: `2026-03-14T24:00:01` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-date-only.xml: invalid
+  /root/date-time, line 3, column 3: `2026-03-14` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-empty.xml: invalid
+  /root/date-time, line 3, column 3: this is empty, and has to be a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-epoch.xml: invalid
+  /root/date-time, line 3, column 3: `1773480600` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-feb-29-common.xml: invalid
+  /root/date-time, line 3, column 3: `2025-02-29T12:00:00` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-feb-30.xml: invalid
+  /root/date-time, line 3, column 3: `2026-02-30T00:00:00` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-hour-25.xml: invalid
+  /root/date-time, line 3, column 3: `2026-03-14T25:00:00` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-lower-t.xml: invalid
+  /root/date-time, line 3, column 3: `2026-03-14t09:30:00` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-no-seconds.xml: invalid
+  /root/date-time, line 3, column 3: `2026-03-14T09:30` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-one-digit-hour.xml: invalid
+  /root/date-time, line 3, column 3: `2026-03-14T9:30:00` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-space.xml: invalid
+  /root/date-time, line 3, column 3: `2026-03-14 09:30:00` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-trailing-point.xml: invalid
+  /root/date-time, line 3, column 3: `2026-03-14T09:30:00.` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-year-zero.xml: invalid
+  /root/date-time, line 3, column 3: `0000-01-01T00:00:00` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-zone-hours-only.xml: invalid
+  /root/date-time, line 3, column 3: `2026-03-14T09:30:00+01` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-zone-name.xml: invalid
+  /root/date-time, line 3, column 3: `2026-03-14T09:30:00 CET` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-zone-over.xml: invalid
+  /root/date-time, line 3, column 3: `2026-03-14T09:30:00+14:01` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time-zone-space.xml: invalid
+  /root/date-time, line 3, column 3: `2026-03-14T09:30:00 Z` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-two-digit-year.xml: invalid
+  /root/date, line 3, column 3: `26-03-14` isn't a date, as `2026-11-20`
+bad-date-with-time.xml: invalid
+  /root/date, line 3, column 3: `2026-03-14T00:00:00` isn't a date, as `2026-11-20`
+bad-date-year-zero.xml: invalid
+  /root/date, line 3, column 3: `0000-01-01` isn't a date, as `2026-11-20`
+bad-date-zone-15.xml: invalid
+  /root/date, line 3, column 3: `2026-03-14-15:00` isn't a date, as `2026-11-20`
+bad-date-zone-hours-only.xml: invalid
+  /root/date, line 3, column 3: `2026-03-14+05` isn't a date, as `2026-11-20`
+bad-date-zone-lower-z.xml: invalid
+  /root/date, line 3, column 3: `2026-03-14z` isn't a date, as `2026-11-20`
+bad-date-zone-minutes.xml: invalid
+  /root/date, line 3, column 3: `2026-03-14+05:60` isn't a date, as `2026-11-20`
+bad-date-zone-no-colon.xml: invalid
+  /root/date, line 3, column 3: `2026-03-14+0500` isn't a date, as `2026-11-20`
+bad-date-zone-over.xml: invalid
+  /root/date, line 3, column 3: `2026-03-14+14:01` isn't a date, as `2026-11-20`
+bad-date-zone-short.xml: invalid
+  /root/date, line 3, column 3: `2026-03-14+5:00` isn't a date, as `2026-11-20`
+bad-day-bare.xml: invalid
+  /root/day, line 3, column 3: `15` isn't a day of the month, as `---20`
+bad-day-day-32.xml: invalid
+  /root/day, line 3, column 3: `---32` isn't a day of the month, as `---20`
+bad-day-day-zero.xml: invalid
+  /root/day, line 3, column 3: `---00` isn't a day of the month, as `---20`
+bad-day-one-digit.xml: invalid
+  /root/day, line 3, column 3: `---1` isn't a day of the month, as `---20`
+bad-day-two-hyphens.xml: invalid
+  /root/day, line 3, column 3: `--15` isn't a day of the month, as `---20`
+bad-duration-empty.xml: invalid
+  /root/duration, line 3, column 3: this is empty, and has to be a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-fraction-days.xml: invalid
+  /root/duration, line 3, column 3: `P1.5D` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-fraction-minutes.xml: invalid
+  /root/duration, line 3, column 3: `PT1.5M` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-hours-without-t.xml: invalid
+  /root/duration, line 3, column 3: `P1H` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-inner-sign.xml: invalid
+  /root/duration, line 3, column 3: `P-1D` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-inner-space.xml: invalid
+  /root/duration, line 3, column 3: `P 1D` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-lower-case.xml: invalid
+  /root/duration, line 3, column 3: `p1d` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-no-p.xml: invalid
+  /root/duration, line 3, column 3: `1Y` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-order.xml: invalid
+  /root/duration, line 3, column 3: `P1M2Y` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-p-alone.xml: invalid
+  /root/duration, line 3, column 3: `P` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-plus-sign.xml: invalid
+  /root/duration, line 3, column 3: `+P1D` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-pt-alone.xml: invalid
+  /root/duration, line 3, column 3: `PT` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-repeated.xml: invalid
+  /root/duration, line 3, column 3: `P1D1D` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-seconds-without-t.xml: invalid
+  /root/duration, line 3, column 3: `P1S` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-sign-inside.xml: invalid
+  /root/duration, line 3, column 3: `P1Y-2M` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-time-order.xml: invalid
+  /root/duration, line 3, column 3: `PT1S2M` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-trailing-t.xml: invalid
+  /root/duration, line 3, column 3: `P1Y2M3DT` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-two-points.xml: invalid
+  /root/duration, line 3, column 3: `PT1.5.5S` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-weeks.xml: invalid
+  /root/duration, line 3, column 3: `P1W` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-duration-years-after-t.xml: invalid
+  /root/duration, line 3, column 3: `PT1Y` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-month-bare.xml: invalid
+  /root/month, line 3, column 3: `03` isn't a month, as `--11`
+bad-month-day-april-31.xml: invalid
+  /root/month-day, line 3, column 3: `--04-31` isn't a month and day, as `--11-20`
+bad-month-day-bare.xml: invalid
+  /root/month-day, line 3, column 3: `03-14` isn't a month and day, as `--11-20`
+bad-month-day-day-zero.xml: invalid
+  /root/month-day, line 3, column 3: `--03-00` isn't a month and day, as `--11-20`
+bad-month-day-feb-30.xml: invalid
+  /root/month-day, line 3, column 3: `--02-30` isn't a month and day, as `--11-20`
+bad-month-day-month-13.xml: invalid
+  /root/month-day, line 3, column 3: `--13-01` isn't a month and day, as `--11-20`
+bad-month-day-one-digit-day.xml: invalid
+  /root/month-day, line 3, column 3: `--03-1` isn't a month and day, as `--11-20`
+bad-month-month-13.xml: invalid
+  /root/month, line 3, column 3: `--13` isn't a month, as `--11`
+bad-month-month-zero.xml: invalid
+  /root/month, line 3, column 3: `--00` isn't a month, as `--11`
+bad-month-name.xml: invalid
+  /root/month, line 3, column 3: `March` isn't a month, as `--11`
+bad-month-one-digit.xml: invalid
+  /root/month, line 3, column 3: `--3` isn't a month, as `--11`
+bad-month-one-hyphen.xml: invalid
+  /root/month, line 3, column 3: `-03` isn't a month, as `--11`
+bad-time-24-and-fraction.xml: invalid
+  /root/time, line 3, column 3: `24:00:00.1` isn't a time, as `09:30:00`
+bad-time-24-and-minutes.xml: invalid
+  /root/time, line 3, column 3: `24:01:00` isn't a time, as `09:30:00`
+bad-time-24-and-seconds.xml: invalid
+  /root/time, line 3, column 3: `24:00:01` isn't a time, as `09:30:00`
+bad-time-comma-fraction.xml: invalid
+  /root/time, line 3, column 3: `12:00:00,5` isn't a time, as `09:30:00`
+bad-time-compact.xml: invalid
+  /root/time, line 3, column 3: `120000` isn't a time, as `09:30:00`
+bad-time-empty.xml: invalid
+  /root/time, line 3, column 3: this is empty, and has to be a time, as `09:30:00`
+bad-time-hour-25.xml: invalid
+  /root/time, line 3, column 3: `25:00:00` isn't a time, as `09:30:00`
+bad-time-leap-second.xml: invalid
+  /root/time, line 3, column 3: `23:59:60` isn't a time, as `09:30:00`
+bad-time-minute-60.xml: invalid
+  /root/time, line 3, column 3: `12:60:00` isn't a time, as `09:30:00`
+bad-time-no-seconds.xml: invalid
+  /root/time, line 3, column 3: `12:00` isn't a time, as `09:30:00`
+bad-time-one-digit-hour.xml: invalid
+  /root/time, line 3, column 3: `9:30:00` isn't a time, as `09:30:00`
+bad-time-pm.xml: invalid
+  /root/time, line 3, column 3: `12:00:00 PM` isn't a time, as `09:30:00`
+bad-time-second-61.xml: invalid
+  /root/time, line 3, column 3: `12:00:61` isn't a time, as `09:30:00`
+bad-time-t-prefix.xml: invalid
+  /root/time, line 3, column 3: `T12:00:00` isn't a time, as `09:30:00`
+bad-time-trailing-point.xml: invalid
+  /root/time, line 3, column 3: `12:00:00.` isn't a time, as `09:30:00`
+bad-time-zone-over.xml: invalid
+  /root/time, line 3, column 3: `12:00:00+14:30` isn't a time, as `09:30:00`
+bad-year-empty.xml: invalid
+  /root/year, line 3, column 3: this is empty, and has to be a year, as `2026`
+bad-year-leading-zero.xml: invalid
+  /root/year, line 3, column 3: `02026` isn't a year, as `2026`
+bad-year-month-month-13.xml: invalid
+  /root/year-month, line 3, column 3: `2026-13` isn't a year and month, as `2026-11`
+bad-year-month-month-zero.xml: invalid
+  /root/year-month, line 3, column 3: `2026-00` isn't a year and month, as `2026-11`
+bad-year-month-one-digit-month.xml: invalid
+  /root/year-month, line 3, column 3: `2026-3` isn't a year and month, as `2026-11`
+bad-year-month-slash.xml: invalid
+  /root/year-month, line 3, column 3: `2026/03` isn't a year and month, as `2026-11`
+bad-year-month-with-day.xml: invalid
+  /root/year-month, line 3, column 3: `2026-03-14` isn't a year and month, as `2026-11`
+bad-year-month-year-only.xml: invalid
+  /root/year-month, line 3, column 3: `2026` isn't a year and month, as `2026-11`
+bad-year-plus-sign.xml: invalid
+  /root/year, line 3, column 3: `+2026` isn't a year, as `2026`
+bad-year-two-digits.xml: invalid
+  /root/year, line 3, column 3: `26` isn't a year, as `2026`
+bad-year-with-month.xml: invalid
+  /root/year, line 3, column 3: `2026-01` isn't a year, as `2026`
+bad-year-zero.xml: invalid
+  /root/year, line 3, column 3: `0000` isn't a year, as `2026`
+== builtins-numbers
+ok-all.xml: valid
+bad-boolean-capitalized.xml: invalid
+  /root/boolean, line 3, column 3: `True` isn't `true`, `false`, `1` or `0`
+bad-boolean-capitals.xml: invalid
+  /root/boolean, line 3, column 3: `TRUE` isn't `true`, `false`, `1` or `0`
+bad-boolean-empty.xml: invalid
+  /root/boolean, line 3, column 3: this is empty, and has to be `true`, `false`, `1` or `0`
+bad-boolean-letter.xml: invalid
+  /root/boolean, line 3, column 3: `t` isn't `true`, `false`, `1` or `0`
+bad-boolean-minus-one.xml: invalid
+  /root/boolean, line 3, column 3: `-1` isn't `true`, `false`, `1` or `0`
+bad-boolean-split.xml: invalid
+  /root/boolean, line 3, column 3: `tr ue` isn't `true`, `false`, `1` or `0`
+bad-boolean-two.xml: invalid
+  /root/boolean, line 3, column 3: `2` isn't `true`, `false`, `1` or `0`
+bad-boolean-yes.xml: invalid
+  /root/boolean, line 3, column 3: `yes` isn't `true`, `false`, `1` or `0`
+bad-boolean-zero-zero.xml: invalid
+  /root/boolean, line 3, column 3: `00` isn't `true`, `false`, `1` or `0`
+bad-byte-above.xml: invalid
+  /root/byte, line 3, column 3: `128` has to be at most `127`
+bad-byte-below.xml: invalid
+  /root/byte, line 3, column 3: `-129` has to be at least `-128`
+bad-byte-decimal.xml: invalid
+  /root/byte, line 3, column 3: `1.0` isn't a whole number, as `12`
+bad-byte-empty.xml: invalid
+  /root/byte, line 3, column 3: this is empty, and has to be a whole number, as `12`
+bad-byte-huge.xml: invalid
+  /root/byte, line 3, column 3: `123456789012345678901234567890123456789012345678901234567890` has to be at most `127`
+bad-decimal-capital-exponent.xml: invalid
+  /root/decimal, line 3, column 3: `1E5` isn't a decimal number, as `12.50`
+bad-decimal-comma.xml: invalid
+  /root/decimal, line 3, column 3: `1,5` isn't a decimal number, as `12.50`
+bad-decimal-empty.xml: invalid
+  /root/decimal, line 3, column 3: this is empty, and has to be a decimal number, as `12.50`
+bad-decimal-exponent.xml: invalid
+  /root/decimal, line 3, column 3: `1e5` isn't a decimal number, as `12.50`
+bad-decimal-grouped.xml: invalid
+  /root/decimal, line 3, column 3: `1 000` isn't a decimal number, as `12.50`
+bad-decimal-hex.xml: invalid
+  /root/decimal, line 3, column 3: `0x10` isn't a decimal number, as `12.50`
+bad-decimal-infinity.xml: invalid
+  /root/decimal, line 3, column 3: `INF` isn't a decimal number, as `12.50`
+bad-decimal-nan.xml: invalid
+  /root/decimal, line 3, column 3: `NaN` isn't a decimal number, as `12.50`
+bad-decimal-percent.xml: invalid
+  /root/decimal, line 3, column 3: `50%` isn't a decimal number, as `12.50`
+bad-decimal-point-alone.xml: invalid
+  /root/decimal, line 3, column 3: `.` isn't a decimal number, as `12.50`
+bad-decimal-sign-after.xml: invalid
+  /root/decimal, line 3, column 3: `1-` isn't a decimal number, as `12.50`
+bad-decimal-sign-alone.xml: invalid
+  /root/decimal, line 3, column 3: `+` isn't a decimal number, as `12.50`
+bad-decimal-two-points.xml: invalid
+  /root/decimal, line 3, column 3: `1.2.3` isn't a decimal number, as `12.50`
+bad-decimal-two-signs.xml: invalid
+  /root/decimal, line 3, column 3: `+-1` isn't a decimal number, as `12.50`
+bad-decimal-underscore.xml: invalid
+  /root/decimal, line 3, column 3: `1_000` isn't a decimal number, as `12.50`
+bad-double-d-exponent.xml: invalid
+  /root/double, line 3, column 3: `1d5` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-double-empty.xml: invalid
+  /root/double, line 3, column 3: this is empty, and has to be a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-double-lower-infinity.xml: invalid
+  /root/double, line 3, column 3: `-inf` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-double-no-exponent-digits.xml: invalid
+  /root/double, line 3, column 3: `1e+` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-double-plus-infinity.xml: invalid
+  /root/double, line 3, column 3: `+INF` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-double-two-exponents.xml: invalid
+  /root/double, line 3, column 3: `1e5e5` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-double-word.xml: invalid
+  /root/double, line 3, column 3: `one` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-capital-nan.xml: invalid
+  /root/float, line 3, column 3: `NAN` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-comma.xml: invalid
+  /root/float, line 3, column 3: `1,5` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-empty.xml: invalid
+  /root/float, line 3, column 3: this is empty, and has to be a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-fraction-exponent.xml: invalid
+  /root/float, line 3, column 3: `1e5.5` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-hex.xml: invalid
+  /root/float, line 3, column 3: `0x1p3` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-infinity-word.xml: invalid
+  /root/float, line 3, column 3: `Infinity` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-lower-infinity.xml: invalid
+  /root/float, line 3, column 3: `inf` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-lower-nan.xml: invalid
+  /root/float, line 3, column 3: `nan` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-no-exponent-digits.xml: invalid
+  /root/float, line 3, column 3: `1e` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-no-mantissa.xml: invalid
+  /root/float, line 3, column 3: `e5` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-plus-infinity.xml: invalid
+  /root/float, line 3, column 3: `+INF` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-point-alone.xml: invalid
+  /root/float, line 3, column 3: `.` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-signed-nan.xml: invalid
+  /root/float, line 3, column 3: `-NaN` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-space.xml: invalid
+  /root/float, line 3, column 3: `1 e5` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-float-suffix.xml: invalid
+  /root/float, line 3, column 3: `1.5f` isn't a number, as `12.5`, `1.5E3`, `INF`, `-INF` or `NaN`
+bad-int-above.xml: invalid
+  /root/int, line 3, column 3: `2147483648` has to be at most `2147483647`
+bad-int-below.xml: invalid
+  /root/int, line 3, column 3: `-2147483649` has to be at least `-2147483648`
+bad-int-decimal.xml: invalid
+  /root/int, line 3, column 3: `1.0` isn't a whole number, as `12`
+bad-int-empty.xml: invalid
+  /root/int, line 3, column 3: this is empty, and has to be a whole number, as `12`
+bad-int-huge.xml: invalid
+  /root/int, line 3, column 3: `123456789012345678901234567890123456789012345678901234567890` has to be at most `2147483647`
+bad-integer-arabic-indic-digits.xml: invalid
+  /root/integer, line 3, column 3: `١٢` isn't a whole number, as `12`
+bad-integer-empty.xml: invalid
+  /root/integer, line 3, column 3: this is empty, and has to be a whole number, as `12`
+bad-integer-exponent.xml: invalid
+  /root/integer, line 3, column 3: `1e3` isn't a whole number, as `12`
+bad-integer-fullwidth-digits.xml: invalid
+  /root/integer, line 3, column 3: `１２` isn't a whole number, as `12`
+bad-integer-grouped.xml: invalid
+  /root/integer, line 3, column 3: `1,000` isn't a whole number, as `12`
+bad-integer-hex.xml: invalid
+  /root/integer, line 3, column 3: `0x1F` isn't a whole number, as `12`
+bad-integer-point-zero.xml: invalid
+  /root/integer, line 3, column 3: `1.0` isn't a whole number, as `12`
+bad-integer-point.xml: invalid
+  /root/integer, line 3, column 3: `1.` isn't a whole number, as `12`
+bad-integer-sign-alone.xml: invalid
+  /root/integer, line 3, column 3: `-` isn't a whole number, as `12`
+bad-integer-space-after-sign.xml: invalid
+  /root/integer, line 3, column 3: `- 1` isn't a whole number, as `12`
+bad-long-above.xml: invalid
+  /root/long, line 3, column 3: `9223372036854775808` has to be at most `9223372036854775807`
+bad-long-below.xml: invalid
+  /root/long, line 3, column 3: `-9223372036854775809` has to be at least `-9223372036854775808`
+bad-long-decimal.xml: invalid
+  /root/long, line 3, column 3: `1.0` isn't a whole number, as `12`
+bad-long-empty.xml: invalid
+  /root/long, line 3, column 3: this is empty, and has to be a whole number, as `12`
+bad-long-huge.xml: invalid
+  /root/long, line 3, column 3: `123456789012345678901234567890123456789012345678901234567890` has to be at most `9223372036854775807`
+bad-negative-integer-minus-zero.xml: invalid
+  /root/negative-integer, line 3, column 3: `-0` has to be at most `-1`
+bad-negative-integer-positive.xml: invalid
+  /root/negative-integer, line 3, column 3: `1` has to be at most `-1`
+bad-negative-integer-zero.xml: invalid
+  /root/negative-integer, line 3, column 3: `0` has to be at most `-1`
+bad-non-negative-integer-negative.xml: invalid
+  /root/non-negative-integer, line 3, column 3: `-1` has to be at least `0`
+bad-non-positive-integer-plus-one.xml: invalid
+  /root/non-positive-integer, line 3, column 3: `+1` has to be at most `0`
+bad-non-positive-integer-positive.xml: invalid
+  /root/non-positive-integer, line 3, column 3: `1` has to be at most `0`
+bad-positive-integer-negative.xml: invalid
+  /root/positive-integer, line 3, column 3: `-1` has to be at least `1`
+bad-positive-integer-zero.xml: invalid
+  /root/positive-integer, line 3, column 3: `0` has to be at least `1`
+bad-short-above.xml: invalid
+  /root/short, line 3, column 3: `32768` has to be at most `32767`
+bad-short-below.xml: invalid
+  /root/short, line 3, column 3: `-32769` has to be at least `-32768`
+bad-short-decimal.xml: invalid
+  /root/short, line 3, column 3: `1.0` isn't a whole number, as `12`
+bad-short-empty.xml: invalid
+  /root/short, line 3, column 3: this is empty, and has to be a whole number, as `12`
+bad-short-huge.xml: invalid
+  /root/short, line 3, column 3: `123456789012345678901234567890123456789012345678901234567890` has to be at most `32767`
+bad-unsigned-byte-above.xml: invalid
+  /root/unsigned-byte, line 3, column 3: `256` has to be at most `255`
+bad-unsigned-byte-below.xml: invalid
+  /root/unsigned-byte, line 3, column 3: `-1` has to be at least `0`
+bad-unsigned-byte-decimal.xml: invalid
+  /root/unsigned-byte, line 3, column 3: `1.0` isn't a whole number, as `12`
+bad-unsigned-byte-empty.xml: invalid
+  /root/unsigned-byte, line 3, column 3: this is empty, and has to be a whole number, as `12`
+bad-unsigned-byte-huge.xml: invalid
+  /root/unsigned-byte, line 3, column 3: `123456789012345678901234567890123456789012345678901234567890` has to be at most `255`
+bad-unsigned-int-above.xml: invalid
+  /root/unsigned-int, line 3, column 3: `4294967296` has to be at most `4294967295`
+bad-unsigned-int-below.xml: invalid
+  /root/unsigned-int, line 3, column 3: `-1` has to be at least `0`
+bad-unsigned-int-decimal.xml: invalid
+  /root/unsigned-int, line 3, column 3: `1.0` isn't a whole number, as `12`
+bad-unsigned-int-empty.xml: invalid
+  /root/unsigned-int, line 3, column 3: this is empty, and has to be a whole number, as `12`
+bad-unsigned-int-huge.xml: invalid
+  /root/unsigned-int, line 3, column 3: `123456789012345678901234567890123456789012345678901234567890` has to be at most `4294967295`
+bad-unsigned-long-above.xml: invalid
+  /root/unsigned-long, line 3, column 3: `18446744073709551616` has to be at most `18446744073709551615`
+bad-unsigned-long-below.xml: invalid
+  /root/unsigned-long, line 3, column 3: `-1` has to be at least `0`
+bad-unsigned-long-decimal.xml: invalid
+  /root/unsigned-long, line 3, column 3: `1.0` isn't a whole number, as `12`
+bad-unsigned-long-empty.xml: invalid
+  /root/unsigned-long, line 3, column 3: this is empty, and has to be a whole number, as `12`
+bad-unsigned-long-huge.xml: invalid
+  /root/unsigned-long, line 3, column 3: `123456789012345678901234567890123456789012345678901234567890` has to be at most `18446744073709551615`
+bad-unsigned-short-above.xml: invalid
+  /root/unsigned-short, line 3, column 3: `65536` has to be at most `65535`
+bad-unsigned-short-below.xml: invalid
+  /root/unsigned-short, line 3, column 3: `-1` has to be at least `0`
+bad-unsigned-short-decimal.xml: invalid
+  /root/unsigned-short, line 3, column 3: `1.0` isn't a whole number, as `12`
+bad-unsigned-short-empty.xml: invalid
+  /root/unsigned-short, line 3, column 3: this is empty, and has to be a whole number, as `12`
+bad-unsigned-short-huge.xml: invalid
+  /root/unsigned-short, line 3, column 3: `123456789012345678901234567890123456789012345678901234567890` has to be at most `65535`
+== builtins-text
+ok-all.xml: valid
+ok-base64-spaced-padding.xml: valid
+ok-name-non-ascii.xml: valid
+bad-base64-bad-character.xml: invalid
+  /root/base64, line 3, column 3: `QUJ!` isn't bytes in base64, as `SGVsbG8=`
+bad-base64-data-after-padding.xml: invalid
+  /root/base64, line 3, column 3: `QQ==QUJD` isn't bytes in base64, as `SGVsbG8=`
+bad-base64-five.xml: invalid
+  /root/base64, line 3, column 3: `QUJDR` isn't bytes in base64, as `SGVsbG8=`
+bad-base64-half-padding.xml: invalid
+  /root/base64, line 3, column 3: `QQ=` isn't bytes in base64, as `SGVsbG8=`
+bad-base64-loose-bits-one-byte.xml: invalid
+  /root/base64, line 3, column 3: `QR==` isn't bytes in base64, as `SGVsbG8=`
+bad-base64-loose-bits-two-bytes.xml: invalid
+  /root/base64, line 3, column 3: `QUJ=` isn't bytes in base64, as `SGVsbG8=`
+bad-base64-no-padding.xml: invalid
+  /root/base64, line 3, column 3: `QQ` isn't bytes in base64, as `SGVsbG8=`
+bad-base64-one-character.xml: invalid
+  /root/base64, line 3, column 3: `Q` isn't bytes in base64, as `SGVsbG8=`
+bad-base64-padding-first.xml: invalid
+  /root/base64, line 3, column 3: `=QUJ` isn't bytes in base64, as `SGVsbG8=`
+bad-base64-padding-inside.xml: invalid
+  /root/base64, line 3, column 3: `Q=Q=` isn't bytes in base64, as `SGVsbG8=`
+bad-base64-three-padding.xml: invalid
+  /root/base64, line 3, column 3: `Q===` isn't bytes in base64, as `SGVsbG8=`
+bad-base64-too-much-padding.xml: invalid
+  /root/base64, line 3, column 3: `QUJD=` isn't bytes in base64, as `SGVsbG8=`
+bad-base64-url-safe.xml: invalid
+  /root/base64, line 3, column 3: `QU-_` isn't bytes in base64, as `SGVsbG8=`
+bad-hex-base64.xml: invalid
+  /root/hex, line 3, column 3: `QUJD` isn't bytes in hex, as `0FB7`, two digits each
+bad-hex-inner-space.xml: invalid
+  /root/hex, line 3, column 3: `0A 0B` isn't bytes in hex, as `0FB7`, two digits each
+bad-hex-not-hex.xml: invalid
+  /root/hex, line 3, column 3: `0G` isn't bytes in hex, as `0FB7`, two digits each
+bad-hex-odd.xml: invalid
+  /root/hex, line 3, column 3: `ABC` isn't bytes in hex, as `0FB7`, two digits each
+bad-hex-one-digit.xml: invalid
+  /root/hex, line 3, column 3: `0` isn't bytes in hex, as `0FB7`, two digits each
+bad-hex-prefix.xml: invalid
+  /root/hex, line 3, column 3: `0x0A` isn't bytes in hex, as `0FB7`, two digits each
+bad-language-digits-first.xml: invalid
+  /root/language, line 3, column 3: `12` isn't a language code, as `en` or `nb-NO`
+bad-language-empty.xml: invalid
+  /root/language, line 3, column 3: this is empty, and has to be a language code, as `en` or `nb-NO`
+bad-language-leading-hyphen.xml: invalid
+  /root/language, line 3, column 3: `-en` isn't a language code, as `en` or `nb-NO`
+bad-language-long-part.xml: invalid
+  /root/language, line 3, column 3: `norwegian` isn't a language code, as `en` or `nb-NO`
+bad-language-trailing-hyphen.xml: invalid
+  /root/language, line 3, column 3: `en-` isn't a language code, as `en` or `nb-NO`
+bad-language-two-hyphens.xml: invalid
+  /root/language, line 3, column 3: `en--US` isn't a language code, as `en` or `nb-NO`
+bad-language-two-words.xml: invalid
+  /root/language, line 3, column 3: `en US` isn't a language code, as `en` or `nb-NO`
+bad-language-underscore.xml: invalid
+  /root/language, line 3, column 3: `en_US` isn't a language code, as `en` or `nb-NO`
+bad-name-comma.xml: invalid
+  /root/name, line 3, column 3: `a,b` isn't a name, which starts with a letter and has no spaces
+bad-name-digit-first.xml: invalid
+  /root/name, line 3, column 3: `1a` isn't a name, which starts with a letter and has no spaces
+bad-name-empty.xml: invalid
+  /root/name, line 3, column 3: this is empty, and has to be a name, which starts with a letter and has no spaces
+bad-name-hyphen-first.xml: invalid
+  /root/name, line 3, column 3: `-a` isn't a name, which starts with a letter and has no spaces
+bad-name-point-first.xml: invalid
+  /root/name, line 3, column 3: `.a` isn't a name, which starts with a letter and has no spaces
+bad-name-space.xml: invalid
+  /root/name, line 3, column 3: `a b` isn't a name, which starts with a letter and has no spaces
+bad-ncname-colon.xml: invalid
+  /root/ncname, line 3, column 3: `a:b` isn't a name with no `:`, which starts with a letter and has no spaces
+bad-ncname-digit-first.xml: invalid
+  /root/ncname, line 3, column 3: `1a` isn't a name with no `:`, which starts with a letter and has no spaces
+bad-ncname-empty.xml: invalid
+  /root/ncname, line 3, column 3: this is empty, and has to be a name with no `:`, which starts with a letter and has no spaces
+bad-ncname-space.xml: invalid
+  /root/ncname, line 3, column 3: `a b` isn't a name with no `:`, which starts with a letter and has no spaces
+bad-nmtoken-comma.xml: invalid
+  /root/nmtoken, line 3, column 3: `a,b` isn't a name token, which is letters, digits, `.`, `-`, `_` and `:`
+bad-nmtoken-empty.xml: invalid
+  /root/nmtoken, line 3, column 3: this is empty, and has to be a name token, which is letters, digits, `.`, `-`, `_` and `:`
+bad-nmtoken-slash.xml: invalid
+  /root/nmtoken, line 3, column 3: `a/b` isn't a name token, which is letters, digits, `.`, `-`, `_` and `:`
+bad-nmtoken-space.xml: invalid
+  /root/nmtoken, line 3, column 3: `a b` isn't a name token, which is letters, digits, `.`, `-`, `_` and `:`
+bad-nmtokens-comma.xml: invalid
+  /root/nmtokens, line 3, column 3: `a,` isn't a name token, which is letters, digits, `.`, `-`, `_` and `:`
+bad-qname-braces.xml: invalid
+  /root/qname, line 3, column 3: `{urn:p}local` isn't a qualified name, as `prefix:name` with a prefix that's declared
+bad-qname-digit-first.xml: invalid
+  /root/qname, line 3, column 3: `1abc` isn't a qualified name, as `prefix:name` with a prefix that's declared
+bad-qname-empty.xml: invalid
+  /root/qname, line 3, column 3: this is empty, and has to be a qualified name, as `prefix:name` with a prefix that's declared
+bad-qname-inner-space.xml: invalid
+  /root/qname, line 3, column 3: `p: local` isn't a qualified name, as `prefix:name` with a prefix that's declared
+bad-qname-local-digit-first.xml: invalid
+  /root/qname, line 3, column 3: `p:1abc` isn't a qualified name, as `prefix:name` with a prefix that's declared
+bad-qname-no-local.xml: invalid
+  /root/qname, line 3, column 3: `p:` isn't a qualified name, as `prefix:name` with a prefix that's declared
+bad-qname-no-prefix.xml: invalid
+  /root/qname, line 3, column 3: `:local` isn't a qualified name, as `prefix:name` with a prefix that's declared
+bad-qname-two-colons.xml: invalid
+  /root/qname, line 3, column 3: `p:a:b` isn't a qualified name, as `prefix:name` with a prefix that's declared
+bad-qname-undeclared-prefix.xml: invalid
+  /root/qname, line 3, column 3: `u:local` isn't a qualified name, as `prefix:name` with a prefix that's declared
+bad-uri-percent.xml: invalid
+  /root/uri, line 3, column 3: `http://example.com/100%` isn't a URI, as `https://example.com/a%20b` or `a/b`
+== choice
+ok-first.xml: valid
+ok-second.xml: valid
+ok-third.xml: valid
+bad-none.xml: invalid
+  /pay, line 2, column 1: `<pay>` has no elements in it, and needs `card`, `invoice` or `cash`
+bad-same-twice.xml: invalid
+  /pay/card[2], line 2, column 23: `<card>` can't come here, as it's out of order or there too many times: nothing more can come in `<pay>`
+bad-two.xml: invalid
+  /pay/cash, line 2, column 23: `<cash>` can't come here, as it's out of order or there too many times: nothing more can come in `<pay>`
+bad-unknown.xml: invalid
+  /pay/cheque, line 2, column 6: `<cheque>` isn't something `<pay>` can hold here: what can come here is `card`, `invoice` or `cash`
+== complex-content-extension
+ok-base.xml: valid
+ok-empty-base-attribute-only.xml: valid
+ok-empty-base-extended.xml: valid
+ok-empty-base.xml: valid
+ok-one-step.xml: valid
+ok-two-steps.xml: valid
+bad-base-attribute-missing.xml: invalid
+  /manager, line 2, column 1: `<manager>` needs the attribute `id`
+bad-empty-base-extended-empty.xml: invalid
+  /comment, line 2, column 1: `<comment>` has no elements in it, and needs `text`
+bad-empty-base-with-child.xml: invalid
+  /marker/text, line 2, column 9: `<text>` is inside an element that has to be empty
+bad-extension-attribute-in-base.xml: invalid
+  /person/@grade, line 2, column 1: `<person>` has no attribute called `grade`: it can have `id`
+bad-extension-element-in-base.xml: invalid
+  /person/employer, line 2, column 37: `<employer>` isn't something `<person>` can hold here: what can come here is `born`
+bad-missing-base.xml: invalid
+  /employee/employer, line 2, column 19: `<employer>` can't come here, as it's out of order or there too many times: what can come here is `name`
+bad-missing-new.xml: invalid
+  /employee, line 2, column 1: `<employee>` ends too soon: it still needs `born` or `employer`
+bad-new-before-base.xml: invalid
+  /employee/employer, line 2, column 19: `<employer>` can't come here, as it's out of order or there too many times: what can come here is `name`
+bad-new-between-base.xml: invalid
+  /employee/born, line 2, column 70: `<born>` can't come here, as it's out of order or there too many times: what can come here is `salary`
+bad-third-step-missing.xml: invalid
+  /manager, line 2, column 1: `<manager>` ends too soon: it still needs `reports`
+== complex-content-restriction
+ok-base.xml: valid
+ok-restricted-least.xml: valid
+ok-restricted.xml: valid
+bad-attribute-now-required.xml: invalid
+  /single, line 2, column 1: `<single>` needs the attribute `priority`
+bad-attribute-prohibited.xml: invalid
+  /single/@carrier, line 2, column 1: `<single>` has no attribute called `carrier`: it can have `tracking` or `priority`
+bad-attribute-value.xml: invalid
+  /single/@priority, line 2, column 1: the attribute `priority`: `high` isn't a whole number, as `12`
+bad-removed-element.xml: invalid
+  /single/from, line 2, column 22: `<from>` isn't something `<single>` can hold here: what can come here is `to`
+bad-three-notes.xml: invalid
+  /single/note[3], line 2, column 79: `<note>` can't come here, as it's out of order or there too many times: nothing more can come in `<single>`
+bad-two-items.xml: invalid
+  /single/item[2], line 2, column 51: `<item>` can't come here, as it's out of order or there too many times: what can come here is `note`
+== counted-nesting
+ok-deep.xml: valid
+ok-led-three-full.xml: valid
+ok-led-two.xml: valid
+ok-led-uneven.xml: valid
+ok-plain-five.xml: valid
+ok-plain-four.xml: valid
+ok-plain-six.xml: valid
+ok-separated-three-two.xml: valid
+ok-separated-two-three.xml: valid
+ok-separated-two-two.xml: valid
+bad-deep-inner-once.xml: invalid
+  /deep/c, line 2, column 15: `<c>` can't come here, as it's out of order or there too many times: what can come here is `a`
+bad-deep-inner-three.xml: invalid
+  /deep/a[5], line 2, column 43: `<a>` can't come here, as it's out of order or there too many times: what can come here is `c`
+bad-deep-outer-once.xml: invalid
+  /deep, line 2, column 1: `<deep>` ends too soon: it still needs `a`
+bad-led-b-first.xml: invalid
+  /led/b, line 2, column 6: `<b>` can't come here, as it's out of order or there too many times: what can come here is `a`
+bad-led-four.xml: invalid
+  /led/a[4], line 2, column 18: `<a>` can't come here, as it's out of order or there too many times: what can come here is `b` or `c`
+bad-led-one.xml: invalid
+  /led/c, line 2, column 14: `<c>` can't come here, as it's out of order or there too many times: what can come here is `b` or `a`
+bad-led-three-b.xml: invalid
+  /led/b[3], line 2, column 18: `<b>` can't come here, as it's out of order or there too many times: what can come here is `a`
+bad-plain-seven.xml: invalid
+  /plain/a[7], line 2, column 32: `<a>` can't come here, as it's out of order or there too many times: nothing more can come in `<plain>`
+bad-plain-three.xml: invalid
+  /plain, line 2, column 1: `<plain>` ends too soon: it still needs `a`
+bad-plain-two.xml: invalid
+  /plain, line 2, column 1: `<plain>` ends too soon: it still needs `a`
+bad-separated-four-a.xml: invalid
+  /separated/a[4], line 2, column 24: `<a>` can't come here, as it's out of order or there too many times: what can come here is `b`
+bad-separated-one-a.xml: invalid
+  /separated/b, line 2, column 16: `<b>` can't come here, as it's out of order or there too many times: what can come here is `a`
+bad-separated-one-group.xml: invalid
+  /separated, line 2, column 1: `<separated>` ends too soon: it still needs `a`
+bad-separated-three-groups.xml: invalid
+  /separated/a[5], line 2, column 36: `<a>` can't come here, as it's out of order or there too many times: nothing more can come in `<separated>`
+== counts
+ok-cube.xml: valid
+ok-flat-one.xml: valid
+ok-flat.xml: valid
+ok-log-hundred-entries.xml: valid
+ok-log.xml: valid
+bad-cube-no-y.xml: invalid
+  /cube, line 2, column 1: `<cube>` ends too soon: it still needs `y`
+bad-cube-w-first.xml: invalid
+  /cube/w, line 2, column 15: `<w>` can't come here, as it's out of order or there too many times: what can come here is `z`, `y` or `x`
+bad-flat-empty.xml: invalid
+  /flat, line 2, column 1: `<flat>` has no elements in it, and needs `entry`
+bad-flat-unknown.xml: invalid
+  /flat/batch, line 2, column 23: `<batch>` isn't something `<flat>` can hold here: what can come here is `entry`
+bad-log-empty.xml: invalid
+  /log, line 2, column 1: `<log>` has no elements in it, and needs `batch`
+bad-log-no-batch.xml: invalid
+  /log/entry, line 3, column 3: `<entry>` can't come here, as it's out of order or there too many times: what can come here is `batch`
+bad-log-one-entry.xml: invalid
+  /log, line 2, column 1: `<log>` ends too soon: it still needs `entry`
+== default-fixed
+ok-all.xml: valid
+ok-fixed-element-boolean-value.xml: valid
+ok-fixed-element-collapsed.xml: valid
+ok-fixed-element-decimal-value.xml: valid
+bad-default-attribute-invalid.xml: invalid
+  /settings/size/@lang, line 3, column 3: the attribute `lang`: `norsk bokmal` isn't a language code, as `en` or `nb-NO`
+bad-default-does-not-excuse.xml: invalid
+  /settings/retries, line 3, column 3: `many` isn't a whole number, as `12`
+bad-fixed-attribute-decimal.xml: invalid
+  /settings/size/@scale, line 3, column 3: the attribute `scale` is `2`, and the schema fixes it as `1.0`
+bad-fixed-attribute-empty.xml: invalid
+  /settings/size/@unit, line 3, column 3: the attribute `unit` is ``, and the schema fixes it as `cm`
+bad-fixed-attribute-instant.xml: invalid
+  /settings/size/@when, line 3, column 3: the attribute `when` is `2026-01-01T13:00:00Z`, and the schema fixes it as `2026-01-01T12:00:00Z`
+bad-fixed-attribute.xml: invalid
+  /settings/size/@unit, line 3, column 3: the attribute `unit` is `mm`, and the schema fixes it as `cm`
+bad-fixed-boolean-zero.xml: invalid
+  /settings/enabled, line 3, column 3: this is `0`, and the schema fixes it as `true`
+bad-fixed-boolean.xml: invalid
+  /settings/enabled, line 3, column 3: this is `false`, and the schema fixes it as `true`
+bad-fixed-decimal-lexical.xml: invalid
+  /settings/version, line 3, column 3: `1.0.0` isn't a decimal number, as `12.50`
+bad-fixed-decimal.xml: invalid
+  /settings/version, line 3, column 3: this is `1.1`, and the schema fixes it as `1.0`
+bad-fixed-element-case.xml: invalid
+  /settings/country, line 3, column 3: this is `no`, and the schema fixes it as `NO`
+bad-fixed-element.xml: invalid
+  /settings/country, line 3, column 3: this is `SE`, and the schema fixes it as `NO`
+bad-fixed-mixed-child.xml: invalid
+  /settings/label, line 3, column 3: `<label>` holds elements, and the schema fixes it as `none`
+bad-fixed-mixed.xml: invalid
+  /settings/label, line 3, column 3: `<label>` holds `some`, and the schema fixes it as `none`
+bad-fixed-string-space.xml: invalid
+  /settings/country, line 3, column 3: this is `NO `, and the schema fixes it as `NO`
+bad-whitespace-is-not-empty.xml: invalid
+  /settings/retries, line 3, column 3: this is empty, and has to be a whole number, as `12`
+== element-form-override
+ok-mixed-forms.xml: valid
+bad-default-namespace.xml: invalid
+  /order/note, line 4, column 3: `<note>` is in the namespace `urn:example:forms`, and the `note` that `<order>` can hold is in no namespace
+bad-qualified-note.xml: invalid
+  /f:order/f:note, line 4, column 3: `<f:note>` is in the namespace `urn:example:forms`, and the `note` that `<f:order>` can hold is in no namespace
+== element-form-qualified
+ok-default-namespace.xml: valid
+ok-prefixed.xml: valid
+bad-local-as-root.xml: invalid
+  /item, line 2, column 1: the root, `<item>`, isn't an element the schema has at its top, which are `order`
+bad-unqualified-child.xml: invalid
+  /f:order/item, line 3, column 3: `<item>` is in no namespace, and the `item` that `<f:order>` can hold is in the namespace `urn:example:forms`
+bad-unqualified-root.xml: invalid
+  /order, line 2, column 1: the root, `<order>`, is in no namespace, and the schema's `order` is in the namespace `urn:example:forms`
+== element-form-unqualified
+ok-prefixed-root.xml: valid
+ok-undeclared-default.xml: valid
+bad-default-namespace.xml: invalid
+  /order/item, line 3, column 3: `<item>` is in the namespace `urn:example:forms`, and the `item` that `<order>` can hold is in no namespace
+bad-qualified-child.xml: invalid
+  /f:order/f:item, line 3, column 3: `<f:item>` is in the namespace `urn:example:forms`, and the `item` that `<f:order>` can hold is in no namespace
+bad-unqualified-total.xml: invalid
+  /f:order/total, line 4, column 3: `<total>` is in no namespace, and the `total` that `<f:order>` can hold is in the namespace `urn:example:forms`
+== element-only
+ok-comments-and-instructions.xml: valid
+ok-tight.xml: valid
+ok-whitespace-as-references.xml: valid
+ok-whitespace-in-cdata.xml: valid
+ok-whitespace.xml: valid
+bad-no-break-space.xml: invalid
+  /list, line 2, column 1: there's text here, ` `, and `<list>` holds only elements
+bad-reference-to-text.xml: invalid
+  /list, line 2, column 1: there's text here, `x`, and `<list>` holds only elements
+bad-text-in-cdata.xml: invalid
+  /list, line 2, column 1: there's text here, `and`, and `<list>` holds only elements
+bad-text.xml: invalid
+  /list, line 2, column 1: there's text here, `and`, and `<list>` holds only elements
+bad-trailing-text.xml: invalid
+  /list, line 2, column 1: there's text here, `.`, and `<list>` holds only elements
+== empty-content
+ok-comment-and-instruction.xml: valid
+ok-self-closed.xml: valid
+ok-start-and-end-tag.xml: valid
+bad-child.xml: invalid
+  /doc/br/br, line 2, column 10: `<br>` is inside an element that has to be empty
+bad-line-break.xml: invalid
+  /doc/br, line 2, column 6: `<br>` has to be empty, and it holds spaces or line breaks
+bad-text.xml: invalid
+  /doc/br, line 2, column 6: `<br>` has to be empty, and it holds `line`
+bad-whitespace.xml: invalid
+  /doc/br, line 2, column 6: `<br>` has to be empty, and it holds spaces or line breaks
+== facets-bounds
+ok-all.xml: valid
+ok-time-zoned-ahead.xml: valid
+ok-time-zoned-behind.xml: valid
+bad-big-integer-above.xml: invalid
+  /root/big-integer, line 3, column 3: `100000000000000000000000000001` has to be at most `100000000000000000000000000000`
+bad-big-integer-below.xml: invalid
+  /root/big-integer, line 3, column 3: `-100000000000000000000000000001` has to be at least `-100000000000000000000000000000`
+bad-date-after.xml: invalid
+  /root/date, line 3, column 3: `2027-01-01` has to be at most `2026-12-31`
+bad-date-before.xml: invalid
+  /root/date, line 3, column 3: `2025-12-31` has to be at least `2026-01-01`
+bad-date-open-at-lower.xml: invalid
+  /root/date-open, line 3, column 3: `2026-01-01` has to be more than `2026-01-01`
+bad-date-open-at-upper.xml: invalid
+  /root/date-open, line 3, column 3: `2026-12-31` has to be less than `2026-12-31`
+bad-date-time-after-fraction.xml: invalid
+  /root/date-time, line 3, column 3: `2026-12-31T23:59:59.001Z` has to be at most `2026-12-31T23:59:59Z`
+bad-date-time-after-in-zone.xml: invalid
+  /root/date-time, line 3, column 3: `2026-12-31T23:00:00-01:00` has to be at most `2026-12-31T23:59:59Z`
+bad-date-time-after.xml: invalid
+  /root/date-time, line 3, column 3: `2027-01-01T00:00:00Z` has to be at most `2026-12-31T23:59:59Z`
+bad-date-time-before-in-zone.xml: invalid
+  /root/date-time, line 3, column 3: `2026-01-01T00:59:59+01:00` has to be at least `2026-01-01T00:00:00Z`
+bad-date-time-before.xml: invalid
+  /root/date-time, line 3, column 3: `2025-12-31T23:59:59Z` has to be at least `2026-01-01T00:00:00Z`
+bad-date-time-local-at-lower.xml: invalid
+  /root/date-time-local, line 3, column 3: `2026-03-14T09:00:00` has to be more than `2026-03-14T09:00:00`
+bad-date-time-local-at-upper.xml: invalid
+  /root/date-time-local, line 3, column 3: `2026-03-14T17:00:00.000` has to be less than `2026-03-14T17:00:00`
+bad-date-zoned-ahead.xml: invalid
+  /root/date-zoned, line 3, column 3: `2026-01-01+05:00` has to be at least `2026-01-01Z`
+bad-date-zoned-behind.xml: invalid
+  /root/date-zoned, line 3, column 3: `2026-12-31-05:00` has to be at most `2026-12-31Z`
+bad-day-after.xml: invalid
+  /root/day, line 3, column 3: `---26` has to be at most `---25`
+bad-day-before.xml: invalid
+  /root/day, line 3, column 3: `---04` has to be at least `---05`
+bad-decimal-above.xml: invalid
+  /root/decimal, line 3, column 3: `2.6` has to be at most `2.5`
+bad-decimal-below.xml: invalid
+  /root/decimal, line 3, column 3: `1.4` has to be at least `1.5`
+bad-decimal-just-above.xml: invalid
+  /root/decimal, line 3, column 3: `2.50000000000000000001` has to be at most `2.5`
+bad-decimal-just-below.xml: invalid
+  /root/decimal, line 3, column 3: `1.49999999999999999999` has to be at least `1.5`
+bad-decimal-open-at-lower.xml: invalid
+  /root/decimal-open, line 3, column 3: `0.0` has to be more than `0`
+bad-decimal-open-at-upper.xml: invalid
+  /root/decimal-open, line 3, column 3: `1.000` has to be less than `1`
+bad-decimal-open-negative-zero.xml: invalid
+  /root/decimal-open, line 3, column 3: `-0` has to be more than `0`
+bad-double-above.xml: invalid
+  /root/double, line 3, column 3: `1.0000000000000002e300` has to be at most `1e300`
+bad-double-below.xml: invalid
+  /root/double, line 3, column 3: `-1e301` has to be at least `-1e300`
+bad-double-infinity.xml: invalid
+  /root/double, line 3, column 3: `INF` has to be at most `1e300`
+bad-double-open-at-lower.xml: invalid
+  /root/double-open, line 3, column 3: `0` has to be more than `0`
+bad-double-open-at-upper.xml: invalid
+  /root/double-open, line 3, column 3: `1.0` has to be less than `1`
+bad-double-open-underflow.xml: invalid
+  /root/double-open, line 3, column 3: `1e-400` has to be more than `0`
+bad-duration-days-above-days.xml: invalid
+  /root/duration-days, line 3, column 3: `P31D` has to be at most `P30D`
+bad-duration-days-above.xml: invalid
+  /root/duration-days, line 3, column 3: `P30DT1S` has to be at most `P30D`
+bad-duration-days-below.xml: invalid
+  /root/duration-days, line 3, column 3: `PT23H59M59S` has to be at least `P1D`
+bad-duration-days-negative.xml: invalid
+  /root/duration-days, line 3, column 3: `-P2D` has to be at least `P1D`
+bad-duration-months-above-by-a-day.xml: invalid
+  /root/duration-months, line 3, column 3: `P2Y1D` has to be at most `P2Y`
+bad-duration-months-above.xml: invalid
+  /root/duration-months, line 3, column 3: `P25M` has to be at most `P2Y`
+bad-duration-months-below.xml: invalid
+  /root/duration-months, line 3, column 3: `P11M` has to be at least `P1Y`
+bad-float-above.xml: invalid
+  /root/float, line 3, column 3: `1.1e10` has to be at most `1e10`
+bad-float-any-nan.xml: invalid
+  /root/float-any, line 3, column 3: `NaN` has to be at least `-INF`, and the two can't be compared
+bad-float-below.xml: invalid
+  /root/float, line 3, column 3: `1.4` has to be at least `1.5`
+bad-float-finite-infinity.xml: invalid
+  /root/float-finite, line 3, column 3: `INF` has to be less than `INF`
+bad-float-finite-negative-infinity.xml: invalid
+  /root/float-finite, line 3, column 3: `-INF` has to be more than `-INF`
+bad-float-finite-overflow.xml: invalid
+  /root/float-finite, line 3, column 3: `1e39` has to be less than `INF`
+bad-float-infinity.xml: invalid
+  /root/float, line 3, column 3: `INF` has to be at most `1e10`
+bad-float-nan.xml: invalid
+  /root/float, line 3, column 3: `NaN` has to be at least `1.5`, and the two can't be compared
+bad-float-negative-infinity.xml: invalid
+  /root/float, line 3, column 3: `-INF` has to be at least `1.5`
+bad-integer-above.xml: invalid
+  /root/integer, line 3, column 3: `6` has to be at most `5`
+bad-integer-below.xml: invalid
+  /root/integer, line 3, column 3: `-6` has to be at least `-5`
+bad-integer-open-at-lower.xml: invalid
+  /root/integer-open, line 3, column 3: `-5` has to be more than `-5`
+bad-integer-open-at-upper.xml: invalid
+  /root/integer-open, line 3, column 3: `5` has to be less than `5`
+bad-month-after.xml: invalid
+  /root/month, line 3, column 3: `--10` has to be at most `--09`
+bad-month-before.xml: invalid
+  /root/month, line 3, column 3: `--02` has to be at least `--03`
+bad-month-day-after.xml: invalid
+  /root/month-day, line 3, column 3: `--04-01` has to be at most `--03-31`
+bad-month-day-before.xml: invalid
+  /root/month-day, line 3, column 3: `--02-28` has to be at least `--03-01`
+bad-percent-above.xml: invalid
+  /root/percent, line 3, column 3: `101` has to be at most `100`
+bad-percent-not-a-byte.xml: invalid
+  /root/percent, line 3, column 3: `256` has to be at most `255`
+bad-time-after.xml: invalid
+  /root/time, line 3, column 3: `17:00:00.001` has to be at most `17:00:00`
+bad-time-before.xml: invalid
+  /root/time, line 3, column 3: `08:59:59.999` has to be at least `09:00:00`
+bad-time-zoned-after-in-zone.xml: invalid
+  /root/time-zoned, line 3, column 3: `16:30:00-01:00` has to be at most `17:00:00Z`
+bad-time-zoned-before-in-zone.xml: invalid
+  /root/time-zoned, line 3, column 3: `09:30:00+01:00` has to be at least `09:00:00Z`
+bad-year-after.xml: invalid
+  /root/year, line 3, column 3: `2031` has to be at most `2030`
+bad-year-before.xml: invalid
+  /root/year, line 3, column 3: `1999` has to be at least `2000`
+bad-year-month-after.xml: invalid
+  /root/year-month, line 3, column 3: `2026-07` has to be at most `2026-06`
+bad-year-month-before.xml: invalid
+  /root/year-month, line 3, column 3: `2025-12` has to be at least `2026-01`
+bad-year-negative.xml: invalid
+  /root/year, line 3, column 3: `-2026` has to be at least `2000`
+== facets-digits
+ok-all.xml: valid
+bad-cents-small.xml: invalid
+  /root/cents, line 3, column 3: `0.001` has 3 decimals, and can have at most 2
+bad-cents-three.xml: invalid
+  /root/cents, line 3, column 3: `1.505` has 3 decimals, and can have at most 2
+bad-five-fraction.xml: invalid
+  /root/five, line 3, column 3: `1.23456` has 6 digits, and can have at most 5
+bad-five-integer.xml: invalid
+  /root/five, line 3, column 3: `123456` has 6 digits, and can have at most 5
+bad-five-mixed.xml: invalid
+  /root/five, line 3, column 3: `1234.56` has 6 digits, and can have at most 5
+bad-money-too-fine.xml: invalid
+  /root/money, line 3, column 3: `1.234` has 3 decimals, and can have at most 2
+bad-money-too-many.xml: invalid
+  /root/money, line 3, column 3: `99999.99` has 7 digits, and can have at most 6
+bad-short-digits-three.xml: invalid
+  /root/short-digits, line 3, column 3: `100` has 3 digits, and can have at most 2
+bad-three-digit-four.xml: invalid
+  /root/three-digit, line 3, column 3: `1000` has 4 digits, and can have at most 3
+bad-three-digit-negative-four.xml: invalid
+  /root/three-digit, line 3, column 3: `-1000` has 4 digits, and can have at most 3
+bad-whole-half.xml: invalid
+  /root/whole, line 3, column 3: `5.5` has 1 decimals, and can have at most 0
+== facets-enumeration
+ok-all.xml: valid
+ok-name-schema-prefix.xml: valid
+bad-bytes-other.xml: invalid
+  /root/bytes, line 3, column 3: `0AFE` isn't one of the values allowed, which are `0AFF` or `cafe`
+bad-bytes-shorter.xml: invalid
+  /root/bytes, line 3, column 3: `0A` isn't one of the values allowed, which are `0AFF` or `cafe`
+bad-color-case.xml: invalid
+  /root/color, line 3, column 3: `Red` isn't one of the values allowed, which are `red`, `green` or `blue`
+bad-color-empty.xml: invalid
+  /root/color, line 3, column 3: `` isn't one of the values allowed, which are `red`, `green` or `blue`
+bad-color-other.xml: invalid
+  /root/color, line 3, column 3: `purple` isn't one of the values allowed, which are `red`, `green` or `blue`
+bad-color-space.xml: invalid
+  /root/color, line 3, column 3: ` red` isn't one of the values allowed, which are `red`, `green` or `blue`
+bad-color-two.xml: invalid
+  /root/color, line 3, column 3: `red green` isn't one of the values allowed, which are `red`, `green` or `blue`
+bad-count-decimal.xml: invalid
+  /root/count, line 3, column 3: `10.0` isn't a whole number, as `12`
+bad-count-other.xml: invalid
+  /root/count, line 3, column 3: `15` isn't one of the values allowed, which are `10` or `20`
+bad-day-other.xml: invalid
+  /root/day, line 3, column 3: `2026-03-15` isn't one of the values allowed, which are `2026-03-14` or `2026-12-24Z`
+bad-day-zoned.xml: invalid
+  /root/day, line 3, column 3: `2026-03-14Z` isn't one of the values allowed, which are `2026-03-14` or `2026-12-24Z`
+bad-instant-local-reading.xml: invalid
+  /root/instant, line 3, column 3: `2026-01-01T12:00:00+01:00` isn't one of the values allowed, which are `2026-01-01T12:00:00Z`
+bad-instant-no-time-zone.xml: invalid
+  /root/instant, line 3, column 3: `2026-01-01T12:00:00` isn't one of the values allowed, which are `2026-01-01T12:00:00Z`
+bad-instant-one-second.xml: invalid
+  /root/instant, line 3, column 3: `2026-01-01T12:00:01Z` isn't one of the values allowed, which are `2026-01-01T12:00:00Z`
+bad-name-no-namespace.xml: invalid
+  /root/name, line 3, column 3: `one` isn't one of the values allowed, which are `p:one` or `two`
+bad-name-other-local.xml: invalid
+  /root/name, line 3, column 3: `x:two` isn't one of the values allowed, which are `p:one` or `two`
+bad-name-other-namespace.xml: invalid
+  /root/name, line 3, column 3: `x:one` isn't one of the values allowed, which are `p:one` or `two`
+bad-phrase-joined.xml: invalid
+  /root/phrase, line 3, column 3: `readytoship` isn't one of the values allowed, which are `ready to ship` or `on hold`
+bad-rate-lexical.xml: invalid
+  /root/rate, line 3, column 3: `1,0` isn't a decimal number, as `12.50`
+bad-rate-near.xml: invalid
+  /root/rate, line 3, column 3: `1.01` isn't one of the values allowed, which are `1.0`, `2.50` or `-3`
+bad-rate-sign.xml: invalid
+  /root/rate, line 3, column 3: `3` isn't one of the values allowed, which are `1.0`, `2.50` or `-3`
+bad-ratio-nan.xml: invalid
+  /root/ratio, line 3, column 3: `NaN` isn't one of the values allowed, which are `1.5`, `100` or `INF`
+bad-ratio-near.xml: invalid
+  /root/ratio, line 3, column 3: `1.4999` isn't one of the values allowed, which are `1.5`, `100` or `INF`
+bad-ratio-negative-infinity.xml: invalid
+  /root/ratio, line 3, column 3: `-INF` isn't one of the values allowed, which are `1.5`, `100` or `INF`
+bad-span-negative.xml: invalid
+  /root/span, line 3, column 3: `-P1D` isn't one of the values allowed, which are `P1D` or `PT90M`
+bad-span-other.xml: invalid
+  /root/span, line 3, column 3: `PT25H` isn't one of the values allowed, which are `P1D` or `PT90M`
+bad-where-case.xml: invalid
+  /root/where, line 3, column 3: `HTTP://example.com/a` isn't one of the values allowed, which are `http://example.com/a` or `urn:example:b`
+bad-where-slash.xml: invalid
+  /root/where, line 3, column 3: `http://example.com/a/` isn't one of the values allowed, which are `http://example.com/a` or `urn:example:b`
+bad-wide-float-rounding.xml: invalid
+  /root/wide, line 3, column 3: `0.10000000149011612` isn't one of the values allowed, which are `0.1` or `1e300`
+== facets-length
+ok-all.xml: valid
+ok-at-most-utf8.xml: valid
+ok-code-astral.xml: valid
+ok-code-combining.xml: valid
+ok-code-non-ascii.xml: valid
+ok-code-utf8.xml: valid
+bad-at-least-empty.xml: invalid
+  /root/at-least, line 3, column 3: this is empty, and has to have at least 3 characters
+bad-at-least-short.xml: invalid
+  /root/at-least, line 3, column 3: `ab` is 2 characters long, and has to be at least 3
+bad-at-least-utf8.xml: invalid
+  /root/at-least, line 3, column 3: `æø` is 2 characters long, and has to be at least 3
+bad-at-most-long.xml: invalid
+  /root/at-most, line 3, column 3: `abcd` is 4 characters long, and can be at most 3
+bad-at-most-spaces.xml: invalid
+  /root/at-most, line 3, column 3: `a   ` is 4 characters long, and can be at most 3
+bad-base64-four-bytes.xml: invalid
+  /root/base64, line 3, column 3: `QUJDRA==` is 4 bytes long, and has to be 3
+bad-base64-range-empty.xml: invalid
+  /root/base64-range, line 3, column 3: this is empty, and has to have at least 1 byte
+bad-base64-range-five-bytes.xml: invalid
+  /root/base64-range, line 3, column 3: `QUJDREU=` is 5 bytes long, and can be at most 4
+bad-base64-two-bytes.xml: invalid
+  /root/base64, line 3, column 3: `QUI=` is 2 bytes long, and has to be 3
+bad-between-long.xml: invalid
+  /root/between, line 3, column 3: `abcde` is 5 characters long, and can be at most 4
+bad-between-short.xml: invalid
+  /root/between, line 3, column 3: `a` is 1 character long, and has to be at least 2
+bad-code-entity.xml: invalid
+  /root/code, line 3, column 3: `a&` is 2 characters long, and has to be 3
+bad-code-long.xml: invalid
+  /root/code, line 3, column 3: `abcd` is 4 characters long, and has to be 3
+bad-code-short.xml: invalid
+  /root/code, line 3, column 3: `ab` is 2 characters long, and has to be 3
+bad-hex-four-bytes.xml: invalid
+  /root/hex, line 3, column 3: `0AFF0102` is 4 bytes long, and has to be 2
+bad-hex-one-byte.xml: invalid
+  /root/hex, line 3, column 3: `0A` is 1 byte long, and has to be 2
+bad-hex-range-empty.xml: invalid
+  /root/hex-range, line 3, column 3: this is empty, and has to have at least 1 byte
+bad-hex-range-long.xml: invalid
+  /root/hex-range, line 3, column 3: `0AFF01` is 3 bytes long, and can be at most 2
+bad-hex-three-bytes.xml: invalid
+  /root/hex, line 3, column 3: `0AFF01` is 3 bytes long, and has to be 2
+bad-label-long.xml: invalid
+  /root/label, line 3, column 3: `abcd` is 4 characters long, and can be at most 3
+bad-label-short.xml: invalid
+  /root/label, line 3, column 3: `a` is 1 character long, and has to be at least 2
+bad-pair-one.xml: invalid
+  /root/pair, line 3, column 3: `12` is 1 item long, and has to be 2
+bad-pair-three.xml: invalid
+  /root/pair, line 3, column 3: `1 2 3` is 3 items long, and has to be 2
+bad-trimmed-long.xml: invalid
+  /root/trimmed, line 3, column 3: `abc def` is 7 characters long, and can be at most 5
+bad-where-long.xml: invalid
+  /root/where, line 3, column 3: `http://example.com/ab` is 21 characters long, and can be at most 20
+== facets-list
+ok-all.xml: valid
+ok-fixed-lists-equal-values.xml: valid
+bad-anonymous-item-early.xml: invalid
+  /root/anonymous-item, line 3, column 3: `2025-12-31` has to be at least `2026-01-01`
+bad-anonymous-item-not-a-date.xml: invalid
+  /root/anonymous-item, line 3, column 3: `soon` isn't a date, as `2026-11-20`
+bad-counts-item.xml: invalid
+  /root/counts, line 3, column 3: `nil` fits none of the types this can be
+bad-counts-negative.xml: invalid
+  /root/counts, line 3, column 3: `-1` fits none of the types this can be
+bad-fixed-lists-longer.xml: invalid
+  /root/fixed-lists, line 3, column 3: `1 2 3` isn't one of the values allowed, which are `1 2` or `3 4 5`
+bad-fixed-lists-prefix.xml: invalid
+  /root/fixed-lists, line 3, column 3: `3 4` isn't one of the values allowed, which are `1 2` or `3 4 5`
+bad-fixed-lists-reversed.xml: invalid
+  /root/fixed-lists, line 3, column 3: `2 1` isn't one of the values allowed, which are `1 2` or `3 4 5`
+bad-list-pattern-sign.xml: invalid
+  /root/list-pattern, line 3, column 3: `1 -2` doesn't fit the pattern `\d+( \d+)*`
+bad-scores-comma.xml: invalid
+  /root/scores, line 3, column 3: `1,2,3` isn't a whole number, as `12`
+bad-scores-item-decimal.xml: invalid
+  /root/scores, line 3, column 3: `2.5` isn't a whole number, as `12`
+bad-scores-item-high.xml: invalid
+  /root/scores, line 3, column 3: `101` has to be at most `100`
+bad-scores-item-word.xml: invalid
+  /root/scores, line 3, column 3: `x` isn't a whole number, as `12`
+bad-sizes-case.xml: invalid
+  /root/sizes, line 3, column 3: `s` isn't one of the values allowed, which are `S`, `M` or `L`
+bad-sizes-item.xml: invalid
+  /root/sizes, line 3, column 3: `XL` isn't one of the values allowed, which are `S`, `M` or `L`
+bad-some-blank.xml: invalid
+  /root/some, line 3, column 3: this is empty, and has to have at least 1 item
+bad-some-none.xml: invalid
+  /root/some, line 3, column 3: this is empty, and has to have at least 1 item
+bad-some-three.xml: invalid
+  /root/some, line 3, column 3: `1 2 3` is 3 items long, and can be at most 2
+bad-tokens-comma.xml: invalid
+  /root/tokens, line 3, column 3: `a,b` isn't a name token, which is letters, digits, `.`, `-`, `_` and `:`
+bad-tokens-empty.xml: invalid
+  /root/tokens, line 3, column 3: this is empty, and has to have at least 1 item
+bad-triple-four.xml: invalid
+  /root/triple, line 3, column 3: `1 2 3 4` is 4 items long, and has to be 3
+bad-triple-one-long.xml: invalid
+  /root/triple, line 3, column 3: `100` is 1 item long, and has to be 3
+bad-triple-two.xml: invalid
+  /root/triple, line 3, column 3: `1 2` is 2 items long, and has to be 3
+== facets-pattern
+ok-all.xml: valid
+ok-digits-arabic-indic.xml: valid
+ok-dot-astral.xml: valid
+ok-letters-cjk.xml: valid
+ok-letters-non-ascii.xml: valid
+ok-word-symbols-and-accents.xml: valid
+bad-animal-other.xml: invalid
+  /root/animal, line 3, column 3: `fish` doesn't fit the pattern `cat|dog|bird`
+bad-at-least-few.xml: invalid
+  /root/at-least, line 3, column 3: `c` doesn't fit the pattern `c{2,}`
+bad-backtrack-ends-ab.xml: invalid
+  /root/backtrack, line 3, column 3: `abab` doesn't fit the pattern `(a|b)*abb`
+bad-basic-latin-accent.xml: invalid
+  /root/basic-latin, line 3, column 3: `café` doesn't fit the pattern `\p{IsBasicLatin}+`
+bad-both-steps-base-fails.xml: invalid
+  /root/both-steps, line 3, column 3: `123` doesn't fit the pattern `[a-z]+`
+bad-both-steps-derived-fails.xml: invalid
+  /root/both-steps, line 3, column 3: `ab` doesn't fit the pattern `.{3}`
+bad-branches-both.xml: invalid
+  /root/branches, line 3, column 3: `abcd` doesn't fit the pattern `ab|cd`
+bad-branches-empty.xml: invalid
+  /root/branches, line 3, column 3: `` doesn't fit the pattern `ab|cd`
+bad-branches-first-then-more.xml: invalid
+  /root/branches, line 3, column 3: `abx` doesn't fit the pattern `ab|cd`
+bad-branches-mixed.xml: invalid
+  /root/branches, line 3, column 3: `ad` doesn't fit the pattern `ab|cd`
+bad-branches-more-then-second.xml: invalid
+  /root/branches, line 3, column 3: `xcd` doesn't fit the pattern `ab|cd`
+bad-capitalized-capital-inside.xml: invalid
+  /root/capitalized, line 3, column 3: `AbC` doesn't fit the pattern `\p{Lu}\p{Ll}*`
+bad-capitalized-lower-first.xml: invalid
+  /root/capitalized, line 3, column 3: `abc` doesn't fit the pattern `\p{Lu}\p{Ll}*`
+bad-class-escapes-underscore.xml: invalid
+  /root/class-escapes, line 3, column 3: `1_2` doesn't fit the pattern `[\d\-.]+`
+bad-class-hyphen-between.xml: invalid
+  /root/class-hyphen, line 3, column 3: `b` doesn't fit the pattern `[a\-z]+`
+bad-class-outside.xml: invalid
+  /root/class, line 3, column 3: `abd` doesn't fit the pattern `[a-cx-z]+`
+bad-collapsed-first-one-word.xml: invalid
+  /root/collapsed-first, line 3, column 3: `hello` doesn't fit the pattern `[a-z]+ [a-z]+`
+bad-control-escapes-spaces.xml: invalid
+  /root/control-escapes, line 3, column 3: `a b c d` doesn't fit the pattern `a\nb\tc\rd`
+bad-counted-group-four-groups.xml: invalid
+  /root/counted-group, line 3, column 3: `12-34-56-78-90` doesn't fit the pattern `([0-9]{2}-){2,3}[0-9]{2}`
+bad-counted-group-one-group.xml: invalid
+  /root/counted-group, line 3, column 3: `12-34` doesn't fit the pattern `([0-9]{2}-){2,3}[0-9]{2}`
+bad-digits-letter.xml: invalid
+  /root/digits, line 3, column 3: `12a` doesn't fit the pattern `\d+`
+bad-digits-sign.xml: invalid
+  /root/digits, line 3, column 3: `-1` doesn't fit the pattern `\d+`
+bad-dot-carriage-return.xml: invalid
+  /root/dot, line 3, column 3: `ac` doesn't fit the pattern `a.c`
+bad-dot-line-feed.xml: invalid
+  /root/dot, line 3, column 3: `a
+c` doesn't fit the pattern `a.c`
+bad-dot-two.xml: invalid
+  /root/dot, line 3, column 3: `abbc` doesn't fit the pattern `a.c`
+bad-either-mixed.xml: invalid
+  /root/either, line 3, column 3: `a1` fits none of the patterns `[0-9]+` or `[a-z]+`
+bad-empty-branch-other.xml: invalid
+  /root/empty-branch, line 3, column 3: `no` doesn't fit the pattern `yes|`
+bad-escaped-anchors-plain.xml: invalid
+  /root/escaped-anchors, line 3, column 3: `a` doesn't fit the pattern `\^a\$`
+bad-escapes-any-character.xml: invalid
+  /root/escapes, line 3, column 3: `axb-c\d` doesn't fit the pattern `a\.b\-c\\d`
+bad-escapes-no-backslash.xml: invalid
+  /root/escapes, line 3, column 3: `a.b-cd` doesn't fit the pattern `a\.b\-c\\d`
+bad-exact-few.xml: invalid
+  /root/exact, line 3, column 3: `bb` doesn't fit the pattern `b{3}`
+bad-exact-many.xml: invalid
+  /root/exact, line 3, column 3: `bbbb` doesn't fit the pattern `b{3}`
+bad-flag-false.xml: invalid
+  /root/flag, line 3, column 3: `false` doesn't fit the pattern `true|1`
+bad-flag-zero.xml: invalid
+  /root/flag, line 3, column 3: `0` doesn't fit the pattern `true|1`
+bad-groups-half.xml: invalid
+  /root/groups, line 3, column 3: `aba` doesn't fit the pattern `(ab)+c?`
+bad-groups-none.xml: invalid
+  /root/groups, line 3, column 3: `c` doesn't fit the pattern `(ab)+c?`
+bad-letters-digit.xml: invalid
+  /root/letters, line 3, column 3: `ab1` doesn't fit the pattern `\p{L}+`
+bad-lexical-integer-short.xml: invalid
+  /root/lexical-integer, line 3, column 3: `7` doesn't fit the pattern `[0-9]{3}`
+bad-lexical-integer-sign.xml: invalid
+  /root/lexical-integer, line 3, column 3: `+12` doesn't fit the pattern `[0-9]{3}`
+bad-literal-anchors-plain.xml: invalid
+  /root/literal-anchors, line 3, column 3: `abc` doesn't fit the pattern `^abc$`
+bad-marks-no-z.xml: invalid
+  /root/marks, line 3, column 3: `xy` doesn't fit the pattern `x?y*z+`
+bad-marks-order.xml: invalid
+  /root/marks, line 3, column 3: `zy` doesn't fit the pattern `x?y*z+`
+bad-marks-two-x.xml: invalid
+  /root/marks, line 3, column 3: `xxz` doesn't fit the pattern `x?y*z+`
+bad-metacharacters-missing.xml: invalid
+  /root/metacharacters, line 3, column 3: `()[]{}*+?` doesn't fit the pattern `\(\)\[\]\{\}\*\+\?\|`
+bad-name-start-digit-first.xml: invalid
+  /root/name-start, line 3, column 3: `1a` doesn't fit the pattern `\i\c*`
+bad-name-start-hyphen-first.xml: invalid
+  /root/name-start, line 3, column 3: `-a` doesn't fit the pattern `\i\c*`
+bad-name-start-space.xml: invalid
+  /root/name-start, line 3, column 3: `a b` doesn't fit the pattern `\i\c*`
+bad-negated-digit.xml: invalid
+  /root/negated, line 3, column 3: `a1` doesn't fit the pattern `[^0-9]+`
+bad-nested-stars-no-b.xml: invalid
+  /root/nested-stars, line 3, column 3: `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa` doesn't fit the pattern `(a*)*b`
+bad-non-digits-digit.xml: invalid
+  /root/non-digits, line 3, column 3: `a1c` doesn't fit the pattern `\D+`
+bad-non-spaces-newline.xml: invalid
+  /root/non-spaces, line 3, column 3: `a
+b` doesn't fit the pattern `\S+`
+bad-non-spaces-space.xml: invalid
+  /root/non-spaces, line 3, column 3: `a b` doesn't fit the pattern `\S+`
+bad-non-word-letter.xml: invalid
+  /root/non-word, line 3, column 3: `-a-` doesn't fit the pattern `\W+`
+bad-not-basic-latin-ascii.xml: invalid
+  /root/not-basic-latin, line 3, column 3: `éa` doesn't fit the pattern `\P{IsBasicLatin}+`
+bad-not-collapsed-padded.xml: invalid
+  /root/not-collapsed, line 3, column 3: ` hello world ` doesn't fit the pattern `[a-z]+ [a-z]+`
+bad-not-collapsed-two-spaces.xml: invalid
+  /root/not-collapsed, line 3, column 3: `hello  world` doesn't fit the pattern `[a-z]+ [a-z]+`
+bad-not-letters-letter.xml: invalid
+  /root/not-letters, line 3, column 3: `1a` doesn't fit the pattern `\P{L}+`
+bad-not-name-hyphen.xml: invalid
+  /root/not-name, line 3, column 3: `-` doesn't fit the pattern `\C+`
+bad-not-name-letter.xml: invalid
+  /root/not-name, line 3, column 3: `!a` doesn't fit the pattern `\C+`
+bad-not-name-start-letter.xml: invalid
+  /root/not-name-start, line 3, column 3: `1a` doesn't fit the pattern `\I+`
+bad-not-name-start-underscore.xml: invalid
+  /root/not-name-start, line 3, column 3: `_` doesn't fit the pattern `\I+`
+bad-nothing-something.xml: invalid
+  /root/nothing, line 3, column 3: `a` doesn't fit the pattern ``
+bad-punctuation-symbol.xml: invalid
+  /root/punctuation, line 3, column 3: `.+` doesn't fit the pattern `\p{P}+`
+bad-range-few.xml: invalid
+  /root/range, line 3, column 3: `a` doesn't fit the pattern `a{2,4}`
+bad-range-many.xml: invalid
+  /root/range, line 3, column 3: `aaaaa` doesn't fit the pattern `a{2,4}`
+bad-spaces-no-break-space.xml: invalid
+  /root/spaces, line 3, column 3: `a b` doesn't fit the pattern `a\s+b`
+bad-spaces-none.xml: invalid
+  /root/spaces, line 3, column 3: `ab` doesn't fit the pattern `a\s+b`
+bad-subtraction-capital.xml: invalid
+  /root/subtraction, line 3, column 3: `B` doesn't fit the pattern `[a-z-[aeiou]]+`
+bad-subtraction-vowel.xml: invalid
+  /root/subtraction, line 3, column 3: `bad` doesn't fit the pattern `[a-z-[aeiou]]+`
+bad-three-steps-long.xml: invalid
+  /root/three-steps, line 3, column 3: `bcde` doesn't fit the pattern `.{3}`
+bad-three-steps-vowel.xml: invalid
+  /root/three-steps, line 3, column 3: `abc` doesn't fit the pattern `[^aeiou].*`
+bad-whole-case.xml: invalid
+  /root/whole, line 3, column 3: `ABC` doesn't fit the pattern `abc`
+bad-whole-prefix.xml: invalid
+  /root/whole, line 3, column 3: `xabc` doesn't fit the pattern `abc`
+bad-whole-short.xml: invalid
+  /root/whole, line 3, column 3: `ab` doesn't fit the pattern `abc`
+bad-whole-suffix.xml: invalid
+  /root/whole, line 3, column 3: `abcx` doesn't fit the pattern `abc`
+bad-whole-twice.xml: invalid
+  /root/whole, line 3, column 3: `abcabc` doesn't fit the pattern `abc`
+bad-word-hyphen.xml: invalid
+  /root/word, line 3, column 3: `a-b` doesn't fit the pattern `\w+`
+bad-word-space.xml: invalid
+  /root/word, line 3, column 3: `a b` doesn't fit the pattern `\w+`
+bad-word-underscore.xml: invalid
+  /root/word, line 3, column 3: `a_b` doesn't fit the pattern `\w+`
+bad-year-letter.xml: invalid
+  /root/year, line 3, column 3: `20a6` doesn't fit the pattern `\p{Nd}{4}`
+bad-year-three.xml: invalid
+  /root/year, line 3, column 3: `202` doesn't fit the pattern `\p{Nd}{4}`
+bad-zero-times-once.xml: invalid
+  /root/zero-times, line 3, column 3: `abd` doesn't fit the pattern `ab{0}c{0,0}d`
+== facets-union
+ok-all.xml: valid
+ok-picked-equal-value.xml: valid
+bad-anonymous-padded-word.xml: invalid
+  /root/anonymous, line 3, column 3: `unknown` fits none of the types this can be
+bad-anonymous-year-month.xml: invalid
+  /root/anonymous, line 3, column 3: `2026-03` fits none of the types this can be
+bad-max-occurs-case.xml: invalid
+  /root/max-occurs, line 3, column 3: `Unbounded` fits none of the types this can be
+bad-max-occurs-decimal.xml: invalid
+  /root/max-occurs, line 3, column 3: `5.5` fits none of the types this can be
+bad-max-occurs-empty.xml: invalid
+  /root/max-occurs, line 3, column 3: `` fits none of the types this can be
+bad-max-occurs-negative.xml: invalid
+  /root/max-occurs, line 3, column 3: `-1` fits none of the types this can be
+bad-max-occurs-word.xml: invalid
+  /root/max-occurs, line 3, column 3: `many` fits none of the types this can be
+bad-members-in-list-item.xml: invalid
+  /root/members-in-list, line 3, column 3: `50` fits none of the types this can be
+bad-nested-negative.xml: invalid
+  /root/nested, line 3, column 3: `-5` fits none of the types this can be
+bad-nested-word.xml: invalid
+  /root/nested, line 3, column 3: `maybe` fits none of the types this can be
+bad-picked-other-number.xml: invalid
+  /root/picked, line 3, column 3: `2` isn't one of the values allowed, which are `1` or `unbounded`
+bad-ranges-above.xml: invalid
+  /root/ranges, line 3, column 3: `200` fits none of the types this can be
+bad-ranges-between.xml: invalid
+  /root/ranges, line 3, column 3: `50` fits none of the types this can be
+bad-shaped-not-a-member.xml: invalid
+  /root/shaped, line 3, column 3: `x` fits none of the types this can be
+bad-shaped-two-digits.xml: invalid
+  /root/shaped, line 3, column 3: `10` doesn't fit the pattern `[0-9]|unbounded`
+== facets-whitespace
+ok-all.xml: valid
+bad-collapsed-joined.xml: invalid
+  /root/collapsed, line 3, column 3: `ab` isn't one of the values allowed, which are `a b`
+bad-collapsed-no-break-space.xml: invalid
+  /root/collapsed, line 3, column 3: `a b` isn't one of the values allowed, which are `a b`
+bad-kept-one-space.xml: invalid
+  /root/kept, line 3, column 3: `a b` isn't one of the values allowed, which are `a  b`
+bad-kept-tab.xml: invalid
+  /root/kept, line 3, column 3: `a 	b` isn't one of the values allowed, which are `a  b`
+bad-normalized-length-four.xml: invalid
+  /root/normalized-length, line 3, column 3: `a b ` is 4 characters long, and has to be 5
+bad-normalized-one.xml: invalid
+  /root/normalized, line 3, column 3: `a b` isn't one of the values allowed, which are `a  b`
+bad-normalized-padded.xml: invalid
+  /root/normalized, line 3, column 3: `a  b ` isn't one of the values allowed, which are `a  b`
+bad-normalized-pattern-digit.xml: invalid
+  /root/normalized-pattern, line 3, column 3: `a 1` doesn't fit the pattern `[a-z ]*`
+bad-number-inside.xml: invalid
+  /root/number, line 3, column 3: `1 0` isn't a whole number, as `12`
+bad-replaced-carriage-return.xml: invalid
+  /root/replaced, line 3, column 3: `a   b` isn't one of the values allowed, which are `a  b`
+bad-replaced-one.xml: invalid
+  /root/replaced, line 3, column 3: `a b` isn't one of the values allowed, which are `a  b`
+bad-replaced-padded.xml: invalid
+  /root/replaced, line 3, column 3: ` a  b` isn't one of the values allowed, which are `a  b`
+bad-string-length-padded.xml: invalid
+  /root/string-length, line 3, column 3: `  abc  ` is 7 characters long, and has to be 3
+bad-string-pattern-tab.xml: invalid
+  /root/string-pattern, line 3, column 3: `a	b` doesn't fit the pattern `[a-z ]*`
+bad-token-length-blank.xml: invalid
+  /root/token-length, line 3, column 3: `` is 0 character long, and has to be 3
+bad-token-length-two-words.xml: invalid
+  /root/token-length, line 3, column 3: `ab cd` is 5 characters long, and has to be 3
+bad-token-pattern-blank.xml: invalid
+  /root/token-pattern, line 3, column 3: `` doesn't fit the pattern `\S+( \S+)*`
+== final
+ok-allowed-derivations.xml: valid
+bad-narrowed-value.xml: invalid
+  /root/n, line 4, column 3: `10` has to be at most `9`
+bad-restricted-content.xml: invalid
+  /root/member/a, line 3, column 11: `<a>` is inside an element that has to be empty
+== group-ref
+ok-location.xml: valid
+ok-no-address.xml: valid
+ok-two-addresses.xml: valid
+bad-contact-before-address.xml: invalid
+  /person/street, line 2, column 45: `<street>` can't come here, as it's out of order or there too many times: what can come here is `email` or `phone`
+bad-half-address.xml: invalid
+  /person/phone, line 7, column 3: `<phone>` can't come here, as it's out of order or there too many times: what can come here is `city`
+bad-location-empty.xml: invalid
+  /location, line 2, column 1: `<location>` has no elements in it, and needs `street`
+bad-location-twice.xml: invalid
+  /location/street[2], line 2, column 55: `<street>` can't come here, as it's out of order or there too many times: nothing more can come in `<location>`
+bad-no-contact.xml: invalid
+  /person, line 2, column 1: `<person>` ends too soon: it still needs `street`, `email` or `phone`
+bad-three-addresses.xml: invalid
+  /person/street[3], line 8, column 3: `<street>` can't come here, as it's out of order or there too many times: what can come here is `email` or `phone`
+== id-idref
+ok-forward-and-back.xml: valid
+ok-no-references.xml: valid
+ok-self.xml: valid
+bad-case.xml: invalid
+  /doc/section/@see, line 3, column 3: `Details` refers to an ID, and no element in the document has that ID
+bad-colon.xml: invalid
+  /doc/section[3]/@id, line 8, column 3: the attribute `id`: `app:endix` isn't a name with no `:`, which starts with a letter and has no spaces
+bad-dangling-attribute.xml: invalid
+  /doc/section/@see, line 3, column 3: `detail` refers to an ID, and no element in the document has that ID
+bad-dangling-element.xml: invalid
+  /doc/section/ref, line 4, column 5: `missing` refers to an ID, and no element in the document has that ID
+bad-dangling-in-list.xml: invalid
+  /doc/section[2]/@all, line 7, column 3: `apendix` refers to an ID, and no element in the document has that ID
+bad-duplicate-attribute.xml: invalid
+  /doc/section[2]/@id, line 7, column 3: the ID `intro` is used earlier in the document, and an ID is for one element
+bad-duplicate-element-and-attribute.xml: invalid
+  /doc/section[3]/anchor, line 9, column 5: the ID `intro` is used earlier in the document, and an ID is for one element
+bad-duplicate-element.xml: invalid
+  /doc/section[3]/anchor[2], line 10, column 5: the ID `a1` is used earlier in the document, and an ID is for one element
+bad-empty-list.xml: invalid
+  /doc/section[2]/@all, line 7, column 3: the attribute `all`: this is empty, and has to have at least 1 item
+bad-empty-reference.xml: invalid
+  /doc/section/@see, line 3, column 3: the attribute `see`: this is empty, and has to be a name with no `:`, which starts with a letter and has no spaces
+bad-not-a-name.xml: invalid
+  /doc/section/@id, line 3, column 3: the attribute `id`: `1intro` isn't a name with no `:`, which starts with a letter and has no spaces
+== identity-key
+ok-all.xml: valid
+bad-equal-values.xml: invalid
+  /company/department[2], line 4, column 3: `7` is here a second time, and the key `department-code` allows each value once
+bad-one.xml: invalid
+  /company/department[2], line 4, column 3: this needs a value for every field of the key `department-code`, and field 1 has none
+== identity-keyref
+ok-all.xml: valid
+bad-one.xml: invalid
+  /company/employee[2], line 6, column 3: `marketing` isn't a value of `department-id`, which `employee-department` has it refer to
+== identity-ledger
+ok-ledger.xml: valid
+bad-dangling.xml: invalid
+  /ledger/entry/line[2], line 9, column 5: `3000` with `EUR` isn't a value of `account`, which `lineAccount` has it refer to
+bad-duplicate-key.xml: invalid
+  /ledger/accounts/account[2], line 5, column 5: `1920` with `NOK` is here a second time, and the key `account` allows each value once
+bad-entry-id-twice.xml: invalid
+  /ledger/entry[2], line 9, column 3: `7` is here a second time, and `entryId` allows each value once
+bad-unique-in-entry.xml: invalid
+  /ledger/entry/line[2], line 8, column 5: `a` is here a second time, and `tagOncePerEntry` allows each value once
+== identity-unique
+ok-all.xml: valid
+bad-one.xml: invalid
+  /catalog/item[3], line 5, column 3: `A-1` is here a second time, and `item-sku` allows each value once
+== import-circular
+ok-nested.xml: valid
+ok-other-root.xml: valid
+bad-inner-file.xml: invalid
+  /a:folder/b:file/a:folder/b:file/@size, line 5, column 7: the attribute `size`: `big` isn't a whole number, as `12`
+bad-inner-folder.xml: invalid
+  /a:folder/b:file/a:folder, line 4, column 5: `<a:folder>` needs the attribute `name`
+== import-diamond
+ok-imported-root.xml: valid
+ok-report.xml: valid
+bad-imported-type.xml: invalid
+  /a:report/a:pages, line 5, column 3: `0` has to be at least `1`
+bad-type-two-imports-away.xml: invalid
+  /a:report/b:section/c:stamp, line 3, column 36: `today` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-wrong-namespace.xml: invalid
+  /a:report/b:section/a:title, line 3, column 14: `<a:title>` is in the namespace `urn:example:a`, and the `title` that `<b:section>` can hold is in the namespace `urn:example:b`
+== import-xml-built-in
+ok-lang.xml: valid
+bad-lang.xml: invalid
+  /text/@xml:lang, line 2, column 1: the attribute `xml:lang`: `two words` fits none of the types this can be
+bad-space.xml: invalid
+  /text/@xml:space, line 2, column 1: the attribute `xml:space`: `keep` isn't one of the values allowed, which are `default` or `preserve`
+== import-xml
+ok-languages.xml: valid
+bad-id.xml: invalid
+  /text/@xml:id, line 2, column 1: the attribute `xml:id`: `1st` isn't a name with no `:`, which starts with a letter and has no spaces
+bad-language.xml: invalid
+  /text/p[2]/@xml:lang, line 4, column 3: the attribute `xml:lang`: `norsk bokmal` fits none of the types this can be
+bad-not-referenced.xml: invalid
+  /text/p/@xml:base, line 3, column 3: `<p>` has no attribute called `xml:base`: it can have `lang` or `space`
+bad-required.xml: invalid
+  /text, line 2, column 1: `<text>` needs the attribute `lang` in the namespace `http://www.w3.org/XML/1998/namespace`
+bad-space.xml: invalid
+  /text/p/@xml:space, line 3, column 3: the attribute `xml:space`: `keep` isn't one of the values allowed, which are `default` or `preserve`
+bad-unprefixed.xml: invalid
+  /text/@lang, line 2, column 1: the attribute `lang` is in no namespace, and the one `<text>` has is in the namespace `http://www.w3.org/XML/1998/namespace`
+  /text, line 2, column 1: `<text>` needs the attribute `lang` in the namespace `http://www.w3.org/XML/1998/namespace`
+== include-chameleon
+ok-included-element-as-root.xml: valid
+ok-payment.xml: valid
+bad-no-namespace-local.xml: invalid
+  /m:payment/m:amount/value, line 3, column 28: `<value>` is in no namespace, and the `value` that `<m:amount>` can hold is in the namespace `urn:example:main`
+bad-no-namespace-root.xml: invalid
+  /amount, line 2, column 1: the root, `<amount>`, is in no namespace, and the schema's `amount` is in the namespace `urn:example:main`
+bad-type-from-include.xml: invalid
+  /m:payment/m:amount/@currency, line 3, column 3: the attribute `currency`: `euro` doesn't fit the pattern `[A-Z]{3}`
+== include
+ok-included-element-as-root.xml: valid
+ok-order.xml: valid
+bad-included-attribute-type.xml: invalid
+  /order/line/@sku, line 3, column 3: the attribute `sku`: `ab-123` doesn't fit the pattern `[A-Z]{2}-[0-9]{3}`
+bad-included-element-content.xml: invalid
+  /order/line, line 3, column 3: `<line>` has no elements in it, and needs `price`
+bad-included-type.xml: invalid
+  /order/total, line 4, column 3: `10.001` has 3 decimals, and can have at most 2
+== invoice
+ok-default-prefixes.xml: valid
+ok-extension.xml: valid
+ok-full.xml: valid
+ok-minimal.xml: valid
+bad-attribute-on-aggregate.xml: invalid
+  /Invoice/cac:AccountingSupplierParty/cac:Party/@id, line 8, column 5: `<cac:Party>` has no attribute called `id`, and can have none
+bad-child-in-simple.xml: invalid
+  /Invoice/cac:InvoiceLine/cac:Item/cbc:Name/cbc:Note, line 28, column 29: `<cbc:Note>` is inside an element that holds only text
+bad-date-format.xml: invalid
+  /Invoice/cbc:IssueDate, line 6, column 3: `14.03.2026` isn't a date, as `2026-11-20`
+bad-date.xml: invalid
+  /Invoice/cbc:IssueDate, line 6, column 3: `2026-02-30` isn't a date, as `2026-11-20`
+bad-decimal-comma.xml: invalid
+  /Invoice/cac:InvoiceLine/cbc:LineExtensionAmount, line 26, column 5: `100,00` isn't a decimal number, as `12.50`
+bad-decimal-grouped.xml: invalid
+  /Invoice/cac:LegalMonetaryTotal/cbc:PayableAmount, line 22, column 5: `1 125.00` isn't a decimal number, as `12.50`
+bad-empty-amount.xml: invalid
+  /Invoice/cac:LegalMonetaryTotal/cbc:PayableAmount, line 22, column 5: this is empty, and has to be a decimal number, as `12.50`
+bad-empty-date.xml: invalid
+  /Invoice/cbc:IssueDate, line 6, column 3: this is empty, and has to be a date, as `2026-11-20`
+bad-extension-after-id.xml: invalid
+  /Invoice/ext:UBLExtensions, line 6, column 3: `<ext:UBLExtensions>` can't come here, as it's out of order or there too many times: what can come here is `IssueDate`
+bad-extension-declared-invalid.xml: invalid
+  /Invoice/ext:UBLExtensions/ext:UBLExtension[2]/ext:ExtensionContent/cbc:IssueDate, line 20, column 9: `soon` isn't a date, as `2026-11-20`
+bad-extension-empty.xml: invalid
+  /Invoice/ext:UBLExtensions/ext:UBLExtension/ext:ExtensionContent, line 10, column 7: `<ext:ExtensionContent>` has no elements in it, and needs an element from another namespace
+bad-extension-own-namespace.xml: invalid
+  /Invoice/ext:UBLExtensions/ext:UBLExtension[2]/ext:ExtensionContent/ext:ExtensionReason, line 20, column 9: `<ext:ExtensionReason>` isn't something `<ext:ExtensionContent>` can hold here: what can come here is an element from another namespace
+bad-indicator.xml: invalid
+  /Invoice/cac:AllowanceCharge[2]/cbc:ChargeIndicator, line 132, column 5: `yes` isn't `true`, `false`, `1` or `0`
+bad-language.xml: invalid
+  /Invoice/cbc:Note[2]/@languageID, line 13, column 3: the attribute `languageID`: `norsk bokmal` isn't a language code, as `en` or `nb-NO`
+bad-misplaced-element.xml: invalid
+  /Invoice/cac:InvoiceLine/cbc:DueDate, line 27, column 5: `<cbc:DueDate>` isn't something `<cac:InvoiceLine>` can hold here: what can come here is `AccountingCost`, `InvoicePeriod`, `OrderLineReference`, `AllowanceCharge`, `TaxTotal` or `Item`
+bad-missing-customer.xml: invalid
+  /Invoice/cac:LegalMonetaryTotal, line 14, column 3: `<cac:LegalMonetaryTotal>` can't come here, as it's out of order or there too many times: what can come here is `AccountingCustomerParty`
+bad-missing-id.xml: invalid
+  /Invoice/cbc:IssueDate, line 5, column 3: `<cbc:IssueDate>` can't come here, as it's out of order or there too many times: what can come here is `UBLExtensions`, `UBLVersionID`, `CustomizationID`, `ProfileID` or `ID`
+bad-misspelled.xml: invalid
+  /Invoice/cac:AccountingSuplierParty, line 7, column 3: `<cac:AccountingSuplierParty>` isn't something `<Invoice>` can hold here: what can come here is `DueDate`, `InvoiceTypeCode`, `Note`, `DocumentCurrencyCode`, `BuyerReference`, `InvoicePeriod`, `OrderReference` or `AccountingSupplierParty`
+bad-no-currency.xml: invalid
+  /Invoice/cac:LegalMonetaryTotal/cbc:PayableAmount, line 22, column 5: `<cbc:PayableAmount>` needs the attribute `currencyID`
+bad-no-lines.xml: invalid
+  /Invoice, line 2, column 1: `<Invoice>` ends too soon: it still needs `InvoiceLine`
+bad-qualified-attribute.xml: invalid
+  /Invoice/cac:LegalMonetaryTotal/cbc:PayableAmount/@cbc:currencyID, line 22, column 5: the attribute `cbc:currencyID` is in the namespace `urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2`, and the one `<cbc:PayableAmount>` has is in no namespace
+  /Invoice/cac:LegalMonetaryTotal/cbc:PayableAmount, line 22, column 5: `<cbc:PayableAmount>` needs the attribute `currencyID`
+bad-quantity.xml: invalid
+  /Invoice/cac:InvoiceLine[3]/cbc:InvoicedQuantity, line 232, column 5: `2e1` isn't a decimal number, as `12.50`
+bad-repeated.xml: invalid
+  /Invoice/cbc:IssueDate[2], line 7, column 3: `<cbc:IssueDate>` can't come here, as it's out of order or there too many times: what can come here is `DueDate`, `InvoiceTypeCode`, `Note`, `DocumentCurrencyCode`, `BuyerReference`, `InvoicePeriod`, `OrderReference` or `AccountingSupplierParty`
+bad-root-namespace.xml: invalid
+  /Invoice, line 2, column 1: the root, `<Invoice>`, is in the namespace `urn:oasis:names:specification:ubl:schema:xsd:CreditNote-2`, and the schema's `Invoice` is in the namespace `urn:oasis:names:specification:ubl:schema:xsd:Invoice-2`
+bad-second-line-no-id.xml: invalid
+  /Invoice/cac:InvoiceLine[2]/cbc:InvoicedQuantity, line 209, column 5: `<cbc:InvoicedQuantity>` can't come here, as it's out of order or there too many times: what can come here is `ID`
+bad-subtotal-no-category.xml: invalid
+  /Invoice/cac:TaxTotal/cac:TaxSubtotal[2], line 156, column 5: `<cac:TaxSubtotal>` ends too soon: it still needs `TaxCategory`
+bad-tax-scheme-missing.xml: invalid
+  /Invoice/cac:AllowanceCharge/cac:TaxCategory, line 123, column 5: `<cac:TaxCategory>` ends too soon: it still needs `TaxExemptionReasonCode`, `TaxExemptionReason` or `TaxScheme`
+bad-text-in-element-only.xml: invalid
+  /Invoice/cac:InvoiceLine/cac:Item, line 27, column 5: there's text here, `one hour of`, and `<cac:Item>` holds only elements
+bad-two-totals.xml: invalid
+  /Invoice/cac:LegalMonetaryTotal[2], line 24, column 3: `<cac:LegalMonetaryTotal>` can't come here, as it's out of order or there too many times: what can come here is `InvoiceLine`
+bad-unknown-attribute.xml: invalid
+  /Invoice/cbc:ID/@scheme, line 5, column 3: `<cbc:ID>` has no attribute called `scheme`: it can have `schemeID`, `schemeName`, `schemeAgencyID`, `schemeVersionID` or `schemeURI`
+bad-unknown-element.xml: invalid
+  /Invoice/cac:InvoiceLine/cbc:Discount, line 27, column 5: `<cbc:Discount>` isn't something `<cac:InvoiceLine>` can hold here: what can come here is `AccountingCost`, `InvoicePeriod`, `OrderLineReference`, `AllowanceCharge`, `TaxTotal` or `Item`
+bad-unprefixed-child.xml: invalid
+  /Invoice/ID, line 5, column 3: `<ID>` is in the namespace `urn:oasis:names:specification:ubl:schema:xsd:Invoice-2`, and the `ID` that `<Invoice>` can hold is in the namespace `urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2`
+bad-wrong-case.xml: invalid
+  /Invoice/cbc:Id, line 5, column 3: `<cbc:Id>` isn't something `<Invoice>` can hold here: what can come here is `UBLExtensions`, `UBLVersionID`, `CustomizationID`, `ProfileID` or `ID`
+bad-wrong-namespace.xml: invalid
+  /Invoice/cac:IssueDate, line 6, column 3: `<cac:IssueDate>` is in the namespace `urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2`, and the `IssueDate` that `<Invoice>` can hold is in the namespace `urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2`
+bad-wrong-order.xml: invalid
+  /Invoice/cbc:IssueDate, line 5, column 3: `<cbc:IssueDate>` can't come here, as it's out of order or there too many times: what can come here is `UBLExtensions`, `UBLVersionID`, `CustomizationID`, `ProfileID` or `ID`
+== mixed-complex-content
+ok-base.xml: valid
+ok-extended.xml: valid
+ok-restricted.xml: valid
+bad-extended-order.xml: invalid
+  /note/b, line 2, column 46: `<b>` can't come here, as it's out of order or there too many times: nothing more can come in `<note>`
+bad-restricted-empty.xml: invalid
+  /strict, line 2, column 1: `<strict>` has no elements in it, and needs `b`
+bad-restricted-text.xml: invalid
+  /strict, line 2, column 1: there's text here, `some`, and `<strict>` holds only elements
+== mixed
+ok-children-only.xml: valid
+ok-empty.xml: valid
+ok-letter.xml: valid
+ok-text-and-children.xml: valid
+ok-text-only.xml: valid
+bad-letter-order.xml: invalid
+  /letter/closing, line 2, column 14: `<closing>` can't come here, as it's out of order or there too many times: what can come here is `salutation`
+bad-letter-text-only.xml: invalid
+  /letter, line 2, column 1: `<letter>` has no elements in it, and needs `salutation`
+bad-text-in-empty-child.xml: invalid
+  /p/br, line 2, column 12: `<br>` has to be empty, and it holds `break`
+bad-unknown-child.xml: invalid
+  /p/u, line 2, column 9: `<u>` isn't something `<p>` can hold here: what can come here is `b`, `i` or `br`
+== nested-groups
+ok-message-image.xml: valid
+ok-message-nothing.xml: valid
+ok-message-text.xml: valid
+ok-route-air.xml: valid
+ok-route-sea-port.xml: valid
+ok-route-sea.xml: valid
+bad-message-crossed.xml: invalid
+  /message/caption, line 2, column 42: `<caption>` can't come here, as it's out of order or there too many times: what can come here is `signature` or `footer`
+bad-message-image-no-caption.xml: invalid
+  /message/footer, line 2, column 51: `<footer>` can't come here, as it's out of order or there too many times: what can come here is `caption`
+bad-message-no-branch.xml: invalid
+  /message/footer, line 2, column 28: `<footer>` can't come here, as it's out of order or there too many times: what can come here is `text`, `image` or `nothing`
+bad-message-no-footer.xml: invalid
+  /message, line 2, column 1: `<message>` ends too soon: it still needs `signature` or `footer`
+bad-message-two-branches.xml: invalid
+  /message/nothing, line 2, column 42: `<nothing>` can't come here, as it's out of order or there too many times: what can come here is `signature` or `footer`
+bad-route-both-branches.xml: invalid
+  /route/ship, line 2, column 51: `<ship>` can't come here, as it's out of order or there too many times: nothing more can come in `<route>`
+bad-route-crossed.xml: invalid
+  /route/port, line 2, column 29: `<port>` can't come here, as it's out of order or there too many times: what can come here is `flight`
+bad-route-half-branch.xml: invalid
+  /route, line 2, column 1: `<route>` ends too soon: it still needs `flight`
+bad-route-second-half.xml: invalid
+  /route/port, line 2, column 8: `<port>` can't come here, as it's out of order or there too many times: what can come here is `airline` or `ship`
+== nillable
+ok-nil-complex.xml: valid
+ok-nil-false.xml: valid
+ok-nil-one.xml: valid
+ok-nil-simple.xml: valid
+ok-nil-with-attribute.xml: valid
+ok-nil-with-comment.xml: valid
+ok-nil-with-default.xml: valid
+ok-not-nil.xml: valid
+bad-empty-not-nil.xml: invalid
+  /task/due, line 4, column 3: this is empty, and has to be a date, as `2026-11-20`
+bad-nil-bad-attribute.xml: invalid
+  /task/size/@precision, line 4, column 3: `<size>` has no attribute called `precision`: it can have `unit`
+bad-nil-false-empty.xml: invalid
+  /task/due, line 4, column 3: this is empty, and has to be a date, as `2026-11-20`
+bad-nil-false-not-nillable.xml: invalid
+  /task/title/@xsi:nil, line 3, column 3: `<title>` has `xsi:nil`, and the schema doesn't let it be nil
+bad-nil-fixed.xml: invalid
+  /task/state/@xsi:nil, line 4, column 3: `<state>` is nil, and the schema fixes its value, so it can't be
+bad-nil-missing-attribute.xml: invalid
+  /task/size, line 4, column 3: `<size>` needs the attribute `unit`
+bad-nil-not-boolean.xml: invalid
+  /task/due/@xsi:nil, line 4, column 3: `xsi:nil` is `true` or `false`, and this is `yes`
+  /task/due, line 4, column 3: this is empty, and has to be a date, as `2026-11-20`
+bad-nil-not-nillable.xml: invalid
+  /task/title/@xsi:nil, line 3, column 3: `<title>` has `xsi:nil`, and the schema doesn't let it be nil
+bad-nil-with-child.xml: invalid
+  /task/owner/name, line 4, column 25: `<name>` is inside an element that's nil, which has to be empty
+bad-nil-with-content.xml: invalid
+  /task/due, line 4, column 3: `<due>` is nil, so it has to be empty, and it holds `2026-06-01`
+== no-target-namespace
+ok-plain.xml: valid
+ok-unused-namespace-declaration.xml: valid
+bad-namespaced-attribute.xml: invalid
+  /note/@n:sent, line 2, column 1: the attribute `n:sent` is in the namespace `urn:example:notes`, and the one `<note>` has is in no namespace
+bad-namespaced-child.xml: invalid
+  /note/n:body, line 4, column 3: `<n:body>` is in the namespace `urn:example:notes`, and the `body` that `<note>` can hold is in no namespace
+bad-namespaced.xml: invalid
+  /note, line 2, column 1: the root, `<note>`, is in the namespace `urn:example:notes`, and the schema's `note` is in no namespace
+== occurs
+ok-items-four.xml: valid
+ok-items-two.xml: valid
+ok-maybe-with.xml: valid
+ok-maybe-without.xml: valid
+ok-never.xml: valid
+ok-pairs-five.xml: valid
+ok-pairs-two.xml: valid
+ok-stream-empty.xml: valid
+ok-stream-mixed.xml: valid
+bad-items-five.xml: invalid
+  /items/item[5], line 2, column 36: `<item>` can't come here, as it's out of order or there too many times: what can come here is `end`
+bad-items-one.xml: invalid
+  /items/end, line 2, column 15: `<end>` can't come here, as it's out of order or there too many times: what can come here is `item`
+bad-maybe-half.xml: invalid
+  /maybe/last, line 2, column 20: `<last>` can't come here, as it's out of order or there too many times: what can come here is `y`
+bad-maybe-twice.xml: invalid
+  /maybe/x[2], line 2, column 24: `<x>` can't come here, as it's out of order or there too many times: what can come here is `last`
+bad-never-present.xml: invalid
+  /never/b, line 2, column 12: `<b>` isn't something `<never>` can hold here: what can come here is `c`
+bad-pairs-empty.xml: invalid
+  /pairs, line 2, column 1: `<pairs>` has no elements in it, and needs `key`
+bad-pairs-half.xml: invalid
+  /pairs, line 2, column 1: `<pairs>` ends too soon: it still needs `value`
+bad-pairs-one.xml: invalid
+  /pairs, line 2, column 1: `<pairs>` ends too soon: it still needs `key`
+bad-pairs-six.xml: invalid
+  /pairs/key[6], line 8, column 3: `<key>` can't come here, as it's out of order or there too many times: nothing more can come in `<pairs>`
+bad-pairs-two-keys.xml: invalid
+  /pairs/key[2], line 2, column 20: `<key>` can't come here, as it's out of order or there too many times: what can come here is `value`
+bad-stream-unknown.xml: invalid
+  /stream/c, line 2, column 17: `<c>` isn't something `<stream>` can hold here: what can come here is `b` or `a`
+== optional-then-required
+ok-around-both.xml: valid
+ok-around-required-only.xml: valid
+ok-rounds-one.xml: valid
+ok-rounds-three.xml: valid
+bad-around-no-b.xml: invalid
+  /around/a[2], line 2, column 17: `<a>` can't come here, as it's out of order or there too many times: what can come here is `b`
+bad-around-optional-only.xml: invalid
+  /around, line 2, column 1: `<around>` ends too soon: it still needs `a`
+bad-around-two-first.xml: invalid
+  /around/a[2], line 2, column 17: `<a>` can't come here, as it's out of order or there too many times: what can come here is `b`
+bad-around-two-last.xml: invalid
+  /around/a[2], line 2, column 21: `<a>` can't come here, as it's out of order or there too many times: nothing more can come in `<around>`
+bad-rounds-ends-with-b.xml: invalid
+  /rounds, line 2, column 1: `<rounds>` ends too soon: it still needs `a`
+bad-rounds-two-a.xml: invalid
+  /rounds/a[2], line 2, column 17: `<a>` can't come here, as it's out of order or there too many times: what can come here is `b`
+== payment
+ok-facet-edges.xml: valid
+ok-full.xml: valid
+ok-minimal.xml: valid
+ok-supplementary.xml: valid
+bad-address-lines.xml: invalid
+  /Document/CstmrCdtTrfInitn/GrpHdr/InitgPty/PstlAdr/AdrLine[8], line 24, column 11: `<AdrLine>` can't come here, as it's out of order or there too many times: nothing more can come in `<PstlAdr>`
+bad-amount-thousands.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf/Amt/InstdAmt, line 34, column 11: `1,250.00` isn't a decimal number, as `12.50`
+bad-bic-branch.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/DbtrAgt/FinInstnId/BIC, line 26, column 11: `EXMPNO22XX` doesn't fit the pattern `[A-Z]{6,6}[A-Z2-9][A-NP-Z0-9]([A-Z0-9]{3,3}){0,1}`
+bad-bic-letter-o.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/DbtrAgt/FinInstnId/BIC, line 26, column 11: `EXMPNO2O` doesn't fit the pattern `[A-Z]{6,6}[A-Z2-9][A-NP-Z0-9]([A-Z0-9]{3,3}){0,1}`
+bad-bic-pattern.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/DbtrAgt/FinInstnId/BIC, line 26, column 11: `EXMPNO2` doesn't fit the pattern `[A-Z]{6,6}[A-Z2-9][A-NP-Z0-9]([A-Z0-9]{3,3}){0,1}`
+bad-bic-space.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/DbtrAgt/FinInstnId/BIC, line 26, column 11: `EXMPNO22 ` doesn't fit the pattern `[A-Z]{6,6}[A-Z2-9][A-NP-Z0-9]([A-Z0-9]{3,3}){0,1}`
+bad-boolean-case.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/BtchBookg, line 42, column 7: `TRUE` isn't `true`, `false`, `1` or `0`
+bad-boolean.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/BtchBookg, line 42, column 7: `Y` isn't `true`, `false`, `1` or `0`
+bad-choice-amount-both.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf/Amt/EqvtAmt, line 35, column 11: `<EqvtAmt>` can't come here, as it's out of order or there too many times: nothing more can come in `<Amt>`
+bad-choice-both.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/DbtrAcct/Id/Othr, line 22, column 11: `<Othr>` can't come here, as it's out of order or there too many times: nothing more can come in `<Id>`
+bad-choice-neither.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/DbtrAcct/Id, line 20, column 9: `<Id>` has no elements in it, and needs `IBAN` or `Othr`
+bad-country.xml: invalid
+  /Document/CstmrCdtTrfInitn/GrpHdr/InitgPty/PstlAdr/Ctry, line 16, column 11: `NOR` doesn't fit the pattern `[A-Z]{2,2}`
+bad-currency-length.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf/Amt/InstdAmt/@Ccy, line 34, column 11: the attribute `Ccy`: `NOKK` doesn't fit the pattern `[A-Z]{3,3}`
+bad-currency-missing.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf/Amt/InstdAmt, line 34, column 11: `<InstdAmt>` needs the attribute `Ccy`
+bad-currency-pattern.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf/Amt/InstdAmt/@Ccy, line 34, column 11: the attribute `Ccy`: `nok` doesn't fit the pattern `[A-Z]{3,3}`
+bad-date-leap.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/Dbtr/Id/PrvtId/DtAndPlcOfBirth/BirthDt, line 57, column 15: `1981-02-29` isn't a date, as `2026-11-20`
+bad-date-time-space.xml: invalid
+  /Document/CstmrCdtTrfInitn/GrpHdr/CreDtTm, line 6, column 7: `2026-03-14 09:30:47` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date-time.xml: invalid
+  /Document/CstmrCdtTrfInitn/GrpHdr/CreDtTm, line 6, column 7: `2026-03-14` isn't a date and time, as `2026-11-20T09:30:00` or `2026-11-20T09:30:00Z`
+bad-date.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/ReqdExctnDt, line 15, column 7: `2026-3-16` isn't a date, as `2026-11-20`
+bad-element-order.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/PmtMtd, line 13, column 7: `<PmtMtd>` can't come here, as it's out of order or there too many times: what can come here is `PmtInfId`
+bad-enumeration-case.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/ChrgBr, line 75, column 7: `slev` isn't one of the values allowed, which are `DEBT`, `CRED`, `SHAR` or `SLEV`
+bad-enumeration.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/PmtMtd, line 14, column 7: `WIRE` isn't one of the values allowed, which are `CHK`, `TRF` or `TRA`
+bad-envelope-declared-invalid.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf/SplmtryData[2]/Envlp/Document/CstmrCdtTrfInitn/PmtInf/PmtMtd, line 56, column 19: `CASH` isn't one of the values allowed, which are `CHK`, `TRF` or `TRA`
+bad-envelope-empty.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf/SplmtryData/Envlp, line 38, column 11: `<Envlp>` has no elements in it, and needs any element
+bad-envelope-two.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf/SplmtryData/Envlp/tax:Withholding[2], line 42, column 13: `<tax:Withholding>` isn't something `<Envlp>` can hold here: nothing more can come in `<Envlp>`
+bad-external-code.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/PmtTpInf/SvcLvl/Cd, line 48, column 11: `SEPA1` is 5 characters long, and can be at most 4
+bad-fraction-digits.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf/Amt/InstdAmt, line 34, column 11: `1250.000001` has 6 decimals, and can have at most 5
+bad-iban-pattern.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/DbtrAcct/Id/IBAN, line 21, column 11: `no9386011117947` doesn't fit the pattern `[A-Z]{2,2}[0-9]{2,2}[a-zA-Z0-9]{1,30}`
+bad-iban-spaces.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/DbtrAcct/Id/IBAN, line 21, column 11: `NO93 8601 1117 947` doesn't fit the pattern `[A-Z]{2,2}[0-9]{2,2}[a-zA-Z0-9]{1,30}`
+bad-iban-too-long.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/DbtrAcct/Id/IBAN, line 21, column 11: `NO931234567890123456789012345678901` doesn't fit the pattern `[A-Z]{2,2}[0-9]{2,2}[a-zA-Z0-9]{1,30}`
+bad-max-length.xml: invalid
+  /Document/CstmrCdtTrfInitn/GrpHdr/MsgId, line 5, column 7: `MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM` is 36 characters long, and can be at most 35
+bad-min-inclusive.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf/Amt/InstdAmt, line 34, column 11: `-1250.00` has to be at least `0`
+bad-min-length.xml: invalid
+  /Document/CstmrCdtTrfInitn/GrpHdr/MsgId, line 5, column 7: this is empty, and has to have at least 1 character
+bad-missing-end-to-end.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf[2]/PmtId, line 102, column 9: `<PmtId>` ends too soon: it still needs `EndToEndId`
+bad-no-transactions.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf, line 12, column 5: `<PmtInf>` ends too soon: it still needs `ChrgBr` or `CdtTrfTxInf`
+bad-numeric-text-length.xml: invalid
+  /Document/CstmrCdtTrfInitn/GrpHdr/NbOfTxs, line 7, column 7: `1234567890123456` doesn't fit the pattern `[0-9]{1,15}`
+bad-numeric-text-sign.xml: invalid
+  /Document/CstmrCdtTrfInitn/GrpHdr/NbOfTxs, line 7, column 7: `+1` doesn't fit the pattern `[0-9]{1,15}`
+bad-numeric-text.xml: invalid
+  /Document/CstmrCdtTrfInitn/GrpHdr/NbOfTxs, line 7, column 7: `one` doesn't fit the pattern `[0-9]{1,15}`
+bad-phone-letters.xml: invalid
+  /Document/CstmrCdtTrfInitn/GrpHdr/InitgPty/CtctDtls/PhneNb, line 34, column 11: `+47-555-CALL` doesn't fit the pattern `\+[0-9]{1,3}-[0-9()+\-]{1,30}`
+bad-phone.xml: invalid
+  /Document/CstmrCdtTrfInitn/GrpHdr/InitgPty/CtctDtls/PhneNb, line 34, column 11: `+4755501000` doesn't fit the pattern `\+[0-9]{1,3}-[0-9()+\-]{1,30}`
+bad-rate-total-digits.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf[3]/XchgRateInf/XchgRate, line 137, column 11: `12.3456789012` has 12 digits, and can have at most 11
+bad-total-digits.xml: invalid
+  /Document/CstmrCdtTrfInitn/PmtInf/CdtTrfTxInf/Amt/InstdAmt, line 34, column 11: `1234567890123456789` has 19 digits, and can have at most 18
+bad-wrong-version.xml: invalid
+  /Document, line 2, column 1: the root, `<Document>`, is in the namespace `urn:iso:std:iso:20022:tech:xsd:pain.001.001.09`, and the schema's `Document` is in the namespace `urn:iso:std:iso:20022:tech:xsd:pain.001.001.03`
+== recursive
+ok-fifty-deep.xml: valid
+ok-leaf.xml: valid
+ok-through-group.xml: valid
+ok-tree.xml: valid
+bad-fifty-deep-unknown.xml: invalid
+  /node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/leaf, line 52, column 101: `<leaf>` isn't something `<node>` can hold here: what can come here is `value` or `node`
+bad-fifty-deep-value.xml: invalid
+  /node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/node/value, line 52, column 101: `deep` isn't a whole number, as `12`
+bad-inner-attribute.xml: invalid
+  /node/node/node, line 4, column 5: `<node>` needs the attribute `name`
+bad-through-group.xml: invalid
+  /trunk/branch/branch/branch/leaf, line 2, column 32: `<leaf>` isn't something `<branch>` can hold here: what can come here is `branch`
+bad-value-after-node.xml: invalid
+  /node/value, line 4, column 3: `<value>` can't come here, as it's out of order or there too many times: what can come here is `node`
+== redefine-chain
+ok-box.xml: valid
+bad-no-b.xml: invalid
+  /c:box/c, line 2, column 59: `<c>` can't come here, as it's out of order or there too many times: what can come here is `b`
+bad-no-c.xml: invalid
+  /c:box, line 2, column 1: `<c:box>` ends too soon: it still needs `c`
+bad-too-large.xml: invalid
+  /c:box/size, line 2, column 36: `60` has to be at most `50`
+bad-too-small.xml: invalid
+  /c:box/size, line 2, column 36: `5` has to be at least `10`
+== redefine-narrowing
+ok-narrow.xml: valid
+bad-email.xml: invalid
+  /n:customer/contact/email, line 2, column 79: `<email>` isn't something `<contact>` can hold here: what can come here is `phone`
+bad-level-negative.xml: invalid
+  /n:customer/@level, line 2, column 1: the attribute `level`: `-1` has to be at least `0`
+bad-no-country.xml: invalid
+  /n:customer, line 2, column 1: `<n:customer>` ends too soon: it still needs `country`
+bad-no-kind.xml: invalid
+  /n:customer/contact, line 2, column 42: `<contact>` needs the attribute `kind`
+bad-street.xml: invalid
+  /n:customer/street, line 2, column 89: `<street>` isn't something `<n:customer>` can hold here: what can come here is `city`
+bad-three-phones.xml: invalid
+  /n:customer/contact/phone[3], line 2, column 95: `<phone>` can't come here, as it's out of order or there too many times: nothing more can come in `<contact>`
+bad-urgent.xml: invalid
+  /n:customer/@urgent, line 2, column 1: `<n:customer>` has no attribute called `urgent`: it can have `level`
+== redefine
+ok-full.xml: valid
+ok-least.xml: valid
+bad-code-lowercase.xml: invalid
+  /party/code, line 2, column 60: `abc` doesn't fit the pattern `[A-Z]+`
+bad-code-too-long.xml: invalid
+  /party/code, line 2, column 60: `ABCDE` is 5 characters long, and can be at most 4
+bad-email-first.xml: invalid
+  /party/email, line 2, column 45: `<email>` can't come here, as it's out of order or there too many times: what can come here is `name`
+bad-no-by.xml: invalid
+  /order/buyer, line 2, column 37: `<buyer>` needs the attribute `by`
+bad-no-total.xml: invalid
+  /order, line 2, column 1: `<order>` ends too soon: it still needs `line` or `total`
+== refs-and-types
+ok-author-as-root.xml: valid
+ok-book-as-root.xml: valid
+ok-empty-library.xml: valid
+ok-library.xml: valid
+bad-anonymous-type-value.xml: invalid
+  /r:library/r:book/@isbn, line 3, column 3: the attribute `isbn`: `978000000000` doesn't fit the pattern `[0-9]{13}`
+bad-local-as-root.xml: invalid
+  /title, line 2, column 1: the root, `<title>`, isn't an element the schema has at its top, which are `library`, `book` or `author`
+bad-no-author.xml: invalid
+  /r:library/r:book[2], line 8, column 3: `<r:book>` ends too soon: it still needs `author`
+bad-qualified-local-attribute.xml: invalid
+  /r:library/r:book/@r:isbn, line 3, column 3: the attribute `r:isbn` is in the namespace `urn:example:library`, and the one `<r:book>` has is in no namespace
+bad-ref-attribute-value.xml: invalid
+  /r:library/r:book/@r:lang, line 3, column 3: the attribute `r:lang`: `english language` isn't a language code, as `en` or `nb-NO`
+bad-ref-misplaced.xml: invalid
+  /r:library/r:author, line 12, column 3: `<r:author>` isn't something `<r:library>` can hold here: what can come here is `book`
+bad-unqualified-ref-attribute.xml: invalid
+  /r:library/r:book/@lang, line 3, column 3: the attribute `lang` is in no namespace, and the one `<r:book>` has is in the namespace `urn:example:library`
+== restriction-rules
+ok-fewer.xml: valid
+ok-flat.xml: valid
+ok-lines.xml: valid
+ok-member.xml: valid
+ok-none.xml: valid
+ok-ordered.xml: valid
+ok-plain.xml: valid
+ok-price.xml: valid
+ok-unordered.xml: valid
+ok-wild.xml: valid
+bad-fewer-b.xml: invalid
+  /fewer/b, line 2, column 16: `<b>` isn't something `<fewer>` can hold here: what can come here is `a` or `c`
+bad-fewer-empty.xml: invalid
+  /fewer, line 2, column 1: `<fewer>` has no elements in it, and needs `a` or `c`
+bad-flat-c.xml: invalid
+  /flat/c, line 2, column 23: `<c>` isn't something `<flat>` can hold here: nothing more can come in `<flat>`
+bad-flat-large.xml: invalid
+  /flat/a, line 2, column 7: `101` has to be at most `100`
+bad-lines-large.xml: invalid
+  /lines/line/qty, line 2, column 21: `101` has to be at most `100`
+bad-lines-no-id.xml: invalid
+  /lines/line, line 2, column 8: `<line>` needs the attribute `id`
+bad-lines-three.xml: invalid
+  /lines/line[3], line 2, column 72: `<line>` can't come here, as it's out of order or there too many times: nothing more can come in `<lines>`
+bad-member-head.xml: invalid
+  /member-only/head, line 2, column 14: `<head>` isn't something `<member-only>` can hold here: what can come here is `member`
+bad-none-text.xml: invalid
+  /none, line 2, column 1: `<none>` has to be empty, and it holds `text`
+bad-ordered.xml: invalid
+  /ordered/a, line 2, column 10: `<a>` can't come here, as it's out of order or there too many times: what can come here is `b`
+bad-plain-element.xml: invalid
+  /plain/b, line 2, column 13: `<b>` is inside an element that holds only text and no elements
+bad-price-fraction.xml: invalid
+  /price, line 2, column 1: `4.5` isn't a whole number, as `12`
+bad-price-zero.xml: invalid
+  /price, line 2, column 1: `0` has to be at least `1`
+bad-unordered.xml: invalid
+  /unordered/a, line 2, column 12: `<a>` can't come here, as it's out of order or there too many times: what can come here is `c`
+bad-wild-local-attribute.xml: invalid
+  /wild/@other, line 2, column 1: `<wild>` has no attribute called `other`: it can have `extra`
+bad-wild-three.xml: invalid
+  /wild/a[3], line 2, column 23: `<a>` can't come here, as it's out of order or there too many times: what can come here is an element from another namespace
+== sequence
+ok-all-three.xml: valid
+ok-repeated-last.xml: valid
+ok-without-optional.xml: valid
+bad-after-last.xml: invalid
+  /s/a[2], line 2, column 12: `<a>` can't come here, as it's out of order or there too many times: what can come here is `c`
+bad-empty.xml: invalid
+  /s, line 2, column 1: `<s>` has no elements in it, and needs `a`
+bad-missing-first.xml: invalid
+  /s/b, line 2, column 4: `<b>` can't come here, as it's out of order or there too many times: what can come here is `a`
+bad-missing-last.xml: invalid
+  /s, line 2, column 1: `<s>` ends too soon: it still needs `c`
+bad-order.xml: invalid
+  /s/b, line 2, column 4: `<b>` can't come here, as it's out of order or there too many times: what can come here is `a`
+bad-repeated-optional.xml: invalid
+  /s/b[2], line 2, column 12: `<b>` can't come here, as it's out of order or there too many times: what can come here is `c`
+bad-unknown.xml: invalid
+  /s/d, line 2, column 8: `<d>` isn't something `<s>` can hold here: what can come here is `b` or `c`
+== simple-content-extension
+ok-both-attributes.xml: valid
+ok-comment-inside.xml: valid
+ok-required-only.xml: valid
+bad-attribute-value.xml: invalid
+  /price/@currency, line 2, column 1: the attribute `currency`: `euro` doesn't fit the pattern `[A-Z]{3}`
+bad-child.xml: invalid
+  /price/amount, line 2, column 23: `<amount>` is inside an element that holds only text
+bad-content.xml: invalid
+  /price, line 2, column 1: `twelve` isn't a decimal number, as `12.50`
+bad-empty.xml: invalid
+  /price, line 2, column 1: this is empty, and has to be a decimal number, as `12.50`
+bad-no-attribute.xml: invalid
+  /price, line 2, column 1: `<price>` needs the attribute `currency`
+bad-unknown-attribute.xml: invalid
+  /price/@vat, line 2, column 1: `<price>` has no attribute called `vat`: it can have `currency` or `approximate`
+== simple-content-restriction
+ok-base-bare.xml: valid
+ok-base.xml: valid
+ok-restricted-edge.xml: valid
+ok-restricted.xml: valid
+bad-above.xml: invalid
+  /length, line 2, column 1: `100.5` has to be at most `100`
+bad-attribute-narrowed.xml: invalid
+  /length/@unit, line 2, column 1: the attribute `unit`: `kg` isn't one of the values allowed, which are `m` or `cm`
+bad-attribute-now-required.xml: invalid
+  /length, line 2, column 1: `<length>` needs the attribute `unit`
+bad-attribute-prohibited.xml: invalid
+  /length/@source, line 2, column 1: `<length>` has no attribute called `source`: it can have `unit`
+bad-below.xml: invalid
+  /length, line 2, column 1: `-1` has to be at least `0`
+bad-fraction.xml: invalid
+  /length, line 2, column 1: `1.25` has 2 decimals, and can have at most 1
+== siteindex
+ok-one.xml: valid
+ok-three.xml: valid
+bad-empty.xml: invalid
+  /sitemapindex, line 2, column 1: `<sitemapindex>` has no elements in it, and needs an element from another namespace or `sitemap`
+bad-extension-undeclared.xml: invalid
+  /sitemapindex/sitemap/x:note, line 6, column 5: `<x:note>` is allowed here only if the schema declares it, and it has no element called `note` in the namespace `urn:example:notes`
+bad-lastmod-before-loc.xml: invalid
+  /sitemapindex/sitemap[2]/lastmod, line 8, column 5: `<lastmod>` can't come here, as it's out of order or there too many times: what can come here is `loc`
+bad-lastmod-time-only.xml: invalid
+  /sitemapindex/sitemap/lastmod, line 5, column 5: `18:23:17` fits none of the types this can be
+bad-loc-short.xml: invalid
+  /sitemapindex/sitemap[3]/loc, line 12, column 5: `/s3.xml` is 7 characters long, and has to be at least 12
+bad-priority.xml: invalid
+  /sitemapindex/sitemap[3]/priority, line 13, column 5: `<priority>` isn't something `<sitemap>` can hold here: what can come here is `lastmod` or an element from another namespace
+bad-url-in-index.xml: invalid
+  /sitemapindex/url, line 3, column 3: `<url>` isn't something `<sitemapindex>` can hold here: what can come here is an element from another namespace or `sitemap`
+bad-urlset-root.xml: invalid
+  /urlset, line 2, column 1: the root, `<urlset>`, isn't an element the schema has at its top, which are `sitemapindex`
+== sitemap
+ok-extension.xml: valid
+ok-full.xml: valid
+ok-loc-edges.xml: valid
+ok-minimal.xml: valid
+bad-attribute.xml: invalid
+  /urlset/@version, line 2, column 1: `<urlset>` has no attribute called `version`, and can have none
+bad-changefreq-case.xml: invalid
+  /urlset/url/changefreq, line 6, column 5: `Daily` isn't one of the values allowed, which are `always`, `hourly`, `daily`, `weekly`, `monthly`, `yearly` or `never`
+bad-changefreq-space.xml: invalid
+  /urlset/url/changefreq, line 6, column 5: ` daily ` isn't one of the values allowed, which are `always`, `hourly`, `daily`, `weekly`, `monthly`, `yearly` or `never`
+bad-changefreq.xml: invalid
+  /urlset/url/changefreq, line 6, column 5: `sometimes` isn't one of the values allowed, which are `always`, `hourly`, `daily`, `weekly`, `monthly`, `yearly` or `never`
+bad-empty-urlset.xml: invalid
+  /urlset, line 2, column 1: `<urlset>` has no elements in it, and needs an element from another namespace or `url`
+bad-extension-after-url.xml: invalid
+  /urlset/image:generator, line 15, column 3: `<image:generator>` isn't something `<urlset>` can hold here: what can come here is `url`
+bad-extension-invalid.xml: invalid
+  /urlset/url/image:image/image:width, line 10, column 7: `wide` isn't a whole number, as `12`
+bad-extension-misplaced.xml: invalid
+  /urlset/url/lastmod, line 11, column 5: `<lastmod>` can't come here, as it's out of order or there too many times: what can come here is an element from another namespace
+bad-extension-undeclared.xml: invalid
+  /urlset/url/v:video, line 5, column 5: `<v:video>` is allowed here only if the schema declares it, and it has no element called `video` in the namespace `urn:example:sitemap-video`
+bad-lastmod-month.xml: invalid
+  /urlset/url/lastmod, line 5, column 5: `2026-13-01` fits none of the types this can be
+bad-lastmod-no-seconds.xml: invalid
+  /urlset/url[2]/lastmod, line 11, column 5: `2026-03-14T18:00+00:00` fits none of the types this can be
+bad-lastmod.xml: invalid
+  /urlset/url/lastmod, line 5, column 5: `yesterday` fits none of the types this can be
+bad-loc-empty.xml: invalid
+  /urlset/url/loc, line 4, column 5: this is empty, and has to have at least 12 characters
+bad-loc-too-long.xml: invalid
+  /urlset/url/loc, line 4, column 5: `https://www.example.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...` (2049 bytes) is 2049 characters long, and can be at most 2048
+bad-loc-too-short.xml: invalid
+  /urlset/url/loc, line 4, column 5: `http://a.b` is 10 characters long, and has to be at least 12
+bad-loc-twice.xml: invalid
+  /urlset/url[5]/loc[2], line 26, column 5: `<loc>` can't come here, as it's out of order or there too many times: what can come here is `lastmod`, `changefreq`, `priority` or an element from another namespace
+bad-no-loc.xml: invalid
+  /urlset/url[4]/changefreq, line 21, column 5: `<changefreq>` can't come here, as it's out of order or there too many times: what can come here is `loc`
+bad-no-namespace.xml: invalid
+  /urlset, line 2, column 1: the root, `<urlset>`, is in no namespace, and the schema's `urlset` is in the namespace `http://www.sitemaps.org/schemas/sitemap/0.9`
+bad-order.xml: invalid
+  /urlset/url/changefreq, line 7, column 5: `<changefreq>` can't come here, as it's out of order or there too many times: what can come here is an element from another namespace
+bad-priority-high.xml: invalid
+  /urlset/url[2]/priority, line 13, column 5: `1.5` has to be at most `1.0`
+bad-priority-negative.xml: invalid
+  /urlset/url[2]/priority, line 13, column 5: `-0.1` has to be at least `0.0`
+bad-priority-word.xml: invalid
+  /urlset/url[2]/priority, line 13, column 5: `high` isn't a decimal number, as `12.50`
+bad-text-in-urlset.xml: invalid
+  /urlset, line 2, column 1: there's text here, `https://www.example.com/sitemap`, and `<urlset>` holds only elements
+bad-unknown-child-same-namespace.xml: invalid
+  /urlset/url/title, line 5, column 5: `<title>` isn't something `<url>` can hold here: what can come here is `lastmod`, `changefreq`, `priority` or an element from another namespace
+bad-unknown-child.xml: invalid
+  /urlset/url/title, line 5, column 5: `<title>` isn't something `<url>` can hold here: what can come here is `lastmod`, `changefreq`, `priority` or an element from another namespace
+== soap
+ok-empty-body.xml: valid
+ok-fault-minimal.xml: valid
+ok-fault.xml: valid
+ok-request.xml: valid
+ok-response.xml: valid
+ok-undeclared-payload.xml: valid
+bad-empty-envelope.xml: invalid
+  /soap:Envelope, line 2, column 1: `<soap:Envelope>` has no elements in it, and needs `Header` or `Body`
+bad-encoding-style-on-envelope.xml: invalid
+  /soap:Envelope/@soap:encodingStyle, line 2, column 1: `<soap:Envelope>` has no attribute called `soap:encodingStyle`, and can have none
+bad-envelope-attribute.xml: invalid
+  /soap:Envelope/@version, line 2, column 1: `<soap:Envelope>` has no attribute called `version`, and can have none
+bad-fault-attribute.xml: invalid
+  /soap:Envelope/soap:Body/soap:Fault/@code, line 4, column 5: `<soap:Fault>` has no attribute called `code`, and can have none
+bad-fault-detail-invalid.xml: invalid
+  /soap:Envelope/soap:Body/soap:Fault/detail/q:QuoteFault/q:retryAfter, line 11, column 11: `30 seconds` isn't a duration, as `P1Y2M3DT4H5M6S`
+bad-fault-extra-child.xml: invalid
+  /soap:Envelope/soap:Body/soap:Fault/faultreason, line 14, column 7: `<faultreason>` isn't something `<soap:Fault>` can hold here: nothing more can come in `<soap:Fault>`
+bad-fault-no-code.xml: invalid
+  /soap:Envelope/soap:Body/soap:Fault/faultstring, line 5, column 7: `<faultstring>` can't come here, as it's out of order or there too many times: what can come here is `faultcode`
+bad-fault-no-string.xml: invalid
+  /soap:Envelope/soap:Body/soap:Fault/faultactor, line 6, column 7: `<faultactor>` can't come here, as it's out of order or there too many times: what can come here is `faultstring`
+bad-fault-order.xml: invalid
+  /soap:Envelope/soap:Body/soap:Fault/faultstring, line 5, column 7: `<faultstring>` can't come here, as it's out of order or there too many times: what can come here is `faultcode`
+bad-fault-qualified-children.xml: invalid
+  /soap:Envelope/soap:Body/soap:Fault/soap:faultcode, line 5, column 7: `<soap:faultcode>` is in the namespace `http://schemas.xmlsoap.org/soap/envelope/`, and the `faultcode` that `<soap:Fault>` can hold is in no namespace
+bad-faultcode-not-qname.xml: invalid
+  /soap:Envelope/soap:Body/soap:Fault/faultcode, line 5, column 7: `Server error` isn't a qualified name, as `prefix:name` with a prefix that's declared
+bad-faultcode-prefix.xml: invalid
+  /soap:Envelope/soap:Body/soap:Fault/faultcode, line 5, column 7: `env:Server` isn't a qualified name, as `prefix:name` with a prefix that's declared
+bad-header-after-body.xml: invalid
+  /soap:Envelope/soap:Header, line 10, column 3: `<soap:Header>` can't come here, as it's out of order or there too many times: what can come here is an element from another namespace
+bad-local-element-in-header.xml: invalid
+  /soap:Envelope/soap:Header/session, line 8, column 5: `<session>` isn't something `<soap:Header>` can hold here: what can come here is an element from another namespace
+bad-must-understand-2.xml: invalid
+  /soap:Envelope/soap:Header/q:Session/@soap:mustUnderstand, line 4, column 5: the attribute `soap:mustUnderstand`: `2` isn't `true`, `false`, `1` or `0`
+bad-must-understand-on-body.xml: invalid
+  /soap:Envelope/soap:Body/@soap:mustUnderstand, line 9, column 3: the attribute `soap:mustUnderstand`: `yes` isn't `true`, `false`, `1` or `0`
+bad-must-understand-on-header.xml: invalid
+  /soap:Envelope/soap:Header/@soap:mustUnderstand, line 3, column 3: `<soap:Header>` has no attribute called `soap:mustUnderstand`, and can have none
+bad-must-understand-true.xml: invalid
+  /soap:Envelope/soap:Header/q:Session/@soap:mustUnderstand, line 4, column 5: the attribute `soap:mustUnderstand`: `true` doesn't fit the pattern `0|1`
+bad-no-body.xml: invalid
+  /soap:Envelope, line 2, column 1: `<soap:Envelope>` ends too soon: it still needs `Body`
+bad-payload-attribute.xml: invalid
+  /soap:Envelope/soap:Body/q:GetQuote/@detailed, line 10, column 5: the attribute `detailed`: `maybe` isn't `true`, `false`, `1` or `0`
+bad-payload-enumeration.xml: invalid
+  /soap:Envelope/soap:Body/q:GetQuote/q:currency, line 13, column 7: `GBP` isn't one of the values allowed, which are `USD`, `EUR` or `NOK`
+bad-payload-fraction-digits.xml: invalid
+  /SOAP-ENV:Envelope/SOAP-ENV:Body/GetQuoteResponse/quote/price, line 7, column 9: `101.25001` has 5 decimals, and can have at most 4
+bad-payload-missing-child.xml: invalid
+  /SOAP-ENV:Envelope/SOAP-ENV:Body/GetQuoteResponse/quote[2]/time, line 12, column 9: `<time>` can't come here, as it's out of order or there too many times: what can come here is `price`
+bad-payload-pattern.xml: invalid
+  /soap:Envelope/soap:Body/q:GetQuote/q:symbol, line 11, column 7: `abc` doesn't fit the pattern `[A-Z]{1,5}`
+bad-payload-unqualified.xml: invalid
+  /soap:Envelope/soap:Body/q:GetQuote/symbol, line 11, column 7: `<symbol>` is in no namespace, and the `symbol` that `<q:GetQuote>` can hold is in the namespace `urn:example:stockquote`
+bad-soap-element-in-header.xml: invalid
+  /soap:Envelope/soap:Header/soap:Fault, line 8, column 5: `<soap:Fault>` isn't something `<soap:Header>` can hold here: what can come here is an element from another namespace
+bad-soap12-namespace.xml: invalid
+  /soap:Envelope, line 2, column 1: the root, `<soap:Envelope>`, is in the namespace `http://www.w3.org/2003/05/soap-envelope`, and the schema's `Envelope` is in the namespace `http://schemas.xmlsoap.org/soap/envelope/`
+bad-text-in-body.xml: invalid
+  /soap:Envelope/soap:Body, line 9, column 3: there's text here, `GetQuote ABC`, and `<soap:Body>` holds only elements
+bad-two-bodies.xml: invalid
+  /soap:Envelope/soap:Body[2], line 16, column 3: `<soap:Body>` can't come here, as it's out of order or there too many times: what can come here is an element from another namespace
+bad-two-headers.xml: invalid
+  /soap:Envelope/soap:Header[2], line 9, column 3: `<soap:Header>` can't come here, as it's out of order or there too many times: what can come here is `Body`
+bad-undeclared-header-attribute.xml: invalid
+  /soap:Envelope/soap:Header/t:Trace/@soap:mustUnderstand, line 5, column 5: the attribute `soap:mustUnderstand`: `2` isn't `true`, `false`, `1` or `0`
+bad-unknown-soap-element.xml: invalid
+  /soap:Envelope/soap:Trailer, line 16, column 3: `<soap:Trailer>` isn't something `<soap:Envelope>` can hold here: what can come here is an element from another namespace
+== substitution-block
+ok-allowed-members.xml: valid
+ok-blocked-member-as-root.xml: valid
+ok-heads.xml: valid
+ok-xsi-type-not-blocked.xml: valid
+bad-extension-blocked-by-xsi-type.xml: invalid
+  /cart/narrow/@xsi:type, line 3, column 3: its `xsi:type`, `Book`, isn't a type that can stand in for the one `<narrow>` is declared with
+  /cart/narrow/isbn, line 3, column 41: `<isbn>` isn't something `<narrow>` can hold here: nothing more can come in `<narrow>`
+bad-extension-blocked.xml: invalid
+  /cart/narrow-book, line 3, column 3: `<narrow-book>` isn't something `<cart>` can hold here: what can come here is `sealed` or `narrow`
+bad-substitution-blocked.xml: invalid
+  /cart/sealed-book, line 3, column 3: `<sealed-book>` isn't something `<cart>` can hold here: what can come here is `sealed` or `narrow`
+== substitution-group
+ok-cart.xml: valid
+ok-member-with-xsi-type.xml: valid
+ok-shelf.xml: valid
+bad-head-for-member.xml: invalid
+  /shelf/item, line 3, column 3: `<item>` isn't something `<shelf>` can hold here: what can come here is `book`
+bad-head-with-member-content.xml: invalid
+  /cart/item/isbn, line 3, column 25: `<isbn>` isn't something `<item>` can hold here: nothing more can come in `<item>`
+bad-member-content.xml: invalid
+  /cart/book, line 3, column 3: `<book>` ends too soon: it still needs `isbn`
+bad-member-of-member-content.xml: invalid
+  /shelf/ebook, line 3, column 3: `<ebook>` ends too soon: it still needs `url`
+bad-not-a-member.xml: invalid
+  /cart/unrelated, line 3, column 3: `<unrelated>` isn't something `<cart>` can hold here: what can come here is `item`
+bad-sibling-for-member.xml: invalid
+  /shelf/thing, line 3, column 3: `<thing>` isn't something `<shelf>` can hold here: what can come here is `book`
+== whitespace-typed
+ok-cdata-and-comments.xml: valid
+ok-padded.xml: valid
+ok-references.xml: valid
+ok-tight.xml: valid
+bad-attribute.xml: invalid
+  /record/@rank, line 2, column 1: the attribute `rank`: `1 0` isn't a whole number, as `12`
+bad-inside-date.xml: invalid
+  /record/day, line 2, column 25: `2026-03- 14` isn't a date, as `2026-11-20`
+bad-inside-number.xml: invalid
+  /record/count, line 2, column 9: `1 000` isn't a whole number, as `12`
+bad-no-break-space.xml: invalid
+  /record/count, line 2, column 9: ` 3` isn't a whole number, as `12`
+bad-only-whitespace.xml: invalid
+  /record/count, line 2, column 9: this is empty, and has to be a whole number, as `12`
+bad-string-enumeration.xml: invalid
+  /record/kind, line 2, column 82: `
+    bug
+  ` isn't one of the values allowed, which are `bug` or `task`
+== xsi-attributes
+ok-both-and-on-a-child.xml: valid
+ok-namespace-declarations-only.xml: valid
+ok-no-namespace-schema-location.xml: valid
+ok-schema-location.xml: valid
+bad-unknown-xsi-attribute-on-child.xml: invalid
+  /root/child/@xsi:null, line 3, column 3: `xsi:null` isn't an attribute the `xsi` namespace has
+bad-unknown-xsi-attribute.xml: invalid
+  /root/@xsi:schemaLocations, line 2, column 1: `xsi:schemaLocations` isn't an attribute the `xsi` namespace has
+bad-unqualified-schema-location.xml: invalid
+  /root/@schemaLocation, line 2, column 1: `<root>` has no attribute called `schemaLocation`: it can have `own`
+== xsi-type-block
+ok-all.xml: valid
+bad-blocked-other-step-in-chain.xml: invalid
+  /root/no-extension/@xsi:type, line 3, column 3: its `xsi:type`, `RestrictedThenExtended`, isn't a type that can stand in for the one `<no-extension>` is declared with
+  /root/no-extension/d, line 3, column 55: `<d>` isn't something `<no-extension>` can hold here: what can come here is `b`
+bad-blocked-step-in-chain.xml: invalid
+  /root/no-restriction/@xsi:type, line 3, column 3: its `xsi:type`, `RestrictedThenExtended`, isn't a type that can stand in for the one `<no-restriction>` is declared with
+  /root/no-restriction/d, line 3, column 57: `<d>` isn't something `<no-restriction>` can hold here: what can come here is `b`
+bad-element-blocks-all-extension.xml: invalid
+  /root/closed/@xsi:type, line 3, column 3: its `xsi:type`, `Extended`, isn't a type that can stand in for the one `<closed>` is declared with
+  /root/closed/c, line 3, column 35: `<c>` isn't something `<closed>` can hold here: what can come here is `b`
+bad-element-blocks-all-restriction.xml: invalid
+  /root/closed/@xsi:type, line 3, column 3: its `xsi:type`, `Restricted`, isn't a type that can stand in for the one `<closed>` is declared with
+bad-element-blocks-extension.xml: invalid
+  /root/no-extension/@xsi:type, line 3, column 3: its `xsi:type`, `Extended`, isn't a type that can stand in for the one `<no-extension>` is declared with
+  /root/no-extension/c, line 3, column 41: `<c>` isn't something `<no-extension>` can hold here: what can come here is `b`
+bad-element-blocks-restriction.xml: invalid
+  /root/no-restriction/@xsi:type, line 3, column 3: its `xsi:type`, `Restricted`, isn't a type that can stand in for the one `<no-restriction>` is declared with
+bad-simple-restriction-blocked.xml: invalid
+  /root/text/@xsi:type, line 3, column 3: its `xsi:type`, `Short`, isn't a type that can stand in for the one `<text>` is declared with
+bad-type-blocks-restriction.xml: invalid
+  /root/guarded/@xsi:type, line 3, column 3: its `xsi:type`, `GuardedRestricted`, isn't a type that can stand in for the one `<guarded>` is declared with
+== xsi-type-simple
+ok-all.xml: valid
+ok-complex-for-simple.xml: valid
+ok-union-member-user-type.xml: valid
+ok-union-member.xml: valid
+bad-any-simple-complex.xml: invalid
+  /values/simple/@xsi:type, line 3, column 3: its `xsi:type`, `xs:anyType`, isn't a type that can stand in for the one `<simple>` is declared with
+bad-any-simple-value.xml: invalid
+  /values/simple, line 3, column 3: `tomorrow` isn't a date, as `2026-11-20`
+bad-any-type-children.xml: invalid
+  /values/anything/x, line 3, column 31: `<x>` is inside an element that holds only text
+bad-any-type-value.xml: invalid
+  /values/anything, line 3, column 3: `twelve` isn't a whole number, as `12`
+bad-base-of-declared.xml: invalid
+  /values/number/@xsi:type, line 3, column 3: its `xsi:type`, `xs:anySimpleType`, isn't a type that can stand in for the one `<number>` is declared with
+bad-derived-range.xml: invalid
+  /values/number, line 3, column 3: `256` has to be at most `255`
+bad-derived-value.xml: invalid
+  /values/number, line 3, column 3: `1.5` isn't a whole number, as `12`
+bad-not-derived.xml: invalid
+  /values/number/@xsi:type, line 3, column 3: its `xsi:type`, `xs:string`, isn't a type that can stand in for the one `<number>` is declared with
+bad-sibling.xml: invalid
+  /values/number/@xsi:type, line 3, column 3: its `xsi:type`, `xs:double`, isn't a type that can stand in for the one `<number>` is declared with
+bad-union-member-value.xml: invalid
+  /values/code, line 3, column 3: `twelve` isn't a whole number, as `12`
+bad-union-not-member.xml: invalid
+  /values/code/@xsi:type, line 3, column 3: its `xsi:type`, `xs:date`, isn't a type that can stand in for the one `<code>` is declared with
+  /values/code, line 3, column 3: `2026-03-14` fits none of the types this can be
+bad-user-derived-value.xml: invalid
+  /values/number, line 3, column 3: `50` has to be at most `10`
+== xsi-type
+ok-declared-type.xml: valid
+ok-default-namespace-in-value.xml: valid
+ok-extension-of-extension.xml: valid
+ok-extension.xml: valid
+ok-other-prefix.xml: valid
+ok-padded-value.xml: valid
+ok-restriction.xml: valid
+ok-same-type.xml: valid
+bad-built-in.xml: invalid
+  /s:shape/@xsi:type, line 2, column 1: its `xsi:type`, `xs:string`, isn't a type that can stand in for the one `<s:shape>` is declared with
+  /s:shape, line 2, column 1: there's text here, `a`, and `<s:shape>` holds only elements
+  /s:shape, line 2, column 1: `<s:shape>` has no elements in it, and needs `name`
+bad-extension-attribute-untyped.xml: invalid
+  /s:shape/@filled, line 2, column 1: `<s:shape>` has no attribute called `filled`, and can have none
+bad-extension-content-untyped.xml: invalid
+  /s:shape/radius, line 2, column 107: `<radius>` isn't something `<s:shape>` can hold here: what can come here is `note`
+bad-extension-incomplete.xml: invalid
+  /s:shape, line 2, column 1: `<s:shape>` ends too soon: it still needs `note` or `radius`
+bad-no-namespace.xml: invalid
+  /s:shape/@xsi:type, line 2, column 1: its `xsi:type`, `Circle`, isn't a type the schema has
+  /s:shape/radius, line 2, column 125: `<radius>` isn't something `<s:shape>` can hold here: what can come here is `note`
+bad-not-a-qname.xml: invalid
+  /s:shape/@xsi:type, line 2, column 1: its `xsi:type`, `s:Circle s:Bare`, isn't a name with a prefix that's declared
+bad-restriction-violated.xml: invalid
+  /s:shape/note, line 2, column 125: `<note>` isn't something `<s:shape>` can hold here: nothing more can come in `<s:shape>`
+bad-undeclared-prefix.xml: invalid
+  /s:shape/@xsi:type, line 2, column 1: its `xsi:type`, `t:Circle`, isn't a name with a prefix that's declared
+  /s:shape/radius, line 2, column 127: `<radius>` isn't something `<s:shape>` can hold here: what can come here is `note`
+bad-unknown.xml: invalid
+  /s:shape/@xsi:type, line 2, column 1: its `xsi:type`, `s:Triangle`, isn't a type the schema has
+bad-unrelated.xml: invalid
+  /s:shape/@xsi:type, line 2, column 1: its `xsi:type`, `s:Other`, isn't a type that can stand in for the one `<s:shape>` is declared with

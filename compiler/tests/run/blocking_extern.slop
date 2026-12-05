@@ -1,0 +1,78 @@
+// A C function marked `blocking` parks only the task that called it, on the blocking pool, so the others go on. With nothing else waiting it's made
+// where it is, and so it is inside an `Atom`'s `update`, which mustn't give way.
+import std/resilience { withTimeout }
+import std/time { Duration, Now }
+import std/tasks { Atom }
+
+link "support/blocking_helper.c"
+
+extern "support/blocking_helper.h" {
+  blocking fn nap_ms(ms: int): int
+  blocking fn nap_then_say(text: string, ms: int): string
+  blocking fn nap_then_maybe(text: string?): string?
+  blocking fn nap_quietly(ms: int)
+  fn remember_thread()
+  blocking fn same_thread(): bool
+}
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+// How many times a task that sleeps 5 ms at a time woke while `work` ran.
+fn ticksDuring(work: fn()): int {
+  let done: Channel<int> = Channel.bounded(1)
+  let ticks: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      var count = 0
+      while done.recvWithin(Duration.millis(5)) is .TimedOut { count = count + 1 }
+      ticks.send(count)
+    })
+    s.spawn(() => {
+      work()
+      done.close()
+    })
+  }
+  return ticks.recv() ?? -1
+}
+
+fn main() {
+  remember_thread()
+  print("${same_thread()}") // expect: true
+  print(nap_then_say("alone", 1)) // expect: said alone
+
+  let ticks = ticksDuring(() => { let _ = nap_ms(300) })
+  print("${ticks >= 10}") // expect: true
+
+  let said: Channel<string> = Channel.bounded(4)
+  let _ = ticksDuring(() => {
+    said.send("${same_thread()}")
+    said.send(nap_then_say("from the pool", 20))
+    said.send(nap_then_maybe(Some("maybe")) ?? "none")
+    said.send(nap_then_maybe(None) ?? "none")
+    nap_quietly(10)
+  })
+  print(said.recv() ?? "") // expect: false
+  print(said.recv() ?? "") // expect: said from the pool
+  print(said.recv() ?? "") // expect: maybe
+  print(said.recv() ?? "") // expect: none
+
+  // Two at once take about as long as one, as each has a thread of the pool's.
+  let began = nowMs()
+  scope s {
+    s.spawn(() => { let _ = nap_ms(300) })
+    s.spawn(() => { let _ = nap_ms(300) })
+  }
+  print("${nowMs() - began < 550}") // expect: true
+
+  let held = Atom.new(false)
+  let _ = ticksDuring(() => held.update(_ => same_thread()))
+  print("${held.get()}") // expect: true
+
+  // Given up on, it still comes back with what C gave, and the task stops at its next wait.
+  let gaveUp = withTimeout(Duration.millis(20), () => {
+    let _ = nap_then_say("late", 100)
+    sleep(Duration.millis(1))
+    print("not reached")
+  })
+  print("${gaveUp.isErr()}") // expect: true
+}

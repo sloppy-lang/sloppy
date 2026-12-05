@@ -1,0 +1,60 @@
+import std/collections { MutMap }
+import std/tasks { Atom }
+
+// What an `Atom` holds is shared, so it's only ever replaced, and that's what lets a handler capture one when it can't capture anything else that changes.
+mutable type Counter = { var count: int }
+
+fn aMutableMap() {
+  let a = Atom.new(MutMap.empty<string, int>()) // error: an `Atom` can't hold `MutMap<string, int>`
+  let _ = a.get()
+}
+
+fn aMutableType(counter: Counter) {
+  let a = Atom.new(counter) // error: an `Atom` can't hold `Counter`
+  let _ = a.get()
+}
+
+fn insideSomethingElse(counters: MutList<Counter>) {
+  let a = Atom.new(Some(counters)) // error: an `Atom` can't hold `MutList<Counter>?`
+  let _ = a.get()
+}
+
+fn aClosureThatChangesSomething() {
+  var count = 0
+  let a = Atom.new(() => count) // error: an `Atom` can't hold `mutable fn(): int`
+  let _ = a.get()
+}
+
+fn writtenOut() {
+  let a: Atom<int> = Atom { cell: 1 } // error: an `Atom` can't be written out directly
+  let _ = a.get()
+}
+
+fn whatsInItIsPrivate(a: Atom<int>) {
+  let _ = a.cell // error: the field `cell` of `Atom` is private
+}
+
+let SHARED = Atom.new(1) // error: `SHARED` would be shared by the whole program, and `Atom<int>` can change
+
+type Wire: Marshal = { held: Atom<int> } // error: `Wire` conforms to `Marshal`, but its field `held` can't be encoded
+
+fn handlersCanCaptureOne(): fn(): int {
+  let a = Atom.new(1)
+  return () => a.get()
+}
+
+fn butNotAVarBesideIt(): fn(): int {
+  let a = Atom.new(1)
+  var other = 1
+  let f: fn(): int = () => a.get() + other // error `other`: this closure captures `other`, which can change // related `() => a.get() + other`: the closure
+  other = 2
+  return f
+}
+
+fn updateDoesntReturnAnything(a: Atom<int>) {
+  let _: int = a.update(n => n + 1) // error: expected `int`, but this is `void`
+}
+
+fn whatItsGivenHasToMakeTheSameType(a: Atom<int>) {
+  a.update(n => "${n}") // error: this closure's result: expected `int`, but this is `string`
+}

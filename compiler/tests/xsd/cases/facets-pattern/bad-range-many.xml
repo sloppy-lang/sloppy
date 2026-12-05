@@ -1,0 +1,4 @@
+<!-- wrong: range: five a, and at most four are allowed -->
+<root>
+  <range>aaaaa</range>
+</root>

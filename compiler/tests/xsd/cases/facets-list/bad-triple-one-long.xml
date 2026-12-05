@@ -1,0 +1,4 @@
+<!-- wrong: triple: one item where exactly three are needed, though it is three characters -->
+<root>
+  <triple>100</triple>
+</root>

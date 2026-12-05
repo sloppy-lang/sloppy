@@ -1,0 +1,110 @@
+import std/sql { Db, DbError }
+import std/tasks { Cancel, Atom }
+import std/env
+import std/fs
+
+// A program's own write outside a transaction on SQLite: in a file it runs in a transaction of its own, on its task, and only its commit waits for the disk, on the
+// blocking pool. So a cancel or a timeout keeps nothing of it, as in memory, other tasks go on while it runs, and a commit that can't get the lock is undone.
+// What a transaction can't hold, as `vacuum`, still runs.
+// Its file is in the rollback journal, with `wal: false`, as in WAL mode a reader doesn't keep a writer out, which is what this looks at.
+schema sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) from notes }
+}
+
+// Long enough that a 20 ms cancel or timeout comes in the middle.
+fn longWrite(db: Db) {
+  return db.sql { insert into notes (body) select 'x' from (with recursive n(i) as (select 1 union all select i + 1 from n where i < 20000000) select i from n) }
+}
+
+fn addAll(db: Db, bodies: List<string>) {
+  return db.sql { insert into notes (body) values ${bodies} }
+}
+
+fn add(db: Db, body: string) {
+  return db.sql { insert into notes (body) values (${body}) }
+}
+
+fn said<T>(done: Result<T, DbError>): string {
+  return match done {
+    Ok(_) => "ok"
+    Err(e) => "${e.state}"
+  }
+}
+
+fn both(db: Db, many: List<string>): Result<void, DbError> {
+  let before = try count(db)
+  let stopped = Cancel.after(Duration.millis(20)).run(() => longWrite(db))
+  print("cancelled: ${stopped.isErr()}, ${(try count(db)) == before}")
+  let stoppedList = Cancel.after(Duration.millis(20)).run(() => addAll(db, many))
+  print("a list cancelled: ${stoppedList.isErr()}, ${(try count(db)) == before}")
+  print("${try addAll(db, ["a", "b"])} ${try add(db, "c")} ${(try count(db)) - before}")
+  return Ok()
+}
+
+// A file: a timeout, a commit kept waiting by a reader, and other tasks while it writes.
+fn onDisk(path: string): Result<void, DbError> {
+  let db = try Db.open(path, wal: false)
+  let before = try count(db)
+  let slow = try Db.open(path, wal: false, statementTimeout: Duration.millis(20))
+  print("timed out: ${said(longWrite(slow))}, ${(try count(db)) == before}")
+  // A reader on another connection keeps a commit waiting, and one that waits longer than its connection's lock timeout is undone.
+  let reader = try Db.open(path, wal: false)
+  let impatient = try Db.open(path, wal: false, lockTimeout: Duration.millis(20))
+  let rows = try reader.sql { select id from notes }.stream(fetch: 1)
+  let _ = try rows.next()
+  print("blocked: ${said(add(impatient, "blocked"))}, ${(try count(db)) == before}")
+  rows.close()
+  print("after: ${said(add(impatient, "after"))}, ${(try count(db)) - before}")
+  // While it writes, another task keeps going.
+  let ticks = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      while true {
+        ticks.update(n => n + 1)
+        sleep(Duration.millis(1))
+      }
+    })
+    let wrote = try db.sql { insert into notes (body) select 'x' from (with recursive n(i) as (select 1 union all select i + 1 from n where i < 300000) select i from n) }
+    print("${wrote}, ticked: ${ticks.get() > 5}")
+    s.cancel()
+  }
+  // What a transaction can't hold still runs.
+  try db.sql { vacuum }
+  print("${(try count(db)) - before}")
+  return Ok()
+}
+
+fn main(): Result<void, DbError | Error> {
+  let built: MutList<string> = MutList.empty()
+  for i in 0..2000000 { built.push("n${i}") }
+  let many = built.freeze()
+  print("in memory")
+  let memory = try Db.open(":memory:")
+  try memory.migrate()
+  try both(memory, many)
+  print("in a file")
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/sqlite_write_cancel"}.db"
+  if fs.exists(path) { try fs.remove(path) }
+  let file = try Db.open(path, wal: false)
+  try file.migrate()
+  try both(file, many)
+  try onDisk(path)
+  return Ok()
+}
+// expect: in memory
+// expect: cancelled: true, true
+// expect: a list cancelled: true, true
+// expect: 2 1 3
+// expect: in a file
+// expect: cancelled: true, true
+// expect: a list cancelled: true, true
+// expect: 2 1 3
+// expect: timed out: 57014, true
+// expect: blocked: SQ5, true
+// expect: after: ok, 1
+// expect: 300000, ticked: true
+// expect: 300001

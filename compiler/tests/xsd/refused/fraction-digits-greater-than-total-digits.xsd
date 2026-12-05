@@ -1,0 +1,10 @@
+<!-- Refused: fractionDigits="5" is greater than totalDigits="3". -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="T">
+    <xs:restriction base="xs:decimal">
+      <xs:totalDigits value="3"/>
+      <xs:fractionDigits value="5"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root" type="T"/>
+</xs:schema>

@@ -1,0 +1,4 @@
+<!-- wrong: xsi:type is RestrictedThenExtended, which is two steps from the declared type, and the element blocks the restriction step -->
+<root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <no-restriction xsi:type="RestrictedThenExtended"><a/><d/></no-restriction>
+</root>

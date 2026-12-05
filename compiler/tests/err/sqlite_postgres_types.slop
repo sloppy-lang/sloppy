@@ -1,0 +1,17 @@
+import std/sql { Db, DbError }
+
+// PostgreSQL's words for a column's type that SQLite takes and reads as something else are refused where they're written, saying SQLite's own.
+schema sqlite {
+  create table things (id serial primary key, name text not null); -- // error `id`: `things.id` is `serial`, which SQLite doesn't have
+  create table big (id bigserial primary key); -- // error `id`: `big.id` is `bigserial`, which SQLite doesn't have
+  create table tagged (id integer primary key, tags text[]); -- // error `tags`: `tagged.tags` is `text[]`, and SQLite has no arrays
+  create table waits (id integer primary key, wait interval); -- // error `wait`: `waits.wait` is `interval`, which SQLite doesn't have
+  create table fine (id integer primary key, name text, at timestamptz, day date);
+}
+
+fn names(db: Db): Result<List<string?>, DbError> {
+  let rows = try db.sql { select name from fine }
+  return Ok(rows)
+}
+
+fn main() {}

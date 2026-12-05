@@ -1,0 +1,55 @@
+// Sleeps far in the future, and what cancelling them leaves behind.
+link "support/stress.c"
+extern "support/stress.h" {
+  fn stress_timers_pending(): int
+}
+
+// Most of these go, from in among the ones that stay, which still have to wake in the right order. The two sleeps that go first are at the
+// top of the heap, with the soonest of those that stay below the second of them, so what's left isn't a heap until it's made into one.
+fn spawnSleeps(kept: Scope) {
+  scope going {
+    going.spawn(() => sleep(Duration.millis(50)))
+    kept.spawn(() => { sleep(Duration.millis(250)); print("woke at 250") })
+    going.spawn(() => sleep(Duration.millis(60)))
+    kept.spawn(() => { sleep(Duration.millis(275)); print("woke at 275") })
+    kept.spawn(() => { sleep(Duration.millis(300)); print("woke at 300") })
+    kept.spawn(() => { sleep(Duration.millis(100)); print("woke at 100") })
+    kept.spawn(() => { sleep(Duration.millis(125)); print("woke at 125") })
+    for _ in 0..63 { going.spawn(() => sleep(Duration.seconds(100000))) }
+    yield()
+    return
+  }
+}
+
+fn cancelledSleeps() {
+  scope kept {
+    spawnSleeps(kept)
+    print("${stress_timers_pending()}") // expect: 5
+  }
+  // expect: woke at 100
+  // expect: woke at 125
+  // expect: woke at 250
+  // expect: woke at 275
+  // expect: woke at 300
+}
+
+// Long enough that the deadline in nanoseconds would wrap around to the past: the longest a `Duration` can be is more milliseconds than an
+// `int` of nanoseconds holds once it's rounded up.
+fn hugeSleep(d: Duration) {
+  scope s {
+    s.spawn(() => {
+      sleep(d)
+      print("woke from ${d}")
+    })
+    sleep(Duration.millis(20))
+    print("still asleep after ${d}")
+    return
+  }
+}
+
+fn main() {
+  cancelledSleeps()
+  hugeSleep(Duration.nanos(9223372036854775807)) // expect: still asleep after PT2562047H47M16.854775807S
+  hugeSleep(Duration.millis(9223372036854)) // expect: still asleep after PT2562047H47M16.854S
+  hugeSleep(Duration.millis(3000000000)) // expect: still asleep after PT833H20M
+}

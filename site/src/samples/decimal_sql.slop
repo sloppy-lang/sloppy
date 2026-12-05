@@ -1,0 +1,30 @@
+import std/decimal { Decimal }
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table items (
+    id integer primary key,
+    name text not null,
+    price text(10, 2) collate decimal not null
+  );
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql {
+    insert into items (name, price)
+    values ('pen', 9.5), ('ink', 10.00), ('pad', 0.30)
+  }
+
+  let rows = try db.sql { select name, price from items order by price }
+  for row in rows {
+    print("${row.name} ${row.price}")
+  }
+  let total = try db.sql { select sum(price) from items }
+  print("${total ?? 0}")
+
+  let nib: Decimal = 1.005
+  print(debug(db.sql { insert into items (name, price) values ('nib', ${nib}) }))
+  return Ok()
+}

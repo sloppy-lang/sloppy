@@ -1,0 +1,112 @@
+import std/tasks { catchPanic }
+
+// `xs[i]`: what's read is owned by whoever reads it, and what's written releases what it replaces.
+type Box = { name: string }
+
+mutable type Holder = { var items: MutList<Box>, var fixed: List<string> }
+
+fn names(): List<string> { return ["a".upper(), "b".upper(), "c".upper()] }
+fn same(xs: List<string>): List<string> { return xs }
+fn length(xs: List<string>): int { return xs.length - 1 }
+
+fn lastUseAsIndex(): string {
+  let xs = names()
+  return xs[length(xs)] // `xs` is read after the index, so the index can't take it
+}
+
+fn callAsBase(): string {
+  let xs = names()
+  return same(xs)[length(xs) - 1] // and here the base runs first, so it can't take it either
+}
+
+fn outlivesItsList(): string {
+  let item = names()[0]
+  return item
+}
+
+fn reading() {
+  print(lastUseAsIndex()) // expect: C
+  print(callAsBase()) // expect: B
+  print(outlivesItsList()) // expect: A
+}
+
+fn mutate() {
+  let xs = MutList.empty()
+  xs.push(Box { name: "one".upper() })
+  xs.push(Box { name: "two".upper() })
+  let first = xs[0]
+  xs[0] = Box { name: "uno".upper() }
+  print("${first.name} ${xs[0].name} ${xs[1].name}") // expect: ONE UNO TWO
+  let numbers = MutList.empty()
+  numbers.push(1)
+  numbers[0] += 41
+  print("${numbers[0]}") // expect: 42
+  numbers[0] *= 2
+  numbers[0] -= 4
+  numbers[0] /= 8
+  print("${numbers[0]}") // expect: 10
+}
+
+// The new value runs before the check, so it can't get in under one that's out of date.
+fn valueChangesTheList() {
+  let xs = MutList.empty()
+  xs.push("kept".upper())
+  xs.push("old".upper())
+  xs[1] = { xs.push("grew".upper()); "new".upper() }
+  print("${xs[1]} ${xs[2]} ${xs.length}") // expect: NEW GREW 3
+}
+
+fn throughFields() {
+  let h = Holder { items: MutList.empty(), fixed: names() }
+  h.items.push(Box { name: "x".upper() })
+  h.items[0] = Box { name: h.fixed[2] }
+  print(h.items[0].name) // expect: C
+  print(h.fixed[h.fixed.length - 1]) // expect: C
+}
+
+fn inExpressions() {
+  let grid = [[1, 2], [3, 4]]
+  print("${grid[1][0] + grid[0][1]}") // expect: 5
+  let pairs = [(1, "a".upper()), (2, "b".upper())]
+  print(pairs[1][1]) // expect: B
+  let opts: List<string?> = [Some("x".upper()), None]
+  print("${opts[0] ?? "none"} ${opts[1] ?? "none"}") // expect: X none
+  let e = names()
+  print(e[0].lower()) // expect: a
+  let i = 2
+  print("${e[i]}") // expect: C
+}
+
+fn main() {
+  reading()
+  mutate()
+  valueChangesTheList()
+  throughFields()
+  inExpressions()
+  let caught = catchPanic(() => names()[3])
+  print("${debug(caught)}") // expect: Err("index 3 is out of range for a list of 3 items")
+  let one = catchPanic(() => ["x"][-1])
+  print("${debug(one)}") // expect: Err("index -1 is out of range for a list of 1 item")
+  let writing = catchPanic(() => {
+    let xs = MutList.empty()
+    xs.push("x".upper())
+    xs[1] = "y".upper()
+    return 1
+  })
+  print("${debug(writing)}") // expect: Err("index 1 is out of range for a list of 1 item")
+  // The value runs first, so what it did to the list is what gets checked.
+  let shrinking = catchPanic(() => {
+    let xs = MutList.empty()
+    xs.push("a".upper())
+    xs.push("b".upper())
+    xs[1] = { xs.clear(); "c".upper() }
+    return xs.length
+  })
+  print("${debug(shrinking)}") // expect: Err("index 1 is out of range for a list of 0 items")
+  let setting = catchPanic(() => {
+    let xs: MutList<string> = MutList.empty()
+    xs.set(0, "y".upper())
+    return 1
+  })
+  print("${debug(setting)}") // expect: Err("index 0 is out of range for a list of 0 items")
+}

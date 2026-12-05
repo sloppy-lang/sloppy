@@ -1,0 +1,39 @@
+// A retry's delay waited out on `time.TestClock`, with no `now:` passed anywhere and nothing waiting.
+import std/queue
+import std/resilience
+import std/time { Instant, TestClock }
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table notes (id integer primary key, note text not null) strict;
+}
+
+type NotYet = { why: string }
+
+let SOON: queue.Kind<string> = queue.Kind { name: "soon" }
+
+fn soon(db: Db, job: queue.Job, note: string): Result<void, NotYet | DbError> {
+  if job.attempt == 0 { return Err(NotYet { why: "the first try" }) }
+  try db.sql { insert into notes (note) values (${note}) }
+  return Ok()
+}
+
+fn state(db: Db, id: int): Result<string?, DbError> {
+  return Ok((try queue.find(db, id))?.state)
+}
+
+test "a retry is due once the clock has moved on by its delay" {
+  let clock = TestClock.freeze(at: Instant.fromEpochSeconds(1800000000))
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try queue.install(db)
+  let worker = queue.worker(() => Db.open(":memory:")).handle(SOON, soon, retry: _ => resilience.retryEvery(Duration.seconds(30), retries: 3))
+  let id = try queue.enqueue(db, SOON, "shipped") ?? panic("it has no key, so it's always enqueued")
+  assert try worker.runDue(db) == 1
+  assert try state(db, id) == Some("pending")
+  clock.advance(Duration.seconds(29))
+  assert try worker.runDue(db) == 0
+  clock.advance(Duration.seconds(1))
+  assert try worker.runDue(db) == 1
+  assert try state(db, id) == Some("done")
+}

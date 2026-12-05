@@ -1,0 +1,6 @@
+<!-- wrong: title is in the namespace of the report, and section declares it in its own, urn:example:b -->
+<a:report xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c">
+  <b:section><a:title>One</a:title></b:section>
+  <c:stamp>2026-03-14T10:00:00Z</c:stamp>
+  <a:pages>2</a:pages>
+</a:report>

@@ -1,0 +1,11331 @@
+package sloppy
+
+import "base:intrinsics"
+import "core:fmt"
+import "core:hash"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "core:strings"
+
+/*
+Generates C, one function per set of concrete type arguments, from what the checker recorded.
+
+Ownership: a parameter is owned by the callee, unless the function only reads it, and every expression produces an owned value. Reading a local
+retains a copy, unless this is its last use: then it moves and the variable is zeroed. That lets `list.add(x)` find a list nothing else holds and
+update it in place. Releasing zero is harmless, so scopes release all their variables at the end, moved or not.
+
+Parameters that are only read are lent: see `Borrowing` below.
+*/
+
+C_Type :: struct {
+	key:     string,
+	name:    string, // the C type
+	type:    ^Type,
+	rc:      bool, // holds a reference, so it needs retains and releases
+	heap:    bool, // a pointer to an object with a header
+	zero:    string,
+	id:      int,
+	eq, hash, show, cmp: bool, // which generated helpers exist
+	clone:   bool,
+	drop:    string, // for a closure on the stack, which isn't freed: what releases what it captured
+	drop_fn: string, // for an object: the function in its header, which is what the runtime knows its kind by. See `define_drop`
+	root:    bool, // a mutable object that could be on a cycle, so it's registered while alive: see "Cycles"
+	visits:  bool, // its `trv_` helper exists
+	shares:  bool, // its `shv_` helper exists
+	held:    string, // for a value that isn't an object: the box it goes in as a value of an interface's type, once made: see `held_box`
+	held_drop: string, // and that box's drop, if what it holds is counted
+}
+
+// What's needed to mark something as shared with another thread: see `share_text`.
+Share_Field :: struct {
+	ct:    ^C_Type,
+	value: string, // C, in terms of `x`
+	when_: string, // C that says whether it's there, or nothing
+}
+
+Share_Def :: struct {
+	drop, struct_name: string,
+	fields: []Share_Field,
+	each:   bool, // once for each of its `f_length`, with `i`
+	ring:   bool, // once for each thing in a `Channel`'s buffer, with `i`
+	forget: bool, // it's on this thread's list of cycle-collector roots, and is about to stop being this thread's alone
+	refuse: string, // C: a type that's only safe on one thread, and what to call it
+	table:  bool, // a map or set: up to its `used`, stepping over holes
+	names:  []string, // as in `Drop_Def`
+	layout: string,
+}
+
+Local :: struct {
+	name: string,
+	ct:   ^C_Type,
+}
+
+Frame :: struct {
+	locals: [dynamic]Local,
+	temps:  [dynamic]Local,
+	defers: [dynamic]^Expr,
+	scope:   string, // the handle of a `scope` whose block this frame surrounds
+	on_exit: string, // C to run first when leaving this frame
+	late:     string, // for the `scope` a fixture provides from: C to run if its tasks don't end in time, after which they're cancelled
+	panicked: string, // and C to run if one of them panicked, at any time
+}
+
+// How long a fixture's scope has to end in once its test is over: past the 5 s a server's requests get to drain by default, and under the 10 s the broker gives a
+// host for the whole run to end, which leaves its `defer`s the rest.
+FIXTURE_SCOPE_END_NS: i64 : 8_000_000_000 // an `i64`, as the compiler built for wasm has a 32-bit `int`
+
+Fn_Ctx :: struct {
+	b:       strings.Builder,
+	from:    []^Type,
+	to:      []^Type,
+	ret:     ^Type,
+	in_test: bool,
+	in_fixture: bool,
+	run_host: bool,
+	frames:  [dynamic]Frame,
+	loop_frame: int, // the frame of the loop `break` and `continue` leave
+	names:   map[^Binding]string,
+	parent:  ^Fn_Ctx,
+	name:    string, // the C function's, which what's only its own is named after
+	next_local: int, // its own numbering, so its C doesn't depend on what came before it
+	wheres:  map[string]string, // where it can panic, by the text, in a debug build: see `where_text`
+	debug:   bool, // written by someone, in a build for a debugger, so its C says which line each statement came from: see `mark_line`
+	line:    int, // the line the C being written is said to be from, and in which file
+	line_file: string,
+	named:   [dynamic]Named_Local, // its locals that have names in the source, for `name_locals`
+	parts:   ^[dynamic]Assert_Part, // while an assert's condition is written, what it's made of, to show if it fails: see `note_part`
+	parts_depth: int, // the frame the assert's checks are in, since a deeper frame is gone before they run
+	moved:   [dynamic]string, // the locals an assert's condition has moved out of, which are empty from then on
+	written: map[^Expr]bool, // the assert condition's parts as written in it, not a default or a constant from elsewhere
+	written_from, written_to: int, // and where it is in this file
+	loops:   [dynamic]Test_Loop, // in a test's own body, the `for`s around what's being written, outermost first: see `emit_assert`
+	failed:  string, // in a test with an assert in a `for`, the local that says one failed, so the test can go on to the next item
+	in_range: [dynamic]In_Range, // positions the `for`s around what's being written go through, which `xs[i]` needs no check for: see `loop_in_range`
+	read_once: [dynamic]Read_Once, // lists whose length and items a `for` around what's being written read before it: see `read_lists_once`
+	callers_place: bool, // a prelude function whose panics name the line that called it, which it keeps in `sl_at`: see `names_callers_place`
+	returning: string, // C: while a `return`'s `defer`s run, what releases the value it's returning, should one of them unwind instead: see `emit_return`
+	shown:   string, // in a build for `--since`, what its report calls this function, as `fn Order.cancel`, if someone wrote it: see test_since.odin
+	since_part: bool, // and whether it's made for a function someone wrote, as a query's is, so it's part of what that function is
+	fn_info: ^Fn_Info, // the function this is, for `__callerName`; a closure has its `parent`'s
+}
+
+// A loop's counter that only goes through positions of a `List`, as in `for i in 0..xs.length` or `for i, x in xs`.
+In_Range :: struct {
+	list, index: ^Binding,
+}
+
+// A list a loop indexes, with the C locals that hold its length and where its items are.
+Read_Once :: struct {
+	list:          ^Binding,
+	length, items: string,
+}
+
+// A `for` in a test's own body, and the frame its `continue` leaves.
+Test_Loop :: struct {
+	s:     ^Stmt,
+	frame: int,
+}
+
+// A piece of an assert's condition, and where its value is until the end of the statement.
+Assert_Part :: struct {
+	e:     ^Expr,
+	value: string,
+	type:  ^Type,
+	place: bool, // read where it is, rather than a temporary of its own
+}
+
+Instance :: struct {
+	f:       ^Fn_Info,
+	from:    []^Type,
+	to:      []^Type,
+	name:    string, // takes everything owned, for what calls through a pointer
+	lent_name: string, // the function itself, if any parameter is only read
+	params:  []^Type, // including self
+	ret:     ^Type,
+	// What first asked for it, so a template's error reached through generic functions is reported at the program's own call.
+	asked_in:  ^Source_File,
+	asked_at:  Pos,
+	asked_end: int,
+	asked_by:  ^Instance, // the instance whose body asked, if it was one
+}
+
+Gen :: struct {
+	grew_said: bool, // a function asked for at a type too deep to make has been reported, once
+	rebox_said: map[string]bool, // one interface's value given where another's goes, reported once for each pair
+	file:      ^Source_File,
+	types:     strings.Builder,
+	protos:    strings.Builder,
+	funcs:     strings.Builder,
+	ctypes:    map[string]^C_Type,
+	instances: map[string]^Instance,
+	interned:  [dynamic]^Type, // the one copy of each concrete type, by `canon_id`: see `intern`
+	intern_slots: map[u64]u32, // which of those has a shape with this hash, or the next hash along on a collision
+	interned_keys: [dynamic]string, // by `canon_id`: its `type_key`, once it's been asked for
+	ctype_of:  [dynamic]^C_Type, // by `canon_id`: what `ctype` found for it
+	instance_of: map[Instance_Key]^Instance, // what `instance` found, by the numbers of its concrete types
+	work:      [dynamic]^Instance,
+	literals:  map[string]string,
+	changes_nothing_of: map[^Fn_Info]bool, // what `changes_nothing` found
+	sees_of:   map[^Fn_Info]Seen_Of, // what `sees` found
+	shows_apart: map[string]string, // the functions that show a type holding a variant its methods are made for, by its key: see `need_show`
+	sees_cycle: bool, // `sees` met a function it's still working out, so what it found may not be all yet
+	embeds:    map[string]string, // what `__embed`s reached define, by their C names, from the paths of their files: see embedded.odin
+	convs:     map[string]string,
+	marks:     map[string]bool, // each `__mark<Tag, T>()` this pass reached, by its types: see `marks_known`
+	vtables:   map[string]string,
+	thunks:    map[string]string,
+	boxes:     map[string]string,
+	box_roots: map[string]bool, // by box: whether it's registered, as in `Cycles`
+	box_drops: map[string]string, // by box: its drop
+	drops_made: map[string]bool, // each drop, `trace_` and `share_` written, by name, so one that kinds share is written once: see "Drops"
+	traces_made: map[string]bool,
+	closures_made: map[string]bool, // each closure's struct written, and its function when they're merged, by name: see "Closures"
+	units:     map[string]string,
+	next_id:   int,
+	fc:        ^Fn_Ctx,
+	errors:    [dynamic]Gen_Error,
+	at:        ^Expr, // what's being generated, for saying where something went wrong
+	cmps:     map[string]string, // comparison functions that aren't just a type's own `cmp_`
+	constants: map[^Binding]string, // literal data, laid out once
+	// Top-level `let`s worked out at start: see `start_lets`.
+	lets:      map[^Binding]string, // each that's reached, and its static
+	let_of:    map[string]^Binding, // the other way around
+	let_work:  [dynamic]^Binding, // what's still to be given the function that fills it
+	lets_reached: [dynamic]^Binding, // in the order first reached, so the output doesn't depend on a map's order
+	node:      string, // what's being generated, by its C name
+	needs:     map[string][dynamic]string, // what each of those calls, uses and reads
+	node_names: map[string]string, // the program's own functions, by their C names, for saying what a circle goes through
+	reuse_field: string, // where the next call's receiver came from, when it's about to be assigned back there
+	reuse_when: string, // C: and that it's only to be taken if this is true
+	with_into: string, // where the next `with` is about to be assigned, when that's what it starts from
+	reuse_text: bool, // the next string being built starts with a variable that's about to be replaced with it
+	tasks:     bool, // generating for the scheduler: panics unwind, so whatever can fail is followed by a check
+	testing:   bool, // generating a test program, which always has tasks
+	needs_tasks: bool, // something reached needs the scheduler
+	stopped_for_tasks: bool, // and this pass, without them, stopped there
+	test_skips:   bool, // a test says `skip`
+	fixture_runtime: bool, // FIXTURE_RUNTIME is written
+	cover_taken: map[int]string, // in a build for `--since`, which function has each coverage byte, so no two share one: see `write_function`
+	test_includes: bool, // a test has a timeout or a fixture for the whole run, which need these
+	in_snapshot: bool, // the call to `snapshot` being written is the one its check is around
+	any_used:  bool, // something reached calls `any`, so the test program has runtime/any.c, and its `sim test`s shrink what fails
+	let_named: struct {value: ^Expr, name: string}, // the `let` whose value is being written, which names what `any` makes
+	benched:   bool, // the test being written calls `bench`, which `sloppy test --bench` runs it for
+	no_text:  bool, // for `check`, which keeps no C, so function bodies aren't written
+	asked_in_a_build: bool, // this is the program a build asks rules of, which `__askedInABuild` says
+	libraries_reached: map[string]bool, // the libraries whose C something reached calls, by name: see `program_reaches_library`
+	needs_tls:   bool, // something reached needs OpenSSL
+	needs_fetch_tls: bool, // something reached needs OpenSSL, for `import std/fetch`
+	needs_net_tls: bool, // and for `import std/net`
+	needs_http_h2: bool, // something reached serves HTTP/2
+	needs_fetch_h2: bool, // something reached speaks HTTP/2 without TLS, for `import std/fetch`
+	needs_openssl_crypto: bool, // something reached is in `import std/crypto`'s part that needs OpenSSL
+	needs_atomic_or_temp: bool, // `fs.writeText` or a temporary file was reached, whose C a release build otherwise leaves out of the runtime
+	needs_unicode: bool, // Unicode's case, `trim`, normalization, graphemes or `Char` questions were reached, which are in sl_unicode.c
+	needs_zstd_encoder: bool, // something reached compresses zstd
+	// The levels zstd is asked for, which decide how much of its encoder is built: see `note_zstd_level`.
+	zstd_all_levels: bool,
+	zstd_level_takers: [dynamic]^Fn_Info,
+	zstd_levels_passed_on: [dynamic]^Binding,
+	uses_decimal: bool, // a `Decimal` was reached, so `sl_decimal.h` is included
+	in_decoder:  bool, // generating a type's `__unmarshal`
+	// `Age(n).expect("why")`, made with its rule asked in place, and the words its panic starts with. See `gen_expected`.
+	expected:     ^Expr,
+	expected_why: string,
+	written_at:  ^Pos, // what's being generated was made from this, as it has no file of its own
+	locals_declared: bool, // what a `TaskLocal` uses when there are no tasks
+	shown_declared:  bool, // what `__shownDepth` uses when there are no tasks
+	on_cycle:  map[string]bool, // see "Cycles"
+	reachable: map[string]map[string]^Type,
+	traces:    strings.Builder, // what the cycle collector needs, written out only if something could close a cycle
+	trace_protos: strings.Builder,
+	cycle_types: strings.Builder,
+	has_roots: bool,
+	shares:    [dynamic]Share_Def, // only written out if something reached goes to another core
+	needs_shares: bool,
+	cuts:      [dynamic]Cut, // where each definition in `funcs` ends, so the C can be cut into files there: see split_c
+	reached:   [dynamic]u32, // the `canon_id` of each expression's type, in the order they were generated: see `needs_of`
+	reached_from: int, // where the work item being generated started in it
+	ids_taken: map[int]Taken_Id, // by `stable_id`, what each number was given to
+	contents:  map[u64]bool, // by `content_id`, hashes of what's been named
+	// For a debugger, in a build that's for one: what each C type and function is in the source, as entries of the Python dicts `sloppy_load` takes,
+	// and the typedefs that give a type of one value a name of its own in C, by the type's key. See `write_debug_script`.
+	debug_types: strings.Builder,
+	debug_functions: strings.Builder,
+	debug_typedefs: strings.Builder,
+	debug_distinct: map[string]string,
+	emitting:  ^Instance, // what's being generated, if it's a function: it asks for the instances it calls
+	specializations_said: map[^Specialization]bool, // what checking each template's instance said, reported once per pass: see `specialized`
+}
+
+// Where in the C a work item's definitions end, and their names, which decide which file they go in.
+Cut :: struct {
+	end:  int,
+	name: string,
+	// Only this function, which split_c leaves out if nothing names it: the owned entry of a function that's called lent. In one file clang would drop it
+	// as `static` and unused, and functions in separate files aren't `static`.
+	only_function: string,
+	// Where in `g.reached` the types of what was worked out for it are, and then their C names: see `needs_of`.
+	reached: [2]int,
+	needs: []string,
+}
+
+// Whether positions go in strings of their own, so a line added above a function leaves its C unchanged. That's for a debug build, whose
+// files are recompiled only when they change. A release build keeps them inline: it's one file, and its bytes are what ship.
+positions_apart: bool
+
+// What the last program generated has to be linked with for its `__embed`s: see embedded.odin.
+program_embeds: map[string]string
+
+// Whether the C says which line of which `.slop` file each statement came from, as `#line`, for a debugger: `-g`. Without it, a line added
+// above a function leaves its C unchanged, which keeps a debug build's objects, so it's only on when a build asks.
+debug_lines: bool
+
+// Whether closures whose C is the same are one function: in a build that keeps no names, where nothing could tell which one ran. See "Closures".
+merge_closures: bool
+
+@(private = "file")
+g: Gen
+
+Gen_Error :: struct {
+	file:    ^Source_File,
+	pos:     Pos,
+	end:     int,
+	message: string,
+}
+
+@(private = "file")
+gen_error :: proc(message: string) {
+	at := Gen_Error{g.file, Pos{0, 1, 1}, 1, message}
+	if g.at != nil && is_users(g.file) {
+		at.pos, at.end = g.at.pos, g.at.end
+	} else {
+		at.file, at.pos, at.end = nearest_users_place()
+	}
+	append(&g.errors, at)
+}
+
+// Where in the program's own code what's being generated was asked for: the call that made this instance, or the call that made the one
+// that asked for it, and so on, past the prelude and libraries. The start of the file when there's none, as for `main` itself.
+nearest_users_place :: proc() -> (file: ^Source_File, pos: Pos, end: int) {
+	file, pos, end = g.file, Pos{0, 1, 1}, 1
+	if g.at != nil && is_users(g.file) do return g.file, g.at.pos, g.at.end
+	for by := g.emitting; by != nil; by = by.asked_by {
+		if is_users(by.asked_in) && by.asked_end > 0 do return by.asked_in, by.asked_at, by.asked_end
+	}
+	if g.emitting != nil && g.emitting.f.decl != nil && g.emitting.f.pkg != nil && is_users(g.emitting.f.pkg.file) do return g.emitting.f.pkg.file, g.emitting.f.decl.pos, g.emitting.f.decl.pos.offset + len(g.emitting.f.name)
+	return
+}
+
+// How an object that's never counted or freed starts.
+@(private = "file")
+IMMORTAL_HEADER :: "{{{1, SL_IMMORTAL}}, NULL}"
+
+// A local's name, such as `t12`: the prefix and then `next_id`, in one allocation and without a format. dbui's `check` makes more than 80,000.
+@(private = "file")
+local_name :: proc(prefix: string) -> string {
+	n := next_id()
+	digits: [20]u8
+	i := len(digits)
+	for {
+		i -= 1
+		digits[i] = u8('0' + n % 10)
+		n /= 10
+		if n == 0 do break
+	}
+	return strings.concatenate({prefix, string(digits[i:])})
+}
+
+// A number for a local, counted per function, so a function's C doesn't depend on any other.
+@(private = "file")
+next_id :: proc() -> int {
+	if g.fc != nil {
+		g.fc.next_local += 1
+		return g.fc.next_local
+	}
+	g.next_id += 1
+	return g.next_id
+}
+
+// A number for something the whole program shares, from what it is (its package, declaration and type arguments, or its text) rather than
+// from when it was first needed, so an edit elsewhere doesn't rename it and unchanged code gives the same C. On a collision, whichever came
+// first keeps the number. `identity` starts with the kind of thing it is, so a type and a literal can't collide. Two are the same only if their
+// text is, as closures, drops and the rest are merged by it: two with the same hash and different text would otherwise run each other's code.
+@(private = "file")
+stable_id :: proc(identity: string) -> int {
+	whole := hash.fnv64a(transmute([]u8)identity)
+	if stable_id_hash_bits < 64 do whole &= (u64(1) << stable_id_hash_bits) - 1
+	id := int(whole % 100_000_000)
+	for {
+		taken, ok := g.ids_taken[id]
+		if !ok {
+			g.ids_taken[id] = {whole, strings.clone(identity)}
+			return id
+		}
+		if taken.hash == whole && taken.identity == identity do return id
+		id = (id + 1) % 100_000_000
+	}
+}
+
+// What a number from `stable_id` was given to.
+Taken_Id :: struct {
+	hash:     u64,
+	identity: string,
+}
+
+// For a test, which makes it fewer so that things whose text differs have the same hash.
+stable_id_hash_bits: uint = 64
+
+// The same for data, from its contents. Identical data seen again gets the next number, as they're separate objects.
+@(private = "file")
+content_id :: proc(kind, text: string) -> int {
+	for n := 0;; n += 1 {
+		identity := tprintf("%s %s #%d", kind, text, n)
+		whole := hash.fnv64a(transmute([]u8)identity)
+		if whole in g.contents do continue
+		g.contents[whole] = true
+		return stable_id(identity)
+	}
+}
+
+@(private = "file")
+unsupported :: proc(pos: Pos, end: int, what: string) {
+	report(g.file, pos, end, tprintf("the code generator doesn't support %s yet", what))
+}
+
+@(private = "file")
+w :: proc(format: string, args: ..any) {
+	// `check` generates only for its messages, and nothing reads a function's body back.
+	if g.no_text do return
+	sbprintf(&g.fc.b, format, ..args)
+	strings.write_byte(&g.fc.b, '\n')
+}
+
+// A type with every unknown settled and every generic replaced, ready to name. Returns the one copy `intern` keeps, unless a generic's
+// parameter got through, which is a bug `ctype` reports.
+@(private = "file")
+canon :: proc(t: ^Type) -> ^Type {
+	return canon_in(t, nil, nil)
+}
+
+// `canon(subst(t, from, to))` in one walk, making nothing new for a type seen before.
+@(private = "file")
+canon_in :: proc(t: ^Type, from, to: []^Type) -> ^Type {
+	t := prune(t)
+	if t == nil do return intern(t_void^)
+	if is_interned(t) do return t // which has nothing left to replace
+	#partial switch t.kind {
+	case .Param:
+		for f, i in from {
+			if f == t do return canon(to[i])
+		}
+		return t
+	case .Var:
+		#partial switch t.literal {
+		case .Int: return intern(t_int^)
+		case .Float: return intern(t_float^)
+		}
+		return intern(t_void^)
+	case .Poison, .Never, .Void, .Prim:
+		return intern(t^)
+	case .Named, .Variant:
+		// `Orders` from `schema Orders "..."` is its engine's `Db`: once checked, that's all a connection is.
+		if t.kind == .Named && t.info.database != nil do return intern(Type{kind = .Named, info = t.info.database})
+		if len(t.args) == 0 do return intern(t^)
+		buf: [8]^Type
+		args := len(t.args) <= len(buf) ? buf[:len(t.args)] : make([]^Type, len(t.args), context.temp_allocator)
+		all := true
+		for a, i in t.args {
+			args[i] = canon_in(a, from, to)
+			all = all && is_interned(args[i])
+		}
+		shape := t^
+		shape.args = args
+		if all do return intern(shape)
+		out := new_clone(shape)
+		out.args = slice.clone(args)
+		return out
+	case .Fn:
+		buf: [8]^Type
+		params := len(t.params) <= len(buf) ? buf[:len(t.params)] : make([]^Type, len(t.params), context.temp_allocator)
+		all := true
+		for a, i in t.params {
+			params[i] = canon_in(a, from, to)
+			all = all && is_interned(params[i])
+		}
+		shape := t^
+		shape.params = params
+		shape.ret = canon_in(t.ret, from, to)
+		if all && is_interned(shape.ret) do return intern(shape)
+		out := new_clone(shape)
+		out.params = slice.clone(params)
+		return out
+	case .Set:
+		// What a parameter stands for can be a union itself, which `prune` flattens into this one.
+		if len(from) > 0 do return canon(subst(t, from, to))
+		// `Order.Draft | Order.Paid` is just an `Order` in memory, so members are distinct only by layout.
+		members := make([dynamic]^Type, context.temp_allocator)
+		keys := make(map[string]bool, context.temp_allocator)
+		all := true
+		for m in t.members {
+			c_m := canon(m)
+			if c_m.kind == .Variant do c_m = parent_of(c_m)
+			if c_m.kind == .Void do continue // a generic's `E` that nothing ever settled
+			k := type_key(c_m)
+			if k in keys do continue
+			keys[k] = true
+			append(&members, c_m)
+			all = all && is_interned(c_m)
+		}
+		slice.sort_by(members[:], proc(a, b: ^Type) -> bool {return type_key(a) < type_key(b)})
+		if len(members) == 0 do return intern(t_void^)
+		if len(members) == 1 do return members[0]
+		shape := t^
+		shape.members = members[:]
+		if all do return intern(shape)
+		out := new_clone(shape)
+		out.members = slice.clone(members[:])
+		return out
+	}
+	return t
+}
+
+// Whether this is the one copy of a concrete type that `intern` keeps. A copy of it isn't, though it has the same number, nor is one kept by an earlier pass.
+@(private = "file")
+is_interned :: #force_inline proc(t: ^Type) -> bool {
+	id := int(t.canon_id)
+	return id != 0 && id <= len(g.interned) && g.interned[id - 1] == t
+}
+
+// The one copy of a concrete type of this shape, whose parts are each the one copy of theirs, so a type's key and C type are each worked out
+// once. `shape`'s parts can be temporary, as they're copied the first time. Two differ by what `type_key` and their C read: a `fn`'s
+// `mutable` counts, and what it captured, which is only for the checker's messages, doesn't. So does whether a variant is meant, which the
+// same C type can be either way, as what it's handed to sees its union only when it isn't (see `widen_handed`).
+@(private = "file")
+intern :: proc(shape: Type) -> ^Type {
+	mix :: #force_inline proc(h: u64, v: u64) -> u64 {return (h ~ v) * 0x100000001b3}
+	ids :: proc(h: u64, types: []^Type) -> u64 {
+		h := mix(h, u64(len(types)))
+		for t in types do h = mix(h, u64(t.canon_id))
+		return h
+	}
+	h := mix(0xcbf29ce484222325, u64(shape.kind))
+	#partial switch shape.kind {
+	case .Prim: h = mix(mix(h, u64(shape.prim)), u64(uintptr(shape.info)))
+	case .Named: h = ids(mix(h, u64(uintptr(shape.info))), shape.args)
+	case .Variant: h = ids(mix(mix(mix(h, u64(uintptr(shape.info))), u64(shape.variant)), shape.taken_apart ? 1 : 0), shape.args)
+	case .Fn: h = mix(ids(mix(h, u64(shape.mutable)), shape.params), u64(shape.ret.canon_id))
+	case .Set: h = ids(h, shape.members)
+	}
+	for {
+		id, taken := g.intern_slots[h]
+		if !taken do break
+		if same_shape(g.interned[id - 1], shape) do return g.interned[id - 1]
+		h += 1
+	}
+	out := new_clone(shape)
+	#partial switch shape.kind {
+	case .Named, .Variant: out.args = len(shape.args) > 0 ? slice.clone(shape.args) : nil
+	case .Fn: out.params = slice.clone(shape.params)
+	case .Set: out.members = slice.clone(shape.members)
+	}
+	append(&g.interned, out)
+	append(&g.interned_keys, "")
+	append(&g.ctype_of, nil)
+	out.canon_id = u32(len(g.interned))
+	g.intern_slots[h] = out.canon_id
+	return out
+}
+
+@(private = "file")
+same_shape :: proc(a: ^Type, b: Type) -> bool {
+	same :: proc(x, y: []^Type) -> bool {
+		if len(x) != len(y) do return false
+		for t, i in x {
+			if t != y[i] do return false
+		}
+		return true
+	}
+	if a.kind != b.kind do return false
+	#partial switch a.kind {
+	case .Prim: return a.prim == b.prim && a.info == b.info
+	case .Named: return a.info == b.info && same(a.args, b.args)
+	case .Variant: return a.info == b.info && a.variant == b.variant && a.taken_apart == b.taken_apart && same(a.args, b.args)
+	case .Fn: return a.mutable == b.mutable && a.ret == b.ret && same(a.params, b.params)
+	case .Set: return same(a.members, b.members)
+	}
+	return true
+}
+
+@(private = "file")
+parent_of :: proc(t: ^Type) -> ^Type {
+	if is_interned(t) do return intern(Type{kind = .Named, info = t.info, args = t.args})
+	out := new(Type)
+	out.kind, out.info, out.args = .Named, t.info, t.args
+	return out
+}
+
+@(private = "file")
+mono :: proc(t: ^Type) -> ^Type {
+	if g.fc == nil do return canon(t)
+	return canon_in(t, g.fc.from, g.fc.to)
+}
+
+@(private = "file")
+unique_type_name :: proc(info: ^Named_Info) -> string {
+	if info.pkg == nil || info.pkg == c.root || info.is_prelude do return info.name
+	return tprintf("%s:%s", package_key(info.pkg), info.name)
+}
+
+type_key :: proc(t: ^Type) -> string {
+	t := prune(t)
+	if t == nil do return "void"
+	// The one copy of a concrete type keeps its key, as it's asked for often.
+	if is_interned(t) {
+		if key := g.interned_keys[t.canon_id - 1]; key != "" do return key
+		key := strings.clone(type_key_of(t))
+		g.interned_keys[t.canon_id - 1] = key
+		return key
+	}
+	return type_key_of(t)
+}
+
+@(private = "file")
+type_key_of :: proc(t: ^Type) -> string {
+	switch t.kind {
+	case .Poison, .Never, .Void:
+		return "void"
+	case .Prim:
+		return t.prim == .Decimal ? "decimal.Decimal" : t.info.name // as a program can have a type of its own called `Decimal`
+	case .Var:
+		#partial switch t.literal {
+		case .Int: return "int"
+		case .Float: return "float"
+		}
+		return "void"
+	case .Param:
+		return tprintf("<%s>", t.name)
+	case .Fn:
+		return "fn"
+	case .Named, .Variant:
+		if len(t.args) == 0 do return unique_type_name(t.info)
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, unique_type_name(t.info))
+		strings.write_byte(&b, '<')
+		for a, i in t.args {
+			if i > 0 do strings.write_byte(&b, ',')
+			strings.write_string(&b, type_key(a))
+		}
+		strings.write_byte(&b, '>')
+		return strings.to_string(b)
+	case .Set:
+		b := strings.builder_make(context.temp_allocator)
+		for m, i in t.members {
+			if i > 0 do strings.write_byte(&b, '|')
+			strings.write_string(&b, type_key(m))
+		}
+		return strings.to_string(b)
+	}
+	return "?"
+}
+
+@(private = "file")
+is_by_value_union :: proc(info: ^Named_Info) -> bool {return info == option_info || info == result_info}
+
+// A union whose variants hold nothing, as `type Color = | Red | Blue`. Each of its values is one immortal object, made once (see `gen_unit`), so
+// it's never counted: keeping one, or letting it go, does nothing.
+@(private = "file")
+is_enum :: proc(info: ^Named_Info) -> bool {
+	if info.kind != .Union || is_by_value_union(info) do return false
+	for v in info.variants do if len(v.fields) > 0 || len(v.payload) > 0 do return false
+	return true
+}
+
+@(private = "file")
+is_list :: proc(info: ^Named_Info) -> bool {return info.is_prelude && (info.name == "List" || info.name == "MutList")}
+
+@(private = "file")
+is_table :: proc(info: ^Named_Info) -> bool {return info.is_prelude && (info.name == "Map" || info.name == "MutMap" || info.name == "Set" || info.name == "MutSet")}
+
+@(private = "file")
+c_field :: proc(name: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "f_")
+	for i in 0 ..< len(name) {
+		ch := name[i]
+		if ch < 0x80 {
+			strings.write_byte(&b, ch)
+		} else {
+			sbprintf(&b, "_%02x", ch)
+		}
+	}
+	return strings.clone(strings.to_string(b))
+}
+
+@(private = "file")
+PRIM_NAMES := [Prim]string {
+	.Int    = "int64_t",
+	.I8     = "int8_t",
+	.I16    = "int16_t",
+	.I32    = "int32_t",
+	.I64    = "int64_t",
+	.U8     = "uint8_t",
+	.U16    = "uint16_t",
+	.U32    = "uint32_t",
+	.U64    = "uint64_t",
+	.Float  = "double",
+	.F32    = "float",
+	.Bool   = "bool",
+	.String = "SlString *",
+	.Char   = "uint32_t",
+	.Decimal = "SlDecimal",
+}
+
+// The C type for a concrete type, defining it on first use.
+@(private = "file")
+ctype :: proc(t: ^Type, from: []^Type = nil, to: []^Type = nil) -> ^C_Type {
+	t := canon_in(t, from, to)
+	if t.kind == .Variant do t = parent_of(t)
+	interned := is_interned(t)
+	if interned {
+		if found := g.ctype_of[t.canon_id - 1]; found != nil do return found
+	}
+	key := type_key(t)
+	if existing, ok := g.ctypes[key]; ok {
+		if interned do g.ctype_of[t.canon_id - 1] = existing
+		return existing
+	}
+
+	// Distinct and opaque types are their base in memory.
+	if t.kind == .Named && t.info.kind == .Distinct && t.info.base != nil {
+		base := ctype(t.info.base, t.info.params, t.args)
+		g.ctypes[key] = base
+		if interned do g.ctype_of[t.canon_id - 1] = base
+		return base
+	}
+
+	ct := new(C_Type)
+	ct.key = strings.clone(key)
+	ct.type = t
+	ct.id = stable_id(tprintf("type %s", key))
+	ct.zero = "{0}"
+	g.ctypes[ct.key] = ct
+	if interned do g.ctype_of[t.canon_id - 1] = ct
+
+	if grows_without_end(t) {
+		ct.name = "SlUnit"
+		ct.zero = "0"
+		return ct
+	}
+
+	#partial switch t.kind {
+	case .Void, .Never, .Poison, .Var:
+		ct.name = "SlUnit"
+		ct.zero = "0"
+	case .Prim:
+		ct.name = PRIM_NAMES[t.prim]
+		ct.rc = t.prim == .String
+		ct.heap = ct.rc
+		ct.zero = ct.rc ? "NULL" : (t.prim == .Bool ? "false" : "0")
+		if t.prim == .Decimal {
+			// Two words, and counted only in its heap form, which `sl_dec_retain` and the rest look for: see `is_decimal_ct`.
+			ct.rc = true
+			ct.zero = "{0}"
+			g.uses_decimal = true
+		}
+	case .Fn:
+		ct.name = "SlClosure *"
+		ct.rc, ct.heap = true, true
+		ct.zero = "NULL"
+	case .Param:
+		// Getting here is a bug, and saying where is more use than a crash.
+		gen_error(aprintf("the code generator doesn't know what the generic parameter `%s` is here", t.name))
+		ct.name = "SlUnit"
+		ct.zero = "0"
+	case .Set:
+		define_set(ct, t)
+	case .Named:
+		switch t.info.kind {
+		case .Prim:
+			ct.name = PRIM_NAMES[t.info.self_type.prim]
+		case .Interface:
+			define_interface(ct, t)
+		case .Distinct:
+			ct.name = "SlUnit"
+			ct.zero = "0"
+		case .Foreign:
+			ct.name = "void *"
+			ct.zero = "NULL"
+			if t.info.drops != nil do define_handle(ct, t)
+		case .Record, .Union:
+			switch {
+			case t.info.is_prelude && t.info.name == "Scope": define_scope(ct)
+			case t.info.is_prelude && t.info.name == "Channel": define_channel(ct, t)
+			case is_by_value_union(t.info): define_by_value_union(ct, t)
+			case is_list(t.info): define_list(ct, t)
+			case is_table(t.info): define_table(ct, t)
+			case t.info.kind == .Union: define_heap_union(ct, t)
+			case: define_record(ct, t)
+			}
+			note_debug_type(ct, t)
+		}
+	}
+	return ct
+}
+
+// What a debugger is told a C type is: its kind, what the source calls it, and a union's variants in the order of their tags.
+@(private = "file")
+note_debug_type :: proc(ct: ^C_Type, t: ^Type) {
+	info := t.info
+	if !debug_lines || info.is_prelude && (info.name == "Scope" || info.name == "Channel") do return
+	kind := "record"
+	switch {
+	case is_by_value_union(info): kind = "option"
+	case is_list(info): kind = "list"
+	case is_table(info): kind = len(t.args) > 1 ? "map" : "set"
+	case info.kind == .Union: kind = "union"
+	}
+	sbprintf(&g.debug_types, "'T%d':('%s','%s'", ct.id, kind, type_name(t))
+	if info.kind == .Union && !is_list(info) && !is_table(info) {
+		strings.write_string(&g.debug_types, ",[")
+		for v in info.variants do sbprintf(&g.debug_types, "'%s',", v.name)
+		strings.write_string(&g.debug_types, "]")
+	}
+	strings.write_string(&g.debug_types, "),\n")
+}
+
+// The C type to declare something of this type with. In a build for a debugger, a type of one value (that value in memory) gets a typedef of its
+// own, so a debugger can tell a `Duration` from an `int`. The typedefs go before every other type, so they can only name what's declared by then:
+// C's own types, and a pointer to a struct.
+@(private = "file")
+declared_ctype :: proc(type: ^Type) -> string {
+	ct := ctype(type)
+	if !debug_lines do return ct.name
+	t := canon(type)
+	if t.kind != .Named || t.info.kind != .Distinct || t.info.base == nil do return ct.name
+	key := type_key(t)
+	if name, ok := g.debug_distinct[key]; ok do return name
+	name := ct.name
+	if strings.has_prefix(ct.name, "T") {
+		tag := strings.trim_suffix(ct.name, " *")
+		if tag != ct.name && strings.contains(string(g.types.buf[:]), tprintf("struct %s {{", tag)) {
+			name = aprintf("D%d", stable_id(tprintf("distinct %s", key)))
+			sbprintf(&g.debug_typedefs, "typedef struct %s %s;\n", tag, tag)
+		}
+	} else if ct.name != "SlUnit" {
+		name = aprintf("D%d", stable_id(tprintf("distinct %s", key)))
+	}
+	if name != ct.name {
+		sbprintf(&g.debug_typedefs, "typedef %s %s; /* %s */\n", ct.name, name, key)
+		sbprintf(&g.debug_types, "'%s':('distinct','%s'),\n", name, type_name(t))
+	}
+	g.debug_distinct[strings.clone(key)] = name
+	return name
+}
+
+// An `extern` type with `drops` is a counted object around C's pointer. Its last release closes it, unless it's closed already.
+@(private = "file")
+define_handle :: proc(ct: ^C_Type, t: ^Type) {
+	ct.name = "SlHandle *"
+	ct.rc, ct.heap = true, true
+	note_extern(t.info.drops)
+	// One that C keeps safe from any thread holds nothing counted, so it's only marked, and needs no entry.
+	ct.drop_fn = define_drop({
+		own = tprintf("%d", ct.id),
+		struct_name = "SlHandle",
+		body = tprintf("\n  SlHandle *x = (SlHandle *)o;\n  if (x->handle) %s(x->handle);\n", c_fn_name(t.info.drops)),
+		share = {struct_name = "SlHandle", refuse = is_shared_handle(t.info) ? "" : share_refuses(type_name(t))},
+		layout = "handle",
+	})
+}
+
+@(private = "file")
+c_fn_name :: proc(f: ^Fn_Info) -> string {
+	return f.decl.c_name != "" ? f.decl.c_name : f.name
+}
+
+// A new handle around what C gave back, which this program now has to close.
+@(private = "file")
+new_handle :: proc(ct: ^C_Type, pointer: string) -> string {
+	name := new_temp(ct, tprintf("sl_alloc(sizeof(SlHandle), %s)", ct.drop_fn))
+	w("%s->handle = %s;", name, pointer)
+	return name
+}
+
+@(private = "file")
+is_handle :: proc(t: ^Type) -> bool {
+	t := canon(t)
+	return t.kind == .Named && t.info.kind == .Foreign && t.info.drops != nil
+}
+
+@(private = "file")
+field_ctype :: proc(owner: ^Type, type: ^Type) -> ^C_Type {
+	return ctype(type, owner.info.params, owner.args)
+}
+
+// A string being built. It's not an object, but an early exit in the middle of an interpolation still has to free it.
+@(private = "file")
+builder_ct := C_Type {
+	rc = true,
+}
+
+// Everything that holds references gets a retain and a release. Pointers just use the runtime's.
+@(private = "file")
+retain_of :: proc(ct: ^C_Type, value: string) -> string {
+	if !ct.rc do return ""
+	if ct.heap do return tprintf("sl_retain(%s);", value)
+	if is_decimal_ct(ct) do return tprintf("sl_dec_retain(%s);", value)
+	return tprintf("ret_%d(%s);", ct.id, value)
+}
+
+@(private = "file")
+release_of :: proc(ct: ^C_Type, value: string) -> string {
+	if !ct.rc do return ""
+	if ct == &builder_ct do return tprintf("sl_b_free(&%s);", value)
+	if ct.drop != "" do return tprintf("%s((SlObj *)%s);", ct.drop, value)
+	if ct.heap do return tprintf("sl_release(%s);", value)
+	if is_decimal_ct(ct) do return tprintf("sl_dec_release(%s);", value)
+	return tprintf("rel_%d(%s);", ct.id, value)
+}
+
+// A `Decimal`, which is a value of two words that's counted only when it's a pointer to its heap form.
+@(private = "file")
+is_decimal_ct :: proc(ct: ^C_Type) -> bool {return ct.type != nil && ct.type.kind == .Prim && ct.type.prim == .Decimal}
+
+/*
+Drops. Each object's header has the function that releases what it holds before it's freed, and that's all the runtime knows of what kind of object it is.
+The table of what can go to another core (see `write_shares`) and the cycle collector's (see "Cycles") are both looked up by it, and nothing else in the
+runtime asks. So a kind's drop is made here together with its rows in both, and every allocation names it through what this returns: a type's `drop_fn`,
+a box's or a closure's.
+
+Many kinds have the same drop: a list of records and a list of strings, or two closures that each hold one object. Two kinds share one only if the runtime
+couldn't tell them apart anyway: the same C, once the kind's own struct and field names are taken out, objects laid out the same, and the same rows in
+both tables, down to the name a refusal or a report of a cycle says. A record that holds a `MutList` is refused, and one that holds a `List` of the same
+items isn't, so they keep a drop each. `share_` and `trace_` are only reached through those rows, so any two with the same C are one function. A build
+for a debugger (`-g`) keeps one of each for each kind, as the linker keeps every function there too, so the type a debugger shows in one is the type
+it's for.
+*/
+Drop_Def :: struct {
+	own:         string, // what this kind's C names are made from in a build for a debugger: a type's number, or a box's or a closure's name
+	struct_name: string, // the C struct an object of this kind is
+	body:        string, // C, the function's between its braces, in terms of `o`
+	share:       Share_Def, // its row in the table of what crosses to another core, with `drop` left out
+	trace:       string, // C: what its `trace_` visits, or nothing if it can't be on a cycle
+	label:       string, // C: what a report of a cycle calls it
+	root:        bool, // registered with the collector while alive
+	// What tells kinds apart where their C is the same: the C names that are this kind's own, which `without_names` takes out, and what each place
+	// in its struct holds, as far as that decides where everything is and how big.
+	names:       []string, // its fields' and variants' C names, in the order they're declared
+	layout:      string,
+}
+
+@(private = "file")
+define_drop :: proc(d: Drop_Def) -> string {
+	name := strings.concatenate({"drop_", d.own})
+	if !debug_lines {
+		key := strings.builder_make(context.temp_allocator)
+		strings.write_string(&key, "drop")
+		kind_layout(&key, d.names, d.layout)
+		without_names(&key, d.struct_name, d.names, d.body)
+		if d.share.refuse != "" {
+			strings.write_string(&key, "\x00refused ")
+			strings.write_string(&key, d.share.refuse)
+		} else {
+			strings.write_string(&key, "\x00shared ")
+			without_names(&key, d.share.struct_name, d.names, share_text(d.share, nil, nil))
+		}
+		if d.trace != "" {
+			strings.write_string(&key, "\x00traced ")
+			without_names(&key, d.struct_name, d.names, d.trace)
+			strings.write_byte(&key, 0)
+			strings.write_string(&key, d.label)
+			if d.root do strings.write_string(&key, "\x00root")
+		}
+		name = aprintf("drop_%d", stable_id(strings.to_string(key)))
+		if name in g.drops_made do return name
+		g.drops_made[name] = true
+	}
+	sbprintf(&g.protos, "static void %s(SlObj *o);\n", name)
+	sbprintf(&g.funcs, "static void %s(SlObj *o) {{%s}}\n\n", name, d.body)
+	s := d.share
+	append(&g.shares, Share_Def{strings.clone(name), strings.clone(s.struct_name), slice.clone(s.fields), s.each, s.ring, s.forget, strings.clone(s.refuse), s.table, slice.clone(d.names), strings.clone(d.layout)})
+	define_trace(name, d)
+	return name
+}
+
+// What tells apart two kinds whose C is the same once `without_names` has taken their names out, and so has the same machine code as long as their
+// objects are laid out the same: how they're laid out, and which of their names are the same as which, as two variants can each have a field of one name.
+@(private = "file")
+kind_layout :: proc(b: ^strings.Builder, names: []string, layout: string) {
+	strings.write_byte(b, 0)
+	strings.write_string(b, layout)
+	strings.write_byte(b, 0)
+	for name, i in names {
+		same := i
+		for j in 0 ..< i {
+			if names[j] == name {
+				same = j
+				break
+			}
+		}
+		strings.write_int(b, same)
+		strings.write_byte(b, ',')
+	}
+	strings.write_byte(b, 0)
+}
+
+// Writes some C with what's a kind's own taken out: its struct's name, and its fields' and variants' names, each as where it's first declared.
+@(private = "file")
+without_names :: proc(b: ^strings.Builder, struct_name: string, names: []string, c: string) {
+	for i := 0; i < len(c); {
+		ch := c[i]
+		switch {
+		case ch == '_' || ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9':
+			from := i
+			for i < len(c) && (c[i] == '_' || c[i] >= 'a' && c[i] <= 'z' || c[i] >= 'A' && c[i] <= 'Z' || c[i] >= '0' && c[i] <= '9') do i += 1
+			word := c[from:i]
+			if word == struct_name {
+				strings.write_string(b, "@S")
+				continue
+			}
+			at := -1
+			// A field's C name starts `f_`, a variant's `v_f_`, and a variant's unnamed value is `p0` and on.
+			if word[0] == 'f' || word[0] == 'v' || word[0] == 'p' {
+				for name, j in names {
+					if name == word {
+						at = j
+						break
+					}
+				}
+			}
+			if at >= 0 {
+				strings.write_byte(b, '@')
+				strings.write_int(b, at)
+			} else {
+				strings.write_string(b, word)
+			}
+		case ch == '"' || ch == '\'':
+			// As it is: a label in a report is part of what a kind is.
+			from := i
+			i += 1
+			for i < len(c) && c[i] != ch {
+				if c[i] == '\\' do i += 1
+				i += 1
+			}
+			i = min(i + 1, len(c))
+			strings.write_string(b, c[from:i])
+		case:
+			strings.write_byte(b, ch)
+			i += 1
+		}
+	}
+}
+
+// A name for a `trace_` or a `share_` with this C, which kinds whose C is the same share.
+@(private = "file")
+same_c_name :: proc(prefix, struct_name: string, names: []string, layout, c: string) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, prefix)
+	kind_layout(&b, names, layout)
+	without_names(&b, struct_name, names, c)
+	return aprintf("%s_%d", prefix, stable_id(strings.to_string(b)))
+}
+
+// What a place in a struct holds, for `Drop_Def.layout`: any pointer to an object is the same.
+@(private = "file")
+place_of :: proc(ct: ^C_Type) -> string {
+	return ct.heap ? "*" : ct.name
+}
+
+// The drop that a new object of this type is made with.
+@(private = "file")
+drop_of :: proc(ct: ^C_Type) -> string {
+	if ct.drop_fn == "" && !g.grew_said do gen_error(aprintf("the code generator made a `%s` before it had a drop", ct.key))
+	return ct.drop_fn
+}
+
+/*
+Cycles. An immutable value can only hold what was made before it, so a cycle has to go through something changed after it was made: a `mutable` object, or a
+captured `var`'s box, which only a closure can reach. The runtime's collector never looks at a type whose objects can't be on a cycle, and it costs nothing. One that
+can gets a `trace_` beside its `drop_`, and an entry in a table the runtime looks them up in by `drop`. The table is only written out if there's a root: a mutable
+type, or a box, that could be on a cycle. Roots are registered while alive, as where trial deletion starts.
+*/
+
+// What a value of this type holds, directly. What a closure, an interface or an erased value holds is only known at run time.
+@(private = "file")
+held_types :: proc(t: ^Type) -> []^Type {
+	out := make([dynamic]^Type, context.temp_allocator)
+	#partial switch t.kind {
+	case .Set:
+		append(&out, ..t.members)
+	case .Named:
+		info := t.info
+		switch {
+		case info.is_prelude && (info.name == "Channel" || info.name == "Scope" || info.name == "Weak"):
+		// What's queued in a channel isn't traced, so it counts as held from outside, which can only keep something alive. A `Weak` keeps nothing alive.
+		case info.kind == .Distinct:
+			if info.base != nil do append(&out, subst(info.base, info.params, t.args))
+		case info.is_prelude && info.name == "Atom":
+			// It holds its cell as an erased value, which is an `__AtomCell<T>`.
+			cell := new(Type)
+			cell.kind, cell.info, cell.args = .Named, info.pkg.types["__AtomCell"], t.args
+			append(&out, cell)
+		case is_list(info) || is_table(info):
+			append(&out, ..t.args)
+		case info.kind == .Record:
+			for f in info.fields do append(&out, subst(f.type, info.params, t.args))
+		case info.kind == .Union:
+			for v in info.variants {
+				for f in v.fields do append(&out, subst(f.type, info.params, t.args))
+				for p in v.payload do append(&out, subst(p, info.params, t.args))
+			}
+		}
+	}
+	return out[:]
+}
+
+@(private = "file")
+holds_anything :: proc(t: ^Type) -> bool {
+	return t.kind == .Fn || t.kind == .Named && (t.info.kind == .Interface || t.info.is_prelude && t.info.name == "__Erased")
+}
+
+@(private = "file")
+reachable :: proc(t: ^Type) -> map[string]^Type {
+	key := type_key(t)
+	if known, ok := g.reachable[key]; ok do return known
+	key = strings.clone(key)
+	seen := make(map[string]^Type)
+	defer g.reachable[key] = seen
+	stack := make([dynamic]^Type, context.temp_allocator)
+	append(&stack, ..held_types(t))
+	for len(stack) > 0 {
+		u := canon(pop(&stack))
+		if u.kind == .Variant do u = parent_of(u)
+		key := type_key(u)
+		if key in seen do continue
+		seen[strings.clone(key)] = u
+		if grows_without_end(u) do continue
+		append(&stack, ..held_types(u))
+	}
+	return seen
+}
+
+// Whether what a value of this type holds could lead to a closure, an interface or an erased value, which could hold anything.
+@(private = "file")
+reaches_anything :: proc(t: ^Type) -> bool {
+	t := canon(t)
+	if holds_anything(t) do return true
+	for _, u in reachable(t) {
+		if holds_anything(u) do return true
+	}
+	return false
+}
+
+// Whether a value of this type could be on a cycle, or hold something that could be: whether it can reach itself through a mutable type, or reach anything at all.
+@(private = "file")
+on_cycle :: proc(t: ^Type) -> bool {
+	t := canon(t)
+	if t.kind == .Variant do t = parent_of(t)
+	if holds_anything(t) do return true
+	key := type_key(t)
+	if known, ok := g.on_cycle[key]; ok do return known
+	key = strings.clone(key)
+	reach := reachable(t)
+	answer := false
+	for _, u in reach {
+		if holds_anything(u) do answer = true
+	}
+	if !answer && key in reach {
+		answer = t.kind == .Named && t.info.is_mutable
+		for _, u in reach {
+			if !answer && u.kind == .Named && u.info.is_mutable && key in reachable(u) do answer = true
+		}
+	}
+	g.on_cycle[key] = answer
+	return answer
+}
+
+// C that tells the collector about what a value holds that could be on a cycle, or nothing. `label` is C, naming it in a report. This goes by the type
+// rather than `ct.rc`, which an `Option` still being defined hasn't worked out yet.
+@(private = "file")
+visit_of :: proc(ct: ^C_Type, t: ^Type, value, label: string) -> string {
+	if ct == &builder_ct || !on_cycle(t) do return ""
+	if ct.heap do return tprintf("visit((SlObj *)%s, %s);", value, label)
+	if ct.type.kind == .Named && ct.type.info.kind == .Interface do return tprintf("visit(%s.self, %s);", value, label)
+	if !ct.visits {
+		ct.visits = true
+		sbprintf(&g.trace_protos, "static void trv_%d(%s x, SlVisit visit, const char *label);\n", ct.id, ct.name)
+		b := strings.builder_make(context.temp_allocator)
+		u := ct.type
+		sbprintf(&b, "static void trv_%d(%s x, SlVisit visit, const char *label) {{\n  switch (x.tag) {{\n", ct.id, ct.name)
+		if u.kind == .Set {
+			for m, i in u.members {
+				if v := visit_of(ctype(m), m, tprintf("x.as.m%d", i), "label"); v != "" do sbprintf(&b, "  case %d: %s break;\n", i, v)
+			}
+		} else {
+			for variant, i in u.info.variants {
+				for slot in variant_slots(u, i) {
+					if v := visit_of(slot.ct, slot.type, tprintf("x.as.%s.%s", c_variant(variant.name), slot.name), "label"); v != "" do sbprintf(&b, "  case %d: %s break;\n", i, v)
+				}
+			}
+		}
+		strings.write_string(&b, "  default: break;\n  }\n}\n\n")
+		strings.write_string(&g.traces, strings.to_string(b))
+	}
+	return tprintf("trv_%d(%s, visit, %s);", ct.id, value, label)
+}
+
+// A trace for the objects whose drop is `drop`, and their row in the table, unless there's nothing in them to visit after all.
+@(private = "file")
+define_trace :: proc(drop: string, d: Drop_Def) {
+	if d.trace == "" do return
+	name := strings.concatenate({"trace_", drop[5:]})
+	if !debug_lines do name = same_c_name("trace", d.struct_name, d.names, d.layout, d.trace)
+	if name not_in g.traces_made {
+		g.traces_made[name] = true
+		sbprintf(&g.trace_protos, "static void %s(SlObj *o, SlVisit visit);\n", name)
+		sbprintf(&g.traces, "static void %s(SlObj *o, SlVisit visit) {{\n  %s *x = (%s *)o;\n%s}}\n\n", name, d.struct_name, d.struct_name, d.trace)
+	}
+	sbprintf(&g.cycle_types, "  {{%s, %s, %s, %s}},\n", drop, name, d.label, d.root ? "true" : "false")
+}
+
+// What an object holds, for marking it as shared with another thread, is said by a `share_` that its row in `sl_share_types` names. Those are written out only
+// at the end, because a program that sends nothing to another core wants none of it.
+
+// The body of a `share_`, between its braces, or nothing if what it's for holds nothing counted and so needs no row. Without `protos`, the helpers it calls
+// aren't made, as for comparing it with another.
+@(private = "file")
+share_text :: proc(def: Share_Def, protos, bodies: ^strings.Builder) -> string {
+	if def.refuse != "" do return ""
+	b := strings.builder_make(context.temp_allocator)
+	for f in def.fields {
+		s := share_of(f.ct, f.value, protos, bodies)
+		if s == "" do continue
+		if f.when_ != "" do sbprintf(&b, "    if (%s) %s\n", f.when_, s)
+		else do sbprintf(&b, "    %s\n", s)
+	}
+	if strings.builder_len(b) == 0 && !def.forget do return ""
+	loop := def.table ? "for (int64_t i = 0; i < x->used; i++) if (!(x->entries[i].hash & SL_ENTRY_DEAD)) " : def.each ? "for (int64_t i = 0; i < x->f_length; i++) " : def.ring ? "for (int64_t i = 0; i < x->count; i++) " : ""
+	return tprintf("\n  %s%s *x = (%s *)o;\n  %s{{\n%s  }}\n", def.forget ? "sl_cycle_forget(o);\n  " : "", def.struct_name, def.struct_name, loop, strings.to_string(b))
+}
+
+@(private = "file")
+share_refuses :: proc(name: string) -> string {
+	return c_string(tprintf("`%s`", name))
+}
+
+// C that marks what a value holds, or nothing if it holds nothing counted.
+@(private = "file")
+share_of :: proc(ct: ^C_Type, value: string, protos, bodies: ^strings.Builder) -> string {
+	if !ct.rc || ct == &builder_ct do return ""
+	if ct.heap do return tprintf("sl_share_add((SlObj *)%s);", value)
+	if is_decimal_ct(ct) do return tprintf("sl_dec_share(%s);", value)
+	if ct.type.kind == .Named && ct.type.info.kind == .Interface do return tprintf("sl_share_add(%s.self);", value)
+	if !ct.shares && protos != nil {
+		ct.shares = true
+		sbprintf(protos, "static void shv_%d(%s x);\n", ct.id, ct.name)
+		b := strings.builder_make(context.temp_allocator)
+		u := ct.type
+		sbprintf(&b, "static void shv_%d(%s x) {{\n  switch (x.tag) {{\n", ct.id, ct.name)
+		if u.kind == .Set {
+			for m, i in u.members {
+				if s := share_of(ctype(m), tprintf("x.as.m%d", i), protos, bodies); s != "" do sbprintf(&b, "  case %d: %s break;\n", i, s)
+			}
+		} else {
+			for variant, i in u.info.variants {
+				for slot in variant_slots(u, i) {
+					if s := share_of(slot.ct, tprintf("x.as.%s.%s", c_variant(variant.name), slot.name), protos, bodies); s != "" do sbprintf(&b, "  case %d: %s break;\n", i, s)
+				}
+			}
+		}
+		strings.write_string(&b, "  default: break;\n  }\n}\n\n")
+		strings.write_string(bodies, strings.to_string(b))
+	}
+	return tprintf("shv_%d(%s);", ct.id, value)
+}
+
+// Each kind's `share_` and the table the runtime looks them up in, by `drop`. A kind holding nothing counted needs no row: what isn't in the table holds nothing.
+@(private = "file")
+write_shares :: proc(out: ^strings.Builder) {
+	protos, bodies, table := strings.builder_make(), strings.builder_make(), strings.builder_make()
+	for def in g.shares {
+		if def.refuse != "" {
+			sbprintf(&table, "  {{%s, NULL, %s}},\n", def.drop, def.refuse)
+			continue
+		}
+		body := share_text(def, &protos, &bodies)
+		if body == "" do continue
+		name := strings.concatenate({"share_", def.drop[5:]})
+		if !debug_lines do name = same_c_name("share", def.struct_name, def.names, def.layout, body)
+		if name not_in g.drops_made {
+			g.drops_made[name] = true
+			sbprintf(&protos, "static void %s(SlObj *o);\n", name)
+			sbprintf(&bodies, "static void %s(SlObj *o) {{%s}}\n\n", name, body)
+		}
+		sbprintf(&table, "  {{%s, %s, NULL}},\n", def.drop, name)
+	}
+	if strings.builder_len(table) == 0 do return
+	strings.write_string(out, strings.to_string(protos))
+	strings.write_string(out, "\n")
+	strings.write_string(out, strings.to_string(bodies))
+	sbprintf(out, "static const SlShareType sl_share_types[] = {{\n%s}};\n\n", strings.to_string(table))
+	strings.write_string(out, "__attribute__((constructor)) static void sl_shares_start(void) { sl_shares_use(sl_share_types, sizeof sl_share_types / sizeof *sl_share_types); }\n\n")
+}
+
+// Allocates an object of this type, registering it if it's a root.
+@(private = "file")
+object_alloc :: proc(ct: ^C_Type, call: string) -> string {
+	return ct.root ? tprintf("sl_cycle_root(%s)", call) : call
+}
+
+// Where a root keeps its place in the runtime's list of roots, right after the header.
+ROOT_AT :: "  size_t sl_root;\n"
+
+// `MutList<T>` and `List<T>` are the same in memory, as `freeze` and `toMut` hand one over as the other; so are the maps and sets. So both have a root's place if the
+// mutable one is a root.
+@(private = "file")
+twin_is_root :: proc(t: ^Type) -> bool {
+	twin := new_clone(t^)
+	switch t.info.name {
+	case "List": twin.info = t.info.pkg.types["MutList"]
+	case "Map": twin.info = t.info.pkg.types["MutMap"]
+	case "Set": twin.info = t.info.pkg.types["MutSet"]
+	}
+	return twin.info.is_mutable && on_cycle(twin)
+}
+
+@(private = "file")
+is_cycle_root :: proc(t: ^Type) -> bool {
+	if t.info.is_mutable && on_cycle(t) {
+		g.has_roots = true
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+define_record :: proc(ct: ^C_Type, t: ^Type) {
+	ct.name = aprintf("T%d *", ct.id)
+	ct.rc, ct.heap = true, true
+	ct.zero = "NULL"
+	sbprintf(&g.types, "typedef struct T%d T%d; /* %s */\n", ct.id, ct.id, ct.key)
+	fields := make([dynamic]^C_Type, context.temp_allocator)
+	for f in t.info.fields do append(&fields, field_ctype(t, f.type))
+	ct.root = is_cycle_root(t)
+	sbprintf(&g.types, "struct T%d {{\n  SlObj h;\n%s", ct.id, ct.root ? ROOT_AT : "")
+	for f, i in t.info.fields do sbprintf(&g.types, "  %s %s;\n", debug_lines ? declared_ctype(subst(f.type, t.info.params, t.args)) : fields[i].name, c_field(f.name))
+	sbprintf(&g.types, "}};\n")
+
+	struct_name := tprintf("T%d", ct.id)
+	drop := strings.builder_make(context.temp_allocator)
+	sbprintf(&drop, "\n%s  T%d *x = (T%d *)o;\n", ct.root ? "  sl_cycle_forget(o);\n" : "", ct.id, ct.id)
+	for f, i in t.info.fields {
+		if rel := release_of(fields[i], tprintf("x->%s", c_field(f.name))); rel != "" do sbprintf(&drop, "  %s\n", rel)
+	}
+
+	// The one mutable thing made to be shared: all it does is replace what it holds, under a lock once shared.
+	share := Share_Def{struct_name = struct_name}
+	atom_cell := t.info.is_prelude && t.info.name == "__AtomCell"
+	if !atom_cell && walk_refuses(t) {
+		share.refuse = share_refuses(cycle_name(t))
+	} else {
+		shared := make([dynamic]Share_Field, context.temp_allocator)
+		for f, i in t.info.fields do append(&shared, Share_Field{fields[i], tprintf("x->%s", c_field(f.name)), ""})
+		share.fields, share.forget = shared[:], ct.root
+	}
+
+	// An `Atom` only leads to its cell, so a report leaves it out.
+	atom := t.info.is_prelude && t.info.name == "Atom"
+	trace := strings.builder_make(context.temp_allocator)
+	if on_cycle(t) {
+		for f, i in t.info.fields {
+			label := atom ? "" : strings.concatenate({".", f.name}, context.temp_allocator)
+			if v := visit_of(fields[i], subst(f.type, t.info.params, t.args), tprintf("x->%s", c_field(f.name)), c_string(label)); v != "" do sbprintf(&trace, "  %s\n", v)
+		}
+	}
+	names := make([]string, len(t.info.fields), context.temp_allocator)
+	layout := strings.builder_make(context.temp_allocator)
+	strings.write_string(&layout, ct.root ? "record, root" : "record")
+	for f, i in t.info.fields {
+		names[i] = c_field(f.name)
+		sbprintf(&layout, ", %s", place_of(fields[i]))
+	}
+	ct.drop_fn = define_drop({
+		own = tprintf("%d", ct.id),
+		struct_name = struct_name,
+		body = strings.to_string(drop),
+		share = share,
+		trace = strings.to_string(trace),
+		label = c_string(atom ? "" : cycle_name(t)),
+		root = ct.root,
+		names = names,
+		layout = strings.to_string(layout),
+	})
+}
+
+// What a report of a cycle calls this type.
+@(private = "file")
+cycle_name :: proc(t: ^Type) -> string {
+	if t.kind == .Named && t.info.is_prelude && t.info.name == "__AtomCell" do return tprintf("Atom<%s>", type_name(t.args[0]))
+	// What a `TaskLocal` holds, which the program wrote as itself.
+	if t.kind == .Named && t.info.is_prelude && t.info.name == "__Holding" do return type_name(t.args[0])
+	return type_name(t)
+}
+
+// The fields a variant holds, as (C name, type) pairs.
+@(private = "file")
+Slot :: struct {
+	name: string,
+	ct:   ^C_Type,
+	type: ^Type,
+}
+
+@(private = "file")
+variant_slots :: proc(t: ^Type, index: int) -> []Slot {
+	variant := t.info.variants[index]
+	slots := make([dynamic]Slot)
+	for f in variant.fields do append(&slots, Slot{c_field(f.name), field_ctype(t, f.type), subst(f.type, t.info.params, t.args)})
+	for p, i in variant.payload do append(&slots, Slot{aprintf("p%d", i), field_ctype(t, p), subst(p, t.info.params, t.args)})
+	return slots[:]
+}
+
+@(private = "file")
+c_variant :: proc(name: string) -> string {
+	return strings.concatenate({"v_", c_field(name)})
+}
+
+@(private = "file")
+write_union_body :: proc(b: ^strings.Builder, t: ^Type, slots: [][]Slot) {
+	any_payload := false
+	for s in slots do any_payload = any_payload || len(s) > 0
+	if !any_payload do return
+	sbprintf(b, "  union {{\n")
+	for s, i in slots {
+		if len(s) == 0 do continue
+		sbprintf(b, "    struct {{\n")
+		for slot in s do sbprintf(b, "      %s %s;\n", debug_lines ? declared_ctype(slot.type) : slot.ct.name, slot.name)
+		sbprintf(b, "    }} %s;\n", c_variant(t.info.variants[i].name))
+	}
+	sbprintf(b, "  }} as;\n")
+}
+
+@(private = "file")
+write_release_switch :: proc(b: ^strings.Builder, t: ^Type, slots: [][]Slot, access: string) {
+	sbprintf(b, "  switch (%stag) {{\n", access)
+	for s, i in slots {
+		wrote := false
+		for slot in s {
+			rel := release_of(slot.ct, tprintf("%sas.%s.%s", access, c_variant(t.info.variants[i].name), slot.name))
+			if rel == "" do continue
+			if !wrote do sbprintf(b, "  case %d:\n", i)
+			wrote = true
+			sbprintf(b, "    %s\n", rel)
+		}
+		if wrote do sbprintf(b, "    break;\n")
+	}
+	sbprintf(b, "  default: break;\n  }}\n")
+}
+
+@(private = "file")
+define_heap_union :: proc(ct: ^C_Type, t: ^Type) {
+	ct.name = aprintf("T%d *", ct.id)
+	ct.rc, ct.heap = !is_enum(t.info), true
+	ct.zero = "NULL"
+	sbprintf(&g.types, "typedef struct T%d T%d; /* %s */\n", ct.id, ct.id, ct.key)
+	slots := make([][]Slot, len(t.info.variants))
+	for _, i in t.info.variants do slots[i] = variant_slots(t, i)
+	ct.root = is_cycle_root(t)
+	sbprintf(&g.types, "struct T%d {{\n  SlObj h;\n%s  int32_t tag;\n", ct.id, ct.root ? ROOT_AT : "")
+	write_union_body(&g.types, t, slots)
+	sbprintf(&g.types, "}};\n")
+
+	struct_name := tprintf("T%d", ct.id)
+	drop := strings.builder_make(context.temp_allocator)
+	sbprintf(&drop, "\n%s  T%d *x = (T%d *)o;\n", ct.root ? "  sl_cycle_forget(o);\n" : "", ct.id, ct.id)
+	write_release_switch(&drop, t, slots, "x->")
+
+	share := Share_Def{struct_name = struct_name}
+	if walk_refuses(t) {
+		share.refuse = share_refuses(cycle_name(t))
+	} else {
+		shared := make([dynamic]Share_Field, context.temp_allocator)
+		for s, i in slots {
+			for slot in s do append(&shared, Share_Field{slot.ct, tprintf("x->as.%s.%s", c_variant(t.info.variants[i].name), slot.name), tprintf("x->tag == %d", i)})
+		}
+		share.fields = shared[:]
+	}
+
+	trace := strings.builder_make(context.temp_allocator)
+	if on_cycle(t) {
+		for s, i in slots {
+			variant := t.info.variants[i]
+			for slot, j in s {
+				label := j < len(variant.fields) ? tprintf(".%s", variant.fields[j].name) : tprintf(".%s", variant.name)
+				if v := visit_of(slot.ct, slot.type, tprintf("x->as.%s.%s", c_variant(variant.name), slot.name), c_string(label)); v != "" do sbprintf(&trace, "  if (x->tag == %d) %s\n", i, v)
+			}
+		}
+	}
+	names := make([dynamic]string, context.temp_allocator)
+	layout := strings.builder_make(context.temp_allocator)
+	strings.write_string(&layout, ct.root ? "union, root" : "union")
+	for s, i in slots {
+		append(&names, c_variant(t.info.variants[i].name))
+		strings.write_string(&layout, " |")
+		for slot in s {
+			append(&names, slot.name)
+			sbprintf(&layout, " %s", place_of(slot.ct))
+		}
+	}
+	ct.drop_fn = define_drop({
+		own = tprintf("%d", ct.id),
+		struct_name = struct_name,
+		body = strings.to_string(drop),
+		share = share,
+		trace = strings.to_string(trace),
+		label = c_string(cycle_name(t)),
+		root = ct.root,
+		names = names[:],
+		layout = strings.to_string(layout),
+	})
+}
+
+// Whether a value of this type holds a counted reference, from the type alone, as `ctype` sets `rc`. An `Option`, a `Result` or a union of types needs it
+// before what it holds is defined: `Node?` reached before the `Node` that holds one defines `Node` in the middle of defining `Node?`, and `Node`'s drop
+// has to release that field.
+@(private = "file")
+counts :: proc(t: ^Type) -> bool {
+	t := canon(t)
+	if t.kind == .Variant do t = parent_of(t)
+	#partial switch t.kind {
+	case .Prim: return t.prim == .String || t.prim == .Decimal
+	case .Fn: return true
+	case .Set:
+		for m in t.members do if counts(m) do return true
+	case .Named:
+		info := t.info
+		switch info.kind {
+		case .Prim: return false
+		case .Interface: return true
+		case .Distinct: return info.base != nil && counts(subst(info.base, info.params, t.args))
+		case .Foreign: return info.drops != nil
+		case .Record, .Union:
+			if !is_by_value_union(info) do return !is_enum(info)
+			for v in info.variants {
+				for f in v.fields do if counts(subst(f.type, info.params, t.args)) do return true
+				for p in v.payload do if counts(subst(p, info.params, t.args)) do return true
+			}
+		}
+	}
+	return false
+}
+
+// `Option` and `Result` live on the stack: they're everywhere, and they can't be recursive on their own.
+@(private = "file")
+define_by_value_union :: proc(ct: ^C_Type, t: ^Type) {
+	ct.name = aprintf("T%d", ct.id)
+	ct.rc = counts(t)
+	slots := make([][]Slot, len(t.info.variants))
+	for _, i in t.info.variants do slots[i] = variant_slots(t, i)
+	slots_count := false
+	for s in slots {
+		for slot in s do slots_count = slots_count || slot.ct.rc
+	}
+	if slots_count != ct.rc do gen_error(aprintf("the code generator worked out wrongly whether `%s` holds anything counted", type_name(t)))
+	ct.zero = "{0}"
+	b := strings.builder_make(context.temp_allocator)
+	sbprintf(&b, "typedef struct {{ /* %s */\n  uint8_t tag;\n", ct.key)
+	write_union_body(&b, t, slots)
+	sbprintf(&b, "}} T%d;\n", ct.id)
+	strings.write_string(&g.types, strings.to_string(b))
+	if !ct.rc do return
+	sbprintf(&g.protos, "static void ret_%d(T%d x);\nstatic void rel_%d(T%d x);\n", ct.id, ct.id, ct.id, ct.id)
+	sbprintf(&g.funcs, "static void rel_%d(T%d x) {{\n", ct.id, ct.id)
+	write_release_switch(&g.funcs, t, slots, "x.")
+	sbprintf(&g.funcs, "}}\n\nstatic void ret_%d(T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
+	for s, i in slots {
+		for slot in s {
+			if r := retain_of(slot.ct, tprintf("x.as.%s.%s", c_variant(t.info.variants[i].name), slot.name)); r != "" {
+				sbprintf(&g.funcs, "  case %d: %s break;\n", i, r)
+			}
+		}
+	}
+	sbprintf(&g.funcs, "  default: break;\n  }}\n}}\n\n")
+}
+
+@(private = "file")
+define_set :: proc(ct: ^C_Type, t: ^Type) {
+	ct.name = aprintf("T%d", ct.id)
+	ct.rc = counts(t) // before its members are defined, as for an `Option`
+	members := make([]^C_Type, len(t.members))
+	members_count := false
+	for m, i in t.members {
+		members[i] = ctype(m)
+		members_count = members_count || members[i].rc
+	}
+	if members_count != ct.rc do gen_error(aprintf("the code generator worked out wrongly whether `%s` holds anything counted", type_name(t)))
+	b := strings.builder_make(context.temp_allocator)
+	sbprintf(&b, "typedef struct {{ /* %s */\n  int32_t tag;\n  union {{\n", ct.key)
+	for m, i in members do sbprintf(&b, "    %s m%d;\n", m.name, i)
+	sbprintf(&b, "  }} as;\n}} T%d;\n", ct.id)
+	strings.write_string(&g.types, strings.to_string(b))
+	if !ct.rc do return
+	sbprintf(&g.protos, "static void ret_%d(T%d x);\nstatic void rel_%d(T%d x);\n", ct.id, ct.id, ct.id, ct.id)
+	sbprintf(&g.funcs, "static void rel_%d(T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
+	for m, i in members {
+		if rel := release_of(m, tprintf("x.as.m%d", i)); rel != "" do sbprintf(&g.funcs, "  case %d: %s break;\n", i, rel)
+	}
+	sbprintf(&g.funcs, "  default: break;\n  }}\n}}\n\nstatic void ret_%d(T%d x) {{\n  switch (x.tag) {{\n", ct.id, ct.id)
+	for m, i in members {
+		if r := retain_of(m, tprintf("x.as.m%d", i)); r != "" do sbprintf(&g.funcs, "  case %d: %s break;\n", i, r)
+	}
+	sbprintf(&g.funcs, "  default: break;\n  }}\n}}\n\n")
+}
+
+@(private = "file")
+define_interface :: proc(ct: ^C_Type, t: ^Type) {
+	ct.name = aprintf("T%d", ct.id)
+	ct.rc = true
+	sbprintf(&g.types, "typedef struct {{ /* %s */\n  SlObj *self;\n  void *const *vt;\n}} T%d;\n", ct.key, ct.id)
+	sbprintf(&g.protos, "static void ret_%d(T%d x) {{ sl_retain(x.self); }}\nstatic void rel_%d(T%d x) {{ sl_release(x.self); }}\n", ct.id, ct.id, ct.id, ct.id)
+}
+
+@(private = "file")
+define_list :: proc(ct: ^C_Type, t: ^Type) {
+	ct.name = aprintf("T%d *", ct.id)
+	ct.rc, ct.heap = true, true
+	ct.zero = "NULL"
+	id := ct.id
+	item := ctype(t.args[0])
+	ct.root = is_cycle_root(t)
+	room := twin_is_root(t)
+	sbprintf(&g.types, "typedef struct T%d {{ /* %s */\n  SlObj h;\n%s  int64_t f_length;\n  int64_t cap;\n  %s *items;\n}} T%d;\n", id, ct.key, room ? ROOT_AT : "", debug_lines ? declared_ctype(t.args[0]) : item.name, id)
+	rel := release_of(item, "l->items[i]")
+	ret := retain_of(item, "out->items[i]")
+	trace := ""
+	if v := visit_of(item, t.args[0], "x->items[i]", `"[]"`); v != "" do trace = tprintf("  for (int64_t i = 0; i < x->f_length; i++) {{ %s }}\n", v)
+	ct.drop_fn = define_drop({
+		own = tprintf("%d", id),
+		struct_name = tprintf("T%d", id),
+		body = tprintf("%s\n  T%d *l = (T%d *)o;\n  for (int64_t i = 0; i < l->f_length; i++) {{ %s }}\n  if ((void *)l->items != (void *)(l + 1)) sl_buf_free(l->items);\n", ct.root ? "\n  sl_cycle_forget(o);" : "", id, id, rel),
+		// Never refused, even for a `MutList`: `freeze` keeps the object it was given, so a list that's now immutable can have this drop. What holds a `MutList` is refused instead.
+		share = {struct_name = tprintf("T%d", id), fields = []Share_Field{{item, "x->items[i]", ""}}, each = true, forget = ct.root},
+		trace = trace,
+		label = c_string(cycle_name(t)),
+		root = ct.root,
+		layout = tprintf("list%s, %s", room ? ", root" : "", place_of(item)),
+	})
+	sbprintf(&g.protos, "static T%d *list_new_%d(int64_t cap);\nstatic void list_push_%d(T%d *l, %s item);\nstatic T%d *list_copy_%d(T%d *from);\n", id, id, id, id, item.name, id, id, id)
+	sbprintf(&g.funcs, `static T%d *list_new_%d(int64_t cap) {{
+  if (cap <= 0) cap = 4;
+  size_t bytes = sizeof(%s) * (size_t)cap;
+  bool inside = bytes <= SL_LIST_INSIDE;
+  T%d *l = %s;
+  l->cap = cap;
+  l->items = inside ? (void *)(l + 1) : sl_buf_alloc(bytes);
+  if (!l->items) abort();
+  return l;
+}}
+
+static void list_push_%d(T%d *l, %s item) {{
+  if (l->f_length == l->cap) l->items = sl_list_grow(l->items, &l->cap, l + 1, sizeof(%s));
+  l->items[l->f_length++] = item;
+}}
+
+static T%d *list_copy_%d(T%d *from) {{
+  T%d *out = list_new_%d(from->f_length + 1);
+  out->f_length = from->f_length;
+  memcpy(out->items, from->items, sizeof(%s) * (size_t)from->f_length);
+  for (int64_t i = 0; i < out->f_length; i++) {{ %s }}
+  return out;
+}}
+
+`, id, id, item.name, id, object_alloc(ct, tprintf("sl_alloc_more(sizeof(T%d), inside ? bytes : 0, %s)", id, ct.drop_fn)), id, id, item.name, item.name, id, id, id, id, id, item.name, ret)
+}
+
+@(private = "file")
+define_scope :: proc(ct: ^C_Type) {
+	g.needs_tasks = true
+	ct.name = "SlScope *"
+	ct.rc, ct.heap = true, true
+	ct.zero = "NULL"
+}
+
+// The queue itself is in the runtime, by item size. Only releasing what's left in it depends on the type.
+@(private = "file")
+define_channel :: proc(ct: ^C_Type, t: ^Type) {
+	g.needs_tasks = true
+	ct.name = "SlChan *"
+	ct.rc, ct.heap = true, true
+	ct.zero = "NULL"
+	item := ctype(t.args[0])
+	ct.drop_fn = define_drop({
+		own = tprintf("%d", ct.id),
+		struct_name = "SlChan",
+		body = tprintf("\n  %s x;\n  while (sl_chan_pop((SlChan *)o, &x)) {{ %s }}\n", item.name, release_of(item, "x")),
+		share = {struct_name = "SlChan", fields = []Share_Field{{item, tprintf("((%s *)x->items)[(x->head + i) %% x->capacity]", item.name), ""}}, ring = true},
+		layout = tprintf("channel, %s", item.name),
+	})
+}
+
+// Maps and sets: entries in insertion order, plus an open-addressed index into them. Removing leaves a hole, marked in the entry's hash, so it costs the same at any size,
+// and everything that walks `entries` steps over holes. `used` is how far entries go. Once a quarter of the room is holes, adding closes them up instead of growing.
+@(private = "file")
+define_table :: proc(ct: ^C_Type, t: ^Type) {
+	ct.name = aprintf("T%d *", ct.id)
+	ct.rc, ct.heap = true, true
+	ct.zero = "NULL"
+	id := ct.id
+	k := ctype(t.args[0])
+	v := ctype(len(t.args) > 1 ? t.args[1] : t_void)
+	need_eq(k)
+	need_hash(k)
+	// A set counts its changes, so a `for` over a `MutSet` can tell it changed. A `Set` is the same in memory, as `freeze` hands one over as the other.
+	counted := t.info.name == "Set" || t.info.name == "MutSet"
+	bump := counted ? "\n  m->changes++;" : ""
+	sbprintf(&g.types, "typedef struct {{ %s k; %s v; uint64_t hash; }} E%d;\n", debug_lines ? declared_ctype(t.args[0]) : k.name, debug_lines && len(t.args) > 1 ? declared_ctype(t.args[1]) : v.name, id)
+	ct.root = is_cycle_root(t)
+	room := twin_is_root(t)
+	sbprintf(&g.types, "typedef struct T%d {{ /* %s */\n  SlObj h;\n%s  int64_t f_length;\n  int64_t used;\n  int64_t cap;\n  E%d *entries;\n  int64_t index_cap;\n  int32_t *index;\n%s}} T%d;\n", id, ct.key, room ? ROOT_AT : "", id, counted ? "  int64_t changes;\n" : "", id)
+	sbprintf(&g.protos, "static void table_take_%d(T%d *m, int64_t e);\n", id, id)
+	visit_k, visit_v := visit_of(k, t.args[0], "x->entries[i].k", `"[key]"`), len(t.args) > 1 ? visit_of(v, t.args[1], "x->entries[i].v", `"[]"`) : ""
+	trace := ""
+	if visit_k != "" || visit_v != "" do trace = tprintf("  for (int64_t i = 0; i < x->used; i++) {{ if (x->entries[i].hash & SL_ENTRY_DEAD) continue; %s %s }}\n", visit_k, visit_v)
+	ct.drop_fn = define_drop({
+		own = tprintf("%d", id),
+		struct_name = tprintf("T%d", id),
+		body = tprintf("%s\n  T%d *m = (T%d *)o;\n  for (int64_t i = 0; i < m->used; i++) {{ if (m->entries[i].hash & SL_ENTRY_DEAD) continue; %s %s }}\n  sl_buf_free(m->entries);\n  sl_buf_free(m->index);\n", ct.root ? "\n  sl_cycle_forget(o);" : "", id, id, release_of(k, "m->entries[i].k"), release_of(v, "m->entries[i].v")),
+		share = {struct_name = tprintf("T%d", id), fields = []Share_Field{{k, "x->entries[i].k", ""}, {v, "x->entries[i].v", ""}}, each = true, forget = ct.root, table = true},
+		trace = trace,
+		label = c_string(cycle_name(t)),
+		root = ct.root,
+		layout = tprintf("table%s, %s, %s", room ? ", root" : "", place_of(k), place_of(v)),
+	})
+	sbprintf(&g.protos, "static T%d *table_new_%d(void);\nstatic int64_t table_find_%d(T%d *m, %s k, uint64_t h);\nstatic void table_put_%d(T%d *m, %s k, %s v);\nstatic T%d *table_copy_%d(T%d *from);\n", id, id, id, id, k.name, id, id, k.name, v.name, id, id, id)
+	sbprintf(&g.funcs, `static void table_index_%d(T%d *m) {{
+  memset(m->index, 0xff, sizeof(int32_t) * (size_t)m->index_cap);
+  uint64_t mask = (uint64_t)m->index_cap - 1;
+  for (int64_t i = 0; i < m->used; i++) {{
+    if (m->entries[i].hash & SL_ENTRY_DEAD) continue;
+    uint64_t at = m->entries[i].hash & mask;
+    while (m->index[at] >= 0) at = (at + 1) & mask;
+    m->index[at] = (int32_t)i;
+  }}
+}}
+
+static T%d *table_new_%d(void) {{
+  T%d *m = %s;
+  m->used = 0;%s
+  m->cap = 8;
+  m->entries = sl_buf_alloc(sizeof(E%d) * 8);
+  m->index_cap = 16;
+  m->index = sl_buf_alloc(sizeof(int32_t) * 16);
+  if (!m->entries || !m->index) abort();
+  memset(m->index, 0xff, sizeof(int32_t) * 16);
+  return m;
+}}
+
+static int64_t table_find_%d(T%d *m, %s k, uint64_t h) {{
+  h &= ~SL_ENTRY_DEAD;
+  uint64_t mask = (uint64_t)m->index_cap - 1;
+  for (uint64_t at = h & mask;; at = (at + 1) & mask) {{
+    int32_t e = m->index[at];
+    if (e < 0) return -1;
+    if (m->entries[e].hash == h && eq_%d(m->entries[e].k, k)) return e;
+  }}
+}}
+
+static void table_put_%d(T%d *m, %s k, %s v) {{
+  uint64_t h = hash_%d(k) & ~SL_ENTRY_DEAD;
+  int64_t found = table_find_%d(m, k, h);
+  if (found >= 0) {{
+    %s
+    %s
+    m->entries[found].v = v;
+    return;
+  }}
+  if (m->used == m->cap) {{
+    if (m->used - m->f_length > m->cap / 4) {{
+      int64_t to = 0;
+      for (int64_t i = 0; i < m->used; i++) {{
+        if (!(m->entries[i].hash & SL_ENTRY_DEAD)) m->entries[to++] = m->entries[i];
+      }}
+      m->used = to;
+      table_index_%d(m);
+    }} else {{
+      m->cap *= 2;
+      m->entries = sl_buf_grow(m->entries, sizeof(E%d) * (size_t)m->cap);
+      if (!m->entries) abort();
+    }}
+  }}
+  if ((m->f_length + 1) * 2 > m->index_cap) {{
+    m->index_cap *= 2;
+    sl_buf_free(m->index);
+    m->index = sl_buf_alloc(sizeof(int32_t) * (size_t)m->index_cap);
+    if (!m->index) abort();
+    table_index_%d(m);
+  }}
+  uint64_t mask = (uint64_t)m->index_cap - 1;
+  uint64_t at = h & mask;
+  while (m->index[at] >= 0) at = (at + 1) & mask;
+  m->index[at] = (int32_t)m->used;
+  m->entries[m->used++] = (E%d){{k, v, h}};
+  m->f_length++;%s
+}}
+
+/* Takes an entry out of the index, moving back whatever probed past it so nothing has to step over a gap there, and leaves a hole in the entries. */
+static void table_take_%d(T%d *m, int64_t e) {{
+  uint64_t mask = (uint64_t)m->index_cap - 1;
+  uint64_t hole = m->entries[e].hash & mask;
+  while (m->index[hole] != (int32_t)e) hole = (hole + 1) & mask;
+  for (uint64_t next = (hole + 1) & mask; m->index[next] >= 0; next = (next + 1) & mask) {{
+    uint64_t home = m->entries[m->index[next]].hash & mask;
+    if (((next - home) & mask) >= ((next - hole) & mask)) {{
+      m->index[hole] = m->index[next];
+      hole = next;
+    }}
+  }}
+  m->index[hole] = -1;
+  m->entries[e].hash |= SL_ENTRY_DEAD;
+  m->f_length--;%s
+  while (m->used > 0 && (m->entries[m->used - 1].hash & SL_ENTRY_DEAD)) m->used--;
+}}
+
+static T%d *table_copy_%d(T%d *from) {{
+  T%d *m = table_new_%d();
+  for (int64_t i = 0; i < from->used; i++) {{
+    E%d e = from->entries[i];
+    if (e.hash & SL_ENTRY_DEAD) continue;
+    %s
+    %s
+    table_put_%d(m, e.k, e.v);
+  }}
+  return m;
+}}
+
+`,
+		id, id, id, id, id, object_alloc(ct, tprintf("sl_alloc(sizeof(T%d), %s)", id, ct.drop_fn)), counted ? "\n  m->changes = 0;" : "", id,
+		id, id, k.name, k.id,
+		id, id, k.name, v.name, k.id, id, release_of(k, "k"), release_of(v, "m->entries[found].v"), id, id, id, id, bump,
+		id, id, bump, id, id, id, id, id, id, retain_of(k, "e.k"), retain_of(v, "e.v"), id)
+}
+
+@(private = "file")
+is_string_ct :: proc(ct: ^C_Type) -> bool {return ct.type.kind == .Prim && ct.type.prim == .String}
+
+// The prelude's collections that change in place.
+@(private = "file")
+changing_collection :: proc(info: ^Named_Info) -> bool {
+	return info.is_prelude && (info.name == "MutList" || info.name == "MutMap" || info.name == "MutSet")
+}
+
+@(private = "file")
+need_eq :: proc(ct: ^C_Type) {
+	if ct.eq do return
+	ct.eq = true
+	id := ct.id
+	sbprintf(&g.protos, "static bool eq_%d(%s a, %s b);\n", id, ct.name, ct.name)
+	b := strings.builder_make(context.temp_allocator)
+	t := ct.type
+	#partial switch t.kind {
+	case .Prim:
+		if is_string_ct(ct) {
+			strings.write_string(&b, "  return sl_string_eq(a, b);\n")
+		} else if t.prim == .Decimal {
+			strings.write_string(&b, "  return sl_dec_eq(a, b);\n")
+		} else {
+			strings.write_string(&b, "  return a == b;\n")
+		}
+	case .Named:
+		switch {
+		case is_by_value_union(t.info), t.info.kind == .Union && !is_list(t.info):
+			access_a, access_b := "a.", "b."
+			if !is_by_value_union(t.info) {
+				access_a, access_b = "a->", "b->"
+				strings.write_string(&b, "  if (a == b) return true;\n")
+			}
+			sbprintf(&b, "  if (%stag != %stag) return false;\n  switch (%stag) {{\n", access_a, access_b, access_a)
+			for _, i in t.info.variants {
+				slots := variant_slots(t, i)
+				if len(slots) == 0 do continue
+				sbprintf(&b, "  case %d:\n", i)
+				variant := c_variant(t.info.variants[i].name)
+				for slot in slots {
+					need_eq(slot.ct)
+					sbprintf(&b, "    if (!eq_%d(%sas.%s.%s, %sas.%s.%s)) return false;\n", slot.ct.id, access_a, variant, slot.name, access_b, variant, slot.name)
+				}
+				strings.write_string(&b, "    break;\n")
+			}
+			strings.write_string(&b, "  default: break;\n  }\n  return true;\n")
+		case changing_collection(t.info):
+			// A `MutList`, `MutMap` or `MutSet` is the same as another only when it's that one, as any mutable value is: what's in it now
+			// may not be what's in it next. `a.freeze() == b.freeze()` compares what they hold.
+			strings.write_string(&b, "  return a == b;\n")
+		case is_list(t.info):
+			item := ctype(t.args[0])
+			need_eq(item)
+			sbprintf(&b, "  if (a->f_length != b->f_length) return false;\n  for (int64_t i = 0; i < a->f_length; i++) {{ if (!eq_%d(a->items[i], b->items[i])) return false; }}\n  return true;\n", item.id)
+		case is_table(t.info):
+			v := ctype(len(t.args) > 1 ? t.args[1] : t_void)
+			need_eq(v)
+			sbprintf(&b, "  if (a->f_length != b->f_length) return false;\n  for (int64_t i = 0; i < a->used; i++) {{\n    if (a->entries[i].hash & SL_ENTRY_DEAD) continue;\n    int64_t at = table_find_%d(b, a->entries[i].k, a->entries[i].hash);\n    if (at < 0 || !eq_%d(a->entries[i].v, b->entries[at].v)) return false;\n  }}\n  return true;\n", id, v.id)
+		case t.info.is_mutable, t.info.is_prelude && (t.info.name == "Channel" || t.info.name == "__Erased" || t.info.name == "TaskLocal"):
+			// A mutable value is compared by identity, not by what's in it right now. So are a channel and an `Atom`'s cell, which are no use to compare any other way,
+			// and a `TaskLocal`, which is a key told apart from others by being a different object, whatever its name.
+			strings.write_string(&b, "  return a == b;\n")
+		case t.info.kind == .Interface:
+			strings.write_string(&b, "  return a.self == b.self;\n")
+		case:
+			strings.write_string(&b, "  if (a == b) return true;\n")
+			for f in t.info.fields {
+				field := field_ctype(t, f.type)
+				need_eq(field)
+				sbprintf(&b, "  if (!eq_%d(a->%s, b->%s)) return false;\n", field.id, c_field(f.name), c_field(f.name))
+			}
+			strings.write_string(&b, "  return true;\n")
+		}
+	case .Set:
+		strings.write_string(&b, "  if (a.tag != b.tag) return false;\n  switch (a.tag) {\n")
+		for m, i in t.members {
+			member := ctype(m)
+			need_eq(member)
+			sbprintf(&b, "  case %d: return eq_%d(a.as.m%d, b.as.m%d);\n", i, member.id, i, i)
+		}
+		strings.write_string(&b, "  default: return true;\n  }\n")
+	case .Fn:
+		strings.write_string(&b, "  return a == b;\n")
+	case:
+		strings.write_string(&b, "  return true;\n")
+	}
+	sbprintf(&g.funcs, "static bool eq_%d(%s a, %s b) {{\n%s}}\n\n", id, ct.name, ct.name, strings.to_string(b))
+}
+
+@(private = "file")
+need_hash :: proc(ct: ^C_Type) {
+	if ct.hash do return
+	ct.hash = true
+	id := ct.id
+	sbprintf(&g.protos, "static uint64_t hash_%d(%s a);\n", id, ct.name)
+	b := strings.builder_make(context.temp_allocator)
+	t := ct.type
+	#partial switch t.kind {
+	case .Prim:
+		switch {
+		case is_string_ct(ct): strings.write_string(&b, "  return sl_string_hash(a);\n")
+		case t.prim == .Decimal: strings.write_string(&b, "  return sl_dec_hash(a);\n")
+		// `-0.0 == 0.0`, so they must hash alike, though their bits differ.
+		case is_float_prim(t.prim): strings.write_string(&b, "  double d = a == 0 ? 0.0 : a; uint64_t bits; memcpy(&bits, &d, 8); return sl_hash_int(bits);\n")
+		case: strings.write_string(&b, "  return sl_hash_int((uint64_t)a);\n")
+		}
+	case .Named:
+		switch {
+		case is_by_value_union(t.info), t.info.kind == .Union:
+			access := is_by_value_union(t.info) ? "a." : "a->"
+			sbprintf(&b, "  uint64_t h = sl_hash_int((uint64_t)%stag);\n  switch (%stag) {{\n", access, access)
+			for _, i in t.info.variants {
+				slots := variant_slots(t, i)
+				if len(slots) == 0 do continue
+				sbprintf(&b, "  case %d:\n", i)
+				for slot in slots {
+					need_hash(slot.ct)
+					sbprintf(&b, "    h = sl_hash_combine(h, hash_%d(%sas.%s.%s));\n", slot.ct.id, access, c_variant(t.info.variants[i].name), slot.name)
+				}
+				strings.write_string(&b, "    break;\n")
+			}
+			strings.write_string(&b, "  default: break;\n  }\n  return h;\n")
+		case changing_collection(t.info):
+			strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a);\n")
+		case is_list(t.info):
+			item := ctype(t.args[0])
+			need_hash(item)
+			sbprintf(&b, "  uint64_t h = sl_hash_int((uint64_t)a->f_length);\n  for (int64_t i = 0; i < a->f_length; i++) h = sl_hash_combine(h, hash_%d(a->items[i]));\n  return h;\n", item.id)
+		case is_table(t.info) && !t.info.is_mutable:
+			// Equal maps and sets hash alike, as `==` finds them equal whatever order their entries went in: each entry's hash is added.
+			k := ctype(t.args[0])
+			need_hash(k)
+			sbprintf(&b, "  uint64_t h = sl_hash_int((uint64_t)a->f_length);\n  for (int64_t i = 0; i < a->used; i++) {{\n    if (a->entries[i].hash & SL_ENTRY_DEAD) continue;\n    uint64_t e = hash_%d(a->entries[i].k);\n", k.id)
+			if len(t.args) > 1 {
+				v := ctype(t.args[1])
+				need_hash(v)
+				sbprintf(&b, "    e = sl_hash_combine(e, hash_%d(a->entries[i].v));\n", v.id)
+			}
+			strings.write_string(&b, "    h += sl_hash_int(e);\n  }\n  return h;\n")
+		case t.info.is_mutable, is_table(t.info):
+			strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a);\n")
+		case t.info.kind == .Interface:
+			strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a.self);\n")
+		case:
+			strings.write_string(&b, "  uint64_t h = 17;\n")
+			for f in t.info.fields {
+				field := field_ctype(t, f.type)
+				need_hash(field)
+				sbprintf(&b, "  h = sl_hash_combine(h, hash_%d(a->%s));\n", field.id, c_field(f.name))
+			}
+			strings.write_string(&b, "  return h;\n")
+		}
+	case .Set:
+		strings.write_string(&b, "  switch (a.tag) {\n")
+		for m, i in t.members {
+			member := ctype(m)
+			need_hash(member)
+			sbprintf(&b, "  case %d: return sl_hash_combine(%d, hash_%d(a.as.m%d));\n", i, i, member.id, i)
+		}
+		strings.write_string(&b, "  default: return 0;\n  }\n")
+	case .Fn:
+		strings.write_string(&b, "  return sl_hash_int((uint64_t)(uintptr_t)a);\n")
+	case:
+		strings.write_string(&b, "  return 0;\n")
+	}
+	sbprintf(&g.funcs, "static uint64_t hash_%d(%s a) {{\n%s}}\n\n", id, ct.name, strings.to_string(b))
+}
+
+// A function ordering two values it only reads, for `<` and `sortedBy`, or "" if the type has no order. This goes by type and not by C type,
+// as a new type is its base in memory and can have a `compare` of its own.
+@(private = "file")
+cmp_fn :: proc(t: ^Type) -> string {
+	t := canon(t)
+	if t.kind == .Variant do t = parent_of(t)
+	ct := ctype(t)
+	method := order_method(t)
+	if t.kind == .Prim {
+		if t.prim == .Bool do return ""
+		if !ct.cmp {
+			ct.cmp = true
+			body := is_string_ct(ct) ? "return sl_string_cmp(a, b);" : t.prim == .Decimal ? "return sl_dec_cmp(a, b);" : "return a < b ? -1 : a > b;"
+			// A sort needs a total order, so NaN goes after every other float and equals another NaN. `<` on two floats stays IEEE's.
+			if t.prim == .Float || t.prim == .F32 do body = "return a < b ? -1 : a > b ? 1 : a == a ? (b == b ? 0 : -1) : (b == b ? 1 : 0);"
+			sbprintf(&g.protos, "static int cmp_%d(%s a, %s b) {{ %s }}\n", ct.id, ct.name, ct.name, body)
+		}
+		return aprintf("cmp_%d", ct.id)
+	}
+	if t.kind != .Named do return ""
+	if method == nil && t.info.kind == .Distinct && t.info.base != nil do return cmp_fn(subst(t.info.base, t.info.params, t.args))
+	if method == nil && !t.info.is_tuple do return ""
+	key := tprintf("%s%s", type_key(t), held_part(t)) // `Box<Kinds.Late>`'s `compare`, or a tuple's of one, can be another instance than `Box<Kinds>`'s
+	if name, ok := g.cmps[key]; ok {
+		if c.started_lets > 0 do needs(name)
+		return name
+	}
+	name := aprintf("cmp_v%d", stable_id(tprintf("cmp %s", key)))
+	g.cmps[strings.clone(key)] = name // before anything inside it, for a type whose `compare` compares another of itself
+	if c.started_lets > 0 do needs(name) // as when it's made already, so a let's start that makes it reaches what its `compare` reads
+	saved_node := enter_node(name)
+	defer g.node = saved_node
+	sbprintf(&g.protos, "static int %s(%s a, %s b);\n", name, ct.name, ct.name)
+	b := strings.builder_make(context.temp_allocator)
+	if method != nil {
+		// `compare` owns its arguments, like any function. If it panics the answer doesn't matter, but no more of them should run.
+		if g.tasks do strings.write_string(&b, "  if (sl_unwinding) return 0;\n")
+		sbprintf(&b, "  %s\n  %s\n  int64_t r = %s(a, b);\n  return r < 0 ? -1 : r > 0;\n", retain_of(ct, "a"), retain_of(ct, "b"), instance(method, own_params(method), t.args).name)
+	} else {
+		strings.write_string(&b, "  int r;\n")
+		for f in t.info.fields {
+			inner := cmp_fn(subst(f.type, t.info.params, t.args))
+			if inner == "" do return ""
+			sbprintf(&b, "  if ((r = %s(a->%s, b->%s)) != 0) return r;\n", inner, c_field(f.name), c_field(f.name))
+		}
+		strings.write_string(&b, "  return 0;\n")
+	}
+	sbprintf(&g.funcs, "static int %s(%s a, %s b) {{\n%s}}\n\n", name, ct.name, ct.name, strings.to_string(b))
+	return name
+}
+
+// The method `${value}` calls, if its type has one. Numbers and strings don't: `int.toString` is written with `${self}`. With `name` as `debug`, it's the
+// form a type gives for `debug()` and inside other values instead, such as a URL's with its password as `***`, where its `toString` has to show it.
+@(private = "file")
+to_string_method :: proc(t: ^Type, name := "toString") -> ^Fn_Info {
+	if t.kind != .Named && t.kind != .Variant do return nil
+	f, ok := t.info.methods[name]
+	if !ok || !f.has_self || !refines_only(f, t.args) do return nil
+	// Anything else it takes has a default written out, which `show_call` gives it.
+	for p, i in f.params {
+		if !p.has_default || !is_default_literal(f.decl.args[i].default) do return nil
+	}
+	ret := prune(f.ret)
+	if ret == nil || ret.kind != .Prim || ret.prim != .String do return nil
+	return f
+}
+
+// The method that shows a value: inside another value, its `debug` if it has one, and otherwise its `toString`.
+@(private = "file")
+show_method :: proc(t: ^Type, inside: bool) -> ^Fn_Info {
+	if inside {
+		if f := to_string_method(t, "debug"); f != nil do return f
+	}
+	return to_string_method(t)
+}
+
+// A type of one value holding something with a `toString` of its own shows as that, unless it has one too. Otherwise `type Password(Redacted<string>) where ...` would go straight to the fields.
+@(private = "file")
+shown_as :: proc(t: ^Type, inside := true) -> ^Type {
+	t := canon(t)
+	for t.kind == .Named && t.info.kind == .Distinct && t.info.base != nil && show_method(t, inside) == nil && !hides_its_insides(t) {
+		base := canon_in(t.info.base, t.info.params, t.args)
+		if base.kind != .Named do break
+		t = base
+	}
+	return t
+}
+
+// C that appends a value as it's shown inside another, or by itself in `${value}` when not `inside`. This goes by type and not by C type, as a new type is
+// its base in memory. `value` is borrowed, and `toString` owns its `self` like any function, so it gets a reference of its own.
+@(private = "file")
+show_call :: proc(t: ^Type, b, value: string, inside := true) -> string {
+	t := shown_as(t, inside)
+	ct := ctype(t)
+	f := show_method(t, inside)
+	if f == nil && hides_its_insides(t) do return tprintf("sl_b_text(%s, %s);", b, c_string(t.info.name))
+	if f == nil do return tprintf("%s(%s, %s);", need_show(ct, t), b, value)
+	call: string
+	if f.owner.kind == .Interface {
+		index := 0
+		for name, i in sorted_methods(f.owner) {
+			if name == f.name do index = i
+		}
+		call = tprintf("((SlString *(*)(SlObj *))%s.vt[%d])(%s.self)", value, index, value)
+	} else {
+		inst := instance(f, own_params(f), t.args)
+		defaults := strings.builder_make(context.temp_allocator)
+		for _, i in f.params do sbprintf(&defaults, ", %s", default_c(f.decl.args[i].default, inst.params[i + 1]))
+		call = tprintf("%s(%s%s)", inst.name, value, strings.to_string(defaults))
+	}
+	// If it panics or is cancelled there's no string, and whatever is around it mustn't call any more of them.
+	if g.tasks do return tprintf("if (!sl_unwinding) {{ %s SlString *sl_shown = %s; if (sl_shown) {{ sl_b_string(%s, sl_shown); sl_release(sl_shown); }} }}", retain_of(ct, value), call, b)
+	return tprintf("{{ %s SlString *sl_shown = %s; sl_b_string(%s, sl_shown); sl_release(sl_shown); }}", retain_of(ct, value), call, b)
+}
+
+// A prelude type that's only what the runtime holds for it, behind `__Erased`, as `Atom`, `Cancel` and `Weak` are. It shows as its name, as a
+// `Channel` does: its fields are nothing a program can read.
+@(private = "file")
+hides_its_insides :: proc(t: ^Type) -> bool {
+	erased :: proc(t: ^Type) -> bool {
+		t := canon(t)
+		if t.kind != .Named do return false
+		if t.info.is_prelude && t.info.name == "__Erased" do return true
+		for a in t.args do if erased(a) do return true
+		return false
+	}
+	if t.kind != .Named || !t.info.is_prelude do return false
+	if t.info.kind == .Distinct do return t.info.base != nil && erased(t.info.base)
+	if t.info.kind != .Record || len(t.info.fields) == 0 do return false
+	for f in t.info.fields do if !erased(f.type) do return false
+	return true
+}
+
+// C for what `${value}` writes: a string as itself, not quoted. Quotes are for strings shown inside other values. `debug()` is this with a type's
+// own `debug` chosen as it is `inside` another value.
+@(private = "file")
+interpolate_call :: proc(t: ^Type, b, value: string, inside := false) -> string {
+	t := shown_as(t, inside)
+	if show_method(t, inside) == nil && is_string_ct(ctype(t)) do return tprintf("sl_b_string(%s, %s);", b, value)
+	if show_method(t, inside) == nil && t.kind == .Prim && t.prim == .Char do return tprintf("sl_b_char(%s, %s);", b, value)
+	return show_call(t, b, value, inside)
+}
+
+// The function that shows a `t`, made the first time: one for each C type, or one of its own for a type holding a variant whose `toString`
+// is made for that variant (see `held_part`), as a list of them shows each with it.
+@(private = "file")
+need_show :: proc(ct: ^C_Type, t: ^Type) -> string {
+	t := canon(t)
+	if t.kind == .Variant do t = parent_of(t) // shown as its union is
+	id := ct.id
+	if apart := held_part(t); apart != "" {
+		key := tprintf("%s%s", type_key(t), apart)
+		name, made := g.shows_apart[key]
+		if !made {
+			id = stable_id(tprintf("show %s", key))
+			name = aprintf("show_%d", id)
+			g.shows_apart[strings.clone(key)] = name
+		}
+		if c.started_lets > 0 do needs(name)
+		if !made do emit_show(ct, t, id)
+		return name
+	}
+	if c.started_lets > 0 do needs(tprintf("show_%d", id))
+	if !ct.show {
+		ct.show = true
+		// Made from the first type that had this C type, as a new type is its base in memory, unless that held a variant that's made for itself.
+		emit_show(ct, held_part(ct.type) == "" ? ct.type : t, id)
+	}
+	return tprintf("show_%d", id)
+}
+
+@(private = "file")
+emit_show :: proc(ct: ^C_Type, t: ^Type, id: int) {
+	saved_node := enter_node(aprintf("show_%d", id))
+	defer g.node = saved_node
+	sbprintf(&g.protos, "static void show_%d(SlBuilder *b, %s a);\n", id, ct.name)
+	b := strings.builder_make(context.temp_allocator)
+	#partial switch t.kind {
+	case .Void, .Never, .Poison, .Var:
+		strings.write_string(&b, "  sl_b_text(b, \"()\");\n")
+	case .Prim:
+		switch {
+		case is_string_ct(ct): strings.write_string(&b, "  sl_b_quoted(b, a);\n")
+		case t.prim == .Bool: strings.write_string(&b, "  sl_b_bool(b, a);\n")
+		case t.prim == .Char: strings.write_string(&b, "  sl_b_char_quoted(b, a);\n")
+		case t.prim == .F32: strings.write_string(&b, "  sl_b_f32(b, a);\n")
+		case t.prim == .Decimal: strings.write_string(&b, "  sl_b_dec(b, a);\n")
+		case is_float_prim(t.prim): strings.write_string(&b, "  sl_b_float(b, a);\n")
+		case t.prim == .U8, t.prim == .U16, t.prim == .U32, t.prim == .U64: strings.write_string(&b, "  sl_b_uint(b, a);\n")
+		case: strings.write_string(&b, "  sl_b_int(b, a);\n")
+		}
+	case .Fn:
+		strings.write_string(&b, "  sl_b_text(b, \"<fn>\");\n")
+	case .Set:
+		strings.write_string(&b, "  switch (a.tag) {\n")
+		for m, i in t.members {
+			sbprintf(&b, "  case %d: %s break;\n", i, show_call(m, "b", tprintf("a.as.m%d", i)))
+		}
+		strings.write_string(&b, "  default: break;\n  }\n")
+	case .Named:
+		switch {
+		case is_by_value_union(t.info), t.info.kind == .Union:
+			access := is_by_value_union(t.info) ? "a." : "a->"
+			sbprintf(&b, "  switch (%stag) {{\n", access)
+			for variant, i in t.info.variants {
+				slots := make([dynamic]Slot, context.temp_allocator)
+				for slot in variant_slots(t, i) {
+					// `Ok()`, as it's written: a `void` has nothing to show.
+					if prune(slot.type).kind != .Void do append(&slots, slot)
+				}
+				name := variant.name
+				sbprintf(&b, "  case %d:\n    sl_b_text(b, \"%s\");\n", i, name)
+				has_names := len(variant.fields) > 0
+				if len(variant_slots(t, i)) > 0 && len(slots) == 0 do strings.write_string(&b, "    sl_b_text(b, \"()\");\n")
+				if len(slots) > 0 do sbprintf(&b, "    sl_b_text(b, \"%s\");\n", has_names ? " { " : "(")
+				for slot, j in slots {
+					if j > 0 do strings.write_string(&b, "    sl_b_text(b, \", \");\n")
+					if has_names do sbprintf(&b, "    sl_b_text(b, \"%s: \");\n", variant.fields[j].name)
+					sbprintf(&b, "    %s\n", show_call(slot.type, "b", tprintf("%sas.%s.%s", access, c_variant(name), slot.name)))
+				}
+				if len(slots) > 0 do sbprintf(&b, "    sl_b_text(b, \"%s\");\n", has_names ? " }" : ")")
+				strings.write_string(&b, "    break;\n")
+			}
+			strings.write_string(&b, "  default: break;\n  }\n")
+		case is_list(t.info):
+			sbprintf(&b, "  sl_b_text(b, \"[\");\n  for (int64_t i = 0; i < a->f_length; i++) {{\n    if (i > 0) sl_b_text(b, \", \");\n    %s\n  }}\n  sl_b_text(b, \"]\");\n", show_call(t.args[0], "b", "a->items[i]"))
+		case is_table(t.info):
+			strings.write_string(&b, "  sl_b_text(b, \"{\");\n  bool first = true;\n  for (int64_t i = 0; i < a->used; i++) {\n    if (a->entries[i].hash & SL_ENTRY_DEAD) continue;\n    if (!first) sl_b_text(b, \", \");\n    first = false;\n")
+			sbprintf(&b, "    %s\n", show_call(t.args[0], "b", "a->entries[i].k"))
+			if len(t.args) > 1 {
+				sbprintf(&b, "    sl_b_text(b, \": \");\n    %s\n", show_call(t.args[1], "b", "a->entries[i].v"))
+			}
+			strings.write_string(&b, "  }\n  sl_b_text(b, \"}\");\n")
+		case t.info.kind == .Interface:
+			sbprintf(&b, "  sl_b_text(b, \"<%s>\");\n", t.info.name)
+		case t.info.is_tuple:
+			strings.write_string(&b, "  sl_b_text(b, \"(\");\n")
+			for f, i in t.info.fields {
+				if i > 0 do strings.write_string(&b, "  sl_b_text(b, \", \");\n")
+				sbprintf(&b, "  %s\n", show_call(subst(f.type, t.info.params, t.args), "b", tprintf("a->%s", c_field(f.name))))
+			}
+			strings.write_string(&b, "  sl_b_text(b, \")\");\n")
+		case:
+			// A query's row has a name only the compiler knows, so it's its fields, as the checker shows its type.
+			row := is_query_row(t.info)
+			if !row do sbprintf(&b, "  sl_b_text(b, \"%s\");\n", t.info.name)
+			if len(t.info.fields) > 0 do strings.write_string(&b, row ? "  sl_b_text(b, \"{ \");\n" : "  sl_b_text(b, \" { \");\n")
+			for f, i in t.info.fields {
+				if i > 0 do strings.write_string(&b, "  sl_b_text(b, \", \");\n")
+				sbprintf(&b, "  sl_b_text(b, \"%s: \");\n  %s\n", f.name, show_call(subst(f.type, t.info.params, t.args), "b", tprintf("a->%s", c_field(f.name))))
+			}
+			if len(t.info.fields) > 0 do strings.write_string(&b, "  sl_b_text(b, \" }\");\n")
+		}
+	}
+	body := strings.to_string(b)
+	// Only something mutable can be on a cycle, as a child that points back at its parent, so that's where it stops: at one it's already inside.
+	if t.kind == .Named && t.info.is_mutable && !is_by_value_union(t.info) {
+		body = tprintf("  if (sl_b_showing(b, a)) {{\n    sl_b_text(b, \"<cycle>\");\n    return;\n  }}\n  SlShowing here = {{a, b->showing}};\n  b->showing = &here;\n%s  b->showing = here.outer;\n", body)
+	}
+	sbprintf(&g.funcs, "static void show_%d(SlBuilder *b, %s a) {{\n%s}}\n\n", id, ct.name, body)
+}
+
+@(private = "file")
+c_string :: proc(text: string) -> string {
+	b := strings.builder_make(0, len(text) + 2, context.temp_allocator)
+	strings.write_byte(&b, '"')
+	for i := 0; i < len(text); i += 1 {
+		// What needs nothing done to it goes a run at a time, which is nearly all of any text.
+		plain := i
+		#no_bounds_check for plain < len(text) && C_PLAIN[text[plain]] do plain += 1
+		if plain > i {
+			strings.write_string(&b, text[i:plain])
+			i = plain
+			if i >= len(text) do break
+		}
+		ch := text[i]
+		switch {
+		case ch == '"': strings.write_string(&b, "\\\"")
+		case ch == '\\': strings.write_string(&b, "\\\\")
+		case ch == '\n': strings.write_string(&b, "\\n")
+		case ch == '?': strings.write_string(&b, "\\?") // no trigraphs
+		case ch == '!' && i > 0 && text[i - 1] == '%': strings.write_string(&b, "\\041") // so that only a slip in a format string can write `%!(`, which `generate_pass` looks for
+		case ch < 0x20 || ch >= 0x7f: sbprintf(&b, "\\%03o", ch)
+		case: strings.write_byte(&b, ch)
+		}
+	}
+	strings.write_byte(&b, '"')
+	return strings.clone(strings.to_string(b))
+}
+
+// The bytes `c_string` writes as they are: printable ASCII but `"`, `\`, `?` and `!`, which each have something to be asked first.
+@(private = "file", rodata)
+C_PLAIN := [256]bool {
+	0x20 = true,
+	0x23 ..= 0x3e = true,
+	0x40 ..= 0x5b = true,
+	0x5d ..= 0x7e = true,
+}
+
+// A string literal is one immortal object, so using it never allocates or counts.
+@(private = "file")
+string_literal :: proc(text: string) -> string {
+	if name, ok := g.literals[text]; ok do return name
+	name := aprintf("(&lit_%d)", stable_id(tprintf("lit %s", text)))
+	id := name[6:len(name) - 1]
+	sbprintf(&g.protos, "static SlString lit_%s = SL_LITERAL(%s);\n", id, c_string(text))
+	g.literals[strings.clone(text)] = name
+	return name
+}
+
+@(private = "file")
+push_frame :: proc() {
+	append(&g.fc.frames, Frame{})
+}
+
+@(private = "file")
+top_frame :: proc() -> ^Frame {
+	return &g.fc.frames[len(g.fc.frames) - 1]
+}
+
+@(private = "file")
+emit_release_frame :: proc(f: ^Frame, index: int, early: bool = true) {
+	if f.on_exit != "" do w("%s", f.on_exit)
+	for i := len(f.temps) - 1; i >= 0; i -= 1 {
+		if rel := release_of(f.temps[i].ct, f.temps[i].name); rel != "" do w("%s", rel)
+	}
+	for i := len(f.defers) - 1; i >= 0; i -= 1 {
+		// A deferred expression can make temporaries of its own, and mustn't see itself as still pending. If it fails partway,
+		// what's left is the defers before it and the locals: this frame's temporaries are already gone.
+		saved_frames := g.fc.frames
+		g.fc.frames = make([dynamic]Frame)
+		for k in 0 ..= index do append(&g.fc.frames, saved_frames[k])
+		g.fc.frames[index].temps = nil
+		g.fc.frames[index].on_exit = ""
+		g.fc.frames[index].defers = nil
+		if g.tasks {
+			for d in f.defers[:i] do append(&g.fc.frames[index].defers, d)
+		}
+		push_frame()
+		saved_unwind := ""
+		if g.tasks {
+			// Cleanup runs even while unwinding, and isn't itself cut short by a cancel.
+			saved_unwind = local_name("u")
+			w("SlDefer %s = sl_defer_begin();", saved_unwind)
+			top_frame().on_exit = aprintf("sl_defer_end(%s);", saved_unwind)
+		}
+		mark_line(f.defers[i].pos)
+		emit_discarded(f.defers[i])
+		flush_temps()
+		if g.tasks do w("sl_defer_end(%s);", saved_unwind)
+		g.fc.frames = saved_frames
+	}
+	if f.scope != "" {
+		// Falling off the end waits for the tasks, and any other way out cancels them first. Whatever a task's panic does comes out here.
+		if f.late != "" {
+			w("switch (sl_scope_end_within(%s, %s, %dLL, %s)) {{ case SL_SCOPE_LATE: %s break; case SL_SCOPE_TASK_PANICKED: %s break; default: break; }}", f.scope, early ? "true" : "false", FIXTURE_SCOPE_END_NS, c_string(g.emitting.f.name), f.late, f.panicked)
+		} else {
+			w("sl_scope_end(%s, %s);", f.scope, early ? "true" : "false")
+		}
+		if !early do emit_unwind_check()
+	}
+	for i := len(f.locals) - 1; i >= 0; i -= 1 {
+		if rel := release_of(f.locals[i].ct, f.locals[i].name); rel != "" do w("%s", rel)
+	}
+}
+
+@(private = "file")
+pop_frame :: proc() {
+	index := len(g.fc.frames) - 1
+	emit_release_frame(&g.fc.frames[index], index, false)
+	pop(&g.fc.frames)
+}
+
+// Before leaving early: releases everything in scope, or for a `break` or `continue` only as far as the loop. Unlike `pop_frame`, it keeps the
+// frames, since code after the exit still needs them.
+@(private = "file")
+emit_unwind_all :: proc(down_to := 0) {
+	for i := len(g.fc.frames) - 1; i >= down_to; i -= 1 {
+		emit_release_frame(&g.fc.frames[i], i)
+	}
+}
+
+// Tasks unwind by returning: a panic or a cancel sets a flag, and everything that can fail is followed by this. It's the same way
+// out as `try`, so it releases what `try` would. Programs that don't reach tasks don't get these.
+@(private = "file")
+emit_unwind_check :: proc() {
+	if !g.tasks do return
+	// A debug build's check calls a function: see `sl_unwound` in tasks.h. An optimised build reads the flag in the branch, which gets the hint.
+	w(positions_apart ? "if (sl_unwound()) {{" : "if (SL_UNLIKELY(sl_unwinding)) {{")
+	emit_unwind_out()
+	w("}}")
+}
+
+@(private = "file")
+emit_unwind_out :: proc() {
+	emit_unwind_all()
+	if g.fc.returning != "" do w("%s", g.fc.returning)
+	if g.fc.in_test {
+		w("return false;")
+	} else {
+		ret_ct := ctype(g.fc.ret)
+		w("return %s;", ret_ct.zero == "{0}" ? zero_literal(ret_ct) : ret_ct.zero)
+	}
+}
+
+// A check of the generator's own, such as `xs[i]`'s, or one of sloppy.h's `_FAILS` macros, with what comes after a panic in the branch that failed.
+// Arithmetic and indexing never wait, so a task can only have started to stop there, and a check that passes is followed by nothing: not a read of
+// `sl_unwinding`, nor in a program without tasks a call that clang has to take as returning, which made it read the length of a list again each time
+// round and kept a loop from being worked out. There a failed check ends the program, as only tasks.c sets `sl_panic_soft_hook`, and `catchPanic`
+// brings that in, as every test program does. With tasks the panic returns, and the task's way out is here.
+@(private = "file")
+emit_failed_check :: proc(failed, call: string) {
+	if !g.tasks {
+		w(positions_apart ? "if (%s) {{ %s%s__builtin_unreachable(); }}" : "if (SL_UNLIKELY(%s)) {{ %s%s__builtin_unreachable(); }}", failed, call, call != "" ? " " : "")
+		return
+	}
+	w(positions_apart ? "if (%s) {{" : "if (SL_UNLIKELY(%s)) {{", failed)
+	if call != "" do w("%s", call)
+	emit_unwind_out()
+	w("}}")
+}
+
+// What follows a failed check's call in a built-in's C, for the same reason: without tasks it never returns.
+@(private = "file")
+never_back :: proc() -> string {
+	return g.tasks ? "" : " __builtin_unreachable();"
+}
+
+@(private = "file")
+flush_temps :: proc() {
+	f := top_frame()
+	for i := len(f.temps) - 1; i >= 0; i -= 1 {
+		if rel := release_of(f.temps[i].ct, f.temps[i].name); rel != "" do w("%s", rel)
+	}
+	clear(&f.temps)
+}
+
+// Registers a value that has to be released unless something takes it.
+@(private = "file")
+pend :: proc(name: string, ct: ^C_Type) {
+	if ct.rc do append(&top_frame().temps, Local{name, ct})
+}
+
+// Releases a value now if it's pending. One that isn't is a place that's only being read, or something immortal.
+@(private = "file")
+release_pending :: proc(name: string) {
+	// What a failed assert would show is kept to the end of the statement, rather than released when the call it was lent to returns.
+	if g.fc.parts != nil {
+		for part in g.fc.parts do if part.value == name do return
+	}
+	for fi := len(g.fc.frames) - 1; fi >= 0; fi -= 1 {
+		temps := &g.fc.frames[fi].temps
+		for i := len(temps) - 1; i >= 0; i -= 1 {
+			if temps[i].name == name {
+				if rel := release_of(temps[i].ct, name); rel != "" do w("%s", rel)
+				ordered_remove(temps, i)
+				return
+			}
+		}
+	}
+}
+
+// Takes a temporary of this statement's for an operation that lets go of it itself, and says if it did. Not in an assert, which keeps what it
+// would show, and not from an outer frame, as the operation may not run.
+@(private = "file")
+take_operand :: proc(name: string) -> bool {
+	if g.fc.parts != nil || len(g.fc.frames) == 0 do return false
+	temps := &g.fc.frames[len(g.fc.frames) - 1].temps
+	for i := len(temps) - 1; i >= 0; i -= 1 {
+		if temps[i].name == name {
+			ordered_remove(temps, i)
+			return true
+		}
+	}
+	return false
+}
+
+// Takes over a pending value: whoever calls this now owns it.
+@(private = "file")
+take :: proc(name: string) -> string {
+	for fi := len(g.fc.frames) - 1; fi >= 0; fi -= 1 {
+		temps := &g.fc.frames[fi].temps
+		for i := len(temps) - 1; i >= 0; i -= 1 {
+			if temps[i].name == name {
+				ordered_remove(temps, i)
+				return name
+			}
+		}
+	}
+	return name
+}
+
+@(private = "file")
+new_temp :: proc(ct: ^C_Type, init: string) -> string {
+	name := local_name("t")
+	w("%s %s = %s;", ct.name, name, init)
+	pend(name, ct)
+	return name
+}
+
+// Whether a function is one someone wrote, in a build for a debugger, so its C says where it's from. Generated code around it has no
+// debugging information (see `mark_helpers`), so a debugger steps over it and stops only on lines someone can read.
+@(private = "file")
+is_user_fn :: proc(f: ^Fn_Info) -> bool {
+	return debug_lines && f.decl.body != nil && !f.decl.is_generated && f.decl.written_at == nil && (lines_in_libraries || f.library == "" && (f.pkg == nil || f.pkg.lib == nil))
+}
+
+// Whether the standard libraries' functions say where they're from too, as for `sloppy loops --std`, which reports their loops by their own lines.
+lines_in_libraries: bool
+
+// The file a position is in, as C, by its whole path, since an object is kept by its text and can be linked from another directory.
+@(private = "file")
+debug_path :: proc(pos: Pos) -> string {
+	@(static) paths: map[string]string
+	path := path_at(g.file, pos.offset)
+	if whole, ok := paths[path]; ok do return whole
+	whole := path
+	if !filepath.is_abs(whole) {
+		cwd, _ := os.get_working_directory(context.allocator)
+		whole, _ = filepath.clean(tprintf("%s/%s", cwd, whole), context.allocator)
+	}
+	paths[strings.clone(path)] = strings.clone(c_string(whole))
+	return paths[path]
+}
+
+@(private = "file")
+line_directive :: proc(pos: Pos) -> string {
+	return tprintf("#line %d %s\n", pos.line, debug_path(pos))
+}
+
+// Written after a function someone wrote, so nothing after it is taken for one of its lines.
+@(private = "file")
+LINE_RESET :: "#line 1 \"sloppy-generated\"\n"
+
+// Says that the C from here on is from this line, which is where a debugger stops and what it steps by.
+@(private = "file")
+mark_line :: proc(pos: Pos) {
+	fc := g.fc
+	if fc == nil || !fc.debug || g.no_text || pos.line <= 0 do return
+	path := debug_path(pos)
+	if int(pos.line) == fc.line && path == fc.line_file do return
+	if path == fc.line_file do sbprintf(&fc.b, "#line %d\n", pos.line)
+	else do sbprintf(&fc.b, "#line %d %s\n", pos.line, path)
+	fc.line, fc.line_file = int(pos.line), path
+}
+
+// A function's definition, from its body. In a build for a debugger, one someone wrote starts by saying where it is, and all the C
+// between two `#line`s goes on one line, since each line of C after a `#line` would count as the next line of the source.
+@(private = "file")
+write_function :: proc(signature: string, ctx: ^Fn_Ctx, pos: Pos) {
+	body := strings.to_string(ctx.b)
+	if test_cover {
+		// Its own coverage byte, by its name, so it's the same whatever else there is, and an edit elsewhere leaves its C unchanged.
+		name := signature[:strings.index_byte(signature, '(')]
+		name = name[strings.last_index_any(name, " *") + 1:]
+		slot := cover_slot(name)
+		if test_since {
+			// Its report says which functions ran, so each has a byte to itself, the next free one after its own. Which one may then change with
+			// an edit elsewhere, and a test's record still holds, as each byte's hash says which function has it.
+			for tries := 0; tries < COVER_SLOTS; tries += 1 {
+				owner, taken := g.cover_taken[slot]
+				if !taken || owner == name do break
+				slot = slot % (COVER_SLOTS - 1) + 1
+			}
+			g.cover_taken[slot] = strings.clone(name)
+			if ctx.shown != "" do cover_places[strings.clone(name)] = {path_at(g.file, pos.offset), int(pos.line), ctx.shown}
+			if ctx.since_part do since_parts[strings.clone(name)] = true
+		}
+		cover_functions[strings.clone(name)] = slot
+		body = tprintf("sl_cover[%d] = 1;\n%s", slot, body)
+	}
+	if !ctx.debug {
+		sbprintf(&g.funcs, "%s {{\n%s}}\n\n", signature, body)
+		return
+	}
+	signature := signature
+	signature, body = name_locals(ctx, signature, body)
+	sbprintf(&g.funcs, "%s%s {{ ", line_directive(pos), signature)
+	for line in strings.split_lines_iterator(&body) {
+		directive := strings.has_prefix(line, "#line ")
+		if directive do strings.write_byte(&g.funcs, '\n')
+		strings.write_string(&g.funcs, line)
+		strings.write_byte(&g.funcs, directive ? '\n' : ' ')
+	}
+	sbprintf(&g.funcs, "}}\n%s\n", LINE_RESET)
+}
+
+// A local someone named, which the C calls `v7`, and the parameter it starts as a copy of, if it's one.
+Named_Local :: struct {
+	c, source, param: string,
+}
+
+@(private = "file")
+note_local :: proc(c_name: string, b: ^Binding, value: string) {
+	if !g.fc.debug do return
+	param := len(value) >= 2 && value[0] == 'a' ? value : ""
+	for ch in param[min(1, len(param)):] do if ch < '0' || ch > '9' do param = ""
+	append(&g.fc.named, Named_Local{c_name, b.name, param})
+}
+
+// Source names a local can't keep in C, whatever else is in the function: C's keywords, and what a system header defines as something else.
+@(private = "file")
+C_TAKEN :: []string{
+	"auto", "break", "case", "char", "const", "continue", "default", "do", "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline", "int", "long",
+	"register", "restrict", "return", "short", "signed", "sizeof", "static", "struct", "switch", "typedef", "union", "unsigned", "void", "volatile", "while", "asm",
+	"typeof", "bool", "true", "false", "unix", "linux", "errno", "stdin", "stdout", "stderr", "environ", "complex", "imaginary", "noreturn", "alignas", "alignof",
+	"i386", "main", "env", "self",
+}
+
+// For a debugger: a function's locals under their source names, where C and the rest of the function allow it, with its temporaries hidden.
+// A local keeps its name if nothing else in the function's C has it and no other local in scope does; otherwise it's `name_7`. A parameter's
+// copy becomes the parameter. Names the generator made up (`t12`, `i5`) are marked as nothing a debugger should show.
+@(private = "file")
+name_locals :: proc(ctx: ^Fn_Ctx, signature, body: string) -> (string, string) {
+	body := body
+	is_start :: #force_inline proc(ch: u8) -> bool {return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')}
+	is_part :: #force_inline proc(ch: u8) -> bool {return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')}
+	// Where what's at `i` ends, if it's a string, a character, a comment or a `#line`, which hold no names.
+	skipped :: proc(text: string, i: int) -> int {
+		ch := text[i]
+		switch {
+		case ch == '"' || ch == '\'':
+			j := i + 1
+			for j < len(text) && text[j] != ch {
+				if text[j] == '\\' do j += 1
+				j += 1
+			}
+			return min(j + 1, len(text))
+		case ch == '/' && i + 1 < len(text) && text[i + 1] == '*':
+			end := strings.index(text[i + 2:], "*/")
+			return end < 0 ? len(text) : i + 2 + end + 2
+		case ch == '#' && (i == 0 || text[i - 1] == '\n'):
+			end := strings.index_byte(text[i:], '\n')
+			return end < 0 ? len(text) : i + end
+		}
+		return i
+	}
+	Names :: struct {
+
+		used:    map[string]int, // how often each candidate name occurs in the function's C as generated
+		final:   map[string]string, // what each C name is written as
+		sources: map[string]Named_Local,
+		visible: map[string]bool, // the names given that are still in scope
+		scopes:  [dynamic][dynamic]string,
+		hidden:  map[string]bool,
+	}
+	names := Names {
+
+		used    = make(map[string]int, allocator = context.temp_allocator),
+		final   = make(map[string]string, allocator = context.temp_allocator),
+		sources = make(map[string]Named_Local, allocator = context.temp_allocator),
+		visible = make(map[string]bool, allocator = context.temp_allocator),
+		hidden  = make(map[string]bool, allocator = context.temp_allocator),
+	}
+	// The candidate names, counted in one pass over the function's C. Most words are ruled out by their first letter and length, which is cheaper
+	// than a lookup.
+	might: [128]u32
+	for local in ctx.named {
+		names.sources[local.c] = local
+		for name in ([]string{local.source, local.param, local.source == "" ? "" : aprintf("%s_%s", local.source, local.c[1:])}) {
+			if name == "" do continue
+			names.used[name] = 0
+			might[name[0] & 127] |= 1 << uint(min(len(name), 31))
+		}
+	}
+	for i := 0; i < len(body); {
+		ch := body[i]
+		if ch == '"' || ch == '\'' || ch == '/' || ch == '#' {
+			if end := skipped(body, i); end > i {
+				i = end
+				continue
+			}
+		}
+		if !is_start(ch) {
+			i += 1
+			for i < len(body) && is_part(body[i]) && !is_start(body[i]) do i += 1
+			continue
+		}
+		from := i
+		for i < len(body) && is_part(body[i]) do i += 1
+		if might[ch & 127] & (1 << uint(min(i - from, 31))) == 0 do continue
+		if count, ok := &names.used[body[from:i]]; ok do count^ += 1
+	}
+	uses :: proc(names: ^Names, name: string) -> int {return names.used[name]}
+
+	name_for :: proc(names: ^Names, local: Named_Local) -> string {
+		source := local.source
+		if source == "" || !((source[0] >= 'a' && source[0] <= 'z') || (source[0] >= 'A' && source[0] <= 'Z')) do return ""
+		plain := source[0] >= 'a' && source[0] <= 'z' && !slice.contains(C_TAKEN, source)
+		for ch in transmute([]u8)source {
+			if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_') do return ""
+			if ch == '_' do plain = false
+		}
+		if plain && !(source in names.visible) && uses(names, source) == 0 do return source
+		suffixed := aprintf("%s_%s", source, local.c[1:])
+		if suffixed in names.visible || uses(names, suffixed) != 0 do return ""
+		return suffixed
+	}
+
+	// A parameter that's only copied into its local is that local.
+	for local in ctx.named {
+		if local.param == "" || uses(&names, local.param) != 1 do continue
+		copy := tprintf(" %s = %s;\n", local.c, local.param)
+		at := strings.index(body, copy)
+		if at < 0 do continue
+		name := name_for(&names, local)
+		if name == "" do continue
+		start := strings.last_index_byte(body[:at], '\n') + 1
+		body = strings.concatenate({body[:start], body[at + len(copy):]}, context.temp_allocator)
+		names.final[local.c], names.final[local.param] = name, name
+		names.visible[name] = true
+	}
+
+	// Copies the text in runs, except for the names that change and what's added after a temporary's.
+	rewrite :: proc(names: ^Names, text: string) -> string {
+		b := strings.builder_make()
+		written := 0 // how much of `text` has been written
+		last_word := ""
+		last: u8 = ';' // the last thing that isn't a space, and the one before it
+		before: u8 = ';'
+		append(&names.scopes, make([dynamic]string, context.temp_allocator))
+		for i := 0; i < len(text); {
+			ch := text[i]
+			if ch == '"' || ch == '\'' || ch == '/' || ch == '#' {
+				if end := skipped(text, i); end > i {
+					before, last, last_word = last, '"', ""
+					i = end
+					continue
+				}
+			}
+			if !is_start(ch) {
+				i += 1
+				if ch == ' ' || ch == '\n' || ch == '\t' do continue
+				if ch == '{' do append(&names.scopes, make([dynamic]string, context.temp_allocator))
+				if ch == '}' && len(names.scopes) > 1 do for name in pop(&names.scopes) do delete_key(&names.visible, name)
+				before, last = last, ch
+				if !is_part(ch) do last_word = ""
+				for i < len(text) && is_part(text[i]) && !is_start(text[i]) do i += 1 // a number, so what's after it isn't taken for a name
+				continue
+			}
+			from := i
+			for i < len(text) && is_part(text[i]) do i += 1
+			word := text[from:i]
+			member := last == '.' || (last == '>' && before == '-')
+			previous := last_word
+			before, last, last_word = last, 'a', word
+			// Every name the generator gives a local ends in a number, so nothing else is looked up.
+			if member || word[len(word) - 1] < '0' || word[len(word) - 1] > '9' do continue
+			if final, ok := names.final[word]; ok {
+				strings.write_string(&b, text[written:from])
+				strings.write_string(&b, final)
+				written = i
+				continue
+			}
+			if local, ok := names.sources[word]; ok {
+				name := name_for(names, local)
+				if name == "" do name = word
+				names.final[word] = name
+				names.visible[name] = true
+				append(&names.scopes[len(names.scopes) - 1], name)
+				strings.write_string(&b, text[written:from])
+				strings.write_string(&b, name)
+				written = i
+				continue
+			}
+			// A temporary, where it's declared: `T t12 = ...;` or `T t12;`.
+			digits := 0
+			for digits < len(word) && word[len(word) - 1 - digits] >= '0' && word[len(word) - 1 - digits] <= '9' do digits += 1
+			prefix := word[:len(word) - digits]
+			if word in names.hidden || !slice.contains([]string{"t", "it", "i", "r", "b", "u", "n", "m", "p", "h", "e"}, prefix) do continue
+			names.hidden[word] = true // only where first seen, which is where it's declared
+			declares := (previous != "" && previous != "return" && previous != "goto" && previous != "else" && previous != "case" && previous != "sizeof") || before == '*'
+			next := i
+			for next < len(text) && text[next] == ' ' do next += 1
+			if declares && next < len(text) && (text[next] == ';' || (text[next] == '=' && (next + 1 >= len(text) || text[next + 1] != '='))) {
+				strings.write_string(&b, text[written:i])
+				strings.write_string(&b, " __attribute__((nodebug))")
+				written = i
+			}
+		}
+		strings.write_string(&b, text[written:])
+		pop(&names.scopes)
+		return strings.to_string(b)
+	}
+	new_body := rewrite(&names, body)
+	return rewrite(&names, signature), new_body
+}
+
+@(private = "file")
+GDB_SCRIPT :: #load("../runtime/sloppy_gdb.py", string)
+
+// What gdb runs when it loads the program, so it shows values as the language writes them with nothing installed. gdb looks in a section
+// called `.debug_gdb_scripts`, where a 4 is followed by a name on a line and then Python: the script every program gets, then this program's
+// types and functions. It's inside the program, not a file beside it, so it's still there when the program is copied to another machine.
+@(private = "file")
+write_debug_script :: proc(out: ^strings.Builder) {
+	script := strings.concatenate({"\x04sloppy-gdb.py\n", GDB_SCRIPT, "\nsloppy_load({\n", strings.to_string(g.debug_types), "}, {\n", strings.to_string(g.debug_functions), "})\n"}, context.temp_allocator)
+	sbprintf(out, "__attribute__((section(\".debug_gdb_scripts\"), used, nodebug)) const char sl_gdb_script[] = %s;\n\n", c_string(script))
+}
+
+// Marks the functions nobody wrote as having nothing for a debugger: every definition that doesn't come right after a `#line`. `cuts`
+// are offsets in the text, which shift by what's added before them.
+@(private = "file")
+mark_helpers :: proc(text: string, cuts: []Cut) -> string {
+	ATTRIBUTE :: "__attribute__((nodebug)) "
+	b := strings.builder_make()
+	cut, added := 0, 0
+	after_line := false
+	for at := 0; at < len(text); {
+		end := strings.index_byte(text[at:], '\n')
+		end = end < 0 ? len(text) : at + end + 1
+		line := text[at:end]
+		for cut < len(cuts) && cuts[cut].end <= at {
+			cuts[cut].end += added
+			cut += 1
+		}
+		// After `static`, which is what split_c looks for at the start of a line.
+		if !after_line && is_definition_start(line) {
+			static := strings.has_prefix(line, "static ") ? len("static ") : 0
+			strings.write_string(&b, line[:static])
+			strings.write_string(&b, ATTRIBUTE)
+			added += len(ATTRIBUTE)
+			line = line[static:]
+		}
+		strings.write_string(&b, line)
+		after_line = strings.has_prefix(line, "#line ")
+		at = end
+	}
+	for ; cut < len(cuts); cut += 1 do cuts[cut].end += added
+	return strings.to_string(b)
+}
+
+// Whether a line of generated C starts a function: `static T name(...) {`, or `main`. Data has an `=` before any parenthesis.
+@(private = "file")
+is_definition_start :: proc(line: string) -> bool {
+	if !strings.has_prefix(line, "static ") && !strings.has_prefix(line, "int main(") do return false
+	if !strings.has_suffix(line, "{\n") do return false
+	paren := strings.index_byte(line, '(')
+	return paren >= 0 && !strings.contains(line[:paren], "=")
+}
+
+@(private = "file")
+zero_literal :: proc(ct: ^C_Type) -> string {
+	if ct.zero == "{0}" do return tprintf("(%s){{0}}", ct.name)
+	return ct.zero
+}
+
+@(private = "file")
+where_text :: proc(pos: Pos) -> string {
+	if g.fc != nil && g.fc.callers_place do return "sl_at"
+	at := g.written_at != nil ? g.written_at^ : pos
+	return position_string(c_string(tprintf("%s:%d", path_at(g.file, at.offset), at.line)))
+}
+
+// C text that says where something is. In a debug build it's a separate string, named after the function, so the function's C doesn't
+// say what line it's on, and a line added above it doesn't change it.
+@(private = "file")
+position_string :: proc(text: string) -> string {
+	if !positions_apart || g.fc == nil do return text
+	if name, ok := g.fc.wheres[text]; ok do return name
+	name := aprintf("%s_at%d", g.fc.name, len(g.fc.wheres))
+	sbprintf(&g.protos, "static const char %s[] = %s;\n", name, text)
+	g.fc.wheres[strings.clone(text)] = name
+	return name
+}
+
+// A function that turns one representation into another, or "" if they're already the same in memory.
+@(private = "file")
+conversion :: proc(from, to: ^Type) -> string {
+	// Four calls in five are from a type to the very same one, which needs neither of their C types.
+	if from == to do return ""
+	from, to := canon(from), canon(to)
+	if from.kind == .Variant do from = parent_of(from)
+	if to.kind == .Variant do to = parent_of(to)
+	from_ct, to_ct := ctype(from), ctype(to)
+	if from_ct == to_ct do return ""
+
+	key := tprintf("%s>%s", from_ct.key, to_ct.key)
+	from_id := from_ct.id
+	// A type of one value is what it holds in memory, but as an interface's value its methods are its own.
+	if to.kind == .Named && to.info.kind == .Interface && from.kind == .Named && from.info.kind == .Distinct {
+		key = tprintf("%s>%s", type_key(from), to_ct.key)
+		from_id = stable_id(tprintf("type %s", type_key(from)))
+	}
+	// And `Box<Shape.Circle>`'s methods can be other instances than `Box<Shape>`'s, which is the same C type: see `key_apart`.
+	if to.kind == .Named && to.info.kind == .Interface {
+		if apart := key_apart(from, to); apart != type_key(from) {
+			key = tprintf("%s>%s", apart, to_ct.key)
+			from_id = stable_id(tprintf("type %s", apart))
+		}
+	}
+	if name, ok := g.convs[key]; ok {
+		if c.started_lets > 0 do needs(name)
+		return name
+	}
+	name := aprintf("conv_%d_%d", from_id, to_ct.id)
+	g.convs[strings.clone(key)] = name
+	if to.kind == .Named && to.info.kind == .Interface do refuse_unshared_value(from, to)
+	// One interface's value where another's goes: a `T: Shown` can be a `Measured` and call its `label`, but making a `Shown` of it needs the
+	// methods of what it holds, which is only known when the program runs.
+	if to.kind == .Named && to.info.kind == .Interface && from.kind == .Named && from.info.kind == .Interface && from.info != to.info {
+		key := tprintf("%s to %s", type_key(from), type_key(to))
+		if key not_in g.rebox_said {
+			g.rebox_said[strings.clone(key)] = true
+			file, pos, end := nearest_users_place()
+			report(file, pos, end, tprintf("a `%s` can't become a `%s` here: it's a value of the interface `%s`, and what it holds is only known when the program runs", type_name(from), type_name(to), from.info.name), "Pass what it was made from, which has the methods themselves.")
+		}
+		return ""
+	}
+	if c.started_lets > 0 do needs(name) // as when it's made already, so a let's start that makes it reaches the methods it boxes for
+	saved_node := enter_node(name)
+	defer g.node = saved_node
+	sbprintf(&g.protos, "static %s %s(%s x);\n", to_ct.name, name, from_ct.name)
+	b := strings.builder_make(context.temp_allocator)
+	sbprintf(&b, "static %s %s(%s x) {{\n  %s r = %s;\n", to_ct.name, name, from_ct.name, to_ct.name, to_ct.zero)
+
+	switch {
+	// A generic can hold a value of a type that has none, as the `e` in `Err(e)` of a closure that can't fail. It's never reached, but must be valid C.
+	case from.kind == .Never || from.kind == .Void:
+	case to.kind == .Set && from.kind == .Set:
+		strings.write_string(&b, "  switch (x.tag) {\n")
+		for m, i in from.members {
+			at := member_index(to, m)
+			inner := conversion(m, to.members[at])
+			sbprintf(&b, "  case %d: r.tag = %d; r.as.m%d = %s(x.as.m%d); break;\n", i, at, at, inner, i)
+		}
+		strings.write_string(&b, "  default: break;\n  }\n")
+	case to.kind == .Set:
+		at := member_index(to, from)
+		sbprintf(&b, "  r.tag = %d;\n  r.as.m%d = %s(x);\n", at, at, conversion(from, to.members[at]))
+	case to.kind == .Named && to.info == result_info && from.kind == .Named && from.info == result_info:
+		ok_conv := conversion(from.args[0], to.args[0])
+		err_conv := conversion(from.args[1], to.args[1])
+		sbprintf(&b, "  r.tag = x.tag;\n  if (x.tag == 0) r.as.v_f_Ok.p0 = %s(x.as.v_f_Ok.p0);\n  else r.as.v_f_Err.p0 = %s(x.as.v_f_Err.p0);\n", ok_conv, err_conv)
+	case to.kind == .Named && to.info == option_info && from.kind == .Named && from.info == option_info:
+		inner := conversion(from.args[0], to.args[0])
+		sbprintf(&b, "  r.tag = x.tag;\n  if (x.tag == 0) r.as.v_f_Some.p0 = %s(x.as.v_f_Some.p0);\n", inner)
+	case to.kind == .Named && to.info.kind == .Interface && from_ct.heap:
+		sbprintf(&b, "  r.self = (SlObj *)x;\n  r.vt = %s;\n", vtable(from, to))
+	case to.kind == .Named && to.info.kind == .Interface:
+		// What isn't an object goes in a box, and that's all it costs: a call through the table is the same as for a record.
+		held := held_box(from_ct)
+		sbprintf(&b, "  %s *o = sl_alloc(sizeof(%s), %s);\n  o->v = x;\n  r.self = &o->h;\n  r.vt = %s;\n", held, held, from_ct.rc ? from_ct.held_drop : "NULL", vtable(from, to))
+	case:
+		sbprintf(&b, "  /* %s to %s */\n", from_ct.key, to_ct.key)
+		gen_error(aprintf("the code generator can't convert `%s` to `%s` yet", type_name(from), type_name(to)))
+	}
+	strings.write_string(&b, "  return r;\n}\n\n")
+	strings.write_string(&g.funcs, strings.to_string(b))
+	return name
+}
+
+// A `T` looks shareable to the checker, which doesn't know what it will be, so a generic function can make what can change into a plain interface's value.
+// Here it's known, however many generic calls it came through, as it is for what a closure captures.
+@(private = "file")
+refuse_unshared_value :: proc(from, iface: ^Type) {
+	if iface.info.is_mutable || (from.kind != .Named && from.kind != .Variant) || from.info.kind == .Interface do return
+	part, _ := unshared_part(from)
+	if part == "" && !from.info.is_mutable do return
+	file, pos, end := nearest_users_place()
+	report(file, pos, end, tprintf("`%s` can't be a `%s` here: %s", type_name(from), type_name(iface), implements(from, iface)), interface_sharing_help(from, iface))
+}
+
+@(private = "file")
+member_index :: proc(set: ^Type, member: ^Type) -> int {
+	m := canon(member)
+	if m.kind == .Variant do m = parent_of(m)
+	key := type_key(m)
+	for candidate, i in set.members {
+		if type_key(candidate) == key do return i
+	}
+	return 0
+}
+
+@(private = "file")
+has_member :: proc(set: ^Type, member: ^Type) -> bool {
+	m := canon(member)
+	if m.kind == .Variant do m = parent_of(m)
+	key := type_key(m)
+	for candidate in set.members {
+		if type_key(candidate) == key do return true
+	}
+	return false
+}
+
+// Whether a value is being asked if it implements an interface, rather than already being a value of that interface.
+@(private = "file")
+asking_for_interface :: proc(target, t: ^Type) -> bool {
+	return target.kind == .Named && target.info.kind == .Interface && type_key(target) != type_key(t)
+}
+
+// C that has `name` hold what's at `place`, which stays where it is, as a value of the interface. A conversion takes what it's given, so an object is
+// retained after, as the same object, and what goes in a box of its own is retained before.
+@(private = "file")
+bind_as_interface :: proc(name, place: string, t, iface: ^Type) -> string {
+	from_ct := ctype(t)
+	if from_ct.heap do return tprintf("%s = %s(%s); %s", name, conversion(t, iface), place, retain_of(ctype(iface), name))
+	return tprintf("%s%s%s = %s(%s);", retain_of(from_ct, place), from_ct.rc ? " " : "", name, conversion(t, iface), place)
+}
+
+@(private = "file")
+implements_here :: proc(t, iface: ^Type) -> bool {
+	t := canon(t)
+	if t.kind != .Named && t.kind != .Variant && t.kind != .Prim do return false
+	return implements(t, iface) == ""
+}
+
+// Applies a conversion, if one's needed, to a pending value.
+@(private = "file")
+convert :: proc(value: string, from, to: ^Type) -> string {
+	f := conversion(from, to)
+	if f == "" do return value
+	take(value)
+	return new_temp(ctype(to), tprintf("%s(%s)", f, value))
+}
+
+@(private = "file")
+sorted_methods :: proc(info: ^Named_Info) -> []string {
+	names := make([dynamic]string)
+	for name in info.methods do append(&names, name)
+	slice.sort(names[:])
+	return names[:]
+}
+
+@(private = "file")
+vtable :: proc(concrete, iface: ^Type) -> string {
+	key := tprintf("%s:%s", key_apart(concrete, iface), type_key(iface))
+	if name, ok := g.vtables[key]; ok {
+		if c.started_lets > 0 do needs(name)
+		return name
+	}
+	name := aprintf("vt_%d", stable_id(tprintf("vt %s", key)))
+	g.vtables[strings.clone(key)] = name
+	if c.started_lets > 0 do needs(name)
+	saved_node := enter_node(name)
+	defer g.node = saved_node
+	names := sorted_methods(iface.info)
+	sbprintf(&g.protos, "static void *const %s[%d];\n", name, max(len(names), 1))
+	b := strings.builder_make()
+	sbprintf(&b, "static void *const %s[%d] = {{", name, max(len(names), 1))
+	for method_name, i in names {
+		if i > 0 do strings.write_string(&b, ", ")
+		strings.write_string(&b, method_thunk(concrete, iface, method_name))
+	}
+	if len(names) == 0 do strings.write_string(&b, "0")
+	strings.write_string(&b, "};\n\n")
+	strings.write_string(&g.funcs, strings.to_string(b))
+	return name
+}
+
+// Adapts a concrete method to the shape the interface promises: an untyped self, and its return type.
+@(private = "file")
+method_thunk :: proc(concrete, iface: ^Type, method_name: string) -> string {
+	declared := iface.info.methods[method_name]
+	if method_name not_in concrete.info.methods do make_wire_methods(concrete.info) // what's generated for the wire, as `http.HttpError` asks for
+	own := concrete.info.methods[method_name]
+	to := concrete.args
+	inst := instance(own, own_params(own), to)
+	name := aprintf("thunk_%d_%s", stable_id(tprintf("vt %s:%s", key_apart(concrete, iface), type_key(iface))), c_field(method_name))
+
+	param_types := make([]^Type, len(declared.params))
+	for p, i in declared.params do param_types[i] = canon_in(p.type, iface.info.params, iface.args)
+	ret := canon_in(declared.ret, iface.info.params, iface.args)
+	ret_ct := ctype(ret)
+
+	b := strings.builder_make()
+	sbprintf(&b, "static %s %s(SlObj *self", ret_ct.name, name)
+	for t, i in param_types do sbprintf(&b, ", %s a%d", ctype(t).name, i)
+	strings.write_string(&b, ")")
+	signature := strings.clone(strings.to_string(b))
+	sbprintf(&g.protos, "%s;\n", signature)
+
+	strings.builder_reset(&b)
+	self_ct := ctype(concrete)
+	self := tprintf("(%s)self", self_ct.name)
+	sbprintf(&b, "%s {{\n", signature)
+	if !self_ct.heap {
+		// It's given the box, and the method is given what's in it, as its own.
+		sbprintf(&b, "  %s v = ((%s *)self)->v;\n", self_ct.name, held_box(self_ct))
+		if r := retain_of(self_ct, "v"); r != "" do sbprintf(&b, "  %s\n", r)
+		strings.write_string(&b, "  sl_release(self);\n")
+		self = "v"
+	}
+	sbprintf(&b, "  %s out = %s(%s", ctype(inst.ret).name, inst.name, self)
+	// A method may take a narrower or wider type than the interface says; the checker made sure they fit.
+	for _, i in param_types do sbprintf(&b, ", a%d", i)
+	// And what it takes beyond those, each with its default, which the checker made sure is written out.
+	for i in len(param_types) ..< len(own.params) do sbprintf(&b, ", %s", default_c(own.decl.args[i].default, inst.params[i + (own.has_self ? 1 : 0)]))
+	strings.write_string(&b, ");\n")
+	if f := conversion(inst.ret, ret); f != "" {
+		sbprintf(&b, "  return %s(out);\n}}\n\n", f)
+	} else {
+		strings.write_string(&b, "  return out;\n}\n\n")
+	}
+	strings.write_string(&g.funcs, strings.to_string(b))
+	return name
+}
+
+// A default that `is_default_literal` allows, as C.
+@(private = "file")
+default_c :: proc(e: ^Expr, t: ^Type) -> string {
+	#partial switch v in e.v {
+	case Int_Lit:
+		return int_literal(v.text, canon(t), false)
+	case Bool_Lit:
+		return v.value ? "true" : "false"
+	}
+	panic("a default through an interface that isn't written out")
+}
+
+// What `instance` found for a function and its concrete types, remembered when there are few enough types and each is the one interned copy
+// (see `intern`). Others are found by their keys, which this falls back to anyway.
+@(private = "file")
+Instance_Key :: struct {
+	f:   ^Fn_Info,
+	ids: [4]u32,
+}
+
+@(private = "file")
+instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
+	ready_body(f)
+	inst := find_instance(f, from, to)
+	if c.started_lets > 0 do needs(inst.name, f)
+	return inst
+}
+
+// How far a type is nested, as `List<List<int>>` is 2, stopping once it's past what's asked about.
+MAX_TYPE_NESTING :: 48
+
+type_nesting :: proc(t: ^Type, above: int) -> int {
+	x := prune(t)
+	if x == nil || above > MAX_TYPE_NESTING do return above
+	deepest := above
+	for arg in x.args do deepest = max(deepest, type_nesting(arg, above + 1))
+	for param in x.params do deepest = max(deepest, type_nesting(param, above + 1))
+	if x.ret != nil do deepest = max(deepest, type_nesting(x.ret, above + 1))
+	return deepest
+}
+
+// `type Nest<T> = | Flat(T) | Deeper(Nest<List<T>>)` holds itself at a bigger type, so laying one out asks for the next, without end. Said once, at the
+// type that does it.
+@(private = "file")
+grows_without_end :: proc(t: ^Type) -> bool {
+	if type_nesting(t, 0) <= MAX_TYPE_NESTING do return false
+	if g.grew_said do return true
+	g.grew_said = true
+	info := t.kind == .Named || t.kind == .Variant ? t.info : nil
+	// A function given a type more than half as deep as any is made, which makes one too deep, as `fn Box.grow(self) { Box { v: [self.v] }.grow() }`
+	// does, is what grows, and the type only holds what it's given.
+	if inst := g.emitting; inst != nil && inst.asked_in != nil {
+		for arg in inst.to do if type_nesting(arg, 0) > MAX_TYPE_NESTING / 2 {
+			report_grown_call(inst.asked_in, inst.asked_at, inst.asked_end, inst.f.name)
+			return true
+		}
+	}
+	if info != nil && info.type_decl != nil && info.pkg != nil && info.pkg.file != nil && !info.is_prelude {
+		report(info.pkg.file, info.type_decl.pos, info.type_decl.pos.offset + len(info.name), tprintf("`%s` holds itself at a bigger type each time, so it would need a type for every depth", info.name), tprintf("Have it hold itself as it is, `%s<T>`, and keep what grows in a list. A generic type is compiled once for each type it's given.", info.name))
+	} else {
+		gen_error(aprintf("a type nested %d deep, `%s`, which is deeper than any is made", MAX_TYPE_NESTING + 1, type_name(t)[:min(80, len(type_name(t)))]))
+	}
+	return true
+}
+
+@(private = "file")
+report_grown_call :: proc(file: ^Source_File, pos: Pos, end: int, name: string) {
+	report(file, pos, end, tprintf("`%s` is given a type %d deep here, which is deeper than any is made", name, MAX_TYPE_NESTING + 1), "Give it the same type again, or keep what grows in a list or a type that holds itself. A generic function is compiled once for each type it's given.")
+}
+
+@(private = "file")
+find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
+	// What reaches a template other than a call, as a function value does.
+	if f.decl.reads_types && f.specialization == nil {
+		made := specialized(f, concrete_all(to), g.at)
+		return find_instance(made, made.tparams, to)
+	}
+	concrete := make([]^Type, len(to))
+	quick := Instance_Key{f = f}
+	remembered := len(to) <= len(quick.ids)
+	for t, i in to {
+		concrete[i] = canon(t)
+		if !is_interned(concrete[i]) do remembered = false
+		else if remembered do quick.ids[i] = concrete[i].canon_id
+	}
+	if remembered {
+		if existing, ok := g.instance_of[quick]; ok do return existing
+	}
+	// In C a variant is its union, so one instance does for both, unless the function can tell them apart: see `variant_part`.
+	parts := make([]string, len(concrete), context.temp_allocator)
+	of := f.specialization != nil ? f.specialization.template : f
+	for t, i in concrete do if t.kind == .Variant || (t.kind == .Named && len(t.args) > 0) do parts[i] = variant_part(of, t)
+	b := strings.builder_make(context.temp_allocator)
+	sbprintf(&b, "%p", f)
+	for t, i in concrete do sbprintf(&b, ",%s%s", type_key(t), parts[i])
+	key := strings.to_string(b)
+	if existing, ok := g.instances[key]; ok {
+		if remembered do g.instance_of[quick] = existing
+		return existing
+	}
+
+	// `fn nest<T>(x: T) { nest([x]) }` asks for itself with a bigger type each time, and a function is made once for each type it's given.
+	grew := false
+	for t in concrete do if type_nesting(t, 0) > MAX_TYPE_NESTING do grew = true
+	if grew && !g.grew_said {
+		g.grew_said = true
+		pos, end := f.decl.pos, f.decl.pos.offset
+		file := g.file
+		if g.at != nil do pos, end = g.at.pos, g.at.end
+		report_grown_call(file, pos, end, f.name)
+	}
+	inst := new(Instance)
+	inst.f, inst.from, inst.to = f, from, concrete
+	inst.asked_in, inst.asked_by = g.file, g.emitting
+	if g.at != nil do inst.asked_at, inst.asked_end = g.at.pos, g.at.end
+	// Named for where it's declared and what it's generated for, like `key` but without the pointer, which changes from run to run.
+	identity := strings.builder_make(context.temp_allocator)
+	sbprintf(&identity, "fn %s:%s.%s", f.library == "prelude" ? f.library : (f.library != "" ? tprintf("std/%s", f.library) : (f.pkg != nil ? since_package_id(f.pkg) : "")), f.owner != nil ? f.owner.name : "", f.name)
+	for t, i in concrete do sbprintf(&identity, ",%s%s", type_key(t), parts[i])
+	inst.name = aprintf("fn_%d_%s", content_id("fn", strings.to_string(identity)), c_field(f.name)) // two generated in one place, such as an engine's queries, go in order
+	params := make([dynamic]^Type)
+	if f.has_self {
+		if f.owner.kind == .Prim {
+			append(&params, f.owner.self_type)
+		} else {
+			self := new(Type)
+			self.kind, self.info = .Named, f.owner
+			self.args = make([]^Type, len(own_params(f)))
+			for p, i in own_params(f) do self.args[i] = canon_in(p, from, concrete)
+			append(&params, self)
+		}
+	}
+	for p in f.params do append(&params, canon_in(p.type, from, concrete))
+	inst.params = params[:]
+	inst.ret = canon_in(f.ret != nil ? f.ret : t_void, from, concrete)
+	g.instances[strings.clone(key)] = inst
+	if remembered do g.instance_of[quick] = inst
+	if !grew do append(&g.work, inst)
+	for _, i in inst.params {
+		if param_borrowed(f, i) do inst.lent_name = strings.concatenate({inst.name, "_lent"})
+	}
+
+	sbprintf(&g.protos, "%s;\n", instance_signature(inst, inst.name))
+	if inst.lent_name != "" do sbprintf(&g.protos, "%s;\n", instance_signature(inst, inst.lent_name))
+	return inst
+}
+
+// `type_key`, and which variant each type argument is when a method of `t`'s that a table or helper calls, those `iface` has or `method`, can tell
+// a variant from its union (see `variant_part`). `Box<Shape.Circle>`'s table calls other instances than `Box<Shape>`'s then, and otherwise it's
+// the same table.
+@(private = "file")
+key_apart :: proc(t: ^Type, iface: ^Type, method: ^Fn_Info = nil) -> string {
+	key := type_key(t)
+	if t.kind != .Named do return key
+	has_variant := false
+	for a in t.args do if prune(a).kind == .Variant do has_variant = true
+	if !has_variant do return key
+	methods := make([dynamic]^Fn_Info, context.temp_allocator)
+	if method != nil do append(&methods, method)
+	if iface != nil {
+		for name in iface.info.methods {
+			if own, ok := t.info.methods[name]; ok do append(&methods, own)
+		}
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, key)
+	apart := false
+	for a in t.args {
+		part := ""
+		for m in methods do if p := variant_part(m, a); len(p) > len(part) do part = p
+		if part != "" do apart = true
+		sbprintf(&b, ",%s", part)
+	}
+	return strings.to_string(b) if apart else key
+}
+
+// What a variant adds to the key and the name of `f`'s instance: nothing where `f` can't tell it from its union, its name where it can, and a `~`
+// after that for one that was handed rather than meant (see `taken_apart`), where `f` hands it to something that asks what a type is, which
+// widens only that one. `plain<E>(x: E) { asks(x) }` is the same for `Kinds` and a `Kinds.Late` that was handed to it, and another for one
+// matched out.
+variant_part :: proc(f: ^Fn_Info, t: ^Type) -> string {
+	t := prune(t)
+	if t.kind == .Named do return held_part(t)
+	if t.kind != .Variant do return ""
+	seen := sees(f)
+	if t.taken_apart do return variant_suffix(t) if .Meant in seen else ""
+	if .Handed not_in seen do return ""
+	return fmt.tprintf("%s~", variant_suffix(t)) if .Tells in seen else variant_suffix(t)
+}
+
+Sight :: enum u8 {
+	Meant, // a variant matched out or written out, from its union
+	Handed, // a variant only handed on, from its union
+	Tells, // the one from the other
+}
+
+Seen :: bit_set[Sight; u8]
+
+Seen_Of :: struct {
+	seen: Seen,
+	busy: bool,
+}
+
+// What `f` can tell apart, for `variant_part`. A template sees a variant of either kind, and so does a built-in that writes out a type's name.
+// Another generic sees what it hands its own type parameters to, as they are: at a call that asks what a type is, a variant that's meant stays
+// one and one that's handed is its union (`Res_Call.asks`), and anywhere else both are passed on.
+@(private = "file")
+sees :: proc(f: ^Fn_Info) -> Seen {
+	ALL :: Seen{.Meant, .Handed, .Tells}
+	if f.decl.body == nil do return asks_what_type(f) ? {.Meant, .Handed} : {}
+	if known, ok := g.sees_of[f]; ok {
+		if known.busy do g.sees_cycle = true
+		return known.seen
+	}
+	ready_body(f)
+	g.sees_of[f] = {busy = true}
+	outer := g.sees_cycle
+	g.sees_cycle = false
+	seen := f.decl.reads_types ? Seen{.Meant, .Handed} : Seen{}
+	uses := c.generic_uses[f] // copied, as Odin ranges over a missing key's nil
+	for e in uses {
+		if seen == ALL do break
+		callee: ^Fn_Info
+		to: []^Type
+		asks: u64
+		#partial switch res in e.res {
+		case Res_Call: callee, to, asks = res.f, res.to, res.asks
+		case Res_Fn: callee, to, asks = res.f, res.to, res.asks
+		case: continue
+		}
+		for t, i in to {
+			if p := prune(t); p == nil || p.kind != .Param {
+				seen += sees_through(t)
+				continue
+			}
+			if i < 64 && asks & (1 << u64(i)) != 0 do seen += {.Meant, .Tells}
+			else do seen += sees(callee)
+		}
+	}
+	implicit := c.implicit_uses[f]
+	for e in implicit {
+		if seen == ALL do break
+		seen += sees_through(e.type)
+	}
+	// A partial answer that leaned on a function still being worked out further up can grow once that one's done, so it's only kept at the top.
+	if seen == ALL || !g.sees_cycle do g.sees_of[f] = {seen = seen}
+	else do delete_key(&g.sees_of, f)
+	g.sees_cycle = outer || (g.sees_cycle && seen != ALL)
+	return seen
+}
+
+// What a generic type holding a variant, at any depth, adds to a key: what its methods would be made for. A generic can run them with no call
+// written, as `Box<Kinds.Late>`'s `toString` where it's shown and `compare` where it's put in order, or `List<Box<Kinds.Late>>`'s items' where
+// that's sorted, and any of them through a bound, as `x.label()` on a `T: Labelled`. Nothing, as for most types, where none can tell.
+@(private = "file")
+held_part :: proc(t: ^Type) -> string {
+	if !holds_variant(t) do return ""
+	b := strings.builder_make(context.temp_allocator)
+	apart := false
+	for a, i in t.args {
+		a := prune(a)
+		part := ""
+		if a.kind == .Variant {
+			for _, m in t.info.methods do if tells_held(m) do if p := variant_part(m, a); len(p) > len(part) do part = p
+		} else do part = held_part(a)
+		apart = apart || part != ""
+		sbprintf(&b, "%s%s", i == 0 ? "<" : ",", part)
+	}
+	if !apart do return ""
+	strings.write_byte(&b, '>')
+	return strings.to_string(b)
+}
+
+@(private = "file")
+holds_variant :: proc(t: ^Type) -> bool {
+	t := prune(t)
+	if t == nil || (t.kind != .Named && t.kind != .Variant) do return false
+	for a in t.args {
+		if p := prune(a); p != nil && (p.kind == .Variant || holds_variant(p)) do return true
+	}
+	return false
+}
+
+// What a value of a generic type holding a type parameter, at any depth, as `Box<T>` or `List<Box<T>>`, sees of it with no call written:
+// what the methods of the type that holds it see (see `held_part`). Marshalling, equality and hashing can't tell a variant from its union, so
+// the `__` methods are left out: a `T: Marshal` is always the union, and the other two go by the C type.
+@(private = "file")
+sees_through :: proc(t: ^Type) -> Seen {
+	t := prune(t)
+	if t == nil || (t.kind != .Named && t.kind != .Variant) || len(t.args) == 0 do return {}
+	seen: Seen
+	for a in t.args {
+		p := prune(a)
+		if p == nil do continue
+		if p.kind != .Param {
+			seen += sees_through(p)
+			continue
+		}
+		for _, m in t.info.methods do if tells_held(m) do seen += sees(m)
+	}
+	return seen
+}
+
+// A method that could tell what its type holds: the program's or a library's own, as the prelude's `List`, `Option` and the rest only pass
+// what they hold on, show it or order it, and none of the `__` ones that marshalling makes.
+@(private = "file")
+tells_held :: proc(m: ^Fn_Info) -> bool {
+	return m.library != "prelude" && !strings.has_prefix(m.name, "__")
+}
+
+// A variant a call hands to a function that asks what a type is, as `asks` marks, is its union there, unless it's meant (see `taken_apart`).
+// The checker did this where it knew the type, and this is the same where it was still a type parameter.
+@(private = "file")
+widen_handed :: proc(to: []^Type, asks: u64) {
+	if asks == 0 do return
+	for t, i in to {
+		if i < 64 && asks & (1 << u64(i)) != 0 && t.kind == .Variant && !t.taken_apart do to[i] = parent_of(t)
+	}
+}
+
+// A template, made for these types: see comptime.odin. Its checking messages are reported in each pass, as the first pass's are taken back.
+@(private = "file")
+specialized :: proc(f: ^Fn_Info, types: []^Type, at: ^Expr) -> ^Fn_Info {
+	made := specialize(f, types, g.file, at, g.emitting)
+	if made not_in g.specializations_said {
+		g.specializations_said[made] = true
+		for s in made.said {
+			if d := report(s.file, s.d.pos, s.d.end, s.d.message, s.d.help); d != nil do d.fix, d.related = s.d.fix, s.d.related
+		}
+	}
+	return made.f
+}
+
+@(private = "file")
+instance_signature :: proc(inst: ^Instance, name: string) -> string {
+	sig := strings.builder_make(context.temp_allocator)
+	sbprintf(&sig, "static %s %s(", ctype(inst.ret).name, name)
+	for t, i in inst.params {
+		if i > 0 do strings.write_string(&sig, ", ")
+		sbprintf(&sig, "%s a%d", declared_ctype(t), i)
+	}
+	if len(inst.params) == 0 do strings.write_string(&sig, "void")
+	strings.write_string(&sig, ")")
+	return strings.to_string(sig)
+}
+
+@(private = "file")
+ensure_fixture_runtime :: proc() {
+	if g.fixture_runtime do return
+	g.fixture_runtime = true
+	strings.write_string(&g.types, FIXTURE_TYPE)
+	strings.write_string(&g.protos, FIXTURE_DECLARATIONS)
+	strings.write_string(&g.funcs, FIXTURE_RUNTIME)
+	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = "sl_fixture_runtime"})
+}
+
+@(private = "file")
+emit_fixture_entry :: proc(inst: ^Instance) {
+	ensure_fixture_runtime()
+	name := inst.name
+	ct := ctype(inst.ret)
+	zero := ct.zero == "{0}" ? zero_literal(ct) : ct.zero
+	sbprintf(&g.protos, "%s;\nstatic %s %s_value;\nstatic SlFixture %s_state;\n", instance_signature(inst, aprintf("%s_setup", name)), ct.name, name, name)
+	sbprintf(&g.funcs, "static void %s_drop(void) {{ %s }}\n\n", name, release_of(ct, aprintf("%s_value", name)))
+	sbprintf(&g.funcs, "static SlUnit %s_task(SlClosure *self) {{\n  %s result = %s_setup();\n  if (sl_fixture_returned(&%s_state)) {{ %s_value = result; sl_fixture_ready(&%s_state, true); }}\n  return 0;\n}}\n\n", name, ct.name, name, name, name, name)
+	sbprintf(&g.funcs, "static SlClosure %s_closure = {{{{{{1, SL_IMMORTAL}}, NULL}, (void *)%s_task}};\n\n", name, name)
+	sbprintf(&g.funcs, "%s {{\n  SlFixture *f = &%s_state;\n  if (!f->started) sl_fixture_start(f, %s, &%s_closure, %s_drop);\n  sl_fixture_wait(f);\n  %s value = %s;\n  if (!f->has_value) return value;\n  value = %s_value;\n  %s\n  return value;\n}}\n\n", instance_signature(inst, name), name, c_string(inst.f.name), name, name, ct.name, zero, name, retain_of(ct, "value"))
+}
+
+// What calls through a pointer or a table expects: everything owned. It releases what the function it calls only borrowed.
+emit_owned_entry :: proc(inst: ^Instance) {
+	args := strings.builder_make(context.temp_allocator)
+	releases := strings.builder_make(context.temp_allocator)
+	for t, i in inst.params {
+		if i > 0 do strings.write_string(&args, ", ")
+		sbprintf(&args, "a%d", i)
+		if param_borrowed(inst.f, i) {
+			if rel := release_of(ctype(t), tprintf("a%d", i)); rel != "" do sbprintf(&releases, "  %s\n", rel)
+		}
+	}
+	// Asking for a type can write its helpers, which have to stay, so what's written first isn't part of what's cut out here.
+	signature, ret := instance_signature(inst, inst.name), ctype(inst.ret).name
+	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = tprintf("before_%s", inst.name)})
+	// In a build for a debugger this is at the function's first line too, so stepping into a call through a pointer passes through here into it.
+	body := tprintf("  %s out = %s(%s);\n%s  return out;\n", ret, inst.lent_name, strings.to_string(args), strings.to_string(releases))
+	if is_user_fn(inst.f) {
+		body, _ = strings.replace_all(body, "\n", " ", context.temp_allocator)
+		sbprintf(&g.funcs, "%s%s {{%s}}\n%s\n", line_directive(inst.f.decl.pos), signature, body, LINE_RESET)
+	} else {
+		sbprintf(&g.funcs, "%s {{\n%s}}\n\n", signature, body)
+	}
+	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = tprintf("owned_%s", inst.name), only_function = inst.name})
+}
+
+@(private = "file")
+emit_instance :: proc(inst: ^Instance) {
+	f := inst.f
+	saved_node, saved_emitting := enter_node(inst.name), g.emitting
+	defer g.node, g.emitting = saved_node, saved_emitting
+	g.emitting = inst
+	g.reached_from = len(g.reached)
+	g.file = f.pkg.file // for what it says about where it is
+	g.written_at = f.decl.written_at
+	// And a change's `applyTo`, which builds the changed value and then asks its rule, to say what's wrong where a `with` would panic.
+	g.in_decoder = f.decl.is_generated && asks_rules_itself(f.name)
+	ret_ct := ctype(inst.ret)
+	parked := f.decl.is_fixture && !f.decl.fixture_run // one for each test; one for the whole run is a function that asks
+	if f.decl.is_fixture || f.decl.fixture_host do g.needs_tasks = true
+	sig := instance_signature(inst, parked ? aprintf("%s_setup", inst.name) : inst.lent_name != "" ? inst.lent_name : inst.name)
+	if is_user_fn(f) do sbprintf(&g.debug_functions, "'%s':'%s%s%s',\n", inst.name, f.owner != nil ? f.owner.name : "", f.owner != nil ? "." : "", f.name)
+	if inst.lent_name != "" do emit_owned_entry(inst)
+	if parked && g.tasks do emit_fixture_entry(inst)
+
+	if f.decl.body == nil {
+		body, ok := builtin_body(inst)
+		if !ok {
+			file, pos, end := nearest_users_place()
+			report(file, pos, end, tprintf("the code generator doesn't support `%s` yet", f.name))
+			return
+		}
+		sbprintf(&g.funcs, "%s {{\n%s}}\n\n", sig, body)
+		return
+	}
+
+	analyze_fn(f)
+	ctx := Fn_Ctx {
+		from = inst.from,
+		to   = inst.to,
+		ret  = inst.ret,
+		name = inst.name,
+		in_fixture = f.decl.is_fixture || f.decl.fixture_host,
+		run_host = f.decl.fixture_host,
+		debug = is_user_fn(f),
+		fn_info = f,
+	}
+	if test_since {
+		ctx.shown = since_shown(f)
+		ctx.since_part = since_made_for_users(f)
+		if ctx.shown != "" do since_headers[inst.name] = since_header_hash(f)
+	}
+	ctx.b = strings.builder_make()
+	saved := g.fc
+	g.fc = &ctx
+	defer g.fc = saved
+	push_frame()
+	if names_callers_place(f) {
+		// Kept before anything here can change it, as what it calls sets it and its task can park.
+		w("const char *sl_at = sl_where;")
+		ctx.callers_place = true
+	}
+	index := 0
+	declare_param :: proc(f: ^Fn_Info, b: ^Binding, index: int) {
+		value := tprintf("a%d", index)
+		if param_borrowed(f, index) {
+			declare_lent(b, value)
+		} else {
+			declare_owned(b, value)
+		}
+	}
+	if f.has_self {
+		declare_param(f, f.self_binding, index)
+		index += 1
+	}
+	for b in f.bindings {
+		declare_param(f, b, index)
+		index += 1
+	}
+	emit_block_stmts(f.decl.body)
+	pop_frame()
+	if !block_diverges_quiet(f.decl.body) {
+		w("return %s;", ret_ct.zero == "{0}" ? zero_literal(ret_ct) : ret_ct.zero)
+	}
+	write_function(sig, &ctx, f.decl.pos)
+}
+
+@(private = "file")
+block_diverges_quiet :: proc(b: ^Block) -> bool {
+	for s in b.stmts {
+		if _, is_return := s.v.(Return_Stmt); is_return do return true
+	}
+	return false
+}
+
+// A binding that takes over a value already owned, as a parameter or a pattern's copy.
+@(private = "file")
+declare_owned :: proc(b: ^Binding, value: string) {
+	ct := ctype(mono(b.type))
+	name := local_name("v")
+	if b.boxed {
+		box := box_type(ct)
+		alloc := tprintf("sl_alloc(sizeof(%s), %s)", box, g.box_drops[box])
+		w("%s *%s = %s;", box, name, g.box_roots[box] ? tprintf("sl_cycle_root(%s)", alloc) : alloc)
+		w("%s->v = %s;", name, value)
+		g.fc.names[b] = strings.concatenate({name, "->v"})
+		note_local(name, b, "")
+		append(&top_frame().locals, Local{name, box_ct(ct)})
+		return
+	}
+	w("%s %s = %s;", debug_lines ? declared_ctype(mono(b.type)) : ct.name, name, value)
+	g.fc.names[b] = name
+	note_local(name, b, value)
+	append(&top_frame().locals, Local{name, ct})
+}
+
+// A binding that only reads a value something else goes on holding, so there's nothing to release here.
+@(private = "file")
+declare_lent :: proc(b: ^Binding, value: string) {
+	name := local_name("v")
+	w("%s %s = %s;", declared_ctype(mono(b.type)), name, value)
+	g.fc.names[b] = name
+	note_local(name, b, value)
+}
+
+// A value of an interface's type is an object and a table of methods. So a value that isn't an object, such as an `int` or a type of one value around one, goes in
+// a small box of its own when it becomes one: the value plus the header every object has, and nothing else. There's one per C type, as `Quantity` and `int` are the
+// same in memory, and the table says which it is. It never changes, so it holds only what was made before it, which keeps it off any cycle not through what it holds.
+@(private = "file")
+held_box :: proc(ct: ^C_Type) -> string {
+	if ct.held != "" do return ct.held
+	name := aprintf("Held%d", ct.id)
+	ct.held = name
+	sbprintf(&g.types, "typedef struct {{ SlObj h; %s v; }} %s;\n", ct.name, name)
+	if debug_lines do sbprintf(&g.debug_types, "'%s':('box',''),\n", name)
+	// One that holds nothing counted has no `drop`, so it's freed at once and there's nothing in it to mark as shared or to trace.
+	if !ct.rc do return name
+	trace := ""
+	if v := visit_of(ct, ct.type, "x->v", `""`); v != "" do trace = tprintf("  %s\n", v)
+	ct.held_drop = define_drop({
+		own = name,
+		struct_name = name,
+		body = tprintf(" %s *x = (%s *)o; %s ", name, name, release_of(ct, "x->v")),
+		share = {struct_name = name, fields = []Share_Field{{ct, "x->v", ""}}},
+		trace = trace,
+		label = c_string(cycle_name(ct.type)),
+		layout = tprintf("held, %s", place_of(ct)),
+	})
+	return name
+}
+
+// A `var` a closure captures lives in a small object both can reach.
+@(private = "file")
+box_type :: proc(ct: ^C_Type) -> string {
+	if name, ok := g.boxes[ct.key]; ok do return name
+	name := aprintf("Box%d", ct.id)
+	g.boxes[ct.key] = name
+	// What it holds could lead to a closure, which could hold this box. A report gets which `var` it is from the closure.
+	root := reaches_anything(ct.type)
+	g.box_roots[name] = root
+	g.has_roots = g.has_roots || root
+	sbprintf(&g.types, "typedef struct {{ SlObj h; %s%s v; }} %s;\n", root ? "size_t sl_root; " : "", ct.name, name)
+	if debug_lines do sbprintf(&g.debug_types, "'%s':('box',''),\n", name)
+	g.box_drops[name] = define_drop({
+		own = name,
+		struct_name = name,
+		body = tprintf(" %s%s *x = (%s *)o; %s ", root ? "sl_cycle_forget(o); " : "", name, name, release_of(ct, "x->v")),
+		share = {struct_name = name, refuse = share_refuses("var")},
+		trace = root ? tprintf("  %s\n", visit_of(ct, ct.type, "x->v", `""`)) : "",
+		label = `""`,
+		root = root,
+		layout = tprintf("box%s, %s", root ? ", root" : "", place_of(ct)),
+	})
+	return name
+}
+
+@(private = "file")
+box_ct :: proc(ct: ^C_Type) -> ^C_Type {
+	out := new(C_Type)
+	out.name = strings.concatenate({box_type(ct), " *"})
+	out.rc, out.heap = true, true
+	out.zero = "NULL"
+	return out
+}
+
+@(private = "file")
+emit_block_stmts :: proc(b: ^Block) {
+	for s in b.stmts do emit_stmt(s)
+}
+
+@(private = "file")
+emit_block :: proc(b: ^Block) {
+	w("{{")
+	push_frame()
+	emit_block_stmts(b)
+	pop_frame()
+	w("}}")
+}
+
+// A block whose last expression is its value, which goes into `result`.
+@(private = "file")
+emit_block_value :: proc(b: ^Block, result: string, type: ^Type) {
+	w("{{")
+	push_frame()
+	for s, i in b.stmts {
+		if e, is_expr := s.v.(Expr_Stmt); is_expr && i == len(b.stmts) - 1 {
+			mark_line(s.pos)
+			emit_into(e.expr, result, type)
+			flush_temps()
+			continue
+		}
+		emit_stmt(s)
+	}
+	pop_frame()
+	w("}}")
+}
+
+// Evaluates an expression and stores it as `type`, unless it never finishes.
+@(private = "file")
+emit_into :: proc(e: ^Expr, result: string, type: ^Type) {
+	value := value_as(e, type)
+	if canon(mono(e.type)).kind == .Never do return
+	take(value)
+	w("%s = %s;", result, value)
+}
+
+@(private = "file")
+emit_discarded :: proc(e: ^Expr) {
+	#partial switch v in e.v {
+	case If_Expr:
+		emit_if(e, v, "", nil)
+		return
+	case Match_Expr:
+		emit_match(e, v, "", nil)
+		return
+	case Block_Expr:
+		emit_block(v.block)
+		return
+	}
+	gen_expr(e)
+}
+
+@(private = "file")
+emit_stmt :: proc(s: ^Stmt) {
+	if _, deferred := s.v.(Defer_Stmt); !deferred do mark_line(s.pos)
+	switch v in s.v {
+	case Let_Stmt:
+		emit_let(s, v)
+	case Assign_Stmt:
+		emit_assign(v)
+		flush_temps()
+	case Expr_Stmt:
+		emit_discarded(v.expr)
+		flush_temps()
+	case Return_Stmt:
+		emit_return(s, v)
+	case Jump_Stmt:
+		emit_jump(v.is_continue)
+	case While_Stmt:
+		emit_while(s, v)
+	case For_Stmt:
+		emit_for(s, v)
+	case Defer_Stmt:
+		append(&top_frame().defers, v.expr)
+	case Assert_Stmt:
+		emit_assert(s, v)
+		flush_temps()
+	case Scope_Stmt:
+		w("{{")
+		push_frame()
+		declare_owned(c.bindings[s], "sl_scope_new()")
+		top_frame().scope = g.fc.names[c.bindings[s]]
+		// The one a fixture provides from, which `parse_fixture` allows only as its last statement: its tasks have a while to end in once the test is over.
+		body := g.fc.in_fixture && g.emitting != nil ? g.emitting.f.decl.body : nil
+		at_top := body != nil && len(body.stmts) > 0 && body.stmts[len(body.stmts) - 1] == s
+		if at_top && v.body != nil && len(v.body.stmts) > 0 {
+			if ret, is_return := v.body.stmts[len(v.body.stmts) - 1].v.(Return_Stmt); is_return && ret.is_provide {
+				top_frame().late = g.fc.run_host ? "sl_host_failed = true;" : aprintf("%s_state.failed = true;", g.fc.name)
+				top_frame().panicked = g.fc.run_host ? "sl_host_tasks_panicked = true;" : aprintf("%s_state.tasks_panicked = true;", g.fc.name)
+			}
+		}
+		emit_block(v.body)
+		pop_frame()
+		w("}}")
+	}
+}
+
+// The value is only held long enough to copy out what's wanted. After that, whoever got the pieces can be the only one holding them.
+@(private = "file")
+emit_let_pattern :: proc(s: ^Stmt, v: Let_Stmt) {
+	type := canon(mono(c.pattern_types[s]))
+	ct := ctype(type)
+	value := value_as(v.value, type)
+	take(value)
+	flush_temps()
+	name := local_name("t")
+	w("%s %s = %s;", ct.name, name, value)
+	if v.otherwise != nil {
+		w("if (!(%s)) {{", pattern_test(v.pattern, name, type))
+		if rel := release_of(ct, name); rel != "" do w("%s", rel)
+		emit_block(v.otherwise)
+		w("}}")
+	}
+	emit_pattern_bindings(v.pattern, name, type)
+	if rel := release_of(ct, name); rel != "" do w("%s", rel)
+}
+
+@(private = "file")
+emit_let :: proc(s: ^Stmt, v: Let_Stmt) {
+	if v.pattern != nil {
+		emit_let_pattern(s, v)
+		return
+	}
+	saved_named := g.let_named
+	g.let_named = {v.value, v.name}
+	defer g.let_named = saved_named
+	// `let _ = item`, where `item` stays where it is: keeping it only to let it go at once does nothing. It's what a closure that's only there to
+	// capture something is, as `Channel.send` makes to mark an item as shared.
+	if _, is_name := v.value.v.(Ident); is_name && v.name == "_" && v.otherwise == nil && !v.value.moves {
+		if _, is_local := v.value.res.(Res_Local); is_local {
+			_ = borrow(v.value)
+			return
+		}
+	}
+	b := c.bindings[s]
+	if v.otherwise != nil {
+		value_type := canon(mono(v.value.type))
+		value := gen_expr(v.value)
+		ct := ctype(value_type)
+		take(value)
+		name := local_name("t")
+		w("%s %s = %s;", ct.name, name, value)
+		is_option := value_type.info == option_info
+		w("if (%s.tag != 0) {{", name)
+		push_frame()
+		if v.err_name != "" {
+			declare_owned(c.bindings[rawptr(uintptr(s) + 1)], tprintf("%s.as.v_f_Err.p0", name))
+		} else if !is_option {
+			if rel := release_of(ctype(value_type.args[1]), tprintf("%s.as.v_f_Err.p0", name)); rel != "" do w("%s", rel)
+		}
+		emit_block(v.otherwise)
+		pop_frame()
+		w("}}")
+		variant := is_option ? "v_f_Some" : "v_f_Ok"
+		flush_temps()
+		declare_owned(b, tprintf("%s.as.%s.p0", name, variant))
+		return
+	}
+	value := value_as(v.value, mono(b.type))
+	take(value)
+	flush_temps()
+	declare_owned(b, value)
+}
+
+@(private = "file")
+emit_assign :: proc(v: Assign_Stmt) {
+	place: string
+	type: ^Type
+	index_length, index := "", ""
+	#partial switch target in v.target.v {
+	case Ident:
+		res := v.target.res.(Res_Local)
+		place = g.fc.names[res.binding]
+		type = mono(res.binding.type)
+	case Field_Expr:
+		base := borrow(target.base)
+		place = field_place(base, canon(mono(target.base.type)), target.name)
+		field, _ := find_field(canon(mono(target.base.type)), target.name)
+		type = mono(field.type)
+	case Index_Expr:
+		items: string
+		index_length, items = list_parts(target.base, borrow(target.base))
+		index = local_name("i")
+		w("int64_t %s = %s;", index, gen_expr(target.index))
+		place = tprintf("%s[%s]", items, index)
+		type = mono(v.target.type)
+		if loop_in_range(target.base, target.index) do index = "" // a `MutList` the loop can't change, whose length it goes by
+	}
+	ct := ctype(type)
+	if v.op == .Set && replaces_receiver(v) do g.reuse_field = place
+	if with, is_with := v.value.v.(With_Expr); is_with && v.op == .Set && same_place(v.target, with.base) do g.with_into = place
+	g.reuse_text = v.op == .Set && appends_to_itself(v)
+	value: string
+	held := held_number(canon(type))
+	reciprocal, negative, exact := exact_divisor(v.value)
+	if (v.op == .Mul || v.op == .Add || v.op == .Sub) && held.kind == .Prim && held.prim == .Decimal {
+		value = decimal_of(gen_expr(v.value), mono(v.value.type))
+	} else if v.op == .Div && exact && held.kind == .Prim && held.prim == .Decimal {
+		// `total /= 2` in a `T: Arithmetic` made for a `Decimal`, as `total / 2` is.
+		value = decimal_literal_c(reciprocal, negative)
+	} else {
+		value = value_as(v.value, type)
+	}
+	// After the value, which could have changed the list's length.
+	if index != "" do emit_index_check(index_length, index, v.target.pos)
+	// `total += x` only reads `x`, so a `Decimal` there is let go with the statement's other temporaries.
+	if v.op == .Set || !is_decimal_ct(ct) do take(value)
+	if v.op == .Set {
+		if ct.rc {
+			old := local_name("t")
+			w("%s %s = %s;", ct.name, old, place)
+			w("%s = %s;", place, value)
+			w("%s", release_of(ct, old))
+		} else {
+			w("%s = %s;", place, value)
+		}
+		return
+	}
+	op: Binary_Op
+	switch v.op {
+	case .Add: op = .Add
+	case .Sub: op = .Sub
+	case .Mul: op = .Mul
+	case .Div: op = .Div
+	case .Rem: op = .Rem
+	case .Bit_And: op = .Bit_And
+	case .Bit_Or: op = .Bit_Or
+	case .Bit_Xor: op = .Bit_Xor
+	case .Shl: op = .Shl
+	case .Shr: op = .Shr
+	case .Set:
+	}
+	if is_decimal_ct(ct) {
+		// The old value is let go once the new one is made from it.
+		result := local_name("t")
+		w("%s %s = %s;", ct.name, result, arithmetic(op, place, value, canon(type), v.target.pos, take_operand(value) ? 2 : 0))
+		w("%s %s = %s;", release_of(ct, place), place, result)
+		emit_unwind_check()
+	} else if checked := checked_arithmetic(op, canon(type)); checked != "" && g.tasks {
+		// Into a temporary, which clang can follow as a loop's counter, where an answer also written when it panicked can't be. It's still written
+		// then, as it was, wherever anything could see it on the way out: a `defer`, or what holds the object or `var` it's in.
+		result := local_name("t")
+		w("%s %s;", ct.name, result)
+		res, is_local := v.target.res.(Res_Local)
+		seen := !is_local || res.binding.boxed
+		for f in g.fc.frames do seen = seen || len(f.defers) > 0
+		emit_failed_check(tprintf("%s_FAILS(%s, %s, %s, &%s, %s)", checked, ct.name, place, value, result, where_text(v.target.pos)), seen ? tprintf("%s = %s;", place, result) : "")
+		w("%s = %s;", place, result)
+	} else {
+		// Without tasks a panic in it never returns, and `^=`, `&=`, `|=` and a float's can't panic.
+		w("%s = %s;", place, arithmetic(op, place, value, canon(type), v.target.pos))
+	}
+	if t := canon(type); t.kind == .Named do gen_rule_check(v.target, t.info, place, ct)
+}
+
+// One of the built-ins that copy what they're called on if anything else holds it, and run no Sloppy.
+@(private = "file")
+makes_a_changed_copy :: proc(res: Res_Call) -> bool {
+	if res.receiver == nil || res.f.decl.body != nil || res.f.owner == nil || !res.f.owner.is_prelude do return false
+	switch tprintf("%s.%s", res.f.owner.name, res.f.name) {
+	case "List.add", "Map.put", "Map.remove", "Set.add", "Set.remove": return true
+	}
+	return false
+}
+
+// Whether two expressions are the same local or the same chain of fields off it, so reading one is reading the other.
+@(private = "file")
+same_place :: proc(a, b: ^Expr) -> bool {
+	#partial switch x in a.v {
+	case Ident:
+		y, is_ident := b.v.(Ident)
+		res_a, a_local := a.res.(Res_Local)
+		res_b, b_local := b.res.(Res_Local)
+		return is_ident && x.name == y.name && a_local && b_local && res_a.binding == res_b.binding
+	case Field_Expr:
+		y, is_field := b.v.(Field_Expr)
+		return is_field && !x.optional && !y.optional && x.name == y.name && same_place(x.base, y.base)
+	}
+	return false
+}
+
+// `self.xs = self.xs.add(x)`, which would copy the list every time, because the field still holds it while it's being added to. A local gets
+// this by moving, except one a closure can see. These built-ins run no Sloppy, so nothing can see the field empty in between.
+@(private = "file")
+replaces_receiver :: proc(v: Assign_Stmt) -> bool {
+	res, is_call := v.value.res.(Res_Call)
+	if !is_call || !makes_a_changed_copy(res) do return false
+	if target, is_local := v.target.res.(Res_Local); is_local && !target.binding.boxed do return false
+	return same_place(v.target, res.receiver)
+}
+
+// `out = "${out}${c}"`, which would copy all of `out` every time. Its last use can hand over its bytes instead.
+@(private = "file")
+appends_to_itself :: proc(v: Assign_Stmt) -> bool {
+	text, is_text := v.value.v.(String_Lit)
+	if !is_text || len(text.parts) == 0 || len(text.segments[0]) > 0 || !same_place(v.target, text.parts[0]) do return false
+	first := canon(mono(text.parts[0].type))
+	return text.parts[0].moves && first.kind == .Prim && first.prim == .String
+}
+
+@(private = "file")
+emit_return :: proc(s: ^Stmt, v: Return_Stmt) {
+	if v.is_skip && g.fc.in_fixture {
+		value := value_as(v.value, t_string)
+		take(value)
+		why := local_name("t")
+		w("SlString *%s = %s;", why, value)
+		w("free(%s_state.skip); %s_state.skip = strndup(%s->bytes, (size_t)%s->len);", g.fc.name, g.fc.name, why, why)
+		out := local_name("t")
+		w("%s %s = {{.tag = 1}};", ctype(g.fc.ret).name, out)
+		w("%s.as.v_f_Err.p0 = %s;", out, why)
+		emit_unwind_all()
+		w("return %s;", out)
+		return
+	}
+	// The last of a `scope` that ends the fixture: once the test is over, the scope's body goes on past here, as if it had come to its end, so its tasks are waited
+	// for and not cancelled. See `parse_fixture`.
+	in_scope := false
+	if v.is_provide do for f in g.fc.frames do in_scope ||= f.scope != ""
+	if in_scope && g.fc.run_host {
+		emit_discarded(v.value)
+		flush_temps()
+		emit_unwind_check()
+		return
+	}
+	if v.is_provide && !g.fc.run_host {
+		value := value_as(v.value, g.fc.ret)
+		take(value)
+		w("%s_value = %s;", g.fc.name, value)
+		w(in_scope ? "sl_fixture_hold(&%s_state);" : "sl_fixture_provide(&%s_state);", g.fc.name)
+		if in_scope {
+			emit_unwind_check()
+			return
+		}
+		emit_unwind_all()
+		ret_ct := ctype(g.fc.ret)
+		w("return %s;", ret_ct.zero == "{0}" ? zero_literal(ret_ct) : ret_ct.zero)
+		return
+	}
+	if v.is_skip {
+		g.test_skips = true
+		w("{{ SlString *why = %s; free(sl_skip_reason); sl_skip_reason = strndup(why->bytes, (size_t)why->len); }}", value_as(v.value, t_string))
+		emit_unwind_all()
+		w("return true;")
+		return
+	}
+	ret_ct := ctype(g.fc.ret)
+	if v.value == nil {
+		emit_unwind_all()
+		if g.fc.in_test {
+			w("return %s;", g.fc.failed != "" ? tprintf("!%s", g.fc.failed) : "true")
+		} else {
+			w("return %s;", ret_ct.zero == "{0}" ? zero_literal(ret_ct) : ret_ct.zero)
+		}
+		return
+	}
+	value := value_as(v.value, g.fc.ret)
+	take(value)
+	// The value is worked out before the `defer`s run. One that panics, or calls what fails an `assert`, unwinds from there instead of returning, and the value
+	// is released on the way, as nothing else will. Only with tasks, where a panic unwinds at all, and only where there's a `defer` to run.
+	release := release_of(ret_ct, "__returning")
+	deferred := false
+	for f in g.fc.frames do deferred ||= len(f.defers) > 0
+	if g.tasks && deferred && release != "" {
+		kept := local_name("r")
+		w("%s %s = %s;", ret_ct.name, kept, value)
+		value = kept
+		g.fc.returning, _ = strings.replace_all(release, "__returning", kept)
+	}
+	emit_unwind_all()
+	g.fc.returning = ""
+	w("return %s;", value)
+}
+
+// A `break` or a `continue`.
+@(private = "file")
+emit_jump :: proc(is_continue: bool) {
+	// No C `switch` or loop is ever between a statement and its loop.
+	left_scope := false
+	for f in g.fc.frames[g.fc.loop_frame:] do left_scope ||= f.scope != ""
+	emit_unwind_all(g.fc.loop_frame)
+	// Leaving a `scope` is where a task's panic comes out, and that leaves more than the loop. The frames just released aren't part of it.
+	if left_scope && g.tasks {
+		saved_frames := g.fc.frames
+		g.fc.frames = make([dynamic]Frame)
+		append(&g.fc.frames, ..saved_frames[:g.fc.loop_frame])
+		emit_unwind_check()
+		g.fc.frames = saved_frames
+	}
+	w(is_continue ? "continue;" : "break;")
+}
+
+// What a `for` names for each item: its position, if it has one, and then the item, or the names its pattern gives the pieces of it.
+@(private = "file")
+loop_bindings :: proc(s: ^Stmt, out: ^[dynamic]^Binding) {
+	v := s.v.(For_Stmt)
+	if v.index_name != "" && v.index_name != "_" do append(out, c.bindings[rawptr(uintptr(s) + 2)])
+	if !strings.has_prefix(v.name, "__item") {
+		if v.name != "_" do append(out, c.bindings[s])
+		return
+	}
+	// The pattern is a `let` at the top of the body: see the parser.
+	let := v.body.stmts[0].v.(Let_Stmt)
+	keys := make([dynamic]rawptr, context.temp_allocator)
+	pattern_binding_keys(let.pattern, &keys)
+	for key in keys {
+		b, ok := c.bindings[key]
+		if !ok || b.name == "_" || slice.contains(out[:], b) do continue
+		append(out, b)
+	}
+}
+
+// Shows what it says, what each side of a comparison turned out to be, and the values of its pieces, which is nearly always the next question.
+// A `&&` checks its operands one after the other, and a `||` checks its right only when its left is false, as they would anyway, so each
+// one's pieces are still there to show when it fails. None of that is written unless it fails.
+@(private = "file")
+emit_assert :: proc(s: ^Stmt, v: Assert_Stmt) {
+	parts := make([dynamic]Assert_Part)
+	saved_parts, saved_depth := g.fc.parts, g.fc.parts_depth
+	g.fc.parts, g.fc.parts_depth = &parts, len(g.fc.frames)
+	clear(&g.fc.moved)
+	clear(&g.fc.written)
+	g.fc.written_from, g.fc.written_to = v.from, s.end
+	note_written(v.cond)
+	emit_assert_check(s, v, v.cond)
+	g.fc.parts, g.fc.parts_depth = saved_parts, saved_depth
+}
+
+@(private = "file")
+emit_assert_check :: proc(s: ^Stmt, v: Assert_Stmt, e: ^Expr) {
+	binary, is_binary := e.v.(Binary)
+	if is_binary && binary.op == .And {
+		// Once the left is true, what it was made of is no longer the question.
+		noted := len(g.fc.parts)
+		emit_assert_check(s, v, binary.left)
+		resize(g.fc.parts, noted)
+		emit_assert_check(s, v, binary.right)
+		return
+	}
+	if is_binary && binary.op == .Or {
+		left := gen_expr(binary.left)
+		noted := len(g.fc.parts)
+		w("if (!%s) {{", left)
+		push_frame()
+		g.fc.parts_depth += 1
+		emit_assert_check(s, v, binary.right)
+		g.fc.parts_depth -= 1
+		pop_frame()
+		w("}}")
+		resize(g.fc.parts, noted)
+		return
+	}
+	cond, left, right: string
+	left_type, right_type: ^Type
+	is_comparison := false
+	if is_binary {
+		#partial switch binary.op {
+		case .Eq, .Ne, .Lt, .Gt, .Le, .Ge:
+			is_comparison = true
+		}
+	}
+	if is_comparison {
+		cond, left, right, left_type, right_type = gen_comparison_sides(e, binary)
+	} else {
+		cond = gen_expr(e)
+	}
+	w("if (!%s) {{", cond)
+	w("fprintf(stderr, \"%%s: assertion failed: %%s\\n\", %s, %s);", where_text(s.pos), c_string(g.file.text[v.from:s.end]))
+	b := local_name("b")
+	w("SlBuilder %s;", b)
+	w("sl_b_init(&%s);", b)
+	sides_shown := make([dynamic]string, context.temp_allocator)
+	if is_comparison && e == v.cond {
+		w("sl_b_text(&%s, \"  left:  \");", b)
+		w("%s", show_call(left_type, tprintf("&%s", b), left))
+		w("sl_b_text(&%s, \"\\n  right: \");", b)
+		w("%s", show_call(right_type, tprintf("&%s", b), right))
+		w("sl_b_text(&%s, \"\\n\");", b)
+	} else if is_comparison {
+		// One comparison of several, as `y == 2` in `x == 1 || y == 2`: "left" and "right" would read as the whole assert's, so each side is
+		// shown by what it's written as. A literal says what it is already.
+		sides := [2]^Expr{binary.left, binary.right}
+		side_types := [2]^Type{left_type, right_type}
+		side_values := [2]string{left, right}
+		for side, i in sides {
+			#partial switch _ in side.v {
+			case Int_Lit, Float_Lit, Bool_Lit, Char_Lit, Dot_Name:
+				continue
+			}
+			if lit, is_text := side.v.(String_Lit); is_text && len(lit.parts) == 0 do continue
+			text := strings.join(strings.fields(g.file.text[side.pos.offset:side.end], context.temp_allocator), " ", context.temp_allocator)
+			append(&sides_shown, text)
+			w("sl_b_text(&%s, %s);", b, c_string(tprintf("  %s = ", text)))
+			w("%s", show_call(side_types[i], tprintf("&%s", b), side_values[i]))
+			w("sl_b_text(&%s, \"\\n\");", b)
+		}
+	}
+	// Directly inside a `for` in a test's own body, it says which item each enclosing loop was on, and goes on to the next item, so a table of
+	// cases shows every failing row. The test fails at its end.
+	in_loop := g.fc.in_test && g.fc.failed != "" && len(g.fc.loops) > 0 && g.fc.loops[len(g.fc.loops) - 1].frame == g.fc.loop_frame
+	names := make([dynamic]^Binding, context.temp_allocator)
+	if in_loop {
+		for l in g.fc.loops do loop_bindings(l.s, &names)
+	}
+	emit_assert_parts(tprintf("&%s", b), v.cond, is_comparison ? binary.left : nil, is_comparison ? binary.right : nil, names[:], sides_shown[:])
+	for name, i in names {
+		w("sl_b_text(&%s, %s);", b, c_string(tprintf("%s%s = ", i == 0 ? "  case:  " : ", ", name.name)))
+		w("%s", show_call(canon(mono(name.type)), tprintf("&%s", b), g.fc.names[name]))
+	}
+	if len(names) > 0 do w("sl_b_text(&%s, \"\\n\");", b)
+	w("fprintf(stderr, \"%%.*s\", (int)%s.len, %s.bytes);", b, b)
+	w("sl_b_free(&%s);", b)
+	if in_loop {
+		w("%s = true;", g.fc.failed)
+		emit_jump(true)
+	} else if g.fc.in_test {
+		emit_unwind_all()
+		w("return false;")
+	} else if g.tasks {
+		// It unwinds like a panic, so one in a closure or a function a test calls fails that test, and the next one runs. In a test program
+		// that's all it does, as what failed has been said.
+		w(g.testing ? "sl_panic_quiet(%s, \"an assertion failed\");" : "sl_panic(%s, \"an assertion failed\");", where_text(s.pos))
+		emit_unwind_check()
+	} else {
+		emit_unwind_all()
+		w("exit(101);")
+	}
+	w("}}")
+}
+
+// A line for each piece noted so far that's still there, once each, in the order written. Left out: the whole condition (it's false), the
+// sides of a comparison (they have lines of their own), and the loop variables a `case:` line shows.
+@(private = "file")
+emit_assert_parts :: proc(b: string, whole, left, right: ^Expr, loop_names: []^Binding, shown_already: []string = nil) {
+	parts := slice.clone(g.fc.parts[:], context.temp_allocator)
+	slice.stable_sort_by(parts, proc(a, b: Assert_Part) -> bool {
+		if a.e.pos.offset != b.e.pos.offset do return a.e.pos.offset < b.e.pos.offset
+		return a.e.end > b.e.end
+	})
+	shown := make(map[string]bool, context.temp_allocator)
+	for text in shown_already do shown[text] = true
+	for part in parts {
+		if part.e == whole || part.e == left || part.e == right do continue
+		if res, is_local := part.e.res.(Res_Local); is_local && slice.contains(loop_names, res.binding) do continue
+		if !part_still_there(part) do continue
+		text := strings.join(strings.fields(g.file.text[part.e.pos.offset:part.e.end], context.temp_allocator), " ", context.temp_allocator)
+		if text in shown do continue
+		shown[text] = true
+		w("sl_b_text(%s, %s);", b, c_string(tprintf("  %s = ", text)))
+		w("%s", show_call(part.type, b, part.value))
+		w("sl_b_text(%s, \"\\n\");", b)
+	}
+}
+
+// A piece that counts its references isn't copied when it's noted, so a passing assert costs nothing more. It can be shown if it's a
+// temporary that nothing's taken, or read from a temporary like that or a local that's still there.
+@(private = "file")
+part_still_there :: proc(part: Assert_Part) -> bool {
+	if !ctype(part.type).rc do return true
+	root := part.value
+	for c, i in part.value {
+		if !(c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			root = part.value[:i]
+			break
+		}
+	}
+	if !part.place && root != part.value do return false
+	for f in g.fc.frames {
+		for t in f.temps do if t.name == root do return true
+	}
+	if !part.place do return false
+	for name in g.fc.moved do if name == root || strings.has_prefix(name, root) && strings.has_prefix(name[len(root):], "->") do return false
+	for _, name in g.fc.names {
+		if name == root || strings.has_prefix(name, root) && strings.has_prefix(name[len(root):], "->") do return true
+	}
+	return false
+}
+
+// While an assert's condition is written, each piece worth showing is noted with where its value can be read if it fails. Only what's in
+// the assert's own frame is: anything in a deeper one, like the right of a `&&` inside a call, is gone by then. A plain value is copied, as
+// what it was read from can change. One that's counted isn't, and `part_still_there` says whether it can be shown.
+@(private = "file")
+note_part :: proc(e: ^Expr, value: string, place: bool) {
+	if len(g.fc.frames) != g.fc.parts_depth || !worth_showing(e) do return
+	if e not_in g.fc.written || e.pos.offset < g.fc.written_from || e.end > g.fc.written_to do return
+	for part in g.fc.parts do if part.e == e do return
+	t := canon(mono(e.type))
+	#partial switch t.kind {
+	case .Void, .Never, .Fn, .Poison, .Param, .Var:
+		return
+	}
+	ct := ctype(t)
+	if ct.rc {
+		if place || is_temp_name(value) do append(g.fc.parts, Assert_Part{e, value, t, place})
+		return
+	}
+	held := value
+	if !is_temp_name(value) && !(place && steady_place(e)) {
+		// Only what's read without running anything is read again.
+		if strings.contains(value, "(") do return
+		held = local_name("p")
+		w("%s %s = %s;", ct.name, held, value)
+	}
+	append(g.fc.parts, Assert_Part{e, held, t, false})
+}
+
+// A place that nothing can change, so reading it again later gives what was read: a `let`, and fields of one that aren't `var`.
+@(private = "file")
+steady_place :: proc(e: ^Expr) -> bool {
+	if !stays_put(e) do return false
+	root := e
+	for {
+		#partial switch v in root.v {
+		case Field_Expr:
+			root = v.base
+			continue
+		case Index_Expr:
+			root = v.base
+			continue
+		case Ident:
+			res, is_local := root.res.(Res_Local)
+			return is_local && !res.binding.is_var
+		}
+		return false
+	}
+}
+
+@(private = "file")
+is_temp_name :: proc(value: string) -> bool {
+	if len(value) < 2 || value[0] != 't' do return false
+	for c in value[1:] do if c < '0' || c > '9' do return false
+	return true
+}
+
+// The pieces of an assert's condition that can be shown, which is what's worked out in its own frame: not what's in a closure, an `if`, a
+// `match` or a block. Anything else generated along the way, such as a default argument, is from wherever that was written.
+@(private = "file")
+note_written :: proc(e: ^Expr) {
+	if e == nil do return
+	g.fc.written[e] = true
+	#partial switch v in e.v {
+	case String_Lit:
+		for part in v.parts do note_written(part)
+	case List_Lit:
+		for item in v.items do note_written(item)
+	case Field_Expr:
+		note_written(v.base)
+	case Call:
+		note_written(v.callee)
+		for arg in v.args do note_written(arg.value)
+		if res, is_call := e.res.(Res_Call); is_call do note_written(res.receiver)
+	case Record_Lit:
+		for f in v.fields do note_written(f.value)
+	case With_Expr:
+		note_written(v.base)
+		for f in v.fields do note_written(f.value)
+	case Binary:
+		note_written(v.left)
+		note_written(v.right)
+	case Unary:
+		note_written(v.value)
+	case Try_Expr:
+		note_written(v.value)
+	case Is_Expr:
+		note_written(v.value)
+	case Index_Expr:
+		note_written(v.base)
+		note_written(v.index)
+	}
+}
+
+// What a reader would want the value of: what's named, called, read or worked out, and not what's written out as it is.
+@(private = "file")
+worth_showing :: proc(e: ^Expr) -> bool {
+	#partial switch v in e.v {
+	case Ident:
+		_, is_local := e.res.(Res_Local)
+		return is_local
+	case Field_Expr:
+		#partial switch _ in e.res {
+		case Res_Unit, Res_Fn, Res_Const:
+			return false
+		}
+		return true
+	case Call:
+		#partial switch _ in e.res {
+		case Res_Call, Res_Value_Call, Res_Conversion:
+			return true
+		}
+		return false
+	case Index_Expr, Is_Expr, Binary:
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+emit_while :: proc(s: ^Stmt, v: While_Stmt) {
+	saved_loop := g.fc.loop_frame
+	defer g.fc.loop_frame = saved_loop
+	g.fc.loop_frame = len(g.fc.frames)
+	w("while (1) {{")
+	push_frame()
+	if v.pattern != nil {
+		type := canon(mono(v.cond.type))
+		value := gen_expr(v.cond)
+		w("if (!(%s)) {{", pattern_test(v.pattern, value, type))
+		emit_release_frame(top_frame(), len(g.fc.frames) - 1)
+		w("break;")
+		w("}}")
+		emit_pattern_bindings(v.pattern, value, type)
+	} else if v.let_name != "" {
+		value := gen_expr(v.cond)
+		w("if (%s.tag != 0) {{", value)
+		emit_release_frame(top_frame(), len(g.fc.frames) - 1)
+		w("break;")
+		w("}}")
+		take(value)
+		flush_temps()
+		declare_owned(c.bindings[s], tprintf("%s.as.v_f_Some.p0", value))
+	} else {
+		cond := gen_expr(v.cond)
+		name := local_name("t")
+		w("bool %s = %s;", name, cond)
+		flush_temps()
+		w("if (!%s) break;", name)
+	}
+	emit_block(v.body)
+	pop_frame()
+	w("}}")
+}
+
+@(private = "file")
+emit_for :: proc(s: ^Stmt, v: For_Stmt) {
+	t := canon(mono(v.iterable.type))
+	b := c.bindings[s]
+	saved_loop := g.fc.loop_frame
+	defer g.fc.loop_frame = saved_loop
+	if g.fc.in_test {
+		// Every branch below has its loop's frame next.
+		append(&g.fc.loops, Test_Loop{s, len(g.fc.frames)})
+	}
+	defer if g.fc.in_test do pop(&g.fc.loops)
+	if t.kind == .Named && t.info == range_info {
+		// A range written here is never made. One that was kept is read once, before the first iteration, and only then is it known whether it
+		// includes its end.
+		from, to, inclusive: string // `inclusive` is "" for `..`, "1" for `..=`, and otherwise C that says whether
+		if r, is_range := v.iterable.v.(Range_Expr); is_range {
+			from = gen_expr(r.from)
+			to = gen_expr(r.to)
+			inclusive = r.inclusive ? "1" : ""
+		} else {
+			kept := borrow(v.iterable)
+			from, to, inclusive = tprintf("%s->%s", kept, c_field("from")), tprintf("%s->%s", kept, c_field("to")), local_name("c")
+			w("bool %s = %s->%s;", inclusive, kept, c_field("inclusive"))
+		}
+		i := local_name("i")
+		end := local_name("n")
+		w("int64_t %s = %s;", end, to)
+		read_once := read_lists_once(v.body)
+		// Steps only while there's further to go, so `0..=n` reaches the largest `int` without overflowing.
+		more := local_name("m")
+		switch inclusive {
+		case "":
+			w("for (int64_t %s = %s; %s < %s; %s++) {{", i, from, i, end, i)
+		case "1":
+			w("for (int64_t %s = %s, %s = %s <= %s; %s; %s = %s < %s, %s += %s) {{", i, from, more, i, end, more, more, i, end, i, more)
+		case:
+			w("for (int64_t %s = %s, %s = %s ? %s <= %s : %s < %s; %s; %s = %s ? %s < %s : %s + 1 < %s, %s += %s) {{", i, from, more, inclusive, i, end, i, end, more, more, inclusive, i, end, i, end, i, more)
+		}
+		g.fc.loop_frame = len(g.fc.frames)
+		push_frame()
+		declare_owned(b, i)
+		// `for i in 0..xs.length` only goes through positions of `xs`: its end is read once, before the first time round.
+		in_range := 0
+		if r, is_range := v.iterable.v.(Range_Expr); is_range && !r.inclusive && !b.is_var {
+			from, from_literal := r.from.v.(Int_Lit)
+			from_literal = from_literal && !strings.has_prefix(from.text, "-")
+			if f, is_field := r.to.v.(Field_Expr); from_literal && is_field && !f.optional && f.name == "length" {
+				// A `MutList` too, where the body can't change it.
+				list := fixed_list(f.base)
+				if list == nil do list = read_once_list(f.base)
+				if list != nil {
+					append(&g.fc.in_range, In_Range{list, b})
+					in_range = 1
+				}
+			}
+		}
+		emit_block(v.body)
+		resize(&g.fc.in_range, len(g.fc.in_range) - in_range)
+		resize(&g.fc.read_once, len(g.fc.read_once) - read_once)
+		pop_frame()
+		w("}}")
+		flush_temps()
+		return
+	}
+
+	// The loop holds the collection, so it stays alive, and its last use can still move into the loop.
+	ct := ctype(t)
+	value := gen_expr(v.iterable)
+	take(value)
+	flush_temps()
+	holder := local_name("it")
+	w("%s %s = %s;", ct.name, holder, value)
+	append(&top_frame().locals, Local{holder, ct})
+	i := local_name("i")
+	// One character at a time from the text itself, so nothing's allocated per character. `i` is a byte offset, as `slice` and `indexOf` take.
+	// And a grapheme cluster at a time, each its own string, from sl_unicode.c.
+	if t.kind == .Named && (t.info == chars_info || t.info == graphemes_info) {
+		after := local_name("n")
+		w("for (int64_t %s = %s->f_from, %s = 0; %s < %s->f_text->len; %s = %s) {{", i, holder, after, i, holder, i, after)
+		g.fc.loop_frame = len(g.fc.frames)
+		push_frame()
+		if v.index_name != "" do declare_owned(c.bindings[rawptr(uintptr(s) + 2)], i)
+		if t.info == graphemes_info do g.needs_unicode = true
+		declare_owned(b, tprintf("%s(%s->f_text, %s, &%s)", t.info == chars_info ? "sl_char_at" : "sl_grapheme_at", holder, i, after))
+		emit_block(v.body)
+		pop_frame()
+		w("}}")
+		return
+	}
+	// A byte at a time, as an `int`. A `MutBytes` that changes in the loop is read again each time, as where its bytes are can move. `Bytes` never
+	// change, so their length and where they are are read once, which a call in the loop would otherwise stop clang from doing.
+	if t.kind == .Named && t.info.is_prelude && (t.info == bytes_info || t.info.name == "MutBytes") {
+		length, at := tprintf("%s->len", holder), tprintf("%s->bytes", holder)
+		if t.info == bytes_info {
+			length, at = local_name("n"), local_name("b")
+			w("int64_t %s = %s->len; const char *%s = %s->bytes;", length, holder, at, holder)
+		}
+		w("for (int64_t %s = 0; %s < %s; %s++) {{", i, i, length, i)
+		g.fc.loop_frame = len(g.fc.frames)
+		push_frame()
+		if v.index_name != "" do declare_owned(c.bindings[rawptr(uintptr(s) + 2)], i)
+		declare_owned(b, tprintf("(int64_t)(unsigned char)%s[%s]", at, i))
+		emit_block(v.body)
+		pop_frame()
+		w("}}")
+		return
+	}
+	item_ct := ctype(t.args[0])
+	item: string
+	// A `List`, `Map` or `Set` never changes, and the loop holds it, so how many it has and where they are are read once. Clang can't tell that
+	// for itself when the loop calls something, which could change anything it can't see. A `MutList` that changes in the loop is read again each time.
+	fixed := t.info.is_prelude && (t.info.name == "List" || t.info.name == "Map" || t.info.name == "Set")
+	if is_table(t.info) {
+		// Its position among the live entries: holes don't count.
+		slot := local_name("p")
+		used, entries := tprintf("%s->used", holder), tprintf("%s->entries", holder)
+		if fixed {
+			used, entries = local_name("n"), local_name("e")
+			// Its type written out, not `__typeof__`: a debugger is only kept from showing a temporary that follows the name of a type (see `name_locals`).
+			w("int64_t %s = %s->used; E%d *%s = %s->entries;", used, holder, ct.id, entries, holder)
+		}
+		if t.info.name == "MutSet" {
+			// What a loop over a set that changes would visit depends on the table's layout, so a change is a panic at the next step. It's looked for before
+			// the end is, so a change on the last time round is found too, and only a `break` gets out without it.
+			changes := local_name("c")
+			w("int64_t %s = %s->changes;", changes, holder)
+			w("for (int64_t %s = 0, %s = -1;; %s++) {{", slot, i, slot)
+			emit_failed_check(tprintf("%s->changes != %s", holder, changes), tprintf("sl_panic(%s, %s);", where_text(s.pos), c_string("this `MutSet` changed while being looped over: loop over `set.toList()` to change it as you go")))
+			w("if (%s >= %s) break;", slot, used)
+		} else {
+			w("for (int64_t %s = 0, %s = -1; %s < %s; %s++) {{", slot, i, slot, used, slot)
+		}
+		w("if (%s[%s].hash & SL_ENTRY_DEAD) continue;", entries, slot)
+		w("%s++;", i)
+		item = tprintf("%s[%s].k", entries, slot)
+	} else {
+		length, items := tprintf("%s->f_length", holder), tprintf("%s->items", holder)
+		if fixed {
+			length, items = local_name("n"), local_name("e")
+			w("int64_t %s = %s->f_length; %s *%s = %s->items;", length, holder, debug_lines ? declared_ctype(t.args[0]) : item_ct.name, items, holder)
+		}
+		w("for (int64_t %s = 0; %s < %s; %s++) {{", i, i, length, i)
+		item = tprintf("%s[%s]", items, i)
+	}
+	g.fc.loop_frame = len(g.fc.frames)
+	push_frame()
+	// `i` in `for i, x in xs` is a position of `xs`.
+	in_range := 0
+	if v.index_name != "" {
+		index := c.bindings[rawptr(uintptr(s) + 2)]
+		declare_owned(index, i)
+		if list := fixed_list(v.iterable); list != nil && fixed && !is_table(t.info) && !index.is_var {
+			append(&g.fc.in_range, In_Range{list, index})
+			in_range = 1
+		}
+	}
+	if b.lent_item {
+		declare_lent(b, item)
+	} else {
+		if r := retain_of(item_ct, item); r != "" do w("%s", r)
+		declare_owned(b, item)
+	}
+	emit_block(v.body)
+	resize(&g.fc.in_range, len(g.fc.in_range) - in_range)
+	pop_frame()
+	w("}}")
+}
+
+// Evaluates an expression as an owned value of this type, still pending until someone takes it.
+@(private = "file")
+value_as :: proc(e: ^Expr, want: ^Type) -> string {
+	value := gen_expr(e)
+	g.at = e // what's converted, for an error about it
+	return convert(value, mono(e.type), mono(want))
+}
+
+// `id.value`, which reads what a type of one value holds. That's `id` in memory, so it's `id`'s place, to borrow from as `self` in a rule was,
+// and when it's kept, it's `id` itself, moved if that's its last use, as `int(id)` was.
+@(private = "file")
+is_held_read :: proc(e: ^Expr) -> bool {
+	v, is_field := e.v.(Field_Expr)
+	if !is_field || v.optional || v.base.type == nil do return false
+	return reads_held(prune(v.base.type), v.name)
+}
+
+// Somewhere to read a value from without owning it, valid for the rest of this statement.
+@(private = "file")
+borrow :: proc(e: ^Expr) -> string {
+	reach(e)
+	#partial switch v in e.v {
+	case Ident:
+		if res, is_local := e.res.(Res_Local); is_local {
+			place := g.fc.names[res.binding]
+			if g.fc.parts != nil do note_part(e, place, true)
+			return place
+		}
+	case Field_Expr:
+		if !v.optional && !chain_is_optional(e) {
+			if _, is_static := e.res.(Res_Unit); !is_static {
+				_, is_fn := e.res.(Res_Fn)
+				_, is_const := e.res.(Res_Const)
+				if !is_fn && !is_const {
+					place := field_place(borrow(v.base), canon(mono(v.base.type)), v.name, e.pos)
+					if g.fc.parts != nil do note_part(e, place, true)
+					return place
+				}
+			}
+		}
+	}
+	return gen_expr(e)
+}
+
+// Notes that its work item's C can reach into the expression's type: see `needs_of`. Every way to an expression's C goes through
+// `gen_expr_value` or `borrow`.
+@(private = "file")
+reach :: #force_inline proc(e: ^Expr) {
+	if g.no_text || e.type == nil || e.type.kind == .Prim do return
+	t := mono(e.type)
+	if t.canon_id == 0 || t.kind == .Prim do return
+	if n := len(g.reached); n > g.reached_from && g.reached[n - 1] == t.canon_id do return
+	append(&g.reached, t.canon_id)
+}
+
+// A pattern that takes something apart reaches into its type too, with no expression of that type for `reach` to see: a tuple inside a
+// variant's payload, as `.Item((settings, problems))` has, is only ever a place.
+@(private = "file")
+reach_type :: proc(type: ^Type) {
+	if g.no_text || type == nil || type.kind == .Prim do return
+	t := mono(type)
+	if t.canon_id == 0 || t.kind == .Prim do return
+	if n := len(g.reached); n > g.reached_from && g.reached[n - 1] == t.canon_id do return
+	append(&g.reached, t.canon_id)
+}
+
+// Reading a field: a record's directly, and one that every variant has by checking which variant it is.
+@(private = "file")
+field_place :: proc(base: string, t: ^Type, name: string, pos := Pos{}) -> string {
+	t := canon(t)
+	#partial switch t.kind {
+	case .Prim:
+		if t.prim == .Decimal do return tprintf("sl_dec_%s_of(%s)", name, base)
+		return tprintf("%s->len", base)
+	case .Named, .Variant:
+		// Worked out from its ends, as nothing stores it.
+		if t.info.is_prelude && t.info.name == "Range" && name == "length" do return tprintf("SL_RANGE_LENGTH(%s->f_from, %s->f_to, %s->f_inclusive, %s)", base, base, base, where_text(pos))
+		if t.info.kind == .Record do return tprintf("%s->%s", base, c_field(name))
+		if reads_held(t, name) do return base
+		if t.info.is_prelude && (t.info.name == "Bytes" || t.info.name == "MutBytes") && name == "length" do return tprintf("%s->len", base)
+		if t.kind == .Variant {
+			variant := t.info.variants[t.variant]
+			// `square[0]`, what it holds by position.
+			if len(variant.payload) > 0 && len(name) > 0 && name[0] >= '0' && name[0] <= '9' do return tprintf("%s%sas.%s.p%s", base, is_by_value_union(t.info) ? "." : "->", c_variant(variant.name), name)
+			return tprintf("%s->as.%s.%s", base, c_variant(variant.name), c_field(name))
+		}
+		// Whichever variants have it. The checker made sure the value can only be one of those.
+		b := strings.builder_make(context.temp_allocator)
+		count := 0
+		for variant, i in t.info.variants {
+			has := false
+			for f in variant.fields do has = has || f.name == name
+			if !has do continue
+			if count > 0 do strings.write_string(&b, " : ")
+			sbprintf(&b, "%s->tag == %d ? %s->as.%s.%s", base, i, base, c_variant(variant.name), c_field(name))
+			count += 1
+		}
+		text := strings.to_string(b)
+		// The last option needs no test.
+		last := strings.last_index(text, "?")
+		if count > 0 {
+			last_colon := strings.last_index(text, " : ")
+			head := last_colon >= 0 ? strings.concatenate({text[:last_colon], " : "}) : ""
+			return strings.clone(tprintf("(%s%s)", head, strings.trim_space(text[last + 1:])))
+		}
+	case .Set:
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_byte(&b, '(')
+		for m, i in t.members {
+			inner := field_place(tprintf("%s.as.m%d", base, i), m, name)
+			if i < len(t.members) - 1 {
+				sbprintf(&b, "%s.tag == %d ? %s : ", base, i, inner)
+			} else {
+				strings.write_string(&b, inner)
+			}
+		}
+		strings.write_byte(&b, ')')
+		return strings.clone(strings.to_string(b))
+	}
+	return "0 /* no such field */"
+}
+
+@(private = "file")
+new_owned_copy :: proc(ct: ^C_Type, place: string) -> string {
+	name := new_temp(ct, place)
+	if r := retain_of(ct, name); r != "" do w("%s", r)
+	return name
+}
+
+gen_expr :: proc(e: ^Expr) -> string {
+	value := gen_expr_value(e)
+	if g.fc.parts != nil do note_part(e, value, false)
+	return value
+}
+
+@(private = "file")
+gen_expr_value :: proc(e: ^Expr) -> string {
+	g.at = e
+	reach(e)
+	switch v in e.v {
+	case Path_Expr:
+		// Checking made it a `FieldPath` literal, and code is only generated for what checked.
+		return "0"
+	case Int_Lit:
+		t := canon(mono(e.type))
+		return checked_literal(e, int_literal(v.text, t, false), t)
+	case Float_Lit:
+		if n := held_number(canon(mono(e.type))); n.kind == .Prim && n.prim == .Decimal do return checked_literal(e, decimal_literal_c(v.text, false), canon(mono(e.type)))
+		return tprintf("((%s)%s)", ctype(mono(e.type)).name, strip_underscores(v.text))
+	case Char_Lit:
+		return tprintf("((uint32_t)%d)", i64(v.value))
+	case Bool_Lit:
+		return v.value ? "true" : "false"
+	case String_Lit:
+		return gen_string(e, v)
+	case List_Lit:
+		return gen_list(e, v)
+	case Ident:
+		return gen_ident(e, v)
+	case Field_Expr:
+		return gen_field(e, v)
+	case Dot_Name:
+		return gen_unit(e)
+	case Call:
+		return gen_call(e, v)
+	case Record_Lit:
+		return gen_record(e, v)
+	case With_Expr:
+		return gen_with(e, v)
+	case Lambda:
+		return gen_lambda(e, v)
+	case Binary:
+		return gen_binary(e, v)
+	case Unary:
+		return gen_unary(e, v)
+	case Try_Expr:
+		return gen_try(e, v)
+	case If_Expr:
+		ct := ctype(mono(e.type))
+		result := local_name("t")
+		w("%s %s = %s;", ct.name, result, ct.zero)
+		emit_if(e, v, result, mono(e.type))
+		pend(result, ct)
+		return result
+	case Match_Expr:
+		ct := ctype(mono(e.type))
+		result := local_name("t")
+		w("%s %s = %s;", ct.name, result, ct.zero)
+		emit_match(e, v, result, mono(e.type))
+		pend(result, ct)
+		return result
+	case Match_Type:
+		// In an instance it's been replaced by its arm by now, and a template is only generated as its instances. See comptime.odin.
+		unsupported(e.pos, e.end, "a `match type` outside an instance")
+		return "0"
+	case Is_Expr:
+		// Worked out here, for the same reason as in gen_comparison: the subject can be a temporary that the end of a statement releases.
+		subject := borrow(v.value)
+		return new_temp(ctype(t_bool), pattern_test(v.pattern, subject, canon(mono(v.value.type))))
+	case Index_Expr:
+		length, items := list_parts(v.base, borrow(v.base))
+		index := local_name("i")
+		w("int64_t %s = %s;", index, gen_expr(v.index))
+		if !loop_in_range(v.base, v.index) do emit_index_check(length, index, e.pos)
+		return new_owned_copy(ctype(mono(e.type)), tprintf("%s[%s]", items, index))
+	case Block_Expr:
+		ct := ctype(mono(e.type))
+		result := local_name("t")
+		w("%s %s = %s;", ct.name, result, ct.zero)
+		emit_block_value(v.block, result, mono(e.type))
+		pend(result, ct)
+		return result
+	case Range_Expr:
+		// An ordinary `Range`, as `gen_record` would make it. A `for` over one written there doesn't come here.
+		from := gen_expr(v.from)
+		to := gen_expr(v.to)
+		ct := ctype(canon(mono(e.type)))
+		name := new_temp(ct, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", strings.trim_suffix(ct.name, " *"), drop_of(ct))))
+		w("%s->%s = %s; %s->%s = %s; %s->%s = %s;", name, c_field("from"), from, name, c_field("to"), to, name, c_field("inclusive"), v.inclusive ? "true" : "false")
+		return name
+	}
+	return "0"
+}
+
+// A local `List` that can't be given another, which a loop's counter can be known to stay inside: `xs` in `for i in 0..xs.length`.
+@(private = "file")
+fixed_list :: proc(e: ^Expr) -> ^Binding {
+	if _, is_name := e.v.(Ident); !is_name do return nil
+	res, is_local := e.res.(Res_Local)
+	if !is_local || res.binding.is_var || res.binding.boxed do return nil
+	t := canon(mono(res.binding.type))
+	if t.kind != .Named || !t.info.is_prelude || t.info.name != "List" do return nil
+	return res.binding
+}
+
+// Whether `xs[i]` is a position of `xs` that a loop around it goes through, so it can't be out of range. A `List` never changes, and neither
+// can `xs` or `i`, nor a `MutList` that `read_lists_once` found the loop can't change.
+@(private = "file")
+loop_in_range :: proc(base, index: ^Expr) -> bool {
+	list := fixed_list(base)
+	if list == nil do list = read_once_list(base)
+	if list == nil do return false
+	if _, is_name := index.v.(Ident); !is_name do return false
+	res, is_local := index.res.(Res_Local)
+	if !is_local do return false
+	for r in g.fc.in_range do if r.list == list && r.index == res.binding {
+		if loop_remarks != "" do index_check_left_out[base] = true
+		return true
+	}
+	return false
+}
+
+// The lists in `xs[i]` whose check `loop_in_range` left out, so `sloppy loops` says nothing of them. Only kept for that.
+index_check_left_out: map[^Expr]bool
+
+@(private = "file")
+emit_index_check :: proc(length, index: string, pos: Pos) {
+	emit_failed_check(tprintf("(uint64_t)%s >= (uint64_t)%s", index, length), tprintf("sl_index_unfit(%s, %s, %s);", where_text(pos), index, length))
+}
+
+// A list's length and where its items are, as C: read through the list each time, or the locals a loop around it read them into once.
+@(private = "file")
+list_parts :: proc(e: ^Expr, base: string) -> (length, items: string) {
+	if list := read_once_list(e); list != nil {
+		for r in g.fc.read_once do if r.list == list do return r.length, r.items
+	}
+	return tprintf("%s->f_length", base), tprintf("%s->items", base)
+}
+
+@(private = "file")
+read_once_list :: proc(e: ^Expr) -> ^Binding {
+	if _, is_name := e.v.(Ident); !is_name do return nil
+	res, is_local := e.res.(Res_Local)
+	return is_local && read_once_list_of(res.binding) ? res.binding : nil
+}
+
+@(private = "file")
+read_once_list_of :: proc(list: ^Binding) -> bool {
+	for r in g.fc.read_once do if r.list == list do return true
+	return false
+}
+
+// Before a `for i in` a range: the length of each list its body indexes, and where its items are, read into locals once, when nothing in the body
+// can change them. Read through the list each time, clang has to take a store to an item as perhaps a change to where the items are, and can't
+// tell how far the loop reaches into them. A `List` never changes, and a `MutList` doesn't in a body that calls nothing (see `leaves_lists_alone`),
+// as only a call can make it grow or shrink, and a task can't give way without one. Returns how many it read, for the loop to take back after.
+@(private = "file")
+read_lists_once :: proc(body: ^Block) -> int {
+	lists := make([dynamic]^Binding, context.temp_allocator)
+	if !leaves_lists_alone(body, &lists) do return 0
+	start := len(g.fc.read_once)
+	for list in lists {
+		if read_once_list_of(list) do continue // an outer loop read it
+		name := g.fc.names[list]
+		item := canon(mono(list.type)).args[0]
+		length, items := local_name("n"), local_name("e")
+		w("int64_t %s = %s->f_length; %s *%s = %s->items;", length, name, debug_lines ? declared_ctype(item) : ctype(item).name, items, name)
+		append(&g.fc.read_once, Read_Once{list, length, items})
+	}
+	return len(g.fc.read_once) - start
+}
+
+// Whether a loop's body can't change a list's length or where its items are: it calls no function, and its only operators, conversions and
+// comparisons are on numbers, strings and the like, which the generator writes out or the runtime does. Notes in `lists` each local list it indexes
+// that was there before the loop and can't be given another.
+@(private = "file")
+leaves_lists_alone :: proc(b: ^Block, lists: ^[dynamic]^Binding) -> bool {
+	if b == nil do return true
+	for s in b.stmts {
+		#partial switch v in s.v {
+		case Let_Stmt:
+			if v.otherwise != nil || v.pattern != nil || !leaves_lists_alone_expr(v.value, lists) do return false
+		case Assign_Stmt:
+			if !leaves_lists_alone_expr(v.target, lists) || !leaves_lists_alone_expr(v.value, lists) do return false
+		case Expr_Stmt:
+			if !leaves_lists_alone_expr(v.expr, lists) do return false
+		case Jump_Stmt:
+		case:
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+leaves_lists_alone_expr :: proc(e: ^Expr, lists: ^[dynamic]^Binding) -> bool {
+	if e == nil do return true
+	// What a user's own method could be behind: an `Ord`, a rule, an operator on a type of its own.
+	plain :: proc(t: ^Type) -> bool {return canon(mono(t)).kind == .Prim}
+	#partial switch v in e.v {
+	case Int_Lit, Float_Lit, Bool_Lit, Char_Lit:
+		return true
+	case Ident:
+		_, is_local := e.res.(Res_Local)
+		return is_local
+	case Field_Expr:
+		return !v.optional && leaves_lists_alone_expr(v.base, lists)
+	case Binary:
+		return plain(e.type) && plain(v.left.type) && plain(v.right.type) && leaves_lists_alone_expr(v.left, lists) && leaves_lists_alone_expr(v.right, lists)
+	case Unary:
+		return plain(e.type) && leaves_lists_alone_expr(v.value, lists)
+	case If_Expr:
+		return v.let_name == "" && len(v.clauses) == 0 && leaves_lists_alone_expr(v.cond, lists) && leaves_lists_alone(v.then, lists) && leaves_lists_alone_expr(v.otherwise, lists)
+	case Block_Expr:
+		return leaves_lists_alone(v.block, lists)
+	case Call:
+		res, is_conversion := e.res.(Res_Conversion)
+		return is_conversion && res.info.kind == .Prim && !v.asks && len(v.args) == 1 && plain(v.args[0].value.type) && leaves_lists_alone_expr(v.args[0].value, lists)
+	case Index_Expr:
+		t := canon(mono(v.base.type))
+		if v.optional || t.kind != .Named || !t.info.is_prelude || t.info.name != "List" && t.info.name != "MutList" do return false
+		if !leaves_lists_alone_expr(v.base, lists) || !leaves_lists_alone_expr(v.index, lists) do return false
+		if _, is_name := v.base.v.(Ident); is_name {
+			res := v.base.res.(Res_Local)
+			if !res.binding.is_var && !res.binding.boxed && res.binding in g.fc.names && !slice.contains(lists[:], res.binding) do append(lists, res.binding)
+		}
+		return true
+	}
+	return false
+}
+
+// `T name = MACRO(T, args, where)`, for one of sloppy.h's checks that panic. With tasks it's the macro's `_FAILS` form, so that what comes after a
+// panic goes in its branch. Without, a panic in these never returns already, and the C is as it was.
+@(private = "file")
+checked_temp :: proc(ct: ^C_Type, macro, args, where_at: string) -> string {
+	if !g.tasks do return new_temp(ct, tprintf("%s(%s, %s, %s)", macro, ct.name, args, where_at))
+	name := local_name("t")
+	w("%s %s;", ct.name, name)
+	emit_failed_check(tprintf("%s_FAILS(%s, %s, &%s, %s)", macro, ct.name, args, name, where_at), "")
+	pend(name, ct)
+	return name
+}
+
+@(private = "file")
+strip_underscores :: proc(text: string) -> string {
+	out, _ := strings.remove_all(text, "_")
+	return out
+}
+
+// A number written out as a `Decimal`, as its two words, which the checker made sure it fits.
+@(private = "file")
+decimal_literal_c :: proc(text: string, negative: bool) -> string {
+	coef, scale, _, big := decimal_literal(text)
+	ctype(t_decimal)
+	if big do return decimal_heap_literal(decimal_literal_digits(text), scale, negative)
+	hi := u64(coef >> 64) | u64(scale) << 49 | (negative && coef != 0 ? 1 << 63 : 0)
+	return aprintf("SL_DEC_LIT(0x%xULL, 0x%xULL)", u64(coef), hi)
+}
+
+// One past 34 digits, or at 16383 places, is an immortal `SlDecHeap` laid out in the C, as a string literal is, and the value points to it.
+@(private = "file")
+decimal_heap_literal :: proc(digits: string, scale: i64, negative: bool) -> string {
+	key := tprintf("\x00decimal %s %d", digits, scale)
+	name, made := g.literals[key]
+	if !made {
+		name = aprintf("declit_%d", stable_id(tprintf("decimal %s %d", digits, scale)))
+		// Base 10^9 limbs, the least significant first.
+		limbs := strings.builder_make(context.temp_allocator)
+		count := 0
+		for end := len(digits); end > 0; end -= 9 {
+			from := max(end - 9, 0)
+			limb := 0
+			for ch in digits[from:end] do limb = limb * 10 + int(ch - '0')
+			sbprintf(&limbs, "%s%d", count > 0 ? ", " : "", limb)
+			count += 1
+		}
+		// A type of its own for each length, named, as a split build declares the object in every file.
+		room := max(count, 1)
+		type_key := tprintf("\x00decimal type %d", room)
+		if type_key not_in g.literals {
+			sbprintf(&g.types, "typedef struct {{ SlObj h; int32_t scale, len; uint32_t limb[%d]; }} SlDecLit%d;\n", room, room)
+			g.literals[strings.clone(type_key)] = ""
+		}
+		sbprintf(&g.protos, "static SlDecLit%d %s = {{%s, %d, %d, {{%s}}}};\n", room, name, IMMORTAL_HEADER, scale, count, strings.to_string(limbs))
+		g.literals[strings.clone(key)] = name
+	}
+	hi := u64(0x7FFE000000000000) | (negative && digits != "" ? 1 << 63 : 0)
+	return aprintf("SL_DEC_LIT((uint64_t)(uintptr_t)&%s, 0x%xULL)", name, hi)
+}
+
+// An integer where a `Decimal` goes, as in `price * qty`, made one first, which is exact.
+@(private = "file")
+decimal_of :: proc(value: string, from: ^Type) -> string {
+	f := canon(from)
+	if f.kind != .Prim || f.prim == .Decimal do return value
+	if f.prim == .U8 || f.prim == .U16 || f.prim == .U32 || f.prim == .U64 do return aprintf("sl_dec_from_uint((uint64_t)%s)", value)
+	return aprintf("sl_dec_from_int((int64_t)%s)", value)
+}
+
+@(private = "file")
+int_literal :: proc(text: string, t: ^Type, negative: bool) -> string {
+	if n := held_number(t); n.kind == .Prim && n.prim == .Decimal do return decimal_literal_c(text, negative)
+	digits := strip_underscores(text)
+	ct := ctype(t)
+	n := held_number(t)
+	suffix := "LL"
+	if n.kind == .Prim && n.prim == .U64 do suffix = "ULL"
+	if n.kind == .Prim && is_float_prim(n.prim) do suffix = ""
+	return aprintf("((%s)%s%s%s)", ct.name, negative ? "-" : "", digits, suffix)
+}
+
+// A number literal in a `T: Arithmetic` that turned out to be a type of one value becomes one, made as `Quantity(0)` would be, rule and all.
+@(private = "file")
+checked_literal :: proc(e: ^Expr, value: string, t: ^Type) -> string {
+	if t.kind != .Named || rule_of(t.info) == nil do return value
+	name := new_temp(ctype(t), value)
+	gen_rule_check(e, t.info, name, ctype(t), t)
+	return name
+}
+
+// What a type of one value holds underneath, for its arithmetic: a `Quantity` is an `int`.
+@(private = "file")
+held_number :: proc(t: ^Type) -> ^Type {
+	t := t
+	for t.kind == .Named && t.info.kind == .Distinct && t.info.base != nil do t = canon_in(t.info.base, t.info.params, t.args)
+	return t
+}
+
+@(private = "file")
+gen_ident :: proc(e: ^Expr, v: Ident) -> string {
+	switch res in e.res {
+	case Res_Local:
+		ct := ctype(mono(res.binding.type))
+		place := g.fc.names[res.binding]
+		if !ct.rc {
+			// A `var` can change before this value is used, so it's copied. Other locals never change.
+			if res.binding.is_var do return new_temp(ct, place)
+			return place
+		}
+		if e.moves {
+			name := new_temp(ct, place)
+			w("%s = %s;", place, zero_literal(ct))
+			if g.fc.parts != nil do append(&g.fc.moved, place)
+			return name
+		}
+		return new_owned_copy(ct, place)
+	case Res_Const:
+		if res.binding.at_start != nil do return started_let(res.binding)
+		return constant_value(res.binding)
+	case Res_Fn:
+		return fn_value_closure(res)
+	case Res_Unit:
+		return gen_unit(e)
+	case Res_Call, Res_Variant_Call, Res_Conversion, Res_Value_Call, Res_Record, Res_Lambda:
+	}
+	unsupported(e.pos, e.end, tprintf("the value `%s`", v.name))
+	return "0"
+}
+
+// A number or string is written out where it's used. Anything bigger is laid out once in the C as immortal objects, like string literals, so
+// using it never allocates or counts, and it needs no setup before `main`.
+@(private = "file")
+constant_value :: proc(b: ^Binding) -> string {
+	if !is_literal_data(b.const_value) do return gen_expr(b.const_value)
+	if name, ok := g.constants[b]; ok do return name
+	t := canon(b.type)
+	ct := ctype(t)
+	data := constant_data(b.const_value, t)
+	name := data
+	if !ct.heap {
+		name = aprintf("const_%d", content_id("const", tprintf("%s = %s", ct.name, data)))
+		sbprintf(&g.protos, "static %s %s = %s;\n", ct.name, name, data)
+	}
+	g.constants[b] = name
+	return name
+}
+
+/*
+Top-level `let`s worked out at start. Each one reached is a static, filled once by a function of its own, which `sl_start_lets` calls before
+`main`, or before the first test, in dependency order. Then what it holds is made immortal by the walk that marks what goes to another core, so
+reading one is reading a constant: no count, on any thread. Only what's reached is there, so a program with none, or that reaches none, gets the
+C it would have without them.
+
+Which needs which is found here, where it's known which functions each calls. While generating, each function, and each method table or helper
+written once and used from many places, notes by C name what it calls and which of these it reads. A let needs whatever's read by anything it
+reaches, stopping at another let, which needs what it needs for itself. A closure or a method reached through an interface is noted by whatever
+made it, which is as early as it can be called.
+*/
+
+// The function or helper being generated, by its C name, for what it `needs`.
+@(private = "file")
+enter_node :: proc(name: string) -> string {
+	saved := g.node
+	g.node = name
+	return saved
+}
+
+// Notes that what's being generated calls this function, or uses this helper or let, by its C name. A function is also noted by its Sloppy
+// name, for saying what a cycle goes through.
+@(private = "file")
+needs :: proc(name: string, f: ^Fn_Info = nil) {
+	if g.node == "" || g.node == name do return
+	if g.node not_in g.needs do g.needs[g.node] = make([dynamic]string)
+	list := &g.needs[g.node]
+	if len(list) > 0 && list[len(list) - 1] == name do return
+	append(list, strings.clone(name))
+	if f != nil && name not_in g.node_names && f.library == "" && !f.decl.is_generated && (f.pkg == nil || f.pkg.lib == nil) {
+		g.node_names[name] = f.owner != nil ? aprintf("%s.%s", f.owner.name, f.name) : f.name
+	}
+}
+
+// Reading a top-level `let` that's worked out at start, which is reading its static.
+@(private = "file")
+started_let :: proc(b: ^Binding) -> string {
+	name, known := g.lets[b]
+	if !known {
+		d := b.at_start
+		name = aprintf("let_%d_%s", stable_id(tprintf("let %s:%s.%s", b.pkg != nil ? package_key(b.pkg) : "", d.owner, d.name)), c_field(d.name))
+		g.lets[b] = name
+		g.let_of[name] = b
+		append(&g.let_work, b)
+		append(&g.lets_reached, b)
+		sbprintf(&g.protos, "static %s %s;\n", ctype(canon(b.type)).name, name)
+	}
+	// Its own value read while it's worked out, as `let A = A + 1`, is a circle of one, which `needs` leaves out as a function calling itself.
+	if g.node == name {
+		if name not_in g.needs do g.needs[name] = make([dynamic]string)
+		append(&g.needs[name], name)
+	}
+	needs(name)
+	return name
+}
+
+// The function that fills a let's static, and then makes what it holds immortal. A panic in it ends the program, saying which let it was.
+@(private = "file")
+emit_let_start :: proc(b: ^Binding) {
+	d := b.at_start
+	name := g.lets[b]
+	saved_node := enter_node(name)
+	defer g.node = saved_node
+	g.file = b.pkg.file
+	g.written_at = nil
+	g.in_decoder = false
+	current_depth = 0
+	live_start()
+	live := make(Live)
+	analyze_expr(d.value, &live)
+	ctx := Fn_Ctx {
+		ret   = t_void,
+		name  = tprintf("start_%s", name),
+		debug = debug_lines,
+	}
+	if test_since && b.pkg != nil && b.pkg.lib == nil && !strings.has_prefix(path_at(b.pkg.file, d.pos.offset), "<") do ctx.shown = tprintf("let %s", b.name)
+	ctx.b = strings.builder_make()
+	saved := g.fc
+	g.fc = &ctx
+	defer g.fc = saved
+	push_frame()
+	t := canon(b.type)
+	value := value_as(d.value, t)
+	take(value)
+	flush_temps()
+	w("%s = %s;", name, value)
+	pop_frame()
+	if forever := share_of(ctype(t), name, &g.protos, &g.funcs); forever != "" {
+		g.needs_shares = true
+		w("sl_immortal_begin();")
+		w("%s", forever)
+		w("sl_immortal_end();")
+	}
+	w("return 0;")
+	// Leaving early, on a panic in a program with tasks, returns what a `void` function does.
+	signature := tprintf("static %s %s(void)", ctype(t_void).name, ctx.name)
+	sbprintf(&g.protos, "%s;\n", signature)
+	write_function(signature, &ctx, d.pos)
+	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = ctx.name})
+}
+
+// What `main`, or the tests, start with: each let reached, after those it needs. One that needs itself, through whatever it calls, is an error
+// naming what's in the circle and what it goes through.
+@(private = "file")
+start_lets :: proc() -> string {
+	if len(g.lets_reached) == 0 do return ""
+	Step :: struct {
+		let: ^Binding,
+		through: string,
+	}
+	// What each needs directly: the lets read by anything it reaches, without going on through those lets.
+	direct := make(map[^Binding][dynamic]Step, context.temp_allocator)
+	for b in g.lets_reached {
+		start := g.lets[b]
+		// For each thing reached, the first of the program's own functions on the way there.
+		via := make(map[string]string, context.temp_allocator)
+		via[start] = ""
+		stack := make([dynamic]string, context.temp_allocator)
+		found := make([dynamic]Step, context.temp_allocator)
+		append(&stack, start)
+		for len(stack) > 0 {
+			at := pop(&stack)
+			reached, any := g.needs[at]
+			if !any do continue
+			for next in reached {
+				if next in via && next != start do continue
+				if other, is_let := g.let_of[next]; is_let {
+					via[next] = ""
+					append(&found, Step{other, via[at]})
+					continue
+				}
+				via[next] = via[at] != "" ? via[at] : g.node_names[next]
+				append(&stack, next)
+			}
+		}
+		direct[b] = found
+	}
+	order := make([dynamic]^Binding, context.temp_allocator)
+	state := make(map[^Binding]int, context.temp_allocator) // 1 while its needs are being ordered first, 2 once it's in `order`
+	path := make([dynamic]Step, context.temp_allocator)
+	// Each circle is reported once and the walk goes on, so every circle is found.
+	visit :: proc(b: ^Binding, direct: ^map[^Binding][dynamic]Step, state: ^map[^Binding]int, order: ^[dynamic]^Binding, path: ^[dynamic]Step) {
+		switch state[b] {
+		case 2:
+			return
+		case 1:
+			// The circle is the path from where it was first met.
+			from := 0
+			for step, i in path do if step.let == b do from = i
+			circle := path[from:]
+			text := strings.builder_make(context.temp_allocator)
+			for step, i in circle {
+				next := i + 1 < len(circle) ? circle[i + 1].let : b
+				if len(circle) == 1 do sbprintf(&text, "`%s` needs itself", next.name)
+				else if i == 0 do sbprintf(&text, "`%s` needs `%s`", step.let.name, next.name)
+				else do sbprintf(&text, ", which needs `%s`", next.name)
+				for need in direct[step.let] {
+					if need.let != next do continue
+					if need.through != "" do sbprintf(&text, " (through `%s`)", need.through)
+					break
+				}
+			}
+			first := circle[0].let
+			report(first.pkg.file, first.pos, first.end, strings.to_string(text), "Make one of them a function, or pass it to what needs it. Each top-level `let` is evaluated once before `main`, after the ones it needs.")
+			return
+		}
+		state[b] = 1
+		append(path, Step{b, ""})
+		for step in direct[b] do visit(step.let, direct, state, order, path)
+		pop(path)
+		state[b] = 2
+		append(order, b)
+	}
+	for b in g.lets_reached do visit(b, &direct, &state, &order, &path)
+	b := strings.builder_make()
+	strings.write_string(&b, "static void sl_start_lets(void) {\n")
+	for let in order {
+		sbprintf(&b, "  sl_starting = %s;\n  start_%s();\n", c_string(let.name), g.lets[let])
+		if g.tasks do strings.write_string(&b, "  if (sl_unwinding) exit(101);\n")
+	}
+	strings.write_string(&b, "  sl_starting = NULL;\n}\n\n")
+	sbprintf(&g.protos, "static void sl_start_lets(void);\n")
+	strings.write_string(&g.funcs, strings.to_string(b))
+	append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = "sl_start_lets"})
+	return "  sl_start_lets();\n"
+}
+
+// C for a constant's value, valid in a static initializer. Objects get a static of their own, ahead of whatever points at them. What would need
+// a conversion to be laid out is worked out at start instead, as the checker decides: see `laid_out_as`.
+@(private = "file")
+constant_data :: proc(e: ^Expr, want: ^Type) -> string {
+	t := canon(want)
+	if t.kind == .Variant do t = parent_of(t)
+	ct := ctype(t)
+	object :: proc(ct: ^C_Type, body: string) -> string {
+		id := content_id("const", tprintf("%s {%s", ct.name, body))
+		sbprintf(&g.protos, "static %s const_%d = {{%s%s}};\n", strings.trim_suffix(ct.name, " *"), id, IMMORTAL_HEADER, body)
+		return aprintf("(&const_%d)", id)
+	}
+	variant_of :: proc(t: ^Type, ct: ^C_Type, index: int, inside: string) -> string {
+		name := t.info.variants[index].name
+		body := inside == "" ? tprintf(".tag = %d", index) : tprintf(".tag = %d, .as.%s = {{%s}}", index, c_variant(name), inside)
+		return is_by_value_union(t.info) ? aprintf("{{%s}}", body) : object(ct, tprintf(", %s", body))
+	}
+	#partial switch v in e.v {
+	case List_Lit:
+		item := canon(t.args[0])
+		b := strings.builder_make(context.temp_allocator)
+		for value in v.items do sbprintf(&b, "%s, ", constant_data(value, item))
+		// Never a null pointer, even when empty, because copying it passes this to `memcpy`.
+		id := content_id("items", tprintf("%s[%d]%s", ctype(item).name, len(v.items), strings.to_string(b)))
+		initial := len(v.items) > 0 ? tprintf(" = {{%s}}", strings.to_string(b)) : ""
+		sbprintf(&g.protos, "static %s items_%d[%d]%s;\n", ctype(item).name, id, max(len(v.items), 1), initial)
+		return object(ct, tprintf(", .f_length = %d, .cap = %d, .items = items_%d", len(v.items), len(v.items), id))
+	case Record_Lit:
+		res := e.res.(Res_Record)
+		declared := res.variant >= 0 ? res.info.variants[res.variant].fields : res.info.fields
+		b := strings.builder_make(context.temp_allocator)
+		for field in v.fields {
+			for f in declared {
+				if f.name != field.name do continue
+				sbprintf(&b, ".%s = %s, ", c_field(f.name), constant_data(field.value, subst(f.type, t.info.params, t.args)))
+			}
+		}
+		if res.variant >= 0 do return variant_of(t, ct, res.variant, strings.to_string(b))
+		return object(ct, tprintf(", %s", strings.to_string(b)))
+	case Call:
+		#partial switch res in e.res {
+		case Res_Variant_Call:
+			b := strings.builder_make(context.temp_allocator)
+			for slot, i in res.slots {
+				sbprintf(&b, ".p%d = %s, ", i, constant_data(slot, subst(res.info.variants[res.index].payload[i], t.info.params, t.args)))
+			}
+			return variant_of(t, ct, res.index, strings.to_string(b))
+		case Res_Conversion:
+			return constant_data(v.args[0].value, canon(v.args[0].value.type))
+		}
+	case Ident, Field_Expr, Dot_Name:
+		if held, is_field := e.v.(Field_Expr); is_field && is_held_read(e) do return constant_data(held.base, canon(held.base.type))
+		#partial switch res in e.res {
+		case Res_Const:
+			if !ct.heap do return constant_data(res.binding.const_value, t)
+			return constant_value(res.binding)
+		case Res_Unit:
+			if is_by_value_union(res.info) do return aprintf("{{.tag = %d}}", res.index)
+			return gen_unit(e)
+		}
+	}
+	return gen_expr(e)
+}
+
+// A top-level function used as a value: a closure with nothing captured, shared by everyone who uses it.
+@(private = "file")
+fn_value_closure :: proc(res: Res_Fn) -> string {
+	if res.f.decl.is_extern do return extern_value_closure(res.f)
+	note_zstd_level_value(res.f)
+	to := make([]^Type, len(res.to))
+	for t, i in res.to do to[i] = mono(t)
+	widen_handed(to, res.asks)
+	inst := instance(res.f, res.from, to)
+	if name, ok := g.thunks[inst.name]; ok do return name
+	id := stable_id(tprintf("closure %s", inst.name))
+	b := strings.builder_make(context.temp_allocator)
+	sbprintf(&b, "static %s closure_%d(SlClosure *self", ctype(inst.ret).name, id)
+	args := strings.builder_make(context.temp_allocator)
+	by_pointer := closure_takes_pointer(inst.params)
+	for t, i in inst.params {
+		sbprintf(&b, by_pointer[i] ? ", const %s *a%d" : ", %s a%d", ctype(t).name, i)
+		if i > 0 do strings.write_string(&args, ", ")
+		sbprintf(&args, by_pointer[i] ? "*a%d" : "a%d", i)
+	}
+	strings.write_string(&b, ")")
+	// Declared with its parameters, as `()` would conflict with a `bool` one, which C promotes in a call through an unprototyped name.
+	signature := strings.clone(strings.to_string(b), context.temp_allocator)
+	sbprintf(&b, " {{ return %s(%s); }}\n", inst.name, strings.to_string(args))
+	strings.write_string(&g.funcs, strings.to_string(b))
+	sbprintf(&g.protos, "%s;\nstatic SlClosure closure_obj_%d = {{%s, (void *)closure_%d}};\n", signature, id, IMMORTAL_HEADER, id)
+	name := aprintf("(&closure_obj_%d)", id)
+	g.thunks[inst.name] = name
+	return name
+}
+
+// A C function used as a value: a closure whose body is the call, with what `gen_extern_call` does to get there and back, so a `blocking`
+// one still goes to the pool. A closure owns what it's given, so it releases that after the call.
+@(private = "file")
+extern_value_closure :: proc(f: ^Fn_Info) -> string {
+	key := tprintf("extern %s", c_fn_name(f))
+	if name, ok := g.thunks[key]; ok do return name
+	id := stable_id(key)
+	ret := canon(f.ret)
+	ret_ct := ctype(ret)
+	ctx := Fn_Ctx {
+		ret  = ret,
+		name = aprintf("closure_%d", id),
+	}
+	ctx.b = strings.builder_make()
+	saved := g.fc
+	g.fc = &ctx
+	push_frame()
+	signature := strings.builder_make(context.temp_allocator)
+	sbprintf(&signature, "static %s closure_%d(SlClosure *self", ret_ct.name, id)
+	values := make([]string, len(f.params), context.temp_allocator)
+	param_types := make([]^Type, len(f.params), context.temp_allocator)
+	for p, i in f.params do param_types[i] = canon(p.type)
+	by_pointer := closure_takes_pointer(param_types)
+	for p, i in f.params {
+		ct := ctype(param_types[i])
+		values[i] = aprintf("a%d", i)
+		if by_pointer[i] {
+			sbprintf(&signature, ", const %s *p%d", ct.name, i)
+			w("%s a%d = *p%d;", ct.name, i, i)
+		} else {
+			sbprintf(&signature, ", %s a%d", ct.name, i)
+		}
+		append(&top_frame().locals, Local{values[i], ct})
+	}
+	strings.write_string(&signature, ")")
+	result := extern_call(f, values, g.at != nil ? g.at.pos : f.decl.pos)
+	if ret.kind != .Void do take(result)
+	pop_frame()
+	if ret.kind != .Void do w("return %s;", result)
+	g.fc = saved
+	write_function(strings.to_string(signature), &ctx, {})
+	sbprintf(&g.protos, "%s;\nstatic SlClosure closure_obj_%d = {{%s, (void *)closure_%d}};\n", strings.to_string(signature), id, IMMORTAL_HEADER, id)
+	name := aprintf("(&closure_obj_%d)", id)
+	g.thunks[key] = name
+	return name
+}
+
+// A variant with nothing in it. Heap unions share one immortal object per variant.
+@(private = "file")
+gen_unit :: proc(e: ^Expr) -> string {
+	res, ok := e.res.(Res_Unit)
+	if !ok {
+		unsupported(e.pos, e.end, "this value")
+		return "0"
+	}
+	t := new(Type)
+	t.kind, t.info = .Named, res.info
+	t.args = make([]^Type, len(res.args))
+	for a, i in res.args do t.args[i] = mono(a)
+	ct := ctype(t)
+	if is_by_value_union(res.info) {
+		return aprintf("((%s){{.tag = %d}})", ct.name, res.index)
+	}
+	return unit_object(ct, res.index)
+}
+
+// The one immortal object of a heap union's variant that holds nothing. A union that's all such variants is never counted (see `is_enum`), so
+// each of its values has to be one of these, however it's written: `.Red`, `Color.Red {}` or `color with {}`.
+@(private = "file")
+unit_object :: proc(ct: ^C_Type, index: int) -> string {
+	key := tprintf("%s.%d", ct.key, index)
+	if name, exists := g.units[key]; exists do return name
+	name := aprintf("(&unit_%d_%d)", ct.id, index)
+	struct_name := strings.trim_suffix(ct.name, " *")
+	sbprintf(&g.protos, "static %s unit_%s = {{%s, .tag = %d}};\n", struct_name, name[7:len(name) - 1], IMMORTAL_HEADER, index)
+	g.units[strings.clone(key)] = name
+	return name
+}
+
+@(private = "file")
+gen_string :: proc(e: ^Expr, v: String_Lit) -> string {
+	reuse := g.reuse_text
+	g.reuse_text = false
+	if len(v.parts) == 0 do return string_literal(v.segments[0])
+	b := local_name("b")
+	w("SlBuilder %s;", b)
+	if reuse {
+		place := g.fc.names[v.parts[0].res.(Res_Local).binding]
+		w("sl_b_adopt(&%s, %s);", b, place)
+		w("%s = NULL;", place)
+	} else {
+		w("sl_b_init(&%s);", b)
+	}
+	pend(b, &builder_ct)
+	for segment, i in v.segments {
+		if len(segment) > 0 do w("sl_b_bytes(&%s, %s, %d);", b, c_string(segment), len(segment))
+		if i >= len(v.parts) || (reuse && i == 0) do continue
+		part := v.parts[i]
+		value := borrow(part)
+		w("%s", interpolate_call(mono(part.type), tprintf("&%s", b), value))
+		if canon(mono(part.type)).kind != .Prim do emit_unwind_check() // a `toString` may be in there, at any depth
+	}
+	take(b)
+	return new_temp(ctype(t_string), tprintf("sl_b_finish(&%s)", b))
+}
+
+@(private = "file")
+gen_list :: proc(e: ^Expr, v: List_Lit) -> string {
+	t := canon(mono(e.type))
+	ct := ctype(t)
+	item := t.args[0]
+	values := make([dynamic]string, context.temp_allocator)
+	for value in v.items do append(&values, value_as(value, item))
+	name := new_temp(ct, tprintf("list_new_%d(%d)", ct.id, len(v.items)))
+	for value in values {
+		take(value)
+		w("list_push_%d(%s, %s);", ct.id, name, value)
+	}
+	return name
+}
+
+@(private = "file")
+gen_field :: proc(e: ^Expr, v: Field_Expr) -> string {
+	switch res in e.res {
+	case Res_Unit:
+		return gen_unit(e)
+	case Res_Fn:
+		return fn_value_closure(res)
+	case Res_Const:
+		if res.binding.at_start != nil do return started_let(res.binding)
+		return constant_value(res.binding)
+	case Res_Local, Res_Call, Res_Variant_Call, Res_Conversion, Res_Value_Call, Res_Record, Res_Lambda:
+	}
+	base_type := canon(mono(v.base.type))
+	// A type of one value is what it holds in memory, so `id.value` is `id`, as `int(id)` was.
+	if reads_held(base_type, v.name) do return gen_expr(v.base)
+	if base_type.kind == .Named && base_type.info == option_info && (v.optional || chain_is_optional(v.base)) {
+		// `a?.b`: empty stays empty, and otherwise it's the field, wrapped unless it's already optional.
+		base := borrow(v.base)
+		ct := ctype(mono(e.type))
+		result := local_name("t")
+		w("%s %s = {{.tag = 1}};", ct.name, result)
+		inner_type := canon(base_type.args[0])
+		field, _ := find_field(inner_type, v.name)
+		place := field_place(tprintf("%s.as.v_f_Some.p0", base), inner_type, v.name, e.pos)
+		field_ct := ctype(field.type)
+		w("if (%s.tag == 0) {{", base)
+		if field_ct == ct {
+			w("%s = %s;", result, place)
+		} else {
+			w("%s.tag = 0;", result)
+			w("%s.as.v_f_Some.p0 = %s;", result, place)
+		}
+		if r := retain_of(ct, result); r != "" do w("%s", r)
+		w("}}")
+		pend(result, ct)
+		return result
+	}
+	return new_owned_copy(ctype(mono(e.type)), field_place(borrow(v.base), base_type, v.name, e.pos))
+}
+
+@(private = "file")
+gen_args :: proc(slots: []^Expr, params: []^Type, defaults: ^Fn_Decl) -> []string {
+	values := make([]string, len(slots))
+	for slot, i in slots {
+		switch {
+		case slot != nil:
+			values[i] = value_as(slot, params[i])
+		case defaults != nil && defaults.args[i].default != nil:
+			values[i] = value_as(defaults.args[i].default, params[i])
+		case:
+			values[i] = "0"
+		}
+	}
+	return values
+}
+
+@(private = "file")
+concrete_all :: proc(types: []^Type) -> []^Type {
+	out := make([]^Type, len(types))
+	for t, i in types do out[i] = mono(t)
+	return out
+}
+
+@(private = "file")
+gen_call :: proc(e: ^Expr, v: Call) -> string {
+	switch res in e.res {
+	case Res_Call:
+		if made, ok := gen_expected(res); ok do return made
+		if res.f.pkg == c.prelude && res.f.name == "__callerName" && res.f.decl.body == nil do return string_literal(callers_name())
+		return gen_fn_call(e, v, res)
+	case Res_Variant_Call:
+		return gen_variant_call(e, res)
+	case Res_Conversion:
+		return gen_conversion(e, v, res)
+	case Res_Value_Call:
+		return gen_value_call(e, v, res)
+	case Res_Local, Res_Const, Res_Fn, Res_Unit, Res_Record, Res_Lambda:
+	}
+	unsupported(e.pos, e.end, "this call")
+	return "0"
+}
+
+// What `__callerName()` says where it's written: the named function around the C being written, as a person calls it.
+@(private = "file")
+callers_name :: proc() -> string {
+	for fc := g.fc; fc != nil; fc = fc.parent {
+		f := fc.fn_info
+		if f == nil do continue
+		name := f.owner != nil ? tprintf("%s.%s", f.owner.name, f.name) : f.name
+		if f.pkg == nil || f.pkg == c.root || f.pkg == c.prelude || f.pkg.name == "" do return name
+		return tprintf("%s.%s", f.pkg.name, name)
+	}
+	return ""
+}
+
+// `Age(n).expect("why")` and `Span { from: a, to: b }.expect("why")`: the value made with its rule asked and a panic if it breaks it, as
+// making one did before a rule gave a `Result`, so a program sure of its values is as small and as fast as it was. The panic says what
+// `expect` would.
+@(private = "file")
+gen_expected :: proc(res: Res_Call) -> (string, bool) {
+	if res.f.owner != result_info || res.f.name != "expect" || res.receiver == nil do return "", false
+	why, found := "", false
+	for slot in res.slots {
+		if slot == nil || slot == res.receiver do continue
+		if lit, is_lit := slot.v.(String_Lit); is_lit && len(lit.parts) == 0 && len(lit.segments) == 1 do why, found = lit.segments[0], true
+	}
+	result := mono(res.receiver.type)
+	if !found || result.kind != .Named || result.info != result_info do return "", false
+	made := new_clone(res.receiver^)
+	#partial switch &v in made.v {
+	case Call:
+		if !v.asks do return "", false
+		v.asks = false
+	case Record_Lit:
+		if !v.asks do return "", false
+		v.asks = false
+	case With_Expr:
+		if !v.asks do return "", false
+		v.asks = false
+	case:
+		return "", false
+	}
+	made.type = result.args[0]
+	saved, saved_why := g.expected, g.expected_why
+	g.expected, g.expected_why = made, why
+	defer g.expected, g.expected_why = saved, saved_why
+	return gen_expr(made), true
+}
+
+// The checker looks at this too, but only here is it known what a generic function's `T` turned out to be.
+@(private = "file")
+check_crossing :: proc(e: ^Expr, to: []^Type, name: string) {
+	for problem in crossing_problems(e, to, name, proc(b: ^Binding) -> ^Type {return mono(b.type)}) do report_crossing_here(problem)
+}
+
+// What's found only once a generic function is made for a type is said with the call that made it, as that call is what chose the type,
+// and what the program can change. Inside the prelude or a library, it's said at that call instead, as their code isn't the program's.
+@(private = "file")
+report_crossing_here :: proc(problem: Crossing_Problem) {
+	problem := problem
+	file := g.file
+	if !is_users(file) {
+		file, problem.pos, problem.end = nearest_users_place()
+		// The prelude's own closures that capture a `T` are how `Atom.new` and the like look at what they're given, which has been said in
+		// the program's words when anything has.
+		if problem.closure != nil && program_has_errors(file) do return
+		problem.closure = nil
+		if problem.help == "" do problem.help = "The call that made this instance chose that type. Pass something there that can't change."
+	}
+	if problem.help == "" && g.emitting != nil do problem.help = "The call that made this instance chose that type. Pass something there that can't change, or have this function take or give a `mutable fn`."
+	// One capture is one mistake, whichever check came to it first, and both wordings name the type.
+	CAPTURES :: "this closure captures "
+	for d in file.diagnostics {
+		if d.pos.offset != problem.pos.offset || d.end != problem.end do continue
+		if d.message == problem.text do return
+		// `this closure captures `v`, which is `T`...`: the name and the type are the second and fourth pieces between backquotes.
+		said, saying := strings.split(d.message, "`", context.temp_allocator), strings.split(problem.text, "`", context.temp_allocator)
+		if strings.has_prefix(d.message, CAPTURES) && strings.has_prefix(problem.text, CAPTURES) && len(said) > 3 && len(saying) > 3 && said[1] == saying[1] && said[3] == saying[3] do return
+	}
+	before := len(file.diagnostics)
+	report_crossing(file, problem)
+	if len(file.diagnostics) == before || g.emitting == nil do return
+	d := &file.diagnostics[len(file.diagnostics) - 1]
+	for by := g.emitting; by != nil; by = by.asked_by {
+		if !is_users(by.asked_in) || by.asked_end <= 0 do continue
+		if by.asked_in != file || by.asked_at.offset != problem.pos.offset {
+			relate(d, by.asked_at, by.asked_end, tprintf("`%s` is made for this call", instance_label(by.f, by.to)), by.asked_in)
+		}
+		break
+	}
+}
+
+@(private = "file")
+gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
+	res := res
+	f := res.f
+	reuse, reuse_when := g.reuse_field, g.reuse_when
+	g.reuse_field, g.reuse_when = "", ""
+	note_zstd_level(res)
+	// A `snapshot` that differs has said so by the time it's back, and what's left is what a failed `assert` does there.
+	if f.owner == nil && f.name == "snapshot" && f.pkg == c.prelude && !g.in_snapshot {
+		g.in_snapshot = true
+		call := gen_fn_call(e, v, res)
+		g.in_snapshot = false
+		w("%s;", call)
+		w("if (sl_snapshot_differs) {{")
+		w("sl_snapshot_differs = false;")
+		if g.fc.in_test {
+			emit_unwind_all()
+			w("return false;")
+		} else if g.tasks {
+			w(g.testing ? "sl_panic_quiet(%s, \"a snapshot differs\");" : "sl_panic(%s, \"a snapshot differs\");", where_text(e.pos))
+			emit_unwind_check()
+		} else {
+			emit_unwind_all()
+			w("exit(101);")
+		}
+		w("}}")
+		return "0"
+	}
+	// What `any` makes is said, when a test fails, by the name it's bound to, or as the call is written.
+	if f.owner == nil && f.name == "any" && f.pkg == c.prelude {
+		label := g.let_named.value == e && g.let_named.name != "_" ? g.let_named.name : ""
+		if label == "" && e.pos.offset < e.end && e.end <= len(g.file.text) do label = g.file.text[e.pos.offset:e.end]
+		w("sl_any_called_as = %s;", c_string(label))
+	}
+	if f.owner == nil && f.decl.body == nil {
+		switch f.name {
+		case "bench":
+			if f.pkg == c.prelude do g.benched = true
+		case "panic":
+			value := value_as(res.slots[0], t_string)
+			take(value)
+			w("sl_panic_string(%s, %s);", where_text(e.pos), value)
+			emit_unwind_check()
+			return "0"
+		case "__embed":
+			// Only ever written by the compiler, with both written out: see embedded.odin.
+			path, _ := res.slots[0].v.(String_Lit)
+			hash, _ := res.slots[1].v.(String_Lit)
+			if hash.segments[0] == EMPTY_FILE_HASH do return string_literal("")
+			name := aprintf("sl_embed_%s", hash.segments[0])
+			if name not_in g.embeds {
+				g.embeds[name] = strings.clone(path.segments[0])
+				sbprintf(&g.protos, "extern SlString %s;\n", name)
+			}
+			return tprintf("(&%s)", name)
+		}
+	}
+
+	if f.decl.is_extern do return gen_extern_call(e, res)
+	// `build.files`, as the files it was given: see embedded.odin.
+	if v.made != nil do return gen_expr(v.made)
+
+	to := concrete_all(res.to)
+	widen_handed(to, res.asks)
+	// A template's call is to what it's made into for these types, before anything asks what that lends.
+	if f.decl.reads_types && f.specialization == nil {
+		f = specialized(f, to, e)
+		res.f, res.from = f, f.tparams
+	}
+	callee, _ := v.callee.v.(Field_Expr)
+	if goes_to_another_core(f) do check_crossing(e, to, f.name)
+	// As in gen_lambda: a `Channel<T>` looks fine to the checker until it's known what `T` is.
+	if f.owner != nil && f.owner.is_prelude && (f.owner.name == "Channel" && f.name == "bounded" || f.owner.name == "SharedMap" && f.name == "empty" || f.owner.name == "Atom" && f.name == "new") {
+		for t in to {
+			if !holds_connection(t) do continue
+			text, help := connection_problem(f.owner.name, t)
+			report(g.file, e.pos, e.end, text, help)
+			break
+		}
+	}
+	if f.owner != nil && f.owner.is_prelude && f.owner.name == "Channel" && f.name == "bounded" {
+		for t in to {
+			if !is_shareable(t) do report_crossing_here({e.pos, e.end, tprintf("a `Channel` can't carry `%s`, because it can change", type_name(t)), "Send a copy that can't change, such as `.freeze()` of a mutable collection. Messages cross between tasks.", nil})
+		}
+	}
+	if f.owner != nil && f.owner.is_prelude && f.owner.name == "SharedMap" && f.name == "empty" {
+		for t in to {
+			if !is_shareable(t) do report_crossing_here({e.pos, e.end, tprintf("a `SharedMap` can't hold `%s`, because it can change", type_name(t)), "Hold the immutable kind, as `Map` for `MutMap`, or `.freeze()` it. Its keys and values are shared, so they can't change.", nil})
+		}
+	}
+	if f.owner != nil && f.owner.is_prelude && f.owner.name == "Atom" && f.name == "new" {
+		for t in to {
+			if !is_shareable(t) do report_crossing_here({e.pos, e.end, tprintf("an `Atom` can't hold `%s`, because it can change", type_name(t)), "Hold the immutable kind, as `Map` for `MutMap`, or `.freeze()` it. What it holds is shared and replaced whole, so it can't change.", nil})
+		}
+	}
+	// And a `TaskLocal` is inherited by every task spawned inside it.
+	if f.owner != nil && f.owner.is_prelude && f.owner.name == "TaskLocal" && f.name == "holding" && !is_shareable(to[0]) {
+		report_crossing_here({e.pos, e.end, tprintf("a `TaskLocal` can't hold `%s`, because it can change, and the tasks spawned inside would share it", type_name(to[0])), "Hold something immutable.", nil})
+	}
+
+	// `a?.method()`: the call only happens if there's a value.
+	if res.receiver != nil {
+		base_type := canon(mono(res.receiver.type))
+		// A method of the optional itself takes all of it: that's how `a?.toString()` works.
+		if base_type.kind == .Named && base_type.info == option_info && f.owner != option_info && (callee.optional || chain_is_optional(res.receiver)) {
+			base := borrow(res.receiver)
+			ct := ctype(mono(e.type))
+			result := local_name("t")
+			// `a?.doIt()` with nothing to return is `void` either way, not an optional to start empty.
+			if canon(mono(e.type)).kind == .Void do w("%s %s = 0;", ct.name, result)
+			else do w("%s %s = {{.tag = 1}};", ct.name, result)
+			w("if (%s.tag == 0) {{", base)
+			push_frame()
+			inner := canon(base_type.args[0])
+			inner_ct := ctype(inner)
+			receiver := new_owned_copy(inner_ct, tprintf("%s.as.v_f_Some.p0", base))
+			value := finish_call(e, res, f, to, receiver, "")
+			ret_type := canon_in(f.ret, res.from, to)
+			if canon(mono(e.type)).kind == .Void {
+				// `a?.doIt()` with nothing to return.
+			} else if ctype(ret_type) == ct {
+				take(value)
+				w("%s = %s;", result, value)
+			} else {
+				take(value)
+				w("%s.tag = 0;", result)
+				w("%s.as.v_f_Some.p0 = %s;", result, value)
+			}
+			pop_frame()
+			w("}}")
+			pend(result, ct)
+			return result
+		}
+	}
+
+	receiver := ""
+	if res.receiver != nil && !lends_in_place(v, res, 0) do receiver = gen_expr(res.receiver)
+	return finish_call(e, res, f, to, receiver, reuse, reuse_when)
+}
+
+// Calling C: strings are lent for the call and copied on the way back, and NULL becomes `None`. `Bytes` are lent as an `SlBytes`, and come
+// back in room C got from `sl_bytes_alloc`, which becomes the `Bytes` without a copy. C never holds anything Sloppy owns, so a value's reference
+// is released at the end of the statement as usual, which for a `blocking` call is after the pool is done with it.
+//
+// A library written against the scheduler is different: its strings are `SlString *`, lent going in and owned coming out, so text
+// with NUL bytes survives and nothing has to be measured or copied. A program's own C sees a C string, so one with a NUL in it panics
+// rather than letting C act on part of it. The libraries here decide that for themselves.
+@(private = "file")
+gen_extern_call :: proc(e: ^Expr, res: Res_Call) -> string {
+	f := res.f
+	// A handle's drop, called by hand: it closes the handle now, once, leaving nothing for the last release to do.
+	if len(f.params) == 1 && is_handle(f.params[0].type) && canon(f.params[0].type).info.drops == f {
+		note_extern(f)
+		value := borrow(res.slots[0])
+		w("if (%s->handle) {{ %s(%s->handle); %s->handle = NULL; }}", value, c_fn_name(f), value, value)
+		return "0"
+	}
+	values := make([]string, len(res.slots), context.temp_allocator)
+	for slot, i in res.slots {
+		type := canon(f.params[i].type)
+		// A handle is only lent to C, so it's only read here, without a reference of its own.
+		values[i] = is_handle(type) && is_handle(slot.type) ? borrow(slot) : value_as(slot, type)
+	}
+	return extern_call(f, values, e.pos)
+}
+
+// What a call to this C function needs linked and started, and its library, if it's one of ours.
+@(private = "file")
+note_extern :: proc(f: ^Fn_Info) -> ^Library {
+	lib := find_library(f.library)
+	if lib != nil do g.libraries_reached[lib.name] = true
+	if lib != nil && lib.on_tasks do g.needs_tasks = true
+	if f.name == TLS_ENTRY do g.needs_tls = true
+	if f.name == FETCH_TLS_ENTRY do g.needs_fetch_tls = true
+	if f.name == NET_TLS_ENTRY do g.needs_net_tls = true
+	if f.name == HTTP_H2_ENTRY || f.name == HTTP_H2_TRAIL do g.needs_http_h2 = true
+	if f.name == FETCH_H2_ENTRY do g.needs_fetch_h2 = true
+	if f.library == CRYPTO_OPENSSL_LIB.name && strings.has_prefix(c_fn_name(f), CRYPTO_OPENSSL_PREFIX) do g.needs_openssl_crypto = true
+	if f.library == ZSTD_ENC_LIB.name && strings.has_prefix(c_fn_name(f), ZSTD_ENC_PREFIX) do g.needs_zstd_encoder = true
+	return lib
+}
+
+// `Bytes` or `Bytes?`, which C that isn't the runtime's own is given and gives back as an `SlBytes`.
+@(private = "file")
+is_c_bytes :: proc(t: ^Type) -> bool {
+	t := canon(t)
+	if t.kind == .Named && t.info == option_info do t = canon(t.args[0])
+	return t.kind == .Named && t.info == bytes_info
+}
+
+// The call itself, from values already worked out in Sloppy's form, which this converts for C and back. `pos` is where a panic says it was.
+@(private = "file")
+extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
+	lib := note_extern(f)
+	runtime := (lib != nil && (lib.on_tasks || lib.lends_strings)) || f.library == "prelude" // the prelude's C is the runtime's own
+	nul_panic := tprintf("sl_panic(%s, \"a string with a NUL byte in it was lent to `%s`, and C would only see the part before it\");", where_text(pos), f.name)
+	args := make([dynamic]string, context.temp_allocator)
+	arg_types := make([dynamic]string, context.temp_allocator) // what each is in C, for a call on the pool
+	for value, i in values {
+		type := canon(f.params[i].type)
+		switch {
+		case !runtime && is_c_bytes(type):
+			// The bytes and how many, lent for the call: see `SlBytes` in sloppy.h. A `Bytes?` that's `None` has no bytes.
+			lent := local_name("y")
+			if type.info == option_info {
+				w("SlBytes %s = {{NULL, 0}};", lent)
+				w("if (%s.tag == 0) %s = (SlBytes){{(const uint8_t *)%s.as.v_f_Some.p0->bytes, %s.as.v_f_Some.p0->len}};", value, lent, value, value)
+			} else {
+				w("SlBytes %s = {{(const uint8_t *)%s->bytes, %s->len}};", lent, value, value)
+			}
+			append(&args, lent)
+			append(&arg_types, "SlBytes")
+		case type.kind == .Named && type.info == option_info:
+			inner := canon(type.args[0])
+			some := tprintf("%s.as.v_f_Some.p0", value)
+			some_type := ctype(inner).name
+			if inner.kind == .Prim {
+				if f.library == "" {
+					w("if (%s.tag == 0 && sl_has_nul(%s)) %s", value, some, nul_panic)
+					emit_unwind_check()
+				}
+				some, some_type = tprintf("%s->bytes", some), "const char *"
+			}
+			if is_handle(inner) do some, some_type = tprintf("%s->handle", some), "void *"
+			append(&args, tprintf("(%s.tag == 0 ? %s : NULL)", value, some))
+			append(&arg_types, some_type)
+		case is_handle(type) && f.library != "":
+			// A library's own handles are its own, and it's trusted not to use one it's closed, as it is with NUL bytes.
+			append(&args, tprintf("%s->handle", value))
+			append(&arg_types, "void *")
+		case is_handle(type):
+			h := local_name("h")
+			w("void *%s = %s->handle;", h, value)
+			// A connection's C names are the engine's, and a stream's the pool's, but the program wrote `Db` and `close`.
+			sql := is_sql_pkg(type.info.pkg)
+			w("if (!%s) sl_panic(%s, \"this `%s` was used after `%s` closed it\");", h, where_text(pos), sql ? "Db" : type_name(type), sql ? "close" : type.info.drops.name)
+			emit_unwind_check()
+			append(&args, h)
+			append(&arg_types, "void *")
+		case type.kind == .Prim && type.prim == .String && !runtime:
+			if f.library == "" {
+				w("if (sl_has_nul(%s)) %s", value, nul_panic)
+				emit_unwind_check()
+			}
+			append(&args, tprintf("%s->bytes", value))
+			append(&arg_types, "const char *")
+		case:
+			append(&args, value)
+			append(&arg_types, ctype(type).name)
+		}
+	}
+
+	ret := canon(f.ret)
+	ct := ctype(ret)
+	copied_string := ret.kind == .Prim && ret.prim == .String && !runtime || ret.kind == .Named && ret.info == option_info && canon(ret.args[0]).kind == .Prim && !runtime
+	made_bytes := !runtime && is_c_bytes(ret)
+	ret_type := copied_string ? "const char *" : made_bytes ? "SlBytes" : ret.kind == .Named && (ret.info == option_info || ret.info.kind == .Foreign) ? "void *" : ct.name
+	call: string
+	if f.decl.is_blocking && g.tasks {
+		call = blocking_extern_call(f, args[:], arg_types[:], ret.kind == .Void ? "" : ret_type, copied_string)
+	} else {
+		call = tprintf("%s(%s)", c_fn_name(f), strings.join(args[:], ", ", context.temp_allocator))
+	}
+	null_panic := tprintf("sl_panic(%s, \"%s returned NULL, but its `extern` declaration doesn't say it can be empty\");", where_text(pos), f.name)
+	switch {
+	case ret.kind == .Void:
+		w("%s;", call)
+		emit_unwind_check()
+		return "0"
+	case made_bytes:
+		// Room from `sl_bytes_alloc` that becomes the `Bytes` itself. It's adopted here, on the task's own thread, even after a call on the pool.
+		p := local_name("p")
+		fn_name := c_string(f.name)
+		w("SlBytes %s = %s;", p, call)
+		if ret.info == option_info {
+			result := local_name("t")
+			w("%s %s = {{.tag = %s.data ? 0 : 1}};", ct.name, result, p)
+			w("if (%s.data) %s.as.v_f_Some.p0 = sl_bytes_adopt(%s, %s, %s);", p, result, p, where_text(pos), fn_name)
+			pend(result, ct)
+			emit_unwind_check()
+			return result
+		}
+		w("if (!%s.data) %s", p, null_panic)
+		emit_unwind_check()
+		made := new_temp(ct, tprintf("sl_bytes_adopt(%s, %s, %s)", p, where_text(pos), fn_name))
+		emit_unwind_check()
+		return made
+	case ret.kind == .Prim && ret.prim == .String && !runtime:
+		p := local_name("p")
+		w("const char *%s = %s;", p, call)
+		w("if (!%s) %s", p, null_panic)
+		emit_unwind_check()
+		copy := new_temp(ct, tprintf("sl_string_copy_valid(%s, (int64_t)strlen(%s))", p, p))
+		if f.decl.is_blocking && g.tasks do w("free((void *)%s);", p)
+		return copy
+	case ret.kind == .Named && ret.info == option_info:
+		inner := canon(ret.args[0])
+		p := local_name("p")
+		result := local_name("t")
+		copied := inner.kind == .Prim && !runtime
+		w("%s %s = %s;", copied ? "const char *" : "void *", p, call)
+		w("%s %s = {{.tag = %s ? 0 : 1}};", ct.name, result, p)
+		if copied {
+			w("if (%s) %s.as.v_f_Some.p0 = sl_string_copy_valid(%s, (int64_t)strlen(%s));", p, result, p, p)
+			if f.decl.is_blocking && g.tasks do w("free((void *)%s);", p)
+		} else if is_handle(inner) {
+			inner_ct := ctype(inner)
+			w("if (%s) {{ %s.as.v_f_Some.p0 = sl_alloc(sizeof(SlHandle), %s); %s.as.v_f_Some.p0->handle = %s; }}", p, result, drop_of(inner_ct), result, p)
+		} else {
+			w("%s.as.v_f_Some.p0 = %s;", result, p)
+		}
+		pend(result, ct)
+		emit_unwind_check()
+		return result
+	case ret.kind == .Named && ret.info.kind == .Foreign:
+		p := local_name("p")
+		w("void *%s = %s;", p, call)
+		w("if (!%s) %s", p, null_panic)
+		if !is_handle(ret) {
+			emit_unwind_check()
+			return p
+		}
+		// Held before the check, so a call that returns as its task is cancelled, such as an `accept` that was waiting, has what it made dropped.
+		handle := new_handle(ct, p)
+		emit_unwind_check()
+		return handle
+	}
+	name := new_temp(ct, call)
+	emit_unwind_check()
+	return name
+}
+
+// A `blocking` C function, in a program with tasks: what it's given and what it gives back go in a struct on this task's stack, and a function of
+// its own makes the call from there, on the pool or right here if nothing else is waiting for the thread. A C string that comes back is copied
+// on the pool, as it could be one of that thread's own. Returns the call's result, or nothing for a `void` one.
+@(private = "file")
+blocking_extern_call :: proc(f: ^Fn_Info, args: []string, arg_types: []string, ret_type: string, copied_string: bool) -> string {
+	name := c_fn_name(f)
+	if _, ok := g.thunks[tprintf("blocking %s", name)]; !ok {
+		id := stable_id(tprintf("blocking %s", name))
+		fields := strings.builder_make(context.temp_allocator)
+		call := strings.builder_make(context.temp_allocator)
+		sbprintf(&call, "%s(", name)
+		for t, i in arg_types {
+			sbprintf(&fields, " %s a%d;", t, i)
+			sbprintf(&call, "%sb->a%d", i > 0 ? ", " : "", i)
+		}
+		strings.write_string(&call, ")")
+		if ret_type != "" do sbprintf(&fields, " %s r;", ret_type)
+		if len(fields.buf) == 0 do strings.write_string(&fields, " char none;")
+		sbprintf(&g.types, "typedef struct {{%s }} SlBlockingCall%d;\n", strings.to_string(fields), id)
+		sbprintf(&g.protos, "static void blocking_%d(void *arg);\n", id)
+		body: string
+		switch {
+		case ret_type == "": body = tprintf("%s;", strings.to_string(call))
+		case copied_string: body = tprintf("const char *r = %s;\n  b->r = r ? strdup(r) : NULL;\n  if (r && !b->r) abort();", strings.to_string(call))
+		case: body = tprintf("b->r = %s;", strings.to_string(call))
+		}
+		sbprintf(&g.funcs, "static void blocking_%d(void *arg) {{\n  SlBlockingCall%d *b = arg;\n  (void)b;\n  %s\n}}\n\n", id, id, body)
+		g.thunks[tprintf("blocking %s", name)] = aprintf("%d", id)
+	}
+	id := g.thunks[tprintf("blocking %s", name)]
+	b := local_name("b")
+	init := strings.builder_make(context.temp_allocator)
+	for a, i in args do sbprintf(&init, "%s.a%d = %s", i > 0 ? ", " : "", i, a)
+	w("SlBlockingCall%s %s = {{%s}};", id, b, strings.to_string(init))
+	w("sl_blocking_extern(blocking_%s, &%s);", id, b)
+	return ret_type == "" ? "(void)0" : tprintf("%s.r", b)
+}
+
+@(private = "file")
+finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver, reuse: string, reuse_when := "") -> string {
+	f, res, to := f, res, to
+	// What's lent in place was decided by the callee as it was checked, and the walk before this one went by that too.
+	lending := res
+	// A method of a `T`'s bound, in an instance where `T` is a type of its own: that type's method, called directly. Or another interface's,
+	// through its own table.
+	if f.owner != nil && f.owner.kind == .Interface && res.receiver != nil {
+		if own, own_to := bound_method(f, res.receiver); own != nil {
+			res.f, res.from, res.to = own, own_params(own), own_to
+			f, to = own, own_to
+			// One that takes more than the interface says gets the rest from their defaults, below.
+			if len(own.params) > len(res.slots) {
+				slots := make([]^Expr, len(own.params), context.temp_allocator)
+				copy(slots, res.slots)
+				res.slots = slots
+			}
+		}
+	}
+	if f.owner != nil && f.owner.kind == .Interface {
+		// Through the vtable, after evaluating the arguments.
+		index := 0
+		for name, i in sorted_methods(f.owner) {
+			if name == f.name do index = i
+		}
+		params := make([]^Type, len(f.params))
+		for p, i in f.params do params[i] = canon_in(p.type, res.from, to)
+		ret := canon_in(f.ret, res.from, to)
+		receiver := receiver
+		args: []string
+		after := make([dynamic]string, context.temp_allocator)
+		if is_bound_call(lending) {
+			// A `T` that's the interface itself, where what's lent is still lent, and the table's method keeps a reference of its own.
+			lends := e.v.(Call)
+			args = make([]string, len(res.slots))
+			for slot, i in res.slots {
+				if !lends_in_place(lends, lending, i + 1) do args[i] = value_as(slot, params[i])
+			}
+			for slot, i in res.slots {
+				if lends_in_place(lends, lending, i + 1) do args[i] = lend_owned(slot, params[i], true, &after)
+			}
+			if lends_in_place(lends, lending, 0) do receiver = lend_owned(res.receiver, canon(mono(res.receiver.type)), true, &after)
+		} else {
+			args = gen_args(res.slots, params, f.decl)
+		}
+		fn_cast := strings.builder_make(context.temp_allocator)
+		sbprintf(&fn_cast, "(%s (*)(SlObj *", ctype(ret).name)
+		for p in params do sbprintf(&fn_cast, ", %s", ctype(p).name)
+		strings.write_string(&fn_cast, "))")
+		call := strings.builder_make(context.temp_allocator)
+		sbprintf(&call, "((%s%s.vt[%d]))(%s.self", strings.to_string(fn_cast), receiver, index, receiver)
+		take(receiver)
+		for a in args {
+			take(a)
+			sbprintf(&call, ", %s", a)
+		}
+		strings.write_string(&call, ")")
+		name := new_temp(ctype(ret), strings.to_string(call))
+		for a in after do w("%s", a)
+		emit_unwind_check()
+		return name
+	}
+
+	g.at = e // what asked for it, if it's new
+	inst := instance(f, res.from, to)
+	offset := f.has_self ? 1 : 0
+	params := inst.params[offset:]
+	lends := e.v.(Call)
+	// What's lent in place is read at the call, after everything else here. `analyze_expr` has to walk them in this order too.
+	args := make([]string, len(res.slots))
+	for slot, i in res.slots {
+		if lends_in_place(lends, lending, i + offset) do continue
+		switch {
+		case slot != nil:
+			args[i] = value_as(slot, params[i])
+		case f.decl.args[i].default != nil:
+			// It was checked with the callee's type parameters, which is what `E? = None` is written in terms of.
+			from_before, to_before := g.fc.from, g.fc.to
+			g.fc.from, g.fc.to = res.from, to
+			args[i] = value_as(f.decl.args[i].default, params[i])
+			g.fc.from, g.fc.to = from_before, to_before
+		case:
+			args[i] = "0"
+		}
+	}
+	after := make([dynamic]string, context.temp_allocator)
+	for slot, i in res.slots {
+		if lends_in_place(lends, lending, i + offset) do args[i] = lend_owned(slot, params[i], !param_borrowed(f, i + offset), &after)
+	}
+	receiver := receiver
+	if f.has_self && lends_in_place(lends, lending, 0) do receiver = lend_owned(res.receiver, inst.params[0], !param_borrowed(f, 0), &after)
+	in_place := g.tasks && reuse == "" && f.has_self && param_borrowed(f, 0) ? checked_in_place(f, receiver, args, e.pos) : ""
+	if in_place == "" && builtin_panics(f) do w("sl_where = %s;", where_text(e.pos))
+	// After the arguments, which can read the field or assign to it, and then this isn't what it holds now.
+	if reuse != "" do w("if (%s%s == %s) {{ %s = NULL; sl_release(%s); }}", reuse_when != "" ? tprintf("%s && ", reuse_when) : "", reuse, receiver, reuse, receiver)
+	call := strings.builder_make(context.temp_allocator)
+	sbprintf(&call, "%s(", inst.lent_name != "" ? inst.lent_name : inst.name)
+	first := true
+	if f.has_self {
+		if !param_borrowed(f, 0) do take(receiver)
+		strings.write_string(&call, receiver)
+		first = false
+	}
+	for a, i in args {
+		if !first do strings.write_string(&call, ", ")
+		first = false
+		if !param_borrowed(f, i + offset) do take(a)
+		strings.write_string(&call, a)
+	}
+	strings.write_string(&call, ")")
+	name := new_temp(ctype(inst.ret), in_place != "" ? in_place : strings.to_string(call))
+	// Whatever was made to lend it is released now, as it would be in the function had that owned it, not at the end of the statement.
+	if f.has_self && param_borrowed(f, 0) do release_pending(receiver)
+	for a, i in args {
+		if param_borrowed(f, i + offset) do release_pending(a)
+	}
+	for a in after do w("%s", a)
+	if in_place == "" && !never_unwinds(f) do emit_unwind_check()
+	return name
+}
+
+// `s.byteAt(i)`, `b.at(i)` and `b.set(i, byte)` of `Bytes` or `MutBytes`, written where they're called in a program with tasks, as `xs[i]` is, so a
+// check that passes is followed by nothing. The C function would return after its panic, and the call be followed by a look at `sl_unwinding`.
+// Returns what the call would, or "" for any other function.
+@(private = "file")
+checked_in_place :: proc(f: ^Fn_Info, receiver: string, args: []string, pos: Pos) -> string {
+	if f.decl.body != nil || f.owner == nil || f.library != "prelude" || len(args) == 0 do return ""
+	out_of_range := tprintf("(uint64_t)%s >= (uint64_t)%s->len", args[0], receiver)
+	switch tprintf("%s.%s", f.owner.name, f.name) {
+	case "string.byteAt":
+		emit_failed_check(out_of_range, tprintf("sl_where = %s; sl_string_byte_at(%s, %s);", where_text(pos), receiver, args[0]))
+	case "Bytes.at", "MutBytes.at":
+		emit_failed_check(out_of_range, tprintf("sl_bytes_index_unfit(%s, %s, %s->len);", where_text(pos), args[0], receiver))
+	case "MutBytes.set":
+		emit_failed_check(out_of_range, tprintf("sl_bytes_index_unfit(%s, %s, %s->len);", where_text(pos), args[0], receiver))
+		emit_failed_check(tprintf("(uint64_t)%s > 255", args[1]), tprintf("sl_byte_unfit(%s, %s);", where_text(pos), args[1]))
+		w("((char *)%s->bytes)[%s] = (char)%s;", receiver, args[0], args[1])
+		return "0"
+	case:
+		return ""
+	}
+	return tprintf("(int64_t)(unsigned char)%s->bytes[%s]", receiver, args[0])
+}
+
+// A prelude function that can't panic, wait or call anything that could, so its task can't have started to stop in it, and a call of it needs no
+// look afterwards: `MutList.push`, and one that only compares and reads lengths, as `isEmpty` does.
+@(private = "file")
+never_unwinds :: proc(f: ^Fn_Info) -> bool {
+	if f.owner == nil || f.library != "prelude" && !is_decimal_pkg(f.pkg) do return false
+	if f.decl.body == nil {
+		switch f.owner.name {
+		case "MutList":
+			return f.name == "push" || f.name == "empty" || f.name == "freeze"
+		case "Decimal":
+			return f.name == "normalized" || f.name == "abs" || f.name == "__parse"
+		}
+		return false
+	}
+	if len(f.decl.body.stmts) != 1 do return false
+	r, is_return := f.decl.body.stmts[0].v.(Return_Stmt)
+	return is_return && r.value != nil && !r.is_skip && !r.is_provide && cant_fail(r.value)
+}
+
+// Whether an expression can be worked out without anything that panics or calls: reading what it's given, and comparing numbers.
+@(private = "file")
+cant_fail :: proc(e: ^Expr) -> bool {
+	#partial switch v in e.v {
+	case Int_Lit, Float_Lit, Bool_Lit, Char_Lit:
+		return true
+	case Ident:
+		_, is_local := e.res.(Res_Local)
+		return is_local
+	case Unary:
+		return v.op == .Not && cant_fail(v.value)
+	case Binary:
+		#partial switch v.op {
+		case .Eq, .Ne, .Lt, .Gt, .Le, .Ge:
+			t := canon(v.left.type)
+			return t.kind == .Prim && t.prim != .String && cant_fail(v.left) && cant_fail(v.right)
+		case .And, .Or:
+			return cant_fail(v.left) && cant_fail(v.right)
+		}
+	case Field_Expr:
+		// What a list, a map, a set, a string or `Bytes` holds its length in. A `Range` works its own out, and can panic.
+		if v.optional || v.name != "length" || !cant_fail(v.base) do return false
+		t := canon(v.base.type)
+		if t.kind == .Prim do return t.prim == .String
+		if t.kind != .Named || !t.info.is_prelude do return false
+		switch t.info.name {
+		case "List", "MutList", "Map", "MutMap", "Set", "MutSet", "Bytes", "MutBytes":
+			return true
+		}
+	case If_Expr:
+		if v.let_name != "" || len(v.clauses) > 0 || v.cond == nil || v.otherwise == nil || !cant_fail(v.cond) || !cant_fail_block(v.then) do return false
+		if b, is_block := v.otherwise.v.(Block_Expr); is_block do return cant_fail_block(b.block)
+		return cant_fail(v.otherwise)
+	}
+	return false
+}
+
+// A block that's only an expression that can't fail.
+@(private = "file")
+cant_fail_block :: proc(b: ^Block) -> bool {
+	if b == nil || len(b.stmts) != 1 do return false
+	s, is_expr := b.stmts[0].v.(Expr_Stmt)
+	return is_expr && cant_fail(s.expr)
+}
+
+// The method an interface's `f` is on what the receiver turned out to be, and what that's of, when it isn't the interface itself: a call on a
+// `T: Shown` in an instance where `T` is `Point`. Where `T` is another interface, it's that interface's method, as its table is laid out by
+// its own methods: `T: Sized` where `T` is `Measured`.
+@(private = "file")
+bound_method :: proc(f: ^Fn_Info, receiver: ^Expr) -> (^Fn_Info, []^Type) {
+	t := canon(mono(receiver.type))
+	if t.kind == .Named && t.info == option_info && f.owner != option_info do t = canon(t.args[0]) // `x?.label()`
+	if t.kind == .Variant do t = parent_of(t)
+	if (t.kind != .Named && t.kind != .Prim) || t.info == f.owner do return nil, nil
+	if f.name not_in t.info.methods && is_wire_method(f.name) do make_wire_methods(t.info)
+	own, ok := t.info.methods[f.name]
+	if !ok || !own.has_self || !refines_only(own, t.args) do return nil, nil
+	return own, t.args
+}
+
+// Whether each of a method's type parameters is its type's, named again to ask more of it, as `fn Bag.size<T: Ord>(self)` does, and `args`, the
+// type's, have what it asks. Then the type's arguments are all an instance needs. A parameter of the method's own isn't known from the type.
+@(private = "file")
+refines_only :: proc(f: ^Fn_Info, args: []^Type) -> bool {
+	for p in f.tparams {
+		at, refines := slice.linear_search(f.owner_params, p)
+		if !refines do return false
+		if at >= len(args) do continue
+		for b in p.constraints {
+			if satisfies(args[at], subst(b, f.owner_params, args)) != "" do return false
+		}
+	}
+	return true
+}
+
+// The ones written in C that can panic, so the message can name the line that called them.
+@(private = "file")
+builtin_panics :: proc(f: ^Fn_Info) -> bool {
+	if f.owner == nil do return names_callers_place(f)
+	name := tprintf("%s.%s", f.owner.name, f.name)
+	// It's written in Sloppy, but all it can panic about is what it was called with.
+	if name == "string.chars" || name == "string.graphemes" || name == "List.parallelMap" || name == "Scope.parallel" || name == "Task.wait" || name == "int.toString" do return true
+	// And where a task was started is what the watchdog says, if it holds its thread. `onEnd` on a scope that's ended names its line.
+	if name == "Scope.spawn" || name == "Scope.onEnd" do return true
+	// These too, but only when the program calls them: inside the prelude, as when `update` calls `modify`, the call isn't the line to name.
+	if f.owner.is_prelude && f.owner.name == "Atom" && (f.name == "update" || f.name == "modify" || f.name == "set") do return g.file != c.prelude.file
+	// A send that puts what can't go to another core into a channel that has gone to one.
+	if f.owner.is_prelude && f.owner.name == "Channel" && (f.name == "send" || f.name == "sendIfOpen" || f.name == "trySend") do return g.file != c.prelude.file
+	if f.owner.is_prelude && f.owner.name == "SharedMap" && (f.name == "update" || f.name == "put" || f.name == "remove") do return g.file != c.prelude.file
+	// A pattern `time` can't write is reported where `format` was called, with `__where`.
+	if f.library == "time" && f.name == "format" do return true
+	if names_callers_place(f) do return true
+	if f.decl.body != nil do return false
+	switch name {
+	case "Channel.bounded", "string.slice", "string.byteAt", "string.charAt", "string.toInt", "Bytes.new", "Bytes.at", "Bytes.slice", "float.fixed", "float.fromBits32", "float.roundToInt", "MutList.set", "MutList.insert", "MutList.remove", "Option.expect", "Result.expect", "Bytes.toMut", "MutBytes.empty", "MutBytes.push", "MutBytes.pushAll", "MutBytes.at", "MutBytes.set", "MutBytes.slice":
+		return true
+	case "Decimal.fromFloat", "Decimal.round", "Decimal.divide", "Decimal.movePoint":
+		return true
+	}
+	return false
+}
+
+// Prelude functions written in Sloppy that can only panic about what they were given, so their panics, of any kind, name the line that called
+// them: where it's `<prelude>:N`, a user can't find the call. Each call says where it is in `sl_where`, as for one written in C, and the function
+// keeps that in `sl_at` and says it for its own checks and for what it calls.
+@(private = "file")
+names_callers_place :: proc(f: ^Fn_Info) -> bool {
+	if f.library != "prelude" || f.decl.body == nil do return false
+	// What `any` panics about, as a rule it couldn't keep, is said at the test's line that asked for the value.
+	if f.owner == nil do return f.name == "any" || strings.has_prefix(f.name, "__any")
+	if f.owner.name == "Choices" do return true
+	switch tprintf("%s.%s", f.owner.name, f.name) {
+	case "List.__item", "MutList.__item", "Duration.millis", "Duration.seconds", "Duration.minutes", "Duration.hours":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+gen_variant_call :: proc(e: ^Expr, res: Res_Variant_Call) -> string {
+	t := new(Type)
+	t.kind, t.info = .Named, res.info
+	t.args = concrete_all(res.args)
+	ct := ctype(t)
+	variant := res.info.variants[res.index]
+	params := make([]^Type, len(variant.payload))
+	for p, i in variant.payload do params[i] = canon_in(p, res.info.params, t.args)
+	values := make([dynamic]string, context.temp_allocator)
+	for slot, i in res.slots do append(&values, value_as(slot, params[i]))
+
+	if is_by_value_union(res.info) {
+		name := local_name("t")
+		w("%s %s = {{.tag = %d}};", ct.name, name, res.index)
+		for value, i in values {
+			take(value)
+			w("%s.as.%s.p%d = %s;", name, c_variant(variant.name), i, value)
+		}
+		pend(name, ct)
+		return name
+	}
+	struct_name := strings.trim_suffix(ct.name, " *")
+	name := new_temp(ct, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", struct_name, drop_of(ct))))
+	w("%s->tag = %d;", name, res.index)
+	for value, i in values {
+		take(value)
+		w("%s->as.%s.p%d = %s;", name, c_variant(variant.name), i, value)
+	}
+	return name
+}
+
+@(private = "file")
+gen_conversion :: proc(e: ^Expr, v: Call, res: Res_Conversion) -> string {
+	value_expr := v.args[0].value
+	if res.info.kind == .Prim {
+		target := res.info.self_type
+		from := canon(mono(value_expr.type))
+		from_ct, to_ct := ctype(from), ctype(target)
+		if from_ct == to_ct do return gen_expr(value_expr)
+		if from.kind == .Prim && from.prim == .Decimal {
+			// Only read.
+			value := borrow(value_expr)
+			if is_float_prim(target.prim) do return aprintf("((%s)sl_dec_to_double(%s))", to_ct.name, value)
+			name := new_temp(ctype(t_int), tprintf("SL_DEC_TO_INT(%s, %s)", value, where_text(e.pos)))
+			emit_unwind_check()
+			if target.prim == .Int || target.prim == .I64 do return name
+			narrowed := new_temp(to_ct, tprintf("SL_CONVERT(%s, %s, %s)", to_ct.name, name, where_text(e.pos)))
+			emit_unwind_check()
+			return narrowed
+		}
+		value := gen_expr(value_expr)
+		take(value)
+		if target.prim == .Decimal do return decimal_of(value, from)
+		// A `float` too big for an `f32` doesn't fit, as a whole number too big for an `i8` doesn't. One too small to tell from zero is rounded.
+		if target.prim == .F32 && from_ct.type.kind == .Prim && from_ct.type.prim == .Float {
+			name := local_name("t")
+			w("%s %s;", to_ct.name, name)
+			emit_failed_check(tprintf("SL_FLOAT_TO_F32_FAILS(%s, &%s, %s)", value, name, where_text(e.pos)), "")
+			return name
+		}
+		// To a float is otherwise a plain cast. From a float truncates, and that and narrowing an integer both trap if the result doesn't fit.
+		if target.prim == .Float || target.prim == .F32 || from_ct.type.kind != .Prim {
+			return aprintf("((%s)%s)", to_ct.name, value)
+		}
+		if is_float_prim(from_ct.type.prim) {
+			lo, hi := float_to_int_range(target.prim)
+			// The `_FAILS` form with or without tasks, as `sl_float_unfit` returns as far as clang knows.
+			name := local_name("t")
+			w("%s %s;", to_ct.name, name)
+			emit_failed_check(tprintf("SL_FLOAT_TO_INT_FAILS(%s, %s, %s, %s, %s, &%s, %s)", to_ct.name, value, lo, hi, c_string(res.info.name), name, where_text(e.pos)), "")
+			return name
+		}
+		return checked_temp(to_ct, "SL_CONVERT", value, where_text(e.pos))
+	}
+	// New and opaque types are their base in memory. What's given becomes the base first, as a `Cat` does to be held by `type Pet(Shown)`.
+	value := gen_expr(value_expr)
+	held := canon(mono(value_expr.type))
+	if made := canon(mono(v.asks ? canon(mono(e.type)).args[0] : e.type)); made.kind == .Named && made.info.kind == .Distinct && made.info.base != nil {
+		base := canon(subst(made.info.base, made.info.params, made.args))
+		if base.kind == .Named && base.info.kind == .Interface && type_key(base) != type_key(held) {
+			value = convert(value, held, base)
+			held = base
+		}
+	}
+	if v.asks do return gen_ruled(e, res.info, value, canon(mono(e.type)).args[0], ctype(held))
+	if !v.unchecked && !g.in_decoder do gen_rule_check(e, res.info, value, ctype(held))
+	return value
+}
+
+// Checks a value's rule once it's made. The rule gets its own reference to the value, as any function does.
+@(private = "file")
+gen_rule_check :: proc(e: ^Expr, info: ^Named_Info, value: string, ct: ^C_Type, of: ^Type = nil) {
+	if e.rule_proved do return
+	ok := asks_rule(e, info, value, ct, of)
+	if ok == "" do return
+	why := tprintf("this isn't a valid `%s`, which has to satisfy `%s`", info.name, info.type_decl.rule_text)
+	if e == g.expected {
+		d := info.type_decl
+		why = tprintf("%s: %s", g.expected_why, d.rule_message != "" ? d.rule_message : why)
+	}
+	w("if (!%s) sl_panic(%s, %s);", ok, where_text(e.pos), c_string(why))
+	emit_unwind_check()
+}
+
+// Whether a value holds to its type's rule, as a C `bool`, or nothing if the type has no rule. The rule gets its own reference to the value,
+// as any function does.
+@(private = "file")
+asks_rule :: proc(e: ^Expr, info: ^Named_Info, value: string, ct: ^C_Type, of: ^Type = nil, lend := false) -> string {
+	rule := rule_of(info)
+	if rule == nil do return ""
+	// A generic type's rule is asked of the type this value is, which is what the expression that made it is.
+	args: []^Type
+	if len(rule.tparams) > 0 {
+		made := canon(mono(of != nil ? of : e.type))
+		if made.kind != .Named || made.info != info || len(made.args) != len(rule.tparams) do return ""
+		args = made.args
+	}
+	inst := instance(rule, rule.tparams, args)
+	// Lent, where the rule only reads it, as a call written out would be. A literal's own check still gives it a reference, as it always has.
+	if lend && inst.lent_name != "" && param_borrowed(rule, 0) {
+		ok := new_temp(ctype(t_bool), tprintf("%s(%s)", inst.lent_name, value))
+		emit_unwind_check()
+		return ok
+	}
+	if retain := retain_of(ct, value); retain != "" do w("%s", retain)
+	ok := new_temp(ctype(t_bool), tprintf("%s(%s)", inst.name, value))
+	emit_unwind_check()
+	return ok
+}
+
+// What a float has to be, once truncated, to fit: `lo <= x < hi`. A double can hold these limits exactly, unlike the largest `int`.
+@(private = "file")
+float_to_int_range :: proc(p: Prim) -> (lo, hi: string) {
+	#partial switch p {
+	case .I8: return "-128.0", "128.0"
+	case .I16: return "-32768.0", "32768.0"
+	case .I32: return "-2147483648.0", "2147483648.0"
+	case .U8: return "0.0", "256.0"
+	case .U16: return "0.0", "65536.0"
+	case .U32: return "0.0", "4294967296.0"
+	case .U64: return "0.0", "18446744073709551616.0"
+	}
+	return "-9223372036854775808.0", "9223372036854775808.0"
+}
+
+@(private = "file")
+gen_value_call :: proc(e: ^Expr, v: Call, res: Res_Value_Call) -> string {
+	// `a?.run()`, where `run` is a field that holds a function: as with a method, the call only happens if there's a value.
+	if field, is_field := v.callee.v.(Field_Expr); is_field && field.base.type != nil {
+		base_type := canon(mono(field.base.type))
+		if base_type.kind == .Named && base_type.info == option_info && (field.optional || chain_is_optional(field.base)) {
+			base := borrow(field.base)
+			ct := ctype(mono(e.type))
+			nothing := canon(mono(e.type)).kind == .Void
+			result := local_name("t")
+			if nothing do w("%s %s = 0;", ct.name, result)
+			else do w("%s %s = {{.tag = 1}};", ct.name, result)
+			w("if (%s.tag == 0) {{", base)
+			push_frame()
+			t := canon(mono(v.callee.type))
+			// With a reference of its own, since its arguments can replace what holds it, and so can the closure while it runs.
+			closure := new_owned_copy(ctype(t), field_place(tprintf("%s.as.v_f_Some.p0", base), canon(base_type.args[0]), field.name))
+			value := call_closure(closure, t, res)
+			if nothing {
+				// `a?.run()` with nothing to return.
+			} else if ctype(t.ret) == ct {
+				take(value)
+				w("%s = %s;", result, value)
+			} else {
+				take(value)
+				w("%s.tag = 0;", result)
+				w("%s.as.v_f_Some.p0 = %s;", result, value)
+			}
+			pop_frame()
+			w("}}")
+			pend(result, ct)
+			return result
+		}
+	}
+	// A closure in a `var` field can replace itself while it runs, and mustn't be freed until it finishes, so it needs a reference.
+	replaceable := borrows_in_place(v.callee) && !(is_place(v.callee) && stays_put(v.callee))
+	callee := replaceable ? gen_expr(v.callee) : borrow(v.callee)
+	return call_closure(callee, canon(mono(v.callee.type)), res)
+}
+
+// Which of a function value's parameters its C function takes as a pointer to the caller's copy. x86-64 has six registers for `self` and the
+// first arguments, and a `Decimal` that doesn't fit what's left goes on the stack, which the caller writes twice to retain it and the callee
+// reads back: through a function value, `fn(Decimal, Decimal, Decimal)` took 5.5 ns a call that way, and 4.6 with the last by pointer. Both ends
+// work it out from the parameters' types alone, so they agree. It's the same on every target, though others have more registers, as the C a
+// program becomes doesn't depend on where it's compiled or for what, and a pointer costs them next to nothing. Every program without such a
+// function value has the C it had.
+@(private = "file")
+closure_takes_pointer :: proc(params: []^Type) -> []bool {
+	out := make([]bool, len(params), context.temp_allocator)
+	used := 1
+	for p, i in params {
+		switch ctype(p).name {
+		case "SlDecimal":
+			if used + 2 <= 6 {
+				used += 2
+			} else {
+				out[i] = true
+				used += 1
+			}
+		case "double", "float":
+		case:
+			used += 1
+		}
+	}
+	return out
+}
+
+@(private = "file")
+call_closure :: proc(callee: string, t: ^Type, res: Res_Value_Call) -> string {
+	args := gen_args(res.slots, t.params, nil)
+	by_pointer := closure_takes_pointer(t.params)
+	fn_cast := strings.builder_make(context.temp_allocator)
+	sbprintf(&fn_cast, "(%s (*)(SlClosure *", ctype(t.ret).name)
+	for p, i in t.params do sbprintf(&fn_cast, by_pointer[i] ? ", const %s *" : ", %s", ctype(p).name)
+	strings.write_string(&fn_cast, "))")
+	call := strings.builder_make(context.temp_allocator)
+	sbprintf(&call, "((%s%s->fn))(%s", strings.to_string(fn_cast), callee, callee)
+	for a, i in args {
+		take(a)
+		if by_pointer[i] do sbprintf(&call, ", (const %s[1]){{%s}}", ctype(t.params[i]).name, a)
+		else do sbprintf(&call, ", %s", a)
+	}
+	strings.write_string(&call, ")")
+	name := new_temp(ctype(t.ret), strings.to_string(call))
+	emit_unwind_check()
+	return name
+}
+
+@(private = "file")
+gen_record :: proc(e: ^Expr, v: Record_Lit) -> string {
+	res := e.res.(Res_Record)
+	t := new(Type)
+	t.kind, t.info = .Named, res.info
+	t.args = concrete_all(res.args)
+	ct := ctype(t)
+
+	if res.variant >= 0 && is_enum(res.info) do return unit_object(ct, res.variant)
+	declared: []Field = res.info.fields
+	if res.variant >= 0 do declared = res.info.variants[res.variant].fields
+	// A `StringTemplate`, for the length of the call: immortal, and the closure in it stays pending, to be released after the call.
+	if v.on_stack {
+		closure := gen_expr(v.fields[0].value)
+		id := next_id()
+		w("%s record_%d;", strings.trim_suffix(ct.name, " *"), id)
+		w("record_%d.h.rc = 1; record_%d.h.flags = SL_IMMORTAL; record_%d.h.size_class = 0; record_%d.h.drop = NULL;", id, id, id, id)
+		w("record_%d.%s = %s;", id, c_field(v.fields[0].name), closure)
+		name := local_name("t")
+		w("%s %s = &record_%d;", ct.name, name, id)
+		return name
+	}
+	values := make([dynamic]string, context.temp_allocator)
+	for field in v.fields {
+		field_type := t_void
+		for f in declared {
+			if f.name == field.name do field_type = canon_in(f.type, res.info.params, t.args)
+		}
+		if field.from_default {
+			// It was checked with the type's own parameters, which is what `items: List<T> = []` is written in terms of.
+			from_before, to_before := g.fc.from, g.fc.to
+			g.fc.from, g.fc.to = res.info.params, t.args
+			append(&values, value_as(field.value, field_type))
+			g.fc.from, g.fc.to = from_before, to_before
+			continue
+		}
+		append(&values, value_as(field.value, field_type))
+	}
+
+	struct_name := strings.trim_suffix(ct.name, " *")
+	if is_by_value_union(res.info) {
+		unsupported(e.pos, e.end, "named fields in this union")
+		return "0"
+	}
+	name := new_temp(ct, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", struct_name, drop_of(ct))))
+	if res.variant >= 0 do w("%s->tag = %d;", name, res.variant)
+	for field, i in v.fields {
+		take(values[i])
+		if res.variant >= 0 {
+			w("%s->as.%s.%s = %s;", name, c_variant(res.info.variants[res.variant].name), c_field(field.name), values[i])
+		} else {
+			w("%s->%s = %s;", name, c_field(field.name), values[i])
+		}
+	}
+	// Made through a type parameter, the type may have no rule, and then it's always `Ok`. A variant has none.
+	if v.asks do return gen_ruled(e, res.variant < 0 ? res.info : nil, name, t, ct)
+	// A decoder checks the rule itself, so breaking it is a problem to report, not a panic.
+	if res.variant < 0 && !g.in_decoder do gen_rule_check(e, res.info, name, ct)
+	return name
+}
+
+// A value just made whose rule wasn't asked in a build: an `Ok` if it holds to it, and otherwise an `Err` saying which rule it breaks.
+// Without a rule, it's always `Ok`.
+@(private = "file")
+gen_ruled :: proc(e: ^Expr, info: ^Named_Info, made: string, t: ^Type, ct: ^C_Type) -> string {
+	result_ct := ctype(canon(mono(e.type)))
+	ok := info != nil ? asks_rule(e, info, made, ct, t, lend = true) : ""
+	result := local_name("t")
+	take(made)
+	w("%s %s = {{.tag = 0}};", result_ct.name, result)
+	if ok == "" {
+		w("%s.as.v_f_Ok.p0 = %s;", result, made)
+	} else {
+		d := info.type_decl
+		why := d.rule_message != "" ? d.rule_message : tprintf("this isn't a valid `%s`, which has to satisfy `%s`", info.name, d.rule_text)
+		w("if (%s) {{ %s.as.v_f_Ok.p0 = %s; }} else {{ %s %s.tag = 1; %s.as.v_f_Err.p0 = %s; }}", ok, result, made, release_of(ct, made), result, result, string_literal(why))
+	}
+	pend(result, result_ct)
+	return result
+}
+
+// `value with { field: x }`: in place if nothing else holds the value, and otherwise a copy.
+@(private = "file")
+gen_with :: proc(e: ^Expr, v: With_Expr) -> string {
+	t := canon(mono(v.base.type))
+	ct := ctype(t)
+	into := g.with_into
+	g.with_into = ""
+	to := canon(mono(e.type))
+	if v.asks do to = to.args[0]
+	// A value of a union whose variants hold nothing has no fields to change, and a copy would be an object that's never let go: it's itself.
+	if held := t.kind == .Variant ? parent_of(t) : t; held.kind == .Named && is_enum(held.info) {
+		base := gen_expr(v.base)
+		// Given other type arguments, it's that type's object for the same variant, which `with` only takes once it's known.
+		if ctype(to) != ctype(held) && t.kind == .Variant do base = unit_object(ctype(to), t.variant)
+		if v.asks do return gen_ruled(e, to.info, base, to, ctype(to))
+		return base
+	}
+	if to.kind == .Named && t.kind == .Named && ctype(to) != ct {
+		made := gen_with_other_args(v, t, to)
+		if v.asks do return gen_ruled(e, to.info, made, to, ctype(to))
+		return made
+	}
+	if !v.asks && into != "" && changes_one_of_its_fields(v) do return gen_with_in_place(e, v, into, t, ct)
+	base := gen_expr(v.base)
+	take(base)
+	name := local_name("t")
+	w("%s %s = %s;", ct.name, name, base)
+	pend(name, ct)
+
+	values := make([dynamic]string, context.temp_allocator)
+	for field in v.fields {
+		f, _ := find_field(t, field.name)
+		append(&values, value_as(field.value, f.type))
+	}
+
+	clone := clone_fn(ct, t)
+	w("if (!sl_is_unique(%s)) {{ %s c = %s(%s); sl_release(%s); %s = c; }}", name, ct.name, clone, name, name, name)
+	for field, i in v.fields {
+		f, _ := find_field(t, field.name)
+		field_ct := ctype(f.type)
+		place := field_place(name, t, field.name)
+		if rel := release_of(field_ct, place); rel != "" do w("%s", rel)
+		take(values[i])
+		w("%s = %s;", place, values[i])
+	}
+	if v.asks do return gen_ruled(e, t.info, name, t, ct)
+	if t.kind == .Named && !g.in_decoder do gen_rule_check(e, t.info, name, ct)
+	return name
+}
+
+// `r = r with { names: r.names.put(k, v) }`, which would copy the map every time, because the record still holds it while it's being added to. If nothing else has the
+// record, nothing can see it either, so the map's taken out of it for the call, and the record itself is reused.
+@(private = "file")
+changes_one_of_its_fields :: proc(v: With_Expr) -> bool {
+	if len(v.fields) != 1 do return false
+	value := v.fields[0].value
+	res, is_call := value.res.(Res_Call)
+	if !is_call || !makes_a_changed_copy(res) do return false
+	receiver, is_field := res.receiver.v.(Field_Expr)
+	return is_field && !receiver.optional && receiver.name == v.fields[0].name && same_place(receiver.base, v.base)
+}
+
+@(private = "file")
+gen_with_in_place :: proc(e: ^Expr, v: With_Expr, into: string, t: ^Type, ct: ^C_Type) -> string {
+	field := v.fields[0]
+	f, _ := find_field(t, field.name)
+	field_ct := ctype(f.type)
+	unique := local_name("u")
+	w("bool %s = sl_is_unique(%s);", unique, into)
+	g.reuse_field, g.reuse_when = field_place(into, t, field.name), unique
+	value := value_as(field.value, f.type)
+	take(value)
+	name := local_name("t")
+	clone := clone_fn(ct, t)
+	w("%s %s = %s;", ct.name, name, into)
+	w("if (%s) {{ %s = NULL; }} else {{ %s = %s(%s); }}", unique, into, name, clone, name)
+	place := field_place(name, t, field.name)
+	if rel := release_of(field_ct, place); rel != "" do w("%s", rel)
+	w("%s = %s;", place, value)
+	pend(name, ct)
+	if t.kind == .Named && !g.in_decoder do gen_rule_check(e, t.info, name, ct)
+	return name
+}
+
+// `with` that gives a `T` another value is another type in C, so it's always a new object, sharing what isn't replaced with the old one.
+@(private = "file")
+gen_with_other_args :: proc(v: With_Expr, from, to: ^Type) -> string {
+	base := gen_expr(v.base)
+	values := make([]string, len(to.info.fields), context.temp_allocator)
+	for field in v.fields {
+		for f, i in to.info.fields {
+			if f.name == field.name do values[i] = value_as(field.value, canon_in(f.type, to.info.params, to.args))
+		}
+	}
+	ct := ctype(to)
+	name := new_temp(ct, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", strings.trim_suffix(ct.name, " *"), drop_of(ct))))
+	for f, i in to.info.fields {
+		if values[i] != "" {
+			take(values[i])
+			w("%s->%s = %s;", name, c_field(f.name), values[i])
+			continue
+		}
+		place := field_place(base, from, f.name)
+		w("%s->%s = %s;", name, c_field(f.name), place)
+		if r := retain_of(field_ctype(from, f.type), place); r != "" do w("%s", r)
+	}
+	return name
+}
+
+@(private = "file")
+clone_fn :: proc(ct: ^C_Type, t: ^Type) -> string {
+	name := aprintf("clone_%d", ct.id)
+	if ct.clone do return name
+	ct.clone = true
+	struct_name := strings.trim_suffix(ct.name, " *")
+	sbprintf(&g.protos, "static %s %s(%s from);\n", ct.name, name, ct.name)
+	b := strings.builder_make(context.temp_allocator)
+	sbprintf(&b, "static %s %s(%s from) {{\n  %s out = %s;\n", ct.name, name, ct.name, ct.name, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", struct_name, drop_of(ct))))
+	// Past the header, as another thread can be changing the count of what's shared.
+	body := tprintf("  memcpy((char *)out + sizeof(SlObj), (const char *)from + sizeof(SlObj), sizeof(%s) - sizeof(SlObj));\n", struct_name)
+	strings.write_string(&b, ct.root ? tprintf("  size_t at = out->sl_root;\n%s  out->sl_root = at;\n", body) : body)
+	base := t
+	if base.kind == .Variant do base = parent_of(base)
+	if base.info.kind == .Union {
+		strings.write_string(&b, "  switch (out->tag) {\n")
+		for _, i in base.info.variants {
+			sbprintf(&b, "  case %d:\n", i)
+			for slot in variant_slots(base, i) {
+				if r := retain_of(slot.ct, tprintf("out->as.%s.%s", c_variant(base.info.variants[i].name), slot.name)); r != "" do sbprintf(&b, "    %s\n", r)
+			}
+			strings.write_string(&b, "    break;\n")
+		}
+		strings.write_string(&b, "  default: break;\n  }\n")
+	} else {
+		for f in base.info.fields {
+			if r := retain_of(field_ctype(base, f.type), tprintf("out->%s", c_field(f.name))); r != "" do sbprintf(&b, "  %s\n", r)
+		}
+	}
+	strings.write_string(&b, "  return out;\n}\n\n")
+	strings.write_string(&g.funcs, strings.to_string(b))
+	return name
+}
+
+/*
+Closures. Each lambda is a C function and a struct of what it captures. A generic function's lambda is one for each instance, and many lambdas are the same
+anyway, as `() => {}` is. The linker can't keep one of each, as each one's address is taken. So in a build that keeps no names (`merge_closures`), the
+struct is named for what it holds and the function for its C, and closures that are the same are one. Nothing goes by which function a closure has: two
+closures are equal only if they're the same object, and the runtime finds a closure's drop by its header, never by its function. What's lost is a name in
+a backtrace, and a stripped build has none. A build that keeps them names each closure after the function it's in, for a backtrace and a debugger.
+*/
+@(private = "file")
+gen_lambda :: proc(e: ^Expr, v: Lambda) -> string {
+	res := e.res.(Res_Lambda)
+	t := canon(mono(e.type))
+	// A `T` looks shareable to the checker, which doesn't know what it will be. Here it's known, however many generic calls it came through.
+	if prune(e.type).went_plain {
+		for b in res.captures {
+			if captured := mono(b.type); !is_shareable(captured) {
+				at, ok := captured_place(e, b.name)
+				if !ok do at = {e.pos, e.end}
+				report_crossing_here({at.pos, at.end, tprintf("this closure captures `%s`, which here is `%s` and can change, so it can't be used where a plain `fn` is expected", b.name, type_name(captured)), "", ok ? e : nil})
+			}
+		}
+	}
+	at := next_id()
+	id := aprintf("%s_%d", g.fc.name, at) // named after the function it's in, and its place there
+	ret_ct := ctype(t.ret)
+
+	// What it captures: copies of immutable values, and for a `var` the box it lives in.
+	capture_cts := make([]^C_Type, len(res.captures))
+	for b, i in res.captures {
+		value_ct := ctype(mono(b.type))
+		capture_cts[i] = b.boxed ? box_ct(value_ct) : value_ct
+	}
+	// Merged, see "Closures": its struct is named for what's in it, so closures that hold the same things are one struct.
+	env := aprintf("Env_%s", id)
+	fields := strings.builder_make(context.temp_allocator)
+	for ct, i in capture_cts do sbprintf(&fields, "  %s c%d;\n", ct.name, i)
+	if merge_closures do env = aprintf("Env_%d", stable_id(tprintf("env %s", strings.to_string(fields))))
+	if env not_in g.closures_made {
+		g.closures_made[env] = true
+		sbprintf(&g.types, "typedef struct {{\n  SlClosure c;\n%s}} %s;\n", strings.to_string(fields), env)
+	}
+	if debug_lines {
+		sbprintf(&g.debug_types, "'Env_%s':('env','',[", id)
+		for b in res.captures do sbprintf(&g.debug_types, "'%s',", b.name)
+		strings.write_string(&g.debug_types, "]),\n")
+	}
+	drop := strings.builder_make(context.temp_allocator)
+	sbprintf(&drop, "\n  %s *x = (%s *)o;\n", env, env)
+	for ct, i in capture_cts {
+		if rel := release_of(ct, tprintf("x->c%d", i)); rel != "" do sbprintf(&drop, "  %s\n", rel)
+	}
+	// A closure is only reached through a `fn`, so it can only be on a cycle through what it captured if that could lead to one too.
+	trace := strings.builder_make(context.temp_allocator)
+	for b, i in res.captures {
+		value := mono(b.type)
+		if !reaches_anything(value) do continue
+		label := c_string(tprintf(" captures %s%s", b.boxed ? "var " : "", b.name))
+		if b.boxed {
+			sbprintf(&trace, "  visit((SlObj *)x->c%d, %s);\n", i, label)
+		} else if v := visit_of(capture_cts[i], value, tprintf("x->c%d", i), label); v != "" {
+			sbprintf(&trace, "  %s\n", v)
+		}
+	}
+	shared := make([dynamic]Share_Field, context.temp_allocator)
+	layout := strings.builder_make(context.temp_allocator)
+	strings.write_string(&layout, "closure")
+	for ct, i in capture_cts {
+		append(&shared, Share_Field{ct, tprintf("x->c%d", i), ""})
+		sbprintf(&layout, ", %s", place_of(ct))
+	}
+	env_drop := define_drop({
+		own = tprintf("env_%s", id),
+		struct_name = env,
+		body = strings.to_string(drop),
+		share = {struct_name = env, fields = shared[:]},
+		trace = strings.to_string(trace),
+		label = position_string(c_string(tprintf("closure at %s:%d", path_at(g.file, e.pos.offset), e.pos.line))),
+		layout = strings.to_string(layout),
+	})
+
+	// What it takes, after its name. A merged one's name is only known once its C is.
+	takes := strings.builder_make(context.temp_allocator)
+	strings.write_string(&takes, "(SlClosure *self")
+	by_pointer := closure_takes_pointer(t.params)
+	for p, i in t.params do sbprintf(&takes, by_pointer[i] ? ", const %s *p%d" : ", %s a%d", declared_ctype(p), i)
+	strings.write_string(&takes, ")")
+	fn_name := aprintf("lambda_%s", id)
+	if !merge_closures do sbprintf(&g.protos, "static %s %s%s;\n", ret_ct.name, fn_name, strings.to_string(takes))
+
+	// The function itself, in its own context.
+	outer := g.fc
+	ctx := Fn_Ctx {
+		from   = outer.from,
+		to     = outer.to,
+		ret    = t.ret,
+		parent = outer,
+		name   = id,
+		debug  = outer.debug,
+		shown  = outer.shown != "" ? tprintf("closure in %s", strings.trim_prefix(outer.shown, "closure in ")) : "",
+		since_part = outer.since_part,
+	}
+	ctx.b = strings.builder_make()
+	g.fc = &ctx
+	push_frame()
+	sbprintf(&ctx.b, "%s *env = (%s *)self;\n", env, env)
+	for p, i in t.params {
+		if by_pointer[i] do sbprintf(&ctx.b, "%s a%d = *p%d;\n", declared_ctype(p), i, i)
+	}
+	for b, i in res.captures {
+		ctx.names[b] = b.boxed ? aprintf("env->c%d->v", i) : aprintf("env->c%d", i)
+	}
+	for b, i in res.params do declare_owned(b, tprintf("a%d", i))
+
+	if block, is_block := v.body.v.(Block_Expr); is_block {
+		discard := canon(t.ret).kind == .Void
+		if discard {
+			emit_block(block.block)
+			pop_frame()
+			w("return 0;")
+		} else {
+			result := local_name("r")
+			w("%s %s = %s;", ret_ct.name, result, ret_ct.zero)
+			emit_block_value(block.block, result, t.ret)
+			pop_frame()
+			w("return %s;", result)
+		}
+	} else if canon(t.ret).kind == .Void {
+		mark_line(v.body.pos)
+		emit_discarded(v.body)
+		flush_temps()
+		pop_frame()
+		w("return 0;")
+	} else {
+		mark_line(v.body.pos)
+		value := value_as(v.body, t.ret)
+		take(value)
+		flush_temps()
+		result := local_name("r")
+		w("%s %s = %s;", ret_ct.name, result, value)
+		pop_frame()
+		w("return %s;", result)
+	}
+	write_it := true
+	if merge_closures {
+		key := strings.builder_make(context.temp_allocator)
+		sbprintf(&key, "lambda %s%s\x00", ret_ct.name, strings.to_string(takes))
+		strings.write_string(&key, strings.to_string(ctx.b))
+		fn_name = aprintf("lambda_%d", stable_id(strings.to_string(key)))
+		write_it = fn_name not_in g.closures_made
+		if write_it {
+			g.closures_made[fn_name] = true
+			sbprintf(&g.protos, "static %s %s%s;\n", ret_ct.name, fn_name, strings.to_string(takes))
+		}
+	}
+	if write_it {
+		write_function(tprintf("static %s %s%s", ret_ct.name, fn_name, strings.to_string(takes)), &ctx, e.pos)
+		// A place to cut too, as nothing else is half written now, so a function with many closures doesn't make one file much bigger than the rest.
+		append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = fn_name})
+	}
+	g.fc = outer
+
+	// Making the closure. One that can't outlive the call goes on the stack, immortal so nothing frees it, and releasing what it captured is left for later.
+	// Merged, its name is from its place in the function alone, so that function's C is the same wherever it is.
+	name: string
+	if v.on_stack {
+		local := merge_closures ? aprintf("env_%d", at) : aprintf("env_%s", id)
+		w("%s %s;", env, local)
+		w("%s.c.h.rc = 1; %s.c.h.flags = SL_IMMORTAL; %s.c.h.size_class = 0; %s.c.h.drop = NULL;", local, local, local, local)
+		stack_ct := new(C_Type)
+		stack_ct^ = ctype(t)^
+		stack_ct.drop = env_drop
+		name = new_temp(stack_ct, tprintf("(%s)&%s", stack_ct.name, local))
+	} else {
+		name = new_temp(ctype(t), tprintf("sl_alloc(sizeof(%s), %s)", env, env_drop))
+	}
+	w("%s->fn = (void *)%s;", name, fn_name)
+	for b, i in res.captures {
+		place := outer.names[b]
+		if b.boxed {
+			// The box itself: `v12->v` minus the field. Inside another closure it's `env->c3->v`.
+			place = strings.trim_suffix(place, "->v")
+		}
+		w("((%s *)%s)->c%d = %s;", env, name, i, place)
+		if r := retain_of(capture_cts[i], place); r != "" do w("%s", r)
+	}
+	return name
+}
+
+@(private = "file")
+arithmetic :: proc(op: Binary_Op, a, b: string, t: ^Type, pos: Pos, own := 0) -> string {
+	ct := ctype(t)
+	n := held_number(t)
+	is_float := n.kind == .Prim && is_float_prim(n.prim)
+	where_at := where_text(pos)
+	if n.kind == .Prim && n.prim == .Decimal {
+		// The checker made `/` a multiplication by the reciprocal of what it divides by, which it wrote out. `own` says which sides the
+		// operation lets go of itself: see `take_operand`.
+		#partial switch op {
+		case .Add: return aprintf("SL_DEC_ADD(%s, %s, %d, %s)", a, b, own, where_at)
+		case .Sub: return aprintf("SL_DEC_SUB(%s, %s, %d, %s)", a, b, own, where_at)
+		case .Mul, .Div: return aprintf("SL_DEC_MUL(%s, %s, %d, %s)", a, b, own, where_at)
+		case .Rem: return aprintf("SL_DEC_REM(%s, %s, %d, %s)", a, b, own, where_at)
+		}
+	}
+	#partial switch op {
+	case .Add: return is_float ? aprintf("(%s + %s)", a, b) : aprintf("SL_ADD(%s, %s, %s, %s)", ct.name, a, b, where_at)
+	case .Sub: return is_float ? aprintf("(%s - %s)", a, b) : aprintf("SL_SUB(%s, %s, %s, %s)", ct.name, a, b, where_at)
+	case .Mul: return is_float ? aprintf("(%s * %s)", a, b) : aprintf("SL_MUL(%s, %s, %s, %s)", ct.name, a, b, where_at)
+	case .Div: return is_float ? aprintf("(%s / %s)", a, b) : aprintf("SL_DIV(%s, %s, %s, %s)", ct.name, a, b, where_at)
+	case .Rem: return is_float ? aprintf("fmod(%s, %s)", a, b) : aprintf("SL_REM(%s, %s, %s, %s)", ct.name, a, b, where_at)
+	case .Add_Wrap, .Sub_Wrap, .Mul_Wrap:
+		// Unsigned arithmetic wraps by definition, and casting back to the signed type does what's wanted.
+		symbol := op == .Add_Wrap ? "+" : (op == .Sub_Wrap ? "-" : "*")
+		return aprintf("((%s)((uint64_t)%s %s (uint64_t)%s))", ct.name, a, symbol, b)
+	case .Bit_And: return aprintf("((%s)(%s & %s))", ct.name, a, b)
+	case .Bit_Or: return aprintf("((%s)(%s | %s))", ct.name, a, b)
+	case .Bit_Xor: return aprintf("((%s)(%s ^ %s))", ct.name, a, b)
+	case .Shl: return aprintf("SL_SHL(%s, %s, %s, %s)", ct.name, a, b, where_at)
+	case .Shr: return aprintf("SL_SHR(%s, %s, %s, %s)", ct.name, a, b, where_at)
+	}
+	return "0"
+}
+
+// The check of sloppy.h's that `arithmetic` writes for `op` on whole numbers, or "" for one that can't panic, or a float's or a `Decimal`'s.
+@(private = "file")
+checked_arithmetic :: proc(op: Binary_Op, t: ^Type) -> string {
+	n := held_number(t)
+	if n.kind == .Prim && (is_float_prim(n.prim) || n.prim == .Decimal) do return ""
+	#partial switch op {
+	case .Add: return "SL_ADD"
+	case .Sub: return "SL_SUB"
+	case .Mul: return "SL_MUL"
+	case .Div: return "SL_DIV"
+	case .Rem: return "SL_REM"
+	case .Shl: return "SL_SHL"
+	case .Shr: return "SL_SHR"
+	}
+	return ""
+}
+
+@(private = "file")
+gen_binary :: proc(e: ^Expr, v: Binary) -> string {
+	switch v.op {
+	case .And, .Or:
+		left := gen_expr(v.left)
+		result := local_name("t")
+		w("bool %s = %s;", result, left)
+		w("if (%s%s) {{", v.op == .And ? "" : "!", result)
+		push_frame()
+		right := gen_expr(v.right)
+		w("%s = %s;", result, right)
+		pop_frame()
+		w("}}")
+		return result
+	case .Coalesce:
+		t := canon(mono(e.type))
+		ct := ctype(t)
+		left := borrow(v.left)
+		left_type := canon(mono(v.left.type))
+		result := local_name("t")
+		w("%s %s = %s;", ct.name, result, ct.zero)
+		w("if (%s.tag == 0) {{", left)
+		// `a ?? b` where `b` might be empty too keeps `a` as it is, still optional.
+		if type_key(t) == type_key(left_type) {
+			w("%s = %s;", result, left)
+		} else {
+			w("%s = %s.as.%s.p0;", result, left, left_type.info == result_info ? "v_f_Ok" : "v_f_Some")
+		}
+		if r := retain_of(ct, result); r != "" do w("%s", r)
+		w("}} else {{")
+		push_frame()
+		emit_into(v.right, result, t)
+		pop_frame()
+		w("}}")
+		pend(result, ct)
+		return result
+	case .Eq, .Ne, .Lt, .Gt, .Le, .Ge:
+		return gen_comparison(e, v)
+	case .Add, .Sub, .Mul, .Div, .Rem, .Add_Wrap, .Sub_Wrap, .Mul_Wrap, .Bit_And, .Bit_Or, .Bit_Xor, .Shl, .Shr:
+		t := canon(mono(e.type))
+		left, right: string
+		own := 0
+		if held := held_number(t); held.kind == .Prim && held.prim == .Decimal {
+			// Only read, as a comparison's sides are, so a heap form isn't counted up and down again for it. A temporary, as `price * qty`
+			// is in `total + price * qty`, is the operation's to let go, which only its cold path has to do.
+			left = decimal_of(borrow(v.left), mono(v.left.type))
+			// A `T: Arithmetic` made for one divides by a number written out of 2s and 5s, which the checker allows, by multiplying.
+			if reciprocal, negative, exact := exact_divisor(v.right); v.op == .Div && exact {
+				right = decimal_literal_c(reciprocal, negative)
+			} else {
+				right = decimal_of(borrow(v.right), mono(v.right.type))
+			}
+			if take_operand(left) do own |= 1
+			if take_operand(right) do own |= 2
+		} else {
+			left = gen_expr(v.left)
+			right = gen_expr(v.right)
+		}
+		name: string
+		if checked := checked_arithmetic(v.op, t); checked != "" {
+			name = checked_temp(ctype(t), checked, tprintf("%s, %s", left, right), where_text(e.pos))
+		} else {
+			name = new_temp(ctype(t), arithmetic(v.op, left, right, t, e.pos, own))
+			n := held_number(t)
+			// A `Decimal`'s can panic too, and its result is let go on the way out.
+			if n.kind == .Prim && n.prim == .Decimal do emit_unwind_check()
+		}
+		// `Quantity(1) - Quantity(1)` breaks `Quantity`'s rule, which is a panic, as an overflow is.
+		if t.kind == .Named do gen_rule_check(e, t.info, name, ctype(t))
+		return name
+	}
+	return "0"
+}
+
+@(private = "file")
+gen_comparison :: proc(e: ^Expr, v: Binary) -> string {
+	result, _, _, _, _ := gen_comparison_sides(e, v)
+	return result
+}
+
+// The answer, and what was compared, which stays readable until the end of the statement.
+@(private = "file")
+gen_comparison_sides :: proc(e: ^Expr, v: Binary) -> (answer, left, right: string, left_type, right_type: ^Type) {
+	// Comparing two values only reads them, so neither needs owning. Variants compare as their union.
+	left_type = canon(mono(v.left.type))
+	right_type = canon(mono(v.right.type))
+	left = borrow(v.left)
+	right = borrow(v.right)
+	ct := ctype(left_type)
+	if ctype(right_type) != ct {
+		// One side is wider, like an error set. Compare as the wider one.
+		if f := conversion(right_type, left_type); f != "" {
+			r := retain_of(ctype(right_type), right)
+			if r != "" do w("%s", r)
+			right = new_temp(ct, tprintf("%s(%s)", f, right))
+			right_type = left_type
+		}
+	}
+	symbol := ""
+	#partial switch v.op {
+	case .Eq: symbol = "=="
+	case .Ne: symbol = "!="
+	case .Lt: symbol = "<"
+	case .Gt: symbol = ">"
+	case .Le: symbol = "<="
+	case .Ge: symbol = ">="
+	}
+	// Worked out here, not left as text for wherever it's used: `make().n > 0` borrows from a temporary that the end of a statement releases,
+	// and a `return` or `let` is written after that release.
+	result: string
+	can_panic := false
+	switch {
+	case ct.type.kind == .Prim && ct.type.prim == .Decimal:
+		result = v.op == .Eq || v.op == .Ne ? tprintf("%ssl_dec_eq(%s, %s)", v.op == .Ne ? "!" : "", left, right) : tprintf("sl_dec_cmp(%s, %s) %s 0", left, right, symbol)
+	case v.op == .Eq || v.op == .Ne:
+		if ct.type.kind == .Prim && !is_string_ct(ct) {
+			result = tprintf("%s %s %s", left, symbol, right)
+		} else {
+			need_eq(ct)
+			result = tprintf("%seq_%d(%s, %s)", v.op == .Ne ? "!" : "", ct.id, left, right)
+		}
+	case is_string_ct(ct):
+		result = tprintf("sl_string_cmp(%s, %s) %s 0", left, right, symbol)
+	case ct.type.kind != .Prim || order_method(left_type) != nil:
+		result = tprintf("%s(%s, %s) %s 0", cmp_fn(left_type), left, right, symbol)
+		can_panic = true
+	case:
+		result = tprintf("%s %s %s", left, symbol, right)
+	}
+	answer = new_temp(ctype(t_bool), result)
+	if can_panic do emit_unwind_check()
+	return
+}
+
+@(private = "file")
+gen_unary :: proc(e: ^Expr, v: Unary) -> string {
+	t := canon(mono(e.type))
+	switch v.op {
+	case .Not:
+		return aprintf("(!%s)", gen_expr(v.value))
+	case .Bit_Not:
+		return aprintf("((%s)~%s)", ctype(t).name, gen_expr(v.value))
+	case .Neg:
+		if lit, is_int := v.value.v.(Int_Lit); is_int do return checked_literal(e, int_literal(lit.text, t, true), t)
+		n := held_number(t)
+		// `-12.50` is a literal of its own, so it can go in a constant's data.
+		if lit, is_float := v.value.v.(Float_Lit); is_float && n.kind == .Prim && n.prim == .Decimal do return checked_literal(e, decimal_literal_c(lit.text, true), t)
+		if n.kind == .Prim && n.prim == .Decimal {
+			// `sl_dec_neg` gives a value of its own, so what it negates is only read.
+			name := new_temp(ctype(t), tprintf("sl_dec_neg(%s)", borrow(v.value)))
+			if t.kind == .Named do gen_rule_check(e, t.info, name, ctype(t))
+			return name
+		}
+		value := gen_expr(v.value)
+		name: string
+		if n.kind == .Prim && is_float_prim(n.prim) {
+			// Written where it's used, so it can go in a constant's data.
+			if t.kind != .Named || rule_of(t.info) == nil do return aprintf("(-%s)", value)
+			name = new_temp(ctype(t), tprintf("(-%s)", value))
+		} else {
+			name = checked_temp(ctype(t), "SL_NEG", value, where_text(e.pos))
+		}
+		if t.kind == .Named do gen_rule_check(e, t.info, name, ctype(t))
+		return name
+	}
+	return "0"
+}
+
+@(private = "file")
+gen_try :: proc(e: ^Expr, v: Try_Expr) -> string {
+	result_type := canon(mono(v.value.type))
+	ct := ctype(result_type)
+	value := gen_expr(v.value)
+	take(value)
+	name := local_name("t")
+	w("%s %s = %s;", ct.name, name, value)
+	w("if (%s.tag != 0) {{", name)
+		if g.fc.in_fixture {
+		// Any error type, as a test's `try` takes any error: this says what went wrong, and fails the test that asked.
+		err_ct := ctype(result_type.args[1])
+		b := local_name("b")
+		w("SlBuilder %s; sl_b_init(&%s);", b, b)
+		w("%s", interpolate_call(result_type.args[1], tprintf("&%s", b), tprintf("%s.as.v_f_Err.p0", name)))
+		if rel := release_of(err_ct, tprintf("%s.as.v_f_Err.p0", name)); rel != "" do w("%s", rel)
+		out := local_name("t")
+		w("%s %s = {{.tag = 1}};", ctype(canon(g.fc.ret)).name, out)
+		w("%s.as.v_f_Err.p0 = sl_b_finish(&%s);", out, b)
+		emit_unwind_all()
+		w("return %s;", out)
+	} else if g.fc.in_test {
+		err_ct := ctype(result_type.args[1])
+		b := local_name("b")
+		w("SlBuilder %s; sl_b_init(&%s);", b, b)
+		w("%s", interpolate_call(result_type.args[1], tprintf("&%s", b), tprintf("%s.as.v_f_Err.p0", name)))
+		w("{{ SlString *s = sl_b_finish(&%s); %sfprintf(stderr, \"%%s: test failed with an error: %%.*s\\n\", %s, (int)s->len, s->bytes); sl_release(s); }}", b, c.fixtures_used ? "if (!sl_skip_reason) " : "", where_text(e.pos))
+		if rel := release_of(err_ct, tprintf("%s.as.v_f_Err.p0", name)); rel != "" do w("%s", rel)
+		emit_unwind_all()
+		w("return false;")
+	} else {
+		ret := canon(g.fc.ret)
+		ret_ct := ctype(ret)
+		err_conv := conversion(result_type.args[1], ret.args[1])
+		out := local_name("t")
+		w("%s %s = {{.tag = 1}};", ret_ct.name, out)
+		w("%s.as.v_f_Err.p0 = %s(%s.as.v_f_Err.p0);", out, err_conv, name)
+		emit_unwind_all()
+		w("return %s;", out)
+	}
+	w("}}")
+	ok_ct := ctype(result_type.args[0])
+	return new_temp(ok_ct, tprintf("%s.as.v_f_Ok.p0", name))
+}
+
+@(private = "file")
+emit_branch :: proc(e: ^Expr, result: string, type: ^Type) {
+	if block, is_block := e.v.(Block_Expr); is_block {
+		if result == "" {
+			emit_block(block.block)
+		} else {
+			emit_block_value(block.block, result, type)
+		}
+		return
+	}
+	mark_line(e.pos)
+	if result == "" {
+		emit_discarded(e)
+		flush_temps()
+		return
+	}
+	emit_into(e, result, type)
+	flush_temps()
+}
+
+// Each clause nests in the last, and a failing one falls out to the `else`, so when they all hold, the way out has to jump over it.
+@(private = "file")
+emit_if_clauses :: proc(v: If_Expr, result: string, type: ^Type) {
+	id := next_id()
+	w("{{")
+	push_frame()
+	outer := len(g.fc.frames)
+	for clause in v.clauses {
+		if clause.pattern == nil {
+			w("if (%s) {{", gen_expr(clause.value))
+			push_frame()
+			continue
+		}
+		subject := canon(mono(clause.value.type))
+		place := borrow(clause.value)
+		w("if (%s) {{", pattern_test(clause.pattern, place, subject))
+		push_frame()
+		emit_pattern_bindings(clause.pattern, place, subject)
+	}
+	if result == "" {
+		emit_block(v.then)
+	} else {
+		emit_block_value(v.then, result, type)
+	}
+	for i := len(g.fc.frames) - 1; i >= outer; i -= 1 do emit_release_frame(&g.fc.frames[i], i)
+	w("goto if_%d;", id)
+	clear_frame()
+	pop(&g.fc.frames)
+	w("}}")
+	for _ in 1 ..< len(v.clauses) {
+		pop_frame()
+		w("}}")
+	}
+	if v.otherwise != nil do emit_otherwise(v, "{", result, type)
+	w("if_%d:;", id)
+	pop_frame()
+	w("}}")
+}
+
+@(private = "file")
+emit_if :: proc(e: ^Expr, v: If_Expr, result: string, type: ^Type) {
+	if len(v.clauses) > 0 {
+		emit_if_clauses(v, result, type)
+		return
+	}
+	// A statement that branches on what a `T` is, as `if __isType<In, string>() { ... }`, is decided here, so only the branch taken is written. The other
+	// costs nothing, not even the call.
+	if v.let_name == "" && result == "" {
+		if taken, known := known_condition(v.cond); known {
+			if taken {
+				w("{{")
+				push_frame()
+				emit_block(v.then)
+				pop_frame()
+				w("}}")
+			} else if v.otherwise != nil {
+				emit_otherwise(v, "{", result, type)
+			}
+			return
+		}
+	}
+	w("{{")
+	push_frame()
+	if v.let_name != "" {
+		value := borrow(v.cond)
+		w("if (%s.tag == 0) {{", value)
+		push_frame()
+		b := c.bindings[e]
+		ct := ctype(mono(b.type))
+		place := tprintf("%s.as.v_f_Some.p0", value)
+		if r := retain_of(ct, place); r != "" do w("%s", r)
+		declare_owned(b, place)
+	} else {
+		cond := gen_expr(v.cond)
+		w("if (%s) {{", cond)
+		push_frame()
+	}
+	if result == "" {
+		emit_block(v.then)
+	} else {
+		emit_block_value(v.then, result, type)
+	}
+	pop_frame()
+	w("}}")
+	if v.otherwise != nil do emit_otherwise(v, "else {", result, type)
+	pop_frame()
+	w("}}")
+}
+
+// What `__isType<A, B>()` or `__isVoid<T>()` comes to once `T` is settled, if that's the whole condition.
+@(private = "file")
+known_condition :: proc(cond: ^Expr) -> (taken, known: bool) {
+	if _, is_call := cond.v.(Call); !is_call do return false, false
+	res, resolved := cond.res.(Res_Call)
+	if !resolved || res.f == nil || res.f.owner != nil || res.f.pkg != c.prelude || res.f.decl.body != nil do return false, false
+	switch res.f.name {
+	case "__isType":
+		return types_equal(canon(mono(res.to[0])), canon(mono(res.to[1]))), true
+	case "__isVoid":
+		return mono(res.to[0]).kind == .Void, true
+	case "__marked":
+		return marked_key(res.to) in marks_known, true
+	}
+	return false, false
+}
+
+@(private = "file")
+emit_otherwise :: proc(v: If_Expr, open: string, result: string, type: ^Type) {
+	w("%s", open)
+	push_frame()
+	if nested, is_if := v.otherwise.v.(If_Expr); is_if {
+		emit_if(v.otherwise, nested, result, type)
+	} else {
+		emit_branch(v.otherwise, result, type)
+	}
+	pop_frame()
+	w("}}")
+}
+
+@(private = "file")
+emit_match :: proc(e: ^Expr, v: Match_Expr, result: string, type: ^Type) {
+	subject_type := canon(mono(v.subject.type))
+	id := next_id()
+	w("{{")
+	push_frame()
+	subject := borrow(v.subject)
+	for arm, i in v.arms {
+		w("if (%s) {{", pattern_test(arm.pattern, subject, subject_type))
+		push_frame()
+		emit_pattern_bindings(arm.pattern, subject, subject_type)
+		if arm.guard != nil {
+			guard := gen_expr(arm.guard)
+			name := local_name("t")
+			w("bool %s = %s;", name, guard)
+			flush_temps()
+			w("if (%s) {{", name)
+			emit_branch(arm.body, result, type)
+			emit_release_frame(top_frame(), len(g.fc.frames) - 1)
+			frame_exit(id)
+			w("}}")
+			pop_frame()
+		} else {
+			emit_branch(arm.body, result, type)
+			emit_release_frame(top_frame(), len(g.fc.frames) - 1)
+			clear_frame()
+			pop(&g.fc.frames)
+			frame_exit(id)
+		}
+		w("}}")
+		_ = i
+	}
+	w("sl_panic(%s, \"no arm of this match applied\");", where_text(e.pos))
+	emit_unwind_check()
+	w("match_%d:;", id)
+	pop_frame()
+	w("}}")
+}
+
+@(private = "file")
+clear_frame :: proc() {
+	f := top_frame()
+	clear(&f.temps)
+	clear(&f.locals)
+	clear(&f.defers)
+}
+
+@(private = "file")
+frame_exit :: proc(id: int) {
+	w("goto match_%d;", id)
+}
+
+@(private = "file")
+Ctor_Access :: struct {
+	cond:    string,
+	base:    string, // the prefix before a field or payload's name
+	fields:  []Field,
+	payload: []^Type,
+	owner:   ^Type,
+	held:    bool, // a type of one value, whose one payload is `base` itself
+}
+
+// Which variant or record a constructor pattern means for this type, and how to test for it and reach inside.
+@(private = "file")
+ctor_access :: proc(v: Pat_Ctor, place: string, t: ^Type) -> (Ctor_Access, bool) {
+	t := canon(t)
+	if t.kind == .Variant do t = parent_of(t)
+	name := v.parts[len(v.parts) - 1]
+	#partial switch t.kind {
+	case .Named:
+		if v.info != nil && v.info != t.info do return {}, false
+		if t.info.kind == .Record {
+			if t.info.name != name do return {}, false
+			return Ctor_Access{"1", aprintf("%s->", place), t.info.fields, nil, t, false}, true
+		}
+		if is_one_value(t) {
+			if t.info.name != name do return {}, false
+			payload := make([]^Type, 1)
+			payload[0] = t.info.base
+			return Ctor_Access{"1", place, nil, payload, t, true}, true
+		}
+		if t.info.kind != .Union do return {}, false
+		by_value := is_by_value_union(t.info)
+		arrow := by_value ? "." : "->"
+		for variant, i in t.info.variants {
+			if variant.name != name do continue
+			cond := aprintf("%s%stag == %d", place, arrow, i)
+			base := aprintf("%s%sas.%s.", place, arrow, c_variant(variant.name))
+			return Ctor_Access{cond, base, variant.fields, variant.payload, t, false}, true
+		}
+	case .Set:
+		for m, i in t.members {
+			inner, ok := ctor_access(v, tprintf("%s.as.m%d", place, i), m)
+			if ok {
+				inner.cond = aprintf("(%s.tag == %d && %s)", place, i, inner.cond)
+				return inner, true
+			}
+		}
+	}
+	return {}, false
+}
+
+@(private = "file")
+payload_place :: proc(access: Ctor_Access, i: int) -> string {
+	return access.held ? access.base : tprintf("%sp%d", access.base, i)
+}
+
+@(private = "file")
+pattern_test :: proc(p: ^Pattern, place: string, t: ^Type) -> string {
+	t := canon(t)
+	switch v in p.v {
+	case Pat_Wild, Pat_Bind:
+		return "1"
+	case Pat_Lit:
+		ct := ctype(t)
+		if is_string_ct(ct) {
+			return aprintf("sl_string_eq(%s, %s)", place, gen_expr(v.value))
+		}
+		// A constant can be anything that `==` compares, as `LIMITS =>` is.
+		if ct.type.kind != .Prim || ct.type.prim == .Decimal {
+			need_eq(ct)
+			return aprintf("eq_%d(%s, %s)", ct.id, place, gen_expr(v.value))
+		}
+		return aprintf("%s == %s", place, gen_expr(v.value))
+	case Pat_Typed:
+		target := canon(mono(c.pattern_types[p]))
+		if asking_for_interface(target, t) {
+			if t.kind != .Set do return implements_here(t, target) ? "1" : "0"
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, "(0")
+			for m, i in t.members {
+				if implements_here(m, target) do sbprintf(&b, " || %s.tag == %d", place, i)
+			}
+			strings.write_byte(&b, ')')
+			return strings.clone(strings.to_string(b))
+		}
+		if t.kind == .Set {
+			if !has_member(t, target) do return "0"
+			at := member_index(t, target)
+			return aprintf("%s.tag == %d", place, at)
+		}
+		if target.kind == .Variant {
+			owner := t.kind == .Variant ? parent_of(t) : t
+			if type_key(owner) != type_key(parent_of(target)) do return "0"
+			return aprintf("%s->tag == %d", place, target.variant)
+		}
+		return type_key(t) == type_key(target) ? "1" : "0"
+	case Pat_Range:
+		if t.kind == .Prim && t.prim == .Decimal do return aprintf("(sl_dec_cmp(%s, %s) >= 0 && sl_dec_cmp(%s, %s) <= 0)", place, gen_expr(v.from), place, gen_expr(v.to))
+		return aprintf("(%s >= %s && %s <= %s)", place, gen_expr(v.from), place, gen_expr(v.to))
+	case Pat_Alt:
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_byte(&b, '(')
+		for option, i in v.options {
+			if i > 0 do strings.write_string(&b, " || ")
+			strings.write_string(&b, pattern_test(option, place, t))
+		}
+		strings.write_byte(&b, ')')
+		return strings.clone(strings.to_string(b))
+	case Pat_Ctor:
+		access, ok := ctor_access(v, place, t)
+		reach_type(t)
+		if !ok do return "0"
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, access.cond)
+		for a, i in v.args {
+			inner := canon_in(access.payload[i], access.owner.info.params, access.owner.args)
+			sbprintf(&b, " && %s", pattern_test(a, payload_place(access, i), inner))
+		}
+		for f in v.fields {
+			if f.pattern == nil do continue
+			for declared in access.fields {
+				if declared.name != f.name do continue
+				inner := canon_in(declared.type, access.owner.info.params, access.owner.args)
+				sbprintf(&b, " && %s", pattern_test(f.pattern, tprintf("%s%s", access.base, c_field(f.name)), inner))
+			}
+		}
+		return strings.clone(strings.to_string(b))
+	}
+	return "0"
+}
+
+// Patterns copy what they bind, because the subject still owns its contents.
+@(private = "file")
+bind_copy :: proc(b: ^Binding, place: string) {
+	ct := ctype(mono(b.type))
+	if r := retain_of(ct, place); r != "" do w("%s", r)
+	if filling_alt {
+		w("%s = %s;", g.fc.names[b], place)
+	} else {
+		declare_owned(b, place)
+	}
+}
+
+// Set while the options of `A(x) | B(x)` fill in variables that have already been declared.
+@(private = "file")
+filling_alt: bool
+
+@(private = "file")
+emit_pattern_bindings :: proc(p: ^Pattern, place: string, t: ^Type) {
+	t := canon(t)
+	switch v in p.v {
+	case Pat_Wild, Pat_Lit, Pat_Range:
+	case Pat_Alt:
+		if !pattern_binds(p) do return
+		if !filling_alt {
+			keys := make([dynamic]rawptr, context.temp_allocator)
+			pattern_binding_keys(v.options[0], &keys)
+			declared := make(map[^Binding]bool, context.temp_allocator)
+			for key in keys {
+				b := c.bindings[key]
+				if b in declared do continue
+				declared[b] = true
+				declare_owned(b, zero_literal(ctype(mono(b.type))))
+			}
+		}
+		saved := filling_alt
+		filling_alt = true
+		for option, i in v.options {
+			w("%sif (%s) {{", i > 0 ? "else " : "", pattern_test(option, place, t))
+			emit_pattern_bindings(option, place, t)
+			w("}}")
+		}
+		filling_alt = saved
+	case Pat_Bind:
+		bind_copy(c.bindings[p], place)
+	case Pat_Typed:
+		target := canon(mono(c.pattern_types[p]))
+		binding := c.bindings[p]
+		switch {
+		case asking_for_interface(target, t):
+			// Each member that implements it gets there its own way. If none does, this arm's test is false, and it only has to compile.
+			declare_owned(binding, zero_literal(ctype(target)))
+			name := g.fc.names[binding]
+			if t.kind == .Set {
+				for m, i in t.members {
+					if !implements_here(m, target) do continue
+					w("if (%s.tag == %d) {{ %s }}", place, i, bind_as_interface(name, tprintf("%s.as.m%d", place, i), m, target))
+				}
+			} else if implements_here(t, target) {
+				w("%s", bind_as_interface(name, place, t, target))
+			}
+		case t.kind == .Set && has_member(t, target):
+			bind_copy(binding, tprintf("%s.as.m%d", place, member_index(t, target)))
+		case t.kind == .Set:
+			declare_owned(binding, zero_literal(ctype(target)))
+		case target.kind == .Variant || type_key(t) == type_key(target):
+			if target.kind == .Variant && type_key(t.kind == .Variant ? parent_of(t) : t) != type_key(parent_of(target)) {
+				declare_owned(binding, zero_literal(ctype(target)))
+			} else if binding.lent_item && !filling_alt {
+				declare_lent(binding, place) // see `lend_typed_clause`
+			} else {
+				bind_copy(binding, place)
+			}
+		case:
+			declare_owned(binding, zero_literal(ctype(target)))
+		}
+	case Pat_Ctor:
+		access, ok := ctor_access(v, place, t)
+		reach_type(t)
+		if !ok do return
+		for a, i in v.args {
+			inner := canon_in(access.payload[i], access.owner.info.params, access.owner.args)
+			emit_pattern_bindings(a, payload_place(access, i), inner)
+		}
+		for &f in v.fields {
+			field_place_text := tprintf("%s%s", access.base, c_field(f.name))
+			if f.pattern == nil {
+				bind_copy(c.bindings[&f], field_place_text)
+				continue
+			}
+			for declared in access.fields {
+				if declared.name != f.name do continue
+				inner := canon_in(declared.type, access.owner.info.params, access.owner.args)
+				emit_pattern_bindings(f.pattern, field_place_text, inner)
+			}
+		}
+	}
+}
+
+// Which locals are still needed, walking backwards through a function: a read of one that isn't is its last use. It's a bit for each local, by
+// the number `live_slot` gives it, so a branch's copy is a few words and joining two is an OR.
+@(private = "file")
+Live :: [dynamic]u64
+
+// Which walk through a function the numbers are for, and how many it's given out. A local is numbered when first seen, as a function's
+// declarations aren't listed anywhere, and its number holds only for that walk.
+@(private = "file")
+live_walk: int
+@(private = "file")
+live_slots: int
+
+@(private = "file")
+live_start :: proc() {
+	live_walk += 1
+	live_slots = 0
+}
+
+@(private = "file")
+live_slot :: proc(b: ^Binding) -> (word: int, bit: u64) {
+	if b.live_walk != live_walk {
+		b.live_walk = live_walk
+		b.live_slot = live_slots
+		live_slots += 1
+	}
+	return b.live_slot >> 6, 1 << u64(b.live_slot & 63)
+}
+
+@(private = "file")
+live_has :: proc(live: Live, b: ^Binding) -> bool {
+	word, bit := live_slot(b)
+	return word < len(live) && live[word] & bit != 0
+}
+
+@(private = "file")
+live_add :: proc(live: ^Live, b: ^Binding) {
+	word, bit := live_slot(b)
+	for len(live) <= word do append(live, 0)
+	live[word] |= bit
+}
+
+@(private = "file")
+live_remove :: proc(live: ^Live, b: ^Binding) {
+	if b == nil do return
+	word, bit := live_slot(b)
+	if word < len(live) do live[word] &~= bit
+}
+
+// How many are live, which only grows as a loop's body is walked again.
+@(private = "file")
+live_count :: proc(live: Live) -> int {
+	n := 0
+	for word in live do n += int(intrinsics.count_ones(word))
+	return n
+}
+
+@(private = "file")
+live_copy :: proc(live: Live) -> Live {
+	out := make(Live, len(live))
+	copy(out[:], live[:])
+	return out
+}
+
+@(private = "file")
+live_union :: proc(into: ^Live, other: Live) {
+	for len(into) < len(other) do append(into, 0)
+	for word, i in other do into[i] |= word
+}
+
+@(private = "file")
+current_depth: int
+
+@(private = "file")
+analyze_fn :: proc(f: ^Fn_Info) {
+	if f.analyzed do return
+	f.analyzed = true
+	if f.decl.body == nil do return
+	param_borrowed(f, 0) // so that it knows, before this looks, which of its parameters can't be moved
+	current_depth = 0
+	live_start()
+	live := make(Live)
+	analyze_block(f.decl.body, &live)
+}
+
+// What's still needed after a `break`, and at the top of the next iteration after a `continue`.
+@(private = "file")
+current_loop: struct {
+	after, head: Live,
+}
+
+// While a test's body is read: its loops outside closures, innermost last. A failed assert directly inside such a `for` shows what each
+// `for` is on, so those are still needed then. `asserted` says the test has one.
+@(private = "file")
+test_loops: struct {
+	analyzing, asserted: bool,
+	around: [dynamic]^Stmt,
+}
+
+@(private = "file")
+analyze_test_loop :: proc(s: ^Stmt) -> bool {
+	if !test_loops.analyzing || current_depth != 0 do return false
+	append(&test_loops.around, s)
+	return true
+}
+
+// Set while reading a `defer`, whose locals are still needed when the scope ends.
+@(private = "file")
+reading_defer: bool
+
+@(private = "file")
+analyze_block :: proc(b: ^Block, live: ^Live) {
+	// First, because the walk backwards reaches what comes after a `defer` before the `defer`.
+	for s in b.stmts {
+		d, is_defer := s.v.(Defer_Stmt)
+		if !is_defer do continue
+		saved := reading_defer
+		reading_defer = true
+		ignored := make(Live)
+		analyze_expr(d.expr, &ignored)
+		reading_defer = saved
+	}
+	for i := len(b.stmts) - 1; i >= 0; i -= 1 do analyze_stmt(b.stmts[i], live)
+}
+
+// Whether `borrow` hands this back as text to read later, after the rest of the expression has run, so its locals have to survive that.
+@(private = "file")
+borrows_in_place :: proc(e: ^Expr) -> bool {
+	#partial switch v in e.v {
+	case Ident:
+		_, is_local := e.res.(Res_Local)
+		return is_local
+	case Field_Expr:
+		if v.optional || chain_is_optional(e) do return false
+		#partial switch _ in e.res {
+		case Res_Unit, Res_Fn, Res_Const:
+			return false
+		}
+		return borrows_in_place(v.base)
+	}
+	return false
+}
+
+// `first` is borrowed, and `then` is worked out before it's read. Walking backwards, what's read last comes first.
+@(private = "file")
+analyze_borrowed :: proc(first, then: ^Expr, live: ^Live) {
+	if borrows_in_place(first) {
+		analyze_expr(first, live)
+		analyze_expr(then, live)
+	} else {
+		analyze_expr(then, live)
+		analyze_expr(first, live)
+	}
+}
+
+// Twice, as what the second iteration needs is only known from the first. `live` holds what's needed at the top of the loop.
+@(private = "file")
+analyze_loop :: proc(body: ^Block, binding: ^Binding, cond: ^Expr, live: ^Live) {
+	saved := current_loop
+	after := live_copy(live^)
+	for _ in 0 ..< 2 {
+		before := live_count(live^)
+		current_loop = {after, live^}
+		inner := live_copy(live^)
+		analyze_block(body, &inner)
+		live_remove(&inner, binding)
+		// The condition can go either way, and its last use isn't the last if the loop ends there, however sure the body is to assign it again.
+		live_union(&inner, after)
+		analyze_expr(cond, &inner)
+		live_union(live, inner)
+		// Going around again would see the same thing. Nothing is asked twice, or nested loops would take twice as long for each level deeper.
+		if live_count(live^) == before do break
+	}
+	current_loop = saved
+}
+
+@(private = "file")
+analyze_stmt :: proc(s: ^Stmt, live: ^Live) {
+	switch v in s.v {
+	case Let_Stmt:
+		if b, ok := c.bindings[s]; ok do live_remove(live, b)
+		if v.pattern != nil do forget_pattern(v.pattern, live)
+		if v.otherwise != nil {
+			branch := make(Live)
+			analyze_block(v.otherwise, &branch)
+			live_union(live, branch)
+		}
+		analyze_expr(v.value, live)
+	case Assign_Stmt:
+		#partial switch target in v.target.v {
+		case Ident:
+			if res, ok := v.target.res.(Res_Local); ok && v.op == .Set && !res.binding.boxed do live_remove(live, res.binding)
+			if v.op != .Set do analyze_expr(v.target, live)
+		case Field_Expr:
+			// A base that isn't a place, like `app.tab()` in `app.tab().n = app.tab().n - 1`, runs before the value, so it's the value that
+			// has the last use of `app`.
+			analyze_borrowed(target.base, v.value, live)
+			return
+		case Index_Expr:
+			// In the order gen_assign reads them, backwards.
+			if borrows_in_place(target.base) do analyze_expr(target.base, live)
+			analyze_expr(v.value, live)
+			analyze_expr(target.index, live)
+			if !borrows_in_place(target.base) do analyze_expr(target.base, live)
+			return
+		}
+		analyze_expr(v.value, live)
+	case Expr_Stmt:
+		analyze_expr(v.expr, live)
+	case Return_Stmt:
+		clear(live)
+		if v.value != nil do analyze_expr(v.value, live)
+	case Jump_Stmt:
+		clear(live)
+		live_union(live, v.is_continue ? current_loop.head : current_loop.after)
+	case While_Stmt:
+		pushed := analyze_test_loop(s)
+		analyze_loop(v.body, c.bindings[s], v.cond, live)
+		if pushed do pop(&test_loops.around)
+	case For_Stmt:
+		lend_loop_item(c.bindings[s], v)
+		pushed := analyze_test_loop(s)
+		analyze_loop(v.body, c.bindings[s], nil, live)
+		if pushed do pop(&test_loops.around)
+		analyze_expr(v.iterable, live)
+	case Defer_Stmt:
+		analyze_expr(v.expr, live)
+	case Assert_Stmt:
+		around := test_loops.around[:]
+		if test_loops.analyzing && current_depth == 0 && len(around) > 0 {
+			if _, in_for := around[len(around) - 1].v.(For_Stmt); in_for {
+				test_loops.asserted = true
+				names := make([dynamic]^Binding, context.temp_allocator)
+				for l in around do if _, is_for := l.v.(For_Stmt); is_for do loop_bindings(l, &names)
+				for b in names do live_add(live, b)
+			}
+		}
+		analyze_expr(v.cond, live)
+	case Scope_Stmt:
+		analyze_block(v.body, live)
+	}
+}
+
+@(private = "file")
+forget_pattern :: proc(p: ^Pattern, live: ^Live) {
+	keys := make([dynamic]rawptr, context.temp_allocator)
+	pattern_binding_keys(p, &keys)
+	for key in keys {
+		if b, ok := c.bindings[key]; ok do live_remove(live, b)
+	}
+}
+
+@(private = "file")
+analyze_exprs_reversed :: proc(exprs: []^Expr, live: ^Live) {
+	for i := len(exprs) - 1; i >= 0; i -= 1 {
+		if exprs[i] != nil do analyze_expr(exprs[i], live)
+	}
+}
+
+@(private = "file")
+analyze_expr :: proc(e: ^Expr, live: ^Live) {
+	if e == nil do return
+	switch v in e.v {
+	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit, Dot_Name, Path_Expr: // a path is a `FieldPath` literal by now
+	case String_Lit:
+		for i := len(v.parts) - 1; i >= 0; i -= 1 do analyze_expr(v.parts[i], live)
+	case List_Lit:
+		analyze_exprs_reversed(v.items, live)
+	case Ident:
+		if res, ok := e.res.(Res_Local); ok {
+			b := res.binding
+			if reading_defer do b.no_move = true
+			e.moves = b.lambda_depth == current_depth && !b.boxed && !b.no_move && !live_has(live^, b)
+			live_add(live, b)
+		}
+	case Field_Expr:
+		analyze_expr(v.base, live)
+	case Call:
+		switch res in e.res {
+		case Res_Call:
+			// An optional call's arguments only run if there's a value, so they're a branch.
+			callee, _ := v.callee.v.(Field_Expr)
+			optional := res.receiver != nil && (callee.optional || chain_is_optional(res.receiver))
+			if optional {
+				branch := live_copy(live^)
+				analyze_exprs_reversed(res.slots, &branch)
+				live_union(live, branch)
+				if res.receiver != nil do analyze_expr(res.receiver, live)
+				break
+			}
+			// What's lent in place is read at the call, after everything else here, so it comes first walking backwards.
+			offset := res.f.has_self ? 1 : 0
+			if res.receiver != nil && lends_in_place(v, res, 0) do analyze_expr(res.receiver, live)
+			for i := len(res.slots) - 1; i >= 0; i -= 1 {
+				if lends_in_place(v, res, i + offset) do analyze_expr(res.slots[i], live)
+			}
+			for i := len(res.slots) - 1; i >= 0; i -= 1 {
+				if res.slots[i] != nil && !lends_in_place(v, res, i + offset) do analyze_expr(res.slots[i], live)
+			}
+			if res.receiver != nil && !lends_in_place(v, res, 0) do analyze_expr(res.receiver, live)
+		case Res_Variant_Call:
+			analyze_exprs_reversed(res.slots, live)
+		case Res_Value_Call:
+			// As with an optional method call, the arguments of `a?.run(x)` are a branch.
+			if chain_is_optional(v.callee) {
+				branch := live_copy(live^)
+				analyze_exprs_reversed(res.slots, &branch)
+				live_union(live, branch)
+				analyze_expr(v.callee, live)
+				break
+			}
+			if borrows_in_place(v.callee) do analyze_expr(v.callee, live)
+			analyze_exprs_reversed(res.slots, live)
+			if !borrows_in_place(v.callee) do analyze_expr(v.callee, live)
+		case Res_Conversion:
+			if len(v.args) > 0 do analyze_expr(v.args[0].value, live)
+		case Res_Local, Res_Const, Res_Fn, Res_Unit, Res_Record, Res_Lambda:
+		}
+	case Record_Lit:
+		for i := len(v.fields) - 1; i >= 0; i -= 1 do analyze_expr(v.fields[i].value, live)
+	case With_Expr:
+		for i := len(v.fields) - 1; i >= 0; i -= 1 do analyze_expr(v.fields[i].value, live)
+		analyze_expr(v.base, live)
+	case Lambda:
+		// The closure copies what it captures, and its body is analyzed on its own: a capture can run any number of times.
+		res := e.res.(Res_Lambda)
+		saved := current_depth
+		current_depth = saved + 1
+		inner := make(Live)
+		analyze_expr(v.body, &inner)
+		current_depth = saved
+		for b in res.captures do live_add(live, b)
+	case Binary:
+		#partial switch v.op {
+		case .And, .Or, .Coalesce:
+			branch := live_copy(live^)
+			analyze_expr(v.right, &branch)
+			live_union(live, branch)
+			analyze_expr(v.left, live)
+		case .Eq, .Ne, .Lt, .Gt, .Le, .Ge:
+			analyze_borrowed(v.left, v.right, live)
+		case:
+			analyze_expr(v.right, live)
+			analyze_expr(v.left, live)
+		}
+	case Unary:
+		analyze_expr(v.value, live)
+	case Try_Expr:
+		analyze_expr(v.value, live)
+	case If_Expr:
+		if len(v.clauses) > 0 {
+			lend_typed_clause(v)
+			// Each clause that fails goes to the `else`, and what it binds has only just been made.
+			otherwise := live_copy(live^)
+			if v.otherwise != nil do analyze_expr(v.otherwise, &otherwise)
+			current := live_copy(live^)
+			analyze_block(v.then, &current)
+			for i := len(v.clauses) - 1; i >= 0; i -= 1 {
+				if v.clauses[i].pattern != nil do forget_pattern(v.clauses[i].pattern, &current)
+				live_union(&current, otherwise)
+				analyze_expr(v.clauses[i].value, &current)
+			}
+			live_union(live, current)
+			return
+		}
+		then := live_copy(live^)
+		analyze_block(v.then, &then)
+		if v.let_name != "" do live_remove(&then, c.bindings[e])
+		if v.otherwise != nil {
+			otherwise := live_copy(live^)
+			analyze_expr(v.otherwise, &otherwise)
+			live_union(live, otherwise)
+		}
+		live_union(live, then)
+		analyze_expr(v.cond, live)
+	case Match_Type: // never generated: see comptime.odin
+	case Match_Expr:
+		// Later arms run if an earlier arm's guard fails, so what they need is live during that guard.
+		exit := live_copy(live^)
+		accumulated := make(Live)
+		for i := len(v.arms) - 1; i >= 0; i -= 1 {
+			arm := v.arms[i]
+			branch := live_copy(exit)
+			analyze_expr(arm.body, &branch)
+			if arm.guard != nil {
+				live_union(&branch, accumulated)
+				// The next arm's test reads the subject too, so the guard can't be what uses it up.
+				if borrows_in_place(v.subject) do analyze_expr(v.subject, &branch)
+				analyze_expr(arm.guard, &branch)
+			}
+			live_union(&accumulated, branch)
+		}
+		live_union(live, accumulated)
+		analyze_expr(v.subject, live)
+	case Is_Expr:
+		analyze_expr(v.value, live)
+	case Block_Expr:
+		analyze_block(v.block, live)
+	case Range_Expr:
+		analyze_expr(v.to, live)
+		analyze_expr(v.from, live)
+	case Index_Expr:
+		analyze_borrowed(v.base, v.index, live)
+	}
+}
+
+/*
+Borrowing: a parameter a function only reads needs no reference of its own, because whoever called it holds one until it returns. That saves a retain and
+a release per call, and for something like `text.byteAt(i)` in a loop it's most of what the loop costs.
+
+Why it's safe:
+- Any parameter can be borrowed, whatever the function does with it. The function holds no reference, so a read that needs one (returning it, storing it,
+  passing it to something that keeps it) retains first. So the inference here only decides speed, never correctness, and getting it wrong copies at worst.
+- A function holding a lent reference never sees it as unique, because the only way to get something to pass to `List.add` or `with` is to retain
+  it. So nothing is updated in place while a caller relies on it staying as it was.
+- The caller's side needs care. It has to hold what it lends for the whole call, and `lends_in_place` decides when it can do that without making a
+  reference for the purpose. Anything else is evaluated as usual into an owned temporary, lent, and released straight after.
+*/
+
+// Built-ins that only read their arguments, as a mask by position with self first. `leaf` says it runs no Sloppy code, so nothing can change while it runs:
+// these don't call back, and have no `toString`, `compare` or `==` of a program's own to run.
+@(private = "file")
+builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
+	if f.decl.body != nil || f.decl.is_extern do return 0, false
+	switch tprintf("%s.%s", f.owner != nil ? f.owner.name : "", f.name) {
+	case "string.byteAt", "string.charAt", "string.checkOffset", "string.peek", "string.toInt", "string.toFloat", "string.words", "string.lines", "string.slice", "Bytes.at", "Bytes.slice", "Bytes.toMut":
+		return 1, true
+	case "string.__asciiTrim", "string.__asciiTrimStart", "string.__asciiTrimEnd", "string.__unicodeTrim", "string.__unicodeTrimStart", "string.__unicodeTrimEnd", "string.__normalize":
+		return 1, true
+	case "string.equalsIgnoringCase":
+		return 3, true
+	case "MutBytes.push", "MutBytes.at", "MutBytes.set", "MutBytes.slice", "Decimal.__parse", "Decimal.round", "Decimal.movePoint", "Decimal.normalized", "Decimal.abs":
+		return 1, true
+	case "Decimal.divide":
+		return 3, true
+	case "string.contains", "string.startsWith", "string.endsWith", "string.indexOf", "string.lastIndexOf", "string.split", "MutBytes.pushAll":
+		return 3, true
+	case "List.get", "MutList.get", "MutList.push", "MutList.set", "MutList.pop", "MutList.insert", "MutList.remove", "MutList.clear", "MutMap.clear", "Map.keys", "MutMap.keys", "Map.values", "MutMap.values", "Map.entries", "MutMap.entries", "Set.toList", "MutSet.toList":
+		return 1, true
+	case "List.join", "List.sortedBy", "Map.get", "MutMap.get", "Map.has", "MutMap.has", "Set.has", "MutSet.has", "MutMap.remove", "MutSet.remove":
+		return 3, false
+	case "MutMap.put", "MutSet.add":
+		return 1, false
+	case "Weak.new", "Weak.get":
+		return 1, true
+	}
+	return 0, false
+}
+
+// Whether this parameter of this function is lent, with self first.
+param_borrowed :: proc(f: ^Fn_Info, index: int) -> bool {
+	if f.borrow_state == .Unchecked do infer_borrows(f)
+	// Still being worked out means recursion through another function, which then treats it as owned. That's only slower.
+	return f.borrow_state == .Done && index < len(f.borrows) && f.borrows[index]
+}
+
+@(private = "file")
+Read_Walk :: struct {
+	f:        ^Fn_Info,
+	id:       int, // which walk this is, as a parameter's binding says it's one of this walk's with it: see `walk_param`
+	consumed: []bool,
+}
+
+// A number for each walk, as one walk can start another, for a function the first one calls.
+@(private = "file")
+read_walks: int
+
+// Makes this binding the walk's parameter at this index.
+@(private = "file")
+walk_param :: proc(walk: ^Read_Walk, b: ^Binding, index: int) {
+	b.read_walk = walk.id
+	b.read_index = index
+}
+
+@(private = "file")
+infer_borrows :: proc(f: ^Fn_Info) {
+	f.borrow_state = .Checking
+	defer f.borrow_state = .Done
+	count := len(f.params) + (f.has_self ? 1 : 0)
+	f.borrows = make([]bool, count)
+	if f.decl.is_extern || (f.owner != nil && f.owner.kind == .Interface) do return
+	if f.decl.body == nil {
+		mask, _ := builtin_lends(f)
+		for i in 0 ..< count do f.borrows[i] = mask & (1 << u8(i)) != 0
+		return
+	}
+	read_walks += 1
+	walk := Read_Walk{f = f, id = read_walks, consumed = make([]bool, count)}
+	params := make([]^Binding, count, context.temp_allocator)
+	offset := f.has_self ? 1 : 0
+	if f.has_self do params[0] = f.self_binding
+	for b, i in f.bindings do params[i + offset] = b
+	for b, i in params {
+		if b == nil do continue
+		walk_param(&walk, b, i)
+		// One that a closure can reassign, or one that changes, isn't something to read all the way through the call.
+		if b.is_var || b.boxed do walk.consumed[i] = true
+	}
+	walk_block(&walk, f.decl.body)
+	for b, i in params {
+		if b == nil do continue
+		f.borrows[i] = !walk.consumed[i]
+		if f.borrows[i] do b.no_move = true // it's not this function's to move
+	}
+}
+
+// A loop over a `List` holds the list, which can't change while it does, so it holds every item too. A body that only reads its item needs no reference of its own.
+@(private = "file")
+lend_loop_item :: proc(b: ^Binding, v: For_Stmt) {
+	t := prune(v.iterable.type)
+	if b.is_var || b.boxed || t == nil || t.kind != .Named || !t.info.is_prelude || t.info.name != "List" do return
+	read_walks += 1
+	walk := Read_Walk{id = read_walks, consumed = make([]bool, 1)}
+	walk_param(&walk, b, 0)
+	walk_block(&walk, v.body)
+	if walk.consumed[0] do return
+	b.lent_item = true
+	b.no_move = true
+}
+
+// `if let x: Shape.Circle = shape` names what `shape` holds, as that variant. If the block only reads `x`, and doesn't give `shape` away,
+// `shape` holds it for as long as `x` is there, so `x` needs no reference of its own. It's what a union's JSON writer asks of each variant.
+@(private = "file")
+lend_typed_clause :: proc(v: If_Expr) {
+	if len(v.clauses) != 1 || v.clauses[0].pattern == nil do return
+	if _, is_typed := v.clauses[0].pattern.v.(Pat_Typed); !is_typed do return
+	x := c.bindings[v.clauses[0].pattern]
+	res, is_local := v.clauses[0].value.res.(Res_Local)
+	if x == nil || !is_local || x.boxed do return
+	if _, is_name := v.clauses[0].value.v.(Ident); !is_name do return
+	held := res.binding
+	if held.is_var || held.boxed do return
+	read_walks += 1
+	walk := Read_Walk{id = read_walks, consumed = make([]bool, 2)}
+	walk_param(&walk, x, 0)
+	walk_param(&walk, held, 1)
+	walk_block(&walk, v.then)
+	if walk.consumed[0] || walk.consumed[1] do return
+	x.lent_item = true
+	x.no_move = true
+}
+
+@(private = "file")
+walk_block :: proc(walk: ^Read_Walk, b: ^Block) {
+	for s in b.stmts do walk_stmt(walk, s)
+}
+
+@(private = "file")
+walk_stmt :: proc(walk: ^Read_Walk, s: ^Stmt) {
+	switch v in s.v {
+	case Let_Stmt:
+		walk_expr(walk, v.value, true)
+		if v.otherwise != nil do walk_block(walk, v.otherwise)
+	case Assign_Stmt:
+		#partial switch target in v.target.v {
+		case Ident:
+			walk_expr(walk, v.target, true)
+		case Field_Expr:
+			walk_expr(walk, target.base, false)
+		case Index_Expr:
+			walk_expr(walk, target.base, false)
+			walk_expr(walk, target.index, true)
+		}
+		walk_expr(walk, v.value, true)
+	case Expr_Stmt:
+		walk_expr(walk, v.expr, true)
+	case Return_Stmt:
+		if v.value != nil do walk_expr(walk, v.value, true)
+	case Jump_Stmt:
+	case While_Stmt:
+		walk_expr(walk, v.cond, true)
+		walk_block(walk, v.body)
+	case For_Stmt:
+		walk_expr(walk, v.iterable, false) // the loop holds a copy
+		walk_block(walk, v.body)
+	case Defer_Stmt:
+		walk_expr(walk, v.expr, true)
+	case Assert_Stmt:
+		walk_expr(walk, v.cond, true)
+	case Scope_Stmt:
+		walk_block(walk, v.body)
+	}
+}
+
+// `keeps` says this expression's value must be owned by whatever receives it. Anything not known to be only a read counts as that.
+@(private = "file")
+walk_expr :: proc(walk: ^Read_Walk, e: ^Expr, keeps: bool) {
+	if e == nil do return
+	switch v in e.v {
+	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit, Dot_Name, Path_Expr: // a path is a `FieldPath` literal by now
+	case Lambda:
+		// It copies what it captures, which is a read like any other from here.
+	case Ident:
+		if res, ok := e.res.(Res_Local); ok && keeps {
+			if b := res.binding; b.read_walk == walk.id do walk.consumed[b.read_index] = true
+		}
+	case String_Lit:
+		for part in v.parts do walk_expr(walk, part, false)
+	case List_Lit:
+		for item in v.items do walk_expr(walk, item, true)
+	case Field_Expr:
+		walk_expr(walk, v.base, is_held_read(e) && keeps)
+	case Index_Expr:
+		walk_expr(walk, v.base, false)
+		walk_expr(walk, v.index, true)
+	case Is_Expr:
+		walk_expr(walk, v.value, false)
+	case Call:
+		switch res in e.res {
+		case Res_Call:
+			callee, _ := v.callee.v.(Field_Expr)
+			offset := res.f.has_self ? 1 : 0
+			lent :: proc(walk: ^Read_Walk, res: Res_Call, index: int) -> bool {
+				return res.f.decl.is_extern || res.f == walk.f || lends_param(res, index)
+			}
+			if res.receiver != nil {
+				optional := callee.optional || chain_is_optional(res.receiver)
+				walk_expr(walk, res.receiver, !optional && !lent(walk, res, 0))
+			}
+			for slot, i in res.slots do walk_expr(walk, slot, !lent(walk, res, i + offset))
+		case Res_Variant_Call:
+			for slot in res.slots do walk_expr(walk, slot, true)
+		case Res_Value_Call:
+			walk_expr(walk, v.callee, false)
+			for slot in res.slots do walk_expr(walk, slot, true)
+		case Res_Conversion:
+			// `int(d)` and `float(d)` only read a `Decimal`: see `gen_conversion`.
+			if len(v.args) > 0 do walk_expr(walk, v.args[0].value, !(is_decimal(v.args[0].value.type) && res.info.kind == .Prim && !is_decimal(res.info.self_type)))
+		case Res_Local, Res_Const, Res_Fn, Res_Unit, Res_Record, Res_Lambda:
+		}
+	case Record_Lit:
+		for field in v.fields do walk_expr(walk, field.value, true)
+	case With_Expr:
+		walk_expr(walk, v.base, true)
+		for field in v.fields do walk_expr(walk, field.value, true)
+	case Binary:
+		#partial switch v.op {
+		case .Eq, .Ne, .Lt, .Gt, .Le, .Ge:
+			walk_expr(walk, v.left, false)
+			walk_expr(walk, v.right, false)
+		case .Coalesce:
+			walk_expr(walk, v.left, false)
+			walk_expr(walk, v.right, true)
+		case:
+			// `Decimal` arithmetic only reads its sides: see `gen_binary`.
+			keeps := !is_decimal(e.type)
+			walk_expr(walk, v.left, keeps)
+			walk_expr(walk, v.right, keeps)
+		}
+	case Unary:
+		walk_expr(walk, v.value, !is_decimal(e.type))
+	case Try_Expr:
+		walk_expr(walk, v.value, true)
+	case If_Expr:
+		for clause in v.clauses do walk_expr(walk, clause.value, clause.pattern == nil)
+		walk_expr(walk, v.cond, v.let_name == "")
+		walk_block(walk, v.then)
+		walk_expr(walk, v.otherwise, true)
+	case Match_Type: // never generated: see comptime.odin
+	case Match_Expr:
+		walk_expr(walk, v.subject, false)
+		for arm in v.arms {
+			walk_expr(walk, arm.guard, true)
+			walk_expr(walk, arm.body, true)
+		}
+	case Block_Expr:
+		walk_block(walk, v.block)
+	case Range_Expr:
+		walk_expr(walk, v.from, true)
+		walk_expr(walk, v.to, true)
+	}
+}
+
+// Whether `borrow` can name this without making anything, and no closure can replace what it starts from.
+@(private = "file")
+is_place :: proc(e: ^Expr) -> bool {
+	#partial switch v in e.v {
+	case Ident:
+		res, is_local := e.res.(Res_Local)
+		return is_local && !res.binding.boxed
+	case Field_Expr:
+		return borrows_in_place(e) && is_place(v.base)
+	case Index_Expr:
+		return is_place(v.base) && is_simple(v.index)
+	}
+	return false
+}
+
+// Whether a function only works out its result from what it's given, with numbers and other functions like it: it calls nothing else, so
+// nothing it runs can change a `MutList` or a `var` field that a caller lends it something from. As `lineTotal(total, prices[i], qtys[i])`.
+@(private = "file")
+changes_nothing :: proc(f: ^Fn_Info) -> bool {
+	if f.decl.body == nil || f.decl.is_extern do return false
+	if known, ok := g.changes_nothing_of[f]; ok do return known
+	g.changes_nothing_of[f] = false // while it's worked out, as for recursion
+	answer := block_only_reads(f.decl.body)
+	g.changes_nothing_of[f] = answer
+	return answer
+}
+
+@(private = "file")
+block_only_reads :: proc(b: ^Block) -> bool {
+	for s in b.stmts {
+		#partial switch v in s.v {
+		case Let_Stmt:
+			if v.otherwise != nil || !only_reads(v.value) do return false
+		case Return_Stmt:
+			if v.is_skip || v.is_provide || !only_reads(v.value) do return false
+		case Expr_Stmt:
+			if !only_reads(v.expr) do return false
+		case:
+			return false
+		}
+	}
+	return true
+}
+
+// For `changes_nothing`: numbers, reads and calls of functions like it. A literal of a ruled type, or arithmetic on one, runs its rule, and a
+// type of a program's own can have its own `==` and `<`, so those have to be built in.
+@(private = "file")
+only_reads :: proc(e: ^Expr) -> bool {
+	if e == nil do return true
+	prim :: proc(t: ^Type) -> bool {
+		t := prune(t)
+		return t != nil && t.kind == .Prim
+	}
+	#partial switch v in e.v {
+	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit:
+		return prim(e.type)
+	case String_Lit:
+		return len(v.parts) == 0
+	case Ident:
+		#partial switch _ in e.res {
+		case Res_Local, Res_Const:
+			return true
+		}
+	case Field_Expr:
+		if v.optional do return false
+		#partial switch _ in e.res {
+		case Res_Fn, Res_Unit, Res_Const:
+			return false
+		}
+		return only_reads(v.base)
+	case Binary:
+		return prim(v.left.type) && prim(v.right.type) && v.op != .Coalesce && only_reads(v.left) && only_reads(v.right)
+	case Unary:
+		return prim(v.value.type) && only_reads(v.value)
+	case Call:
+		for arg in v.args do if !only_reads(arg.value) do return false
+		#partial switch res in e.res {
+		case Res_Conversion:
+			return res.info.kind == .Prim
+		case Res_Call:
+			for slot in res.slots do if !only_reads(slot) do return false
+			return only_reads(res.receiver) && changes_nothing(res.f)
+		}
+	case If_Expr:
+		if len(v.clauses) > 0 || v.let_name != "" do return false
+		return only_reads(v.cond) && block_only_reads(v.then) && only_reads(v.otherwise)
+	case Block_Expr:
+		return block_only_reads(v.block)
+	}
+	return false
+}
+
+// Whether reading this runs nothing that could change anything else.
+@(private = "file")
+is_simple :: proc(e: ^Expr) -> bool {
+	#partial switch v in e.v {
+	case Int_Lit, Char_Lit, Float_Lit, Bool_Lit:
+		return true
+	case String_Lit:
+		return len(v.parts) == 0
+	case Ident:
+		_, is_local := e.res.(Res_Local)
+		return is_local
+	case Field_Expr:
+		return borrows_in_place(e) && is_simple(v.base)
+	case Index_Expr:
+		return is_simple(v.base) && is_simple(v.index)
+	case Binary:
+		#partial switch v.op {
+		case .Eq, .Ne, .Lt, .Gt, .Le, .Ge, .And, .Or, .Coalesce:
+			return false // `==` and `<` can be a program's own
+		}
+		return is_simple(v.left) && is_simple(v.right)
+	case Unary:
+		return is_simple(v.value)
+	}
+	return false
+}
+
+// Whether what this names stays what it is as long as the local it starts from is held: nothing can replace a field that isn't `var`, and a `List` isn't
+// changed in place while something still holds it.
+@(private = "file")
+stays_put :: proc(e: ^Expr) -> bool {
+	#partial switch v in e.v {
+	case Ident:
+		return true
+	case Field_Expr:
+		return !field_can_change(v.base.type, v.name) && stays_put(v.base)
+	case Index_Expr:
+		t := prune(v.base.type)
+		return t != nil && t.kind == .Named && t.info.is_prelude && t.info.name == "List" && stays_put(v.base)
+	}
+	return false
+}
+
+@(private = "file")
+field_can_change :: proc(t: ^Type, name: string) -> bool {
+	t := prune(t)
+	if t == nil || (t.kind != .Named && t.kind != .Variant) do return true
+	for f in t.info.fields {
+		if f.name == name do return f.is_var
+	}
+	for variant in t.info.variants {
+		for f in variant.fields {
+			if f.name == name && f.is_var do return true
+		}
+	}
+	return false
+}
+
+// Whether reading this can come out differently once what's beside it has run: it starts at a `var`, or it has an index, which panics at the point it's read.
+@(private = "file")
+order_matters :: proc(e: ^Expr) -> bool {
+	#partial switch v in e.v {
+	case Ident:
+		res, is_local := e.res.(Res_Local)
+		return is_local && res.binding.is_var
+	case Field_Expr:
+		return order_matters(v.base)
+	}
+	return true
+}
+
+// Whether a call can pass this argument without making a reference for it: it's held by something that goes on holding it through the call, and it can't
+// come to mean something else first. By position, with self first.
+//
+// Who holds it: the local at the start of the chain. That's why `analyze_expr` counts it as read at the call, so nothing before then moves it away.
+lends_in_place :: proc(v: Call, res: Res_Call, index: int) -> bool {
+	f := res.f
+	offset := f.has_self ? 1 : 0
+	if index < offset && res.receiver == nil do return false
+	if index >= offset && index - offset >= len(res.slots) do return false
+	arg := index < offset ? res.receiver : res.slots[index - offset]
+	if arg == nil || !lends_param(res, index) do return false
+	callee, _ := v.callee.v.(Field_Expr)
+	if res.receiver != nil && (callee.optional || chain_is_optional(res.receiver)) do return false
+	if !is_place(arg) do return false
+	// While the function runs. One that runs no Sloppy can't change a thing, and otherwise it has to be something that can't change.
+	steady := stays_put(arg)
+	if _, leaf := builtin_lends(f); !leaf && !steady && !changes_nothing(f) do return false
+	if steady && !order_matters(arg) do return true
+	// While what's beside it is worked out, since what's lent is read after that.
+	if res.receiver != nil && index >= offset && !is_simple(res.receiver) do return false
+	for slot, i in res.slots {
+		if slot != nil && i + offset != index && !is_simple(slot) do return false
+	}
+	return true
+}
+
+// Whether a call only lends what it passes in this place. A call of a bound's method on a `T` is decided once for every instance, before
+// it's known whose method it'll be, and lends everything, as a method usually only reads what it's given. Then an instance costs what
+// calling that method directly would, and one whose method keeps something pays for its own reference, in `lend_owned`.
+@(private = "file")
+lends_param :: proc(res: Res_Call, index: int) -> bool {
+	if is_bound_call(res) do return true
+	return param_borrowed(res.f, index)
+}
+
+// A call of a method of what a `T` is bound by, on a `T`.
+@(private = "file")
+is_bound_call :: proc(res: Res_Call) -> bool {
+	return res.f.owner != nil && res.f.owner.kind == .Interface && res.receiver != nil && res.receiver.type != nil && prune(res.receiver.type).kind == .Param
+}
+
+// What `lends_in_place` said could be read in place, given to a callee that keeps it (a bound's method can): it gets a reference of its own.
+@(private = "file")
+lend_owned :: proc(e: ^Expr, want: ^Type, owned: bool, after: ^[dynamic]string) -> string {
+	value := lend_in_place(e, want, after)
+	if !owned || conversion(mono(e.type), want) != "" do return value // a conversion made a copy already
+	return new_owned_copy(ctype(want), value)
+}
+
+// Reads what `lends_in_place` said could be read in place. If this was the local's last use, it's released after the call.
+@(private = "file")
+lend_in_place :: proc(e: ^Expr, want: ^Type, after: ^[dynamic]string) -> string {
+	place: string
+	#partial switch v in e.v {
+	case Ident:
+		res := e.res.(Res_Local)
+		ct := ctype(mono(res.binding.type))
+		place = g.fc.names[res.binding]
+		// While an assert is noting what it's made of, the local stays where it is to the end of its block, so a failure can show it.
+		if ct.rc && e.moves && !(g.fc.parts != nil && len(g.fc.frames) == g.fc.parts_depth) do append(after, aprintf("{{ %s old = %s; %s = %s; %s }}", ct.name, place, place, zero_literal(ct), release_of(ct, "old")))
+	case Field_Expr:
+		place = field_place(borrow(v.base), canon(mono(v.base.type)), v.name)
+	case Index_Expr:
+		length, items := list_parts(v.base, borrow(v.base))
+		index := local_name("i")
+		w("int64_t %s = %s;", index, gen_expr(v.index))
+		if !loop_in_range(v.base, v.index) do emit_index_check(length, index, e.pos)
+		place = tprintf("%s[%s]", items, index)
+	}
+	if g.fc.parts != nil do note_part(e, place, true)
+	from := mono(e.type)
+	if conversion(from, want) != "" do return convert(new_owned_copy(ctype(from), place), from, want)
+	return place
+}
+
+// `__marshal<T>` and `__unmarshal<T>` are the same call for any `T`, and this is where each goes once `T` is known. It's the one thing
+// marshalling needs from here: the rest is Sloppy, in the prelude and generated by marshal_lower.odin. The checker has made sure of `T`.
+@(private = "file")
+marshal_target :: proc(inst: ^Instance, name: string) -> ^Instance {
+	return marshal_target_of(canon(inst.to[0]), name)
+}
+
+@(private = "file")
+marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
+	if t.kind == .Named && !t.info.is_prelude do make_wire_methods(t.info)
+	// A `json.Format`'s writer and reader are a type's own, or `Option`'s, `List`'s and `Map`'s, and whatever has no keys of its own uses the plain ones.
+	if name == "__writeJsonSpelled" || name == "__readJsonSpelled" {
+		if t.kind == .Named && t.info.is_prelude {
+			helper := tprintf("%s%s", name, t.info == option_info ? "Option" : t.info.name)
+			if helper in c.prelude.fns {
+				f := marshal_helper(helper)
+				return instance(f, f.tparams, t.args)
+			}
+		} else if t.kind == .Named {
+			if f, ok := t.info.methods[name]; ok do return instance(f, t.info.params, t.args)
+		}
+		return marshal_target_of(t, name == "__writeJsonSpelled" ? "__writeJson" : "__readJson")
+	}
+	// `never` is what's settled on for a generic's `T` that's only in a parameter that was left out, as in `json: T? = None`. Nothing can reach it, but it must be valid C.
+	if t.kind == .Void || t.kind == .Never do return instance(marshal_helper(tprintf("%s_void", name)), nil, nil)
+	if is_decimal(t) do return decimal_wire(name)
+	if t.kind == .Prim {
+		helper := tprintf("%s_%s", name, type_name(t))
+		if name == "__writeJson" && helper not_in c.prelude.fns do return json_via(t)
+		if name == "__readJson" && helper not_in c.prelude.fns do return json_read_none(t)
+		return instance(marshal_helper(helper), nil, nil)
+	}
+	if name == "__readJson" && t.kind != .Named do return json_read_none(t)
+	if t.kind != .Named {
+		gen_error(aprintf("`%s` can't be encoded here", type_name(t)))
+		return instance(marshal_helper(tprintf("%s_void", name)), nil, nil)
+	}
+	if t.info.is_prelude {
+		suffix := t.info == option_info ? "Option" : t.info.name
+		helper := tprintf("%s%s", name, suffix)
+		if name == "__writeJson" && helper not_in c.prelude.fns do return json_via(t)
+		if name == "__readJson" && helper not_in c.prelude.fns do return json_read_none(t)
+		f := marshal_helper(helper)
+		return instance(f, f.tparams, t.args)
+	}
+	if name == "__writeJson" && name not_in t.info.methods {
+		// A record's is the prelude's `__writeJsonRecord`, made for it, and a union's `__writeJsonNames` or `__writeJsonUnion`. One whose
+		// `Marshal` was refused was already reported at its declaration, and its `__marshal` has no body, so nothing is made that would
+		// report it again from inside the prelude.
+		if m, ok := t.info.methods["__marshal"]; ok && m.decl.is_generated && m.decl.body != nil && (t.info.kind == .Record || t.info.kind == .Union) {
+			writer := "__writeJsonRecord"
+			if t.info.kind == .Union {
+				only_names := true
+				for v in t.info.variants do only_names = only_names && len(v.fields) == 0 && len(v.payload) == 0
+				writer = only_names ? "__writeJsonNames" : "__writeJsonUnion"
+			}
+			f := marshal_helper(writer)
+			return instance(f, f.tparams, []^Type{t})
+		}
+		return json_via(t) // an interface, which has only `__marshal`
+	}
+	// A plain record's readers are the prelude's `__unmarshalRecord` and `__readJsonRecord`, made for it, and a union's `__unmarshalNames`
+	// and `__readJsonNames` or `__unmarshalUnion` and `__readJsonUnion`. A view's and a change's are still its own.
+	if (name == "__unmarshal" || name == "__readJson") && name not_in t.info.methods && reads_as_fields(t.info) {
+		kind := "Record"
+		if t.info.kind == .Union {
+			only_names := true
+			for v in t.info.variants do only_names = only_names && len(v.fields) == 0 && len(v.payload) == 0
+			kind = only_names ? "Names" : "Union"
+		}
+		f := marshal_helper(tprintf("%s%s", name, kind))
+		return instance(f, f.tparams, []^Type{t})
+	}
+	if name == "__readJson" && name not_in t.info.methods do return json_read_none(t)
+	// A record's or a union's generated tree is a call of the prelude's template, which this calls directly, so the method is only what
+	// an interface's table holds.
+	if name == "__marshal" {
+		if made := delegated_template(t.info.methods[name]); made != nil do return instance(made, made.tparams, []^Type{t})
+	}
+	return instance(t.info.methods[name], t.info.params, t.args)
+}
+
+// A `Decimal`'s `__marshal` and the rest are the `decimal` package's, as `__marshalDecimal`, since the prelude can't name it.
+@(private = "file")
+decimal_wire :: proc(name: string) -> ^Instance {
+	f, ok := t_decimal.info.pkg.fns[tprintf("%sDecimal", name)]
+	if !ok do fmt.panicf("the decimal package has no `%sDecimal`", name)
+	return instance(f, nil, nil)
+}
+
+// Whether a type is read with the prelude's readers: a record or union of the program's that's on the wire as itself, whose generated
+// `__marshal` is there to say so, and which isn't a view or a change.
+@(private = "file")
+reads_as_fields :: proc(info: ^Named_Info) -> bool {
+	if info.kind != .Record && info.kind != .Union || info.type_decl == nil || info.type_decl.derived != nil do return false
+	m, ok := info.methods["__marshal"]
+	return ok && m.decl.is_generated && m.decl.body != nil
+}
+
+// The template a generated method is nothing but a call of, as `fn Line.__marshal(self): __Wire { return __marshalRecord(self) }` is.
+@(private = "file")
+delegated_template :: proc(m: ^Fn_Info) -> ^Fn_Info {
+	ready_wire_method(m)
+	if m == nil || !m.decl.is_generated || m.decl.body == nil || len(m.decl.body.stmts) != 1 do return nil
+	ret, is_return := m.decl.body.stmts[0].v.(Return_Stmt)
+	if !is_return || ret.value == nil do return nil
+	call, is_call := ret.value.res.(Res_Call)
+	if !is_call || !call.f.decl.reads_types || call.f.library != "prelude" do return nil
+	return call.f
+}
+
+// What has no reader of its own gives up, and goes the long way.
+@(private = "file")
+json_read_none :: proc(t: ^Type) -> ^Instance {
+	f := marshal_helper("__readJsonNo")
+	return instance(f, f.tparams, []^Type{t})
+}
+
+// What has no writer of its own goes through `__marshal`, as it did before there were writers.
+@(private = "file")
+json_via :: proc(t: ^Type) -> ^Instance {
+	f := marshal_helper("__writeJsonVia")
+	return instance(f, f.tparams, []^Type{t})
+}
+
+// An unnamed union is whichever member it holds, with nothing on the wire to say so, so reading one goes by what's there: `__unionKind` looks, and each member takes what it can be read from.
+// The checker has made sure that's only one of them.
+@(private = "file")
+marshal_union :: proc(t: ^Type) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "  switch (a0.tag) {\n")
+	for m, i in t.members do sbprintf(&b, "  case %d: return %s(a0.as.m%d);\n", i, marshal_target_of(m, "__marshal").name, i)
+	strings.write_string(&b, "  }\n  __builtin_unreachable();\n")
+	return strings.clone(strings.to_string(b))
+}
+
+@(private = "file")
+unmarshal_union :: proc(inst: ^Instance, t: ^Type) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	wire_ct, decoding_ct := ctype(inst.params[0]), ctype(inst.params[1])
+	takes: bit_set[Wire_Kind]
+	seen := make(map[^Named_Info]bool, context.temp_allocator)
+	for m in t.members do takes += wire_kinds(m, &seen)
+	sbprintf(&b, "  %s\n  %s\n  switch (%s(a0, a1, %d)) {{\n", retain_of(wire_ct, "a0"), retain_of(decoding_ct, "a1"), instance(marshal_helper("__unionKind"), nil, nil).name, transmute(u8)takes)
+	for m in t.members {
+		for kind in wire_kinds(m, &seen) do sbprintf(&b, "  case %d:\n", int(kind))
+		member := marshal_target_of(m, "__unmarshal")
+		sbprintf(&b, "    return %s(%s(a0, a1));\n", conversion(member.ret, inst.ret), member.name)
+	}
+	sbprintf(&b, "  }}\n  %s\n  %s\n  return (%s)%s;\n", release_of(wire_ct, "a0"), release_of(decoding_ct, "a1"), ctype(inst.ret).name, "{.tag = 1}")
+	return strings.clone(strings.to_string(b))
+}
+
+// `__describe<T>` is the same call for any `T`, like `__marshal`, but for any `T` at all: what has no wire form says so, since a route's errors needn't be `Marshal`.
+// A union of errors goes round one member at a time, as the rest of it is a `T` like any other.
+@(private = "file")
+describe_call :: proc(inst: ^Instance) -> string {
+	t := canon(inst.to[0])
+	generic :: proc(name: string, to: []^Type) -> string {
+		f := marshal_helper(name)
+		return aprintf("  return %s(a0);\n", instance(f, f.tparams, to).name)
+	}
+	#partial switch t.kind {
+	case .Void, .Never:
+		return generic("__describeNothing", nil)
+	case .Prim:
+		if t.prim == .Decimal do return aprintf("  return %s(a0);\n", decimal_wire("__describe").name)
+		return aprintf("  return %s(a0, %s);\n", instance(marshal_helper("__describePrim"), nil, nil).name, string_literal(type_name(t)))
+	case .Set:
+		rest := len(t.members) == 2 ? t.members[1] : make_set(t.members[1:])
+		return generic("__describeEither", []^Type{t.members[0], rest})
+	case .Named, .Variant:
+		if t.info.is_prelude {
+			name := t.info == option_info ? "__describeOption" : tprintf("__describe%s", t.info.name)
+			if name in c.prelude.fns do return generic(name, t.args)
+		} else if can_be_written(t) {
+			make_wire_methods(t.info)
+			if f, ok := t.info.methods["__describe"]; ok do return aprintf("  return %s(a0);\n", instance(f, t.info.params, t.args).name)
+		}
+	}
+	return aprintf("  return %s(a0, %s);\n", instance(marshal_helper("__describeUnknown"), nil, nil).name, string_literal(described_name(t)))
+}
+
+// Whether a type can be written. Every record and union is generated for it, but only some can be: one that holds a function can't.
+@(private = "file")
+can_be_written :: proc(t: ^Type) -> bool {
+	whole := t.kind == .Variant ? named_type(t.info, t.args) : t
+	seen := make(map[^Named_Info]bool, context.temp_allocator)
+	return marshal_reason(whole, &seen, {.Write}) == ""
+}
+
+// What a type is called from outside the program: `time.Instant`, `Page<User>`.
+@(private = "file")
+described_name :: proc(t: ^Type) -> string {
+	t := canon(t)
+	if t.kind != .Named && t.kind != .Variant do return type_name(t)
+	if t.info == option_info do return tprintf("%s?", described_name(t.args[0]))
+	b := strings.builder_make(context.temp_allocator)
+	if !t.info.is_prelude && t.info.pkg != nil && t.info.pkg != c.root do sbprintf(&b, "%s.", t.info.pkg.name)
+	strings.write_string(&b, t.info.name)
+	for a, i in t.args do sbprintf(&b, "%s%s", i == 0 ? "<" : ", ", described_name(a))
+	if len(t.args) > 0 do strings.write_string(&b, ">")
+	return strings.to_string(b)
+}
+
+// A part of a `StringTemplate`: `T`'s wire form if it has one, and otherwise the text it shows as, so what isn't `Marshal` or is `Redacted` is only ever shown.
+@(private = "file")
+wire_target :: proc(inst: ^Instance) -> ^Instance {
+	t := inst.to[0]
+	if t.kind == .Prim && is_float_prim(t.prim) {
+		f := marshal_helper("__wireFloat")
+		return instance(f, f.tparams, inst.to)
+	}
+	marshals := t.kind == .Prim ? is_decimal(t) || tprintf("__marshal_%s", type_name(t)) in c.prelude.fns : t.kind == .Named
+	if marshals do marshals = can_be_written(t)
+	if marshals {
+		// `Bytes` anywhere in what's shown is shown as `<3 bytes>` here: a log line has no use for a base64 payload, which can be large or secret.
+		seen := make(map[^Named_Info]bool, context.temp_allocator)
+		if holds_bytes(t, &seen) {
+			f := marshal_helper("__wireShown")
+			return instance(f, f.tparams, inst.to)
+		}
+		return marshal_target(inst, "__marshal")
+	}
+	f := marshal_helper("__shownWire")
+	return instance(f, f.tparams, inst.to)
+}
+
+// Whether there's a `Bytes` anywhere in this type. It can say yes for one that's only in a field a type's own `marshal` leaves out.
+@(private = "file")
+holds_bytes :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> bool {
+	t := canon(t)
+	#partial switch t.kind {
+	case .Set:
+		for m in t.members do if holds_bytes(m, seen) do return true
+	case .Named, .Variant:
+		info := t.info
+		if info.is_prelude && info.name == "Bytes" do return true
+		for a in t.args do if holds_bytes(a, seen) do return true
+		if info in seen do return false
+		seen[info] = true
+		for f in info.fields do if holds_bytes(subst(f.type, info.params, t.args), seen) do return true
+		for v in info.variants {
+			for f in v.fields do if holds_bytes(subst(f.type, info.params, t.args), seen) do return true
+			for p in v.payload do if holds_bytes(subst(p, info.params, t.args), seen) do return true
+		}
+		if info.kind == .Distinct && info.base != nil do return holds_bytes(subst(info.base, info.params, t.args), seen)
+	}
+	return false
+}
+
+@(private = "file")
+marshal_helper :: proc(name: string) -> ^Fn_Info {
+	f, ok := c.prelude.fns[name]
+	if !ok do fmt.panicf("the prelude has no `%s`", name)
+	return f
+}
+
+// What `__mark<Tag, T>()` and `__marked<Tag, T>()` are known by: their two types.
+@(private = "file")
+mark_key :: proc(inst: ^Instance) -> string {return marked_key(inst.to)}
+
+@(private = "file")
+marked_key :: proc(types: []^Type) -> string {
+	return tprintf("%s|%s", type_key(canon(mono(types[0]))), type_key(canon(mono(types[1]))))
+}
+
+// C bodies for what the prelude declares without one. Every parameter is owned, so each releases what it doesn't keep.
+@(private = "file")
+builtin_body :: proc(inst: ^Instance) -> (string, bool) {
+	f := inst.f
+	owner := f.owner != nil ? f.owner.name : ""
+	key := tprintf("%s.%s", owner, f.name)
+	ret_ct := ctype(inst.ret)
+	r := ret_ct.name
+
+	switch key {
+	case ".__as":
+		// What a pool holds is one engine's `Db` or the other's, as only those start with what `sloppy_db.h` asks of a connection.
+		named :: proc(t: ^Type) -> ^Named_Info {
+			t := canon(t)
+			return t.kind == .Named ? t.info : nil
+		}
+		if to := named(inst.to[1]); to != nil && to.name == "__DbAny" && is_sql_pkg(to.pkg) {
+			from := named(inst.to[0])
+			if from == nil || !(from.name == "__DbAny" || from.name == "Db" && is_sql_pkg(from.pkg)) do gen_error(aprintf("a `Pool` is for a database's connections, and its `open` makes a `%s`", type_name(inst.to[0])))
+		}
+		// Only a `TaskLocal`'s frames hold one type as another, and then it takes a cast.
+		if ctype(inst.to[0]) != ret_ct do return aprintf("  return (%s)a0;\n", r), true
+		return "  return a0;\n", true
+	case ".debug":
+		shown := ctype(inst.to[0])
+		release := release_of(shown, "a0")
+		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n%s  return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "a0", inside = true), release != "" ? tprintf("  %s\n", release) : ""), true
+	case ".__isVoid":
+		return aprintf("  return %d;\n", inst.to[0].kind == .Void ? 1 : 0), true
+	case ".__callerName":
+		// Only reached as a value, where no call says whose it is.
+		return aprintf("  return %s;\n", string_literal("")), true
+	case ".__isType":
+		return aprintf("  return %d;\n", types_equal(canon(inst.to[0]), canon(inst.to[1])) ? 1 : 0), true
+	case ".__asSame":
+		if types_equal(canon(inst.to[0]), canon(inst.to[1])) do return "  return a0;\n", true
+		return aprintf("  sl_panic(\"__asSame\", \"`%s` isn't `%s`\");\n", type_name(inst.to[0]), type_name(inst.to[1])), true
+	case ".__typeName":
+		t := canon(inst.to[0])
+		b := strings.builder_make(context.temp_allocator)
+		if t.kind == .Set {
+			strings.write_string(&b, "  SlString *out = 0;\n  switch (a0.tag) {\n")
+			for m, i in t.members do sbprintf(&b, "  case %d: out = %s; break;\n", i, string_literal(type_name(m)))
+			strings.write_string(&b, "  }\n")
+		} else {
+			sbprintf(&b, "  SlString *out = %s;\n", string_literal(type_name(t)))
+		}
+		if rel := release_of(ctype(t), "a0"); rel != "" do sbprintf(&b, "  %s\n", rel)
+		strings.write_string(&b, "  return out;\n")
+		return strings.clone(strings.to_string(b)), true
+	case ".__wireOf":
+		return aprintf("  return %s(a0);\n", wire_target(inst).name), true
+	case ".__locals":
+		// One slot, per task if there are tasks. Without them it's here, so a program that uses this and no tasks doesn't link the scheduler.
+		if !g.tasks && !g.locals_declared {
+			g.locals_declared = true
+			strings.write_string(&g.protos, "static SlObj *sl_locals;\n")
+		}
+		return aprintf("  SlObj *held = %s;\n  %s r = {{.tag = held ? 0 : 1}};\n  if (held) {{\n    sl_retain(held);\n    r.as.v_f_Some.p0 = (void *)held;\n  }}\n  return r;\n", g.tasks ? "sl_task_locals()" : "sl_locals", r), true
+	case ".__setLocals":
+		if !g.tasks && !g.locals_declared {
+			g.locals_declared = true
+			strings.write_string(&g.protos, "static SlObj *sl_locals;\n")
+		}
+		if g.tasks && !g.locals_declared {
+			g.locals_declared = true
+			frames_for_core()
+		}
+		return aprintf("  SlObj *next = a0.tag == 0 ? (SlObj *)a0.as.v_f_Some.p0 : NULL;\n  %s\n  return 0;\n", g.tasks ? "sl_task_set_locals(next);" : "SlObj *was = sl_locals;\n  sl_locals = next;\n  sl_release(was);"), true
+	case ".__shownDepth":
+		// The task's own, as a type's `marshal` can wait while another task writes JSON. Without tasks there's only one, in a slot here.
+		if g.tasks do return "  return sl_task_shown(a0);\n", true
+		if !g.shown_declared {
+			g.shown_declared = true
+			strings.write_string(&g.protos, "static int64_t sl_shown_depth;\n")
+		}
+		return "  sl_shown_depth += a0;\n  return sl_shown_depth;\n", true
+	case ".__same":
+		return "  bool same = a0 == a1;\n  sl_release(a0);\n  sl_release(a1);\n  return same;\n", true
+	case ".__marshal":
+		if t := canon(inst.to[0]); t.kind == .Set do return marshal_union(t), true
+		return aprintf("  return %s(a0);\n", marshal_target(inst, "__marshal").name), true
+	case ".__unmarshal":
+		if t := canon(inst.to[0]); t.kind == .Set do return unmarshal_union(inst, t), true
+		return aprintf("  return %s(a0, a1);\n", marshal_target(inst, "__unmarshal").name), true
+	case ".__readJson":
+		if t := canon(inst.to[0]); t.kind == .Set do return aprintf("  return %s(a0);\n", json_read_none(t).name), true
+		return aprintf("  return %s(a0);\n", marshal_target(inst, "__readJson").name), true
+	case ".__writeJson", ".__writeJsonSpelled":
+		name := f.name
+		if t := canon(inst.to[0]); t.kind == .Set {
+			b := strings.builder_make(context.temp_allocator)
+			strings.write_string(&b, "  switch (a0.tag) {\n")
+			for m, i in t.members do sbprintf(&b, "  case %d: return %s(a0.as.m%d, a1);\n", i, marshal_target_of(m, name).name, i)
+			strings.write_string(&b, "  }\n  __builtin_unreachable();\n")
+			return strings.clone(strings.to_string(b)), true
+		}
+		return aprintf("  return %s(a0, a1);\n", marshal_target(inst, name).name), true
+	case ".__readJsonSpelled":
+		if t := canon(inst.to[0]); t.kind == .Set do return aprintf("  return %s(a0);\n", json_read_none(t).name), true
+		return aprintf("  return %s(a0);\n", marshal_target(inst, "__readJsonSpelled").name), true
+	case ".__describe":
+		return describe_call(inst), true
+	case ".__nameOf":
+		return aprintf("  return %s;\n", string_literal(described_name(inst.to[0]))), true
+	case ".__mark":
+		// Its being in the program is all it does: made only when something reached calls it.
+		g.marks[strings.clone(mark_key(inst))] = true
+		return "  return 0;\n", true
+	case ".__marked":
+		return aprintf("  return %s;\n", mark_key(inst) in marks_known ? "true" : "false"), true
+	case ".__variantNames":
+		t := canon(inst.to[0])
+		names := make([dynamic]string, context.temp_allocator)
+		if t.kind == .Named do for v in t.info.variants do append(&names, v.name)
+		// A long list, as ISO 4217's currencies are, is said by its count and ends, as a client's error shouldn't be a page.
+		if len(names) > 12 do return aprintf("  return %s;\n", string_literal(fmt.tprintf("%d names, from %s to %s", len(names), names[0], names[len(names) - 1]))), true
+		return aprintf("  return %s;\n", string_literal(strings.join(names[:], ", ", context.temp_allocator))), true
+	case ".__ruleCode", ".__ruleMessage":
+		// What a reader says when a record breaks its rule, which only the declaration knows: its `else`.
+		t := canon(inst.to[0])
+		d := t.kind == .Named ? t.info.type_decl : nil
+		text := ""
+		if d != nil && d.rule != nil {
+			if f.name == "__ruleCode" do text = d.rule_code != "" ? d.rule_code : "invalid"
+			else do text = d.rule_message != "" ? d.rule_message : "this value isn't valid"
+		}
+		return aprintf("  return %s;\n", string_literal(text)), true
+	case ".__anyRefused", ".__anySize", ".__anyDraw", ".__anyDrawAs", ".__anyLabel", ".__anyTelling", ".__anyTell", ".__anyGaveUp":
+		g.any_used = true
+		switch f.name {
+		case "__anyRefused": return "  return sl_any_refused();\n", true
+		case "__anySize": return "  return sl_any_size();\n", true
+		case "__anyDraw": return "  return sl_any_draw(a0);\n", true
+		case "__anyDrawAs": return "  return sl_any_draw_as(a0, a1);\n", true
+		case "__anyLabel": return "  return sl_any_label();\n", true
+		case "__anyTelling": return "  return sl_any_telling();\n", true
+		case "__anyGaveUp": return "  sl_any_gave_up();\n  return 0;\n", true
+		}
+		return "  sl_any_tell(a0, a1);\n  sl_release(a1);\n  sl_release(a0);\n  return 0;\n", true
+	case ".__anyNearest":
+		return aprintf("  return %d;\n", any_nearest(canon(inst.to[0]))), true
+	case ".__ruleBound":
+		// One answer for each field, by its position, and each of its bounds: a type with no rule has none, and gets what having none says.
+		b := strings.builder_make(context.temp_allocator)
+		strings.write_string(&b, "  switch (a0 * 8 + a1) {\n")
+		for bounds, i in fields_bounds(canon(inst.to[0])) {
+			for n, which in rule_bound_words(bounds) do if n != rule_bound_words(no_bounds())[which] do sbprintf(&b, "  case %d: return %s;\n", i * 8 + which, int64_text(n))
+		}
+		strings.write_string(&b, "  }\n  switch (a1) {\n")
+		for n, which in rule_bound_words(no_bounds()) do sbprintf(&b, "  case %d: return %s;\n", which, int64_text(n))
+		strings.write_string(&b, "  }\n  return 0;\n")
+		return strings.clone(strings.to_string(b)), true
+	case ".__ruleWritten":
+		return aprintf("  return %s;\n", string_literal(rule_written(canon(inst.to[0])))), true
+	case ".__ruleReads":
+		// And the fields the rule reads, as a list laid out once, as a constant one is.
+		t := canon(inst.to[0])
+		names: []string
+		if t.kind == .Named && t.info.type_decl != nil && t.info.type_decl.rule != nil {
+			if reads, simple := rule_reads(t.info.type_decl); simple do names = reads
+		}
+		items := strings.builder_make(context.temp_allocator)
+		for name in names do sbprintf(&items, "%s, ", string_literal(name))
+		item_ct := ctype(canon(inst.ret.args[0]))
+		id := content_id("items", tprintf("%s[%d]%s", item_ct.name, len(names), strings.to_string(items)))
+		sbprintf(&g.protos, "static %s items_%d[%d]%s;\n", item_ct.name, id, max(len(names), 1), len(names) > 0 ? tprintf(" = {{%s}}", strings.to_string(items)) : "")
+		list := content_id("const", tprintf("%s {%d items_%d", ret_ct.name, len(names), id))
+		sbprintf(&g.protos, "static %s const_%d = {{%s, .f_length = %d, .cap = %d, .items = items_%d}};\n", strings.trim_suffix(ret_ct.name, " *"), list, IMMORTAL_HEADER, len(names), len(names), id)
+		return aprintf("  return (&const_%d);\n", list), true
+	case ".print":
+		return "  sl_print(a0);\n  return 0;\n", true
+	case "string.__asciiLower":
+		return "  return sl_string_lower(a0);\n", true
+	case "string.__asciiUpper":
+		return "  return sl_string_upper(a0);\n", true
+	case "string.__asciiTrim":
+		return "  return sl_string_trim(a0);\n", true
+	case "string.__asciiTrimStart":
+		return "  return sl_string_trim_ends(a0, true, false);\n", true
+	case "string.__asciiTrimEnd":
+		return "  return sl_string_trim_ends(a0, false, true);\n", true
+	// Unicode's, which link sl_unicode.c. The public case and trim functions are written in Sloppy, and call these on their `ascii:` parameter.
+	case "string.__unicodeLower", "string.__unicodeUpper", "string.caseFold", "string.__unicodeTrim", "string.__unicodeTrimStart", "string.__unicodeTrimEnd", "string.equalsIgnoringCase", "string.__normalize", "Char.__unicode", "Char.__unicodeCase", "Char.isWhitespace":
+		g.needs_unicode = true
+		switch f.name {
+		case "__unicodeLower":
+			return "  return sl_unicode_lower(a0);\n", true
+		case "__unicodeUpper":
+			return "  return sl_unicode_upper(a0);\n", true
+		case "caseFold":
+			return "  return sl_unicode_fold(a0);\n", true
+		case "__unicodeTrim", "__unicodeTrimStart", "__unicodeTrimEnd":
+			return aprintf("  return sl_unicode_trim(a0, %s, %s);\n", f.name == "__unicodeTrimEnd" ? "false" : "true", f.name == "__unicodeTrimStart" ? "false" : "true"), true
+		case "equalsIgnoringCase":
+			return "  return sl_unicode_equal_folded(a0, a1);\n", true
+		case "__normalize":
+			return "  return sl_unicode_normalize(a0, a1);\n", true
+		case "__unicode":
+			return "  return sl_unicode_props(a0);\n", true
+		case "__unicodeCase":
+			return "  return sl_unicode_char_case(a0, a1);\n", true
+		case:
+			return "  return sl_unicode_white(a0);\n", true
+		}
+	case "string.lastIndexOf":
+		return aprintf("  int64_t at = sl_string_last_index_of(a0, a1);\n  %s r = {{.tag = at < 0 ? 1 : 0}};\n  if (at >= 0) r.as.v_f_Some.p0 = at;\n  return r;\n", r), true
+	case "float.floor":
+		return "  return __builtin_floor(a0);\n", true
+	case "float.ceil":
+		return "  return __builtin_ceil(a0);\n", true
+	case "float.round":
+		return "  return __builtin_round(a0);\n", true
+	case "float.roundToInt":
+		lo, hi := float_to_int_range(.Int)
+		return aprintf("  return SL_FLOAT_TO_INT(int64_t, __builtin_round(a0), %s, %s, \"int\", sl_where);\n", lo, hi), true
+	case ".exit":
+		return "  sl_exit(a0);\n  return 0;\n", true
+	case "stdout.write":
+		return "  sl_stdout_write(a0);\n  return 0;\n", true
+	case "stdout.flush":
+		return "  sl_stdout_flush();\n  return 0;\n", true
+	case "stderr.write":
+		return "  sl_stderr_write(a0, false);\n  return 0;\n", true
+	case "stderr.print":
+		return "  sl_stderr_write(a0, true);\n  return 0;\n", true
+	case "stdin.readLine":
+		return aprintf("  SlString *line = sl_stdin_line(%s);\n  %s r = {{.tag = line ? 0 : 1}};\n  if (line) r.as.v_f_Some.p0 = line;\n  return r;\n", g.tasks ? "sl_stdin_read" : "NULL", r), true
+	case "stdin.readAll", "stdin.readBytes":
+		return aprintf("  SlFileResult x = sl_stdin_all(%s, %s);\n  %s r = {{.tag = x.text ? 0 : 1}};\n  if (x.text) r.as.v_f_Ok.p0 = x.text;\n  else r.as.v_f_Err.p0 = x.error;\n  return r;\n", f.name == "readAll" ? "true" : "false", g.tasks ? "sl_stdin_read" : "NULL", r), true
+	case "fs.rename", "fs.remove", "fs.mkdir":
+		call := f.name == "rename" ? "sl_fs_rename(a0, a1, %s)" : (f.name == "remove" ? "sl_fs_remove(a0, %s)" : "sl_fs_mkdir(a0, %s)")
+		return aprintf("  SlString *e = %s;\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  return r;\n", tprintf(call, fs_runner()), r), true
+	case "fs.mtime", "fs.size":
+		return aprintf("  int64_t at = 0;\n  SlString *e = sl_fs_%s(a0, &at, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  else r.as.v_f_Ok.p0 = at;\n  return r;\n", f.name, fs_runner(), r), true
+	case "fs.sync":
+		return aprintf("  SlString *e = sl_fs_sync(a0, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  return r;\n", fs_runner(), r), true
+	case "fs.__run":
+		// Between two steps a task yields, and a cancelled one stops, as at any other wait. Not where yielding is a panic: there C holds everything up as it always has.
+		job := release_of(ctype(inst.params[0]), "a0")
+		if g.tasks do return aprintf("  if (sl_fs_job_begun(a0->handle) && !sl_task_held()) {{\n    sl_yield();\n    if (sl_unwinding) {{\n      %s\n      return false;\n    }}\n  }}\n  bool more = sl_fs_job_run(a0->handle, sl_blocking_fs);\n  %s\n  return more;\n", job, job), true
+		return aprintf("  bool more = sl_fs_job_run(a0->handle, NULL);\n  %s\n  return more;\n", job), true
+	case "fs.readAt":
+		return aprintf("  SlFileResult x = sl_read_range(a0, a1, a2, %s);\n  %s r = {{.tag = x.text ? 0 : 1}};\n  if (x.text) r.as.v_f_Ok.p0 = x.text;\n  else r.as.v_f_Err.p0 = x.error;\n  return r;\n", fs_runner(), r), true
+	case "Option.expect":
+		// Copied first: in a program with tasks, showing an error can run a `toString` that lets another task call something else.
+		return aprintf("  const char *at = sl_where;\n  if (a0.tag == 0) {{\n    sl_release(a1);\n    return a0.as.v_f_Some.p0;\n  }}\n  sl_panic_string(at, a1);\n  return %s;\n", zero_literal(ret_ct)), true
+	case "Result.expect":
+		err := inst.params[0].args[1]
+		giving_up := g.tasks ? tprintf("  if (sl_unwinding) {{\n    sl_b_free(&b);\n    %s\n    sl_release(a1);\n    return %s;\n  }}\n", release_of(ctype(err), "a0.as.v_f_Err.p0"), zero_literal(ret_ct)) : ""
+		return aprintf("  const char *at = sl_where;\n  if (a0.tag == 0) {{\n    sl_release(a1);\n    return a0.as.v_f_Ok.p0;\n  }}\n  SlBuilder b;\n  sl_b_init(&b);\n  sl_b_string(&b, a1);\n  sl_b_text(&b, \": \");\n  %s\n%s  %s\n  sl_release(a1);\n  sl_panic_string(at, sl_b_finish(&b));\n  return %s;\n", interpolate_call(err, "&b", "a0.as.v_f_Err.p0"), giving_up, release_of(ctype(err), "a0.as.v_f_Err.p0"), zero_literal(ret_ct)), true
+	case "string.contains":
+		return "  return sl_string_contains(a0, a1);\n", true
+	case "string.startsWith":
+		return "  return sl_string_starts_with(a0, a1);\n", true
+	case "string.endsWith":
+		return "  return sl_string_ends_with(a0, a1);\n", true
+	case "string.replace":
+		return "  return sl_string_replace(a0, a1, a2);\n", true
+	case "string.slice":
+		return "  return sl_string_slice(a0, a1, a2.tag == 0 ? a2.as.v_f_Some.p0 : INT64_MAX);\n", true
+	case "float.fixed":
+		return "  return sl_float_fixed(a0, a1);\n", true
+	case "Decimal.__parse":
+		return aprintf("  SlDecimal d = {{0, 0}};\n  const char *why = sl_dec_parse(&d, a0->bytes, a0->len);\n  %s r = {{.tag = why ? 1 : 0}};\n  if (why) r.as.v_f_Err.p0 = sl_string_copy(why, (int64_t)strlen(why));\n  else r.as.v_f_Ok.p0 = d;\n  return r;\n", r), true
+	case "Decimal.fromFloat":
+		return aprintf("  %s r = {{.tag = 1}};\n  if (isfinite(a0)) {{\n    SlDecimal d = {{0, 0}};\n    const char *why = sl_dec_from_double(&d, a0);\n    if (why) sl_panic(sl_where, why);\n    r.tag = 0;\n    r.as.v_f_Some.p0 = d;\n  }}\n  return r;\n", r), true
+	case "Decimal.round", "Decimal.movePoint", "Decimal.divide":
+		call := f.name == "round" ? "sl_dec_round(&r, a0, a1, a2->tag)" : f.name == "movePoint" ? "sl_dec_move_point(&r, a0, a1)" : ""
+		if f.name == "divide" {
+			// `by` is a `Decimal | int`, and an `int` is made one, which is exact.
+			by := canon(inst.params[1])
+			whole, exact := "0", "0"
+			for m, i in by.members {
+				if is_decimal(m) do exact = tprintf("a1.as.m%d", i)
+				else do whole = tprintf("a1.as.m%d", i)
+			}
+			for m, i in by.members do if is_decimal(m) do call = tprintf("sl_dec_divide(&r, a0, a1.tag == %d ? %s : sl_dec_from_int(%s), a2, a3->tag)", i, exact, whole)
+		}
+		return aprintf("  SlDecimal r = {{0, 0}};\n  const char *why = %s;\n  if (why) sl_panic(sl_where, why);\n  return r;\n", call), true
+	case "Decimal.normalized":
+		return "  return sl_dec_normalized(a0);\n", true
+	case "Decimal.abs":
+		return "  return sl_dec_abs(a0);\n", true
+	case "float.bits":
+		return "  int64_t bits;\n  memcpy(&bits, &a0, sizeof bits);\n  return bits;\n", true
+	case "float.fromBits":
+		return "  double v;\n  memcpy(&v, &a0, sizeof v);\n  return v;\n", true
+	case "float.bits32":
+		return "  float narrow = (float)a0;\n  uint32_t bits;\n  memcpy(&bits, &narrow, sizeof bits);\n  return (int64_t)bits;\n", true
+	case "float.fromBits32":
+		return "  if ((uint64_t)a0 > 0xFFFFFFFFu) {\n    char why[96];\n    snprintf(why, sizeof why, \"%lld isn't the bits of a binary32, which go from 0 to 4294967295\", (long long)a0);\n    sl_panic(sl_where, why);\n  }\n  uint32_t bits = (uint32_t)a0;\n  float narrow;\n  memcpy(&narrow, &bits, sizeof narrow);\n  return (double)narrow;\n", true
+	case ".__intRadix":
+		return "  return sl_int_radix(a0, a1);\n", true
+	case "string.byteAt":
+		if !g.tasks do return "  if ((uint64_t)a1 < (uint64_t)a0->len) return (unsigned char)a0->bytes[a1];\n  sl_string_byte_at(a0, a1);\n  __builtin_unreachable();\n", true
+		return "  if ((uint64_t)a1 < (uint64_t)a0->len) return (unsigned char)a0->bytes[a1];\n  return sl_string_byte_at(a0, a1);\n", true
+	case "string.charAt":
+		return "  if ((uint64_t)a1 < (uint64_t)a0->len && (unsigned char)a0->bytes[a1] < 0x80) return (unsigned char)a0->bytes[a1];\n  return sl_string_char_at(a0, a1);\n", true
+	case "string.checkOffset":
+		return "  if (a1 != a0->len) sl_string_char_at(a0, a1);\n  return 0;\n", true
+	case "string.peek":
+		return aprintf("  %s r = {{.tag = 1}};\n  if ((uint64_t)a1 < (uint64_t)a0->len && ((unsigned char)a0->bytes[a1] & 0xC0) != 0x80) {{\n    int64_t next;\n    r.tag = 0;\n    r.as.v_f_Some.p0 = sl_char_at(a0, a1, &next);\n  }}\n  return r;\n", r), true
+	case "Bytes.new":
+		return "  SlString *out = sl_bytes_of(a0->items, a0->f_length);\n  sl_release(a0);\n  return out;\n", true
+	case "Bytes.at", "MutBytes.at":
+		return aprintf("  if ((uint64_t)a1 < (uint64_t)a0->len) return (unsigned char)a0->bytes[a1];\n  sl_bytes_index_unfit(sl_where, a1, a0->len);%s\n  return 0;\n", never_back()), true
+	case "Bytes.toMut":
+		return "  return sl_mutbytes_of(a0->bytes, a0->len);\n", true
+	// A `MutBytes` is a string's object with how much room its bytes have in the word after it: see sl_mutbytes_of.
+	case "MutBytes.empty":
+		return "  return sl_mutbytes_of(NULL, 0);\n", true
+	case "MutBytes.push":
+		return aprintf("  if ((uint64_t)a1 > 255) {{\n    sl_byte_unfit(sl_where, a1);%s\n    return 0;\n  }}\n  if (a0->len == *sl_mutbytes_room(a0) && !sl_mutbytes_reserve(a0, 1)) return 0;\n  ((char *)a0->bytes)[a0->len++] = (char)a1;\n  return 0;\n", never_back()), true
+	case "MutBytes.pushAll":
+		return "  if (!sl_mutbytes_reserve(a0, a1->len)) return 0;\n  if (a1->len > 0) memcpy((char *)a0->bytes + a0->len, a1->bytes, (size_t)a1->len);\n  a0->len += a1->len;\n  return 0;\n", true
+	case "MutBytes.set":
+		return aprintf("  if ((uint64_t)a1 >= (uint64_t)a0->len) {{\n    sl_bytes_index_unfit(sl_where, a1, a0->len);%s\n    return 0;\n  }}\n  if ((uint64_t)a2 > 255) {{\n    sl_byte_unfit(sl_where, a2);%s\n    return 0;\n  }}\n  ((char *)a0->bytes)[a1] = (char)a2;\n  return 0;\n", never_back(), never_back()), true
+	case "MutBytes.slice":
+		return "  return sl_bytes_slice(a0, a1, a2.tag == 0 ? a2.as.v_f_Some.p0 : INT64_MAX);\n", true
+	case "MutBytes.freeze":
+		return "  return sl_mutbytes_freeze(a0);\n", true
+	case "Bytes.slice":
+		return "  return sl_bytes_slice(a0, a1, a2.tag == 0 ? a2.as.v_f_Some.p0 : INT64_MAX);\n", true
+	case "Bytes.toText":
+		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_utf8_valid(a0->bytes, a0->len)) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = a0;\n  }} else {{\n    sl_release(a0);\n  }}\n  return r;\n", r), true
+	case "Bytes.toTextLossy":
+		return "  return sl_string_make_valid(a0);\n", true
+	case "Char.code":
+		return "  return (int64_t)a0;\n", true
+	case "Char.fromCode":
+		return aprintf("  %s r = {{.tag = 1}};\n  if (a0 >= 0 && a0 <= 0x10FFFF && (a0 < 0xD800 || a0 > 0xDFFF)) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = (uint32_t)a0;\n  }}\n  return r;\n", r), true
+	case "string.indexOf":
+		return aprintf("  int64_t at = sl_string_index_of(a0, a1, a2);\n  %s r = {{.tag = at < 0 ? 1 : 0}};\n  if (at >= 0) r.as.v_f_Some.p0 = at;\n  return r;\n", r), true
+	case "string.toInt", "string.toFloat":
+		call := f.name == "toInt" ? "int64_t value = 0;\n  bool ok = sl_string_to_int(a0, a1, &value);" : "double value = 0;\n  bool ok = sl_string_to_float(a0, &value);"
+		return aprintf("  %s\n  %s r = {{.tag = ok ? 0 : 1}};\n  if (ok) r.as.v_f_Some.p0 = value;\n  return r;\n", call, r), true
+	case "string.words", "string.lines", "string.split":
+		call: string
+		switch f.name {
+		case "words": call = "sl_string_split(a0, false, "
+		case "lines": call = "sl_string_split(a0, true, "
+		case "split": call = "sl_string_split_on(a0, a1, "
+		}
+		return aprintf("  T%d *out = list_new_%d(8);\n  %s(SlStringList *)out);\n  return out;\n", ret_ct.id, ret_ct.id, call), true
+	case "fs.list", "fs.__entries":
+		list := ctype(canon(inst.ret.args[0]))
+		return aprintf("  T%d *out = list_new_%d(8);\n  SlString *e = sl_list_dir(a0, %s, (SlStringList *)out, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) {{\n    sl_release(out);\n    r.as.v_f_Err.p0 = e;\n  }} else {{\n    r.as.v_f_Ok.p0 = out;\n  }}\n  return r;\n", list.id, list.id, key == "fs.__entries" ? "true" : "false", fs_runner(), r), true
+	case "fs.exists":
+		return aprintf("  return sl_path_exists(a0, %s);\n", fs_runner()), true
+	case "fs.isFile":
+		return aprintf("  return sl_path_is_file(a0, %s);\n", fs_runner()), true
+	case "fs.isDir":
+		return aprintf("  return sl_path_is_dir(a0, %s);\n", fs_runner()), true
+	case "fs.realPath":
+		return aprintf("  SlString *e = NULL;\n  SlString *out = sl_fs_real_path(a0, &e, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  else r.as.v_f_Ok.p0 = out;\n  return r;\n", fs_runner(), r), true
+	case "env.get":
+		return aprintf("  SlString *value = sl_env_get(a0);\n  %s r = {{.tag = value ? 0 : 1}};\n  if (value) r.as.v_f_Some.p0 = value;\n  return r;\n", r), true
+	// Here and not in the runtime, so only a program that asks for every variable has this.
+	case "env.__name":
+		return aprintf("  extern char **environ;\n  %s r = {{.tag = 1}};\n  for (int64_t i = 0; a0 >= 0 && environ && environ[i]; i++) {{\n    if (i < a0) continue;\n    const char *equals = strchr(environ[i], '=');\n    r.tag = 0;\n    r.as.v_f_Some.p0 = sl_string_copy(environ[i], equals ? (int64_t)(equals - environ[i]) : 0);\n    break;\n  }}\n  return r;\n", r), true
+	case ".sleep":
+		g.needs_tasks = true
+		return "  sl_sleep_ns(a0);\n  return 0;\n", true
+	case ".yield":
+		g.needs_tasks = true
+		return "  sl_yield();\n  return 0;\n", true
+	case ".__clockNanos":
+		g.needs_tasks = true
+		return "  return (int64_t)sl_now_ns();\n", true
+	case ".__stdinOnTasks":
+		return g.tasks ? "  sl_stdin_wait_hook = sl_stdin_wait;\n  sl_stdin_read_hook = sl_stdin_read;\n  return 0;\n" : "  return 0;\n", true
+	case "program.stopping":
+		g.needs_tasks = true
+		return "  return sl_program_stopping();\n", true
+	case "program.__waitForStop":
+		g.needs_tasks = true
+		return "  return sl_program_wait_for_stop(a0);\n", true
+	case "program.stop":
+		g.needs_tasks = true
+		return "  sl_program_stop();\n  return 0;\n", true
+	case ".__holdStill":
+		g.needs_tasks = true
+		return "  sl_hold_still(a0);\n  sl_release(a0);\n  return 0;\n", true
+	case ".__hashOf":
+		key_ct := ctype(inst.params[0])
+		need_hash(key_ct)
+		return aprintf("  int64_t h = (int64_t)(hash_%d(a0) & 0x7fffffffffffffffULL);\n  %s\n  return h;\n", key_ct.id, release_of(key_ct, "a0")), true
+	case ".__isShared":
+		return "  bool shared = (((SlObj *)a0)->flags & SL_SHARED) != 0;\n  sl_release(a0);\n  return shared;\n", true
+	case ".__markShared":
+		// Only a program that sends something to another core can have anything shared. The runtime sets this pointer when it does, so a program that
+		// doesn't never calls it, and doesn't link the code it points to.
+		return "  void (*share)(SlObj *) = __atomic_load_n(&sl_share_loudly, __ATOMIC_RELAXED);\n  if (share) share(&a0->h);\n  sl_release(a0);\n  return 0;\n", true
+	case ".__atomRead":
+		return "  if (SL_UNLIKELY(((SlObj *)a0)->flags & SL_SHARED)) sl_atom_value_lock(a0);\n  sl_release(a0);\n  return 0;\n", true
+	case ".__atomReadDone":
+		return "  if (SL_UNLIKELY(((SlObj *)a0)->flags & SL_SHARED)) sl_atom_value_unlock(a0);\n  sl_release(a0);\n  return 0;\n", true
+	case ".__atomWriteBegin":
+		return "  sl_atom_write_begin(a0);\n  sl_release(a0);\n  return 0;\n", true
+	case ".__atomWriteEnd":
+		return "  sl_atom_write_end(a0);\n  sl_release(a0);\n  return 0;\n", true
+	case ".__atomAloneBegin":
+		return "  sl_atom_alone_begin(a0);\n  sl_release(a0);\n  return 0;\n", true
+	case ".__atomAloneEnd":
+		return "  sl_atom_alone_end(a0);\n  sl_release(a0);\n  return 0;\n", true
+	case ".__parallelStart":
+		g.needs_tasks = true
+		g.needs_shares = true
+		return aprintf("  %s running = sl_parallel_start(a0, a1, a2);\n  sl_release(a0);\n  return running;\n", r), true
+	case ".__parallelWait":
+		g.needs_tasks = true
+		return "  sl_parallel_wait(a0);\n  sl_release(a0);\n  return 0;\n", true
+	case ".__panicAtCaller":
+		g.needs_tasks = true
+		return "  sl_panic_string_soft(sl_where, a0);\n  return 0;\n", true
+	case ".__askedInABuild":
+		return g.asked_in_a_build ? "  return true;\n" : "  return false;\n", true
+	case ".__where":
+		return "  return (int64_t)(intptr_t)sl_where;\n", true
+	case ".__panicAt":
+		return "  sl_panic_string((const char *)(intptr_t)a0, a1);\n  return 0;\n", true
+	case ".__notOnOtherCore":
+		g.needs_tasks = true
+		return "  if (sl_worker_thread) sl_panic_string_soft(sl_where, a0);\n  else sl_release(a0);\n  return 0;\n", true
+	case ".__parallelFor":
+		g.needs_tasks = true
+		g.needs_shares = true
+		return "  sl_parallel_for(a2, a0, a1);\n  sl_release(a2);\n  return 0;\n", true
+	case ".__panicHeld":
+		g.needs_tasks = true
+		return "  sl_panic_held(a0);\n  return 0;\n", true
+	// What a `Cancel` holds is the runtime's, behind an `__Erased`, so it's freed like anything else once nothing holds it.
+	case ".__cancelNew":
+		g.needs_tasks = true
+		return aprintf("  return (%s)sl_cancel_new(a0);\n", r), true
+	case ".__cancelCancel":
+		g.needs_tasks = true
+		return "  sl_cancel_cancel((SlCancel *)a0);\n  sl_release(a0);\n  return 0;\n", true
+	case ".__cancelState":
+		g.needs_tasks = true
+		return "  int64_t state = sl_cancel_state((SlCancel *)a0);\n  sl_release(a0);\n  return state;\n", true
+	case ".__cancelRun":
+		g.needs_tasks = true
+		return "  int64_t why = sl_cancel_run((SlCancel *)a0, a1);\n  sl_release(a1);\n  sl_release(a0);\n  return why;\n", true
+	case ".__cancelWatch":
+		g.needs_tasks = true
+		return "  sl_fd_watch_gone((int)a1, (SlCancel *)a0);\n  sl_release(a0);\n  return 0;\n", true
+	case ".__cancelUnwatch":
+		g.needs_tasks = true
+		return "  sl_fd_unwatch_gone((int)a0);\n  return 0;\n", true
+	case ".__cancelHeld":
+		g.needs_tasks = true
+		return "  return (int64_t)(intptr_t)a0;\n", true
+	case ".__cancelDue":
+		g.needs_tasks = true
+		return "  int64_t due = sl_cancel_due((SlCancel *)a0);\n  sl_release(a0);\n  return due;\n", true
+	case ".__fixtureUse":
+		g.needs_tasks = true
+		return aprintf("  SlString *said = NULL;\n  int kind = sl_fixture_ask(a0, &said);\n  sl_release(a0);\n  %s r = {{.tag = kind ? 1 : 0}};\n  if (kind) r.as.v_f_Err.p0 = said; else r.as.v_f_Ok.p0 = said;\n  return r;\n", ret_ct.name), true
+	case ".__fixtureHostGive":
+		g.needs_tasks = true
+		return aprintf("  sl_host_say(\"ok\", a0->bytes, (size_t)a0->len);\n  sl_host_wait();\n  sl_release(a0);\n  %s r = {{.tag = 0}};\n  return r;\n", ret_ct.name), true
+	case ".__fixtureHostSkip":
+		g.needs_tasks = true
+		return aprintf("  sl_host_skipped = true;\n  sl_host_say(\"skip\", a0->bytes, (size_t)a0->len);\n  %s r = {{.tag = 1}};\n  r.as.v_f_Err.p0 = a0;\n  return r;\n", ret_ct.name), true
+	case ".__background":
+		g.needs_tasks = true
+		return "  sl_background_spawn(a0);\n  return 0;\n", true
+	case ".catchPanic":
+		g.needs_tasks = true
+		value := ctype(inst.ret.args[0])
+		return aprintf("  %s v = ((%s (*)(SlClosure *))a0->fn)(a0);\n  sl_release(a0);\n  %s r = {{.tag = 0}};\n  if (sl_unwinding == SL_UNWIND_PANIC) {{\n    %s\n    r.tag = 1;\n    r.as.v_f_Err.p0 = sl_take_panic();\n  }} else {{\n    r.as.v_f_Ok.p0 = v;\n  }}\n  return r;\n", value.name, value.name, r, release_of(value, "v")), true
+	case ".snapshot":
+		return "  sl_snapshot_differs = !sl_snapshot(a0, a1);\n  sl_release(a1);\n  sl_release(a0);\n  return 0;\n", true
+	case ".bench":
+		// Once, as a test, unless the program is `sloppy test --bench`'s, where it's runtime/counters.c's loop. What a run gives is kept from being
+		// optimised away, so a run that only works something out isn't measured as nothing.
+		value := ctype(canon(inst.params[1]).ret)
+		run := aprintf("%s v = ((%s (*)(SlClosure *))a1->fn)(a1);", value.name, value.name)
+		release := release_of(value, "v")
+		if !test_bench do return aprintf("  %s\n  %s\n  sl_release(a1);\n  sl_release(a0);\n  return 0;\n", run, release), true
+		stop := g.tasks ? aprintf("\n    if (sl_unwinding) {{\n      %s\n      finished = false;\n      break;\n    }}", release) : ""
+		return aprintf("  SlBench *b = sl_bench_start(a0->bytes, a0->len);\n  bool finished = true;\n  while (sl_bench_more(b)) {{\n    %s%s\n    sl_bench_keep(&v);\n    %s\n  }}\n  sl_bench_end(b, finished);\n  sl_release(a1);\n  sl_release(a0);\n  return 0;\n", run, stop, release), true
+	case "Channel.bounded":
+		return aprintf("  return sl_chan_new(a0, sizeof(%s), %s);\n", ctype(inst.ret.args[0]).name, drop_of(ret_ct)), true
+	case "fs.readText", "fs.readBytes":
+		return aprintf("  SlFileResult x = sl_read_file(a0, %s, %s);\n  %s r = {{.tag = x.text ? 0 : 1}};\n  if (x.text) r.as.v_f_Ok.p0 = x.text;\n  else r.as.v_f_Err.p0 = x.error;\n  return r;\n", f.name == "readText" ? "true" : "false", fs_runner(), r), true
+	case "fs.writeText", "fs.create", "fs.append":
+		how := f.name == "create" ? "SL_WRITE_CREATE" : f.name == "append" ? "SL_WRITE_APPEND" : "SL_WRITE_OVER"
+		write := aprintf("sl_write_file(a0, a1, %s, %s)", how, fs_runner())
+		// In a release build, a call without `atomic: true` is inlined with its `false`, so sl_write_atomic isn't linked.
+		if f.name == "writeText" {
+			g.needs_atomic_or_temp = true
+			write = aprintf("a2 ? sl_write_atomic(a0, a1, %s) : %s", fs_runner(), write)
+		}
+		return aprintf("  SlString *e = %s;\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  return r;\n", write, r), true
+	case "fs.__makeTemp":
+		g.needs_atomic_or_temp = true
+		return aprintf("  SlString *e = NULL;\n  SlString *out = sl_fs_temp(a0, a1, a2, &e, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  else r.as.v_f_Ok.p0 = out;\n  return r;\n", fs_runner(), r), true
+	}
+
+	self_type := len(inst.params) > 0 ? inst.params[0] : inst.ret
+	self_ct := ctype(self_type)
+	id := self_ct.id
+	switch key {
+	case "Scope.spawn":
+		return "  sl_scope_spawn(a0, a1);\n  sl_release(a0);\n  return 0;\n", true
+	case "Scope.cancel":
+		return "  sl_scope_cancel(a0);\n  sl_release(a0);\n  return 0;\n", true
+	case "Scope.onEnd":
+		return "  sl_scope_on_end(a0, a1);\n  sl_release(a0);\n  return 0;\n", true
+	case "Channel.__trySend":
+		return aprintf("  bool ok = sl_chan_try_send(a0, &a1);\n  if (!ok) {{ %s }}\n  sl_release(a0);\n  return ok;\n", release_of(ctype(self_type.args[0]), "a1")), true
+	case "Channel.__recvWithin":
+		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_chan_recv_within(a0, &r.as.v_f_Some.p0, a1)) r.tag = 0;\n  sl_release(a0);\n  return r;\n", r), true
+	case "Channel.__isClosed":
+		return "  bool closed = sl_chan_is_closed(a0);\n  sl_release(a0);\n  return closed;\n", true
+	case "Channel.__send", "Channel.__sendIfOpen":
+		item := ctype(self_type.args[0])
+		return aprintf("  bool ok = sl_chan_send(a0, &a1);\n  if (!ok) {{ %s }}\n  sl_release(a0);\n  return %s;\n", release_of(item, "a1"), f.name == "__send" ? "0" : "ok"), true
+	case "Channel.recv":
+		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_chan_recv(a0, &r.as.v_f_Some.p0)) r.tag = 0;\n  sl_release(a0);\n  return r;\n", r), true
+	case "Channel.close":
+		return "  sl_chan_close(a0);\n  sl_release(a0);\n  return 0;\n", true
+	case "Weak.new":
+		if !ctype(inst.to[0]).heap do gen_error(tprintf("a `Weak` can only refer to an object, and `%s` isn't one", type_name(inst.to[0])))
+		return aprintf("  return (%s)sl_weak_new((SlObj *)a0);\n", r), true
+	case "Weak.get":
+		return aprintf("  %s r = {{.tag = 1}};\n  void *o = sl_weak_get(a0);\n  if (o) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = o;\n  }}\n  return r;\n", r), true
+	case "List.empty", "MutList.empty":
+		return aprintf("  return list_new_%d(0);\n", ret_ct.id), true
+	case "List.get", "MutList.get":
+		item := ctype(self_type.args[0])
+		return aprintf("  %s r = {{.tag = 1}};\n  if (a1 >= 0 && a1 < a0->f_length) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = a0->items[a1];\n    %s\n  }}\n  return r;\n", r, retain_of(item, "r.as.v_f_Some.p0")), true
+	case "List.add":
+		return aprintf("  if (!sl_is_unique(a0)) {{\n    T%d *c = list_copy_%d(a0);\n    sl_release(a0);\n    a0 = c;\n  }}\n  list_push_%d(a0, a1);\n  return a0;\n", id, id, id), true
+	case "MutList.push":
+		return aprintf("  list_push_%d(a0, a1);\n  return 0;\n", id), true
+	case "MutList.freeze":
+		// If nothing else can see it, it becomes the immutable list in place, since they have the same layout.
+		return aprintf("  if (sl_is_unique(a0)) return (%s)a0;\n  T%d *c = list_copy_%d(a0);\n  c->h.drop = a0->h.drop;\n  sl_release(a0);\n  return (%s)c;\n", r, id, id, r), true
+	case "List.toMut":
+		// The copy is made as the immutable list, so if a mutable one is registered, this one has to take the mutable drop and be registered too.
+		registered := ret_ct.root ? tprintf("  c->h.drop = %s;\n  sl_cycle_root(c);\n", drop_of(ret_ct)) : ""
+		return aprintf("  T%d *c = list_copy_%d(a0);\n%s  sl_release(a0);\n  return (%s)c;\n", id, id, registered, r), true
+	case "List.join":
+		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  for (int64_t i = 0; i < a0->f_length; i++) {{\n    if (i > 0) sl_b_string(&b, a1);\n    %s\n  }}\n  return sl_b_finish(&b);\n", interpolate_call(self_type.args[0], "&b", "a0->items[i]")), true
+	case "List.sortedBy":
+		key_ct := ctype(inst.to[len(inst.to) - 1])
+		compare := cmp_fn(inst.to[len(inst.to) - 1])
+		if compare == "" do return "  return a0;\n", true // already reported where it's called
+		item := ctype(self_type.args[0])
+		return aprintf(`  int64_t n = a0->f_length;
+  %s *keys = sl_buf_alloc((sizeof(%s) + 2 * sizeof(int64_t)) * (size_t)(n + 1));
+  if (!keys) abort();
+  int64_t *order = (int64_t *)(keys + n + 1);
+  int64_t *scratch = order + n + 1;
+  for (int64_t i = 0; i < n; i++) {{
+    %s
+    keys[i] = ((%s (*)(SlClosure *, %s))a1->fn)(a1, a0->items[i]);
+    order[i] = i;%s
+  }}
+  for (int64_t width = 1; width < n; width *= 2) {{
+    for (int64_t lo = 0; lo < n; lo += 2 * width) {{
+      int64_t mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
+      int64_t i = lo, j = mid, k = lo;
+      while (i < mid && j < hi) scratch[k++] = %s(keys[order[j]], keys[order[i]]) < 0 ? order[j++] : order[i++];
+      while (i < mid) scratch[k++] = order[i++];
+      while (j < hi) scratch[k++] = order[j++];
+    }}
+    int64_t *swap = order; order = scratch; scratch = swap;
+  }}
+  T%d *out = list_new_%d(n);
+  for (int64_t i = 0; i < n; i++) {{
+    %s
+    list_push_%d(out, a0->items[order[i]]);
+    %s
+  }}
+  sl_buf_free(keys);
+  return out;
+`, key_ct.name, key_ct.name, retain_of(item, "a0->items[i]"), key_ct.name, item.name, sorted_by_unwind(key_ct), compare, id, id, retain_of(item, "a0->items[order[i]]"), id, release_of(key_ct, "keys[i]")), true
+
+	case "MutList.set":
+		return aprintf("  if ((uint64_t)a1 >= (uint64_t)a0->f_length) {{\n    sl_index_unfit(sl_where, a1, a0->f_length);%s\n    %s\n  }} else {{\n    %s old = a0->items[a1];\n    a0->items[a1] = a2;\n    %s\n  }}\n  return 0;\n", never_back(), release_of(ctype(self_type.args[0]), "a2"), ctype(self_type.args[0]).name, release_of(ctype(self_type.args[0]), "old")), true
+	case "MutList.pop":
+		return aprintf("  %s r = {{.tag = 1}};\n  if (a0->f_length > 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = a0->items[--a0->f_length];\n  }}\n  return r;\n", r), true
+	case "MutList.insert":
+		item := ctype(self_type.args[0])
+		return aprintf("  if (a1 < 0 || a1 > a0->f_length) {{\n    sl_index_unfit(sl_where, a1, a0->f_length);%s\n    %s\n  }} else {{\n    list_push_%d(a0, a2);\n    memmove(a0->items + a1 + 1, a0->items + a1, sizeof(%s) * (size_t)(a0->f_length - 1 - a1));\n    a0->items[a1] = a2;\n  }}\n  return 0;\n", never_back(), release_of(item, "a2"), id, item.name), true
+	case "MutList.remove":
+		item := ctype(self_type.args[0])
+		return aprintf("  %s out = %s;\n  if ((uint64_t)a1 >= (uint64_t)a0->f_length) {{\n    sl_index_unfit(sl_where, a1, a0->f_length);%s\n  }} else {{\n    out = a0->items[a1];\n    a0->f_length--;\n    memmove(a0->items + a1, a0->items + a1 + 1, sizeof(%s) * (size_t)(a0->f_length - a1));\n  }}\n  return out;\n", item.name, item.zero, never_back(), item.name), true
+	case "MutList.clear":
+		return aprintf("  while (a0->f_length > 0) {{\n    a0->f_length--;\n    %s\n  }}\n  return 0;\n", release_of(ctype(self_type.args[0]), "a0->items[a0->f_length]")), true
+
+	case "Map.empty", "MutMap.empty", "Set.empty", "MutSet.empty":
+		return aprintf("  return table_new_%d();\n", ret_ct.id), true
+	case "Map.get", "MutMap.get":
+		k := ctype(self_type.args[0])
+		v := ctype(self_type.args[1])
+		return aprintf("  %s r = {{.tag = 1}};\n  int64_t at = table_find_%d(a0, a1, hash_%d(a1));\n  if (at >= 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = a0->entries[at].v;\n    %s\n  }}\n  return r;\n", r, id, k.id, retain_of(v, "r.as.v_f_Some.p0")), true
+	case "Set.has", "MutSet.has", "Map.has", "MutMap.has":
+		k := ctype(self_type.args[0])
+		return aprintf("  return table_find_%d(a0, a1, hash_%d(a1)) >= 0;\n", id, k.id), true
+	case "Map.put":
+		return aprintf("  if (!sl_is_unique(a0)) {{\n    T%d *c = table_copy_%d(a0);\n    sl_release(a0);\n    a0 = c;\n  }}\n  table_put_%d(a0, a1, a2);\n  return a0;\n", id, id, id), true
+	case "Set.add":
+		return aprintf("  if (!sl_is_unique(a0)) {{\n    T%d *c = table_copy_%d(a0);\n    sl_release(a0);\n    a0 = c;\n  }}\n  table_put_%d(a0, a1, 0);\n  return a0;\n", id, id, id), true
+	case "MutMap.put":
+		return aprintf("  table_put_%d(a0, a1, a2);\n  return 0;\n", id), true
+	case "MutSet.add":
+		return aprintf("  table_put_%d(a0, a1, 0);\n  return 0;\n", id), true
+	case "Map.remove", "Set.remove":
+		return aprintf("  if (!sl_is_unique(a0)) {{\n    T%d *c = table_copy_%d(a0);\n    sl_release(a0);\n    a0 = c;\n  }}\n  int64_t at = table_find_%d(a0, a1, hash_%d(a1));\n  %s\n  if (at >= 0) {{\n    %s\n    %s\n  }}\n  return a0;\n", id, id, id, ctype(self_type.args[0]).id, release_of(ctype(self_type.args[0]), "a1"), table_entry_release(self_type, "at"), table_remove(self_type, "at")), true
+	case "MutMap.remove":
+		value := ctype(self_type.args[1])
+		return aprintf("  %s r = {{.tag = 1}};\n  int64_t at = table_find_%d(a0, a1, hash_%d(a1));\n  if (at >= 0) {{\n    r.tag = 0;\n    r.as.v_f_Some.p0 = a0->entries[at].v;\n    %s\n    %s\n  }}\n  return r;\n", r, id, ctype(self_type.args[0]).id, release_of(ctype(self_type.args[0]), "a0->entries[at].k"), table_remove(self_type, "at")), true
+	case "MutSet.remove":
+		return aprintf("  int64_t at = table_find_%d(a0, a1, hash_%d(a1));\n  if (at >= 0) {{\n    %s\n    %s\n  }}\n  return at >= 0;\n", id, ctype(self_type.args[0]).id, table_entry_release(self_type, "at"), table_remove(self_type, "at")), true
+	case "MutMap.clear":
+		return aprintf("  for (int64_t i = 0; i < a0->used; i++) {{\n    if (a0->entries[i].hash & SL_ENTRY_DEAD) continue;\n    %s\n  }}\n  a0->used = a0->f_length = 0;\n  memset(a0->index, 0xff, sizeof(int32_t) * (size_t)a0->index_cap);\n  return 0;\n", table_entry_release(self_type, "i")), true
+	case "Map.keys", "MutMap.keys", "Map.values", "MutMap.values", "Set.toList", "MutSet.toList":
+		field, item := "k", ctype(self_type.args[0])
+		if f.name == "values" do field, item = "v", ctype(self_type.args[1])
+		return aprintf("  T%d *out = list_new_%d(a0->f_length);\n  for (int64_t i = 0; i < a0->used; i++) {{\n    if (a0->entries[i].hash & SL_ENTRY_DEAD) continue;\n    %s\n    list_push_%d(out, a0->entries[i].%s);\n  }}\n  return out;\n", ret_ct.id, ret_ct.id, retain_of(item, tprintf("a0->entries[i].%s", field)), ret_ct.id, field), true
+	case "MutSet.freeze":
+		return aprintf("  if (sl_is_unique(a0)) return (%s)a0;\n  T%d *c = table_copy_%d(a0);\n  sl_release(a0);\n  return (%s)c;\n", r, id, id, r), true
+	case "MutMap.freeze":
+		return aprintf("  if (sl_is_unique(a0)) return (%s)a0;\n  T%d *c = table_copy_%d(a0);\n  sl_release(a0);\n  return (%s)c;\n", r, id, id, r), true
+	case "Map.entries", "MutMap.entries":
+		entry_type := canon(inst.ret.args[0])
+		entry := ctype(entry_type)
+		k := ctype(self_type.args[0])
+		v := ctype(self_type.args[1])
+		struct_name := strings.trim_suffix(entry.name, " *")
+		return aprintf(`  T%d *out = list_new_%d(a0->f_length);
+  for (int64_t i = 0; i < a0->used; i++) {{
+    if (a0->entries[i].hash & SL_ENTRY_DEAD) continue;
+    %s e = sl_alloc(sizeof(%s), %s);
+    e->f_key = a0->entries[i].k;
+    e->f_value = a0->entries[i].v;
+    %s
+    %s
+    list_push_%d(out, e);
+  }}
+  return out;
+`, ret_ct.id, ret_ct.id, entry.name, struct_name, drop_of(entry), retain_of(k, "e->f_key"), retain_of(v, "e->f_value"), ret_ct.id), true
+	}
+	return "", false
+}
+
+// What work on another core inherits of a task's `TaskLocal` frames when one holds what can't go there, as a `Weak`: the same frames without that one,
+// made anew down to it, for tasks.c to hand on. It's only in a program that holds one, and only called when that happens.
+@(private = "file")
+frames_for_core :: proc() {
+	t := intern(Type{kind = .Named, info = option_info.pkg.types["__LocalFrame"]})
+	ct := ctype(t)
+	struct_name := strings.trim_suffix(ct.name, " *")
+	key, value, rest := t.info.fields[0], t.info.fields[1], t.info.fields[2]
+	key_ct, value_ct, rest_ct := field_ctype(t, key.type), field_ctype(t, value.type), field_ctype(t, rest.type)
+	strings.write_string(&g.protos, "static SlObj *frames_for_core(SlObj *at, bool (*crosses)(SlObj *));\n")
+	sbprintf(&g.funcs, `static SlObj *frames_for_core(SlObj *at, bool (*crosses)(SlObj *)) {{
+  if (!at) return NULL;
+  %s f = (%s)at;
+  SlObj *rest = frames_for_core(f->%s.tag == 0 ? (SlObj *)f->%s.as.v_f_Some.p0 : NULL, crosses);
+  if (!crosses((SlObj *)f->%s)) return rest;
+  %s n = %s;
+  n->%s = f->%s;
+  %s
+  n->%s = f->%s;
+  %s
+  n->%s = (%s){{.tag = rest ? 0 : 1}};
+  if (rest) n->%s.as.v_f_Some.p0 = (void *)rest;
+  return (SlObj *)n;
+}}
+
+__attribute__((constructor)) static void frames_for_core_offered(void) {{ sl_frames_for_core = frames_for_core; }}
+
+`, ct.name, ct.name, c_field(rest.name), c_field(rest.name), c_field(value.name), ct.name, object_alloc(ct, tprintf("sl_alloc(sizeof(%s), %s)", struct_name, drop_of(ct))),
+		c_field(key.name), c_field(key.name), retain_of(key_ct, tprintf("n->%s", c_field(key.name))),
+		c_field(value.name), c_field(value.name), retain_of(value_ct, tprintf("n->%s", c_field(value.name))),
+		c_field(rest.name), rest_ct.name, c_field(rest.name))
+}
+
+@(private = "file")
+table_entry_release :: proc(t: ^Type, at: string) -> string {
+	v := ctype(len(t.args) > 1 ? t.args[1] : t_void)
+	return aprintf("%s %s", release_of(ctype(t.args[0]), tprintf("a0->entries[%s].k", at)), release_of(v, tprintf("a0->entries[%s].v", at)))
+}
+
+@(private = "file")
+table_remove :: proc(t: ^Type, at: string) -> string {
+	return aprintf("table_take_%d(a0, %s);", ctype(t).id, at)
+}
+
+// If the key function panicked, the keys so far have to be released, and the rest can't be compared.
+@(private = "file")
+sorted_by_unwind :: proc(key_ct: ^C_Type) -> string {
+	if !g.tasks do return ""
+	return aprintf("\n    if (sl_unwinding) {{\n      for (int64_t j = 0; j <= i; j++) {{ %s }}\n      sl_buf_free(keys);\n      return NULL;\n    }}", release_of(key_ct, "keys[j]"))
+}
+
+Generate_Mode :: enum {
+	Program,
+	Tests,
+	Check, // what's reached from `main` and then from the tests, for their messages, with no C
+	Rules, // the program a build asks rules of: see `rule_runner.odin`
+}
+
+// What a `Rules` pass is to make callable, and what C calls each, which is also what it's asked for by.
+Rule_Root :: struct {
+	f:    ^Fn_Info,
+	args: []^Type, // what a generic type's parameters are for the value that's asked about
+}
+rule_roots: []Rule_Root
+rule_root_names: [dynamic]string
+
+// The C of a program that reads a line for each value, `name<tab>part<tab>part`, and answers with what `__ruleSaid` made of what its rule gave. Nothing if it can't be
+// made: a rule that needs tasks is left for when the program runs.
+generate_rules_c :: proc(file: ^Source_File, roots: []Rule_Root) -> (text: string, ok: bool) {
+	rule_roots = roots
+	said := make(map[^Source_File]int, context.temp_allocator)
+	for source in files_with_errors(file) do said[source] = len(source.diagnostics)
+	text = generate_pass(file, .Rules, false)
+	// What was said before is only values that broke a rule, which `run_pending_rules` makes sure of, and leaves this program as it is.
+	grew := false
+	for source in files_with_errors(file) do grew = grew || len(source.diagnostics) > (said[source] or_else 0)
+	ok = !g.needs_tasks && !grew
+	// Whatever it found wrong is the program's to be told once, when it's generated for itself.
+	for source in files_with_errors(file) do resize(&source.diagnostics, said[source] or_else 0)
+	return
+}
+
+// What a rule is kept from while a build asks it: any network, and changing any file. It can still read, as a rule may be about what a file holds.
+// `sl_rules_limited` gives NULL once that's so, or what's missing. Then the rules program answers `!` to everything, and the rules wait for when
+// the program runs, and `run --limited` refuses to start.
+// On Linux it's a seccomp filter that refuses new sockets, and a Landlock ruleset that allows no writing. Neither needs privilege, and Docker's
+// default profile allows both, so it's the same in a container. On a Mac it's the system's sandbox, with a profile that denies both. In a page
+// there's neither to keep it from.
+// What `RULES_LIMITS` and `LIMITED_READS` include from the system, for the top of the C: where they are, a program split into files has everything hidden.
+@(private = "file")
+LIMITS_INCLUDES :: "#ifndef __wasi__\n#include <fcntl.h>\n#include <unistd.h>\n#endif\n#ifdef __linux__\n#include <errno.h>\n#include <sys/prctl.h>\n#include <sys/syscall.h>\n#endif\n#ifdef __APPLE__\n#include <sandbox.h>\n#endif\n"
+
+@(private = "file")
+RULES_LIMITS :: `#ifndef __wasi__
+#include <unistd.h>
+#endif
+#ifdef __linux__
+#include <errno.h>
+#include <sys/prctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#if defined(__x86_64__)
+#define SL_LIMITED_ARCH 0xc000003eu
+#elif defined(__aarch64__)
+#define SL_LIMITED_ARCH 0xc00000b7u
+#endif
+// The kernel's sock_filter and sock_fprog, written out so no kernel headers are needed.
+struct sl_bpf {
+  unsigned short code;
+  unsigned char yes, no;
+  unsigned int k;
+};
+struct sl_bpf_program {
+  unsigned short length;
+  const struct sl_bpf *code;
+};
+static const char *sl_rules_limited(void) {
+#ifndef SL_LIMITED_ARCH
+  return "On Linux, only x86-64 and ARM64 are kept from them.";
+#else
+  // Landlock: every right that changes something, and no rule that gives one back. Truncating is only a right of its own since the third version.
+  long version = syscall(444, NULL, 0, 1);
+  if (version < 1) {
+    if (errno == ENOSYS) return "This kernel has no Landlock, which Linux has from 5.13.";
+    if (errno == EOPNOTSUPP) return "Landlock is off in this kernel. Add landlock to its lsm= boot option.";
+    return "Landlock is refused, as an older Docker refuses it. Use a newer Docker, or run the container with --security-opt seccomp=unconfined.";
+  }
+  unsigned long long writing = (1ULL << 1) | (1ULL << 4) | (1ULL << 5) | (0x7fULL << 6) | (version >= 3 ? 1ULL << 14 : 0);
+  int ruleset = (int)syscall(444, &writing, sizeof writing, 0);
+  if (ruleset < 0) return "Landlock refused a ruleset.";
+  if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return "Linux refused no_new_privs.";
+  if (syscall(446, ruleset, 0) != 0) return "Landlock refused to limit the program.";
+  close(ruleset);
+  // Every way to a network starts with a new socket, as the ones it's given are connected already. A UNIX one is refused too, as a daemon
+  // such as Docker's listens on one. What else could open one: io_uring makes sockets of its own, and request_key can have a helper outside
+  // the program look a name up in DNS. A call made as another architecture, such as 32-bit x86 with its socketcall, numbers calls differently,
+  // so it ends the program. x32's numbers are x86-64's with a high bit set, and are refused.
+  static const struct sl_bpf refuse[] = {
+    {0x20, 0, 0, 4}, // the call's architecture
+    {0x15, 1, 0, SL_LIMITED_ARCH},
+    {0x06, 0, 0, 0x80000000u}, // ends the program
+    {0x20, 0, 0, 0}, // the call's number
+    {0x35, 4, 0, 0x40000000u},
+    {0x15, 3, 0, SYS_socket},
+    {0x15, 2, 0, 425}, // io_uring_setup
+    {0x15, 1, 0, SYS_request_key},
+    {0x06, 0, 0, 0x7fff0000u}, // allowed
+    {0x06, 0, 0, 0x00050000u | EACCES}, // refused
+  };
+  struct sl_bpf_program program = {sizeof refuse / sizeof refuse[0], refuse};
+  if (prctl(PR_SET_SECCOMP, 2, &program, 0, 0) != 0) return "This kernel can't filter system calls, as it's built without seccomp.";
+  return NULL;
+#endif
+}
+#elif defined(__APPLE__)
+#include <sandbox.h>
+// The system's own sandbox, from a profile written here: everything but any network and any change to a file. What's open already, as
+// the way the questions come in and the answers go out is, stays open.
+static const char *sl_rules_limited(void) {
+  char *why = NULL;
+  return sandbox_init("(version 1)(allow default)(deny network*)(deny file-write*)", 0, &why) == 0 ? NULL : "The system's sandbox refused its profile.";
+}
+#else
+static const char *sl_rules_limited(void) { return NULL; }
+#endif
+`
+
+@(private = "file")
+emit_rules_main :: proc(b: ^strings.Builder) {
+	rule_root_names = make([dynamic]string)
+	if len(rule_roots) == 0 do return
+	list := ctype(rule_roots[0].f.params[0].type)
+	strings.write_string(b, RULES_LIMITS)
+	// Before anything of the program's runs, a top-level value included.
+	// An answer goes out where the questions came in, and whatever a rule prints goes with what it says when it panics. What it printed is sent on
+	// before its answer, so the compiler can drop what a rule that answered printed, and not take it for the next one's. A rule that reads stdin
+	// reads nothing, as the questions come in on a copy of it. Where that can't be
+	// arranged, as in a page, both are one stream, so an answer also starts with a byte nothing prints, for whoever reads them to go by.
+	strings.write_string(b, "int main(void) {\n  int limited = sl_rules_limited() == NULL;\n  FILE *answers = stdout, *questions = stdin;\n#ifndef __wasi__\n  answers = fdopen(dup(1), \"w\");\n  dup2(2, 1);\n  questions = fdopen(dup(0), \"r\");\n  int nothing = open(\"/dev/null\", O_RDONLY);\n  if (nothing >= 0) {\n    dup2(nothing, 0);\n    close(nothing);\n  }\n#endif\n" + LETS_GO_HERE)
+	strings.write_string(b, "  char *line = NULL;\n  size_t room = 0;\n  ssize_t n;\n  while ((n = getline(&line, &room, questions)) > 0) {\n    if (!limited) {\n      fputs(\"\\x1e!\\n\", answers);\n      fflush(answers);\n      continue;\n    }\n    if (line[n - 1] == '\\n') line[--n] = 0;\n")
+	sbprintf(b, "    T%d *leaves = list_new_%d(4);\n", list.id, list.id)
+	strings.write_string(b, "    char *name = line, *at = strchr(line, '\\t');\n    while (at) {\n      *at++ = 0;\n      char *end = strchr(at, '\\t');\n      size_t length = end ? (size_t)(end - at) : strlen(at), kept = 0;\n")
+	strings.write_string(b, "      for (size_t i = 0; i < length; i++) {\n        char ch = at[i];\n        if (ch == '\\\\' && i + 1 < length) {\n          ch = at[++i];\n          ch = ch == 'n' ? '\\n' : ch == 't' ? '\\t' : ch == 'r' ? '\\r' : ch;\n        }\n        at[kept++] = ch;\n      }\n")
+	sbprintf(b, "      list_push_%d(leaves, sl_string_copy_valid(at, (int64_t)kept));\n      at = end;\n    }\n    SlString *said;\n    if (0) {{\n    }}", list.id)
+	for root in rule_roots {
+		inst := instance(root.f, root.f.tparams, root.args)
+		append(&rule_root_names, strings.clone(inst.name))
+		sbprintf(b, " else if (strcmp(name, \"%s\") == 0) {{\n      said = %s(leaves);\n    }}", inst.name, inst.name)
+	}
+	strings.write_string(b, " else {\n      fputs(\"\\x1e?\\n\", answers);\n      fflush(answers);\n      continue;\n    }\n    fflush(stdout);\n    fputc(0x1e, answers);\n    fwrite(said->bytes, 1, (size_t)said->len, answers);\n    fputc('\\n', answers);\n    fflush(answers);\n  }\n  return 0;\n}\n")
+}
+
+// Turns a checked program into C, or reports what's in the way.
+generate_c :: proc(file: ^Source_File, mode: Generate_Mode) -> string {
+	// Whether a program uses tasks is only known once everything it reaches has been generated. Programs that do are generated again
+	// with the checks in, so those that don't pay nothing, not even a branch.
+	// The first pass stops as soon as it's known, as everything after would be generated again, and its messages are taken back so
+	// the second pass reports them once, in full.
+	// The same for `__marked`: a pass takes only what an earlier one found to be marked, so a program with no `__mark` has nothing of what a
+	// branch on one holds, not even its types, and in one pass. One that has a mark is generated again knowing it.
+	said := make(map[^Source_File]int, context.temp_allocator)
+	for source in files_with_errors(file) do said[source] = len(source.diagnostics)
+	marks_known = make(map[string]bool)
+	// A test program always has them, so it's never generated without them first, unless it measures: see `emit_test_main`.
+	tasks := mode == .Tests && !test_measures()
+	for {
+		text := generate_pass(file, mode, tasks)
+		if !tasks && g.needs_tasks && (g.stopped_for_tasks || !program_has_errors(file)) {
+			// What this pass found marked goes in the next one too, so a server with a mark needn't have a third.
+			_ = marks_grew()
+			tasks = true
+		} else if !marks_grew() {
+			return text
+		}
+		for source in files_with_errors(file) do resize(&source.diagnostics, said[source])
+	}
+}
+
+// What the pass before found to be marked, which a pass takes `__marked` to say: see `generate_c`.
+marks_known: map[string]bool
+
+// Whether this pass reached a mark the one before didn't, and if so, takes it for the next. Marks only ever grow, so passes come to an end.
+marks_grew :: proc() -> bool {
+	grew := false
+	for mark in g.marks {
+		if mark in marks_known do continue
+		marks_known[strings.clone(mark)] = true
+		grew = true
+	}
+	return grew
+}
+
+// What makes an `fs` call: with tasks it's the blocking pool, so a slow disk parks the task that asked and not the thread they share. Without tasks it's made in place.
+fs_runner :: proc() -> string {return g.tasks ? "sl_blocking_fs" : "NULL"}
+
+program_uses_tasks :: proc() -> bool {return g.tasks}
+
+// Whether the program has a library's C: only if something it reaches calls it, or calls another library whose C does. So importing a library
+// for a type or a function that's all Sloppy costs a program nothing it's built from or linked with.
+program_reaches_library :: proc(lib: ^Library) -> bool {
+	if lib.on_tasks && !g.tasks do return false
+	if lib.c_name == "" || g.libraries_reached[lib.name] do return true
+	for name in g.libraries_reached {
+		if other := find_library(name); other != nil && slice.contains(other.c_needs, lib.name) do return true
+	}
+	return false
+}
+program_uses_tls :: proc() -> bool {return g.needs_tls}
+program_uses_fetch_tls :: proc() -> bool {return g.needs_fetch_tls}
+program_uses_net_tls :: proc() -> bool {return g.needs_net_tls}
+program_uses_http_h2 :: proc() -> bool {return g.needs_http_h2}
+program_uses_fetch_h2 :: proc() -> bool {return g.needs_fetch_h2 || g.needs_fetch_tls} // TLS brings it, as ALPN can choose it
+program_uses_openssl_crypto :: proc() -> bool {return g.needs_openssl_crypto}
+program_uses_atomic_or_temp :: proc() -> bool {return g.needs_atomic_or_temp}
+program_uses_unicode :: proc() -> bool {return g.needs_unicode}
+
+// What a call passes as a zstd level, as the program's C is made. Written out from 1 to 4, or left to the default, the encoder can be built without the match
+// finders for higher levels. Anything else builds them, except a function's own `level` passed on, as `http.zstd` passes its own to `zstd.compressor`: that one
+// is decided where that function is called, which `program_zstd_all_levels` checks was here too.
+note_zstd_level :: proc(res: Res_Call) {
+	i := zstd_level_param(res.f)
+	if i < 0 do return
+	append(&g.zstd_level_takers, res.f)
+	slot := i < len(res.slots) ? res.slots[i] : nil
+	if slot == nil do slot = res.f.decl.args[i].default
+	if level, written := written_level(slot); written {
+		if level < 1 || level > 4 do g.zstd_all_levels = true
+		return
+	}
+	if local, is_local := slot.res.(Res_Local); is_local {
+		append(&g.zstd_levels_passed_on, local.binding)
+		return
+	}
+	g.zstd_all_levels = true
+}
+
+// One of those functions used as a value, where what it's called with can't be seen.
+note_zstd_level_value :: proc(f: ^Fn_Info) {
+	if zstd_level_param(f) >= 0 do g.zstd_all_levels = true
+}
+
+// Whether the encoder needs every level: a level that isn't written out from 1 to 4, or passed on from a parameter that isn't one of those functions' own.
+program_zstd_all_levels :: proc() -> bool {
+	if g.zstd_all_levels do return true
+	next: for b in g.zstd_levels_passed_on {
+		for f in g.zstd_level_takers {
+			i := zstd_level_param(f)
+			if i < len(f.bindings) && f.bindings[i] == b do continue next
+		}
+		return true
+	}
+	return false
+}
+
+program_uses_zstd_encoder :: proc() -> bool {return g.needs_zstd_encoder}
+
+
+// What `build` and `test` would say, for `check`, short of running a C compiler. A generic function is only really checked once it's
+// generated, and a file with no `main` is fine: it just isn't a program yet.
+// It's one pass, with no C kept: what's reached from `main` first, and then what only the tests reach, as a build and a test run would
+// generate it. Tasks change the C but not the messages, so there's no second pass for them.
+check_generated_code :: proc(file: ^Source_File) {
+	f, ok := c.root.fns["main"]
+	has_main := ok && f.decl.body != nil && f.owner == nil
+	if !has_main && len(c.user_ast.tests) == 0 do return
+	// Again for each mark found, as a build does, so what a branch on one holds is checked once there's a mark for it.
+	marks_known = make(map[string]bool)
+	for {
+		// A test program has tasks from the start, as it does when it's built.
+		generate_pass(file, has_main ? .Check : .Tests, !has_main)
+		if program_has_errors(file) || !marks_grew() do break
+	}
+	ask_instance_rules(file)
+}
+
+// What a template's instances made of their types' rules, asked once code is generated, as that's when their types are known. Making the program
+// of rules starts the code generator again, so what compiling this program reads of it is kept.
+ask_instance_rules :: proc(file: ^Source_File) {
+	if len(pending_rules) == 0 && len(comptime_uses) == 0 do return
+	kept, layout, embeds := g, c_layout, program_embeds
+	run_pending_rules(file)
+	g, c_layout, program_embeds = kept, layout, embeds
+}
+
+// The C types a cut's code can reach into without naming them: `a.b.c` is `a->f_b->f_c`, which names the type of `a` where `a` is declared,
+// and nothing in it says what `f_b` points at. Every member that's read is read from an expression, or from a local, whose type C has
+// to be told, so these are the types of the expressions generated since the cut's work item started, a closure's with those of the
+// function it's in. A type that's a value in C holds what its arguments are, which is read from it with no expression between, so
+// those count too. split_c gives a file the whole of each of these, and only the name of a struct it does no more than point at.
+@(private = "file")
+needs_of :: proc(cut: Cut, seen: []u32, mark: u32) -> []string {
+	out := make([dynamic]string)
+	add :: proc(t: ^Type, seen: []u32, mark: u32, out: ^[dynamic]string) {
+		t := t
+		if t == nil do return
+		if t.kind == .Variant do t = parent_of(t)
+		if !is_interned(t) || seen[t.canon_id - 1] == mark do return
+		seen[t.canon_id - 1] = mark
+		ct := g.ctype_of[t.canon_id - 1]
+		if ct == nil do ct = g.ctypes[type_key(t)] or_else nil
+		if ct == nil do return
+		end := 0
+		for end < len(ct.name) && ct.name[end] != ' ' do end += 1
+		append(out, ct.name[:end])
+		if ct.heap do return
+		for arg in t.args do add(arg, seen, mark, out)
+		for member in t.members do add(member, seen, mark, out)
+	}
+	for id in g.reached[cut.reached[0]:cut.reached[1]] do add(g.interned[id - 1], seen, mark, &out)
+	return out[:]
+}
+
+// `sloppy test --only text`: the tests with this in their names.
+test_filter: string
+
+// `sloppy test --counters` and `--bench`: a test program with runtime/counters.c in it, which no other program has. See emit_test_main.
+test_counters: bool
+test_bench: bool
+// Whether this test program is for `--bench` or `--counters`, which measure the program as it ships.
+test_measures :: proc() -> bool {return test_bench || test_counters}
+
+// `sloppy test --repeat N`, which the program is built for when N is more than 1, and told N when it runs. See emit_repeat_runtime.
+test_repeat: int
+COUNTERS_H :: #load("../runtime/counters.h", string)
+COUNTERS_C :: #load("../runtime/counters.c", string)
+SNAPSHOT_C :: #load("../runtime/snapshot.c", string)
+
+@(private = "file")
+generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> string {
+	before := enter_phase(.Generate)
+	defer enter_phase(before)
+	g = Gen {
+		file = file,
+		tasks = tasks,
+		testing = mode == .Tests,
+		no_text = mode == .Check,
+		asked_in_a_build = mode == .Rules,
+	}
+	g.types = strings.builder_make()
+	g.protos = strings.builder_make()
+	g.funcs = strings.builder_make()
+	g.traces = strings.builder_make()
+	g.trace_protos = strings.builder_make()
+	g.cycle_types = strings.builder_make()
+	g.debug_types = strings.builder_make()
+	g.debug_functions = strings.builder_make()
+	g.debug_typedefs = strings.builder_make()
+
+	main_body := strings.builder_make()
+	drain :: proc(file: ^Source_File, mode: Generate_Mode) {
+		for len(g.work) > 0 || len(g.let_work) > 0 {
+			// With tasks it's all generated again, but `check` only wants this pass's messages.
+			if g.needs_tasks && !g.tasks && mode != .Check {
+				g.stopped_for_tasks = true
+				return
+			}
+			if len(g.work) == 0 {
+				emit_let_start(pop(&g.let_work))
+				continue
+			}
+			inst := pop(&g.work)
+			emit_instance(inst)
+			append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = inst.name})
+		}
+		g.file = file
+		for e in g.errors do report(e.file, e.pos, e.end, e.message)
+		clear(&g.errors)
+	}
+	switch mode {
+	case .Program:
+		emit_program_main(file, &main_body)
+	case .Tests:
+		emit_test_main(file, &main_body)
+		if since_everything do since_roots()
+	case .Rules:
+		emit_rules_main(&main_body)
+	case .Check:
+		emit_program_main(file, &main_body)
+		drain(file, mode)
+		if program_has_errors(file) || len(c.user_ast.tests) == 0 {
+			start_lets()
+			return ""
+		}
+		emit_test_main(file, &main_body)
+	}
+	drain(file, mode)
+	if g.stopped_for_tasks do return ""
+	starting := start_lets()
+	if mode == .Check do return ""
+
+	out := strings.builder_make()
+	// Before any header, as `sloppy_pg.h` waits differently in a program with tasks.
+	if g.tasks do strings.write_string(&out, "#define SLOPPY_USES_TASKS\n")
+	if c.sqlite_decimal do strings.write_string(&out, "#define SL_SQLITE_DECIMAL\n") // see sl_sqlite_open
+	strings.write_string(&out, "#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include \"sloppy.h\"\n")
+	if g.uses_decimal do strings.write_string(&out, "#include \"sl_decimal.h\"\n")
+	for header in c.user_ast.includes do sbprintf(&out, "#include \"%s\"\n", header)
+	// A package's own header is only found by its path, since each might have a `util.h`.
+	written := make(map[string]bool, context.temp_allocator)
+	for header in c.user_ast.includes do written[header] = true
+	// What SQL's engines share goes after the engines' own, as it calls whichever the program has.
+	packages := make([dynamic]^Package, context.temp_allocator)
+	for pkg in c.packages do if pkg != c.sql_pkg do append(&packages, pkg)
+	if c.sql_pkg != nil do append(&packages, c.sql_pkg)
+	for pkg in packages {
+		if pkg.lib != nil || pkg == c.root do continue
+		for header in pkg.ast.includes {
+			text := header
+			if local := tprintf("%s/%s", pkg.dir, header); path_exists(local) do text = local
+			if text in written do continue
+			written[strings.clone(text)] = true
+			sbprintf(&out, "#include \"%s\"\n", text)
+		}
+	}
+	for lib in c.libraries {
+		if !program_reaches_library(lib.lib) do continue
+		for header in lib.ast.includes do sbprintf(&out, "#include \"%s\"\n", header)
+	}
+	// `main` is written before what it reaches is, so what it calls as it ends is a macro, defined here, where what was reached is known.
+	strings.write_string(&out, "#define SL_LIBRARY_ENDS() do {")
+	for lib in c.libraries {
+		if lib.lib.at_end != "" && program_reaches_library(lib.lib) do sbprintf(&out, " extern void %s(void); %s();", lib.lib.at_end, lib.lib.at_end)
+	}
+	strings.write_string(&out, " } while (0)\n")
+	if g.tasks do strings.write_string(&out, "#include \"tasks.h\"\n#define sl_panic sl_panic_soft\n#define sl_panic_string sl_panic_string_soft\n")
+	// Here and not with what uses them, as what's after this is hidden when the C is split into files, and what's declared in a system header has to stay visible.
+	if mode == .Rules || program_limited do strings.write_string(&out, LIMITS_INCLUDES)
+	if mode == .Tests && test_cover do strings.write_string(&out, "#include <fcntl.h>\n#include <fnmatch.h>\n#include <sys/mman.h>\n#include <unistd.h>\n")
+	// MACHINE_TESTS's, which a program big enough to be split would otherwise declare hidden, and then not link to the C library's.
+	if mode == .Tests && machine do strings.write_string(&out, "#include <time.h>\n#include <unistd.h>\n")
+	if mode == .Tests && (test_counters || test_bench) do strings.write_string(&out, COUNTERS_H)
+	// WASI has no signals, sockets or other processes, and its test `main` asks whatever runs it for what those are for.
+	if g.test_includes do strings.write_string(&out, "#include <errno.h>\n#include <fcntl.h>\n#include <limits.h>\n#include <time.h>\n#include <unistd.h>\n#ifndef __wasi__\n#include <signal.h>\n#include <sys/mman.h>\n#include <sys/socket.h>\n#include <sys/un.h>\n#include <sys/wait.h>\n#endif\n")
+	strings.write_string(&out, "\n")
+	layout := C_Layout{includes_end = strings.builder_len(out)}
+	strings.write_string(&out, strings.to_string(g.debug_typedefs))
+	strings.write_string(&out, order_types(strings.to_string(g.types)))
+	strings.write_string(&out, "\n")
+	layout.protos = strings.builder_len(out)
+	strings.write_string(&out, strings.to_string(g.protos))
+	strings.write_string(&out, "\n")
+	layout.funcs = strings.builder_len(out)
+	strings.write_string(&out, debug_lines ? mark_helpers(strings.to_string(g.funcs), g.cuts[:]) : strings.to_string(g.funcs))
+	layout.tail = strings.builder_len(out)
+	needs_seen := make([]u32, len(g.interned), context.temp_allocator)
+	for cut, i in g.cuts do append(&layout.cuts, Cut{end = layout.funcs + cut.end, name = cut.name, only_function = cut.only_function, needs = needs_of(cut, needs_seen, u32(i) + 1)})
+	c_layout = layout
+	program_embeds = g.embeds
+	// Only where something could close a cycle, so a program where nothing can has none of the collector.
+	if g.has_roots && strings.builder_len(g.cycle_types) > 0 {
+		strings.write_string(&out, strings.to_string(g.trace_protos))
+		strings.write_string(&out, "\n")
+		strings.write_string(&out, strings.to_string(g.traces))
+		sbprintf(&out, "static const SlCycleType sl_cycle_types[] = {{\n%s}};\n\n", strings.to_string(g.cycle_types))
+		strings.write_string(&out, "__attribute__((constructor)) static void sl_cycles_start(void) { sl_cycles_use(sl_cycle_types, sizeof sl_cycle_types / sizeof *sl_cycle_types); }\n\n")
+	}
+	if g.needs_shares do write_shares(&out)
+	body := strings.to_string(main_body)
+	body, _ = strings.replace(body, LETS_GO_HERE, starting, 1)
+	if mode == .Tests {
+		body, _ = strings.replace(body, ANY_GOES_HERE, g.any_used ? "#pragma GCC visibility push(default)\n" + ANY_C + "#pragma GCC visibility pop\n" : "", 1)
+		body, _ = strings.replace(body, ANY_DEADLINE_GOES_HERE, g.any_used ? "    sl_any_deadline_ms = sl_timed_now() + limit_ms;\n" : "", 1)
+		body, _ = strings.replace_all(body, SIM_TEST_GOES_HERE, g.any_used ? "sl_any_test" : "sl_sim_test")
+	}
+	if mode == .Tests && len(c.run_fixtures) > 0 do body, _ = strings.replace(body, FIXTURE_HASHES_GO_HERE, fixture_hashes(strings.to_string(out)), 1)
+	if mode == .Tests && test_cover do test_cover_hashes = cover_hashes(strings.to_string(out))
+	if mode == .Tests && test_since {
+		since_slot_names = g.cover_taken
+		// A test program needs each function's number only for what a host says it ran.
+		if since_everything || len(c.run_fixtures) > 0 do since_hashes = function_hashes(strings.to_string(out))
+		if len(c.run_fixtures) > 0 do body, _ = strings.replace(body, SINCE_NAMES_GO_HERE, since_names_table(), 1)
+	}
+	if debug_lines do write_debug_script(&out)
+	strings.write_string(&out, body)
+	if debug_lines {
+		tail := mark_helpers(strings.clone(strings.to_string(out)[layout.tail:]), nil)
+		resize(&out.buf, layout.tail)
+		strings.write_string(&out, tail)
+	}
+	// A slip in one of this file's format strings shows up as `%!(...)`. Better a clear failure than confusing C errors.
+	text := strings.to_string(out)
+	for at := 0; at < len(text); at += 1 {
+		next := strings.index_byte(text[at:], '%')
+		if next < 0 do break
+		at += next
+		if !strings.has_prefix(text[at:], "%!(") do continue
+		fmt.panicf("the code generator wrote a garbled format string, near:\n%s", text[max(at - 80, 0):min(at + 80, len(text))])
+	}
+	return text
+}
+
+// `sloppy test --machine`: what a test prints and its failure message go in a file while it runs, and come out as its message, on one line.
+// A crash or an exit can end the whole run, which counts as failing, so that test's line is written on the way out.
+MACHINE_TESTS :: `#include <time.h>
+#include <unistd.h>
+static FILE *sl_machine_out;
+static FILE *sl_machine_capture;
+static const char *sl_machine_name;
+static struct timespec sl_machine_began;
+static bool sl_machine_says_start; /* so that a report knows which test was running if the run ends during one */
+static bool sl_machine_flaky; /* with --repeat, the test failed some of its runs and not all */
+
+static void sl_machine_text(const char *text, size_t length) {
+  for (size_t i = 0; i < length; i++) {
+    switch (text[i]) {
+    case '\t': fputs("\\t", sl_machine_out); break;
+    case '\n': fputs("\\n", sl_machine_out); break;
+    case '\r': fputs("\\r", sl_machine_out); break;
+    case '\\': fputs("\\\\", sl_machine_out); break;
+    default: fputc(text[i], sl_machine_out);
+    }
+  }
+}
+
+static void sl_machine_end(bool passed) {
+  if (!sl_machine_name) return;
+  fflush(stdout);
+  fflush(stderr);
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  const long long ms = (long long)(now.tv_sec - sl_machine_began.tv_sec) * 1000 + (now.tv_nsec - sl_machine_began.tv_nsec) / 1000000;
+  fprintf(sl_machine_out, "test\t%s\t", !passed ? (sl_machine_flaky ? "flaky" : "fail") : sl_skip_reason ? "skip" : "pass");
+  sl_machine_flaky = false;
+  sl_machine_text(sl_machine_name, strlen(sl_machine_name));
+  fprintf(sl_machine_out, "\t%lld\t", ms);
+  if (!passed) {
+    static char said[1 << 16];
+    const ssize_t got = pread(fileno(sl_machine_capture), said, sizeof said, 0);
+    size_t length = got > 0 ? (size_t)got : 0;
+    while (length > 0 && (said[length - 1] == '\n' || said[length - 1] == ' ')) length--;
+    sl_machine_text(said, length);
+  } else if (sl_skip_reason) {
+    sl_machine_text(sl_skip_reason, strlen(sl_skip_reason));
+    free(sl_skip_reason);
+    sl_skip_reason = NULL;
+  }
+  fputc('\n', sl_machine_out);
+  fflush(sl_machine_out);
+  sl_machine_name = NULL;
+}
+
+static void sl_machine_on_exit(void) { sl_machine_end(false); }
+
+static void sl_machine_start(void) {
+  fflush(stdout);
+  sl_machine_out = fdopen(dup(1), "w");
+  sl_machine_capture = tmpfile();
+  sl_machine_says_start = getenv("SLOPPY_TEST_STARTS") != NULL;
+  if (!sl_machine_out || !sl_machine_capture) { fprintf(stderr, "sloppy test: can't keep what tests print\n"); exit(1); }
+  setvbuf(stdout, NULL, _IONBF, 0); /* so what a test prints and what it says on failing stay in order */
+  dup2(fileno(sl_machine_capture), 1);
+  dup2(fileno(sl_machine_capture), 2);
+  atexit(sl_machine_on_exit);
+}
+
+static void sl_machine_begin(const char *name, const char *file, int line) {
+  fflush(stdout);
+  fflush(stderr);
+  if (sl_machine_says_start) {
+    fputs("start\t", sl_machine_out);
+    sl_machine_text(name, strlen(name));
+    fputc('\t', sl_machine_out);
+    sl_machine_text(file, strlen(file));
+    fprintf(sl_machine_out, "\t%d\n", line);
+    fflush(sl_machine_out);
+  }
+  ftruncate(fileno(sl_machine_capture), 0);
+  lseek(fileno(sl_machine_capture), 0, SEEK_SET);
+  sl_machine_name = name;
+  clock_gettime(CLOCK_MONOTONIC, &sl_machine_began);
+}
+
+`
+
+// What a fixture is when it's running: a task of its own, parked at `provide` until the test that made it is over. A fixture that isn't reached has none of this.
+FIXTURE_TYPE :: `typedef struct SlFixture {
+  struct SlFixture *previous; /* the one that was ready before it, so they end the other way around */
+  SlChan *ready, *finish;
+  SlScope *scope;
+  const char *name;
+  void (*drop)(void);
+  SlString *panic;
+  char *skip;
+  bool started, said_ready, has_value;
+  bool tasks_panicked; /* one of the tasks of the scope it provides from panicked, while the test had it or as that scope ended */
+  bool failed; /* and so the test has, or that scope didn't end in time */
+} SlFixture;
+`
+
+FIXTURE_DECLARATIONS :: `static SlFixture *sl_fixtures_ready;
+static void sl_fixture_start(SlFixture *f, const char *name, SlClosure *task, void (*drop)(void));
+static void sl_fixture_ready(SlFixture *f, bool has_value);
+static void sl_fixture_provide(SlFixture *f);
+static void sl_fixture_hold(SlFixture *f);
+static bool sl_fixture_returned(SlFixture *f);
+static void sl_fixture_wait(SlFixture *f);
+static bool sl_fixtures_ended(bool passed);
+`
+
+FIXTURE_RUNTIME :: `static void sl_fixture_drop_channel(SlObj *o) {
+  char left;
+  while (sl_chan_pop((SlChan *)o, &left)) {}
+}
+
+static void sl_fixture_start(SlFixture *f, const char *name, SlClosure *task, void (*drop)(void)) {
+  f->started = true;
+  f->name = name;
+  f->drop = drop;
+  f->ready = sl_chan_new(1, 1, sl_fixture_drop_channel);
+  f->finish = sl_chan_new(1, 1, sl_fixture_drop_channel);
+  f->scope = sl_scope_new();
+  sl_scope_spawn(f->scope, task);
+}
+
+static void sl_fixture_ready(SlFixture *f, bool has_value) {
+  f->said_ready = true;
+  f->has_value = has_value;
+  f->previous = sl_fixtures_ready;
+  sl_fixtures_ready = f;
+  sl_chan_close(f->ready);
+}
+
+/* Parks until the test that made it is over, and being cancelled comes out of this too. */
+static void sl_fixture_provide(SlFixture *f) {
+  char nothing;
+  sl_fixture_ready(f, true);
+  sl_chan_recv(f->finish, &nothing);
+}
+
+/* provide as the last statement of a scope: the same, but a panic among that scope's tasks doesn't end it while the test is still using what it gave. That panic
+ * comes out at the scope's end, and fails the test. */
+static void sl_fixture_hold(SlFixture *f) {
+  char nothing;
+  sl_fixture_ready(f, true);
+  SlDefer held = sl_defer_begin();
+  sl_chan_recv(f->finish, &nothing);
+  sl_defer_end(held);
+  if (sl_task_interrupted()) f->tasks_panicked = true;
+}
+
+/* Once its function has returned: whether what it returned is what it gives, because it ended without saying provide. */
+static bool sl_fixture_returned(SlFixture *f) {
+  if (sl_unwinding == SL_UNWIND_PANIC) {
+    SlString *why = sl_take_panic();
+    if (f->said_ready && f->tasks_panicked) {
+      fprintf(stderr, "a task of the fixture %s panicked, so the test failed: %.*s\n", f->name, (int)why->len, why->bytes);
+      f->failed = true;
+      sl_release(why);
+    } else if (f->said_ready) {
+      fprintf(stderr, "the fixture %s panicked while ending, which doesn't change how the test went: %.*s\n", f->name, (int)why->len, why->bytes);
+      sl_release(why);
+    } else {
+      f->panic = why;
+      sl_fixture_ready(f, false);
+    }
+    return false;
+  }
+  if (sl_unwinding) {
+    if (!f->said_ready) sl_fixture_ready(f, false);
+    return false;
+  }
+  return !f->said_ready;
+}
+
+static void sl_fixture_wait(SlFixture *f) {
+  char nothing;
+  sl_chan_recv(f->ready, &nothing);
+  if (f->panic) {
+    sl_retain(f->panic);
+    sl_panic_string_soft(f->name, f->panic);
+  }
+  if (f->skip) {
+    free(sl_skip_reason);
+    sl_skip_reason = strdup(f->skip);
+  }
+}
+
+/* After each test, whichever way it went, the last to be ready going first, as it may be using the others. */
+static bool sl_fixtures_ended(bool passed) {
+  if (!sl_fixtures_ready) return passed;
+  SlDefer held = sl_defer_begin();
+  while (sl_fixtures_ready) {
+    SlFixture *f = sl_fixtures_ready;
+    sl_fixtures_ready = f->previous;
+    f->scope->owner = sl_current_task();
+    sl_chan_close(f->finish);
+    sl_scope_end(f->scope, false);
+    if (f->has_value) f->drop();
+    sl_release(f->ready);
+    sl_release(f->finish);
+    sl_release(f->scope);
+    if (f->panic) sl_release(f->panic);
+    if (f->failed) passed = false;
+    free(f->skip);
+    *f = (SlFixture){0};
+  }
+  sl_defer_end(held);
+  return passed;
+}
+
+`
+
+// What a fixture for the whole run needs in the program: asking the broker, and being the host. This waits on the socket, as a test has nothing else to do while it does.
+RUN_FIXTURE_TYPE :: `typedef struct SlAsked { struct SlAsked *next; char *key; char *line; } SlAsked;
+`
+
+RUN_FIXTURE_DECLARATIONS :: `static SlAsked *sl_asked;
+static char *sl_fixture_self;
+static const char *const *sl_fixture_hashes; /* each key, then its hash, and only under --watch */
+static bool sl_host_said;
+static bool sl_host_skipped;
+static bool sl_host_tasks_panicked; /* one of the tasks of the scope it provides from panicked, while tests had it or as that scope ended */
+static bool sl_host_failed; /* and so the run has, or the scope it provides from didn't end in time */
+static int sl_fixture_ask(SlString *key, SlString **said);
+static void sl_host_say(const char *word, const char *text, size_t length);
+static void sl_host_wait(void);
+static int sl_host_finished(SlString *error);
+`
+
+RUN_FIXTURE_RUNTIME :: `#ifdef __wasi__
+/* As WebAssembly there's no socket and no other process. Whatever runs this module is the broker: it answers sloppy.fixture, having started the host as
+ * another instance of the module, hears what a host provides through sloppy.tell, and says through sloppy.over when the run has ended. */
+__attribute__((import_module("sloppy"), import_name("fixture"))) int sl_js_fixture(const char *key, char *line, int room);
+__attribute__((import_module("sloppy"), import_name("tell"))) void sl_js_tell(const char *text, int length);
+__attribute__((import_module("sloppy"), import_name("over"))) int sl_js_over(void);
+
+/* It writes as much of the line as there's room for, and says how long the line is. */
+static char *sl_broker_answer(const char *key) {
+  int room = 4096;
+  char *line = malloc((size_t)room);
+  int length = sl_js_fixture(key, line, room - 1);
+  if (length >= room) {
+    room = length + 1;
+    line = realloc(line, (size_t)room);
+    length = sl_js_fixture(key, line, room - 1);
+  }
+  line[length] = 0;
+  return line;
+}
+#else
+static void sl_write_all(int fd, const char *text, size_t length) {
+  while (length > 0) {
+    ssize_t wrote = write(fd, text, length);
+    if (wrote < 0 && errno == EINTR) continue;
+    if (wrote <= 0) return;
+    text += wrote;
+    length -= (size_t)wrote;
+  }
+}
+
+static char *sl_broker_answer(const char *key) {
+  const char *where = getenv("SLOPPY_TEST_BROKER");
+  if (!where) return strdup("err\tnothing is keeping fixtures for this run, as it's only started by sloppy test\n");
+  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+  struct sockaddr_un address = {0};
+  address.sun_family = AF_UNIX;
+  strncpy(address.sun_path, where, sizeof address.sun_path - 1);
+  if (fd < 0 || connect(fd, (struct sockaddr *)&address, sizeof address) != 0) return strdup("err\tthe fixtures for this run can't be reached\n");
+  char *here = getcwd(NULL, 0);
+  const char *hash = "";
+  for (const char *const *at = sl_fixture_hashes; at && *at; at += 2) if (strcmp(*at, key) == 0) hash = at[1];
+  size_t size = strlen(key) + strlen(sl_fixture_self) + strlen(here) + strlen(hash) + 16;
+  char *ask = malloc(size);
+  sl_write_all(fd, ask, (size_t)snprintf(ask, size, "use\t%s\t%s\t%s\t%s\n", key, sl_fixture_self, here, hash));
+  free(ask);
+  free(here);
+  size_t have = 0, room = 4096;
+  char *line = malloc(room);
+  for (;;) {
+    if (have + 1 >= room) line = realloc(line, room *= 2);
+    ssize_t got = read(fd, line + have, room - have - 1);
+    if (got < 0 && errno == EINTR) continue;
+    if (got <= 0) break;
+    have += (size_t)got;
+    if (memchr(line, '\n', have)) break;
+  }
+  close(fd);
+  line[have] = 0;
+  return line;
+}
+#endif
+
+/* The answer's text, undoing what the host did so that it would fit on one line. */
+static SlString *sl_answer_text(const char *from) {
+  size_t length = strcspn(from, "\n");
+  char *text = malloc(length + 1);
+  size_t out = 0;
+  for (size_t i = 0; i < length; i++) {
+    if (from[i] == '\\' && i + 1 < length) {
+      i++;
+      text[out++] = from[i] == 'n' ? '\n' : from[i] == 'r' ? '\r' : from[i] == 't' ? '\t' : from[i];
+    } else {
+      text[out++] = from[i];
+    }
+  }
+  SlString *made = sl_string_copy(text, (int64_t)out);
+  free(text);
+  return made;
+}
+
+/* 0 with what it provided as JSON, or 1 with why not. */
+static int sl_fixture_ask(SlString *key, SlString **said) {
+  char *name = strndup(key->bytes, (size_t)key->len);
+  SlAsked *asked = sl_asked;
+  while (asked && strcmp(asked->key, name) != 0) asked = asked->next;
+  if (asked) {
+    free(name);
+  } else {
+    asked = malloc(sizeof *asked);
+    asked->key = name;
+    asked->line = sl_broker_answer(name);
+    asked->next = sl_asked;
+    sl_asked = asked;
+  }
+  char *tab = strchr(asked->line, '\t');
+  *said = sl_answer_text(tab ? tab + 1 : asked->line);
+  if (strncmp(asked->line, "ok\t", 3) == 0) return 0;
+  if (strncmp(asked->line, "skip\t", 5) == 0) {
+    free(sl_skip_reason);
+    sl_skip_reason = strndup((*said)->bytes, (size_t)(*said)->len);
+  } else if (strncmp(asked->line, "panic\t", 6) == 0) {
+    sl_retain(*said);
+    sl_panic_string_soft("a fixture for the whole run", *said);
+  }
+  return 1;
+}
+
+/* A word, then the text on one line. */
+static void sl_host_say(const char *word, const char *text, size_t length) {
+  char *line = malloc(length * 2 + 32);
+  size_t out = (size_t)sprintf(line, "%s\t", word);
+  for (size_t i = 0; i < length; i++) {
+    char c = text[i];
+    if (c == '\\' || c == '\n' || c == '\r' || c == '\t') {
+      line[out++] = '\\';
+      c = c == '\n' ? 'n' : c == '\r' ? 'r' : c == '\t' ? 't' : c;
+    }
+    line[out++] = c;
+  }
+  line[out++] = '\n';
+#ifdef __wasi__
+  sl_js_tell(line, (int)out);
+#else
+  sl_write_all(3, line, out);
+#endif
+  free(line);
+  sl_host_said = true;
+}
+
+/* Until the broker closes its end, while the fixture's other tasks go on. As WebAssembly nothing can wait on a descriptor, so it's asked every so often. A panic
+ * among those tasks ends it early: what it gave can't be used now, so the broker hears at once, fails the run, and under --watch sets it up again for the next. */
+static void sl_host_waiting(void);
+static void sl_host_wait(void) {
+  sl_host_waiting();
+  if (!sl_task_interrupted()) return;
+  sl_host_tasks_panicked = true;
+#ifndef __wasi__
+  sl_host_say("failed", "", 0); /* as WebAssembly there's no watcher to tell, and the process's end says it */
+#endif
+}
+
+#ifdef __wasi__
+static void sl_host_waiting(void) {
+  while (!sl_js_over() && !sl_unwinding) sl_sleep_ms(5);
+}
+#else
+static void sl_host_waiting(void) {
+  char drained[64];
+  fcntl(0, F_SETFL, fcntl(0, F_GETFL) | O_NONBLOCK);
+  sl_fd_register(0);
+  for (;;) {
+    ssize_t got = read(0, drained, sizeof drained);
+    if (got == 0) break;
+    if (got > 0) continue;
+    if (errno == EINTR) continue;
+    if (errno != EAGAIN && errno != EWOULDBLOCK) break;
+    if (sl_fd_wait(0, false, 0) == SL_FD_CANCELLED) break;
+  }
+  sl_fd_forget(0);
+}
+#endif
+
+/* What the host's process does once the fixture's function has returned. What it says about a failure is only heard if it hasn't already said what it provides. */
+static int sl_host_finished(SlString *error) {
+  if (sl_unwinding == SL_UNWIND_PANIC) {
+    SlString *why = sl_take_panic();
+    if (!sl_host_said) {
+      sl_host_say("panic", why->bytes, (size_t)why->len);
+    } else if (sl_host_tasks_panicked) {
+      fprintf(stderr, "a task of a fixture for the whole run panicked, so the run failed: %.*s\n", (int)why->len, why->bytes);
+      sl_host_failed = true;
+    } else {
+      fprintf(stderr, "a fixture for the whole run panicked while ending: %.*s\n", (int)why->len, why->bytes);
+    }
+    sl_release(why);
+  } else if (error && !sl_host_said && sl_skip_reason && strlen(sl_skip_reason) == (size_t)error->len && memcmp(sl_skip_reason, error->bytes, (size_t)error->len) == 0) {
+    /* A whole-run fixture it used was skipped, and its try passed that on: so is this one, as one for a test would be. */
+    sl_host_skipped = true;
+    sl_host_say("skip", error->bytes, (size_t)error->len);
+  } else if (error && !sl_host_said) {
+    sl_host_say("err", error->bytes, (size_t)error->len);
+  } else if (error && !sl_host_skipped) {
+    fprintf(stderr, "a fixture for the whole run failed while ending: %.*s\n", (int)error->len, error->bytes);
+  }
+  sl_tasks_finish();
+  return sl_host_failed ? 3 : 0; /* HOST_FAILED in test_broker.odin, which fails the run */
+}
+
+`
+
+// With `--no-skips`, what's skipped has failed, as something that has to run here didn't.
+SKIP_CHECK :: `static bool sl_skip_checked(bool passed) {
+  if (!sl_skip_reason) return passed;
+  if (!getenv("SLOPPY_TEST_NO_SKIPS")) return true; /* one that a fixture skipped has failed its try, which is what skipping it looks like */
+  fprintf(stderr, "skipped, which --no-skips makes a failure: %s\n", sl_skip_reason);
+  free(sl_skip_reason);
+  sl_skip_reason = NULL;
+  return false;
+}
+
+`
+
+// A test with a timeout runs in a child process of its own: it can't be stopped partway in the same process, and the tests after it still have to run.
+TIMED_TEST_START :: `#else
+static long long sl_timed_now(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (long long)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+static bool sl_timed_gone(pid_t child, int *status) {
+  for (;;) {
+    pid_t got = waitpid(child, status, WNOHANG);
+    if (got == child) return true;
+    if (got == 0) return false;
+    if (errno != EINTR) { *status = 1; return true; }
+  }
+}
+
+static void sl_timed_nap(void) {
+  struct timespec pause = {0, 2000000};
+  nanosleep(&pause, NULL);
+}
+
+static bool sl_timed_test(bool (*test)(void), long long limit_ms, const char *limit) {
+  char *said = sl_said_page();
+  said[0] = 0;
+  fflush(stdout);
+  fflush(stderr);
+  pid_t child = fork();
+  if (child < 0) { fprintf(stderr, "sloppy test: can't start this test: %s\n", strerror(errno)); return false; }
+  if (child == 0) {
+`
+
+// What a skip says, which has to get back from a child a test runs in: memory the parent and its children share. A test with a timeout and each run of
+// `--repeat` use it, the first inside the second, and the innermost writes last.
+SAID_PAGE :: `#ifndef __wasi__
+static char *sl_said_page(void) {
+  static char *said;
+  if (!said) said = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+  return said;
+}
+#endif
+`
+
+TIMED_TEST_WAIT :: `  long long began = sl_timed_now();
+  int status = 0;
+  while (!sl_timed_gone(child, &status)) {
+    if (sl_timed_now() - began >= limit_ms) {
+      fprintf(stderr, "this test took longer than its timeout of %s\n", limit);
+      kill(child, SIGTERM);
+      for (int i = 0; i < 1000 && !sl_timed_gone(child, &status); i++) {
+        if (i == 999) kill(child, SIGKILL);
+        sl_timed_nap();
+      }
+      while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+      return false;
+    }
+    sl_timed_nap();
+  }
+`
+
+// WebAssembly has no fork. Whatever runs this module runs the test in another instance of it, started with `--timed` and the test (the same number
+// in every instance), and gives up on that instance when its time is up. It returns 0 if the test passed, 1 if it failed, and 2 if it was still running.
+TIMED_TEST_WASI :: `#ifdef __wasi__
+__attribute__((import_module("sloppy"), import_name("timed"))) int sl_js_timed(int test, int limit_ms, char *said, int room);
+__attribute__((import_module("sloppy"), import_name("tell"))) void sl_js_tell(const char *text, int length);
+
+static bool sl_timed_test(bool (*test)(void), long long limit_ms, const char *limit) {
+  char said[4096]; /* what a skip says, which has to get back from the other instance */
+  said[0] = 0;
+  fflush(stdout);
+  fflush(stderr);
+  int went = sl_js_timed((int)(uintptr_t)test, limit_ms > INT_MAX ? INT_MAX : (int)limit_ms, said, (int)sizeof said - 1);
+  if (went == 2) fprintf(stderr, "this test took longer than its timeout of %s\n", limit);
+`
+
+// `sloppy test --repeat N`: each run of a test is a child of the test program, so a run that crashes or is killed is one failed run, and the next
+// still starts. Each run asks for its fixtures again, so it gets new ones, and a fixture of the whole run is the broker's, as it is for every test.
+// What a run prints goes to files of its own, and one run's is shown: the first that failed, or the first if none did.
+@(private = "file")
+emit_repeat_runtime :: proc(b: ^strings.Builder) {
+	strings.write_string(b, REPEAT_TESTS_START)
+	strings.write_string(b, "      sl_tasks_after_fork();\n")
+	if machine do strings.write_string(b, "      sl_machine_name = NULL; /* this one's parent says how it went */\n")
+	strings.write_string(b, "      bool passed = test();\n")
+	if machine || g.test_skips do strings.write_string(b, "      if (sl_skip_reason) strncpy(said, sl_skip_reason, 4095);\n")
+	// A run ends with `_exit`, which a program's own check for what's still alive never sees, nor LeakSanitizer's at exit. So each run is checked here, as the
+	// whole run is at its end, and a leak fails that run: one that only happens sometimes is flaky.
+	library_ends := strings.builder_make(context.temp_allocator)
+	emit_library_ends(&library_ends)
+	for line in strings.split_lines(strings.trim_right(strings.to_string(library_ends), "\n"), context.temp_allocator) do if line != "" do sbprintf(b, "    %s\n", line)
+	strings.write_string(b, REPEAT_TESTS_LEAKS)
+	strings.write_string(b, REPEAT_TESTS_WAIT)
+	// A skip says why the test didn't run, which is only so if no run of it failed.
+	if machine || g.test_skips do strings.write_string(b, "  if (said[0] && sl_repeat_failures == 0) sl_skip_reason = strdup(said);\n")
+	// An editor gets the count with what the run said, where the console has it on the test's line.
+	if machine do strings.write_string(b, "  if (sl_repeat_failures > 0) dprintf(2, \"failed %d of %d runs\\n\", sl_repeat_failures, sl_repeat_ran);\n")
+	strings.write_string(b, REPEAT_TESTS_END)
+}
+
+REPEAT_TESTS_START :: `#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+int __lsan_do_recoverable_leak_check(void);
+#endif
+static int sl_repeats = 1;
+static int sl_repeat_ran, sl_repeat_failures; /* of the test that ran last, which a skip can end early */
+
+/* What a run printed, onto this process's descriptor. */
+static void sl_repeat_copy(FILE *from, int to) {
+  char block[8192];
+  off_t at = 0;
+  for (;;) {
+    ssize_t got = pread(fileno(from), block, sizeof block, at);
+    if (got < 0 && errno == EINTR) continue;
+    if (got <= 0) return;
+    at += got;
+    for (ssize_t done = 0; done < got;) {
+      ssize_t wrote = write(to, block + done, (size_t)(got - done));
+      if (wrote < 0 && errno == EINTR) continue;
+      if (wrote <= 0) return;
+      done += wrote;
+    }
+  }
+}
+
+static bool sl_repeated(bool (*test)(void)) {
+  char *said = sl_said_page();
+  said[0] = 0;
+  FILE *shown[2] = {NULL, NULL};
+  sl_repeat_ran = sl_repeat_failures = 0;
+  for (int run = 0; run < sl_repeats && !said[0]; run++, sl_repeat_ran++) {
+    FILE *out[2] = {tmpfile(), tmpfile()};
+    if (!out[0] || !out[1]) {
+      fprintf(stderr, "sloppy test: can't keep what this test prints: %s\n", strerror(errno));
+      return false;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    pid_t child = fork();
+    if (child < 0) {
+      fprintf(stderr, "sloppy test: can't start this test: %s\n", strerror(errno));
+      return false;
+    }
+    if (child == 0) {
+      dup2(fileno(out[0]), 1);
+      dup2(fileno(out[1]), 2);
+`
+
+REPEAT_TESTS_LEAKS :: `      if (getenv("SLOPPY_CHECK_LEAKS") && sl_live_objects() != 0) {
+        sl_report_leaks();
+        passed = false;
+      }
+#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+      if (__lsan_do_recoverable_leak_check()) passed = false;
+#endif
+`
+
+REPEAT_TESTS_WAIT :: `      fflush(stdout);
+      fflush(stderr);
+      _exit(passed ? 0 : 1);
+    }
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    bool passed = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (WIFSIGNALED(status)) {
+      lseek(fileno(out[1]), 0, SEEK_END);
+      dprintf(fileno(out[1]), "this run was ended by signal %d: %s\n", WTERMSIG(status), strsignal(WTERMSIG(status)));
+    }
+    if (!passed) sl_repeat_failures++;
+    if (run == 0 || (!passed && sl_repeat_failures == 1)) {
+      if (shown[0]) fclose(shown[0]), fclose(shown[1]);
+      shown[0] = out[0], shown[1] = out[1];
+    } else {
+      fclose(out[0]), fclose(out[1]);
+    }
+  }
+`
+
+REPEAT_TESTS_END :: `  fflush(stdout);
+  fflush(stderr);
+  sl_repeat_copy(shown[0], 1);
+  sl_repeat_copy(shown[1], 2);
+  fclose(shown[0]), fclose(shown[1]);
+  return sl_repeat_failures == 0;
+}
+
+/* Failed some of its runs, and not all, counting one that skipped as one that didn't fail. A test that a skip made a failure, with --no-skips, or that
+ * never ran, as a scenario tagged @skip doesn't, failed none of them. */
+static bool sl_repeat_flaky(bool passed) { return !passed && sl_repeat_failures > 0 && sl_repeat_failures < sl_repeat_ran; }
+
+static void sl_repeat_said(const char *name, bool passed, int *failed, int *flaky) {
+  if (passed) {
+    printf("ok      %s (%d runs)\n", name, sl_repeat_ran);
+  } else if (sl_repeat_flaky(passed)) {
+    printf("FLAKY   %s (%d of %d runs failed)\n", name, sl_repeat_failures, sl_repeat_ran);
+    (*flaky)++;
+  } else {
+    if (sl_repeat_failures > 0) printf("FAILED  %s (%d of %d runs failed)\n", name, sl_repeat_failures, sl_repeat_ran);
+    else printf("FAILED  %s\n", name);
+    (*failed)++;
+  }
+}
+
+`
+
+LEAK_CHECK :: `  if (getenv("SLOPPY_CHECK_LEAKS") && sl_live_objects() != 0) {
+    sl_report_leaks();
+    return 99;
+  }
+`
+
+// What an imported library holds until the end, released before anything counts what's still alive.
+@(private = "file")
+emit_library_ends :: proc(b: ^strings.Builder) {
+	for lib in c.libraries {
+		if lib.lib.at_end != "" {
+			strings.write_string(b, "  SL_LIBRARY_ENDS();\n")
+			return
+		}
+	}
+}
+
+// `sloppy run --limited`: the program is kept from the network and from changing files, as a rule asked in a build is, and doesn't start
+// where it can't be. It's how the compiler runs the function that makes a package from a file.
+program_limited: bool
+
+// And where the variable `MAPPER_READS_VARIABLE` names a file, each path the program looks at or reads is added to it, a line each and whole,
+// so the compiler can tell when what it made is out of date. It's opened before the program is kept from writing, which leaves alone what's
+// open already. A started process isn't followed.
+@(private = "file")
+LIMITED_READS :: `#ifndef __wasi__
+#include <fcntl.h>
+#include <string.h>
+static int sl_limited_reads_to = -1;
+static void sl_limited_read(const char *path, int64_t len) {
+  char line[8200];
+  size_t n = 0;
+  if (!path || len <= 0 || len > 4000 || memchr(path, '\n', (size_t)len)) return;
+  if (path[0] != '/') {
+    if (!getcwd(line, 4096)) return;
+    n = strlen(line);
+    line[n++] = '/';
+  }
+  memcpy(line + n, path, (size_t)len);
+  n += (size_t)len;
+  line[n++] = '\n';
+  if (write(sl_limited_reads_to, line, n) < 0) return;
+}
+static void sl_limited_reads_start(void) {
+  const char *to = getenv("` + MAPPER_READS_VARIABLE + `");
+  if (!to || !*to) return;
+  sl_limited_reads_to = open(to, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600);
+  if (sl_limited_reads_to >= 0) sl_test_reads = sl_limited_read;
+}
+#else
+static void sl_limited_reads_start(void) {}
+#endif
+`
+
+@(private = "file")
+emit_program_main :: proc(file: ^Source_File, b: ^strings.Builder) {
+	f, ok := c.root.fns["main"]
+	if !ok || f.decl.body == nil || f.owner != nil {
+		report(file, Pos{0, 1, 1}, 1, "this program needs a `fn main()` to run", "`sloppy check` only checks it, and `sloppy test` runs its tests.")
+		return
+	}
+	inst := instance(f, nil, nil)
+	ret := canon(inst.ret)
+	if program_limited do strings.write_string(b, RULES_LIMITS + LIMITED_READS)
+	strings.write_string(b, "int main(int argc, char **argv) {\n")
+	if program_limited do strings.write_string(b, "  sl_limited_reads_start();\n  const char *unlimited = sl_rules_limited();\n  if (unlimited) {\n    fprintf(stderr, \"sloppy: --limited can't keep this program from the network and from changing files. %s\\n\", unlimited);\n    return 1;\n  }\n")
+	strings.write_string(b, LETS_GO_HERE)
+	args := ""
+	if len(f.params) == 1 {
+		list := ctype(f.params[0].type)
+		sbprintf(b, "  T%d *args = list_new_%d(argc);\n  for (int i = 1; i < argc; i++) list_push_%d(args, sl_string_copy_valid(argv[i], (int64_t)strlen(argv[i])));\n", list.id, list.id, list.id)
+		args = "args" // the checker said if it's anything but a `List<string>`: see check_main_signature
+	}
+	if ret.kind == .Named && ret.info == result_info {
+		ret_ct := ctype(ret)
+		err := ctype(ret.args[1])
+		shown := interpolate_call(ret.args[1], "&text", "result.as.v_f_Err.p0")
+		sbprintf(b, "  %s result = %s(%s);\n  if (result.tag != 0) {{\n    SlBuilder text;\n    sl_b_init(&text);\n    %s\n    SlString *s = sl_b_finish(&text);\n    fflush(stdout);%s\n    fprintf(stderr, \"error: %%.*s\\n\", (int)s->len, s->bytes);\n    sl_release(s);\n    %s\n    return 1;\n  }}\n  %s\n", ret_ct.name, inst.name, args, shown, g.tasks ? "\n    if (sl_unwinding) exit(101);" : "", release_of(err, "result.as.v_f_Err.p0"), release_of(ctype(ret.args[0]), "result.as.v_f_Ok.p0"))
+	} else {
+		ret_ct := ctype(ret)
+		sbprintf(b, "  %s result = %s(%s);\n  %s\n", ret_ct.name, inst.name, args, release_of(ret_ct, "result"))
+	}
+	if g.tasks do strings.write_string(b, "  bool panicked = sl_tasks_finish();\n")
+	emit_library_ends(b)
+	strings.write_string(b, "  fflush(stdout);\n")
+	strings.write_string(b, LEAK_CHECK)
+	strings.write_string(b, g.tasks ? "  return panicked ? 101 : 0;\n}\n" : "  return 0;\n}\n")
+}
+
+@(private = "file")
+emit_test_main :: proc(file: ^Source_File, b: ^strings.Builder) {
+	// Every test program has tasks, whatever its tests do. A failed `assert`, a `snapshot` that differs or a panic in a function a test calls
+	// then unwinds to the test and fails only that one, where without them it could only end the run. `generate_c` starts a test program
+	// with them, so this only says so for `check`. A run that measures, with `--bench` or `--counters`, measures what the program ships with,
+	// and has tasks only where that needs them, or a fixture, a `sim test` or a scenario does: there, a failure in a helper ends the run.
+	if !test_measures() do g.needs_tasks = true
+	if c.fixtures_used {
+		g.needs_tasks = true
+		g.test_skips = true
+	}
+	for d in c.user_ast.tests do g.needs_tasks = g.needs_tasks || d.is_sim || d.from_feature
+	tag_skips := false
+	for d in c.user_ast.tests do tag_skips = tag_skips || d.skipped != ""
+	g.test_skips = g.test_skips || tag_skips
+	names := make([dynamic]string)
+	tests := make([dynamic]^Test_Decl)
+	// All of them, whichever were asked for, as the choice is passed to the program when it runs: asking for others builds nothing.
+	asked_for := 0
+	for d in c.user_ast.tests {
+		append(&tests, d)
+		in_files := len(test_files) == 0
+		for name in test_files do in_files = in_files || name == filepath.base(path_at(file, d.pos.offset))
+		if in_files && strings.contains(d.name, test_filter) && tags_choose(d.tags) do asked_for += 1
+	}
+	if asked_for == 0 && (test_filter != "" || len(test_tags) + len(test_except_tags) > 0) {
+		known := make(map[string]bool, context.temp_allocator)
+		for d in c.user_ast.tests do for tag in d.tags do known[tag] = true
+		message, help := nothing_chosen(known)
+		report(file, Pos{0, 1, 1}, 1, message, help)
+	}
+	benches := make([dynamic]bool)
+	for d in tests {
+		name := aprintf("test_%d", content_id("test", d.name))
+		append(&names, name)
+		sbprintf(&g.protos, "static bool %s(void);\n", name)
+		g.benched = false
+		emit_test(d, name)
+		append(&benches, g.benched)
+		// Each test is a place to cut the C, as each function is, or a debug build's first file would hold all of them.
+		append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = name})
+	}
+	if machine || g.test_skips do strings.write_string(&g.protos, "static char *sl_skip_reason;\n")
+	from_features := false
+	for d in tests do from_features = from_features || d.from_feature
+	if tag_skips do strings.write_string(b, "static bool sl_tag_skipped(const char *why) {\n  free(sl_skip_reason);\n  sl_skip_reason = strdup(why);\n  return true;\n}\n")
+	if from_features {
+		strings.write_string(&g.protos, "static const char *sl_step_at;\n")
+		// A skip ends a test as a failure does, and isn't one.
+		sbprintf(b, "static bool sl_step_said(bool passed) {{\n  if (!passed && sl_step_at%s) fprintf(stderr, \"%%s\\n\", sl_step_at);\n  sl_step_at = NULL;\n  return passed;\n}}\n", machine || g.test_skips ? " && !sl_skip_reason" : "")
+	}
+	test_call :: proc(name: string) -> string {
+		ran := c.fixtures_used ? tprintf("sl_fixtures_ended(%s())", name) : tprintf("%s()", name)
+		return g.tasks ? tprintf("%s & !sl_tasks_finish()", ran) : ran
+	}
+	if c.fixtures_used && g.tasks do ensure_fixture_runtime()
+	for d in tests do g.test_includes = g.test_includes || d.timeout_ms > 0
+	if len(c.run_fixtures) > 0 do g.test_includes = true
+	if len(c.run_fixtures) > 0 && g.tasks {
+		strings.write_string(&g.types, RUN_FIXTURE_TYPE)
+		strings.write_string(&g.protos, RUN_FIXTURE_DECLARATIONS)
+		strings.write_string(&g.funcs, RUN_FIXTURE_RUNTIME)
+		append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = "sl_run_fixture_runtime"})
+	}
+	if machine do strings.write_string(b, MACHINE_TESTS)
+	if g.test_skips do strings.write_string(b, SKIP_CHECK)
+	// A `sim test` runs once per seed, and each run is the test plus its cleanup.
+	seeded_call :: proc(d: ^Test_Decl, name: string) -> string {
+		return d.is_sim && g.tasks ? tprintf("%s(%s_seed)", SIM_TEST_GOES_HERE, name) : test_call(name)
+	}
+	for d, i in tests {
+		if d.is_sim && g.tasks do sbprintf(b, "static bool %s_seed(void) {{ return %s; }}\n", names[i], test_call(names[i]))
+	}
+	repeating := test_repeat > 1
+	timed := false
+	for d in tests do timed = timed || d.timeout_ms > 0
+	if repeating || timed do strings.write_string(b, SAID_PAGE)
+	any_timed := false
+	for d, i in tests {
+		if d.timeout_ms == 0 do continue
+		if !any_timed {
+			any_timed = true
+			strings.write_string(b, TIMED_TEST_WASI)
+			if g.test_skips do strings.write_string(b, "  if (said[0]) sl_skip_reason = strdup(said);\n")
+			strings.write_string(b, "  return went == 0;\n}\n")
+			strings.write_string(b, TIMED_TEST_START)
+			if g.tasks do strings.write_string(b, "    sl_tasks_after_fork();\n")
+			if machine do strings.write_string(b, "    sl_machine_name = NULL; /* this one's parent says how it went */\n")
+			strings.write_string(b, ANY_DEADLINE_GOES_HERE + "    bool passed = test();\n")
+			if g.test_skips do strings.write_string(b, "    if (sl_skip_reason) strncpy(said, sl_skip_reason, 4095);\n")
+			strings.write_string(b, "    fflush(stdout);\n    fflush(stderr);\n    _exit(passed ? 0 : 1);\n  }\n")
+			strings.write_string(b, TIMED_TEST_WAIT)
+			if g.test_skips do strings.write_string(b, "  if (said[0]) sl_skip_reason = strdup(said);\n")
+			strings.write_string(b, "  return WIFEXITED(status) && WEXITSTATUS(status) == 0;\n}\n#endif\n\n")
+		}
+		sbprintf(b, "static bool %s_limited(void) {{ return sl_snapshot_checked(%s); }}\n", names[i], seeded_call(d, names[i]))
+	}
+	// A panic ends the test it's in, and unwinds to here.
+	// One whose snapshot differed where nothing looked, as when it was called through a function's value, has failed too.
+	once_call :: proc(d: ^Test_Decl, name: string) -> string {
+		call := tprintf("sl_snapshot_checked(%s)", seeded_call(d, name))
+		if d.timeout_ms > 0 do call = tprintf("sl_timed_test(%s_limited, %d, %s)", name, d.timeout_ms, c_string(d.timeout_text))
+		if d.from_feature do call = tprintf("sl_step_said(%s)", call)
+		return call
+	}
+	if repeating {
+		g.test_includes = true
+		emit_repeat_runtime(b)
+		for d, i in tests do sbprintf(b, "static bool %s_once(void) {{ return %s; }}\n", names[i], once_call(d, names[i]))
+	}
+	// `--only TEXT` and `--file NAME` choose tests, by name and by which of the package's files they're in, and `--shard 1/4` runs the second of every four of those,
+	// for `sloppy test --jobs 4`.
+	strings.write_string(b, TEST_CHOSEN)
+	if test_cover do strings.write_string(b, TEST_COVER)
+	if test_since && len(c.run_fixtures) > 0 do strings.write_string(b, SINCE_HOSTED)
+	{
+		// Every test program has this, as a call to `snapshot` can be in a function that's written after this, or behind a function's value.
+		// As for the counters below: what it declares for the first time has to be visible to the linker.
+		strings.write_string(b, "#pragma GCC visibility push(default)\n")
+		strings.write_string(b, SNAPSHOT_C)
+		strings.write_string(b, "#pragma GCC visibility pop\n")
+		// And runtime/any.c, only once it's known that something reached calls `any`.
+		strings.write_string(b, ANY_GOES_HERE)
+	}
+
+	counting := test_counters && !test_bench
+	if test_counters || test_bench {
+		code, _ := strings.replace(COUNTERS_C, "#include \"counters.h\"\n", "", 1)
+		// The program's own C is hidden by now, and so would be what the system headers in this declare for the first time, which the linker then can't find
+		// in libc. That's so when a library's C is compiled on its own, as with `import std/fetch`, and the program's file has fewer headers before it.
+		strings.write_string(b, "#pragma GCC visibility push(default)\n")
+		strings.write_string(b, code)
+		strings.write_string(b, "#pragma GCC visibility pop\n")
+		if counting do strings.write_string(b, "static bool sl_counters_test_ended(bool passed) { sl_counters_test_end(); return passed; }\n\n")
+	}
+	// Before the first test, and in a process for a fixture of the whole run. A `sim test` runs after, so these are made outside its clock and network.
+	strings.write_string(b, "int main(int argc, char **argv) {\n")
+	if test_cover do strings.write_string(b, "  sl_cover_start();\n")
+	strings.write_string(b, LETS_GO_HERE + "  int failed = 0, ran = 0, chosen = 0, shard = 0, shards = 1;\n")
+	if g.test_skips do strings.write_string(b, "  int skipped = 0;\n")
+	strings.write_string(b, "  for (int i = 1; i + 1 < argc; i += 2) if (strcmp(argv[i], \"--shard\") == 0 && (sscanf(argv[i + 1], \"%d/%d\", &shard, &shards) != 2 || shards < 1 || shard < 0)) shard = 0, shards = 1;\n")
+	if repeating do strings.write_string(b, "  int flaky = 0;\n  for (int i = 1; i + 1 < argc; i += 2) if (strcmp(argv[i], \"--repeat\") == 0 && atoi(argv[i + 1]) > 0) sl_repeats = atoi(argv[i + 1]);\n")
+	if len(c.run_fixtures) > 0 {
+		strings.write_string(b, "  static const char *const hashes[] = {" + FIXTURE_HASHES_GO_HERE + "NULL};\n  sl_fixture_hashes = hashes;\n")
+		strings.write_string(b, "  sl_fixture_self = realpath(argv[0], NULL);\n  if (argc == 3 && strcmp(argv[1], \"--fixture\") == 0) {\n    bool hosted = false;\n    int failed = 0;\n")
+		// A host ends as the tests do: what it failed with is released once it's been said, and so is what its libraries hold, before what's left is counted.
+		for f in c.run_fixtures {
+			host := instance(f.pkg.fns[strings.trim_prefix(f.name, "__fixture_use_")], nil, nil)
+			ret := ctype(host.ret)
+			sbprintf(b, "    if (strcmp(argv[2], %s) == 0) {{ %s r = %s(); failed = sl_host_finished(r.tag != 0 ? (SlString *)r.as.v_f_Err.p0 : NULL); %s hosted = true;%s }}\n", c_string(f.decl.fixture_key), ret.name, host.name, release_of(ret, "r"), test_since ? tprintf(" sl_cover_hosted(argv[2], %s);", c_string(host.name)) : "")
+		}
+		strings.write_string(b, "    if (!hosted) {\n      fprintf(stderr, \"this program has no fixture %s\\n\", argv[2]);\n      return 1;\n    }\n")
+		emit_library_ends(b)
+		strings.write_string(b, LEAK_CHECK)
+		strings.write_string(b, "    return failed;\n  }\n")
+	}
+	if any_timed {
+		// The other instance, for one test with a timeout: its exit says how the test went, and nothing in it is counted here.
+		strings.write_string(b, "#ifdef __wasi__\n  if (argc == 3 && strcmp(argv[1], \"--timed\") == 0) {\n    bool passed = ((bool (*)(void))(uintptr_t)strtoul(argv[2], NULL, 10))();\n")
+		if g.test_skips do strings.write_string(b, "    if (sl_skip_reason) sl_js_tell(sl_skip_reason, (int)strlen(sl_skip_reason));\n")
+		strings.write_string(b, "    fflush(stdout);\n    fflush(stderr);\n    return passed ? 0 : 1;\n  }\n#endif\n")
+	}
+	if machine do strings.write_string(b, "  sl_machine_start();\n")
+	if machine && (test_counters || test_bench) do strings.write_string(b, "  sl_counters_out = sl_machine_out;\n  sl_counters_machine = true;\n")
+	// What ran before the first test is what every test starts from.
+	if test_cover do strings.write_string(b, "  for (int i = 1; i + 1 < argc; i += 2) if (strcmp(argv[i], \"--leave\") == 0) sl_cover_leave(argv[i + 1]);\n  sl_cover_dump(\"start\", \"\", true);\n")
+	for d, i in tests {
+		// `--bench` runs only what measures something.
+		if test_bench && !benches[i] do continue
+		call := repeating ? tprintf("sl_repeated(%s_once)", names[i]) : once_call(d, names[i])
+		// A scenario tagged `@skip` is checked as any other, and said to be skipped rather than run.
+		if d.skipped != "" do call = tprintf("sl_tag_skipped(%s)", c_string(d.skipped))
+		if g.test_skips do call = tprintf("sl_skip_checked(%s)", call)
+		// Counted from just before the test to just after, so what's said about it doesn't count.
+		if counting do call = tprintf("(sl_counters_test_begin(), sl_counters_test_ended(%s))", call)
+		count_skip := g.test_skips ? "if (passed && sl_skip_reason) skipped++; " : ""
+		left := test_cover ? tprintf(" && !sl_cover_left(%s)", c_string(d.name)) : ""
+		tags := len(d.tags) > 0 ? tprintf(" %s ", strings.join(d.tags, " ", context.temp_allocator)) : ""
+		sbprintf(b, "  if (sl_test_chosen(argc, argv, %s, %s, %s)%s && chosen++ %% shards == shard) {{\n    ran++;\n", c_string(d.name), c_string(filepath.base(path_at(file, d.pos.offset))), c_string(tags), left)
+		if test_counters || test_bench do sbprintf(b, "    sl_counters_test = %s;\n", c_string(d.name))
+		{
+			// Where its snapshots are kept, wherever the test program is run from.
+			source := path_at(file, d.pos.offset)
+			if whole, err := absolute_path(source, context.temp_allocator); err == nil do source = whole
+			sbprintf(b, "    sl_test_source = %s;\n", c_string(source))
+		}
+		// A scenario tagged `@skip` never runs, and mustn't be said with the last test's runs.
+		if repeating do strings.write_string(b, "    sl_repeat_ran = sl_repeat_failures = 0;\n")
+		if test_cover do sbprintf(b, "    int failed_before = failed%s;\n", g.test_skips ? ", skipped_before = skipped" : "")
+		if machine && repeating {
+			sbprintf(b, "    sl_machine_begin(%s, %s, %d);\n    {{ bool passed = %s; %sbool was_flaky = sl_repeat_flaky(passed); sl_machine_flaky = was_flaky; sl_machine_end(passed); if (was_flaky) flaky++; else if (!passed) failed++; }}\n", c_string(d.name), c_string(path_at(file, d.pos.offset)), d.pos.line, call, count_skip)
+		} else if machine {
+			sbprintf(b, "    sl_machine_begin(%s, %s, %d);\n    {{ bool passed = %s; %ssl_machine_end(passed); if (!passed) failed++; }}\n", c_string(d.name), c_string(path_at(file, d.pos.offset)), d.pos.line, call, count_skip)
+		} else if repeating {
+			name := c_string(d.name)
+			skip := g.test_skips ? tprintf("if (passed && sl_skip_reason) {{ printf(\"SKIP    %%s: %%s\\n\", %s, sl_skip_reason); free(sl_skip_reason); sl_skip_reason = NULL; skipped++; }} else ", name) : ""
+			sbprintf(b, "    {{ bool passed = %s; %ssl_repeat_said(%s, passed, &failed, &flaky); }}\n    fflush(stdout);\n", call, skip, name)
+		} else if g.test_skips {
+			name := c_string(d.name)
+			sbprintf(b, "    if (%s) {{ if (sl_skip_reason) {{ printf(\"SKIP    %%s: %%s\\n\", %s, sl_skip_reason); free(sl_skip_reason); sl_skip_reason = NULL; skipped++; }} else printf(\"ok      %%s\\n\", %s); }} else {{ printf(\"FAILED  %%s\\n\", %s); failed++; }}\n    fflush(stdout);\n", call, name, name, name)
+		} else {
+			// Flushed each time, or a test that hangs and gets killed takes the results of all the others with it.
+			sbprintf(b, "    if (%s) {{ printf(\"ok      %%s\\n\", %s); }} else {{ printf(\"FAILED  %%s\\n\", %s); failed++; }}\n    fflush(stdout);\n", call, c_string(d.name), c_string(d.name))
+		}
+		if counting do strings.write_string(b, "    sl_counters_test_say();\n")
+		// A `time.TestClock` holds the clock only for the test that made it, and a `program.stop()` applies only to the test that called it.
+		if test_cover do sbprintf(b, "    sl_cover_dump(\"test\", %s, failed == failed_before%s);\n", c_string(d.name), g.test_skips ? " && skipped == skipped_before" : "")
+		strings.write_string(b, g.tasks ? "    sl_clock_release();\n    sl_program_stop_release();\n  }\n" : "    sl_clock_release();\n  }\n")
+	}
+	// With `--repeat`, a test that failed some of its runs and not all is flaky, and counted apart from those that failed every time. The machine's
+	// summary has that last, so what reads only the fields before it reads them as before.
+	skipped := g.test_skips ? " - skipped" : ""
+	if machine && repeating {
+		sbprintf(b, "  fprintf(sl_machine_out, \"summary\\t%%d\\t%%d\\t1\\t0\\t%%d\\n\", ran - failed - flaky%s, failed, flaky);\n  fflush(sl_machine_out);\n", skipped)
+	} else if machine {
+		sbprintf(b, "  fprintf(sl_machine_out, \"summary\\t%%d\\t%%d\\t1\\t0\\n\", ran - failed%s, failed);\n  fflush(sl_machine_out);\n", skipped)
+	} else if repeating {
+		sbprintf(b, "  printf(\"%%d passed, %%d failed, %%d flaky\\n\", ran - failed - flaky%s, failed, flaky);\n  fflush(stdout);\n", skipped)
+	} else {
+		sbprintf(b, "  printf(\"%%d passed, %%d failed\\n\", ran - failed%s, failed);\n  fflush(stdout);\n", skipped)
+	}
+	emit_library_ends(b)
+	strings.write_string(b, LEAK_CHECK)
+	strings.write_string(b, repeating ? "  return failed || flaky ? 1 : 0;\n}\n" : "  return failed ? 1 : 0;\n}\n")
+}
+
+TEST_CHOSEN :: `/* Whether " NAME " is in a scenario's tags, which are written with a space before and after each. */
+static bool sl_test_tagged(const char *tags, const char *name) {
+  size_t length = strlen(name);
+  for (const char *at = strstr(tags, name); at; at = strstr(at + 1, name)) {
+    if (at > tags && at[-1] == ' ' && at[length] == ' ') return true;
+  }
+  return false;
+}
+
+static bool sl_test_chosen(int argc, char **argv, const char *name, const char *file, const char *tags) {
+  bool files = false, in_one = false, tagged = false, has_tag = false;
+  for (int i = 1; i + 1 < argc; i += 2) {
+    if (strcmp(argv[i], "--only") == 0 && !strstr(name, argv[i + 1])) return false;
+    if (strcmp(argv[i], "--file") == 0) {
+      files = true;
+      if (strcmp(argv[i + 1], file) == 0) in_one = true;
+    }
+    if (strcmp(argv[i], "--except-tag") == 0 && sl_test_tagged(tags, argv[i + 1])) return false;
+    if (strcmp(argv[i], "--tag") == 0) {
+      tagged = true;
+      if (sl_test_tagged(tags, argv[i + 1])) has_tag = true;
+    }
+  }
+  return (!files || in_one) && (!tagged || has_tag);
+}
+
+`
+
+// A test program's fixtures for the whole run, each with a hash of the code it runs, so a watcher's broker can tell when one it keeps is out of date. The hash is over
+// the C, as that's a function with everything that decides it, such as a schema's migrations, and it's only worked out for a watcher. Asking for a fixture only asks the
+// broker, so what's done with the answer doesn't show that one depends on another, and that's said here.
+FIXTURE_HASHES_GO_HERE :: "/*fixture hashes*/"
+
+// Where `main` starts the top-level `let`s worked out at start, known only once everything's been generated. With none, it's empty.
+LETS_GO_HERE :: "/*lets*/"
+
+// Where runtime/any.c goes in a test program, and what runs a `sim test`'s seeds, which shrinks a failure if something reached calls `any`. Both are
+// known only once everything's been generated, and a program that doesn't call it gets exactly what it would without them.
+ANY_GOES_HERE :: "/*any*/"
+SIM_TEST_GOES_HERE :: "/*sim test*/"
+// And where a test with a timeout, in the process that's given it, says when that is, so shrinking stops in time to say what it found.
+ANY_DEADLINE_GOES_HERE :: "/*any deadline*/"
+ANY_C :: #load("../runtime/any.c", string)
+
+@(private = "file")
+fixture_hashes :: proc(program: string) -> string {
+	if watch_inputs_fd < 0 do return ""
+	definitions := c_definitions(program)
+	asks := make(map[string]string, context.temp_allocator)
+	hosts := make(map[^Fn_Info]string, context.temp_allocator)
+	for f in c.run_fixtures {
+		hosts[f] = instance(f.pkg.fns[strings.trim_prefix(f.name, "__fixture_use_")], nil, nil).name
+		if asked, ok := g.instances[tprintf("%p", f)]; ok do asks[asked.name] = hosts[f]
+	}
+	b := strings.builder_make()
+	for f in c.run_fixtures do sbprintf(&b, "%s, \"%x\", ", c_string(f.decl.fixture_key), c_closure_hash(definitions, hosts[f], asks))
+	return strings.to_string(b)
+}
+
+// For each function's coverage byte, a number that changes if the function does, or if anything it mentions that has no byte of its own does: a test would do the
+// same again if that holds for every function it entered. A fixture of the whole run counts only as the request for it, as it runs elsewhere.
+@(private = "file")
+cover_hashes :: proc(program: string) -> []u64 {
+	definitions := c_definitions(program)
+	sums := make([]u64, COVER_SLOTS)
+	for name, number in hashes_by_function(definitions, cover_functions) do sums[cover_functions[name]] += number
+	return sums
+}
+
+// As `cover_hashes`, but a number for each function rather than each byte, without the line that sets its byte, as which byte it has can change
+// with an edit elsewhere, and without where the repository is. For `--since`: what's written by someone and differs from the same program at another
+// commit has changed. A function that's made for one someone wrote, as a query's or a rule's, has no number of its own here, as no report names it: it's
+// part of every function that mentions it.
+@(private = "file")
+function_hashes :: proc(program: string) -> map[string]u64 {
+	definitions := c_definitions(program)
+	stripped := make(map[string]string, len(definitions))
+	for name, text in definitions do stripped[name] = since_without_top(text)
+	stops := make(map[string]int, len(g.cover_taken))
+	for slot, name in g.cover_taken {
+		if text, found := stripped[name]; found do stripped[name], _ = strings.replace(text, tprintf("sl_cover[%d] = 1;", slot), "", 1)
+		if name not_in since_parts do stops[name] = slot
+	}
+	return hashes_by_function(stripped, stops)
+}
+
+// For each of `stops` that's in the program, a number that changes if its C does, or that of anything it mentions that isn't one of them. A fixture of the
+// whole run counts as everything its host is made of, for the function that asks for it.
+@(private = "file")
+hashes_by_function :: proc(definitions: map[string]string, stops: map[string]int) -> map[string]u64 {
+	asks := make(map[string]string, context.temp_allocator)
+	for f in c.run_fixtures {
+		host := instance(f.pkg.fns[strings.trim_prefix(f.name, "__fixture_use_")], nil, nil).name
+		if asked, ok := g.instances[tprintf("%p", f)]; ok do asks[asked.name] = host
+	}
+	nodes := c_graph(definitions)
+	for asked, host in asks do if node, found := nodes[asked]; found do node.more = c_closure_hash(definitions, host, asks)
+	for name in stops do if node, found := nodes[name]; found do node.stop = true
+	sums := make(map[string]u64, len(stops))
+	asking := 0
+	for name in stops {
+		node := nodes[name] or_continue
+		asking += 1
+		sums[name] = c_graph_hash(node, asking)
+	}
+	return sums
+}
+
+since_instance :: proc(f: ^Fn_Info) {
+	_ = instance(f, nil, nil)
+}
+
+// Whether the last pass made `f` for some types, which a generic function nothing calls never is.
+since_was_made :: proc(f: ^Fn_Info) -> bool {
+	for _, inst in g.instances do if inst.f == f || inst.f.specialization != nil && inst.f.specialization.template == f do return true
+	return false
+}
+
+// For a fixture of the whole run, whose host is a process of its own: each byte's function and its number from `function_hashes`, so the host can say by
+// name what it ran, whichever package's program it's started from.
+@(private = "file")
+since_names_table :: proc() -> string {
+	b := strings.builder_make()
+	for slot, name in g.cover_taken do sbprintf(&b, "{{%d, %s, 0x%xull}}, ", slot, c_string(name), since_hashes[name])
+	return strings.to_string(b)
+}
+
+@(private = "file")
+emit_test :: proc(d: ^Test_Decl, name: string) {
+	current_depth = 0
+	live_start()
+	live := make(Live)
+	// A new list each time and not the last one emptied: the last program's memory may be gone, as a test's or the language server's is after it.
+	test_loops = {analyzing = true, around = make([dynamic]^Stmt)}
+	analyze_block(d.body, &live)
+	test_loops.analyzing = false
+	ctx := Fn_Ctx {
+		ret     = t_void,
+		in_test = true,
+		name    = name,
+		debug   = debug_lines,
+	}
+	ctx.b = strings.builder_make()
+	saved := g.fc
+	g.fc = &ctx
+	defer g.fc = saved
+	if test_loops.asserted {
+		ctx.failed = "sl_test_failed"
+		w("bool sl_test_failed = false;")
+	}
+	push_frame()
+	if d.from_feature {
+		// Its tags and `@skip` change how it's called, and not what it does, so they're in its C too, for a watched run to see they changed. They're
+		// a string, which is escaped, and never a comment, which what a tag holds could end.
+		if len(d.tags) > 0 do w("(void)%s;", c_string(tprintf("%s%s", strings.join(d.tags, " ", context.temp_allocator), d.skipped != "" ? ", skipped" : "")))
+		// Each statement of a scenario's test is a line of its `.feature` file, which a failure names: see `sl_step_said`.
+		for s in d.body.stmts {
+			text := g.file.text[s.pos.offset:]
+			if newline := strings.index_byte(text, '\n'); newline >= 0 do text = text[:newline]
+			w("sl_step_at = %s;", c_string(tprintf("%s:%d: the scenario failed at `%s`", path_at(g.file, s.pos.offset), s.pos.line, strings.trim_space(text))))
+			emit_stmt(s)
+		}
+	} else {
+		emit_block_stmts(d.body)
+	}
+	pop_frame()
+	w("return %s;", ctx.failed != "" ? "!sl_test_failed" : "true")
+	write_function(tprintf("static bool %s(void)", name), &ctx, d.pos)
+}
+
+// Where a value is in memory, as the C compiler lays out what was generated for it, for `sloppy loops`: see loops.odin. It's worked out from the
+// choices `ctype` makes, after generating, and tests/loops checks it against the C compiler's own `sizeof` and `offsetof`.
+Layout_Field :: struct {
+	name:    string, // as the program calls it, or what the runtime keeps there, as `header`
+	c_name:  string, // what `offsetof` takes, as `f_price` or `as.v_f_Some.p0`
+	type:    string, // the program's name for its type, or what it is
+	offset, size: int,
+	pointer: bool, // it holds the address of something kept elsewhere
+	variant: string, // for a union: whose field it is, as fields of different variants overlap
+	holds:   bool, // it's a value held in place, such as a `Node?`, that can have an address in it
+}
+
+Type_Layout :: struct {
+	name:     string, // the program's name for it
+	c_name:   string, // the struct's name in C, as `T123`; empty for what isn't one, such as an `int` or a `string`
+	object:   bool, // made on its own and reached through a pointer, as a record, a union and a list are, rather than held in place, as an `int?` is
+	size, align: int, // `sizeof` and `_Alignof` of the struct: for an object, the object itself
+	fields:   []Layout_Field,
+	pointers: int, // how many of its fields hold an address, leaving out the header and a list's or map's own storage
+	padding:  int, // bytes that hold nothing, between fields and at the end, with its largest variant
+}
+
+// How big a value of this C type is where it's held, and what it's aligned to.
+@(private = "file")
+value_size :: proc(ct: ^C_Type) -> (size, align: int) {
+	if strings.has_suffix(ct.name, "*") do return 8, 8
+	switch ct.name {
+	case "int64_t", "uint64_t", "double": return 8, 8
+	case "int32_t", "uint32_t", "float": return 4, 4
+	case "int16_t", "uint16_t": return 2, 2
+	case "int8_t", "uint8_t", "bool", "SlUnit": return 1, 1
+	}
+	t := ct.type
+	if t == nil do return 8, 8
+	if t.kind == .Set {
+		body, body_align := 0, 1
+		for m in t.members {
+			s, a := value_size(ctype(m))
+			body, body_align = max(body, s), max(body_align, a)
+		}
+		return struct_size({{4, 4}, {align_up(body, body_align), body_align}})
+	}
+	if t.kind == .Named && t.info.kind == .Interface do return 16, 8
+	if t.kind == .Named && is_by_value_union(t.info) {
+		size, align, _ := by_value_layout(t)
+		return size, align
+	}
+	return 8, 8
+}
+
+@(private = "file")
+holds_address :: proc(ct: ^C_Type) -> bool {
+	return strings.has_suffix(ct.name, "*") || ct.type != nil && ct.type.kind == .Named && ct.type.info.kind == .Interface
+}
+
+// Whether a value held in place, as an `Option` or a union of types is, can have an address in it.
+@(private = "file")
+address_inside :: proc(ct: ^C_Type) -> bool {
+	t := ct.type
+	if t == nil || holds_address(ct) do return false
+	if t.kind == .Set {
+		for m in t.members {
+			inner := ctype(m)
+			if holds_address(inner) || address_inside(inner) do return true
+		}
+	}
+	if t.kind == .Named && is_by_value_union(t.info) {
+		for _, i in t.info.variants {
+			for slot in variant_slots(t, i) do if holds_address(slot.ct) || address_inside(slot.ct) do return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+align_up :: proc(n, to: int) -> int {return (n + to - 1) / to * to}
+
+// A struct of these sizes and alignments, in order, as C lays one out.
+@(private = "file")
+struct_size :: proc(parts: [][2]int) -> (size, align: int) {
+	align = 1
+	for p in parts {
+		size = align_up(size, p[1]) + p[0]
+		align = max(align, p[1])
+	}
+	return align_up(size, align), align
+}
+
+// The fields of one variant, as `write_union_body` makes its struct, placed from `at`, which is where the union of all of them starts.
+@(private = "file")
+place_slots :: proc(fields: ^[dynamic]Layout_Field, t: ^Type, index: int, at: int) -> (size, align: int) {
+	variant := t.info.variants[index]
+	offset := 0
+	align = 1
+	for slot, j in variant_slots(t, index) {
+		s, a := value_size(slot.ct)
+		offset = align_up(offset, a)
+		name := j < len(variant.fields) ? variant.fields[j].name : (len(variant.payload) == 1 ? "value" : tprintf("value %d", j - len(variant.fields)))
+		append(fields, Layout_Field{name, tprintf("as.%s.%s", c_variant(variant.name), slot.name), type_name(slot.type), at + offset, s, holds_address(slot.ct), variant.name, address_inside(slot.ct)})
+		offset += s
+		align = max(align, a)
+	}
+	return align_up(offset, align), align
+}
+
+// How big the union of a type's variants is, as `write_union_body` makes it.
+@(private = "file")
+variants_size :: proc(t: ^Type) -> (size, align: int) {
+	align = 1
+	for _, i in t.info.variants {
+		scratch := make([dynamic]Layout_Field, context.temp_allocator)
+		s, a := place_slots(&scratch, t, i, 0)
+		size, align = max(size, s), max(align, a)
+	}
+	return align_up(size, align), align
+}
+
+// An `Option` or a `Result`: a tag of one byte, then the union of what its variants hold.
+@(private = "file")
+by_value_layout :: proc(t: ^Type) -> (size, align: int, fields: []Layout_Field) {
+	out := make([dynamic]Layout_Field)
+	append(&out, Layout_Field{"tag", "tag", "which variant it is", 0, 1, false, "", false})
+	body, body_align := variants_size(t)
+	if body == 0 do return 1, 1, out[:]
+	for _, i in t.info.variants do place_slots(&out, t, i, align_up(1, body_align))
+	size, align = struct_size({{1, 1}, {body, body_align}})
+	return size, align, out[:]
+}
+
+// What a value of this type is in memory: an object's own layout, header and all, or what's held in place. It's only for a type the program's C has.
+type_layout :: proc(type: ^Type) -> Type_Layout {
+	ct := ctype(type)
+	t := ct.type
+	out := Type_Layout{name = type_name(type)}
+	fields := make([dynamic]Layout_Field)
+	header :: proc(fields: ^[dynamic]Layout_Field, root: bool) -> int {
+		append(fields, Layout_Field{"header", "h", "its count, flags and how to free it", 0, 16, false, "", false})
+		if !root do return 16
+		append(fields, Layout_Field{"cycle root", "sl_root", "where it is on the cycle collector's list", 16, 8, false, "", false})
+		return 24
+	}
+	place :: proc(fields: ^[dynamic]Layout_Field, at: ^int, name, c_name, type: string, ct: ^C_Type) {
+		s, a := value_size(ct)
+		at^ = align_up(at^, a)
+		append(fields, Layout_Field{name, c_name, type, at^, s, holds_address(ct), "", address_inside(ct)})
+		at^ += s
+	}
+	int_ct := ctype(t_int)
+	switch {
+	case t != nil && t.kind == .Set:
+		// `int | string`: which one it is, then the union of them.
+		out.c_name = ct.name
+		append(&fields, Layout_Field{"tag", "tag", "which type it is", 0, 4, false, "", false})
+		body, body_align := 0, 1
+		for m in t.members {
+			s, a := value_size(ctype(m))
+			body, body_align = max(body, s), max(body_align, a)
+		}
+		for m, i in t.members {
+			inner := ctype(m)
+			s, _ := value_size(inner)
+			append(&fields, Layout_Field{"value", tprintf("as.m%d", i), type_name(m), align_up(4, body_align), s, holds_address(inner), type_name(m), address_inside(inner)})
+		}
+		out.size, out.align = struct_size({{4, 4}, {align_up(body, body_align), body_align}})
+	case t == nil || t.kind != .Named || t.info.kind != .Record && t.info.kind != .Union || strings.has_prefix(ct.name, "Sl"):
+		out.size, out.align = value_size(ct)
+		out.object = strings.has_suffix(ct.name, "*")
+		if t != nil && t.kind == .Named && t.info.kind == .Interface {
+			out.c_name = ct.name
+			append(&fields, Layout_Field{"object", "self", "the value", 0, 8, true, "", false}, Layout_Field{"methods", "vt", "its table of methods", 8, 8, true, "", false})
+		}
+	case is_by_value_union(t.info):
+		out.c_name = ct.name
+		size, align, placed := by_value_layout(t)
+		out.size, out.align = size, align
+		append(&fields, ..placed)
+	case is_list(t.info):
+		out.c_name, out.object = strings.trim_suffix(ct.name, " *"), true
+		at := header(&fields, twin_is_root(t))
+		place(&fields, &at, "length", "f_length", "int", int_ct)
+		place(&fields, &at, "room", "cap", "int", int_ct)
+		place(&fields, &at, "items", "items", tprintf("where its items are, each `%s`", type_name(t.args[0])), ctype_named("void *"))
+		out.size, out.align = align_up(at, 8), 8
+	case is_table(t.info):
+		out.c_name, out.object = strings.trim_suffix(ct.name, " *"), true
+		at := header(&fields, twin_is_root(t))
+		place(&fields, &at, "length", "f_length", "int", int_ct)
+		place(&fields, &at, "used", "used", "int", int_ct)
+		place(&fields, &at, "room", "cap", "int", int_ct)
+		place(&fields, &at, "entries", "entries", "where its entries are, each a key, a value and a hash", ctype_named("void *"))
+		place(&fields, &at, "index room", "index_cap", "int", int_ct)
+		place(&fields, &at, "index", "index", "where its hash index is", ctype_named("void *"))
+		out.size, out.align = align_up(at, 8), 8
+	case t.info.kind == .Union:
+		out.c_name, out.object = strings.trim_suffix(ct.name, " *"), true
+		at := header(&fields, ct.root)
+		place(&fields, &at, "tag", "tag", "which variant it is", ctype_named("int32_t"))
+		body, body_align := variants_size(t)
+		if body > 0 {
+			for _, i in t.info.variants do place_slots(&fields, t, i, align_up(at, body_align))
+			at = align_up(at, body_align) + body
+		}
+		out.size, out.align = align_up(at, 8), 8
+	case:
+		out.c_name, out.object = strings.trim_suffix(ct.name, " *"), true
+		at := header(&fields, ct.root)
+		for f in t.info.fields do place(&fields, &at, f.name, c_field(f.name), type_name(subst(f.type, t.info.params, t.args)), field_ctype(t, f.type))
+		out.size, out.align = align_up(at, 8), 8
+	}
+	out.fields = fields[:]
+	used := len(out.fields) == 0 ? out.size : 0
+	if len(out.fields) > 0 {
+		// Fields of different variants overlap, so what's used is what's always there and the largest variant's.
+		by_variant := make(map[string]int, context.temp_allocator)
+		for f in out.fields {
+			by_variant[f.variant] += f.size
+			if (f.pointer || f.holds) && f.c_name != "items" && f.c_name != "entries" && f.c_name != "index" && f.c_name != "vt" do out.pointers += 1
+		}
+		most := 0
+		for k, n in by_variant do if k != "" do most = max(most, n)
+		used = by_variant[""] + most
+	}
+	out.padding = max(out.size - used, 0)
+	return out
+}
+
+// A C type made only to be measured, as a struct's tag or a list's pointer to its items.
+@(private = "file")
+ctype_named :: proc(name: string) -> ^C_Type {
+	ct := new(C_Type)
+	ct.name = name
+	return ct
+}

@@ -1,0 +1,4 @@
+<!-- wrong: some: no items where at least one is needed -->
+<root>
+  <some></some>
+</root>

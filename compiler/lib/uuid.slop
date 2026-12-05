@@ -1,0 +1,7 @@
+// UUIDs, as RFC 9562 has them: `Uuid`. Only a file that writes the name imports it: a `Uuid` read from a column and what's on it need nothing.
+//
+// ```slop
+// import std/uuid { Uuid }
+//
+// let id = Uuid.v7()
+// ```

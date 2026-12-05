@@ -1,0 +1,70 @@
+// A C function used as a value, as any other function can be: what it's given and gives back is converted as a call converts it, and a
+// `blocking` one still goes to the pool.
+import std/math
+import std/time { Duration }
+
+link "support/ffi_helper.c"
+link "support/blocking_helper.c"
+
+extern "string.h" {
+  fn strlen(text: string): int
+}
+
+extern "stdlib.h" {
+  fn getenv(name: string): string?
+}
+
+extern "support/ffi_helper.h" {
+  type Counter drops counter_free
+  fn counter_new(name: string): Counter
+  fn counter_name(c: Counter): string
+  fn counter_free(c: Counter)
+  fn half(x: float): float
+}
+
+extern "support/blocking_helper.h" {
+  blocking fn nap_ms(ms: int): int
+  blocking fn nap_then_maybe(text: string?): string?
+  fn remember_thread()
+  blocking fn same_thread(): bool
+}
+
+fn apply(f: fn(float): float, x: float): float { return f(x) }
+
+// How many times a task that sleeps 5 ms at a time woke while `work` ran.
+fn ticksDuring(work: fn()): int {
+  let done: Channel<int> = Channel.bounded(1)
+  let ticks: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      var count = 0
+      while done.recvWithin(Duration.millis(5)) is .TimedOut { count = count + 1 }
+      ticks.send(count)
+    })
+    s.spawn(() => {
+      work()
+      done.close()
+    })
+  }
+  return ticks.recv() ?? -1
+}
+
+fn main() {
+  let root = math.sqrt
+  print("${root(16.0)} ${[4.0, 9.0].map(math.sqrt)} ${apply(half, 3.0)}") // expect: 4.0 [2.0, 3.0] 1.5
+  print("${["a", "four", "x".upper()].map(strlen)}") // expect: [1, 4, 1]
+  print("${["SLOPPY_DOES_NOT_EXIST"].map(getenv)}") // expect: [None]
+  let named = ["a", "b"].map(counter_new).map(counter_name)
+  print("${named}") // expect: ["a", "b"]
+
+  remember_thread()
+  print("${[Some("maybe"), None].map(nap_then_maybe)}") // expect: [Some("maybe"), None]
+  let asks = same_thread
+  print("${asks()}") // expect: true
+  let answers: Channel<bool> = Channel.bounded(1)
+  let ticks = ticksDuring(() => {
+    let _ = [300].map(nap_ms)
+    answers.send(asks())
+  })
+  print("${ticks >= 10} ${answers.recv() ?? true}") // expect: true false
+}

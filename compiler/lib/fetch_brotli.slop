@@ -1,0 +1,16 @@
+// What `fetch` adds in a program that imports `brotli`. It goes on the end of `fetch.slop`; a program without `brotli` has none of it.
+import std/brotli as brotliFormat
+
+// Requests brotli with `Accept-Encoding` and returns the body decompressed, as `gunzip` does gzip. `maxBody` caps the decompressed size, and a body that isn't
+// brotli is returned as it came.
+pub fn unbrotli(): Decoder { return Decoder { accept: "br", run: (client, call, raw, lines) => client.unbrotlied(call, raw, lines) } }
+
+fn Client.unbrotlied(self, call: FetchCall, raw: Bytes, lines: string): Result<Bytes, Failure> {
+  let coding = (sl_fetch_header(lines, "Content-Encoding") ?? "").trim().lower()
+  if raw.length == 0 || coding != "br" { return Ok(raw) }
+  return match brotliFormat.decompress(raw, self.maxBody) {
+    Ok(plain) => Ok(plain)
+    Err(_: brotliFormat.TooLarge) => Err(TooLarge { host: sl_fetch_host(call), limit: "maxBody", max: self.maxBody })
+    Err(wrong: brotliFormat.Invalid) => Err(BrokenResponse { host: sl_fetch_host(call), why: "its body isn't brotli: ${wrong.why}" })
+  }
+}

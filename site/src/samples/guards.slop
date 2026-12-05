@@ -1,0 +1,36 @@
+import std/http { HttpError, Request }
+
+type Session = { user: string }
+type Unauthorized: Marshal, HttpError = {}
+
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+
+fn signedIn(request: Request): Result<Session, Unauthorized> {
+  let user = request.header("X-User") else { return Err(Unauthorized {}) }
+  return Ok(Session { user })
+}
+
+fn routes() {
+  return http.api()
+    .get("/health", _ => Ok("up"))
+    .group("Loans", prefix: "/loans") { g => g
+      .guard(signedIn)
+      .get("/", req => Ok("${req.ctx.user} has 2 books out"))
+    }
+    .get("/about", _ => Ok("a library"))
+}
+
+fn main() {
+  let api = routes()
+  let asked = [
+    http.request("GET", "/health"),
+    http.request("GET", "/loans"),
+    http.request("GET", "/loans", headers: [http.Header { name: "X-User", value: "ada" }]),
+    http.request("GET", "/about"),
+  ]
+  for request in asked {
+    let answer = api.app.handle(request)
+    print("${request.method} ${request.path}\n${answer.status} ${answer.body}\n")
+  }
+}

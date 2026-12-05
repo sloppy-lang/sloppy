@@ -1,0 +1,15 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="known" type="xs:int"/>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice maxOccurs="unbounded">
+        <xs:element name="anything" type="xs:anyType"/>
+        <xs:element name="untyped"/>
+        <xs:element name="simple" type="xs:anySimpleType"/>
+        <xs:element ref="known"/>
+      </xs:choice>
+      <xs:attribute name="loose" type="xs:anySimpleType"/>
+      <xs:attribute name="untyped"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

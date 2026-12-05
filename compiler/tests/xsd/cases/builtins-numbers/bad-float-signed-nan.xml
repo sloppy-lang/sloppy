@@ -1,0 +1,4 @@
+<!-- wrong: float: a sign on NaN -->
+<root>
+  <float>-NaN</float>
+</root>

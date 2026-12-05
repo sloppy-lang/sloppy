@@ -1,0 +1,227 @@
+all-group-in-sequence	5	A group whose content is an xs:all is referred to from inside an xs:sequence.
+all-in-sequence	5	An xs:all is nested inside an xs:sequence, and it can only be the whole content of a type.
+all-max-occurs-2	5	An element in xs:all with maxOccurs above 1 is XML Schema 1.1: in 1.0 it is 0 or 1.
+all-max-occurs-on-group	5	xs:all has maxOccurs="2", and it can only be 1.
+all-with-wildcard	5	A wildcard in xs:all is XML Schema 1.1.
+alternative	5	xs:alternative, conditional type assignment, is XML Schema 1.1.
+annotation-not-first	5	An xs:annotation comes after the content it annotates, and it has to be first.
+assert	5	xs:assert is XML Schema 1.1.
+assertion	5	The xs:assertion facet is XML Schema 1.1.
+attribute-before-content	5	In a complex type an xs:attribute comes before the xs:sequence, and attributes come last.
+attribute-default-and-fixed	5	An xs:attribute has both default and fixed.
+attribute-default-invalid	5	The default "soon" of an attribute is not valid for its type xs:date.
+attribute-default-required	5	An xs:attribute has a default and use="required": a default needs use="optional".
+attribute-group-contains-itself	5	The attribute group g refers to itself.
+attribute-in-xsi-namespace	5	The target namespace is http://www.w3.org/2001/XMLSchema-instance, and a schema cannot declare attributes there.
+attribute-named-xmlns	5	An attribute is called xmlns, which cannot be declared.
+attribute-of-complex-type	5	An attribute has a complex type, and an attribute is always simple.
+attribute-type-and-anonymous	5	An xs:attribute has both a type attribute and an anonymous type.
+complex-content-of-simple-type	5	xs:complexContent extends a simple type, which only xs:simpleContent can.
+default-invalid	5	The default "abc" of an element is not valid for its type xs:int.
+default-on-element-only	5	An element whose type has element-only content has a default, which only simple or mixed content can have.
+default-on-id	5	An element of type xs:ID has a default value, which an ID cannot have.
+default-open-content	5	xs:defaultOpenContent is XML Schema 1.1.
+duplicate-attribute	5	One complex type declares the attribute a twice.
+duplicate-attribute-through-group	5	One complex type gets the attribute a twice, once of its own and once from an attribute group.
+duplicate-element	5	Two global elements are called root.
+duplicate-global-attribute	5	Two global attributes are called a.
+duplicate-group	5	Two groups are called g.
+duplicate-id-attribute	5	Two components of the schema have the same id attribute, which is an xs:ID.
+duplicate-type	5	Two types are called Code, one simple and one complex: they share one set of names.
+element-declarations-consistent	0	Two elements called a in one content model have different types (Element Declarations Consistent).
+element-default-and-fixed	5	An xs:element has both default and fixed.
+element-ref-and-name	5	A local xs:element has both ref and name.
+element-ref-and-type	5	A local xs:element has both ref and type.
+element-type-and-anonymous	5	An xs:element has both a type attribute and an anonymous type.
+element-without-name	5	A global xs:element has no name.
+empty-file	5	The schema file is empty.
+entities	0	xs:ENTITIES needs the unparsed entities of a DTD, which are not read.
+entity	0	xs:ENTITY needs the unparsed entities of a DTD, which are not read.
+enumeration-invalid	5	The enumeration value "abc" is not valid for the base type xs:int.
+enumeration-on-boolean	5	enumeration does not apply to xs:boolean, which takes only pattern and whiteSpace.
+enumeration-outside-base-facets	5	The enumeration value 50 is outside the maxInclusive of the base type.
+escape	0	The include names ../../outside/outside.xsd, a file outside the directory of the schema.
+escape-absolute	0	The include names a file by an absolute path. (The path goes through /proc/self/cwd so that it is the same in every checkout: it is outside/outside.xsd when xmllint.sh runs, which is on Linux only.)
+escape-file-url	0	The include names a file by a file: URL with an absolute path. (The path goes through /proc/self/cwd so that it is the same in every checkout: it is outside/outside.xsd when xmllint.sh runs, which is on Linux only.)
+escape-http	5	The include names http://example.invalid/x.xsd, which is not fetched, and the schema refers to what it would define.
+escape-http-import	5	The import names http://example.invalid/x.xsd, which is not fetched, and the schema refers to what it would define.
+escape-import	0	The import names ../../outside/outside-other.xsd, a file outside the directory of the schema.
+escape-symlink	0	The include names linked.xsd, which is in the directory of the schema and is a symbolic link to ../../outside/outside.xsd.
+escape-through-own-directory	0	The include names sub/../../../outside/outside.xsd, which starts inside the directory of the schema and ends outside it.
+explicit-timezone	5	The xs:explicitTimezone facet is XML Schema 1.1.
+extension-mixed-of-element-only	5	A mixed type extends an element-only one: both have to be mixed or both element-only.
+extension-of-all	5	An extension adds elements to a base type whose content is a non-empty xs:all, which would put the xs:all inside a sequence.
+extension-of-final	5	A type extends one that has final="extension".
+extension-of-final-default	5	A type extends one in a schema with finalDefault="#all".
+extension-redeclares-attribute	5	An extension declares an attribute that its base type has already.
+facet-loosened	5	The derived type has maxLength="10", which is looser than the 5 of its base.
+facet-not-applicable	5	fractionDigits does not apply to xs:string.
+facet-twice	0	maxLength is given twice in one restriction.
+facet-value-invalid	5	maxInclusive="ten" is not a value of the base type xs:int.
+facet-value-out-of-base	5	maxInclusive="300" is outside the base type xs:byte.
+fixed-invalid	5	The fixed value "abc" of an element is not valid for its type xs:int.
+foreign-element	5	An element in another namespace stands where only XML Schema elements can: outside xs:appinfo and xs:documentation.
+fraction-digits-greater-than-total-digits	5	fractionDigits="5" is greater than totalDigits="3".
+global-element-ref	5	A global xs:element has ref, which only a local one can have.
+group-contains-itself	5	The group g refers to itself, with no element between.
+groups-in-circle	5	The groups g and h refer to each other, with no element between.
+import-after-declarations	5	An xs:import comes after an element declaration, and imports and includes come first.
+import-own-namespace	5	The schema imports its own target namespace, which is for xs:include.
+import-wrong-namespace	5	The import says namespace="urn:example:other", and the file it names has the target namespace urn:example:different.
+include-duplicate-across-files	5	The schema and the file it includes both define the type Code.
+include-missing-file	5	The included file does not exist, and what it would define is referred to.
+include-namespace-into-none	5	The included file has a target namespace, and the schema that includes it has none.
+include-not-a-schema	5	The included file is XML and not a schema.
+include-other-namespace	5	The included file has a target namespace other than that of the schema that includes it.
+keyref-undeclared-key	5	The keyref refers to a key that is not defined.
+length-negative	5	length="-1" is not a count.
+length-on-number	5	length does not apply to xs:int.
+length-with-min-length	5	length="3" and minLength="5" contradict each other.
+list-of-final-simple	5	A list has an item type with final="list".
+list-of-list	5	The item type of a list is itself a list.
+list-own-item	5	The list L is its own item type.
+max-occurs-negative	5	maxOccurs="-1" is not a count.
+max-occurs-word	5	maxOccurs="many" is neither a count nor "unbounded".
+min-greater-than-max	5	minOccurs="3" is greater than maxOccurs="2".
+min-inclusive-greater-than-max-inclusive	5	minInclusive="10" is greater than maxInclusive="5".
+min-inclusive-on-string	5	minInclusive does not apply to xs:string.
+min-inclusive-with-min-exclusive	5	minInclusive and minExclusive are both given.
+min-length-greater-than-max-length	0	minLength="5" is greater than maxLength="3".
+min-occurs-above-default-max	5	minOccurs="2" is greater than maxOccurs, which is 1 when it is not written.
+min-occurs-unbounded	5	minOccurs="unbounded" is not allowed: only maxOccurs can be.
+name-not-ncname	5	The name "my root" of an element is not an NCName.
+name-with-prefix	5	The name "t:root" of an element has a colon, and a name is an NCName.
+no-namespace-not-imported	5	The type Code is in no namespace, as the schema has a target namespace and no default namespace, and nothing defines it there.
+not-imported-namespace	5	The type o:Code is in urn:example:other, which the schema does not import.
+not-namespace	5	notNamespace on a wildcard is XML Schema 1.1.
+not-qname	5	notQName on a wildcard is XML Schema 1.1.
+not-well-formed	5	The schema file is not well-formed XML: xs:element is never closed.
+notation	0	xs:NOTATION and xs:notation declarations are not supported.
+occurs-on-global-element	5	A global element has maxOccurs, which only a particle can have.
+open-content	5	xs:openContent is XML Schema 1.1.
+override	5	xs:override is XML Schema 1.1.
+pattern-backreference	5	The pattern "(a)\1" has a back-reference, which the regular expressions of XML Schema do not have.
+pattern-bad-quantifier	0	The pattern "a{2,1}" is not a regular expression: the quantity has a minimum above its maximum.
+pattern-lazy-quantifier	5	The pattern "a+?" has a lazy quantifier, which the regular expressions of XML Schema do not have.
+pattern-lookahead	5	The pattern "(?=a)a" has a look-ahead, which the regular expressions of XML Schema do not have.
+pattern-non-capturing-group	5	The pattern "(?:a)" has a non-capturing group, which the regular expressions of XML Schema do not have.
+pattern-nothing-to-repeat	5	The pattern "*a" is not a regular expression: the star has nothing before it.
+pattern-reversed-range	5	The pattern "[z-a]" is not a regular expression: the range runs backwards.
+pattern-unclosed-class	5	The pattern "[a-" is not a regular expression: the character class is not closed.
+pattern-unclosed-group	5	The pattern "(" is not a regular expression: the group is not closed.
+pattern-unescaped-bracket	5	The pattern "a]" is not a regular expression: a closing bracket outside a class has to be escaped.
+pattern-unknown-block	0	The pattern "\p{IsNoSuchBlock}" names a Unicode block that does not exist.
+pattern-unknown-category	5	The pattern "\p{Xx}" is not a regular expression: there is no such character category.
+pattern-unknown-escape	5	The pattern "\q" is not a regular expression: there is no such escape.
+pattern-word-boundary	5	The pattern "\bword\b" has a word boundary, which the regular expressions of XML Schema do not have.
+qualified-attribute-on-xsd-element	5	xs:element has an attribute xs:type, and the attributes of XML Schema elements are in no namespace.
+redefine-attribute-group-itself-twice	5	An attribute group in a redefine refers to the Audit it replaces twice.
+redefine-attribute-group-widens	5	An attribute group in a redefine does not refer to the Audit it replaces, and adds an attribute, so it is not a restriction of it.
+redefine-complex-not-itself	5	A complex type in a redefine is a plain sequence, where it has to extend or restrict the Party it replaces.
+redefine-complex-widens	0	A complex type in a redefine restricts the Party it replaces, and adds an element.
+redefine-element	5	A redefine has an element in it, and only types, groups and attribute groups can be redefined.
+redefine-escape	0	The redefine names ../../outside/outside.xsd, a file outside the directory of the schema.
+redefine-escape-absolute	0	The redefine names a file by an absolute path. (The path goes through /proc/self/cwd so that it is the same in every checkout: it is outside/outside.xsd when xmllint.sh runs, which is on Linux only.)
+redefine-escape-file-url	0	The redefine names a file by a file: URL with an absolute path. (The path goes through /proc/self/cwd so that it is the same in every checkout: it is outside/outside.xsd when xmllint.sh runs, which is on Linux only.)
+redefine-escape-http	5	The redefine names http://example.invalid/x.xsd, which is not fetched.
+redefine-escape-symlink	0	The redefine names linked.xsd, which is in the directory of the schema and is a symbolic link to ../../outside/outside.xsd.
+redefine-group-itself-counted	5	A group in a redefine refers to the Lines it replaces with maxOccurs 2, where it has to be once.
+redefine-group-itself-twice	5	A group in a redefine refers to the Lines it replaces twice.
+redefine-group-widens	0	A group in a redefine does not refer to the Lines it replaces, and adds an element, so it is not a restriction of it.
+redefine-itself	5	A document redefines itself.
+redefine-missing	5	A redefine has a type called Missing, and the document it redefines has none.
+redefine-not-found	5	A redefine names a document that is not there.
+redefine-other-namespace	5	A redefine names a document for another namespace.
+redefine-simple-not-itself	5	A simple type in a redefine restricts xs:token, where it has to restrict the Code it replaces.
+redefine-twice	5	Two redefines of base.xsd each redefine Code.
+redefine-without-location	5	A redefine has no schemaLocation.
+restriction-adds-attribute	5	A restriction declares an attribute its base type does not have, and the base has no attribute wildcard.
+restriction-adds-element	0	A restriction has an element its base type does not have, so it is not a restriction.
+restriction-adds-key	0	The restriction's element has an identity constraint that the base type's does not.
+restriction-all-leaves-out-required	0	A restriction's sequence leaves out an element that its base type's all requires.
+restriction-any-attribute-not-in-base	5	A restriction has an anyAttribute, and its base type has none.
+restriction-any-attribute-weaker	5	A restriction's anyAttribute is lax where its base type's is strict.
+restriction-any-attribute-wider	5	A restriction's anyAttribute takes any namespace where its base type's takes only others.
+restriction-attribute-changes-fixed	0	The base type fixes an attribute as a, and the restriction fixes it as b.
+restriction-attribute-type-unrelated	5	An attribute's type in the restriction is not derived from its type in the base type.
+restriction-blocks-less	0	The base type's element blocks substitution, and the restriction's does not.
+restriction-changes-fixed	0	The base type fixes an element as 1.0, and the restriction fixes it as 2.
+restriction-choice-for-sequence	0	A restriction has a choice where its base type has a sequence, which XML Schema 1.0 does not allow.
+restriction-drops-fixed	0	The base type fixes the value of an element, and the restriction does not.
+restriction-drops-required	0	A restriction leaves out an element that its base type requires, so it is not a restriction.
+restriction-element-other-namespace	0	Where the base type has an element a in the target namespace, the restriction has an a in no namespace.
+restriction-element-outside-wildcard	0	A restriction has an element in no namespace where its base type's wildcard takes only urn:x.
+restriction-element-type-extended	0	An element's type in the restriction is derived from its type in the base type by extension, which a restriction cannot use.
+restriction-element-type-unrelated	0	An element's type in the restriction is not derived from its type in the base type.
+restriction-elements-of-empty	0	A restriction has elements, and its base type has no content.
+restriction-empty-of-required	5	A restriction has no content, and its base type requires an element.
+restriction-group-too-often-for-wildcard	0	A restriction's sequence of three elements is more than its base type's wildcard allows, which is two.
+restriction-inline-type-widens	0	Two levels down, a type written inside an element allows quantities up to 2000 where the base's allows up to 1000.
+restriction-loosens-occurrence	0	A restriction allows more a elements than its base type does, so it is not a restriction.
+restriction-makes-nillable	0	A restriction lets an element be nil that its base type does not.
+restriction-makes-required-optional	5	A restriction makes an attribute optional that its base type requires.
+restriction-member-counted-wrong	0	A restriction has an element of a substitution group where its base type has the group's head. XML Schema 1.0 counts the head as a choice of members each there once, so a member that can be left out is not a restriction.
+restriction-mixed-of-element-only	5	A restriction is mixed, and its base type is not.
+restriction-of-final-complex	5	A type restricts one that has final="restriction".
+restriction-of-final-simple	5	A simple type restricts one that has final="#all".
+restriction-optional-all	0	A restriction's all can be left out where its base type's can't. XML Schema 1.0 calls an all of one element pointless whatever its counts, and this does only where it is there once.
+restriction-renames-element	0	Where the base type has b, the restriction has c.
+restriction-reorders-choice	0	A restriction has the elements of its base type's choice in another order, which XML Schema 1.0 does not allow even for a choice.
+restriction-reorders-sequence	0	A restriction has the elements of its base type's sequence in another order.
+restriction-sequence-too-often-for-choice	0	A restriction's sequence of two is two choices where its base type allows one.
+restriction-text-of-mixed	0	A restriction with simpleContent of a mixed type whose elements can all be left out, which XML Schema 1.0 allows and this does not support.
+restriction-text-type-unrelated	5	A restriction's text is a type written inside it that is not derived from its base type's text, which is a decimal.
+restriction-wildcard-for-element	0	A restriction has a wildcard where its base type has an element.
+restriction-wildcard-weaker	0	A restriction's wildcard is lax where its base type's is strict.
+restriction-wildcard-wider	0	A restriction has a wildcard for any namespace where its base type's is for other namespaces.
+root-not-schema	5	The root element is xs:element, and a schema document starts with xs:schema.
+root-wrong-namespace	5	The root element is schema in a namespace that is not XML Schema's: the year in it is wrong.
+sequence-in-all	5	An xs:sequence is nested inside an xs:all, which takes only elements.
+simple-content-and-sequence	5	A complex type has both xs:simpleContent and an xs:sequence.
+simple-content-of-complex-content	5	xs:simpleContent extends a type whose content is elements, not a simple type.
+simple-type-own-base	5	The simple type Code is a restriction of itself.
+simple-type-restricts-complex	5	A simple type is a restriction of a complex type.
+simple-types-derive-in-circle	5	The simple types A, B and C are derived from each other in a circle.
+substitution-circle	5	The elements a and b are each in the substitution group of the other.
+substitution-final-extension	5	A member whose type is an extension is in the substitution group of a head that has final="extension".
+substitution-final-head	5	An element whose type is derived from that of the head is in the substitution group of a head that has final="#all".
+substitution-local-member	5	A local element has substitutionGroup, which only a global one can have.
+substitution-member-not-derived	5	The type of a substitution group member is not derived from the type of its head.
+substitution-own-head	5	The element a is in its own substitution group.
+total-digits-zero	5	totalDigits="0" is not a positive integer.
+two-id-attributes	5	One complex type has two attributes of type xs:ID, and an element can have one ID.
+two-model-groups	5	A complex type has two model groups side by side, a sequence and a choice.
+type-any-atomic-type	5	The type xs:anyAtomicType is XML Schema 1.1.
+type-date-time-stamp	5	The type xs:dateTimeStamp is XML Schema 1.1.
+type-day-time-duration	5	The type xs:dayTimeDuration is XML Schema 1.1.
+type-error	5	The type xs:error is XML Schema 1.1.
+type-own-base	5	The complex type Node is an extension of itself.
+type-year-month-duration	5	The type xs:yearMonthDuration is XML Schema 1.1.
+types-derive-in-circle	5	The complex types A and B are each derived from the other.
+undeclared-attribute-group	5	The attribute group missing is not defined.
+undeclared-attribute-ref	5	The attribute missing, which a ref names, is not declared.
+undeclared-base-type	5	The base type Missing is not defined.
+undeclared-element-ref	5	The element missing, which a ref names, is not declared.
+undeclared-group	5	The group missing is not defined.
+undeclared-item-type	5	The item type Missing of a list is not defined.
+undeclared-member-type	5	The member type Missing of a union is not defined.
+undeclared-prefix	5	The prefix u in type="u:Code" is not declared.
+undeclared-substitution-head	5	The substitution group head missing is not declared.
+undeclared-type	5	The type Missing is not defined.
+union-of-final-simple	5	A union has a member type with final="union".
+union-own-member	5	The union U is one of its own member types.
+unknown-attribute	5	xs:element has an attribute nam, which is not one it takes, and so it has no name either.
+unknown-attribute-beside-name	5	xs:element has an attribute typ, which is not one it takes.
+unknown-attribute-on-type	5	xs:complexType has an attribute minOccurs, which is not one it takes.
+unknown-built-in	5	There is no built-in type xs:text.
+unknown-xsd-element	5	xs:elemnt is not an element of XML Schema.
+unknown-xsd-element-inside	5	xs:sequnce is not an element of XML Schema.
+upa-choice-common-start	5	The content model is not deterministic (Unique Particle Attribution): ((a, b) | (a, c)), where the a does not say which branch it is.
+upa-counted-group	0	The content model is not deterministic (Unique Particle Attribution): ((a, b?){2}, b), where a b after the second a could end the group or follow it.
+upa-optional-then-same	5	The content model is not deterministic (Unique Particle Attribution): (a?, a), where a first a could be either.
+upa-star-then-same	5	The content model is not deterministic (Unique Particle Attribution): (a*, a), where any a could be either.
+upa-substitution-group	5	The content model is not deterministic (Unique Particle Attribution): (head?, member), where member is in the substitution group of head, so a member could be either.
+upa-two-wildcards	0	The content model is not deterministic (Unique Particle Attribution): an optional ##any wildcard and then an ##other one, where an element in another namespace could be either.
+upa-wildcard-after-optional	5	The content model is not deterministic (Unique Particle Attribution): (a?, any), where an a could be the element or the wildcard.
+white-space-loosened	0	whiteSpace="preserve" on a type derived from xs:token, which collapses: it can only get stricter.
+white-space-value	5	whiteSpace="trim" is not one of preserve, replace and collapse.

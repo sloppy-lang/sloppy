@@ -1,0 +1,26 @@
+// Ranges that leave a value out of a small whole number still need an arm for the rest.
+fn gap(b: u8): int {
+  return match b { // error: this `match` doesn't handle `_`
+    0..=99 => 0
+    101..=255 => 1
+  }
+}
+
+fn guarded(b: u8, on: bool): int {
+  return match b { // error: this `match` doesn't handle `_`
+    0..=127 if on => 0
+    0..=127 => 1
+    128..=254 => 2
+  }
+}
+
+// A `u64` is too wide to be covered by ranges, so it always needs one.
+fn wide(n: u64): int {
+  return match n { // error: this `match` doesn't handle `_`
+    0..=9 => 0
+  }
+}
+
+fn main() {
+  print("${gap(u8(1))} ${guarded(u8(1), on: true)} ${wide(u64(1))}")
+}

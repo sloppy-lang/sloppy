@@ -1,0 +1,2 @@
+<!-- wrong: one outer group, and exactly two are needed -->
+<deep><a/><b/><a/><b/><c/></deep>

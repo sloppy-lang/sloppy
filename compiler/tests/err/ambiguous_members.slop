@@ -1,0 +1,27 @@
+// A value that two members of a union could be made as, where nothing says which.
+type N = { a: int }
+
+fn none(): string? | int? {
+  return None // error: this could be `string?` or `int?`, and nothing says which
+}
+
+fn empty(): List<int> | List<string> {
+  return [] // error: Say which with a `let` first, as in `let value: List<int> = []`
+}
+
+fn widened(n: N): Option<N | int> | Option<N | string> {
+  return Some(n) // error: this could be `(N | int)?` or `(N | string)?`, and nothing says which
+}
+
+fn wrapped(n: N): N? | Option<N | int> {
+  return n // error: this could be `N?` or `(N | int)?`, and nothing says which
+}
+
+// What's inside says which, so these are fine.
+fn decided(n: N): Option<N | int> | Option<string> {
+  return Some(n)
+}
+
+fn text(): int? | string? {
+  return "a"
+}

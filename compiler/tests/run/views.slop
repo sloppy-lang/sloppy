@@ -1,0 +1,58 @@
+// `type Out = view T { ... }`: a type declared from another for what a client sees. A field is copied, a method that takes only `self` is
+// called, `total = amount` renames, and `product: ProductCard` shows a field through another view, each item of a list and what an
+// optional holds the same way. `Out.from(value)` makes one.
+import std/json
+
+type Product: Marshal = { sku: string, name: string, cost: int }
+type ProductCard: Marshal = view Product { sku, name }
+
+type OrderLine = { product: Product, quantity: int, price: int, extras: List<Product>, gift: Product? }
+fn OrderLine.amount(self): int { return self.quantity * self.price }
+fn OrderLine.vat(self): int { return self.amount() / 4 }
+
+type OrderLineOut: Marshal = view OrderLine {
+  product: ProductCard,
+  quantity,
+  price,
+  vatAmount = vat,
+  amount,
+  extras: ProductCard,
+  gift: ProductCard,
+}
+
+// Every field of what it's of, so it can be read back as well as written.
+type Priced = { sku: string, name: string, cost: int } where self.cost >= 0 else Invalid("negative", "can't cost less than nothing")
+fn Priced.shout(self): string { return self.name.upper() }
+type PricedOut = view Priced { id = sku, name, cost, shout }
+type FullLine = { product: Priced, quantity: int, price: int, extras: List<Priced>, gift: Priced? }
+fn FullLine.amount(self): int { return self.quantity * self.price }
+fn FullLine.vat(self): int { return self.amount() / 4 }
+type FullLineOut = view FullLine { product: PricedOut, quantity, price, vatAmount = vat, amount, extras: PricedOut, gift: PricedOut }
+
+// A view of a view, and one whose `from` is its own.
+type Sku: Marshal = view ProductCard { sku }
+type Shouted: Marshal = view Product { name }
+fn Shouted.from(product: Product): Shouted { return Shouted { name: product.name.upper() } }
+
+fn main() {
+  let pen = Product { sku: "p1", name: "Pen", cost: 3 }
+  let line = OrderLine { product: pen, quantity: 3, price: 20, extras: [pen, pen], gift: None }
+  let out = OrderLineOut.from(line)
+  print(json.encode(out)) // expect: {"product":{"sku":"p1","name":"Pen"},"quantity":3,"price":20,"vatAmount":15,"amount":60,"extras":[{"sku":"p1","name":"Pen"},{"sku":"p1","name":"Pen"}],"gift":null}
+  print("${out.amount} ${out.product.name}") // expect: 60 Pen
+  let wrapped = OrderLineOut.from(line with { gift: Some(pen) })
+  print(json.encode(wrapped.gift)) // expect: {"sku":"p1","name":"Pen"}
+  print(json.encode(Sku.from(ProductCard.from(pen)))) // expect: {"sku":"p1"}
+  print(json.encode(Shouted.from(pen))) // expect: {"name":"PEN"}
+  // One that lists every field of what it's of, renamed or through views of their own, is read back into that, and made again, so what its
+  // methods gave is worked out again rather than taken from what was sent.
+  let sent = `{"product":{"id":"p2","name":"Ink","cost":4,"shout":"no"},"quantity":2,"price":10,"vatAmount":0,"amount":0,"extras":[],"gift":{"id":"p3","name":"Nib","cost":1,"shout":""}}`
+  match json.decode<FullLineOut>(sent) {
+    Ok(read) => print(json.encode(read)) // expect: {"product":{"id":"p2","name":"Ink","cost":4,"shout":"INK"},"quantity":2,"price":10,"vatAmount":5,"amount":20,"extras":[],"gift":{"id":"p3","name":"Nib","cost":1,"shout":"NIB"}}
+    Err(found) => print(json.encode(found))
+  }
+  match json.decode<FullLineOut>(`{"product":{"id":"p2","name":"Ink","cost":-4},"quantity":2,"price":10,"extras":[],"gift":null}`) {
+    Ok(_) => print("read")
+    Err(found) => print(json.encode(found)) // expect: {"problems":[{"fields":["product.cost"],"code":"negative","message":"can't cost less than nothing"}]}
+  }
+}

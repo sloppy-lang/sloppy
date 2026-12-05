@@ -1,0 +1,7 @@
+bad-case.xml	every IDREF has to be the ID of some element or attribute in the document (Structures 3.3.4, Validation Root Valid (ID/IDREF)); libxml2 does not check IDREFs when validating against a schema
+bad-dangling-attribute.xml	every IDREF has to be the ID of some element or attribute in the document (Structures 3.3.4, Validation Root Valid (ID/IDREF)); libxml2 does not check IDREFs when validating against a schema
+bad-dangling-element.xml	every IDREF has to be the ID of some element or attribute in the document (Structures 3.3.4, Validation Root Valid (ID/IDREF)); libxml2 does not check IDREFs when validating against a schema
+bad-dangling-in-list.xml	every IDREF has to be the ID of some element or attribute in the document (Structures 3.3.4, Validation Root Valid (ID/IDREF)); libxml2 does not check IDREFs when validating against a schema
+bad-duplicate-element-and-attribute.xml	no two elements or attributes of type ID in a document may have the same value (Structures 3.3.4, Validation Root Valid (ID/IDREF), and Datatypes 3.3.8); libxml2 only looks for duplicates among attributes, not at the content of elements of type ID
+bad-duplicate-element.xml	no two elements or attributes of type ID in a document may have the same value (Structures 3.3.4, Validation Root Valid (ID/IDREF), and Datatypes 3.3.8); libxml2 only looks for duplicates among attributes, not at the content of elements of type ID
+bad-empty-list.xml	IDREFS is a list with minLength 1 (Datatypes 3.3.10), so an empty value is invalid; libxml2 accepts it

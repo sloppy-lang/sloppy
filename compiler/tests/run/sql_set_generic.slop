@@ -1,0 +1,43 @@
+import std/sql { Db, DbError }
+
+// `set ${patch}` with a change of a generic record, given what it holds where it's declared, as `patch: BoxPatch<int>`. Each field goes to
+// its column, a record inside it to its column of JSON, and nothing set is no `update`. A `BoxPatch<T>` for any `T` can't be written, as no
+// column takes any type.
+schema sqlite {
+  create table boxes (id integer primary key, value integer not null, label text not null, home text);
+  create table writes (id integer primary key, what text not null);
+  create trigger label_written after update of label on boxes begin insert into writes (what) values ('label'); end;
+}
+
+type Home: Marshal = { city: string, street: string? }
+type Box<T> = { id: int, value: T, label: string, home: Home? }
+type BoxPatch<T> = changes Box<T> { value, label, home { city, street } }
+type Relabel = changes Box<int> { label }
+
+column boxes.home: Home
+
+fn update(db: Db, id: int, patch: BoxPatch<int>) {
+  return db.sql { update boxes set ${patch} where id = ${id} returning value, label, home }
+}
+
+fn relabel(db: Db, id: int, patch: Relabel) {
+  return db.sql { update boxes set ${patch} where id = ${id} }
+}
+
+fn writes(db: Db): Result<string, DbError> {
+  let rows = try db.sql { select what from writes order by id }
+  try db.sql { delete from writes }
+  return Ok(rows.join(","))
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into boxes (value, label) values (1, 'one') }
+  print(debug(try update(db, 1, BoxPatch { value: .Set(5) }))) // expect: Some({ value: 5, label: "one", home: None })
+  print("[${try writes(db)}]") // expect: []
+  print(debug(try update(db, 1, BoxPatch { home: .Merge(BoxPatchHome { city: .Set("Oslo") }) }))) // expect: Some({ value: 5, label: "one", home: Some(Home { city: "Oslo", street: None }) })
+  print(debug(try update(db, 1, BoxPatch {}))) // expect: Some({ value: 5, label: "one", home: Some(Home { city: "Oslo", street: None }) })
+  print("${try relabel(db, 1, Relabel { label: .Set("uno") })} ${try writes(db)}") // expect: 1 label
+  return Ok()
+}

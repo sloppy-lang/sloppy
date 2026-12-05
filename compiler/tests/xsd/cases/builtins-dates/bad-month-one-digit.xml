@@ -1,0 +1,4 @@
+<!-- wrong: month: a one-digit month -->
+<root>
+  <month>--3</month>
+</root>

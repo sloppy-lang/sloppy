@@ -1,0 +1,5 @@
+<!-- wrong: due is nil and has a date in it -->
+<task xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <title>Paint the fence</title>
+  <due xsi:nil="true">2026-06-01</due>
+</task>

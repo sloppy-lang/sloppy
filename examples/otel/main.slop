@@ -1,0 +1,25 @@
+// A server that sends its traces, metrics and logs to an OpenTelemetry Collector. `./see.sh` runs it against one, asks it something, and shows what the collector was told.
+import std/http
+import std/log
+import std/otel
+import std/time { Duration }
+import std/env
+
+let logger = log.Logger("hello")
+
+fn main(): Result<void> {
+  let telemetry = otel.exporter("hello", every: Duration.seconds(1))
+  log.setup([log.console(), telemetry.logs()])
+  let greeted = telemetry.counter("hello.greeted")
+  let server = try http.bind("127.0.0.1", env.get("PORT")?.toInt() ?? 8080)
+  logger.info("listening on ${server.port}")
+
+  // Everything inside `run` is sent: a span, a metric and a log line for each request, with nothing more to write. What's here is what a program adds.
+  telemetry.run(() => http.app().get("/hello/:name", req => {
+    let name = req.param("name") ?? "you"
+    greeted.add()
+    logger.info("saying hello to ${name}")
+    return otel.span(name: "choosing the words") { "hello ${name}\n" }
+  }).serve(server))
+  return Ok()
+}

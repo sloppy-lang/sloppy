@@ -1,0 +1,6 @@
+<!-- wrong: the inner folder has no name, which the first schema requires, reached through the second -->
+<a:folder xmlns:a="urn:example:a" xmlns:b="urn:example:b" name="top">
+  <b:file size="0">
+    <a:folder/>
+  </b:file>
+</a:folder>

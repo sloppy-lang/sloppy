@@ -1,0 +1,49 @@
+// `import std/crypto`'s time-based codes take the time from `Now`, so a `TestClock` holds it still: the code for now, the one before it while the window allows, and
+// nothing after.
+import std/crypto
+import std/time { Instant, TestClock }
+
+fn rfcKey(): crypto.OtpKey { return crypto.otpKey("12345678901234567890".toBytes()).expect("it's 20 bytes") }
+
+test "a code is the one for the clock's time" {
+  let clock = TestClock.freeze(at: Instant.fromEpochSeconds(59))
+  let totp = crypto.Totp { key: rfcKey(), digits: 8 }
+  assert totp.code() == "94287082"
+  clock.set(Instant.fromEpochSeconds(1111111109))
+  assert totp.code() == "07081804"
+  clock.advance(Duration.seconds(2))
+  assert totp.code() == "14050471"
+  assert totp.code(at: Instant.fromEpochSeconds(59)) == "94287082"
+}
+
+test "a code is taken for its period and one either side, and then no longer" {
+  let clock = TestClock.freeze(at: Instant.fromEpochSeconds(1111111080))
+  let totp = crypto.Totp { key: rfcKey(), digits: 8 }
+  let code = totp.code()
+  assert code == "07081804"
+  assert totp.verify(code) == Some(37037036)
+  clock.advance(Duration.seconds(59))
+  assert totp.verify(code) == Some(37037036)
+  assert totp.verify(code, window: 0) == None
+  clock.advance(Duration.seconds(1))
+  assert totp.verify(code) == None
+  assert totp.verify(code, window: 2) == Some(37037036)
+  clock.advance(Duration.seconds(-90))
+  assert totp.verify(code) == Some(37037036)
+  clock.advance(Duration.seconds(-30))
+  assert totp.verify(code) == None
+  assert totp.verify(code, window: 2) == Some(37037036)
+}
+
+test "a used code is refused by the number its period has" {
+  let clock = TestClock.freeze(at: Instant.fromEpochSeconds(2000000000))
+  let totp = crypto.Totp { key: crypto.generateOtpKey() }
+  var last = 0
+  let first = totp.verify(totp.code()) ?? 0
+  assert first == 66666666
+  assert first > last
+  last = first
+  assert (totp.verify(totp.code()) ?? 0) <= last
+  clock.advance(Duration.seconds(30))
+  assert (totp.verify(totp.code()) ?? 0) > last
+}

@@ -1,0 +1,89 @@
+# A Deployment and its Service in one file, as `kubectl apply -f` takes them.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shop
+  namespace: prod
+  labels: &labels
+    app.kubernetes.io/name: shop
+    app.kubernetes.io/version: "1.10"
+  annotations:
+    deploy/revision: "42"
+    note: no
+spec:
+  replicas: 3
+  revisionHistoryLimit: 0x5
+  selector:
+    matchLabels: *labels
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxSurge: 25%, maxUnavailable: 0}
+  template:
+    metadata:
+      labels:
+        <<: *labels
+        tier: web
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: shop
+        image: registry.example.org/shop:1.10
+        imagePullPolicy: IfNotPresent
+        args: ["--port=8080", "--log", info]
+        ports:
+        - containerPort: 8080
+          name: http
+        env:
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef: {name: shop-db, key: url}
+        - name: FEATURE_FLAGS
+          value: "on"
+        - name: GREETING
+          value: >-
+            Hello from a value
+            that's folded.
+        resources: &resources
+          requests: {cpu: 250m, memory: 128Mi}
+          limits:
+            cpu: "1"
+            memory: 512Mi
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: http
+          periodSeconds: 5
+          failureThreshold: 3
+        volumeMounts:
+        - name: settings
+          mountPath: /etc/shop
+          readOnly: true
+      - name: sidecar
+        image: registry.example.org/proxy:2
+        resources: *resources
+        command:
+        - /bin/sh
+        - -c
+        - |
+          set -eu
+          exec proxy --upstream 127.0.0.1:8080  # not a comment
+      volumes:
+      - name: settings
+        configMap:
+          name: shop-settings
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shop
+  namespace: prod
+  labels: {app.kubernetes.io/name: shop}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: shop
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+    protocol: TCP

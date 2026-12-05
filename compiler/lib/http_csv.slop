@@ -1,0 +1,16 @@
+// What `http` adds in a program that imports `csv`. It goes on the end of `http.slop`; a program without `csv` has none of it.
+import std/csv as csvText
+
+// A `GET` route that answers with CSV, sent as it's made, so an export never has to fit in memory. It sends a header from `Item`'s fields, then a row for each
+// `out.send(item)`, like `.jsonArray`, with the same holding back, failures and `encodings`. The other parameters go to `csv.encoder`. The content type is
+// `text/csv; charset=utf-8`, and the route isn't in an OpenAPI document.
+pub fn Api.csv<Item: Marshal, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding> = [], separator: Char = ',', crlf: bool = false, guardFormulas: bool = false, columns: List<(string, string)> = []): Api<Ctx> {
+  let encoder = csvText.encoder<Item>(separator: separator, crlf: crlf, guardFormulas: guardFormulas, columns: columns)
+  let framing = Framing { type: "text/csv; charset=utf-8", open: encoder.header(), between: "", close: "", what: "a CSV export" }
+  return self.framed<Item, Path, Query, E>(pattern, handler, encodings, framing, item => encoder.add(item))
+}
+
+pub fn Group.csv<Item: Marshal, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding> = [], separator: Char = ',', crlf: bool = false, guardFormulas: bool = false, columns: List<(string, string)> = []): Group<Ctx> { // `Api.csv`
+  let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
+  return self with { api: self.api.csv<Item, Path, Query>(full, handler, encodings: encodings, separator: separator, crlf: crlf, guardFormulas: guardFormulas, columns: columns) }
+}

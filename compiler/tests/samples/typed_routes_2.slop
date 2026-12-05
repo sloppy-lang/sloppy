@@ -1,0 +1,25 @@
+import std/http { HttpError, Request }
+
+type OrderPath: Marshal = { id: int }
+type Session = { user: string }
+type Unauthorized: Marshal, HttpError = {}
+
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+
+fn auth(request: Request): Result<Session, Unauthorized> {
+  let user = request.header("X-User") else { return Err(Unauthorized {}) }
+  return Ok(Session { user })
+}
+
+fn main(): Result<void> {
+  return http.api()
+    .get("/health", _ => Ok("ok"))
+    .group("Orders", prefix: "/orders") { g => g
+      .guard(auth)
+      .get("/", req => Ok(req.ctx.user))
+      .get<Path = OrderPath>("/:id", req => Ok(req.path.id))
+    }
+    .get("/still-open", _ => Ok("no guard here"))
+    .listen("127.0.0.1", 8080)
+}

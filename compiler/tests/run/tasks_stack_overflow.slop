@@ -1,0 +1,13 @@
+// Recursing too far in a task hits the guard page and says so, rather than overwriting whatever is below the stack.
+fn down(n: int): int {
+  return n + down(n + 1) + 1
+}
+
+fn main() {
+  print("started") // expect: started
+  scope s {
+    s.spawn(() => { print("${down(0)}") })
+  }
+}
+// expect-exit: 101
+// expect-stderr: stack overflow in a task

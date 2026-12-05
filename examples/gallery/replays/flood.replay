@@ -1,0 +1,3 @@
+# `yes` takes real time to start, and a fast build's 400 frames were over before it had, so first it gets that.
+wait 200ms
+wait 400

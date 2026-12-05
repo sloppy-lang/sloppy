@@ -1,0 +1,13 @@
+<!-- Refused: The content model is not deterministic (Unique Particle Attribution): (head?, member), where member is in the substitution group of head, so a member could be either. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="head" type="xs:string"/>
+  <xs:element name="member" type="xs:string" substitutionGroup="head"/>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="head" minOccurs="0"/>
+        <xs:element ref="member"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

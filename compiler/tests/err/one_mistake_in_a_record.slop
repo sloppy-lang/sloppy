@@ -1,0 +1,15 @@
+// A record of a type that isn't there is one mistake: the variants and lists in it aren't asked what they are. One with no type at all is told
+// to declare one, with its first field as it's written.
+import std/time { Instant }
+
+type Shape =
+  | Dot
+  | Circle(float)
+
+fn main() {
+  let a = Nope { a: .Dot, b: .Circle(1.0), c: [.Dot, .Circle(2.0)] } // error `Nope`: there's no type called `Nope`
+  let b = { url: "x" } // error: Declare `type T = { url: string }`
+  let c = .Circle(2.0) // error `.Circle`: as in `Shape.Circle(...)`
+  let d = Instant.now() // error `now`: The clock is `time.Now`: write `time.Now.instant()`.
+  print("${debug(a)} ${debug(b)} ${debug(c)} ${d}")
+}

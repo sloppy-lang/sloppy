@@ -1,0 +1,2 @@
+<!-- wrong: there is an amount element inside, and the content is simple -->
+<price currency="EUR"><amount>12.50</amount></price>

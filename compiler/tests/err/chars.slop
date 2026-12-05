@@ -1,0 +1,82 @@
+// Characters aren't strings or numbers, and a `match` on them has to say what happens to the rest.
+fn notExhaustive(c: Char): int {
+  return match c { // error: this `match` doesn't handle `_`
+    'a'..='z' => 1
+    'A'..='Z' => 2
+  }
+}
+
+fn reachable(c: Char): int {
+  return match c {
+    'a'..='z' => 1 // related `'a'..='z'`: this arm handles it // related `'a'..='z'`: this arm handles it // related `'a'..='z'`: this arm handles it
+    'q' => 2 // error: this arm can never run
+    'b'..='c' => 3 // error: this arm can never run
+    'a'..='z' => 4 // error: this arm can never run
+    'A' | 'A' => 5 // error: this option can never run
+    'é' => 6
+    _ => 7
+  }
+}
+
+// Between them the first two cover the third, but neither does alone, and calling it reachable is the safe mistake.
+fn coveredBetweenThem(c: Char): int {
+  return match c {
+    'a'..='b' => 1
+    'b'..='c' => 2
+    'a'..='c' => 3
+    _ => 4
+  }
+}
+
+fn emptyRange(c: Char): bool {
+  return c is 'z'..='a' // error: this range is empty, because its first character comes after its last
+}
+
+fn wrongTypes(c: Char, s: string, n: int) {
+  let _ = c == "a" // error: these can't be compared, because they're `Char` and `string`
+  let _ = s == 'a' // error: these can't be compared, because they're `string` and `Char`
+  let _ = c == 97 // error: these can't be compared
+  let _ = c + 1 // error: `+` needs both sides to match
+  let _ = int(c) // error: Use `.code()` for its number
+  let _ = string(c) // error: Use `.code()` for its number
+  let _ = Char(97) // error: Use `Char.fromCode(n)`
+  let _: string = c // error: expected `string`, but this is `Char`
+  let _: Char = "a" // error: expected `Char`, but this is `string`
+}
+
+fn wrongPatterns(s: string, n: int, o: Char?) {
+  match s {
+    'a' => print("a") // error: this pattern: expected `string`, but this is `Char`
+    _ => print("b")
+  }
+  match n {
+    'a'..='é' => print("a") // error `'é'`: takes 2 bytes in UTF-8, so it can't stand for one byte here
+    _ => print("b")
+  }
+  match o {
+    'a' => print("a") // error: Write `Some(...)` here
+    _ => print("b")
+  }
+}
+
+fn literals() {
+  let _ = '' // error: this character is empty
+  let _ = 'ab' // error: this is more than one character
+  let _ = '\q' // error: `\q` isn't an escape Sloppy knows
+  let _ = 'never closed // error: this character is never closed
+}
+
+fn loops(text: string) {
+  for c in text { print("${c}") } // error: Use `.chars()` for its characters
+  let _ = text.chars().length // error: `Chars` has no field or method called `length`
+  let _ = text.chars()[0] // error: `Chars` can't be indexed
+  let _ = text[0] // error: a `string` can't be indexed
+}
+
+fn bytes(b: Bytes) {
+  let _ = string(b) // error: `Bytes` might not be text
+  let _: string = b // error: expected `string`, but this is `Bytes`
+  let _ = "${b.toText()}" // error: this is `string?`
+}
+
+fn main() {}

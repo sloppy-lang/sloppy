@@ -1,0 +1,4 @@
+<!-- wrong: sizes: the second item is XL, which is not a size -->
+<root>
+  <sizes>S XL</sizes>
+</root>

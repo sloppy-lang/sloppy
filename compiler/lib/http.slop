@@ -1,0 +1,3256 @@
+// An HTTP/1.1 and HTTP/2 server, in the style of Elysia: chained routes, and handlers that return what to send.
+//
+//   import std/http
+//
+//   fn main(): Result<void> {
+//     return http.app()
+//       .get("/", req => "hello")
+//       .get("/users/:id", req => http.json(User { id: req.param("id") ?? "" }))
+//       .post("/echo", req => http.text(req.body()))
+//       .listen("127.0.0.1", 8080)
+//   }
+//
+// Each connection is a task, with keep-alive and pipelining. A panic in a handler becomes a 500. Handlers are a plain `fn`, so they can't capture anything mutable
+// except an `Atom`, which is how requests on different connections share state.
+//
+// `.listen("127.0.0.1", 8080, workers: http.cores())` serves from one thread per core, each with its own socket. They're one process, so a crash in one takes down
+// the rest.
+//
+// `.listen("0.0.0.0", 8443, tls: http.tlsFiles("cert.pem", "key.pem"))` serves TLS through the system's OpenSSL, which is linked only into programs that use it.
+//
+// `.http2().listen(...)` speaks HTTP/2 too, on the same port and routes: chosen by ALPN over TLS, or by a client's preface without. Only a program that calls it includes that code.
+//
+// A request that can change something, by any method but `GET`, `HEAD` and `OPTIONS`, is rejected with a 403 when a page on another site sends it.
+// `.cors(["https://app.example.com"])` lets that site's pages in, and `.crossOrigin(.Allow)` turns the check off for the routes after it.
+//
+// SIGTERM, SIGINT and `program.stop()` stop a server. It waits `stopDelay`, takes no more connections, and lets requests in progress finish within
+// `drainTimeout`. Then `listen` returns, and `main`'s `defer`s run. What the server answers by itself, such as a 404 or a 413, is `application/problem+json`.
+
+import std/build
+import std/format { Casing, FoundIn, Invalid, PathForm, Problem, ProblemIn, Problems, TooLarge }
+import std/json as jsonText
+import std/gzip as gzipFormat
+import std/httpstatus
+import std/collections { MutMap, Map, MutSet, Set }
+import std/tasks { Atom, Cancel, Cancelled, catchPanic }
+import std/fs
+import std/program
+import std/io { stderr }
+
+extern "http.h" {
+  type HttpConn drops sl_http_close
+  fn sl_http_listen(host: string, port: int, workers: int): int
+  fn sl_http_error(code: int): string
+  fn sl_http_port(id: int): int
+  fn sl_http_claim(id: int, maxBodiesHeld: int): bool
+  fn sl_http_bodies_held(id: int): int
+  fn sl_http_accept(id: int, maxConnections: int): int
+  fn sl_http_stop(id: int)
+  fn sl_http_stop_after(id: int, delayMs: int)
+  fn sl_http_look_for_stop(id: int)
+  fn sl_http_close_listener(id: int)
+  fn sl_http_reject(id: int, fd: int)
+  fn sl_http_drain(id: int, timeoutMs: int)
+  fn sl_http_cores(): int
+  fn sl_http_has_workers(id: int): bool
+  fn sl_http_workers(id: int): int
+  fn sl_http_is_stopping(id: int): bool
+  fn sl_http_running(id: int): int
+  fn sl_http_give_up()
+  fn sl_http_adopt(id: int, slot: int)
+  fn sl_http_open(id: int, fd: int, maxHead: int, maxBody: int, readTimeoutMs: int, idleTimeoutMs: int): HttpConn?
+  fn sl_http_close(conn: HttpConn)
+  fn sl_http_next(conn: HttpConn, large: int): int
+  fn sl_http_method(conn: HttpConn): string
+  fn sl_http_path(conn: HttpConn): string
+  fn sl_http_query(conn: HttpConn): string
+  fn sl_http_head(conn: HttpConn): string
+  fn sl_http_body(conn: HttpConn): string
+  fn sl_http_respond(conn: HttpConn, status: int, headers: string, body: string): bool
+  fn sl_http_respond_file(conn: HttpConn, status: int, headers: string, body: string, file: string): bool
+  fn sl_http_sends_files()
+  fn sl_http_static_tag(dir: string, name: string): string?
+  fn sl_http_static_tags(dir: string, name: string): string?
+  fn sl_http_file_bytes(file: string): string
+  fn sl_http_match(pattern: string, path: string): bool
+  fn sl_http_param(pattern: string, path: string, name: string): string?
+  fn sl_http_header(head: string, name: string): string?
+  fn sl_http_header_name(head: string, index: int): string?
+  fn sl_http_header_value(head: string, index: int): string?
+  fn sl_http_query_param(query: string, name: string): string?
+  fn sl_http_allowing(allowed: string, method: string): string
+  fn sl_http_json_string(text: string): string
+  fn sl_http_problem(status: int, title: string, detail: string): string
+  fn sl_http_own_problem(status: int): string
+  fn sl_http_own_problem_saying(status: int, detail: string): string
+  fn sl_http_cross_site(method: string, head: string): int
+  fn sl_http_cross_site_problem(why: int, shown: string): string
+  fn sl_http_client_address(path: string, requestHead: string): string
+  fn sl_http_header_ok(name: string, value: string): bool
+  fn sl_http_trailed(spec: string, line: string): string
+  fn sl_http_use_tls(id: int, config: int)
+  fn sl_http_tls_load(cert: string, key: string): int
+  fn sl_http_tls_error(): string
+}
+
+pub type Header = { name: string, value: string } // one line of a request's headers
+
+// The header block stays as text and is only searched when a handler reads a header, so a request whose headers aren't read costs one copy. Its body is `bytes`, and `body()`
+// reads it as text.
+pub type Request = {
+  method: string,
+  path: string,
+  query: string,
+  headerBlock: string, // the headers as sent, one `Name: value` line each, ending in CRLF; `header` and `headers` read them
+  bytes: Bytes, // exactly what was sent
+  pattern: string, // the pattern of the route that matched, as `/users/:id`, which `param` reads by; empty until a route matches
+  // Cancelled when the client goes while the handler is still running, whatever the method. Nothing stops unless the handler runs it under this, as in
+  // `req.gone.run(() => slowQuery())`, since work already done stays done. A client that closes its half and keeps reading counts as gone, as for a stream.
+  gone: Cancel,
+}
+
+// `.param` and `.queryParam` are percent-decoded, and routes match before decoding. So a value can contain anything, including `/` (from
+// `..%2F..%2Fetc`) and a NUL (from `%00`). `fs` rejects a path with a NUL in it, but building a path from a value needs its own check for `/`.
+pub fn Request.param(self, name: string): string? { return sl_http_param(self.pattern, self.path, name) }
+pub fn Request.header(self, name: string): string? { return sl_http_header(self.headerBlock, name) } // the first match, ignoring case, or `None`
+pub fn Request.queryParam(self, name: string): string? { return sl_http_query_param(self.query, name) } // the first match, percent-decoded, empty for `?name`, or `None` if absent
+
+// Its body as text, with U+FFFD for what isn't valid UTF-8. Computed from `bytes` on each call, so a handler that doesn't call it pays nothing. Valid text shares
+// its bytes, and anything else is a copy.
+pub fn Request.body(self): string { return self.bytes.toTextLossy() }
+
+pub fn Request.headers(self): List<Header> { // in the order sent, each with a copy of its text
+  let out = MutList.empty()
+  var index = 0
+  while let name = sl_http_header_name(self.headerBlock, index) {
+    out.push(Header { name, value: sl_http_header_value(self.headerBlock, index) ?? "" })
+    index += 1
+  }
+  return out.freeze()
+}
+
+// The address of the client that sent this, as `203.0.113.7` or `2001:db8::1`, or `None` for a request with no connection, as from `handle`. Behind proxies,
+// that's the nearest proxy's. `proxies: 1` reads the last address in `X-Forwarded-For` instead, which is the one the nearest proxy saw, and `proxies: 2` the
+// one before it. Count only proxies that each add to that header. A client can send its own, but what it writes comes before what they add, so it's never
+// read unless `proxies` is too high. `None` if the header has fewer addresses than that.
+pub fn Request.clientAddress(self, proxies: int = 0): string? {
+  if proxies <= 0 {
+    let address = sl_http_client_address(self.path, self.headerBlock)
+    return if address.isEmpty() { None } else { Some(address) }
+  }
+  let sent = self.headers().filter(h => h.name.lower(ascii: true) == "x-forwarded-for").flatMap(h => h.value.split(",")).map(part => part.trim(ascii: true))
+  if sent.length < proxies { return None }
+  let address = sent[sent.length - proxies]
+  return if address.isEmpty() { None } else { Some(address) }
+}
+
+// `headers` is the header lines, ready to send, so the usual response builds nothing. It's a separate type so a string holding request text can't end up there
+// and bring its own line breaks: `.header` is the only way to add one, since no other package can make these.
+pub opaque type HeaderLines(string)
+// A body is text, and `bytes`, if set, is sent instead, for content that can't be text. One from `http.file`, or from `static` for a directory, sends a file
+// instead, read as it's sent, when what it would send otherwise is empty. So one made from it `with` a `body` or `bytes` that isn't empty sends that, and a 204
+// or a 304 sends nothing and doesn't touch the file. `sent` returns whichever it is.
+pub type Response = { status: Status, headers: HeaderLines, body: string, bytes: Bytes?, __file: string? = None }
+
+// A status a server sends, by its name in RFC 9110: `.NotFound` is 404. `fetch.Status` is the same type, which a response's `known()` returns.
+pub alias Status = httpstatus.Status
+
+// Exactly what goes out as the body. A file is read for this, and is empty if it can't be, or if it was a compressed copy that's gone since, whose
+// `Content-Encoding` the head still has: the server sends the plain file then, with a head made again for it.
+pub fn Response.sent(self): Bytes {
+  let body = self.bytes ?? Bytes(self.body)
+  if let file = self.__file, body.isEmpty() && self.status != .NoContent && self.status != .NotModified { return Bytes(sl_http_file_bytes(file)) }
+  return body
+}
+
+pub fn Response.header(self, name: string, value: string): Response { // a new response with the header added; panics on line breaks or `Content-Length`
+  if !sl_http_header_ok(name, value) { panic("a response header can't have line breaks or control characters in it, or be `Content-Length` or `Transfer-Encoding`") }
+  return self with { headers: HeaderLines("${self.headers.value}${name}: ${value}\r\n") }
+}
+
+// A new response with a trailer added: a header sent after the body, as gRPC sends its status. Over HTTP/1.1 the body then goes chunked, as one chunk. A `HEAD`, a 204,
+// a 304, an HTTP/1.0 client and a file sent over HTTP/1.1 get none. Panics as `header` does.
+pub fn Response.trailer(self, name: string, value: string): Response {
+  if !sl_http_header_ok(name, value) { panic("a trailer can't have line breaks or control characters in it, or be `Content-Length` or `Transfer-Encoding`") }
+  return self with { __file: Some(sl_http_trailed(self.__file ?? "", "${name}: ${value}\r\n")) }
+}
+
+// What a handler can return. A plain string is sent as text, and `Unhandled {}` as this app's own 404, however that's set to look. In a program that imports
+// `html`, an `Html` can be returned too, sent as `text/html; charset=utf-8`.
+pub type Unhandled = {}
+pub alias Reply = Response | string | Unhandled
+pub alias Handler = fn(Request): Reply // what a route runs; a plain string is sent as text
+
+// A method and a pattern with its handler. `:name` matches one path segment, and a trailing `*` matches the rest, as `req.param("*")`. With `takes`, it's only for
+// the requests it returns `true` for, and the rest go on to the routes after it, as `static` does with a path it has no file for.
+pub type Route = { method: string, pattern: string, handler: Handler, policy: Policy = Policy {}, takes: Option<fn(Request): bool> = None }
+
+pub type Limits = { // what a server enforces; sizes are in bytes
+  maxHead: int, // a request line and headers over this get a 431
+  maxBody: int, // a body over this gets a 413, and a chunked one as soon as a chunk's size says it will be
+  // For one whole request to arrive, and for a response being sent to make progress: a client seen to take none of it for this long is cut off, so a large
+  // file isn't cut off by its size. What a server can see of a client reading is its TCP window opening, which Linux holds back until half the client's receive
+  // buffer is free, so a client has to read that much in this time, which with a buffer of a few megabytes and 10 seconds is a few hundred KB a second. There's
+  // no limit on the whole of a response, as that would make the largest file a client can have depend on how fast it is. A client that keeps taking a little
+  // holds a connection, and `maxConnections` is what bounds how many can.
+  readTimeout: Duration,
+  idleTimeout: Duration, // for the next request on a kept-alive connection
+  maxConnections: int, // beyond this, connections get a 503, whichever worker they reach
+  drainTimeout: Duration, // once stopped, how long requests in progress get to finish before they're cancelled
+  stopDelay: Duration = Duration.seconds(0), // once the program is asked to stop, how long it still takes connections, with readiness failing, for a load balancer to notice
+  // What all of its request bodies can hold in memory at once, counted as they arrive, over every connection and worker. A request that would take it past this
+  // gets a 503 and the rest of its body isn't read, as with one over `maxBody`, unless it's the only one holding any, so one body of `maxBody` always gets through.
+  // A body read as it comes, as by `upload`, counts only what's waiting to be read, and over HTTP/1.1 one of 4 KiB or less isn't counted. `Server.bodiesHeld`
+  // returns what's held now.
+  maxBodiesHeld: int = 268435456,
+}
+
+// Which routes read a body over `maxBody` for themselves, as the server has to know before it reads a request's body. Only `upload` makes one.
+pub opaque type LargeRoutes(int)
+
+// Routes in the order added, and the limits; the first match wins.
+pub type App = {
+  routes: List<Route>,
+  limits: Limits,
+  render: fn(Status): Response, // how its own errors look
+  starting: Option<fn()>, // checks run as it starts
+  policy: Policy = Policy {}, // what `cors` and `crossOrigin` set, for the routes added next
+  large: LargeRoutes = LargeRoutes(0), // the routes that read a body over `maxBody` for themselves, which `upload` adds to
+}
+
+// Panics unless `pattern` starts with `/` and has a `*` only as its whole last segment, and if a route for the same method and the same paths was added first,
+// as that one would answer every request this one could.
+pub fn App.route(self, method: string, pattern: string, handler: Handler): App {
+  if !pattern.startsWith("/") { panic("a route's pattern has to start with `/`, but this is `${pattern}`") }
+  checkStar(pattern)
+  for route in self.routes {
+    // A route with `takes` passes some requests on, as `static` does for a path it has no file for, and a preflight answers only for `cors`. Two patterns take
+    // the same paths when each, read as a path, matches the other, as a `:name` matches a part written out and not the other way round, and both or neither
+    // end in `*`, which takes more than a `:name` that reads it as a part.
+    if route.method == method && route.takes is None && !route.policy.preflight && route.pattern.endsWith("*") == pattern.endsWith("*") && sl_http_match(route.pattern, pattern) && sl_http_match(pattern, route.pattern) {
+      panic("`${method} ${pattern}` takes the same paths as `${method} ${route.pattern}`, which was added first and answers them, so this one would never run")
+    }
+  }
+  let added = self with { routes: self.routes.add(Route { method, pattern, handler, policy: self.policy }) }
+  let cors = self.policy.cors else { return added }
+  return cors.placed(added, pattern)
+}
+
+fn checkStar(pattern: string) {
+  if let star = pattern.indexOf("*") {
+    if star != pattern.length - 1 || pattern.byteAt(star - 1) != 0x2F { panic("a `*` in a route's pattern has to be all of its last segment, as in `/assets/*`, but this is `${pattern}`") }
+  }
+}
+
+pub fn App.get(self, pattern: string, handler: Handler): App { return self.route("GET", pattern, handler) } // `route` for GET, which HEAD requests also match
+pub fn App.post(self, pattern: string, handler: Handler): App { return self.route("POST", pattern, handler) } // `route` for POST
+pub fn App.put(self, pattern: string, handler: Handler): App { return self.route("PUT", pattern, handler) } // `route` for PUT
+pub fn App.patch(self, pattern: string, handler: Handler): App { return self.route("PATCH", pattern, handler) } // `route` for PATCH
+pub fn App.delete(self, pattern: string, handler: Handler): App { return self.route("DELETE", pattern, handler) } // `route` for DELETE
+pub fn App.withLimits(self, limits: Limits): App { return self with { limits } } // a new app with those limits
+
+// What this app sends for statuses it produces itself: a 404, a 405, a 500 from a panic, and a request it rejects before a handler sees it, such as a 413 for a
+// body over `maxBody`, a 431 for a head over `maxHead` or a 408 for one that took longer than `readTimeout`. `http.problemFor` by default, the JSON that typed routes'
+// errors use. A rejection keeps its status whatever `render` returns, and only a 503 for a connection over `maxConnections` is always `problemFor`'s.
+pub fn App.errors(self, render: fn(Status): Response): App { return self with { render } }
+
+// Serves files by the path after `prefix`, so `/assets/app.js` is `public/app.js`, and `/assets/` is its `index.html`:
+// `.static("/", "dist", fallback: "index.html", except: ["/api"], immutable: ["/assets"])`. A path it has no file for goes on to the routes after it, and is
+// the app's 404 if none matches it. With `fallback`, it answers everything outside `except`, so it goes last. `from` is a directory, read on each
+// request, or files embedded in the program at compile time, as `let page = build.files("dist")`, sent from memory. Panics when the server starts if a
+// directory doesn't exist, so a program can first do other things that don't need it. Nothing with a part starting with `.` is served, nor anything a path leads
+// to outside the directory. A link inside it is followed only if its target is relative and stays inside. What's checked is the path: a hard link in the
+// directory to a file elsewhere can't be distinguished from that file, and is served.
+//
+// A browser may keep a file, but asks each time whether it changed, with the file's `ETag`, and gets a 304 with no body if it didn't. That's a hash computed at
+// compile time for embedded files, and the file's size and time for a directory, which also sends `Last-Modified`. Under `immutable` it keeps it
+// for a year without asking. With `app.js.br`, `app.js.zst` or `app.js.gz` beside `app.js`, a client that accepts Brotli, zstd or gzip gets the first it accepts.
+pub fn App.static(
+  self,
+  prefix: string,
+  from: string | build.Files,
+  // Where anything not found goes, which is how a single-page app gets its `index.html` for all of its own paths.
+  fallback: string? = None,
+  // Under these prefixes a request must be for a real file, so a wrong API URL gets a proper 404, not the page with a 200.
+  except: List<string> = [],
+  // Under these prefixes, as `/assets`, a file's name changes with what's in it, as a page's build names them, so it never changes and is kept a year.
+  immutable: List<string> = [],
+): App {
+  let served: Handler = request => {
+    let elsewhere = except.any(path => request.path == path || request.path.startsWith("${path}/"))
+    let lasting = immutable.any(path => request.path.startsWith(if path.endsWith("/") { path } else { "${path}/" }))
+    if let file = staticFile(request, from, lasting, if elsewhere { None } else { fallback }) { return file }
+    return Unhandled {}
+  }
+  let takes: fn(Request): bool = request => {
+    let elsewhere = except.any(path => request.path == path || request.path.startsWith("${path}/"))
+    return hasFile(from, staticName(request)) || (!elsewhere && fallback.isSome() && hasFile(from, fallback ?? ""))
+  }
+  let base = if prefix.endsWith("/") { prefix.slice(0, to: prefix.length - 1) } else { prefix }
+  let route = self.route("GET", "${base}/*", served).lastTaking(Some(takes))
+  return match from {
+    dir: string => {
+      let before = self.starting
+      let starting: fn() = () => {
+        if let first = before { first() }
+        if !fs.isDir(dir) { panic("`${dir}` isn't a directory, so it can't be served") }
+      }
+      route with { starting: Some(starting) }
+    }
+    _: build.Files => route
+  }
+}
+
+// The route just added, which is the last however `cors` placed it, only for the requests `takes` says yes to.
+fn App.lastTaking(self, takes: Option<fn(Request): bool>): App {
+  let last = self.routes.length - 1
+  return self with { routes: self.routes.take(last).add(self.routes[last] with { takes }) }
+}
+
+// The file a request under a static route is for: the path after its prefix, or the `index.html` of a directory.
+fn staticName(request: Request): string {
+  let rest = request.param("*") ?? ""
+  return if rest.isEmpty() || rest.endsWith("/") { "${rest}index.html" } else { rest }
+}
+
+// Whether there's a file by that name, without reading it. What `fileUnder` won't serve isn't there.
+fn hasFile(from: string | build.Files, name: string): bool {
+  return match from {
+    dir: string => tagUnder(dir, name).isSome()
+    files: build.Files => files.file(name).isSome()
+  }
+}
+
+fn staticFile(request: Request, from: string | build.Files, lasting: bool, fallback: string?): Response? {
+  let name = staticName(request)
+  if let file = fileFrom(request, from, name, lasting) { return Some(file) }
+  if let other = fallback { return fileFrom(request, from, other, lasting: false) }
+  return None
+}
+
+fn fileFrom(request: Request, from: string | build.Files, name: string, lasting: bool): Response? {
+  return match from {
+    dir: string => fileUnder(request, dir, name, lasting)
+    files: build.Files => fileTakenIn(request, files, name, lasting)
+  }
+}
+
+fn fileTakenIn(request: Request, files: build.Files, name: string, lasting: bool): Response? {
+  let plain = files.file(name) else { return None }
+  let (br, zst, gz) = (files.file("${name}.br"), files.file("${name}.zst"), files.file("${name}.gz"))
+  let (file, coding) = coded(request, plain, br, zst, gz)
+  return fileSent(request, contentType(name), file.tag, None, lasting, coding, br.isSome() || zst.isSome() || gz.isSome(), Some(file.bytes), None)
+}
+
+// A name comes from a request, can be anything, and has been percent-decoded, so `%2e%2e%2f` is `../` by now. Nothing with a part starting with `.` is served,
+// in the name or in where a link leads, which keeps `.env` and `.git` from being sent if they end up in there, and nothing a path leads to outside `dir`. C walks
+// the path itself, a part at a time, when the request is answered and again when the file is opened to be sent, so no change to the names in between can get
+// around that: see `static_open` in http.c. Its tag is its time and its size, so a request that has it already needs no read. Nor does one that wants it, which
+// is sent from the file as it goes.
+fn fileUnder(request: Request, dir: string, name: string, lasting: bool): Response? {
+  if dotted(name) { return None }
+  let tags = sl_http_static_tags(dir, name) else { return None }
+  let parts = tags.split("|")
+  let plain = parts[0]
+  let br = present(parts.get(1) ?? "")
+  let (zst, gz) = (present(parts.get(2) ?? ""), present(parts.get(3) ?? ""))
+  let ((chosen, tag), coding) = coded(request, (name, plain), br.map(t => ("${name}.br", t)), zst.map(t => ("${name}.zst", t)), gz.map(t => ("${name}.gz", t)))
+  let changed = sl_http_date((tag.split("-")[0].toInt() ?? 0) / 1000000000)
+  sl_http_sends_files()
+  // What `sl_http_respond_file` opens: `c` for a compressed copy and `s` for the plain file, the tag it had, then the directory, by its length, and the name under it.
+  return fileSent(request, contentType(name), "\"${tag}\"", Some(changed), lasting, coding, br.isSome() || zst.isSome() || gz.isSome(), None, Some("${if coding.isSome() { "c" } else { "s" }}${tag} ${dir.length}:${dir}${chosen}"))
+}
+
+fn tagUnder(dir: string, name: string): string? {
+  if dotted(name) { return None }
+  return sl_http_static_tag(dir, name)
+}
+
+// Whether a part of the name starts with `.`, which is never served.
+fn dotted(name: string): bool { return name.split("/").any(part => part.startsWith(".")) }
+
+// A compressed copy's tag from `sl_http_static_tags`, which is empty when there's no such copy.
+fn present(tag: string): string? { return if tag.isEmpty() { None } else { tag } }
+
+// Which of a file and its compressed copies to send: the Brotli one if the client takes it, then the zstd one, then the gzip one, with its `Content-Encoding`.
+fn coded<F>(request: Request, plain: F, br: F?, zst: F?, gz: F?): (F, string?) {
+  if br.isNone() && zst.isNone() && gz.isNone() { return (plain, None) }
+  let accepted = (request.header("Accept-Encoding") ?? "").split(",").map(codingWeight)
+  let takes = (name: string) => (weightOf(accepted, name) ?? weightOf(accepted, "*") ?? 0.0) > 0.0
+  if let file = br, takes("br") { return (file, Some("br")) }
+  if let file = zst, takes("zstd") { return (file, Some("zstd")) }
+  if let file = gz, takes("gzip") { return (file, Some("gzip")) }
+  return (plain, None)
+}
+
+// The file, from memory or from the path, or a 304 for a client that has it already, by its tag or, with no `If-None-Match`, by the time it changed.
+fn fileSent(request: Request, mime: string, tag: string, changed: string?, lasting: bool, coding: string?, varies: bool, bytes: Bytes?, file: string?): Response? {
+  let kept = "ETag: ${tag}\r\nCache-Control: ${if lasting { "public, max-age=31536000, immutable" } else { "no-cache" }}\r\n${if varies { "Vary: Accept-Encoding\r\n" } else { "" }}"
+  let has = if let wanted = request.header("If-None-Match") {
+    wanted.split(",").any(one => one.trim(ascii: true) == "*" || one.trim(ascii: true).replace("W/", "") == tag)
+  } else {
+    changed.isSome() && request.header("If-Modified-Since")?.trim(ascii: true) == changed
+  }
+  if has { return Some(Response { status: .NotModified, headers: HeaderLines(kept), body: "", bytes: None }) }
+  let more = "${if let at = changed { "Last-Modified: ${at}\r\n" } else { "" }}${if let c = coding { "Content-Encoding: ${c}\r\n" } else { "" }}"
+  return Some(Response { status: .Ok, headers: HeaderLines("Content-Type: ${mime}\r\nX-Content-Type-Options: nosniff\r\n${kept}${more}"), body: "", bytes, __file: file })
+}
+
+extern "http.h" {
+  fn sl_http_date(seconds: int): string
+}
+
+fn contentType(path: string): string {
+  let dot = path.lastIndexOf(".") else { return "application/octet-stream" }
+  return match path.slice(dot + 1).lower(ascii: true) {
+    "html" | "htm" => "text/html; charset=utf-8"
+    "css" => "text/css; charset=utf-8"
+    "js" | "mjs" => "text/javascript; charset=utf-8"
+    "json" | "map" => "application/json"
+    "txt" => "text/plain; charset=utf-8"
+    "xml" => "application/xml"
+    "svg" => "image/svg+xml"
+    "png" => "image/png"
+    "jpg" | "jpeg" => "image/jpeg"
+    "gif" => "image/gif"
+    "webp" => "image/webp"
+    "avif" => "image/avif"
+    "ico" => "image/x-icon"
+    "woff" => "font/woff"
+    "woff2" => "font/woff2"
+    "ttf" => "font/ttf"
+    "otf" => "font/otf"
+    "wasm" => "application/wasm"
+    "pdf" => "application/pdf"
+    "mp3" => "audio/mpeg"
+    "mp4" => "video/mp4"
+    "webm" => "video/webm"
+    _ => "application/octet-stream"
+  }
+}
+
+// A bound socket, separate from serving so a program can learn its port first, or stop it later.
+pub type Server = { id: int, port: int }
+pub fn Server.stop(self) { sl_http_stop(self.id) } // stops accepting at once; requests in progress get `drainTimeout` to finish
+pub fn Server.bodiesHeld(self): int { return sl_http_bodies_held(self.id) } // the bytes of request bodies it holds now, as `maxBodiesHeld` counts them
+
+pub fn app(): App { return App { routes: List.empty(), limits: defaultLimits(), render: ownProblem, starting: None } } // no routes, the default limits, and errors as `problemFor`
+
+pub fn defaultLimits(): Limits { // 10 seconds to read, a minute idle, 4096 connections, 1 MiB body, 256 MiB of bodies, 5 seconds to drain and no delay before stopping
+  return Limits {
+    maxHead: 16384,
+    maxBody: 1048576,
+    readTimeout: Duration.seconds(10),
+    idleTimeout: Duration.minutes(1),
+    maxConnections: 4096,
+    drainTimeout: Duration.seconds(5),
+  }
+}
+
+pub fn text(body: string): Response { // status 200, as `text/plain; charset=utf-8`
+  return Response { status: .Ok, headers: HeaderLines("Content-Type: text/plain; charset=utf-8\r\n"), body, bytes: None }
+}
+
+pub fn json<T: Marshal>(value: T): Response { return rawJson(jsonText.encode(value)) } // status 200, as `application/json`, and `value` as JSON
+
+pub fn rawJson(body: string): Response { // status 200, as `application/json`; `body` is sent as is, for JSON already built
+  return Response { status: .Ok, headers: HeaderLines("Content-Type: application/json\r\n"), body, bytes: None }
+}
+
+// Status 200, as `text/html; charset=utf-8`, with `body` sent as it is. Nothing in it is escaped, so text from outside goes in through `http.page` or `html.fragment`, which escape it.
+pub fn rawHtml(body: string): Response {
+  return Response { status: .Ok, headers: HeaderLines("Content-Type: text/html; charset=utf-8\r\n"), body, bytes: None }
+}
+
+pub fn status(status: Status, body: string): Response { // `body` with that status, as `text/plain; charset=utf-8`
+  return Response { status, headers: HeaderLines("Content-Type: text/plain; charset=utf-8\r\n"), body, bytes: None }
+}
+
+// Status 200 with the file at `path` as its body, read as it's sent, so it never has to fit in memory. Over plain HTTP on Linux its bytes go from the file to the
+// socket without passing through the program. Its length is the file's size when it's sent. If it's gone by then, the client gets a 404, as `problemFor`
+// shows one. With a `filename`, a browser saves it under that name instead of showing it. A response made from this one `with` a `body` or `bytes` sends
+// those instead of the file, if they aren't empty. Nothing here checks where `path` leads, so one built from a request needs checking first.
+pub fn file(path: string, contentType: string = "application/octet-stream", filename: string? = None): Response {
+  if contentType.contains("\r") || contentType.contains("\n") { panic("a content type can't have line breaks in it") }
+  let saved = if let name = filename { "Content-Disposition: ${attachment(name)}\r\n" } else { "" }
+  sl_http_sends_files()
+  return Response { status: .Ok, headers: HeaderLines("Content-Type: ${contentType}\r\n${saved}"), body: "", bytes: None, __file: Some("p${path}") }
+}
+
+// A string as a quoted, escaped JSON value, for building JSON by hand. Usually `json` is what's wanted.
+pub fn jsonString(text: string): string { return sl_http_json_string(text) }
+
+// How many cores this process may run on: the usual value for `workers`.
+pub fn cores(): int { return sl_http_cores() }
+
+// A certificate chain and its private key, as PEM files, read when the server binds, so mistakes in them show up there. They aren't read again, so a new certificate
+// needs a restart. TLS 1.2 and 1.3, with OpenSSL's choice of ciphers. Loading through this field keeps a program that never calls `tlsFiles` from linking OpenSSL.
+pub opaque type Tls = { load: fn(): Result<int, Error> }
+
+pub fn tlsFiles(cert: string, key: string): Tls { // reads nothing until the server binds; see `Tls`
+  return Tls {
+    load: () => {
+      let config = sl_http_tls_load(cert, key)
+      if config == 0 { return Err(Error(sl_http_tls_error())) }
+      return Ok(config)
+    },
+  }
+}
+
+// With more than one worker, `serve` starts that many threads, each taking its share of the connections to this port.
+pub fn bind(host: string, port: int, workers: int = 1, tls: Tls? = None): Result<Server, Error> {
+  if workers < 1 || workers > 1024 { return Err(Error("can't listen on ${host}:${port}: `workers` has to be from 1 to 1024, but this is ${workers}")) }
+  var config = 0
+  if let files = tls { config = try files.load() }
+  let id = sl_http_listen(host, port, workers)
+  if id < 0 { return Err(Error("can't listen on ${host}:${port}: ${sl_http_error(-id)}")) }
+  if config != 0 { sl_http_use_tls(id, config) }
+  return Ok(Server { id, port: sl_http_port(id) })
+}
+
+// Binds, then serves until stopped, as `serve` says. `Err` if it can't bind.
+pub fn App.listen(
+  self,
+  host: string,
+  port: int,
+  workers: int = 1,
+  tls: Tls? = None,
+  ready: Option<fn(Server)> = None, // runs once bound and before anything is served, for code that needs the address, as with port 0
+): Result<void, Error> {
+  if let check = self.starting { check() }
+  let server = try bind(host, port, workers: workers, tls: tls)
+  if let told = ready { told(server) }
+  self.serveBound(server)
+  return Ok()
+}
+
+// Serves until SIGTERM, SIGINT, `program.stop()` or `server.stop()`. Then requests in progress get to finish, and after `drainTimeout` the rest are cancelled.
+// A stop of the whole program comes after `stopDelay`, and a server's readiness reports `stopping` from the start. Connections with nothing to do are ended, event
+// streams end, and WebSockets are closed with 1001, for going away. A queue's worker handles the same stop itself. What has to go after them goes in a `defer`:
+//
+//   fn main(): Result<void> {
+//     let pool = Pool.new(() => Db.open("shop.db"), max: 8)
+//     defer pool.close() // last, once the server and the worker have stopped
+//     let limits = http.defaultLimits() with { stopDelay: Duration.seconds(5) }
+//     scope s {
+//       s.spawn(() => { let _ = queue.worker(() => Db.open("shop.db")).handle(SHIP, ship).run() })
+//       try http.app().withLimits(limits).get("/", _ => "hello").listen("0.0.0.0", 8080)
+//     }
+//     return Ok()
+//   }
+pub fn App.serve(self, server: Server) {
+  if let check = self.starting { check() }
+  self.serveBound(server)
+}
+
+// Binds, and serves in a task on `s` until the body of `s` is left, when it stops as `server.stop()` stops it. When the body comes to its end, requests in
+// progress get `drainTimeout` and `s` waits for them. When it's left early, by `try`, a panic or a cancel, they're cancelled, as any task of a scope left early
+// is. It returns once bound, with the `Server`, whose `port` is the one taken for port 0. SIGTERM, SIGINT and `program.stop()` stop it as they stop
+// `listen`, `stopDelay` and all, so a body that ends on `program.waitForStop()` leaves the stop to the server. `Err` if it can't bind.
+//
+//   scope s {
+//     let server = try http.app().get("/", _ => "hello").start(s, "127.0.0.1", 0)
+//     let answer = try fetch.client().get("http://127.0.0.1:${server.port}/")
+//   }
+pub fn App.start(self, s: Scope, host: string, port: int, workers: int = 1, tls: Tls? = None): Result<Server, Error> {
+  if let check = self.starting { check() }
+  let server = try bind(host, port, workers: workers, tls: tls)
+  // A stop of the whole program is already the server's to carry out, after `stopDelay`, and stopping it here would cut that short.
+  s.onEnd(() => if !program.stopping() { server.stop() })
+  s.spawn(() => self.serveBound(server))
+  return Ok(server)
+}
+
+fn App.serveBound(self, server: Server) {
+  if !sl_http_claim(server.id, self.limits.maxBodiesHeld) { panic("this server is already being served, or has been closed") }
+  defer sl_http_close_listener(server.id)
+  let delay = self.limits.stopDelay.__millisUp()
+  scope serving {
+    let waiting = catchPanic(() => {
+      serving.spawn(() => {
+        if program.waitForStop() { sl_http_stop_after(server.id, delay) }
+      })
+    })
+    if waiting.isErr() { sl_http_look_for_stop(server.id) }
+    if sl_http_has_workers(server.id) { self.acceptOnThreads(server.id, server.port) } else { self.accept(server) }
+    serving.cancel()
+  }
+}
+
+// One thread per worker, each with its own socket, so a connection stays where it started and needs no lock.
+fn App.acceptOnThreads(self, id: int, port: int) {
+  let drain = self.limits.drainTimeout.__millisUp()
+  scope serving {
+    for slot in 0..sl_http_workers(id) {
+      let _ = __parallelStart(serving, () => {
+        sl_http_adopt(id, slot)
+        defer sl_http_close_listener(id)
+        self.accept(Server { id, port })
+      }, slot)
+    }
+    // Otherwise a handler stuck in something that can't be cancelled would keep the server from ever stopping.
+    serving.spawn(() => {
+      while !sl_http_is_stopping(id) { sleep(Duration.millis(100)) }
+      let given = __clockNanos() / 1000000 + drain + 1000
+      while sl_http_running(id) > 0 {
+        if __clockNanos() / 1000000 > given { sl_http_give_up() }
+        sleep(Duration.millis(10))
+      }
+    })
+  }
+}
+
+fn App.accept(self, server: Server) {
+  scope connections {
+    while true {
+      let fd = sl_http_accept(server.id, self.limits.maxConnections)
+      if fd < 0 {
+        sl_http_drain(server.id, self.limits.drainTimeout.__millisUp())
+        return
+      }
+      // A panic ending the connection shouldn't reach this scope, which would stop the server. Nor should running out of stacks.
+      let started = catchPanic(() => {
+        connections.spawn(() => {
+          let _ = catchPanic(() => serveConnection(self, server.id, fd))
+        })
+      })
+      if started.isErr() { sl_http_reject(server.id, fd) }
+    }
+  }
+}
+
+fn serveConnection(app: App, id: int, fd: int) {
+  let limits = app.limits
+  let conn = sl_http_open(id, fd, limits.maxHead, limits.maxBody, limits.readTimeout.__millisUp(), limits.idleTimeout.__millisUp()) else { return }
+  defer sl_http_close(conn)
+  while true {
+    let next = sl_http_next(conn, app.large.value)
+    if next == 0 { return }
+    // Refused before a handler could see it. The status is the server's, whatever the app's own error says.
+    if next != 1 {
+      let _ = respond(conn, next, ownError(app, refusal(next)))
+      return
+    }
+    let sent = Bytes(sl_http_body(conn))
+    let gone = Cancel.new()
+    gone.__watch(fd)
+    let request = Request {
+      method: sl_http_method(conn),
+      path: sl_http_path(conn),
+      query: sl_http_query(conn),
+      headerBlock: sl_http_head(conn),
+      bytes: sent,
+      pattern: "",
+      gone,
+    }
+    let response = match catchPanic(() => answered(app, request)) {
+      Ok(response) => response
+      Err(_) => ownError(app, .InternalServerError)
+    }
+    // Writing the response belongs to the server, and this doesn't stop it.
+    gone.__unwatch(fd)
+    if !respond(conn, response.status.code, response) { return }
+  }
+}
+
+// Sends a response with that status, and says whether the connection carries on.
+fn respond(conn: HttpConn, status: int, response: Response): bool {
+  let body = __unchecked(response.bytes ?? Bytes(response.body))
+  if let file = response.__file { return sl_http_respond_file(conn, status, response.headers.value, body, file) }
+  return sl_http_respond(conn, status, response.headers.value, body)
+}
+
+extern "http.h" {
+  fn sl_http_h2_allow(conn: HttpConn)
+  fn sl_http_h2_preface(conn: HttpConn): bool
+  fn sl_http_h2_offer(id: int)
+  fn sl_http_h2_start(maxStreams: int, maxBuffered: int): int
+  fn sl_http_h2_next(conn: int): int
+  fn sl_http_h2_refused(stream: int)
+  fn sl_http_h2_done(stream: int)
+  fn sl_http_h2_end(conn: int)
+  fn sl_http_h2_body(stream: int, large: int): int
+  fn sl_http_h2_method(stream: int): string
+  fn sl_http_h2_path(stream: int): string
+  fn sl_http_h2_query(stream: int): string
+  fn sl_http_h2_head(stream: int): string
+  fn sl_http_h2_bytes(stream: int): string
+  fn sl_http_h2_watch(stream: int, gone: int)
+  fn sl_http_h2_respond(stream: int, status: int, headers: string, body: string, file: string)
+}
+
+// An app that speaks HTTP/2 beside HTTP/1.1, on the same port and routes: `http.app().get("/", _ => "hi").http2().listen("0.0.0.0", 8443, tls: files)`. Over TLS each
+// client picks one by ALPN. Without TLS, a client that opens with HTTP/2's preface speaks it, as `curl --http2-prior-knowledge` does; there's no `Upgrade: h2c`.
+// Each stream is answered by a task of its own, as a request on a connection of its own is, under the same limits, and `req.gone` is cancelled when the client
+// resets its stream. A response can end with trailers, as `Response.trailer` adds them. WebSockets stay on HTTP/1.1, and nothing is pushed. A server that never
+// calls `http2` includes none of its code.
+pub opaque type Http2 = { app: App, maxStreams: int, maxBuffered: int }
+
+// `maxStreams` is how many streams a connection can have open at once; more are refused, and a client tries them again. `maxBuffered` is how much of their bodies
+// all of one connection's streams can hold together, each read whole for its handler and held until it returns. A request whose body would take that past it is
+// answered with a 503 and its stream reset, unless it's the only one holding any, so one body of `maxBody` always fits. What waits for a handler that reads its
+// body as it comes is held back by the stream's window instead, 256 KiB at most.
+pub fn App.http2(self, maxStreams: int = 100, maxBuffered: int = 16777216): Http2 {
+  if maxStreams < 1 { panic("`maxStreams` has to be at least 1, but this is ${maxStreams}") }
+  if maxBuffered < 0 { panic("`maxBuffered` can't be negative, but this is ${maxBuffered}") }
+  return Http2 { app: self, maxStreams, maxBuffered }
+}
+
+pub fn Http2.listen(self, host: string, port: int, workers: int = 1, tls: Tls? = None, ready: Option<fn(Server)> = None): Result<void, Error> { // `App.listen`
+  if let check = self.app.starting { check() }
+  let server = try bind(host, port, workers: workers, tls: tls)
+  if let told = ready { told(server) }
+  self.serveBound(server)
+  return Ok()
+}
+
+pub fn Http2.serve(self, server: Server) { // `App.serve`
+  if let check = self.app.starting { check() }
+  self.serveBound(server)
+}
+
+pub fn Http2.start(self, s: Scope, host: string, port: int, workers: int = 1, tls: Tls? = None): Result<Server, Error> { // `App.start`
+  if let check = self.app.starting { check() }
+  let server = try bind(host, port, workers: workers, tls: tls)
+  s.onEnd(() => if !program.stopping() { server.stop() })
+  s.spawn(() => self.serveBound(server))
+  return Ok(server)
+}
+
+// `App.serveBound` and what it calls, with HTTP/2 allowed on each connection. They're copies, so that a server without HTTP/2 doesn't carry a branch to it.
+fn Http2.serveBound(self, server: Server) {
+  sl_http_h2_offer(server.id)
+  if !sl_http_claim(server.id, self.app.limits.maxBodiesHeld) { panic("this server is already being served, or has been closed") }
+  defer sl_http_close_listener(server.id)
+  let delay = self.app.limits.stopDelay.__millisUp()
+  scope serving {
+    let waiting = catchPanic(() => {
+      serving.spawn(() => {
+        if program.waitForStop() { sl_http_stop_after(server.id, delay) }
+      })
+    })
+    if waiting.isErr() { sl_http_look_for_stop(server.id) }
+    if sl_http_has_workers(server.id) { self.acceptOnThreads(server.id, server.port) } else { self.accept(server) }
+    serving.cancel()
+  }
+}
+
+fn Http2.acceptOnThreads(self, id: int, port: int) {
+  let drain = self.app.limits.drainTimeout.__millisUp()
+  scope serving {
+    for slot in 0..sl_http_workers(id) {
+      let _ = __parallelStart(serving, () => {
+        sl_http_adopt(id, slot)
+        defer sl_http_close_listener(id)
+        self.accept(Server { id, port })
+      }, slot)
+    }
+    serving.spawn(() => {
+      while !sl_http_is_stopping(id) { sleep(Duration.millis(100)) }
+      let given = __clockNanos() / 1000000 + drain + 1000
+      while sl_http_running(id) > 0 {
+        if __clockNanos() / 1000000 > given { sl_http_give_up() }
+        sleep(Duration.millis(10))
+      }
+    })
+  }
+}
+
+fn Http2.accept(self, server: Server) {
+  scope connections {
+    while true {
+      let fd = sl_http_accept(server.id, self.app.limits.maxConnections)
+      if fd < 0 {
+        sl_http_drain(server.id, self.app.limits.drainTimeout.__millisUp())
+        return
+      }
+      let started = catchPanic(() => {
+        connections.spawn(() => {
+          let _ = catchPanic(() => serveConnectionH2(self, server.id, fd))
+        })
+      })
+      if started.isErr() { sl_http_reject(server.id, fd) }
+    }
+  }
+}
+
+fn serveConnectionH2(h2: Http2, id: int, fd: int) {
+  let app = h2.app
+  let limits = app.limits
+  let conn = sl_http_open(id, fd, limits.maxHead, limits.maxBody, limits.readTimeout.__millisUp(), limits.idleTimeout.__millisUp()) else { return }
+  defer sl_http_close(conn)
+  sl_http_h2_allow(conn)
+  while true {
+    let next = sl_http_next(conn, app.large.value)
+    if next == 0 { return }
+    if next != 1 {
+      if sl_http_h2_preface(conn) { return serveStreams(app, h2.maxStreams, h2.maxBuffered) }
+      let _ = respond(conn, next, ownError(app, refusal(next)))
+      return
+    }
+    let sent = Bytes(sl_http_body(conn))
+    let gone = Cancel.new()
+    gone.__watch(fd)
+    let request = Request {
+      method: sl_http_method(conn),
+      path: sl_http_path(conn),
+      query: sl_http_query(conn),
+      headerBlock: sl_http_head(conn),
+      bytes: sent,
+      pattern: "",
+      gone,
+    }
+    let response = match catchPanic(() => answered(app, request)) {
+      Ok(response) => response
+      Err(_) => ownError(app, .InternalServerError)
+    }
+    gone.__unwatch(fd)
+    if !respond(conn, response.status.code, response) { return }
+  }
+}
+
+// The connection this task was answering, once it's said it's HTTP/2: its own task reads the frames, and each stream gets a task of its own.
+fn serveStreams(app: App, maxStreams: int, maxBuffered: int) {
+  let h2 = sl_http_h2_start(maxStreams, maxBuffered)
+  if h2 == 0 { return }
+  defer sl_http_h2_end(h2)
+  scope streams {
+    while true {
+      let stream = sl_http_h2_next(h2)
+      if stream == 0 { break }
+      let started = catchPanic(() => {
+        streams.spawn(() => {
+          defer sl_http_h2_done(stream)
+          let _ = catchPanic(() => serveStream(app, stream))
+        })
+      })
+      if started.isErr() { sl_http_h2_refused(stream) }
+    }
+  }
+}
+
+fn serveStream(app: App, stream: int) {
+  let got = sl_http_h2_body(stream, app.large.value)
+  if got == 0 { return }
+  if got != 1 {
+    respondH2(stream, got, ownError(app, refusal(got)))
+    return
+  }
+  let sent = Bytes(sl_http_h2_bytes(stream))
+  let gone = Cancel.new()
+  sl_http_h2_watch(stream, gone.__held())
+  let request = Request {
+    method: sl_http_h2_method(stream),
+    path: sl_http_h2_path(stream),
+    query: sl_http_h2_query(stream),
+    headerBlock: sl_http_h2_head(stream),
+    bytes: sent,
+    pattern: "",
+    gone,
+  }
+  let response = match catchPanic(() => answered(app, request)) {
+    Ok(response) => response
+    Err(_) => ownError(app, .InternalServerError)
+  }
+  respondH2(stream, response.status.code, response)
+}
+
+fn respondH2(stream: int, status: int, response: Response) {
+  sl_http_h2_respond(stream, status, response.headers.value, __unchecked(response.bytes ?? Bytes(response.body)), response.__file ?? "")
+}
+
+// What `sl_http_next` refuses with, by its number. Not `Status.fromCode`, which every server would then carry for this.
+fn refusal(code: int): Status {
+  return match code {
+    408 => .RequestTimeout
+    413 => .ContentTooLarge
+    417 => .ExpectationFailed
+    431 => .RequestHeaderFieldsTooLarge
+    501 => .NotImplemented
+    503 => .ServiceUnavailable
+    505 => .HttpVersionNotSupported
+    _ => .BadRequest
+  }
+}
+
+// How the app shows a status it gives by itself, or `problemFor` if showing it panics.
+fn ownError(app: App, status: Status): Response {
+  return match catchPanic(() => app.render(status)) {
+    Ok(response) => response
+    Err(_) => ownProblem(status)
+  }
+}
+
+// `problemFor`, for the statuses the server gives by itself, which C has the words for, so a server carries no other status's words unless it asks.
+fn ownProblem(status: Status): Response {
+  return Response { status, headers: HeaderLines("Content-Type: application/problem+json\r\n"), body: sl_http_own_problem(status.code), bytes: None }
+}
+
+// A status below 200 would be read as more to come, and only a WebSocket's upgrade sends one, so a handler that gives one is answered as one that panicked.
+fn answered(app: App, request: Request): Response {
+  let response = app.answer(request)
+  if response.status == .SwitchingProtocols { panic("a response can't be `SwitchingProtocols`, which only a WebSocket route's upgrade sends") }
+  return response
+}
+
+fn App.answer(self, request: Request): Response {
+  var allowed = ""
+  for route in self.routes {
+    if sl_http_match(route.pattern, request.path) {
+      if route.method == request.method || (route.method == "GET" && request.method == "HEAD") {
+        if let takes = route.takes, !takes(request with { pattern: route.pattern }) { continue }
+        return self.answerRoute(route, request)
+      }
+      allowed = sl_http_allowing(allowed, route.method)
+    }
+  }
+  let answer = self.answerUnmatched(request, if allowed.isEmpty() { .NotFound } else { .MethodNotAllowed })
+  return if allowed.isEmpty() { answer } else { answer.header("Allow", allowed) }
+}
+
+// Separate from finding the route, so a `with` can replace it once the route is known.
+fn App.answerRoute(self, route: Route, request: Request): Response {
+  if !route.policy.anySite {
+    let found = sl_http_cross_site(request.method, request.headerBlock)
+    if found != 0 && !route.policy.trusts(request) { return self.crossSite(found) }
+  }
+  let response = self.replied(route.handler(request with { pattern: route.pattern }))
+  let cors = route.policy.cors else { return response }
+  return cors.decorate(request, response)
+}
+
+// A handler's reply as what's sent, which a program that imports `html` replaces to send an `Html` too.
+fn App.replied(self, reply: Reply): Response {
+  return match reply {
+    r: Response => r
+    plain: string => text(plain)
+    _: Unhandled => self.render(.NotFound)
+  }
+}
+
+fn App.answerUnmatched(self, request: Request, status: Status): Response { return self.render(status) }
+
+// Typed routes:
+//
+//   type NewUser = { name: string }
+//   type UserPath = { id: UserId }
+//
+//   http.api()
+//     .guard(auth)
+//     .get<Path = UserPath>("/users/:id", req => { ... return Ok(user) })
+//     .post<Body = NewUser>("/users", req => { ... return Ok(http.created(user)) })
+//     .listen("127.0.0.1", 8080)
+//
+// In this order: guards, then decoding, then the handler. Guards go first because a problem can reveal what a caller may not be allowed to know, such as whether a
+// site exists.
+
+// An error a client gets to see. A type conforms only if it declares it, as `type NotFound: http.HttpError = { what: string }`. Having a `status`
+// and a `code`, or being `Marshal`, isn't enough: what reaches a client from a failure is declared, not inferred. Its fields go in the response beside these, encoded
+// as JSON like any other type. Any other error is a 500 with no detail, and standard error gets its name, or its own
+// `toString` or `Error` message if it has one, but never its fields. A `headers` method, which an error can leave out, adds headers to its response:
+//
+//   type BadToken: http.HttpError = {}
+//   fn BadToken.status(self): http.Status { return .Unauthorized }
+//   fn BadToken.code(self) { return "invalid_token" }
+//   fn BadToken.headers(self): List<(string, string)> { return [("WWW-Authenticate", `Bearer error="invalid_token"`)] }
+pub interface HttpError {
+  fn status(self): Status // the response's status
+  fn code(self): string // what a client can act on; it stays the same when the wording changes
+  fn __marshal(self): __Wire
+  fn __writeJsonSpelled(self, out: __JsonOut)
+  fn __headers(self): List<(string, string)> // its `headers`, or none: the compiler writes it for each type that says it's one
+}
+
+// An error's fields as a format spells them. They go beside a problem's own fields, so they're written and read back, a cost only errors pay.
+fn spelledFields(known: HttpError, format: jsonText.Format): __Wire {
+  let out = format.__out()
+  known.__writeJsonSpelled(out)
+  return jsonText.__read(__jsonTake(out)) ?? __Wire.Null
+}
+
+// What a route's handler is passed.
+pub type Req<Ctx, Body, Path, Query> = {
+  request: Request, // the raw request, including its headers
+  ctx: Ctx, // what the last guard returned
+  body: Body,
+  path: Path,
+  query: Query,
+}
+
+// Routes that declare what they accept and return. `.app` is the underlying `App`, for routes that need the raw request.
+pub opaque type Api<Ctx> = { pub app: App, enter: fn(Request): Result<Ctx, Response>, versioning: Versioning?, pathForm: PathForm, format: jsonText.Format? }
+
+// No routes and no guards, with the default limits. `pathForm` is how a body's `problems` say where something is: `stay.from`, or `/stay/from` with `.Pointer`.
+// A problem in a path or query names it in `fields` as it was sent, `id`, and each problem decoding finds says where, as `"in": "path"`, `"query"` or `"body"`.
+// `format` is how JSON is spelled, as `json.format(casing: .SnakeCase)` for `created_at`. It covers bodies, responses, query names, problems and their locations,
+// events, socket messages and the document.
+pub fn api(pathForm: PathForm = PathForm.Accessor, format: jsonText.Format? = None): Api<void> { return Api { app: app(), enter: _ => Ok(), versioning: None, pathForm, format } }
+
+// How this server writes JSON: how problems give their location, and the format.
+type Style = { pathForm: PathForm, format: jsonText.Format? }
+fn Api.style(self): Style { return Style { pathForm: self.pathForm, format: self.format } }
+
+fn Style.encode<T: Marshal>(self, value: T): string { return if let f = self.format { f.encode(value) } else { jsonText.encode(value) } }
+
+// A guard for the routes added after this one: they only run if it returns `Ok`, and get its value as `req.ctx`. Earlier routes are unchanged.
+pub fn Api.guard<S, E>(self, guard: fn(Request): Result<S, E>): Api<S> {
+  let enter = self.enter
+  let style = self.style()
+  // Only `enter` holds `Ctx`, so replacing it is what makes this an `Api<S>`. That the
+  // closure's `Ok` is an `S` follows from the return type, through what `with` is told it's making.
+  return self with {
+    enter: request => {
+      if let Err(refused) = enter(request) { return Err(refused) }
+      return match guard(request) {
+        Ok(value) => Ok(value)
+        Err(why) => Err(errorResponse(why, style))
+      }
+    },
+  }
+}
+
+// What `get` and the rest call. Any type argument left out is `void`, and a `void` body isn't read. Panics if `Path` needs a parameter `pattern` doesn't have.
+pub fn Api.route<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, method: string, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Api<Ctx> {
+  let params = checkPath<Path>(pattern)
+  checkQuery<Query>(pattern)
+  let enter = self.enter
+  let style = self.style()
+  return self.placed(method, pattern, request => answerTyped(request, params, enter, handler, style))
+}
+
+// Only `versions` sets `place`, so a server without versions carries none of what follows from it.
+fn Api.placed(self, method: string, pattern: string, handler: Handler): Api<Ctx> {
+  let v = self.versioning else { return self with { app: self.app.route(method, pattern, handler) } }
+  let (versioning, app) = v.place(v, self.app, VersionedRoute { method, pattern, since: 0, routeDefault: None, groupDefault: v.groupDefault, handler })
+  return self with { app, versioning: Some(versioning) }
+}
+
+pub fn Api.get<Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>): Result<R, E>): Api<Ctx> { return self.route<void, Path, Query>("GET", pattern, handler) } // `route` for GET, which HEAD requests also match
+pub fn Api.delete<Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>): Result<R, E>): Api<Ctx> { return self.route<void, Path, Query>("DELETE", pattern, handler) } // `route` for DELETE
+pub fn Api.post<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Api<Ctx> { return self.route<Body, Path, Query>("POST", pattern, handler) } // `route` for POST
+pub fn Api.put<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Api<Ctx> { return self.route<Body, Path, Query>("PUT", pattern, handler) } // `route` for PUT
+pub fn Api.patch<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Api<Ctx> { return self.route<Body, Path, Query>("PATCH", pattern, handler) } // `route` for PATCH
+
+pub fn Api.withLimits(self, limits: Limits): Api<Ctx> { return self with { app: self.app.withLimits(limits) } } // a new one with those limits
+pub fn Api.errors(self, render: fn(Status): Response): Api<Ctx> { return self with { app: self.app.errors(render) } } // `App.errors`
+
+// `App.static`, behind the guards so far, like any other route here.
+pub fn Api.static(self, prefix: string, from: string | build.Files, fallback: string? = None, except: List<string> = [], immutable: List<string> = []): Api<Ctx> {
+  let files = self.app.static(prefix, from, fallback: fallback, except: except, immutable: immutable)
+  let served = files.routes[files.routes.length - 1]
+  let guarded = self.plain(served.method, served.pattern, served.handler)
+  return guarded with { app: guarded.app.lastTaking(served.takes) with { starting: files.starting } }
+}
+pub fn Api.listen(self, host: string, port: int, workers: int = 1, tls: Tls? = None, ready: Option<fn(Server)> = None): Result<void, Error> { // `App.listen`
+  if let v = self.versioning { v.settle(v) }
+  return self.app.listen(host, port, workers: workers, tls: tls, ready: ready)
+}
+
+// A value sent with a status other than 200. It's encoded as the value alone. It's a type of its own so the status is known without a value to look at.
+pub type Created<T>: Marshal<T>, Answer = { location: string?, value: T }
+fn Created.marshal(self): T { return self.value }
+fn Created.unmarshal(raw) { return Ok(Created { location: None, value: raw }) }
+fn Created.status(self): Status { return .Created }
+fn Created.headers(self): string { return locationLine(self.location) }
+pub fn Created.at(self, location: string): Created<T> { return self with { location: Some(location) } } // a copy with a `Location` header saying where it is
+pub type Accepted<T>: Marshal<T>, Answer = { location: string?, value: T } // `Created`, with status 202: work that's been taken on and isn't done yet
+fn Accepted.marshal(self): T { return self.value }
+fn Accepted.unmarshal(raw) { return Ok(Accepted { location: None, value: raw }) }
+fn Accepted.status(self): Status { return .Accepted }
+fn Accepted.headers(self): string { return locationLine(self.location) }
+pub fn Accepted.at(self, location: string): Accepted<T> { return self with { location: Some(location) } } // a copy with a `Location` header saying where to check on it
+pub fn created<T>(value: T): Created<T> { return Created { location: None, value } } // status 201, for `Ok(http.created(user))`
+pub fn accepted<T>(value: T): Accepted<T> { return Accepted { location: None, value } } // status 202, for work taken on that can be checked on later
+
+interface Answer {
+  fn status(self): Status
+  fn headers(self): string
+  fn __marshal(self): __Wire
+}
+
+fn answerTyped<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(request: Request, params: List<string>, enter: fn(Request): Result<Ctx, Response>, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>, style: Style): Response {
+  let ctx = match enter(request) {
+    Ok(ctx) => ctx
+    Err(refused) => { return refused }
+  }
+  let problems = MutList.empty<Placed>()
+  let path = decodeParams<Path>(pathWire(request, params), problems, None, "path")
+  let query = decodeParams<Query>(queryWire<Query>(request.query), problems, style.format, "query")
+  let body = decodeBody<Body>(request, problems, style)
+  if !problems.isEmpty() { return problemsResponse(problems.freeze()) }
+  // No problems were reported, so all three are there.
+  let givenPath = path else { return problemsResponse([]) }
+  let givenQuery = query else { return problemsResponse([]) }
+  let givenBody = body else { return problemsResponse([]) }
+  return match handler(Req { request, ctx, body: givenBody, path: givenPath, query: givenQuery }) {
+    Ok(value) => success(value, style)
+    Err(why) => errorResponse(why, style)
+  }
+}
+
+fn success<R: Marshal>(value: R, style: Style): Response {
+  if __isVoid<R>() { return Response { status: .NoContent, headers: HeaderLines(""), body: "", bytes: None } }
+  return match value {
+    sent: Answer => Response { status: sent.status(), headers: HeaderLines("Content-Type: application/json\r\n${sent.headers()}"), body: if let f = style.format { f.encode(value) } else { jsonText.__encode(sent.__marshal()) }, bytes: None }
+    _ => rawJson(style.encode(value))
+  }
+}
+
+// What a handler found by looking something up, as `format.FoundIn`, written out the way this server's other problems are.
+interface SaysWhere for FoundIn, ProblemIn { fn __rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems }
+
+fn errorResponse<E>(why: E, style: Style): Response {
+  return match why {
+    found: SaysWhere => problemsResponse(found.__rendered(style.pathForm, style.format?.casing ?? Casing.AsWritten, style.format?.unionTag ?? "type").problems.map(p => Placed { problem: p, place: None }))
+    known: HttpError => {
+      var sent = problem(known.status(), known.code(), if let f = style.format { spelledFields(known, f) } else { known.__marshal() })
+      for (name, value) in known.__headers() { sent = sent.header(name, value) }
+      sent
+    }
+    _ => {
+      stderr.print("a request failed, and it got a 500 because this isn't an `HttpError`: ${whatFailed(why)}")
+      problem(.InternalServerError, "internal", __Wire.Null)
+    }
+  }
+}
+
+// An error can hold anything, so only its name is reported, unless its author chose what it says. An `E` that's a union says what the
+// member that's there says.
+fn whatFailed<E>(why: E): string {
+  return match why {
+    plain: Error => plain.message()
+    _ => ownText(why)
+  }
+}
+
+// Its own `toString`, or what the member of a union that's there says, or its name. A template, so apart from `whatFailed`, which asks
+// what a value is.
+fn ownText<E>(why: E): string {
+  return match type E {
+    has toString => why.toString()
+    union => {
+      var said = __typeName(why)
+      inline for v in variantsOf<E>() {
+        if let held = v.of(why) { said = memberText(held, said) }
+      }
+      said
+    }
+    _ => __typeName(why)
+  }
+}
+
+// A member's own `toString`, or what it says if it's a union itself, or else `name`, which is the member's for a union of types and the
+// union's for one of its variants.
+fn memberText<M>(held: M, name: string): string {
+  return match type M {
+    has toString => held.toString()
+    union => ownText(held)
+    _ => name
+  }
+}
+
+// The same shape as any other problem, with a `code` that's the status in words: `not_found`. It's what a server sends for its own errors unless `App.errors`
+// sets something else.
+pub fn problemFor(status: Status): Response { return problemSaying(status, None) }
+
+// `problemFor`, with RFC 9457's `detail` if there's something to add. C writes it, so a server that reports no other problem doesn't carry JSON's writer.
+fn problemSaying(status: Status, detail: string?): Response {
+  return Response { status, headers: HeaderLines("Content-Type: application/problem+json\r\n"), body: sl_http_problem(status.code, status.title, detail ?? ""), bytes: None }
+}
+
+// A problem with a request, with where it was found: `path`, `query` or `body`. One a handler found by looking has no place, as its `Root` can be any of them.
+type Placed = { problem: Problem, place: string? }
+
+fn problemsResponse(problems: List<Placed>): Response {
+  let each = problems.map(p => {
+    let __Wire.Fields(fields) = __marshal(p.problem) else { return __Wire.Null }
+    return if let place = p.place { __Wire.Fields(fields.put("in", __Wire.Text(place))) } else { __Wire.Fields(fields) }
+  })
+  return problem(.BadRequest, "invalid_request", __object([("problems", __Wire.Items(each))]))
+}
+
+fn inBody(problems: List<Problem>): List<Placed> { return problems.map(p => Placed { problem: p, place: Some("body") }) }
+
+// RFC 9457. The type is `about:blank` because the status says what happened and `code` says the rest. The error's fields go beside those and can't replace them.
+fn problem(status: Status, code: string, extra: __Wire): Response {
+  let fields = MutMap.empty<string, __Wire>()
+  fields.put("type", __Wire.Text("about:blank"))
+  fields.put("title", __Wire.Text(status.title))
+  fields.put("status", __Wire.Number("${status.code}"))
+  fields.put("code", __Wire.Text(code))
+  match extra {
+    __Wire.Fields(more) => {
+      for (name, value) in more.entries() {
+        if !fields.has(name) { fields.put(name, value) }
+      }
+    }
+    _ => {}
+  }
+  return Response { status, headers: HeaderLines("Content-Type: application/problem+json\r\n"), body: jsonText.__encode(__Wire.Fields(fields.freeze())), bytes: None }
+}
+
+// A path or query has no document to point into, so a problem's `fields` are the names as they were sent, as `id`, whatever the server's `pathForm`.
+// `place` is `path` or `query`.
+fn decodeParams<T: Marshal>(wire: __Wire, problems: MutList<Placed>, format: jsonText.Format?, place: string): T? {
+  let d = if format == None { __decodingText() } else { jsonText.__decodingFor(format, pointers: true, fromText: true) }
+  let value = __unmarshal<T>(wire, d)
+  for p in d.problems { problems.push(Placed { problem: Problem { fields: p.fields.map(f => f.slice(1)), code: p.code, message: p.message }, place: Some(place) }) }
+  return value
+}
+
+// A form's parts, which are a body, so their problems point into it as a JSON body's do.
+fn decodeForm<T: Marshal>(wire: __Wire, problems: MutList<Placed>, style: Style): T? {
+  let d = jsonText.__decodingFor(style.format, pointers: style.pathForm is .Pointer, fromText: true)
+  let value = __unmarshal<T>(wire, d)
+  for p in d.problems { problems.push(Placed { problem: Problem { fields: p.fields, code: p.code, message: p.message }, place: Some("body") }) }
+  return value
+}
+
+fn decodeBody<B: Marshal>(request: Request, problems: MutList<Placed>, style: Style): B? {
+  if __isVoid<B>() || request.bytes.length == 0 {
+    let d = jsonText.__decodingFor(style.format, pointers: style.pathForm is .Pointer)
+    let value = __unmarshal<B>(__Wire.Absent, d)
+    for p in d.problems { problems.push(Placed { problem: Problem { fields: p.fields, code: p.code, message: p.message }, place: Some("body") }) }
+    return value
+  }
+  let text = request.bytes.toText() else {
+    problems.push(Placed { problem: Problem { fields: [], code: "invalid_json", message: "the body isn't valid UTF-8" }, place: Some("body") })
+    return None
+  }
+  let read = if let f = style.format { f.decode<B>(text, pathForm: style.pathForm) } else { jsonText.decode<B>(text, pathForm: style.pathForm) }
+  return match read {
+    Ok(value) => Some(value)
+    Err(found) => {
+      for p in inBody(found.problems) { problems.push(p) }
+      None
+    }
+  }
+}
+
+// `params` are the names in the route's pattern, worked out once when it was added.
+fn pathWire(request: Request, params: List<string>): __Wire {
+  let fields = MutMap.empty<string, __Wire>()
+  for name in params {
+    if let value = request.param(name) { fields.put(name, __Wire.Text(value)) }
+  }
+  return __Wire.Fields(fields.freeze())
+}
+
+fn pathNames(pattern: string): List<string> {
+  return pattern.split("/").filter(part => part.startsWith(":")).map(part => part.slice(1))
+}
+
+// A name is looked for as it was sent, and its value is that of the first pair whose name decodes to it, as `queryParam` gives. So the first value wins,
+// and a percent-encoded name counts only where the same name is there as it is too. It's one pass, as a query can have thousands of pairs, and none for a
+// route with no `Query`.
+fn queryWire<Query>(query: string): __Wire {
+  let fields = MutMap.empty<string, __Wire>()
+  if __isVoid<Query>() { return __Wire.Fields(fields.freeze()) }
+  let first = MutMap.empty<string, string>()
+  let names = MutList.empty<string>()
+  for pair in query.split("&") {
+    let name = if let at = pair.indexOf("=") { pair.slice(0, to: at) } else { pair }
+    // Only `%` and `+` decode to something else, and a value is decoded just as a name is.
+    let decoded = if name.contains("%") || name.contains("+") { sl_http_query_param("n=${name}", "n") ?? name } else { name }
+    if !first.has(decoded) { first.put(decoded, sl_http_query_param(pair, decoded) ?? "") }
+    if !name.isEmpty() { names.push(name) }
+  }
+  for name in names {
+    if fields.has(name) { continue }
+    if let value = first.get(name) { fields.put(name, __Wire.Text(value)) }
+  }
+  return __Wire.Fields(fields.freeze())
+}
+
+// A field of `Path` that's in no pattern could never be given, so every request would get a 400. Decoding nothing finds which fields are required, since a type
+// can't be asked. It gives the pattern's names, for `pathWire`.
+fn checkPath<Path: Marshal>(pattern: string): List<string> {
+  let d = __decodingText()
+  let _ = __unmarshal<Path>(__Wire.Fields(Map.empty()), d)
+  let names = pathNames(pattern)
+  for p in d.problems {
+    if p.code != "missing" || p.fields.isEmpty() { continue }
+    let wanted = p.fields[0].slice(1)
+    if !names.contains(wanted) { panic("the route `${pattern}` has no `:${wanted}`, which its `Path` needs") }
+  }
+  return names
+}
+
+// A query gives each name one value, as text, so a `Query` field that's a list, a set or a map could never be filled, and every request would get a 400.
+fn checkQuery<Query>(pattern: string) {
+  match type Query {
+    record => {
+      inline for f in fieldsOf<Query>() {
+        if !fromQueryText<f.Type>() { panic("the route `${pattern}` has a `Query` whose `${f.name}` is a list, a set or a map, and a query gives each name one value, as text, so no request could fill it. Take it as text, as `${f.name}: string`, and split it") }
+      }
+    }
+    _ => {}
+  }
+}
+
+fn fromQueryText<T>(): bool {
+  return match type T {
+    Option => {
+      let witness: T = None
+      fromQueryTextIn(witness)
+    }
+    List => false
+    Set => false
+    Map => false
+    _ => true
+  }
+}
+
+fn fromQueryTextIn<T>(_: T?): bool { return fromQueryText<T>() }
+
+// What this app returns for a request, with no connection involved: what a server would send, so a handler's panic is a 500.
+pub fn App.handle(self, request: Request): Response {
+  return match catchPanic(() => answered(self, request)) {
+    Ok(response) => response
+    Err(_) => ownError(self, .InternalServerError)
+  }
+}
+
+// A request to pass to `handle`, with its query in `target` after the first `?`.
+pub fn request(method: string, target: string, body: string = "", headers: List<Header> = []): Request {
+  let (path, query) = target.splitOnce("?") ?? (target, "")
+  let lines = headers.map(h => "${h.name}: ${h.value}\r\n").join("")
+  return Request { method, path, query, headerBlock: lines, bytes: Bytes(body), pattern: "", gone: Cancel.new() }
+}
+
+fn locationLine(location: string?): string {
+  if let place = location { return "Location: ${place}\r\n" }
+  return ""
+}
+
+// Routes that belong together, under a name, with a shared path if `prefix` is given, as in `.group("Orders", prefix: "/orders") { g => g.get(...) }`. A name can be
+// reused, with another prefix or none. A guard added inside ends with the group, since routes after it have no `req.ctx` from it, and so do `cors` and
+// `crossOrigin`. Nested groups' prefixes add up.
+pub fn Api.group<S>(self, name: string, prefix: string = "", defaultVersion: string? = None, routes: fn(Group<Ctx>): Group<S>): Api<Ctx> {
+  return self.leftGroup(routes(Group { api: self.inGroup(name).groupDefaulting(defaultVersion), prefix }).api)
+}
+
+fn Api.inGroup(self, name: string): Api<Ctx> { return self }
+fn Api.leftGroup<S>(self, inner: Api<S>): Api<Ctx> { return self with { app: inner.app with { policy: self.app.policy }, versioning: self.versioningAfter(inner) } }
+
+// The routes being added in a group, with the same methods as `Api`. Patterns go after its prefix, so a group's `/` is that prefix.
+pub type Group<Ctx> = { api: Api<Ctx>, prefix: string }
+
+pub fn Group.route<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, method: string, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Group<Ctx> { // `Api.route`
+  let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
+  return self with { api: self.api.route<Body, Path, Query>(method, full, handler) }
+}
+
+pub fn Group.get<Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>): Result<R, E>): Group<Ctx> { return self.route<void, Path, Query>("GET", pattern, handler) } // `Api.get`
+pub fn Group.delete<Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>): Result<R, E>): Group<Ctx> { return self.route<void, Path, Query>("DELETE", pattern, handler) } // `Api.delete`
+pub fn Group.post<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Group<Ctx> { return self.route<Body, Path, Query>("POST", pattern, handler) } // `Api.post`
+pub fn Group.put<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Group<Ctx> { return self.route<Body, Path, Query>("PUT", pattern, handler) } // `Api.put`
+pub fn Group.patch<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Group<Ctx> { return self.route<Body, Path, Query>("PATCH", pattern, handler) } // `Api.patch`
+pub fn Group.guard<S, E>(self, guard: fn(Request): Result<S, E>): Group<S> { return self with { api: self.api.guard(guard) } } // `Api.guard`, until the end of this group
+pub fn Group.plain(self, method: string, pattern: string, handler: Handler): Group<Ctx> { return self with { api: self.api.plain(method, "${self.prefix}${pattern}", handler) } } // `Api.plain`
+pub fn Group.static(self, prefix: string, from: string | build.Files, fallback: string? = None, except: List<string> = [], immutable: List<string> = []): Group<Ctx> { return self with { api: self.api.static("${self.prefix}${prefix}", from, fallback: fallback, except: except, immutable: immutable) } } // `Api.static`, whose `except` and `immutable` are whole paths
+
+pub fn Group.group<S>(self, name: string, prefix: string = "", defaultVersion: string? = None, routes: fn(Group<Ctx>): Group<S>): Group<Ctx> { // `Api.group`, with its prefix after this one's
+  return self with { api: self.api.leftGroup(routes(Group { api: self.api.inGroup(name).groupDefaulting(defaultVersion), prefix: "${self.prefix}${prefix}" }).api) }
+}
+
+// Notes only a document uses, about the route just added or the group. In a program that doesn't `import std/openapi` they keep nothing, so a package of routes can add
+// them either way. `id` replaces the operation id made from the method and path.
+pub fn Api.about(self, summary: string? = None, description: string? = None, id: string? = None): Api<Ctx> { return self } // for the route just added
+pub fn Api.example<T: Marshal>(self, value: T): Api<Ctx> { return self } // an example response for the route just added
+pub fn Group.about(self, summary: string? = None, description: string? = None, id: string? = None): Group<Ctx> { return self with { api: self.api.about(summary: summary, description: description, id: id) } } // `Api.about`
+pub fn Group.example<T: Marshal>(self, value: T): Group<Ctx> { return self with { api: self.api.example(value) } } // `Api.example`
+pub fn Group.describe(self, description: string): Group<Ctx> { return self } // what this group is about, shown under its heading
+
+// Versions of the same URL. Nothing above knows how they work, since only `versions` ever sets `place`.
+//
+//   http.api()
+//     .versions(["1", "2"], resolve: [http.byHeader("API-Version"), http.byPrefix("/v")], defaultVersion: "1")
+//     .get("/users/:id", req => ...)
+//     .get("/users/:id", req => ...).since("2")
+
+// How a request selects its version. A prefix is the `/v` of `/v2/users`: that URL works as well as `/users`, and the prefix takes the whole segment.
+pub type VersionResolver =
+  | Header(string)
+  | Prefix(string)
+  | Custom(fn(Request): string?)
+
+pub fn byHeader(name: string): VersionResolver { return .Header(name) } // the version is this header's value
+pub fn byPrefix(prefix: string): VersionResolver { return .Prefix(prefix) } // the version follows this at the start of the path, as in `/v2/users`
+pub fn resolver(find: fn(Request): string?): VersionResolver { return .Custom(find) } // any other way, with `None` when a request doesn't select one; it can't be shown in a document
+
+pub type VersionedRoute = { method: string, pattern: string, since: int, routeDefault: string?, groupDefault: string?, handler: Handler } // one version of a URL, in force from `since` in `versions`
+
+// What was passed to `Api.versions`, and the routes so far. `groupDefault` is for the routes added next. `place` and `settle` are functions so only a program calling
+// `versions` includes their code.
+pub type Versioning = {
+  versions: List<string>,
+  resolve: List<VersionResolver>,
+  defaultVersion: string?,
+  groupDefault: string?,
+  routes: List<VersionedRoute>,
+  place: fn(Versioning, App, VersionedRoute): (Versioning, App),
+  settle: fn(Versioning),
+}
+
+// Versions for the routes added after this, which can then appear more than once, once for each version they change in. Each applies from its version until another
+// replaces it, so a new version needn't repeat them all. `resolve` is tried in order and the first match wins, and `defaultVersion` is for requests where none matches.
+// Without a default, such a request gets a 400 listing the versions, and so does one asking for an unknown version. Panics if called twice.
+pub fn Api.versions(self, versions: List<string>, resolve: List<VersionResolver>, defaultVersion: string? = None): Api<Ctx> {
+  if self.versioning != None { panic("`versions` has been said already") }
+  if versions.isEmpty() { panic("`versions` needs at least one") }
+  if resolve.isEmpty() { panic("`versions` needs a way of finding out which was asked for, in `resolve`") }
+  if let said = defaultVersion { let _ = versionIndex(versions, said) }
+  return self with { versioning: Some(Versioning { versions, resolve, defaultVersion, groupDefault: None, routes: [], place: placeVersioned, settle: settleVersioned }) }
+}
+
+// Makes the route just added apply from this version on, rather than from the first. Panics if there's no such version, or the API isn't versioned.
+pub fn Api.since(self, version: string): Api<Ctx> {
+  let v = self.versioning else { panic("`since` is for after `versions`") }
+  let index = versionIndex(v.versions, version)
+  return self.changedLast(v, route => route with { since: index }).noted(version)
+}
+
+// The version a request gets for this URL when it doesn't select one, whichever of its versions this is set on. It overrides a group's default, which overrides the
+// one passed to `versions`.
+pub fn Api.defaultVersion(self, version: string): Api<Ctx> {
+  let v = self.versioning else { panic("`defaultVersion` is for after `versions`") }
+  let _ = versionIndex(v.versions, version)
+  return self.changedLast(v, route => route with { routeDefault: Some(version) })
+}
+
+pub fn Group.since(self, version: string): Group<Ctx> { return self with { api: self.api.since(version) } } // `Api.since`
+pub fn Group.defaultVersion(self, version: string): Group<Ctx> { return self with { api: self.api.defaultVersion(version) } } // `Api.defaultVersion`
+
+fn Api.noted(self, version: string): Api<Ctx> { return self }
+
+fn Api.changedLast(self, v: Versioning, change: fn(VersionedRoute): VersionedRoute): Api<Ctx> {
+  let last = v.routes.last() else { panic("this says something about the route just added, and there hasn't been one") }
+  let next = change(last)
+  let changed = v with { routes: v.routes.take(v.routes.length - 1).add(next) }
+  return self with { app: withRoutesFor(changed, self.app, next.method, next.pattern), versioning: Some(changed) }
+}
+
+fn Api.groupDefaulting(self, version: string?): Api<Ctx> {
+  let said = version else { return self }
+  let v = self.versioning else { panic("a group's `defaultVersion` is for after `versions`") }
+  let _ = versionIndex(v.versions, said)
+  return self with { versioning: Some(v with { groupDefault: Some(said) }) }
+}
+
+// A group's routes stay, and its default ends with it.
+fn Api.versioningAfter<S>(self, inner: Api<S>): Versioning? {
+  let v = inner.versioning else { return None }
+  let before = self.versioning else { return Some(v) }
+  return Some(v with { groupDefault: before.groupDefault })
+}
+
+fn versionIndex(versions: List<string>, version: string): int {
+  return versions.indexOf(version) ?? panic("`${version}` isn't one of the versions: ${versions.join(", ")}")
+}
+
+fn placeVersioned(v: Versioning, app: App, route: VersionedRoute): (Versioning, App) {
+  settleVersioned(v)
+  // A long body is left unread for an upload route before anything looks at which version was asked for, so another version would be given it with no body.
+  if sl_http_large_has(app.large.value, route.method, route.pattern) { panic("`${route.method} ${route.pattern}` is an upload route already, and an upload route can't be one of several versions of a URL: give the other version a path of its own") }
+  let next = v with { routes: v.routes.add(route) }
+  return (next, withRoutesFor(next, app, route.method, route.pattern))
+}
+
+// `since` comes after the route it's about, so a second route for a URL looks like the first until the next route is added; only then is it clear what was meant.
+fn settleVersioned(v: Versioning) {
+  let seen = MutSet.empty<string>()
+  for route in v.routes {
+    let key = "${route.method} ${route.pattern} ${route.since}"
+    if seen.has(key) { panic("${route.method} ${route.pattern} is there twice for version ${v.versions[route.since]}, so one of them needs a `since`") }
+    seen.add(key)
+  }
+}
+
+fn withRoutesFor(v: Versioning, app: App, method: string, pattern: string): App {
+  let same = v.routes.filter(route => route.method == method && route.pattern == pattern)
+  let chooser = versionChooser(v, same)
+  var out = app.replacing(method, pattern, chooser)
+  for resolve in v.resolve {
+    match resolve {
+      .Prefix(prefix) => {
+        for version in v.versions { out = out.replacing(method, "${prefix}${version}${pattern}", chooser) }
+      }
+      _ => {}
+    }
+  }
+  return out
+}
+
+fn App.replacing(self, method: string, pattern: string, handler: Handler): App {
+  for route in self.routes {
+    if route.method == method && route.pattern == pattern {
+      return self with { routes: self.routes.map(r => if r.method == method && r.pattern == pattern { r with { handler } } else { r }) }
+    }
+  }
+  return self.route(method, pattern, handler)
+}
+
+// Two defaults for one URL can't be intended, and the mistake wouldn't show until someone's request went the wrong way.
+fn defaultFor(v: Versioning, same: List<VersionedRoute>): string? {
+  let routes = same.filterMap(r => r.routeDefault)
+  let groups = same.filterMap(r => r.groupDefault)
+  let said = if !routes.isEmpty() { routes } else { groups }
+  for other in said {
+    if other != said[0] { panic("${same[0].method} ${same[0].pattern} has two default versions: ${said[0]} and ${other}") }
+  }
+  return said.first() ?? v.defaultVersion
+}
+
+fn versionChooser(v: Versioning, same: List<VersionedRoute>): Handler {
+  let fallback = defaultFor(v, same)
+  let versions = v.versions
+  let resolve = v.resolve
+  // Without this, a cache could give one version's response to someone asking for another.
+  let vary = resolve.flatMap(way => match way {
+    .Header(name) => [name]
+    _ => []
+  }).join(", ")
+  return request => {
+    let reply = chosenVersion(same, versions, resolve, fallback, request)
+    if !vary.isEmpty() {
+      if let sent = sentResponse(reply) { return sent.header("Vary", vary) }
+    }
+    return reply
+  }
+}
+
+fn sentResponse(reply: Reply): Response? {
+  return match reply {
+    r: Response => Some(r)
+    _ => None
+  }
+}
+
+fn chosenVersion(same: List<VersionedRoute>, versions: List<string>, resolve: List<VersionResolver>, fallback: string?, request: Request): Reply {
+  let name = if let found = askedVersion(resolve, versions, request) { found } else if let d = fallback { d } else { return versionProblem("version_required", versions) }
+  let index = versions.indexOf(name) else { return versionProblem("unsupported_version", versions) }
+  var chosen: VersionedRoute? = None
+  for route in same {
+    if route.since <= index && (chosen?.since ?? -1) <= route.since { chosen = Some(route) }
+  }
+  // The route doesn't exist in the requested version; it came later.
+  let route = chosen else { return Unhandled {} }
+  return route.handler(request)
+}
+
+// The version a request that doesn't select one gets for this URL, for a document to show.
+pub fn Versioning.defaultOf(self, method: string, pattern: string): string? {
+  return defaultFor(self, self.routes.filter(route => route.method == method && route.pattern == pattern))
+}
+
+fn askedVersion(resolve: List<VersionResolver>, versions: List<string>, request: Request): string? {
+  for way in resolve {
+    let found = match way {
+      .Header(name) => request.header(name)
+      .Prefix(prefix) => versionInPath(versions, prefix, request.path)
+      .Custom(find) => find(request)
+    }
+    if found != None { return found }
+  }
+  return None
+}
+
+fn versionInPath(versions: List<string>, prefix: string, path: string): string? {
+  if !path.startsWith(prefix) { return None }
+  let rest = path.slice(prefix.length)
+  let segment = rest.split("/")[0]
+  return if versions.contains(segment) { Some(segment) } else { None }
+}
+
+fn versionProblem(code: string, versions: List<string>): Response {
+  return problem(.BadRequest, code, __object([("supported", __Wire.Items(versions.map(name => __Wire.Text(name))))]))
+}
+
+// A response that sends the browser elsewhere. 302 is for following a link, and 303 for after a form. Panics on a line break, as `.header` does.
+pub fn redirect(location: string, status: Status = .Found): Response { return Response { status, headers: HeaderLines(""), body: "", bytes: None }.header("Location", location) }
+
+// The first cookie of that name in the `Cookie` header, exactly as sent. Anyone can set one, so treat it as a claim to check.
+pub fn Request.cookie(self, name: string): string? {
+  let cookies = self.header("Cookie") else { return None }
+  for pair in cookies.split(";") {
+    if let (key, value) = pair.trim(ascii: true).splitOnce("=") {
+      if key == name { return value }
+    }
+  }
+  return None
+}
+
+// A new response that sets a cookie for the whole site: `HttpOnly`, so scripts can't read it, and `SameSite=Lax`, so another site's form can't send it. `secure` sends it
+// only over HTTPS, and is on unless turned off for a site without HTTPS. A `maxAge` of `Duration.seconds(0)` removes the cookie; with none, it goes when the browser closes.
+// Panics on a name that isn't a token, or a value with characters a cookie can't hold, as RFC 6265 defines them, since those could start another cookie or attribute.
+pub fn Response.cookie(self, name: string, value: string, maxAge: Duration? = None, secure: bool = true): Response {
+  if name.isEmpty() || !name.chars().all(isTokenChar) { panic("a cookie's name has to be one or more letters, digits, or any of ``!#$%&'*+-.^_`|~``") }
+  if !value.chars().all(isCookieChar) { panic("a cookie's value can't have spaces, control characters, anything that isn't ASCII, or any of `\",;\\` in it") }
+  let age = if let span = maxAge { "; Max-Age=${span.wholeSeconds()}" } else { "" }
+  return self.header("Set-Cookie", "${name}=${value}; Path=/${age}; HttpOnly; SameSite=Lax${if secure { "; Secure" } else { "" }}")
+}
+
+fn isCookieChar(c: Char): bool { return c > ' ' && c.code() < 0x7F && !(c is '"' | ',' | ';' | '\\') }
+fn isTokenChar(c: Char): bool { return c > ' ' && c.code() < 0x7F && !(c is '"' | '(' | ')' | ',' | '/' | ':' | ';' | '<' | '=' | '>' | '?' | '@' | '[' | '\\' | ']' | '{' | '}') }
+
+// Requests from pages on other sites. A browser sends a site's cookies with each request to it, whichever site's page makes the request, so a page elsewhere could
+// act as its user. So a request that can change something, by any method but GET, HEAD and OPTIONS, is refused with a 403 when the browser says it comes from a page
+// on another site, as Go's `http.CrossOriginProtection` does. A request that doesn't say where it's from, as from `curl` or another server, is answered as usual,
+// and so is a webhook. `cors` lets other sites' pages in, and `crossOrigin(.Allow)` turns the check off.
+//
+//   http.api()
+//     .cors(["https://app.example.com"], credentials: true, headers: ["Authorization"])
+//     .post("/orders", req => ...)
+//     .group("Payments", prefix: "/pay") { g => g
+//       .crossOrigin(.Allow) // the payment provider's page posts back here
+//       .post("/done", req => ...)
+//     }
+//
+// Each is for the routes added after it, until the end of the group it's in, as a guard is.
+
+// What a route does with a browser's request that can change something, from a page on another site.
+pub type CrossOrigin =
+  | Refuse // the default: a 403, unless the page is on one of `cors`'s origins
+  | Allow // answered as usual
+
+// What applies to a route besides its handler, which `cors` and `crossOrigin` set for the routes added after them.
+pub opaque type Policy = { cors: Cors? = None, anySite: bool = false, preflight: bool = false }
+
+// What was passed to `cors`, as functions that hold it. Only `cors` creates them, so a program that never calls it includes none of their code, nor a way to drop it.
+pub opaque type Cors = {
+  widened: fn(List<string>, string): Cors, // with more request headers a page can send, and more response headers it can read, as `grpcWeb` adds
+  trusts: fn(Request): bool, // whether the request's page is on one of the origins, which is never so for `"*"`
+  decorate: fn(Request, Response): Response, // with the headers that let the page read it
+  preflight: fn(Request, List<string>): Response, // with the methods of the routes for that path
+  placed: fn(App, string): App, // with a route for preflights to that pattern
+}
+
+type CorsRules = {
+  any: bool, // for `"*"`
+  origins: List<string>, // in lower case
+  credentials: bool,
+  headers: List<string>, // in lower case
+  exposed: string,
+  maxAge: Duration?,
+}
+
+// Lets pages on `origins` call the routes added after this, until the end of the group, and read their responses, as in
+// `.cors(["https://app.example.com"], credentials: true).post("/orders", ...)`. An origin is a scheme and a host, with a port if
+// it isn't the scheme's own, as in `https://app.example.com` or `http://localhost:5173`, and nothing after it. `https://*.example.com` is any subdomain, and `"*"`
+// alone is any site, for an API that's open to all of them and has no cookies. The server answers a browser's preflight `OPTIONS` itself, with the methods these
+// routes have, and rejects one from any other origin with a 403. Pages on these origins also pass the check `crossOrigin` describes, so a single-page app on its own
+// origin needs nothing else, and only `"*"` doesn't count for that. Panics on something that isn't an origin, and on `"*"` with `credentials`.
+pub fn App.cors(
+  self,
+  origins: List<string>,
+  // Whether a page can send cookies with its requests and read the response, as for a session in a cookie. A page asks for this with `credentials: "include"`.
+  credentials: bool = false,
+  // Request headers a page can send beyond those any page can, as in `["Authorization"]`. `Content-Type` is always allowed, for JSON.
+  headers: List<string> = [],
+  // Response headers a page can read beyond the few any page can, as in `["Location"]`.
+  exposed: List<string> = [],
+  // How long a browser can cache a preflight's response, rather than send one before each request. Browsers keep it two hours at most, or less.
+  maxAge: Duration? = None,
+): App {
+  if origins.isEmpty() { panic("`cors` needs at least one origin, as in `\"https://app.example.com\"`") }
+  let any = origins == ["*"]
+  if any && credentials { panic("`credentials: true` can't go with `\"*\"`, which would let any site's page act as its user, and browsers refuse it. List the origins instead") }
+  if !any {
+    for origin in origins { checkOrigin(origin) }
+  }
+  checkHeaderNames("headers", headers)
+  checkHeaderNames("exposed", exposed)
+  let rules = CorsRules {
+    any,
+    origins: origins.map(origin => origin.lower(ascii: true)),
+    credentials,
+    headers: headers.map(name => name.lower(ascii: true)),
+    exposed: exposed.join(", "),
+    maxAge,
+  }
+  return self with { policy: self.policy with { cors: Some(corsOf(rules)) } }
+}
+
+fn corsOf(rules: CorsRules): Cors {
+  return Cors {
+    widened: (headers, exposed) => corsOf(rules with {
+      headers: rules.headers.concat(headers),
+      exposed: if rules.exposed.isEmpty() { exposed } else { "${rules.exposed}, ${exposed}" },
+    }),
+    trusts: request => if let origin = request.header("Origin") { corsListed(rules, origin) } else { false },
+    decorate: (request, response) => withCors(rules, request, response),
+    preflight: (request, methods) => preflightFor(rules, request, methods),
+    placed: withPreflights,
+  }
+}
+
+// What the routes added after this do with a browser's request from a page on another site that can change something, until the end of the group. `.Allow` is
+// for a route that another site's page posts to, as an identity provider's or a payment provider's can: `.crossOrigin(.Allow).post("/pay/done", ...)`. A webhook doesn't need it, since another server's request
+// doesn't say where it's from.
+pub fn App.crossOrigin(self, rule: CrossOrigin): App { return self with { policy: self.policy with { anySite: rule is .Allow } } }
+
+pub fn Api.cors(self, origins: List<string>, credentials: bool = false, headers: List<string> = [], exposed: List<string> = [], maxAge: Duration? = None): Api<Ctx> { // `App.cors`
+  return self with { app: self.app.cors(origins, credentials: credentials, headers: headers, exposed: exposed, maxAge: maxAge) }
+}
+pub fn Api.crossOrigin(self, rule: CrossOrigin): Api<Ctx> { return self with { app: self.app.crossOrigin(rule) } } // `App.crossOrigin`
+pub fn Group.cors(self, origins: List<string>, credentials: bool = false, headers: List<string> = [], exposed: List<string> = [], maxAge: Duration? = None): Group<Ctx> { // `App.cors`, until the end of this group
+  return self with { api: self.api.cors(origins, credentials: credentials, headers: headers, exposed: exposed, maxAge: maxAge) }
+}
+pub fn Group.crossOrigin(self, rule: CrossOrigin): Group<Ctx> { return self with { api: self.api.crossOrigin(rule) } } // `App.crossOrigin`, until the end of this group
+
+// An origin as a browser sends it, or a subdomain pattern, which `trusts` compares without a parser.
+fn checkOrigin(origin: string) {
+  if origin == "*" { panic("`\"*\"` is any site, so it goes alone, as in `origins: [\"*\"]`") }
+  let parts = origin.splitOnce("://") else { panic("`${origin}` isn't an origin, which starts with a scheme, as in `https://${origin}`") }
+  let host = parts[1].stripPrefix("*.") ?? parts[1]
+  let scheme = !parts[0].isEmpty() && parts[0].chars().all(c => c.isAsciiLetter() || c.isAsciiDigit() || c is '+' | '-' | '.')
+  if !scheme || host.isEmpty() || !host.chars().all(c => c.isAsciiLetter() || c.isAsciiDigit() || c is '-' | '.' | ':' | '[' | ']') {
+    panic("`${origin}` isn't an origin, which is a scheme and a host, with a port if it isn't the scheme's own and nothing after it, as in `http://localhost:5173`. `https://*.example.com` is any subdomain")
+  }
+}
+
+fn checkHeaderNames(what: string, names: List<string>) {
+  for name in names {
+    if name.isEmpty() || !name.chars().all(isTokenChar) { panic("`${name}` in `${what}` isn't a header's name") }
+  }
+}
+
+// Origins compare ignoring case, as hosts do. A subdomain is one or more labels of letters, digits and `-`.
+fn corsListed(cors: CorsRules, origin: string): bool {
+  let asked = origin.lower(ascii: true)
+  for allowed in cors.origins {
+    if allowed == asked { return true }
+    let star = allowed.indexOf("*") else { continue }
+    let before = allowed.slice(0, to: star)
+    let after = allowed.slice(star + 1)
+    if asked.length < allowed.length || !asked.startsWith(before) || !asked.endsWith(after) { continue }
+    if asked.slice(before.length, to: asked.length - after.length).chars().all(c => c.isAsciiLetter() || c.isAsciiDigit() || c is '-' | '.') { return true }
+  }
+  return false
+}
+
+// A response from a route with `cors`. `Vary` is there whatever the origin, so a cache doesn't give one site's answer to another.
+fn withCors(cors: CorsRules, request: Request, response: Response): Response {
+  var out = response
+  if cors.any {
+    out = out.header("Access-Control-Allow-Origin", "*")
+  } else {
+    out = out.header("Vary", "Origin")
+    let origin = request.header("Origin") else { return out }
+    if !corsListed(cors, origin) { return out }
+    out = out.header("Access-Control-Allow-Origin", origin)
+    if cors.credentials { out = out.header("Access-Control-Allow-Credentials", "true") }
+  }
+  if !cors.exposed.isEmpty() { out = out.header("Access-Control-Expose-Headers", cors.exposed) }
+  return out
+}
+
+// An `OPTIONS` route for each pattern with `cors`, for a browser asking whether a page on another site can send a request before it does. Each has the routes
+// so far, which is all it needs, since a route added later can't come first. A preflight's body is never shown to the page, so `errors` isn't asked.
+fn withPreflights(app: App, pattern: string): App {
+  let known = app.routes.filter(route => !route.policy.preflight)
+  let handler: Handler = request => answerPreflight(known, request)
+  let routes = app.routes.map(route => if route.policy.preflight { route with { handler } } else { route })
+  if routes.any(route => route.policy.preflight && route.pattern == pattern) { return app with { routes } }
+  // Before the route just added, which stays the last, for what changes that one.
+  let preflight = Route { method: "OPTIONS", pattern, handler, policy: Policy { preflight: true } }
+  return app with { routes: routes.take(routes.length - 1).add(preflight).concat(routes.takeLast(1)) }
+}
+
+// It's answered by the first route for that method and path, as the request would be. An `OPTIONS` that isn't asking gets the methods in `Allow`.
+fn answerPreflight(routes: List<Route>, request: Request): Response {
+  let asked = request.header("Access-Control-Request-Method") ?? ""
+  var methods = List.empty<string>()
+  var all = ["OPTIONS"]
+  var found = false
+  var chosen: Cors? = None
+  for route in routes {
+    if !sl_http_match(route.pattern, request.path) { continue }
+    if !found && (route.method == asked || (route.method == "GET" && asked == "HEAD")) {
+      found = true
+      chosen = route.policy.cors
+    }
+    if !all.contains(route.method) { all = all.add(route.method) }
+    if route.policy.cors is Some(_) && !methods.contains(route.method) { methods = methods.add(route.method) }
+  }
+  if request.header("Origin") == None || asked.isEmpty() { return Response { status: .NoContent, headers: HeaderLines(""), body: "", bytes: None }.header("Allow", all.join(", ")) }
+  let cors = chosen else { return forbidden("a page on another site can't send `${asked}` here") }
+  return cors.preflight(request, methods)
+}
+
+// The answer to a preflight for a route with these rules: what the page may send, or a 403.
+fn preflightFor(cors: CorsRules, request: Request, routeMethods: List<string>): Response {
+  let origin = request.header("Origin") ?? ""
+  var methods = routeMethods
+  if !cors.any && !corsListed(cors, origin) { return forbidden("pages on `${origin}` can't send requests here") }
+  var names = List.empty<string>()
+  if let wanted = request.header("Access-Control-Request-Headers") {
+    for each in wanted.split(",") {
+      let name = each.trim(ascii: true).lower(ascii: true)
+      if name.isEmpty() { continue }
+      let safe = ["accept", "accept-language", "content-language", "content-type"].contains(name)
+      if !safe && !cors.headers.contains(name) { return forbidden("a page on another site can't send the header `${name}` here") }
+      names = names.add(name)
+    }
+  }
+  if methods.contains("GET") && !methods.contains("HEAD") { methods = methods.add("HEAD") }
+  var out = Response { status: .NoContent, headers: HeaderLines(""), body: "", bytes: None }
+    .header("Access-Control-Allow-Origin", if cors.any { "*" } else { origin })
+    .header("Access-Control-Allow-Methods", methods.join(", "))
+    .header("Vary", "Origin, Access-Control-Request-Method, Access-Control-Request-Headers")
+  if !names.isEmpty() { out = out.header("Access-Control-Allow-Headers", names.join(", ")) }
+  if cors.credentials { out = out.header("Access-Control-Allow-Credentials", "true") }
+  if let age = cors.maxAge { out = out.header("Access-Control-Max-Age", "${age.wholeSeconds()}") }
+  return out
+}
+
+fn forbidden(detail: string): Response {
+  return Response { status: .Forbidden, headers: HeaderLines("Content-Type: application/problem+json\r\n"), body: sl_http_own_problem_saying(403, detail), bytes: None }
+}
+
+// Whether the request's page is on one of `cors`'s origins, which can send any request here.
+fn Policy.trusts(self, request: Request): bool {
+  let cors = self.cors else { return false }
+  return cors.trusts(request)
+}
+
+// Whether a page on another site can open a socket here, as it could send any other request.
+fn Policy.welcomes(self, request: Request): bool { return self.anySite || self.trusts(request) }
+
+// The 403 for a browser's request from a page on another site, through `errors`. If `errors` gives what it would by default, a `detail` says why, from C, so
+// every server needn't carry a JSON writer for it.
+fn App.crossSite(self, found: int): Response {
+  let shown = self.render(.Forbidden)
+  return Response { status: .Forbidden, headers: shown.headers, body: sl_http_cross_site_problem(found, shown.body), bytes: shown.bytes, __file: shown.__file }
+}
+
+// Server-sent events: a route that keeps sending until the client leaves, which a browser reads with `EventSource`.
+//
+//   http.api().eventStream<Event = Note>("/events", (req, stream) => {
+//     let message = try inboxFor(req)
+//     while let note = message.recv() { stream.send(note, event: "note") }
+//     return Ok()
+//   })
+//
+// When the client leaves or the server stops, the handler is cancelled wherever it's waiting and its `defer`s run, so it needn't check anything. A
+// browser's `EventSource` reconnects by itself, and `req.request.header("Last-Event-ID")` says the last `id` it got.
+
+extern "http.h" {
+  fn sl_http_stream_open(headers: string, path: string, requestHead: string): int
+  fn sl_http_stream_write(stream: int, text: string)
+  fn sl_http_stream_wait(stream: int)
+  fn sl_http_stream_hang_up(stream: int)
+  fn sl_http_stream_end(stream: int)
+  fn sl_http_stream_unsent(stream: int): bool
+  fn sl_http_stream_chunked(stream: int)
+  fn sl_http_stream_last_chunk(stream: int)
+  fn sl_http_stream_rehead(stream: int, headers: string)
+  fn sl_http_stream_trail(stream: int, lines: string)
+  fn sl_http_h2_trail(stream: int, lines: string)
+  fn sl_http_now_ms(): int
+}
+
+// Where a handler sends its events, which are `Event`s. If one is kept elsewhere, it outlives its connection, and using it then panics.
+pub opaque type Stream<Event = string> = { conn: int, open: Atom<bool>, encode: fn(Event): string }
+
+// Sends one event: a string as is, anything else as JSON. Line breaks of any kind go out as extra `data:` lines, which the client joins with `\n`, so they can't start
+// another field. `event` is what a browser listens for with `addEventListener`. `id` is what it sends back as `Last-Event-ID` when it reconnects, read with
+// `req.header("Last-Event-ID")`. Either panics on a line break, as a header does. If the client has gone, or hasn't read anything for `readTimeout`, this ends the
+// handler, as anywhere else it would wait.
+pub fn Stream.send(self, value: Event, event: string = "", id: string = "") {
+  self.write("${eventField("event", event)}${eventField("id", id)}${eventLines("data", self.encode(value))}\n")
+}
+
+// Sends something the client ignores, to stop a proxy deciding a quiet connection is dead: `.TimedOut => stream.comment("still here")`.
+pub fn Stream.comment(self, text: string) { self.write("${eventLines("", text)}\n") }
+
+fn Stream.write(self, text: string) {
+  if !self.open.get() { panic("this stream's handler has finished, so its client has gone") }
+  sl_http_stream_write(self.conn, text)
+}
+
+fn eventLines(name: string, text: string): string { return text.replace("\r\n", "\n").replace("\r", "\n").split("\n").map(line => "${name}: ${line}\n").join("") }
+
+fn eventField(name: string, value: string): string {
+  if value.isEmpty() { return "" }
+  if value.contains("\n") || value.contains("\r") || value.contains("\0") { panic("an event's `${name}` can't have line breaks or NUL in it") }
+  return "${name}: ${value}\n"
+}
+
+fn streamHead(): Response {
+  return Response { status: .Ok, headers: HeaderLines("Content-Type: text/event-stream\r\nCache-Control: no-store\r\nX-Accel-Buffering: no\r\n"), body: "", bytes: None }
+}
+
+// What `cors` adds to a response, for the head of a stream, which goes out before there's a response to add it to.
+fn corsLines(cors: Cors?, request: Request): string {
+  let rules = cors else { return "" }
+  return rules.decorate(request, Response { status: .Ok, headers: HeaderLines(""), body: "", bytes: None }).headers.value
+}
+
+// The connection's own task only waits for the client to leave. The handler gets a task of its own, so what it's waiting on can be cancelled, and when it ends it
+// hangs up on that wait. The handler is finished by the time this returns. The response it returns to the server can't be sent, which ends the connection, unless
+// nothing has been sent yet: the head goes out with the first write, so until then a failure can still be answered, and the returned value says why. A `HEAD`, or a
+// request the connection isn't answering, as with `handle`, doesn't run the handler, and gets its head from the route. `head` is the header lines to send.
+fn runStream<Event, R>(request: Request, head: string, encode: fn(Event): string, handler: fn(Stream<Event>): R?): R? {
+  if request.method == "HEAD" { return None }
+  let open = Atom.new(true)
+  let refused: Atom<R?> = Atom.new(None)
+  let conn = sl_http_stream_open(head, request.path, request.headerBlock)
+  if conn == 0 { return None }
+  defer {
+    open.set(false)
+    sl_http_stream_end(conn)
+  }
+  scope s {
+    s.spawn(() => {
+      defer sl_http_stream_hang_up(conn)
+      refused.set(handler(Stream { conn, open, encode }))
+    })
+    sl_http_stream_wait(conn)
+    s.cancel()
+  }
+  return refused.get()
+}
+
+// A `GET` route that streams events for as long as the handler runs and the client stays. Nothing is sent until the first event or comment.
+pub fn App.eventStream(
+  self,
+  pattern: string,
+  handler: fn(Request, Stream),
+  method: string = "GET", // for an API mirroring another, as a model provider's `POST /chat/completions` does with `stream: true`
+): App {
+  let cors = self.policy.cors
+  return self.route(method, pattern, request => {
+    let _ = runStream<string, bool>(request, "${streamHead().headers.value}${corsLines(cors, request)}", text => text, stream => {
+      handler(request, stream)
+      None
+    })
+    streamHead()
+  })
+}
+
+fn varyLine(resolve: List<VersionResolver>): string {
+  let names = resolve.flatMap(way => match way {
+    .Header(name) => [name]
+    _ => []
+  }).join(", ")
+  return if names.isEmpty() { "" } else { "Vary: ${names}\r\n" }
+}
+
+fn eventData<T: Marshal>(value: T, format: jsonText.Format? = None): string {
+  return match value {
+    text: string => text
+    _ => if let f = format { f.encode(value) } else { jsonText.encode(value) }
+  }
+}
+
+// `App.eventStream`, after guards and decoding like any other route, so rejected requests get their usual response. So does an `Err` from the handler, as long as it hasn't
+// sent anything; after that it's too late, and the client only sees the stream end. Each event is an `Event`, text by default.
+pub fn Api.eventStream<Event: Marshal = string, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Stream<Event>): Result<void, E>): Api<Ctx> {
+  let params = checkPath<Path>(pattern)
+  checkQuery<Query>(pattern)
+  let enter = self.enter
+  let style = self.style()
+  let format = self.format
+  // A version chooser only adds this to the returned response, and this sends its own head.
+  let extra = if let v = self.versioning { varyLine(v.resolve) } else { "" }
+  let cors = self.app.policy.cors
+  let answer: fn(Req<Ctx, void, Path, Query>): Result<void, E> = req => {
+    let refused = runStream<Event, E>(req.request, "${streamHead().headers.value}${extra}${corsLines(cors, req.request)}", value => eventData(value, format: format), stream => match handler(req, stream) {
+      Ok(_) => None
+      Err(why) if sl_http_stream_unsent(stream.conn) => Some(why)
+      Err(why) => {
+        stderr.print("a stream failed after it had started, so all its client hears is that it's over: ${whatFailed(why)}")
+        None
+      }
+    })
+    if let why = refused { return Err(why) }
+    return Ok()
+  }
+  // `Ok` has no body, which elsewhere is a 204; here it means a finished stream, or a `HEAD` of one.
+  return self.placed("GET", pattern, request => {
+    let answered = answerTyped(request, params, enter, answer, style)
+    if answered.status == .NoContent { return streamHead() }
+    return answered
+  }).notedStream<Event, Path, Query, E>(pattern)
+}
+
+fn Api.notedStream<Event: Marshal, Path: Marshal, Query: Marshal, E>(self, pattern: string): Api<Ctx> { return self }
+
+pub fn Group.eventStream<Event: Marshal = string, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Stream<Event>): Result<void, E>): Group<Ctx> { // `Api.eventStream`
+  let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
+  return self with { api: self.api.eventStream<Event, Path, Query>(full, handler) }
+}
+
+// Compresses a response's body as it goes: `add` takes the next piece and returns its compressed output, which may be empty for now, and `finish` returns what must
+// come last. One is created for each response.
+pub mutable type Encoder = { add: mutable fn(Bytes): Bytes, finish: mutable fn(): Bytes }
+
+// A compression a route can use, under the name a client requests it by.
+pub opaque type Encoding = { name: string, start: fn(): Encoder }
+
+// A compression that isn't built in, which a client can request by `name` in `Accept-Encoding`. `start` creates the encoder for one response. Panics on a name that
+// isn't a token, or is `identity`, which means no compression.
+pub fn encoding(name: string, start: fn(): Encoder): Encoding {
+  if name.isEmpty() || !name.chars().all(isTokenChar) { panic("an encoding's name has to be one or more letters, digits, or any of ``!#$%&'*+-.^_`|~``") }
+  if name.lower(ascii: true) == "identity" { panic("`identity` is what's sent when nothing else is agreed on, so it can't be an encoding") }
+  return Encoding { name, start }
+}
+
+// Gzip, which every client that compresses at all can read.
+pub fn gzip(): Encoding {
+  return encoding("gzip", () => {
+    let c = gzipFormat.compressor()
+    return Encoder { add: data => c.add(data), finish: () => c.finish() }
+  })
+}
+
+// One item of `Accept-Encoding`, as a lowercase name and a weight. A weight that can't be read counts as 0, so nothing is sent that wasn't plainly asked for.
+fn codingWeight(item: string): (string, float) {
+  let parts = item.split(";").map(part => part.trim(ascii: true).lower(ascii: true))
+  let weight = parts.filter(part => part.startsWith("q=")).first()
+  return (parts.first() ?? "", if let q = weight { q.replace("q=", "").toFloat() ?? 0.0 } else { 1.0 })
+}
+
+fn weightOf(accepted: List<(string, float)>, name: string): float? {
+  return accepted.filter(one => one[0] == name).first()?.[1]
+}
+
+// The one of `encodings` the client wants most, the first of them on a tie, or none if it prefers none or doesn't say.
+fn chooseEncoding(request: Request, encodings: List<Encoding>): Encoding? {
+  if encodings.isEmpty() { return None }
+  let accepted = request.headers().filter(h => h.name.lower(ascii: true) == "accept-encoding").flatMap(h => h.value.split(",")).map(codingWeight)
+  var best: Encoding? = None
+  var most = 0.0
+  for one in encodings {
+    let weight = weightOf(accepted, one.name.lower(ascii: true)) ?? weightOf(accepted, "*") ?? 0.0
+    if weight > most {
+      best = Some(one)
+      most = weight
+    }
+  }
+  return if most >= (weightOf(accepted, "identity") ?? 0.0) { best } else { None }
+}
+
+// How items are sent: what goes before the first, between two and after the last, and its name in a header and in a log. With no items it's `open` then `close`.
+type Framing = { type: string, open: string, between: string, close: string, what: string, lines: string = "" } // `lines` are header lines of its own
+
+let JSON_ARRAY = Framing { type: "application/json", open: "[", between: ",", close: "]", what: "a JSON array" }
+
+// Where a `.jsonArray` or a `.csv` route's handler sends its items, one at a time: they go out as one JSON array, or as the lines of a CSV file. They're held until
+// there's enough to be worth sending, or they've waited a second.
+pub mutable opaque type Rows<Item> = {
+  stream: Stream<Item>,
+  framing: Framing,
+  encoding: string?, // the encoding the head names, if any
+  encoder: Encoder?,
+  pending: MutList<string>,
+  var held: int,
+  var any: bool,
+  var sentAt: int,
+}
+
+// Sends the next item, as JSON or a line of CSV. If the client has gone, or hasn't read anything for `readTimeout`, this ends the handler, as anywhere else it would wait.
+pub fn Rows.send(self, item: Item) {
+  if !self.stream.open.get() { panic("this array's handler has finished, so its client has gone") }
+  let text = self.stream.encode(item)
+  self.pending.push(if self.any { self.framing.between } else { self.framing.open })
+  self.pending.push(text)
+  self.any = true
+  self.held += text.length + 1
+  if self.held >= 65536 || sl_http_now_ms() - self.sentAt >= 1000 { self.flush() }
+}
+
+fn Rows.take(self, ending: string): Bytes {
+  self.pending.push(ending)
+  let text = self.pending.freeze().join("")
+  self.pending.clear()
+  self.held = 0
+  return Bytes(text)
+}
+
+fn Rows.flush(self) {
+  let raw = self.take("")
+  self.sentAt = sl_http_now_ms()
+  self.write(if let e = self.encoder { e.add(raw) } else { raw })
+}
+
+fn Rows.write(self, data: Bytes) {
+  if data.length > 0 { sl_http_stream_write(self.stream.conn, __unchecked(data)) }
+}
+
+// Ends the array after everything worked. If all of it is still held, it's one ordinary response, compressed only if that's worth a header.
+fn Rows.finish(self, lines: string): Response? {
+  let raw = self.take(if self.any { self.framing.close } else { "${self.framing.open}${self.framing.close}" })
+  if sl_http_stream_unsent(self.stream.conn) {
+    if let e = self.encoder {
+      if raw.length >= 1024 { return Some(wholeArray(self.framing, "${lines}Content-Encoding: ${self.encoding ?? ""}\r\n", Bytes.join([e.add(raw), e.finish()]))) }
+    }
+    return Some(wholeArray(self.framing, lines, raw))
+  }
+  if let e = self.encoder {
+    self.write(e.add(raw))
+    self.write(e.finish())
+  } else {
+    self.write(raw)
+  }
+  sl_http_stream_last_chunk(self.stream.conn)
+  return None
+}
+
+fn wholeArray(framing: Framing, lines: string, body: Bytes): Response {
+  return Response { status: .Ok, headers: HeaderLines("Content-Type: ${framing.type}\r\n${framing.lines}${lines}"), body: "", bytes: Some(body) }
+}
+
+// A `GET` route that answers with one JSON array, sent as it's made, so it never has to fit in memory: rows from `.stream()`, say, with `out.send(row)` for each.
+// Rejections and failures before the first part is sent, while the first 64 KiB are gathered, get their usual response. After that, the client can only be told the
+// response is incomplete, which it can tell for itself. `encodings` are the compressions it allows, as `[http.gzip()]`, and the client's `Accept-Encoding` picks
+// one. Each route must opt in to compression, since a response holding both a secret and attacker-chosen text can leak the secret through its size.
+pub fn Api.jsonArray<Item: Marshal, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding> = []): Api<Ctx> {
+  let format = self.format
+  return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, value => if let f = format { f.encode(value) } else { jsonText.encode(value) }).notedArray<Item, Path, Query, E>(pattern)
+}
+
+// `.jsonArray`, for anything that's items one after another with something around them.
+fn Api.framed<Item, Path: Marshal, Query: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding>, framing: Framing, encode: fn(Item): string): Api<Ctx> {
+  let params = checkPath<Path>(pattern)
+  checkQuery<Query>(pattern)
+  let enter = self.enter
+  let style = self.style()
+  let vary = "${if encodings.isEmpty() { "" } else { "Vary: Accept-Encoding\r\n" }}${if let v = self.versioning { varyLine(v.resolve) } else { "" }}"
+  let cors = self.app.policy.cors
+  return self.placed("GET", pattern, request => {
+    let whole: Atom<Response?> = Atom.new(None)
+    let chosen = chooseEncoding(request, encodings)
+    let coded = if let e = chosen { "Content-Encoding: ${e.name}\r\n" } else { "" }
+    let head = "Content-Type: ${framing.type}\r\n${framing.lines}X-Accel-Buffering: no\r\n${vary}${coded}${corsLines(cors, request)}"
+    let answer: fn(Req<Ctx, void, Path, Query>): Result<void, E> = req => {
+      let refused = runStream<Item, E>(req.request, head, encode, stream => {
+        sl_http_stream_chunked(stream.conn)
+        let out = Rows { stream, framing, encoding: chosen?.name, encoder: if let e = chosen { Some(e.start()) } else { None }, pending: MutList.empty(), held: 0, any: false, sentAt: sl_http_now_ms() }
+        return match handler(req, out) {
+          Ok(_) => {
+            whole.set(out.finish(vary))
+            None
+          }
+          Err(why) if sl_http_stream_unsent(stream.conn) => Some(why)
+          Err(why) => {
+            stderr.print("${framing.what} failed after it had started, so its client is left with an incomplete one: ${whatFailed(why)}")
+            None
+          }
+        }
+      })
+      if let why = refused { return Err(why) }
+      return Ok()
+    }
+    let answered = answerTyped(request, params, enter, answer, style)
+    if answered.status == .NoContent { return whole.get() ?? wholeArray(framing, vary, Bytes("")) }
+    return answered
+  })
+}
+
+fn Api.notedArray<Item: Marshal, Path: Marshal, Query: Marshal, E>(self, pattern: string): Api<Ctx> { return self }
+
+// What a route that takes and gives XML says for a document, which only a program with `openapi` keeps: the kinds of content it has, and what its shapes
+// call each field, as `xml.Shape.__names` gives it. It's here, and in plain values, as a program with `xml` may have no `openapi`, and the other way round.
+fn Api.notedXml<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, method: string, pattern: string, kinds: List<string>, names: fn(): List<(string, string, __Wire)>): Api<Ctx> { return self }
+
+pub fn Group.jsonArray<Item: Marshal, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding> = []): Group<Ctx> { // `Api.jsonArray`
+  let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
+  return self with { api: self.api.jsonArray<Item, Path, Query>(full, handler, encodings: encodings) }
+}
+
+// A `GET` route that answers with bytes, sent as they're made, so a download never has to fit in memory or on disk: an archive from `zip.writer()` or
+// `tar.writer()`, say, with `out.send(piece)` for each piece. `contentType` is the type it declares. With a `filename`, a browser saves it under that name
+// instead of showing it. Holding back, failures and `encodings` are as for `.jsonArray`, and the route isn't in an OpenAPI document.
+pub fn Api.download<Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Bytes>): Result<void, E>, contentType: string = "application/octet-stream", filename: string? = None, encodings: List<Encoding> = []): Api<Ctx> {
+  if contentType.contains("\r") || contentType.contains("\n") { panic("a content type can't have line breaks in it") }
+  let framing = Framing { type: contentType, open: "", between: "", close: "", what: "a download", lines: if let name = filename { "Content-Disposition: ${attachment(name)}\r\n" } else { "" } }
+  return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => __unchecked(piece))
+}
+
+pub fn Group.download<Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Bytes>): Result<void, E>, contentType: string = "application/octet-stream", filename: string? = None, encodings: List<Encoding> = []): Group<Ctx> { // `Api.download`
+  let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
+  return self with { api: self.api.download<Path, Query>(full, handler, contentType: contentType, filename: filename, encodings: encodings) }
+}
+
+// `Content-Disposition` for a file to save as `name`: in quotes for a client that reads only ASCII, with `_` for what isn't, and as RFC 5987 has it for the rest.
+fn attachment(name: string): string {
+  let plain = MutList.empty<string>()
+  let exact = MutList.empty<string>()
+  let digits = "0123456789ABCDEF"
+  for at in 0..name.length {
+    let b = name.byteAt(at)
+    let letter = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x2D || b == 0x2E || b == 0x5F
+    plain.push(if letter || b == 0x20 { name.slice(at, to: at + 1) } else if b >= 0x80 && b < 0xC0 { "" } else { "_" })
+    exact.push(if letter { name.slice(at, to: at + 1) } else { "%${digits.slice(b >> 4, to: (b >> 4) + 1)}${digits.slice(b & 15, to: (b & 15) + 1)}" })
+  }
+  return "attachment; filename=\"${plain.join("")}\"; filename*=UTF-8''${exact.join("")}"
+}
+
+// A raw route, with a `Reply` and nothing decoded, but behind the guards so far. It isn't in a document and isn't affected by `versions`, so the document itself is
+// served with it.
+pub fn Api.plain(self, method: string, pattern: string, handler: Handler): Api<Ctx> {
+  let enter = self.enter
+  let guarded: Handler = request => {
+    if let Err(refused) = enter(request) { return refused }
+    return handler(request)
+  }
+  return self with { app: self.app.route(method, pattern, guarded) }
+}
+
+pub fn Api.http2(self, maxStreams: int = 100, maxBuffered: int = 16777216): Http2 { // `App.http2`, once the routes are all there
+  if let v = self.versioning { v.settle(v) }
+  return self.app.http2(maxStreams: maxStreams, maxBuffered: maxBuffered)
+}
+
+pub fn Api.serve(self, server: Server) { // `App.serve`
+  if let v = self.versioning { v.settle(v) }
+  self.app.serve(server)
+}
+
+pub fn Api.start(self, s: Scope, host: string, port: int, workers: int = 1, tls: Tls? = None): Result<Server, Error> { // `App.start`
+  if let v = self.versioning { v.settle(v) }
+  return self.app.start(s, host, port, workers: workers, tls: tls)
+}
+
+// Health checks: a route for whatever decides whether to send this program requests, and another for whatever decides whether to restart it.
+//
+//   http.api()
+//     .health("/livez")
+//     .health("/readyz", checks: [http.check("db", () => pool.check()), http.check("mail", () => mailer.check())])
+//
+// With checks, it's readiness: a 200 while all of them pass, and a 503 while one fails or once the program has been asked to stop, so no more requests come its way.
+// With none, it's liveness: a 200 as long as the process answers at all, stopping or not, so a database being down doesn't get the program restarted.
+
+// One thing a health route checks, created by `http.check`.
+pub opaque type Check = { name: string, timeout: Duration, run: fn(): string? }
+
+// A check called `name`, which passes while `run` returns `Ok`. A library that can report whether it's working has a `check()` for this, as `pool.check()`, and
+// nothing unlisted is checked. `run` is a plain `fn`, so it can capture a `Pool`, an `Atom` or a client. After `timeout` it's stopped wherever it's waiting and
+// counts as failing. One that never waits can't be stopped, and holds everything else up for as long as it takes.
+pub fn check<E>(name: string, run: fn(): Result<void, E>, timeout: Duration = Duration.seconds(5)): Check {
+  return Check {
+    name,
+    timeout,
+    run: () => match run() {
+      Ok(_) => None
+      Err(why) => Some(whatFailed(why))
+    },
+  }
+}
+
+// One check's result in a health response: `status` is `ok`, `failed`, `timed_out` or `panicked`, `ms` is how long it took, and `error` is why, included only with
+// `detail: true`.
+pub type CheckResult: Marshal = { status: string, ms: int, error: string? }
+
+// A health route's response: `status` is `ok`, `failed` if any check isn't `ok`, or `stopping`, which runs no checks.
+pub type Health: Marshal = { status: string, checks: Map<string, CheckResult> }
+
+type HealthState = { failing: Set<string>, at: int, last: Response? }
+
+fn Check.outcome(self): CheckResult {
+  let began = __clockNanos()
+  let run = self.run
+  let ended = Cancel.after(self.timeout).run(() => catchPanic(() => run()))
+  let ms = (__clockNanos() - began) / 1000000
+  return match ended {
+    Ok(None) => CheckResult { status: "ok", ms, error: None }
+    Ok(Some(why)) => CheckResult { status: "failed", ms, error: Some(why) }
+    Err(_: Cancelled) => CheckResult { status: "timed_out", ms, error: Some("it took longer than ${self.timeout.toShortString()}") }
+    Err(panic: Error) => CheckResult { status: "panicked", ms, error: Some(panic.message()) }
+  }
+}
+
+// Each in a task of its own, so all of them together take as long as the slowest.
+fn runChecks(checks: List<Check>): List<CheckResult> {
+  let done: Channel<(int, CheckResult)> = Channel.bounded(checks.length)
+  scope s {
+    for i, check in checks {
+      s.spawn(() => done.send((i, check.outcome())))
+    }
+  }
+  let found = MutMap.empty<int, CheckResult>()
+  for _ in checks {
+    if let (i, result) = done.recv() { found.put(i, result) }
+  }
+  var out = List.empty<CheckResult>()
+  for i, _ in checks { out = out.add(found.get(i) ?? CheckResult { status: "failed", ms: 0, error: None }) }
+  return out
+}
+
+// A `Health` as JSON, written out here so a missing `error` is left out rather than `null`.
+fn healthResponse(status: string, checks: List<(string, __Wire)>): Response {
+  return Response {
+    status: if status == "ok" { .Ok } else { .ServiceUnavailable },
+    headers: HeaderLines("Content-Type: application/json\r\nCache-Control: no-store\r\n"),
+    body: jsonText.__encode(__object([("status", __Wire.Text(status)), ("checks", __object(checks))])),
+    bytes: None,
+  }
+}
+
+// Reported once when a check starts failing and once when it passes again, however often it's run: on standard error, or to the logger `http.health` in a program
+// that imports `log`. The reason is reported whether or not the route shows it, as the error's name, or its own `toString` or `Error` message, never its fields.
+fn healthChanged(pattern: string, name: string, failure: string?) {
+  if let why = failure {
+    stderr.print("http: the health check `${name}` on ${pattern} is failing: ${why}")
+  } else {
+    stderr.print("http: the health check `${name}` on ${pattern} is passing again")
+  }
+}
+
+fn healthHandler(pattern: string, checks: List<Check>, detail: bool, reuse: Duration?): Handler {
+  for i, check in checks {
+    if checks.take(i).any(other => other.name == check.name) { panic("the health route ${pattern} has two checks called `${check.name}`") }
+  }
+  if checks.isEmpty() { return _ => healthResponse("ok", []) }
+  let state = Atom.new(HealthState { failing: Set.empty(), at: 0, last: None })
+  let keep = reuse?.totalNanos() ?? 0
+  return _ => {
+    // No checks run once it's stopping, since what they check may be closing too, and the answer is the same whatever they'd say.
+    if program.stopping() { return healthResponse("stopping", []) }
+    let before = state.get()
+    if let last = before.last {
+      if __clockNanos() - before.at < keep { return last }
+    }
+    let results = runChecks(checks)
+    var failing = Set.empty<string>()
+    var shown = List.empty<(string, __Wire)>()
+    for i, check in checks {
+      let result = results[i]
+      if result.status != "ok" { failing = failing.add(check.name) }
+      var fields = [("status", __Wire.Text(result.status)), ("ms", __Wire.Number("${result.ms}"))]
+      if let why = result.error, detail { fields = fields.add(("error", __Wire.Text(why))) }
+      shown = shown.add((check.name, __object(fields)))
+    }
+    let response = healthResponse(if failing.length == 0 { "ok" } else { "failed" }, shown)
+    let was = state.modify(s => (HealthState { failing, at: __clockNanos(), last: Some(response) }, s.failing))
+    for i, check in checks {
+      let bad = failing.has(check.name)
+      if bad != was.has(check.name) { healthChanged(pattern, check.name, if bad { Some(results[i].error ?? results[i].status) } else { None }) }
+    }
+    return response
+  }
+}
+
+// A route that reports whether this program is healthy, as JSON: `{"status":"ok","checks":{"db":{"status":"ok","ms":2}}}`. A `HEAD` gets the same status with no
+// body.
+pub fn App.health(
+  self,
+  pattern: string,
+  // With checks, it's readiness: a 200 while every one passes, and a 503 while any fails, times out or panics, and once the program has been told to stop.
+  // With none, it's liveness: a 200 whatever else is going on. Checks run at once, each in a task of its own.
+  checks: List<Check> = [],
+  // Puts why a check failed in the response as `error`, for a route nobody outside can reach. Otherwise the reason only goes to the log, once each time it
+  // changes.
+  detail: bool = false,
+  // How long a response can be reused, for something that polls every second. Without it, the checks run on every request.
+  reuse: Duration? = None,
+  traced: bool = false, // whether a program that imports `otel` gets a span, metric and access log for it
+): App {
+  let added = self.route("GET", pattern, healthHandler(pattern, checks, detail, reuse))
+  return if traced { added } else { added.untracedLast() }
+}
+
+fn App.untracedLast(self): App { return self }
+
+// `App.health`, behind the guards so far like any route here, so put it before the first `.guard` for callers with no token. It's in a document only if
+// `documented`.
+pub fn Api.health(self, pattern: string, checks: List<Check> = [], detail: bool = false, reuse: Duration? = None, traced: bool = false, documented: bool = false): Api<Ctx> {
+  let added = self.plain("GET", pattern, healthHandler(pattern, checks, detail, reuse))
+  let quiet = if traced { added } else { added with { app: added.app.untracedLast() } }
+  return if documented { quiet.notedHealth(pattern) } else { quiet }
+}
+
+fn Api.notedHealth(self, pattern: string): Api<Ctx> { return self }
+
+pub fn Group.health(self, pattern: string, checks: List<Check> = [], detail: bool = false, reuse: Duration? = None, traced: bool = false, documented: bool = false): Group<Ctx> { // `Api.health`
+  return self with { api: self.api.health("${self.prefix}${pattern}", checks: checks, detail: detail, reuse: reuse, traced: traced, documented: documented) }
+}
+
+// For a site without TLS, which is only ever one on the browser's own machine: cookies set by the routes so far lose `Secure`, since a browser wouldn't send them
+// back otherwise. So a program declares once whether it has TLS, and each `.cookie` doesn't need to. Nothing changes if `plain` is false.
+pub fn App.plainCookies(self, plain: bool = true): App {
+  if !plain { return self }
+  return self with { routes: self.routes.map(route => route with { handler: request => withoutSecure(route.handler(request)) }) }
+}
+
+pub fn Api.plainCookies(self, plain: bool = true): Api<Ctx> { return self with { app: self.app.plainCookies(plain: plain) } } // `App.plainCookies`
+
+fn withoutSecure(reply: Reply): Reply {
+  return match reply {
+    r: Response => {
+      let lines = r.headers.value.split("\r\n").map(line => if line.startsWith("Set-Cookie:") { line.stripSuffix("; Secure") ?? line } else { line })
+      r with { headers: HeaderLines(lines.join("\r\n")) }
+    }
+    other => other
+  }
+}
+
+// A new response that removes a cookie. The cookie must have been set the same way for this to work.
+pub fn Response.clearCookie(self, name: string): Response { return self.cookie(name, "", maxAge: Duration.seconds(0)) }
+
+// A field of a form the browser posted as `application/x-www-form-urlencoded`, percent-decoded as `queryParam` is. `None` if it's missing or the body isn't a form.
+pub fn Request.form(self, name: string): string? {
+  let kind = self.header("Content-Type") else { return None }
+  if !kind.lower(ascii: true).startsWith("application/x-www-form-urlencoded") { return None }
+  return sl_http_query_param(self.body(), name)
+}
+
+// A response with a page in it. Each `${...}` is shown as it would be anywhere else, then escaped, so outside input can't become part of the page. An `Html` goes in
+// as it is (`html.fragment` makes one from a piece of markup), a `List<Html>` is each item in turn, and an `Html?` is nothing when `None`. Where escaping isn't
+// enough, as inside `<script>`, it doesn't compile. For markup written whole in advance, `http.rawHtml` takes it as it is.
+pub fn page(html: __HtmlTemplate): Response { return Response { status: .Ok, headers: HeaderLines("Content-Type: text/html; charset=utf-8\r\n"), body: html.text(), bytes: None } }
+
+// WebSockets: a route that a browser's `new WebSocket(url)` opens, and that both sides can send on while it's open.
+//
+//   http.api().webSocket<In = Say, Out = Note>("/chat", (req, socket) => {
+//     scope s {
+//       s.spawn(() => { while let note = inbox.recv() { socket.send(note) } })
+//       while let said = socket.recv() { room.update(r => r.say(said)) }
+//     }
+//     return Ok()
+//   })
+//
+// Until it sends or receives, the handler is answering a request like any other, so an `Err` from it gets a route's usual response. Its first `send` or `recv`
+// sends the `101`, and from then on the connection belongs to the socket until one side closes it. A message that doesn't decode as `In` closes it
+// with 1007.
+
+extern "http.h" {
+  fn sl_ws_refusal(method: string, head: string, origins: string): int
+  fn sl_ws_chosen(head: string, protocols: string): string
+  fn sl_ws_lines(head: string, chosen: string): string
+  fn sl_ws_open(lines: string, path: string, requestHead: string): int
+  fn sl_ws_unsent(socket: int): bool
+  fn sl_ws_stopping(socket: int): bool
+  fn sl_ws_start(socket: int): bool
+  fn sl_ws_send(socket: int, opcode: int, payload: string): bool
+  fn sl_ws_close(socket: int, code: int, reason: string)
+  fn sl_ws_read(socket: int): int
+  fn sl_ws_message(socket: int): string
+  fn sl_ws_peer_code(socket: int): int
+  fn sl_ws_peer_reason(socket: int): string
+  fn sl_ws_end(socket: int)
+}
+
+// What the other side sent when it closed: an RFC 6455 code and a reason, which can be empty. 1005 means a close with no code, and 1006 means none ever came, because
+// the connection just ended.
+pub type Closing = { code: int, reason: string }
+
+// One end of a WebSocket, passed to a `.webSocket` route's handler. It receives `In` and sends `Out`, as text: a `string` as is and anything else as JSON, except
+// `Bytes`, which is a binary message. If it's kept elsewhere, it outlives its connection, and sending on it then panics, as for a `Stream`.
+pub opaque type WebSocket<In = string, Out = string> = {
+  conn: int,
+  live: Atom<bool>,
+  opened: Atom<bool>,
+  started: Channel<bool>,
+  events: Channel<int>,
+  inbox: Channel<In>,
+  heard: Atom<Closing?>,
+  stopReader: Cancel,
+  encode: fn(Out): string,
+  format: jsonText.Format?,
+  pub protocol: string?, // the subprotocol both sides agreed on, from the route's `protocols`, if any
+}
+
+let HANDLER_DONE = 1
+let READER_DONE = 2
+let SEND_FAILED = 3
+let CLOSING = 4
+
+// The next message, waiting as long as it takes, or `None` once either side has closed the socket; `closing()` returns how. The first `recv` or `send` opens the socket.
+pub fn WebSocket.recv(self): In? {
+  self.start()
+  return self.inbox.recv()
+}
+
+// `recv`, waiting at most `limit`. A waiting handler can use this to send a `ping` now and then, since a proxy can treat a quiet connection as dead.
+pub fn WebSocket.recvWithin(self, limit: Duration): Recv<In> {
+  self.start()
+  return self.inbox.recvWithin(limit)
+}
+
+// Sends one message. If the socket has closed, or the client stops reading for `readTimeout`, this ends the handler, as anywhere else it would wait, since nothing more
+// would be read.
+pub fn WebSocket.send(self, value: Out) {
+  if __isType<Out, Bytes>() { self.frame(2, __unchecked(__asSame<Out, Bytes>(value))) } else { self.frame(1, self.encode(value)) } // a binary message for `Bytes`
+}
+
+// Sends a ping, which the other side answers by itself, and which stops a proxy deciding a quiet connection is dead. A browser page never sees it.
+pub fn WebSocket.ping(self) { self.frame(9, "") }
+
+// Starts closing from this side, with a code and reason. Nothing more can be sent, and `recv` returns `None` once the other side closes too, or after a second if it
+// doesn't. A handler that returns closes with 1000, or 1011 if it fails, so this is for sending something else. Panics on a code that can't be sent: anything but
+// 1000 to 1003, 1007 to 1014, and 3000 to 4999, the last thousand being the program's own.
+pub fn WebSocket.close(self, code: int = 1000, reason: string = "") {
+  if !closeCodeOk(code) { panic("a WebSocket can't be closed with ${code}: it's 1000 for an ordinary end, 1008 for a client that's broken a rule, or 4000 to 4999 for the program's own") }
+  if reason.length > 123 { panic("a close's reason can be at most 123 bytes, and this is ${reason.length}") }
+  self.check()
+  self.start()
+  sl_ws_close(self.conn, code, reason)
+  let _ = self.events.trySend(CLOSING)
+}
+
+// How the socket closed, once it has, or `None` until then.
+pub fn WebSocket.closing(self): Closing? { return self.heard.get() }
+
+fn closeCodeOk(code: int): bool { return (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999) }
+
+fn WebSocket.check(self) {
+  if !self.live.get() { panic("this socket's handler has finished, so it's closed") }
+}
+
+// Sends the `101`, once, which lets the connection's task start reading.
+fn WebSocket.start(self) {
+  if self.opened.get() || !self.live.get() { return }
+  if self.opened.modify(was => (true, was)) { return }
+  if sl_ws_start(self.conn) {
+    self.started.send(true)
+  } else {
+    self.gone()
+  }
+}
+
+fn WebSocket.frame(self, opcode: int, payload: string) {
+  self.check()
+  self.start()
+  if !sl_ws_send(self.conn, opcode, payload) { self.gone() }
+}
+
+// Tells the connection's task that nobody is listening any more, which ends the handler and gives it the chance to.
+fn WebSocket.gone(self) {
+  let _ = self.events.trySend(SEND_FAILED)
+  yield()
+}
+
+// A message as an `In`: a `string` takes the text as is, `void` takes nothing, and anything else is JSON. Otherwise it's the close code and reason.
+fn messageOf<In: Marshal>(kind: int, payload: string, format: jsonText.Format?): Result<In, (int, string)> {
+  if __isVoid<In>() { return Err((1003, "this socket takes no messages")) }
+  // A socket of `Bytes` takes binary messages, as is, and any other takes text.
+  if __isType<In, Bytes>() {
+    if kind != 2 { return Err((1003, "this socket only takes binary messages")) }
+    return Ok(__asSame<Bytes, In>(payload.toBytes()))
+  }
+  if kind != 1 { return Err((1003, "this socket only takes text")) }
+  // Text as is, with no JSON involved, so a socket of strings doesn't pull JSON in at all.
+  if __isType<In, string>() { return Ok(__asSame<string, In>(payload)) }
+  return match if let f = format { f.decode<In>(payload) } else { jsonText.decode<In>(payload) } {
+    Ok(value) => Ok(value)
+    Err(found) => Err((1007, found.problems.first()?.message ?? "that isn't what this socket takes"))
+  }
+}
+
+// The extra headers for a socket's `101` and the chosen subprotocol, or the response to refuse it with: for a request that isn't asking for a WebSocket, comes from a
+// page on another site, or has a broken handshake. `origins` and `protocols` are one per line. A page on one of `cors`'s origins can open it too, and any page
+// can after `crossOrigin(.Allow)`.
+fn handshake(request: Request, origins: string, protocols: string, policy: Policy): Result<(string, string?), Response> {
+  let found = sl_ws_refusal(request.method, request.headerBlock, origins)
+  let refused = if found == 403 && policy.welcomes(request) { 0 } else { found }
+  if refused != 0 {
+    let why = match refused {
+      400 => "`Sec-WebSocket-Key` has to be 16 bytes in base64"
+      403 => "a page from another site can't open this socket"
+      _ => "this is a WebSocket, which is a GET with `Upgrade: websocket`, `Connection: Upgrade` and `Sec-WebSocket-Version: 13`"
+    }
+    let problem = problemSaying(Status.fromCode(refused) ?? .BadRequest, Some(why))
+    return Err(problem with { headers: HeaderLines("${problem.headers.value}Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n") })
+  }
+  let chosen = sl_ws_chosen(request.headerBlock, protocols)
+  return Ok((sl_ws_lines(request.headerBlock, chosen), if chosen.isEmpty() { None } else { Some(chosen) }))
+}
+
+// Sites and subprotocols in `handshake`'s form. They can't contain line breaks, since nothing that can be sent can.
+fn oneToALine(what: string, items: List<string>): string {
+  for item in items {
+    if item.contains("\n") || item.contains("\r") { panic("a WebSocket's ${what} can't have a line break in it") }
+  }
+  return items.join("\n")
+}
+
+// What a socket's route returns to the server. It's never sent for a socket that opened, since the connection is over by then. One that couldn't open, as with
+// `handle`, says it needs an upgrade.
+fn upgradeNeeded(): Response {
+  let problem = problemSaying(.UpgradeRequired, Some("a WebSocket needs a connection of its own"))
+  return problem with { headers: HeaderLines("${problem.headers.value}Upgrade: websocket\r\n") }
+}
+
+// The connection's own task, as for a stream. The handler has a task of its own, and once the socket is open, the connection's task reads, with a third task here
+// keeping the two apart: whichever event it hears first decides. The handler finishing closes the socket, and the reader then has a second to hear the client close
+// too. The reader finishing, because the client closed or went, leaves the handler to learn that from `recv` or its next `send`, unless the server is stopping. The
+// handler is finished by the time this returns. The returned value is why it failed, if it did, which is only answered if the socket never opened.
+fn runSocket<In: Marshal, Out: Marshal, E>(request: Request, lines: string, protocol: string?, handler: fn(WebSocket<In, Out>): Result<void, E>, format: jsonText.Format? = None): E? {
+  let conn = sl_ws_open(lines, request.path, request.headerBlock)
+  if conn == 0 { return None }
+  let live = Atom.new(true)
+  let refused: Atom<E?> = Atom.new(None)
+  let socket: WebSocket<In, Out> = WebSocket {
+    conn,
+    live,
+    opened: Atom.new(false),
+    started: Channel.bounded(1),
+    events: Channel.bounded(8),
+    inbox: Channel.bounded(32),
+    heard: Atom.new(None),
+    stopReader: Cancel.new(),
+    encode: value => eventData(value, format: format),
+    format,
+    protocol,
+  }
+  defer {
+    live.set(false)
+    sl_ws_end(conn)
+  }
+  scope s {
+    s.spawn(() => {
+      var code = 1011 // what a panic closes with, since nothing else sets a code
+      defer {
+        socket.started.close()
+        socket.inbox.close()
+        if socket.opened.get() { sl_ws_close(conn, code, "") }
+        let _ = socket.events.trySend(HANDLER_DONE)
+      }
+      match handler(socket) {
+        Ok(_) => {
+          socket.start() // a handler that sends nothing still opens the socket, so it can be closed properly
+          code = 1000
+        }
+        Err(why) if sl_ws_unsent(conn) => refused.set(Some(why))
+        Err(why) => stderr.print("a WebSocket failed after it had opened, so it closed with 1011: ${whatFailed(why)}")
+      }
+    })
+    var readerDone = true
+    if socket.started.recv() is Some(_) {
+      readerDone = false
+      s.spawn(() => {
+        defer {
+          socket.heard.set(Some(Closing { code: sl_ws_peer_code(conn), reason: sl_ws_peer_reason(conn) }))
+          socket.inbox.close()
+          let _ = socket.events.trySend(READER_DONE)
+        }
+        let _ = socket.stopReader.run(() => readMessages(socket))
+      })
+    }
+    var handlerDone = false
+    var stopping = false
+    while true {
+      let event = socket.events.recv() ?? HANDLER_DONE
+      if event == SEND_FAILED { break }
+      if event == HANDLER_DONE { handlerDone = true }
+      if event == READER_DONE { readerDone = true }
+      if handlerDone && readerDone { break }
+      if readerDone && sl_ws_stopping(conn) { break }
+      // This side has closed, and the other has a second to close too.
+      if (event == CLOSING || handlerDone) && !readerDone && !stopping {
+        stopping = true
+        s.spawn(() => {
+          sleep(Duration.seconds(1))
+          socket.stopReader.cancel()
+        })
+      }
+    }
+    s.cancel()
+  }
+  return refused.get()
+}
+
+fn readMessages<In: Marshal, Out: Marshal>(socket: WebSocket<In, Out>): Result<void, void> {
+  while true {
+    let kind = sl_ws_read(socket.conn)
+    if kind == 0 { return Ok() }
+    match messageOf<In>(kind, sl_ws_message(socket.conn), socket.format) {
+      Ok(value) => socket.inbox.send(value)
+      Err((code, why)) => sl_ws_close(socket.conn, code, why.cut(123))
+    }
+  }
+}
+
+// A `GET` route that's a WebSocket, for as long as the handler runs and the client stays.
+pub fn App.webSocket(
+  self,
+  pattern: string,
+  handler: fn(Request, WebSocket),
+  origins: List<string> = [], // other sites whose pages can open it, as in `"https://app.example.com"`, besides those `cors` lets in
+  protocols: List<string> = [], // the subprotocols it speaks; the first one a client offers is chosen
+): App {
+  let sites = oneToALine("origins", origins)
+  let spoken = oneToALine("protocols", protocols)
+  let policy = self.policy
+  return self.get(pattern, request => {
+    let (lines, protocol) = match handshake(request, sites, spoken, policy) {
+      Ok(agreed) => agreed
+      Err(refused) => { return refused }
+    }
+    let _ = runSocket<string, string, bool>(request, lines, protocol, socket => {
+      handler(request, socket)
+      return Ok()
+    })
+    upgradeNeeded()
+  })
+}
+
+// `App.webSocket`, after guards and decoding like any other route, so rejected requests get their usual response. So does an `Err` from the handler, as long as it hasn't
+// opened the socket; after that it closes with 1011 and the error goes to standard error. Messages are `In` one way and `Out` the other, text by default.
+pub fn Api.webSocket<In: Marshal = string, Out: Marshal = string, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, WebSocket<In, Out>): Result<void, E>, origins: List<string> = [], protocols: List<string> = []): Api<Ctx> {
+  let params = checkPath<Path>(pattern)
+  checkQuery<Query>(pattern)
+  let enter = self.enter
+  let style = self.style()
+  let format = self.format
+  let extra = if let v = self.versioning { varyLine(v.resolve) } else { "" }
+  let sites = oneToALine("origins", origins)
+  let spoken = oneToALine("protocols", protocols)
+  let policy = self.app.policy
+  return self.placed("GET", pattern, request => {
+    let (lines, protocol) = match handshake(request, sites, spoken, policy) {
+      Ok(agreed) => agreed
+      Err(refused) => { return refused }
+    }
+    let answer: fn(Req<Ctx, void, Path, Query>): Result<void, E> = req => {
+      let refused = runSocket<In, Out, E>(req.request, "${lines}${extra}", protocol, socket => handler(req, socket), format: format)
+      if let why = refused { return Err(why) }
+      return Ok()
+    }
+    let answered = answerTyped(request, params, enter, answer, style)
+    if answered.status == .NoContent { return upgradeNeeded() }
+    return answered
+  }).notedSocket<In, Out, Path, Query, E>(pattern)
+}
+
+fn Api.notedSocket<In: Marshal, Out: Marshal, Path: Marshal, Query: Marshal, E>(self, pattern: string): Api<Ctx> { return self }
+
+pub fn Group.webSocket<In: Marshal = string, Out: Marshal = string, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, WebSocket<In, Out>): Result<void, E>, origins: List<string> = [], protocols: List<string> = []): Group<Ctx> { // `Api.webSocket`
+  let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
+  return self with { api: self.api.webSocket<In, Out, Path, Query>(full, handler, origins: origins, protocols: protocols) }
+}
+
+// Uploads: a form a browser posts as `multipart/form-data`, which is how it sends a file.
+//
+//   fn kept(form: http.Multipart): Result<int, http.UploadError> {
+//     var files = 0
+//     while let part = try form.next() {
+//       if part.filename.isNone() { continue }
+//       let saved = try part.save()
+//       if saved.moveTo("photos/${Uuid.v7()}").isOk() { files += 1 }
+//     }
+//     return Ok(files)
+//   }
+//
+//   http.app().upload("/photos", (req, form) => match kept(form) {
+//     Ok(files) => "${files} kept"
+//     Err(why) => why.response()
+//   }, limits: http.UploadLimits { maxTotal: 2147483648, maxFile: 2147483648 })
+//
+// A body within the server's `maxBody` is read before the handler runs, as any body is. A longer one, up to the route's `maxTotal`, is left on its connection and
+// read as the handler goes through it, a part at a time, so none of it is held but the part being read: `save` writes a file of any size without it being in memory.
+// So is a chunked one, whatever its length, as that isn't known until all of it has arrived.
+// To every other route a body over `maxBody` is still a 413. What goes over a limit is an `UploadError` that says which, and a body that isn't read to its end is the
+// last on its connection.
+//
+// A saved file is in a directory made for the request, under a name the client had no say in, and it's removed when the handler returns, however it returns,
+// unless it's been moved. A program that's killed leaves what it had saved. Text is read as UTF-8, with U+FFFD for what isn't, so a `_charset_` field is passed over.
+extern "http.h" {
+  type HttpMultipart drops sl_http_mp_free
+  fn sl_http_mp_open(path: string, requestHead: string, body: string, maxTotal: int, maxParts: int, maxPartHead: int, timeoutMs: int, dir: string): HttpMultipart
+  fn sl_http_mp_free(reader: HttpMultipart)
+  fn sl_http_mp_next(reader: HttpMultipart): int
+  fn sl_http_mp_name(reader: HttpMultipart): string
+  fn sl_http_mp_filename(reader: HttpMultipart): string?
+  fn sl_http_mp_type(reader: HttpMultipart): string?
+  fn sl_http_mp_read(reader: HttpMultipart, most: int, which: int, limit: int): string
+  fn sl_http_mp_save(reader: HttpMultipart, limit: int): string
+  fn sl_http_mp_saved_size(reader: HttpMultipart): int
+  fn sl_http_mp_failed(reader: HttpMultipart): int
+  fn sl_http_mp_limit(reader: HttpMultipart): int
+  fn sl_http_mp_most(reader: HttpMultipart): int
+  fn sl_http_mp_why(reader: HttpMultipart): string
+  fn sl_http_mp_end(reader: HttpMultipart)
+  fn sl_http_large_route(before: int, method: string, pattern: string): int
+  fn sl_http_large_has(routes: int, method: string, pattern: string): bool
+  fn sl_http_upload_problem(status: int, code: string, limit: string, most: int, detail: string): string
+}
+
+// What an upload route takes; sizes are in bytes. `http.UploadLimits { maxTotal: 2147483648, maxFile: 2147483648 }` takes a 2 GiB file.
+pub type UploadLimits = {
+  maxTotal: int = 10485760, // the whole body, as its `Content-Length` states, so one over this is rejected before any of it is read. A chunked one's is counted as it's read
+  maxFile: int = 10485760, // one part read with `save`, `read` or `bytes`
+  maxField: int = 65536, // one part read with `text`, which is held in memory
+  maxParts: int = 100, // how many parts, read or not
+  maxPartHead: int = 4096, // one part's own headers
+  timeout: Duration = Duration.minutes(5), // for all of a body over the server's `maxBody`, or a chunked one, to arrive. Each piece of it also has the server's `readTimeout`
+  dir: string? = None, // where files are saved, each request's in a directory of its own; `TMPDIR` if that's set, or `/tmp`
+}
+
+// Why a body couldn't be read as `multipart/form-data`. It's an `HttpError`, so a typed route can return it as it is, and `response()` is the same answer for any
+// other handler. None of them holds anything the client sent.
+pub type UploadError: HttpError =
+  | TooLarge { limit: string, max: int } // over the limit of that name in `UploadLimits`, which is `max`: a 413
+  | Malformed { detail: string } // not a body as RFC 7578 defines it, and `detail` says where: a 400
+  | NotMultipart // its `Content-Type` isn't `multipart/form-data`: a 415
+  | CutShort { detail: string } // the client went away, or the request was cancelled, before all of it arrived: a 400
+  | TimedOut // it took longer to arrive than `timeout`, or a piece of it than the server's `readTimeout`: a 408
+  | NotSaved // a file couldn't be written, and standard error says why: a 500
+
+fn UploadError.status(self): Status {
+  return match self {
+    .TooLarge { .. } => .ContentTooLarge
+    .Malformed { .. } => .BadRequest
+    .NotMultipart => .UnsupportedMediaType
+    .CutShort { .. } => .BadRequest
+    .TimedOut => .RequestTimeout
+    .NotSaved => .InternalServerError
+  }
+}
+
+fn UploadError.code(self): string {
+  return match self {
+    .TooLarge { .. } => "upload_too_large"
+    .Malformed { .. } => "upload_malformed"
+    .NotMultipart => "not_multipart"
+    .CutShort { .. } => "upload_cut_short"
+    .TimedOut => "upload_timed_out"
+    .NotSaved => "upload_not_saved"
+  }
+}
+
+// What a client is sent for it: a problem, as a typed route's errors are, with `limit` and `max` or `detail` beside its `code`. C writes it, so a server whose
+// upload routes aren't typed doesn't include JSON's encoder for this.
+pub fn UploadError.response(self): Response {
+  let (limit, max, detail) = match self {
+    .TooLarge { limit, max } => (limit, max, "")
+    .Malformed { detail } => ("", 0, detail)
+    .CutShort { detail } => ("", 0, detail)
+    _ => ("", 0, "")
+  }
+  let status = self.status()
+  return Response { status, headers: HeaderLines("Content-Type: application/problem+json\r\n"), body: sl_http_upload_problem(status.code, self.code(), limit, max, detail), bytes: None }
+}
+
+// A body's parts, in the order sent. It reads from the request as it goes, so it's only good while its handler runs, on the task that's answering.
+pub mutable opaque type Multipart = { reader: HttpMultipart, limits: UploadLimits, var at: int }
+
+// One part: a field of the form. `name` is the field's, as the client wrote it. `filename` is there if it's a file, and is the client's name for it, cut down to what's
+// after its last `/` or `\`, with no control characters, none that change which way text reads, and no dots or spaces at its end, so it's never `.` or `..`. It can be empty, and it's still whatever the client chose, so it's something to show or
+// to keep beside the file, and not a path to write to. `contentType` is the type the client declares for the part, if any.
+pub mutable opaque type Part = { pub name: string, pub filename: string?, pub contentType: string?, of: Multipart, at: int }
+
+// A part saved to a file, at `path`, which the library chose. It's removed when the handler returns unless it's been moved. `filename` is the part's, or empty, and
+// `contentType` is `application/octet-stream` if the client didn't declare one.
+pub type Upload: Marshal = { filename: string, contentType: string, path: string, size: int }
+
+// Moves the file to keep it, as `fs.move` does: in one step on the same disk, and by copying to another. `Err` if something's at `to` already, unless `replace`.
+pub fn Upload.moveTo(self, to: string, replace: bool = false): Result<void, Error> { return fs.move(self.path, to, replace: replace) }
+
+fn multipartOf(request: Request, limits: UploadLimits): Result<Multipart, UploadError> {
+  let reader = sl_http_mp_open(request.path, request.headerBlock, __unchecked(request.bytes), limits.maxTotal, limits.maxParts, limits.maxPartHead, limits.timeout.__millisUp(), limits.dir ?? "")
+  let form = Multipart { reader, limits, at: 0 }
+  if let why = form.failure() { return Err(why) }
+  return Ok(form)
+}
+
+// Why the reader has stopped, if it has. It stays stopped, so every call after says the same.
+fn Multipart.failure(self): UploadError? {
+  let reader = self.reader
+  return match sl_http_mp_failed(reader) {
+    0 => None
+    1 => {
+      let limit = match sl_http_mp_limit(reader) {
+        0 => "maxTotal"
+        1 => "maxParts"
+        2 => "maxPartHead"
+        3 => "maxField"
+        _ => "maxFile"
+      }
+      Some(UploadError.TooLarge { limit, max: sl_http_mp_most(reader) })
+    }
+    2 => Some(UploadError.Malformed { detail: sl_http_mp_why(reader) })
+    3 => Some(UploadError.NotMultipart)
+    4 => Some(UploadError.CutShort { detail: sl_http_mp_why(reader) })
+    5 => Some(UploadError.TimedOut)
+    _ => {
+      stderr.print("http: an upload wasn't saved: ${sl_http_mp_why(reader)}")
+      Some(UploadError.NotSaved)
+    }
+  }
+}
+
+// The next part, or `None` after the last. What wasn't read of the part before is passed over, and that part can't be read any more.
+pub fn Multipart.next(self): Result<Part?, UploadError> {
+  let reader = self.reader
+  let found = sl_http_mp_next(reader)
+  if found == 0 { return Ok(None) }
+  if found != 1 { return Err(self.failure() ?? UploadError.NotSaved) }
+  self.at += 1
+  return Ok(Some(Part { name: sl_http_mp_name(reader), filename: sl_http_mp_filename(reader), contentType: sl_http_mp_type(reader), of: self, at: self.at }))
+}
+
+fn Part.reader(self): HttpMultipart {
+  if self.of.at != self.at { panic("this part has been passed: it can be read until `next` is called again") }
+  return self.of.reader
+}
+
+fn Part.pieces(self, which: int, limit: int): Result<Bytes, UploadError> {
+  let reader = self.reader()
+  let pieces = MutList.empty<Bytes>()
+  while true {
+    let piece = sl_http_mp_read(reader, 65536, which, limit)
+    if piece.isEmpty() { break }
+    pieces.push(Bytes(piece))
+  }
+  if let why = self.of.failure() { return Err(why) }
+  return Ok(Bytes.join(pieces.freeze()))
+}
+
+// All of it as text, for a field that isn't a file. `Err` if it's over `maxField`.
+pub fn Part.text(self): Result<string, UploadError> { return Ok((try self.pieces(3, self.of.limits.maxField)).toTextLossy()) }
+
+// All of it in memory, for a file small enough to hold. `Err` if it's over `maxFile`.
+pub fn Part.bytes(self): Result<Bytes, UploadError> { return self.pieces(4, self.of.limits.maxFile) }
+
+// The next piece of it, of at most 64 KiB, or `None` at its end, so a file of any size up to `maxFile` can go somewhere other than a file.
+pub fn Part.read(self): Result<Bytes?, UploadError> {
+  let piece = sl_http_mp_read(self.reader(), 65536, 4, self.of.limits.maxFile)
+  if !piece.isEmpty() { return Ok(Some(Bytes(piece))) }
+  if let why = self.of.failure() { return Err(why) }
+  return Ok(None)
+}
+
+// What's left of it, written to a new file as it arrives. `Err` if it's over `maxFile`, and then there's no file.
+pub fn Part.save(self): Result<Upload, UploadError> {
+  let reader = self.reader()
+  let path = sl_http_mp_save(reader, self.of.limits.maxFile)
+  if path.isEmpty() { return Err(self.of.failure() ?? UploadError.NotSaved) }
+  return Ok(Upload { filename: self.filename ?? "", contentType: self.contentType ?? "application/octet-stream", path, size: sl_http_mp_saved_size(reader) })
+}
+
+// A route that takes a `multipart/form-data` body, which the handler goes through with `form.next()`. It's the one kind of route that can take a body over the
+// server's `maxBody`, up to its own `maxTotal`. What the handler saved is removed when it returns. It goes before any other route of its method that takes the
+// same paths, as the server has to know a long body is for an upload before it looks for a route: after one, it panics here, naming both. Nothing is requested
+// from the client until the handler first calls `next`, so one that returns before that has rejected the upload before it was sent, if the client asked first.
+pub fn App.upload(
+  self,
+  pattern: string,
+  handler: fn(Request, Multipart): Reply,
+  limits: UploadLimits = UploadLimits {},
+  method: string = "POST",
+): App {
+  let taking: Handler = request => {
+    let form = match multipartOf(request, limits) {
+      Ok(form) => form
+      Err(why) => { return why.response() }
+    }
+    defer sl_http_mp_end(form.reader)
+    return handler(request, form)
+  }
+  self.clearForUpload(method, pattern, "upload")
+  return self.route(method, pattern, taking).takingLarge(method, pattern)
+}
+
+// Panics if a route that's there already, and doesn't read its own body, could be the one that answers a request this route is for. The server leaves a long
+// body unread by such a route's method and pattern alone, before it looks for a route, so that earlier route would be given such a request with no body.
+fn App.clearForUpload(self, method: string, pattern: string, kind: string) {
+  for route in self.routes {
+    if route.method != method || !patternsMeet(route.pattern, pattern) || sl_http_large_has(self.large.value, route.method, route.pattern) { continue }
+    panic("the ${kind} route `${method} ${pattern}` has to be added before `${route.method} ${route.pattern}`, which takes some of the same paths and would answer them first: a body over `maxBody` is left unread for ${if kind == "upload" { "an" } else { "a" }} ${kind} route, and that route would be given the request with no body")
+  }
+}
+
+// Whether there's a path both patterns match: a `:name` is any segment that isn't empty, and a last `*` is all of the rest, which can be nothing.
+fn patternsMeet(a: string, b: string): bool {
+  let left = a.split("/")
+  let right = b.split("/")
+  var at = 0
+  while true {
+    let x = left.get(at) else { return right.length == at }
+    let y = right.get(at) else { return false }
+    if x == "*" || y == "*" { return true }
+    let either = x.startsWith(":") || y.startsWith(":")
+    if either && ((x.startsWith(":") && y.startsWith(":")) || (!x.isEmpty() && !y.isEmpty())) {
+      at += 1
+      continue
+    }
+    if either || x != y { return false }
+    at += 1
+  }
+  return false
+}
+
+// From here on a body over `maxBody` is left on its connection when the request is for this method and pattern, and to any other it's still a 413. The server
+// decides that before it looks for a route, so an upload route goes before any other of its method that takes the same paths: one that's first answers
+// instead, and to it such a request has no body, as nothing but an upload route can read one from the connection.
+fn App.takingLarge(self, method: string, pattern: string): App {
+  return self with { large: LargeRoutes(sl_http_large_route(self.large.value, method, pattern)) }
+}
+
+// Bodies read a piece at a time as they arrive, as a gRPC call that streams its request needs:
+//
+//   http.app().receive("/logs", (_, body) => {
+//     var bytes = 0
+//     while true {
+//       match body.read() {
+//         Ok(Some(piece)) => bytes += piece.length
+//         Ok(None) => break
+//         Err(why) => { return why.response() }
+//       }
+//     }
+//     return "${bytes} bytes\n"
+//   }, limits: http.ReceiveLimits { maxTotal: 1073741824 })
+//
+// A body within the server's `maxBody` is read before the handler runs, as any body is, and `read` gives it from memory. A longer one, a chunked one, and over
+// HTTP/2 one whose length wasn't said and hasn't all arrived, is left on its connection and read as the handler asks, as an upload's is. Over HTTP/2 its stream's
+// window is given back as the handler takes what's arrived, not as it arrives, so a handler that reads slowly holds its client back, by 256 KiB at most. A body
+// that isn't read to its end is the last on its HTTP/1.1 connection, and over HTTP/2 its stream is reset once the response has gone.
+extern "http.h" {
+  fn sl_http_in_open(stream: int, path: string, requestHead: string, body: string, maxTotal: int, waitMs: int): HttpMultipart
+  fn sl_http_in_read(reader: HttpMultipart, most: int): string
+  fn sl_http_in_end(reader: HttpMultipart)
+  fn sl_http_answering_h2(path: string, requestHead: string): bool
+}
+
+// What a `receive` or `duplex` route takes; sizes are in bytes.
+pub type ReceiveLimits = {
+  maxTotal: int = 10485760, // the whole body: one whose declared length is over this is rejected before any of it is read, and one with no length when it gets there
+  wait: Duration? = None, // how long `read` waits for the next piece before it's `TimedOut`; the server's `readTimeout` if not given
+}
+
+// Why a body couldn't be read to its end. It's an `HttpError`, so a typed route can return it as it is, and `response()` is the same answer for any other handler.
+pub type ReceiveError: HttpError =
+  | TooLarge { max: int } // over `maxTotal`, which is `max`: a 413
+  | CutShort { detail: string } // the client went, or reset its stream, or the request was cancelled, before all of it arrived: a 400
+  | TimedOut // a piece took longer than `wait` to arrive: a 408
+
+fn ReceiveError.status(self): Status {
+  return match self {
+    .TooLarge { .. } => .ContentTooLarge
+    .CutShort { .. } => .BadRequest
+    .TimedOut => .RequestTimeout
+  }
+}
+
+fn ReceiveError.code(self): string {
+  return match self {
+    .TooLarge { .. } => "body_too_large"
+    .CutShort { .. } => "body_cut_short"
+    .TimedOut => "body_timed_out"
+  }
+}
+
+// What a client is sent for it: a problem, with `limit` and `max` or `detail` beside its `code`.
+pub fn ReceiveError.response(self): Response {
+  let (limit, max, detail) = match self {
+    .TooLarge { max } => ("maxTotal", max, "")
+    .CutShort { detail } => ("", 0, detail)
+    .TimedOut => ("", 0, "")
+  }
+  let status = self.status()
+  return Response { status, headers: HeaderLines("Content-Type: application/problem+json\r\n"), body: sl_http_upload_problem(status.code, self.code(), limit, max, detail), bytes: None }
+}
+
+// A request's body as it arrives. It's only good while its handler runs, and on a `duplex` route only in the handler's own task.
+pub mutable opaque type Incoming = { reader: HttpMultipart }
+
+fn incomingOf(stream: int, request: Request, limits: ReceiveLimits): Incoming {
+  let wait = if let w = limits.wait { if w.__millisUp() < 1 { 1 } else { w.__millisUp() } } else { 0 }
+  return Incoming { reader: sl_http_in_open(stream, request.path, request.headerBlock, __unchecked(request.bytes), limits.maxTotal, wait) }
+}
+
+fn Incoming.failure(self): ReceiveError? {
+  let reader = self.reader
+  return match sl_http_mp_failed(reader) {
+    0 => None
+    1 => Some(ReceiveError.TooLarge { max: sl_http_mp_most(reader) })
+    5 => Some(ReceiveError.TimedOut)
+    _ => Some(ReceiveError.CutShort { detail: sl_http_mp_why(reader) })
+  }
+}
+
+// The next piece, as much as has arrived up to 64 KiB, waiting for some if none has, or `None` at the end. Once it's an `Err`, every call after is the same.
+pub fn Incoming.read(self): Result<Bytes?, ReceiveError> {
+  let piece = sl_http_in_read(self.reader, 65536)
+  if !piece.isEmpty() { return Ok(Some(Bytes(piece))) }
+  if let why = self.failure() { return Err(why) }
+  return Ok(None)
+}
+
+fn Incoming.rest(self): Result<Bytes, ReceiveError> {
+  let pieces = MutList.empty<Bytes>()
+  while let piece = try self.read() { pieces.push(piece) }
+  return Ok(Bytes.join(pieces.freeze()))
+}
+
+// A route whose handler reads its body a piece at a time, with `body.read()`, and answers when it likes, before the body has ended or after. It goes before any
+// other route of its method that takes the same paths, as `upload` does, and panics if it doesn't.
+pub fn App.receive(
+  self,
+  pattern: string,
+  handler: fn(Request, Incoming): Reply,
+  limits: ReceiveLimits = ReceiveLimits {},
+  method: string = "POST",
+): App {
+  let taking: Handler = request => {
+    let body = incomingOf(0, request, limits)
+    defer sl_http_in_end(body.reader)
+    if let why = body.failure() { return why.response() }
+    return handler(request, body)
+  }
+  self.clearForUpload(method, pattern, "receive")
+  return self.route(method, pattern, taking).takingLarge(method, pattern)
+}
+
+// A route that reads its body as it arrives while it sends an event stream, both at once, as a gRPC call that streams both ways does: an event can answer each
+// piece as it comes. The handler runs as an `eventStream`'s does, and ends when the client goes. That's over HTTP/2. Over HTTP/1.1, where a client sends all of
+// its body before it reads, the body is read to its end first, and `read` returns it from memory.
+pub fn App.duplex(
+  self,
+  pattern: string,
+  handler: fn(Request, Incoming, Stream),
+  limits: ReceiveLimits = ReceiveLimits {},
+  method: string = "POST",
+): App {
+  let cors = self.policy.cors
+  let taking: Handler = request => {
+    let streams = sl_http_answering_h2(request.path, request.headerBlock)
+    let whole = if streams { request.bytes } else {
+      let first = incomingOf(0, request, limits)
+      defer sl_http_in_end(first.reader)
+      match first.rest() {
+        Ok(all) => all
+        Err(why) => { return why.response() }
+      }
+    }
+    let refused = runStream<string, Response>(request, "${streamHead().headers.value}${corsLines(cors, request)}", text => text, stream => {
+      let body = incomingOf(if streams { stream.conn } else { 0 }, request with { bytes: whole }, limits)
+      defer sl_http_in_end(body.reader)
+      if let why = body.failure() { return Some(why.response()) }
+      handler(request, body, stream)
+      return None
+    })
+    return refused ?? streamHead()
+  }
+  self.clearForUpload(method, pattern, "duplex")
+  return self.route(method, pattern, taking).takingLarge(method, pattern)
+}
+
+// What a typed upload's `Body` asks for: each field's name on the wire and whether it's a list, and the names of an `Upload`'s own fields there.
+type FormShape = { fields: List<(string, bool)>, upload: List<string> }
+
+fn isList<T>(): bool {
+  return match type T {
+    List => true
+    _ => false
+  }
+}
+
+fn formShape<Body>(format: jsonText.Format?): FormShape {
+  let d = jsonText.__decodingFor(format, pointers: true, fromText: true)
+  let fields = MutList.empty<(string, bool)>()
+  inline for f in fieldsOf<Body>() { fields.push((d.key(f.name), isList<f.Type>())) }
+  return FormShape { fields: fields.freeze(), upload: [d.key("filename"), d.key("contentType"), d.key("path"), d.key("size")] }
+}
+
+// The parts a `Body` has a field for, as what it's decoded from: text for a field, and a saved file for a part with a file name. A part it has no field for is
+// passed over, so nothing is saved that nobody asked for, and so is a file input with nothing chosen, which a browser sends as an empty file with no name.
+fn formWire(form: Multipart, shape: FormShape): Result<__Wire, UploadError> {
+  let found = MutList.empty<(string, __Wire)>()
+  while let part = try form.next() {
+    let name = part.name
+    if !shape.fields.any(field => field[0] == name) { continue }
+    if part.filename.isNone() {
+      found.push((name, __Wire.Text(try part.text())))
+      continue
+    }
+    let saved = try part.save()
+    if saved.filename.isEmpty() && saved.size == 0 { continue }
+    let file = MutMap.empty<string, __Wire>()
+    file.put(shape.upload[0], __Wire.Text(saved.filename))
+    file.put(shape.upload[1], __Wire.Text(saved.contentType))
+    file.put(shape.upload[2], __Wire.Text(saved.path))
+    file.put(shape.upload[3], __Wire.Number("${saved.size}"))
+    found.push((name, __Wire.Fields(file.freeze())))
+  }
+  let parts = found.freeze()
+  let out = MutMap.empty<string, __Wire>()
+  for (name, many) in shape.fields {
+    let values = parts.filter(part => part[0] == name).map(part => part[1])
+    if many || values.length > 1 {
+      out.put(name, __Wire.Items(values))
+    } else if values.length == 1 {
+      out.put(name, values[0])
+    }
+  }
+  return Ok(__Wire.Fields(out.freeze()))
+}
+
+// `App.upload` as a typed route: `Body` is a record with a field for each part of the form it expects, by name. A field that's an `http.Upload` is a file, saved
+// before the handler runs and removed after it unless it's been moved, a `List<http.Upload>` is every file sent under that name, and any other field is read from a
+// part's text as a query's is. Guards, the path and the query come first, so a request that's rejected has none of its body read. It goes before any other route
+// of its method that takes the same paths, as `App.upload` does, and it can't be one of several versions of a URL: either panics where the route is added. A body that can't be read is the
+// `UploadError`'s response, and a field that's missing or wrong is a 400 that says which.
+//
+//   type NewPhoto = { title: string, photo: http.Upload }
+//
+//   http.api().upload<Body = NewPhoto>("/photos", req => {
+//     try req.body.photo.moveTo("photos/${Uuid.v7()}")
+//     return Ok(http.created(Photo { title: req.body.title }))
+//   })
+pub fn Api.upload<Body: Marshal, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>, limits: UploadLimits = UploadLimits {}, method: string = "POST"): Api<Ctx> {
+  let params = checkPath<Path>(pattern)
+  checkQuery<Query>(pattern)
+  let enter = self.enter
+  let style = self.style()
+  let shape = formShape<Body>(style.format)
+  // A version in the path gives the route more patterns, as `withRoutesFor` has them.
+  var patterns = [pattern]
+  if let v = self.versioning {
+    for resolve in v.resolve {
+      match resolve {
+        .Prefix(prefix) => {
+          for version in v.versions { patterns = patterns.add("${prefix}${version}${pattern}") }
+        }
+        _ => {}
+      }
+    }
+  }
+  for each in patterns { self.app.clearForUpload(method, each, "upload") }
+  let placed = self.placed(method, pattern, request => answerUpload(request, params, enter, handler, style, limits, shape))
+  var app = placed.app
+  for each in patterns { app = app.takingLarge(method, each) }
+  return (placed with { app }).notedUpload<Body, Path, Query, R, E>(method, pattern)
+}
+
+fn Api.notedUpload<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, method: string, pattern: string): Api<Ctx> { return self }
+
+pub fn Group.upload<Body: Marshal, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>, limits: UploadLimits = UploadLimits {}, method: string = "POST"): Group<Ctx> { // `Api.upload`
+  let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
+  return self with { api: self.api.upload<Body, Path, Query>(full, handler, limits: limits, method: method) }
+}
+
+// `answerTyped`, with the body read from the form's parts once everything before it has passed.
+fn answerUpload<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(request: Request, params: List<string>, enter: fn(Request): Result<Ctx, Response>, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>, style: Style, limits: UploadLimits, shape: FormShape): Response {
+  let ctx = match enter(request) {
+    Ok(ctx) => ctx
+    Err(refused) => { return refused }
+  }
+  let problems = MutList.empty<Placed>()
+  let path = decodeParams<Path>(pathWire(request, params), problems, None, "path")
+  let query = decodeParams<Query>(queryWire<Query>(request.query), problems, style.format, "query")
+  if !problems.isEmpty() { return problemsResponse(problems.freeze()) }
+  let form = match multipartOf(request, limits) {
+    Ok(form) => form
+    Err(why) => { return errorResponse(why, style) }
+  }
+  defer sl_http_mp_end(form.reader)
+  let wire = match formWire(form, shape) {
+    Ok(wire) => wire
+    Err(why) => { return errorResponse(why, style) }
+  }
+  let body = decodeForm<Body>(wire, problems, style)
+  if !problems.isEmpty() { return problemsResponse(problems.freeze()) }
+  let givenPath = path else { return problemsResponse([]) }
+  let givenQuery = query else { return problemsResponse([]) }
+  let givenBody = body else { return problemsResponse([]) }
+  return match handler(Req { request, ctx, body: givenBody, path: givenPath, query: givenQuery }) {
+    Ok(value) => success(value, style)
+    Err(why) => errorResponse(why, style)
+  }
+}

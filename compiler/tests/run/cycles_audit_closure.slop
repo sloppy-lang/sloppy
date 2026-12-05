@@ -1,0 +1,8 @@
+// A closure that calls itself through the `var` it's in, which nothing collects in a program that never waits, and the leak check says so.
+fn main() {
+  var f: mutable fn(int): int = n => n
+  f = n => if n == 0 { 0 } else { f(n - 1) + 1 }
+  print("${f(3)}") // expect: 3
+}
+// expect-exit: 99
+// expect-stderr: cycles_audit_closure.slop:4 captures var f

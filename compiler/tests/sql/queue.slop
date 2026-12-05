@@ -1,0 +1,242 @@
+// `import std/queue` on PostgreSQL, with time passed in. Everything that takes a worker dying is in `queue_crash`.
+import std/queue
+import std/resilience
+import std/time { Duration }
+import std/sql { Db, DbError, UniqueViolation }
+import std/env
+
+schema {
+  create table q_orders (id bigint generated always as identity primary key, note text not null);
+  create table q_runs (id bigint generated always as identity primary key, job bigint not null, attempt bigint not null);
+}
+
+type Ship: Marshal = { orderId: int, note: string }
+type NotReady = { waitingFor: string }
+type Rejected = { reason: string }
+
+let SHIP: queue.Kind<Ship> = queue.Kind { name: "ship" }
+let SIMPLE: queue.Kind<string> = queue.Kind { name: "simple" }
+let FLAKY: queue.Kind<int> = queue.Kind { name: "flaky" }
+let CHANGED: queue.Kind<string> = queue.Kind { name: "flaky" }
+let BOOM: queue.Kind<string> = queue.Kind { name: "boom" }
+let STOLEN: queue.Kind<string> = queue.Kind { name: "stolen" }
+let STOLEN_NO_TX: queue.Kind<string> = queue.Kind { name: "stolen outside" }
+
+let T0 = 1000000000
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists queue_step }
+  try db.sql { drop table if exists queue_job }
+  try db.sql { drop table if exists queue_recurring }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.sql { drop table if exists q_runs }
+  try db.sql { drop table if exists q_orders }
+  try db.sql { create table q_orders (id bigint generated always as identity primary key, note text not null) }
+  try db.sql { create table q_runs (id bigint generated always as identity primary key, job bigint not null, attempt bigint not null) }
+  return Ok()
+}
+
+fn url(): string { return env.get("DATABASE_URL") ?? panic("DATABASE_URL isn't set") }
+
+fn wrote(db: Db, job: queue.Job): Result<void, DbError> {
+  try db.sql { insert into q_runs (job, attempt) values (${job.id}, ${job.attempt}) }
+  return Ok()
+}
+
+fn runCount(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from q_runs }
+}
+
+fn orderCount(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from q_orders }
+}
+
+fn placeOrder(db: Db, note: string, fail: bool) {
+  return db.transaction(() => {
+    let id = try db.sql { insert into q_orders (note) values (${note}) returning id }
+    let job = try queue.enqueue(db, SHIP, Ship { orderId: id, note }, key: "ship:${id}", now: time.Instant.fromEpochMillis(T0))
+    if fail { return Err(Rejected { reason: "changed my mind" }) }
+    return Ok(job)
+  })
+}
+
+fn ship(db: Db, job: queue.Job, order: Ship): Result<void, NotReady | Rejected | DbError> {
+  try wrote(db, job)
+  if order.note == "wait" && job.attempt < 2 { return Err(NotReady { waitingFor: "a note" }) }
+  if order.note == "never" { return Err(Rejected { reason: "no such order" }) }
+  return Ok()
+}
+
+fn shipRetry(e: NotReady | Rejected | DbError): resilience.RetryPolicy {
+  return match e {
+    _: NotReady => resilience.retryEvery(Duration.seconds(3), retries: 300)
+    _: Rejected => resilience.noRetries()
+    _: DbError => queue.defaultRetry()
+  }
+}
+
+fn simple(db: Db, job: queue.Job, text: string): Result<void, DbError> {
+  let _ = text
+  try wrote(db, job)
+  return Ok()
+}
+
+fn flaky(db: Db, job: queue.Job, n: int): Result<void, Rejected> {
+  let _ = db
+  let _ = job
+  return Err(Rejected { reason: "try ${n}" })
+}
+
+fn boom(db: Db, job: queue.Job, text: string): Result<void, DbError> {
+  try wrote(db, job)
+  panic("boom ${text}")
+  return Ok()
+}
+
+// While this is running, its lease runs out and another worker takes the job, on a connection of its own. That works in the middle of a transaction,
+// which holds no lock on the job's row until its last statement. A heartbeat from a worker that's lost it won't come back.
+fn stolen(db: Db, job: queue.Job, text: string): Result<void, DbError> {
+  let _ = text
+  try wrote(db, job)
+  let other = try Db.connect(url())
+  let w = queue.worker(() => Db.connect(url())).handle(STOLEN, simple, crash: steady()).handle(STOLEN_NO_TX, simple, crash: steady())
+  let _ = try w.recover(other, now: time.Instant.fromEpochMillis(T0 + 1000000))
+  let _ = try w.claim(other, now: time.Instant.fromEpochMillis(T0 + 2000000))
+  return Ok()
+}
+
+fn workers(): queue.Worker {
+  return queue.worker(() => Db.connect(url()), lease: Duration.minutes(5))
+    .handle(SHIP, ship, retry: shipRetry, crash: steady())
+    .handle(SIMPLE, simple, crash: steady())
+    .handle(FLAKY, flaky, retry: doubling, crash: steady())
+    .handle(BOOM, boom, crash: steady())
+    .handle(STOLEN, stolen, crash: steady())
+    .handle(STOLEN_NO_TX, stolen, transaction: false, crash: steady())
+}
+
+// With no jitter, so the doubling can be seen.
+fn doubling(e: Rejected): resilience.RetryPolicy {
+  let _ = e
+  return resilience.backoff(Duration.seconds(30), retries: 5, jitter: .Exact)
+}
+
+fn state(db: Db, id: int): Result<string, DbError> {
+  let entry = try queue.find(db, id) else { return Ok("missing") }
+  return Ok("${entry.state} attempt ${entry.attempt} claim ${entry.claim} at +${entry.runAt.epochMillis() - T0}")
+}
+
+fn enqueued(db: Db, kind: queue.Kind<string>, text: string): Result<int, DbError> {
+  return Ok(try queue.enqueue(db, kind, text, now: time.Instant.fromEpochMillis(T0)) ?? -1)
+}
+
+fn run(db: Db): Result<void, Rejected | DbError | UniqueViolation> {
+  try reset(db)
+  try queue.install(db)
+  try queue.install(db) // and it changes nothing
+
+  let w = workers()
+
+  // Enqueued with the caller's transaction, or not at all.
+  print(debug(try placeOrder(db, "kept", fail: false))) // expect: Some(1)
+  print("${placeOrder(db, "undone", fail: true) is Err(_)} ${try orderCount(db)}") // expect: true 1
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))}") // expect: 1
+  print(try state(db, 1)) // expect: done attempt 0 claim 1 at +0
+  print("${try runCount(db)}") // expect: 1
+
+  // A key only gets one job, however it ended, until it's purged.
+  let first = try queue.enqueue(db, SIMPLE, "one", key: "a", now: time.Instant.fromEpochMillis(T0))
+  let again = try queue.enqueue(db, SIMPLE, "one", key: "a", now: time.Instant.fromEpochMillis(T0))
+  let otherKind = try queue.enqueue(db, FLAKY, 1, key: "a", now: time.Instant.fromEpochMillis(T0 + 1000000000))
+  print("${first is Some(_)} ${again is Some(_)} ${otherKind is Some(_)}") // expect: true false true
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))}") // expect: 1
+  print("${try queue.enqueue(db, SIMPLE, "one", key: "a", now: time.Instant.fromEpochMillis(T0)) is Some(_)}") // expect: false
+  print("${try queue.purge(db, time.Instant.fromEpochMillis(T0 + 1))}") // expect: 2
+  print("${try queue.enqueue(db, SIMPLE, "one", key: "a", now: time.Instant.fromEpochMillis(T0)) is Some(_)}") // expect: true
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))}") // expect: 1
+
+  // A retry undoes the failed run's writes, and classified errors get their own rule.
+  let before = try runCount(db)
+  let waiting = try placeOrder(db, "wait", fail: false) ?? -1
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))}") // expect: 1
+  print(try state(db, waiting)) // expect: pending attempt 1 claim 1 at +3000
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 2999))}") // expect: 0
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 3000))}") // expect: 1
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 6000))}") // expect: 1
+  print(try state(db, waiting)) // expect: done attempt 2 claim 3 at +6000
+  print("${try runCount(db) - before}") // expect: 1
+
+  let refused = try placeOrder(db, "never", fail: false) ?? -1
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))}") // expect: 1
+  print(try state(db, refused)) // expect: dead attempt 1 claim 1 at +0
+
+  // Doubling from 30 s, six runs, then dead.
+  var t = T0 + 1000000000
+  let flakyId = otherKind ?? -1
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(t))}") // expect: 1
+  print(try state(db, flakyId)) // expect: pending attempt 1 claim 1 at +1000030000
+  t += 30000
+  for wait in [60000, 120000, 240000, 480000] {
+    let ran = try w.runDue(db, now: time.Instant.fromEpochMillis(t))
+    let entry = try queue.find(db, flakyId) ?? panic("gone")
+    print("${ran} ${entry.attempt} ${entry.runAt.epochMillis() - t}") // expect: 1 2 60000
+    // expect: 1 3 120000
+    // expect: 1 4 240000
+    // expect: 1 5 480000
+    t += wait
+  }
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(t - 1))}") // expect: 0
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(t))}") // expect: 1
+  let finished = try queue.find(db, flakyId) ?? panic("gone")
+  print("${finished.state} ${finished.attempt} ${finished.claim} ${finished.lastError ?? "no reason"}") // expect: dead 6 6 Rejected { reason: "try 1" }
+
+  // Dead letters, and running one again with the same payload.
+  print("${(try queue.dead(db)).length}") // expect: 2
+  print("${try queue.retry(db, flakyId, now: time.Instant.fromEpochMillis(t))}") // expect: true
+  print("${try queue.retry(db, flakyId, now: time.Instant.fromEpochMillis(t))}") // expect: false
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(t))}") // expect: 1
+  print(try state(db, flakyId)) // expect: pending attempt 1 claim 7 at +1000960000
+
+  // A panic counts as a failure, undoes the writes, and the worker carries on.
+  let beforeBoom = try runCount(db)
+  let exploding = try enqueued(db, BOOM, "x")
+  let fine = try enqueued(db, SIMPLE, "fine")
+  // expect: tests/sql/queue.slop:92: panic: boom x
+  let _ = try w.runDue(db, now: time.Instant.fromEpochMillis(T0))
+  print(try state(db, exploding)) // expect: pending attempt 1 claim 1 at +30000
+  print(try state(db, fine)) // expect: done attempt 0 claim 1 at +0
+  print("${try runCount(db) - beforeBoom}") // expect: 1
+
+  // What won't decode is dead straight away, and says why.
+  let garbled = try enqueued(db, CHANGED, "this was a string before a deploy")
+  let _ = try w.runDue(db, now: time.Instant.fromEpochMillis(T0))
+  let badEntry = try queue.find(db, garbled) ?? panic("gone")
+  print("${badEntry.state} ${badEntry.attempt} ${(badEntry.lastError ?? "") != ""}") // expect: dead 1 true
+
+  // Its lease lost while it runs: its write and its completion both go, and the job is the other worker's.
+  let beforeStolen = try runCount(db)
+  let robbed = try enqueued(db, STOLEN, "")
+  let held = try w.claim(db, now: time.Instant.fromEpochMillis(T0)) ?? panic("nothing to claim")
+  print("${held.id == robbed}") // expect: true
+  print(debug(try w.runClaimed(db, held, now: time.Instant.fromEpochMillis(T0)))) // expect: Fenced
+  print("${try runCount(db) - beforeStolen}") // expect: 0
+  print(try state(db, robbed)) // expect: running attempt 1 claim 2 at +1030000
+
+  // Outside a transaction, what it wrote has happened, and that's the limit of `transaction: false`.
+  let robbedOutside = try enqueued(db, STOLEN_NO_TX, "")
+  let heldOutside = try w.claim(db, now: time.Instant.fromEpochMillis(T0)) ?? panic("nothing to claim")
+  print("${heldOutside.id == robbedOutside}") // expect: true
+  print(debug(try w.runClaimed(db, heldOutside, now: time.Instant.fromEpochMillis(T0)))) // expect: Fenced
+  print("${try runCount(db) - beforeStolen}") // expect: 1
+  return Ok()
+}
+
+fn main(): Result<void, Rejected | DbError | UniqueViolation> {
+  let db = try Db.connect(url())
+  try run(db)
+  print("done") // expect: done
+  return Ok()
+}
+
+// The default policy without its jitter, so what's checked here happens at times that can be written down.
+fn steady(): resilience.RetryPolicy { return resilience.backoff(Duration.seconds(30), retries: 5, jitter: .Exact) }

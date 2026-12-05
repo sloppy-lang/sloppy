@@ -1,0 +1,5 @@
+<!-- wrong: the value comes after a child node, and it has to come first -->
+<node name="root">
+  <node name="a"/>
+  <value>1</value>
+</node>

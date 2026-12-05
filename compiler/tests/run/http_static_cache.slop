@@ -1,0 +1,154 @@
+// `.static` from files taken in when the program was built and from a directory: tags and 304s, how long a browser keeps a file, and the compressed
+// copies beside one.
+import std/build
+import std/http { App, Header, Response }
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+
+let BUILT = build.files("../http_static/built")
+let NOTHING = build.files("../http_static/not-there", optional: true)
+let DIR = "tests/http_static/built"
+
+fn headerOf(r: Response, name: string): string {
+  for line in r.headers.value.split("\r\n") {
+    if line.lower().startsWith("${name.lower()}: ") { return line.slice(name.length + 2) }
+  }
+  return "-"
+}
+
+fn ask(app: App, target: string, headers: List<Header> = []): Response {
+  return app.handle(http.request("GET", target, headers: headers))
+}
+
+fn show(r: Response): string {
+  return "${r.status.code} ${headerOf(r, "Content-Type")} | ${headerOf(r, "Cache-Control")} | ${headerOf(r, "Content-Encoding")} | ${headerOf(r, "Vary")} | ${r.sent().length}"
+}
+
+fn site(from: string | build.Files): App {
+  return http.app()
+    .get("/api/known", _ => "known")
+    .static("/", from, fallback: "index.html", except: ["/api"], immutable: ["/assets"])
+}
+
+fn main() {
+  // What was taken in: everything but hidden names and a link that leads out, with a link inside followed.
+  print(debug(BUILT.names())) // expect: ["assets/alias.js", "assets/app-3f2a.js", "assets/app-3f2a.js.br", "assets/app-3f2a.js.gz", "assets/app-3f2a.js.zst", "assets/app-9c1e.css", "index.html", "logo.png"]
+  print(debug(BUILT.under("assets").names())) // expect: ["alias.js", "app-3f2a.js", "app-3f2a.js.br", "app-3f2a.js.gz", "app-3f2a.js.zst", "app-9c1e.css"]
+  print((BUILT.text("assets/app-3f2a.js") ?? "none").trim()) // expect: console.log("built")
+  print(debug(BUILT.get("logo.png")?.at(0))) // expect: Some(137)
+  print(debug(BUILT.text("missing.js"))) // expect: None
+  print(debug(NOTHING.names())) // expect: []
+  let tag = BUILT.file("assets/app-3f2a.js")?.tag ?? ""
+  print(debug(tag.length == 18 && tag.startsWith("\"") && tag.endsWith("\""))) // expect: true
+  print(debug(BUILT.file("assets/alias.js")?.tag == Some(tag))) // expect: true
+
+  let memory = site(BUILT)
+  print(show(ask(memory, "/assets/app-3f2a.js"))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | - | Accept-Encoding | 21
+  print(debug(headerOf(ask(memory, "/assets/app-3f2a.js"), "ETag") == tag)) // expect: true
+  print(show(ask(memory, "/assets/app-9c1e.css"))) // expect: 200 text/css; charset=utf-8 | public, max-age=31536000, immutable | - | - | 16
+  print(show(ask(memory, "/"))) // expect: 200 text/html; charset=utf-8 | no-cache | - | - | 53
+  print(show(ask(memory, "/logo.png"))) // expect: 200 image/png | no-cache | - | - | 8
+  // The page for any path of its own, which is never kept for long, whatever its path.
+  print(show(ask(memory, "/orders/7"))) // expect: 200 text/html; charset=utf-8 | no-cache | - | - | 53
+  print(show(ask(memory, "/assets/gone-1234.js"))) // expect: 200 text/html; charset=utf-8 | no-cache | - | - | 53
+  print(show(ask(memory, "/api/nope"))) // expect: 404 application/problem+json | - | - | - | 74
+  print(show(ask(memory, "/assets/.hidden.css"))) // expect: 200 text/html; charset=utf-8 | no-cache | - | - | 53
+  print(show(ask(memory, "/assets/leak.txt"))) // expect: 200 text/html; charset=utf-8 | no-cache | - | - | 53
+
+  // A client that has it already gets a 304, with what it needs to keep it and nothing else.
+  for asked in [tag, "W/${tag}", "\"other\", ${tag}", "*"] {
+    let again = ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "If-None-Match", value: asked }])
+    assert again.status == .NotModified && again.sent().length == 0 && headerOf(again, "ETag") == tag && headerOf(again, "Content-Type") == "-"
+  }
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "If-None-Match", value: tag }]))) // expect: 304 - | public, max-age=31536000, immutable | - | Accept-Encoding | 0
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "If-None-Match", value: "\"other\"" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | - | Accept-Encoding | 21
+  let page = headerOf(ask(memory, "/"), "ETag")
+  print(show(ask(memory, "/orders/7", headers: [Header { name: "If-None-Match", value: page }]))) // expect: 304 - | no-cache | - | - | 0
+
+  // The smallest copy the client takes, with a tag of its own.
+  let br = ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip, deflate, br" }])
+  print(show(br)) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | br | Accept-Encoding | 26
+  print(debug(br.sent() == (BUILT.get("assets/app-3f2a.js.br") ?? Bytes.new([])) && headerOf(br, "ETag") != tag)) // expect: true
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | gzip | Accept-Encoding | 41
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "br;q=0, gzip;q=0.5" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | gzip | Accept-Encoding | 41
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "identity" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | - | Accept-Encoding | 21
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "*" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | br | Accept-Encoding | 26
+  // zstd comes after Brotli and before gzip.
+  let zst = ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip, zstd" }])
+  print(show(zst)) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | zstd | Accept-Encoding | 30
+  print(debug(zst.sent() == (BUILT.get("assets/app-3f2a.js.zst") ?? Bytes.new([])) && headerOf(zst, "ETag") != tag)) // expect: true
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "br, zstd, gzip" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | br | Accept-Encoding | 26
+  print(show(ask(memory, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "zstd;q=0, gzip" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | gzip | Accept-Encoding | 41
+
+  // From the directory it's the same, with a tag from the file's size and time, and the time as `Last-Modified`.
+  let disk = site(DIR)
+  let fromDisk = ask(disk, "/assets/app-3f2a.js")
+  print(show(fromDisk)) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | - | Accept-Encoding | 21
+  let diskTag = headerOf(fromDisk, "ETag")
+  let changed = headerOf(fromDisk, "Last-Modified")
+  print(debug(diskTag.endsWith("-21\"") && changed.endsWith(" GMT"))) // expect: true
+  print(show(ask(disk, "/"))) // expect: 200 text/html; charset=utf-8 | no-cache | - | - | 53
+  print(show(ask(disk, "/orders/7"))) // expect: 200 text/html; charset=utf-8 | no-cache | - | - | 53
+  print(show(ask(disk, "/api/nope"))) // expect: 404 application/problem+json | - | - | - | 74
+  print(show(ask(disk, "/assets/leak.txt"))) // expect: 200 text/html; charset=utf-8 | no-cache | - | - | 53
+  print(show(ask(disk, "/assets/app-3f2a.js", headers: [Header { name: "If-None-Match", value: diskTag }]))) // expect: 304 - | public, max-age=31536000, immutable | - | Accept-Encoding | 0
+  print(show(ask(disk, "/assets/app-3f2a.js", headers: [Header { name: "If-Modified-Since", value: changed }]))) // expect: 304 - | public, max-age=31536000, immutable | - | Accept-Encoding | 0
+  print(show(ask(disk, "/assets/app-3f2a.js", headers: [Header { name: "If-Modified-Since", value: "Thu, 01 Jan 1970 00:00:00 GMT" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | - | Accept-Encoding | 21
+  // A tag says more than a time, so one that doesn't match is a 200 whatever the time says.
+  print(show(ask(disk, "/assets/app-3f2a.js", headers: [Header { name: "If-None-Match", value: "\"other\"" }, Header { name: "If-Modified-Since", value: changed }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | - | Accept-Encoding | 21
+  print(show(ask(disk, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "br" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | br | Accept-Encoding | 26
+  print(show(ask(disk, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip, zstd" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | zstd | Accept-Encoding | 30
+  print(show(ask(disk, "/assets/app-3f2a.js", headers: [Header { name: "Accept-Encoding", value: "gzip" }]))) // expect: 200 text/javascript; charset=utf-8 | public, max-age=31536000, immutable | gzip | Accept-Encoding | 41
+
+  // Typed routes and groups take the files too.
+  let typed = http.api().group("Page", prefix: "/app") { g => g.static("/", BUILT, immutable: ["/assets"]) }
+  print(show(typed.app.handle(http.request("GET", "/app/assets/app-9c1e.css")))) // expect: 200 text/css; charset=utf-8 | no-cache | - | - | 16
+  print(show(http.api().static("/", BUILT, immutable: ["/assets"]).app.handle(http.request("GET", "/assets/app-9c1e.css")))) // expect: 200 text/css; charset=utf-8 | public, max-age=31536000, immutable | - | - | 16
+
+  // A path with no file goes on to the routes after it, so a page made on each request can sit beside the files a build left at the root, as Vite's `public/`
+  // files are. Those aren't named by what's in them, so a browser asks again each time.
+  let made = http.api()
+    .plain("GET", "/", _ => "made")
+    .static("/", BUILT, immutable: ["/assets"])
+    .plain("GET", "/*", req => if req.path.startsWith("/assets/") { http.Unhandled {} } else { "made" })
+  print(show(made.app.handle(http.request("GET", "/logo.png")))) // expect: 200 image/png | no-cache | - | - | 8
+  print(made.app.handle(http.request("GET", "/")).body) // expect: made
+  print(made.app.handle(http.request("GET", "/orders/7")).body) // expect: made
+  print(made.app.handle(http.request("GET", "/.hidden")).body) // expect: made
+  print(show(made.app.handle(http.request("GET", "/assets/app-9c1e.css")))) // expect: 200 text/css; charset=utf-8 | public, max-age=31536000, immutable | - | - | 16
+  print("${made.app.handle(http.request("GET", "/assets/gone.js")).status}") // expect: 404
+  print("${made.app.handle(http.request("POST", "/logo.png")).status}") // expect: 405
+  // With a fallback, it answers everything but what `except` lists, and that goes on too when there's no file.
+  let late = site(BUILT).get("/api/late", _ => "late")
+  print(ask(late, "/api/late").body) // expect: late
+  print("${ask(late, "/api/nope").status}") // expect: 404
+  print(show(ask(late, "/orders/7"))) // expect: 200 text/html; charset=utf-8 | no-cache | - | - | 53
+
+  overTheWire()
+}
+
+fn overTheWire() {
+  let app = site(BUILT)
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => app.serve(server))
+    let first = client_exchange(server.port, "GET /assets/app-3f2a.js HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print(first.split("\r\n")[0]) // expect: HTTP/1.1 200 OK
+    print(debug(first.contains("Cache-Control: public, max-age=31536000, immutable\r\n") && first.endsWith("console.log(\"built\")\n"))) // expect: true
+    let tag = first.split("\r\n").filter(line => line.startsWith("ETag: ")).first()?.slice(6) ?? ""
+    let again = client_exchange(server.port, "GET /assets/app-3f2a.js HTTP/1.1\r\nHost: x\r\nIf-None-Match: ${tag}\r\nConnection: close\r\n\r\n")
+    print(again.split("\r\n")[0]) // expect: HTTP/1.1 304 Not Modified
+    print(debug(again.endsWith("\r\n\r\n") && again.contains("ETag: ${tag}\r\n") && !again.contains("Content-Type"))) // expect: true
+    let head = client_exchange(server.port, "HEAD / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    print(debug(head.contains("Content-Length: 53\r\n") && head.contains("Cache-Control: no-cache\r\n") && !head.contains("doctype"))) // expect: true
+    let coded = client_exchange(server.port, "GET /assets/app-3f2a.js HTTP/1.1\r\nHost: x\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n")
+    print(debug(coded.contains("Content-Encoding: gzip\r\n") && coded.contains("Content-Length: 41\r\n"))) // expect: true
+    let zstd = client_exchange(server.port, "GET /assets/app-3f2a.js HTTP/1.1\r\nHost: x\r\nAccept-Encoding: zstd\r\nConnection: close\r\n\r\n")
+    print(debug(zstd.contains("Content-Encoding: zstd\r\n") && zstd.contains("Content-Length: 30\r\n"))) // expect: true
+    server.stop()
+  }
+}

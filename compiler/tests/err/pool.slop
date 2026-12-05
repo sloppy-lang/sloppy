@@ -1,0 +1,16 @@
+// A pool lends connections, so what it opens has to be one engine's `Db`, found where it's written rather than when C is made.
+import std/sql { Pool, Db }
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null) strict;
+}
+
+fn notAConnection() {
+  let pool = Pool.new(() => Ok(5)) // error: a `Pool` lends a database's connections, so its `open` has to make a `Db`, and this one makes `int`
+  let _ = pool
+}
+
+fn aConnection(path: string) {
+  let pool = Pool.new(() => Db.open(path))
+  let _ = pool
+}

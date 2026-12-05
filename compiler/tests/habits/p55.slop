@@ -1,0 +1,2 @@
+type C = | Red | Blue
+fn main() { let c = .Red; print(debug(c)) }

@@ -1,0 +1,53 @@
+// A ```slop fence in a comment is a test, named after what the comment is on. Its lines are part of this file, so they use what's here.
+type Basket = { items: List<int> }
+
+// What a basket comes to.
+//
+// ```slop
+// let basket = Basket { items: [2, 3] }
+// assert total(basket) == 5 // a comment after a line is still one
+// assert [basket, Basket { items: [] }].map(b => total(b)) == [5, 0]
+// ```
+fn total(basket: Basket): int {
+  var sum = 0
+  for item in basket.items { sum += item }
+  return sum
+}
+
+// Half of it, rounded down. One comment can have several samples, and a sample can start with a table.
+//
+// ```slop
+// cases {
+//   n | want
+//   4 | 2
+//   7 | 3
+// }
+// assert half(n) == want
+// ```
+//
+// A sample shows how something is made, so the last thing it names needn't be used:
+//
+// ```slop
+// let small = half(3)
+// ```
+fn half(n: int): int {
+  return n / 2
+}
+
+// An indented sample is a sketch, and isn't read:
+//
+//   let nothing = notThere(1, 2)
+//
+// and neither is a fence that says anything else:
+//
+// ```ts
+// const n: number = half("x")
+// ```
+fn main() {
+  // A fence in any comment is read, wherever the comment is, and it's then named by its line:
+  //
+  // ```slop
+  // assert half(2) == 1
+  // ```
+  print("${total(Basket { items: [1] })} ${half(8)}")
+}

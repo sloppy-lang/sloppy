@@ -1,0 +1,4 @@
+<!-- wrong: counted-group: one group before the last pair, and at least two are needed -->
+<root>
+  <counted-group>12-34</counted-group>
+</root>

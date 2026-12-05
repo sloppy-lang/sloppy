@@ -1,0 +1,4 @@
+<!-- wrong: integer: an exponent -->
+<root>
+  <integer>1e3</integer>
+</root>

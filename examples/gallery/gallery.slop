@@ -1,0 +1,506 @@
+// Every Gooey component, on the boards' surfaces: a bar, popups that come and go, and a panel whose height follows its content. It only
+// runs read-only commands, so it's safe on a real desktop. examples/gallery/test.sh drives it through replays.
+import std/gooey.*
+
+mutable type Gallery = {
+  widgetsOpen: bool,
+  stickyOpen: bool,
+  fontsOpen: bool,
+  iconsOpen: bool,
+  var calendarOpen: bool,
+  var audioOpen: bool,
+  var launcherOpen: bool,
+  var month: int,
+  var workspace: int,
+  var volume: float,
+  var device: int,
+  var muted: bool,
+  var query: string,
+  var note: string,
+  var lastEvent: string,
+  var reading: Command?,
+  var first: string,
+  var second: string,
+  var hint: float,
+  events: Stream,
+}
+
+let MONTHS = "October November December"
+let BAR_H = 32
+
+component Chip(gallery: Gallery, number: int, color: Color) {
+  let it = interact()
+  let active = gallery.workspace == number
+  Box(width: .Fixed(22.0), height: .Fixed(22.0), alignX: .Center, alignY: .Center, background: if active { COLOR_RAISED } else if it.hovered { COLOR_PANEL } else { COLOR_CLEAR }, radius: RADIUS_SM) {
+    Text("${number}", font: .Mono(12), color: if active { COLOR_ACCENT } else { color }, lineHeight: 16)
+  }
+  if it.clicked {
+    gallery.workspace = number
+    print("workspace ${number}")
+  }
+}
+
+component Spark(height: float, color: Color) {
+  Box(width: .Fixed(2.0), height: .Fixed(height), background: color) {}
+}
+
+component Bar(gallery: Gallery) {
+  Box(direction: .Column, background: COLOR_GROUND) {
+    Box(padX: 12, alignY: .Center) {
+      Box(height: .Fit, gap: 12, alignY: .Center) {
+        Box(width: .Fit, height: .Fit, gap: 2, alignY: .Center) {
+          Chip(gallery, 1, COLOR_MUTED)
+          Chip(gallery, 2, COLOR_MUTED)
+          Chip(gallery, 3, COLOR_MUTED)
+          Chip(gallery, 5, COLOR_FAINT)
+        }
+        let title = interact()
+        Box(width: .Fit, height: .Fit) {
+          Text("launcher.slop — sloppy", font: .Sans(12), color: if title.hovered { COLOR_TEXT } else { COLOR_MUTED }, lineHeight: 16)
+        }
+        if title.clicked { gallery.launcherOpen = true }
+      }
+
+      let clock = interact()
+      Box(width: .Fit, height: .Fixed(24.0), padX: 10, gap: 8, alignY: .Center, background: if clock.hovered { COLOR_HAIRLINE } else { COLOR_RAISED }, radius: RADIUS_SM) {
+        Text("Mon 2 Nov", font: .Sans(12), color: COLOR_MUTED, lineHeight: 16)
+        Text("14:05", font: .MonoMedium(12), color: COLOR_TEXT, lineHeight: 16)
+      }
+      if clock.clicked { gallery.calendarOpen = true }
+      // Declared right here, in the middle of the bar's own layout: it's a surface like any other.
+      if gallery.calendarOpen {
+        Surface("calendar", anchor: .Top, width: 296, height: 306, marginTop: 8, keyboard: .Exclusive, onDismiss: () => {
+          gallery.calendarOpen = false
+          print("calendar closed")
+        }) {
+          Calendar(gallery)
+        }
+      }
+
+      Box(height: .Fit, gap: 14, alignX: .End, alignY: .Center) {
+        Box(width: .Fit, height: .Fit, gap: 6, alignY: .Center) {
+          Label("CPU")
+          Box(width: .Fit, height: .Fixed(14.0), gap: 1, alignY: .End) {
+            Spark(3.0, COLOR_FAINT)
+            Spark(5.0, COLOR_FAINT)
+            Spark(4.0, COLOR_FAINT)
+            Spark(9.0, COLOR_FAINT)
+            Spark(12.0, COLOR_MUTED)
+            Spark(7.0, COLOR_MUTED)
+            Spark(4.0, COLOR_MUTED)
+            Spark(6.0, COLOR_ACCENT)
+          }
+          Box(width: .Fixed(30.0), height: .Fit, alignX: .End) {
+            Text("12%", font: .Mono(12), color: COLOR_TEXT, lineHeight: 16)
+          }
+        }
+        Box(width: .Fit, height: .Fit, gap: 6, alignY: .Center) {
+          Label("MEM")
+          Box(width: .Fixed(30.0), height: .Fixed(4.0), background: COLOR_HAIRLINE, radius: 2.0) {
+            Box(width: .Fixed(11.0), height: .Fixed(4.0), background: COLOR_MUTED, radius: 2.0) {}
+          }
+          Text("21G", font: .Mono(12), color: COLOR_TEXT, lineHeight: 16)
+        }
+        let volume = interact()
+        Box(width: .Fit, height: .Fit, gap: 6, alignY: .Center) {
+          Label("VOL")
+          Box(width: .Fixed(30.0), height: .Fit, alignX: .End) {
+            Text("${int(gallery.volume * 100.0 + 0.5)}%", font: .Mono(12), color: if volume.hovered { COLOR_ACCENT } else { COLOR_TEXT }, lineHeight: 16)
+          }
+        }
+        if volume.clicked { gallery.audioOpen = true }
+      }
+    }
+    Hairline()
+  }
+}
+
+component DayCell(day: int, color: Color, today: bool = false) {
+  if today {
+    Box(width: .Fixed(34.0), height: .Fixed(26.0), alignX: .Center, alignY: .Center, background: COLOR_ACCENT, radius: RADIUS_SM) {
+      Text("${day}", font: .MonoMedium(12), color: COLOR_ON_ACCENT, lineHeight: 16)
+    }
+  } else {
+    Box(width: .Fixed(34.0), height: .Fit, alignX: .Center) {
+      Text("${day}", font: .Mono(12), color: color, lineHeight: 16)
+    }
+  }
+}
+
+component Weekday(letter: string) {
+  Box(width: .Fixed(34.0), height: .Fit, alignX: .Center) {
+    Label(letter)
+  }
+}
+
+component Calendar(gallery: Gallery) {
+  Box(height: .Fit, direction: .Column, pad: 15, background: COLOR_GROUND, border: COLOR_HAIRLINE, radius: 10.0) {
+    Box(height: .Fixed(28.0), alignY: .Center) {
+      Box(height: .Fit, gap: 8, alignY: .Baseline) {
+        Text(MONTHS.split(" ").get(gallery.month) ?? "", font: .SansMedium(20), color: COLOR_TEXT, lineHeight: 24)
+        Text("2026", font: .Mono(13), color: COLOR_MUTED, lineHeight: 16)
+      }
+      Box(width: .Fit, height: .Fit, gap: 2) {
+        if Button("", icon: .ChevronLeft, kind: .Ghost, width: .Fixed(24.0), height: .Fixed(24.0), padX: 0) {
+          if gallery.month > 0 { gallery.month -= 1 }
+          print("month ${gallery.month}")
+        }
+        if Button("", icon: .ChevronRight, kind: .Ghost, width: .Fixed(24.0), height: .Fixed(24.0), padX: 0) {
+          if gallery.month < 2 { gallery.month += 1 }
+          print("month ${gallery.month}")
+        }
+      }
+    }
+    Box(height: .Fixed(28.0), alignY: .Center) {
+      Box(width: .Fixed(30.0), height: .Fit, alignX: .Center) {
+        Text("wk", font: .Mono(11), color: COLOR_FAINT, lineHeight: 14)
+      }
+      Weekday("M")
+      Weekday("T")
+      Weekday("W")
+      Weekday("T")
+      Weekday("F")
+      Weekday("S")
+      Weekday("S")
+    }
+    for week in 0..6 {
+      Box(height: .Fixed(30.0), alignY: .Center) {
+        Box(width: .Fixed(30.0), height: .Fit, alignX: .Center) {
+          Text("${44 + week}", font: .Mono(11), color: COLOR_FAINT, lineHeight: 14)
+        }
+        for column in 0..7 {
+          // November 2026 starts on a Sunday.
+          let index = week * 7 + column - 5
+          if index < 1 {
+            DayCell(index + 31, COLOR_FAINT)
+          } else if index > 30 {
+            DayCell(index - 30, COLOR_FAINT)
+          } else if index == 2 {
+            DayCell(index, COLOR_TEXT, today: true)
+          } else if column >= 5 {
+            DayCell(index, COLOR_MUTED)
+          } else {
+            DayCell(index, COLOR_TEXT)
+          }
+        }
+      }
+    }
+  }
+}
+
+component Device(gallery: Gallery, index: int, name: string) {
+  let it = interact()
+  let current = gallery.device == index
+  Box(height: .Fixed(28.0), padX: 8, gap: 8, alignY: .Center, background: if current || it.hovered { COLOR_RAISED } else { COLOR_CLEAR }, radius: RADIUS_SM) {
+    Box(width: .Fixed(6.0), height: .Fixed(6.0), background: if current { COLOR_ACCENT } else { COLOR_CLEAR }, radius: 3.0) {}
+    Text(name, font: .Sans(13), color: if current { COLOR_TEXT } else { COLOR_MUTED }, lineHeight: 16)
+  }
+  if it.clicked {
+    gallery.device = index
+    print("device ${index}")
+  }
+}
+
+component Audio(gallery: Gallery) {
+  Box(height: .Fit, direction: .Column, gap: 10, pad: 15, background: COLOR_GROUND, border: COLOR_HAIRLINE, radius: 10.0) {
+    Box(height: .Fit, alignY: .Baseline) {
+      Label("OUTPUT")
+      Box(height: .Fixed(0.0)) {}
+      Text("${int(gallery.volume * 100.0 + 0.5)}", font: .Mono(20), color: COLOR_TEXT, lineHeight: 24)
+      Text("%", font: .Mono(12), color: COLOR_MUTED, lineHeight: 16)
+    }
+    let next = Slider(gallery.volume, wheelStep: 0.05)
+    if next != gallery.volume {
+      gallery.volume = next
+      print("volume ${int(next * 100.0 + 0.5)}")
+    }
+    Box(height: .Fit, direction: .Column) {
+      Device(gallery, 0, "Scarlett Solo")
+      Device(gallery, 1, "HDMI / DisplayPort")
+    }
+    Box(height: .Fit, gap: 8) {
+      if Button(if gallery.muted { "Unmute output" } else { "Mute output" }, width: .Grow) {
+        gallery.muted = !gallery.muted
+        print("muted ${gallery.muted}")
+      }
+      let reading = if let running = gallery.reading { running.isRunning() } else { false }
+      if Button("Read volume", color: COLOR_MUTED, width: .Grow, disabled: reading) {
+        gallery.reading = startCommand(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+      }
+    }
+    FitText(gallery.lastEvent, 248, font: .Mono(11), color: COLOR_FAINT)
+    FitText(gallery.note, 248, font: .Mono(11), color: COLOR_FAINT)
+  }
+}
+
+fn matches(name: string, query: string): bool {
+  return query.isEmpty() || name.lower().contains(query.lower())
+}
+
+component AppRow(name: string, comment: string, top: bool) {
+  let it = interact()
+  Box(height: .Fixed(if top { 48.0 } else { 40.0 }), padX: 10, gap: 12, alignY: .Center, background: if top || it.hovered { COLOR_RAISED } else { COLOR_CLEAR }, radius: RADIUS_MD) {
+    Box(width: .Fixed(30.0), height: .Fixed(30.0), alignX: .Center, alignY: .Center, background: if top { COLOR_HAIRLINE } else { COLOR_RAISED }, radius: RADIUS_MD) {
+      Text(if name.isEmpty() { "" } else { "${name.charAt(0).upper()}" }, font: if top { .SansMedium(13) } else { .Sans(13) }, color: if top { COLOR_TEXT } else { COLOR_MUTED }, lineHeight: 16)
+    }
+    if top {
+      Box(height: .Fit, direction: .Column, gap: 1) {
+        Text(name, font: .SansMedium(13), color: COLOR_TEXT, lineHeight: 17)
+        Text(comment, font: .Sans(12), color: COLOR_MUTED, lineHeight: 15)
+      }
+      Box(width: .Fixed(64.0), height: .Fit, alignX: .End) {
+        Text("↵ open", font: .Mono(11), color: COLOR_MUTED, lineHeight: 14)
+      }
+    } else {
+      Box(height: .Fit, gap: 10, alignY: .Center) {
+        Text(name, font: .Sans(13), color: COLOR_TEXT, lineHeight: 16)
+        Text(comment, font: .Sans(12), color: COLOR_FAINT, lineHeight: 16)
+      }
+    }
+  }
+  if it.clicked { print("open ${name}") }
+}
+
+component Launcher(gallery: Gallery) {
+  for press in keyPresses() {
+    match press.key {
+      .Enter => print("submit ${gallery.query}")
+      .N if press.ctrl => print("next")
+      _ => {}
+    }
+  }
+  let names = ["Firefox", "Firefox Developer Edition", "Thunderbird"]
+  let comments = ["Browse the World Wide Web", "Firefox for developers", "Mail and calendar"]
+  Box(height: .Fit, direction: .Column, pad: 1, background: COLOR_GROUND, border: COLOR_HAIRLINE, radius: RADIUS_LG) {
+    Box(height: .Fixed(60.0), padX: 18, gap: 12, alignY: .Center) {
+      Icon(.Search, size: 18.0)
+      let next = TextField(gallery.query, font: .Sans(22), placeholder: "Search", autofocus: true, lineHeight: 28, caretHeight: 24.0)
+      if next != gallery.query {
+        gallery.query = next
+        print("query ${next}")
+      }
+    }
+    Hairline()
+    Box(height: .Fit, direction: .Column, pad: 8) {
+      var shown = 0
+      for i in 0..3 {
+        let name = names.get(i) ?? ""
+        if matches(name, gallery.query) {
+          if shown == 0 {
+            Box(height: .Fixed(26.0), padX: 10, alignY: .Center) { Label("TOP HIT") }
+          } else if shown == 1 {
+            Box(height: .Fixed(30.0), padX: 10, padBottom: 6, alignY: .End) { Label("APPLICATIONS") }
+          }
+          AppRow(name, comments.get(i) ?? "", shown == 0)
+          shown += 1
+        }
+      }
+      if shown == 0 {
+        Box(height: .Fixed(40.0), padX: 10, alignY: .Center) {
+          Text("Nothing found", font: .Sans(13), color: COLOR_MUTED, lineHeight: 16)
+        }
+      }
+    }
+    Hairline()
+    Box(height: .Fixed(31.0), padX: 18, alignY: .Center) {
+      Box(height: .Fit) {
+        Text("3 of 51", font: .Mono(11), color: COLOR_FAINT, lineHeight: 14)
+      }
+      Box(width: .Fit, height: .Fit, gap: 16) {
+        Text("↑↓ select", font: .Mono(11), color: COLOR_FAINT, lineHeight: 14)
+        Text("↵ open", font: .Mono(11), color: COLOR_FAINT, lineHeight: 14)
+        Text("esc close", font: .Mono(11), color: COLOR_FAINT, lineHeight: 14)
+      }
+    }
+  }
+}
+
+component Widgets(gallery: Gallery) {
+  Box(direction: .Column, gap: 10, pad: 15, height: .Fit, background: COLOR_GROUND, border: COLOR_HAIRLINE, radius: 10.0) {
+    Label("BUTTONS")
+    Box(height: .Fit, gap: 8) {
+      if Button("Outline") { print("clicked outline") }
+      if Button("Ghost", kind: .Ghost) { print("clicked ghost") }
+      if Button("Primary", kind: .Primary) { print("clicked primary") }
+      if Button("Selected", kind: .Ghost, selected: true) { print("clicked selected") }
+    }
+    Box(height: .Fit, gap: 8) {
+      if Button("Off", disabled: true) { print("clicked a disabled button") }
+      if Button("Off", kind: .Ghost, disabled: true) { print("clicked a disabled button") }
+      if Button("Off", kind: .Primary, disabled: true) { print("clicked a disabled button") }
+      if Button("Danger", color: COLOR_DANGER, width: .Grow) { print("clicked danger") }
+    }
+    Label("SLIDERS")
+    let hint = Slider(gallery.hint, from: 10.0, to: 20.0)
+    if hint != gallery.hint {
+      gallery.hint = hint
+      print("hint ${hint.fixed(1)}")
+    }
+    let frozen = Slider(0.25, disabled: true)
+    if frozen != 0.25 { print("moved a disabled slider") }
+    Label("TEXT FIELDS")
+    Box(height: .Fixed(28.0), padX: 8, alignY: .Center, border: COLOR_HAIRLINE, radius: RADIUS_SM) {
+      gallery.first = TextField(gallery.first, placeholder: "First field")
+    }
+    Box(height: .Fixed(28.0), padX: 8, alignY: .Center, background: COLOR_PANEL, radius: RADIUS_SM) {
+      gallery.second = TextField(gallery.second, font: .Mono(13), placeholder: "Second, in mono")
+    }
+    FitText("Text that doesn't fit is shortened with an ellipsis, however long it goes on", 250, font: .Sans(12), color: COLOR_MUTED)
+    Label("OVERLAPPING AND CLIPPED")
+    Box(height: .Fit, gap: 8, alignY: .Center) {
+      // A press goes to the topmost thing hit, whether that's the inner button or the row around it.
+      let row = interact()
+      Box(width: .Fixed(120.0), height: .Fixed(34.0), padX: 4, alignY: .Center, background: if row.hovered { COLOR_RAISED } else { COLOR_PANEL }, radius: RADIUS_SM) {
+        if Button("Inner", height: .Fixed(26.0), width: .Fixed(60.0)) { print("clicked inner") }
+      }
+      if row.clicked { print("clicked row") }
+      // This button is laid out past the edge of its clip, so nothing shows there and nothing can be pressed.
+      Box(width: .Fixed(40.0), height: .Fixed(26.0), clipX: true, background: COLOR_PANEL) {
+        Box(width: .Fixed(40.0), height: .Fit) {}
+        if Button("Hidden", width: .Fixed(60.0)) { print("clicked a hidden button") }
+      }
+      if Button("After") { print("clicked after") }
+    }
+  }
+}
+
+component Fonts() {
+  Box(direction: .Column, gap: 4, pad: 15, height: .Fit, background: COLOR_GROUND, border: COLOR_HAIRLINE, radius: 10.0) {
+    Text("Sans 11", font: .Sans(11))
+    Text("Sans 12", font: .Sans(12))
+    Text("Sans 13 and SansMedium 13", font: .Sans(13))
+    Text("Medium 13", font: .SansMedium(13))
+    Text("Sans 20", font: .Sans(20))
+    Text("Medium 20", font: .SansMedium(20))
+    Text("Sans 22", font: .Sans(22))
+    Text("Mono 11 >= != ->", font: .Mono(11))
+    Text("Mono 12 >= != ->", font: .Mono(12))
+    Text("Medium 12", font: .MonoMedium(12))
+    Text("Mono 13 ↵ ↑↓", font: .Mono(13))
+    Text("Mono 20", font: .Mono(20))
+    Text("Mono 22", font: .Mono(22))
+    Text("804.5714286", font: .Mono(32), color: COLOR_ACCENT)
+    Text("(1280 * 3) / 7 + 2^8", font: .Mono(22))
+    Text("+ − × ÷ ^ % ( )", font: .Mono(11))
+    Label("TRACKED LABEL · 24 CORES")
+    Box(height: .Fit, gap: 6, alignY: .Center) {
+      Icon(.Search)
+      Icon(.ChevronLeft)
+      Icon(.ChevronRight)
+      Icon(.Speaker)
+      Icon(.SpeakerMuted)
+      Icon(.Mic)
+      Icon(.MicMuted)
+      if Button("Icon", icon: .Speaker, kind: .Ghost, color: COLOR_TEXT) { print("clicked icon") }
+    }
+  }
+}
+
+// The file icons at a tree's sizes, thinner than the default, then at the default, with a heavier line.
+component Icons() {
+  Box(direction: .Column, gap: 8, pad: 15, height: .Fit, background: COLOR_GROUND, border: COLOR_HAIRLINE, radius: 10.0) {
+    Box(height: .Fit, gap: 6, alignY: .Center) {
+      Icon(.ChevronRight, size: 12.0, stroke: 1.2)
+      Icon(.ChevronDown, size: 12.0, stroke: 1.2)
+      Icon(.Folder, size: 14.0, stroke: 1.2)
+      Icon(.File, size: 14.0, stroke: 1.2)
+      Icon(.FileText, size: 14.0, stroke: 1.2)
+      Icon(.Settings, size: 14.0, stroke: 1.2)
+      Icon(.PanelLeft, stroke: 1.2)
+    }
+    Box(height: .Fit, gap: 6, alignY: .Center) {
+      Icon(.ChevronDown)
+      Icon(.Folder)
+      Icon(.File)
+      Icon(.FileText)
+      Icon(.Settings)
+      Icon(.PanelLeft)
+    }
+  }
+}
+
+component Desktop(gallery: Gallery) {
+  for line in gallery.events.lines() {
+    gallery.lastEvent = line
+    print("event ${line}")
+  }
+  if let reading = gallery.reading {
+    if let result = reading.take() {
+      gallery.note = "exit ${result.exitCode}: ${result.output}"
+      print("read ${gallery.note}")
+    }
+  }
+
+  Surface("bar", anchor: .TopEdge, height: BAR_H, exclusive: BAR_H) {
+    Bar(gallery)
+  }
+
+  if gallery.audioOpen {
+    Surface("audio", anchor: .TopRight, width: 280, height: 280, marginTop: 8, marginRight: 12, keyboard: .Exclusive, onDismiss: () => {
+      gallery.audioOpen = false
+      print("audio closed")
+    }) {
+      Audio(gallery)
+    }
+  }
+
+  if gallery.widgetsOpen {
+    Surface("widgets", anchor: .Left, width: 320, height: 400, marginLeft: 12, keyboard: .OnDemand) {
+      Widgets(gallery)
+    }
+  }
+
+  if gallery.stickyOpen {
+    // It's told it was dismissed and stays, which is its choice. It's told once each time.
+    Surface("sticky", anchor: .Bottom, width: 100, height: 40, marginBottom: 12, onDismiss: () => print("sticky told")) {
+      Box(background: COLOR_RAISED, radius: RADIUS_SM) {}
+    }
+  }
+
+  if gallery.fontsOpen {
+    Surface("fonts", anchor: .Right, width: 320, height: 500, marginRight: 12) {
+      Fonts()
+    }
+  }
+
+  if gallery.iconsOpen {
+    Surface("icons", anchor: .Left, width: 180, height: 90, marginLeft: 12) {
+      Icons()
+    }
+  }
+
+  if gallery.launcherOpen {
+    Surface("launcher", layer: .Overlay, anchor: .Top, width: 680, height: 420, marginTop: 32, keyboard: .Exclusive, onDismiss: () => {
+      gallery.launcherOpen = false
+      print("launcher closed")
+    }) {
+      Launcher(gallery)
+    }
+  }
+}
+
+fn main(args: List<string>) {
+  let gallery = Gallery {
+    widgetsOpen: args.contains("--widgets"),
+    stickyOpen: args.contains("--sticky"),
+    fontsOpen: args.contains("--fonts"),
+    iconsOpen: args.contains("--icons"),
+    calendarOpen: args.contains("--calendar"),
+    audioOpen: args.contains("--audio"),
+    launcherOpen: args.contains("--launcher"),
+    month: 1,
+    workspace: 1,
+    volume: 0.64,
+    device: 0,
+    muted: false,
+    query: "",
+    note: "",
+    lastEvent: "",
+    reading: None,
+    first: "",
+    second: "",
+    hint: 12.0,
+    events: startStream(["pactl", "subscribe"]),
+  }
+  runSurfaces(() => Desktop(gallery))
+}

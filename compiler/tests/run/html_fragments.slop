@@ -1,0 +1,186 @@
+// `html.fragment`, and what a `${...}` in one, or in an `http.page`, turns into by its type and by where in the markup it sits.
+import std/html { fragment, Html }
+import std/http
+import std/json
+import std/openapi
+
+type Order = { id: int, customer: string, note: string? }
+type OrderPath: Marshal = { id: int }
+type Patch: Marshal = { target: string, piece: Html }
+type Shown = { n: int }
+fn Shown.toString(self): string { return "<${self.n}>" }
+
+fn row(o: Order): Html {
+  return fragment("<tr id=\"order-${o.id}\"><td>${o.customer}</td>${o.note.map(n => fragment("<td>${n}</td>"))}</tr>")
+}
+
+// A layout is a function that takes one.
+fn layout(title: string, body: Html): Html { return fragment("<title>${title}</title><main>${body}</main>") }
+
+fn link(to: string): string { return fragment("<a href=\"${to}\">x</a>").toString() }
+
+fn main(): Result<void> {
+  let orders = [Order { id: 1, customer: "<Ada>", note: Some("a & b") }, Order { id: 2, customer: "Bob", note: None }]
+  // One goes in as it is, a list of them is each in turn, and an optional one is nothing when it's `None`.
+  print(row(orders[0]).toString())
+  print(fragment("<table>${orders.map(row)}</table>").toString())
+  print(layout("T&C", row(orders[1])).toString())
+  let none: List<Html> = []
+  print(fragment("<ul>${none}</ul>").toString())
+  let on = true
+  print(fragment("<p>${if on { Some(row(orders[1])) } else { None }}${if !on { Some(row(orders[1])) } else { None }}</p>").toString())
+  // In a page it's the same, and it's the same text however many layers it came through.
+  print(http.page("<table>${orders.map(row)}</table>").body)
+  print("${fragment("<b>${fragment("<i>${"<&>"}</i>")}</b>")}")
+  // Everything else is shown as it would be anywhere, and escaped.
+  print(fragment("${1} ${1.5} ${true} ${'<'} ${Shown { n: 1 }}").toString())
+  // A string that isn't written there is all text.
+  let evil = "<script>alert('x' & \"y\")</script>"
+  print(fragment(evil).toString())
+  print(html.escape(evil))
+  print(html.raw("<b>as it is</b>").toString())
+  print(fragment("<div>${html.raw("<b>safe</b>")}${html.raw("<i>too</i>")}${evil}</div>").toString())
+
+  // In a quoted attribute, with either kind of quote, nothing gets out of it.
+  let breakout = "\" onmouseover=\"alert(1)\" x='"
+  print(fragment("<input value=\"${breakout}\" title='${breakout}'>").toString())
+  // What's HTML already can go where nothing else can, since nothing's done to it.
+  print(fragment("<input ${if on { html.raw("checked") } else { None }}><script>${html.raw("let n = 1")}</script>").toString())
+  print(fragment("<style>${html.raw("p { margin: 0 }")}</style><${html.raw("b")} onclick=\"${html.raw("go()")}\" class=${html.raw("x")}>").toString())
+  // What's around a part is the program's, and a tag that's only text in a script or a comment doesn't count.
+  print(fragment("<script>if (a < b) { go(\"<p>\") }</script><!-- <a href= --><p class=\"a > b\">${evil.length}</p>").toString())
+  print(fragment("<a href=x>${"<"}</a><br/><p data-a='1' hidden>${"&"}</p>3 < 4 ${"<"}").toString())
+
+  // At the start of a link, only a scheme that goes somewhere, or none at all.
+  print(link("https://example.com/a?b=1&c=2"))
+  print(link("HTTP://example.com"))
+  print(link("mailto:ada@example.com"))
+  print(link("/orders/1"))
+  print(link("orders/1:2"))
+  print(link("?page=2"))
+  print(link("#top"))
+  print(link(""))
+  print(link("javascript:alert(1)"))
+  print(link("JaVaScRiPt:alert(1)"))
+  print(link(" javascript:alert(1)"))
+  print(link("java\tscript:alert(1)"))
+  print(link("\u{1}javascript:alert(1)"))
+  print(link("data:text/html,<script>alert(1)</script>"))
+  print(link("vbscript:msgbox(1)"))
+  print(link("javascript&colon;alert(1)"))
+  print(link("\"><script>alert(1)</script>"))
+  // The other attributes that are links, and what's said to be one already.
+  print(fragment("<img src=\"${"javascript:x"}\"><form action='${"javascript:x"}'><button formaction=\"${"javascript:x"}\">").toString())
+  print(fragment("<a href=\"${html.raw("javascript:void(0)")}\" HREF=\"${"data:x"}\">").toString())
+  // In `srcset`, each link after a comma is checked as one at the start.
+  print(fragment("<img srcset=\"${"javascript:alert(1) 1x"}\"><img srcset=\"${"/a.png"} 1x, ${"javascript:x"} 2x\"><img longdesc=\"${"data:x"}\">").toString())
+  // Once the markup has said where it goes, a part is only text in it.
+  print(fragment("<a href=\"/orders/${"javascript:x"}\"><a href=\"mailto:${"a@b"}\"><a href=\"?q=${"a:b"}\"><a href=\"#${"a:b"}\">").toString())
+  print(fragment("<a href=\"${"/base"}/${"javascript:x"}\">").toString())
+  // An attribute that isn't a link takes anything.
+  print(fragment("<p title=\"${"javascript:x"}\" style=\"width: ${50}%\" data-href=\"${"data:x"}\">").toString())
+
+  // What a client sends can't become markup, as text, in an attribute or in a link.
+  let attacks = [
+    "<script>alert(1)</script>",
+    "<img src=x onerror=alert(1)>",
+    "\"><svg onload=alert(1)>",
+    "' autofocus onfocus=alert(1) x='",
+    "</td></tr></table><script>alert(1)</script>",
+    "javascript:alert(1)",
+    "&lt;script&gt;",
+    "<!--",
+    "]]>",
+    "`\${alert(1)}`",
+    "\u{0}<b>",
+  ]
+  var held = 0
+  for attack in attacks {
+    let sent = attack.replace("%", "%25").replace("&", "%26").replace("+", "%2B").replace("=", "%3D").replace("\u{0}", "%00")
+    let request = http.request("POST", "/search", body: "q=${sent}", headers: [http.Header { name: "Content-Type", value: "application/x-www-form-urlencoded" }])
+    let q = request.form("q") ?? ""
+    assert q == attack
+    let out = fragment("<p>${q}</p><input value=\"${q}\" title='${q}'><a href=\"${q}\">${q}</a>").toString()
+    let rest = out.replace("<p>", "").replace("</p>", "").replace("<input value=\"", "").replace("\" title='", "").replace("'><a href=\"", "").replace("\">", "").replace("</a>", "")
+    if !rest.contains("<") && !rest.contains(">") && !rest.contains("\"") && !rest.contains("'") && !out.contains("href=\"javascript") { held += 1 }
+  }
+  print("${held} of ${attacks.length} held")
+
+  // A handler can return one, on a plain route and a typed one, and it's a page.
+  let app = http.app().get("/orders/:id", req => row(orders[(req.param("id")?.toInt() ?? 1) - 1]))
+  let plain = app.handle(http.request("GET", "/orders/1"))
+  print("${plain.status} ${plain.headers.value.trim()} ${plain.body}")
+  let api = http.api().get<Path = OrderPath>("/orders/:id/row", req => {
+    let found = orders.find(o => o.id == req.path.id) else { return Err(Error("no such order")) }
+    return Ok(row(found))
+  })
+  let typed = api.app.handle(http.request("GET", "/orders/2/row"))
+  print("${typed.status} ${typed.headers.value.trim()} ${typed.body}")
+  // Which a document says is HTML, and a string, and not JSON.
+  let doc = openapi.document(api.get("/after", _ => Ok("x")), title: "T", version: "1")
+  let said = doc.slice(doc.indexOf(`"/orders/{id}/row"`) ?? 0, to: doc.indexOf(`"/after"`) ?? 0)
+  print("${said.contains(`"text/html"`)} ${said.contains(`"type": "string"`)} ${said.contains(`"A piece of HTML"`)} ${said.contains(`"application/json"`)} ${said.contains(`"200"`)}")
+  // In JSON it's a string, and it can't be read from one.
+  print(json.encode(Patch { target: "#orders", piece: row(orders[1]) }))
+  print(match json.decode<Patch>("{\"target\":\"#a\",\"piece\":\"<b>\"}") {
+    Ok(_) => "read"
+    Err(found) => found.problems.map(p => p.code).join(", ")
+  })
+  // Data for the page's own script, which nothing in it can end early, and which reads back as it was.
+  let hostile = Order { id: 3, customer: "</script><script>alert(1)</script> <!-- & \u{2028}", note: Some("a\"b") }
+  let script = html.jsonScript("first-\"page", hostile)
+  print(script.toString())
+  let inside = script.toString().stripPrefix("<script type=\"application/json\" id=\"first-&quot;page\">")?.stripSuffix("</script>") ?? ""
+  print("${!inside.contains("<")} ${json.decode<Order>(inside).ok() == Some(hostile)}")
+  print(fragment("<head>${html.jsonScript("x", [1, 2])}</head>").toString())
+  return Ok()
+}
+// expect: <tr id="order-1"><td>&lt;Ada&gt;</td><td>a &amp; b</td></tr>
+// expect: <table><tr id="order-1"><td>&lt;Ada&gt;</td><td>a &amp; b</td></tr><tr id="order-2"><td>Bob</td></tr></table>
+// expect: <title>T&amp;C</title><main><tr id="order-2"><td>Bob</td></tr></main>
+// expect: <ul></ul>
+// expect: <p><tr id="order-2"><td>Bob</td></tr></p>
+// expect: <table><tr id="order-1"><td>&lt;Ada&gt;</td><td>a &amp; b</td></tr><tr id="order-2"><td>Bob</td></tr></table>
+// expect: <b><i>&lt;&amp;&gt;</i></b>
+// expect: 1 1.5 true &lt; &lt;1&gt;
+// expect: &lt;script&gt;alert(&#39;x&#39; &amp; &quot;y&quot;)&lt;/script&gt;
+// expect: &lt;script&gt;alert(&#39;x&#39; &amp; &quot;y&quot;)&lt;/script&gt;
+// expect: <b>as it is</b>
+// expect: <div><b>safe</b><i>too</i>&lt;script&gt;alert(&#39;x&#39; &amp; &quot;y&quot;)&lt;/script&gt;</div>
+// expect: <input value="&quot; onmouseover=&quot;alert(1)&quot; x=&#39;" title='&quot; onmouseover=&quot;alert(1)&quot; x=&#39;'>
+// expect: <input checked><script>let n = 1</script>
+// expect: <style>p { margin: 0 }</style><b onclick="go()" class=x>
+// expect: <script>if (a < b) { go("<p>") }</script><!-- <a href= --><p class="a > b">33</p>
+// expect: <a href=x>&lt;</a><br/><p data-a='1' hidden>&amp;</p>3 < 4 &lt;
+// expect: <a href="https://example.com/a?b=1&amp;c=2">x</a>
+// expect: <a href="HTTP://example.com">x</a>
+// expect: <a href="mailto:ada@example.com">x</a>
+// expect: <a href="/orders/1">x</a>
+// expect: <a href="orders/1:2">x</a>
+// expect: <a href="?page=2">x</a>
+// expect: <a href="#top">x</a>
+// expect: <a href="">x</a>
+// expect: <a href="about:invalid">x</a>
+// expect: <a href="about:invalid">x</a>
+// expect: <a href="about:invalid">x</a>
+// expect: <a href="about:invalid">x</a>
+// expect: <a href="about:invalid">x</a>
+// expect: <a href="about:invalid">x</a>
+// expect: <a href="about:invalid">x</a>
+// expect: <a href="javascript&amp;colon;alert(1)">x</a>
+// expect: <a href="&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt;">x</a>
+// expect: <img src="about:invalid"><form action='about:invalid'><button formaction="about:invalid">
+// expect: <a href="javascript:void(0)" HREF="about:invalid">
+// expect: <img srcset="about:invalid"><img srcset="/a.png 1x, about:invalid 2x"><img longdesc="about:invalid">
+// expect: <a href="/orders/javascript:x"><a href="mailto:a@b"><a href="?q=a:b"><a href="#a:b">
+// expect: <a href="/base/javascript:x">
+// expect: <p title="javascript:x" style="width: 50%" data-href="data:x">
+// expect: 11 of 11 held
+// expect: 200 Content-Type: text/html; charset=utf-8 <tr id="order-1"><td>&lt;Ada&gt;</td><td>a &amp; b</td></tr>
+// expect: 200 Content-Type: text/html; charset=utf-8 <tr id="order-2"><td>Bob</td></tr>
+// expect: true true true false true
+// expect: {"target":"#orders","piece":"<tr id=\"order-2\"><td>Bob</td></tr>"}
+// expect: not_readable
+// expect: <script type="application/json" id="first-&quot;page">{"id":3,"customer":"\u003c/script\u003e\u003cscript\u003ealert(1)\u003c/script\u003e \u003c!-- \u0026 \u2028","note":"a\"b"}</script>
+// expect: true true
+// expect: <head><script type="application/json" id="x">[1,2]</script></head>

@@ -1,0 +1,4 @@
+<!-- wrong: integer: Arabic-Indic digits, where only the ASCII digits 0 to 9 are taken -->
+<root>
+  <integer>&#x661;&#x662;</integer>
+</root>

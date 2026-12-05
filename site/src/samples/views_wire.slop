@@ -1,0 +1,28 @@
+import std/format
+import std/json
+
+type Product: Marshal<ProductOut> = {
+  sku: string,
+  name: string,
+  cost: int,
+} where self.cost >= 0 else Invalid("negative", "can't cost less than nothing")
+
+fn Product.label(self): string { return "${self.name} (${self.sku})" }
+
+type ProductOut = view Product { id = sku, name, cost, label }
+
+type Order = { id: int, lines: List<Product> }
+
+fn main(): Result<void, format.Problems> {
+  let pen = Product { sku: "p1", name: "Pen", cost: 3 }
+  print(json.encode(Order { id: 7, lines: [pen] }))
+
+  let ink = try json.decode<Product>(`{"id": "p2", "name": "Ink", "cost": 4, "label": "anything"}`)
+  print("${ink}")
+
+  match json.decode<Product>(`{"id": "p3", "name": "Nib", "cost": -1}`) {
+    Ok(_) => print("read")
+    Err(found) => print("refused: ${found}")
+  }
+  return Ok()
+}

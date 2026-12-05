@@ -1,0 +1,4 @@
+<!-- wrong: scores: the items are separated by commas, so it is one item that is not an int -->
+<root>
+  <scores>1,2,3</scores>
+</root>

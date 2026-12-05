@@ -1,0 +1,25 @@
+// A count that has to survive between requests, in a file.
+import std/http
+import std/sql { DbError, Db }
+
+schema sqlite {
+  create table visits (id integer primary key, path text not null) strict;
+}
+
+fn visit(path: string): Result<int, DbError> {
+  let db = try Db.open("/data/app.db")
+  try db.migrate()
+  try db.sql { insert into visits (path) values (${path}) }
+  return db.sql { select count(*) as n from visits }
+}
+
+fn main(): Result<void> {
+  return http.app()
+    .get("/", req => {
+      return match visit(req.path) {
+        Ok(n) => http.text("visit ${n}\n")
+        Err(e) => http.status(.InternalServerError, "${e.message}\n")
+      }
+    })
+    .listen("0.0.0.0", 8080)
+}

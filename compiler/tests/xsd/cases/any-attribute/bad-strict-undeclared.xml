@@ -1,0 +1,2 @@
+<!-- wrong: a:x has no declaration, and a strict wildcard needs one -->
+<w:strict xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" a:x="1"/>

@@ -1,0 +1,176 @@
+// Exhaustive matching, and states as types.
+type OrderId(int)
+type Order =
+  | Draft { id: OrderId }
+  | Paid { id: OrderId, payment: string }
+  | Cancelled { id: OrderId, reason: string }
+  | Empty
+
+type Shape =
+  | Circle(float)
+  | Rect(float, float)
+
+// A union's first variant starts with `|` too, on one line or across several, and each is a name.
+type Color = Red | Green(int) // error: Write `type Color = | Red | Green(int)`.
+type Light =
+  Off // error: a union's variants each start with `|`
+  | On
+type Size = "small" | "large" // error: a union's variants are names, each after a `|`
+
+fn pay(order: Order.Draft): Order.Paid {
+  return Order.Paid { id: order.id, payment: "p" }
+}
+
+fn wrongState(order: Order.Paid): Order.Paid {
+  return pay(order) // error: the argument `order`: expected `Order.Draft`, but this is `Order.Paid`
+}
+
+fn narrowFromUnion(order: Order): Order.Paid {
+  return pay(order) // error: expected `Order.Draft`, but this is `Order`
+}
+
+fn widening(order: Order.Draft): Order {
+  return order
+}
+
+fn missingVariant(order: Order): int {
+  return match order { // error: this `match` doesn't handle `Empty`
+    .Draft => 1
+    .Paid => 2
+    .Cancelled => 3
+  }
+}
+
+fn missingOption(a: int?): int {
+  return match a { // error: this `match` doesn't handle `None`
+    Some(x) => x
+  }
+}
+
+fn missingNested(a: Result<int?, string>): int {
+  return match a { // error: this `match` doesn't handle `Ok(None)`
+    Ok(Some(x)) => x
+    Err(_) => 0
+  }
+}
+
+fn guardDoesNotCount(a: int?): int {
+  return match a { // error: this `match` doesn't handle `Some(_)`
+    Some(x) if x > 1 => x
+    None => 0
+  }
+}
+
+fn literalsNeedCatchAll(a: int): int {
+  return match a { // error: this `match` doesn't handle `_`
+    1 => 2
+  }
+}
+
+fn boolsCanBeComplete(a: bool): int {
+  return match a {
+    true => 1
+    false => 0
+  }
+}
+
+fn missingBool(a: bool): int {
+  return match a { // error: this `match` doesn't handle `false`
+    true => 1
+  }
+}
+
+fn missingInSet(e: Order.Draft | Order.Paid): int {
+  return match e { // error: this `match` doesn't handle `Paid`
+    .Draft => 1
+  }
+}
+
+fn notAVariant(order: Order): int {
+  return match order {
+    .Drafted => 1 // error: `Order` can't be `Drafted`
+    _ => 2
+  }
+}
+
+fn wrongPayloadCount(s: Shape): float {
+  return match s {
+    .Circle(r) => r
+    .Rect(w) => w // error `.Rect(w)`: `Rect` holds 2 values, but this pattern has 1
+  }
+}
+
+fn wrongFieldInPattern(order: Order): string {
+  return match order {
+    .Paid { paymnt } => paymnt // error: `Paid` has no field called `paymnt`
+    _ => "x"
+  }
+}
+
+fn armsDisagree(a: bool): int {
+  return match a {
+    true => 1 // related `1`: this arm is `int`
+    false => "x" // error: the arms of this `match` have to agree
+  }
+}
+
+fn branchesDisagree(a: bool) {
+  let x = if a { 1 } else { "x" } // error: the branches of this `if` have to agree
+}
+
+fn noCommonField(order: Order): string {
+  return order.payment // error: `Order` has no field or method called `payment`
+}
+
+fn sharedFieldIsFine(order: Order.Draft | Order.Paid): OrderId {
+  return order.id
+}
+
+fn dotInLet() {
+  let x = .Draft // error: `.Draft` needs a known type
+}
+
+fn variantNeedsItsFields(): Order {
+  return Order.Draft // error: `Order.Draft` needs its fields
+}
+
+fn variantNeedsPayload(): Shape {
+  return Shape.Circle() // error: `value`
+}
+
+fn variantWithNoValue(): Order {
+  return Order.Empty
+}
+
+fn unknownVariantLiteral(): Order {
+  return Order.Drft { id: OrderId(1) } // error: `Order` has no variant called `Drft`
+}
+
+type TwoSame =
+  | A // related `A`: first declared here
+  | A // error: the variant `A` is declared twice
+
+type Tree =
+  | Leaf
+  | Node { left: Tree, value: int, right: Tree }
+
+fn treeMissingLeaf(t: Tree): int {
+  return match t { // error: this `match` doesn't handle `Leaf`
+    .Node { value, .. } => value
+  }
+}
+
+fn treeMissingNested(t: Tree): int {
+  return match t { // error: this `match` doesn't handle `Node { left: Node }`
+    .Leaf => 0
+    .Node { left: .Leaf, value, .. } => value
+  }
+}
+
+fn treeIsComplete(t: Tree): int {
+  return match t {
+    .Leaf => 0
+    .Node { left: .Leaf, value, .. } => value
+    .Node { left: .Node { value: inner, .. }, value, .. } => inner + value
+  }
+}

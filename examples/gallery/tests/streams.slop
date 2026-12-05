@@ -1,0 +1,415 @@
+// Streams on their own, through the frame loop with no surfaces at all. test.sh checks what this prints.
+import std/gooey.*
+import std/fs
+import std/env
+
+// What only a test has any business asking.
+extern "gooey.h" {
+  fn gooey_wake_at(time: float)
+  fn gooey_wake_requested(): float
+}
+
+link "support.c"
+
+extern "support.h" {
+  fn test_fd_count(): int
+  fn test_child_count(): int
+  fn test_serve(path: string, text: string)
+  fn test_serve_stop(path: string)
+  fn test_ignore_sigpipe()
+  fn test_alive(pidFile: string): bool
+  fn test_exit_now()
+  fn test_leak_fd()
+  fn test_leave_zombie()
+  fn test_rss_mb(): int
+  fn test_ignore_sigchld()
+  fn test_sleep_ms(ms: int)
+  fn test_leave_group_and_wait(pidFile: string)
+  fn test_fail_forks_after(count: int)
+}
+
+mutable type Watched = {
+  name: string,
+  stream: Stream,
+  var lines: int,
+  var ended: bool,
+}
+
+mutable type Check = {
+  work: string,
+  all: MutList<Watched>,
+  var running: List<Command>,
+  var phase: int,
+  var frames: int,
+  var flood: int,
+  var mostInAFrame: int,
+  var fdsBefore: int,
+  var stubborn: Stream?,
+  var patient: Stream?,
+  var polite: Stream?,
+  var lots: Stream?,
+  var lotsRead: int,
+}
+
+fn Check.watch(self, name: string, stream: Stream) {
+  self.all.push(Watched { name: name, stream: stream, lines: 0, ended: false })
+}
+
+fn Check.drain(self) {
+  for i in 0..self.all.length {
+    let w = self.all.get(i) else { return }
+    for line in w.stream.lines() {
+      print(if line.length > 1000 { "${w.name}: ${line.length} bytes" } else { "${w.name}: ${line.replace(self.work, "WORK")}" })
+      w.lines += 1
+    }
+    if !w.ended {
+      if let code = w.stream.exitCode() {
+        w.ended = true
+        print("${w.name}: exit ${code}")
+        w.stream.close()
+      }
+    }
+  }
+}
+
+fn fresh(work: string): Check {
+  return Check { work: work, all: MutList.empty(), running: [], phase: 0, frames: 0, flood: 0, mostInAFrame: 0, fdsBefore: 0, stubborn: None, patient: None, polite: None, lots: None, lotsRead: 0 }
+}
+
+fn start(check: Check, bin: string, work: string) {
+  test_ignore_sigpipe() // what the child gets must not depend on this
+  check.fdsBefore = test_fd_count()
+  let socket = "${work}/socket2.sock"
+  test_serve(socket, "workspace>>2\nactivewindow>>foot,~\n")
+  check.watch("socket", connectStream(socket))
+  check.watch("no-socket", connectStream("${work}/there-is-no-socket"))
+  check.watch("pactl", startStream(["${bin}/pactl", "subscribe"]))
+  check.watch("missing", startStream(["gooey-no-such-command", "--help"]))
+  check.watch("utf8", startStream(["sh", "-c", "printf 'caf\\303\\251 \\377bad\\r\\nlast with no newline'"]))
+  check.watch("sigign", startStream(["sh", "-c", "grep SigIgn /proc/self/status"]))
+  check.watch("long", startStream(["sh", "-c", "head -c 200000 /dev/zero | tr '\\0' x; echo"]))
+  check.watch("orphan", startStream(["sh", "-c", "sleep 3 & echo left something running"]))
+  check.watch("signal", startStream(["sh", "-c", "kill -9 $$"]))
+  check.running = [
+    startCommand(["${bin}/wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "64%"]),
+    startCommand(["${bin}/wpctl", "fail"]),
+  ]
+  check.lots = Some(startStream(["seq", "1", "3000"]))
+  check.polite = Some(startStream(["sh", "-c", "trap 'echo told > ${work}/polite.txt; exit 0' TERM; echo ready; while :; do sleep 0.02; done"]))
+  check.patient = Some(startStream(["sh", "-c", "echo $$ > ${work}/patient.pid; echo ready; exec sleep 1000"]))
+  check.stubborn = Some(startStream(["sh", "-c", "trap '' TERM; echo $$ > ${work}/stubborn.pid; echo ready; exec sleep 1000"]))
+}
+
+fn checkProcesses(work: string) {
+  print("patient alive: ${test_alive("${work}/patient.pid")}")
+  print("stubborn alive: ${test_alive("${work}/stubborn.pid")}")
+  print("polite one got to clean up: ${fs.exists("${work}/polite.txt")}")
+}
+
+component Everything(check: Check, bin: string, work: string, negative: bool) {
+  check.frames += 1
+  // Wakes: the earliest request in a frame wins, and the next frame starts with none.
+  if check.frames == 1 {
+    gooey_wake_at(5.0)
+    gooey_wake_at(2.0)
+    gooey_wake_at(9.0)
+    print("wake asked for: ${gooey_wake_requested()}")
+  }
+  if check.frames == 2 { print("wake asked for, next frame: ${gooey_wake_requested()}") }
+  if check.frames == 1 {
+    start(check, bin, work) // nothing is read until the replay's `await`, so the output comes in one order
+    return
+  }
+  check.drain()
+  var stillRunning: List<Command> = []
+  for command in check.running {
+    if let result = command.take() {
+      print("command: exit ${result.exitCode}: ${result.output}")
+    } else {
+      stillRunning = stillRunning.add(command)
+    }
+  }
+  check.running = stillRunning
+  if let patient = check.patient {
+    for line in patient.lines() { print("patient: ${line}") }
+  }
+  if let polite = check.polite {
+    for line in polite.lines() { print("polite: ${line}") }
+  }
+  // More than a frame takes: its end shows only once the last line has been read.
+  if let lots = check.lots {
+    check.lotsRead += lots.lines().length
+    if let code = lots.exitCode() {
+      print("lots: exit ${code} after ${check.lotsRead} lines")
+      lots.close()
+      check.lots = None
+    }
+  }
+  if let stubborn = check.stubborn {
+    for line in stubborn.lines() { print("stubborn: ${line}") }
+  }
+
+  // The replay's `await` has seen every event above: now stop the ones that won't stop by themselves.
+  if check.phase == 0 && check.frames == 3 {
+    check.phase = 1
+    test_serve_stop("${work}/socket2.sock")
+    if let patient = check.patient {
+      patient.close()
+      print("closed lines: ${patient.lines().length}, exit: ${patient.exitCode() ?? -9}")
+    }
+    if let stubborn = check.stubborn { stubborn.close() }
+    if let polite = check.polite { polite.close() }
+    for i in 0..check.all.length {
+      if let w = check.all.get(i) {
+        if !w.ended { w.stream.close() }
+      }
+    }
+  } else if check.frames == 6 {
+    checkProcesses(work)
+    if negative {
+      test_leak_fd()
+      test_leave_zombie()
+    }
+    let fdsNow = test_fd_count()
+    print(if fdsNow == check.fdsBefore { "file descriptors: unchanged" } else { "file descriptors: ${fdsNow - check.fdsBefore} more" })
+    print("children: ${test_child_count()}")
+  }
+}
+
+component Flood(check: Check, stream: Stream) {
+  check.frames += 1
+  let count = stream.lines().length
+  check.flood += count
+  if count > check.mostInAFrame { check.mostInAFrame = count }
+  if check.frames == 400 {
+    print("flood: read something: ${check.flood > 0}, most in a frame: ${check.mostInAFrame}")
+    stream.close()
+  }
+}
+
+// Every line of something that fills the queue and has exited by the time it's read. A replay's first line holds off reading until it's quiet.
+component AllLines(stream: Stream, seen: MutList<int>) {
+  if frameTime() == 0.0 { return }
+  var last = ""
+  for line in stream.lines() {
+    seen.push(1)
+    last = line
+  }
+  if !last.isEmpty() { print("last so far: ${last}") }
+  if let code = stream.exitCode() {
+    print("all lines: ${seen.length}, exit ${code}")
+    stream.close()
+    quit()
+  }
+}
+
+// Lines that fit in the queue 1,000 at a time and a frame that lets it fill up, so it's never empty, which is when the queue used to start over.
+component LongFlood(stream: Stream, frames: MutList<int>) {
+  frames.push(stream.lines().length)
+  test_sleep_ms(3)
+  if frames.length == 300 {
+    print("flood, megabytes in use: ${test_rss_mb()}")
+    stream.close()
+  }
+}
+
+component TakeLots(command: Command) {
+  if let result = command.take() {
+    print("took ${result.output.lines().length} lines, exit ${result.exitCode}")
+    quit()
+  }
+}
+
+component LongLine(stream: Stream) {
+  for line in stream.lines() {
+    print("piece of ${line.length} bytes, with ${line.split("?").length - 1} that weren't characters")
+  }
+  if stream.exitCode().isSome() {
+    stream.close()
+    quit()
+  }
+}
+
+// Closes the stream once it says it's ready, and the program exits as soon as `quit()` asks.
+component CloseWhenReady(stream: Stream) {
+  for line in stream.lines() {
+    print(line)
+    if line == "ready" {
+      stream.close()
+      quit()
+    }
+  }
+}
+
+component WaitForExit(stream: Stream, name: string) {
+  for line in stream.lines() { print(line) }
+  if let code = stream.exitCode() {
+    print("${name}: exit ${code}")
+    stream.close()
+    quit()
+  }
+}
+
+// None of these may run the part before the zero.
+fn refusals(work: string) {
+  let marker = "${work}/ran-anyway"
+  print("detached: ${startDetached(["touch", "${marker}\0 rest"])}")
+  let streams = [startStream(["touch", "${marker}\0 rest"]), startStream(["sh\0 rest", "-c", "touch ${marker}"]), connectStream("${work}/socket\0 rest")]
+  let command = startCommand(["touch", "${marker}\0 rest"])
+  var running = streams
+  runSurfaces(() => {
+    var still: List<Stream> = []
+    for stream in running {
+      for line in stream.lines() { print(line) }
+      if let code = stream.exitCode() {
+        print("stream: exit ${code}")
+        stream.close()
+      } else {
+        still = still.add(stream)
+      }
+    }
+    running = still
+    if let result = command.take() { print("command: exit ${result.exitCode}: ${result.output}") }
+    if running.isEmpty() && !command.isRunning() { quit() }
+  })
+}
+
+// A directory's contents, a directory that isn't there, and a path C would cut short. Each is done by the frame after it started, as a
+// replay waits for it, and none counts for an `await`.
+fn listings(work: string) {
+  let streams = [listDirectory("${work}/listed"), listDirectory("${work}/not-there"), listDirectory("${work}/listed\0 rest")]
+  var frames = 0
+  runSurfaces(() => {
+    frames += 1
+    if frames == 2 {
+      for stream in streams {
+        print("${stream.lines().sortedBy(line => line).join(" | ")}: exit ${stream.exitCode() ?? -9}")
+        stream.close()
+      }
+      quit()
+    }
+  })
+}
+
+// Started in one frame and complete in the next, however long it takes, which a picture of a listing depends on. It's big enough that it wouldn't be otherwise.
+fn listingInAFrame(work: string) {
+  var stream: Stream? = None
+  runSurfaces(() => {
+    if let started = stream {
+      print("${started.lines().length} lines: exit ${started.exitCode() ?? -9}")
+      started.close()
+      quit()
+    } else {
+      stream = listDirectory("${work}/many")
+    }
+  })
+}
+
+// `startDetached` failing at each step: a missing command, then each of the two forks it makes.
+fn detached(work: string) {
+  print("started: ${startDetached(["touch", "${work}/detached"])}")
+  print("missing: ${startDetached(["gooey-no-such-command"])}")
+  test_fail_forks_after(0)
+  print("first fork fails: ${startDetached(["touch", "${work}/detached-first"])}")
+  test_fail_forks_after(1)
+  print("second fork fails: ${startDetached(["touch", "${work}/detached-second"])}")
+  test_fail_forks_after(-1)
+}
+
+fn main(args: List<string>) {
+  let bin = env.get("FAKE_BIN") ?? panic("set FAKE_BIN")
+  let work = env.get("STREAMS_WORK") ?? panic("set STREAMS_WORK")
+  let mode = args.get(0) ?? ""
+  if mode == "--leave-group" {
+    test_leave_group_and_wait("${work}/left-group.pid")
+    return
+  }
+  if mode == "--all-lines" {
+    let stream = startStream(["seq", "1", "170000"])
+    let seen: MutList<int> = MutList.empty()
+    runSurfaces(() => AllLines(stream, seen))
+    return
+  }
+  if mode == "--long-flood" {
+    let stream = startStream(["sh", "-c", "yes ${"x".repeat(900)}"])
+    let frames: MutList<int> = MutList.empty()
+    runSurfaces(() => LongFlood(stream, frames))
+    return
+  }
+  if mode == "--take-lots" {
+    let command = startCommand(["seq", "1", "400000"])
+    runSurfaces(() => TakeLots(command))
+    return
+  }
+  if mode == "--long-line" {
+    let stream = startStream(["sh", "-c", "printf x; yes é | tr -d '\\n' | head -c 140000; echo"])
+    runSurfaces(() => LongLine(stream))
+    return
+  }
+  if mode == "--leftover" {
+    let stream = startStream(["sh", "-c", "sleep 7331 & echo $! > ${work}/leftover.pid; echo left; exit 0"])
+    runSurfaces(() => WaitForExit(stream, "leftover"))
+    return
+  }
+  if mode == "--leftover-daemon" {
+    let command = startCommand(["sh", "-c", "sleep 7332 & echo $! > ${work}/daemon.pid; echo left; exit 0"], daemonizes: true)
+    runSurfaces(() => {
+      if let result = command.take() {
+        print("daemon: exit ${result.exitCode}: ${result.output}")
+        quit()
+      }
+    })
+    return
+  }
+  if mode == "--grace" {
+    let stream = startStream(["sh", "-c", "(trap 'sleep 0.05; echo told > ${work}/grace.txt; exit 0' TERM; echo ready; while :; do sleep 0.02; done) & wait"])
+    runSurfaces(() => CloseWhenReady(stream))
+    return
+  }
+  if mode == "--left-group" {
+    let stream = startStream([env.get("STREAMS_PROGRAM") ?? panic("set STREAMS_PROGRAM"), "--leave-group"])
+    runSurfaces(() => CloseWhenReady(stream))
+    return
+  }
+  if mode == "--exit-code" || mode == "--sigchld-ignored-later" {
+    if mode == "--sigchld-ignored-later" { test_ignore_sigchld() }
+    let stream = startStream(["${bin}/wpctl", "fail"])
+    runSurfaces(() => WaitForExit(stream, "wpctl"))
+    return
+  }
+  if mode == "--refusals" {
+    refusals(work)
+    return
+  }
+  if mode == "--listings" {
+    listings(work)
+    return
+  }
+  if mode == "--listing-in-a-frame" {
+    listingInAFrame(work)
+    return
+  }
+  if mode == "--detached" {
+    detached(work)
+    return
+  }
+  if args.contains("--die") {
+    // However it dies, it mustn't leave what it started behind.
+    let stream = startStream(["sh", "-c", "echo $$ > ${work}/die.pid; echo ready; exec sleep 1000"])
+    runSurfaces(() => {
+      for line in stream.lines() {
+        print(line)
+        test_exit_now()
+      }
+    })
+    return
+  }
+  if args.contains("--flood") {
+    let check = fresh(work)
+    let stream = startStream(["sh", "-c", "exec yes"])
+    runSurfaces(() => Flood(check, stream))
+    return
+  }
+  let check = fresh(work)
+  runSurfaces(() => Everything(check, bin, work, args.contains("--negative")))
+}

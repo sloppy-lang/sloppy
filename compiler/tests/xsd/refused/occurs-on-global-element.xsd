@@ -1,0 +1,4 @@
+<!-- Refused: A global element has maxOccurs, which only a particle can have. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" type="xs:string" maxOccurs="2"/>
+</xs:schema>

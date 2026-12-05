@@ -1,0 +1,21 @@
+import std/sql { Db, DbError }
+
+// A `Db` closed by hand can't be used, and closing it twice is nothing.
+schema sqlite {
+  create table notes (id integer primary key) strict;
+}
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from notes }
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  print("${try count(db)}") // expect: 0
+  db.close()
+  db.close()
+  print("${try count(db)}") // expect-stderr: trap_db_closed.slop:9: panic: this `Db` was used after `close` closed it
+  return Ok()
+}
+// expect-exit: 101

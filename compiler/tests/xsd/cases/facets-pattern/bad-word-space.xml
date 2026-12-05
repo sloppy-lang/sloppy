@@ -1,0 +1,4 @@
+<!-- wrong: word: a space -->
+<root>
+  <word>a b</word>
+</root>

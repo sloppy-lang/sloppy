@@ -1,0 +1,4 @@
+<!-- wrong: where: a trailing slash the value listed does not have -->
+<root xmlns:x="urn:example:a">
+  <where>http://example.com/a/</where>
+</root>

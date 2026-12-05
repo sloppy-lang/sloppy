@@ -1,0 +1,27 @@
+import std/log
+import std/otel
+
+let logger = log.Logger("orders")
+
+fn place(id: int) {
+  let span = otel.enter(name: "place an order", attrs: [otel.attr("order.id", id)])
+  defer span.end()
+  logger.info("placed ${id}") // in this span, and sent with its ids
+}
+
+fn main() {
+  let telemetry = otel.exporter("orders")
+  log.setup([log.console(), telemetry.logs()])
+  let placed = telemetry.counter("orders.placed").bound([otel.attr("site", "oslo")])
+  let took = telemetry.histogram("orders.took", unit: "ms")
+  telemetry.run(() => {
+    otel.span(name: "place them all") {
+      for id in 0..3 {
+        place(id)
+        placed.add()
+        took.record(12.5)
+      }
+    }
+  })
+  print(debug(telemetry.stats()))
+}

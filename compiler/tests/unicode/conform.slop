@@ -1,0 +1,109 @@
+// The UCD's own tests for what the prelude does with Unicode text:
+//
+//   conform normalization DIR    NormalizationTest.txt in DIR, every line, and every character it doesn't list, which no form changes
+//   conform graphemes DIR        GraphemeBreakTest.txt in DIR, every line
+//
+// Each says how many it checked and passed on its last line, and each failure on a line before it, and exits with 1 if any failed.
+import std/collections { MutSet }
+import std/fs
+
+// A column of code points in hex, as the test files write them, as text.
+fn text(column: string): string {
+  return column.trim(ascii: true).split(" ").filter(p => !p.isEmpty()).map(p => "${Char.fromCode(p.toInt(radix: 16).expect("hex")).expect("a character")}").join("")
+}
+
+fn hex(s: string): string { return s.chars().toList().map(c => c.code().toString(radix: 16).upper(ascii: true).padStart(4, "0")).join(" ") }
+
+fn normalization(dir: string): Result<int> {
+  let lines = (try fs.readText("${dir}/NormalizationTest.txt")).lines()
+  var checked = 0
+  var failed = 0
+  var part = ""
+  let listed: MutSet<int> = MutSet.empty()
+  for line in lines {
+    if line.startsWith("@Part") {
+      part = line.slice(0, to: 6)
+      continue
+    }
+    let data = line.slice(0, to: line.indexOf("#") ?? line.length)
+    if data.trim(ascii: true).isEmpty() { continue }
+    let c = data.split(";").map(text)
+    if part == "@Part1" { listed.add(c[0].charAt(0).code()) }
+    // c2 == NFC(c1..c3), c4 == NFC(c4, c5); c3 == NFD(c1..c3), c5 == NFD(c4, c5); c4 == NFKC(each); c5 == NFKD(each).
+    let wants = [
+      (NormalForm.NFC, [c[1], c[1], c[1], c[3], c[3]]),
+      (NormalForm.NFD, [c[2], c[2], c[2], c[4], c[4]]),
+      (NormalForm.NFKC, [c[3], c[3], c[3], c[3], c[3]]),
+      (NormalForm.NFKD, [c[4], c[4], c[4], c[4], c[4]]),
+    ]
+    checked += 1
+    var ok = true
+    for (form, want) in wants {
+      for i in 0..5 {
+        let got = c[i].normalize(form)
+        if got != want[i] {
+          ok = false
+          print("${debug(form)} of c${i + 1} [${hex(c[i])}] is [${hex(got)}], not [${hex(want[i])}]")
+        }
+      }
+    }
+    if !ok { failed += 1 }
+  }
+  // Part 1 lists every character that some form changes, so no form changes the rest.
+  var unchanged = 0
+  for code in 0..0x110000 {
+    if listed.has(code) { continue }
+    let ch = Char.fromCode(code) else { continue }
+    let s = "${ch}"
+    if s.normalize(.NFC) != s || s.normalize(.NFD) != s || s.normalize(.NFKC) != s || s.normalize(.NFKD) != s {
+      failed += 1
+      print("U+${hex(s)} is changed by a form, and Part 1 doesn't list it")
+    }
+    unchanged += 1
+  }
+  print("normalization: ${checked} lines and ${unchanged} other characters, ${failed} failed")
+  return Ok(failed)
+}
+
+fn graphemes(dir: string): Result<int> {
+  var checked = 0
+  var failed = 0
+  for line in (try fs.readText("${dir}/GraphemeBreakTest.txt")).lines() {
+    let data = line.slice(0, to: line.indexOf("#") ?? line.length).trim(ascii: true)
+    if data.isEmpty() { continue }
+    // `÷ 0020 × 0308 ÷`: each code point, and whether a cluster ends after it.
+    let want = MutList.empty()
+    var cluster = ""
+    var whole = ""
+    for part in data.split(" ").filter(p => !p.isEmpty()) {
+      if part == "÷" {
+        if !cluster.isEmpty() { want.push(cluster) }
+        cluster = ""
+      } else if part != "×" {
+        let one = text(part)
+        cluster = "${cluster}${one}"
+        whole = "${whole}${one}"
+      }
+    }
+    checked += 1
+    let got = whole.graphemes().toList()
+    if got != want.freeze() {
+      failed += 1
+      print("[${hex(whole)}] is ${debug(got.map(hex))}, not ${debug(want.freeze().map(hex))}")
+    }
+  }
+  print("graphemes: ${checked} lines, ${failed} failed")
+  return Ok(failed)
+}
+
+fn main(args: List<string>): Result<void> {
+  let what = args.get(0) ?? ""
+  let dir = args.get(1) ?? "tests/unicode"
+  let failed = match what {
+    "normalization" => try normalization(dir)
+    "graphemes" => try graphemes(dir)
+    _ => return Err(Error("usage: conform normalization|graphemes DIR"))
+  }
+  if failed > 0 { exit(1) }
+  return Ok()
+}

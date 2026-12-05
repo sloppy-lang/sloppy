@@ -1,0 +1,2 @@
+<!-- wrong: the pattern of the Code it replaces still holds -->
+<party xmlns="urn:example:redefine" by="bo"><name>Bo</name><code>abc</code></party>

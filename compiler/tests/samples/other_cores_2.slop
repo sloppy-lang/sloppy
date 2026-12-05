@@ -1,0 +1,12 @@
+type Report = { title: string, rows: int }
+
+fn build(rows: int): Report {
+  return Report { title: "orders", rows }
+}
+
+fn main() {
+  scope s {
+    let report = s.parallel(() => build(100))
+    print(report.wait().title)
+  }
+}

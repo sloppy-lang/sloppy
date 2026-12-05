@@ -1,0 +1,160 @@
+// What the formats share: `Casing`, which `json`, `xml`, `yaml` and `toml` take as `casing:`, `PathForm` and `DecimalForm`, the `Problems` that decoding reports,
+// the `ProblemsIn` a check fills in, and `Invalid` and `TooLarge` for text that isn't a document. It also names `Redacted`, the `FieldPath` and `Located` that
+// `@.field` makes, and the `FieldChange` and `NestedChange` in a `changes` type. Passing a variant needs no import, as in `pathForm: .Pointer`, and nor does
+// `@.field` or `changes`: only naming a type does.
+
+// How the name of a field, or in XML of a variant too, is spelled in a document, as in `json.format(casing: .SnakeCase)`, `xml.shape<T>(casing: .PascalCase)`,
+// `yaml.decode<T>(text, casing: .KebabCase)` and `toml.decode<T>(text, casing: .KebabCase)`. Passing one needs no import: only naming the type does. A `Map`'s
+// keys are data and are never respelled, and neither is a name with something in it that isn't a letter, a digit or `_`, such as a view's key `user-id`.
+//
+// `SnakeCase` and `KebabCase` split a name into words: a capital starts one, and so does the last capital of a run when a small letter follows it, a digit stays
+// with what's before it, and a `_` is between two words. So `userID` is `user_id`, `http2Server` is `http2_server`, `HTTPServer` is `http_server` and `x` is `x`.
+// `PascalCase` makes the first letter a capital and leaves the rest as it's written, so `userID` is `UserID`, `http2Server` is `Http2Server` and `x` is `X`.
+// `CamelCase` makes the capitals at the start small, but for the last of them when a small letter follows it, so `userID` stays `userID` and a variant
+// `HTTPError` is `httpError`. Letters are any script's, as `Ørn` is `ørn` in `CamelCase`.
+pub type Casing: Marshal =
+  | AsWritten // as the program has it: `userID`, and `Circle` for a variant
+  | SnakeCase // `user_id`
+  | KebabCase // `user-id`
+  | PascalCase // `UserID`, as .NET has it
+  | CamelCase // `userID`, and `circle` for a variant
+
+pub fn Casing.spell(self, name: string): string { return __spell(name, self.__number()) } // the name in a document for a field or a variant called `name`
+
+// The number the prelude's `__spell` and the JSON encoders identify it by. A key that a writer has built in is in all five spellings, in this order.
+pub fn Casing.__number(self): int {
+  return match self {
+    .AsWritten => 0
+    .SnakeCase => 1
+    .KebabCase => 2
+    .PascalCase => 3
+    .CamelCase => 4
+  }
+}
+
+// How a `Decimal` is encoded, as in `json.format(decimalForm: .Number)`. Text keeps every digit for a client that would decode a number into a float, as JavaScript
+// does. Decoding accepts either.
+pub type DecimalForm: Marshal =
+  | Text // `"12.50"`
+  | Number // `12.50`
+
+// How a `None` is encoded, as in `json.format(noneForm: .LeftOut)`, for an API that accepts a field that's missing and rejects one that's `null`.
+// Only a `None` in a record, a variant or a map is left out, with its key: in a list it's still `null`, and so is a `null` a `json.Value` holds.
+// Decoding accepts either.
+pub type NoneForm: Marshal =
+  | Null // `"note":null`
+  | LeftOut // nothing
+
+// How a problem's `fields` say where something is, as in `json.decode<T>(text, pathForm: .Pointer)`. `Accessor` is how JavaScript would access it, `stay.from` and
+// `lines[2].quantity`. `Pointer` is JSON Pointer, `/stay/from` and `/lines/2/quantity`.
+pub type PathForm =
+  | Accessor
+  | Pointer
+
+// One thing wrong. `fields` says where each thing involved is: usually one, none for the request as a whole, and several for a rule about several fields, such as `from`
+// coming before `to`.
+pub type Problem: Marshal = { fields: List<string>, code: string, message: string }
+
+// What a client gets to see, from decoding or from a check. It's `Marshal` so it can be sent: `{ "problems": [...] }`.
+pub type Problems: Marshal = { problems: List<Problem> }
+pub fn Problems.toString(self): string { return self.problems.map(p => if p.fields.isEmpty() { p.message } else { "${p.fields.join(", ")}: ${p.message}" }).join("; ") } // every problem, as one line
+
+// One thing wrong that only the data can show, such as a lookup that found nothing, at a place in a `Root` that a path names:
+// `format.problemAt(@NewOrder.lines[2].productId, "unknown_product", "there's no such product")`. The path is checked where it's written, like any other code.
+// It isn't encoded until `render` sets how, by the same code that encodes where decoding found problems.
+pub type ProblemIn<Root> = { __at: List<List<__Step>>, code: string, message: string }
+
+pub fn problemAt<Root, T>(at: Located<Root, T>, code: string, message: string): ProblemIn<Root> { return ProblemIn { __at: [at.__path().__steps], code, message } } // `@NewOrder` itself is the whole request, which has no fields
+pub fn ProblemIn.also<T>(self, at: Located<Root, T>): ProblemIn<Root> { return self with { __at: self.__at.add(at.__path().__steps) } } // one more place this is about, for a problem that spans several
+// This problem, moved into something that holds its `Root` at `outer`: `city` in an `Address` becomes `shipping.city` under `@NewOrder.shipping`.
+pub fn ProblemIn.under<Outer>(self, outer: Located<Outer, Root>): ProblemIn<Outer> {
+  let before = outer.__path().__steps
+  return ProblemIn { __at: self.__at.map(steps => before.concat(steps)), code: self.code, message: self.message }
+}
+// What a client is sent, with `fields` as `lines[2].productId`, or `/lines/2/productId` for `.Pointer`, and each field name spelled as `casing` says, as
+// `lines[2].product_id`. `unionTag` is the key that names a union's variant, as a `json.Format` has it.
+pub fn ProblemIn.render(self, pathForm: PathForm = PathForm.Accessor, casing: Casing = Casing.AsWritten, unionTag: string = "type"): Problem {
+  let number = casing.__number()
+  return Problem { fields: self.__at.filter(steps => !steps.isEmpty()).map(steps => __placeOf(steps, pathForm is .Pointer, casing: number, tag: unionTag)), code: self.code, message: self.message }
+}
+pub fn ProblemIn.__rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return Problems { problems: [self.render(pathForm: pathForm, casing: casing, unionTag: unionTag)] } }
+
+// Where a check for what a type's rules can't express puts each problem it finds in a `Root`, so it can go on past the first. It changes in place, like a `MutList`,
+// and `orOk` or `freeze` produces the `FoundIn` to return:
+//
+//     let problems = format.ProblemsIn.none<NewOrder>()
+//     for i, line in order.lines {
+//       if !products.has(line.productId) { problems.add(@.lines[i].productId, "unknown_product", "there's no such product") }
+//     }
+//     problems.concat(checkAddress(order.shipping).under(@.shipping))
+//     return problems.orOk(order)
+pub mutable type ProblemsIn<Root> = { found: MutList<ProblemIn<Root>> }
+
+pub fn ProblemsIn.none(): ProblemsIn<Root> { return ProblemsIn { found: MutList.empty() } } // nothing wrong yet
+pub fn ProblemsIn.add<T>(self, at: Located<Root, T>, code: string, message: string) { self.found.push(problemAt(at, code, message)) } // one more, at a path into `Root`
+pub fn ProblemsIn.addProblem(self, problem: ProblemIn<Root>) { self.found.push(problem) } // one already made
+pub fn ProblemsIn.concat(self, more: FoundIn<Root>) { for problem in more.found { self.found.push(problem) } } // all of these too, as from another check's `FoundIn`
+pub fn ProblemsIn.isEmpty(self): bool { return self.found.isEmpty() } // whether nothing has been found
+pub fn ProblemsIn.freeze(self): FoundIn<Root> { return FoundIn { found: self.found.freeze() } } // what's been found so far, as a value that no longer changes
+pub fn ProblemsIn.orOk<V>(self, value: V): Result<V, FoundIn<Root>> { // `value` if nothing was found, or else the problems
+  if self.found.isEmpty() { return Ok(value) }
+  return Err(self.freeze())
+}
+
+// What a check found in a `Root`, as a value: what `ProblemsIn.freeze` and `orOk` return, and what a check returns, since an error can go to another task and a
+// `mutable type` can't. Returned as an error from an `http.api` route, alone or with others, it's a 400 listing them the same way as decoding problems, in that server's
+// format.
+pub type FoundIn<Root> = { found: List<ProblemIn<Root>> }
+
+// These problems, moved into something that holds their `Root` at `outer`. This is how one check of an `Address` serves both `shipping` and `billing`:
+// `checkAddress(order.shipping).under(@NewOrder.shipping)`.
+pub fn FoundIn.under<Outer>(self, outer: Located<Outer, Root>): FoundIn<Outer> { return FoundIn { found: self.found.map(p => p.under(outer)) } }
+pub fn FoundIn.isEmpty(self): bool { return self.found.isEmpty() } // whether nothing was wrong
+// What a client is sent, as `ProblemIn.render` writes each one.
+pub fn FoundIn.render(self, pathForm: PathForm = PathForm.Accessor, casing: Casing = Casing.AsWritten, unionTag: string = "type"): Problems {
+  return Problems { problems: self.found.map(p => p.render(pathForm: pathForm, casing: casing, unionTag: unionTag)) }
+}
+pub fn FoundIn.__rendered(self, pathForm: PathForm, casing: Casing, unionTag: string): Problems { return self.render(pathForm: pathForm, casing: casing, unionTag: unionTag) }
+pub fn FoundIn.toString(self): string { return self.render().toString() } // every problem, as one line
+
+// What a change's `applyTo` reports when its result breaks the rule of what it changed: the fields it set that the rule reads, since that's where the sender went wrong.
+// `fields` is each of those and whether it was set.
+pub fn __broke<Root>(fields: List<(string, bool)>, code: string, message: string): FoundIn<Root> {
+  let at = fields.filter(each => each[1]).map(each => [__Step.Field(each[0])])
+  return FoundIn { found: [ProblemIn { __at: if at.isEmpty() { [[]] } else { at }, code, message }] }
+}
+
+// Problems found by a change inside another, as the outer one reports them: under the field it changes.
+pub fn __inField<Outer, Inner>(found: FoundIn<Inner>, name: string): FoundIn<Outer> {
+  return FoundIn { found: found.found.map(p => ProblemIn { __at: p.__at.map(steps => [__Step.Field(name)].concat(steps)), code: p.code, message: p.message }) }
+}
+
+// What a change reports when it would create a record that didn't exist without setting every required field: each missing one, as `required`.
+pub fn __missing<Root>(names: List<string>): FoundIn<Root> {
+  return FoundIn { found: names.map(name => ProblemIn { __at: [[__Step.Field(name)]], code: "required", message: "this has to be set, as there's nothing there to keep" }) }
+}
+
+// The text isn't a document of the format that parsed it, and where: what `json.parse`, `yaml.parse`, `toml.parse` and `xml.parse` return. `column` counts bytes,
+// from 1.
+pub type Invalid = { line: int, column: int, why: string }
+
+// The text is past a limit, and where. `limit` is the option that sets it, as `maxDepth`, and `max` is what that was.
+pub type TooLarge = { line: int, column: int, limit: string, max: int }
+
+pub fn Invalid.toString(self): string { return "line ${self.line}, column ${self.column}: ${self.why}" } // as "line 3, column 7: `port` is here twice"
+
+pub fn TooLarge.toString(self): string { return "line ${self.line}, column ${self.column}: ${self.__said()}" } // what's wrong, in words
+
+// What's wrong, in words, without the position, as `config` puts its own in front: "it's nested more than 128 deep, which is the `maxDepth` it was given".
+pub fn TooLarge.__said(self): string {
+  let what = match self.limit {
+    "maxDepth" => "it's nested more than ${self.max} deep"
+    "maxKey" => "a key is longer than ${self.max} bytes"
+    "maxAliasNodes" => "aliases stand for more than ${self.max} nodes"
+    "maxAttributes" => "an element has more than ${self.max} attributes"
+    "maxName" => "a name is longer than ${self.max} bytes"
+    "maxRecord" => "one record, or one tag or comment, is longer than ${self.max} bytes"
+    _ => "the text is longer than ${self.max} bytes"
+  }
+  return "${what}, which is the `${self.limit}` it was given"
+}

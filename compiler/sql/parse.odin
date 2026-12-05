@@ -1,0 +1,247 @@
+/*
+SQL is parsed by PostgreSQL's own grammar, through libpg_query, so there's no second idea of what PostgreSQL
+accepts. The tree arrives as JSON, where a node is an object with one key, its type.
+*/
+package sql
+
+import "core:c"
+import "core:encoding/json"
+import "core:fmt"
+import "core:strings"
+
+when ODIN_OS == .WASI {
+	foreign import pg_query "lib/wasm/pg_query.o" // all of it as one object, which is the only kind Odin links for WASM: see deps.sh
+} else {
+	foreign import pg_query "lib/libpg_query.a"
+}
+
+@(private = "file")
+Pg_Error :: struct {
+	message:   cstring,
+	funcname:  cstring,
+	filename:  cstring,
+	lineno:    c.int,
+	cursorpos: c.int, // 1-based, in characters; 0 if there's no position
+	ctx:       cstring,
+}
+
+@(private = "file")
+Pg_Result :: struct {
+	parse_tree:    cstring,
+	stderr_buffer: cstring,
+	error:         ^Pg_Error,
+}
+
+@(private = "file", default_calling_convention = "c")
+foreign pg_query {
+	pg_query_parse :: proc(input: cstring) -> Pg_Result ---
+	pg_query_free_parse_result :: proc(result: Pg_Result) ---
+}
+
+Error :: struct {
+	offset:  int, // bytes into the SQL, -1 if there's no position
+	message: string,
+	help:    string,
+}
+
+// Parses a whole script into its statements.
+parse :: proc(text: string) -> (stmts: []json.Value, err: Maybe(Error)) {
+	result := pg_query_parse(strings.clone_to_cstring(text))
+	defer pg_query_free_parse_result(result)
+	if result.error != nil {
+		offset := -1
+		if result.error.cursorpos > 0 {
+			// The parser counts characters, and diagnostics count bytes.
+			offset = 0
+			for _ in 1 ..< int(result.error.cursorpos) {
+				if offset >= len(text) do break
+				offset += 1
+				for offset < len(text) && text[offset] & 0xC0 == 0x80 do offset += 1
+			}
+		}
+		return nil, misplaced_param(text, Error{offset, strings.clone_from_cstring(result.error.message), ""})
+	}
+	tree, parse_err := json.parse_string(string(result.parse_tree), parse_integers = true)
+	if parse_err != .None do return nil, Error{-1, fmt.aprintf("the SQL parser's output couldn't be read: %v", parse_err), ""}
+	list := as_list(field(tree, "stmts"))
+	out := make([]json.Value, len(list))
+	for raw, i in list do out[i] = field(raw, "stmt")
+	return out, nil
+}
+
+// A syntax error at a parameter, which is `$1` to PostgreSQL and `?1` to SQLite, said with `${$1}`, which the message's reader writes as the
+// `${...}` the program wrote. The word before it is often why: `in` takes a list in parentheses, and `is` only `null`, `true` or `false`.
+misplaced_param :: proc(text: string, err: Error) -> Error {
+	at := err.offset
+	if at < 0 || at >= len(text) || text[at] != '$' && text[at] != '?' do return err
+	end := at + 1
+	for end < len(text) && text[end] >= '0' && text[end] <= '9' do end += 1
+	if end == at + 1 do return err
+	param := fmt.aprintf("${{$%s}}", text[at + 1:end])
+	i := at
+	for i > 0 && strings.is_space(rune(text[i - 1])) do i -= 1
+	j := i
+	for j > 0 && (text[j - 1] == '_' || text[j - 1] >= 'a' && text[j - 1] <= 'z' || text[j - 1] >= 'A' && text[j - 1] <= 'Z') do j -= 1
+	switch strings.to_lower(text[j:i], context.temp_allocator) {
+	case "in":
+		return Error{at, fmt.aprintf("`in` takes its values in parentheses: `in (%s)`", param), "`in (${list})` stands for each of a list's values."}
+	case "is":
+		return Error{at, "`is` takes `null`, `true` or `false`, and not a parameter", fmt.aprintf("Write `is not distinct from %s` to compare with a value that can be NULL, so that NULL matches NULL.", param)}
+	}
+	return Error{at, fmt.aprintf("a parameter can't go here: %s", param), err.help}
+}
+
+// A script's statements, each with where its text starts and ends, in bytes.
+parse_spans :: proc(text: string) -> (stmts: []json.Value, spans: [][2]int, ok: bool) {
+	result := pg_query_parse(strings.clone_to_cstring(text, context.temp_allocator))
+	defer pg_query_free_parse_result(result)
+	if result.error != nil do return nil, nil, false
+	tree, parse_err := json.parse_string(string(result.parse_tree), parse_integers = true)
+	if parse_err != .None do return nil, nil, false
+	list := as_list(field(tree, "stmts"))
+	stmts, spans = make([]json.Value, len(list)), make([][2]int, len(list))
+	for raw, i in list {
+		stmts[i] = field(raw, "stmt")
+		from := int(int_of(raw, "stmt_location", 0))
+		length := int(int_of(raw, "stmt_len", 0))
+		spans[i] = {from, length == 0 ? len(text) : min(from + length, len(text))}
+	}
+	return stmts, spans, true
+}
+
+// Where the second statement of a script starts, past the space and comments before it, or -1 if it has one statement or can't be read.
+second_statement :: proc(text: string) -> int {
+	result := pg_query_parse(strings.clone_to_cstring(text, context.temp_allocator))
+	defer pg_query_free_parse_result(result)
+	if result.error != nil do return -1
+	tree, parse_err := json.parse_string(string(result.parse_tree), parse_integers = true)
+	if parse_err != .None do return -1
+	list := as_list(field(tree, "stmts"))
+	if len(list) < 2 do return -1
+	return statement_start(text, int(int_of(list[1], "stmt_location", 0)))
+}
+
+// Skips space and comments from `at`, where a statement's text starts, to its first word.
+statement_start :: proc(text: string, at: int) -> int {
+	i := at
+	for i < len(text) {
+		switch {
+		case text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r' || text[i] == ';':
+			i += 1
+		case strings.has_prefix(text[i:], "--"):
+			for i < len(text) && text[i] != '\n' do i += 1
+		case strings.has_prefix(text[i:], "/*"):
+			end := strings.index(text[i + 2:], "*/")
+			if end < 0 do return at
+			i += end + 4
+		case:
+			return i
+		}
+	}
+	return at
+}
+
+field :: proc(v: json.Value, key: string) -> json.Value {
+	if o, ok := v.(json.Object); ok do return o[key]
+	return nil
+}
+
+// A list, whether it's plain JSON or wrapped in a `List` node, as `in` and `between` have them.
+as_list :: proc(v: json.Value) -> []json.Value {
+	#partial switch inner in v {
+	case json.Array:
+		return inner[:]
+	case json.Object:
+		if wrapped, ok := inner["List"]; ok do return as_list(field(wrapped, "items"))
+	}
+	return nil
+}
+
+text_of :: proc(v: json.Value, key: string) -> string {
+	if s, ok := field(v, key).(json.String); ok do return s
+	return ""
+}
+
+int_of :: proc(v: json.Value, key: string, missing: i64 = 0) -> i64 {
+	if n, ok := field(v, key).(json.Integer); ok do return n
+	return missing
+}
+
+flag_of :: proc(v: json.Value, key: string) -> bool {
+	if b, ok := field(v, key).(json.Boolean); ok do return b
+	return false
+}
+
+has :: proc(v: json.Value, key: string) -> bool {
+	if o, ok := v.(json.Object); ok do return key in o
+	return false
+}
+
+// A node's type, and what's inside it.
+node :: proc(v: json.Value) -> (kind: string, body: json.Value) {
+	if o, ok := v.(json.Object); ok && len(o) == 1 {
+		for key, value in o do return key, value
+	}
+	return "", nil
+}
+
+// `location` from anywhere inside a node, or -1.
+location_of :: proc(v: json.Value) -> int {
+	kind, body := node(v)
+	if kind == "" do return int(int_of(v, "location", -1))
+	return int(int_of(body, "location", -1))
+}
+
+// A list of `String` nodes, such as a qualified name.
+names_of :: proc(v: json.Value) -> []string {
+	list := as_list(v)
+	out := make([dynamic]string, 0, len(list))
+	for item in list {
+		if kind, body := node(item); kind == "String" do append(&out, text_of(body, "sval"))
+	}
+	return out[:]
+}
+
+// A qualified name, without the pg_catalog that the grammar adds to some built-ins.
+last_name :: proc(v: json.Value) -> (schema, name: string) {
+	parts := names_of(v)
+	if len(parts) == 0 do return "", ""
+	if len(parts) >= 2 do schema = parts[len(parts) - 2]
+	return schema, parts[len(parts) - 1]
+}
+
+// What a TypeName node names, as the catalog spells it. Serials are the type plus NOT NULL and a default.
+type_name :: proc(type_node: json.Value) -> (name: string, serial: bool) {
+	_, base := last_name(field(type_node, "names"))
+	switch base {
+	case "serial", "serial4": base, serial = "int4", true
+	case "bigserial", "serial8": base, serial = "int8", true
+	case "smallserial", "serial2": base, serial = "int2", true
+	case "int": base = "int4"
+	case "bigint": base = "int8"
+	case "smallint": base = "int2"
+	case "boolean": base = "bool"
+	case "decimal": base = "numeric"
+	case "real": base = "float4"
+	}
+	if has(type_node, "arrayBounds") do base = array_of(base)
+	return base, serial
+}
+
+// A `numeric(p,s)`'s p and s, or p with a scale of 0 for `numeric(p)`, and 0 and 0 for anything else. A `numeric(p,s)[]` has its items'.
+numeric_mods :: proc(type_node: json.Value, type: string) -> (precision, scale: int) {
+	if type != "numeric" && type != "_numeric" do return 0, 0
+	mods := as_list(field(type_node, "typmods"))
+	if len(mods) == 0 || len(mods) > 2 do return 0, 0
+	at :: proc(item: json.Value) -> (int, bool) {
+		kind, body := node(item)
+		if kind != "A_Const" do return 0, false
+		return int(int_of(field(body, "ival"), "ival", 0)), true
+	}
+	ok: bool
+	if precision, ok = at(mods[0]); !ok || precision < 1 do return 0, 0
+	if len(mods) == 2 {
+		if scale, ok = at(mods[1]); !ok do return 0, 0
+	}
+	return precision, scale
+}

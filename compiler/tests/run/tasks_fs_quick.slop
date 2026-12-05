@@ -1,0 +1,87 @@
+import std/fs
+import std/tasks { Atom, Cancel }
+
+// A call that would go to the blocking pool is first tried from what the kernel has in memory, where it is. Whichever way it's answered has to be the same answer,
+// and a task that only ever gets answers that way still has to give the others their turn and stop when it's cancelled.
+link "support/stress.c"
+extern "support/stress.h" {
+  fn stress_die_after(seconds: int)
+  fn stress_remove(path: string)
+}
+
+fn said(got: Result<int>): string {
+  return match got {
+    Ok(n) => "Ok(${n})"
+    Err(e) => e.message()
+  }
+}
+
+// Everything `fs` says about a path without changing it.
+fn asked(path: string): string {
+  let text = said(fs.readText(path).map(t => t.length))
+  let bytes = said(fs.readBytes(path).map(b => b.length))
+  let piece = said(fs.readAt(path, 5, 10).map(b => b.length))
+  let past = said(fs.readAt(path, 1000000, 10).map(b => b.length))
+  let none = said(fs.readAt(path, 0, 0).map(b => b.length))
+  return "${text}, ${bytes}, ${piece}, ${past}, ${none}, ${said(fs.size(path))}, ${fs.exists(path)} ${fs.isFile(path)} ${fs.isDir(path)} ${fs.mtime(path).isOk()}"
+}
+
+fn main(): Result<void> {
+  stress_die_after(30) // a task that never gave way would be a hang
+  let small = "build/tasks_fs_quick_small"
+  let empty = "build/tasks_fs_quick_empty"
+  let big = "build/tasks_fs_quick_big"
+  try fs.writeText(small, "sixteen bytes ok\n")
+  try fs.writeText(empty, "")
+  try fs.writeText(big, "0123456789abcdef".repeat(20000)) // more than is read where it is
+  defer stress_remove(small)
+  defer stress_remove(empty)
+  defer stress_remove(big)
+  // A file in /proc says it's empty and isn't, and a name under a file isn't the same failure as a name that's missing.
+  let paths = [small, empty, big, "build/tasks_fs_quick_missing", "${small}/under", "tests", "/dev/zero", "/proc/version", "tests/run/tasks_fs_quick.slop"]
+
+  // With nothing else that could run, each call is made where it is, the ordinary way.
+  let alone = paths.map(p => asked(p))
+  // With another task waiting, each would go to the pool, so it's tried first.
+  var beside: List<string> = []
+  scope s {
+    s.spawn(() => sleep(Duration.seconds(60)))
+    beside = paths.map(p => asked(p))
+    s.cancel()
+  }
+  for i, path in paths {
+    if alone[i] != beside[i] { print("${path} differs:\n  ${alone[i]}\n  ${beside[i]}") }
+  }
+  print(beside[0]) // expect: Ok(17), Ok(17), Ok(10), Ok(0), Ok(0), Ok(17), true true false true
+  print(beside[1]) // expect: Ok(0), Ok(0), Ok(0), Ok(0), Ok(0), Ok(0), true true false true
+  print(beside[2]) // expect: Ok(320000), Ok(320000), Ok(10), Ok(0), Ok(0), Ok(320000), true true false true
+  print(beside[3]) // expect: can't read build/tasks_fs_quick_missing: No such file or directory, can't read build/tasks_fs_quick_missing: No such file or directory, can't read build/tasks_fs_quick_missing: No such file or directory, can't read build/tasks_fs_quick_missing: No such file or directory, can't read build/tasks_fs_quick_missing: No such file or directory, can't look at build/tasks_fs_quick_missing: No such file or directory, false false false false
+  print("${beside[4].contains("under: Not a directory, can't look at")}") // expect: true
+  print("${beside[5].endsWith("true false true true")}") // expect: true
+
+  // One task that asks without stopping, and gets every answer where it is. The other still wakes on time, and can stop it.
+  let turns = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      while true {
+        if fs.isFile(small) { turns.update(n => n + 1) }
+      }
+    })
+    sleep(Duration.millis(20))
+    s.cancel()
+  }
+  print("stopped, after some: ${turns.get() > 0}") // expect: stopped, after some: true
+
+  // Leaving a scope early stops one in the middle of reading, too.
+  let stop = Cancel.after(Duration.millis(20))
+  let ended = stop.run(() => {
+    var read = 0
+    scope s {
+      s.spawn(() => sleep(Duration.seconds(60)))
+      while read >= 0 { read += (fs.readText(small) ?? "").length }
+    }
+    return Ok(read)
+  })
+  print("${ended.isErr()} ${stop.timedOut()}") // expect: true true
+  return Ok()
+}

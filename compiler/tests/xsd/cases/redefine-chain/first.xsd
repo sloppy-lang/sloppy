@@ -1,0 +1,22 @@
+<!-- Redefined by middle.xsd, which schema.xsd redefines in turn. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:chain" xmlns:c="urn:example:chain">
+  <xs:simpleType name="Size">
+    <xs:restriction base="xs:integer">
+      <xs:minInclusive value="0"/>
+      <xs:maxInclusive value="100"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:group name="Parts">
+    <xs:sequence>
+      <xs:element name="a" type="xs:string"/>
+    </xs:sequence>
+  </xs:group>
+  <xs:element name="box">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="size" type="c:Size"/>
+        <xs:group ref="c:Parts"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

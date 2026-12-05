@@ -1,0 +1,21 @@
+import std/fetch
+import std/http
+import std/oidc
+import std/session
+import std/env
+import std/format { Redacted }
+
+type Claims = { preferredUsername: string, email: string? }
+type User = { name: string }
+
+fn main(): Result<void> {
+  let issuer = env.get("ISSUER") ?? "https://id.example.com/realms/shop"
+  let provider = try oidc.discover(fetch.client(tls: fetch.systemCerts()), issuer).context("discovery")
+  let client = oidc.client(provider, "shop", "https://shop.example.com/auth/callback", clientSecret: Some(Redacted.new(env.get("CLIENT_SECRET") ?? "")))
+  let logins = oidc.logins<Claims, User>(client, session.memory(), login => Ok(User { name: login.claims.preferredUsername }))
+  return http.api()
+    .group("Login", prefix: "/auth") { g => logins.routes(g) }
+    .guard(req => logins.user(req))
+    .get("/me", req => Ok(req.ctx))
+    .listen("127.0.0.1", 8080)
+}

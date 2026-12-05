@@ -1,0 +1,137 @@
+// What uses everything else, in every way there is of naming something.
+import std/gooey
+import std/math
+import shapes { Shape, area, UNIT }
+import shapes as geometry
+import other/shapes as elsewhere
+import store
+import std/sql { DbError }
+link "helper.c"
+
+extern "helper.h" {
+  fn query_helper(n: int): int
+}
+
+let LIMIT = 10
+
+type Tally = { count: int, label: string }
+
+mutable type Counter = { var total: int }
+
+fn Counter.add(self, amount: int) {
+  self.total += amount
+}
+
+fn twice(value: int): int {
+  return value * 2
+}
+
+fn describe(shape: Shape, label: string): Tally {
+  let count = area(shape, scale: UNIT)
+  return Tally { count, label }
+}
+
+fn copied(tally: Tally): Tally {
+  return Tally { tally.count, label: "copy" }
+}
+
+type Summary = { count: int }
+
+fn summed(tally: Tally): Summary {
+  return Summary { tally.count }
+}
+
+fn readIt(tally: Tally): int {
+  let Tally { count, label: _ } = tally
+  return count
+}
+
+fn shapeName(shape: Shape): string {
+  return match shape {
+    .Circle { radius } if radius > LIMIT => "big"
+    .Circle { radius: _ } | .Square { side: _ } => "small"
+    Shape.Dot => "dot"
+  }
+}
+
+type Choice =
+  | One(int)
+  | Two(int)
+
+fn chosen(choice: Choice): int {
+  return match choice {
+    .One(number) | .Two(number) => number
+  }
+}
+
+fn maybeX(point: geometry.Point?): int? {
+  return point?.x
+}
+
+fn either(pair: (int, string)): int {
+  let (first, _) = pair
+  return first
+}
+
+fn loops(names: List<string>): int {
+  var seen = 0
+  for at, name in names {
+    if name.isEmpty() { continue }
+    seen += at
+  }
+  while let last = names.get(seen) {
+    if last.isEmpty() { break }
+    seen += 1
+  }
+  let value = names.get(0) else { return seen }
+  return value.length + seen
+}
+
+fn fallible(text: string): Result<int, Error> {
+  let parsed = text.toInt() else { return Err(Error("not a number")) }
+  return Ok(parsed)
+}
+
+fn caught(text: string): int {
+  let value = fallible(text) else problem {
+    print(problem.message())
+    return 0
+  }
+  return value
+}
+
+fn generic<T>(item: T, others: List<T>): T {
+  let kept: T = item
+  return others.first() ?? kept
+}
+
+// A template that asks a type for a method by its name.
+type Badge = { text: string }
+fn Badge.shown(self): string { return "[${self.text}]" }
+fn shownOf<T>(value: T): string {
+  return match type T {
+    has shown => value.shown()
+    _ => "?"
+  }
+}
+
+fn main() {
+  let point = geometry.origin()
+  let far = elsewhere.origin()
+  let lengths = ["a", "bb"].map(s => s.length)
+  print("${point.x} ${far.x} ${lengths} ${math.PI}")
+  print("${twice(1)} ${describe(.Dot, "dot").label} ${query_helper(1)}")
+  let counter = Counter { total: 0 }
+  counter.add(amount: 3)
+  print("${counter.total} ${copied(Tally { count: 1, label: "x" }).count} ${readIt(Tally { count: 1, label: "y" })} ${summed(Tally { count: 1, label: "z" }).count}")
+  print("${shapeName(Shape.Square { side: 1 })} ${either((1, "a"))} ${loops([])} ${caught("1")} ${generic(1, [])}")
+  let widget = gooey.Direction.Column
+  print("${widget} ${chosen(.One(1))} ${maybeX(None) ?? 0}")
+  let stored: Result<List<string>, DbError>? = None
+  print("${stored is .None}")
+  print("${shapes.emptyOf<Kept = string>().length} ${shownOf(Badge { text: "b" })}")
+}
+
+test "twice is more" {
+  assert twice(2) == 4
+}

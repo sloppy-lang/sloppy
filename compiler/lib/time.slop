@@ -1,0 +1,1586 @@
+// Dates and times, with Temporal's names and split. `Instant` is an exact moment; `ZonedDateTime` is one in a time zone; the `Plain`
+// types are what a calendar or a clock on the wall says, with no zone and so no exact moment. Everything is an immutable value.
+//
+// Only the ISO calendar. A date's year is from -271821 to 275760, as far as Temporal goes in whole years. Constructing or parsing outside
+// that is an `Err`; arithmetic that leaves it is a panic. Calendar arithmetic is Howard Hinnant's days-from-civil.
+import std/collections { MutSet }
+import std/test { Choices }
+
+extern "sl_time.h" {
+  fn sl_time_now_nanos(): int
+  fn sl_time_steady_nanos(): int
+  fn sl_time_hold(nanos: int)
+  fn sl_tz_system_id(): string
+  fn sl_tz_ready(id: string): bool // an offset in it needs nothing read
+  fn sl_tz_in_database(id: string): bool // from what's been read
+  blocking fn sl_tz_load(id: string): bool // reads what it needs to, and says if the database has it
+  fn sl_tz_offset_seconds(id: string, epochSeconds: int): int
+}
+
+pub type Weekday: Marshal = // the days of the week, Monday first
+  | Monday
+  | Tuesday
+  | Wednesday
+  | Thursday
+  | Friday
+  | Saturday
+  | Sunday
+
+// ISO: Monday is 1 and Sunday is 7.
+pub fn Weekday.number(self): int {
+  return match self {
+    .Monday => 1
+    .Tuesday => 2
+    .Wednesday => 3
+    .Thursday => 4
+    .Friday => 5
+    .Saturday => 6
+    .Sunday => 7
+  }
+}
+
+pub opaque type PlainDate: Marshal<string> = { pub year: int, pub month: int, pub day: int } where // a calendar date with no zone, from year -271821 to 275760
+  self.year >= PlainDate.MIN_YEAR && self.year <= PlainDate.MAX_YEAR &&
+  self.month >= 1 && self.month <= 12 &&
+  self.day >= 1 && self.day <= daysIn(self.year, self.month)
+
+pub let PlainDate.MIN_YEAR = -271821 // the earliest year a date can have
+pub let PlainDate.MAX_YEAR = 275760 // the latest year a date can have
+
+pub fn PlainDate.of(year: int, month: int, day: int): Result<PlainDate, Error> { // `Err` for a year out of range, a month not 1 to 12 or a day the month lacks
+  if year < PlainDate.MIN_YEAR || year > PlainDate.MAX_YEAR {
+    return Err(Error("the year ${year} is out of range"))
+  }
+  if month < 1 || month > 12 {
+    return Err(Error("the month ${month} isn't from 1 to 12"))
+  }
+  if day < 1 || day > daysIn(year, month) {
+    return Err(Error("${yearText(year)}-${pad2(month)} has no day ${day}"))
+  }
+  return PlainDate { year, month, day }
+}
+
+// Exactly `2026-11-02`. Years outside 0 to 9999 have a sign and six digits, as ISO 8601 does: `-000001-01-01`.
+pub fn PlainDate.parse(text: string): Result<PlainDate, Error> {
+  let fields = parseFields(text, 3) else {
+    return Err(Error("`${text}` isn't a date like 2026-11-02"))
+  }
+  return PlainDate.of(fields.get(0) ?? 0, fields.get(1) ?? 0, fields.get(2) ?? 0)
+}
+
+// Days since 1970-01-01, which can be negative. The inverse of `toEpochDays`.
+pub fn PlainDate.fromEpochDays(days: int): PlainDate {
+  let z = days + 719468
+  let era = floorDiv(z, 146097)
+  let dayOfEra = z - era * 146097
+  let yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365
+  let dayOfShiftedYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
+  let shiftedMonth = (5 * dayOfShiftedYear + 2) / 153
+  let day = dayOfShiftedYear - (153 * shiftedMonth + 2) / 5 + 1
+  let month = if shiftedMonth < 10 { shiftedMonth + 3 } else { shiftedMonth - 9 }
+  let year = yearOfEra + era * 400 + (if month <= 2 { 1 } else { 0 })
+  if year < PlainDate.MIN_YEAR || year > PlainDate.MAX_YEAR {
+    panic("the year ${year} is out of range for a date")
+  }
+  return PlainDate { year, month, day }.expect("a day the calendar has")
+}
+
+pub fn PlainDate.toEpochDays(self): int { // days since 1970-01-01, negative before it
+  let shiftedYear = if self.month <= 2 { self.year - 1 } else { self.year }
+  let era = floorDiv(shiftedYear, 400)
+  let yearOfEra = shiftedYear - era * 400
+  let shiftedMonth = (self.month + 9) % 12
+  let dayOfShiftedYear = (153 * shiftedMonth + 2) / 5 + self.day - 1
+  let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfShiftedYear
+  return era * 146097 + dayOfEra - 719468
+}
+
+// Adds years and months first, keeping the day if the month has it and otherwise using its last day, then days:
+// 2026-01-31 plus a month is 2026-02-28. Negative numbers go backwards.
+pub fn PlainDate.add(self, years: int = 0, months: int = 0, days: int = 0): PlainDate {
+  let total = self.year * 12 + (self.month - 1) + years * 12 + months
+  let year = floorDiv(total, 12)
+  let month = total - year * 12 + 1
+  let last = daysIn(year, month)
+  let day = if self.day > last { last } else { self.day }
+  let kept = PlainDate { year, month, day }.expect("the day was kept within its month")
+  return PlainDate.fromEpochDays(kept.toEpochDays() + days)
+}
+
+// `add` with each amount negated, so 2026-03-31 less a month is 2026-02-28.
+pub fn PlainDate.subtract(self, years: int = 0, months: int = 0, days: int = 0): PlainDate {
+  return self.add(years: -years, months: -months, days: -days)
+}
+
+// Days from this date to the other, negative if it's earlier. It's in days, not a `Duration` (exact time), because a calendar day isn't
+// always 24 hours.
+pub fn PlainDate.until(self, other: PlainDate): int {
+  return other.toEpochDays() - self.toEpochDays()
+}
+
+pub fn PlainDate.since(self, other: PlainDate): int { return self.toEpochDays() - other.toEpochDays() } // how many days since the other date, negative if it's later
+
+pub fn PlainDate.dayOfWeek(self): Weekday { // Monday to Sunday
+  let index = floorMod(self.toEpochDays() + 3, 7) // 1970-01-01 was a Thursday, which is 3 here
+  let days: List<Weekday> = [.Monday, .Tuesday, .Wednesday, .Thursday, .Friday, .Saturday, .Sunday]
+  return days.get(index) ?? .Sunday
+}
+
+pub fn PlainDate.dayOfYear(self): int { // 1 on January 1
+  return self.toEpochDays() - PlainDate { year: self.year, month: 1, day: 1 }.expect("a date's year").toEpochDays() + 1
+}
+
+// The ISO week of this date, as Temporal names it. Weeks start on Monday, and a week belongs to the year its Thursday is in: 2021-01-03 is
+// in week 53 of 2020, and 2024-12-30 in week 1 of 2025. So `yearOfWeek` isn't always `year`, and the two only mean something together.
+pub fn PlainDate.weekOfYear(self): int {
+  let thursday = thursdayOfYear(self)
+  let days = daysInYear(self.year)
+  let inItsYear = if thursday < 1 { thursday + daysInYear(self.year - 1) } else if thursday > days { thursday - days } else { thursday }
+  return (inItsYear - 1) / 7 + 1
+}
+
+pub fn PlainDate.yearOfWeek(self): int { // the year `weekOfYear` counts in, which can differ from `year`
+  let thursday = thursdayOfYear(self)
+  if thursday < 1 { return self.year - 1 }
+  return if thursday > daysInYear(self.year) { self.year + 1 } else { self.year }
+}
+
+pub fn PlainDate.daysInMonth(self): int { return daysIn(self.year, self.month) } // from 28 to 31
+pub fn PlainDate.inLeapYear(self): bool { return isLeapYear(self.year) } // true if February has 29 days that year
+
+// -1, 0 or 1, as this date is before, the same as or after the other.
+pub fn PlainDate.compare(self, other: PlainDate): int {
+  return sign(self.toEpochDays() - other.toEpochDays())
+}
+
+pub fn PlainDate.toString(self): string { // `2026-11-02`, as `parse` reads it
+  return "${yearText(self.year)}-${pad2(self.month)}-${pad2(self.day)}"
+}
+
+// Formats with a Unicode pattern, interpreted as Java, Kotlin, C# and date-fns interpret one: `d.format("EEEE d MMMM yyyy")` is `Monday 2 November 2026`.
+// `patternProblem` lists the letters. The pattern is written out, so a wrong one, or one asking for a time of day, doesn't compile. `formatWith`
+// takes one that's known only at runtime.
+pub fn PlainDate.format(self, comptime pattern: Pattern<PlainDate>): string {
+  let out = MutList.empty<string>()
+  inline for piece in piecesOf(pattern) { out.push(pieceText(piece, self, PlainTime.MIDNIGHT, 0, "")) }
+  return out.join("")
+}
+
+// As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
+pub fn PlainDate.formatWith(self, pattern: string): Result<string, Error> {
+  if let why = patternProblem(pattern, "PlainDate") { return Err(Error(why)) }
+  return Ok(self.formatted(pattern, __where()))
+}
+
+fn PlainDate.formatted(self, pattern: string, at: int): string {
+  return formatAs(pattern, "PlainDate", self, PlainTime.MIDNIGHT, 0, "", at)
+}
+
+pub fn PlainDate.toPlainYearMonth(self): PlainYearMonth { return PlainYearMonth { year: self.year, month: self.month }.expect("a date's") } // without the day
+pub fn PlainDate.toPlainMonthDay(self): PlainMonthDay { return PlainMonthDay { month: self.month, day: self.day }.expect("a date's") } // without the year
+pub fn PlainDate.toPlainDateTime(self, time: PlainTime): PlainDateTime { return PlainDateTime { date: self, time } } // with a time of day added
+
+// The first moment of this date in a zone. That's midnight, or the first of two where clocks go back over it, or where they skip it, as Havana's do on
+// 2026-03-08, the moment they jump to, 01:00. A day's moments are from `day.startOfDay(zone)` up to `day.add(days: 1).startOfDay(zone)`, and a query
+// selects them by an index on the time with each one's `.instant`. Panics past the years 1677 to 2262, as `Instant` does.
+pub fn PlainDate.startOfDay(self, zone: TimeZone): ZonedDateTime {
+  let local = self.toEpochDays() * 86400
+  if local < -9223200000 || local > 9223200000 { // leaving room for the offsets tried below, as `PlainDateTime.toZonedDateTime` does
+    panic("${self.toString()} is too far from 1970 for `startOfDay`, as an `Instant` holds only the years 1677 to 2262")
+  }
+  let before = zone.offsetSecondsAtEpoch(local - 86400)
+  let after = zone.offsetSecondsAtEpoch(local + 86400)
+  let ahead = if before > after { before } else { after }
+  let behind = if before > after { after } else { before }
+  // Midnight with each offset, the earlier first, where the zone has that offset then.
+  if zone.offsetSecondsAtEpoch(local - ahead) == ahead { return Instant.fromEpochSeconds(local - ahead).toZonedDateTime(zone) }
+  if zone.offsetSecondsAtEpoch(local - behind) == behind { return Instant.fromEpochSeconds(local - behind).toZonedDateTime(zone) }
+  // Skipped: the jump is between the two, and the day starts at it.
+  var skipped = local - ahead
+  var reached = local - behind
+  while reached - skipped > 1 {
+    let middle = skipped + (reached - skipped) / 2
+    if zone.offsetSecondsAtEpoch(middle) == before { skipped = middle } else { reached = middle }
+  }
+  return Instant.fromEpochSeconds(reached).toZonedDateTime(zone)
+}
+
+pub opaque type PlainYearMonth: Marshal<string> = { pub year: int, pub month: int } where // a year and a month with no day, such as 2026-11
+  self.year >= PlainDate.MIN_YEAR && self.year <= PlainDate.MAX_YEAR &&
+  self.month >= 1 && self.month <= 12
+
+pub fn PlainYearMonth.of(year: int, month: int): Result<PlainYearMonth, Error> { // `Err` for a year out of range or a month not 1 to 12
+  let first = try PlainDate.of(year, month, 1)
+  return Ok(first.toPlainYearMonth())
+}
+
+// Exactly `2026-11`.
+pub fn PlainYearMonth.parse(text: string): Result<PlainYearMonth, Error> {
+  let fields = parseFields(text, 2) else {
+    return Err(Error("`${text}` isn't a month like 2026-11"))
+  }
+  return PlainYearMonth.of(fields.get(0) ?? 0, fields.get(1) ?? 0)
+}
+
+pub fn PlainYearMonth.add(self, years: int = 0, months: int = 0): PlainYearMonth { // forward by whole years and months, backwards if negative
+  return self.firstDay().add(years: years, months: months).toPlainYearMonth()
+}
+pub fn PlainYearMonth.subtract(self, years: int = 0, months: int = 0): PlainYearMonth { // back by whole years and months, forward if negative
+  return self.add(years: -years, months: -months)
+}
+
+pub fn PlainYearMonth.daysInMonth(self): int { return daysIn(self.year, self.month) } // from 28 to 31
+pub fn PlainYearMonth.firstDay(self): PlainDate { return PlainDate { year: self.year, month: self.month, day: 1 }.expect("a month's") } // the date on day 1 of the month
+
+pub fn PlainYearMonth.compare(self, other: PlainYearMonth): int { // -1, 0 or 1, as this is before, the same as or after the other
+  return self.firstDay().compare(other.firstDay())
+}
+
+pub fn PlainYearMonth.toString(self): string { // `2026-11`, as `parse` reads it
+  return "${yearText(self.year)}-${pad2(self.month)}"
+}
+
+pub fn PlainYearMonth.format(self, comptime pattern: Pattern<PlainYearMonth>): string { // as `PlainDate.format` does, with only `y` and `M`
+  let out = MutList.empty<string>()
+  inline for piece in piecesOf(pattern) { out.push(pieceText(piece, self.firstDay(), PlainTime.MIDNIGHT, 0, "")) }
+  return out.join("")
+}
+
+// As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
+pub fn PlainYearMonth.formatWith(self, pattern: string): Result<string, Error> {
+  if let why = patternProblem(pattern, "PlainYearMonth") { return Err(Error(why)) }
+  return Ok(self.formatted(pattern, __where()))
+}
+
+fn PlainYearMonth.formatted(self, pattern: string, at: int): string {
+  return formatAs(pattern, "PlainYearMonth", self.firstDay(), PlainTime.MIDNIGHT, 0, "", at)
+}
+
+pub opaque type PlainMonthDay: Marshal<string> = { pub month: int, pub day: int } where // a month and a day with no year, such as 11-02
+  self.month >= 1 && self.month <= 12 &&
+  self.day >= 1 && self.day <= daysIn(2000, self.month)
+
+// February 29 is allowed, because some years have one.
+pub fn PlainMonthDay.of(month: int, day: int): Result<PlainMonthDay, Error> {
+  let date = try PlainDate.of(2000, month, day)
+  return Ok(date.toPlainMonthDay())
+}
+
+// Exactly `11-02`.
+pub fn PlainMonthDay.parse(text: string): Result<PlainMonthDay, Error> {
+  let fields = parseFields("2000-${text}", 3) else {
+    return Err(Error("`${text}` isn't a day of the year like 11-02"))
+  }
+  return PlainMonthDay.of(fields.get(1) ?? 0, fields.get(2) ?? 0)
+}
+
+// An `Err` for February 29 in a year without one, rather than quietly moving it.
+pub fn PlainMonthDay.toPlainDate(self, year: int): Result<PlainDate, Error> {
+  return PlainDate.of(year, self.month, self.day)
+}
+
+pub fn PlainMonthDay.toString(self): string { // `11-02`, as `parse` reads it
+  return "${pad2(self.month)}-${pad2(self.day)}"
+}
+
+pub fn PlainMonthDay.format(self, comptime pattern: Pattern<PlainMonthDay>): string { // as `PlainDate.format` does, with only `M` and `d`
+  let out = MutList.empty<string>()
+  inline for piece in piecesOf(pattern) { out.push(pieceText(piece, PlainDate { year: 2000, month: self.month, day: self.day }.expect("2000 is a leap year"), PlainTime.MIDNIGHT, 0, "")) }
+  return out.join("")
+}
+
+// As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
+pub fn PlainMonthDay.formatWith(self, pattern: string): Result<string, Error> {
+  if let why = patternProblem(pattern, "PlainMonthDay") { return Err(Error(why)) }
+  return Ok(self.formatted(pattern, __where()))
+}
+
+fn PlainMonthDay.formatted(self, pattern: string, at: int): string {
+  return formatAs(pattern, "PlainMonthDay", PlainDate { year: 2000, month: self.month, day: self.day }.expect("2000 is a leap year"), PlainTime.MIDNIGHT, 0, "", at)
+}
+
+pub opaque type PlainTime: Marshal<string> = { pub hour: int, pub minute: int, pub second: int, pub nanosecond: int } where // a time of day to the nanosecond, with no date or zone
+  self.hour >= 0 && self.hour <= 23 &&
+  self.minute >= 0 && self.minute <= 59 &&
+  self.second >= 0 && self.second <= 59 &&
+  self.nanosecond >= 0 && self.nanosecond <= 999999999
+
+pub fn PlainTime.of(hour: int, minute: int, second: int = 0, nanosecond: int = 0): Result<PlainTime, Error> { // `Err` for a part out of range; `second` and `nanosecond` default to 0
+  if hour < 0 || hour > 23 { return Err(Error("the hour ${hour} isn't from 0 to 23")) }
+  if minute < 0 || minute > 59 { return Err(Error("the minute ${minute} isn't from 0 to 59")) }
+  if second < 0 || second > 59 { return Err(Error("the second ${second} isn't from 0 to 59")) }
+  if nanosecond < 0 || nanosecond > 999999999 { return Err(Error("the nanosecond ${nanosecond} isn't from 0 to 999999999")) }
+  return PlainTime { hour, minute, second, nanosecond }
+}
+
+// `14:05`, `14:05:30` or `14:05:30.25`, with up to nine digits after the point. A leap second, `23:59:60`, is parsed as `23:59:59`.
+pub fn PlainTime.parse(text: string): Result<PlainTime, Error> {
+  let bad = Err(Error("`${text}` isn't a time like 14:05"))
+  let parts = text.split(":")
+  if parts.length < 2 || parts.length > 3 { return bad }
+  let hour = parseDigits(parts.get(0) ?? "", 2) else { return bad }
+  let minute = parseDigits(parts.get(1) ?? "", 2) else { return bad }
+  if parts.length == 2 { return PlainTime.of(hour, minute) }
+  let seconds = (parts.get(2) ?? "").split(".")
+  if seconds.length > 2 { return bad }
+  let written = parseDigits(seconds.get(0) ?? "", 2) else { return bad }
+  // A leap second, as `23:59:60`, is one nothing here can hold, so it's the second before it, as in Temporal.
+  let second = if written == 60 { 59 } else { written }
+  if seconds.length == 1 { return PlainTime.of(hour, minute, second: second) }
+  let fraction = seconds.get(1) ?? ""
+  if fraction.length < 1 || fraction.length > 9 { return bad }
+  let nanosecond = parseDigits("${fraction}00000000".slice(0, to: 9), 9) else { return bad }
+  return PlainTime.of(hour, minute, second: second, nanosecond: nanosecond)
+}
+
+pub fn PlainTime.compare(self, other: PlainTime): int { // -1, 0 or 1, as this is before, the same as or after the other
+  return sign(self.nanosOfDay() - other.nanosOfDay())
+}
+
+pub fn PlainTime.nanosOfDay(self): int { // nanoseconds since midnight
+  return (self.hour * 3600 + self.minute * 60 + self.second) * 1000000000 + self.nanosecond
+}
+
+// `14:05:00`, with a fraction only if there is one, as Temporal prints it.
+pub fn PlainTime.toString(self): string {
+  return "${self.toMinuteString()}:${pad2(self.second)}${fractionText(self.nanosecond)}"
+}
+
+// `14:05`, for clocks.
+pub fn PlainTime.toMinuteString(self): string {
+  return "${pad2(self.hour)}:${pad2(self.minute)}"
+}
+
+// Formats with a Unicode pattern, as `PlainDate.format` does: `t.format("h:mm a")` is `2:05 PM`.
+pub fn PlainTime.format(self, comptime pattern: Pattern<PlainTime>): string {
+  let out = MutList.empty<string>()
+  inline for piece in piecesOf(pattern) { out.push(pieceText(piece, PlainDate { year: 1970, month: 1, day: 1 }, self, 0, "")) }
+  return out.join("")
+}
+
+// As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
+pub fn PlainTime.formatWith(self, pattern: string): Result<string, Error> {
+  if let why = patternProblem(pattern, "PlainTime") { return Err(Error(why)) }
+  return Ok(self.formatted(pattern, __where()))
+}
+
+fn PlainTime.formatted(self, pattern: string, at: int): string {
+  return formatAs(pattern, "PlainTime", PlainDate { year: 1970, month: 1, day: 1 }, self, 0, "", at)
+}
+
+let PlainTime.MIDNIGHT = PlainTime { hour: 0, minute: 0, second: 0, nanosecond: 0 }
+
+// Rounds to a whole number of `unit`s since midnight, where `unit` must divide a day evenly: `t.round(Duration.minutes(15))`. Halfway rounds up
+// unless `rounding` says otherwise, and it wraps past midnight, so 23:59:40 to the minute is 00:00.
+pub fn PlainTime.round(self, unit: Duration, rounding: RoundingMode = .HalfExpand): PlainTime {
+  return timeOfDay(floorMod(roundAsIfPositive(self.nanosOfDay(), dayUnit(unit), rounding), NANOS_PER_DAY))
+}
+
+pub opaque type PlainDateTime: Marshal<string> = { pub date: PlainDate, pub time: PlainTime } // a date and a time with no zone, so not an exact moment
+
+pub fn PlainDateTime.of(year: int, month: int, day: int, hour: int, minute: int, second: int = 0, nanosecond: int = 0): Result<PlainDateTime, Error> { // `Err` if the date or the time is out of range
+  let date = try PlainDate.of(year, month, day)
+  let time = try PlainTime.of(hour, minute, second: second, nanosecond: nanosecond)
+  return Ok(PlainDateTime { date, time })
+}
+
+// `2026-11-02T14:05`, with the time as `PlainTime.parse` takes it, leap second included.
+pub fn PlainDateTime.parse(text: string): Result<PlainDateTime, Error> {
+  let parts = text.split("T")
+  if parts.length != 2 { return Err(Error("`${text}` isn't a date and time like 2026-11-02T14:05")) }
+  let date = try PlainDate.parse(parts.get(0) ?? "")
+  let time = try PlainTime.parse(parts.get(1) ?? "")
+  return Ok(PlainDateTime { date, time })
+}
+
+pub fn PlainDateTime.compare(self, other: PlainDateTime): int { // -1, 0 or 1, by date and then time
+  let byDate = self.date.compare(other.date)
+  return if byDate != 0 { byDate } else { self.time.compare(other.time) }
+}
+
+pub fn PlainDateTime.toString(self): string { return "${self.date.toString()}T${self.time.toString()}" } // `2026-11-02T14:05:00`, with a fraction only if there is one
+pub fn PlainDateTime.toMinuteString(self): string { return "${self.date.toString()}T${self.time.toMinuteString()}" } // `2026-11-02T14:05`
+
+// Formats with a Unicode pattern, as `PlainDate.format` does: `dt.format("yyyy-MM-dd HH:mm")` is `2026-11-02 14:05`.
+pub fn PlainDateTime.format(self, comptime pattern: Pattern<PlainDateTime>): string {
+  let out = MutList.empty<string>()
+  inline for piece in piecesOf(pattern) { out.push(pieceText(piece, self.date, self.time, 0, "")) }
+  return out.join("")
+}
+
+// As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
+pub fn PlainDateTime.formatWith(self, pattern: string): Result<string, Error> {
+  if let why = patternProblem(pattern, "PlainDateTime") { return Err(Error(why)) }
+  return Ok(self.formatted(pattern, __where()))
+}
+
+fn PlainDateTime.formatted(self, pattern: string, at: int): string {
+  return formatAs(pattern, "PlainDateTime", self.date, self.time, 0, "", at)
+}
+
+// Rounds the time as `PlainTime.round` does, except that rounding up to midnight gives the next day. `Duration.hours(24)` rounds to the nearest midnight.
+pub fn PlainDateTime.round(self, unit: Duration, rounding: RoundingMode = .HalfExpand): PlainDateTime {
+  let nanos = roundAsIfPositive(self.time.nanosOfDay(), dayUnit(unit), rounding)
+  if nanos < NANOS_PER_DAY { return PlainDateTime { date: self.date, time: timeOfDay(nanos) } }
+  return PlainDateTime { date: self.date.add(days: 1), time: PlainTime.MIDNIGHT }
+}
+
+// This wall-clock time in a zone. Around a daylight saving change, a clock reading isn't always one moment; this resolves it as
+// Temporal's default, "compatible", does:
+//
+// - A time that happens twice, when clocks go back, means the first: 02:30 on 2026-10-25 in Oslo is the one at +02:00.
+// - A time that's skipped, when clocks go forward, moves forward by the size of the jump: 02:30 on 2026-03-29 in Oslo becomes 03:30.
+//
+// An `Err` only if the moment doesn't fit in an `Instant`, which runs out in 1677 and 2262.
+pub fn PlainDateTime.toZonedDateTime(self, zone: TimeZone): Result<ZonedDateTime, Error> {
+  let local = self.date.toEpochDays() * 86400 + self.time.nanosOfDay() / 1000000000
+  if local < -9223200000 || local > 9223200000 { // leaving room for the offsets tried below
+    return Err(Error("${self.toString()} is too far from 1970 to be an exact moment"))
+  }
+  // The offsets on either side of any change nearby, each tried as the answer.
+  let before = zone.offsetSecondsAtEpoch(local - 86400)
+  let after = zone.offsetSecondsAtEpoch(local + 86400)
+  let usingBefore = local - before
+  let usingAfter = local - after
+  let seconds = if zone.offsetSecondsAtEpoch(usingBefore) != before && zone.offsetSecondsAtEpoch(usingAfter) == after { usingAfter } else { usingBefore }
+  let instant = Instant.fromEpochNanos(seconds * 1000000000 + self.time.nanosecond)
+  return Ok(instant.toZonedDateTime(zone))
+}
+
+// An exact amount of time in whole nanoseconds, possibly negative. It's in the prelude, so it needs no import; this is the same type.
+// `sloppy doc Duration` has the rest.
+pub alias Duration = Duration
+
+// An exact moment, as nanoseconds since 1970-01-01T00:00:00Z. An `int` of those covers the years 1677 to 2262. Arithmetic beyond that
+// panics, like any integer overflow.
+pub opaque type Instant: Marshal<string> = { pub epochNanos: int }
+
+pub fn Instant.fromEpochNanos(nanos: int): Instant { return Instant { epochNanos: nanos } } // `nanos` since 1970-01-01T00:00:00Z
+pub fn Instant.fromEpochMillis(millis: int): Instant { // `millis` since 1970-01-01T00:00:00Z; panics beyond the years 1677 to 2262
+  if millis < -9223372036854 || millis > 9223372036854 { panic("${millis} milliseconds from 1970 is past what an `Instant` holds, the years 1677 to 2262") }
+  return Instant { epochNanos: millis * 1000000 }
+}
+pub fn Instant.fromEpochSeconds(seconds: int): Instant { // `seconds` since 1970-01-01T00:00:00Z; panics beyond the years 1677 to 2262
+  if seconds < -9223372036 || seconds > 9223372036 { panic("${seconds} seconds from 1970 is past what an `Instant` holds, the years 1677 to 2262") }
+  return Instant { epochNanos: seconds * 1000000000 }
+}
+
+pub fn Instant.epochSeconds(self): int { return floorDiv(self.epochNanos, 1000000000) } // whole seconds since 1970, rounded down before it
+pub fn Instant.epochMillis(self): int { return floorDiv(self.epochNanos, 1000000) } // whole milliseconds since 1970, rounded down before it
+
+pub fn Instant.add(self, amount: Duration): Instant { // a new moment; panics for over 292 years, or past the years 1677 to 2262
+  return Instant { epochNanos: self.epochNanos + amount.totalNanos() }
+}
+
+// The time from this moment to the other, negative if it's earlier; panics for over 292 years.
+pub fn Instant.until(self, other: Instant): Duration {
+  return Duration.nanos(other.epochNanos - self.epochNanos)
+}
+
+// The time since the other moment, negative if it's later: `Now.instant().since(started)`. Panics for over 292 years.
+pub fn Instant.since(self, other: Instant): Duration {
+  return Duration.nanos(self.epochNanos - other.epochNanos)
+}
+
+pub fn Instant.subtract(self, amount: Duration): Instant { // a new moment that long before; panics past the years 1677 to 2262
+  return Instant { epochNanos: self.epochNanos - amount.totalNanos() }
+}
+
+// Rounds to a whole number of `unit`s since 1970, where `unit` must divide a day evenly, as in Temporal: `i.round(Duration.seconds(1))`. Halfway
+// rounds later unless `rounding` says otherwise.
+pub fn Instant.round(self, unit: Duration, rounding: RoundingMode = .HalfExpand): Instant {
+  return Instant { epochNanos: roundAsIfPositive(self.epochNanos, dayUnit(unit), rounding) }
+}
+
+pub fn Instant.compare(self, other: Instant): int { // -1, 0 or 1, as this is before, the same as or after the other
+  if self.epochNanos < other.epochNanos { return -1 }
+  return if self.epochNanos > other.epochNanos { 1 } else { 0 }
+}
+
+pub fn Instant.toZonedDateTime(self, zone: TimeZone): ZonedDateTime { // the same moment, as a clock in that zone reads it
+  return ZonedDateTime { instant: self, zone, offsetSeconds: zone.offsetSecondsAtEpoch(self.epochSeconds()) }
+}
+
+// In UTC, with a fraction only if there is one: `2026-11-02T13:05:00Z`.
+pub fn Instant.toString(self): string {
+  return "${self.plainDateTimeAtOffset(0).toString()}Z"
+}
+
+// Formats in UTC with a Unicode pattern, as `PlainDate.format` does: `i.format("yyyy-MM-dd HH:mm:ssXXX")` is `2026-11-02 13:05:00Z`. For another
+// zone, use `toZonedDateTime(zone).format(...)`.
+pub fn Instant.format(self, comptime pattern: Pattern<Instant>): string {
+  let out = MutList.empty<string>()
+  let local = self.plainDateTimeAtOffset(0)
+  inline for piece in piecesOf(pattern) { out.push(pieceText(piece, local.date, local.time, 0, "UTC")) }
+  return out.join("")
+}
+
+// As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
+pub fn Instant.formatWith(self, pattern: string): Result<string, Error> {
+  if let why = patternProblem(pattern, "Instant") { return Err(Error(why)) }
+  return Ok(self.formatted(pattern, __where()))
+}
+
+fn Instant.formatted(self, pattern: string, at: int): string {
+  let local = self.plainDateTimeAtOffset(0)
+  return formatAs(pattern, "Instant", local.date, local.time, 0, "UTC", at)
+}
+
+// What PostgreSQL's `timestamptz` looks like as text, with a space before the time and an offset that can leave out its minutes.
+pub fn Instant.__fromPostgres(text: string): Result<Instant, Error> {
+  let spaced = text.replace(" ", "T")
+  let sign = spaced.lastIndexOf("+") ?? spaced.lastIndexOf("-") ?? -1
+  if sign < 0 || spaced.length - sign != 3 { return Instant.parse(spaced) }
+  return Instant.parse("${spaced}:00")
+}
+// How a `column` binding reads and writes one in a text column, as SQLite has: RFC 3339, written in UTC with six places, as
+// `2026-11-28T23:30:00.000000Z`, so text's order is time's and SQLite's date functions read it. Past a microsecond is cut, as PostgreSQL keeps none.
+pub fn Instant.__fromColumn(text: string): Result<Instant> { return Instant.parse(text) }
+pub fn Instant.__toColumn(self): string {
+  let at = self.plainDateTimeAtOffset(0)
+  return "${at.date.toString()}T${at.time.toMinuteString()}:${pad2(at.time.second)}.${(at.time.nanosecond / 1000).toString().padStart(6, "0")}Z"
+}
+
+pub fn PlainDateTime.__fromPostgres(text: string): Result<PlainDateTime, Error> { return PlainDateTime.parse(text.replace(" ", "T")) } // `timestamp`, which has a space where this has a `T`
+pub fn PlainDate.__fromPostgres(text: string): Result<PlainDate, Error> { return PlainDate.parse(text) } // `date`
+pub fn PlainTime.__fromPostgres(text: string): Result<PlainTime, Error> { return PlainTime.parse(text) } // `time`
+
+// How a `column` binding reads and writes these in a text column, as SQLite has: as `toString` writes them, `2026-11-30`, `2026-11-30T13:05:00` and `13:05:00`,
+// so text's order is time's and SQLite's date functions read them. A date and time SQLite wrote, with a space for the `T`, reads too.
+pub fn PlainDate.__fromColumn(text: string): Result<PlainDate> { return PlainDate.parse(text) }
+pub fn PlainDate.__toColumn(self): string { return self.toString() }
+pub fn PlainDateTime.__fromColumn(text: string): Result<PlainDateTime> { return PlainDateTime.__fromPostgres(text) }
+pub fn PlainDateTime.__toColumn(self): string { return self.toString() }
+pub fn PlainTime.__fromColumn(text: string): Result<PlainTime> { return PlainTime.parse(text) }
+pub fn PlainTime.__toColumn(self): string { return self.toString() }
+
+// RFC 3339: `2026-11-02T13:05:00Z`, or with its offset, as in `2026-11-02T14:05:00+01:00`. Seconds are required; a fraction is optional, the `T` and
+// `Z` can be lower case, and the `T` can be a space, as in `2026-11-02 13:05:00Z`. A leap second, `23:59:60Z`, is the second before it, as in Temporal.
+// `Err` if it doesn't fit in an `Instant`.
+pub fn Instant.parse(text: string): Result<Instant, Error> {
+  let (local, written) = try readMoment(text, like: "2026-11-02T13:05:00Z")
+  let offset = written else { return Err(Error("`${text}` has no offset: end it with `Z` for UTC, or one such as `+01:00`")) }
+  if offset % 60 != 0 { return Err(Error("`${text}` has seconds in its offset, which RFC 3339 doesn't")) }
+  return local.atOffset(offset)
+}
+
+// A clock reading and how far ahead of UTC it is, from what's before any `[zone]`, or `None` for how far if it doesn't say. `like` is an example for
+// an error to show.
+fn readMoment(text: string, like: string): Result<(PlainDateTime, int?), Error> {
+  let bad = Err(Error("`${text}` isn't a moment like ${like}"))
+  // RFC 3339 allows both cases of `T` and `Z`, and a space for the `T`.
+  let t = text.indexOf("T") ?? text.indexOf("t") ?? text.indexOf(" ") else { return bad }
+  let clock = text.slice(t + 1)
+  let at = clock.indexOf("Z") ?? (clock.indexOf("z") ?? (clock.indexOf("+") ?? (clock.indexOf("-") ?? clock.length))) // a `-` after the `T` can only be an offset's
+  let pieces = clock.slice(0, to: at).split(":")
+  if pieces.length != 3 { return bad }
+  let local = try PlainDateTime.parse("${text.slice(0, to: t)}T${clock.slice(0, to: at)}")
+  if at == clock.length { return Ok((local, None)) }
+  let written = clock.slice(at)
+  if written == "Z" || written == "z" { return Ok((local, 0)) }
+  let parts = written.slice(1).split(":")
+  if parts.length < 2 || parts.length > 3 { return bad }
+  let hours = parseDigits(parts.get(0) ?? "", 2) else { return bad }
+  let minutes = parseDigits(parts.get(1) ?? "", 2) else { return bad }
+  let seconds = parseDigits(parts.get(2) ?? "00", 2) else { return bad }
+  if hours > 23 || minutes > 59 || seconds > 59 { return bad }
+  let size = hours * 3600 + minutes * 60 + seconds
+  return Ok((local, if written.startsWith("-") { -size } else { size }))
+}
+
+// The moment this clock says, somewhere that far ahead of UTC.
+fn PlainDateTime.atOffset(self, offsetSeconds: int): Result<Instant, Error> {
+  let seconds = self.date.toEpochDays() * 86400 + self.time.nanosOfDay() / 1000000000 - offsetSeconds
+  let nanos = self.time.nanosecond
+  // An `int` of nanoseconds holds only part of its first and last seconds: up to .854775807 of the last, and from .145224192 of the first.
+  if seconds < -9223372037 || seconds > 9223372036 || seconds == 9223372036 && nanos > 854775807 || seconds == -9223372037 && nanos < 145224192 {
+    return Err(Error("${self.toString()} is too far from 1970 to be an exact moment"))
+  }
+  // From the second after, below 0, so the first second's whole doesn't overflow before its part is added.
+  return Ok(Instant { epochNanos: if seconds < 0 { (seconds + 1) * 1000000000 + (nanos - 1000000000) } else { seconds * 1000000000 + nanos } })
+}
+
+// What a clock this far ahead of UTC says at this moment.
+fn Instant.plainDateTimeAtOffset(self, offsetSeconds: int): PlainDateTime {
+  let local = self.epochSeconds() + offsetSeconds
+  let secondOfDay = floorMod(local, 86400)
+  let time = PlainTime { hour: secondOfDay / 3600, minute: secondOfDay % 3600 / 60, second: secondOfDay % 60, nanosecond: floorMod(self.epochNanos, 1000000000) }.expect("a second of a day")
+  return PlainDateTime { date: PlainDate.fromEpochDays(floorDiv(local, 86400)), time }
+}
+
+// A zone in the system's database, by its IANA name. A `smallint` column holds it as a key, `import std/time`'s own number for the name: `sloppy doc sql`.
+pub opaque type TimeZone = { pub id: string }
+
+pub fn TimeZone.of(id: string): Result<TimeZone, Error> { // `Err` if the system's database has no zone with that IANA name
+  if id.contains("\0") || !(sl_tz_in_database(id) || sl_tz_load(id)) { return Err(Error("there's no time zone called `${id}`")) }
+  return Ok(TimeZone { id })
+}
+
+// How a `column` binding reads and writes one: its IANA name in a text column, or an enum's label, parsed as `of` parses it, so `europe/oslo` is rejected.
+pub fn TimeZone.__fromColumn(text: string): Result<TimeZone> { return TimeZone.of(text) }
+pub fn TimeZone.__toColumn(self): string { return self.id }
+
+pub fn TimeZone.utc(): TimeZone { return TimeZone { id: "UTC" } } // UTC, with no offset
+
+// The computer's zone, from `TZ` or else /etc/localtime, or UTC if there's neither. Its `id` is "local" if the name can't be found.
+pub fn TimeZone.system(): TimeZone { return TimeZone { id: sl_tz_system_id() } }
+
+// Seconds ahead of UTC at this moment.
+pub fn TimeZone.offsetSecondsAt(self, instant: Instant): int { return self.offsetSecondsAtEpoch(instant.epochSeconds()) }
+
+// Seconds ahead of UTC at that many seconds since 1970. A zone's file is read on first use, on the blocking pool in a program with tasks.
+pub fn TimeZone.offsetSecondsAtEpoch(self, epochSeconds: int): int {
+  if !sl_tz_ready(self.id) { let _ = sl_tz_load(self.id) }
+  return sl_tz_offset_seconds(self.id, epochSeconds)
+}
+
+// An exact moment and the zone to read it in. Its offset is computed when it's created, so reading it doesn't go back to the database. In SQL it's two
+// columns, as `due_at timestamptz` and `due_zone text`, which `column orders.due: ZonedDateTime` reads as one and `${z}` writes.
+pub opaque type ZonedDateTime: Marshal<string> = { pub instant: Instant, pub zone: TimeZone, pub offsetSeconds: int }
+
+// How `column orders.due: ZonedDateTime` reads one from two columns, `due_at` and `due_zone`, and writes it to them: the moment, and the zone it's read in.
+pub fn ZonedDateTime.__fromColumns(at: Instant, zone: TimeZone): Result<ZonedDateTime> { return Ok(at.toZonedDateTime(zone)) }
+pub fn ZonedDateTime.__toColumns(self): (Instant, TimeZone) { return (self.instant, self.zone) }
+
+pub fn ZonedDateTime.toPlainDateTime(self): PlainDateTime { return self.instant.plainDateTimeAtOffset(self.offsetSeconds) } // what the clock and calendar there say, with no zone
+pub fn ZonedDateTime.toPlainDate(self): PlainDate { return self.toPlainDateTime().date } // the date there
+pub fn ZonedDateTime.toPlainTime(self): PlainTime { return self.toPlainDateTime().time } // the time of day there
+
+// Exact time: the offset can change along the way. 01:30 in Oslo on 2026-03-29, plus an hour, is 03:30.
+pub fn ZonedDateTime.add(self, amount: Duration): ZonedDateTime {
+  return self.instant.add(amount).toZonedDateTime(self.zone)
+}
+
+pub fn ZonedDateTime.subtract(self, amount: Duration): ZonedDateTime { return self.instant.subtract(amount).toZonedDateTime(self.zone) } // exact time, as `add` is
+
+pub fn ZonedDateTime.until(self, other: ZonedDateTime): Duration { return self.instant.until(other.instant) } // exact time to the other, negative if it's earlier, whatever the zones
+pub fn ZonedDateTime.since(self, other: ZonedDateTime): Duration { return self.instant.since(other.instant) } // exact time since the other, negative if it's later, whatever the zones
+
+// Rounds the local clock time as `PlainDateTime.round` does, then puts it back in the zone. As in Temporal, it keeps its offset if that's still valid
+// there, and otherwise resolves as `PlainDateTime.toZonedDateTime` does, so a time the clocks went back over rounds to one with its own offset.
+// `Duration.hours(24)` rounds to the nearest midnight there.
+pub fn ZonedDateTime.round(self, unit: Duration, rounding: RoundingMode = .HalfExpand): ZonedDateTime {
+  let local = self.toPlainDateTime().round(unit, rounding: rounding)
+  if let Ok(kept) = local.atOffset(self.offsetSeconds) {
+    if self.zone.offsetSecondsAt(kept) == self.offsetSeconds { return kept.toZonedDateTime(self.zone) }
+  }
+  return local.toZonedDateTime(self.zone).expect("a rounded time is in range")
+}
+
+pub fn ZonedDateTime.withTimeZone(self, zone: TimeZone): ZonedDateTime { return self.instant.toZonedDateTime(zone) } // the same moment, read in another zone
+
+// `+01:00`, with seconds only for old local mean times, as in `+00:53:28`.
+pub fn ZonedDateTime.offset(self): string {
+  let size = if self.offsetSeconds < 0 { -self.offsetSeconds } else { self.offsetSeconds }
+  let sign = if self.offsetSeconds < 0 { "-" } else { "+" }
+  let tail = if size % 60 != 0 { ":${pad2(size % 60)}" } else { "" }
+  return "${sign}${pad2(size / 3600)}:${pad2(size % 3600 / 60)}${tail}"
+}
+
+// RFC 9557, as Temporal prints it: `2026-11-02T14:05:00+01:00[Europe/Oslo]`.
+pub fn ZonedDateTime.toString(self): string {
+  return "${self.toPlainDateTime().toString()}${self.offset()}[${self.zone.id}]"
+}
+
+// Formats with a Unicode pattern, as `PlainDate.format` does, with the zone's offset and name too: `z.format("d MMM HH:mm XXX")` is `2 Nov 14:05 +01:00`.
+pub fn ZonedDateTime.format(self, comptime pattern: Pattern<ZonedDateTime>): string {
+  let out = MutList.empty<string>()
+  let local = self.toPlainDateTime()
+  inline for piece in piecesOf(pattern) { out.push(pieceText(piece, local.date, local.time, self.offsetSeconds, self.zone.id)) }
+  return out.join("")
+}
+
+// As `format`, for a pattern that's known only at runtime: an `Err` says what's wrong with it, as `patternProblem` would.
+pub fn ZonedDateTime.formatWith(self, pattern: string): Result<string, Error> {
+  if let why = patternProblem(pattern, "ZonedDateTime") { return Err(Error(why)) }
+  return Ok(self.formatted(pattern, __where()))
+}
+
+fn ZonedDateTime.formatted(self, pattern: string, at: int): string {
+  let local = self.toPlainDateTime()
+  return formatAs(pattern, "ZonedDateTime", local.date, local.time, self.offsetSeconds, self.zone.id, at)
+}
+
+// What `toString` writes, with the moment as `Instant.parse` takes it. `Err` for a zone the system's database lacks, or an offset the zone doesn't
+// have at that moment, as in Temporal, since one of them is wrong. With no offset, as in `2026-11-02T14:05:00[Europe/Oslo]`, the clock time is
+// put in the zone as `PlainDateTime.toZonedDateTime` does.
+pub fn ZonedDateTime.parse(text: string): Result<ZonedDateTime, Error> {
+  let bad = Err(Error("`${text}` isn't a moment in a zone like 2026-11-02T14:05:00+01:00[Europe/Oslo]"))
+  let open = text.indexOf("[") else { return bad }
+  if !text.endsWith("]") { return bad }
+  let zone = try TimeZone.of(text.slice(open + 1, to: text.length - 1))
+  let (local, written) = try readMoment(text.slice(0, to: open), like: "2026-11-02T14:05:00+01:00[Europe/Oslo]")
+  let offset = written else { return local.toZonedDateTime(zone) }
+  let made = (try local.atOffset(offset)).toZonedDateTime(zone)
+  if made.offsetSeconds != offset { return Err(Error("`${text}` has the wrong offset: ${zone.id} is ${made.offset()} at that moment")) }
+  return Ok(made)
+}
+
+pub type Now = {} // the system clock
+
+pub fn Now.instant(): Instant { return Instant { epochNanos: sl_time_now_nanos() } } // the system clock, in nanoseconds since 1970
+pub fn Now.zoned(): ZonedDateTime { return Now.instant().toZonedDateTime(TimeZone.system()) } // in the system's zone
+pub fn Now.plainDateTime(): PlainDateTime { return Now.zoned().toPlainDateTime() } // in the system's zone
+pub fn Now.plainDate(): PlainDate { return Now.plainDateTime().date } // in the system's zone
+pub fn Now.plainTime(): PlainTime { return Now.plainDateTime().time } // in the system's zone
+
+// Nanoseconds on a clock that only goes forward, for measuring time between two moments in this process, as `import std/resilience` does. It's `Now` while a
+// `TestClock` or a `sim test` holds the clock, so those move it too, and the monotonic clock otherwise, which a change to the system's time doesn't move.
+pub fn __steadyNanos(): int { return sl_time_steady_nanos() }
+
+// A clock held still, for tests. From `freeze` until the test ends, `Now` returns its time in every task, and so does everything that uses `Now`,
+// such as `queue`. It moves only when told, so a 30-second backoff is `advance(Duration.seconds(30))` with no waiting. Sleeps, timers and
+// timeouts don't follow it, since they wait on their own clock, and neither do a log's times or a database's `now()`.
+test pub type TestClock = {}
+
+// Holds the clock at `at`, or where it is now, until the test ends.
+test pub fn TestClock.freeze(at: Instant = Now.instant()): TestClock {
+  sl_time_hold(at.epochNanos)
+  return TestClock {}
+}
+
+// Moves it on, or back for a negative `by`.
+test pub fn TestClock.advance(self, by: Duration) { sl_time_hold(Now.instant().add(by).epochNanos) }
+
+test pub fn TestClock.set(self, to: Instant) { sl_time_hold(to.epochNanos) } // moves it to `to`, which can be earlier
+
+test pub fn TestClock.now(self): Instant { return Now.instant() } // its time, the same as `Now.instant()`
+
+// What's wrong with `pattern` for `format` on the type named `of`, such as "PlainDate", or `None` if nothing is. `format` panics with this.
+// The letters are Unicode's, interpreted as Java, Kotlin, C# and date-fns interpret them, in English. Repeating a letter makes a field wider:
+//
+// - `y` the year, `yy` its last two digits, and `yyyy` at least four. It's the ISO year, so the one before 1 is 0.
+// - `M` the month as 1, `MM` as 01, `MMM` as Nov, `MMMM` as November and `MMMMM` as N. `L` is the same.
+// - `d` the day of the month, `dd` with a 0, `D` the day of the year, and `E` the day of the week as Mon, `EEEE` Monday, `EEEEE` M and `EEEEEE` Mo.
+// - `H` the hour from 0 to 23, `h` from 1 to 12, `m` the minute and `s` the second, each with a 0 when doubled, and `a` AM or PM.
+// - `S` to `SSSSSSSSS` that many digits of the fraction of a second, cut off rather than rounded.
+// - `XXX` the offset as +01:00, or Z for none, `X` as +01, `XX` as +0100, and `x` the same with +00 for none. `Z` is +0100, `ZZZZZ` is `XXXXX`,
+//   which has seconds if there are any, and `O` is GMT+1, with `OOOO` GMT+01:00. `z` is `O`, as Unicode writes a zone it has no English name for.
+//   `VV` is the zone's id, such as Europe/Oslo.
+// - Text between `'`s is written as it is, and `''` is a quote. Every other letter is kept for patterns, so it has to be quoted, as in `'T'`.
+pub fn patternProblem(pattern: string, of: string): string? {
+  return match checkPattern(pattern, of) {
+    Ok(_) => None
+    Err(e) => Some(e.message)
+  }
+}
+
+// A pattern that `format` can write for a `T`, as `Pattern<PlainDate>`. `format` takes one written out, so a wrong one doesn't compile, and
+// `formatWith` takes any text and returns a `Result`.
+pub type Pattern<T>(string) where patternProblemFor<T>(self)
+
+fn patternProblemFor<T>(pattern: string): string? { return patternProblem(pattern, patternOf<T>()) }
+
+// The name `patternProblem` knows a type by.
+fn patternOf<T>(): string {
+  return match type T {
+    PlainDate => "PlainDate"
+    PlainYearMonth => "PlainYearMonth"
+    PlainMonthDay => "PlainMonthDay"
+    PlainTime => "PlainTime"
+    PlainDateTime => "PlainDateTime"
+    Instant => "Instant"
+    ZonedDateTime => "ZonedDateTime"
+    _ => ""
+  }
+}
+
+// A mistake in a pattern: the bytes of the pattern it's at, from `at` up to `end`, and what it is.
+type PatternProblem = { at: int, end: int, message: string }
+
+// What a pattern is made of.
+type Piece =
+  | Text(string)
+  | Field { letter: string, count: int }
+
+// What a letter can be: how many of it, as words too, what it shows, and which of what a type has it needs, as `checkPattern` names them.
+type LetterRule = { most: int, counts: string, shows: string, part: string }
+
+fn letterRule(letter: string): LetterRule? {
+  return match letter {
+    "y" => LetterRule { most: 9, counts: "from 1 to 9", shows: "a year", part: "y" }
+    "M" | "L" => LetterRule { most: 5, counts: "from 1 to 5", shows: "a month", part: "M" }
+    "d" => LetterRule { most: 2, counts: "1 or 2", shows: "a day of the month", part: "d" }
+    "D" => LetterRule { most: 3, counts: "from 1 to 3", shows: "the day of the year", part: "D" }
+    "E" => LetterRule { most: 6, counts: "from 1 to 6", shows: "the day of the week", part: "D" }
+    "H" | "h" => LetterRule { most: 2, counts: "1 or 2", shows: "an hour", part: "t" }
+    "m" => LetterRule { most: 2, counts: "1 or 2", shows: "a minute", part: "t" }
+    "s" => LetterRule { most: 2, counts: "1 or 2", shows: "a second", part: "t" }
+    "S" => LetterRule { most: 9, counts: "from 1 to 9", shows: "a fraction of a second", part: "t" }
+    "a" => LetterRule { most: 3, counts: "from 1 to 3", shows: "AM or PM", part: "t" }
+    "X" | "x" | "Z" => LetterRule { most: 5, counts: "from 1 to 5", shows: "an offset", part: "z" }
+    "O" => LetterRule { most: 4, counts: "1 or 4", shows: "an offset", part: "z" }
+    "z" => LetterRule { most: 4, counts: "from 1 to 4", shows: "an offset", part: "z" }
+    "V" => LetterRule { most: 2, counts: "2", shows: "a time zone", part: "z" }
+    _ => None
+  }
+}
+
+// A pattern that `formatAs` can write for this type, or why it can't.
+fn checkPattern(pattern: string, of: string): Result<List<Piece>, PatternProblem> {
+  // y, M and d are those; D is a whole date, t a time of day, and z an offset and a zone.
+  let has = match of {
+    "PlainDate" => "yMdD"
+    "PlainYearMonth" => "yM"
+    "PlainMonthDay" => "Md"
+    "PlainTime" => "t"
+    "PlainDateTime" => "yMdDt"
+    "ZonedDateTime" | "Instant" => "yMdDtz"
+    _ => return Err(PatternProblem { at: 0, end: pattern.length, message: "`time` has no type called `${of}` that can be formatted" })
+  }
+  let pieces = MutList.empty<Piece>()
+  var at = 0
+  while at < pattern.length {
+    let b = pattern.byteAt(at)
+    if isLetter(b) {
+      var end = at + 1
+      while end < pattern.length && pattern.byteAt(end) == b { end += 1 }
+      let letter = pattern.slice(at, to: at + 1)
+      let field = pattern.slice(at, to: end)
+      let rule = letterRule(letter) else {
+        return Err(PatternProblem { at, end, message: "`${letter}` in `${pattern}` isn't a letter patterns have, so to be written as it is it has to be in quotes, as '${letter}'" })
+      }
+      let count = end - at
+      if count > rule.most || (letter == "O" && count == 2) || (letter == "O" && count == 3) || (letter == "V" && count == 1) {
+        return Err(PatternProblem { at, end, message: "`${field}` in `${pattern}` has the wrong number of `${letter}`s, which is ${rule.counts}" })
+      }
+      if !has.contains(rule.part) { return Err(PatternProblem { at, end, message: "`${field}` in `${pattern}` is ${rule.shows}, which a `${of}` doesn't have" }) }
+      pieces.push(Piece.Field { letter: if letter == "L" { "M" } else { letter }, count })
+      at = end
+    } else if b == 0x27 && at + 1 < pattern.length && pattern.byteAt(at + 1) == 0x27 {
+      pieces.push(Piece.Text("'"))
+      at += 2
+    } else if b == 0x27 {
+      // Quoted text, in which `''` is a quote, as it is outside.
+      var text = ""
+      var from = at + 1
+      var closed = false
+      while !closed {
+        let quote = pattern.indexOf("'", from: from) else {
+          return Err(PatternProblem { at, end: at + 1, message: "the quote at byte ${at} of `${pattern}` isn't closed, and a quote on its own is written ''" })
+        }
+        text = "${text}${pattern.slice(from, to: quote)}"
+        if quote + 1 < pattern.length && pattern.byteAt(quote + 1) == 0x27 {
+          text = "${text}'"
+          from = quote + 2
+        } else {
+          closed = true
+          from = quote + 1
+        }
+      }
+      pieces.push(Piece.Text(text))
+      at = from
+    } else {
+      var end = at + 1
+      while end < pattern.length && !isLetter(pattern.byteAt(end)) && pattern.byteAt(end) != 0x27 { end += 1 }
+      pieces.push(Piece.Text(pattern.slice(at, to: end)))
+      at = end
+    }
+  }
+  return Ok(pieces.freeze())
+}
+
+// What `format` writes, from what each type has. A type doesn't have what its pattern isn't allowed to ask for, so that can be anything.
+fn formatAs(pattern: string, of: string, date: PlainDate, time: PlainTime, offset: int, zone: string, at: int): string {
+  let pieces = checkPattern(pattern, of) else e { __panicAt(at, e.message) }
+  let out = MutList.empty<string>()
+  for piece in pieces { out.push(pieceText(piece, date, time, offset, zone)) }
+  return out.join("")
+}
+
+// What a pattern that's known to be one is made of. `format` loops over this with `inline for`, so for a pattern that's written out a
+// build works the pieces out, and what runs has them one after another and reads no pattern.
+fn piecesOf<T>(pattern: Pattern<T>): List<Piece> {
+  let pieces = checkPattern(pattern.value, patternOf<T>()) else e { panic(e.message) }
+  return pieces
+}
+
+// What's wrong with `pattern` for formatting a value of the type named `of` and parsing it back, as `xml.field`'s `format` requires: what `patternProblem` returns,
+// or what a value can't be parsed without, such as a `PlainDate`'s month or an `Instant`'s offset. `None` for a pattern that does both.
+pub fn __readProblem(pattern: string, of: string): string? {
+  let pieces = checkPattern(pattern, of) else e { return Some(e.message) }
+  let letters = MutSet.empty<string>()
+  for piece in pieces {
+    let Piece.Field { letter, count } = piece else { continue }
+    if letter == "M" && count == 5 { return Some("`MMMMM` in `${pattern}` is a month as one letter, which can't be read back, as J is January, June and July: use `MMM`") }
+    if letter == "E" && count == 5 { return Some("`EEEEE` in `${pattern}` is a day of the week as one letter, which can't be read back, as T is Tuesday and Thursday: use `EEE`") }
+    letters.add(letter)
+  }
+  let missing = (what: string, fix: string) => Some("${if of == "Instant" { "an" } else { "a" }} `${of}` can't be read back from `${pattern}`, which has no ${what}: ${fix}")
+  let dated = of == "PlainDate" || of == "PlainDateTime" || of == "Instant" || of == "ZonedDateTime"
+  if (dated || of == "PlainYearMonth") && !letters.has("y") { return missing("year", "add `yyyy`") }
+  if (dated && !letters.has("D")) || of == "PlainYearMonth" || of == "PlainMonthDay" {
+    if !letters.has("M") { return missing("month", "add `MM`") }
+    if !letters.has("d") && of != "PlainYearMonth" { return missing("day of the month", "add `dd`") }
+  }
+  if (dated && of != "PlainDate") || of == "PlainTime" {
+    if !letters.has("H") && !letters.has("h") { return missing("hour", "add `HH`") }
+    if !letters.has("H") && !letters.has("a") { return missing("AM or PM for its hour from 1 to 12", "add `a`, or use `HH`") }
+  }
+  let offset = letters.has("X") || letters.has("x") || letters.has("Z") || letters.has("O") || letters.has("z")
+  if of == "Instant" && !offset && !letters.has("V") { return missing("offset, so the moment would be a guess", "add `XXX`, or use a `PlainDateTime`") }
+  if of == "ZonedDateTime" && !letters.has("V") { return missing("zone", "add `VV`, or use an `Instant`") }
+  return None
+}
+
+// A pattern `__readProblem` has passed, parsed once for `__write` and `__read`, which go through it with nothing left to check: a field is its
+// letter and a digit for how many, as `y4`, and text is a `'`, its length, a `:` and itself, as `'1:.`.
+pub fn __compile(pattern: string): string {
+  let pieces = checkPattern(pattern, "ZonedDateTime") else e { panic(e.message) }
+  let out = MutList.empty<string>()
+  for piece in pieces {
+    match piece {
+      Piece.Text(text) => out.push("'${text.length}:${text}")
+      Piece.Field { letter, count } => out.push("${letter}${count}")
+    }
+  }
+  return out.join("")
+}
+
+// A value as a pattern `__compile` parsed writes it.
+pub fn __write<T>(value: T, compiled: string): string {
+  return match type T {
+    PlainDate => written(compiled, value, PlainTime { hour: 0, minute: 0, second: 0, nanosecond: 0 }, 0, "")
+    PlainYearMonth => written(compiled, value.firstDay(), PlainTime { hour: 0, minute: 0, second: 0, nanosecond: 0 }, 0, "")
+    PlainMonthDay => written(compiled, PlainDate { year: 2000, month: value.month, day: value.day }.expect("2000 is a leap year"), PlainTime { hour: 0, minute: 0, second: 0, nanosecond: 0 }, 0, "")
+    PlainTime => written(compiled, PlainDate { year: 1970, month: 1, day: 1 }, value, 0, "")
+    PlainDateTime => written(compiled, value.date, value.time, 0, "")
+    Instant => {
+      let local = value.plainDateTimeAtOffset(0)
+      written(compiled, local.date, local.time, 0, "UTC")
+    }
+    ZonedDateTime => {
+      let local = value.toPlainDateTime()
+      written(compiled, local.date, local.time, value.offsetSeconds, value.zone.id)
+    }
+    _ => panic("no pattern writes a `${__nameOf<T>()}`")
+  }
+}
+
+fn written(compiled: string, date: PlainDate, time: PlainTime, offset: int, zone: string): string {
+  let out = MutList.empty<string>()
+  var i = 0
+  while i < compiled.length {
+    if compiled.byteAt(i) == 0x27 {
+      let (from, to) = textIn(compiled, i)
+      out.push(compiled.slice(from, to: to))
+      i = to
+    } else {
+      out.push(fieldText(compiled.slice(i, to: i + 1), compiled.byteAt(i + 1) - 0x30, date, time, offset, zone))
+      i += 2
+    }
+  }
+  return out.join("")
+}
+
+// Where the text a compiled pattern has at `i` is, as `'5:hello`.
+fn textIn(compiled: string, i: int): (int, int) {
+  var colon = i + 1
+  var length = 0
+  while compiled.byteAt(colon) != 0x3A {
+    length = length * 10 + (compiled.byteAt(colon) - 0x30)
+    colon += 1
+  }
+  return (colon + 1, colon + 1 + length)
+}
+
+// A value from text a pattern wrote, for a library that has checked `pattern` with `__readProblem` and parsed it with `__compile`. Each number is
+// as many digits as the pattern writes, a name as it writes it, or an offset in its letter's form, and nothing else may be there. An `Err` is in words
+// for whoever sent the text: what was expected, with an example, and what's wrong.
+pub fn __read<T>(text: string, pattern: string, compiled: string): Result<T, string> {
+  return match type T {
+    PlainDate => readAs(text, pattern, compiled, "PlainDate", f => f.date())
+    PlainYearMonth => readAs(text, pattern, compiled, "PlainYearMonth", f => PlainYearMonth.of(f.at(YEAR), f.at(MONTH)))
+    PlainMonthDay => readAs(text, pattern, compiled, "PlainMonthDay", f => PlainMonthDay.of(f.at(MONTH), f.at(DAY)))
+    PlainTime => readAs(text, pattern, compiled, "PlainTime", f => f.time())
+    PlainDateTime => readAs(text, pattern, compiled, "PlainDateTime", f => f.local())
+    Instant => readAs(text, pattern, compiled, "Instant", f => f.instant())
+    ZonedDateTime => readAs(text, pattern, compiled, "ZonedDateTime", f => f.zoned())
+    _ => panic("no pattern reads a `${__nameOf<T>()}`")
+  }
+}
+
+fn readAs<V>(text: string, pattern: string, compiled: string, of: string, made: fn(Fields): Result<V, Error>): Result<V, string> {
+  let fields = readFields(text, compiled) else why { return Err(unread(text, pattern, of, why)) }
+  let value = made(fields) else e { return Err(unread(text, pattern, of, e.message())) }
+  return Ok(value)
+}
+
+// What's said of text a pattern can't read: what it is, what was wanted, an example of that, and why.
+fn unread(text: string, pattern: string, of: string, why: string): string {
+  let what = match of {
+    "PlainDate" => "a date"
+    "PlainYearMonth" => "a month"
+    "PlainMonthDay" => "a day of the year"
+    "PlainTime" => "a time"
+    "PlainDateTime" => "a date and time"
+    "Instant" => "a moment"
+    _ => "a moment in a zone"
+  }
+  // A day past 12, so that which of its numbers is the day is plain.
+  let example = formatAs(pattern, of, PlainDate { year: 2026, month: 11, day: 24 }, PlainTime { hour: 14, minute: 5, second: 9, nanosecond: 123456789 }, 0, "UTC", __where())
+  return "`${shortened(text, 0, 40)}` isn't ${what} written as `${pattern}`, such as `${example}`: ${why}"
+}
+
+// Up to `most` bytes of `text` from `at`, cut where a character starts, with `…` if there's more.
+fn shortened(text: string, at: int, most: int): string {
+  if text.length - at <= most { return text.slice(at) }
+  var end = at + most
+  while end > at && text.byteAt(end) >= 0x80 && text.byteAt(end) < 0xC0 { end -= 1 }
+  return "${text.slice(at, to: end)}…"
+}
+
+// Which of what a pattern can read a number goes in.
+let YEAR = 0
+let MONTH = 1
+let DAY = 2
+let DAY_OF_YEAR = 3
+let WEEKDAY = 4
+let HOUR = 5
+let HOUR_OF_HALF = 6
+let PM = 7
+let MINUTE = 8
+let SECOND = 9
+let NANOSECOND = 10
+let OFFSET = 11
+
+// What a pattern read, before it's a value: a number for each slot that `set` has a bit for, with AM as 0 and PM as 1, a weekday from 1, a fraction
+// in nanoseconds and an offset in seconds, and the zone's id.
+mutable type Fields = {
+  var set: int,
+  var year: int,
+  var month: int,
+  var day: int,
+  var dayOfYear: int,
+  var weekday: int,
+  var hour: int,
+  var hourOfHalf: int,
+  var pm: int,
+  var minute: int,
+  var second: int,
+  var nanosecond: int,
+  var offset: int,
+  var zone: string,
+}
+
+fn Fields.has(self, slot: int): bool { return ((self.set >> slot) & 1) == 1 }
+
+fn Fields.at(self, slot: int): int {
+  return match slot {
+    0 => self.year
+    1 => self.month
+    2 => self.day
+    3 => self.dayOfYear
+    4 => self.weekday
+    5 => self.hour
+    6 => self.hourOfHalf
+    7 => self.pm
+    8 => self.minute
+    9 => self.second
+    10 => self.nanosecond
+    _ => self.offset
+  }
+}
+
+fn Fields.get(self, slot: int): int? { return if self.has(slot) { Some(self.at(slot)) } else { None } }
+
+// Keeps what a field read, which has to agree with what another for the same slot did.
+fn Fields.put(self, slot: int, value: int, letter: string): Result<void, string> {
+  if self.has(slot) {
+    if self.at(slot) != value { return Err("it says two different values for the ${letterName(letter)}") }
+    return Ok()
+  }
+  self.set = self.set | (1 << slot)
+  match slot {
+    0 => self.year = value
+    1 => self.month = value
+    2 => self.day = value
+    3 => self.dayOfYear = value
+    4 => self.weekday = value
+    5 => self.hour = value
+    6 => self.hourOfHalf = value
+    7 => self.pm = value
+    8 => self.minute = value
+    9 => self.second = value
+    10 => self.nanosecond = value
+    _ => self.offset = value
+  }
+  return Ok()
+}
+
+// What a letter is called in what's said of it.
+fn letterName(letter: string): string {
+  return match letter {
+    "y" => "year"
+    "M" => "month"
+    "d" => "day of the month"
+    "D" => "day of the year"
+    "E" => "day of the week"
+    "H" | "h" => "hour"
+    "m" => "minute"
+    "s" => "second"
+    "S" => "fraction of a second"
+    "a" => "AM or PM"
+    "V" => "zone"
+    _ => "offset"
+  }
+}
+
+// Whether a compiled pattern has a number at `i`, which leaves the one before it only as many digits as the pattern says, as in `yyyyMMdd`.
+fn numberAt(compiled: string, i: int): bool {
+  if i >= compiled.length { return false }
+  let b = compiled.byteAt(i)
+  if b == 0x4D { return compiled.byteAt(i + 1) <= 0x32 } // `M` and `MM`, and not a name
+  return b == 0x79 || b == 0x64 || b == 0x44 || b == 0x48 || b == 0x68 || b == 0x6D || b == 0x73 || b == 0x53 // y d D H h m s S
+}
+
+// What's at `at`, for saying where it went wrong.
+fn seenAt(text: string, at: int, wanted: string): string {
+  if at >= text.length { return "it ends where the ${wanted} goes" }
+  return "there's `${shortened(text, at, 12)}` at byte ${at}, where the ${wanted} goes"
+}
+
+fn readFields(text: string, compiled: string): Result<Fields, string> {
+  let out = Fields { set: 0, year: 0, month: 0, day: 0, dayOfYear: 0, weekday: 0, hour: 0, hourOfHalf: 0, pm: 0, minute: 0, second: 0, nanosecond: 0, offset: 0, zone: "" }
+  var at = 0
+  var i = 0
+  while i < compiled.length {
+    if compiled.byteAt(i) == 0x27 {
+      let (from, to) = textIn(compiled, i)
+      let length = to - from
+      if !matchesAt(text, at, compiled, from, length) {
+        let literal = compiled.slice(from, to: to)
+        return Err(if at >= text.length { "it ends where `${literal}` goes" } else { "there's `${shortened(text, at, 12)}` at byte ${at}, where `${literal}` goes" })
+      }
+      at += length
+      i = to
+    } else {
+      at = try readField(text, at, compiled.slice(i, to: i + 1), compiled.byteAt(i + 1) - 0x30, numberAt(compiled, i + 2), out)
+      i += 2
+    }
+  }
+  if at < text.length { return Err("there's `${shortened(text, at, 12)}` at byte ${at}, after all the pattern has") }
+  return Ok(out)
+}
+
+// Whether `text` has `length` bytes of `wanted` from `from` at `at`.
+fn matchesAt(text: string, at: int, wanted: string, from: int, length: int): bool {
+  if at + length > text.length { return false }
+  for k in 0..length {
+    if text.byteAt(at + k) != wanted.byteAt(from + k) { return false }
+  }
+  return true
+}
+
+fn hasAt(text: string, at: int, wanted: string): bool { return matchesAt(text, at, wanted, 0, wanted.length) }
+
+// The number in from `least` to `most` digits at `at`, and where it ends.
+fn digitsAt(text: string, at: int, least: int, most: int, wanted: string): Result<(int, int), string> {
+  var end = at
+  var n = 0
+  while end < text.length && end - at < most && text.byteAt(end) >= 0x30 && text.byteAt(end) <= 0x39 {
+    n = n * 10 + (text.byteAt(end) - 0x30)
+    end += 1
+  }
+  if end - at < least { return Err(seenAt(text, at, wanted)) }
+  return Ok((n, end))
+}
+
+// Which of `names` is at `at`, from 1, as `nameText` writes it at `count`, and where it ends.
+fn nameAt(text: string, at: int, names: List<string>, count: int, wanted: string): Result<(int, int), string> {
+  for i, name in names {
+    let length = match count {
+      4 => name.length
+      5 => 1
+      6 => 2
+      _ => 3
+    }
+    if matchesAt(text, at, name, 0, length) { return Ok((i + 1, at + length)) }
+  }
+  return Err(seenAt(text, at, wanted))
+}
+
+// One field at `at`, put in `out`, and where it ends.
+fn readField(text: string, at: int, letter: string, count: int, packed: bool, out: Fields): Result<int, string> {
+  let wanted = letterName(letter)
+  let most = (natural: int) => if packed { count } else { natural }
+  let (slot, value, end) = match letter {
+    "y" => {
+      if count == 2 {
+        let (n, end) = try digitsAt(text, at, 2, 2, wanted)
+        (YEAR, 2000 + n, end)
+      } else {
+        let negative = at < text.length && text.byteAt(at) == 0x2D
+        let from = if negative { at + 1 } else { at }
+        let (n, end) = try digitsAt(text, from, count, most(9), wanted)
+        (YEAR, if negative { -n } else { n }, end)
+      }
+    }
+    "M" => {
+      let (n, end) = if count <= 2 { try digitsAt(text, at, count, most(2), wanted) } else { try nameAt(text, at, MONTHS, count, wanted) }
+      (MONTH, n, end)
+    }
+    "E" => {
+      let (n, end) = try nameAt(text, at, WEEKDAYS, if count < 3 { 3 } else { count }, wanted)
+      (WEEKDAY, n, end)
+    }
+    "D" => {
+      let (n, end) = try digitsAt(text, at, count, most(3), wanted)
+      (DAY_OF_YEAR, n, end)
+    }
+    "S" => {
+      let (n, end) = try digitsAt(text, at, count, count, wanted)
+      var nanos = n
+      for _ in count..9 { nanos *= 10 }
+      (NANOSECOND, nanos, end)
+    }
+    "a" => {
+      let (n, end) = try nameAt(text, at, ["AM", "PM"], 4, wanted)
+      (PM, n - 1, end)
+    }
+    "X" | "x" | "Z" | "O" | "z" => {
+      let (n, end) = try offsetAt(text, at, letter, count)
+      (OFFSET, n, end)
+    }
+    "V" => {
+      var end = at
+      while end < text.length && end - at < 64 && zoneByte(text.byteAt(end)) { end += 1 }
+      if end == at { return Err(seenAt(text, at, wanted)) }
+      out.zone = text.slice(at, to: end)
+      return Ok(end)
+    }
+    _ => {
+      let (n, end) = try digitsAt(text, at, count, most(2), wanted)
+      (match letter {
+        "d" => DAY
+        "H" => HOUR
+        "h" => HOUR_OF_HALF
+        "m" => MINUTE
+        _ => SECOND
+      }, n, end)
+    }
+  }
+  try out.put(slot, value, letter)
+  return Ok(end)
+}
+
+let WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+// A byte an IANA zone's id can have, as in `America/Port-au-Prince` and `Etc/GMT+1`.
+fn zoneByte(b: int): bool { return isLetter(b) || (b >= 0x30 && b <= 0x39) || b == 0x2F || b == 0x5F || b == 0x2B || b == 0x2D }
+
+// An offset in the form its letter writes, in seconds ahead of UTC, and where it ends.
+fn offsetAt(text: string, at: int, letter: string, count: int): Result<(int, int), string> {
+  if (letter == "X" || (letter == "Z" && count == 5)) && hasAt(text, at, "Z") { return Ok((0, at + 1)) }
+  if letter == "O" || letter == "z" || (letter == "Z" && count == 4) {
+    if !hasAt(text, at, "GMT") { return Err(seenAt(text, at, "offset")) }
+    let after = at + 3
+    if after >= text.length || (text.byteAt(after) != 0x2B && text.byteAt(after) != 0x2D) { return Ok((0, after)) }
+    let long = count == 4
+    return signedAt(text, after, hourDigits: if long { 2 } else { 1 }, colon: true, minutes: long, seconds: true)
+  }
+  // `Z` up to 3 is `xxxx`, as ISO 8601's basic form.
+  let width = if letter == "Z" { if count == 5 { 5 } else { 4 } } else { count }
+  return signedAt(text, at, hourDigits: 2, colon: width == 3 || width == 5, minutes: width > 1, seconds: width >= 4)
+}
+
+// `+01`, `+0100` or `+01:00`: a sign, then hours of `hourDigits` digits or more up to 2, then minutes, after a `:` if `colon`, and then seconds the same
+// way if `seconds`. `minutes` says the minutes are always there.
+fn signedAt(text: string, at: int, hourDigits: int, colon: bool, minutes: bool, seconds: bool): Result<(int, int), string> {
+  if at >= text.length || (text.byteAt(at) != 0x2B && text.byteAt(at) != 0x2D) { return Err(seenAt(text, at, "offset")) }
+  let negative = text.byteAt(at) == 0x2D
+  let (hours, afterHours) = try digitsAt(text, at + 1, hourDigits, 2, "offset")
+  var end = afterHours
+  var total = hours * 3600
+  var parts = 1
+  while parts < (if seconds { 3 } else { 2 }) {
+    let from = if colon { end + 1 } else { end }
+    if colon && !hasAt(text, end, ":") { break }
+    let got = digitsAt(text, from, 2, 2, "offset") else { break }
+    let (n, next) = got
+    if n > 59 { return Err("the offset ${text.slice(at, to: next)} has ${n} ${if parts == 1 { "minutes" } else { "seconds" }}") }
+    total += if parts == 1 { n * 60 } else { n }
+    end = next
+    parts += 1
+  }
+  if minutes && parts == 1 { return Err(seenAt(text, end, "offset's minutes")) }
+  if hours > 23 { return Err("the offset ${text.slice(at, to: end)} is more than 23 hours") }
+  return Ok((if negative { -total } else { total }, end))
+}
+
+fn Fields.date(self): Result<PlainDate, Error> {
+  let year = self.at(YEAR)
+  var date: PlainDate? = None
+  if let month = self.get(MONTH), let day = self.get(DAY) { date = Some(try PlainDate.of(year, month, day)) }
+  if let ofYear = self.get(DAY_OF_YEAR) {
+    let first = try PlainDate.of(year, 1, 1)
+    if ofYear < 1 || ofYear > daysInYear(year) { return Err(Error("${yearText(year)} has no day ${ofYear}")) }
+    let counted = first.add(days: ofYear - 1)
+    if let said = date {
+      if said != counted { return Err(Error("day ${ofYear} of ${yearText(year)} is ${counted}, and this says ${said}")) }
+    }
+    date = Some(counted)
+  }
+  let made = date.expect("a pattern that's been checked has a month and a day, or a day of the year")
+  if let weekday = self.get(WEEKDAY) {
+    if made.dayOfWeek().number() != weekday { return Err(Error("${made} is a ${made.dayOfWeek()}, and this says ${WEEKDAYS.get(weekday - 1) ?? ""}")) }
+  }
+  return Ok(made)
+}
+
+fn Fields.time(self): Result<PlainTime, Error> {
+  var hour = self.get(HOUR)
+  if let h = self.get(HOUR_OF_HALF) {
+    if h < 1 || h > 12 { return Err(Error("the hour ${h} isn't from 1 to 12")) }
+    let pm = self.get(PM) ?? (if (hour ?? 0) >= 12 { 1 } else { 0 })
+    let full = h % 12 + pm * 12
+    if let said = hour {
+      if said != full { return Err(Error("it says two different values for the hour")) }
+    }
+    hour = Some(full)
+  } else if let said = hour, let pm = self.get(PM) {
+    if (said >= 12) != (pm == 1) { return Err(Error("the hour ${said} isn't in the ${if pm == 1 { "PM" } else { "AM" }}")) }
+  }
+  return PlainTime.of(hour ?? 0, self.at(MINUTE), second: self.at(SECOND), nanosecond: self.at(NANOSECOND))
+}
+
+fn Fields.local(self): Result<PlainDateTime, Error> { return Ok(PlainDateTime { date: try self.date(), time: try self.time() }) }
+
+// From its offset, or from its zone if the pattern has one.
+fn Fields.instant(self): Result<Instant, Error> {
+  if !self.zone.isEmpty() { return Ok((try self.zoned()).instant) }
+  return (try self.local()).atOffset(self.at(OFFSET))
+}
+
+// In its zone, at the offset it says, which has to be the zone's then, or as `PlainDateTime.toZonedDateTime` has it with none.
+fn Fields.zoned(self): Result<ZonedDateTime, Error> {
+  let local = try self.local()
+  let zone = try TimeZone.of(self.zone)
+  let offset = self.get(OFFSET) else { return local.toZonedDateTime(zone) }
+  let made = (try local.atOffset(offset)).toZonedDateTime(zone)
+  if made.offsetSeconds != offset { return Err(Error("${zone.id} is ${made.offset()} at that moment, and this says ${offsetText(offset, 5, zulu: false)}")) }
+  return Ok(made)
+}
+
+fn pieceText(piece: Piece, date: PlainDate, time: PlainTime, offset: int, zone: string): string {
+  return match piece {
+    Piece.Text(text) => text
+    Piece.Field { letter, count } => fieldText(letter, count, date, time, offset, zone)
+  }
+}
+
+fn fieldText(letter: string, count: int, date: PlainDate, time: PlainTime, offset: int, zone: string): string {
+  return match letter {
+    "y" => if count == 2 { pad2(floorMod(date.year, 100)) } else { numberText(date.year, count) }
+    "M" => if count <= 2 { numberText(date.month, count) } else { nameText(MONTHS.get(date.month - 1) ?? "", count) }
+    "d" => numberText(date.day, count)
+    "D" => numberText(date.dayOfYear(), count)
+    "E" => nameText("${date.dayOfWeek()}", if count < 3 { 3 } else { count })
+    "H" => numberText(time.hour, count)
+    "h" => numberText(if time.hour % 12 == 0 { 12 } else { time.hour % 12 }, count)
+    "m" => numberText(time.minute, count)
+    "s" => numberText(time.second, count)
+    "S" => time.nanosecond.toString().padStart(9, "0").slice(0, to: count)
+    "a" => if time.hour < 12 { "AM" } else { "PM" }
+    "X" => offsetText(offset, count, zulu: true)
+    "x" => offsetText(offset, count, zulu: false)
+    "Z" => if count == 4 { gmtText(offset, long: true) } else if count == 5 { offsetText(offset, 5, zulu: true) } else { offsetText(offset, 4, zulu: false) }
+    "O" | "z" => gmtText(offset, long: count == 4)
+    _ => zone // `VV`
+  }
+}
+
+let MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+// At least `count` digits, and a sign before them if it's negative.
+fn numberText(n: int, count: int): string {
+  let digits = (if n < 0 { -n } else { n }).toString().padStart(count, "0")
+  return if n < 0 { "-${digits}" } else { digits }
+}
+
+// English names are short at 3 letters, whole at 4, one letter at 5, and two at 6.
+fn nameText(name: string, count: int): string {
+  return match count {
+    3 => name.slice(0, to: 3)
+    4 => name
+    5 => name.slice(0, to: 1)
+    _ => name.slice(0, to: 2)
+  }
+}
+
+// ISO 8601's offsets, as `X` and `x` write them: +01 at 1 when that's all there is, +0100 at 2, +01:00 at 3, and with seconds if there are any at 4 and 5.
+fn offsetText(seconds: int, count: int, zulu: bool): string {
+  if zulu && seconds == 0 { return "Z" }
+  let size = if seconds < 0 { -seconds } else { seconds }
+  let sign = if seconds < 0 { "-" } else { "+" }
+  let hours = pad2(size / 3600)
+  let minutes = pad2(size % 3600 / 60)
+  let rest = size % 60
+  return match count {
+    1 => if size % 3600 / 60 == 0 { "${sign}${hours}" } else { "${sign}${hours}${minutes}" }
+    2 => "${sign}${hours}${minutes}"
+    3 => "${sign}${hours}:${minutes}"
+    4 => if rest == 0 { "${sign}${hours}${minutes}" } else { "${sign}${hours}${minutes}${pad2(rest)}" }
+    _ => if rest == 0 { "${sign}${hours}:${minutes}" } else { "${sign}${hours}:${minutes}:${pad2(rest)}" }
+  }
+}
+
+// Unicode's localized GMT format: GMT for none, GMT+1 or GMT+5:45 short, and GMT+01:00 long.
+fn gmtText(seconds: int, long: bool): string {
+  if seconds == 0 { return "GMT" }
+  let size = if seconds < 0 { -seconds } else { seconds }
+  let sign = if seconds < 0 { "-" } else { "+" }
+  let rest = if size % 60 != 0 { ":${pad2(size % 60)}" } else { "" }
+  if long { return "GMT${sign}${pad2(size / 3600)}:${pad2(size % 3600 / 60)}${rest}" }
+  let minutes = if size % 3600 != 0 { ":${pad2(size % 3600 / 60)}" } else { "" }
+  return "GMT${sign}${size / 3600}${minutes}${rest}"
+}
+
+fn isLetter(b: int): bool { return (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) }
+
+let NANOS_PER_DAY = 86400000000000
+
+// A unit to round a time to, in nanoseconds, which has to go into a day evenly, as Temporal has it.
+fn dayUnit(unit: Duration): int {
+  let n = unit.totalNanos()
+  if n <= 0 || NANOS_PER_DAY % n != 0 {
+    panic("a time can only be rounded to a unit that goes into a day evenly, such as 15 minutes, and ${unit.toShortString()} doesn't")
+  }
+  return n
+}
+
+// To a multiple of `unit`, with half way going up, as for something that can't be negative: a moment before 1970 rounds as one after it does.
+fn roundAsIfPositive(n: int, unit: int, rounding: RoundingMode): int {
+  let rest = floorMod(n, unit)
+  if rest == 0 { return n }
+  let down = n - rest
+  return match rounding {
+    .Ceil | .Expand => down + unit
+    .HalfExpand | .HalfCeil => if rest >= unit - rest { down + unit } else { down }
+    .HalfFloor | .HalfTrunc => if rest > unit - rest { down + unit } else { down }
+    .HalfEven => if rest > unit - rest || rest == unit - rest && down / unit % 2 != 0 { down + unit } else { down }
+    .Floor | .Trunc => down
+  }
+}
+
+fn timeOfDay(nanos: int): PlainTime {
+  let seconds = nanos / 1000000000
+  return PlainTime { hour: seconds / 3600, minute: seconds % 3600 / 60, second: seconds % 60, nanosecond: nanos % 1000000000 }.expect("a time of day")
+}
+
+// Not part of the API. They're on a type of their own until packages can keep things private.
+fn isLeapYear(year: int): bool {
+  return year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+fn daysIn(year: int, month: int): int {
+  if month == 2 { return if isLeapYear(year) { 29 } else { 28 } }
+  return if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}
+
+fn daysInYear(year: int): int {
+  return if isLeapYear(year) { 366 } else { 365 }
+}
+
+// The day of the year this date's week has its Thursday on, counted from this date's year: below 1 or past the end when it's in the next
+// or previous year. In numbers rather than dates, so it can't leave the range dates are allowed in.
+fn thursdayOfYear(date: PlainDate): int {
+  return date.dayOfYear() + 4 - date.dayOfWeek().number()
+}
+
+// Division that rounds down rather than towards zero, which is what dates before 1970 and before year 0 need. `b` is positive.
+fn floorDiv(a: int, b: int): int {
+  return if a % b < 0 { a / b - 1 } else { a / b }
+}
+
+fn floorMod(a: int, b: int): int {
+  return if a % b < 0 { a % b + b } else { a % b }
+}
+
+fn sign(n: int): int {
+  if n < 0 { return -1 }
+  return if n > 0 { 1 } else { 0 }
+}
+
+fn pad2(n: int): string { return n.toString().padStart(2, "0") }
+
+fn yearText(year: int): string {
+  if year >= 0 && year <= 9999 { return year.toString().padStart(4, "0") }
+  let digits = (if year < 0 { -year } else { year }).toString().padStart(6, "0")
+  return if year < 0 { "-${digits}" } else { "+${digits}" }
+}
+
+// Exactly `count` digits, and nothing else: `toInt` alone would take a sign.
+fn parseDigits(text: string, count: int): int? {
+  if text.length != count { return None }
+  for c in text.chars() {
+    if !c.isAsciiDigit() { return None }
+  }
+  return text.toInt()
+}
+
+// A year and then two-digit numbers, separated by `-`.
+fn parseFields(text: string, count: int): List<int>? {
+  let negative = text.startsWith("-")
+  let signed = negative || text.startsWith("+")
+  let parts = (if signed { text.slice(1, to: text.length) } else { text }).split("-")
+  if parts.length != count { return None }
+  let year = parseDigits(parts.first() ?? "", if signed { 6 } else { 4 }) else { return None }
+  if negative && year == 0 { return None } // ISO 8601 has no -000000
+  var fields = [if negative { -year } else { year }]
+  var i = 1
+  while i < count {
+    let field = parseDigits(parts.get(i) ?? "", 2) else { return None }
+    fields = fields.add(field)
+    i += 1
+  }
+  return fields
+}
+
+// `.25` for 250000000 nanos, and nothing for 0.
+fn fractionText(nanos: int): string {
+  if nanos == 0 { return "" }
+  var digits = nanos
+  var width = 9
+  while digits % 10 == 0 {
+    digits = digits / 10
+    width -= 1
+  }
+  return ".${digits.toString().padStart(width, "0")}"
+}
+
+// They're encoded as what `toString` returns and decoded by `parse`, so an incoming value passes the same checks as any other.
+pub fn PlainDate.marshal(self): string { return self.toString() }
+pub fn PlainDate.unmarshal(raw: string): Result<PlainDate, Error> { return PlainDate.parse(raw) } // what `parse` reads
+pub fn PlainYearMonth.marshal(self): string { return self.toString() } // what `toString` writes
+pub fn PlainYearMonth.unmarshal(raw: string): Result<PlainYearMonth, Error> { return PlainYearMonth.parse(raw) } // what `parse` reads
+pub fn PlainMonthDay.marshal(self): string { return self.toString() } // what `toString` writes
+pub fn PlainMonthDay.unmarshal(raw: string): Result<PlainMonthDay, Error> { return PlainMonthDay.parse(raw) } // what `parse` reads
+pub fn PlainTime.marshal(self): string { return self.toString() } // what `toString` writes
+pub fn PlainTime.unmarshal(raw: string): Result<PlainTime, Error> { return PlainTime.parse(raw) } // what `parse` reads
+pub fn PlainDateTime.marshal(self): string { return self.toString() } // what `toString` writes
+pub fn PlainDateTime.unmarshal(raw: string): Result<PlainDateTime, Error> { return PlainDateTime.parse(raw) } // what `parse` reads
+pub fn Instant.marshal(self): string { return self.toString() } // what `toString` writes
+pub fn Instant.unmarshal(raw: string): Result<Instant, Error> { return Instant.parse(raw) } // what `parse` reads
+pub fn ZonedDateTime.marshal(self): string { return self.toString() } // what `toString` writes
+pub fn ZonedDateTime.unmarshal(raw: string): Result<ZonedDateTime, Error> { return ZonedDateTime.parse(raw) } // what `parse` reads
+
+// What `any<PlainDate>()` generates in a `sim test`: each part in its range, leaning towards its ends and the year 0, so the simplest is 0000-01-01.
+// The others below are generated the same way.
+test pub fn PlainDate.any(c: Choices): PlainDate {
+  let year = c.number(PlainDate.MIN_YEAR..=PlainDate.MAX_YEAR)
+  let month = c.number(1..=12)
+  return PlainDate { year, month, day: c.number(1..=daysIn(year, month)) }.expect("a day the month has")
+}
+test pub fn PlainTime.any(c: Choices): PlainTime { // each part in its range, so the simplest is midnight
+  return PlainTime { hour: c.number(0..=23), minute: c.number(0..=59), second: c.number(0..=59), nanosecond: c.number(0..=999999999) }.expect("a time of day")
+}
+test pub fn PlainDateTime.any(c: Choices): PlainDateTime { return PlainDateTime { date: c.any<PlainDate>(), time: c.any<PlainTime>() } } // a date and a time, as those generate them
+test pub fn PlainYearMonth.any(c: Choices): PlainYearMonth { // a year as a date has it, and a month
+  return PlainYearMonth { year: c.number(PlainDate.MIN_YEAR..=PlainDate.MAX_YEAR), month: c.number(1..=12) }.expect("a month")
+}
+test pub fn PlainMonthDay.any(c: Choices): PlainMonthDay { // a day the month has in a leap year
+  let month = c.number(1..=12)
+  return PlainMonthDay { month, day: c.number(1..=daysIn(2000, month)) }.expect("a day the month has in a leap year")
+}
+test pub fn Instant.any(c: Choices): Instant { return Instant { epochNanos: c.any<int>() } } // any `int` of nanoseconds, as one can hold

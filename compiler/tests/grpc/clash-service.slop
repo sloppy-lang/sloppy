@@ -1,0 +1,10 @@
+// A service whose client's name a message already has, which `grpc.service` refuses with where the service is, and `grpc.client`,
+// whose client has the service's own name, doesn't.
+import std/grpc
+
+pub let shop = grpc.service("cases/clash.proto")
+pub let shopClient = grpc.client("cases/clash.proto")
+
+fn main() {
+  print("${shopClient.ShopClient { id: 1 }.id} ${shop.ShopClient { id: 2 }.id}")
+}

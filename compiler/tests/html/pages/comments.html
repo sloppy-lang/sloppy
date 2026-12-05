@@ -1,0 +1,12 @@
+<p>Great post! <a href="https://example.com">my site</a></p>
+<p>Try <code>x &lt; y</code> &mdash; or <script>alert(document.cookie)</script></p>
+<img src=x onerror=alert(1)><svg/onload=alert(2)><a href="jav&#x09;ascript:alert(3)">click</a>
+<IMG SRC="jav&#x0A;ascript:alert('XSS');"><a href=" &#14;  javascript:alert(4)">x</a>
+<math><mtext><table><mglyph><style><img src=x onerror=alert(5)></style></mglyph></table></mtext></math>
+<form><math><mtext></form><form><mglyph><style></math><img src onerror=alert(6)>
+<noscript><p title="</noscript><img src=x onerror=alert(7)>"></noscript>
+<!--><img src=x onerror=alert(8)>--><a href="data:text/html;base64,PHNjcmlwdD5hbGVydCg5KTwvc2NyaXB0Pg==">d</a>
+<div style="background-image: url(javascript:alert(10))">styled</div><b onmouseover="alert(11)">hover</b>
+<iframe srcdoc="&lt;script&gt;alert(12)&lt;/script&gt;"></iframe><object data="javascript:alert(13)"></object>
+<blockquote><ul><li>one<li>two<ol><li>nested</ol></ul></blockquote><pre>
+code here</pre><table><tr><td><a href=//evil.example/x>proto-relative</a></table>

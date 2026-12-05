@@ -1,0 +1,2 @@
+<!-- wrong: amount is in no namespace, as common.xsd alone would have it, and included it is in the namespace of the schema that includes it -->
+<amount currency="NOK"><value>1</value></amount>

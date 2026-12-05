@@ -1,0 +1,9 @@
+fn route<Body = void, Path = void>(name: string): string { return name }
+fn none(name: string): string { return name }
+
+fn main() {
+  print(route<Bdy = string>("a")) // error `Bdy`: `route` has no type parameter called `Bdy`
+  print(route<Body = string, Body = int>("a")) // error: `Body` is given twice
+  print(route<string, Body = int>("a")) // error: `Body` is given twice
+  print(none<T = int>("a")) // error: `none` has no type parameter called `T`
+}

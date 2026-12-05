@@ -1,0 +1,69 @@
+// Closures whose C is the same, which a build that keeps no names makes one function, and ones that only look the same, which each keep theirs.
+// `test.sh` counts the functions in this program's C, and runs it. None of these lambdas can panic, as a panic's place would make each one's C its own.
+type Meters(int)
+type Feet(int)
+
+// The same lambda in two functions.
+fn above(): fn(int): bool {
+  return x => x > 2
+}
+
+fn over(): fn(int): bool {
+  return x => x > 2
+}
+
+// One that does nothing, in two places.
+fn quiet(): fn() {
+  return () => {}
+}
+
+fn still(): fn() {
+  return () => {}
+}
+
+// A generic function's lambda, made for two types that are the same in C, and for one that isn't.
+fn names<T>(items: List<T>, name: fn(T): string): List<string> {
+  return items.map(item => "<${name(item)}>")
+}
+
+// Lambdas whose C is the same but for what they capture: an `int` and an `i32` compare differently.
+fn atLeast(k: int): fn(int): bool {
+  return n => n >= k
+}
+
+fn smallAtLeast(k: i32): fn(i32): bool {
+  return n => n >= k
+}
+
+// Each returns a closure that returns a closure, the same in both, and the inner one captures a `var`.
+fn flipper(): fn(): mutable fn(): bool {
+  return () => {
+    var on = false
+    return () => {
+      on = !on
+      return on
+    }
+  }
+}
+
+fn toggle(): fn(): mutable fn(): bool {
+  return () => {
+    var on = false
+    return () => {
+      on = !on
+      return on
+    }
+  }
+}
+
+fn main() {
+  print("${above()(3)} ${over()(2)}") // expect: true false
+  quiet()()
+  still()()
+  print("${names([Meters(3)], m => "${m.value}m")} ${names([Feet(4)], f => "${f.value}ft")} ${names(["x"], s => s)}") // expect: ["<3m>"] ["<4ft>"] ["<x>"]
+  print("${atLeast(-1)(-1)} ${smallAtLeast(3)(2)}") // expect: true false
+  let a = flipper()()
+  let b = toggle()()
+  let _ = a()
+  print("${a()} ${b()}") // expect: false true
+}

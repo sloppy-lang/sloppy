@@ -1,0 +1,15 @@
+---
+// Text in a figure: `x` and `y` are where its first line's baseline starts, or centres or ends with `anchor`. What's in backticks is code,
+// set in the code font, and each "\n" starts another line under it. `kind` adds a class from figures.css, as "name", "muted" or "no".
+import { lines, LINE } from "./draw";
+
+const { x, y, text, anchor = "start", kind = "" } = Astro.props as { x: number; y: number; text: string; anchor?: "start" | "middle" | "end"; kind?: string };
+---
+
+<text x={x} y={y} text-anchor={anchor} class={kind}>
+  {
+    lines(text).map((parts, at) => (
+      <tspan x={x} dy={at === 0 ? 0 : LINE}>{parts.map(part => (part.code ? <tspan class="code">{part.text}</tspan> : part.text))}</tspan>
+    ))
+  }
+</text>

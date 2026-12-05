@@ -1,0 +1,4 @@
+<shelf>
+  <book><name>A book</name><isbn>9780000000001</isbn></book>
+  <ebook><name>An e-book</name><isbn>9780000000002</isbn><url>http://example.com/b</url></ebook>
+</shelf>

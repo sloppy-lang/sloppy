@@ -1,0 +1,4 @@
+<!-- wrong: duration: a T with no time part after it -->
+<root>
+  <duration>P1Y2M3DT</duration>
+</root>

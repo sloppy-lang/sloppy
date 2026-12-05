@@ -1,0 +1,4 @@
+<!-- wrong: float: a point with no digits -->
+<root>
+  <float>.</float>
+</root>

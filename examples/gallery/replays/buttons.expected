@@ -1,0 +1,14 @@
+event Event 'change' on sink #48
+event Event 'new' on sink-input #120
+event Event 'change' on server #0
+clicked outline
+clicked ghost
+clicked primary
+clicked selected
+clicked danger
+workspace 2
+clicked inner
+clicked row
+clicked after
+sticky told
+sticky told

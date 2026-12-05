@@ -1,0 +1,16 @@
+// `sizes` only computes from what it's given, so it's lent a `MutList`'s items with no count of their own, though the list changes after
+// each call. test.sh looks for that in the C.
+fn sizes(a: string, b: string): int {
+  return a.length + b.length
+}
+
+fn main() {
+  let names = MutList.empty()
+  for i in 0..10 { names.push("name ${i}") }
+  var length = 0
+  for i in 0..10 {
+    length += sizes(names[i], names[(i + 7) % 10])
+    names.set((i + 7) % 10, "short")
+  }
+  print("${length}")
+}

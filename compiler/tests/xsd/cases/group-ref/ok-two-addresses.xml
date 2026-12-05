@@ -1,0 +1,9 @@
+<person>
+  <name>Someone</name>
+  <street>Storgata 1</street>
+  <city>Oslo</city>
+  <street>Havnegata 4</street>
+  <city>Trondheim</city>
+  <phone>+47 555 01 000</phone>
+  <email>someone@example.com</email>
+</person>

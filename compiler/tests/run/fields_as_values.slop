@@ -1,0 +1,70 @@
+// In an `inline for`, `f` on its own is the field's path, a `FieldPath<T, F>` of one step, as `@Address.city` is, so it can be passed
+// to a function and put under the path of what holds it. `f.hasDefault` says whether the field has a default, and an `if` on it is
+// decided in each pass.
+import std/format { Located, FieldPath }
+import std/json
+
+type Address: Marshal = { street: string, city: string = "Oslo" }
+type User: Marshal = { name: string, address: Address, tags: List<string> = [] }
+
+// Where each field of an `Address` is in a `User`, through the path of the user's address.
+fn placesIn<T>(outer: Located<User, T>): List<string> {
+  let out = MutList.empty<string>()
+  inline for f in fieldsOf<T>() {
+    out.push(where(f.under(outer)))
+  }
+  return out.freeze()
+}
+
+// A path, as a problem names it.
+fn where<Root, T>(at: FieldPath<Root, T>): string {
+  return format.problemAt(at, "c", "m").render().fields.join(",")
+}
+
+// Passed on whole, to a function that takes any path.
+fn paths<T>(): List<string> {
+  let out = MutList.empty<string>()
+  inline for f in fieldsOf<T>() {
+    out.push(where(f))
+  }
+  return out.freeze()
+}
+
+// What can be left out of a literal.
+fn optionalFields<T>(): List<string> {
+  let out = MutList.empty<string>()
+  inline for f in fieldsOf<T>() {
+    if f.hasDefault {
+      out.push(f.name)
+    }
+  }
+  return out.freeze()
+}
+
+fn defaults<T>(): string {
+  var out = ""
+  inline for f in fieldsOf<T>() {
+    let has = f.hasDefault
+    out = "${out}${f.name}:${has} "
+  }
+  return out
+}
+
+// Named in the header of a loop over fields, and kept in a `let`.
+fn kept<T>(value: T): List<string> {
+  let out = MutList.empty<string>()
+  inline for f in fieldsOf<T>() {
+    let path = f
+    out.push("${where(path)}=${f.get(value)}")
+  }
+  return out.freeze()
+}
+
+fn main() {
+  print(placesIn<Address>(@User.address).join(" ")) // expect: address.street address.city
+  print(paths<User>().join(" ")) // expect: name address tags
+  print(optionalFields<User>().join(",")) // expect: tags
+  print(optionalFields<Address>().join(",")) // expect: city
+  print(defaults<Address>().trim()) // expect: street:false city:true
+  print(kept(Address { street: "Main" }).join(" ")) // expect: street=Main city=Oslo
+}

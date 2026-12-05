@@ -1,0 +1,21 @@
+import std/sql { Db, DbError }
+
+// A package that takes whatever connection it's given, as a library does.
+schema {
+  create table if not exists db_lib_notes (body text not null);
+}
+
+pub fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists db_lib_notes }
+  try db.sql { create table db_lib_notes (body text not null) }
+  return Ok()
+}
+
+pub fn note(db: Db, body: string): Result<void, DbError> {
+  try db.sql { insert into db_lib_notes (body) values (${body}) }
+  return Ok()
+}
+
+pub fn notes(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) from db_lib_notes }
+}

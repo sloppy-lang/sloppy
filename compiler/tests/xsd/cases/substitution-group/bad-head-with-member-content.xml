@@ -1,0 +1,4 @@
+<!-- wrong: the item has an isbn, which only the type of book has -->
+<cart>
+  <item><name>pen</name><isbn>9780000000001</isbn></item>
+</cart>

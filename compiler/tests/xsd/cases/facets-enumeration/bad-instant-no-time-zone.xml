@@ -1,0 +1,4 @@
+<!-- wrong: instant: no time zone, and a dateTime without one is never equal to one with -->
+<root xmlns:x="urn:example:a">
+  <instant>2026-01-01T12:00:00</instant>
+</root>

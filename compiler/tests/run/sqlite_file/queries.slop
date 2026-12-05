@@ -1,0 +1,29 @@
+import std/sql { Db }
+
+fn addNote(db: Db, body: string, pinned: bool) {
+  return db.sql { insert into notes (body, pinned) values (${body}, ${pinned}) }
+}
+
+fn pinned(db: Db) {
+  return db.sql { select id, body from pinned_notes }
+}
+
+fn badData(db: Db) {
+  return db.sql { insert into loose (value, price, flag) values (cast('abc' as text), cast('abc' as text), 1) }
+}
+
+fn loose(db: Db) {
+  return db.sql { select value from loose where value is not null }
+}
+
+fn loosePrice(db: Db) {
+  return db.sql { select price from loose where price is not null }
+}
+
+fn addColumn(db: Db) {
+  return db.sql { alter table notes add column later text }
+}
+
+fn everyNote(db: Db) {
+  return db.sql { select * from notes }
+}

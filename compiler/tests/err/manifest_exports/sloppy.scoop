@@ -1,0 +1,3 @@
+// A library says what it's called, which its exports are known by.
+source: "."
+exports: ["shop"] // error `exports`: a project with `exports` has to say its `name`

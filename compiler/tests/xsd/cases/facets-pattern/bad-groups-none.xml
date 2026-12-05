@@ -1,0 +1,4 @@
+<!-- wrong: groups: no ab group, and at least one is needed -->
+<root>
+  <groups>c</groups>
+</root>

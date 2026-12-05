@@ -1,0 +1,72 @@
+// What's different about `dynamicsql` in a program that imports `otel`. It goes on the end of it; a redefinition replaces the original, which `previous` refers to. A statement ends
+// when its rows do, or when it's closed. Its text isn't sent, as it could contain anything, so only the kind of statement is reported.
+import std/otel
+import std/sql { Db }
+
+pub mutable opaque type Query = {
+  db: Db,
+  handle: DynamicHandle,
+  catalog: TypeCatalog?,
+  var open: bool,
+  var querying: otel.__Query? = None,
+}
+
+pub mutable opaque type CopyIn = {
+  db: Db,
+  handle: DynamicHandle,
+  var open: bool,
+  var querying: otel.__Query? = None,
+}
+
+let KNOWN_STATEMENTS = ["SELECT", "INSERT", "UPDATE", "DELETE", "COPY", "BEGIN", "COMMIT", "ROLLBACK", "CREATE", "DROP", "ALTER", "WITH", "EXPLAIN", "SET", "SHOW", "TRUNCATE"]
+
+// The first word, or `OTHER`, since whoever wrote the text shouldn't decide how many distinct values a metric has.
+fn statementOf(sql: string): string {
+  let word = sql.trimStart(ascii: true).split(" ")[0].split("\n")[0].split("\t")[0].split("(")[0].upper(ascii: true)
+  return if KNOWN_STATEMENTS.contains(word) { word } else { "OTHER" }
+}
+
+pub fn unchecked(db: Db, sql: string, params: List<string?> = [], types: TypeCatalog? = None): Query {
+  let query = previous(db, sql, params: params, types: types)
+  query.querying = otel.__query(systemName(), statementOf(sql), "", "")
+  return query
+}
+
+pub fn Query.next(self, rows: int = 1000): Result<Step?, Failure> {
+  let step = previous(rows: rows)
+  match step {
+    Ok(None) => otel.__queryEnd(self.querying, "")
+    Err(why) => otel.__queryEnd(self.querying, why.state)
+    _ => {}
+  }
+  return step
+}
+
+pub fn Query.close(self) {
+  otel.__queryEnd(self.querying, "")
+  previous()
+}
+
+pub fn copyIn(db: Db, sql: string): Result<CopyIn, Failure> {
+  let querying = otel.__query(systemName(), "COPY", "", "")
+  let opened = previous(db, sql)
+  match opened {
+    Ok(copy) => copy.querying = querying
+    Err(why) => otel.__queryEnd(querying, why.state)
+  }
+  return opened
+}
+
+pub fn CopyIn.end(self): Result<int, Failure> {
+  let ended = previous()
+  otel.__queryEnd(self.querying, match ended {
+    Ok(_) => ""
+    Err(why) => why.state
+  })
+  return ended
+}
+
+pub fn CopyIn.close(self) {
+  otel.__queryEnd(self.querying, "")
+  previous()
+}

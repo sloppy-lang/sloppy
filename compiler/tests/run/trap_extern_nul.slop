@@ -1,0 +1,12 @@
+// C would only see the part before the NUL, so a program's own `extern` functions refuse to be lent it: this one would be told `/proc/stat`.
+link "support/stress.c"
+extern "support/stress.h" {
+  fn stress_length(text: string): int
+}
+
+fn main() {
+  print("${stress_length("plain")}") // expect: 5
+  print("${stress_length("/proc/stat\0.png")}") // expect-stderr: a string with a NUL byte in it was lent to `stress_length`
+  print("not reached")
+}
+// expect-exit: 101

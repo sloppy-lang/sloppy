@@ -1,0 +1,35 @@
+// What run.sh gives `sloppy test --bench`, so the counters see one side only. Serving: this program is the server, and peer.c fetches the files, asked
+// to by a small request to its control port. Uploading: this program is the client, and peer.c's sink throws the bodies away. The files are in
+// $SENDFILE_DIR, and the ports in $SENDFILE_CONTROL and $SENDFILE_SINK.
+import std/http
+import std/fetch
+import std/env
+
+fn setting(name: string): string { return env.get(name) ?? panic("run.sh sets ${name}") }
+
+test "serving files" {
+  let dir = setting("SENDFILE_DIR")
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  let client = fetch.client(timeout: Duration.seconds(300))
+  let control = "http://127.0.0.1:${setting("SENDFILE_CONTROL")}/get?${server.port}"
+  scope s {
+    s.spawn(() => http.app().static("/", dir).serve(server))
+    assert client.get("${control}/1mb").expect("1 MB").text() == "1048576"
+    assert client.get("${control}/100mb").expect("100 MB").text() == "104857600"
+    bench(label: "one byte, which is what asking costs") { client.get("${control}/tiny").expect("a byte") }
+    bench(label: "16 KiB") { client.get("${control}/16kb").expect("16 KiB") }
+    bench(label: "128 KiB") { client.get("${control}/128kb").expect("128 KiB") }
+    bench(label: "1 MB") { client.get("${control}/1mb").expect("1 MB") }
+    bench(label: "100 MB") { client.get("${control}/100mb").expect("100 MB") }
+    server.stop()
+  }
+}
+
+test "uploading a file" {
+  let dir = setting("SENDFILE_DIR")
+  let client = fetch.client(timeout: Duration.seconds(300))
+  let sink = "http://127.0.0.1:${setting("SENDFILE_SINK")}/"
+  assert client.send("PUT", sink, body: fetch.fromFile("${dir}/100mb")).expect("uploading").status == 200
+  bench(label: "100 MB") { client.send("PUT", sink, body: fetch.fromFile("${dir}/100mb")).expect("uploading") }
+  bench(label: "1 MB") { client.send("PUT", sink, body: fetch.fromFile("${dir}/1mb")).expect("uploading") }
+}

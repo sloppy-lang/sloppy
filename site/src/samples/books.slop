@@ -1,0 +1,28 @@
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    year integer
+  );
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+
+  try db.sql {
+    insert into books (title, year)
+    values ('Emma', 1815), ('Dune', 1965)
+  }
+
+  let rows = try db.sql {
+    select title, year from books order by year
+  }
+
+  for row in rows {
+    print("${row.title}, ${row.year ?? 0}")
+  }
+  return Ok()
+}

@@ -1,0 +1,4 @@
+<!-- wrong: float: an exponent with a decimal point -->
+<root>
+  <float>1e5.5</float>
+</root>

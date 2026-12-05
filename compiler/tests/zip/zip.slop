@@ -1,0 +1,405 @@
+// `import std/zip`: what's written is read back, each way an archive can be wrong and what that's called, the limits, and what unpacking refuses. tests/zip/test.sh
+// runs it with ZIP_WORK naming a directory of its own, which is where everything here is unpacked.
+import std/archive
+import std/zip
+import std/env
+import std/fs
+import std/tasks { catchPanic }
+
+let WHEN = 1700000000000000000
+let ALPHA = "alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha alpha\n"
+
+fn work(name: string): string {
+  let dir = "${env.get("ZIP_WORK") ?? "build/zip/unit"}/${name}"
+  if fs.exists(dir) { fs.removeTree(dir).expect("an empty place to unpack") }
+  return dir
+}
+
+// Two entries, each with its sizes in its own header: one deflated, one stored.
+fn small(): Bytes {
+  let w = zip.writer()
+  return Bytes.join([w.add("a.txt", Bytes(ALPHA), modified: WHEN), w.add("dir/b.bin", Bytes.new([0, 1, 2, 255]), method: .Stored, modified: WHEN), w.finish()])
+}
+
+// One entry whose sizes come after it, so only the directory says them ahead of reading.
+fn streamed(method: zip.Method): Bytes {
+  let w = zip.writer()
+  return Bytes.join([w.begin("s.txt", method: method, modified: WHEN), w.write(Bytes(ALPHA)), w.end(), w.finish()])
+}
+
+fn find(data: Bytes, a: int, b: int): int { return data.indexOf(Bytes.new([0x50, 0x4B, a, b])).expect("a record with that signature") }
+
+// `data` with the bytes from `at` replaced by `bytes`.
+fn patched(data: Bytes, at: int, bytes: List<int>): Bytes { return Bytes.join([data.slice(0, to: at), Bytes.new(bytes), data.slice(at + bytes.length)]) }
+
+fn kindOf(problem: archive.Failure): string {
+  return match problem {
+    archive.Invalid { .. } => "Invalid"
+    archive.Unsupported { .. } => "Unsupported"
+    archive.Escapes { .. } => "Escapes"
+    archive.Clash { .. } => "Clash"
+    archive.NotAllowed { .. } => "NotAllowed"
+    archive.OverLimit { .. } => "OverLimit"
+    archive.Failed { .. } => "Failed"
+  }
+}
+
+fn problem<T>(result: Result<T, archive.Failure>): string {
+  return match result {
+    Ok(_) => "nothing was wrong"
+    Err(e) => "${kindOf(e)}: ${e}"
+  }
+}
+
+// Everything in it read, as the first thing that's wrong with it.
+fn readAll(data: Bytes): Result<int, archive.Failure> {
+  let a = try zip.read(data)
+  var total = 0
+  for e in a.entries() { total += (try a.bytes(e)).length }
+  return Ok(total)
+}
+
+test "what's written is read back" {
+  let w = zip.writer()
+  let big = Bytes("${ALPHA.repeat(3000)}the end")
+  let parts = MutList.empty<Bytes>()
+  parts.push(w.add("a.txt", Bytes(ALPHA), modified: WHEN, mode: 0x180))
+  parts.push(w.add("empty", Bytes("")))
+  parts.push(w.add("blåbær/日本.txt", Bytes("berries"), method: .Stored))
+  parts.push(w.addDir("nothing/in/here", modified: WHEN))
+  parts.push(w.addLink("link", "a.txt"))
+  parts.push(w.begin("pieces.txt", modified: WHEN + 999999999))
+  for at in 0..200 { parts.push(w.write(big.slice(at * 1000, to: at * 1000 + 1000))) }
+  parts.push(w.write(big.slice(200000)))
+  parts.push(w.end())
+  parts.push(w.begin("stored-pieces", method: .Stored))
+  parts.push(w.write(Bytes("one")))
+  parts.push(w.write(Bytes("two")))
+  parts.push(w.end())
+  parts.push(w.begin("no-pieces"))
+  parts.push(w.end())
+  parts.push(w.finish())
+  let a = zip.read(Bytes.join(parts.freeze())).expect("a zip")
+  assert a.entries().map(e => e.name) == ["a.txt", "empty", "blåbær/日本.txt", "nothing/in/here/", "link", "pieces.txt", "stored-pieces", "no-pieces"]
+  assert a.entries().map(e => e.size) == [ALPHA.length, 0, 7, 0, 5, big.length, 6, 0]
+  assert a.entries().map(e => e.index) == [0, 1, 2, 3, 4, 5, 6, 7]
+  let first = a.entries()[0]
+  assert first.kind is .File && first.modified == WHEN && first.mode == 0x180
+  assert a.entries()[3].kind is .Dir && a.entries()[3].mode == 0x1ED
+  assert a.entries()[4].kind is .Link && a.entries()[4].target == None
+  assert a.entries()[5].modified == WHEN // to the second
+  assert a.bytes(first) == Ok(Bytes(ALPHA))
+  assert a.bytes(a.entries()[1]) == Ok(Bytes(""))
+  assert a.bytes(a.find("blåbær/日本.txt").expect("found")) == Ok(Bytes("berries"))
+  assert a.bytes(a.entries()[4]) == Ok(Bytes("a.txt"))
+  assert a.bytes(a.entries()[5]) == Ok(big)
+  assert a.bytes(a.entries()[6]) == Ok(Bytes("onetwo"))
+  assert a.bytes(a.entries()[7]) == Ok(Bytes(""))
+  assert a.find("A.TXT") == None
+  let from = a.pieces(a.entries()[5]).expect("its content")
+  var count = 0
+  var longest = 0
+  while let piece = from.next().expect("a piece") {
+    count += 1
+    if piece.length > longest { longest = piece.length }
+  }
+  assert count >= 3 && longest <= 66000
+  assert from.next() == Ok(None)
+}
+
+test "a time before 1980, after 2107 and now" {
+  let w = zip.writer()
+  let before = archive.__now()
+  let data = Bytes.join([w.add("old", Bytes("x"), modified: 86400000000000), w.add("far", Bytes("x"), modified: 5000000000000000000), w.add("now", Bytes("x")), w.finish()])
+  let entries = zip.read(data).expect("a zip").entries()
+  assert entries[0].modified == 86400000000000 // the extended timestamp says it, where the DOS time can't
+  assert entries[1].modified == 4354819198000000000 // past what either can say: the DOS time's last
+  assert entries[2].modified >= before / 1000000000 * 1000000000 && entries[2].modified <= archive.__now()
+}
+
+type Wrong = { what: string, data: Bytes, says: string }
+
+test "each way of being wrong" {
+  let good = small()
+  let central = find(good, 1, 2)
+  let second = central + 46 + 5 + 9
+  let end = find(good, 5, 6)
+  let one = streamed(.Deflate)
+  let oneCentral = find(one, 1, 2)
+  let plain = streamed(.Stored)
+  let plainCentral = find(plain, 1, 2)
+  assert readAll(good) == Ok(ALPHA.length + 4) && readAll(one) == Ok(ALPHA.length) && readAll(plain) == Ok(ALPHA.length)
+  assert good.at(second) == 0x50 && good.at(central + 46) == 0x61
+  // Both of an entry's headers saying the same wrong thing, as an archive made to mislead would.
+  let bzip = patched(patched(good, 8, [12]), central + 10, [12])
+  let locked = patched(patched(good, 6, [1]), central + 8, [1])
+  let overlapping = Bytes.join([good.slice(0, to: second), good.slice(central, to: second), good.slice(second, to: end), patched(patched(good.slice(end), 8, [3, 0, 3]), 12, [good.at(end + 12) + second - central])])
+  let cases = [
+    Wrong { what: "nothing", data: Bytes(""), says: "Invalid: it's too short to be a zip" },
+    Wrong { what: "text", data: Bytes(ALPHA), says: "Invalid: it has no end record, so it isn't a zip or it's cut short" },
+    Wrong { what: "its last byte gone", data: good.slice(0, to: good.length - 1), says: "Invalid: it has no end record, so it isn't a zip or it's cut short" },
+    Wrong { what: "a byte after its end", data: Bytes.join([good, Bytes("x")]), says: "Invalid: it has no end record, so it isn't a zip or it's cut short" },
+    Wrong { what: "its first byte gone", data: good.slice(1), says: "Invalid: its directory isn't where it says, or is too small for the entries it counts" },
+    Wrong { what: "a count that's too high", data: patched(good, end + 8, [3, 0, 3]), says: "Invalid: its directory isn't where it says, or is too small for the entries it counts" },
+    Wrong { what: "a count that's too low", data: patched(good, end + 8, [1, 0, 1]), says: "Invalid: its directory holds more than the 1 entries it counts" },
+    Wrong { what: "counts that differ", data: patched(good, end + 8, [1]), says: "Invalid: it's one part of an archive in several" },
+    Wrong { what: "a disk number", data: patched(good, end + 4, [1]), says: "Invalid: it's one part of an archive in several" },
+    Wrong { what: "a directory somewhere else", data: patched(good, end + 16, [good.at(end + 16) - 1]), says: "Invalid: its directory ends before entry 1 of 2" },
+    Wrong { what: "a directory entry that isn't one", data: patched(good, second, [0x51]), says: "Invalid: its directory ends before entry 2 of 2" },
+    Wrong { what: "a name longer than the directory", data: patched(good, second + 28, [200]), says: "Invalid: its directory ends before entry 2 of 2" },
+    Wrong { what: "a checksum", data: patched(good, central + 16, [good.at(central + 16) ^ 1]), says: "Invalid: `a.txt`: its checksum is wrong" },
+    Wrong { what: "a changed byte of content", data: patched(good, 30 + 5 + 9 + 12, [good.at(30 + 5 + 9 + 12) ^ 0x40]), says: "Invalid: `a.txt`: its" },
+    Wrong { what: "a changed byte of stored content", data: patched(good, central - 1, [7]), says: "Invalid: `dir/b.bin`: its checksum is wrong" },
+    Wrong { what: "a size the entry's own header doesn't have", data: patched(good, central + 24, [ALPHA.length + 1]), says: "Invalid: `a.txt`: its own header disagrees with the directory on its size" },
+    Wrong { what: "a compressed size the entry's own header doesn't have", data: patched(good, central + 20, [good.at(central + 20) - 1]), says: "Invalid: `a.txt`: its own header disagrees with the directory on its size" },
+    Wrong { what: "a size that's too big", data: patched(one, oneCentral + 24, [ALPHA.length + 1]), says: "Invalid: `s.txt`: it holds less than its size says" },
+    Wrong { what: "a size that's too small", data: patched(one, oneCentral + 24, [ALPHA.length - 1]), says: "Invalid: `s.txt`: it holds more than its size says" },
+    Wrong { what: "a size of nothing", data: patched(one, oneCentral + 24, [0]), says: "Invalid: `s.txt`: it holds more than its size says" },
+    Wrong { what: "a compressed size that's too small", data: patched(one, oneCentral + 20, [one.at(oneCentral + 20) - 1]), says: "Invalid: `s.txt`: its compressed content is wrong: it ends too soon" },
+    Wrong { what: "a compressed size that's too big", data: patched(one, oneCentral + 20, [one.at(oneCentral + 20) + 1]), says: "Invalid: `s.txt`: its compressed content ends before its size says" },
+    Wrong { what: "a compressed size that's past the directory", data: patched(one, oneCentral + 21, [1]), says: "Invalid: `s.txt`: its content would run into the directory" },
+    Wrong { what: "stored sizes that differ", data: patched(plain, plainCentral + 24, [ALPHA.length - 1]), says: "Invalid: `s.txt`: it's stored as it is, and its two sizes differ" },
+    Wrong { what: "another method in the directory", data: patched(good, central + 10, [0]), says: "Invalid: `a.txt`: its own header disagrees with the directory on how it's stored" },
+    Wrong { what: "bzip2", data: bzip, says: "Unsupported: `a.txt` uses compression method 12, bzip2, which isn't read" },
+    Wrong { what: "a method with no name", data: patched(good, central + 10, [77]), says: "Unsupported: `a.txt` uses compression method 77, which isn't read" },
+    Wrong { what: "encryption", data: locked, says: "Unsupported: `a.txt` uses encryption, which isn't read" },
+    Wrong { what: "encryption only its own header says", data: patched(good, 6, [1]), says: "Invalid: `a.txt`: its own header disagrees with the directory on how it's stored" },
+    Wrong { what: "another name in its own header", data: patched(good, 30, [0x62]), says: "Invalid: `a.txt`: its own header has another name than the directory" },
+    Wrong { what: "an entry that isn't where it says", data: patched(good, 0, [0x51]), says: "Invalid: `a.txt`: its own header isn't where the directory says" },
+    Wrong { what: "an entry that starts inside another", data: patched(good, second + 42, [10]), says: "Invalid: `dir/b.bin`: it overlaps `a.txt`, as the entries of a zip made to expand do" },
+    Wrong { what: "two entries that are the same bytes", data: overlapping, says: "Invalid: `a.txt`: it overlaps `a.txt`, as the entries of a zip made to expand do" },
+    Wrong { what: "a name marked as UTF-8 that isn't", data: patched(patched(good, central + 9, [8]), central + 46, [0xFF]), says: "Invalid: the name of entry 1 is marked as UTF-8 and isn't" },
+    Wrong { what: "extra fields past their end", data: patched(good, central + 46 + 5 + 2, [200]), says: "Invalid: `a.txt`: its extra fields run past their end" },
+  ]
+  for c in cases { assert problem(readAll(c.data)).startsWith(c.says) }
+  // What can't fit is found on opening, before anything is asked for.
+  assert problem(zip.read(patched(one, oneCentral + 21, [1]))) == "Invalid: `s.txt`: its content would run into the directory"
+  assert problem(zip.read(overlapping)).startsWith("Invalid: `a.txt`: it overlaps `a.txt`")
+  for cut in 0..good.length { assert problem(readAll(good.slice(0, to: cut))).startsWith("Invalid: ") }
+  for at in 0..good.length {
+    // No one byte can change without something noticing, but for the times, the versions and the attributes, which nothing depends on.
+    let result = readAll(patched(good, at, [good.at(at) ^ 0x10]))
+    if result.isOk() { assert zip.read(patched(good, at, [good.at(at) ^ 0x10])).isOk() }
+  }
+}
+
+test "a name that isn't UTF-8 is code page 437" {
+  let good = small()
+  let central = find(good, 1, 2)
+  let names = zip.read(patched(good, central + 46, [0x82, 0x2E, 0xE1, 0xFF])).expect("a zip").entries().map(e => e.name)
+  assert names == ["é.ß\u{A0}t", "dir/b.bin"]
+  let utf8 = zip.read(patched(good, central + 46, [0xC3, 0xA9])).expect("a zip").entries().map(e => e.name)
+  assert utf8[0] == "étxt" // not marked, and UTF-8 all the same, as most tools write it
+}
+
+test "limits on reading" {
+  let good = small()
+  assert problem(zip.read(good, maxEntries: 1)) == "OverLimit: it has more than 1 entries, which is the `maxEntries` it was given"
+  assert zip.read(good, maxEntries: 2).isOk()
+  let a = zip.read(good).expect("a zip")
+  assert problem(a.bytes(a.entries()[0], maxBytes: ALPHA.length - 1)) == "OverLimit: `a.txt`: it comes to more than ${ALPHA.length - 1} bytes, which is the `maxBytes` it was given"
+  assert a.bytes(a.entries()[0], maxBytes: ALPHA.length).isOk()
+}
+
+test "more entries than 16 bits count" {
+  let w = zip.writer()
+  let parts = MutList.empty<Bytes>()
+  for n in 0..66000 { parts.push(w.add("entries/${n}", Bytes("${n}"), modified: WHEN)) }
+  parts.push(w.finish())
+  let data = Bytes.join(parts.freeze())
+  assert problem(zip.read(data)) == "nothing was wrong"
+  assert problem(zip.read(data, maxEntries: 65999)) == "OverLimit: it has more than 65999 entries, which is the `maxEntries` it was given"
+  let a = zip.read(data).expect("a zip")
+  assert a.entries().length == 66000
+  assert a.bytes(a.entries()[65999]) == Ok(Bytes("65999"))
+}
+
+type Named = { name: string, parts: string }
+
+test "where a name leads" {
+  let fine = [
+    Named { name: "a", parts: "a" },
+    Named { name: "a/b/c.txt", parts: "a|b|c.txt" },
+    Named { name: "./a//b/./c/", parts: "a|b|c" },
+    Named { name: "...", parts: "..." },
+    Named { name: "a/..b/c..", parts: "a|..b|c.." },
+    Named { name: ".", parts: "" },
+    Named { name: "./", parts: "" },
+    Named { name: "c", parts: "c" },
+    Named { name: "1:x", parts: "1:x" },
+    Named { name: "x".repeat(255), parts: "x".repeat(255) },
+  ]
+  for c in fine { assert archive.__safePath(c.name).map(parts => parts.join("|")) == Ok(c.parts) }
+  let refused = [
+    Named { name: "", parts: "it has no name" },
+    Named { name: "/a", parts: "its name is an absolute path" },
+    Named { name: "//a", parts: "its name is an absolute path" },
+    Named { name: "..", parts: "its name has a `..` in it" },
+    Named { name: "../a", parts: "its name has a `..` in it" },
+    Named { name: "a/..", parts: "its name has a `..` in it" },
+    Named { name: "a/../b", parts: "its name has a `..` in it" },
+    Named { name: "a/./../b", parts: "its name has a `..` in it" },
+    Named { name: "a\\b", parts: "its name has a backslash in it, which separates parts on Windows" },
+    Named { name: "..\\a", parts: "its name has a backslash in it, which separates parts on Windows" },
+    Named { name: "a\0b", parts: "its name has a NUL in it" },
+    Named { name: "C:a", parts: "its name starts with a drive letter" },
+    Named { name: "z:/a", parts: "its name starts with a drive letter" },
+    Named { name: "a/${"x".repeat(256)}/b", parts: "a part of its name is over 255 bytes" },
+  ]
+  for c in refused { assert archive.__safePath(c.name) == Err(c.parts) }
+}
+
+fn entry(name: string, kind: archive.Kind, target: string? = None, mode: int = 0x1A4): archive.EntryInfo {
+  return archive.EntryInfo { name, kind, size: 0, modified: WHEN, mode, target }
+}
+
+fn started(out: archive.Unpacker, e: archive.EntryInfo): string {
+  return match out.start(e) {
+    Ok(true) => match out.finish() {
+      Ok(_) => "a file"
+      Err(e) => "a file that didn't finish: ${e}"
+    }
+    other => problem(other)
+  }
+}
+
+test "what unpacking makes and refuses" {
+  let dir = work("unpacker")
+  let out = archive.unpacker(dir, links: .Create).expect("a place to unpack")
+  assert started(out, entry("a/b/file", .File, mode: 0xFFF)) == "a file"
+  assert (fs.info("${dir}/a/b/file").expect("it's there")).mode == 0x1ED // no setuid, setgid or sticky, and less the umask of 022 the test runs under
+  assert fs.mtime("${dir}/a/b/file") == Ok(WHEN)
+  assert started(out, entry("a/b/file", .File)) == "Clash: `a/b/file` isn't unpacked: it's there already, and nothing is replaced"
+  assert started(out, entry("a/B/other", .File)) == "Clash: `a/B/other` isn't unpacked: it would be the same file as `a/b` where the case of letters doesn't count"
+  assert started(out, entry("A", .Dir)) == "Clash: `A` isn't unpacked: it would be the same file as `a` where the case of letters doesn't count"
+  assert started(out, entry("a/b/FILE", .File)) == "Clash: `a/b/FILE` isn't unpacked: it would be the same file as `a/b/file` where the case of letters doesn't count"
+  assert started(out, entry("a/b/file/under", .File)) == "Clash: `a/b/file/under` isn't unpacked: it's there already, and nothing is replaced"
+  assert started(out, entry("a/b", .File)) == "Clash: `a/b` isn't unpacked: it's there already, and nothing is replaced"
+  assert started(out, entry("a/b/", .Dir)) == "nothing was wrong"
+  assert started(out, entry("./", .Dir)) == "nothing was wrong"
+  assert started(out, entry(".", .File)) == "Escapes: `.` isn't unpacked: its name is the directory itself"
+  assert started(out, entry("../up", .File)) == "Escapes: `../up` isn't unpacked: its name has a `..` in it"
+  assert started(out, entry("dev", .Other)) == "NotAllowed: `dev` isn't unpacked: it's a device, a FIFO or a socket"
+  assert started(out, entry("in", .Link, target: Some("a/b"))) == "nothing was wrong"
+  assert started(out, entry("in/through", .File)) == "Escapes: `in/through` isn't unpacked: a link is in the way to it, and nothing is unpacked through a link"
+  assert started(out, entry("in/deeper/through", .File)) == "Escapes: `in/deeper/through` isn't unpacked: a link is in the way to it, and nothing is unpacked through a link"
+  assert started(out, entry("in", .File)) == "Clash: `in` isn't unpacked: it's there already, and nothing is replaced"
+  assert started(out, entry("in", .Dir)) == "Escapes: `in` isn't unpacked: a link is in the way to it, and nothing is unpacked through a link"
+  assert started(out, entry("a/up", .Link, target: Some("../a/b/file"))) == "nothing was wrong"
+  assert started(out, entry("a/out", .Link, target: Some("../../etc"))) == "Escapes: `a/out` isn't unpacked: it's a link to outside the directory"
+  assert started(out, entry("a/out2", .Link, target: Some("b/../../../etc"))) == "Escapes: `a/out2` isn't unpacked: it's a link that goes back up after going down, which another link could turn into a way out"
+  assert started(out, entry("a/b/out3", .Link, target: Some("../../../etc"))) == "Escapes: `a/b/out3` isn't unpacked: it's a link to outside the directory"
+  assert started(out, entry("a/b/top", .Link, target: Some("../.."))) == "nothing was wrong"
+  assert started(out, entry("chain", .Link, target: Some("a/b/top/../.."))) == "Escapes: `chain` isn't unpacked: it's a link that goes back up after going down, which another link could turn into a way out"
+  assert started(out, entry("abs", .Link, target: Some("/etc/passwd"))) == "Escapes: `abs` isn't unpacked: it's a link to an absolute path"
+  assert started(out, entry("none", .Link, target: Some(""))) == "Escapes: `none` isn't unpacked: it's a link to nothing"
+  assert started(out, entry("hard", .HardLink, target: Some("a/b/file"))) == "nothing was wrong"
+  assert (fs.info("${dir}/hard").expect("it's there")).links == 2
+  assert started(out, entry("hard2", .HardLink, target: Some("../outside"))) == "Escapes: `hard2` isn't unpacked: it's a hard link, and of what it links to, its name has a `..` in it"
+  assert started(out, entry("hard3", .HardLink, target: Some("/etc/passwd"))) == "Escapes: `hard3` isn't unpacked: it's a hard link, and of what it links to, its name is an absolute path"
+  assert started(out, entry("hard4", .HardLink, target: Some("a/missing"))) == "Escapes: `hard4` isn't unpacked: it's a hard link to `a/missing`, which isn't a file unpacked before it"
+  assert started(out, entry("hard5", .HardLink, target: Some("in/file"))) == "Escapes: `hard5` isn't unpacked: a link is in the way to it, and nothing is unpacked through a link"
+  assert started(out, entry("hard6", .HardLink, target: Some("a/up"))) == "Escapes: `hard6` isn't unpacked: it's a hard link to `a/up`, which isn't a file unpacked before it"
+  assert started(out, entry("hard7", .HardLink, target: Some("a"))) == "Escapes: `hard7` isn't unpacked: it's a hard link to `a`, which isn't a file unpacked before it"
+  assert fs.list(dir) == Ok(["a", "hard", "in"])
+
+  let strict = archive.unpacker(work("strict"), maxEntries: 3, maxNameLength: 10).expect("a place to unpack")
+  assert started(strict, entry("link", .Link, target: Some("x"))) == "NotAllowed: `link` isn't unpacked: it's a symbolic link, and `links: .Skip` leaves those out or `links: .Create` makes them"
+  assert started(strict, entry("hard", .HardLink, target: Some("x"))) == "NotAllowed: `hard` isn't unpacked: it's a hard link, and `links: .Skip` leaves those out or `links: .Create` makes them"
+  assert started(strict, entry("12345678901", .File)) == "OverLimit: `12345678901`: its name is longer than 10 bytes, which is the `maxNameLength` it was given"
+  assert started(strict, entry("fourth", .File)) == "OverLimit: `fourth`: it has more than 3 entries, which is the `maxEntries` it was given"
+  let skipping = archive.unpacker(work("skipping"), links: .Skip).expect("a place to unpack")
+  assert started(skipping, entry("link", .Link, target: Some("/etc"))) == "nothing was wrong"
+  assert started(skipping, entry("hard", .HardLink, target: Some("/etc/passwd"))) == "nothing was wrong"
+  assert started(skipping, entry("dev", .Other)) == "NotAllowed: `dev` isn't unpacked: it's a device, a FIFO or a socket"
+  assert fs.list("${env.get("ZIP_WORK") ?? "build/zip/unit"}/skipping") == Ok([])
+}
+
+test "what's already there stays, link or file" {
+  let dir = work("there")
+  fs.mkdir("${dir}/real").expect("a directory")
+  fs.writeText("${dir}/kept.txt", "kept").expect("a file")
+  let out = archive.unpacker(dir).expect("a place to unpack")
+  assert started(out, entry("kept.txt", .File)) == "Clash: `kept.txt` isn't unpacked: it's there already, and nothing is replaced"
+  assert started(out, entry("real/new", .File)) == "a file"
+  assert fs.readText("${dir}/kept.txt") == Ok("kept")
+}
+
+test "content against its size, and the limit on all of it" {
+  let out = archive.unpacker(work("sizes"), maxBytes: 10).expect("a place to unpack")
+  let five = archive.EntryInfo { name: "five", kind: .File, size: 5, modified: WHEN, mode: 0x1A4 }
+  assert out.start(five) == Ok(true)
+  assert out.write(Bytes("123")) == Ok()
+  assert problem(out.finish()) == "Invalid: `five`: it holds less than its size says"
+  assert out.start(five with { name: "more" }) == Ok(true)
+  assert problem(out.write(Bytes("123456"))) == "Invalid: `more`: it holds more than its size says"
+  assert out.start(five with { name: "exact" }) == Ok(true)
+  assert out.write(Bytes("12345")) == Ok() && out.finish() == Ok()
+  assert out.start(five with { name: "over" }) == Ok(true)
+  assert problem(out.write(Bytes("12345"))) == "OverLimit: `over`: it comes to more than 10 bytes, which is the `maxBytes` it was given"
+  assert out.count() == 4
+}
+
+test "a whole archive unpacked" {
+  let w = zip.writer()
+  let data = Bytes.join([
+    w.add("top.txt", Bytes(ALPHA), modified: WHEN),
+    w.add("bin/run", Bytes("#!/bin/sh\n"), mode: 0xDED),
+    w.addDir("empty"),
+    w.addLink("bin/also", "run"),
+    w.finish(),
+  ])
+  let a = zip.read(data).expect("a zip")
+  assert problem(a.extract(work("refused"))) == "NotAllowed: `bin/also` isn't unpacked: it's a symbolic link, and `links: .Skip` leaves those out or `links: .Create` makes them"
+  let skipped = work("skipped")
+  assert a.extract(skipped, links: .Skip) == Ok(4)
+  assert fs.list("${skipped}/bin") == Ok(["run"])
+  let dir = work("whole")
+  assert a.extract(dir, links: .Create) == Ok(4)
+  assert fs.readText("${dir}/top.txt") == Ok(ALPHA)
+  assert fs.mtime("${dir}/top.txt") == Ok(WHEN)
+  assert (fs.info("${dir}/bin/run").expect("there")).mode == 0x1ED
+  assert (fs.info("${dir}/bin/also").expect("there")).target == Some("run")
+  assert fs.isDir("${dir}/empty")
+  assert problem(a.extract(dir, links: .Create)) == "Clash: `top.txt` isn't unpacked: it's there already, and nothing is replaced"
+  assert problem(a.extract(work("few"), links: .Create, maxEntries: 3)) == "OverLimit: it has more than 3 entries, which is the `maxEntries` it was given"
+  let small = work("small")
+  assert problem(a.extract(small, links: .Create, maxBytes: ALPHA.length + 9)) == "OverLimit: `bin/run`: it comes to more than ${ALPHA.length + 9} bytes, which is the `maxBytes` it was given"
+  assert !fs.exists(small) // what the directory says is enough to know, so nothing was written
+}
+
+test "an entry that expands too far" {
+  let w = zip.writer()
+  let zeros = Bytes("\0".repeat(3 << 20))
+  let data = Bytes.join([w.add("zeros", zeros), w.finish()])
+  let a = zip.read(data).expect("a zip")
+  assert data.length < 10000
+  let dir = work("ratio")
+  assert problem(a.extract(dir)) == "OverLimit: `zeros`: it expands to more than 200 times its size, which is the `maxRatio` it was given"
+  assert !fs.exists(dir)
+  assert a.extract(dir, maxRatio: 2000) == Ok(1)
+  assert fs.size("${dir}/zeros") == Ok(3 << 20)
+}
+
+fn panics(f: mutable fn(): Bytes): string {
+  return match catchPanic(f) {
+    Ok(_) => "no panic"
+    Err(e) => e.message()
+  }
+}
+
+test "what a writer won't write" {
+  let w = zip.writer()
+  assert panics(() => w.add("../up", Bytes("x"))).contains("`../up` can't be an entry: its name has a `..` in it")
+  assert panics(() => w.add("/abs", Bytes("x"))).contains("its name is an absolute path")
+  assert panics(() => w.add("./", Bytes("x"))).contains("its name is the directory itself")
+  assert panics(() => w.write(Bytes("x"))).contains("`write` is for the content of an entry that `begin` started")
+  assert panics(() => w.end()).contains("`end` is for an entry that `begin` started")
+  let _ = w.begin("open")
+  assert panics(() => w.add("next", Bytes("x"))).contains("the entry before `next` was begun and hasn't been ended")
+  assert panics(() => w.finish()).contains("the last entry was begun and hasn't been ended")
+  let _ = w.end()
+  let _ = w.finish()
+  assert panics(() => w.finish()).contains("this zip is finished already")
+  assert panics(() => w.add("late", Bytes("x"))).contains("this zip is finished, so nothing can be added to it")
+}

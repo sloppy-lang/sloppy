@@ -1,0 +1,1 @@
+bad-tokens-empty.xml	NMTOKENS is a list with minLength 1 (Datatypes 3.3.5), so an empty value is invalid; libxml2 accepts it

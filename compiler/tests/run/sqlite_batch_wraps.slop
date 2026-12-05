@@ -1,0 +1,21 @@
+import std/sql { DbError, Db }
+
+// A row's value that can't be empty, for a column that can be NULL: a `string` field, or a tuple's `string`, goes in as it is.
+schema sqlite {
+  create table items (id integer primary key, sku text not null, note text, qty integer);
+}
+
+type NewItem = { sku: string, note: string, qty: int }
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.sql { create table items (id integer primary key, sku text not null, note text, qty integer) }
+  let items = [NewItem { sku: "a", note: "first", qty: 1 }, NewItem { sku: "b", note: "second", qty: 2 }]
+  let ids = try db.sql { insert into items (sku, note, qty) values ${items} returning id }
+  let pairs = [("c", "third", 3)]
+  try db.sql { insert into items (sku, note, qty) values ${pairs} }
+  try db.sql { insert into items (sku, note, qty) values ${items.map(item => ("${item.sku}2", item.note, item.qty))} }
+  let notes = try db.sql { select note, qty from items order by id }
+  print("${ids.length} ${notes.map(row => "${row.note ?? "none"}=${row.qty ?? 0}").join(" ")}") // expect: 2 first=1 second=2 third=3 first=1 second=2
+  return Ok()
+}

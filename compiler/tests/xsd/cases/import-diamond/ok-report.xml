@@ -1,0 +1,6 @@
+<a:report xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c">
+  <b:section><b:title>One</b:title><c:stamp>2026-03-14T09:30:00Z</c:stamp></b:section>
+  <b:section><b:title>Two</b:title></b:section>
+  <c:stamp>2026-03-14T10:00:00Z</c:stamp>
+  <a:pages>2</a:pages>
+</a:report>

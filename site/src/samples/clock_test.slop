@@ -1,0 +1,37 @@
+import std/time { Instant, Now, TestClock }
+
+type Loan = { title: string, due: Instant }
+
+fn lend(title: string): Loan {
+  return Loan { title, due: Now.instant().add(Duration.hours(24 * 14)) }
+}
+
+fn overdue(loan: Loan): bool {
+  return Now.instant() > loan.due
+}
+
+test let OPENING = Instant.fromEpochSeconds(1793696400)
+
+test type Desk = { loans: List<Loan> }
+
+test fn Desk.late(self): List<string> {
+  return self.loans.filter(loan => overdue(loan)).map(loan => loan.title)
+}
+
+test fn deskWith(titles: List<string>): Desk {
+  return Desk { loans: titles.map(title => lend(title)) }
+}
+
+test "a loan is late after two weeks" {
+  let clock = TestClock.freeze(at: OPENING)
+  let desk = deskWith(["Emma", "Dune"])
+  assert desk.late() == []
+
+  clock.advance(Duration.hours(24 * 15))
+  print("it's ${Now.instant()}")
+  assert desk.late() == ["Emma", "Dune"]
+}
+
+test "the clock is let go afterwards" {
+  assert Now.instant() > OPENING
+}

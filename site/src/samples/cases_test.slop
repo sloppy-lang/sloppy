@@ -1,0 +1,22 @@
+type Email(string) where self.contains("@") && !self.contains(" ")
+
+test "which addresses get in" {
+  cases {
+    input         | valid
+    "ada@home.no" | true
+    "no-at"       | false
+    "a b@home.no" | true
+    ""            | false
+  }
+  assert Email(input).isOk() == valid
+}
+
+test "numbers from text" {
+  cases {
+    text: string | want: int?
+    "41"         | 41
+    "-3"         | -3
+    "x"          | None
+  }
+  assert text.toInt() == want
+}

@@ -1,0 +1,101 @@
+import std/gherkin
+
+// Steps that `shop.feature` and `names.feature`, beside this file, are bound to when it's checked. Each scenario runs as a test.
+
+type Age(years: int) where self >= 18
+type Color = | Red | Green
+type Line = { sku: string, quantity: int = 1, color: Color = .Red }
+type Address = { city: string, zip: string? }
+type Customer = { name: string, age: Age, address: Address? }
+type Shopper = { name: string, budget: int }
+type Rename = changes Customer { name }
+
+mutable type Cart = {
+  var lines: List<Line>,
+  var customer: string,
+}
+
+fixture cart(): Cart {
+  provide Cart { lines: [], customer: "" }
+}
+
+fn Cart.count(self): int {
+  var total = 0
+  for line in self.lines {
+    total += line.quantity
+  }
+  return total
+}
+
+step "an empty cart" (cart: Cart) {
+  assert cart.count() == 0
+}
+
+step "I add {n} of {sku}" (cart: Cart, n: int, sku: string) {
+  cart.lines = cart.lines.add(Line { sku, quantity: n })
+}
+
+// The hole's type is part of what matches, so this and the one above don't both match `I add 3 of apple`.
+step "I add a {color} {sku}" (cart: Cart, color: Color, sku: string) {
+  cart.lines = cart.lines.add(Line { sku, color })
+}
+
+type Refused = { why: string }
+
+fn reserve(n: int): Result<int, Refused> {
+  if n > 100 { return Err(Refused { why: "too many" }) }
+  return Ok(n)
+}
+
+// A step with no return type fails with whatever its `try`s can, as a test does, so this needs no `Result<void, Refused>`.
+step "I reserve {n} apples" (cart: Cart, n: int) {
+  let kept = try reserve(n)
+  cart.lines = cart.lines.add(Line { sku: "apple", quantity: kept })
+}
+
+// A quoted value runs to its closing quote, so a label can have ` as ` in it.
+step "I label {sku} as {label}" (cart: Cart, sku: string, label: string) {
+  cart.customer = "${sku}/${label}"
+}
+
+step "these lines" (cart: Cart, lines: List<Line>) {
+  for line in lines {
+    cart.lines = cart.lines.add(line)
+  }
+}
+
+step "the customer is" (cart: Cart, who: Customer) {
+  assert who.age.years >= 18
+  cart.customer = who.name
+}
+
+step "the customer is renamed" (cart: Cart, change: Rename) {
+  cart.customer = change.name.or(cart.customer)
+}
+
+step "a customer aged {age}" (age: Age) {
+  assert age.years >= 18
+}
+
+step "the cart holds {n} items" (cart: Cart, n: int) {
+  assert cart.count() == n
+}
+
+step "the customer is called {name}" (cart: Cart, name: string) {
+  assert cart.customer == name
+}
+
+step "the receipt says" (cart: Cart, text: string) {
+  assert text.contains("${cart.count()} items")
+}
+
+// A step that gives a value can name it with a hole that's no parameter, and a later line can use it by that name.
+step "a shopper {who} with {budget} to spend" (budget: int): Shopper {
+  return Shopper { name: "someone", budget }
+}
+
+step "{who} checks out" (cart: Cart, who: Shopper) {
+  cart.customer = who.name
+}
+
+fn main() {}

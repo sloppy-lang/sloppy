@@ -1,0 +1,132 @@
+// SQLite's decimal columns: text with `collate decimal`, from SQLite's own decimal extension. What's written is read back digit for digit, at 34 digits
+// and past them, and `sum`, `order by`, comparisons, `min`, `max` and `group by` go by value, where SQLite alone would use floats or compare text a
+// character at a time. tests/err/sqlite_decimal.slop has what's refused.
+import std/decimal { Decimal }
+import std/sql { DbError, UniqueViolation, Db }
+
+schema sqlite {
+  create table items (id integer primary key, name text not null, price text(10, 2) collate decimal not null, qty integer not null default 1);
+  create table amounts (id integer primary key, amount text collate decimal);
+  create table rates (rate text collate decimal primary key);
+}
+
+fn refused(result: Result<int, DbError>): string {
+  return match result {
+    Ok(_) => "sent"
+    Err(e) => "${e.state} ${e.message}"
+  }
+}
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+
+  // A number written in the query keeps its places, as it's sent as text.
+  try db.sql { insert into items (name, price) values ('nine', 9.00), ('ten', 10.00), ('minus', -1.5), ('zero', 0.00) }
+  let rows = try db.sql { select name, price from items order by price }
+  print("${rows.map(r => "${r.name} ${r.price}")}") // expect: ["minus -1.5", "zero 0.00", "nine 9.00", "ten 10.00"]
+  let down = try db.sql { select price from items order by price desc }
+  print("${down}") // expect: [10.00, 9.00, 0.00, -1.5]
+  print("${rows[1].price.scale} ${rows[1].price.isZero()}") // expect: 2 true
+
+  // Comparisons with the column are by value, with a number, a `Decimal` or text, whatever its places.
+  let five = rows[2].price - 4
+  let r33 = try db.sql { select name from items where price > 5 order by price }
+  print("${r33}") // expect: ["nine", "ten"]
+  let r34 = try db.sql { select name from items where price > ${five} and price <= 10 order by price }
+  print("${r34}") // expect: ["nine", "ten"]
+  let r35 = try db.sql { select name from items where price = '10' }
+  print("${r35}") // expect: ["ten"]
+  let r36 = try db.sql { select name from items where price between -2 and 0 order by price }
+  print("${r36}") // expect: ["minus", "zero"]
+  let r37 = try db.sql { select name from items where price in (9, '-1.50') order by price }
+  print("${r37}") // expect: ["minus", "nine"]
+  let wanted = [rows[2].price, rows[0].price.round(2, .HalfEven)]
+  let r39 = try db.sql { select name from items where price in (${wanted}) order by price }
+  print("${r39}") // expect: ["minus", "nine"]
+  let r40 = try db.sql { select min(price) as low, max(price) as high from items }
+  print("${r40}") // expect: { low: Some(-1.5), high: Some(10.00) }
+
+  // `sum` is exact: SQLite's own adds floats.
+  print(debug(try db.sql { select sum(price) as total from items })) // expect: Some(17.50)
+  let tenth: Decimal = 0.10
+  let tenths: MutList<(int, Decimal)> = MutList.empty()
+  for i in 0..1000 {
+    tenths.push((i + 100, tenth))
+  }
+  let many = tenths.freeze()
+  try db.sql { insert into amounts (id, amount) values ${many} }
+  let r51 = try db.sql { select sum(amount) as total, count(*) as n from amounts }
+  print("${r51}") // expect: { total: Some(100.00), n: 1000 }
+  try db.sql { delete from amounts }
+
+  // Past 2^53, past 34 digits and past what a float keeps, and back.
+  let wide: Decimal = 9007199254740993
+  let digits34: Decimal = 1234567890123456789012345678.901234
+  let digits60: Decimal = -123456789012345678901234567890.123456789012345678901234567890
+  try db.sql { insert into amounts (id, amount) values (1, ${wide}), (2, 1), (3, ${digits34}), (4, ${digits60}), (5, null) }
+  let back = try db.sql { select amount from amounts order by id }
+  print("${back.map(a => debug(a))}") // expect: ["Some(9007199254740993)", "Some(1)", "Some(1234567890123456789012345678.901234)", "Some(-123456789012345678901234567890.123456789012345678901234567890)", "None"]
+  print(debug(try db.sql { select sum(amount) as total from amounts where id <= 2 })) // expect: Some(9007199254740994)
+  print(debug(try db.sql { select sum(amount) as total from amounts where id >= 3 })) // expect: Some(-122222221122222222112222222211.222222789012345678901234567890)
+  let r63 = try db.sql { select amount from amounts where amount > 9007199254740992 order by amount }
+  print("${r63}") // expect: [9007199254740993, 1234567890123456789012345678.901234]
+  let r64 = try db.sql { select id from amounts order by amount limit 2 }
+  print("${r64}") // expect: [5, 4]
+
+  // Nothing but NULLs sums to NULL, as `sum` does, and nothing at all does too.
+  print(debug(try db.sql { select sum(amount) as total from amounts where id = 5 })) // expect: None
+  print(debug(try db.sql { select sum(amount) as total from amounts where id > 100 })) // expect: None
+  let r69 = try db.sql { select coalesce(sum(amount), 0) as total from amounts where id = 5 }
+  print("${r69}") // expect: 0
+
+  // A key on the column is by value too: `1` and `1.00` are the same amount.
+  try db.sql { insert into rates (rate) values (1) }
+  let one: Decimal = 1.0
+  let replaced = try db.sql { insert into rates (rate) values (${one}) on conflict (rate) do update set rate = excluded.rate returning rate }
+  let rates = try db.sql { select count(*) from rates }
+  print("${debug(replaced)} ${rates}") // expect: Some(1.0) 1
+  let again = db.sql { insert into rates (rate) values (1.00) }
+  print(if let Err(e) = again { e.message } else { "inserted" }) // expect: UNIQUE constraint failed: rates.rate
+
+  // What's worked out from a `Decimal` is ordered by value, with `collate decimal` put after it.
+  try db.sql { insert into items (name, price, qty) values ('nine', 0.99, 2) }
+  let grouped = try db.sql { select name, sum(price) as total from items group by name order by total desc }
+  print("${grouped.map(g => "${g.name} ${g.total}")}") // expect: ["ten 10.00", "nine 9.99", "zero 0.00", "minus -1.5"]
+  let running = try db.sql { select name, sum(price) over (order by price) as upto from items order by price }
+  print("${running.map(r => "${r.upto ?? 0}")}") // expect: ["-1.5", "-1.50", "-0.51", "8.49", "18.49"]
+  print(debug(try db.sql { select max(coalesce(price, 0)) as top from items })) // expect: Some(10.00)
+  let least = 1
+  print(debug(try db.sql { select sum(case when qty > ${least} then price end) as big from items })) // expect: Some(0.99)
+  let r88 = try db.sql { select count(*) as n from (select coalesce(price, 0) as p from items group by p) }
+  print("${r88}") // expect: 5
+  try db.sql { insert into items (name, price) values ('again', 9.0) }
+  let r90 = try db.sql { select count(distinct coalesce(price, 0)) as n from items }
+  print("${r90}") // expect: 5
+  let r91 = try db.sql { select price || ' kr' as shown from items where name = 'again' }
+  print("${r91}") // expect: ["9.0 kr"]
+  try db.sql { delete from items where name = 'again' }
+  print(debug(try db.sql { select coalesce(price, 0) as p from items order by p limit 1 })) // expect: Some(-1.5)
+
+  // The extension's own functions, for what SQLite would work out with floats.
+  let worked = try db.sql { select decimal_add(price, '0.01') as plus, decimal_sub(price, 1) as less, decimal_mul(price, qty) as times from items where name = 'nine' order by price }
+  print("${worked.map(w => "${w.plus} ${w.less} ${w.times}")}") // expect: ["1.00 -0.01 1.98", "9.01 8.00 9"]
+  let r98 = try db.sql { select decimal_add(null, price) as sum from items where name = 'ten' }
+  print("${r98}") // expect: [None]
+  let r99 = try db.sql { select name from items where decimal_cmp(decimal_mul(price, qty), 1.5) > 0 order by name }
+  print("${r99}") // expect: ["nine", "nine", "ten"]
+  let r100 = try db.sql { select name from items group by name having decimal_cmp(sum(price), 9) > 0 order by name }
+  print("${r100}") // expect: ["nine", "ten"]
+
+  // `text(10, 2)` keeps two places: more is refused before it's sent, rather than kept without a word.
+  let cents = rows[2].price + 0.001
+  print(refused(db.sql { update items set price = ${cents} where name = 'ten' })) // expect: 22003 numeric field overflow: `9.001` has more than 2 places, so it doesn't fit `items.price`, which is `text(10, 2) collate decimal`
+  let huge = rows[2].price * 1000000000
+  print(refused(db.sql { update items set price = ${huge} where name = 'ten' })) // expect: 22003 numeric field overflow: `9000000000.00` has more than 8 digits before the point, so it doesn't fit `items.price`, which is `text(10, 2) collate decimal`
+  print(refused(db.sql { update items set price = ${cents.round(2, .HalfEven)} where name = 'ten' })) // expect: sent
+  let r108 = try db.sql { select price from items where name = 'ten' }
+  print("${r108}") // expect: [9.00]
+  let r109 = try db.sql { select price from items where name = 'zero' }
+  print("${r109}") // expect: [0.00]
+  return Ok()
+}

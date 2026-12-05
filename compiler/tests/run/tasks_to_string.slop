@@ -1,0 +1,171 @@
+import std/tasks { catchPanic }
+
+// `${value}` can call `toString`, which is a function like any other: in a task it can park, panic or be cancelled, in the middle of a
+// string being built. And the checks inside the runtime itself have to unwind in a task, rather than exit.
+fn note(s: string) { print(s) }
+
+type Loud = { name: string }
+fn Loud.toString(self): string { return "LOUD ${self.name}" }
+
+type Grumpy: Shown = { why: string }
+fn Grumpy.toString(self): string { panic(self.why) }
+
+// Shows itself after waiting for someone else's turn.
+type Polite = { name: string }
+fn Polite.toString(self): string {
+  yield()
+  return "polite ${self.name}"
+}
+
+// Waits forever, so it's only there to be cancelled.
+type Stuck = { never: Channel<int> }
+fn Stuck.toString(self): string {
+  defer note("stuck toString cleaned up")
+  let _ = self.never.recv()
+  return "never"
+}
+
+// Shows that it was asked.
+type Noisy = { name: string }
+fn Noisy.toString(self): string {
+  note("never shown: the panic came first")
+  return self.name
+}
+
+type Pair = { first: Grumpy, second: Noisy }
+type Either =
+  | Fine(Loud)
+  | Bad(Grumpy)
+
+interface Shown {
+  fn toString(self): string
+}
+
+fn panicsInInterpolation(): Result<string, Error> {
+  return catchPanic(() => {
+    let held = "held"
+    defer note("defer saw ${held}")
+    let text = "before ${Loud { name: "a" }} middle ${Grumpy { why: "grumpy in a string" }} after ${note2()}"
+    note("never ${text}")
+    return text
+  })
+}
+
+fn note2(): string {
+  note("never called: the string stopped at the panic")
+  return ""
+}
+
+fn tasksShowThings(): int {
+  let out = Channel.bounded(1)
+  scope s {
+    for i in 0..3 {
+      s.spawn(() => {
+        out.send("${i}: ${Polite { name: "p${i}" }} and ${Loud { name: "l${i}" }}")
+      })
+    }
+    for _ in 0..3 {
+      note((out.recv() ?? "closed"))
+    }
+  }
+  return 1
+}
+
+fn cancelledInToString(): int {
+  let never: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      defer note("task unwound")
+      let text = "start of a long string ${Stuck { never }} end"
+      note("never ${text}")
+    })
+    yield()
+    return 2
+  }
+}
+
+fn pair(): Pair { return Pair { first: Grumpy { why: "first field" }, second: Noisy { name: "x" } } }
+fn badVariant(): Either { return Either.Bad(Grumpy { why: "in a variant" }) }
+fn fineVariant(): Either { return Either.Fine(Loud { name: "fine" }) }
+fn grumpyList(): List<Grumpy> { return [Grumpy { why: "in a list" }] }
+fn loudList(): List<Loud> { return [Loud { name: "one" }] }
+fn grumpies(): List<Grumpy> { return ["a", "b"].map(n => Grumpy { why: "join ${n}" }) }
+fn grumpyOption(): Grumpy? { return Some(Grumpy { why: "in an option" }) }
+
+fn built(text: string): string { return "${text}${text}" }
+
+fn show(what: fn(): string) { note("${debug(catchPanic(what))}") }
+
+fn nestedPanics(): int {
+  show(() => "${pair()}")
+  show(() => "${badVariant()}")
+  show(() => "${fineVariant()}")
+  show(() => "${loudList()} ${grumpyList()}")
+  show(() => grumpies().join(", "))
+  let shown: Shown = Grumpy { why: "through an interface" }
+  show(() => "${shown}")
+  show(() => "${debug(grumpyOption())}")
+  return 3
+}
+
+fn runtimeChecksUnwind(): int {
+  show(() => "héllo".slice(0, to: 99))
+  show(() => "héllo".slice(2, to: 3))
+  show(() => 1.5.fixed(-1))
+  show(() => built("ab").slice(5, to: 9))
+  show(() => built("é").slice(1, to: 2))
+  show(() => "ok".slice(0, to: 1))
+  show(() => 1.25.fixed(1))
+  return 4
+}
+
+// And on a task other than main, where the panic goes on out of the scope.
+fn runtimeCheckInTask(): Result<int, Error> {
+  return catchPanic(() => {
+    scope s {
+      s.spawn(() => {
+        defer note("slicing task unwound")
+        let text = "abc".slice(5, to: 9)
+        note("never ${text}")
+      })
+    }
+    note("never after the scope")
+    return 1
+  })
+}
+
+fn main() {
+  print("${debug(panicsInInterpolation())}")
+  // expect: defer saw held
+  // expect: Err("grumpy in a string")
+  print("${tasksShowThings()}")
+  // expect: 0: polite p0 and LOUD l0
+  // expect: 1: polite p1 and LOUD l1
+  // expect: 2: polite p2 and LOUD l2
+  // expect: 1
+  print("${cancelledInToString()}")
+  // expect: stuck toString cleaned up
+  // expect: task unwound
+  // expect: 2
+  print("${nestedPanics()}")
+  // expect: Err("first field")
+  // expect: Err("in a variant")
+  // expect: Ok("Fine(LOUD fine)")
+  // expect: Err("in a list")
+  // expect: Err("join a")
+  // expect: Err("through an interface")
+  // expect: Err("in an option")
+  // expect: 3
+  print("${runtimeChecksUnwind()}")
+  // expect: Err("slice(0, 99) is out of range for a string of 6 bytes")
+  // expect: Err("byte 2 is in the middle of a character")
+  // expect: Err("-1 digits is out of range")
+  // expect: Err("slice(5, 9) is out of range for a string of 4 bytes")
+  // expect: Err("byte 1 is in the middle of a character")
+  // expect: Ok("o")
+  // expect: Ok("1.2")
+  // expect: 4
+  print("${debug(runtimeCheckInTask())}")
+  // expect: slicing task unwound
+  // expect: Err("slice(5, 9) is out of range for a string of 3 bytes")
+}

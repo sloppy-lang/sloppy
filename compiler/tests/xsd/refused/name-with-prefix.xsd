@@ -1,0 +1,4 @@
+<!-- Refused: The name "t:root" of an element has a colon, and a name is an NCName. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:t" xmlns:t="urn:example:t">
+  <xs:element name="t:root" type="xs:string"/>
+</xs:schema>

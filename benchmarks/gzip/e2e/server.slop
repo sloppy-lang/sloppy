@@ -1,0 +1,22 @@
+// `GET /rows?n=` and `/plain?n=`: the same JSON array, each row encoded by itself, sent in 64 KiB pieces, with gzip and without.
+import std/http
+
+type Row: Marshal = { id: int, name: string, email: string, status: string, totalCents: int, note: string?, active: bool }
+type Count: Marshal = { n: int = 1000 }
+
+let STATUSES = ["draft", "paid", "shipped", "refunded"]
+
+fn sendRows(n: int, out: http.Rows<Row>): Result<void, Error> {
+  for i in 0..n {
+    let who = i % 1000
+    out.send(Row { id: i, name: "Customer ${who}", email: "customer${who}@example.com", status: STATUSES[i % 4], totalCents: (i * 7) % 100000, note: if i % 3 == 0 { None } else { Some("left at the door") }, active: i % 2 == 0 })
+  }
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  return http.api()
+    .jsonArray<Item = Row, Query = Count>("/rows", (req, out) => sendRows(req.query.n, out), encodings: [http.gzip()])
+    .jsonArray<Item = Row, Query = Count>("/plain", (req, out) => sendRows(req.query.n, out))
+    .listen("127.0.0.1", args[0].toInt() ?? 8091)
+}

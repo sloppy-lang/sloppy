@@ -1,0 +1,10 @@
+<!-- Refused: A complex type in a redefine is a plain sequence, where it has to extend or restrict the Party it replaces. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:redefine" xmlns:r="urn:example:redefine">
+  <xs:redefine schemaLocation="base.xsd">
+    <xs:complexType name="Party">
+      <xs:sequence>
+        <xs:element name="name" type="xs:string"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:redefine>
+</xs:schema>

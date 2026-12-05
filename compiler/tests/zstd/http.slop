@@ -1,0 +1,39 @@
+// What tests/zstd/test.sh asks with curl: `/rows?n=N` is a JSON array of N rows that `http.zstd()` compresses a frame per 64 KiB, or gzip, and `/level`
+// the same at level 19. Before it says its port, it reads them back itself with `fetch.unzstd()`, and prints what it found.
+import std/fetch
+import std/http
+import std/zstd
+
+type Row = { id: int, name: string, note: string }
+type Count = { n: int }
+
+fn sendRows(n: int, out: http.Rows<Row>): Result<void> {
+  for i in 0..n { out.send(Row { id: i, name: "row number ${i}", note: if i % 3 == 0 { "fizz" } else { "plain" } }) }
+  return Ok()
+}
+
+fn main(): Result<void> {
+  let app = http.api()
+    .jsonArray<Item = Row, Query = Count>("/rows", (req, out) => sendRows(req.query.n, out), encodings: [http.zstd(), http.gzip()])
+    .jsonArray<Item = Row, Query = Count>("/level", (req, out) => sendRows(req.query.n, out), encodings: [http.zstd(level: 19)])
+    .app
+  let server = try http.bind("127.0.0.1", 0)
+  scope s {
+    s.spawn(() => {
+      app.serve(server)
+    })
+    let base = "http://127.0.0.1:${server.port}"
+    let plain = try fetch.client(maxBody: 64 << 20).get("${base}/rows?n=40000").context("asking for it plain")
+    let client = fetch.client(maxBody: 64 << 20, decode: Some(fetch.unzstd()))
+    for path in ["/rows?n=40000", "/level?n=40000", "/rows?n=3"] {
+      let unzstded = try client.get("${base}${path}").context("asking for ${path}")
+      let same = if path == "/rows?n=3" { unzstded.text().startsWith("[{\"id\":0,") } else { unzstded.bytes == plain.bytes }
+      print("fetch.unzstd ${path}: ${unzstded.status} ${same}")
+    }
+    // A body smaller than the limit says, and one too big for it.
+    let small = fetch.client(maxBody: 1000, decode: Some(fetch.unzstd()))
+    if let Err(e) = small.get("${base}/rows?n=40000") { print("fetch.unzstd over maxBody: ${e}") }
+    print("port ${server.port}")
+  }
+  return Ok()
+}

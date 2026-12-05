@@ -1,0 +1,74 @@
+import std/tasks { catchPanic }
+
+// A task woken for an item or for room can be cancelled before it runs. Someone else who's still waiting has to get it instead.
+fn note(s: string) { print(s) }
+
+// `first` is in a scope that goes away straight after it's woken, and `second` has been parked behind it all along.
+fn cancelledReceiver() {
+  let c: Channel<int> = Channel.bounded(1)
+  scope outer {
+    wakeThenCancelReceiver(c, outer)
+    note("receivers done")
+  }
+}
+
+fn wakeThenCancelReceiver(c: Channel<int>, outer: Scope) {
+  scope inner {
+    inner.spawn(() => {
+      let _ = c.recv()
+      note("not reached")
+    })
+    yield()
+    outer.spawn(() => note("second received ${c.recv() ?? -1}"))
+    yield()
+    c.send(1)
+    return
+  }
+}
+
+fn cancelledSender() {
+  let c: Channel<int> = Channel.bounded(1)
+  c.send(0)
+  scope outer {
+    wakeThenCancelSender(c, outer)
+    note("senders done")
+  }
+  note("got ${c.recv() ?? -1}")
+}
+
+fn wakeThenCancelSender(c: Channel<int>, outer: Scope) {
+  scope inner {
+    inner.spawn(() => {
+      c.send(1)
+      note("not reached")
+    })
+    yield()
+    outer.spawn(() => {
+      c.send(2)
+      note("second sent")
+    })
+    yield()
+    note("took ${c.recv() ?? -1}")
+    return
+  }
+}
+
+// A capacity that wraps around to a small allocation would be writing past the end of it.
+fn hugeChannels() {
+  print("${debug(catchPanic(() => { let c: Channel<int> = Channel.bounded(2305843009213693952); let _ = c.sendIfOpen(1) }))}")
+  print("${debug(catchPanic(() => { let c: Channel<int> = Channel.bounded(4611686018427387905); let _ = c.sendIfOpen(1) }))}")
+}
+
+fn main() {
+  cancelledReceiver()
+  // expect: second received 1
+  // expect: receivers done
+  cancelledSender()
+  // expect: took 0
+  // expect: second sent
+  // expect: senders done
+  // expect: got 2
+  hugeChannels()
+  // expect: Err("that's too many items for a channel to hold")
+  // expect: Err("that's too many items for a channel to hold")
+}

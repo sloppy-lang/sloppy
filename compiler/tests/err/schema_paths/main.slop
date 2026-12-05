@@ -1,0 +1,5 @@
+// A schema whose SQL can't be found is said at its path.
+schema "missing.sql" // error `"missing.sql"`: can't read
+schema "empty" // error `"empty"`: there's no SQL at `empty`
+
+fn main() {}

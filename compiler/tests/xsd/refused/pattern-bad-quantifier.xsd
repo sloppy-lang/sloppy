@@ -1,0 +1,9 @@
+<!-- Refused: The pattern "a{2,1}" is not a regular expression: the quantity has a minimum above its maximum. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="T">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="a{2,1}"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root" type="T"/>
+</xs:schema>

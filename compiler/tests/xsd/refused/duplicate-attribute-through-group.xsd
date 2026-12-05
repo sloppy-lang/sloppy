@@ -1,0 +1,12 @@
+<!-- Refused: One complex type gets the attribute a twice, once of its own and once from an attribute group. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:attributeGroup name="g">
+    <xs:attribute name="a" type="xs:string"/>
+  </xs:attributeGroup>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:attribute name="a" type="xs:string"/>
+      <xs:attributeGroup ref="g"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

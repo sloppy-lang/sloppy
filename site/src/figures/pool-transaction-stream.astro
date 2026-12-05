@@ -1,0 +1,44 @@
+---
+// connections.mdx, after SL003: one connection, lent to a task for the length of `pool.use`. From `sloppy doc Pool.new`, `Pool.use`,
+// `Db.transaction`, `DbStream` and `DbStream.close`, `__poolAcquire` in src/prelude_sql.slop (an idle one, a new one under `max`, or a
+// wait, then `SLP02`), and the two SL003s in runtime/sloppy_sqlite.h and sloppy_pg.h: a statement while a stream holds the connection,
+// and a stream read after it was ended.
+import Arrow from "./Arrow.astro";
+import Box from "./Box.astro";
+import Lane from "./Lane.astro";
+import T from "./T.astro";
+---
+
+<Lane y={44} name="a task" from={110} to={700} />
+<Lane y={132} name="a connection" note="from the pool" from={110} to={700} />
+
+{/* Lent for as long as `use`'s function runs. */}
+<T x={150} y={22} text="`pool.use(db => …)`" />
+<Box x={150} y={30} w={410} h={28} kind="wait" />
+<Box x={110} y={118} w={36} h={28} text="idle" />
+<Arrow points={[[156, 58], [156, 132], [162, 132]]} />
+<T x={162} y={84} text="lent" />
+
+{/* What it does inside, each on the connection. */}
+<Arrow points={[[210, 58], [210, 114]]} />
+<T x={216} y={84} text="`db.transaction`" />
+<Box x={200} y={118} w={136} h={28} text="in a transaction" />
+<Box x={220} y={156} w={96} h={28} text="a savepoint" />
+<T x={200} y={204} text={"a nested `db.transaction`:\nan `Err` there undoes\nonly what it did"} kind="muted" />
+
+<Arrow points={[[384, 58], [384, 114]]} />
+<T x={390} y={84} text="`.stream()`" />
+<Box x={374} y={118} w={124} h={28} text="a stream holds it" />
+<Arrow points={[[486, 58], [486, 114]]} kind="no" />
+<T x={382} y={170} text="another query: `SL003`," kind="no" />
+<T x={382} y={188} text={"until it's read to the end,\nor closed"} kind="muted" />
+
+{/* `use` ends: what's open is ended, and the connection goes back. */}
+<path class="moment" d="M566 22 V148" />
+<T x={566} y={15} text="`use` ends" anchor="middle" kind="mark" />
+<Box x={574} y={118} w={36} h={28} text="idle" />
+<T x={574} y={170} text={"a stream left open\nis closed, and a\ntransaction undone;\n`idleTimeout` and\n`maxLifetime` close\nit later"} kind="muted" />
+<Arrow points={[[572, 44], [600, 44]]} kind="no" />
+<T x={608} y={40} text={"reads a kept\nstream: `SL003`"} kind="no" />
+
+<T x={0} y={286} text={"`pool.use` lends an idle connection, opens one while fewer than `max` are open,\nor waits up to `waitTimeout`, and then fails with `SLP02`."} kind="muted" />

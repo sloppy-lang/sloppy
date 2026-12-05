@@ -1,0 +1,14 @@
+event Event 'change' on sink #48
+event Event 'new' on sink-input #120
+event Event 'change' on server #0
+volume 50
+volume 74
+volume 100
+volume 0
+volume 75
+volume 80
+volume 70
+device 1
+muted true
+read exit 0: Volume: 0.64
+hint 15.0

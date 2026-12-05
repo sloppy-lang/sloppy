@@ -1,0 +1,33 @@
+import std/sql { Db }
+
+// SQLite says where a statement is written wrong and where a column isn't there, and not where anything else it looked up wasn't. That's
+// said where its name is written, and not at the start of the query, which here would be the line before.
+schema sqlite {
+  create table books (id integer primary key, title text not null, year integer)
+}
+
+fn missing(db: Db, wanted: string) {
+  let _ = db.sql {
+    select b.title, a.name
+    from books b
+    join authors a on a.id = b.author -- // error: no such table: authors
+    where b.title = ${wanted}
+  }
+  let _ = db.sql {
+    select 'bookz', id -- from bookz
+    from bookz -- // error: no such table: bookz
+  }
+  let _ = db.sql {
+    insert into books (id, titel) -- // error: table books has no column named titel
+    values (1, ${wanted})
+  }
+  let _ = db.sql {
+    select id
+    from books
+    where nope(title) -- // error: no such function: nope
+  }
+}
+
+fn main() {
+  print("x")
+}

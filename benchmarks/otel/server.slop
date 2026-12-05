@@ -1,0 +1,14 @@
+// `/plaintext`, as in the benchmark server, with what `import std/otel` does around it. With `off` it's there and not on, and with `on` all of it is, apart from `log`, which server_log.slop adds.
+import std/http
+import std/otel
+import std/io { stderr }
+
+fn main(args: List<string>): Result<void> {
+  let app = http.app().get("/plaintext", req => "Hello, World!")
+  if args[0] == "off" { return app.listen("127.0.0.1", 8091) }
+  let telemetry = otel.exporter("bench")
+  try telemetry.run(() => app.listen("127.0.0.1", 8091))
+  let stats = telemetry.stats()
+  stderr.print("${stats.exported} sent, ${stats.dropped} lost")
+  return Ok()
+}

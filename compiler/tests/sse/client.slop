@@ -1,0 +1,269 @@
+// `fetch`'s end of server-sent events: the parser at every place a stream can be cut, then `client.eventStream` against this package's own servers, an `http` one
+// and one that writes raw HTTP, for what reconnects and what doesn't. The `sim test`s time its waits on a clock of their own. tests/sse/test.sh runs this under
+// ASan and UBSan with leak checking.
+import std/fetch
+import std/format { Redacted }
+import std/http
+import std/json
+import std/net
+import std/time
+import std/tasks { Cancel, Cancelled, Atom }
+
+let STREAM = "\u{FEFF}: a comment\r\nretry: 250\r\nevent: note\nid: 1\ndata: one\rdata:two\r\n\r\ndata\n\nid: 2\0x\nevent: gone\n\ndata:  spaced \nid\n\nid: 3\n\ndata: last\n\ndata: never"
+let WHOLE = ["retry=250", "note|one\ntwo|1", "message||1", "message| spaced |", "message|last|3"]
+
+test "a stream cut in two anywhere reads the same as one piece" {
+  let bytes = STREAM.toBytes()
+  assert fetch.eventsIn([bytes]) == WHOLE
+  for cut in 0..=bytes.length {
+    assert fetch.eventsIn([bytes.slice(0, to: cut), bytes.slice(cut)]) == WHOLE
+  }
+}
+
+test "and one byte at a time" {
+  let bytes = STREAM.toBytes()
+  let pieces = MutList.empty<Bytes>()
+  for at in 0..bytes.length { pieces.push(bytes.slice(at, to: at + 1)) }
+  assert fetch.eventsIn(pieces.freeze()) == WHOLE
+}
+
+test "and in three, at every pair of places" {
+  let bytes = STREAM.toBytes()
+  for first in 0..=bytes.length {
+    for second in first..=bytes.length {
+      assert fetch.eventsIn([bytes.slice(0, to: first), bytes.slice(first, to: second), bytes.slice(second)]) == WHOLE
+    }
+  }
+}
+
+test "a BOM is only skipped first, and a CR then an LF in the next piece is one line end" {
+  assert fetch.eventsIn(["\u{FEFF}\u{FEFF}data: x\n\n".toBytes()]) == []
+  assert fetch.eventsIn(["data: a\r".toBytes(), "\ndata: b\r\r".toBytes()]) == ["message|a\nb|"]
+  assert fetch.eventsIn(["data: a\r".toBytes(), "\r".toBytes()]) == ["message|a|"]
+  assert fetch.eventsIn(["retry: 1x\n".toBytes(), "retry:\n".toBytes(), "retry: 99999999999999999999999\n".toBytes()]) == ["retry=9223372036854775807"]
+  assert fetch.eventsIn(["event: only\n\n".toBytes()]) == []
+  assert fetch.eventsIn(["Data: case\ndata: kept\n\n".toBytes()]) == ["message|kept|"]
+}
+
+test "an event over the limit is refused, counting all its lines, and one under it isn't" {
+  assert fetch.eventsIn(["data: ${"x".repeat(100)}\n\n".toBytes()], maxEvent: 107) == ["message|${"x".repeat(100)}|"]
+  assert fetch.eventsIn(["data: ${"x".repeat(100)}\n\n".toBytes()], maxEvent: 105) == ["too large"]
+  assert fetch.eventsIn(["data: ${"x".repeat(50)}\n".toBytes(), "data: ${"x".repeat(50)}\n".toBytes()], maxEvent: 100) == ["too large"]
+  assert fetch.eventsIn(["data: ${"x".repeat(50)}\n\n".toBytes(), "data: ${"x".repeat(50)}\n\n".toBytes()], maxEvent: 100).length == 2
+  assert fetch.eventsIn([": ${"x".repeat(200)}".toBytes()], maxEvent: 100) == ["too large"]
+}
+
+// A server that answers each connection with the next of `answers`, as raw HTTP, and hangs up. Each request's head goes to `heads`, and when it was to `times`.
+test fn raw(s: Scope, answers: List<string>, heads: Channel<string>, times: Channel<time.Instant>): int {
+  let ports: Channel<int> = Channel.bounded(1)
+  s.spawn(() => {
+    let listener = net.listen("127.0.0.1", 0).expect("a free port")
+    ports.send(listener.port)
+    for answer in answers {
+      let conn = listener.accept() else { return }
+      let _ = times.trySend(time.Now.instant())
+      var head = ""
+      while let Ok(Some(line)) = conn.readLine() {
+        if line.isEmpty() { break }
+        head = "${head}${line}\n"
+      }
+      let _ = heads.trySend(head)
+      let _ = conn.write(answer)
+      conn.close()
+    }
+    listener.close()
+  })
+  return ports.recv().expect("a port")
+}
+
+test fn events(body: string): string { return "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n${body}" }
+
+test fn shown(next: Result<fetch.ServerEvent?, fetch.EventFailure>): string {
+  return match next {
+    Ok(Some(event)) => "${event.event}|${event.data}|${event.id}"
+    Ok(None) => "none"
+    Err(wrong: fetch.NotEvents) => "not events: ${wrong.status} ${wrong.contentType}"
+    Err(wrong: fetch.EventTooLarge) => "too large: ${wrong.max}"
+    Err(wrong) => "failed: ${wrong.toString()}"
+  }
+}
+
+let quick = fetch.client(timeout: Duration.seconds(10))
+
+test "it connects again after a clean end and after a drop, saying the last id, and stops at a 204" {
+  let heads: Channel<string> = Channel.bounded(8)
+  let times: Channel<time.Instant> = Channel.bounded(8)
+  scope s {
+    let port = raw(s, [
+      events("retry: 20\nid: 7\ndata: one\n\ndata: half of one"),
+      "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n11\r\ndata: two\n\ndata: ",
+      events("data: three\n\n"),
+      "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+    ], heads, times)
+    let stream = quick.eventStream("http://127.0.0.1:${port}/events", headers: [("Authorization", Redacted.new("Bearer secret")), ("X-Mine", "1")])
+    assert shown(stream.next()) == "message|one|7"
+    assert stream.retry() == Duration.millis(20)
+    assert shown(stream.next()) == "message|two|7"
+    assert shown(stream.next()) == "message|three|7"
+    assert shown(stream.next()) == "none"
+    assert shown(stream.next()) == "none"
+    let first = heads.recv() ?? ""
+    assert first.contains("Accept: text/event-stream") && first.contains("Authorization: Bearer secret") && first.contains("X-Mine: 1")
+    assert !first.contains("Last-Event-ID")
+    for _ in 0..3 { assert (heads.recv() ?? "").contains("Last-Event-ID: 7") }
+  }
+}
+
+test "a status that isn't for events stops it, and a busy one is tried again" {
+  let heads: Channel<string> = Channel.bounded(8)
+  let times: Channel<time.Instant> = Channel.bounded(8)
+  scope s {
+    let port = raw(s, [
+      "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 0\r\nContent-Length: 0\r\n\r\n",
+      "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n",
+      events("data: up\n\n"),
+      "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\nnope",
+    ], heads, times)
+    let stream = quick.eventStream("http://127.0.0.1:${port}/", retry: Duration.millis(10))
+    assert shown(stream.next()) == "message|up|"
+    assert shown(stream.next()) == "not events: 404 text/plain"
+    assert shown(stream.next()) == "none"
+  }
+  scope s {
+    let port = raw(s, [events("").replace("text/event-stream", "text/html")], heads, times)
+    assert shown(quick.eventStream("http://127.0.0.1:${port}/").next()) == "not events: 200 text/html"
+  }
+  scope s {
+    let port = raw(s, ["HTTP/1.1 301 Moved Permanently\r\nLocation: /elsewhere\r\nContent-Length: 0\r\n\r\n"], heads, times)
+    assert shown(quick.eventStream("http://127.0.0.1:${port}/").next()) == "not events: 301 "
+  }
+  let tls = quick.eventStream("https://127.0.0.1:1/")
+  assert shown(tls.next()).startsWith("failed: TLS with 127.0.0.1 failed")
+}
+
+test "an event over the limit ends it, with what says how to take more" {
+  let heads: Channel<string> = Channel.bounded(8)
+  let times: Channel<time.Instant> = Channel.bounded(8)
+  scope s {
+    let port = raw(s, [events("data: small\n\ndata: ${"x".repeat(2000000)}\n\n")], heads, times)
+    let stream = quick.eventStream("http://127.0.0.1:${port}/")
+    assert shown(stream.next()) == "message|small|"
+    let wrong = stream.next()
+    assert shown(wrong) == "too large: 1048576"
+    if let Err(e) = wrong { assert e.toString().contains("`client.eventStream(url, maxEvent: ...)` takes more") }
+    assert shown(stream.next()) == "none"
+  }
+  scope s {
+    let port = raw(s, [events("data: a\n\ndata: ${"b".repeat(30)}\n\n")], heads, times)
+    let stream = quick.eventStream("http://127.0.0.1:${port}/", maxEvent: 20)
+    assert shown(stream.next()) == "message|a|"
+    assert shown(stream.next()) == "too large: 20"
+    assert shown(stream.next()) == "none"
+  }
+}
+
+type Note = { text: string }
+
+test "events from `http`'s own eventStream, read as a type, resuming from the last id" {
+  let app = http.api().eventStream<Event = Note>("/notes", (req, stream) => {
+    let from = (req.request.header("Last-Event-ID") ?? "0").toInt() ?? 0
+    for n in from + 1..=from + 2 { stream.send(Note { text: "note ${n}" }, event: "note", id: "${n}") }
+    stream.send(Note { text: "no id" })
+    return Ok()
+  })
+  scope s {
+    let server = try app.start(s, "127.0.0.1", 0)
+    let stream = quick.eventStream<Event = Note>("http://127.0.0.1:${server.port}/notes", retry: Duration.millis(10))
+    let seen = MutList.empty<string>()
+    for _ in 0..9 {
+      let event = (try stream.next()).expect("events go on")
+      seen.push("${event.event} ${event.data.text} ${event.id}")
+    }
+    assert seen.freeze() == [
+      "note note 1 1", "note note 2 2", "message no id 2",
+      "note note 3 3", "note note 4 4", "message no id 4",
+      "note note 5 5", "note note 6 6", "message no id 6",
+    ]
+    assert stream.lastId() == "6"
+    s.cancel()
+  }
+}
+
+test "data that isn't the type is an Err for that event alone" {
+  let heads: Channel<string> = Channel.bounded(8)
+  let times: Channel<time.Instant> = Channel.bounded(8)
+  scope s {
+    let port = raw(s, [events("data: {\"text\":\"a\"}\n\ndata: [1]\n\ndata: {\"text\":\"b\"}\n\n")], heads, times)
+    let stream = quick.eventStream<Event = Note>("http://127.0.0.1:${port}/")
+    assert (stream.next() ?? None)?.data == Some(Note { text: "a" })
+    assert match stream.next() {
+      Err(_: format.Problems) => true
+      _ => false
+    }
+    assert (stream.next() ?? None)?.data == Some(Note { text: "b" })
+    s.cancel()
+  }
+}
+
+test "a Cancel stops it in the middle of waiting for an event, and the next call connects again" {
+  let app = http.app().eventStream("/slow", (req, stream) => {
+    stream.send("first", id: "1")
+    sleep(Duration.seconds(600))
+  })
+  scope s {
+    let server = try app.start(s, "127.0.0.1", 0)
+    let stream = quick.eventStream("http://127.0.0.1:${server.port}/slow", retry: Duration.millis(10))
+    assert shown(stream.next()) == "message|first|1"
+    let started = time.Now.instant()
+    let stopped = Cancel.after(Duration.millis(100)).run(() => stream.next())
+    assert match stopped {
+      Err(_: Cancelled) => true
+      _ => false
+    }
+    assert time.Now.instant().since(started).compare(Duration.seconds(5)) < 0
+    assert shown(stream.next()) == "message|first|1"
+    s.cancel()
+  }
+}
+
+test fn firstOf(url: string): string { return shown(quick.eventStream(url).next()) } // and drops the stream
+
+test "a stream that's dropped closes its connection" {
+  let open: Atom<int> = Atom.new(0)
+  let app = http.app().eventStream("/held", (req, stream) => {
+    open.update(n => n + 1)
+    defer open.update(n => n - 1)
+    stream.send("hi")
+    sleep(Duration.seconds(600))
+  })
+  scope s {
+    let server = try app.start(s, "127.0.0.1", 0)
+    assert firstOf("http://127.0.0.1:${server.port}/held") == "message|hi|"
+    assert open.get() == 1
+    var waited = 0
+    while open.get() > 0 && waited < 500 {
+      sleep(Duration.millis(10))
+      waited += 1
+    }
+    assert open.get() == 0
+    s.cancel()
+  }
+}
+
+sim test "it waits what the server's retry says, up to maxRetry, and 3 s before it says" {
+  let heads: Channel<string> = Channel.bounded(8)
+  let times: Channel<time.Instant> = Channel.bounded(8)
+  scope s {
+    let port = raw(s, [events("data: a\n\n"), events("retry: 1500\ndata: b\n\n"), events("retry: 999999999\ndata: c\n\n"), events("data: d\n\n")], heads, times)
+    let stream = fetch.client().eventStream("http://127.0.0.1:${port}/", maxRetry: Duration.seconds(20))
+    for _ in 0..4 { let _ = stream.next() }
+    let at = MutList.empty<time.Instant>()
+    for _ in 0..4 { at.push(times.recv().expect("a connection")) }
+    let gaps = MutList.empty<int>()
+    for i in 1..4 { gaps.push(at[i].since(at[i - 1]).wholeMillis()) }
+    assert gaps[0] >= 3000 && gaps[0] < 3100
+    assert gaps[1] >= 1500 && gaps[1] < 1600
+    assert gaps[2] >= 20000 && gaps[2] < 20100
+    s.cancel()
+  }
+}

@@ -1,0 +1,2 @@
+<!-- wrong: there are two children, and the wildcard takes one -->
+<w:any xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c"><a:x/><a:y/></w:any>

@@ -1,0 +1,246 @@
+import std/tasks { Atom, catchPanic }
+
+// `s.onEnd(f)`: what a library given a scope runs when the scope's body is left, after the body's `defer`s and before the scope waits for its tasks, on every way out.
+fn note(s: string) { print(s) }
+
+// A client whose writer runs on the caller's scope, and which closes itself when that scope's body is left. What's queued is still written on a normal end.
+type Client = { outbox: Channel<string>, closed: Atom<bool> }
+
+fn connect(s: Scope, name: string): Client {
+  let c = Client { outbox: Channel.bounded(16), closed: Atom.new(false) }
+  s.spawn(() => {
+    while let line = c.outbox.recv() { note("${name} wrote ${line}") }
+    note("${name}'s writer done")
+  })
+  s.onEnd(() => {
+    note("${name} closes")
+    c.closed.set(true)
+    c.outbox.close()
+  })
+  return c
+}
+
+fn Client.send(self, line: string): Result<void> {
+  if self.closed.get() { return Err(Error("the client's scope has ended")) }
+  self.outbox.send(line)
+  return Ok()
+}
+
+fn order() {
+  scope s {
+    defer note("the body's defer")
+    let c = connect(s, "a")
+    let _ = c.send("one")
+    let _ = c.send("two")
+    note("body done")
+  }
+  note("after the scope")
+}
+
+fn severalLastFirst() {
+  scope s {
+    s.onEnd(() => note("first given"))
+    s.onEnd(() => note("second given"))
+    s.onEnd(() => note("third given"))
+  }
+}
+
+fn byTry(): Result<void> {
+  scope s {
+    let c = connect(s, "try")
+    let _ = c.send("queued")
+    let bad: Result<int> = Err(Error("no"))
+    let _ = try bad
+    note("not reached")
+  }
+  return Ok()
+}
+
+fn byReturn(): int {
+  scope s {
+    let _ = connect(s, "return")
+    return 1
+  }
+}
+
+fn byBreak() {
+  for i in 0..3 {
+    scope s {
+      let _ = connect(s, "break ${i}")
+      if i == 1 { break }
+    }
+  }
+}
+
+fn byPanic(): Result<void, Error> {
+  return catchPanic(() => {
+    scope s {
+      let _ = connect(s, "panic")
+      // Run as a `defer` is, with the panic put aside: it catches only its own, and can wait.
+      s.onEnd(() => {
+        note("its catch got ${debug(catchPanic(() => { panic("inner") }))}")
+        yield()
+        note("and it waited")
+      })
+      panic("the body's")
+    }
+  })
+}
+
+// A task that's cancelled while it's in a scope: the scope's `onEnd` still runs, while it unwinds.
+fn byCancel() {
+  let started: Channel<bool> = Channel.bounded(1)
+  scope outer {
+    outer.spawn(() => {
+      scope s {
+        s.onEnd(() => {
+          note("cancelled, and it ran")
+          sleep(Duration.millis(1))
+          note("all of it, as the cancel is held off")
+        })
+        started.send(true)
+        sleep(Duration.seconds(100))
+        note("not reached")
+      }
+    })
+    let _ = started.recv()
+    outer.cancel()
+  }
+}
+
+// A panic in one is a panic in a `defer`: the others still run, the scope's tasks are cancelled and waited for, and that panic comes out.
+fn panicInOne(): Result<void, Error> {
+  return catchPanic(() => {
+    scope s {
+      s.spawn(() => {
+        defer note("its task unwound")
+        sleep(Duration.seconds(100))
+        note("not reached")
+      })
+      s.onEnd(() => note("the other still ran"))
+      s.onEnd(() => panic("in onEnd"))
+      note("body done")
+    }
+    note("not reached")
+  })
+}
+
+// Which panic comes out is what it would be with a `defer` there: the body's own over one in an `onEnd`, and one in an `onEnd` over one of the scope's tasks.
+fn thePanicThatComesOut(cleanup: fn(Scope)): Result<void, Error> {
+  return catchPanic(() => {
+    scope s {
+      cleanup(s)
+      panic("the body's")
+    }
+  })
+}
+
+fn overATasks(useDefer: bool): Result<void, Error> {
+  return catchPanic(() => {
+    scope s {
+      s.spawn(() => panic("the task's"))
+      if useDefer {
+        defer panic("the cleanup's")
+        sleep(Duration.seconds(5))
+      } else {
+        s.onEnd(() => panic("the cleanup's"))
+        sleep(Duration.seconds(5))
+      }
+    }
+  })
+}
+
+// The scope has to be kept somewhere to be given anything after its end: here in a channel, by a task that outlives it.
+fn afterTheEnd(): Result<void, Error> {
+  let kept: Channel<Scope> = Channel.bounded(1)
+  scope s { kept.send(s) }
+  let ended = kept.recv().expect("kept")
+  return catchPanic(() => ended.onEnd(() => note("not run")))
+}
+
+// What a task of the scope gives it while the owner is waiting is too late, as the body has been left.
+fn fromATaskTooLate(): Result<void, Error> {
+  return catchPanic(() => {
+    scope s {
+      s.spawn(() => {
+        yield()
+        s.onEnd(() => note("not run"))
+      })
+    }
+  })
+}
+
+fn usedAfter(): string {
+  var kept: Client? = None
+  scope s { kept = Some(connect(s, "kept")) }
+  let c = kept.expect("set")
+  return match c.send("late") {
+    Ok(_) => "sent"
+    Err(e) => e.message()
+  }
+}
+
+// A scope on another core works the same. A `Scope` can't go there, so each is made there. Its task only runs once the owner waits, after `onEnd`.
+fn onOtherCores(): List<int> {
+  return [1, 2, 3].parallelMap(n => {
+    let seen = Atom.new(0)
+    scope s {
+      s.spawn(() => seen.update(x => x + n))
+      s.onEnd(() => seen.update(x => x * 10))
+    }
+    return seen.get()
+  })
+}
+
+fn main() {
+  order()
+  // expect: body done
+  // expect: the body's defer
+  // expect: a closes
+  // expect: a wrote one
+  // expect: a wrote two
+  // expect: a's writer done
+  // expect: after the scope
+  severalLastFirst()
+  // expect: third given
+  // expect: second given
+  // expect: first given
+  print("${debug(byTry())}")
+  // An early way out cancels the tasks after, as it always has, so a writer stops where it is.
+  // expect: try closes
+  // expect: Err("no")
+  print("${byReturn()}")
+  // expect: return closes
+  // expect: 1
+  byBreak()
+  // expect: break 0 closes
+  // expect: break 0's writer done
+  // expect: break 1 closes
+  print("${debug(byPanic())}")
+  // expect: its catch got Err("inner")
+  // expect: and it waited
+  // expect: panic closes
+  // expect: Err("the body's")
+  byCancel()
+  // expect: cancelled, and it ran
+  // expect: all of it, as the cancel is held off
+  print("${debug(panicInOne())}")
+  // expect: body done
+  // expect: the other still ran
+  // expect: its task unwound
+  // expect: Err("in onEnd")
+  print("${debug(thePanicThatComesOut(s => s.onEnd(() => panic("the onEnd's"))))}")
+  // expect: Err("the body's")
+  print("${debug(overATasks(useDefer: true))}, ${debug(overATasks(useDefer: false))}")
+  // expect: Err("the cleanup's"), Err("the cleanup's")
+  print("${debug(afterTheEnd())}")
+  // expect: Err("`onEnd` on a scope that has already ended")
+  print("${debug(fromATaskTooLate())}")
+  // expect: Err("`onEnd` on a scope that is ending")
+  print(usedAfter())
+  // expect: kept closes
+  // expect: kept's writer done
+  // expect: the client's scope has ended
+  print("${onOtherCores()}")
+  // expect: [1, 2, 3]
+}

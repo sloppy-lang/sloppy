@@ -1,0 +1,34 @@
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table books (
+    id integer primary key,
+    title text not null,
+    details text not null
+  );
+}
+
+type Details = { pages: int, tags: List<string> = [], translator: string? }
+
+column books.details: Details
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+
+  let emma = Details { pages: 474, tags: ["novel"], translator: None }
+  try db.sql { insert into books (title, details) values ('Emma', ${emma}) }
+  try db.sql { insert into books (title, details) values ('Beowulf', '{"pages": 128, "translator": "Heaney"}') }
+
+  for book in try db.sql { select title, details from books order by id } {
+    print("${book.title}: ${book.details.pages} pages, ${book.details.tags}, ${book.details.translator ?? "nobody"}")
+  }
+  print(try db.sql { select cast(details as text) from books where id = 1 } ?? "")
+
+  try db.sql { update books set details = '{"tags": "epic"}' where id = 2 }
+  match db.sql { select title, details from books order by id } {
+    Ok(rows) => print("read ${rows.length}")
+    Err(e) => print("${e}")
+  }
+  return Ok()
+}

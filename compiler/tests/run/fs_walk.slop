@@ -1,0 +1,52 @@
+// `fs.walk`: every file under a directory, and what it does about links and what's skipped.
+import std/process
+import std/fs
+
+fn main(): Result<void> {
+  let root = "/tmp/sloppy-walk-test-${try process.text(["sh", "-c", "echo $PPID"])}"
+  try fs.mkdir("${root}/a/b")
+  try fs.mkdir("${root}/.git/objects")
+  try fs.mkdir("${root}/empty")
+  try fs.writeText("${root}/z.txt", "")
+  try fs.writeText("${root}/a/one.txt", "")
+  try fs.writeText("${root}/a/b/two.txt", "")
+  try fs.writeText("${root}/.git/objects/x", "")
+  let _ = try process.run(["ln", "-s", "..", "${root}/a/loop"])
+  let _ = try process.run(["ln", "-s", "/sloppy-no-such-file", "${root}/broken"])
+  let shown = (files: List<string>) => files.map(f => f.stripPrefix("${root}/") ?? f).join(" ")
+
+  print(shown(try fs.walk(root)))
+  print(shown(try fs.walk("${root}/")))
+  let asked: MutList<string> = MutList.empty()
+  let skipped = try fs.walk(root, enter: dir => {
+    asked.push(dir.stripPrefix("${root}/") ?? dir)
+    return !dir.endsWith("/.git")
+  })
+  print(shown(skipped))
+  print(asked.freeze().join(" "))
+  print("empty: [${shown(try fs.walk("${root}/empty"))}]")
+
+  match fs.walk("${root}/z.txt") {
+    Ok(_) => print("walked a file")
+    Err(_) => print("a file isn't a directory")
+  }
+  match fs.walk("${root}/nothing") {
+    Ok(_) => print("walked nothing")
+    Err(_) => print("nothing there")
+  }
+  match fs.walk("a\0b") {
+    Ok(_) => print("walked a NUL")
+    Err(_) => print("not with a NUL")
+  }
+  let _ = try process.run(["rm", "-rf", root])
+  return Ok()
+}
+
+// expect: .git/objects/x a/b/two.txt a/loop a/one.txt broken z.txt
+// expect: .git/objects/x a/b/two.txt a/loop a/one.txt broken z.txt
+// expect: a/b/two.txt a/loop a/one.txt broken z.txt
+// expect: .git a a/b empty
+// expect: empty: []
+// expect: a file isn't a directory
+// expect: nothing there
+// expect: not with a NUL

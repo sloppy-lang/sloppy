@@ -1,0 +1,5 @@
+<!-- wrong: note takes the default namespace of the root, and it has form="unqualified" -->
+<order xmlns="urn:example:forms">
+  <item>bolts</item>
+  <note>by Friday</note>
+</order>

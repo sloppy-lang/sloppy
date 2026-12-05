@@ -1,0 +1,15 @@
+// A query gives each name one value, as text, so a typed route whose `Query` has a list, a set or a map is refused when it's added, as no request could fill it.
+import std/http
+import std/tasks { catchPanic }
+import std/collections { Set }
+
+type Search = { q: string?, tags: List<string> }
+type MaybeTags = { tags: Set<string>? }
+type Fine = { q: string?, page: int = 1 }
+
+fn main() {
+  print(debug(catchPanic(() => http.api().get<Query = Search>("/search", _ => Ok("x"))).map(_ => "added"))) // expect: Err("the route `/search` has a `Query` whose `tags` is a list, a set or a map, and a query gives each name one value, as text, so no request could fill it. Take it as text, as `tags: string`, and split it")
+  print(debug(catchPanic(() => http.api().webSocket<Query = MaybeTags>("/ws", (_, _) => Ok())).map(_ => "added"))) // expect: Err("the route `/ws` has a `Query` whose `tags` is a list, a set or a map, and a query gives each name one value, as text, so no request could fill it. Take it as text, as `tags: string`, and split it")
+  let api = http.api().get<Query = Fine>("/fine", req => Ok("${req.query.q ?? "-"} ${req.query.page}"))
+  print(api.app.handle(http.request("GET", "/fine?q=hi&page=2")).body) // expect: "hi 2"
+}

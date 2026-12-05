@@ -1,0 +1,11 @@
+import tally { Tally }
+
+fn main() {
+  let _ = Tally.new().add(2).add(3)
+  print("added")
+}
+
+test "what a package's tests see inside another" {
+  assert Tally.new().add(2).add(3).count() == 5
+  assert tally.marker() == "only-in-tests-0e1f"
+}

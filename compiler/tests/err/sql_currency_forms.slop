@@ -1,0 +1,22 @@
+// A currency's code beside its number, on PostgreSQL: there's no `=` for them, and the help joins `money_currency`, which `import std/money` makes as
+// the schema names it. A sum that fails on a mix, `sloppy_sum_one_currency`, needs no currency fixed. tests/money/rules.expect has the help.
+import std/money { Money }
+import std/sql { Db }
+
+schema {
+  create table orders (id int primary key, total_amount numeric(19, 4) not null, total_currency char(3) not null);
+  create table prices (id int primary key, price_amount numeric(19, 4) not null, price_currency smallint not null references money_currency (number));
+  create view totals as select sloppy_sum_one_currency(total_amount, total_currency) as total from orders;
+}
+
+column orders.total: Money
+column prices.price: Money
+
+fn joined(db: Db) {
+  let _ = db.sql { select o.id from orders o join prices p on o.total_currency = p.price_currency } // error: there's no `=` for `bpchar` and `int2`
+  let _ = db.sql { select o.id from orders o join prices p on o.id = p.id join money_currency c on c.code = o.total_currency and c.number = p.price_currency }
+  let _ = db.sql { select sloppy_sum_one_currency(total_amount, total_currency) as total from orders }
+  let _ = db.sql { select total from totals }
+}
+
+fn main() {}

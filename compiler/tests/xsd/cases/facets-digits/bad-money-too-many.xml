@@ -1,0 +1,4 @@
+<!-- wrong: money: seven digits where at most six are allowed -->
+<root>
+  <money>99999.99</money>
+</root>

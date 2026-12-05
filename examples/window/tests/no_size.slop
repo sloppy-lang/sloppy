@@ -1,0 +1,10 @@
+// A window has to start at some size.
+import std/gooey.*
+
+fn main() {
+  runSurfaces(() => {
+    Window("empty", width: 0, height: 0) {
+      Text("nowhere to go")
+    }
+  })
+}

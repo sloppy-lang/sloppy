@@ -1,0 +1,2 @@
+<!-- wrong: the second element between head and tail is in the target namespace, which ##other leaves out -->
+<w:envelope xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c"><w:head>h</w:head><a:x/><w:x/><w:tail>t</w:tail></w:envelope>

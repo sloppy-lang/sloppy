@@ -1,0 +1,8 @@
+// Without tasks a panic ends the program, and says which line. `.get` is still there for when an item might really not be.
+fn main() {
+  let xs = [1, 2, 3]
+  print("${xs.get(3) ?? 0}") // expect: 0
+  print("${xs[3]}") // expect-stderr: trap_index.slop:5: panic: index 3 is out of range for a list of 3 items
+  print("after")
+}
+// expect-exit: 101

@@ -1,0 +1,24 @@
+import std/sql { DbError }
+
+pub schema Orders sqlite {
+  create table orders (
+    id integer primary key,
+    customer text not null,
+    cents integer not null
+  );
+}
+
+pub type OrderId(int)
+column orders.id in Orders: OrderId
+
+pub fn open(): Result<Orders, DbError> {
+  let db = try Orders.open(":memory:")
+  try db.migrate()
+  return Ok(db)
+}
+
+pub fn place(db: Orders, customer: string, cents: int): Result<OrderId, DbError> {
+  return db.sql {
+    insert into orders (customer, cents) values (${customer}, ${cents}) returning id
+  }
+}

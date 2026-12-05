@@ -1,0 +1,19 @@
+import std/fs
+import std/tasks { Cancel }
+
+fn main(): Result<void> {
+  let stop = Cancel.new()
+  let progress: Channel<fs.Progress> = Channel.bounded(16)
+  scope s {
+    s.spawn(() => {
+      let copied = stop.run(() => fs.copy("photos", "/mnt/backup/photos") { p => let _ = progress.trySend(p) })
+      if let Err(e) = copied { print("not copied: ${e}") }
+      progress.close()
+    })
+    while let p = progress.recv() {
+      print("${p.bytes} of ${p.totalBytes} bytes, ${p.items} of ${p.totalItems} things")
+      if p.bytes > 1_000_000_000 { stop.cancel() }
+    }
+  }
+  return Ok()
+}

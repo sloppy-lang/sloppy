@@ -1,0 +1,42 @@
+// `import std/pgparse`, which is PostgreSQL's own parser: what goes through a cursor, as dbui's classify decides it, and what doesn't.
+import std/pgparse
+
+fn says(sql: string): string {
+  return if pgparse.isReadOnlySelect(sql) { "reads" } else { "no" }
+}
+
+fn main() {
+  print(says("select 1")) // expect: reads
+  print(says("SELECT n, md5(n::text) FROM generate_series(1, 10) n -- trailing comment")) // expect: reads
+  print(says("values (1), (2)")) // expect: reads
+  print(says("table things")) // expect: reads
+  print(says("with t as (select 1 as n) select n from t;")) // expect: reads
+  print(says("select count(*), extract(year from now()) from things where substring(name from 1 for 2) = 'ab'")) // expect: reads
+  print(says("select pg_catalog.lower('A')")) // expect: reads
+  print(says("select (select max(id) from things), coalesce(null, 1)")) // expect: reads
+  // Not one SELECT.
+  print(says("")) // expect: no
+  print(says("-- only a comment")) // expect: no
+  print(says("select 1; select 2")) // expect: no
+  print(says("insert into things values (1)")) // expect: no
+  print(says("explain select 1")) // expect: no
+  print(says("selec 1")) // expect: no
+  // A SELECT that writes or locks, or calls what it can't vouch for.
+  print(says("select * into copy from things")) // expect: no
+  print(says("select * from things for update")) // expect: no
+  print(says("select * from things for share")) // expect: no
+  print(says("with gone as (delete from things returning id) select * from gone")) // expect: no
+  print(says("with added as (insert into things values (1) returning id) select * from added")) // expect: no
+  print(says("select nextval('ids')")) // expect: no
+  print(says("select my_function(1)")) // expect: no
+  print(says("select public.lower('A')")) // expect: no
+  print(says("select count(*) from things where id = (select setval('ids', 1))")) // expect: no
+  print(says("select \"Count\"(*) from things")) // expect: reads
+  print(says("select 'a\u{0}b'")) // expect: no
+  // Whether it parses at all, as a script's pieces are asked.
+  print("${pgparse.parses("select * from a\n\nselect * from b")} ${pgparse.parses("delete from t\n\nwhere id = 1")} ${pgparse.parses("")} ${pgparse.parses("selec 1")}") // expect: false true true false
+  // The tree, and where text that doesn't parse goes wrong, in bytes.
+  let tree = pgparse.tree("delete from t").expect("parses")
+  print("${tree.contains("DeleteStmt")} ${tree.contains("relname")}") // expect: true true
+  if let Err(e) = pgparse.tree("select 'é' frm t") { print("${e.offset} ${e.message}") } // expect: 16 syntax error at or near "t"
+}

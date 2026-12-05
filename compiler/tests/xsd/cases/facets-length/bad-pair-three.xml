@@ -1,0 +1,4 @@
+<!-- wrong: pair: three items where exactly two are needed -->
+<root>
+  <pair>1 2 3</pair>
+</root>

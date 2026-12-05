@@ -1,0 +1,14 @@
+// What's passed for a `comptime` parameter is written out where it's passed, or is one being passed on.
+type Port(string) where self.length > 0
+
+fn listen(comptime port: Port): string { return "listening on ${port.value}" }
+fn both(comptime port: Port): string { return "${listen(port)} twice" }
+
+fn main(args: List<string>) {
+  print(listen("8080"))
+  print(both("9090"))
+  let given = "70"
+  print(listen(given)) // error: `port` of `listen` has to be written out
+  print(listen(Port(given))) // error: `port` of `listen` has to be written out
+  print(listen(8080)) // error: expected `string`
+}

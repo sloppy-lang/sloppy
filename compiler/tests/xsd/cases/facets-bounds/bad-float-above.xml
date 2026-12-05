@@ -1,0 +1,4 @@
+<!-- wrong: float: 1.1e10 is above 1e10 -->
+<root>
+  <float>1.1e10</float>
+</root>

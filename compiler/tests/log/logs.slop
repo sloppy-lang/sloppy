@@ -1,0 +1,159 @@
+// What `tests/log/test.sh` runs, one thing at a time, chosen by its first argument.
+import std/json
+import std/log
+import std/time { Now }
+import std/format { Redacted }
+import std/io { stdout, stdin, stderr }
+import std/program
+
+link "queued.c"
+
+extern "queued.h" {
+  fn queued_ms(): int
+}
+
+let orders = log.Logger("orders")
+let billing = log.Logger("orders.billing")
+let other = log.Logger("other")
+
+type Order: Marshal = { id: int, site: string }
+type Login: Marshal = { user: string, password: Redacted<string> }
+type Holder<T>: Marshal = { value: T }
+type Upload: Marshal = { name: string, data: Bytes, parts: List<Bytes> }
+
+fn number(args: List<string>, at: int): int { return args[at].toInt() ?? 0 }
+
+fn nowMs(): int { return Now.instant().epochNanos / 1000000 }
+
+fn ready() {
+  print("ready")
+  stdout.flush()
+}
+
+fn main(args: List<string>) {
+  match args[0] {
+    "levels" => {
+      for logger in [orders, billing, other] {
+        logger.trace("trace")
+        logger.debug("debug")
+        logger.info("info")
+        logger.warn("warn")
+        logger.error("error")
+      }
+    }
+    "formats" => {
+      let order = Order { id: 7, site: "oslo" }
+      log.context("requestId", "a1", () => {
+        orders.error("can't ship ${order.id} to ${order.site}", cause: Error("no stock"))
+        let secret = Redacted.new("hunter2")
+        orders.info("line\nbreak ${secret} ${order}")
+      })
+    }
+    // Each of these can be written out as itself, which is what a record of the fields is made of when a sink wants them.
+    "secrets" => {
+      let login = Login { user: "ada", password: Redacted.new("hunter2") }
+      let many = [login.password, login.password]
+      let held = Holder { value: login }
+      orders.info("record ${login}")
+      orders.info("list ${many}")
+      orders.info("generic ${held}")
+      log.context("who", login, () => { orders.info("in a context") })
+    }
+    // Bytes are their size, in a record, a list or alone, as a payload in base64 would flood a line and can be secret. Written out for real, they're base64.
+    "bytes" => {
+      let upload = Upload { name: "a.png", data: "secret".toBytes(), parts: [Bytes.new([1, 2])] }
+      let alone = "secret".toBytes()
+      orders.info("upload ${upload}")
+      orders.info("alone ${alone}")
+      log.context("held", Holder { value: upload }, () => { orders.info("in a context") })
+      print(json.encode(upload))
+    }
+    // Waits, for a look at what it has running.
+    "simple" => {
+      orders.info("nothing else going on")
+      ready()
+      let _ = stdin.readLine()
+    }
+    "order" => {
+      print("printed first")
+      orders.info("logged second")
+      print("printed third")
+    }
+    // A file, and stdout too, each with something buffered, then whichever way it ends.
+    "ending" => {
+      log.setup([log.console(), log.file(args[2])])
+      orders.info("last line")
+      match args[1] {
+        "return" => {}
+        "exit" => exit(3)
+        "panic" => panic("on purpose")
+        "signal" => {
+          ready()
+          let _ = stdin.readLine()
+        }
+        "stop" => {
+          ready()
+          let _ = program.waitForStop()
+          orders.info("after being told")
+        }
+        _ => panic("what's `${args[1]}`?")
+      }
+    }
+    // As many lines as it's told, each saying whose they are.
+    "lines" => {
+      let who = args[1]
+      let count = number(args, 2)
+      let path = args[3]
+      let rotate: log.Rotate = match args[4] {
+        "never" => .Never
+        "daily" => .Daily
+        size => .Size(size.toInt() ?? 0)
+      }
+      log.setup([log.file(path, rotate: rotate, keep: number(args, 5))])
+      for i in 0..count {
+        orders.info("${who} ${i}")
+        // Enough time passing for each to end up in a batch of its own every so often.
+        if i % 100 == 0 { log.flush() }
+      }
+    }
+    // A sink that can't be written, and stdout has to carry on.
+    "failing" => {
+      log.setup([log.console(), log.file(args[1])])
+      for i in 0..5 {
+        orders.info("line ${i}")
+        log.flush()
+      }
+    }
+    // Nobody's reading stdout. Everything else has to carry on, including what's logging.
+    "stall" => {
+      let count = number(args, 1)
+      let beats: Channel<int> = Channel.bounded(1)
+      let start = nowMs()
+      let queuedAtStart = queued_ms()
+      scope s {
+        s.spawn(() => {
+          var last = nowMs()
+          var worst = 0
+          var ticks = 0
+          while beats.recvWithin(Duration.millis(1)) is .TimedOut {
+            let now = nowMs()
+            worst = worst.max(now - last)
+            last = now
+            ticks += 1
+          }
+          stderr.print("ticks ${ticks} worst ${worst} ms")
+        })
+        for i in 0..count {
+          orders.info("a line that's long enough to fill a pipe up reasonably quickly, number ${i}")
+          if i % 100 == 0 { yield() }
+        }
+        // Without the time this thread was ready to run and waited for a CPU, which is how busy the machine is. A write that blocks still counts in full.
+        let queued = (queued_ms() - queuedAtStart).max(0)
+        stderr.print("logged in ${nowMs() - start - queued} ms, and waited ${queued} ms for a CPU")
+        beats.close()
+      }
+      stderr.print("main ended at ${nowMs()}")
+    }
+    _ => panic("what's `${args[0]}`?")
+  }
+}

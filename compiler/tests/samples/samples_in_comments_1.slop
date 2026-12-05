@@ -1,0 +1,13 @@
+// Half of it, rounded down.
+//
+// ```slop
+// assert half(7) == 3
+// let small = half(3)
+// ```
+fn half(n: int): int {
+  return n / 2
+}
+
+fn main() {
+  print("${half(8)}")
+}

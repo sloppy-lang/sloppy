@@ -1,0 +1,27 @@
+import std/cli
+import std/paths
+import std/regex
+import std/collections { MutMap }
+import std/fs
+
+type Count: Marshal = {
+  top: int = 3, // how many of the most common words to show
+  files: List<string>, // what to read, or every .txt file here
+}
+
+fn main(args: List<string>): Result<void> {
+  let count = cli.parseOrExit<Count>(args, name: "count", positional: ["files"])
+  let files = if count.files.isEmpty() { try fs.glob("*.txt") } else { count.files }
+  let word = regex.of("[a-z']+")
+  let seen = MutMap.empty<string, int>()
+  for file in files {
+    let words = word.findAll((try fs.readText(file)).lower())
+    print("${paths.stem(file)}: ${words.length} words")
+    for found in words {
+      seen.update(found.text, n => (n ?? 0) + 1)
+    }
+  }
+  let common = seen.entries().sortedBy(e => -e.value).take(count.top)
+  print("most often: ${common.map(e => "${e.key} ${e.value}").join(", ")}")
+  return Ok()
+}

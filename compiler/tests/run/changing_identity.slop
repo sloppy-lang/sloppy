@@ -1,0 +1,22 @@
+// A `MutList`, `MutMap` or `MutSet` is the same as another only when it's that one, as any `mutable type` is, so one that's a key is still
+// found after it changes. What two of them hold is compared through `freeze()`.
+import std/collections { MutMap, MutSet }
+
+type Holder = { items: MutList<int> }
+
+fn main() {
+  let a: MutList<int> = MutList.empty()
+  let b: MutList<int> = MutList.empty()
+  a.push(1)
+  b.push(1)
+  print("${a == a} ${a == b} ${a.freeze() == b.freeze()}") // expect: true false true
+  let seen: MutMap<MutList<int>, string> = MutMap.empty()
+  seen.put(a, "a")
+  a.push(2)
+  print("${seen.get(a) ?? "lost"} ${seen.get(b) ?? "not b"}") // expect: a not b
+  let sets: MutSet<MutSet<int>> = MutSet.empty()
+  let one: MutSet<int> = MutSet.empty()
+  sets.add(one)
+  one.add(5)
+  print("${sets.has(one)} ${[a, b].contains(b)} ${Holder { items: a } == Holder { items: a }} ${Holder { items: a } == Holder { items: b }}") // expect: true true true false
+}

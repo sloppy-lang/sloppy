@@ -1,0 +1,1 @@
+ok-whitespace-in-cdata.xml	element-only content takes whitespace characters (Structures 3.4.4, cvc-complex-type 2.3), and a CDATA section is only another way to write characters; libxml2 counts whitespace in a CDATA section as text

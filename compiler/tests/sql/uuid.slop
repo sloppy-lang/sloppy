@@ -1,0 +1,28 @@
+import std/sql { DbError, Db }
+import std/uuid { Uuid }
+import std/env
+
+// A `uuid` column is the prelude's `Uuid`, both ways: one made here goes in as its text, and the server's own come out read.
+schema {
+  create table things (id uuid primary key default gen_random_uuid(), name text not null);
+}
+
+type Thing = { id: Uuid, name: string }
+
+fn main(): Result<void, DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  // The other programs here migrate this database too, each with its own schema, so this one starts over as they do.
+  try db.sql { drop table if exists things }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+  let id = Uuid.v7()
+  let _ = db.sql { insert into things (id, name) values (${id}, 'mine') }
+  let _ = db.sql { insert into things (name) values ('theirs') }
+  let mine = try db.sql<Thing> { select id, name from things where id = ${id} }
+  print("${mine?.id == Some(id)} ${mine?.name ?? ""}") // expect: true mine
+  let theirs = try db.sql<Thing> { select id, name from things where name = 'theirs' }
+  print("${theirs.map(thing => thing.id.version())}") // expect: [4]
+  let ids = try db.sql { select id from things where id = any(${[id]}) }
+  print("${ids.length}") // expect: 1
+  return Ok()
+}

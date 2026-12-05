@@ -1,0 +1,2 @@
+<!-- wrong: plain is in no namespace, which ##other leaves out too -->
+<w:other xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" plain="1"/>

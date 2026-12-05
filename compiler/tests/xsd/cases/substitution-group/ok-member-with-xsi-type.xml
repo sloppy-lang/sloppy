@@ -1,0 +1,4 @@
+<cart xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <item xsi:type="Book"><name>A book</name><isbn>9780000000001</isbn></item>
+  <book xsi:type="EBook"><name>e</name><isbn>9780000000002</isbn><url>u</url></book>
+</cart>

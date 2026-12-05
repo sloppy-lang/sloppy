@@ -1,0 +1,37 @@
+// Inside `( )` and `[ ]`, a line break never ends an expression. Outside them, it ends one unless the next line starts with `&&`, `||` or `??`.
+fn add(a: int, b: int): int {
+  return a + b
+}
+
+fn main() {
+  let a = 2
+  let b = 3
+  let sum = (a
+    + b)
+  print("${sum}") // expect: 5
+  let called = add(a
+    * 10, b)
+  print("${called}") // expect: 23
+  let items = [a
+    * 2, b]
+  print("${items}") // expect: [4, 3]
+  if (a > 1
+      && b > 1) {
+    print("both") // expect: both
+  }
+  let compared = (a
+    < b)
+  print("${compared}") // expect: true
+  let longer = add(
+    a
+      - 1,
+    b,
+  )
+  print("${longer}") // expect: 4
+  // After a comma, a `-` starting a line starts the next item.
+  let lines = [
+    a,
+    -b,
+  ]
+  print("${lines}") // expect: [2, -3]
+}

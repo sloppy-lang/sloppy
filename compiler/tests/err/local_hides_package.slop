@@ -1,0 +1,13 @@
+// A parameter or local named as an imported package hides it in the whole function, and the error says so.
+import std/system
+
+fn describe(system: string): string {
+  return "${system} on ${system.hostname()}" // error: `string` has no field or method called `hostname`
+}
+
+fn main() {
+  let system = "build"
+  print(describe(system))
+  print("${system.length}")
+  let _ = system.cpus() // error: `string` has no field or method called `cpus`
+}

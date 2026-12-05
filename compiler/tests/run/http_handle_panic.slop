@@ -1,0 +1,15 @@
+// `handle` answers as a server would, with no connection, so a test can see the 500 a handler's panic becomes.
+// expect-stderr: panic: handler blew up
+import std/http
+
+fn main() {
+  let app = http.app().get("/panic", _ => panic("handler blew up")).get("/ok", _ => http.text("fine"))
+  let r = app.handle(http.request("GET", "/panic"))
+  print("${r.status.code} ${r.body}") // expect: 500 {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+  print(app.handle(http.request("GET", "/ok")).body) // expect: fine
+  let api = http.api().get("/boom", _ => {
+    if true { panic("typed handler blew up") }
+    return Ok("never")
+  })
+  print("${api.app.handle(http.request("GET", "/boom")).status.code}") // expect: 500
+}

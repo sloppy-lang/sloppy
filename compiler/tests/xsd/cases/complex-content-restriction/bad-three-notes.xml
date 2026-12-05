@@ -1,0 +1,2 @@
+<!-- wrong: there are three notes, and the restriction allows two -->
+<single priority="1"><to>Bergen</to><item>a</item><note>1</note><note>2</note><note>3</note></single>

@@ -1,0 +1,362 @@
+import std/tasks { catchPanic }
+
+// A function that only reads a parameter is lent it, so nothing holds a reference of its own during the call but the caller. This runs under ASan with leak
+// checking. Everything here tries to make what's lent go away, or be something else, before the function is done with it.
+mutable type Holder = { var name: string, var items: MutList<string>, fixed: string }
+type Pair = { left: string, right: string }
+
+type Shape =
+  | Circle(string)
+  | Square { label: string }
+
+interface Named {
+  fn named(self): string
+}
+type Tag: Named = { text: string }
+fn Tag.named(self): string { return "tag ${self.text}" }
+
+fn make(text: string): string { return "${text}".upper() }
+fn lengthOf(text: string): int { return text.length }
+fn both(a: string, b: string): string { return "${a}/${b}" }
+fn keepAfter(read: string, kept: Pair): Pair { return kept with { right: read } }
+fn identity(text: string): string { return text }
+fn firstOf(list: List<string>): string { return list[0] }
+fn showOf(shape: Shape): string {
+  return match shape {
+    .Circle(text) => text
+    .Square { label } => label
+  }
+}
+fn nameOf(thing: Named): string { return thing.named() }
+
+// Both lent, and the same thing, at its last use.
+fn sameTwice(): string {
+  let text = make("twice")
+  return both(text, text)
+}
+
+// Lent beside a call that moves it: the move has to become a copy, since the lend is read last.
+fn lentBesideItsMove(): string {
+  let text = make("moved")
+  return both(text, identity(text))
+}
+
+// Lent from a record that the next argument hands over. It must still be there when the function reads it.
+fn fieldBesideItsOwner(): Pair {
+  let pair = Pair { left: make("left"), right: make("right") }
+  return keepAfter(pair.left, pair)
+}
+
+// What's beside it reassigns the variable, and the function gets what it was when it was read, left to right.
+fn reassignedBeside(): string {
+  var text = make("before")
+  return both(text, {
+    text = make("after")
+    "${text}"
+  })
+}
+
+// The function replaces the field it was lent, through another way to reach it.
+fn replaces(holder: Holder, text: string): int {
+  holder.name = make("replaced")
+  return make("padding").length + text.length
+}
+
+fn fieldReplacedInCallee(): int {
+  let holder = Holder { name: make("first"), items: MutList.empty(), fixed: make("fixed") }
+  let n = replaces(holder, holder.name)
+  return n + holder.name.length
+}
+
+// The same with one that can't change, and which needs no reference.
+fn readsFixed(holder: Holder, text: string): int {
+  holder.name = make("again")
+  return text.length
+}
+
+fn fixedFieldLent(): int {
+  let holder = Holder { name: make("first"), items: MutList.empty(), fixed: make("fixed") }
+  return readsFixed(holder, holder.fixed)
+}
+
+// An item of a mutable list that the function empties.
+fn clears(list: MutList<string>, item: string): int {
+  list.clear()
+  list.push(make("padding"))
+  return item.length
+}
+
+fn mutableItemLent(): int {
+  let list = MutList.empty<string>()
+  list.push(make("item"))
+  return clears(list, list[0])
+}
+
+// A loop's item is only lent if nothing can take it away, which an immutable list can't have done to it.
+fn emptiedInLoop(): int {
+  let list = MutList.empty<string>()
+  list.push(make("first"))
+  list.push(make("second"))
+  var total = 0
+  for item in list.freeze().toMut().freeze() {
+    total += item.length
+  }
+  let changing = MutList.empty<string>()
+  changing.push(make("third"))
+  for item in changing {
+    changing.clear()
+    changing.push(make("padding"))
+    total += item.length
+    if total > 100 { break }
+  }
+  return total
+}
+
+// The same list has an item taken out by a call in the loop's body, through a function that only reads the list otherwise.
+fn readItems(items: List<string>): int {
+  var total = 0
+  for item in items {
+    total += lengthOf(item)
+  }
+  return total
+}
+
+fn replacesWhileReading(): int {
+  var items = [make("a"), make("bb")]
+  var total = readItems(items)
+  for item in items {
+    items = [make("ccc")]
+    total += lengthOf(item)
+  }
+  return total + items.length
+}
+
+// The field that holds the list, replaced while the built-in that was lent the list has already finished.
+fn pushesToField(): int {
+  let holder = Holder { name: "", items: MutList.empty(), fixed: "" }
+  holder.items.push(make("a"))
+  holder.items = MutList.empty()
+  holder.items.push(make("b"))
+  holder.name = make("c")
+  return holder.items.length + holder.name.indexOf("C").expect("it's there")
+}
+
+// A closure replaces the variable while the function is using what it was lent.
+fn calls(text: string, f: mutable fn()): int {
+  f()
+  return make("padding").length + text.length
+}
+
+fn closureReplacesLent(): int {
+  var text = make("captured")
+  let answer = calls(text, () => { text = make("other") })
+  // Made first, so that there's nothing beside it but a variable.
+  var again = make("captured")
+  let replace = () => { again = make("other") }
+  return answer + calls(again, replace) + text.length + again.length
+}
+
+// A closure in a field replaces itself, and goes on reading what it captured.
+mutable type Callback = { var run: mutable fn(): int }
+
+fn closureReplacesItself(): int {
+  let holder = Callback { run: () => 0 }
+  let text = make("captured")
+  holder.run = () => {
+    holder.run = () => 1
+    let padding = make("padding")
+    return text.length + padding.length
+  }
+  let first = holder.run()
+  return first * 10 + holder.run()
+}
+
+// Its only reference is lent from a temporary, so it goes right after the call and not at the end of the statement.
+fn lentTemporaries(): int {
+  return lengthOf(make("one")) + firstOf([make("two")]).length + lengthOf("${make("three")}")
+}
+
+// It's returned, or kept, by something only some of whose callers read it.
+fn returned(): string {
+  let text = make("returned")
+  let again = identity(text)
+  return both(text, again)
+}
+
+// A wider type on the way in, so it has to be converted, and that makes a reference to release.
+fn converted(): string {
+  let circle = Shape.Circle(make("circle"))
+  let tag = Tag { text: make("name") }
+  return "${showOf(circle)} ${showOf(.Square { label: make("square") })} ${nameOf(tag)}"
+}
+
+// Through a pointer, where everything is owned, and the same function called directly.
+fn throughPointer(): int {
+  let read = lengthOf
+  let text = make("pointer")
+  return read(text) + lengthOf(text) + read(make("temporary"))
+}
+
+// A last use in a loop, and a variable reassigned from its own read.
+fn loops(): int {
+  var total = 0
+  var text = make("  spaces  ")
+  for i in 0..3 {
+    let line = make("line ${i}")
+    total += lengthOf(line)
+    text = text.trim()
+    text = "${text}x"
+  }
+  while lengthOf(text) > 3 { text = text.slice(1) }
+  return total + text.length
+}
+
+// Recursion through itself and through another, where the second finds out what the first does while it's still being worked out.
+type Node =
+  | Leaf
+  | Branch(Node, string)
+
+fn depth(node: Node): int {
+  return match node {
+    .Leaf => 0
+    .Branch(next, _) => depth(next) + 1
+  }
+}
+
+fn even(node: Node): bool {
+  return match node {
+    .Leaf => true
+    .Branch(next, _) => odd(next)
+  }
+}
+
+fn odd(node: Node): bool {
+  return match node {
+    .Leaf => false
+    .Branch(next, _) => even(next)
+  }
+}
+
+fn recursive(): string {
+  var node: Node = .Leaf
+  for i in 0..5 { node = .Branch(node, make("level ${i}")) }
+  return "${depth(node)} ${even(node)} ${odd(node)}"
+}
+
+// A panic in something lent everything it's reading, in the middle of arguments, with its temporaries still to go.
+fn panics(text: string, other: string): int {
+  defer print("reading ${text} on the way out")
+  if text.length > 0 { panic("no ${other}") }
+  return 0
+}
+
+fn panicked(): string {
+  let text = make("held")
+  let first = catchPanic(() => panics(text, make("temporary")))
+  let second = catchPanic(() => lengthOf(text) + panics(make("made"), text))
+  let third = catchPanic(() => "xyz".byteAt(lengthOf(text)))
+  return "${first.isErr()} ${second.isErr()} ${third.isErr()} ${text}"
+}
+
+// An index out of range panics where it's read, left to right, so what's beside it hasn't run yet.
+fn noisy(): string {
+  print("this shouldn't run")
+  return "noisy"
+}
+
+fn indexBeforeWhatsBeside(): bool {
+  let list = [make("only")]
+  return catchPanic(() => both(list[5], noisy())).isErr()
+}
+
+// Strings around the size that's built on the stack, and lists around the size that sits inside the object, with what's in them still reachable.
+fn sizes(): string {
+  var lengths = ""
+  for n in [118, 119, 120, 121, 240, 241, 500] {
+    var text = ""
+    for _ in 0..n { text = "${text}a" }
+    let built = "${text}${text.length}"
+    lengths = "${lengths} ${built.length}"
+    if !built.startsWith(text) || !built.endsWith("${n}") { panic("this came out wrong: ${built}") }
+  }
+  let failed = catchPanic(() => "${"a".repeat(200)}${"b".byteAt(5)}")
+  var total = 0
+  for n in [1, 8, 23, 24, 25, 26, 100] {
+    let list = MutList.empty<string>()
+    for i in 0..n { list.push(make("${i}")) }
+    let frozen = list.freeze()
+    let more = frozen.add(make("more"))
+    total += frozen.length + more.length + more[n].length
+  }
+  return "${lengths} ${failed.isErr()} ${total}"
+}
+
+// A big object, a small one, and all sizes in between, freed in another order than they were made in.
+type Tiny = { a: int }
+type Big = { a: string, b: string, c: string, d: string, e: string, f: string, g: string, h: string, i: string, j: string, k: string, l: string, m: string, n: string, o: string, p: string, q: string, r: string, s: string, t: string, u: string, v: string, w: string, x: string, y: string, z: string, aa: string, bb: string, cc: string, dd: string }
+
+fn bigOne(tail: string): Big {
+  let t = make(tail)
+  return Big { a: t, b: t, c: t, d: t, e: t, f: t, g: t, h: t, i: t, j: t, k: t, l: t, m: t, n: t, o: t, p: t, q: t, r: t, s: t, t: t, u: t, v: t, w: t, x: t, y: t, z: t, aa: t, bb: t, cc: t, dd: t }
+}
+
+fn objects(): int {
+  var total = 0
+  for i in 0..2000 {
+    let tiny = Tiny { a: i }
+    let big = bigOne("${i}")
+    let keep = big.dd
+    let text = "x".repeat(i % 300)
+    total += tiny.a + keep.length + text.length
+  }
+  return total
+}
+
+// What's dead goes back on the list for its own size. If a small one went on the list for the biggest, the next big one would run over what's next to it.
+type Named2 = { name: string }
+
+fn kindsOfSize(): string {
+  let held = MutList.empty<Named2>()
+  for i in 0..400 { held.push(Named2 { name: make("name ${i}") }) }
+  let big = MutList.empty<string>()
+  for i in 0..400 {
+    let gone = Named2 { name: make("gone ${i}") }
+    big.push("${"x".repeat(180 + i % 30)}${gone.name}".trim())
+  }
+  var total = 0
+  for i in 0..400 {
+    if held[i].name != "NAME ${i}" { panic("this was overwritten: ${held[i].name}") }
+    if big[i] != "${"x".repeat(180 + i % 30)}GONE ${i}" { panic("this was overwritten: ${big[i]}") }
+    total += big[i].length
+  }
+  return "${total}"
+}
+
+fn main() {
+  print(sameTwice()) // expect: TWICE/TWICE
+  print(lentBesideItsMove()) // expect: MOVED/MOVED
+  print(fieldBesideItsOwner().right) // expect: LEFT
+  print(reassignedBeside()) // expect: BEFORE/AFTER
+  print("${fieldReplacedInCallee()}") // expect: 20
+  print("${fixedFieldLent()}") // expect: 5
+  print("${mutableItemLent()}") // expect: 4
+  print("${emptiedInLoop()}") // expect: 16
+  print("${replacesWhileReading()}") // expect: 7
+  print("${pushesToField()}") // expect: 1
+  print("${closureReplacesLent()}") // expect: 40
+  print("${closureReplacesItself()}") // expect: 151
+  print("${lentTemporaries()}") // expect: 11
+  print(returned()) // expect: RETURNED/RETURNED
+  print(converted()) // expect: CIRCLE SQUARE tag NAME
+  print("${throughPointer()}") // expect: 23
+  print("${loops()}") // expect: 21
+  print(recursive()) // expect: 5 false true
+  print(panicked())
+  // expect: reading HELD on the way out
+  // expect: reading MADE on the way out
+  // expect: true true true HELD
+  print("${indexBeforeWhatsBeside()}") // expect: true
+  print(sizes()) // expect:  121 122 123 124 243 244 503 true 449
+  print("${objects()}") // expect: 2294890
+  print(kindsOfSize()) // expect: 80790
+}

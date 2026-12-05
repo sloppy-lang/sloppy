@@ -1,0 +1,30 @@
+import std/cli
+
+type Unit = | Lines | Words | Bytes
+
+type Count: Marshal = {
+  unit: Unit = .Words, // what to count
+  top: int?, // show only the most common words
+  verbose: bool, // say each file's count
+  files: List<string>, // the files to read
+}
+
+fn parsed(args: List<string>) {
+  let count = cli.parse<Count>(
+    args,
+    name: "count",
+    positional: ["files"],
+    short: [("v", "verbose")],
+  )
+  match count {
+    Ok(it) => print(debug(it))
+    Err(.Help(text)) => print(text)
+    Err(.Usage(text)) => print(text)
+  }
+}
+
+fn main() {
+  parsed(["-v", "--unit", "lines", "notes.txt", "todo.txt"])
+  parsed(["--help"])
+  parsed(["--top", "ten", "notes.txt"])
+}

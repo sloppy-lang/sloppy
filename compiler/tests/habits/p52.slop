@@ -1,0 +1,2 @@
+fn f(): int { 1 }
+fn main() { print("${f()}") }

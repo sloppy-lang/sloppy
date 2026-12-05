@@ -1,0 +1,19 @@
+import orders { Orders, OrderId }
+import std/sql { DbError }
+
+fn spent(db: Orders, customer: string) {
+  return db.sql { select sum(cents) from orders where customer = ${customer} }
+}
+
+fn customer(db: Orders, id: OrderId) {
+  return db.sql { select customer from orders where id = ${id} }
+}
+
+fn main(): Result<void, DbError> {
+  let db = try orders.open()
+  let first = try orders.place(db, "ada", 250)
+  let _ = try orders.place(db, "ada", 400)
+  print("order ${first.value} is ${try customer(db, first) ?? "nobody"}'s")
+  print("ada has spent ${try spent(db, "ada") ?? 0}")
+  return Ok()
+}

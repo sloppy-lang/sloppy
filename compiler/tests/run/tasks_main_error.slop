@@ -1,0 +1,12 @@
+// `main`'s error is shown with its `toString`. In a program with tasks that can panic as well, and it's still a panic that ends it.
+type Bad = { why: string }
+fn Bad.toString(self): string { panic(self.why) }
+
+fn main(): Result<void, Bad> {
+  scope s {
+    s.spawn(() => print("a task ran")) // expect: a task ran
+  }
+  return Err(Bad { why: "can't show it" })
+}
+// expect-exit: 101
+// expect-stderr: panic: can't show it

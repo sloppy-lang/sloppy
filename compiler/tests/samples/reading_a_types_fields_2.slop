@@ -1,0 +1,31 @@
+import std/collections { Map }
+
+type Address = { street: string, city: string, floor: int = 1 }
+
+fn fromMap<T>(values: Map<string, string>): Result<T, List<string>> {
+  let missing = MutList.empty<string>()
+  let parts = (inline for f in fieldsOf<T>() {
+    if f.hasDefault { Some(read<f.Type>(values.get(f.name)) ?? f.default) } else { read<f.Type>(values.get(f.name)) }
+  })
+  inline for i, f in fieldsOf<T>() {
+    if parts[i] is None { missing.push(f.name) }
+  }
+  if missing.length > 0 { return Err(missing.freeze()) }
+  return T { inline for i, f in fieldsOf<T>() { f: parts[i].expect(f.name) } }.mapErr(e => [e.message()])
+}
+
+fn read<F>(text: string?): F? {
+  let given = text else { return None }
+  return match type F {
+    int => given.toInt()
+    string => Some(given)
+  }
+}
+
+fn main() {
+  let values = Map.empty<string, string>().put("street", "Main").put("city", "Oslo")
+  let address: Result<Address, List<string>> = fromMap(values)
+  print(debug(address)) // Ok(Address { street: "Main", city: "Oslo", floor: 1 })
+  let nowhere: Result<Address, List<string>> = fromMap(values.remove("city").remove("street"))
+  print(debug(nowhere)) // Err(["street", "city"])
+}

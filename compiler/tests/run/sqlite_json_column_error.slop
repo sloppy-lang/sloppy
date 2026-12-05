@@ -1,0 +1,18 @@
+// A JSON column's row that doesn't fit says why, with nothing empty where a field would be named.
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table things (id integer primary key, size text not null);
+}
+
+type Size = { width: int, height: int }
+
+column things.size: Size
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into things (size) values ('wide') }
+  print(debug(db.sql { select size from things })) // expect: Err(SL002: column `size`: line 1, column 1: this isn't the start of a value)
+  return Ok()
+}

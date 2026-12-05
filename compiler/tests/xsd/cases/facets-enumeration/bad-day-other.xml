@@ -1,0 +1,4 @@
+<!-- wrong: day: the day after the one listed -->
+<root xmlns:x="urn:example:a">
+  <day>2026-03-15</day>
+</root>

@@ -1,0 +1,65 @@
+# Opening and closing a popup, and every way of dismissing one. Input only reaches the surface it's addressed to.
+await 3
+@bar expect bar
+# Hovering is against last frame's layout, so it shows a frame later.
+@bar move 720 16
+wait 1
+@bar snapshot bar_clock_hover
+
+# The bar's clock opens the calendar, and a press inside it keeps it open.
+@bar click 720 16
+wait 1
+@bar expect bar,calendar
+@calendar click 271 31
+wait 1
+@calendar expect bar,calendar
+# The panel itself isn't outside, even where there's nothing to press.
+@calendar click 100 100
+wait 1
+@calendar expect bar,calendar
+@calendar snapshot calendar_december
+
+# Escape on the bar means nothing: it isn't dismissible.
+@bar key Escape
+@bar expect bar,calendar
+
+# Escape on the popup closes it.
+@calendar key Escape
+wait 1
+@bar expect bar
+
+# A press outside it, on another part of the screen.
+@bar click 720 16
+wait 1
+@bar expect bar,calendar
+@calendar/scrim click 5 5
+wait 1
+@bar expect bar
+
+# A press on the transparent part of its own surface, which is below the panel.
+@bar click 720 16
+wait 1
+@bar expect bar,calendar
+@calendar click 100 290
+wait 1
+@bar expect bar
+
+# Two popups, each with its own state and its own Clay.
+@bar click 720 16
+wait 1
+@bar click 1415 16
+wait 1
+@bar expect bar,calendar,audio
+@audio key Escape
+wait 1
+@bar expect bar,calendar
+@calendar key Escape
+wait 1
+
+# The same name again is the same as new.
+@bar click 720 16
+wait 1
+@calendar snapshot calendar_again
+@calendar key Escape
+wait 1
+@bar expect bar

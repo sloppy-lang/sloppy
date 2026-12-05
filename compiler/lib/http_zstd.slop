@@ -1,0 +1,12 @@
+// What `http` adds in a program that imports `zstd`. It goes on the end of `http.slop`; a program without `zstd` has none of it.
+import std/zstd as zstdFormat
+
+// zstd, for `encodings:`, as Chrome 123 and Firefox 126 accept it over HTTPS. Each piece is a frame of its own, so nothing is kept between them, and at levels 1 to 3
+// it's faster than gzip at the same size. `level` is 1 to 22, as `zstd.compress` takes it.
+pub fn zstd(level: int = 3): Encoding {
+  if level < 1 || level > 22 { panic("zstd's levels are 1 to 22, and this is ${level}") }
+  return encoding("zstd", () => {
+    let c = zstdFormat.compressor(level: level)
+    return Encoder { add: data => c.add(data), finish: () => c.finish() }
+  })
+}

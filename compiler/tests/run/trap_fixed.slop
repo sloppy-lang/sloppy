@@ -1,0 +1,7 @@
+// Asking for a negative number of digits is a bug.
+fn main() {
+  print(1.5.fixed(1)) // expect: 1.5
+  print(1.5.fixed(-1))
+}
+// expect-exit: 101
+// expect-stderr: -1 digits is out of range

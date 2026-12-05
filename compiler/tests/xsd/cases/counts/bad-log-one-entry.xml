@@ -1,0 +1,8 @@
+<!-- wrong: the second batch has one entry, and at least two are needed -->
+<log>
+  <batch>one</batch>
+  <entry>a</entry>
+  <entry>b</entry>
+  <batch>two</batch>
+  <entry>c</entry>
+</log>

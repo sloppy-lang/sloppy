@@ -1,0 +1,9 @@
+<!-- Refused: The xs:explicitTimezone facet is XML Schema 1.1. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Instant">
+    <xs:restriction base="xs:dateTime">
+      <xs:explicitTimezone value="required"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root" type="Instant"/>
+</xs:schema>

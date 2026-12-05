@@ -1,0 +1,30 @@
+import std/fetch
+import std/http
+
+type Tick = { n: int, title: string }
+
+fn main(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0)
+  let api = http.api()
+    .eventStream<Event = Tick>("/ticks", (_, stream) => {
+      stream.comment("connected")
+      for n, title in ["Emma", "Dune", "Beowulf"] {
+        stream.send(Tick { n, title }, event: "lent", id: "${n}")
+        sleep(Duration.millis(20))
+      }
+      return Ok()
+    })
+
+  scope s {
+    s.spawn(() => api.serve(server))
+    let answer = try fetch.client().stream("GET", "http://127.0.0.1:${server.port}/ticks").context("asking")
+    print("${answer.status} ${answer.header("Content-Type") ?? ""}")
+    var body = ""
+    while let piece = try answer.next().context("reading") {
+      body = "${body}${piece.toText() ?? ""}"
+    }
+    print(body.trim())
+    server.stop()
+  }
+  return Ok()
+}

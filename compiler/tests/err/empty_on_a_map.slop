@@ -1,0 +1,8 @@
+import std/collections { Map }
+
+// `Map.empty()` makes one, which is no answer to whether this one is.
+fn main() {
+  let m: Map<string, int> = Map.empty()
+  print("${m.empty()}") // error: `empty` is a function of `Map`, so it's called as `Map.empty(...)`
+  print("${m.create()}") // error: It has `
+}

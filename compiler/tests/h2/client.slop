@@ -1,0 +1,96 @@
+// `import std/fetch`'s own HTTP/2 against `import std/http`'s, as tests/h2/test.sh runs it: `client TLSPORT CERT PORT`, where PORT is the plain one, for HTTP/1.1. Each line it prints is `ok` or `FAILED`, then what.
+import std/fetch
+
+fn check(what: string, good: bool, seen: string) {
+  if good { print("ok ${what}") } else { print("FAILED ${what}: ${seen}") }
+}
+
+// A streamed body's trailers, which are there once `next` has given `None`.
+fn trailersStreamed(client: fetch.Client, base: string, protocol: string) {
+  let res = client.stream("GET", "${base}/trailers") else e {
+    check("${protocol}: streamed trailers", good: false, seen: "${e}")
+    return
+  }
+  var body = ""
+  while true {
+    match res.next() {
+      Ok(Some(piece)) => body = "${body}${piece.toTextLossy()}"
+      Ok(None) => break
+      Err(e) => {
+        check("${protocol}: streamed trailers", good: false, seen: "${e}")
+        return
+      }
+    }
+  }
+  check("${protocol}: streamed trailers", res.protocol == protocol && body == "with trailers\n" && res.trailer("grpc-message") == Some("all good") && res.trailers().length == 2, "${res.protocol} ${body} ${res.trailers()}")
+}
+
+// Trailers count against `maxHead`, as a head does.
+fn tooLarge(base: string, cert: string, protocol: string) {
+  let roomy = fetch.client(tls: fetch.caFile(cert))
+  match roomy.get("${base}/big-trailers") {
+    Ok(res) => check("${protocol}: trailers under maxHead", (res.trailer("x-big") ?? "").length == 4000, "${res.trailers().length}")
+    Err(e) => check("${protocol}: trailers under maxHead", good: false, seen: "${e}")
+  }
+  let small = fetch.client(tls: fetch.caFile(cert), maxHead: 2048)
+  match small.get("${base}/big-trailers") {
+    Ok(res) => check("${protocol}: trailers over maxHead", good: false, seen: "${res.status} ${res.trailers().length}")
+    Err(e: fetch.TooLarge) => check("${protocol}: trailers over maxHead", e.limit == "maxHead" && e.max == 2048, "${e}")
+    Err(e) => check("${protocol}: trailers over maxHead", good: false, seen: "${e}")
+  }
+}
+
+fn main(args: List<string>): Result<void> {
+  let base = "https://localhost:${args.get(0) ?? "0"}"
+  let client = fetch.client(tls: fetch.caFile(args.get(1) ?? ""))
+
+  let hello = try client.get("${base}/?q=fetch").context("asking for /")
+  check("a GET goes over HTTP/2", hello.status == 200 && hello.protocol == "HTTP/2" && hello.text() == "hello localhost:${args.get(0) ?? "0"} fetch\n", "${hello.status} ${hello.protocol} ${hello.text()}")
+
+  let body = "x".repeat(700000)
+  let echoed = try client.send("POST", "${base}/echo", body: body).context("echoing")
+  check("a body both ways", echoed.text() == body && echoed.header("x-length") == Some("700000"), "${echoed.status} ${echoed.bytes.length}")
+
+  let big = try client.get("${base}/big?n=3000000").context("asking for a big one")
+  check("a body bigger than any window", big.bytes.length == 3000000, "${big.bytes.length}")
+
+  let trailed = try client.get("${base}/trailers").context("asking for trailers")
+  check("a response with trailers still ends", trailed.status == 200 && trailed.text() == "with trailers\n", "${trailed.status} ${trailed.text()}")
+  check("and keeps them", trailed.trailer("GRPC-Status") == Some("0") && trailed.trailers() == [("grpc-status", "0"), ("grpc-message", "all good")], "${trailed.trailers()}")
+  check("which aren't headers", trailed.header("grpc-status") == None, "${trailed.headers()}")
+  check("a response without trailers has none", hello.trailers().isEmpty() && hello.trailer("grpc-status") == None, "${hello.trailers()}")
+  let only = try client.get("${base}/trailers-only").context("asking for trailers only")
+  check("trailers after no body", only.status == 200 && (only.trailer("grpc-status") ?? only.header("grpc-status")) == Some("5"), "${only.headers()} ${only.trailers()}")
+  trailersStreamed(client, base, "HTTP/2")
+  tooLarge(base, args.get(1) ?? "", "HTTP/2")
+
+  // The same over HTTP/1.1, where they come after a chunked body.
+  let plain = "http://127.0.0.1:${args.get(2) ?? "0"}"
+  let old = try client.get("${plain}/trailers").context("asking for trailers over HTTP/1.1")
+  check("HTTP/1.1 keeps trailers", old.protocol == "HTTP/1.1" && old.text() == "with trailers\n" && old.trailers() == [("grpc-status", "0"), ("grpc-message", "all good")], "${old.protocol} ${old.trailers()}")
+  let none = try client.get("${plain}/").context("asking for / over HTTP/1.1")
+  check("HTTP/1.1 without trailers has none", none.trailers().isEmpty(), "${none.trailers()}")
+  trailersStreamed(client, plain, "HTTP/1.1")
+  tooLarge(plain, args.get(1) ?? "", "HTTP/1.1")
+
+  // Many at once on the one connection, each with its own task on the server.
+  let results: Channel<bool> = Channel.bounded(64)
+  scope s {
+    for i in 0..64 {
+      s.spawn(() => {
+        let got = client.get("${base}/slow?ms=${50 + i}")
+        results.send(match got {
+          Ok(r) => r.status == 200 && r.text() == "slept ${50 + i}\n" && r.protocol == "HTTP/2"
+          Err(_) => false
+        })
+      })
+    }
+    var good = 0
+    for _ in 0..64 { if results.recv() ?? false { good += 1 } }
+    check("64 at once on one connection", good == 64, "${good}")
+  }
+
+  let missing = try client.get("${base}/nowhere").context("asking for what isn't there")
+  check("a 404 as a problem", missing.status == 404 && missing.text().contains("\"status\":404"), "${missing.status} ${missing.text()}")
+  return Ok()
+}

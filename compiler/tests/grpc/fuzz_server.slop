@@ -1,0 +1,130 @@
+// Fuzzes a service's side of the wire over real sockets: requests a `grpc.service` package answers, made right and then changed —
+// a byte changed, dropped or added, a frame cut, doubled or its length or flag changed, and `grpc-timeout` or `grpc-encoding` made up —
+// sent with `fetch` to a unary rpc, one whose request streams and one that streams both ways. Every one has to come back with a
+// status, from the trailers or the head, the handlers mustn't panic, and the server must answer properly at the end. The first argument
+// says how many rounds, and the seed comes after it.
+import std/binary
+import std/fetch
+import std/grpc
+import std/http
+import std/collections { MutMap }
+
+pub let billing = grpc.service("cases/billing.proto")
+
+type Billing: billing.BillingService = {}
+
+fn Billing.getInvoice(self, request: billing.GetInvoiceRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> {
+  return Ok(billing.Invoice { id: request.id, who: call.value("x-who") ?? "" })
+}
+
+fn Billing.fail(self, request: billing.FailRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> {
+  return Err(grpc.Failed { status: grpc.Status.fromCode(request.status), message: request.message })
+}
+
+fn Billing.slow(self, request: billing.SlowRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> { return Ok(billing.Invoice {}) }
+
+fn Billing.watch(self, request: billing.WatchRequest, out: grpc.Writer<billing.WatchReply>, call: grpc.Call): Result<void, grpc.Failed | Error> {
+  for n in 0..(request.count % 50) { out.send(billing.WatchReply { n }) }
+  return Ok()
+}
+
+fn Billing.collect(self, requests: grpc.Requests<billing.Chunk>, call: grpc.Call): Result<billing.Summary, grpc.Failed | Error> {
+  var count = 0
+  while let _ = try requests.next() { count += 1 }
+  return Ok(billing.Summary { count })
+}
+
+fn Billing.chat(self, requests: grpc.Requests<billing.Note>, out: grpc.Writer<billing.Note>, call: grpc.Call): Result<void, grpc.Failed | Error> {
+  while let note = try requests.next() { out.send(note) }
+  return Ok()
+}
+
+// A number that changes, from the seed, as SplitMix64 mixes.
+fn draw(seed: int): int {
+  var z = seed +% -7046029254386353131
+  z = (z ^ ((z >> 30) & 17179869183)) *% -4658895280553007687
+  z = (z ^ ((z >> 27) & 137438953471)) *% -7723572293110705685
+  return z ^ ((z >> 31) & 8589934591)
+}
+
+fn frame(message: Bytes): Bytes {
+  let w = binary.writer()
+  w.u8(0)
+  w.u32be(message.length)
+  w.bytes(message)
+  return w.finish()
+}
+
+// A copy of `raw`, changed one way: a byte changed, one dropped, some added, cut short, doubled, or the start cut off.
+fn mutate(raw: Bytes, seed: int): Bytes {
+  let way = (seed >> 4) & 7
+  let at = if raw.length > 0 { ((seed >> 8) & 2147483647) % raw.length } else { 0 }
+  let byte = (seed >> 40) & 255
+  if way == 4 { return raw.slice(0, to: at) }
+  if way == 5 { return Bytes.join([raw, raw]) }
+  if way == 6 { return raw.slice(at) }
+  if way == 7 { return raw }
+  let out = MutBytes.empty()
+  for i in 0..raw.length {
+    if way == 0 && i == at {
+      out.push(byte)
+    } else if way != 1 || i != at {
+      out.push(raw.at(i))
+    }
+  }
+  if way == 2 || way == 3 {
+    for i in 0..((seed >> 50) & 7) { out.push((byte + i * 37) & 255) }
+  }
+  return out.freeze()
+}
+
+fn headersFor(seed: int): fetch.Headers {
+  let pick = (seed >> 56) & 15
+  let made = "${(seed >> 12) & 1023}${"HMSmun?x".slice((seed >> 22) & 7, to: ((seed >> 22) & 7) + 1)}"
+  return match pick {
+    0 => [("grpc-timeout", made)]
+    1 => [("grpc-encoding", if (seed & 1) == 0 { "gzip" } else { "identity" })]
+    2 => [("x-who", "fuzz")]
+    3 => [("grpc-timeout", "${(seed >> 12) & 255}m"), ("x-who", "both")]
+    _ => []
+  }
+}
+
+fn main(args: List<string>): Result<void, Error | grpc.Failed | fetch.Failure> {
+  let rounds = args.get(0)?.toInt() ?? 500
+  var seed = args.get(1)?.toInt() ?? 1
+  let app = http.app().grpc(billing.serveBillingService(Billing {}), maxMessage: 4096)
+  let samples = [
+    ("/billing.BillingService/GetInvoice", frame(billing.GetInvoiceRequest { id: 7 }.encode())),
+    ("/billing.BillingService/Fail", frame(billing.FailRequest { status: 5, message: "no", where: "x" }.encode())),
+    ("/billing.BillingService/Watch", frame(billing.WatchRequest { count: 3 }.encode())),
+    ("/billing.BillingService/Collect", Bytes.join([frame(billing.Chunk { n: 1 }.encode()), frame(billing.Chunk { n: 300 }.encode()), frame(Bytes(""))])),
+    ("/billing.BillingService/Chat", Bytes.join([frame(billing.Note { text: "a" }.encode()), frame(billing.Note { text: "bé" }.encode())])),
+  ]
+  var answered = 0
+  let statuses = MutMap.empty<string, int>()
+  scope s {
+    let server = try app.http2().start(s, "127.0.0.1", 0, workers: 2)
+    let base = "http://127.0.0.1:${server.port}"
+    let client = fetch.client(plain: fetch.http2(), timeout: Duration.seconds(10))
+    for _ in 0..rounds {
+      seed = draw(seed)
+      let (path, good) = samples[((seed >> 20) & 2147483647) % samples.length]
+      let sent: fetch.Headers = [("content-type", "application/grpc"), ("te", "trailers")]
+      let response = try client.send("POST", "${base}${path}", body: mutate(good, seed), headers: sent.concat(headersFor(seed)))
+      let status = response.trailer("grpc-status") ?? response.header("grpc-status") else {
+        print("no status, with seed ${seed}: HTTP ${response.status}, ${response.text()}")
+        return Err(Error("a request got no status"))
+      }
+      let message = response.trailer("grpc-message") ?? response.header("grpc-message") ?? ""
+      if message.contains("panicked") { return Err(Error("a handler panicked, with seed ${seed}")) }
+      statuses.put(status, (statuses.get(status) ?? 0) + 1)
+      answered += 1
+    }
+    let api = billing.BillingServiceClient { conn: grpc.connect(base) }
+    assert (try api.getInvoice(billing.GetInvoiceRequest { id: 3 })).id == 3
+  }
+  let counts = statuses.freeze().entries().map(e => "${e.key}: ${e.value}").join(", ")
+  print("fuzzed ${answered} requests to a service, each answered with a status (${counts})")
+  return Ok()
+}

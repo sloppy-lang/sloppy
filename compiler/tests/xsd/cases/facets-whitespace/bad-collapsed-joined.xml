@@ -1,0 +1,4 @@
+<!-- wrong: collapsed: no space between a and b -->
+<root>
+  <collapsed>ab</collapsed>
+</root>

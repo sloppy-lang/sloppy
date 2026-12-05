@@ -1,0 +1,2 @@
+<!-- wrong: there is a full stop after the last item -->
+<list><item>a</item>.</list>

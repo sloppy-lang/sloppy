@@ -1,0 +1,41 @@
+// Uploads over HTTP/2, several at once on one connection, against tests/multipart/h2check.py: the URL, the CA's file, a file to send, how many at once, and `bytes` to
+// send it from memory. A file read from its path parks its task for each piece, which is where two uploads could count on the same room in the connection's window.
+import std/fetch
+import std/fs
+import std/tasks { Atom }
+
+fn said(answer: Result<fetch.Response, fetch.Failure>): string {
+  return match answer {
+    Ok(response) => "${response.status} ${response.text()}"
+    Err(why) => "failed: ${why}"
+  }
+}
+
+fn main(args: List<string>): Result<void> {
+  let url = args.get(0) ?? panic("say where the server is")
+  let ca = args.get(1) ?? panic("say which certificate to trust")
+  let path = args.get(2) ?? panic("say which file to send")
+  let many = (args.get(3) ?? "2").toInt() ?? 2
+  let inMemory = args.get(4) == Some("bytes")
+  let client = fetch.client(tls: Some(fetch.caFile(ca)), timeout: Duration.seconds(60))
+  print("first: ${said(client.upload(url, [fetch.formField("a", "1")]))}")
+  let content = try fs.readBytes(path)
+  let answers: Channel<string> = Channel.bounded(many)
+  // Something else that sleeps, as a server's other tasks would, so a file's read goes to the pool and its task parks for it.
+  let left = Atom.new(many)
+  scope s {
+    s.spawn(() => {
+      while left.get() > 0 { sleep(Duration.millis(200)) }
+    })
+    for _ in 0..many {
+      s.spawn(() => {
+        let part = if inMemory { fetch.formBytes("f", content, "f") } else { fetch.formFile("f", path) }
+        answers.send(said(client.upload(url, [part])))
+        left.update(n => n - 1)
+      })
+    }
+  }
+  for n in 0..many { print("upload ${n}: ${answers.recv() ?? "nothing"}") }
+  fetch.closeIdle()
+  return Ok()
+}

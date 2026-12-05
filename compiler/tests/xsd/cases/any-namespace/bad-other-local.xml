@@ -1,0 +1,2 @@
+<!-- wrong: the child is in no namespace, which ##other leaves out too -->
+<w:other xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c"><x/></w:other>

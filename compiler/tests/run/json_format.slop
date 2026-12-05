@@ -1,0 +1,175 @@
+// A format respells a whole API's names: fields by its casing, a union's tag by its `unionTag`, and nothing that's a `Map`'s key or a variant's name.
+import std/format { Casing }
+import std/json
+import std/collections { Map }
+import std/tasks { catchPanic }
+
+let github = json.format(casing: .SnakeCase, unionTag: "kind")
+let kebab = json.format(casing: .KebabCase)
+let pascal = json.format(casing: .PascalCase)
+let camel = json.format(casing: .CamelCase)
+
+type Address: Marshal = { streetName: string, postCode: string }
+type Line: Marshal = { productId: string, quantity: int }
+type Order: Marshal = {
+  orderId: int,
+  lines: List<Line>,
+  shipTo: Address?, // a record that can be left out
+  pricesByCode: Map<string, int>, // keys are data, and stay as they are
+  giftWrap: bool = false,
+  userID: string,
+}
+
+type Event: Marshal =
+  | Opened { pullRequest: int, openedBy: string }
+  | Closed(int)
+  | Ping
+
+// Two fields a format would spell the same, which a format can't write or read, and a variant with a field that's a format's tag.
+type Clash: Marshal = { userId: int, userID: int }
+type Kinds: Marshal =
+  | Sorted { kind: string }
+  | Plain
+
+// Each name below as a field, as a writer has its keys respelled by the compiler, which has to come to what `spell` does.
+type Names: Marshal = { createdAt: int, userID: int, HTTPServer: int, x2: int, line2Total: int, already_snake: int, URL: int, a: int, getHTTP2Response: int, ID: int, http2Server: int, x: int, ørnId: int, Étage: int }
+
+fn keysOf(text: string): List<string> { return json.parse(text).expect("it's JSON").fields().keys() }
+
+type Stay: Marshal = { fromDay: int, toDay: int } where self.toDay > self.fromDay
+
+fn main() {
+  // The one place names are respelled, with what's hard about it.
+  let names = ["createdAt", "userID", "HTTPServer", "x2", "line2Total", "already_snake", "URL", "a", "getHTTP2Response", "ID", "http2Server", "x", "ørnId", "Étage"]
+  for name in names {
+    print("${name}: ${Casing.SnakeCase.spell(name)} ${Casing.KebabCase.spell(name)} ${Casing.PascalCase.spell(name)} ${Casing.CamelCase.spell(name)} ${Casing.AsWritten.spell(name)}")
+  }
+  // A key a view gave that couldn't be a name stays as it is, and so does nothing at all.
+  print("[${Casing.PascalCase.spell("user-id")}] [${Casing.CamelCase.spell("")}]")
+  let fields = Names { createdAt: 1, userID: 2, HTTPServer: 3, x2: 4, line2Total: 5, already_snake: 6, URL: 7, a: 8, getHTTP2Response: 9, ID: 10, http2Server: 11, x: 12, ørnId: 13, Étage: 14 }
+  assert keysOf(github.encode(fields)) == names.map(n => Casing.SnakeCase.spell(n))
+  assert keysOf(kebab.encode(fields)) == names.map(n => Casing.KebabCase.spell(n))
+  assert keysOf(pascal.encode(fields)) == names.map(n => Casing.PascalCase.spell(n))
+  assert keysOf(camel.encode(fields)) == names.map(n => Casing.CamelCase.spell(n))
+  assert keysOf(json.encode(fields)) == names
+  for format in [github, kebab, pascal, camel] {
+    assert format.decode<Names>(format.encode(fields)) == Ok(fields)
+    // And the long way, which reads with the prelude's spelling where the writer used the compiler's.
+    assert json.__from<Names>(json.parse(format.encode(fields)).expect("it's JSON").marshal(), format: format) == Ok(fields)
+  }
+
+  let order = Order {
+    orderId: 7,
+    lines: [Line { productId: "apple", quantity: 2 }],
+    shipTo: Some(Address { streetName: "Storgata 1", postCode: "0155" }),
+    pricesByCode: Map.empty<string, int>().put("appleRed", 5).put("pear_green", 3),
+    giftWrap: true,
+    userID: "u1",
+  }
+  let snake = github.encode(order)
+  print("snake: ${snake}")
+  assert github.decode<Order>(snake) == Ok(order)
+  let dashed = kebab.encode(order)
+  print("kebab: ${dashed}")
+  assert kebab.decode<Order>(dashed) == Ok(order)
+  let bare = order with { shipTo: None }
+  assert github.decode<Order>(github.encode(bare)) == Ok(bare)
+
+  // A field with a default is read by its wire name, and left as the default when it isn't there.
+  let short = github.decode<Order>("{\"order_id\":1,\"lines\":[],\"ship_to\":null,\"prices_by_code\":{},\"user_id\":\"u\"}").expect("it's all there")
+  print("default: ${short.giftWrap}")
+  let wrapped = github.decode<Order>("{\"order_id\":1,\"lines\":[],\"ship_to\":null,\"prices_by_code\":{},\"user_id\":\"u\",\"gift_wrap\":true}").expect("it's all there")
+  print("given: ${wrapped.giftWrap}")
+  // The program's own names aren't the wire's in this format.
+  print("as written: ${github.decode<Order>(json.encode(order)).isErr()}")
+
+  // A problem says where with the wire's names.
+  match github.decode<Order>("{\"order_id\":1,\"lines\":[{\"quantity\":1}],\"ship_to\":{\"street_name\":\"x\"},\"prices_by_code\":{},\"user_id\":\"u\"}") {
+    Ok(_) => print("read something that's wrong")
+    Err(found) => print("problems: ${found}")
+  }
+  match github.decode<Order>("{\"order_id\":1,\"lines\":[{\"quantity\":1}],\"prices_by_code\":{},\"user_id\":\"u\"}", pathForm: .Pointer) {
+    Ok(_) => print("read something that's wrong")
+    Err(found) => print("pointers: ${found}")
+  }
+
+  // A union's tag is `kind`, and its variants keep their names.
+  let events = [Event.Opened { pullRequest: 12, openedBy: "ada" }, Event.Closed(12), Event.Ping]
+  let written = github.encode(events)
+  print("events: ${written}")
+  assert github.decode<List<Event>>(written) == Ok(events)
+  match github.decode<Event>("{\"type\":\"Ping\"}") {
+    Ok(_) => print("read a tag by the wrong name")
+    Err(found) => print("tag: ${found}")
+  }
+  print("kebab events: ${kebab.encode(events)}")
+  print("pascal events: ${pascal.encode(events)}")
+  assert pascal.decode<List<Event>>(pascal.encode(events)) == Ok(events)
+
+  // A path made from a type is written out with the format's names too.
+  let found = format.problemAt(@Order.lines[0].productId, "unknown_product", "there's no such product").render(casing: github.casing, unionTag: github.unionTag)
+  print("path: ${found.fields.join(", ")}")
+  print("plain path: ${format.problemAt(@Order.shipTo.postCode, "x", "y").render().fields.join(", ")}")
+
+  // A program with a format has writers that ask how to spell each key, and as written they have to say what the tree does.
+  assert json.encode(order) == json.__encode(__marshal(order))
+  assert json.encode(events) == json.__encode(__marshal(events))
+
+  // What a format can't do says so when it's asked, and plain JSON is as it was.
+  print("clash plain: ${json.encode(Clash { userId: 1, userID: 2 })}")
+  print("clash written: ${catchPanic(() => github.encode(Clash { userId: 1, userID: 2 })).isErr()}")
+  print("clash read: ${catchPanic(() => github.decode<Clash>("{\"user_id\":1}")).isErr()}")
+  print("no fields: ${github.encode([Kinds.Plain])}")
+  print("another tag: ${kebab.encode(Kinds.Sorted { kind: "a" })}")
+  match catchPanic(() => github.encode(Kinds.Sorted { kind: "a" })) {
+    Ok(_) => print("wrote a tag twice")
+    Err(why) => print(why.message())
+  }
+  print("tag read: ${catchPanic(() => github.decode<Kinds>("{\"kind\":\"Sorted\",\"kind2\":\"a\"}")).isErr()}")
+
+  // As written, a format is `encode` and `decode`.
+  let plain = json.format()
+  assert plain.encode(order) == json.encode(order)
+  print("plain: ${plain.decode<Order>(json.encode(order)) == Ok(order)}")
+
+  // A broken rule is a problem in a format too, and not a panic in its reader.
+  if let Err(found) = github.decode<Stay>(`{"from_day": 3, "to_day": 1}`) { print(json.encode(found)) }
+}
+
+// expect: createdAt: created_at created-at CreatedAt createdAt createdAt
+// expect: userID: user_id user-id UserID userID userID
+// expect: HTTPServer: http_server http-server HTTPServer httpServer HTTPServer
+// expect: x2: x2 x2 X2 x2 x2
+// expect: line2Total: line2_total line2-total Line2Total line2Total line2Total
+// expect: already_snake: already_snake already-snake Already_snake already_snake already_snake
+// expect: URL: url url URL url URL
+// expect: a: a a A a a
+// expect: getHTTP2Response: get_http2_response get-http2-response GetHTTP2Response getHTTP2Response getHTTP2Response
+// expect: ID: id id ID id ID
+// expect: http2Server: http2_server http2-server Http2Server http2Server http2Server
+// expect: x: x x X x x
+// expect: ørnId: ørn_id ørn-id ØrnId ørnId ørnId
+// expect: Étage: étage étage Étage étage Étage
+// expect: [user-id] []
+// expect: snake: {"order_id":7,"lines":[{"product_id":"apple","quantity":2}],"ship_to":{"street_name":"Storgata 1","post_code":"0155"},"prices_by_code":{"appleRed":5,"pear_green":3},"gift_wrap":true,"user_id":"u1"}
+// expect: kebab: {"order-id":7,"lines":[{"product-id":"apple","quantity":2}],"ship-to":{"street-name":"Storgata 1","post-code":"0155"},"prices-by-code":{"appleRed":5,"pear_green":3},"gift-wrap":true,"user-id":"u1"}
+// expect: default: false
+// expect: given: true
+// expect: as written: true
+// expect: problems: lines[0].product_id: this has to be there, as text; ship_to.post_code: this has to be there, as text
+// expect: pointers: /lines/0/product_id: this has to be there, as text
+// expect: events: [{"kind":"Opened","pull_request":12,"opened_by":"ada"},{"kind":"Closed","value":12},{"kind":"Ping"}]
+// expect: tag: kind: this has to be there, as text
+// expect: kebab events: [{"type":"Opened","pull-request":12,"opened-by":"ada"},{"type":"Closed","value":12},{"type":"Ping"}]
+// expect: pascal events: [{"type":"Opened","PullRequest":12,"OpenedBy":"ada"},{"type":"Closed","Value":12},{"type":"Ping"}]
+// expect: path: lines[0].product_id
+// expect: plain path: shipTo.postCode
+// expect: clash plain: {"userId":1,"userID":2}
+// expect: clash written: true
+// expect: clash read: true
+// expect: no fields: [{"kind":"Plain"}]
+// expect: another tag: {"type":"Sorted","kind":"a"}
+// expect: `Sorted` has a field that this format calls `kind`, which is what says which variant a union is, so one of the two needs another name
+// expect: tag read: true
+// expect: plain: true
+// expect: {"problems":[{"fields":["to_day","from_day"],"code":"invalid","message":"this value isn't valid"}]}

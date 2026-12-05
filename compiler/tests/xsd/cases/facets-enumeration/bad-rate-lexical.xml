@@ -1,0 +1,4 @@
+<!-- wrong: rate: 1,0 is not a decimal at all -->
+<root xmlns:x="urn:example:a">
+  <rate>1,0</rate>
+</root>

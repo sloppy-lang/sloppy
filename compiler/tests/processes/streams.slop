@@ -1,0 +1,49 @@
+// What a program starts through Gooey, for what test.sh does to the program. There's no real window: test.sh sets SDL_VIDEODRIVER=dummy.
+import std/gooey.*
+
+link "support.c"
+
+extern "support.h" {
+  fn proc_ready()
+}
+
+mutable type Started = {
+  var stream: Stream?,
+  var command: Command?,
+  var ready: bool,
+}
+
+fn main(args: List<string>) {
+  let kind = args[0]
+  if kind == "detached" {
+    if !startDetached(["sh", "-c", "sleep 1000"]) { panic("can't start it") }
+    proc_ready()
+  }
+  let started = Started { stream: None, command: None, ready: kind == "detached" }
+  // A child of its own, and one of that child's, in the group that the stream made for them.
+  let script = "sleep 1000 & echo up; wait"
+  runSurfaces(() => {
+    if kind == "stream" && started.stream.isNone() { started.stream = startStream(["sh", "-c", script]) }
+    // Exits at once and means to leave that behind, as `wl-copy` does.
+    if kind == "daemonizes" && started.command.isNone() { started.command = startCommand(["sh", "-c", "sleep 1000 >/dev/null 2>&1 &"], daemonizes: true) }
+    // As an editor runs a compiler, for what that goes on to start. It says for itself when it's ready.
+    if kind == "these" && started.stream.isNone() { started.stream = startStream(args.drop(1)) }
+    if kind == "command" && started.command.isNone() { started.command = startCommand(["sh", "-c", "sleep 1000 & wait"]) }
+    Window("streams", width: 100, height: 100) {
+      if let stream = started.stream {
+        for _ in stream.lines() {
+          if !started.ready {
+            started.ready = true
+            proc_ready()
+          }
+        }
+      }
+      // Nothing comes out of this one, and starting it is as much as can be waited for.
+      if started.command.isSome() && !started.ready {
+        started.ready = true
+        proc_ready()
+      }
+      Text("running")
+    }
+  })
+}

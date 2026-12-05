@@ -1,0 +1,29 @@
+// Slow tests, wrong for any list of four or more, where shrinking would take longer than there is: the first has a timeout of its own, and the second
+// only what's left of the whole run's, which test.sh sets with `--timeout`. Each stops shrinking in time to say what it found, and fails with its seed
+// rather than by running out of time.
+//
+// Each run waits 30 ms on another core, which goes by the real clock, so it's slow however fast the machine is, and shrinking, which takes a couple of
+// hundred runs here, can never finish in the seconds there are.
+import std/test { any }
+
+fn slowly() {
+  scope s {
+    let waited = s.parallel(() => {
+      sleep(Duration.millis(30))
+      return 0
+    })
+    let _ = waited.wait()
+  }
+}
+
+sim test "slow and wrong" (timeout: "4s") {
+  let xs = any<List<u8>>()
+  slowly()
+  assert xs.length < 4
+}
+
+sim test "slow and wrong, with only the run's time" {
+  let xs = any<List<u8>>()
+  slowly()
+  assert xs.length < 4
+}

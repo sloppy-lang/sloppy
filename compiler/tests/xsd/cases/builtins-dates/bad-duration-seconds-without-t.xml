@@ -1,0 +1,4 @@
+<!-- wrong: duration: seconds with no T before them -->
+<root>
+  <duration>P1S</duration>
+</root>

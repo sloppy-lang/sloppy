@@ -1,0 +1,53 @@
+// `Currency`, `TimeZone` and `Instant` bound to one column, on SQLite: a `text` column holds a currency's code or a zone's name, an `integer` one ISO
+// 4217's number, and a `text` one an `Instant` in UTC with six places. tests/sql/currency_columns.slop does the same on PostgreSQL.
+import std/money { Currency }
+import std/time { Instant, TimeZone }
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table cc_prices (id integer primary key, code text, num integer, zone text, at text);
+}
+
+column cc_prices.code: Currency
+column cc_prices.num: Currency
+column cc_prices.zone: TimeZone
+column cc_prices.at: Instant
+
+fn opened(): Db {
+  let db = Db.open(":memory:").expect("open")
+  db.migrate().expect("migrate")
+  return db
+}
+
+fn failure(result: Result<Option<Currency?>, DbError>): string {
+  return if let Err(e) = result { "${e.state} ${e.message}" } else { "read" }
+}
+
+test "what's written is what the column takes, and it reads back the same" {
+  let db = opened()
+  let oslo = TimeZone.of("Europe/Oslo").expect("Oslo")
+  let nok = Currency.NOK
+  let at = Instant.parse("2026-11-28T23:30:00.5Z").expect("a moment")
+  let _ = db.sql { insert into cc_prices (id, code, num, zone, at) values (1, ${Currency.NOK}, ${nok}, ${oslo}, ${at}) }.expect("insert")
+  let raw = db.sql { select cast(code as text) as code, cast(num as text) as num, cast(zone as text) as zone, cast(at as text) as at from cc_prices }.expect("raw")
+  assert raw.map(r => "${r.code ?? ""} ${r.num ?? ""} ${r.zone ?? ""} ${r.at ?? ""}") == ["NOK 578 Europe/Oslo 2026-11-28T23:30:00.500000Z"]
+  let back = db.sql { select code, num, zone, at from cc_prices where id = 1 }.expect("read").expect("a row")
+  assert back.code == Some(Currency.NOK)
+  assert back.num == Some(Currency.NOK)
+  assert back.zone?.id == Some("Europe/Oslo")
+  assert back.at == Some(at)
+  // A query by a currency sends what the column holds.
+  assert db.sql { select id from cc_prices where num = ${nok} }.expect("by number") == [1]
+  assert db.sql { select id from cc_prices where code = ${Currency.NOK} }.expect("by code") == [1]
+}
+
+test "what isn't a currency, a zone or a moment fails the row" {
+  let db = opened()
+  let _ = db.sql { insert into cc_prices (id, code, num, zone, at) values (2, 'XAU', 959, 'europe/oslo', '2026-11-28 23:30:00'), (3, 'nok', 999, 'Europe/Olso', null) }.expect("insert")
+  assert failure(db.sql { select code from cc_prices where id = 2 }) == "SL002 column `code`: `XAU` is in ISO 4217, but has no minor unit, so it isn't a currency here"
+  assert failure(db.sql { select num from cc_prices where id = 2 }) == "SL002 column `num`: `959` is ISO 4217's number for XAU, which has no minor unit, so it isn't a currency here"
+  assert failure(db.sql { select code from cc_prices where id = 3 }) == "SL002 column `code`: `nok` isn't a currency's code: they're written in capitals, as `NOK`"
+  assert failure(db.sql { select num from cc_prices where id = 3 }) == "SL002 column `num`: `999` is ISO 4217's number for XXX, which has no minor unit, so it isn't a currency here"
+  if let Err(e) = db.sql { select zone from cc_prices where id = 2 } { assert e.message == "column `zone`: there's no time zone called `europe/oslo`" } else { assert false }
+  if let Err(e) = db.sql { select at from cc_prices where id = 2 } { assert e.state == "SL002" } else { assert false }
+}

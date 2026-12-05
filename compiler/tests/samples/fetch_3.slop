@@ -1,0 +1,21 @@
+import std/fetch
+import std/tar
+import std/fs
+
+fn backUp(client: fetch.Client, url: string, names: List<string>): Result<int, fetch.Failure> {
+  // A file, read as it's sent, and with `offset:` and `length:` a part of one.
+  let sent = try client.send("PUT", "${url}/latest.tar", body: fetch.fromFile("backup.tar"))
+  if !sent.ok() { return Ok(sent.status) }
+  // Pieces, each sent before the next is made.
+  let made = fetch.fromPieces(out => {
+    let archive = tar.writer()
+    for name in names { out.send(archive.add(name, try fs.readBytes(name))) }
+    out.send(archive.finish())
+    return Ok()
+  })
+  return Ok((try client.send("PUT", "${url}/files.tar", body: made)).status)
+}
+
+fn main(args: List<string>) {
+  print(debug(backUp(fetch.client(), args[0], args.slice(1))))
+}

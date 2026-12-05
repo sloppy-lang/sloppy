@@ -1,0 +1,24 @@
+// A column read into, or set from, a type of one value it hasn't been said to hold: the help is the `column` line that says so.
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table items (id integer primary key, name text not null);
+}
+
+type ItemId(int)
+type Name(string)
+type Item = { id: ItemId, name: string }
+type Rename = changes Item { name }
+type Named = { id: int, name: Name }
+type Renamed = changes Named { name }
+
+fn find(db: Db, id: int): Result<Item?, DbError> {
+  return db.sql<Item> { select id, name from items where id = ${id} } // error `id`: `column items.id: ItemId`
+}
+
+fn rename(db: Db, id: int, patch: Renamed): Result<void, DbError> {
+  let _ = try db.sql { update items set ${patch} where id = ${id} } // error `patch`: Add a line after the `schema`, as `column users.name: Name`
+  return Ok()
+}
+
+fn main() {}

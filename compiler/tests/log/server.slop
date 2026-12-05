@@ -1,0 +1,22 @@
+// What `tests/log/test.sh` runs for several workers sharing one file: a line per request, and more on the way out.
+import std/http
+import std/log
+import std/io { stdout }
+
+let requests = log.Logger("requests")
+
+fn main(args: List<string>): Result<void> {
+  log.setup([log.file(args[0], rotate: .Size(args[1].toInt() ?? 0), keep: 1000)])
+  requests.info("started")
+  let server = try http.bind("127.0.0.1", 0, workers: args[2].toInt() ?? 1)
+  print("port ${server.port}")
+  stdout.flush()
+  http.app()
+    .get("/log", req => {
+      let id = req.queryParam("id") ?? "none"
+      for i in 0..20 { requests.info("request ${id} line ${i}") }
+      return "ok"
+    })
+    .serve(server)
+  return Ok()
+}

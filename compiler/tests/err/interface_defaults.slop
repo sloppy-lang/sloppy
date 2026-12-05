@@ -1,0 +1,14 @@
+// What's left out is filled in where a method's called, which through an interface doesn't know whose it is. This used to crash the compiler.
+type R =
+  | A
+  | B
+
+interface Asks<E> {
+  fn ask(self, say: fn(E): R = _ => R.A): R // error: a parameter of the interface method `ask` can't have a default
+  fn plain(self, n: int = 1): int // error: a parameter of the interface method `plain` can't have a default
+  fn fine(self, n: int): int
+}
+
+fn main() {
+  print("nothing")
+}

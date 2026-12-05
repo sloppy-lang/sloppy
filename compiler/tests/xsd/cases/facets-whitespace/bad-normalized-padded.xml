@@ -1,0 +1,4 @@
+<!-- wrong: normalized: a space after b, which a normalizedString keeps -->
+<root>
+  <normalized>a  b </normalized>
+</root>

@@ -1,0 +1,4 @@
+<!-- wrong: nmtoken: empty -->
+<root xmlns:p="urn:example:p">
+  <nmtoken></nmtoken>
+</root>

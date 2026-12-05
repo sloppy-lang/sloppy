@@ -1,0 +1,4 @@
+<!-- wrong: decimal: an underscore between digits -->
+<root>
+  <decimal>1_000</decimal>
+</root>

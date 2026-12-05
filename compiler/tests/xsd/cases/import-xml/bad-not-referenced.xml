@@ -1,0 +1,4 @@
+<!-- wrong: p has xml:base, which is declared and which only text refers to -->
+<text xml:lang="en">
+  <p xml:base="http://example.com/">Hello</p>
+</text>

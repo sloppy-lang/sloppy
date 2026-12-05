@@ -1,0 +1,350 @@
+<!-- The pattern facet: a pattern has to match the whole value, in XML Schema's own regular expression language.
+     The root takes any of its children, any number of times, in any order: each child is one type under test. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element name="whole">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="abc"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="branches">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="ab|cd"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="animal">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="cat|dog|bird"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="empty-branch">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="yes|"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="range">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="a{2,4}"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="exact">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="b{3}"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="at-least">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="c{2,}"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="zero-times">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="ab{0}c{0,0}d"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="marks">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="x?y*z+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="groups">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="(ab)+c?"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="backtrack">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="(a|b)*abb"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="nested-stars">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="(a*)*b"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="counted-group">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="([0-9]{2}-){2,3}[0-9]{2}"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="class">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="[a-cx-z]+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="negated">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="[^0-9]+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="subtraction">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="[a-z-[aeiou]]+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="class-hyphen">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="[a\-z]+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="class-escapes">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="[\d\-.]+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="digits">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\d+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="non-digits">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\D+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="word">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\w+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="non-word">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\W+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="spaces">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="a\s+b"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="non-spaces">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\S+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="name-start">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\i\c*"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="not-name-start">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\I+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="not-name">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\C+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="letters">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\p{L}+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="capitalized">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\p{Lu}\p{Ll}*"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="year">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\p{Nd}{4}"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="not-letters">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\P{L}+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="punctuation">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\p{P}+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="basic-latin">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\p{IsBasicLatin}+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="not-basic-latin">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\P{IsBasicLatin}+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="dot">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="a.c"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="literal-anchors">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="^abc$"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="escaped-anchors">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\^a\$"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="escapes">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="a\.b\-c\\d"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="control-escapes">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="a\nb\tc\rd"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="metacharacters">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="\(\)\[\]\{\}\*\+\?\|"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="either">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="[0-9]+"/>
+              <xs:pattern value="[a-z]+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="both-steps" type="LowerThree"/>
+        <xs:element name="three-steps" type="LowerThreeNoVowelStart"/>
+        <xs:element name="collapsed-first">
+          <xs:simpleType>
+            <xs:restriction base="xs:token">
+              <xs:pattern value="[a-z]+ [a-z]+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="not-collapsed">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value="[a-z]+ [a-z]+"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="lexical-integer">
+          <xs:simpleType>
+            <xs:restriction base="xs:integer">
+              <xs:pattern value="[0-9]{3}"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="flag">
+          <xs:simpleType>
+            <xs:restriction base="xs:boolean">
+              <xs:pattern value="true|1"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="nothing">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:pattern value=""/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+  <xs:simpleType name="Lower">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[a-z]+"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="LowerThree">
+    <xs:restriction base="Lower">
+      <xs:pattern value=".{3}"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="LowerThreeNoVowelStart">
+    <xs:restriction base="LowerThree">
+      <xs:pattern value="[^aeiou].*"/>
+    </xs:restriction>
+  </xs:simpleType>
+</xs:schema>

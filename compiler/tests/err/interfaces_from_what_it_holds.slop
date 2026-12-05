@@ -1,0 +1,26 @@
+// A type of one value that says it's an interface gets the methods it doesn't write from what it holds, when that's one too.
+interface Shape { fn area(self): float }
+interface Plus<T> { fn plus(self, other: T): T }
+interface Many<T> { fn all(self): List<T> }
+interface Valued { fn value(self): int }
+
+type Odd = { side: float }
+fn Odd.area(self): float { return self.side }
+type Count: Plus<Count>, Many<Count>, Valued = { n: int }
+fn Count.plus(self, other: Count): Count { return Count { n: self.n + other.n } }
+fn Count.all(self): List<Count> { return [self] }
+fn Count.value(self): int { return self.n }
+
+type Email(string): Shape // error: `Email` conforms to `Shape`, but has no method `area`
+type Around(Odd): Shape // error: Write `type Odd: Shape`. Then `Around` gets them from what it holds
+type Ruled(Count): Plus<Ruled> where self.n >= 0 // error: `Ruled` can't get `plus` from what it holds, as what `plus` returns would have to pass `Ruled`'s rule
+type Listed(Count): Many<Listed> // error: `Listed` can't get `all` from what it holds, as `all` has a `Listed` inside another type
+type Reads(Count): Valued // error: `Reads` reads what it holds with `.value`, so it can't have `Valued`'s `value`
+type Named(n: Count): Valued
+// Its own method is checked as the interface says, as any type's is.
+type Wrong(Count): Plus<Wrong> // error: `Wrong` conforms to `Plus<Wrong>`, but its `plus` takes `int` where the interface says `Wrong`
+fn Wrong.plus(self, other: int): Wrong { return self }
+
+fn main() {
+  print("${Named(Count { n: 2 }).value()}")
+}

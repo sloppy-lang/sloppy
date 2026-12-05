@@ -1,0 +1,23 @@
+import std/sql { Db, DbError, UniqueViolation }
+
+// A package with tables of its own, which it sets up on a connection it's given. `Db` here is the caller's.
+schema sqlite {
+  create table things (order_id integer primary key, weight integer not null) strict;
+}
+
+pub type Refused = { why: string }
+
+pub fn install(db: Db): Result<void, DbError> {
+  try db.sql { create table if not exists things (order_id integer primary key, weight integer not null) strict }
+  return Ok()
+}
+
+pub fn thingFor(db: Db, id: int): Result<int?, DbError> {
+  return db.sql { select weight from things where order_id = ${id} }
+}
+
+pub fn record(db: Db, id: int, fail: bool): Result<void, DbError | UniqueViolation | Refused> {
+  try db.sql { insert into things (order_id, weight) values (${id}, ${id * 10}) }
+  if fail { return Err(Refused { why: "no" }) }
+  return Ok()
+}

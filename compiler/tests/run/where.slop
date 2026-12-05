@@ -1,0 +1,42 @@
+// A rule is asked whenever a value is made: by a conversion, a literal or `with`. What's written out is asked in the build, and is the type
+// itself. Anything else is asked when the program runs, and gives a `Result`.
+type Quantity(int) where self > 0
+type Email(string) where self.value.contains("@")
+type Tags(List<string>) where !self.value.isEmpty()
+type Span = { from: int, to: int } where self.to >= self.from
+fn atLeast(n: int): int { return n }
+type Pair = { low: int, high: int } where self.high >= atLeast(self.low)
+
+// A type's own `of` is only its own.
+type Port(int) where self >= 1 && self <= 65535
+fn Port.of(raw: string): Result<Port, Error> {
+  let n = raw.toInt() else { return Err(Error("not a number")) }
+  return Port(n)
+}
+
+let FIRST = Quantity(1)
+let WHOLE = Span { from: 0, to: 10 }
+
+fn main(args: List<string>) {
+  let zero = args.length // no arguments, so nothing here is known until it runs
+  print("${FIRST.value} ${WHOLE.to}") // expect: 1 10
+  print(debug(Quantity(zero + 2))) // expect: Ok(2)
+  print(debug(Quantity(zero))) // expect: Err("this isn't a valid `Quantity`, which has to satisfy `self > 0`")
+  print(Email("${zero}@example.com").expect("an address").value) // expect: 0@example.com
+  print("${Email("nobody${zero}").isErr()}") // expect: true
+  let none: List<string> = []
+  print("${Tags(none).isErr()}") // expect: true
+  print("${Tags(["a${zero}"]).isOk()}") // expect: true
+  print(debug(Port.of("x"))) // expect: Err("not a number")
+  print("${(Port.of("80") ?? Port(1)).value}") // expect: 80
+
+  // A `with` asks again only when it changes what the rule reads.
+  let span = Span { from: zero, to: zero + 1 }.expect("one after the other")
+  print("${(span with { to: zero + 5 }).expect("later").to}") // expect: 5
+  print("${(span with { to: zero - 1 }).isErr()}") // expect: true
+  print("${Span { from: 1 + zero, to: zero }.isErr()}") // expect: true
+  print("${Pair { low: zero + 2, high: zero + 1 }.isErr()}") // expect: true
+  print("${Pair { low: zero + 1, high: zero + 2 }.isErr()}") // expect: false
+  print("${Email("${zero}").isErr()}") // expect: true
+  print("${Tags(args).isErr()}") // expect: true
+}

@@ -1,0 +1,2 @@
+<!-- wrong: the new Contact has no email -->
+<n:customer xmlns:n="urn:example:narrow"><contact kind="home"><phone>1</phone><email>a@example.com</email></contact><city>Oslo</city><country>NO</country></n:customer>

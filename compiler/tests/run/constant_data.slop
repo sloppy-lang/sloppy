@@ -1,0 +1,110 @@
+import std/collections { MutMap }
+
+// Literal data at the top level is shared and immortal. Nothing may count it, free it, or change it in place, however it's used.
+type Font =
+  | Sans(int)
+  | Mono { size: int, medium: bool }
+  | Default
+
+type Style = { font: Font, color: int, name: string, scale: float, note: string?, tags: List<string> }
+
+type Point = { x: int, y: int }
+type Id(int)
+type Email(string)
+type Box<T> = { value: T }
+
+let KEYWORDS = ["fn", "let", "var"]
+let EMPTY: List<int> = []
+let NUMBERS = [1, -2, 0x10]
+let FLOATS: List<float> = [1, 2.5, -3]
+let GRID = [[1, 2], [3]]
+let ORIGIN = Point { x: 0, y: -1 }
+let POINTS = [ORIGIN, Point { x: 1, y: 1 }]
+let SIZE = 13
+let CAPTION = Style {
+  font: .Mono { size: SIZE, medium: true },
+  color: 0xFF,
+  name: "caption",
+  scale: 1,
+  note: None,
+  tags: ["small", "muted"],
+}
+let HEADING = Style { font: Font.Sans(20), color: 1, name: "heading", scale: 1.5, note: Some("big"), tags: [] }
+let FONTS: List<Font> = [.Default, Font.Sans(1), .Mono { size: 2, medium: false }]
+let MAYBE = Some("present")
+let NOTHING: int? = None
+let FAILED: Result<int, string> = Err("no")
+let PAIRS = [("a", 1), ("b", 2)]
+let ALIAS = KEYWORDS
+let LATER = [DECLARED_AFTER]
+let DECLARED_AFTER = 7
+let IDS = [Id(1), Id(2)]
+let MAIL = Email("a@b")
+let BOXED = Box { value: "inside" }
+let RED = Font.Default
+let Font.TITLE = Font.Sans(40)
+
+fn fontText(f: Font): string {
+  return match f {
+    .Sans(n) => "sans ${n}"
+    .Mono { size, medium } => "mono ${size} ${medium}"
+    .Default => "default"
+  }
+}
+
+fn addTo(xs: List<string>): List<string> { return xs.add("more") }
+fn hold(xs: List<string>): List<string> { return xs }
+
+fn main() {
+  print("${KEYWORDS} ${KEYWORDS.length} ${KEYWORDS[1]}") // expect: ["fn", "let", "var"] 3 let
+  print("${KEYWORDS.contains("var")} ${KEYWORDS.contains("if")}") // expect: true false
+  print("${EMPTY} ${EMPTY.length} ${debug(EMPTY.first())}") // expect: [] 0 None
+  print("${NUMBERS} ${FLOATS} ${GRID[0][1]} ${GRID}") // expect: [1, -2, 16] [1.0, 2.5, -3.0] 2 [[1, 2], [3]]
+  print("${ORIGIN} ${POINTS[0] == ORIGIN} ${POINTS[1].x}") // expect: Point { x: 0, y: -1 } true 1
+  print("${CAPTION.name} ${CAPTION.color} ${CAPTION.scale} ${debug(CAPTION.note)} ${CAPTION.tags}") // expect: caption 255 1.0 None ["small", "muted"]
+  print(fontText(CAPTION.font)) // expect: mono 13 true
+  print("${HEADING.note ?? "none"} ${fontText(HEADING.font)} ${HEADING.tags.length}") // expect: big sans 20 0
+  print(FONTS.map((f) => fontText(f)).join(", ")) // expect: default, sans 1, mono 2 false
+  print("${debug(MAYBE)} ${MAYBE ?? "other"} ${NOTHING ?? 5} ${FAILED ?? 6}") // expect: Some("present") present 5 6
+  print("${PAIRS} ${PAIRS[1][0]}") // expect: [("a", 1), ("b", 2)] b
+  print("${ALIAS} ${LATER}") // expect: ["fn", "let", "var"] [7]
+  print("${IDS.length} ${IDS[1].value} ${MAIL.value} ${BOXED.value}") // expect: 2 2 a@b inside
+  print("${fontText(RED)} ${fontText(Font.TITLE)}") // expect: default sans 40
+
+  // Each of these would write to it, if it were treated as something only one holder has.
+  let more = KEYWORDS.add("if")
+  print("${more.length} ${KEYWORDS.length}") // expect: 4 3
+  print("${addTo(KEYWORDS).length} ${addTo(hold(KEYWORDS)).length} ${KEYWORDS.length}") // expect: 4 4 3
+  let copy = ORIGIN with { x: 5 }
+  print("${copy.x} ${ORIGIN.x}") // expect: 5 0
+  let styled = CAPTION with { name: "changed".upper() }
+  print("${styled.name} ${CAPTION.name} ${styled.tags} ${styled.color}") // expect: CHANGED caption ["small", "muted"] 255
+  let changing = KEYWORDS.toMut()
+  changing.push("new")
+  changing[0] = "changed"
+  print("${changing.length} ${KEYWORDS[0]} ${KEYWORDS.length}") // expect: 4 fn 3
+  print("${KEYWORDS.sortedBy((k) => k)} ${KEYWORDS.reverse()[0]} ${KEYWORDS.map((k) => k.upper())[0]}") // expect: ["fn", "let", "var"] var FN
+  print("${KEYWORDS.take(1)} ${KEYWORDS.drop(2)} ${KEYWORDS.join("/")}") // expect: ["fn"] ["var"] fn/let/var
+  print("${EMPTY.add(1)} ${EMPTY.concat([2])} ${NUMBERS.concat(EMPTY)}") // expect: [1] [2] [1, -2, 16]
+  var grow = EMPTY
+  grow = grow.add(1)
+  grow = grow.add(2)
+  print("${grow} ${EMPTY}") // expect: [1, 2] []
+  var text = KEYWORDS[0]
+  text = "${text}!"
+  text = "${text}!"
+  print("${text} ${KEYWORDS[0]}") // expect: fn!! fn
+  for i, k in KEYWORDS {
+    let held = () => "${k}${KEYWORDS[i]}"
+    print(held())
+  }
+  // expect: fnfn
+  // expect: letlet
+  // expect: varvar
+  scope s {
+    s.spawn(() => print(KEYWORDS[2])) // expect: var
+  }
+  let seen = MutMap.empty()
+  seen.put(ORIGIN, KEYWORDS)
+  print("${debug(seen.get(Point { x: 0, y: -1 }))}") // expect: Some(["fn", "let", "var"])
+}

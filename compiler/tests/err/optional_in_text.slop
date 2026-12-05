@@ -1,0 +1,38 @@
+// Text that says `Some("bob")` or `None` is what comes of using a `T?` as if it had been handled.
+type User = { name: string }
+
+fn find(): User? { return None }
+
+fn plain(name: string?): string {
+  return "hi ${name}" // error: this is `string?`, so it might be empty
+}
+
+fn chain(): string {
+  return "hi ${find()?.name}" // error: use `debug(x)` to show it as it is
+}
+
+fn empty(): string {
+  return "${None}" // error: `??` or `if let`
+}
+
+fn nested(x: Option<int?>): string {
+  return "${x}" // error: this is `Option<int?>`
+}
+
+fn handled(name: string?): string {
+  if let found = name { return "hi ${found}" }
+  return "hi ${name ?? "stranger"} ${debug(name)} ${[name]} ${name.isSome()}"
+}
+
+fn generic<T>(x: T): string {
+  return "${x}"
+}
+
+fn main() {
+  print(handled(None))
+  print(generic(Some(1)))
+  print(plain(None))
+  print(chain())
+  print(empty())
+  print(nested(None))
+}

@@ -1,0 +1,23 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="p">
+    <xs:complexType mixed="true">
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element name="b" type="xs:string"/>
+        <xs:element name="i" type="xs:string"/>
+        <xs:element name="br">
+          <xs:complexType/>
+        </xs:element>
+      </xs:choice>
+      <xs:attribute name="align" type="xs:token"/>
+    </xs:complexType>
+  </xs:element>
+  <!-- Mixed with a required order: the text may go anywhere, and the elements still have to follow the model. -->
+  <xs:element name="letter">
+    <xs:complexType mixed="true">
+      <xs:sequence>
+        <xs:element name="salutation" type="xs:string"/>
+        <xs:element name="closing" type="xs:string"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

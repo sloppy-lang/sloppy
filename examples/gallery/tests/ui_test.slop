@@ -1,0 +1,741 @@
+// UiTest itself: clicking by text and by role, a caret placed by a click, dragging, a held key, waiting for something to show or go, the
+// tree, and reporting what showed when something didn't.
+import std/gooey.*
+import std/collections { Map }
+import std/env
+import std/tasks { catchPanic }
+
+mutable type Counter = { var count: int, var name: string, var volume: float, var shifted: bool }
+
+component CounterView(c: Counter) {
+  Window("counter", width: 320, height: 240) {
+    Box(direction: .Column, gap: 8, padLeft: 12, padTop: 12) {
+      Text("Clicked ${c.count} times")
+      if Button("Add one") {
+        c.count += 1
+        c.shifted = shiftHeld()
+      }
+      if Button("", icon: .Plus, name: "Add ten", width: .Fixed(26.0), padX: 0) { c.count += 10 }
+      if c.count >= 2 { Text("That's plenty") }
+      c.name = TextField(c.name, placeholder: "Your name", autofocus: true)
+      if c.name != "" { Text("Hello, ${c.name}") }
+      Box(width: .Fixed(200.0), height: .Fixed(18.0)) { c.volume = Slider(c.volume, name: "Volume") }
+    }
+  }
+}
+
+fn counter(): Counter { return Counter { count: 0, name: "", volume: 0.0, shifted: false } }
+
+test "a button counts its clicks, by its text or its name" {
+  let c = counter()
+  let ui = UiTest.open(() => CounterView(c))
+  assert ui.shows("Clicked 0 times")
+  assert ui.click("Add one")
+  assert ui.shows("Clicked 1 times")
+  assert ui.gone("That's plenty")
+  assert ui.click("Add one", role: .Button, hold: "Shift")
+  assert c.shifted
+  assert ui.shows("That's plenty")
+  assert ui.click("Add ten", role: .Button) // it only has an icon, so it's known by its name
+  assert c.count == 12
+}
+
+// A window says whether anyone can see it, so work for what's seen can wait. A replay's `hide` and `show` stand in for the window
+// system's hidden, minimized and covered.
+component Shown() {
+  Window("shown", width: 200, height: 100) {
+    Text(if windowShown() { "Seen" } else { "Hidden" })
+  }
+}
+
+// What comes from the desktop: files dropped on a window, and a file dialog, which a frame checks until it's answered.
+mutable type Files = { var dropped: List<string>, var dialog: FileDialog?, var chosen: string, var asked: int }
+
+component FilesView(f: Files) {
+  Window("files", width: 320, height: 240, onDrop: paths => { f.dropped = f.dropped.concat(paths) }) {
+    Box(direction: .Column, gap: 8) {
+      Text("Dropped: ${f.dropped.join(" ")}")
+      Text("Chosen: ${f.chosen}")
+      if Button("Open") { f.dialog = openFile(filters: [FileFilter { name: "Pictures", pattern: "png;jpg" }], many: true, from: "/tmp") }
+      if Button("Save") { f.dialog = saveFile() }
+      if Button("Folder") { f.dialog = openFolder() }
+      if let dialog = f.dialog {
+        if let paths = dialog.take() {
+          f.asked += 1
+          f.chosen = if paths.isEmpty() { "cancelled" } else { paths.join(" ") }
+          f.dialog = None
+        }
+      }
+    }
+  }
+}
+
+test "files dropped on a window come to its onDrop, in order and once" {
+  let f = Files { dropped: [], dialog: None, chosen: "nothing", asked: 0 }
+  let ui = UiTest.open(() => FilesView(f))
+  assert ui.shows("Dropped: ")
+  ui.drop("/tmp/a.txt")
+  assert ui.shows("Dropped: /tmp/a.txt")
+  ui.drop("/tmp/with space.png")
+  assert ui.shows("Dropped: /tmp/a.txt /tmp/with space.png")
+  assert f.dropped.length == 2
+}
+
+test "a file dialog is answered once, whatever kind it is, and cancelling is an empty answer" {
+  let f = Files { dropped: [], dialog: None, chosen: "nothing", asked: 0 }
+  let ui = UiTest.open(() => FilesView(f))
+  assert ui.click("Open")
+  assert ui.shows("Chosen: nothing") // it's open, and nothing is held up by it
+  assert ui.click("Save") // and another can be open at once, replacing what's waited for
+  ui.answerDialog(["/tmp/saved.txt"])
+  assert ui.shows("Chosen: /tmp/saved.txt")
+  assert f.asked == 1
+  assert ui.click("Folder")
+  ui.answerDialog([])
+  assert ui.shows("Chosen: cancelled")
+  assert ui.click("Open")
+  ui.answerDialog(["/tmp/a.png", "/tmp/b.jpg"])
+  assert ui.shows("Chosen: /tmp/a.png /tmp/b.jpg")
+  assert f.asked == 3
+}
+
+test "a window says when it's hidden, and when it's shown again" {
+  let ui = UiTest.open(() => Shown())
+  assert ui.shows("Seen")
+  ui.send("hide")
+  assert ui.shows("Hidden")
+  ui.send("show")
+  assert ui.shows("Seen")
+}
+
+test "a theme's palette changes what's drawn with its slots, at another alpha too, and an empty one puts them back" {
+  let ui = UiTest.open(() => Shown())
+  assert COLOR_GROUND.resolve() == Color(0x161616FF) && COLOR_CLEAR.resolve() == COLOR_CLEAR
+  setPalette(Map.empty().put(1, Color(0xF7F7F6FF)).put(9, Color(0xC8262CFF)))
+  assert COLOR_GROUND.resolve() == Color(0xF7F7F6FF) && COLOR_DANGER.withAlpha(0x1F).resolve() == Color(0xC8262C1F)
+  assert COLOR_TEXT.resolve() == Color(0xEFEFEFFF) && Color(0x112233FF).withAlpha(0x80).resolve() == Color(0x11223380)
+  assert COLOR_GROUND.mix(Color(0x000000FF), 1.0) == Color(0x000000FF) && COLOR_GROUND.mix(Color(0x000000FF), 0.0) == Color(0xF7F7F6FF)
+  ui.send("wait 1")
+  setPalette(Map.empty())
+  assert COLOR_GROUND.resolve() == Color(0x161616FF)
+}
+
+test "a field takes what's typed, a click places the caret, and a drag selects" {
+  let c = counter()
+  let ui = UiTest.open(() => CounterView(c))
+  ui.typeText("Ada")
+  assert ui.shows("Hello, Ada")
+  assert ui.find("Your name", role: .TextField)?.value == "Ada"
+  assert ui.find("Your name", role: .TextField)?.focused == true
+  assert ui.click("Ada", at: 1)
+  ui.typeText("x")
+  assert c.name == "Axda"
+  assert ui.drag("Axda", "Axda", at: 0, toAt: 2)
+  ui.typeText("Lo")
+  assert c.name == "Loda"
+  ui.press("End")
+  ui.press("Backspace")
+  assert c.name == "Lod"
+}
+
+// A surface that grows taller with each letter in its field. Its size changes on the same surface, so the field keeps the keyboard. `remake`
+// also switches its layer, which can't change in place, so each letter makes a new surface, and the focus goes with the old one.
+mutable type Note = { var text: string, var height: int }
+
+component NoteView(n: Note, remake: bool) {
+  Surface("note", layer: if remake && n.text.length % 2 == 1 { .Overlay } else { .Top }, width: 200, height: 40 + 20 * n.text.length, keyboard: .Exclusive) {
+    n.text = TextField(n.text, placeholder: "Note")
+    n.height = surfaceHeight()
+  }
+}
+
+test "a surface that changes size keeps what has the keyboard" {
+  let n = Note { text: "", height: 0 }
+  let ui = UiTest.open(() => NoteView(n, remake: false))
+  assert ui.click("Note", role: .TextField)
+  ui.typeText("a")
+  ui.typeText("b")
+  assert n.text == "ab" && n.height == 80
+  assert ui.find("Note", role: .TextField)?.focused == true
+}
+
+test "a surface that's made again doesn't, which is what tells the two apart" {
+  let n = Note { text: "", height: 0 }
+  let ui = UiTest.open(() => NoteView(n, remake: true))
+  assert ui.click("Note", role: .TextField)
+  ui.typeText("a")
+  ui.typeText("b")
+  assert n.text == "a" && n.height == 60
+}
+
+test "Ctrl with the arrows, Backspace and Delete goes by words and runs of marks, as an editor does" {
+  let c = counter()
+  let ui = UiTest.open(() => CounterView(c))
+  ui.typeText("select public.orders  x")
+  ui.press("Ctrl+Backspace")
+  assert c.name == "select public.orders  "
+  ui.press("Ctrl+Backspace")
+  assert c.name == "select public."
+  ui.press("Ctrl+Backspace")
+  assert c.name == "select public"
+  ui.press("Ctrl+Left")
+  ui.press("Ctrl+Delete")
+  assert c.name == "select "
+  ui.typeText("søk.é")
+  ui.press("Ctrl+Left")
+  ui.press("Ctrl+Shift+Left")
+  ui.press("Ctrl+Shift+Left")
+  ui.typeText("x")
+  assert c.name == "select xé"
+  ui.press("Home")
+  ui.press("Ctrl+Right")
+  ui.press("Ctrl+Shift+Right")
+  ui.typeText("_")
+  assert c.name == "select_"
+}
+
+test "a slider is set where it's clicked" {
+  let c = counter()
+  let ui = UiTest.open(() => CounterView(c))
+  assert ui.click("Volume", role: .Slider)
+  assert c.volume > 0.45 && c.volume < 0.55
+  assert ui.find("Volume", role: .Slider)?.value == "${c.volume}"
+}
+
+test "the tree has each control, what it holds, and the rest of the text" {
+  let c = counter()
+  let ui = UiTest.open(() => CounterView(c))
+  ui.typeText("Ada \"A\"")
+  let tree = ui.tree()
+  assert tree.contains("counter button \"Add one\"")
+  assert tree.contains("counter button \"Add ten\"")
+  assert tree.contains("counter textbox \"Your name\" = \"Ada \\\"A\\\"\" focused")
+  assert tree.contains("counter slider \"Volume\" = \"0.0\"")
+  assert tree.contains("counter text \"Clicked 0 times\"")
+  assert !tree.contains("counter text \"Add one\"") // it's the button's
+}
+
+test "a missing text says what was there" {
+  let c = counter()
+  let ui = UiTest.open(() => CounterView(c))
+  assert !ui.click("Remove one")
+  assert !ui.click("Add one", role: .Slider)
+  assert ui.find("Remove one", role: .Button).isNone()
+}
+
+mutable type Buttons = { var pressed: List<string>, var clicked: int = 0 }
+
+// A box that reports which button went down on it, like a tab that a middle click closes.
+component ButtonsView(b: Buttons) {
+  Window("buttons", width: 240, height: 120) {
+    Box(padLeft: 12, padTop: 12) {
+      let it = interact()
+      it.describe(.Tab, "orders")
+      if it.hovered && mousePressed() { b.pressed = b.pressed.add("left") }
+      if it.hovered && mousePressed(button: .Right) { b.pressed = b.pressed.add("right") }
+      if it.hovered && mousePressed(button: .Middle) { b.pressed = b.pressed.add("middle") }
+      if mousePressed(button: .Back) { b.pressed = b.pressed.add("back") }
+      if mousePressed(button: .Forward) { b.pressed = b.pressed.add("forward") }
+      if it.clicked { b.clicked += 1 }
+      Box(width: .Fixed(80.0), height: .Fixed(24.0), background: COLOR_RAISED) { Text("orders") }
+    }
+  }
+}
+
+test "a click, a right click and a middle click each press their own button, in a test and in a replay's line" {
+  let b = Buttons { pressed: [] }
+  let ui = UiTest.open(() => ButtonsView(b))
+  assert ui.middleClick("orders", role: .Tab)
+  assert b.pressed == ["middle"]
+  assert ui.rightClick("orders")
+  assert ui.click("orders", role: .Tab)
+  ui.send("middleclick tab \"orders\"")
+  assert b.pressed == ["middle", "right", "left", "middle"]
+  assert b.clicked == 1
+}
+
+test "a mouse's back and forward buttons press their own, wherever the pointer is, and click nothing under it" {
+  let b = Buttons { pressed: [] }
+  let ui = UiTest.open(() => ButtonsView(b))
+  assert ui.backClick("orders", role: .Tab)
+  assert ui.forwardClick("orders")
+  ui.send("backclick 200 100")
+  ui.send("forwardclick tab \"orders\"")
+  assert b.pressed == ["back", "forward", "back", "forward"]
+  // The negative control: a left click on the same place is a click.
+  assert b.clicked == 0
+  assert ui.click("orders", role: .Tab)
+  assert b.clicked == 1
+}
+
+mutable type Floats = { var clicks: List<string> }
+
+// A list hanging from a box, over a box declared after it, as a select's options hang over what's below the select.
+component FloatsView(f: Floats) {
+  Window("floats", width: 360, height: 160) {
+    Box(direction: .Column, padLeft: 12, padTop: 12) {
+      Box(width: .Fixed(120.0), height: .Fixed(24.0)) {
+        Absolute(x: 0.0, y: 24.0) {
+          let over = interact()
+          over.describe(.MenuItem, "Over")
+          if over.clicked { f.clicks = f.clicks.add("over") }
+          Box(width: .Fixed(120.0), height: .Fixed(60.0), background: COLOR_RAISED) { Text("Over") }
+        }
+      }
+      let under = interact()
+      under.describe(.Button, "Under")
+      if under.clicked { f.clicks = f.clicks.add("under") }
+      Box(width: .Fixed(300.0), height: .Fixed(80.0), background: COLOR_PANEL) { Text("Under") }
+    }
+  }
+}
+
+test "a press goes to a floating box over one declared after it, as it's drawn, and past it to that one" {
+  let f = Floats { clicks: [] }
+  let ui = UiTest.open(() => FloatsView(f))
+  assert ui.click("Over")
+  assert ui.click("Under", role: .Button)
+  assert f.clicks == ["over", "under"]
+}
+
+mutable type Moving = { var first: bool, var clicks: int, var watching: bool, var lostHover: bool, var widths: MutList<float> }
+
+// A row whose first box comes and goes without moving the rest, as a float. A box after it, keyed by its place among them, changes its id.
+// A `Button`, keyed by its label, and a box given a `key` keep theirs.
+component MovingView(m: Moving) {
+  Window("moving", width: 320, height: 240) {
+    Box(gap: 8, padLeft: 12, padTop: 12) {
+      if m.first { Absolute(x: 280.0, y: 0.0) { Box(width: .Fixed(10.0), height: .Fixed(10.0)) {} } }
+      if Button("Keep") { m.clicks += 1 }
+      let _ = interact() // a box with a place, which the keyed one moves into when the float goes
+      Box(width: .Fixed(50.0), height: .Fixed(20.0)) {}
+      let it = interact(key: "watched")
+      Box(width: .Fixed(70.0), height: .Fixed(20.0), background: COLOR_RAISED) { Text("Watched") }
+      if m.watching {
+        m.widths.push(boxOf(it).w)
+        if !it.hovered { m.lostHover = true }
+      }
+    }
+  }
+}
+
+fn moving(first: bool): Moving { return Moving { first: first, clicks: 0, watching: false, lostHover: false, widths: MutList.empty() } }
+
+test "a button keeps its click, and a keyed box its hover and its box, while a sibling appears before them" {
+  let m = moving(false)
+  let ui = UiTest.open(() => MovingView(m))
+  ui.send("down 20 24") // on the button
+  m.first = true
+  ui.send("wait 2")
+  ui.send("up 20 24")
+  assert m.clicks == 1
+  m.first = false
+  assert ui.hover("Watched")
+  m.watching = true
+  m.first = true
+  ui.send("wait 3")
+  assert !m.lostHover
+  assert m.widths.length >= 3 && m.widths.freeze().all(w => w == 70.0)
+}
+
+test "a keyed box's box is never the one now where it was, when a sibling before it goes" {
+  let m = moving(true)
+  let ui = UiTest.open(() => MovingView(m))
+  ui.send("wait 2")
+  m.watching = true
+  m.first = false
+  ui.send("wait 3")
+  assert m.widths.length >= 3 && m.widths.freeze().all(w => w == 70.0)
+}
+
+mutable type Measured = { var shown: ItemBox, var whole: ItemBox }
+
+// A 300-tall box in a 100-tall one that clips it, 40 down.
+component ClippedView(m: Measured) {
+  Window("clipped", width: 320, height: 240) {
+    Box(width: .Fixed(200.0), height: .Fixed(100.0), clipY: true, offsetY: -40.0) {
+      let it = interact()
+      Box(width: .Fixed(120.0), height: .Fixed(300.0), background: COLOR_RAISED) {}
+      m.shown = boxOf(it)
+      m.whole = laidOut(it)
+    }
+  }
+}
+
+test "a box's place is what of it shows, and laidOut is all of it" {
+  let none = ItemBox { x: -1.0, y: -1.0, w: -1.0, h: -1.0 }
+  let m = Measured { shown: none, whole: none }
+  let ui = UiTest.open(() => ClippedView(m))
+  ui.send("wait 2")
+  assert m.shown == ItemBox { x: 0.0, y: 0.0, w: 120.0, h: 100.0 }
+  assert m.whole == ItemBox { x: 0.0, y: -40.0, w: 120.0, h: 300.0 }
+}
+
+// A box of `size` with text in it, and one after it, as a tab easing shut has.
+component Shut(size: float, m: Measured) {
+  Window("shut", width: 320, height: 240) {
+    Box(direction: .Row, height: .Fit) {
+      Box(width: .Fixed(size), height: .Fixed(size)) { Text("What was in it") }
+      let after = interact()
+      Box(width: .Fixed(20.0), height: .Fixed(20.0)) {}
+      m.whole = laidOut(after)
+    }
+  }
+}
+
+test "a box that's fixed at nothing is nothing, not as big as what's in it" {
+  let none = ItemBox { x: -1.0, y: -1.0, w: -1.0, h: -1.0 }
+  for size in [0.0, -3.0] {
+    let m = Measured { shown: none, whole: none }
+    let ui = UiTest.open(() => Shut(size, m))
+    ui.send("wait 2")
+    assert m.whole == ItemBox { x: 0.0, y: 0.0, w: 20.0, h: 20.0 }
+  }
+}
+
+test "a replay line that can't be carried out fails the step, and the test can go on" {
+  let c = counter()
+  let ui = UiTest.open(() => CounterView(c))
+  assert catchPanic(() => ui.send("@nowhere key Enter")).isErr()
+  assert ui.click("Add one")
+  assert c.count == 1
+}
+
+test "it looks like its picture, and says when there isn't one" {
+  let c = counter()
+  let ui = UiTest.open(() => CounterView(c))
+  assert ui.click("Add one")
+  assert ui.looksLike("pictures/counter.png")
+  assert !ui.looksLike("pictures/nothing_here.png")
+}
+
+let NOTE = "A paragraph wraps at its spaces to the width it's given, in as many lines as that takes."
+
+// The same paragraph in a box that clips, beside something wider than it: it wraps to what shows, not to what's in the box.
+component Notes(clipped: bool) {
+  Window("notes", width: 260, height: 300) {
+    Box(direction: .Column, padLeft: 12, padRight: 12, padTop: 12, gap: 4, clipX: clipped) {
+      Paragraph(NOTE, font: .Sans(13), lineHeight: 18)
+      Text("After it")
+      if clipped { Box(width: .Fixed(600.0), height: .Fixed(10.0)) {} }
+    }
+  }
+}
+
+// The pieces of text the tree has on `surface`, each as its text, left, top and width.
+fn pieces(tree: string, surface: string): List<(string, float, float, float)> {
+  let out: MutList<(string, float, float, float)> = MutList.empty()
+  for line in tree.lines() {
+    let rest = line.stripPrefix("${surface} text \"") else { continue }
+    let quote = rest.lastIndexOf("\"") ?? 0
+    let place = rest.slice(quote + 1).trim().split(" ")
+    let at = place[0].split(",")
+    out.push((rest.slice(0, to: quote), at[0].toFloat() ?? -1.0, at[1].toFloat() ?? -1.0, place[1].split("x")[0].toFloat() ?? -1.0))
+  }
+  return out.freeze()
+}
+
+test "a paragraph wraps to its parent's width, in a box that clips too, and pushes what's after it down" {
+  for clipped in [false, true] {
+    let ui = UiTest.open(() => Notes(clipped))
+    let found = pieces(ui.tree(), "notes")
+    let lines = found.filter(p => p[0] != "After it")
+    assert lines.length >= 3
+    assert lines.map(p => p[0]).join(" ") == NOTE
+    assert lines.all(p => p[1] == 12.0 && p[3] <= 236.0)
+    let after = found.find(p => p[0] == "After it") ?? ("", 0.0, 0.0, 0.0)
+    assert after[2] >= lines[lines.length - 1][2] + 18.0
+  }
+}
+
+// A header over rows wider than the window, in a sideways-scrolling box: `.Grow` takes the rows' width, `.Shown` what the box shows.
+component Header(size: Size) {
+  Window("header", width: 300, height: 200) {
+    Box(direction: .Column) {
+      Box(height: .Fit, direction: .Column, padLeft: 10, padRight: 10, clipX: true) {
+        Box(width: size, height: .Fixed(20.0)) {
+          Text("Rows")
+          Box(width: .Grow, height: .Fit) {}
+          Text("End")
+        }
+        Box(width: .Fixed(900.0), height: .Fixed(20.0)) { Text("A row") }
+      }
+      // Along a row too: what's beside it keeps its room.
+      Box(height: .Fixed(20.0), clipX: true) {
+        Box(width: size, height: .Fit) { Text("Left"); Box(width: .Fixed(500.0), height: .Fit) {}; Text("Wide") }
+        Text("Kept")
+      }
+    }
+  }
+}
+
+test "a box that's `.Shown` is as wide as what its parent shows, where `.Grow` is as wide as what's in it" {
+  let grown = pieces(UiTest.open(() => Header(.Grow)).tree(), "header")
+  assert !grown.any(p => p[0] == "End" || p[0] == "Kept") // past the edge, so the clip hides them
+  let shown = pieces(UiTest.open(() => Header(.Shown)).tree(), "header")
+  let end = shown.find(p => p[0] == "End") ?? ("", 0.0, 0.0, 0.0)
+  assert end[1] + end[3] == 290.0
+  let kept = shown.find(p => p[0] == "Kept") ?? ("", 0.0, 0.0, 0.0)
+  assert kept[1] + kept[3] == 300.0
+}
+
+test "a replay's line can click what it names, and fails on none or two" {
+  let c = counter()
+  let ui = UiTest.open(() => CounterView(c))
+  ui.send("click \"Add one\"")
+  assert c.count == 1
+  ui.send("click button \"Add ten\"")
+  assert c.count == 11
+  ui.send("click \"That's plenty\"") // text outside any box, which does nothing, but is there
+  assert catchPanic(() => ui.send("click \"Remove one\"")).isErr()
+  assert catchPanic(() => ui.send("click button \"Add\"")).isErr() // "Add one" and "Add ten", and neither is exactly it
+  assert catchPanic(() => ui.send("click slider \"Add one\"")).isErr()
+  ui.send("move \"Add one\"")
+  ui.send("wait 2")
+  assert c.count == 11
+  ui.send("click \"Add one\"")
+  assert c.count == 12
+}
+
+// What a map paints: a path through points with a break and a closed ring, faint triangles laid down once however they overlap, a dot,
+// and a quarter of an image stretched over a box as ink, all inside a kept picture whose key says when to redraw it.
+mutable type Drawing = { var key: int, var drawn: int }
+
+fn ring(): string { return "${env.get("GALLERY_IMAGES") ?? "tests/images"}/ring.png" } // test.sh says where they are
+
+component DrawingView(d: Drawing) {
+  Window("drawing", width: 240, height: 160) {
+    Box(background: COLOR_GROUND, pad: 8) {
+      Paint() {
+        paintKept(d.key, COLOR_PANEL) {
+          d.drawn += 1
+          paintImage(ring(), 150.0, 10.0, 64.0, 64.0, part: ImagePart { u0: 0.0, v0: 0.0, u1: 0.5, v1: 0.5 }, ink: COLOR_TEXT)
+          paintTriangles(COLOR_ACCENT.withAlpha(0x40)) {
+            for p in [(10.0, 10.0), (110.0, 20.0), (30.0, 100.0), (10.0, 10.0), (110.0, 20.0), (30.0, 100.0), (110.0, 20.0), (30.0, 100.0), (120.0, 110.0)] { paintPoint(p[0], p[1]) }
+          }
+          paintPath(COLOR_TEXT, width: 1.25) {
+            for p in [(10.0, 130.0), (200.0, 110.0), (150.0, 140.0)] { paintPoint(p[0], p[1]) }
+            paintBreak()
+            for p in [(10.0, 10.0), (110.0, 20.0), (120.0, 110.0), (30.0, 100.0)] { paintPoint(p[0], p[1]) }
+            paintBreak(closed: true)
+          }
+        }
+        paintRect(60.0, 56.0, 8.0, 8.0, COLOR_DANGER, radius: 4.0)
+      }
+    }
+  }
+}
+
+mutable type Lifted = { var y: float, var shadow: Shadow = SHADOW_OVERLAY, var from: Color = Color(0x5B8DEFFF) }
+
+component LookView(l: Lifted) {
+  Window("looks", width: 440, height: 340) {
+    Box(background: COLOR_GROUND) {
+      Absolute(x: 40.0, y: l.y) {
+        // It clips what's in it, and its shadow still shows.
+        Box(width: .Fixed(150.0), height: .Fixed(90.0), pad: 12, radius: 12.0, background: COLOR_PANEL, border: COLOR_HAIRLINE, clipX: true, clipY: true, shadow: l.shadow) {
+          Text("Lifted")
+        }
+      }
+      Absolute(x: 250.0, y: 30.0) {
+        // Ten levels over a hundred and twenty points, the kind of gradient that bands.
+        Box(width: .Fixed(150.0), height: .Fixed(120.0), radius: 8.0, gradient: Gradient { from: Color(0x161616FF), to: Color(0x202020FF) }) {}
+      }
+      Absolute(x: 250.0, y: 180.0) {
+        // Fading to nothing across, over what's behind, with differing corners.
+        Box(width: .Fixed(150.0), height: .Fixed(50.0), background: COLOR_RAISED, corners: Corners { topLeft: 16.0, topRight: 0.0, bottomRight: 16.0, bottomLeft: 0.0 }, gradient: Gradient { from: l.from, to: Color(0x5B8DEF00), direction: .Row }, shadow: SHADOW_RAISED) {}
+      }
+      Absolute(x: 250.0, y: 260.0) {
+        // See-through, so nothing of the shadow shows inside it.
+        Box(width: .Fixed(150.0), height: .Fixed(50.0), radius: 10.0, background: Color(0xFFFFFF10), shadow: SHADOW_RAISED) {}
+      }
+    }
+  }
+}
+
+test "a shadow goes round a box and its clip, and a gradient over its background" {
+  let ui = UiTest.open(() => LookView(Lifted { y: 40.0 }))
+  assert ui.looksLike("pictures/looks.png", within: 0)
+}
+
+test "a shadow that moves leaves nothing behind it, outside the rows its box was in" {
+  let l = Lifted { y: 40.0 }
+  let ui = UiTest.open(() => LookView(l))
+  l.y = 190.0
+  ui.send("wait 2")
+  l.y = 40.0
+  ui.send("wait 2")
+  assert ui.looksLike("pictures/looks.png", within: 0)
+}
+
+test "a shadow or a gradient that changes colour, and nothing else, is drawn again" {
+  let l = Lifted { y: 40.0 }
+  let ui = UiTest.open(() => LookView(l))
+  l.shadow = Shadow { blur: 32.0, y: 12.0, color: Color(0xFF000080) }
+  ui.send("wait 2")
+  assert !ui.looksLike("pictures/looks.png", within: 0)
+  l.shadow = SHADOW_OVERLAY
+  ui.send("wait 2")
+  assert ui.looksLike("pictures/looks.png", within: 0)
+  l.from = Color(0xEF5B5BFF)
+  ui.send("wait 2")
+  assert !ui.looksLike("pictures/looks.png", within: 0)
+}
+
+test "paths, triangles, an inked image's part and a dot paint in a kept picture, drawn once until its key changes" {
+  let d = Drawing { key: 1, drawn: 0 }
+  let ui = UiTest.open(() => DrawingView(d))
+  assert ui.looksLike("pictures/drawing.png")
+  let once = d.drawn
+  ui.send("move 5 5")
+  ui.send("move 6 6")
+  assert d.drawn == once // the same key: copied, without even making its ops
+  d.key = 2
+  ui.send("wait 2")
+  assert d.drawn > once
+  assert ui.looksLike("pictures/drawing.png") // drawn again, the same
+  forgetImage(ring())
+  ui.send("wait 2")
+  d.key = 3
+  ui.send("wait 2")
+  assert ui.looksLike("pictures/drawing.png") // read again
+}
+
+component ShortenView() {
+  Window("shorten", width: 280, height: 120) {
+    Box(direction: .Column, pad: 12, gap: 8, width: .Grow) {
+      Box(direction: .Row, gap: 8, width: .Grow) {
+        Text("quarterly_report_with_a_rather_long_name_final_v2.pdf", shorten: .Middle)
+        Box(width: .Grow) {}
+        Text("12.4 MB")
+      }
+      Text("A title that goes on for a good deal longer than the window is wide", shorten: .End)
+    }
+  }
+}
+
+test "text that shortens takes the room its row leaves it, cut in its middle or at its end, and is whole again when there's room" {
+  let ui = UiTest.open(() => ShortenView())
+  assert ui.shows("12.4 MB") // what doesn't shorten keeps its room
+  assert ui.shows("quarterly_repo")
+  assert ui.shows("final_v2.pdf") // its extension is kept
+  assert ui.tree().contains("…")
+  assert !ui.tree().contains("rather_long_name")
+  assert ui.shows("A title that goes on")
+  assert !ui.tree().contains("window is wide")
+  ui.send("resize 900 120")
+  assert ui.shows("quarterly_report_with_a_rather_long_name_final_v2.pdf")
+  assert ui.shows("A title that goes on for a good deal longer than the window is wide")
+  assert !ui.tree().contains("…")
+}
+
+mutable type Focusing = { var last: string }
+
+component FocusView(f: Focusing) {
+  Window("focus", width: 360, height: 120) {
+    for p in keyPresses() {
+      if p.key == .Tab { if p.shift { focusPrevious() } else { focusNext() } }
+    }
+    Box(direction: .Row, pad: 12, gap: 8) {
+      if Button("One") { f.last = "one" }
+      if Button("Two") { f.last = "two" }
+      if Button("Three") { f.last = "three" }
+    }
+  }
+}
+
+test "the keyboard's focus steps through buttons in reading order and round, Enter and Space click it, and a press of the pointer hides it" {
+  let f = Focusing { last: "" }
+  let ui = UiTest.open(() => FocusView(f))
+  assert ui.find("One", .Button)?.focused == Some(false)
+  ui.press("Tab")
+  ui.press("Tab")
+  assert ui.find("Two", .Button)?.focused == Some(true)
+  ui.press("Enter")
+  assert f.last == "two"
+  ui.press("Shift+Tab")
+  ui.press("Shift+Tab")
+  assert ui.find("Three", .Button)?.focused == Some(true) // back past the first, round to the last
+  ui.press("Space")
+  assert f.last == "three"
+  ui.send("click 340 110")
+  ui.send("wait 1")
+  assert ui.find("Three", .Button)?.focused == Some(false)
+  ui.press("Enter")
+  assert f.last == "three" // nothing has the focus, so nothing's clicked
+}
+
+component Disclosure(title: string) {
+  let k = kept(key: title)
+  let open = k.bool("open")
+  if Button(if open { "Hide ${title}" } else { "Show ${title}" }) { k.setBool("open", !open) }
+  if open { Text("${title}'s details") }
+}
+
+component DisclosuresView() {
+  Window("kept", width: 320, height: 200) {
+    Box(direction: .Column, pad: 12, gap: 8) {
+      Disclosure("A")
+      Disclosure("B")
+    }
+  }
+}
+
+test "a value kept for an element lasts from frame to frame, apart from each other element's" {
+  let ui = UiTest.open(() => DisclosuresView())
+  assert ui.click("Show A")
+  assert ui.shows("A's details")
+  assert ui.click("Show B")
+  assert ui.shows("B's details")
+  assert ui.click("Hide A")
+  assert ui.gone("A's details")
+  assert ui.shows("B's details") // B kept its own, though A's going moved it
+}
+
+component AnchorMenu(label: string) {
+  let k = kept(key: label)
+  let it = interact(key: label)
+  it.describe(.Button, label)
+  Box(width: .Fit, padX: 10, height: .Fixed(26.0), alignY: .Center) { Text(label) }
+  if it.clicked { k.setBool("open", to: true) }
+  if k.bool("open") {
+    Anchored(to: it.id) {
+      Box(direction: .Column, pad: 6, gap: 2, width: .Fixed(160.0)) {
+        Text("${label} one")
+        Text("${label} two")
+        Text("${label} three")
+      }
+    }
+  }
+}
+
+component AnchorsView() {
+  Window("anchors", width: 400, height: 240) {
+    Box(direction: .Column, width: .Grow, height: .Grow, pad: 12) {
+      Box(direction: .Row, width: .Grow) {
+        AnchorMenu("Left")
+        Box(width: .Grow) {}
+        AnchorMenu("Right")
+      }
+      Box(height: .Grow) {}
+      AnchorMenu("Bottom")
+    }
+  }
+}
+
+test "a box anchored to another goes below it, and onto the other side where it would cross the window's edge" {
+  let ui = UiTest.open(() => AnchorsView())
+  assert ui.click("Left")
+  assert ui.click("Right")
+  assert ui.click("Bottom")
+  assert ui.shows("Bottom three")
+  let rows = ui.tree().split("\n")
+  let at = (text: string): List<int> => {
+    let line = rows.find(r => r.contains("\"${text}\"")) ?? ""
+    let (x, rest) = (line.split("  ").last() ?? "").splitOnce(",") ?? ("", "")
+    return [x.toInt() ?? -1, (rest.split(" ").first() ?? "").toInt() ?? -1]
+  }
+  assert at("Left one")[1] > at("Left")[1] // below
+  assert at("Right one")[0] + 160 <= 400 // lined up with its end rather than past the edge
+  assert at("Bottom three")[1] < at("Bottom")[1] // above, as below would be past the bottom
+}

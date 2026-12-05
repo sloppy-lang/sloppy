@@ -1,0 +1,604 @@
+// A body made in pieces and its answer read as it comes, both at once over HTTP/2, for `tests/fetch/test.sh`: against a server of this program's own, with and
+// without TLS, and against hostile2.c's `/echo-live`, which sends a body back as it comes and gives back window only once it has. It's one program, so that
+// what's leaked or left open by any of it shows at the end.
+//
+//   duplex all H2 DIRECTORY   every check, with hostile2 at port H2 and good-cert.pem and good-key.pem in DIRECTORY
+import std/fetch
+import std/http
+import std/time { Now }
+import std/tasks { Atom, Cancel, catchPanic }
+import std/env
+import std/fs
+
+mutable type Tally = { var failed: int, var passed: int }
+
+fn Tally.check(self, what: string, good: bool, shown: string = "") {
+  if good {
+    self.passed += 1
+    // For seeing how much room the limits below have.
+    if env.get("DUPLEX_SAY").isSome() && !shown.isEmpty() { print("ok duplex: ${what}: ${shown}") }
+  } else {
+    self.failed += 1
+    print("FAILED duplex: ${what}${if shown.isEmpty() { "" } else { ": ${shown}" }}")
+  }
+}
+
+fn Tally.same(self, what: string, got: string, wanted: string) {
+  self.check(what, got == wanted, shown: "wanted `${wanted}`, and got `${got}`")
+}
+
+fn kindOf(e: fetch.Failure): string {
+  return match e {
+    bad: fetch.BadRequest => "BadRequest: ${bad.why}"
+    t: fetch.TimedOut => if t.stage is .Connecting { "Timeout connecting" } else { "Timeout exchanging" }
+    closed: fetch.Closed => "Closed: ${closed.why}"
+    other => "${other}"
+  }
+}
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+fn openFds(): int { return (fs.list("/proc/self/fd") ?? []).length }
+
+// What's open once the server here has had a moment to see its connections closed, as it finds out by reading them: as many as `wanted`, or what there is
+// after a second of waiting for that.
+fn openAfter(wanted: int): int {
+  for _ in 0..50 {
+    if openFds() == wanted { return wanted }
+    sleep(Duration.millis(20))
+  }
+  return openFds()
+}
+
+// An answer that's an event stream, read an event at a time.
+mutable type Reader = { res: fetch.Streaming, var held: string }
+
+fn reader(res: fetch.Streaming): Reader { return Reader { res, held: "" } }
+
+// The next event's data, or `None` at the end of the answer.
+fn Reader.event(self): Result<string?, fetch.Failure> {
+  while true {
+    if let (event, rest) = self.held.splitOnce("\n\n") {
+      self.held = rest
+      return Ok(Some(if event.startsWith("data: ") { event.slice(6) } else { event }))
+    }
+    let piece = (try self.res.next()) else { return Ok(None) }
+    self.held = "${self.held}${piece.toTextLossy()}"
+  }
+  return Ok(None)
+}
+
+// The rest of an answer that isn't events, as text, and how it ended.
+fn rest(res: fetch.Streaming): string {
+  var text = ""
+  while true {
+    match res.next() {
+      Ok(Some(piece)) => text = "${text}${piece.toTextLossy()}"
+      Ok(None) => return text
+      Err(e) => return "${text} | ${kindOf(e)}"
+    }
+  }
+  return text
+}
+
+// Pieces that each wait for the reply to the last before they're made: `ping 0` at once, and `ping N` once `acks` has had N.
+fn pings(count: int, acks: Channel<int>, made: Atom<int>): fetch.Streamed {
+  return fetch.fromPieces(out => {
+    for n in 0..count {
+      if n > 0 && acks.recv() == None { return Ok() }
+      made.update(k => k + 1)
+      out.send("ping ${n}")
+    }
+    return Ok()
+  })
+}
+
+// `count` pieces of `size` bytes of `x`, as fast as they're taken, counting how many have been made.
+fn flood(count: int, size: int, made: Atom<int>): fetch.Streamed {
+  let piece = "x".repeat(size)
+  return fetch.fromPieces(out => {
+    for _ in 0..count {
+      made.update(k => k + 1)
+      out.send(piece)
+    }
+    return Ok()
+  })
+}
+
+// Whether what's been made stays as it is for a while, as it does for something that has been stopped.
+fn stays(made: Atom<int>): bool {
+  let before = made.get()
+  sleep(Duration.millis(300))
+  return made.get() == before
+}
+
+// Against this program's own server, at `base`: each reply heard before the next piece is made, a lot both ways, and each side stopping or going.
+fn ownServer(t: Tally, client: fetch.Client, base: string, how: string) {
+  let before = openFds()
+
+  // Three hundred rounds, each piece made only once the reply to the last has come.
+  let acks: Channel<int> = Channel.bounded(1)
+  let made = Atom.new(0)
+  var inTurn = true
+  var seen = 0
+  match client.stream("POST", "${base}/echo", body: pings(300, acks, made)) {
+    Ok(res) => {
+      t.same("${how}: a stream both ways is HTTP/2", res.protocol, "HTTP/2")
+      let events = reader(res)
+      while let Ok(Some(said)) = events.event() {
+        if said != "ping ${seen}" || made.get() != seen + 1 { inTurn = false }
+        seen += 1
+        acks.send(seen)
+      }
+    }
+    Err(e) => t.check("${how}: a stream both ways starts", good: false, shown: kindOf(e))
+  }
+  acks.close()
+  t.same("${how}: three hundred rounds, each reply read before the next piece is made", "${seen} ${inTurn}", "300 true")
+
+  // 16 MiB each way, past every window either side gives, read as it's sent.
+  let bigMade = Atom.new(0)
+  var back = 0
+  match client.stream("POST", "${base}/echo", body: flood(256, 65536, bigMade)) {
+    Ok(res) => {
+      let events = reader(res)
+      while let Ok(Some(said)) = events.event() { back += said.length }
+    }
+    Err(e) => t.check("${how}: 16 MiB each way starts", good: false, shown: kindOf(e))
+  }
+  t.same("${how}: 16 MiB each way, all of it back", "${back}", "16777216")
+
+  // This end stops reading while it's still sending: the server can't send, so it stops reading, and the body waits for room in its window. Then all of it
+  // comes back once this reads again.
+  let heldMade = Atom.new(0)
+  var heldBack = 0
+  var whileHeld = 0
+  match client.stream("POST", "${base}/echo", body: flood(1000, 32768, heldMade)) {
+    Ok(res) => {
+      sleep(Duration.millis(1500))
+      whileHeld = heldMade.get()
+      let events = reader(res)
+      while let Ok(Some(said)) = events.event() { heldBack += said.length }
+    }
+    Err(e) => t.check("${how}: a stream this end stops reading starts", good: false, shown: kindOf(e))
+  }
+  t.check("${how}: a body waits while its answer isn't read", whileHeld > 0 && whileHeld < 64, shown: "${whileHeld} of 1000 pieces made in 1.5 s")
+  t.same("${how}: and all of it comes back once it's read", "${heldBack}", "${1000 * 32768}")
+
+  // The server stops reading for a while after the first piece: the body waits for room, and goes on once it's read again.
+  let waitMade = Atom.new(0)
+  var waitBack = 0
+  var whileDeaf = 0
+  match client.stream("POST", "${base}/deaf-first/1500", body: flood(1000, 32768, waitMade)) {
+    Ok(res) => {
+      sleep(Duration.millis(1000))
+      whileDeaf = waitMade.get()
+      let events = reader(res)
+      while let Ok(Some(said)) = events.event() { waitBack += said.length }
+    }
+    Err(e) => t.check("${how}: a server that stops reading starts", good: false, shown: kindOf(e))
+  }
+  t.check("${how}: a body waits while the server reads none of it", whileDeaf > 0 && whileDeaf < 64, shown: "${whileDeaf} of 1000 pieces made in 1 s")
+  t.same("${how}: and all of it goes once the server reads again", "${waitBack}", "${1000 * 32768}")
+
+  // The server ends its answer after three pieces, while this end would send a thousand: the answer ends as it should, and the body is stopped.
+  let endMade = Atom.new(0)
+  match client.stream("POST", "${base}/end-after/3", body: flood(100000, 1000, endMade)) {
+    Ok(res) => t.same("${how}: an answer that ends before the body has", "${rest(res).split("\n\n").length}", "4")
+    Err(e) => t.check("${how}: an answer that ends before the body has starts", good: false, shown: kindOf(e))
+  }
+  t.check("${how}: and the body is stopped", endMade.get() < 100000 && stays(endMade), shown: "${endMade.get()} of 100000 made")
+
+  // A `Cancel` in the middle of a conversation stops both sides.
+  let stuckAcks: Channel<int> = Channel.bounded(1)
+  let stuckMade = Atom.new(0)
+  let stop = Cancel.after(Duration.millis(300))
+  let started = nowMs()
+  let cancelled = stop.run(() => {
+    let res = try client.stream("POST", "${base}/echo", body: pings(1000, stuckAcks, stuckMade))
+    let events = reader(res)
+    var n = 0
+    while let _ = try events.event() {
+      n += 1
+      if n < 5 { stuckAcks.send(n) }
+    }
+    return Ok(n)
+  })
+  t.check("${how}: a deadline in the middle of a conversation stops it", cancelled.isErr() && nowMs() - started < 1500, shown: "${nowMs() - started} ms")
+  t.check("${how}: and the body with it", stuckMade.get() == 5 && stays(stuckMade), shown: "${stuckMade.get()} made")
+
+  // The client's own `timeout` does the same.
+  let hurried = client with { timeout: Duration.millis(400) }
+  let slowAcks: Channel<int> = Channel.bounded(1)
+  let slowMade = Atom.new(0)
+  let hurriedStarted = nowMs()
+  var hurriedEnd = "nothing"
+  match hurried.stream("POST", "${base}/echo", body: pings(10, slowAcks, slowMade)) {
+    Ok(res) => {
+      let events = reader(res)
+      hurriedEnd = match events.event() {
+        Ok(_) => match events.event() {
+          Ok(_) => "no end"
+          Err(e) => kindOf(e)
+        }
+        Err(e) => kindOf(e)
+      }
+    }
+    Err(e) => hurriedEnd = kindOf(e)
+  }
+  t.same("${how}: a stream both ways that takes longer than `timeout`", hurriedEnd, "Timeout exchanging")
+  t.check("${how}: ends when its time is up", nowMs() - hurriedStarted < 1500, shown: "${nowMs() - hurriedStarted} ms")
+  slowAcks.close()
+  t.check("${how}: with its body stopped", slowMade.get() == 1 && stays(slowMade), shown: "${slowMade.get()} made")
+
+  // Letting go of the answer while the body's going resets the stream and stops the body, and the connection carries on.
+  let goneMade = Atom.new(0)
+  letGo(client, base, goneMade)
+  t.check("${how}: letting go of the answer stops the body", goneMade.get() < 100000 && stays(goneMade), shown: "${goneMade.get()} of 100000 made")
+  t.same("${how}: after which the connection carries on", if let Ok(res) = client.stream("POST", "${base}/echo", body: flood(2, 3, Atom.new(0))) { "${rest(res).replace("data: ", "").replace("\n", "").length}" } else { "failed" }, "6")
+  waitingBodies(t, client, base, how)
+  sleep(Duration.millis(100))
+  fetch.closeIdle()
+  t.same("${how}: and nothing is left open", "${openAfter(before)}", "${before}")
+}
+
+// One piece, and then waiting for something that never comes, as a body made from what another task hands it does, setting `ended` once it's stopped.
+fn waitsAfterOne(ended: Atom<int>): fetch.Streamed {
+  let never: Channel<int> = Channel.bounded(1)
+  return fetch.fromPieces(out => {
+    defer ended.set(1)
+    out.send("first")
+    let _ = never.recv()
+    return Ok()
+  })
+}
+
+// How long after `from` the body that `ended` is for is stopped, or 9999 if it isn't within 3 s.
+fn stoppedAfter(ended: Atom<int>, from: int): int {
+  while ended.get() == 0 && nowMs() - from < 3000 { sleep(Duration.millis(5)) }
+  return if ended.get() == 1 { nowMs() - from } else { 9999 }
+}
+
+// What makes the body waiting for something other than a send of its own, which a send would have stopped: the answer ending, with the answer still held,
+// and letting go of the answer, each stop it where it waits.
+fn waitingBodies(t: Tally, client: fetch.Client, base: string, how: string) {
+  let ended = Atom.new(0)
+  match client.stream("POST", "${base}/end-after/1", body: waitsAfterOne(ended)) {
+    Ok(res) => {
+      let said = rest(res)
+      let took = stoppedAfter(ended, nowMs())
+      t.check("${how}: an answer that ends stops a body that's waiting for something else", took < 1000 && res.status == 200, shown: "after ${took} ms, having had `${said}`")
+    }
+    Err(e) => t.check("${how}: a body that waits starts", good: false, shown: kindOf(e))
+  }
+  let gone = Atom.new(0)
+  letGoOfOne(client, base, gone)
+  t.check("${how}: and so does letting go of the answer", stoppedAfter(gone, nowMs()) < 1000)
+}
+
+fn letGoOfOne(client: fetch.Client, base: string, ended: Atom<int>) {
+  if let Ok(res) = client.stream("POST", "${base}/echo", body: waitsAfterOne(ended)) {
+    let events = reader(res)
+    let _ = events.event()
+  }
+}
+
+fn letGo(client: fetch.Client, base: string, made: Atom<int>) {
+  if let Ok(res) = client.stream("POST", "${base}/echo", body: flood(100000, 1000, made)) {
+    let events = reader(res)
+    for _ in 0..5 { let _ = events.event() }
+  }
+}
+
+// Over HTTP/1.1 nothing is read until all of the body has gone, as a server there reads all of a request before it answers.
+fn overOne(t: Tally, base: string) {
+  let made = Atom.new(0)
+  let client = fetch.client(timeout: Duration.seconds(20))
+  match client.stream("POST", "${base}/echo", body: flood(3, 4, made)) {
+    Ok(res) => {
+      t.same("over HTTP/1.1: all of the body has gone before the answer is read", "${made.get()} ${res.protocol}", "3 HTTP/1.1")
+      t.same("over HTTP/1.1: and then the answer is all there", rest(res), "data: xxxxxxxxxxxx\n\n")
+    }
+    Err(e) => t.check("over HTTP/1.1: a stream with pieces up", good: false, shown: kindOf(e))
+  }
+}
+
+// Which of hostile2's connections a request goes on.
+fn connOf(client: fetch.Client, base: string): string {
+  return match client.get("${base}/where") {
+    Ok(res) => res.text().split(" ")[0]
+    Err(e) => kindOf(e)
+  }
+}
+
+// Two streams on one connection with no limit on their time, read at once by two tasks: while one reads the connection, the other waits for it, as long
+// as it takes.
+fn unlimitedTwice(t: Tally, base: string) {
+  let client = fetch.client(plain: fetch.http2(), timeout: Duration.seconds(30))
+  let heard: Channel<int> = Channel.bounded(2)
+  let started = nowMs()
+  scope s {
+    for _ in 0..2 {
+      s.spawn(() => {
+        let events = client.eventStream("${base}/ticks")
+        var n = 0
+        while n < 5 {
+          if !(events.next() is Ok(Some(_))) { break }
+          n += 1
+        }
+        heard.send(n)
+      })
+    }
+  }
+  t.same("two event streams read at once on one connection", "${heard.recv() ?? 0} ${heard.recv() ?? 0}", "5 5")
+  t.check("and neither held up the other", nowMs() - started < 3000, shown: "${nowMs() - started} ms")
+}
+
+// Against hostile2's `/echo-live`, over TLS: what it gives back as window is only what it has sent back.
+fn hostile(t: Tally, base: string, ca: fetch.Trust) {
+  let client = fetch.client(tls: Some(ca), timeout: Duration.seconds(30), maxBody: 1073741824)
+  let how = "hostile2"
+
+  let acks: Channel<int> = Channel.bounded(1)
+  let made = Atom.new(0)
+  var inTurn = true
+  var seen = 0
+  match client.stream("POST", "${base}/echo-live", body: pings(200, acks, made)) {
+    Ok(res) => {
+      var text = ""
+      while seen < 200 {
+        let piece = match res.next() {
+          Ok(Some(piece)) => piece
+          _ => break
+        }
+        text = "${text}${piece.toTextLossy()}"
+        while text.startsWith("ping ${seen}") {
+          if made.get() != seen + 1 { inTurn = false }
+          text = text.slice("ping ${seen}".length)
+          seen += 1
+          acks.send(seen)
+        }
+      }
+      acks.close()
+      t.same("${how}: and the answer ends with the body", rest(res), "")
+    }
+    Err(e) => t.check("${how}: a stream both ways starts", good: false, shown: kindOf(e))
+  }
+  t.same("${how}: two hundred rounds, each reply read before the next piece is made", "${seen} ${inTurn}", "200 true")
+
+  // A body that isn't read back: the server can't send, so it gives no more room, and the body waits for some.
+  let heldMade = Atom.new(0)
+  match client.stream("POST", "${base}/echo-live", body: flood(2000, 32768, heldMade)) {
+    Ok(res) => {
+      sleep(Duration.millis(800))
+      let whileHeld = heldMade.get()
+      t.check("${how}: a body waits for room while its answer isn't read", whileHeld > 0 && whileHeld < 40, shown: "${whileHeld} of 2000 made")
+      t.same("${how}: and all of it comes back once it's read", "${rest(res).length}", "${2000 * 32768}")
+    }
+    Err(e) => t.check("${how}: a body that isn't read back starts", good: false, shown: kindOf(e))
+  }
+
+  // Letting go of an answer with thousands of one-byte frames on their way: they're what its window allowed, so they aren't a flood, and the connection
+  // carries on.
+  let where = connOf(client, base)
+  if let Ok(res) = client.stream("GET", "${base}/tiny-frames") {
+    // Time for the server to fill the stream's window, and the socket, with frames nothing has read yet.
+    sleep(Duration.millis(300))
+    for _ in 0..3 { let _ = res.next() }
+  }
+  sleep(Duration.millis(300))
+  t.same("${how}: letting go of an answer that had thousands of small frames on their way leaves the connection as it was", connOf(client, base), where)
+
+  // An answer that's in before the body starts, while the task that would read it can't run, as what makes the body holds the thread: the body hears it from
+  // the socket at its first piece, so it doesn't send what its window allows to a stream that's over.
+  let busyMade = Atom.new(0)
+  let small = "x".repeat(10)
+  let busy = fetch.fromPieces(out => {
+    let until = nowMs() + 200
+    var spun = 0
+    while nowMs() < until { spun += 1 }
+    for _ in 0..20000 {
+      if spun < 0 { break }
+      busyMade.update(k => k + 1)
+      out.send(small)
+    }
+    return Ok()
+  })
+  match client.stream("POST", "${base}/early-answer", body: busy) {
+    Ok(res) => t.same("${how}: an answer that's in before the body starts", "${res.status} ${rest(res)}", "413 no")
+    Err(e) => t.check("${how}: an answer that's in before the body starts", good: false, shown: kindOf(e))
+  }
+  t.check("${how}: is heard at the body's first piece, while another task waits to read it", busyMade.get() < 50 && stays(busyMade), shown: "${busyMade.get()} of 20000 made")
+
+  // The server ending its answer, resetting the stream, or closing the connection, while the body's still going. Only the answer that ends as it should is
+  // held to all of what was sent back: what hadn't been read when a stream was reset is dropped, as the answer failed, and a connection closed with some of
+  // the body unread at the server's end is reset by its system, which can lose the last of what it sent.
+  for (path, ending) in [("/echo-live/end/300000", ""), ("/echo-live/rst/300000", " | Closed: the server reset the stream, with INTERNAL_ERROR"), ("/echo-live/close/300000", " | Closed: the connection closed in the middle of the response")] {
+    let endMade = Atom.new(0)
+    match client.stream("POST", "${base}${path}", body: flood(2000, 32768, endMade)) {
+      Ok(res) => {
+        let said = rest(res)
+        t.check("${how}: ${path} while the body's going, which is heard", said.endsWith(ending) && (said.length >= 300000 || !path.contains("/end/")), shown: "${said.length} bytes, ending `${said.slice(if said.length > ending.length { said.length - ending.length } else { 0 })}`")
+        if path.contains("/end/") { t.same("${how}: ${path}: with its trailers", res.trailer("x-sent-back") ?? "none", "early") }
+      }
+      Err(e) => t.check("${how}: ${path} starts", good: false, shown: kindOf(e))
+    }
+    t.check("${how}: ${path}: and the body is stopped", endMade.get() < 2000 && stays(endMade), shown: "${endMade.get()} of 2000 made")
+  }
+  fetch.closeIdle()
+}
+
+// What makes the body failing while the server has nothing to say: the task reading the answer is waiting on the socket, where nothing more will come, and
+// has to hear it from the task that failed. Before the head, while it waits for it, and after, while it waits for the next piece.
+fn failingFirst(t: Tally, client: fetch.Client, base: string, how: string) {
+  let started = nowMs()
+  let early = fetch.fromPieces(_ => Err(Error("nothing to send")))
+  let said = match client.stream("POST", "${base}/echo", body: early) {
+    Ok(res) => "a head: ${res.status} ${rest(res)}"
+    Err(e) => kindOf(e)
+  }
+  t.same("${how}: what makes the body failing before the server has said anything is heard", said, "BadRequest: its body couldn't be made: nothing to send")
+  t.check("${how}: at once", nowMs() - started < 2000, shown: "${nowMs() - started} ms")
+
+  let heard: Channel<bool> = Channel.bounded(1)
+  let late = fetch.fromPieces(_ => {
+    let _ = heard.recv()
+    return Err(Error("gave up"))
+  })
+  let lateStarted = nowMs()
+  var after = "nothing"
+  match client.stream("POST", "${base}/hello", body: late) {
+    Ok(res) => {
+      let events = reader(res)
+      let first = events.event()
+      heard.send(true)
+      let lateStarted2 = nowMs()
+      after = match events.event() {
+        Ok(next) => "${debug(first)} then ${debug(next)}"
+        Err(e) => kindOf(e)
+      }
+      t.check("${how}: at once, after the head", nowMs() - lateStarted2 < 2000, shown: "${nowMs() - lateStarted2} ms")
+    }
+    Err(e) => after = "no head: ${kindOf(e)}"
+  }
+  t.same("${how}: and after the head, while the answer is waited for", after, "BadRequest: its body couldn't be made: gave up")
+  t.check("${how}: all of it at once", nowMs() - lateStarted < 3000, shown: "${nowMs() - lateStarted} ms")
+}
+
+// What makes the body panicking on its own task: the caller sees the panic, as it would if `make` ran on the caller's task, and nothing else on the
+// thread is touched, so the next stream both ways is as any other.
+fn panicking(t: Tally, client: fetch.Client, base: string, how: string) {
+  let caught = catchPanic(() => {
+    let body = fetch.fromPieces(out => {
+      out.send("one")
+      if true { panic("the body gave up") }
+      return Ok()
+    })
+    return match client.stream("POST", "${base}/echo", body: body) {
+      Ok(res) => rest(res)
+      Err(e) => kindOf(e)
+    }
+  })
+  t.same("${how}: a panic in what makes the body is the caller's", match caught {
+    Ok(said) => "no panic, and ${said}"
+    Err(e) => e.message()
+  }, "the body gave up")
+  let next = match client.stream("POST", "${base}/echo", body: flood(2, 3, Atom.new(0))) {
+    Ok(res) => "${rest(res).replace("data: ", "").replace("\n", "").length}"
+    Err(e) => kindOf(e)
+  }
+  t.same("${how}: and the next stream both ways is as any other", next, "6")
+}
+
+// What can come for streams this end has reset is what their windows still allowed, and the connection's window, 1 MiB, is all that can have been on its
+// way at once. Six reset with nothing sent leave 1.5 MiB by their own windows, so a server that sends 1.2 million one-byte frames for them after that is
+// sending a flood, which ends the connection, as frames that do nothing always have.
+fn bankedResets(t: Tally, base: string, ca: fetch.Trust) {
+  let client = fetch.client(tls: Some(ca), timeout: Duration.seconds(60))
+  fetch.closeIdle()
+  for _ in 0..6 { let _ = client.stream("GET", "${base}/hold-after-head") }
+  let said = match client.get("${base}/flood-closed/1200000") {
+    Ok(res) => "${res.status} ${res.text()}"
+    Err(e) => kindOf(e)
+  }
+  t.same("frames for streams that are over, past what the connection could ever have had on its way, are a flood", said, "localhost sent a broken response: it sent a thousand frames in a second that did nothing")
+  fetch.closeIdle()
+}
+
+// A body in memory turned away unread in the middle of going up, by a GOAWAY that says the server never looked at it, is sent again, on a new connection.
+// What the first stream's end left for the task to hear mustn't make it think the new connection has already said something.
+fn retried(t: Tally, base: string, ca: fetch.Trust) {
+  let client = fetch.client(tls: Some(ca), timeout: Duration.seconds(30), connectTimeout: Duration.seconds(3))
+  let _ = client.get("${base}/counts")
+  let started = nowMs()
+  let body = "r".repeat(1048576)
+  let said = match client.send("PUT", "${base}/count/goaway-mid-once", body: body) {
+    Ok(res) => "${res.status} ${res.text()}"
+    Err(e) => kindOf(e)
+  }
+  t.same("a body turned away in the middle of going up is sent again", said, "200 1048576")
+  t.check("and that takes no time to speak of", nowMs() - started < 2000, shown: "${nowMs() - started} ms")
+  fetch.closeIdle()
+}
+
+fn everything(args: List<string>): Result<int, Error> {
+  let t = Tally { failed: 0, passed: 0 }
+  let directory = args[2]
+  let cert = "${directory}/good-cert.pem"
+  let key = "${directory}/good-key.pem"
+  let limits = http.ReceiveLimits { maxTotal: 1073741824 }
+  let app = http.app()
+    // Each piece back as an event, as it's read.
+    .duplex("/echo", (_, body, events) => {
+      while let piece = body.read() ?? None { events.send(piece.toTextLossy()) }
+    }, limits: limits)
+    // The first piece back, then nothing read for a while.
+    .duplex("/deaf-first/:ms", (req, body, events) => {
+      if let first = body.read() ?? None { events.send(first.toTextLossy()) }
+      sleep(Duration.millis(req.param("ms")?.toInt() ?? 0))
+      while let piece = body.read() ?? None { events.send(piece.toTextLossy()) }
+    }, limits: limits)
+    // That many pieces back, and the end, whatever's still to come.
+    .duplex("/end-after/:n", (req, body, events) => {
+      for _ in 0..(req.param("n")?.toInt() ?? 0) {
+        if let piece = body.read() ?? None { events.send("${piece.length}") }
+      }
+    }, limits: limits)
+    // An event before anything is read, and then each piece back.
+    .duplex("/hello", (_, body, events) => {
+      events.send("hello")
+      while let piece = body.read() ?? None { events.send(piece.toTextLossy()) }
+    }, limits: limits)
+    // An event every 50 ms, for a while.
+    .eventStream("/ticks", (_, events) => {
+      for n in 0..20 {
+        events.send("${n}")
+        sleep(Duration.millis(50))
+      }
+    })
+  scope s {
+    let plain = try app.http2().start(s, "127.0.0.1", 0)
+    let secure = try app.http2().start(s, "127.0.0.1", 0, tls: http.tlsFiles(cert, key))
+    let tls = fetch.client(tls: Some(fetch.caFile(cert)), timeout: Duration.seconds(30), maxBody: 1073741824)
+    // What's only made once, the certificates and what TLS keeps open, before anything is counted.
+    if let Ok(res) = tls.stream("POST", "https://localhost:${secure.port}/echo", body: flood(1, 1, Atom.new(0))) { let _ = rest(res) }
+    fetch.closeIdle()
+    var before = openFds()
+    for _ in 0..20 {
+      sleep(Duration.millis(50))
+      if openFds() == before { break }
+      before = openFds()
+    }
+    // DUPLEX_ONLY=name runs that part alone, for while a fix to it is being made.
+    let only = env.get("DUPLEX_ONLY") ?? ""
+    let plainClient = fetch.client(plain: fetch.http2(), timeout: Duration.seconds(30), maxBody: 1073741824)
+    if only.isEmpty() || only == "own" {
+      ownServer(t, plainClient, "http://127.0.0.1:${plain.port}", "without TLS")
+      ownServer(t, tls, "https://localhost:${secure.port}", "over TLS")
+    }
+    if only.isEmpty() || only == "one" { overOne(t, "http://127.0.0.1:${plain.port}") }
+    if only.isEmpty() || only == "unlimited" { unlimitedTwice(t, "http://127.0.0.1:${plain.port}") }
+    if only.isEmpty() || only == "failing" {
+      failingFirst(t, plainClient, "http://127.0.0.1:${plain.port}", "without TLS")
+      failingFirst(t, tls, "https://localhost:${secure.port}", "over TLS")
+    }
+    if only.isEmpty() || only == "panicking" {
+      panicking(t, plainClient, "http://127.0.0.1:${plain.port}", "without TLS")
+      panicking(t, tls, "https://localhost:${secure.port}", "over TLS")
+    }
+    if only.isEmpty() || only == "hostile" { hostile(t, "https://localhost:${args[1]}", fetch.caFile(cert)) }
+    if only.isEmpty() || only == "banked" { bankedResets(t, "https://localhost:${args[1]}", fetch.caFile(cert)) }
+    if only.isEmpty() || only == "retried" { retried(t, "https://localhost:${args[1]}", fetch.caFile(cert)) }
+    fetch.closeIdle()
+    t.same("nothing is left open at the end of it all", "${openAfter(before)}", "${before}")
+    s.cancel()
+  }
+  print("${t.passed} passed, ${t.failed} failed")
+  return Ok(t.failed)
+}
+
+fn main(args: List<string>): Result<void, Error> {
+  if args.get(0) != Some("all") { panic("no such thing to do") }
+  if (try everything(args)) != 0 { exit(1) }
+  return Ok()
+}

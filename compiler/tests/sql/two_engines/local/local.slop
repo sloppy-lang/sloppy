@@ -1,0 +1,27 @@
+import std/sql { Db, DbError, Pool }
+
+// The program's own state, in SQLite, beside the PostgreSQL it talks to: its queries are checked against this schema, and its `Db` is SQLite's.
+schema sqlite {
+  create table seen (name text not null primary key, times integer not null);
+}
+
+pub fn see(db: Db, name: string): Result<int, DbError> {
+  return db.sql { insert into seen (name, times) values (${name}, 1) on conflict (name) do update set times = times + 1 returning times }
+}
+
+pub fn names(db: Db): Result<List<string>, DbError> {
+  return db.sql { select name from seen order by name }
+}
+
+pub fn open(): Result<Db, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  return Ok(db)
+}
+
+// A pool of SQLite's, beside one of PostgreSQL's.
+pub fn pooled(): Result<int, DbError> {
+  let pool = Pool.new(() => open(), max: 2)
+  defer pool.close()
+  return pool.use(db => see(db, "pooled"))
+}

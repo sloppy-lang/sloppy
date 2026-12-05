@@ -1,0 +1,153 @@
+// A project: packages found from its root, each checked on its own, with nothing shared but what's `pub`.
+import a/ui
+import b/ui as other
+import base { twice, LIMIT }
+import base.* // the same names again, from the same place, aren't a clash
+import geometry
+import geometry { Point }
+import jobs
+import left
+import right
+import std/math.*
+import std/time
+import std/collections { MutSet }
+
+// Declaring what a package also has is fine, and this is what it means here.
+type Hidden = { mine: int }
+fn sqrt(x: int): int { return x } // wins over `import std/math.*`
+
+// A union of what two packages call the same thing.
+fn describe(w: ui.Widget | other.Widget): string {
+  return match w {
+    ui.Widget { name } => "a:${name}"
+    other.Widget { size } => "b:${size}"
+  }
+}
+
+// A type from elsewhere conforms to an interface from elsewhere, and a type here conforms to one too.
+type Tile: geometry.Sized = { side: int }
+fn Tile.size(self): int { return self.side * self.side }
+
+fn dayKind(day: time.Weekday): string {
+  return match day {
+    time.Weekday.Saturday | time.Weekday.Sunday => "weekend"
+    _ => "weekday"
+  }
+}
+
+fn dayKindAgain(day: time.Weekday): string {
+  return match day {
+    .Saturday | .Sunday => "weekend"
+    _ => "weekday"
+  }
+}
+
+fn failing(): Result<int, geometry.TooBig | Error> {
+  let n = try geometry.checked(5)
+  print("checked ${n}")
+  return Ok(try geometry.checked(LIMIT + 1))
+}
+
+fn main() {
+  // Names, qualified and listed, with constants, and what wins.
+  print("${twice(21)} ${LIMIT} ${sqrt(9)} ${Hidden { mine: 1 }.mine}") // expect: 42 100 9 1
+  print("${floor(2.5)} ${math.floor(2.5)}") // expect: 2.0 2.0
+
+  // Records and `with`, written from here.
+  let p = Point { x: 1, y: 2 }
+  let q = p with { y: 5 }
+  print("${q.y} ${geometry.origin().x} ${geometry.manhattan(q)}") // expect: 5 0 6
+  print("${geometry.ORIGIN.x} ${geometry.CORNERS.length}") // expect: 0 2
+
+  // Unions, with `.Variant` from what's expected, and exhaustive matches on another package's.
+  let shapes: List<geometry.Shape> = [.Circle { centre: p, radius: 2 }, geometry.Shape.Square(3), geometry.Shape.Empty]
+  for shape in shapes {
+    let name = match shape {
+      .Circle { radius, .. } => "circle ${radius}"
+      .Square(side) => "square ${side}"
+      .Empty => "nothing"
+    }
+    print("${name} ${geometry.area(shape)}")
+  }
+  // expect: circle 2 12
+  // expect: square 3 9
+  // expect: nothing 0
+
+  // Generics and closures, in both directions.
+  let boxed: geometry.Box<int> = geometry.Box { value: 20 }
+  let bigger = boxed.map(n => "${n + 1}")
+  print(bigger.value) // expect: 21
+  var counted = 0
+  geometry.repeat(3, () => { counted += 2 })
+  print("${counted}") // expect: 6
+  let adder = geometry.adderOf(4)
+  print("${adder(5)}") // expect: 9
+  let f = geometry.origin
+  print("${f().y}") // expect: 0
+
+  // Interfaces.
+  print("${geometry.total([Tile { side: 2 }, geometry.Unit {}])}") // expect: 5
+
+  // `Result` and error sets, across the boundary.
+  // expect: checked 5
+  match failing() {
+    Ok(n) => print("ok ${n}")
+    Err(e) => print("failed: ${e}") // expect: failed: 101 is too big
+  }
+
+  // C, linked relative to the package that asks, each file once however many get there.
+  print("${geometry.tripled(5)} ${geometry.geometry_triple(5)}") // expect: 15 15
+
+  // The diamond is one package: its state would be doubled otherwise, and its types are the same type.
+  let shared = left.make(3)
+  print("${right.read(shared)} ${left.name()} ${right.name()}") // expect: 3 base base
+  print("${left.answer()} ${right.answer()}") // expect: 42 42
+
+  // Two packages with the same last word.
+  print(describe(ui.Widget { name: "x" })) // expect: a:x
+  print(describe(other.Widget { size: 7 })) // expect: b:7
+  print("${ui.label()} ${other.label()} ${ui.native()} ${other.native()}") // expect: from a from b 1 2
+
+  // Tasks and channels in a package.
+  print("${jobs.sumOnTasks([1, 2, 3])}") // expect: 6
+
+  // A library imported from two places is one library, so its types are one type.
+  print(dayKind(jobs.dayOff())) // expect: weekend
+  print(dayKind(time.Weekday.Monday)) // expect: weekday
+  print(dayKindAgain(jobs.dayOff())) // expect: weekend
+
+  // What an alias or a default means is settled where it was written, and `Hidden` is something else here.
+  let cells: geometry.Cells = geometry.cells()
+  let held: geometry.Holder = geometry.held()
+  print("${cells.length} ${held.value.n}") // expect: 1 2
+
+  // Opaque types can be held and read, and made only by asking.
+  let email = geometry.Email.parse("a@b") ?? geometry.Email.fallback()
+  print(email.value) // expect: a@b
+
+  // What one hides is out of reach, but it's still all there when the value is compared or shown, including private types.
+  let sealed = geometry.Sealed.of(10, "ten")
+  let same = geometry.Sealed.of(10, "ten")
+  let renamed = sealed.relabelled("TEN")
+  print("${sealed.label} ${sealed.value()} ${renamed.label}") // expect: ten 10 TEN
+  print("${sealed == same} ${sealed == renamed}") // expect: true false
+  print(sealed.toString()) // expect: Sealed { inner: Inner { value: 10 }, kind: Large(Inner { value: 10 }), label: "ten" }
+  print("${debug(sealed) == sealed.toString()}") // expect: true
+  let label = match sealed {
+    geometry.Sealed { label } => label
+  }
+  print(label) // expect: ten
+  let seen: MutSet<geometry.Sealed> = MutSet.empty()
+  seen.add(sealed)
+  print("${seen.has(same)}") // expect: true
+  let counter = geometry.Counter.start()
+  print("${counter.add(2)} ${counter.add(3)} ${counter.last}") // expect: 2 5 3
+  counter.last = 9
+  print("${counter.last}") // expect: 9
+
+  // A date's fields are what it shows.
+  let date = time.PlainDate.of(2026, 11, 3).expect("a date")
+  print("${date.year} ${date.month} ${date.day}") // expect: 2026 11 3
+
+  print(helperInAnotherFile()) // expect: another file: 8 3
+}

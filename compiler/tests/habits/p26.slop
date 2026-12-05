@@ -1,0 +1,2 @@
+import std/collections { Set }
+fn main() { let m = Set.of(1); print(debug(m)) }

@@ -1,0 +1,77 @@
+---
+title: Records and unions
+group: Language
+order: 1
+---
+
+Data is records and unions. A record has named fields, and a union is one of several variants, as the tour's `Shelved` was. There are no classes.
+
+`type` is followed by what it is: `= { ... }` is a record, and lines that start with `|` are a union.
+
+## Records
+
+<Sample file="records.slop" />
+
+A record is created by naming it and setting every field that has no default. There are no constructors, so nothing is ever half-made.
+
+A method is a function declared after the type, as `fn Point.shifted(self, ...)`.
+
+A record is immutable. `with` returns a copy with the given fields changed. `==` compares the fields, and `"${moved}"` shows all of it.
+
+Leaving out a field that has no default doesn't compile, and neither does assigning to a field:
+
+```slop fails "is missing"
+type Point = { x: int, y: int }
+
+fn main() {
+  let p = Point { x: 1 }
+  p.x = 2
+  print("${p.x}")
+}
+```
+
+A record that changes in place is a `mutable type` with `var` fields. [Mutability](/docs/changing) says when to use one.
+
+```slop
+mutable type Counter = { var count: int }
+
+fn main() {
+  let c = Counter { count: 0 }
+  c.count += 1
+  print("${c.count}")
+}
+```
+
+## Unions
+
+<Sample file="unions.slop" />
+
+A variant has fields or it doesn't. This is the enum as well: `type Colour = | Red | Blue`.
+
+A pattern must name every field. One it doesn't need is written `why: _`, or the pattern ends with `..` for all the rest, as in `Order.Refunded { cents, .. }`.
+
+Where the type is already known, a variant can be written without it: `.Draft` for `Order.Draft`. That's in a `match` on an `Order`, as an argument where an `Order` is expected, or after `let order: Order =`. Later pages use this a lot, as in `lifetime: .Run`.
+
+## Every arm
+
+A `match` that leaves a variant out doesn't compile:
+
+```slop fails "doesn't handle"
+type Order =
+  | Draft
+  | Paid { cents: int }
+  | Refunded { cents: int }
+
+fn owed(order: Order): int {
+  return match order {
+    Order.Draft => 0
+    Order.Paid { cents } => cents
+  }
+}
+
+fn main() {
+  print("${owed(Order.Paid { cents: 500 })}")
+}
+```
+
+`_ => ...` matches the rest, but then the compiler says nothing when a variant is added.

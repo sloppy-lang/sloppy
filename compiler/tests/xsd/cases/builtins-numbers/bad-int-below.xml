@@ -1,0 +1,4 @@
+<!-- wrong: int: -2147483649 is one less than the smallest int -->
+<root>
+  <int>-2147483649</int>
+</root>

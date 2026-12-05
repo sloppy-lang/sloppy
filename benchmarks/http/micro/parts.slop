@@ -1,0 +1,96 @@
+// Each step of `POST /work` on its own, so that a change to one can be seen. See ../README.md, and parts.rs for the same in Rust.
+//   sloppy build --release -o parts micro/parts.slop; taskset -c 16 ./parts work-body.txt 200000
+import std/time
+import std/collections { MutMap }
+import std/fs
+
+mutable type Tally = { sku: string, var quantity: int, var cents: int }
+
+fn digest(body: string): int {
+  var digest = 2166136261
+  for _ in 0..4 {
+    var at = 0
+    while at < body.length {
+      digest = ((digest ^ body.byteAt(at)) * 16777619) & 0xFFFFFFFF
+      at += 1
+    }
+  }
+  return digest
+}
+
+fn splitAll(body: string): int {
+  var count = 0
+  for line in body.split("\n") {
+    if line.isEmpty() { continue }
+    let fields = line.split(",")
+    count += fields.length
+  }
+  return count
+}
+
+fn parseAll(fields: List<string>): int {
+  var total = 0
+  for field in fields { total += field.toInt() ?? 0 }
+  return total
+}
+
+fn tallyAll(skus: List<string>): int {
+  let tallies = MutMap.empty<string, Tally>()
+  for sku in skus {
+    let tally = tallies.get(sku) ?? Tally { sku: sku, quantity: 0, cents: 0 }
+    tally.quantity += 1
+    tally.cents += 3
+    tallies.put(sku, tally)
+  }
+  return tallies.length
+}
+
+fn sortAll(tallies: List<Tally>): int {
+  return tallies.sortedBy(t => (-t.cents, t.sku)).length
+}
+
+fn showAll(tallies: List<Tally>): int {
+  let items = tallies.map(t => "{\"sku\":\"${t.sku}\",\"quantity\":${t.quantity},\"cents\":${t.cents}}")
+  return "{\"lines\":${32},\"total\":${1234567},\"digest\":${2166136261},\"items\":[${items.join(",")}]}".length
+}
+
+fn report(name: string, count: int, f: mutable fn(): int) {
+  let from = time.Now.instant()
+  var sum = 0
+  for _ in 0..count { sum += f() }
+  let to = time.Now.instant()
+  print("${name}: ${(to.epochNanos - from.epochNanos) / count} ns (${sum / count})")
+}
+
+fn main(args: List<string>): Result<void> {
+  let body = try fs.readText(args[0])
+  let count = args[1].toInt() ?? 200000
+  yield()
+  let skus = MutList.empty<string>()
+  let numbers = MutList.empty<string>()
+  let tallies = MutMap.empty<string, Tally>()
+  for line in body.split("\n") {
+    if line.isEmpty() { continue }
+    let fields = line.split(",")
+    skus.push(fields[0])
+    numbers.push(fields[1])
+    numbers.push(fields[2])
+    let quantity = fields[1].toInt() ?? 0
+    let tally = tallies.get(fields[0]) ?? Tally { sku: fields[0], quantity: 0, cents: 0 }
+    tally.quantity += quantity
+    tally.cents += quantity * (fields[2].toInt() ?? 0)
+    tallies.put(fields[0], tally)
+  }
+  let skuList = skus.freeze()
+  let numberList = numbers.freeze()
+  let tallyList = tallies.values()
+  let sent = body.toBytes()
+  report("valid ", count, () => sent.toTextLossy().length)
+  report("digest", count, () => digest(body))
+  report("split ", count, () => splitAll(body))
+  report("parse ", count, () => parseAll(numberList))
+  report("tally ", count, () => tallyAll(skuList))
+  report("sort  ", count, () => sortAll(tallyList))
+  report("show  ", count, () => showAll(tallyList))
+  return Ok()
+}

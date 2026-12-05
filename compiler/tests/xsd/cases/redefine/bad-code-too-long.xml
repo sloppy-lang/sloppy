@@ -1,0 +1,2 @@
+<!-- wrong: the redefined Code allows at most 4 characters -->
+<party xmlns="urn:example:redefine" by="bo"><name>Bo</name><code>ABCDE</code></party>

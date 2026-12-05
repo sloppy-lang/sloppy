@@ -1,0 +1,50 @@
+// What every virtual list has to guarantee: rows that tile, however far down, and offsets that stay within the ends.
+import std/gooey.*
+import std/math
+
+fn checkRowsTile(list: VirtualList) {
+  let first = list.first()
+  let shown = list.last() - first + 1
+  assert shown <= int(list.viewport / list.itemSize) + 2
+  // Exact however far down it is, and small: rows are laid out from about 0, not at a position a float32 couldn't hold.
+  let start = list.start()
+  assert math.abs(start - (float(first) * list.itemSize - list.offset)) < 0.01
+  assert start <= 0.01 && start > -list.itemSize - 0.01
+  // No gap at the bottom, unless the list has ended.
+  if list.last() < list.count - 1 { assert start + float(shown) * list.itemSize >= list.viewport - 0.01 }
+}
+
+test "rows tile at every offset of a million rows, past where a float32 stops holding whole numbers" {
+  let list = VirtualList { offset: 0.0, itemSize: 44.0, viewport: 308.0, count: 1000000, cursor: 0 }
+  list.setCursor(999999)
+  assert list.offset == list.maxOffset()
+  for _ in 0..40 {
+    list.scrollBy(-0.37 * 88.0)
+    checkRowsTile(list)
+  }
+  assert list.offset > 40000000.0
+}
+
+test "scrolling and the cursor stop at the ends, and moving the cursor brings it back" {
+  let list = VirtualList { offset: 0.0, itemSize: 44.0, viewport: 308.0, count: 1000, cursor: 0 }
+  list.scrollBy(88000000.0)
+  assert list.offset == list.maxOffset()
+  list.scrollBy(-264000000.0)
+  assert list.offset == 0.0
+  list.moveCursor(-3)
+  assert list.cursor == 0
+  list.scrollBy(4400.0)
+  list.moveCursor(2)
+  assert list.first() <= 2 && list.last() >= 2
+}
+
+test "the thumb stays inside, and there's none with fewer rows than fit" {
+  let list = VirtualList { offset: 0.0, itemSize: 40.0, viewport: 320.0, count: 2000, cursor: 0 }
+  assert list.thumbLength() == 24.0
+  list.scrollBy(10000000.0)
+  assert list.thumbStart() + list.thumbLength() == 320.0
+  list.count = 3
+  list.clamp()
+  assert list.thumbLength() == 0.0
+  assert list.offset == 0.0
+}

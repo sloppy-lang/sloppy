@@ -1,0 +1,14 @@
+// One program across files: a `link` in one file reaches all of them, and asking twice for the same C is fine.
+link "support/split_helper.c"
+
+extern "support/split_helper.h" {
+  fn split_double(n: int): int
+}
+
+fn main() {
+  print("${split_double(4)} ${tripled(2)}") // expect: 8 6
+  print(rooted(16.0)) // expect: 4.0
+  print(describe(Pair { left: 1, right: 2 })) // expect: 1 and 2
+  print("${[1, 2].map((n) => tripled(n))}") // expect: [3, 6]
+  print(zeta()) // expect: 3
+}

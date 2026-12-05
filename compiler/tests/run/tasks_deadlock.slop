@@ -1,0 +1,12 @@
+// Every task waiting on something that can't happen is an error, not a hang.
+fn main() {
+  print("waiting") // expect: waiting
+  let never: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => { let _ = never.recv() })
+    let _ = never.recv()
+    never.close()
+  }
+}
+// expect-exit: 101
+// expect-stderr: deadlock

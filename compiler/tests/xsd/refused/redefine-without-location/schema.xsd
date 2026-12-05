@@ -1,0 +1,8 @@
+<!-- Refused: A redefine has no schemaLocation. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:redefine" xmlns:r="urn:example:redefine">
+  <xs:redefine>
+    <xs:simpleType name="Code">
+      <xs:restriction base="r:Code"/>
+    </xs:simpleType>
+  </xs:redefine>
+</xs:schema>

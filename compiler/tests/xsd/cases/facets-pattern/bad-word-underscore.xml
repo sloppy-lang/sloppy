@@ -1,0 +1,4 @@
+<!-- wrong: word: an underscore: it is punctuation, which \w leaves out in XML Schema, unlike in most regular expression languages -->
+<root>
+  <word>a_b</word>
+</root>

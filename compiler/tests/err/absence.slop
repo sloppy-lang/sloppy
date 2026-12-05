@@ -1,0 +1,46 @@
+// What the language exists to prevent: using a value that might not be there.
+type User = { name: string, age: int }
+
+fn find(id: int): User? { return None }
+
+fn direct(): string {
+  let user = find(1)
+  return user.name // error: might be empty
+}
+
+fn asValue(): User {
+  return find(1) // error: this return: expected `User`, but this is `User?`
+}
+
+fn arithmetic(a: int?): int {
+  return a + 1 // error: `+` needs both sides to match
+}
+
+fn neverEmpty(a: int): int {
+  return a ?? 1 // error `??`: `??` is for optional values
+}
+
+fn chainNotOptional(user: User): string {
+  return user?.name // error `name`: `?.` is for optional values
+}
+
+fn looped(items: List<int>?) {
+  for item in items { print("x") } // error: can't be looped over
+}
+
+fn letElseNotOptional(a: int) {
+  let b = a else { return } // error: `let ... else` needs
+}
+
+fn letElseFallsThrough(a: int?) {
+  let b = a else { print("x") } // error `else`: has to leave this block
+}
+
+fn ifLetNotOptional(a: int) {
+  if let b = a { print("x") } // error: `if let` needs an optional value
+}
+
+fn missingBinding(a: int?) {
+  let v = a else { return }
+  print(w) // error: there's nothing called `w`
+}

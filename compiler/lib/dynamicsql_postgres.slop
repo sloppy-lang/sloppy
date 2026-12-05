@@ -1,0 +1,107 @@
+import std/collections { Map }
+import std/sql { Db }
+
+// What it needs from C, and what's different, on PostgreSQL.
+schema {}
+
+extern "sl_dynamicsql.h" {
+  type DynamicHandle drops sl_dyn_free
+  fn sl_dyn_free(query: DynamicHandle)
+  fn sl_dyn_param(db: Db, index: int, value: string?)
+  fn sl_dyn_start(db: Db, sql: string, params: int): DynamicHandle
+  fn sl_dyn_next(query: DynamicHandle, rows: int): int
+  fn sl_dyn_take_copy(query: DynamicHandle): Bytes
+  fn sl_dyn_copy_wait(query: DynamicHandle): int
+  fn sl_dyn_copy_send(query: DynamicHandle, data: Bytes): int
+  fn sl_dyn_copy_end(query: DynamicHandle): int
+  fn sl_dyn_column_count(query: DynamicHandle): int
+  fn sl_dyn_column_name(query: DynamicHandle, column: int): string
+  fn sl_dyn_column_type(query: DynamicHandle, column: int): int
+  fn sl_dyn_column_mod(query: DynamicHandle, column: int): int
+  fn sl_dyn_column_table(query: DynamicHandle, column: int): int
+  fn sl_dyn_column_table_column(query: DynamicHandle, column: int): int
+  fn sl_dyn_rows_ready(query: DynamicHandle): int
+  fn sl_dyn_width_ready(query: DynamicHandle): int
+  fn sl_dyn_take_rows(query: DynamicHandle): Bytes
+  fn sl_dyn_tag(query: DynamicHandle): string
+  fn sl_dyn_affected(query: DynamicHandle): int
+  fn sl_dyn_error(query: DynamicHandle, field: int): string
+  fn sl_dyn_close(query: DynamicHandle)
+  fn sl_dyn_cell(data: Bytes, row: int, column: int): string?
+  fn sl_dyn_cell_is_null(data: Bytes, row: int, column: int): bool
+  fn sl_dyn_transaction(db: Db): int
+  fn sl_dyn_backend_pid(db: Db): int
+  fn sl_dyn_keep_notices(db: Db)
+  fn sl_dyn_next_notice(db: Db): string
+}
+
+fn setParam(db: Db, index: int, value: string?) { sl_dyn_param(db, index, value) }
+
+// What OpenTelemetry calls it.
+fn systemName(): string { return "postgresql" }
+
+fn columnType(handle: DynamicHandle, column: int, catalog: TypeCatalog?): TypeInfo {
+  let oid = sl_dyn_column_type(handle, column)
+  return catalog?.types.get(oid) ?? builtinType(oid)
+}
+
+fn catalogOf(db: Db): Result<TypeCatalog, Failure> {
+  let found = try collect(db, `select t.oid::text, t.typname::text, b.oid::text, b.typcategory::text, b.typname::text from pg_type t join pg_type b on b.oid = case when t.typtype = 'd' then t.typbasetype else t.oid end`)
+  var types: Map<int, TypeInfo> = Map.empty()
+  for batch in found.batches {
+    for row in 0..batch.rows {
+      let oid = (batch.text(row, 0) ?? "").toInt() ?? 0
+      let base = (batch.text(row, 2) ?? "").toInt() ?? 0
+      types = types.put(oid, TypeInfo { typeName: batch.text(row, 1) ?? "", kind: kindOf(base, batch.text(row, 3) ?? "") })
+    }
+  }
+  return Ok(TypeCatalog { types })
+}
+
+// By its number if it's built in, otherwise by PostgreSQL's category for it.
+fn kindOf(oid: int, category: string): ColumnKind {
+  let known = builtinType(oid).kind
+  if known != .Other { return known }
+  // The `reg...` aliases of a number print as names, so they aren't numbers to show, whatever PostgreSQL's category says.
+  if oid is 24 | 2202 | 2203 | 2204 | 2205 | 2206 | 3734 | 3769 | 4089 | 4096 | 4191 { return .Other }
+  return match category {
+    "A" => .Array
+    "B" => .Bool
+    "N" => .Numeric
+    "S" | "E" => .Text
+    "T" => .Interval
+    _ => .Other
+  }
+}
+
+// Types with the same number in every database, for when there's no catalog. Anything else goes by its number.
+fn builtinType(oid: int): TypeInfo {
+  let known = (typeName: string, kind: ColumnKind) => TypeInfo { typeName, kind }
+  return match oid {
+    16 => known("bool", .Bool)
+    17 => known("bytea", .Binary)
+    18 => known("char", .Text)
+    19 => known("name", .Text)
+    20 => known("int8", .Integer)
+    21 => known("int2", .Integer)
+    23 => known("int4", .Integer)
+    25 => known("text", .Text)
+    26 => known("oid", .Integer)
+    114 => known("json", .Json)
+    700 => known("float4", .Float)
+    701 => known("float8", .Float)
+    790 => known("money", .Numeric)
+    1042 => known("bpchar", .Text)
+    1043 => known("varchar", .Text)
+    1082 => known("date", .Date)
+    1083 => known("time", .Time)
+    1114 => known("timestamp", .Timestamp)
+    1184 => known("timestamptz", .Timestamptz)
+    1186 => known("interval", .Interval)
+    1266 => known("timetz", .Time)
+    1700 => known("numeric", .Numeric)
+    2950 => known("uuid", .Uuid)
+    3802 => known("jsonb", .Json)
+    _ => known("type ${oid}", .Other)
+  }
+}

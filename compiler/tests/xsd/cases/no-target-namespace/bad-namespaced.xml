@@ -1,0 +1,5 @@
+<!-- wrong: the document has a default namespace, and the schema has no target namespace -->
+<note xmlns="urn:example:notes">
+  <to>someone</to>
+  <body>hello</body>
+</note>

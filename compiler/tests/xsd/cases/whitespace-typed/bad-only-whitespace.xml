@@ -1,0 +1,3 @@
+<!-- wrong: count holds only whitespace, which collapses to nothing, and that is not an int -->
+<record><count>
+  </count><day>2026-03-14</day><done>true</done><state>open</state></record>

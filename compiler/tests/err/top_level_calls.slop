@@ -1,0 +1,40 @@
+import std/tasks { Atom }
+
+// What a top-level `let` that's worked out at start can't do.
+mutable type Counter = { var n: int }
+type Config = { name: string }
+
+fn parse(text: string): Result<Config> {
+  if text == "" { return Err(Error("empty")) }
+  return Ok(Config { name: text })
+}
+
+fn counter(): Counter { return Counter { n: 0 } }
+
+let LOADED = try parse("shop") // error: `LOADED` is evaluated before `main`, so `try` would have nowhere to return to
+let EXPECTED = parse("shop").expect("a config")
+let DEFAULTED = parse("").ok() ?? Config { name: "default" }
+let HITS = Atom.new(0) // error: `HITS` would be shared by the whole program, and `Atom<int>` can change
+let JOBS: Channel<int> = Channel.bounded(4) // error: and `Channel<int>` can change
+let COUNTER = counter() // error: `COUNTER` would be shared by the whole program, and `Counter` can change
+let INSIDE = [Atom.new(1)] // error: `List<Atom<int>>` can change
+let NOTHING = print("x") // error: this returns nothing, so `NOTHING` would hold nothing
+pub let SHOWN = "${EXPECTED.name}" // error: `pub let SHOWN` needs its type written
+pub let WRITTEN: string = "${EXPECTED.name}"
+let LEAVES = {
+  return 1 // error: `LEAVES` isn't a function, so there's nothing for `return` to leave
+}
+
+// Each needs the other, and neither says what it is.
+let FIRST = [SECOND.length]
+let SECOND = [FIRST.length] // error: the type of `FIRST` depends on itself
+
+fn main() {
+  print("${EXPECTED.name} ${DEFAULTED.name} ${SHOWN} ${WRITTEN}")
+  let _ = HITS
+  let _ = JOBS
+  let _ = COUNTER
+  let _ = INSIDE
+  let _ = LOADED
+  let _ = LEAVES
+}

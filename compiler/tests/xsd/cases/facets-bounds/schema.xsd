@@ -1,0 +1,210 @@
+<!-- minInclusive, maxInclusive, minExclusive and maxExclusive on every ordered built-in type.
+     The root takes any of its children, any number of times, in any order: each child is one type under test. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element name="integer">
+          <xs:simpleType>
+            <xs:restriction base="xs:integer">
+              <xs:minInclusive value="-5"/>
+              <xs:maxInclusive value="5"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="integer-open">
+          <xs:simpleType>
+            <xs:restriction base="xs:integer">
+              <xs:minExclusive value="-5"/>
+              <xs:maxExclusive value="5"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="big-integer">
+          <xs:simpleType>
+            <xs:restriction base="xs:integer">
+              <xs:minInclusive value="-100000000000000000000000000000"/>
+              <xs:maxInclusive value="100000000000000000000000000000"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="decimal">
+          <xs:simpleType>
+            <xs:restriction base="xs:decimal">
+              <xs:minInclusive value="1.5"/>
+              <xs:maxInclusive value="2.5"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="decimal-open">
+          <xs:simpleType>
+            <xs:restriction base="xs:decimal">
+              <xs:minExclusive value="0"/>
+              <xs:maxExclusive value="1"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="float">
+          <xs:simpleType>
+            <xs:restriction base="xs:float">
+              <xs:minInclusive value="1.5"/>
+              <xs:maxInclusive value="1e10"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="float-finite">
+          <xs:simpleType>
+            <xs:restriction base="xs:float">
+              <xs:minExclusive value="-INF"/>
+              <xs:maxExclusive value="INF"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="float-any">
+          <xs:simpleType>
+            <xs:restriction base="xs:float">
+              <xs:minInclusive value="-INF"/>
+              <xs:maxInclusive value="INF"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="double">
+          <xs:simpleType>
+            <xs:restriction base="xs:double">
+              <xs:minInclusive value="-1e300"/>
+              <xs:maxInclusive value="1e300"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="double-open">
+          <xs:simpleType>
+            <xs:restriction base="xs:double">
+              <xs:minExclusive value="0"/>
+              <xs:maxExclusive value="1"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="date">
+          <xs:simpleType>
+            <xs:restriction base="xs:date">
+              <xs:minInclusive value="2026-01-01"/>
+              <xs:maxInclusive value="2026-12-31"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="date-open">
+          <xs:simpleType>
+            <xs:restriction base="xs:date">
+              <xs:minExclusive value="2026-01-01"/>
+              <xs:maxExclusive value="2026-12-31"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="date-zoned">
+          <xs:simpleType>
+            <xs:restriction base="xs:date">
+              <xs:minInclusive value="2026-01-01Z"/>
+              <xs:maxInclusive value="2026-12-31Z"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="date-time">
+          <xs:simpleType>
+            <xs:restriction base="xs:dateTime">
+              <xs:minInclusive value="2026-01-01T00:00:00Z"/>
+              <xs:maxInclusive value="2026-12-31T23:59:59Z"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="date-time-local">
+          <xs:simpleType>
+            <xs:restriction base="xs:dateTime">
+              <xs:minExclusive value="2026-03-14T09:00:00"/>
+              <xs:maxExclusive value="2026-03-14T17:00:00"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="time">
+          <xs:simpleType>
+            <xs:restriction base="xs:time">
+              <xs:minInclusive value="09:00:00"/>
+              <xs:maxInclusive value="17:00:00"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="time-zoned">
+          <xs:simpleType>
+            <xs:restriction base="xs:time">
+              <xs:minInclusive value="09:00:00Z"/>
+              <xs:maxInclusive value="17:00:00Z"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="duration-days">
+          <xs:simpleType>
+            <xs:restriction base="xs:duration">
+              <xs:minInclusive value="P1D"/>
+              <xs:maxInclusive value="P30D"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="duration-months">
+          <xs:simpleType>
+            <xs:restriction base="xs:duration">
+              <xs:minInclusive value="P1Y"/>
+              <xs:maxInclusive value="P2Y"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="year">
+          <xs:simpleType>
+            <xs:restriction base="xs:gYear">
+              <xs:minInclusive value="2000"/>
+              <xs:maxInclusive value="2030"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="year-month">
+          <xs:simpleType>
+            <xs:restriction base="xs:gYearMonth">
+              <xs:minInclusive value="2026-01"/>
+              <xs:maxInclusive value="2026-06"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="month">
+          <xs:simpleType>
+            <xs:restriction base="xs:gMonth">
+              <xs:minInclusive value="--03"/>
+              <xs:maxInclusive value="--09"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="month-day">
+          <xs:simpleType>
+            <xs:restriction base="xs:gMonthDay">
+              <xs:minInclusive value="--03-01"/>
+              <xs:maxInclusive value="--03-31"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="day">
+          <xs:simpleType>
+            <xs:restriction base="xs:gDay">
+              <xs:minInclusive value="---05"/>
+              <xs:maxInclusive value="---25"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="percent">
+          <xs:simpleType>
+            <xs:restriction base="xs:unsignedByte">
+              <xs:minInclusive value="0"/>
+              <xs:maxInclusive value="100"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

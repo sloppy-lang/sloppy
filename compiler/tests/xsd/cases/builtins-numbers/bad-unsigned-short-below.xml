@@ -1,0 +1,4 @@
+<!-- wrong: unsigned-short: -1 is one less than the smallest unsignedShort -->
+<root>
+  <unsigned-short>-1</unsigned-short>
+</root>

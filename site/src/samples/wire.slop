@@ -1,0 +1,43 @@
+import std/format { Redacted }
+import std/json
+
+type OrderId(int)
+
+type Payment =
+  | Card { last4: string }
+  | Invoice
+
+type Order = {
+  id: OrderId,
+  title: string,
+  note: string?,
+  giftWrap: bool = false,
+  payment: Payment,
+  pin: Redacted<string>,
+}
+
+fn main(): Result<void, format.Problems> {
+  let order = Order {
+    id: OrderId(7),
+    title: "Emma",
+    note: None,
+    payment: Payment.Card { last4: "4242" },
+    pin: Redacted.new("0451"),
+  }
+  print(json.encode(order))
+
+  let read = try json.decode<Order>(`{"id": 8, "title": "Dune", "payment": {"type": "Invoice"}, "pin": "1234"}`)
+  print("${read}")
+  print(read.pin.reveal())
+
+  let wrong = `{"id": "eight", "giftWrap": "yes", "payment": {"type": "Cash"}, "pin": "1"}`
+  if let Err(found) = json.decode<Order>(wrong) {
+    for problem in found.problems {
+      print("${problem.fields.join(", ")}: ${problem.message}")
+    }
+  }
+
+  let snake = json.format(casing: .SnakeCase, unionTag: "kind")
+  print(snake.encode(order))
+  return Ok()
+}

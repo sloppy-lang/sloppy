@@ -1,0 +1,2 @@
+<!-- wrong: a person has an employer, which only the extended type has -->
+<person id="p1"><name>Someone</name><employer>Example AS</employer></person>

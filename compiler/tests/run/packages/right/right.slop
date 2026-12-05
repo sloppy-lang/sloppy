@@ -1,0 +1,12 @@
+import base { Counted }
+import base
+
+link "../shared.c"
+extern "../shared.h" {
+  fn shared_answer(): int
+}
+
+pub fn answer(): int { return shared_answer() }
+
+pub fn read(c: Counted): int { return c.n }
+pub fn name(): string { return base.name() }

@@ -1,0 +1,24 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <!-- (a?, b, a): the same name twice, and still deterministic, as the b between them says which a is which. -->
+  <xs:element name="around">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" type="xs:int" minOccurs="0"/>
+        <xs:element name="b"/>
+        <xs:element name="a" type="xs:int"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <!-- (a, (b, a)*): after an a, a b always means another round. -->
+  <xs:element name="rounds">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" type="xs:int"/>
+        <xs:sequence minOccurs="0" maxOccurs="unbounded">
+          <xs:element name="b"/>
+          <xs:element name="a" type="xs:int"/>
+        </xs:sequence>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

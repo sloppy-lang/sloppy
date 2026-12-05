@@ -1,0 +1,5 @@
+<!-- Refused: The import names ../../outside/outside-other.xsd, a file outside the directory of the schema. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:escape" xmlns:l="urn:example:leaked">
+  <xs:import namespace="urn:example:leaked" schemaLocation="../../outside/outside-other.xsd"/>
+  <xs:element name="root" type="l:Leaked"/>
+</xs:schema>

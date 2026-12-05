@@ -1,0 +1,19 @@
+import what_i_call_it/store
+import own
+import std/sql { DbError, Db }
+
+fn run(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try store.install(db)
+  for name in try own.applied(db) {
+    print(name)
+  }
+  return Ok()
+}
+
+fn main() {
+  match run() {
+    Ok(_) => print("done")
+    Err(e) => print(e.message)
+  }
+}

@@ -1,0 +1,2 @@
+type T = { a: int }
+fn main() { let t = T { a: 1 }; t.a = 2; print("${t.a}") }

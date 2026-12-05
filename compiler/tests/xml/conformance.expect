@@ -1,0 +1,228 @@
+minimal: ok (doc)
+start-end: ok (doc)
+space-in-tags: ok (doc)
+space-around: ok (doc)
+quotes: ok (doc @a="it's" @b="say \"hi\"" @c="")
+attribute-space: ok (doc @a="1" @b="2")
+gt-is-text: ok (doc @a=">" "a > b")
+brackets-are-text: ok (doc "a]]b]>c ]] > ]")
+mixed: ok (p "one " (b "two") " three" (br))
+names: ok (_a (a-b.c1 @_x="1" @a.b-c="2"))
+names-beyond-ascii: ok (café (名前 @属性="値") (αβγ))
+name-middle-dot: ok (a·b (é))
+xml-in-names: ok (xml-thing @xmlnsfoo="1" (xmlns))
+nested: ok (a (b (c (d (e (f "deep"))))))
+five-entities: ok (doc @a="<>&\"'" "<>&\"'")
+character-references: ok (doc "ABcæ😀AA")
+reference-edges: ok (doc "\t\n\r ퟿�𐀀􏿿")
+no-second-expansion: ok (doc @a="&lt;&#65;" "&amp;&lt;&#65;")
+reference-keeps-space: ok (doc @a="x\ty\nz\r")
+carriage-return-reference: ok (doc "a\r\nb")
+line-ends: ok (doc "a\nb\nc\nd\n\n")
+value-space: ok (doc @a="x y z w v")
+del-and-c1: ok (doc "")
+four-bytes: ok (doc @a="æ€😀" "æ€😀")
+cdata: ok (doc "<greeting>&amp;</greeting>")
+cdata-brackets: ok (doc "a]]b]c]")
+cdata-joins: ok (doc "abcd")
+cdata-empty: ok (doc)
+cdata-split: ok (doc "]]>")
+cdata-line-ends: ok (doc "a\nb\nc")
+comments: ok (doc)
+instructions: ok (doc)
+declaration: ok (doc)
+declaration-full: ok (doc)
+declaration-spaced: ok (doc)
+encoding-name-case: ok (doc)
+ascii: ok (doc "plain")
+doctype: ok (doc)
+doctype-system: ok (doc)
+doctype-public: ok (html)
+doctype-subset: ok (doc "x")
+doctype-tricky: ok (doc)
+doctype-quoted-gt: ok (doc)
+doctype-unused-entity: ok (doc)
+doctype-default: ok (doc)
+ns-default: ok ({urn:one}a @k="v" ({urn:one}b))
+ns-prefix: ok ({urn:one}a @{urn:one}k="v" ({urn:one}b) (c))
+ns-override: ok ({urn:one}a ({urn:two}b ({urn:p2}c)) ({urn:p1}d))
+ns-undeclare: ok ({urn:one}a (b (c)))
+ns-same-local: ok (a @{urn:one}k="1" @{urn:two}k="2" @k="3")
+ns-xml-prefix: ok (a @{http://www.w3.org/XML/1998/namespace}lang="en" (b @{http://www.w3.org/XML/1998/namespace}space="preserve" " "))
+ns-two-prefixes: ok ({urn:one}a ({urn:one}a))
+ns-same-name-again: ok ({urn:one}a ({urn:one}b) ({urn:two}c ({urn:two}b)) ({urn:one}b))
+ns-same-prefix-again: ok (a ({urn:one}b @{urn:one}k="1") (c ({urn:two}b @{urn:two}k="2")) ({urn:one}b @{urn:one}k="3"))
+ns-xmlns-as-local: ok (a @{http://www.w3.org/XML/1998/namespace}xmlns="urn:one" @{urn:p}xmlns="urn:two")
+ns-after-use: ok ({urn:one}a @{urn:one}k="v")
+bom-utf8: ok (doc "æ")
+utf16-le: ok (doc @a="æ" "€😀")
+utf16-be: ok (doc "æøå 😀")
+latin1: ok (doc @a="æ" "blåbærsyltetøy  ÿ")
+windows-1252: ok (doc "€ “quoted” … æ")
+empty: line 1, column 1: there's no root element, which a document has to have
+only-space: line 2, column 3: there's no root element, which a document has to have
+only-text: line 1, column 1: there's text before the root element, where a document starts with `<`
+only-comment: line 1, column 17: there's no root element, which a document has to have
+only-declaration: line 1, column 22: there's no root element, which a document has to have
+unclosed-root: line 1, column 6: the document ends inside `<doc>`, which is never closed
+unclosed-inner: line 1, column 7: `</a>` is where `</b>` should be, as `<b>` is the element that's open
+wrong-end: line 1, column 4: `</b>` is where `</a>` should be, as `<a>` is the element that's open
+overlap: line 1, column 7: `</a>` is where `</b>` should be, as `<b>` is the element that's open
+end-only: line 1, column 1: `</a>` closes an element that was never opened
+end-twice: line 1, column 8: `</a>` closes an element that was never opened
+two-roots: line 1, column 5: `<b>` is a second root element, and a document has one
+root-after-comment: line 1, column 15: `<b>` is a second root element, and a document has one
+text-before: line 1, column 1: there's text before the root element, where a document starts with `<`
+text-after: line 1, column 5: there's text after the end of the root element, where only comments can follow
+reference-after: line 1, column 5: there's text after the end of the root element, where only comments can follow
+case-differs: line 1, column 4: `</A>` is where `</a>` should be, as `<a>` is the element that's open
+cut-in-tag: line 1, column 1: the document ends inside a tag, which closes with `>`
+cut-in-end-tag: line 1, column 4: the document ends inside a tag, which closes with `>`
+cut-in-value: line 1, column 1: the document ends inside a tag, in a value whose quote is never closed
+cut-after-lt: line 1, column 4: the document ends after a `<`
+space-after-lt: line 1, column 1: this `<` doesn't start a tag, and one that's only a character is written `&lt;`
+space-after-slash: line 1, column 4: `</` is followed by the name of the element it closes
+digit-first: line 1, column 1: this `<` doesn't start a tag, and one that's only a character is written `&lt;`
+dash-first: line 1, column 1: this `<` doesn't start a tag, and one that's only a character is written `&lt;`
+dot-first: line 1, column 1: this `<` doesn't start a tag, and one that's only a character is written `&lt;`
+bare-lt: line 1, column 6: this `<` doesn't start a tag, and one that's only a character is written `&lt;`
+lt-then-digit: line 1, column 5: this `<` doesn't start a tag, and one that's only a character is written `&lt;`
+attribute-no-value: line 1, column 5: the attribute `b` is followed by `=` and a value in quotes
+attribute-no-equals: line 1, column 6: the attribute `b` is followed by `=` and a value in quotes
+attribute-unquoted: line 1, column 6: the value of `b` has to be in quotes
+attribute-twice: line 1, column 10: the attribute `b` is here twice
+attribute-no-space: line 1, column 9: an attribute has a space before it
+attribute-quotes-differ: line 1, column 1: the document ends inside a tag, in a value whose quote is never closed
+attribute-lt: line 1, column 7: a `<` in a value is written `&lt;`
+attribute-in-end-tag: line 1, column 8: a closing tag is `</`, a name and `>`
+slash-then-space: line 1, column 3: a `/` in a tag is followed by its `>`
+slash-twice: line 1, column 3: a `/` in a tag is followed by its `>`
+tag-in-tag: line 1, column 4: an attribute's name, `/>` or `>` comes here
+attribute-name-digit: line 1, column 4: an attribute's name, `/>` or `>` comes here
+markup-declaration: line 1, column 1: after `<!` comes a comment, as `<!-- -->`, a `<![CDATA[` section or a `<!DOCTYPE`
+lt-bang: line 1, column 4: after `<!` comes a comment, as `<!-- -->`, a `<![CDATA[` section or a `<!DOCTYPE`
+bare-amp: line 1, column 9: this `&` doesn't start a reference, and one that's only a character is written `&amp;`
+amp-at-end: line 1, column 4: this `&` doesn't start a reference, and one that's only a character is written `&amp;`
+amp-no-semicolon: line 1, column 4: this `&` doesn't start a reference, and one that's only a character is written `&amp;`
+amp-empty: line 1, column 4: this `&` doesn't start a reference, and one that's only a character is written `&amp;`
+amp-in-value: line 1, column 8: this `&` doesn't start a reference, and one that's only a character is written `&amp;`
+unknown-entity: line 1, column 4: `&nbsp;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read
+unknown-entity-in-value: line 1, column 7: `&copy;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read
+entity-case: line 1, column 4: `&LT;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read
+reference-empty: line 1, column 4: a character reference is `&#` and digits, or `&#x` and hex digits, then `;`
+reference-empty-hex: line 1, column 4: a character reference is `&#` and digits, or `&#x` and hex digits, then `;`
+reference-bad-digit: line 1, column 4: a character reference is `&#` and digits, or `&#x` and hex digits, then `;`
+reference-bad-hex: line 1, column 4: a character reference is `&#` and digits, or `&#x` and hex digits, then `;`
+reference-capital-x: line 1, column 4: a character reference is `&#` and digits, or `&#x` and hex digits, then `;`
+reference-unfinished: line 1, column 4: this `&` doesn't start a reference, and one that's only a character is written `&amp;`
+reference-nul: line 1, column 4: `&#0;` is a character that can't be in a document
+reference-control: line 1, column 4: `&#8;` is a character that can't be in a document
+reference-control-in-value: line 1, column 7: `&#x1F;` is a character that can't be in a document
+reference-surrogate: line 1, column 4: `&#xD800;` is a character that can't be in a document
+reference-fffe: line 1, column 4: `&#xFFFE;` is a character that can't be in a document
+reference-ffff: line 1, column 4: `&#xFFFF;` is a character that can't be in a document
+reference-too-big: line 1, column 4: `&#x110000;` is a character that can't be in a document
+reference-huge: line 1, column 4: `&#99999999999999999999999;` is a character that can't be in a document
+control: line 1, column 4: the character U+0001 can't be in a document
+control-nul: line 1, column 4: the character U+0000 can't be in a document
+control-form-feed: line 1, column 4: the character U+000C can't be in a document
+control-in-value: line 1, column 7: the character U+001B can't be in a document
+control-in-comment: line 1, column 9: the character U+0002 can't be in a document
+control-in-cdata: line 1, column 13: the character U+0003 can't be in a document
+control-in-instruction: line 1, column 8: the character U+0004 can't be in a document
+control-in-tag: line 1, column 3: an attribute's name, `/>` or `>` comes here
+fffe: line 1, column 4: the character U+FFFE can't be in a document
+ffff-in-value: line 1, column 7: the character U+FFFF can't be in a document
+bad-utf8: line 1, column 4: there are bytes here that aren't UTF-8
+bad-utf8-overlong: line 1, column 4: there are bytes here that aren't UTF-8
+bad-utf8-surrogate: line 1, column 4: there are bytes here that aren't UTF-8
+bad-utf8-cut: line 1, column 4: there are bytes here that aren't UTF-8
+bad-utf8-at-end: line 1, column 5: there are bytes here that aren't UTF-8
+bad-utf8-in-name: line 1, column 3: there are bytes here that aren't UTF-8
+latin1-undeclared: line 1, column 4: there are bytes here that aren't UTF-8
+cdata-end-in-text: line 1, column 5: `]]>` can't be in text, and its `>` is written `&gt;`
+cdata-end-alone: line 1, column 4: `]]>` can't be in text, and its `>` is written `&gt;`
+comment-double-dash: line 1, column 11: `--` can't be in a comment
+comment-triple-end: line 1, column 11: a comment can't end with `--->`
+comment-too-short: line 1, column 4: the document ends inside a comment, which closes with `-->`
+comment-too-short-2: line 1, column 4: the document ends inside a comment, which closes with `-->`
+comment-unclosed: line 1, column 4: the document ends inside a comment, which closes with `-->`
+comment-one-dash: line 1, column 4: after `<!` comes a comment, as `<!-- -->`, a `<![CDATA[` section or a `<!DOCTYPE`
+comment-in-tag: line 1, column 4: an attribute's name, `/>` or `>` comes here
+cdata-before-root: line 1, column 1: a CDATA section is text, which goes inside the root element
+cdata-after-root: line 1, column 5: a CDATA section is text, which goes inside the root element
+cdata-unclosed: line 1, column 4: the document ends inside a CDATA section, which closes with `]]>`
+cdata-lower-case: line 1, column 4: after `<!` comes a comment, as `<!-- -->`, a `<![CDATA[` section or a `<!DOCTYPE`
+cdata-spaced: line 1, column 4: after `<!` comes a comment, as `<!-- -->`, a `<![CDATA[` section or a `<!DOCTYPE`
+instruction-no-name: line 1, column 6: `<?` is followed by a name, with no space between
+instruction-space-first: line 1, column 6: `<?` is followed by a name, with no space between
+instruction-unclosed: line 1, column 4: the document ends inside a `<?`, which closes with `?>`
+instruction-junk: line 1, column 7: a `<?` name is followed by a space or `?>`
+instruction-xml-inside: line 1, column 4: `<?xml` can only be the very first thing in a document
+instruction-xml-capitals: line 1, column 3: `<?XML` is a name kept for XML itself
+instruction-xml-mixed: line 1, column 6: `<?XmL` is a name kept for XML itself
+declaration-after-space: line 1, column 2: `<?xml` can only be the very first thing in a document
+declaration-after-line: line 2, column 1: `<?xml` can only be the very first thing in a document
+declaration-after-comment: line 1, column 11: `<?xml` can only be the very first thing in a document
+declaration-twice: line 1, column 22: `<?xml` can only be the very first thing in a document
+declaration-empty: line 1, column 6: `<?xml` is followed by a space and `version="1.0"`
+declaration-no-version: line 1, column 6: `<?xml` is followed by a space and `version="1.0"`
+declaration-version-2: line 1, column 6: this says it's XML `2.0`, and only `1.0` is read
+declaration-version-1.1: line 1, column 6: this says it's XML `1.1`, and only `1.0` is read
+declaration-version-empty: line 1, column 6: this says it's XML ``, and only `1.0` is read
+declaration-order: line 1, column 38: `<?xml` has a version, then maybe an encoding, then maybe `standalone`, and this is something else
+declaration-standalone: line 1, column 20: `standalone` is `yes` or `no`
+declaration-standalone-case: line 1, column 20: `standalone` is `yes` or `no`
+declaration-unknown: line 1, column 21: `<?xml` has a version, then maybe an encoding, then maybe `standalone`, and this is something else
+declaration-unquoted: line 1, column 15: `version` is followed by `=` and a value in quotes
+declaration-no-space: line 1, column 20: `<?xml` has a version, then maybe an encoding, then maybe `standalone`, and this is something else
+declaration-capitals: line 1, column 6: `<?xml` is followed by a space and `version="1.0"`
+declaration-encoding-empty: line 1, column 20: `` isn't the name of an encoding
+declaration-encoding-digit: line 1, column 20: `8859-1` isn't the name of an encoding
+doctype-no-name: line 1, column 10: `<!DOCTYPE` is followed by a space and the root element's name
+doctype-twice: line 1, column 13: there's a second `<!DOCTYPE` here
+doctype-after-root: line 1, column 5: a `<!DOCTYPE` goes before the root element
+doctype-in-root: line 1, column 4: a `<!DOCTYPE` goes before the root element
+doctype-unclosed: line 1, column 1: the document ends inside its `<!DOCTYPE`
+doctype-lower-case: line 1, column 1: after `<!` comes a comment, as `<!-- -->`, a `<![CDATA[` section or a `<!DOCTYPE`
+doctype-before-declaration: line 1, column 13: `<?xml` can only be the very first thing in a document
+ns-undeclared: line 1, column 2: the prefix `x` isn't declared, as `xmlns:x="..."` on this element or one around it would
+ns-undeclared-attribute: line 1, column 4: the prefix `x` isn't declared, as `xmlns:x="..."` on this element or one around it would
+ns-out-of-scope: line 1, column 27: the prefix `x` isn't declared, as `xmlns:x="..."` on this element or one around it would
+ns-two-colons: line 1, column 2: `a:b:c` isn't a name: a `:` goes between a prefix and a name, once
+ns-colon-first: line 1, column 2: `:a` isn't a name: a `:` goes between a prefix and a name, once
+ns-colon-last: line 1, column 2: `a:` isn't a name: a `:` goes between a prefix and a name, once
+ns-local-digit: line 1, column 2: `a:1` isn't a name: a `:` goes between a prefix and a name, once
+ns-declare-xmlns: line 1, column 4: `xmlns` can't be declared as a prefix
+ns-xmlns-element: line 1, column 2: `xmlns:` declares a prefix, and can't be one itself
+ns-xml-wrong: line 1, column 4: the prefix `xml` always stands for http://www.w3.org/XML/1998/namespace
+ns-xml-taken: line 1, column 4: only the prefix `xml` stands for http://www.w3.org/XML/1998/namespace
+ns-xml-default: line 1, column 4: only the prefix `xml` stands for http://www.w3.org/XML/1998/namespace
+ns-xmlns-uri: line 1, column 4: no prefix can stand for http://www.w3.org/2000/xmlns/
+ns-undeclare-prefix: line 1, column 25: the prefix `x` is given an empty namespace, and only the default one can be taken away
+ns-empty-prefix-declared: line 1, column 4: `xmlns:` is followed by the prefix it declares
+ns-prefix-digit: line 1, column 4: `1x` isn't a name a prefix can have
+ns-same-attribute: line 1, column 48: the attribute `y:k` is here twice
+ns-declared-twice: line 1, column 22: `xmlns:x` is here twice
+ns-attribute-two-colons: line 1, column 22: `x:y:z` isn't a name: a `:` goes between a prefix and a name, once
+ns-instruction-colon: line 1, column 6: a `<?` name can't have a `:` in it
+encoding-unknown: line 1, column 20: this says it's in `EBCDIC-CP-US`, which isn't an encoding this reads: those are UTF-8, UTF-16, ISO-8859-1 and Windows-1252
+encoding-shift-jis: line 1, column 20: this says it's in `Shift_JIS`, which isn't an encoding this reads: those are UTF-8, UTF-16, ISO-8859-1 and Windows-1252
+utf16-no-mark: line 1, column 1: this looks like UTF-16 with no byte order mark, which UTF-16 has to start with
+utf16-said-not-meant: line 1, column 20: this says it's in `UTF-16` and has no byte order mark, which UTF-16 has to start with
+utf16-odd: line 1, column 5: the document ends in the middle of a UTF-16 character
+utf16-lone-surrogate: line 1, column 4: there's half of a UTF-16 character here, with no other half
+utf16-low-first: line 1, column 4: there's half of a UTF-16 character here, with no other half
+utf16-says-utf8: line 1, column 20: this says it's in `UTF-8`, and its first bytes say it's UTF-16
+utf8-mark-says-latin1: line 1, column 20: this says it's in `ISO-8859-1`, and its first bytes say it's UTF-8
+utf32: line 1, column 1: this is in UTF-32, going by its byte order mark, which isn't an encoding this reads: those are UTF-8, UTF-16, ISO-8859-1 and Windows-1252
+attack-billion-laughs: line 14, column 7: `&lol9;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read
+attack-external-entity: line 3, column 6: `&xxe;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read
+attack-external-in-value: line 2, column 11: `&xxe;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read
+attack-parameter-entity: line 2, column 6: `&send;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read
+attack-internal-entity: line 1, column 38: `&e;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read
+attack-quadratic: line 1, column 77: `&a;` isn't an entity XML has, which are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&apos;`, and what a DOCTYPE declares isn't read
+atom.xml: ok ({http://www.w3.org/2005/Atom}feed @{http://www.w3.org/XML/1998/namespace}lang="en" "\n  " ({http://www.w3.org/2005/Atom}title @type="text" "Notes & queries") "\n  " ({http://www.w3.org/2005/Atom}link @href="https://example.org/" @rel="alternate") "\n  " ({http://www.w3.org/2005/Atom}link @href="https://example.org/feed.atom" @rel="self" @type="application/atom+xml") "\n  " ({http://www.w3.org/2005/Atom}updated "2026-11-20T10:00:00Z") "\n  " ({http://www.w3.org/2005/Atom}id "urn:uuid:60a76c80-d399-11d9-b93C-0003939e0af6") "\n  " ({http://www.w3.org/2005/Atom}author "\n    " ({http://www.w3.org/2005/Atom}name "Ada Lovelace") "\n  ") "\n  " ({http://www.w3.org/2005/Atom}entry "\n    " ({http://www.w3.org/2005/Atom}title "First") "\n    " ({http://www.w3.org/2005/Atom}link @href="https://example.org/2026/first?a=1&b=2") "\n    " ({http://www.w3.org/2005/Atom}id "urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a") "\n    " ({http://www.w3.org/2005/Atom}updated "2026-11-19T18:30:02Z") "\n    " ({http://purl.org/dc/elements/1.1/}creator "Grace Hopper") "\n    " ({http://purl.org/dc/elements/1.1/}subject "compilers") "\n    " ({http://purl.org/dc/elements/1.1/}subject "moths") "\n    " ({http://www.w3.org/2005/Atom}summary @type="html" "<p>It <em>was</em> a moth.</p>") "\n  ") "\n  " ({http://www.w3.org/2005/Atom}entry "\n    " ({http://www.w3.org/2005/Atom}title "Second, with markup") "\n    " ({http://www.w3.org/2005/Atom}link @href="https://example.org/2026/second") "\n    " ({http://www.w3.org/2005/Atom}id "urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6b") "\n    " ({http://www.w3.org/2005/Atom}updated "2026-11-20T09:15:00Z") "\n    " ({http://www.w3.org/2005/Atom}content @type="xhtml" "\n      " ({http://www.w3.org/1999/xhtml}div ({http://www.w3.org/1999/xhtml}p "One " ({http://www.w3.org/1999/xhtml}b "bold") " word, and <raw> text.")) "\n    ") "\n  ") "\n")
+drawing.svg: ok ({http://www.w3.org/2000/svg}svg @width="120" @height="80" @viewBox="0 0 120 80" "\n  " ({http://www.w3.org/2000/svg}title "A drawing") "\n  " ({http://www.w3.org/2000/svg}defs "\n    " ({http://www.w3.org/2000/svg}linearGradient @id="sky" @x1="0" @y1="0" @x2="0" @y2="1" "\n      " ({http://www.w3.org/2000/svg}stop @offset="0" @stop-color="#8ecae6") "\n      " ({http://www.w3.org/2000/svg}stop @offset="1" @stop-color="#ffffff") "\n    ") "\n    " ({http://www.w3.org/2000/svg}style @type="text/css" "\n      .hill { fill: #2a9d8f; }\n      text > tspan { font-weight: bold; }\n    ") "\n  ") "\n  " ({http://www.w3.org/2000/svg}rect @width="120" @height="80" @fill="url(#sky)") "\n  " ({http://www.w3.org/2000/svg}path @class="hill" @d="M0 80                          L40 30 L70 60                          L90 40 L120 80 Z") "\n  " ({http://www.w3.org/2000/svg}g @transform="translate(10 20)" "\n    " ({http://www.w3.org/2000/svg}text @x="0" @y="0" @font-size="8" "Fjell & " ({http://www.w3.org/2000/svg}tspan "fjord") " — 1 < 2") "\n    " ({http://www.w3.org/2000/svg}use @{http://www.w3.org/1999/xlink}href="#sun" @x="80") "\n  ") "\n  " ({http://www.w3.org/2000/svg}circle @id="sun" @cx="20" @cy="15" @r="8" @fill="#ffb703") "\n")
+s3.xml: ok ({http://s3.amazonaws.com/doc/2006-03-01/}ListBucketResult "\n  " ({http://s3.amazonaws.com/doc/2006-03-01/}Name "example-bucket") "\n  " ({http://s3.amazonaws.com/doc/2006-03-01/}Prefix "photos/2026/") "\n  " ({http://s3.amazonaws.com/doc/2006-03-01/}KeyCount "3") "\n  " ({http://s3.amazonaws.com/doc/2006-03-01/}MaxKeys "1000") "\n  " ({http://s3.amazonaws.com/doc/2006-03-01/}Delimiter "/") "\n  " ({http://s3.amazonaws.com/doc/2006-03-01/}IsTruncated "false") "\n  " ({http://s3.amazonaws.com/doc/2006-03-01/}Contents "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}Key "photos/2026/january.jpg") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}LastModified "2026-01-31T09:12:44.000Z") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}ETag "\"fba9dede5f27731c9771645a39863328\"") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}Size "434234") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}StorageClass "STANDARD") "\n  ") "\n  " ({http://s3.amazonaws.com/doc/2006-03-01/}Contents "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}Key "photos/2026/fish & chips.jpg") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}LastModified "2026-02-11T17:50:30.000Z") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}ETag "\"599bab3ed2c697f1d26842727561fd94\"") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}Size "88120") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}StorageClass "STANDARD") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}Owner "\n      " ({http://s3.amazonaws.com/doc/2006-03-01/}ID "75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a") "\n      " ({http://s3.amazonaws.com/doc/2006-03-01/}DisplayName "blåbær") "\n    ") "\n  ") "\n  " ({http://s3.amazonaws.com/doc/2006-03-01/}Contents "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}Key "photos/2026/a<b>.png") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}LastModified "2026-03-02T08:00:01.000Z") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}ETag "\"d41d8cd98f00b204e9800998ecf8427e\"") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}Size "0") "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}StorageClass "GLACIER") "\n  ") "\n  " ({http://s3.amazonaws.com/doc/2006-03-01/}CommonPrefixes "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}Prefix "photos/2026/raw/") "\n  ") "\n  " ({http://s3.amazonaws.com/doc/2006-03-01/}CommonPrefixes "\n    " ({http://s3.amazonaws.com/doc/2006-03-01/}Prefix "photos/2026/thumbs/") "\n  ") "\n")
+soap-fault.xml: ok ({http://www.w3.org/2003/05/soap-envelope}Envelope "\n  " ({http://www.w3.org/2003/05/soap-envelope}Header "\n    " ({urn:example:transactions}Transaction @{http://www.w3.org/2003/05/soap-envelope}mustUnderstand="true" "5") "\n  ") "\n  " ({http://www.w3.org/2003/05/soap-envelope}Body "\n    " ({http://www.w3.org/2003/05/soap-envelope}Fault "\n      " ({http://www.w3.org/2003/05/soap-envelope}Code "\n        " ({http://www.w3.org/2003/05/soap-envelope}Value "env:Sender") "\n        " ({http://www.w3.org/2003/05/soap-envelope}Subcode "\n          " ({http://www.w3.org/2003/05/soap-envelope}Value "m:MessageTimeout") "\n        ") "\n      ") "\n      " ({http://www.w3.org/2003/05/soap-envelope}Reason "\n        " ({http://www.w3.org/2003/05/soap-envelope}Text @{http://www.w3.org/XML/1998/namespace}lang="en" "Sender Timeout") "\n        " ({http://www.w3.org/2003/05/soap-envelope}Text @{http://www.w3.org/XML/1998/namespace}lang="nb" "Avsenderen brukte for lang tid") "\n      ") "\n      " ({http://www.w3.org/2003/05/soap-envelope}Detail "\n        " ({urn:example:timeouts}MaxTime @{http://www.w3.org/2001/XMLSchema-instance}type="m:Seconds" "P5M") "\n        " (note @{http://www.w3.org/2001/XMLSchema-instance}nil="true") "\n      ") "\n    ") "\n  ") "\n")

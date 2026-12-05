@@ -1,0 +1,2 @@
+<!-- wrong: the second x has no y after it -->
+<cube><x/><y/><x/></cube>

@@ -1,0 +1,19 @@
+// A record made from the fields of a type, and a value for each field.
+type Span = { from: int, to: int } where self.to >= self.from
+
+fn other<T, U>(): Result<T, Error> {
+  return T { inline for f in fieldsOf<U>() { f: 1 } } // error: this makes a `T` from the fields of `U`
+}
+
+fn kept<T>(): int {
+  let parts = (inline for f in fieldsOf<T>() { f.name.length })
+  inline for i, _ in fieldsOf<T>() {
+    parts[i] = 0 // error: `parts` can't change, because it isn't a `var`
+  }
+  return 0
+}
+
+fn main() {
+  let g: Result<Span, Error> = other<Span, Span>()
+  print("${debug(g)} ${kept<Span>()}")
+}

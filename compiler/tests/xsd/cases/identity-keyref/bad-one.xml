@@ -1,0 +1,7 @@
+<!-- wrong: the second employee is in the department marketing, and no department has that id -->
+<company>
+  <department id="sales"/>
+  <department id="support"/>
+  <employee department="sales">First</employee>
+  <employee department="marketing">Second</employee>
+</company>

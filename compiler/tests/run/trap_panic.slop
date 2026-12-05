@@ -1,0 +1,10 @@
+fn check(a: int): int {
+  if a > 1 { panic("too big: ${a}") }
+  return a
+}
+fn main() {
+  print("${check(1)}") // expect: 1
+  print("${check(2)}")
+}
+// expect-exit: 101
+// expect-stderr: too big: 2

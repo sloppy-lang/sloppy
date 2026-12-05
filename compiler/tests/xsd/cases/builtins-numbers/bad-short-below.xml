@@ -1,0 +1,4 @@
+<!-- wrong: short: -32769 is one less than the smallest short -->
+<root>
+  <short>-32769</short>
+</root>

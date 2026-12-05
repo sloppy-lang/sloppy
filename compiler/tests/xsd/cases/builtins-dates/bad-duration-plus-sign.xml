@@ -1,0 +1,4 @@
+<!-- wrong: duration: a plus sign -->
+<root>
+  <duration>+P1D</duration>
+</root>

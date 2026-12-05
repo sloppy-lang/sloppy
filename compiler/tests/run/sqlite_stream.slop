@@ -1,0 +1,115 @@
+import std/sql { Db, UniqueViolation, DbError, DbStream }
+
+// `db.sql { ... }.stream()`: rows a batch at a time, the connection kept until the end or `close`, and nothing else on it until then.
+schema sqlite {
+  create table notes (id integer primary key, body text not null, tag text) strict;
+}
+
+type Note = { id: int, body: string, tag: string? }
+
+fn add(db: Db, count: int): Result<void, UniqueViolation | DbError> {
+  let ids: MutList<int> = MutList.empty()
+  for i in 0..count { ids.push(i) }
+  return db.transaction(() => {
+    try db.sql { insert into notes (id, body, tag) values ${ids.freeze().map(i => (i, "note ${i}", if i % 2 == 0 { Some("even") } else { None }))} }
+    return Ok()
+  })
+}
+
+fn notes(db: Db, fetch: int): Result<DbStream<Note>, DbError> {
+  return db.sql<Note> { select id, body, tag from notes order by id }.stream(fetch: fetch)
+}
+
+fn tags(db: Db) {
+  return db.sql { select tag from notes order by id }.stream()
+}
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from notes }
+}
+
+fn run(db: Db): Result<void, UniqueViolation | DbError> {
+  try add(db, 2500)
+
+  // Every row, in order, whatever the batch size.
+  for fetch in [1, 7, 1000, 5000] {
+    let rows = try notes(db, fetch)
+    var seen = 0
+    var tagged = 0
+    while let row = try rows.next() {
+      if row.id != seen { panic("row ${seen} was ${row.id}") }
+      if row.tag != None { tagged += 1 }
+      seen += 1
+    }
+    // Read to the end, so the connection's free, and asking again is `None`.
+    let after = try rows.next()
+    print("fetch ${fetch}: ${seen} rows, ${tagged} tagged, then ${after == None}, and ${try count(db)} counted")
+    // expect: fetch 1: 2500 rows, 1250 tagged, then true, and 2500 counted
+    // expect: fetch 7: 2500 rows, 1250 tagged, then true, and 2500 counted
+    // expect: fetch 1000: 2500 rows, 1250 tagged, then true, and 2500 counted
+    // expect: fetch 5000: 2500 rows, 1250 tagged, then true, and 2500 counted
+  }
+
+  // One nullable column: each row is a `string?`, and `next` wraps that.
+  let t = try tags(db)
+  let first = try t.next()
+  print(debug(first)) // expect: Some(Some("even"))
+  print(debug(try t.next())) // expect: Some(None)
+
+  // While a stream's open, nothing else runs on its connection.
+  match count(db) {
+    Ok(_) => print("ran alongside")
+    Err(e) => print(e.state) // expect: SL003
+  }
+  t.close()
+  t.close()
+  print(debug(try t.next())) // expect: None
+  print("${try count(db)}") // expect: 2500
+
+  // Stopping early, with `defer`, gives it back too.
+  try firstFew(db) // expect: stopped at 3
+  print("${try count(db)}") // expect: 2500
+
+  // An empty result ends at once.
+  try db.sql { delete from notes }
+  let none = try notes(db, 10)
+  print(debug(try none.next())) // expect: None
+  print("${try count(db)}") // expect: 0
+
+  // A transaction that fails undoes and closes a stream left open in it.
+  try add(db, 10)
+  let undone = db.transaction(() => {
+    let rows = try notes(db, 2)
+    let _ = try rows.next()
+    try db.sql { delete from notes }
+    // Still held, as a stream nothing holds would have ended.
+    rows.close()
+    return Ok()
+  })
+  match undone {
+    Ok(_) => print("committed")
+    Err(e) => print("${e}") // expect: SL003: a stream on this connection hasn't been read to the end or closed, and a connection runs one statement at a time
+  }
+  print("${try count(db)}") // expect: 10
+  return Ok()
+}
+
+fn firstFew(db: Db): Result<void, DbError> {
+  let rows = try notes(db, 4)
+  defer rows.close()
+  var n = 0
+  while let _ = try rows.next() {
+    n += 1
+    if n == 3 { break }
+  }
+  print("stopped at ${n}")
+  return Ok()
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try run(db)
+  print("done") // expect: done
+  return Ok()
+}

@@ -1,0 +1,115 @@
+// What `import std/money` and `import std/time` make in the database when the schema names them, on PostgreSQL: `money_currency` with a row for each
+// currency, `sloppy_currency_places` in a check, `sloppy_sum_one_currency` for another client's totals, and `sloppy_is_zone`. What another client
+// writes goes through `dynamicsql`, as psql would send it, so the build checks none of it. tests/money/guards.slop is SQLite's.
+import std/dynamicsql
+import std/money { Money, Currency }
+import std/time { ZonedDateTime }
+import std/sql { Db, DbError, UniqueViolation, ForeignKeyViolation }
+import std/env
+
+schema {
+  create table mg_orders (id int primary key, total_amount numeric(19, 4) not null, total_currency char(3) not null,
+    check (sloppy_currency_places(total_currency) is not null and min_scale(total_amount) <= sloppy_currency_places(total_currency)));
+  create table mg_prices (id int primary key, price_amount numeric(19, 4) not null, price_currency smallint not null references money_currency (number));
+  create table mg_trips (id int primary key, leave_at timestamptz not null, leave_zone text, check (sloppy_is_zone(leave_zone)));
+  create view mg_totals as select total_currency, sloppy_sum_one_currency(total_amount, total_currency) as total from mg_orders group by total_currency;
+}
+
+column mg_orders.total: Money
+column mg_prices.price: Money
+column mg_trips.leave: ZonedDateTime
+
+// What a statement sent as it's written gives: `ok`, or its SQLSTATE and message.
+fn psql(db: Db, text: string): string {
+  return match dynamicsql.collect(db, text) {
+    Ok(_) => "ok"
+    Err(e) => "${e.state} ${e.message}"
+  }
+}
+
+fn one(db: Db, text: string): string {
+  let found = dynamicsql.collect(db, text).expect(text)
+  return found.batches[0].text(0, 0) ?? "NULL"
+}
+
+fn plan(db: Db, query: string): string {
+  let found = dynamicsql.collect(db, "explain (costs off) ${query}").expect("explain")
+  var lines = ""
+  for batch in found.batches {
+    for row in 0..batch.rows { lines = "${lines}${batch.text(row, 0) ?? ""}\n" }
+  }
+  return lines
+}
+
+fn main(): Result<void, DbError | UniqueViolation | ForeignKeyViolation> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  for each in ["drop view if exists mg_totals", "drop table if exists mg_orders, mg_prices, mg_trips, mg_many, money_currency", "drop aggregate if exists sloppy_sum_one_currency(numeric, text)",
+               "drop aggregate if exists sloppy_sum_one_currency(numeric, int)", "drop function if exists sloppy_sum_one_currency_step, sloppy_sum_one_currency_combine, sloppy_sum_one_currency_final, sloppy_currency_places, sloppy_is_zone",
+               "drop type if exists sloppy_currency_total", "drop table if exists sloppy_migrations"] {
+    let _ = dynamicsql.collect(db, each).expect(each)
+  }
+  try db.migrate()
+
+  // The table has every currency `import std/money` has, by its number.
+  print(one(db, "select count(*) from money_currency")) // expect: 165
+  print(one(db, "select code || ' ' || places from money_currency where number = 578")) // expect: NOK 2
+  print(one(db, "select sloppy_currency_places('JPY') || ' ' || sloppy_currency_places(414) || ' ' || coalesce(sloppy_currency_places('XXX')::text, 'NULL')")) // expect: 0 3 NULL
+
+  // The check keeps out what the program couldn't read: an amount with more places than its currency has, and a code that isn't a currency's.
+  print(psql(db, "insert into mg_orders values (1, 12.505, 'NOK')")) // expect: 23514 new row for relation "mg_orders" violates check constraint "mg_orders_check"
+  print(psql(db, "insert into mg_orders values (2, 1.5, 'JPY')")) // expect: 23514 new row for relation "mg_orders" violates check constraint "mg_orders_check"
+  print(psql(db, "insert into mg_orders values (3, 1, 'XXX')")) // expect: 23514 new row for relation "mg_orders" violates check constraint "mg_orders_check"
+  print(psql(db, "insert into mg_orders values (4, 12.50, 'NOK'), (5, 3, 'JPY'), (6, 0.125, 'KWD')")) // expect: ok
+
+  // The key keeps out a number with no row, which the program's own query gets as a `ForeignKeyViolation`.
+  print(psql(db, "insert into mg_prices values (1, 1, 999)")) // expect: 23503 insert or update on table "mg_prices" violates foreign key constraint "mg_prices_price_currency_fkey"
+  let written = db.sql { insert into mg_prices (id, price_amount, price_currency) select 2, 1, 999 }
+  print(match written {
+    Ok(_) => "written"
+    Err(e: ForeignKeyViolation) => "ForeignKeyViolation ${e.constraint}"
+    Err(e) => "${e}"
+  }) // expect: ForeignKeyViolation mg_prices_price_currency_fkey
+  try db.sql { insert into mg_prices (id, price_amount, price_currency) values (3, ${Money.parse("9.99 USD").expect("an amount")}) }
+  print(one(db, "select c.code from mg_prices p join money_currency c on c.number = p.price_currency")) // expect: USD
+
+  // Another client's sum across currencies fails, and one per currency is what it gives.
+  print(psql(db, "select sloppy_sum_one_currency(total_amount, total_currency) from mg_orders")) // expect: 22023 can't add NOK and JPY
+  print(one(db, "select string_agg(total_currency || ' ' || total, ', ' order by total_currency) from mg_totals")) // expect: JPY 3.0000, KWD 0.1250, NOK 12.5000
+  print(one(db, "select sloppy_sum_one_currency(total_amount, total_currency) from mg_orders where total_currency = 'NOK'")) // expect: 12.5000
+  print(one(db, "select sloppy_sum_one_currency(price_amount, price_currency) from mg_prices")) // expect: 9.9900
+  print(one(db, "select coalesce(sloppy_sum_one_currency(total_amount, total_currency)::text, 'NULL') from mg_orders where false")) // expect: NULL
+  // In parallel, where each worker's total is put together with the others'. A temporary table isn't read in parallel.
+  print(psql(db, "create table mg_many as select i as id, 1.00::numeric as amount, (case when i = 150000 then 'USD' else 'NOK' end)::text as currency from generate_series(1, 200000) i")) // expect: ok
+  print(psql(db, "analyze mg_many")) // expect: ok
+  for setting in ["set parallel_setup_cost = 0", "set parallel_tuple_cost = 0", "set min_parallel_table_scan_size = 0", "set max_parallel_workers_per_gather = 2"] {
+    let _ = dynamicsql.collect(db, setting).expect(setting)
+  }
+  print("${plan(db, "select sloppy_sum_one_currency(amount, currency) from mg_many").contains("Partial Aggregate")}") // expect: true
+  print(psql(db, "select sloppy_sum_one_currency(amount, currency) from mg_many")) // expect: 22023 can't add NOK and USD
+  print(one(db, "select sloppy_sum_one_currency(amount, currency) from mg_many where currency = 'NOK'")) // expect: 199999.00
+  let _ = dynamicsql.collect(db, "reset all").expect("reset")
+  let _ = dynamicsql.collect(db, "drop table mg_many").expect("drop")
+
+  // A zone's name is one the server's zone database has, in its own letters. NULL is let be, as a check lets NULL be.
+  print(psql(db, "insert into mg_trips values (1, now(), 'Europe/Oslo'), (2, now(), null)")) // expect: ok
+  print(psql(db, "insert into mg_trips values (3, now(), 'europe/oslo')")) // expect: 23514 new row for relation "mg_trips" violates check constraint "mg_trips_leave_zone_check"
+  print(psql(db, "insert into mg_trips values (4, now(), 'UTC+5')")) // expect: 23514 new row for relation "mg_trips" violates check constraint "mg_trips_leave_zone_check"
+
+  // Migrating again does nothing: the script is recorded under the library's name once.
+  try db.migrate()
+  print(one(db, "select string_agg(package || ' ' || number, ', ' order by package, number) from sloppy_migrations where package <> ''")) // expect: std/money 1, std/time 1
+
+  // A newer list is a script this database hasn't had, which puts its rows and places right and keeps a row it hasn't got, as a withdrawn currency's.
+  for each in ["update sloppy_migrations set checksum = 'older' where package = 'std/money'", "update money_currency set places = 3 where code = 'NOK'",
+               "delete from money_currency where code = 'SLE'", "update money_currency set code = 'ANG' where number = 532", "insert into money_currency values (191, 'HRK', 2)"] {
+    let _ = dynamicsql.collect(db, each).expect(each)
+  }
+  try db.migrate()
+  print(one(db, "select string_agg(code || ' ' || places, ', ' order by code) from money_currency where code in ('NOK', 'SLE', 'XCG', 'ANG', 'HRK')")) // expect: HRK 2, NOK 2, SLE 2, XCG 2
+  print(one(db, "select string_agg(number::text, ', ' order by number) from sloppy_migrations where package = 'std/money'")) // expect: 1, 2
+  // And one it's had isn't run again, as an older program's.
+  let _ = dynamicsql.collect(db, "update money_currency set places = 4 where code = 'NOK'").expect("places")
+  try db.migrate()
+  print(one(db, "select places from money_currency where code = 'NOK'")) // expect: 4
+  return Ok()
+}

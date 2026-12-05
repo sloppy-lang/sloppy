@@ -1,0 +1,9 @@
+// C would only see the part before the NUL, and load the wrong file.
+import std/http
+
+fn main() {
+  match http.bind("127.0.0.1", 0, tls: http.tlsFiles("build/tls/good-cert.pem\x00.evil", "build/tls/good-key.pem")) {
+    Ok(_) => print("it bound")
+    Err(e) => print(e.toString())
+  }
+}

@@ -1,0 +1,15 @@
+// A string with a request's text in it can't become a response's headers without saying so.
+import std/http { Request, Response, HeaderLines }
+
+fn handler(req: Request): Response {
+  let v = req.queryParam("v") ?? ""
+  return http.text("x") with { headers: "X-A: ${v}\r\n" } // error: expected `http.HeaderLines`, but this is `string`
+}
+
+fn madeUp(): HeaderLines {
+  return HeaderLines("X-A: b\r\n") // error: `http.HeaderLines` is opaque, so only `http` can make one
+}
+
+fn app() {
+  return http.app().get("/", req => handler(req))
+}

@@ -1,0 +1,55 @@
+// `join`, `repeat`, `isNaN` and `isFinite`.
+type Name = { text: string }
+fn Name.toString(self): string { return self.text }
+
+fn main() {
+  print(["a", "b", "c"].join(", ")) // expect: a, b, c
+  print(["only"].join(", ")) // expect: only
+  print("[${List.empty<string>().join(", ")}]") // expect: []
+  print(["a", "b"].join("")) // expect: ab
+  print(["", "", ""].join("-")) // expect: --
+  print(["a", "b"].join("\n")) // expect: a
+  // expect: b
+  print(["é", "日本"].join("→")) // expect: é→日本
+  // Temporaries on both sides, and items still needed afterwards.
+  print("x y z".split(" ").join("a".upper())) // expect: xAyAz
+  let parts = MutList.empty()
+  parts.push("one".upper())
+  parts.push("two".upper())
+  let frozen = parts.freeze()
+  print(frozen.join("+".repeat(2))) // expect: ONE++TWO
+  print(frozen.join(" ")) // expect: ONE TWO
+  print("${frozen}") // expect: ["ONE", "TWO"]
+  // Items go in as `${item}` would.
+  print([1, 2].join("+")) // expect: 1+2
+  print([Name { text: "n".upper() }, Name { text: "m" }].join("/")) // expect: N/m
+
+  print("ab".repeat(3)) // expect: ababab
+  print("ab".repeat(1)) // expect: ab
+  print("[${"ab".repeat(0)}]") // expect: []
+  print("[${"ab".repeat(-5)}]") // expect: []
+  print("[${"".repeat(5)}]") // expect: []
+  print("é".repeat(2)) // expect: éé
+  print("${"x".upper().repeat(2).length}") // expect: 2
+
+  // Both are linear: at this size, building it a piece at a time would copy terabytes, and the test suite wouldn't finish.
+  let long = "abc".repeat(2000000)
+  print("${long.length}") // expect: 6000000
+  let many = MutList.empty()
+  for _ in 0..2000000 { many.push("abc") }
+  print("${many.freeze().join("--").length}") // expect: 9999998
+
+  print("${(0.0 / 0.0).isNaN()}") // expect: true
+  print("${(1.0 / 0.0).isNaN()}") // expect: false
+  print("${(-1.0 / 0.0).isNaN()}") // expect: false
+  print("${1.5.isNaN()}") // expect: false
+  print("${0.0.isNaN()}") // expect: false
+  print("${(0.0 / 0.0).isFinite()}") // expect: false
+  print("${(1.0 / 0.0).isFinite()}") // expect: false
+  print("${(-1.0 / 0.0).isFinite()}") // expect: false
+  print("${1.5.isFinite()}") // expect: true
+  print("${0.0.isFinite()}") // expect: true
+  print("${(-0.0).isFinite()}") // expect: true
+  print("${1.7976931348623157e308.isFinite()}") // expect: true
+  print("${5e-324.isFinite()}") // expect: true
+}

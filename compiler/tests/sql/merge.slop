@@ -1,0 +1,41 @@
+import std/sql { Db, CheckViolation, UniqueViolation, DbError }
+import std/env
+
+// `merge` writes what a source says into a table, by whichever branch each of its rows fits, and is typed by those branches: what it can break is what any
+// of them can, and with `returning` it's a row for each one written.
+schema {
+  create table merge_stock (sku text primary key, qty int not null check (qty >= 0), note text);
+}
+
+fn receive(db: Db, sku: string, qty: i32) {
+  return db.sql {
+    merge into merge_stock s
+    using (select ${sku}::text as sku, ${qty}::int as qty) d on s.sku = d.sku
+    when matched and s.qty + d.qty = 0 then delete
+    when matched then update set qty = s.qty + d.qty
+    when not matched then insert (sku, qty) values (d.sku, d.qty)
+    returning merge_action(), s.sku, s.qty
+  }
+}
+
+fn main(): Result<void, CheckViolation | UniqueViolation | DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { drop table if exists merge_stock }
+  try db.sql { create table merge_stock (sku text primary key, qty int not null check (qty >= 0), note text) }
+  for (sku, qty) in [("bolt", i32(5)), ("bolt", i32(2)), ("nut", i32(1)), ("bolt", i32(-7))] {
+    for row in try receive(db, sku, qty) { print("${row.mergeAction} ${row.sku} ${row.qty}") }
+  }
+  // expect: INSERT bolt 5
+  // expect: UPDATE bolt 7
+  // expect: INSERT nut 1
+  // expect: DELETE bolt 7
+  match receive(db, "nut", i32(-3)) {
+    Err(CheckViolation { constraint, .. }) => print("refused by ${constraint}") // expect: refused by merge_stock_qty_check
+    Err(e) => print("${e}")
+    Ok(rows) => print("${rows.length} rows")
+  }
+  let left = try db.sql { select sku, qty from merge_stock order by sku }
+  print("${left}") // expect: [{ sku: "nut", qty: 1 }]
+  try db.sql { drop table merge_stock }
+  return Ok()
+}

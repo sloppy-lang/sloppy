@@ -1,0 +1,10 @@
+pub type Id(string) where self.value != ""
+
+pub type Kind: Marshal =
+  | Book
+  | Film
+
+pub type Holder<T>: Marshal =
+  | Empty
+  | Full { item: T }
+  | Boxed(T)

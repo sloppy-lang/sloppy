@@ -1,0 +1,22 @@
+// A view and a change are of a record, and list what it has.
+type User = { id: int, name: string, home: Home?, at: Home, tags: List<string> }
+type Home = { city: string }
+fn User.shout(self, loud: bool): string { return self.name }
+fn User.quiet(self) { return self.name }
+fn User.risky(self): Result<int> { return Ok(1) }
+
+type A = view User { id, nam } // error: `User` has no field or method called `nam`
+type B = view User { shout } // error: `User.shout` takes more than `self`, so a view can't call it
+type C = view User { quiet } // error: `User.quiet` doesn't say what it returns
+type D = view User { risky } // error: `User.risky` gives a `Result`, and making a view can't fail
+type E = changes User { at } // error: `at` is a record, so a change has to say which of its fields can change
+type F = changes User { home } // error: `home` is a record, so a change has to say which of its fields can change
+type G = changes User { tags { x } } // error: `tags` isn't a record, so there are no fields of it to list
+type H = changes int { x } // error: a change is of a record, and `int` isn't one
+type I = view Missing { x } // error: there's no type called `Missing`
+type J = view User { id, id } // error: `id` is listed twice
+type L<T> = view User<T> { id } // error: `User` isn't generic, so it takes no types
+type M = changes User { shout } // error: `User` has no field called `shout`
+type N = view N { id } // error: `N` is made from itself
+
+fn main() {}

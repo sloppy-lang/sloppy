@@ -1,0 +1,58 @@
+// How fast `import std/csv` reads: `make PATH MEGABYTES` writes a file of ordinary rows, and `rows PATH` and `typed PATH` read it a piece at a time and say what they found.
+import std/csv
+import std/fs
+
+type Line: Marshal = { id: int, name: string, email: string, city: string, amount: float, note: string? }
+
+fn make(path: string, megabytes: int): Result<void> {
+  let encoder = csv.encoder<Line>()
+  try fs.writeText(path, encoder.header())
+  var id = 0
+  var written = 0
+  while written < megabytes * 1000000 {
+    let parts = MutList.empty<string>()
+    for _ in 0..10000 {
+      id += 1
+      let note = if id % 10 == 0 { Some("left at the door, \"round the back\"") } else { None }
+      parts.push(encoder.add(Line { id, name: "Person Number ${id}", email: "person${id}@example.org", city: "Trondheim", amount: float(id % 100000) / 100.0, note }))
+    }
+    let piece = parts.freeze().join("")
+    try fs.append(path, piece)
+    written += piece.length
+  }
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let path = args.get(1) ?? ""
+  if args.first() == Some("make") { return make(path, (args.get(2) ?? "100").toInt() ?? 100) }
+  let size = try fs.size(path)
+  var at = 0
+  var records = 0
+  var fields = 0
+  if args.first() == Some("typed") {
+    let decoder = csv.decoder<Line>()
+    var sum = 0
+    while at < size {
+      let piece = try fs.readAt(path, at, 262144)
+      at += piece.length
+      let lines = decoder.add(piece) else e { return Err(Error("${e}")) }
+      for line in lines { sum = (sum + line.id) % 1000000007 }
+      records += lines.length
+    }
+    let rest = decoder.finish() else e { return Err(Error("${e}")) }
+    print("${records + rest.length} records, ids summing to ${sum}")
+    return Ok()
+  }
+  let reader = csv.reader()
+  while at < size {
+    let piece = try fs.readAt(path, at, 262144)
+    at += piece.length
+    let rows = reader.add(piece) else e { return Err(Error("${e}")) }
+    for row in rows { fields += row.length }
+    records += rows.length
+  }
+  let rest = reader.finish() else e { return Err(Error("${e}")) }
+  print("${records + rest.length} records, ${fields} fields")
+  return Ok()
+}

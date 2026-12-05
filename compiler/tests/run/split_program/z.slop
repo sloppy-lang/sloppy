@@ -1,0 +1,2 @@
+fn zeta(): string { return "${LAST + 1}" }
+let LAST = 2

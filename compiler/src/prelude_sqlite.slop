@@ -1,0 +1,39 @@
+// What a program using SQLite gets on top of prelude_sql.slop.
+extern "sloppy_sqlite.h" {
+  fn sl_db_open(path: string, statementMs: int, lockMs: int, wal: bool): Db?
+  fn sl_db_open_error(): string
+  fn sl_db_user_version(db: Db): int
+  fn sl_db_lock_timeout(db: Db, ms: int)
+  fn sl_db_json_quote(text: string): string
+}
+
+// The file is created if missing. Foreign keys are enforced. `lockTimeout` is how long to wait on a database another connection is writing to,
+// 5 s by default, and `statementTimeout` is how long any one statement can run before it's stopped with `57014`, as on PostgreSQL. A transaction or a query can override them.
+//
+// A file is put in WAL mode, with `synchronous = normal`, unless `wal` is false. Then readers and a writer don't wait for each other, and a commit doesn't wait
+// for the disk: a power cut can lose the last commits, but never breaks the file. The mode stays with the file, which has two more beside it while it's open,
+// `app.db-wal` and `app.db-shm` for `app.db`, and they're part of it: copy the file only when nothing has it open. `wal: false` leaves the file in whichever mode
+// it has, which for a new one is SQLite's rollback journal. `pragma journal_mode = delete` takes one out of WAL, but the next `open` without `wal: false` puts
+// it back, so a file that should stay out is always opened with `wal: false`. Neither applies to `:memory:`.
+pub fn Db.open(path: string, statementTimeout: Duration? = None, lockTimeout: Duration? = None, wal: bool = true): Result<Db, DbError> {
+  return __DBX_Open(path, statementTimeout, lockTimeout, wal)
+}
+
+// `Db.open`, and what a database named by its `schema` opens with.
+fn __DBX_Open(path: string, statementTimeout: Duration?, lockTimeout: Duration?, wal: bool): Result<Db, DbError> {
+  // Zero means not waiting at all, since `None` means 5 s here, unlike a statement timeout, where `None` means none.
+  let lockMs = match lockTimeout {
+    Some(d) => if d.totalNanos() == 0 { 0 } else { __dbMillis(d) }
+    None => 5000
+  }
+  let db = sl_db_open(path, __dbMillisOr(statementTimeout), lockMs, wal) else {
+    return Err(DbError { state: "SQ14", message: "${sl_db_open_error()}: `${path}`" })
+  }
+  return Ok(db)
+}
+
+// A column can hold anything unless its table is STRICT, so a bool is whatever SQLite would call true.
+fn __DBX_Bool(text: string): bool { return text != "0" }
+
+// How many of the program's migrations a file had before `sloppy_migrations`, when `db.migrate()` counted in the file's own `user_version`.
+fn __DBX_Adopted(db: Db): int { return sl_db_user_version(db) }

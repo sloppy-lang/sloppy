@@ -1,0 +1,56 @@
+// What `tests/workers/test.sh` runs, with a port, a number of workers and how long a stop can take.
+import std/http
+import std/io { stdout }
+
+link "../run/support/workers.c"
+link "spin.c"
+
+extern "../run/support/workers.h" {
+  fn workers_thread(): int
+  fn workers_die()
+}
+
+extern "spin.h" {
+  fn workers_spin()
+}
+
+type Greeting = { text: string, tags: List<string> }
+
+fn greet(name: string): Greeting {
+  return Greeting { text: "hello from ${name}", tags: ["a", "b", "c"].map(t => "${t}!") }
+}
+
+// Made once before `main`, and read by every worker thread with no count on it.
+let GREETING = greet("workers")
+
+fn main(args: List<string>): Result<void> {
+  let port = args[0].toInt() ?? 0
+  let workers = args[1].toInt() ?? 1
+  let drain = args[2].toInt() ?? 5000
+  let server = try http.bind("127.0.0.1", port, workers: workers)
+  print("port ${server.port}")
+  stdout.flush()
+  http.app()
+    .withLimits(http.defaultLimits() with { drainTimeout: Duration.millis(drain) })
+    .get("/pid", req => "${workers_thread()}")
+    .get("/greeting", req => "${GREETING.text}, ${GREETING.tags.length} tags")
+    .get("/print", req => {
+      print("printed by a worker")
+      return "ok"
+    })
+    .get("/slow", req => {
+      sleep(Duration.millis(500))
+      return "slow but done"
+    })
+    .get("/spin", req => {
+      workers_spin()
+      return "not reached"
+    })
+    .get("/die", req => {
+      workers_die()
+      return "not reached"
+    })
+    .serve(server)
+  print("stopped")
+  return Ok()
+}

@@ -1,0 +1,5 @@
+// The record and its changes, which another package's queries write.
+pub type Home: Marshal = { city: string, street: string? }
+pub type Person = { id: int, name: string, home: Home? }
+pub type UpdatePerson: Marshal = changes Person { name, home { city, street } }
+pub type Rename: Marshal = changes Person { name }

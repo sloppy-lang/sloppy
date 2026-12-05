@@ -1,0 +1,223 @@
+// What tests/tar/test.sh runs against the system's tools and against archives made to do harm. Each command prints what it found, or `TYPE: why` for the
+// `archive.Failure` it got, and exits with 1 for that.
+//
+//   tool list FILE                              each entry: kind, size, seconds, mode, name, and what a link points to
+//   tool extract FILE DIR [links] [maxBytes] [maxEntries] [maxRatio]
+//   tool make OUT DIR                           everything under DIR, files a piece at a time, through gzip if OUT ends in `gz`
+//   tool fuzz SEED COUNT WORK FILE...           cuts and changed bytes of each FILE, read and unpacked under WORK/jail/inner
+//   tool big-to GIGABYTES COMMAND...            one entry of that size and a small one, made as they go, into the command's input: prints what it said
+//   tool big-from COMMAND...                    the tar the command writes, read as it arrives: each entry's size, and the most memory this ever held
+import std/archive
+import std/gzip
+import std/process
+import std/tar
+import std/collections { MutMap }
+import std/fs
+
+fn kindOf(problem: archive.Failure): string {
+  return match problem {
+    archive.Invalid { .. } => "Invalid"
+    archive.Unsupported { .. } => "Unsupported"
+    archive.Escapes { .. } => "Escapes"
+    archive.Clash { .. } => "Clash"
+    archive.NotAllowed { .. } => "NotAllowed"
+    archive.OverLimit { .. } => "OverLimit"
+    archive.Failed { .. } => "Failed"
+  }
+}
+
+fn letter(kind: archive.Kind): string {
+  return match kind {
+    .File => "f"
+    .Dir => "d"
+    .Link => "l"
+    .HardLink => "h"
+    .Other => "o"
+  }
+}
+
+fn list(path: string): Result<void, archive.Failure> {
+  for e in try (try tar.open(path)).list() { print("${letter(e.kind)} ${e.size} ${e.modified / 1000000000} ${e.mode} ${e.name}${if let to = e.target { " -> ${to}" } else { "" }}") }
+  return Ok()
+}
+
+fn linksOf(word: string): archive.Links {
+  return match word {
+    "skip" => .Skip
+    "create" => .Create
+    _ => .Refuse
+  }
+}
+
+fn extract(args: List<string>): Result<void, archive.Failure> {
+  let from = try tar.open(args[1], maxRatio: (args.get(6) ?? "").toInt() ?? 200)
+  let count = try from.extract(args[2], links: linksOf(args.get(3) ?? "refuse"), maxBytes: (args.get(4) ?? "").toInt() ?? (1 << 30), maxEntries: (args.get(5) ?? "").toInt() ?? 100000)
+  print("unpacked ${count}")
+  return Ok()
+}
+
+// Everything in `dir`, as `inside` in the archive: a directory before what's in it, and a file that has another name already as a hard link to that one.
+fn pack(w: tar.Writer, dir: string, inside: string, seen: MutMap<int, string>, put: mutable fn(Bytes): Result<void, Error>): Result<void> {
+  for info in try fs.listInfo(dir) {
+    let path = "${dir}/${info.name}"
+    let name = "${inside}${info.name}"
+    match info.kind {
+      .Dir => {
+        try put(w.addDir(name, modified: Some(info.mtime), mode: info.mode))
+        try pack(w, path, "${name}/", seen, put)
+      }
+      .Link => try put(w.addLink(name, info.target ?? "", modified: Some(info.mtime)))
+      _ => {
+        if info.links > 1 {
+          if let before = seen.get(info.inode) {
+            try put(w.addHardLink(name, before, modified: Some(info.mtime)))
+            continue
+          }
+          seen.put(info.inode, name)
+        }
+        let file = try w.addFile(name, path)
+        while let piece = try file.next() { try put(piece) }
+      }
+    }
+  }
+  return Ok()
+}
+
+fn make(out: string, dir: string): Result<void> {
+  let w = tar.writer()
+  let c = gzip.compressor()
+  let zipped = out.endsWith("gz")
+  let _ = fs.remove(out)
+  let put = (piece: Bytes): Result<void, Error> => fs.appendBytes(out, if zipped { c.add(piece) } else { piece })
+  try pack(w, dir, "", MutMap.empty(), put)
+  try put(w.finish())
+  if zipped { try fs.appendBytes(out, c.finish()) }
+  return Ok()
+}
+
+type Random = { state: int }
+
+fn Random.next(self): Random { return Random { state: self.state *% 6364136223846793005 +% 1442695040888963407 } }
+fn Random.below(self, limit: int): int { return ((self.state >> 33) & 0x7FFFFFFF) % limit }
+
+mutable type Dice = { var random: Random }
+
+fn Dice.below(self, limit: int): int {
+  self.random = self.random.next()
+  return self.random.below(if limit < 1 { 1 } else { limit })
+}
+
+fn changed(data: Bytes, at: int, to: List<int>): Bytes { return Bytes.join([data.slice(0, to: at), Bytes.new(to), data.slice(at + to.length)]) }
+
+// The block at `at` with its checksum made right, so what's wrong with the rest of it gets looked at.
+fn summed(data: Bytes, at: int): Bytes {
+  if at + 512 > data.length { return data }
+  var sum = 8 * 0x20
+  for i in 0..512 {
+    if i < 148 || i >= 156 { sum += data.at(at + i) }
+  }
+  let digits = MutList.empty<int>()
+  for shift in [15, 12, 9, 6, 3, 0] { digits.push(0x30 + ((sum >> shift) & 7)) }
+  digits.push(0)
+  digits.push(0x20)
+  return changed(data, at + 148, digits.freeze())
+}
+
+// 0 if nothing of it is read, 1 if its first entry is, and 2 if it's read and unpacked to its end.
+fn attempt(data: Bytes, to: string): int {
+  let entries = tar.read(data).list(maxEntries: 500)
+  let first = tar.read(data)
+  let opened = if first.next().isOk() && first.bytes(maxBytes: 1 << 20).isOk() { 1 } else { 0 }
+  if tar.read(data).extract(to, links: .Create, maxBytes: 4 << 20).isOk() && entries.isOk() { return 2 }
+  return opened
+}
+
+fn fuzz(args: List<string>): Result<void> {
+  let dice = Dice { random: Random { state: args[1].toInt() ?? 1 } }
+  let count = args[2].toInt() ?? 100
+  let work = args[3]
+  var opened = 0
+  var whole = 0
+  for n in 0..count {
+    for i in 4..args.length {
+      let good = try fs.readBytes(args[i])
+      // A header is a block of 512 bytes, and its checksum would be all that's ever found wrong unless it's put right after the change.
+      let block = dice.below(good.length / 512) * 512
+      var data = good
+      match dice.below(6) {
+        0 => data = good.slice(0, to: dice.below(good.length))
+        1 => data = changed(good, dice.below(good.length), [dice.below(256)])
+        2 => data = summed(changed(good, block + dice.below(512), [dice.below(256)]), block)
+        3 => data = summed(changed(good, block + 124 + dice.below(12), [0x30 + dice.below(10)]), block)
+        4 => data = summed(changed(good, block + 156, [[0x30, 0x31, 0x32, 0x33, 0x35, 0x4B, 0x4C, 0x53, 0x67, 0x78][dice.below(10)]]), block)
+        _ => data = summed(changed(changed(good, block + dice.below(100), [[0x2E, 0x2F, 0x5C, 0][dice.below(4)]]), block + 157 + dice.below(8), [[0x2E, 0x2F][dice.below(2)]]), block)
+      }
+      let to = "${work}/jail/inner/${n}-${i}"
+      let got = attempt(data, to)
+      if got >= 1 { opened += 1 }
+      if got == 2 { whole += 1 }
+      if fs.exists(to) { try fs.removeTree(to) }
+    }
+  }
+  print("fuzzed ${count * (args.length - 4)}: ${opened} still had a first entry to read, and ${whole} of those read to the end")
+  return Ok()
+}
+
+// The most memory this process has ever had, as the kernel counts it.
+fn peak(): string {
+  let status = fs.readText("/proc/self/status") ?? ""
+  let line = status.split("\n").find(l => l.startsWith("VmHWM:")) ?? "VmHWM: 0 kB"
+  return line.split(" ").filter(word => !word.isEmpty())[1].trim()
+}
+
+fn bigTo(gigabytes: int, command: List<string>): Result<void> {
+  let child = try process.start(command)
+  let w = tar.writer()
+  let line = "all work and no play makes a dull archive ${"0123456789".repeat(20)}\n"
+  let piece = Bytes(line.repeat((1 << 20) / line.length))
+  var left = gigabytes << 30
+  var open = child.write(w.begin("big.txt", left, modified: 1700000000000000000))
+  while left > 0 && open {
+    let now = if left < piece.length { piece.slice(0, to: left) } else { piece }
+    open = child.write(w.write(now))
+    left -= now.length
+  }
+  if open {
+    let _ = child.write(w.end())
+    let _ = child.write(w.add("after.txt", Bytes("after\n"), modified: 1700000000000000000))
+    let _ = child.write(w.finish())
+  }
+  child.closeInput()
+  while let said = child.readLine() { print(said) }
+  print("exit ${child.wait()}, peak ${peak()} kB")
+  return Ok()
+}
+
+fn bigFrom(command: List<string>): Result<void, archive.Failure> {
+  let child = process.start(command) else error { return Err(archive.Failed { entry: None, error }) }
+  let from = tar.from(() => Ok(child.read()))
+  while let e = try from.next() {
+    var size = 0
+    while let piece = try from.piece() { size += piece.length }
+    print("${e.name} ${e.size} ${size}")
+  }
+  print("exit ${child.wait()}, peak ${peak()} kB")
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let ran = match args[0] {
+    "list" => list(args[1])
+    "extract" => extract(args)
+    "big-from" => bigFrom(args.slice(1))
+    "make" => return make(args[1], args[2])
+    "fuzz" => return fuzz(args)
+    "big-to" => return bigTo(args[1].toInt() ?? 1, args.slice(2))
+    _ => return Err(Error("no such command"))
+  }
+  if let Err(problem) = ran {
+    print("${kindOf(problem)}: ${problem}")
+    exit(1)
+  }
+  return Ok()
+}

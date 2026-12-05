@@ -1,0 +1,20 @@
+// A character is a byte only where it's one: ASCII, in a pattern on a whole number or compared with one.
+fn wide(b: int): bool {
+  return match b {
+    'é' => true // error: `'é'` takes 2 bytes in UTF-8, so it can't stand for one byte here
+    _ => false
+  }
+}
+
+fn compared(b: int): bool {
+  return b == '€' // error: compare its bytes one at a time: 0xE2, 0x82, 0xAC
+}
+
+fn notPassed(n: int) {
+  print("${n}")
+}
+
+fn main() {
+  notPassed('a') // error: Use `'a'.code()` for its number
+  let _: int = 'a' // error: expected `int`, but this is `Char`
+}

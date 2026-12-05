@@ -1,0 +1,19 @@
+// What frames take, averaged: something once frames have been drawn on the frame loop people get, and 0 in a replay, as otherwise it
+// would change the replay's pictures from one run to the next.
+import std/gooey.*
+
+mutable type Count = { var frames: int }
+
+fn main() {
+  let count = Count { frames: 0 }
+  runSurfaces(() => {
+    Window("frames", width: 200, height: 100) { Text("frame ${count.frames}") }
+    count.frames += 1
+    if count.frames < 10 {
+      moreWork()
+    } else {
+      print("frame ms: ${frameDuration().totalMillis() > 0.0}")
+      quit()
+    }
+  })
+}

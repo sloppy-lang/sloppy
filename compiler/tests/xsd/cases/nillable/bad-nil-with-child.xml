@@ -1,0 +1,5 @@
+<!-- wrong: owner is nil and has a name in it -->
+<task xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <title>Paint the fence</title>
+  <owner xsi:nil="true"><name>Someone</name></owner>
+</task>

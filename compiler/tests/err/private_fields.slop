@@ -1,0 +1,20 @@
+// `pub` on a field only says something where the rest are hidden.
+type Plain = { pub a: int } // error: `pub` on a field only means something in an `opaque type`
+pub type Public = {
+  a: int,
+  pub b: int, // error: `pub` on a field only means something in an `opaque type`
+}
+mutable type Changing = {
+  pub var a: int, // error: `pub` on a field only means something in an `opaque type`
+}
+type Choice =
+  | One { pub a: int } // error: `pub` on a field only means something in an `opaque type`
+opaque type Choices =
+  | Two { pub a: int } // error: `pub` on a field only means something in an `opaque type`
+
+// A field can still be called `pub`, and this is a type that's missing its `}`.
+type Called = { pub: int }
+opaque type CalledToo = { pub pub: int, var: int }
+pub opaque type Unclosed = { // error `{`: a `}` is probably missing for this `{`
+  a: int
+pub fn after(): int { return 1 } // related `pub`: the next declaration starts here

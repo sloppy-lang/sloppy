@@ -1,0 +1,8 @@
+// What `tar` adds in a program that imports `zstd`: reading a `.tar.zst`. It goes on the end of `tar.slop`; a program without `zstd` has none of it.
+import std/zstd as zstdFormat
+
+fn zstdUnpacker(first: Bytes, window: int): Unpacker? {
+  let d = zstdFormat.decompressor(window: window)
+  d.add(first)
+  return Some(Unpacker { name: "zstd", add: piece => d.add(piece), end: () => d.end(), next: () => d.next().mapErr(why => "${why}") })
+}

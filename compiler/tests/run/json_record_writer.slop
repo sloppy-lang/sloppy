@@ -1,0 +1,41 @@
+// A `Marshal` record's JSON writer is the prelude's `__writeJsonRecord`, made for it with `inline for`. check_test.odin has the C of
+// `__writeJsonRecord<Line>` be what `lineJson`'s is, which is what the compiler wrote for each record before, by hand: a `__jsonRaw`
+// and a `__writeJson` for each field, read where it is, and nothing asked when it runs.
+import std/json
+import std/format { Redacted }
+
+type Line: Marshal = { sku: string, quantity: int, note: string?, tags: List<string> = [] }
+type Nothing: Marshal = {}
+type Page<T>: Marshal = { items: List<T>, next: string? }
+type Hidden: Marshal = { name: string, token: Redacted<string> }
+type Cents(int)
+type Priced: Marshal = { cents: Cents, kind: Kind }
+type Kind: Marshal =
+  | Box { size: int }
+  | Loose
+
+fn lineJson(value: Line, out: __JsonOut) {
+  __jsonRaw(out, "{\"sku\":")
+  __writeJson(value.sku, out)
+  __jsonRaw(out, ",\"quantity\":")
+  __writeJson(value.quantity, out)
+  __jsonRaw(out, ",\"note\":")
+  __writeJson(value.note, out)
+  __jsonRaw(out, ",\"tags\":")
+  __writeJson(value.tags, out)
+  __jsonRaw(out, "}")
+}
+
+fn main() {
+  let line = Line { sku: "a-1", quantity: 2, note: None }
+  print(json.encode(line)) // expect: {"sku":"a-1","quantity":2,"note":null,"tags":[]}
+  let out = sl_json_new()
+  lineJson(line, out)
+  print(sl_json_take(out)) // expect: {"sku":"a-1","quantity":2,"note":null,"tags":[]}
+  print(json.encode(Nothing {})) // expect: {}
+  let page: Page<Line> = Page { items: [line with { note: Some("x"), tags: ["t"] }], next: Some("2") }
+  print(json.encode(page)) // expect: {"items":[{"sku":"a-1","quantity":2,"note":"x","tags":["t"]}],"next":"2"}
+  print(json.encode(Hidden { name: "n", token: Redacted.new("secret") })) // expect: {"name":"n","token":"***"}
+  print(json.encode(Priced { cents: Cents(250), kind: Kind.Box { size: 3 } })) // expect: {"cents":250,"kind":{"type":"Box","size":3}}
+  print(json.encode([Priced { cents: Cents(1), kind: Kind.Loose }])) // expect: [{"cents":1,"kind":{"type":"Loose"}}]
+}

@@ -1,0 +1,4 @@
+<!-- wrong: name: a hyphen first -->
+<root xmlns:p="urn:example:p">
+  <name>-a</name>
+</root>

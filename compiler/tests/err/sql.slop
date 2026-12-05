@@ -1,0 +1,154 @@
+// Mistakes in SQL are compile errors, found with no database anywhere near.
+import std/time { Duration }
+import std/sql { Db, ForeignKeyViolation, DbError }
+
+schema {
+  create type order_status as enum ('draft', 'paid');
+  create table users (
+    id bigserial primary key,
+    name text not null,
+    email text not null unique,
+    nickname text
+  );
+  create table orders (
+    id bigserial primary key,
+    user_id bigint not null references users (id),
+    status order_status not null default 'draft'
+  );
+}
+
+// A statement that only touches rows can be left unused. A query that asks for data asked for something.
+fn droppedRows(db: Db): Result<void, ForeignKeyViolation | DbError> {
+  try db.sql { begin }
+  try db.sql { create table things (id int) }
+  try db.sql { insert into orders (user_id) values (1) }
+  try db.sql { update orders set user_id = 2 }
+  try db.sql { delete from orders }
+  try db.sql { commit }
+  let _ = try db.sql { select count(*) from users }
+  try db.sql { select id from users } // error: and nothing uses it
+  try db.sql { select count(*) from users } // error: this is `int`, and nothing uses it
+  try db.sql { insert into orders (user_id) values (1) returning id } // error: and nothing uses it
+  try db.sql { delete from orders where id = 1 returning user_id } // error: and nothing uses it
+  db.sql { update orders set user_id = 2 } // error: this returns a `Result`
+  return Ok()
+}
+
+type UserId(int)
+type Tag(string)
+column users.id: UserId
+column users.nope: UserId // error `nope`: `users` has no column named `nope`
+column ghosts.id: UserId // error `ghosts`: there's no table named `ghosts`
+column users.name: UserId // error `UserId`: `UserId` is made of `int`, but `users.name` is a `string`
+column users.email: Missing // error `Missing`: `Missing` has to be a type of one value
+// What makes an opaque one is its own to say, so a row goes through a `where` or its `unmarshal`, and can't just be wrapped.
+opaque type Nickname(string)
+column users.nickname: Nickname // error `Nickname`: `Nickname` is opaque, so a row can't make one without asking it
+opaque type Wrongly(int): Marshal<string>
+fn Wrongly.marshal(self) { return "${self.value}" }
+fn Wrongly.unmarshal(raw: string): Result<Wrongly> {
+  let n = raw.toInt() else { return Err(Error("not a number")) }
+  return Ok(Wrongly(n))
+}
+column orders.id: Wrongly // error: `Wrongly` is opaque, so a row can't make one without asking it
+
+type NameOnly = { name: string }
+type Nick = { nickname: string }
+type WrongType = { name: int }
+type Extra = { name: string, age: int }
+
+fn columns(db: Db, id: UserId, text: string, maybe: string?, n: int) {
+  let a = db.sql { select nmae from users } // error: there's no column named `nmae` here
+  let b = db.sql { select u.nmae from users u } // error: `u` has no column named `nmae`
+  let c = db.sql { select id from userz } // error: there's no table named `userz`
+  let d = db.sql { select id, from users } // error: syntax error at or near "from"
+  let e = db.sql { select id from users u join orders o on o.user_id = u.id } // error: `id` could be more than one column here
+  let f = db.sql { select nosuch(id) from users } // error: there's no function named `nosuch`
+  let g = db.sql { select upper(id) from users } // error: `upper` doesn't take (int8)
+  let h = db.sql { select name + 1 from users } // error: there's no `+`
+  let i = db.sql { select id from orders where status = 'shiped' } // error: 'shiped' isn't a value of `order_status`
+  let j = db.sql { select 1, 2 } // error `1`: a column here has no name
+  let k = db.sql { select u.id, o.id from users u join orders o on true } // error `id`: two columns here are called `id`
+  let l = db.sql { select id from users where id = $1 } // error `$1`: parameters are written `${value}` here
+  let m = db.sql { select id from users where name = '${text}' } // error: `${...}` doesn't work inside a SQL string
+  let dq = db.sql { select id from users where name = $$a ${text}$$ or name = $tag$${text}$tag$ } // error: `${...}` doesn't work inside a SQL string // error: `${...}` doesn't work inside a SQL string
+  let o = db.sql { insert into users (name) values (${text}) } // error: `users.email` can't be NULL and has no default
+  let p = db.sql { select ${text} is null, 1 as one; select 2 } // error `select`: this has 2 statements
+  let q = db.sql { select id from users where email = ${n}::int and email = ${n} } // error: there's no `=` for `text` and `int4` // error: there's no `=` for `text` and `int4`
+  // NULL as the word, for a column that can't be, is wrong whenever it runs. A value that only might be NULL is a `NotNullViolation` instead.
+  let r = db.sql { insert into users (name, email) values ('a', null) } // error: `users.email` can't be NULL, which this is
+  let s = db.sql { insert into users (name, email) values ('a', 'b'), (null, 'c') } // error: `users.name` can't be NULL, which this is
+  let t = db.sql { update users set name = null where id = 1 } // error: `users.name` can't be NULL, which this is
+}
+
+fn signatures(db: Db, id: UserId, text: string, maybe: string?, n: int) {
+  // `x = NULL` is never true, so a value that might be missing can't go there.
+  let a = db.sql { select id from users where name = ${maybe} } // error: expected `string`, but this is `string?`
+  // An ID type doesn't mix with a plain number, once the schema says what the column is.
+  let b = db.sql { select name from users where id = ${n} } // error: expected `UserId`, but this is `int`
+  // And it follows foreign keys.
+  let c = db.sql { select id from orders where user_id = ${n} } // error: expected `UserId`, but this is `int`
+  let d = db.sql { update users set name = ${maybe} where id = ${id} } // error: expected `string`, but this is `string?`
+}
+
+fn results(db: Db, id: UserId): Result<void, DbError> {
+  // A primary key means zero or one row, so the row might not be there.
+  let user = try db.sql { select id, name from users where id = ${id} }
+  print(user.name) // error: `{ id: UserId, name: string }?` might be empty
+
+  // A nullable column stays nullable.
+  let nick = try db.sql { select nickname from users where id = ${id} }
+  print(nick ?? "x") // error: expected `string`
+  let nicks = try db.sql { select nickname from users }
+  for n in nicks { print(n) } // error: expected `string`
+
+  // Many rows are a list, and not a row.
+  let all = try db.sql { select id, name from users }
+  print(all.name) // error: `List<{ id: UserId, name: string }>` has no field or method called `name`
+  print(debug(try db.sql { select id from users where name = ${1} })) // error: this query parameter: expected `string`
+
+  // What a write can break is in its type, so it can't be ignored.
+  try db.sql { insert into users (name, email) values ('a', 'b') } // error: this `try` can return `UniqueViolation | DbError`
+  try db.sql { insert into orders (user_id) values (${id}) } // error: this `try` can return `ForeignKeyViolation | DbError`
+  try db.sql { delete from users where id = ${id} } // error: this `try` can return `ForeignKeyViolation | DbError`
+  return Ok()
+}
+
+fn targets(db: Db, id: UserId) {
+  let a = db.sql<NameOnly> { select name, email from users } // error `email`: the column `email` has nowhere to go
+  let b = db.sql<Nick> { select nickname from users } // error `nickname`: the column `nickname` can be NULL, but `Nick.nickname` is `string`
+  let c = db.sql<WrongType> { select name from users } // error `name`: the column `name` is `string`, but `WrongType.name` is `int`
+  let d = db.sql<Extra> { select name from users } // error `Extra`: `Extra.age` has no column in this query
+  let e = db.sql<Missing> { select name from users } // error: `Missing` isn't a record type
+}
+
+type NewPerson = { name: string, email: string, age: int, nick: string? }
+
+type Person = { name: string, email: string }
+
+fn batchMistakes(db: Db, rows: List<NewPerson>, people: List<Person>) {
+  let a = db.sql { insert into users (name, email) values ${rows.map(r => (r.name, r.nope))} } // error: `NewPerson` has no field or method called `nope`
+  let b = db.sql { insert into users (name, email) values ${rows.map(r => (r.name, r.age))} } // error: expected `string`, but this is `int`
+  let c = db.sql { insert into users (name, email) values ${rows.map(r => (r.nick, r.email))} } // error: expected `string`, but this is `string?`
+  let d = db.sql { insert into users (name, email) values ${rows.map(r => (r.name, r.email, r.age))} } // error: each row here is a tuple of 3, for 2 columns
+  let e = db.sql { select name from users where name in (${rows.map(r => r.name)}) and email in (${rows.map(r => r.email)}) } // error: can only have one
+  let f = db.sql { insert into users (name, email) values ${rows} } // error: `NewPerson.age` has no column here // error: `NewPerson.nick` has no column here, so it would be left out
+  let g = db.sql { insert into users (email, name) values ${[("a", 1)]} } // error: the column `name`, from each row's `[1]`: expected `string`
+}
+
+// `.stream()` is for many rows, and for what can only fail as a `DbError`.
+fn streams(db: Db, id: int) {
+  let a = db.sql { select name from users where id = ${id} }.stream() // error: at most one row, so there's nothing to stream
+  let b = db.sql { select count(*) from users }.stream() // error: at most one row
+  let c = db.sql { update users set name = 'x' }.stream() // error: doesn't give any rows to stream
+  let d = db.sql { insert into users (name, email) select name, email from users returning id }.stream() // error: can break a constraint can't be streamed
+  let e = db.sql { select name from users }.stream(rows: 10) // error: only takes `fetch:`
+  let f = db.sql { select name from users }.stream(fetch: "ten") // error: the argument `fetch`: expected `int`
+}
+
+fn timeouts(db: Db) {
+  let a = db.sql { select name from users }.stream().timeout(5) // error: the argument `timeout`: expected `Duration`, but this is `int`
+  let b = db.sql { select name from users }.timeout(5) // error: the argument `timeout`: expected `Duration`, but this is `int`
+  let c = db.sql { select name from users }.timeout() // error: `.timeout` takes how long the query has
+  let d = db.sql { select name from users }.timeout(Duration.seconds(1)).timeout(Duration.seconds(2)) // error: already says `.timeout`
+}

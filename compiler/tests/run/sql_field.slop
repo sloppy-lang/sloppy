@@ -1,0 +1,11 @@
+// A field can be called `sql`: braces after `.sql` are a query only when what's in them starts as SQL does.
+type Options = { sql: bool, name: string }
+
+fn main() {
+  let opts = Options { sql: true, name: "x" }
+  if opts.sql { print("on") } // expect: on
+  // Highlighters see a line at a time, so they'd take a `{` at the end of this one to start a query.
+  match opts.sql { true => print("yes"), false => print("no") } // expect: yes
+  while opts.sql { break }
+  print(opts.name) // expect: x
+}

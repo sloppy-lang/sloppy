@@ -1,0 +1,12 @@
+import std/gooey.*
+
+mutable type Counter = { var count: int }
+
+component CounterView(c: Counter) {
+  Window("counter", width: 260, height: 112) {
+    Box(direction: .Column, gap: 10, padLeft: 16, padTop: 16) {
+      Text("Clicked ${c.count} times")
+      if Button("Add one") { c.count += 1 }
+    }
+  }
+}

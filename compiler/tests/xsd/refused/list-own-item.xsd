@@ -1,0 +1,7 @@
+<!-- Refused: The list L is its own item type. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="L">
+    <xs:list itemType="L"/>
+  </xs:simpleType>
+  <xs:element name="root" type="L"/>
+</xs:schema>

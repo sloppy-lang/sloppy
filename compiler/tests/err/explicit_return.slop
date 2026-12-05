@@ -1,0 +1,124 @@
+// A value leaves a function only through `return`. Closures and `match` arms are expressions, and those do give back their last value.
+fn declared(): int {
+  1 // error `1`: Its last line is a value. Write `return` in front of it.
+} // related `}`: the end it reaches
+
+fn declaredOptional(n: int): int? {
+  n // error `n`: Its last line is a value. Write `return` in front of it.
+} // related `}`: the end it reaches
+
+fn wrongValueStillSaysReturn(): int {
+  "text" // error `"text"`: `wrongValueStillSaysReturn` should return `int`, but it can reach the end without returning
+} // related `}`: the end it reaches
+
+fn voidLine(): int {
+  print("x")
+} // error: `voidLine` should return `int`, but it can reach the end without returning
+
+fn neverLine(): int {
+  panic("this one's fine")
+}
+
+fn branches(a: bool): int {
+  if a { 1 } else { 2 } // error `if a { 1 } else { 2 }`: `branches` should return `int`, but it can reach the end without returning
+} // related `}`: the end it reaches
+
+fn inferredElsewhere(a: bool) {
+  if a { return 1 }
+  2 // error `2`: Its last line is a value. Write `return` in front of it.
+} // related `}`: the end it reaches
+
+fn resultElsewhere(a: bool) {
+  if a { return Ok(1) }
+  Ok(2) // error `Ok(2)`: Its last line is a value. Write `return` in front of it.
+} // related `}`: the end it reaches
+
+fn afterTry(): Result<int> {
+  let n = try other()
+  Ok(n) // error `Ok(n)`: Its last line is a value. Write `return` in front of it.
+} // related `}`: the end it reaches
+
+fn afterTryInferred() {
+  let n = try other() // error: Its last line is a value. Write `return` in front of it.
+  Ok(n)
+}
+
+fn saysVoid(): void {
+  declared() // error: this is `int`, and nothing uses it
+}
+
+fn returnsNothingElsewhere(a: bool) {
+  if a { return }
+  declared() // error: this is `int`, and nothing uses it
+}
+
+fn noReturnType(x: int) {
+  x + 1 // error: return it and give the function a return type
+}
+
+fn noReturnTypeCall() {
+  declared() // error: this is `int`, and nothing uses it
+}
+
+interface Sized { fn size(self): int }
+type Box: Sized = { width: int }
+fn Box.size(self) {
+  self.width // error `self.width`: Its last line is a value. Write `return` in front of it.
+} // related `}`: the end it reaches
+
+pub fn published(x: int): int {
+  x // error `x`: Its last line is a value. Write `return` in front of it.
+} // related `}`: the end it reaches
+
+fn other(): Result<int> { return Ok(1) }
+
+// None of these are mistakes.
+fn fine(a: bool, xs: List<int>): int {
+  let doubled = xs.map(x => x * 2)
+  let viaBlock: fn(int): int = x => {
+    let y = x + 1
+    y * 2
+  }
+  let chosen = match a {
+    true => {
+      let z = 1
+      z + 1
+    }
+    false => 0
+  }
+  return doubled.length + viaBlock(1) + chosen
+}
+
+// The error is where the path that doesn't return ends, with the function's end beside it.
+fn lastBranch(n: int): int {
+  if n > 0 {
+    return 1
+  } else if n < -5 {
+    return 2
+  } else {
+    print("x")
+  } // error `}`: `lastBranch` should return `int`, but it can reach the end without returning
+} // related `}`: the end it reaches
+
+fn anArm(n: int): int {
+  match n {
+    1 => { return 1 }
+    _ => print("other") // error `print("other")`: This arm doesn't return
+  }
+} // related `}`: the end it reaches
+
+fn aLoop(xs: List<int>): int {
+  for x in xs {
+    if x > 0 { return x }
+  } // error `}`: The loop can finish. Add a `return` after it
+} // related `}`: the end it reaches
+
+fn noElse(n: int): int {
+  if n > 0 {
+    return 1
+  } // error `}`: With no `else`, it goes on past this `}`
+} // related `}`: the end it reaches
+
+fn main() {
+  print("${fine(a: true, xs: [])}")
+}

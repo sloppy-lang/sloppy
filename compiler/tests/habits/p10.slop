@@ -1,0 +1,1 @@
+fn main() { let s = Bytes.new([1]); print("${s.length}") }

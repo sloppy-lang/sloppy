@@ -1,0 +1,12 @@
+// A panic while a top-level `let` is worked out, in a program without tasks, where a panic ends it there and then.
+import std/env
+
+fn port(): int {
+  return (env.get("CRASH_AT_START") ?? "1").toInt().expect("CRASH_AT_START to be a number")
+}
+
+let PORT = port()
+
+fn main() {
+  print("${PORT}")
+}

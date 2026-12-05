@@ -1,0 +1,15 @@
+import std/http
+import std/uuid { Uuid }
+
+type NewPhoto = { title: string, photo: http.Upload }
+type Photo = { title: string, size: int }
+
+fn main(): Result<void> {
+  return http.api()
+    .upload<Body = NewPhoto>("/photos", req => {
+      let photo = req.body.photo
+      try photo.moveTo("photos/${Uuid.v7()}")
+      return Ok(http.created(Photo { title: req.body.title, size: photo.size }))
+    }, limits: http.UploadLimits { maxTotal: 2147483648, maxFile: 2147483648 })
+    .listen("127.0.0.1", 8080)
+}

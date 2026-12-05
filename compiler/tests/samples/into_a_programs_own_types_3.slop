@@ -1,0 +1,22 @@
+import std/xml
+import std/fs
+
+type Object = { key: string, size: int }
+
+let object = xml.shape<Object>(casing: .PascalCase)
+
+fn main(args: List<string>): Result<void> {
+  let path = args.first() ?? "listing.xml"
+  let size = try fs.size(path)
+  let records = object.decoder("ListBucketResult/Contents")
+  var at = 0
+  var bytes = 0
+  while at < size {
+    let piece = try fs.readAt(path, at, 262144)
+    at += piece.length
+    for one in try records.add(piece).context(path) { bytes += one.size }
+  }
+  for one in try records.finish().context(path) { bytes += one.size }
+  print("${bytes} bytes in all")
+  return Ok()
+}

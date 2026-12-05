@@ -1,0 +1,19 @@
+import std/tasks { Weak }
+
+// A `Weak` refers to an object that something else holds, so a value, which is only ever copied, can't be what it refers to.
+fn aNumber() {
+  let w = Weak.new(1) // error: a `Weak` can only refer to an object, and `int` isn't one
+  let _ = w.get()
+}
+
+fn anOption(name: string?) {
+  let w = Weak.new(name) // error: a `Weak` can only refer to an object, and `string?` isn't one
+  let _ = w.get()
+}
+
+fn aTypeThatSaysSo() {
+  let w: Weak<string> = Weak.new("a")
+  let _ = w.get()
+  let x: Weak<int> = Weak.new(2) // error: a `Weak` can only refer to an object, and `int` isn't one
+  let _ = x.get()
+}

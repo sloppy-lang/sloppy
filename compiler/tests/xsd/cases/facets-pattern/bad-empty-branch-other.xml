@@ -1,0 +1,4 @@
+<!-- wrong: empty-branch: no is neither yes nor empty -->
+<root>
+  <empty-branch>no</empty-branch>
+</root>

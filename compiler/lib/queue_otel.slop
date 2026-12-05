@@ -1,0 +1,80 @@
+// What's different about `queue` in a program that imports `otel`. It goes on the end of `queue.slop` and the engine's file; a redefinition replaces the original, which `previous` refers to.
+// A program that doesn't import it has none of this, and `queue_job` means what it always did: a payload is unchanged, apart from one field a handler's type ignores, added if the job was enqueued in a span.
+import std/otel
+import std/sql { Db, DbError }
+
+fn payloadOf<T: Marshal>(value: T): string { return otel.__carrying(previous(value)) }
+
+// In its own span, which the job is linked to, so the job leads back to what enqueued it, and the time to enqueue it is visible.
+pub fn enqueue<T: Marshal>(
+  db: Db,
+  kind: Kind<T>,
+  value: T,
+  key: string? = None,
+  after: Duration = Duration.seconds(0),
+  queue: string = "default",
+  priority: int = 0,
+  coalesce: string? = None,
+  exclusive: string? = None,
+  failures: int = 0,
+  now: Instant = Now.instant(),
+): Result<int?, DbError> {
+  return otel.__sending(kind.name, () => {
+    let done = previous(db, kind, value, key: key, after: after, queue: queue, priority: priority, coalesce: coalesce, exclusive: exclusive, failures: failures, now: now)
+    match done {
+      Ok(_) => otel.__enqueued(kind.name)
+      Err(e) => otel.failed("${e}")
+    }
+    return done
+  })
+}
+
+// Gives way after each job, outside any transaction, since a busy worker would otherwise never give way, and the exporter would never run.
+fn attempt(db: Db, handler: Handler, job: Job, now: int): Result<void, Failure | LeaseLost | DbError> {
+  let done = otel.__job(job.id, job.kind, job.attempt, job.payload, () => {
+    let ran = previous(db, handler, job, now)
+    match ran {
+      Err(_: LeaseLost) => otel.__warn("queue", "job ${job.id} of ${job.kind} was fenced: its lease was lost, so what it did was rolled back")
+      Err(f: Failure) => otel.failed(f.why)
+      Err(e: DbError) => otel.failed("${e}")
+      _ => {}
+    }
+    return ran
+  }, ran => match ran {
+    Ok(_) => "ok"
+    Err(_: LeaseLost) => "fenced"
+    _ => "failed"
+  })
+  yield()
+  return done
+}
+
+// How many are due and how long the first has waited, each time a worker checks for stale jobs, which is rare enough not to slow claims. A busy database only costs a missing number here.
+pub fn Worker.recover(self, db: Db, now: Instant = Now.instant()): Result<int, DbError> {
+  let nowAt = now.epochMillis()
+  let recovered = try previous(db, now)
+  if otel.__on() {
+    if let Ok(due) = db.sql {
+      select count(*) as waiting, min(run_at) as oldest from queue_job
+      where state = 'pending' and queue = ${self.queue} and run_at <= ${nowAt}
+    } {
+      otel.__queueWaiting(self.queue, due.waiting, float(nowAt - (due.oldest ?? nowAt)) / 1000.0)
+    }
+  }
+  return Ok(recovered)
+}
+
+fn charged(db: Db, job: Job, policy: resilience.RetryPolicy, why: string, now: int): Result<Ran, DbError> {
+  let ran = try previous(db, job, policy, why, now)
+  if ran is .Fenced { otel.__warn("queue", "job ${job.id} of ${job.kind} was fenced: someone else has it now") }
+  if ran is .Failed && delayFor(policy, job.id, job.attempt + 1) == None { otel.__warn("queue", "job ${job.id} of ${job.kind} is dead after ${job.attempt + 1} failures: ${why}") }
+  return Ok(ran)
+}
+
+fn settle(db: Db, job: Job, policy: resilience.RetryPolicy, why: string, now: int): Result<string?, DbError> {
+  let state = try previous(db, job, policy, why, now)
+  if state == Some("dead") { otel.__jobDied(job.kind) }
+  if state != None && why == WORKER_STOPPED { otel.__warn("queue", "job ${job.id} of ${job.kind} was recovered, as ${why}") }
+  if state == Some("cancelled") { otel.__warn("queue", "job ${job.id} of ${job.kind} was cancelled, as it was asked to stop") }
+  return Ok(state)
+}

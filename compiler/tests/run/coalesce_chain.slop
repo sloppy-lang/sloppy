@@ -1,0 +1,93 @@
+// The first of several that has something in it, and optional values shown as text.
+mutable type Box = { var opens: int }
+
+fn none(): string? { return None }
+fn some(text: string): string? { return Some(text) }
+fn counted(box: Box, value: string?): string? {
+  box.opens += 1
+  return value
+}
+
+type Rank = { n: int }
+fn Rank.toString(self): string { return "rank ${self.n}" }
+type Plain = { n: int }
+type User = { name: string?, rank: Rank }
+
+fn main() {
+  // Both sides might be empty, so the answer might be too.
+  print(debug(none() ?? some("b"))) // expect: Some("b")
+  print(debug(some("a") ?? some("b"))) // expect: Some("a")
+  print(debug(none() ?? none())) // expect: None
+  print(debug(some("a") ?? None)) // expect: Some("a")
+  print(debug(none() ?? None)) // expect: None
+
+  // Any number of them, ending in something certain or not.
+  print(debug(none() ?? none() ?? some("c"))) // expect: Some("c")
+  print(debug(none() ?? some("b") ?? some("c"))) // expect: Some("b")
+  print(none() ?? none() ?? "d") // expect: d
+  print(none() ?? some("b") ?? "d") // expect: b
+  print(some("a") ?? none() ?? none() ?? "d") // expect: a
+
+  // Only what's needed runs.
+  let box = Box { opens: 0 }
+  print(debug(counted(box, some("x")) ?? counted(box, some("y")))) // expect: Some("x")
+  print("${box.opens}") // expect: 1
+  print(counted(box, None) ?? counted(box, None) ?? counted(box, some("z")) ?? "end") // expect: z
+  print("${box.opens}") // expect: 4
+
+  // Where an optional is wanted anyway, an ordinary default still works.
+  let wanted: string? = none() ?? "plain"
+  print(debug(wanted)) // expect: Some("plain")
+
+  // Something that's optional twice takes one layer off, as it always did.
+  let twice: Option<int?> = Some(None)
+  let once: int? = twice ?? Some(1)
+  print(debug(once)) // expect: None
+  let empty: Option<int?> = None
+  print(debug(empty ?? Some(1))) // expect: Some(1)
+
+  // Numbers, which aren't counted references.
+  let n: int? = None
+  print(debug(n ?? Some(3))) // expect: Some(3)
+
+  // A `Result` still takes a plain default.
+  let failed: Result<int, string> = Err("no")
+  print("${failed ?? 7}") // expect: 7
+
+  // `?.toString()` shows what's inside, and stays empty if there isn't anything.
+  let number: int? = Some(5)
+  let nothing: int? = None
+  print(debug(number?.toString())) // expect: Some("5")
+  print(debug(nothing?.toString())) // expect: None
+  print(number?.toString() ?? "-") // expect: 5
+  print(nothing?.toString() ?? "-") // expect: -
+  let text: string? = Some("hi")
+  print(debug(text?.toString())) // expect: Some("hi")
+
+  let rank: Rank? = Some(Rank { n: 2 })
+  print(debug(rank?.toString())) // expect: Some("rank 2")
+  let plain: Plain? = Some(Plain { n: 3 })
+  print(debug(plain?.toString())) // expect: Some("Plain { n: 3 }")
+
+  let user: User? = Some(User { name: Some("a"), rank: Rank { n: 4 } })
+  let nobody: User? = None
+  print(debug(user?.rank.toString())) // expect: Some("rank 4")
+  print(debug(nobody?.rank.toString())) // expect: None
+  print(debug(user?.name?.toString())) // expect: Some("a")
+  print(debug(nobody?.name?.toString())) // expect: None
+  print("${[1, 2].first()?.toString() ?? "none"}") // expect: 1
+
+  // Tighter than comparing, and looser than `+`.
+  let missing: int? = None
+  let three: int? = Some(3)
+  print("${missing ?? 0 == 0} ${three ?? 0 == 0} ${missing ?? 1 + 1} ${three ?? 0 > 2}") // expect: true false 2 true
+
+  // A method that returns nothing, called only when there's something to call it on.
+  let held: Box? = Some(Box { opens: 0 })
+  let noBox: Box? = None
+  held?.open()
+  noBox?.open()
+  print("${held?.opens ?? -1} ${noBox?.opens ?? -1}") // expect: 1 -1
+}
+
+fn Box.open(self) { self.opens += 1 }

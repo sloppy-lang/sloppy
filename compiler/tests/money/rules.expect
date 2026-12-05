@@ -1,0 +1,40 @@
+# tests/err/sql_money.slop
+25	`sum(total_amount)` adds up amounts in different currencies	Give one for each currency with `group by total_currency`, or one currency's with `where total_currency = ${...}`. For a number across currencies, write `sum(total_amount::numeric)`.
+29	`avg(total_amount)` averages amounts in different currencies	Give one for each currency with `group by total_currency`, or one currency's with `where total_currency = ${...}`. For a number across currencies, write `avg(total_amount::numeric)`.
+31	`max(total_amount)` compares amounts in different currencies	Give one for each currency with `group by total_currency`, or one currency's with `where total_currency = ${...}`. For a number across currencies, write `max(total_amount::numeric)`.
+33	`sum` adds up amounts of `price_amount` in different currencies	Give one for each currency with `group by price_currency`, or one currency's with `where price_currency = ${...}`. For a number across currencies, make the amount one with `price_amount::numeric`.
+35	`sum(total_amount)` adds up amounts in different currencies	Give one for each currency with `group by total_currency`, or one currency's with `where total_currency = ${...}`. For a number across currencies, write `sum(total_amount::numeric)`.
+37	`sum` adds up amounts of `o.total_amount` in different currencies	Give one for each currency with `group by o.total_currency`, or one currency's with `where o.total_currency = ${...}`. For a number across currencies, make the amount one with `o.total_amount::numeric`.
+39	`sum(total_amount)` adds up amounts in different currencies	Give one for each currency with `group by total_currency`, or one currency's with `where total_currency = ${...}`. For a number across currencies, write `sum(total_amount::numeric)`.
+41	`sum(u.x)` adds up amounts in different currencies	Select its currency beside it, as `total_currency`, and give one for each currency with `group by`. For a number across currencies, write `sum(u.x::numeric)`.
+43	`sum(l.price_amount)` adds up amounts in different currencies	Give one for each currency with `group by l.price_currency`, or one currency's with `where l.price_currency = ${...}`. For a number across currencies, write `sum(l.price_amount::numeric)`.
+45	`percentile_cont` mixes amounts of `total_amount` in different currencies	Give one for each currency with `group by total_currency`, or one currency's with `where total_currency = ${...}`. For a number across currencies, make the amount one with `total_amount::numeric`.
+50	`sum(total_amount)` adds up amounts in different currencies	Add `partition by total_currency` to its window, or fix the currency with `where total_currency = ${...}`. For a number across currencies, write `sum(total_amount::numeric)`.
+52	`total_amount` is ordered across currencies	Add `partition by total_currency` to the window, or order it by `total_currency, total_amount`.
+54	`total_amount` and `lag(total_amount)` can be in different currencies	Select each one's currency and say they're the same, or make them numbers with `total_amount::numeric`.
+56	`sum(total_amount)` adds up amounts in different currencies	Add `partition by total_currency` to its window, or fix the currency with `where total_currency = ${...}`. For a number across currencies, write `sum(total_amount::numeric)`.
+61	`total_amount` is compared with a number, and can be in a different currency on each row	Fix the currency first, as `where total_currency = ${...}`, or make it a number with `total_amount::numeric`.
+63	`total_amount` is compared with a number, and can be in a different currency on each row	Fix the currency first, as `where total_currency = ${...}`, or make it a number with `total_amount::numeric`.
+65	`total_amount` is compared with a number, and can be in a different currency on each row	Fix the currency first, as `where total_currency = ${...}`, or make it a number with `total_amount::numeric`.
+67	`total_amount` is compared with a number, and can be in a different currency on each row	Fix the currency first, as `where total_currency = ${...}`, or make it a number with `total_amount::numeric`.
+69	`total_amount` is compared with a number, and can be in a different currency on each row	Fix the currency first, as `where total_currency = ${...}`, or make it a number with `total_amount::numeric`.
+71	`sum(total_amount)` is compared with a number, and can be in a different currency on each row	Fix the currency first, as `where total_currency = ${...}`, or make it a number with `sum(total_amount)::numeric`.
+73	`avg(total_amount)` averages amounts in different currencies	Give one for each currency with `group by total_currency`, or one currency's with `where total_currency = ${...}`. For a number across currencies, write `avg(total_amount::numeric)`.
+81	`total_amount` and `paid_amount` can be in different currencies	Say they're in the same one, with `total_currency = paid_currency`, or make them numbers with `total_amount::numeric`.
+83	`a.total_amount` and `b.total_amount` can be in different currencies	Say they're in the same one, with `a.total_currency = b.total_currency`, or make them numbers with `a.total_amount::numeric`.
+86	a number is added to `total_amount`, which can be in a different currency on each row	Fix the currency first, as `where total_currency = ${...}`, or make it a number with `total_amount::numeric`.
+88	this gives `total_amount` or a number, and `total_amount` can be in a different currency on each row	Fix the currency first, as `where total_currency = ${...}`, or make it a number with `total_amount::numeric`.
+90	a number is taken from `total_amount`, which can be in a different currency on each row	Fix the currency first, as `where total_currency = ${...}`, or make it a number with `total_amount::numeric`.
+92	a number is added to `balances.total_amount`, which can be in a different currency on each row	Fix the currency first, as `where balances.total_currency = ${...}`, or make it a number with `balances.total_amount::numeric`.
+99	`total_amount` is ordered across currencies	Order by its currency first, `order by total_currency, total_amount`, or fix it with `where total_currency = ${...}`.
+101	`sum(total_amount)` is ordered across currencies	Order by its currency first, `order by total_currency, sum(total_amount)`, or fix it with `where total_currency = ${...}`.
+103	`total_amount` is ordered across currencies	Order it by `total_currency, total_amount`, or give one for each currency with `group by total_currency`.
+# tests/err/sqlite_money.slop
+15	`sum(total_amount)` adds up amounts in different currencies	Give one for each currency with `group by total_currency`, or one currency's with `where total_currency = ${...}`. For a number across currencies, write `sum(decimal(total_amount))`.
+18	`total_amount` is compared with a number, and can be in a different currency on each row	Fix the currency first, as `where total_currency = ${...}`, or make it a number with `decimal(total_amount)`.
+20	`total_amount` is compared with a number, and can be in a different currency on each row	Fix the currency first, as `where total_currency = ${...}`, or make it a number with `decimal(total_amount)`.
+22	`total_amount` and `paid_amount` can be in different currencies	Say they're in the same one, with `total_currency = paid_currency`, or make them numbers with `decimal(total_amount)`.
+24	`total_amount` and `paid_amount` can be in different currencies	Say they're in the same one, with `total_currency = paid_currency`, or make them numbers with `decimal(total_amount)`.
+26	`total_amount` is ordered across currencies	Order by its currency first, `order by total_currency, total_amount`, or fix it with `where total_currency = ${...}`.
+# tests/err/sql_currency_forms.slop
+16	there's no `=` for `bpchar` and `int2`	`o.total_currency` is a currency's code and `p.price_currency` its number, so join the table of currencies: `join money_currency c on c.code = o.total_currency and c.number = p.price_currency`.

@@ -1,0 +1,25 @@
+// A count that has to survive between requests, on a server found by name, as `DATABASE_URL` says.
+import std/http
+import std/sql { DbError, Db }
+import std/env
+
+schema {
+  create table visits (id bigserial primary key, path text not null);
+}
+
+fn visit(path: string): Result<int, DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { insert into visits (path) values (${path}) }
+  return db.sql { select count(*) as n from visits }
+}
+
+fn main(): Result<void> {
+  return http.app()
+    .get("/", req => {
+      return match visit(req.path) {
+        Ok(n) => http.text("visit ${n}\n")
+        Err(e) => http.status(.InternalServerError, "${e.message}\n")
+      }
+    })
+    .listen("0.0.0.0", 8080)
+}

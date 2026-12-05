@@ -1,0 +1,35 @@
+# For tests/mutate.sh, with what tests/url/test.sh checks: each puts back something a URL from a stranger gets through by. Building the compiler each time is most of what each one takes:
+#   tests/mutate.sh --timeout 400 tests/url/mutants.tsv -- bash -c 'mkdir -p build && sql/deps.sh && odin build src -out:build/sloppy -debug && SLOPPY_URL_FLAVOURS=sanitize tests/url/test.sh'
+backslash_allowed	compiler/lib/url.slop	if b == 0x5C {	if b == 0x5C && false {
+control_characters_allowed	compiler/lib/url.slop	if b < 0x20 || b == 0x7F {	if false {
+space_allowed	compiler/lib/url.slop	if b == 0x20 {	if b == 0x20 && false {
+no_limit_on_length	compiler/lib/url.slop	if n > maxLength {	if false {
+http_without_slashes	compiler/lib/url.slop	if special && authority.isNone() {	if false {
+http_without_a_host	compiler/lib/url.slop	if special { return Err(Invalid { at, why:	if special && false { return Err(Invalid { at, why:
+second_at_allowed	compiler/lib/url.slop	if hostFrom != from {	if false {
+percent_in_a_host	compiler/lib/url.slop	} else if isLetter(b) || isDigit(b) || b == 0x2D || b == 0x5F {	} else if isLetter(b) || isDigit(b) || b == 0x2D || b == 0x5F || b == 0x25 {
+numeric_host_allowed	compiler/lib/url.slop	if !isIpv4(name) {	if false {
+host_case_kept	compiler/lib/url.slop	return Ok(name.lower())	return Ok(name)
+scheme_case_kept	compiler/lib/url.slop	return Ok(text.lower())	return Ok(text)
+port_past_65535	compiler/lib/url.slop	if number > 65535 {	if number > 655350 {
+bad_percent_allowed	compiler/lib/url.slop	if at + 2 >= to || hexValue(text.byteAt(at + 1)) < 0 || hexValue(text.byteAt(at + 2)) < 0 {	if false {
+encoded_dot_kept	compiler/lib/url.slop	fn isDot(segment: string): bool { return segment == "." || segment.lower() == "%2e" }	fn isDot(segment: string): bool { return segment == "." }
+encoded_dot_dot_kept	compiler/lib/url.slop	return lower == ".%2e" || lower == "%2e." || lower == "%2e%2e"	return lower.isEmpty()
+encoded_dots_not_looked_for	compiler/lib/url.slop	if !path.contains(".") && !path.contains("%2") { return path }	if !path.contains(".") { return path }
+dot_dot_past_the_root_kept	compiler/lib/url.slop	if kept.length > 1 { let _ = kept.pop() }	if kept.length > 0 { let _ = kept.pop() }
+default_port_written	compiler/lib/url.slop	if Some(port) != defaultPort(self.scheme) { out.push(":${port}") }	if true { out.push(":${port}") }
+path_read_as_a_host	compiler/lib/url.slop	} else if self.path.startsWith("//") {	} else if false {
+origin_without_its_port	compiler/lib/url.slop	let port = if let number = self.port, Some(number) != defaultPort(self.scheme) { ":${number}" } else { "" }	let port = if let number = self.port, number < 0 { ":${number}" } else { "" }
+origin_for_any_scheme	compiler/lib/url.slop	if !isSpecial(self.scheme) { return None }	if self.scheme.isEmpty() { return None }
+within_any_origin	compiler/lib/url.slop	return if self.sameOrigin(to) { Some(to) } else { None }	return if self.sameOrigin(to) || true { Some(to) } else { None }
+segment_keeps_a_slash	compiler/lib/url.slop	if kind == SEGMENT { return false }	if kind == SEGMENT { return b == 0x2F }
+query_value_keeps_an_ampersand	compiler/lib/url.slop	if kind == VALUE { return false }	if kind == VALUE { return b == 0x26 }
+percent_not_encoded	compiler/lib/url.slop	if kept(b, kind) || (raw && b == 0x25) { continue }	if kept(b, kind) || b == 0x25 { continue }
+append_takes_dots	compiler/lib/url.slop	if isDot(segment) || isDotDot(segment) {	if false {
+plus_isnt_a_space	compiler/lib/url.slop	} else if plus && b == 0x2B {	} else if plus && b == 0x2B && false {
+empty_pieces_kept	compiler/lib/url.slop	if piece.isEmpty() { continue }	if false { continue }
+relative_to_nothing	compiler/lib/url.slop	if from.host.isNone() && !from.path.startsWith("/") {	if false {
+password_in_a_log	compiler/lib/url.slop	Some("${name}:***")	Some(if name == name { info } else { "" })
+debug_shows_the_password	compiler/lib/url.slop	pub fn Url.debug(self): string { return self.redacted() }	pub fn Url.debug(self): string { return self.toString() }
+a_debug_form_unused_inside	compiler/src/codegen.odin	if f := to_string_method(t, "debug"); f != nil do return f	if f := to_string_method(t, "debug"); f != nil && false do return f
+debug_alone_uses_toString	compiler/src/codegen.odin	interpolate_call(inst.to[0], "&b", "a0", inside = true)	interpolate_call(inst.to[0], "&b", "a0", inside = false)

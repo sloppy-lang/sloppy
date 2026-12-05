@@ -1,0 +1,125 @@
+import std/tasks { catchPanic }
+
+// A closure handed to a generic `Result<T, E>` works out `E` as a function does, from everything in it that can fail,
+// and a generic `E | D` stays one flat union, whatever `E` turns out to be.
+type A = { a: int }
+type B = { b: int }
+type D = { d: int }
+
+fn fa(fail: bool): Result<int, A> {
+  if fail { return Err(A { a: 1 }) }
+  return Ok(10)
+}
+
+fn fb(fail: bool): Result<int, B> {
+  if fail { return Err(B { b: 2 }) }
+  return Ok(20)
+}
+
+fn fd(fail: bool): Result<int, D> {
+  if fail { return Err(D { d: 3 }) }
+  return Ok(30)
+}
+
+fn run<T, E>(f: mutable fn(): Result<T, E>): Result<T, E> { return f() }
+
+// What `db.transaction` looks like: what the closure can fail with, and one thing more.
+fn wrap<T, E>(start: bool, f: mutable fn(): Result<T, E>): Result<T, E | D> {
+  let _ = try fd(start)
+  return match f() {
+    Ok(v) => Ok(v)
+    Err(e) => Err(e)
+  }
+}
+
+fn show<T>(r: Result<T, A | B | D>): string {
+  return match r {
+    Ok(_) => "ok"
+    Err(_: A) => "A"
+    Err(_: B) => "B"
+    Err(_: D) => "D"
+  }
+}
+
+// Two errors from two `try`s, with an inferred result, one from a plain `return`, and one from the closure's last value.
+fn twoTries(x: bool, y: bool) {
+  return run(() => {
+    let p = try fa(x)
+    let q = try fb(y)
+    return Ok(p + q)
+  })
+}
+
+fn tryThenLast(x: bool, y: bool): Result<int, A | B> {
+  return run(() => {
+    let p = try fa(x)
+    if p < 0 { return Err(B { b: p }) }
+    fb(y)
+  })
+}
+
+// Never failing, which adds nothing to what it goes into.
+fn neverFails(): Result<int, D> {
+  let n = try wrap(start: false, f: () => Ok(5))
+  return Ok(n + 1)
+}
+
+fn voidResult(x: bool): Result<void, A> {
+  return run(() => {
+    let _ = try fa(x)
+    return Ok()
+  })
+}
+
+// `E` already holds `D`, is `D`, or doesn't.
+fn holdsD(x: bool, y: bool, z: bool): Result<int, A | D> {
+  return wrap(z, () => {
+    let p = try fa(x)
+    let q = try fd(y)
+    return Ok(p + q)
+  })
+}
+
+fn isD(y: bool, z: bool): Result<int, D> { return wrap(z, () => fd(y)) }
+
+fn lacksD(x: bool, z: bool): Result<int, A | D> { return wrap(z, () => fa(x)) }
+
+// A bare number as the error, where nothing has said what type that is yet.
+fn routed<R, E>(handler: fn(int): Result<R, E>, n: int): Result<R, E> { return handler(n) }
+
+fn numberError(n: int) {
+  if n == 0 { return Err(5) }
+  return Ok(n)
+}
+
+fn calledAsResult<E>(f: fn(): Result<int, E>): Result<int, E> { return f() }
+
+fn main() {
+  print("${debug(twoTries(x: false, y: false))}") // expect: Ok(30)
+  print(show(twoTries(x: true, y: false))) // expect: A
+  print(show(twoTries(x: false, y: true))) // expect: B
+  print(show(tryThenLast(x: false, y: false))) // expect: ok
+  print(show(tryThenLast(x: false, y: true))) // expect: B
+  print("${debug(neverFails())}") // expect: Ok(6)
+  print(show(voidResult(false))) // expect: ok
+  print(show(voidResult(true))) // expect: A
+  print("${debug(holdsD(x: false, y: false, z: false))}") // expect: Ok(40)
+  print(show(holdsD(x: true, y: false, z: false))) // expect: A
+  print(show(holdsD(x: false, y: true, z: false))) // expect: D
+  print(show(holdsD(x: false, y: false, z: true))) // expect: D
+  print(show(isD(y: true, z: false))) // expect: D
+  print("${debug(isD(y: false, z: false))}") // expect: Ok(30)
+  print(show(lacksD(x: true, z: false))) // expect: A
+  print(show(lacksD(x: false, z: true))) // expect: D
+  print("${debug(routed(n => {
+    if n == 0 { return Err(5) }
+    return Ok(n)
+  }, 0))}") // expect: Err(5)
+  print("${debug(routed(n => {
+    if n == 0 { return Err(1.5) }
+    return Ok(n)
+  }, 1))}") // expect: Ok(1)
+  print("${debug(numberError(0))}") // expect: Err(5)
+  // One that never gets to the end is still called as what was wanted, which the sanitizers can tell.
+  print("${catchPanic(() => calledAsResult(() => panic("on purpose"))).isErr()}") // expect: true
+}

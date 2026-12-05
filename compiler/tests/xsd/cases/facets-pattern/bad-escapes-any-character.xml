@@ -1,0 +1,4 @@
+<!-- wrong: escapes: an x where the escaped full stop wants a full stop -->
+<root>
+  <escapes>axb-c\d</escapes>
+</root>

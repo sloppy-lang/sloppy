@@ -1,0 +1,4 @@
+<!-- wrong: month: month 00 -->
+<root>
+  <month>--00</month>
+</root>

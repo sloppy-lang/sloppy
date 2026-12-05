@@ -1,0 +1,2 @@
+fn g(): Result<int> { return Ok(1) }
+fn main() { print("${g() ?? 0}") }

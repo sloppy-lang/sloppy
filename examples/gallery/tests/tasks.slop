@@ -1,0 +1,197 @@
+// A Gooey program with tasks too. They all share one thread, so tasks run when a frame parks. test.sh checks what this prints.
+import std/fetch
+import std/gooey.*
+import std/time
+import std/fs
+
+mutable type Progress = { var frames: int, var seen: int }
+
+component Frame(text: string) {
+  Surface("tasks", layer: .Overlay, width: 200, height: 50, keyboard: .Exclusive) {
+    Text(text)
+  }
+}
+
+fn valuesFromATask() {
+  let values = Channel.bounded(4)
+  let progress = Progress { frames: 0, seen: 0 }
+  scope s {
+    s.spawn(() => {
+      defer print("producer done")
+      for i in 0..3 {
+        sleep(Duration.millis(2))
+        values.send("value ${i}")
+      }
+    })
+    runSurfaces(() => {
+      Frame("frame ${progress.frames}")
+      progress.frames += 1
+      if progress.seen < 3 {
+        print(values.recv() ?? "closed")
+        progress.seen += 1
+      } else {
+        quit()
+      }
+    })
+  }
+  print("frames were drawn: ${progress.frames > 0}, values: ${progress.seen}")
+}
+
+// A panic in a view unwinds like any other, and on the way out of the scope it cancels the rest.
+fn panicInAView() {
+  scope s {
+    s.spawn(() => {
+      defer print("task cancelled by the panic")
+      sleep(Duration.seconds(100))
+    })
+    yield()
+    runSurfaces(() => {
+      Frame("about to panic")
+      panic("in a view")
+    })
+    print("never")
+  }
+}
+
+// The whole frame loop on a task's stack.
+fn framesOnATask() {
+  scope s {
+    s.spawn(() => {
+      var frames = 0
+      runSurfaces(() => {
+        Frame("on a task")
+        frames += 1
+        if frames > 2 { quit() }
+      })
+      print("frames on a task: ${frames}")
+    })
+  }
+}
+
+mutable type Wakes = { var frames: int, var seen: int, var started: float }
+
+// The real frame loop, with nothing to do but wait for tasks. A timer wakes it when due, and a socket when it's answered, rather than at
+// the end of the second the loop would otherwise wait for input. test.sh answers on `port` 430 ms after the request. A wait with a deadline
+// is also checked every 100 ms, so a 20 ms limit tells the two apart.
+fn wakes(port: string) {
+  let woken: Channel<string> = Channel.bounded(4)
+  let counted = Wakes { frames: 0, seen: 0, started: -1.0 }
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(300))
+      woken.send("timer")
+      let asked = time.Now.instant().epochMillis()
+      let answer = match fetch.client().get("http://127.0.0.1:${port}/") {
+        Ok(res) => res.text()
+        Err(e) => "${e}"
+      }
+      let took = time.Now.instant().epochMillis() - asked
+      woken.send("socket: ${answer}, under 20 ms late: ${took >= 430 && took < 450}")
+    })
+    runSurfaces(() => {
+      Window("wakes", width: 200, height: 50) { Text("frame ${counted.frames}") }
+      counted.frames += 1
+      if counted.started < 0.0 { counted.started = frameTime() }
+      if let .Item(what) = woken.recvWithin(Duration.millis(0)) {
+        print(if what == "timer" { "timer, under 50 ms late: ${frameTime() - counted.started - 0.3 < 0.05}" } else { what })
+        counted.seen += 1
+      }
+      if counted.seen == 2 {
+        print("frames: ${counted.frames <= 10}")
+        quit()
+      }
+    })
+  }
+}
+
+// Every file under `dir` and when it changed, as dbui's SCRIPTS asks for. Returns how many files and folders there are.
+fn walk(dir: string): (int, int) {
+  var files = 0
+  var folders = 1
+  for name in fs.list(dir) ?? [] {
+    let path = "${dir}/${name}"
+    if fs.isDir(path) {
+      let (f, d) = walk(path)
+      files += f
+      folders += d
+    } else if (fs.mtime(path) ?? 0) > 0 {
+      files += 1
+    }
+  }
+  return (files, folders)
+}
+
+mutable type Drawn = { var frames: int, var last: float, var longest: float, var listing: bool, var seen: int }
+
+// The real frame loop while a task walks a folder on a disk that takes `SLOW_FS_MS` to open each directory and look at each entry, as
+// tests/slow_fs.c makes it. test.sh answers on `port` 430 ms after the request. A task's `fs` call parks that task, not the thread, so
+// frames keep coming as often as `wakeAt` asks, and the socket's answer is heard as soon as it arrives, though the walk takes over a second.
+fn slowListing(port: string, dir: string) {
+  let said: Channel<string> = Channel.bounded(4)
+  let drawn = Drawn { frames: 0, last: -1.0, longest: 0.0, listing: true, seen: 0 }
+  scope s {
+    s.spawn(() => {
+      let asked = time.Now.instant().epochMillis()
+      let answer = match fetch.client().get("http://127.0.0.1:${port}/") {
+        Ok(res) => res.text()
+        Err(e) => "${e}"
+      }
+      let took = time.Now.instant().epochMillis() - asked
+      said.send("socket while listing: ${answer}, under 20 ms late: ${took >= 430 && took < 450}")
+    })
+    // Once frames are coming and the socket has been asked.
+    s.spawn(() => {
+      sleep(Duration.millis(100))
+      let started = time.Now.instant().epochMillis()
+      let (files, folders) = walk(dir)
+      said.send("listed ${files} files in ${folders} folders, taking over a second: ${time.Now.instant().epochMillis() - started > 1000}")
+    })
+    runSurfaces(() => {
+      Window("slow", width: 200, height: 50) { Text("frame ${drawn.frames}") }
+      let now = frameTime()
+      if drawn.listing {
+        if drawn.last >= 0.0 && now - drawn.last > drawn.longest { drawn.longest = now - drawn.last }
+        drawn.frames += 1
+      }
+      drawn.last = now
+      wakeAt(now + 0.01)
+      if let .Item(what) = said.recvWithin(Duration.millis(0)) {
+        print(what)
+        drawn.seen += 1
+        if what.startsWith("listed") {
+          drawn.listing = false
+          print("frames while it listed: over 50: ${drawn.frames > 50}, none more than 50 ms apart: ${drawn.longest < 0.05}")
+        }
+      }
+      if drawn.seen == 2 { quit() }
+    })
+  }
+}
+
+// For tests/wayland.sh to measure, until it's told to stop.
+fn idle() {
+  scope s {
+    s.spawn(() => {
+      let _ = fs.readText("/proc/self/status")
+      sleep(Duration.seconds(100))
+    })
+    runSurfaces(() => Frame("idle"))
+    s.cancel()
+  }
+}
+
+fn main(args: List<string>) {
+  if let at = args.indexOf("--wakes") {
+    wakes(args[at + 1])
+  } else if let at = args.indexOf("--slow-listing") {
+    slowListing(args[at + 1], args[at + 2])
+  } else if args.contains("--idle") {
+    idle()
+  } else if args.contains("--panic") {
+    panicInAView()
+  } else if args.contains("--on-a-task") {
+    framesOnATask()
+  } else {
+    valuesFromATask()
+  }
+}

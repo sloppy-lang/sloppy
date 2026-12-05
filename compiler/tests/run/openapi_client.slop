@@ -1,0 +1,82 @@
+// A package made when the program is built: `api` is what `openapi.client` makes of the document beside this. The document is this
+// program's own, written with `sloppy run tests/run/openapi_client.slop tests/run/openapi_client.json`, so the client is held to a
+// server here: each schema a type, each operation a method that takes its parameters and gives what the server answers with.
+import std/fetch
+import std/http
+import std/openapi
+import std/fs
+
+let api = openapi.client("openapi_client.json")
+
+type Size: Marshal = | Small | Large
+type Item: Marshal = { id: int, name: string, size: Size, note: string? }
+type NewItem: Marshal = { name: string, size: Size, count: int = 2, wrap: Size = .Small, labels: List<string> = ["new"] }
+type ItemPath: Marshal = { id: int }
+type Limit(int) where self <= 100
+type Search: Marshal = { text: string, limit: Limit? }
+type Delivery: Marshal =
+  | Pickup
+  | Courier { name: string, door: int? }
+type Missing: Marshal, http.HttpError = { what: string }
+
+fn Missing.status(self): http.Status { return .NotFound }
+fn Missing.code(self) { return "missing" }
+
+fn routes(): http.Api<void> {
+  return http.api()
+    .get("/health", _ => Ok("ok")).about(id: "health")
+    .get<Path = ItemPath>("/items/:id", req => {
+      if req.path.id > 100 { return Err(Missing { what: "item ${req.path.id}" }) }
+      return Ok(Item { id: req.path.id, name: "kettle", size: .Small, note: None })
+    }).about(id: "getItem")
+    .get<Query = Search>("/items", req => Ok([Item { id: req.query.limit?.value ?? 1, name: req.query.text, size: .Large, note: Some("found") }])).about(id: "findItems")
+    .post<Body = NewItem>("/items", req => Ok(Item { id: 9, name: "${req.body.name} x${req.body.count} ${req.body.wrap} ${req.body.labels.join("+")}", size: req.body.size, note: None })).about(id: "addItem")
+    .delete<Path = ItemPath>("/items/:id", _ => Ok()).about(id: "removeItem")
+    .get("/delivery", _ => Ok(Delivery.Courier { name: "Ada", door: Some(4) })).about(id: "delivery")
+}
+
+fn main(args: List<string>): Result<void> {
+  let served = routes()
+  if let path = args.first() { return fs.writeText(path, openapi.document(served, title: "Items", version: "1.0.0")) }
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => served.app.serve(server))
+    let shop = api.Api { client: fetch.client(timeout: Duration.seconds(5)), base: "http://127.0.0.1:${server.port}" }
+    print(shop.health() ?? "failed") // expect: ok
+    if let Ok(item) = shop.getItem(7) { print("${item.id} ${item.name} ${item.size} ${item.note ?? "-"}") } // expect: 7 kettle Small -
+    // What the document says a failure answers with is a way a call can fail, read into its type.
+    match shop.getItem(500) {
+      Err(.MissingProblem(problem)) => print("${problem.status} ${problem.code}: ${problem.what}") // expect: 404 missing: item 500
+      _ => print("it answered, or with something else")
+    }
+    // And what it doesn't say is the status and what came with it, as nothing says `health` can be missing.
+    let elsewhere = api.Api { client: fetch.client(timeout: Duration.seconds(5)), base: "http://127.0.0.1:${server.port}/nowhere" }
+    match elsewhere.health() {
+      Err(.Status { status, body }) => print("${status} ${body.length > 0}") // expect: 404 true
+      _ => print("it answered, or with something it documents")
+    }
+    // A query's parameters by name, encoded, with the ones that have a default left out.
+    if let Ok(found) = shop.findItems("tea pot & cup") { print("${found.length} ${found[0].name} ${found[0].id}") } // expect: 1 tea pot & cup 1
+    if let Ok(found) = shop.findItems("x", limit: 5) { print("${found[0].id} ${found[0].note ?? "-"}") } // expect: 5 found
+    // A limit the document gives isn't checked here, so the server says what's wrong, and where.
+    match shop.findItems("x", limit: 500) {
+      Err(.InvalidRequestProblem(found)) => print(found.problems.map(p => "${p.in ?? "-"} ${p.fields.join(",")}: ${p.message}").join("; ")) // expect: query limit: this value isn't valid
+      _ => print("it answered, or with something else")
+    }
+    // A body is the type the document names, and a union of names is one here.
+    if let Ok(made) = shop.addItem(api.NewItem { name: "mug", size: .Large }) { print("${made.id} ${made.name} ${made.size is .Large}") } // expect: 9 mug x2 Small new true
+    // A field the document gives a default has it here too, so one that's left out is sent as that, never as `null`.
+    if let Ok(made) = shop.addItem(api.NewItem { name: "cup", size: .Small, count: 3, wrap: .Large, labels: [] }) { print("${made.name}.") } // expect: cup x3 Large .
+    print("${shop.removeItem(9).isOk()}") // expect: true
+    // A union whose variants hold something is one too, read by its tag.
+    match shop.delivery() {
+      Ok(.Courier { name, door }) => print("${name} at ${door ?? 0}") // expect: Ada at 4
+      _ => print("not a courier")
+    }
+    server.stop()
+  }
+  // Nothing there to answer.
+  let nowhere = api.Api { client: fetch.client(timeout: Duration.seconds(5)), base: "http://127.0.0.1:1" }
+  print("${nowhere.health() is Err(.Transport(_))}") // expect: true
+  return Ok()
+}

@@ -1,0 +1,33 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <!-- final says what a schema may derive, and nothing about documents: these derivations are the ones still allowed. -->
+  <xs:complexType name="NoExtension" final="extension">
+    <xs:sequence>
+      <xs:element name="a" type="xs:string" minOccurs="0"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:complexType name="StillRestricted">
+    <xs:complexContent>
+      <xs:restriction base="NoExtension">
+        <xs:sequence/>
+      </xs:restriction>
+    </xs:complexContent>
+  </xs:complexType>
+  <xs:simpleType name="NoList" final="list union">
+    <xs:restriction base="xs:int"/>
+  </xs:simpleType>
+  <xs:simpleType name="StillNarrowed">
+    <xs:restriction base="NoList">
+      <xs:maxInclusive value="9"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="head" type="NoExtension" final="extension"/>
+  <xs:element name="member" type="StillRestricted" substitutionGroup="head"/>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="head" maxOccurs="unbounded"/>
+        <xs:element name="n" type="StillNarrowed"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

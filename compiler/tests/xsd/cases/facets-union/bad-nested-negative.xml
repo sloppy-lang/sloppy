@@ -1,0 +1,4 @@
+<!-- wrong: nested: -5 is in no member type, however deep -->
+<root>
+  <nested>-5</nested>
+</root>

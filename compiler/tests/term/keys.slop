@@ -1,0 +1,79 @@
+// `import std/term` on a terminal, for tests/term/test.sh, which runs it on a pseudo-terminal of its own. It has no tasks, and test.sh makes a copy that has.
+import std/term
+import std/io { stderr, stdin }
+
+fn main(args: List<string>) {
+  // TASKS scope s { s.spawn(() => {}) }
+  let mode = args.first() ?? ""
+  match mode {
+    "keys" => {
+      term.raw(() => {
+        print("ready")
+        while true {
+          let key = term.readKey() else { break }
+          print("key ${debug(key)}")
+          if key == .Char('q') { break }
+        }
+      })
+      print("done")
+    }
+    "panic" => {
+      term.raw(() => {
+        print("ready")
+        let _ = term.readKey()
+        panic("on purpose")
+      })
+    }
+    "exit" => {
+      term.raw(() => {
+        print("ready")
+        let _ = term.readKey()
+        exit(3)
+      })
+    }
+    "wait" => {
+      term.raw(() => {
+        print("ready")
+        let _ = term.readKey()
+        print("still here")
+      })
+      print("still here")
+    }
+    "nested" => {
+      term.raw(() => {
+        term.raw(() => print("inner"))
+        print("ready")
+        let _ = term.readKey()
+      })
+      print("done")
+    }
+    "colors" => {
+      print("out ${term.red("red")} ${term.usesColor(.Stdout)}")
+      stderr.print("err ${term.red("red", on: .Stderr)} ${term.usesColor(.Stderr)}")
+    }
+    "size" => {
+      let size = term.size()
+      print("size ${size?.columns ?? 0} ${size?.rows ?? 0}")
+      let _ = stdin.readLine()
+      let after = term.size()
+      print("size ${after?.columns ?? 0} ${after?.rows ?? 0}")
+    }
+    "prompts" => {
+      let name = term.ask("Name?") ?? "(none)"
+      print("name ${name}")
+      let city = term.ask("City?", default: "Oslo") ?? "(none)"
+      print("city ${city}")
+      let secret = term.password("Password?")?.length ?? -1
+      print("password ${secret}")
+      print("sure ${term.confirm("Sure?")}")
+      let size = term.choose("Size?", ["small", "medium", "large"])
+      print("chose ${size ?? -1}")
+      print("done")
+    }
+    "choose" => {
+      let size = term.choose("Size?", ["small", "medium", "large"], start: 2)
+      print("chose ${size ?? -1}")
+    }
+    _ => print("no mode `${mode}`")
+  }
+}

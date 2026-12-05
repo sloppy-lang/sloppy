@@ -1,0 +1,65 @@
+// A record written with another name for its type, as `alias` gives it.
+type Point = { x: int, y: int = 0 }
+type Duo<A, B> = { a: A, b: B }
+type Shape =
+  | Dot
+  | Circle { radius: float }
+
+alias Spot = Point
+alias Place = Spot
+alias Pair<T> = Duo<T, T>
+alias Named = Duo<string, int>
+alias Figure = Shape
+alias Round = Shape.Circle
+
+fn far(p: Spot): int { return p.x + p.y }
+
+fn main() {
+  let s = Spot { x: 1 }
+  print("${s.x} ${s.y} ${far(s)}") // expect: 1 0 1
+  let p: Point = Place { x: 2, y: 3 }
+  print("${far(p)} ${s == Point { x: 1, y: 0 }}") // expect: 5 true
+  let pair = Pair { a: 1, b: 2 }
+  print("${pair.a + pair.b}") // expect: 3
+  let words = Pair { a: "x", b: "y" }
+  print("${words.a}${words.b}") // expect: xy
+  let named = Named { a: "n", b: 4 }
+  print("${named.a}${named.b}") // expect: n4
+  let shapes = [Figure.Circle { radius: 1.5 }, Round { radius: 2.0 }, Shape.Dot]
+  for shape in shapes {
+    let r = match shape {
+      Shape.Circle { radius } => radius
+      Shape.Dot => 0.0
+    }
+    print("${r}") // expect: 1.5
+    // expect: 2.0
+    // expect: 0.0
+  }
+  // In a pattern too, and after `is`.
+  for shape in shapes {
+    let r = match shape {
+      Round { radius } => radius
+      Figure.Dot => 0.0
+    }
+    print("${r} ${shape is Figure.Dot}") // expect: 1.5 false
+    // expect: 2.0 false
+    // expect: 0.0 true
+  }
+  let kind = match s {
+    Spot { x: 1, y } => "spot ${y}"
+    _ => "elsewhere"
+  }
+  let both = match named {
+    Named { a: "n", b } => "${b}"
+    _ => "none"
+  }
+  print("${kind} ${both}") // expect: spot 0 4
+  let id = Ident(3)
+  print(match id {
+    Ident(3) => "three"
+    _ => "other"
+  }) // expect: three
+}
+
+type Id(n: int)
+alias Ident = Id

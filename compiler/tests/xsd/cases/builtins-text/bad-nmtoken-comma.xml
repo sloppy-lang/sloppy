@@ -1,0 +1,4 @@
+<!-- wrong: nmtoken: a comma -->
+<root xmlns:p="urn:example:p">
+  <nmtoken>a,b</nmtoken>
+</root>

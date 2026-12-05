@@ -1,0 +1,2 @@
+<!-- wrong: pay holds cheque, which is not one of the three -->
+<pay><cheque/></pay>

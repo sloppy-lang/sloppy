@@ -1,0 +1,1 @@
+<w:local xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c"><x a:attr="skipped, like all inside it"><a:y/></x></w:local>

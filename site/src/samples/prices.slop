@@ -1,0 +1,23 @@
+import std/decimal { Decimal }
+import std/json
+
+type Price(Decimal) where self.scale <= 2 else "a price has at most 2 places"
+
+type Line = { sku: string, price: Price, qty: int }
+
+fn Line.total(self): Decimal {
+  return self.price.value * self.qty
+}
+
+fn main(): Result<void> {
+  let pen = Line { sku: "pen", price: Price(2.50), qty: 4 }
+  print(json.encode(pen))
+
+  let sent = `{"sku": "ink", "price": 0.10, "qty": 3}`
+  let ink = try json.decode<Line>(sent).context("reading ink")
+  print("${ink.total()}")
+
+  print(debug(json.decode<Line>(`{"sku": "nib", "price": 0.125, "qty": 1}`)))
+  print(debug(Price(pen.total() * 1.125)))
+  return Ok()
+}

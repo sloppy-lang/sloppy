@@ -1,0 +1,4 @@
+<!-- wrong: duration-days: minus two days -->
+<root>
+  <duration-days>-P2D</duration-days>
+</root>

@@ -1,0 +1,9 @@
+import std/http
+import std/log
+import std/otel
+
+fn main(): Result<void> {
+  let telemetry = otel.exporter("shop")
+  log.setup([log.console(), telemetry.logs()])
+  return telemetry.run(() => http.app().get("/users/:id", req => "hello").listen("127.0.0.1", 8080))
+}

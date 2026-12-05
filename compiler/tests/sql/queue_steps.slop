@@ -1,0 +1,120 @@
+// `job.step`, checkpoints, progress and heartbeats on PostgreSQL, with time passed in.
+import std/time
+import std/queue
+import std/resilience
+import std/sql { Db, DbError }
+import std/env
+
+schema {
+  create table q_step_effects (id bigint generated always as identity primary key, what text not null);
+}
+
+let CHARGE: queue.Kind<string> = queue.Kind { name: "charge" }
+let BATCH: queue.Kind<int> = queue.Kind { name: "batch" }
+let INSIDE: queue.Kind<string> = queue.Kind { name: "inside" }
+
+let T0 = 1000000000
+
+type Flaky = { at: string }
+
+fn effect(db: Db, what: string): Result<void, DbError> {
+  let _ = try db.sql { insert into q_step_effects (what) values (${what}) }
+  return Ok()
+}
+
+// What's been done since last asked, in order.
+fn effects(db: Db): Result<string, DbError> {
+  let done = try db.sql { select what from q_step_effects order by id }
+  let _ = try db.sql { delete from q_step_effects }
+  return Ok(done.join("; "))
+}
+
+// Charges once, then fails the first time, so its retry finds the charge kept and doesn't charge again.
+fn charge(db: Db, job: queue.Job, who: string): Result<void, Flaky | DbError> {
+  let receipt = try job.step(db, "charge", () => {
+    try effect(db, "charged ${who}")
+    return Ok("receipt from attempt ${job.attempt}")
+  })
+  try effect(db, "attempt ${job.attempt} has the ${receipt}")
+  if job.attempt == 0 { return Err(Flaky { at: "after charging" }) }
+  return Ok()
+}
+
+// The same in a transaction: the failure rolls back the step with the rest, so the retry does it again.
+fn inside(db: Db, job: queue.Job, who: string): Result<void, Flaky | DbError> {
+  return charge(db, job, who)
+}
+
+// Goes through its items, keeping where it's got to, and fails partway the first time, so the retry starts where that left off.
+fn batch(db: Db, job: queue.Job, size: int): Result<void, Flaky | DbError> {
+  let start = (try job.lastCheckpoint<int>(db)) ?? 0
+  for i in start..size {
+    try effect(db, "item ${i}")
+    try job.checkpoint(db, i + 1)
+    try job.progress(db, "${i + 1} of ${size}")
+    if i == 2 && job.attempt == 0 { return Err(Flaky { at: "item 2" }) }
+  }
+  return Ok()
+}
+
+fn soon(e: Flaky | DbError): resilience.RetryPolicy {
+  let _ = e
+  return resilience.retryEvery(Duration.seconds(1), retries: 3)
+}
+
+fn worker(path: string): queue.Worker {
+  return queue.worker(() => Db.connect(path))
+    .handle(CHARGE, charge, retry: soon, transaction: false)
+    .handle(BATCH, batch, retry: soon, transaction: false)
+    .handle(INSIDE, inside, retry: soon)
+}
+
+fn run(path: string): Result<void, DbError> {
+  let db = try Db.connect(path)
+  // The database is every test's, so this starts from nothing of its own.
+  try db.sql { drop table if exists queue_step }
+  try db.sql { drop table if exists queue_job }
+  try db.sql { drop table if exists queue_recurring }
+  try db.sql { drop table if exists q_step_effects }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+  try queue.install(db)
+  let w = worker(path)
+
+  print("steps") // expect: steps
+  let _ = try queue.enqueue(db, CHARGE, "ada", now: time.Instant.fromEpochMillis(T0))
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))}: ${try effects(db)}") // expect: 1: charged ada; attempt 0 has the receipt from attempt 0
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 1000))}: ${try effects(db)}") // expect: 1: attempt 1 has the receipt from attempt 0
+
+  print("steps in a transaction") // expect: steps in a transaction
+  let _ = try queue.enqueue(db, INSIDE, "bob", now: time.Instant.fromEpochMillis(T0))
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))}, and nothing it did stayed: ${(try effects(db)) == ""}") // expect: 1, and nothing it did stayed: true
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 1000))}: ${try effects(db)}") // expect: 1: charged bob; attempt 1 has the receipt from attempt 1
+
+  print("checkpoints") // expect: checkpoints
+  let long = try queue.enqueue(db, BATCH, 5, now: time.Instant.fromEpochMillis(T0)) ?? -1
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0))}: ${try effects(db)}") // expect: 1: item 0; item 1; item 2
+  print((try queue.find(db, long))?.progress ?? "none") // expect: "3 of 5"
+  print("${try w.runDue(db, now: time.Instant.fromEpochMillis(T0 + 1000))}: ${try effects(db)}") // expect: 1: item 3; item 4
+  print((try queue.find(db, long))?.progress ?? "none") // expect: "5 of 5"
+
+  print("a lost lease") // expect: a lost lease
+  let _ = try queue.enqueue(db, CHARGE, "cy", now: time.Instant.fromEpochMillis(T0))
+  let other = worker(path)
+  let held = try w.claim(db, now: time.Instant.fromEpochMillis(T0)) ?? panic("nothing to claim")
+  print("${try other.recover(db, now: time.Instant.fromEpochMillis(T0 + 300001))}") // expect: 1
+  let taken = try other.claim(db, now: time.Instant.fromEpochMillis(T0 + 1300001)) ?? panic("nothing to claim")
+  print("${taken.id == held.id}") // expect: true
+  let late = held.step(db, "charge", () => Ok("too late"))
+  print("${if let Err(e) = late { e.state } else { "kept" }}") // expect: SLQ01
+  print("${if let Err(e) = held.heartbeat(db, now: time.Instant.fromEpochMillis(T0)) { e.state } else { "beat" }}") // expect: SLQ01
+  print("${if let Err(e) = taken.heartbeat(db, now: time.Instant.fromEpochMillis(T0)) { e.state } else { "beat" }}") // expect: beat
+  return Ok()
+}
+
+fn main() {
+  match run(env.get("DATABASE_URL") ?? panic("DATABASE_URL isn't set")) {
+    Ok(_) => print("done") // expect: done
+    Err(e) => print("failed: ${e.state} ${e.message}")
+  }
+}

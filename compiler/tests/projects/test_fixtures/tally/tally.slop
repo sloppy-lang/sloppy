@@ -1,0 +1,11 @@
+// A package with what its importers' tests can look inside it with, which a program built from it doesn't have.
+
+pub opaque type Tally = { count: int }
+
+pub fn Tally.new(): Tally { return Tally { count: 0 } }
+
+pub fn Tally.add(self, n: int): Tally { return Tally { count: self.count + n } }
+
+test pub fn Tally.count(self): int { return self.count }
+
+test pub fn marker(): string { return "only-in-tests-0e1f" }

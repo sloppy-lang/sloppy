@@ -1,0 +1,4 @@
+<!-- wrong: counts: the second item is nil, which is neither a count nor none -->
+<root>
+  <counts>1 nil 3</counts>
+</root>

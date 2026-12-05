@@ -1,0 +1,129 @@
+---
+title: Scenarios in Gherkin
+group: Tests
+order: 3
+---
+
+A `.feature` file describes what a program should do in sentences, in Gherkin, the language Cucumber reads. With `import std/gherkin`, each of its lines is bound to a `step` in Sloppy when the program is checked. A line that no step matches, or a value of the wrong type, is an error in the `.feature` file before anything runs. Each scenario runs as a test.
+
+## A feature and its steps
+
+The feature is a plain Gherkin file, `lending_test.feature`:
+
+```gherkin
+Feature: Lending
+  Background:
+    Given a shelf with these books
+      | title   | year |
+      | Emma    | 1815 |
+      | Dune    | 1965 |
+      | Beowulf |      |
+
+  Scenario: A book goes out
+    When a reader borrows Emma
+    Then the shelf has 2 left
+
+  Scenario: Only one copy
+    When a reader borrows Dune
+    Then borrowing Dune fails
+    And the shelf has 2 left
+
+  Scenario Outline: Not on the shelf
+    Then borrowing <title> fails
+
+    Examples:
+      | title   |
+      | Ulysses |
+      | Hamlet  |
+```
+
+Beside it, `lending_test.slop` has the steps. The card holds both files, each in a tab of its own, and Test runs the scenarios:
+
+<Sample file="lending_test.slop" />
+
+A step is a sentence with holes, and each `{hole}` has the type of the parameter with its name. `the shelf has {n} left` takes an `int`, so `2` is parsed as a number. `Given`, `When`, `Then` and `And` don't matter to which step a line matches.
+
+A step fails as a test does, with an `assert` or a `try`.
+
+## Fixtures and tables
+
+A parameter named after a fixture gets it, as `shelf` does. Every line of a scenario gets the same one, and each scenario a new one. That's why the second scenario still has two books left after the first lent Emma.
+
+A table under a line fills the step's last parameter:
+
+- For a `List` of records, as `books: List<Book>`, the first row names the fields and each row under it is one record.
+- For a single record, the first column names the field and the second has its value.
+- An empty cell leaves its field out, so the field needs a default, as `year` has.
+- A cell can hold Sloppy in `${...}`, as `${None}`.
+
+A table can fill a [change](/docs/views#a-change). A value sets its field, and an empty cell keeps it. A header such as `home.city` changes a field inside a record, and a `List` is set whole, from `items[0].sku` and the rest. A header the change doesn't list is an error that says what it can set.
+
+In a step that returns a value, a hole that isn't one of its parameters names that value, as `a reader {who}` does in `Given a reader Ada`. A later line of the scenario can use that name where a hole's type can't be read from text, as in `When Ada borrows Emma`, and `${Ada.name}` works too.
+
+A database of its own for each scenario comes from fixtures, as it does for tests: a server and a golden database set up once with `lifetime: .Run`, and a `db` fixture that copies it for each scenario. [One for the whole run](/docs/tests#one-for-the-whole-run) has that pattern.
+
+`Background:` runs before each scenario. Each row of a `Scenario Outline`'s `Examples:` is a test of its own, with its `<title>` filled in.
+
+## Mistakes in the feature file
+
+`sloppy check` and `sloppy test` bind every line before anything runs. A line that no step matches is an error at that line, with the closest step:
+
+```text
+lending_test.feature:11:5: error: no step matches `the shelf is empty`
+      Then the shelf is empty
+      ^^^^^^^^^^^^^^^^^^^^^^^
+  lending_test.slop:31:6: the closest step
+    step "the shelf has {n} left" (shelf: Shelf, n: int) {
+         ^^^^^^^^^^^^^^^^^^^^^^^^
+  help: The closest step is `the shelf has {n} left`. If it isn't that, declare it, as `step "the shelf is empty" { ... }`.
+```
+
+So is a value that doesn't fit its hole or its column:
+
+```text
+lending_test.feature:6:19: error: `soon` isn't a whole number, and `year` takes an `int?`
+        | Dune    | soon |
+                    ^^^^
+  help: Write a whole number, as `3`.
+```
+
+Text with spaces can go in quotes, `"The Hobbit"` or `'The Hobbit'`, and is then taken whole.
+
+## A scenario that fails
+
+A failed step says what failed, as a test does, and then the line of the scenario it was on:
+
+```text
+lending_test.slop:32: assertion failed: shelf.books.length - shelf.lent.length == n
+  left:  2
+  right: 3
+  ...
+lending_test.feature:11: the scenario failed at `Then the shelf has 3 left`
+FAILED  Lending: A book goes out
+```
+
+A scenario's test is named `Feature: Scenario`, so `sloppy test --only "Lending:"` runs one feature.
+
+## Tags
+
+A tag such as `@smoke` goes on the line above a `Feature:`, a scenario or an `Examples:`, and tags what's under it:
+
+```gherkin
+  @smoke
+  Scenario: Only one copy
+```
+
+`sloppy test --tag smoke` runs only the scenarios with that tag, and no other tests. `--except-tag smoke` leaves them out. `@skip` skips a scenario, which is still checked:
+
+```text
+ok      Lending: A book goes out
+SKIP    Lending: Only one copy: skipped by `@skip` at lending_test.feature:13
+```
+
+Any other tag is only a label.
+
+## Where the files go
+
+Beside a single file, the `.feature` files are named after it: `lending_test.feature`, or `lending_test.more.feature`, beside `lending_test.slop`. In a package's directory, every `.feature` file is read.
+
+`sloppy lint` reports the steps that no scenario uses. `sloppy run` and `sloppy build` leave tests out, so they never read a `.feature` file.

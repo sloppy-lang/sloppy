@@ -1,0 +1,12 @@
+// Something that can change is found however far down it is. This one's twenty down, and the limit used to stop looking at sixteen and say it was fine.
+type W<T> = { v: T }
+
+fn twentyDown(deep: W<W<W<W<W<W<W<W<W<W<W<W<W<W<W<W<W<W<W<W<MutList<int>>>>>>>>>>>>>>>>>>>>>) {
+  scope s {
+    s.spawn(() => { // related `() =>`: the closure
+      let _ = deep // error `deep`: this closure captures `deep`
+    })
+  }
+}
+
+fn main() {}

@@ -1,0 +1,321 @@
+// Regular expressions that run in time linear in the text, whatever the pattern, so a pattern can come from a user. Patterns are usually best in raw strings:
+//
+// ```slop
+// import std/regex
+//
+// let date = regex.of(`(?<year>\d{4})-(\d{2})`)
+// if let m = date.find("on 2026-11 we") { print("${m.named("year") ?? ""} at byte ${m.start}") }
+// let slashed = regex.rewrite(.{ pattern: `(?<year>\d{4})-(\d{2})`, to: "$2/$<year>" })
+// print(slashed.replace("2026-11"))
+// ```
+//
+// `regex.of` and `regex.rewrite` take what's written out, and are checked at compile time. `regex.compile` and `Regex.replacement` take what's
+// only known at runtime, and return a `Result`.
+//
+// Supported: `.` `[a-z]` `[^a-z]` `\d \w \s \D \W \S` (ASCII), `^ $ \A \z \b \B`, `|`, `(...)`, `(?:...)`, `(?<name>...)` or `(?P<name>...)`, `* + ? {n} {n,} {n,m}`
+// and their lazy forms with a `?` after them, `\n \t \r \f \v \a \xHH \x{H...}`, and the flags `(?i)`, `(?m)`, `(?s)` and `(?i:...)`. `i` folds case for ASCII only.
+// Without `m`, `$` matches only at the very end, not before a final line break. Backreferences and lookaround can't run in linear time, so they're left out. When
+// there's a choice, the leftmost match wins, then the alternative written first, as in Perl, not POSIX. Positions are bytes, as in a `string`.
+//
+// A `Regex` is immutable, so compile one once and share it between tasks and handlers.
+import std/collections { Map }
+
+extern "sl_regex.h" {
+  fn sl_regex_compile(pattern: string): string?
+  fn sl_regex_error(): string
+  fn sl_regex_groups(program: string): int
+  fn sl_regex_name(program: string, group: int): string?
+  fn sl_regex_can_skip(program: string, group: int): bool
+  fn sl_regex_find(program: string, text: string, from: int, groups: bool): bool
+  fn sl_regex_at(slot: int): int
+  fn sl_regex_next(text: string, at: int): int
+}
+
+// A compiled pattern, from `regex.of` or `regex.compile`. It never changes, so compile one once and share it between tasks and handlers.
+pub opaque type Regex = { source: string, program: string, groups: int, names: Map<string, int> } // `program` isn't text, and nothing shows it
+
+// One match. `start` and `end` are byte offsets, and `end` is just past it.
+pub type Match = { text: string, start: int, end: int, groups: List<string?>, names: Map<string, int> }
+
+// The text of a group (0 is the whole match), or `None` if it took no part. Panics for a group the pattern doesn't have.
+pub fn Match.group(self, group: int): string? {
+  if group == 0 { return self.text }
+  if group < 0 || group > self.groups.length { panic("this pattern has no group ${group}") }
+  return self.groups[group - 1]
+}
+
+pub fn Match.named(self, name: string): string? { // the same, by name; panics for a name the pattern doesn't have
+  let group = self.names.get(name) else { panic("this pattern has no group called `${name}`") }
+  return self.groups[group - 1]
+}
+
+// An `Err` says what's wrong and at which byte.
+pub fn compile(pattern: string): Result<Regex, Error> {
+  let program = sl_regex_compile(pattern) else { return Err(Error("`${pattern}`: ${sl_regex_error()}")) }
+  let groups = sl_regex_groups(program)
+  var names: Map<string, int> = Map.empty()
+  for group in 1..=groups {
+    if let name = sl_regex_name(program, group) { names = names.put(name, group) }
+  }
+  return Ok(Regex { source: pattern, program, groups, names })
+}
+
+// A pattern that compiles. One that's written out is checked at compile time, so it can't be wrong at runtime.
+pub type Pattern(string) where patternProblem(self)
+
+// What's wrong with a pattern and at which byte, or `None` for one that compiles.
+pub fn patternProblem(pattern: string): string? {
+  return match compile(pattern) {
+    Ok(_) => None
+    Err(e) => Some(e.message())
+  }
+}
+
+// A pattern that's written out, as `regex.of("[a-z]+")`: a wrong one doesn't compile, so there's no `Result` to look in. `compile` is for a
+// pattern that's only known at runtime.
+pub fn of(comptime pattern: Pattern): Regex {
+  let made = compile(pattern.value) else e { panic(e.message()) }
+  return made
+}
+
+// A pattern whose named groups are the fields of a `T`, as `Captures<Stamp>` for `type Stamp = { year: int, zone: string? }`. One that's
+// written out is checked at compile time: it has to compile, every field without a default has to be a group, every named group a
+// field, and a group that can take no part a field that's optional or has a default.
+pub type Captures<T>(string) where capturesProblem<T>(self)
+
+fn capturesProblem<T>(pattern: string): string? {
+  let program = sl_regex_compile(pattern) else { return Some("`${pattern}`: ${sl_regex_error()}") }
+  let groups = MutList.empty<string>()
+  let skippable = MutList.empty<string>()
+  for group in 1..=sl_regex_groups(program) {
+    if let name = sl_regex_name(program, group) {
+      groups.push(name)
+      if sl_regex_can_skip(program, group) { skippable.push(name) }
+    }
+  }
+  let fields = MutList.empty<(string, string, bool)>() // each name, type and whether it has a default
+  inline for f in fieldsOf<T>() { fields.push((f.name, __nameOf<f.Type>(), f.hasDefault)) }
+  for field in fields {
+    if !field[2] && !groups.contains(field[0]) { return Some("`${pattern}` has no group called `${field[0]}`, which is a field of what it's read into") }
+  }
+  for name in groups {
+    let field = fields.find(f => f[0] == name) else { return Some("the group `${name}` of `${pattern}` isn't a field of what it's read into") }
+    if skippable.contains(name) && !field[1].endsWith("?") && !field[2] {
+      return Some("the group `${name}` of `${pattern}` might not take part in a match, so its field has to be optional, as `${name}: ${field[1]}?`, or have a default")
+    }
+  }
+  return None
+}
+
+// A pattern that reads what it matches into a `T`, by its groups' names. See `capturing`.
+pub opaque type Capturing<T> = { regex: Regex }
+
+// A pattern that's written out, whose named groups are a record's fields: `regex.capturing<Stamp>("(?<year>\\d{4})(?<zone>Z)?")`. A match is
+// then a `Stamp`, with nothing to look up by name, or an `Unfit` if a group matched what its field can't hold. A field that's a number is
+// parsed from the text, and a group that can take no part is a field that's optional or has a default, which is what it gets when the group
+// took no part. A field with a default needs no group. A pattern and a record that don't agree don't compile.
+pub fn capturing<T: Marshal>(comptime pattern: Captures<T>): Capturing<T> {
+  let made = compile(pattern.value) else e { panic(e.message()) }
+  return Capturing { regex: made }
+}
+
+// Why a match isn't a `T`. `text` is what the pattern matched, `field` the field it couldn't fill, and `why` what's wrong with what its group
+// matched. For a broken rule of the record, `field` is the first field the rule names, or `None` if it names none.
+pub type Unfit = { text: string, field: string?, why: string }
+
+pub fn Unfit.toString(self): string { // as "`99999999999999999999-11`, field `year`: this has to be from ... to ..."
+  return "`${self.text}`${if let f = self.field { ", field `${f}`" } else { "" }}: ${self.why}"
+}
+
+// The first match starting at byte `from` or later, as a `T`, or `Ok(None)` if there's none. A group that matched what its field can't hold is
+// an `Err`: `\d+` agrees with an `int` until the digits are too many for one.
+pub fn Capturing.find<T: Marshal>(self, text: string, from: int = 0): Result<T?, Unfit> { return capturedBy(self, text, from) }
+
+fn capturedBy<T: Marshal>(pattern: Capturing<T>, text: string, from: int): Result<T?, Unfit> {
+  let m = pattern.regex.find(text, from: from) else { return Ok(None) }
+  var fields: Map<string, __Wire> = Map.empty()
+  // A group that took no part is left out, so its field is its default, or `None`.
+  for entry in m.names.entries() {
+    if let found = m.groups[entry.value - 1] { fields = fields.put(entry.key, __Wire.Text(found)) }
+  }
+  let d = __decodingText()
+  if let made = __unmarshal<T>(__Wire.Fields(fields), d) { return Ok(Some(made)) }
+  let problem = d.problems.get(0).expect("a value or a problem")
+  let field = ((problem.fields.first() ?? "").stripPrefix("/") ?? "").split("/").first() ?? ""
+  return Err(Unfit { text: m.text, field: if field.isEmpty() { None } else { Some(field) }, why: problem.message.stripSuffix(", and it's text") ?? problem.message })
+}
+
+pub fn Regex.toString(self): string { return self.source } // the pattern it was made from
+
+pub fn Regex.isMatch(self, text: string): bool { // whether it matches anywhere in `text`; use `^` and `$` to match all of it
+  return sl_regex_find(self.program, text, 0, groups: false)
+}
+
+// The first match starting at byte `from` or later. `^` and `\b` still see the text before `from`. As with `string.indexOf`, a `from` before the
+// start is the start and one past the end finds nothing, and one inside a character starts at the next.
+pub fn Regex.find(self, text: string, from: int = 0): Match? {
+  if from > text.length { return None }
+  var at = from.max(0)
+  while at < text.length && text.byteAt(at) >= 0x80 && text.byteAt(at) < 0xC0 { at += 1 }
+  if !sl_regex_find(self.program, text, at, groups: true) { return None }
+  let start = sl_regex_at(0)
+  let end = sl_regex_at(1)
+  let groups: MutList<string?> = MutList.empty()
+  for group in 1..=self.groups {
+    let at = sl_regex_at(2 * group)
+    groups.push(if at < 0 { None } else { Some(text.slice(at, to: sl_regex_at(2 * group + 1))) })
+  }
+  return Match { text: text.slice(start, to: end), start, end, groups: groups.freeze(), names: self.names }
+}
+
+// Every non-overlapping match, in order. An empty match right after another match is skipped.
+pub fn Regex.findAll(self, text: string): List<Match> {
+  let found: MutList<Match> = MutList.empty()
+  var at = 0
+  var lastEnd = -1
+  while at <= text.length {
+    let m = self.find(text, from: at) else { break }
+    if m.start == m.end && m.end == lastEnd {
+      at = sl_regex_next(text, m.end)
+      continue
+    }
+    found.push(m)
+    lastEnd = m.end
+    at = if m.end > m.start { m.end } else { sl_regex_next(text, m.end) }
+  }
+  return found.freeze()
+}
+
+type Piece =
+  | Plain(string)
+  | Group(int)
+
+// What a match is replaced with, checked against the pattern it's for, so replacing with it can't go wrong. It holds that pattern: `swap.replace(text)`.
+pub opaque type Replacement = { regex: Regex, source: string, pieces: List<Piece>, groups: bool }
+
+// A replacement for this pattern's matches, from a template where `$1` is a group, `$0` the whole match, `$<name>` a named group and `$$` a dollar
+// sign. A `$` before anything else is itself. An `Err` says which group the pattern doesn't have, or which `$<` isn't closed.
+pub fn Regex.replacement(self, template: string): Result<Replacement, Error> {
+  let parts: MutList<Piece> = MutList.empty()
+  var groups = false
+  var at = 0
+  while let dollar = template.indexOf("$", from: at) {
+    if dollar > at { parts.push(Piece.Plain(template.slice(at, to: dollar))) }
+    let after = template.peek(dollar + 1)
+    if after == Some('$') {
+      parts.push(Piece.Plain("$"))
+      at = dollar + 2
+    } else if after == Some('<') {
+      let close = template.indexOf(">", from: dollar) else { return Err(Error("the `$<` at byte ${dollar} of `${template}` is never closed with a `>`")) }
+      let name = template.slice(dollar + 2, to: close)
+      if name.isEmpty() { return Err(Error("the `$<>` at byte ${dollar} of `${template}` has no name in it, and `$$` is a dollar sign")) }
+      let group = self.names.get(name) else { return Err(Error("`${template}` names the group `${name}`, which `${self.source}` doesn't have, and `$$` is a dollar sign")) }
+      parts.push(Piece.Group(group))
+      groups = true
+      at = close + 1
+    } else if let digits = digitsAt(template, dollar + 1) {
+      let written = template.slice(dollar + 1, to: digits)
+      let group = written.toInt() ?? -1
+      if group < 0 || group > self.groups { return Err(Error("`${template}` names group ${written}, and `${self.source}` has groups 0 to ${self.groups}, and `$$` is a dollar sign")) }
+      parts.push(Piece.Group(group))
+      groups = groups || group > 0
+      at = digits
+    } else {
+      parts.push(Piece.Plain("$"))
+      at = dollar + 1
+    }
+  }
+  if at < template.length { parts.push(Piece.Plain(template.slice(at))) }
+  return Ok(Replacement { regex: self, source: template, pieces: parts.freeze(), groups })
+}
+
+fn digitsAt(text: string, from: int): int? { // where the digits at `from` end, if there are any
+  var at = from
+  while at < text.length && text.byteAt(at) >= 48 && text.byteAt(at) <= 57 { at += 1 }
+  return if at > from { Some(at) } else { None }
+}
+
+// A pattern and a template for it, both written out, for `rewrite`.
+pub type Rewrite = { pattern: string, to: string } where rewriteProblem(self.pattern, self.to)
+
+fn rewriteProblem(pattern: string, template: string): string? {
+  let re = compile(pattern) else e { return Some(e.message()) }
+  return match re.replacement(template) {
+    Ok(_) => None
+    Err(e) => Some(e.message())
+  }
+}
+
+// A replacement written out with its pattern, as `regex.rewrite(.{ pattern: "(\\d+)-(\\d+)", to: "$2-$1" })`. A wrong pattern or template doesn't
+// compile, with the error `compile` or `replacement` would return, so there's no `Result` to look in. Like `of`, it compiles the pattern each time
+// it's called, so make it once, as in a top-level `let`. `Regex.replacement` is for a template that's only known at runtime.
+pub fn rewrite(comptime pair: Rewrite): Replacement {
+  let re = compile(pair.pattern) else e { panic(e.message()) }
+  let made = re.replacement(pair.to) else e { panic(e.message()) }
+  return made
+}
+
+pub fn Replacement.toString(self): string { return self.source } // the template it was made from
+
+// `text` with every match of its pattern replaced. An empty match right after another match is left, as `findAll` leaves it.
+pub fn Replacement.replace(self, text: string): string { return self.replaced(text, every: true) }
+
+pub fn Replacement.replaceFirst(self, text: string): string { return self.replaced(text, every: false) } // the same, for the first match only
+
+fn Replacement.replaced(self, text: string, every: bool): string {
+  let parts: MutList<string> = MutList.empty()
+  var at = 0
+  var kept = 0 // the text before this is in `parts`
+  var lastEnd = -1
+  while at <= text.length {
+    if !sl_regex_find(self.regex.program, text, at, groups: self.groups) { break }
+    let start = sl_regex_at(0)
+    let end = sl_regex_at(1)
+    if start == end && end == lastEnd {
+      at = sl_regex_next(text, end)
+      continue
+    }
+    parts.push(text.slice(kept, to: start))
+    for piece in self.pieces {
+      match piece {
+        Piece.Plain(plain) => parts.push(plain)
+        Piece.Group(group) => {
+          let from = sl_regex_at(2 * group)
+          if from >= 0 { parts.push(text.slice(from, to: sl_regex_at(2 * group + 1))) }
+        }
+      }
+    }
+    kept = end
+    lastEnd = end
+    if !every { break }
+    at = if end > start { end } else { sl_regex_next(text, end) }
+  }
+  if parts.length == 0 { return text }
+  parts.push(text.slice(kept))
+  return parts.freeze().join("")
+}
+
+pub fn Regex.replaceWith(self, text: string, f: mutable fn(Match): string): string { // replaces every match with what `f` returns
+  let parts: MutList<string> = MutList.empty()
+  var at = 0
+  for m in self.findAll(text) {
+    parts.push(text.slice(at, to: m.start))
+    parts.push(f(m))
+    at = m.end
+  }
+  parts.push(text.slice(at))
+  return parts.freeze().join("")
+}
+
+// The text between matches. An empty match at either end of `text` doesn't split it, so `` compile(``) `` splits it into its characters, as an empty `sep` does in `string.split`.
+pub fn Regex.split(self, text: string): List<string> {
+  let parts: MutList<string> = MutList.empty()
+  var at = 0
+  for m in self.findAll(text) {
+    if m.start == m.end && (m.start == 0 || m.start == text.length) { continue }
+    parts.push(text.slice(at, to: m.start))
+    at = m.end
+  }
+  parts.push(text.slice(at))
+  return parts.freeze()
+}

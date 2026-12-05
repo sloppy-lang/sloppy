@@ -1,0 +1,39 @@
+---
+// A package of the library: every package by its shelf on the left, the page, and on the right what the page has in it, with what's on
+// screen marked. It's the shape of a page of docs, with packages for the docs' menu.
+import Base from "./Base.astro";
+import Toc from "../components/Toc.astro";
+import { pageOf, parts, shortName } from "../names";
+import { shelves } from "../shelves";
+
+const { pkg } = Astro.props;
+// Each part, with the names of what's in it, but for the values, which are many and plain.
+const toc = parts(pkg).map(part => ({
+  href: `#${part.id}`,
+  text: part.title,
+  items: part.id === "values" ? [] : part.entries.map(entry => ({ href: `#${shortName(pkg, entry)}`, text: shortName(pkg, entry) })),
+}));
+---
+
+<Base title={pkg}>
+  <div class="reading library">
+    <nav>
+      {
+        shelves().map(shelf => (
+          <div>
+            <b>{shelf.name}</b>
+            {shelf.packages.map(each => (
+              <a href={pageOf(each.name)} aria-current={each.name === pkg ? "page" : undefined}>
+                {each.name}
+              </a>
+            ))}
+          </div>
+        ))
+      }
+    </nav>
+    <article>
+      <slot />
+    </article>
+    <Toc parts={toc} code label={`In ${pkg}`} />
+  </div>
+</Base>

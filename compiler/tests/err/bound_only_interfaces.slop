@@ -1,0 +1,25 @@
+// `Ord`, `Arithmetic` and `Marshal` say what a type parameter can do, and aren't types a value can have: a value of one would be anything at all, with nothing to do to it.
+type Cat: Marshal, Tag = { name: string }
+type Box = { item: Ord } // error: `Ord` is a bound, so it can't be a value's type
+
+fn largest(a: Ord) {} // error: `Ord` is a bound, so it can't be a value's type
+fn total(xs: List<Arithmetic>) {} // error: `Arithmetic` is a bound, so it can't be a value's type
+fn sent(): Marshal { return Cat { name: "Tom" } } // error: `Marshal` is a bound, so it can't be a value's type
+fn Cat.write(self, to: Marshal<string>) {} // error: `Marshal` is a bound
+
+// A bound and a conformance are where they go, and what's inside one is a type as usual.
+fn fine<T: Ord>(a: T, b: T): T { return if a < b { b } else { a } }
+type Wire: Marshal = { texts: List<string> }
+fn decode<T: Marshal>(wire: Marshal<string>): T? { return None } // error: `Marshal` is a bound
+
+// A program's own empty interface is a value's type as any interface is.
+interface Tag {}
+
+fn main() {
+  let x: Ord = 5 // error: `Ord` is a bound, so it can't be a value's type
+  let tags: List<Tag> = [Cat { name: "Kit" }]
+  let _ = x
+  let _ = tags
+  let _ = fine(1, 2)
+  let _ = Wire { texts: ["w"] }
+}

@@ -1,0 +1,38 @@
+// A sink that holds something that can change stays on its thread, whether that's `mutable type` or a list inside a plain one, however many times something crosses. What other cores log goes to the console.
+import std/log
+
+let logger = log.Logger("sinks")
+
+type Plain: log.Sink = { lines: MutList<string> }
+fn Plain.write(self, record: log.Record) { self.lines.push(record.message) }
+fn Plain.flush(self) {}
+
+mutable type Counting: log.Sink = { var count: int }
+fn Counting.write(self, record: log.Record) { self.count += record.message.length * 0 + 1 }
+fn Counting.flush(self) {}
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn logged(): int {
+  // More than once, as the first crossing mustn't change what the second is allowed.
+  let _ = numbers(4).parallelMap(n => n)
+  return numbers(2000).parallelMap(n => {
+    logger.info("line ${n}")
+    return 1
+  }).length
+}
+
+fn main() {
+  let plain = Plain { lines: MutList.empty() }
+  log.setup([log.sink(plain)])
+  let first = logged()
+  let counting = Counting { count: 0 }
+  log.setup([log.sink(counting)])
+  let second = logged()
+  log.flush()
+  print("done ${first} ${second} kept ${plain.lines.length} ${counting.count}")
+}

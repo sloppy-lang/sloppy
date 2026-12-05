@@ -1,0 +1,48 @@
+import std/sql { Db, DbError }
+
+schema Notes sqlite {
+  create table notes (
+    id integer primary key,
+    body text not null
+  );
+}
+
+schema Stats sqlite {
+  create table counts (
+    name text primary key,
+    total integer not null
+  );
+}
+
+type NoteId(int)
+column notes.id in Notes: NoteId
+
+fn add(db: Notes, body: string): Result<NoteId, DbError> {
+  return db.sql { insert into notes (body) values (${body}) returning id }
+}
+
+fn bump(db: Stats, name: string) {
+  return db.sql {
+    insert into counts (name, total) values (${name}, 1)
+    on conflict (name) do update set total = total + 1
+    returning total
+  }
+}
+
+fn answers(db: Db): bool {
+  return db.check().isOk()
+}
+
+fn main(): Result<void, DbError> {
+  let notes = try Notes.open(":memory:")
+  let stats = try Stats.open(":memory:")
+  try notes.migrate()
+  try stats.migrate()
+
+  for body in ["milk", "eggs"] {
+    let id = try add(notes, body)
+    print("note ${id.value}, and ${try bump(stats, "notes")} counted")
+  }
+  print("${answers(notes)} ${answers(stats)}")
+  return Ok()
+}

@@ -1,0 +1,19 @@
+pub type Config = { name: string, major: int, ports: List<int> }
+
+pub let CONFIG: Config = load()
+
+fn load(): Config {
+  print("loading ${DEFAULTS.name}")
+  return DEFAULTS with { ports: [80, 443] }
+}
+
+pub fn portCount(): int {
+  return CONFIG.ports.length
+}
+
+// Nothing reaches this, so it never runs, and a library pays nothing for it.
+pub let NEVER: int = never()
+
+fn never(): int {
+  panic("an unreached top-level let ran")
+}

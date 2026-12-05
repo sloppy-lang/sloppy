@@ -1,0 +1,135 @@
+// `import std/mail` against Mailpit, a real mail server in a container, which test_mail.sh runs. Mailpit wants STARTTLS and a login, with the certificate in
+// MAILPIT_CERTS, and what arrived is read back through its HTTP API, as a mail reader sees it.
+import std/container
+import std/fetch
+import std/html
+import std/json
+import std/mail
+import std/collections { Map }
+import std/env
+import std/format { Redacted }
+
+type Mailpit = { smtp: int, api: string, ca: string }
+
+fixture mailpit(lifetime: .Run): Mailpit {
+  if !container.available() { skip "no Docker here" }
+  let certs = env.get("MAILPIT_CERTS") ?? panic("test_mail.sh says where the certificate is")
+  let pit = try container.start(
+    "axllent/mailpit:v1.29.4",
+    ports: [1025, 8025],
+    env: Map.empty<string, string>().put("MP_SMTP_TLS_CERT", "/certs/cert.pem").put("MP_SMTP_TLS_KEY", "/certs/key.pem").put("MP_SMTP_REQUIRE_STARTTLS", "true").put("MP_SMTP_AUTH", "ada:secret"),
+    volumes: ["${certs}:/certs:ro"],
+    wait: .Log("accessible via"),
+    memory: "256m",
+    cpus: 1.0,
+    timeout: Duration.seconds(120),
+  )
+  defer pit.stop()
+  provide Mailpit { smtp: try pit.port(1025), api: "http://127.0.0.1:${try pit.port(8025)}/api/v1", ca: "${certs}/cert.pem" }
+}
+
+fn Mailpit.client(self): mail.Client {
+  return mail.client("localhost", security: .StartTls(mail.caFile(self.ca)), port: self.smtp, login: .Password { user: "ada", password: Redacted.new("secret") })
+}
+
+// What Mailpit made of the one message with this subject.
+fn Mailpit.find(self, subject: string): Result<json.Value> {
+  let http = fetch.client(timeout: Duration.seconds(10))
+  let listed = try json.parse((try http.get("${self.api}/messages").context("listing what arrived")).text()).context("what arrived")
+  let summary = (listed.get("messages")?.items() ?? []).find(m => m.get("Subject")?.asString() == Some(subject)) else { return Err(Error("nothing arrived with the subject `${subject}`")) }
+  let id = summary.get("ID")?.asString() ?? ""
+  let message = try json.parse((try http.get("${self.api}/message/${id}").context("reading one")).text()).context("the message")
+  let headers = try json.parse((try http.get("${self.api}/message/${id}/headers").context("reading its headers")).text()).context("its headers")
+  return Ok(json.Value.Fields(message.fields().put("headers", headers)))
+}
+
+fn sent(pit: Mailpit, message: mail.Message): json.Value {
+  let _ = pit.client().send(message).expect("Mailpit takes it")
+  return pit.find(message.subject).expect("Mailpit has it")
+}
+
+// Mailpit adds a `Bcc` header of its own, from who the server was told it's for, so that `bcc` isn't in what was sent is tests/mail/mail.slop's to check.
+fn names(list: json.Value?): List<string> { return (list?.items() ?? []).map(a => a.get("Address")?.asString() ?? "") }
+
+test "text, HTML and who it's for" {
+  let pit = try use(mailpit)
+  let got = sent(pit, mail.Message {
+    from: mail.Address("Shop <shop@example.com>"),
+    to: [mail.Address("Ada Lovelace <ada@example.com>")],
+    cc: [mail.Address("\"Babbage, Charles\" <charles@example.com>")],
+    bcc: [mail.Address("audit@example.com")],
+    replyTo: [mail.Address("help@example.com")],
+    subject: "Your order, plainly",
+    text: "Plain text.\n.A line that starts with a dot.\n\nThe end.",
+    html: html.fragment("<p>Some <b>HTML</b>, and ${"<script>"}.</p>"),
+  })
+  assert text(got) == "Plain text.\n.A line that starts with a dot.\n\nThe end."
+  assert got.get("HTML")?.asString()?.contains("<p>Some <b>HTML</b>, and &lt;script&gt;.</p>") == Some(true)
+  assert got.get("From")?.get("Name")?.asString() == Some("Shop")
+  assert names(got.get("To")) == ["ada@example.com"]
+  assert got.get("To")?.at(0)?.get("Name")?.asString() == Some("Ada Lovelace")
+  assert got.get("Cc")?.at(0)?.get("Name")?.asString() == Some("Babbage, Charles")
+  assert names(got.get("Bcc")) == ["audit@example.com"]
+  assert names(got.get("ReplyTo")) == ["help@example.com"]
+}
+
+test "a subject and names that aren't ASCII" {
+  let pit = try use(mailpit)
+  let subject = "Grüße aus Köln — 你好 — ${"a long subject that has to be folded ".repeat(3)}".trim()
+  let got = sent(pit, mail.Message {
+    from: mail.Address("Åsa Öberg <asa@example.se>"),
+    to: [mail.Address("ada@example.com")],
+    subject,
+    text: "Hälsningar, ${"æøå ".repeat(40)}",
+  })
+  assert got.get("Subject")?.asString() == Some(subject)
+  assert got.get("From")?.get("Name")?.asString() == Some("Åsa Öberg")
+  assert text(got) == "Hälsningar, ${"æøå ".repeat(40)}".trimEnd()
+}
+
+test "attachments and an inline image" {
+  let pit = try use(mailpit)
+  let pdf = "%PDF-1.4\n${"x".repeat(5000)}"
+  let png = Bytes.new([137, 80, 78, 71, 13, 10, 26, 10, 0, 255, 128])
+  let got = sent(pit, mail.Message {
+    from: mail.Address("shop@example.com"),
+    to: [mail.Address("ada@example.com")],
+    subject: "With attachments",
+    text: "See attached.",
+    html: html.fragment("<p>Logo: <img src=\"cid:logo\"></p>"),
+    attachments: [mail.attachment("receipt.pdf", pdf), mail.attachment("räkning.txt", "åäö"), mail.attachment("logo.png", png, inlineId: "logo")],
+  })
+  let attached = got.get("Attachments")?.items() ?? []
+  assert attached.map(a => a.get("FileName")?.asString() ?? "") == ["receipt.pdf", "räkning.txt"]
+  assert attached.map(a => a.get("ContentType")?.asString() ?? "") == ["application/pdf", "text/plain"]
+  assert attached.map(a => a.get("Size")?.asInt() ?? 0) == [pdf.length, "åäö".length]
+  let inline = got.get("Inline")?.items() ?? []
+  assert inline.length == 1
+  assert inline[0].get("ContentID")?.asString() == Some("logo")
+  assert inline[0].get("Size")?.asInt() == Some(11)
+}
+
+test "many on one connection, and check" {
+  let pit = try use(mailpit)
+  let base = mail.Message { from: mail.Address("shop@example.com"), to: [mail.Address("ada@example.com")], subject: "Batch 1", text: "one" }
+  let results = pit.client().sendAll([base, base with { subject: "Batch 2" }, base with { subject: "Batch 3" }])
+  assert results.all(r => r.isOk())
+  for subject in ["Batch 1", "Batch 2", "Batch 3"] { assert pit.find(subject).isOk() }
+  assert pit.client().check().isOk()
+}
+
+test "Mailpit's refusals" {
+  let pit = try use(mailpit)
+  let message = mail.Message { from: mail.Address("shop@example.com"), to: [mail.Address("ada@example.com")], subject: "Not sent", text: "no" }
+  let wrong = pit.client() with { login: Some(.Password { user: "ada", password: Redacted.new("guess") }) }
+  assert failed(wrong.send(message)) is mail.AuthFailed
+  let plain = pit.client() with { security: .Plain }
+  assert failed(plain.send(message)) is mail.TlsFailed
+  let untrusted = pit.client() with { security: .StartTls(mail.systemCerts()) }
+  assert failed(untrusted.send(message)) is mail.TlsFailed
+  assert pit.find("Not sent").isErr()
+}
+
+fn text(message: json.Value): string { return (message.get("Text")?.asString() ?? "").replace("\r\n", "\n").trimEnd() }
+
+fn failed(result: Result<mail.Sent, mail.Failure>): mail.Failure { return result.err().expect("it failed") }

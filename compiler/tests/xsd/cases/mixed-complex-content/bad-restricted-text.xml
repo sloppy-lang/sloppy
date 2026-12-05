@@ -1,0 +1,2 @@
+<!-- wrong: there is text beside the b elements, and the restriction is element-only -->
+<strict>some <b>bold</b> text</strict>

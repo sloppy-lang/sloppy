@@ -1,0 +1,2 @@
+fn f(a: int, b: int = 1) { print("${a}${b}") }
+fn main() { f(b: 2, 1) }

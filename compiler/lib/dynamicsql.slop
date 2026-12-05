@@ -1,0 +1,311 @@
+// SQL known only at run time, which a database client needs and most programs don't. Nothing checks it, and a row's shape is only known once it arrives.
+// Use `db.sql { ... }` when the query is known as the code is written; this has to be imported, and every call names it as unchecked: `dynamicsql.unchecked(db, sql, params: [...])`.
+// Values go in `params`, as `$1` and so on in the text, so text with `${...}` written straight into the call is an error.
+//
+// It works on PostgreSQL and SQLite, whichever the program's `Db` is. A program with no `schema` is on PostgreSQL, so one on SQLite declares `schema sqlite {}`.
+// What only PostgreSQL has returns an empty result on SQLite, and `copyIn` an `Err`, so a client can be written once for both. A parameter on SQLite is text
+// unless a column or arithmetic gives it another type, so a number compared with anything else is written `cast($1 as integer)`.
+//
+// In a task it holds nothing up: it waits on the socket, or on SQLite yields every millisecond, a `Batch` holds as many rows as had arrived, it yields
+// between batches, and cancelling the task cancels the statement. Rows arrive as they're produced, and reading pauses while no more are requested, so a
+// million rows don't have to fit anywhere before the first is seen.
+//
+// Every value is the database's own text, so a large number isn't rounded and a `bytea` or a blob is its `\x...` form. On SQLite, a float is the shortest text
+// that parses back to the same number. `None` is NULL, never the same as the text `NULL`.
+import std/collections { Map }
+import std/sql { Db }
+
+// What a column's values are, for how they're shown and read. `Other` is any other type, shown as the server writes it.
+pub type ColumnKind =
+  | Bool
+  | Integer
+  | Float
+  | Numeric
+  | Text
+  | Binary
+  | Date
+  | Time
+  | Timestamp
+  | Timestamptz
+  | Interval
+  | Uuid
+  | Json
+  | Array
+  | Other
+
+// What's known about a type from its number. `typeName` is PostgreSQL's name for it, as `int8` or `timestamptz`. On SQLite it's the declared type in lower case,
+// as `varchar(20)`, and for a column without one, what its first row holds: `integer`, `real`, `text`, `blob`, or "" for NULL or no rows.
+pub type TypeInfo = { typeName: string, kind: ColumnKind }
+
+// The types of one database, from `loadTypes`, the only way to know its enums and extensions. A domain is returned as its base type, as libpq reports it.
+pub type TypeCatalog = { types: Map<int, TypeInfo> }
+
+// `table` is the OID of the column's table and `tableColumn` its number there, or both 0 for a computed column, which is how the server reports
+// no source; `columnSources` gives their names. SQLite has no OIDs, so there `oid`, `table` and `tableColumn` are 0 and `modifier` is -1.
+pub type Column = { name: string, typeName: string, kind: ColumnKind, oid: int, modifier: int, table: int, tableColumn: int }
+
+// What the server reported went wrong. `position` is where in the text, in characters from 1, or 0 if it didn't report one. On SQLite, `state` is what a program's own
+// queries get, PostgreSQL's code for a constraint or a timeout and otherwise `SQ` and SQLite's code, and `detail` and `hint` are empty.
+pub type Failure = { state: string, message: string, detail: string, hint: string, position: int }
+
+pub fn Failure.toString(self): string { // the SQLSTATE, a colon and the message
+  return "${self.state}: ${self.message}"
+}
+
+// Some rows of a result, in one object however many there are. Nothing in it can change, so it can go over a `Channel`.
+pub type Batch = { rows: int, columns: int, data: Bytes }
+
+// A value's text, or `None` for NULL. It's only copied out when requested, so holding a million rows doesn't mean a million objects. Invalid UTF-8, in a database that
+// allows it, becomes U+FFFD.
+pub fn Batch.text(self, row: int, column: int): string? {
+  if row < 0 || row >= self.rows || column < 0 || column >= self.columns { panic("no row ${row}, column ${column} in a batch of ${self.rows} rows of ${self.columns} columns") }
+  return sl_dyn_cell(self.data, row, column)
+}
+
+// A batch of these values, with `None` for NULL, like one a server sent: for a test or fixture without a server.
+pub fn Batch.of(rows: List<List<string?>>): Batch {
+  let width = rows.first()?.length ?? 0
+  let ends: MutList<int> = MutList.empty()
+  let values: MutList<int> = MutList.empty()
+  for row in rows {
+    if row.length != width { panic("a batch's rows all have ${width} values, and this one has ${row.length}") }
+    for value in row {
+      if let text = value {
+        let bytes = text.toBytes()
+        for i in 0..bytes.length { values.push(bytes.at(i)) }
+        ends.push(values.length)
+      } else {
+        ends.push(values.length + 0x80000000)
+      }
+    }
+  }
+  let out: MutList<int> = MutList.empty()
+  for n in [rows.length, width].concat(ends.freeze()) {
+    for shift in [0, 8, 16, 24] { out.push((n / (1 << shift)) % 256) }
+  }
+  return Batch { rows: rows.length, columns: width, data: Bytes.new(out.freeze().concat(values.freeze())) }
+}
+
+pub fn Batch.isNull(self, row: int, column: int): bool { // the same as `text` being `None`, without copying anything
+  if row < 0 || row >= self.rows || column < 0 || column >= self.columns { panic("no row ${row}, column ${column} in a batch of ${self.rows} rows of ${self.columns} columns") }
+  return sl_dyn_cell_is_null(self.data, row, column)
+}
+
+// What running a statement produces, in order. Text with several statements and no `params` runs them all, each with its own `Columns` and `Finished`. With
+// `params` it must be one statement. On SQLite, each statement outside a transaction commits on its own, and a failure stops the rest.
+pub type Step =
+  | Columns(List<Column>) // what's coming, once, before any rows, even if there turn out to be none
+  | Rows(Batch)
+  | Copy(Bytes) // a `COPY ... TO STDOUT`'s rows, as the server writes them, in pieces of up to about a megabyte that end at a row boundary; no `Columns` come before them
+  | Finished { tag: string, affected: int } // the statement has ended: `tag` is the server's, as `UPDATE 3`, and `affected` is the number in it, or 0. SQLite's reads the same.
+
+// A running statement. A connection runs one at a time, so `close` it before anything else, as `defer q.close()`. Closing it early cancels the rest and waits until it has stopped.
+// A pool or a `db.transaction` that ends takes back a connection with one still open, and the query then ends. Closing the connection ends it too, and `next` then
+// fails with `08006`. When the last reference to one is dropped without `close`, it releases what it held: on SQLite at once, and on PostgreSQL the rest is cancelled and read when the connection's next used.
+pub mutable opaque type Query = {
+  db: Db, // so the connection isn't closed by its last release while the query might still read it
+  handle: DynamicHandle, // freed by its last release, so `next` after `close` is only the end
+  catalog: TypeCatalog?,
+  var open: bool,
+}
+
+// Sends it and returns at once: `next` reports whether it succeeded.
+pub fn unchecked(db: Db, sql: string, params: List<string?> = [], types: TypeCatalog? = None): Query {
+  if params.length > 256 { panic("that's ${params.length} parameters, and at most 256 can be sent") }
+  for i, param in params { setParam(db, i, param) }
+  return Query { db, handle: sl_dyn_start(db, sql, params.length), catalog: types, open: true }
+}
+
+// The next step, or `None` once it's all over. `rows` caps a `Batch`. It only waits if nothing has arrived yet, so what's there isn't held up waiting for more.
+pub fn Query.next(self, rows: int = 1000): Result<Step?, Failure> {
+  return match sl_dyn_next(self.handle, rows) {
+    1 => Ok(Some(.Columns(self.columnsNow())))
+    2 => {
+      let got = sl_dyn_rows_ready(self.handle)
+      let width = sl_dyn_width_ready(self.handle)
+      Ok(Some(.Rows(Batch { rows: got, columns: width, data: sl_dyn_take_rows(self.handle) })))
+    }
+    3 => Ok(Some(.Finished { tag: sl_dyn_tag(self.handle), affected: sl_dyn_affected(self.handle) }))
+    4 => Err(failureOf(self.handle))
+    5 => Ok(Some(.Copy(sl_dyn_take_copy(self.handle))))
+    _ => Ok(None)
+  }
+}
+
+fn failureOf(handle: DynamicHandle): Failure {
+  return Failure {
+    state: sl_dyn_error(handle, 0),
+    message: sl_dyn_error(handle, 1),
+    detail: sl_dyn_error(handle, 2),
+    hint: sl_dyn_error(handle, 3),
+    position: sl_dyn_error(handle, 4).toInt() ?? 0,
+  }
+}
+
+fn Query.columnsNow(self): List<Column> {
+  let out: MutList<Column> = MutList.empty()
+  for i in 0..sl_dyn_column_count(self.handle) {
+    let oid = sl_dyn_column_type(self.handle, i)
+    let info = columnType(self.handle, i, self.catalog)
+    out.push(Column {
+      name: sl_dyn_column_name(self.handle, i),
+      typeName: info.typeName,
+      kind: info.kind,
+      oid: oid,
+      modifier: sl_dyn_column_mod(self.handle, i),
+      table: sl_dyn_column_table(self.handle, i),
+      tableColumn: sl_dyn_column_table_column(self.handle, i),
+    })
+  }
+  return out.freeze()
+}
+
+pub fn Query.close(self) { // cancels the rest, if any, and reports nothing about what happens to it
+  if self.open {
+    self.open = false
+    sl_dyn_close(self.handle)
+  }
+}
+
+// A whole result at once, for one known to be small. If the text had several statements, this holds the last.
+pub type Collected = { columns: List<Column>, batches: List<Batch>, tag: string, affected: int }
+
+pub fn Collected.rows(self): int { // the total, across all batches
+  return self.batches.map(batch => batch.rows).fold(0, (sum, rows) => sum + rows)
+}
+
+// Runs it to the end, keeping what `next` returns.
+pub fn collect(db: Db, sql: string, params: List<string?> = [], types: TypeCatalog? = None): Result<Collected, Failure> {
+  let q = unchecked(db, sql, params: params, types: types)
+  defer q.close()
+  var columns: List<Column> = []
+  let batches: MutList<Batch> = MutList.empty()
+  var tag = ""
+  var affected = 0
+  while let step = try q.next() {
+    match step {
+      .Columns(found) => {
+        columns = found
+        batches.clear()
+      }
+      .Rows(batch) => batches.push(batch)
+      .Copy(_) => {} // a COPY's rows are `next`'s to read
+      .Finished { tag: said, affected: count } => {
+        tag = said
+        affected = count
+      }
+    }
+  }
+  return Ok(Collected { columns: columns, batches: batches.freeze(), tag: tag, affected: affected })
+}
+
+// Rows going to the server through a `COPY ... FROM STDIN`, from `copyIn`: `send` them in pieces, split anywhere, in the format the
+// statement names (text, CSV or binary), which a `Copy` step from another server's `COPY ... TO STDOUT` already is, then `end`. Rows
+// the server rejects are only reported by `end`, as that's when the server reports them. It's the connection's only statement until it ends, so `defer
+// c.close()` in case it doesn't get there: closing it first stops it, as cancelling the task meanwhile does, and either way the connection stays
+// usable, with any transaction it was in failed, as the server sees it. Once the connection is closed, `send` and `end` fail with `08006`.
+pub mutable opaque type CopyIn = {
+  db: Db, // so the connection isn't closed by its last release while the copy might still send
+  handle: DynamicHandle,
+  var open: bool,
+}
+
+// Sends it and waits for the server to request the rows. It must be a `COPY ... FROM STDIN`: anything not starting with COPY is
+// rejected before it's sent, and a COPY in the other direction is stopped and rejected once the server reports what it is. SQLite has no COPY, so there it's always
+// an `Err`, with state `0A000`.
+pub fn copyIn(db: Db, sql: string): Result<CopyIn, Failure> {
+  let head = sql.trimStart(ascii: true).lower(ascii: true)
+  if !(head.startsWith("copy ") || head.startsWith("copy\n") || head.startsWith("copy\t")) {
+    return Err(Failure { state: "", message: "`copyIn` is for a COPY ... FROM STDIN, and this doesn't start with COPY", detail: "", hint: "", position: 0 })
+  }
+  let c = CopyIn { db, handle: sl_dyn_start(db, sql, 0), open: true }
+  if sl_dyn_copy_wait(c.handle) == 6 { return Ok(c) }
+  let failure = failureOf(c.handle)
+  c.close()
+  return Err(failure)
+}
+
+pub fn CopyIn.send(self, data: Bytes): Result<void, Failure> { // waits as long as the server takes to read it
+  if !self.open { panic("this COPY has ended, so nothing more can be sent") }
+  if sl_dyn_copy_send(self.handle, data) == 6 { return Ok() }
+  let failure = failureOf(self.handle)
+  self.close()
+  return Err(failure)
+}
+
+pub fn CopyIn.end(self): Result<int, Failure> { // how many rows went in
+  if !self.open { panic("this COPY has ended already") }
+  let result: Result<int, Failure> = if sl_dyn_copy_end(self.handle) == 3 { Ok(sl_dyn_affected(self.handle)) } else { Err(failureOf(self.handle)) }
+  self.close()
+  return result
+}
+
+pub fn CopyIn.close(self) { // stops it if it hasn't ended, and the server then keeps none of its rows
+  if self.open {
+    self.open = false
+    sl_dyn_close(self.handle)
+  }
+}
+
+// What the server last reported about the connection's transaction, which it does after every statement. `Active` is a statement in
+// progress, `Failed` is a transaction only `rollback` gets out of, and `Gone` is a broken connection. SQLite is never `Failed`: a failed statement leaves its
+// transaction open, and what it can't keep, it rolls back.
+pub type Transaction =
+  | Idle
+  | Active
+  | Open
+  | Failed
+  | Gone
+
+pub fn transaction(db: Db): Transaction { // which of those `db` is in, from what the server last said, without sending anything
+  return match sl_dyn_transaction(db) {
+    0 => .Idle
+    1 => .Active
+    2 => .Open
+    3 => .Failed
+    _ => .Gone
+  }
+}
+
+// The server process for this connection, whose statement another connection can stop with `pg_cancel_backend`. SQLite has no server, so it's 0.
+pub fn backendPid(db: Db): int { return sl_dyn_backend_pid(db) }
+
+// From now on, keeps what the server reports along the way on this connection, such as `RAISE NOTICE` and warnings, for `notices`. Otherwise they're dropped.
+pub fn keepNotices(db: Db) { sl_dyn_keep_notices(db) }
+
+// What's been reported since the last call, oldest first, each as `NOTICE: what it said`. Up to a megabyte is kept until requested; anything after that is dropped.
+// SQLite reports nothing along the way, so there it's empty.
+pub fn notices(db: Db): List<string> {
+  let said: MutList<string> = MutList.empty()
+  while true {
+    let next = sl_dyn_next_notice(db)
+    if next.isEmpty() { return said.freeze() }
+    said.push(next)
+  }
+}
+
+// What types the database has. A column of a type created since then is named by its number until this is called again. SQLite has no
+// catalog of types, so there it's empty.
+pub fn loadTypes(db: Db): Result<TypeCatalog, Failure> { return catalogOf(db) }
+
+// What a table's column is called, and its `COMMENT ON COLUMN`, or "".
+pub type ColumnSource = { schema: string, table: string, column: string, comment: string }
+
+// Where each of a result's columns comes from, or `None` for a computed one, in one query, run only when asked for, like `loadTypes`: for
+// a table view's provenance, or a column's comment. On SQLite, where a column has no `table`, each is `None` and nothing is queried.
+pub fn columnSources(db: Db, columns: List<Column>): Result<List<ColumnSource?>, Failure> {
+  let known = columns.filter(c => c.table != 0 && c.tableColumn > 0)
+  var sources: Map<string, ColumnSource> = Map.empty()
+  if !known.isEmpty() {
+    let tables = "{${known.map(c => "${c.table}").join(",")}}"
+    let numbers = "{${known.map(c => "${c.tableColumn}").join(",")}}"
+    let found = try collect(db, `select x.t::text, x.k::text, n.nspname::text, c.relname::text, a.attname::text, coalesce(col_description(c.oid, a.attnum), '') from unnest($1::oid[], $2::int2[]) as x(t, k) join pg_class c on c.oid = x.t join pg_namespace n on n.oid = c.relnamespace join pg_attribute a on a.attrelid = c.oid and a.attnum = x.k`, params: [tables, numbers])
+    for batch in found.batches {
+      for row in 0..batch.rows {
+        let source = ColumnSource { schema: batch.text(row, 2) ?? "", table: batch.text(row, 3) ?? "", column: batch.text(row, 4) ?? "", comment: batch.text(row, 5) ?? "" }
+        sources = sources.put("${batch.text(row, 0) ?? ""}.${batch.text(row, 1) ?? ""}", source)
+      }
+    }
+  }
+  return Ok(columns.map(c => sources.get("${c.table}.${c.tableColumn}")))
+}

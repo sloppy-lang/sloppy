@@ -1,0 +1,121 @@
+// A `Db` is closed by its last release, which shows as its lock on the file going: out of scope, after `defer db.close()`, held by a closure or by a cycle the
+// collector frees, and with a transaction or a stream still going, which closing rolls back. A pool's and the keeper's closes are once each, and a pool that's
+// never closed is released at the end with the rest, which the leak check sees.
+// Its file is in the rollback journal, with `wal: false`, as in WAL mode a reader doesn't keep a writer out, which is what this looks at.
+import std/time { Duration }
+import std/sql { Db, DbError, Pool }
+import std/env
+import std/fs
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null) strict;
+}
+
+fn add(db: Db, body: string): Result<void, DbError> {
+  try db.sql { insert into notes (body) values (${body}) }
+  return Ok()
+}
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from notes }
+}
+
+fn notes(db: Db) {
+  return db.sql { select body from notes }.stream(fetch: 1)
+}
+
+// Whether another connection can write now, without waiting for a lock.
+fn free(path: string): string {
+  let db = Db.open(path, wal: false, lockTimeout: Duration.millis(0)) else { return "can't open" }
+  return match add(db, "probe") {
+    Ok(_) => "free"
+    Err(e) => if e.state == "SQ5" { "locked" } else { e.toString() }
+  }
+}
+
+fn locked(path: string): Result<Db, DbError> {
+  let db = try Db.open(path, wal: false)
+  try db.sql { begin immediate }
+  try add(db, "never")
+  return Ok(db)
+}
+
+fn scoped(path: string): Result<void, DbError> {
+  let _ = try locked(path)
+  return Ok()
+}
+
+fn deferred(path: string): Result<string, DbError> {
+  let db = try locked(path)
+  defer db.close()
+  return Ok(free(path))
+}
+
+fn held(path: string): Result<mutable fn(): int, DbError> {
+  let db = try locked(path)
+  return Ok(() => count(db) ?? -1)
+}
+
+mutable type Holder = { var other: Holder?, db: Db }
+
+fn cycle(path: string): Result<void, DbError> {
+  let a = Holder { other: None, db: try locked(path) }
+  let b = Holder { other: Some(a), db: try Db.open(path, wal: false) }
+  a.other = Some(b)
+  return Ok()
+}
+
+// A read that's still going holds the file against a writer's commit. A local is released after its last use, so the stream is read again after looking.
+fn streaming(path: string, transaction: bool): Result<string, DbError> {
+  let db = try Db.open(path, wal: false)
+  if transaction {
+    try db.sql { begin immediate }
+    try add(db, "never")
+  }
+  let rows = try notes(db)
+  let _ = try rows.next()
+  let now = free(path)
+  let _ = try rows.next()
+  return Ok(now)
+}
+
+fn main(): Result<void, DbError | Error> {
+  // Each way the tests build this has a file of its own, as they can run at once.
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/sqlite_drops"}.db"
+  if fs.exists(path) { try fs.remove(path) }
+  let setup = try Db.open(path, wal: false)
+  try setup.migrate()
+  for body in ["a", "b", "c"] { try add(setup, body) }
+
+  try scoped(path)
+  print("out of scope: ${free(path)}") // expect: out of scope: free
+  print("deferred: ${try deferred(path)}, then ${free(path)}") // expect: deferred: locked, then free
+
+  var f = try held(path)
+  print("in a closure: ${f()}, ${free(path)}") // expect: in a closure: 6, locked
+  f = () => 0
+  print("closure gone: ${free(path)}") // expect: closure gone: free
+
+  try cycle(path)
+  print("in a cycle: ${free(path)}") // expect: in a cycle: locked
+  sleep(Duration.millis(500))
+  print("collected: ${free(path)}") // expect: collected: free
+
+  print("streaming: ${try streaming(path, transaction: false)}, then ${free(path)}") // expect: streaming: locked, then free
+  print("streaming in a transaction: ${try streaming(path, transaction: true)}, then ${free(path)}") // expect: streaming in a transaction: locked, then free
+  // What was left in a transaction was rolled back, and only the probes that got in are there.
+  print("${try count(setup)} notes") // expect: 9 notes
+
+  // The keeper closes what's idle, and closing the pool closes the rest: each once, with the release after it nothing.
+  let pool = Pool.new(() => Db.open(path, wal: false), max: 2, idleTimeout: Duration.millis(30))
+  let _ = try pool.use(db => count(db))
+  sleep(Duration.millis(100))
+  let _ = try pool.use(db => count(db))
+  pool.close()
+  print("${pool.stats().opened} opened, ${pool.stats().closed} closed") // expect: 2 opened, 2 closed
+  // One that's never closed: its connection goes with the rest at the end.
+  let left = Pool.new(() => Db.open(path, wal: false), max: 1)
+  let _ = try left.use(db => count(db))
+  print("done") // expect: done
+  return Ok()
+}

@@ -1,0 +1,2 @@
+<!-- wrong: p:pair has one p:known, and its declaration wants two -->
+<p:strict xmlns:p="urn:example:w"><p:pair><p:known>1</p:known></p:pair></p:strict>

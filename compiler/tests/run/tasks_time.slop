@@ -1,0 +1,124 @@
+// `import std/time` in tasks: the clock, sleeping, and zone lookups going on between tasks that are switching. The zone lookups share a lock
+// in C, which is never held across a switch: nothing in it can park.
+import std/time.*
+import std/tasks { catchPanic }
+
+fn note(s: string) { print(s) }
+
+fn zone(name: string): TimeZone {
+  return match TimeZone.of(name) {
+    Ok(z) => z
+    Err(e) => panic("${e}")
+  }
+}
+
+// Sleeps are on the same clock as `Now`, and other tasks run during them.
+fn sleepsTakeTime(): int {
+  let before = Now.instant()
+  let order = Channel.bounded(4)
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(40))
+      order.send("slow")
+    })
+    s.spawn(() => {
+      sleep(Duration.millis(5))
+      order.send("quick")
+    })
+    note(order.recv() ?? "closed")
+    note(order.recv() ?? "closed")
+  }
+  let took = (Now.instant().epochNanos - before.epochNanos) / 1000000
+  note("slept long enough: ${took >= 40}")
+  note("not one after the other by much: ${took < 2000}")
+  return 1
+}
+
+// A task looks at several zones, yielding between each so they interleave with each other's lookups.
+fn lookup(id: int, name: string, want: string, rounds: int, out: Channel<string>) {
+  let when = Instant.fromEpochSeconds(1700000000)
+  for _ in 0..rounds {
+    yield()
+    let got = when.toZonedDateTime(zone(name)).offset()
+    if got != want {
+      out.send("task ${id}: ${name} is ${got}, wanted ${want}")
+      return
+    }
+  }
+  out.send("task ${id}: ${name} stayed ${want}")
+}
+
+fn zonesWhileSwitching(): int {
+  let out = Channel.bounded(8)
+  scope s {
+    s.spawn(() => lookup(0, "America/New_York", "-05:00", 200, out))
+    s.spawn(() => lookup(1, "Asia/Tokyo", "+09:00", 200, out))
+    s.spawn(() => lookup(2, "Europe/Oslo", "+01:00", 200, out))
+    s.spawn(() => lookup(3, "UTC", "+00:00", 200, out))
+    var lines = 0
+    for _ in 0..4 {
+      if (out.recv() ?? "closed").contains("stayed") { lines += 1 }
+    }
+    note("${lines} of 4 tasks saw the right offsets")
+  }
+  return 2
+}
+
+// A cancelled task stops in `sleep`, with `Now`'s values and a zone in hand.
+fn cancelledWhileTiming(): int {
+  scope s {
+    s.spawn(() => {
+      let started = Now.zoned()
+      defer note("cleaned up, had a time: ${started.toString().length > 0}")
+      sleep(Duration.seconds(100))
+      note("never")
+    })
+    yield()
+    return 3
+  }
+}
+
+// What `time` panics about is an ordinary panic, here on a task.
+fn panicsInTime(): Result<PlainDate, Error> {
+  return catchPanic(() => {
+    let last = match PlainDate.of(275760, 12, 31) {
+      Ok(d) => d
+      Err(e) => panic("${e}")
+    }
+    return last.add(days: 1)
+  })
+}
+
+// `toString` from the library, in an interpolation on a task.
+fn showing(): int {
+  let out = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      let at = Instant.fromEpochSeconds(0).toZonedDateTime(zone("Asia/Tokyo"))
+      yield()
+      out.send("at ${at}")
+    })
+    note(out.recv() ?? "closed")
+  }
+  return 4
+}
+
+fn main() {
+  print("${sleepsTakeTime()}")
+  // expect: quick
+  // expect: slow
+  // expect: slept long enough: true
+  // expect: not one after the other by much: true
+  // expect: 1
+  print("${zonesWhileSwitching()}")
+  // expect: 4 of 4 tasks saw the right offsets
+  // expect: 2
+  print("${cancelledWhileTiming()}")
+  // expect: cleaned up, had a time: true
+  // expect: 3
+  print("${panicsInTime().isErr()}")
+  // expect: true
+  print("${showing()}")
+  // expect: at 1970-01-01T09:00:00+09:00[Asia/Tokyo]
+  // expect: 4
+}

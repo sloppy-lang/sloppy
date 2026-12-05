@@ -1,0 +1,13 @@
+// A `.*` that failed could have brought in anything, so nothing can be said about names it might have had.
+import nowhere.* // error: there's no package called `nowhere`
+
+fn uses(a: Thing): int {
+  let b = thing()
+  let c = Thing { n: LIMIT }
+  print("${b} ${c} ${a}")
+  return 0
+}
+
+fn stillChecked(): int {
+  return "text" // error: expected `int`, but this is `string`
+}

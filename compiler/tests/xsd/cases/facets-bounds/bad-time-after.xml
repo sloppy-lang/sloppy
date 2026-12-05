@@ -1,0 +1,4 @@
+<!-- wrong: time: a millisecond after five -->
+<root>
+  <time>17:00:00.001</time>
+</root>

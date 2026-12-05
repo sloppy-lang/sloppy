@@ -1,0 +1,2 @@
+<!-- wrong: b occurs twice -->
+<s><a/><b/><b/><c/></s>

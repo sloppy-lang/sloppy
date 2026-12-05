@@ -1,0 +1,1215 @@
+// An HTTP client. Other tasks keep running during a request, and leaving a scope or a `withTimeout` cancels it and leaves nothing open. Over TLS it speaks HTTP/2 to
+// servers that offer it, with tasks requesting the same host sharing a connection, and HTTP/1.1 to the rest. Without TLS it's HTTP/1.1, or HTTP/2 with `plain: fetch.http2()`.
+// `res.protocol` says which was used.
+//
+//   import std/fetch
+//
+//   fn main(): Result<void, fetch.Failure> {
+//     let client = fetch.client(timeout: Duration.seconds(10), tls: fetch.systemCerts())
+//     let res = try client.get("https://example.com/users/1", headers: [("Accept", "application/json")])
+//     let user = try res.json<User>()
+//     let made = try client.post("https://example.com/users", json: NewUser { name: user.name })
+//     print("${made.status}")
+//     return Ok()
+//   }
+//
+// A status that isn't 2xx isn't a failure; `res.status` says what it was. Requests are plain HTTP unless the client is given `tls:`, because OpenSSL is linked only
+// when code that uses it is reachable, and a URL is only known at run time. So without `tls:`, an `https://` URL is a `TlsFailed` that says why, and with it, the
+// certificate must check out. A redirect comes back as a 3xx with a `Location` unless the client is given `redirects:`, and a body comes back as sent unless it's
+// given `decode:`. `sloppy doc fetch.Failure` says what can go wrong.
+import std/format { Problem, Problems, Redacted }
+import std/gzip
+import std/httpstatus
+import std/json
+import std/url as urls
+import std/tasks { Atom, Cancel, catchPanic }
+import std/uuid { Uuid }
+
+extern "fetch.h" {
+  type FetchCall drops sl_fetch_free
+  fn sl_fetch_new(method: string, url: string): FetchCall
+  fn sl_fetch_free(call: FetchCall)
+  fn sl_fetch_add_header(call: FetchCall, name: string, value: string, ifAbsent: bool)
+  fn sl_fetch_add_file(call: FetchCall, at: int, path: string, offset: int, length: int)
+  fn sl_fetch_begin(call: FetchCall, tls: int, length: int, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int)
+  fn sl_fetch_sender(call: FetchCall): int
+  fn sl_fetch_sending_free(sending: int)
+  fn sl_fetch_alongside(call: FetchCall): bool
+  fn sl_fetch_stop_sending_with(call: FetchCall, stop: int)
+  fn sl_fetch_open_ended(call: FetchCall)
+  fn sl_fetch_unanswered(call: FetchCall): bool
+  fn sl_fetch_answer(call: FetchCall)
+  fn sl_fetch_wants(sending: int): bool
+  fn sl_fetch_push(sending: int, piece: string)
+  fn sl_fetch_fail(sending: int, why: string)
+  fn sl_fetch_panicked(sending: int, why: string)
+  fn sl_fetch_end(sending: int)
+  fn sl_fetch_time_left_ms(sending: int): int
+  fn sl_fetch_out_of_time(sending: int)
+  fn sl_fetch_run(call: FetchCall, tls: int, body: string, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int)
+  fn sl_fetch_kind(call: FetchCall): int
+  fn sl_fetch_why(call: FetchCall): string
+  fn sl_fetch_host(call: FetchCall): string
+  fn sl_fetch_port(call: FetchCall): int
+  fn sl_fetch_responded(call: FetchCall): bool
+  fn sl_fetch_status(call: FetchCall): int
+  fn sl_fetch_head(call: FetchCall): string
+  fn sl_fetch_body(call: FetchCall): string
+  fn sl_fetch_trailers(call: FetchCall): string
+  fn sl_fetch_shown_url(call: FetchCall): string
+  fn sl_fetch_took_ms(call: FetchCall): int
+  fn sl_fetch_reused(call: FetchCall): bool
+  fn sl_fetch_retried(call: FetchCall): bool
+  fn sl_fetch_stream(call: FetchCall)
+  fn sl_fetch_next(call: FetchCall): string
+  fn sl_fetch_unlimit(call: FetchCall)
+  fn sl_fetch_close_idle()
+  fn sl_fetch_header(head: string, name: string): string?
+  fn sl_fetch_header_name(head: string, index: int): string?
+  fn sl_fetch_header_value(head: string, index: int): string?
+  fn sl_fetch_tls_config(file: string): int
+  fn sl_fetch_versions(call: FetchCall, which: int)
+  fn sl_fetch_h2_plain(): int
+  fn sl_fetch_protocol(call: FetchCall): int
+}
+
+pub type BadRequest = { why: string } // the request can't be sent as it was given: a bad URL, header or method, or a body from `fromFile` or `fromPieces` that couldn't be read or made, or wasn't as long as it said
+pub type Dns = { host: string, why: string } // the name couldn't be looked up
+pub type Refused = { host: string, port: int } // nothing was listening there
+pub type Unreachable = { host: string, port: int, why: string } // no connection, for any other reason
+pub type TimedOut = { host: string, stage: Stage, limit: Duration } // that stage took longer than `limit`
+pub type TlsFailed = { host: string, why: string } // TLS failed, usually on a certificate that doesn't check out, or the client has no `tls:`
+pub type BrokenResponse = { host: string, why: string } // the response isn't HTTP, or is HTTP that two readers could read differently; none of it is kept
+pub type TooLarge = { host: string, limit: string, max: int } // the head or the body came to more than `max` bytes. `limit` says which: the client's `maxHead` or `maxBody`
+pub type Closed = { host: string, responded: bool, why: string } // the connection ended early. With `responded` false, the request may or may not have been acted on
+
+// How far a request had got.
+pub type Stage =
+  | Connecting // looking up the name, connecting and any TLS handshake
+  | Exchanging // sending the request or reading the response
+
+// Anything a request can fail with, plus `format.Problems` from `res.json<T>()`, so one `try` covers both. Match on it with `_: fetch.TimedOut => ...` and so on. None of
+// them contains anything from a header, a query or a body, so they're safe to log.
+pub alias Failure = BadRequest | Dns | Refused | Unreachable | TimedOut | TlsFailed | BrokenResponse | TooLarge | Closed | Problems
+
+pub fn BadRequest.toString(self): string { return "that request can't be sent: ${self.why}" } // what's wrong, in words
+pub fn Dns.toString(self): string { return "can't look up ${self.host}: ${self.why}" } // what's wrong, in words
+pub fn Refused.toString(self): string { return "${self.host}:${self.port} refused the connection" } // what's wrong, in words
+pub fn Unreachable.toString(self): string { return "can't connect to ${self.host}:${self.port}: ${self.why}" } // what's wrong, in words
+pub fn TimedOut.toString(self): string { return "${self.host} took longer than ${self.limit.wholeMillis()} ms ${if self.stage is .Connecting { "to connect to, which is the client's `connectTimeout`, or its `timeout` if that's shorter: `fetch.client(connectTimeout: ...)` waits longer" } else { "to answer, which is the client's `timeout`: `fetch.client(timeout: ...)` waits longer" }}" } // what's wrong, in words
+pub fn TlsFailed.toString(self): string { return "TLS with ${self.host} failed: ${self.why}" } // what's wrong, in words
+pub fn BrokenResponse.toString(self): string { return "${self.host} sent a broken response: ${self.why}" } // what's wrong, in words
+pub fn TooLarge.toString(self): string { return "${self.host} sent a ${if self.limit == "maxHead" { "head" } else { "body" }} of more than ${self.max} bytes, which is the client's `${self.limit}`: `fetch.client(${self.limit}: ...)` takes more" } // what's wrong, in words
+pub fn Closed.toString(self): string { return "${self.host}: ${self.why}" } // what's wrong, in words
+
+// A header's value. Both kinds are sent the same, but only the plain kind can be shown, so use `Redacted<string>` for values a log or a `debug()` shouldn't show.
+pub alias HeaderValue = string | Redacted<string>
+pub alias Headers = List<(string, HeaderValue)> // names and values, as in `[("Accept", "application/json")]`
+
+// Which certificates a client trusts. Only a program that calls `systemCerts` or `caFile` links OpenSSL.
+pub opaque type Trust = { config: fn(): int }
+
+// The system's certificates, from where OpenSSL looks, which `SSL_CERT_FILE` and `SSL_CERT_DIR` change. An empty image has none, and every request then fails saying
+// so until they're copied in. Loaded once per thread, on its first request that needs them, and not on the scheduler.
+pub fn systemCerts(): Trust { return Trust { config: () => sl_fetch_tls_config("") } }
+
+// Only the certificates in that PEM file, for tests and private services. Like `sslrootcert` for a database, it suits an empty image with that file mounted.
+pub fn caFile(path: string): Trust { return Trust { config: () => sl_fetch_tls_config(path) } }
+
+// A plain record, so it can be shared between tasks and passed to a handler, and `client with { timeout: ... }` is a changed copy. Connections are pooled per thread by
+// host and trust, so making a client costs nothing and there's nothing to close.
+pub type Client = {
+  timeout: Duration, // for the whole request, from sending to the end of the response. Always on, so a server that hangs can't hang the program
+  connectTimeout: Duration, // for a new connection: looking up its name, connecting, and any TLS handshake
+  maxHead: int, // the most a response's head can be, in bytes
+  maxBody: int, // the most a response's body can be, in bytes
+  maxIdlePerHost: int, // how many connections to keep per host for reuse. With 0, each request gets its own
+  idleTimeout: Duration, // how long an idle connection is kept. It's closed at the next check after that, or when the program ends
+  headers: Headers, // sent with each request, unless it has one of the same name
+  tls: Trust?, // what's trusted for `https://`; with none, only `http://` works
+  redirects: Redirects?, // whether to follow redirects, as `fetch.follow(5)`. With none, the 3xx is returned
+  decode: Decoder?, // the encoding to request and decode, as `fetch.gunzip()`, for responses that aren't streamed
+  onFinish: Option<fn(Finished)>, // called as each request finishes, on the task that made it, however it went
+  http2: bool, // whether HTTP/2 is offered to servers over TLS, which then choose. With false, it's HTTP/1.1, over TLS or not
+  plain: Plain = Plain(1), // how `http://` URLs are spoken: HTTP/1.1, or with `fetch.http2()`, HTTP/2
+}
+
+// A new client. Defaults: 30 s per request, 10 s per new connection, 64 KiB of head and 16 MiB of body. With `tls:`, HTTP/2 is used with servers that choose it,
+// unless `http2: false`. With `plain: fetch.http2()`, it's used for `http://` too.
+pub fn client(
+  timeout: Duration = Duration.seconds(30),
+  connectTimeout: Duration = Duration.seconds(10),
+  maxHead: int = 65536,
+  maxBody: int = 16777216,
+  maxIdlePerHost: int = 8,
+  idleTimeout: Duration = Duration.seconds(30),
+  headers: Headers = [],
+  tls: Trust? = None,
+  onFinish: Option<fn(Finished)> = None,
+  redirects: Redirects? = None,
+  decode: Decoder? = None,
+  http2: bool = true,
+  plain: Plain = Plain(1),
+): Client {
+  return Client { timeout, connectTimeout, maxHead, maxBody, maxIdlePerHost, idleTimeout, headers: covered(headers), tls, redirects, decode, onFinish, http2, plain }
+}
+
+// How a client speaks to `http://` URLs. It's a separate value so a program that only speaks HTTP/1.1 there doesn't carry HTTP/2: only making one links it.
+pub opaque type Plain(int)
+
+// HTTP/2 by prior knowledge for `http://`, as gRPC inside a cluster speaks it: the client opens with HTTP/2's preface, with no `Upgrade: h2c` first. A server that
+// doesn't support it is a `BrokenResponse` that says why, or the connection closing, and nothing is retried over HTTP/1.1. Requests to the same host share a
+// connection, as over TLS.
+pub fn http2(): Plain { return Plain(sl_fetch_h2_plain()) }
+
+// Turns on following redirects. It's a separate value so a program that doesn't follow them doesn't carry the code.
+pub opaque type Redirects = { run: fn(Client, string, string, Body, Headers, string): Result<Response, Failure> }
+
+// Follows up to `limit` redirects per request; past that, the 3xx is returned. A 301 or 302 turns a POST into a GET, a 303 turns anything
+// but a HEAD into a GET, and the rest keep their method and body. Another site gets no `Authorization`, `Cookie` or other secret, nothing is
+// followed from `https://` to `http://`, and a stream isn't redirected. `res.url()` says where it ended up. A body from `fromFile` is read again for
+// the new place. One from `fromPieces` isn't made again, so a redirect that would send it again isn't followed, and comes back as the 3xx.
+pub fn follow(limit: int): Redirects {
+  return Redirects { run: (client, method, url, body, headers, contentType) => client.exchangeFollowing(limit, method, url, body, headers, contentType) }
+}
+
+// How a response's body is decoded. It's a separate value so a program that doesn't decode doesn't carry the code.
+pub opaque type Decoder = { accept: string, run: fn(Client, FetchCall, Bytes, string): Result<Bytes, Failure> }
+
+// Requests gzip with `Accept-Encoding` and returns the body unzipped. `maxBody` caps the unzipped size, so a small body can't turn into a huge one.
+pub fn gunzip(): Decoder { return Decoder { accept: "gzip", run: (client, call, raw, lines) => client.unzipped(call, raw, lines) } }
+
+// What a hook sees, and what a `debug()` of it shows. Headers known to hold secrets are hidden however they were given, and so is the URL's query, as `?***`, since
+// that's where many keys go. The body isn't included.
+pub type Request = { method: string, url: string, headers: Headers }
+
+// How a request went: either `status` or `failure` is set. A cancelled request never gets here, since the cancel passes straight through.
+pub type Finished = {
+  request: Request,
+  status: int?,
+  failure: Failure?,
+  took: Duration,
+  reused: bool, // on a connection kept from an earlier request, or already shared with others over HTTP/2
+  retried: bool, // sent again because a kept connection had closed, or the server said it hadn't processed it
+  protocol: string?, // the response's protocol, as in `Response.protocol`, if there was a response
+}
+
+fn isSecret(name: string): bool {
+  let lower = name.lower(ascii: true)
+  return lower == "authorization" || lower == "proxy-authorization" || lower == "cookie" || lower == "set-cookie" || lower.contains("token") || lower.contains("api-key") || lower.contains("apikey") || lower.contains("secret")
+}
+
+fn covered(headers: Headers): Headers {
+  return headers.map(header => {
+    let (name, value) = header
+    if !isSecret(name) { return header }
+    let result: (string, HeaderValue) = match value {
+      plain: string => (name, Redacted.new(plain))
+      _ => header
+    }
+    result
+  })
+}
+
+// A response. Its status can be anything: a 500 is as much a response as a 200.
+pub opaque type Response = {
+  pub status: int,
+  pub bytes: Bytes, // its body, exactly as sent, unless the client decoded it with `decode:`
+  pub protocol: string, // `HTTP/2`, `HTTP/1.1` or `HTTP/1.0`
+  headerLines: Redacted<string>, // as received. A `debug()` shows `***`, since it can hold cookies
+  trailerLines: Redacted<string>,
+  finalUrl: Redacted<string>,
+}
+
+fn protocolOf(call: FetchCall): string? {
+  return match sl_fetch_protocol(call) {
+    20 => "HTTP/2"
+    11 => "HTTP/1.1"
+    10 => "HTTP/1.0"
+    _ => None
+  }
+}
+
+// A status by its name in RFC 9110, as `.NotFound`, which `known()` returns. It's the same type as `http.Status`, so a program with only a client can name one.
+pub alias Status = httpstatus.Status
+
+pub fn Response.url(self): string { return self.finalUrl.reveal() } // the URL this came from, which differs from the request's if it was redirected
+
+pub fn Response.text(self): string { return self.bytes.toTextLossy() } // its body as text, with U+FFFD for what isn't valid UTF-8
+pub fn Response.ok(self): bool { return self.status >= 200 && self.status <= 299 } // whether its status is 2xx
+pub fn Response.known(self): Status? { return Status.fromCode(self.status) } // its status by name, as `.NotFound`, or `None` for a code that isn't registered
+pub fn Response.header(self, name: string): string? { return sl_fetch_header(self.headerLines.reveal(), name) } // the first header of that name, ignoring case
+
+pub fn Response.headers(self): List<(string, string)> { return pairsOf(self.headerLines.reveal()) } // all headers, in order received, so every `Set-Cookie` is here
+
+// The first trailer of that name, ignoring case: a header sent after the body, as gRPC sends its status. Over HTTP/1.1 only a chunked body has them.
+pub fn Response.trailer(self, name: string): string? { return sl_fetch_header(self.trailerLines.reveal(), name) }
+pub fn Response.trailers(self): List<(string, string)> { return pairsOf(self.trailerLines.reveal()) } // all trailers, in order received
+
+// In one pass. Each line has been checked to be a name, a colon and a value with no control character but a tab in it, so the value is all that's trimmed.
+fn pairsOf(lines: string): List<(string, string)> {
+  let out = MutList.empty<(string, string)>()
+  for line in lines.lines() {
+    let (name, value) = line.splitOnce(":") else { break }
+    out.push((name, value.trim(ascii: true)))
+  }
+  return out.freeze()
+}
+
+// Its body as a `T`, through `Marshal`. `Err` lists every problem, as `json.decode` does. `format` spells `T`'s fields as the server does, as
+// `res.json<Tokens>(format: json.format(casing: .SnakeCase))` for an `accessToken` sent as `access_token`.
+pub fn Response.json<T: Marshal>(self, format: json.Format? = None): Result<T, Problems> {
+  let text = self.bytes.toText() else {
+    return Err(Problems { problems: [Problem { fields: [], code: "invalid_json", message: "the body isn't valid UTF-8" }] })
+  }
+  return if let f = format { f.decode<T>(text) } else { json.decode<T>(text) }
+}
+
+pub fn Client.get(self, url: string, headers: Headers = []): Result<Response, Failure> { return self.send("GET", url, headers: headers) } // GET
+pub fn Client.head(self, url: string, headers: Headers = []): Result<Response, Failure> { return self.send("HEAD", url, headers: headers) } // HEAD
+pub fn Client.delete(self, url: string, headers: Headers = []): Result<Response, Failure> { return self.send("DELETE", url, headers: headers) } // DELETE
+pub fn Client.post<T: Marshal>(self, url: string, json: T, headers: Headers = [], format: json.Format? = None): Result<Response, Failure> { return self.sendJson("POST", url, json, headers, format) } // POST, with `json` as the body, spelled as `format` says
+pub fn Client.put<T: Marshal>(self, url: string, json: T, headers: Headers = [], format: json.Format? = None): Result<Response, Failure> { return self.sendJson("PUT", url, json, headers, format) } // PUT, with `json` as the body, spelled as `format` says
+pub fn Client.patch<T: Marshal>(self, url: string, json: T, headers: Headers = [], format: json.Format? = None): Result<Response, Failure> { return self.sendJson("PATCH", url, json, headers, format) } // PATCH, with `json` as the body, spelled as `format` says
+
+fn Client.sendJson<T: Marshal>(self, method: string, url: string, value: T, headers: Headers, format: json.Format?): Result<Response, Failure> {
+  let text = if let f = format { f.encode(value) } else { json.encode(value) }
+  return self.exchange(method, url, text.toBytes(), headers, "application/json")
+}
+
+// What a request's body can be: text or bytes that are in memory, or a `Streamed` one, which never is.
+pub alias Body = string | Bytes | Streamed
+
+// A request's body that isn't in memory: a file that's read as it's sent, from `fromFile`, or pieces made as they're sent, from `fromPieces`. It's a plain value,
+// which can be kept, shared between tasks and sent more than once: the file is opened, or the pieces are made, each time.
+pub opaque type Streamed = {
+  send: fn(Client, FetchCall, string, Headers): Result<FetchCall, Failure>,
+  again: bool, // whether a redirect that keeps its body can have it sent again
+}
+
+// A file as a request's body, read from `path` as it's sent, so it's never all in memory: `client.send("PUT", url, body: fetch.fromFile("backup.tar"))`. `offset`
+// and `length` send a part of it, as one part of an upload in parts is. The request says how long its body is, which is what the file had when the request
+// started. A file that can't be read, has less than `offset` and `length` ask for, or gets shorter while it's sent, is a `BadRequest`. As it can be read again,
+// it's sent again where a body in memory would be: on a redirect that keeps its body, and when a kept connection turns out to have closed. A server that responds
+// under 300 before it has all of it, and then stops reading until its response has been read, waits out `timeout`, as `fromPieces` says.
+pub fn fromFile(path: string, offset: int = 0, length: int? = None): Streamed {
+  return Streamed {
+    send: (client, call, method, headers) => {
+      sl_fetch_add_file(call, 0, path, offset, if let most = length { if most < 0 { -2 } else { most } } else { -1 })
+      return client.run(call, method, Bytes(""), headers)
+    },
+    again: true,
+  }
+}
+
+// Where the function passed to `fromPieces` sends a body's pieces, as a `.download` route's handler sends a response's.
+pub mutable opaque type Pieces = { call: int, stop: Cancel }
+
+// Sends the next piece, of any size, and returns once it's gone. If no more of the body is wanted, because the request has failed or the server has responded
+// without waiting for the rest, this ends the function it's called from, as anywhere else it would wait.
+pub fn Pieces.send(self, piece: string | Bytes) {
+  let bytes = match piece {
+    text: string => text
+    raw: Bytes => __as<Bytes, string>(raw)
+  }
+  sl_fetch_push(self.call, bytes)
+  if !sl_fetch_wants(self.call) {
+    self.stop.cancel()
+    yield()
+  }
+}
+
+// A request's body made a piece at a time: `make` is called as the request is sent, and each `out.send(piece)` goes before the next is made, so the body is
+// never all in memory. It's the client's end of what a `.download` route does.
+//
+//   let body = fetch.fromPieces(out => {
+//     let archive = tar.writer()
+//     for name in names { out.send(archive.add(name, try fs.readBytes(name))) }
+//     out.send(archive.finish())
+//     return Ok()
+//   })
+//   let res = try client.send("PUT", url, body: body)
+//
+// With `length`, the request says how long its body is, and one that turns out longer or shorter is a `BadRequest`, which the server never takes for a whole
+// body: the piece that makes it as long as it said goes once `make` has returned. Without it, the body goes in chunks over HTTP/1.1, which a server from
+// before HTTP/1.1 can't read, and ends with its stream over HTTP/2. If `make`
+// returns an `Err`, the request ends as a `BadRequest` with what it says, and the server gets no end to the body: the stream is reset over HTTP/2, and over
+// HTTP/1.1 the connection is closed. `timeout` covers all of it, the time `make` takes too: once it's up, `make` is stopped wherever it's waiting.
+//
+// A server that responds 300 or over before it has all of the body is detected, and `make` is ended at its next `send`. One that responds under 300 can read on.
+// With `send`, and over HTTP/1.1, one that then stops reading until its response has been read waits out `timeout`, as nothing reads that response while its
+// request is still going. With `stream` over HTTP/2, `make` runs on a task of its own and the response is read as the body goes, as `Client.stream` says.
+//
+// `make` runs once each time the body is sent, from the start, so it makes what it needs inside itself. `fetch` never sends it a second time by itself, as it
+// can't know that it would come out the same: a redirect that keeps its body is returned as the 3xx it was, and a kept connection that had closed, or a server
+// that rejects the request unread, is a `Closed` that says why, where a body in memory or a file would have been sent again.
+pub fn fromPieces<E>(make: fn(Pieces): Result<void, E>, length: int? = None): Streamed {
+  return Streamed {
+    send: (client, call, method, headers) => {
+      if (length ?? 0) < 0 { return Err(BadRequest { why: "a body's `length` can't be negative" }) }
+      return client.runPieces(call, method, headers, out => make(out).mapErr(wrong => "${wrong}"), length ?? -1)
+    },
+    again: false,
+  }
+}
+
+// Any method, with any body, and a `Content-Type` if `headers` has one. `fetch.fromFile` and `fetch.fromPieces` are bodies that needn't fit in memory.
+pub fn Client.send(self, method: string, url: string, body: Body = "", headers: Headers = []): Result<Response, Failure> {
+  return self.exchange(method, url, body, headers, "")
+}
+
+fn addHeader(call: FetchCall, name: string, value: HeaderValue, ifAbsent: bool) {
+  match value {
+    plain: string => sl_fetch_add_header(call, name, plain, ifAbsent)
+    secret: Redacted<string> => sl_fetch_add_header(call, name, secret.reveal(), ifAbsent)
+  }
+}
+
+fn Client.exchange(self, method: string, url: string, body: Body, headers: Headers, contentType: string): Result<Response, Failure> {
+  if let redirects = self.redirects { return redirects.run(self, method, url, body, headers, contentType) }
+  let call = try self.start(method, url, body, headers, contentType, stream: false)
+  return self.received(call, url)
+}
+
+fn Client.exchangeFollowing(self, limit: int, method: string, url: string, body: Body, headers: Headers, contentType: string): Result<Response, Failure> {
+  var hop = self
+  var verb = method
+  var at = url
+  var sending: Body = body
+  var own = headers
+  var kind = contentType
+  var spent = Duration.millis(0)
+  var left = limit
+  while true {
+    let call = try hop.start(verb, at, sending, own, kind, stream: false)
+    let response = try self.received(call, at)
+    if left <= 0 || !isRedirect(response.status) { return Ok(response) }
+    let location = response.header("Location") else { return Ok(response) }
+    let next = following(at, location) else { return Ok(response) }
+    left -= 1
+    spent = spent.add(Duration.millis(sl_fetch_took_ms(call)))
+    let remaining = self.timeout.add(spent.negated()) // `timeout` covers all of it
+    if remaining.compare(Duration.millis(1)) < 0 { return Err(TimedOut { host: sl_fetch_host(call), stage: .Exchanging, limit: self.timeout }) }
+    if (response.status == 303 && verb != "HEAD") || (verb == "POST" && (response.status == 301 || response.status == 302)) {
+      verb = "GET"
+      sending = ""
+      kind = ""
+      own = own.filter(header => !header[0].lower(ascii: true).startsWith("content-"))
+    } else if oneTime(sending) {
+      return Ok(response) // its pieces have gone to the first place, and aren't made again for the next
+    }
+    let crossing = !sameOrigin(at, next)
+    if crossing { own = own.filter(header => mayCross(header)) }
+    hop = hop with { timeout: remaining, headers: if crossing { hop.headers.filter(header => mayCross(header)) } else { hop.headers } }
+    at = next
+  }
+}
+
+fn Client.received(self, call: FetchCall, url: string): Result<Response, Failure> {
+  let lines = sl_fetch_head(call)
+  let raw = Bytes(sl_fetch_body(call))
+  let bytes = if let decoder = self.decode { try decoder.run(self, call, raw, lines) } else { raw }
+  return Ok(Response { status: sl_fetch_status(call), bytes, protocol: protocolOf(call) ?? "", headerLines: Redacted.new(lines), trailerLines: Redacted.new(sl_fetch_trailers(call)), finalUrl: Redacted.new(url) })
+}
+
+fn Client.unzipped(self, call: FetchCall, raw: Bytes, lines: string): Result<Bytes, Failure> {
+  let coding = (sl_fetch_header(lines, "Content-Encoding") ?? "").trim(ascii: true).lower(ascii: true)
+  if raw.length == 0 || (coding != "gzip" && coding != "x-gzip") { return Ok(raw) }
+  return match gzip.decompress(raw, self.maxBody) {
+    Ok(plain) => Ok(plain)
+    Err(_: gzip.TooLarge) => Err(TooLarge { host: sl_fetch_host(call), limit: "maxBody", max: self.maxBody })
+    Err(wrong: gzip.Invalid) => Err(BrokenResponse { host: sl_fetch_host(call), why: "its body says it's gzip, and ${wrong.why}" })
+  }
+}
+
+fn oneTime(body: Body): bool { // whether it's from `fromPieces`, and so isn't sent to a second place
+  return match body {
+    streamed: Streamed => !streamed.again
+    _ => false
+  }
+}
+
+fn isRedirect(status: int): bool { return status == 301 || status == 302 || status == 303 || status == 307 || status == 308 }
+
+fn mayCross(header: (string, HeaderValue)): bool { // whether another site may see it
+  let (name, value) = header
+  if isSecret(name) || name.lower(ascii: true) == "host" { return false }
+  return match value {
+    _: string => true
+    _: Redacted<string> => false
+  }
+}
+
+// A `Location` is held to the head's limit already, so this is only so that `url` doesn't hold it to one of its own.
+let LONGEST_URL = 1048576
+
+fn sameOrigin(a: string, b: string): bool {
+  let from = urls.parse(a, maxLength: LONGEST_URL) else { return false }
+  let to = urls.parse(b, maxLength: LONGEST_URL) else { return false }
+  return from.sameOrigin(to)
+}
+
+// Where a `Location` leads from `base`, as `url` resolves it, so `%2e` is a dot too, or `None` if it mustn't be followed: one that isn't a URL, another scheme, or
+// `https://` to `http://`, where what was sent would be readable by anyone.
+fn following(base: string, location: string): string? {
+  let from = urls.parse(base, maxLength: LONGEST_URL) else { return None }
+  let to = from.resolve(location.trim(ascii: true), maxLength: LONGEST_URL) else { return None }
+  if to.scheme != "http" && to.scheme != "https" { return None }
+  if from.scheme == "https" && to.scheme == "http" { return None }
+  return to.withFragment(None).toString()
+}
+
+// Sends the request and reads the head, and the body too unless `stream`.
+fn Client.start(self, method: string, url: string, body: Body, headers: Headers, contentType: string, stream: bool): Result<FetchCall, Failure> {
+  let call = self.prepared(method, url, headers, contentType, stream)
+  match body {
+    text: string => { return self.run(call, method, text.toBytes(), headers) }
+    raw: Bytes => { return self.run(call, method, raw, headers) }
+    streamed: Streamed => { return streamed.send(self, call, method, headers) }
+  }
+}
+
+// A request with its headers, before it's sent.
+fn Client.prepared(self, method: string, url: string, headers: Headers, contentType: string, stream: bool): FetchCall {
+  let call = sl_fetch_new(method, url)
+  for (name, value) in headers { addHeader(call, name, value, ifAbsent: false) }
+  for (name, value) in self.headers { addHeader(call, name, value, ifAbsent: true) }
+  if !contentType.isEmpty() { sl_fetch_add_header(call, "Content-Type", contentType, ifAbsent: true) }
+  if stream { sl_fetch_stream(call) } else if let d = self.decode { sl_fetch_add_header(call, "Accept-Encoding", d.accept, ifAbsent: true) }
+  sl_fetch_versions(call, if self.http2 { self.plain.value } else { 0 })
+  return call
+}
+
+fn Client.run(self, call: FetchCall, method: string, body: Bytes, headers: Headers): Result<FetchCall, Failure> {
+  let tls = if let trust = self.tls { trust.config() } else { 0 }
+  sl_fetch_run(call, tls, __as<Bytes, string>(body), self.connectTimeout.__millisUp(), self.timeout.__millisUp(), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.__millisUp())
+  return self.ran(call, method, headers)
+}
+
+fn Client.ran(self, call: FetchCall, method: string, headers: Headers): Result<FetchCall, Failure> {
+  let failure = self.failureOf(call)
+  if let hook = self.onFinish { hook(self.finished(call, method, headers, failure)) }
+  if let wrong = failure { return Err(wrong) }
+  return Ok(call)
+}
+
+fn Client.runPieces(self, call: FetchCall, method: string, headers: Headers, make: fn(Pieces): Result<void, string>, length: int): Result<FetchCall, Failure> {
+  let tls = if let trust = self.tls { trust.config() } else { 0 }
+  sl_fetch_pieces(call, tls, make, length, self.connectTimeout.__millisUp(), self.timeout.__millisUp(), self.maxHead, self.maxBody, self.maxIdlePerHost, self.idleTimeout.__millisUp())
+  // `Streaming.__answered` says how it went, once the head is in.
+  if sl_fetch_unanswered(call) { return Ok(call) }
+  return self.ran(call, method, headers)
+}
+
+// A request whose body is made a piece at a time, which is `sl_fetch_run` in steps: the head goes, each piece goes as `make` sends it, and the response is
+// read. `make` is stopped once there's no use in more, which `Pieces.send` sees to: the request has failed, or the server has answered without waiting for the
+// rest. If the head couldn't go, it isn't called at all. It's also stopped when the request's time is up, wherever it's waiting, as C only looks at the time when
+// a piece is sent, and `make` can wait as long as it likes between pieces, or forever.
+//
+// Over HTTP/2, with an answer that's read as it comes, `make` runs on a task of its own, so the answer can be read while the body is still going, and this
+// returns once the answer's head is in. C stops `make` when the answer ends or is let go of, and when the request's time is up the answer's side finds out.
+fn sl_fetch_pieces(call: FetchCall, tls: int, make: fn(Pieces): Result<void, string>, length: int, connectMs: int, totalMs: int, maxHead: int, maxBody: int, maxIdle: int, idleMs: int) {
+  sl_fetch_begin(call, tls, length, connectMs, totalMs, maxHead, maxBody, maxIdle, idleMs)
+  if sl_fetch_alongside(call) {
+    let sending = sl_fetch_sender(call)
+    let stop = Cancel.new()
+    sl_fetch_stop_sending_with(call, stop.__held())
+    // A task that can't be started, for want of a stack, panics here, and the hold it would have let go of goes now, so the request is still freed.
+    var started = false
+    defer {
+      if !started { sl_fetch_sending_free(sending) }
+    }
+    __background(() => sendAlongside(sending, make, stop))
+    started = true
+    if !sl_fetch_unanswered(call) { sl_fetch_answer(call) }
+    return
+  }
+  let sending = sl_fetch_sender(call)
+  defer sl_fetch_sending_free(sending)
+  if sl_fetch_wants(sending) {
+    let out = Pieces { call: sending, stop: Cancel.after(Duration.millis(sl_fetch_time_left_ms(sending))) }
+    if let Ok(Err(why)) = out.stop.run(() => Ok(make(out))) { sl_fetch_fail(sending, why) }
+    if out.stop.timedOut() { sl_fetch_out_of_time(sending) }
+  }
+  sl_fetch_end(sending)
+}
+
+// The body of a request whose answer is read meanwhile, from a task of its own. A panic in `make` is the caller's, said again where it next reads the answer,
+// as it would be had `make` run on its task, and not the thread's, whose background tasks would all be stopped by it.
+fn sendAlongside(sending: int, make: fn(Pieces): Result<void, string>, stop: Cancel) {
+  defer sl_fetch_sending_free(sending)
+  if sl_fetch_wants(sending) {
+    let out = Pieces { call: sending, stop }
+    match catchPanic(() => stop.run(() => Ok(make(out)))) {
+      Ok(Ok(Err(why))) => sl_fetch_fail(sending, why)
+      Err(panicked) => sl_fetch_panicked(sending, panicked.message())
+      _ => {}
+    }
+  }
+  sl_fetch_end(sending)
+}
+
+// A response whose body is read as it arrives, for anything that comes in pieces (`eventStream` reads server-sent events): `client.stream(...)`, then
+// `while let piece = try res.next() { ... }`. Its head has arrived when it's returned. The body is never kept, so `maxBody` caps its total size, and `timeout` covers all
+// of it, as with any request. Over HTTP/1.1, once a body with a length or chunks has been read to its end, its connection is kept for another request, unless
+// something came after it; dropping it before then or cancelling closes it. Over HTTP/2 it shares a connection: dropping it or cancelling resets only its
+// stream, and one not read to the end within `timeout` is reset by the next request on that connection.
+pub opaque type Streaming = {
+  pub status: int,
+  pub protocol: string, // as in `Response.protocol`
+  headerLines: Redacted<string>,
+  call: FetchCall,
+  client: Client,
+  asked: Option<(string, Headers)> = None, // from `__streamLater`, the method and headers, until the head is in
+}
+
+pub fn Streaming.ok(self): bool { return self.status >= 200 && self.status <= 299 } // whether its status is 2xx
+pub fn Streaming.known(self): Status? { return Status.fromCode(self.status) } // its status by name, as `.NotFound`, or `None` for a code that isn't registered
+pub fn Streaming.header(self, name: string): string? { return sl_fetch_header(self.headerLines.reveal(), name) } // the first header of that name, ignoring case
+pub fn Streaming.headers(self): List<(string, string)> { return pairsOf(self.headerLines.reveal()) } // all headers, in order received
+pub fn Streaming.trailer(self, name: string): string? { return sl_fetch_header(sl_fetch_trailers(self.call), name) } // as `Response.trailer`, once `next` has returned `None`
+pub fn Streaming.trailers(self): List<(string, string)> { return pairsOf(sl_fetch_trailers(self.call)) } // as `Response.trailers`, once `next` has returned `None`
+// For a library whose replies can go on for ever, as gRPC's streams do: from here on `timeout` no longer covers it, as with `eventStream` once its head is in.
+pub fn Streaming.__unlimit(self) { sl_fetch_unlimit(self.call) }
+
+// The next piece of the body, as much as has arrived up to 64 KiB, or `None` at its end.
+pub fn Streaming.next(self): Result<Bytes?, Failure> {
+  let piece = sl_fetch_next(self.call)
+  if let wrong = self.client.failureOf(self.call) { return Err(wrong) }
+  return if piece.isEmpty() { Ok(None) } else { Ok(Some(Bytes(piece))) }
+}
+
+// Any method, as with `send`, with the body read as it arrives. `onFinish` is called once the head has arrived.
+//
+// Over HTTP/2 a body from `fromPieces` is made on a task of its own, and this returns once the head has arrived, which can be before the body has all gone,
+// so the response can be read as the body is still being made: each piece back, say, before the next goes. Reading nothing for a while holds the server
+// back, which then holds `make` back, by the windows each side gives the other. When the response ends, or the last reference to the `Streaming` is dropped,
+// `make` is stopped wherever it is. Over HTTP/1.1, all of the body goes before the head is read, as a server there reads a request whole before it responds.
+pub fn Client.stream(self, method: string, url: string, body: Body = "", headers: Headers = []): Result<Streaming, Failure> {
+  let call = try self.start(method, url, body, headers, "", stream: true)
+  return Ok(Streaming { status: sl_fetch_status(call), protocol: protocolOf(call) ?? "", headerLines: Redacted.new(sl_fetch_head(call)), call, client: self })
+}
+
+// For a library whose request and response both stream and can go on for ever, as gRPC's calls both ways do: as `stream`, but with a body from `fromPieces`
+// over HTTP/2 it returns as soon as the request has started, with no head yet, as a server can wait for some of the body before it responds.
+// `__answered` waits for the head. `timeout` covers it until the head is in, and after that nothing does.
+pub fn Client.__streamLater(self, method: string, url: string, body: Streamed, headers: Headers = []): Result<Streaming, Failure> {
+  let call = self.prepared(method, url, headers, "", stream: true)
+  sl_fetch_open_ended(call)
+  let _ = try body.send(self, call, method, headers)
+  let asked = if sl_fetch_unanswered(call) { Some((method, headers)) } else { None }
+  return Ok(Streaming { status: sl_fetch_status(call), protocol: protocolOf(call) ?? "", headerLines: Redacted.new(sl_fetch_head(call)), call, client: self, asked })
+}
+
+// The same stream once its head is in, for one from `__streamLater`, and `onFinish` is called then.
+pub fn Streaming.__answered(self): Result<Streaming, Failure> {
+  let (method, headers) = self.asked else { return Ok(self) }
+  sl_fetch_answer(self.call)
+  let call = try self.client.ran(self.call, method, headers)
+  return Ok(Streaming { status: sl_fetch_status(call), protocol: protocolOf(call) ?? "", headerLines: Redacted.new(sl_fetch_head(call)), call, client: self.client })
+}
+
+// Server-sent events, as a browser's `EventSource` reads them: the client's end of `http`'s `.eventStream`.
+//
+//   let events = client.eventStream<Event = Note>("http://localhost:8080/events")
+//   while let note = try events.next() {
+//     print("${note.event}: ${note.data.text}")
+//   }
+//
+// It connects at the first `next`. When the connection ends or drops, it waits and connects again, sending the last `id` it got as `Last-Event-ID`. It waits
+// `retry`, or what the server's last `retry:` said, up to `maxRetry`. It stops, and `next` returns `None` or an `Err`, when:
+//
+// - the server responds with 204, which means there are no more events;
+// - it responds with another status that isn't 2xx, or with something other than `text/event-stream`;
+// - a connection fails in a way that won't get better, such as `TlsFailed`;
+// - an event is over `maxEvent` bytes.
+//
+// It retries after a 429, 502, 503 or 504, which a server returns while it's busy or restarting, and after `Dns`, `Refused`, `Unreachable`, `TimedOut` and
+// `Closed`. It keeps trying for as long as `next` is called, as a browser does, so a `Cancel` is how to give up.
+//
+// Each connection is a request: it sends `headers` and the client's, and `onFinish` is called for each. `timeout` covers each until its head has come, and after
+// that there's no limit, as events can go on for ever. A redirect isn't followed.
+pub fn Client.eventStream<Event: Marshal = string>(
+  self,
+  url: string,
+  headers: Headers = [],
+  format: json.Format? = None, // how `data` that's JSON spells `Event`'s fields
+  retry: Duration = Duration.seconds(3), // how long to wait before connecting again, until the server says
+  maxRetry: Duration = Duration.minutes(5), // the longest the server can make it wait
+  maxEvent: int = 1048576, // the most an event can be, in bytes, counting every line of it
+): EventStream<Event> {
+  return EventStream {
+    client: self with { maxBody: 9223372036854775807 },
+    url,
+    headers,
+    decode: text => dataOf<Event>(text, format),
+    firstRetry: retry,
+    maxRetry,
+    reader: EventReader.new(maxEvent),
+    call: None,
+    host: "",
+    pause: None,
+    tried: false,
+    over: false,
+    failed: None,
+  }
+}
+
+// An event's data as an `Event`: a `string` as it is, with no JSON involved, and anything else from JSON.
+fn dataOf<Event: Marshal>(text: string, format: json.Format?): Result<Event, Problems> {
+  if __isType<Event, string>() { return Ok(__asSame<string, Event>(text)) }
+  return if let f = format { f.decode<Event>(text) } else { json.decode<Event>(text) }
+}
+
+// An event from an event stream.
+pub type ServerEvent<T = string> = {
+  event: string, // its `event:` field, or `message` if it had none, as in a browser
+  data: T, // its `data:` lines, joined with `\n`. A `string` is that text as it is, and anything else is decoded from it as JSON
+  id: string, // the last `id:` the server sent, with this event or before it, or `""` if none
+}
+
+// The events from `Client.eventStream`. Dropping it closes its connection.
+pub mutable opaque type EventStream<Event = string> = {
+  client: Client,
+  url: string,
+  headers: Headers,
+  decode: fn(string): Result<Event, Problems>,
+  firstRetry: Duration,
+  maxRetry: Duration,
+  reader: EventReader,
+  var call: FetchCall?, // the connection being read
+  var host: string,
+  var pause: Duration?, // what a 429 or 503 asked for with `Retry-After`
+  var tried: bool, // whether it has connected before, so it waits before the next
+  var over: bool,
+  var failed: EventFailure?, // why it's over, until `next` has reported it
+}
+
+pub type NotEvents = { host: string, status: int, contentType: string } // an event stream was requested, and this was returned instead, such as a 401 or a page of HTML
+pub fn NotEvents.toString(self): string { return "${self.host} answered ${self.status} with `${self.contentType}` rather than an event stream" } // what's wrong, in words
+
+pub type EventTooLarge = { host: string, max: int } // an event was over `max` bytes, which is `eventStream`'s `maxEvent`
+pub fn EventTooLarge.toString(self): string { return "${self.host} sent an event of more than ${self.max} bytes, which is `eventStream`'s `maxEvent`: `client.eventStream(url, maxEvent: ...)` takes more" } // what's wrong, in words
+
+// What reading events can fail with: anything a request can, plus `NotEvents` and `EventTooLarge`. `format.Problems` is data that isn't an `Event`.
+pub alias EventFailure = Failure | NotEvents | EventTooLarge
+
+// The next event, waiting as long as it takes, or `None` once the server has responded with 204. After an `Err`, the stream is over and `next` returns `None`, except
+// for `format.Problems`, which skips that one event. A `Cancel` stops it wherever it's waiting and closes the connection, and the next call connects again.
+pub fn EventStream.next(self): Result<ServerEvent<Event>?, EventFailure> {
+  while true {
+    if let raw = self.reader.take() {
+      return Ok(ServerEvent { event: raw.event, data: try self.decode(raw.data), id: raw.id })
+    }
+    if self.over {
+      let wrong = self.failed else { return Ok(None) }
+      self.failed = None
+      return Err(wrong)
+    }
+    if let call = self.call {
+      let piece = sl_fetch_next(call)
+      if let wrong = self.client.failureOf(call) {
+        self.call = None
+        if !worthRetrying(wrong) {
+          self.over = true
+          return Err(wrong)
+        }
+      } else if piece.isEmpty() {
+        self.call = None
+      } else if !self.reader.feed(Bytes(piece)) {
+        // The events before it in this piece go first.
+        self.call = None
+        self.over = true
+        self.failed = EventTooLarge { host: self.host, max: self.reader.limit }
+      }
+    } else {
+      try self.connect()
+    }
+  }
+}
+
+// The last `id` the server sent, which goes as `Last-Event-ID` when it connects again.
+pub fn EventStream.lastId(self): string { return self.reader.lastId }
+
+// How long it waits before connecting again: `retry`, or the server's last `retry:` up to `maxRetry`.
+pub fn EventStream.retry(self): Duration {
+  let ms = self.reader.retryMs else { return self.firstRetry }
+  return if ms >= self.maxRetry.wholeMillis() { self.maxRetry } else { Duration.millis(ms) }
+}
+
+fn EventStream.connect(self): Result<void, EventFailure> {
+  if self.tried { sleep(self.pause ?? self.retry()) }
+  self.tried = true
+  self.pause = None
+  self.reader.restart()
+  var own = self.headers
+  if !own.any(header => header[0].lower(ascii: true) == "accept") {
+    let kind: HeaderValue = "text/event-stream"
+    own = own.add(("Accept", kind))
+  }
+  if !self.reader.lastId.isEmpty() {
+    let last: HeaderValue = self.reader.lastId
+    own = own.add(("Last-Event-ID", last))
+  }
+  let call = match self.client.start("GET", self.url, "", own, "", stream: true) {
+    Ok(call) => call
+    Err(wrong) => {
+      if worthRetrying(wrong) { return Ok() }
+      self.over = true
+      return Err(wrong)
+    }
+  }
+  self.host = sl_fetch_host(call)
+  let status = sl_fetch_status(call)
+  let head = sl_fetch_head(call)
+  if status == 204 {
+    self.over = true
+    return Ok()
+  }
+  if status == 429 || status == 502 || status == 503 || status == 504 {
+    if let seconds = (sl_fetch_header(head, "Retry-After") ?? "").trim(ascii: true).toInt(), seconds >= 0 {
+      let asked = if seconds >= self.maxRetry.wholeSeconds() { self.maxRetry } else { Duration.seconds(seconds) }
+      if asked.compare(self.retry()) > 0 { self.pause = asked }
+    }
+    return Ok()
+  }
+  let kind = sl_fetch_header(head, "Content-Type") ?? ""
+  let media = if let (before, _) = kind.splitOnce(";") { before } else { kind }
+  if status < 200 || status > 299 || media.trim(ascii: true).lower(ascii: true) != "text/event-stream" {
+    self.over = true
+    return Err(NotEvents { host: self.host, status, contentType: kind })
+  }
+  sl_fetch_unlimit(call)
+  self.call = call
+  return Ok()
+}
+
+fn worthRetrying(wrong: Failure): bool { // whether a connection that failed that way is tried again
+  return match wrong {
+    _: Dns => true
+    _: Refused => true
+    _: Unreachable => true
+    _: TimedOut => true
+    _: Closed => true
+    _ => false
+  }
+}
+
+// Reads `text/event-stream` by WHATWG's rules, a piece at a time, however the pieces are cut. What it has read lasts across connections; what's half read doesn't.
+mutable type EventReader = {
+  limit: int,
+  ready: MutList<ServerEvent>, // events read and not yet taken
+  var taken: int,
+  var line: MutBytes, // the line so far
+  data: MutList<string>, // the `data:` lines of the event so far
+  var size: int, // bytes of the event so far, before `line`
+  var event: string,
+  var id: string, // the last `id:`, which goes with the next event
+  var lastId: string, // the `id` of the last event, which is what's sent when connecting again
+  var retryMs: int?,
+  var afterCr: bool, // whether the last piece ended in a CR, so an LF first in the next is the same line end
+  var first: bool, // whether no line has ended on this connection, so one could start with a BOM
+}
+
+fn EventReader.new(limit: int): EventReader {
+  return EventReader { limit, ready: MutList.empty(), taken: 0, line: MutBytes.empty(), data: MutList.empty(), size: 0, event: "", id: "", lastId: "", retryMs: None, afterCr: false, first: true }
+}
+
+// For a new connection, where half an event from the last is dropped.
+fn EventReader.restart(self) {
+  self.line = MutBytes.empty()
+  self.data.clear()
+  self.size = 0
+  self.event = ""
+  self.id = self.lastId
+  self.afterCr = false
+  self.first = true
+}
+
+fn EventReader.take(self): ServerEvent? {
+  let next = self.ready.get(self.taken) else { return None }
+  self.taken += 1
+  if self.taken == self.ready.length {
+    self.ready.clear()
+    self.taken = 0
+  }
+  return next
+}
+
+// Reads a piece, and says false if the event it's in is over the limit.
+fn EventReader.feed(self, piece: Bytes): bool {
+  var start = 0
+  if self.afterCr && piece.length > 0 && piece.at(0) == 0x0A { start = 1 }
+  self.afterCr = false
+  var at = start
+  while at < piece.length {
+    let byte = piece.at(at)
+    if byte == 0x0A || byte == 0x0D {
+      if !self.add(piece.slice(start, to: at)) { return false }
+      self.endLine()
+      if byte == 0x0D {
+        if at + 1 == piece.length {
+          self.afterCr = true
+        } else if piece.at(at + 1) == 0x0A {
+          at += 1
+        }
+      }
+      start = at + 1
+    }
+    at += 1
+  }
+  return self.add(piece.slice(start))
+}
+
+fn EventReader.add(self, part: Bytes): bool {
+  self.line.pushAll(part)
+  return self.size + self.line.length <= self.limit
+}
+
+fn EventReader.endLine(self) {
+  let bytes = self.line.freeze()
+  self.line = MutBytes.empty()
+  self.size += bytes.length + 1
+  let bom = self.first && bytes.startsWith(BOM)
+  self.first = false
+  let text = (if bom { bytes.slice(3) } else { bytes }).toTextLossy()
+  if text.isEmpty() {
+    self.dispatch()
+    return
+  }
+  if text.startsWith(":") { return }
+  let (name, value) = if let (before, after) = text.splitOnce(":") { (before, if after.startsWith(" ") { after.slice(1) } else { after }) } else { (text, "") }
+  if name == "data" {
+    self.data.push(value)
+  } else if name == "event" {
+    self.event = value
+  } else if name == "id" {
+    if !value.contains("\0") { self.id = value }
+  } else if name == "retry" {
+    if digitsOnly(value) { self.retryMs = value.toInt() ?? 9223372036854775807 }
+  }
+}
+
+// At a blank line: the event so far, if it has data.
+fn EventReader.dispatch(self) {
+  self.lastId = self.id
+  if !self.data.isEmpty() { self.ready.push(ServerEvent { event: if self.event.isEmpty() { "message" } else { self.event }, data: self.data.join("\n"), id: self.id }) }
+  self.data.clear()
+  self.size = 0
+  self.event = ""
+}
+
+fn digitsOnly(text: string): bool {
+  if text.isEmpty() { return false }
+  for at in 0..text.length {
+    let byte = text.byteAt(at)
+    if byte < 0x30 || byte > 0x39 { return false }
+  }
+  return true
+}
+
+let BOM = Bytes.new([0xEF, 0xBB, 0xBF])
+
+// Events from a stream cut into these pieces, each as `event|data|id`, with `retry=ms` where its retry changed, and `too large` where one was. For tests.
+test pub fn eventsIn(pieces: List<Bytes>, maxEvent: int = 1048576): List<string> {
+  let reader = EventReader.new(maxEvent)
+  let out = MutList.empty<string>()
+  var retry: int? = None
+  for piece in pieces {
+    if !reader.feed(piece) {
+      out.push("too large")
+      break
+    }
+    if reader.retryMs != retry {
+      retry = reader.retryMs
+      out.push("retry=${retry ?? -1}")
+    }
+    while let event = reader.take() { out.push("${event.event}|${event.data}|${event.id}") }
+  }
+  return out.freeze()
+}
+
+fn Client.failureOf(self, call: FetchCall): Failure? {
+  let kind = sl_fetch_kind(call)
+  if kind == 0 { return None }
+  let host = sl_fetch_host(call)
+  let why = sl_fetch_why(call)
+  let shortest = if self.connectTimeout.compare(self.timeout) < 0 { self.connectTimeout } else { self.timeout }
+  match kind {
+    1 => { return BadRequest { why } }
+    2 => { return Dns { host, why } }
+    3 => { return Refused { host, port: sl_fetch_port(call) } }
+    4 => { return Unreachable { host, port: sl_fetch_port(call), why } }
+    5 => { return TimedOut { host, stage: .Connecting, limit: shortest } }
+    6 => { return TimedOut { host, stage: .Exchanging, limit: self.timeout } }
+    7 => { return TlsFailed { host, why } }
+    8 => { return BrokenResponse { host, why } }
+    9 => { return TooLarge { host, limit: "maxHead", max: self.maxHead } }
+    10 => { return TooLarge { host, limit: "maxBody", max: self.maxBody } }
+    _ => { return Closed { host, responded: sl_fetch_responded(call), why } }
+  }
+}
+
+fn Client.finished(self, call: FetchCall, method: string, headers: Headers, failure: Failure?): Finished {
+  let seen = Request { method, url: sl_fetch_shown_url(call), headers: covered(headers) }
+  let status = if failure is Some(_) { None } else { Some(sl_fetch_status(call)) }
+  return Finished { request: seen, status, failure, took: Duration.millis(sl_fetch_took_ms(call)), reused: sl_fetch_reused(call), retried: sl_fetch_retried(call), protocol: protocolOf(call) }
+}
+
+// One part of a `multipart/form-data` body: a field of a form, which `formField`, `formFile` and `formBytes` make.
+pub opaque type Part = { name: string, filename: string?, contentType: string?, content: Bytes, path: string? }
+
+// A text field of a form.
+pub fn formField(name: string, value: string): Part { return Part { name, filename: None, contentType: None, content: value.toBytes(), path: None } }
+
+// A file of a form, read from `path` as the request is sent, so it's never all in memory. `filename` is what the server is told it's called: the last part of
+// `path`, unless given.
+pub fn formFile(name: string, path: string, filename: string? = None, contentType: string = "application/octet-stream"): Part {
+  return Part { name, filename: Some(filename ?? path.slice((path.lastIndexOf("/") ?? -1) + 1)), contentType: Some(contentType), content: Bytes(""), path: Some(path) }
+}
+
+// A file of a form whose content is in memory already.
+pub fn formBytes(name: string, data: Bytes, filename: string, contentType: string = "application/octet-stream"): Part {
+  return Part { name, filename: Some(filename), contentType: Some(contentType), content: data, path: None }
+}
+
+// Sends a form as `multipart/form-data`, which is how a browser sends one with a file in it, as RFC 7578 has it:
+// `client.upload(url, [fetch.formField("title", "Cat"), fetch.formFile("photo", "cat.jpg")])`. A POST, unless `method` says otherwise. A file is as long as it was when
+// this was called, and a `BadRequest` if it can't be read or gets shorter meanwhile, as is a name, file name or type with a control character in it. So is a
+// `Content-Type` in `headers`, as the form's own says where its parts end, and one the client sends with every request is replaced by it. A redirect isn't
+// followed, whatever the client's `redirects`, and comes back as the 3xx.
+pub fn Client.upload(self, url: string, parts: List<Part>, headers: Headers = [], method: string = "POST"): Result<Response, Failure> {
+  if headers.any(header => header[0].lower(ascii: true) == "content-type") { return Err(BadRequest { why: "a form says what its own `Content-Type` is, so `upload` can't be given one" }) }
+  let boundary = "sloppy-${Uuid.v7()}"
+  let pieces = MutList.empty<Bytes>()
+  let files = MutList.empty<(int, string)>()
+  var length = 0
+  for part in parts {
+    if hasControl(part.name) || hasControl(part.filename ?? "") || hasControl(part.contentType ?? "") { return Err(BadRequest { why: "a part's name, file name and type can't have a control character in them, such as a line break" }) }
+    var head = "--${boundary}\r\nContent-Disposition: form-data; name=\"${quoted(part.name)}\""
+    if let filename = part.filename { head = "${head}; filename=\"${quoted(filename)}\"" }
+    if let kind = part.contentType { head = "${head}\r\nContent-Type: ${kind}" }
+    let start = "${head}\r\n\r\n".toBytes()
+    pieces.push(start)
+    length += start.length
+    if let path = part.path {
+      files.push((length, path))
+    } else {
+      pieces.push(part.content)
+      length += part.content.length
+    }
+    pieces.push("\r\n".toBytes())
+    length += 2
+  }
+  pieces.push("--${boundary}--\r\n".toBytes())
+  let kind: HeaderValue = "multipart/form-data; boundary=${boundary}"
+  let all = headers.add(("Content-Type", kind))
+  let call = self.prepared(method, url, all, "", stream: false)
+  for (at, path) in files.freeze() { sl_fetch_add_file(call, at, path, 0, -1) }
+  return self.received(try self.run(call, method, Bytes.join(pieces.freeze()), all), url)
+}
+
+fn hasControl(text: string): bool {
+  for at in 0..text.length {
+    let byte = text.byteAt(at)
+    if byte < 0x20 || byte == 0x7F { return true }
+  }
+  return false
+}
+
+// As it goes between the quotes of a part's name, where curl and Go's readers undo the same two.
+fn quoted(text: string): string { return text.replace("\\", "\\\\").replace("\"", "\\\"") }
+
+// Closes the idle connections kept in this process, for every client; on another core, at that core's next request. Connections in use aren't affected. The program's
+// end does this anyway, but it's the only way a server gets a TLS goodbye, and it frees descriptors after talking to many hosts.
+pub fn closeIdle() { sl_fetch_close_idle() }
+
+// WebSockets, from the client's end: `client.webSocket(url) { socket => ... }` opens one, runs the block with it, and closes it when the block is done.
+//
+//   let said = try client.webSocket<In = Note, Out = Say>("wss://chat.example.com/api/chat") { socket =>
+//     socket.send(Say { text: "hello" })
+//     socket.recv()
+//   }
+//
+// The socket has the methods of `http`'s end: `recv()`, `recvWithin(d)`, `send(value)`, `ping()`, `close(code:, reason:)`, `closing()` and
+// `protocol`. The block runs on the task that asks, and its connection is its own. A status other than `101` is a `Declined`.
+extern "fetch.h" {
+  fn sl_fetch_ws_open(call: FetchCall, tls: int, protocols: string, connectMs: int, totalMs: int, maxHead: int, maxMessage: int)
+  fn sl_fetch_ws_take(call: FetchCall): int
+  fn sl_fetch_ws_protocol(socket: int): string
+  fn sl_fetch_ws_send(socket: int, opcode: int, payload: string): bool
+  fn sl_fetch_ws_close(socket: int, code: int, reason: string)
+  fn sl_fetch_ws_read(socket: int): int
+  fn sl_fetch_ws_message(socket: int): string
+  fn sl_fetch_ws_peer_code(socket: int): int
+  fn sl_fetch_ws_peer_reason(socket: int): string
+  fn sl_fetch_ws_free(socket: int)
+}
+
+pub type Declined = { host: string, status: int, body: string } // a WebSocket was requested but this was returned instead, such as a `401`, with its body as text
+pub fn Declined.toString(self): string { return "${self.host} answered ${self.status} rather than opening a WebSocket" } // what's wrong, in words
+
+// What opening a WebSocket can fail with: anything a request can, plus `Declined`.
+pub alias SocketFailure = Failure | Declined
+
+// What the other side sent when it closed: an RFC 6455 code and a reason, which can be empty. 1005 means a close with no code, and 1006 means none ever came.
+pub type Closing = { code: int, reason: string }
+
+// The client's end of a WebSocket, passed to `Client.webSocket`'s block. It receives `In` and sends `Out`, as text: a `string` as is and anything else as JSON, except
+// `Bytes`, which is a binary message. It's closed once the block is done, and sending on it after that panics.
+pub opaque type WebSocket<In = string, Out = string> = {
+  conn: int,
+  live: Atom<bool>,
+  inbox: Channel<In>,
+  heard: Atom<Closing?>,
+  closing: Channel<bool>,
+  stopUse: Cancel,
+  stopReader: Cancel,
+  encode: fn(Out): string,
+  format: json.Format?,
+  pub protocol: string?, // the subprotocol the server chose from those offered
+}
+
+// The next message, waiting as long as it takes, or `None` once either side has closed the socket; `closing()` says how.
+pub fn WebSocket.recv(self): In? { return self.inbox.recv() }
+
+// `recv`, waiting at most `limit`.
+pub fn WebSocket.recvWithin(self, limit: Duration): Recv<In> { return self.inbox.recvWithin(limit) }
+
+// Sends one message. If the socket has closed, this ends the block and `webSocket` returns a `Closed`, since nothing more can be received.
+pub fn WebSocket.send(self, value: Out) {
+  if __isType<Out, Bytes>() { self.frame(2, __unchecked(__asSame<Out, Bytes>(value))) } else { self.frame(1, self.encode(value)) } // a binary message for `Bytes`
+}
+
+// Sends a ping, which the server replies to by itself, and which stops a proxy deciding a quiet connection is dead.
+pub fn WebSocket.ping(self) { self.frame(9, "") }
+
+// Starts closing from this end, with a code and reason other than the 1000 sent when the block ends. `recv` returns `None` once the server closes too, or after a second
+// if it doesn't. Panics on a code that can't be sent: anything but 1000 to 1003, 1007 to 1014, and 3000 to 4999.
+pub fn WebSocket.close(self, code: int = 1000, reason: string = "") {
+  if !((code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1014) || (code >= 3000 && code <= 4999)) { panic("a WebSocket can't be closed with ${code}: it's 1000 for an ordinary end, or 4000 to 4999 for the program's own") }
+  if reason.length > 123 { panic("a close's reason can be at most 123 bytes, and this is ${reason.length}") }
+  self.check()
+  sl_fetch_ws_close(self.conn, code, reason)
+  let _ = self.closing.trySend(true)
+}
+
+// How the socket closed, once it has, or `None` until then.
+pub fn WebSocket.closing(self): Closing? { return self.heard.get() }
+
+fn WebSocket.check(self) {
+  if !self.live.get() { panic("this socket's block has finished, so it's closed") }
+}
+
+fn WebSocket.frame(self, opcode: int, payload: string) {
+  self.check()
+  if !sl_fetch_ws_send(self.conn, opcode, payload) {
+    self.stopUse.cancel()
+    yield()
+  }
+}
+
+// A message as an `In`: a `string` takes the text as is, `void` takes nothing, and anything else is JSON. Otherwise it's the close code and reason.
+fn messageOf<In: Marshal>(kind: int, payload: string, format: json.Format?): Result<In, (int, string)> {
+  if __isVoid<In>() { return Err((1003, "this socket takes no messages")) }
+  // A socket of `Bytes` takes binary messages, as is, and any other takes text.
+  if __isType<In, Bytes>() {
+    if kind != 2 { return Err((1003, "this socket only takes binary messages")) }
+    return Ok(__asSame<Bytes, In>(payload.toBytes()))
+  }
+  if kind != 1 { return Err((1003, "this socket only takes text")) }
+  // Text as is, with no JSON involved, so a socket of strings doesn't pull JSON in at all.
+  if __isType<In, string>() { return Ok(__asSame<string, In>(payload)) }
+  return match if let f = format { f.decode<In>(payload) } else { json.decode<In>(payload) } {
+    Ok(value) => Ok(value)
+    Err(found) => Err((1007, found.problems.first()?.message ?? "that isn't what this socket takes"))
+  }
+}
+
+fn textOf<T: Marshal>(value: T, format: json.Format?): string {
+  return match value {
+    text: string => text
+    _ => if let f = format { f.encode(value) } else { json.encode(value) }
+  }
+}
+
+fn readMessages<In: Marshal, Out: Marshal>(socket: WebSocket<In, Out>): Result<void, void> {
+  while true {
+    let kind = sl_fetch_ws_read(socket.conn)
+    if kind == 0 { return Ok() }
+    match messageOf<In>(kind, sl_fetch_ws_message(socket.conn), socket.format) {
+      Ok(value) => socket.inbox.send(value)
+      Err((code, why)) => {
+        sl_fetch_ws_close(socket.conn, code, why.cut(123))
+        let _ = socket.closing.trySend(true)
+      }
+    }
+  }
+}
+
+// Opens a WebSocket at a `ws://` or `wss://` URL, runs `use` with it, closes it with 1000 when that's done, and returns what `use` returned. `protocols` are the
+// subprotocols to offer; the server chooses one or none, and `socket.protocol` says which. The handshake follows `connectTimeout` and `timeout` like a request. Once
+// open, `timeout` is how long a started frame has to arrive and how long a send can wait. A message can be up to `maxBody`. A status other than `101` is `Declined`,
+// with the server's response. If the server closes while `use` is still sending, `use` is ended and this returns a `Closed`. `format` spells messages that are JSON as
+// the server does.
+pub fn Client.webSocket<In: Marshal = string, Out: Marshal = string, R>(self, url: string, headers: Headers = [], protocols: List<string> = [], format: json.Format? = None, use: mutable fn(WebSocket<In, Out>): R): Result<R, SocketFailure> {
+  let target = if url.startsWith("ws://") { "http://${url.slice(5)}" } else if url.startsWith("wss://") { "https://${url.slice(6)}" } else { "" }
+  if target.isEmpty() { return Err(BadRequest { why: "a WebSocket's URL starts with `ws://` or `wss://`" }) }
+  let call = sl_fetch_new("GET", target)
+  defer sl_fetch_free(call)
+  for (name, value) in headers { addHeader(call, name, value, ifAbsent: false) }
+  for (name, value) in self.headers { addHeader(call, name, value, ifAbsent: true) }
+  let tls = if let trust = self.tls { trust.config() } else { 0 }
+  sl_fetch_ws_open(call, tls, protocols.join(", "), self.connectTimeout.__millisUp(), self.timeout.__millisUp(), self.maxHead, self.maxBody)
+  let declined = sl_fetch_kind(call) == 12
+  let failure = if declined { None } else { self.failureOf(call) }
+  if let hook = self.onFinish { hook(self.finished(call, "GET", headers, failure)) }
+  if declined { return Err(Declined { host: sl_fetch_host(call), status: sl_fetch_status(call), body: Bytes(sl_fetch_body(call)).toTextLossy() }) }
+  if let wrong = failure { return Err(wrong) }
+  let conn = sl_fetch_ws_take(call)
+  let chosen = sl_fetch_ws_protocol(conn)
+  let socket: WebSocket<In, Out> = WebSocket {
+    conn,
+    live: Atom.new(true),
+    inbox: Channel.bounded(32),
+    heard: Atom.new(None),
+    closing: Channel.bounded(1),
+    stopUse: Cancel.new(),
+    stopReader: Cancel.new(),
+    encode: value => textOf(value, format),
+    format,
+    protocol: if chosen.isEmpty() { None } else { Some(chosen) },
+  }
+  defer {
+    socket.live.set(false)
+    sl_fetch_ws_free(conn)
+  }
+  let host = sl_fetch_host(call)
+  let readerDone: Channel<bool> = Channel.bounded(1)
+  var outcome: R? = None
+  scope s {
+    s.spawn(() => {
+      defer {
+        socket.heard.set(Some(Closing { code: sl_fetch_ws_peer_code(conn), reason: sl_fetch_ws_peer_reason(conn) }))
+        socket.inbox.close()
+        readerDone.close()
+      }
+      let _ = socket.stopReader.run(() => readMessages(socket))
+    })
+    // Once this end has closed, the server has a second to close too.
+    s.spawn(() => {
+      if socket.closing.recv() is Some(_) {
+        sleep(Duration.seconds(1))
+        socket.stopReader.cancel()
+      }
+    })
+    let ran = socket.stopUse.run(() => Ok(use(socket)))
+    if let Ok(value) = ran { outcome = Some(value) }
+    sl_fetch_ws_close(conn, 1000, "")
+    let _ = socket.closing.trySend(true)
+    let _ = readerDone.recvWithin(Duration.seconds(2))
+    s.cancel()
+  }
+  let value = outcome else { return Err(Closed { host, responded: true, why: "the server closed the WebSocket while it was still being used" }) }
+  return Ok(value)
+}

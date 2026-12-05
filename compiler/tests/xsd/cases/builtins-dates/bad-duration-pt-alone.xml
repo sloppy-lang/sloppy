@@ -1,0 +1,4 @@
+<!-- wrong: duration: PT with nothing after it -->
+<root>
+  <duration>PT</duration>
+</root>

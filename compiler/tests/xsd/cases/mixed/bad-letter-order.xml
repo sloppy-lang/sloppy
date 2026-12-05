@@ -1,0 +1,2 @@
+<!-- wrong: closing comes before salutation, and mixed content still follows the model -->
+<letter>Text <closing>Regards</closing> more text <salutation>reader</salutation></letter>

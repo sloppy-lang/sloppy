@@ -1,0 +1,742 @@
+// Request bodies that are sent as they're read or made, for `tests/fetch/test.sh`: `fetch.fromFile` and `fetch.fromPieces` against upload.py over HTTP/1.1, with and without
+// TLS, and against hostile2.c over HTTP/2. It's one program, so that what's leaked, kept open or left unfinished by any of this shows at the end of it.
+//
+//   upload all PLAIN TLS H2 WIDE DIRECTORY   every check, with the certificate to trust in DIRECTORY. WIDE is hostile2 with windows that never run out
+//   upload big URL FILE CA                   sends FILE from its path, and says what came back and how much memory this process ever had
+//   upload many URL FILE CA COUNT            COUNT bodies from FILE's path and COUNT made a piece at a time, all at once, for a server that counts windows
+import std/crypto
+import std/fetch
+import std/format
+import std/json
+import std/resilience
+import std/time { Now }
+import std/tasks { Atom, Cancel }
+import std/env
+import std/fs
+
+mutable type Tally = { var failed: int, var passed: int }
+
+fn Tally.check(self, what: string, good: bool, shown: string = "") {
+  if good {
+    self.passed += 1
+  } else {
+    self.failed += 1
+    print("FAILED upload: ${what}${if shown.isEmpty() { "" } else { ": ${shown}" }}")
+    // For a mutation run, where one failure is all it needs to know, and the next might wait out a request's whole time.
+    if env.get("FETCH_FAIL_FAST").isSome() { exit(1) }
+  }
+}
+
+fn Tally.same(self, what: string, got: string, wanted: string) {
+  self.check(what, got == wanted, shown: "wanted `${wanted}`, and got `${got}`")
+}
+
+fn kindOfFailure(e: fetch.Failure): string {
+  return match e {
+    bad: fetch.BadRequest => "BadRequest: ${bad.why}"
+    _: fetch.Dns => "Dns"
+    _: fetch.Refused => "Refused"
+    _: fetch.Unreachable => "Unreachable"
+    t: fetch.TimedOut => if t.stage is .Connecting { "Timeout connecting" } else { "Timeout exchanging" }
+    _: fetch.TlsFailed => "TlsFailed"
+    _: fetch.BrokenResponse => "BrokenResponse"
+    big: fetch.TooLarge => "TooLarge ${big.limit}"
+    closed: fetch.Closed => "Closed: ${closed.why}"
+    _: format.Problems => "Problems"
+  }
+}
+
+fn kindOf(result: Result<fetch.Response, fetch.Failure>): string {
+  return match result {
+    Ok(res) => "${res.status} ${res.text()}"
+    Err(e) => kindOfFailure(e)
+  }
+}
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+fn openFds(): int { return (fs.list("/proc/self/fd") ?? []).length }
+
+fn connOf(result: Result<fetch.Response, fetch.Failure>): string {
+  return if let Ok(res) = result { res.header("X-Conn") ?? "none" } else { "failed" }
+}
+
+fn sumOf(data: string | Bytes): string { return crypto.sha256(data).toHex() }
+
+fn sumOfFile(path: string, offset: int = 0, length: int? = None): string {
+  return crypto.hashFile(.Sha256, path, offset: offset, length: length).expect("the test's own file can be read").toHex()
+}
+
+let EMPTY_SUM = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+// A body of those pieces, which counts how many of them it got as far as making, can take its time over each, and can fail in place of piece number `failAt`,
+// or in place of ending if that's how many there are.
+fn pieces(parts: List<Bytes>, length: int? = None, asked: Atom<int> = Atom.new(0), failAt: int? = None, wait: Duration? = None): fetch.Streamed {
+  return fetch.fromPieces(out => {
+    for at, part in parts {
+      asked.update(n => n + 1)
+      if let slow = wait { sleep(slow) }
+      if failAt == Some(at) { return Err(Error("the disk is on fire")) }
+      out.send(part)
+    }
+    if failAt == Some(parts.length) { return Err(Error("the disk is on fire")) }
+    return Ok()
+  }, length: length)
+}
+
+fn texts(parts: List<string>): List<Bytes> { return parts.map(part => part.toBytes()) }
+
+// Pieces that stop coming after the first, waiting for something that never comes, which has to end when the request's time is up: `fetch` only sees the time
+// when a piece is sent, so its own deadline has to stop them where they wait. The rest of what's about a request's time, each way of stalling and pieces
+// slower than it, is sim.slop's, to the millisecond and over each transport; this is the one that real sockets and a real clock still do.
+fn stalling(t: Tally, url: string, how: string, tls: fetch.Trust?) {
+  let hurried = fetch.client(timeout: Duration.millis(400), tls: tls)
+  let stalls = fetch.fromPieces(out => {
+    out.send("first")
+    let never: Channel<int> = Channel.bounded(1)
+    let _ = never.recv()
+    out.send("late")
+    return Ok()
+  })
+  let began = nowMs()
+  t.same("${how}: pieces waiting forever after the first piece", kindOf(hurried.send("PUT", url, body: stalls)), "Timeout exchanging")
+  t.check("${how}: end when its time is up", nowMs() - began < 1500, shown: "${nowMs() - began} ms")
+}
+
+// 2,000 pieces of 32 KiB, which is more than a server that isn't reading will ever take.
+fn manyPieces(): List<Bytes> {
+  let piece = "p".repeat(32768).toBytes()
+  let out = MutList.empty<Bytes>()
+  for _ in 0..2000 { out.push(piece) }
+  return out.freeze()
+}
+
+fn hexOf(number: int): string { // as a chunk's size is written
+  var left = number
+  var out = ""
+  while left > 0 {
+    out = "${"0123456789abcdef".slice(left % 16, to: left % 16 + 1)}${out}"
+    left = left / 16
+  }
+  return if out.isEmpty() { "0" } else { out }
+}
+
+// `count` pieces of `size` random bytes, and the SHA-256 of them all, taken a piece at a time as they're made.
+fn randomPieces(count: int, size: int): (List<Bytes>, string) {
+  let made = MutList.empty<Bytes>()
+  let taking = crypto.hasher(.Sha256)
+  for _ in 0..count {
+    let piece = crypto.randomBytes(size)
+    taking.add(piece)
+    made.push(piece)
+  }
+  return (made.freeze(), taking.finish().toHex())
+}
+
+type Files = {
+  small: string, // 300,000 random bytes
+  big: string, // 64 MiB that's mostly a hole, with random bytes at each end
+  shrinking: string, // a copy of `big`, for a test to cut short
+  bigSum: string,
+}
+
+// A path with a name of its own, for `last` to ask after that request and no other. A request that fails here may not have had its head read there yet.
+fn named(path: string): string { return "${path}?${crypto.randomBytes(6).toHex()}" }
+
+// What became of the request to `path`, from `named`, once the server knows: how much of its body came, and `whole` or `cut`.
+fn last(client: fetch.Client, base: string, path: string): string {
+  for _ in 0..400 {
+    let said = kindOf(client.get("${base}/last${path}"))
+    if said != "200 reading" && said != "200 nothing" { return said }
+    sleep(Duration.millis(25))
+  }
+  return "the server never knew"
+}
+
+fn connNow(client: fetch.Client, base: string): string { return connOf(client.get("${base}/last/nothing")) } // the connection a request goes on now
+
+fn counts(client: fetch.Client, base: string): string { return kindOf(client.get("${base}/counts")).replace("\n", ", ") }
+
+// Over HTTP/1.1, against upload.py at `base`, which is the same server with TLS or without.
+fn files(t: Tally, base: string, client: fetch.Client, at: Files, how: string) {
+  let _ = counts(client, base)
+  let first = client.send("PUT", "${base}/count", body: "hello")
+  t.same("${how}: a body in memory is as it was", kindOf(first), "200 5 ${sumOf("hello")} length")
+  let whole = client.send("PUT", "${base}/count", body: fetch.fromFile(at.small))
+  t.same("${how}: a file from its path, with its length said", kindOf(whole), "200 300000 ${sumOfFile(at.small)} length")
+  t.same("${how}: over HTTP/1.1", if let Ok(res) = whole { res.protocol } else { "" }, "HTTP/1.1")
+  t.same("${how}: and on the connection that was kept", connOf(whole), connOf(first))
+  t.same("${how}: which is kept after it too", connNow(client, base), connOf(first))
+  t.same("${how}: a part of a file", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile(at.small, offset: 65530, length: Some(131080)))), "200 131080 ${sumOfFile(at.small, offset: 65530, length: Some(131080))} length")
+  t.same("${how}: from a byte to its end", kindOf(client.send("POST", "${base}/count", body: fetch.fromFile(at.small, offset: 299990))), "200 10 ${sumOfFile(at.small, offset: 299990)} length")
+  t.same("${how}: its last byte", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile(at.small, offset: 299999, length: Some(1)))), "200 1 ${sumOfFile(at.small, offset: 299999)} length")
+  t.same("${how}: nothing of it, from its end", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile(at.small, offset: 300000))), "200 0 ${EMPTY_SUM} length")
+  let none = client.send("PUT", "${base}/raw", body: fetch.fromFile(at.small, length: Some(0)))
+  t.same("${how}: nothing of it says it's nothing", if let Ok(res) = none { "${res.status} [${res.text()}] ${res.header("X-Had-Length") ?? ""} ${res.header("X-Had-Encoding") ?? ""} ${res.header("X-Had-Type") ?? ""}" } else { kindOf(none) }, "200 [] 0 - -")
+  let typed = client.send("PUT", "${base}/raw", body: fetch.fromFile(at.small, length: Some(4)), headers: [("Content-Type", "text/x-test")])
+  t.same("${how}: a type of the caller's goes with it", if let Ok(res) = typed { "${res.header("X-Had-Length") ?? ""} ${res.header("X-Had-Type") ?? ""}" } else { kindOf(typed) }, "4 text/x-test")
+  t.same("${how}: a file can be sent again", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile(at.small))), "200 300000 ${sumOfFile(at.small)} length")
+  let kept = fetch.fromFile(at.small, length: Some(100))
+  t.same("${how}: and so can one value, twice", "${kindOf(client.send("PUT", "${base}/count", body: kept))} ${kindOf(client.send("PUT", "${base}/count", body: kept))}", "200 100 ${sumOfFile(at.small, length: Some(100))} length 200 100 ${sumOfFile(at.small, length: Some(100))} length")
+  t.same("${how}: 64 MiB from a path", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile(at.big))), "200 67108864 ${at.bigSum} length")
+
+  let _ = counts(client, base)
+  let before = openFds()
+  t.check("${how}: a file that isn't there", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile("${at.small}.not-there"))).startsWith("BadRequest: a file for the body can't be read: No such file"), shown: kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile("${at.small}.not-there"))))
+  t.same("${how}: a directory", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile("/tmp"))), "BadRequest: a file for the body can't be read: what's there isn't a file")
+  t.same("${how}: a path with a NUL in it", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile("/tmp/a\u{0}b"))), "BadRequest: a file for the body can't be read: Invalid argument")
+  t.same("${how}: an offset past its end", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile(at.small, offset: 300001))), "BadRequest: a file for the body is 300000 bytes, and it was to send 0 from byte 300001")
+  t.same("${how}: a length past its end", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile(at.small, offset: 299999, length: Some(2)))), "BadRequest: a file for the body is 300000 bytes, and it was to send 2 from byte 299999")
+  t.same("${how}: a length that would wrap", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile(at.small, offset: 5, length: Some(9223372036854775807)))), "BadRequest: a file for the body is 300000 bytes, and it was to send 9223372036854775807 from byte 5")
+  t.same("${how}: a negative offset", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile(at.small, offset: -1))), "BadRequest: a file's `offset` and `length` can't be negative")
+  t.same("${how}: a negative length", kindOf(client.send("PUT", "${base}/count", body: fetch.fromFile(at.small, length: Some(-5)))), "BadRequest: a file's `offset` and `length` can't be negative")
+  t.same("${how}: none of those sent anything", counts(client, base), "200 ")
+  t.same("${how}: or left a file open", "${openFds()}", "${before}")
+
+  // A file that gets shorter while it's sent: the request has said how long its body is, so it can only fail.
+  let cut = Cancel.new()
+  var shrunk = "nothing"
+  let slowly = named("/slow/3")
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(150))
+      let _ = fs.writeBytes(at.shrinking, Bytes.new([1, 2, 3]))
+    })
+    shrunk = kindOf(client.send("PUT", "${base}${slowly}", body: fetch.fromFile(at.shrinking)))
+    cut.cancel()
+  }
+  t.same("${how}: a file that gets shorter as it's sent", shrunk, "BadRequest: a file in the body got shorter while it was being sent, or couldn't be read")
+  t.check("${how}: which the server never took for a whole body", last(client, base, slowly).endsWith(" cut"), shown: last(client, base, slowly))
+  t.same("${how}: and nothing of it is left open", "${openFds()}", "${before}")
+}
+
+fn made(t: Tally, base: string, client: fetch.Client, how: string) {
+  let _ = counts(client, base)
+  let chunked = client.send("PUT", "${base}/raw", body: pieces(texts(["hello", "", "abc"])))
+  t.same("${how}: pieces go as chunks, byte for byte", kindOf(chunked), "200 5\r\nhello\r\n3\r\nabc\r\n0\r\n\r\n")
+  t.same("${how}: and say so, with no length", if let Ok(res) = chunked { "${res.header("X-Had-Length") ?? ""} ${res.header("X-Had-Encoding") ?? ""}" } else { "" }, "- chunked")
+  t.same("${how}: no pieces at all", kindOf(client.send("PUT", "${base}/raw", body: pieces([]))), "200 0\r\n\r\n")
+  t.same("${how}: only empty ones", kindOf(client.send("PUT", "${base}/raw", body: pieces(texts(["", "", ""])))), "200 0\r\n\r\n")
+  t.same("${how}: sixteen bytes is `10`", kindOf(client.send("PUT", "${base}/raw", body: pieces(texts(["0123456789abcdef"])))), "200 10\r\n0123456789abcdef\r\n0\r\n\r\n")
+  // Either side of what goes as one write with its size and CRLF, and a piece much bigger than that.
+  for size in [65503, 65504, 65505, 65536, 200000] {
+    let piece = "q".repeat(size)
+    let wanted = "${hexOf(size)}\r\n${piece}\r\n1\r\n!\r\n0\r\n\r\n"
+    let got = client.send("PUT", "${base}/raw", body: pieces(texts([piece, "!"])))
+    t.check("${how}: a chunk of ${size} bytes, byte for byte", got.isOk() && (if let Ok(res) = got { res.text() == wanted } else { false }), shown: kindOf(got).slice(0, to: 60))
+  }
+  let (random, randomSum) = randomPieces(50, 1048576)
+  t.same("${how}: 50 MiB in pieces of 1 MiB", kindOf(client.send("PUT", "${base}/count", body: pieces(random))), "200 52428800 ${randomSum} chunked 50")
+  t.same("${how}: and with its length said", kindOf(client.send("PUT", "${base}/count", body: pieces(random, length: Some(52428800)))), "200 52428800 ${randomSum} length")
+  let asText = fetch.fromPieces(out => {
+    out.send("text, ")
+    out.send("and bytes".toBytes())
+    return Ok()
+  })
+  t.same("${how}: a piece can be text", kindOf(client.send("PUT", "${base}/count", body: asText)), "200 15 ${sumOf("text, and bytes")} chunked 2")
+  let (odd, oddSum) = randomPieces(301, 997)
+  t.same("${how}: small pieces of an odd size", kindOf(client.send("POST", "${base}/count", body: pieces(odd))), "200 300097 ${oddSum} chunked 301")
+
+  let exact = client.send("PUT", "${base}/raw", body: pieces(texts(["hello", "", "abc"]), length: Some(8)))
+  t.same("${how}: pieces with a length go as they are", kindOf(exact), "200 helloabc")
+  t.same("${how}: and say how long", if let Ok(res) = exact { "${res.header("X-Had-Length") ?? ""} ${res.header("X-Had-Encoding") ?? ""}" } else { "" }, "8 -")
+  t.same("${how}: a connection is kept after pieces", connNow(client, base), connOf(exact))
+  t.same("${how}: a length of nothing, and nothing", kindOf(client.send("PUT", "${base}/count", body: pieces([], length: Some(0)))), "200 0 ${EMPTY_SUM} length")
+
+  let wrong: List<(string, List<string>, int, string, string)> = [
+    ("a byte short", ["hello", "abc"], 9, "its body ended after 8 bytes, and its `length` said 9", "8 cut"),
+    ("nothing, of some", [], 5, "its body ended after 0 bytes, and its `length` said 5", "0 cut"),
+    ("a byte over, in its last piece", ["hello", "abc"], 7, "its body is more than the 7 bytes its `length` said", "5 cut"),
+    ("another piece after the last", ["hello", "abc", "!"], 8, "its body is more than the 8 bytes its `length` said", "5 cut"),
+    ("far over, at once", ["hello, there"], 3, "its body is more than the 3 bytes its `length` said", "0 cut"),
+    ("something, of nothing", ["x"], 0, "its body is more than the 0 bytes its `length` said", "-"),
+  ]
+  for (name, parts, length, why, seen) in wrong {
+    let conn = connNow(client, base)
+    let path = named("/count")
+    t.same("${how}: ${name}", kindOf(client.send("PUT", "${base}${path}", body: pieces(texts(parts), length: Some(length)))), "BadRequest: ${why}")
+    if seen != "-" { t.same("${how}: ${name}: the server never has a whole body", last(client, base, path), "200 ${seen}") }
+    t.check("${how}: ${name}: and the connection it was on isn't kept", connNow(client, base) != conn)
+  }
+  t.same("${how}: a negative length", kindOf(client.send("PUT", "${base}/count", body: pieces(texts(["x"]), length: Some(-1)))), "BadRequest: a body's `length` can't be negative")
+
+  // Whatever makes the pieces failing: at once, partway, and in place of saying it's over.
+  for (failAt, seen) in [(0, "0 cut"), (2, "2000 cut"), (3, "3000 cut")] {
+    let conn = connNow(client, base)
+    let parts = ["a".repeat(1000), "b".repeat(1000), "c".repeat(1000)]
+    let path = named("/count")
+    t.same("${how}: pieces that fail at ${failAt}", kindOf(client.send("PUT", "${base}${path}", body: pieces(texts(parts), failAt: Some(failAt)))), "BadRequest: its body couldn't be made: the disk is on fire")
+    t.same("${how}: pieces that fail at ${failAt}: the server has what went and no end", last(client, base, path), "200 ${seen}")
+    t.check("${how}: pieces that fail at ${failAt}: and its connection isn't kept", connNow(client, base) != conn)
+  }
+  let sizedPath = named("/count")
+  let sized = client.send("PUT", "${base}${sizedPath}", body: pieces(texts(["abc", "def"]), length: Some(6), failAt: Some(2)))
+  t.same("${how}: failing in place of saying it's over, with all of its length given", kindOf(sized), "BadRequest: its body couldn't be made: the disk is on fire")
+  t.same("${how}: which the server never has the last piece of", last(client, base, sizedPath), "200 3 cut")
+
+  stalling(t, "${base}/raw", how, client.tls)
+  // One that holds the thread past the request's time, so nothing can stop it, and then sends: that piece doesn't go.
+  let busy = fetch.client(timeout: Duration.millis(300), tls: client.tls)
+  let holding = fetch.fromPieces(out => {
+    out.send("first")
+    let until = nowMs() + 600
+    while nowMs() < until {}
+    out.send("late")
+    return Ok()
+  })
+  let holdingPath = named("/count")
+  t.same("${how}: pieces sent after the request's time is up by one that never waited", kindOf(busy.send("PUT", "${base}${holdingPath}", body: holding)), "Timeout exchanging")
+  t.same("${how}: which the server never has", last(client, base, holdingPath), "200 5 cut")
+
+  // The same body sent twice is made twice, from its start.
+  let made = Atom.new(0)
+  let twice = pieces(texts(["made", " twice"]), asked: made)
+  t.same("${how}: a body is made as it's sent", kindOf(client.send("PUT", "${base}/raw", body: twice)), "200 4\r\nmade\r\n6\r\n twice\r\n0\r\n\r\n")
+  t.same("${how}: and made again, whole, when it's sent again", kindOf(client.send("PUT", "${base}/raw", body: twice)), "200 4\r\nmade\r\n6\r\n twice\r\n0\r\n\r\n")
+  t.same("${how}: which is twice", "${made.get()}", "4")
+  // What makes the pieces isn't called for a request that can't start.
+  let never = Atom.new(0)
+  t.same("${how}: nothing is made for a request with nowhere to go", kindOf(client.send("PUT", "http://127.0.0.1:1/", body: pieces(texts(["x"]), asked: never))), "Refused")
+  t.same("${how}: or with a header that can't be sent", kindOf(client.send("PUT", "${base}/raw", body: pieces(texts(["x"]), asked: never), headers: [("Bad Name", "x")])).slice(0, to: 10), "BadRequest")
+  t.same("${how}: not a piece of it", "${never.get()}", "0")
+
+  // A response read as it comes, to a body sent as it's made.
+  let both = client.stream("PUT", "${base}/count", body: pieces(texts(["one", "two"])))
+  var heard = ""
+  if let Ok(res) = both {
+    while let Ok(Some(piece)) = res.next() { heard = "${heard}${piece.toTextLossy()}" }
+  }
+  t.same("${how}: pieces up and a stream down", heard, "6 ${sumOf("onetwo")} chunked 2")
+  let filed = client.stream("PUT", "${base}/count", body: fetch.fromFile("/proc/self/exe", length: Some(0)))
+  t.check("${how}: a file up and a stream down", filed.isOk())
+}
+
+// A server that answers before it has all of a body, stops reading, or goes.
+fn early(t: Tally, base: string, client: fetch.Client, at: Files, how: string) {
+  let quick = fetch.client(timeout: Duration.seconds(20), tls: client.tls)
+  for (path, wanted) in [("/early/413", "413 early 413"), ("/early-deaf/401", "401 early 401"), ("/early-close/413", "413 early 413"), ("/early/500", "500 early 500")] {
+    let before = connNow(quick, base)
+    let started = nowMs()
+    let filePath = named(path)
+    t.same("${how}: ${path}, before a file has gone, is the answer", kindOf(quick.send("PUT", "${base}${filePath}", body: fetch.fromFile(at.big))), wanted)
+    t.check("${how}: ${path}: and it's heard at once", nowMs() - started < 3000, shown: "${nowMs() - started} ms")
+    let seen = last(quick, base, filePath)
+    t.check("${how}: ${path}: the rest of the file doesn't go", seen.endsWith(" cut") && !seen.contains(" 67108864 "), shown: seen)
+    // The server says nothing about closing after `/early/413`, so it's this end that knows better than to ask anything more over a connection with half
+    // a body on it.
+    let now = connNow(quick, base)
+    t.check("${how}: ${path}: and the connection isn't one to keep", now != before && now.toInt().isSome(), shown: "it was ${before}, and the next request was on ${now}")
+
+    let asked = Atom.new(0)
+    let lots = manyPieces()
+    t.same("${how}: ${path}, before pieces have gone, is the answer", kindOf(quick.send("PUT", "${base}${path}", body: pieces(lots, asked: asked))), wanted)
+    t.check("${how}: ${path}: and the rest of them aren't asked for", asked.get() < 2000, shown: "${asked.get()} asked for")
+    let known = Atom.new(0)
+    t.same("${how}: ${path}, before pieces with a length have gone", kindOf(quick.send("PUT", "${base}${path}", body: pieces(lots, length: Some(65536000), asked: known))), wanted)
+    t.check("${how}: ${path}: and the rest of those aren't asked for", known.get() < 2000, shown: "${known.get()} asked for")
+  }
+
+  // Pieces that are small and slow never fill the socket, and never come to a file's run, so each has to be a look of its own.
+  let slow = Atom.new(0)
+  let small = MutList.empty<Bytes>()
+  for _ in 0..300 { small.push("s".repeat(1000).toBytes()) }
+  t.same("${how}: an answer before small, slow pieces have gone is the answer", kindOf(quick.send("PUT", "${base}/early/413", body: pieces(small.freeze(), asked: slow, wait: Some(Duration.millis(3))))), "413 early 413")
+  t.check("${how}: and the rest of those aren't made", slow.get() < 30, shown: "${slow.get()} of 300 made")
+  // One piece much bigger than the socket takes, to a server that answers once the socket is full and reads no more: there's no run to look between, so it's
+  // looked at while this end waits for room.
+  let whole = "w".repeat(33554432).toBytes()
+  let began = nowMs()
+  t.same("${how}: an answer in the middle of one big piece, from a server that then reads no more", kindOf(quick.send("PUT", "${base}/late-deaf/401", body: pieces([whole]))), "401 late 401")
+  t.check("${how}: which is heard at once", nowMs() - began < 4000, shown: "${nowMs() - began} ms")
+
+  // An answer under 300 doesn't stop the body: a server can answer as it reads.
+  let okPath = named("/early-ok")
+  let ok = quick.send("PUT", "${base}${okPath}", body: fetch.fromFile(at.big))
+  t.same("${how}: a 200 before a file has gone is the answer", kindOf(ok), "200 early ok")
+  t.same("${how}: and all of the file still goes", last(quick, base, okPath), "200 67108864 whole")
+  t.same("${how}: so the connection is kept", connNow(quick, base), connOf(ok))
+  t.same("${how}: `100 Continue` in the middle of a file is passed over", kindOf(quick.send("PUT", "${base}/continue", body: fetch.fromFile(at.big))), "200 67108864 ${at.bigSum} length")
+  t.same("${how}: and in the middle of pieces", kindOf(quick.send("PUT", "${base}/continue", body: pieces(texts(["a", "b"])))), "200 2 ${sumOf("ab")} chunked 2")
+  t.same("${how}: a server that reads slowly gets all of it", kindOf(quick.send("PUT", "${base}/slow/2", body: fetch.fromFile(at.small, length: Some(4194304 - 4194304 + 262144)))), "200 262144 ${sumOfFile(at.small, length: Some(262144))} length")
+
+  let brief = fetch.client(timeout: Duration.millis(600), tls: client.tls)
+  let started = nowMs()
+  t.same("${how}: a server that reads none of a file", kindOf(brief.send("PUT", "${base}/stall", body: fetch.fromFile(at.big))), "Timeout exchanging")
+  t.check("${how}: which takes the time a request has, and no more", nowMs() - started >= 500 && nowMs() - started < 3000, shown: "${nowMs() - started} ms")
+  t.same("${how}: a server that reads none of the pieces", kindOf(brief.send("PUT", "${base}/stall", body: pieces(manyPieces()))), "Timeout exchanging")
+
+  for path in ["/close-mid/100000", "/reset-mid/100000"] {
+    let _ = counts(quick, base)
+    fetch.closeIdle()
+    t.check("${how}: ${path} under a file", kindOf(quick.send("PUT", "${base}${path}", body: fetch.fromFile(at.big))).startsWith("Closed: "), shown: kindOf(quick.send("PUT", "${base}${path}", body: fetch.fromFile(at.big))))
+    fetch.closeIdle()
+    t.check("${how}: ${path} under pieces", kindOf(quick.send("PUT", "${base}${path}", body: pieces(manyPieces()))).startsWith("Closed: "))
+    t.same("${how}: ${path}: each was sent once", counts(quick, base), "200 PUT ${path}=3")
+  }
+}
+
+fn cancelling(t: Tally, base: string, client: fetch.Client, at: Files, how: string) {
+  let patient = fetch.client(timeout: Duration.seconds(20), tls: client.tls)
+  fetch.closeIdle()
+  let lots = manyPieces()
+  for path in ["/slow/50", "/stall"] {
+    let before = openFds()
+    var started = nowMs()
+    let timed = resilience.withTimeout(Duration.millis(200), () => patient.send("PUT", "${base}${path}", body: fetch.fromFile(at.big)))
+    t.check("${how}: `withTimeout` ends a file going to ${path}", timed.isErr() && nowMs() - started < 1500, shown: "${debug(timed.isErr())} in ${nowMs() - started} ms")
+    t.same("${how}: and the file and the connection are closed", "${openFds()}", "${before}")
+
+    started = nowMs()
+    let asked = Atom.new(0)
+    let stopped = resilience.withTimeout(Duration.millis(200), () => patient.send("PUT", "${base}${path}", body: pieces(lots, asked: asked)))
+    t.check("${how}: `withTimeout` ends pieces going to ${path}", stopped.isErr() && nowMs() - started < 1500, shown: "${debug(stopped.isErr())} in ${nowMs() - started} ms")
+    t.check("${how}: which aren't asked for after that", asked.get() < 2000, shown: "${asked.get()} asked for")
+    t.same("${how}: and its connection is closed", "${openFds()}", "${before}")
+
+    let stop = Cancel.new()
+    started = nowMs()
+    var ended = "it carried on"
+    scope s {
+      s.spawn(() => {
+        sleep(Duration.millis(150))
+        stop.cancel()
+      })
+      if stop.run(() => patient.send("PUT", "${base}${path}", body: fetch.fromFile(at.big))).isErr() { ended = "cancelled" }
+    }
+    t.check("${how}: a `Cancel` ends a file going to ${path}", ended == "cancelled" && nowMs() - started < 1500, shown: "${ended} in ${nowMs() - started} ms")
+    t.same("${how}: and leaves nothing open", "${openFds()}", "${before}")
+
+    started = nowMs()
+    leaveEarly(patient, "${base}${path}", at.big)
+    t.check("${how}: leaving a scope ends a file going to ${path}", nowMs() - started < 1500, shown: "${nowMs() - started} ms")
+    t.same("${how}: and leaves nothing open either", "${openFds()}", "${before}")
+    t.same("${how}: the next request is fine", kindOf(patient.send("PUT", "${base}/count", body: fetch.fromFile(at.small, length: Some(3)))), "200 3 ${sumOfFile(at.small, length: Some(3))} length")
+    fetch.closeIdle()
+  }
+}
+
+fn leaveEarly(client: fetch.Client, url: string, path: string) {
+  scope s {
+    s.spawn(() => { let _ = client.send("PUT", url, body: fetch.fromFile(path)) })
+    sleep(Duration.millis(100))
+    return
+  }
+}
+
+fn redirects(t: Tally, base: string, client: fetch.Client, at: Files, how: string) {
+  let following = fetch.client(tls: client.tls, redirects: Some(fetch.follow(3)))
+  let fileSaid = "200 300000 ${sumOfFile(at.small)} length"
+  for code in [301, 302, 307, 308] {
+    let _ = counts(client, base)
+    t.same("${how}: a PUT of a file follows a ${code} with all of the file", kindOf(following.send("PUT", "${base}/redirect/${code}", body: fetch.fromFile(at.small))), fileSaid)
+    t.same("${how}: a ${code}: once to each place", counts(client, base), "200 PUT /count=1, PUT /redirect/${code}=1")
+    t.same("${how}: a PUT of pieces doesn't follow a ${code}, as they've gone", kindOf(following.send("PUT", "${base}/redirect/${code}", body: pieces(texts(["some", "pieces"])))), "${code} ")
+    t.same("${how}: a ${code}: so nothing goes to the new place", counts(client, base), "200 PUT /redirect/${code}=1")
+  }
+  for code in [307, 308] {
+    let _ = counts(client, base)
+    t.same("${how}: a POST of a file follows a ${code} as a POST", kindOf(following.send("POST", "${base}/redirect/${code}", body: fetch.fromFile(at.small))), fileSaid)
+    t.same("${how}: a POST and a ${code}: once to each place", counts(client, base), "200 POST /count=1, POST /redirect/${code}=1")
+    t.same("${how}: a file follows a ${code} that came before it had all gone, whole", kindOf(following.send("PUT", "${base}/early-redirect/${code}", body: fetch.fromFile(at.big))), "200 67108864 ${at.bigSum} length")
+    let asked = Atom.new(0)
+    t.same("${how}: pieces don't follow a ${code} that came before they had all gone", kindOf(following.send("PUT", "${base}/early-redirect/${code}", body: pieces(manyPieces(), asked: asked))), "${code} ")
+    t.check("${how}: a ${code}: and what's left of them is never asked for", asked.get() < 2000, shown: "${asked.get()} asked for")
+    let seen = counts(client, base)
+    t.check("${how}: a ${code}: or sent anywhere", !seen.contains("/count=2") && seen.contains("PUT /count=1"), shown: seen)
+  }
+  // What turns into a GET takes no body with it, so it's followed whatever the body was.
+  for (method, code) in [("POST", 301), ("POST", 302), ("POST", 303), ("PUT", 303)] {
+    let _ = counts(client, base)
+    t.same("${how}: a ${method} of a file follows a ${code} as a GET of nothing", kindOf(following.send(method, "${base}/redirect/${code}", body: fetch.fromFile(at.small))), "200 0 ${EMPTY_SUM} length")
+    t.same("${how}: a ${method} of pieces follows a ${code} as a GET of nothing", kindOf(following.send(method, "${base}/redirect/${code}", body: pieces(texts(["some", "pieces"])))), "200 0 ${EMPTY_SUM} length")
+    t.same("${how}: a ${method} and a ${code}: once each, and a GET each", counts(client, base), "200 GET /count=2, ${method} /redirect/${code}=2")
+  }
+  let plain = client.send("PUT", "${base}/redirect/307", body: fetch.fromFile(at.small))
+  t.same("${how}: a client that follows nothing gets the 307", kindOf(plain), "307 ")
+}
+
+type Heard = { retried: bool, reused: bool, failed: bool }
+
+// What's sent again and what isn't, by counting what the server got.
+fn retries(t: Tally, base: string, client: fetch.Client, at: Files, how: string) {
+  let seen: Channel<Heard> = Channel.bounded(64)
+  let hooked = fetch.client(tls: client.tls, onFinish: done => {
+    let _ = seen.trySend(Heard { retried: done.retried, reused: done.reused, failed: done.failure is Some(_) })
+  })
+  let fileSaid = "200 100 ${sumOfFile(at.small, length: Some(100))} length"
+  let body = fetch.fromFile(at.small, length: Some(100))
+
+  let _ = counts(client, base)
+  fetch.closeIdle()
+  t.same("${how}: the first on a connection", kindOf(hooked.send("PUT", "${base}/second-closes", body: body)), fileSaid)
+  let _ = seen.recv()
+  t.same("${how}: a PUT of a file is sent again when a kept connection had closed", kindOf(hooked.send("PUT", "${base}/second-closes", body: body)), fileSaid)
+  t.check("${how}: which a hook hears", (seen.recv() ?? Heard { retried: false, reused: false, failed: true }).retried)
+  t.same("${how}: so it went three times in all", counts(client, base), "200 PUT /second-closes=3")
+
+  fetch.closeIdle()
+  t.same("${how}: the first on another connection", kindOf(hooked.send("PUT", "${base}/second-closes", body: body)), fileSaid)
+  let _ = seen.recv()
+  let asked = Atom.new(0)
+  t.same("${how}: a PUT of pieces isn't, as nothing here makes them again", kindOf(hooked.send("PUT", "${base}/second-closes", body: pieces(texts(["a", "b"]), asked: asked))), "Closed: a connection kept from before closed with no answer to this, and a body made in pieces isn't made again, so it wasn't sent again")
+  t.check("${how}: so they were made once at most, and not again", asked.get() >= 1 && asked.get() <= 2, shown: "${asked.get()} pieces made, of 2")
+  t.check("${how}: which a hook hears as a failure that wasn't tried again", if let Some(heard) = seen.recv() { heard.failed && !heard.retried && heard.reused } else { false })
+  t.same("${how}: so it went once", counts(client, base), "200 PUT /second-closes=2")
+
+  fetch.closeIdle()
+  t.same("${how}: the first on a third", kindOf(hooked.send("POST", "${base}/second-closes", body: body)), fileSaid)
+  t.same("${how}: a POST of a file isn't either, as a POST never is", kindOf(hooked.send("POST", "${base}/second-closes", body: body)), "Closed: a connection kept from before closed with no answer to this, and it might have been acted on, so it isn't sent twice")
+  t.same("${how}: so that went once too", counts(client, base), "200 POST /second-closes=2")
+
+  // `resilience.retry` calls its work again, and what that does with a body is the body's to say.
+  let policy = resilience.retryEvery(Duration.millis(10), retries: 2)
+  fetch.closeIdle()
+  var tries = 0
+  let again = resilience.retry(policy, () => {
+    tries += 1
+    if tries == 1 { return hooked.send("PUT", "${base}/close-mid/10", body: body) }
+    return hooked.send("PUT", "${base}/count", body: body)
+  })
+  t.same("${how}: a retry sends a file again", "${kindOf(again)} after ${tries}", "${fileSaid} after 2")
+
+  // A body made in pieces is made again by whoever sends it again, from its start, so what arrives the second time is all of it and not what was left.
+  let remaking = Atom.new(0)
+  let inPieces = pieces(texts(["made", " again"]), asked: remaking)
+  tries = 0
+  let remade = resilience.retry(policy, () => {
+    tries += 1
+    return hooked.send("PUT", if tries == 1 { "${base}/close-mid/2" } else { "${base}/count" }, body: inPieces)
+  })
+  t.same("${how}: a retry makes pieces again, from the start", "${kindOf(remade)} after ${tries}", "200 10 ${sumOf("made again")} chunked 2 after 2")
+  t.check("${how}: having begun them twice", remaking.get() >= 3 && remaking.get() <= 4, shown: "${remaking.get()} pieces made")
+  fetch.closeIdle()
+}
+
+fn h2Counts(client: fetch.Client, base: string): string { return kindOf(client.get("${base}/counts")) }
+
+fn resetsIn(said: string): string { return said.split(" ").find(word => word.startsWith("resets=")) ?? said }
+
+fn whereOf(client: fetch.Client, base: string): string { return kindOf(client.get("${base}/where")).split(" ").get(1) ?? "nowhere" }
+
+// Over HTTP/2, against hostile2.c. `wide` is the same server giving windows so wide that a body never waits for room.
+fn overH2(t: Tally, base: string, wide: string, ca: fetch.Trust, at: Files) {
+  let client = fetch.client(tls: Some(ca), timeout: Duration.seconds(30))
+  let how = "HTTP/2"
+  let first = client.send("PUT", "${base}/echo-hash", body: "hello")
+  t.same("${how}: a body in memory is as it was", kindOf(first), "200 5 ${sumOf("hello")} length")
+  t.same("${how}: and it is HTTP/2", if let Ok(res) = first { res.protocol } else { "" }, "HTTP/2")
+  let conn = whereOf(client, base)
+  t.same("${how}: a file from its path", kindOf(client.send("PUT", "${base}/echo-hash", body: fetch.fromFile(at.small))), "200 300000 ${sumOfFile(at.small)} length")
+  t.same("${how}: a part of a file", kindOf(client.send("PUT", "${base}/echo-hash", body: fetch.fromFile(at.small, offset: 65530, length: Some(131080)))), "200 131080 ${sumOfFile(at.small, offset: 65530, length: Some(131080))} length")
+  t.same("${how}: nothing of a file", kindOf(client.send("PUT", "${base}/echo-hash", body: fetch.fromFile(at.small, length: Some(0)))), "200 0 ${EMPTY_SUM} length")
+  t.same("${how}: 64 MiB from a path", kindOf(client.send("PUT", "${base}/echo-hash", body: fetch.fromFile(at.big))), "200 67108864 ${at.bigSum} length")
+  t.same("${how}: pieces, which say nothing of their length", kindOf(client.send("PUT", "${base}/echo-hash", body: pieces(texts(["hello", "", "abc"])))), "200 8 ${sumOf("helloabc")} no length")
+  t.same("${how}: no pieces at all", kindOf(client.send("PUT", "${base}/echo-hash", body: pieces([]))), "200 0 ${EMPTY_SUM} no length")
+  t.same("${how}: pieces with a length", kindOf(client.send("PUT", "${base}/echo-hash", body: pieces(texts(["hello", "", "abc"]), length: Some(8)))), "200 8 ${sumOf("helloabc")} length")
+  t.same("${how}: a length of nothing", kindOf(client.send("PUT", "${base}/echo-hash", body: pieces([], length: Some(0)))), "200 0 ${EMPTY_SUM} length")
+  let (random, randomSum) = randomPieces(50, 1048576)
+  t.same("${how}: 50 MiB in pieces of 1 MiB", kindOf(client.send("PUT", "${base}/echo-hash", body: pieces(random))), "200 52428800 ${randomSum} no length")
+  t.same("${how}: and with its length said", kindOf(client.send("PUT", "${base}/echo-hash", body: pieces(random, length: Some(52428800)))), "200 52428800 ${randomSum} length")
+  let (odd, oddSum) = randomPieces(301, 997)
+  t.same("${how}: small pieces of an odd size", kindOf(client.send("POST", "${base}/echo-hash", body: pieces(odd))), "200 300097 ${oddSum} no length")
+  t.same("${how}: all on the one connection", whereOf(client, base), conn)
+
+  // What fails at this end resets its stream, and nothing else on the connection.
+  let _ = h2Counts(client, base)
+  let wrong: List<(string, List<string>, int, string)> = [
+    ("a byte short", ["hello", "abc"], 9, "its body ended after 8 bytes, and its `length` said 9"),
+    ("a byte over, in its last piece", ["hello", "abc"], 7, "its body is more than the 7 bytes its `length` said"),
+    ("another piece after the last", ["hello", "abc", "!"], 8, "its body is more than the 8 bytes its `length` said"),
+  ]
+  for (name, parts, length, why) in wrong {
+    t.same("${how}: ${name}", kindOf(client.send("PUT", "${base}/echo-hash", body: pieces(texts(parts), length: Some(length)))), "BadRequest: ${why}")
+  }
+  t.same("${how}: pieces that fail partway", kindOf(client.send("PUT", "${base}/echo-hash", body: pieces(texts(["a".repeat(1000), "b".repeat(1000)]), failAt: Some(1)))), "BadRequest: its body couldn't be made: the disk is on fire")
+  t.same("${how}: pieces that fail at once", kindOf(client.send("PUT", "${base}/echo-hash", body: pieces(texts(["a"]), failAt: Some(0)))), "BadRequest: its body couldn't be made: the disk is on fire")
+  sleep(Duration.millis(50))
+  t.same("${how}: each of those five reset its stream", resetsIn(h2Counts(client, base)), "resets=5")
+  t.same("${how}: and the connection carries on", whereOf(client, base), conn)
+  let twice = pieces(texts(["made", " twice"]))
+  t.same("${how}: a body sent twice is made twice", "${kindOf(client.send("PUT", "${base}/echo-hash", body: twice))} ${kindOf(client.send("PUT", "${base}/echo-hash", body: twice))}", "200 10 ${sumOf("made twice")} no length 200 10 ${sumOf("made twice")} no length")
+
+  stalling(t, "${base}/echo-hash", how, Some(ca))
+
+  // A server that answers early, resets the stream, or reads nothing.
+  let lots = manyPieces()
+  var started = nowMs()
+  t.same("${how}: an answer before a file has gone is the answer", kindOf(client.send("PUT", "${base}/early-answer", body: fetch.fromFile(at.big))), "413 no")
+  t.check("${how}: and it's heard at once", nowMs() - started < 3000, shown: "${nowMs() - started} ms")
+  let asked = Atom.new(0)
+  t.same("${how}: an answer before pieces have gone is the answer", kindOf(client.send("PUT", "${base}/early-answer", body: pieces(lots, asked: asked))), "413 no")
+  t.check("${how}: and the rest of them aren't asked for", asked.get() < 2000, shown: "${asked.get()} asked for")
+  let known = Atom.new(0)
+  t.same("${how}: an answer before pieces with a length have gone", kindOf(client.send("PUT", "${base}/early-answer", body: pieces(lots, length: Some(65536000), asked: known))), "413 no")
+  t.check("${how}: and the rest of those aren't asked for", known.get() < 2000, shown: "${known.get()} asked for")
+  t.same("${how}: after which the connection carries on", whereOf(client, base), conn)
+  t.same("${how}: a stream reset under a file", kindOf(client.send("PUT", "${base}/rst-mid/2", body: fetch.fromFile(at.big))), "Closed: the server reset the stream, with INTERNAL_ERROR")
+  let underReset = Atom.new(0)
+  t.same("${how}: a stream reset under pieces", kindOf(client.send("PUT", "${base}/rst-mid/2", body: pieces(lots, asked: underReset))), "Closed: the server reset the stream, with INTERNAL_ERROR")
+  t.check("${how}: which aren't asked for after it", underReset.get() < 2000, shown: "${underReset.get()} asked for")
+  t.same("${how}: and the connection carries on after those", whereOf(client, base), conn)
+  // A piece goes out before the next is made, however small, and what the server says about it is heard before the next goes: the stream is reset once
+  // 100,000 bytes have come, which is the first of these, and the twenty after it are a thousand bytes each. It's asked of the server whose windows never run
+  // out, as otherwise waiting for room in one would see the first piece out anyway.
+  let afterReset = Atom.new(0)
+  let trickle = MutList.empty<Bytes>()
+  trickle.push("f".repeat(150000).toBytes())
+  for _ in 0..20 { trickle.push("s".repeat(1000).toBytes()) }
+  t.same("${how}: a stream reset after the first of some slow pieces", kindOf(client.send("PUT", "${wide}/rst-mid/2", body: pieces(trickle.freeze(), asked: afterReset, wait: Some(Duration.millis(40))))), "Closed: the server reset the stream, with INTERNAL_ERROR")
+  t.check("${how}: which is heard before the rest are made", afterReset.get() < 8, shown: "${afterReset.get()} of 21 made")
+  // A server whose windows never run out, and which reads on after it has answered: nothing would ever make the body wait, so it has to look.
+  let unasked = Atom.new(0)
+  t.same("${how}: an answer before pieces have gone, with windows that never run out", kindOf(client.send("PUT", "${wide}/early-answer", body: pieces(lots, asked: unasked))), "413 no")
+  t.check("${how}: and the rest of those aren't made either", unasked.get() < 2000, shown: "${unasked.get()} made")
+  let wideStarted = nowMs()
+  t.same("${how}: an answer before a file has gone, with windows that never run out", kindOf(client.send("PUT", "${wide}/early-answer", body: fetch.fromFile(at.big))), "413 no")
+  t.check("${how}: which is heard at once", nowMs() - wideStarted < 3000, shown: "${nowMs() - wideStarted} ms")
+  t.same("${how}: all of a file goes through windows that never run out", kindOf(client.send("PUT", "${wide}/echo-hash", body: fetch.fromFile(at.small))), "200 300000 ${sumOfFile(at.small)} length")
+
+  let brief = fetch.client(tls: Some(ca), timeout: Duration.millis(600))
+  let _ = h2Counts(client, base)
+  started = nowMs()
+  t.same("${how}: a server that gives a file no room", kindOf(brief.send("PUT", "${base}/no-read", body: fetch.fromFile(at.big))), "Timeout exchanging")
+  t.check("${how}: which takes the time a request has, and no more", nowMs() - started >= 500 && nowMs() - started < 3000, shown: "${nowMs() - started} ms")
+  t.same("${how}: a server that gives pieces no room", kindOf(brief.send("PUT", "${base}/no-read", body: pieces(lots))), "Timeout exchanging")
+
+  // Cancelled in the middle: the stream is reset, the file is closed, and the connection is still everyone else's.
+  let before = openFds()
+  let timed = resilience.withTimeout(Duration.millis(200), () => client.send("PUT", "${base}/no-read", body: fetch.fromFile(at.big)))
+  t.check("${how}: `withTimeout` ends a file going up", timed.isErr())
+  t.same("${how}: and the file is closed", "${openFds()}", "${before}")
+  let cancelled = Atom.new(0)
+  let stopped = resilience.withTimeout(Duration.millis(200), () => client.send("PUT", "${base}/no-read", body: pieces(lots, asked: cancelled)))
+  t.check("${how}: `withTimeout` ends pieces going up", stopped.isErr() && cancelled.get() < 2000, shown: "${cancelled.get()} asked for")
+  sleep(Duration.millis(50))
+  t.same("${how}: each of those four reset its stream", resetsIn(h2Counts(client, base)), "resets=4")
+  t.same("${how}: and nothing is left open", "${openFds()}", "${before}")
+
+  // What a server says it never looked at is sent again if it can be. On another connection, as the server that gave no room never gave back what those
+  // four used of the connection's own.
+  fetch.closeIdle()
+  let _ = h2Counts(client, base)
+  let after = whereOf(client, base)
+  t.same("${how}: a file that's turned away unread is sent again", kindOf(client.send("PUT", "${base}/count/refused-once", body: fetch.fromFile(at.small))).slice(0, to: 9), "200 conn=")
+  t.check("${how}: which makes two", h2Counts(client, base).contains("PUT=2"))
+  t.same("${how}: pieces that are turned away unread aren't, as nothing here makes them again", kindOf(client.send("PUT", "${base}/count/refused-once", body: pieces(texts(["some", "pieces"])))), "Closed: the server turned this away without acting on it, and a body made in pieces isn't made again, so it wasn't sent again")
+  t.check("${how}: which makes one", h2Counts(client, base).contains("PUT=1"))
+
+  // Several at once on the one connection, of each kind.
+  let answers: Channel<string> = Channel.bounded(16)
+  let (shared, sharedSum) = randomPieces(40, 100000)
+  scope s {
+    for n in 0..12 {
+      s.spawn(() => {
+        let body: fetch.Body = if n % 3 == 0 { fetch.fromFile(at.small) } else if n % 3 == 1 { pieces(shared) } else { pieces(shared, length: Some(4000000)) }
+        answers.send(kindOf(client.send("PUT", "${base}/echo-hash", body: body)))
+      })
+    }
+  }
+  var right = 0
+  for _ in 0..12 {
+    let said = answers.recv() ?? ""
+    if said == "200 300000 ${sumOfFile(at.small)} length" || said == "200 4000000 ${sharedSum} no length" || said == "200 4000000 ${sharedSum} length" { right += 1 } else { print("FAILED upload: one of twelve at once said `${said}`") }
+  }
+  t.same("${how}: twelve bodies at once, of each kind", "${right}", "12")
+  t.same("${how}: all still on the one connection", whereOf(client, base), after)
+
+  let following = fetch.client(tls: Some(ca), redirects: Some(fetch.follow(3)))
+  let bothWays = following.stream("PUT", "${base}/echo-hash", body: pieces(texts(["one", "two"])))
+  var heard = ""
+  if let Ok(res) = bothWays {
+    while let Ok(Some(piece)) = res.next() { heard = "${heard}${piece.toTextLossy()}" }
+  }
+  t.same("${how}: pieces up and a stream down", heard, "6 ${sumOf("onetwo")} no length")
+  fetch.closeIdle()
+}
+
+fn everything(args: List<string>): Result<int> {
+  let t = Tally { failed: 0, passed: 0 }
+  let directory = args[5]
+  let ca = fetch.caFile("${directory}/good-cert.pem")
+  let small = "${directory}/upload-small"
+  let big = "${directory}/upload-big"
+  let at = Files { small, big, shrinking: "${directory}/upload-shrinking", bigSum: sumOfFile(big) }
+  // What's only made once: the pool's threads and their wake, which reading a file beside another task starts, and the certificates.
+  scope s {
+    s.spawn(() => sleep(Duration.millis(20)))
+    let _ = fetch.client(tls: Some(ca)).send("PUT", "https://localhost:${args[2]}/count", body: fetch.fromFile(small))
+  }
+  fetch.closeIdle()
+  let before = openFds()
+  for (base, client, how) in [("http://127.0.0.1:${args[1]}", fetch.client(), "plain"), ("https://localhost:${args[2]}", fetch.client(tls: Some(ca)), "TLS")] {
+    try fs.copy(big, at.shrinking, replace: true)
+    files(t, base, client, at, how)
+    made(t, base, client, how)
+    early(t, base, client, at, how)
+    cancelling(t, base, client, at, how)
+    redirects(t, base, client, at, how)
+    retries(t, base, client, at, how)
+    fetch.closeIdle()
+  }
+  overH2(t, "https://localhost:${args[3]}", "https://localhost:${args[4]}", ca, at)
+  fetch.closeIdle()
+  t.same("nothing is left open at the end of it all", "${openFds()}", "${before}")
+  print("${t.passed} passed, ${t.failed} failed")
+  return Ok(t.failed)
+}
+
+fn peak(): string {
+  for line in (fs.readText("/proc/self/status") ?? "").split("\n") {
+    if line.startsWith("VmHWM:") { return line.slice(6).trim().split(" ")[0] }
+  }
+  return "unknown"
+}
+
+fn main(args: List<string>): Result<void> {
+  match args[0] {
+    "all" => {
+      if (try everything(args)) != 0 { exit(1) }
+    }
+    "big" => {
+      let client = fetch.client(tls: Some(fetch.caFile(args[3])), timeout: Duration.minutes(5))
+      let answer = client.send("PUT", args[1], body: fetch.fromFile(args[2]))
+      print("${kindOf(answer)} ${if let Ok(res) = answer { res.protocol } else { "" }}")
+      print("peak ${peak()}")
+      fetch.closeIdle()
+    }
+    "many" => {
+      let client = fetch.client(tls: Some(fetch.caFile(args[3])), timeout: Duration.seconds(60))
+      let many = args[4].toInt() ?? 2
+      print("first: ${kindOf(client.send("POST", args[1], body: "one"))}")
+      let size = try fs.size(args[2])
+      let answers: Channel<string> = Channel.bounded(many * 3)
+      let left = Atom.new(many * 3)
+      scope s {
+        // Something else that sleeps, as a server's other tasks would, so a file's read goes to the pool and its task parks for it.
+        s.spawn(() => {
+          while left.get() > 0 { sleep(Duration.millis(200)) }
+        })
+        for n in 0..many * 3 {
+          s.spawn(() => {
+            let read: fn(fetch.Pieces): Result<void, Error> = out => {
+              var at = 0
+              while at < size {
+                let piece = try fs.readAt(args[2], at, 50000)
+                at += piece.length
+                out.send(piece)
+              }
+              return Ok()
+            }
+            let body: fetch.Body = if n % 3 == 0 { fetch.fromFile(args[2]) } else if n % 3 == 1 { fetch.fromPieces(read) } else { fetch.fromPieces(read, length: Some(size)) }
+            answers.send(kindOf(client.send("POST", args[1], body: body)))
+            left.update(k => k - 1)
+          })
+        }
+      }
+      for n in 0..many * 3 { print("upload ${n}: ${answers.recv() ?? "nothing"}") }
+      fetch.closeIdle()
+    }
+    _ => panic("no such thing to do")
+  }
+  return Ok()
+}

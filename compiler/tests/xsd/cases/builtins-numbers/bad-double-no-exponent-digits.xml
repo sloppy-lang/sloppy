@@ -1,0 +1,4 @@
+<!-- wrong: double: an exponent sign with no digits after it -->
+<root>
+  <double>1e+</double>
+</root>

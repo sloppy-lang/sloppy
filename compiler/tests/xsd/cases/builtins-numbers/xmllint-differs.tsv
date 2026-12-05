@@ -1,0 +1,2 @@
+bad-float-no-exponent-digits.xml	a float or double is a mantissa, optionally followed by E or e and an exponent that must be an integer (Datatypes 3.2.4.1 and 3.2.5.1), so an e with nothing after it is invalid; libxml2 accepts it
+bad-double-no-exponent-digits.xml	a float or double is a mantissa, optionally followed by E or e and an exponent that must be an integer (Datatypes 3.2.4.1 and 3.2.5.1), so an e with nothing after it is invalid; libxml2 accepts it

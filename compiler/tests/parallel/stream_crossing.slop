@@ -1,0 +1,23 @@
+// A connection hidden in a closure given as a value, which nothing can see from its type, is refused when it's about to cross.
+import std/http
+import std/fetch
+
+fn fromAnotherCore(f: fn()) {
+  scope s { s.parallel(f) }
+}
+
+fn main(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0)
+  let port = server.port
+  let client = fetch.client(timeout: Duration.seconds(10))
+  let app = http.app().eventStream("/x", (req, stream) => {
+    let f = () => stream.send("from another core")
+    fromAnotherCore(f)
+  })
+  scope s {
+    s.spawn(() => app.serve(server))
+    print("${client.get("http://127.0.0.1:${port}/x").expect("answered").status}")
+    server.stop()
+  }
+  return Ok()
+}

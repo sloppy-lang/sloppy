@@ -1,0 +1,1 @@
+valid/datetime/edge.toml	its offset date-times are in the years 1 and 9999, and a `time.Instant` holds 1677 to 2262, so they're refused

@@ -1,0 +1,4 @@
+<!-- wrong: percent: 101 is above 100, though it is an unsignedByte -->
+<root>
+  <percent>101</percent>
+</root>

@@ -1,0 +1,2 @@
+fn f(): Result<int> { return Err("x") }
+fn main() {}

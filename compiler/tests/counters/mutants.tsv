@@ -1,0 +1,24 @@
+# For tests/mutate.sh, with the module's own checks, which need no compiler built:
+#   tests/mutate.sh --timeout 300 tests/counters/mutants.tsv -- tests/counters/test.sh --unit
+scaled_the_wrong_way	compiler/runtime/counters.c	group->scaled[k] += (double)value * ((double)enabled / (double)running);	group->scaled[k] += (double)value * ((double)running / (double)enabled);
+never_scaled	compiler/runtime/counters.c	group->scaled[k] += (double)value * ((double)enabled / (double)running);	group->scaled[k] += (double)value;
+times_not_summed_over_threads	compiler/runtime/counters.c	    group->enabled += enabled;	    group->enabled = enabled;
+a_missing_event_takes_a_place	compiler/runtime/counters.c	        if (!group->have[k]) continue;
+a_short_read_is_taken	compiler/runtime/counters.c	    if (events > SL_COUNT_PER_GROUP || words < 3 + events) return;	    if (events > SL_COUNT_PER_GROUP) return;
+cycles_over_instructions	compiler/runtime/counters.c	share_of(c, 0, SL_COUNT_INSTRUCTIONS, SL_COUNT_CYCLES, &f.ipc)	share_of(c, 0, SL_COUNT_CYCLES, SL_COUNT_INSTRUCTIONS, &f.ipc)
+cache_misses_per_100	compiler/runtime/counters.c	        f.cache_mpki *= 1000;	        f.cache_mpki *= 100;
+branch_misses_per_one	compiler/runtime/counters.c	        f.branch_mpki *= 1000;
+l1_misses_per_instruction	compiler/runtime/counters.c	share_of(c, 1, SL_COUNT_L1D_MISSES, SL_COUNT_L1D_LOADS, &f.l1d_miss_share)	share_of(c, 1, SL_COUNT_L1D_MISSES, SL_COUNT_INSTRUCTIONS, &f.l1d_miss_share)
+branch_share_of_instructions	compiler/runtime/counters.c	share_of(c, 1, SL_COUNT_BRANCH_MISSES, SL_COUNT_BRANCHES, &f.branch_miss_share)	share_of(c, 1, SL_COUNT_BRANCH_MISSES, SL_COUNT_INSTRUCTIONS, &f.branch_miss_share)
+a_group_that_never_ran_has_totals	compiler/runtime/counters.c	c->groups[g].have[i] && c->groups[g].running > 0	c->groups[g].have[i]
+counted_is_the_most	compiler/runtime/counters.c	        if (share < f.counted) f.counted = share;	        if (share > f.counted) f.counted = share;
+never_said_to_be_scaled	compiler/runtime/counters.c	        if (group->running < group->enabled) f.scaled = true;	        if (group->running > group->enabled) f.scaled = true;
+every_short_test_never_ran	compiler/runtime/counters.c	group->running == 0 && group->enabled >= 50000000	group->running == 0
+a_run_is_the_whole	compiler/runtime/counters.c	            f.total[kind] = group->scaled[at] / per;	            f.total[kind] = group->scaled[at];
+other_threads_left_out	compiler/runtime/counters.c	            if (tid > 0 && tid != self) open_another(c, tid);	            if (tid > 0 && tid == self) open_another(c, tid);
+no_inherit	compiler/runtime/counters.c	    attr.inherit = 1;	    attr.inherit = 0;
+the_kernel_counted_too	compiler/runtime/counters.c	    attr.exclude_kernel = 1;	    attr.exclude_kernel = 0;
+descriptors_kept	compiler/runtime/counters.c	    for (int i = 0; i < c->fd_count; i++) close(c->fds[i]);
+paranoid_2_blamed	compiler/runtime/counters.c	        if (paranoid >= 3)	        if (paranoid >= 2)
+the_middle_of_an_even_count	compiler/runtime/counters.c	    *middle = n % 2 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2;	    *middle = sorted[n / 2];
+the_middle_half_from_the_least	compiler/runtime/counters.c	    *low = sorted[(n + 1) / 4];	    *low = sorted[0];

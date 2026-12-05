@@ -1,0 +1,178 @@
+// `import std/toml` against toml-test's cases for TOML 1.0, in cases/ as upstream has them:
+//
+//   conform cases DIR SKIPPED              each case in DIR/files-toml-1.0.0, a line each, for comparing with cases.expect
+//   conform fuzz COUNT SEED DIR            the cases cut, flipped and spliced COUNT times
+//
+// A valid case has to read as its `.json` says, in toml-test's tagged JSON, and an invalid one has to be refused. SKIPPED lists cases that aren't run,
+// a line each: the case, a tab, and why. Whatever's read is written and read again, which has to give the same document, written the same again.
+import std/json
+import std/time
+import std/toml
+import std/collections { MutMap }
+import std/fs
+
+// Whether `have` is what toml-test's tagged JSON says, and why not if it isn't.
+fn same(want: json.Value, have: toml.Value, at: string): string? {
+  match want {
+    .Fields(fields) => {
+      if let (Some(json.Value.Text(kind)), Some(json.Value.Text(value))) = (fields.get("type"), fields.get("value")), fields.length == 2 { return sameLeaf(kind, value, have, at) }
+      let .Fields(got) = have else { return "${at}: a table, and it's ${debug(have)}" }
+      if got.length != fields.length { return "${at}: keys ${fields.keys()}, and it has ${got.keys()}" }
+      for (key, item) in fields.entries() {
+        let other = got.get(key) else { return "${at}: no `${key}`" }
+        if let why = same(item, other, "${at}.${key}") { return why }
+      }
+      return None
+    }
+    .Items(items) => {
+      let .Items(got) = have else { return "${at}: an array, and it's ${debug(have)}" }
+      if got.length != items.length { return "${at}: ${items.length} items, and it has ${got.length}" }
+      for i, item in items {
+        if let why = same(item, got[i], "${at}[${i}]") { return why }
+      }
+      return None
+    }
+    _ => return "${at}: the case's JSON has ${debug(want)}"
+  }
+}
+
+// RFC 3339 as `time` reads it: a `T` between, and capitals.
+fn rfc(text: string): string { return text.replace(" ", "T").replace("t", "T").replace("z", "Z") }
+
+fn sameLeaf(kind: string, value: string, have: toml.Value, at: string): string? {
+  let ok = match (kind, have) {
+    ("string", toml.Value.Text(s)) => s == value
+    ("integer", toml.Value.Int(n)) => "${n}" == value
+    ("bool", toml.Value.Flag(b)) => "${b}" == value
+    ("float", toml.Value.Float(f)) => {
+      if value.endsWith("nan") {
+        f.isNaN()
+      } else if value.endsWith("inf") {
+        !f.isFinite() && !f.isNaN() && (f < 0.0) == value.startsWith("-")
+      } else {
+        value.toFloat() == Some(f)
+      }
+    }
+    ("datetime", toml.Value.Instant(i)) => time.Instant.parse(rfc(value)) == Ok(i)
+    ("datetime-local", toml.Value.DateTime(d)) => time.PlainDateTime.parse(rfc(value)) == Ok(d)
+    ("date-local", toml.Value.Date(d)) => time.PlainDate.parse(value) == Ok(d)
+    ("time-local", toml.Value.Time(t)) => time.PlainTime.parse(value) == Ok(t)
+    _ => false
+  }
+  return if ok { None } else { "${at}: a ${kind} `${value}`, and it's ${debug(have)}" }
+}
+
+// What a text comes to: `ok`, or why it's refused. An `Err` is a bug: what was read doesn't write and read back the same.
+fn verdict(text: string): Result<string> {
+  let doc = toml.parse(text) else problem { return Ok("${problem}") }
+  let written = toml.write(doc)
+  let back = toml.parse(written) else problem { return Err(Error("it was written as\n${written}which can't be read: ${problem}")) }
+  // Written again rather than compared, as a NaN isn't equal to itself.
+  if toml.write(back) != written { return Err(Error("it was written as\n${written}which reads back as\n${toml.write(back)}")) }
+  return Ok("ok")
+}
+
+fn listed(dir: string): Result<List<string>> {
+  return Ok((try fs.readText("${dir}/files-toml-1.0.0")).lines().filter(line => line.endsWith(".toml")))
+}
+
+fn cases(dir: string, skipped: string): Result<void> {
+  let skips = MutMap.empty<string, string>()
+  for line in (try fs.readText(skipped)).lines() {
+    let (name, why) = line.splitOnce("\t") else { continue }
+    skips.put(name, why)
+  }
+  var wrong = 0
+  for name in try listed(dir) {
+    if let why = skips.get(name) {
+      print("${name}: SKIPPED: ${why}")
+      continue
+    }
+    let valid = name.startsWith("valid/")
+    let text = fs.readText("${dir}/${name}") else e {
+      // A string is always UTF-8, so text that isn't never reaches `parse`.
+      if valid { wrong += 1 }
+      print("${name}: ${if valid { "WRONG: " } else { "" }}not UTF-8, so not a string: ${e.message()}")
+      continue
+    }
+    let said = verdict(text) else e {
+      wrong += 1
+      print("${name}: WRONG: ${e.message()}")
+      continue
+    }
+    if valid && said == "ok" {
+      let want = json.parse(try fs.readText("${dir}/${name.stripSuffix(".toml") ?? name}.json")).expect("toml-test's JSON")
+      let doc = toml.parse(text).expect("read just now")
+      if let why = same(want, toml.Value.Fields(doc), "") {
+        wrong += 1
+        print("${name}: WRONG: ${why}")
+        continue
+      }
+    }
+    if valid != (said == "ok") {
+      wrong += 1
+      print("${name}: WRONG: ${said}")
+      continue
+    }
+    print("${name}: ${said}")
+  }
+  if wrong > 0 { return Err(Error("${wrong} cases went wrong")) }
+  return Ok()
+}
+
+mutable type Dice = { var state: int }
+
+fn Dice.below(self, limit: int): int {
+  self.state = (self.state * 1103515245 + 12345) % 2147483648
+  return (self.state / 65536) % limit
+}
+
+let TOKENS = ["=", " = ", ".", "[", "]", "[[", "]]", "{", "}", ",", "\"", "'", "\"\"\"", "'''", "\\", "\\\n", "\n", "\t", "\r", "#", "_", "0x", "0o", "0b", "+", "-", "e", "inf", "nan", "1979-05-27", "T", " ", "07:32:00", ".5", "Z", "+01:00", "a.b", "\u{FEFF}", "é", "\\u", "\\U"]
+
+fn mutated(seeds: List<Bytes>, dice: Dice): Bytes {
+  var data = seeds[dice.below(seeds.length)]
+  for _ in 0..=dice.below(3) {
+    let n = data.length
+    if n == 0 { return data }
+    let at = dice.below(n)
+    let span = (1 + dice.below(12)).min(n - at)
+    data = match dice.below(7) {
+      0 => data.slice(0, to: at)
+      1 => Bytes.join([data.slice(0, to: at), Bytes.new([data.at(at) ^ (1 << dice.below(7))]), data.slice(at + 1)])
+      2 => Bytes.join([data.slice(0, to: at), data.slice(at + span)])
+      3 => Bytes.join([data.slice(0, to: at + span), data.slice(at)])
+      4 => Bytes.join([data.slice(0, to: at), TOKENS[dice.below(TOKENS.length)].toBytes(), data.slice(at)])
+      5 => {
+        let other = seeds[dice.below(seeds.length)]
+        Bytes.join([data.slice(0, to: at), other.slice(dice.below(other.length + 1))])
+      }
+      _ => Bytes.join([data.slice(0, to: at), Bytes.new([dice.below(128)]), data.slice(at + 1)])
+    }
+  }
+  return data
+}
+
+fn fuzz(count: int, seed: int, dir: string): Result<void> {
+  let seeds = MutList.empty<Bytes>()
+  for name in try listed(dir) { seeds.push(try fs.readBytes("${dir}/${name}")) }
+  let from = seeds.freeze()
+  let dice = Dice { state: seed }
+  var read = 0
+  var text = 0
+  for i in 0..count {
+    let data = mutated(from, dice)
+    let Some(t) = data.toText() else { continue }
+    text += 1
+    let said = verdict(t) else e { return Err(Error("input ${i} of seed ${seed}, ${data.length} bytes: ${e.message()}")) }
+    if said == "ok" { read += 1 }
+  }
+  print("${count} texts, ${text} of them UTF-8 and ${read} of those read, each the same written and read back")
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let mode = args.first() ?? ""
+  if mode == "cases" { return cases(args.get(1) ?? "", args.get(2) ?? "") }
+  if mode == "fuzz" { return fuzz((args.get(1) ?? "").toInt() ?? 1000, (args.get(2) ?? "").toInt() ?? 1, args.get(3) ?? "") }
+  return Err(Error("usage: conform cases DIR SKIPPED | fuzz COUNT SEED DIR"))
+}

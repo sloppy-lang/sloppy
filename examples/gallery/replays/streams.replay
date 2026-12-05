@@ -1,0 +1,8 @@
+# socket: 2 lines and an end. no-socket: 1 and an end. pactl: 3 and no end. missing: 1 and an end. utf8: 2 and an end. sigign: 1 and an end.
+# long: 4 and an end. orphan: 1 and an end. signal: an end. Two commands: 1 and an end each. Three `ready`s. lots: 3000 and an end.
+wait 1
+await 3031
+wait 1
+# Closing the patient one, the stubborn one, the polite one and pactl is 4 more ends.
+await 3035
+wait 4

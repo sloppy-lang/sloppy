@@ -1,0 +1,1331 @@
+// A shape: how a type of the program's is laid out in XML, for reading a document into it and writing it back. It goes on the end of `xml.slop`.
+//
+//   type Object = { key: string, size: int, modified: Instant, owner: string?, tags: List<string> }
+//
+//   let object = xml.shape<Object>(root: "Contents", casing: .PascalCase, at: [
+//     xml.field(@.modified, "LastModified"),
+//     xml.field(@.owner, "Owner/DisplayName"),
+//     xml.field(@.tags, "Tagging/Tag"),
+//   ])
+//
+//   let one = try object.decode(text)
+//   let written = try object.encode(one, indent: 2)
+//
+// The type says nothing about XML, so one type can have several shapes. A field with no entry in `at` is the child element of its own name, spelled as `casing`
+// says, and so is a variant's element. `ID` and `ETag` are what no `Casing` makes, and need an entry. An entry is for a field that's somewhere else, and says
+// where from the record's own element: `Owner/DisplayName` is a child of a child, `@id` an attribute, `Amount/@currencyID` a child's attribute and `.` the
+// element itself. A name is matched whatever its namespace, unless the shape has a `namespace` or the name says one, as `{http://purl.org/dc/elements/1.1/}creator`.
+//
+// The field's type says the rest. A number, text, a date, a `Uuid`, a union of names or a type with a rule is read from text as a CSV cell is, and
+// anything but a `string` has the spaces around it taken off. A `bool` is `true`, `false`, `1` or `0`, as XML Schema has it, which a CSV cell's isn't,
+// and is written `true` or `false`. A date or a time whose entry has a `format`, as `xml.field(@.issued, "IssueDate", format: "dd.MM.yyyy")`, is written
+// and read in that pattern instead. A broken rule reports its `else` text, as it does for JSON and CSV. A `T?` may be missing, a `List<T>` is
+// every match in the document's order, and a `Map<string, T>` is the children of its element by name, or its attributes with `@*`. A record is read from
+// its element by its own shape, which is given in `using`, or else is its fields by name with this shape's `casing` and `namespace`. A union with fields
+// is whichever of its variants' elements is there, each named as its variant is, so a `List` of one is every such child in order.
+//
+// What's encoded is what would be decoded: elements in the order of the fields, attributes too, nothing for a `None`, and an element a path goes through made
+// once for the fields that share it. Text with elements in it, as in `<p>one <b>two</b></p>`, has no shape, and stays with the tree.
+
+let AT_ELEMENT = 0
+let AT_ATTRIBUTE = 1
+let AT_SELF = 2
+
+type Parsed = { steps: List<(string?, string)>, kind: int, attribute: (string?, string), every: bool }
+
+// `{uri}local` or `local`, taken apart.
+fn qualified(text: string): Result<(string?, string), string> {
+  var namespace: string? = None
+  var local = text
+  if text.startsWith("{") {
+    let close = text.indexOf("}") else { return Err("the `{` in `${text}` is never closed") }
+    namespace = Some(text.slice(1, to: close))
+    local = text.slice(close + 1)
+  }
+  if local.contains(":") { return Err("`${local}` has a prefix, and a path says the namespace itself, as `{http://example.org/ns}name`") }
+  if !isName(local) { return Err("`${local}` isn't a name an element or an attribute can have") }
+  return Ok((namespace, local))
+}
+
+fn parsePath(path: string): Result<Parsed, string> {
+  if path == "." { return Ok(Parsed { steps: [], kind: AT_SELF, attribute: (None, ""), every: false }) }
+  if path.isEmpty() { return Err("a path is child elements, as `Owner/ID`, an attribute, as `@id`, or `.` for the element itself, and this is empty") }
+  let parts = MutList.empty<string>()
+  var from = 0
+  var inside = false
+  for i in 0..path.length {
+    let b = path.byteAt(i)
+    if b == 0x7B {
+      inside = true
+    } else if b == 0x7D {
+      inside = false
+    } else if b == 0x2F && !inside {
+      parts.push(path.slice(from, to: i))
+      from = i + 1
+    }
+  }
+  parts.push(path.slice(from))
+  let steps = MutList.empty<(string?, string)>()
+  for i, part in parts {
+    let last = i + 1 == parts.length
+    if part.startsWith("@") {
+      if !last { return Err("`${part}` is an attribute, which ends a path") }
+      if part == "@*" { return Ok(Parsed { steps: steps.freeze(), kind: AT_ATTRIBUTE, attribute: (None, "*"), every: true }) }
+      return Ok(Parsed { steps: steps.freeze(), kind: AT_ATTRIBUTE, attribute: try qualified(part.slice(1)), every: false })
+    }
+    if part == "." { return Err("`.` is the element itself, and is a path alone") }
+    if part.isEmpty() { return Err("there's a `/` in `${path}` with no name on one side of it") }
+    steps.push(try qualified(part))
+  }
+  return Ok(Parsed { steps: steps.freeze(), kind: AT_ELEMENT, attribute: (None, ""), every: false })
+}
+
+// Where a field is, from its record's element: child elements with `/` between, as `Owner/DisplayName`, then maybe an attribute, as `Amount/@currencyID`, or
+// `.` for the element itself. A name can say its namespace, as `{http://www.w3.org/2005/Atom}link`. One that's written out is checked at compile
+// time, so a path that can't be read doesn't compile.
+pub type Path(string) where pathProblem(self)
+
+// What's wrong with a path, or `None` for one that can be read.
+pub fn pathProblem(path: string): string? {
+  return match parsePath(path) {
+    Ok(_) => None
+    Err(why) => Some(why)
+  }
+}
+
+// How a field of type `F` is encoded in its text, and decoded from it, for `field`'s `format`. For a date or a time from `import std/time`, or a `T?` or a
+// `List` of one, it's a pattern, as `time.patternProblem` lists the letters: `"dd.MM.yyyy"`, or `"yyyy-MM-dd HH:mmXXX"` for an `Instant`. One that's
+// written out is checked at compile time, with the field's type, so a pattern for another type, or one a value can't be decoded from, doesn't
+// compile. A value can't be decoded from a pattern that leaves out what it needs: a `PlainDate`'s month, an `Instant`'s offset or a `ZonedDateTime`'s
+// zone, as `VV`. `""` is none, and the field is written as anywhere else.
+pub type Format<F>(string) where formatProblem<F>(self)
+
+// What's wrong with `format` for a field of type `F`, or `None` for one that can be written and read back.
+fn formatProblem<F>(format: string): string? {
+  if format.isEmpty() { return None }
+  return match type F {
+    Option => {
+      let witness: F = None
+      problemInside(witness, format, __nameOf<F>())
+    }
+    List => {
+      let witness: F = []
+      problemInside(witness.first(), format, __nameOf<F>())
+    }
+    _ => problemOf<F>(format, __nameOf<F>())
+  }
+}
+
+fn problemInside<X>(_: X?, format: string, named: string): string? { return problemOf<X>(format, named) }
+
+// What `time` says of a pattern for an `X`. `time` is reached only for one of its own types, so a shape with none has none of this.
+fn problemOf<X>(format: string, named: string): string? {
+  return match type X {
+    time.PlainDate => time.__readProblem(format, "PlainDate")
+    time.PlainYearMonth => time.__readProblem(format, "PlainYearMonth")
+    time.PlainMonthDay => time.__readProblem(format, "PlainMonthDay")
+    time.PlainTime => time.__readProblem(format, "PlainTime")
+    time.PlainDateTime => time.__readProblem(format, "PlainDateTime")
+    time.Instant => time.__readProblem(format, "Instant")
+    time.ZonedDateTime => time.__readProblem(format, "ZonedDateTime")
+    _ => Some("a `format` is a pattern for a date or a time, and this field is of type `${named}`")
+  }
+}
+
+// What `__mark` and `__marked` know a date or a time with a format by: a type some field of some shape writes in a pattern. Reading and writing ask
+// whether there's one for the type in hand, so a program with no format has none of `time`'s patterns, and one with a format has them only for the
+// types it formats.
+type Formatted = {}
+
+fn markFormatted<F>() {
+  __mark<Formatted, Formatted>()
+  match type F {
+    Option => {
+      let witness: F = None
+      markInside(witness)
+    }
+    List => {
+      let witness: F = []
+      markInside(witness.first())
+    }
+    _ => __mark<Formatted, F>()
+  }
+}
+
+fn markInside<X>(_: X?) { __mark<Formatted, X>() }
+
+// What `field`'s `inline for` goes over: the format, if there is one.
+fn given(format: string): List<string> { return if format.isEmpty() { [] } else { [format] } }
+
+// A field's format: its pattern, and what `time.__compile` made of it, which is what reading and writing go by. It's taken apart once, when
+// `field` runs.
+type Formatting = { pattern: string, compiled: string }
+
+// One entry of a shape: a field of `Root`, where it is, and its format if it has one.
+pub opaque type Place<Root>(Placed)
+
+// A `Place` with no `Root`, which is what a shape keeps. A `Place` holds only this, so what a program has for each `Root` is small.
+type Placed = { field: string, path: string, format: Formatting? }
+
+// An entry for `shape`'s `at`: `xml.field(@.owner, "Owner/DisplayName")`. The field is a path literal, so one that's misspelled or renamed doesn't compile, and
+// neither does a path that can't be read. `format` is how its value is written, as `xml.field(@.issued, "IssueDate", format: "dd.MM.yyyy")`, and how it's
+// read: see `Format`.
+pub fn field<Root, F: Marshal>(field: Located<Root, F>, comptime path: Path, comptime format: Format<F> = ""): Place<Root> {
+  let names = field.__path().__steps.map(step => match step {
+    __Step.Field(name) => name
+    __Step.Key(key) => key
+    __Step.Index(index) => "[${index}]"
+    __Step.Tag => "type"
+  })
+  // Worked out for each call when the program is built, so only a call with a format marks its type as one and carries it.
+  inline for _ in given(format.value) {
+    markFormatted<F>()
+    return Place(Placed { field: names.join("."), path: path.value, format: Some(Formatting { pattern: format.value, compiled: time.__compile(format.value) }) })
+  }
+  return Place(Placed { field: names.join("."), path: path.value, format: None })
+}
+
+type Step = { local: string, namespace: string?, prefix: string }
+
+fn Step.fits(self, name: Name): bool {
+  if name.local != self.local { return false }
+  return if let wanted = self.namespace { name.namespace == wanted } else { true }
+}
+
+fn Step.name(self): Name { return Name { prefix: self.prefix, local: self.local, namespace: self.namespace ?? "" } }
+
+fn Step.toString(self): string { return self.local }
+
+// Where one field is. `steps` are the child elements to go through. For `AT_ELEMENT` the last of them holds the value, for `AT_ATTRIBUTE` its `attribute`
+// does, and for `AT_SELF` the record's own element does. `part` is the plan of the record or union it holds, and `choice` is a union with fields, which is
+// whichever of its variants' elements is in there.
+type Target = { field: string, written: string, steps: List<Step>, kind: int, attribute: Step, every: bool, part: int, choice: bool, many: bool, format: Formatting? }
+
+type Variant = { name: string, step: Step, targets: List<Target> }
+
+// A record's fields in order, or a union's variants.
+type Plan = { named: string, root: Step, targets: List<Target>, variants: List<Variant> }
+
+pub opaque type __Config = { named: string, root: string, casing: Casing, namespace: string?, attributes: bool, declared: List<Namespace>, entries: List<Placed> }
+
+// What `shape`'s `using` takes: a `Shape`, whatever it's of.
+pub interface Part { fn __configs(self): List<__Config> }
+
+// A `T` in XML, made by `shape`. It holds no document, so one made once, as a top-level `let`, serves every task.
+pub opaque type Shape<T>: Part = { config: __Config, uses: List<__Config>, plans: List<Plan>, declared: List<Namespace>, from: fn(Element, Plan, Reading): T?, into: fn(T, Plan, List<Plan>): Made }
+
+mutable type Building = { base: __Config, configs: Map<string, __Config>, declared: List<Namespace>, plans: MutList<Plan>, index: MutMap<string, int> }
+
+let K_SCALAR = 0
+let K_RECORD = 1
+let K_CHOICE = 2
+let K_MAP = 3
+
+// What a field's type is to a shape, under any `T?` or `List<T>`.
+type About = { kind: int, part: int, many: bool }
+
+fn shortName(named: string): string {
+  let generic = named.indexOf("<") ?? named.length
+  let plain = named.slice(0, to: generic)
+  var from = 0
+  for i in 0..plain.length {
+    if plain.byteAt(i) == 0x2E { from = i + 1 }
+  }
+  return plain.slice(from)
+}
+
+fn Building.step(self, config: __Config, name: (string?, string), attribute: bool): Step {
+  let namespace = if name[0].isSome() || attribute { name[0] } else { config.namespace }
+  var prefix = ""
+  if let uri = namespace {
+    if !uri.isEmpty() { prefix = self.declared.find(d => d.uri == uri)?.prefix ?? "" }
+  }
+  return Step { local: name[1], namespace, prefix }
+}
+
+fn Building.wrong(self, config: __Config, why: string): string { return "xml.shape for `${self.base.named}`: in `${config.named}`, ${why}" }
+
+fn fieldCount<V>(): int {
+  var count = 0
+  inline for f in fieldsOf<V>() {
+    if !f.name.isEmpty() { count += 1 }
+  }
+  return count
+}
+
+// Whether a union is only names, which is text, as `Red`.
+fn namesOnly<U>(): bool {
+  var fields = 0
+  inline for v in variantsOf<U>() { fields += fieldCount<v.Type>() }
+  return fields == 0
+}
+
+fn textShape(shape: __Shape, types: __Types): __Shape {
+  return match shape {
+    __Shape.Named(id) => textShape((types.named.get(id).expect("described")).shape, types)
+    __Shape.Secret(inner) => textShape(inner, types)
+    other => other
+  }
+}
+
+// Whether text can be an `F`, which it can for what's one value on the wire.
+fn isText<F>(): bool {
+  let types = __types()
+  return match textShape(__describe<F>(types), types) {
+    __Shape.Prim(_) | __Shape.Names(_) => true
+    _ => false
+  }
+}
+
+fn aboutOf<F: Marshal>(b: Building, config: __Config, field: string): About {
+  return match type F {
+    Option => {
+      let witness: F = None
+      aboutInside(witness, b, config, field, many: false)
+    }
+    List => {
+      let witness: F = []
+      aboutInside(witness.first(), b, config, field, many: true)
+    }
+    Map => {
+      let witness: F = Map.empty()
+      aboutEntries(witness, b, config, field)
+    }
+    _ => aboutOne<F>(b, config, field)
+  }
+}
+
+fn aboutInside<X: Marshal>(_: X?, b: Building, config: __Config, field: string, many: bool): About {
+  let inside = aboutOne<X>(b, config, field)
+  return inside with { many }
+}
+
+fn aboutEntries<V: Marshal>(_: Map<string, V>, b: Building, config: __Config, field: string): About {
+  let inside = aboutOne<V>(b, config, field)
+  if inside.kind == K_CHOICE { panic(b.wrong(config, "`${field}` is a map of a union with fields, which has no place in XML: an entry's element is named by its key, and a variant's by its variant")) }
+  return About { kind: K_MAP, part: inside.part, many: false }
+}
+
+fn aboutOne<X: Marshal>(b: Building, config: __Config, field: string): About {
+  return match type X {
+    has unmarshal => aboutText<X>(b, config, field)
+    record => About { kind: K_RECORD, part: planOf<X>(b), many: false }
+    union => if namesOnly<X>() { About { kind: K_SCALAR, part: -1, many: false } } else { About { kind: K_CHOICE, part: planOf<X>(b), many: false } }
+    _ => aboutText<X>(b, config, field)
+  }
+}
+
+fn aboutText<X>(b: Building, config: __Config, field: string): About {
+  if !isText<X>() { panic(b.wrong(config, "`${field}` is of a type that text can't be: a field is a value read from text, a record, a union, or a `T?`, a `List` or a `Map<string, T>` of one of those")) }
+  return About { kind: K_SCALAR, part: -1, many: false }
+}
+
+// A field's target, from what its type is to a shape. Only `aboutOf` depends on the type, so this is made once and not for each type a field has.
+fn targetOf(b: Building, config: __Config, field: string, about: About): Target {
+  let positional = field.byteAt(0) >= 0x30 && field.byteAt(0) <= 0x39
+  let written = config.entries.find(entry => entry.field == field)?.path ?? (if positional { "." } else if config.attributes && about.kind == K_SCALAR && !about.many { "@${config.casing.spell(field)}" } else { config.casing.spell(field) })
+  let parsed = parsePath(written) else why { panic(b.wrong(config, "`${field}` is at `${written}`, and ${why}")) }
+  if parsed.every && about.kind != K_MAP { panic(b.wrong(config, "`${field}` is at `${written}`, and `@*` is every attribute, which only a `Map` takes")) }
+  if parsed.kind == AT_ATTRIBUTE && about.kind != K_SCALAR && !parsed.every { panic(b.wrong(config, "`${field}` is at `${written}`, and an attribute holds text, which this isn't")) }
+  // Looked for again, and only in a program where some field has a format, so one with none has nothing of it here.
+  var format: Formatting? = None
+  if __marked<Formatted, Formatted>() { format = config.entries.find(entry => entry.field == field)?.format }
+  return Target {
+    field,
+    written,
+    steps: parsed.steps.map(name => b.step(config, name, attribute: false)),
+    kind: parsed.kind,
+    attribute: b.step(config, parsed.attribute, attribute: true),
+    every: parsed.every,
+    part: about.part,
+    choice: about.kind == K_CHOICE,
+    many: about.many,
+    format,
+  }
+}
+
+fn targetsOf<T>(b: Building, config: __Config): List<Target> {
+  let out = MutList.empty<Target>()
+  inline for f in fieldsOf<T>() { out.push(targetOf(b, config, f.name, aboutOf<f.Type>(b, config, f.name))) }
+  if out.freeze().filter(target => target.field.byteAt(0) >= 0x30 && target.field.byteAt(0) <= 0x39).length > 1 {
+    panic(b.wrong(config, "a variant holds two values with no names, and only one can be its element"))
+  }
+  return out.freeze()
+}
+
+// The place of `T`'s plan among the plans, which is made if it isn't there yet. A type that holds itself finds its place taken, and uses it.
+fn planOf<T: Marshal>(b: Building): int {
+  let named = __nameOf<T>()
+  if let made = b.index.get(named) { return made }
+  let at = b.plans.length
+  b.index.put(named, at)
+  // A shape given in `using` that says no namespace is in the one it's used in.
+  let config = if let own = b.configs.get(named) { own with { namespace: if own.namespace.isSome() { own.namespace } else { b.base.namespace } } } else { b.base with { named, root: "", entries: [] } }
+  let rootName = if config.root.isEmpty() { config.casing.spell(shortName(named)) } else { config.root }
+  let rooted = qualified(rootName) else why { panic(b.wrong(config, "its element is `${rootName}`, and ${why}")) }
+  let root = b.step(config, rooted, attribute: false)
+  b.plans.push(Plan { named, root, targets: [], variants: [] })
+  let known = MutSet.empty<string>()
+  let plan = match type T {
+    record => {
+      let targets = targetsOf<T>(b, config)
+      for target in targets { known.add(target.field) }
+      Plan { named, root, targets, variants: [] }
+    }
+    union => {
+      let variants = MutList.empty<Variant>()
+      inline for v in variantsOf<T>() {
+        variants.push(Variant { name: v.name, step: b.step(config, (None, config.casing.spell(v.name)), attribute: false), targets: targetsOf<v.Type>(b, config) })
+      }
+      for variant in variants {
+        for target in variant.targets { known.add(target.field) }
+      }
+      Plan { named, root, targets: [], variants: variants.freeze() }
+    }
+  }
+  for entry in config.entries {
+    if !known.has(entry.field) {
+      panic(b.wrong(config, "`${entry.field}` isn't a field of its own, so it has no place here: a record inside another has a shape of its own, given in `using`"))
+    }
+  }
+  b.plans[at] = plan
+  return at
+}
+
+// A shape for `T`, which is a record or a union with fields. `root` is its element's name, which is `T`'s own if it isn't given, and `casing` is how a field
+// with no entry is spelled. With `namespace`, every name that doesn't say its own is in that one, for reading and for writing, and `""` is none at all.
+// Without it, a name is matched whatever its namespace and written in none. `namespaces` are prefixes to write with, declared on the root element, as
+// `xml.Namespace { prefix: "dc", uri: "http://purl.org/dc/elements/1.1/" }`, and an empty prefix is the default one. `at` is where the fields that aren't a child of
+// their own name are, each made by `field`. `using` is the shapes of records and unions inside this one, as `using: [owner, line]`, and one that isn't
+// given is read by name, as this one's `casing` and `namespace` have it.
+//
+// A field whose type has no place in XML, such as a tuple, is an error at the call. A place its type can't be at, such as a record in an attribute, panics.
+pub fn shape<T: Marshal>(
+  root: string = "",
+  casing: Casing = Casing.AsWritten,
+  namespace: string? = None,
+  namespaces: List<Namespace> = [],
+  attributes: bool = false,
+  at: List<Place<T>> = [],
+  using: List<Part> = [],
+): Shape<T> {
+  // Never run: it's here for the build to ask `Shaped`'s rule in what's made of this for `T`.
+  match type T { _ => if false { let _: Shaped<T> = Shaped(0) } }
+  let named = __nameOf<T>()
+  let config = __Config { named, root, casing, namespace, attributes, declared: namespaces, entries: at.map(place => place.value) }
+  let uses = using.flatMap(part => part.__configs()).filter(other => other.named != named)
+  var configs = Map.empty<string, __Config>()
+  var declared = namespaces
+  for other in uses {
+    if !configs.has(other.named) { configs = configs.put(other.named, other) }
+    for binding in other.declared {
+      if !declared.any(d => d.prefix == binding.prefix) { declared = declared.add(binding) }
+    }
+  }
+  configs = configs.put(named, config)
+  for binding in declared {
+    if let why = badBinding(binding.prefix, binding.uri) { panic("xml.shape for `${named}`: ${why}") }
+  }
+  let b = Building { base: config, configs, declared, plans: MutList.empty(), index: MutMap.empty() }
+  let _ = planOf<T>(b)
+  return Shape { config, uses, plans: b.plans.freeze(), declared, from: (element, plan, r) => topFrom<T>(element, plan, r), into: (value, plan, plans) => topInto<T>(value, plan, plans) }
+}
+
+pub fn Shape.__configs(self): List<__Config> { return [self.config].concat(self.uses) } // this shape and the ones it uses, for another's `using`
+
+// What a shape is made for. A build asks the rule where `T` is known, and it makes a plan as a shape with no settings would, so a type with no
+// place in XML is an error at the program's call, in the words its panic has. What depends on the settings is said when the shape is made.
+type Shaped<T: Marshal>(int) where shapeProblem<T>(self)
+
+fn shapeProblem<T: Marshal>(_: int): string? {
+  let named = __nameOf<T>()
+  let config = __Config { named, root: "", casing: Casing.AsWritten, namespace: None, attributes: false, declared: [], entries: [] }
+  let _ = planOf<T>(Building { base: config, configs: Map.empty<string, __Config>().put(named, config), declared: [], plans: MutList.empty(), index: MutMap.empty() })
+  return None
+}
+
+fn nameObject(step: Step, more: List<(string, __Wire)>): __Wire {
+  var entries: List<(string, __Wire)> = [("name", __Wire.Text(step.local))]
+  if let namespace = step.namespace {
+    if !namespace.isEmpty() { entries = entries.add(("namespace", __Wire.Text(namespace))) }
+  }
+  if !step.prefix.isEmpty() { entries = entries.add(("prefix", __Wire.Text(step.prefix))) }
+  return __object(entries.concat(more))
+}
+
+// A field's `xml` object, and its items' for a list. One with a format has it as `x-format`, which tells `openapi` its text isn't what JSON has.
+fn Target.described(self, named: string, out: MutList<(string, string, __Wire)>) {
+  if __marked<Formatted, Formatted>() {
+    if let format = self.format {
+      let first = out.length
+      (self with { format: None }).described(named, out)
+      let (of, field, object) = out[first]
+      if let __Wire.Fields(fields) = object { out[first] = (of, field, __Wire.Fields(fields.put("x-format", __Wire.Text(format.pattern)))) }
+      return
+    }
+  }
+  let pathed: (string, __Wire) = ("x-path", __Wire.Text(self.written))
+  if self.kind == AT_ATTRIBUTE && !self.every {
+    out.push((named, self.field, nameObject(self.attribute, if self.steps.isEmpty() { [("attribute", __Wire.Flag(true))] } else { [("attribute", __Wire.Flag(true)), pathed] })))
+    return
+  }
+  if self.kind == AT_ELEMENT && !self.choice && self.steps.length == 1 {
+    out.push((named, self.field, nameObject(self.steps[0], [])))
+    if self.many { out.push((named, "${self.field}[]", nameObject(self.steps[0], []))) }
+    return
+  }
+  if self.kind == AT_ELEMENT && !self.choice && self.steps.length == 2 && self.many {
+    out.push((named, self.field, nameObject(self.steps[0], [("wrapped", __Wire.Flag(true))])))
+    out.push((named, "${self.field}[]", nameObject(self.steps[1], [])))
+    return
+  }
+  out.push((named, self.field, if let last = self.steps.last() { nameObject(last, [pathed]) } else { __object([pathed]) }))
+}
+
+pub fn Shape.__root(self): string { return self.plans[0].root.local } // its element's name, for reporting what was expected
+
+// What a shape says of each record it reaches, as OpenAPI's `xml` objects, for a document: the record, then a field of it, `field[]` for a list's items
+// or nothing for the record's own element, then the object. What an `xml` object can't say, such as a path of several steps, is its `x-path`, as written.
+pub fn Shape.__names(self): List<(string, string, __Wire)> {
+  let out = MutList.empty<(string, string, __Wire)>()
+  for plan in self.plans {
+    if !plan.variants.isEmpty() { continue }
+    out.push((plan.named, "", nameObject(plan.root, [])))
+    for target in plan.targets { target.described(plan.named, out) }
+  }
+  return out.freeze()
+}
+
+// A value doesn't fit its shape, and where. `path` is the element in the document, as `/ListBucketResult/Contents[2]/Size`, with an attribute as `/@id` on
+// the end, and `field` is the field it's for, from the shape's own named, as `contents.size`. `line` and `column` are where that element starts, counted as
+// `Invalid`'s are, when the text was there to count in, which it is for `decode` and isn't for `fromElement`.
+pub opaque type Mismatch = { pub path: string, pub field: string, pub line: int?, pub column: int?, pub why: string, ordinal: int }
+
+pub fn Mismatch.toString(self): string { // as "line 13, column 5: /ListBucketResult/Contents[2]/Size, for `contents.size`: this has to be a whole number"
+  let where = if let line = self.line { "line ${line}, column ${self.column ?? 1}: " } else { "" }
+  return "${where}${self.path}${if self.field.isEmpty() { "" } else { ", for `${self.field}`" }}: ${self.why}"
+}
+
+pub alias Failure = Invalid | TooLarge | Mismatch // why there's no value: it isn't XML, it's past a limit, or it isn't what the shape says
+
+type Entered = { parent: Element, target: Target, nth: int }
+
+mutable type Count = { var left: int }
+
+// What reading keeps: the matches being looked at, as a stack, the records it's inside, and the first thing found wrong.
+mutable type Reading = {
+  plans: List<Plan>,
+  d: __Decoding,
+  found: MutList<Element>,
+  entered: MutList<Entered>,
+  root: Element,
+  above: string,
+  nth: int,
+  var failed: Mismatch?,
+}
+
+fn Shape.reading(self, root: Element, above: string = "", nth: int = 0): Reading {
+  return Reading { plans: self.plans, d: __decodingText(), found: MutList.empty(), entered: MutList.empty(), root, above, nth, failed: None }
+}
+
+// How many elements a tree has, itself included.
+fn Element.count(self): int {
+  var total = 1
+  for node in self.children {
+    if let Node.Element(child) = node { total += child.count() }
+  }
+  return total
+}
+
+// Finds the `count.left`th match of `target` from `element`, in the order `walk` finds them, and puts the way there in `out`, as each child's place among
+// its parent's children.
+fn Reading.trail(self, element: Element, target: Target, at: int, count: Count, out: MutList<int>): bool {
+  if at == target.steps.length {
+    if !target.choice {
+      if count.left == 0 { return true }
+      count.left -= 1
+      return false
+    }
+    let variants = self.plans[target.part].variants
+    for i, node in element.children {
+      let Node.Element(child) = node else { continue }
+      if !variants.any(v => v.step.fits(child.name)) { continue }
+      if count.left == 0 {
+        out.push(i)
+        return true
+      }
+      count.left -= 1
+    }
+    return false
+  }
+  let step = target.steps[at]
+  for i, node in element.children {
+    let Node.Element(child) = node else { continue }
+    if !step.fits(child.name) { continue }
+    out.push(i)
+    if self.trail(child, target, at + 1, count, out) { return true }
+    let _ = out.pop()
+  }
+  return false
+}
+
+// Says what's wrong, at the `nth` match of `target` from `parent`, or at `parent` itself for an `nth` below 0. Only the first is kept.
+fn Reading.fail(self, parent: Element, target: Target?, nth: int, why: string, attribute: string = "") {
+  if self.failed.isSome() { return }
+  let way = MutList.empty<int>()
+  for inside in self.entered {
+    let _ = self.trail(inside.parent, inside.target, 0, Count { left: inside.nth }, way)
+  }
+  if let t = target, nth >= 0 {
+    let _ = self.trail(parent, t, 0, Count { left: nth }, way)
+  }
+  var element = self.root
+  var path = "${self.above}/${element.name}${if self.nth > 0 { "[${self.nth}]" } else { "" }}"
+  var ordinal = 1
+  for index in way {
+    let Node.Element(child) = element.children[index] else { break }
+    var before = 0
+    var same = 0
+    for i, node in element.children {
+      let Node.Element(sibling) = node else { continue }
+      if sibling.name.local == child.name.local && sibling.name.namespace == child.name.namespace {
+        same += 1
+        if i < index { before += 1 }
+      }
+      if i < index { ordinal += sibling.count() }
+    }
+    ordinal += 1
+    path = "${path}/${child.name}${if same > 1 { "[${before + 1}]" } else { "" }}"
+    element = child
+  }
+  if !attribute.isEmpty() { path = "${path}/@${attribute}" }
+  var names = self.entered.freeze().map(inside => inside.target.field)
+  if let t = target { names = names.add(t.field) }
+  let field = names.filter(name => !name.isEmpty() && !(name.byteAt(0) >= 0x30 && name.byteAt(0) <= 0x39)).join(".")
+  self.failed = Some(Mismatch { path, field, line: None, column: None, why, ordinal: if self.above.isEmpty() { ordinal } else { 0 } })
+}
+
+// Puts every match of `target` from `element` on `found`, in the document's order.
+fn Reading.walk(self, element: Element, target: Target, at: int) {
+  if at == target.steps.length {
+    if !target.choice {
+      self.found.push(element)
+      return
+    }
+    let variants = self.plans[target.part].variants
+    for node in element.children {
+      let Node.Element(child) = node else { continue }
+      if variants.any(v => v.step.fits(child.name)) { self.found.push(child) }
+    }
+    return
+  }
+  let step = target.steps[at]
+  let last = at + 1 == target.steps.length && !target.choice
+  for node in element.children {
+    let Node.Element(child) = node else { continue }
+    if child.name.local != step.local { continue }
+    if let wanted = step.namespace {
+      if child.name.namespace != wanted { continue }
+    }
+    if last { self.found.push(child) } else { self.walk(child, target, at + 1) }
+  }
+}
+
+fn Reading.drop(self, to: int) {
+  while self.found.length > to { let _ = self.found.pop() }
+}
+
+fn Target.what(self): string {
+  if self.choice { return "none of its elements" }
+  return if let last = self.steps.last() { "no `${last.local}` element" } else { "nothing" }
+}
+
+// An element's own text, or `None` if it has elements in it.
+fn ownText(element: Element): string? {
+  if element.children.isEmpty() { return Some("") }
+  if element.children.length == 1 {
+    if let Node.Text(only) = element.children[0] { return Some(only) }
+  }
+  let out = MutList.empty<string>()
+  for node in element.children {
+    match node {
+      Node.Text(text) => out.push(text)
+      Node.Element(_) => return None
+      _ => {}
+    }
+  }
+  return Some(out.join(""))
+}
+
+let XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
+
+fn isNil(element: Element): bool {
+  if element.attributes.isEmpty() { return false }
+  return element.attribute("nil", namespace: Some(XSI_NS)) == Some("true")
+}
+
+// Whether an empty element is a `None` of this, which it is for anything read from text but a `string`, whose empty text is a value.
+fn blankIsNone<X>(): bool {
+  return match type X {
+    string => false
+    has unmarshal => true
+    record => false
+    union => namesOnly<X>()
+    _ => true
+  }
+}
+
+fn fieldFrom<F: Marshal>(element: Element, target: Target, r: Reading): F? {
+  return match type F {
+    Option => maybeFrom(element, target, r)
+    List => manyFrom(element, target, r)
+    Map => entriesFrom(element, target, r)
+    _ => oneFrom<F>(element, target, r)
+  }
+}
+
+fn oneFrom<X: Marshal>(element: Element, target: Target, r: Reading): X? {
+  let start = r.found.length
+  r.walk(element, target, 0)
+  let count = r.found.length - start
+  if count != 1 {
+    r.drop(start)
+    if count == 0 {
+      // A union's own element may be there with none of its variants in it, and that's where to say so.
+      r.fail(element, target with { choice: false }, if target.choice && !target.steps.isEmpty() { 0 } else { -1 }, "there's ${target.what()} here, and `${target.field}` needs one")
+    } else {
+      r.fail(element, target, 1, "this is the second of ${count} here, and `${target.field}` takes one")
+    }
+    return None
+  }
+  let holder = r.found[start]
+  r.drop(start)
+  return valueFrom<X>(holder, target, 0, element, r)
+}
+
+fn maybeFrom<X: Marshal>(element: Element, target: Target, r: Reading): Option<X?> {
+  let start = r.found.length
+  r.walk(element, target, 0)
+  let count = r.found.length - start
+  if count == 0 { return Some(None) }
+  let holder = r.found[start]
+  r.drop(start)
+  if count > 1 {
+    r.fail(element, target, 1, "this is the second of ${count} here, and `${target.field}` takes one")
+    return None
+  }
+  if target.kind == AT_ATTRIBUTE {
+    if holder.attribute(target.attribute.local, namespace: target.attribute.namespace).isNone() { return Some(None) }
+  } else if isNil(holder) {
+    return Some(None)
+  } else if blankIsNone<X>() {
+    if let text = ownText(holder) {
+      if text.trim(ascii: true).isEmpty() { return Some(None) }
+    }
+  }
+  let value = valueFrom<X>(holder, target, 0, element, r) else { return None }
+  return Some(Some(value))
+}
+
+fn manyFrom<X: Marshal>(element: Element, target: Target, r: Reading): List<X>? {
+  let start = r.found.length
+  r.walk(element, target, 0)
+  let count = r.found.length - start
+  let out = MutList.empty<X>()
+  for k in 0..count {
+    let holder = r.found[start + k]
+    if target.kind == AT_ATTRIBUTE && holder.attribute(target.attribute.local, namespace: target.attribute.namespace).isNone() { continue }
+    let value = valueFrom<X>(holder, target, k, element, r) else {
+      r.drop(start)
+      return None
+    }
+    out.push(value)
+  }
+  r.drop(start)
+  return Some(out.freeze())
+}
+
+fn entriesFrom<V: Marshal>(element: Element, target: Target, r: Reading): Map<string, V>? {
+  let start = r.found.length
+  r.walk(element, target, 0)
+  let count = r.found.length - start
+  let out = MutMap.empty<string, V>()
+  for k in 0..count {
+    let holder = r.found[start + k]
+    if target.every {
+      for a in holder.attributes {
+        let value = textAs<V>(a.value, holder, target, k, element, r, attribute: "${a.name}") else {
+          r.drop(start)
+          return None
+        }
+        out.put(a.name.local, value)
+      }
+      continue
+    }
+    let inside = target with { kind: AT_SELF, steps: [] }
+    for node in holder.children {
+      let Node.Element(child) = node else { continue }
+      if out.has(child.name.local) {
+        r.fail(element, target, k, "there are two `${child.name.local}` elements here, and a key of `${target.field}` is there once")
+        r.drop(start)
+        return None
+      }
+      let value = valueFrom<V>(child, inside, k, element, r, outer: Some(target)) else {
+        r.drop(start)
+        return None
+      }
+      out.put(child.name.local, value)
+    }
+  }
+  r.drop(start)
+  return Some(out.freeze())
+}
+
+// One value from the element it's in, or its attribute. `nth` is which match of `target` from `parent` that element is, for saying where. `outer` is the
+// map's own target, for an entry of one.
+fn valueFrom<X: Marshal>(holder: Element, target: Target, nth: int, parent: Element, r: Reading, outer: Target? = None): X? {
+  return match type X {
+    has unmarshal => scalarFrom<X>(holder, target, nth, parent, r, outer)
+    record => {
+      r.entered.push(Entered { parent, target: outer ?? target, nth })
+      let value = fieldsFrom<X>(holder, r.plans[target.part].targets, r)
+      let _ = r.entered.pop()
+      value
+    }
+    union => {
+      if namesOnly<X>() {
+        scalarFrom<X>(holder, target, nth, parent, r, outer)
+      } else {
+        r.entered.push(Entered { parent, target: outer ?? target, nth })
+        let value = variantFrom<X>(holder, r.plans[target.part], r)
+        let _ = r.entered.pop()
+        value
+      }
+    }
+    _ => scalarFrom<X>(holder, target, nth, parent, r, outer)
+  }
+}
+
+fn scalarFrom<X: Marshal>(holder: Element, target: Target, nth: int, parent: Element, r: Reading, outer: Target?): X? {
+  if target.kind == AT_ATTRIBUTE {
+    let value = holder.attribute(target.attribute.local, namespace: target.attribute.namespace) else {
+      r.fail(parent, target, nth, "there's no `${target.attribute.local}` attribute here, and `${target.field}` needs one")
+      return None
+    }
+    return textAs<X>(value, holder, target, nth, parent, r, attribute: target.attribute.local)
+  }
+  let text = ownText(holder) else {
+    r.fail(parent, outer ?? target, nth, "this has elements in it, and `${target.field}` is read from text")
+    return None
+  }
+  return textAs<X>(text, holder, outer ?? target, nth, parent, r)
+}
+
+// Text as an `X`, as a CSV cell is read: a number, a name of a union, or whatever the type's own reader takes, with its rule asked. A `bool` is the
+// one difference from a cell, on purpose: it's `true`, `false`, `1` or `0`, as XML Schema's boolean is, since documents written to a schema have them.
+// A date or a time with a format is read in that instead.
+fn textAs<X: Marshal>(text: string, holder: Element, target: Target, nth: int, parent: Element, r: Reading, attribute: string = ""): X? {
+  if __marked<Formatted, X>() {
+    if let format = target.format {
+      let read = time.__read<X>(text.trim(ascii: true), format.pattern, format.compiled) else why {
+        r.fail(parent, target, nth, why, attribute: attribute)
+        return None
+      }
+      return Some(read)
+    }
+  }
+  let given = match type X {
+    string => text
+    bool => asFlag(text.trim(ascii: true))
+    _ => text.trim(ascii: true)
+  }
+  let value = __unmarshal<X>(__Wire.Text(given), r.d)
+  if value.isNone() || !r.d.problems.isEmpty() {
+    let said = r.d.problems.get(0)?.message ?? "this isn't a value `${target.field}` can have"
+    r.d.problems.clear()
+    r.fail(parent, target, nth, said.stripSuffix(", and it's text") ?? said, attribute: attribute)
+    return None
+  }
+  return value
+}
+
+fn asFlag(text: string): string { return if text == "1" { "true" } else if text == "0" { "false" } else { text } }
+
+// A record or a variant from its element, a field at a time. Every field is read before any is found wrong, and the first that's wrong is what's said.
+fn fieldsFrom<T>(element: Element, targets: List<Target>, r: Reading): T? {
+  let parts = (inline for i, f in fieldsOf<T>() {
+    if f.hasDefault {
+      if r.has(element, targets[i]) { fieldFrom<f.Type>(element, targets[i], r) } else { Some(f.default) }
+    } else {
+      fieldFrom<f.Type>(element, targets[i], r)
+    }
+  })
+  let made = T { inline for i, f in fieldsOf<T>() { f: if let value = parts[i] { value } else { return None } } } else {
+    __brokeRule<T>(r.d)
+    let said = r.d.problems.get(0)?.message ?? "this isn't valid"
+    r.d.problems.clear()
+    r.fail(element, None, -1, said)
+    return None
+  }
+  return Some(made)
+}
+
+// Whether a field with a default is given.
+fn Reading.has(self, element: Element, target: Target): bool {
+  let start = self.found.length
+  self.walk(element, target, 0)
+  let count = self.found.length - start
+  let first = if count > 0 { Some(self.found[start]) } else { None }
+  self.drop(start)
+  let holder = first else { return false }
+  return target.kind != AT_ATTRIBUTE || target.every || holder.attribute(target.attribute.local, namespace: target.attribute.namespace).isSome()
+}
+
+// A union's value from the element named as one of its variants.
+fn variantFrom<U>(element: Element, plan: Plan, r: Reading): U? {
+  var k = 0
+  inline for v in variantsOf<U>() {
+    if plan.variants[k].step.fits(element.name) {
+      let made = fieldsFrom<v.Type>(element, plan.variants[k].targets, r) else { return None }
+      return made
+    }
+    k += 1
+  }
+  r.fail(element, None, -1, "`<${element.name}>` isn't one of ${plan.variants.map(v => "`<${v.step.local}>`").join(", ")}, which is what a `${shortName(plan.named)}` is")
+  return None
+}
+
+fn topFrom<T: Marshal>(element: Element, plan: Plan, r: Reading): T? {
+  return match type T {
+    record => fieldsFrom<T>(element, plan.targets, r)
+    union => variantFrom<T>(element, plan, r)
+  }
+}
+
+// An element as a `T`, or the first thing in it that doesn't fit. The element's own name isn't looked at for a record, so a `Contents` found by the tree
+// reads whatever the shape's `root` says. For a union it says which variant.
+pub fn Shape.fromElement(self, element: Element): Result<T, Mismatch> {
+  let r = self.reading(element)
+  let from = self.from
+  let value = from(element, self.plans[0], r)
+  if let problem = r.failed { return Err(problem) }
+  return if let made = value { Ok(made) } else { Err(Mismatch { path: "/${element.name}", field: "", line: None, column: None, why: "this isn't what the shape says", ordinal: 1 }) }
+}
+
+// Where the `ordinal`th start tag of a document is, as a line and a column, both from 1. The document is one that's been read, so it's well-formed.
+fn startOf(text: string, ordinal: int): (int, int)? {
+  let n = text.length
+  var left = ordinal
+  var i = 0
+  while i < n {
+    if text.byteAt(i) != 0x3C {
+      i = text.indexOf("<", from: i) ?? n
+      continue
+    }
+    if has(text, i, "<!--") == 1 {
+      i = (text.indexOf("-->", from: i + 4) ?? n) + 3
+    } else if has(text, i, "<![CDATA[") == 1 {
+      i = (text.indexOf("]]>", from: i + 9) ?? n) + 3
+    } else if has(text, i, "<?") == 1 {
+      i = (text.indexOf("?>", from: i + 2) ?? n) + 2
+    } else if has(text, i, "<!") == 1 {
+      // A DOCTYPE, which ends at a `>` outside its quotes and its `[ ]`, where a comment can hold either.
+      var quote = 0
+      var subset = false
+      i += 2
+      while i < n {
+        let b = text.byteAt(i)
+        if quote != 0 {
+          if b == quote { quote = 0 }
+        } else if subset && has(text, i, "<!--") == 1 {
+          i = (text.indexOf("-->", from: i + 4) ?? n) + 2
+        } else if b == 0x22 || b == 0x27 {
+          quote = b
+        } else if b == 0x5B {
+          subset = true
+        } else if b == 0x5D {
+          subset = false
+        } else if b == 0x3E && !subset {
+          break
+        }
+        i += 1
+      }
+      i += 1
+    } else if has(text, i, "</") == 1 {
+      i += 2
+    } else {
+      left -= 1
+      if left == 0 {
+        var line = 1
+        var from = 0
+        while true {
+          let found = text.indexOf("\n", from: from) else { break }
+          if found >= i { break }
+          line += 1
+          from = found + 1
+        }
+        return Some((line, i - from + 1))
+      }
+      // Past the tag, whose values can hold a `>`.
+      var quote = 0
+      i += 1
+      while i < n {
+        let b = text.byteAt(i)
+        if quote != 0 {
+          if b == quote { quote = 0 }
+        } else if b == 0x22 || b == 0x27 {
+          quote = b
+        } else if b == 0x3E {
+          break
+        }
+        i += 1
+      }
+      i += 1
+    }
+  }
+  return None
+}
+
+fn Mismatch.locatedIn(self, text: string): Mismatch {
+  if self.ordinal <= 0 { return self }
+  let at = startOf(text, self.ordinal) else { return self }
+  return self with { line: Some(at[0]), column: Some(at[1]) }
+}
+
+fn Shape.fromDocument(self, doc: Document, text: string?): Result<T, Failure> {
+  let plan = self.plans[0]
+  if plan.variants.isEmpty() && !plan.root.fits(doc.root.name) {
+    let problem = Mismatch { path: "/${doc.root.name}", field: "", line: None, column: None, why: "the root element is `<${doc.root.name}>`, and this is read from a `<${plan.root.local}>`${if let wanted = plan.root.namespace { if wanted.isEmpty() { " in no namespace" } else { " in the namespace ${wanted}" } } else { "" }}", ordinal: 1 }
+    return Err(if let source = text { problem.locatedIn(source) } else { problem })
+  }
+  return match self.fromElement(doc.root) {
+    Ok(value) => Ok(value)
+    Err(problem) => Err(if let source = text { problem.locatedIn(source) } else { problem })
+  }
+}
+
+// A document's text as a `T`. Its root has to be the shape's, and the rest is as `fromElement` and `parse` have it, with the same options and limits. An `Err` is
+// an `Invalid` or a `TooLarge` for text that isn't a document, and a `Mismatch` for a document that isn't a `T`, with the line and column of the element
+// that's wrong.
+pub fn Shape.decode(
+  self,
+  text: string,
+  doctype: Doctype = Doctype.Skip,
+  maxDepth: int = 128,
+  maxAttributes: int = 256,
+  maxName: int = 256,
+  maxBytes: int = 16777216,
+): Result<T, Failure> {
+  let doc = try parse(text, doctype: doctype, maxDepth: maxDepth, maxAttributes: maxAttributes, maxName: maxName, maxBytes: maxBytes)
+  return self.fromDocument(doc, Some(if text.startsWith("\u{FEFF}") { text.slice(3) } else { text }))
+}
+
+// `decode` for a file's or a request's bytes, in whichever encoding they declare, as `parseBytes` reads them. A `Mismatch` has its line and column only for
+// UTF-8.
+pub fn Shape.decodeBytes(
+  self,
+  data: Bytes,
+  doctype: Doctype = Doctype.Skip,
+  maxDepth: int = 128,
+  maxAttributes: int = 256,
+  maxName: int = 256,
+  maxBytes: int = 16777216,
+): Result<T, Failure> {
+  let doc = try parseBytes(data, doctype: doctype, maxDepth: maxDepth, maxAttributes: maxAttributes, maxName: maxName, maxBytes: maxBytes)
+  let text = data.toText()
+  return self.fromDocument(doc, if let source = text { Some(if source.startsWith("\u{FEFF}") { source.slice(3) } else { source }) } else { None })
+}
+
+// An element being made. `shared` are the children a path goes through or ends at, which the next field with that path finds and adds to, as an
+// attribute is added to the element another field is the text of. An item of a list is never one, as each has its own. They're kept apart from the
+// rest so that finding one doesn't mean going through every item of a long list beside it.
+mutable type Made = { name: Name, attributes: MutList<Attribute>, var text: string?, children: MutList<Made>, shared: MutList<Made> }
+
+fn made(step: Step): Made { return Made { name: step.name(), attributes: MutList.empty(), text: None, children: MutList.empty(), shared: MutList.empty() } }
+
+fn Made.element(self, namespaces: List<Namespace> = []): Element {
+  let children = MutList.empty<Node>()
+  if let text = self.text {
+    if !text.isEmpty() { children.push(Node.Text(text)) }
+  }
+  for child in self.children { children.push(Node.Element(child.element())) }
+  return Element { name: self.name, attributes: self.attributes.freeze(), namespaces, children: children.freeze() }
+}
+
+// The element `steps` up to `to` lead to from `into`, each made if this shape hasn't made it yet.
+fn Made.through(self, steps: List<Step>, to: int): Made {
+  var at = self
+  for i in 0..to {
+    let step = steps[i]
+    var next: Made? = None
+    for child in at.shared {
+      if child.name.local == step.local && child.name.namespace == (step.namespace ?? "") { next = Some(child) }
+    }
+    if let there = next {
+      at = there
+    } else {
+      let fresh = made(step)
+      at.children.push(fresh)
+      at.shared.push(fresh)
+      at = fresh
+    }
+  }
+  return at
+}
+
+// The element for a value at `target`, under the ones its path goes through: a new one for `each` item of a list.
+fn Made.leaf(self, target: Target, each: bool): Made {
+  if target.steps.isEmpty() { return self }
+  if !each { return self.through(target.steps, target.steps.length) }
+  let parent = self.through(target.steps, target.steps.length - 1)
+  let fresh = made(target.steps[target.steps.length - 1])
+  parent.children.push(fresh)
+  return fresh
+}
+
+// What a value is as text, or `None` for one that's nothing.
+fn textOf<X: Marshal>(value: X): string? {
+  return match __marshal(value) {
+    __Wire.Text(text) => Some(text)
+    __Wire.Number(text) => Some(text)
+    __Wire.Flag(flag) => Some("${flag}")
+    __Wire.Absent | __Wire.Null => None
+    _ => panic("a `${__nameOf<X>()}` isn't text")
+  }
+}
+
+fn fieldInto<F: Marshal>(into: Made, target: Target, value: F, plans: List<Plan>) {
+  match type F {
+    Option => maybeInto(into, target, value, plans)
+    List => manyInto(into, target, value, plans)
+    Map => entriesInto(into, target, value, plans)
+    _ => oneInto<F>(into, target, value, plans, each: false)
+  }
+}
+
+fn maybeInto<X: Marshal>(into: Made, target: Target, value: X?, plans: List<Plan>) {
+  if let given = value { oneInto<X>(into, target, given, plans, each: false) }
+}
+
+fn manyInto<X: Marshal>(into: Made, target: Target, value: List<X>, plans: List<Plan>) {
+  for item in value { oneInto<X>(into, target, item, plans, each: true) }
+}
+
+fn entriesInto<V: Marshal>(into: Made, target: Target, value: Map<string, V>, plans: List<Plan>) {
+  if value.isEmpty() { return }
+  let holder = into.through(target.steps, target.steps.length)
+  let inside = target with { kind: AT_SELF, steps: [] }
+  for (key, item) in value.entries() {
+    if target.every {
+      if let text = textOf(item) { holder.attributes.push(Attribute { name: Name { prefix: "", local: key, namespace: "" }, value: text }) }
+      continue
+    }
+    let child = made(Step { local: key, namespace: target.steps.last()?.namespace, prefix: target.steps.last()?.prefix ?? "" })
+    holder.children.push(child)
+    oneInto<V>(child, inside, item, plans, each: false)
+  }
+}
+
+// One value at `target`. `each` is for an item of a list, which gets an element of its own even where it's that element's attribute.
+fn oneInto<X: Marshal>(into: Made, target: Target, value: X, plans: List<Plan>, each: bool) {
+  match type X {
+    has unmarshal => scalarInto<X>(into, target, value, each)
+    record => fieldsInto<X>(into.leaf(target, each), plans[target.part].targets, value, plans)
+    union => {
+      if namesOnly<X>() {
+        scalarInto<X>(into, target, value, each)
+      } else {
+        variantInto<X>(into.through(target.steps, target.steps.length), plans[target.part], value, plans)
+      }
+    }
+    _ => scalarInto<X>(into, target, value, each)
+  }
+}
+
+fn scalarInto<X: Marshal>(into: Made, target: Target, value: X, each: bool) {
+  if __marked<Formatted, X>() {
+    if let format = target.format {
+      let made = time.__write(value, format.compiled)
+      if target.kind == AT_ATTRIBUTE {
+        into.leaf(target, each).attributes.push(Attribute { name: target.attribute.name(), value: made })
+        return
+      }
+      into.leaf(target, each).text = Some(made)
+      return
+    }
+  }
+  let text = textOf(value) else { return }
+  if target.kind == AT_ATTRIBUTE {
+    into.leaf(target, each).attributes.push(Attribute { name: target.attribute.name(), value: text })
+    return
+  }
+  into.leaf(target, each).text = Some(text)
+}
+
+fn fieldsInto<T>(into: Made, targets: List<Target>, value: T, plans: List<Plan>) {
+  inline for i, f in fieldsOf<T>() { fieldInto<f.Type>(into, targets[i], f.get(value), plans) }
+}
+
+// A union's value as the element named for its variant, in `into`.
+fn variantInto<U>(into: Made, plan: Plan, value: U, plans: List<Plan>) {
+  var k = 0
+  inline for v in variantsOf<U>() {
+    if let held = v.of(value) {
+      let child = made(plan.variants[k].step)
+      into.children.push(child)
+      fieldsInto<v.Type>(child, plan.variants[k].targets, held, plans)
+    }
+    k += 1
+  }
+}
+
+fn topInto<T: Marshal>(value: T, plan: Plan, plans: List<Plan>): Made {
+  return match type T {
+    record => {
+      let root = made(plan.root)
+      fieldsInto<T>(root, plan.targets, value, plans)
+      root
+    }
+    union => {
+      let holder = made(plan.root)
+      variantInto<T>(holder, plan, value, plans)
+      holder.children[0]
+    }
+  }
+}
+
+// A `T` as its element, with the shape's `namespaces` declared on it. A record's element is the shape's `root`, and a union's is its variant's.
+pub fn Shape.toElement(self, value: T): Element {
+  let into = self.into
+  return into(value, self.plans[0], self.plans).element(namespaces: self.declared)
+}
+
+// A `T` as a document's text, with `write`'s options. An `Err` is for a value that can't be in a document: text with a character XML has no way to
+// write, such as U+0000, or a `Map`'s key that isn't a name.
+pub fn Shape.encode(self, value: T, indent: int = 0, declaration: bool = true): Result<string> { return write(document(self.toElement(value)), indent: indent, declaration: declaration) }
+
+// `T`s from a document that arrives a piece at a time, as from `fs.readAt` or a socket, holding only the one being read. After an `Err` it's done.
+pub mutable opaque type Decoder<T> = {
+  shape: Shape<T>,
+  reader: Reader,
+  steps: List<Step>,
+  above: string,
+  maxRecord: int,
+  stack: MutList<Frame>,
+  var depth: int,
+  var matched: int,
+  var size: int,
+  var count: int,
+  var failed: Failure?,
+}
+
+// A new decoder for each document, for the elements at `path`, which starts with the root's name as `Document.all`'s does: `ListBucketResult/Contents`. Each
+// is read as `fromElement` reads one, and everything else in the document is passed over. The reader's options are `reader`'s, but `maxBytes` has no limit
+// unless it's given one, as nothing but one record is held. `maxRecord` is the most one record can take, in bytes of names and text, and the most one tag or
+// comment can.
+pub fn Shape.decoder(
+  self,
+  comptime path: Path,
+  doctype: Doctype = Doctype.Skip,
+  maxDepth: int = 128,
+  maxAttributes: int = 256,
+  maxName: int = 256,
+  maxBytes: int = 9223372036854775807,
+  maxRecord: int = 1048576,
+): Decoder<T> {
+  let parsed = parsePath(path.value).expect("a path that's been checked")
+  if parsed.kind != AT_ELEMENT { panic("a decoder reads elements, and `${path.value}` isn't a path to one") }
+  let namespace = self.config.namespace
+  return Decoder {
+    shape: self,
+    reader: reader(doctype: doctype, maxDepth: maxDepth, maxAttributes: maxAttributes, maxName: maxName, maxBytes: maxBytes),
+    steps: parsed.steps.map(name => Step { local: name[1], namespace: if name[0].isSome() { name[0] } else { namespace }, prefix: "" }),
+    above: parsed.steps.take(parsed.steps.length - 1).map(name => "/${name[1]}").join(""),
+    maxRecord,
+    stack: MutList.empty(),
+    depth: 0,
+    matched: 0,
+    size: 0,
+    count: 0,
+    failed: None,
+  }
+}
+
+// The `T`s `piece` completes, which may be none. A piece can end anywhere. The first `Err` ends it, and a `Mismatch` says which record, counted from 1, in
+// its `path`.
+pub fn Decoder.add(self, piece: Bytes): Result<List<T>, Failure> {
+  if let problem = self.failed { return Err(problem) }
+  return self.took(self.reader.add(piece))
+}
+
+// What was left, and whether the document was whole, as `Reader.finish` returns it.
+pub fn Decoder.finish(self): Result<List<T>, Failure> {
+  if let problem = self.failed { return Err(problem) }
+  return self.took(self.reader.finish())
+}
+
+fn Decoder.took(self, read: Result<List<Event>, Invalid | TooLarge>): Result<List<T>, Failure> {
+  let events = read else problem {
+    let failure: Failure = match problem {
+      wrong: Invalid => wrong
+      large: TooLarge => large
+    }
+    self.failed = Some(failure)
+    return Err(failure)
+  }
+  let out = MutList.empty<T>()
+  for event in events {
+    match event {
+      Event.Start { name, attributes, namespaces } => {
+        self.depth += 1
+        if !self.stack.isEmpty() || (self.matched == self.depth - 1 && self.depth == self.steps.length && self.steps[self.depth - 1].fits(name)) {
+          self.size += name.local.length + 8
+          for a in attributes { self.size += a.name.local.length + a.value.length + 8 }
+          self.stack.push(Frame { name, attributes, namespaces, children: MutList.empty(), texts: MutList.empty() })
+        } else if self.matched == self.depth - 1 && self.depth < self.steps.length && self.steps[self.depth - 1].fits(name) {
+          self.matched = self.depth
+        }
+      }
+      Event.End { .. } => {
+        if let frame = self.stack.pop() {
+          frame.flush()
+          let element = Element { name: frame.name, attributes: frame.attributes, namespaces: frame.namespaces, children: if frame.children.isEmpty() { NO_CHILDREN } else { frame.children.freeze() } }
+          if let top = self.stack.last() {
+            top.flush()
+            top.children.push(Node.Element(element))
+          } else {
+            self.count += 1
+            self.size = 0
+            let r = self.shape.reading(element, above: self.above, nth: self.count)
+            let from = self.shape.from
+            let value = from(element, self.shape.plans[0], r)
+            if let problem = r.failed {
+              self.failed = Some(problem)
+              return Err(problem)
+            }
+            if let made = value { out.push(made) }
+          }
+        } else if self.matched == self.depth {
+          self.matched -= 1
+        }
+        self.depth -= 1
+      }
+      Event.Text(text) => {
+        if let top = self.stack.last() {
+          self.size += text.length
+          top.texts.push(text)
+        }
+      }
+      _ => {}
+    }
+    if self.size > self.maxRecord { return Err(self.over()) }
+  }
+  if self.reader.held > self.maxRecord { return Err(self.over()) }
+  return Ok(out.freeze())
+}
+
+fn Decoder.over(self): Failure {
+  let problem = TooLarge { line: self.reader.line, column: self.reader.column, limit: "maxRecord", max: self.maxRecord }
+  self.failed = Some(problem)
+  return problem
+}

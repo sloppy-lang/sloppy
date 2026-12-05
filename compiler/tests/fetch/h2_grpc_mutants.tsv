@@ -1,0 +1,4 @@
+# For tests/mutate.sh: what of waiting for a stream over HTTP/2 only a gRPC call both ways reaches, a stream whose head ends its limit on time, for
+# tests/grpc/service.slop to catch.
+#   tests/mutate.sh --timeout 900 compiler/tests/fetch/h2_grpc_mutants.tsv -- RUNNER, where RUNNER builds the copy's compiler and runs tests/grpc/test.sh
+a_head_with_no_end_after_it_wakes_nobody	compiler/lib/fetch_h2.c	            /* Which can leave nothing on the connection that will free a place, and then what waits goes elsewhere. */	            if (false) /* Which can leave nothing on the connection that will free a place, and then what waits goes elsewhere. */

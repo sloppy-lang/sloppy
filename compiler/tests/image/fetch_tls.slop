@@ -1,0 +1,9 @@
+// A client with TLS, for `test_alpine.sh`. It takes a URL, and what to trust, or nothing for the system's certificates.
+import std/fetch
+
+fn main(args: List<string>): Result<void, fetch.Failure> {
+  let trust = if args.length > 1 { fetch.caFile(args[1]) } else { fetch.systemCerts() }
+  let res = try fetch.client(tls: trust).get(args[0])
+  print("${res.status} ${res.text()}")
+  return Ok()
+}

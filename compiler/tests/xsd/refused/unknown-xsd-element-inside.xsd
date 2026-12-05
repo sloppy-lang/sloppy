@@ -1,0 +1,10 @@
+<!-- Refused: xs:sequnce is not an element of XML Schema. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequnce>
+        <xs:element name="a" type="xs:string"/>
+      </xs:sequnce>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

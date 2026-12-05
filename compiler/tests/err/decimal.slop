@@ -1,0 +1,71 @@
+// `Decimal` keeps to exact answers: `/` only by a number written out of 2s and 5s, and no mixing with a `float`.
+import std/decimal { Decimal }
+import std/json
+
+type Line = { price: Decimal }
+type Money(Decimal): Arithmetic
+type Price(Decimal)
+
+// A function that divides its `T` can't be given a `Decimal`, which is said at the call, and where it divides.
+fn average<T: Arithmetic>(xs: List<T>, n: T): T { return xs.sum() / n } // related: it divides here // related: it divides here
+fn third<T: Arithmetic>(x: T): T { return x / 3 } // related: it divides here
+fn inverse<T: Arithmetic>(x: T): T {
+  var one: T = 1
+  one /= x // related: it divides here
+  return one
+}
+fn report<T: Arithmetic>(x: T): T { return third(x) } // related: it passes it on to `third` here, which divides it
+fn half<T: Arithmetic>(x: T): T { return x / 2 }
+fn mixed<T: Arithmetic>(x: T, n: int): T { return x * n } // error: `*` needs both sides to match, but these are `T` and `int`
+type Stats<T: Arithmetic> = { items: List<T> }
+fn Stats.ratio(self, n: T): T { return self.items.sum() / n } // related: it divides here
+// A method that bounds its type's `T` for itself is asked about alone.
+type Bag<T> = { items: List<T> }
+fn Bag.total<T: Arithmetic>(self): T { return self.items.sum() }
+fn Bag.third<T: Arithmetic>(self): T { return self.items.sum() / 3 } // related: it divides here
+
+fn main() {
+  let price: Decimal = 12.50
+  let qty = 3
+  let x: float = 1.5
+  let a = price / qty // error: `/` on a `Decimal` has no exact answer in general
+  let b = price / 3 // error: Say where to stop and which way to round: `price.divide(3, scale: 2, rounding: .HalfEven)`
+  let c = 1 / price // error: `Decimal(1).divide(price
+  var d: Decimal = 1
+  d /= 3 // error: `d = d.divide(3
+  let e = price / 0 // error: division by zero
+  let f = price * x // error: A `float` isn't exact. Use `Decimal.fromFloat(x)`
+  let g = x + price // error: `+` needs both sides to match, but these are `float` and `Decimal`
+  let h = Decimal(x) // error: a `float` isn't exact, so `Decimal(...)` doesn't take one
+  let i = price < x // error: these can't be compared, because they're `Decimal` and `float`
+  let j = price % qty // error: Write `Decimal(qty)`, which is exact.
+  let k: Decimal = 1e131072 // error: has more than 131072 digits before the point
+  let l: Decimal = 1e-16384 // error: has more than 16383 digits after the point
+  let m = price +% price // error: `+%` wraps integers
+  let n = json.encode(Line { price: price })
+  let o = 1e999 // error `1e999`: 1e999 doesn't fit in `float`
+  let p: Decimal = 1e999
+  print("${a}${b}${c}${d}${e}${f}${g}${h}${i}${j}${k}${l}${m}${n}${o}${p}")
+
+  let prices = [price]
+  print("${average(prices, price)}") // error `average(prices, price)`: `average` divides its `T`, and dividing a `Decimal` needs a scale
+  print("${third(price)} ${inverse(price)}") // error: `third` divides its `T` // error: `inverse` divides its `T`
+  print("${report(price)}") // error: Say where to stop and which way to round, as `a.divide(b, scale: 2, rounding: .HalfEven)` does, in code that knows it has a `Decimal`.
+  print("${average([Money(1)], Money(2)).value}") // error: `average` divides its `T`, and dividing a `Money`, which holds a `Decimal`, needs a scale
+  print("${Stats { items: prices }.items.length}") // error: `Stats.ratio` divides the `T` of `Stats`, and dividing a `Decimal` needs a scale
+  print("${half(price)} ${third(qty)} ${average([1.5], 2.0)} ${Stats { items: [1] }.ratio(1)}")
+  let bag = Bag { items: prices }
+  print("${bag.total()} ${prices.sum()}")
+  print("${bag.third()}") // error: `third` divides its `T`, and dividing a `Decimal` needs a scale
+
+  let cash = Money(10.00)
+  print("${(cash / 3).value}") // error: Say where to stop and which way to round: `Money(cash.value.divide(3, scale: 2, rounding: .HalfEven))`
+  print("${(cash / cash).value}") // error: `/` on a `Money`, which holds a `Decimal`, has no exact answer in general
+  print("${price / cash}") // error: `price.divide(cash.value, scale: 2
+  var left = cash
+  left /= 3 // error: `left = Money(left.value.divide(3, scale: 2
+  print("${(cash + 1).value}") // error: Write `Money(1)`.
+  print("${(cash % 2).value}") // error: Write `Money(2)`.
+  print("${(cash * x).value}") // error: `*` needs both sides to match, but these are `Money` and `float`
+  print("${[Price(1)].sum().value}") // error: Write `type Price(Decimal): Arithmetic` to make it a number.
+}

@@ -1,0 +1,82 @@
+// What a function returns to generate a package at compile time, and files a program embeds at compile time.
+//
+// ```slop
+// import std/build
+// import std/fs
+//
+// pub fn table(path: string): Result<build.PackageSource, Error> {
+//   let text = try fs.readText(path)
+//   return Ok(build.PackageSource.of("pub fn length(): int { return ${text.length} }"))
+// }
+// ```
+//
+// A program that imports that function's package writes `let people = tables.table("people.csv")` at the top of a file, and `people` is the
+// package the source defines, generated at compile time. Another package imports it by name, as `import data { people }`, when the `let`
+// is `pub`. The call's arguments have to be written out, and a path in them is from the directory of the file it's in. The function runs with
+// no network, can't change files, and is stopped if it runs for more than 10 seconds. What it generated is kept until the call, the function,
+// what it imports or a file it read changes.
+//
+// A rule checked at compile time, a `where` that calls a function, runs the same way: it can't reach a network or change a file, and it can
+// read one. The clock, randomness and environment variables can change between checks, so a rule that reads one can return different results
+// from one check to the next. Its results aren't kept, so each check runs it again.
+//
+// `let page = build.files("web/dist")` is every file under a directory, in the program itself: see `files`.
+import std/collections { Map, MutMap }
+
+// A package as its source, which a function returns to generate one: a top-level `let` assigned this by a function of a package its file
+// imports is that package, and only this type makes it one.
+pub type PackageSource = { source: string }
+
+pub fn PackageSource.of(source: string): PackageSource { return PackageSource { source } } // the package this source is
+
+// Every file under `dir`, read at compile time and embedded in the program, so it needs nothing beside it at runtime. It's all of a top-level `let`:
+//
+//   import std/build
+//   import std/http
+//
+//   let page = build.files("web/dist")
+//
+//   fn main(): Result<void> {
+//     let index = page.text("index.html") ?? ""
+//     return http.app().static("/", page, fallback: "index.html", immutable: ["/assets"]).listen("127.0.0.1", 8080)
+//   }
+//
+// `dir` is written out, and is from the directory of the file it's in, as a generated package's paths are, so a server in `src` names
+// `../web/dist`. Names are from `dir`, as `assets/app.js`. Names starting with `.` are left out, as `.static` never sends them. A link is
+// followed only to a file in `dir`. A file's bytes go into the C as they are, so a few MB cost the build about as much as copying them, and
+// cost the program nothing to start. A change to any file under `dir` builds the program again, with `--watch` too. A `dir` that isn't there
+// is a compile error, unless `optional: true` says to build without it, as when a page's build needs the server first.
+pub fn files(dir: string, optional: bool = false): Files {
+  panic("`build.files(\"${dir}\", optional: ${optional})` was left for when the program runs, which the compiler should have refused")
+}
+
+// One file that `files` embedded: its name under the directory, its bytes, and `tag`, a strong ETag for them with its quotes, from a hash
+// of the bytes computed at compile time.
+pub type File = { name: string, bytes: Bytes, tag: string }
+
+// The files that `files` embedded, by name. `http`'s `.static` sends them, and `get` and `text` read one.
+pub opaque type Files = { byName: Map<string, File> }
+
+pub fn __files(all: List<File>): Files { // what the compiler makes of a call of `files`
+  let byName = MutMap.empty<string, File>()
+  for file in all { byName.put(file.name, file) }
+  return Files { byName: byName.freeze() }
+}
+
+pub fn Files.get(self, name: string): Bytes? { return self.byName.get(name)?.bytes } // that file's bytes, as `get("assets/logo.png")`, or `None`
+pub fn Files.text(self, name: string): string? { return self.byName.get(name)?.bytes.toText() } // that file as text, or `None` if it isn't there or isn't UTF-8
+pub fn Files.file(self, name: string): File? { return self.byName.get(name) } // that file, with its tag
+pub fn Files.names(self): List<string> { return self.byName.keys() } // every file's name, in order
+
+// The files under `dir`, by their names from there: `page.under("assets")` has `app.js` where `page` has `assets/app.js`.
+pub fn Files.under(self, dir: string): Files {
+  let start = if dir.endsWith("/") { dir } else { "${dir}/" }
+  let byName = MutMap.empty<string, File>()
+  for file in self.byName.values() {
+    if file.name.startsWith(start) {
+      let name = file.name.slice(start.length)
+      byName.put(name, file with { name })
+    }
+  }
+  return Files { byName: byName.freeze() }
+}

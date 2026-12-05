@@ -1,0 +1,44 @@
+// A whole number where a float belongs is that float. Nothing is converted, and `1 / 2` there is a half.
+type Size =
+  | Fixed(float)
+  | Fit
+
+type Style = { radius: float, scale: f32 }
+
+fn half(x: float): float { return x / 2 }
+fn pick(on: bool): float { return if on { 1 } else { 2.5 } }
+fn fixed(s: Size): float {
+  return match s {
+    .Fixed(0) => -1
+    .Fixed(n) => n
+    .Fit => 0
+  }
+}
+
+fn main() {
+  print("${half(3)}") // expect: 1.5
+  print("${fixed(.Fixed(30))} ${fixed(.Fixed(0))} ${fixed(.Fit)}") // expect: 30.0 -1.0 0.0
+  let s = Style { radius: 10, scale: 2 }
+  print("${s.radius} ${s.scale}") // expect: 10.0 2.0
+  let a: float = 1 / 2
+  print("${a}") // expect: 0.5
+  let b: float = -3
+  print("${b}") // expect: -3.0
+  print("${pick(true)} ${pick(false)}") // expect: 1.0 2.5
+  let x = 1.5
+  print("${x * 2} ${2 * x} ${x + 1 + 1} ${(1 + 1) * x} ${-1 * x} ${1 - x}") // expect: 3.0 3.0 3.5 3.0 -1.5 -0.5
+  print("${x > 1} ${2 > x} ${x == 1.5} ${1 == x}") // expect: true true true false
+  var y = 1.0
+  y = 2
+  y += 1
+  print("${y}") // expect: 3.0
+  let list: List<float> = [1, 2.5, 3]
+  print("${list}") // expect: [1.0, 2.5, 3.0]
+  let opt: float? = Some(4)
+  print("${opt ?? 0} ${list.get(9) ?? 7}") // expect: 4.0 7.0
+  print("${1.5 + 1} ${2 * 1.5}") // expect: 2.5 3.0
+  let big: float = 0x10
+  print("${big} ${float(3)}") // expect: 16.0 3.0
+  let i = 7
+  print("${i / 2}") // expect: 3
+}

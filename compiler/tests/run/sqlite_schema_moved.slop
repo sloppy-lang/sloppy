@@ -1,0 +1,56 @@
+import std/sql { Db, DbError }
+import std/env
+import std/fs
+
+// Another connection changes the schema while a query is prepared: SQLite prepares it again by itself, and `select *` then has other columns. That's an error,
+// as it is the first time a query's prepared, where it used to read one column's value under another's name. A change that leaves its columns as they were isn't.
+schema sqlite {
+  create table t (id integer primary key, a text not null, b text not null, c text);
+}
+
+fn shown(db: Db): string {
+  return match db.sql { select * from t } {
+    Ok(rows) => rows.map(r => "${r.id} ${r.a} ${r.b} ${r.c ?? "NULL"}").join(", ")
+    Err(e) => e.toString()
+  }
+}
+
+fn streamed(db: Db): string {
+  let rows = db.sql { select * from t }.stream() else e { return e.toString() }
+  defer rows.close()
+  return match rows.next() {
+    Ok(Some(r)) => "${r.id} ${r.a} ${r.b}"
+    Ok(None) => "none"
+    Err(e) => e.toString()
+  }
+}
+
+fn main(): Result<void, DbError> {
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/sqlite_schema_moved"}.db"
+  for end in ["", "-wal", "-shm"] {
+    if fs.exists("${path}${end}") { let _ = fs.remove("${path}${end}") }
+  }
+  let db = try Db.open(path)
+  try db.migrate()
+  try db.sql { insert into t (a, b, c) values ('A1', 'B1', 'C1') }
+  print(shown(db)) // expect: 1 A1 B1 C1
+  print(streamed(db)) // expect: 1 A1 B1
+
+  let other = try Db.open(path)
+  try other.sql { create index t_a on t (a) }
+  print(shown(db)) // expect: 1 A1 B1 C1
+  print(streamed(db)) // expect: 1 A1 B1
+
+  try other.sql { alter table t drop column b }
+  print(shown(db)) // expect: SL001: the database doesn't match the schema this was compiled against: expected the columns (id,a,b,c)
+  print(streamed(db)) // expect: SL001: the database doesn't match the schema this was compiled against: expected the columns (id,a,b,c)
+  // Put back in another place, it's still not what was compiled.
+  try other.sql { alter table t add column b text not null default 'B' }
+  print(shown(db)) // expect: SL001: the database doesn't match the schema this was compiled against: expected the columns (id,a,b,c)
+  other.close()
+  db.close()
+  for end in ["", "-wal", "-shm"] {
+    if fs.exists("${path}${end}") { let _ = fs.remove("${path}${end}") }
+  }
+  return Ok()
+}

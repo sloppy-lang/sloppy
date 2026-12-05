@@ -1,0 +1,287 @@
+// `db.sql { ... }.stream()` on the real thing, in a program with tasks, which is also where `.timeout` waits on the reactor: chunked rows, cancelling outside a transaction, reading what's left inside one, and a task cancelled mid-stream.
+import std/time { Duration }
+import std/dynamicsql
+import std/sql { Db, UniqueViolation, DbError }
+import std/tasks { Cancelled, Cancel }
+import std/env
+
+schema {
+  create table stream_notes (id bigint primary key, body text not null);
+}
+
+fn series(db: Db, upto: int, fetch: int) {
+  return db.sql { select n, md5(n::text) as hash from generate_series(1, ${upto}::bigint) n }.stream(fetch: fetch)
+}
+
+fn ratios(db: Db) {
+  return db.sql { select 10 / (n - 5) as ratio from generate_series(1, 10) n }.stream(fetch: 2)
+}
+
+fn notes(db: Db) {
+  return db.sql { select id, body from stream_notes order by id }.stream(fetch: 100)
+}
+
+fn note(db: Db, id: int, body: string): Result<void, UniqueViolation | DbError> {
+  try db.sql { insert into stream_notes (id, body) values (${id}, ${body}) }
+  return Ok()
+}
+
+fn sleepWithin(db: Db, ms: int): Result<void, DbError> {
+  let _ = try db.sql { select pg_sleep(10) }.timeout(Duration.millis(ms))
+  return Ok()
+}
+
+fn sleepFor(db: Db, seconds: float): Result<void, DbError> {
+  let _ = try db.sql { select pg_sleep(${seconds}) }
+  return Ok()
+}
+
+fn said(r: Result<void, DbError>): string {
+  return match r {
+    Ok(_) => "ok"
+    Err(e) => e.toString()
+  }
+}
+
+// Each row takes the server 20 ms, and is big enough that it's sent straight away rather than buffered. A stream's `.timeout` covers all of it, not one batch.
+fn slowRows(db: Db, upto: int, ms: int) {
+  return db.sql { select n, repeat('x', 10000) as pad from generate_series(1, ${upto}::bigint) n, lateral (select pg_sleep(0.02 + n * 0)) s }.stream(fetch: 1).timeout(Duration.millis(ms))
+}
+
+fn streamWithin(db: Db, upto: int, ms: int): string {
+  let rows = slowRows(db, upto, ms) else { return "didn't start" }
+  defer rows.close()
+  var seen = 0
+  while true {
+    match rows.next() {
+      Ok(Some(_)) => seen += 1
+      Ok(None) => return "all ${seen}"
+      Err(e) => return "${seen > 0}, then ${e}"
+    }
+  }
+}
+
+// One closed early inside a transaction has the rest read and dropped, which isn't held to its deadline, and neither is what comes after.
+fn closedInTime(db: Db): Result<void, DbError> {
+  return db.transaction(() => {
+    let rows = try slowRows(db, 20, 100)
+    let _ = try rows.next()
+    rows.close()
+    try sleepFor(db, 0.2)
+    return Ok()
+  })
+}
+
+fn streamTimeouts(db: Db): Result<void, DbError> {
+  print(streamWithin(db, 1000, 150))
+  try sleepFor(db, 0.2)
+  print(streamWithin(db, 3, 2000))
+  print(said(closedInTime(db)))
+  return Ok()
+}
+
+fn stopped(r: Result<void, DbError | Cancelled>): string {
+  return match r {
+    Ok(_) => "ran to the end"
+    Err(e) => match e {
+      c: Cancelled => c.toString()
+      d: DbError => d.toString()
+    }
+  }
+}
+
+// What dbui's Stop is: one query stopped, on the task that owns the `Db`, which keeps it and goes on using it.
+fn cancelledQuery(db: Db): Result<void, DbError> {
+  print(stopped(Cancel.after(Duration.millis(100)).run(() => sleepFor(db, 10.0))))
+  print("${try count(db)} notes, on the same connection")
+  let stop = Cancel.new()
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(100))
+      stop.cancel()
+    })
+    print(stopped(stop.run(() => sleepFor(db, 10.0))))
+  }
+  // A stream that's stopped is closed by its `defer`, and the next statement runs.
+  print(stopped(Cancel.after(Duration.millis(100)).run(() => {
+    let rows = try slowRows(db, 1000, 60000)
+    defer rows.close()
+    while let _ = try rows.next() {}
+    return Ok()
+  })))
+  print("${try count(db)} notes after the stream")
+  // In a transaction, where the statement went with its `begin`, and then a stream that did, which is undone and the connection goes on.
+  print(stopped(Cancel.after(Duration.millis(100)).run(() => db.transaction(() => sleepFor(db, 10.0)))))
+  print(stopped(Cancel.after(Duration.millis(100)).run(() => db.transaction(() => {
+    let rows = try slowRows(db, 1000, 60000)
+    defer rows.close()
+    while let _ = try rows.next() {}
+    return Ok()
+  }))))
+  print("${try count(db)} notes after those, in ${debug(dynamicsql.transaction(db))}")
+  return Ok()
+}
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from stream_notes }
+}
+
+fn reset(db: Db): Result<void, UniqueViolation | DbError> {
+  try db.sql { drop table if exists stream_notes }
+  try db.sql { create table stream_notes (id bigint primary key, body text not null) }
+  try db.sql { insert into stream_notes (id, body) select n, 'note ' || n from generate_series(1, 50000) n }
+  return Ok()
+}
+
+fn readsAMillion(db: Db): Result<void, DbError> {
+  let rows = try series(db, 1000000, 1000)
+  var seen = 0
+  var last = ""
+  while let row = try rows.next() {
+    seen += 1
+    if row.n != seen { panic("row ${seen} was ${row.n}") }
+    last = row.hash
+  }
+  print("${seen} rows, ending with ${last}")
+  return Ok()
+}
+
+fn batchSizes(db: Db): Result<void, DbError> {
+  for fetch in [1, 3, 1000] {
+    let rows = try series(db, 10, fetch)
+    var total = 0
+    while let row = try rows.next() { total += row.n }
+    print("fetch ${fetch}: ${total}")
+  }
+  return Ok()
+}
+
+// Outside a transaction, closing cancels the rest, so stopping a hundred million rows early doesn't read them all.
+fn stopsEarly(db: Db): Result<void, DbError> {
+  let rows = try series(db, 100000000, 500)
+  var seen = 0
+  while let _ = try rows.next() {
+    seen += 1
+    if seen == 2000 { break }
+  }
+  rows.close()
+  print("stopped at ${seen}, then ${try count(db)} notes")
+  return Ok()
+}
+
+// Inside one, a cancel would fail the transaction, so closing reads what's left and the transaction carries on.
+fn stopsEarlyInATransaction(db: Db): Result<void, UniqueViolation | DbError> {
+  try db.transaction(() => {
+    try note(db, 100001, "before")
+    let rows = try notes(db)
+    let _ = try rows.next()
+    rows.close()
+    try note(db, 100002, "after")
+    return Ok()
+  })
+  print("committed, with ${try count(db)} notes")
+  return Ok()
+}
+
+fn failsPartway(db: Db): Result<void, DbError> {
+  let rows = try ratios(db)
+  var seen: MutList<string> = MutList.empty()
+  while true {
+    match rows.next() {
+      Ok(Some(ratio)) => seen.push("${ratio}")
+      Ok(None) => break
+      Err(e) => {
+        seen.push(e.state)
+        break
+      }
+    }
+  }
+  print(seen.freeze().join(" "))
+  print("${try count(db)} notes after")
+  return Ok()
+}
+
+fn oneAtATime(db: Db): Result<void, DbError> {
+  let rows = try notes(db)
+  defer rows.close()
+  let _ = try rows.next()
+  match count(db) {
+    Ok(_) => print("ran alongside")
+    Err(e) => print(e.state)
+  }
+  return Ok()
+}
+
+// A transaction that's undone closes what's open in it first, so its rollback can run.
+fn undone(db: Db): Result<void, DbError> {
+  let result = db.transaction(() => {
+    let rows = try notes(db)
+    let _ = try rows.next()
+    try db.sql { delete from stream_notes }
+    // Still held, as a stream nothing holds would have ended.
+    rows.close()
+    return Ok()
+  })
+  if let Err(e) = result { print("undone: ${e.state}") }
+  print("${try count(db)} notes kept")
+  return Ok()
+}
+
+fn cancelledTask() {
+  scope s {
+    s.spawn(() => {
+      let db = Db.connect(env.get("DATABASE_URL") ?? "") ?? panic("no database")
+      let rows = series(db, 100000000, 100) ?? panic("it starts")
+      defer rows.close()
+      defer print("cancelled stream cleaned up")
+      while true {
+        let _ = rows.next() else { break }
+      }
+    })
+    sleep(Duration.millis(100))
+    return
+  }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try reset(db)
+  try readsAMillion(db)
+  try batchSizes(db)
+  try stopsEarly(db)
+  try stopsEarlyInATransaction(db)
+  try failsPartway(db)
+  try oneAtATime(db)
+  try undone(db)
+  cancelledTask()
+  if let Err(e) = sleepWithin(db, 100) { print(e.toString()) }
+  try streamTimeouts(db)
+  try cancelledQuery(db)
+  print("${try count(db)} notes at the end")
+  return Ok()
+}
+// expect: 1000000 rows, ending with 8155bc545f84d9652f1012ef2bdfb6eb
+// expect: fetch 1: 55
+// expect: fetch 3: 55
+// expect: fetch 1000: 55
+// expect: stopped at 2000, then 50000 notes
+// expect: committed, with 50002 notes
+// expect: -2 -3 -5 -10 22012
+// expect: 50002 notes after
+// expect: SL003
+// expect: undone: SL003
+// expect: 50002 notes kept
+// expect: cancelled stream cleaned up
+// expect: 57014: canceling statement due to statement timeout
+// expect: true, then 57014: canceling statement due to statement timeout
+// expect: all 3
+// expect: ok
+// expect: it ran out of time
+// expect: 50002 notes, on the same connection
+// expect: it was cancelled
+// expect: it ran out of time
+// expect: 50002 notes after the stream
+// expect: it ran out of time
+// expect: it ran out of time
+// expect: 50002 notes after those, in Idle
+// expect: 50002 notes at the end

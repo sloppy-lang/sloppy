@@ -1,0 +1,2 @@
+<!-- wrong: SmallPrice holds an integer -->
+<price currency="NOK">4.5</price>

@@ -1,0 +1,60 @@
+// A type of one value is made with `UserId(1)`, read with `.0`, a `let` or a pattern, and is what it holds in memory, on the wire and when shown.
+import std/json
+import std/collections { Set, Map }
+
+type UserId(int)
+type Email(string) where self.value.contains("@")
+type Tags(List<string>): Marshal where !self.value.isEmpty()
+type Score(float): Marshal
+opaque type Secret(string)
+alias Owner = UserId
+alias Handler = fn(UserId): string
+alias Either = UserId | Email
+alias Grid<T> = List<List<T>>
+
+type Account: Marshal = { id: UserId, email: Email, tags: Tags }
+
+fn UserId.next(self): UserId { return UserId(self.value + 1) }
+fn Secret.length(self): int { return self.value.length }
+
+fn describe(id: UserId): string {
+  return match id {
+    UserId(0) => "nobody"
+    UserId(n) if n < 0 => "below zero"
+    UserId(n) => "user ${n}"
+  }
+}
+
+fn which(e: Either): string {
+  return match e {
+    UserId(n) => "an id, ${n}"
+    Email(text) => "an email, ${text}"
+  }
+}
+
+fn main() {
+  let id = UserId(41).next()
+  let UserId(n) = id
+  print("${id.value} ${n} ${id}") // expect: 42 42 42
+  print("${describe(UserId(0))}, ${describe(UserId(-3))}, ${describe(id)}") // expect: nobody, below zero, user 42
+  let owner: Owner = Owner(7)
+  let shown: Handler = (u) => describe(u)
+  print(shown(owner)) // expect: user 7
+  print("${which(id)}; ${which(Email("a@b"))}") // expect: an id, 42; an email, a@b
+  let name = "nobody"
+  print(debug(Email(name).isErr())) // expect: true
+  print(debug(Tags([name]).map(t => t.value.length))) // expect: Ok(1)
+  let seen = Set.empty().add(UserId(1)).add(UserId(2)).add(UserId(1))
+  print("${seen.length} ${UserId(1) == UserId(1)} ${UserId(1) != UserId(2)}") // expect: 2 true true
+  let names = Map.empty().put(UserId(1), "Ada")
+  print(names.get(UserId(1)) ?? "?") // expect: Ada
+  let grid: Grid<int> = [[1, 2], [3]]
+  print("${grid.length} ${Secret("hidden").length()}") // expect: 2 6
+  let account = Account { id, email: Email("ada@example.com"), tags: Tags(["admin"]) }
+  print(json.encode(account)) // expect: {"id":42,"email":"ada@example.com","tags":["admin"]}
+  print(json.encode(Score(1.5))) // expect: 1.5
+  match json.decode<Account>(`{"id": 1, "email": "nope", "tags": []}`) {
+    Ok(_) => print("decoded")
+    Err(problems) => print("${problems.problems.length}") // expect: 2
+  }
+}

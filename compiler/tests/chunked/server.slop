@@ -1,0 +1,90 @@
+// Routes for tests/chunked/test.sh. The first argument is a directory to move saved files into, the second is where they're saved before that, and the third and
+// fourth are a certificate and its key. It prints `port N` for a server with small limits, `wide N` for one with room for big bodies, and `tls N` for that one over TLS.
+import std/crypto
+import std/http
+import std/program
+
+// Each part on a line: its name, and how much of it there was, read a piece at a time so nothing is kept.
+fn counted(form: http.Multipart): http.Reply {
+  let lines = MutList.empty<string>()
+  while true {
+    let part = match form.next() {
+      Ok(Some(part)) => part
+      Ok(None) => { break }
+      Err(why) => { return why.response() }
+    }
+    var size = 0
+    while true {
+      let piece = match part.read() {
+        Ok(Some(piece)) => piece
+        Ok(None) => { break }
+        Err(why) => { return why.response() }
+      }
+      size += piece.length
+    }
+    lines.push("${part.name} ${size}")
+  }
+  return http.text(lines.freeze().map(line => "${line}\n").join(""))
+}
+
+// Each file saved and moved into `into` under its position, with how long it was.
+fn saved(form: http.Multipart, into: string): http.Reply {
+  let lines = MutList.empty<string>()
+  var at = 0
+  while true {
+    let part = match form.next() {
+      Ok(Some(part)) => part
+      Ok(None) => { break }
+      Err(why) => { return why.response() }
+    }
+    let file = match part.save() {
+      Ok(file) => file
+      Err(why) => { return why.response() }
+    }
+    if let Err(why) = file.moveTo("${into}/${at}") { return http.status(.InternalServerError, why.message()) }
+    lines.push("${part.name} ${file.size}")
+    at += 1
+  }
+  return http.text(lines.freeze().map(line => "${line}\n").join(""))
+}
+
+// What a handler sees of a request's head, and its body.
+fn heads(req: http.Request): string {
+  let names = req.headers().map(header => header.name).join(",")
+  return "${names} ${req.header("Transfer-Encoding") ?? "none"} ${req.header("X-Trailer") ?? "none"} ${req.body()}"
+}
+
+fn main(args: List<string>): Result<void> {
+  let kept = args.get(0) ?? panic("say where files are moved to")
+  let temporary = args.get(1) ?? panic("say where files are saved")
+  let big = http.UploadLimits { maxTotal: 4294967296, maxFile: 4294967296, dir: Some(temporary) }
+  let app = http.app()
+    .upload("/count", (req, form) => counted(form), limits: big)
+    .upload("/save", (req, form) => saved(form, kept), limits: big)
+    .upload("/small", (req, form) => counted(form), limits: http.UploadLimits { maxTotal: 600, dir: Some(temporary) })
+    .upload("/slowly", (req, form) => counted(form), limits: big with { timeout: Duration.millis(600) })
+    .post("/echo", req => http.text(req.body()))
+    .post("/sum", req => "${req.bytes.length} ${crypto.sha256(req.bytes).toHex()}")
+    .upload("/heads", (req, form) => heads(req), limits: big)
+    .post("/trailer", req => heads(req))
+    .get("/next", _ => "next")
+    .post("/next", req => "next ${req.body()}")
+    .get("/stop", _ => {
+      program.stop()
+      return "stopping"
+    })
+  let small = http.defaultLimits() with { maxBody: 1000, maxHead: 1024, readTimeout: Duration.millis(800), drainTimeout: Duration.millis(300) }
+  let wide = http.defaultLimits() with { maxBody: 8388608, readTimeout: Duration.seconds(10), drainTimeout: Duration.millis(300) }
+  scope serving {
+    serving.spawn(() => {
+      let _ = app.withLimits(wide).listen("127.0.0.1", 0, ready: Some(server => print("wide ${server.port}")))
+    })
+    if let cert = args.get(2), let key = args.get(3) {
+      serving.spawn(() => {
+        let _ = app.withLimits(wide).listen("127.0.0.1", 0, tls: Some(http.tlsFiles(cert, key)), ready: Some(server => print("tls ${server.port}")))
+      })
+    }
+    try app.withLimits(small).listen("127.0.0.1", 0, ready: Some(server => print("port ${server.port}")))
+  }
+  return Ok()
+}

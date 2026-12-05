@@ -1,0 +1,826 @@
+// TCP and UDP, for protocols other than HTTP, and DNS records. A task waiting on a socket yields, like any other wait. `conn.setTimeout(d)` limits how long
+// it waits, and a cancelled scope stops it.
+//
+// ```slop
+// import std/net
+//
+// let conn = try net.connect("127.0.0.1", 6379)
+// try conn.write("PING\r\n")
+// print(try conn.readLine() ?? "it hung up")
+//
+// let listener = try net.listen("127.0.0.1", 0)  // 0 picks a free port; `listener.port` says which
+// let client = try listener.accept()
+// ```
+//
+// TLS, checking the server's certificate, from the start or once the protocol calls for it, as STARTTLS does:
+//
+//   let conn = try net.connectTls("mail.example.com", 465, net.systemCerts())
+//   try conn.startTls("mail.example.com", net.systemCerts())   // on a connection that's plain so far
+//
+// A socket closes when the last reference to it is dropped. A `Connection` stays with the task that created it, since a task can't capture one. It can't go in a
+// `withTimeout` either, which is why it has `setTimeout`.
+//
+// `split` returns a connection's two halves, which a task can capture, on any core. A protocol where messages come unasked needs that, for one task to sit
+// reading while others write. So does a server with a task for each client, which splits what it accepts and passes the halves to that task.
+//
+//   let (reader, writer) = conn.split()
+//   scope s {
+//     s.spawn(() => {
+//       while let Ok(Some(line)) = reader.readLine() { heard.send(line) }
+//     })
+//     try writer.write("SUB orders\r\n")   // from this task or any other: each `write` goes out whole
+//     ...
+//     writer.closeBoth()                   // the reader's `readLine` stops with an `Err`
+//   }
+//
+// DNS records of any kind `lookup` supports, typed by that kind:
+//
+//   for mx in try net.lookup("example.com", net.MX).context("finding its mail servers") {
+//     print("${mx.priority} ${mx.host}")
+//   }
+//
+// `net` can't listen on a Unix socket or serve TLS, which only `http` does. The two halves from `split` can't be joined back into one connection.
+//
+// `import std/fetch` is for HTTP.
+import std/env
+import std/fs
+
+extern "sl_net.h" {
+  type Socket drops sl_net_free
+  fn sl_net_free(s: Socket)
+  fn sl_net_connect(host: string, port: int, ns: int): Socket
+  fn sl_net_connect_unix(path: string, abstract: bool): Socket
+  fn sl_net_listen(host: string, port: int): Socket
+  fn sl_net_accept(listener: Socket): Socket
+  fn sl_net_udp(host: string, port: int): Socket
+  fn sl_net_close(s: Socket)
+  fn sl_net_set_timeout(s: Socket, ns: int)
+  fn sl_net_failure(s: Socket): string?
+  fn sl_net_port(s: Socket): int
+  fn sl_net_peer(s: Socket): string
+  fn sl_net_read(s: Socket): string?
+  fn sl_net_read_line(s: Socket, max: int): string?
+  fn sl_net_read_exactly(s: Socket, count: int): string?
+  fn sl_net_write(s: Socket, data: string): bool
+  fn sl_net_close_write(s: Socket)
+  fn sl_net_send_to(s: Socket, data: string, host: string, port: int): bool
+  fn sl_net_receive(s: Socket): string?
+  fn sl_net_from_host(s: Socket): string
+  fn sl_net_from_port(s: Socket): int
+  fn sl_net_tls_config(file: string): int
+  fn sl_net_start_tls(s: Socket, config: int, host: string): bool
+  type Half drops sl_net_half_free // either half of a split connection, which C keeps safe from any thread, so the compiler lets a task capture one
+  fn sl_net_half_free(h: Half)
+  fn sl_net_split(s: Socket): Half?
+  fn sl_net_split_writer(reader: Half): Half
+  fn sl_net_half_stop(h: Half, both: bool)
+  fn sl_net_half_shut(h: Half)
+  fn sl_net_half_unsaid(h: Half): bool
+  fn sl_net_half_timeout(h: Half, ns: int)
+  fn sl_net_half_failure(h: Half): string?
+  fn sl_net_half_peer(h: Half): string
+  fn sl_net_half_read(h: Half): string?
+  fn sl_net_half_read_line(h: Half, max: int): string?
+  fn sl_net_half_read_exactly(h: Half, count: int): string?
+  fn sl_net_half_write(h: Half, data: string): bool
+  fn sl_net_random(): int
+  fn sl_net_address_bytes(text: string): string?
+  fn sl_net_address_text(bytes: string): string
+}
+
+fn opened(socket: Socket): Result<Socket, Error> {
+  if let why = sl_net_failure(socket) { return Err(Error(why)) }
+  return Ok(socket)
+}
+
+fn clean(host: string): Result<void, Error> {
+  if host.contains("\0") { return Err(Error("`${host}` can't be a host, with a NUL in it")) }
+  return Ok()
+}
+
+fn raw(data: string | Bytes): string {
+  return match data {
+    text: string => text
+    bytes: Bytes => __unchecked(bytes)
+  }
+}
+
+fn nanos(limit: Duration?): int { return limit?.totalNanos() ?? -1 }
+
+// A TCP connection.
+pub opaque type Connection = { socket: Socket }
+
+// How long each read or write can wait for the other end. Past that it's an `Err` saying it timed out, and the connection is still usable. `None` waits as long
+// as it takes.
+pub fn Connection.setTimeout(self, limit: Duration?) { sl_net_set_timeout(self.socket, nanos(limit)) }
+
+// Connects to a host name or address, trying each address the name has. `timeout` is for all of it: the name is looked up on another thread within it, and
+// what's left is shared out among the addresses, so one that never responds can't use up the time of the next. A task cancelled during the lookup stops at once.
+pub fn connect(host: string, port: int, timeout: Duration? = None): Result<Connection, Error> {
+  try clean(host)
+  return Ok(Connection { socket: try opened(sl_net_connect(host, port, nanos(timeout))) })
+}
+
+// Connects to a Unix socket by path, such as a compositor's or a session's. With `abstract: true`, `path` is a name in Linux's abstract namespace, which has
+// no file and goes away with its listener. Either is at most 107 bytes, the system's limit. `peer` is empty for these.
+pub fn connectUnix(path: string, abstract: bool = false): Result<Connection, Error> {
+  return Ok(Connection { socket: try opened(sl_net_connect_unix(path, abstract)) })
+}
+
+// Which certificates a TLS connection trusts. Only a program that calls `systemCerts` or `caFile` links OpenSSL.
+pub opaque type Trust = { config: fn(): int }
+
+// The system's certificates, from where OpenSSL looks, which `SSL_CERT_FILE` and `SSL_CERT_DIR` change. Loaded once per thread, by the first connection that
+// needs them, and not on the scheduler.
+pub fn systemCerts(): Trust { return Trust { config: () => sl_net_tls_config("") } }
+
+// Only the certificates in that PEM file, for tests and private services.
+pub fn caFile(path: string): Trust { return Trust { config: () => sl_net_tls_config(path) } }
+
+// Connects as `connect` does, then starts TLS as `startTls` does.
+pub fn connectTls(host: string, port: int, trust: Trust, timeout: Duration? = None): Result<Connection, Error> {
+  let conn = try connect(host, port, timeout: timeout)
+  try conn.startTls(host, trust)
+  return Ok(conn)
+}
+
+// Goes over to TLS, and checks that the certificate is `host`'s and comes from someone `trust` trusts. Everything read and written from then on is protected. It's
+// an `Err` if anything came that this program hadn't read yet, since that came before TLS from anyone on the way, and after a write that stopped part-way, as the
+// handshake would follow part of it. A failed handshake leaves the connection unusable.
+// The handshake waits as long as `setTimeout` says for each step.
+pub fn Connection.startTls(self, host: string, trust: Trust): Result<void, Error> {
+  if sl_net_start_tls(self.socket, trust.config(), host) { return Ok() }
+  return Err(Error(sl_net_failure(self.socket) ?? "stopped"))
+}
+
+fn Connection.ended<T>(self): Result<T?, Error> {
+  if let why = sl_net_failure(self.socket) { return Err(Error(why)) }
+  return Ok(None)
+}
+
+pub fn Connection.peer(self): string { return sl_net_peer(self.socket) } // who's at the other end, as `host:port`
+
+pub fn Connection.read(self): Result<Bytes?, Error> { // whatever has arrived, waiting until there's something, or `None` once the other end hangs up
+  let some = sl_net_read(self.socket) else { return self.ended() }
+  return Ok(Some(Bytes(some)))
+}
+
+// The next line without its `\n` or `\r\n`, as text with U+FFFD for invalid UTF-8, or `None` at the end. Text after the last line break counts as a line once
+// the stream ends. A line longer than `max` is an `Err`, so the other end can't fill this program's memory.
+pub fn Connection.readLine(self, max: int = 1048576): Result<string?, Error> {
+  let line = sl_net_read_line(self.socket, max) else { return self.ended() }
+  return Ok(Some(line))
+}
+
+// Exactly `count` bytes, or an `Err` if the other end hangs up first. A `count` over `max` is an `Err` before anything is read, so a length the other end sent
+// can go straight here without deciding how much memory this program uses.
+pub fn Connection.readExactly(self, count: int, max: int = 16777216): Result<Bytes, Error> {
+  if count < 0 { return Err(Error("can't read ${count} bytes")) }
+  if count > max { return Err(Error("can't read ${count} bytes at once, which is more than `readExactly`'s `max` of ${max}: `conn.readExactly(count, max: ...)` takes more")) }
+  let some = sl_net_read_exactly(self.socket, count) else {
+    return Err(Error(sl_net_failure(self.socket) ?? "stopped reading"))
+  }
+  return Ok(Bytes(some))
+}
+
+// All of it, waiting while the other end can't take any more. If that runs out of time after part of it was sent, every write after is an `Err` that says why,
+// as the other end can't tell where the next would start, and with TLS the next would be taken for the rest of this one. Reading still works.
+pub fn Connection.write(self, data: string | Bytes): Result<void, Error> {
+  if sl_net_write(self.socket, raw(data)) { return Ok() }
+  return Err(Error(sl_net_failure(self.socket) ?? "stopped writing"))
+}
+
+pub fn Connection.closeWrite(self) { sl_net_close_write(self.socket) } // tells the other end nothing more is coming; reading still works
+
+pub fn Connection.close(self) { sl_net_close(self.socket) } // now, instead of when the last reference is dropped
+
+// The half of a connection that's read, from `split`. Unlike a `Connection`, a task can capture it, a `Channel` can carry it and it can go to another core. One
+// task reads it at a time: a second that reads while the first is waiting would take bytes the first was waiting for, so that's a panic. Because it can be
+// captured, `withTimeout` and `Cancel.run` work around a read, and what a stopped read had taken in is still there for the next. So reading passes from one
+// task to another by stopping the first: the next to read waits for it to stop.
+pub opaque type ReadHalf = { half: Half, turn: Channel<bool> }
+
+// The half of a connection that's written, from `split`, which tasks can capture and share as they can a `ReadHalf`. Any number of tasks can `write`, and each
+// `write` goes out whole, one after another. So a task that writes a whole message in one `write` needs no task or `Channel` in front of the connection. A
+// message written in two would have another task's in between.
+pub opaque type WriteHalf = { half: Half, turn: Channel<bool> }
+
+// The connection as two halves, so one task can sit reading while others write. The connection is spent: its own reads and writes are an `Err` from then on, and
+// what it had read and not yet returned goes to the `ReadHalf`. TLS carries over, and the halves keep the connection's timeout until they're given their own. So
+// anything that needs the whole connection, such as `startTls`, comes first. Splitting twice is a panic.
+//
+// Each half closes when the last reference to it is dropped or when it's closed, and the socket closes once both have.
+pub fn Connection.split(self): (ReadHalf, WriteHalf) {
+  let reader = sl_net_split(self.socket) else { panic("this connection was split already, and its halves are what read and write it") }
+  let turn: Channel<bool> = Channel.bounded(1)
+  return (ReadHalf { half: reader, turn }, WriteHalf { half: sl_net_split_writer(reader), turn })
+}
+
+// Gives up the writers' turn. The other end can only be told that the writing half is closed while no write is in flight, so whoever has the turn says it on the
+// way out, if the half was closed meanwhile. One that closes it between the saying and the giving up finds the turn taken and leaves it to this, which looks again.
+fn leave(half: Half, turn: Channel<bool>) {
+  sl_net_half_shut(half)
+  let _ = turn.recv()
+  if sl_net_half_unsaid(half) && turn.trySend(true) { leave(half, turn) }
+}
+
+// Closes the writing half, and the reading half too with `both`. The half is closed to its tasks first. Then the other end is told, here if no write is in
+// flight, and otherwise by that write's task as it finishes. So this never waits. It's all in a `defer`, so it's done even by a task that's being cancelled,
+// which `trySend` would otherwise refuse.
+fn shut(half: Half, turn: Channel<bool>, both: bool) {
+  defer {
+    sl_net_half_stop(half, both: both)
+    if turn.trySend(true) { leave(half, turn) }
+  }
+}
+
+fn ReadHalf.ended<T>(self): Result<T?, Error> {
+  if let why = sl_net_half_failure(self.half) { return Err(Error(why)) }
+  return Ok(None)
+}
+
+pub fn ReadHalf.setTimeout(self, limit: Duration?) { sl_net_half_timeout(self.half, nanos(limit)) } // as `Connection.setTimeout`, for reads
+
+pub fn ReadHalf.peer(self): string { return sl_net_half_peer(self.half) } // who's at the other end, as `host:port`
+
+pub fn ReadHalf.read(self): Result<Bytes?, Error> { // as `Connection.read`
+  let some = sl_net_half_read(self.half) else { return self.ended() }
+  return Ok(Some(Bytes(some)))
+}
+
+pub fn ReadHalf.readLine(self, max: int = 1048576): Result<string?, Error> { // as `Connection.readLine`
+  let line = sl_net_half_read_line(self.half, max) else { return self.ended() }
+  return Ok(Some(line))
+}
+
+pub fn ReadHalf.readExactly(self, count: int, max: int = 16777216): Result<Bytes, Error> { // as `Connection.readExactly`
+  if count < 0 { return Err(Error("can't read ${count} bytes")) }
+  if count > max { return Err(Error("can't read ${count} bytes at once, which is more than `readExactly`'s `max` of ${max}: `reader.readExactly(count, max: ...)` takes more")) }
+  let some = sl_net_half_read_exactly(self.half, count) else {
+    return Err(Error(sl_net_half_failure(self.half) ?? "stopped reading"))
+  }
+  return Ok(Bytes(some))
+}
+
+// Stops reading, from any task. A read that's waiting, on whatever task, stops with an `Err`, and so does every read after. The other end isn't told, as TCP has
+// no way to say it, and the `WriteHalf` goes on working.
+pub fn ReadHalf.close(self) { sl_net_half_stop(self.half, both: false) }
+
+pub fn ReadHalf.closeBoth(self) { shut(self.half, self.turn, both: true) } // closes the `WriteHalf` too, as `WriteHalf.closeBoth` does
+
+// How long each write can wait for the other end to take more, as `Connection.setTimeout`. A write that runs out of time after part of it was sent leaves the
+// half unusable, since the other end can't tell where the next would start.
+pub fn WriteHalf.setTimeout(self, limit: Duration?) { sl_net_half_timeout(self.half, nanos(limit)) }
+
+pub fn WriteHalf.peer(self): string { return sl_net_half_peer(self.half) } // who's at the other end, as `host:port`
+
+// All of it, waiting while the other end can't take any more, and first for any write another task is in the middle of. One that's cancelled or runs out of
+// time after part of it was sent leaves the half unusable, as `setTimeout` says, and so does one on the `Connection` before it was split.
+pub fn WriteHalf.write(self, data: string | Bytes): Result<void, Error> {
+  self.turn.send(true)
+  defer leave(self.half, self.turn)
+  if sl_net_half_write(self.half, raw(data)) { return Ok() }
+  return Err(Error(sl_net_half_failure(self.half) ?? "stopped writing"))
+}
+
+// Tells the other end nothing more is coming, as `Connection.closeWrite` does, with TLS's goodbye first if there's TLS. It returns at once, and every write
+// after is an `Err`. A write another task had begun still goes out whole, and the other end is told after it. If the other end takes none of that write for a
+// second, it's stopped with an `Err`, so a half that's closed doesn't stay open for an end that isn't reading. With TLS there's then no goodbye to send, as one
+// can't follow part of a record, and the other end finds the stream cut short. The `ReadHalf` goes on working, so what the other end still has to say can be
+// read, a change of TLS's keys included.
+pub fn WriteHalf.close(self) { shut(self.half, self.turn, both: false) }
+
+// Closes both halves, from any task, which is how a connection is ended by something other than its reader. It returns at once. A read or a write that's waiting
+// stops with an `Err`, a write with whatever part of it went, as this drops the connection where `close` ends it.
+pub fn WriteHalf.closeBoth(self) { shut(self.half, self.turn, both: true) }
+
+// A socket waiting for connections.
+pub opaque type Listener = { socket: Socket, pub port: int }
+
+// Listens on an address: `""` for all of them, and port 0 for any free one.
+pub fn listen(host: string, port: int): Result<Listener, Error> {
+  try clean(host)
+  let socket = try opened(sl_net_listen(host, port))
+  return Ok(Listener { port: sl_net_port(socket), socket })
+}
+
+pub fn Listener.setTimeout(self, limit: Duration?) { sl_net_set_timeout(self.socket, nanos(limit)) } // how long `accept` can wait
+
+pub fn Listener.accept(self): Result<Connection, Error> { // waits for the next connection
+  return Ok(Connection { socket: try opened(sl_net_accept(self.socket)) })
+}
+
+pub fn Listener.close(self) { sl_net_close(self.socket) } // now, instead of when the last reference is dropped
+
+// What came in, and who from.
+pub type Datagram = { data: Bytes, host: string, port: int }
+
+// A UDP socket.
+pub opaque type Udp = { socket: Socket, pub port: int }
+
+// One bound to an address: `""` for all of them, and port 0 for any free one.
+pub fn udp(host: string = "", port: int = 0): Result<Udp, Error> {
+  try clean(host)
+  let socket = try opened(sl_net_udp(host, port))
+  return Ok(Udp { port: sl_net_port(socket), socket })
+}
+
+pub fn Udp.setTimeout(self, limit: Duration?) { sl_net_set_timeout(self.socket, nanos(limit)) } // how long `receive` can wait
+
+// Sends one datagram. It arrives whole or not at all, and nothing says which.
+pub fn Udp.sendTo(self, data: string | Bytes, host: string, port: int): Result<void, Error> {
+  try clean(host)
+  if sl_net_send_to(self.socket, raw(data), host, port) { return Ok() }
+  return Err(Error(sl_net_failure(self.socket) ?? "stopped sending"))
+}
+
+pub fn Udp.receive(self): Result<Datagram, Error> { // waits for the next datagram
+  let data = sl_net_receive(self.socket) else { return Err(Error(sl_net_failure(self.socket) ?? "stopped receiving")) }
+  return Ok(Datagram { data: Bytes(data), host: sl_net_from_host(self.socket), port: sl_net_from_port(self.socket) })
+}
+
+pub fn Udp.close(self) { sl_net_close(self.socket) } // now, instead of when the last reference is dropped
+
+// Which records `lookup` queries, and what each one returns: `A`, `AAAA`, `MX`, `TXT`, `SRV`, `CNAME` or `PTR`.
+pub opaque type RecordType<T> = { code: int, name: string, read: fn(Rdata): T? }
+
+// A mail server for a domain. The lowest `priority` is tried first.
+pub type MxRecord = { priority: int, host: string }
+
+// Where a service is, for a name such as `_imaps._tcp.example.com`. The lowest `priority` is tried first, and among equals, `weight` says how often each is
+// picked. A `target` of `.` says there's no such service there.
+pub type SrvRecord = { priority: int, weight: int, port: int, target: string }
+
+pub let A: RecordType<string> = RecordType { code: 1, name: "A", read: r => r.address(4) } // IPv4 addresses, as `192.0.2.1`
+pub let AAAA: RecordType<string> = RecordType { code: 28, name: "AAAA", read: r => r.address(16) } // IPv6 addresses, as `2001:db8::1`
+pub let MX: RecordType<MxRecord> = RecordType { code: 15, name: "MX", read: readMx } // mail servers
+// Text, with each record's strings joined into one, as SPF and DKIM need. Bytes that aren't UTF-8 become U+FFFD.
+pub let TXT: RecordType<string> = RecordType { code: 16, name: "TXT", read: readTxt }
+pub let SRV: RecordType<SrvRecord> = RecordType { code: 33, name: "SRV", read: readSrv } // services
+pub let CNAME: RecordType<string> = RecordType { code: 5, name: "CNAME", read: r => r.name() } // the name this one is another name for
+pub let PTR: RecordType<string> = RecordType { code: 12, name: "PTR", read: r => r.name() } // the names an address has, for `lookup` passed an address
+
+// Why a `lookup` failed. `toString` says it in words.
+pub type LookupError =
+  | NoSuchName { name: string } // the name doesn't exist (NXDOMAIN)
+  | NoRecords { name: string, kind: string } // the name exists, with no records of that kind
+  | ServerFailed { name: string, server: string, why: string } // a server said it couldn't answer or wouldn't, or it couldn't be queried
+  | TimedOut { name: string } // no server answered in time
+  | BadAnswer { name: string, server: string, why: string } // an answer that couldn't be parsed
+  | Failed { why: string } // no query was sent: the name can't be one, or the settings or a socket failed
+
+pub fn LookupError.toString(self): string { // what went wrong, in words
+  return match self {
+    .NoSuchName { name } => "`${name}` doesn't exist"
+    .NoRecords { name, kind } => "`${name}` has no ${kind} records"
+    .ServerFailed { name, server, why } => "${server} couldn't look up `${name}`: ${why}"
+    .TimedOut { name } => "no name server answered for `${name}`"
+    .BadAnswer { name, server, why } => "${server}'s answer for `${name}` can't be read: ${why}"
+    .Failed { why } => why
+  }
+}
+
+// Queries DNS for a name's records of one kind, as in `net.lookup("example.com", net.MX)`, which returns a `List<MxRecord>`. They come in the order the server sent
+// them. For `PTR`, `name` can be an address, which is queried as its `in-addr.arpa` or `ip6.arpa` name.
+//
+// It reads `/etc/resolv.conf` on each call, or the file `SLOPPY_RESOLV_CONF` names: its `nameserver`s (up to 3), `search` or `domain`, and `options` `ndots`,
+// `timeout`, `attempts` and `rotate`. A `nameserver` can say its port as `[127.0.0.1]:5353`. With no servers, it queries `127.0.0.1`.
+//
+// - It queries over UDP, with a random ID from a random port, and keeps only an answer to that question from that server. A truncated answer is queried again over TCP.
+// - A task waiting on it yields, and a cancelled scope or `Cancel` stops it.
+// - `/etc/hosts` isn't read, as this only queries DNS. `connect` does read it.
+// - A name with fewer dots than `ndots` is tried under each `search` domain first, then as it is. A name ending in `.` is only tried as it is.
+pub fn lookup<T>(name: string, kind: RecordType<T>): Result<List<T>, LookupError> {
+  let conf = try resolverSettings()
+  var names = searched(name, conf)
+  if kind.code == 12 {
+    if let address = sl_net_address_bytes(name) { names = [reversed(Bytes(address))] }
+  }
+  var start = 0
+  if conf.rotate && conf.servers.length > 1 { start = randomBits() % conf.servers.length }
+  let servers = conf.servers.drop(start).concat(conf.servers.take(start))
+  var missing: LookupError = .NoSuchName { name }
+  for candidate in names {
+    let wire = try encodeName(candidate)
+    match ask(candidate, wire, kind, servers, conf) {
+      Ok(found) => return Ok(found)
+      Err(e) => match e {
+        .NoSuchName { .. } => {
+          if missing is .NoSuchName { missing = .NoSuchName { name: candidate } }
+        }
+        .NoRecords { .. } => missing = e
+        _ => return Err(e)
+      }
+    }
+  }
+  return Err(missing)
+}
+
+type Server = { host: string, port: int, address: Bytes }
+
+fn Server.shown(self): string {
+  if self.port == 53 { return self.host }
+  if self.address.length == 16 { return "[${self.host}]:${self.port}" }
+  return "${self.host}:${self.port}"
+}
+
+type Settings = { servers: List<Server>, search: List<string>, ndots: int, timeout: int, attempts: int, rotate: bool }
+
+fn resolverSettings(): Result<Settings, LookupError> {
+  let named = env.get("SLOPPY_RESOLV_CONF")
+  let text = match fs.readText(named ?? "/etc/resolv.conf") {
+    Ok(text) => text
+    Err(e) => {
+      if let path = named { return Err(.Failed { why: "can't read ${path}, which `SLOPPY_RESOLV_CONF` names: ${e.message()}" }) }
+      ""
+    }
+  }
+  return Ok(readSettings(text))
+}
+
+// What resolv.conf says, as glibc reads it: later lines win, and what can't be read is left out.
+fn readSettings(text: string): Settings {
+  var servers: List<Server> = []
+  var search: List<string> = []
+  var ndots = 1
+  var timeout = 5
+  var attempts = 2
+  var rotate = false
+  for line in text.lines() {
+    let words = line.words()
+    let first = words.first() else { continue }
+    var rest: List<string> = []
+    for w in words.drop(1) {
+      if w.startsWith("#") || w.startsWith(";") { break }
+      rest = rest.add(w)
+    }
+    match first {
+      "nameserver" => {
+        if let given = rest.first(), servers.length < 3 {
+          if let server = readServer(given) { servers = servers.add(server) }
+        }
+      }
+      "domain" => search = rest.take(1).map(d => d.stripSuffix(".") ?? d)
+      "search" => search = rest.take(6).map(d => d.stripSuffix(".") ?? d).filter(d => !d.isEmpty())
+      "options" => {
+        for option in rest {
+          if option == "rotate" { rotate = true }
+          if let (key, value) = option.splitOnce(":"), let n = value.toInt(), n >= 0 {
+            match key {
+              "ndots" => ndots = n.min(15)
+              "timeout" => timeout = n.max(1).min(30)
+              "attempts" => attempts = n.max(1).min(5)
+              _ => {}
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  if servers.isEmpty() { servers = [Server { host: "127.0.0.1", port: 53, address: Bytes.new([127, 0, 0, 1]) }] }
+  return Settings { servers, search, ndots, timeout, attempts, rotate }
+}
+
+// An address, or `[address]:port`. A zone, as in `fe80::1%eth0`, stays in `host` for sending, and is left out of `address`.
+fn readServer(given: string): Server? {
+  var host = given
+  var port = 53
+  if let inside = given.stripPrefix("[") {
+    let (bracketed, after) = inside.splitOnce("]") else { return None }
+    host = bracketed
+    if !after.isEmpty() {
+      let written = after.stripPrefix(":") else { return None }
+      let n = written.toInt() else { return None }
+      port = n
+      if port < 1 || port > 65535 { return None }
+    }
+  }
+  let bare = if let (before, _) = host.splitOnce("%") { before } else { host }
+  let address = sl_net_address_bytes(bare) else { return None }
+  return Server { host, port, address: Bytes(address) }
+}
+
+// The names to try, in order.
+fn searched(name: string, conf: Settings): List<string> {
+  if let absolute = name.stripSuffix(".") { return [absolute] }
+  let under = conf.search.map(domain => "${name}.${domain}")
+  if name.split(".").length - 1 >= conf.ndots { return [name].concat(under) }
+  return under.add(name)
+}
+
+// The name an address has in `in-addr.arpa` or `ip6.arpa`.
+fn reversed(address: Bytes): string {
+  var parts: List<string> = []
+  if address.length == 4 {
+    for b in address { parts = ["${b}"].concat(parts) }
+    return "${parts.join(".")}.in-addr.arpa"
+  }
+  for b in address { parts = [(b & 15).toString(radix: 16), (b >> 4).toString(radix: 16)].concat(parts) }
+  return "${parts.join(".")}.ip6.arpa"
+}
+
+fn randomBits(): int {
+  let n = sl_net_random()
+  if n < 0 { panic("the system has no secure random bytes to give") }
+  return n
+}
+
+// A name as it goes in a question: each label after its length, and a 0 at the end.
+fn encodeName(name: string): Result<Bytes, LookupError> {
+  let wire = MutBytes.empty()
+  if name.isEmpty() { return Err(.Failed { why: "an empty name can't be looked up" }) }
+  for label in name.split(".") {
+    if label.isEmpty() { return Err(.Failed { why: "`${name}` can't be a name, with an empty part in it" }) }
+    if label.length > 63 { return Err(.Failed { why: "`${name}` can't be a name, as a part of one is at most 63 bytes" }) }
+    wire.push(label.length)
+    for b in label.toBytes() {
+      if b <= 32 || b >= 127 {
+        return Err(.Failed { why: "`${name}` can't be a name: only ASCII letters, digits and punctuation can be in one, so a name in another script needs its `xn--` form" })
+      }
+      wire.push(b)
+    }
+  }
+  wire.push(0)
+  if wire.length > 255 { return Err(.Failed { why: "`${name}` is longer than a name can be" }) }
+  return Ok(wire.freeze())
+}
+
+fn question(id: int, wire: Bytes, code: int): Bytes {
+  let q = MutBytes.empty()
+  q.pushAll(Bytes.new([id >> 8, id & 255, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0])) // recursion wanted, one question
+  q.pushAll(wire)
+  q.pushAll(Bytes.new([code >> 8, code & 255, 0, 1])) // the kind, in class IN
+  return q.freeze()
+}
+
+type Heard =
+  | Answer { message: Bytes }
+  | Silent
+  | Broken { why: string } // the socket failed
+  | Garbled { why: string } // what came back over TCP isn't an answer to the question
+
+// Asks each server in turn, `attempts` times round, until one answers.
+fn ask<T>(name: string, wire: Bytes, kind: RecordType<T>, servers: List<Server>, conf: Settings): Result<List<T>, LookupError> {
+  var problem: LookupError? = None
+  for _ in 0..conf.attempts {
+    for server in servers {
+      let asked = question(randomBits() & 65535, wire, kind.code)
+      let window = conf.timeout * 1000000000
+      var heard = overUdp(server, asked, __clockNanos() + window)
+      if let message = heard.message(), (message.at(2) & 2) != 0 {
+        heard = overTcp(server, asked, __clockNanos() + window)
+      }
+      match heard {
+        .Silent => {}
+        .Broken { why } => problem = .ServerFailed { name, server: server.shown(), why }
+        .Garbled { why } => problem = .BadAnswer { name, server: server.shown(), why }
+        .Answer { message } => match answered(message, name, kind, server) {
+          Ok(found) => return Ok(found)
+          Err(e) => match e {
+            .NoSuchName { .. } | .NoRecords { .. } => return Err(e)
+            _ => problem = e
+          }
+        }
+      }
+    }
+  }
+  return Err(problem ?? .TimedOut { name })
+}
+
+fn Heard.message(self): Bytes? {
+  return match self {
+    .Answer { message } => message
+    _ => None
+  }
+}
+
+// Whether `message` answers `asked`: the same ID, marked as an answer to a query, and the same question, but for the case of its letters.
+fn answers(message: Bytes, asked: Bytes): bool {
+  if message.length < asked.length || message.at(0) != asked.at(0) || message.at(1) != asked.at(1) { return false }
+  if (message.at(2) & 248) != 128 || message.at(4) != 0 || message.at(5) != 1 { return false } // an answer, to a standard query, with one question
+  for i in 12..asked.length {
+    if lowered(message.at(i)) != lowered(asked.at(i)) { return false }
+  }
+  return true
+}
+
+fn lowered(b: int): int { return if b >= 65 && b <= 90 { b + 32 } else { b } }
+
+fn overUdp(server: Server, asked: Bytes, deadline: int): Heard {
+  let socket = sl_net_udp(if server.address.length == 16 { "::" } else { "0.0.0.0" }, 0)
+  if let why = sl_net_failure(socket) { return .Broken { why } }
+  if !sl_net_send_to(socket, __unchecked(asked), server.host, server.port) { return .Broken { why: sl_net_failure(socket) ?? "can't send" } }
+  while true {
+    let left = deadline - __clockNanos()
+    if left <= 0 { return .Silent }
+    sl_net_set_timeout(socket, left)
+    let data = sl_net_receive(socket) else {
+      if __clockNanos() >= deadline { return .Silent }
+      return .Broken { why: sl_net_failure(socket) ?? "stopped receiving" }
+    }
+    let message = Bytes(data)
+    if sl_net_from_port(socket) == server.port && answers(message, asked) {
+      if let from = sl_net_address_bytes(sl_net_from_host(socket)), Bytes(from) == server.address { return .Answer { message } }
+    }
+  }
+  return .Silent
+}
+
+fn overTcp(server: Server, asked: Bytes, deadline: int): Heard {
+  let socket = sl_net_connect(server.host, server.port, (deadline - __clockNanos()).max(1))
+  if let why = sl_net_failure(socket) {
+    if __clockNanos() >= deadline { return .Silent }
+    return .Broken { why }
+  }
+  let framed = MutBytes.empty()
+  framed.pushAll(Bytes.new([asked.length >> 8, asked.length & 255]))
+  framed.pushAll(asked)
+  let left = deadline - __clockNanos()
+  if left <= 0 { return .Silent }
+  sl_net_set_timeout(socket, left)
+  if sl_net_write(socket, __unchecked(framed.freeze())) {
+    if let head = sl_net_read_exactly(socket, 2) {
+      let size = Bytes(head)
+      if let data = sl_net_read_exactly(socket, size.at(0) * 256 + size.at(1)) {
+        let message = Bytes(data)
+        if answers(message, asked) { return .Answer { message } }
+        return .Garbled { why: "its answer over TCP is to another question" }
+      }
+    }
+  }
+  if __clockNanos() >= deadline { return .Silent }
+  return .Broken { why: sl_net_failure(socket) ?? "it hung up over TCP" }
+}
+
+// One record of an answer, with where its data is.
+type Rdata = { message: Bytes, at: int, end: int }
+
+type Resource = { owner: string, code: int, data: Rdata }
+
+// The records of `kind` an answer has for `name`, following any `CNAME`s from it.
+fn answered<T>(message: Bytes, name: string, kind: RecordType<T>, server: Server): Result<List<T>, LookupError> {
+  if message.length < 12 { return Err(.BadAnswer { name, server: server.shown(), why: "it's shorter than a header" }) }
+  let rcode = message.at(3) & 15
+  let failed = (why: string) => LookupError.ServerFailed { name, server: server.shown(), why }
+  match rcode {
+    0 => {}
+    3 => return Err(.NoSuchName { name })
+    1 => return Err(failed("it couldn't read the question (FORMERR)"))
+    2 => return Err(failed("it failed (SERVFAIL)"))
+    4 => return Err(failed("it doesn't do this kind of query (NOTIMP)"))
+    5 => return Err(failed("it refused (REFUSED)"))
+    _ => return Err(failed("it answered with error ${rcode}"))
+  }
+  let bad = (why: string) => LookupError.BadAnswer { name, server: server.shown(), why }
+  let entries = entriesOf(message) else e { return Err(bad(e)) }
+  // The names that lead to the records: `name`, and each name a `CNAME` on the way points to.
+  var aliases = [name.lower(ascii: true)]
+  if kind.code != 5 {
+    var grew = true
+    var hops = 0
+    while grew && hops < 16 {
+      grew = false
+      hops += 1
+      for entry in entries {
+        if entry.code == 5 && aliases.contains(entry.owner) {
+          let target = entry.data.name() else { return Err(bad("one of its CNAME records can't be read")) }
+          if !aliases.contains(target.lower(ascii: true)) {
+            aliases = aliases.add(target.lower(ascii: true))
+            grew = true
+          }
+        }
+      }
+    }
+  }
+  var found: List<T> = []
+  for entry in entries {
+    if entry.code == kind.code && aliases.contains(entry.owner) {
+      let record = kind.read(entry.data) else { return Err(bad("one of its ${kind.name} records can't be read")) }
+      found = found.add(record)
+    }
+  }
+  if found.isEmpty() { return Err(.NoRecords { name, kind: kind.name }) }
+  return Ok(found)
+}
+
+fn word(message: Bytes, at: int): int { return message.at(at) * 256 + message.at(at + 1) }
+
+// The answer section's records in class IN, after the question is skipped.
+fn entriesOf(message: Bytes): Result<List<Resource>, string> {
+  if message.length < 12 { return Err("it's shorter than a header") }
+  var at = 12
+  for _ in 0..word(message, 4) {
+    let (_, after) = readName(message, at) else { return Err("its question's name is broken") }
+    at = after + 4
+  }
+  var entries: List<Resource> = []
+  for _ in 0..word(message, 6) {
+    let (owner, after) = readName(message, at) else { return Err("a record's name is broken") }
+    if after + 10 > message.length { return Err("it ends in the middle of a record") }
+    let code = word(message, after)
+    let size = word(message, after + 8)
+    let start = after + 10
+    if start + size > message.length { return Err("a record's data goes past its end") }
+    if word(message, after + 2) == 1 { entries = entries.add(Resource { owner: owner.lower(ascii: true), code, data: Rdata { message, at: start, end: start + size } }) }
+    at = start + size
+  }
+  return Ok(entries)
+}
+
+// The name at `at`, and where what follows it starts. A pointer has to point before every one followed so far, so there are no loops, and the whole name has to
+// fit in 255 bytes. A label's bytes other than letters, digits and `-_*` are written as `\` and three digits, as zone files write them.
+fn readName(message: Bytes, at: int): (string, int)? {
+  let text = MutBytes.empty()
+  var position = at
+  var after: int? = None
+  var lowest = at
+  var size = 1
+  while true {
+    let length = message.get(position) else { return None }
+    if length == 0 { break }
+    if (length & 192) == 192 {
+      let low = message.get(position + 1) else { return None }
+      let target = (length & 63) * 256 + low
+      if target >= lowest { return None }
+      lowest = target
+      if after == None { after = position + 2 }
+      position = target
+      continue
+    }
+    if (length & 192) != 0 { return None }
+    if position + 1 + length > message.length { return None }
+    size += length + 1
+    if size > 255 { return None }
+    if !text.isEmpty() { text.push(46) }
+    for b in message.slice(position + 1, to: position + 1 + length) {
+      let plain = (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 45 || b == 95 || b == 42
+      if plain { text.push(b) } else {
+        text.push(92)
+        text.pushAll("${b}".padStart(3, "0").toBytes())
+      }
+    }
+    position += 1 + length
+  }
+  let name = if text.isEmpty() { "." } else { text.freeze().toTextLossy() }
+  return (name, after ?? position + 1)
+}
+
+fn Rdata.address(self, size: int): string? {
+  if self.end - self.at != size { return None }
+  return sl_net_address_text(__unchecked(self.message.slice(self.at, to: self.end)))
+}
+
+// A name that fills the data from `from`.
+fn Rdata.name(self, from: int = 0): string? {
+  let (name, after) = readName(self.message, self.at + from) else { return None }
+  if after != self.end { return None }
+  return name
+}
+
+fn readMx(r: Rdata): MxRecord? {
+  if r.end - r.at < 3 { return None }
+  let host = r.name(from: 2) else { return None }
+  return MxRecord { priority: word(r.message, r.at), host }
+}
+
+fn readSrv(r: Rdata): SrvRecord? {
+  if r.end - r.at < 7 { return None }
+  let target = r.name(from: 6) else { return None }
+  return SrvRecord { priority: word(r.message, r.at), weight: word(r.message, r.at + 2), port: word(r.message, r.at + 4), target }
+}
+
+fn readTxt(r: Rdata): string? {
+  let text = MutBytes.empty()
+  var at = r.at
+  while at < r.end {
+    let size = r.message.at(at)
+    if at + 1 + size > r.end { return None }
+    text.pushAll(r.message.slice(at + 1, to: at + 1 + size))
+    at += 1 + size
+  }
+  return text.freeze().toTextLossy()
+}
+
+// What `lookup` makes of `message` as an answer about `example.com`, for each kind in turn, a line each. For tests that pass it anything at all.
+test pub fn readAnswer(message: Bytes): string {
+  let server = Server { host: "127.0.0.1", port: 53, address: Bytes.new([127, 0, 0, 1]) }
+  let name = "example.com"
+  let shown = [
+    shownAs(answered(message, name, A, server)),
+    shownAs(answered(message, name, AAAA, server)),
+    shownAs(answered(message, name, MX, server)),
+    shownAs(answered(message, name, TXT, server)),
+    shownAs(answered(message, name, SRV, server)),
+    shownAs(answered(message, name, CNAME, server)),
+    shownAs(answered(message, name, PTR, server)),
+  ]
+  return shown.join("\n")
+}
+
+fn shownAs<T>(result: Result<List<T>, LookupError>): string {
+  return match result {
+    Ok(found) => debug(found)
+    Err(e) => e.toString()
+  }
+}

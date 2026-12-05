@@ -1,0 +1,95 @@
+// Unicode date patterns, as Java's DateTimeFormatter and date-fns write them in English, and `since`, `subtract` and `round`.
+import std/time.*
+
+fn main() {
+  let day = PlainDate.of(2026, 11, 2).expect("a date")
+  print(day.format("EEEE d MMMM yyyy")) // expect: Monday 2 November 2026
+  print(day.format("yy-M-d EEE E EEEEE EEEEEE MMM MMMMM LLL D DDD")) // expect: 26-11-2 Mon Mon M Mo Nov N Nov 306 306
+  print(PlainDate.of(2026, 1, 5).expect("a date").format("dd/MM/yyyy D DD DDD")) // expect: 05/01/2026 5 05 005
+  print(PlainDate.of(-5, 1, 1).expect("a date").format("y yyyy yy")) // expect: -5 -0005 95
+  print(PlainDate.of(12026, 1, 1).expect("a date").format("yyyy yy")) // expect: 12026 26
+
+  let lunch = PlainDateTime.parse("2026-11-02T14:05:07.123456789").expect("a time")
+  print(lunch.format("yyyy-MM-dd HH:mm")) // expect: 2026-11-02 14:05
+  print(lunch.format("h:mm:ss a, S SSS SSSSSSSSS")) // expect: 2:05:07 PM, 1 123 123456789
+  print(lunch.time.format("H:m:s hh")) // expect: 14:5:7 02
+  print(PlainTime.parse("00:30").expect("a time").format("h:mm a, hh HH")) // expect: 12:30 AM, 12 00
+  print(PlainTime.parse("12:00").expect("a time").format("h a")) // expect: 12 PM
+
+  // Quoted text, and a quote on its own or inside.
+  print(lunch.format("yyyy-MM-dd'T'HH:mm")) // expect: 2026-11-02T14:05
+  print(lunch.format("h 'o''clock' '', 'at' HH")) // expect: 2 o'clock ', at 14
+  print(lunch.format("d. MMMM, ½ → 'ok'")) // expect: 2. November, ½ → ok
+
+  // Offsets and zones.
+  let oslo = TimeZone.of("Europe/Oslo").expect("a zone")
+  let there = lunch.toZonedDateTime(oslo).expect("in range")
+  print(there.format("X XX XXX XXXX XXXXX")) // expect: +01 +0100 +01:00 +0100 +01:00
+  print(there.format("x Z ZZZZ ZZZZZ O OOOO z zzzz VV")) // expect: +01 +0100 GMT+01:00 +01:00 GMT+1 GMT+01:00 GMT+1 GMT+01:00 Europe/Oslo
+  let kathmandu = there.withTimeZone(TimeZone.of("Asia/Kathmandu").expect("a zone"))
+  print(kathmandu.format("HH:mm X XXX O")) // expect: 18:50 +0545 +05:45 GMT+5:45
+  let stJohns = there.withTimeZone(TimeZone.of("America/St_Johns").expect("a zone"))
+  print(stJohns.format("XXX xx O")) // expect: -03:30 -0330 GMT-3:30
+  let old = PlainDateTime.parse("1880-01-01T00:00").expect("a time").toZonedDateTime(oslo).expect("in range")
+  print(old.format("XXX XXXXX ZZZZ O")) // expect: +00:53 +00:53:28 GMT+00:53:28 GMT+0:53:28
+  let utc = Instant.parse("2026-11-02T13:05:00Z").expect("a moment")
+  print(utc.format("yyyy-MM-dd'T'HH:mm:ssXXX x O VV")) // expect: 2026-11-02T13:05:00Z +00 GMT UTC
+  // A leap second is the second before it.
+  print(debug(Instant.parse("2016-12-31T23:59:60Z").map(i => i.toString()))) // expect: Ok("2016-12-31T23:59:59Z")
+  print(debug(Instant.parse("2016-12-31T18:59:60.25-05:00").map(i => i.toString()))) // expect: Ok("2016-12-31T23:59:59.25Z")
+  print(debug(Instant.parse("2016-12-31T23:59:61Z").isErr())) // expect: true
+  // RFC 3339 lets the `T` and `Z` be lower case.
+  print("${debug(Instant.parse("2026-11-02t13:05:00z").map(i => i.toString()))} ${debug(Instant.parse("2026-11-02t14:05:00+01:00").map(i => i.toString()))}") // expect: Ok("2026-11-02T13:05:00Z") Ok("2026-11-02T13:05:00Z")
+  // `PlainTime` and `PlainDateTime` read a leap second as `Instant` does.
+  print("${debug(PlainTime.parse("23:59:60.5").map(t => t.toString()))} ${debug(PlainDateTime.parse("2016-12-31T23:59:60").map(t => t.toString()))} ${PlainTime.parse("23:59:61").isErr()}") // expect: Ok("23:59:59.5") Ok("2016-12-31T23:59:59") true
+  // RFC 3339 lets a space stand for the `T`, and `ZonedDateTime` takes it too.
+  print("${debug(Instant.parse("2026-11-02 14:05:00.5+01:00").map(i => i.toString()))} ${debug(ZonedDateTime.parse("2026-11-02 14:05:00+01:00[Europe/Oslo]").map(z => z.toString()))}") // expect: Ok("2026-11-02T13:05:00.5Z") Ok("2026-11-02T14:05:00+01:00[Europe/Oslo]")
+  print(debug(Instant.parse("2026-11-02T13:05:00").mapErr(e => e.message()))) // expect: Err("`2026-11-02T13:05:00` has no offset: end it with `Z` for UTC, or one such as `+01:00`")
+  // With no offset, a zoned text is a clock time put in its zone as Temporal's "compatible" does: a skipped time moves forward, and one that
+  // happens twice is the first.
+  print(debug(ZonedDateTime.parse("2026-11-02T14:05:00[Europe/Oslo]").map(z => z.toString()))) // expect: Ok("2026-11-02T14:05:00+01:00[Europe/Oslo]")
+  print("${debug(ZonedDateTime.parse("2026-03-29T02:30:00[Europe/Oslo]").map(z => z.toString()))} ${debug(ZonedDateTime.parse("2026-10-25T02:30:00[Europe/Oslo]").map(z => z.toString()))}") // expect: Ok("2026-03-29T03:30:00+02:00[Europe/Oslo]") Ok("2026-10-25T02:30:00+02:00[Europe/Oslo]")
+  print("${ZonedDateTime.parse("2026-11-02T14:05[Europe/Oslo]").isErr()}") // expect: true
+  print(PlainYearMonth.of(2026, 11).expect("a month").format("MMMM yyyy")) // expect: November 2026
+  print(PlainMonthDay.of(2, 29).expect("a day").format("d MMM")) // expect: 29 Feb
+
+  // What's wrong with a pattern, as a value, for checking one before it's used.
+  print(debug(patternProblem("yyyy-MM-dd", "PlainDate"))) // expect: None
+  print(debug(patternProblem("yyyy-MM-dd HH:mm", "PlainDate"))) // expect: Some("`HH` in `yyyy-MM-dd HH:mm` is an hour, which a `PlainDate` doesn't have")
+  print(debug(patternProblem("yyyy-MM-dd T HH:mm", "PlainDateTime"))) // expect: Some("`T` in `yyyy-MM-dd T HH:mm` isn't a letter patterns have, so to be written as it is it has to be in quotes, as 'T'")
+  print(debug(patternProblem("ddd", "PlainDate"))) // expect: Some("`ddd` in `ddd` has the wrong number of `d`s, which is 1 or 2")
+  print(debug(patternProblem("OO", "ZonedDateTime"))) // expect: Some("`OO` in `OO` has the wrong number of `O`s, which is 1 or 4")
+  print(debug(patternProblem("yyyy 'at", "PlainDate"))) // expect: Some("the quote at byte 5 of `yyyy 'at` isn't closed, and a quote on its own is written ''")
+  print(debug(patternProblem("HH:mm XXX", "PlainDateTime"))) // expect: Some("`XXX` in `HH:mm XXX` is an offset, which a `PlainDateTime` doesn't have")
+  print(debug(patternProblem("EEE yyyy", "PlainYearMonth"))) // expect: Some("`EEE` in `EEE yyyy` is the day of the week, which a `PlainYearMonth` doesn't have")
+  print(debug(patternProblem("d MMM yyyy", "PlainMonthDay"))) // expect: Some("`yyyy` in `d MMM yyyy` is a year, which a `PlainMonthDay` doesn't have")
+  print(debug(patternProblem("HH", "Duration"))) // expect: Some("`time` has no type called `Duration` that can be formatted")
+
+  // `since` is `until` the other way round, and `subtract` is `add` negated.
+  let earlier = utc.subtract(Duration.minutes(90))
+  print("${earlier} ${utc.since(earlier)} ${earlier.since(utc)} ${earlier.until(utc)}") // expect: 2026-11-02T11:35:00Z PT1H30M -PT1H30M PT1H30M
+  print("${day.since(PlainDate.of(2026, 1, 1).expect("a date"))} ${day.subtract(days: 2)} ${PlainDate.of(2026, 3, 31).expect("a date").subtract(months: 1)} ${day.subtract(years: 1, months: -1)}") // expect: 305 2026-10-31 2026-02-28 2025-12-02
+  print("${PlainYearMonth.of(2026, 1).expect("a month").subtract(months: 1)} ${PlainYearMonth.of(2026, 1).expect("a month").subtract(years: 2)}") // expect: 2025-12 2024-01
+  // In Oslo the clocks went forward an hour at 02:00 on 2026-03-29, so from midnight to noon was 11 hours.
+  let midnight = PlainDateTime.parse("2026-03-29T00:00").expect("a time").toZonedDateTime(oslo).expect("in range")
+  let noon = PlainDateTime.parse("2026-03-29T12:00").expect("a time").toZonedDateTime(oslo).expect("in range")
+  print("${noon.since(midnight)} ${midnight.until(noon)} ${noon.subtract(Duration.hours(11))}") // expect: PT11H PT11H 2026-03-29T00:00:00+01:00[Europe/Oslo]
+
+  // Rounding, half way up unless it says, to a unit that goes into a day.
+  print("${utc.add(Duration.seconds(30)).round(Duration.minutes(1))} ${utc.add(Duration.seconds(29)).round(Duration.minutes(1))}") // expect: 2026-11-02T13:06:00Z 2026-11-02T13:05:00Z
+  print("${utc.round(Duration.hours(1), rounding: .Floor)} ${utc.round(Duration.hours(1), rounding: .Ceil)} ${utc.round(Duration.hours(1), rounding: .Trunc)}") // expect: 2026-11-02T13:00:00Z 2026-11-02T14:00:00Z 2026-11-02T13:00:00Z
+  // Before 1970 it rounds as it does after, so half way is later and `Trunc` is `Floor`.
+  print("${Instant.fromEpochSeconds(-90).round(Duration.minutes(1))} ${Instant.fromEpochSeconds(-90).round(Duration.minutes(1), rounding: .Trunc)}") // expect: 1969-12-31T23:59:00Z 1969-12-31T23:58:00Z
+  print("${lunch.round(Duration.minutes(15))} ${lunch.round(Duration.minutes(15), rounding: .Ceil)} ${lunch.time.round(Duration.millis(1))}") // expect: 2026-11-02T14:00:00 2026-11-02T14:15:00 14:05:07.123
+  print("${PlainDateTime.parse("2026-12-31T23:59:40").expect("a time").round(Duration.minutes(1))} ${PlainTime.parse("23:59:40").expect("a time").round(Duration.minutes(1))}") // expect: 2027-01-01T00:00:00 00:00:00
+  print("${lunch.round(Duration.hours(24))} ${there.round(Duration.hours(24), rounding: .Floor)}") // expect: 2026-11-03T00:00:00 2026-11-02T00:00:00+01:00[Europe/Oslo]
+  // The clocks went back from 03:00 to 02:00 on 2026-10-25, so 02:10 happened twice, and each rounds to the 02:00 of its own offset.
+  let first = PlainDateTime.parse("2026-10-25T02:10").expect("a time").toZonedDateTime(oslo).expect("in range")
+  let second = first.add(Duration.hours(1))
+  print("${first.round(Duration.hours(1))} ${second.round(Duration.hours(1))} ${first.add(Duration.minutes(30)).round(Duration.hours(1))}") // expect: 2026-10-25T02:00:00+02:00[Europe/Oslo] 2026-10-25T02:00:00+01:00[Europe/Oslo] 2026-10-25T03:00:00+01:00[Europe/Oslo]
+
+  // A duration rounds to any unit, and away from zero at half way.
+  print("${Duration.millis(1567).round(Duration.millis(100))} ${Duration.millis(-1550).round(Duration.millis(100))} ${Duration.millis(-1550).round(Duration.millis(100), rounding: .Trunc)} ${Duration.seconds(100).round(Duration.seconds(7))}") // expect: PT1.6S -PT1.6S -PT1.5S PT1M38S
+  print("${Duration.millis(1500).toShortString()} ${Duration.seconds(3725).toShortString()} ${Duration.millis(200).toShortString()} ${Duration.nanos(1500).toShortString()} ${Duration.nanos(40).toShortString()} ${Duration.millis(-2500).toShortString()} ${Duration.nanos(0).toShortString()}") // expect: 1.5s 1h2m5s 200ms 1.5us 40ns -2.5s 0s
+  print("${Duration.parse(Duration.nanos(1234567).toShortString()) == Ok(Duration.nanos(1234567))}") // expect: true
+}

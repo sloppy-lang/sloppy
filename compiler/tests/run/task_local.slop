@@ -1,0 +1,89 @@
+// `TaskLocal`: inherited by what's spawned, gone when `holding` is over, and each task's own to change.
+import std/resilience { withTimeout }
+import std/tasks { TaskLocal, Weak, catchPanic }
+
+let REQUEST: TaskLocal<string> = TaskLocal { name: "request" }
+let DEPTH: TaskLocal<int> = TaskLocal { name: "depth" }
+// The same name, and still another one, or a `T` could come out as something else.
+let OTHER_REQUEST: TaskLocal<int> = TaskLocal { name: "request" }
+let SAME_REQUEST: TaskLocal<string> = TaskLocal { name: "request" }
+let PARENT: TaskLocal<Weak<string>> = TaskLocal { name: "parent" }
+
+type Span = { id: string }
+let SPAN: TaskLocal<Span> = TaskLocal { name: "span" }
+
+fn current(): string { return REQUEST.get() ?? "none" }
+
+fn main() {
+  print(current()) // expect: none
+  print(REQUEST.holding("outer", () => current())) // expect: outer
+  print(current()) // expect: none
+
+  let inner = REQUEST.holding("a", () => {
+    let seen = DEPTH.holding(1, () => REQUEST.holding("b", () => "${current()} ${DEPTH.get() ?? 0}"))
+    return "${seen} ${current()} ${DEPTH.get() ?? 0}"
+  })
+  print(inner) // expect: b 1 a 0
+
+  print(debug(OTHER_REQUEST.get())) // expect: None
+  print(REQUEST.holding("text", () => debug(OTHER_REQUEST.get()))) // expect: None
+
+  // Into tasks, however deep, and what a task does with it stays in the task.
+  let results: Channel<string> = Channel.bounded(10)
+  REQUEST.holding("parent", () => {
+    SPAN.holding(Span { id: "s1" }, () => {
+      scope s {
+        s.spawn(() => {
+          results.send("first ${current()} ${SPAN.get()?.id ?? "none"}")
+          scope inner {
+            inner.spawn(() => results.send("grandchild ${current()}"))
+          }
+        })
+        s.spawn(() => {
+          REQUEST.holding("changed", () => {
+            yield()
+            results.send("second ${current()}")
+          })
+          results.send("after ${current()}")
+        })
+        yield()
+        results.send("owner ${current()}")
+      }
+    })
+  })
+  results.close()
+  let got = MutList.empty<string>()
+  while let line = results.recv() { got.push(line) }
+  for line in got.freeze().sortedBy(line => line) { print(line) }
+  // expect: after parent
+  // expect: first parent s1
+  // expect: grandchild parent
+  // expect: owner parent
+  // expect: second changed
+  print(current()) // expect: none
+
+  // A task that's spawned outside gets nothing, and a panic or a cancel puts it back.
+  scope s { s.spawn(() => print("outside ${current()}")) } // expect: outside none
+  let failed = catchPanic(() => REQUEST.holding("panicking", () => {
+    panic("on purpose")
+  }))
+  print("${failed.isErr()} ${current()}") // expect: true none
+  let timed = withTimeout(Duration.millis(5), () => REQUEST.holding("slow", () => sleep(Duration.seconds(10))))
+  print("${timed.isErr()} ${current()}") // expect: true none
+
+  // Two are equal only if they're the same key, whatever their names.
+  print("${REQUEST == SAME_REQUEST} ${REQUEST == REQUEST} ${SAME_REQUEST.holding("held", () => current())}") // expect: false true none
+  // Work on another core doesn't inherit what can't go there, as a `Weak` can't, and still gets the rest. Here, it's all there again afterwards.
+  let target = "a parent ${current()}"
+  let parentHere = () => PARENT.get()?.get() ?? "gone"
+  let seen = REQUEST.holding("req", () => PARENT.holding(Weak.new(target), () => {
+    let mapped = [1, 2].parallelMap(n => "${n} ${current()} ${parentHere()}")
+    var task = ""
+    scope s { task = s.parallel(() => "${current()} ${parentHere()}").wait() }
+    return "${mapped.join(", ")}; ${task}; ${parentHere()}"
+  }))
+  print(seen) // expect: 1 req gone, 2 req gone; req gone; a parent none
+  // And where it's held further out, under one that can go.
+  print(PARENT.holding(Weak.new(target), () => REQUEST.holding("inner", () => [3].parallelMap(n => "${n} ${current()} ${parentHere()}")[0]))) // expect: 3 inner gone
+  print(target) // expect: a parent none
+}

@@ -1,0 +1,4 @@
+<!-- wrong: base64: a = after a full group -->
+<root xmlns:p="urn:example:p">
+  <base64>QUJD=</base64>
+</root>

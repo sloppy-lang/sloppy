@@ -1,0 +1,4 @@
+<!-- wrong: item is in no namespace, and with elementFormDefault="qualified" a local element is in the target namespace -->
+<f:order xmlns:f="urn:example:forms">
+  <item>bolts</item>
+</f:order>

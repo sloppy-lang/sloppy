@@ -1,0 +1,4 @@
+<!-- wrong: qname: a digit first -->
+<root xmlns:p="urn:example:p">
+  <qname>1abc</qname>
+</root>

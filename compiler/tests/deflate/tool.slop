@@ -1,0 +1,64 @@
+// What tests/deflate/test.sh runs against Python's `zlib`:
+//
+//   tool inflate raw|zlib IN OUT STEP    IN inflated into OUT, given STEP bytes at a time, or all at once with a STEP of 0
+//   tool deflate raw|zlib IN OUT STEP    IN deflated into OUT, the same way
+//   tool sums IN                         its CRC-32 and its Adler-32, worked out 1000 bytes at a time
+import std/binary
+import std/gzip
+import std/fs
+
+fn inflate(zlib: bool, data: Bytes, out: string, step: int): Result<void> {
+  if step == 0 {
+    let whole = gzip.inflate(data, maxBytes: 1 << 30, zlib: zlib) else e { return Err(Error("${e}")) }
+    return fs.writeBytes(out, whole)
+  }
+  let d = gzip.inflater(zlib: zlib)
+  try fs.writeBytes(out, Bytes(""))
+  var at = 0
+  while at <= data.length {
+    let to = if at + step < data.length { at + step } else { data.length }
+    if at < data.length { d.add(data.slice(at, to: to)) } else { d.end() }
+    at = if at < data.length { to } else { at + 1 }
+    while true {
+      let piece = d.next() else e { return Err(Error("${e}")) }
+      let made = piece else { break }
+      try fs.appendBytes(out, made)
+    }
+  }
+  if !d.done() || d.unused() != 0 { return Err(Error("it isn't done, or ${d.unused()} bytes are left over")) }
+  return Ok()
+}
+
+fn deflate(zlib: bool, data: Bytes, out: string, step: int): Result<void> {
+  if step == 0 { return fs.writeBytes(out, gzip.deflate(data, zlib: zlib)) }
+  let d = gzip.deflater(zlib: zlib)
+  try fs.writeBytes(out, Bytes(""))
+  var at = 0
+  while at < data.length {
+    let to = if at + step < data.length { at + step } else { data.length }
+    try fs.appendBytes(out, d.add(data.slice(at, to: to)))
+    at = to
+  }
+  return fs.appendBytes(out, d.finish())
+}
+
+fn main(args: List<string>): Result<void> {
+  if args[0] == "sums" {
+    let data = try fs.readBytes(args[1])
+    var crc = 0
+    var adler = 1
+    var at = 0
+    while at < data.length {
+      let piece = data.slice(at, to: if at + 1000 < data.length { at + 1000 } else { data.length })
+      crc = binary.crc32(piece, continuing: crc)
+      adler = binary.adler32(piece, continuing: adler)
+      at += piece.length
+    }
+    print("${crc} ${adler}")
+    return Ok()
+  }
+  let data = try fs.readBytes(args[2])
+  let step = args[4].toInt() ?? 0
+  if args[0] == "inflate" { return inflate(args[1] == "zlib", data, args[3], step) }
+  return deflate(args[1] == "zlib", data, args[3], step)
+}

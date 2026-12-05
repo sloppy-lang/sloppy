@@ -1,0 +1,126 @@
+---
+title: Connections
+group: SQL
+order: 8
+---
+
+A `Db` is one connection. `Db.open(path)` opens a SQLite file and `Db.connect(url)` connects to PostgreSQL. It's closed once nothing references it, which can be right after its last use, and `db.close()` closes it sooner.
+
+This page has transactions, sharing a database between tasks, and pools first, then what's particular to each engine.
+
+## Transactions
+
+<Sample file="transaction.slop" />
+
+`db.transaction` commits when its function returns `Ok`, and rolls back all of it on an `Err` or a panic. The second move violates the `check` after `grace` was paid, so the balances stay as they were.
+
+`move` has no written return type. It's a `Result<void, CheckViolation | DbError>`: what can go wrong inside, and `DbError` for the transaction itself.
+
+A transaction inside another is a savepoint: an `Err` inside rolls back only what it did, and the outer one decides what happens next. Closing a connection with a transaction still open rolls it back.
+
+On SQLite a transaction begins with `begin immediate`, so it waits for the write lock at its start, not at its first write.
+
+Any timeout, of a statement, a transaction or `.timeout(d)`, is a `DbError` with state `57014` on both engines. A lock timeout on PostgreSQL is `55P03`. A stream's `.timeout` covers it from the query to its last row.
+
+## One task at a time
+
+A connection runs one statement at a time, and another task's statements mustn't land inside a transaction. So a `Db` counts as mutable, and a task can't capture one:
+
+```slop fails "captures"
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table hits (id integer primary key, page text not null);
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  scope s {
+    s.spawn(() => {
+      let _ = db.sql { insert into hits (page) values ('/') }
+    })
+  }
+  return Ok()
+}
+```
+
+A `Channel` can't carry one, and an `Atom` can't hold one. Tasks share a database by each having its own connection.
+
+## A pool
+
+<Sample file="pool.slop" />
+
+`Pool.new` takes how to open a connection and how many there can be. Nothing opens until it's needed, hence the `0 open`.
+
+`pool.use` lends a connection to its function and takes it back however that ends. With three tasks and `max: 2`, two connections open and the third task waits for one to be returned. A task can capture a pool.
+
+The sample opens a file because each `:memory:` is its own database, so two connections to it would share nothing.
+
+What a task leaves behind isn't the next one's: a transaction still open when `use` ends is rolled back. A SQL `set` it ran, such as `set statement_timeout = 1000`, does stay with the connection. So a setting belongs on the transaction instead, as `db.transaction(work, statementTimeout: ...)`.
+
+A stream from `db.sql { ... }.stream()` holds its connection until it's read to the end, so it has to be read inside `use`. One that escapes `use` is ended when the connection is returned, and reading it then fails. The [`DbError`](/library/sql#DbError) has the `state` `SL003`, a code of Sloppy's own beside the SQLSTATE codes a server sends, and its text says why:
+
+```text
+SL003: this stream was ended before it was read to the end, as when the pool it's from took its connection back or its transaction was undone, so its rows are gone: read it inside `use` or the transaction
+```
+
+<Figure id="pool-transaction-stream" />
+
+On PostgreSQL, a pool wraps `Db.connect` the same way. An HTTP handler can't capture a `Db` either, so a server creates its pool before it starts:
+
+```slop fragment
+import std/sql { Pool, Db }
+
+schema {
+  create table hits (id bigserial primary key, page text not null);
+}
+
+fn pool(url: string): Pool<Db> {
+  return Pool.new(() => Db.connect(url), max: 20)
+}
+
+fn count(pool: Pool<Db>) {
+  return pool.use(db => db.sql { select count(*) from hits })
+}
+```
+
+A `use` that waits longer than `waitTimeout` (30 seconds by default) for a connection fails with an `SLP02` error. The rest of a pool's options are under [sql](/library/sql#Pool).
+
+Give a server's pool a `max` of at least its `workers`. With more threads than `max`, as with the default `max: 10` and 16 workers, threads take turns, and a connection moves between them about once a second.
+
+## SQLite or PostgreSQL
+
+Which of the two a program has follows from its `schema`: `Db.open` with `schema sqlite`, and `Db.connect` with a PostgreSQL `schema`. A program with no `schema` has no `Db` at all.
+
+```slop fails "has no variant or function called"
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table hits (id integer primary key, page text not null);
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.connect("postgres://localhost/hits")
+  db.close()
+  return Ok()
+}
+```
+
+## SQLite files are in WAL mode
+
+`Db.open` puts a file in SQLite's WAL mode, with `synchronous = normal`, by default. A named database's `open`, such as `Notes.open`, does the same. What that changes:
+
+- Readers don't wait for a writer, and a writer doesn't wait for them. Two writers still take turns, and the second waits up to `lockTimeout`, 5 seconds by default.
+- A commit doesn't wait for the disk. A power cut can lose the last few commits, but it never breaks the file.
+- While the file is open, two more sit beside it. For `app.db` they're `app.db-wal` and `app.db-shm`, and they're part of the database, so copy it only when nothing has it open. When the last connection closes, SQLite folds them back into `app.db` and removes them.
+
+To opt out, open it with `Db.open(path, wal: false)`. That leaves the file in the mode it has, which for a new file is SQLite's rollback journal. The mode stays with the file, so a file that has been in WAL stays in it. To take one out, run `pragma journal_mode = delete` on it once, and open it with `wal: false` from then on.
+
+`:memory:` is never in WAL. Nor is a file on a file system that can't share memory between processes: it keeps the journal it had, and an error about a locked database says why.
+
+## Connecting to PostgreSQL
+
+`Db.connect(url)` times out after the URL's `connect_timeout`, in seconds, or after 10 if it has none. `connect_timeout=0` waits for as long as it takes. Looking up the host name can still block the thread for that one call.
+
+Each connection sets `client_encoding=UTF8`, so the server sends text as UTF-8, which a `string` has to be.

@@ -1,0 +1,10 @@
+// What a program finds with and without a time zone database beside it, on the clock and by name.
+import std/time { Instant, TimeZone }
+
+fn main() {
+  print(TimeZone.system().id)
+  match TimeZone.of("Europe/Oslo") {
+    Ok(oslo) => print("Oslo is at ${oslo.offsetSecondsAtEpoch(1782864000)}")
+    Err(e) => print(e.message())
+  }
+}

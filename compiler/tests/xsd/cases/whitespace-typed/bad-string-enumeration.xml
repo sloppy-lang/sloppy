@@ -1,0 +1,4 @@
+<!-- wrong: kind has line breaks and spaces around "bug": it is a string, which keeps them, so it is not the value listed -->
+<record><count>3</count><day>2026-03-14</day><done>true</done><state>open</state><kind>
+    bug
+  </kind></record>

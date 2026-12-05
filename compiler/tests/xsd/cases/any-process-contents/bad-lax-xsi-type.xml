@@ -1,0 +1,2 @@
+<!-- wrong: the undeclared element says xsi:type="xs:int" and holds "twelve": lax has no declaration, and the type the element names is still used -->
+<p:lax xmlns:p="urn:example:w" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xs="http://www.w3.org/2001/XMLSchema"><unknown xsi:type="xs:int">twelve</unknown></p:lax>

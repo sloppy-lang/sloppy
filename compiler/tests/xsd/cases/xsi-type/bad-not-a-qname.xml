@@ -1,0 +1,2 @@
+<!-- wrong: xsi:type is "s:Circle s:Bare", which is not one QName -->
+<s:shape xmlns:s="urn:example:shapes" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:type="s:Circle s:Bare"><name>a</name></s:shape>

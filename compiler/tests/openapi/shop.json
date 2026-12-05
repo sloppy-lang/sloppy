@@ -1,0 +1,1992 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Shop",
+    "version": "1.0.0",
+    "description": "Everything a route can say."
+  },
+  "tags": [
+    {
+      "name": "Products",
+      "description": "What's for sale, whoever's asking."
+    },
+    {
+      "name": "Accounts"
+    },
+    {
+      "name": "Staff"
+    },
+    {
+      "name": "Deliveries",
+      "description": "Nested in `Staff`, so its guards go with it."
+    }
+  ],
+  "paths": {
+    "/": {
+      "get": {
+        "operationId": "getRoot",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "health",
+        "summary": "Whether it's up",
+        "description": "For a load balancer.",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/any/{thing}": {
+      "get": {
+        "operationId": "getAnyByThing",
+        "parameters": [
+          {
+            "name": "thing",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/files/{rest}": {
+      "get": {
+        "operationId": "getFilesRest",
+        "parameters": [
+          {
+            "name": "rest",
+            "in": "path",
+            "required": true,
+            "description": "All of the rest of the path, which can have `/` in it.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/optional-body": {
+      "post": {
+        "operationId": "postOptionalBody",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/nothing": {
+      "delete": {
+        "operationId": "deleteNothing",
+        "responses": {
+          "204": {
+            "description": "Nothing to send back"
+          }
+        }
+      }
+    },
+    "/options": {
+      "options": {
+        "operationId": "optionsOptions",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/anything": {
+      "get": {
+        "operationId": "getAnything",
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "style": "form",
+            "explode": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/products": {
+      "get": {
+        "operationId": "getProducts",
+        "tags": [
+          "Products"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageProduct"
+                },
+                "example": {
+                  "items": [
+                    {
+                      "id": 1,
+                      "name": "kettle",
+                      "nickname": null,
+                      "price": 9.5,
+                      "sizes": [
+                        "Small"
+                      ],
+                      "stock": {},
+                      "added": "2026-01-02",
+                      "related": [],
+                      "ratio": 0.5,
+                      "flag": true,
+                      "small": 1,
+                      "letter": "k"
+                    }
+                  ],
+                  "next": null
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/products/search": {
+      "get": {
+        "operationId": "getProductsSearch",
+        "tags": [
+          "Products"
+        ],
+        "parameters": [
+          {
+            "name": "text",
+            "in": "query",
+            "required": true,
+            "description": "what to look for",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/Size"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageString"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/products/{id}": {
+      "get": {
+        "operationId": "getProductsById",
+        "tags": [
+          "Products"
+        ],
+        "summary": "One product",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Product"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/products/shelves/{shelf}/{id}": {
+      "get": {
+        "operationId": "getProductsShelvesByShelfById",
+        "tags": [
+          "Products"
+        ],
+        "parameters": [
+          {
+            "name": "shelf",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductId"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairStringProductId"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/accounts": {
+      "post": {
+        "operationId": "postAccounts",
+        "tags": [
+          "Accounts"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Account"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/accounts/{id}/email": {
+      "put": {
+        "operationId": "putAccountsByIdEmail",
+        "tags": [
+          "Accounts"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Email"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Email"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/accounts/{id}/plan": {
+      "patch": {
+        "operationId": "patchAccountsByIdPlan",
+        "tags": [
+          "Accounts"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductId"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Plan"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plan"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/accounts/{id}": {
+      "delete": {
+        "operationId": "deleteAccountsById",
+        "tags": [
+          "Accounts"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/ProductId"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Nothing to send back"
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/catalogue": {
+      "post": {
+        "operationId": "addProduct",
+        "tags": [
+          "Products"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewProduct"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewProduct"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "name_taken",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TakenProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/deliveries/latest": {
+      "get": {
+        "operationId": "getDeliveriesLatest",
+        "tags": [
+          "Deliveries"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Delivery"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "banned",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefusalBannedProblem"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "closed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefusalClosedProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [],
+            "X-Staff": []
+          }
+        ]
+      }
+    },
+    "/deliveries/tree": {
+      "get": {
+        "operationId": "getDeliveriesTree",
+        "tags": [
+          "Deliveries"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Tree"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "banned",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefusalBannedProblem"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "closed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefusalClosedProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [],
+            "X-Staff": []
+          }
+        ]
+      }
+    },
+    "/moody": {
+      "get": {
+        "operationId": "getMoody",
+        "tags": [
+          "Staff"
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "banned",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefusalBannedProblem"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "closed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefusalClosedProblem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "moody",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoodyProblem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": [],
+            "X-Staff": []
+          }
+        ]
+      }
+    },
+    "/after": {
+      "get": {
+        "operationId": "getAfter",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/three-ways": {
+      "get": {
+        "operationId": "getThreeWays",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "not_found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "name_taken",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TakenProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "internal",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/odd": {
+      "get": {
+        "operationId": "getOdd",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "odd, other",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/OddPickyProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OddSulkyProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OddOtherProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/rules": {
+      "get": {
+        "operationId": "getRules",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rules"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/packed": {
+      "get": {
+        "operationId": "getPacked",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Packed"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/plain-date": {
+      "get": {
+        "operationId": "getPlainDate",
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlainDate"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/line": {
+      "put": {
+        "operationId": "putLine",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OrderLineOut"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderLineOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Account": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "$ref": "#/components/schemas/Password",
+            "writeOnly": true,
+            "description": "Read as sent, and written as `***`."
+          },
+          "recovery": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "writeOnly": true,
+            "description": "Read as sent, and written as `***`."
+          }
+        },
+        "required": [
+          "name",
+          "password"
+        ]
+      },
+      "AtLeastOne": {
+        "type": "string"
+      },
+      "Code": {
+        "type": "string",
+        "description": "has to have a dash in it",
+        "maxLength": 8,
+        "pattern": "-"
+      },
+      "Delivery": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Delivery.Pickup"
+          },
+          {
+            "$ref": "#/components/schemas/Delivery.Courier"
+          },
+          {
+            "$ref": "#/components/schemas/Delivery.Note"
+          }
+        ],
+        "discriminator": {
+          "propertyName": "type",
+          "mapping": {
+            "Pickup": "#/components/schemas/Delivery.Pickup",
+            "Courier": "#/components/schemas/Delivery.Courier",
+            "Note": "#/components/schemas/Delivery.Note"
+          }
+        },
+        "description": "How it got there."
+      },
+      "Delivery.Courier": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "Courier"
+          },
+          "name": {
+            "type": "string"
+          },
+          "tracking": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Code"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "type",
+          "name"
+        ],
+        "description": "to a door"
+      },
+      "Delivery.Note": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "Note"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "value"
+        ]
+      },
+      "Delivery.Pickup": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "const": "Pickup"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "description": "from the shop"
+      },
+      "Email": {
+        "type": "string"
+      },
+      "Hex": {
+        "type": "integer",
+        "format": "int64",
+        "maximum": 255,
+        "minimum": -5
+      },
+      "InternalProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 500
+              },
+              "code": {
+                "const": "internal"
+              }
+            },
+            "required": [
+              "status",
+              "code"
+            ]
+          }
+        ],
+        "description": "What failed isn't something a client is told about."
+      },
+      "InvalidRequestProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 400
+              },
+              "code": {
+                "const": "invalid_request"
+              },
+              "problems": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RequestProblem"
+                }
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "problems"
+            ]
+          }
+        ],
+        "description": "Every problem found with the request, all at once."
+      },
+      "MoodyProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "code": {
+                "const": "moody"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "reason"
+            ]
+          }
+        ]
+      },
+      "Neither": {
+        "type": "integer",
+        "format": "int64",
+        "anyOf": [
+          {
+            "exclusiveMaximum": 0
+          },
+          {
+            "exclusiveMinimum": 10
+          }
+        ]
+      },
+      "NewProduct": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Price"
+          }
+        },
+        "required": [
+          "name",
+          "price"
+        ]
+      },
+      "NotFoundProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 404
+              },
+              "code": {
+                "const": "not_found"
+              },
+              "what": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "what"
+            ]
+          }
+        ]
+      },
+      "OddOtherProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "code": {
+                "const": "other"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          }
+        ]
+      },
+      "OddPickyProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "code": {
+                "const": "odd"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          }
+        ]
+      },
+      "OddSulkyProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "code": {
+                "const": "odd"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          }
+        ]
+      },
+      "OrderLineOut": {
+        "type": "object",
+        "properties": {
+          "sku": {
+            "type": "string",
+            "description": "what was bought"
+          },
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "how many, as a client says it"
+          },
+          "price": {
+            "type": "number",
+            "format": "double"
+          },
+          "amount": {
+            "type": "number",
+            "format": "double",
+            "description": "what it all comes to",
+            "readOnly": true
+          }
+        },
+        "required": [
+          "sku",
+          "count",
+          "price",
+          "amount"
+        ],
+        "description": "A line as a client sees it, with what it comes to."
+      },
+      "Packed": {
+        "type": "object",
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "box": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "integer",
+                "format": "int64"
+              },
+              {
+                "type": "number",
+                "format": "double"
+              }
+            ],
+            "items": false,
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "photo": {
+            "type": "string",
+            "format": "byte",
+            "contentEncoding": "base64"
+          },
+          "thumbnails": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "format": "byte",
+                  "contentEncoding": "base64"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "labels",
+          "box",
+          "photo"
+        ],
+        "description": "A set is an array with nothing in it twice, a tuple one of exactly its length, and bytes are base64."
+      },
+      "PageProduct": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Product"
+            }
+          },
+          "next": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "PageString": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "next": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "items"
+        ]
+      },
+      "PairStringProductId": {
+        "type": "object",
+        "properties": {
+          "left": {
+            "type": "string"
+          },
+          "right": {
+            "$ref": "#/components/schemas/ProductId"
+          }
+        },
+        "required": [
+          "left",
+          "right"
+        ]
+      },
+      "Partly": {
+        "type": "integer",
+        "format": "int64",
+        "exclusiveMinimum": 0
+      },
+      "Password": {
+        "type": "string"
+      },
+      "PlainDate": {
+        "type": "object",
+        "properties": {
+          "day": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "day"
+        ],
+        "description": "Not `time.PlainDate`, so they both have to say where they're from."
+      },
+      "Plan": {
+        "$ref": "#/components/schemas/PlanOnWire"
+      },
+      "PlanOnWire": {
+        "type": "object",
+        "properties": {
+          "seats": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "label": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "seats",
+          "label"
+        ]
+      },
+      "Price": {
+        "type": "number",
+        "format": "double",
+        "minimum": 0,
+        "maximum": 100000
+      },
+      "ProblemDetails": {
+        "type": "object",
+        "description": "RFC 9457. `type` is always `about:blank`, as `status` says what happened, and `code` is what a client can act on.",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ]
+      },
+      "Product": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ProductId"
+          },
+          "name": {
+            "type": "string",
+            "description": "what it's called on the shelf"
+          },
+          "nickname": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "price": {
+            "$ref": "#/components/schemas/Price"
+          },
+          "sizes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Size"
+            }
+          },
+          "stock": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Quantity"
+            }
+          },
+          "added": {
+            "$ref": "#/components/schemas/time.PlainDate"
+          },
+          "related": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Product"
+            }
+          },
+          "ratio": {
+            "type": "number",
+            "format": "double"
+          },
+          "flag": {
+            "type": "boolean"
+          },
+          "small": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "letter": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "price",
+          "sizes",
+          "stock",
+          "added",
+          "related",
+          "ratio",
+          "flag",
+          "small",
+          "letter"
+        ],
+        "description": "Something for sale. This says so in the document too."
+      },
+      "ProductId": {
+        "type": "integer",
+        "format": "int64",
+        "exclusiveMinimum": 0
+      },
+      "Quantity": {
+        "type": "integer",
+        "format": "int64",
+        "description": "has to be at least 1",
+        "x-problem-code": "too_small",
+        "exclusiveMinimum": 0
+      },
+      "RefusalBannedProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 403
+              },
+              "code": {
+                "const": "banned"
+              },
+              "until": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "until"
+            ]
+          }
+        ]
+      },
+      "RefusalClosedProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 423
+              },
+              "code": {
+                "const": "closed"
+              }
+            },
+            "required": [
+              "status",
+              "code"
+            ]
+          }
+        ]
+      },
+      "RequestProblem": {
+        "type": "object",
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "in": {
+            "type": "string",
+            "enum": [
+              "path",
+              "query",
+              "body"
+            ],
+            "description": "Where it was found. One that a handler found has none."
+          }
+        },
+        "required": [
+          "fields",
+          "code",
+          "message"
+        ],
+        "description": "One thing wrong. `fields` says where each thing involved is: usually one, none for the request as a whole, and several for a rule about several fields, such as `from`\ncoming before `to`."
+      },
+      "Reversed": {
+        "type": "integer",
+        "format": "int64",
+        "minimum": 0,
+        "exclusiveMaximum": 10
+      },
+      "Rules": {
+        "type": "object",
+        "properties": {
+          "slug": {
+            "$ref": "#/components/schemas/Slug"
+          },
+          "some": {
+            "$ref": "#/components/schemas/AtLeastOne"
+          },
+          "reversed": {
+            "$ref": "#/components/schemas/Reversed"
+          },
+          "hex": {
+            "$ref": "#/components/schemas/Hex"
+          },
+          "partly": {
+            "$ref": "#/components/schemas/Partly"
+          },
+          "neither": {
+            "$ref": "#/components/schemas/Neither"
+          },
+          "tags": {
+            "$ref": "#/components/schemas/Tags"
+          },
+          "span": {
+            "$ref": "#/components/schemas/Span"
+          },
+          "either": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "string"
+              }
+            ]
+          },
+          "maybeEither": {
+            "oneOf": [
+              {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Size"
+                  },
+                  {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "slug",
+          "some",
+          "reversed",
+          "hex",
+          "partly",
+          "neither",
+          "tags",
+          "span",
+          "either"
+        ]
+      },
+      "Size": {
+        "type": "string",
+        "enum": [
+          "Small",
+          "Medium",
+          "Large"
+        ]
+      },
+      "Slug": {
+        "type": "string",
+        "description": "What can be read from a rule, and what can't.",
+        "maxLength": 19
+      },
+      "Span": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "to": {
+            "type": "integer",
+            "format": "int64"
+          }
+        },
+        "required": [
+          "from",
+          "to"
+        ],
+        "description": "has to end after it starts"
+      },
+      "Tags": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "TakenProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 409
+              },
+              "code": {
+                "const": "name_taken"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "name"
+            ]
+          }
+        ]
+      },
+      "Tree": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tree"
+            }
+          }
+        },
+        "required": [
+          "value",
+          "kids"
+        ]
+      },
+      "UnauthorizedProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 401
+              },
+              "code": {
+                "const": "unauthorized"
+              }
+            },
+            "required": [
+              "status",
+              "code"
+            ]
+          }
+        ]
+      },
+      "time.PlainDate": {
+        "type": "string",
+        "description": "a calendar date with no zone, from year -271821 to 275760",
+        "format": "date"
+      }
+    },
+    "securitySchemes": {
+      "X-Staff": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Staff"
+      },
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

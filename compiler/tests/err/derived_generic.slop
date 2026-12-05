@@ -1,0 +1,16 @@
+// A view or a change of a generic record says what the record is given, and each name in that is a parameter of its own or a type.
+type Box<T> = { value: T, label: string }
+type Pair<A, B> = { first: A, second: B }
+type Span<T: Ord> = { low: T, high: T }
+type Thing = { n: int }
+
+type A<T> = view Box { value } // error: `Box` is generic, so a view of it says what it's given
+type B = view Pair<int> { first } // error: `Pair` takes 2 types, and this gives it 1
+type C = changes Box<T> { value } // error: there's no type called `T`
+type D<X> = view Pair<X, Y> { first } // error: there's no type called `Y`
+type E<T> = view Span<T> { low }
+
+fn main() {
+  // The view carries the record's bound.
+  let _ = E.from(Span { low: Thing { n: 1 }, high: Thing { n: 2 } }) // error `Span { low: Thing { n: 1 }, high: Thing { n: 2 } }`: `Span` needs its `T` to have an order, and `Thing` doesn't
+}

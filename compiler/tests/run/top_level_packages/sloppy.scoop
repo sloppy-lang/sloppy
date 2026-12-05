@@ -1,0 +1,2 @@
+// Top-level `let`s worked out at start, across two files of a package and across packages.
+source: "."

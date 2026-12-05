@@ -1,0 +1,12 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="person">
+    <xs:complexType>
+      <xs:all>
+        <xs:element name="first" type="xs:string"/>
+        <xs:element name="last" type="xs:string"/>
+        <xs:element name="middle" type="xs:string" minOccurs="0"/>
+        <xs:element name="born" type="xs:gYear" minOccurs="0"/>
+      </xs:all>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

@@ -1,0 +1,4 @@
+<!-- wrong: label: four characters where at most three are allowed -->
+<root>
+  <label>abcd</label>
+</root>

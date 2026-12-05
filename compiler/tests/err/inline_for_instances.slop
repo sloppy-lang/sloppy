@@ -1,0 +1,48 @@
+// What's only wrong with a template once it's made for a type, which is said at the template's line, with which instance and field it
+// was, and where it was asked for. Each is said once, however many instances say it.
+type Address = { street: string, zip: int }
+type User = { name: string, age: int, address: Address }
+
+fn sum<T>(value: T): int {
+  var total = 0
+  inline for f in fieldsOf<T>() {
+    total += f.get(value) // error: This is in `sum<User>`, field `name`. // error: expected `int`, but this is `Address`
+  }
+  return total
+}
+
+fn names<T>(value: T): List<string> {
+  let out = MutList.empty<string>()
+  inline for f in fieldsOf<T>() { // error: `int` isn't a record, so `fieldsOf` has no fields to give
+    out.push("${f.name}=${f.get(value)}")
+  }
+  return out.freeze()
+}
+
+type Shape =
+  | Circle { radius: float }
+  | Dot
+
+fn variantNames<T>(value: T): List<string> {
+  let out = MutList.empty<string>()
+  inline for v in variantsOf<T>() { // error: `User` is a record, so it has fields, not variants
+    out.push(v.name)
+  }
+  return out.freeze()
+}
+
+// Which variant is said, as which field is.
+fn shapeOf<T>(value: T): string {
+  inline for v in variantsOf<Shape>() {
+    if let _ = v.of(value) { return v.name } // error: This is in `shapeOf<int>`, variant `Circle` // error: this value is `int`, so it can never be `Shape.Dot`
+  }
+  return ""
+}
+
+fn main() {
+  print(variantNames(User { name: "Ada", age: 41, address: Address { street: "Main", zip: 1 } }).join(",")) // related `variantNames(User { name: "Ada", age: 41, address: Address { street: "Main", zip: 1 } })`: `variantNames<User>` is asked for here
+  print(shapeOf(3)) // related `shapeOf(3)`: `shapeOf<int>` is asked for here // related `shapeOf(3)`: `shapeOf<int>` is asked for here
+  print("${sum(User { name: "Ada", age: 41, address: Address { street: "Main", zip: 1 } })}") // related `sum(User { name: "Ada", age: 41, address: Address { street: "Main", zip: 1 } })`: `sum<User>` is asked for here // related `sum(User { name: "Ada", age: 41, address: Address { street: "Main", zip: 1 } })`: `sum<User>` is asked for here
+  print("${sum(User { name: "Bo", age: 2, address: Address { street: "Side", zip: 2 } })}")
+  print(names(3).join(",")) // related `names(3)`: `names<int>` is asked for here
+}

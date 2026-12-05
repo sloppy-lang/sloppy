@@ -1,0 +1,4 @@
+// A schema that names `time_zone` where a table goes gets `import std/time`'s, and can't make one itself. One that only makes its own keeps it.
+schema { create table time_zone (id int primary key, label text); create table users (id int primary key, home int references time_zone (id)); } // error: `time_zone` is `import std/time`'s, and a schema gets it by naming it
+
+fn main() {}

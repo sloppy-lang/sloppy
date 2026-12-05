@@ -1,0 +1,4 @@
+<!-- wrong: color: purple is not one of red, green and blue -->
+<root xmlns:x="urn:example:a">
+  <color>purple</color>
+</root>

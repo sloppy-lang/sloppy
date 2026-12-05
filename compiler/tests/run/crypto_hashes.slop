@@ -1,0 +1,144 @@
+// `import std/crypto`'s other hashes against what's published: FIPS 180-4's and RFC 6234's examples for SHA-1, SHA-384 and SHA-512, RFC 2202's and RFC 4231's for HMAC
+// with each, and RFC 6070's and RFC 7914's for PBKDF2. Where those have no case, as either side of where the padding takes another block, the answer is Python's
+// `hashlib`'s. SHA-256 is in crypto.slop, and here only by way of `hmac` and `Hash.digest`, which have to agree with it. None of this needs OpenSSL.
+import std/crypto
+import std/format { Redacted }
+import std/tasks { catchPanic, Atom }
+
+fn h(text: string): Bytes { return Bytes.fromHex(text).expect("the hex here is right") }
+
+fn filled(byte: int, count: int): Bytes {
+  let out = MutList.empty<int>()
+  for _ in 0..count { out.push(byte) }
+  return Bytes.new(out.freeze())
+}
+
+fn counting(from: int, to: int): Bytes {
+  let out = MutList.empty<int>()
+  for byte in from..to { out.push(byte) }
+  return Bytes.new(out.freeze())
+}
+
+let HASHES = [crypto.Hash.Sha1, crypto.Hash.Sha256, crypto.Hash.Sha384, crypto.Hash.Sha512]
+
+// Every hash of `data`, by its own function.
+fn each(data: string | Bytes): string {
+  return "${crypto.sha1(data).toHex()} ${crypto.sha384(data).toHex()} ${crypto.sha512(data).toHex()}"
+}
+
+// The tag under each hash, which `verifyHmac` has to take, and not with a bit changed, for another message, cut short or with a byte more.
+fn tags(key: crypto.Key, message: string | Bytes): string {
+  let out = MutList.empty<string>()
+  for hash in HASHES {
+    let tag = crypto.hmac(hash, key, message)
+    let changed = Bytes.join([tag.slice(0, to: tag.length - 1), Bytes.new([tag.at(tag.length - 1) ^ 1])])
+    let wrong = crypto.verifyHmac(hash, key, message, changed) || crypto.verifyHmac(hash, key, Bytes.join([Bytes.new([0]), changed]), tag) || crypto.verifyHmac(hash, key, message, tag.slice(1)) || crypto.verifyHmac(hash, key, message, Bytes.join([tag, Bytes.new([0])])) || crypto.verifyHmac(hash, key, message, Bytes.new([]))
+    out.push(if crypto.verifyHmac(hash, key, message, tag) && !wrong && tag.length == hash.size() { tag.toHex() } else { "its own tag isn't taken, or another is" })
+  }
+  return out.freeze().join(" ")
+}
+
+fn main() {
+  // FIPS 180-4's examples, and RFC 6234's: nothing, three letters, 448 bits, 896 bits and a million `a`s. Each line is SHA-1, SHA-384 and SHA-512.
+  print(each("")) // expect: da39a3ee5e6b4b0d3255bfef95601890afd80709 38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da274edebfe76f65fbd51ad2f14898b95b cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e
+  print(each("abc")) // expect: a9993e364706816aba3e25717850c26c9cd0d89d cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7 ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f
+  print(each("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")) // expect: 84983e441c3bd26ebaae4aa1f95129e5e54670f1 3391fdddfc8dc7393707a65b1b4709397cf8b1d162af05abfe8f450de5f36bc6b0455a8520bc4e6f5fe95b1fe3c8452b 204a8fc6dda82f0a0ced7beb8e08a41657c16ef468b228a8279be331a703c33596fd15c13b1b07f9aa1d3bea57789ca031ad85c7a71dd70354ec631238ca3445
+  print(each("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu")) // expect: a49b2446a02c645bf419f995b67091253a04a259 09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712fcc7c71a557e2db966c3e9fa91746039 8e959b75dae313da8cf4f72814fc143f8f7779c6eb9f7fa17299aeadb6889018501d289e4900f7e4331b99dec4b5433ac7d329eeb6dd26545e96e55b874be909
+  print(each("a".repeat(1000000))) // expect: 34aa973cd4c4daa4f61eeb2bdbad27316534016f 9d0e1809716474cb086e834e310a4a1ced149e9c00f248527972cec5704c2a5b07b8b3dc38ecc4ebae97ddd87f3d8985 e718483d0ce769644e2e42c7bc15b4638e1f98b13b2044285632a803afa973ebde0ff244877ea60a4cb0432ce577c31beb009c5c2c49aa2e4eadb217ad8cc09b
+  // RFC 6234's fourth test: 80 times `01234567`, which is ten whole blocks for SHA-1 and five for the others.
+  print(each("01234567".repeat(80))) // expect: dea356a2cddd90c7a7ecedc5ebb563934f460452 2fc64a4f500ddb6828f6a3430b8dd72a368eb7f3a8322a70bc84275b9c0b3ab00d27a5cc3c2d224aa6b61a0d79fb4596 89d05ba632c699c31231ded4ffc127d5a894dad412c0e024db872d1abd2ba8141a0f85072a9be1e2aa04cf33c765cb510813a39cd5a84c4acaa64d3f3fb7bae9
+  // Either side of where the padding takes another block, and of a whole block, for blocks of 64 bytes and of 128.
+  print(each("a".repeat(55))) // expect: c1c8bbdc22796e28c0e15163d20899b65621d65a 5d91ac7e74e62b5c728904b40f10784d66b7af9cb6302123e48c92f0432ceb8d2a92c02de77dcb29ed75c4b42bde46f4 b0220c772cbf6c1822e2cb38a437d0e1d58772417a4bbb21c961364f8b6143e05aa6316dca8d1d7b19e16448419076395f6086cb55101fbd6d5497b148e1745f
+  print(each("a".repeat(56))) // expect: c2db330f6083854c99d4b5bfb6e8f29f201be699 8a8d9649ea04e993a6ca7135af7e3392cc5fca84f8531cac7aa3feed4eb98f55dcbe0f3284b61c6f35f98b02cc644b4c 962b64aae357d2a4fee3ded8b539bdc9d325081822b0bfc55583133aab44f18bafe11d72a7ae16c79ce2ba620ae2242d5144809161945f1367f41b3972e26e04
+  print(each("a".repeat(63))) // expect: 03f09f5b158a7a8cdad920bddc29b81c18a551f5 7e7f097e95b52bb8f53383450ecaf9868187c130981730c03b6d573adfc0b991e365244e5b4bfa082bfb43c517d37120 c1b0f5c6d3b03dfe4a2602e67242f54e344090b66e01100a469b129f583f016c7e27dddeaa438393dcc7ec54b0b57c9ba7af007f9b56db5f6fb677d972a31362
+  print(each("a".repeat(64))) // expect: 0098ba824b5c16427bd7a1122a5a442a25ec644d 2e404b9339da795776e510d96930b3be2904c500395b8cb7413334b82d4dec413b4b8113045a05bbbcff846f027423f6 01d35c10c6c38c2dcf48f7eebb3235fb5ad74a65ec4cd016e2354c637a8fb49b695ef3c1d6f7ae4cd74d78cc9c9bcac9d4f23a73019998a7f73038a5c9b2dbde
+  print(each("a".repeat(65))) // expect: 11655326c708d70319be2610e8a57d9a5b959d3b a2b797de45aa1d20594e2ea0cb1801d6dd7ffa3a58281c37dde04029f1c98157bb6eb005e90dd76b79a1d6ddd52dd58d b83086cd8494e55708ad7ecd82dfb4bca1bda61ecbb7caf0c68967902e709345e5d8305eb7ac0d588afc6cbb75161aa9c8c7e0ea986bd833dafe5e1ccd37345a
+  print(each("a".repeat(111))) // expect: ac877859d427d9192054eea8feb3b8a403ef83a5 3c37955051cb5c3026f94d551d5b5e2ac38d572ae4e07172085fed81f8466b8f90dc23a8ffcdea0b8d8e58e8fdacc80a fa9121c7b32b9e01733d034cfc78cbf67f926c7ed83e82200ef86818196921760b4beff48404df811b953828274461673c68d04e297b0eb7b2b4d60fc6b566a2
+  print(each("a".repeat(112))) // expect: 689993727ba37386bb032495e9dbdfb4dd1ba744 187d4e07cb306103c69967bf544d0dfbe9042577599c73c330abc0cb64c61236d5ed565ee19119d8c31779a38f791fcd c01d080efd492776a1c43bd23dd99d0a2e626d481e16782e75d54c2503b5dc32bd05f0f1ba33e568b88fd2d970929b719ecbb152f58f130a407c8830604b70ca
+  print(each("a".repeat(119))) // expect: ee971065aaa017e0632a8ca6c77bb3bf8b1dfc56 c2fbb1911d6889e3db556b482236ab82f3c736f00a22c088641a09fdbbca27e3f1e3b6235bad20aee1ca083c76ac590c 130396a75cb483f2eee8c56d8a668bb3d2641f5243212c0bee2bd33da096ad9eb8179fe18f9eaacf76e09fae9de4c3f14ba13341e345be05bf76c182cc3468cb
+  print(each("a".repeat(120))) // expect: f34c1488385346a55709ba056ddd08280dd4c6d6 ca2f7755efa04d43651f9bcb466044511102e472c2a3981c836b487ee4508ca8461f8c396653123400762de4d6d17e63 f241de612b01aa2fa3cf01531d2a8e5e17fc761dfd48a704a834a47f57d6eade7804ecc39be42fdef16ec6adeaf7c01c2fd0c4cc97d3860907cfa4a3b36d0c05
+  print(each("a".repeat(127))) // expect: 89d95fa32ed44a7c610b7ee38517ddf57e0bb975 9bd06b1763c2cf7aef40e795dc65bc96d59c41b537f3ad72ebdefd485476b5717c1aeb37c327fe9c1831b12b9efd08ae 828613968b501dc00a97e08c73b118aa8876c26b8aac93df128502ab360f91bab50a51e088769a5c1eff4782ace147dce3642554199876374291f5d921629502
+  print(each("a".repeat(128))) // expect: ad5b3fdbcb526778c2839d2f151ea753995e26a0 edb12730a366098b3b2beac75a3bef1b0969b15c48e2163c23d96994f8d1bef760c7e27f3c464d3829f56c0d53808b0b b73d1929aa615934e61a871596b3f3b33359f42b8175602e89f7e06e5f658a243667807ed300314b95cacdd579f3e33abdfbe351909519a846d465c59582f321
+  print(each("a".repeat(129))) // expect: d96debf1bdcbc896e6c134ea76e8141f40d78536 39b6f5a7b0e781dbc419f72e49b30eaac10f2c98c4403bc610da31067fd1b48f324138c8615d2b496d08d73d5e865326 4f681e0bd53cda4b5a2041cc8a06f2eabde44fb16c951fbd5b87702f07aeab611565b19c47fde30587177ebb852e3971bbd8d3fd30da18d71037dfbd98420429
+  print(each("a".repeat(191))) // expect: f0d0429532d8c279879349ef6d15ec39a1f337c7 ab712c8640e4221f9d77f02fb832674a1f7e0bc469a5160fbecb57735d354e95b9c053a35a43d11de3a0304715e8e9b6 85937f3c8dc182287010a14e24e0103332efec8385cc1ef4390bf8fb05de8e3c530d6b211383a937bed651ce0a6502f42de2628045a833f2326e9fd148d9896d
+  print(each("a".repeat(192))) // expect: 9b1a580cb91c62712ce65498ebad252a1d83051d e419c82d54abb2dcc2cd971aad41f2e741a1c4139496e58fabd6d2a91dc5458942875ae18ccccb6b1dd76650159b12f4 2ce74ab6bd6f677e1247363fd435ae0f6fc2d30784eeb030242b1ab89989d454dd59c1b0e435f6cb35a0ca14bcfcb9fad7f3f94f8bc0c7e0bf5240c228397c83
+  print(each("a".repeat(239))) // expect: fdc30857cf7b957f47ebd8288d5e5d7426f44394 e247c35f4bc1aa38026f8880c8c97305545d00d3f859e00c57d1c1f0a176b3c6b749c4eb081f08bd0fba500969cd056a 52c853cb8d907f3d4d6b889beb027985d7c273486d75f8baf26f80d24e90c74c6c3de3e22131582380a7d14d43f2941a31385439cd6ddc469f628015e50bf286
+  print(each("a".repeat(240))) // expect: c056f00fb97abb4c09424e3473562ff19d6e80dc 4d86957beab348a29180f02d02564ac1d32f5b4c217ece2b038f7c184f0cafc8c8e438eb82aa03796170e0a7ce8c0675 4c296d90c61052a62ffb1dd196f1b7b09373b1f93e71836baebf89690546b7595684dbe9467a8e484fa0d1094272b4344a7c24f5fee8daedeb0bf549c985ab5f
+  print(each("a".repeat(255))) // expect: 5afd9729928ad946eee5610434e66b5f95accbaf c4f7cca9698ddde4fb9947aebd9da1bda11e9413958d1a5d26f32fbec24bf34cb95f7c7eb84445cbaf84a63d3c705aa6 d8b5a659e365f704ab114ae7079a8da24fb9997b3052a4a63b37d654652bad6fbdd2b52d737e20a9d5ac3c5831d6afdd32ff737a3dd95269d2793bc2aa850aab
+  print(each("a".repeat(256))) // expect: 9c78512ad150c8b5d8918395ad0e5169397d2b62 ee89d91a5f594f72052c561e5c2458280439eaa77cc1352e27893931c6d9ce5d869fb8a024358c460adc1af9f4fe5b4a 6a9169eb662f136d87374070e8828b3e615a7eca32a89446e9225b02832709be095e635c824a2bb70213ba2ea0ababac0809827843992c851903b7ac0c136699
+  // Bytes that aren't text, and the same bytes as text and as `Bytes`.
+  print(each(Bytes.new([0xFF]))) // expect: 85e53271e14006f0265921d02d4d736cdc580b0b 43950796d9883503655e35b5190aee687a2dd99f265012625b95753978e4efff3e8414d178a6e2318480d8eb6ddee643 6700df6600b118ab0432715a7e8a68b0bf37cdf4adaf0fb9e2b3ebe04ad19c7032cbad55e932792af360bafaa09962e2e690652bc075b2dad0c30688ba2f31a3
+  print(each(counting(0, 256))) // expect: 4916d6bdb7f78e6803698cab32d1586ea457dfc8 ffdaebff65ed05cf400f0221c4ccfb4b2104fb6a51f87e40be6c4309386bfdec2892e9179b34632331a59592737db5c5 1e7b80bc8edc552c8feeb2780e111477e5bc70465fac1a77b29b35980c3f0ce4a036a6c9462036824bd56801e62af7e9feba5c22ed8a5af877bf7de117dcac6d
+  print("${each("abc") == each("abc".toBytes())}") // expect: true
+  // By its `Hash`, which is the same hash, and as long as it says.
+  print(HASHES.map(hash => "${hash} ${hash.size()} ${hash.digest("abc").length} ${hash.digest("abc") == [crypto.sha1("abc"), crypto.sha256("abc"), crypto.sha384("abc"), crypto.sha512("abc")][hash.size() / 16 - 1]}").join(", ")) // expect: Sha1 20 20 true, Sha256 32 32 true, Sha384 48 48 true, Sha512 64 64 true
+
+  // RFC 2202's HMAC-SHA1 cases, which RFC 4231 has for the others with 131 bytes of key in place of 80. Each line is SHA-1, SHA-256, SHA-384 and SHA-512.
+  print(tags(filled(0x0b, 20), "Hi There")) // expect: b617318655057264e28bc0b6fb378c8ef146be00 b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7 afd03944d84895626b0825f4ab46907f15f9dadbe4101ec682aa034c7cebc59cfaea9ea9076ede7f4af152e8b2fa9cb6 87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854
+  print(tags("Jefe", "what do ya want for nothing?")) // expect: effcdf6ae5eb2fa2d27416d5f184df9c259a7c79 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843 af45d2e376484031617f78d2b58a6b1b9c7ef464f5a01b47e42ec3736322445e8e2240ca5e69e2c78b3239ecfab21649 164b7a7bfcf819e2e395fbe73b56e0a387bd64222e831fd610270cd7ea2505549758bf75c05a994a6d034f65f8f0e6fdcaeab1a34d4a6b4b636e070a38bce737
+  print(tags(filled(0xaa, 20), filled(0xdd, 50))) // expect: 125d7342b9ac11cd91a39af48aa17b4f63f175d3 773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe 88062608d3e6ad8a0aa2ace014c8a86f0aa635d947ac9febe83ef4e55966144b2a5ab39dc13814b94e3ab6e101a34f27 fa73b0089d56a284efb0f0756c890be9b1b5dbdd8ee81a3655f83e33b2279d39bf3e848279a722c806b485a47e67c807b946a337bee8942674278859e13292fb
+  print(tags(counting(1, 26), filled(0xcd, 50))) // expect: 4c9007f4026250c6bc8414f9bf50c86c2d7235da 82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b 3e8a69b7783c25851933ab6290af6ca77a9981480850009cc5577c6e1f573b4e6801dd23c4a7d679ccf8a386c674cffb b0ba465637458c6990e5a8c5f61d4af7e576d97ff94b872de76f8050361ee3dba91ca5c11aa25eb4d679275cc5788063a5f19741120c4f2de2adebeb10a298dd
+  print(tags(filled(0x0c, 20), "Test With Truncation")) // expect: 4c1a03424b55e07fe7f27be1d58bb9324a9a5a04 a3b6167473100ee06e0c796c2955552bfa6f7c0a6a8aef8b93f860aab0cd20c5 3abf34c3503b2a23a46efc619baef897f4c8e42c934ce55ccbae9740fcbc1af4ca62269e2a37cd88ba926341efe4aeea 415fad6271580a531d4179bc891d87a650188707922a4fbb36663a1eb16da008711c5b50ddd0fc235084eb9d3364a1454fb2ef67cd1d29fe6773068ea266e96b
+  print(tags(filled(0xaa, 80), "Test Using Larger Than Block-Size Key - Hash Key First")) // expect: aa4ae5e15272d00e95705637ce8a3b55ed402112 6953025ed96f0c09f80a96f78e6538dbe2e7b820e3dd970e7ddd39091b32352f 69d2e2f55de9f09878f04d23d8670d49cb734825cdb9cd9e72e446171a43540b90e17cf086e6fa3a599382a286c61340 132c9ebc32531071f6c4d9e8842291e9403e5940f813170a3ba3a0dd6c055c8b8ca587b24c56c47f3c1f2fb8ee8f9fbc8d92deed0f83426be3e8a2e9056778b3
+  print(tags(filled(0xaa, 80), "Test Using Larger Than Block-Size Key and Larger Than One Block-Size Data")) // expect: e8e99d0f45237d786d6bbaa7965c7808bbff1a91 6355ac22e890d0a3c8481a5ca4825bc884d3e7a1ff98a2fc2ac7d8e064c3b2e6 34f065bdedc2487c30a634d9a49cf42116f78bb386ea4d498aea05c0077f05373cfdaa9b59a7b0481bced9e3f55016a9 09441cda584ed2f4d2f5b519c71baf3c79cce19dfc89a548e73b3bb382a9124d6e792b77bf57903ff5858e5d111d15f45d6fd118eea023f28d2eb234ebe62f85
+  print(tags(filled(0xaa, 131), "Test Using Larger Than Block-Size Key - Hash Key First")) // expect: 90d0dace1c1bdc957339307803160335bde6df2b 60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54 4ece084485813e9088d2c63a041bc5b44f9ef1012a2b588f3cd11f05033ac4c60c2ef6ab4030fe8296248df163f44952 80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598
+  print(tags(filled(0xaa, 131), "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.")) // expect: 217e44bb08b6e06a2d6c30f3cb9f537f97c63356 9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2 6617178e941f020d351e2f254e8fd32c602420feb0b8fb9adccebb82461e99c5a678cc31e799176d3860e6110c46523e e37b6a775dc87dbaa4dfa9f96e5e3ffddebd71f8867289865df5a32d20cdc944b6022cac3c4982b10d5eeb55c3e4de15134676fb6de0446065c97440fa8c6a58
+  // A key of exactly a block, which is used as it is, and one byte more, which isn't, for both sizes of block. No key and no message. Messages either side of
+  // where the padding takes another block, and a long one.
+  print(tags("k".repeat(64), "m")) // expect: d52b5b30393c20f423870bb6d0ad622b02848ca9 3b7a8d453e76edb519238a515105a57508d0f169f480ebeee120a9e7803289fa 755b6f81f2d31510d62ae2f96160bf6e8a90f7129b5a4080a29ea54931a9b3f520bdb8e233b90b8a18d04e15b4550e5e 6ed28c40a2fc6376678d938d10d76973426f6a335d34f614308e84bee1e0825504b4fd8a29ec9e2a4bfef2f8da5c4b39937713a46ef9f1a70bfd7378a062ac34
+  print(tags("k".repeat(65), "m")) // expect: d7ab367121230c7e073a785f02c779c915e96d01 c2d7d4c2256ddb097409ec0c67e1d58fa1a007fc6932cac0d892a525d08af7cc 8f1af724a715597b1ccc6d2cdc502a0e43105f432c094c6337f5bd994f3e1622eb75d68e70adafcf76dba31a328a0c59 004646c6234e37d4677ef416a14488e43eb08e3733d4bc71d39084fcac3b3564892ef9eb8870c2834caadf62b660035904c707aca855e50e87c94cf0f233d129
+  print(tags("k".repeat(128), "m")) // expect: b098373abf07fcd83a91af236c18cb3153354735 ef699a99d6d629d2b2f2e5e926dd5fa0bc0706e2d3a5961f88ba803ac78a0e6c a9b9b43fb316fb78f4f8820ed77fd71553b966487091736a4aa1f5d025912b79d905660271ccad7da483018e47768be6 9592ecd80ce4ede3e27656eda4ba50730bb9f3220571039ccd3970f290c3aed45ae9ec0522d64471f8628a1a57e686d758a1881724e54a67a9f8868d425caa02
+  print(tags("k".repeat(129), "m")) // expect: 7ba005948b35446770721e1b7a7b7f4e7f97090f e60a395e9403dbd3a14c852109e7736ce7f0663123870d670d27d097a9226a51 b9eec37e6938ffdd800f84c5bb14f806320efb7745978e6e1f3f526d93ccffea8536429b86c1e9dd69bb6cc5da171531 1a960aeb80731a01e1b88da7d4379138aed9e5778f86ca8d9b1fce9d1f5dea33ac12e8ff60126388cbbd55eae65f426e0aa2a3bbda1a5fc589f61c00a21fbc98
+  print(tags("", "")) // expect: fbdb1d1b18aa6c08324b7d64b71fb76370690e1d b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad 6c1f2ee938fad2e24bd91298474382ca218c75db3d83e114b3d4367776d14d3551289e75e8209cd4b792302840234adc b936cee86c9f87aa5d3c6f2e84cb5a4239a5fe50480a6ec66b70ab5b1f4ac6730c6c515421b327ec1d69402e53dfb49ad7381eb067b338fd7b0cb22247225d47
+  print(tags("key", "a".repeat(55))) // expect: 2c95790d8230d0773a0ce6bb69ac3e6da3b8381a 5c753ac4cf15a28e7b5a045ba8ce75e02545a313f326021d770912f768fb53ef 692ad3fe0521848ac73e45d94f0ed3ac742d1eb715e0960e83633fc3c79d941d6e611d4345b54eb417d29a57baba436b 15119dd52a183cecc0128cb9d91157a6b1ec1b51adfaddfa1f005abf0c45ae76867a5a4c7cb215bae3490e078b843d4f5963eec63583172e966e8c495de7665b
+  print(tags("key", "a".repeat(56))) // expect: 3a7c937e69723c0d600e998d2043eb323964280d e9613a403652aa5873dba8b56f223826236e87559a8d8ac63190613796d2319a 905f548d8c9069089db2f22208d562f616960852c76fbd171a72019ed2c88bb3f05cd4da6e54cf6c6d6560029eb16fcd 3807ffc450dc0a9f4c9070bcf472672469fb32b619fb6d750de122305b8227590693ad095bd3c6e8cdbd8db0a186e703fe95252f4e51c9b59c08fc474407af51
+  print(tags("key", "a".repeat(64))) // expect: 804f18b0143cc2677eeda7b5f60f6984fc32d094 77207571ea4243ad8e0f220679a62f9033b6d2f59f8d44517d8e9c4857b96fa0 208213c34d4794432575e7f480b80307784292a4ccd3281d9a0696be12e20de2150bf39d0aae6dfe746cf071f0601e1e 18b405223520d947c7fcc636ae88cf199a8e93409f59fb3da1e6d2c5917fdb3a975748b265bb0bb9cb5f2d8aa9a7fa5ee3dcd67017953fe58390fb9f49a95004
+  print(tags("key", "a".repeat(111))) // expect: e695a9252b38436a48752c01f86ec02f7ea1a9a9 fbffe1b7ab47fd825b96eb7e8b8a6816bf2a73d98b05f97ff7a2efba60486a25 b3732aac1d146ba4edd1ae3f9ca985af72b5f39c3fabcaff013886c034e1155e75bf66be9416ff42b36203528686ba35 925a2e73ae0a80edeec405632e3ef7e2a681de71aa826e90b1f908d6d2854350aa07696193fc62713e544532d48aa534d1078e4d7cbd6c304130113691bad140
+  print(tags("key", "a".repeat(112))) // expect: 37f3a05932f9d7a3fc165b4ae4ae441bbbf8390e 57bda860d5c3b2d852b85400292ada9e5e4d071641ebb89c56d744b59fca2088 f9453857d18000ef7c6fabafd4935e9f8ae1ce9d45c9542c1a9e84953f67a17822b47ff2a927ce65a27109b25efd70db 3288c1cd7201fb3aaca2ee153f362a48ca33fd22d1afc81b91a3effa3fb5ea423d6f617ed2eeb1ead3234cada188bb78d8430ab8cc9d0d4d98a3b71739ea0388
+  print(tags("key", "a".repeat(128))) // expect: 2ff5eea1596f3a41fbb5e1ff02b17a50a229c177 b8e3a64cbd7ba55e73230992b611446c6c7f0a1e151f2f474acca2c8fd4a2f09 ffcd8a01dd146c227bb6cd6253cfabe9e3c5239043136e78ea10b0e72173f4ad873bd8bc0422e72c4614a4b6520dab10 b5f60eaff4053b2f457f1321f83b009cec53a7c5a7221d58565cc383bafdbdd15ad35863832d7a4ec516a1afe30e0ed70da3fd5414045411415341d622f990a7
+  print(tags("key", "a".repeat(1000000))) // expect: c8b938cda1de7696fa98a55af7d3779291a56496 6e7005164aec3b1035635787fbdd6b729031b2eb39915ec3bd249d52731cc7a5 0bc45280aa7671b59d834160f934ba69a5ceb67299495345fb91d6c6a5a8a9896f6e91ae9d9f186a832cc2587d217e9a d59cfc55fb1f3b971e1b7d0d0faf829e2a0432c40b0dfca70019215d1e044000ca5a516693b8984a8a7b801dcc86b42b444e09336a81f8d2552fc035ea748e03
+  // `hmacSha256` is the same tag, and a key is the same key whichever way it's held.
+  print("${crypto.hmac(.Sha256, "Jefe", "x") == crypto.hmacSha256("Jefe", "x")} ${crypto.verifyHmac(.Sha256, "Jefe", "x", crypto.hmacSha256("Jefe", "x"))} ${crypto.hmac(.Sha512, "Jefe", "x") == crypto.hmac(.Sha512, "Jefe".toBytes(), "x".toBytes())} ${crypto.hmac(.Sha1, "Jefe", "x") == crypto.hmac(.Sha1, Redacted.new("Jefe"), "x")}") // expect: true true true true
+  // A tag made with another hash, or under another key, isn't taken.
+  print("${crypto.verifyHmac(.Sha384, "Jefe", "x", crypto.hmac(.Sha512, "Jefe", "x").slice(0, to: 48))} ${crypto.verifyHmac(.Sha1, "jefe", "x", crypto.hmac(.Sha1, "Jefe", "x"))}") // expect: false false
+  // The example in GitHub's documentation for the older `X-Hub-Signature` header, which is HMAC-SHA1 in hex.
+  print("sha1=${crypto.hmac(.Sha1, Redacted.new("It's a Secret to Everybody"), "Hello, World!").toHex()}") // expect: sha1=01dc10d0c83e72ed246219cdd91669667fe2ca59
+
+  // RFC 6070's PBKDF2-HMAC-SHA1 cases, but for its fourth, which is 16,777,216 iterations.
+  print(crypto.pbkdf2(.Sha1, "password", "salt", 1, 20).toHex()) // expect: 0c60c80f961f0e71f3a9b524af6012062fe037a6
+  print(crypto.pbkdf2(.Sha1, "password", "salt", 2, 20).toHex()) // expect: ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957
+  print(crypto.pbkdf2(.Sha1, "password", "salt", 4096, 20).toHex()) // expect: 4b007901b765489abead49d926f721d065a429c1
+  print(crypto.pbkdf2(.Sha1, "passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 25).toHex()) // expect: 3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038
+  print(crypto.pbkdf2(.Sha1, "pass\u{0}word", "sa\u{0}lt", 4096, 16).toHex()) // expect: 56fa6aa75548099dcc37d7f03425e0c3
+  // RFC 7914's PBKDF2-HMAC-SHA-256 cases, in section 11.
+  print(crypto.pbkdf2(.Sha256, "passwd", "salt", 1, 64).toHex()) // expect: 55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783
+  print(crypto.pbkdf2(.Sha256, "Password", "NaCl", 80000, 64).toHex()) // expect: 4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d
+  // The others, more than one block of each, a salt that isn't text, and a password longer than a block, from Python's `hashlib`.
+  print(crypto.pbkdf2(.Sha384, "password", "salt", 1000, 100).toHex()) // expect: 3bd37e2236941d4a77b1b5b714c6f913fabb6b0841a6d7d8656b99d611e900fe06edb93b5b809efaa9678b635ce513e0f7d9ebb0aea1e07f0ab90d1b9cbd94643bef7c43c89577664fe1df1a16a82e7337d78ae44841c7512aa03341babe1086554e2a49
+  print(crypto.pbkdf2(.Sha512, "password", "salt", 1000, 130).toHex()) // expect: afe6c5530785b6cc6b1c6453384731bd5ee432ee549fd42fb6695779ad8a1c5bf59de69c48f774efc4007d5298f9033c0241d5ab69305e7b64eceeb8d834cfec6afdec3c1c23982a121f2d4be008889378a49a0dfb104f0d2856e38f44271cdaf6de434196647bc5673cd6c148611ced6e9003b65879feccc89226ecc5e220907954
+  print(crypto.pbkdf2(.Sha512, "p".repeat(200), counting(0, 256), 3, 64).toHex()) // expect: e9ecad83d95f363411906ee982e322d0bea277930758846a3b50461e97782d1deac655e3596955331f41051a35a6527318a0e76aee4323738055f137079e92d5
+  print(crypto.pbkdf2(.Sha256, "", "", 1, 32).toHex()) // expect: f7ce0b653d2d72a4108cf5abe912ffdd777616dbbb27a70e8204f3ae2d0f6fad
+  // What a SCRAM-SHA-256 client makes of a password (RFC 7677's example), a password that's a secret, and nothing.
+  print(crypto.pbkdf2(.Sha256, Redacted.new("pencil"), Bytes.fromBase64("W22ZaJ0SNY7soEsUEjb6gQ==").expect("its salt"), 4096, 32).toHex()) // expect: c4a49510323ab4f952cac1fa99441939e78ea74d6be81ddf7096e87513dc615d
+  print("${crypto.pbkdf2(.Sha1, "password", "salt", 1, 0).length} ${crypto.pbkdf2(.Sha1, "password", "salt", 1, 1).length} ${crypto.pbkdf2(.Sha1, "password", "salt", 1, 21).length}") // expect: 0 1 21
+  print(debug(catchPanic(() => crypto.pbkdf2(.Sha1, "password", "salt", 0, 20).length))) // expect: Err("PBKDF2 takes at least 1 iteration, and this asked for 0")
+  print(debug(catchPanic(() => crypto.pbkdf2(.Sha1, "password", "salt", 1, -1).length))) // expect: Err("`pbkdf2` can't make -1 bytes")
+  // From tasks, where it's made on the blocking pool, and the others carry on meanwhile.
+  let made: Channel<string> = Channel.bounded(4)
+  let ticks = Atom.new(0)
+  scope s {
+    s.spawn(() => {
+      while true {
+        ticks.update(n => n + 1)
+        sleep(Duration.millis(1))
+      }
+    })
+    for n in 1..4 {
+      s.spawn(() => made.send(crypto.pbkdf2(.Sha512, "password", "salt", 20000 * n, 16).toHex()))
+    }
+    let got = MutList.empty<string>()
+    for _ in 1..4 { got.push(made.recv() ?? "") }
+    print("${got.freeze().sortedBy(tag => tag).join(" ")} ${ticks.get() > 0}") // expect: 203da4572fe7322c9980e69ccef19008 45d840b48dd94658eddbb2966c081d9a c7c8138dc6ca43558747f20708f2637e true
+    s.cancel()
+  }
+}

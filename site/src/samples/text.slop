@@ -1,0 +1,23 @@
+fn initials(name: string): string {
+  return name.words().map(word => word.charAt(0)).join("")
+}
+
+fn main() {
+  let title = "Frøken Smillas fornemmelse for sne"
+  let author = "Peter Høeg"
+
+  print("${title.length} bytes, ${title.chars().count()} characters")
+  print(title.slice(0, to: 7))
+  print(title.cut(3))
+  print("${title.contains("sne")} ${title.indexOf("Smilla") ?? -1} ${title.upper()}")
+
+  var vowels = 0
+  for c in title.chars() {
+    if "aeiouyæøå".contains("${c.lower()}") { vowels += 1 }
+  }
+  print("${vowels} vowels, and it starts with ${title.charAt(0)}")
+
+  let price = 129.5
+  print("${title} by ${initials(author)}, ${price} kr, ${title.words().length} words")
+  print(`a raw one keeps ${price} and \n as they are`)
+}

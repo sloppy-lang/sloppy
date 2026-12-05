@@ -1,0 +1,10 @@
+<!-- Refused: The item type of a list is itself a list. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Row">
+    <xs:list itemType="xs:int"/>
+  </xs:simpleType>
+  <xs:simpleType name="Table">
+    <xs:list itemType="Row"/>
+  </xs:simpleType>
+  <xs:element name="root" type="Table"/>
+</xs:schema>

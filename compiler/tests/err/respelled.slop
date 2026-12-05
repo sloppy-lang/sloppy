@@ -1,0 +1,96 @@
+// Spellings that look right from another language, and what to write instead.
+type Color = | Red | Green
+type Box = { n: int }
+mutable type Counter = { var n: int }
+
+let Red = 1
+let LIMIT = 3
+
+fn parse(s: string): Result<int> {
+  let n = s.toInt() else { return Err(Error("not a number")) }
+  return Ok(n)
+}
+
+fn nameOnOptional(s: string): int {
+  let n = s.toInt() else e { return 0 } // error: this is optional, so there's no error for `e` to be
+  return n
+}
+
+fn intRange(n: int): int {
+  return match n {
+    1..5 => 1 // error: Write `1..=5` to include `5`, or end it one sooner
+    _ => 2
+  }
+}
+
+fn emptyRange(n: int): bool {
+  return n is 5..=1 // error: this range is empty, because it starts after it ends
+}
+
+fn floatRange(x: float): bool {
+  return x is -1.5..=2.5 // error: a range in a pattern has to be of whole numbers or characters
+}
+
+fn either(k: Color): int {
+  return match k {
+    Red => 1 // error: `Red` could be the constant or the variant of `Color`
+    _ => 2
+  }
+}
+
+fn wraps() {
+  var w: u8 = 1
+  w +%= 2 // error: Sloppy has no `+%=`
+  w -%= 1 // error: Sloppy has no `-%=`
+  w *%= 2 + 1 // error: Write `w = w *% (2 + 1)`
+  let xs: MutList<u8> = MutList.empty()
+  xs.push(1)
+  xs[0] +%= 1 // error: Sloppy has no `+%=`
+  let c = Counter { n: 1 }
+  c.n -%= 1 // error: Write `c.n = c.n -% 1`
+  print("${w} ${xs[0]} ${c.n}")
+}
+
+fn pick<A = int, B = string>(a: A, b: B): string {
+  return "${a} ${b}"
+}
+
+fn add(a: int, b: int = 0): int {
+  return a + b
+}
+
+fn make(n: int): Result<Box> {
+  return Ok(Box { n })
+}
+
+fn Box.doubled(self): int {
+  return self.n * 2
+}
+
+fn calls(): Result<int> {
+  let a = pick<B: int>(1, 2) // error: a type argument is named with `=`
+  let b = add(1, b = 2) // error: a named argument is written `b: 2`
+  let f = (x: int, y: int) => x + y
+  let c = f(x: 1, y: 2) // error: `f` is a function value, which takes its arguments by position
+  let d = try make(1).doubled() // error: Write `(try make(1)).doubled()`
+  return Ok(a.length + b + c + d)
+}
+
+fn compared(b: int): int {
+  return add(1, b = 2) // error: and `=` isn't a comparison
+}
+
+fn inside(): int {
+  fn helper(a: int): int { // error: a function can't be declared inside another
+    return a + 1
+  }
+  return helper(LIMIT)
+}
+
+fn missingBrace(): int {
+  if LIMIT > 0 { // error `{`: a `}` is probably missing for this `{`
+    return 1
+
+fn afterIt(): int { // related `fn`: the next declaration starts here
+  return 2
+}

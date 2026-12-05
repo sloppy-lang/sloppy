@@ -1,0 +1,14 @@
+# Each pair of pictures is the same thing drawn in part and whole. A new size is what makes it all drawn again.
+wait 2
+snapshot whole_first
+key A
+wait 2
+snapshot part_other
+resize 301 400
+wait 1
+resize 300 400
+wait 2
+snapshot whole_other
+key A
+wait 2
+snapshot part_first

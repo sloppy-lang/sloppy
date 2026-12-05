@@ -1,0 +1,53 @@
+import std/collections { Map }
+import std/tasks { catchPanic }
+
+// The small things that writing real programs asked for, each by what it should do at the edges.
+fn main() {
+  let m = Map.empty<string, int>().put("a", 1).put("b", 2).put("c", 3)
+  print("${m.filter((_, value) => value != 2).keys()}") // expect: ["a", "c"]
+  print("${m.filter((key, _) => key == "b").values()}") // expect: [2]
+  print("${m.filter((_, _) => false).length}") // expect: 0
+  print("${m.length}") // expect: 3
+  var calls = 0
+  let counted = m.filter((_, _) => {
+    calls += 1
+    true
+  })
+  print("${calls} ${counted == m}") // expect: 3 true
+
+  print("${"abc".chars().all(c => c.isLetter())}") // expect: true
+  print("${"ab1".chars().all(c => c.isLetter())}") // expect: false
+  print("${"".chars().all(c => c.isLetter())}") // expect: true
+  print("${"héllo".chars(from: 1).all(c => c.code() > 0x60)}") // expect: true
+  // It stops at the first that settles it.
+  var looked = 0
+  print("${"1ab".chars().all(c => {
+    looked += 1
+    c.isLetter()
+  })}") // expect: false
+  print("${looked}") // expect: 1
+
+  let list = MutList.empty<string>()
+  print("${list.contains("a")}") // expect: false
+  list.push("a")
+  list.push("b")
+  print("${list.contains("b")}") // expect: true
+  print("${list.contains("c")}") // expect: false
+
+  let inbox: Channel<int> = Channel.bounded(2)
+  print("${inbox.sendOrClose(1)}") // expect: true
+  print("${inbox.sendOrClose(2)}") // expect: true
+  print("${inbox.sendOrClose(3)}") // expect: false
+  print("${inbox.sendOrClose(4)}") // expect: false
+  print("${inbox.recv() ?? 0} ${inbox.recv() ?? 0} ${inbox.recv() ?? 0}") // expect: 1 2 0
+
+  // A piece of a list, as a string's `slice` is a piece of it, and out of range is a mistake where `drop` and `take` let it go.
+  let xs = ["a", "b", "c", "d"]
+  print("${xs.slice(1, to: 3)} ${xs.slice(2)} ${xs.slice(4)} ${xs.slice(1, to: 1)}") // expect: ["b", "c"] ["c", "d"] [] []
+  print(debug(catchPanic(() => xs.slice(1, to: 5).length))) // expect: Err("slice(1, 5) is out of range for a list of 4")
+  print(debug(catchPanic(() => xs.slice(3, to: 2).length))) // expect: Err("slice(3, 2) is out of range for a list of 4")
+  print(debug(catchPanic(() => xs.slice(-1).length))) // expect: Err("slice(-1, 4) is out of range for a list of 4")
+
+  print("${"héllo 日本".chars().filter(c => c.code() > 127)}") // expect: ['é', '日', '本']
+  print("${"a1b22".chars().filter(c => c.isDigit()).length} ${"".chars().filter(_ => true).length}") // expect: 3 0
+}

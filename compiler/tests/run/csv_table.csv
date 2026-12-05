@@ -1,0 +1,4 @@
+Name,age,Height (m),member,last note
+Ada,36,1.7,true,"says ""hi"", $5"
+Grace,45,1.62,false,
+Linus,,1.8,true,x

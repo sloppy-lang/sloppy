@@ -1,0 +1,4 @@
+<!-- wrong: color: Red has a capital, and the value is red -->
+<root xmlns:x="urn:example:a">
+  <color>Red</color>
+</root>

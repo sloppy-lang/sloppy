@@ -1,0 +1,8 @@
+// Files and directories, by path: `fs`, with `fs.Info`, `fs.Kind`, `fs.Progress` and `fs.Space` under it.
+// Only a file that writes `fs` imports it: an `fs.Info` that a function returns and what's on it need nothing.
+//
+// ```slop
+// import std/fs
+//
+// let text = try fs.readText("notes.txt")
+// ```

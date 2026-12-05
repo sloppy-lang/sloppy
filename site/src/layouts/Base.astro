@@ -1,0 +1,132 @@
+---
+import "../styles/site.css";
+import Search from "../components/Search.astro";
+import { slime } from "../drips";
+import fredoka from "@fontsource-variable/fredoka/files/fredoka-latin-wght-normal.woff2?url";
+import geist from "@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url";
+
+// `app` is a page that is one tool, with a bar of its own and nothing around it.
+const { title, drips = "short", app = false } = Astro.props;
+// The bar is the same on every page, and in the same place: only what hangs from it differs. Under a tool it only sags. A part of the
+// site has one slime for all its pages, so going from one to the next in it moves nothing: not the bar, and not where the page starts.
+const at = Astro.url.pathname;
+const hanging = slime("/" + at.split("/")[1], app ? "edge" : drips);
+// The parts of the site, and what's under each. The one that's open has a pill behind it, which moves to the next one's when another part is
+// gone to: see the view transitions in site.css.
+const places = [
+  { title: "Docs", href: "/docs/tour", under: "/docs" },
+  { title: "Library", href: "/library/prelude", under: "/library" },
+  { title: "Playground", href: "/playground", under: "/playground" },
+  { title: "Credits", href: "/credits", under: "/credits" },
+];
+---
+
+<!doctype html>
+<html lang="en" style={`--reach: ${hanging.reach - 2}px`}>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title ? `${title} · Sloppy` : "Sloppy"}</title>
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <!-- The bar's name and the page's text are in their own fonts from the first frame, and not in another's for a moment on every page. -->
+    <link rel="preload" as="font" type="font/woff2" href={fredoka} crossorigin />
+    <link rel="preload" as="font" type="font/woff2" href={geist} crossorigin />
+    <script is:inline>
+      try {
+        const theme = localStorage.getItem("theme");
+        if (theme) document.documentElement.dataset.theme = theme;
+      } catch {}
+    </script>
+  </head>
+  <body class:list={[{ app }]}>
+    <div class="nav">
+      <a class="wordmark" href="/">sloppy</a>
+      <span class="places">
+        {
+          places.map(place => (
+            <a href={place.href} aria-current={at.startsWith(place.under) ? "page" : undefined}>
+              {at.startsWith(place.under) && <span class="pill" aria-hidden="true" />}
+              <span class="label" data-text={place.title} style={`view-transition-name: place-${place.title.toLowerCase()}`}>{place.title}</span>
+            </a>
+          ))
+        }
+      </span>
+      <span class="spacer" />
+      <Search />
+      <button data-theme-toggle aria-label="Theme">
+        <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+          <mask id="bite"><rect width="24" height="24" fill="#fff"></rect><circle class="bite" cx="31" cy="7" r="8" fill="#000"></circle></mask>
+          <g mask="url(#bite)"><circle class="core" cx="12" cy="12" r="5" fill="currentColor"></circle></g>
+          <path class="rays" d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"></path>
+        </svg>
+      </button>
+    </div>
+    <svg class="drips" height={hanging.reach} aria-hidden="true">
+      <path d={hanging.edge} />
+      <path d={hanging.drips} />
+      <path d={hanging.fallen} />
+      {hanging.glints.map(glint => <ellipse class="glint" cx={glint.x} cy={glint.y} rx={glint.r * 0.7} ry={glint.r * 1.3} transform={`rotate(25 ${glint.x} ${glint.y})`} />)}
+    </svg>
+    {
+      app ? (
+        <slot />
+      ) : (
+        <main>
+          <slot />
+        </main>
+      )
+    }
+    <script>
+      import { theming } from "../theming";
+
+      // Only going from one part of the site to another moves anything. To another page of the same part, the bar is as it was, and the
+      // page is just the next one.
+      const part = (url: string) => new URL(url).pathname.split("/")[1];
+      addEventListener("pageswap", event => {
+        const swap = event as Event & { activation?: { entry: { url: string } }; viewTransition?: { skipTransition(): void } };
+        if (swap.activation && part(swap.activation.entry.url) === part(location.href)) swap.viewTransition?.skipTransition();
+      });
+
+      // While the slime and the pill move in from the last page, the page under them takes no clicks: a press lands on what's moving. So a
+      // press ends the moving at once, and is then a click on what's under it, and a key just ends it. See the view transitions in site.css.
+      addEventListener("pagereveal", event => {
+        const moving = (event as Event & { viewTransition?: { skipTransition(): void; finished: Promise<void> } }).viewTransition;
+        if (!moving) return;
+        let over = false;
+        const press = (down: PointerEvent) => {
+          if (over || down.button !== 0) return;
+          moving.skipTransition();
+          moving.finished.finally(() => {
+            const under = document.elementFromPoint(down.clientX, down.clientY);
+            if (under instanceof HTMLInputElement) under.focus();
+            else if (under instanceof HTMLElement) under.click();
+          });
+        };
+        const key = () => over || moving.skipTransition();
+        addEventListener("pointerdown", press, { capture: true });
+        addEventListener("keydown", key, { capture: true });
+        moving.finished.finally(() => {
+          over = true;
+          removeEventListener("pointerdown", press, { capture: true });
+          removeEventListener("keydown", key, { capture: true });
+        });
+      });
+
+      // Any button that says it's the theme's, wherever it is and whenever it was made: the playground makes its own later.
+      document.addEventListener("click", event => {
+        if (!(event.target instanceof Element) || !event.target.closest("[data-theme-toggle]")) return;
+        const root = document.documentElement;
+        const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+        const change = () => {
+          root.dataset.theme = dark ? "light" : "dark";
+          try {
+            localStorage.setItem("theme", root.dataset.theme);
+          } catch {}
+        };
+        theming(change);
+      });
+    </script>
+  </body>
+</html>

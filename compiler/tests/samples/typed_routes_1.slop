@@ -1,0 +1,36 @@
+import std/http { HttpError, Request }
+
+type SiteId(int) where self > 0
+type SitePath: Marshal = { id: SiteId }
+type Paging: Marshal = { limit: int? }
+type NewSite: Marshal = { name: string }
+type Site: Marshal = { id: SiteId, name: string }
+type Session = { user: string }
+
+type Unauthorized: Marshal, HttpError = {}
+type NoSuchSite: Marshal, HttpError = { id: SiteId }
+
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+fn NoSuchSite.status(self): http.Status { return .NotFound }
+fn NoSuchSite.code(self) { return "no_such_site" }
+
+fn auth(request: Request): Result<Session, Unauthorized> {
+  let user = request.header("X-User") else { return Err(Unauthorized {}) }
+  return Ok(Session { user })
+}
+
+fn main(): Result<void> {
+  return http.api()
+    .get("/health", _ => Ok("ok"))
+    .guard(auth)
+    .get<Path = SitePath, Query = Paging>("/sites/:id", req => {
+      if req.query.limit == Some(0) { return Err(NoSuchSite { id: req.path.id }) }
+      return Ok(Site { id: req.path.id, name: req.ctx.user })
+    })
+    .post<Body = NewSite>("/sites", req => {
+      return Ok(http.created(Site { id: SiteId(7), name: req.body.name }).at("/sites/7"))
+    })
+    .delete<Path = SitePath>("/sites/:id", _ => Ok())
+    .listen("127.0.0.1", 8080)
+}

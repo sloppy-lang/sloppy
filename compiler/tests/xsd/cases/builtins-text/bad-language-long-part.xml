@@ -1,0 +1,4 @@
+<!-- wrong: language: nine letters in one part, where at most eight are allowed -->
+<root xmlns:p="urn:example:p">
+  <language>norwegian</language>
+</root>

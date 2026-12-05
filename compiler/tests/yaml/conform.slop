@@ -1,0 +1,188 @@
+// `import std/yaml` against documents from outside the program:
+//
+//   conform cases tests/yaml/conformance.tsv    what each case comes to, a line each, for comparing with conformance.expect
+//   conform dump FILE...                        the same line for each file
+//   conform fuzz COUNT SEED FILE...             the cases and files cut, flipped and spliced COUNT times
+//   conform rewrite FILE...                     each case and file that's read, written again as a case, for another parser to read back
+//
+// A stream that's read is written and read again, which has to give the same documents, and what's written has to be written the same again.
+import std/json { Value }
+import std/yaml
+import std/collections { Map }
+import std/fs
+
+fn unescaped(text: string): Bytes {
+  let out = MutList.empty<int>()
+  var at = 0
+  while at < text.length {
+    let b = text.byteAt(at)
+    if b != 0x5C {
+      out.push(b)
+      at += 1
+      continue
+    }
+    let e = text.byteAt(at + 1)
+    if e == 0x78 {
+      out.push(digit(text.byteAt(at + 2)) * 16 + digit(text.byteAt(at + 3)))
+      at += 4
+      continue
+    }
+    out.push(if e == 0x6E { 0x0A } else if e == 0x72 { 0x0D } else if e == 0x74 { 0x09 } else { e })
+    at += 2
+  }
+  return Bytes.new(out.freeze())
+}
+
+fn digit(b: int): int { return if b <= 0x39 { b - 0x30 } else { b - 0x41 + 10 } }
+
+// A document as JSON, but for `.inf`, `-.inf` and `.nan`, which JSON has no numbers for and which are written as `{"!!float": ".inf"}` here.
+fn shown(value: Value): string {
+  return match value {
+    .Number(n) => if n.text.contains("inf") || n.text.contains("nan") { "{\"!!float\":\"${n.text}\"}" } else { n.text }
+    .Items(items) => "[${items.map(shown).join(",")}]"
+    .Fields(fields) => "{${fields.entries().map(entry => "${json.write(Value.Text(entry.key))}:${shown(entry.value)}").join(",")}}"
+    _ => json.write(value)
+  }
+}
+
+// Types for a stream to be read into, with the keys the cases use, so that reading into a type meets whatever a stream holds.
+type Kind: Marshal =
+  | Plain
+  | Held { a: string, b: int = 0 }
+type Loose: Marshal = { a: string?, b: int?, c: List<string>?, d: Map<string, string>?, e: Kind?, x: Map<string, Loose>?, name: string = "", hr: (string, float)? }
+
+// What a stream comes to, having checked that it's the same written and read back. An `Err` is a disagreement, which is a bug.
+fn verdict(data: Bytes): Result<string> {
+  let text = data.toText() else { return Ok("not text") }
+  // Into types too, which either fits or says why, and has to be refused by `decode` whenever `parse` refuses it.
+  let typed = yaml.decodeAll<Loose>(text)
+  let listed = yaml.decodeAll<List<string>>(text)
+  let documents = yaml.parseAll(text) else problem {
+    // But for a number in another base that's too big, which is text to a field that takes text.
+    if (typed.isOk() || listed.isOk()) && !"${problem}".contains("too big a whole number") { return Err(Error("it isn't read, with ${problem}, and it's read into a type")) }
+    return Ok("${problem}")
+  }
+  for document in documents {
+    let written = yaml.write(document)
+    let back = yaml.parse(written) else problem { return Err(Error("it was read as\n  ${shown(document)}\nand written as\n${written}which can't be read: ${problem}")) }
+    if back != document { return Err(Error("it was read as\n  ${shown(document)}\nand written as\n${written}which reads as\n  ${shown(back)}")) }
+    if yaml.write(back) != written { return Err(Error("it was written as\n${written}and that's written differently again")) }
+  }
+  return Ok("ok [${documents.map(shown).join(",")}]")
+}
+
+type Case = { kind: string, name: string, data: Bytes }
+
+fn casesIn(path: string): Result<List<Case>> {
+  let out = MutList.empty<Case>()
+  for line in (try fs.readText(path)).lines() {
+    if line.startsWith("#") || line.isEmpty() { continue }
+    let cells = line.split("\t")
+    if cells.length < 4 { return Err(Error("${path} has a line that isn't a case: ${line}")) }
+    out.push(Case { kind: cells[0], name: cells[1], data: unescaped(cells[3]) })
+  }
+  return Ok(out.freeze())
+}
+
+fn cases(path: string): Result<void> {
+  var wrong = 0
+  for c in try casesIn(path) {
+    let said = verdict(c.data) else e {
+      print("${c.name}: DISAGREES: ${e}")
+      wrong += 1
+      continue
+    }
+    if said.startsWith("ok ") != (c.kind == "ok") {
+      print("${c.name}: WRONG, as it's `${c.kind}`: ${said}")
+      wrong += 1
+      continue
+    }
+    print("${c.name}: ${said}")
+  }
+  if wrong > 0 { return Err(Error("${wrong} cases went wrong")) }
+  return Ok()
+}
+
+// Every stream that's read, as this writes it: a line as conformance.tsv has them, under the same name, so what another parser makes of it can be
+// compared with the same line of conformance.expect.
+fn rewrite(paths: List<string>): Result<void> {
+  for path in paths {
+    let from = if path.endsWith(".tsv") { try casesIn(path) } else { [Case { kind: "ok", name: path.split("/").last() ?? path, data: try fs.readBytes(path) }] }
+    for c in from {
+      let Ok(documents) = yaml.parseAll(c.data.toText() ?? "- [") else { continue }
+      let written = documents.map(document => yaml.write(document)).join("---\n")
+      print("ok\t${c.name}\tas written\t${written.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t")}")
+    }
+  }
+  return Ok()
+}
+
+mutable type Dice = { var state: int }
+
+fn Dice.below(self, limit: int): int {
+  self.state = (self.state * 1103515245 + 12345) % 2147483648
+  return (self.state / 65536) % limit
+}
+
+let TOKENS = [": ", "- ", "? ", "#", " #", "&a ", "*a", "<<: ", "!!str ", "!!int ", "!x ", "|", ">", "|2-", ">+", "[", "]", "{", "}", ",", "\"", "'", "\\", "\n", "\n  ", "\n---\n", "\n...\n", "\t", "\r", "%YAML 1.2\n", "~", "0x", ".inf", "\u{FEFF}", "é", "\\x41", "\\u"]
+
+fn mutated(seeds: List<Bytes>, dice: Dice): Bytes {
+  var data = seeds[dice.below(seeds.length)]
+  for _ in 0..=dice.below(3) {
+    let n = data.length
+    if n == 0 { return data }
+    let at = dice.below(n)
+    let span = (1 + dice.below(12)).min(n - at)
+    data = match dice.below(7) {
+      0 => data.slice(0, to: at)
+      1 => Bytes.join([data.slice(0, to: at), Bytes.new([data.at(at) ^ (1 << dice.below(7))]), data.slice(at + 1)])
+      2 => Bytes.join([data.slice(0, to: at), data.slice(at + span)])
+      3 => Bytes.join([data.slice(0, to: at + span), data.slice(at)])
+      4 => Bytes.join([data.slice(0, to: at), TOKENS[dice.below(TOKENS.length)].toBytes(), data.slice(at)])
+      5 => {
+        let other = seeds[dice.below(seeds.length)]
+        Bytes.join([data.slice(0, to: at), other.slice(dice.below(other.length + 1))])
+      }
+      _ => Bytes.join([data.slice(0, to: at), Bytes.new([dice.below(128)]), data.slice(at + 1)])
+    }
+  }
+  return data
+}
+
+fn fuzz(count: int, seed: int, paths: List<string>): Result<void> {
+  let seeds = MutList.empty<Bytes>()
+  for path in paths {
+    if path.endsWith(".tsv") {
+      for c in try casesIn(path) { seeds.push(c.data) }
+    } else {
+      // A whole document is picked as often as 25 cases, as there are few of them and a change to one more often leaves it readable.
+      let whole = try fs.readBytes(path)
+      for _ in 0..25 { seeds.push(whole) }
+    }
+  }
+  let from = seeds.freeze()
+  let dice = Dice { state: seed }
+  var read = 0
+  var text = 0
+  for i in 0..count {
+    let data = mutated(from, dice)
+    let said = verdict(data) else e { return Err(Error("input ${i} of seed ${seed}, ${data.length} bytes: ${e}")) }
+    if said != "not text" { text += 1 }
+    if said.startsWith("ok ") { read += 1 }
+  }
+  print("${count} streams, ${text} of them text and ${read} of those read, each the same written and read back")
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void> {
+  let mode = args.first() ?? ""
+  if mode == "cases" { return cases(args.get(1) ?? "") }
+  if mode == "fuzz" { return fuzz((args.get(1) ?? "").toInt() ?? 1000, (args.get(2) ?? "").toInt() ?? 1, args.drop(3)) }
+  if mode == "rewrite" { return rewrite(args.drop(1)) }
+  if mode != "dump" { return Err(Error("usage: conform cases FILE | dump FILE... | fuzz COUNT SEED FILE... | rewrite FILE...")) }
+  for path in args.drop(1) {
+    let name = path.split("/").last() ?? path
+    print("${name}: ${try verdict(try fs.readBytes(path)).context(name)}")
+  }
+  return Ok()
+}

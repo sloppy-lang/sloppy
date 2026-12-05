@@ -1,0 +1,23 @@
+import std/log
+import std/fs
+
+let logger = log.Logger("parallel")
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn main() {
+  let sizes = numbers(200).parallelMap(n => {
+    logger.info("looking at ${n}")
+    let exists = fs.exists("/proc/self/status")
+    let text = fs.readText("/proc/self/status") ?? ""
+    scope s {
+      s.spawn(() => sleep(Duration.millis(1)))
+    }
+    return if exists && text.length > 0 { 1 } else { 0 }
+  })
+  print("${sizes.fold(0, (a, b) => a + b)}")
+}

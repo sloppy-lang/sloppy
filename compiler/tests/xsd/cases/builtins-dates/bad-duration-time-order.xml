@@ -1,0 +1,4 @@
+<!-- wrong: duration: seconds before minutes -->
+<root>
+  <duration>PT1S2M</duration>
+</root>

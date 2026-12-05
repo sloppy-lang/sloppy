@@ -1,0 +1,4 @@
+<!-- wrong: xsi:type is Extended, and the element has block="extension" -->
+<root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <no-extension xsi:type="Extended"><a/><c/></no-extension>
+</root>

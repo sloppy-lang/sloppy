@@ -1,0 +1,97 @@
+import std/sql { Db, ForeignKeyViolation, DbError, UniqueViolation }
+
+// Mistakes in SQLite queries, found with no database but the compiler's own.
+schema sqlite {
+  create table users (id integer primary key, name text not null, nick text, email text unique not null, age integer) strict;
+  create table orders (id integer primary key, user_id integer not null references users (id));
+}
+
+type UserId(int)
+column users.id: UserId
+column users.name: UserId // error: `UserId` is made of `int`, but `users.name` is a `string`
+
+// A statement that only touches rows can be left unused. A query that asks for data asked for something.
+fn droppedRows(db: Db, name: string): Result<void, ForeignKeyViolation | DbError> {
+  try db.sql { begin }
+  try db.sql { insert into orders (user_id) values (1) }
+  try db.sql { update orders set user_id = 2 }
+  try db.sql { delete from orders }
+  try db.sql { commit }
+  let touched = try db.sql { delete from orders where id = 1 }
+  print("${touched}")
+  let _ = try db.sql { select count(*) from users }
+  try db.sql { select id from users } // error: and nothing uses it
+  try db.sql { select count(*) from users } // error: this is `int`, and nothing uses it
+  try db.sql { insert into orders (user_id) values (1) returning id } // error: and nothing uses it
+  try db.sql { delete from orders where id = 1 returning user_id } // error: and nothing uses it
+  db.sql { update orders set user_id = 2 } // error: this returns a `Result`
+  return Ok()
+}
+
+// Saying what it was doing doesn't change either.
+fn droppedRowsSaid(db: Db): Result<void> {
+  try db.sql { update orders set user_id = 2 }.context("moving the orders")
+  try db.sql { select count(*) from users }.context("counting") // error: this is `int`, and nothing uses it
+  return Ok()
+}
+
+fn mistakes(db: Db, id: UserId, n: int, s: string, maybe: string?) {
+  let a = db.sql { select nope from users } // error: no such column: nope
+  // NULL as the word, for a column that can't be. The rowid takes it, as the next one, and so does a statement that says what to do instead.
+  let nullName = db.sql { insert into users (name, email) values (null, 'a') } // error: `users.name` can't be NULL, which this is
+  let nullSet = db.sql { update users set email = null } // error: `users.email` can't be NULL, which this is
+  let nextId = db.sql { insert into users (id, name, email) values (null, 'a', 'b') }
+  let ignored = db.sql { insert or ignore into users (name, email) values (null, 'a') }
+  let b = db.sql { select id from nowhere } // error: no such table: nowhere
+  let c = db.sql { selec id from users } // error `selec`: this isn't a query, as it doesn't start as SQL does
+  let d = db.sql { select id::text from users } // error: unrecognized token
+  let e = db.sql { select id from users where name ilike 'a' } // error: syntax error
+  let f = db.sql { select "not a column" from users } // error: no such column
+  let g = db.sql { select 1; select 2 } // error `select`: more than one statement
+  let h = db.sql { select id from users where id = ${n} } // error: expected `UserId`, but this is `int`
+  let i = db.sql { select name from users where name = ${maybe} } // error: expected `string`, but this is `string?`
+  let j = db.sql { select name from users where name = 1 } // error: there's no `=`
+  let k = db.sql { insert into users (name) values (${s}) } // error: email
+  let l = db.sql { insert into users (name, email) values (${n}, ${s}) } // error: expected `string`, but this is `int`
+  let m = db.sql { select name from users where name = '${s}' } // error: doesn't work inside a SQL string
+  let o = db.sql { select name from users where id = $1 } // error `$1`: parameters are written
+  let p = db.sql { select nothing_known(id) as x from users } // error: no such function
+}
+
+type Row = { name: string, email: string, age: int, nick: string? }
+
+// What a transaction can return is what's in it and its own `DbError`, once each, however it's said.
+fn inATransaction(db: Db): Result<void, UniqueViolation> {
+  try db.transaction(() => { // error `try`: this `try` can return `UniqueViolation | DbError`, but `inATransaction` only declares `UniqueViolation`
+    try db.sql { insert into users (name, email, age) values ('a', 'b', 1) }
+    return Ok()
+  })
+  return Ok()
+}
+
+fn DbError.more(self): int { return 1 } // error: can't add methods to `DbError` here, because it belongs to what `db.sql` comes with
+
+type Pair = { name: string, email: string }
+
+// SQLite's whole numbers are all 64-bit, so a smaller field can't take one.
+type Aged = { age: i32? }
+fn narrowed(db: Db) {
+  let _ = db.sql<Aged> { select age from users } // error `age`: Make the field `int`, as SQLite's whole numbers are 64-bit.
+}
+
+// A list of rows is tuples by position, or records by their fields' names, each checked against its column.
+fn batchMistakes(db: Db, rows: List<Row>, pairs: List<Pair>, count: int) {
+  let a = db.sql { insert into users (name, email) values ${rows.map(r => (r.name, r.nope))} } // error: `Row` has no field or method called `nope`
+  let b = db.sql { insert into users (name, email) values ${rows.map(r => (r.name, r.age))} } // error: expected `string`, but this is `int`
+  let c = db.sql { insert into users (name, email) values ${rows.map(r => r.name)} } // error: a list of rows for 2 columns holds tuples, or records
+  let d = db.sql { insert into users (name, email) values ${rows.map(r => (r.name, r.email, r.age))} } // error: each row here is a tuple of 3, for 2 columns
+  let e = db.sql { insert into users (name, email) values ${count} } // error: a list of rows goes here, and this is `int`
+  let f = db.sql { insert into users (name, email) values ${rows.map(r => (r.nick, r.email))} } // error: expected `string`, but this is `string?`
+  let g = db.sql { select name from users where name in (${rows.map(r => r.name)}) and email in (${rows.map(r => r.email)}) } // error: can only have one
+  let h = db.sql { insert into users (name, email) values ${rows} } // error: `Row.age` has no column here, so it would be left out // error: `Row.nick` has no column here, so it would be left out
+  let i = db.sql { insert into users (name, email, age) values ${pairs} } // error: `Pair` has no field `age`, for the column `age`
+  let j = db.sql { insert into users (name, email) values ${pairs.map(p => (p.name, p.name.length))} } // error: expected `string`, but this is `int`
+  let k = db.sql { insert into users values ${pairs} } // error: a list of rows needs the columns it's for
+  let l = db.sql { select name from users where name in (${pairs}) } // error: each value in the list: expected `string`, but this is `Pair`
+  let m = db.sql { select name from users where name = '${rows}' } // error: doesn't work inside a SQL string
+}

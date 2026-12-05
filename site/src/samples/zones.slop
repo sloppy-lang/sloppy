@@ -1,0 +1,20 @@
+import std/time { Instant, PlainDateTime, TimeZone }
+
+fn main(): Result<void> {
+  let oslo = try TimeZone.of("Europe/Oslo")
+
+  let night = try PlainDateTime.parse("2026-03-29T01:30")
+  let there = try night.toZonedDateTime(oslo)
+  print("${there}")
+  print("${there.add(Duration.hours(1))}")
+
+  let skipped = try PlainDateTime.parse("2026-03-29T02:30")
+  print("${try skipped.toZonedDateTime(oslo)}")
+
+  let sent = try Instant.parse("2026-11-03T08:00:00Z")
+  let tokyo = try TimeZone.of("Asia/Tokyo")
+  print(sent.toZonedDateTime(oslo).format("d MMM HH:mm XXX"))
+  print(sent.toZonedDateTime(tokyo).format("d MMM HH:mm XXX"))
+  print(debug(TimeZone.of("Europe/Atlantis")))
+  return Ok()
+}

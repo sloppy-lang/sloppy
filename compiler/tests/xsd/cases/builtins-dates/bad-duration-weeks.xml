@@ -1,0 +1,4 @@
+<!-- wrong: duration: weeks, which XML Schema does not have -->
+<root>
+  <duration>P1W</duration>
+</root>

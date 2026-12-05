@@ -1,0 +1,10 @@
+<!-- Refused: Two types are called Code, one simple and one complex: they share one set of names. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="Code">
+    <xs:restriction base="xs:token"/>
+  </xs:simpleType>
+  <xs:complexType name="Code">
+    <xs:sequence/>
+  </xs:complexType>
+  <xs:element name="root" type="Code"/>
+</xs:schema>

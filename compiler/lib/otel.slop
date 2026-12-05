@@ -1,0 +1,972 @@
+// OpenTelemetry traces, metrics and logs, sent as OTLP over HTTP with JSON by one background task, so a slow or dead collector only costs dropped data, which is
+// counted.
+//
+// ```slop
+// import std/http
+// import std/log
+// import std/otel
+//
+// fn main(): Result<void> {
+//   let telemetry = otel.exporter("shop")
+//   log.setup([log.console(), telemetry.logs()])
+//   let placed = telemetry.counter("orders.placed")
+//   return telemetry.run(() => http.app().post("/orders", req => {
+//     placed.add()
+//     return otel.span(name: "place the order") { "placed" }
+//   }).listen("127.0.0.1", 8080))
+// }
+// ```
+//
+// Everything inside `run` is sent, all of it before `run` returns. Inside it, each request `http` handles, each job `queue` runs, each SQL statement and each
+// request `fetch` makes gets a span and metrics, and a program with `log` gets a request id and an access log. A program that doesn't import this has none of it
+// in its C. Where it goes is `OTEL_EXPORTER_OTLP_ENDPOINT`, or the endpoint given to `exporter`.
+import std/crypto
+import std/fetch
+import std/json
+import std/time { Now }
+import std/collections { Map, MutMap }
+import std/tasks { Atom, TaskLocal, catchPanic }
+import std/env
+import std/io { stderr }
+
+// A name and a value, on a span, a metric or the whole program. A `Redacted` is `***`, here as everywhere.
+pub alias Attribute = TemplatePart
+
+pub fn attr<T>(name: string, value: T): Attribute { return __part(name, value) } // anything that can be logged can be one
+
+// Counts of what's been sent and what hasn't, in this process.
+pub type Stats = {
+  exported: int, // spans and log records a collector accepted
+  dropped: int, // those lost because the queue was full or the collector didn't accept them
+  failures: int, // requests to the collector that failed
+  lastFailure: string?, // the latest failure, in words
+}
+
+// A program's telemetry state. A plain record, so a handler can capture it, and `workers` share it.
+pub opaque type Telemetry = {
+  service: string,
+  endpoint: string,
+  client: fetch.Client,
+  every: Duration,
+  queue: int,
+  batch: int,
+  resource: List<Attribute>,
+  maxSeries: int,
+  items: Atom<Channel<Item>>,
+  instance: Atom<string>,
+  started: Atom<int>,
+  instruments: Atom<List<Instrument>>,
+  requests: Instrument,
+  calls: Instrument,
+  jobs: Instrument,
+  deaths: Instrument,
+  waiting: Instrument,
+  oldest: Instrument,
+  sent: Instrument,
+  queries: Instrument,
+  refused: Instrument,
+  poolWait: Instrument,
+  poolTimeouts: Instrument,
+  poolOpen: Instrument,
+  refusals: Atom<Option<fn(int): int>>,
+  counts: Atom<Stats>,
+  complained: Atom<int>,
+  unreached: Atom<int>, // how many requests to the collector have failed since one last succeeded
+}
+
+// A task's current telemetry and span, inherited by what it spawns. Inside the exporter there's no `telemetry`, so sending a span can't create another.
+type Context = { telemetry: Telemetry?, span: Span? }
+let CURRENT: TaskLocal<Context> = TaskLocal { name: "otel" }
+
+// Sends to a collector. `OTEL_SERVICE_NAME` and `OTEL_EXPORTER_OTLP_ENDPOINT` win over the arguments, as settings from outside do for logs, and the endpoint defaults
+// to a collector on this machine. It's plain HTTP unless `tls:` is passed, for `https://`, because OpenSSL is linked only when code that uses it is reachable. `headers`
+// go with each request, so that's where a key goes, as a `Redacted`. Data is sent every `every`, or as soon as `batch` items are waiting. Up to `queue` spans and log
+// records wait; after that they're lost and counted in `stats`. An instrument keeps up to `maxSeries` sets of attributes, and any more are added up in one with
+// `otel.metric.overflow`.
+pub fn exporter(
+  service: string,
+  endpoint: string = "http://127.0.0.1:4318",
+  headers: fetch.Headers = [],
+  tls: fetch.Trust? = None,
+  every: Duration = Duration.seconds(5),
+  queue: int = 4096,
+  batch: int = 512,
+  attributes: List<Attribute> = [],
+  maxSeries: int = 1000,
+): Telemetry {
+  let target = env.get("OTEL_EXPORTER_OTLP_ENDPOINT") ?? endpoint
+  // A connection is kept longer than the gap between sends, and a collector's answer is short. A hanging collector costs this much of a batch and no more.
+  let idle = every.add(every).add(Duration.seconds(1))
+  let client = fetch.client(timeout: Duration.seconds(5), connectTimeout: Duration.seconds(2), maxBody: 65536, maxIdlePerHost: 1, idleTimeout: idle, headers: headers, tls: tls)
+  let requests = newInstrument("http.server.request.duration", "s", "How long a server took to answer", .Distribution, SECONDS, maxSeries)
+  let calls = newInstrument("http.client.request.duration", "s", "How long a request to another server took", .Distribution, SECONDS, maxSeries)
+  let jobs = newInstrument("messaging.process.duration", "s", "How long a job took to run", .Distribution, SECONDS, maxSeries)
+  let deaths = newInstrument("sloppy.queue.jobs.dead", "{job}", "Jobs that won't be tried again", .Sum, [], maxSeries)
+  let waiting = newInstrument("sloppy.queue.jobs.waiting", "{job}", "Jobs that are due and that nobody has started", .Latest, [], maxSeries)
+  let oldest = newInstrument("sloppy.queue.jobs.oldest", "s", "How long the job that's been due the longest has waited", .Latest, [], maxSeries)
+  let sent = newInstrument("messaging.client.sent.messages", "{message}", "Jobs put in a queue", .Sum, [], maxSeries)
+  let queries = newInstrument("db.client.operation.duration", "s", "How long a statement took", .Distribution, QUERY_SECONDS, maxSeries)
+  let refused = newInstrument("sloppy.http.server.refused", "{request}", "Requests turned away before a handler could see them", .Sum, [], maxSeries)
+  let poolWait = newInstrument("db.client.connection.wait_time", "s", "How long it took to be lent a connection", .Distribution, QUERY_SECONDS, maxSeries)
+  let poolTimeouts = newInstrument("db.client.connection.timeouts", "{timeout}", "How many gave up waiting for a connection", .Sum, [], maxSeries)
+  let poolOpen = newInstrument("db.client.connection.count", "{connection}", "How many connections a pool has open", .Latest, [], maxSeries)
+  return Telemetry {
+    service: env.get("OTEL_SERVICE_NAME") ?? service,
+    endpoint: target.stripSuffix("/") ?? target,
+    client,
+    every,
+    queue,
+    batch,
+    resource: attributes,
+    maxSeries,
+    items: Atom.new(Channel.bounded(queue)),
+    instance: Atom.new(newId(8)),
+    started: Atom.new(nowNanos()),
+    instruments: Atom.new([requests, calls, jobs, deaths, waiting, oldest, sent, queries, refused, poolWait, poolTimeouts, poolOpen]),
+    requests,
+    calls,
+    jobs,
+    deaths,
+    waiting,
+    oldest,
+    sent,
+    queries,
+    refused,
+    poolWait,
+    poolTimeouts,
+    poolOpen,
+    refusals: Atom.new(None),
+    counts: Atom.new(NOTHING_YET),
+    complained: Atom.new(0),
+    unreached: Atom.new(0),
+  }
+}
+
+pub fn Telemetry.stats(self): Stats { return self.counts.get() } // so far, in this process
+
+// Whether the collector accepted the last thing sent, for a program that needs to know when its telemetry isn't arriving:
+// `http.check("telemetry", () => telemetry.check())`. It's `Ok` until something has been sent, and it doesn't contact the collector itself. Use it on a route of
+// its own, not for readiness: a collector being down is no reason to stop sending a program requests.
+pub fn Telemetry.check(self): Result<void, Error> {
+  if self.unreached.get() == 0 { return Ok() }
+  let stats = self.counts.get()
+  return Err(Error("the collector isn't taking what it's sent: ${stats.lastFailure ?? "it didn't say why"}. ${stats.dropped} spans and log records lost so far"))
+}
+
+let NOTHING_YET = Stats { exported: 0, dropped: 0, failures: 0, lastFailure: None }
+
+fn Telemetry.lost(self, count: int) {
+  self.counts.__updateAlone(counts => counts with { dropped: counts.dropped + count })
+}
+
+// Runs `f` with all of this on, and returns what it returns. Everything is sent before this returns, however `f` ended, with a second or two at most for a collector
+// that doesn't respond. So it goes around the whole program in `main`, and anything that needs a signal to stop must request it, as with `program.waitForStop()`. A
+// server stops itself on SIGTERM. A program that does neither dies of SIGTERM as usual and loses what hasn't been sent, since this doesn't handle SIGTERM and SIGINT
+// for a program that hasn't requested them.
+pub fn Telemetry.run<R>(self, f: mutable fn(): R): R {
+  let finished: Channel<bool> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      defer finished.close()
+      self.exportUntilClosed()
+    })
+    let outcome = fetch.__AROUND.holding(traceRequest, () => CURRENT.holding(Context { telemetry: Some(self), span: None }, f))
+    self.items.get().close()
+    // Anything still running after this is a hanging request. Leaving cancels it, and the last send attempt has limits of its own.
+    let _ = finished.recvWithin(Duration.seconds(1))
+    return outcome
+  }
+}
+
+fn nowNanos(): int { return Now.instant().epochNanos }
+fn newId(size: int): string { return crypto.randomBytes(size).toHex() }
+
+// Spans.
+
+pub type SpanKind = // which side of a call a span is on, as OpenTelemetry defines it; `Internal` is neither
+  | Internal
+  | Server
+  | Client
+  | Producer
+  | Consumer
+
+fn SpanKind.number(self): int {
+  return match self {
+    .Internal => 1
+    .Server => 2
+    .Client => 3
+    .Producer => 4
+    .Consumer => 5
+  }
+}
+
+// Identifies a span, as a `traceparent` does.
+type SpanContext = { traceId: string, spanId: string, sampled: bool }
+
+// What can change about a span until it ends. `done` is how a server span says it has its answer.
+type SpanState = { attributes: List<Attribute>, failure: string?, ended: bool, done: Option<fn(int)> }
+
+type Span = {
+  telemetry: Telemetry,
+  context: SpanContext,
+  parent: string,
+  name: string,
+  kind: SpanKind,
+  links: List<SpanContext>,
+  start: int,
+  state: Atom<SpanState>,
+}
+
+// A span that has ended, so nothing can change it.
+type FinishedSpan = { context: SpanContext, parent: string, name: string, kind: SpanKind, links: List<SpanContext>, start: int, end: int, attributes: List<Attribute>, failure: string? }
+
+fn Telemetry.newSpan(self, name: string, kind: SpanKind, parent: SpanContext?, attributes: List<Attribute>, links: List<SpanContext> = []): Span {
+  let context = if let above = parent {
+    SpanContext { traceId: above.traceId, spanId: newId(8), sampled: above.sampled }
+  } else {
+    SpanContext { traceId: newId(16), spanId: newId(8), sampled: true }
+  }
+  return Span { telemetry: self, context, parent: parent?.spanId ?? "", name, kind, links, start: nowNanos(), state: Atom.new(SpanState { attributes, failure: None, ended: false, done: None }) }
+}
+
+fn Span.note(self, attribute: Attribute) {
+  self.state.__updateAlone(state => state with { attributes: state.attributes.add(attribute) })
+}
+
+fn Span.fail(self, why: string) { self.state.__updateAlone(state => state with { failure: Some(why) }) }
+
+// Marks it failed for an `Err` it returned, unless something already said why, which says it better.
+fn Span.failOn<R>(self, outcome: R) {
+  match type R {
+    Result => if let Err(e) = outcome { self.state.__updateAlone(state => if state.failure is Some { state } else { state with { failure: Some("${e}") } }) }
+    _ => {}
+  }
+}
+
+fn Span.end(self) {
+  // Whoever gets here first ends it, with the state it had then.
+  let (state, first) = self.state.__modifyAlone(state => (state with { ended: true, done: None }, (state, !state.ended)))
+  if !first { return }
+  if !self.context.sampled { return }
+  self.telemetry.send(.Span(FinishedSpan { context: self.context, parent: self.parent, name: self.name, kind: self.kind, links: self.links, start: self.start, end: nowNanos(), attributes: state.attributes, failure: state.failure }))
+}
+
+fn Telemetry.send(self, item: Item) {
+  if !self.items.get().trySend(item) { self.lost(1) }
+}
+
+fn currentTelemetry(): Telemetry? { return CURRENT.get()?.telemetry }
+fn currentSpan(): Span? { return CURRENT.get()?.span }
+
+// Runs `f` in a new span, under the current one, and returns what it returns. The span is failed if `f` returns an `Err`, and a panic passes through as usual and
+// fails it too. Without a name it's named after the function it's written in, as `orders.place`. With no `run` around it, this only runs `f`.
+pub fn span<R>(name: string = __callerName(), kind: SpanKind = .Internal, attrs: List<Attribute> = [], f: mutable fn(): R): R {
+  let context = CURRENT.get() else { return f() }
+  let telemetry = context.telemetry else { return f() }
+  let span = telemetry.newSpan(name, kind, context.span?.context, attrs)
+  return CURRENT.holding(context with { span: Some(span) }, () => span.around(f))
+}
+
+fn Span.around<R>(self, f: mutable fn(): R): R {
+  var finished = false
+  defer {
+    if !finished { self.fail("it panicked, or it was cancelled") }
+    self.end()
+  }
+  let outcome = f()
+  finished = true
+  self.failOn(outcome)
+  return outcome
+}
+
+// A span from here until `end`, for a function that would rather not be all inside a closure:
+//
+//   let span = otel.enter(name: "place the order")
+//   defer span.end()
+//
+// The `defer` is what makes this correct: until `end`, everything this task does is in this span. Used this way, a panic passing through isn't noticed, unlike
+// with `otel.span`.
+pub opaque type Entered = { outer: __Erased?, span: Span? }
+
+pub fn enter(name: string = __callerName(), kind: SpanKind = .Internal, attrs: List<Attribute> = []): Entered { // starts the span under the current one. With no `run` around it, it starts nothing, and `end` is still fine to call
+  let outer = __locals()
+  let context = CURRENT.get() else { return Entered { outer, span: None } }
+  let telemetry = context.telemetry else { return Entered { outer, span: None } }
+  let span = telemetry.newSpan(name, kind, context.span?.context, attrs)
+  let _ = CURRENT.__enter(Context { telemetry: context.telemetry, span: Some(span) })
+  return Entered { outer, span: Some(span) }
+}
+
+// Ends the span, and this task goes back to the span it was in before.
+pub fn Entered.end(self) {
+  __setLocals(self.outer)
+  if let span = self.span { span.end() }
+}
+
+// Adds an attribute to the current span, for what's known once it has started. Does nothing outside a span.
+pub fn note<T>(name: string, value: T) {
+  if let span = currentSpan() { span.note(__part(name, value)) }
+}
+
+// Marks the current span as failed, with a reason. A collector keeps that text, so the caller decides what goes in it.
+pub fn failed(why: string) {
+  if let span = currentSpan() { span.fail(why) }
+}
+
+// The W3C `traceparent` for the current span, to put on something leaving this program. `fetch` sends it automatically.
+pub fn traceparent(): string? {
+  let span = currentSpan()?.context else { return None }
+  return Some(span.header())
+}
+
+fn SpanContext.header(self): string { return "00-${self.traceId}-${self.spanId}-${if self.sampled { "01" } else { "00" }}" }
+
+// What a `traceparent` says, or `None` if it isn't in W3C's format, in which case it's treated as absent. A later version can have more after it, as the spec says to
+// expect.
+fn parseTraceparent(header: string): SpanContext? {
+  if header.length < 55 { return None }
+  // By byte, since it comes from outside and `slice` panics mid-character.
+  for at in 0..55 {
+    let byte = header.byteAt(at)
+    let fits = if at == 2 || at == 35 || at == 52 { byte == 0x2D } else { (byte >= 0x30 && byte <= 0x39) || (byte >= 0x61 && byte <= 0x66) }
+    if !fits { return None }
+  }
+  let version = header.slice(0, to: 2)
+  if version == "ff" || (version == "00" && header.length != 55) || (header.length > 55 && header.byteAt(55) != 0x2D) { return None }
+  let traceId = header.slice(3, to: 35)
+  let spanId = header.slice(36, to: 52)
+  if traceId == "00000000000000000000000000000000" || spanId == "0000000000000000" { return None }
+  return Some(SpanContext { traceId, spanId, sampled: "13579bdf".contains(header.slice(54, to: 55)) })
+}
+
+// What a server does for a request, for `http`. The span and the metric end once there's an answer, or once a stream has started, which can last as long as the
+// client stays.
+
+fn knownMethod(method: string): string {
+  return match method {
+    "GET" | "HEAD" | "POST" | "PUT" | "DELETE" | "CONNECT" | "OPTIONS" | "TRACE" | "PATCH" => method
+    _ => "_OTHER" // it comes from a client, so it must be one of a few before it goes in a metric
+  }
+}
+
+let SECONDS = [0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0]
+
+// A client's request id, if it's safe to put in a log line.
+fn usableRequestId(said: string?): string? {
+  let id = said else { return None }
+  if id.isEmpty() || id.length > 128 { return None }
+  for at in 0..id.length {
+    let byte = id.byteAt(at)
+    if !((byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A) || byte == 0x2D || byte == 0x5F || byte == 0x2E) { return None }
+  }
+  return said
+}
+
+pub fn __on(): bool { return currentTelemetry() != None }
+
+// `route` is the pattern that matched, or empty if none did, so a client can't control how many series a metric has.
+pub fn __serving<R>(method: string, route: string, path: string, scheme: string, parent: string?, requestId: string?, work: mutable fn(): R, statusOf: fn(R): int, protocol: string = "1.1"): R {
+  let telemetry = currentTelemetry() else { return work() }
+  let shown = knownMethod(method)
+  let name = if route.isEmpty() { shown } else { "${shown} ${route}" }
+  let above = if let said = parent { parseTraceparent(said) } else { None }
+  var attributes = [__part("http.request.method", shown), __part("url.path", path), __part("url.scheme", scheme), __part("network.protocol.version", protocol)]
+  if !route.isEmpty() { attributes = attributes.add(__part("http.route", route)) }
+  let span = telemetry.newSpan(name, .Server, above, attributes)
+  let id = usableRequestId(requestId) ?? span.context.spanId
+  let done: fn(int) = status => {
+    if span.state.get().ended { return }
+    span.note(__part("http.response.status_code", status))
+    if status >= 500 {
+      span.note(__part("error.type", "${status}"))
+      if span.state.get().failure == None { span.fail("${status}") }
+    }
+    let took = float(nowNanos() - span.start) / 1000000000.0
+    telemetry.requests.keyed("${shown} ${route} ${scheme} ${protocol} ${status}", () => requestAttributes(shown, route, scheme, status, protocol)).observe(took, SECONDS)
+    __accessLog(shown, path, status, took)
+    span.end()
+  }
+  span.state.__updateAlone(state => state with { done: Some(done) })
+  return CURRENT.holding(Context { telemetry: Some(telemetry), span: Some(span) }, () => __inLogContext("requestId", id, () => {
+    // Only a panic or a cancel comes this way, and a panic is a 500.
+    var status = 500
+    defer done(status)
+    let answer = work()
+    status = statusOf(answer)
+    return answer
+  }))
+}
+
+fn requestAttributes(method: string, route: string, scheme: string, status: int, protocol: string): List<Attribute> {
+  let common = [__part("http.request.method", method), __part("http.response.status_code", status), __part("url.scheme", scheme), __part("network.protocol.version", protocol)]
+  let failed = if status >= 500 { common.add(__part("error.type", "${status}")) } else { common }
+  return if route.isEmpty() { failed } else { failed.add(__part("http.route", route)) }
+}
+
+// A stream or WebSocket has started for the current request. For the span and the metric that counts as the response, since either can run for days with nothing sent
+// until it ends.
+pub fn __streamOpened(status: int) {
+  let span = currentSpan() else { return }
+  if let done = span.state.get().done {
+    span.note(__part("sloppy.http.stream", true))
+    done(status)
+  }
+}
+
+// `fetch` calls this for each request and each WebSocket handshake in a program inside `run`. The server is on the metric too, or it couldn't show which one is slow.
+fn traceRequest(method: string, url: string, host: string, port: int, send: mutable fn(string): fetch.__Sent) {
+  let context = CURRENT.get() else {
+    let _ = send("")
+    return
+  }
+  let telemetry = context.telemetry else {
+    let _ = send("")
+    return
+  }
+  let shown = knownMethod(method)
+  let server = if port == 0 { [] } else { [__part("server.address", host), __part("server.port", port)] }
+  let span = telemetry.newSpan(shown, .Client, context.span?.context, server.concat([__part("http.request.method", shown), __part("url.full", url)]))
+  defer span.end()
+  // Nothing inside is told, since what happens there is C.
+  let sent = send(span.context.header())
+  var outcome = [__part("error.type", sent.failure)]
+  if sent.failure.isEmpty() {
+    span.note(__part("http.response.status_code", sent.status))
+    if !sent.protocol.isEmpty() { span.note(__part("network.protocol.version", sent.protocol)) }
+    outcome = [__part("http.response.status_code", sent.status)]
+    if sent.status >= 500 {
+      span.note(__part("error.type", "${sent.status}"))
+      span.fail("${sent.status}")
+      outcome = outcome.add(__part("error.type", "${sent.status}"))
+    }
+  } else {
+    span.note(__part("error.type", sent.failure))
+    span.fail(if sent.why.isEmpty() { sent.failure } else { sent.why })
+  }
+  let attributes = server.concat(outcome).add(__part("http.request.method", shown))
+  telemetry.calls.keyed("${shown} ${host} ${port} ${sent.status} ${sent.failure}", () => attributes).observe(float(nowNanos() - span.start) / 1000000000.0, SECONDS)
+}
+
+// A job being added to a queue, in a span of its own, which the job is linked to. Whether it was added is for `__enqueued` to report, once known.
+pub fn __sending<R>(destination: string, work: mutable fn(): R): R {
+  let context = CURRENT.get() else { return work() }
+  let telemetry = context.telemetry else { return work() }
+  let span = telemetry.newSpan("${destination} send", .Producer, context.span?.context, jobAttributesFor(destination, "send"))
+  return CURRENT.holding(context with { span: Some(span) }, () => span.around(work))
+}
+
+pub fn __enqueued(destination: string) {
+  let telemetry = currentTelemetry() else { return }
+  add(telemetry.sent.keyed(destination, () => jobAttributesFor(destination, "send")).count, 1)
+}
+
+// What a queue does for a job. A payload is JSON, and an object can carry one extra key that its reader ignores, which is how a job knows who asked for it.
+
+let CARRIED = "{\"__traceparent\":\""
+
+pub fn __carrying(payload: string): string {
+  let context = currentSpan()?.context else { return payload }
+  if !payload.startsWith("{") { return payload }
+  let rest = payload.slice(1)
+  return "${CARRIED}${context.header()}\"${if rest == "}" { "" } else { "," }}${rest}"
+}
+
+fn carried(payload: string): SpanContext? {
+  // This wrote it if there's a quote where this would have put one. That quote also makes `end` a safe place for `slice` to stop.
+  let end = CARRIED.length + 55
+  if !payload.startsWith(CARRIED) || payload.length <= end || payload.byteAt(end) != 0x22 { return None }
+  return parseTraceparent(payload.slice(CARRIED.length, to: end))
+}
+
+// Runs in a span of its own, linked to the span that enqueued it, since it's separate work and can run long after that has ended. `outcomeOf` reports how this try
+// went, for the metric.
+pub fn __job<R>(id: int, kind: string, attempt: int, payload: string, work: mutable fn(): R, outcomeOf: fn(R): string): R {
+  let telemetry = currentTelemetry() else { return __inLogContext("jobId", id, () => __inLogContext("jobKind", kind, work)) }
+  let links = if let from = carried(payload) { [from] } else { [] }
+  let span = telemetry.newSpan("${kind} process", .Consumer, None, [__part("messaging.system", "sloppy.queue"), __part("messaging.operation.name", "process"), __part("messaging.destination.name", kind), __part("messaging.message.id", "${id}"), __part("sloppy.queue.attempt", attempt)], links: links)
+  let measured: mutable fn(): R = () => {
+    // Only a panic or a cancel comes this way.
+    var outcome = "failed"
+    defer telemetry.jobs.keyed("${kind} ${outcome}", () => jobAttributes(kind).add(__part("sloppy.queue.outcome", outcome))).observe(float(nowNanos() - span.start) / 1000000000.0, SECONDS)
+    let ran = work()
+    outcome = outcomeOf(ran)
+    return ran
+  }
+  return CURRENT.holding(Context { telemetry: Some(telemetry), span: Some(span) }, () => span.around(() => __inLogContext("jobId", id, () => __inLogContext("jobKind", kind, measured))))
+}
+
+fn jobAttributes(kind: string): List<Attribute> { return jobAttributesFor(kind, "process") }
+
+fn jobAttributesFor(kind: string, operation: string): List<Attribute> {
+  return [__part("messaging.system", "sloppy.queue"), __part("messaging.operation.name", operation), __part("messaging.destination.name", kind)]
+}
+
+// A job is dead, however it got that way.
+pub fn __jobDied(kind: string) {
+  let telemetry = currentTelemetry() else { return }
+  let series = telemetry.deaths.keyed(kind, () => jobAttributes(kind))
+  add(series.count, 1)
+}
+
+// What a worker found in its queue. Every worker reports the same queue, so the largest value is the meaningful one, not the total.
+pub fn __queueWaiting(queue: string, waiting: int, oldest: float) {
+  let telemetry = currentTelemetry() else { return }
+  let attributes = () => [__part("messaging.system", "sloppy.queue"), __part("sloppy.queue.name", queue)]
+  for (instrument, value) in [(telemetry.waiting, float(waiting)), (telemetry.oldest, oldest)] {
+    let series = instrument.keyed(queue, attributes)
+    series.sum.__setAlone(value)
+    add(series.count, 1)
+  }
+}
+
+// What a database does, for the functions the compiler writes for `db.sql` (only in a program that imports this) and for `dynamicsql`. `text` is what's sent, which
+// for `db.sql` has its values kept separate, and is left out for `dynamicsql`, since it could contain anything.
+
+let QUERY_SECONDS = [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0]
+
+// `over` is there because whichever end comes first reports how it went, and a `defer`, for a panic or a cancel, always comes after.
+pub opaque type __Query = { telemetry: Telemetry, span: Span?, system: string, operation: string, table: string, start: int, over: Atom<bool> }
+
+// `None` outside `run`, at the cost of one check. Only queries that are part of something get a span: a worker polling for work many times a second would bury
+// everything else, and a metric counts it anyway.
+pub fn __query(system: string, operation: string, table: string, text: string): __Query? {
+  let context = CURRENT.get() else { return None }
+  let telemetry = context.telemetry else { return None }
+  var span: Span? = None
+  if let parent = context.span?.context {
+    let about = [__part("db.system.name", system), __part("db.operation.name", operation)]
+    let named = if table.isEmpty() { about } else { about.add(__part("db.collection.name", table)) }
+    span = Some(telemetry.newSpan(if table.isEmpty() { operation } else { "${operation} ${table}" }, .Client, Some(parent), if text.isEmpty() { named } else { named.add(__part("db.query.text", text)) }))
+  }
+  return Some(__Query { telemetry, span, system, operation, table, start: nowNanos(), over: Atom.new(false) })
+}
+
+// `failure` is empty on success, and otherwise short enough to count by: an SQLSTATE, which also keeps anything a message might quote from a row away from a
+// collector.
+pub fn __queryEnd(query: __Query?, failure: string) {
+  let q = query else { return }
+  if q.over.modify(was => (true, was)) { return }
+  if let span = q.span {
+    if !failure.isEmpty() {
+      span.note(__part("error.type", failure))
+      span.fail(failure)
+    }
+    span.end()
+  }
+  q.telemetry.queries.keyed("${q.system} ${q.operation} ${q.table} ${failure}", () => queryAttributes(q, failure)).observe(float(nowNanos() - q.start) / 1000000000.0, QUERY_SECONDS)
+}
+
+fn queryAttributes(q: __Query, failure: string): List<Attribute> {
+  let about = [__part("db.system.name", q.system), __part("db.operation.name", q.operation)]
+  let named = if q.table.isEmpty() { about } else { about.add(__part("db.collection.name", q.table)) }
+  return if failure.isEmpty() { named } else { named.add(__part("error.type", failure)) }
+}
+
+// How long `pool.use` waited for a connection, and how many are open now. A pool has no name, so it goes by its number.
+pub fn __poolLent(pool: int, waited: float, open: int) {
+  let telemetry = currentTelemetry() else { return }
+  let name = "${pool}"
+  telemetry.poolWait.keyed(name, () => [__part("db.client.connection.pool.name", name)]).observe(waited, QUERY_SECONDS)
+  let series = telemetry.poolOpen.keyed(name, () => [__part("db.client.connection.pool.name", name)])
+  series.sum.set(float(open))
+  add(series.count, 1)
+}
+
+pub fn __poolTimedOut(pool: int) {
+  let telemetry = currentTelemetry() else { return }
+  let name = "${pool}"
+  add(telemetry.poolTimeouts.keyed(name, () => [__part("db.client.connection.pool.name", name)]).count, 1)
+}
+
+// What `http` rejected before a program's code saw it has no span, since there's no route or trace to give it one. C counts these however it's built, since that's off
+// the normal path, and this reads the count each time metrics are sent. `read` returns the count so far for a status.
+pub fn __countRefusals(read: fn(int): int) {
+  let telemetry = currentTelemetry() else { return }
+  telemetry.refusals.set(Some(read))
+}
+
+let REFUSED = [400, 408, 413, 431, 501, 503, 505]
+
+fn Telemetry.readRefusals(self) {
+  let read = self.refusals.get() else { return }
+  for status in REFUSED {
+    let total = read(status)
+    if total > 0 { self.refused.keyed("${status}", () => [__part("http.response.status_code", status)]).count.set(total) }
+  }
+}
+
+// What only matters to a program with `log`; `otel_log.slop` redefines it.
+
+pub fn __inLogContext<T, R>(name: string, value: T, f: mutable fn(): R): R { return f() }
+pub fn __warn(logger: string, message: string) {}
+fn __accessLog(method: string, path: string, status: int, seconds: float) {}
+
+// Metrics. Make an instrument once; on a hot path, keep what `bound` returns so there's nothing to look up. Each process counts on its own from when it started, and
+// sends the total so far, so a collector can tell a restart from a drop.
+
+type InstrumentKind =
+  | Sum
+  | Distribution
+  | Latest
+
+type Series = { attributes: List<Attribute>, count: Atom<int>, sum: Atom<float>, buckets: List<Atom<int>> }
+
+fn Series.reset(self) {
+  self.count.__setAlone(0)
+  self.sum.__setAlone(0.0)
+  for bucket in self.buckets { bucket.__setAlone(0) }
+}
+
+// A count only this thread uses needs nothing from `update`, and tasks take turns, so nothing can come between a `get` and a `set`. Once it's shared, something can.
+fn add(count: Atom<int>, by: int) {
+  if __isShared(count) { count.__updateAlone(n => n +% by) } else { count.set(count.get() +% by) }
+}
+
+fn addFloat(sum: Atom<float>, by: float) {
+  if __isShared(sum) { sum.__updateAlone(n => n + by) } else { sum.set(sum.get() + by) }
+}
+
+fn Series.observe(self, value: float, bounds: List<float>) {
+  add(self.count, 1)
+  addFloat(self.sum, value)
+  var at = 0
+  while at < bounds.length && value > bounds[at] { at += 1 }
+  let bucket = self.buckets[at]
+  add(bucket, 1)
+}
+
+type Instrument = { name: string, unit: string, description: string, kind: InstrumentKind, bounds: List<float>, limit: int, series: Atom<Map<string, Series>> }
+
+fn Instrument.newSeries(self, attributes: List<Attribute>): Series {
+  let buckets = MutList.empty<Atom<int>>()
+  if self.kind is .Distribution {
+    for _ in 0..self.bounds.length + 1 { buckets.push(Atom.new(0)) }
+  }
+  return Series { attributes, count: Atom.new(0), sum: Atom.new(0.0), buckets: buckets.freeze() }
+}
+
+fn keyOf(attributes: List<Attribute>): string {
+  if attributes.isEmpty() { return "" }
+  return attributes.sortedBy(a => a.name).map(a => "${a.name}=${json.__encode(a.value)}").join("\n")
+}
+
+fn Instrument.seriesOf(self, attributes: List<Attribute>): Series { return self.keyed(keyOf(attributes), () => attributes) }
+
+let OVERFLOW = "otel.metric.overflow"
+
+fn Instrument.keyed(self, key: string, attributes: mutable fn(): List<Attribute>): Series {
+  if let found = self.series.get().get(key) { return found }
+  // Checked again inside, since another core could have made it in between.
+  return self.series.__modifyAlone(all => {
+    if let found = all.get(key) { return (all, found) }
+    if all.length < self.limit {
+      let made = self.newSeries(attributes())
+      return (all.put(key, made), made)
+    }
+    if let found = all.get(OVERFLOW) { return (all, found) }
+    let made = self.newSeries([__part(OVERFLOW, true)])
+    return (all.put(OVERFLOW, made), made)
+  })
+}
+
+fn newInstrument(name: string, unit: string, description: string, kind: InstrumentKind, bounds: List<float>, limit: int): Instrument {
+  return Instrument { name, unit, description, kind, bounds, limit, series: Atom.new(Map.empty()) }
+}
+
+fn Telemetry.instrument(self, name: string, unit: string, description: string, kind: InstrumentKind, bounds: List<float>): Instrument {
+  let made = newInstrument(name, unit, description, kind, bounds, self.maxSeries)
+  self.instruments.__updateAlone(all => all.add(made))
+  return made
+}
+
+// A total that only goes up.
+pub opaque type Counter = { instrument: Instrument, series: Series }
+
+pub fn Telemetry.counter(self, name: string, unit: string = "", description: string = ""): Counter { // a new `Counter` called `name`, sent with its `unit` and `description`
+  let instrument = self.instrument(name, unit, description, .Sum, [])
+  return Counter { instrument, series: instrument.seriesOf([]) }
+}
+
+pub fn Counter.bound(self, attrs: List<Attribute>): Counter { return self with { series: self.instrument.seriesOf(attrs) } } // one set of attributes, kept, so `add` has nothing to look up
+
+pub fn Counter.add(self, amount: int = 1, attrs: List<Attribute> = []) { // amounts below 1 can't be meant, and are ignored
+  if amount <= 0 { return }
+  let series = if attrs.isEmpty() { self.series } else { self.instrument.seriesOf(attrs) }
+  add(series.count, amount)
+}
+
+// Values in ranges, with how many fell in each. `bounds` are where each range ends and the next starts; the default goes from 0 to 10,000, which suits milliseconds.
+pub opaque type Histogram = { instrument: Instrument, series: Series }
+
+pub fn Telemetry.histogram(self, name: string, unit: string = "", description: string = "", bounds: List<float> = DEFAULT_BOUNDS): Histogram { // a new `Histogram` called `name`, sent with its `unit` and `description`
+  let instrument = self.instrument(name, unit, description, .Distribution, bounds)
+  return Histogram { instrument, series: instrument.seriesOf([]) }
+}
+
+let DEFAULT_BOUNDS = [0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 250.0, 500.0, 750.0, 1000.0, 2500.0, 5000.0, 7500.0, 10000.0]
+
+pub fn Histogram.bound(self, attrs: List<Attribute>): Histogram { return self with { series: self.instrument.seriesOf(attrs) } } // `Counter.bound`
+
+pub fn Histogram.record(self, value: float, attrs: List<Attribute> = []) { // NaN and infinity are ignored, since JSON can't express them
+  if !value.isFinite() { return }
+  let series = if attrs.isEmpty() { self.series } else { self.instrument.seriesOf(attrs) }
+  series.observe(value, self.instrument.bounds)
+}
+
+// One value that goes up and down; the latest is what's sent.
+pub opaque type Gauge = { instrument: Instrument, series: Series }
+
+pub fn Telemetry.gauge(self, name: string, unit: string = "", description: string = ""): Gauge { // a new `Gauge` called `name`, sent with its `unit` and `description`
+  let instrument = self.instrument(name, unit, description, .Latest, [])
+  return Gauge { instrument, series: instrument.seriesOf([]) }
+}
+
+pub fn Gauge.bound(self, attrs: List<Attribute>): Gauge { return self with { series: self.instrument.seriesOf(attrs) } } // `Counter.bound`
+
+pub fn Gauge.set(self, value: float, attrs: List<Attribute> = []) { // NaN and infinity are ignored, since JSON can't express them
+  if !value.isFinite() { return } // and the latest is the latest one that can be sent
+  let series = if attrs.isEmpty() { self.series } else { self.instrument.seriesOf(attrs) }
+  series.sum.__setAlone(value)
+  add(series.count, 1)
+}
+
+// Sending. Spans and log records wait in a channel, since a task must never wait for a collector. Nothing is assembled until it's sent, here, which holds up other
+// tasks while it runs, so it yields every so often. Metrics are read where they are.
+
+type LogRecord = { at: int, severity: int, level: string, logger: string, message: string, attributes: List<Attribute>, traceId: string, spanId: string }
+
+type Item =
+  | Span(FinishedSpan)
+  | Log(LogRecord)
+
+fn Item.into(self, spans: MutList<FinishedSpan>, logs: MutList<LogRecord>) {
+  match self {
+    .Span(span) => spans.push(span)
+    .Log(record) => logs.push(record)
+  }
+}
+
+// `every` is the usual interval, and a full `batch` doesn't wait for it.
+fn Telemetry.exportUntilClosed(self) {
+  let spans = MutList.empty<FinishedSpan>()
+  let logs = MutList.empty<LogRecord>()
+  let items = self.items.get()
+  let every = self.every.wholeMillis()
+  // Anything left is sent however this ends, and a collector that doesn't answer costs at most this.
+  defer self.lastTry(spans, logs)
+  var due = nowNanos() / 1000000 + every
+  while true {
+    let now = nowNanos() / 1000000
+    if now >= due {
+      self.sendAll(spans, logs, self.client, metrics: true)
+      due = nowNanos() / 1000000 + every
+      continue
+    }
+    match items.recvWithin(Duration.millis(due - now)) {
+      .Item(item) => {
+        item.into(spans, logs)
+        if spans.length >= self.batch || logs.length >= self.batch { self.sendAll(spans, logs, self.client, metrics: false) }
+      }
+      .TimedOut => {}
+      .Closed => { return }
+    }
+  }
+}
+
+fn Telemetry.lastTry(self, spans: MutList<FinishedSpan>, logs: MutList<LogRecord>) {
+  let items = self.items.get()
+  items.close()
+  while let item = items.__recvWithin(0) { item.into(spans, logs) }
+  self.sendAll(spans, logs, self.client with { timeout: Duration.seconds(2), connectTimeout: Duration.seconds(1) }, metrics: true)
+}
+
+// One attempt at everything. An unreachable collector only costs the time to find that out once, and the rest is dropped without retrying. One that rejects only
+// one kind is still sent the others.
+fn Telemetry.sendAll(self, spans: MutList<FinishedSpan>, logs: MutList<LogRecord>, client: fetch.Client, metrics: bool) {
+  var reached = self.sendBatch("/v1/traces", spans.length, client, reachable: true, document: () => self.spansDocument(spans))
+  spans.clear()
+  reached = self.sendBatch("/v1/logs", logs.length, client, reached, () => self.logsDocument(logs))
+  logs.clear()
+  if !metrics || !reached { return }
+  let now = nowNanos()
+  match catchPanic(() => self.metricsDocument(now)) {
+    Ok(document) => {
+      if let text = document { let _ = self.post("/v1/metrics", text, client) }
+    }
+    Err(why) => self.failure("can't put together the metrics: ${why.message()}")
+  }
+}
+
+// Whether a collector could still be reached. The `catchPanic` is only for a bug here, as a span's contents were all checked on the way in, and such a bug shouldn't
+// take a program down.
+fn Telemetry.sendBatch(self, path: string, count: int, client: fetch.Client, reachable: bool, document: mutable fn(): string): bool {
+  if count == 0 { return reachable }
+  if !reachable {
+    self.lost(count)
+    return false
+  }
+  let body = match catchPanic(document) {
+    Ok(body) => body
+    Err(why) => {
+      self.lost(count)
+      self.failure("can't put together what's for ${path}: ${why.message()}")
+      return true
+    }
+  }
+  let posted = self.post(path, body, client)
+  if posted is .Accepted {
+    self.counts.__updateAlone(counts => counts with { exported: counts.exported + count })
+  } else {
+    self.lost(count)
+  }
+  return !(posted is .Unreachable)
+}
+
+type Posted =
+  | Accepted
+  | Refused
+  | Unreachable
+
+// A kept connection can have closed by the time it's used, and a POST isn't resent for that by itself, since it might have been acted on. Here a resend only makes a
+// duplicate, which OTLP allows for.
+fn Telemetry.post(self, path: string, body: string, client: fetch.Client): Posted {
+  let url = "${self.endpoint}${path}"
+  let headers: fetch.Headers = [("Content-Type", "application/json")]
+  let first = client.send("POST", url, body: body, headers: headers)
+  let result = match first {
+    Err(gone: fetch.Closed) => if gone.responded { first } else { client.send("POST", url, body: body, headers: headers) }
+    _ => first
+  }
+  let posted = match result {
+    Ok(response) => {
+      if !response.ok() { self.failure("${url} answered ${response.status}") }
+      if response.ok() { Posted.Accepted } else { Posted.Refused }
+    }
+    Err(why) => {
+      self.failure("${why}")
+      Posted.Unreachable
+    }
+  }
+  // What `check` reads.
+  self.unreached.set(if posted is .Accepted { 0 } else { self.unreached.get() + 1 })
+  return posted
+}
+
+// A collector that's down shouldn't fill a log: one line a minute says it's still down, and how much that has cost.
+fn Telemetry.failure(self, why: string) {
+  self.counts.__updateAlone(counts => counts with { failures: counts.failures + 1, lastFailure: Some(why) })
+  let now = nowNanos() / 1000000
+  if now - self.complained.get() < 60000 { return }
+  self.complained.set(now)
+  stderr.print("otel: ${why}. ${self.counts.get().dropped} spans and log records lost so far")
+}
+
+// OTLP as JSON. A 64-bit int goes as a string, and so does every time, as in protobuf's JSON mapping. Ids are hex.
+
+let LONGEST_VALUE = 16384
+
+fn quoted(text: string): string {
+  return json.__encode(__Wire.Text(text.cut(LONGEST_VALUE)))
+}
+
+fn anyValue(wire: __Wire): string {
+  return match wire {
+    __Wire.Text(text) => "{\"stringValue\":${quoted(text)}}"
+    __Wire.Number(text) => if let whole = text.toInt() { "{\"intValue\":\"${whole}\"}" } else { "{\"doubleValue\":${text}}" }
+    __Wire.Flag(value) => "{\"boolValue\":${value}}"
+    __Wire.Items(items) => "{\"arrayValue\":{\"values\":[${items.map(item => anyValue(item)).join(",")}]}}"
+    __Wire.Fields(fields) => "{\"kvlistValue\":{\"values\":[${fields.entries().map(field => keyValue(field.key, field.value)).join(",")}]}}"
+    _ => "{}"
+  }
+}
+
+fn keyValue(name: string, wire: __Wire): string { return "{\"key\":${quoted(name)},\"value\":${anyValue(wire)}}" }
+fn attributesJson(attributes: List<Attribute>): string { return attributes.map(a => keyValue(a.name, a.value)).join(",") }
+
+fn Telemetry.resourceJson(self): string {
+  let own = [__part("service.name", self.service), __part("service.instance.id", self.instance.get()), __part("telemetry.sdk.name", "sloppy"), __part("telemetry.sdk.language", "sloppy")]
+  return "{\"attributes\":[${attributesJson(own.concat(self.resource))}]}"
+}
+
+// So a large batch can't hold up everything else for the whole time it takes.
+fn eachGivingWay<T>(items: MutList<T>, write: mutable fn(T): string): string {
+  let out = MutList.empty<string>()
+  for at, item in items {
+    if at % 64 == 63 { yield() }
+    out.push(write(item))
+  }
+  return out.freeze().join(",")
+}
+
+fn linkJson(link: SpanContext): string { return "{\"traceId\":\"${link.traceId}\",\"spanId\":\"${link.spanId}\"}" }
+
+fn spanJson(span: FinishedSpan): string {
+  let parent = if span.parent.isEmpty() { "" } else { "\"parentSpanId\":\"${span.parent}\"," }
+  let links = if span.links.isEmpty() { "" } else { "\"links\":[${span.links.map(link => linkJson(link)).join(",")}]," }
+  let status = if let why = span.failure { "{\"code\":2,\"message\":${quoted(why)}}" } else { "{\"code\":0}" }
+  return "{\"traceId\":\"${span.context.traceId}\",\"spanId\":\"${span.context.spanId}\",${parent}\"name\":${quoted(span.name)},\"kind\":${span.kind.number()},\"startTimeUnixNano\":\"${span.start}\",\"endTimeUnixNano\":\"${span.end}\",\"attributes\":[${attributesJson(span.attributes)}],${links}\"status\":${status}}"
+}
+
+fn Telemetry.spansDocument(self, spans: MutList<FinishedSpan>): string {
+  return "{\"resourceSpans\":[{\"resource\":${self.resourceJson()},\"scopeSpans\":[{\"scope\":{\"name\":\"sloppy\"},\"spans\":[${eachGivingWay(spans, span => spanJson(span))}]}]}]}"
+}
+
+fn logJson(record: LogRecord): string {
+  let ids = if record.traceId.isEmpty() { "" } else { ",\"traceId\":\"${record.traceId}\",\"spanId\":\"${record.spanId}\"" }
+  return "{\"timeUnixNano\":\"${record.at}\",\"severityNumber\":${record.severity},\"severityText\":\"${record.level}\",\"body\":{\"stringValue\":${quoted(record.message)}},\"attributes\":[${attributesJson(record.attributes)}]${ids}}"
+}
+
+// A logger is what OTLP calls a scope, so records from each are grouped together.
+fn Telemetry.logsDocument(self, logs: MutList<LogRecord>): string {
+  let names = MutList.empty<string>()
+  let byName = MutMap.empty<string, MutList<LogRecord>>()
+  for record in logs {
+    if let same = byName.get(record.logger) {
+      same.push(record)
+    } else {
+      let same = MutList.empty<LogRecord>()
+      same.push(record)
+      byName.put(record.logger, same)
+      names.push(record.logger)
+    }
+  }
+  let scopes = MutList.empty<string>()
+  for name in names {
+    let records = byName.get(name).expect("it was put there just now")
+    scopes.push("{\"scope\":{\"name\":${quoted(name)}},\"logRecords\":[${eachGivingWay(records, record => logJson(record))}]}")
+  }
+  return "{\"resourceLogs\":[{\"resource\":${self.resourceJson()},\"scopeLogs\":[${scopes.freeze().join(",")}]}]}"
+}
+
+fn Series.pointJson(self, kind: InstrumentKind, bounds: List<float>, start: int, now: int): string {
+  let common = "\"attributes\":[${attributesJson(self.attributes)}],\"startTimeUnixNano\":\"${start}\",\"timeUnixNano\":\"${now}\""
+  return match kind {
+    .Sum => "{${common},\"asInt\":\"${self.count.get()}\"}"
+    .Latest => "{${common},\"asDouble\":${self.sum.get()}}"
+    .Distribution => {
+      let counts = self.buckets.map(bucket => "\"${bucket.get()}\"").join(",")
+      "{${common},\"count\":\"${self.count.get()}\",\"sum\":${self.sum.get()},\"bucketCounts\":[${counts}],\"explicitBounds\":[${bounds.join(",")}]}"
+    }
+  }
+}
+
+// `None` if nothing has been counted yet.
+fn Telemetry.metricsDocument(self, now: int): string? {
+  self.readRefusals()
+  let start = self.started.get()
+  let metrics = MutList.empty<string>()
+  for instrument in self.instruments.get() {
+    let points = instrument.series.get().values().filter(series => series.count.get() > 0).map(series => series.pointJson(instrument.kind, instrument.bounds, start, now))
+    if points.isEmpty() { continue }
+    let joined = points.join(",")
+    let data = match instrument.kind {
+      .Sum => "\"sum\":{\"aggregationTemporality\":2,\"isMonotonic\":true,\"dataPoints\":[${joined}]}"
+      .Latest => "\"gauge\":{\"dataPoints\":[${joined}]}"
+      .Distribution => "\"histogram\":{\"aggregationTemporality\":2,\"dataPoints\":[${joined}]}"
+    }
+    metrics.push("{\"name\":${quoted(instrument.name)},\"unit\":${quoted(instrument.unit)},\"description\":${quoted(instrument.description)},${data}}")
+    yield()
+  }
+  if metrics.isEmpty() { return None }
+  return Some("{\"resourceMetrics\":[{\"resource\":${self.resourceJson()},\"scopeMetrics\":[{\"scope\":{\"name\":\"sloppy\"},\"metrics\":[${metrics.freeze().join(",")}]}]}]}")
+}

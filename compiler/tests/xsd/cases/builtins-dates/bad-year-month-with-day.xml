@@ -1,0 +1,4 @@
+<!-- wrong: year-month: a day after the month -->
+<root>
+  <year-month>2026-03-14</year-month>
+</root>

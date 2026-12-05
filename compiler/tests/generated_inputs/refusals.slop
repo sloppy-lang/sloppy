@@ -1,0 +1,17 @@
+// What `any` can't do when the program runs: make values in a test with no seed, which a helper hides from the build, and keep a rule that
+// almost nothing keeps.
+import std/test { any }
+
+type Rare(int) where self % 1000003 == 17
+
+test fn number(): int {
+  return any<int>()
+}
+
+test "a plain test calls a helper that calls any" {
+  assert number() == number()
+}
+
+sim test "a rule nothing it makes keeps" {
+  let _ = any<Rare>()
+}

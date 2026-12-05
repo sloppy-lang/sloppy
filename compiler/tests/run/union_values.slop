@@ -1,0 +1,55 @@
+// A union of names can say what each variant has, written out with it, as an enum with values is in Java: `level.rank` reads it, and
+// `inline for v in variantsOf<Level>()` has `v.rank` and `v.value`, so going from a value back to its variant is a loop, not a table.
+import std/json
+
+type Level(rank: int, label: string, loud: bool, mark: Char, weight: float) =
+  | Debug(10, "debug", false, 'd', 0.5)
+  | Warn(30, "warn", true, 'w', 1.5)
+  | Error(40, "error", true, 'e', -2.0)
+
+type Offset(by: int) =
+  | Back(-1)
+  | Ahead(1)
+
+fn Level.toString(self): string { return self.label }
+
+fn Level.fromRank(rank: int): Level? {
+  inline for v in variantsOf<Level>() {
+    if v.rank == rank { return Some(v.value) }
+  }
+  return None
+}
+
+// The same for any union whose variants have a `label`, made for each one it's asked for.
+fn named<U>(text: string): U? {
+  inline for v in variantsOf<U>() {
+    if v.label == text { return Some(v.value) }
+  }
+  return None
+}
+
+// `v.value` is the variant, so what it has is read from it as from any `Level`, beside `v.label`.
+fn labels(): string {
+  let out: MutList<string> = MutList.empty()
+  inline for v in variantsOf<Level>() { out.push("${v.value.label}=${v.label}:${v.value.rank}") }
+  return out.freeze().join(" ")
+}
+
+fn describe(level: Level): string {
+  return match level {
+    .Debug => "quiet"
+    _ => "loud"
+  }
+}
+
+fn main() {
+  let level: Level = .Warn
+  let maybe: Level? = Some(.Error)
+  let none: Level? = None
+  print("${level.rank} ${level.label} ${level.loud} ${level.mark} ${level.weight}") // expect: 30 warn true w 1.5
+  print("${Level.Debug.rank} ${Level.Error.weight} ${maybe?.rank ?? 0} ${none?.rank ?? 0} ${Offset.Back.by}") // expect: 10 -2.0 40 0 -1
+  print("${level} ${debug(Level.fromRank(40))} ${debug(Level.fromRank(31))} ${describe(.Debug)}") // expect: warn Some(error) None quiet
+  let found: Level? = named("debug")
+  print("${found?.rank ?? 0} ${json.encode(Level.Warn)}") // expect: 10 "Warn"
+  print(labels()) // expect: debug=debug:10 warn=warn:30 error=error:40
+}

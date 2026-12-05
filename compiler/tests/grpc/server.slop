@@ -1,0 +1,252 @@
+// What tests/grpc/test.sh talks to: a gRPC server written by hand, with no grpc library and no generated code, over `import std/http`'s
+// HTTP/2 and its trailers — the machinery gRPC itself rides, and the half of it step 5 has to build. Every message on the wire is made
+// and read with `import std/binary`, so what the client sends and reads is checked against something independent of it. It says the port it
+// is on, and answers what billing.proto and keywords.proto describe.
+import std/binary
+import std/http
+import std/program
+
+// One gRPC message as it goes on the wire: five bytes saying it isn't compressed and how long it is, then the message.
+fn frame(message: Bytes): Bytes {
+  let w = binary.writer()
+  w.u8(0)
+  w.u32be(message.length)
+  w.bytes(message)
+  return w.finish()
+}
+
+// The first varint field of a message, or 0 where there's none, passing over everything else as a decoder does.
+fn firstVarint(message: Bytes, field: int): int {
+  let r = binary.reader(message)
+  while r.remaining() > 0 {
+    let key = r.uvarint() else { return 0 }
+    let number = key >> 3
+    let wire = key & 7
+    if number == field && wire == 0 {
+      let value = r.uvarint() else { return 0 }
+      return value
+    } else if wire == 0 {
+      let _ = r.uvarint() else { return 0 }
+    } else if wire == 1 {
+      let _ = r.i64be() else { return 0 }
+    } else if wire == 2 {
+      let len = r.uvarint() else { return 0 }
+      let _ = r.take(len) else { return 0 }
+    } else if wire == 5 {
+      let _ = r.take(4) else { return 0 }
+    } else {
+      return 0
+    }
+  }
+  return 0
+}
+
+// The first length-prefixed text field of a message, or "".
+fn firstText(message: Bytes, field: int): string {
+  let r = binary.reader(message)
+  while r.remaining() > 0 {
+    let key = r.uvarint() else { return "" }
+    let number = key >> 3
+    let wire = key & 7
+    if number == field && wire == 2 {
+      let len = r.uvarint() else { return "" }
+      let part = r.take(len) else { return "" }
+      return part.toTextLossy()
+    } else if wire == 0 {
+      let _ = r.uvarint() else { return "" }
+    } else if wire == 1 {
+      let _ = r.i64be() else { return "" }
+    } else if wire == 2 {
+      let len = r.uvarint() else { return "" }
+      let _ = r.take(len) else { return "" }
+    } else if wire == 5 {
+      let _ = r.take(4) else { return "" }
+    } else {
+      return ""
+    }
+  }
+  return ""
+}
+
+// A gRPC head and body: what the client asks for and every reply it reads.
+fn grpcBody(message: Bytes): http.Response {
+  // `.header` adds a line rather than replacing one, and every other response `http` makes has a Content-Type of its own, so this
+  // starts from a redirect's head, which has only `Location`, given a 200.
+  return (http.redirect("/", status: .Ok) with { bytes: Some(message) }).header("Content-Type", "application/grpc")
+}
+
+// A reply that went well, with its status in the trailers.
+fn grpcOk(message: Bytes): http.Response {
+  return grpcBody(message).trailer("grpc-status", "0")
+}
+
+// An error as its own whole reply, which gRPC writes as a head with the status in it and no body at all.
+fn grpcHeadError(status: int, message: string): http.Response {
+  return grpcBody(Bytes(""))
+    .header("grpc-status", "${status}")
+    .header("grpc-message", message.replace(" ", "%20"))
+    .header("x-head-meta", "here")
+}
+
+// An invoice's bytes, by hand: id, who, kind, and what the request's grpc-timeout said.
+fn invoice(id: int, who: string, kind: int, saw: string): Bytes {
+  let w = binary.writer()
+  w.uvarint(8)
+  w.uvarint(id)
+  w.uvarint(18)
+  w.uvarint(who.length)
+  w.text(who)
+  w.uvarint(64)
+  w.uvarint(kind)
+  if !saw.isEmpty() {
+    w.uvarint(74)
+    w.uvarint(saw.length)
+    w.text(saw)
+  }
+  return w.finish()
+}
+
+// A WatchReply's bytes: its number.
+fn watchReply(n: int): Bytes {
+  let w = binary.writer()
+  w.uvarint(8)
+  w.uvarint(n)
+  return w.finish()
+}
+
+// A Summary's bytes.
+fn summary(count: int): Bytes {
+  let w = binary.writer()
+  w.uvarint(8)
+  w.uvarint(count)
+  return w.finish()
+}
+
+// A Note's bytes, echoing the text it was given.
+fn note(text: string): Bytes {
+  let w = binary.writer()
+  w.uvarint(10)
+  w.uvarint(text.length)
+  w.text(text)
+  return w.finish()
+}
+
+// The messages of a gRPC request body, its five-byte frames apart.
+fn messagesOf(body: Bytes): List<Bytes> {
+  let out = MutList.empty<Bytes>()
+  var at = 0
+  while at + 5 <= body.length {
+    let size = (body.at(at + 1) << 24) + (body.at(at + 2) << 16) + (body.at(at + 3) << 8) + body.at(at + 4)
+    if at + 5 + size > body.length { break }
+    out.push(body.slice(at + 5, to: at + 5 + size))
+    at += 5 + size
+  }
+  return out.freeze()
+}
+
+// A body read a piece at a time to its end, as a streaming call's request arrives.
+fn rest(body: http.Incoming): Result<Bytes, http.ReceiveError> {
+  let pieces = MutList.empty<Bytes>()
+  while let piece = try body.read() { pieces.push(piece) }
+  return Ok(Bytes.join(pieces.freeze()))
+}
+
+fn main(): Result<void> {
+  let app = http.app()
+    // A unary call: read the request's id, answer an invoice of it, and say what grpc-timeout the request carried.
+    .route("POST", "/billing.BillingService/GetInvoice", req => {
+      let id = firstVarint((messagesOf(req.bytes).first() ?? Bytes("")), 1)
+      return grpcOk(frame(invoice(id, req.header("x-who") ?? "Ada", 1, req.header("grpc-timeout") ?? "")))
+    })
+    // A call that fails however the request asks, so every shape of failure is seen: the status in the trailers after a body, in the
+    // head as a reply that is only trailers, worked out from an HTTP status, a content-type that isn't gRPC, a status the codes don't
+    // name, one that isn't a number, a message said as it was written, and replies that went well but aren't one whole message:
+    // compressed, none, two, cut short, said to be 5 MB, and with no status at all.
+    .route("POST", "/billing.BillingService/Fail", req => {
+      let message = messagesOf(req.bytes).first() ?? Bytes("")
+      let status = firstVarint(message, 1)
+      let said = firstText(message, 2)
+      let one = frame(invoice(0, "", 0, ""))
+      match firstText(message, 3) {
+        "trailers" => return grpcBody(one)
+          .trailer("grpc-status", "${status}")
+          .trailer("grpc-message", said.replace(" ", "%20"))
+          .trailer("x-trailer-meta", "secret")
+        "head" => return grpcHeadError(status, said)
+        "raw" => return grpcBody(Bytes("")).trailer("grpc-status", "${status}").trailer("grpc-message", said)
+        "http" => return http.text("nothing here") with { status: .NotFound }
+        "content" => return http.text("this isn't gRPC")
+        "unknown" => return grpcBody(Bytes("")).trailer("grpc-status", "${status}")
+        "malformed" => return grpcBody(Bytes("")).trailer("grpc-status", "five")
+        "compressed" => return grpcBody(Bytes.join([Bytes.of([1]).expect("a byte"), one.slice(1)])).trailer("grpc-status", "0")
+        "empty" => return grpcBody(Bytes("")).trailer("grpc-status", "0")
+        "twice" => return grpcOk(Bytes.join([one, one]))
+        "cut" => return grpcOk(one.slice(0, to: one.length - 1))
+        "huge" => return grpcOk(Bytes.of([0, 0, 76, 75, 64, 1, 2, 3]).expect("bytes"))
+        "gone" => return grpcBody(one).trailer("x-only", "1")
+        _ => return grpcOk(one)
+      }
+    })
+    // A call that takes longer than the caller is willing to wait.
+    .route("POST", "/billing.BillingService/Slow", req => {
+      let ms = firstVarint((messagesOf(req.bytes).first() ?? Bytes("")), 1)
+      sleep(Duration.millis(if ms > 0 { ms } else { 3000 }))
+      return grpcOk(frame(invoice(0, "late", 0, "")))
+    })
+    // A reply that streams: as many messages as the request asks for, with metadata in the head and in the trailers. A negative count
+    // is that many messages and then a failure.
+    .receive("/billing.BillingService/Watch", (req, body) => {
+      let whole = match rest(body) {
+        Ok(all) => all
+        Err(why) => return why.response(),
+      }
+      let asked = firstVarint((messagesOf(whole).first() ?? Bytes("")), 1)
+      // None at all, as gRPC servers send it: a head that is only trailers, saying OK.
+      if asked == 0 { return grpcBody(Bytes("")).header("grpc-status", "0") }
+      let out = binary.writer()
+      for n in 1..=(if asked < 0 { -asked } else { asked }) { out.bytes(frame(watchReply(n))) }
+      return grpcBody(out.finish())
+        .header("x-stream-head", "watching")
+        .trailer("grpc-status", if asked < 0 { "9" } else { "0" })
+        .trailer("x-stream-trailer", "done")
+    })
+    // A request that streams: count the messages as they arrive, answer with one.
+    .receive("/billing.BillingService/Collect", (req, body) => {
+      let whole = match rest(body) {
+        Ok(all) => all
+        Err(why) => return why.response(),
+      }
+      return grpcOk(frame(summary(messagesOf(whole).length)))
+    })
+    // Both ways at once: read the notes as they arrive, echo every one of them.
+    .receive("/billing.BillingService/Chat", (req, body) => {
+      let whole = match rest(body) {
+        Ok(all) => all
+        Err(why) => return why.response(),
+      }
+      let out = binary.writer()
+      for message in messagesOf(whole) { out.bytes(frame(note(firstText(message, 1)))) }
+      return grpcOk(out.finish())
+    })
+    // Rpcs named as keywords: the field the .proto calls `type` comes back as the one it calls `match`.
+    .route("POST", "/keywords.Words/match", req => {
+      let typed = firstVarint((messagesOf(req.bytes).first() ?? Bytes("")), 2)
+      let w = binary.writer()
+      w.uvarint(96)
+      w.uvarint(typed)
+      return grpcOk(frame(w.finish()))
+    })
+    .route("POST", "/keywords.Words/let", req => {
+      let allowed = firstVarint((messagesOf(req.bytes).first() ?? Bytes("")), 8)
+      let w = binary.writer()
+      w.uvarint(64)
+      w.uvarint(allowed)
+      return grpcOk(frame(w.finish()))
+    })
+  scope s {
+    let plain = try app.http2(maxStreams: 20, maxBuffered: 16777216).start(s, "127.0.0.1", 0, workers: 2)
+    print("port ${plain.port}")
+    let _ = program.waitForStop()
+  }
+  return Ok()
+}

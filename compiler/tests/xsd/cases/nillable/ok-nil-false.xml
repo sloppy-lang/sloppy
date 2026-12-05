@@ -1,0 +1,5 @@
+<task xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <title>Paint the fence</title>
+  <due xsi:nil="false">2026-06-01</due>
+  <size unit="m" xsi:nil="0">25</size>
+</task>

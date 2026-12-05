@@ -1,0 +1,38 @@
+// What's different about `otel` in a program that imports `log`. It goes on the end of `otel.slop`, where a repeated definition replaces the earlier one. A
+// program without `log` has none of it and doesn't link `log`.
+import std/log
+
+type LogSink: log.Sink = { telemetry: Telemetry }
+
+fn severityOf(level: log.Level): int {
+  return match level {
+    .Trace => 1
+    .Debug => 5
+    .Info => 9
+    .Warn => 13
+    .Error => 17
+    .Off => 0
+  }
+}
+
+// Runs on the task that logged, so it knows the current span, and it doesn't wait. A `Redacted` is already `***` here.
+fn LogSink.write(self, record: log.Record) {
+  let span = currentSpan()?.context
+  let attributes = record.fields.concat(record.context)
+  let all = if let why = record.cause { attributes.add(__part("exception.message", why)) } else { attributes }
+  self.telemetry.send(.Log(LogRecord { at: record.at, severity: severityOf(record.level), level: record.level.toString().upper(ascii: true), logger: record.logger, message: record.message, attributes: all, traceId: span?.traceId ?? "", spanId: span?.spanId ?? "" }))
+}
+
+// Does nothing: at the end of a program no other task may be running, so `run` sends what's left.
+fn LogSink.flush(self) {}
+
+pub fn Telemetry.logs(self, level: log.Level? = None): log.Output { return log.sink(LogSink { telemetry: self }, level: level) } // for `log.setup`, as `log.console` is
+
+pub fn __inLogContext<T, R>(name: string, value: T, f: mutable fn(): R): R { return log.context(name, value, f) }
+pub fn __warn(logger: string, message: string) { log.Logger(logger).warn("${message}") }
+
+let ACCESS = log.Logger("http.access")
+
+fn __accessLog(method: string, path: string, status: int, seconds: float) {
+  ACCESS.info("${method} ${path} ${status} in ${(seconds * 1000.0).fixed(1)} ms")
+}

@@ -1,0 +1,20 @@
+<!-- Refused: The groups g and h refer to each other, with no element between. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:group name="g">
+    <xs:sequence>
+      <xs:element name="a" type="xs:string"/>
+      <xs:group ref="h" minOccurs="0"/>
+    </xs:sequence>
+  </xs:group>
+  <xs:group name="h">
+    <xs:choice>
+      <xs:element name="b" type="xs:string"/>
+      <xs:group ref="g"/>
+    </xs:choice>
+  </xs:group>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:group ref="g"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

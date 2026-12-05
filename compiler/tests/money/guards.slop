@@ -1,0 +1,57 @@
+// What `import std/money` makes in a SQLite database whose schema names it: `money_currency`, with a row for each currency, which a key keeps a
+// currency's code or number to. SQLite has no functions or aggregates a schema can make, so the places are checked as each row is read, and a sum
+// across currencies doesn't build. tests/sql/money_guards.slop is PostgreSQL's.
+import std/dynamicsql
+import std/money { Money }
+import std/sql { Db }
+
+schema sqlite {
+  create table gd_orders (id integer primary key, total_amount text(19, 4) collate decimal not null, total_currency text not null references money_currency (code));
+  create table gd_prices (id integer primary key, price_amount text(19, 4) collate decimal not null, price_currency integer not null references money_currency (number));
+}
+
+column gd_orders.total: Money
+column gd_prices.price: Money
+
+fn opened(): Db {
+  let db = Db.open(":memory:").expect("open")
+  db.migrate().expect("migrate")
+  return db
+}
+
+// How many scripts `sloppy_migrations` has of `import std/money`'s. The ledger is no table of the schema's, so it's read as another client would.
+fn ledger(db: Db): string {
+  return dynamicsql.collect(db, "select count(*) from sloppy_migrations where package = 'std/money'").expect("ledger").batches[0].text(0, 0) ?? ""
+}
+
+test "the table has every currency, by its number" {
+  let db = opened()
+  assert db.sql { select count(*) as n from money_currency }.expect("count") == 165
+  let nok = db.sql { select code, places from money_currency where number = 578 }.expect("NOK") else { panic("no NOK") }
+  assert nok.code == "NOK" && nok.places == 2
+}
+
+test "a key keeps out a code or a number it hasn't got" {
+  let db = opened()
+  assert db.sql { insert into gd_orders (id, total_amount, total_currency) values (1, ${Money.parse("12.50 NOK").expect("NOK")}) }.isOk()
+  assert db.sql { insert into gd_prices (id, price_amount, price_currency) values (1, ${Money.parse("3 JPY").expect("JPY")}) }.isOk()
+  let code = db.sql { insert into gd_orders (id, total_amount, total_currency) select 2, '1', 'XXX' }
+  assert code is Err(ForeignKeyViolation)
+  let number = db.sql { insert into gd_prices (id, price_amount, price_currency) select 2, '1', 999 }
+  assert number is Err(ForeignKeyViolation)
+  let named = db.sql { select c.code from gd_prices p join money_currency c on c.number = p.price_currency }.expect("join")
+  assert named == ["JPY"]
+}
+
+test "migrating again changes nothing, and a newer list puts rows right" {
+  let db = opened()
+  db.migrate().expect("again")
+  assert ledger(db) == "1"
+  let _ = dynamicsql.collect(db, "update sloppy_migrations set checksum = 'older' where package = 'std/money'").expect("older")
+  let _ = db.sql { update money_currency set places = 3 where code = 'NOK' }.expect("places")
+  let _ = db.sql { insert into money_currency (number, code, places) values (191, 'HRK', 2) }.expect("withdrawn")
+  db.migrate().expect("newer")
+  assert db.sql { select places from money_currency where code = 'NOK' }.expect("NOK") == Some(2)
+  assert db.sql { select count(*) as n from money_currency }.expect("count") == 166
+  assert ledger(db) == "2"
+}

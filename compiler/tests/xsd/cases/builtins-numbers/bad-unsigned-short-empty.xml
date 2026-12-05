@@ -1,0 +1,4 @@
+<!-- wrong: unsigned-short: empty -->
+<root>
+  <unsigned-short></unsigned-short>
+</root>

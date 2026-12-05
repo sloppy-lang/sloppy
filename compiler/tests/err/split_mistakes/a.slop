@@ -1,0 +1,12 @@
+// Declarations the next file collides with, and a mistake of its own so the two files' line numbers can't be confused.
+import std/math
+
+type Shared = { x: int } // related `Shared`: first declared here, and what every use means
+fn shared(): int { return 1 } // related `shared`: first declared here, and what every use means
+let SHARED = 1 // related `SHARED`: first declared here, and what every use means
+fn Shared.method(self): int { return self.x } // related `Shared.method`: first declared here
+pub type Both = { x: int } // related `Both`: first declared here, and what every use means
+
+fn firstFile(): int {
+  return "no" // error: expected `int`
+}

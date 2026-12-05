@@ -1,0 +1,11 @@
+// `%!(` is what a mistake in one of the code generator's own format strings writes, and it looks for that in the C. A program's own text can say it too.
+
+fn main() {
+  print("hi %!( there") // expect: hi %!( there
+  let who = "x"
+  print("${who} %!(BADPREC) ${who}") // expect: x %!(BADPREC) x
+  print(["%!(", "a"].join("!")) // expect: %!(!a
+  print("%!(".length.toString()) // expect: 3
+  print("%!") // expect: %!
+  print("100%!") // expect: 100%!
+}

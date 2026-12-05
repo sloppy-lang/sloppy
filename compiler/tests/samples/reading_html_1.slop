@@ -1,0 +1,9 @@
+import std/html
+
+fn main() {
+  let doc = html.parse("<title>Shop</title><ul id=items><li class=sale><a href=/a>A</a><li><a href=/b>B</a></ul>")
+  print(doc.title() ?? "")
+  for link in doc.select("#items li.sale > a[href]") { print("${link.attribute("href") ?? ""} ${link.text()}") }
+  print(html.sanitize("<p onclick=steal()>Hi <script>x()</script><a href=javascript:x()>there</a></p>").toString())
+  print(html.text("<h1>News</h1><p>One<br>two</p><ul><li>a<li>b</ul>"))
+}

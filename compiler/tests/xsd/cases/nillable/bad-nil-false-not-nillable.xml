@@ -1,0 +1,4 @@
+<!-- wrong: title has xsi:nil="false", and even that is not allowed where the element is not nillable -->
+<task xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <title xsi:nil="false">Paint the fence</title>
+</task>

@@ -1,0 +1,86 @@
+---
+title: Telemetry
+group: Servers
+order: 6
+---
+
+`import std/otel` sends traces, metrics and logs to an OpenTelemetry collector, which passes them on to whatever shows them. A server only has to be inside `telemetry.run`:
+
+```slop fragment
+import std/http
+import std/log
+import std/otel
+
+fn serve(): Result<void> {
+  let telemetry = otel.exporter("library")
+  log.setup([log.console(), telemetry.logs()])
+  return telemetry.run(() => http.api()
+    .get("/health", _ => Ok("up"))
+    .listen("127.0.0.1", 8080))
+}
+```
+
+Inside it, every request the server handles gets a span, a timed record of one piece of work, and metrics, as does every SQL statement and every request `fetch` makes. A program with `log` gets a request id and an access log. Each request's line is under the logger `http.access`, which `SLOPPY_LOG=http.access=off` turns off. The `requestId` is the request's `X-Request-Id` if it's safe to log, and otherwise the span's id.
+
+A log sink gathers lines for 5 ms before it writes them, and `SLOPPY_LOG_HOLD_MS` changes that. A crash or SIGKILL loses what's still buffered.
+
+It goes to `http://127.0.0.1:4318` unless `endpoint:` says otherwise, and `OTEL_EXPORTER_OTLP_ENDPOINT` in the environment overrides both. An `https://` endpoint also needs `tls:`. A slow or missing collector costs only dropped data, which is counted.
+
+Nothing on this page runs here: a page has no collector to send to.
+
+## Spans of your own
+
+```slop fragment
+import std/log
+import std/otel
+
+let logger = log.Logger("loans")
+
+fn lend(book: int) {
+  let span = otel.enter(attrs: [otel.attr("book.id", book)])
+  defer span.end()
+  logger.info("lent ${book}")
+}
+
+fn lendAll(books: List<int>) {
+  otel.span(name: "lend them all") {
+    for book in books { lend(book) }
+  }
+}
+```
+
+`otel.span` runs its block in a span, under the current one, and the span fails if the block returns an `Err`. `otel.enter` is for a function that would rather not wrap its body in a closure. Without `name:`, a span is named after its function, so the first is `lend`. The log line is sent with the span's ids.
+
+## Metrics
+
+```slop fragment
+import std/otel
+
+fn count(telemetry: otel.Telemetry) {
+  let lent = telemetry.counter("books.lent")
+  let took = telemetry.histogram("loans.took", unit: "ms")
+  lent.add()
+  took.record(12.5)
+}
+```
+
+A `Counter` only goes up, a `Histogram` is values in ranges, and a `Gauge` is one value that goes up and down.
+
+The metrics sent without being asked for are `http.server.request.duration`, `http.client.request.duration`, `db.client.operation.duration`, `db.client.connection.wait_time`, `db.client.connection.timeouts`, `db.client.connection.count`, `messaging.process.duration`, `messaging.client.sent.messages`, `sloppy.queue.jobs.dead`, `sloppy.queue.jobs.waiting`, `sloppy.queue.jobs.oldest` and `sloppy.http.server.refused`.
+
+## Checking delivery
+
+`telemetry.stats()` reports how much was sent and how much was dropped. `telemetry.check()` is for a [health check](/library/http#App.health):
+
+```slop fragment
+import std/http
+import std/otel
+
+fn routes(telemetry: otel.Telemetry) {
+  return http.api().health("/readyz", checks: [http.check("telemetry", () => telemetry.check())])
+}
+```
+
+`otel` sends OTLP over HTTP as JSON only, with no protobuf or gRPC. It samples only by what a parent says, and has no `tracestate`, span events, exception stacks, up-down counter or exponential histograms. `OTEL_RESOURCE_ATTRIBUTES` isn't read.
+
+A program that doesn't import `otel` has none of this in it. [`otel`](/library/otel) has the rest.

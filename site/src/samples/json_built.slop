@@ -1,0 +1,47 @@
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table authors (
+    id integer primary key,
+    name text not null
+  );
+  create table books (
+    id integer primary key,
+    author_id integer not null,
+    title text not null,
+    year integer
+  );
+}
+
+fn shelves(db: Db) {
+  return db.sql {
+    select a.name, (
+      select json_group_array(json_object('title', b.title, 'year', b.year))
+      from books b where b.author_id = a.id
+    ) as books
+    from authors a order by a.id
+  }
+}
+
+fn asText(db: Db) {
+  return db.sql {
+    select cast(json_group_array(json_object('title', b.title)) as text) from books b
+  }
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into authors (name) values ('Austen'), ('Herbert'), ('Anonymous') }
+  try db.sql {
+    insert into books (author_id, title, year)
+    values (1, 'Emma', 1815), (1, 'Persuasion', 1817), (2, 'Dune', 1965), (3, 'Beowulf', null)
+  }
+
+  for shelf in try shelves(db) {
+    let titles = shelf.books.map(book => "${book.title} (${book.year ?? 0})")
+    print("${shelf.name}: ${titles.join(", ")}")
+  }
+  print(try asText(db))
+  return Ok()
+}

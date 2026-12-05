@@ -1,0 +1,8 @@
+// For test.sh: a message named as a type the language has, which the mapper must refuse with the file and the line.
+import std/grpc
+
+pub let taken = grpc.client("cases/taken.proto")
+
+fn main(): Result<void> {
+  return Ok()
+}

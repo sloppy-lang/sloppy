@@ -1,0 +1,71 @@
+// Literals require every field, so a half-built value can't exist.
+type Point = { x: int, y: int } // related `Point`: first declared here
+type Line = { from: Point, to: Point }
+type Id(int)
+opaque type Email(string)
+
+fn missingField(): Point {
+  return Point { x: 1 } // error: `Point` is missing `y`
+}
+
+fn missingTwo(): Line {
+  return Line {} // error: `Line` is missing `from`, `to`
+}
+
+fn unknownField(): Point {
+  return Point { x: 1, y: 2, z: 3 } // error: `Point` has no field called `z`
+}
+
+fn typoSuggestsField(): Point {
+  return Point { x: 1, yy: 2 } // error `yy`: `Point` has no field called `yy`
+}
+
+fn duplicateField(): Point {
+  return Point { x: 1, x: 2, y: 3 } // error: `x` is set twice
+}
+
+fn wrongFieldType(): Point {
+  return Point { x: "one", y: 2 } // error: the field `x`: expected `int`, but this is `string`
+}
+
+fn unknownType(): Pointt { // error: there's no type called `Pointt`
+  return Point { x: 1, y: 2 }
+}
+
+fn unknownLiteral() {
+  let p = Pont { x: 1, y: 2 } // error: there's no type called `Pont`
+}
+
+fn readUnknownField(p: Point): int {
+  return p.z // error: `Point` has no field or method called `z`
+}
+
+fn newTypeNotPlain(): Id {
+  return 1 // error: expected `Id`, but this is `int`
+}
+
+fn newTypeNotMixed(a: Id, b: int): bool {
+  return a == b // error: these can't be compared
+}
+
+fn opaqueIsAType(): Email {
+  return "a@b" // error: expected `Email`, but this is `string`
+}
+
+fn listIsNotWrittenOut() {
+  let items = List { length: 1 } // error: a `List` can't be written out directly
+}
+
+fn dotNeedsAType() {
+  let p = .{ x: 1, y: 2 } // error: needs a known type here
+}
+
+fn dotWithKnownType(): Point {
+  return .{ x: 1, y: 2 }
+}
+
+type Dup = { a: int, a: int } // error: the field `a` is declared twice // related `a`: first declared here
+type Point = { a: int } // error: `Point` is already declared
+alias Loop = Loop // error: the type `Loop` is defined in terms of itself
+alias Ping = Pong // error: the type `Ping` is defined in terms of itself
+alias Pong = Ping // error: the type `Pong` is defined in terms of itself

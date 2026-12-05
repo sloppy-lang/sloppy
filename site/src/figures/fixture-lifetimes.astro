@@ -1,0 +1,35 @@
+---
+// tests.mdx, "One for the whole run": shelf_test.slop's `golden`, made once in a process of its own at the first `use`, and its `db`, made
+// and ended around each of the three tests, from the path golden gives. Checked by `sloppy test`
+// of the sample, which prints "golden: made" once and "db: a copy of golden" three times.
+import Arrow from "./Arrow.astro";
+import Box from "./Box.astro";
+import Lane from "./Lane.astro";
+import T from "./T.astro";
+---
+
+<Lane y={56} name="golden's process" note="`lifetime: .Run`" from={150} to={700} />
+<Lane y={176} name="the tests' process" note="one test at a time" from={150} to={700} />
+
+{/* golden: set up when the first test's db asks, and ended only when the run is. */}
+<Box x={176} y={42} w={510} h={28} text="`golden`: one database, made once" />
+<T x={176} y={30} text="set up at the first `use`" />
+<T x={686} y={30} text="ended when the run is over" anchor="end" />
+
+{/* Each test has its own db: a copy of golden's file, deleted when the test ends. */}
+<Box x={150} y={150} w={180} h={52} text={"test 1\n`db`: a fresh copy"} />
+<Box x={354} y={150} w={160} h={52} text={"test 2\n`db`: a fresh copy"} />
+<Box x={538} y={150} w={160} h={52} text={"test 3\n`db`: a fresh copy"} />
+
+{/* Each db asks golden, and gets back its path. */}
+<Arrow points={[[160, 150], [160, 60]]} kind="wait" />
+<T x={152} y={116} text="`use(golden)`" anchor="end" />
+<Arrow points={[[200, 70], [200, 146]]} />
+<T x={208} y={104} text="the path, a `string`," />
+<T x={208} y={122} text="not a `Db`" />
+<Arrow points={[[364, 150], [364, 72]]} kind="wait" />
+<Arrow points={[[378, 70], [378, 146]]} />
+<Arrow points={[[548, 150], [548, 72]]} kind="wait" />
+<Arrow points={[[562, 70], [562, 146]]} />
+
+<T x={150} y={230} text={"Each test's `db` copies the file and `provide`s the copy,\nand its `defer` deletes the copy when the test ends."} kind="muted" />

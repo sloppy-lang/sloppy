@@ -1,0 +1,85 @@
+// Results held together and then dropped for something small, as dbui's are. What they took has to go back to the system. On glibc, blocks of 1 MiB stayed on its heap
+// once its mmap threshold had risen, and dbui's batches, of about 30 KB each with what made them in between, stayed until a trim, which comes when there's nothing to do.
+// But a program that's only waiting a moment between large blocks keeps them, as trims come at most once in 250 ms. Under ASan, which keeps what's freed for a
+// while, none of this holds, so it runs without.
+import std/env
+import std/fs
+
+type Batch = { rows: int, data: Bytes }
+
+fn rssKb(): int {
+  let text = fs.readText("/proc/self/status") ?? ""
+  for line in text.lines() {
+    if let rest = line.stripPrefix("VmRSS:") {
+      return rest.trim().stripSuffix(" kB")?.toInt() ?? 0
+    }
+  }
+  return 0
+}
+
+fn large(i: int): Batch {
+  let piece = "x".repeat(1000000)
+  return Batch { rows: 1000, data: "${i}${piece}".toBytes() }
+}
+
+// As dbui's fixture makes one: rows of text, then the bytes of all of them, one at a time.
+fn rows(start: int): Batch {
+  let rows: MutList<List<string>> = MutList.empty()
+  for n in start..(start + 1000) { rows.push(["${n * 2}", "row ${n} column 1"]) }
+  let values: MutList<int> = MutList.empty()
+  for row in rows.freeze() {
+    for text in row {
+      let bytes = text.toBytes()
+      for i in 0..bytes.length { values.push(bytes.at(i)) }
+    }
+  }
+  return Batch { rows: 1000, data: Bytes.new(values.freeze()) }
+}
+
+// What's still in use after `count` batches were made and dropped, more than at the start, and whether they took more than `least` to begin with. Looking waits, so
+// it's a moment with nothing to do, and the first sleep is so that what came before is trimmed before this starts. A trim comes at most once in 250 ms, so the
+// one after the drop can have to wait for the one before.
+fn heldAfter(count: int, make: fn(int): Batch, least: int): (int, bool) {
+  sleep(Duration.millis(1))
+  let before = rssKb()
+  var kept: List<Batch> = List.empty()
+  for i in 0..count { kept = kept.add(make(i * 1000)) }
+  let peak = rssKb()
+  kept = [large(1)]
+  sleep(Duration.millis(300))
+  return (rssKb() - before, before == 0 || peak - before > least)
+}
+
+fn minorFaults(): int {
+  let text = fs.readText("/proc/self/stat") ?? ""
+  let (_, rest) = text.splitOnce(") ") ?? ("", "")
+  return rest.split(" ").get(7)?.toInt() ?? 0
+}
+
+// A block of 8 MiB made and dropped `rounds` times with a wait after each, as a client reading one body after another is. Trimming at each wait gave its pages
+// back for the next block to fault in again, 2048 of them a round; with the gap, only the first round or two do.
+fn faultsWhileBusy(rounds: int): int {
+  let piece = "x".repeat(65536).toBytes()
+  let pieces = MutList.empty<Bytes>()
+  for _ in 0..128 { pieces.push(piece) }
+  let all = pieces.freeze()
+  let before = minorFaults()
+  var total = 0
+  for _ in 0..rounds {
+    total += Bytes.join(all).length
+    sleep(Duration.millis(1))
+  }
+  return if total == rounds * 8388608 { minorFaults() - before } else { -1 }
+}
+
+fn main() {
+  let (fromLarge, wereLarge) = heldAfter(60, i => large(i), 45000)
+  print("${wereLarge} ${fromLarge < 8000}") // expect: true true
+  let (fromRows, wereRows) = heldAfter(1000, i => rows(i), 20000)
+  print("${wereRows} ${fromRows < 8000}") // expect: true true
+  // musl gives a large block back as it's freed, so there the next one faults its pages in each time, and there's no trim whose gap this could check. The
+  // suite on musl builds with a compiler it names in `SLOPPY_CC`.
+  let musl = (env.get("SLOPPY_CC") ?? "").contains("musl")
+  let faults = faultsWhileBusy(40)
+  print("${faults >= 0 && (musl || faults < 40 * 1024)}") // expect: true
+}

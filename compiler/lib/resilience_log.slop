@@ -1,0 +1,13 @@
+// What's different about `resilience` in a program that imports `log`: a breaker that opens or closes logs it, under the logger `resilience`. It goes on
+// the end of `resilience.slop`, and a redefinition replaces the original. A program without `log` has none of this.
+import std/log
+
+let LOGGER = log.Logger("resilience")
+
+fn Breaker.moved(self, c: Circuit) {
+  match c.state {
+    .Open => LOGGER.warn("the breaker ${self.name} opened, and refuses calls for ${shortly(self.openFor)}")
+    .Closed => LOGGER.info("the breaker ${self.name} closed, as its trial calls succeeded")
+    .HalfOpen => {}
+  }
+}

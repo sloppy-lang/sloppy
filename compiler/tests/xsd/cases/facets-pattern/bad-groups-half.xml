@@ -1,0 +1,4 @@
+<!-- wrong: groups: half a group at the end -->
+<root>
+  <groups>aba</groups>
+</root>

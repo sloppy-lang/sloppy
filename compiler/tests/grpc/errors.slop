@@ -1,0 +1,50 @@
+// For test.sh: a service whose error is a union, one inside another, with a member that has its own `toString`, one that's an `Error`, one
+// with neither, and declared unions with and without a `toString`. Each call ends Unknown, saying nothing to the caller, and what the error
+// was is said on the server's standard error, which test.sh reads: what the member that's there says, or only its type's name.
+import std/grpc
+import std/http
+
+pub let hello = grpc.service("cases/hello.proto")
+
+type Said = { why: string }
+fn Said.toString(self): string { return "said ${self.why}" }
+type Quiet = { secret: string }
+type Kinds =
+  | Gone { what: string }
+  | Late
+type Told =
+  | Missing { what: string }
+  | Slow
+fn Told.toString(self): string { return "told" }
+alias Inner = Said | Quiet
+alias Failure = Inner | Error | Kinds | Told
+
+type Greeter: hello.Greeter<Failure> = {}
+
+fn Greeter.sayHello(self, request: hello.HelloRequest, call: grpc.Call): Result<hello.HelloReply, Failure> {
+  return match request.name {
+    "said" => Err(Said { why: "its own words" })
+    "error" => Err(Error("an error's message"))
+    "quiet" => Err(Quiet { secret: "hunter2" })
+    "kinds" => Err(Kinds.Gone { what: "hunter2" })
+    "told" => Err(Told.Missing { what: "hunter2" })
+    _ => Ok(hello.HelloReply { message: "Hello, ${request.name}" })
+  }
+}
+
+fn main(): Result<void, Error | grpc.Failed> {
+  let app = http.app().grpc(hello.serveGreeter(Greeter {}))
+  scope s {
+    let server = try app.http2().start(s, "127.0.0.1", 0)
+    let api = hello.GreeterClient { conn: grpc.connect("http://127.0.0.1:${server.port}", timeout: Duration.seconds(20)) }
+    for name in ["said", "error", "quiet", "kinds", "told"] {
+      match api.sayHello(hello.HelloRequest { name }) {
+        Ok(reply) => print("${name}: answered ${reply.message}")
+        Err(failed) => print("${name}: ${failed.status} \"${failed.message}\"")
+      }
+    }
+    print((try api.sayHello(hello.HelloRequest { name: "Ada" })).message)
+    s.cancel()
+  }
+  return Ok()
+}

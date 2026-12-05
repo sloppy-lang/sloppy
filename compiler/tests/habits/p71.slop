@@ -1,0 +1,1 @@
+fn main() { let a: int? = 1; if let v = a { print("${v}") } else if let w = a { print("${w}") } }

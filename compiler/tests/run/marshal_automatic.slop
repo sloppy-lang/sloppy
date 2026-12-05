@@ -1,0 +1,71 @@
+// A type goes on the wire without saying so, when what it's made of can: a record, a union, a type of one value whatever it holds, and a
+// generic one when what it's given can. What reaches a client from a failure is decided and not inferred, so an error with a `status` and a
+// `code` is only a problem with its fields when its type names `http.HttpError`, and otherwise a 500 that says nothing, as any error is.
+import std/format
+import std/http
+import std/json
+
+type Line = { sku: string, qty: int }
+type State =
+  | Open
+  | Shipped { at: string }
+type Tags(List<string>) where !self.value.isEmpty()
+type Order = { id: int, lines: List<Line>, note: string?, state: State, tags: Tags }
+type Page<T> = { items: List<T>, total: int }
+
+// A type that's never written or read can hold anything.
+type Job = { name: string, run: fn(): int }
+
+type NewLine = { sku: string, qty: int }
+// Only naming the interface lets what's in an error reach a client.
+type NotFound: http.HttpError = { what: string }
+fn NotFound.status(self): http.Status { return .NotFound }
+fn NotFound.code(self) { return "not_found" }
+type Undeclared = { what: string, secret: string }
+fn Undeclared.status(self): http.Status { return .Conflict }
+fn Undeclared.code(self) { return "undeclared" }
+type OnlyMarshal: Marshal = { what: string, secret: string }
+fn OnlyMarshal.status(self): http.Status { return .Conflict }
+fn OnlyMarshal.code(self) { return "only_marshal" }
+type Hidden = { password: string, check: fn(string): bool }
+
+fn main(): Result<void, format.Problems> {
+  let order = Order { id: 1, lines: [Line { sku: "a", qty: 2 }], note: None, state: .Shipped { at: "dock" }, tags: Tags(["new"]) }
+  let text = json.encode(order)
+  print(text) // expect: {"id":1,"lines":[{"sku":"a","qty":2}],"note":null,"state":{"type":"Shipped","at":"dock"},"tags":["new"]}
+  let back = try json.decode<Order>(text)
+  print("${back == order}") // expect: true
+  print(json.encode(Page { items: [Line { sku: "b", qty: 1 }], total: 1 })) // expect: {"items":[{"sku":"b","qty":1}],"total":1}
+  let page = try json.decode<Page<State>>(`{"items":[{"type":"Open"}],"total":1}`)
+  print(debug(page.items)) // expect: [Open]
+  match json.decode<Order>(`{"id":2,"lines":[],"state":{"type":"Open"},"tags":[]}`) {
+    Ok(_) => print("read")
+    Err(found) => print(json.encode(found)) // expect: {"problems":[{"fields":["tags"],"code":"invalid","message":"this value isn't valid"}]}
+  }
+  let job = Job { name: "j", run: () => 1 }
+  print("${job.run()}") // expect: 1
+
+  let app = http.api()
+    .post<Body = NewLine>("/lines", req => {
+      if req.body.sku == "gone" { return Err(NotFound { what: req.body.sku }) }
+      if req.body.sku == "secret" { return Err(Hidden { password: "hunter2", check: p => p == "hunter2" }) }
+      if req.body.sku == "undeclared" { return Err(Undeclared { what: req.body.sku, secret: "hunter2" }) }
+      if req.body.sku == "marshal" { return Err(OnlyMarshal { what: req.body.sku, secret: "hunter2" }) }
+      return Ok(Line { sku: req.body.sku, qty: req.body.qty })
+    })
+    .app
+  let ok = app.handle(http.request("POST", "/lines", body: `{"sku":"pen","qty":3}`))
+  print("${ok.status} ${ok.body}") // expect: 200 {"sku":"pen","qty":3}
+  let missing = app.handle(http.request("POST", "/lines", body: `{"sku":"gone","qty":1}`))
+  print("${missing.status} ${missing.body}") // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"not_found","what":"gone"}
+  // What can't be written is a 500 that says nothing, as any error that isn't an `HttpError` is.
+  let hidden = app.handle(http.request("POST", "/lines", body: `{"sku":"secret","qty":1}`))
+  print("${hidden.status} ${hidden.body}") // expect: 500 {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+  // A `status` and a `code` aren't enough, and neither is saying `Marshal`: its type has to name `http.HttpError` for its fields to go to a client.
+  let undeclared = app.handle(http.request("POST", "/lines", body: `{"sku":"undeclared","qty":1}`))
+  print("${undeclared.status} ${undeclared.body}") // expect: 500 {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+  let marshalled = app.handle(http.request("POST", "/lines", body: `{"sku":"marshal","qty":1}`))
+  print("${marshalled.status} ${marshalled.body}") // expect: 500 {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+  print(json.encode(Undeclared { what: "it's still on the wire", secret: "x" })) // expect: {"what":"it's still on the wire","secret":"x"}
+  return Ok()
+}

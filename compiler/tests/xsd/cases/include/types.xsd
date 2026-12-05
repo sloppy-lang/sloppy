@@ -1,0 +1,13 @@
+<!-- Included by schema.xsd, and by more/elements.xsd too: twice over, which has to be the same as once. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:inc" elementFormDefault="qualified">
+  <xs:simpleType name="Money">
+    <xs:restriction base="xs:decimal">
+      <xs:fractionDigits value="2"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Sku">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="[A-Z]{2}-[0-9]{3}"/>
+    </xs:restriction>
+  </xs:simpleType>
+</xs:schema>

@@ -1,0 +1,4 @@
+<!-- wrong: time: minute 60 -->
+<root>
+  <time>12:60:00</time>
+</root>

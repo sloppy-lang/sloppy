@@ -1,0 +1,8 @@
+fn deep(n: int): int {
+  if n == 0 { return 0 }
+  return deep(n - 1) + 1
+}
+
+fn main() {
+  print("${[100000000].parallelMap(n => deep(n))}")
+}

@@ -1,0 +1,16 @@
+import std/money { Money }
+import std/time { ZonedDateTime }
+
+schema {
+  create table orders (id int primary key, total_amount numeric(19, 4) not null, total_currency char(3) not null,
+    due_at timestamptz not null, due_zone text not null check (sloppy_is_zone(due_zone)),
+    check (sloppy_currency_places(total_currency) is not null and min_scale(total_amount) <= sloppy_currency_places(total_currency)));
+  create table prices (id int primary key, price_amount numeric(19, 4) not null, price_currency smallint not null references money_currency (number));
+  create view order_totals as select total_currency, sloppy_sum_one_currency(total_amount, total_currency) as total from orders group by total_currency;
+}
+
+column orders.total: Money
+column orders.due: ZonedDateTime
+column prices.price: Money
+
+fn main() {}

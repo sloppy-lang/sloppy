@@ -1,0 +1,2 @@
+<!-- wrong: there is neither an email nor a phone, and at least one is needed -->
+<person><name>Someone</name><street>Storgata 1</street><city>Oslo</city></person>

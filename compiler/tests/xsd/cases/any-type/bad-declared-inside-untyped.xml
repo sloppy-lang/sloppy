@@ -1,0 +1,4 @@
+<!-- wrong: the known inside untyped is "twelve": an element with no type is xs:anyType, whose content is a lax wildcard -->
+<root>
+  <untyped><deep><known>twelve</known></deep></untyped>
+</root>

@@ -1,0 +1,14 @@
+<ubl:Invoice xmlns:ubl="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2">
+  <ID xmlns="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">7</ID>
+  <IssueDate xmlns="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">2026-12-31+01:00</IssueDate>
+  <a:AccountingSupplierParty xmlns:a="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"/>
+  <a:AccountingCustomerParty xmlns:a="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"></a:AccountingCustomerParty>
+  <LegalMonetaryTotal xmlns="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:b="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+    <b:PayableAmount currencyID="SEK"> -0.5 </b:PayableAmount>
+  </LegalMonetaryTotal>
+  <InvoiceLine xmlns="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:b="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2">
+    <b:ID/>
+    <b:LineExtensionAmount currencyID="SEK">+10</b:LineExtensionAmount>
+    <Item/>
+  </InvoiceLine>
+</ubl:Invoice>

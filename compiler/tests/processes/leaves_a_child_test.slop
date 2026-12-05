@@ -1,0 +1,17 @@
+// A test that passes and leaves something running, and one that asks what's on stdin.
+link "support.c"
+
+extern "support.h" {
+  fn proc_start_child()
+  fn proc_ready()
+  fn proc_read_stdin(): int
+}
+
+test "starts something and goes" {
+  proc_start_child()
+  proc_ready()
+}
+
+test "stdin isn't a terminal it would be stopped by" {
+  assert proc_read_stdin() <= 0
+}

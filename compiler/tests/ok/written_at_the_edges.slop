@@ -1,0 +1,20 @@
+// What reads as one thing only by where it's written: a field called `type` at the left edge, and a record literal of a generic type named
+// through its package.
+import std/queue
+
+type Mail = { to: string }
+
+type Event = {
+kind: string,
+type: string,
+}
+
+let SEND = queue.Kind<Mail> { name: "send" }
+
+fn main() {
+let e = Event {
+kind: "a",
+type: "b",
+}
+print("${e.type} ${SEND.name}")
+}

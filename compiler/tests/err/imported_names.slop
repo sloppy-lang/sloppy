@@ -1,0 +1,36 @@
+// What the prelude keeps behind an import is named only after that import, as `Map` is: `fs`, `env` and `program` by the import alone, the rest by
+// their library's name or by listing them. A value of one needs nothing.
+import std/tasks { Atom }
+import std/io
+
+fn files(): bool { return fs.exists("x") }
+
+fn environment(): string { return env.get("HOME") ?? "" } // error: Write `import std/env` at the top.
+
+fn stopping(): bool { return program.stopping() } // error: Write `import std/program` at the top.
+
+fn info(i: fs.Info): int { return i.size } // error: It's in `fs`, which this file doesn't import. Write `import std/fs` at the top.
+
+fn cancelled(): bool { return Cancel.new().cancelled() } // error: It's in `tasks`, and this file's import of it doesn't list it. Write `import std/tasks { Atom, Cancel }`.
+
+fn written() { stdout.write("x") } // error: That's `io.stdout`, or write `import std/io { stdout }` to use it on its own.
+
+fn printed() { io.stderr.print("x") }
+
+fn id(): Uuid { return Uuid.v4() } // error: It's in `uuid`, which this file doesn't import. Write `import std/uuid { Uuid }`
+
+fn caught(): bool { return catchPanic(() => 1).isOk() } // error: Write `import std/tasks { Atom, catchPanic }`.
+
+fn hidden(): string { return Redacted.new("x").reveal() } // error: It's in `format`, which this file doesn't import. Write `import std/format { Redacted }`
+
+fn shared(): int { return SharedMap.empty<string, int>().count() } // error: It's in `collections`, which this file doesn't import.
+
+fn counted(seen: Atom<int>): int { return seen.get() + Atom.new(1).get() }
+
+fn main() {
+  print("${files()} ${environment()} ${stopping()} ${cancelled()} ${counted(Atom.new(0))} ${caught()} ${hidden()} ${shared()}")
+  written()
+  printed()
+  let _ = id()
+  let _ = info
+}

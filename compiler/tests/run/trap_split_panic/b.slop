@@ -1,0 +1,6 @@
+// Padding, so the line can't be mistaken
+// for one in the other file.
+
+fn divide(a: int, b: int): int {
+  return a / b
+}

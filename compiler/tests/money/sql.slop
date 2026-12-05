@@ -1,0 +1,52 @@
+// An amount of money in a database is two columns, the amount and the code, and a row read back is made into a `Money` by its fields, which is a
+// `Result` as the row could hold anything. Here on SQLite, whose decimal column is text with the decimal collation.
+import std/money { Money, Currency }
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table prices (id integer primary key, amount text(19, 4) collate decimal not null, currency text not null);
+}
+
+fn store(db: Db, price: Money): Result<void, DbError> {
+  let code = "${price.currency}"
+  try db.sql { insert into prices (amount, currency) values (${price.amount}, ${code}) }
+  return Ok()
+}
+
+fn load(db: Db): Result<List<Money>> {
+  let rows = try db.sql { select amount, currency from prices order by id }.context("reading prices")
+  let out: MutList<Money> = MutList.empty()
+  for row in rows {
+    let currency = try Currency.parse(row.currency)
+    out.push(try Money { amount: row.amount, currency: currency })
+  }
+  return Ok(out.freeze())
+}
+
+test "two columns go in and come back as the same amounts" {
+  let db = Db.open(":memory:").expect("open")
+  db.migrate().expect("migrate")
+  for text in ["12.50 NOK", "-3 JPY", "0.125 KWD", "1.0000 CLF"] {
+    store(db, Money.parse(text).expect(text)).expect("store")
+  }
+  let back = load(db).expect("load")
+  assert back.join(", ") == "12.50 NOK, -3 JPY, 0.125 KWD, 1.0000 CLF"
+}
+
+test "a row whose amount has more places than its currency is an error" {
+  let db = Db.open(":memory:").expect("open")
+  db.migrate().expect("migrate")
+  let _ = db.sql { insert into prices (amount, currency) values (1.005, 'NOK') }.expect("insert")
+  let back = load(db)
+  assert back.isErr()
+  if let Err(e) = back { assert e.message() == "the amount has more places than its currency has" }
+}
+
+test "a row whose code isn't a currency is an error" {
+  let db = Db.open(":memory:").expect("open")
+  db.migrate().expect("migrate")
+  let _ = db.sql { insert into prices (amount, currency) values (1, 'XAU') }.expect("insert")
+  let back = load(db)
+  if let Err(e) = back { assert e.message() == "`XAU` is in ISO 4217, but has no minor unit, so it isn't a currency here" }
+  assert back.isErr()
+}

@@ -1,0 +1,133 @@
+// Waiting with a limit: `recvWithin`, `trySend`, `s.cancel()` and `withTimeout`, including being cancelled in the middle of each.
+import std/resilience { withTimeout }
+import std/tasks { catchPanic }
+
+fn show(r: Recv<string>): string {
+  return match r {
+    .Item(text) => "item ${text}"
+    .Closed => "closed"
+    .TimedOut => "timed out"
+  }
+}
+
+fn main() {
+  let c: Channel<string> = Channel.bounded(1)
+
+  // What's there already, however long it's asked to wait, and only looking.
+  print(show(c.recvWithin(Duration.millis(0)))) // expect: timed out
+  print("${c.trySend("a")}") // expect: true
+  print("${c.trySend("b")}") // expect: false
+  print(show(c.recvWithin(Duration.millis(0)))) // expect: item a
+  print(show(c.recvWithin(Duration.millis(5)))) // expect: timed out
+
+  // It waits for as long as it says, and comes back when there's something.
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(30))
+      c.send("late")
+    })
+    print(show(c.recvWithin(Duration.seconds(2)))) // expect: item late
+    print(show(c.recvWithin(Duration.millis(1)))) // expect: timed out
+  }
+
+  // The limit is what ends it, with nobody ever sending, and that isn't a deadlock.
+  print(show(c.recvWithin(Duration.millis(20)))) // expect: timed out
+
+  // Two waiting, one item: the other carries on waiting for the rest of its time.
+  let results: Channel<string> = Channel.bounded(2)
+  scope s {
+    s.spawn(() => results.send(show(c.recvWithin(Duration.millis(200)))))
+    s.spawn(() => results.send(show(c.recvWithin(Duration.millis(200)))))
+    yield()
+    c.send("one")
+    print(show(results.recvWithin(Duration.seconds(2)))) // expect: item item one
+    print(show(results.recvWithin(Duration.seconds(2)))) // expect: item timed out
+  }
+
+  // A sender was waiting for room, and being taken from lets it through.
+  print("${c.trySend("first")}") // expect: true
+  scope s {
+    s.spawn(() => c.send("second"))
+    yield()
+    print(show(c.recvWithin(Duration.millis(100)))) // expect: item first
+    print(show(c.recvWithin(Duration.millis(100)))) // expect: item second
+  }
+
+  // Closed, with what's left in it coming first.
+  print("${c.trySend("last")}") // expect: true
+  c.close()
+  print(show(c.recvWithin(Duration.millis(100)))) // expect: item last
+  print(show(c.recvWithin(Duration.millis(100)))) // expect: closed
+  print("${c.trySend("after")}") // expect: false
+
+  // Closing wakes someone who's waiting with a limit.
+  let closing: Channel<string> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(10))
+      closing.close()
+    })
+    print(show(closing.recvWithin(Duration.seconds(60)))) // expect: closed
+  }
+
+  // Cancelled in the middle of waiting, with the limit a long way off, and nothing's left behind for later.
+  let quiet: Channel<string> = Channel.bounded(1)
+  scope outer {
+    outer.spawn(() => {
+      defer print("unwound")
+      print(show(quiet.recvWithin(Duration.seconds(60))))
+    })
+    yield()
+    outer.cancel()
+    print("cancelled it") // expect: cancelled it
+    // expect: unwound
+  }
+
+  // `cancel` is for the scope's tasks, and it isn't one.
+  let order: Channel<string> = Channel.bounded(4)
+  scope s {
+    s.spawn(() => {
+      defer order.send("first task")
+      sleep(Duration.seconds(60))
+    })
+    s.spawn(() => {
+      defer order.send("second task")
+      sleep(Duration.seconds(60))
+    })
+    yield()
+    s.cancel()
+    s.cancel() // and again is nothing
+    print("still going") // expect: still going
+  }
+  // Either order, but both of them.
+  print("${order.recvWithin(Duration.millis(0)) is .Item(_)} ${order.recvWithin(Duration.millis(0)) is .Item(_)} ${order.recvWithin(Duration.millis(0)) is .TimedOut}") // expect: true true true
+
+  // Spawned after a cancel, a task still starts, and stops at the first place it can.
+  scope s {
+    s.cancel()
+    s.spawn(() => {
+      defer print("started and stopped") // expect: started and stopped
+      sleep(Duration.seconds(60))
+      print("never")
+    })
+  }
+
+  // In time, and not.
+  print(debug(withTimeout(Duration.seconds(1), () => 7))) // expect: Ok(7)
+  print(debug(withTimeout(Duration.seconds(1), () => {
+    sleep(Duration.millis(5))
+    return "slept"
+  }))) // expect: Ok("slept")
+  print(debug(withTimeout(Duration.millis(10), () => {
+    defer print("gave up") // expect: gave up
+    sleep(Duration.seconds(60))
+    return "never"
+  }))) // expect: Err(it took longer than 10 ms)
+  // expect-stderr: panic: in the limit
+  print(debug(withTimeout(Duration.seconds(1), () => print("nothing to give back")))) // expect: nothing to give back
+  // expect: Ok()
+
+  // A panic in it comes out, and `catchPanic` can stop that as ever.
+  print("${catchPanic(() => withTimeout(Duration.seconds(1), () => panic("in the limit"))) is Err(_)}") // expect: true
+  print("done") // expect: done
+}

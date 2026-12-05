@@ -1,0 +1,74 @@
+import std/env
+import std/fs
+import std/tasks { catchPanic }
+
+// A string is always valid UTF-8, so what comes from outside gets checked on the way in, and anything else stays `Bytes`.
+fn main(args: List<string>): Result<void, Error> {
+  let dir = "${env.get("TMPDIR") ?? "build"}/sloppy_bytes_test"
+  try fs.mkdir(dir)
+
+  let raw = Bytes.new([0x61, 0xFF, 0x62, 0xC3, 0xA9, 0xE2, 0x82])
+  print("${raw}") // expect: <7 bytes>
+  print("${raw.length} ${raw.at(0)} ${raw.at(1)}") // expect: 7 97 255
+  print(debug(raw.toText())) // expect: None
+  print(raw.toTextLossy()) // expect: a�bé��
+  print(debug(raw.slice(3, to: 5).toText())) // expect: Some("é")
+  print("${raw.slice(1, to: 1).length} ${raw.slice(6).length}") // expect: 0 1
+  print("${raw == raw.slice(0)} ${raw == raw.slice(1)}") // expect: true false
+  print(debug("é".toBytes().toText())) // expect: Some("é")
+  print("${"é".toBytes().length}") // expect: 2
+
+  // Each thing the standard says isn't UTF-8, and what's right next to it.
+  let cases = [
+    [0x41], [0xC2, 0x80], [0xDF, 0xBF], [0xE0, 0xA0, 0x80], [0xED, 0x9F, 0xBF], [0xEE, 0x80, 0x80], [0xF0, 0x90, 0x80, 0x80], [0xF4, 0x8F, 0xBF, 0xBF],
+    [0x80], [0xBF], [0xC0, 0x80], [0xC1, 0xBF], [0xE0, 0x9F, 0xBF], [0xED, 0xA0, 0x80], [0xED, 0xBF, 0xBF], [0xF0, 0x8F, 0xBF, 0xBF], [0xF4, 0x90, 0x80, 0x80], [0xF5, 0x80, 0x80, 0x80], [0xC2], [0xE0, 0xA0], [0xF0, 0x90, 0x80], [0xC2, 0x41], [0xE0, 0xA0, 0x41], [0xF0, 0x90, 0x80, 0x41], [0xF0, 0x90, 0x41, 0x80],
+  ]
+  print(cases.map(bytes => "${Bytes.new(bytes).toText().isSome()}").join(" ")) // expect: true true true true true true true true false false false false false false false false false false false false false false false false false
+  // As text, each byte that isn't part of a character is a U+FFFD, of 3 bytes.
+  print(cases.map(bytes => "${Bytes.new(bytes).toTextLossy().length}").join(" ")) // expect: 1 2 2 3 3 3 4 4 3 3 6 6 9 9 9 12 12 12 3 6 9 4 7 10 10
+  // At each place in a run of ASCII, which is looked at 8 bytes at a time, and among other characters.
+  let marked = MutList.empty<string>()
+  for at in 0..18 {
+    let bytes = MutList.empty<int>()
+    for i in 0..18 { bytes.push(if i == at { 0xFF } else { 0x61 + i }) }
+    marked.push(Bytes.new(bytes.freeze()).toTextLossy().replace("\u{FFFD}", "?"))
+  }
+  print(marked.freeze().join(" ")) // expect: ?bcdefghijklmnopqr a?cdefghijklmnopqr ab?defghijklmnopqr abc?efghijklmnopqr abcd?fghijklmnopqr abcde?ghijklmnopqr abcdef?hijklmnopqr abcdefg?ijklmnopqr abcdefgh?jklmnopqr abcdefghi?klmnopqr abcdefghij?lmnopqr abcdefghijk?mnopqr abcdefghijkl?nopqr abcdefghijklm?opqr abcdefghijklmn?pqr abcdefghijklmno?qr abcdefghijklmnop?r abcdefghijklmnopq?
+  print(Bytes.new([0x61, 0xFF, 0xFE, 0x62, 0xC3, 0xA9, 0xFF, 0xE2, 0x82, 0xAC, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6A, 0xC3]).toTextLossy().replace("\u{FFFD}", "?")) // expect: a??bé?€cdefghij?
+  print("${Bytes.new([0xFF, 0xFF, 0xFF]).toTextLossy().length}") // expect: 9
+
+  // Files: as text only if they're text, and exactly as they are as bytes.
+  let good = "${dir}/good.txt"
+  let bad = "${dir}/bad.bin"
+  try fs.writeText(good, "héllo")
+  try fs.writeBytes(bad, raw)
+  print(try fs.readText(good)) // expect: héllo
+  print("${(try fs.readBytes(good)).length}") // expect: 6
+  print("${(try fs.readBytes(bad)) == raw}") // expect: true
+  // A piece at a time: what's there from a byte, fewer where it ends, and none past it; the size as it grows, and a sync.
+  print("${try fs.size(bad)} ${(try fs.readAt(bad, 1, 2)) == raw.slice(1, to: 3)} ${(try fs.readAt(bad, 5, 10)).length} ${(try fs.readAt(bad, 9, 4)).length}") // expect: 7 true 2 0
+  try fs.appendBytes(bad, Bytes.new([0, 1]))
+  try fs.sync(bad)
+  print("${try fs.size(bad)} ${(try fs.readAt(bad, 7, 2)) == Bytes.new([0, 1])}") // expect: 9 true
+  print("${fs.size("${dir}/none").isErr()} ${fs.readAt(bad, -1, 2).isErr()} ${fs.sync("${dir}/none").isErr()}") // expect: true true true
+  match fs.readText(bad) {
+    Ok(_) => print("read it")
+    Err(e) => print("${e.message().contains("isn't valid UTF-8 text")} ${e.message().contains("fs.readBytes")} ${e.message().contains("bad.bin")}") // expect: true true true
+  }
+
+  // The rest get what's there, with U+FFFD for what isn't text.
+  let names = try fs.list(dir)
+  print("${names}") // expect: ["bad.bin", "good.txt"]
+  try fs.remove(good)
+  try fs.remove(bad)
+  try fs.remove(dir)
+  print("${args.length}") // expect: 0
+
+  // Conversions don't get around any of this.
+  print(debug(catchPanic(() => raw.at(7)))) // expect: Err("byte 7 is out of range for 7 bytes")
+  print(debug(catchPanic(() => raw.slice(3, to: 9).length))) // expect: Err("slice(3, 9) is out of range for 7 bytes")
+  print(debug(catchPanic(() => Bytes.new([1]).slice(0, to: 2).length))) // expect: Err("slice(0, 2) is out of range for 1 byte")
+  print(debug(catchPanic(() => Bytes.new([256]).length))) // expect: Err("256 doesn't fit in a byte")
+  print(debug(catchPanic(() => Bytes.new([-1]).length))) // expect: Err("-1 doesn't fit in a byte")
+  return Ok()
+}

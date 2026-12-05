@@ -1,0 +1,116 @@
+// Early exits cancel a scope's tasks, cancelled tasks unwind through their `defer`s, and channels carry errors out.
+fn note(s: string) { print(s) }
+
+// Parks in each of the ways a task can. Whatever it holds has to be released when it's cancelled.
+fn parked(label: string, how: fn()) {
+  let held = "held by ${label}"
+  defer note("${label} cleaned up, ${held}")
+  how()
+  note("${label} was never meant to get here")
+}
+
+fn earlyReturnCancels(): int {
+  let never: Channel<int> = Channel.bounded(1)
+  let full = Channel.bounded(1)
+  full.send("taking the only slot")
+  scope s {
+    s.spawn(() => parked("sleep", () => sleep(Duration.seconds(100))))
+    s.spawn(() => parked("recv", () => { let _ = never.recv() }))
+    s.spawn(() => parked("send", () => { full.send("blocked") }))
+    yield()
+    note("returning")
+    return 7
+  }
+}
+
+fn errorInBodyCancels(): Result<int, Error> {
+  scope s {
+    s.spawn(() => parked("try", () => sleep(Duration.seconds(100))))
+    yield()
+    let value = try fails()
+    return Ok(value)
+  }
+}
+
+fn fails(): Result<int, Error> { return Err(Error("the body failed")) }
+
+fn cancelReachesNestedScopes(): int {
+  scope outer {
+    outer.spawn(() => {
+      defer note("outer task cleaned up")
+      scope inner {
+        inner.spawn(() => parked("inner", () => sleep(Duration.seconds(100))))
+      }
+      note("never reached")
+    })
+    yield()
+    yield()
+    return 1
+  }
+}
+
+// A task that was cancelled before it started still starts, so whatever it was handed gets cleaned up, and stops at its first blocking point.
+fn cancelledBeforeStarting(): int {
+  scope s {
+    s.spawn(() => {
+      defer note("cleaned up")
+      note("started")
+      sleep(Duration.seconds(100))
+      note("not reached")
+    })
+    return 2
+  }
+}
+
+// The first error wins, and leaving the scope stops the rest.
+fn firstErrorCancels(): Result<int, string> {
+  let results: Channel<Result<int, string>> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => { sleep(Duration.millis(2)); results.send(Err("worker 1 failed")) })
+    s.spawn(() => parked("worker 2", () => sleep(Duration.seconds(100))))
+    let first = results.recv() else { return Ok(0) }
+    let value = try first
+    return Ok(value)
+  }
+}
+
+// Cleanup isn't cut short by the cancel that caused it, and can still park.
+fn cleanupCanPark(): int {
+  scope s {
+    s.spawn(() => {
+      defer {
+        sleep(Duration.millis(1))
+        note("slept during cleanup")
+      }
+      sleep(Duration.seconds(100))
+    })
+    yield()
+    return 3
+  }
+}
+
+fn main() {
+  print("${earlyReturnCancels()}")
+  // expect: returning
+  // expect: send cleaned up, held by send
+  // expect: recv cleaned up, held by recv
+  // expect: sleep cleaned up, held by sleep
+  // expect: 7
+  print("${debug(errorInBodyCancels())}")
+  // expect: try cleaned up, held by try
+  // expect: Err("the body failed")
+  print("${cancelReachesNestedScopes()}")
+  // expect: inner cleaned up, held by inner
+  // expect: outer task cleaned up
+  // expect: 1
+  print("${cancelledBeforeStarting()}")
+  // expect: started
+  // expect: cleaned up
+  // expect: 2
+  print("${debug(firstErrorCancels())}")
+  // expect: worker 2 cleaned up, held by worker 2
+  // expect: Err("worker 1 failed")
+  print("${cleanupCanPark()}")
+  // expect: slept during cleanup
+  // expect: 3
+}

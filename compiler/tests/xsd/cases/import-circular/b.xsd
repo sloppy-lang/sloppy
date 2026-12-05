@@ -1,0 +1,11 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:b" xmlns:a="urn:example:a" elementFormDefault="qualified">
+  <xs:import namespace="urn:example:a" schemaLocation="schema.xsd"/>
+  <xs:element name="file">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="a:folder" minOccurs="0"/>
+      </xs:sequence>
+      <xs:attribute name="size" type="xs:nonNegativeInteger" use="required"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

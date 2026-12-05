@@ -1,0 +1,446 @@
+// `net.lookup` against a fake name server on 127.0.0.1, which each test starts for itself and tells what to answer. Nothing here asks a real server: the resolver
+// reads only the file `SLOPPY_RESOLV_CONF` names, which tests/dns/test.sh sets and each test writes, naming only the fake servers. Then the answer parser on
+// hostile and mutated answers, through `net.readAnswer`.
+import std/net
+import std/time
+import std/collections { Set }
+import std/tasks { Atom, Cancel }
+import std/env
+import std/fs
+
+// What a fake server was asked.
+type Asked = { name: string, code: int, id: int, port: int, tcp: bool }
+
+// What a fake server sends back to a question, in order: each a datagram, or over TCP the first one only. None at all is silence.
+alias Answering = fn(Bytes, bool): List<Bytes>
+
+fn word(b: Bytes, at: int): int { return b.at(at) * 256 + b.at(at + 1) }
+
+fn wireName(name: string): Bytes {
+  let out = MutBytes.empty()
+  if name != "." {
+    for label in name.split(".") {
+      out.push(label.length)
+      out.pushAll(label.toBytes())
+    }
+  }
+  out.push(0)
+  return out.freeze()
+}
+
+// The name and kind of a query's question, which is never compressed.
+fn questionOf(query: Bytes): (string, int) {
+  var at = 12
+  var labels: List<string> = []
+  while query.at(at) != 0 {
+    let size = query.at(at)
+    labels = labels.add(query.slice(at + 1, to: at + 1 + size).toTextLossy())
+    at += 1 + size
+  }
+  return (labels.join("."), word(query, at + 1))
+}
+
+type Rr = { name: Bytes, code: int, data: Bytes }
+
+fn rr(name: string, code: int, data: Bytes): Rr { return Rr { name: wireName(name), code, data } }
+
+// An answer to `query`, with its question copied.
+fn reply(query: Bytes, answers: List<Rr>, rcode: int = 0, truncated: bool = false, id: int? = None): Bytes {
+  let out = MutBytes.empty()
+  let (name, code) = questionOf(query)
+  let ask = id ?? word(query, 0)
+  out.pushAll(Bytes.new([ask >> 8, ask & 255, 129 | (if truncated { 2 } else { 0 }), 128 | rcode, 0, 1, 0, answers.length, 0, 0, 0, 0]))
+  out.pushAll(wireName(name))
+  out.pushAll(Bytes.new([code >> 8, code & 255, 0, 1]))
+  for a in answers {
+    out.pushAll(a.name)
+    out.pushAll(Bytes.new([a.code >> 8, a.code & 255, 0, 1, 0, 0, 0, 60, a.data.length >> 8, a.data.length & 255]))
+    out.pushAll(a.data)
+  }
+  return out.freeze()
+}
+
+fn v4(a: int, b: int, c: int, d: int): Bytes { return Bytes.new([a, b, c, d]) }
+
+fn withWord(n: int, rest: Bytes): Bytes { return Bytes.join([Bytes.new([n >> 8, n & 255]), rest]) }
+
+fn txtData(parts: List<Bytes>): Bytes {
+  return Bytes.join(parts.map(p => Bytes.join([Bytes.new([p.length]), p])))
+}
+
+// Answers on UDP and TCP on the same port of 127.0.0.1, until its scope is cancelled. Says its port on `ready`, and what it was asked in `seen`. The first
+// `spoofed` datagrams of each answer go from another port.
+fn serve(answering: Answering, seen: Atom<List<Asked>>, ready: Channel<int>, spoofed: int = 0) {
+  let other = net.udp(host: "127.0.0.1").expect("a UDP socket")
+  let tcpPort: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      let tcp = net.listen("127.0.0.1", 0).expect("a TCP port")
+      tcpPort.send(tcp.port)
+      while let Ok(conn) = tcp.accept() {
+        let head = conn.readExactly(2) else { continue }
+        let query = conn.readExactly(word(head, 0)) else { continue }
+        let (name, code) = questionOf(query)
+        seen.update(xs => xs.add(Asked { name, code, id: word(query, 0), port: 0, tcp: true }))
+        if let first = answering(query, true).first() {
+          let _ = conn.write(withWord(first.length, first))
+        }
+        conn.close()
+      }
+    })
+    let port = tcpPort.recv().expect("the TCP port")
+    let udp = net.udp(host: "127.0.0.1", port: port).expect("a UDP socket on the TCP one's port")
+    ready.send(port)
+    while let Ok(d) = udp.receive() {
+      let (name, code) = questionOf(d.data)
+      seen.update(xs => xs.add(Asked { name, code, id: word(d.data, 0), port: d.port, tcp: false }))
+      for i, out in answering(d.data, false) {
+        let _ = (if i < spoofed { other } else { udp }).sendTo(out, d.host, d.port)
+      }
+    }
+  }
+}
+
+fn conf(text: string) {
+  let path = env.get("SLOPPY_RESOLV_CONF").expect("tests/dns/test.sh sets SLOPPY_RESOLV_CONF")
+  fs.writeText(path, text).expect("the settings written")
+}
+
+// Runs `work` with a fake server answering, then stops it, and gives what it was asked.
+fn withServer(answering: Answering, options: string, work: fn(), spoofed: int = 0): List<Asked> {
+  let seen: Atom<List<Asked>> = Atom.new([])
+  let ready: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => serve(answering, seen, ready, spoofed: spoofed))
+    let port = ready.recv().expect("the server's port")
+    conf("# a fake one\nnameserver [127.0.0.1]:${port}\n${options}\n")
+    work()
+    s.cancel()
+  }
+  return seen.get()
+}
+
+fn records(query: Bytes, _tcp: bool): List<Bytes> {
+  let (name, code) = questionOf(query)
+  if name.endsWith("missing.test") { return [reply(query, [], rcode: 3)] }
+  if name == "broken.test" { return [reply(query, [], rcode: 2)] }
+  if name == "refused.test" { return [reply(query, [], rcode: 5)] }
+  let answers = match code {
+    1 => [rr(name, 1, v4(192, 0, 2, 1)), rr(name, 1, v4(192, 0, 2, 2))]
+    28 => [rr(name, 28, Bytes.new([32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]))]
+    15 => [rr(name, 15, withWord(10, wireName("mx1.${name}"))), rr(name, 15, withWord(20, wireName("mx2.${name}")))]
+    16 => [rr(name, 16, txtData(["v=spf1 ".toBytes(), "-all".toBytes()])), rr(name, 16, txtData([Bytes.new([104, 105, 255])]))]
+    33 => [rr(name, 33, Bytes.join([withWord(1, withWord(5, withWord(993, wireName("imap.${name}"))))]))]
+    5 => [rr(name, 5, wireName("real.test"))]
+    12 => [rr(name, 12, wireName("host.example.test"))]
+    _ => []
+  }
+  return [reply(query, if name == "empty.test" { [] } else { answers })]
+}
+
+test "each kind of record, typed" {
+  let seen = withServer(records, "", () => {
+    assert net.lookup("example.test", net.A) == Ok(["192.0.2.1", "192.0.2.2"])
+    assert net.lookup("example.test", net.AAAA) == Ok(["2001:db8::1"])
+    assert net.lookup("example.test", net.MX) == Ok([net.MxRecord { priority: 10, host: "mx1.example.test" }, net.MxRecord { priority: 20, host: "mx2.example.test" }])
+    assert net.lookup("example.test", net.TXT) == Ok(["v=spf1 -all", "hi\u{FFFD}"])
+    assert net.lookup("_imaps._tcp.example.test", net.SRV) == Ok([net.SrvRecord { priority: 1, weight: 5, port: 993, target: "imap._imaps._tcp.example.test" }])
+    assert net.lookup("www.example.test", net.CNAME) == Ok(["real.test"])
+    assert net.lookup("192.0.2.1", net.PTR) == Ok(["host.example.test"])
+    assert net.lookup("2001:db8::1", net.PTR) == Ok(["host.example.test"])
+  })
+  let asked = seen.map(a => "${a.name} ${a.code}")
+  assert asked.contains("example.test 1")
+  assert asked.contains("1.2.0.192.in-addr.arpa 12")
+  assert asked.contains("1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.ip6.arpa 12")
+  assert seen.all(a => !a.tcp)
+}
+
+test "what went wrong is said" {
+  let _ = withServer(records, "options timeout:1 attempts:1", () => {
+    assert net.lookup("nobody.missing.test", net.A) == Err(net.LookupError.NoSuchName { name: "nobody.missing.test" })
+    assert net.lookup("empty.test", net.MX) == Err(net.LookupError.NoRecords { name: "empty.test", kind: "MX" })
+    let failed = net.lookup("broken.test", net.A)
+    assert failed is Err(.ServerFailed { .. })
+    if let Err(e) = failed { assert e.toString().endsWith("couldn't look up `broken.test`: it failed (SERVFAIL)") }
+    assert net.lookup("refused.test", net.A) is Err(.ServerFailed { .. })
+    let text = net.lookup("nobody.missing.test", net.A).context("finding it")
+    assert text.isErr()
+    if let Err(e) = text { assert e.message() == "finding it: `nobody.missing.test` doesn't exist" }
+  })
+}
+
+test "names that can't be asked about aren't" {
+  let seen = withServer(records, "", () => {
+    for bad in ["", "a..b", "${"x".repeat(64)}.test", "bücher.test", "a b.test", "a\u{0}b"] {
+      assert net.lookup(bad, net.A) is Err(.Failed { .. })
+    }
+    let long = "${"abcdefghi.".repeat(25)}test"
+    assert net.lookup(long, net.A) is Err(.Failed { .. })
+  })
+  assert seen.isEmpty()
+}
+
+test "a CNAME is followed to the records, and compressed names are read" {
+  let answering = (query: Bytes, _tcp: bool) => {
+    // www.example.test is a CNAME for a.example.test, written as `a` and a pointer to `example.test` in the question, and a.example.test's A record names
+    // itself by a pointer to the CNAME's data.
+    let (name, _) = questionOf(query)
+    let answer = MutBytes.empty()
+    answer.pushAll(Bytes.new([query.at(0), query.at(1), 129, 128, 0, 1, 0, 2, 0, 0, 0, 0]))
+    answer.pushAll(wireName(name))
+    answer.pushAll(Bytes.new([0, 1, 0, 1]))
+    answer.pushAll(Bytes.new([192, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 4, 1, 97, 192, 16]))
+    let target = answer.length - 4
+    answer.pushAll(Bytes.new([192 | (target >> 8), target & 255, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 198, 51, 100, 7]))
+    return [answer.freeze()]
+  }
+  let _ = withServer(answering, "", () => {
+    assert net.lookup("www.example.test", net.A) == Ok(["198.51.100.7"])
+    assert net.lookup("WWW.Example.TEST", net.A) == Ok(["198.51.100.7"])
+  })
+}
+
+test "answers to another question, with another ID, or from another port are left, and the right one is taken" {
+  let answering = (query: Bytes, _tcp: bool) => {
+    let other = Bytes.join([query.slice(0, to: 13), "z".toBytes(), query.slice(14)])
+    let right = reply(query, [rr("example.test", 1, v4(192, 0, 2, 9))])
+    return [
+      reply(query, [rr("example.test", 1, v4(6, 6, 6, 6))], id: (word(query, 0) + 1) % 65536),
+      reply(other, [rr("example.test", 1, v4(6, 6, 6, 7))]),
+      Bytes.join([right.slice(0, to: 2), Bytes.new([1]), right.slice(3)]), // not marked as an answer
+      right,
+    ]
+  }
+  let _ = withServer(answering, "", () => {
+    assert net.lookup("example.test", net.A) == Ok(["192.0.2.9"])
+  })
+  // A right answer from another port of the server's host is left too.
+  let twice = (query: Bytes, _tcp: bool) => [reply(query, [rr("example.test", 1, v4(6, 6, 6, 8))]), reply(query, [rr("example.test", 1, v4(192, 0, 2, 10))])]
+  let _ = withServer(twice, "", () => {
+    assert net.lookup("example.test", net.A) == Ok(["192.0.2.10"])
+  }, spoofed: 1)
+}
+
+test "IDs and ports are random" {
+  let seen = withServer(records, "", () => {
+    for _ in 0..40 { assert net.lookup("example.test", net.A).isOk() }
+  })
+  let ids = seen.fold(Set.empty<int>(), (set, a) => set.add(a.id))
+  let ports = seen.fold(Set.empty<int>(), (set, a) => set.add(a.port))
+  assert seen.length == 40
+  assert ids.length >= 36
+  assert ports.length >= 20
+  var steps = 0
+  for i in 1..seen.length { if seen[i].id == seen[i - 1].id + 1 { steps += 1 } }
+  assert steps < 3
+}
+
+test "a truncated answer is asked again over TCP" {
+  let answering = (query: Bytes, tcp: bool) => {
+    if !tcp { return [reply(query, [], truncated: true)] }
+    var many: List<Rr> = []
+    for i in 0..100 { many = many.add(rr("big.test", 16, txtData(["record ${i} ${"x".repeat(40)}".toBytes()]))) }
+    return [reply(query, many)]
+  }
+  let seen = withServer(answering, "", () => {
+    let found = net.lookup("big.test", net.TXT).expect("the records over TCP")
+    assert found.length == 100
+    assert found[99] == "record 99 ${"x".repeat(40)}"
+  })
+  assert seen.map(a => a.tcp) == [false, true]
+  // A server that hangs up over TCP, or answers another question there.
+  let hangs = (query: Bytes, tcp: bool) => if tcp { List.empty<Bytes>() } else { [reply(query, [], truncated: true)] }
+  let _ = withServer(hangs, "options attempts:1", () => {
+    let failed = net.lookup("big.test", net.TXT)
+    assert failed is Err(.ServerFailed { .. })
+    if let Err(e) = failed { assert e.toString().endsWith("couldn't look up `big.test`: the connection ended after 0 of 2 bytes") }
+  })
+  let other = (query: Bytes, tcp: bool) => {
+    if !tcp { return [reply(query, [], truncated: true)] }
+    return [reply(query, [], id: (word(query, 0) + 1) % 65536)]
+  }
+  let _ = withServer(other, "options attempts:1", () => {
+    let failed = net.lookup("big.test", net.TXT)
+    assert failed is Err(.BadAnswer { .. })
+    if let Err(e) = failed { assert e.toString().endsWith("answer for `big.test` can't be read: its answer over TCP is to another question") }
+  })
+}
+
+test "search domains and ndots" {
+  let answering = (query: Bytes, _tcp: bool) => {
+    let (name, _) = questionOf(query)
+    if name == "db.two.test" || name == "a.b.c" { return [reply(query, [rr(name, 1, v4(192, 0, 2, 3))])] }
+    return [reply(query, [], rcode: 3)]
+  }
+  let seen = withServer(answering, "search one.test two.test.\noptions ndots:2", () => {
+    assert net.lookup("db", net.A) == Ok(["192.0.2.3"])
+    assert net.lookup("a.b.c", net.A) == Ok(["192.0.2.3"])
+    assert net.lookup("x.y", net.A) == Err(net.LookupError.NoSuchName { name: "x.y" })
+    assert net.lookup("db.", net.A) == Err(net.LookupError.NoSuchName { name: "db" })
+  })
+  assert seen.map(a => a.name) == ["db.one.test", "db.two.test", "a.b.c", "x.y.one.test", "x.y.two.test", "x.y", "db"]
+}
+
+test "no records under one search domain beats no name under the next" {
+  let answering = (query: Bytes, _tcp: bool) => {
+    let (name, _) = questionOf(query)
+    if name == "db.one.test" { return [reply(query, [])] }
+    return [reply(query, [], rcode: 3)]
+  }
+  let _ = withServer(answering, "domain one.test", () => {
+    assert net.lookup("db", net.MX) == Err(net.LookupError.NoRecords { name: "db.one.test", kind: "MX" })
+  })
+}
+
+test "a server that doesn't answer runs out of time, and the next one is asked" {
+  let silent = (_query: Bytes, _tcp: bool) => List.empty<Bytes>()
+  let began = time.Now.instant().epochMillis()
+  let seen = withServer(silent, "options timeout:1 attempts:2", () => {
+    assert net.lookup("example.test", net.A) == Err(net.LookupError.TimedOut { name: "example.test" })
+  })
+  let took = time.Now.instant().epochMillis() - began
+  assert seen.length == 2
+  assert took >= 1900 && took < 4000
+  // The first is silent and the second answers.
+  let quiet: Atom<List<Asked>> = Atom.new([])
+  let ready: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => serve(silent, quiet, ready))
+    let first = ready.recv().expect("a port")
+    let _ = withServer(records, "", () => {
+      let path = env.get("SLOPPY_RESOLV_CONF").expect("set")
+      let text = fs.readText(path).expect("written")
+      conf("nameserver [127.0.0.1]:${first}\n${text}options timeout:1\n")
+      assert net.lookup("example.test", net.A) == Ok(["192.0.2.1", "192.0.2.2"])
+    })
+    s.cancel()
+  }
+  assert quiet.get().length == 1
+}
+
+test "a lookup waiting gives way to other tasks, and a Cancel stops it" {
+  let silent = (_query: Bytes, _tcp: bool) => List.empty<Bytes>()
+  let _ = withServer(silent, "options timeout:5 attempts:1", () => {
+    let ticks = Atom.new(0)
+    let began = time.Now.instant().epochMillis()
+    scope s {
+      s.spawn(() => {
+        for _ in 0..10 {
+          sleep(Duration.millis(10))
+          ticks.update(n => n + 1)
+        }
+      })
+      let stopped = Cancel.after(Duration.millis(300)).run(() => net.lookup("example.test", net.A))
+      assert stopped is Err(_)
+    }
+    assert ticks.get() == 10
+    assert time.Now.instant().epochMillis() - began < 2000
+  })
+}
+
+test "rotate shares the questions out" {
+  let one: Atom<List<Asked>> = Atom.new([])
+  let ready: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => serve(records, one, ready))
+    let first = ready.recv().expect("a port")
+    let seen = withServer(records, "", () => {
+      let path = env.get("SLOPPY_RESOLV_CONF").expect("set")
+      let text = fs.readText(path).expect("written")
+      conf("nameserver [127.0.0.1]:${first}\n${text}options rotate\n")
+      for _ in 0..30 { assert net.lookup("example.test", net.A).isOk() }
+    })
+    s.cancel()
+    assert seen.length > 0 && one.get().length > 0
+    assert seen.length + one.get().length == 30
+  }
+}
+
+test "the settings file has to be there when it's named" {
+  let path = env.get("SLOPPY_RESOLV_CONF").expect("set")
+  let _ = fs.remove(path)
+  let failed = net.lookup("example.test", net.A)
+  assert failed is Err(.Failed { .. })
+  if let Err(e) = failed { assert e.toString().startsWith("can't read ${path}, which `SLOPPY_RESOLV_CONF` names") }
+}
+
+// Answers built by hand that a broken or hostile server could send.
+fn header(an: int): Bytes { return Bytes.new([0, 0, 129, 128, 0, 1, an >> 8, an & 255, 0, 0, 0, 0]) }
+
+fn questionPart(): Bytes { return Bytes.join([wireName("example.com"), Bytes.new([0, 1, 0, 1])]) }
+
+fn rrBytes(name: Bytes, code: int, data: Bytes): Bytes {
+  return Bytes.join([name, Bytes.new([code >> 8, code & 255, 0, 1, 0, 0, 0, 60, data.length >> 8, data.length & 255]), data])
+}
+
+test "hostile answers are refused, never followed" {
+  let lines = (message: Bytes) => net.readAnswer(message).lines()
+  let q = questionPart()
+  // A pointer to itself, one forward, two that point to each other, and a pointer past the end.
+  for name in [Bytes.new([192, 29]), Bytes.new([192, 40]), Bytes.new([1, 97, 192, 29]), Bytes.new([192, 255])] {
+    let said = lines(Bytes.join([header(1), q, rrBytes(name, 1, v4(1, 2, 3, 4))]))
+    assert said[0] == "127.0.0.1's answer for `example.com` can't be read: a record's name is broken"
+  }
+  // A label past the end, and many records said with few there.
+  assert lines(Bytes.join([header(1), q, Bytes.new([40, 97, 98])]))[0].endsWith("a record's name is broken")
+  assert lines(Bytes.join([header(65535), q, rrBytes(wireName("example.com"), 1, v4(1, 2, 3, 4))]))[0].endsWith("a record's name is broken")
+  // Data past the end, and data the wrong size for an A record.
+  let cut = rrBytes(wireName("example.com"), 1, v4(1, 2, 3, 4))
+  assert lines(Bytes.join([header(1), q, cut.slice(0, to: cut.length - 1)]))[0].endsWith("a record's data goes past its end")
+  assert lines(Bytes.join([header(1), q, rrBytes(wireName("example.com"), 1, Bytes.new([1, 2, 3]))]))[0].endsWith("one of its A records can't be read")
+  // A name of more than 255 bytes.
+  let long = MutBytes.empty()
+  long.pushAll(header(1))
+  long.pushAll(q)
+  for _ in 0..5 {
+    long.push(63)
+    long.pushAll("a".repeat(63).toBytes())
+  }
+  long.pushAll(Bytes.new([0, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 1, 2, 3, 4]))
+  assert lines(long.freeze())[0].endsWith("a record's name is broken")
+  // An MX whose host runs past its data, and a TXT string that does.
+  assert lines(Bytes.join([header(1), q, rrBytes(wireName("example.com"), 15, Bytes.new([0, 1, 3, 109, 120, 0]))]))[2].endsWith("one of its MX records can't be read")
+  assert lines(Bytes.join([header(1), q, rrBytes(wireName("example.com"), 16, Bytes.new([5, 104, 105]))]))[3].endsWith("one of its TXT records can't be read")
+  // And a good one reads as it should.
+  let good = Bytes.join([header(1), q, rrBytes(Bytes.new([192, 12]), 15, withWord(5, Bytes.new([2, 109, 120, 192, 12])))])
+  assert lines(good)[2] == "[MxRecord { priority: 5, host: \"mx.example.com\" }]"
+}
+
+// SplitMix64, so a failing case can be found again from its number.
+fn mixed(seed: int): int {
+  var z = seed +% -7046029254386353131
+  z = (z ^ ((z >> 30) & 17179869183)) *% -4658895280553007687
+  z = (z ^ ((z >> 27) & 137438953471)) *% -7723592293110705685
+  return (z ^ ((z >> 31) & 8589934591)) & 2147483647
+}
+
+test "mutated answers are read or refused, and nothing else" (timeout: "600s") {
+  let q = questionPart()
+  let seeds = [
+    Bytes.join([header(2), q, rrBytes(Bytes.new([192, 12]), 5, Bytes.new([3, 119, 119, 119, 192, 12])), rrBytes(Bytes.new([192, 41]), 1, v4(1, 2, 3, 4))]),
+    Bytes.join([header(1), q, rrBytes(Bytes.new([192, 12]), 15, withWord(5, Bytes.new([2, 109, 120, 192, 12])))]),
+    Bytes.join([header(1), q, rrBytes(Bytes.new([192, 12]), 33, withWord(1, withWord(2, withWord(443, wireName("web.example.com")))))]),
+    Bytes.join([header(1), q, rrBytes(Bytes.new([192, 12]), 16, txtData(["one".toBytes(), "two".toBytes()]))]),
+    Bytes.join([header(1), q, rrBytes(Bytes.new([192, 12]), 28, Bytes.new([32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]))]),
+  ]
+  let rounds = (env.get("DNS_FUZZ") ?? "20000").toInt() ?? 20000
+  var read = 0
+  for round in 0..rounds {
+    let seed = seeds[round % seeds.length]
+    let changed = seed.toMut()
+    var r = mixed(round)
+    for _ in 0..(1 + r % 4) {
+      r = mixed(r)
+      let at = r % changed.length
+      r = mixed(r)
+      // Mostly bytes that matter to names and lengths: 192 and up start a pointer.
+      changed.set(at, if r % 3 == 0 { 192 + r % 64 } else { r % 256 })
+    }
+    r = mixed(r)
+    let length = if r % 4 == 0 { r % (changed.length + 1) } else { changed.length }
+    let said = net.readAnswer(changed.slice(0, to: length))
+    if !said.contains("can't be read") { read += 1 }
+  }
+  print("${rounds} mutated answers: ${read} read in full, the rest refused")
+}

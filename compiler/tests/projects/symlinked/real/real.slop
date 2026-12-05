@@ -1,0 +1,2 @@
+pub type Thing = { n: int }
+pub fn make(): Thing { return Thing { n: 1 } }

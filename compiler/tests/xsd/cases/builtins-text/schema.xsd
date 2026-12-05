@@ -1,0 +1,22 @@
+<!-- What the built-in binary, URI, name and string types take as written.
+     The root takes any of its children, any number of times, in any order: each child is one type under test. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element name="hex" type="xs:hexBinary"/>
+        <xs:element name="base64" type="xs:base64Binary"/>
+        <xs:element name="uri" type="xs:anyURI"/>
+        <xs:element name="qname" type="xs:QName"/>
+        <xs:element name="language" type="xs:language"/>
+        <xs:element name="string" type="xs:string"/>
+        <xs:element name="normalized" type="xs:normalizedString"/>
+        <xs:element name="token" type="xs:token"/>
+        <xs:element name="name" type="xs:Name"/>
+        <xs:element name="ncname" type="xs:NCName"/>
+        <xs:element name="nmtoken" type="xs:NMTOKEN"/>
+        <xs:element name="nmtokens" type="xs:NMTOKENS"/>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

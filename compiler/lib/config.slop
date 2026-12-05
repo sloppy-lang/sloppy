@@ -1,0 +1,641 @@
+// Reads a program's settings into its own type, from files and the environment. The type declares what settings exist, what each means and which are required.
+// A file only sets what differs, so `database: { pool: { max: 40 } }` leaves everything else as it was.
+//
+//   import std/config
+//   import std/format { Redacted }
+//
+//   type Pool = { max: int = 10, wait: Duration = Duration.seconds(5) }
+//   type App = { port: int = 8080, url: Redacted<string>, pool: Pool = Pool {} }
+//   let app = try config.load<App>("config/app.scoop", env: "SHOP")
+//
+// A file that exists at compile time is read then too, from the project's root, so a setting that doesn't exist doesn't compile: see `load`.
+// At runtime, the path is from the directory it was started in. A file that isn't there is skipped, so a program can run with the defaults,
+// and `load` reports it on stderr, with the directory it looked in, as one started somewhere else misses its file that way.
+//
+// Later layers win:
+//
+// - the defaults in the type
+// - that file
+// - `config/app.prod.scoop` for each profile in `SLOPPY_PROFILE=prod,eu`
+// - the environment, as `SHOP_POOL_MAX=60`
+//
+// A file uses Sloppy's own syntax and is never run: `key: value` on each line, numbers, `true`, `false`, `None`, strings in double quotes or backticks, or three of either for one over several lines, `{ }`,
+// `[ ]`, `"quoted.keys": 1`, and `.Prod` or `.Postgres { url: "..." }` for variants. Anything else goes in quotes, as `wait: "2s"`.
+//
+// A program that has `import std/yaml` too can load a file whose name ends in `.yaml` or `.yml`, for settings that another tool has to read as well. Its
+// profiles are `app.prod.yaml`, a variant is its name or a map with `type`, as in JSON, and the rest is the same. With `import std/toml`, a file whose name
+// ends in `.toml` is read the same way.
+import std/json
+import std/collections { MutMap, Map }
+import std/env
+import std/fs
+import std/io { stderr }
+
+fn systemEnvironment(name: string): string? { return env.get(name) }
+
+// Reports every problem at once, one line each, with where it came from. The file at `path` can be missing if the type's defaults are enough, which is reported on
+// stderr in a line naming it and the directory it was looked for from, but a profile's file can't, so a typo like `prdo` doesn't quietly run with the base settings. `env` is the environment variable prefix; `""` means none, so `DATABASE_URL` is
+// read for `databaseUrl`. Without `env`, the environment isn't read. Lists, and what's in a `Map` or a variant, can only be set in a file. `profiles` and
+// `environment` are for tests, and for programs that find their profiles another way.
+//
+// The path is written out, so a file that exists at compile time is read then too, with its profiles' files beside it, and a setting that
+// doesn't exist or a value that doesn't fit its type doesn't compile. `loadFrom` takes a path that's only known at runtime.
+pub fn load<T: Marshal>(comptime path: File<T>, env: string? = None, profiles: List<string>? = None, environment: fn(string): string? = systemEnvironment): Result<T, Error> {
+  // A file written out is most likely meant to be there, as one found when the program is built and missed when it runs, from another directory, would be.
+  if !fs.exists(path.value) { stderr.print("config: ${path.value} isn't there, looked for from ${fs.realPath(".").ok() ?? "."}, so nothing is read from it") }
+  return loadFrom<T>(path.value, env: env, profiles: profiles, environment: environment)
+}
+
+// The path of a settings file for a `T`. One written out is read at compile time, if it exists, from the project's root: see `load`.
+// Nothing is checked about one at runtime, where the file may be another, and `load` handles it.
+pub type File<T: Marshal>(string) where fileProblem<T>(self)
+
+// What's wrong in the file and in each profile's over it, as `load` would say it. A setting that isn't given isn't wrong here, as another layer or the
+// environment may give it.
+fn fileProblem<T: Marshal>(path: string): string? {
+  if !__askedInABuild() { return None }
+  let types = __types()
+  let shape = __describe<T>(types)
+  let problems = MutList.empty<string>()
+  let base = if fs.exists(path) { [path] } else { [] }
+  if !base.isEmpty() { misfits<T>(base, shape, types, problems) }
+  let cut = (path.lastIndexOf("/") ?? -1) + 1
+  let name = path.slice(cut)
+  let dot = name.lastIndexOf(".") ?? name.length
+  let stem = "${name.slice(0, to: dot)}."
+  let ending = name.slice(dot)
+  for found in fs.list(if cut == 0 { "." } else { path.slice(0, to: cut) }) ?? [] {
+    if found != name && found.startsWith(stem) && found.endsWith(ending) && found.length > stem.length + ending.length {
+      misfits<T>(base.add("${path.slice(0, to: cut)}${found}"), shape, types, problems)
+    }
+  }
+  return if problems.length == 0 { None } else { Some(problems.freeze().join("\n")) }
+}
+
+fn misfits<T: Marshal>(files: List<string>, shape: __Shape, types: __Types, problems: MutList<string>) {
+  let found = MutList.empty<string>()
+  let at = MutMap.empty<string, string>()
+  var wire = __Wire.Fields(Map.empty())
+  for file in files { wire = read(file, wire, shape, types, at, found) }
+  if found.length == 0 {
+    refuseUnknown(wire, shape, "", types, at, found)
+    if let Err(wrong) = json.__from<T>(wire, pathForm: .Pointer) {
+      for p in wrong.problems {
+        if p.code != "missing" { found.push(said(p.fields.first() ?? "", p.message, at)) }
+      }
+    }
+  }
+  for problem in found.freeze() {
+    if !problems.freeze().contains(problem) { problems.push(problem) }
+  }
+}
+
+// As `load`, for a path that's only known at runtime, so nothing is read at compile time.
+pub fn loadFrom<T: Marshal>(path: string, env: string? = None, profiles: List<string>? = None, environment: fn(string): string? = systemEnvironment): Result<T, Error> {
+  let problems = MutList.empty<string>()
+  let at = MutMap.empty<string, string>()
+  var wire = __Wire.Fields(Map.empty())
+  let types = __types()
+  let shape = __describe<T>(types)
+  if fs.exists(path) { wire = read(path, wire, shape, types, at, problems) }
+  for profile in profiles ?? named(environment("SLOPPY_PROFILE") ?? "") {
+    let file = profilePath(path, profile)
+    if fs.exists(file) {
+      wire = read(file, wire, shape, types, at, problems)
+    } else {
+      problems.push("the profile `${profile}` has no file: there's nothing at ${file}")
+    }
+  }
+  // Whatever else would be said is about what that file would have set.
+  if problems.length > 0 { return Err(all(problems)) }
+  if let prefix = env { wire = fromEnvironment(wire, shape, prefix, environment, types, at, problems) }
+  refuseUnknown(wire, shape, "", types, at, problems)
+  match json.__from<T>(wire, pathForm: .Pointer) {
+    Ok(value) => { if problems.length == 0 { return Ok(value) } }
+    Err(found) => {
+      for p in found.problems { problems.push(said(p.fields.first() ?? "", p.message, at)) }
+    }
+  }
+  return Err(all(problems))
+}
+
+fn all(problems: MutList<string>): Error {
+  return Error("the configuration has ${problems.length} ${if problems.length == 1 { "problem" } else { "problems" }}:\n  ${problems.freeze().join("\n  ")}")
+}
+
+fn named(text: string): List<string> { return text.split(",").map(p => p.trim(ascii: true)).filter(p => !p.isEmpty()) }
+
+// `config/app.scoop` for `prod` is `config/app.prod.scoop`, and a file with no extension gets one.
+fn profilePath(path: string, profile: string): string {
+  let start = (path.lastIndexOf("/") ?? -1) + 1
+  let dot = path.lastIndexOf(".") else { return "${path}.${profile}" }
+  if dot <= start { return "${path}.${profile}" }
+  return "${path.slice(0, to: dot)}.${profile}${path.slice(dot)}"
+}
+
+fn read(path: string, onto: __Wire, shape: __Shape, types: __Types, at: MutMap<string, string>, problems: MutList<string>): __Wire {
+  let text = fs.readText(path) else e {
+    problems.push("${path}: ${e.message()}")
+    return onto
+  }
+  let lines = MutMap.empty<string, string>()
+  let settings = layer(path, text, shape, types, lines) else why {
+    problems.push(why)
+    return onto
+  }
+  for entry in lines.freeze().entries() { at.put(entry.key, "${path}:${entry.value}") }
+  return merge(onto, settings)
+}
+
+// What a file's text sets, and into `lines` where each value is, as the `Reader` below has it. In a program that imports `yaml`, `config_yaml.slop`
+// reads a file whose name ends in `.yaml` or `.yml` as YAML here, with `shape` saying where a `1.10` is text. Any other program has no YAML reader in it.
+// `config_toml.slop` does the same for `.toml`.
+fn layer(path: string, text: string, shape: __Shape, types: __Types, lines: MutMap<string, string>): Result<__Wire, string> {
+  if path.endsWith(".yaml") || path.endsWith(".yml") || path.endsWith(".toml") { return Err("${path}: a YAML or TOML file is read in a program that imports `yaml` or `toml`, and this one doesn't") }
+  let reader = Reader { text, source: path, at: 0, line: 1, lineStart: 0, lines }
+  return reader.fields("", None, 0, 0)
+}
+
+// Objects key by key, and anything else, a list included, is replaced whole.
+fn merge(under: __Wire, over: __Wire): __Wire {
+  if let (__Wire.Fields(a), __Wire.Fields(b)) = (under, over) {
+    var out = a
+    for entry in b.entries() { out = out.put(entry.key, merge(a.get(entry.key) ?? __Wire.Absent, entry.value)) }
+    return __Wire.Fields(out)
+  }
+  return over
+}
+
+type Setting = { path: List<string>, name: string, shape: __Shape }
+
+fn fromEnvironment(wire: __Wire, shape: __Shape, prefix: string, environment: fn(string): string?, types: __Types, at: MutMap<string, string>, problems: MutList<string>): __Wire {
+  let found = MutList.empty<Setting>()
+  settings(shape, [], prefix, types, [], found)
+  let taken = MutMap.empty<string, string>()
+  var out = wire
+  for s in found {
+    let dotted = s.path.join(".")
+    if let other = taken.get(s.name) {
+      problems.push("`${other}` and `${dotted}` are both ${s.name} in the environment")
+      continue
+    }
+    taken.put(s.name, dotted)
+    if let text = environment(s.name) {
+      out = put(out, s.path, 0, fromText(text, s.shape))
+      at.put(pointerOf(s.path), s.name)
+    }
+  }
+  return out
+}
+
+// What can be set from outside: anything that's one value, in records all the way down.
+fn settings(shape: __Shape, path: List<string>, name: string, types: __Types, seen: List<string>, out: MutList<Setting>) {
+  match shape {
+    __Shape.Named(id) => {
+      if seen.contains(id) { return }
+      if let found = types.named.get(id) { settings(found.shape, path, name, types, seen.add(id), out) }
+    }
+    __Shape.Maybe(inner) => { settings(inner, path, name, types, seen, out) }
+    __Shape.Secret(inner) => { settings(inner, path, name, types, seen, out) }
+    __Shape.Record(fields) => {
+      for f in fields {
+        let part = upperSnake(f.name)
+        settings(f.shape, path.add(f.name), if name.isEmpty() { part } else { "${name}_${part}" }, types, seen, out)
+      }
+    }
+    __Shape.Prim(_) => { out.push(Setting { path, name, shape }) }
+    __Shape.Names(_) => { out.push(Setting { path, name, shape }) }
+    _ => {}
+  }
+}
+
+fn upperSnake(name: string): string { // `poolSize` is `POOL_SIZE`, and `userID` is `USER_ID`, as `Casing.SnakeCase` has it in capitals
+  return __respell(name, "_").upper(ascii: true)
+}
+
+// Converts to what the type wants. What can't be converted stays text, and reading then reports it as wrong.
+fn fromText(text: string, shape: __Shape): __Wire {
+  match shape {
+    __Shape.Prim(kind) => {
+      if kind == "string" || kind == "Char" { return __Wire.Text(text) }
+      if kind == "bool" {
+        if text == "true" { return __Wire.Flag(true) }
+        if text == "false" { return __Wire.Flag(false) }
+        return __Wire.Text(text)
+      }
+      return if __isNumber(text) { __Wire.Number(text) } else { __Wire.Text(text) }
+    }
+    _ => { return __Wire.Text(text) }
+  }
+}
+
+fn put(into: __Wire, path: List<string>, at: int, value: __Wire): __Wire {
+  if at == path.length { return value }
+  let fields: Map<string, __Wire> = if let __Wire.Fields(f) = into { f } else { Map.empty() }
+  return __Wire.Fields(fields.put(path[at], put(fields.get(path[at]) ?? __Wire.Absent, path, at + 1, value)))
+}
+
+fn escaped(key: string): string { return key.replace("~", "~0").replace("/", "~1") }
+
+fn pointerOf(path: List<string>): string { return path.map(p => "/${escaped(p)}").join("") }
+
+// A misspelt key would otherwise do nothing at all.
+fn refuseUnknown(wire: __Wire, shape: __Shape, pointer: string, types: __Types, at: MutMap<string, string>, problems: MutList<string>) {
+  match shape {
+    __Shape.Named(id) => {
+      if let found = types.named.get(id) { refuseUnknown(wire, found.shape, pointer, types, at, problems) }
+    }
+    __Shape.Maybe(inner) => { refuseUnknown(wire, inner, pointer, types, at, problems) }
+    __Shape.Secret(inner) => { refuseUnknown(wire, inner, pointer, types, at, problems) }
+    __Shape.Items(inner) | __Shape.Unique(inner) => {
+      if let __Wire.Items(items) = wire {
+        for i, item in items { refuseUnknown(item, inner, "${pointer}/${i}", types, at, problems) }
+      }
+    }
+    __Shape.Tuple(shapes) => {
+      if let __Wire.Items(items) = wire {
+        for i, item in items {
+          if i < shapes.length { refuseUnknown(item, shapes[i], "${pointer}/${i}", types, at, problems) }
+        }
+      }
+    }
+    __Shape.Keyed(inner) => {
+      if let __Wire.Fields(fields) = wire {
+        for entry in fields.entries() { refuseUnknown(entry.value, inner, "${pointer}/${escaped(entry.key)}", types, at, problems) }
+      }
+    }
+    __Shape.Record(known) => { refuseKeys(wire, known, [], pointer, types, at, problems) }
+    __Shape.Variants(variants) => {
+      if let __Wire.Fields(fields) = wire, let __Wire.Text(tag) = fields.get("type") ?? __Wire.Absent {
+        if let variant = variants.find(v => v.name == tag) { refuseKeys(wire, variant.fields, ["type"], pointer, types, at, problems) }
+      }
+    }
+    _ => {}
+  }
+}
+
+fn refuseKeys(wire: __Wire, known: List<__ShapeField>, also: List<string>, pointer: string, types: __Types, at: MutMap<string, string>, problems: MutList<string>) {
+  let __Wire.Fields(fields) = wire else { return }
+  for entry in fields.entries() {
+    let here = "${pointer}/${escaped(entry.key)}"
+    if let f = known.find(f => f.name == entry.key) {
+      refuseUnknown(entry.value, f.shape, here, types, at, problems)
+    } else if !also.contains(entry.key) {
+      problems.push(said(here, "there's no such setting, and what there is here is ${known.map(f => f.name).join(", ")}", at, onKey: true))
+    }
+  }
+}
+
+// A problem with where it is, as `config/app.scoop:3:9: pool.max: ...`: at the value, at its key for one that's no setting, or at the nearest
+// object around it that's in a file, for one that isn't there at all.
+fn said(pointer: string, message: string, at: MutMap<string, string>, onKey: bool = false): string {
+  let name = pointer.split("/").filter(p => !p.isEmpty()).map(p => p.replace("~1", "/").replace("~0", "~")).join(".")
+  let what = if name.isEmpty() { message } else { "${name}: ${message}" }
+  if onKey, let where = at.get("#${pointer}") { return "${where}: ${what}" }
+  var around = pointer
+  while !around.isEmpty() {
+    if let where = at.get(around) { return "${where}: ${what}" }
+    around = around.slice(0, to: around.lastIndexOf("/") ?? 0)
+  }
+  return what
+}
+
+// `lines` has where each value is, as `line:column`, by its JSON pointer, and where each key is by `#` and its pointer.
+mutable type Reader = { text: string, source: string, var at: int, var line: int, var lineStart: int, lines: MutMap<string, string> }
+
+fn Reader.fail(self, why: string): string { return "${self.source}:${self.line}:${self.at - self.lineStart + 1}: ${why}" }
+
+// The same, about what's at `offset`, as a `{` that's never closed.
+fn Reader.failAt(self, offset: int, why: string): string {
+  var line = 1
+  var start = 0
+  for i in 0..offset {
+    if self.text.byteAt(i) == 0x0A {
+      line += 1
+      start = i + 1
+    }
+  }
+  return "${self.source}:${line}:${offset - start + 1}: ${why}"
+}
+
+fn Reader.here(self): string { return "${self.line}:${self.at - self.lineStart + 1}" }
+
+fn Reader.byte(self): int? { return if self.at < self.text.length { self.text.byteAt(self.at) } else { None } }
+
+fn Reader.next(self): int? { return if self.at + 1 < self.text.length { self.text.byteAt(self.at + 1) } else { None } }
+
+fn Reader.skipSpace(self) {
+  while let b = self.byte() {
+    if b == 0x20 || b == 0x09 || b == 0x0D {
+      self.at += 1
+    } else if b == 0x2F && self.next() == Some(0x2F) {
+      self.at = self.text.indexOf("\n", from: self.at) ?? self.text.length
+    } else {
+      return
+    }
+  }
+}
+
+fn Reader.skipLines(self) {
+  self.skipSpace()
+  while self.byte() == Some(0x0A) {
+    self.at += 1
+    self.line += 1
+    self.lineStart = self.at
+    self.skipSpace()
+  }
+}
+
+// `key: value`s, up to `closer` or the end of the file. `opened` is where the `{` is, for one that's never closed.
+fn Reader.fields(self, pointer: string, closer: int?, depth: int, opened: int): Result<__Wire, string> {
+  var out: Map<string, __Wire> = Map.empty()
+  while true {
+    self.skipLines()
+    let b = self.byte() else {
+      if closer != None { return Err(self.failAt(opened, "this `{` is never closed")) }
+      return Ok(__Wire.Fields(out))
+    }
+    if Some(b) == closer {
+      self.at += 1
+      return Ok(__Wire.Fields(out))
+    }
+    let keyAt = self.at
+    let keyPlace = self.here()
+    let key = try self.key()
+    if out.has(key) {
+      self.at = keyAt
+      return Err(self.fail("`${key}` is set twice"))
+    }
+    self.skipSpace()
+    if self.byte() != Some(0x3A) { return Err(self.fail("`${key}` needs a `:` and its value after it")) }
+    self.at += 1
+    self.skipLines()
+    self.lines.put("#${pointer}/${escaped(key)}", keyPlace)
+    let value = try self.value("${pointer}/${escaped(key)}", depth)
+    out = out.put(key, value)
+    try self.afterItem(closer)
+  }
+  return Err(self.fail("unreachable"))
+}
+
+// A new line or a comma comes between things, and neither is needed before what closes them.
+fn Reader.afterItem(self, closer: int?): Result<void, string> {
+  self.skipSpace()
+  let b = self.byte() else { return Ok() }
+  if b == 0x2C {
+    self.at += 1
+    return Ok()
+  }
+  if b != 0x0A && Some(b) != closer { return Err(self.fail("`${self.text.slice(self.at, to: self.at + 1)}` after a value, where a new line or a `,` should be")) }
+  return Ok()
+}
+
+fn isWordByte(b: int): bool { return (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x5F }
+
+fn Reader.word(self): string {
+  let start = self.at
+  while let b = self.byte() {
+    if !isWordByte(b) { break }
+    self.at += 1
+  }
+  return self.text.slice(start, to: self.at)
+}
+
+fn Reader.key(self): Result<string, string> {
+  if self.byte() == Some(0x22) { return self.string() }
+  let word = self.word()
+  if word.isEmpty() || (word.byteAt(0) >= 0x30 && word.byteAt(0) <= 0x39) { return Err(self.fail("a key is a name, or text in double quotes")) }
+  return Ok(word)
+}
+
+fn Reader.value(self, pointer: string, depth: int): Result<__Wire, string> {
+  if depth >= 128 { return Err(self.fail("this goes more than 128 levels deep")) }
+  self.lines.put(pointer, self.here())
+  let b = self.byte() else { return Err(self.fail("a value should be here")) }
+  if b == 0x22 { return Ok(__Wire.Text(try self.string())) }
+  if b == 0x60 { return Ok(__Wire.Text(try self.raw())) }
+  if b == 0x7B {
+    self.at += 1
+    return self.fields(pointer, Some(0x7D), depth + 1, self.at - 1)
+  }
+  if b == 0x5B { return self.list(pointer, depth) }
+  if b == 0x2E { return self.variant(pointer, depth) }
+  if b == 0x2D || (b >= 0x30 && b <= 0x39) { return self.number() }
+  let start = self.at
+  let word = self.word()
+  if word == "true" { return Ok(__Wire.Flag(true)) }
+  if word == "false" { return Ok(__Wire.Flag(false)) }
+  if word == "None" { return Ok(__Wire.Null) }
+  self.at = start
+  if word.isEmpty() { return Err(self.fail("a value should be here: anything but a number, `true`, `false` or `None` goes in quotes")) }
+  return Err(self.fail("`${word}` has to be in quotes, as \"${word}\""))
+}
+
+fn Reader.list(self, pointer: string, depth: int): Result<__Wire, string> {
+  let opened = self.at
+  self.at += 1
+  let items = MutList.empty<__Wire>()
+  while true {
+    self.skipLines()
+    let b = self.byte() else { return Err(self.failAt(opened, "this `[` is never closed")) }
+    if b == 0x5D {
+      self.at += 1
+      return Ok(__Wire.Items(items.freeze()))
+    }
+    items.push(try self.value("${pointer}/${items.length}", depth + 1))
+    try self.afterItem(Some(0x5D))
+  }
+  return Err(self.fail("unreachable"))
+}
+
+// `.Prod` reads as its name. `.Postgres { ... }` reads as its fields with `type` set to the name, and `.Name(x)` as `type` and `value`, as on the wire.
+fn Reader.variant(self, pointer: string, depth: int): Result<__Wire, string> {
+  self.at += 1
+  let name = self.word()
+  if name.isEmpty() { return Err(self.fail("a variant's name should be after the `.`")) }
+  self.skipSpace()
+  if self.byte() == Some(0x7B) {
+    self.at += 1
+    let body = try self.fields(pointer, Some(0x7D), depth + 1, self.at - 1)
+    let __Wire.Fields(fields) = body else { return Ok(body) }
+    if fields.has("type") { return Err(self.fail("a variant can't have a field called `type` here, as that's what says which it is")) }
+    return Ok(__Wire.Fields(fields.put("type", __Wire.Text(name))))
+  }
+  if self.byte() == Some(0x28) {
+    self.at += 1
+    self.skipLines()
+    let value = try self.value("${pointer}/value", depth + 1)
+    self.skipLines()
+    if self.byte() != Some(0x29) { return Err(self.fail("this should be the `)` of `.${name}(`")) }
+    self.at += 1
+    return Ok(__Wire.Fields(Map.empty<string, __Wire>().put("type", __Wire.Text(name)).put("value", value)))
+  }
+  return Ok(__Wire.Text(name))
+}
+
+fn Reader.number(self): Result<__Wire, string> {
+  let start = self.at
+  self.at += 1
+  while let b = self.byte() {
+    let afterExponent = (b == 0x2B || b == 0x2D) && (self.text.byteAt(self.at - 1) == 0x65 || self.text.byteAt(self.at - 1) == 0x45)
+    if !isWordByte(b) && b != 0x2E && !afterExponent { break }
+    self.at += 1
+  }
+  let written = self.text.slice(start, to: self.at)
+  let digits = written.replace("_", "")
+  if __isNumber(digits) { return Ok(__Wire.Number(digits)) }
+  self.at = start
+  return Err(self.fail("`${written}` isn't a number, so it has to be in quotes, as \"${written}\""))
+}
+
+// Whether the next three bytes are all this one, which is how a multi-line string opens and closes.
+fn Reader.threeAt(self, at: int, b: int): bool {
+  return at + 2 < self.text.length && self.text.byteAt(at) == b && self.text.byteAt(at + 1) == b && self.text.byteAt(at + 2) == b
+}
+
+// A multi-line string, in `"""` or three backticks, by the rules a program's has: its text starts on the line after the quotes and ends on the line before the
+// closing ones, and whatever is before those is taken off the front of each line. A line break is `\n`, however the file has it.
+fn Reader.multiline(self, raw: bool): Result<string, string> {
+  let quote = if raw { 0x60 } else { 0x22 }
+  let quotes = if raw { "```" } else { "\"\"\"" }
+  var close = self.at + 3
+  while !self.threeAt(close, quote) {
+    if close >= self.text.length { return Err(self.fail("this string is never closed")) }
+    close += if !raw && self.text.byteAt(close) == 0x5C { 2 } else { 1 }
+  }
+  var at = self.at + 3
+  if self.text.byteAt(at) == 0x0D { at += 1 }
+  if at >= close || self.text.byteAt(at) != 0x0A { return Err(self.fail("the text of a multi-line string starts on the line after `${quotes}`")) }
+  at += 1
+  var closingLine = close
+  while closingLine > at && self.text.byteAt(closingLine - 1) != 0x0A { closingLine -= 1 }
+  let indent = self.text.slice(closingLine, to: close)
+  if !indent.trim(ascii: true).isEmpty() { return Err(self.fail("the closing `${quotes}` of a multi-line string goes on its own line")) }
+  let lines = MutList.empty<string>()
+  while at < closingLine {
+    self.line += 1
+    self.lineStart = at
+    var end = at
+    while self.text.byteAt(end) != 0x0A { end += 1 }
+    var stop = end
+    if stop > at && self.text.byteAt(stop - 1) == 0x0D { stop -= 1 }
+    let line = self.text.slice(at, to: stop)
+    self.at = at
+    if line.startsWith(indent) {
+      self.at += indent.length
+    } else if line.trim(ascii: true).isEmpty() {
+      self.at = stop
+    } else {
+      return Err(self.fail("this line of a multi-line string is indented less than its closing `${quotes}`"))
+    }
+    if raw {
+      lines.push(self.text.slice(self.at, to: stop))
+    } else {
+      var out = ""
+      var start = self.at
+      while self.at < stop {
+        let b = self.text.byteAt(self.at)
+        if b == 0x24 && self.next() == Some(0x7B) { return Err(self.fail("a file can't use `\${...}`: write `\\$`, or use a raw string in backticks")) }
+        if b == 0x5C {
+          out = "${out}${self.text.slice(start, to: self.at)}${try self.escape()}"
+          start = self.at
+        } else {
+          self.at += 1
+        }
+      }
+      lines.push("${out}${self.text.slice(start, to: stop)}")
+    }
+    at = end + 1
+  }
+  self.line += 1
+  self.lineStart = closingLine
+  self.at = close + 3
+  return Ok(lines.freeze().join("\n"))
+}
+
+fn Reader.raw(self): Result<string, string> {
+  if self.threeAt(self.at, 0x60) { return self.multiline(true) }
+  let start = self.at + 1
+  var end = start
+  while end < self.text.length && self.text.byteAt(end) != 0x60 {
+    if self.text.byteAt(end) == 0x0A { return Err(self.fail("this string is never closed")) }
+    end += 1
+  }
+  if end == self.text.length { return Err(self.fail("this string is never closed")) }
+  self.at = end + 1
+  return Ok(self.text.slice(start, to: end))
+}
+
+fn Reader.string(self): Result<string, string> {
+  if self.threeAt(self.at, 0x22) { return self.multiline(false) }
+  self.at += 1
+  var out = ""
+  var start = self.at
+  while true {
+    let b = self.byte() else { return Err(self.fail("this string is never closed")) }
+    if b == 0x0A { return Err(self.fail("this string is never closed")) }
+    if b == 0x22 {
+      out = "${out}${self.text.slice(start, to: self.at)}"
+      self.at += 1
+      return Ok(out)
+    }
+    if b == 0x24 && self.next() == Some(0x7B) { return Err(self.fail("a file can't use `\${...}`: write `\\$`, or use a raw string in backticks")) }
+    if b == 0x5C {
+      out = "${out}${self.text.slice(start, to: self.at)}${try self.escape()}"
+      start = self.at
+    } else {
+      self.at += 1
+    }
+  }
+  return Err(self.fail("unreachable"))
+}
+
+fn Reader.escape(self): Result<string, string> {
+  let b = self.next() else { return Err(self.fail("this string is never closed")) }
+  self.at += 2
+  return match b {
+    0x6E => Ok("\n")
+    0x74 => Ok("\t")
+    0x72 => Ok("\r")
+    0x65 => Ok("\e")
+    0x30 => Ok("\0")
+    0x5C => Ok("\\")
+    0x22 => Ok("\"")
+    0x24 => Ok("\$")
+    0x78 => self.hexEscape()
+    0x75 => self.unicodeEscape()
+    _ => Err(self.fail("this escape isn't one a string has"))
+  }
+}
+
+fn hexValue(text: string): int? {
+  var out = 0
+  for c in text.chars() {
+    let digit = match c {
+      '0'..='9' => c.code() - 0x30
+      'a'..='f' => c.code() - 0x61 + 10
+      'A'..='F' => c.code() - 0x41 + 10
+      _ => return None
+    }
+    out = out * 16 + digit
+  }
+  return if text.isEmpty() || text.length > 6 { None } else { out }
+}
+
+fn Reader.hexEscape(self): Result<string, string> {
+  let digits = self.text.slice(self.at, to: self.at + 2)
+  let code = hexValue(digits) else { return Err(self.fail("`\\x` needs two hex digits")) }
+  if digits.length != 2 || code > 0x7F { return Err(self.fail("`\\x` goes up to `\\x7F`")) }
+  self.at += 2
+  let c = Char.fromCode(code) else { return Err(self.fail("this isn't a character")) }
+  return Ok("${c}")
+}
+
+fn Reader.unicodeEscape(self): Result<string, string> {
+  if self.byte() != Some(0x7B) { return Err(self.fail("`\\u` needs `{`, as `\\u{1F600}`")) }
+  let close = self.text.indexOf("}", from: self.at) else { return Err(self.fail("`\\u{` is never closed")) }
+  let code = hexValue(self.text.slice(self.at + 1, to: close)) else { return Err(self.fail("`\\u{...}` holds hex digits")) }
+  self.at = close + 1
+  let c = Char.fromCode(code) else { return Err(self.fail("this isn't a character")) }
+  return Ok("${c}")
+}

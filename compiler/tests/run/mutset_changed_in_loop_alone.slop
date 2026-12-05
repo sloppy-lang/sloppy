@@ -1,0 +1,14 @@
+// The same in a program without tasks, where the panic ends it, at the `for`'s line.
+import std/collections { MutSet }
+
+fn main() {
+  let s = MutSet.empty<string>()
+  s.add("a")
+  s.add("b")
+  for x in s {
+    print(x) // expect: a
+    s.add("${x}${x}")
+  }
+}
+// expect-exit: 101
+// expect-stderr: mutset_changed_in_loop_alone.slop:8: panic: this `MutSet` changed while being looped over: loop over `set.toList()` to change it as you go

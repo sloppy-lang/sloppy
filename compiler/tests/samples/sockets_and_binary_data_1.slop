@@ -1,0 +1,18 @@
+import std/net
+
+fn main(): Result<void> {
+  let conn = try net.connect("127.0.0.1", 4222)
+  let (reader, writer) = conn.split()
+  scope s {
+    s.spawn(() => {
+      while let Ok(Some(line)) = reader.readLine() { print(line) }
+    })
+    try writer.write("SUB orders 1\r\n")
+    for n in 0..3 {
+      try writer.write("PUB orders 1\r\n${n}\r\n") // from this task or any other: each `write` goes out whole
+      sleep(Duration.seconds(1))
+    }
+    writer.closeBoth() // the read that's waiting stops with an `Err`, and its task ends
+  }
+  return Ok()
+}

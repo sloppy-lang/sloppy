@@ -1,0 +1,29 @@
+// The Keycloak that `test_oidc.sh` runs against when it isn't told of one. Its limits are what the script checks at the end: one that doesn't fit should say so here, rather than as a login that fails.
+import std/container
+import std/process
+import std/collections { Map }
+import std/fs
+import std/env
+
+fixture keycloak(lifetime: .Run): container.Container {
+  let realm = try fs.realPath("../examples/oidc/realm.json")
+  let kc = try container.start(
+    "quay.io/keycloak/keycloak:26.7.4",
+    ports: [8080],
+    env: Map.empty<string, string>().put("KC_BOOTSTRAP_ADMIN_USERNAME", "admin").put("KC_BOOTSTRAP_ADMIN_PASSWORD", "admin").put("JAVA_OPTS_KC_HEAP", "-Xms64m -Xmx256m"),
+    command: ["start-dev", "--import-realm"],
+    volumes: ["${realm}:/opt/keycloak/data/import/realm.json:ro"],
+    wait: .Log("Listening on:"),
+    memory: "1g",
+    cpus: 2.0,
+    timeout: Duration.seconds(180),
+  )
+  defer kc.stop()
+  provide kc
+}
+
+test "test_oidc.sh, on a Keycloak of its own" {
+  let kc = try use(keycloak)
+  let code = try process.call(["bash", "-c", env.get("SLOPPY_RERUN") ?? panic("this is for `run_under_fixture`, in the script that uses it")], env: Map.empty<string, string>().put("KEYCLOAK_URL", "http://127.0.0.1:${try kc.port(8080)}").put("KEYCLOAK_CONTAINER", kc.id))
+  assert code == 0
+}

@@ -1,0 +1,4 @@
+<!-- wrong: date-time: a space before the Z -->
+<root>
+  <date-time>2026-03-14T09:30:00 Z</date-time>
+</root>

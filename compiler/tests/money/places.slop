@@ -1,0 +1,11 @@
+// An amount of money written out with more places than its currency has doesn't compile, in the rule's own words.
+import std/money { Money }
+
+fn main() {
+  let a = Money { amount: 12.50, currency: .NOK }
+  let b = Money { amount: 12.505, currency: .NOK } // error: this isn't a valid `Money`: `12.505` has more places than NOK's 2
+  let c = Money { amount: 0.5, currency: .JPY } // error: this isn't a valid `Money`: `0.5` has more places than JPY's 0
+  let d = Money { amount: 0.1255, currency: .KWD } // error: this isn't a valid `Money`: `0.1255` has more places than KWD's 3
+  let e = Money { amount: 12.500, currency: .NOK }
+  print("${a} ${b} ${c} ${d} ${e}")
+}

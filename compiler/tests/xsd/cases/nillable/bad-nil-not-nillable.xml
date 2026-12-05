@@ -1,0 +1,4 @@
+<!-- wrong: title is nil, and it is not declared nillable -->
+<task xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <title xsi:nil="true"/>
+</task>

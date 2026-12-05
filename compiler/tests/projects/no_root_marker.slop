@@ -1,0 +1,4 @@
+// Nothing above this has a `sloppy.scoop`, as long as this tree doesn't, so only the standard libraries can be found.
+import std/math
+import mine
+fn main() {}

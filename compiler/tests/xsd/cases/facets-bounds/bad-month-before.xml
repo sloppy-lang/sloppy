@@ -1,0 +1,4 @@
+<!-- wrong: month: February, the month before the first one -->
+<root>
+  <month>--02</month>
+</root>

@@ -1,0 +1,2 @@
+<!-- wrong: the first group has one a, and at least two are needed -->
+<separated><a/><b/><a/><a/><b/></separated>

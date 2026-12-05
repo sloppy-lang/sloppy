@@ -1,0 +1,7 @@
+<task xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+  <title>Paint the fence</title>
+  <due>2026-06-01</due>
+  <owner><name>Someone</name></owner>
+  <state>open</state>
+  <estimate/>
+</task>

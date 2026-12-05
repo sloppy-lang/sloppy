@@ -1,0 +1,68 @@
+// Custom options in the style of Google's API annotations, written for this test.
+
+syntax = "proto3";
+
+package example.api;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "example.com/api/annotations;annotations";
+
+// How a method is reached over HTTP.
+message HttpRule {
+  oneof pattern {
+    string get = 2;
+    string put = 3;
+    string post = 4;
+    string delete = 5;
+    string patch = 6;
+  }
+  string body = 7;
+  string response_body = 12;
+  repeated HttpRule additional_bindings = 11;
+}
+
+// What a field is for, as a client should treat it.
+enum FieldBehavior {
+  FIELD_BEHAVIOR_UNSPECIFIED = 0;
+  OPTIONAL = 1;
+  REQUIRED = 2;
+  OUTPUT_ONLY = 3;
+  INPUT_ONLY = 4;
+  IMMUTABLE = 5;
+  UNORDERED_LIST = 6;
+  NON_EMPTY_DEFAULT = 7;
+  IDENTIFIER = 8;
+}
+
+message ResourceDescriptor {
+  string type = 1;
+  repeated string pattern = 2;
+  string name_field = 3;
+  string plural = 5;
+  string singular = 6;
+}
+
+message ResourceReference {
+  string type = 1;
+  string child_type = 2;
+}
+
+extend google.protobuf.MethodOptions {
+  HttpRule http = 72295728;
+  repeated string method_signature = 1051;
+}
+
+extend google.protobuf.FieldOptions {
+  repeated FieldBehavior field_behavior = 1052;
+  ResourceReference resource_reference = 1055;
+}
+
+extend google.protobuf.MessageOptions {
+  ResourceDescriptor resource = 1053;
+}
+
+extend google.protobuf.ServiceOptions {
+  string default_host = 1049;
+  string oauth_scopes = 1050;
+}

@@ -1,0 +1,27 @@
+// A route for a method and paths that one added before it already takes would never run, as the first that matches answers, so adding it panics. That's
+// the same pattern, or one that only calls a `:name` something else. Another method, a pattern that takes fewer paths, and a route after one that passes
+// some requests on, as `static` does, are fine.
+import std/http
+import std/tasks { catchPanic }
+
+fn said(make: mutable fn(): http.App): string {
+  return match catchPanic(make) {
+    Ok(_) => "added"
+    Err(e) => e.message()
+  }
+}
+
+fn main() {
+  print(said(() => http.app().get("/dup", _ => "one").get("/dup", _ => "two")))
+  // expect: `GET /dup` takes the same paths as `GET /dup`, which was added first and answers them, so this one would never run
+  print(said(() => http.app().get("/users/:id", _ => "one").post("/users/:id", _ => "two").get("/users/:name", _ => "three")))
+  // expect: `GET /users/:name` takes the same paths as `GET /users/:id`, which was added first and answers them, so this one would never run
+  print(said(() => http.app().get("/files/*", _ => "one").get("/files/*", _ => "two")))
+  // expect: `GET /files/*` takes the same paths as `GET /files/*`, which was added first and answers them, so this one would never run
+  print(said(() => http.api().get("/a", _ => Ok(1)).group("g", prefix: "/a") { g => g.get("/", _ => Ok(2)) }.app))
+  // expect: `GET /a` takes the same paths as `GET /a`, which was added first and answers them, so this one would never run
+  print(said(() => http.app().get("/users/:id", _ => "one").post("/users/:id", _ => "two").get("/users/me", _ => "three").get("/users/:id/posts", _ => "four").get("/users/*", _ => "five")))
+  // expect: added
+  print(said(() => http.app().static("/", "public").static("/", "dist").get("/*", _ => "last")))
+  // expect: added
+}

@@ -1,0 +1,55 @@
+import std/collections { Map }
+
+// Types that hold themselves through a value type nested in another, a list's items or a map's entries, where the program reaches the outer type first:
+// what each C definition holds by value has to be defined before it, at any depth. Leak checking finds any field a drop doesn't release.
+type ListNode = { name: string, kids: List<ListNode?> }
+type MapNode = { name: string, m: Map<string, MapNode?> }
+type Link = { name: string, to: List<Link | int> }
+type OptNode = { name: string, next: Option<OptNode?> }
+type ResNode = { name: string, r: Result<ResNode?, string> }
+type SetNode = { name: string, o: Option<SetNode | int> }
+type EitherNode = { name: string, o: EitherNode? | int }
+
+fn listNode(): ListNode? {
+  return Some(ListNode { name: "${"a"}b", kids: [Some(ListNode { name: "${"c"}d", kids: [] })] })
+}
+
+fn mapNode(): MapNode? {
+  return Some(MapNode { name: "${"a"}b", m: Map.empty().put("k", Some(MapNode { name: "${"c"}d", m: Map.empty() })) })
+}
+
+fn link(): Link | int {
+  return Link { name: "${"a"}b", to: [Link { name: "${"c"}d", to: [] }, 3] }
+}
+
+fn optNode(): Option<OptNode?> {
+  return Some(Some(OptNode { name: "${"a"}b", next: Some(Some(OptNode { name: "${"c"}d", next: None })) }))
+}
+
+fn resNode(): Result<ResNode?, string> {
+  return Ok(Some(ResNode { name: "${"a"}b", r: Ok(Some(ResNode { name: "${"c"}d", r: Err("${"e"}f") })) }))
+}
+
+fn setNode(): Option<SetNode | int> {
+  return Some(SetNode { name: "${"a"}b", o: Some(SetNode { name: "${"c"}d", o: Some(3) }) })
+}
+
+fn eitherNode(): EitherNode? | int {
+  return Some(EitherNode { name: "${"a"}b", o: Some(EitherNode { name: "${"c"}d", o: 4 }) })
+}
+
+fn main() {
+  print(listNode()?.name ?? "-") // expect: ab
+  print(mapNode()?.name ?? "-") // expect: ab
+  print(match link() {
+    l: Link => l.name
+    _ => "-"
+  }) // expect: ab
+  print("${optNode().isSome()}") // expect: true
+  print("${resNode().isOk()}") // expect: true
+  print("${setNode().isSome()}") // expect: true
+  print(match eitherNode() {
+    n: EitherNode? => n?.name ?? "-"
+    _ => "-"
+  }) // expect: ab
+}

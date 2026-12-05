@@ -1,0 +1,19 @@
+// `import std/cache` in a program that imports `otel`, for tests/cache/test.sh: a load is a span under the one that asked, a failed one says so, and a hit is none.
+import std/cache { Cache }
+import std/otel
+
+type Down = { why: string }
+
+fn main() {
+  let telemetry = otel.exporter("cached")
+  let prices: Cache<string, int, Down> = Cache.new("prices", max: 10)
+  // With nothing collecting, a load only loads.
+  print("${prices.getOrCompute("before", () => 1)}")
+  telemetry.run(() => otel.span(name: "asking") {
+    let first = prices.getOrLoad("tea", () => Ok(250))
+    let again = prices.getOrLoad("tea", () => Ok(-1))
+    let failed = prices.getOrLoad("coffee", () => Err(Down { why: "the price list is down" }))
+    print("${first ?? 0} ${again ?? 0} ${failed ?? 0}")
+  })
+  print(debug(prices.stats()))
+}

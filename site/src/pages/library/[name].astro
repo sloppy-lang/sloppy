@@ -1,0 +1,66 @@
+---
+// One package, as `sloppy doc` has it: see src/library.ts, and src/names.ts for its parts and its links. A signature is a declaration the
+// compiler printed, not a program, so it's coloured and not checked, and the names in it link to what they name.
+import Slop from "../../components/Slop.astro";
+import Comment from "../../components/Comment.astro";
+import Prose from "../../components/Prose.astro";
+import Signature from "../../components/Signature.astro";
+import Library from "../../layouts/Library.astro";
+import { library, packages, type Block, type Entry } from "../../library";
+import { firstSentence, parts, shortName } from "../../names";
+
+export function getStaticPaths() {
+  return packages().map(each => ({ params: { name: each.name } }));
+}
+
+const pkg = Astro.params.name;
+const whole = library(pkg);
+// A type has a heading of its own, with what's on it under it. A function or a value is its signature.
+const headed = (entry: Entry) => entry.kind !== "fn" && entry.kind !== "let";
+// Under a type's heading, what it is comes first, in a sentence, then its signature, and then the rest of what it says.
+function led(comment: Block[]): { lead: string; rest: Block[] } {
+  const [first, ...others] = comment;
+  if (!first || first.code) return { lead: "", rest: comment };
+  const lead = firstSentence(first.text);
+  const after = first.text.slice(lead.length).trim();
+  return { lead, rest: after === "" ? others : [{ code: false, text: after }, ...others] };
+}
+---
+
+<Library pkg={pkg}>
+  <h1>{pkg}</h1>
+  {whole.first.startsWith("import ") ? <Slop code={whole.first} /> : <Prose text={whole.first} pkg={pkg} />}
+  {whole.intro.map(block => (block.code ? <Slop code={block.text} /> : <Prose text={block.text} pkg={pkg} />))}
+  {
+    parts(pkg).map(part => (
+      <section class="part">
+        <h2 id={part.id}>{part.title}</h2>
+        {part.entries.map(entry => (
+          <section class:list={["entry", { headed: headed(entry) }]} id={shortName(pkg, entry)}>
+            {headed(entry) ? (
+              <h3>
+                <a href={`#${shortName(pkg, entry)}`}>{shortName(pkg, entry)}</a>
+              </h3>
+            ) : (
+              <a class="here" href={`#${shortName(pkg, entry)}`} aria-label={shortName(pkg, entry)}>#</a>
+            )}
+            {headed(entry) && led(entry.comment).lead !== "" && (
+              <div class="lead">
+                <Prose text={led(entry.comment).lead} pkg={pkg} />
+              </div>
+            )}
+            {entry.signature !== "" && <Signature entry={entry} pkg={pkg} />}
+            <Comment comment={headed(entry) ? led(entry.comment).rest : entry.comment} pkg={pkg} />
+            {entry.members.map(member => (
+              <div class="member" id={shortName(pkg, member)}>
+                <a class="here" href={`#${shortName(pkg, member)}`} aria-label={shortName(pkg, member)}>#</a>
+                <Signature entry={member} pkg={pkg} />
+                <Comment comment={member.comment} pkg={pkg} />
+              </div>
+            ))}
+          </section>
+        ))}
+      </section>
+    ))
+  }
+</Library>

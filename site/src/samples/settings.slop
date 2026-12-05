@@ -1,0 +1,32 @@
+import std/config
+import std/collections { Map }
+import std/format { Redacted }
+import std/fs
+
+type Pool: Marshal = { max: int = 10, wait: Duration = Duration.seconds(5) }
+type Shop: Marshal = {
+  port: int = 8080,
+  name: string,
+  databaseUrl: Redacted<string>,
+  pool: Pool = Pool {},
+  mailFrom: string?,
+}
+
+fn main(): Result<void> {
+  try fs.writeText("shop.scoop", """
+    // only what differs from the type
+    name: "Corner Books"
+    databaseUrl: "postgres://shop:hunter2@localhost/shop"
+    pool: { wait: "2s" }
+    """)
+  defer { let _ = fs.remove("shop.scoop") }
+
+  let outside = Map.empty<string, string>().put("SHOP_POOL_MAX", "40")
+  let shop = try config.load<Shop>("shop.scoop", env: "SHOP", environment: name => outside.get(name))
+
+  print("${shop.name} on ${shop.port}")
+  print("a pool of ${shop.pool.max}, waiting ${shop.pool.wait}")
+  print("${shop}")
+  print(shop.databaseUrl.reveal())
+  return Ok()
+}

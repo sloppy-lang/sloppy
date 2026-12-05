@@ -1,0 +1,18 @@
+// `binary.Reader`'s reads gave an optional and give a `Result` now: each habit from before says what to write.
+import std/binary
+
+fn habits(data: Bytes): Result<int> {
+  let r = binary.reader(data)
+  let a = try r.u8().orErr(Error("short")) // error: Use `try` to pass its error on, `.mapErr(e => ...)` to change it, or `.context("what")` to add words in front.
+  let b: int? = r.u16be() // error: Use `.ok()` to make it optional, without why it failed.
+  let c = match r.u32be() {
+    Some(n) => n // error: can't be `Some`
+    None => 0 // error: can't be `None`
+  }
+  if r.take(3).isSome() { return Ok(1) } // error: Use `.isOk()` on a `Result`, or `.ok()` to make it optional.
+  return Ok(a + (b ?? 0) + c)
+}
+
+fn main() {
+  print("${habits(Bytes.new([])) ?? 0}")
+}

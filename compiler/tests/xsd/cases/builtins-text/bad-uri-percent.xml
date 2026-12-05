@@ -1,0 +1,4 @@
+<!-- wrong: uri: a percent sign that is not followed by two hexadecimal digits -->
+<root xmlns:p="urn:example:p">
+  <uri>http://example.com/100%</uri>
+</root>

@@ -1,0 +1,80 @@
+---
+title: HTTP client
+group: Libraries
+order: 5
+---
+
+`import std/fetch` is an HTTP client. A request waits in the task that makes it, and other tasks run meanwhile. A page here has no network, so each sample sends requests to a small server it starts on this machine.
+
+<Sample file="ask.slop" locked="it needs a network" />
+
+## A status isn't a failure
+
+A 404 or a 500 is a response. `client.get` returns `Ok` for it, and `status` and `ok()` say what it was.
+
+The methods of a client:
+
+- `get`, `head` and `delete` take a URL.
+- `post`, `put` and `patch` take `json:`, which is [encoded as any type is](/docs/wire).
+- `send` is any method with any body.
+
+A form's body is `url.form([("title", "Emma")])`, sent with its `Content-Type` in `headers:`, and `url.query(...)` makes what goes after a `?`. Both are in `import std/url`.
+
+`answer.json<T>()` decodes the body into a type, and `text()` returns the body as it came. Its errors fit a `fetch.Failure`, so one `try` covers the request and the decoding.
+
+`json.format(casing: .SnakeCase)` is for a server that uses another naming convention. Its `decode` mapped `first_printed` to `firstPrinted` above.
+
+## What does fail
+
+A `fetch.Failure` is a union of what can go wrong before there's a response: `Dns`, `Refused`, `Unreachable`, `TimedOut`, `TlsFailed`, `BrokenResponse`, `TooLarge`, `Closed`, and `BadRequest` for a URL that was never sent. A `match` picks out the ones a program cares about, and each shows as a sentence.
+
+A URL is refused with `BadRequest`, not tidied up, when it has credentials, a space, a backslash, non-ASCII text, a bad `%`, a dot at the end of the host, or a short form of an address such as `127.1`.
+
+`timeout:` covers a whole request, 30 seconds by default. A `TimedOut` says how far it got. Leaving a `scope`, or a `withTimeout` around a request, also cancels it, and leaves nothing open.
+
+## TLS is opt-in
+
+A client has no TLS unless it's passed `tls:`. An `https://` URL without it is the `TlsFailed` above, which says what to write:
+
+```slop fragment
+import std/fetch
+import std/format { Redacted }
+
+type User = { id: int, name: string }
+
+fn user(id: int): Result<User, fetch.Failure> {
+  let client = fetch.client(timeout: Duration.seconds(10), tls: fetch.systemCerts())
+  let answer = try client.get("https://example.com/users/${id}", headers: [("Authorization", Redacted.new("Bearer abc"))])
+  return Ok(try answer.json<User>())
+}
+```
+
+`tls:` links OpenSSL, so a program that only uses `http://` doesn't link it. `fetch.caFile(path)` trusts only the certificates in one file. The server's name is checked against the certificate's alternative names only, with no wildcard for part of a name. Checking can't be turned off, so a test or a private service uses `fetch.caFile`.
+
+Redirects aren't followed and gzip isn't decompressed, unless the client is passed `redirects: fetch.follow(3)` or `decode: fetch.gunzip()`. Even then, a `Location` that isn't a URL, or that goes from `https://` to `http://`, isn't followed, and the 3xx is returned as it is.
+
+A header's value can be a `Redacted`, which keeps it out of anything that shows the request. Over HTTP/1.1, a response with more than 256 header lines is a `BrokenResponse`.
+
+## Retries and streaming
+
+<Sample file="ask_again.slop" locked="it needs a network" />
+
+`resilience.retry` runs something until one of these:
+
+- it returns `Ok`;
+- the policy has no retries left;
+- `when:` decides the error isn't worth another try.
+
+A 503 isn't a failure, so `stock` makes it one. `resilience.backoff` doubles its wait from the first, capped at `max:`, and picks each wait at random below that.
+
+Only what's safe to send twice should be retried. `fetch` doesn't know which requests those are. On its own it resends a request only when a kept-alive connection turned out to be closed, or the server reported that it hadn't processed it.
+
+`client.stream` returns the head at once and the body as it arrives. `next()` returns the next piece, as much as has arrived, or `None` at the end. A body read whole can be up to `maxBody` (16 MiB by default), and past that it's a `TooLarge`.
+
+A client is a plain record, so it can be shared between tasks and captured by a handler. It keeps connections open for the next request, and over TLS it uses HTTP/2 with a server that supports it.
+
+- Name lookups run on the 4-thread blocking pool, which `fs` shares. A hung DNS resolver can hold up file operations, and a lookup can't be interrupted.
+- Over HTTP/2 the client sends no PING of its own. A connection that has gone quiet is only found out by a request's `timeout`.
+- There's no HTTP/3, proxies, cookie jar, client certificates, TLS session resumption, DNS cache or limit on connections per host yet.
+
+`import std/s3` is a client for S3 on top of `fetch`. It doesn't read credentials from `~/.aws` or an instance's role: use `s3.fromEnv` or pass them. It has no server-side encryption settings, versions, tags, ACLs, delete of many keys at once, or checksums beyond SigV4's.

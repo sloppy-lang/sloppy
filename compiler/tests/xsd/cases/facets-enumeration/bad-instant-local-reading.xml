@@ -1,0 +1,4 @@
+<!-- wrong: instant: 12:00 at +01:00 is 11:00Z, an hour before the instant listed -->
+<root xmlns:x="urn:example:a">
+  <instant>2026-01-01T12:00:00+01:00</instant>
+</root>

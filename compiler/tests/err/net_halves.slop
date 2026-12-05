@@ -1,0 +1,38 @@
+// A `net.Connection` stays with the task that has it. Its halves can go to another task or core, as a `Channel` can. And what `net.Conn` is told.
+import std/net
+import std/tasks { Atom }
+
+fn whole(conn: net.Connection) {
+  scope s {
+    s.spawn(() => { let _ = conn.write("x") }) // error `conn`: this closure captures `conn`, which can change // related `() => { let _ = conn.write("x") }`: the closure
+  }
+}
+
+fn halves(conn: net.Connection) {
+  let (reader, writer) = conn.split()
+  scope s {
+    s.spawn(() => { let _ = reader.read() })
+    let elsewhere = s.parallel(() => writer.write("x").isOk())
+    let _ = elsewhere.wait()
+  }
+}
+
+fn carried() {
+  let wholes: Channel<net.Connection> = Channel.bounded(1) // error: a `Channel` can't carry `net.Connection`, because it can change
+  let _ = wholes
+  let readers: Channel<net.ReadHalf> = Channel.bounded(1)
+  let writers: Atom<net.WriteHalf?> = Atom.new(None)
+  let _ = readers
+  let _ = writers
+}
+
+fn old(conn: net.Conn) { // error: `net` has nothing public called `Conn`
+  let _ = conn
+}
+
+fn main() {
+  let _ = whole
+  let _ = halves
+  let _ = old
+  carried()
+}

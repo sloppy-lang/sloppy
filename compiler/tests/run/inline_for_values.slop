@@ -1,0 +1,62 @@
+// An `inline for` over a value is its passes one after another where a build can work the value out: the function is made again for a
+// call that writes out the `comptime` arguments the value is made of, with each item written in. Anywhere else it's the loop it reads as,
+// so both say the same.
+type Piece =
+  | Text(string)
+  | Field { letter: string, count: int }
+  | Gap
+
+type Shape = { name: string, sides: int?, tags: List<string> }
+
+fn piecesOf(pattern: string): List<Piece> {
+  let out = MutList.empty<Piece>()
+  for word in pattern.split(" ") {
+    if word == "_" {
+      out.push(Piece.Gap)
+    } else if word.startsWith("#") {
+      out.push(Piece.Field { letter: word.slice(1, to: 2), count: word.length - 1 })
+    } else {
+      out.push(Piece.Text(word))
+    }
+  }
+  return out.freeze()
+}
+
+fn show(n: int, comptime pattern: string): string {
+  var out = ""
+  inline for i, piece in piecesOf(pattern) {
+    let shown = match piece {
+      Piece.Text(text) => text
+      Piece.Field { letter, count } => "${letter}${count * n}"
+      Piece.Gap => "-"
+    }
+    out = if i == 0 { shown } else { "${out} ${shown}" }
+  }
+  return out
+}
+
+// Passed on, the value is only known to whoever called this, so the loop is a loop.
+fn twice(n: int, comptime pattern: string): string { return "${show(n, pattern)} | ${show(n, pattern)}" }
+
+fn shapesOf(count: int): List<Shape> {
+  let out = MutList.empty<Shape>()
+  for i in 0..count { out.push(Shape { name: "s\"${i}\"\t$", sides: if i == 0 { None } else { Some(i + 2) }, tags: ["a", "b${i}"] }) }
+  return out.freeze()
+}
+
+fn sides(comptime count: int): string {
+  let out = MutList.empty<string>()
+  inline for shape in shapesOf(count) { out.push("${shape.name}:${shape.sides ?? 0}:${shape.tags.join("+")}") }
+  return out.join(" ")
+}
+
+let WORDS = "x _ #yyy"
+
+fn main(args: List<string>) {
+  print(show(2, "a #bb c")) // expect: a b4 c
+  print(show(3, WORDS)) // expect: x - y9
+  print(show(args.length + 1, "a #bb c")) // expect: a b2 c
+  print(twice(2, "#q _")) // expect: q2 - | q2 -
+  print(show(1, "")) // expect:
+  print(sides(2)) // expect: s"0"	$:0:a+b0 s"1"	$:3:a+b1
+}

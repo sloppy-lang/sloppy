@@ -1,0 +1,4 @@
+<!-- wrong: ncname: a digit first -->
+<root xmlns:p="urn:example:p">
+  <ncname>1a</ncname>
+</root>

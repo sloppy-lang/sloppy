@@ -1,0 +1,86 @@
+// Mistakes that used to get a message pointing somewhere else, or at nothing, or none at all until the C compiler choked.
+type Thing = { a: int }
+
+fn work(): Result<int, Error> { return Ok(1) }
+
+fn Stack(children: fn()) { children() }
+
+fn usesAnother(a: int, b: int = a + 1): int { return b } // error: a default can't use `a`, because defaults are evaluated where the function is called
+fn Thing.usesSelf(self, b: int = self.a): int { return b } // error: a default can't use `self`
+fn outside(a: int = nowhere): int { return a } // error: there's nothing called `nowhere` here
+fn fine(a: int = 1 + 2, b: string = "x".upper(), f: mutable fn(int): int = (x) => x + 1): int { return f(a) }
+
+fn blockWithoutParens() {
+  Stack { print("x") } // error: If `Stack` is a function, its block goes after parentheses: `Stack() { ... }`.
+}
+
+fn emptyBlockWithoutParens() {
+  Stack { } // error: `Stack` is a function, so its block goes after parentheses
+}
+
+fn notAType() {
+  Nothing { print("x") } // error: expected a field like `name: value`
+}
+
+fn mainWithTry() { // no return type, so `try` decides it
+  let x = try work() // error: `try` makes `mainWithTry` return a `Result`, so it has to end with `return Ok(...)`
+  print("${x}")
+}
+
+component Widget() {
+  let x = try work() // error: `try` would make `Widget` return a `Result`, and a component draws what's in it
+  print("${x}")
+}
+
+fn tryThenReturn(): void {
+  let x = try work() // error: `try` needs to return an error on failure, but `tryThenReturn` returns `nothing`
+}
+
+fn returnsOnSomePaths(a: bool) {
+  if a { return Ok(1) } // error `}`: this function returns a `Result` on other paths, so it needs a `return` here too
+} // related `}`: the end it reaches
+
+fn tryAndReturnFallsOff(a: bool) {
+  if a { return Ok(try work()) } // error `}`: this function returns a `Result` on other paths, so it needs a `return` here too
+} // related `}`: the end it reaches
+
+fn methodsNeedCalling(xs: List<int>) {
+  let a = xs.map // error: `map` is a method, so it has to be called: `.map(...)`
+  let b = xs.map { x => x } // error: `map` needs parentheses before a block
+  print("${xs.map { x => x }}") // error: Write `map() { ... }`.
+  let c = "x".upper // error: `upper` is a method, so it has to be called
+}
+
+fn plainNameWithBlock(handler: int) {
+  handler { print("x") } // error: `handler` needs parentheses before a block
+}
+
+fn showingWhatMightBeEmpty(o: Thing?, r: Result<Thing, Error>) {
+  print(o.toString()) // error: `Thing?` might be empty, so `toString` can't be read directly
+  print(r.toString()) // error: this is a `Result`, which might be an error, so `toString` can't be read directly
+  print(o?.toString()) // error: the argument `text`: expected `string`, but this is `string?`
+}
+
+fn loopingOverText(text: string) {
+  for c in "abc" { print(c) } // error: Use `.chars()` for its characters, or `.lines()` or `.words()`.
+  for c in text { print(c) } // error: `string` can't be looped over
+}
+
+fn namesFromOtherLanguages() {
+  print("${self}") // error: there's no `self` here
+  print("${it}") // error: Closures name their parameters, as in `x => x + 1`.
+  print("${key}") // error: there's nothing called `key` here
+  print("${fx}") // error: there's nothing called `fx` here
+}
+
+fn stillSuggestsTypos(length: int, spelled: int) {
+  print("${lenght}") // error: Did you mean `length`?
+  print("${spelld}") // error: Did you mean `spelled`?
+  print("${fine2}") // error: Did you mean `fine`?
+}
+
+// Each of these used to take three or more errors to say.
+fn tupleSyntax(): (int, string) {
+  let (a, b) = (1, "x")
+  return (a, b)
+}

@@ -1,0 +1,12 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:main" xmlns:m="urn:example:main" elementFormDefault="qualified">
+  <!-- common.xsd has no target namespace: included here, everything in it is in this schema's namespace, its references to its own names too. -->
+  <xs:include schemaLocation="common.xsd"/>
+  <xs:element name="payment">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="m:amount"/>
+        <xs:element name="fee" type="m:Money" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

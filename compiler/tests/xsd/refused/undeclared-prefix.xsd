@@ -1,0 +1,4 @@
+<!-- Refused: The prefix u in type="u:Code" is not declared. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" type="u:Code"/>
+</xs:schema>

@@ -1,0 +1,27 @@
+// A directory that's one program, with its handlers in another file, reached only from here.
+import std/http
+link "../support/http_client.c"
+
+extern "../support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+
+fn get(port: int, path: string): string {
+  let reply = client_exchange(port, "GET ${path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+  let lines = reply.lines()
+  return "${(lines.first() ?? "").trim()} / ${(lines.last() ?? "").trim()}"
+}
+
+fn main(): Result<void> {
+  let app = routes()
+  scope s {
+    let server = try app.start(s, "127.0.0.1", 0)
+    print(get(server.port, "/")) // expect: HTTP/1.1 200 OK / hello from b
+    print(get(server.port, "/stamp")) // expect: HTTP/1.1 200 OK / stamp was a shape: Circle of 2
+    print(get(server.port, "/boom")) // expect: HTTP/1.1 500 Internal Server Error / {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+    print(get(server.port, "/slice")) // expect: HTTP/1.1 500 Internal Server Error / {"type":"about:blank","title":"Internal Server Error","status":500,"code":"internal"}
+    print(get(server.port, "/again")) // expect: HTTP/1.1 200 OK / still serving
+  }
+  return Ok()
+}
+// expect-stderr: tests/run/split_http/b.slop:12

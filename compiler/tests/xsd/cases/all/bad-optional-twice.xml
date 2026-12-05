@@ -1,0 +1,2 @@
+<!-- wrong: middle occurs twice -->
+<person><middle>C</middle><first>A</first><middle>D</middle><last>B</last></person>

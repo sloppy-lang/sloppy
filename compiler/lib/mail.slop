@@ -1,0 +1,740 @@
+// Sends mail over SMTP, as RFC 5321 has it, with TLS that checks the server's certificate.
+//
+//   import std/html
+//   import std/mail
+//
+//   let mailer = mail.client("smtp.example.com", security: .StartTls(mail.systemCerts()),
+//     login: .Password { user: "shop", password: settings.smtpPassword })
+//   let sent = try mailer.send(mail.Message {
+//     from: mail.Address("Shop <shop@example.com>"),
+//     to: [mail.Address("ada@example.com")],
+//     subject: "Your order is on its way",
+//     text: "It left today.",
+//     html: html.fragment("<p>It left <b>today</b>.</p>"),
+//     attachments: [mail.attachment("receipt.pdf", pdf)],
+//   })
+//
+// A client is a plain record made once and shared. Each `send` opens its own connection and closes it after, so nothing is kept between sends and there's nothing
+// to close. `sendAll` sends many messages over one. `.Tls` is TLS from the start, usually on port 465, and `.StartTls` requests it first, usually on 587. Either
+// checks the certificate, and neither ever goes on without TLS. `.Plain` is for a relay on this machine or a test server, and a login over it is rejected unless
+// `loginWithoutTls: true` allows it. OpenSSL is linked only into a program that calls `systemCerts` or `caFile`.
+//
+// A failure says what happened: `Refused` has the server's code, and `retryable(e)` says whether trying again later could work. Sending usually belongs in a job,
+// so a slow or failing server doesn't hold up a request, and the mail goes out only if the transaction that enqueued it commits. With `import std/queue`, the job
+// carries what the message is made from, as an `Html` can't be decoded from a payload, and a failure that won't change by waiting isn't retried:
+//
+//   import std/queue
+//   import std/resilience
+//
+//   type Welcome = { userId: int, to: mail.Address, name: string }
+//   let WELCOME: queue.Kind<Welcome> = queue.Kind { name: "welcome-mail" }
+//
+//   try queue.enqueue(db, WELCOME, Welcome { userId: user.id, to: user.email, name: user.name }, key: "welcome-${user.id}")
+//
+//   let worker = queue.worker(connect).handle(WELCOME, (_, _, w) => {
+//     let _ = try mailer.send(mail.Message {
+//       from: mail.Address("Shop <shop@example.com>"),
+//       to: [w.to],
+//       subject: "Welcome, ${w.name}",
+//       text: "Hello.",
+//       messageId: "welcome-${w.userId}@shop.example.com",
+//     })
+//     return Ok()
+//   }, retry: e => if mail.retryable(e) { queue.defaultRetry() } else { resilience.noRetries() })
+//
+// A fixed `messageId` lets the receiving side see that a retried mail is the same one. Without a queue, `resilience.retry(policy, () => mailer.send(message),
+// when: mail.retryable)` retries in place. With `import std/log`, each failure is logged under `mail`, and with `import std/otel`, each send is a span.
+//
+// It only sends. There's no DKIM signing, no pool of connections and no way to read mail.
+import std/net
+import std/collections { Map }
+import std/html { Html }
+import std/format { Redacted }
+import std/uuid { Uuid }
+
+extern "sl_mail.h" {
+  fn sl_mail_base64(data: string, lines: bool): string
+  fn sl_mail_from_base64(text: string): string?
+  fn sl_mail_crlf(text: string): string
+  fn sl_mail_kind(text: string): int
+  fn sl_mail_quoted_printable(text: string): string
+  fn sl_mail_encoded_words(text: string): string
+  fn sl_mail_fold(header: string): string
+  fn sl_mail_dot_stuff(message: string): string
+  fn sl_mail_date(): string
+  fn sl_mail_parameter(name: string, value: string): string
+}
+
+// An address, as `ada@example.com`, or with a name, as `Ada Lovelace <ada@example.com>` or `"Lovelace, Ada" <ada@example.com>`. One that's written out is
+// checked at compile time. One that isn't is a `Result`: `try mail.Address(text)`. A name can be any text, and goes out encoded if it isn't ASCII,
+// while an address that isn't ASCII needs a server that offers SMTPUTF8. Line breaks and other control characters are rejected.
+pub type Address(string) where addressProblem(self)
+
+// What's wrong with an address, or `None` if it's one.
+pub fn addressProblem(text: string): string? {
+  return match parts(text) {
+    Ok(_) => None
+    Err(why) => Some(why)
+  }
+}
+
+// The address itself, without a name: `ada@example.com`.
+pub fn Address.email(self): string { return partsOf(self).email }
+
+// The name, if there is one, without quotes.
+pub fn Address.name(self): string? { return partsOf(self).name }
+
+type Parts = { name: string?, email: string }
+
+// The parts of an address that's been checked, as every `Address` has, so it doesn't check again. A program whose addresses are all written out carries no
+// checking at all.
+fn partsOf(address: Address): Parts {
+  let trimmed = address.value.trim(ascii: true)
+  if !trimmed.endsWith(">") { return Parts { name: None, email: trimmed } }
+  let open = trimmed.lastIndexOf("<") ?? 0
+  let written = trimmed.slice(0, to: open).trim(ascii: true)
+  let name = if written.startsWith("\"") { unquoted(written) ?? written } else { written }
+  return Parts { name: if name.isEmpty() { None } else { Some(name) }, email: trimmed.slice(open + 1, to: trimmed.length - 1) }
+}
+
+fn parts(text: string): Result<Parts, string> {
+  for c in text.chars() {
+    if (c.code() < 32 && c != '\t') || c.code() == 127 { return Err("an address can't have a line break or another control character in it") }
+  }
+  let trimmed = text.trim(ascii: true)
+  if trimmed.isEmpty() { return Err("an address can't be empty") }
+  if !trimmed.endsWith(">") {
+    if trimmed.contains("<") { return Err("`${trimmed}` has a `<` with no `>` at the end") }
+    if let why = emailProblem(trimmed) { return Err(why) }
+    return Ok(Parts { name: None, email: trimmed })
+  }
+  let open = trimmed.lastIndexOf("<") else { return Err("`${trimmed}` has a `>` with no `<` before it") }
+  let email = trimmed.slice(open + 1, to: trimmed.length - 1)
+  if let why = emailProblem(email) { return Err(why) }
+  let written = trimmed.slice(0, to: open).trim(ascii: true)
+  let name = if written.startsWith("\"") { try unquoted(written) } else { written }
+  if !written.startsWith("\"") && (name.contains("\"") || name.contains("<") || name.contains(">")) {
+    return Err("the name in `${trimmed}` has `\"`, `<` or `>` in it, so it has to be in quotes, as in `\"Lovelace, Ada\" <ada@example.com>`")
+  }
+  return Ok(Parts { name: if name.isEmpty() { None } else { Some(name) }, email })
+}
+
+fn unquoted(written: string): Result<string, string> {
+  if written.length < 2 || !written.endsWith("\"") { return Err("the name `${written}` has a `\"` with no `\"` to end it") }
+  var out = ""
+  var escaped = false
+  for c in written.slice(1, to: written.length - 1).chars() {
+    if escaped {
+      out = "${out}${c}"
+      escaped = false
+    } else if c == '\\' {
+      escaped = true
+    } else if c == '"' {
+      return Err("the name `${written}` has a `\"` inside it, which is written `\\\"`")
+    } else {
+      out = "${out}${c}"
+    }
+  }
+  return Ok(out)
+}
+
+fn atext(c: Char): bool { return c.isAsciiLetter() || c.isAsciiDigit() || c.code() >= 128 || "!#$%&'*+-/=?^_`{|}~".contains("${c}") }
+
+fn emailProblem(email: string): string? {
+  let at = email.lastIndexOf("@") else { return Some("`${email}` has no `@`") }
+  let local = email.slice(0, to: at)
+  let domain = email.slice(at + 1)
+  if local.isEmpty() { return Some("`${email}` has nothing before its `@`") }
+  if local.length > 64 { return Some("the part of `${email}` before its `@` is more than 64 bytes") }
+  if local.startsWith("\"") { return Some("`${email}` has a quoted part before its `@`, which this doesn't send") }
+  for piece in local.split(".") {
+    if piece.isEmpty() { return Some("the part of `${email}` before its `@` can't start or end with a dot, or have two together") }
+    for c in piece.chars() {
+      if !atext(c) { return Some("the part of `${email}` before its `@` can't have `${c}` in it") }
+    }
+  }
+  if domain.isEmpty() { return Some("`${email}` has nothing after its `@`") }
+  if domain.startsWith("[") {
+    let inside = domain.stripPrefix("[")?.stripSuffix("]") else { return Some("`${domain}` in `${email}` has a `[` with no `]` at the end") }
+    for c in inside.chars() {
+      if !(c.isAsciiDigit() || c.isAsciiLetter() || c == '.' || c == ':') { return Some("`${domain}` in `${email}` isn't an address") }
+    }
+    return None
+  }
+  if domain.length > 253 { return Some("the domain of `${email}` is more than 253 bytes") }
+  for label in domain.split(".") {
+    if label.isEmpty() || label.length > 63 { return Some("each part of the domain in `${email}` is 1 to 63 bytes, between dots") }
+    if label.startsWith("-") || label.endsWith("-") { return Some("a part of the domain in `${email}` can't start or end with `-`") }
+    for c in label.chars() {
+      if !(c.isAsciiLetter() || c.isAsciiDigit() || c == '-' || c.code() >= 128) { return Some("the domain in `${email}` can't have `${c}` in it") }
+    }
+  }
+  return None
+}
+
+fn ascii(text: string): bool {
+  for c in text.chars() {
+    if c.code() >= 128 { return false }
+  }
+  return true
+}
+
+// A file that goes with a message. With `inlineId`, it's shown inside the HTML instead, where `<img src="cid:logo">` refers to `inlineId: "logo"`.
+pub type Attachment = {
+  name: string, // the file's name, as the reader sees it
+  data: Bytes,
+  contentType: string, // as in `application/pdf`
+  inlineId: string? = None,
+}
+
+// An attachment whose type is inferred from the end of its name, for the usual kinds, or `application/octet-stream`.
+pub fn attachment(name: string, data: string | Bytes, contentType: string? = None, inlineId: string? = None): Attachment {
+  let bytes = match data {
+    text: string => text.toBytes()
+    b: Bytes => b
+  }
+  return Attachment { name, data: bytes, contentType: contentType ?? typeOf(name), inlineId }
+}
+
+fn typeOf(name: string): string {
+  let dot = name.lastIndexOf(".") else { return "application/octet-stream" }
+  return match name.slice(dot + 1).lower(ascii: true) {
+    "pdf" => "application/pdf"
+    "png" => "image/png"
+    "jpg" | "jpeg" => "image/jpeg"
+    "gif" => "image/gif"
+    "webp" => "image/webp"
+    "svg" => "image/svg+xml"
+    "txt" => "text/plain; charset=utf-8"
+    "csv" => "text/csv; charset=utf-8"
+    "html" | "htm" => "text/html; charset=utf-8"
+    "json" => "application/json"
+    "ics" => "text/calendar; charset=utf-8"
+    "zip" => "application/zip"
+    _ => "application/octet-stream"
+  }
+}
+
+// One mail. `bcc` only goes to the server, never into the message. With both `text` and `html`, a reader shows the one it can. `headers` are any others, as in
+// `[("List-Unsubscribe", "<https://example.com/u/1>")]`, but not the ones the fields above write. Its `Message-ID` is `messageId`, given without angle brackets,
+// or a new one, and its `Date` is when it's sent.
+pub type Message = {
+  from: Address,
+  to: List<Address> = [],
+  cc: List<Address> = [],
+  bcc: List<Address> = [],
+  replyTo: List<Address> = [],
+  subject: string,
+  text: string? = None,
+  html: Html? = None,
+  attachments: List<Attachment> = [],
+  headers: List<(string, string)> = [],
+  messageId: string? = None,
+}
+
+// What the server said once it took a message.
+pub type Sent = {
+  messageId: string, // without angle brackets
+  reply: string, // the server's words, which often name its own id for the message
+}
+
+pub type Refused = { code: int, text: string } // The server rejected it: a 4xx `code` means it may accept it later, and a 5xx that it won't.
+pub type AuthFailed = { code: int?, text: string } // The login wasn't accepted, or couldn't be tried. `code` is the server's, if it got as far as asking.
+pub type Unreachable = { host: string, why: string } // Its name couldn't be found, or nothing responded there.
+pub type TlsFailed = { host: string, why: string } // TLS couldn't start, usually on a certificate that doesn't check out, or wasn't there to start.
+pub type TimedOut = { host: string, during: string } // The server stopped responding, for longer than the client's `timeout`.
+pub type Broken = { host: string, why: string } // The connection broke, or the server sent something that isn't SMTP.
+pub type TooLarge = { size: int, max: int } // The server's SIZE says it takes no message this large, so it wasn't sent.
+pub type Invalid = { why: string } // The message can't be sent as it is, so nothing was.
+
+// What can go wrong in sending: `match` it by type, as `r: mail.Refused => r.code`, or show it with `"${e}"`.
+pub alias Failure = Refused | AuthFailed | Unreachable | TlsFailed | TimedOut | Broken | TooLarge | Invalid
+
+pub fn Refused.toString(self): string { return "the mail server refused it: ${self.code} ${self.text}" } // what happened, in words
+pub fn AuthFailed.toString(self): string { // what happened, in words
+  if let code = self.code { return "the mail server didn't take the login: ${code} ${self.text}" }
+  return "can't log in to the mail server: ${self.text}"
+}
+pub fn Unreachable.toString(self): string { return "can't reach the mail server ${self.host}: ${self.why}" } // what happened, in words
+pub fn TlsFailed.toString(self): string { return "TLS with the mail server ${self.host} failed: ${self.why}" } // what happened, in words
+pub fn TimedOut.toString(self): string { return "the mail server ${self.host} stopped answering ${self.during}" } // what happened, in words
+pub fn Broken.toString(self): string { return "the connection to the mail server ${self.host} broke: ${self.why}" } // what happened, in words
+pub fn TooLarge.toString(self): string { return "the message is ${self.size} bytes, and the mail server takes at most ${self.max}" } // what happened, in words
+pub fn Invalid.toString(self): string { return "the message can't be sent: ${self.why}" } // what happened, in words
+
+// Whether trying again later could work: a 4xx rejection, a server that couldn't be reached or stopped responding, or a broken connection. A 5xx, a failed
+// certificate or a message that can't be sent won't change by waiting.
+pub fn retryable(failure: Failure): bool {
+  return match failure {
+    r: Refused => r.code >= 400 && r.code < 500
+    a: AuthFailed => (a.code ?? 0) >= 400 && (a.code ?? 0) < 500
+    _: Unreachable => true
+    _: TimedOut => true
+    _: Broken => true
+    _ => false
+  }
+}
+
+// Which certificates a client trusts.
+pub alias Trust = net.Trust
+
+// The system's certificates, from where OpenSSL looks, which `SSL_CERT_FILE` and `SSL_CERT_DIR` change.
+pub fn systemCerts(): Trust { return net.systemCerts() }
+
+// Only the certificates in that PEM file, for a test server or a private relay.
+pub fn caFile(path: string): Trust { return net.caFile(path) }
+
+// How a connection is protected. `Tls` starts with TLS, `StartTls` requests it with STARTTLS and fails if the server doesn't offer it, and `Plain` has none.
+pub type Security =
+  | Tls(Trust)
+  | StartTls(Trust)
+  | Plain
+
+// How to log in. `Password` uses AUTH PLAIN, or LOGIN where that's all the server offers. `OAuth2` uses XOAUTH2 with an access token, as Gmail and Microsoft 365
+// take it.
+pub type Login =
+  | Password { user: string, password: Redacted<string> }
+  | OAuth2 { user: string, token: Redacted<string> }
+
+// Where to send mail, and how. A plain record, so it can be shared between tasks, and `client with { timeout: ... }` is a changed copy.
+pub type Client = {
+  host: string,
+  port: int,
+  security: Security,
+  login: Login?,
+  helo: string, // the name this program sends in EHLO
+  connectTimeout: Duration, // for connecting, once the name is found
+  timeout: Duration, // for each reply, and each write
+  loginWithoutTls: bool, // sends a login over a connection with no TLS, which is only safe on this machine
+}
+
+// A client. `port` is 465 for `.Tls`, 587 for `.StartTls` and 25 for `.Plain` unless it's given. Some servers check that `helo` is this machine's name.
+pub fn client(
+  host: string,
+  security: Security,
+  port: int? = None,
+  login: Login? = None,
+  helo: string = "localhost",
+  connectTimeout: Duration = Duration.seconds(10),
+  timeout: Duration = Duration.seconds(60),
+  loginWithoutTls: bool = false,
+): Client {
+  let standard = match security {
+    .Tls(_) => 465
+    .StartTls(_) => 587
+    .Plain => 25
+  }
+  return Client { host, port: port ?? standard, security, login, helo, connectTimeout, timeout, loginWithoutTls }
+}
+
+// A connection that's said hello.
+type Smtp = { conn: net.Connection, host: string, tls: bool, extensions: Map<string, string> }
+
+fn ioFailed(host: string, e: Error, during: string): Failure {
+  if e.message() == "timed out" { return TimedOut { host, during } }
+  return Broken { host, why: e.message() }
+}
+
+type Reply = { code: int, lines: List<string> }
+
+fn Reply.text(self): string { return self.lines.join(" ") }
+
+fn shortened(line: string): string { return if line.length <= 80 { line } else { "${line.cut(80)}..." } }
+
+// The three digits a reply starts with, looked at a byte at a time, as anything can follow them.
+fn replyCode(line: string): int? {
+  if line.length < 3 { return None }
+  var code = 0
+  for at in 0..3 {
+    let b = line.byteAt(at)
+    if b < 48 || b > 57 { return None }
+    code = code * 10 + b - 48
+  }
+  return code
+}
+
+// A reply of one or more lines, each `250-...` but the last, `250 ...`.
+fn readReply(s: Smtp, during: string): Result<Reply, Failure> {
+  let lines = MutList.empty<string>()
+  var code = 0
+  while true {
+    let read = s.conn.readLine(max: 8192) else e { return Err(ioFailed(s.host, e, during)) }
+    let line = read else { return Err(Broken { host: s.host, why: "the server hung up ${during}" }) }
+    let said = replyCode(line) else { return Err(Broken { host: s.host, why: "the server said `${shortened(line)}` ${during}, which isn't an SMTP reply" }) }
+    if said < 200 || said > 599 || (code != 0 && said != code) || (line.length > 3 && line.byteAt(3) != 32 && line.byteAt(3) != 45) {
+      return Err(Broken { host: s.host, why: "the server said `${shortened(line)}` ${during}, which isn't an SMTP reply" })
+    }
+    code = said
+    lines.push(if line.length > 4 { line.slice(4) } else { "" })
+    if lines.length > 1000 { return Err(Broken { host: s.host, why: "the server's reply ${during} went on for more than 1000 lines" }) }
+    if line.length == 3 || line.byteAt(3) == 32 { break }
+  }
+  return Ok(Reply { code, lines: lines.freeze() })
+}
+
+fn command(s: Smtp, line: string, during: string): Result<Reply, Failure> {
+  if let Err(e) = s.conn.write("${line}\r\n") { return Err(ioFailed(s.host, e, during)) }
+  return readReply(s, during)
+}
+
+fn refused(reply: Reply): Failure { return Refused { code: reply.code, text: reply.text() } }
+
+// What the server offers, by keyword in upper case, with what follows each.
+fn extensionsOf(reply: Reply): Map<string, string> {
+  var found: Map<string, string> = Map.empty()
+  for line in reply.lines.drop(1) {
+    let (word, rest) = line.trim(ascii: true).splitOnce(" ") ?? (line.trim(ascii: true), "")
+    let key = word.upper(ascii: true)
+    // An old form some servers still send, beside the one in the standard.
+    if let mechanisms = key.stripPrefix("AUTH=") {
+      found = found.put("AUTH", "${found.get("AUTH") ?? ""} ${mechanisms} ${rest}")
+    } else if key == "AUTH" {
+      found = found.put("AUTH", "${found.get("AUTH") ?? ""} ${rest}")
+    } else {
+      found = found.put(key, rest)
+    }
+  }
+  return found
+}
+
+fn hello(s: Smtp, name: string): Result<Smtp, Failure> {
+  let reply = try command(s, "EHLO ${name}", "after EHLO")
+  if reply.code == 250 { return Ok(s with { extensions: extensionsOf(reply) }) }
+  if reply.code < 500 { return Err(refused(reply)) }
+  // A server from before EHLO, which offers nothing.
+  let old = try command(s, "HELO ${name}", "after HELO")
+  if old.code != 250 { return Err(refused(old)) }
+  return Ok(s with { extensions: Map.empty() })
+}
+
+fn tlsFailed(host: string, e: Error, during: string): Failure {
+  if e.message() == "timed out" { return TimedOut { host, during } }
+  return TlsFailed { host, why: e.message().stripPrefix("TLS with ${host} failed: ") ?? e.message() }
+}
+
+fn Client.open(self, login: bool): Result<Smtp, Failure> {
+  if self.helo.isEmpty() || self.helo.contains("\r") || self.helo.contains("\n") || self.helo.contains(" ") {
+    return Err(Invalid { why: "`${self.helo}` can't be the name in EHLO" })
+  }
+  let conn = net.connect(self.host, self.port, timeout: self.connectTimeout) else e {
+    if e.message().contains("timed out") { return Err(TimedOut { host: self.host, during: "while connecting" }) }
+    return Err(Unreachable { host: self.host, why: e.message() })
+  }
+  conn.setTimeout(self.timeout)
+  var s = Smtp { conn, host: self.host, tls: false, extensions: Map.empty() }
+  try startFirst(s, self.security)
+  if self.security is .Tls { s = s with { tls: true } }
+  let greeting = try readReply(s, "in its greeting")
+  if greeting.code != 220 { return Err(refused(greeting)) }
+  s = try hello(s, self.helo)
+  if let trust = starting(self.security) {
+    if !s.extensions.has("STARTTLS") {
+      return Err(TlsFailed { host: self.host, why: "the server doesn't offer STARTTLS, so nothing was sent. `.Tls`, usually on port 465, may be what it wants" })
+    }
+    let reply = try command(s, "STARTTLS", "after STARTTLS")
+    if reply.code != 220 { return Err(TlsFailed { host: self.host, why: "the server refused STARTTLS: ${reply.code} ${reply.text()}" }) }
+    if let Err(e) = s.conn.startTls(self.host, trust) { return Err(tlsFailed(self.host, e, "in the TLS handshake")) }
+    s = try hello(s with { tls: true }, self.helo)
+  }
+  if login {
+    if let given = self.login { try authenticate(s, given, self.loginWithoutTls) }
+  }
+  return Ok(s)
+}
+
+fn startFirst(s: Smtp, security: Security): Result<void, Failure> {
+  return match security {
+    .Tls(trust) => {
+      if let Err(e) = s.conn.startTls(s.host, trust) { return Err(tlsFailed(s.host, e, "in the TLS handshake")) }
+      return Ok()
+    }
+    _ => Ok()
+  }
+}
+
+fn starting(security: Security): Trust? {
+  return match security {
+    .StartTls(trust) => Some(trust)
+    _ => None
+  }
+}
+
+fn base64(text: string): string { return sl_mail_base64(text, lines: false) }
+
+fn authDone(reply: Reply): Result<void, Failure> {
+  if reply.code == 235 { return Ok() }
+  return Err(AuthFailed { code: Some(reply.code), text: reply.text() })
+}
+
+fn authenticate(s: Smtp, login: Login, withoutTls: bool): Result<void, Failure> {
+  if !s.tls && !withoutTls {
+    return Err(TlsFailed { host: s.host, why: "this connection has no TLS, so the login wasn't sent. Give it TLS with `security: .StartTls(...)`, or set `loginWithoutTls: true` to send it anyway, for a relay on this machine" })
+  }
+  let offered = (s.extensions.get("AUTH") ?? "").upper(ascii: true).words()
+  let mechanism = match login {
+    Login.Password { user: _, password: _ } => if offered.contains("PLAIN") { "PLAIN" } else if offered.contains("LOGIN") { "LOGIN" } else { "" }
+    Login.OAuth2 { user: _, token: _ } => if offered.contains("XOAUTH2") { "XOAUTH2" } else { "" }
+  }
+  if mechanism.isEmpty() {
+    let wanted = if login is .OAuth2 { "XOAUTH2" } else { "PLAIN or LOGIN" }
+    let has = if offered.isEmpty() { "no way to log in" } else { offered.join(", ") }
+    return Err(AuthFailed { code: None, text: "the server offers ${has}, and this login needs ${wanted}" })
+  }
+  return match login {
+    Login.Password { user, password } => {
+      if mechanism == "PLAIN" { return authDone(try command(s, "AUTH PLAIN ${base64("\u{0}${user}\u{0}${password.reveal()}")}", "after AUTH")) }
+      let asked = try command(s, "AUTH LOGIN", "after AUTH")
+      if asked.code != 334 { return authDone(asked) }
+      let named = try command(s, base64(user), "after AUTH")
+      if named.code != 334 { return authDone(named) }
+      return authDone(try command(s, base64(password.reveal()), "after AUTH"))
+    }
+    Login.OAuth2 { user, token } => {
+      let reply = try command(s, "AUTH XOAUTH2 ${base64("user=${user}\u{1}auth=Bearer ${token.reveal()}\u{1}\u{1}")}", "after AUTH")
+      if reply.code != 334 { return authDone(reply) }
+      // Why, as base64 JSON, and the server waits for an empty line before it says no.
+      let why = sl_mail_from_base64(reply.text())?.trim(ascii: true) ?? reply.text()
+      let final = try command(s, "", "after AUTH")
+      return Err(AuthFailed { code: Some(final.code), text: "${final.text()}: ${why}" })
+    }
+  }
+}
+
+fn quit(s: Smtp) {
+  let _ = command(s, "QUIT", "after QUIT")
+  s.conn.close()
+}
+
+fn reset(s: Smtp, failure: Failure): Failure {
+  let _ = command(s, "RSET", "after RSET")
+  return failure
+}
+
+fn unique(addresses: List<Address>): List<string> {
+  let seen = MutList.empty<string>()
+  for a in addresses {
+    let email = a.email()
+    if !seen.any(e => e == email) { seen.push(email) }
+  }
+  return seen.freeze()
+}
+
+fn transfer(s: Smtp, message: Message): Result<Sent, Failure> {
+  let recipients = unique(message.to.concat(message.cc).concat(message.bcc))
+  let utf8 = !ascii(message.from.email()) || recipients.any(r => !ascii(r))
+  if utf8 && !s.extensions.has("SMTPUTF8") {
+    return Err(Invalid { why: "an address in it isn't ASCII, and this server doesn't offer SMTPUTF8, which that needs" })
+  }
+  let eightBit = s.extensions.has("8BITMIME")
+  let built = try build(message, eightBit)
+  let data = sl_mail_dot_stuff(built.text)
+  var options = ""
+  if let size = s.extensions.get("SIZE") {
+    if let max = size.trim(ascii: true).toInt(), max > 0, built.text.length > max { return Err(TooLarge { size: built.text.length, max }) }
+    options = "${options} SIZE=${built.text.length}"
+  }
+  if eightBit { options = "${options} BODY=8BITMIME" }
+  if utf8 { options = "${options} SMTPUTF8" }
+  let from = try command(s, "MAIL FROM:<${message.from.email()}>${options}", "after MAIL FROM")
+  if from.code != 250 { return Err(reset(s, refused(from))) }
+  for r in recipients {
+    let reply = try command(s, "RCPT TO:<${r}>", "after RCPT TO")
+    if reply.code != 250 && reply.code != 251 { return Err(reset(s, Refused { code: reply.code, text: "<${r}>: ${reply.text()}" })) }
+  }
+  let ready = try command(s, "DATA", "after DATA")
+  if ready.code != 354 { return Err(reset(s, refused(ready))) }
+  if let Err(e) = s.conn.write(data) { return Err(ioFailed(s.host, e, "while sending the message")) }
+  let taken = try readReply(s, "after the message")
+  if taken.code != 250 { return Err(refused(taken)) }
+  return Ok(Sent { messageId: built.messageId, reply: taken.text() })
+}
+
+// Sends one message, on a connection of its own.
+pub fn Client.send(self, message: Message): Result<Sent, Failure> { return self.sending(message) }
+
+// `send`, which `import std/log` and `import std/otel` replace with one that says how it went.
+fn Client.sending(self, message: Message): Result<Sent, Failure> {
+  try message.checked()
+  let s = try self.open(login: true)
+  defer s.conn.close()
+  let sent = transfer(s, message)
+  if let Err(e) = sent {
+    if !(e is Refused || e is TooLarge || e is Invalid) { return sent }
+  }
+  quit(s)
+  return sent
+}
+
+// Sends each message in turn over one connection, which saves a connection, a TLS handshake and a login for each. Each has its own result, in the same order. A
+// connection the server closes, as some do after so many messages, is opened again for the rest. If that can't be done, the rest fail as it did.
+pub fn Client.sendAll(self, messages: List<Message>): List<Result<Sent, Failure>> { return self.sendingAll(messages) }
+
+fn Client.sendingAll(self, messages: List<Message>): List<Result<Sent, Failure>> {
+  let results = MutList.empty<Result<Sent, Failure>>()
+  var open: Smtp? = None
+  var down: Failure? = None
+  for message in messages {
+    if let Err(e) = message.checked() {
+      results.push(Err(e))
+      continue
+    }
+    if let why = down {
+      results.push(Err(why))
+      continue
+    }
+    if open == None {
+      match self.open(login: true) {
+        Ok(s) => { open = Some(s) }
+        Err(e) => {
+          down = Some(e)
+          results.push(Err(e))
+          continue
+        }
+      }
+    }
+    let s = open.expect("opened above")
+    let sent = transfer(s, message)
+    results.push(sent)
+    if let Err(e) = sent {
+      let closed = match e {
+        r: Refused => r.code == 421
+        _: Broken => true
+        _: TimedOut => true
+        _ => false
+      }
+      if closed {
+        s.conn.close()
+        open = None
+      }
+    }
+  }
+  if let s = open { quit(s) }
+  return results.freeze()
+}
+
+// Checks that the server can be reached, completes this client's TLS and answers `EHLO`, for a health route: `http.check("mail", () => mailer.check())`. It doesn't log in,
+// as servers limit how often that can be tried.
+pub fn Client.check(self): Result<void, Failure> {
+  let s = try self.open(login: false)
+  quit(s)
+  return Ok()
+}
+
+fn hasBreak(text: string): bool { return text.contains("\r") || text.contains("\n") || text.contains("\u{0}") }
+
+let WRITTEN = ["from", "to", "cc", "bcc", "reply-to", "subject", "date", "message-id", "mime-version", "content-type", "content-transfer-encoding", "content-disposition"]
+
+fn Message.checked(self): Result<void, Invalid> {
+  if self.to.isEmpty() && self.cc.isEmpty() && self.bcc.isEmpty() { return Err(Invalid { why: "it has no one to go to, in `to`, `cc` or `bcc`" }) }
+  if hasBreak(self.subject) { return Err(Invalid { why: "its subject has a line break in it" }) }
+  if let id = self.messageId {
+    if id.isEmpty() || hasBreak(id) || id.contains(" ") || id.contains("<") || id.contains(">") || !id.contains("@") {
+      return Err(Invalid { why: "`${id}` can't be a Message-ID: it's written as `something@example.com`, with no spaces or angle brackets" })
+    }
+  }
+  for (name, value) in self.headers {
+    if name.isEmpty() || name.length > 76 { return Err(Invalid { why: "a header's name is 1 to 76 characters" }) }
+    for c in name.chars() {
+      if c.code() < 33 || c.code() > 126 || c == ':' { return Err(Invalid { why: "the header name `${name}` can only have printable ASCII, and no `:`" }) }
+    }
+    if WRITTEN.contains(name.lower(ascii: true)) { return Err(Invalid { why: "`${name}` is written from the message's own fields, so it can't be in `headers`" }) }
+    if hasBreak(value) { return Err(Invalid { why: "the header `${name}` has a line break in its value" }) }
+  }
+  for a in self.attachments {
+    if a.name.isEmpty() || a.name.length > 255 || hasBreak(a.name) { return Err(Invalid { why: "an attachment's name is 1 to 255 bytes, with no line breaks" }) }
+    if hasBreak(a.contentType) || !a.contentType.contains("/") { return Err(Invalid { why: "`${a.contentType}` isn't a content type, as in `application/pdf`" }) }
+    if let id = a.inlineId {
+      if id.isEmpty() || hasBreak(id) || id.contains(" ") || id.contains("<") || id.contains(">") { return Err(Invalid { why: "`${id}` can't be an inline id: it has no spaces or angle brackets" }) }
+    }
+  }
+  return Ok()
+}
+
+// Text for a header, as it is if it can be, or as encoded words.
+fn headerText(text: string): string {
+  if ascii(text) && text.words().all(w => w.length < 70) { return text }
+  return sl_mail_encoded_words(text)
+}
+
+let SPECIALS = "()<>[]:;@\\,.\""
+
+fn shown(address: Address): string {
+  let p = partsOf(address)
+  let name = p.name else { return p.email }
+  if !ascii(name) { return "${sl_mail_encoded_words(name)} <${p.email}>" }
+  for c in name.chars() {
+    if SPECIALS.contains("${c}") { return "\"${name.replace("\\", "\\\\").replace("\"", "\\\"")}\" <${p.email}>" }
+  }
+  return "${name} <${p.email}>"
+}
+
+fn header(name: string, value: string): string { return sl_mail_fold("${name}: ${value}") }
+
+fn addresses(name: string, list: List<Address>): string {
+  if list.isEmpty() { return "" }
+  return header(name, list.map(shown).join(", "))
+}
+
+type Part = { headers: string, body: string }
+
+fn Part.text(self): string { return "${self.headers}\r\n${self.body}" }
+
+fn textPart(subtype: string, text: string, eightBit: bool): Part {
+  let kind = sl_mail_kind(text)
+  let head = "Content-Type: text/${subtype}; charset=utf-8\r\n"
+  if kind == 0 { return Part { headers: "${head}Content-Transfer-Encoding: 7bit\r\n", body: sl_mail_crlf(text) } }
+  if kind == 1 && eightBit { return Part { headers: "${head}Content-Transfer-Encoding: 8bit\r\n", body: sl_mail_crlf(text) } }
+  return Part { headers: "${head}Content-Transfer-Encoding: quoted-printable\r\n", body: sl_mail_quoted_printable(text) }
+}
+
+fn multipart(subtype: string, parts: List<Part>): Part {
+  let boundary = "=_${Uuid.v4()}"
+  let body = parts.map(p => "--${boundary}\r\n${p.text()}\r\n").join("")
+  return Part { headers: header("Content-Type", "multipart/${subtype}; boundary=\"${boundary}\""), body: "${body}--${boundary}--" }
+}
+
+fn attachmentPart(a: Attachment): Part {
+  let disposition = if a.inlineId == None { "attachment" } else { "inline" }
+  var headers = header("Content-Type", "${a.contentType}; ${sl_mail_parameter("name", a.name)}")
+  headers = "${headers}${header("Content-Disposition", "${disposition}; ${sl_mail_parameter("filename", a.name)}")}Content-Transfer-Encoding: base64\r\n"
+  if let id = a.inlineId { headers = "${headers}Content-ID: <${id}>\r\n" }
+  return Part { headers, body: sl_mail_base64(__unchecked(a.data), lines: true) }
+}
+
+fn bodyOf(message: Message, eightBit: bool): Part {
+  let inline = message.attachments.filter(a => a.inlineId != None)
+  let attached = message.attachments.filter(a => a.inlineId == None)
+  let htmlPart = if let page = message.html {
+    let part = textPart("html", "${page}", eightBit)
+    Some(if inline.isEmpty() { part } else { multipart("related", [part].concat(inline.map(attachmentPart))) })
+  } else {
+    None
+  }
+  let textOnly = if message.text != None || htmlPart == None { Some(textPart("plain", message.text ?? "", eightBit)) } else { None }
+  let body = if let t = textOnly, let h = htmlPart { multipart("alternative", [t, h]) } else { htmlPart ?? textOnly.expect("one of them") }
+  if attached.isEmpty() { return body }
+  return multipart("mixed", [body].concat(attached.map(attachmentPart)))
+}
+
+fn domainOf(address: Address): string {
+  let email = address.email()
+  return email.slice((email.lastIndexOf("@") ?? -1) + 1)
+}
+
+type Built = { text: string, messageId: string }
+
+fn build(message: Message, eightBit: bool): Result<Built, Invalid> {
+  try message.checked()
+  let id = message.messageId ?? "${Uuid.v7()}@${domainOf(message.from)}"
+  var head = "Date: ${sl_mail_date()}\r\n${header("From", shown(message.from))}"
+  head = "${head}${addresses("To", message.to)}${addresses("Cc", message.cc)}${addresses("Reply-To", message.replyTo)}"
+  head = "${head}${header("Subject", headerText(message.subject))}Message-ID: <${id}>\r\nMIME-Version: 1.0\r\n"
+  for (name, value) in message.headers { head = "${head}${header(name, headerText(value))}" }
+  let body = bodyOf(message, eightBit)
+  let text = body.text()
+  return Ok(Built { text: if text.endsWith("\r\n") { "${head}${text}" } else { "${head}${text}\r\n" }, messageId: id })
+}
+
+// The message as it would be sent, in RFC 5322's form with `\r\n` line ends, for saving as a `.eml` file or looking at in a test. `bcc` isn't in it. Text that
+// isn't ASCII is quoted-printable unless `eightBit: true` allows sending it as it is.
+pub fn Message.render(self, eightBit: bool = false): Result<string, Invalid> { return Ok((try build(self, eightBit)).text) }

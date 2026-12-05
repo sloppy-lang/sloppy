@@ -1,0 +1,2 @@
+<!-- wrong: both text and nothing are there -->
+<message><header>h</header><text>t</text><nothing/><footer>f</footer></message>

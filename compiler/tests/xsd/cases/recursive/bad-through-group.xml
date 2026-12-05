@@ -1,0 +1,2 @@
+<!-- wrong: a leaf stands three branches down, where only a branch can -->
+<trunk><branch><branch><branch><leaf/></branch></branch></branch></trunk>

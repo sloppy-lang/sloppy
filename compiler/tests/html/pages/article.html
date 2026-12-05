@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Field notes &mdash; Building a small parser</title>
+<link rel="stylesheet" href="/assets/site.css?v=3">
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; }
+  .note > p:first-child::before { content: "Note: "; }
+</style>
+<script async src="https://stats.example.com/s.js" data-site="ABCD"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function track(e) { if (e && e.target.tagName === "A") dataLayer.push({ href: e.target.href, at: Date.now() }); }
+  document.write("<script src='/legacy.js'><\/script>");
+</script>
+</head>
+<body class="post layout-wide">
+<!-- header starts -->
+<header id="top">
+  <nav class="menu"><ul>
+    <li><a href="/">Home</a>
+    <li class="active"><a href="/notes/">Notes</a>
+    <li><a href="/about" title="About &amp; contact">About</a>
+  </ul></nav>
+</header>
+<main>
+<article itemscope itemtype="https://schema.org/BlogPosting">
+  <h1 itemprop="headline">Building a small parser</h1>
+  <p class="meta">Posted <time datetime="2026-11-03T09:00:00Z">3 November 2026</time> by <a href="/people/ada" rel=author>Ada</a> &middot; 7&nbsp;min read</p>
+  <p>Parsers for HTML are <em>forgiving</em>: a missing <code>&lt;/p&gt;</code> is fine, and so is <b>bold <i>misnested</b> italics</i>.
+  <p>Here's a table of what we measured:
+  <table class="data">
+    <caption>Times, in milliseconds</caption>
+    <thead><tr><th>Page<th>Size<th>Parse</thead>
+    <tbody>
+      <tr><td>home<td>48&nbsp;KiB<td>0.41
+      <tr><td>article<td>212 KiB<td>1.9
+      <tr><td colspan=2>total<td>2.31
+    </tbody>
+  </table>
+  <figure><img src="/img/chart.png" alt="A chart of parse times" width=640 height=320><figcaption>Fig. 1 &ndash; times by size</figcaption></figure>
+  <blockquote cite="https://example.org/quote"><p>Be liberal in what you accept.</blockquote>
+  <h2 id="code">Some code</h2>
+  <pre><code class="language-js">if (a &lt; b &amp;&amp; c > d) {
+  console.log("&lt;done&gt;");
+}</code></pre>
+  <ol start="2"><li>Read the spec<li>Write tests<li>Then the code</ol>
+  <dl><dt>Tokenizer<dd>Turns text into tags<dt>Tree builder<dd>Puts them in a tree</dl>
+  <form action="/subscribe" method="post"><label>Mail <input type=email name=mail required></label><select name=freq><option value=w selected>Weekly<option value=m>Monthly</select><button type=submit>Join</button></form>
+  <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L2 22h20z" fill="currentColor"/><foreignObject><p>fallback</p></foreignObject></svg>
+  <p>Math: <math><mi>x</mi><mo>=</mo><mfrac><mn>1</mn><mn>2</mn></mfrac></math>, copyright &copy 2026, 5 &times; 3 &#8800; 16, &#x1F600;.
+</article>
+<aside class="note"><p>Comments are <strong>moderated</strong>.<p>Be kind.</aside>
+</main>
+<footer><p>&copy; 2026 Example &bull; <a href="mailto:hi@example.com">hi@example.com</a> &bull; <a href="javascript:void(0)" onclick="track(event)">top</a></footer>
+<noscript><img src="/pixel.gif?nojs=1" alt=""></noscript>
+<template id="row"><tr><td class="name"></td></tr></template>
+</body>
+</html>

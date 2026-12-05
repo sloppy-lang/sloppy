@@ -1,0 +1,26 @@
+// The math library, on values with known answers.
+import std/math
+
+fn near(a: float, b: float): bool { return math.abs(a - b) < 0.000000000001 }
+
+fn main() {
+  print("${math.PI} ${math.E}") // expect: 3.141592653589793 2.718281828459045
+  print("${math.sqrt(16.0)} ${math.sqrt(2.0)} ${math.sqrt(-1.0)}") // expect: 4.0 1.4142135623730951 nan
+  print("${math.pow(2.0, 10.0)} ${math.pow(2.0, 0.5)} ${math.pow(0.0, 0.0)}") // expect: 1024.0 1.4142135623730951 1.0
+  print("${math.sin(0.0)} ${math.cos(0.0)} ${math.tan(0.0)}") // expect: 0.0 1.0 0.0
+  print("${near(math.sin(math.PI / 2.0), 1.0)} ${near(math.cos(math.PI), -1.0)} ${near(math.tan(math.PI / 4.0), 1.0)}") // expect: true true true
+  print("${math.log(1.0)} ${near(math.log(math.E), 1.0)} ${math.log(0.0)} ${math.log(-1.0)}") // expect: 0.0 true -inf nan
+  print("${math.log10(1000.0)} ${math.log10(0.01)}") // expect: 3.0 -2.0
+  print("${math.exp(0.0)} ${near(math.exp(1.0), math.E)}") // expect: 1.0 true
+  print("${math.floor(2.5)} ${math.floor(-2.5)} ${math.ceil(2.5)} ${math.ceil(-2.5)}") // expect: 2.0 -3.0 3.0 -2.0
+  print("${math.round(2.5)} ${math.round(-2.5)} ${math.round(2.4)} ${math.round(0.5)}") // expect: 3.0 -3.0 2.0 1.0
+  print("${math.abs(-2.5)} ${math.abs(2.5)} ${math.abs(-0.0)} ${math.abs(0.0 / 0.0)} ${math.abs(-1.0 / 0.0)}") // expect: 2.5 2.5 0.0 nan inf
+  print("${math.min(1.0, 2.0)} ${math.min(2.0, 1.0)} ${math.max(1.0, 2.0)} ${math.max(2.0, 1.0)}") // expect: 1.0 1.0 2.0 2.0
+  print("${math.min(0.0 / 0.0, 1.0)} ${math.min(1.0, 0.0 / 0.0)} ${math.max(0.0 / 0.0, 1.0)} ${math.max(1.0, 0.0 / 0.0)}") // expect: nan nan nan nan
+
+  // A local called `math` is still a local, and a function value needs a closure.
+  let roots = [4.0, 9.0].map((x) => math.sqrt(x))
+  print("${roots}") // expect: [2.0, 3.0]
+  let math = 1
+  print("${math}") // expect: 1
+}

@@ -1,0 +1,38 @@
+// What holds no state of its own, from every core at once. No bad patterns: ThreadSanitizer can't always follow the `longjmp` a regex's parser leaves by.
+import std/json
+import std/regex
+import std/time
+import std/crypto
+import std/log
+import std/mail
+import std/env
+
+let logger = log.Logger("data")
+
+fn numbers(n: int): List<int> {
+  let out: MutList<int> = MutList.empty()
+  for i in 0..n { out.push(i) }
+  return out.freeze()
+}
+
+fn main() {
+  let date = regex.compile(`(?<year>\d{4})-(\d{2})`).expect("good")
+  let zones = ["Europe/Oslo", "America/New_York", "Asia/Tokyo", "UTC", "Australia/Sydney"]
+  let oslo = time.TimeZone.of("Europe/Oslo").expect("oslo")
+  let sizes = numbers(1000).parallelMap(n => {
+    logger.info("at ${n}")
+    let text = json.write(json.parse("{\"a\":[1,2,${n}],\"b\":\"x\"}").expect("json"))
+    let found = date.findAll("on 2026-11 and 2027-${n % 10}9 we")
+    let own = regex.compile(`[a-z]+${n % 7}`).expect("own")
+    let zone = time.TimeZone.of(zones[n % 5]).expect("zone")
+    let offset = zone.offsetSecondsAtEpoch(1800000000 + n)
+    let stamp = time.Instant.fromEpochSeconds(n).toZonedDateTime(oslo).toString()
+    let hash = crypto.sha256(crypto.randomBytes(16)).toHex()
+    let others = Bytes.join([crypto.sha1("${n}"), crypto.sha384("${n}"), crypto.sha512("${n}"), crypto.hmac(.Sha512, "key", "${n}"), crypto.pbkdf2(.Sha1, "password", "${n}", 2, 20)]).toBase32()
+    let code = crypto.Totp { key: crypto.generateOtpKey() }.code()
+    // Its `Date`, which asks libc for the time in UTC, while logging asks it for the local time.
+    let letter = mail.Message { from: mail.Address("shop@example.com"), to: [mail.Address("ada@example.com")], subject: "n", text: "${n}" }.render().expect("mail")
+    return letter.length + others.length + code.length + (Bytes.fromBase32(others).ok()?.length ?? 0) + text.length + found.length + offset % 3 + stamp.length + hash.length + (if own.isMatch("abc3") { 1 } else { 0 }) + (env.get("HOME") ?? "").length
+  })
+  print("${sizes.length}")
+}

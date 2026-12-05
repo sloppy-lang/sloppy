@@ -1,0 +1,30 @@
+// What a log is given shows `Bytes` as its size, and that's the task's own: a type's `marshal` can wait, and JSON another task writes meanwhile is still base64.
+import std/json
+import std/collections { Map }
+
+type Slow: Marshal<string> = { data: Bytes }
+fn Slow.marshal(self): string {
+  sleep(Duration.millis(50))
+  return "slow ${self.data}"
+}
+fn Slow.unmarshal(raw: string): Result<Slow, Error> { return Ok(Slow { data: raw.toBytes() }) }
+
+type Holds: Marshal = { slow: Slow, data: Bytes }
+
+fn parts(message: StringTemplate): string { return message.render().parts.map(part => debug(part.value)).join(" ") }
+
+fn main() {
+  let held = Holds { slow: Slow { data: "secret".toBytes() }, data: "secret".toBytes() }
+  let out: Channel<string> = Channel.bounded(2)
+  scope s {
+    s.spawn(() => out.send("shown: ${parts("${held}")}"))
+    s.spawn(() => {
+      sleep(Duration.millis(5)) // while the other is inside `Slow.marshal`
+      out.send("written: ${json.encode(held.data)} ${json.encode(Map.empty<Bytes, int>().put(held.data, 1))}") // a map's key goes through `__marshal`, which is where the mark is looked at
+    })
+  }
+  print(out.recv() ?? "nothing") // expect: written: "c2VjcmV0" {"c2VjcmV0":1}
+  print(out.recv() ?? "nothing") // expect: shown: Fields({"slow": Text("slow <6 bytes>"), "data": Text("<6 bytes>")})
+  print(parts("${held.data}")) // expect: Text("<6 bytes>")
+  print(json.encode(held.data)) // expect: "c2VjcmV0"
+}

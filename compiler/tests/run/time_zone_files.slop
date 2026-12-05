@@ -1,0 +1,31 @@
+// Past the table in a zone's file it goes by the rule at the end of it, north and south of the equator, and a zone with no summer has none.
+import std/time
+
+fn show(zone: string, instant: string) {
+  print("${time.TimeZone.of(zone).expect(zone).offsetSecondsAt(time.Instant.parse(instant).expect(instant))}")
+}
+
+fn main() {
+  show("Europe/Oslo", "2026-07-01T00:00:00Z")
+  show("Europe/Oslo", "2126-01-01T00:00:00Z")
+  show("Europe/Oslo", "2126-07-01T00:00:00Z")
+  // The moment it changes: 01:00 UTC on the last Sunday of March.
+  show("Europe/Oslo", "2126-03-31T00:59:59Z")
+  show("Europe/Oslo", "2126-03-31T01:00:00Z")
+  show("Australia/Sydney", "2126-01-01T00:00:00Z")
+  show("Australia/Sydney", "2126-07-01T00:00:00Z")
+  show("America/New_York", "2126-07-01T00:00:00Z")
+  show("Asia/Tokyo", "2126-07-01T00:00:00Z")
+  show("UTC", "2126-07-01T00:00:00Z")
+}
+
+// expect: 7200
+// expect: 3600
+// expect: 7200
+// expect: 3600
+// expect: 7200
+// expect: 39600
+// expect: 36000
+// expect: -14400
+// expect: 32400
+// expect: 0

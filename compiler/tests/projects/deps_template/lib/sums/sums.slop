@@ -1,0 +1,21 @@
+// A template of another project's, which only works for records of numbers.
+pub fn total<T>(value: T): int {
+  var sum = 0
+  inline for f in fieldsOf<T>() {
+    sum += f.get(value)
+  }
+  return sum
+}
+
+// A plain generic function, which isn't a template, on the way to one.
+pub fn totalOf<T>(value: T): int {
+  return total(value)
+}
+
+// What a library's `match type` doesn't take is the caller's to change.
+pub fn unit<T>(value: T): string {
+  return match type T {
+    int => "pieces"
+    float => "kilograms"
+  }
+}

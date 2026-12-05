@@ -1,0 +1,2 @@
+<!-- wrong: there are two items, and the restriction allows one -->
+<single priority="1"><to>Bergen</to><item>a</item><item>b</item></single>

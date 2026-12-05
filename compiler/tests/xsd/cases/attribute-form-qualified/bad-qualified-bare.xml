@@ -1,0 +1,2 @@
+<!-- wrong: the attribute bare is written f:bare, and it has form="unqualified" -->
+<f:e xmlns:f="urn:example:forms" f:bare="2"/>

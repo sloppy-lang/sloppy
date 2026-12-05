@@ -1,0 +1,489 @@
+// `Decimal`: exact arithmetic, every rounding mode, division to a scale, equality and hashing across scales, text both ways, the 34-digit edge
+// crossed both ways, and the heap form up to PostgreSQL's limits. `cross-check` compares with Python's `decimal` on the cases cases.py wrote.
+import std/decimal { Decimal }
+import std/time { PlainTime }
+import std/collections { Set, Map }
+import std/tasks { catchPanic }
+import std/fs
+
+fn d(text: string): Decimal {
+  return Decimal.parse(text).expect("a decimal in a test")
+}
+
+fn mode(name: string): RoundingMode {
+  return match name {
+    "HalfExpand" => .HalfExpand
+    "Floor" => .Floor
+    "Ceil" => .Ceil
+    "Trunc" => .Trunc
+    "Expand" => .Expand
+    "HalfCeil" => .HalfCeil
+    "HalfFloor" => .HalfFloor
+    "HalfTrunc" => .HalfTrunc
+    "HalfEven" => .HalfEven
+    _ => panic("no mode called ${name}")
+  }
+}
+
+fn panicked<T>(f: mutable fn(): T): string {
+  return match catchPanic(f) {
+    Ok(_) => "no panic"
+    Err(why) => why.message()
+  }
+}
+
+test "arithmetic is exact, with the scales the plan gives" {
+  let a: Decimal = 1.10
+  let b: Decimal = 1.10
+  assert "${a * b}" == "1.2100"
+  assert "${a + 2.005}" == "3.105"
+  assert "${a - a}" == "0.00"
+  let tenth: Decimal = 0.1
+  let fifth: Decimal = 0.2
+  assert tenth + fifth == 0.3
+  assert "${-a}" == "-1.10"
+  assert "${-(a - a)}" == "0.00"
+  let price: Decimal = 12.50
+  assert "${price * 3}" == "37.50"
+  assert "${3 * price}" == "37.50"
+  let qty = 3
+  assert "${price * qty}" == "37.50"
+  assert "${qty * price}" == "37.50"
+  let small: u8 = 2
+  assert "${price * small}" == "25.00"
+  // `+` and `-` mix with an `int` too, either way round, and `divide` takes one.
+  assert "${price + qty} ${qty + price} ${price - qty} ${qty - price} ${1 - price} ${price + small}" == "15.50 15.50 9.50 -9.50 -11.50 14.50"
+  var counted: Decimal = 0.5
+  counted += qty
+  counted -= 1
+  assert "${counted}" == "2.5"
+  assert "${price.divide(qty, scale: 2, rounding: .HalfEven)} ${price.divide(3, scale: 3, rounding: .Ceil)} ${price.divide(Decimal(3), scale: 1, rounding: .Floor)}" == "4.17 4.167 4.1"
+  assert "${price.divide(0.5, scale: 0, rounding: .HalfEven)} ${price.divide(-2, scale: 2, rounding: .HalfEven)}" == "25 -6.25"
+  let top = d("9999999999999999999999999999999999")
+  assert "${top + qty} ${qty - top - qty}" == "10000000000000000000000000000000002 -9999999999999999999999999999999999"
+  assert "${price / 4}" == "3.1250"
+  assert "${price / 100}" == "0.1250"
+  assert "${price / 0.5}" == "25.00"
+  assert "${price / -2}" == "-6.250"
+  var total: Decimal = 0
+  for i in 1..=4 { total += price * i }
+  total /= 5
+  total *= qty
+  assert "${total}" == "75.000"
+}
+
+test "% has the sign of what's divided, as int's does" {
+  cases {
+    a                                | b                                | want
+    "7.5"                            | "2"                              | "1.5"
+    "-7.5"                           | "2"                              | "-1.5"
+    "7.5"                            | "-2"                             | "1.5"
+    "-7.5"                           | "-2"                             | "-1.5"
+    "6"                              | "1.5"                            | "0.0"
+    "-6"                             | "1.5"                            | "0.0"
+    "1"                              | "0.0003"                         | "0.0001"
+    "100000000000000000000000000000" | "0.0000007"                      | "0.0000001"
+    "0.0000007"                      | "100000000000000000000000000000" | "0.0000007"
+  }
+  assert "${d(a) % d(b)}" == want
+}
+
+test "every mode at ties and next to them, either side of zero" {
+  cases {
+    x         | m            | want
+    "2.5"     | "HalfExpand" | "3"
+    "-2.5"    | "HalfExpand" | "-3"
+    "2.5"     | "HalfCeil"   | "3"
+    "-2.5"    | "HalfCeil"   | "-2"
+    "2.5"     | "HalfFloor"  | "2"
+    "-2.5"    | "HalfFloor"  | "-3"
+    "2.5"     | "HalfTrunc"  | "2"
+    "-2.5"    | "HalfTrunc"  | "-2"
+    "2.5"     | "HalfEven"   | "2"
+    "3.5"     | "HalfEven"   | "4"
+    "-2.5"    | "HalfEven"   | "-2"
+    "-3.5"    | "HalfEven"   | "-4"
+    "2.5"     | "Floor"      | "2"
+    "-2.5"    | "Floor"      | "-3"
+    "2.5"     | "Ceil"       | "3"
+    "-2.5"    | "Ceil"       | "-2"
+    "2.5"     | "Trunc"      | "2"
+    "-2.5"    | "Trunc"      | "-2"
+    "2.5"     | "Expand"     | "3"
+    "-2.5"    | "Expand"     | "-3"
+    "2.4999"  | "HalfExpand" | "2"
+    "2.5001"  | "HalfTrunc"  | "3"
+    "-2.5001" | "HalfTrunc"  | "-3"
+    "2.4999"  | "HalfEven"   | "2"
+    "2.5001"  | "HalfEven"   | "3"
+    "-2.4999" | "HalfFloor"  | "-2"
+    "2.0001"  | "Ceil"       | "3"
+    "-2.0001" | "Floor"      | "-3"
+    "2.0001"  | "Expand"     | "3"
+    "-2.9999" | "Trunc"      | "-2"
+    "2.0000"  | "Expand"     | "2"
+    "-0.4"    | "HalfExpand" | "0"
+    "-0.4"    | "Ceil"       | "0"
+  }
+  let r = d(x).round(0, mode(m))
+  assert "${r}" == want
+}
+
+test "round keeps the scale it's asked for, adding zeros" {
+  assert "${d("2.5").round(3, .HalfEven)}" == "2.500"
+  assert "${d("12.345").round(2, .HalfEven)}" == "12.34"
+  assert "${d("12.345").round(2, .HalfExpand)}" == "12.35"
+  assert "${d("0.0000000000000000000000000000000000000000000001").round(2, .Ceil)}" == "0.01"
+  assert "${d("-0.0000000000000000000000000000000000000000000001").round(2, .Ceil)}" == "0.00"
+  assert "${d("999.99").round(1, .HalfExpand)}" == "1000.0"
+  assert panicked(() => d("1.5").round(-1, .HalfEven)) == "a `Decimal`'s scale can't be negative"
+}
+
+test "division to a scale, by each mode" {
+  let one = Decimal(1)
+  let three = Decimal(3)
+  assert "${one.divide(three, scale: 4, rounding: .HalfEven)}" == "0.3333"
+  assert "${one.divide(three, scale: 4, rounding: .Ceil)}" == "0.3334"
+  assert "${Decimal(2).divide(three, scale: 2, rounding: .Trunc)}" == "0.66"
+  assert "${Decimal(-2).divide(three, scale: 2, rounding: .Floor)}" == "-0.67"
+  assert "${Decimal(-2).divide(three, scale: 2, rounding: .Expand)}" == "-0.67"
+  assert "${d("1").divide(d("8"), scale: 2, rounding: .HalfEven)}" == "0.12"
+  assert "${d("3").divide(d("8"), scale: 2, rounding: .HalfEven)}" == "0.38"
+  assert "${d("1").divide(d("8"), scale: 2, rounding: .HalfCeil)}" == "0.13"
+  assert "${d("-1").divide(d("8"), scale: 2, rounding: .HalfCeil)}" == "-0.12"
+  assert "${d("123.45").divide(d("0.001"), scale: 0, rounding: .HalfEven)}" == "123450"
+  assert "${d("1").divide(d("7"), scale: 30, rounding: .HalfEven)}" == "0.142857142857142857142857142857"
+  assert "${d("1").divide(d("99999999999999999999999999999999"), scale: 2, rounding: .Ceil)}" == "0.01"
+  assert "${d("0").divide(d("3"), scale: 2, rounding: .Ceil)}" == "0.00"
+  assert panicked(() => one.divide(Decimal(0), scale: 2, rounding: .HalfEven)) == "division by zero"
+}
+
+test "equality and order go by value, across scales" {
+  let a: Decimal = 2.0
+  let b: Decimal = 2.00
+  assert a == b
+  assert !(a != b)
+  assert "${a}" != "${b}"
+  assert a <= b && a >= b && !(a < b)
+  let c: Decimal = -0.001
+  assert c < 0
+  assert d("-0.00") == 0
+  assert d("0.1") > d("0.0999999999999999999999999")
+  assert d("100000000000000000000000000000000") > d("0.0000000000000000000000000000001")
+  let sorted = [d("2.5"), d("-1"), d("2.50"), d("0.3"), d("10")].sorted()
+  assert "${sorted}" == "[-1, 0.3, 2.5, 2.50, 10]"
+  assert [d("1.0"), d("1.5"), d("1.50")].max() == Some(d("1.5"))
+}
+
+test "a Set holds one of 2.0 and 2.00, and a Map finds an entry by either" {
+  let set = Set.empty().add(d("2.0")).add(d("2.00")).add(d("2")).add(d("-0.0")).add(d("0.000"))
+  assert set.length == 2
+  let map = Map.empty().put(d("12.50"), "price")
+  assert map.get(d("12.5")) == Some("price")
+  assert map.get(d("12.500000")) == Some("price")
+  assert map.get(d("12.51")) == None
+}
+
+test "text both ways keeps the scale, with no exponent" {
+  cases {
+    text                                   | want
+    "-12.50"                               | "-12.50"
+    "+3"                                   | "3"
+    ".5"                                   | "0.5"
+    "5."                                   | "5"
+    "1.5E-3"                               | "0.0015"
+    "1.50e1"                               | "15.0"
+    "1e3"                                  | "1000"
+    "0.0000001"                            | "0.0000001"
+    "-0"                                   | "0"
+    "-0.00"                                | "0.00"
+    "000123.4500"                          | "123.4500"
+    "9999999999999999999999999999999999"   | "9999999999999999999999999999999999"
+    "0.9999999999999999999999999999999999" | "0.9999999999999999999999999999999999"
+  }
+  assert "${d(text)}" == want
+  assert "${d(want)}" == want
+}
+
+test "parse refuses what isn't a number, and says which text" {
+  for bad in ["", " 1", "1_000", "1,5", "NaN", "Infinity", "-", ".", "1e", "0x10"] {
+    assert Decimal.parse(bad).isErr()
+  }
+  assert Decimal.parse("1,5") == Err(Error("`1,5` isn't a decimal number"))
+  assert Decimal.parse("1e999999999").isErr()
+  assert Decimal.parse("1e999999999") == Err(Error("`1e999999999` is past the limits of a `Decimal`: 131072 digits before the point and 16383 after"))
+  assert "${d("12345678901234567890123456789012345")}" == "12345678901234567890123456789012345"
+}
+
+test "big and small scales" {
+  let tiny = d("1e-16382")
+  assert tiny.scale == 16382
+  assert tiny > 0
+  assert "${tiny}".length == 16384
+  assert d("0.5").movePoint(-16381).scale == 16382
+  // 16383 places is the heap form.
+  assert d("0.5").movePoint(-16382).scale == 16383
+  assert d("0.5").movePoint(-16382) == d("5e-16383")
+  assert panicked(() => d("0.5").movePoint(-16383)) == "a `Decimal` can have at most 16383 digits after the point"
+  assert d("1e-16383").scale == 16383
+  assert "${d("-1e-16383")}" == "-0.${"0".repeat(16382)}1"
+  assert d("1e-16383") > 0 && d("-1e-16383") < 0 && d("1e-16383") < d("1e-16382")
+  assert d("0e-16383").sign == 0 && d("0e-16383").isZero() && d("0e-16383") == 0
+  assert "${-d("0e-16383")}" == "0.${"0".repeat(16383)}"
+  assert d("0e-16383").normalized().scale == 0
+  assert Decimal.parse("1e-16384").isErr()
+  assert "${Decimal(1250).movePoint(-2)}" == "12.50"
+  assert int(d("12.50").movePoint(2)) == 1250
+  assert "${d("1.5").movePoint(3)}" == "1500"
+  assert panicked(() => d("1.5").movePoint(-9223372036854775807)) == "a `Decimal` can have at most 16383 digits after the point"
+  assert panicked(() => d("1.5").movePoint(9223372036854775807)) == "a `Decimal` can have at most 131072 digits before the point"
+  assert "${d("0.000").movePoint(9223372036854775807)}" == "0"
+  assert "${d("1.5").movePoint(40)}" == "15${"0".repeat(39)}"
+  assert d("1.5").movePoint(40).movePoint(-40) == 1.5
+  assert "${d("2.50").normalized()} ${d("100").normalized()} ${d("0.000").normalized()}" == "2.5 100 0"
+  assert d("-2.50").abs() == 2.5 && d("-2.50").sign == -1 && d("0.00").sign == 0 && d("0.00").isZero()
+}
+
+test "past 34 digits goes to the heap form, and comes back once it fits" {
+  let top = d("9999999999999999999999999999999999")
+  let ten34 = "1${"0".repeat(34)}"
+  assert "${top + 1}" == ten34
+  assert "${1 + top}" == ten34
+  assert top + 1 - 1 == top
+  assert "${top + 1 - 1}" == "9999999999999999999999999999999999"
+  assert "${-top - 1}" == "-${ten34}"
+  assert -top - 1 + 1 == -top
+  assert "${top - 1}" == "9999999999999999999999999999999998"
+  assert "${top * 10}" == "99999999999999999999999999999999990"
+  assert "${top * top}" == "99999999999999999999999999999999980000000000000000000000000000000001"
+  assert (top * top).divide(top, scale: 0, rounding: .HalfEven) == top
+  assert (top * top) % top == 0
+  assert "${(top * top) % 7} ${(top * top + 5) % 7}" == "2 0"
+  assert "${top.round(1, .HalfEven)}" == "9999999999999999999999999999999999.0"
+  assert "${top.round(1, .HalfEven).round(0, .Trunc)}" == "9999999999999999999999999999999999"
+  assert "${d("9999999999999999999999999999999999.5").round(0, .HalfExpand)}" == ten34
+  assert "${d("9999999999999999999999999999999999.5").round(0, .HalfTrunc)}" == "9999999999999999999999999999999999"
+  assert "${d("1").divide(d("0.000000000000000000000000000000001"), scale: 2, rounding: .HalfEven)}" == "1000000000000000000000000000000000.00"
+  assert "${d("1").divide(d("3"), scale: 40, rounding: .HalfEven)}" == "0.${"3".repeat(40)}"
+  assert "${d("2").divide(d("3"), scale: 40, rounding: .HalfEven)}" == "0.${"6".repeat(39)}7"
+  assert "${d("0.5") + d("0.000000000000000000000000000000001")}" == "0.500000000000000000000000000000001"
+  assert "${d("0.5") + d("0.00000000000000000000000000000000001")}" == "0.50000000000000000000000000000000001"
+  assert d("0.5") + d("0.00000000000000000000000000000000001") - d("0.00000000000000000000000000000000001") == 0.5
+  // Lined up, a coefficient past 34 digits can still come back under.
+  assert "${d("1") - d("0.9999999999999999999999999999999999")}" == "0.0000000000000000000000000000000001"
+  assert "${Decimal.fromFloat(1e300) ?? 0}" == "1${"0".repeat(300)}"
+  assert "${Decimal.fromFloat(-1.5e40) ?? 0}" == "-15${"0".repeat(39)}"
+  let big: Decimal = 123456789012345678901234567890123456789.5
+  assert "${big} ${-big} ${big.scale} ${big.sign} ${(-big).sign}" == "123456789012345678901234567890123456789.5 -123456789012345678901234567890123456789.5 1 1 -1"
+  assert "${big.abs()} ${(-big).abs()}" == "123456789012345678901234567890123456789.5 123456789012345678901234567890123456789.5"
+  assert int(big % 1000) == 789 && int(-big % 1000) == -789
+  assert panicked(() => int(big)) == "the value doesn't fit in the type it was converted to"
+  assert int(d("12.${"9".repeat(100)}")) == 12 && int(d("-12.${"9".repeat(100)}")) == -12
+  assert float(big) == ("123456789012345678901234567890123456789.5".toFloat() ?? 0)
+  var total: Decimal = 0
+  for _ in 0..10 { total += top }
+  total -= top
+  total *= 2
+  assert "${total}" == "179999999999999999999999999999999982"
+  total /= 4
+  assert "${total}" == "44999999999999999999999999999999995.50"
+}
+
+test "equal values are equal and hash the same, whichever form they're in" {
+  let inline = d("12.5")
+  let heap = d("12.5${"0".repeat(40)}")
+  assert inline == heap && heap == inline && !(inline < heap) && !(heap > inline)
+  assert heap.scale == 41
+  assert heap.normalized().scale == 1
+  assert "${heap.normalized()}" == "12.5"
+  let wide = d("1${"0".repeat(40)}")
+  assert wide == d("1e40") && wide == d("10000000000000000000000000000000000000000.000")
+  let set = Set.empty().add(inline).add(heap).add(d("12.50")).add(wide).add(d("1e40")).add(d("1${"0".repeat(40)}.${"0".repeat(20)}"))
+  assert set.length == 2
+  let map = Map.empty().put(heap, "found")
+  assert map.get(d("12.5")) == Some("found")
+  assert map.get(d("12.500")) == Some("found")
+  let sorted = [wide, d("-1e40"), inline, d("1e-40"), heap].sorted()
+  assert "${sorted.map(x => x.normalized())}" == "[-1${"0".repeat(40)}, 0.${"0".repeat(39)}1, 12.5, 12.5, 1${"0".repeat(40)}]"
+  // 16383 places is the heap form even with few digits, and never equal to the inline form word for word.
+  let fine = d("2.5").round(16383, .HalfEven)
+  assert fine == 2.5 && fine.scale == 16383 && Set.empty().add(fine).add(d("2.5")).length == 1
+}
+
+test "a heap value goes to another core and back" {
+  let big = d("123456789012345678901234567890123456789")
+  let lines = [big, -big, big * big]
+  scope s {
+    let t = s.parallel(() => big * big + lines[2])
+    let u = s.parallel(() => lines.map(x => x * 2))
+    assert t.wait() == big * big * 2
+    assert u.wait()[1] == big * -2
+  }
+}
+
+test "PostgreSQL's limits: 131072 digits before the point and 16383 after" {
+  let most = "${"9".repeat(131072)}.${"9".repeat(16383)}"
+  let largest = d(most)
+  assert largest.scale == 16383
+  assert "${largest}" == most
+  assert "${-largest}" == "-${most}"
+  let unit = d("1e-16383")
+  let before = "a `Decimal` can have at most 131072 digits before the point"
+  let after = "a `Decimal` can have at most 16383 digits after the point"
+  assert panicked(() => largest + unit) == before
+  assert panicked(() => -largest - unit) == before
+  assert largest - unit + unit == largest
+  assert panicked(() => largest * largest) == after
+  assert panicked(() => d("9".repeat(70000)) * d("9".repeat(70000))) == before
+  assert panicked(() => unit * unit) == after
+  assert panicked(() => d("1e131071") * 10) == before
+  assert "${d("1e131071") * 9}".length == 131072
+  // Long enough for Karatsuba's split, checked by dividing back.
+  let long = d("${"7".repeat(9001)}${"3".repeat(4000)}.${"1".repeat(999)}")
+  let other = d("-${"9".repeat(3000)}${"2".repeat(2000)}.${"5".repeat(500)}")
+  assert (long * other).divide(other, scale: 999, rounding: .Trunc) == long
+  assert (long.movePoint(999) * other.movePoint(500)) % other.movePoint(500) == 0
+  assert (long * long - other * other) == (long + other) * (long - other)
+  assert panicked(() => largest.round(0, .Expand)) == before
+  assert "${largest.round(0, .Trunc)}" == "9".repeat(131072)
+  assert panicked(() => largest.divide(d("0.1"), scale: 0, rounding: .Trunc)) == before
+  assert panicked(() => d("1").divide(unit, scale: 0, rounding: .Trunc)) == "no panic"
+  assert d("1e131071").scale == 0
+  assert Decimal.parse("1e131072").isErr()
+  assert Decimal.parse("1${"0".repeat(131072)}").isErr()
+  assert Decimal.parse("${most}9").isErr()
+  assert Decimal.parse("1${most}").isErr()
+  // Hostile text: far past the limits, refused before anything is made of it.
+  assert Decimal.parse("7".repeat(3000000)).isErr()
+  assert Decimal.parse("0.${"0".repeat(3000000)}1").isErr()
+  assert "${d("${"0".repeat(3000000)}1.5")}" == "1.5"
+}
+
+test "conversions" {
+  assert int(d("2.7")) == 2
+  assert int(d("-2.7")) == -2
+  assert int(d("9223372036854775807.9")) == 9223372036854775807
+  assert int(d("-9223372036854775808")) == -9223372036854775808
+  assert panicked(() => int(d("9223372036854775808"))) == "the value doesn't fit in the type it was converted to"
+  assert panicked(() => u8(d("256"))) == "the value doesn't fit in the type it was converted to"
+  assert i32(d("-12.9")) == -12
+  assert float(d("0.1")) == 0.1
+  assert float(d("-2.50")) == -2.5
+  assert Decimal(-9223372036854775808) == d("-9223372036854775808")
+  let big: u64 = 18446744073709551615
+  assert "${Decimal(big)}" == "18446744073709551615"
+  assert "${Decimal.fromFloat(0.1) ?? 0} ${Decimal.fromFloat(100.0) ?? 0} ${Decimal.fromFloat(-1.5e-7) ?? 0}" == "0.1 100 -0.00000015"
+  assert Decimal.fromFloat(0.0 / 0.0) == None
+  assert Decimal.fromFloat(1.0 / 0.0) == None
+}
+
+test "RoundingMode's new modes for a Duration" {
+  let d = Duration.millis(1500)
+  assert d.round(Duration.seconds(1), rounding: .HalfEven) == Duration.seconds(2)
+  assert Duration.millis(2500).round(Duration.seconds(1), rounding: .HalfEven) == Duration.seconds(2)
+  assert Duration.millis(-2500).round(Duration.seconds(1), rounding: .HalfEven) == Duration.seconds(-2)
+  assert Duration.millis(-1500).round(Duration.seconds(1), rounding: .HalfTrunc) == Duration.seconds(-1)
+  assert Duration.millis(-1500).round(Duration.seconds(1), rounding: .HalfCeil) == Duration.seconds(-1)
+  assert Duration.millis(-1500).round(Duration.seconds(1), rounding: .HalfFloor) == Duration.seconds(-2)
+  assert Duration.millis(-1100).round(Duration.seconds(1), rounding: .Expand) == Duration.seconds(-2)
+  assert Duration.millis(1100).round(Duration.seconds(1), rounding: .Expand) == Duration.seconds(2)
+  assert Duration.millis(1500).round(Duration.seconds(1)) == Duration.seconds(2)
+}
+
+test "and for a time of day, which rounds as if positive" {
+  let t = PlainTime.parse("10:00:30").expect("a time")
+  let minute = Duration.minutes(1)
+  assert "${t.round(minute, rounding: .HalfEven)}" == "10:00:00"
+  assert "${PlainTime.parse("10:01:30").expect("a time").round(minute, rounding: .HalfEven)}" == "10:02:00"
+  assert "${t.round(minute, rounding: .HalfFloor)} ${t.round(minute, rounding: .HalfTrunc)}" == "10:00:00 10:00:00"
+  assert "${t.round(minute, rounding: .HalfCeil)} ${t.round(minute, rounding: .Expand)}" == "10:01:00 10:01:00"
+}
+
+fn lineTotal(total: Decimal, price: Decimal, qty: Decimal): Decimal {
+  return total + price * qty
+}
+
+fn sizes(a: string, b: string): int {
+  return a.length + b.length
+}
+
+// A function that only computes from what it's given is lent a `MutList`'s item without a count of its own. Each item here is on the heap,
+// and is let go when the list changes right after the call: under --sanitize, a lent item that the call kept would be read after it's freed.
+test "a function that only computes is lent a MutList's items, which change after the call" {
+  let prices = MutList.empty()
+  let names = MutList.empty()
+  for i in 0..50 {
+    prices.push(d("1${"0".repeat(40)}") + i)
+    names.push("name ${i} ${"x".repeat(i)}")
+  }
+  var total: Decimal = 0
+  var length = 0
+  for i in 0..50 {
+    total = lineTotal(total, prices[i], prices[(i + 1) % 50])
+    length += sizes(names[i], names[(i + 7) % 50])
+    prices.set(i, Decimal(i))
+    names.set((i + 7) % 50, "short")
+  }
+  assert "${total}" == "4900000000000000000000000000000000000024010000000000000000000000000000000000039200"
+  assert length == 1900
+}
+
+type Money(Decimal): Arithmetic
+
+fn total<T: Arithmetic>(xs: List<T>): T {
+  var sum: T = 0
+  for x in xs { sum += x * 2 - x }
+  return sum / 2 * 2
+}
+
+// What's built in for `Arithmetic` (`sum`, `0` as a `T`, `/` by 2s and 5s) on a `Decimal` and on an amount over one, inline and on the heap.
+test "Decimal is Arithmetic but for its /" {
+  let small: List<Decimal> = [0.10, 0.20, 1.005]
+  let large = [d("1${"0".repeat(40)}.5"), d("-0.25"), d("${"9".repeat(34)}")]
+  assert "${small.sum()} ${total(small)}" == "1.305 1.3050"
+  assert "${large.sum()} ${total(large)}" == "10000009999999999999999999999999999999999.25 10000009999999999999999999999999999999999.250"
+  let none: List<Decimal> = []
+  assert "${none.sum()} ${total(none)}" == "0 0.0"
+  let wallet = large.map(x => Money(x))
+  assert "${wallet.sum().value} ${total(wallet).value} ${(wallet[0] * 3 / 4).value}" == "10000009999999999999999999999999999999999.25 10000009999999999999999999999999999999999.250 7500000000000000000000000000000000000000.375"
+  var sum = Money(0)
+  for i in 0..100 { sum += Money(d("0.01")) * i }
+  assert "${sum.value}" == "49.50"
+}
+
+test "cross-check" {
+  let lines = fs.readText("tests/decimal/cases.txt").expect("the cases").lines()
+  var wrong = 0
+  var checked = 0
+  for line in lines {
+    if line == "" { continue }
+    let p = line.split("|")
+    let got = match p[0] {
+      "round" => "${d(p[1]).round(p[2].toInt() ?? 0, mode(p[3]))}"
+      "divide" => "${d(p[1]).divide(d(p[2]), scale: p[3].toInt() ?? 0, rounding: mode(p[4]))}"
+      "add" => "${d(p[1]) + d(p[2])}"
+      "sub" => "${d(p[1]) - d(p[2])}"
+      "mul" => "${d(p[1]) * d(p[2])}"
+      "rem" => "${d(p[1]) % d(p[2])}"
+      "cmp" => "${if d(p[1]) < d(p[2]) { -1 } else if d(p[1]) == d(p[2]) { 0 } else { 1 }}"
+      "parse" => match Decimal.parse(p[1]) {
+        Ok(x) => "${x}"
+        Err(_) => "ERR"
+      }
+      "fromFloat" => "${Decimal.fromFloat(float.fromBits(p[1].toInt() ?? 0)) ?? -1}"
+      "float" => "${float(d(p[1])).bits()}"
+      "int" => "${int(d(p[1]))}"
+      "norm" => "${d(p[1]).normalized()}"
+      "move" => "${d(p[1]).movePoint(p[2].toInt() ?? 0)}"
+      _ => "no such case"
+    }
+    checked += 1
+    if got != p[p.length - 1] {
+      wrong += 1
+      print("wrong: ${line}: got ${got}")
+    }
+  }
+  print("cross-checked ${checked} cases with Python's decimal")
+  assert checked > 5400
+  assert wrong == 0
+}

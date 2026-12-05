@@ -1,0 +1,36 @@
+// `.csv` for tests/csv/test.sh: an export sent as it's made, which is `.jsonArray` with other things around its items.
+import std/csv
+import std/http
+import std/io { stdout }
+
+type Line: Marshal = { orderId: int, customer: string, note: string? }
+
+type Count: Marshal = { n: int = 3 }
+type Refused: http.HttpError = { why: string }
+fn Refused.status(self): http.Status { return .Conflict }
+fn Refused.code(self): string { return "refused" }
+
+fn lines(n: int, out: http.Rows<Line>): Result<void, Refused> {
+  for id in 1..=n { out.send(Line { orderId: id, customer: if id % 2 == 0 { "Hopper, Grace" } else { "=Ada" }, note: if id % 3 == 0 { Some("said \"hi\"") } else { None } }) }
+  return Ok()
+}
+
+fn main(): Result<void> {
+  let app = http.api()
+    .csv<Item = Line, Query = Count>("/orders", (req, out) => lines(req.query.n, out), encodings: [http.gzip()])
+    .csv<Item = Line, Query = Count>("/sheet", (req, out) => lines(req.query.n, out), separator: ';', crlf: true, guardFormulas: true, columns: [("Order ID", "orderId")])
+    .csv<Item = Line, E = Refused>("/refused", (req, out) => {
+      out.send(Line { orderId: 1, customer: "x", note: None })
+      return Err(Refused { why: "not today" })
+    })
+    .group("v1", prefix: "/v1", routes: g => g.csv<Item = Line, Query = Count>("/orders", (req, out) => lines(req.query.n, out)))
+    .jsonArray<Item = Line, Query = Count>("/json", (req, out) => lines(req.query.n, out))
+  let server = try http.bind("127.0.0.1", 0).context("binding")
+  print("port ${server.port}")
+  stdout.flush()
+  // What a client would do with it: every line read back as what was sent.
+  let read = csv.decode<Line>("orderId,customer,note\n1,=Ada,\n").expect("lines")
+  if read.length != 1 { panic("read ${read}") }
+  app.serve(server)
+  return Ok()
+}

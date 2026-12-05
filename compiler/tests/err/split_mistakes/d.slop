@@ -1,0 +1,3 @@
+fn fourth(): bool {
+  return 1 // error: expected `bool`
+}

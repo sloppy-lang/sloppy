@@ -1,0 +1,5 @@
+<!-- wrong: the attribute sent is in a namespace -->
+<note xmlns:n="urn:example:notes" n:sent="2026-03-14">
+  <to>someone</to>
+  <body>hello</body>
+</note>

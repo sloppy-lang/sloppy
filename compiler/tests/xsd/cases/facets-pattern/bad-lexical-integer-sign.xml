@@ -1,0 +1,4 @@
+<!-- wrong: lexical-integer: a plus sign, which the pattern has no place for -->
+<root>
+  <lexical-integer>+12</lexical-integer>
+</root>

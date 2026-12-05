@@ -1,0 +1,2 @@
+<!-- wrong: there is a title, which is not declared -->
+<person><first>A</first><title>Dr</title><last>B</last></person>

@@ -1,0 +1,2 @@
+<!-- wrong: the third key has no value -->
+<pairs><key>a</key><value>1</value><key>b</key><value>2</value><key>c</key></pairs>

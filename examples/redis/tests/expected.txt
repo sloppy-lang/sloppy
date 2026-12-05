@@ -1,0 +1,41 @@
+hello
+<none>
+exists: true false
+binary-safe: true
+large: 5000000
+incr: 1 42
+an int: 7
+before: true
+after: false
+expire: true false
+push: 1 2 3
+a,b,c
+b
+1 <none>
+a=1,b=2
+deleted: 2
+refused: true
+refused: true
+pipeline: 4
+  status OK
+  number 2
+  refused
+  value 2
+10000 in one go: true
+heard by 1
+news: first
+hi
+a password it doesn't want: refused
+the server sent -2 as a length
+the server sent 99999999999 as a length
+the server's value doesn't end where it said it would
+the connection ended after 2 of 5 bytes
+the server sent -5 as a count
+the server sent 999999999 as a count
+the server sent `twelve` as a number
+the server sent something that isn't a reply: `?what`
+the server sent an empty line
+the server's reply is nested too deeply
+a line came to more than 65536 bytes, which is `readLine`'s `max`: `conn.readLine(max: ...)` takes a longer one
+the server hung up
+done

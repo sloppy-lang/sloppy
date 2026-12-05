@@ -1,0 +1,4 @@
+<!-- wrong: integer: a point after the digits -->
+<root>
+  <integer>1.</integer>
+</root>

@@ -1,0 +1,83 @@
+// Logging in through Keycloak as a backend for the page. `import std/oidc` does the authorization code flow with PKCE, and `import std/session` keeps the tokens in the
+// database, so the browser only ever holds a random session id in an HttpOnly cookie. README.md says why it's a random id and not the tokens sealed into the cookie.
+// What's here is what's this program's own: its users, and Keycloak's way of saying what roles they have.
+import std/http { HttpError, Request }
+import std/oidc
+import std/session
+import std/sql { Db, Pool }
+import std/format { Redacted }
+import std/io { stderr }
+
+type IdClaims = { preferredUsername: string }
+// Keycloak puts a realm's roles in its access tokens, under `realm_access`.
+type RealmAccess = { roles: List<string> }
+type AccessClaims = { sub: string, azp: string?, realmAccess: RealmAccess? }
+
+// Who's asking, as a guard gives it to a route. A `User` is also what a session holds.
+type User = { name: string, roles: List<string> }
+type Caller = { client: string, roles: List<string> }
+
+// What another service is told when its bearer token is missing or no good, with RFC 6750's `WWW-Authenticate`, which says to get a new one only for a token
+// that's no good.
+type BadToken: HttpError =
+  | Missing
+  | Invalid
+fn BadToken.status(self): http.Status { return .Unauthorized }
+fn BadToken.code(self) {
+  return match self {
+    .Missing => "unauthorized"
+    .Invalid => "invalid_token"
+  }
+}
+fn BadToken.headers(self): List<(string, string)> {
+  return match self {
+    .Missing => [("WWW-Authenticate", "Bearer")]
+    .Invalid => [("WWW-Authenticate", `Bearer error="invalid_token"`)]
+  }
+}
+
+type Forbidden: Marshal, HttpError = { needs: string }
+fn Forbidden.status(self): http.Status { return .Forbidden }
+fn Forbidden.code(self) { return "forbidden" }
+
+type Auth = {
+  logins: oidc.Logins<User>,
+  provider: oidc.Provider,
+  audience: string, // what access tokens for this API name in `aud`
+  pool: Pool<Db>,
+}
+
+// The realm's roles, from an access token for this API, checked as a service's would be.
+fn roles(provider: oidc.Provider, audience: string, accessToken: Redacted<string>): Result<List<string>> {
+  let claims = try provider.accessClaims<AccessClaims>(accessToken.reveal(), audience: audience).context("the access token")
+  return Ok(claims.realmAccess?.roles ?? [])
+}
+
+// What the settings say, with what the issuer said about itself. A pool connects only once it's used. A session holds the user's name and roles, and a refresh
+// reads the roles again, so Keycloak still says what someone may do.
+fn Auth.new(settings: Settings, provider: oidc.Provider): Auth {
+  let pool = Pool.new(() => Db.connect(settings.database.reveal()), max: 10)
+  let client = oidc.client(provider, settings.clientId, "${settings.base}/auth/callback", clientSecret: Some(settings.clientSecret))
+  let audience = settings.audience
+  let logins = oidc.logins<IdClaims, User>(
+    client,
+    session.database(pool),
+    login => Ok(User { name: login.claims.preferredUsername, roles: try roles(provider, audience, login.tokens.accessToken) }),
+    refreshed: (user, tokens) => Ok(user with { roles: try roles(provider, audience, tokens.accessToken) }),
+    refreshBefore: settings.refreshBefore,
+  )
+  return Auth { logins, provider, audience, pool }
+}
+
+// The guard for the page's routes.
+fn Auth.user(self, req: Request): Result<User, session.Refused> { return self.logins.user(req) }
+
+// The guard for other services, which send an access token of their own from the client credentials grant.
+fn Auth.service(self, req: Request): Result<Caller, BadToken> {
+  let token = req.header("Authorization")?.stripPrefix("Bearer ") else { return Err(.Missing) }
+  let claims = self.provider.accessClaims<AccessClaims>(token, audience: self.audience) else why {
+    stderr.print("bearer token refused: ${why}")
+    return Err(.Invalid)
+  }
+  return Ok(Caller { client: claims.azp ?? claims.sub, roles: claims.realmAccess?.roles ?? [] })
+}

@@ -1,0 +1,28 @@
+---
+// A block that's on a page for its mistake: the code, with the place the compiler means marked as an editor marks it, and under it
+// what the compiler said. Both are from the build, so a page can't show a mistake that's no longer one.
+import Slop from "./Slop.astro";
+import type { Problem } from "../compiler";
+
+const { code, problems, says } = Astro.props;
+const found: Problem[] = JSON.parse(problems);
+const lines = (code as string).split("\n");
+
+// Under each place a problem is at, kept inside its line.
+const marks = {
+  name: "sloppy-problems",
+  preprocess(_: string, options: { decorations?: unknown[] }) {
+    options.decorations = found
+      .filter(problem => problem.line >= 1 && problem.line <= lines.length)
+      .map(problem => {
+        const from = Math.min(problem.column - 1, lines[problem.line - 1].length);
+        const to = Math.min(from + Math.max(problem.length, 1), lines[problem.line - 1].length);
+        return { start: { line: problem.line - 1, character: from }, end: { line: problem.line - 1, character: Math.max(to, from) }, properties: { class: "problem" } };
+      })
+      .filter(mark => mark.end.character > mark.start.character);
+  },
+};
+---
+
+<Slop code={code} transformers={[marks as never]} />
+{says !== "" && <pre class="says">{says}</pre>}

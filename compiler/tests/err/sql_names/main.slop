@@ -1,0 +1,25 @@
+// `Db` and what it comes with are one thing in a program.
+import quiet
+import stored
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table t (id integer primary key, n text) strict;
+}
+
+type IntervalText = { value: string } // error: `IntervalText` comes with SQL
+fn Db.extra(self) {} // error: can't add methods to `Db` here
+
+fn take(db: stored.Db) { let _ = db } // error: It's in `sql`: `import std/sql { Db }`
+
+fn run(db: Db): Result<void, DbError> {
+  // Each package's own migrations: this one's is what's here, whatever `stored` has.
+  try db.migrate()
+  try stored.migrate(db)
+  print("${quiet.same(db)}")
+  return Ok()
+}
+
+fn main() {
+  let _ = run
+}

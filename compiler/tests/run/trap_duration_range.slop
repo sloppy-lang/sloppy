@@ -1,0 +1,10 @@
+// A `Duration` is an `int` of nanoseconds, so one over about 292 years overflows, and overflow panics, as the time between 1677 and 2262 does.
+import std/time.*
+
+fn main() {
+  print("${Duration.seconds(9223372036)}") // expect: PT2562047H47M16S
+  let start = Instant.fromEpochNanos(-9223372036854775807 - 1)
+  print("${start.until(Instant.fromEpochNanos(9223372036854775807))}")
+}
+// expect-exit: 101
+// expect-stderr: integer overflow

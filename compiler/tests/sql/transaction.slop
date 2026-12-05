@@ -1,0 +1,140 @@
+import std/sql { Db, UniqueViolation, DbError, ForeignKeyViolation }
+import std/tasks { catchPanic }
+import std/env
+
+// `db.transaction` on the real thing, where a failed statement leaves a transaction unable to do anything but roll back.
+schema {
+  create table tx_notes (id bigint primary key, body text not null);
+  create table tx_parent (id bigint primary key);
+  create table tx_child (id bigint primary key, parent_id bigint not null references tx_parent (id) deferrable initially deferred);
+}
+
+type Refused = { why: string }
+
+fn add(db: Db, id: int, body: string): Result<void, UniqueViolation | DbError> {
+  try db.sql { insert into tx_notes (id, body) values (${id}, ${body}) }
+  return Ok()
+}
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from tx_notes }
+}
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists tx_child }
+  try db.sql { drop table if exists tx_parent }
+  try db.sql { drop table if exists tx_notes }
+  try db.sql { create table tx_notes (id bigint primary key, body text not null) }
+  try db.sql { create table tx_parent (id bigint primary key) }
+  try db.sql { create table tx_child (id bigint primary key, parent_id bigint not null references tx_parent (id) deferrable initially deferred) }
+  return Ok()
+}
+
+fn commits(db: Db) {
+  return db.transaction(() => {
+    try add(db, 1, "kept")
+    return Ok(7)
+  })
+}
+
+fn refused(db: Db): Result<int, Refused | UniqueViolation | DbError> {
+  return db.transaction(() => {
+    try add(db, 2, "undone")
+    return Err(Refused { why: "no" })
+  })
+}
+
+fn panics(db: Db, id: int): int {
+  let r = db.transaction(() => {
+    try add(db, id, "undone")
+    panic("in the middle")
+    return Ok(0)
+  })
+  return match r {
+    Ok(n) => n
+    Err(_) => -1
+  }
+}
+
+// A failed statement inside an inner one is undone with it, and the outer one is still good. That's what a savepoint is for here.
+fn survivesFailure(db: Db) {
+  return db.transaction(() => {
+    try add(db, 10, "outer")
+    let inner = db.transaction(() => {
+      try add(db, 10, "breaks the key")
+      return Ok()
+    })
+    print("${inner is Err(_)}")
+    try add(db, 11, "after")
+    return Ok()
+  })
+}
+
+// The error is dropped, and PostgreSQL would answer the `commit` with a rollback that looks like it worked.
+fn dropsAnError(db: Db) {
+  return db.transaction(() => {
+    try add(db, 20, "undone")
+    let _ = add(db, 20, "breaks the key")
+    return Ok()
+  })
+}
+
+fn nestedDropsAnError(db: Db) {
+  return db.transaction(() => {
+    try add(db, 30, "kept")
+    let inner = db.transaction(() => {
+      let _ = add(db, 30, "breaks the key")
+      return Ok()
+    })
+    print("${inner is Err(_)}")
+    return Ok()
+  })
+}
+
+fn failsAtCommit(db: Db) {
+  return db.transaction(() => {
+    try add(db, 40, "undone")
+    try db.sql { insert into tx_child (id, parent_id) values (1, 999) }
+    return Ok()
+  })
+}
+
+fn run(db: Db): Result<void, Refused | UniqueViolation | ForeignKeyViolation | DbError | Error> {
+  try reset(db)
+  print("${try commits(db)} ${try count(db)}") // expect: 7 1
+  print("${refused(db) is Err(_)} ${try count(db)}") // expect: true 1
+  // expect: tests/sql/transaction.slop:50: panic: in the middle
+  print("${catchPanic(() => panics(db, 4)) is Err(_)} ${try count(db)}") // expect: true 1
+
+  try survivesFailure(db) // expect: true
+  print("${try count(db)}") // expect: 3
+
+  match dropsAnError(db) {
+    Ok(_) => print("said it committed")
+    Err(e) => print("${e} ${try count(db)}") // expect: 25P02: a statement in this transaction failed and the error was dropped, so it can't commit 3
+  }
+
+  // The inner one can't release what's failed, so it's undone there, and the outer one goes on to commit what came before.
+  try nestedDropsAnError(db) // expect: true
+  print("${try count(db)}") // expect: 4
+
+  match failsAtCommit(db) {
+    Ok(_) => print("no")
+    Err(e: DbError) => print("${e.state} ${try count(db)}") // expect: 23503 4
+    Err(_) => print("other")
+  }
+
+  try db.sql { begin }
+  let inner = db.transaction(() => add(db, 50, "undone by the rollback"))
+  print("${inner is Ok(_)}") // expect: true
+  try db.sql { rollback }
+  print("${try count(db)}") // expect: 4
+  return Ok()
+}
+
+fn main(): Result<void, Refused | UniqueViolation | ForeignKeyViolation | DbError | Error> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try run(db)
+  print("done") // expect: done
+  return Ok()
+}

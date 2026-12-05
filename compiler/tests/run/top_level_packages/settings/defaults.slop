@@ -1,0 +1,6 @@
+let DEFAULTS = makeDefaults()
+
+fn makeDefaults(): Config {
+  print("making defaults")
+  return Config { name: "shop", major: 1, ports: [] }
+}

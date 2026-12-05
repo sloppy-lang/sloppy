@@ -1,0 +1,4 @@
+<!-- wrong: duration: a fraction of days, where only seconds can have one -->
+<root>
+  <duration>P1.5D</duration>
+</root>

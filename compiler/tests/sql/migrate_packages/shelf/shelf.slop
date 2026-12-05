@@ -1,0 +1,22 @@
+import std/sql { Db, DbError }
+
+// A library with tables of its own, in whatever database it's handed, which is what an example library outside the compiler needs.
+schema {
+  create table shelf_stock (sku text primary key, qty bigint not null);
+}
+
+schema {
+  alter table shelf_stock add column note text;
+  create function shelf_total() returns bigint language sql as $$ select coalesce(sum(qty), 0)::bigint from shelf_stock $$;
+}
+
+pub fn install(db: Db): Result<void, DbError> { return db.migrate() }
+
+pub fn put(db: Db, sku: string, qty: int): Result<void, DbError> {
+  try db.sql { insert into shelf_stock (sku, qty, note) values (${sku}, ${qty}, 'new') on conflict (sku) do update set qty = excluded.qty }
+  return Ok()
+}
+
+pub fn total(db: Db): Result<int?, DbError> {
+  return db.sql { select shelf_total() }
+}

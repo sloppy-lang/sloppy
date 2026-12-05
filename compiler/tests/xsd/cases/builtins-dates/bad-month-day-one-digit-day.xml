@@ -1,0 +1,4 @@
+<!-- wrong: month-day: a one-digit day -->
+<root>
+  <month-day>--03-1</month-day>
+</root>

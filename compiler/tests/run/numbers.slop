@@ -1,0 +1,51 @@
+// Numbers as text, in both directions.
+fn roundTrips(x: float): bool {
+  let back = x.toString().toFloat() else { return false }
+  return back == x
+}
+
+fn main() {
+  // The shortest digits that read back exactly, plain from 1e-6 to 1e21, and whole numbers keep their `.0`.
+  print("${0.1 + 0.2} ${1.0} ${1e21} ${0.1} ${100.0} ${-1.5}") // expect: 0.30000000000000004 1.0 1e+21 0.1 100.0 -1.5
+  print("${1e20} ${123456789012345680000.0}") // expect: 100000000000000000000.0 123456789012345680000.0
+  print("${1e-6} ${1e-7} ${1.5e-7} ${0.00001234}") // expect: 0.000001 1e-7 1.5e-7 0.00001234
+  print("${0.0} ${-0.0} ${2.5e+22} ${1E3}") // expect: 0.0 -0.0 2.5e+22 1000.0
+  print("${5e-324} ${1.7976931348623157e308} ${2.2250738585072014e-308}") // expect: 5e-324 1.7976931348623157e+308 2.2250738585072014e-308
+  print("${1.0 / 3.0} ${2.0 / 3.0} ${100.0 / 3.0}") // expect: 0.3333333333333333 0.6666666666666666 33.333333333333336
+  print("${1.0 / 0.0} ${-1.0 / 0.0} ${0.0 / 0.0}") // expect: inf -inf nan
+  print("${f32(0.1)} ${f32(1.0)} ${f32(16777216.0)} ${f32(1.0) / f32(3.0)}") // expect: 0.1 1.0 16777216.0 0.33333334
+  print("${[0.5, 2.0]} ${debug(Some(1.0))}") // expect: [0.5, 2.0] Some(1.0)
+
+  var allRoundTrip = true
+  for x in [0.1 + 0.2, 1e21, 1e-7, 5e-324, 1.7976931348623157e308, -2.5, 0.0, 1.0 / 3.0, 9007199254740993.0, 4.35, 2.2250738585072014e-308, 123456.789] {
+    allRoundTrip = allRoundTrip && roundTrips(x)
+  }
+  print("${allRoundTrip}") // expect: true
+
+  print("${debug("42".toInt())} ${debug("-42".toInt())} ${debug("+42".toInt())} ${debug("0".toInt())} ${debug("007".toInt())} ${debug("-0".toInt())}") // expect: Some(42) Some(-42) Some(42) Some(0) Some(7) Some(0)
+  print("${debug("9223372036854775807".toInt())} ${debug("-9223372036854775808".toInt())}") // expect: Some(9223372036854775807) Some(-9223372036854775808)
+  print("${debug("9223372036854775808".toInt())} ${debug("-9223372036854775809".toInt())} ${debug("99999999999999999999999".toInt())}") // expect: None None None
+  print("${debug("".toInt())} ${debug("-".toInt())} ${debug("+".toInt())} ${debug(" 1".toInt())} ${debug("1 ".toInt())} ${debug("1x".toInt())} ${debug("0x10".toInt())} ${debug("1.0".toInt())} ${debug("1_000".toInt())} ${debug("--1".toInt())} ${debug("٣".toInt())}") // expect: None None None None None None None None None None None
+
+  print("${debug("1.5".toFloat())} ${debug("-1.5".toFloat())} ${debug("+1.5".toFloat())} ${debug("3".toFloat())} ${debug(".5".toFloat())} ${debug("5.".toFloat())}") // expect: Some(1.5) Some(-1.5) Some(1.5) Some(3.0) Some(0.5) Some(5.0)
+  print("${debug("1e3".toFloat())} ${debug("1E-3".toFloat())} ${debug("1.5e+3".toFloat())} ${debug("1e308".toFloat())} ${debug("0.1".toFloat())}") // expect: Some(1000.0) Some(0.001) Some(1500.0) Some(1e+308) Some(0.1)
+  print("${debug("1e999".toFloat())} ${debug("-1e999".toFloat())} ${debug("1e-999".toFloat())}") // expect: None None Some(0.0)
+  print("${debug("".toFloat())} ${debug(".".toFloat())} ${debug("-".toFloat())} ${debug("e5".toFloat())} ${debug("1e".toFloat())} ${debug("1e+".toFloat())} ${debug(" 1.5".toFloat())} ${debug("1.5 ".toFloat())} ${debug("1.5x".toFloat())} ${debug("1.2.3".toFloat())}") // expect: None None None None None None None None None None
+  // `nan`, `inf` and `-inf` read back as `toString` writes them, and no other spelling does.
+  print("${debug("nan".toFloat())} ${debug("inf".toFloat())} ${debug("-inf".toFloat())}") // expect: Some(nan) Some(inf) Some(-inf)
+  print("${roundTrips(1.0 / 0.0)} ${roundTrips(-1.0 / 0.0)} ${debug((0.0 / 0.0).toString().toFloat()?.isNaN())}") // expect: true true Some(true)
+  print("${debug("NaN".toFloat())} ${debug("+inf".toFloat())} ${debug("+nan".toFloat())} ${debug("-nan".toFloat())} ${debug("INF".toFloat())} ${debug("Infinity".toFloat())} ${debug("0x10".toFloat())} ${debug("0x1p3".toFloat())}") // expect: None None None None None None None None
+
+  print("${3.14159.fixed(2)} ${3.14159.fixed(0)} ${1.0.fixed(3)} ${(-1.5).fixed(1)} ${0.0.fixed(1)}") // expect: 3.14 3 1.000 -1.5 0.0
+  print("${1.005.fixed(2)} ${2.5.fixed(0)} ${3.5.fixed(0)} ${1e21.fixed(1)}") // expect: 1.00 2 4 1000000000000000000000.0
+  print("${(1.0 / 0.0).fixed(2)} ${(0.0 / 0.0).fixed(2)}") // expect: inf nan
+  // Exact halves: `fixed` goes to the even digit and `round` away from zero. A negative that rounds to zero keeps its sign.
+  print("${0.125.fixed(2)} ${(-2.5).fixed(0)} ${2.5.round()} ${(-2.5).round()} ${(-0.001).fixed(2)} ${(-0.4).round()}") // expect: 0.12 -2 3.0 -3.0 -0.00 -0.0
+  let zero = "0".toFloat() ?? 1.0
+  print((zero / zero).fixed(2)) // expect: nan
+  // A float's bits, as binary64 and as the nearest binary32.
+  print("${1.0.bits()} ${(-2.5).bits()} ${0.0.bits()} ${(1.0 / 0.0).bits()}") // expect: 4607182418800017408 -4610560118520545280 0 9218868437227405312
+  print("${1.0.bits32()} ${(-2.5).bits32()} ${0.1.bits32()} ${1e40.bits32()}") // expect: 1065353216 3223322624 1036831949 2139095040
+  // And back, NaN included.
+  print("${float.fromBits(4607182418800017408)} ${float.fromBits((-2.5).bits())} ${float.fromBits(0.1.bits()) == 0.1} ${float.fromBits(0x7FF8000000000000).isNaN()}") // expect: 1.0 -2.5 true true
+}

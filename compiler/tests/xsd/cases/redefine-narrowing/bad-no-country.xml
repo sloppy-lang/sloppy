@@ -1,0 +1,2 @@
+<!-- wrong: the new Address requires country -->
+<n:customer xmlns:n="urn:example:narrow"><contact kind="home"><phone>1</phone></contact><city>Oslo</city></n:customer>

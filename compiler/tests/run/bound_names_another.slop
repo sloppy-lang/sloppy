@@ -1,0 +1,32 @@
+// A bound can name another type parameter, as `S: Source<T>` does: it's of what that one is at each call, written or worked out.
+mutable interface Source<T> {
+  fn next(self): T?
+}
+
+mutable type Cycle<T>: Source<T> = { items: List<T>, var i: int }
+fn Cycle.next(self): T? {
+  if self.i >= self.items.length { return None }
+  self.i += 1
+  return self.items[self.i - 1]
+}
+
+fn drainAll<T, S: Source<T>>(s: S): List<T> {
+  var out: List<T> = []
+  while let v = s.next() { out = out.add(v) }
+  return out
+}
+
+// Passed on from a function bound the same way.
+fn passOn<U, Q: Source<U>>(q: Q): int { return drainAll(q).length }
+
+// And a type's own.
+type Holder<T, S: Source<T>> = { s: S, first: T }
+
+fn main() {
+  print(debug(drainAll(Cycle { items: ["a", "b"], i: 0 }))) // expect: ["a", "b"]
+  print(debug(drainAll<T = string>(Cycle { items: ["c"], i: 0 }))) // expect: ["c"]
+  print(debug(drainAll<string, Cycle<string>>(Cycle { items: ["d"], i: 0 }))) // expect: ["d"]
+  print(debug(passOn(Cycle { items: [1, 2, 3], i: 0 }))) // expect: 3
+  let h = Holder { s: Cycle { items: [1], i: 0 }, first: 0 }
+  print(debug(h.first)) // expect: 0
+}

@@ -1,0 +1,4 @@
+<!-- wrong: time: a second past 24:00:00, the only time allowed with hour 24 -->
+<root>
+  <time>24:00:01</time>
+</root>

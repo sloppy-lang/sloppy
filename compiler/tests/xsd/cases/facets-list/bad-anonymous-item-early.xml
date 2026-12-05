@@ -1,0 +1,4 @@
+<!-- wrong: anonymous-item: the second date is before 2026 -->
+<root>
+  <anonymous-item>2026-01-01 2025-12-31</anonymous-item>
+</root>

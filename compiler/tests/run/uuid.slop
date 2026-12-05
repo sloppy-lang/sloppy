@@ -1,0 +1,62 @@
+// `Uuid`, from `import std/uuid`: making one of each version, reading and writing the text, and on the wire.
+import std/json
+import std/time { Now }
+import std/collections { MutSet }
+import std/uuid { Uuid }
+
+type Order: Marshal = { id: Uuid, note: string }
+
+fn digits(id: Uuid, from: int, to: int): string { return id.toString().replace("-", "").slice(from, to: to) }
+
+fn number(hex: string): int {
+  var n = 0
+  for c in hex.chars() { n = n * 16 + ("0123456789abcdef".indexOf("${c}") ?? 0) }
+  return n
+}
+
+fn many(make: fn(): Uuid): List<Uuid> {
+  let out = MutList.empty<Uuid>()
+  for _ in 0..200 { out.push(make()) }
+  return out.freeze()
+}
+
+fn different(ids: List<Uuid>): int {
+  let seen = MutSet.empty<Uuid>()
+  for id in ids { seen.add(id) }
+  return seen.length
+}
+
+fn main() {
+  // RFC 9562's examples of versions 4 and 7, read in either case and written in lower case.
+  let four = Uuid.parse("919108F7-52D1-4320-9BAC-F847DB4148A8").expect("it's one")
+  print("${four} ${four.version()}") // expect: 919108f7-52d1-4320-9bac-f847db4148a8 4
+  let seven = Uuid.parse("017f22e2-79b0-7cc3-98c4-dc0c0c07398f").expect("it's one")
+  print("${seven} ${seven.version()} ${seven == Uuid.parse("017F22E2-79B0-7CC3-98C4-DC0C0C07398F").expect("it's one")}") // expect: 017f22e2-79b0-7cc3-98c4-dc0c0c07398f 7 true
+  print("${Uuid.parse("00000000-0000-0000-0000-000000000000").expect("the nil UUID").version()}") // expect: 0
+  // Only the one form: no braces, no `urn:uuid:`, no missing hyphens, nothing short or long, and nothing but hex.
+  let wrong = ["", "919108f752d143209bacf847db4148a8", "{919108f7-52d1-4320-9bac-f847db4148a8}", "urn:uuid:919108f7-52d1-4320-9bac-f847db4148a8", "919108f7-52d1-4320-9bac-f847db4148a", "919108f7-52d1-4320-9bac-f847db4148a8 ", "919108f7_52d1-4320-9bac-f847db4148a8", "919108g7-52d1-4320-9bac-f847db4148a8", "919108f-752d1-4320-9bac-f847db4148a8"]
+  print(wrong.map(text => "${Uuid.parse(text).isErr()}").join(" ")) // expect: true true true true true true true true true
+  if let Err(why) = Uuid.parse("x") { print(why.message()) } // expect: a UUID is 32 hex digits with hyphens, as in `0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071`
+
+  // New ones have their version, RFC 9562's variant, and the rest isn't the same twice.
+  let made = many(Uuid.v4)
+  print("${made.all(id => id.version() == 4 && "89ab".contains(digits(id, 16, 17)))} ${different(made)}") // expect: true 200
+  // Version 7 starts with the time in milliseconds, so one made later sorts after, as text.
+  let before = Now.instant().epochMillis()
+  let sevens = many(Uuid.v7)
+  let after = Now.instant().epochMillis()
+  let millis = number(digits(sevens[0], 0, 12))
+  print("${sevens.all(id => id.version() == 7 && "89ab".contains(digits(id, 16, 17)))} ${millis >= before && millis <= after}") // expect: true true
+  sleep(Duration.millis(2))
+  let later = Uuid.v7().toString()
+  print("${[later, sevens[199].toString()].sorted() == [sevens[199].toString(), later]} ${different(sevens)}") // expect: true 200
+
+  // On the wire it's the text, and reading it takes either case and refuses what `parse` does.
+  print(json.encode(Order { id: four, note: "x" })) // expect: {"id":"919108f7-52d1-4320-9bac-f847db4148a8","note":"x"}
+  print("${json.decode<Order>(`{"id":"919108F7-52D1-4320-9BAC-F847DB4148A8","note":"x"}`).ok()?.id == Some(four)}") // expect: true
+  match json.decode<Order>(`{"id":"919108f7","note":"x"}`) {
+    Ok(_) => print("read")
+    Err(problems) => print("${problems}") // expect: id: a UUID is 32 hex digits with hyphens, as in `0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071`
+  }
+  print("${json.decode<List<Uuid>>(json.encode(sevens)).ok() == Some(sevens)}") // expect: true
+}

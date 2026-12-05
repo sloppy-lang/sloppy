@@ -1,0 +1,13 @@
+<!-- Refused: The simple types A, B and C are derived from each other in a circle. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="A">
+    <xs:restriction base="B"/>
+  </xs:simpleType>
+  <xs:simpleType name="B">
+    <xs:restriction base="C"/>
+  </xs:simpleType>
+  <xs:simpleType name="C">
+    <xs:restriction base="A"/>
+  </xs:simpleType>
+  <xs:element name="root" type="A"/>
+</xs:schema>

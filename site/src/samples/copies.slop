@@ -1,0 +1,18 @@
+type Book = { title: string, year: int, tags: List<string> }
+
+fn main() {
+  let first = Book { title: "Emma", year: 1815, tags: ["novel"] }
+  let second = first with { year: 1816, tags: first.tags.add("reprint") }
+
+  var shelf = [first]
+  shelf = shelf.add(second)
+
+  var total = 0
+  for book in shelf {
+    total += book.year
+  }
+
+  print("${first}")
+  print("${second}")
+  print("${shelf.length} books, and their years add up to ${total}")
+}

@@ -1,0 +1,28 @@
+{
+	"realm": "sloppy",
+	"enabled": true,
+	"sslRequired": "none",
+	"loginWithEmailAllowed": false,
+	"clients": [
+		{
+			"clientId": "sloppy-example",
+			"secret": "not-a-secret-outside-this-file",
+			"publicClient": false,
+			"standardFlowEnabled": true,
+			"directAccessGrantsEnabled": false,
+			"redirectUris": ["http://127.0.0.1:*"],
+			"attributes": {"pkce.code.challenge.method": "S256", "post.logout.redirect.uris": "http://127.0.0.1:*"}
+		}
+	],
+	"users": [
+		{
+			"username": "ada",
+			"enabled": true,
+			"email": "ada@example.test",
+			"emailVerified": true,
+			"firstName": "Ada",
+			"lastName": "Lovelace",
+			"credentials": [{"type": "password", "value": "lovelace", "temporary": false}]
+		}
+	]
+}

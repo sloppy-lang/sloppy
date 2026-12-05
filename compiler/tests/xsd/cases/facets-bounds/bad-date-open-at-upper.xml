@@ -1,0 +1,4 @@
+<!-- wrong: date-open: the last day itself, which is left out -->
+<root>
+  <date-open>2026-12-31</date-open>
+</root>

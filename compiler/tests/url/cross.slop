@@ -1,0 +1,34 @@
+// What `import std/url` makes of each question in a file from `cross.py make`, a line for each, in the form `cross.py answer` prints what Python's urllib makes of it.
+import std/url
+import std/fs
+
+fn answer(parts: List<string>): string {
+  let kind = parts[0]
+  if kind == "join" {
+    let base = url.parse(parts[1]).expect("a base")
+    return match base.resolve(parts[2]) {
+      Ok(to) => "join\t${to}"
+      Err(e) => "join\trefused: ${e}"
+    }
+  }
+  if kind == "split" {
+    let read = url.parse(parts[1]).expect("a URL")
+    let port = if let number = read.port { "${number}" } else { "None" }
+    return "split\t${read.scheme}|${read.host ?? ""}|${port}|${read.path}|${read.query ?? ""}|${read.fragment ?? ""}|${read.user() ?? ""}|${read.password()?.reveal() ?? ""}"
+  }
+  let text = parts[1]
+  if kind == "encode" {
+    let fields = [(text, text), ("k", text)]
+    return "encode\t${url.encodeSegment(text)}\t${url.encodeQuery(text)}\t${url.encodeForm(text)}\t${url.query(fields)}\t${url.form(fields)}"
+  }
+  return "decode\t${url.encodeQuery(url.decode(text))}\t${url.encodeQuery(url.decodeForm(text))}\t${url.query(url.pairs(text))}"
+}
+
+fn main(args: List<string>): Result<void> {
+  let path = args.first() else { return Err(Error("usage: cross FILE")) }
+  for line in (try fs.readText(path)).split("\n") {
+    if line.isEmpty() { continue }
+    print(answer(line.split("\t")))
+  }
+  return Ok()
+}

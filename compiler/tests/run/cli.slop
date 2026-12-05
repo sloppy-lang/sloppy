@@ -1,0 +1,421 @@
+// `import std/cli`: arguments read into a type, what `--help` says, and what's said about a mistake.
+import std/cli
+import std/process
+import std/fs
+
+type Mode: Marshal = | Fast | VerySlow
+
+type Port(int): Marshal where self > 0 && self < 65536
+
+type Options: Marshal = {
+  verbose: bool, // say more about it
+  dryRun: bool, // change nothing
+  // how many at once
+  jobs: int?,
+  name: string?,
+  port: Port?,
+  mode: Mode?,
+  tag: List<string>, // may be given more than once
+  ratio: float?,
+  files: List<string>, // what to work on
+}
+
+type Copy: Marshal = { from: string, to: string?, force: bool }
+
+fn options(args: List<string>): Result<Options, cli.Stop> {
+  return cli.parse<Options>(args, name: "tool", about: "Does a thing.", positional: ["files"], short: [("v", "verbose"), ("j", "jobs"), ("n", "dryRun")])
+}
+
+fn barred(text: string): string { return text.split("\n").map(line => "|${line}").join("\n") } // so a blank line in it is still a line of the expected output
+
+fn say(args: List<string>) {
+  print("> [${args.join(" ")}]")
+  match options(args) {
+    Ok(o) => print("v=${o.verbose} d=${o.dryRun} j=${o.jobs?.toString() ?? "-"} name=${o.name ?? "-"} port=${o.port?.value.toString() ?? "-"} mode=${if let m = o.mode { "${m}" } else { "-" }} tag=${o.tag.join("+")} r=${o.ratio?.toString() ?? "-"} files=${o.files.join("+")}")
+    Err(cli.Stop.Help(text)) => print("HELP\n${barred(text)}")
+    Err(cli.Stop.Usage(text)) => print("USAGE\n${barred(text)}")
+  }
+}
+
+type Build: Marshal = { release: bool, target: string? }
+
+type Command: Marshal =
+  | Build(Build) // make it
+  | RunTests { only: string?, verbose: bool } // check it
+  | Open(string) // look at it
+  | Clean // start over
+
+fn command(args: List<string>) {
+  print("> [${args.join(" ")}]")
+  match cli.parse<Command>(args, name: "tool", about: "Many things.", short: [("r", "release")]) {
+    Ok(c) => print("${c}")
+    Err(cli.Stop.Help(text)) => print("HELP\n${barred(text)}")
+    Err(cli.Stop.Usage(text)) => print("USAGE\n${barred(text)}")
+  }
+}
+
+type Word: Marshal = | Start | Stop
+
+// What a field is when it's left out is in the help, as an argument would say it.
+type Serve: Marshal = {
+  port: int = 8080, // where to listen
+  mode: Mode = .VerySlow, // how hard to try
+  host: string = "localhost",
+  tags: List<string> = ["a", "b"], // what to call it
+  quiet: bool = true, // say less
+  name: string?, // what it's called
+}
+
+type Tool: Marshal =
+  | Serve(Serve) // serve it
+  | Watch { every: int = 2, dir: string = "." } // watch it
+
+fn help<T: Marshal>(args: List<string>, name: string) {
+  match cli.parse<T>(args, name: name) {
+    Ok(_) => print("read it")
+    Err(cli.Stop.Help(text)) => print("HELP\n${barred(text)}")
+    Err(cli.Stop.Usage(text)) => print("USAGE\n${barred(text)}")
+  }
+}
+
+fn main(args: List<string>) {
+  if args.first() == Some("--as-a-program") {
+    let o = cli.parseOrExit<Copy>(args.drop(1), name: "copy", positional: ["from", "to"])
+    print("copy ${o.from} to ${o.to ?? "-"} ${o.force}")
+    return
+  }
+
+  say([])
+  say(["-v", "a", "b"])
+  say(["--verbose", "--dry-run", "--jobs", "4", "--name=x y", "c"])
+  say(["--no-verbose", "--dry-run=false", "--verbose=true"])
+  say(["-vn", "-j4", "-j=5", "-j", "6"])
+  say(["--tag", "a", "--tag=b", "x", "--tag", "c", "y"])
+  say(["--", "--verbose", "-v"])
+  say(["-", "-1", "--ratio", "-1.5"])
+  say(["--name", "123"])
+  say(["--name", "true"])
+  say(["--name", "--verbose"])
+  say(["--mode", "fast"])
+  say(["--mode", "very-slow"])
+  say(["--mode", "other"])
+  say(["--port", "80"])
+  say(["--port", "0"])
+  say(["--port", "x"])
+  say(["--jobs", "x", "--ratio", "y"])
+  say(["--help"])
+  say(["-h"])
+  say(["--verbose", "-h", "--nope"])
+  say(["--nope"])
+  say(["--nope=1"])
+  say(["-z"])
+  say(["--jobs"])
+  say(["-j"])
+  say(["--verbose=maybe"])
+  say(["--no-verbose=true"])
+  say(["--no-jobs"])
+
+  let one = cli.parse<Copy>(["a", "b", "--force"], name: "copy", positional: ["from", "to"])
+  print("${if let Ok(c) = one { "${c.from} ${c.to ?? "-"} ${c.force}" } else { "no" }}")
+  let some = cli.parse<Copy>(["a"], name: "copy", positional: ["from", "to"])
+  print("${if let Ok(c) = some { "${c.from} ${c.to ?? "-"} ${c.force}" } else { "no" }}")
+  for wrong in [[], ["a", "b", "c"]] {
+    match cli.parse<Copy>(wrong, name: "copy", positional: ["from", "to"]) {
+      Ok(_) => print("read it")
+      Err(cli.Stop.Help(text)) => print(text)
+      Err(cli.Stop.Usage(text)) => print(text)
+    }
+  }
+
+  command(["build", "--release", "--target", "x"])
+  command(["build", "-r"])
+  command(["run-tests", "--only", "a"])
+  command(["open", "file.txt"])
+  command(["open"])
+  command(["clean"])
+  command([])
+  command(["--help"])
+  command(["build", "--help"])
+  command(["nope"])
+  command(["build", "--nope"])
+
+  print("${cli.parse<Word>(["stop"], name: "w").ok() == Some(Word.Stop)}")
+  help<Serve>(["--help"], "serve")
+  help<Tool>(["serve", "--help"], "tool")
+  help<Tool>(["watch", "--help"], "tool")
+  print(debug(cli.parse<Serve>([], name: "serve")))
+
+  // What it does about all that as a program, by exit code, where it can start itself.
+  if fs.exists("/proc/self/exe") {
+    let me = "/proc/self/exe"
+    let fine = process.run([me, "--as-a-program", "x", "--force"]).expect("runs")
+    if fine.code != 0 || fine.stdout.trim() != "copy x to - true" { panic("${fine}") }
+    let help = process.run([me, "--as-a-program", "--help"]).expect("runs")
+    if help.code != 0 || !help.stdout.contains("usage: copy") || help.stderr != "" { panic("${help}") }
+    let mistake = process.run([me, "--as-a-program", "--nope"]).expect("runs")
+    if mistake.code != 2 || !mistake.stderr.contains("no option") || mistake.stdout != "" { panic("${mistake}") }
+  }
+  print("done")
+}
+
+// expect: > []
+// expect: v=false d=false j=- name=- port=- mode=- tag= r=- files=
+// expect: > [-v a b]
+// expect: v=true d=false j=- name=- port=- mode=- tag= r=- files=a+b
+// expect: > [--verbose --dry-run --jobs 4 --name=x y c]
+// expect: v=true d=true j=4 name=x y port=- mode=- tag= r=- files=c
+// expect: > [--no-verbose --dry-run=false --verbose=true]
+// expect: v=true d=false j=- name=- port=- mode=- tag= r=- files=
+// expect: > [-vn -j4 -j=5 -j 6]
+// expect: v=true d=true j=6 name=- port=- mode=- tag= r=- files=
+// expect: > [--tag a --tag=b x --tag c y]
+// expect: v=false d=false j=- name=- port=- mode=- tag=a+b+c r=- files=x+y
+// expect: > [-- --verbose -v]
+// expect: v=false d=false j=- name=- port=- mode=- tag= r=- files=--verbose+-v
+// expect: > [- -1 --ratio -1.5]
+// expect: v=false d=false j=- name=- port=- mode=- tag= r=-1.5 files=-+-1
+// expect: > [--name 123]
+// expect: v=false d=false j=- name=123 port=- mode=- tag= r=- files=
+// expect: > [--name true]
+// expect: v=false d=false j=- name=true port=- mode=- tag= r=- files=
+// expect: > [--name --verbose]
+// expect: v=false d=false j=- name=--verbose port=- mode=- tag= r=- files=
+// expect: > [--mode fast]
+// expect: v=false d=false j=- name=- port=- mode=Fast tag= r=- files=
+// expect: > [--mode very-slow]
+// expect: v=false d=false j=- name=- port=- mode=VerySlow tag= r=- files=
+// expect: > [--mode other]
+// expect: USAGE
+// expect: |tool: `--mode` can be fast, very-slow, and not `other`
+// expect: |usage: tool [options] <files>...
+// expect: |See `tool --help` for more.
+// expect: > [--port 80]
+// expect: v=false d=false j=- name=- port=80 mode=- tag= r=- files=
+// expect: > [--port 0]
+// expect: USAGE
+// expect: |tool: `--port`: this value isn't valid
+// expect: |usage: tool [options] <files>...
+// expect: |See `tool --help` for more.
+// expect: > [--port x]
+// expect: USAGE
+// expect: |tool: `--port`: this has to be a whole number
+// expect: |usage: tool [options] <files>...
+// expect: |See `tool --help` for more.
+// expect: > [--jobs x --ratio y]
+// expect: USAGE
+// expect: |tool: `--jobs`: this has to be a whole number
+// expect: |tool: `--ratio`: this has to be a number
+// expect: |usage: tool [options] <files>...
+// expect: |See `tool --help` for more.
+// expect: > [--help]
+// expect: HELP
+// expect: |Does a thing.
+// expect: |
+// expect: |usage: tool [options] <files>...
+// expect: |
+// expect: |arguments:
+// expect: |  <files>...  what to work on
+// expect: |
+// expect: |options:
+// expect: |  -v, --verbose                say more about it
+// expect: |  -n, --dry-run                change nothing
+// expect: |  -j, --jobs <int>             how many at once
+// expect: |      --name <string>
+// expect: |      --port <int>
+// expect: |      --mode <fast|very-slow>
+// expect: |      --tag <string>...        may be given more than once
+// expect: |      --ratio <float>
+// expect: |  -h, --help                   show this
+// expect: > [-h]
+// expect: HELP
+// expect: |Does a thing.
+// expect: |
+// expect: |usage: tool [options] <files>...
+// expect: |
+// expect: |arguments:
+// expect: |  <files>...  what to work on
+// expect: |
+// expect: |options:
+// expect: |  -v, --verbose                say more about it
+// expect: |  -n, --dry-run                change nothing
+// expect: |  -j, --jobs <int>             how many at once
+// expect: |      --name <string>
+// expect: |      --port <int>
+// expect: |      --mode <fast|very-slow>
+// expect: |      --tag <string>...        may be given more than once
+// expect: |      --ratio <float>
+// expect: |  -h, --help                   show this
+// expect: > [--verbose -h --nope]
+// expect: HELP
+// expect: |Does a thing.
+// expect: |
+// expect: |usage: tool [options] <files>...
+// expect: |
+// expect: |arguments:
+// expect: |  <files>...  what to work on
+// expect: |
+// expect: |options:
+// expect: |  -v, --verbose                say more about it
+// expect: |  -n, --dry-run                change nothing
+// expect: |  -j, --jobs <int>             how many at once
+// expect: |      --name <string>
+// expect: |      --port <int>
+// expect: |      --mode <fast|very-slow>
+// expect: |      --tag <string>...        may be given more than once
+// expect: |      --ratio <float>
+// expect: |  -h, --help                   show this
+// expect: > [--nope]
+// expect: USAGE
+// expect: |tool: there's no option `--nope`
+// expect: |usage: tool [options] <files>...
+// expect: |See `tool --help` for more.
+// expect: > [--nope=1]
+// expect: USAGE
+// expect: |tool: there's no option `--nope`
+// expect: |usage: tool [options] <files>...
+// expect: |See `tool --help` for more.
+// expect: > [-z]
+// expect: USAGE
+// expect: |tool: there's no option `-z`
+// expect: |usage: tool [options] <files>...
+// expect: |See `tool --help` for more.
+// expect: > [--jobs]
+// expect: USAGE
+// expect: |tool: `--jobs` needs a value
+// expect: |usage: tool [options] <files>...
+// expect: |See `tool --help` for more.
+// expect: > [-j]
+// expect: USAGE
+// expect: |tool: `-j` needs a value
+// expect: |usage: tool [options] <files>...
+// expect: |See `tool --help` for more.
+// expect: > [--verbose=maybe]
+// expect: USAGE
+// expect: |tool: `--verbose` is true or false, and not `maybe`
+// expect: |usage: tool [options] <files>...
+// expect: |See `tool --help` for more.
+// expect: > [--no-verbose=true]
+// expect: USAGE
+// expect: |tool: `--no-verbose` doesn't take a value
+// expect: |usage: tool [options] <files>...
+// expect: |See `tool --help` for more.
+// expect: > [--no-jobs]
+// expect: USAGE
+// expect: |tool: there's no option `--no-jobs`
+// expect: |usage: tool [options] <files>...
+// expect: |See `tool --help` for more.
+// expect: a b true
+// expect: a - false
+// expect: copy: `<from>` is required
+// expect: usage: copy [options] <from> <to>
+// expect: See `copy --help` for more.
+// expect: copy: `c` wasn't expected here
+// expect: usage: copy [options] <from> <to>
+// expect: See `copy --help` for more.
+// expect: > [build --release --target x]
+// expect: Build(Build { release: true, target: Some("x") })
+// expect: > [build -r]
+// expect: Build(Build { release: true, target: None })
+// expect: > [run-tests --only a]
+// expect: RunTests { only: Some("a"), verbose: false }
+// expect: > [open file.txt]
+// expect: Open("file.txt")
+// expect: > [open]
+// expect: USAGE
+// expect: |tool open: `<value>` is required
+// expect: |usage: tool open <value>
+// expect: |See `tool open --help` for more.
+// expect: > [clean]
+// expect: Clean
+// expect: > []
+// expect: USAGE
+// expect: |tool: which command?
+// expect: |Many things.
+// expect: |
+// expect: |usage: tool <command> [options]
+// expect: |
+// expect: |commands:
+// expect: |  build      make it
+// expect: |  run-tests  check it
+// expect: |  open       look at it
+// expect: |  clean      start over
+// expect: |
+// expect: |See `tool <command> --help` for each.
+// expect: > [--help]
+// expect: HELP
+// expect: |Many things.
+// expect: |
+// expect: |usage: tool <command> [options]
+// expect: |
+// expect: |commands:
+// expect: |  build      make it
+// expect: |  run-tests  check it
+// expect: |  open       look at it
+// expect: |  clean      start over
+// expect: |
+// expect: |See `tool <command> --help` for each.
+// expect: > [build --help]
+// expect: HELP
+// expect: |make it
+// expect: |
+// expect: |usage: tool build [options]
+// expect: |
+// expect: |options:
+// expect: |  -r, --release
+// expect: |      --target <string>
+// expect: |  -h, --help             show this
+// expect: > [nope]
+// expect: USAGE
+// expect: |tool: there's no command `nope`
+// expect: |Many things.
+// expect: |
+// expect: |usage: tool <command> [options]
+// expect: |
+// expect: |commands:
+// expect: |  build      make it
+// expect: |  run-tests  check it
+// expect: |  open       look at it
+// expect: |  clean      start over
+// expect: |
+// expect: |See `tool <command> --help` for each.
+// expect: > [build --nope]
+// expect: USAGE
+// expect: |tool build: there's no option `--nope`
+// expect: |usage: tool build [options]
+// expect: |See `tool build --help` for more.
+// expect: true
+// expect: HELP
+// expect: |usage: serve [options]
+// expect: |
+// expect: |options:
+// expect: |      --port <int>             where to listen (default 8080)
+// expect: |      --mode <fast|very-slow>  how hard to try (default very-slow)
+// expect: |      --host <string>          (default localhost)
+// expect: |      --tags <string>...       what to call it (default a, b)
+// expect: |      --quiet                  say less (default true)
+// expect: |      --name <string>          what it's called
+// expect: |  -h, --help                   show this
+// expect: HELP
+// expect: |serve it
+// expect: |
+// expect: |usage: tool serve [options]
+// expect: |
+// expect: |options:
+// expect: |      --port <int>             where to listen (default 8080)
+// expect: |      --mode <fast|very-slow>  how hard to try (default very-slow)
+// expect: |      --host <string>          (default localhost)
+// expect: |      --tags <string>...       what to call it (default a, b)
+// expect: |      --quiet                  say less (default true)
+// expect: |      --name <string>          what it's called
+// expect: |  -h, --help                   show this
+// expect: HELP
+// expect: |watch it
+// expect: |
+// expect: |usage: tool watch [options]
+// expect: |
+// expect: |options:
+// expect: |      --every <int>   (default 2)
+// expect: |      --dir <string>  (default .)
+// expect: |  -h, --help          show this
+// expect: Ok(Serve { port: 8080, mode: VerySlow, host: "localhost", tags: ["a", "b"], quiet: true, name: None })
+// expect: done

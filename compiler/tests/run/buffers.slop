@@ -1,0 +1,52 @@
+import std/collections { MutMap }
+
+// Buffers of every size have to hold what was put in them, however they got there: on musl, short text is copied by hand, in two moves that meet in the middle, and what's
+// freed is kept for next time, so these go around more than once. A buffer that's reused with old text in it, or a seam in the wrong place, would show up here.
+let LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+fn textMatches(text: string, at: int, length: int): bool {
+  for i in 0..length {
+    if text.byteAt(at + i) != LETTERS.byteAt(i) { return false }
+  }
+  return true
+}
+
+fn shortCopies(): int {
+  var bad = 0
+  for n in 0..LETTERS.length + 1 {
+    let piece = LETTERS.slice(0, to: n)
+    if piece.length != n || !textMatches(piece, 0, n) { bad += 1 }
+    let built = "<${piece}>${piece}"
+    if built.length != 2 * n + 2 || !textMatches(built, 1, n) || !textMatches(built, n + 2, n) { bad += 1 }
+  }
+  return bad
+}
+
+fn growing(size: int): int {
+  var bad = 0
+  var numbers: List<int> = []
+  let squares = MutMap.empty<int, string>()
+  var text = ""
+  for i in 0..size {
+    numbers = numbers.add(i)
+    squares.put(i, "${i * i}")
+    text = "${text}${LETTERS.slice(i % 62, to: i % 62 + 1)}"
+  }
+  for i in 0..size {
+    if numbers[i] != i || squares.get(i) != Some("${i * i}") || text.byteAt(i) != LETTERS.byteAt(i % 62) { bad += 1 }
+  }
+  let sorted = numbers.sortedBy(n => -n)
+  for i in 0..size {
+    if sorted[i] != size - 1 - i { bad += 1 }
+  }
+  return bad
+}
+
+fn main() {
+  var bad = 0
+  for _ in 0..3 {
+    bad += shortCopies()
+    for size in [1, 7, 8, 9, 63, 64, 65, 500, 4000, 40000] { bad += growing(size) }
+  }
+  print("${bad} wrong") // expect: 0 wrong
+}

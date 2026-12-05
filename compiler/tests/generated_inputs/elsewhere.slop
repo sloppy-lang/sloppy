@@ -1,0 +1,9 @@
+// Fails at the first `assert` for a list of four or more. Shrinking makes their items 0 and then drops one, which fails at the second instead:
+// another bug, so that shrink isn't kept, and what's reported still fails at the first.
+import std/test { any }
+
+sim test "short lists that don't start with 0" {
+  let xs = any<List<u8>>()
+  assert xs.length < 4
+  assert !(xs.length == 3 && xs[0] == 0)
+}

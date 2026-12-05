@@ -1,0 +1,16 @@
+// `?.` carries on to the end of the chain, so `.isSome()` after it asks what's inside the last step, not whether the chain got there.
+type Setup = { schema: string?, name: string }
+type Board = { setup: Setup? }
+
+fn found(b: Board): bool {
+  return b.setup?.schema.isSome() // error: Write `b.setup?.schema != None`.
+}
+
+fn missing(b: Board): bool {
+  return b.setup?.schema.isNone() // error: not whether `b.setup?.schema` is there
+}
+
+fn asked(b: Board): bool {
+  let schema = b.setup?.schema
+  return schema.isSome() && b.setup?.schema != None && b.setup?.name.isEmpty() == Some(false)
+}

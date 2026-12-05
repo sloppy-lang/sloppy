@@ -1,0 +1,10 @@
+event Event 'change' on sink #48
+event Event 'new' on sink-input #120
+event Event 'change' on server #0
+month 2
+calendar closed
+calendar closed
+calendar closed
+audio closed
+calendar closed
+calendar closed

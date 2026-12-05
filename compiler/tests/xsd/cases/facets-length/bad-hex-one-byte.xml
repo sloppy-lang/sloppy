@@ -1,0 +1,4 @@
+<!-- wrong: hex: one byte where exactly two are needed, though it is two characters -->
+<root>
+  <hex>0A</hex>
+</root>

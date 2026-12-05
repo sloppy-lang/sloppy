@@ -1,0 +1,4 @@
+<!-- wrong: month-day: no hyphens before the month -->
+<root>
+  <month-day>03-14</month-day>
+</root>

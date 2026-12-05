@@ -1,0 +1,17 @@
+// What's written for `http.page` has the rules of a `StringTemplate`, and looks inside nothing for you.
+import std/http
+
+fn wrong(): Result<string> { return Ok("x") }
+
+fn keeps(page: __HtmlTemplate): string {
+  let kept = page // error: `page` is a `StringTemplate`, which only lasts as long as the call it was passed to
+  return kept.text()
+}
+
+fn main(): Result<void> {
+  let who: string? = None
+  let _ = http.page("<p>${who}</p>") // error: this is `string?`, so it might be empty
+  let _ = http.page("<p>${wrong()}</p>") // error: this is `Result<string>`, so it might have failed
+  let _ = http.page("<p>${try wrong()}</p>") // error: `try` can't be used in a `StringTemplate`
+  return Ok()
+}

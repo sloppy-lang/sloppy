@@ -1,0 +1,525 @@
+// Files sent with sendfile, for tests/sendfile/test.sh: `.static` and `http.file` answering, and `fetch.fromFile` and multipart parts uploading, all in this one
+// process, so what it leaves open shows. count.c is in front of it, and says how many sendfile calls there were and what they sent.
+//
+//   files DIRECTORY MODE CERT KEY
+//
+// MODE is what count.c was told: `direct` for the kernel's own answers, `short` for at most 4096 bytes a call, and `refused` for every call failing as a file
+// system without sendfile makes it, when everything still has to arrive, written by the program instead. `blind` is `direct` where the socket's queue can't be
+// read, so only what it accepts shows a client reading, and a slow one isn't expected to be seen.
+import std/crypto
+import std/fetch
+import std/http
+import std/net
+import std/resilience
+import std/time { Now }
+import std/env
+import std/fs
+import std/tasks { Atom }
+
+mutable type Tally = { var failed: int, var passed: int }
+
+fn Tally.check(self, what: string, good: bool, shown: string = "") {
+  if good {
+    self.passed += 1
+    print("ok ${what}")
+  } else {
+    self.failed += 1
+    print("FAILED ${what}${if shown.isEmpty() { "" } else { ": ${shown}" }}")
+    if env.get("SENDFILE_FAIL_FAST").isSome() { exit(1) }
+  }
+}
+
+fn Tally.same(self, what: string, got: string, wanted: string) { self.check(what, got == wanted, shown: "wanted `${wanted}`, and got `${got}`") }
+
+// How many sendfile calls there have been, what they sent, and how many times the kernel was asked to take a TLS connection's keys, for one this program
+// accepted and for one it connected, as count.c last wrote them.
+type Counted = { calls: int, bytes: int, served: int, asked: int }
+
+fn counted(): Counted {
+  let said = (fs.readText(env.get("SENDFILE_COUNTS") ?? "") ?? "").split(" ").filter(part => !part.trim().isEmpty())
+  let at = (i: int) => said.get(i)?.trim().toInt() ?? 0
+  return Counted { calls: at(0), bytes: at(1), served: at(2), asked: at(3) }
+}
+
+// How many bytes sendfile has sent since `was`, once that's `wanted` or a second has gone by. A call made on the pool writes its count after it returns, by
+// which time what it sent can have been read and answered, so the count can be a moment behind.
+fn sentSince(was: Counted, wanted: int): int {
+  let until = nowMs() + 1000
+  while counted().bytes - was.bytes != wanted && nowMs() < until { sleep(Duration.millis(10)) }
+  return counted().bytes - was.bytes
+}
+
+fn openFds(): int { return (fs.list("/proc/self/fd") ?? []).length }
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+// Waits up to two seconds for the descriptors open to come back to `before`, as a connection that's ended closes a moment after its client sees it end.
+fn settles(before: int): string {
+  let until = nowMs() + 2000
+  while openFds() != before && nowMs() < until { sleep(Duration.millis(10)) }
+  return "${openFds()}"
+}
+
+// How many descriptors are open once that's stopped changing for 200 ms, as the server's end of a connection this end has closed goes a moment later.
+fn steady(): int {
+  var last = openFds()
+  var still = 0
+  while still < 4 {
+    sleep(Duration.millis(50))
+    let now = openFds()
+    still = if now == last { still + 1 } else { 0 }
+    last = now
+  }
+  return last
+}
+
+fn sumOf(data: Bytes): string { return crypto.sha256(data).toHex() }
+
+fn sumOfFile(path: string, offset: int = 0, length: int? = None): string {
+  return crypto.hashFile(.Sha256, path, offset: offset, length: length).expect("the test's own file can be read").toHex()
+}
+
+fn kindOf(result: Result<fetch.Response, fetch.Failure>): string {
+  return match result {
+    Ok(res) => "${res.status} ${res.text()}"
+    Err(e) => match e {
+      bad: fetch.BadRequest => "BadRequest: ${bad.why}"
+      closed: fetch.Closed => "Closed: ${closed.why}"
+      _ => "failed: ${debug(e)}"
+    }
+  }
+}
+
+// A response's head off a raw connection, up to its blank line, and its `Content-Length`.
+fn readHead(conn: net.Connection): (string, int) {
+  var head = ""
+  while let Ok(Some(line)) = conn.readLine() {
+    if line.isEmpty() { break }
+    head = "${head}${line}\n"
+  }
+  let length = head.split("\n").find(line => line.lower().startsWith("content-length:"))?.slice(15).trim().toInt() ?? -1
+  return (head, length)
+}
+
+// Reads whatever comes until the other end hangs up, or up to `most`, or for `ms`: how much, and whether it hung up.
+fn readOn(conn: net.Connection, most: int, ms: int): (int, bool) {
+  conn.setTimeout(Some(Duration.millis(ms)))
+  var got = 0
+  while got < most {
+    match conn.read() {
+      Ok(Some(piece)) => got += piece.length
+      Ok(None) => return (got, true)
+      Err(_) => return (got, false)
+    }
+  }
+  return (got, false)
+}
+
+// Reads 16 KiB, then waits `pace` ms, until the other end says it's done, or 5 s pass with nothing: how much, whether it ended cleanly, and the last bytes as text.
+fn readSlowlyToEnd(conn: net.Connection, pace: int): (int, bool, string) {
+  conn.setTimeout(Some(Duration.seconds(5)))
+  var got = 0
+  var tail = ""
+  var since = 0
+  while true {
+    match conn.read() {
+      Ok(Some(piece)) => {
+        got += piece.length
+        since += piece.length
+        let more = "${tail}${piece.slice(if piece.length > 64 { piece.length - 64 } else { 0 }).toTextLossy()}"
+        tail = more.slice(if more.length > 64 { more.length - 64 } else { 0 })
+      }
+      Ok(None) => return (got, true, tail)
+      Err(_) => return (got, false, tail)
+    }
+    if since >= 16384 {
+      since = 0
+      sleep(Duration.millis(pace))
+    }
+  }
+  return (got, false, tail)
+}
+
+fn ask(port: int, path: string): net.Connection {
+  let conn = net.connect("127.0.0.1", port).expect("connecting")
+  conn.write("GET ${path} HTTP/1.1\r\nHost: x\r\n\r\n").expect("asking")
+  return conn
+}
+
+fn main(args: List<string>) {
+  let t = Tally { failed: 0, passed: 0 }
+  let dir = args[0]
+  let mode = args[1]
+  let direct = mode != "refused"
+  let tls = http.tlsFiles(args[2], args[3])
+  let app = http.app()
+    .withLimits(http.defaultLimits() with { maxBody: 8388608, readTimeout: Duration.seconds(5), drainTimeout: Duration.millis(300) })
+    .get("/download", _ => http.file("${dir}/big", filename: "big.bin"))
+    .get("/gone", _ => http.file("${dir}/not-there"))
+    .put("/sum", req => http.text("${req.bytes.length} ${sumOf(req.bytes)}"))
+    .post("/sum", req => http.text("${req.bytes.length} ${sumOf(req.bytes)}"))
+    .static("/", dir)
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  let secure = http.bind("127.0.0.1", 0, tls: Some(tls)).expect("binding with TLS")
+  let base = "http://127.0.0.1:${server.port}"
+  let reused: Atom<bool> = Atom.new(false)
+  let client = fetch.client(timeout: Duration.seconds(20), onFinish: Some(done => reused.set(done.reused)))
+  var stillOpen = 0
+  var stoppedAt = 0
+  var held: net.Connection? = None
+  scope s {
+    s.spawn(() => app.serve(server))
+    s.spawn(() => app.serve(secure))
+    // What's only made once: the pool's threads, and the client's connection.
+    let _ = client.get("${base}/one")
+    fetch.closeIdle()
+    let before = steady()
+
+    // Each size the way it's sent: what fits in one piece is read and goes with the head, and what's bigger goes from the file.
+    for (name, size) in [("one", 1), ("piece", 65536), ("over", 65537), ("big", 3145728)] {
+      let was = counted()
+      let res = client.get("${base}/${name}").expect("getting ${name}")
+      let now = counted()
+      t.same("${mode}: ${name}: all of it, as it is", "${res.bytes.length} ${sumOf(res.bytes)}", "${size} ${sumOfFile("${dir}/${name}")}")
+      t.same("${mode}: ${name}: and the head says how long", res.header("Content-Length") ?? "none", "${size}")
+      if size <= 65536 {
+        t.same("${mode}: ${name}: is read, with no sendfile", "${now.calls - was.calls}", "0")
+      } else if direct {
+        t.same("${mode}: ${name}: goes by sendfile, all of it", "${sentSince(was, size)}", "${size}")
+      } else {
+        t.check("${mode}: ${name}: is written once sendfile is refused", now.calls - was.calls == 1 && now.bytes == was.bytes, shown: "${now.calls - was.calls} calls")
+      }
+    }
+    if mode == "short" {
+      let was = counted()
+      let _ = client.get("${base}/big")
+      t.check("${mode}: a send that's short each time goes on from where it stopped", counted().calls - was.calls >= 3145728 / 4096, shown: "${counted().calls - was.calls} calls")
+    }
+    let _ = client.get("${base}/big")
+    t.check("${mode}: the connection carries on after a file", reused.get())
+
+    // A HEAD and a 304 send no body, so no file.
+    let was = counted()
+    let head = client.head("${base}/big").expect("asking for the head")
+    t.same("${mode}: HEAD says the length, and has no body", "${head.header("Content-Length") ?? "none"} ${head.bytes.length}", "3145728 0")
+    let tag = head.header("ETag") ?? ""
+    let kept = client.get("${base}/big", headers: [("If-None-Match", tag)]).expect("asking whether it changed")
+    t.same("${mode}: a 304 has no body", "${kept.status} ${kept.bytes.length}", "304 0")
+    t.same("${mode}: and neither sends anything from the file", "${counted().calls - was.calls}", "0")
+
+    // `http.file`, with a name to save it as, and one that's gone by the time it's sent.
+    let saved = client.get("${base}/download").expect("downloading")
+    t.same("${mode}: http.file sends the file", "${saved.bytes.length} ${sumOf(saved.bytes)}", "3145728 ${sumOfFile("${dir}/big")}")
+    t.same("${mode}: with the name to save it under", saved.header("Content-Disposition") ?? "none", "attachment; filename=\"big.bin\"; filename*=UTF-8''big.bin")
+    t.same("${mode}: one that's gone is a 404", "${client.get("${base}/gone").expect("asking for nothing").status}", "404")
+    t.check("${mode}: and the connection carries on after that too", reused.get())
+    fetch.closeIdle()
+    t.same("${mode}: nothing is left open", settles(before), "${before}")
+
+    // A client that doesn't read: the socket fills, and the send waits for room as a write does, while others are answered.
+    let slowWas = counted()
+    let slow = ask(server.port, "/huge")
+    let (_, length) = readHead(slow)
+    sleep(Duration.millis(300))
+    let started = nowMs()
+    t.same("${mode}: while one client isn't reading, another is answered", kindOf(client.get("${base}/one")), "200 ${fs.readText("${dir}/one") ?? ""}")
+    t.check("${mode}: at once", nowMs() - started < 1000, shown: "${nowMs() - started} ms")
+    let (got, _) = readOn(slow, length, 10000)
+    t.same("${mode}: and the slow one gets all of it once it reads", "${got}", "${length}")
+    if direct { t.check("${mode}: in sends that waited for room between them", counted().calls - slowWas.calls >= 2 && sentSince(slowWas, length) == length, shown: "${counted().calls - slowWas.calls} calls") }
+    slow.close()
+    fetch.closeIdle()
+    t.same("${mode}: nothing is left open after it", settles(before), "${before}")
+
+    // A client that hangs up partway, having read some of it or none of it: the send stops, and the file and the connection are closed.
+    for some in [1048576, 0] {
+      let leaving = ask(server.port, "/huge")
+      let _ = readHead(leaving)
+      let (read, _) = readOn(leaving, some, 2000)
+      t.check("${mode}: a client that hangs up after ${some} bytes read them first", read >= some)
+      leaving.close()
+      t.same("${mode}: once it has, nothing is left open", settles(before), "${before}")
+    }
+    t.same("${mode}: and the server carries on", kindOf(client.get("${base}/one")), "200 ${fs.readText("${dir}/one") ?? ""}")
+    fetch.closeIdle()
+
+    // A file that gets shorter while it's sent: the client gets less than the head said, and then the end of the connection, which is how it can tell.
+    fs.copy("${dir}/huge", "${dir}/shrinking", replace: true).expect("copying")
+    let shrunk = ask(server.port, "/shrinking")
+    let (_, promised) = readHead(shrunk)
+    let (first, _) = readOn(shrunk, 1048576, 2000)
+    fs.writeBytes("${dir}/shrinking", Bytes("x".repeat(2097152))).expect("shrinking it")
+    let (rest, ended) = readOn(shrunk, promised, 5000)
+    t.check("${mode}: a file that got shorter ends the connection, short", ended && first + rest < promised, shown: "${first + rest} of ${promised}, ended: ${debug(ended)}")
+    shrunk.close()
+    t.same("${mode}: and leaves nothing open", settles(before), "${before}")
+
+    // Over TLS 1.3, the server asks the kernel to take the keys for what it sends where the kernel can take new ones too, and the client never does. Where the
+    // kernel takes them, as test.sh says, a file goes by sendfile as over plain HTTP, and otherwise it's read and written by the program, a piece at a time, as
+    // an upload always is.
+    let kernel = env.get("SENDFILE_KTLS").isSome()
+    let asks = env.get("SENDFILE_ASKS").isSome()
+    let secured = fetch.client(timeout: Duration.seconds(20), tls: Some(fetch.caFile(args[2])))
+    let tlsWas = counted()
+    for (name, size) in [("one", 1), ("over", 65537), ("big", 3145728)] {
+      let res = secured.get("https://localhost:${secure.port}/${name}").expect("getting ${name} over TLS")
+      t.same("${mode}: ${name} over TLS: all of it, as it is", "${res.bytes.length} ${sumOf(res.bytes)}", "${size} ${sumOfFile("${dir}/${name}")}")
+    }
+    let upload = kindOf(secured.send("PUT", "https://localhost:${secure.port}/sum", body: fetch.fromFile("${dir}/big")))
+    t.same("${mode}: fromFile over TLS", upload, "200 3145728 ${sumOfFile("${dir}/big")}")
+    let byServer = counted().served - tlsWas.served
+    let byClient = counted().asked - tlsWas.asked
+    if asks {
+      t.check("${mode}: and the kernel was asked to take the keys by the server, and not by the client", byServer > 0 && byClient == 0, shown: "${byServer} and ${byClient} times")
+    } else {
+      t.check("${mode}: and a kernel that can't take new keys isn't asked to take any", byServer == 0 && byClient == 0, shown: "${byServer} and ${byClient} times")
+    }
+    if !kernel {
+      t.same("${mode}: which it doesn't here, so nothing goes by sendfile", "${counted().calls - tlsWas.calls}", "0")
+    } else if direct {
+      t.same("${mode}: which it did, so the files past a piece went by sendfile", "${sentSince(tlsWas, 65537 + 3145728)}", "${65537 + 3145728}")
+    }
+
+    // Uploading, a range of the file at each of its edges.
+    let size = 3145728
+    for (offset, length) in [(0, None), (0, Some(0)), (size, Some(0)), (size, None), (size - 1, Some(1)), (1, None), (65535, Some(65537)), (0, Some(size))] {
+      let was = counted()
+      let sent = kindOf(client.send("PUT", "${base}/sum", body: fetch.fromFile("${dir}/big", offset: offset, length: length)))
+      let wanted = length ?? size - offset
+      let what = "${mode}: fromFile from ${offset} for ${if let n = length { "${n}" } else { "the rest" }}"
+      t.same(what, sent, "200 ${wanted} ${sumOfFile("${dir}/big", offset: offset, length: Some(wanted))}")
+      if direct && wanted > 0 { t.same("${what}: by sendfile", "${sentSince(was, wanted)}", "${wanted}") }
+      if wanted == 0 { t.same("${what}: with no sendfile", "${counted().calls - was.calls}", "0") }
+    }
+    t.same("${mode}: fromFile past the end", kindOf(client.send("PUT", "${base}/sum", body: fetch.fromFile("${dir}/big", offset: size + 1))), "BadRequest: a file for the body is 3145728 bytes, and it was to send 0 from byte 3145729")
+    t.same("${mode}: fromFile longer than what's left", kindOf(client.send("PUT", "${base}/sum", body: fetch.fromFile("${dir}/big", offset: size - 1, length: Some(2)))), "BadRequest: a file for the body is 3145728 bytes, and it was to send 2 from byte 3145727")
+
+    // A form with two files in it, and text between them that isn't from either.
+    let formWas = counted()
+    let form = client.upload("${base}/sum", [fetch.formField("a", "before"), fetch.formFile("b", "${dir}/big"), fetch.formField("c", "between"), fetch.formFile("d", "${dir}/over")]).expect("sending a form")
+    let formLength = form.text().split(" ")[0].toInt() ?? 0
+    t.check("${mode}: a form with files is all there", form.status == 200 && formLength > 3145728 + 65537, shown: form.text())
+    if direct { t.same("${mode}: and its files go by sendfile", "${sentSince(formWas, 3145728 + 65537)}", "${3145728 + 65537}") }
+
+    // A server that doesn't read for a while, then reads it all, and the same with the file getting shorter partway: the upload waits for room as a write does,
+    // and stops with why once the file comes up short.
+    let listener = net.listen("127.0.0.1", 0).expect("listening")
+    let sink = "http://127.0.0.1:${listener.port}/"
+    fs.copy("${dir}/huge", "${dir}/shrinking-up", replace: true).expect("copying")
+    let shorter = "BadRequest: a file in the body got shorter while it was being sent, or couldn't be read"
+    for (path, wanted) in [("${dir}/huge", "200 ok"), ("${dir}/shrinking-up", shorter)] {
+      let upWas = counted()
+      let answer: Atom<string> = Atom.new("")
+      scope up {
+        up.spawn(() => answer.set(kindOf(client.send("PUT", sink, body: fetch.fromFile(path)))))
+        let conn = listener.accept().expect("accepting")
+        let (_, length) = readHead(conn)
+        sleep(Duration.millis(300))
+        let (first, _) = readOn(conn, 1048576, 2000)
+        if wanted == shorter { fs.writeBytes(path, Bytes("x".repeat(2097152))).expect("shrinking it") }
+        let (rest, _) = readOn(conn, length - first, 10000)
+        if first + rest == length { conn.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").expect("answering") }
+        conn.close()
+      }
+      t.same("${mode}: uploading ${path.slice(dir.length + 1)} to a server that waits before it reads", answer.get(), wanted)
+      if direct { t.check("${mode}: in sends that waited for room between them", counted().calls - upWas.calls >= 2, shown: "${counted().calls - upWas.calls} calls") }
+    }
+    listener.close()
+
+    fetch.closeIdle()
+    t.same("${mode}: nothing is left open at the end", settles(before), "${before}")
+
+    // A server with half a second for a send to make progress: a client that reads steadily gets all of a file that takes longer than that, and one that stops
+    // reading is cut off. An error page that's a file, for the 403 and 429 that are made from what `errors` gives. A response with a body of its own made from a
+    // file's. And a file renamed over between the handler and the send, which goes as the new one, with a head that says so.
+    let errPage = fs.readText("${dir}/err.html") ?? ""
+    let statics = http.app().static("/", dir)
+    let strict = http.app()
+      .withLimits(http.defaultLimits() with { readTimeout: Duration.millis(500), drainTimeout: Duration.millis(300) })
+      .errors(_ => http.file("${dir}/err.html", contentType: "text/html"))
+      .post("/form", _ => "taken")
+      .get("/memory", _ => http.text("m".repeat(33554432)))
+      .webSocket("/socket", (_, socket) => socket.send("w".repeat(8388608)))
+      .webSocket("/last-frame", (_, socket) => socket.send("w".repeat(2097152)))
+      .eventStream("/last-event", (_, stream) => stream.send("e".repeat(2097152)))
+      .get("/replaced", _ => http.file("${dir}/big") with { body: "replaced" })
+      .get("/emptied", _ => http.file("${dir}/big") with { body: "" })
+      .get("/nobody", _ => http.file("${dir}/not-there") with { status: .NoContent })
+      .get("/unpacked", _ => {
+        let packed = statics.handle(http.request("GET", "/packed.txt", headers: [http.Header { name: "Accept-Encoding", value: "br" }]))
+        fs.remove("${dir}/packed.txt.br").expect("removing the compressed copy")
+        return packed
+      })
+      .get("/unpacked-zst", _ => {
+        let packed = statics.handle(http.request("GET", "/packed3.txt", headers: [http.Header { name: "Accept-Encoding", value: "zstd" }]))
+        fs.remove("${dir}/packed3.txt.zst").expect("removing the compressed copy")
+        return packed
+      })
+      .get("/swapped", _ => {
+        let opened = statics.handle(http.request("GET", "/swap"))
+        fs.move("${dir}/swap-new", "${dir}/swap", replace: true).expect("renaming over it")
+        return opened
+      })
+      .static("/files", dir)
+      .rateLimit(resilience.keyedLimiter("files", rate: 1, per: Duration.minutes(1)))
+      .get("/limited", _ => "under the limit")
+    let strictServer = http.bind("127.0.0.1", 0).expect("binding")
+    let strictBase = "http://127.0.0.1:${strictServer.port}"
+    scope more {
+      more.spawn(() => strict.serve(strictServer))
+      for (path, what) in [("/files/huge", "a file"), ("/memory", "a body in memory")] {
+        let steady = ask(strictServer.port, path)
+        let (_, steadyLength) = readHead(steady)
+        let steadyStarted = nowMs()
+        var steadyGot = 0
+        var steadyEnded = false
+        while steadyGot < steadyLength && !steadyEnded {
+          let (got, ended) = readOn(steady, 1048576, 5000)
+          steadyGot += got
+          steadyEnded = ended
+          sleep(Duration.millis(30))
+        }
+        t.check("${mode}: a client reading steadily gets all of ${what} that takes longer than the read timeout", steadyGot == steadyLength && nowMs() - steadyStarted > 1000, shown: "${steadyGot} of ${steadyLength} in ${nowMs() - steadyStarted} ms")
+        steady.close()
+      }
+
+      let stalled = ask(strictServer.port, "/files/huge")
+      let (_, stalledLength) = readHead(stalled)
+      sleep(Duration.millis(1500))
+      let (stalledGot, stalledEnded) = readOn(stalled, stalledLength, 5000)
+      t.check("${mode}: one that stops reading for longer than that is cut off", stalledEnded && stalledGot < stalledLength, shown: "${stalledGot} of ${stalledLength}, ended: ${debug(stalledEnded)}")
+      stalled.close()
+
+      let crossed = client.send("POST", "${strictBase}/form", headers: [("Sec-Fetch-Site", "cross-site")]).expect("posting from another site")
+      t.same("${mode}: a 403 for another site has the error page that's a file", "${crossed.status} ${crossed.text()}", "403 ${errPage}")
+      t.same("${mode}: a request under the limit", "${client.get("${strictBase}/limited").expect("asking").status}", "200")
+      let limited = client.get("${strictBase}/limited").expect("asking again")
+      t.same("${mode}: a 429 has the error page that's a file", "${limited.status} ${limited.text()}", "429 ${errPage}")
+
+      t.same("${mode}: a file's response with a body of its own sends the body", kindOf(client.get("${strictBase}/replaced")), "200 replaced")
+      t.same("${mode}: and `sent` says so", strict.handle(http.request("GET", "/replaced")).sent().toTextLossy(), "replaced")
+      let old = fs.readBytes("${dir}/swap").expect("the file before")
+      let renamed = fs.readBytes("${dir}/swap-new").expect("the file renamed over it")
+      let oldTag = statics.handle(http.request("GET", "/swap")).headers.value.split("\r\n").find(line => line.startsWith("ETag: ")) ?? "none"
+      let swapped = client.get("${strictBase}/swapped").expect("asking for one renamed over")
+      let tag = swapped.header("ETag") ?? "none"
+      t.same("${mode}: a file renamed over after the request was answered is sent as the new one", "${swapped.bytes.length} ${sumOf(swapped.bytes)} ${swapped.header("Content-Length") ?? ""}", "${renamed.length} ${sumOf(renamed)} ${renamed.length}")
+      t.check("${mode}: with a tag made again for it", tag.endsWith("-${renamed.length}\"") && "ETag: ${tag}" != oldTag && old.length != renamed.length, shown: "${tag}, where it was ${oldTag}")
+      t.same("${mode}: a file's response given an empty body still sends the file", "${client.get("${strictBase}/emptied").expect("asking").bytes.length}", "3145728")
+      t.same("${mode}: one made a 204 doesn't open the file", "${client.get("${strictBase}/nobody").expect("asking").status}", "204")
+      let plainText = fs.readText("${dir}/packed.txt") ?? ""
+      let unpacked = client.get("${strictBase}/unpacked", headers: [("Accept-Encoding", "br")]).expect("asking for what was compressed")
+      t.same("${mode}: a compressed copy gone by the time it's sent gives way to the plain file", "${unpacked.status} ${unpacked.text()} ${unpacked.header("Content-Encoding") ?? "none"}", "200 ${plainText} none")
+      t.check("${mode}: with the plain file's tag", (unpacked.header("ETag") ?? "").endsWith("-${plainText.length}\""), shown: unpacked.header("ETag") ?? "none")
+      let plainAgain = fs.readText("${dir}/packed3.txt") ?? ""
+      let unzstd = client.get("${strictBase}/unpacked-zst", headers: [("Accept-Encoding", "zstd")]).expect("asking for what was compressed")
+      t.same("${mode}: a zstd copy gone by the time it's sent gives way to the plain file", "${unzstd.status} ${unzstd.text()} ${unzstd.header("Content-Encoding") ?? "none"}", "200 ${plainAgain} none")
+      let zstded = statics.handle(http.request("GET", "/zipped.txt", headers: [http.Header { name: "Accept-Encoding", value: "gzip, zstd" }]))
+      let zstdCopy = fs.readText("${dir}/zipped.txt.zst") ?? ""
+      t.same("${mode}: a client taking gzip and zstd gets the zstd copy", "${zstded.sent().toTextLossy()} ${zstded.headers.value.contains("Content-Encoding: zstd")}", "${zstdCopy} true")
+      // All three copies beside a file, asked for by a client that only takes gzip, which gets the gzip one, with its own tag.
+      let zipped = statics.handle(http.request("GET", "/zipped.txt", headers: [http.Header { name: "Accept-Encoding", value: "gzip" }]))
+      let gzipped = fs.readText("${dir}/zipped.txt.gz") ?? ""
+      let zippedTag = zipped.headers.value.split("\r\n").find(line => line.startsWith("ETag: ")) ?? "none"
+      t.same("${mode}: a client taking gzip gets the gzip copy", "${zipped.sent().toTextLossy()} ${zipped.headers.value.contains("Content-Encoding: gzip")} ${zippedTag.endsWith("-${gzipped.length}\"")}", "${gzipped} true true")
+      let held = statics.handle(http.request("GET", "/packed2.txt", headers: [http.Header { name: "Accept-Encoding", value: "br" }]))
+      fs.remove("${dir}/packed2.txt.br").expect("removing the compressed copy")
+      t.same("${mode}: `sent` of a compressed copy gone since is nothing, as the head it has is the copy's", "${held.sent().length} ${held.headers.value.contains("Content-Encoding: br")}", "0 true")
+      fetch.closeIdle()
+
+      // A client reading a little at a time, steadily, which the socket's buffer hides from what's accepted: plain, over TLS from a file, and over TLS from memory.
+      // Two seconds for a send to make progress. test.sh gives this program's own sockets a receive buffer of 64 KiB, so this client's window opens each time
+      // it has taken 32 KiB, a quarter of a second or so, while the server's socket, with megabytes queued, says there's room only after many seconds.
+      let patient = strict.withLimits(http.defaultLimits() with { readTimeout: Duration.seconds(2), drainTimeout: Duration.millis(300) })
+      let trickleServer = http.bind("127.0.0.1", 0).expect("binding")
+      let strictTls = http.bind("127.0.0.1", 0, tls: Some(tls)).expect("binding with TLS")
+      more.spawn(() => patient.serve(trickleServer))
+      more.spawn(() => patient.serve(strictTls))
+      for (path, secure, what) in [("/files/huge", false, "a file"), ("/files/huge", true, "a file over TLS"), ("/memory", true, "a body in memory over TLS"), ("/socket", true, "a WebSocket message over TLS")] {
+        let trickle = if secure { net.connectTls("localhost", strictTls.port, net.caFile(args[2])).expect("connecting with TLS") } else { net.connect("127.0.0.1", trickleServer.port).expect("connecting") }
+        let upgrade = if path == "/socket" { "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n" } else { "" }
+        trickle.write("GET ${path} HTTP/1.1\r\nHost: x\r\n${upgrade}\r\n").expect("asking")
+        let (_, said) = readHead(trickle)
+        // A message of 8 MiB is its frame's 10 bytes of head and the message, and a 101 says no length.
+        let trickleLength = if path == "/socket" { 10 + 8388608 } else { said }
+        trickle.setTimeout(Some(Duration.seconds(5)))
+        // A frame goes a piece at a time, each moving the deadline on, so only a slower client shows a send waiting for one to drain as the client reads. Not
+        // much slower: the kernel doubles the receive buffer asked for, so this one's window opens each time it's taken 64 KiB.
+        let pace = if path == "/socket" { 60 } else { 30 }
+        let began = nowMs()
+        var trickled = 0
+        var cut = false
+        while nowMs() - began < 6000 && !cut {
+          match trickle.readExactly(4096) {
+            Ok(piece) => trickled += piece.length
+            Err(_) => cut = true
+          }
+          sleep(Duration.millis(pace))
+        }
+        // What's in this end's buffers hides a server that gave up, until it's read: the rest, at full speed, shows whether it did.
+        let (rest, _) = readOn(trickle, trickleLength - trickled, 10000)
+        if mode != "blind" { t.check("${mode}: a client taking 4 KiB at a time isn't cut off, for ${what}", !cut && trickled > 150000 && trickled + rest == trickleLength, shown: "${trickled} bytes slowly and ${rest} fast of ${trickleLength}, cut off: ${debug(cut)}") }
+        trickle.close()
+      }
+      // A client taking 16 KiB at a time, as fast as it can, of a file it asked for with `Connection: close`, over TLS: all of it, then close_notify. Over kTLS
+      // the end of it was still in the kernel's tls layer when the server said it was done, and the FIN went ahead of it.
+      let closing = net.connectTls("localhost", strictTls.port, net.caFile(args[2])).expect("connecting with TLS")
+      closing.write("GET /files/big HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").expect("asking")
+      let (_, closingLength) = readHead(closing)
+      var closingGot = 0
+      var closingEnded = false
+      var closingStopped = false
+      while !closingEnded && !closingStopped {
+        let (got, ended) = readOn(closing, 16384, 5000)
+        closingGot += got
+        closingEnded = ended
+        closingStopped = got < 16384 && !ended // it went wrong, or took more than 5 s
+        sleep(Duration.millis(1))
+      }
+      t.check("${mode}: a client reading steadily to the end of a file it asked for with Connection: close over TLS gets all of it, then close_notify", closingEnded && closingGot == closingLength, shown: "${closingGot} of ${closingLength}, ended: ${debug(closingEnded)}")
+      closing.close()
+      // The same for a stream that ends with a big event, and a WebSocket that closes after a big message: all of it, and the WebSocket's close, then
+      // close_notify, to a client that reads a piece at a time. Over kTLS their ends were cut as the file's was.
+      let streamed = net.connectTls("localhost", strictTls.port, net.caFile(args[2])).expect("connecting with TLS")
+      streamed.write("GET /last-event HTTP/1.1\r\nHost: x\r\n\r\n").expect("asking")
+      let _ = readHead(streamed)
+      let (streamedGot, streamedEnded, streamedTail) = readSlowlyToEnd(streamed, 1)
+      // A stream says how long nothing is, and ends with the connection, after its event's `data: `, the message and a blank line.
+      t.check("${mode}: a client reading a stream's big last event a piece at a time over TLS gets all of it, then close_notify", streamedEnded && streamedGot == 6 + 2097152 + 2 && streamedTail.endsWith("e\n\n"), shown: "${streamedGot} of ${6 + 2097152 + 2} bytes, ended: ${debug(streamedEnded)}")
+      streamed.close()
+      let socketed = net.connectTls("localhost", strictTls.port, net.caFile(args[2])).expect("connecting with TLS")
+      socketed.write("GET /last-frame HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").expect("asking")
+      let _ = readHead(socketed)
+      let (socketedGot, socketedEnded, _) = readSlowlyToEnd(socketed, 20)
+      // A frame of 2 MiB is 10 bytes of head and the message, and a close with 1000 is 4 bytes.
+      t.check("${mode}: a client reading a WebSocket's big last message a piece at a time over TLS gets all of it, the close, then close_notify", socketedEnded && socketedGot == 10 + 2097152 + 4, shown: "${socketedGot} of ${10 + 2097152 + 4} bytes, ended: ${debug(socketedEnded)}")
+      socketed.close()
+      strictTls.stop()
+      trickleServer.stop()
+      strictServer.stop()
+    }
+
+    // Links: one inside to a dotfile, one out of the directory, one by an absolute path even to a file inside, and ones to a FIFO or a device, which aren't
+    // served, and one inside to another file, which is. Nothing but a regular file is opened, which the FIFO's writer, still waiting, shows: see test.sh.
+    for (name, wanted) in [("to-dotfile", "404"), ("to-outside", "404"), ("absolute-to-big", "404"), ("fifo", "404"), ("to-fifo", "404"), ("to-outside-fifo", "404"), ("to-null", "404"), ("to-big", "200"), ("sub/up-to-big", "200"), ("sub/up-twice", "404")] {
+      t.same("${mode}: a link ${name}", "${client.get("${base}/${name}").expect("asking for a link").status}", wanted)
+    }
+    fetch.closeIdle()
+
+    // Stopping the server while a file is going to a client that isn't reading: once the drain gives up, the send is cancelled, and the file and the connection
+    // are closed, with the client still there. What's open then is what was before, less the two listeners and with the client's end.
+    stillOpen = steady() - 2 + 1
+    let stopping = ask(server.port, "/huge")
+    let _ = readHead(stopping)
+    held = Some(stopping)
+    sleep(Duration.millis(100))
+    stoppedAt = nowMs()
+    server.stop()
+    secure.stop()
+  }
+  t.check("${mode}: a server stopped with a file going waits only for its drain", nowMs() - stoppedAt < 2000, shown: "${nowMs() - stoppedAt} ms")
+  t.same("${mode}: and the send is cancelled, closing the file and the connection", settles(stillOpen), "${stillOpen}")
+  if let conn = held { conn.close() }
+  print("${t.passed} passed, ${t.failed} failed")
+  if t.failed > 0 { exit(1) }
+}

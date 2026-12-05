@@ -1,0 +1,190 @@
+// Loops whose fate is known, for tests/loops/test.sh. The line before each says what `sloppy loops --machine` should say of it: how it went, then the
+// codes of the reasons and patterns it has to give, which come from the names of clang's remarks and not their wording.
+import std/collections { Map }
+
+type Item = { id: int, price: int, name: string, tags: List<string> }
+
+fn wrappingSum(xs: List<int>): int {
+  var total = 0
+  // expect: vectorized
+  for x in xs {
+    total = total +% x
+  }
+  return total
+}
+
+fn checkedSum(xs: List<int>): int {
+  var total = 0
+  // expect: not-vectorized overflow-check
+  for x in xs {
+    total += x
+  }
+  return total
+}
+
+fn floatSum(xs: List<float>): float {
+  var total = 0.0
+  // expect: not-vectorized float-order
+  for x in xs {
+    total += x
+  }
+  return total
+}
+
+fn prices(items: List<Item>): int {
+  var total = 0
+  // expect: not-vectorized pointer-per-item pattern:pointer-chasing
+  for item in items {
+    total = total +% item.price
+  }
+  return total
+}
+
+fn shout(n: int): int {
+  print("${n}")
+  return n
+}
+
+fn withCall(xs: List<int>): int {
+  var total = 0
+  // expect: not-looked-at has-inner-loop
+  for x in xs {
+    total = total +% shout(x)
+  }
+  return total
+}
+
+fn mapTotal(m: Map<string, int>): int {
+  var total = 0
+  // expect: not-vectorized pattern:walks-map
+  for e in m.entries() {
+    total = total +% e.value
+  }
+  return total
+}
+
+// With nothing called, neither list can change, so their lengths and items are read once, and `a[i]` needs no check. `b[i]`'s stays, and as a
+// failed check never returns, clang can still do several at once.
+fn twoLists(a: MutList<int>, b: MutList<int>) {
+  // expect: vectorized
+  for i in 0..a.length {
+    a[i] = b[i] +% a[i]
+  }
+}
+
+// With a call, `a` could change, so `a[i]` is checked though it can't fail.
+fn twoListsCalling(a: MutList<int>, b: MutList<int>, f: fn(int): int) {
+  // expect: not-vectorized bounds-check-known calls-closure
+  for i in 0..a.length {
+    a[i] = f(b[i]) +% a[i]
+  }
+}
+
+fn upTo(xs: List<int>, n: int): int {
+  var total = 0
+  // expect: vectorized
+  for i in 0..n {
+    total = total +% xs[i]
+  }
+  return total
+}
+
+fn otherList(a: List<int>, b: List<int>): int {
+  var total = 0
+  // expect: vectorized
+  for i, x in a {
+    total = total +% x *% b[i]
+  }
+  return total
+}
+
+fn spaces(s: string): int {
+  var count = 0
+  // expect: vectorized
+  for i in 0..s.length {
+    if s.byteAt(i) == 32 { count = count +% 1 }
+  }
+  return count
+}
+
+fn saxpy(k: float, x: List<float>, y: MutList<float>) {
+  // expect: vectorized
+  for i in 0..x.length {
+    y[i] = k * x[i] + y[i]
+  }
+}
+
+fn optionals(xs: List<int?>): int {
+  var total = 0
+  // expect: not-vectorized spread-out pattern:optional-items
+  for x in xs {
+    total = total +% (x ?? 0)
+  }
+  return total
+}
+
+fn rows(grid: List<List<int>>): int {
+  var total = 0
+  // expect: not-looked-at has-inner-loop pattern:nested-lists
+  for row in grid {
+    // expect: vectorized
+    for x in row {
+      total = total +% x
+    }
+  }
+  return total
+}
+
+fn firstBig(xs: List<int>): int? {
+  // expect: not-vectorized leaves-early
+  for x in xs {
+    if x > 100 {
+      return x
+    }
+  }
+  return None
+}
+
+fn halve(xs: MutList<int>) {
+  var i = 0
+  // expect: not-vectorized may-overlap
+  while i < xs.length {
+    xs[i] = xs[i] / 2
+    i = i +% 1
+  }
+}
+
+// Nothing calls it, so its loop isn't in the program, and isn't reported.
+fn neverCalled(xs: List<int>): int {
+  var total = 0
+  for x in xs { total = total +% x }
+  return total
+}
+
+fn main(args: List<string>) {
+  let n = args.length + 1000
+  var xs: List<int> = []
+  var fs: List<float> = []
+  var items: List<Item> = []
+  var os: List<int?> = []
+  var grid: List<List<int>> = []
+  let a: MutList<int> = MutList.empty()
+  let b: MutList<int> = MutList.empty()
+  for i in 0..n {
+    xs = xs.add(i)
+    fs = fs.add(float(i))
+    items = items.add(Item { id: i, price: i, name: "x", tags: [] })
+    os = os.add(if i % 2 == 0 { i } else { None })
+    grid = grid.add([i, i])
+    a.push(i)
+    b.push(i)
+  }
+  let m = Map.empty().put("a", 1).put("b", 2)
+  twoLists(a, b)
+  twoListsCalling(a, b, x => x +% n)
+  halve(a)
+  let ys: MutList<float> = fs.toMut()
+  saxpy(2.0, fs, ys)
+  print("${wrappingSum(xs)} ${checkedSum(xs)} ${floatSum(fs)} ${prices(items)} ${withCall(xs)} ${mapTotal(m)} ${optionals(os)} ${rows(grid)} ${firstBig(xs) ?? 0} ${a[1]}")
+  print("${upTo(xs, n)} ${otherList(xs, xs)} ${spaces("a b c".repeat(n))} ${ys[1]}")
+}

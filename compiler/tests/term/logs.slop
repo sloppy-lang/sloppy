@@ -1,0 +1,10 @@
+// For tests/term/test.sh: `log`'s text, with the level in color on a terminal.
+import std/log
+
+let logger = log.Logger("app")
+
+fn main() {
+  logger.info("hello")
+  logger.warn("careful")
+  logger.error("broken")
+}

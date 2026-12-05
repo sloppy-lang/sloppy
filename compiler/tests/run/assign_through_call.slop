@@ -1,0 +1,120 @@
+// An assignment's target can be a field of what a call gives back, and that call runs before the value does. So a local the target reads and
+// the value reads again has its last use in the value. Each of these gave the local up in the target and read nothing in the value.
+mutable type Tab = { var mtime: int, var name: string, inner: Inner }
+
+mutable type Inner = { var n: int }
+
+mutable type App = { tabs: MutList<Tab>, blank: Tab, var active: int }
+
+fn App.tab(self): Tab { return self.tabs.get(self.active) ?? self.blank }
+fn App.maybe(self): Tab? { return self.tabs.get(self.active) }
+fn App.index(self): int { return self.active }
+
+fn newTab(mtime: int): Tab { return Tab { mtime: mtime, name: "t".upper(), inner: Inner { n: mtime } } }
+
+fn make(): App {
+  let tabs: MutList<Tab> = MutList.empty()
+  tabs.push(newTab(10))
+  tabs.push(newTab(20))
+  return App { tabs: tabs, blank: newTab(0), active: 0 }
+}
+
+fn withApp(f: fn(App)): App {
+  let app = make()
+  f(app)
+  return app
+}
+
+fn show(app: App): string {
+  let first = app.tabs[0]
+  let second = app.tabs[1]
+  return "${first.mtime} ${first.name} ${first.inner.n}, ${second.mtime} ${second.name} ${second.inner.n}"
+}
+
+// As it was found: the closure owns `app`, so its last use gives it up.
+fn inClosure(n: int): App {
+  return withApp(app => {
+    app.tab().mtime = app.tab().mtime - n
+  })
+}
+
+fn inFunction(n: int): App {
+  let app = make()
+  app.tab().mtime = app.tab().mtime - n
+  return make()
+}
+
+// A parameter that's only read is lent, so nothing gives it up.
+fn throughAParameter(app: App, n: int): int {
+  app.tab().mtime = app.tab().mtime - n
+  return n
+}
+
+fn compound(n: int): App {
+  return withApp(app => {
+    app.tab().mtime += app.index() + n
+  })
+}
+
+fn throughAField(n: int): App {
+  return withApp(app => {
+    app.tab().inner.n = app.tab().inner.n * n
+  })
+}
+
+fn counted(n: int): App {
+  return withApp(app => {
+    app.tab().name = "${app.tab().name}${n}"
+  })
+}
+
+fn indexed(n: int): App {
+  return withApp(app => {
+    app.tabs[app.index() + 1].mtime = app.tabs[app.index()].mtime + n
+  })
+}
+
+// The index runs before the value too, when what's indexed is an item and not a place.
+fn itemOfALocal(n: int): App {
+  return withApp(app => {
+    let tabs = app.tabs.freeze()
+    tabs[app.index() + 1].mtime = app.tab().mtime + n
+  })
+}
+
+fn itemOfACall(n: int): App {
+  return withApp(app => {
+    app.tabs.freeze()[1].mtime = app.tab().mtime + n
+  })
+}
+
+fn optional(n: int): App {
+  return withApp(app => {
+    if let tab = app.maybe() { tab.mtime = app.tab().mtime + n }
+    app.maybe().expect("a tab").inner.n = app.maybe().expect("a tab").inner.n + n
+  })
+}
+
+// A place is read after the value, so there the target has the last use.
+fn inPlace(n: int): App {
+  return withApp(app => {
+    app.blank.mtime = app.tab().mtime + n
+    app.tabs[0].mtime = app.blank.mtime + n
+    app.active = app.index() + 1
+  })
+}
+
+fn main() {
+  let n = "abc".length
+  print(show(inClosure(n))) // expect: 7 T 10, 20 T 20
+  print(show(inFunction(n))) // expect: 10 T 10, 20 T 20
+  print("${throughAParameter(make(), n)}") // expect: 3
+  print(show(compound(n))) // expect: 13 T 10, 20 T 20
+  print(show(throughAField(n))) // expect: 10 T 30, 20 T 20
+  print(show(counted(n))) // expect: 10 T3 10, 20 T 20
+  print(show(indexed(n))) // expect: 10 T 10, 13 T 20
+  print(show(itemOfALocal(n))) // expect: 10 T 10, 13 T 20
+  print(show(itemOfACall(n))) // expect: 10 T 10, 13 T 20
+  print(show(optional(n))) // expect: 13 T 13, 20 T 20
+  print(show(inPlace(n))) // expect: 16 T 10, 20 T 20
+}

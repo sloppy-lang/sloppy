@@ -1,0 +1,5 @@
+// Imports start here, and `lib/...` is what that project exports. `lib` depends on `extra` and on this one, which is fine.
+deps: { lib: "../lib" }
+name: "app"
+exports: ["."]
+source: "."

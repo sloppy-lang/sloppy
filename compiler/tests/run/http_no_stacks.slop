@@ -1,0 +1,20 @@
+// With no stack to be had for its task, a connection is still told why it's being turned away.
+import std/http
+link "support/stress.c"
+
+extern "support/stress.h" {
+  fn stress_die_after(seconds: int)
+  fn stress_set_env(name: string, value: string)
+  fn stress_ask_then_stop(port: int)
+}
+
+fn main(): Result<void> {
+  stress_die_after(20)
+  stress_set_env("SLOPPY_STACK_KB", "1125899906842624") // an exbibyte, which no process can map
+  let server = try http.bind("127.0.0.1", 0)
+  stress_ask_then_stop(server.port)
+  // expect: HTTP/1.1 503 Service Unavailable
+  http.app().get("/", req => "hello").serve(server)
+  print("stopped") // expect: stopped
+  return Ok()
+}

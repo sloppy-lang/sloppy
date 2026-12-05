@@ -1,0 +1,382 @@
+// `import std/csv`: each rule of the format, what's refused and where it says that was, the same rows however the text is cut up, rows as a type, and what's written being read back.
+import std/csv
+import std/time { Now, PlainDate }
+import std/tasks { catchPanic }
+
+fn rows(text: string): List<List<string>> { return csv.parse(text).expect("rows") }
+
+fn wrong(text: string): string {
+  return match csv.parse(text) {
+    Ok(found) => "read ${found}"
+    Err(e) => "${e}"
+  }
+}
+
+// The same text a piece at a time, cut wherever `cuts` says, which are sorted.
+fn inPieces(text: string, cuts: List<int>): Result<List<List<string>>, csv.Invalid> {
+  let bytes = text.toBytes()
+  let reader = csv.reader()
+  let out = MutList.empty<List<string>>()
+  var from = 0
+  for cut in cuts {
+    for row in try reader.add(bytes.slice(from, to: cut)) { out.push(row) }
+    from = cut
+  }
+  for row in try reader.add(bytes.slice(from)) { out.push(row) }
+  for row in try reader.finish() { out.push(row) }
+  return Ok(out.freeze())
+}
+
+mutable type Dice = { var state: int }
+
+fn Dice.below(self, limit: int): int {
+  self.state = (self.state * 1103515245 + 12345) % 2147483648
+  return (self.state / 65536) % limit
+}
+
+test "fields and records" {
+  assert rows("a,b,c\n1,2,3\n") == [["a", "b", "c"], ["1", "2", "3"]]
+  assert rows("a,b\r\n1,2\r\n") == [["a", "b"], ["1", "2"]]
+  assert rows("a,b\r1,2\r") == [["a", "b"], ["1", "2"]]
+  assert rows("a,b\n1,2\r\n3,4\r5,6") == [["a", "b"], ["1", "2"], ["3", "4"], ["5", "6"]]
+}
+
+test "a trailing line break or none, and nothing at all" {
+  assert rows("a,b") == [["a", "b"]]
+  assert rows("a,b\n") == [["a", "b"]]
+  assert rows("a,b\r\n") == [["a", "b"]]
+  assert rows("") == []
+  assert rows("\n") == []
+  assert rows("\r\n\r\n") == []
+  assert rows("\u{FEFF}") == []
+}
+
+test "empty fields, quoted and not" {
+  assert rows("a,,c\n") == [["a", "", "c"]]
+  assert rows("a,\"\",c\n") == [["a", "", "c"]]
+  assert rows(",\n") == [["", ""]]
+  assert rows("a,") == [["a", ""]]
+  assert rows(",a") == [["", "a"]]
+  assert rows("\"\"\n") == [[""]]
+  assert rows("\"\"") == [[""]]
+  assert rows("\"\",\"\"") == [["", ""]]
+}
+
+test "empty lines are nothing, and one with a space on it is a field" {
+  assert rows("a\n\nb\n\n\n") == [["a"], ["b"]]
+  assert rows("\n\na\r\n\r\nb") == [["a"], ["b"]]
+  assert rows("a\n \nb") == [["a"], [" "], ["b"]]
+}
+
+test "quoted fields" {
+  assert rows("\"a,b\",c\n") == [["a,b", "c"]]
+  assert rows("\"say \"\"hi\"\"\",x\n") == [["say \"hi\"", "x"]]
+  assert rows("\"\"\"\"\n") == [["\""]]
+  assert rows("\"\"\"\"\"\"") == [["\"\""]]
+  assert rows("\"a\"\"\"") == [["a\""]]
+  assert rows("\"line one\nline two\",x\r\n\"a\r\nb\",y\n") == [["line one\nline two", "x"], ["a\r\nb", "y"]]
+  assert rows("x,\"a\rb\"") == [["x", "a\rb"]]
+  assert rows("\"a\",\"b\"\r\n\"c\",\"d\"") == [["a", "b"], ["c", "d"]]
+}
+
+test "spaces are kept, and rows can differ in length" {
+  assert rows(" a , b \n") == [[" a ", " b "]]
+  assert rows("a,b,c\n1\n1,2,3,4\n") == [["a", "b", "c"], ["1"], ["1", "2", "3", "4"]]
+  assert rows("naïve,日本語,🙂\n") == [["naïve", "日本語", "🙂"]]
+}
+
+test "a byte order mark is skipped at the start, and only there" {
+  assert rows("\u{FEFF}a,b\n1,2\n") == [["a", "b"], ["1", "2"]]
+  assert rows("\u{FEFF}\"a\",b\n") == [["a", "b"]]
+  assert rows("a\n\u{FEFF}b\n") == [["a"], ["\u{FEFF}b"]]
+}
+
+test "other separators" {
+  assert csv.parse("a;b,c;\"d;e\"\n", separator: ';').expect("rows") == [["a", "b,c", "d;e"]]
+  assert csv.parse("a\tb c\t\"d\te\"\n", separator: '\t').expect("rows") == [["a", "b c", "d\te"]]
+  assert csv.parse("a|b\n", separator: '|').expect("rows") == [["a", "b"]]
+  assert catchPanic(() => csv.reader(separator: '"')).isErr()
+  assert catchPanic(() => csv.reader(separator: '\n')).isErr()
+  assert catchPanic(() => csv.reader(separator: 'é')).isErr()
+}
+
+test "what's malformed says its record and line" {
+  assert wrong("a,b\nc,d\"e\n") == "record 2, on line 2: there's a quote in a field that doesn't start with one, and a field with a quote in it has to be in quotes, with that one doubled"
+  assert wrong("a\"\n").startsWith("record 1, on line 1: there's a quote in a field")
+  assert wrong("a, \"b\"\n").startsWith("record 1, on line 1: there's a quote in a field")
+  assert wrong("a,b\n\n\"c\"d,e\n") == "record 2, on line 3: there's something after a field's closing quote, where a separator or the end of the line should be"
+  assert wrong("\"c\" ,e\n").startsWith("record 1, on line 1: there's something after a field's closing quote")
+  assert wrong("\"c\"\"\"d\n").startsWith("record 1, on line 1: there's something after")
+  assert wrong("a\nb\n\"c,d\ne\nf\n") == "record 3, on line 3: a quoted field is never closed"
+  assert wrong("\"") == "record 1, on line 1: a quoted field is never closed"
+  assert wrong("a,\"b\"\"") == "record 1, on line 1: a quoted field is never closed"
+  assert wrong("\"two\nlines\",\"and\r\nmore\"x") == "record 1, on line 3: there's something after a field's closing quote, where a separator or the end of the line should be"
+  assert wrong("a\r\n\"b\rc\"\r\nd\"").startsWith("record 3, on line 4:")
+}
+
+test "what's malformed is the same a piece at a time" {
+  let said = (text: string, cut: int): string => match inPieces(text, [cut]) {
+    Ok(found) => "read ${found}"
+    Err(e) => "${e}"
+  }
+  for text in ["a,b\nc,d\"e\n", "a,b\n\n\"c\"d,e\n", "a\nb\n\"c,d\ne\nf\n", "\"two\nlines\",\"and\r\nmore\"x", "a,\"b\"\""] {
+    for cut in 0..=text.length { assert said(text, cut) == wrong(text) }
+  }
+}
+
+test "bytes that aren't text" {
+  let reader = csv.reader()
+  assert reader.add("a,b\nc,".toBytes()).expect("rows") == [["a", "b"]]
+  let bad = reader.add(Bytes.new([0x64, 0xFF, 0x0A, 0x65, 0x0A]))
+  assert bad.isErr()
+  if let Err(e) = bad { assert "${e}" == "record 2, on line 2: there are bytes here or after it that aren't UTF-8" }
+  let cut = csv.reader()
+  assert cut.add(Bytes.new([0x61, 0x62, 0x0A, 0xC3])).expect("rows") == [["ab"]]
+  assert cut.finish().isErr()
+  let short = csv.reader()
+  assert short.add(Bytes.new([0x61, 0x0A])).expect("rows") == []
+  assert short.finish().expect("rows") == [["a"]]
+}
+
+test "a piece at a time, cut everywhere" {
+  let text = "\u{FEFF}id,name,note\r\n1,\"Ada, Countess\",\"said \"\"hi\"\"\"\r\n2,naïve 🙂,\"line one\r\nline two\nthree\"\n\n3,,\"\"\r4,\"\"\"\",x"
+  let whole = rows(text)
+  assert whole.length == 5
+  assert whole[2] == ["2", "naïve 🙂", "line one\r\nline two\nthree"]
+  for cut in 0..=text.length { assert inPieces(text, [cut]).expect("rows") == whole }
+  for first in 0..=text.length {
+    for second in first..=text.length { assert inPieces(text, [first, second]).expect("rows") == whole }
+  }
+  let each = MutList.empty<int>()
+  for at in 1..text.length { each.push(at) }
+  assert inPieces(text, each.freeze()).expect("rows") == whole
+}
+
+test "a piece at a time, cut at random" {
+  let dice = Dice { state: 20261109 }
+  let cells = ["", "a", "plain text", "with, comma", "with \"quotes\"", "\"", "\"\"", "two\nlines", "cr\r\nlf", "lone\rcr", " spaced ", "naïve", "日本語 🙂", "=1+1", "x".repeat(300)]
+  let made = MutList.empty<List<string>>()
+  for _ in 0..400 {
+    let row = MutList.empty<string>()
+    for _ in 0..=dice.below(6) { row.push(cells[dice.below(cells.length)]) }
+    made.push(row.freeze())
+  }
+  let all = made.freeze()
+  for crlf in [false, true] {
+    let text = csv.write(all, crlf: crlf)
+    assert rows(text) == all
+    for _ in 0..40 {
+      let cuts = MutList.empty<int>()
+      var at = 0
+      while true {
+        at += 1 + dice.below(if dice.below(4) == 0 { 4 } else { 3000 })
+        if at >= text.length { break }
+        cuts.push(at)
+      }
+      assert inPieces(text, cuts.freeze()).expect("rows") == all
+    }
+  }
+}
+
+// The best of three, in nanoseconds, for one quoted field of `size` bytes with a doubled quote in each piece, fed in pieces of 4 KiB.
+fn oneLongField(size: int): int {
+  let piece = Bytes("${"x".repeat(4094)}\"\"")
+  var best = 0
+  for i in 0..3 {
+    let reader = csv.reader()
+    let started = Now.instant()
+    assert reader.add(Bytes("\"")).expect("nothing yet") == []
+    for _ in 0..(size / 4096) { assert reader.add(piece).expect("nothing yet") == [] }
+    let rows = reader.add(Bytes("\",y\n")).expect("the record")
+    let took = Now.instant().since(started).totalNanos()
+    assert rows.length == 1 && rows[0][0].length == size / 4096 * 4095 && rows[0][1] == "y"
+    if i == 0 || took < best { best = took }
+  }
+  return best
+}
+
+test "a record in many pieces is read once" {
+  // Eight times the pieces take about eight times as long, where reading the record again from its start each time took sixty-four.
+  assert oneLongField(4194304) < oneLongField(524288) * 24
+}
+
+// What a reader that takes records of up to 10 bytes makes of `text` in pieces of `size`.
+fn limited(text: string, size: int): string {
+  let reader = csv.reader(maxRecord: 10)
+  let bytes = text.toBytes()
+  let found = MutList.empty<string>()
+  var at = 0
+  while at < bytes.length {
+    let end = if at + size < bytes.length { at + size } else { bytes.length }
+    match reader.add(bytes.slice(at, to: end)) {
+      Ok(rows) => { for row in rows { found.push(row.join("|")) } }
+      Err(e) => { return "${e}" }
+    }
+    at = end
+  }
+  match reader.finish() {
+    Ok(rows) => { for row in rows { found.push(row.join("|")) } }
+    Err(e) => { return "${e}" }
+  }
+  return "read ${found.join(";")}"
+}
+
+test "a record longer than maxRecord" {
+  for size in [1, 3, 100] {
+    assert limited("a\n0123456789\n\"0123\"\"45\"\n", size) == "read a;0123456789;0123\"45"
+    assert limited("a\n0123456789a\n", size) == "record 2, on line 2: this record is longer than 10 bytes, which is the `maxRecord` it was given"
+    assert limited("a\n\"0123\n456789\",b\n", size) == "record 2, on line 2: this record is longer than 10 bytes, which is the `maxRecord` it was given"
+    assert limited("a\n01234,56789", size) == "record 2, on line 2: this record is longer than 10 bytes, which is the `maxRecord` it was given"
+  }
+  assert csv.decoder<Order>(maxRecord: 10).add("orderId,customer\n".toBytes()).isErr()
+  // What's read whole is held whole already, so it has no limit.
+  assert rows("x".repeat(20000000)).length == 1
+}
+
+test "writing quotes only what needs it" {
+  assert csv.write([["a", "b c", "1.5"]]) == "a,b c,1.5\n"
+  assert csv.write([["a,b", "say \"hi\"", "two\nlines", "a\rb"]]) == "\"a,b\",\"say \"\"hi\"\"\",\"two\nlines\",\"a\rb\"\n"
+  assert csv.write([[" lead", "trail ", "in side", " "]]) == "\" lead\",\"trail \",in side,\" \"\n"
+  assert csv.write([["", "", ""], [""], []]) == ",,\n\"\"\n\n"
+  assert csv.write([["a;b", "c,d"]], separator: ';') == "\"a;b\";c,d\n"
+  assert csv.write([["a\tb", "c,d"]], separator: '\t') == "\"a\tb\"\tc,d\n"
+  assert csv.write([["a", "b"], ["c", "d"]], crlf: true) == "a,b\r\nc,d\r\n"
+  assert csv.write([]) == ""
+  let w = csv.writer(separator: ';', crlf: true)
+  assert "${w.row(["a", "b"])}${w.row(["c;", ""])}" == "a;b\r\n\"c;\";\r\n"
+}
+
+test "what's written is what's read back" {
+  let awkward = [
+    ["", "a"],
+    [""],
+    ["\"", "\"\"", "\"a\"", "a\"b"],
+    [",", ",,", "\n", "\r\n", "\r", "\n\n"],
+    [" ", "  a  ", "\t"],
+    ["=1+1", "+1", "-1", "@x", "'quoted'"],
+    ["naïve", "日本語", "🙂", "\u{FEFF}"],
+    ["a", "", "", ""],
+  ]
+  for crlf in [false, true] {
+    assert rows(csv.write(awkward, crlf: crlf)) == awkward
+    assert csv.parse(csv.write(awkward, separator: ';', crlf: crlf), separator: ';').expect("rows") == awkward
+    assert csv.parse(csv.write(awkward, separator: '\t', crlf: crlf), separator: '\t').expect("rows") == awkward
+  }
+}
+
+test "formulas are left alone unless it's asked" {
+  assert csv.write([["=1+1", "+1", "-1", "@x", "a=b"]]) == "=1+1,+1,-1,@x,a=b\n"
+  assert csv.write([["=1+1", "+1", "-1", "@x", "a=b", ""]], guardFormulas: true) == "'=1+1,'+1,'-1,'@x,a=b,\n"
+  assert csv.write([["=HYPERLINK(\"x\",\"y\")", "\tx"]], guardFormulas: true) == "\"'=HYPERLINK(\"\"x\"\",\"\"y\"\")\",'\tx\n"
+}
+
+type Plan: Marshal = | Free | Team
+
+type Age(int): Marshal where self >= 0 && self < 150
+
+type Person: Marshal = { name: string, age: Age, email: string?, plan: Plan = .Free, active: bool, score: float?, joined: PlainDate? }
+
+fn people(text: string): List<Person> { return csv.decode<Person>(text).expect("people") }
+
+fn refused(text: string): string {
+  return match csv.decode<Person>(text) {
+    Ok(found) => "read ${found}"
+    Err(e) => "${e}"
+  }
+}
+
+test "rows as a type, by the header" {
+  let found = people("name,age,email,plan,active,score,joined\nAda,36,ada@example.org,Team,true,9.5,2026-11-09\n\"Hopper, Grace\",85,,,false,,\n")
+  assert found.length == 2
+  assert found[0] == Person { name: "Ada", age: Age(36), email: Some("ada@example.org"), plan: .Team, active: true, score: Some(9.5), joined: Some(PlainDate.parse("2026-11-09").expect("a date")) }
+  assert found[1] == Person { name: "Hopper, Grace", age: Age(85), email: None, plan: .Free, active: false, score: None, joined: None }
+}
+
+test "columns in any order, more than are wanted, and fewer" {
+  let found = people("\u{FEFF}active,shoe size,age,name\r\ntrue,44,36,Ada\r\n")
+  assert found == [Person { name: "Ada", age: Age(36), email: None, plan: .Free, active: true, score: None, joined: None }]
+  assert people("name,age,active\n") == []
+  assert people("name,age,active") == []
+  assert people("name,age,active\n123,7,false\n")[0].name == "123"
+  assert people("name,age,active\n,7,false\n")[0].name == ""
+}
+
+test "what a row has wrong says its record, line and column" {
+  assert refused("name,age,active\nAda,36,true\n\nBob,old,true\n") == "record 3, on line 4, column `age`: this has to be a whole number"
+  assert refused("name,age,active\nAda,200,true\n").startsWith("record 2, on line 2, column `age`: ")
+  assert refused("name,age,active\nAda,,true\n") == "record 2, on line 2, column `age`: this has to be a whole number"
+  assert refused("name,age,active\nAda,1,yes\n").startsWith("record 2, on line 2, column `active`: ")
+  assert refused("name,age,active,plan\n\"A\nd\na\",1,true,Free\nBob,1,true,Solo\n").startsWith("record 3, on line 5, column `plan`: ")
+  assert refused("name,age,active,joined\nAda,1,true,tomorrow\n").startsWith("record 2, on line 2, column `joined`: ")
+  assert refused("name,age,active\nAda,36\n") == "record 2, on line 2: this has 2 fields, and the header has 3"
+  assert refused("name,age,active\nAda,36,true,1\n") == "record 2, on line 2: this has 4 fields, and the header has 3"
+  assert refused("name,age,active\nAda,36,tr\"ue\n").startsWith("record 2, on line 2: there's a quote")
+}
+
+test "a header that can't be used" {
+  assert refused("name,active\nAda,true\n") == "record 1, on line 1: the header has no `age`, and what it has is `name`, `active`"
+  assert refused("name,age,active,age\n") == "record 1, on line 1: the header has `age` twice"
+  assert refused("") == "record 1, on line 1: there's no header, as there's nothing here"
+  assert refused("\n\n") == "record 1, on line 1: there's no header, as there's nothing here"
+  assert refused("Name,Age,Active\n").startsWith("record 1, on line 1: the header has no `name`")
+}
+
+type Order: Marshal = { orderId: int, customer: string, note: string? }
+
+test "columns by another name, both ways" {
+  let named = [("Order ID", "orderId"), ("Customer", "customer")]
+  let orders = csv.decode<Order>("Customer;Order ID;note\nAda;7;\n", separator: ';', columns: named).expect("orders")
+  assert orders == [Order { orderId: 7, customer: "Ada", note: None }]
+  assert csv.encode(orders, columns: named) == "Order ID,Customer,note\n7,Ada,\n"
+  if let Err(e) = csv.decode<Order>("Customer,Order ID\nAda,x\n", columns: named) {
+    assert e.column == Some("Order ID")
+    assert e.record == 2
+    assert e.line == 2
+  } else {
+    assert false
+  }
+  if let Err(e) = csv.decode<Order>("customer,Order ID\n", columns: named) { assert e.why.startsWith("the header has no `Customer`") } else { assert false }
+}
+
+test "a type written and read back" {
+  let all = [
+    Person { name: "Ada, Countess", age: Age(36), email: Some("a@example.org"), plan: .Team, active: true, score: Some(1.5), joined: Some(PlainDate.parse("1852-11-27").expect("a date")) },
+    Person { name: "say \"hi\"\nthen go", age: Age(0), email: None, plan: .Free, active: false, score: None, joined: None },
+    Person { name: "", age: Age(149), email: Some(" spaced "), plan: .Free, active: true, score: Some(-0.25), joined: None },
+  ]
+  let text = csv.encode(all)
+  assert text.startsWith("name,age,email,plan,active,score,joined\n\"Ada, Countess\",36,a@example.org,Team,true,1.5,1852-11-27\n")
+  assert people(text) == all
+  assert csv.decode<Person>(csv.encode(all, separator: '\t', crlf: true), separator: '\t').expect("people") == all
+  assert csv.encode<Person>([]) == "name,age,email,plan,active,score,joined\n"
+}
+
+test "a type a piece at a time, both ways" {
+  let all = [Order { orderId: 1, customer: "Ada", note: Some("two\nlines") }, Order { orderId: 2, customer: "Grace, Admiral", note: None }, Order { orderId: 3, customer: "日本語", note: Some("\"") }]
+  let encoder = csv.encoder<Order>(crlf: true)
+  let parts = MutList.empty<string>()
+  parts.push(encoder.header())
+  for order in all { parts.push(encoder.add(order)) }
+  let text = parts.freeze().join("")
+  assert text == csv.encode(all, crlf: true)
+  let bytes = text.toBytes()
+  for size in [1, 2, 3, 7, 1000] {
+    let decoder = csv.decoder<Order>()
+    let found = MutList.empty<Order>()
+    var at = 0
+    while at < bytes.length {
+      let end = if at + size < bytes.length { at + size } else { bytes.length }
+      for order in decoder.add(bytes.slice(at, to: end)).expect("orders") { found.push(order) }
+      at = end
+    }
+    for order in decoder.finish().expect("orders") { found.push(order) }
+    assert found.freeze() == all
+  }
+  let cutShort = csv.decoder<Order>()
+  assert cutShort.add("orderId,customer\n1,Ada\n2,x\n3,\"Gra".toBytes()).expect("orders").length == 2
+  if let Err(e) = cutShort.finish() { assert "${e}" == "record 4, on line 4: a quoted field is never closed" } else { assert false }
+  let bad = csv.decoder<Order>()
+  assert bad.add("orderId,customer\n1,Ada\n".toBytes()).expect("orders").length == 1
+  if let Err(e) = bad.add("2,Bob\nx,Eve\n".toBytes()) { assert "${e}" == "record 4, on line 4, column `orderId`: this has to be a whole number" } else { assert false }
+  assert csv.decoder<Order>().finish().isErr()
+}

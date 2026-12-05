@@ -1,0 +1,48 @@
+// The benchmark app. See ../README.md.
+import std/http
+import std/collections { MutMap }
+import std/env
+
+mutable type Tally = { sku: string, var quantity: int, var cents: int }
+
+// `POST /work`, which is the same steps in every server here: a checksum of the body, then its lines added up by SKU in a hash table, sorted, and written out.
+fn work(body: string): string {
+  var digest = 2166136261
+  for _ in 0..4 {
+    var at = 0
+    while at < body.length {
+      digest = ((digest ^ body.byteAt(at)) * 16777619) & 0xFFFFFFFF
+      at += 1
+    }
+  }
+  let tallies = MutMap.empty<string, Tally>()
+  var lines = 0
+  var total = 0
+  for line in body.split("\n") {
+    if line.isEmpty() { continue }
+    let fields = line.split(",")
+    let quantity = fields[1].toInt() ?? 0
+    let cents = fields[2].toInt() ?? 0
+    let tally = tallies.get(fields[0]) ?? Tally { sku: fields[0], quantity: 0, cents: 0 }
+    tally.quantity += quantity
+    tally.cents += quantity * cents
+    tallies.put(fields[0], tally)
+    lines += 1
+    total += quantity * cents
+  }
+  // Most money first, and by SKU when that's equal, so the answer has only one order.
+  let items = tallies.values().sortedBy(t => (-t.cents, t.sku)).map(t => "{\"sku\":\"${t.sku}\",\"quantity\":${t.quantity},\"cents\":${t.cents}}")
+  return "{\"lines\":${lines},\"total\":${total},\"digest\":${digest},\"items\":[${items.join(",")}]}"
+}
+
+fn main(args: List<string>): Result<void> {
+  let port = 18081
+  return http.app()
+    .get("/plaintext", req => http.text("Hello, World!"))
+    .get("/json", req => http.rawJson("{\"message\":${http.jsonString("Hello, World!")}}"))
+    .get("/users/:id", req => http.rawJson("{\"id\":${http.jsonString(req.param("id") ?? "")}}"))
+    .post("/echo", req => http.text(req.body()))
+    .post("/work", req => http.rawJson(work(req.body())))
+    // REUSEPORT=1 is one process per core, as it is for the C and Bun servers.
+    .listen("127.0.0.1", port, workers: if env.get("REUSEPORT") == Some("1") { http.cores() } else { 1 })
+}

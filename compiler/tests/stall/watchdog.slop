@@ -1,0 +1,61 @@
+// What the watchdog says about a task that holds its thread, and when it says nothing. test.sh runs this once for each way of holding it, with
+// SLOPPY_WATCHDOG_MS set, and reads stderr.
+import std/time { Duration, Now }
+import std/fs
+
+link "../run/support/blocking_helper.c"
+link "held.c"
+
+extern "../run/support/blocking_helper.h" {
+  blocking fn nap_ms(ms: int): int
+}
+
+// Not marked `blocking`, though it waits in `read`, so it holds the thread.
+extern "held.h" {
+  fn read_after_ms(ms: int): int
+}
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+// Doesn't give way until `ms` have gone by on the clock, however long that takes to see.
+fn spin(ms: int) {
+  let until = nowMs() + ms
+  var turns = 0
+  while nowMs() < until { turns = turns + 1 }
+}
+
+// `work` alongside a task that wants to run every 5 ms.
+fn withTicker(work: fn()) {
+  let done: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      while done.recvWithin(Duration.millis(5)) is .TimedOut {}
+    })
+    s.spawn(() => {
+      work()
+      done.close()
+    })
+  }
+}
+
+fn main(args: List<string>) {
+  let how = args.get(0) ?? ""
+  if how == "busy" {
+    withTicker(() => spin(900))
+    sleep(Duration.millis(400)) // so it can see that it's back
+  } else if how == "alone" {
+    withTicker(() => sleep(Duration.millis(20)))
+    spin(900) // nothing else is waiting, so nothing's held up
+  } else if how == "blocking" {
+    withTicker(() => { let _ = nap_ms(900) })
+  } else if how == "held" {
+    withTicker(() => print("${read_after_ms(900)}"))
+    sleep(Duration.millis(400))
+  } else if how == "paused" {
+    withTicker(() => {
+      let _ = fs.writeText(args.get(1) ?? "", "spinning")
+      spin(1200) // test.sh stops the whole process for 1.5 s of this, as a debugger would
+    })
+  }
+  print("done")
+}

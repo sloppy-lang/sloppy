@@ -1,0 +1,4 @@
+<!-- wrong: ratio: -INF where the value is INF -->
+<root xmlns:x="urn:example:a">
+  <ratio>-INF</ratio>
+</root>

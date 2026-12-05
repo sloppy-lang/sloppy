@@ -1,0 +1,36 @@
+type Page = { path: string, bytes: int }
+
+fn fetchPage(path: string): Page {
+  sleep(Duration.millis(1))
+  return Page { path, bytes: path.length }
+}
+
+fn crawl(paths: List<string>, workers: int): int {
+  let jobs = Channel.bounded(workers)
+  let results = Channel.bounded(workers)
+
+  scope s {
+    s.spawn(() => {
+      defer jobs.close()
+      for path in paths { jobs.send(path) }
+    })
+
+    for _ in 0..workers {
+      s.spawn(() => {
+        while let path = jobs.recv() {
+          results.send(fetchPage(path))
+        }
+      })
+    }
+
+    var bytes = 0
+    for _ in paths {
+      if let page = results.recv() { bytes += page.bytes }
+    }
+    return bytes
+  }
+}
+
+fn main() {
+  print("${crawl(["/", "/docs", "/playground"], 2)} bytes")
+}

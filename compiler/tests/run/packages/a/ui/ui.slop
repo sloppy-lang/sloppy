@@ -1,0 +1,8 @@
+link "util.c"
+extern "util.h" {
+  fn a_native(): int
+}
+
+pub type Widget = { name: string }
+pub fn label(): string { return "from a" }
+pub fn native(): int { return a_native() }

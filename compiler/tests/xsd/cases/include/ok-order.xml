@@ -1,0 +1,5 @@
+<order xmlns="urn:example:inc">
+  <line sku="AB-123"><price>10.00</price></line>
+  <line sku="CD-456"><price>2.50</price></line>
+  <total>12.50</total>
+</order>

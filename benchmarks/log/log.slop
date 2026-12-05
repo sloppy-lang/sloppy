@@ -1,0 +1,66 @@
+// What a call of `import std/log` costs, in nanoseconds, with no sockets. Numbers go to stderr, so stdout can be whatever's being measured.
+//
+//     sloppy build --release -o build/log benchmarks/log/log.slop
+//     build/log off                                                     # calls that are off
+//     SLOPPY_LOG=info,other.logger=trace build/log off                  # the same, with a rule that has to be looked through
+//     build/log console >/dev/null                                      # calls that are on, and SLOPPY_LOG_FORMAT=json for that
+//     build/log console | cat >/dev/null                                # through a pipe
+//     build/log file FILE                                               # to a file
+import std/log
+import std/time { Now }
+import std/io { stderr }
+
+type Order: Marshal = { id: int, site: string }
+
+let orders = log.Logger("orders")
+
+mutable type Sum = { var total: int }
+
+fn nanos(): int { return Now.instant().epochNanos }
+
+fn busy(sum: Sum): string {
+  sum.total += 1
+  return "dear"
+}
+
+fn timed(what: string, count: int, f: mutable fn(int)) {
+  let start = nanos()
+  for i in 0..count { f(i) }
+  let took = nanos() - start
+  stderr.print("${what}: ${float(took) / float(count)} ns a call, over ${count}")
+}
+
+fn main(args: List<string>) {
+  let order = Order { id: 7, site: "oslo" }
+  let sum = Sum { total: 0 }
+  match args[0] {
+    "off" => {
+      let count = 100000000
+      // Nothing but what these all share, to take off the rest.
+      timed("the loop itself", count, i => { sum.total += i & 1 })
+      timed("off, no parts", count, _ => orders.debug("nothing to see"))
+      timed("off, two parts", count, _ => orders.debug("placed ${order.id} for ${order.site}"))
+      timed("off, with a call that doesn't run", count, _ => orders.debug("${busy(sum)}"))
+      timed("off, with a cause", count, _ => orders.debug("failed", cause: "why"))
+      if sum.total == 0 { panic("something ran that shouldn't have, or nothing did") }
+    }
+    "console" => {
+      let count = 1000000
+      log.setup([log.console()])
+      timed("on, no parts", count, _ => orders.info("nothing to see"))
+      timed("on, two parts", count, _ => orders.info("placed ${order.id} for ${order.site}"))
+      timed("on, a whole value", count, _ => orders.info("placed ${order}"))
+    }
+    "file" => {
+      let count = 1000000
+      log.setup([log.file(args[1], rotate: .Size(100000000), keep: 2)])
+      timed("on, no parts", count, _ => orders.info("nothing to see"))
+      timed("on, two parts", count, _ => orders.info("placed ${order.id} for ${order.site}"))
+      timed("on, a whole value", count, _ => orders.info("placed ${order}"))
+      let start = nanos()
+      log.flush()
+      stderr.print("and ${(nanos() - start) / 1000000} ms to write out what was left")
+    }
+    _ => panic("what's `${args[0]}`?")
+  }
+}

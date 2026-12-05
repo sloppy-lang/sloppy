@@ -1,0 +1,12 @@
+import std/collections { Map }
+
+// A record that holds a list or a map of itself, with the list or the map being what's reached first. Its C wouldn't compile, as the record's fields named something not yet declared.
+type Node = { value: int, kids: List<Node> }
+type Named = { value: int, others: Map<string, Named> }
+
+fn main() {
+  let nodes: List<Node> = [Node { value: 1, kids: [Node { value: 2, kids: [] }] }]
+  print("${nodes[0].kids[0].value}") // expect: 2
+  let named: Map<string, Named> = Map.empty().put("a", Named { value: 3, others: Map.empty() })
+  print("${named.get("a")?.value ?? 0}") // expect: 3
+}

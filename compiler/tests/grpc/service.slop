@@ -1,0 +1,585 @@
+// The server half of tests/grpc: billing.proto and keywords.proto served by packages `grpc.service` makes, and called by the clients in
+// the same packages, so both ends are generated code with one set of types. Then what the generated client can't send, written by hand
+// with `binary` and sent with `fetch`: bad frames, compression, a content-type that isn't gRPC, an unknown method and a deadline the
+// server gives up on by itself. With a certificate and key, it does it all again over TLS. test.sh runs it under the sanitizers and in
+// --release.
+import std/binary
+import std/fetch
+import std/grpc
+import std/http
+import std/time { Now }
+import std/collections { SharedMap }
+import std/tasks { Atom, Cancel, catchPanic }
+import std/program
+
+pub let billing = grpc.service("cases/billing.proto")
+pub let words = grpc.service("cases/keywords.proto")
+
+// What the handlers saw, for the checks to ask about afterwards: the last slow call's fate, by its number.
+type Billing: billing.BillingService = { seen: SharedMap<int, string> }
+
+fn Billing.getInvoice(self, request: billing.GetInvoiceRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> {
+  if request.id == 404 { return Err(grpc.Failed { status: .NotFound, message: "no invoice 404" }) }
+  if request.id < 0 { return Ok(billing.Invoice { id: request.id, who: self.seen.get(-request.id) ?? "nothing" }) }
+  call.header("x-head", "from the head")
+  call.trailer("x-tail", "from the end")
+  let left = if let time = call.left() { "${time.totalNanos()}" } else { "" }
+  return Ok(billing.Invoice { id: request.id, who: call.value("x-who") ?? "Ada", kind: .CARD, sawTimeout: left, note: call.value("x-data-bin") })
+}
+
+fn Billing.fail(self, request: billing.FailRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> {
+  call.header("x-head-meta", "here")
+  call.trailer("x-trailer-meta", "secret")
+  return match request.where {
+    "failed" => Err(grpc.Failed { status: grpc.Status.fromCode(request.status), message: request.message })
+    "error" => Err(Error("a detail the caller mustn't see"))
+    "panic" => panic("on purpose")
+    "late" => Err(grpc.Failed { status: .Cancelled, message: "cancelled by the handler itself" })
+    _ => Ok(billing.Invoice { who: "fine" })
+  }
+}
+
+// Sleeps as long as asked, saying under its number whether it got to the end or was stopped on the way.
+fn Billing.slow(self, request: billing.SlowRequest, call: grpc.Call): Result<billing.Invoice, grpc.Failed | Error> {
+  let seen = self.seen
+  let number = request.ms % 1000
+  seen.put(number, "started")
+  defer {
+    if seen.get(number) == Some("started") { seen.put(number, "stopped") }
+  }
+  sleep(Duration.millis(request.ms - number))
+  seen.put(number, "finished")
+  return Ok(billing.Invoice { who: "late" })
+}
+
+// As many replies as asked for, with metadata in the head and the trailers; a negative count is that many and then a failure, and 7777
+// tries to add to the head after it has gone, which panics.
+fn Billing.watch(self, request: billing.WatchRequest, out: grpc.Writer<billing.WatchReply>, call: grpc.Call): Result<void, grpc.Failed | Error> {
+  call.header("x-stream-head", "watching")
+  let count = if request.count < 0 { -request.count } else { request.count }
+  for n in 1..=(if count == 7777 { 1 } else { count }) { out.send(billing.WatchReply { n }) }
+  if count == 7777 { call.header("x-too-late", "yes") }
+  call.trailer("x-stream-trailer", "done")
+  if request.count < 0 { return Err(grpc.Failed { status: .FailedPrecondition, message: "stopped after ${count}" }) }
+  return Ok()
+}
+
+fn Billing.collect(self, requests: grpc.Requests<billing.Chunk>, call: grpc.Call): Result<billing.Summary, grpc.Failed | Error> {
+  var count = 0
+  var sum = 0
+  while let chunk = try requests.next() {
+    count += 1
+    sum += chunk.n
+  }
+  call.trailer("x-sum", "${sum}")
+  return Ok(billing.Summary { count })
+}
+
+// Each note back as it comes, so a caller that reads as it writes sees the answer to one before it sends the next.
+fn Billing.chat(self, requests: grpc.Requests<billing.Note>, out: grpc.Writer<billing.Note>, call: grpc.Call): Result<void, grpc.Failed | Error> {
+  while let note = try requests.next() {
+    if note.text == "stop" { return Err(grpc.Failed { status: .Aborted, message: "told to stop" }) }
+    if note.text.startsWith("slow") { sleep(Duration.millis(250)) }
+    out.send(billing.Note { text: "echo ${note.text}" })
+  }
+  return Ok()
+}
+
+type Words: words.Words = {}
+
+fn Words.matcher(self, request: words.Everything, call: grpc.Call): Result<words.Everything, grpc.Failed | Error> { return Ok(words.Everything { matcher: request.kind }) }
+
+fn Words.allow(self, request: words.Everything, call: grpc.Call): Result<words.Everything, grpc.Failed | Error> { return Ok(words.Everything { allow: request.allow + 1 }) }
+
+fn failed<T>(result: Result<T, grpc.Failed>): grpc.Failed {
+  return match result {
+    Ok(_) => panic("the call should have failed")
+    Err(why) => why
+  }
+}
+
+// One message, framed as gRPC sends it.
+fn frame(message: Bytes): Bytes {
+  let w = binary.writer()
+  w.u8(0)
+  w.u32be(message.length)
+  w.bytes(message)
+  return w.finish()
+}
+
+fn bytesOf(list: List<int>): Bytes { return Bytes.of(list).expect("bytes") }
+
+// A call sent by hand: its status, from the trailers or from a head that is only trailers, and its message.
+fn raw(client: fetch.Client, base: string, path: string, body: Bytes, headers: fetch.Headers = []): Result<(int, string, string), fetch.Failure> {
+  let sent: fetch.Headers = [("content-type", "application/grpc"), ("te", "trailers")]
+  let response = try client.send("POST", "${base}${path}", body: body, headers: sent.concat(headers))
+  let status = response.trailer("grpc-status") ?? response.header("grpc-status") ?? "http ${response.status}"
+  let message = response.trailer("grpc-message") ?? response.header("grpc-message") ?? ""
+  return Ok((response.status, status, message))
+}
+
+// A SlowRequest's bytes, for a call sent by hand.
+fn slowFor(ms: int): Bytes {
+  let w = binary.writer()
+  w.uvarint(8)
+  w.uvarint(ms)
+  return w.finish()
+}
+
+fn waitFor(seen: SharedMap<int, string>, number: int, state: string): bool {
+  for _ in 0..200 {
+    if seen.get(number) == Some(state) { return true }
+    sleep(Duration.millis(10))
+  }
+  return false
+}
+
+// Whether what's been made stays as it is for a while, as it does for a function that has been stopped.
+fn stays(made: Atom<int>): bool {
+  let before = made.get()
+  sleep(Duration.millis(300))
+  return made.get() == before
+}
+
+// A call both ways that reads as it writes: each note sent only once the reply to the last has come, messages past every window in both
+// directions, and each way such a call can end while its writing is still going.
+fn bothWays(api: billing.BillingServiceClient): Result<void, Error | grpc.Failed> {
+  // Three hundred rounds: note N+1 is sent only once the reply to note N has been read.
+  let next: Channel<string> = Channel.bounded(1)
+  let sent = Atom.new(0)
+  let rounds = try api.chat(out => {
+    while let text = next.recv() {
+      sent.update(n => n + 1)
+      out.send(billing.Note { text })
+    }
+    return Ok()
+  })
+  for n in 0..300 {
+    next.send("round ${n}")
+    assert (try rounds.next())?.text == Some("echo round ${n}")
+    assert sent.get() == n + 1
+  }
+  next.close()
+  assert (try rounds.next()) == None
+
+  // A megabyte a message, twenty of them each way, read as they're written.
+  let big = "m".repeat(1048576)
+  let large = try api.chat(out => {
+    for n in 0..20 { out.send(billing.Note { text: "${n} ${big}" }) }
+    return Ok()
+  })
+  var count = 0
+  while let note = try large.next() {
+    assert note.text == "echo ${count} ${big}"
+    count += 1
+  }
+  assert count == 20
+
+  // The server ending the call while the writing would go on: the call ends with its status, and the writing is stopped.
+  let made = Atom.new(0)
+  let early = try api.chat(out => {
+    out.send(billing.Note { text: "one" })
+    out.send(billing.Note { text: "stop" })
+    for n in 0..100000 {
+      made.update(k => k + 1)
+      out.send(billing.Note { text: "more ${n}" })
+    }
+    return Ok()
+  })
+  assert (try early.next())?.text == Some("echo one")
+  assert failed(early.next()).status == .Aborted
+  assert made.get() < 100000 && stays(made)
+
+  // A deadline in the middle of a conversation: the reply waited for doesn't come, and the writing is stopped where it waits.
+  let waiting: Channel<string> = Channel.bounded(1)
+  let timedMade = Atom.new(0)
+  let timed = try api.chat(out => {
+    while let text = waiting.recv() {
+      timedMade.update(k => k + 1)
+      out.send(billing.Note { text })
+    }
+    return Ok()
+  }, cancel: Cancel.after(Duration.millis(300)))
+  waiting.send("first")
+  assert (try timed.next())?.text == Some("echo first")
+  let started = Now.instant().epochMillis()
+  assert failed(timed.next()).status == .DeadlineExceeded
+  assert Now.instant().epochMillis() - started < 1500
+  assert timedMade.get() == 1 && stays(timedMade)
+  waiting.close()
+
+  // Cancelled by the caller, from another task, while both sides wait.
+  let stop = Cancel.new()
+  let stoppedMade = Atom.new(0)
+  let stopped = try api.chat(out => {
+    stoppedMade.update(k => k + 1)
+    out.send(billing.Note { text: "only" })
+    let never: Channel<int> = Channel.bounded(1)
+    let _ = never.recv()
+    return Ok()
+  }, cancel: stop)
+  assert (try stopped.next())?.text == Some("echo only")
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(100))
+      stop.cancel()
+    })
+    assert failed(stopped.next()).status == .Cancelled
+  }
+  assert stoppedMade.get() == 1
+
+  // The writing failing: its own error is what `next` gives, as it is.
+  let failing = api.chat(out => {
+    out.send(billing.Note { text: "one" })
+    if true { return Err(Error("the disk is on fire")) }
+    return Ok()
+  })
+  var said = "nothing"
+  if let Ok(replies) = failing {
+    while true {
+      match replies.next() {
+        Ok(Some(_)) => continue
+        Ok(None) => break
+        Err(why: Error) => {
+          said = why.message()
+          break
+        }
+        Err(why: grpc.Failed) => {
+          said = "${why}"
+          break
+        }
+      }
+    }
+  }
+  assert said == "the disk is on fire"
+
+  // The writing failing while the server has nothing to say, before any reply and after one: the caller, waiting on the connection for the
+  // server, hears it at once, within a deadline it would otherwise wait out.
+  let quietStarted = Now.instant().epochMillis()
+  let quiet = try api.chat(out => {
+    if true { return Err(Error("nothing to say")) }
+    return Ok()
+  }, cancel: Cancel.after(Duration.seconds(5)))
+  assert errorIn(quiet.next()) == "nothing to say"
+  assert Now.instant().epochMillis() - quietStarted < 2000
+  let turn: Channel<bool> = Channel.bounded(1)
+  let oneThenFail = try api.chat(out => {
+    out.send(billing.Note { text: "one" })
+    let _ = turn.recv()
+    return Err(Error("stopped after one"))
+  }, cancel: Cancel.after(Duration.seconds(5)))
+  assert (try oneThenFail.next())?.text == Some("echo one")
+  let failStarted = Now.instant().epochMillis()
+  turn.send(true)
+  assert errorIn(oneThenFail.next()) == "stopped after one"
+  assert Now.instant().epochMillis() - failStarted < 2000
+
+  // The writing panicking: the caller sees the panic, as when it wrote on the caller's own task, and the next call is as any other.
+  let caught = catchPanic(() => {
+    return match api.chat(out => {
+      out.send(billing.Note { text: "one" })
+      if true { panic("the writer gave up") }
+      return Ok()
+    }) {
+      Ok(replies) => errorIn(replies.next())
+      Err(failed) => "${failed}"
+    }
+  })
+  assert (match caught {
+    Ok(said) => "no panic: ${said}"
+    Err(why) => why.message()
+  }) == "the writer gave up"
+  let afterPanic = try api.chat(out => {
+    out.send(billing.Note { text: "after a panic" })
+    return Ok()
+  })
+  assert (try afterPanic.next())?.text == Some("echo after a panic")
+
+  // Letting go of the replies stops the writing, and the connection carries on.
+  let goneMade = Atom.new(0)
+  letGo(api, goneMade)
+  assert goneMade.get() < 100000 && stays(goneMade)
+  let after = try api.chat(out => {
+    out.send(billing.Note { text: "after" })
+    return Ok()
+  })
+  assert (try after.next())?.text == Some("echo after")
+  return Ok()
+}
+
+// What a reply that should be the writing's own error is, in words, and what came instead if it isn't one.
+fn errorIn<T>(result: Result<T?, Error | grpc.Failed>): string {
+  return match result {
+    Ok(Some(_)) => "a reply"
+    Ok(None) => "the end"
+    Err(why: Error) => why.message()
+    Err(why: grpc.Failed) => "${why}"
+  }
+}
+
+fn letGo(api: billing.BillingServiceClient, made: Atom<int>) {
+  if let Ok(replies) = api.chat(out => {
+    for n in 0..100000 {
+      made.update(k => k + 1)
+      out.send(billing.Note { text: "${n}" })
+    }
+    return Ok()
+  }) {
+    for _ in 0..5 { let _ = replies.next() }
+  }
+}
+
+fn checks(run: int, base: string, tls: fetch.Trust?, seen: SharedMap<int, string>, client: fetch.Client): Result<void, Error | grpc.Failed | fetch.Failure> {
+  let conn = grpc.connect(base, timeout: Duration.seconds(20), tls: tls)
+  let api = billing.BillingServiceClient { conn }
+
+  // A unary call, with metadata both ways: a binary value and a name in capitals, which goes in lower case.
+  let named = try (api with { metadata: [("X-Who", "Grace"), ("x-data-bin", "AAEC")] }).getInvoice(billing.GetInvoiceRequest { id: 7 })
+  assert named.id == 7
+  assert named.who == "Grace"
+  assert named.kind == billing.Kind.CARD
+  assert named.note == Some("AAEC")
+  assert named.sawTimeout == ""
+
+  // What a unary reply carried, for a caller that asks: the head's metadata and the trailers'. A failure's is on the `Failed`.
+  let got = grpc.Received {}
+  assert (try api.getInvoice(billing.GetInvoiceRequest { id: 7 }, received: got)).id == 7
+  assert got.headers.any(m => m[0] == "x-head" && m[1] == "from the head")
+  assert got.trailers.any(m => m[0] == "x-tail" && m[1] == "from the end")
+  assert !got.trailers.any(m => m[0] == "x-head") && !got.headers.any(m => m[0] == "x-tail")
+  let refused = grpc.Received {}
+  let _ = failed(api.fail(billing.FailRequest { status: 5, message: "no", where: "failed" }, received: refused))
+  assert refused.headers == [] && refused.trailers == []
+
+  // The caller's deadline arrives as the handler's.
+  let timed = try api.getInvoice(billing.GetInvoiceRequest { id: 8 }, cancel: Cancel.after(Duration.millis(500)))
+  let left = timed.sawTimeout.toInt() ?? 0
+  assert left > 100000000 && left <= 500000000
+
+  // A status the handler chose, with what it said and its metadata, in a reply that is only trailers.
+  let notFound = failed(api.getInvoice(billing.GetInvoiceRequest { id: 404 }))
+  assert notFound.status == .NotFound
+  assert notFound.message == "no invoice 404"
+  for status in [3, 5, 7, 9, 16, 42] {
+    let chosen = failed(api.fail(billing.FailRequest { status, message: "café 50% done", where: "failed" }))
+    assert chosen.status == grpc.Status.fromCode(status)
+    assert chosen.message == "café 50% done"
+    assert chosen.headers.any(m => m[0] == "x-head-meta" && m[1] == "here")
+    assert chosen.headers.any(m => m[0] == "x-trailer-meta" && m[1] == "secret")
+  }
+
+  // An error that isn't a `grpc.Failed` is Unknown and says nothing; a panic is Internal; and the connection carries on after both.
+  let unmapped = failed(api.fail(billing.FailRequest { where: "error" }))
+  assert unmapped.status == .Unknown
+  assert unmapped.message == ""
+  let panicked = failed(api.fail(billing.FailRequest { where: "panic" }))
+  assert panicked.status == .Internal
+  assert (try api.fail(billing.FailRequest { where: "fine" })).who == "fine"
+  assert failed(api.fail(billing.FailRequest { where: "late" })).status == .Cancelled
+
+  // The caller's deadline passing: the caller gives up, and so does the handler, which is stopped where it waits.
+  assert failed(api.slow(billing.SlowRequest { ms: 3000 + run + 1 }, cancel: Cancel.after(Duration.millis(150)))).status == .DeadlineExceeded
+  assert waitFor(seen, run + 1, "stopped")
+
+  // The caller going: cancelling its call resets the stream, and that stops the handler too.
+  let stop = Cancel.new()
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(150))
+      stop.cancel()
+    })
+    assert failed(api.slow(billing.SlowRequest { ms: 5000 + run + 2 }, cancel: stop)).status == .Cancelled
+  }
+  assert waitFor(seen, run + 2, "stopped")
+
+  // And one that's let finish.
+  let _ = try api.slow(billing.SlowRequest { ms: run + 3 })
+  assert seen.get(run + 3) == Some("finished")
+
+  // Replies that stream, with metadata in the head and the trailers, many of them, and one that fails after its replies.
+  let watch = try api.watch(billing.WatchRequest { count: 4 })
+  assert watch.headers().any(m => m[0] == "x-stream-head" && m[1] == "watching")
+  var seenReplies: List<int> = []
+  while let reply = try watch.next() { seenReplies = seenReplies.add(reply.n) }
+  assert seenReplies == [1, 2, 3, 4]
+  assert watch.trailers().any(m => m[0] == "x-stream-trailer" && m[1] == "done")
+  let many = try api.watch(billing.WatchRequest { count: 3000 })
+  var last = 0
+  while let reply = try many.next() {
+    assert reply.n == last + 1
+    last = reply.n
+  }
+  assert last == 3000
+  let failing = try api.watch(billing.WatchRequest { count: -2 })
+  assert (try failing.next())?.n == Some(1)
+  assert (try failing.next())?.n == Some(2)
+  let ended = failed(failing.next())
+  assert ended.status == .FailedPrecondition
+  assert ended.message == "stopped after 2"
+  assert ended.trailers.any(m => m[0] == "x-stream-trailer")
+  let none = try api.watch(billing.WatchRequest { count: 0 })
+  assert (try none.next()) == None
+  let tooLate = try api.watch(billing.WatchRequest { count: 7777 })
+  assert (try tooLate.next())?.n == Some(1)
+  assert failed(tooLate.next()).status == .Internal
+
+  // A request that streams.
+  let summed = grpc.Received {}
+  let summary = try api.collect(out => {
+    for n in 1..=50 { out.send(billing.Chunk { n }) }
+    return Ok()
+  }, received: summed)
+  assert summary.count == 50
+  assert summed.trailers.any(m => m[0] == "x-sum" && m[1] == "1275")
+  let empty = try api.collect(out => Ok())
+  assert empty.count == 0
+
+  // Both ways.
+  let replies = try api.chat(out => {
+    for n in 1..=3 { out.send(billing.Note { text: "note ${n}" }) }
+    return Ok()
+  })
+  var echoed: List<string> = []
+  while let note = try replies.next() { echoed = echoed.add(note.text) }
+  assert echoed == ["echo note 1", "echo note 2", "echo note 3"]
+  let aborted = try api.chat(out => {
+    out.send(billing.Note { text: "one" })
+    out.send(billing.Note { text: "stop" })
+    return Ok()
+  })
+  assert (try aborted.next())?.text == Some("echo one")
+  assert failed(aborted.next()).status == .Aborted
+  try bothWays(api)
+
+  // Rpcs named as keywords, served as methods under their other words.
+  let wordsApi = words.WordsClient { conn }
+  assert (try wordsApi.matcher(words.Everything { kind: 5 })).matcher == 5
+  assert (try wordsApi.allow(words.Everything { allow: 8 })).allow == 9
+
+  // What only a hand-made request can say. An rpc the service hasn't got, and a service the server hasn't got, which is HTTP's 404.
+  let (_, unknownMethod, said) = try raw(client, base, "/billing.BillingService/Refund", frame(Bytes("")))
+  assert unknownMethod == "12"
+  assert said.contains("Refund")
+  let (httpStatus, _, _) = try raw(client, base, "/billing.Nothing/Here", frame(Bytes("")))
+  assert httpStatus == 404
+
+  // Frames that aren't right: cut short, compressed, two for a unary rpc, none, a message that isn't protobuf, and one said to be 5 MB.
+  let id7 = bytesOf([8, 7])
+  for (body, status, says) in [
+    (bytesOf([0, 0, 0, 0, 10, 8, 7]), "13", "part way"),
+    (bytesOf([0, 0, 0, 0]), "13", "part way"),
+    (Bytes.join([bytesOf([1]), frame(id7).slice(1)]), "13", "compressed"),
+    (Bytes.join([bytesOf([128]), frame(id7).slice(1)]), "13", "a flag gRPC hasn't got"),
+    (Bytes.join([frame(id7), frame(id7)]), "13", "more than one"),
+    (Bytes(""), "13", "no message"),
+    (frame(bytesOf([8])), "13", "couldn't be read"),
+    (frame(bytesOf([15, 1])), "13", "couldn't be read"),
+    (bytesOf([0, 0, 76, 75, 64, 1, 2, 3]), "8", "maxMessage"),
+  ] {
+    let (_, got, message) = try raw(client, base, "/billing.BillingService/GetInvoice", body)
+    assert got == status
+    assert message.contains(says)
+  }
+
+  // Refused before the method runs: a content-type that isn't gRPC, compression asked for, and a grpc-timeout that isn't one.
+  let plain = try client.send("POST", "${base}/billing.BillingService/GetInvoice", body: frame(id7), headers: [("content-type", "text/plain")])
+  assert plain.status == 415
+  let (_, zipped, _) = try raw(client, base, "/billing.BillingService/GetInvoice", frame(id7), headers: [("grpc-encoding", "gzip")])
+  assert zipped == "12"
+  let (_, badTimeout, _) = try raw(client, base, "/billing.BillingService/GetInvoice", frame(id7), headers: [("grpc-timeout", "soon")])
+  assert badTimeout == "13"
+
+  // A deadline only the server knows: it gives up by itself, says so, and stops the handler.
+  let (_, deadline, _) = try raw(client, base, "/billing.BillingService/Slow", frame(slowFor(4000 + run + 4)), headers: [("grpc-timeout", "100m")])
+  assert deadline == "4"
+  assert waitFor(seen, run + 4, "stopped")
+
+  // A message within the server's maxMessage and one over it, from the generated client.
+  let over = failed(wordsApi.allow(words.Everything { allow: 1, kind: 2, function: 3, assertion: 4, external: 5, ifTrue: 6 }))
+  assert over.status == .ResourceExhausted
+  assert over.message.contains("more than 8, which is the server's `maxMessage`")
+  return Ok()
+}
+
+fn main(args: List<string>): Result<void, Error | grpc.Failed | fetch.Failure> {
+  let seen = SharedMap.empty<int, string>()
+  let app = http.app()
+    .get("/", _ => "not gRPC")
+    .grpc(billing.serveBillingService(Billing { seen }))
+    .grpc(words.serveWords(Words {}), maxMessage: 8)
+  // For another implementation to call: the service alone, until it's told to stop.
+  if args.get(0) == Some("serve") {
+    scope s {
+      let server = try app.http2().start(s, "127.0.0.1", 0)
+      print("port ${server.port}")
+      let _ = program.waitForStop()
+    }
+    return Ok()
+  }
+  scope s {
+    let plain = try app.http2().start(s, "127.0.0.1", 0, workers: 2)
+    let base = "http://127.0.0.1:${plain.port}"
+    try checks(0, base, None, seen, fetch.client(plain: fetch.http2(), timeout: Duration.seconds(20)))
+    // Over HTTP/1.1, which gRPC doesn't use, a call still ends with its status, in a chunked body's trailers.
+    let (_, overOne, _) = try raw(fetch.client(timeout: Duration.seconds(20)), base, "/billing.BillingService/GetInvoice", frame(bytesOf([8, 7])))
+    assert overOne == "0"
+    // A message over maxMessage is refused once its prefix has come, before the rest of it, which here comes slowly and only in part.
+    let started = Now.instant().epochMillis()
+    let held = fetch.fromPieces(out => {
+      out.send(bytesOf([0, 0, 76, 75, 64]))
+      for _ in 0..30 {
+        sleep(Duration.millis(100))
+        out.send(Bytes("x".repeat(100)))
+      }
+      return Ok()
+    })
+    let early = try fetch.client(timeout: Duration.seconds(20)).send("POST", "${base}/billing.BillingService/GetInvoice", body: held, headers: [("content-type", "application/grpc"), ("te", "trailers")])
+    assert early.header("grpc-status") == Some("8")
+    assert Now.instant().epochMillis() - started < 2000
+    // A call both ways over HTTP/1.1, which writes all of its messages first, is covered by `timeout` until the head of its reply and not after,
+    // as over HTTP/2: three replies 250 ms apart outlast a timeout of 400 ms.
+    let overHttp1 = billing.BillingServiceClient { conn: grpc.Connection { client: fetch.client(timeout: Duration.millis(400)), base } }
+    let slowly = try overHttp1.chat(out => {
+      for n in 1..=3 { out.send(billing.Note { text: "slow ${n}" }) }
+      return Ok()
+    })
+    var slowEchoes: List<string> = []
+    while let note = try slowly.next() { slowEchoes = slowEchoes.add(note.text) }
+    assert slowEchoes == ["echo slow 1", "echo slow 2", "echo slow 3"]
+    // Typed routes take a service too.
+    let typed = try http.api().get("/typed", _ => Ok("typed")).grpc(words.serveWords(Words {})).http2().start(s, "127.0.0.1", 0)
+    let typedApi = words.WordsClient { conn: grpc.connect("http://127.0.0.1:${typed.port}") }
+    assert (try typedApi.allow(words.Everything { allow: 1 })).allow == 2
+    // A call both ways holding the one stream a server allows, with a unary call waiting behind it: once the call's head is in it has no end in sight,
+    // so the unary call goes on another connection then, rather than waiting for ever.
+    let single = try app.http2(maxStreams: 1).start(s, "127.0.0.1", 0)
+    let one = billing.BillingServiceClient { conn: grpc.connect("http://127.0.0.1:${single.port}", timeout: Duration.seconds(5)) }
+    let turns: Channel<billing.Note> = Channel.bounded(1)
+    let talking = try one.chat(out => {
+      while let note = turns.recv() { out.send(note) }
+      return Ok()
+    })
+    let waited: Channel<int> = Channel.bounded(1)
+    scope inner {
+      inner.spawn(() => {
+        let from = Now.instant().epochMillis()
+        let answered = one.getInvoice(billing.GetInvoiceRequest { id: 7 })
+        waited.send(if answered.isOk() { Now.instant().epochMillis() - from } else { -1 })
+      })
+      sleep(Duration.millis(150))
+      turns.send(billing.Note { text: "hi" })
+      assert (try talking.next())?.text == Some("echo hi")
+    }
+    let behindChat = waited.recv() ?? -1
+    assert behindChat >= 100 && behindChat < 2000
+    turns.close()
+    print("grpc: every call served as it should, without TLS")
+    if let cert = args.get(0), let key = args.get(1) {
+      let secure = try app.http2().start(s, "127.0.0.1", 0, tls: http.tlsFiles(cert, key))
+      let trust = fetch.caFile(cert)
+      try checks(10, "https://localhost:${secure.port}", Some(trust), seen, fetch.client(tls: trust, timeout: Duration.seconds(20)))
+      print("grpc: every call served as it should, over TLS")
+    }
+  }
+  return Ok()
+}

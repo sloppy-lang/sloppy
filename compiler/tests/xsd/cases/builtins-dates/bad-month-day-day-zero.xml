@@ -1,0 +1,4 @@
+<!-- wrong: month-day: day 00 -->
+<root>
+  <month-day>--03-00</month-day>
+</root>

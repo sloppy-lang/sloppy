@@ -1,0 +1,3 @@
+// Marks the root of this project: `import events` is `src/events`. A project that depends on this one, as `deps: { events: "../events" }`, gets it.
+name: "events"
+exports: ["events"]

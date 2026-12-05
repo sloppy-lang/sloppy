@@ -1,0 +1,161 @@
+import std/resilience { withTimeout }
+import std/sql { Db, DbError, UniqueViolation, Pool }
+import std/fs
+
+// A list of rows goes to SQLite a hundred rows to a statement, and a row at a time for the rest, in a savepoint. What that could get wrong:
+// a failure in any of them leaves none, inside a transaction or not, `returning` keeps the order given, a row's value can come from another
+// list of rows on the same connection, and a list can be big, or stopped partway. In a file, so a write outside a transaction goes to the
+// blocking pool.
+schema sqlite {
+  create table items (id integer primary key, sku text unique not null, qty integer not null, note text, price real not null, active boolean not null);
+  create table log (id integer primary key, what text not null);
+}
+
+type NewItem = { sku: string, qty: int, note: string?, price: float, active: bool }
+
+fn item(i: int): NewItem {
+  return NewItem { sku: "s${i}", qty: i, note: if i % 3 == 0 { None } else { Some("note ${i}") }, price: float(i) / 4.0, active: i % 2 == 0 }
+}
+
+fn items(from: int, to: int): List<NewItem> {
+  let out: MutList<NewItem> = MutList.empty()
+  for i in from..to { out.push(item(i)) }
+  return out.freeze()
+}
+
+fn addItems(db: Db, rows: List<NewItem>) {
+  return db.sql { insert into items (sku, qty, note, price, active) values ${rows} returning id, sku }
+}
+
+fn addPlain(db: Db, rows: List<NewItem>) {
+  return db.sql { insert into items (sku, qty, note, price, active) values ${rows} }
+}
+
+fn addSoon(db: Db, rows: List<NewItem>) {
+  return db.sql { insert into items (sku, qty, note, price, active) values ${rows} }.timeout(Duration.millis(1))
+}
+
+fn addLog(db: Db, whats: List<string>) {
+  return db.sql { insert into log (what) values ${whats} }
+}
+
+// A list of rows as a table, typed by where its columns are used: an update, a delete and an insert that joins it.
+fn setQty(db: Db, changes: List<(string, int)>) {
+  return db.sql {
+    with r(sku, qty) as (values ${changes})
+    update items set qty = r.qty from r where items.sku = r.sku
+    returning items.sku
+  }
+}
+
+fn dropSkus(db: Db, skus: List<string>) {
+  return db.sql { with gone(sku) as (values ${skus}) delete from items where sku in (select sku from gone) }
+}
+
+fn logQty(db: Db, skus: List<string>) {
+  return db.sql {
+    with r(sku) as (values ${skus})
+    insert into log (what) select 'qty ' || i.qty from r join items i on i.sku = r.sku
+  }
+}
+
+fn counts(db: Db): Result<string, DbError> {
+  let n = try db.sql { select count(*) from items }
+  let logged = try db.sql { select count(*) from log }
+  return Ok("${n} ${logged}")
+}
+
+fn row(db: Db, sku: string) {
+  return db.sql { select qty, note, price, active from items where sku = ${sku} }
+}
+
+// Each row's quantity is how many rows a list of its own put in the log.
+fn addLogged(db: Db, rows: List<NewItem>) {
+  return db.sql {
+    insert into items (sku, qty, note, price, active)
+    values ${rows.map(r => (r.sku, addLog(db, ["for ${r.sku}", "and again"]) ?? -1, r.note, r.price, r.active))}
+  }
+}
+
+fn bigList(path: string, rows: List<NewItem>, inTransaction: bool): Result<int, UniqueViolation | DbError> {
+  let db = try Db.open(path)
+  if inTransaction { return db.transaction(() => addPlain(db, rows)) }
+  return addPlain(db, rows)
+}
+
+fn run(db: Db, path: string): Result<void, UniqueViolation | DbError> {
+  // Two whole statements of a hundred and fifty rows a row at a time, in the order given.
+  let first = items(0, 250)
+  let back = try addItems(db, first)
+  print("${back.length} ${back.map(r => r.sku) == first.map(r => r.sku)} ${back.map(r => r.id) == back.map(r => r.id).sortedBy(id => id)}") // expect: 250 true true
+  let one = try row(db, "s7")
+  print("${debug(one?.qty)} ${debug(one?.note)} ${debug(one?.price)} ${debug(one?.active)}") // expect: Some(7) Some("note 7") Some(1.75) Some(false)
+  print("${debug((try row(db, "s9"))?.note)}") // expect: None
+
+  // A failure in a statement of many rows, after one that went in, and in a row on its own after them: neither leaves anything.
+  match addItems(db, items(1000, 1150).add(item(5)).concat(items(2000, 2100))) {
+    Ok(_) => panic("should have conflicted")
+    Err(UniqueViolation { constraint: _, message: _ }) => print("conflict in a chunk") // expect: conflict in a chunk
+    Err(e) => panic(e.message)
+  }
+  match addPlain(db, items(3000, 3230).add(item(6))) {
+    Ok(_) => panic("should have conflicted")
+    Err(UniqueViolation { constraint: _, message: _ }) => print("conflict in the rest") // expect: conflict in the rest
+    Err(e) => panic(e.message)
+  }
+  print(try counts(db)) // expect: 250 0
+
+  // Inside a transaction, what came before stays, and so does what comes after.
+  let kept = db.transaction(() => {
+    let _ = try addLog(db, ["before"])
+    match addItems(db, items(4000, 4300).add(item(1))) {
+      Ok(_) => panic("should have conflicted")
+      Err(_) => {}
+    }
+    return addLog(db, ["after"])
+  })
+  print("${debug(kept)} ${try counts(db)}") // expect: Ok(1) 250 2
+
+  // A count, and nothing at all.
+  print("${try addPlain(db, items(5000, 5250))} ${try addPlain(db, [])} ${(try addItems(db, [])).length}") // expect: 250 0 0
+
+  // A row's value from another list of rows on the same connection, in the middle of making this one.
+  print("${try addLogged(db, items(6000, 6120))} ${debug((try row(db, "s6119"))?.qty)} ${try counts(db)}") // expect: 120 Some(2) 620 242
+
+  // A lot of rows, outside a transaction and in one.
+  print("${try bigList(path, items(100000, 200000), inTransaction: false)} ${try bigList(path, items(200000, 300000), inTransaction: true)}") // expect: 100000 100000
+
+  // On a pool's connection, as on any other.
+  let pool = Pool.new(() => Db.open(path), max: 2)
+  print("${try pool.use(own => addPlain(own, items(700000, 700150)))}") // expect: 150
+
+  // Stopped partway by its own timeout, outside a transaction, and by being cancelled, inside one: nothing's left, and the connection still works.
+  let more = items(400000, 600000)
+  match addSoon(db, more) {
+    Ok(_) => print("not stopped")
+    Err(e: DbError) => print("stopped: ${e.state}") // expect: stopped: 57014
+    Err(_) => panic("the wrong error")
+  }
+  let cancelled = withTimeout(Duration.millis(2), () => bigList(path, more, inTransaction: true))
+  print("${cancelled.isErr()} ${try counts(db)}") // expect: true 200770 242
+
+  // As a table.
+  print("${try setQty(db, [("s1", 1001), ("s2", 1002), ("nope", 0)])} ${debug((try row(db, "s2"))?.qty)}") // expect: ["s1", "s2"] Some(1002)
+  print("${try logQty(db, ["s1", "s2", "nope"])} ${try dropSkus(db, ["s1", "s2", "nope"])} ${try counts(db)}") // expect: 2 2 200768 244
+  return Ok()
+}
+
+fn main(): Result<void, Error> {
+  try fs.mkdir("build/sqlite_batch_rows")
+  let path = "build/sqlite_batch_rows/items.db"
+  if fs.exists(path) { try fs.remove(path) }
+  let db = Db.open(path).expect("opens")
+  db.migrate().expect("migrates")
+  match run(db, path) {
+    Ok(_) => print("done") // expect: done
+    Err(_) => panic("a list of rows failed")
+  }
+  db.close()
+  try fs.remove(path)
+  return Ok()
+}

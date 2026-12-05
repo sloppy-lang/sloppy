@@ -1,0 +1,85 @@
+<root xmlns:p="urn:example:p">
+  <hex></hex>
+  <hex>0A</hex>
+  <hex>0aFf</hex>
+  <hex>DEADBEEF</hex>
+  <hex>  0A  </hex>
+  <hex>00</hex>
+  <base64></base64>
+  <base64>QQ==</base64>
+  <base64>QUI=</base64>
+  <base64>QUJD</base64>
+  <base64>QUJDRA==</base64>
+  <base64>QUJD RA==</base64>
+  <base64>Q U J D</base64>
+  <base64>QUJD
+  RA==</base64>
+  <base64>  QUJD  </base64>
+  <base64>ab+/</base64>
+  <base64>AAAA</base64>
+  <base64>+/+/</base64>
+  <uri></uri>
+  <uri>http://example.com/a?b=c#d</uri>
+  <uri>../relative/path</uri>
+  <uri>urn:isbn:0-395-36341-6</uri>
+  <uri>mailto:someone@example.com</uri>
+  <uri>#fragment</uri>
+  <uri>file:///tmp/a%20b</uri>
+  <uri>http://example.com/a b</uri>
+  <uri>  http://example.com/  </uri>
+  <uri>http://[2001:db8::1]:8080/</uri>
+  <uri>caf&#xE9;</uri>
+  <qname>local</qname>
+  <qname>p:local</qname>
+  <qname>  p:local  </qname>
+  <qname>_a.b-c</qname>
+  <qname>p:_1</qname>
+  <language>en</language>
+  <language>en-US</language>
+  <language>nb-NO</language>
+  <language>x-klingon</language>
+  <language>zh-Hant-TW</language>
+  <language>de-CH-1996</language>
+  <language>i-default</language>
+  <language>EN</language>
+  <language> en </language>
+  <string></string>
+  <string>anything</string>
+  <string>  kept as written  </string>
+  <string>line
+break</string>
+  <string>&lt;not-an-element/&gt;</string>
+  <string><![CDATA[<in cdata>]]></string>
+  <normalized></normalized>
+  <normalized>a	b
+c</normalized>
+  <normalized>  spaces stay  </normalized>
+  <token></token>
+  <token>a b</token>
+  <token>  a   b  </token>
+  <token>
+
+</token>
+  <name>a</name>
+  <name>_a</name>
+  <name>:a</name>
+  <name>a:b:c</name>
+  <name>a-b.c</name>
+  <name>A1</name>
+  <name> a </name>
+  <ncname>a</ncname>
+  <ncname>_a-b.c</ncname>
+  <ncname>A1</ncname>
+  <ncname> a </ncname>
+  <nmtoken>a</nmtoken>
+  <nmtoken>1a</nmtoken>
+  <nmtoken>-a</nmtoken>
+  <nmtoken>a:b</nmtoken>
+  <nmtoken>.</nmtoken>
+  <nmtoken>007</nmtoken>
+  <nmtoken> a </nmtoken>
+  <nmtokens>a</nmtokens>
+  <nmtokens>a b c</nmtokens>
+  <nmtokens> 1  -2
+.3 </nmtokens>
+</root>

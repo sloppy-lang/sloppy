@@ -1,0 +1,727 @@
+// `Connection.split` under load and when things go wrong: a reader and writers on different tasks and different cores, every order of closing, an other end that
+// hangs up, resets or stops reading, and each half stopped in each call that waits. Each test counts this process's descriptors before and after, so none is left
+// open on any path. tests/net/test.sh runs this under ASan and UBSan, and with `--release`.
+import std/net
+import std/resilience { withTimeout }
+import std/time
+import std/tasks { Cancelled, catchPanic, Cancel, Atom }
+import std/fs
+
+// How many sockets this process has open. The runtime's own descriptors, a reactor for each thread, come and go as cores are used, and none of them is one.
+test fn descriptors(): int {
+  return (fs.listInfo("/proc/self/fd") ?? []).filter(entry => (entry.target ?? "").startsWith("socket:")).length
+}
+
+// Everything it's sent, back, until the other end has no more to say.
+test fn echo(conn: net.Connection) {
+  while let Ok(Some(some)) = conn.read() {
+    if conn.write(some).isErr() { break }
+  }
+  conn.close()
+}
+
+// Keeps the connection open and reads nothing, until it's told the test is over.
+test fn held(conn: net.Connection, over: Channel<bool>) {
+  let _ = over.recv()
+  conn.close()
+}
+
+// The same, after reading what comes first and saying so on `began`: a write has begun once any of it has arrived.
+test fn heldAfterFirst(conn: net.Connection, began: Channel<bool>, over: Channel<bool>) {
+  let _ = conn.read()
+  began.send(true)
+  held(conn, over)
+}
+
+test fn serve(ports: Channel<int>, work: fn(net.Connection)) {
+  let listener = net.listen("127.0.0.1", 0).expect("a free port")
+  ports.send(listener.port)
+  work(listener.accept().expect("connected"))
+  listener.close()
+}
+
+// A connection to a server on a task of this thread, split.
+test fn halves(s: Scope, work: fn(net.Connection)): (net.ReadHalf, net.WriteHalf) {
+  let ports: Channel<int> = Channel.bounded(1)
+  s.spawn(() => serve(ports, work))
+  return net.connect("127.0.0.1", ports.recv().expect("a port")).expect("connected").split()
+}
+
+// How many of the numbers below `count` came back, in order.
+test fn inOrder(reader: net.ReadHalf, count: int): int {
+  var next = 0
+  while next < count {
+    let text = reader.readLine() ?? None else { break }
+    if text != "${next}" { break }
+    next += 1
+  }
+  return next
+}
+
+test fn numbers(writer: net.WriteHalf, count: int): bool {
+  // A few hundred to a write, as a client that batches would, and so that a million don't take a million system calls under a sanitizer.
+  var at = 0
+  while at < count {
+    let lines: MutList<string> = MutList.empty()
+    let to = if at + 500 < count { at + 500 } else { count }
+    for i in at..to { lines.push("${i}\n") }
+    if writer.write(lines.freeze().join("")).isErr() { return false }
+    at = to
+  }
+  return true
+}
+
+test fn stopped<T>(run: Result<T, Error | Cancelled>): bool {
+  return match run {
+    Err(_: Cancelled) => true
+    _ => false
+  }
+}
+
+let MILLION = 1000000
+
+test "a million lines come back in order, with the reader and the writer on different tasks" (timeout: "300s") {
+  let before = descriptors()
+  scope s {
+    let (reader, writer) = halves(s, echo)
+    let heard: Channel<int> = Channel.bounded(1)
+    s.spawn(() => heard.send(inOrder(reader, MILLION)))
+    assert numbers(writer, MILLION)
+    assert heard.recv() == Some(MILLION)
+    writer.closeBoth()
+  }
+  assert descriptors() == before
+}
+
+test "a million lines come back in order, with the server, the reader and the writer each on a core of its own" (timeout: "300s") {
+  let before = descriptors()
+  scope s {
+    let ports: Channel<int> = Channel.bounded(1)
+    let server = s.parallel(() => serve(ports, echo))
+    let (reader, writer) = (try net.connect("127.0.0.1", ports.recv().expect("a port"))).split()
+    let reading = s.parallel(() => inOrder(reader, MILLION))
+    let writing = s.parallel(() => numbers(writer, MILLION))
+    assert writing.wait()
+    assert reading.wait() == MILLION
+    writer.closeBoth()
+    server.wait()
+  }
+  assert descriptors() == before
+}
+
+test "eight tasks on four cores write through one half, and every line arrives whole" (timeout: "300s") {
+  let before = descriptors()
+  scope s {
+    let (reader, writer) = halves(s, echo)
+    // Longer than a socket takes at once, so a write is often part-way through when another task wants its turn.
+    let padding = "abcdefghij".repeat(20000)
+    let each = 40
+    let whole = s.parallel(() => {
+      var whole = 0
+      for _ in 0..(8 * each) {
+        let text = reader.readLine() ?? None else { break }
+        let parts = text.split(":")
+        if parts.length == 3 && parts[2] == padding { whole += 1 }
+      }
+      return whole
+    })
+    scope writers {
+      for core in 0..4 {
+        let _ = writers.parallel(() => {
+          scope both {
+            for half in 0..2 {
+              both.spawn(() => {
+                for i in 0..each { writer.write("${core * 2 + half}:${i}:${padding}\n").expect("written") }
+              })
+            }
+          }
+        })
+      }
+    }
+    assert whole.wait() == 8 * each
+    writer.closeBoth()
+  }
+  assert descriptors() == before
+}
+
+test "two tasks reading one half is a panic that says what to do, on one core or two" {
+  let before = descriptors()
+  scope s {
+    let (reader, writer) = halves(s, echo)
+    let first: Channel<bool> = Channel.bounded(1)
+    s.spawn(() => first.send(reader.readLine().isErr()))
+    sleep(Duration.millis(20))
+    let said = catchPanic(() => reader.read())
+    assert said == Err(Error("two tasks are reading one `net.ReadHalf` at once, and each would get pieces of what the other was waiting for: give the half to one task, and have it pass on what it reads through a `Channel`"))
+    let elsewhere = s.parallel(() => catchPanic(() => reader.readExactly(1)).isErr())
+    assert elsewhere.wait()
+    // The first reader was left alone by both.
+    try writer.write("still here\n")
+    assert first.recv() == Some(false)
+    writer.closeBoth()
+  }
+  assert descriptors() == before
+}
+
+// What a read that's waiting on another task, or another core, comes back with once `close` has run.
+test fn waitingRead(s: Scope, reader: net.ReadHalf, core: bool, close: fn()): string {
+  let said: Channel<string> = Channel.bounded(1)
+  let read = () => {
+    said.send(match reader.readLine() {
+      Ok(Some(text)) => "[${text}]"
+      Ok(None) => "end"
+      Err(e) => e.message()
+    })
+  }
+  if core {
+    let _ = s.parallel(read)
+  } else {
+    s.spawn(read)
+  }
+  sleep(Duration.millis(20))
+  close()
+  return said.recv() ?? "nothing"
+}
+
+test "every order of closing, with a read waiting on another task or another core" {
+  cases {
+    core
+    false
+    true
+  }
+  let before = descriptors()
+  let closed = "this half of the connection is closed"
+  // The writer first: the other end is told, what it still says is read, and then the reader goes.
+  scope s {
+    let (reader, writer) = halves(s, conn => {
+      while let Ok(Some(_)) = conn.read() {}
+      conn.write("goodbye\n").expect("written")
+      conn.close()
+    })
+    assert waitingRead(s, reader, core, () => writer.close()) == "[goodbye]"
+    assert writer.write("x") == Err(Error(closed))
+    assert reader.readLine() == Ok(None)
+    reader.close()
+    assert reader.readLine() == Err(Error(closed))
+  }
+  // The reader first: its read stops, and the writer goes on until it's closed too.
+  scope s {
+    let got: Channel<int> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => {
+      var bytes = 0
+      while let Ok(Some(some)) = conn.read() { bytes += some.length }
+      got.send(bytes)
+    })
+    assert waitingRead(s, reader, core, () => reader.close()) == closed
+    assert writer.write("12345") == Ok()
+    reader.close()
+    writer.close()
+    assert got.recv() == Some(5)
+    assert writer.write("x") == Err(Error(closed))
+  }
+  // Both at once, from either half.
+  scope s {
+    let (reader, writer) = halves(s, echo)
+    assert waitingRead(s, reader, core, () => writer.closeBoth()) == closed
+    assert writer.write("x") == Err(Error(closed))
+  }
+  scope s {
+    let (reader, writer) = halves(s, echo)
+    assert waitingRead(s, reader, core, () => reader.closeBoth()) == closed
+    assert writer.write("x") == Err(Error(closed))
+    writer.closeBoth()
+    reader.closeBoth()
+  }
+  assert descriptors() == before
+}
+
+test "a read on another core that closing both stops is an `Err`, and never looks like the end, thousands of times from either half" (timeout: "120s") {
+  let before = descriptors()
+  var ended = 0
+  for round in 0..4000 {
+    scope s {
+      let (reader, writer) = halves(s, echo)
+      let waiting = s.parallel(() => reader.readLine().isOk())
+      // It comes back with no line break, so the read takes it in and waits again, which is when it can meet the close. Written from a third core, as it
+      // meets the close far more often that way.
+      let writing = s.parallel(() => writer.write("no line break").isOk())
+      assert writing.wait()
+      if round % 2 == 0 {
+        writer.closeBoth()
+      } else {
+        reader.closeBoth()
+      }
+      if waiting.wait() { ended += 1 }
+    }
+  }
+  assert ended == 0
+  assert descriptors() == before
+}
+
+test "a half nothing holds is closed, in either order, and the socket with the second" {
+  let before = descriptors()
+  scope s {
+    let saw: Channel<string> = Channel.bounded(1)
+    let over: Channel<bool> = Channel.bounded(1)
+    let ports: Channel<int> = Channel.bounded(1)
+    s.spawn(() => serve(ports, conn => {
+      saw.send(if conn.read() == Ok(None) { "the end" } else { "something else" })
+      // It stays open here, so only the client's own closing can free its descriptor.
+      let _ = over.recv()
+      conn.close()
+    }))
+    let port = ports.recv().expect("a port")
+    // The writer goes first: the other end hears it, and the socket stays for the reader.
+    let reader = {
+      let (reader, _) = (try net.connect("127.0.0.1", port)).split()
+      reader
+    }
+    assert saw.recv() == Some("the end")
+    assert descriptors() == before + 3 // the listener's, the server's and this one
+    reader.setTimeout(Duration.millis(10))
+    assert reader.read() == Err(Error("timed out"))
+    over.send(true)
+  }
+  scope s {
+    let over: Channel<bool> = Channel.bounded(1)
+    let ports: Channel<int> = Channel.bounded(1)
+    s.spawn(() => serve(ports, conn => held(conn, over)))
+    let port = ports.recv().expect("a port")
+    // The reader goes first: nothing is said, and the writer still writes.
+    let writer = {
+      let (_, writer) = (try net.connect("127.0.0.1", port)).split()
+      writer
+    }
+    try writer.write("still open")
+    over.send(true)
+  }
+  assert descriptors() == before
+}
+
+test "the other end hangs up: the reader sees the end, and the writer is told when it next writes" {
+  let before = descriptors()
+  scope s {
+    let (reader, writer) = halves(s, conn => {
+      let _ = conn.readLine()
+      conn.close()
+    })
+    let ended = s.parallel(() => reader.read() == Ok(None))
+    try writer.write("go\n")
+    assert ended.wait()
+    // The first write after it can still be taken by the system, which only then hears the other end has gone.
+    var failed = "nothing"
+    for _ in 0..50 {
+      if let Err(e) = writer.write("x".repeat(100000)) {
+        failed = e.message()
+        break
+      }
+      sleep(Duration.millis(5))
+    }
+    assert failed.startsWith("the connection broke: ")
+    // And that's what's wrong with it from then on.
+    assert writer.write("x").isErr()
+  }
+  assert descriptors() == before
+}
+
+test "the other end resets while a write is waiting, and both halves say the connection broke" {
+  let before = descriptors()
+  scope s {
+    let go: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => {
+      let _ = go.recv()
+      // Closing with what was sent still unread is a reset.
+      conn.close()
+    })
+    let writing = s.parallel(() => writer.write("x".repeat(16000000)))
+    let reading = s.parallel(() => reader.read())
+    sleep(Duration.millis(50))
+    go.send(true)
+    let wrote = writing.wait()
+    assert wrote.isErr()
+    if let Err(e) = wrote { assert e.message().startsWith("the connection broke: ") }
+    let read = reading.wait()
+    assert read.isErr() || read == Ok(None)
+    assert writer.write("x").isErr()
+  }
+  assert descriptors() == before
+}
+
+test "the other end stops reading: a write runs out of time, and the half says why it can't go on" {
+  let before = descriptors()
+  scope s {
+    let over: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => held(conn, over))
+    writer.setTimeout(Duration.millis(30))
+    assert writer.write("x".repeat(16000000)) == Err(Error("timed out"))
+    assert writer.write("x") == Err(Error("an earlier write stopped part-way, so the other end can't tell where the next would start"))
+    // A timeout with nothing sent leaves it as it was.
+    reader.setTimeout(Duration.millis(10))
+    assert reader.read() == Err(Error("timed out"))
+    assert reader.readLine() == Err(Error("timed out"))
+    assert reader.readExactly(1) == Err(Error("timed out"))
+    over.send(true)
+    reader.setTimeout(None)
+    assert reader.read().isErr() // closing with megabytes unread is a reset
+  }
+  assert descriptors() == before
+}
+
+test "tasks waiting for their turn to write go on when the one ahead gives up" {
+  let before = descriptors()
+  scope s {
+    let over: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => held(conn, over))
+    writer.setTimeout(Duration.millis(30))
+    let said: Channel<bool> = Channel.bounded(4)
+    for _ in 0..4 { s.spawn(() => said.send(writer.write("x".repeat(16000000)).isErr())) }
+    for _ in 0..4 { assert said.recv() == Some(true) }
+    reader.closeBoth()
+    over.send(true)
+  }
+  assert descriptors() == before
+}
+
+test "a read stopped part-way, by a `Cancel`, a timeout or a time limit, keeps what it had" {
+  let before = descriptors()
+  scope s {
+    let go: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => {
+      for piece in ["half a li", "ne\nsix", " bytes!", "last"] {
+        conn.write(piece).expect("written")
+        let _ = go.recv()
+      }
+      conn.close()
+    })
+    let stopLine = Cancel.after(Duration.millis(20))
+    let cut = stopLine.run(() => reader.readLine())
+    assert stopped(cut)
+    go.send(true)
+    assert reader.readLine() == Ok(Some("half a line"))
+    let stopCount = Cancel.after(Duration.millis(20))
+    let short = stopCount.run(() => reader.readExactly(10))
+    assert stopped(short)
+    go.send(true)
+    assert (try reader.readExactly(10)).toTextLossy() == "six bytes!"
+    assert withTimeout(Duration.millis(20), () => reader.read()).isErr()
+    let stopRead = Cancel.after(Duration.millis(20))
+    assert stopped(stopRead.run(() => reader.read()))
+    go.send(true)
+    assert (try reader.read()).map(some => some.toTextLossy()) == Some("last")
+    go.send(true)
+    assert reader.read() == Ok(None)
+    writer.close()
+  }
+  assert descriptors() == before
+}
+
+test "a write stopped by a `Cancel` or by its scope leaves the half saying so, and the reader as it was" {
+  let before = descriptors()
+  scope s {
+    let over: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => held(conn, over))
+    let stop = Cancel.after(Duration.millis(20))
+    assert stopped(stop.run(() => writer.write("x".repeat(16000000))))
+    assert writer.write("x") == Err(Error("an earlier write stopped part-way, so the other end can't tell where the next would start"))
+    over.send(true)
+    assert reader.read().isErr()
+  }
+  scope s {
+    let over: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => held(conn, over))
+    scope inner {
+      inner.spawn(() => { let _ = writer.write("x".repeat(16000000)) })
+      inner.spawn(() => { let _ = reader.readExactly(100) })
+      let _ = inner.parallel(() => { let _ = writer.write("y".repeat(16000000)) })
+      sleep(Duration.millis(30))
+      inner.cancel()
+    }
+    // Stopping a reader costs nothing, so the socket is still read once the writers have gone.
+    over.send(true)
+    assert reader.read().isErr()
+  }
+  assert descriptors() == before
+}
+
+// With a time limit, so it runs in a process forked for it, which the halves of a connection split before the fork can't be used in. These are split after.
+test "a connection that was closed gives halves that are" (timeout: "60s") {
+  let before = descriptors()
+  let closed = (try net.listen("127.0.0.1", 0))
+  let port = closed.port
+  let conn = try net.connect("127.0.0.1", port)
+  conn.close()
+  closed.close()
+  let (reader, writer) = conn.split()
+  assert reader.read() == Err(Error("this half of the connection is closed"))
+  assert writer.write("x") == Err(Error("this half of the connection is closed"))
+  assert reader.peer() == ""
+  assert descriptors() == before
+}
+
+// How a write of sixteen megabytes to an end that reads nothing after its first piece came out, on another task or another core, and how long that took in
+// milliseconds. It's closed once the other end has had that piece, so the write has begun, however long a loaded machine took to start it.
+test fn stuckWrite(s: Scope, writer: net.WriteHalf, began: Channel<bool>, core: bool, close: fn()): (string, int, int) {
+  let said: Channel<string> = Channel.bounded(1)
+  let write = () => {
+    said.send(match writer.write("x".repeat(16000000)) {
+      Ok(_) => "written"
+      Err(e) => e.message()
+    })
+  }
+  if core {
+    let _ = s.parallel(write)
+  } else {
+    s.spawn(write)
+  }
+  let begun = match began.recvWithin(Duration.seconds(30)) {
+    .Item(_) => true
+    _ => false
+  }
+  assert begun
+  let from = time.Now.instant()
+  close()
+  let closing = int(time.Now.instant().since(from).totalMillis())
+  let heard = match said.recvWithin(Duration.seconds(10)) {
+    .Item(what) => what
+    _ => "still waiting ten seconds after the close"
+  }
+  return (heard, closing, int(time.Now.instant().since(from).totalMillis()))
+}
+
+test "a write the other end isn't taking is given a second once its half is closed, and none when both are" (timeout: "120s") {
+  cases {
+    core
+    false
+    true
+  }
+  let before = descriptors()
+  let closed = "this half of the connection is closed"
+  // Closing the writing half lets a write that had begun finish, and gives up on one the other end takes none of.
+  scope s {
+    let over: Channel<bool> = Channel.bounded(1)
+    let began: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => heldAfterFirst(conn, began, over))
+    let (heard, closing, took) = stuckWrite(s, writer, began, core, () => writer.close())
+    assert heard == closed
+    assert closing < 500 // closing waits for nobody
+    assert took >= 900 && took < 5000
+    assert writer.write("x") == Err(Error(closed))
+    reader.close()
+    over.send(true)
+  }
+  // Closing both, from either half, stops it where it is.
+  scope s {
+    let over: Channel<bool> = Channel.bounded(1)
+    let began: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => heldAfterFirst(conn, began, over))
+    let (heard, closing, took) = stuckWrite(s, writer, began, core, () => writer.closeBoth())
+    assert heard == closed
+    assert closing < 500 && took < 500
+    let _ = reader
+    over.send(true)
+  }
+  scope s {
+    let over: Channel<bool> = Channel.bounded(1)
+    let began: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => heldAfterFirst(conn, began, over))
+    let (heard, _, took) = stuckWrite(s, writer, began, core, () => reader.closeBoth())
+    assert heard == closed
+    assert took < 500
+    over.send(true)
+  }
+  // And closing both after the writing half alone doesn't leave it its second.
+  scope s {
+    let over: Channel<bool> = Channel.bounded(1)
+    let began: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => heldAfterFirst(conn, began, over))
+    let (heard, _, took) = stuckWrite(s, writer, began, core, () => {
+      writer.close()
+      reader.closeBoth()
+    })
+    assert heard == closed
+    assert took < 500
+    over.send(true)
+  }
+  assert descriptors() == before
+}
+
+test "a write that had begun when its half was closed goes out whole, and the other end is told after it" (timeout: "120s") {
+  let before = descriptors()
+  let size = 48000000
+  let big = "x".repeat(size) // made before the write is said to have begun, as making it takes longer than the wait below
+  var whole = 0
+  for _ in 0..8 {
+    scope s {
+      let came: Channel<int> = Channel.bounded(1)
+      let (reader, writer) = halves(s, conn => {
+        var bytes = 0
+        while let Ok(Some(some)) = conn.read() { bytes += some.length }
+        came.send(bytes)
+        conn.close()
+      })
+      let begun: Channel<bool> = Channel.bounded(1)
+      let writing = s.parallel(() => {
+        begun.send(true)
+        return writer.write(big).isOk()
+      })
+      let _ = begun.recv()
+      sleep(Duration.millis(3))
+      writer.close()
+      let wrote = writing.wait()
+      let got = came.recv() ?? -1
+      // All of it or none of it, and the end after it either way: a close never cuts a write the other end is taking.
+      assert got == (if wrote { size } else { 0 })
+      if wrote { whole += 1 }
+      assert reader.read() == Ok(None)
+    }
+  }
+  assert whole > 0 // or no round had the write in flight when the half was closed, and this tested nothing
+  assert descriptors() == before
+}
+
+test "reading is handed on by stopping the reader, on another core or this one, thousands of times, and never looks like two reading at once" (timeout: "300s") {
+  let before = descriptors()
+  scope s {
+    let over: Channel<bool> = Channel.bounded(1)
+    let (reader, writer) = halves(s, conn => held(conn, over))
+    var wrong = 0
+    for round in 0..4000 {
+      let stop = Cancel.new()
+      let reading = Atom.new(false)
+      let first = () => {
+        reading.set(true)
+        let _ = stop.run(() => reader.read())
+      }
+      if round % 2 == 0 {
+        let _ = s.parallel(first)
+      } else {
+        s.spawn(first)
+      }
+      while !reading.get() { yield() }
+      stop.cancel()
+      // At once, while the reader that was stopped may not have run since.
+      reader.setTimeout(Duration.nanos(1))
+      match catchPanic(() => reader.read()) {
+        Ok(Err(e)) => { if e.message() != "timed out" { wrong += 1 } }
+        _ => { wrong += 1 }
+      }
+      reader.setTimeout(None)
+    }
+    assert wrong == 0
+    writer.closeBoth()
+    over.send(true)
+  }
+  assert descriptors() == before
+}
+
+test "a connection whose write stopped part-way refuses the next, goes on reading, and its writing half refuses too" {
+  let before = descriptors()
+  let cut = "an earlier write stopped part-way, so the other end can't tell where the next would start"
+  scope s {
+    let over: Channel<bool> = Channel.bounded(1)
+    let ports: Channel<int> = Channel.bounded(1)
+    s.spawn(() => serve(ports, conn => {
+      conn.write("still talking\n").expect("written")
+      held(conn, over)
+    }))
+    let conn = try net.connect("127.0.0.1", ports.recv().expect("a port"))
+    conn.setTimeout(Duration.millis(30))
+    assert conn.write("x".repeat(16000000)) == Err(Error("timed out"))
+    assert conn.write("y") == Err(Error(cut))
+    assert conn.write("y") == Err(Error(cut))
+    assert conn.readLine() == Ok(Some("still talking"))
+    let (reader, writer) = conn.split()
+    assert writer.write("y") == Err(Error(cut))
+    assert reader.read() == Err(Error("timed out"))
+    reader.closeBoth()
+    over.send(true)
+  }
+  // One that timed out before any of it went is as it was.
+  scope s {
+    let (reader, writer) = halves(s, echo)
+    reader.setTimeout(Duration.millis(10))
+    assert reader.read() == Err(Error("timed out"))
+    assert writer.write("fine\n") == Ok()
+    reader.setTimeout(None)
+    assert reader.readLine() == Ok(Some("fine"))
+    writer.closeBoth()
+  }
+  assert descriptors() == before
+}
+
+test fn spin(micros: int) {
+  let start = time.Now.instant()
+  while time.Now.instant().since(start).totalNanos() < micros * 1000 {}
+}
+
+test "a wake from closing on another core that arrives late doesn't wake a new connection that got the same descriptor number" (timeout: "120s") {
+  // A listener whose queue is full, so a connection to it can only end by timing out. One that says it's connected was woken by a wake meant for the half.
+  let hole = try net.listen("127.0.0.1", 0)
+  let fillers: MutList<net.Connection> = MutList.empty()
+  while let Ok(conn) = net.connect("127.0.0.1", hole.port, timeout: Duration.millis(300)) { fillers.push(conn) }
+  let big = "x".repeat(64000000)
+  var woken = 0
+  for _ in 0..60 {
+    let listener = try net.listen("127.0.0.1", 0)
+    let conn = try net.connect("127.0.0.1", listener.port)
+    let server = try listener.accept()
+    let (reader, writer) = conn.split()
+    scope s {
+      let go: Channel<bool> = Channel.bounded(1)
+      let done: Channel<bool> = Channel.bounded(1)
+      // Closes both halves from another core, which posts a wake to this thread for the write parked here. The write is stopped first, so the descriptor's
+      // number is free again by the time this thread gets to the wake.
+      let closing = s.parallel(() => {
+        let _ = go.recv()
+        writer.closeBoth()
+      })
+      let stop = Cancel.new()
+      s.spawn(() => {
+        let _ = stop.run(() => writer.write(big))
+        done.send(true)
+      })
+      sleep(Duration.millis(20))
+      go.send(true)
+      spin(300)
+      stop.cancel()
+      let _ = done.recv()
+      if let Ok(victim) = net.connect("127.0.0.1", hole.port, timeout: Duration.millis(100)) {
+        woken += 1
+        victim.close()
+      }
+      closing.wait()
+    }
+    reader.close()
+    server.close()
+    listener.close()
+  }
+  assert woken == 0
+  for conn in fillers.freeze() { conn.close() }
+  hole.close()
+}
+
+test "a task that's being cancelled still closes a half all the way" {
+  let before = descriptors()
+  let listener = try net.listen("127.0.0.1", 0)
+  let (reader, writer) = (try net.connect("127.0.0.1", listener.port)).split()
+  let server = try listener.accept()
+  server.setTimeout(Duration.millis(500))
+  let stop = Cancel.new()
+  let _ = stop.run(() => {
+    stop.cancel()
+    writer.close()
+    return Ok()
+  })
+  // The other end is told, though the `WriteHalf` is still held.
+  assert server.read() == Ok(None)
+  let stop2 = Cancel.new()
+  let _ = stop2.run(() => {
+    stop2.cancel()
+    reader.closeBoth()
+    return Ok()
+  })
+  server.close()
+  listener.close()
+  // And with both closed, the socket is too.
+  assert descriptors() == before
+}

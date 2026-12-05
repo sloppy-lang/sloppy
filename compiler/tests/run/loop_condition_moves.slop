@@ -1,0 +1,26 @@
+// A `var` read in a loop's condition, assigned in its body, and read again after it. The body's assignment makes the condition look like its last use,
+// but the loop can end right there, and then what comes after it still needs the value.
+fn more(): List<string> { return ["a", "b"] }
+
+fn main() {
+  let before = ["a"]
+  var after = ["a"]
+  var tries = 0
+  while tries < 3 && after.filter(x => !before.contains(x)).isEmpty() {
+    after = more()
+    tries += 1
+  }
+  print("${after}") // expect: ["a", "b"]
+
+  var line = "x"
+  while line.isEmpty() {
+    line = "never"
+  }
+  print(line) // expect: x
+
+  var queue = ["one"]
+  while let found = queue.get(5) {
+    queue = [found]
+  }
+  print("${queue}") // expect: ["one"]
+}

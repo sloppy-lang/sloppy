@@ -1,0 +1,13 @@
+<!-- Refused: An attribute has a complex type, and an attribute is always simple. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:complexType name="Point">
+    <xs:sequence>
+      <xs:element name="x" type="xs:int"/>
+    </xs:sequence>
+  </xs:complexType>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:attribute name="at" type="Point"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

@@ -1,0 +1,465 @@
+// A lending library's API, written for this test in the style of a large public API: resources with names, pagination, partial
+// updates, long-running work, and HTTP bindings through custom options.
+
+syntax = "proto3";
+
+package example.library.v2;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/empty.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/struct.proto";
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/wrappers.proto";
+import "google/protobuf/any.proto";
+import "realworld/annotations.proto";
+
+option cc_enable_arenas = true;
+option csharp_namespace = "Example.Library.V2";
+option go_package = "example.com/library/v2;library";
+option java_multiple_files = true;
+option java_outer_classname = "LibraryProto";
+option java_package = "com.example.library.v2";
+option objc_class_prefix = "ELB";
+option php_namespace = "Example\\Library\\V2";
+option ruby_package = "Example::Library::V2";
+
+// Manages shelves, the books on them, and the members who borrow them.
+service LibraryService {
+  option (example.api.default_host) = "library.example.com";
+  option (example.api.oauth_scopes) =
+      "https://www.example.com/auth/library,"
+      "https://www.example.com/auth/library.readonly";
+
+  // Creates a shelf, and gives it back with its name.
+  rpc CreateShelf(CreateShelfRequest) returns (Shelf) {
+    option (example.api.http) = {
+      post: "/v2/shelves"
+      body: "shelf"
+    };
+    option (example.api.method_signature) = "shelf";
+  }
+
+  // Gets a shelf. Returns NOT_FOUND if it doesn't exist.
+  rpc GetShelf(GetShelfRequest) returns (Shelf) {
+    option (example.api.http) = {
+      get: "/v2/{name=shelves/*}"
+    };
+    option (example.api.method_signature) = "name";
+  }
+
+  // Lists shelves, a page at a time.
+  rpc ListShelves(ListShelvesRequest) returns (ListShelvesResponse) {
+    option (example.api.http) = {
+      get: "/v2/shelves"
+    };
+  }
+
+  // Deletes a shelf, and every book on it.
+  rpc DeleteShelf(DeleteShelfRequest) returns (google.protobuf.Empty) {
+    option (example.api.http) = {
+      delete: "/v2/{name=shelves/*}"
+    };
+    option (example.api.method_signature) = "name";
+  }
+
+  // Moves every book from one shelf onto another, as one piece of work that can take a while.
+  rpc MergeShelves(MergeShelvesRequest) returns (Operation) {
+    option (example.api.http) = {
+      post: "/v2/{name=shelves/*}:merge"
+      body: "*"
+    };
+    option (example.api.method_signature) = "name,other_shelf";
+  }
+
+  // Creates a book on a shelf.
+  rpc CreateBook(CreateBookRequest) returns (Book) {
+    option (example.api.http) = {
+      post: "/v2/{parent=shelves/*}/books"
+      body: "book"
+    };
+    option (example.api.method_signature) = "parent,book";
+  }
+
+  // Gets a book.
+  rpc GetBook(GetBookRequest) returns (Book) {
+    option (example.api.http) = {
+      get: "/v2/{name=shelves/*/books/*}"
+    };
+    option (example.api.method_signature) = "name";
+  }
+
+  // Lists the books on a shelf, a page at a time, in no particular order.
+  rpc ListBooks(ListBooksRequest) returns (ListBooksResponse) {
+    option (example.api.http) = {
+      get: "/v2/{parent=shelves/*}/books"
+    };
+    option (example.api.method_signature) = "parent";
+  }
+
+  // Changes what `update_mask` names of a book.
+  rpc UpdateBook(UpdateBookRequest) returns (Book) {
+    option (example.api.http) = {
+      patch: "/v2/{book.name=shelves/*/books/*}"
+      body: "book"
+      additional_bindings {
+        put: "/v2/{book.name=shelves/*/books/*}"
+        body: "book"
+      }
+    };
+    option (example.api.method_signature) = "book,update_mask";
+  }
+
+  // Deletes a book.
+  rpc DeleteBook(DeleteBookRequest) returns (google.protobuf.Empty) {
+    option (example.api.http) = {
+      delete: "/v2/{name=shelves/*/books/*}"
+    };
+  }
+
+  // Lends a book to a member, until it's due back.
+  rpc LendBook(LendBookRequest) returns (Loan) {
+    option (example.api.http) = {
+      post: "/v2/{name=shelves/*/books/*}:lend"
+      body: "*"
+    };
+  }
+
+  // Books as they change, for a display in the library's hall.
+  rpc WatchBooks(WatchBooksRequest) returns (stream BookEvent);
+
+  // Many books at once, as a scanner reads them, with a summary at the end.
+  rpc ImportBooks(stream ImportBooksRequest) returns (ImportBooksResponse);
+
+  // A conversation with the catalogue, a question at a time.
+  rpc AskCatalogue(stream CatalogueQuestion) returns (stream CatalogueAnswer);
+}
+
+// Members, and what they've borrowed.
+service MemberService {
+  option (example.api.default_host) = "library.example.com";
+
+  // Signs a member up.
+  rpc CreateMember(CreateMemberRequest) returns (Member) {
+    option (example.api.http) = {
+      post: "/v2/members"
+      body: "member"
+    };
+  }
+
+  // A member's loans, past and present.
+  rpc ListLoans(ListLoansRequest) returns (ListLoansResponse) {
+    option (example.api.http) = {
+      get: "/v2/{parent=members/*}/loans"
+    };
+  }
+
+  // Ends a loan, as the book comes back.
+  rpc ReturnBook(ReturnBookRequest) returns (Loan) {
+    option idempotency_level = IDEMPOTENT;
+  }
+}
+
+// A shelf, which holds books.
+message Shelf {
+  option (example.api.resource) = {
+    type: "library.example.com/Shelf"
+    pattern: "shelves/{shelf}"
+  };
+
+  // Its name, as `shelves/{shelf}`.
+  string name = 1 [(example.api.field_behavior) = IDENTIFIER];
+
+  // What it holds, as people would say it.
+  string theme = 2 [(example.api.field_behavior) = REQUIRED];
+
+  // How many books are on it now.
+  int32 book_count = 3 [(example.api.field_behavior) = OUTPUT_ONLY];
+
+  // When it was made.
+  google.protobuf.Timestamp create_time = 4 [(example.api.field_behavior) = OUTPUT_ONLY];
+
+  // Where it is in the building.
+  Location location = 5;
+
+  // Anything else, as the library's staff want.
+  map<string, string> labels = 6;
+}
+
+// Where something is in the building.
+message Location {
+  // The floor, from 0 at the street.
+  int32 floor = 1;
+  // The aisle, as written on its sign.
+  string aisle = 2;
+  // A note for whoever's looking.
+  google.protobuf.StringValue hint = 3;
+}
+
+// A book.
+message Book {
+  option (example.api.resource) = {
+    type: "library.example.com/Book"
+    pattern: "shelves/{shelf}/books/{book}"
+  };
+
+  // How a book can be read.
+  enum Format {
+    FORMAT_UNSPECIFIED = 0;
+    HARDCOVER = 1;
+    PAPERBACK = 2;
+    EBOOK = 3;
+    AUDIOBOOK = 4;
+  }
+
+  // Where a book is in its life at the library.
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    AVAILABLE = 1;
+    ON_LOAN = 2;
+    LOST = 3;
+    WITHDRAWN = 4;
+    reserved 5, 6;
+    reserved "DAMAGED";
+  }
+
+  // Its name, as `shelves/{shelf}/books/{book}`.
+  string name = 1 [(example.api.field_behavior) = IDENTIFIER];
+  // Its author, or its authors in the order the cover has them.
+  repeated string authors = 2;
+  // Its title.
+  string title = 3 [(example.api.field_behavior) = REQUIRED];
+  // Whether it's been read aloud in the hall.
+  bool read = 4;
+  Format format = 5;
+  State state = 6 [(example.api.field_behavior) = OUTPUT_ONLY];
+  // Its ISBN-13, if it has one.
+  optional string isbn = 7;
+  // How long it takes to read, for an audiobook.
+  google.protobuf.Duration length = 8;
+  google.protobuf.Timestamp create_time = 9 [(example.api.field_behavior) = OUTPUT_ONLY];
+  google.protobuf.Timestamp update_time = 10 [(example.api.field_behavior) = OUTPUT_ONLY];
+  // What the catalogue knows that has no field of its own.
+  google.protobuf.Struct extra = 11;
+  // How many pages, for a book that has them.
+  google.protobuf.Int32Value pages = 12;
+  // Ratings by members, from 1 to 5.
+  map<string, int32> ratings = 13;
+  // Editions of the same work.
+  repeated Edition editions = 14;
+
+  // Where it came from.
+  oneof source {
+    // Bought, with the receipt's number.
+    string purchase_order = 20;
+    // Given by someone.
+    Donation donation = 21;
+    // Swapped with another library.
+    string exchange_partner = 22;
+  }
+
+  reserved 15 to 19;
+  reserved "subtitle", "shelf_mark";
+
+  // One edition of a work.
+  message Edition {
+    int32 number = 1;
+    int32 year = 2;
+    string publisher = 3;
+  }
+
+  // A book someone gave.
+  message Donation {
+    string donor = 1;
+    google.protobuf.Timestamp given = 2;
+    bool anonymous = 3;
+  }
+}
+
+// A member, who can borrow books.
+message Member {
+  string name = 1 [(example.api.field_behavior) = IDENTIFIER];
+  string display_name = 2;
+  string email = 3 [(example.api.field_behavior) = INPUT_ONLY];
+  Tier tier = 4;
+  google.protobuf.Timestamp joined = 5;
+  repeated string interests = 6 [(example.api.field_behavior) = UNORDERED_LIST];
+
+  // How much a member can borrow.
+  enum Tier {
+    TIER_UNSPECIFIED = 0;
+    BASIC = 1;
+    PLUS = 2;
+    STAFF = 3;
+  }
+}
+
+// A book lent to a member.
+message Loan {
+  string name = 1;
+  string book = 2 [(example.api.resource_reference).type = "library.example.com/Book"];
+  string member = 3;
+  google.protobuf.Timestamp lent = 4;
+  google.protobuf.Timestamp due = 5;
+  google.protobuf.Timestamp returned = 6;
+  int32 renewals = 7;
+}
+
+message CreateShelfRequest {
+  Shelf shelf = 1 [(example.api.field_behavior) = REQUIRED];
+  string request_id = 2;
+}
+
+message GetShelfRequest {
+  string name = 1 [
+    (example.api.field_behavior) = REQUIRED,
+    (example.api.resource_reference) = { type: "library.example.com/Shelf" }
+  ];
+}
+
+message ListShelvesRequest {
+  // At most this many; the server may give fewer.
+  int32 page_size = 1;
+  // From a previous response's `next_page_token`.
+  string page_token = 2;
+  string filter = 3;
+  string order_by = 4;
+}
+
+message ListShelvesResponse {
+  repeated Shelf shelves = 1;
+  string next_page_token = 2;
+  int32 total_size = 3;
+}
+
+message DeleteShelfRequest {
+  string name = 1;
+  bool force = 2;
+  string etag = 3;
+}
+
+message MergeShelvesRequest {
+  string name = 1;
+  string other_shelf = 2;
+  bool validate_only = 3;
+}
+
+// Work that may still be going on, and how it ended once it has.
+message Operation {
+  string name = 1;
+  google.protobuf.Any metadata = 2;
+  bool done = 3;
+  oneof result {
+    Status error = 4;
+    google.protobuf.Any response = 5;
+  }
+}
+
+// Why something failed, as a code, words and details.
+message Status {
+  int32 code = 1;
+  string message = 2;
+  repeated google.protobuf.Any details = 3;
+}
+
+message CreateBookRequest {
+  string parent = 1;
+  Book book = 2;
+  string book_id = 3;
+}
+
+message GetBookRequest {
+  string name = 1;
+  google.protobuf.FieldMask read_mask = 2;
+}
+
+message ListBooksRequest {
+  string parent = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  bool show_withdrawn = 4;
+}
+
+message ListBooksResponse {
+  repeated Book books = 1;
+  string next_page_token = 2;
+}
+
+message UpdateBookRequest {
+  Book book = 1;
+  // Which of `book`'s fields to change.
+  google.protobuf.FieldMask update_mask = 2;
+  bool allow_missing = 3;
+}
+
+message DeleteBookRequest {
+  string name = 1;
+}
+
+message LendBookRequest {
+  string name = 1;
+  string member = 2;
+  google.protobuf.Duration period = 3;
+}
+
+message WatchBooksRequest {
+  string parent = 1;
+  repeated Book.State states = 2;
+}
+
+// Something that happened to a book.
+message BookEvent {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    ADDED = 1;
+    CHANGED = 2;
+    REMOVED = 3;
+  }
+  Kind kind = 1;
+  Book book = 2;
+  google.protobuf.Timestamp at = 3;
+}
+
+message ImportBooksRequest {
+  string parent = 1;
+  Book book = 2;
+}
+
+message ImportBooksResponse {
+  int32 imported = 1;
+  int32 skipped = 2;
+  repeated Status problems = 3;
+}
+
+message CatalogueQuestion {
+  string text = 1;
+  map<string, google.protobuf.Value> context = 2;
+}
+
+message CatalogueAnswer {
+  string text = 1;
+  repeated string books = 2;
+  float confidence = 3;
+}
+
+message CreateMemberRequest {
+  Member member = 1;
+}
+
+message ListLoansRequest {
+  string parent = 1;
+  int32 page_size = 2;
+  string page_token = 3;
+  // Only those still out.
+  google.protobuf.BoolValue open = 4;
+}
+
+message ListLoansResponse {
+  repeated Loan loans = 1;
+  string next_page_token = 2;
+}
+
+message ReturnBookRequest {
+  string name = 1;
+  google.protobuf.Timestamp returned = 2;
+}

@@ -1,0 +1,23 @@
+# For tests/mutate.sh, with what tests/tar/test.sh checks: a tar's checksums, its end, what goes over a header, and gzip a piece at a time. From compiler/:
+#   tests/mutate.sh --timeout 300 tests/tar/mutants.tsv -- bash -c 'mkdir -p build && flock /tmp/sloppy-build.lock odin build src -out:build/sloppy -debug && SLOPPY_TAR_FLAVOURS=sanitize TAR_BIG=0 TAR_FUZZ=40 tests/tar/test.sh'
+# tests/zip/mutants.tsv has what unpacking refuses, which is the same code for both.
+no_checksum_check	compiler/lib/tar.slop	if stored != found[0] && stored != found[1] {	if stored < 0 && stored != found[0] && stored != found[1] {
+no_signed_checksum	compiler/lib/tar.slop	if stored != found[0] && stored != found[1] {	if stored != found[0] {
+one_empty_block_ends_it	compiler/lib/tar.slop	if !(try self.need(BLOCK)) || (try self.take(BLOCK)) != ZEROS { return Err(self.wrong("it has one empty block where a tar ends with two")) }	
+no_end_is_an_end	compiler/lib/tar.slop	if !(try self.need(BLOCK)) { return Err(self.wrong("it ends without the two empty blocks a tar ends with, so it's cut short")) }	if !(try self.need(BLOCK)) { return Ok(None) }
+pax_path_ignored	compiler/lib/tar.slop	pax.get("GNU.sparse.name") ?? pax.get("path") ?? longName ?? rawName	pax.get("GNU.sparse.name") ?? longName ?? rawName
+long_name_ignored	compiler/lib/tar.slop	if flag == 0x4C { longName = Some(field(data, 0, data.length)) }	if flag == 0x4C { longName = None }
+pax_size_ignored	compiler/lib/tar.slop	if let text = pax.get("size") {	if let text = pax.get("no size") {
+no_ratio_limit	compiler/lib/tar.slop	if self.unpacked > (1 << 20) && self.unpacked / self.maxRatio > self.packed {	if self.unpacked > (1 << 62) && self.unpacked / self.maxRatio > self.packed {
+gzip_not_read_to_its_end	compiler/lib/tar.slop	while let _ = try self.more() {}	
+sparse_as_a_file	compiler/lib/tar.slop	0x53 => return Err(self.unsupported("a sparse file"))	0x53 => .File
+pax_sparse_as_a_file	compiler/lib/tar.slop	if pax.has("GNU.sparse") || pax.has("GNU.sparse.name") {	if pax.has("GNU.sparse.no") {
+content_after_a_link	compiler/lib/tar.slop	if !(kind is .File) { content = 0 }	
+cut_content_is_its_end	compiler/lib/tar.slop	if !(try self.need(1)) { return Err(self.wrong("its content is cut short")) }	if !(try self.need(1)) { return Ok(None) }
+no_limit_on_an_extended_header	compiler/lib/tar.slop	if size > MOST_EXTENDED {	if size < 0 {
+no_limit_on_entries_listed	compiler/lib/tar.slop	if entries.length == maxEntries {	if entries.length < 0 {
+gzip_no_checksum	compiler/lib/sl_gzip.c	if (z->crc != ((uint32_t)t[0]	if (0 && z->crc != ((uint32_t)t[0]
+gzip_no_length	compiler/lib/sl_gzip.c	if ((uint32_t)z->member_size != ((uint32_t)t[4]	if (0 && (uint32_t)z->member_size != ((uint32_t)t[4]
+gzip_cut_short_is_its_end	compiler/lib/sl_gzip.c	if (s->last) give_up(s, have ? "it ends too soon" : "it isn't gzip");	
+gzip_cut_in_a_stored_block	compiler/lib/sl_gzip.c	if (s->last && !have) give_up(s, "it ends too soon");	
+gzip_no_limit	compiler/lib/gzip.slop	if let max = self.maxBytes, self.made > max {	if let max = self.maxBytes, self.made > max + (1 << 50) {

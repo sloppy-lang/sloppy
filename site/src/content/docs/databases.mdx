@@ -1,0 +1,120 @@
+---
+title: Several databases
+group: SQL
+order: 7
+---
+
+A `schema` with a name is a database of its own, and a type of that name. It's for a program with more than one database, so that each query is checked against the right one.
+
+<Sample file="databases.slop" />
+
+`Notes.open` returns a `Notes` and `Stats.open` returns a `Stats`, and each has its own `migrate`. A query is checked against the schema of the database it runs on.
+
+Each `open` takes what `Db.open` takes, and puts a file in WAL mode the same way, with two more files beside it while it's open. [Connections](/docs/connections#sqlite-files-are-in-wal-mode) says what that changes, and how to opt out with `wal: false`.
+
+`column notes.id in Notes: NoteId` makes that column a `NoteId` in every query that reads or takes it. `in Notes` specifies which schema's `notes` is meant.
+
+## The wrong one
+
+`notes` isn't a table of `Stats`:
+
+```slop fails "no such table"
+schema Notes sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+
+schema Stats sqlite {
+  create table counts (name text primary key, total integer not null);
+}
+
+fn bodies(db: Stats) {
+  return db.sql { select body from notes }
+}
+```
+
+And a `Stats` isn't a `Notes`:
+
+```slop fails "but this is"
+import std/sql { DbError }
+
+schema Notes sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+
+schema Stats sqlite {
+  create table counts (name text primary key, total integer not null);
+}
+
+fn bodies(db: Notes) {
+  return db.sql { select body from notes }
+}
+
+fn main(): Result<void, DbError> {
+  let stats = try Stats.open(":memory:")
+  print("${(try bodies(stats)).length}")
+  return Ok()
+}
+```
+
+## A plain Db
+
+`answers` in the sample takes a `Db`, and was passed one of each. A named database works as a `Db` wherever one is expected. That's how a library that knows neither name gets a connection.
+
+It doesn't work the other way. A query in this package can't run on a plain `Db`, since nothing would specify which schema it's for:
+
+```slop fails "this package's queries are on"
+import std/sql { Db }
+
+schema Notes sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+
+schema Stats sqlite {
+  create table counts (name text primary key, total integer not null);
+}
+
+fn bodies(db: Db) {
+  return db.sql { select body from notes }
+}
+```
+
+## One of each engine
+
+A name works on PostgreSQL too, and a program can have both. This doesn't run here, but it's still checked:
+
+```slop fragment
+import std/sql { DbError }
+
+schema Orders {
+  create table orders (
+    id bigserial primary key,
+    customer text not null,
+    total int8 not null
+  );
+}
+
+schema Cache sqlite {
+  create table seen (name text primary key, times integer not null);
+}
+
+fn total(db: Orders, customer: string) {
+  return db.sql { select sum(total)::int8 from orders where customer = ${customer} }
+}
+
+fn seen(db: Cache, name: string) {
+  return db.sql { select times from seen where name = ${name} }
+}
+
+fn both(url: string): Result<void, DbError> {
+  let orders = try Orders.connect(url)
+  let cache = try Cache.open("cache.db")
+  print("${try total(orders, "ada") ?? 0} ${try seen(cache, "ada") ?? 0}")
+  return Ok()
+}
+```
+
+`Orders.connect` is PostgreSQL's and `Cache.open` is SQLite's. Each query is checked by its own engine's rules, so the `::int8` in `total` is fine, and in `seen` it wouldn't be.
+
+Like any schema, a named one can come from [files or another package](/docs/elsewhere): `schema Orders "db/orders"`.
+
+In a program with both engines, a package with no tables of its own picks its engine with `schema {}` or `schema sqlite {}`. `import std/dynamicsql` follows the program's first `schema`, so it serves only one engine in a program.

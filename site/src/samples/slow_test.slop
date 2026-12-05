@@ -1,0 +1,23 @@
+import std/env
+
+fn shelved(titles: List<string>): List<string> {
+  return titles.sorted()
+}
+
+test "sorts a shelf" {
+  assert shelved(["Emma", "Dune"]) == ["Dune", "Emma"]
+}
+
+test "waits for the printer" (timeout: "200ms") {
+  sleep(Duration.seconds(5))
+  assert shelved([]) == []
+}
+
+test "prints a label" {
+  if env.get("SHOP_PRINTER") == None { skip "SHOP_PRINTER isn't set" }
+  assert shelved(["Emma"]) == ["Emma"]
+}
+
+test "still runs" {
+  assert shelved(["b", "a"]) == ["a", "b"]
+}

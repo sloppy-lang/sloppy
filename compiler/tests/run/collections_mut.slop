@@ -1,0 +1,121 @@
+import std/collections { MutMap, Map, MutSet }
+
+// Taking things out of collections, so each of these is about who still holds what.
+type Tag = { name: string }
+
+fn tag(name: string): Tag { return Tag { name: name.upper() } }
+
+fn lists() {
+  let xs = MutList.empty()
+  xs.push(tag("a"))
+  xs.push(tag("b"))
+  xs.push(tag("c"))
+  let kept = xs[1]
+  xs.set(1, tag("B2"))
+  print("${kept.name} ${xs[1].name}") // expect: B B2
+  let popped = xs.pop() ?? tag("none")
+  print("${popped.name} ${xs.length}") // expect: C 2
+  xs.insert(0, tag("first"))
+  xs.insert(3, tag("end"))
+  xs.insert(1, tag("mid"))
+  print(xs.freeze().map((t) => t.name).join(" ")) // expect: FIRST MID A B2 END
+  let ys = MutList.empty()
+  ys.push(tag("1"))
+  ys.push(tag("2"))
+  ys.push(tag("3"))
+  let removed = ys.remove(1)
+  print("${removed.name} ${ys[0].name} ${ys[1].name} ${ys.length}") // expect: 2 1 3 2
+  let last = ys.remove(1)
+  print("${last.name} ${ys.length}") // expect: 3 1
+  let full = MutList.empty()
+  for i in 0..4 { full.push(i) }
+  print("${full.remove(1)} ${full.remove(2)} ${full.freeze()}") // expect: 1 3 [0, 2]
+  ys.clear()
+  print("${ys.length} ${ys.pop() ?? tag("empty")}") // expect: 0 Tag { name: "EMPTY" }
+  ys.push(tag("again"))
+  print(ys[0].name) // expect: AGAIN
+  let queue = MutList.empty()
+  for i in 0..100 { queue.push(i) }
+  var sum = 0
+  while let n = queue.pop() { sum += n }
+  print("${sum}") // expect: 4950
+  // Shrinking under a loop leaves it holding nothing that's gone.
+  let shrinking = MutList.empty()
+  shrinking.push("a".upper())
+  shrinking.push("b".upper())
+  shrinking.push("c".upper())
+  for s in shrinking {
+    print(s)
+    shrinking.clear()
+  }
+  // expect: A
+}
+
+fn maps() {
+  let m = MutMap.empty()
+  m.put("a".upper(), tag("1"))
+  m.put("b".upper(), tag("2"))
+  m.put("c".upper(), tag("3"))
+  print("${m.has("A")} ${m.has("Z")}") // expect: true false
+  print("${m.keys()} ${m.values().map((t) => t.name)}") // expect: ["A", "B", "C"] ["1", "2", "3"]
+  let gone = m.remove("B")
+  print("${debug(gone?.name)} ${m.length} ${debug(m.remove("B")?.name)}") // expect: Some("2") 2 None
+  print("${debug(m.get("B")?.name)} ${debug(m.get("C")?.name)}") // expect: None Some("3")
+  print("${m.keys()}") // expect: ["A", "C"]
+  m.put("b".upper(), tag("again"))
+  print("${m.keys()} ${debug(m.get("B")?.name)}") // expect: ["A", "C", "B"] Some("AGAIN")
+  // Enough of them to grow the index, and to find what's left after each one goes.
+  let big = MutMap.empty()
+  for i in 0..200 { big.put(i, "${i}") }
+  for i in 0..200 {
+    if i % 3 == 0 { let _ = big.remove(i) }
+  }
+  var found = 0
+  for i in 0..200 {
+    if big.has(i) { found += 1 }
+    if i % 3 != 0 && (big.get(i) ?? "") != "${i}" { print("lost ${i}") }
+  }
+  print("${found} ${big.length}") // expect: 133 133
+  // Emptied, it's as good as new: nothing's left in its index to be found.
+  big.clear()
+  print("${big.length} ${big.has(1)} ${big.keys()}") // expect: 0 false []
+  big.put(1, "one")
+  print("${big.length} ${debug(big.get(1))} ${big.has(4)}") // expect: 1 Some("one") false
+  m.clear()
+  print("${m.length} ${m.keys()}") // expect: 0 []
+
+  let frozen = Map.empty().put("x".upper(), tag("1")).put("y".upper(), tag("2"))
+  let without = frozen.remove("X")
+  print("${frozen.has("X")} ${without.has("X")} ${without.has("Y")} ${frozen.length} ${without.length}") // expect: true false true 2 1
+  print("${without.keys()} ${frozen.values().length}") // expect: ["Y"] 2
+  print("${Map.empty().put("one".upper(), 1).remove("ONE").remove("ONE").length}") // expect: 0
+}
+
+fn sets() {
+  let s = MutSet.empty()
+  s.add("a".upper())
+  s.add("b".upper())
+  s.add("a".upper())
+  print("${s.length} ${s.has("A")} ${s.has("Z")}") // expect: 2 true false
+  print("${s.remove("A")} ${s.remove("A")} ${s.length}") // expect: true false 1
+  let names = MutList.empty()
+  for x in s { names.push(x) }
+  print("${names.freeze()}") // expect: ["B"]
+  s.add("c".upper())
+  let frozen = s.freeze()
+  print("${frozen.has("C")} ${frozen.length} ${frozen}") // expect: true 2 {"B", "C"}
+  let smaller = frozen.remove("B")
+  print("${frozen.length} ${smaller.length} ${smaller.has("B")}") // expect: 2 1 false
+  let shared = MutSet.empty()
+  shared.add(1)
+  let alias = shared
+  let snapshot = alias.freeze()
+  shared.add(2)
+  print("${snapshot.length} ${shared.length}") // expect: 1 2
+}
+
+fn main() {
+  lists()
+  maps()
+  sets()
+}

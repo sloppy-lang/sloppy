@@ -1,0 +1,506 @@
+// Reads command-line arguments into a type, so a program's options are written once and checked like any other outside input.
+//
+//   import std/cli
+//
+//   type Options = {
+//     verbose: bool, // say more about what it's doing
+//     jobs: int?, // how many at once
+//     tag: List<string>, // may be given more than once
+//     files: List<string>, // what to work on
+//   }
+//
+//   fn main(args: List<string>) {
+//     let options = cli.parseOrExit<Options>(args, name: "tool", positional: ["files"], short: [("v", "verbose")])
+//     ...
+//   }
+//
+// A field `dryRun` is `--dry-run`. A `bool` is a switch (`--verbose`, `--no-verbose` or `--verbose=true`) and is false if left out. A `List` can be given any
+// number of times and is empty if left out. Anything else takes a value, as `--jobs 4` or `--jobs=4`, and is required unless it's a `T?` or the field has a
+// default. A union of names takes one of them, as `--mode fast`. Rules on a type are checked as usual. `--` ends the options. `--help` is written from the field
+// comments, with each default. `positional` and `short` name fields of the type, and a list that's written out is checked at compile time, so a name that isn't
+// a field doesn't compile.
+//
+// If the type is a union, each variant is a subcommand: `Build(BuildOptions)` or `Test { only: string? }` is `tool build ...` or `tool test ...`.
+import std/collections { Map, MutMap }
+import std/io { stderr }
+
+// What `parse` returns instead of a value.
+pub type Stop =
+  | Help(string) // the help text, for `--help`
+  | Usage(string) // what's wrong with the arguments, followed by how to use them
+
+type Kind =
+  | Switch
+  | One(string, List<string>) // what to call its value, and the only values it can have, if there's a fixed set
+  | Many(string, List<string>)
+
+// `default` is what the field is when it's left out, as an argument would say it, if it has a default that one can say.
+type Opt = { field: string, flag: string, doc: string, kind: Kind, short: string?, hasDefault: bool, default: string? }
+
+type Spec = { title: string, about: string, options: List<Opt>, positional: List<Opt> }
+
+fn kebab(name: string): string { return __respell(name, "-") } // `dryRun` is `dry-run`, and `userID` is `user-id`, as `Casing.KebabCase` has it
+
+fn resolved(shape: __Shape, types: __Types): __Shape {
+  return match shape {
+    __Shape.Named(id) => resolved((types.named.get(id).expect("described")).shape, types)
+    __Shape.Maybe(inner) => resolved(inner, types)
+    __Shape.Secret(inner) => resolved(inner, types)
+    other => other
+  }
+}
+
+fn valueKind(flag: string, shape: __Shape, types: __Types): (string, List<string>) {
+  return match resolved(shape, types) {
+    __Shape.Prim(name) => (name, [])
+    __Shape.Names(names) => (names.map(n => kebab(n)).join("|"), names)
+    __Shape.Items(_) => panic("`${flag}` is a list of lists, which arguments can't say")
+    _ => panic("`${flag}` can't be read from arguments, which can say a `bool`, a number, text, a union of names, or a `List` of those")
+  }
+}
+
+fn kindOf(flag: string, shape: __Shape, types: __Types): Kind {
+  return match resolved(shape, types) {
+    __Shape.Prim("bool") => Kind.Switch
+    __Shape.Items(inner) | __Shape.Unique(inner) => {
+      let (hint, choices) = valueKind(flag, inner, types)
+      Kind.Many(hint, choices)
+    }
+    _ => {
+      let (hint, choices) = valueKind(flag, shape, types)
+      Kind.One(hint, choices)
+    }
+  }
+}
+
+// A default as an argument would say it: a name as it's written there, and a list as its items. Nothing for one an argument can't say.
+fn argumentText(wire: __Wire, kind: Kind): string? {
+  let names = match kind {
+    Kind.One(_, c) => !c.isEmpty()
+    Kind.Many(_, c) => !c.isEmpty()
+    Kind.Switch => false
+  }
+  return match wire {
+    __Wire.Flag(on) => Some("${on}")
+    __Wire.Number(n) => Some(n)
+    __Wire.Text(text) => Some(if names { kebab(text) } else if text.isEmpty() { "\"\"" } else { text })
+    __Wire.Items(items) => {
+      let each = items.filterMap(item => argumentText(item, kind))
+      if each.isEmpty() || each.length != items.length { None } else { Some(each.join(", ")) }
+    }
+    _ => None
+  }
+}
+
+// What each field with a default is when it's left out, by its name, for `--help`. A command's are by its name and the field's, as `Watch.every`, and
+// one that holds a record has that record's.
+fn defaultsOf<T>(): Map<string, __Wire> {
+  let into = MutMap.empty<string, __Wire>()
+  match type T {
+    union => {
+      inline for v in variantsOf<T>() {
+        inline for f in fieldsOf<v.Type>() {
+          if f.name == "0" {
+            fieldDefaults<f.Type>("${v.name}.", into)
+          } else if f.hasDefault {
+            into.put("${v.name}.${f.name}", __marshal(f.default))
+          }
+        }
+      }
+    }
+    _ => fieldDefaults<T>("", into)
+  }
+  return into.freeze()
+}
+
+fn fieldDefaults<R>(prefix: string, into: MutMap<string, __Wire>) {
+  match type R {
+    record => {
+      inline for f in fieldsOf<R>() {
+        if f.hasDefault { into.put("${prefix}${f.name}", __marshal(f.default)) }
+      }
+    }
+    _ => {}
+  }
+}
+
+fn specOf(title: string, about: string, fields: List<__ShapeField>, positional: List<string>, short: List<(string, string)>, types: __Types, defaults: Map<string, __Wire> = Map.empty(), command: string = ""): Spec {
+  let opts = fields.map(field => {
+    let letter = short.find(pair => pair[1] == field.name)?.[0]
+    let kind = kindOf("--${kebab(field.name)}", field.shape, types)
+    // A switch is off unless it's given, so saying so tells nothing.
+    let said = if let wire = defaults.get("${command}${field.name}") { argumentText(wire, kind) } else { None }
+    let given = if kind is Kind.Switch && said == Some("false") { None } else { said }
+    Opt { field: field.name, flag: kebab(field.name), doc: field.doc, kind, short: letter, hasDefault: field.hasDefault, default: given }
+  })
+  let loose = positional.filterMap(name => opts.find(opt => opt.field == name)) // a name it doesn't have is another subcommand's
+  for at in 0..loose.length {
+    let opt = loose[at]
+    match opt.kind {
+      Kind.Switch => panic("`${opt.field}` is a `bool`, so it can't be positional")
+      Kind.Many(_, _) => { if at != loose.length - 1 { panic("`${opt.field}` takes all that's left, so it has to be the last that's positional") } }
+      Kind.One(_, _) => {}
+    }
+  }
+  for pair in short {
+    if pair[0] == "h" { panic("`-h` is always help") }
+  }
+  for opt in opts {
+    if opt.flag == "help" { panic("`--help` is always help, so a field can't be called `help`") }
+  }
+  return Spec { title, about, options: opts.filter(opt => !positional.contains(opt.field)), positional: loose }
+}
+
+fn placeholder(opt: Opt): string {
+  return match opt.kind {
+    Kind.Many(_, _) => "<${opt.flag}>..."
+    _ => "<${opt.flag}>"
+  }
+}
+
+fn usageLine(spec: Spec): string {
+  let loose = spec.positional.map(opt => placeholder(opt)).join(" ")
+  return "usage: ${spec.title}${if spec.options.isEmpty() { "" } else { " [options]" }}${if loose.isEmpty() { "" } else { " ${loose}" }}"
+}
+
+fn columns(rows: List<(string, string)>): string {
+  let width = rows.fold(0, (widest, row) => if row[0].length > widest { row[0].length } else { widest })
+  return rows.map(row => if row[1].isEmpty() { "  ${row[0]}" } else { "  ${row[0].padEnd(width, " ")}  ${row[1]}" }).join("\n")
+}
+
+fn optionLabel(opt: Opt): string {
+  let start = if let letter = opt.short { "-${letter}, --${opt.flag}" } else { "    --${opt.flag}" }
+  return match opt.kind {
+    Kind.Switch => start
+    Kind.One(hint, _) => "${start} <${hint}>"
+    Kind.Many(hint, _) => "${start} <${hint}>..."
+  }
+}
+
+// What the help says of an option: its comment, and what it is when it's left out.
+fn described(opt: Opt): string {
+  let given = opt.default else { return opt.doc }
+  return if opt.doc.isEmpty() { "(default ${given})" } else { "${opt.doc} (default ${given})" }
+}
+
+fn helpText(spec: Spec): string {
+  let parts: MutList<string> = MutList.empty()
+  if !spec.about.isEmpty() { parts.push("${spec.about}\n") }
+  parts.push(usageLine(spec))
+  if !spec.positional.isEmpty() {
+    parts.push("\narguments:")
+    parts.push(columns(spec.positional.map(opt => (placeholder(opt), described(opt)))))
+  }
+  parts.push("\noptions:")
+  parts.push(columns(spec.options.map(opt => (optionLabel(opt), described(opt))).add(("-h, --help", "show this"))))
+  return parts.freeze().join("\n")
+}
+
+fn wrong(spec: Spec, what: string): Stop {
+  return Stop.Usage("${spec.title}: ${what}\n${usageLine(spec)}\nSee `${spec.title} --help` for more.")
+}
+
+fn wanted(spec: Spec, opt: Opt, value: string, name: string): Result<string, Stop> {
+  let choices = match opt.kind {
+    Kind.One(_, c) => c
+    Kind.Many(_, c) => c
+    Kind.Switch => []
+  }
+  if choices.isEmpty() { return Ok(value) }
+  let choice = choices.find(c => kebab(c) == value.lower(ascii: true)) else {
+    return Err(wrong(spec, "`${name}` can be ${choices.map(c => kebab(c)).join(", ")}, and not `${value}`"))
+  }
+  return Ok(choice)
+}
+
+fn store(values: MutMap<string, MutList<string>>, opt: Opt, value: string) {
+  if let list = values.get(opt.field) {
+    list.push(value)
+  } else {
+    let list: MutList<string> = MutList.empty()
+    list.push(value)
+    values.put(opt.field, list)
+  }
+}
+
+fn wireOf(opt: Opt, values: List<string>): __Wire {
+  return match opt.kind {
+    Kind.Switch => __Wire.Flag(values.last() == Some("true"))
+    Kind.One(_, _) => __Wire.Text(values.last() ?? "")
+    Kind.Many(_, _) => __Wire.Items(values.map(v => __Wire.Text(v)))
+  }
+}
+
+fn gather(spec: Spec, args: List<string>): Result<Map<string, __Wire>, Stop> {
+  let values: MutMap<string, MutList<string>> = MutMap.empty()
+  let loose: MutList<string> = MutList.empty()
+  var i = 0
+  var onlyLoose = false
+  while i < args.length {
+    let arg = args[i]
+    i += 1
+    if onlyLoose || arg == "-" || !arg.startsWith("-") || __isNumber(arg) {
+      loose.push(arg)
+    } else if arg == "--" {
+      onlyLoose = true
+    } else if arg == "--help" || arg == "-h" {
+      return Err(Stop.Help(helpText(spec)))
+    } else if arg.startsWith("--") {
+      let body = arg.slice(2)
+      let flag = if let (name, _) = body.splitOnce("=") { name } else { body }
+      let inline = if let (_, value) = body.splitOnce("=") { Some(value) } else { None }
+      let negated: Opt? = if let name = flag.stripPrefix("no-") { spec.options.find(opt => opt.flag == name && opt.kind is Kind.Switch) } else { None }
+      if let opt = negated {
+        if inline.isSome() { return Err(wrong(spec, "`--${flag}` doesn't take a value")) }
+        store(values, opt, "false")
+        continue
+      }
+      let opt = spec.options.find(opt => opt.flag == flag) else { return Err(wrong(spec, "there's no option `--${flag}`")) }
+      if opt.kind is Kind.Switch {
+        let said = inline ?? "true"
+        if said != "true" && said != "false" { return Err(wrong(spec, "`--${flag}` is true or false, and not `${said}`")) }
+        store(values, opt, said)
+      } else {
+        let value = if let given = inline {
+          given
+        } else {
+          if i >= args.length { return Err(wrong(spec, "`--${flag}` needs a value")) }
+          i += 1
+          args[i - 1]
+        }
+        store(values, opt, try wanted(spec, opt, value, "--${flag}"))
+      }
+    } else {
+      var at = 1
+      while at < arg.length {
+        let letter = "${arg.charAt(at)}"
+        at += letter.length
+        if letter == "h" { return Err(Stop.Help(helpText(spec))) }
+        let opt = spec.options.find(opt => opt.short == Some(letter)) else { return Err(wrong(spec, "there's no option `-${letter}`")) }
+        if opt.kind is Kind.Switch {
+          store(values, opt, "true")
+        } else {
+          var value = arg.slice(at).stripPrefix("=") ?? arg.slice(at)
+          if at >= arg.length {
+            if i >= args.length { return Err(wrong(spec, "`-${letter}` needs a value")) }
+            value = args[i]
+            i += 1
+          }
+          store(values, opt, try wanted(spec, opt, value, "-${letter}"))
+          at = arg.length
+        }
+      }
+    }
+  }
+  var taken = 0
+  for opt in spec.positional {
+    if opt.kind is Kind.One(_, _) {
+      if taken < loose.length {
+        store(values, opt, try wanted(spec, opt, loose.get(taken).expect("in range"), placeholder(opt)))
+        taken += 1
+      }
+    } else {
+      while taken < loose.length {
+        store(values, opt, try wanted(spec, opt, loose.get(taken).expect("in range"), placeholder(opt)))
+        taken += 1
+      }
+    }
+  }
+  if taken < loose.length { return Err(wrong(spec, "`${loose.get(taken).expect("in range")}` wasn't expected here")) }
+
+  var fields: Map<string, __Wire> = Map.empty()
+  for opt in spec.options.concat(spec.positional) {
+    if let list = values.get(opt.field) {
+      fields = fields.put(opt.field, wireOf(opt, list.freeze()))
+    } else if !opt.hasDefault { // one with a default is that, which reading it gives
+      match opt.kind { // nothing to give for these isn't a mistake
+        Kind.Switch => { fields = fields.put(opt.field, __Wire.Flag(false)) }
+        Kind.Many(_, _) => { fields = fields.put(opt.field, __Wire.Items([])) }
+        Kind.One(_, _) => {}
+      }
+    }
+  }
+  return Ok(fields)
+}
+
+type Sub = { name: string, doc: string, fields: List<__ShapeField> }
+
+fn commands(name: string, about: string, variants: List<Sub>): string {
+  let parts: MutList<string> = MutList.empty()
+  if !about.isEmpty() { parts.push("${about}\n") }
+  parts.push("usage: ${name} <command> [options]\n\ncommands:")
+  parts.push(columns(variants.map(v => (kebab(v.name), v.doc))))
+  parts.push("\nSee `${name} <command> --help` for each.")
+  return parts.freeze().join("\n")
+}
+
+fn inCommand(name: string, about: string, variants: List<Sub>, positional: List<string>, short: List<(string, string)>, args: List<string>, types: __Types, defaults: Map<string, __Wire>): Result<(__Wire, Spec), Stop> {
+  let word = args.first() ?? ""
+  if word.isEmpty() || word == "--help" || word == "-h" {
+    let list = commands(name, about, variants)
+    if word.isEmpty() { return Err(Stop.Usage("${name}: which command?\n${list}")) }
+    return Err(Stop.Help(list))
+  }
+  let variant = variants.find(v => kebab(v.name) == word) else {
+    return Err(Stop.Usage("${name}: there's no command `${word}`\n${commands(name, about, variants)}"))
+  }
+  let title = "${name} ${word}"
+  let lone = variant.fields.length == 1 && variant.fields[0].name == "value"
+  if lone {
+    let inner = resolved(variant.fields[0].shape, types)
+    if let __Shape.Record(fields) = inner { // `Build(BuildOptions)`
+      let spec = specOf(title, variant.doc, fields, positional, short, types, defaults: defaults, command: "${variant.name}.")
+      let got = try gather(spec, args.drop(1))
+      return Ok((__Wire.Fields(Map.empty<string, __Wire>().put("type", __Wire.Text(variant.name)).put("value", __Wire.Fields(got))), spec))
+    }
+  }
+  let own = if lone { ["value"] } else { positional } // `Open(string)` takes it as an argument, with nothing else there to call it
+  let spec = specOf(title, variant.doc, variant.fields, own, short, types, defaults: defaults, command: "${variant.name}.")
+  let got = try gather(spec, args.drop(1))
+  return Ok((__Wire.Fields(got.put("type", __Wire.Text(variant.name))), spec))
+}
+
+fn said(spec: Spec, p: __Problem): string {
+  let path = (p.fields.first() ?? "").stripPrefix("/") ?? ""
+  let top = path.split("/").filter(step => step != "value" || path == "value").first() ?? path
+  let label = if spec.positional.any(opt => opt.field == top) { "<${kebab(top)}>" } else { "--${kebab(top)}" }
+  if p.code == "missing" { return "`${label}` is required" }
+  return "`${label}`: ${p.message.stripSuffix(", and it's text") ?? p.message}"
+}
+
+fn decoded<T: Marshal>(wire: __Wire, spec: Spec): Result<T, Stop> {
+  let d = __decodingText()
+  if let value = __unmarshal<T>(wire, d) { return Ok(value) }
+  let problems = d.problems.freeze().map(p => "${spec.title}: ${said(spec, p)}").join("\n")
+  return Err(Stop.Usage("${problems}\n${usageLine(spec)}\nSee `${spec.title} --help` for more."))
+}
+
+// The fields a `positional` or `short` name can be: the record's own, or for a union each command's, where one that only holds a record stands for
+// that record's fields, as `Build(BuildOptions)` does. One that only holds a single value takes it as an argument with no name of its own, so it has
+// none, and a union of names has none either.
+fn nameFields(top: __Shape, types: __Types): List<List<__ShapeField>> {
+  return match top {
+    __Shape.Record(fields) => [fields]
+    __Shape.Variants(variants) => variants.filterMap(v => {
+      if v.fields.length == 1 && v.fields[0].name == "value" {
+        if let __Shape.Record(inner) = resolved(v.fields[0].shape, types) { return Some(inner) }
+        return None
+      }
+      return Some(v.fields)
+    })
+    __Shape.Names(_) => []
+    _ => panic("arguments are read into a record or a union, which this isn't")
+  }
+}
+
+// What's wrong with the fields `positional` and `short` name: a name that's no field of the type, a letter that isn't one, `-h`, which is always
+// help, and a letter that's short for two fields. A build says it at the call, and `parse` says it when the program runs, from these same words.
+fn specMistakes(top: __Shape, positional: List<string>, short: List<(string, string)>, types: __Types): List<string> {
+  var known: List<string> = List.empty()
+  var loose: List<string> = List.empty() // what can be positional, which a `bool` can't, as it's a switch
+  for fields in nameFields(top, types) {
+    for f in fields {
+      if !known.contains(f.name) { known = known.add(f.name) }
+      let isSwitch = match resolved(f.shape, types) {
+        __Shape.Prim("bool") => true
+        _ => false
+      }
+      if !isSwitch &&!loose.contains(f.name) { loose = loose.add(f.name) }
+    }
+  }
+  let mistakes: MutList<string> = MutList.empty()
+  for name in positional {
+    if !known.contains(name) {
+      mistakes.push(if loose.isEmpty() { "there's no field `${name}` to be positional" } else { "there's no field `${name}` to be positional, and what can be is ${loose.join(", ")}" })
+    } else if !loose.contains(name) {
+      mistakes.push("`${name}` is a `bool`, so it can't be positional")
+    }
+  }
+  var letters: List<(string, string)> = List.empty<(string, string)>()
+  var told: List<string> = List.empty()
+  for pair in short {
+    if !known.contains(pair[1]) {
+      mistakes.push(if known.isEmpty() { "there's no field `${pair[1]}` for `-${pair[0]}` to be short for" } else { "there's no field `${pair[1]}` for `-${pair[0]}` to be short for, and what there is is ${known.join(", ")}" })
+    }
+    if pair[0] == "h" {
+      mistakes.push("`-h` is always help, so no field can be short for it")
+    } else if pair[0].length != 1 {
+      mistakes.push("`-${pair[0]}` can't be an option, as a short one is a single letter")
+    } else if let other = letters.find(c => c[0] == pair[0]) {
+      if other[1] != pair[1] && !told.contains(pair[0]) {
+        mistakes.push("`-${pair[0]}` is short for both `${other[1]}` and `${pair[1]}`")
+        told = told.add(pair[0])
+      }
+    } else {
+      letters = letters.add(pair)
+    }
+  }
+  return mistakes.freeze()
+}
+
+// What's wrong with the fields `positional` names, as the build that reads a written-out list says it: see `Positionals`.
+fn positionalProblem<T: Marshal>(names: List<string>): string? {
+  if !__askedInABuild() { return None }
+  let types = __types()
+  let mistakes = specMistakes(resolved(__describe<T>(types), types), names, [], types)
+  return if mistakes.isEmpty() { None } else { Some(mistakes.join("\n")) }
+}
+
+// The same for `short`: see `Shorts`.
+fn shortsProblem<T: Marshal>(pairs: List<(string, string)>): string? {
+  if !__askedInABuild() { return None }
+  let types = __types()
+  let mistakes = specMistakes(resolved(__describe<T>(types), types), [], pairs, types)
+  return if mistakes.isEmpty() { None } else { Some(mistakes.join("\n")) }
+}
+
+// The fields, in order, that arguments fill without an option: `parse`'s `positional`. A list that's written out is checked at compile time, so
+// a name that isn't a field of `T` doesn't compile.
+pub type Positionals<T: Marshal>(List<string>) where positionalProblem<T>(self)
+
+// A letter and the field it's short for, as `("v", "verbose")` for `-v`: `parse`'s `short`. A list that's written out is checked at compile time,
+// so a field that isn't one of `T`'s doesn't compile.
+pub type Shorts<T: Marshal>(List<(string, string)>) where shortsProblem<T>(self)
+
+// The arguments as a `T`, or a `Stop` with the text to show: `--help` was passed, or the arguments are wrong. `parseOrExit` does this for `main`.
+// `positional` names, in order, the fields filled from arguments that aren't options; the last can be a `List`. `short` gives a field a letter, as
+// `("v", "verbose")` for `-v`. Both name fields of `T`, and one that isn't a field is a compile error rather than a mistake that
+// quietly does nothing at runtime.
+pub fn parse<T: Marshal>(args: List<string>, name: string, about: string = "", comptime positional: Positionals<T> = [], comptime short: Shorts<T> = []): Result<T, Stop> {
+  let types = __types()
+  let top = resolved(__describe<T>(types), types)
+  let mistakes = specMistakes(top, positional.value, short.value, types)
+  if !mistakes.isEmpty() { panic(mistakes.join("\n")) }
+  match top {
+    __Shape.Record(fields) => {
+      let spec = specOf(name, about, fields, positional.value, short.value, types, defaults: defaultsOf<T>())
+      let got = try gather(spec, args)
+      return decoded<T>(__Wire.Fields(got), spec)
+    }
+    __Shape.Variants(variants) => {
+      let (wire, spec) = try inCommand(name, about, variants.map(v => Sub { name: v.name, doc: v.doc, fields: v.fields }), positional.value, short.value, args, types, defaultsOf<T>())
+      return decoded<T>(wire, spec)
+    }
+    __Shape.Names(names) => {
+      let variants = names.map(n => Sub { name: n, doc: "", fields: [] })
+      let (wire, spec) = try inCommand(name, about, variants, positional.value, short.value, args, types, Map.empty())
+      return decoded<T>(if let __Wire.Fields(f) = wire { f.get("type") ?? __Wire.Absent } else { wire }, spec)
+    }
+    _ => panic("arguments are read into a record or a union, which this isn't")
+  }
+}
+
+// The arguments as a `T`, or the program exits: with 0 after writing `--help` to stdout, or with 2 after writing a mistake to stderr.
+pub fn parseOrExit<T: Marshal>(args: List<string>, name: string, about: string = "", comptime positional: Positionals<T> = [], comptime short: Shorts<T> = []): T {
+  match parse<T>(args, name, about: about, positional: positional, short: short) {
+    Ok(value) => { return value }
+    Err(Stop.Help(text)) => {
+      print(text)
+      exit(0)
+    }
+    Err(Stop.Usage(text)) => {
+      stderr.write("${text}\n")
+      exit(2)
+    }
+  }
+}

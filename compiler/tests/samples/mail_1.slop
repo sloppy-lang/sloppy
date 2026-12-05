@@ -1,0 +1,18 @@
+import std/html
+import std/mail
+import std/env
+import std/format { Redacted }
+
+fn main(): Result<void, mail.Failure> {
+  let mailer = mail.client("smtp.example.com", security: .StartTls(mail.systemCerts()), login: .Password { user: "shop", password: Redacted.new(env.get("SMTP_PASSWORD") ?? "") })
+  let sent = try mailer.send(mail.Message {
+    from: mail.Address("Shop <shop@example.com>"),
+    to: [mail.Address("Ada Lovelace <ada@example.com>")],
+    subject: "Your order is on its way",
+    text: "It left today.",
+    html: html.fragment("<p>It left <b>today</b>.</p>"),
+    attachments: [mail.attachment("receipt.txt", "1 × tea, 4.50")],
+  })
+  print("sent as ${sent.messageId}")
+  return Ok()
+}

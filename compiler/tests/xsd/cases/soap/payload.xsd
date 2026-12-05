@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A made-up quote service, for the SOAP envelope's wildcards to find. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:q="urn:example:stockquote"
+           targetNamespace="urn:example:stockquote"
+           elementFormDefault="qualified">
+  <xs:simpleType name="Symbol">
+    <xs:restriction base="xs:token">
+      <xs:pattern value="[A-Z]{1,5}"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Price">
+    <xs:restriction base="xs:decimal">
+      <xs:minExclusive value="0"/>
+      <xs:fractionDigits value="4"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="GetQuote">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="symbol" type="q:Symbol" maxOccurs="10"/>
+        <xs:element name="currency" minOccurs="0">
+          <xs:simpleType>
+            <xs:restriction base="xs:string">
+              <xs:enumeration value="USD"/>
+              <xs:enumeration value="EUR"/>
+              <xs:enumeration value="NOK"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+      </xs:sequence>
+      <xs:attribute name="detailed" type="xs:boolean" default="false"/>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="GetQuoteResponse">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="quote" maxOccurs="10">
+          <xs:complexType>
+            <xs:sequence>
+              <xs:element name="symbol" type="q:Symbol"/>
+              <xs:element name="price" type="q:Price"/>
+              <xs:element name="time" type="xs:dateTime"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="Session">
+    <xs:complexType>
+      <xs:simpleContent>
+        <xs:extension base="xs:token">
+          <xs:anyAttribute namespace="##other" processContents="lax"/>
+        </xs:extension>
+      </xs:simpleContent>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="QuoteFault">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="reason" type="xs:string"/>
+        <xs:element name="retryAfter" type="xs:duration" minOccurs="0"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

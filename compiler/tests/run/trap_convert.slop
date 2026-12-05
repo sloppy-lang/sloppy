@@ -1,0 +1,8 @@
+// A narrowing conversion that doesn't fit traps.
+fn main() {
+  let big = 300
+  print("${i8(100)}") // expect: 100
+  print("${u8(big)}")
+}
+// expect-exit: 101
+// expect-stderr: doesn't fit

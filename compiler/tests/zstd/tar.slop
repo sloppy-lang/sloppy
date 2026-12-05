@@ -1,0 +1,37 @@
+// What tests/zstd/test.sh runs for `.tar.zst`:
+//
+//   tar list FILE WINDOW           each file's size and name, or what's wrong
+//   tar make OUT DIR               the files right under DIR, as a tar through `zstd.compressor`, a piece at a time
+import std/archive
+import std/tar
+import std/zstd
+import std/fs
+
+fn list(path: string, window: int): Result<void, archive.Failure> {
+  let r = try tar.open(path, window: window)
+  while let e = try r.next() {
+    if e.kind == .File { print("${(try r.bytes()).length} ${e.name}") }
+  }
+  return Ok()
+}
+
+fn make(out: string, dir: string): Result<void> {
+  let w = tar.writer()
+  let c = zstd.compressor(level: 3)
+  try fs.writeBytes(out, Bytes(""))
+  for name in (try fs.list(dir)).sorted() {
+    let data = try fs.readBytes("${dir}/${name}")
+    try fs.appendBytes(out, c.add(w.add(name, data)))
+  }
+  try fs.appendBytes(out, c.add(w.finish()))
+  return fs.appendBytes(out, c.finish())
+}
+
+fn main(args: List<string>): Result<void> {
+  if args[0] == "make" { return make(args[1], args[2]) }
+  if let Err(e) = list(args[1], args[2].toInt() ?? (8 << 20)) {
+    print("${e}")
+    exit(1)
+  }
+  return Ok()
+}

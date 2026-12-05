@@ -1,0 +1,153 @@
+// Requests from pages on other sites, over a real socket: a browser's request that can change something is refused when it comes from another site, unless the
+// route says otherwise, and `cors` answers preflights and lets its origins read answers and pass that check.
+import std/http
+import std/tasks { catchPanic }
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+
+type Item: Marshal = { name: string }
+
+// The status line, then the headers this test is about, in the order sent, then the body.
+fn shown(reply: string): string {
+  let parts = reply.splitOnce("\r\n\r\n") ?? (reply, "")
+  let lines = parts[0].split("\r\n")
+  let kept = lines.drop(1).filter(line => line.startsWith("Access-Control-") || line.startsWith("Vary:") || line.startsWith("Allow:"))
+  let all = [lines[0].stripPrefix("HTTP/1.1 ") ?? lines[0]].concat(kept)
+  return (if parts[1].isEmpty() { all } else { all.add(parts[1]) }).join(" | ")
+}
+
+fn send(port: int, method: string, path: string, headers: List<string> = [], body: string = ""): string {
+  // The caller's first, since the first of a name is the one that counts.
+  let lines = ["${method} ${path} HTTP/1.1"].concat(headers).concat(["Host: api.test", "Connection: close", "Content-Length: ${body.length}"]).join("\r\n")
+  return shown(client_exchange(port, "${lines}\r\n\r\n${body}"))
+}
+
+fn main() {
+  let api = http.api()
+    .get("/page", _ => Ok("page"))
+    .post("/save", _ => Ok("saved"))
+    .group("Hooks", prefix: "/hooks") { g => g
+      .crossOrigin(.Allow)
+      .post("/paid", _ => Ok("paid"))
+      .webSocket("/socket", (req, socket) => Ok())
+    }
+    // The group's `crossOrigin` ended with it.
+    .post("/after", _ => Ok("after"))
+    .group("App", prefix: "/api") { g => g
+      .cors(["https://app.example.com", "https://*.example.org"], credentials: true, headers: ["Authorization"], exposed: ["Location"], maxAge: Duration.minutes(10))
+      .get("/items", _ => Ok([Item { name: "a" }]))
+      .post<Body = Item>("/items", req => Ok(http.created(req.body).at("/api/items/1")))
+      .delete("/items/:id", _ => Ok())
+      .eventStream("/events", (req, stream) => {
+        stream.send("hi")
+        return Ok()
+      })
+      .webSocket("/socket", (req, socket) => Ok())
+    }
+    .webSocket("/socket", (req, socket) => Ok())
+    .group("Public", prefix: "/public") { g => g
+      .cors(["*"])
+      .get("/news", _ => Ok("news"))
+      .post("/votes", _ => Ok("voted"))
+    }
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  let port = server.port
+  scope s {
+    s.spawn(() => {
+      defer server.stop()
+      // A request with nothing to say where it's from, as from `curl` or another server.
+      print(send(port, "POST", "/save")) // expect: 200 OK | "saved"
+      // A page on the same site, or typed into the address bar.
+      print(send(port, "POST", "/save", headers: ["Sec-Fetch-Site: same-origin", "Origin: https://evil.test"])) // expect: 200 OK | "saved"
+      print(send(port, "POST", "/save", headers: ["Sec-Fetch-Site: none"])) // expect: 200 OK | "saved"
+      // Another site, which `Sec-Fetch-Site` decides whatever `Origin` says.
+      print(send(port, "POST", "/save", headers: ["Sec-Fetch-Site: cross-site", "Origin: http://api.test"])) // expect: 403 Forbidden | {"type":"about:blank","title":"Forbidden","status":403,"code":"forbidden","detail":"a page on another site can't send this request, and `Sec-Fetch-Site` says it came from one"}
+      print(send(port, "POST", "/save", headers: ["Sec-Fetch-Site: same-site"])) // expect: 403 Forbidden | {"type":"about:blank","title":"Forbidden","status":403,"code":"forbidden","detail":"a page on another site can't send this request, and `Sec-Fetch-Site` says it came from one"}
+      // Without `Sec-Fetch-Site`, as from an older browser, `Origin` and `Host` decide, ignoring case and the scheme.
+      print(send(port, "PUT", "/save", headers: ["Origin: https://API.test"])) // expect: 405 Method Not Allowed | Allow: POST | {"type":"about:blank","title":"Method Not Allowed","status":405,"code":"method_not_allowed"}
+      print(send(port, "POST", "/save", headers: ["Origin: https://API.test"])) // expect: 200 OK | "saved"
+      print(send(port, "POST", "/save", headers: ["Origin: http://api.test:8080"])) // expect: 403 Forbidden | {"type":"about:blank","title":"Forbidden","status":403,"code":"forbidden","detail":"a page on another site can't send this request, and its `Origin` isn't this server's `Host`"}
+      print(send(port, "POST", "/save", headers: ["Origin: null"])) // expect: 403 Forbidden | {"type":"about:blank","title":"Forbidden","status":403,"code":"forbidden","detail":"a page on another site can't send this request, and its `Origin` isn't this server's `Host`"}
+      // An empty header is no header, as in Go.
+      print(send(port, "POST", "/save", headers: ["Sec-Fetch-Site:", "Origin:"])) // expect: 200 OK | "saved"
+      // Reading is never refused.
+      print(send(port, "GET", "/page", headers: ["Sec-Fetch-Site: cross-site", "Origin: https://evil.test"])) // expect: 200 OK | "page"
+      print(send(port, "HEAD", "/page", headers: ["Sec-Fetch-Site: cross-site"])) // expect: 200 OK
+      // A route that takes posts from anywhere, and one after its group that doesn't.
+      print(send(port, "POST", "/hooks/paid", headers: ["Sec-Fetch-Site: cross-site", "Origin: https://pay.test"])) // expect: 200 OK | "paid"
+      print(send(port, "POST", "/after", headers: ["Sec-Fetch-Site: cross-site"]).slice(0, to: 13)) // expect: 403 Forbidden
+
+      // A preflight from a listed origin, for a method a route has, with a header it allows.
+      let asking = ["Origin: https://app.example.com", "Sec-Fetch-Site: cross-site"]
+      print(send(port, "OPTIONS", "/api/items", headers: asking.concat(["Access-Control-Request-Method: POST", "Access-Control-Request-Headers: content-type, Authorization"]))) // expect: 204 No Content | Access-Control-Allow-Origin: https://app.example.com | Access-Control-Allow-Methods: GET, POST, HEAD | Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers | Access-Control-Allow-Headers: content-type, authorization | Access-Control-Allow-Credentials: true | Access-Control-Max-Age: 600
+      print(send(port, "OPTIONS", "/api/items/7", headers: asking.add("Access-Control-Request-Method: DELETE"))) // expect: 204 No Content | Access-Control-Allow-Origin: https://app.example.com | Access-Control-Allow-Methods: DELETE | Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers | Access-Control-Allow-Credentials: true | Access-Control-Max-Age: 600
+      // A subdomain of the pattern, at any depth, but not the domain itself.
+      print(send(port, "OPTIONS", "/api/items", headers: ["Origin: https://a.b.example.org", "Access-Control-Request-Method: GET"]).slice(0, to: 69)) // expect: 204 No Content | Access-Control-Allow-Origin: https://a.b.example.org
+      print(send(port, "OPTIONS", "/api/items", headers: ["Origin: https://example.org", "Access-Control-Request-Method: GET"])) // expect: 403 Forbidden | {"type":"about:blank","title":"Forbidden","status":403,"code":"forbidden","detail":"pages on `https://example.org` can't send requests here"}
+      // Refused: another origin, a method no route has, and a header that isn't allowed.
+      print(send(port, "OPTIONS", "/api/items", headers: ["Origin: https://evil.test", "Access-Control-Request-Method: POST"])) // expect: 403 Forbidden | {"type":"about:blank","title":"Forbidden","status":403,"code":"forbidden","detail":"pages on `https://evil.test` can't send requests here"}
+      print(send(port, "OPTIONS", "/api/items", headers: asking.add("Access-Control-Request-Method: PUT"))) // expect: 403 Forbidden | {"type":"about:blank","title":"Forbidden","status":403,"code":"forbidden","detail":"a page on another site can't send `PUT` here"}
+      print(send(port, "OPTIONS", "/api/items", headers: asking.concat(["Access-Control-Request-Method: POST", "Access-Control-Request-Headers: X-Secret"]))) // expect: 403 Forbidden | {"type":"about:blank","title":"Forbidden","status":403,"code":"forbidden","detail":"a page on another site can't send the header `x-secret` here"}
+      // An `OPTIONS` that isn't a preflight gets the methods.
+      print(send(port, "OPTIONS", "/api/items")) // expect: 204 No Content | Allow: OPTIONS, GET, POST
+      // Paths without `cors` are as before.
+      print(send(port, "OPTIONS", "/save", headers: asking.add("Access-Control-Request-Method: POST"))) // expect: 405 Method Not Allowed | Allow: POST | {"type":"about:blank","title":"Method Not Allowed","status":405,"code":"method_not_allowed"}
+
+      // The request itself: a listed origin can read the answer and passes the check, with no other setting.
+      print(send(port, "POST", "/api/items", headers: asking.add("Content-Type: application/json"), body: "{\"name\":\"b\"}")) // expect: 201 Created | Vary: Origin | Access-Control-Allow-Origin: https://app.example.com | Access-Control-Allow-Credentials: true | Access-Control-Expose-Headers: Location | {"name":"b"}
+      print(send(port, "GET", "/api/items", headers: ["Origin: https://APP.example.com"])) // expect: 200 OK | Vary: Origin | Access-Control-Allow-Origin: https://APP.example.com | Access-Control-Allow-Credentials: true | Access-Control-Expose-Headers: Location | [{"name":"a"}]
+      // Another origin gets the answer to a read, which its page can't see, and its writes are refused.
+      print(send(port, "GET", "/api/items", headers: ["Origin: https://evil.test", "Sec-Fetch-Site: cross-site"])) // expect: 200 OK | Vary: Origin | [{"name":"a"}]
+      print(send(port, "DELETE", "/api/items/1", headers: ["Origin: https://evil.test", "Sec-Fetch-Site: cross-site"]).slice(0, to: 13)) // expect: 403 Forbidden
+      print(send(port, "DELETE", "/api/items/1", headers: ["Origin: https://x.example.org", "Sec-Fetch-Site: same-site"])) // expect: 204 No Content | Vary: Origin | Access-Control-Allow-Origin: https://x.example.org | Access-Control-Allow-Credentials: true | Access-Control-Expose-Headers: Location
+      // With no `Origin`, only `Vary`.
+      print(send(port, "GET", "/api/items")) // expect: 200 OK | Vary: Origin | [{"name":"a"}]
+      // A stream's head, which goes before there's a response to add them to, has them too.
+      print(send(port, "GET", "/api/events", headers: ["Origin: https://app.example.com"]).split(" | data:")[0]) // expect: 200 OK | Vary: Origin | Access-Control-Allow-Origin: https://app.example.com | Access-Control-Allow-Credentials: true | Access-Control-Expose-Headers: Location
+
+      // Any site may read, but `"*"` doesn't let its pages past the check, since it would let any site change things.
+      print(send(port, "OPTIONS", "/public/votes", headers: ["Origin: https://anyone.test", "Access-Control-Request-Method: POST"])) // expect: 204 No Content | Access-Control-Allow-Origin: * | Access-Control-Allow-Methods: POST | Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers
+      print(send(port, "GET", "/public/news", headers: ["Origin: https://anyone.test"])) // expect: 200 OK | Access-Control-Allow-Origin: * | "news"
+      print(send(port, "POST", "/public/votes", headers: ["Origin: https://anyone.test", "Sec-Fetch-Site: cross-site"]).slice(0, to: 13)) // expect: 403 Forbidden
+
+      // A socket takes pages from its own site, from `cors`'s origins, and from anywhere after `crossOrigin(.Allow)`, as other requests do.
+      let upgrade = ["Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Version: 13", "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=="]
+      let opened = (path: string, origin: string) => send(port, "GET", path, headers: upgrade.add("Origin: ${origin}")).split(" | ")[0]
+      print([opened("/socket", "https://api.test"), opened("/socket", "https://app.example.com"), opened("/api/socket", "https://app.example.com"), opened("/api/socket", "https://evil.test"), opened("/hooks/socket", "https://evil.test")].join(", ")) // expect: 101 Switching Protocols, 403 Forbidden, 101 Switching Protocols, 403 Forbidden, 101 Switching Protocols
+    })
+    api.serve(server)
+  }
+
+  // A refusal goes through `errors` like any other, and the status stays.
+  let own = http.app().errors(status => http.status(status, "no: ${status.code}")).post("/x", _ => "x")
+  let refused = own.handle(http.request("POST", "/x", headers: [http.Header { name: "Sec-Fetch-Site", value: "cross-site" }]))
+  print("${refused.status.code} ${refused.body}") // expect: 403 no: 403
+  // The same check with no socket, and a raw app's opt-out.
+  let raw = http.app().post("/x", _ => "x").crossOrigin(.Allow).post("/y", _ => "y")
+  let from = [http.Header { name: "Origin", value: "https://evil.test" }, http.Header { name: "Host", value: "api.test" }]
+  print("${raw.handle(http.request("POST", "/x", headers: from)).status.code} ${raw.handle(http.request("POST", "/y", headers: from)).status.code}") // expect: 403 200
+
+  // Files and versions of a route get the headers once, whichever version answers.
+  let origin = [http.Header { name: "Origin", value: "https://app.example.com" }]
+  let allowed = (r: http.Response) => r.headers.value.split("\r\n").filter(line => line.startsWith("Access-Control-Allow-Origin")).length
+  let files = http.api().cors(["https://app.example.com"]).static("/", "tests/http_static/public").app
+  print("${allowed(files.handle(http.request("GET", "/", headers: origin)))}") // expect: 1
+  let versioned = http.api()
+    .versions(["1", "2"], resolve: [http.byHeader("API-Version")], defaultVersion: "1")
+    .cors(["https://app.example.com"])
+    .get("/v", _ => Ok("one"))
+    .get("/v", _ => Ok("two")).since("2")
+    .app
+  let second = origin.add(http.Header { name: "API-Version", value: "2" })
+  print("${allowed(versioned.handle(http.request("GET", "/v", headers: origin)))} ${allowed(versioned.handle(http.request("GET", "/v", headers: second)))} ${versioned.handle(http.request("GET", "/v", headers: second)).body}") // expect: 1 1 "two"
+
+  // What `cors` refuses to be told.
+  let wrong = ["https://app.example.com/", "app.example.com", "https://*", "https://a.*.example.com", "*", "https://x.test?a"]
+  print(wrong.map(origin => "${catchPanic(() => http.app().cors(["https://ok.test", origin])).isErr()}").join(" ")) // expect: true true true true true true
+  print("${catchPanic(() => http.app().cors(["*"], credentials: true)).isErr()} ${catchPanic(() => http.app().cors([])).isErr()} ${catchPanic(() => http.app().cors(["https://ok.test"], headers: ["X Y"])).isErr()}") // expect: true true true
+  print("${catchPanic(() => http.app().cors(["http://localhost:5173", "https://*.example.com", "app+x://id", "http://[::1]:8080"], credentials: true)).isErr()}") // expect: false
+}

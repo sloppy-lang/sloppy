@@ -1,0 +1,29 @@
+import std/resilience { withTimeout }
+
+fn slow(ms: int): string {
+  sleep(Duration.millis(ms))
+  return "took ${ms} ms"
+}
+
+fn main() {
+  for ms in [5, 500] {
+    match withTimeout(Duration.millis(50), () => slow(ms)) {
+      Ok(said) => print(said)
+      Err(_) => print("gave up on the one that takes ${ms} ms")
+    }
+  }
+
+  let ticks: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      for n in 1..=3 {
+        sleep(Duration.millis(10))
+        ticks.send(n)
+      }
+    })
+    while let Recv.Item(n) = ticks.recvWithin(Duration.millis(100)) {
+      print("tick ${n}")
+    }
+    print("no tick for 100 ms")
+  }
+}

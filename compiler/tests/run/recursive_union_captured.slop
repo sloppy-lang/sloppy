@@ -1,0 +1,31 @@
+import std/collections { Map }
+
+// A closure capturing a union with a lot of itself in it. Asking whether that can be shared used to take as long as its self-references to the power of 16.
+type Expr =
+  | Num(int)
+  | Neg(Expr)
+  | Not(Expr)
+  | Abs(Expr)
+  | Sqrt(Expr)
+  | Add { a: Expr, b: Expr }
+  | Sub { a: Expr, b: Expr }
+  | Mul { a: Expr, b: Expr }
+  | Call(List<Expr>)
+  | Fields(Map<string, Expr>)
+
+fn size(e: Expr): int {
+  return match e {
+    Expr.Num(_) => 1
+    Expr.Neg(x) | Expr.Not(x) | Expr.Abs(x) | Expr.Sqrt(x) => 1 + size(x)
+    Expr.Add { a, b } | Expr.Sub { a, b } | Expr.Mul { a, b } => 1 + size(a) + size(b)
+    Expr.Call(xs) => xs.fold(1, (n, x) => n + size(x))
+    Expr.Fields(xs) => xs.values().fold(1, (n, x) => n + size(x))
+  }
+}
+
+fn main() {
+  let e = Expr.Add { a: Expr.Num(1), b: Expr.Neg(Expr.Call([Expr.Num(2)])) }
+  scope s {
+    s.spawn(() => print("${size(e)}")) // expect: 5
+  }
+}

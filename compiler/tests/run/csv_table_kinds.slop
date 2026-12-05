@@ -1,0 +1,15 @@
+// A column of a table is a number only if every cell reads back as it's written, and each kind is asked of every cell: `007`, `+5`,
+// `1e3` and a number too long for an `int` are text, and so is a column of `1` and `true`.
+import std/csv
+
+let table = csv.table("csv_table_kinds.csv")
+
+fn main() {
+  for row in table.rows() {
+    print("${row.code} ${row.flag} ${row.n} ${row.ratio + 0.25} ${row.big} ${row.neg + 1} ${!row.yes}")
+  }
+  // expect: 007 1 +5 1.25 99999999999999999999 -2 false
+  // expect: 12 true 1e3 2.75 1 1 true
+  let code: string = table.rows()[0].code
+  print("${code.length}") // expect: 3
+}

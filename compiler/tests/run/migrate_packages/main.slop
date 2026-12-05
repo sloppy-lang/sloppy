@@ -1,0 +1,46 @@
+// Every package with a `schema` has a `db.migrate()` of its own, and they share a database: each is counted under its own name in `sloppy_migrations`.
+import std/queue
+import store
+import peek
+import std/sql { DbError, Db }
+
+schema sqlite {
+  create table items (id integer primary key, name text not null);
+}
+
+fn run(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try store.install(db)
+  try queue.install(db)
+  print((try peek.applied(db)).join(", ")) // expect: (program) 1, std/queue 1, std/queue 2, std/queue 3, std/queue 4, store 1, store 2
+
+  // Again changes nothing, where `create table` would fail if it ran twice.
+  try db.migrate()
+  try store.install(db)
+  try queue.install(db)
+  try store.put(db, "a", 3)
+  print("${try store.total(db)}") // expect: 3
+
+  // A migration that isn't what was applied stops it, before anything else is.
+  try peek.spoil(db, "store", 1)
+  match store.install(db) {
+    Ok(_) => print("applied over a changed migration")
+    Err(e) => print("${e.state}: ${e.message}") // expect: SL005: migration 1 of `store` isn't what this database had applied, so it's been changed since: put the change in a new migration instead
+  }
+
+  // A file `db.migrate()` counted in `user_version` has had that many of the program's, and only the program's.
+  let old = try Db.open(":memory:")
+  try peek.fromBefore(old)
+  try old.migrate()
+  try store.install(old)
+  print((try peek.applied(old)).join(", ")) // expect: (program) 1, store 1, store 2
+  return Ok()
+}
+
+fn main() {
+  match run() {
+    Ok(_) => print("done") // expect: done
+    Err(e) => print("failed: ${e.state} ${e.message}")
+  }
+}

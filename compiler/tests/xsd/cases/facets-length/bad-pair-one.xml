@@ -1,0 +1,4 @@
+<!-- wrong: pair: one item where exactly two are needed, though it is two characters -->
+<root>
+  <pair>12</pair>
+</root>

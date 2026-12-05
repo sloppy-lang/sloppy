@@ -1,0 +1,161 @@
+import std/tasks { catchPanic }
+
+// A panic unwinds its task, cancels its siblings, and comes out of the scope. `catchPanic` stops one, and a panic that nobody
+// stops exits with 101 like any other, with everything released on the way: this runs with leak checking.
+fn note(s: string) { print(s) }
+
+fn boom(why: string): int {
+  defer note("boom cleaned up")
+  let held = "held ${why}"
+  if why.length > 0 { panic("boom: ${held}") }
+  note("not reached")
+  return held.length
+}
+
+fn caught() {
+  let result = catchPanic(() => boom("a"))
+  note("${debug(result)}")
+  // In the middle of building things: a list literal, a string, and arguments.
+  let parts = catchPanic(() => ["kept ${1}", "${boom("b")}", "never"])
+  note("${parts.isErr()}")
+}
+
+fn traps() {
+  let zero = 0
+  note("${debug(catchPanic(() => 1 / zero))}")
+  // Nothing after the failed operation happens, even in the same closure.
+  note("${catchPanic(() => {
+    let x = 1 / zero
+    note("reached with ${x}")
+    return x
+  }).isErr()}")
+  let big = 9223372036854775807
+  note("${catchPanic(() => big + 1).isErr()}")
+  note("${catchPanic(() => i32(big)).isErr()}")
+  note("${catchPanic(() => -(-big - 1)).isErr()}")
+  var n = big
+  note("${catchPanic(() => { n += 1 }).isErr()}")
+  let _ = n
+  let sorted = catchPanic(() => ["a", "b", "c"].sortedBy(s => { if s == "b" { panic("bad key") } return s }))
+  note("${sorted.isErr()}")
+  note("${debug(catchPanic(() => ["x"].sortedBy(s => s.length)))}")
+}
+
+fn cleanupAfterPanicStillRuns() {
+  let result = catchPanic(() => {
+    defer note("deferred, not skipped")
+    defer {
+      // A cleanup that does real work, including a call that can fail, while unwinding.
+      note("cleanup called ${"${1 + 1}"}")
+    }
+    panic("first")
+  })
+  note("${debug(result)}")
+}
+
+fn panicInCleanup() {
+  let result = catchPanic(() => {
+    defer note("the outer cleanup still runs")
+    defer panic("in cleanup")
+    note("body")
+  })
+  note("${debug(result)}")
+}
+
+// A value in the middle of being used when the cleanup fails: it's released once, not twice.
+fn panicInCleanupOfAReturn() {
+  let result = catchPanic(() => {
+    defer panic("in cleanup of a return")
+    return "${1 + 1} pending".length
+  })
+  note("${debug(result)}")
+}
+
+fn panicInTaskCancelsSiblings() {
+  let result = catchPanic(() => {
+    let never: Channel<int> = Channel.bounded(1)
+    scope s {
+      s.spawn(() => {
+        defer note("sibling cleaned up")
+        let _ = never.recv()
+      })
+      s.spawn(() => { panic("task failed") })
+      note("body waits")
+      // The owner is parked in its own block, not at the end of the scope, and it's woken too.
+      let _ = never.recv()
+      note("not reached")
+    }
+    note("not reached either")
+  })
+  note("${debug(result)}")
+  // The task that owned the scope wasn't itself cancelled for good: it can block again.
+  sleep(Duration.millis(1))
+  note("still working")
+}
+
+fn cancelIsNotCaught(): int {
+  scope s {
+    s.spawn(() => {
+      // The cancel goes straight through, since this task is on its way out.
+      let result = catchPanic(() => { sleep(Duration.seconds(100)) })
+      note("not reached ${result.isErr()}")
+    })
+    yield()
+    return 4
+  }
+}
+
+fn spawnAfterTheEnd() {
+  let handle = Channel.bounded(1)
+  scope s {
+    handle.send(s)
+  }
+  let late = handle.recv() else { return }
+  note("${debug(catchPanic(() => late.spawn(() => note("never"))))}")
+}
+
+fn main() {
+  caught()
+  // expect: boom cleaned up
+  // expect: Err("boom: held a")
+  // expect: boom cleaned up
+  // expect: true
+  traps()
+  // expect: Err("division by zero")
+  // expect: true
+  // expect: true
+  // expect: true
+  // expect: true
+  // expect: true
+  // expect: true
+  // expect: Ok(["x"])
+  cleanupAfterPanicStillRuns()
+  // expect: cleanup called 2
+  // expect: deferred, not skipped
+  // expect: Err("first")
+  panicInCleanup()
+  // expect: body
+  // expect: the outer cleanup still runs
+  // expect: Err("in cleanup")
+  panicInCleanupOfAReturn()
+  // expect: Err("in cleanup of a return")
+  panicInTaskCancelsSiblings()
+  // expect: body waits
+  // expect: sibling cleaned up
+  // expect: Err("task failed")
+  // expect: still working
+  print("${cancelIsNotCaught()}")
+  // expect: 4
+  spawnAfterTheEnd()
+  // expect: Err("this scope has already ended")
+
+  // Nobody stops this one. The scope's other task is cancelled, and the exit code is a panic's.
+  scope s {
+    s.spawn(() => { defer note("cancelled at the end"); sleep(Duration.seconds(100)) })
+    s.spawn(() => { panic("unhandled ${1}") })
+  }
+  note("not reached")
+  // expect: cancelled at the end
+}
+// expect-exit: 101
+// expect-stderr: unhandled 1

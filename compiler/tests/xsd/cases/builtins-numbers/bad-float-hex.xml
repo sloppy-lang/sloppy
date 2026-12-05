@@ -1,0 +1,4 @@
+<!-- wrong: float: hexadecimal notation -->
+<root>
+  <float>0x1p3</float>
+</root>

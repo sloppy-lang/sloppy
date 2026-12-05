@@ -1,0 +1,103 @@
+---
+title: Routes
+group: Servers
+order: 1
+---
+
+These pages put the shelf behind HTTP. `import std/http` is a server, and `http.api()` builds routes that declare what they take and return: a handler gets its path, query and body already decoded into types, and returns a `Result`.
+
+<Sample file="routes.slop" locked="it needs a server" />
+
+Nothing here listens. `api.app.handle(request)` returns what the server would send back, and tests use it the same way. A page can't build a server, so the output is from when the site was built.
+
+What a route takes is declared in its type arguments, passed by name:
+
+- `Path = BookPath` parses `:id` as an `int`.
+- `Body = NewBook` decodes the JSON body.
+- The ones not written keep their defaults.
+
+Any type can be decoded from a request and encoded in a response, if everything in it can. [On the wire](/docs/wire) has the rules. `: Marshal` on a type makes the compiler report at the type when it can't.
+
+## What's sent back
+
+| The handler returns | The client gets |
+|---|---|
+| `Ok(value)` | 200, with the value as JSON |
+| `Ok(http.created(value))` | 201, with the value, and `.at(path)` adds a `Location` |
+| `Ok()` | 204, with no body |
+| `Err(e)`, where `e`'s type conforms to `http.HttpError` | the error's own `status`, with its `code` and its fields as a problem |
+| any other `Err` | 500, with nothing of the error in it |
+
+A problem is the JSON of RFC 9457, sent as `application/problem+json`: that's the 404 above. Its `code` is for a program to act on, and stays the same when the wording changes.
+
+The 500 reveals nothing of an error's contents, whatever methods it has, and the server prints what failed to stderr.
+
+## Invalid requests
+
+A request that doesn't fit never reaches the handler. `/books/first` isn't a number, so that's a 400. The last request is wrong twice, and the response has both: `fields` says where in the body each one is. `http.api(pathForm: .Pointer)` writes those places as JSON Pointer, as `/lines/0/quantity`.
+
+A [type with rules](/docs/rules) is held to them the same way, so a handler never sees a value that violates one.
+
+## Guards and groups
+
+<Sample file="guards.slop" locked="it needs a server" />
+
+A guard is a function that runs before a route's path, query and body are decoded. Its `Ok` value is `req.ctx` in the handler, and its `Err` becomes a response as a handler's would, as the 401 above. It covers the routes added after it. Inside a group, it ends where the group does, so `/about` is open.
+
+A group's routes come after its prefix, and its `/` is the prefix itself.
+
+<Figure id="request-path" />
+
+## Serving
+
+`.listen` binds and serves until the program is stopped:
+
+```slop fragment
+import std/http
+
+fn serve(): Result<void> {
+  return http.api()
+    .get("/health", _ => Ok("up"))
+    .listen("127.0.0.1", 8080, workers: http.cores())
+}
+```
+
+Each connection is a task. `workers: http.cores()` runs a thread per core. Without `workers:` there's one. A server listens on IPv4 only: `listen`, `bind` and `start` take an IPv4 address such as `127.0.0.1` or `0.0.0.0`, not a host name or an IPv6 address.
+
+A handler is a plain `fn`, so it can't capture anything mutable. Requests share state through an [`Atom`](/library/tasks#Atom) or a [pool of connections](/docs/connections#a-pool).
+
+SIGTERM or Ctrl-C stops it. Requests in progress get `drainTimeout` to finish, then `listen` returns, and `main`'s `defer`s run. `stopDelay` in its limits keeps it serving for a while first, so a load balancer notices it's stopping: `.withLimits(http.defaultLimits() with { stopDelay: Duration.seconds(5) })`.
+
+- A second SIGTERM or SIGINT during a stop ends the program at once, with exit code 128 plus the signal. A stop that finishes as usual exits with 0.
+- If a request is still stuck a second after `drainTimeout`, the program ends without it and without running its `defer`s.
+- On Kubernetes, keep `stopDelay` plus `drainTimeout` under the pod's `terminationGracePeriodSeconds`. Under `sloppy run --watch`, a stop doesn't wait for `stopDelay`.
+- A stack overflow in a handler ends the whole process, every worker included. A panic only fails that request with a 500.
+
+## Limits on what clients send
+
+The same limits bound what clients can make the server hold:
+
+- A body over `maxBody`, 1 MiB, gets a 413.
+- A head over `maxHead`, 16 KiB, or with more than 100 headers, gets a 431.
+- All bodies together, over every connection and worker, can hold `maxBodiesHeld`, 256 MiB, counted as they arrive. A request that would go past that gets a 503.
+- An upload read as it comes counts only what's waiting to be read.
+
+## Requests from other sites
+
+A request that can change something, by any method but `GET`, `HEAD` and `OPTIONS`, is rejected with a 403 when a page on another site sends it. A request from `curl` or another server is handled as usual.
+
+`.cors(["https://app.example.com"])` allows that site's pages, and `.crossOrigin(.Allow)` turns the check off for the routes after it.
+
+## The rest
+
+What a client sees of a record, and what it may change, are [views and changes](/docs/views), two pages on.
+
+[`http`](/library/http) has the rest: cookies, files, streams of events, WebSockets, HTTP/2, versions, health checks and rate limits. Some limits of the server:
+
+- A TLS private key protected by a password isn't supported. `bind` returns an error naming the file, and never asks on the terminal.
+- A server has one certificate. A client that asks for another name by SNI still gets that one, and checking it is up to the client.
+- `.static` doesn't answer `Range` requests. It never serves `.well-known`, as it skips every path part that starts with `.`.
+- `.receive` and `.duplex` are only on an `App` so far, not on an `Api` or a `Group`. An `Api` route can't go through an upload's parts itself, and a client made by `openapi.client` can't send a form yet.
+- There's no way yet to say a route is gone from a later API version.
+
+On Linux 6.14 or later, with the kernel's `tls` module loaded (`modprobe tls`, as root), the kernel encrypts what the server sends over TLS 1.3, so files go out with `sendfile`. Without it, OpenSSL encrypts as usual.

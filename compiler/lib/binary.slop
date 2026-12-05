@@ -1,0 +1,178 @@
+// Numbers in bytes, for a file format or a protocol that isn't text.
+//
+//   import std/binary
+//
+//   let w = binary.writer()
+//   w.u8(1)
+//   w.u32be(body.length)
+//   w.bytes(body)
+//   let packet = w.finish()
+//
+//   let r = binary.reader(packet)
+//   let kind = try r.u8()
+//   let size = try r.u32be()
+//   let rest = try r.take(size)
+//
+// `be` is big-endian (most significant byte first, as network protocols use) and `le` is little-endian. These return an `int`, which can't hold every `u64`,
+// so there's no `u64be`: `i64be` reads and writes the same bytes. Floats are IEEE 754's bits, and varints are protobuf's.
+
+extern "sl_binary.h" {
+  type Buffer drops sl_binary_free
+  fn sl_binary_new(): Buffer
+  fn sl_binary_free(b: Buffer)
+  fn sl_binary_int(b: Buffer, value: int, size: int, big: bool)
+  fn sl_binary_set(b: Buffer, at: int, value: int, size: int, big: bool)
+  fn sl_binary_bytes(b: Buffer, data: string)
+  fn sl_binary_size(b: Buffer): int
+  fn sl_binary_finish(b: Buffer): string
+  fn sl_binary_number(data: string, at: int, size: int, big: bool): int
+  fn sl_binary_varint_put(b: Buffer, value: int, zigzag: bool)
+  fn sl_binary_varint_size(data: string, at: int): int
+  fn sl_binary_varint(data: string, at: int, zigzag: bool): int
+  fn sl_binary_crc(data: string, soFar: int, castagnoli: bool): int
+  fn sl_binary_adler(data: string, soFar: int): int
+}
+
+// Bytes being built up. Each byte costs next to nothing, however many there are.
+pub opaque type Writer = { buffer: Buffer }
+
+pub fn writer(): Writer { return Writer { buffer: sl_binary_new() } } // a new one, with nothing in it
+
+fn fits(value: int, bits: int, name: string) {
+  if value < 0 || value >= (1 << bits) { panic("${value} doesn't fit in a `${name}`") }
+}
+
+fn fitsSigned(value: int, bits: int, name: string) {
+  if value < -(1 << (bits - 1)) || value >= (1 << (bits - 1)) { panic("${value} doesn't fit in an `${name}`") }
+}
+
+pub fn Writer.size(self): int { return sl_binary_size(self.buffer) } // how many bytes so far
+
+pub fn Writer.u8(self, value: int) { fits(value, 8, "u8"); sl_binary_int(self.buffer, value, 1, big: true) } // panics if `value` doesn't fit, as do the rest
+pub fn Writer.i8(self, value: int) { fitsSigned(value, 8, "i8"); sl_binary_int(self.buffer, value, 1, big: true) } // from -128 to 127
+pub fn Writer.u16be(self, value: int) { fits(value, 16, "u16"); sl_binary_int(self.buffer, value, 2, big: true) } // 2 bytes, most significant first
+pub fn Writer.u16le(self, value: int) { fits(value, 16, "u16"); sl_binary_int(self.buffer, value, 2, big: false) } // 2 bytes, least significant first
+pub fn Writer.i16be(self, value: int) { fitsSigned(value, 16, "i16"); sl_binary_int(self.buffer, value, 2, big: true) } // 2 bytes, signed
+pub fn Writer.i16le(self, value: int) { fitsSigned(value, 16, "i16"); sl_binary_int(self.buffer, value, 2, big: false) } // 2 bytes, signed
+pub fn Writer.u32be(self, value: int) { fits(value, 32, "u32"); sl_binary_int(self.buffer, value, 4, big: true) } // 4 bytes, most significant first
+pub fn Writer.u32le(self, value: int) { fits(value, 32, "u32"); sl_binary_int(self.buffer, value, 4, big: false) } // 4 bytes, least significant first
+pub fn Writer.i32be(self, value: int) { fitsSigned(value, 32, "i32"); sl_binary_int(self.buffer, value, 4, big: true) } // 4 bytes, signed
+pub fn Writer.i32le(self, value: int) { fitsSigned(value, 32, "i32"); sl_binary_int(self.buffer, value, 4, big: false) } // 4 bytes, signed
+pub fn Writer.i64be(self, value: int) { sl_binary_int(self.buffer, value, 8, big: true) } // 8 bytes, most significant first
+pub fn Writer.i64le(self, value: int) { sl_binary_int(self.buffer, value, 8, big: false) } // 8 bytes, least significant first
+
+// Overwrites 4 bytes from byte `at`, for a length known only after what it counts is written. Panics past what's been written, or if `value` doesn't fit, as
+// `u32be` does.
+pub fn Writer.setU32be(self, at: int, value: int) { self.set(at, value, big: true) }
+pub fn Writer.setU32le(self, at: int, value: int) { self.set(at, value, big: false) } // the same, least significant first
+
+fn Writer.set(self, at: int, value: int, big: bool) {
+  fits(value, 32, "u32")
+  if at < 0 || at + 4 > self.size() { panic("can't write 4 bytes at byte ${at} of ${self.size()}") }
+  sl_binary_set(self.buffer, at, value, 4, big)
+}
+
+pub fn Writer.bytes(self, data: Bytes) { sl_binary_bytes(self.buffer, __unchecked(data)) } // as they are
+pub fn Writer.text(self, text: string) { sl_binary_bytes(self.buffer, text) } // as UTF-8, with no length before it
+
+pub fn Writer.f32be(self, value: float) { self.u32be(value.bits32()) } // 4 bytes of IEEE 754 binary32, most significant first, rounded as `bits32` does
+pub fn Writer.f32le(self, value: float) { self.u32le(value.bits32()) } // 4 bytes of binary32, least significant first
+pub fn Writer.f64be(self, value: float) { self.i64be(value.bits()) } // 8 bytes of IEEE 754 binary64, most significant first
+pub fn Writer.f64le(self, value: float) { self.i64le(value.bits()) } // 8 bytes of binary64, least significant first
+
+// A varint, as protobuf has them: 7 bits a byte, least significant first, with the top bit set on every byte but the last. From 1 to 10 bytes, and a negative
+// `value` takes all 10, as it's written as its 64 bits unsigned, which is how protobuf encodes a negative `int64`.
+pub fn Writer.uvarint(self, value: int) { sl_binary_varint_put(self.buffer, value, zigzag: false) }
+
+// A zig-zag varint, as protobuf's `sint64` and Kafka's records have them: 0, -1, 1 and -2 go as 0, 1, 2 and 3, so a small number of either sign is short.
+pub fn Writer.varint(self, value: int) { sl_binary_varint_put(self.buffer, value, zigzag: true) }
+
+pub fn Writer.finish(self): Bytes { return Bytes(sl_binary_finish(self.buffer)) } // all of it, without copying; the writer starts again empty
+
+// Bytes being read in order. A read that needs more bytes than are left is an `Err` that says what it was reading, where, and how many were left, as "needed 4
+// bytes for a u32 at offset 17, and 2 are left". Then none are used up.
+pub mutable opaque type Reader = { data: Bytes, var at: int }
+
+pub fn reader(data: Bytes): Reader { return Reader { data, at: 0 } } // one at the start of `data`
+
+pub fn Reader.position(self): int { return self.at } // how many bytes have been read
+pub fn Reader.remaining(self): int { return self.data.length - self.at } // how many are left
+pub fn Reader.seek(self, to: int) { // panics past the end
+  if to < 0 || to > self.data.length { panic("can't go to byte ${to} of ${self.data.length}") }
+  self.at = to
+}
+
+fn Reader.short(self, needed: string, what: string): Error {
+  let left = self.remaining()
+  let rest = if left == 0 { "none are" } else if left == 1 { "1 is" } else { "${left} are" }
+  return Error("needed ${needed}${what} at offset ${self.at}, and ${rest} left")
+}
+
+fn bytes(count: int): string { return if count == 1 { "1 byte" } else { "${count} bytes" } }
+
+fn Reader.number(self, size: int, what: string, big: bool): Result<int> {
+  if self.remaining() < size { return Err(self.short(bytes(size), " for ${what}")) }
+  let value = sl_binary_number(__unchecked(self.data), self.at, size, big)
+  self.at += size
+  return Ok(value)
+}
+
+fn Reader.signed(self, size: int, what: string, big: bool): Result<int> {
+  let v = try self.number(size, what, big)
+  let bits = size * 8
+  return Ok(if v >= (1 << (bits - 1)) { v - (1 << bits) } else { v })
+}
+
+pub fn Reader.u8(self): Result<int> { return self.number(1, "a u8", big: true) } // 1 byte
+pub fn Reader.i8(self): Result<int> { return self.signed(1, "an i8", big: true) } // 1 byte, signed
+pub fn Reader.u16be(self): Result<int> { return self.number(2, "a u16", big: true) } // 2 bytes, most significant first
+pub fn Reader.u16le(self): Result<int> { return self.number(2, "a u16", big: false) } // 2 bytes, least significant first
+pub fn Reader.i16be(self): Result<int> { return self.signed(2, "an i16", big: true) } // 2 bytes, signed
+pub fn Reader.i16le(self): Result<int> { return self.signed(2, "an i16", big: false) } // 2 bytes, signed
+pub fn Reader.u32be(self): Result<int> { return self.number(4, "a u32", big: true) } // 4 bytes, most significant first
+pub fn Reader.u32le(self): Result<int> { return self.number(4, "a u32", big: false) } // 4 bytes, least significant first
+pub fn Reader.i32be(self): Result<int> { return self.signed(4, "an i32", big: true) } // 4 bytes, signed
+pub fn Reader.i32le(self): Result<int> { return self.signed(4, "an i32", big: false) } // 4 bytes, signed
+pub fn Reader.i64be(self): Result<int> { return self.number(8, "an i64", big: true) } // 8 bytes, most significant first
+pub fn Reader.i64le(self): Result<int> { return self.number(8, "an i64", big: false) } // 8 bytes, least significant first
+
+pub fn Reader.f32be(self): Result<float> { return Ok(float.fromBits32(try self.number(4, "an f32", big: true))) } // IEEE 754 binary32, most significant first
+pub fn Reader.f32le(self): Result<float> { return Ok(float.fromBits32(try self.number(4, "an f32", big: false))) } // binary32, least significant first
+pub fn Reader.f64be(self): Result<float> { return Ok(float.fromBits(try self.number(8, "an f64", big: true))) } // IEEE 754 binary64, most significant first
+pub fn Reader.f64le(self): Result<float> { return Ok(float.fromBits(try self.number(8, "an f64", big: false))) } // binary64, least significant first
+
+// A varint, as `Writer.uvarint` writes it. All 64 bits are returned, so one of 2^63 or more is negative, as `i64be` would read the same bits. One that runs past the
+// end, goes on past 10 bytes, or has bits past the 64th is an `Err`. A longer form than needed, as `[0x80, 0x00]` for 0, is accepted, as protobuf accepts it.
+pub fn Reader.uvarint(self): Result<int> { return self.varying(zigzag: false) }
+
+pub fn Reader.varint(self): Result<int> { return self.varying(zigzag: true) } // a zig-zag varint, as `Writer.varint` writes it, with the same errors
+
+fn Reader.varying(self, zigzag: bool): Result<int> {
+  let data = __unchecked(self.data)
+  let size = sl_binary_varint_size(data, self.at)
+  if size == 0 { return Err(self.short(if self.remaining() == 0 { "1 byte" } else { "more than ${bytes(self.remaining())}" }, " for a varint")) }
+  if size == -1 { return Err(Error("the varint at offset ${self.at} goes on past 10 bytes")) }
+  if size == -2 { return Err(Error("the varint at offset ${self.at} doesn't fit in 64 bits")) }
+  let value = sl_binary_varint(data, self.at, zigzag)
+  self.at += size
+  return Ok(value)
+}
+
+// `count` bytes, as they are. A negative `count` is an `Err` too, so a length read from input can go straight here.
+pub fn Reader.take(self, count: int): Result<Bytes> {
+  if count < 0 { return Err(Error("can't take ${count} bytes at offset ${self.at}")) }
+  if self.remaining() < count { return Err(self.short(bytes(count), "")) }
+  let part = self.data.slice(self.at, to: self.at + count)
+  self.at += count
+  return Ok(part)
+}
+
+// CRC-32 of `data`, as zip, gzip, PNG and Ethernet have it: `crc32("123456789".toBytes())` is 0xCBF43926. For data that comes in pieces, `continuing` is what the
+// pieces before came to: `sum = binary.crc32(piece, continuing: sum)`.
+pub fn crc32(data: Bytes, continuing: int = 0): int { return sl_binary_crc(__unchecked(data), continuing, castagnoli: false) }
+
+// CRC-32C, Castagnoli's, as Kafka, iSCSI and ext4 have it: 0xE3069283 for the same nine digits. `continuing` is as for `crc32`.
+pub fn crc32c(data: Bytes, continuing: int = 0): int { return sl_binary_crc(__unchecked(data), continuing, castagnoli: true) }
+
+// Adler-32, as zlib has it: 0x091E01DE for the same nine digits. It starts at 1, not 0, and `continuing` is what the pieces before came to.
+pub fn adler32(data: Bytes, continuing: int = 1): int { return sl_binary_adler(__unchecked(data), continuing) }

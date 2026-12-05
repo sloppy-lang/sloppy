@@ -1,0 +1,706 @@
+// Secure random bytes, hashes, one-time codes, signatures, encryption and password hashing. Random bytes, the SHA hashes, BLAKE3, HMAC, HKDF, PBKDF2, one-time codes
+// and comparing secrets need no OpenSSL. Signatures, AES-256-GCM and Argon2id are OpenSSL's, which is linked only into programs that call one of them. Hex, base32
+// and base64 are methods of `Bytes`, as `tag.toHex()` and `Bytes.fromHex(text)`.
+//
+//   import std/crypto
+//
+//   let token = crypto.randomBytes(32).toBase64(url: true, padding: false)
+//   let challenge = crypto.sha256(verifier).toBase64(url: true, padding: false)
+//   if crypto.equal(token, given) { ... }
+//
+// Checking a webhook's signature, sent as hex in a header, over the raw body:
+//
+//   let sent = header?.stripPrefix("sha256=") ?? ""
+//   let tag = Bytes.fromHex(sent) else { return refused }
+//   if !crypto.verifyHmacSha256(secret, body, tag) { return refused }
+//
+// Checking one signed with Ed25519, as Discord signs an interaction: over the timestamp and then the body, with the application's public key given in hex.
+//
+//   let key = try crypto.ed25519PublicKey(Bytes.fromHex(publicKeyHex) ?? Bytes.new([]))
+//   let signature = Bytes.fromHex(req.header("X-Signature-Ed25519") ?? "") else { return refused }
+//   if crypto.verify(.Ed25519, key, "${req.header("X-Signature-Timestamp") ?? ""}${body}", signature).isErr() { return refused }
+//
+// Storing a password, and checking one:
+//
+//   let stored = crypto.hashPassword(password)
+//   if !(try crypto.verifyPassword(given, stored)) { return refused }
+//
+// Checking the code from a user's authenticator app, against the key kept with the user, and refusing one that was already used:
+//
+//   let totp = crypto.Totp { key: try crypto.otpKeyFromBase32(user.otpKey) }
+//   let step = totp.verify(given) else { return refused }
+//   if step <= user.lastStep { return refused }
+import std/json
+import std/time { Instant, Now }
+import std/format { Redacted }
+
+extern "sl_crypto.h" {
+  fn sl_crypto_random(count: int): string?
+  fn sl_crypto_sha256(data: string): string
+  fn sl_crypto_hmac_sha256(key: string, message: string): string
+  fn sl_crypto_hkdf_sha256(key: string, salt: string, info: string, length: int): string
+  fn sl_crypto_equal(a: string, b: string): bool
+}
+
+fn raw(data: string | Bytes): string {
+  return match data {
+    text: string => text
+    bytes: Bytes => __unchecked(bytes)
+  }
+}
+
+// `count` bytes from the system's secure source, as a key or session id needs. Panics rather than return anything weaker, since a program can't use less.
+pub fn randomBytes(count: int): Bytes {
+  if count < 0 { panic("`randomBytes` can't make ${count} bytes") }
+  return Bytes(sl_crypto_random(count).expect("the system has no secure random bytes to give"))
+}
+
+pub fn sha256(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha256(raw(data))) } // the 32 bytes of its hash
+
+// What `hmac`, `hkdfSha256` and `pbkdf2` take as a key or a password. `config` reads secrets as `Redacted<string>`, which goes in as is, with no `reveal()` that could leak it.
+pub alias Key = string | Bytes | Redacted<string>
+
+fn rawKey(key: Key): string {
+  return match key {
+    text: string => text
+    bytes: Bytes => __unchecked(bytes)
+    secret: Redacted<string> => secret.reveal()
+  }
+}
+
+// The message's 32-byte HMAC-SHA256 tag under `key` (RFC 2104): only someone with the key could have made it for that message. Send it as `tag.toHex()` or
+// `tag.toBase64(url: true, padding: false)`. To check a received one, use `verifyHmacSha256`, never `==`.
+pub fn hmacSha256(key: Key, message: string | Bytes): Bytes { return Bytes(sl_crypto_hmac_sha256(rawKey(key), raw(message))) }
+
+// Whether `tag` is the message's HMAC-SHA256 under `key`. It compares as `equal` does, so a wrong tag doesn't reveal how much of it was right. A tag of the wrong
+// length is just false.
+pub fn verifyHmacSha256(key: Key, message: string | Bytes, tag: Bytes): bool {
+  return sl_crypto_equal(sl_crypto_hmac_sha256(rawKey(key), raw(message)), __unchecked(tag))
+}
+
+// `length` bytes made from `key` with HKDF-SHA256 (RFC 5869), extracting with `salt` and then expanding with `info`. It makes keys of their own from one secret,
+// such as one to encrypt with and one to sign with: give each a different `info`, as in `crypto.hkdfSha256(secret, 32, info: "cookies")`. The salt can be left
+// out, and it's better as random bytes kept beside what was made. Panics for a `length` over 8160, which is as much as HKDF-SHA256 can make.
+pub fn hkdfSha256(key: Key, length: int, salt: string | Bytes = "", info: string | Bytes = ""): Bytes {
+  if length < 0 || length > 255 * 32 { panic("HKDF-SHA256 makes from 0 to 8160 bytes, and this asked for ${length}") }
+  return Bytes(sl_crypto_hkdf_sha256(rawKey(key), raw(salt), raw(info), length))
+}
+
+// Whether they're the same, in time that depends on their length, not on where they differ. Use it for secrets, where `==` would reveal how much of a guess was
+// right.
+pub fn equal(a: string | Bytes, b: string | Bytes): bool { return sl_crypto_equal(raw(a), raw(b)) }
+
+extern "sl_crypto.h" {
+  fn sl_crypto_sha1(data: string): string
+  fn sl_crypto_sha384(data: string): string
+  fn sl_crypto_sha512(data: string): string
+  fn sl_crypto_hmac(hash: int, key: string, message: string): string
+  fn sl_crypto_hotp(hash: int, key: string, counter: int, digits: int): string
+  type __Derived drops sl_crypto_derived_free
+  fn sl_crypto_derived_free(derived: __Derived)
+  fn sl_crypto_derived_new(size: int): __Derived
+  blocking fn sl_crypto_pbkdf2(derived: __Derived, hash: int, password: string, salt: string, iterations: int)
+  fn sl_crypto_derived_bytes(derived: __Derived): string
+}
+
+// The 20 bytes of its SHA-1 hash. It's here because protocols still require it: TOTP by default, the WebSocket handshake, git's object ids and older webhook
+// signatures.
+pub fn sha1(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha1(raw(data))) }
+
+pub fn sha384(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha384(raw(data))) } // the 48 bytes of its hash
+pub fn sha512(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha512(raw(data))) } // the 64 bytes of its hash
+
+extern "sl_crypto.h" {
+  fn sl_crypto_blake3(data: string): string
+  fn sl_crypto_sha3(data: string, size: int): string
+  fn sl_crypto_blake3_hashing(): __Hashing
+  fn sl_crypto_sha3_hashing(size: int): __Hashing
+}
+
+pub fn blake3(data: string | Bytes): Bytes { return Bytes(sl_crypto_blake3(raw(data))) } // the 32 bytes of its BLAKE3 hash
+
+pub fn sha3_256(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha3(raw(data), 32)) } // the 32 bytes of its SHA3-256 hash (FIPS 202)
+pub fn sha3_512(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha3(raw(data), 64)) } // the 64 bytes of its SHA3-512 hash (FIPS 202)
+
+// Which hash `hmac`, `pbkdf2` and one-time codes are made with, where that's a setting. `Sha1` is here because protocols still require it.
+pub type Hash =
+  | Sha1
+  | Sha256
+  | Sha384
+  | Sha512
+
+// Its number in lib/sl_crypto.h.
+fn Hash.code(self): int {
+  return match self {
+    Hash.Sha1 => 0
+    Hash.Sha256 => 1
+    Hash.Sha384 => 2
+    Hash.Sha512 => 3
+  }
+}
+
+pub fn Hash.size(self): int { // the bytes in one of its hashes, and in an HMAC tag made with it: 20, 32, 48 or 64
+  return match self {
+    Hash.Sha1 => 20
+    Hash.Sha256 => 32
+    Hash.Sha384 => 48
+    Hash.Sha512 => 64
+  }
+}
+
+pub fn Hash.digest(self, data: string | Bytes): Bytes { // the hash of `data`, as `sha1`, `sha256`, `sha384` or `sha512` returns it
+  return match self {
+    Hash.Sha1 => sha1(data)
+    Hash.Sha256 => sha256(data)
+    Hash.Sha384 => sha384(data)
+    Hash.Sha512 => sha512(data)
+  }
+}
+
+// The message's HMAC tag under `key` (RFC 2104), made with the hash given and as long as one of its hashes. `hmacSha256` is this with `.Sha256`, and a program with
+// only that links one hash, not four. To check a received tag, use `verifyHmac`, never `==`.
+pub fn hmac(hash: Hash, key: Key, message: string | Bytes): Bytes { return Bytes(sl_crypto_hmac(hash.code(), rawKey(key), raw(message))) }
+
+// Whether `tag` is the message's HMAC under `key` with the hash given. It compares as `equal` does, so a wrong tag doesn't reveal how much of it was right. A tag of
+// the wrong length is just false.
+pub fn verifyHmac(hash: Hash, key: Key, message: string | Bytes, tag: Bytes): bool {
+  return sl_crypto_equal(sl_crypto_hmac(hash.code(), rawKey(key), raw(message)), __unchecked(tag))
+}
+
+extern "sl_crypto.h" {
+  type __Hashing drops sl_crypto_hashing_free
+  fn sl_crypto_hashing_free(hashing: __Hashing)
+  fn sl_crypto_hashing_new(hash: int, key: string, keyed: bool): __Hashing
+  fn sl_crypto_hashing_add(hashing: __Hashing, data: string)
+  fn sl_crypto_hashing_finish(hashing: __Hashing): string
+  type __HashedFile drops sl_crypto_file_free
+  fn sl_crypto_file_free(file: __HashedFile)
+  fn sl_crypto_file_new(): __HashedFile
+  blocking fn sl_crypto_file_open(file: __HashedFile, path: string): bool
+  fn sl_crypto_file_error(file: __HashedFile): string
+  fn sl_crypto_file_size(file: __HashedFile): int
+  blocking fn sl_crypto_file_hash(file: __HashedFile, hashing: __Hashing, at: int, most: int): int
+}
+
+// A hash, or an HMAC, of something that comes a piece at a time, so it never has to be in memory at once: `add` each piece, however it's cut, then `finish`.
+//
+//   let hasher = crypto.hasher(.Sha256)
+//   while let piece = try res.next() { hasher.add(piece) }
+//   let digest = hasher.finish()
+//
+// It returns what the hash of the pieces joined would. `hashFile` does this for a file.
+pub mutable opaque type Hasher = { state: __Hashing, var finished: bool }
+
+pub fn hasher(hash: Hash): Hasher { return Hasher { state: sl_crypto_hashing_new(hash.code(), "", keyed: false), finished: false } } // a new one for each thing hashed
+
+// A `Hasher` that makes the HMAC tag of what's added under `key`, as `hmac` does of a whole message. Check a received tag with its `verify`, never `==`.
+pub fn hmacHasher(hash: Hash, key: Key): Hasher { return Hasher { state: sl_crypto_hashing_new(hash.code(), rawKey(key), keyed: true), finished: false } }
+
+// A `Hasher` that returns what `blake3` would. These three aren't in `Hash`, so a program that uses `hmac` or `hasher` doesn't carry BLAKE3 or SHA-3.
+pub fn blake3Hasher(): Hasher { return Hasher { state: sl_crypto_blake3_hashing(), finished: false } }
+pub fn sha3_256Hasher(): Hasher { return Hasher { state: sl_crypto_sha3_hashing(32), finished: false } } // a `Hasher` that returns what `sha3_256` would
+pub fn sha3_512Hasher(): Hasher { return Hasher { state: sl_crypto_sha3_hashing(64), finished: false } } // a `Hasher` that returns what `sha3_512` would
+
+pub fn Hasher.add(self, data: string | Bytes) { // the next piece, of any length
+  if self.finished { panic("this hasher has finished, so nothing more can be added: `crypto.hasher` makes a new one") }
+  sl_crypto_hashing_add(self.state, raw(data))
+}
+
+// The hash of everything added, or the tag for an `hmacHasher`. Once, as it uses up what it kept: a second `finish`, or an `add` after it, panics.
+pub fn Hasher.finish(self): Bytes {
+  if self.finished { panic("this hasher has finished already: `crypto.hasher` makes a new one") }
+  self.finished = true
+  return Bytes(sl_crypto_hashing_finish(self.state))
+}
+
+// Finishes, and returns whether `expected` matches the result, comparing as `equal` does, so a wrong tag doesn't reveal how much of it was right.
+pub fn Hasher.verify(self, expected: Bytes): bool { return sl_crypto_equal(__unchecked(self.finish()), __unchecked(expected)) }
+
+// The hash of a file, read a piece at a time, so one of any size takes little memory: `(try crypto.hashFile(.Sha256, path)).toHex()` is what `sha256sum` prints.
+// `offset` and `length` take a part of it, as one part of an upload in parts is. Without `length` it's the rest of the file from `offset`.
+//
+// It's an `Err` if the file can't be read, if `offset` is past its end, or if it ends before `length` bytes from `offset`, as `fetch.fromFile` is. The file is
+// opened once, so one renamed over it meanwhile isn't mixed in. It's hashed as long as it was when it was opened: what's added after isn't, and one that gets
+// shorter is an `Err`. It can be cancelled between pieces.
+pub fn hashFile(hash: Hash, path: string, offset: int = 0, length: int? = None): Result<Bytes, Error> {
+  if offset < 0 || (length ?? 0) < 0 { return Err(Error("a file's `offset` and `length` can't be negative")) }
+  let file = sl_crypto_file_new()
+  if !sl_crypto_file_open(file, path) { return Err(Error("`${path}` can't be read: ${sl_crypto_file_error(file)}")) }
+  let size = sl_crypto_file_size(file)
+  if offset > size { return Err(Error("`${path}` is ${byteCount(size)} long, so byte ${offset} is past its end")) }
+  let wanted = length ?? size - offset
+  if wanted > size - offset { return Err(Error("`${path}` is ${byteCount(size)} long, so it hasn't ${byteCount(wanted)} from byte ${offset}")) }
+  let taking = hasher(hash)
+  var at = offset
+  var left = wanted
+  while left > 0 {
+    let got = sl_crypto_file_hash(file, taking.state, at, left)
+    if got < 0 { return Err(Error("`${path}` can't be read: ${sl_crypto_file_error(file)}")) }
+    if got == 0 { return Err(Error("`${path}` got shorter while it was hashed, ${byteCount(left)} before the end it had")) }
+    at += got
+    left -= got
+    yield() // a call on the pool can't be stopped, so this is where it can
+  }
+  return Ok(taking.finish())
+}
+
+fn byteCount(n: int): string { return if n == 1 { "1 byte" } else { "${n} bytes" } }
+
+// `length` bytes made from `password` with PBKDF2 (RFC 8018), over HMAC with the hash given. It's for passwords another system stored that way, and for SCRAM. For a
+// program's own passwords, `hashPassword` is harder to guess at. It takes as long as `iterations` says, on the blocking pool in a program with tasks, so check a count
+// that comes from outside against a limit first. Panics for fewer than 1 iteration or a negative `length`.
+pub fn pbkdf2(hash: Hash, password: Key, salt: string | Bytes, iterations: int, length: int): Bytes {
+  if iterations < 1 { panic("PBKDF2 takes at least 1 iteration, and this asked for ${iterations}") }
+  if length < 0 { panic("`pbkdf2` can't make ${length} bytes") }
+  let derived = sl_crypto_derived_new(length)
+  sl_crypto_pbkdf2(derived, hash.code(), rawKey(password), raw(salt), iterations)
+  return Bytes(sl_crypto_derived_bytes(derived))
+}
+
+// The secret a server shares with a user's authenticator app, which one-time codes are made from. It shows as `***`. `base32` and `reveal` get it out, to store it
+// with the user, and `Totp.uri` puts it in what the app scans.
+pub opaque type OtpKey = { secret: Redacted<Bytes> }
+
+// A key from its bytes, as stored. It has to be at least 10 bytes, the shortest in use. RFC 4226 asks for 16 and recommends the 20 that `generateOtpKey` makes.
+pub fn otpKey(raw: Bytes | Redacted<Bytes>): Result<OtpKey, Failure> {
+  let bytes = match raw {
+    plain: Bytes => plain
+    secret: Redacted<Bytes> => secret.reveal()
+  }
+  if bytes.length < 10 { return Err(Failure.BadKey { why: "a key for one-time codes is at least 10 bytes, and this is ${bytes.length}" }) }
+  return Ok(OtpKey { secret: Redacted.new(bytes) })
+}
+
+// A key from its base32, as `OtpKey.base32` writes it or as another service shows one to type in: either case, with or without padding, and spaces are skipped.
+pub fn otpKeyFromBase32(text: string | Redacted<string>): Result<OtpKey, Failure> {
+  let bytes = Bytes.fromBase32(revealed(text).replace(" ", "")) else why { return Err(Failure.BadKey { why: "its base32 is wrong, not counting spaces: ${why}" }) }
+  return otpKey(bytes)
+}
+
+pub fn generateOtpKey(): OtpKey { return OtpKey { secret: Redacted.new(randomBytes(20)) } } // a new key of 20 bytes, from the system's secure source
+pub fn OtpKey.reveal(self): Bytes { return self.secret.reveal() } // its bytes, as `otpKey` reads them
+pub fn OtpKey.base32(self): Redacted<string> { return Redacted.new(self.secret.reveal().toBase32(padding: false)) } // as `otpKeyFromBase32` reads it, and as a user types it into an app that can't scan
+
+// One-time codes have 6 to 8 digits, and neither RFC makes them with SHA-384.
+fn otpSettings(hash: Hash, digits: int) {
+  if digits < 6 || digits > 8 { panic("a one-time code has 6 to 8 digits, and this asked for ${digits}") }
+  if hash == Hash.Sha384 { panic("one-time codes are made with SHA-1, SHA-256 or SHA-512, not SHA-384") }
+}
+
+fn otpCode(key: OtpKey, hash: Hash, digits: int, counter: int): string {
+  otpSettings(hash, digits)
+  return sl_crypto_hotp(hash.code(), __unchecked(key.secret.reveal()), counter, digits)
+}
+
+// The last counter from `from` to `to` whose code is `code`. Every one is made and compared as `equal` does, so how long it takes says nothing about which matched
+// or how nearly.
+fn otpMatch(key: OtpKey, hash: Hash, digits: int, code: string, from: int, to: int): int? {
+  var found: int? = None
+  for counter in from..=to {
+    if sl_crypto_equal(otpCode(key, hash, digits, counter), code) { found = Some(counter) }
+  }
+  return found
+}
+
+fn percentEncoded(text: string): string {
+  let out = MutList.empty<string>()
+  let bytes = text.toBytes()
+  for at in 0..bytes.length {
+    let byte = bytes.at(at)
+    // Letters, digits and `-`, `.`, `_`, `~` go as they are.
+    if (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) || byte == 45 || byte == 46 || byte == 95 || byte == 126 {
+      out.push(text.slice(at, to: at + 1))
+    } else {
+      out.push("%${"0123456789ABCDEF".slice(byte >> 4, to: (byte >> 4) + 1)}${"0123456789ABCDEF".slice(byte & 15, to: (byte & 15) + 1)}")
+    }
+  }
+  return out.freeze().join("")
+}
+
+// The Key Uri Format that authenticator apps read: the issuer and the account as the label and the issuer again as a parameter, each percent-encoded, with a space
+// as `%20`, which every app takes.
+fn otpUri(kind: string, key: OtpKey, hash: Hash, digits: int, account: string, issuer: string, last: string): Redacted<string> {
+  otpSettings(hash, digits)
+  let name = match hash {
+    Hash.Sha1 => "SHA1"
+    Hash.Sha256 => "SHA256"
+    _ => "SHA512"
+  }
+  let label = if issuer == "" { percentEncoded(account) } else { "${percentEncoded(issuer)}:${percentEncoded(account)}" }
+  let from = if issuer == "" { "" } else { "&issuer=${percentEncoded(issuer)}" }
+  return Redacted.new("otpauth://${kind}/${label}?secret=${key.base32().reveal()}${from}&algorithm=${name}&digits=${digits}&${last}")
+}
+
+// Time-based one-time codes (TOTP, RFC 6238), which an authenticator app shows for a key it shares with the server: `crypto.Totp { key }` is what the apps take by
+// default, 6 digits that change every 30 seconds, made with SHA-1. Not every app follows other settings, so try the ones a program's users have before changing
+// them. `digits` is from 6 to 8, `period` a whole number of seconds, and `hash` is `.Sha1`, `.Sha256` or `.Sha512`: anything else panics where a code is made.
+//
+//   let totp = crypto.Totp { key: crypto.generateOtpKey() }
+//   let scanned = totp.uri(account: user.email, issuer: "Shop")   // as a QR code, once, and `totp.key.base32()` kept with the user
+//   let step = totp.verify(given) else { return refused }
+//   if step <= user.lastStep { return refused }                   // then keep `step` as the user's `lastStep`
+pub type Totp = { key: OtpKey, digits: int = 6, period: Duration = Duration.seconds(30), hash: Hash = Hash.Sha1 }
+
+fn Totp.seconds(self): int {
+  let seconds = self.period.wholeSeconds()
+  if seconds < 1 || self.period.nanosOfSecond() != 0 { panic("a TOTP period is a whole number of seconds, 1 or more, and this is ${self.period.totalNanos()} nanoseconds") }
+  return seconds
+}
+
+fn Totp.step(self, at: Instant): int { return at.epochSeconds() / self.seconds() }
+
+pub fn Totp.code(self, at: Instant = Now.instant()): string { return otpCode(self.key, self.hash, self.digits, self.step(at)) } // the code an app shows at `at`, with its leading zeros
+
+// The period `code` is for, counted from 1970, which the caller keeps so the code can't be used twice, or `None` if it isn't the code for now or for one of the
+// `window` periods either side. The window allows for a slow typist and a clock that's a little off. A code is good for all of that time, and whoever saw it typed can
+// use it again. Stopping that is the caller's: keep the number this returns with the user, and reject a code whose number isn't above the one kept. Six digits can be
+// guessed in a million tries, so limit how many an account gets too. `code` has to be the digits alone. Every period in the window is checked, each as `equal`
+// compares, so how long it takes says nothing about the code. Panics for a negative `window`.
+pub fn Totp.verify(self, code: string, window: int = 1, at: Instant = Now.instant()): int? {
+  if window < 0 { panic("a TOTP window is 0 or more periods either side, and this is ${window}") }
+  let now = self.step(at)
+  return otpMatch(self.key, self.hash, self.digits, code, now - window, now + window)
+}
+
+// What an authenticator app scans as a QR code to take the key: an `otpauth://totp/` URI with these settings, labelled with the issuer, which is the service's name,
+// and the user's account there. Either can hold any text. It has the key in it, so it's `Redacted` until it's revealed to be drawn, and it shouldn't be logged or
+// sent anywhere but to the user's own page.
+pub fn Totp.uri(self, account: string, issuer: string): Redacted<string> {
+  return otpUri("totp", self.key, self.hash, self.digits, account, issuer, "period=${self.seconds()}")
+}
+
+// Counter-based one-time codes (HOTP, RFC 4226), for a token that makes the next code when its button is pressed. Both sides count, and the server keeps the count
+// with the user. `digits` is from 6 to 8 and `hash` is `.Sha1`, `.Sha256` or `.Sha512`, as with `Totp`.
+pub type Hotp = { key: OtpKey, digits: int = 6, hash: Hash = Hash.Sha1 }
+
+pub fn Hotp.code(self, counter: int): string { return otpCode(self.key, self.hash, self.digits, counter) } // the code for that count, with its leading zeros
+
+// The count `code` is for, or `None` if it isn't the code for `counter`, the next the server expects, or for one of the `ahead` counts after it. Looking ahead allows
+// for presses that never reached the server. Keep the count this returns plus one with the user as the next `counter`, so a code can't be used twice, and limit how many
+// tries an account gets. Every count is checked, each as `equal` compares. Panics for a negative `ahead`.
+pub fn Hotp.verify(self, code: string, counter: int, ahead: int = 0): int? {
+  if ahead < 0 { panic("an HOTP look-ahead is 0 or more counts, and this is ${ahead}") }
+  return otpMatch(self.key, self.hash, self.digits, code, counter, counter + ahead)
+}
+
+// What an authenticator app scans to take the key, as `Totp.uri` returns it, as an `otpauth://hotp/` URI that starts the app at `counter`.
+pub fn Hotp.uri(self, account: string, issuer: string, counter: int = 0): Redacted<string> {
+  return otpUri("hotp", self.key, self.hash, self.digits, account, issuer, "counter=${counter}")
+}
+
+// From here on it's OpenSSL's, in lib/sl_crypto_openssl.c, and a program that calls none of it doesn't link that.
+extern "sl_crypto.h" {
+  fn sl_openssl_public_pem(pem: string): string?
+  fn sl_openssl_private_pem(pem: string): string?
+  fn sl_openssl_rsa_public(modulus: Bytes, exponent: Bytes): string?
+  fn sl_openssl_p256_public(x: Bytes, y: Bytes): string?
+  fn sl_openssl_ed25519_public(raw: Bytes): string?
+  fn sl_openssl_ed25519_private(seed: Bytes): string?
+  fn sl_openssl_generate(kind: int): string?
+  fn sl_openssl_public_of(der: Bytes): string?
+  fn sl_openssl_pem(der: Bytes, private: bool): string?
+  fn sl_openssl_verify(scheme: int, der: Bytes, message: string, signature: Bytes): int
+  fn sl_openssl_sign(scheme: int, der: Bytes, message: string): string?
+  fn sl_openssl_seal(key: Bytes, plain: string, associated: string): string?
+  fn sl_openssl_open(key: Bytes, sealed: Bytes, associated: string): string?
+}
+
+// Why something here couldn't be done with what it was passed. Each describes it in this library's own words, with nothing of a key, a message or a password in it, so
+// all of it is safe to log.
+pub type Failure =
+  | BadKey { why: string } // what was passed isn't a key that's usable here
+  | WrongKind { want: KeyKind, got: KeyKind } // a key of another kind than the algorithm takes
+  | BadSignatureLength { want: int, got: int } // a signature of the wrong size for its key, which can't be good
+  | BadSignature // the right size, and not made by that key's private half for that message
+  | Tampered // a sealed box that was changed, cut short, or sealed with another key or other associated data; these can't be distinguished
+  | BadHash { why: string } // a stored password hash that can't be parsed
+
+pub fn Failure.toString(self): string { // what's wrong, in words
+  return match self {
+    Failure.BadKey { why } => "this isn't a key that can be used: ${why}"
+    Failure.WrongKind { want, got } => "this needs ${want.named()}, and this is ${got.named()}"
+    Failure.BadSignatureLength { want, got } => "a signature by this key is ${want} bytes, and this one is ${got}"
+    Failure.BadSignature => "the signature doesn't match"
+    Failure.Tampered => "this can't be opened: it was changed, cut short, or sealed with another key or other associated data"
+    Failure.BadHash { why } => "this password hash can't be read: ${why}"
+  }
+}
+
+// The kinds of key for signatures. An RSA key here is from 2048 to 8192 bits, with an odd exponent above 1.
+pub type KeyKind =
+  | Ed25519
+  | P256 // ECDSA's NIST P-256 curve, also called secp256r1 and prime256v1
+  | Rsa
+
+fn KeyKind.named(self): string {
+  return match self {
+    KeyKind.Ed25519 => "an Ed25519 key"
+    KeyKind.P256 => "a P-256 key"
+    KeyKind.Rsa => "an RSA key"
+  }
+}
+
+// How `sign` signs and `verify` checks, by their names in JWS (RFC 7518). Each takes one kind of key, so a key can't be used in a way it wasn't meant for.
+pub type Algorithm =
+  | Ed25519 // EdDSA with an Ed25519 key (RFC 8032): 64-byte signatures, with no hash to choose
+  | ES256 // ECDSA with a P-256 key and SHA-256: 64-byte signatures, as `R || S`, which JWS and WebCrypto use, not DER
+  | RS256 // RSA with PKCS #1 v1.5 padding and SHA-256: signatures as long as the key
+  | PS256 // RSA-PSS with SHA-256, MGF1 with SHA-256 and a 32-byte salt: signatures as long as the key
+
+fn Algorithm.kind(self): KeyKind {
+  return match self {
+    Algorithm.Ed25519 => KeyKind.Ed25519
+    Algorithm.ES256 => KeyKind.P256
+    Algorithm.RS256 | Algorithm.PS256 => KeyKind.Rsa
+  }
+}
+
+// Its number in lib/sl_crypto.h.
+fn Algorithm.code(self): int {
+  return match self {
+    Algorithm.RS256 => 0
+    Algorithm.PS256 => 1
+    Algorithm.ES256 => 2
+    Algorithm.Ed25519 => 3
+  }
+}
+
+// A public key for checking signatures with `verify`. It holds its kind and its DER, and nothing that needs closing, so it can go anywhere a plain value can.
+pub opaque type PublicKey = { pub kind: KeyKind, der: Bytes }
+
+// A private key for making signatures with `sign`. It shows as `***`, and `toPem` is the only way to get it out.
+pub opaque type PrivateKey = { pub kind: KeyKind, der: Redacted<Bytes> }
+
+// What C gives back: a byte that says what kind of key the rest is, then its DER.
+fn split(held: string?, why: string): Result<(KeyKind, Bytes), Failure> {
+  let text = held else { return Err(Failure.BadKey { why }) }
+  let bytes = Bytes(text)
+  let kind = match bytes.at(0) {
+    1 => KeyKind.Ed25519
+    2 => KeyKind.P256
+    _ => KeyKind.Rsa
+  }
+  return Ok((kind, bytes.slice(1)))
+}
+
+fn publicFrom(held: string?, why: string): Result<PublicKey, Failure> {
+  let (kind, der) = try split(held, why)
+  return Ok(PublicKey { kind, der })
+}
+
+fn privateFrom(held: string?, why: string): Result<PrivateKey, Failure> {
+  let (kind, der) = try split(held, why)
+  return Ok(PrivateKey { kind, der: Redacted.new(der) })
+}
+
+let USABLE = "it has to be Ed25519, P-256, or RSA of 2048 to 8192 bits"
+
+// A public key from PEM text: `-----BEGIN PUBLIC KEY-----` and an SPKI, which is what `openssl pkey -pubout` writes. Anything before that block is skipped, and
+// what comes after it isn't read.
+pub fn publicKeyFromPem(pem: string): Result<PublicKey, Failure> {
+  return publicFrom(sl_openssl_public_pem(pem), "this isn't a `PUBLIC KEY` PEM, or ${USABLE}")
+}
+
+// A private key from PEM text: `-----BEGIN PRIVATE KEY-----` and a PKCS #8, which is what `openssl genpkey` writes. OpenSSL's older `RSA PRIVATE KEY` and
+// `EC PRIVATE KEY` read too. One encrypted with a passphrase doesn't.
+pub fn privateKeyFromPem(pem: string | Redacted<string>): Result<PrivateKey, Failure> {
+  return privateFrom(sl_openssl_private_pem(revealed(pem)), "this isn't a `PRIVATE KEY` PEM without a passphrase, or ${USABLE}")
+}
+
+// An Ed25519 public key from its 32 bytes, as Discord gives an application's in hex: `crypto.ed25519PublicKey(Bytes.fromHex(text) ?? Bytes.new([]))`.
+pub fn ed25519PublicKey(raw: Bytes): Result<PublicKey, Failure> {
+  return publicFrom(sl_openssl_ed25519_public(raw), "an Ed25519 public key is 32 bytes, and this is ${raw.length}")
+}
+
+// An Ed25519 private key from its 32-byte seed, which is how RFC 8032 writes one.
+pub fn ed25519PrivateKey(seed: Bytes | Redacted<Bytes>): Result<PrivateKey, Failure> {
+  let bytes = match seed {
+    plain: Bytes => plain
+    secret: Redacted<Bytes> => secret.reveal()
+  }
+  return privateFrom(sl_openssl_ed25519_private(bytes), "an Ed25519 private key is 32 bytes, and this is ${bytes.length}")
+}
+
+// A P-256 public key from its point's two coordinates, 32 bytes each, as a JWK's `x` and `y` give them. A point that isn't on the curve is a `BadKey`.
+pub fn p256PublicKey(x: Bytes, y: Bytes): Result<PublicKey, Failure> {
+  return publicFrom(sl_openssl_p256_public(x, y), "this isn't a point on P-256, as 32 bytes for each of `x` and `y`")
+}
+
+// An RSA public key from its modulus and exponent, big-endian, as a JWK's `n` and `e` give them. It has to be from 2048 to 8192 bits, with an odd exponent above 1.
+pub fn rsaPublicKey(modulus: Bytes, exponent: Bytes): Result<PublicKey, Failure> {
+  return publicFrom(sl_openssl_rsa_public(modulus, exponent), "an RSA key here is 2048 to 8192 bits, with an odd exponent above 1")
+}
+
+type Jwk: Marshal = { kty: string, crv: string?, n: string?, e: string?, x: string?, y: string? }
+
+fn part(value: string?, name: string): Result<Bytes, Failure> {
+  let text = value else { return Err(Failure.BadKey { why: "this JWK has no `${name}`" }) }
+  let bytes = Bytes.fromBase64(text, url: true) else why { return Err(Failure.BadKey { why: "this JWK's `${name}` isn't base64url: ${why}" }) }
+  return Ok(bytes)
+}
+
+// A public key from the JSON of one JWK (RFC 7517): `"kty": "RSA"` with `n` and `e`, `"kty": "EC"` with `"crv": "P-256"`, `x` and `y`, or `"kty": "OKP"` with
+// `"crv": "Ed25519"` and `x`. Nothing else in it, such as `kid`, `use` or `alg`, is looked at here; `import std/jwt` reads a set of them with all that.
+pub fn publicKeyFromJwk(jwk: string): Result<PublicKey, Failure> {
+  let read = json.decode<Jwk>(jwk) else { return Err(Failure.BadKey { why: "this isn't the JSON of a JWK" }) }
+  if read.kty == "RSA" { return rsaPublicKey(try part(read.n, "n"), try part(read.e, "e")) }
+  if read.kty == "EC" && read.crv == Some("P-256") { return p256PublicKey(try part(read.x, "x"), try part(read.y, "y")) }
+  if read.kty == "OKP" && read.crv == Some("Ed25519") { return ed25519PublicKey(try part(read.x, "x")) }
+  return Err(Failure.BadKey { why: "a JWK here is RSA, EC on P-256, or OKP on Ed25519" })
+}
+
+fn generated(kind: int): PrivateKey {
+  return privateFrom(sl_openssl_generate(kind), "").expect("OpenSSL couldn't make a key, which takes random bytes from the system")
+}
+
+pub fn generateEd25519(): PrivateKey { return generated(1) } // a new Ed25519 key, from the system's secure source
+pub fn generateP256(): PrivateKey { return generated(2) } // a new P-256 key, from the system's secure source
+
+// The public half, to give to whoever checks the signatures.
+pub fn PrivateKey.publicKey(self): PublicKey {
+  return publicFrom(sl_openssl_public_of(self.der.reveal()), "").expect("a private key that was read has a public half")
+}
+
+pub fn PublicKey.toPem(self): string { return sl_openssl_pem(self.der, private: false).expect("a key that was read can be written") } // `-----BEGIN PUBLIC KEY-----` and its SPKI
+
+// `-----BEGIN PRIVATE KEY-----` and its PKCS #8, unencrypted, which `privateKeyFromPem` parses. It stays `Redacted` until it's revealed to be stored.
+pub fn PrivateKey.toPem(self): Redacted<string> {
+  return Redacted.new(sl_openssl_pem(self.der.reveal(), private: true).expect("a key that was read can be written"))
+}
+
+// Whether `signature` was made over `message` by the private half of `key`, with `algorithm`. `Ok` only if it was: a key of another kind than the algorithm takes
+// is a `WrongKind`, a signature of the wrong size is a `BadSignatureLength`, and one that doesn't match is a `BadSignature`. Checking a bad signature takes as long
+// as checking a good one.
+pub fn verify(algorithm: Algorithm, key: PublicKey, message: string | Bytes, signature: Bytes): Result<void, Failure> {
+  if key.kind != algorithm.kind() { return Err(Failure.WrongKind { want: algorithm.kind(), got: key.kind }) }
+  let said = sl_openssl_verify(algorithm.code(), key.der, raw(message), signature)
+  if said == 0 { return Ok() }
+  if said > 0 { return Err(Failure.BadSignatureLength { want: said, got: signature.length }) }
+  return Err(Failure.BadSignature)
+}
+
+// A signature over `message` with `algorithm`, which `verify` checks with the public half of `key`. Ed25519 and RS256 make the same signature every time; ES256
+// and PS256 make a different one each time, and each one checks. A key of another kind than the algorithm takes is a `WrongKind`.
+pub fn sign(algorithm: Algorithm, key: PrivateKey, message: string | Bytes): Result<Bytes, Failure> {
+  if key.kind != algorithm.kind() { return Err(Failure.WrongKind { want: algorithm.kind(), got: key.kind }) }
+  return Ok(Bytes(sl_openssl_sign(algorithm.code(), key.der.reveal(), raw(message)).expect("OpenSSL couldn't sign with a key it had read")))
+}
+
+// A 256-bit key for AES-GCM. It shows as `***`, and `reveal` is the only way to get its bytes, to store a new one.
+pub opaque type AesKey = { secret: Redacted<Bytes> }
+
+// A key from its 32 bytes, as a secret kept in `config` gives them once decoded: `crypto.aesKey(Bytes.fromBase64(secret.reveal(), url: true) ?? Bytes.new([]))`.
+pub fn aesKey(raw: Bytes | Redacted<Bytes>): Result<AesKey, Failure> {
+  let bytes = match raw {
+    plain: Bytes => plain
+    secret: Redacted<Bytes> => secret.reveal()
+  }
+  if bytes.length != 32 { return Err(Failure.BadKey { why: "an AES-256 key is 32 bytes, and this is ${bytes.length}" }) }
+  return Ok(AesKey { secret: Redacted.new(bytes) })
+}
+
+pub fn generateAesKey(): AesKey { return AesKey { secret: Redacted.new(randomBytes(32)) } } // a new key, from the system's secure source
+pub fn AesKey.reveal(self): Bytes { return self.secret.reveal() } // its 32 bytes, as `aesKey` reads them
+
+// `plaintext` encrypted with AES-256-GCM, so only this key can read it and nobody can change it unnoticed. It's a random 12-byte nonce, the ciphertext and a
+// 16-byte tag, 28 bytes more than went in, which `open` takes as they are. `open` checks `associated` too, without it being in the box: a user's id there means
+// a box can't be moved to another user. A random nonce makes one key good for about four billion boxes.
+pub fn AesKey.seal(self, plaintext: string | Bytes, associated: string | Bytes = ""): Bytes {
+  return Bytes(sl_openssl_seal(self.secret.reveal(), raw(plaintext), raw(associated)).expect("the system has no secure random bytes to give"))
+}
+
+// What `seal` sealed with this key and the same `associated`. Anything else is `Tampered`, including a box that was changed or cut short.
+pub fn AesKey.open(self, sealed: Bytes, associated: string | Bytes = ""): Result<Bytes, Failure> {
+  let opened = sl_openssl_open(self.secret.reveal(), sealed, raw(associated)) else { return Err(Failure.Tampered) }
+  return Ok(Bytes(opened))
+}
+
+extern "sl_crypto.h" {
+  type __Argon2 drops sl_openssl_argon2_free
+  fn sl_openssl_argon2_free(job: __Argon2)
+  fn sl_openssl_argon2_new(size: int): __Argon2
+  blocking fn sl_openssl_argon2(job: __Argon2, password: string, salt: Bytes, memory: int, passes: int, lanes: int): bool
+  fn sl_openssl_argon2_hash(job: __Argon2): Bytes
+}
+
+// OWASP's settings for Argon2id: 19 MiB, two passes and one lane.
+let ARGON2_MEMORY = 19456
+let ARGON2_PASSES = 2
+let ARGON2_LANES = 1
+let SALT_SIZE = 16
+let HASH_SIZE = 32
+
+// In a program with tasks, the hash is made on the blocking pool, and other tasks carry on meanwhile.
+fn argon2id(password: string, salt: Bytes, memory: int, passes: int, lanes: int, size: int): Bytes {
+  let job = sl_openssl_argon2_new(size)
+  if !sl_openssl_argon2(job, password, salt, memory, passes, lanes) { panic("OpenSSL couldn't make an Argon2id hash with ${memory} KiB") }
+  return sl_openssl_argon2_hash(job)
+}
+
+// A PHC string's base64 has the standard alphabet and no padding.
+fn phcBase64(bytes: Bytes): string { return bytes.toBase64(padding: false) }
+
+fn fromPhcBase64(text: string): Bytes? {
+  if text.contains("=") { return None }
+  return Bytes.fromBase64(text).ok()
+}
+
+fn revealed(text: string | Redacted<string>): string {
+  return match text {
+    plain: string => plain
+    secret: Redacted<string> => secret.reveal()
+  }
+}
+
+// A hash of a password to store: Argon2id with OWASP's settings and a random salt, in the PHC string form other libraries read too, which is
+// `$argon2id$v=19$m=19456,t=2,p=1$` then the salt and the hash. It takes some 30 ms of one core on purpose, so a stolen hash is slow to guess at. In a program with
+// tasks, that's on the blocking pool, and other tasks carry on meanwhile.
+pub fn hashPassword(password: string | Redacted<string>): string {
+  let salt = randomBytes(SALT_SIZE)
+  let hash = argon2id(revealed(password), salt, ARGON2_MEMORY, ARGON2_PASSES, ARGON2_LANES, HASH_SIZE)
+  return "$argon2id$v=19$m=${ARGON2_MEMORY},t=${ARGON2_PASSES},p=${ARGON2_LANES}$${phcBase64(salt)}$${phcBase64(hash)}"
+}
+
+type Phc = { memory: int, passes: int, lanes: int, salt: Bytes, hash: Bytes }
+
+// A whole number as PHC writes one, with no sign or leading zeros, in the range given.
+fn phcNumber(text: string, prefix: string, least: int, most: int): int? {
+  let digits = text.stripPrefix(prefix) else { return None }
+  let n = digits.toInt() else { return None }
+  if "${n}" != digits || n < least || n > most { return None }
+  return n
+}
+
+// The limits are what a hash from outside could ask for without taking a server down: 1 GiB, 64 passes and 64 lanes at most.
+fn readPhc(phc: string): Result<Phc, Failure> {
+  let parts = phc.split("$")
+  if parts.length != 6 || parts[0] != "" || parts[1] != "argon2id" { return Err(Failure.BadHash { why: "it isn't Argon2id's PHC string, `$argon2id$v=19$m=...,t=...,p=...$salt$hash`" }) }
+  if parts[2] != "v=19" { return Err(Failure.BadHash { why: "only version 19 of Argon2 is read, as `v=19`" }) }
+  let settings = parts[3].split(",")
+  let bad = Failure.BadHash { why: "its settings aren't `m=...,t=...,p=...` with at most 1 GiB, 64 passes and 64 lanes" }
+  if settings.length != 3 { return Err(bad) }
+  let lanes = phcNumber(settings[2], "p=", 1, 64) else { return Err(bad) }
+  let memory = phcNumber(settings[0], "m=", 8 * lanes, 1048576) else { return Err(bad) }
+  let passes = phcNumber(settings[1], "t=", 1, 64) else { return Err(bad) }
+  let salt = fromPhcBase64(parts[4]) else { return Err(Failure.BadHash { why: "its salt isn't base64" }) }
+  let hash = fromPhcBase64(parts[5]) else { return Err(Failure.BadHash { why: "its hash isn't base64" }) }
+  if salt.length < 8 || salt.length > 64 { return Err(Failure.BadHash { why: "its salt is ${salt.length} bytes, and it has to be from 8 to 64" }) }
+  if hash.length < 16 || hash.length > 128 { return Err(Failure.BadHash { why: "its hash is ${hash.length} bytes, and it has to be from 16 to 128" }) }
+  return Ok(Phc { memory, passes, lanes, salt, hash })
+}
+
+// Whether `password` is the one `hash` was made from. The hash is one `hashPassword` made, or any other Argon2id hash in PHC's form, made again with the settings it
+// records. So it takes as long as making it did, on the blocking pool, and the two are compared as `equal` does. A hash that can't be parsed is a `BadHash`, as it
+// can't be checked either way.
+pub fn verifyPassword(password: string | Redacted<string>, hash: string): Result<bool, Failure> {
+  let phc = try readPhc(hash)
+  let made = argon2id(revealed(password), phc.salt, phc.memory, phc.passes, phc.lanes, phc.hash.length)
+  return Ok(equal(made, phc.hash))
+}
+
+// Whether a stored hash was made with less than `hashPassword` uses now, or can't be parsed. Call it after `verifyPassword` returns `true`, while the password is at hand, and
+// store a new `hashPassword` of it if so.
+pub fn needsRehash(hash: string): bool {
+  let phc = readPhc(hash) else { return true }
+  return phc.memory < ARGON2_MEMORY || phc.passes < ARGON2_PASSES || phc.salt.length < SALT_SIZE || phc.hash.length < HASH_SIZE
+}

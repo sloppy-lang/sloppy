@@ -1,0 +1,16 @@
+// Run by the_system_zone_follows_tz with different values of `TZ`. Not named .slop, because it has no fixed output.
+import std/time.*
+import std/env
+
+fn main() {
+  let zone = TimeZone.system()
+  let moment = Instant.fromEpochSeconds(1782907200)
+  // A different zone first, so TZ gets borrowed. Afterwards it must be as it was.
+  let other = match TimeZone.of("Pacific/Auckland") {
+    Ok(z)  => z
+    Err(e) => panic("${e}")
+  }
+  if other.offsetSecondsAt(moment) != 43200 { panic("Auckland is wrong") }
+  let after = env.get("TZ") ?? "unset" // before anything else looks anything up, which could put it back by accident
+  print("${zone.id} ${zone.offsetSecondsAt(moment)} ${moment.toZonedDateTime(zone).toString()} TZ=${after}")
+}

@@ -1,0 +1,46 @@
+---
+// routes.mdx, "Guards and groups": a request's way to a handler in a typed API, and where each refusal comes from. From lib/http.slop:
+// `serveConnection` and `refusal` (431, 413, 408 before anything else), `App.answer` (404, or 405 with `Allow`), `answerRoute` (the
+// cross-site check, then the handler, then CORS headers), and `answerTyped` (guards, then `Path`, `Query` and `Body` with every problem
+// at once, then the handler and `success` or `errorResponse`). A panic is caught in `serveConnection` and answered with a 500.
+import Arrow from "./Arrow.astro";
+import Box from "./Box.astro";
+import Lane from "./Lane.astro";
+import T from "./T.astro";
+---
+
+<Lane y={64} name="a request" from={0} to={0} />
+
+{/* The first row: what the server checks before it knows the route's types. */}
+<Arrow points={[[110, 64], [690, 64], [690, 158], [120, 158], [120, 214], [486, 214]]} />
+<T x={190} y={44} text="reads the head and body" anchor="middle" />
+<Arrow points={[[190, 64], [190, 100]]} kind="no" />
+<T x={190} y={122} text="431, 413 or 408" anchor="middle" kind="no" />
+
+<T x={400} y={36} text={"finds the route:\nits path, then its method"} anchor="middle" />
+<Arrow points={[[400, 64], [400, 100]]} kind="no" />
+<T x={400} y={122} text={"404, or 405\nwith `Allow`"} anchor="middle" kind="no" />
+
+<T x={590} y={36} text={"cross-site check,\nbut for `GET`, `HEAD`, `OPTIONS`"} anchor="middle" />
+<Arrow points={[[590, 64], [590, 100]]} kind="no" />
+<T x={590} y={122} text={"403, unless `.cors`\nor `.crossOrigin(.Allow)`"} anchor="middle" kind="no" />
+
+{/* The second row: the route's own guards and types, then the handler. */}
+<T x={230} y={180} text={"guards, in order;\nan `Ok` is `req.ctx`"} anchor="middle" />
+<Arrow points={[[230, 214], [230, 250]]} kind="no" />
+<T x={230} y={272} text="its `Err`, as a 401" anchor="middle" kind="no" />
+
+<T x={384} y={198} text="reads `Path`, `Query`, `Body`" anchor="middle" />
+<Arrow points={[[384, 214], [384, 250]]} kind="no" />
+<T x={384} y={272} text={"400, with every\nproblem at once"} anchor="middle" kind="no" />
+
+<Box x={490} y={200} w={80} h={28} text="handler" />
+
+{/* What it returns becomes the answer. */}
+<Arrow points={[[510, 228], [510, 250], [522, 250]]} />
+<Arrow points={[[510, 250], [510, 274], [522, 274]]} />
+<Arrow points={[[510, 274], [510, 298], [522, 298]]} />
+<T x={528} y={254} text="`Ok`: 200, 201 or 204" />
+<T x={528} y={278} text="`HttpError`: its status" />
+<T x={528} y={302} text="other `Err`, panic: 500" />
+<T x={528} y={326} text="then CORS headers, if set" kind="muted" />

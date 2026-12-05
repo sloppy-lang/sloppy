@@ -1,0 +1,2 @@
+<!-- wrong: image is there without its caption -->
+<message><header>h</header><image>pier.jpg</image><footer>f</footer></message>

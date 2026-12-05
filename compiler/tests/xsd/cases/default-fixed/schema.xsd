@@ -1,0 +1,29 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="settings">
+    <xs:complexType>
+      <xs:choice maxOccurs="unbounded">
+        <xs:element name="country" type="xs:string" fixed="NO"/>
+        <xs:element name="version" type="xs:decimal" fixed="1.0"/>
+        <xs:element name="token" type="xs:token" fixed="a b"/>
+        <xs:element name="enabled" type="xs:boolean" fixed="true"/>
+        <xs:element name="mode" type="xs:string" default="auto"/>
+        <xs:element name="retries" type="xs:int" default="3"/>
+        <xs:element name="size">
+          <xs:complexType>
+            <xs:attribute name="unit" type="xs:string" fixed="cm"/>
+            <xs:attribute name="scale" type="xs:decimal" fixed="1.0"/>
+            <xs:attribute name="when" type="xs:dateTime" fixed="2026-01-01T12:00:00Z"/>
+            <xs:attribute name="lang" type="xs:language" default="en"/>
+          </xs:complexType>
+        </xs:element>
+        <xs:element name="label" fixed="none">
+          <xs:complexType mixed="true">
+            <xs:sequence>
+              <xs:element name="b" type="xs:string" minOccurs="0"/>
+            </xs:sequence>
+          </xs:complexType>
+        </xs:element>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

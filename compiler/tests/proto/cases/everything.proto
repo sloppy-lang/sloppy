@@ -1,0 +1,161 @@
+// Licence-like header, kept apart by the blank line after it.
+
+syntax = "proto3";
+
+package shop.v1;
+
+import "google/protobuf/timestamp.proto";
+import "google/protobuf/duration.proto";
+import public "shop/common.proto";
+import weak "shop/legacy.proto";
+import "google/protobuf/descriptor.proto";
+
+option java_package = "com.example.shop.v1";
+option java_multiple_files = true;
+option optimize_for = SPEED;
+option (shop.v1.file_note) = "a custom one";
+
+extend google.protobuf.FieldOptions {
+  // Whether a field is shown to customers.
+  bool visible = 50001;
+}
+
+extend google.protobuf.FileOptions {
+  string file_note = 50002;
+}
+
+// An order, as a customer placed it.
+// Two lines of comment.
+message Order {
+  option deprecated = false;
+
+  /* The order's own id.
+   * A block comment. */
+  int64 id = 1;
+  string customer_id = 2 [json_name = "customer", deprecated = true, (visible) = true];
+  repeated Line lines = 3;
+  optional string note = 4; // a trailing comment isn't kept
+  map<string, Money> totals = 5;
+  google.protobuf.Timestamp placed_at = 6;
+  .google.protobuf.Duration hold = 7;
+  Status status = 8;
+  shop.v1.Address ship_to = 9;
+  Order.Line.Kind first_kind = 10;
+  bytes blob = 0x0B;
+  double d = 014;
+  float f = 14; sint32 s32 = 15; sint64 s64 = 16;
+  fixed32 fx32 = 17;
+  fixed64 fx64 = 18;
+  sfixed32 sfx32 = 19;
+  sfixed64 sfx64 = 20;
+  uint32 u32 = 21;
+  uint64 u64 = 22;
+  bool flag = 23;
+  int32 i32 = 24;
+  map<int64, Line.Kind> kinds = 25;
+  map<bool, bytes> flags = 26;
+
+  // Exactly one way to pay.
+  oneof payment {
+    option (shop.v1.oneof_note) = 3;
+    // By card.
+    Card card = 30;
+    string voucher = 31;
+  }
+
+  reserved 40, 45 to 47, 100 to max;
+  reserved "old_total", "legacy";
+
+  // One line of an order.
+  message Line {
+    string sku = 1;
+    uint32 quantity = 2;
+    Kind kind = 3;
+    Money price = 4;
+
+    enum Kind {
+      KIND_UNSPECIFIED = 0;
+      KIND_GOODS = 1;
+      KIND_SERVICE = 2 [(shop.v1.value_note) = "x"];
+    }
+  }
+
+  message Card {
+    string last_four = 1;
+    Empty nothing = 2;
+
+    message Empty {}
+  }
+  ;
+}
+
+extend google.protobuf.OneofOptions {
+  int32 oneof_note = 50003;
+}
+
+extend google.protobuf.EnumValueOptions {
+  string value_note = 50004;
+}
+
+// Where an order is.
+enum Status {
+  option allow_alias = true;
+  STATUS_UNSPECIFIED = 0;
+  STATUS_PLACED = 1;
+  STATUS_RECEIVED = 1;
+  STATUS_SHIPPED = 2;
+  STATUS_RETURNED = -1;
+  reserved 5, 9 to 11, 100 to max;
+  reserved "STATUS_LOST";
+}
+
+message GetOrderRequest { int64 id = 1; }
+message ListOrdersRequest {
+  int32 page_size = 1;
+  string page_token = 2;
+}
+message ListOrdersResponse {
+  repeated Order orders = 1;
+  string next_page_token = 2;
+}
+
+// Orders, read and changed.
+service Orders {
+  option deprecated = false;
+
+  // One order.
+  rpc GetOrder(GetOrderRequest) returns (Order);
+  rpc ListOrders(ListOrdersRequest) returns (stream Order) {
+    option idempotency_level = NO_SIDE_EFFECTS;
+    option (shop.v1.http) = { get: "/v1/orders" additional_bindings { post: "/v1/orders:list" body: "*" } };
+  }
+  rpc Upload(stream Line) returns (ListOrdersResponse) {}
+  rpc Chat(stream .shop.v1.Order) returns (stream Order.Line);
+}
+
+message Line { string text = 1; }
+
+extend google.protobuf.MethodOptions {
+  HttpRule http = 50005;
+}
+
+message HttpRule {
+  string get = 1;
+  string post = 2;
+  string body = 3;
+  repeated HttpRule additional_bindings = 4;
+}
+
+message Strings {
+  option (shop.v1.note) = "tab\there, \x41, \101, é, \U0001F600, 'single' \"double\"" ' and more';
+  option (shop.v1.number) = -12;
+  option (shop.v1.real) = 1.5e3;
+  option (shop.v1.real) = -inf;
+  option (shop.v1.real) = .5;
+}
+
+extend google.protobuf.MessageOptions {
+  string note = 50006;
+  sint64 number = 50007;
+  double real = 50008;
+}

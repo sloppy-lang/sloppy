@@ -1,0 +1,2 @@
+<!-- wrong: nothing between head and tail, and at least two elements are needed -->
+<w:envelope xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c"><w:head>h</w:head><w:tail>t</w:tail></w:envelope>

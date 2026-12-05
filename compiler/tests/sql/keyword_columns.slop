@@ -1,0 +1,45 @@
+import std/sql { Db, DbError }
+import std/env
+
+// A column can be called what the language calls a keyword, and that's its field's name.
+schema {
+  create table words (id serial primary key, type text not null, "match" text, "fn" text not null);
+}
+
+type Kind(string)
+column words.type: Kind
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists words }
+  try db.sql { create table words (id serial primary key, type text not null, "match" text, "fn" text not null) }
+  return Ok()
+}
+
+fn add(db: Db, kind: Kind) {
+  return db.sql { insert into words (type, "fn") values (${kind}, 'f') returning * }
+}
+
+fn ofKind(db: Db, kind: Kind) {
+  return db.sql { select type, "match", "fn" from words where type = ${kind} }
+}
+
+fn run(db: Db): Result<void, DbError> {
+  try reset(db)
+  let row = try add(db, Kind("noun"))
+  print("${row.id} ${row.type} ${row.match ?? "-"} ${row.fn}") // expect: 1 noun - f
+  for r in try ofKind(db, Kind("noun")) {
+    print("${r.type == Kind("noun")}") // expect: true
+  }
+  return Ok()
+}
+
+fn main() {
+  let db = match Db.connect(env.get("DATABASE_URL") ?? "") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match run(db) {
+    Ok(_) => {}
+    Err(e) => panic(e.message)
+  }
+}

@@ -1,0 +1,12 @@
+---
+// The language on one page, as `sloppy reference` prints it: see src/content.config.ts.
+import { getEntry, render } from "astro:content";
+import Docs from "../../layouts/Docs.astro";
+
+const page = (await getEntry("reference", "reference"))!;
+const { Content, headings } = await render(page);
+---
+
+<Docs title={page.data.title} at="/docs/reference" headings={headings}>
+  <Content />
+</Docs>

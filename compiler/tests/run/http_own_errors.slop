@@ -1,0 +1,84 @@
+// What a server says by itself, over the wire: a 404, a 405, and what it refuses before a handler sees it, all as `problemFor` gives them, or as `errors` says.
+import std/http { Status }
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  type Client
+  fn client_connect(port: int): Client
+  fn client_send(c: Client, text: string)
+  fn client_read_all(c: Client, timeoutMs: int): string
+  fn client_close(c: Client)
+  fn client_exchange(port: int, request: string): string
+}
+
+// Without saying it's done sending, so the server is left waiting for the rest.
+fn unfinished(port: int, request: string): string {
+  let c = client_connect(port)
+  defer client_close(c)
+  client_send(c, request)
+  return client_read_all(c, 5000)
+}
+
+fn head(reply: string): string { return reply.split("\r\n\r\n")[0] }
+fn body(reply: string): string { return reply.split("\r\n\r\n").get(1) ?? "" }
+fn firstLine(reply: string): string { return reply.split("\r\n")[0] }
+fn has(reply: string, line: string): bool { return head(reply).contains("\r\n${line}") }
+
+fn shown(reply: string): string {
+  let length = body(reply).length
+  return "${firstLine(reply)} | ${has(reply, "Content-Type: application/problem+json")} ${has(reply, "Content-Length: ${length}")} ${has(reply, "Connection: close")} | ${body(reply)}"
+}
+
+fn ask(port: int) {
+  print(shown(client_exchange(port, "GET /nope HTTP/1.1\r\nHost: a\r\n\r\n")))
+  print(shown(client_exchange(port, "PUT / HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n")))
+  print(shown(client_exchange(port, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 101\r\n\r\n")))
+  print(shown(client_exchange(port, "GET / HTTP/1.1\r\nHost: a\r\nX: ${"a".repeat(300)}\r\n\r\n")))
+  print(shown(unfinished(port, "GET / HTTP/1.1\r\nHost: a\r\nX: unfinished")))
+  print(shown(client_exchange(port, "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n")))
+  print(shown(client_exchange(port, "GET / HTTP/2.0\r\nHost: a\r\n\r\n")))
+  // A `HEAD` gets the same status and length, and no body.
+  let refusedHead = client_exchange(port, "HEAD / HTTP/1.1\r\nHost: a\r\nContent-Length: 101\r\n\r\n")
+  print("${firstLine(refusedHead)} ${body(refusedHead).length}")
+}
+
+fn main(): Result<void> {
+  let limits = http.defaultLimits() with { maxHead: 256, maxBody: 100, readTimeout: Duration.millis(200) }
+  let plain = http.app().withLimits(limits).get("/", _ => "hello")
+  let custom = plain.errors(status => http.status(status, "custom ${status.code}"))
+  let broken = plain.errors(status => panic("can't show ${status.code}"))
+  let plainServer = try http.bind("127.0.0.1", 0)
+  let customServer = try http.bind("127.0.0.1", 0)
+  let brokenServer = try http.bind("127.0.0.1", 0)
+  scope s {
+    s.spawn(() => plain.serve(plainServer))
+    s.spawn(() => custom.serve(customServer))
+    s.spawn(() => broken.serve(brokenServer))
+    ask(plainServer.port)
+    // expect: HTTP/1.1 404 Not Found | true true false | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+    // expect: HTTP/1.1 405 Method Not Allowed | true true false | {"type":"about:blank","title":"Method Not Allowed","status":405,"code":"method_not_allowed"}
+    // expect: HTTP/1.1 413 Content Too Large | true true true | {"type":"about:blank","title":"Content Too Large","status":413,"code":"content_too_large"}
+    // expect: HTTP/1.1 431 Request Header Fields Too Large | true true true | {"type":"about:blank","title":"Request Header Fields Too Large","status":431,"code":"request_header_fields_too_large"}
+    // expect: HTTP/1.1 408 Request Timeout | true true true | {"type":"about:blank","title":"Request Timeout","status":408,"code":"request_timeout"}
+    // expect: HTTP/1.1 400 Bad Request | true true true | {"type":"about:blank","title":"Bad Request","status":400,"code":"bad_request","detail":"a request has one `Host` header, and this has more"}
+    // expect: HTTP/1.1 505 HTTP Version Not Supported | true true true | {"type":"about:blank","title":"HTTP Version Not Supported","status":505,"code":"http_version_not_supported"}
+    // expect: HTTP/1.1 413 Content Too Large 0
+    ask(customServer.port)
+    // expect: HTTP/1.1 404 Not Found | false true false | custom 404
+    // expect: HTTP/1.1 405 Method Not Allowed | false true false | custom 405
+    // expect: HTTP/1.1 413 Content Too Large | false true true | custom 413
+    // expect: HTTP/1.1 431 Request Header Fields Too Large | false true true | custom 431
+    // expect: HTTP/1.1 408 Request Timeout | false true true | custom 408
+    // expect: HTTP/1.1 400 Bad Request | false true true | custom 400
+    // expect: HTTP/1.1 505 HTTP Version Not Supported | false true true | custom 505
+    // expect: HTTP/1.1 413 Content Too Large 0
+    // A way of showing them that panics gets `problemFor`'s instead.
+    print(shown(client_exchange(brokenServer.port, "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 101\r\n\r\n")))
+    // expect: HTTP/1.1 413 Content Too Large | true true true | {"type":"about:blank","title":"Content Too Large","status":413,"code":"content_too_large"}
+    plainServer.stop()
+    customServer.stop()
+    brokenServer.stop()
+  }
+  return Ok()
+}

@@ -1,0 +1,17 @@
+// A bound that names another type parameter is held to what that one is at the call.
+mutable interface Source<T> {
+  fn next(self): T?
+}
+
+mutable type Cycle<T> = { items: List<T>, var i: int }
+fn Cycle.next(self): T? { return None }
+
+fn drainAll<T, S: Source<T>>(s: S): List<T> { return [] }
+
+type Holder<T, S: Source<T>> = { s: S, first: T }
+
+fn main() {
+  let a = drainAll<int, Cycle<string>>(Cycle { items: ["x"], i: 0 }) // error: `drainAll` needs its `S` to implement `Source<int>`, and `Cycle<string>` doesn't: its `next` returns `string?` where the interface says `int?`
+  let h = Holder { s: Cycle { items: ["x"], i: 0 }, first: 0 } // error: `Holder` needs its `S` to implement `Source<int>`
+  print("${a.length} ${h.first}")
+}

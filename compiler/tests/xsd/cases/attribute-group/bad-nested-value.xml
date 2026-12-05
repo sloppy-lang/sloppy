@@ -1,0 +1,2 @@
+<!-- wrong: dir is "up", which the i18n group does not list -->
+<link id="home" href="/" dir="up">Home</link>

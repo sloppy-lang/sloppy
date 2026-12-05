@@ -1,0 +1,4 @@
+<!-- wrong: percent: 256 is not an unsignedByte to begin with -->
+<root>
+  <percent>256</percent>
+</root>

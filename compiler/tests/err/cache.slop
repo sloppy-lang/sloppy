@@ -1,0 +1,31 @@
+// What a `Cache` can't hold: it's shared by every task and core, so the errors are where it's made or asked, not at a line of the library's.
+import std/cache { Cache }
+import std/http
+
+mutable type Counter = { var n: int }
+
+fn held() {
+  let lists: Cache<string, MutList<int>> = Cache.new("lists", max: 3) // error: a `Cache` can't hold `MutList<int>`, because it can change
+  lists.put("a", MutList.empty())
+  let counters: Cache<Counter, int> = Cache.new("counters", max: 3) // error: a `Cache` can't hold `Counter`, because it can change
+  counters.put(Counter { n: 1 }, 1)
+  let streams: Cache<int, http.Stream> = Cache.new("streams", max: 3) // error: a `Cache` can't hold `http.Stream<string>`, because that's a connection
+  let _ = streams.get(1)
+}
+
+fn failing() {
+  let fine: Cache<string, List<int>, Counter> = Cache.new("fine", max: 3) // error: a `Cache`'s loads can't fail with `Counter`, because it can change
+  let _ = fine.get("c")
+}
+
+fn wrongError() {
+  // A cache's loads fail with `Error` unless it says otherwise.
+  let lengths: Cache<string, int> = Cache.new("lengths", max: 3)
+  let _ = lengths.getOrLoad("a", () => Err(404)) // error: this `Err` holds `int`, but only `Error` is declared here
+}
+
+fn main() {
+  held()
+  failing()
+  wrongError()
+}

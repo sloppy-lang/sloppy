@@ -1,0 +1,10 @@
+<!-- Refused: xs:assert is XML Schema 1.1. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="range">
+    <xs:complexType>
+      <xs:attribute name="min" type="xs:int" use="required"/>
+      <xs:attribute name="max" type="xs:int" use="required"/>
+      <xs:assert test="@min le @max"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

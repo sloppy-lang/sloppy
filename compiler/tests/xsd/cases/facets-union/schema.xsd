@@ -1,0 +1,81 @@
+<!-- Union types: a value is valid if one member type takes it, and facets on a union apply to whatever the member made of it.
+     The root takes any of its children, any number of times, in any order: each child is one type under test. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:choice minOccurs="0" maxOccurs="unbounded">
+        <xs:element name="max-occurs" type="AllNNI"/>
+        <xs:element name="ranges" type="DigitOrHundreds"/>
+        <xs:element name="anonymous">
+          <xs:simpleType>
+            <xs:union>
+              <xs:simpleType>
+                <xs:restriction base="xs:date"/>
+              </xs:simpleType>
+              <xs:simpleType>
+                <xs:restriction base="xs:gYear"/>
+              </xs:simpleType>
+              <xs:simpleType>
+                <xs:restriction base="xs:string">
+                  <xs:enumeration value="unknown"/>
+                </xs:restriction>
+              </xs:simpleType>
+            </xs:union>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="picked">
+          <xs:simpleType>
+            <xs:restriction base="AllNNI">
+              <xs:enumeration value="1"/>
+              <xs:enumeration value="unbounded"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="shaped">
+          <xs:simpleType>
+            <xs:restriction base="AllNNI">
+              <xs:pattern value="[0-9]|unbounded"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="nested" type="Nested"/>
+        <xs:element name="members-in-list">
+          <xs:simpleType>
+            <xs:list itemType="DigitOrHundreds"/>
+          </xs:simpleType>
+        </xs:element>
+        <xs:element name="string-first">
+          <xs:simpleType>
+            <xs:union memberTypes="xs:string xs:int"/>
+          </xs:simpleType>
+        </xs:element>
+      </xs:choice>
+    </xs:complexType>
+  </xs:element>
+  <xs:simpleType name="Unbounded">
+    <xs:restriction base="xs:NMTOKEN">
+      <xs:enumeration value="unbounded"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="AllNNI">
+    <xs:union memberTypes="xs:nonNegativeInteger Unbounded"/>
+  </xs:simpleType>
+  <xs:simpleType name="Digit">
+    <xs:restriction base="xs:int">
+      <xs:minInclusive value="0"/>
+      <xs:maxInclusive value="9"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="Hundreds">
+    <xs:restriction base="xs:int">
+      <xs:minInclusive value="100"/>
+      <xs:maxInclusive value="199"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="DigitOrHundreds">
+    <xs:union memberTypes="Digit Hundreds"/>
+  </xs:simpleType>
+  <xs:simpleType name="Nested">
+    <xs:union memberTypes="AllNNI xs:boolean DigitOrHundreds"/>
+  </xs:simpleType>
+</xs:schema>

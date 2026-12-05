@@ -1,0 +1,17 @@
+// What tests look at inside `events`. A program built with it doesn't have these.
+import std/sql { Db, DbError }
+
+// How many rows each partition holds, and what state it's in, as `0 current 3, 1 empty 0, 2 empty 0`.
+test pub fn partitions(db: Db): Result<string, DbError> {
+  let counts = [
+    try db.sql { select count(*) as n from events_event_0 },
+    try db.sql { select count(*) as n from events_event_1 },
+    try db.sql { select count(*) as n from events_event_2 },
+  ]
+  let states = try db.sql { select slot, state from events_slot order by slot }
+  return Ok(states.map(s => "${s.slot} ${s.state} ${counts[s.slot]}").join(", "))
+}
+
+test pub fn ticks(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from events_tick }
+}

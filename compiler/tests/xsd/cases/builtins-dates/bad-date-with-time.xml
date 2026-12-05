@@ -1,0 +1,4 @@
+<!-- wrong: date: a time after the date, which makes it a dateTime -->
+<root>
+  <date>2026-03-14T00:00:00</date>
+</root>

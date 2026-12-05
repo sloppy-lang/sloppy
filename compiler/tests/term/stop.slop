@@ -1,0 +1,16 @@
+// For tests/term/test.sh: raw mode in a program that hears SIGTERM itself, through `program`, which takes it before raw mode starts or while it's on.
+import std/term
+import std/program
+
+fn main(args: List<string>) {
+  let early = args.first() == Some("early")
+  if early { let _ = program.stopping() }
+  term.raw(() => {
+    // It hears SIGTERM from here, with raw mode on, and only then says it's ready, so the signal can't come before it's heard.
+    if !early { let _ = program.stopping() }
+    print("ready")
+    let _ = program.waitForStop()
+    print("stopping")
+  })
+  print("stopped")
+}

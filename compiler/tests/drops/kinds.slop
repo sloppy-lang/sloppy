@@ -1,0 +1,122 @@
+import std/collections { MutMap, Map }
+import std/tasks { Weak, Atom, catchPanic }
+
+// Kinds of object whose drops are the same C, and what still tells them apart: what may go to another core, what's on a cycle, where things are in
+// the object, and what `Weak` and `debug` see. `test.sh` reads this program's C to see which share a drop, and runs it under ASan with leak checking,
+// whose check at the end passes only if every cycle here was collected.
+type Target = { n: int }
+
+// The same C but for their names, so one drop.
+type Holding = { to: Target }
+type Keeping = { kept: Target }
+// The same C again, but a `Weak` stays on its thread, so another core is refused this, and it has a drop of its own: the runtime tells them apart by it.
+type Pointing = { to: Weak<Target> }
+
+// What a closure given as a value holds is only known once it's about to cross.
+fn across(f: fn(): string): string {
+  let answer = catchPanic(() => {
+    scope s {
+      return s.parallel(f).wait()
+    }
+  }) else e { return e.message() }
+  return answer
+}
+
+type Handler = { run: mutable fn(int): int }
+
+// A `var` holding a closure and one holding a record of one, each closing a cycle through a closure that calls itself through it: their boxes are
+// one drop, with the same row in the collector's table, and the cycles through them are collected.
+fn boxes(): (Weak<mutable fn(int): int>, Weak<Handler>) {
+  var count: mutable fn(int): int = n => n
+  count = n => if n == 0 { 0 } else { count(n - 1) + 1 }
+  var handler = Handler { run: n => n }
+  handler = Handler { run: n => if n == 0 { 0 } else { handler.run(n - 1) + 2 } }
+  print("${count(3)} ${handler.run(3)}")
+  return (Weak.new(count), Weak.new(handler))
+}
+
+// The same through two `Atom`s of different types, whose drops are one too.
+fn atoms(): (Weak<Atom<fn(int): int>>, Weak<Atom<List<fn(): int>>>) {
+  let one: Atom<fn(int): int> = Atom.new(n => n)
+  one.set(n => if n == 0 { 0 } else { one.get()(n - 1) + 1 })
+  let many: Atom<List<fn(): int>> = Atom.new([])
+  many.set([() => many.get().length, () => 2])
+  print("${one.get()(1)} ${many.get()[0]()}")
+  return (Weak.new(one), Weak.new(many))
+}
+
+// Each releases its second field, which is further in for one than the other.
+type Counted = { n: int, text: string }
+type Maybe = { n: int?, text: string }
+type Cell = | Full { n: int, text: string } | Empty
+type Slot = | Full { n: int?, text: string } | Empty
+
+fn textOf(cell: Cell, slot: Slot): string {
+  let a = match cell {
+    .Full { text, .. } => text
+    .Empty => ""
+  }
+  let b = match slot {
+    .Full { text, .. } => text
+    .Empty => ""
+  }
+  return "${a}${b}"
+}
+
+// A list or a map whose mutable twin could be on a cycle has room for the collector in it, which moves what comes after.
+type Tree = { kids: MutList<Tree>, n: int }
+type Graph = { edges: MutMap<string, Graph>, n: int }
+
+fn places(): string {
+  let counted = Counted { n: 1, text: "${"a"}b" }
+  let maybe = Maybe { n: Some(2), text: "${"c"}d" }
+  let trees: List<Tree> = [Tree { kids: MutList.empty(), n: 3 }]
+  let targets: List<Target> = [Target { n: 4 }]
+  let graphs: Map<string, Graph> = Map.empty().put("g", Graph { edges: MutMap.empty(), n: 5 })
+  let named: Map<string, Target> = Map.empty().put("t", Target { n: 6 })
+  // Two closures that release what they hold second, which is further in for one.
+  let first: int? = Some(7)
+  let text = "${"e"}f"
+  let later = () => "${first ?? 0}${text}"
+  let second = 8
+  let sooner = () => "${second}${text}"
+  let cells = textOf(Cell.Full { n: 9, text: "${"g"}h" }, Slot.Full { n: Some(10), text: "${"i"}j" })
+  return "${counted.text}${maybe.text}${cells} ${trees[0].n}${targets[0].n}${graphs.get("g")?.n ?? 0}${named.get("t")?.n ?? 0} ${later()} ${sooner()}"
+}
+
+// Two unions on cycles whose `trace_`s are the same C, but for where their second variant has the field that leads back, so they're two.
+mutable type Pen = { var fork: Fork? }
+mutable type Coop = { var swap: Swap? }
+type Fork = | Left { a: Pen, b: Target } | Right { a: Pen, z: Target }
+type Swap = | Left { a: Coop, b: Target } | Right { z: Target, a: Coop }
+
+fn forks(): (Weak<Pen>, Weak<Coop>) {
+  let pen = Pen { fork: None }
+  pen.fork = Some(Fork.Right { a: pen, z: Target { n: 1 } })
+  let coop = Coop { swap: None }
+  coop.swap = Some(Swap.Right { z: Target { n: 2 }, a: coop })
+  return (Weak.new(pen), Weak.new(coop))
+}
+
+fn main() {
+  let target = Target { n: 7 }
+  let holding = Holding { to: target }
+  let keeping = Keeping { kept: Target { n: 8 } }
+  let pointing = Pointing { to: Weak.new(target) }
+  print(across(() => "${holding.to.n}")) // expect: 7
+  print(across(() => "${keeping.kept.n}")) // expect: 8
+  print(across(() => "${pointing.to.get()?.n ?? 0}")) // expect: `Pointing` is only safe on the thread that made it, so it can't go to another core
+  // What a `Weak` to each sees, and `debug` of each.
+  let weak = (Weak.new(holding), Weak.new(keeping), Weak.new(pointing))
+  print("${weak[0].get()?.to.n ?? 0} ${weak[1].get()?.kept.n ?? 0} ${weak[2].get()?.to.get()?.n ?? 0}") // expect: 7 8 7
+  print("${pointing.to.get()?.n ?? 0}") // expect: 7
+  print(debug(holding)) // expect: Holding { to: Target { n: 7 } }
+  print(debug(keeping)) // expect: Keeping { kept: Target { n: 8 } }
+  print(places()) // expect: abcdghij 3456 7ef 8ef
+  let (count, handler) = boxes() // expect: 3 6
+  let (one, many) = atoms() // expect: 1 2
+  let (pen, coop) = forks()
+  sleep(Duration.millis(500)) // the collector runs while the program waits
+  print("${count.get().isSome()} ${handler.get().isSome()} ${one.get().isSome()} ${many.get().isSome()}") // expect: false false false false
+  print("${pen.get().isSome()} ${coop.get().isSome()}") // expect: false false
+}

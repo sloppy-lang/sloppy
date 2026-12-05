@@ -1,0 +1,175 @@
+// Arms that can never run, and the typo behind most of them.
+type Day =
+  | Mon
+  | Tue
+  | Wed
+
+type Shape =
+  | Circle(float)
+  | Square { side: float }
+  | Dot
+
+fn typo(d: Day): int {
+  return match d {
+    mon => 1 // error: `mon` matches everything, so the arms after it can never run
+    .Tue => 2
+    .Wed => 3
+  }
+}
+
+fn typo_hint(d: Day): int {
+  return match d {
+    mon => 1 // error: Did you mean `Mon`?
+    .Tue => 2
+    .Wed => 3
+  }
+}
+
+fn typo_far(d: Day, limit: int): int {
+  return match d {
+    limit => 1 // error: use a guard: `x if x == limit => ...`
+    .Mon => 2
+  }
+}
+
+fn wild_first(d: Day): int {
+  return match d {
+    _ => 1 // error: `_` matches everything, so the arms after it can never run
+    .Mon => 2
+  }
+}
+
+fn duplicate(d: Day): int {
+  return match d {
+    .Mon => 1 // related `.Mon`: this arm handles it
+    .Tue => 2
+    .Mon => 3 // error: this arm can never run, because an earlier arm already handles everything it matches
+    .Wed => 4
+  }
+}
+
+fn after_all(d: Day): int {
+  return match d {
+    .Mon | .Tue => 1 // related `.Mon | .Tue`: this arm handles it
+    .Wed => 2
+    .Tue => 3 // error `.Tue`: this arm can never run
+  }
+}
+
+fn nothing_left(d: Day): int {
+  return match d {
+    .Mon => 1
+    .Tue => 2
+    .Wed => 3
+    other => 4 // error: this arm can never run, because what comes before it already handles everything it matches
+  }
+}
+
+fn option_twice(d: Day): int {
+  return match d {
+    .Mon | .Tue | .Mon => 1 // error: this option can never run
+    .Wed => 2
+  }
+}
+
+fn nested(o: Day?): int {
+  return match o {
+    Some(x) => 1 // related `Some(x)`: this arm handles it
+    Some(.Mon) => 2 // error: this arm can never run
+    None => 3
+  }
+}
+
+fn strings(s: string): int {
+  return match s {
+    "a" => 1 // related `"a"`: this arm handles it
+    "b" => 2
+    "a" => 3 // error: this arm can never run
+    _ => 4
+  }
+}
+
+fn numbers(n: int): int {
+  return match n {
+    16 => 1 // related `16`: this arm handles it
+    16 => 2 // error: this arm can never run
+    -1 => 3 // related `-1`: this arm handles it // related `-1`: this arm handles it
+    -1 => 4 // error: this arm can never run
+    1_000 => 5 // related `1_000`: this arm handles it
+    1000 => 6 // error: this arm can never run
+    1 => 7
+    -1 => 8 // error: this arm can never run
+    _ => 9
+  }
+}
+
+fn floats(f: float): int {
+  return match f {
+    1.5 => 1 // related `1.5`: this arm handles it
+    1.50 => 2 // error: this arm can never run
+    _ => 3
+  }
+}
+
+fn booleans(b: bool): int {
+  return match b {
+    true => 1 // related `true`: this arm handles it
+    false => 2
+    true => 3 // error: this arm can never run
+  }
+}
+
+fn fields(s: Shape): int {
+  return match s {
+    .Square { side } => 1 // related `.Square { side }`: this arm handles it
+    .Square { side: 1.0 } => 2 // error: this arm can never run
+    .Circle(_) => 3
+    .Dot => 4
+  }
+}
+
+fn typed(e: int | string): int {
+  return match e {
+    a: int => 1 // related `a: int`: this arm handles it
+    b: int => 2 // error: this arm can never run
+    c: string => 3
+  }
+}
+
+// A guard might not hold, so an arm with one covers nothing.
+fn guards_cover_nothing(d: Day, flag: bool): int {
+  return match d {
+    .Mon if flag => 1
+    _ if flag => 2
+    .Mon => 3
+    other => 4
+  }
+}
+
+fn tail_after_guard(d: Day, flag: bool): int {
+  return match d {
+    x if flag => 1
+    .Mon => 2
+    .Tue => 3 // related `.Tue`: this arm handles it
+    .Wed => 4
+    .Tue => 5 // error: this arm can never run
+  }
+}
+
+// A guarded arm can itself be out of reach.
+fn guarded_too_late(d: Day, flag: bool): int {
+  return match d {
+    .Mon => 1 // related `.Mon`: this arm handles it
+    .Mon if flag => 2 // error: this arm can never run
+    .Tue => 3
+    .Wed => 4
+  }
+}
+
+// That one's covered by nothing, which is the error, and doesn't also make the arm unreachable.
+fn notMistakenForUnreachable(v: fn() | int): int {
+  return match v { // error: this `match` doesn't handle `fn()`
+    n: int => 1
+    f: fn() => 2
+  }
+}

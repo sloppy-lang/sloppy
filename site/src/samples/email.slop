@@ -1,0 +1,21 @@
+type Email(address: string) where self.contains("@") else "needs an @"
+type Seats(int) where self >= 1 && self <= 8
+
+fn Email.domain(self): string {
+  return self.address.slice((self.address.indexOf("@") ?? 0) + 1)
+}
+
+fn book(address: string, count: int): Result<string> {
+  let email = try Email(address)
+  let seats = try Seats(count)
+  return Ok("${seats.value} for ${email.address} at ${email.domain()}")
+}
+
+fn main() {
+  for (address, seats) in [("ada@example.org", 2), ("ada", 2), ("ada@example.org", 12)] {
+    match book(address, seats) {
+      Ok(line) => print(line)
+      Err(e) => print(e.message())
+    }
+  }
+}

@@ -1,0 +1,22 @@
+// `db.sql` in a package that isn't the program: its schema is found from its own directory, and `Db` is the same type here with no `schema` at all.
+import early
+import data/notes
+import std/sql { DbError, UniqueViolation, Db }
+
+fn run(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.open(":memory:")
+  print(early.ping(db)) // expect: pong
+  try notes.migrate(db)
+  try notes.add(db, 1, "hello")
+  print(try notes.body(db, 1) ?? "missing") // expect: hello
+  let count = try notes.count(db)
+  print("${count}") // expect: 1
+  return Ok()
+}
+
+fn main() {
+  match run() {
+    Ok(_) => print("done") // expect: done
+    Err(e) => print("failed: ${e}")
+  }
+}

@@ -1,0 +1,40 @@
+import std/sql { Db, DbError }
+
+// A schema can be a directory of migrations, applied in order, as the database saw them.
+schema "migrations"
+
+extern "stdlib.h" {
+  fn getenv(name: string): string?
+}
+
+fn run(db: Db): Result<void, DbError> {
+  try db.sql { drop view if exists named_pets }
+  try db.sql { drop table if exists pets cascade }
+  try db.sql { drop table if exists users cascade }
+  try db.sql { create table users (id serial primary key, name text not null, nick text not null, age int) }
+  try db.sql { create table pets (id serial primary key, owner int references users (id) on delete cascade, name text) }
+  try db.sql { create view named_pets as select p.name, u.name as owner_name from pets p left join users u on u.id = p.owner }
+
+  try db.sql { insert into users (name, nick) values ('Ada', 'a') on conflict do nothing }
+  // `nick` became NOT NULL in the second migration, so this is a plain `string`.
+  let nicks = try db.sql { select nick from users }
+  for nick in nicks { print(nick.upper()) } // expect: A
+  // A view's columns come from its query: the left join leaves `owner_name` optional.
+  let pets = try db.sql { select name, owner_name from named_pets }
+  print("${pets.length}") // expect: 0
+  // Cascading foreign keys can't stop a delete, so there's no error to handle.
+  let gone = try db.sql { delete from users where name = 'nobody' }
+  print("${gone}") // expect: 0
+  return Ok()
+}
+
+fn main() {
+  let db = match Db.connect(getenv("DATABASE_URL") ?? "") {
+    Ok(db) => db
+    Err(e) => panic(e.message)
+  }
+  match run(db) {
+    Ok(_) => print("done") // expect: done
+    Err(e) => panic(e.toString())
+  }
+}

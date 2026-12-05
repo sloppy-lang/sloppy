@@ -1,0 +1,4 @@
+<!-- wrong: time: PM after the time -->
+<root>
+  <time>12:00:00 PM</time>
+</root>

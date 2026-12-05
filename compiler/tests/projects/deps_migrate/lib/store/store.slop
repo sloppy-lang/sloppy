@@ -1,0 +1,9 @@
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table stock (sku text primary key);
+}
+
+pub fn install(db: Db): Result<void, DbError> {
+  return db.migrate()
+}

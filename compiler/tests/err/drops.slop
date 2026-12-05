@@ -1,0 +1,18 @@
+// What drops an `extern` type has to be a C function of its own that takes one and gives back nothing.
+extern "support/ffi_helper.h" {
+  type Counter drops counter_gone // error: `Counter` drops with `counter_gone`, which isn't a C function here
+  type Other drops counter_value // error: `counter_value` has to take one `Other` and return nothing to drop it
+  type Third drops third_free // error: `third_free` has to take one `Third` and return nothing to drop it
+  fn counter_value(c: Counter): i32
+  fn third_free(a: Third, b: Third)
+  type Fourth drops fourth_free
+  fn fourth_free(f: Fourth)
+}
+
+fn counter_gone(c: Counter) {}
+
+fn main() {
+  // It empties the handle it closes, so it needs the handle itself.
+  let _ = fourth_free // error: `fourth_free` is what drops a `Fourth`, so it can only be called
+  let _ = (f: Fourth) => fourth_free(f)
+}

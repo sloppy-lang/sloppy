@@ -1,0 +1,35 @@
+// `@.` takes what it starts from from where it goes, even when that is only settled further on, as a collector is at its `return`. The body is then checked again, knowing it.
+import std/format
+import std/json
+
+type Page<T> = { items: List<T>, total: int }
+type Job = { title: string, tries: int }
+
+fn check(page: Page<Job>): Result<Page<Job>, format.FoundIn<Page<Job>>> {
+  let problems = format.ProblemsIn.none()
+  let late = page.items.map(job => job.tries)
+  for i, tries in late {
+    if tries > 3 { problems.add(@.items[i].tries, "too_many", "tried too often") }
+  }
+  page.items.forEach(job => { if job.title.isEmpty() { problems.add(@.total, "blank", "a title is empty") } })
+  return problems.orOk(page)
+}
+
+fn shown(found: format.FoundIn<Page<Job>>): string {
+  return found.render().problems.map(p => "${p.fields.join(".")}: ${p.message}").join("; ")
+}
+
+test "a path waits for its collector in a test" {
+  let problems = format.ProblemsIn.none()
+  problems.add(@.items[0].title, "x", "y")
+  let found: format.FoundIn<Page<Job>> = problems.freeze()
+  assert shown(found) == "items[0].title: y"
+}
+
+fn main() {
+  let page = Page { items: [Job { title: "", tries: 5 }], total: 1 }
+  match check(page) {
+    Ok(_) => print("fine")
+    Err(found) => print(shown(found)) // expect: items[0].tries: tried too often; total: a title is empty
+  }
+}

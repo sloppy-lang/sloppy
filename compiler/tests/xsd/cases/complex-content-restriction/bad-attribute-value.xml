@@ -1,0 +1,2 @@
+<!-- wrong: priority is "high", which is not an int -->
+<single priority="high" tracking="T-1"><to>Bergen</to><item>a</item></single>

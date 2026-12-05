@@ -1,0 +1,60 @@
+// A `Db` belongs to one task. A statement of SQLite's gives way while it's still inside SQLite, so a second task on its connection would be a second statement inside the
+// first, and every way of handing one over is refused here. `Pool` is what lends one to a task at a time.
+import std/resilience { withTimeout }
+import std/time { Duration }
+import std/sql { Db, DbError }
+import std/tasks { Atom }
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null);
+}
+
+type Holder = { db: Db }
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from notes }
+}
+
+fn captured(db: Db) {
+  scope s {
+    s.spawn(() => { let _ = count(db) }) // error `db`: this closure captures `db`, which can change // related `() => { let _ = count(db) }`: the closure
+  }
+}
+
+fn insideARecord(db: Db) {
+  let held = Holder { db }
+  scope s {
+    s.spawn(() => { let _ = count(held.db) }) // error `held`: this closure captures `held`, which can change // related `() => { let _ = count(held.db) }`: the closure
+  }
+}
+
+fn throughAChannel() {
+  let _: Channel<Db> = Channel.bounded(1) // error: a `Channel` can't carry `Db`, because it can change
+}
+
+fn inAnAtom(db: Db) {
+  let _ = Atom.new(db) // error: an `Atom` can't hold `Db`, because it can change
+}
+
+fn underATimeout(db: Db) {
+  let _ = withTimeout(Duration.millis(10), () => { let _ = count(db) }) // error `db`: this closure captures `db`, which can change // related `() => { let _ = count(db) }`: the closure
+}
+
+fn asAFunction(db: Db): fn() {
+  return () => { let _ = count(db) } // error `db`: this closure captures `db`, which can change // related `() => { let _ = count(db) }`: the closure
+}
+
+interface Counted {
+  fn total(self): int
+}
+
+fn Holder.total(self) { return count(self.db) ?? 0 }
+
+fn asAnInterface(db: Db) {
+  let held: Counted = Holder { db } // error: its field `db` is `Db`, which can change, and `Counted` isn't a `mutable interface`
+  scope s {
+    s.spawn(() => print("${held.total()}"))
+  }
+}
+
+fn main() {}

@@ -1,0 +1,687 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Objects",
+    "version": "1.0.0"
+  },
+  "tags": [
+    {
+      "name": "guarded"
+    }
+  ],
+  "paths": {
+    "/objects/{key}": {
+      "get": {
+        "operationId": "getObjectsByKey",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "$ref": "#/components/schemas/Object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no_such_object",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissingProblem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteObjectsByKey",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Nothing to send back"
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/objects": {
+      "post": {
+        "operationId": "postObjects",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/xml": {
+              "schema": {
+                "$ref": "#/components/schemas/NewObject"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Success",
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "$ref": "#/components/schemas/Object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/both/{key}": {
+      "get": {
+        "operationId": "getBothByKey",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "$ref": "#/components/schemas/Object"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no_such_object",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissingProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/both": {
+      "put": {
+        "operationId": "putBoth",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/xml": {
+              "schema": {
+                "$ref": "#/components/schemas/NewObject"
+              }
+            },
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewObject"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "$ref": "#/components/schemas/Object"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/invoices": {
+      "put": {
+        "operationId": "putInvoices",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/xml": {
+              "schema": {
+                "$ref": "#/components/schemas/Invoice"
+              }
+            },
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Invoice"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invoice"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Invoice"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/guarded/{key}": {
+      "get": {
+        "operationId": "getGuardedByKey",
+        "tags": [
+          "guarded"
+        ],
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/xml": {
+                "schema": {
+                  "$ref": "#/components/schemas/Object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "no_token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoTokenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "no_such_object",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissingProblem"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Instant": {
+        "type": "string",
+        "description": "An exact moment, as nanoseconds since 1970-01-01T00:00:00Z. An `int` of those covers the years 1677 to 2262. Arithmetic beyond that\npanics, like any integer overflow.",
+        "format": "date-time"
+      },
+      "InvalidRequestProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 400
+              },
+              "code": {
+                "const": "invalid_request"
+              },
+              "problems": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/RequestProblem"
+                }
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "problems"
+            ]
+          }
+        ],
+        "description": "Every problem found with the request, all at once."
+      },
+      "Invoice": {
+        "type": "object",
+        "properties": {
+          "number": {
+            "type": "integer",
+            "format": "int64",
+            "xml": {
+              "name": "Number"
+            }
+          },
+          "issued": {
+            "type": "string",
+            "xml": {
+              "name": "issued",
+              "attribute": true,
+              "x-format": "dd.MM.yyyy"
+            }
+          },
+          "due": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "xml": {
+              "name": "DueDate",
+              "x-format": "d MMM yyyy"
+            }
+          },
+          "paid": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "xml": {
+              "name": "at",
+              "attribute": true,
+              "x-path": "Payment/@at",
+              "x-format": "yyyy-MM-dd HH:mmXXX"
+            }
+          }
+        },
+        "required": [
+          "number",
+          "issued",
+          "paid"
+        ],
+        "xml": {
+          "name": "Invoice"
+        }
+      },
+      "MissingProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 404
+              },
+              "code": {
+                "const": "no_such_object"
+              },
+              "key": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "status",
+              "code",
+              "key"
+            ]
+          }
+        ]
+      },
+      "NewObject": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "xml": {
+              "name": "Key"
+            }
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "xml": {
+              "name": "Size"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tag",
+              "xml": {
+                "name": "Tag"
+              }
+            },
+            "xml": {
+              "name": "Tagging",
+              "wrapped": true
+            }
+          }
+        },
+        "required": [
+          "key",
+          "size",
+          "tags"
+        ],
+        "xml": {
+          "name": "Put"
+        }
+      },
+      "NoTokenProblem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ProblemDetails"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "const": 401
+              },
+              "code": {
+                "const": "no_token"
+              }
+            },
+            "required": [
+              "status",
+              "code"
+            ]
+          }
+        ]
+      },
+      "Object": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "xml": {
+              "name": "Key",
+              "namespace": "http://s3.amazonaws.com/doc/2006-03-01/"
+            }
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "xml": {
+              "name": "Size",
+              "namespace": "http://s3.amazonaws.com/doc/2006-03-01/"
+            }
+          },
+          "modified": {
+            "$ref": "#/components/schemas/Instant",
+            "xml": {
+              "name": "LastModified",
+              "namespace": "http://s3.amazonaws.com/doc/2006-03-01/"
+            }
+          },
+          "owner": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "xml": {
+              "name": "DisplayName",
+              "namespace": "http://s3.amazonaws.com/doc/2006-03-01/",
+              "x-path": "Owner/DisplayName"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tag",
+              "xml": {
+                "name": "Tag",
+                "namespace": "http://s3.amazonaws.com/doc/2006-03-01/"
+              }
+            },
+            "xml": {
+              "name": "Tagging",
+              "namespace": "http://s3.amazonaws.com/doc/2006-03-01/",
+              "wrapped": true
+            }
+          },
+          "etag": {
+            "type": "string",
+            "xml": {
+              "name": "etag",
+              "attribute": true
+            }
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "xml": {
+                "name": "Label",
+                "namespace": "http://s3.amazonaws.com/doc/2006-03-01/"
+              }
+            },
+            "xml": {
+              "name": "Label",
+              "namespace": "http://s3.amazonaws.com/doc/2006-03-01/"
+            }
+          }
+        },
+        "required": [
+          "key",
+          "size",
+          "modified",
+          "tags",
+          "etag",
+          "labels"
+        ],
+        "xml": {
+          "name": "Contents",
+          "namespace": "http://s3.amazonaws.com/doc/2006-03-01/"
+        }
+      },
+      "ProblemDetails": {
+        "type": "object",
+        "description": "RFC 9457. `type` is always `about:blank`, as `status` says what happened, and `code` is what a client can act on.",
+        "properties": {
+          "type": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "code"
+        ]
+      },
+      "RequestProblem": {
+        "type": "object",
+        "properties": {
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "in": {
+            "type": "string",
+            "enum": [
+              "path",
+              "query",
+              "body"
+            ],
+            "description": "Where it was found. One that a handler found has none."
+          }
+        },
+        "required": [
+          "fields",
+          "code",
+          "message"
+        ],
+        "description": "One thing wrong. `fields` says where each thing involved is: usually one, none for the request as a whole, and several for a rule about several fields, such as `from`\ncoming before `to`."
+      },
+      "Tag": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "xml": {
+              "name": "name",
+              "attribute": true
+            }
+          },
+          "weight": {
+            "type": "integer",
+            "format": "int64",
+            "xml": {
+              "name": "weight",
+              "attribute": true
+            }
+          }
+        },
+        "required": [
+          "name",
+          "weight"
+        ],
+        "xml": {
+          "name": "Tag",
+          "namespace": "http://s3.amazonaws.com/doc/2006-03-01/"
+        }
+      }
+    }
+  }
+}
+

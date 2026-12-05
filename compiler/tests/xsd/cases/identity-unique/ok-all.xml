@@ -1,0 +1,6 @@
+<catalog>
+  <item sku="A-1"><name>bolt</name></item>
+  <item sku="A-2"><name>nut</name></item>
+  <item><name>no sku, which unique allows</name></item>
+  <item><name>and again</name></item>
+</catalog>

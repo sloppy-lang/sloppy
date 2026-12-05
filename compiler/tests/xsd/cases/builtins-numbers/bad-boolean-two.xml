@@ -1,0 +1,4 @@
+<!-- wrong: boolean: 2 is not a boolean: only 1 and 0 are -->
+<root>
+  <boolean>2</boolean>
+</root>

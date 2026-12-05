@@ -1,0 +1,32 @@
+<root>
+  <scores>1 2 100</scores>
+  <scores>0</scores>
+  <scores></scores>
+  <scores>   </scores>
+  <scores> 7
+	8   9 </scores>
+  <scores>+5 007</scores>
+  <sizes>S M L</sizes>
+  <sizes>L L L</sizes>
+  <sizes></sizes>
+  <triple>1 2 3</triple>
+  <triple> 10  20  30 </triple>
+  <some>1</some>
+  <some>1 2</some>
+  <fixed-lists>1 2</fixed-lists>
+  <fixed-lists> 1   2 </fixed-lists>
+  <fixed-lists>3 4 5</fixed-lists>
+  <fixed-lists>3
+4
+5</fixed-lists>
+  <list-pattern>1 2 3</list-pattern>
+  <list-pattern>  1   2  </list-pattern>
+  <counts>1 none 3</counts>
+  <counts>none</counts>
+  <counts>0 0 0</counts>
+  <tokens>a b c</tokens>
+  <tokens>1</tokens>
+  <tokens> -x  .y </tokens>
+  <anonymous-item>2026-01-01 2026-12-31</anonymous-item>
+  <anonymous-item></anonymous-item>
+</root>

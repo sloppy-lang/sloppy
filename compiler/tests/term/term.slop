@@ -1,0 +1,42 @@
+// `import std/term`'s styles, which tests/term/test.sh runs with FORCE_COLOR=1 and with NO_COLOR=1. What needs a terminal is in keys.slop.
+import std/term { Style }
+import std/env
+
+let FORCED = env.get("FORCE_COLOR") == Some("1")
+let E = "\u{1B}["
+
+test "colors are on or off as the environment says" {
+  assert term.usesColor(.Stdout) == FORCED
+  assert term.usesColor(.Stderr) == FORCED
+}
+
+test "the shortcuts" {
+  if !FORCED {
+    assert term.red("x") == "x"
+    assert term.bold("x", on: .Stderr) == "x"
+    assert Style { color: .Rgb { r: 1, g: 2, b: 3 }, underline: true }.apply("x") == "x"
+    return
+  }
+  assert term.red("x") == "${E}31mx${E}39m"
+  assert term.gray("x") == "${E}90mx${E}39m"
+  assert term.bold("x", on: .Stderr) == "${E}1mx${E}22m"
+  assert term.dim("x") == "${E}2mx${E}22m"
+  assert term.italic("x") == "${E}3mx${E}23m"
+  assert term.underline("x") == "${E}4mx${E}24m"
+}
+
+test "a style" {
+  if !FORCED { return }
+  assert Style { color: .BrightCyan, background: .Blue }.apply("x") == "${E}44m${E}96mx${E}39m${E}49m"
+  assert Style { color: .Ansi256(208) }.apply("x") == "${E}38;5;208mx${E}39m"
+  assert Style { background: .Rgb { r: 300, g: -1, b: 7 } }.apply("x") == "${E}48;2;255;0;7mx${E}49m"
+  assert Style {}.apply("x") == "x"
+}
+
+test "styles inside styles" {
+  if !FORCED { return }
+  // The outer red comes back after the inner blue ends.
+  assert term.red("a ${term.blue("b")} c") == "${E}31ma ${E}34mb${E}39m${E}31m c${E}39m"
+  // Bold and dim end the same way, so bold comes back after dim.
+  assert term.bold("a ${term.dim("b")} c") == "${E}1ma ${E}2mb${E}22m${E}1m c${E}22m"
+}

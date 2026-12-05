@@ -1,0 +1,2 @@
+<!-- wrong: w:level is "high": a lax wildcard checks an attribute that has a declaration -->
+<w:lax xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" w:level="high"/>

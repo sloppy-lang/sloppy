@@ -1,0 +1,8 @@
+#!/bin/sh
+# Stands in for wpctl, so a test can't touch the real volume.
+case "$1" in
+get-volume) echo "Volume: 0.64" ;;
+set-volume) echo "set $2 to $3" ;;
+fail) echo "no such node" >&2; exit 3 ;;
+*) echo "wpctl: unknown $1" >&2; exit 64 ;;
+esac

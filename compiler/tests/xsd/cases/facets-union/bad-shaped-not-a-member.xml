@@ -1,0 +1,4 @@
+<!-- wrong: shaped: x is no member value -->
+<root>
+  <shaped>x</shaped>
+</root>

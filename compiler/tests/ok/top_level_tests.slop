@@ -1,0 +1,39 @@
+import std/collections { Map }
+
+// Top-level `let`s worked out at start, used from tests: made once before the first test, and a `test let` only in a test build.
+type Rates = { names: List<string>, byName: Map<string, int> }
+
+fn rates(): Rates {
+  let names = ["low", "high"]
+  return Rates { names, byName: Map.empty().put("low", 1).put("high", 9) }
+}
+
+let RATES = rates()
+
+fn rate(name: string): int {
+  return RATES.byName.get(name) ?? 0
+}
+
+test fn sample(n: int): List<int> {
+  return [n, n * 2, n * 3]
+}
+
+test let SAMPLE = sample(RATES.names.length)
+
+test "a let made at start" {
+  assert rate("high") == 9
+  assert RATES.names == ["low", "high"]
+}
+
+test "a test let made at start" {
+  assert SAMPLE == [2, 4, 6]
+  assert SAMPLE.map(n => n + rate("low")) == [3, 5, 7]
+}
+
+test "the same value in another test, and on another core" {
+  assert [1, 2].parallelMap(n => n + SAMPLE[0]) == [3, 4]
+}
+
+fn main() {
+  print("${rate("low")}")
+}

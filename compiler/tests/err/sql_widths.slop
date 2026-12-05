@@ -1,0 +1,38 @@
+import std/sql { Db, DbError }
+
+// A whole number goes into a field that holds as much or more, so `int2` and `int4` go into an `int`. One that could lose something doesn't, and the error says
+// what to change.
+schema {
+  create table sizes (id serial primary key, small int2 not null, big int8 not null, ratio float8 not null, owner int8 not null, team int4 not null);
+}
+
+type Wide = { id: int, small: int, big: int }
+type Middle = { small: i32 }
+type Narrow = { id: i16, big: i32 }
+type Single = { ratio: f32 }
+type Inner = { id: int, small: i32 }
+type Nested = { items: List<Inner> }
+type Tiny = { id: i16 }
+type Squeezed = { items: List<Tiny> }
+
+type TeamId(int)
+column sizes.team: TeamId
+type OwnerId(i32)
+column sizes.owner: OwnerId // error `OwnerId`: Make it `type OwnerId(int)`, which takes any value of the column.
+
+fn fits(db: Db): Result<void, DbError> {
+  let _ = try db.sql<Wide> { select id, small, big from sizes }
+  let _ = try db.sql<Middle> { select small from sizes }
+  let _ = try db.sql<Nested> { select coalesce(json_agg(json_build_object('id', id, 'small', small)), '[]') as items from sizes }
+  let teams = try db.sql { select team from sizes }
+  for team in teams { print("${team.value + 1}") }
+  return Ok()
+}
+
+fn doesNot(db: Db) {
+  let _ = db.sql<Narrow> { select id, big from sizes } // error `id`: Make the field `i32`, or cast it in the query with `::int2` // error `big`: Make the field `int`, or cast it in the query with `::int4`
+  let _ = db.sql<Single> { select ratio from sizes } // error `ratio`: Make the field `float`, which holds what any SQL float can.
+  let _ = db.sql<Squeezed> { select coalesce(json_agg(json_build_object('id', id)), '[]') as items from sizes } // error: `items[].id` is `i32` here, but where it's going is `i16`
+}
+
+fn main() {}

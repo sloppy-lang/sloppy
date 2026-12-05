@@ -1,0 +1,41 @@
+// PostgreSQL's own parser, at run time, for programs with SQL they didn't write, such as a database client. It's libpg_query, the parser the compiler
+// checks `db.sql { ... }` with, and only a program that imports this links it: 2.2 MB of binary, and 0.13 ms more to start.
+//
+//   import std/pgparse
+//
+//   if pgparse.isReadOnlySelect(text) { ... }
+
+extern "sl_pgparse.h" {
+  fn sl_pgparse_parses(sql: string): bool
+  fn sl_pgparse_is_read_only_select(sql: string): bool
+  fn sl_pgparse_tree(sql: string): string
+  fn sl_pgparse_error_message(): string
+  fn sl_pgparse_error_offset(): int
+}
+
+// Why a text doesn't parse: the parser's message, and the byte offset it points at, or -1 if it gives none.
+pub type ParseError = { message: string, offset: int }
+
+// The parse tree, as libpg_query returns it in JSON: `{"version": ..., "stmts": [{"stmt": {"SelectStmt": {...}}, ...}]}`, where a node is an
+// object with one key, its type, starting with a capital letter. It's for a program that needs to know more about a statement than
+// `isReadOnlySelect` reports, such as a client checking what a statement would do before running it.
+pub fn tree(sql: string): Result<string, ParseError> {
+  let json = sl_pgparse_tree(sql)
+  if json.isEmpty() { return Err(ParseError { message: sl_pgparse_error_message(), offset: sl_pgparse_error_offset() }) }
+  return Ok(json)
+}
+
+pub fn ParseError.toString(self): string { return self.message } // what the parser said
+
+// Whether PostgreSQL 17 parses `sql`, which can be any number of statements, including none, as with `-- only a comment`. It doesn't check
+// whether the names in it exist. A client splitting a script calls this on the pieces on each side of a blank line.
+pub fn parses(sql: string): bool {
+  return sl_pgparse_parses(sql)
+}
+
+// Whether `sql` is exactly one read-only statement: a `SELECT` (including `VALUES`, `TABLE` and `WITH ... SELECT`), with no `INTO`, no `FOR UPDATE`
+// or `FOR SHARE`, no `WITH` that writes, and no call to a function this can't vouch for, which is anything but common built-ins that only compute. So it can
+// go through a cursor, or a read-only transaction, without changing what it does. Text that doesn't parse, or is empty, is `false`.
+pub fn isReadOnlySelect(sql: string): bool {
+  return sl_pgparse_is_read_only_select(sql)
+}

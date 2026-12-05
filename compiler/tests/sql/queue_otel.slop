@@ -1,0 +1,58 @@
+// `import std/queue` on PostgreSQL in a program that imports `otel`, which has a statement of its own. tests/otel/test.sh has the rest of it, on SQLite.
+import std/http
+import std/otel
+import std/queue
+import std/sql { Db, DbError }
+import std/env
+import std/tasks { Atom }
+
+schema {}
+
+type Ship: Marshal = { orderId: int }
+
+let SHIP: queue.Kind<Ship> = queue.Kind { name: "ship" }
+
+fn work(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists queue_step }
+  try db.sql { drop table if exists queue_job }
+  try db.sql { drop table if exists queue_recurring }
+  try db.sql { drop table if exists sloppy_migrations }
+  try queue.install(db)
+  otel.span(name: "asking") {
+    let id = queue.enqueue(db, SHIP, Ship { orderId: 7 }).expect("it goes in").expect("it's new")
+    let row = queue.find(db, id).expect("it can be read").expect("it's there")
+    print("carried ${row.payload.startsWith("{\"__traceparent\":\"00-")}") // expect: carried true
+  }
+  let worker = queue.worker(() => Db.connect("")).handle(SHIP, ship)
+  // expect: shipping 7
+  print("ran ${try worker.runDue(db)}") // expect: ran 1
+  return Ok()
+}
+
+fn ship(db: Db, job: queue.Job, order: Ship): Result<void, DbError> {
+  print("shipping ${order.orderId}")
+  return Ok()
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  let server = http.bind("127.0.0.1", 0).expect("it binds")
+  let telemetry = otel.exporter("queue", endpoint: "http://127.0.0.1:${server.port}")
+  // Only a count that worked on this database gets sent, as one that doesn't is left out.
+  let depth = Atom.new(false)
+  let measured = Atom.new(false)
+  scope s {
+    s.spawn(() => http.app().post("/v1/traces", _ => http.rawJson("{}")).post("/v1/metrics", req => {
+      if req.body().contains("sloppy.queue.jobs.waiting") { depth.set(true) }
+      if req.body().contains("db.client.operation.duration") { measured.set(true) }
+      return http.rawJson("{}")
+    }).serve(server))
+    try telemetry.run(() => work(db))
+    server.stop()
+  }
+  print("depth ${depth.get()}") // expect: depth true
+  print("measured ${measured.get()}") // expect: measured true
+  print("lost ${telemetry.stats().dropped}") // expect: lost 0
+  print("failed ${telemetry.stats().failures}") // expect: failed 0
+  return Ok()
+}

@@ -1,0 +1,67 @@
+// `TimedOut` is a variant of `Recv` and of other unions, and a type of `fetch` and `mail`: each is known by where it's written, in one expression
+// or one `match`. The prelude has no type of that name, so `fetch`'s can be listed in the import. `resilience` has one too, which is what its `withTimeout` returns.
+import std/fetch { TimedOut }
+import std/http
+import std/mail
+import std/resilience
+
+fn waited(ch: Channel<int>, limit: Duration): string {
+  let got = resilience.withTimeout(Duration.seconds(5), () => {
+    return match ch.recvWithin(limit) {
+      .Item(n) => "item ${n}"
+      .Closed => "closed"
+      Recv.TimedOut => "nothing yet"
+    }
+  })
+  return match got {
+    Ok(said) => said
+    Err(e: resilience.TimedOut) => "gave up after ${e.limit}"
+  }
+}
+
+fn outer(): string {
+  let long = resilience.withTimeout(Duration.millis(20), () => {
+    sleep(Duration.seconds(10))
+    return 1
+  })
+  return match long {
+    Ok(_) => "finished"
+    Err(resilience.TimedOut { limit }) => "it took longer than ${limit}"
+  }
+}
+
+fn failed(f: fetch.Failure): string {
+  return match f {
+    t: TimedOut => "fetch timed out while ${t.stage}"
+    _ => "something else"
+  }
+}
+
+fn upload(e: http.UploadError): string {
+  return if e is .TimedOut { "upload timed out" } else { "upload failed" }
+}
+
+fn main() {
+  let ch: Channel<int> = Channel.bounded(1)
+  print(waited(ch, Duration.millis(5))) // expect: nothing yet
+  ch.send(4)
+  print(waited(ch, Duration.millis(5))) // expect: item 4
+  print(outer()) // expect: it took longer than PT0.02S
+  print(failed(TimedOut { host: "x", stage: .Connecting, limit: Duration.seconds(1) })) // expect: fetch timed out while Connecting
+  print(upload(.TimedOut)) // expect: upload timed out
+  print("${mail.retryable(mail.TimedOut { host: "x", during: "after DATA" })}") // expect: true
+  let quick = resilience.withTimeout(Duration.millis(3), () => { sleep(Duration.seconds(10)); return 0 })
+  print("${quick.err()?.toString() ?? ""}") // expect: it took longer than 3 ms
+  // A message says a duration in words, where its `toString` is ISO 8601.
+  let limits = [Duration.nanos(40), Duration.nanos(1500), Duration.nanos(2500000), Duration.millis(1500), Duration.seconds(90), Duration.hours(1).add(Duration.millis(500)), Duration.seconds(-2), Duration.nanos(0)]
+  for limit in limits { print("${resilience.TimedOut { limit }}") }
+  // expect: it took longer than 40 ns
+  // expect: it took longer than 1.5 µs
+  // expect: it took longer than 2.5 ms
+  // expect: it took longer than 1.5 s
+  // expect: it took longer than 1 min 30 s
+  // expect: it took longer than 1 h 0.5 s
+  // expect: it took longer than -2 s
+  // expect: it took longer than 0 s
+  print("${Duration.millis(1500)}") // expect: PT1.5S
+}

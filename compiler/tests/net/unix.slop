@@ -1,0 +1,67 @@
+// A Unix socket splits as a TCP one does. tests/net/unix_echo.py is the other end, which tests/net/test.sh starts.
+import std/net
+import std/env
+
+test "a Unix socket's halves, with the reader on another core" {
+  let path = env.get("NET_UNIX_ECHO") else { skip "tests/net/test.sh starts the server this needs" }
+  let (reader, writer) = (try net.connectUnix(path)).split()
+  assert reader.peer() == ""
+  scope s {
+    let reading = s.parallel(() => {
+      var got = 0
+      while got < 50000 {
+        let text = reader.readLine() ?? None else { break }
+        if text != "${got}" { break }
+        got += 1
+      }
+      return got
+    })
+    for i in 0..50000 { try writer.write("${i}\n") }
+    assert reading.wait() == 50000
+    let waiting = s.parallel(() => reader.read())
+    sleep(Duration.millis(20))
+    writer.closeBoth()
+    assert waiting.wait() == Err(Error("this half of the connection is closed"))
+  }
+}
+
+// A Unix socket says nothing when one side of it is shut, where TCP calls it writable, so a write that's waiting on one is only stopped if it's woken.
+test "a write to a Unix socket nobody reads is stopped when its half is closed, on this thread or another core" (timeout: "60s") {
+  cases {
+    both  | core
+    false | false
+    true  | false
+    false | true
+    true  | true
+  }
+  let path = env.get("NET_UNIX_HOLD") else { skip "tests/net/test.sh starts the server this needs" }
+  let (reader, writer) = (try net.connectUnix(path)).split()
+  scope s {
+    let said: Channel<string> = Channel.bounded(1)
+    let write = () => {
+      said.send(match writer.write("x".repeat(16000000)) {
+        Ok(_) => "written"
+        Err(e) => e.message()
+      })
+    }
+    if core {
+      let _ = s.parallel(write)
+    } else {
+      s.spawn(write)
+    }
+    sleep(Duration.millis(50))
+    if both {
+      writer.closeBoth()
+    } else {
+      writer.close()
+    }
+    let heard = match said.recvWithin(Duration.seconds(5)) {
+      .Item(what) => what
+      _ => "still waiting five seconds after the close"
+    }
+    assert heard == "this half of the connection is closed"
+    // Whatever it said, the scope has to be able to end.
+    s.cancel()
+  }
+  reader.close()
+}

@@ -1,0 +1,44 @@
+---
+// streaming.mdx: when each kind of streamed answer sends its status, and what an `Err` does on either side of that. From lib/http.slop
+// and lib/http.c. A `.jsonArray` holds items until 64 KiB or a second (`Rows.send`), and returning with all of them held is one ordinary
+// response (`Rows.finish`). An `.eventStream`'s head goes with its first write (`sl_http_stream_write`), and the client going cancels the
+// handler (`runStream`). A `.webSocket`'s 101 is made by `sl_ws_open` and only written by `sl_ws_start`, which the first `send`, `recv`,
+// `recvWithin` or `close` calls, or returning `Ok` having done none of them; `runSocket` closes with 1000 on `Ok` and 1011 on an `Err` or a
+// panic. Before that, `sl_http_stream_unsent` or `sl_ws_unsent` says so, and the `Err` is answered as anywhere else.
+import Arrow from "./Arrow.astro";
+import Lane from "./Lane.astro";
+import T from "./T.astro";
+---
+
+<Lane y={56} name="`.jsonArray`" from={130} to={700} />
+<Lane y={194} name="`.eventStream`" from={130} to={700} />
+<Lane y={332} name="`.webSocket`" from={130} to={700} />
+
+{/* A JSON array: held, then chunks. */}
+<T x={140} y={46} text="items held, to 64 KiB or 1 s" />
+<T x={140} y={78} text={"an `Err`: its usual answer;\nreturning while all is held:\none ordinary response"} />
+<path class="moment" d="M356 28 V70" />
+<T x={356} y={22} text="the first chunk: 200" anchor="middle" kind="mark" />
+<T x={376} y={46} text="the rest of the array, in chunks" />
+<Arrow points={[[376, 56], [376, 84]]} kind="no" />
+<T x={388} y={88} text={"an `Err`: an incomplete array,\nand a line on stderr"} kind="no" />
+
+{/* Events: nothing, then a 200 and the events. */}
+<T x={140} y={184} text="nothing sent yet" />
+<T x={140} y={216} text="an `Err`: its usual answer" />
+<path class="moment" d="M356 166 V208" />
+<T x={356} y={160} text={"first `send` or `comment`: 200"} anchor="middle" kind="mark" />
+<T x={376} y={184} text="events, as `text/event-stream`" />
+<Arrow points={[[376, 194], [376, 222]]} kind="no" />
+<T x={388} y={226} text={"an `Err`: the stream just ends,\nand a line on stderr"} kind="no" />
+<T x={388} y={268} text="the client going cancels the handler" kind="muted" />
+
+{/* A socket: an ordinary GET, then a 101 and messages both ways. */}
+<T x={140} y={322} text="an ordinary `GET`" />
+<T x={140} y={354} text="an `Err`: its usual answer" />
+<path class="moment" d="M356 304 V346" />
+<T x={356} y={298} text={"first `send` or `recv`: 101"} anchor="middle" kind="mark" />
+<T x={376} y={322} text="messages both ways" />
+<Arrow points={[[376, 332], [376, 360]]} kind="no" />
+<T x={388} y={364} text={"an `Err`: closed with 1011,\nand a line on stderr"} kind="no" />
+<T x={388} y={406} text="returning closes it" kind="muted" />

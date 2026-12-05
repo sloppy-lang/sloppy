@@ -1,0 +1,22 @@
+// How a path is written: `@`, straight before a type or a `.`, and then its steps. `@(` isn't anything yet, and an annotation is a habit
+// from elsewhere.
+import std/format { Located }
+import std/json
+
+type Address = { city: string }
+
+@Deprecated("use Place") // error: Sloppy has no annotations
+type Old = { a: int, @JsonProperty("b") b: int } // error: Delete this. A type says what it is with `:`
+
+fn where<Root, T>(at: Located<Root, T>): string { return format.problemAt(at, "x", "y").render().fields.join(",") }
+
+fn main() {
+  print(where(@ Address.city)) // error: a path has nothing between its `@` and what follows
+  print(where(@(Address).city)) // error: `@(` isn't anything in Sloppy yet
+  print(where(@)) // error: `@` starts a path, and there's nothing after it
+  print(where(@1)) // error: expected a type or a `.` after `@`, but found `1`
+  print(where(@.)) // error: expected a field's name after `@.`, but found `)`
+  @Override // error: Sloppy has no annotations
+  print(where(@deprecated)) // error: `@` starts a path into a type, and there's no type called `deprecated` here.
+  print("${Old { a: 1, b: 2 }.a}")
+}

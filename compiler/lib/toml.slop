@@ -1,0 +1,1044 @@
+// TOML 1.0, for settings files such as `Cargo.toml` and `pyproject.toml`.
+//
+//   import std/fs
+//   import std/toml
+//
+//   let server = try toml.decode<Server>(try fs.readText("server.toml"))
+//   let manifest = try toml.decode<Cargo>(try fs.readText("Cargo.toml"), casing: .KebabCase) // a `rustVersion` field reads `rust-version`
+//   let cargo = try toml.parse(try fs.readText("Cargo.toml")) // a `Map<string, toml.Value>`
+//   try fs.writeText("server.toml", toml.encode(server))
+//
+// Dates and times are `time` types:
+//
+// - An offset date-time, as `1979-05-27T07:32:00-08:00`, is a `time.Instant`. Its offset is lost once it's decoded, and it's encoded in UTC.
+// - A local date-time is a `time.PlainDateTime`, a local date a `time.PlainDate` and a local time a `time.PlainTime`.
+// - Digits past nanoseconds are dropped. An `Instant` holds the years 1677 to 2262, so an offset date-time outside them is an `Invalid`.
+//
+// `inf` and `nan` are parsed, and no `float` field accepts them, as in every other format.
+//
+// With `import std/config` too, `config` reads a settings file whose name ends in `.toml`.
+//
+// Encoding puts a table's keys first, then its tables as `[name]` and its arrays of tables as `[[name]]`. Text goes in double quotes, on one line.
+// What's encoded decodes back to the same value.
+//
+// TOML has no null, so `encode` and `decode` don't compile for a type that would need one: a list that can hold a `None`, as `List<int?>`,
+// or a `changes` type that can clear a field, as a `FieldChange<string?>` or a nested change can. A `None` in a field is left out.
+//
+// Not here: comments kept for writing back, and what TOML 1.1 adds.
+import std/decimal { Decimal }
+import std/format { Casing, Invalid, PathForm, Problem, Problems, TooLarge }
+import std/json
+import std/time
+import std/collections { Map, MutMap }
+
+fn sourced(source: string, problem: Invalid | TooLarge): string { // as `config` says where: "app.toml:3:7: why"
+  return match problem {
+    Invalid { line, column, why } => "${source}:${line}:${column}: ${why}"
+    large: TooLarge => "${source}:${large.line}:${large.column}: ${large.__said()}"
+  }
+}
+
+// A value as TOML has it, for a document whose shape isn't known before reading. `parse` returns a table of them, and `write` writes one. A table keeps
+// its keys in written order.
+//
+// It's `Marshal`, so a record can hold what it doesn't know as one, as `plugins: Map<string, toml.Value>`. Decoded that way, a date is `Text`.
+pub type Value: Marshal<__Wire> =
+  | Text(string)
+  | Int(int)
+  | Float(float)
+  | Flag(bool)
+  | Instant(time.Instant) // an offset date-time
+  | DateTime(time.PlainDateTime) // a local date-time
+  | Date(time.PlainDate) // a local date
+  | Time(time.PlainTime) // a local time
+  | Items(List<Value>) // an array
+  | Fields(Map<string, Value>) // a table
+
+pub fn Value.get(self, key: string): Value? { return if let .Fields(fields) = self { fields.get(key) } else { None } } // a table's value for `key`, or `None`
+pub fn Value.items(self): List<Value> { return if let .Items(items) = self { items } else { [] } } // an array's items, or none if this isn't one
+pub fn Value.fields(self): Map<string, Value> { return if let .Fields(fields) = self { fields } else { Map.empty() } } // a table's keys and values, or none
+pub fn Value.asString(self): string? { return if let .Text(s) = self { s } else { None } } // text only
+pub fn Value.asInt(self): int? { return if let .Int(n) = self { n } else { None } } // an integer only
+pub fn Value.asBool(self): bool? { return if let .Flag(b) = self { b } else { None } } // `true` or `false` only
+
+pub fn Value.asFloat(self): float? { // a float, or an integer as one
+  return match self {
+    .Float(f) => Some(f)
+    .Int(n) => Some(float(n))
+    _ => None
+  }
+}
+
+// A float as the shortest number that parses back to it, so `12.50` is `12.5`, or an integer as one. `decode` into a `Decimal` field keeps what was written.
+pub fn Value.asDecimal(self): Decimal? {
+  return match self {
+    .Float(f) => Decimal.fromFloat(f)
+    .Int(n) => Some(Decimal(n))
+    _ => None
+  }
+}
+
+// This as a `T`, with the same problems `json.decode` would find.
+pub fn Value.decode<T: Marshal>(self, pathForm: PathForm = PathForm.Accessor): Result<T, Problems> { return json.__from<T>(wireOfValue(self, reading: true), pathForm: pathForm) }
+
+pub fn Value.marshal(self): __Wire { return wireOfValue(self) } // dates as text, and `inf` and `nan` as text too
+
+pub fn Value.unmarshal(raw: __Wire): Result<Value, Error> { // a number is an `Int` if it's whole and fits, and a `Float` otherwise
+  return match raw {
+    __Wire.Absent | __Wire.Null => Err(Error("TOML has no null"))
+    __Wire.Flag(b) => Ok(.Flag(b))
+    __Wire.Number(n) => {
+      if let whole = n.toInt() { return Ok(.Int(whole)) }
+      // What `wireOf` gives for TOML's own `inf` and `nan`.
+      let zero = 0.0
+      if n == "inf" || n == "-inf" || n == "nan" { return Ok(.Float(if n == "nan" { zero / zero } else if n == "inf" { 1.0 / zero } else { -1.0 / zero })) }
+      let f = n.toFloat() else { return Err(Error("`${n}` is too big for a float")) }
+      Ok(.Float(f))
+    }
+    __Wire.Text(s) => Ok(.Text(s))
+    __Wire.Items(items) => {
+      let out = MutList.empty<Value>()
+      for item in items { out.push(try Value.unmarshal(item)) }
+      Ok(.Items(out.freeze()))
+    }
+    __Wire.Fields(fields) => {
+      let out = MutMap.empty<string, Value>()
+      for (key, item) in fields.entries() { out.put(key, try Value.unmarshal(item)) }
+      Ok(.Fields(out.freeze()))
+    }
+  }
+}
+
+// With `reading`, `inf` and `nan` are numbers, as a reader takes them, and otherwise text, as JSON has no such numbers.
+fn wireOfValue(value: Value, reading: bool = false): __Wire {
+  return match value {
+    .Text(s) => __Wire.Text(s)
+    .Int(n) => __Wire.Number("${n}")
+    .Float(f) => if f.isFinite() || reading { __Wire.Number("${f}") } else { __Wire.Text("${f}") }
+    .Flag(b) => __Wire.Flag(b)
+    .Instant(i) => __Wire.Text(i.toString())
+    .DateTime(d) => __Wire.Text(d.toString())
+    .Date(d) => __Wire.Text(d.toString())
+    .Time(t) => __Wire.Text(t.toString())
+    .Items(items) => __Wire.Items(items.map(item => wireOfValue(item, reading: reading)))
+    .Fields(fields) => {
+      let out = MutMap.empty<string, __Wire>()
+      for (key, item) in fields.entries() { out.put(key, wireOfValue(item, reading: reading)) }
+      __Wire.Fields(out.freeze())
+    }
+  }
+}
+
+// A document as read, with where each part of it is. `keys` is where each of a table's keys is, in the table's order.
+type Node =
+  | Leaf { value: Value, at: int, number: string = "" } // `number` is a float's text, without `_` or `+`
+  | Items { items: List<Node>, at: int }
+  | Fields { fields: Map<string, Node>, keys: List<int>, at: int }
+
+fn Node.at(self): int {
+  return match self {
+    .Leaf { at, .. } => at
+    .Items { at, .. } => at
+    .Fields { at, .. } => at
+  }
+}
+
+fn valueOf(node: Node): Value {
+  return match node {
+    .Leaf { value, .. } => value
+    .Items { items, .. } => Value.Items(items.map(valueOf))
+    .Fields { fields, .. } => {
+      let out = MutMap.empty<string, Value>()
+      for (key, item) in fields.entries() { out.put(key, valueOf(item)) }
+      Value.Fields(out.freeze())
+    }
+  }
+}
+
+fn wireOf(node: Node): __Wire {
+  return match node {
+    .Leaf { value, number, .. } => if number.isEmpty() { wireOfValue(value, reading: true) } else { __Wire.Number(number) }
+    .Items { items, .. } => __Wire.Items(items.map(wireOf))
+    .Fields { fields, .. } => {
+      let out = MutMap.empty<string, __Wire>()
+      for (key, item) in fields.entries() { out.put(key, wireOf(item)) }
+      __Wire.Fields(out.freeze())
+    }
+  }
+}
+
+type Failure = { at: int, why: string, limit: string = "", max: int = 0 }
+
+fn bad<T>(at: int, why: string): Result<T, Failure> { return Err(Failure { at, why }) }
+
+// How a table came to be, which says what may add to it later.
+type Kind =
+  | Implicit // named on the way to another by a header, as `a` is by `[a.b]`: a header of its own can still define it, once
+  | Header // by its own `[a]` or `[[a]]`
+  | Dotted // by a dotted key, as `a` is by `a.b = 1`, or an inline table: dotted keys can add to it, and headers can add tables under it
+
+// What's under a key while a document is read.
+type Slot =
+  | Done(Node) // a value, which nothing adds to: an inline table and an array written with `[` are values too
+  | Table(int) // a table, by its place in `tables`
+  | Tables(int) // an array of tables, by its place in `arrays`
+
+mutable type Table = { slots: MutMap<string, Slot>, keys: MutList<int>, var kind: Kind, at: int, depth: int }
+
+type Part = { name: string, at: int } // a key's part, and where it is
+
+mutable type Reader = { text: string, maxDepth: int, tables: MutList<Table>, arrays: MutList<MutList<int>>, var at: int, var seen: int, var line: int, var lineStart: int }
+
+// Line ends become `\n` and a byte order mark goes, so nothing after this looks for either. A `\r` left over is one on its own, which is refused.
+fn reader(text: string, maxDepth: int): Reader {
+  let unmarked = text.stripPrefix("\u{FEFF}") ?? text
+  let clean = if unmarked.contains("\r") { unmarked.replace("\r\n", "\n") } else { unmarked }
+  let r = Reader { text: clean, maxDepth, tables: MutList.empty(), arrays: MutList.empty(), at: 0, seen: 0, line: 1, lineStart: 0 }
+  r.tables.push(Table { slots: MutMap.empty(), keys: MutList.empty(), kind: Kind.Header, at: 0, depth: 0 })
+  return r
+}
+
+// The line and column of `at`, as `(line, column)`. It counts on from where it last was.
+fn Reader.place(self, at: int): (int, int) {
+  if at < self.seen {
+    self.seen = 0
+    self.line = 1
+    self.lineStart = 0
+  }
+  while self.seen < at && self.seen < self.text.length {
+    if self.text.byteAt(self.seen) == 0x0A {
+      self.line += 1
+      self.lineStart = self.seen + 1
+    }
+    self.seen += 1
+  }
+  return (self.line, at - self.lineStart + 1)
+}
+
+fn Reader.problem(self, failure: Failure): Invalid | TooLarge {
+  let (line, column) = self.place(failure.at)
+  if failure.limit.isEmpty() { return Invalid { line, column, why: failure.why } }
+  return TooLarge { line, column, limit: failure.limit, max: failure.max }
+}
+
+fn Reader.b(self, at: int): int { return if at < self.text.length { self.text.byteAt(at) } else { -1 } } // the byte there, or -1 past the end
+
+fn isBlank(b: int): bool { return b == 0x20 || b == 0x09 }
+fn isDigit(b: int): bool { return b >= 0x30 && b <= 0x39 }
+fn isBare(b: int): bool { return isDigit(b) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x5F || b == 0x2D } // what a bare key is made of
+fn isControl(b: int): bool { return (b >= 0 && b < 0x20 && b != 0x09) || b == 0x7F }
+
+fn controlWhy(b: int): string {
+  if b == 0x0D { return "a carriage return on its own isn't a line break: TOML's are `\\n` and `\\r\\n`" }
+  if b == 0x0A { return "a line break can't be here" }
+  return "a control character can't be here: in double quotes, write it as an escape, such as `\\u001B`"
+}
+
+fn Reader.blanks(self) {
+  while isBlank(self.b(self.at)) { self.at += 1 }
+}
+
+// From a `#` to the end of its line.
+fn Reader.comment(self): Result<void, Failure> {
+  var i = self.at + 1
+  while true {
+    let b = self.b(i)
+    if b == -1 || b == 0x0A { break }
+    if isControl(b) { return bad(i, controlWhy(b)) }
+    i += 1
+  }
+  self.at = i
+  return Ok()
+}
+
+// Past spaces, comments and line breaks, as between an array's items.
+fn Reader.gap(self): Result<void, Failure> {
+  while true {
+    self.blanks()
+    let b = self.b(self.at)
+    if b == 0x23 {
+      try self.comment()
+    } else if b == 0x0A {
+      self.at += 1
+    } else {
+      return Ok()
+    }
+  }
+  return Ok()
+}
+
+// After a key and its value, or a header, only a comment can follow on the line.
+fn Reader.lineEnd(self, after: string): Result<void, Failure> {
+  self.blanks()
+  if self.b(self.at) == 0x23 { try self.comment() }
+  let b = self.b(self.at)
+  if b == -1 { return Ok() }
+  if b == 0x0A {
+    self.at += 1
+    return Ok()
+  }
+  if b == 0x0D { return bad(self.at, controlWhy(b)) }
+  return bad(self.at, "there's more on this line after ${after}: each key and value goes on a line of its own")
+}
+
+fn Reader.document(self): Result<void, Failure> {
+  var current = 0
+  while true {
+    self.blanks()
+    let b = self.b(self.at)
+    if b == -1 { break }
+    if b == 0x0A {
+      self.at += 1
+    } else if b == 0x23 {
+      try self.comment()
+    } else if b == 0x5B {
+      current = try self.header()
+      try self.lineEnd("the header")
+    } else {
+      try self.keyValue(current)
+      try self.lineEnd("its value")
+    }
+  }
+  return Ok()
+}
+
+// A key, with dots between its parts and spaces around them.
+fn Reader.keyPath(self): Result<List<Part>, Failure> {
+  let parts = MutList.empty<Part>()
+  while true {
+    self.blanks()
+    parts.push(try self.keyPart())
+    self.blanks()
+    if self.b(self.at) != 0x2E { break }
+    self.at += 1
+  }
+  return Ok(parts.freeze())
+}
+
+fn Reader.keyPart(self): Result<Part, Failure> {
+  let at = self.at
+  let b = self.b(at)
+  if b == 0x22 || b == 0x27 {
+    if self.b(at + 1) == b && self.b(at + 2) == b { return bad(at, "a key can't be a multi-line string") }
+    return Ok(Part { name: try self.oneLine(b), at })
+  }
+  while isBare(self.b(self.at)) { self.at += 1 }
+  if self.at > at { return Ok(Part { name: self.text.slice(at, to: self.at), at }) }
+  if b == 0x3D { return bad(at, "a key is missing before this `=`") }
+  if b == 0x2E { return bad(at, "a key's part is missing before this `.`") }
+  if b == -1 || b == 0x0A || b == 0x23 || b == 0x5D || b == 0x7D || b == 0x2C { return bad(at, "a key should be here") }
+  return bad(at, "a bare key is ASCII letters, digits, `_` and `-`: put any other key in quotes")
+}
+
+// `key = value`, into the table at `table`.
+fn Reader.keyValue(self, table: int): Result<void, Failure> {
+  let path = try self.keyPath()
+  if self.b(self.at) != 0x3D { return bad(self.at, if path.length == 1 && self.b(self.at) == 0x0A { "a `=` and a value should follow this key" } else { "a `=` should be here, after the key" }) }
+  self.at += 1
+  self.blanks()
+  let value = try self.value(self.tables[table].depth + path.length - 1)
+  return self.put(table, path, value)
+}
+
+// The key as it's written up to its part `upTo`, to say which table is meant.
+fn shown(path: List<Part>, upTo: int): string { return path.slice(0, to: upTo + 1).map(p => keyText(p.name)).join(".") }
+
+fn valueAlready(path: List<Part>, upTo: int, node: Node): string {
+  let name = shown(path, upTo)
+  if node is .Fields { return "`${name}` is an inline table, which can't be added to after its `}`" }
+  return "`${name}` is a value already, so nothing can go under it"
+}
+
+// A new table under the one at `parent`, at `part`.
+fn Reader.add(self, parent: int, part: Part, kind: Kind): Result<int, Failure> {
+  let id = try self.table(kind, part.at, self.tables[parent].depth + 1)
+  self.tables[parent].slots.put(part.name, Slot.Table(id))
+  self.tables[parent].keys.push(part.at)
+  return Ok(id)
+}
+
+// A new table on its own, as an inline table or an array's next, by its place in `tables`.
+fn Reader.table(self, kind: Kind, at: int, depth: int): Result<int, Failure> {
+  if depth > self.maxDepth { return Err(Failure { at, why: "", limit: "maxDepth", max: self.maxDepth }) }
+  self.tables.push(Table { slots: MutMap.empty(), keys: MutList.empty(), kind, at, depth })
+  return Ok(self.tables.length - 1)
+}
+
+// Puts a value at a dotted key, making the tables on the way. Those can be new, or ones dotted keys made in this same table.
+fn Reader.put(self, table: int, path: List<Part>, value: Node): Result<void, Failure> {
+  var t = table
+  for i in 0..path.length - 1 {
+    let part = path[i]
+    match self.tables[t].slots.get(part.name) {
+      None => t = try self.add(t, part, Kind.Dotted)
+      Some(Slot.Table(id)) => {
+        if !(self.tables[id].kind is .Dotted) { return bad(part.at, "`${shown(path, i)}` is a table a header made, and a dotted key can't add to it: write the rest under its header") }
+        t = id
+      }
+      Some(Slot.Tables(_)) => return bad(part.at, "`${shown(path, i)}` is an array of tables, and a dotted key can't add to it")
+      Some(Slot.Done(node)) => return bad(part.at, valueAlready(path, i, node))
+    }
+  }
+  let last = path[path.length - 1]
+  if self.tables[t].slots.has(last.name) { return bad(last.at, "`${shown(path, path.length - 1)}` is here twice") }
+  self.tables[t].slots.put(last.name, Slot.Done(value))
+  self.tables[t].keys.push(last.at)
+  return Ok()
+}
+
+// A `[table]` or a `[[table]]` header, and the table that's next to have keys put in it.
+fn Reader.header(self): Result<int, Failure> {
+  let start = self.at
+  let many = self.b(start + 1) == 0x5B
+  self.at += if many { 2 } else { 1 }
+  self.blanks()
+  if self.b(self.at) == 0x5D { return bad(start, "a table's name goes between its brackets") }
+  let path = try self.keyPath()
+  if many {
+    if self.b(self.at) != 0x5D || self.b(self.at + 1) != 0x5D { return bad(self.at, "a `]]` should be here, to close the `[[`") }
+    self.at += 2
+  } else {
+    if self.b(self.at) != 0x5D { return bad(self.at, "a `]` should be here, to close the `[`") }
+    self.at += 1
+  }
+  var t = 0
+  for i in 0..path.length - 1 {
+    let part = path[i]
+    match self.tables[t].slots.get(part.name) {
+      None => t = try self.add(t, part, Kind.Implicit)
+      Some(Slot.Table(id)) => t = id
+      Some(Slot.Tables(list)) => t = self.arrays[list][self.arrays[list].length - 1]
+      Some(Slot.Done(node)) => return bad(part.at, valueAlready(path, i, node))
+    }
+  }
+  let last = path[path.length - 1]
+  let name = shown(path, path.length - 1)
+  let existing = self.tables[t].slots.get(last.name)
+  if many { return self.nextOf(t, last, name, existing) }
+  match existing {
+    None => return self.add(t, last, Kind.Header)
+    Some(Slot.Table(id)) => {
+      let table = self.tables[id]
+      if table.kind is .Header { return bad(start, "the table `[${name}]` is here twice") }
+      if table.kind is .Dotted { return bad(start, "`${name}` is a table a dotted key made, so it can't have a `[${name}]` header too") }
+      table.kind = Kind.Header
+      return Ok(id)
+    }
+    Some(Slot.Tables(_)) => return bad(start, "`${name}` is an array of tables, so its header is `[[${name}]]`")
+    Some(Slot.Done(node)) => return bad(last.at, valueAlready(path, path.length - 1, node))
+  }
+}
+
+// The next table of the array of tables at `last`, under the table at `parent`.
+fn Reader.nextOf(self, parent: int, last: Part, name: string, existing: Slot?): Result<int, Failure> {
+  let id = try self.table(Kind.Header, last.at, self.tables[parent].depth + 1)
+  match existing {
+    None => {
+      let list = MutList.empty<int>()
+      list.push(id)
+      self.arrays.push(list)
+      self.tables[parent].slots.put(last.name, Slot.Tables(self.arrays.length - 1))
+      self.tables[parent].keys.push(last.at)
+    }
+    Some(Slot.Tables(list)) => self.arrays[list].push(id)
+    Some(Slot.Table(_)) => return bad(last.at, "`${name}` is a table already, so `[[${name}]]` can't make it an array of tables")
+    Some(Slot.Done(node)) => {
+      if node is .Items { return bad(last.at, "`${name}` is an array written with `=`, so `[[${name}]]` can't add to it") }
+      return bad(last.at, "`${name}` is a value already, so nothing can go under it")
+    }
+  }
+  return Ok(id)
+}
+
+// What follows a `=`, or is an array's item. `depth` is how many tables and arrays it's in, the top table aside.
+//
+// This, `array`, `inline` and `keyValue` are what nesting recurses through, so they keep what doesn't recurse in functions of their own, for a
+// task's stack to take `maxDepth` levels.
+fn Reader.value(self, depth: int): Result<Node, Failure> {
+  let at = self.at
+  let b = self.b(at)
+  if b == 0x22 || b == 0x27 { return Ok(Node.Leaf { value: Value.Text(try self.string()), at }) }
+  if b == 0x5B { return self.array(depth + 1) }
+  if b == 0x7B { return self.inline(depth + 1) }
+  if b == 0x2C { return bad(at, "there's nothing before this `,`") }
+  let token = self.token()
+  if token.isEmpty() { return bad(at, "a value should be here") }
+  return leaf(try scalar(token, at), token, at)
+}
+
+// A float keeps its text, as JSON writes it, so `decode` can read `12.50` into a `Decimal` exactly.
+fn leaf(value: Value, token: string, at: int): Result<Node, Failure> {
+  let .Float(f) = value else { return Ok(Node.Leaf { value, at }) }
+  if !f.isFinite() { return Ok(Node.Leaf { value, at }) }
+  let plain = token.replace("_", "")
+  return Ok(Node.Leaf { value, at, number: if plain.startsWith("+") { plain.slice(1) } else { plain } })
+}
+
+// A number, a date, a time, `true`, `false`, `inf` or `nan`, as far as it goes. A date followed by a space and a time is one date-time.
+fn Reader.token(self): string {
+  let start = self.at
+  while true {
+    let b = self.b(self.at)
+    if isBare(b) || b == 0x2B || b == 0x2E || b == 0x3A {
+      self.at += 1
+    } else if b == 0x20 && self.at - start == 10 && isDate(self.text.slice(start, to: self.at)) && isDigit(self.b(self.at + 1)) && isDigit(self.b(self.at + 2)) && self.b(self.at + 3) == 0x3A {
+      self.at += 1
+    } else {
+      break
+    }
+  }
+  return self.text.slice(start, to: self.at)
+}
+
+fn scalar(token: string, at: int): Result<Value, Failure> {
+  if token == "true" { return Ok(.Flag(true)) }
+  if token == "false" { return Ok(.Flag(false)) }
+  let first = token.byteAt(0)
+  let signed = first == 0x2B || first == 0x2D
+  let unsigned = if signed { token.slice(1) } else { token }
+  if unsigned == "inf" || unsigned == "nan" {
+    let zero = 0.0
+    let n = if unsigned == "inf" { 1.0 / zero } else { zero / zero }
+    return Ok(.Float(if first == 0x2D { -n } else { n }))
+  }
+  if isDate(token) { return dateValue(token, at) }
+  if token.length >= 3 && isDigit(first) && isDigit(token.byteAt(1)) && token.byteAt(2) == 0x3A {
+    let (clock, used) = try timeOf(token, at)
+    if used < token.length { return bad(at + used, "a time on its own ends after its seconds: only a date-time has an offset") }
+    return Ok(.Time(clock))
+  }
+  if first == 0x2E || first == 0x5F { return bad(at, "a number starts with a digit, or a sign and a digit") }
+  if !isDigit(first) && !signed { return bad(at, "`${token}` isn't a value: text goes in quotes") }
+  return number(token, at)
+}
+
+fn digit(b: int): int {
+  if isDigit(b) { return b - 0x30 }
+  if b >= 0x61 && b <= 0x66 { return b - 0x61 + 10 }
+  if b >= 0x41 && b <= 0x46 { return b - 0x41 + 10 }
+  return -1
+}
+
+// `text` as digits of `radix`, each `_` between two of them, without the `_`s. `at` is where it starts.
+fn digitsOf(text: string, at: int, radix: int): Result<string, Failure> {
+  if text.isEmpty() { return bad(at, "a digit should be here") }
+  for i in 0..text.length {
+    let b = text.byteAt(i)
+    if b == 0x5F {
+      if i == 0 || i == text.length - 1 || text.byteAt(i + 1) == 0x5F { return bad(at + i, "an `_` in a number goes between two digits") }
+    } else {
+      let d = digit(b)
+      if d < 0 || d >= radix { return bad(at + i, if radix == 10 { "a digit should be here" } else { "that isn't a digit in base ${radix}" }) }
+    }
+  }
+  return Ok(if text.contains("_") { text.replace("_", "") } else { text })
+}
+
+fn number(token: string, at: int): Result<Value, Failure> {
+  let first = token.byteAt(0)
+  let sign = if first == 0x2B || first == 0x2D { 1 } else { 0 }
+  let body = token.slice(sign)
+  let radix = if body.startsWith("0x") { 16 } else if body.startsWith("0o") { 8 } else if body.startsWith("0b") { 2 } else { 10 }
+  if radix != 10 {
+    if sign == 1 { return bad(at, "a hex, octal or binary number can't have a sign") }
+    let digits = try digitsOf(body.slice(2), at + 2, radix)
+    let n = digits.toInt(radix: radix) else { return bad(at, "`${token}` is too big for an integer, which goes up to 9223372036854775807") }
+    return Ok(.Int(n))
+  }
+  var end = 0
+  while end < body.length && (isDigit(body.byteAt(end)) || body.byteAt(end) == 0x5F) { end += 1 }
+  let whole = try digitsOf(body.slice(0, to: end), at + sign, 10)
+  if whole.length > 1 && whole.startsWith("0") { return bad(at + sign, "a number can't start with a 0, unless it's 0 or starts `0x`, `0o` or `0b`") }
+  let signText = if first == 0x2D { "-" } else { "" }
+  if end == body.length {
+    let n = "${signText}${whole}".toInt() else { return bad(at, "`${token}` is too big for an integer, which goes from -9223372036854775808 to 9223372036854775807") }
+    return Ok(.Int(n))
+  }
+  var fraction = ""
+  if body.byteAt(end) == 0x2E {
+    var stop = end + 1
+    while stop < body.length && body.byteAt(stop) != 0x65 && body.byteAt(stop) != 0x45 { stop += 1 }
+    fraction = ".${try digitsOf(body.slice(end + 1, to: stop), at + sign + end + 1, 10)}"
+    end = stop
+  }
+  var exponent = ""
+  if end < body.length {
+    let b = body.byteAt(end)
+    if b != 0x65 && b != 0x45 { return bad(at + sign + end, "a digit should be here") }
+    let marked = end + 1 < body.length && (body.byteAt(end + 1) == 0x2B || body.byteAt(end + 1) == 0x2D)
+    let digitsAt = if marked { end + 2 } else { end + 1 }
+    exponent = "e${if marked { body.slice(end + 1, to: end + 2) } else { "" }}${try digitsOf(body.slice(digitsAt), at + sign + digitsAt, 10)}"
+  }
+  let f = "${signText}${whole}${fraction}${exponent}".toFloat() else { return bad(at, "`${token}` is too big for a float") }
+  return Ok(.Float(f))
+}
+
+// Whether `text` starts with a date: four digits, `-`, two digits, `-` and two digits.
+fn isDate(text: string): bool {
+  if text.length < 10 || text.byteAt(4) != 0x2D || text.byteAt(7) != 0x2D { return false }
+  for i in [0, 1, 2, 3, 5, 6, 8, 9] {
+    if !isDigit(text.byteAt(i)) { return false }
+  }
+  return true
+}
+
+fn twoDigits(text: string, at: int): int { return (text.byteAt(at) - 0x30) * 10 + text.byteAt(at + 1) - 0x30 }
+
+fn dateValue(token: string, at: int): Result<Value, Failure> {
+  let date = time.PlainDate.of(token.slice(0, to: 4).toInt() ?? 0, twoDigits(token, 5), twoDigits(token, 8)) else { return bad(at, "`${token.slice(0, to: 10)}` isn't a day the calendar has") }
+  if token.length == 10 { return Ok(.Date(date)) }
+  let between = token.byteAt(10)
+  if between != 0x54 && between != 0x74 && between != 0x20 { return bad(at + 10, "a date and a time go together with a `T` or a space between them") }
+  let (clock, used) = try timeOf(token.slice(11), at + 11)
+  let rest = token.slice(11 + used)
+  if rest.isEmpty() { return Ok(.DateTime(date.toPlainDateTime(clock))) }
+  var offset = 0
+  if rest != "Z" && rest != "z" {
+    let b = rest.byteAt(0)
+    let ok = rest.length == 6 && (b == 0x2B || b == 0x2D) && isDigit(rest.byteAt(1)) && isDigit(rest.byteAt(2)) && rest.byteAt(3) == 0x3A && isDigit(rest.byteAt(4)) && isDigit(rest.byteAt(5))
+    if !ok || twoDigits(rest, 1) > 23 || twoDigits(rest, 4) > 59 { return bad(at + 11 + used, "an offset is `Z`, or a sign, hours and minutes, as `+01:00`") }
+    offset = (twoDigits(rest, 1) * 3600 + twoDigits(rest, 4) * 60) * (if b == 0x2D { -1 } else { 1 })
+  }
+  let seconds = date.toEpochDays() * 86400 + clock.nanosOfDay() / 1000000000 - offset
+  if seconds < -9223372035 || seconds > 9223372035 { return bad(at, "an offset date-time is a `time.Instant`, which holds the years 1677 to 2262") }
+  return Ok(.Instant(time.Instant.fromEpochNanos(seconds * 1000000000 + clock.nanosOfDay() % 1000000000)))
+}
+
+// A time of day at the start of `text`, and how many bytes it took: hours, minutes and seconds, and a fraction of a second if there is one.
+fn timeOf(text: string, at: int): Result<(time.PlainTime, int), Failure> {
+  let shaped = text.length >= 8 && text.byteAt(2) == 0x3A && text.byteAt(5) == 0x3A && [0, 1, 3, 4, 6, 7].all(i => isDigit(text.byteAt(i)))
+  if !shaped { return bad(at, "a time is hours, minutes and seconds, as `07:32:00`") }
+  var used = 8
+  var nanos = 0
+  if text.length > 8 && text.byteAt(8) == 0x2E {
+    used = 9
+    while used < text.length && isDigit(text.byteAt(used)) { used += 1 }
+    if used == 9 { return bad(at + 9, "a digit should be here, after the `.`") }
+    // Past nanoseconds, digits are dropped, as TOML asks.
+    nanos = text.slice(9, to: used.min(18)).padEnd(9, "0").toInt() ?? 0
+  }
+  let clock = time.PlainTime.of(twoDigits(text, 0), twoDigits(text, 3), second: twoDigits(text, 6), nanosecond: nanos) else {
+    return bad(at, "`${text.slice(0, to: 8)}` isn't a time of day: hours go to 23, and minutes and seconds to 59")
+  }
+  return Ok((clock, used))
+}
+
+// Text in any of TOML's four kinds of quotes.
+fn Reader.string(self): Result<string, Failure> {
+  let q = self.b(self.at)
+  if self.b(self.at + 1) == q && self.b(self.at + 2) == q { return self.lines(q) }
+  return self.oneLine(q)
+}
+
+// Text in `"` or `'`, on one line.
+fn Reader.oneLine(self, q: int): Result<string, Failure> {
+  let start = self.at
+  let parts = MutList.empty<string>()
+  var i = start + 1
+  var from = i
+  while true {
+    let b = self.b(i)
+    if b == q { break }
+    if b == -1 || b == 0x0A { return bad(start, if q == 0x22 { "this `\"` is never closed on its line: text over several lines goes in `\"\"\"`" } else { "this `'` is never closed on its line: text over several lines goes in `'''`" }) }
+    if b == 0x5C && q == 0x22 {
+      parts.push(self.text.slice(from, to: i))
+      let (text, used) = try self.escape(i)
+      parts.push(text)
+      i += used
+      from = i
+    } else if isControl(b) {
+      return bad(i, controlWhy(b))
+    } else {
+      i += 1
+    }
+  }
+  self.at = i + 1
+  if parts.isEmpty() { return Ok(self.text.slice(from, to: i)) }
+  parts.push(self.text.slice(from, to: i))
+  return Ok(parts.join(""))
+}
+
+// Text in `"""` or `'''`, which can go over lines. A line break straight after the opening quotes is left out.
+fn Reader.lines(self, q: int): Result<string, Failure> {
+  let start = self.at
+  var i = start + 3
+  if self.b(i) == 0x0A { i += 1 }
+  let parts = MutList.empty<string>()
+  var from = i
+  while true {
+    let b = self.b(i)
+    if b == -1 { return bad(start, if q == 0x22 { "this `\"\"\"` is never closed" } else { "this `'''` is never closed" }) }
+    if b == q {
+      var n = 1
+      while self.b(i + n) == q { n += 1 }
+      if n >= 3 {
+        // One or two quotes can go just before the closing three.
+        if n > 5 { return bad(i, "three quotes in a row end the text: escape one, or use the other kind of quotes") }
+        parts.push(self.text.slice(from, to: i + n - 3))
+        self.at = i + n
+        return Ok(parts.join(""))
+      }
+      i += n
+    } else if b == 0x5C && q == 0x22 {
+      parts.push(self.text.slice(from, to: i))
+      // A `\` with only spaces after it on its line joins the next text to it, leaving out the line breaks and spaces between.
+      var j = i + 1
+      while isBlank(self.b(j)) { j += 1 }
+      if self.b(j) == 0x0A {
+        while isBlank(self.b(j)) || self.b(j) == 0x0A { j += 1 }
+        i = j
+      } else {
+        let (text, used) = try self.escape(i)
+        parts.push(text)
+        i += used
+      }
+      from = i
+    } else if b != 0x0A && isControl(b) {
+      return bad(i, controlWhy(b))
+    } else {
+      i += 1
+    }
+  }
+  return bad(start, "unreachable")
+}
+
+// The escape whose `\` is at `at`, as its text and how many bytes it took.
+fn Reader.escape(self, at: int): Result<(string, int), Failure> {
+  let e = self.b(at + 1)
+  let width = if e == 0x75 { 4 } else if e == 0x55 { 8 } else { 0 }
+  if width > 0 {
+    var code = 0
+    for i in 0..width {
+      let d = digit(self.b(at + 2 + i))
+      if d < 0 { return bad(at, "`\\${if width == 4 { "u" } else { "U" }}` needs ${width} hex digits after it") }
+      code = code * 16 + d
+    }
+    if code >= 0xD800 && code <= 0xDFFF { return bad(at, "this escape is half of a UTF-16 pair, which isn't a character") }
+    let c = Char.fromCode(code) else { return bad(at, "this escape isn't a character: they go up to `\\U0010FFFF`") }
+    return Ok(("${c}", 2 + width))
+  }
+  let text = match e {
+    0x62 => "\u{8}"
+    0x74 => "\t"
+    0x6E => "\n"
+    0x66 => "\u{C}"
+    0x72 => "\r"
+    0x22 => "\""
+    0x5C => "\\"
+    _ => return bad(at, "this `\\` doesn't start an escape TOML has: a backslash is `\\\\`")
+  }
+  return Ok((text, 2))
+}
+
+// A `[ ]` array, over as many lines as it takes.
+fn Reader.array(self, depth: int): Result<Node, Failure> {
+  let start = self.at
+  if depth > self.maxDepth { return Err(Failure { at: start, why: "", limit: "maxDepth", max: self.maxDepth }) }
+  self.at += 1
+  let items = MutList.empty<Node>()
+  while true {
+    try self.gap()
+    let b = self.b(self.at)
+    if b == 0x5D { break }
+    if b == -1 { return bad(start, "this `[` is never closed") }
+    items.push(try self.value(depth))
+    try self.gap()
+    let after = self.b(self.at)
+    if after == 0x5D { break }
+    if after == -1 { return bad(start, "this `[` is never closed") }
+    if after != 0x2C { return bad(self.at, "a `,` or the `]` should be here") }
+    self.at += 1
+  }
+  self.at += 1
+  return Ok(Node.Items { items: items.freeze(), at: start })
+}
+
+// A `{ }` table, on one line, closed once it ends.
+fn Reader.inline(self, depth: int): Result<Node, Failure> {
+  let start = self.at
+  let id = try self.table(Kind.Dotted, start, depth)
+  self.at += 1
+  self.blanks()
+  if self.b(self.at) != 0x7D {
+    while true {
+      try self.keyValue(id)
+      self.blanks()
+      let b = self.b(self.at)
+      if b == 0x7D { break }
+      if b == -1 || b == 0x0A || b == 0x23 { return bad(start, "this `{` isn't closed on its line: an inline table goes on one line") }
+      if b != 0x2C { return bad(self.at, "a `,` or the `}` should be here") }
+      self.at += 1
+      self.blanks()
+      if self.b(self.at) == 0x7D { return bad(self.at, "an inline table can't end with a `,`") }
+    }
+  }
+  self.at += 1
+  return Ok(self.node(id))
+}
+
+// The table at `id` as a node, with what's in it.
+fn Reader.node(self, id: int): Node {
+  let table = self.tables[id]
+  let fields = MutMap.empty<string, Node>()
+  for entry in table.slots.entries() {
+    let node = match entry.value {
+      .Done(node) => node
+      .Table(sub) => self.node(sub)
+      .Tables(list) => {
+        let items = MutList.empty<Node>()
+        for each in self.arrays[list].freeze() { items.push(self.node(each)) }
+        Node.Items { items: items.freeze(), at: self.tables[self.arrays[list][0]].at }
+      }
+    }
+    fields.put(entry.key, node)
+  }
+  return Node.Fields { fields: fields.freeze(), keys: table.keys.freeze(), at: table.at }
+}
+
+fn read(text: string, maxDepth: int, maxBytes: int): Result<(Reader, Node), Invalid | TooLarge> {
+  let r = reader(text, maxDepth)
+  if text.length > maxBytes { return Err(r.problem(Failure { at: maxBytes, why: "", limit: "maxBytes", max: maxBytes })) }
+  if let Err(failure) = r.document() { return Err(r.problem(failure)) }
+  return Ok((r, r.node(0)))
+}
+
+// The document in `text`, as its top table. The limits are on how deep tables and arrays nest, and on the text's size.
+pub fn parse(text: string, maxDepth: int = 128, maxBytes: int = 16777216): Result<Map<string, Value>, Invalid | TooLarge> {
+  let (_, node) = try read(text, maxDepth, maxBytes)
+  return Ok(valueOf(node).fields())
+}
+
+// The node a JSON pointer leads to, or the last one on the way that's there, which is where to say a missing field is.
+fn under(node: Node, pointer: string): Node {
+  var at = node
+  for part in pointer.split("/").slice(1) {
+    let key = part.replace("~1", "/").replace("~0", "~")
+    let next = match at {
+      .Fields { fields, .. } => fields.get(key)
+      .Items { items, .. } => items.get(key.toInt() ?? -1)
+      _ => None
+    }
+    let found = next else { break }
+    at = found
+  }
+  return at
+}
+
+// The document in `text` as a `T`. What doesn't fit `T` is a `format.Problems`, as from `json.decode`, each message starting with its line and column,
+// as "line 4, column 8: this has to be a whole number, and it's text". `casing` is how the document spells a field's name, as `.KebabCase` for `Cargo.toml`'s
+// `rust-version`, and a problem says where with the document's names.
+pub fn decode<T: Marshal>(text: string, pathForm: PathForm = PathForm.Accessor, casing: Casing = Casing.AsWritten, maxDepth: int = 128, maxBytes: int = 16777216): Result<T, Invalid | TooLarge | Problems> {
+  let (r, node) = try read(text, maxDepth, maxBytes)
+  let wire = wireOf(node)
+  let format = json.format(casing: casing)
+  let value = json.__from<T>(wire, pathForm: pathForm, format: format) else found {
+    // The same problems again by pointer, which is what leads back to a node.
+    let pointed = if let Err(again) = json.__from<T>(wire, pathForm: .Pointer, format: format) { again.problems } else { [] }
+    let out = MutList.empty<Problem>()
+    for i, p in found.problems {
+      let (line, column) = r.place(under(node, pointed.get(i)?.fields.first() ?? "").at())
+      out.push(Problem { fields: p.fields, code: p.code, message: "line ${line}, column ${column}: ${p.message}" })
+    }
+    return Err(Problems { problems: out.freeze() })
+  }
+  return Ok(value)
+}
+
+// What `config` reads from a `.toml` file, in a program that imports both: the file as settings, and into `lines` where each value is, by its JSON
+// pointer, and each key, by `#` and its pointer, as `line:column`.
+pub fn __settings(text: string, source: string, lines: MutMap<string, string>): Result<__Wire, string> {
+  let got = read(text, 128, 16777216) else problem { return Err(sourced(source, problem)) }
+  let (r, node) = got
+  r.places(node, "", lines)
+  return Ok(wireOf(node))
+}
+
+fn Reader.places(self, node: Node, pointer: string, lines: MutMap<string, string>) {
+  let (line, column) = self.place(node.at())
+  lines.put(pointer, "${line}:${column}")
+  match node {
+    .Items { items, .. } => {
+      for i, item in items { self.places(item, "${pointer}/${i}", lines) }
+    }
+    .Fields { fields, keys, .. } => {
+      for i, entry in fields.entries() {
+        let here = "${pointer}/${entry.key.replace("~", "~0").replace("/", "~1")}"
+        let (keyLine, keyColumn) = self.place(keys[i])
+        lines.put("#${here}", "${keyLine}:${keyColumn}")
+        self.places(entry.value, here, lines)
+      }
+    }
+    _ => {}
+  }
+}
+
+// Text in double quotes, with what can't be there as it is escaped.
+fn quoted(text: string): string {
+  let out = MutList.empty<string>()
+  out.push("\"")
+  var from = 0
+  for i in 0..text.length {
+    let b = text.byteAt(i)
+    if b != 0x22 && b != 0x5C && !isControl(b) && b != 0x0A { continue }
+    out.push(text.slice(from, to: i))
+    out.push(match b {
+      0x22 => "\\\""
+      0x5C => "\\\\"
+      0x0A => "\\n"
+      0x09 => "\\t"
+      0x0D => "\\r"
+      0x08 => "\\b"
+      0x0C => "\\f"
+      _ => "\\u${b.toString(radix: 16).upper(ascii: true).padStart(4, "0")}"
+    })
+    from = i + 1
+  }
+  out.push(text.slice(from))
+  out.push("\"")
+  return out.join("")
+}
+
+fn keyText(key: string): string {
+  if key.isEmpty() { return "\"\"" }
+  for i in 0..key.length {
+    if !isBare(key.byteAt(i)) { return quoted(key) }
+  }
+  return key
+}
+
+fn isTables(value: Value): bool { // whether it's an array that's written as `[[name]]`: one with items, all tables
+  let .Items(items) = value else { return false }
+  return !items.isEmpty() && items.all(item => item is .Fields)
+}
+
+fn inlineText(value: Value): string {
+  return match value {
+    .Text(s) => quoted(s)
+    .Int(n) => "${n}"
+    .Float(f) => "${f}"
+    .Flag(b) => "${b}"
+    .Instant(i) => i.toString()
+    .DateTime(d) => d.toString()
+    .Date(d) => d.toString()
+    .Time(t) => t.toString()
+    .Items(items) => "[${items.map(inlineText).join(", ")}]"
+    .Fields(fields) => if fields.isEmpty() { "{}" } else { "{ ${fields.entries().map(e => "${keyText(e.key)} = ${inlineText(e.value)}").join(", ")} }" }
+  }
+}
+
+// The table called `name`, "" at the top: its keys and values, then its tables. `header` is `[` or `[[` for the line that starts it, or "" for none.
+// A table with only tables in it needs no header of its own.
+fn writeTable(fields: Map<string, Value>, name: string, header: string, out: MutList<string>) {
+  let nested = fields.values().filter(v => v is .Fields || isTables(v)).length
+  if header == "[[" || (header == "[" && (nested < fields.length || nested == 0)) {
+    if !out.isEmpty() { out.push("\n") }
+    out.push(if header == "[[" { "[[${name}]]\n" } else { "[${name}]\n" })
+  }
+  for (key, value) in fields.entries() {
+    if !(value is .Fields) && !isTables(value) { out.push("${keyText(key)} = ${inlineText(value)}\n") }
+  }
+  for (key, value) in fields.entries() {
+    let full = if name.isEmpty() { keyText(key) } else { "${name}.${keyText(key)}" }
+    if let .Fields(table) = value {
+      writeTable(table, full, "[", out)
+    } else if isTables(value) {
+      for item in value.items() { writeTable(item.fields(), full, "[[", out) }
+    }
+  }
+}
+
+// A table as a TOML document, ending with a line break.
+pub fn write(table: Map<string, Value>): string {
+  let out = MutList.empty<string>()
+  writeTable(table, "", "", out)
+  return out.join("")
+}
+
+// The `time` type a shape is, if it's one: "time.Instant", "time.PlainDateTime", "time.PlainDate" or "time.PlainTime".
+fn timeName(shape: __Shape, types: __Types): string? {
+  return match shape {
+    __Shape.Named(id) => {
+      let found = types.named.get(id) else { return None }
+      if ["time.Instant", "time.PlainDateTime", "time.PlainDate", "time.PlainTime"].contains(found.name) { return Some(found.name) }
+      timeName(found.shape, types)
+    }
+    __Shape.Maybe(inner) => timeName(inner, types)
+    _ => None
+  }
+}
+
+// What's under `key` or at `i` in something of this shape, with its fields' names spelled as `casing` says.
+fn shapeAt(shape: __Shape, types: __Types, key: string, i: int, wire: Map<string, __Wire>, casing: Casing): __Shape {
+  match shape {
+    __Shape.Named(id) => {
+      if let found = types.named.get(id) { return shapeAt(found.shape, types, key, i, wire, casing) }
+    }
+    __Shape.Maybe(inner) => return shapeAt(inner, types, key, i, wire, casing)
+    __Shape.Keyed(inner) => return inner
+    __Shape.Items(each) => return each
+    __Shape.Unique(each) => return each
+    __Shape.Tuple(each) => return each.get(i) ?? __Shape.Anything
+    __Shape.Record(known) => {
+      if let field = known.find(f => casing.spell(f.name) == key) { return field.shape }
+    }
+    __Shape.Variants(variants) => {
+      if let __Wire.Text(named) = wire.get("type") ?? __Wire.Null, let variant = variants.find(v => v.name == named), let field = variant.fields.find(f => casing.spell(f.name) == key) { return field.shape }
+    }
+    _ => {}
+  }
+  return __Shape.Anything
+}
+
+// What a value marshals to, as TOML has it: `time` types as dates and times, and `None` for a null, which TOML leaves out.
+fn typed(wire: __Wire, shape: __Shape, types: __Types, casing: Casing): Value? {
+  match wire {
+    __Wire.Absent | __Wire.Null => return None
+    __Wire.Flag(b) => return Value.Flag(b)
+    __Wire.Number(n) => {
+      if !n.contains(".") && !n.contains("e") && !n.contains("E") {
+        let whole = n.toInt() else { panic("${n} is too big for TOML, whose integers are 64 bits") }
+        return Value.Int(whole)
+      }
+      return Value.Float(n.toFloat() ?? 0.0)
+    }
+    __Wire.Text(s) => {
+      let found = match timeName(shape, types) {
+        Some("time.Instant") => if let i = time.Instant.parse(s) { Some(Value.Instant(i)) } else { None }
+        Some("time.PlainDateTime") => if let d = time.PlainDateTime.parse(s) { Some(Value.DateTime(d)) } else { None }
+        Some("time.PlainDate") => if let d = time.PlainDate.parse(s) { Some(Value.Date(d)) } else { None }
+        Some("time.PlainTime") => if let t = time.PlainTime.parse(s) { Some(Value.Time(t)) } else { None }
+        _ => None
+      }
+      return found ?? Value.Text(s)
+    }
+    __Wire.Items(items) => {
+      let out = MutList.empty<Value>()
+      for i, item in items {
+        let value = typed(item, shapeAt(shape, types, "", i, Map.empty(), casing), types, casing) else { panic("TOML has no null, so a list can't hold a `None`") }
+        out.push(value)
+      }
+      return Value.Items(out.freeze())
+    }
+    __Wire.Fields(fields) => {
+      let out = MutMap.empty<string, Value>()
+      for (key, item) in fields.entries() {
+        if let value = typed(item, shapeAt(shape, types, key, 0, fields, casing), types, casing) { out.put(key, value) }
+      }
+      return Value.Fields(out.freeze())
+    }
+  }
+}
+
+// `value` as a TOML document, with its fields in the order its type has them, and their names spelled as `casing` specifies. `time` types are written as TOML's
+// dates and times, and a `None` is left out. A `T` that would need a null doesn't compile: see the package. It panics, as `json.encode` does for a
+// NaN, for what TOML can't hold:
+//
+// - a `T` that isn't a record or a map
+// - a null in a list, which only a `json.Value` can hold
+// - an integer past 64 bits
+pub fn encode<T: Marshal>(value: T, casing: Casing = Casing.AsWritten): string {
+  let types = __types()
+  let shape = __describe<T>(types)
+  let .Fields(fields) = typed(json.format(casing: casing).__wire(value), shape, types, casing) ?? Value.Items([]) else { panic("a TOML document is a table, so only a record or a map can be one") }
+  return write(fields)
+}

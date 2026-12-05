@@ -1,0 +1,81 @@
+// `program.stop()` is for the test that says it, so each test can run a worker and stop it. A signal is for everything still to run.
+import std/process
+import std/queue
+import std/sql { Db, DbError }
+import std/fs
+import std/program
+
+schema sqlite {
+  create table notes (note text not null) strict;
+}
+
+let NOTE: queue.Kind<string> = queue.Kind { name: "note" }
+
+fn note(db: Db, job: queue.Job, text: string): Result<void, DbError> {
+  let _ = job
+  try db.sql { insert into notes (note) values (${text}) }
+  return Ok()
+}
+
+fn noted(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from notes }
+}
+
+fn fresh(name: string): Result<string, Error> {
+  try fs.mkdir("build/program_stop_each_test")
+  let path = "build/program_stop_each_test/${name}.db"
+  for file in [path, "${path}-wal", "${path}-shm"] {
+    if fs.exists(file) { try fs.remove(file) }
+  }
+  return Ok(path)
+}
+
+// Starts a worker, waits for it to do one job, stops it, and says what it did and how it ended.
+fn workOnce(path: string): Result<string, DbError> {
+  let db = try Db.open(path)
+  try db.migrate()
+  try queue.install(db)
+  let _ = try queue.enqueue(db, NOTE, "done")
+  let worker = queue.worker(() => Db.open(path), poll: Duration.millis(5)).handle(NOTE, note)
+  let ran: Channel<Result<void, DbError>> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => ran.send(worker.run(drain: Duration.millis(1))))
+    var waited = 0
+    while waited < 400 && (try noted(db)) == 0 {
+      sleep(Duration.millis(5))
+      waited += 1
+    }
+    program.stop()
+  }
+  let ended = match ran.recv() {
+    Some(Ok(_)) => "stopped"
+    Some(Err(e)) => "failed: ${e.message}"
+    None => "never said"
+  }
+  return Ok("${try noted(db)} ${ended}")
+}
+
+test "a test can run a worker and stop it" {
+  assert try workOnce(try fresh("first")) == "1 stopped"
+}
+
+test "and so can the one after it" {
+  assert !program.stopping()
+  assert try workOnce(try fresh("second")) == "1 stopped"
+}
+
+// These two are last, as nothing after a signal gets to wait for anything.
+test "a signal is heard" {
+  assert !program.stopping()
+  let _ = try process.run(["sh", "-c", "kill -TERM $PPID"])
+  var waited = 0
+  while waited < 400 && !program.stopping() {
+    sleep(Duration.millis(5))
+    waited += 1
+  }
+  assert program.stopping()
+}
+
+test "and isn't forgotten after that test" {
+  assert program.stopping()
+}

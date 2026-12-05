@@ -1,0 +1,5 @@
+<!-- wrong: total is in no namespace, and it has form="qualified" -->
+<f:order xmlns:f="urn:example:forms">
+  <item>bolts</item>
+  <total>12.50</total>
+</f:order>

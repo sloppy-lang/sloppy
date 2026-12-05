@@ -1,0 +1,14 @@
+// For tests/term/test.sh: a program `process.call` runs inside raw mode gets the terminal as it was, and raw mode comes back after.
+import std/process
+import std/term
+
+fn main() {
+  term.raw(() => {
+    print("ready")
+    let _ = term.readKey()
+    let code = process.call(["sh", "-c", "stty -a | grep -q -- ' icanon' && echo cooked for it"]) ?? -1
+    print("it gave ${code}")
+    let _ = term.readKey()
+  })
+  print("done")
+}

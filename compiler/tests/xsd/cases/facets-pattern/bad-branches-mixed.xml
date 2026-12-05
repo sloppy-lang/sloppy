@@ -1,0 +1,4 @@
+<!-- wrong: branches: ad is the start of one branch and the end of the other -->
+<root>
+  <branches>ad</branches>
+</root>

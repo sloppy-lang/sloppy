@@ -1,0 +1,278 @@
+T	int8	N	0	-	b	-
+T	float8	N	1	-	b	-
+T	text	S	1	-	b	-
+T	bytea	U	0	-	b	-
+T	bool	B	1	-	b	-
+T	numeric	N	0	-	b	-
+T	any	P	0	-	p	-
+T	anyelement	P	0	-	p	-
+C	int8	float8	i
+C	bool	int8	i
+C	int8	bool	i
+C	int8	text	a
+C	float8	text	a
+C	bool	text	a
+C	bytea	text	a
+C	text	int8	e
+C	text	float8	e
+C	text	bytea	e
+C	float8	int8	a
+C	int8	numeric	i
+C	float8	numeric	i
+C	numeric	text	i
+C	numeric	float8	e
+C	numeric	int8	e
+O	=	int8	int8	bool	1
+O	<>	int8	int8	bool	1
+O	<	int8	int8	bool	1
+O	<=	int8	int8	bool	1
+O	>	int8	int8	bool	1
+O	>=	int8	int8	bool	1
+O	=	float8	float8	bool	1
+O	<>	float8	float8	bool	1
+O	<	float8	float8	bool	1
+O	<=	float8	float8	bool	1
+O	>	float8	float8	bool	1
+O	>=	float8	float8	bool	1
+O	=	text	text	bool	1
+O	<>	text	text	bool	1
+O	<	text	text	bool	1
+O	<=	text	text	bool	1
+O	>	text	text	bool	1
+O	>=	text	text	bool	1
+O	=	bytea	bytea	bool	1
+O	<>	bytea	bytea	bool	1
+O	<	bytea	bytea	bool	1
+O	<=	bytea	bytea	bool	1
+O	>	bytea	bytea	bool	1
+O	>=	bytea	bytea	bool	1
+O	=	bool	bool	bool	1
+O	<>	bool	bool	bool	1
+O	<	bool	bool	bool	1
+O	<=	bool	bool	bool	1
+O	>	bool	bool	bool	1
+O	>=	bool	bool	bool	1
+O	=	numeric	numeric	bool	1
+O	<>	numeric	numeric	bool	1
+O	<	numeric	numeric	bool	1
+O	<=	numeric	numeric	bool	1
+O	>	numeric	numeric	bool	1
+O	>=	numeric	numeric	bool	1
+O	+	int8	int8	int8	1
+O	+	float8	float8	float8	1
+O	-	int8	int8	int8	1
+O	-	float8	float8	float8	1
+O	*	int8	int8	int8	1
+O	*	float8	float8	float8	1
+O	/	int8	int8	int8	0
+O	/	float8	float8	float8	0
+O	%	int8	int8	int8	0
+O	%	float8	float8	float8	0
+O	&	int8	int8	int8	1
+O	|	int8	int8	int8	1
+O	<<	int8	int8	int8	1
+O	>>	int8	int8	int8	1
+O	-	-	int8	int8	1
+O	-	-	float8	float8	1
+O	+	-	int8	int8	1
+O	+	-	float8	float8	1
+O	~	-	int8	int8	1
+O	||	text	text	text	1
+O	||	text	int8	text	1
+O	||	text	float8	text	1
+O	||	int8	text	text	1
+O	||	int8	int8	text	1
+O	||	int8	float8	text	1
+O	||	float8	text	text	1
+O	||	float8	int8	text	1
+O	||	float8	float8	text	1
+O	~~	text	text	bool	1
+O	!~~	text	text	bool	1
+O	~~*	text	text	bool	1
+O	!~~*	text	text	bool	1
+O	~~*	any	text	bool	1
+O	!~~*	any	text	bool	1
+O	~~*	record	text	bool	1
+O	!~~*	record	text	bool	1
+O	->	text	text	text	0
+O	->	text	int8	text	0
+O	->>	text	text	text	0
+O	->>	text	int8	text	0
+F	lower	text	text	0	1	f	0			0	
+F	upper	text	text	0	1	f	0			0	
+F	btrim	text	text	0	1	f	0			0	
+F	ltrim	text	text	0	1	f	0			0	
+F	rtrim	text	text	0	1	f	0			0	
+F	quote	text	text	0	1	f	0			0	
+F	unicode	text	int8	0	0	f	0			0	
+F	btrim	text,text	text	0	1	f	0			0	
+F	ltrim	text,text	text	0	1	f	0			0	
+F	rtrim	text,text	text	0	1	f	0			0	
+F	length	text	int8	0	1	f	0			0	
+F	length	bytea	int8	0	1	f	0			0	
+F	octet_length	text	int8	0	1	f	0			0	
+F	abs	int8	int8	0	1	f	0			0	
+F	abs	float8	float8	0	1	f	0			0	
+F	round	float8	float8	0	1	f	0			0	
+F	round	float8,int8	float8	0	1	f	0			0	
+F	sign	float8	int8	0	0	f	0			0	
+F	substr	text,int8	text	0	1	f	0			0	
+F	substr	text,int8,int8	text	0	1	f	0			0	
+F	substring	text,int8	text	0	1	f	0			0	
+F	substring	text,int8,int8	text	0	1	f	0			0	
+F	replace	text,text,text	text	0	1	f	0			0	
+F	instr	text,text	int8	0	1	f	0			0	
+F	hex	bytea	text	0	0	f	0			0	
+F	hex	text	text	0	0	f	0			0	
+F	unhex	text	bytea	0	0	f	0			0	
+F	unhex	text,text	bytea	0	0	f	0			0	
+F	zeroblob	int8	bytea	0	1	f	0			0	
+F	randomblob	int8	bytea	0	1	f	0			0	
+F	like	text,text	bool	0	1	f	0			0	
+F	glob	text,text	bool	0	1	f	0			0	
+F	soundex	text	text	0	1	f	0			0	
+F	random		int8	0	0	f	0			0	
+F	typeof	any	text	0	0	f	0			0	
+F	changes		int8	0	0	f	0			0	
+F	total_changes		int8	0	0	f	0			0	
+F	last_insert_rowid		int8	0	0	f	0			0	
+F	sqlite_version		text	0	0	f	0			0	
+F	printf	text,any	text	0	0	f	1			0	
+F	printf	text	text	0	0	f	0			0	
+F	format	text,any	text	0	0	f	1			0	
+F	format	text	text	0	0	f	0			0	
+F	concat	any	text	0	0	f	1			0	
+F	concat_ws	text,any	text	0	0	f	1			0	
+F	cha_	int8	text	0	0	f	1			0	
+F	min	anyelement,anyelement	anyelement	0	1	f	0			0	
+F	max	anyelement,anyelement	anyelement	0	1	f	0			0	
+F	min	anyelement,anyelement,anyelement	anyelement	0	1	f	0			0	
+F	max	anyelement,anyelement,anyelement	anyelement	0	1	f	0			0	
+F	min	anyelement,anyelement,anyelement,anyelement	anyelement	0	1	f	0			0	
+F	max	anyelement,anyelement,anyelement,anyelement	anyelement	0	1	f	0			0	
+F	min	anyelement,anyelement,anyelement,anyelement,anyelement	anyelement	0	1	f	0			0	
+F	max	anyelement,anyelement,anyelement,anyelement,anyelement	anyelement	0	1	f	0			0	
+F	date	text	text	0	0	f	0			0	
+F	date	text,text	text	0	0	f	0			0	
+F	date	text,text,text	text	0	0	f	0			0	
+F	date	text,text,text,text	text	0	0	f	0			0	
+F	tim_	text	text	0	0	f	0			0	
+F	tim_	text,text	text	0	0	f	0			0	
+F	tim_	text,text,text	text	0	0	f	0			0	
+F	tim_	text,text,text,text	text	0	0	f	0			0	
+F	datetime	text	text	0	0	f	0			0	
+F	datetime	text,text	text	0	0	f	0			0	
+F	datetime	text,text,text	text	0	0	f	0			0	
+F	datetime	text,text,text,text	text	0	0	f	0			0	
+F	timediff	text	text	0	0	f	0			0	
+F	timediff	text,text	text	0	0	f	0			0	
+F	timediff	text,text,text	text	0	0	f	0			0	
+F	timediff	text,text,text,text	text	0	0	f	0			0	
+F	date		text	0	0	f	0			0	
+F	tim_		text	0	0	f	0			0	
+F	datetime		text	0	0	f	0			0	
+F	julianday	text	float8	0	0	f	0			0	
+F	julianday	text,text	float8	0	0	f	0			0	
+F	unixepoch		int8	0	0	f	0			0	
+F	unixepoch	text	int8	0	0	f	0			0	
+F	unixepoch	text,text	int8	0	0	f	0			0	
+F	strftime	text,text	text	0	0	f	0			0	
+F	strftime	text,text,text	text	0	0	f	0			0	
+F	strftime	text,text,text,text	text	0	0	f	0			0	
+F	acos	float8	float8	0	0	f	0			0	
+F	acosh	float8	float8	0	0	f	0			0	
+F	asin	float8	float8	0	0	f	0			0	
+F	asinh	float8	float8	0	0	f	0			0	
+F	atan	float8	float8	0	0	f	0			0	
+F	atanh	float8	float8	0	0	f	0			0	
+F	ceil	float8	float8	0	0	f	0			0	
+F	ceiling	float8	float8	0	0	f	0			0	
+F	cos	float8	float8	0	0	f	0			0	
+F	cosh	float8	float8	0	0	f	0			0	
+F	degrees	float8	float8	0	0	f	0			0	
+F	exp	float8	float8	0	0	f	0			0	
+F	floor	float8	float8	0	0	f	0			0	
+F	ln	float8	float8	0	0	f	0			0	
+F	log	float8	float8	0	0	f	0			0	
+F	log10	float8	float8	0	0	f	0			0	
+F	log2	float8	float8	0	0	f	0			0	
+F	radians	float8	float8	0	0	f	0			0	
+F	sin	float8	float8	0	0	f	0			0	
+F	sinh	float8	float8	0	0	f	0			0	
+F	sqrt	float8	float8	0	0	f	0			0	
+F	tan	float8	float8	0	0	f	0			0	
+F	tanh	float8	float8	0	0	f	0			0	
+F	trunc	float8	float8	0	0	f	0			0	
+F	atan2	float8,float8	float8	0	0	f	0			0	
+F	log	float8,float8	float8	0	0	f	0			0	
+F	mod	float8,float8	float8	0	0	f	0			0	
+F	pow	float8,float8	float8	0	0	f	0			0	
+F	power	float8,float8	float8	0	0	f	0			0	
+F	pi		float8	0	0	f	0			0	
+F	jso_	text	text	0	1	f	0			0	
+F	jsonb	text	bytea	0	1	f	0			0	
+F	json_arra_	any	text	0	0	f	1			0	
+F	json_arra_		text	0	0	f	0			0	
+F	json_objec_	any	text	0	0	f	1			0	
+F	json_objec_		text	0	0	f	0			0	
+F	json_array_length	text	int8	0	0	f	0			0	
+F	json_array_length	text,text	int8	0	0	f	0			0	
+F	json_extract	text,text	text	0	0	f	1			0	
+F	json_insert	text,any	text	0	0	f	1			0	
+F	json_replace	text,any	text	0	0	f	1			0	
+F	json_set	text,any	text	0	0	f	1			0	
+F	json_remove	text,text	text	0	0	f	1			0	
+F	json_patch	text,text	text	0	1	f	0			0	
+F	json_quote	any	text	0	0	f	0			0	
+F	json_type	text	text	0	0	f	0			0	
+F	json_type	text,text	text	0	0	f	0			0	
+F	json_valid	text	bool	0	0	f	0			0	
+F	json_valid	text,int8	bool	0	0	f	0			0	
+F	json_each	text	record	1	0	f	0	key,value,type,atom,id,parent,fullkey,path	text,unknown,text,unknown,int8,int8,text,text	0	
+F	json_each	text,text	record	1	0	f	0	key,value,type,atom,id,parent,fullkey,path	text,unknown,text,unknown,int8,int8,text,text	0	
+F	json_tree	text	record	1	0	f	0	key,value,type,atom,id,parent,fullkey,path	text,unknown,text,unknown,int8,int8,text,text	0	
+F	json_tree	text,text	record	1	0	f	0	key,value,type,atom,id,parent,fullkey,path	text,unknown,text,unknown,int8,int8,text,text	0	
+F	count		int8	0	0	a	0			0	
+F	count	any	int8	0	0	a	0			0	
+F	sum	int8	int8	0	0	a	0			0	
+F	sum	float8	float8	0	0	a	0			0	
+F	sum	numeric	numeric	0	0	a	0			0	
+F	decimal_sum	numeric	numeric	0	0	a	0			0	
+F	decimal_add	numeric,numeric	numeric	0	1	f	0			0	
+F	decimal_sub	numeric,numeric	numeric	0	1	f	0			0	
+F	decimal_mul	numeric,numeric	numeric	0	1	f	0			0	
+F	decimal_cmp	numeric,numeric	int8	0	1	f	0			0	
+F	decima_	numeric	numeric	0	1	f	0			0	
+F	total	float8	float8	0	0	a	0			0	
+F	avg	float8	float8	0	0	a	0			0	
+F	min	anyelement	anyelement	0	0	a	0			0	
+F	max	anyelement	anyelement	0	0	a	0			0	
+F	group_concat	text	text	0	0	a	0			0	
+F	group_concat	text,text	text	0	0	a	0			0	
+F	string_agg	text	text	0	0	a	0			0	
+F	string_agg	text,text	text	0	0	a	0			0	
+F	json_group_array	any	text	0	0	a	0			0	
+F	json_group_object	text,any	text	0	0	a	0			0	
+F	bm25	any	float8	0	0	f	0			0	
+F	bm25	any,float8	float8	0	0	f	0			0	
+F	bm25	any,float8,float8	float8	0	0	f	0			0	
+F	bm25	any,float8,float8,float8	float8	0	0	f	0			0	
+F	bm25	any,float8,float8,float8,float8	float8	0	0	f	0			0	
+F	bm25	any,float8,float8,float8,float8,float8	float8	0	0	f	0			0	
+F	highlight	any,int8,text,text	text	0	0	f	0			0	
+F	snippet	any,int8,text,text,text,int8	text	0	0	f	0			0	
+F	row_number		int8	0	0	w	0			0	
+F	rank		int8	0	0	w	0			0	
+F	dense_rank		int8	0	0	w	0			0	
+F	percent_rank		float8	0	0	w	0			0	
+F	cume_dist		float8	0	0	w	0			0	
+F	ntile	int8	int8	0	0	w	0			0	
+F	first_value	anyelement	anyelement	0	0	w	0			0	
+F	last_value	anyelement	anyelement	0	0	w	0			0	
+F	nth_value	anyelement,int8	anyelement	0	0	w	0			0	
+F	lag	anyelement	anyelement	0	0	w	0			0	
+F	lag	anyelement,int8	anyelement	0	0	w	0			0	
+F	lag	anyelement,int8,anyelement	anyelement	0	0	w	0			0	
+F	lead	anyelement	anyelement	0	0	w	0			0	
+F	lead	anyelement,int8	anyelement	0	0	w	0			0	
+F	lead	anyelement,int8,anyelement	anyelement	0	0	w	0			0	

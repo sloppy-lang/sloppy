@@ -1,0 +1,7 @@
+name: "lib"
+exports: ["words"]
+deps: {
+  app: "../app", // back again, which is fine
+  extra: "../extra",
+}
+source: "."

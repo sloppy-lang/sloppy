@@ -1,0 +1,11 @@
+<!-- Refused: The content model is not deterministic (Unique Particle Attribution): (a?, any), where an a could be the element or the wildcard. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" type="xs:string" minOccurs="0"/>
+        <xs:any namespace="##any" processContents="skip"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

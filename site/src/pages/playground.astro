@@ -1,0 +1,58 @@
+---
+import { readdirSync } from "node:fs";
+import Base from "../layouts/Base.astro";
+import SampleCard from "../components/SampleCard.astro";
+import { sample } from "../samples";
+
+const groups = [
+  {
+    name: "SQL",
+    examples: [
+      { label: "Rows with types", file: "books.slop" },
+      { label: "A where that narrows", file: "narrow.slop" },
+      { label: "Migrations", file: "migrations.slop" },
+      { label: "Two databases", file: "databases.slop" },
+      { label: "A pool of connections", file: "pool.slop" },
+    ],
+  },
+  {
+    name: "Tests",
+    examples: [
+      { label: "A golden database", file: "shelf_test.slop" },
+      { label: "What a failure says", file: "asserts_test.slop" },
+      { label: "A table of cases", file: "cases_test.slop" },
+      { label: "Scenarios in Gherkin", file: "lending_test.slop" },
+    ],
+  },
+  {
+    name: "Language",
+    examples: [
+      { label: "A tour", file: "tour.slop" },
+      { label: "Records", file: "records.slop" },
+      { label: "Unions and match", file: "unions.slop" },
+      { label: "Optionals", file: "optionals.slop" },
+      { label: "Errors as values", file: "errors.slop" },
+      { label: "Error sets", file: "errorsets.slop" },
+      { label: "Types with rules", file: "rules.slop" },
+      { label: "A table from a file", file: "table.slop" },
+      { label: "Tasks and channels", file: "tasks.slop" },
+    ],
+  },
+].map(group => ({ name: group.name, examples: group.examples.map(({ label, file }) => ({ label, sample: sample(file) })) }));
+
+// The samples that aren't in the list, which a card on another page can still open here by name.
+const listed = new Set(groups.flatMap(group => group.examples.map(example => example.sample.file)));
+const others = readdirSync("src/samples")
+  .filter(file => file.endsWith(".slop") && !listed.has(file))
+  .map(sample);
+---
+
+<Base title="Playground" app>
+  <div id="playground" data-groups={JSON.stringify(groups)} data-others={JSON.stringify(others)}>
+    <SampleCard file="books.slop" />
+  </div>
+</Base>
+
+<script>
+  import "../islands/playground.tsx";
+</script>

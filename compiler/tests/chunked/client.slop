@@ -1,0 +1,96 @@
+// `fetch.fromPieces` with no length, which goes as `Transfer-Encoding: chunked`, against tests/chunked/server.slop, for tests/chunked/test.sh: the address of its
+// server with room for big bodies, the one with small limits, and the certificate of the one over TLS with its address. Each check prints a line, and the script
+// counts the ones that start with `ok`. With `big` and a size after those, it only sends an upload of that size, and says how much memory this program ever had.
+import std/crypto
+import std/fetch
+import std/fs
+import std/tasks { Atom }
+
+fn check(what: string, wanted: string, got: string) {
+  if wanted == got { print("ok ${what}") } else { print("FAILED ${what}: expected `${wanted}`, got `${got}`") }
+}
+
+fn body(answer: Result<fetch.Response, fetch.Failure>): string {
+  return match answer {
+    Ok(response) => "${response.status} ${response.text()}"
+    Err(why) => "failed: ${why}"
+  }
+}
+
+// What `/sum` answers for these pieces: how long they are together, and their SHA-256.
+fn summed(pieces: List<string>): string {
+  let hasher = crypto.hasher(.Sha256)
+  var size = 0
+  for piece in pieces {
+    hasher.add(piece)
+    size += piece.length
+  }
+  return "${size} ${hasher.finish().toHex()}"
+}
+
+fn sent(pieces: List<string>): fetch.Streamed {
+  return fetch.fromPieces(out => {
+    for piece in pieces { out.send(piece) }
+    return Ok()
+  })
+}
+
+// A form with one file in it, `size` bytes of it, made 64 KiB at a time.
+fn form(size: int): fetch.Streamed {
+  return fetch.fromPieces(out => {
+    out.send("--XyZ\r\nContent-Disposition: form-data; name=\"f\"; filename=\"f\"\r\n\r\n")
+    let piece = "z".repeat(65536)
+    var left = size
+    while left > 0 {
+      let n = if left < 65536 { left } else { 65536 }
+      out.send(if n == 65536 { piece } else { piece.slice(0, to: n) })
+      left -= n
+    }
+    out.send("\r\n--XyZ--\r\n")
+    return Ok()
+  })
+}
+
+let FORM: fetch.Headers = [("Content-Type", "multipart/form-data; boundary=XyZ")]
+
+fn main(args: List<string>): Result<void> {
+  let wide = args.get(0) ?? panic("say where the server with room is")
+  let small = args.get(1) ?? panic("say where the server with small limits is")
+  let cert = args.get(2) ?? panic("say where the TLS server's certificate is")
+  let secure = args.get(3) ?? panic("say where the TLS server is")
+
+  if args.get(4) == Some("big") {
+    let size = (args.get(5) ?? "0").toInt() ?? 0
+    let client = fetch.client(timeout: Duration.minutes(5), tls: Some(fetch.caFile(cert)))
+    check("a big upload in chunks", "200 f ${size}\n", body(client.send("POST", "${wide}/count", body: form(size), headers: FORM)))
+    check("and over TLS", "200 f ${size}\n", body(client.send("POST", "${secure}/count", body: form(size), headers: FORM)))
+    for line in (try fs.readText("/proc/self/status")).split("\n") {
+      if line.startsWith("VmHWM:") { print("peak ${line.slice(6).trim().split(" ")[0]}") }
+    }
+    return Ok()
+  }
+
+  let reused = Atom.new(0)
+  let client = fetch.client(onFinish: Some(done => { if done.reused { reused.update(n => n + 1) } }))
+  let ones = MutList.empty<string>()
+  for i in 0..1000 { ones.push("${i % 10}") }
+  check("a thousand one-byte pieces", "200 ${summed(ones.freeze())}", body(client.send("POST", "${wide}/sum", body: sent(ones.freeze()))))
+  let mixed = ["a", "bc".repeat(5), "d".repeat(1000), "e".repeat(65536), "f".repeat(100000), "g", "h".repeat(300000)]
+  check("pieces of every size", "200 ${summed(mixed)}", body(client.send("POST", "${wide}/sum", body: sent(mixed))))
+  check("no pieces at all", "200 ${summed([])}", body(client.send("POST", "${wide}/sum", body: sent([]))))
+  let gaps = ["one", "", "two", "", "", "three"]
+  check("an empty piece doesn't end the body", "200 onetwothree", body(client.send("POST", "${wide}/echo", body: sent(gaps))))
+  check("as text", "200 héllo wörld", body(client.send("POST", "${wide}/echo", body: sent(["hé", "llo ", "wö", "rld"]))))
+  check("each of those kept its connection", "4", "${reused.get()}")
+  check("a form, in chunks", "200 f 1000000\n", body(client.send("POST", "${wide}/count", body: form(1000000), headers: FORM)))
+  check("and one saved", "200 f 3000000\n", body(client.send("POST", "${wide}/save", body: form(3000000), headers: FORM)))
+  check("over a route's maxTotal", "413 {\"type\":\"about:blank\",\"title\":\"Content Too Large\",\"status\":413,\"code\":\"upload_too_large\",\"limit\":\"maxTotal\",\"max\":600}", body(client.send("POST", "${wide}/small", body: form(1000), headers: FORM)))
+  check("over the server's maxBody", "413 {\"type\":\"about:blank\",\"title\":\"Content Too Large\",\"status\":413,\"code\":\"content_too_large\"}", body(client.send("POST", "${small}/echo", body: sent(["x".repeat(600), "y".repeat(401)]))))
+  check("and just under it", "200 1000", body(client.send("POST", "${small}/sum", body: sent(["x".repeat(600), "y".repeat(400)]))).split(" ").take(2).join(" "))
+  check("and after that the connection is used again", "200 next", body(client.send("GET", "${small}/next")))
+
+  let secured = fetch.client(tls: Some(fetch.caFile(cert)))
+  check("over TLS", "200 ${summed(mixed)}", body(secured.send("POST", "${secure}/sum", body: sent(mixed))))
+  check("a form over TLS", "200 f 2000000\n", body(secured.send("POST", "${secure}/count", body: form(2000000), headers: FORM)))
+  return Ok()
+}

@@ -1,0 +1,42 @@
+// What a type of one value holds can have a name. It's still made from the value alone, and still isn't a record.
+type Age(years: int) where self >= 0 && self.years < 150
+type Email(text: string) where self.contains("@")
+type Span = { from: int, to: int }
+type Forward(span: Span) where self.from <= self.to
+// It's read by that name and no other, in its rule too.
+type Height(cm: int) where self.value > 0 // error: `Height` calls what it holds `cm`, and that's what reads it
+
+// A method can't be called what the type calls what it holds, as `.years` already reads that.
+fn Age.years(self): int { return 1 } // error: `Age` already calls what it holds `years`
+
+// In a method, `self` is the type's own value, as it is everywhere but the rule, so what it holds has to be asked for.
+fn Age.isOld(self): bool { return self > 65 } // error `self > 65`: these can't be compared, because they're `Age` and `int`
+fn Age.plus(self, n: int): int { return self + n } // error: `+` needs both sides to match, but these are `Age` and `int`
+fn Age.same(self): int { return self } // error: Write `self.years` for what it holds.
+fn Email.hasAt(self): bool { return self.contains("@") } // error: `Email` has no field or method called `contains`
+fn Forward.length(self): int { return self.to - self.from } // error: `Forward` has no field or method called `to` // error: `Forward` has no field or method called `from`
+
+// In a rule, `self.name` is asked of the type and then of what it holds, and one that neither has says so. A bare name isn't what it holds.
+type Wrong(text: string) where self.nope() // error: `Wrong` has no field or method called `nope`, and neither does the `string` it holds
+type Field(span: Span) where self.middle > 0 // error: `Field` has no field or method called `middle`, and neither does the `Span` it holds
+type Close(text: string) where self.len() > 0 // error: Write `.length`, a field.
+type Loose(years: int) where years >= 0 // error: there's nothing called `years`
+// A record's rule is as it was: `self` is the record.
+type Pair = { low: int, high: int } where self > 0 // error `self > 0`: these can't be compared, because they're `Pair` and `int`
+
+fn takes(n: int): int { return n }
+
+fn main() {
+  let a = Age(years: 41) // error: `Age(...)` takes what it holds without a name
+  let b = Age { years: 41 } // error: `Age` isn't a record, so it can't be written with `{ ... }`
+  let c: int = a // error: Write `a.years` for what it holds.
+  let e = float(a) // error: Write `float(a.years)`, which converts what it holds.
+  let f = a.year // error: Did you mean `years`?
+  let g = a.years() // error: `years` is a field, so it has no parentheses
+  let h = Email(text: "a@b").text // error: Write `Email("a@b")`.
+  let i = Age(-1) // error: this isn't a valid `Age`, which has to satisfy `self >= 0 && self.years < 150`
+  let j = a.value // error: `Age` calls what it holds `years`, and that's what reads it
+  print("${j} ${a.years} ${takes(a)} ${b} ${c} ${e} ${f} ${g} ${h} ${i}") // error: Write `a.years` for what it holds.
+  print("${Forward(Span { from: 1, to: 2 }).span.to} ${Wrong("x").text} ${Field(Span { from: 1, to: 2 }).span.to} ${Close("x").text}")
+  print("${Loose(1).years} ${Pair { low: 1, high: 2 }.low}")
+}

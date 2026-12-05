@@ -1,0 +1,4 @@
+<!-- Refused: The type Missing is not defined. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" type="Missing"/>
+</xs:schema>

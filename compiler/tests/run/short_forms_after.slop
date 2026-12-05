@@ -1,0 +1,50 @@
+// A short form after the first arm or item that named its union: the later ones mean the same union, as they would with its type written.
+type Kind = | Bool | Date | Time | Other
+type Format = | Csv | Tsv
+type Copy = | Plain | WithHeader | As(Format)
+type Shape = | Circle { r: int } | Square { side: int }
+
+fn kind(oid: int): (string, Kind) {
+  let known = (oid: int) => match oid {
+    16 => ("bool", Kind.Bool)
+    1082 => ("date", .Date)
+    1083 => ("time", .Time)
+    _ => ("other", .Other)
+  }
+  return known(oid)
+}
+
+fn main() {
+  print(debug(kind(1083))) // expect: ("time", Time)
+  print(debug(kind(7))) // expect: ("other", Other)
+
+  let alone = match 2 {
+    1 => Kind.Bool
+    _ => .Time
+  }
+  print(debug(alone)) // expect: Time
+
+  let menu = [("Copy", Copy.Plain), ("Copy with header", .WithHeader), ("Copy as CSV", .As(.Csv)), ("Copy as TSV", Copy.As(.Tsv))]
+  print(debug(menu.map(item => item[1]))) // expect: [Plain, WithHeader, As(Csv), As(Tsv)]
+  let menu2 = menu.add(("Copy plain", .Plain))
+  print("${menu2.length}") // expect: 5
+
+  let plain = [Copy.Plain, .WithHeader, .As(.Csv)]
+  print(debug(plain)) // expect: [Plain, WithHeader, As(Csv)]
+
+  let either = if plain.length > 5 { Shape.Circle { r: 3 } } else { .Square { side: 4 } }
+  print(debug(either)) // expect: Square { side: 4 }
+
+  let maybe = match plain.length {
+    0 => Some(Shape.Square { side: 1 })
+    _ => Some(.Circle { r: 5 })
+  }
+  print(debug(maybe)) // expect: Some(Circle { r: 5 })
+
+  // Arms that are all one variant are still that variant, so its fields can be read.
+  let circle = match plain.length {
+    1 => Shape.Circle { r: 1 }
+    _ => Shape.Circle { r: 2 }
+  }
+  print("${circle.r}") // expect: 2
+}

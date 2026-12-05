@@ -1,0 +1,41 @@
+import std/format
+import std/json
+
+type User = {
+  id: int,
+  name: string,
+  nickname: string?,
+  email: string,
+  age: int,
+} where self.age >= 0 else Invalid("negative_age", "nobody is that young")
+
+fn User.label(self): string { return self.nickname ?? self.name }
+
+type UserCard = view User { id, shown = label }
+type UpdateUser = changes User { name, nickname, age }
+
+fn main(): Result<void, format.Problems> {
+  let ada = User { id: 1, name: "Ada", nickname: None, email: "ada@example.com", age: 36 }
+  print(json.encode(UserCard.from(ada)))
+
+  let sent = [
+    `{"nickname": "Countess"}`,
+    `{"nickname": null, "name": "Ada L"}`,
+    `{"age": -1}`,
+    `{"email": "eve@example.com"}`,
+  ]
+  for text in sent {
+    print("")
+    print(text)
+    let patch = json.decode<UpdateUser>(text) else problems {
+      print("refused: ${problems}")
+      continue
+    }
+    print("sets ${patch.setFields().join(", ")}")
+    match patch.applyTo(ada) {
+      Ok(changed) => print(json.encode(UserCard.from(changed)))
+      Err(found) => print("refused: ${found}")
+    }
+  }
+  return Ok()
+}

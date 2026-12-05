@@ -1,0 +1,196 @@
+// The same URL more than once, and the ways of saying which.
+import std/http { Api, App, HttpError, Request }
+import std/tasks { catchPanic }
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+
+type UserPath: Marshal = { id: int }
+type NewUser: Marshal = { name: string }
+type OldUser: Marshal = { fullName: string }
+type Unauthorized: Marshal, HttpError = {}
+fn Unauthorized.status(self): http.Status { return .Unauthorized }
+fn Unauthorized.code(self) { return "unauthorized" }
+
+fn nobody(_: Request): Result<int, Unauthorized> { return Err(Unauthorized {}) }
+
+fn get(app: App, target: string, version: string? = None, method: string = "GET", body: string = ""): string {
+  let headers = match version {
+    Some(said) => [http.Header { name: "API-Version", value: said }]
+    None => []
+  }
+  let r = app.handle(http.request(method, target, body: body, headers: headers))
+  return "${r.status} ${r.sent().toTextLossy().trim()}"
+}
+
+fn panics<T>(what: fn(): T): bool {
+  return catchPanic(() => { let _ = what() }).isErr()
+}
+
+fn main() {
+  let HEADER = [http.byHeader("API-Version")]
+  let PATH = [http.byPrefix("/v")]
+
+  // From its version on, until another replaces it, so a later version doesn't say what didn't change.
+  let spread = http.api()
+    .get("/health", _ => Ok("before versions"))
+    .versions(["1", "2", "3"], resolve: HEADER, defaultVersion: "1")
+    .get<Path = UserPath>("/users/:id", req => Ok("first ${req.path.id}"))
+    .get<Path = UserPath>("/users/:id", req => Ok("second ${req.path.id}")).since("3")
+    .get("/same", _ => Ok("same"))
+    .get("/added", _ => Ok("added")).since("2")
+    .app
+  print(get(spread, "/users/7", version: Some("1"))) // expect: 200 "first 7"
+  print(get(spread, "/users/7", version: Some("2"))) // expect: 200 "first 7"
+  print(get(spread, "/users/7", version: Some("3"))) // expect: 200 "second 7"
+  print(get(spread, "/same", version: Some("3"))) // expect: 200 "same"
+  print(get(spread, "/added", version: Some("1"))) // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(get(spread, "/added", version: Some("2"))) // expect: 200 "added"
+  print(get(spread, "/added", version: Some("3"))) // expect: 200 "added"
+  // What comes before `versions` doesn't have any.
+  print(get(spread, "/health")) // expect: 200 "before versions"
+  print(get(spread, "/health", version: Some("9"))) // expect: 200 "before versions"
+  // With nothing said, the default.
+  print(get(spread, "/users/7")) // expect: 200 "first 7"
+  print(get(spread, "/added")) // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  // An unknown one is a mistake to hear about, and says which there are.
+  print(get(spread, "/users/7", version: Some("9"))) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"unsupported_version","supported":["1","2","3"]}
+  print(get(spread, "/users/7", version: Some(""))) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"unsupported_version","supported":["1","2","3"]}
+
+  // With no default anywhere, saying nothing is a mistake too.
+  let strict = http.api().versions(["1", "2"], resolve: HEADER).get("/x", _ => Ok("x")).app
+  print(get(strict, "/x")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"version_required","supported":["1","2"]}
+  print(get(strict, "/x", version: Some("2"))) // expect: 200 "x"
+
+  // The most specific default wins, and asking for one always beats them.
+  let defaults = http.api()
+    .versions(["1", "2", "3"], resolve: HEADER, defaultVersion: "1")
+    .get("/api", _ => Ok("v1")).get("/api", _ => Ok("v2")).since("2").get("/api", _ => Ok("v3")).since("3")
+    .group("Reports", prefix: "/reports", defaultVersion: "2") { g =>
+      return g
+        .get("/daily", _ => Ok("v1")).get("/daily", _ => Ok("v2")).since("2")
+        .get("/legacy", _ => Ok("v1")).defaultVersion("1").get("/legacy", _ => Ok("v2")).since("2")
+        .group("Inner", prefix: "/inner") { i => i.get("/x", _ => Ok("v1")).get("/x", _ => Ok("v2")).since("2") }
+    }
+    .get("/after", _ => Ok("v1")).get("/after", _ => Ok("v2")).since("2")
+    .app
+  print(get(defaults, "/api")) // expect: 200 "v1"
+  print(get(defaults, "/reports/daily")) // expect: 200 "v2"
+  print(get(defaults, "/reports/daily", version: Some("1"))) // expect: 200 "v1"
+  print(get(defaults, "/reports/legacy")) // expect: 200 "v1"
+  print(get(defaults, "/reports/legacy", version: Some("3"))) // expect: 200 "v2"
+  print(get(defaults, "/reports/inner/x")) // expect: 200 "v2"
+  // A group's default ends with it.
+  print(get(defaults, "/after")) // expect: 200 "v1"
+
+  // A path, which is really a URL of its own for each, so one that isn't a version is one that isn't there.
+  let paths = http.api()
+    .versions(["1", "2"], resolve: PATH, defaultVersion: "2")
+    .get<Path = UserPath>("/users/:id", req => Ok("first ${req.path.id}"))
+    .get<Path = UserPath>("/users/:id", req => Ok("second ${req.path.id}")).since("2")
+    .get("/added", _ => Ok("added")).since("2")
+    .group("G", prefix: "/g") { g => g.get("/in", _ => Ok("grouped")) }
+    .app
+  print(get(paths, "/v1/users/7")) // expect: 200 "first 7"
+  print(get(paths, "/v2/users/7")) // expect: 200 "second 7"
+  print(get(paths, "/users/7")) // expect: 200 "second 7"
+  print(get(paths, "/v9/users/7")) // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(get(paths, "/v2x/users/7")) // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(get(paths, "/v1/added")) // expect: 404 {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(get(paths, "/v2/added")) // expect: 200 "added"
+  print(get(paths, "/v2/g/in")) // expect: 200 "grouped"
+  // A path that only starts the same way as a version isn't asking for one.
+  let word = http.api()
+    .versions(["1", "2"], resolve: PATH, defaultVersion: "2")
+    .get("/version", _ => Ok("first")).get("/version", _ => Ok("second")).since("2")
+    .app
+  print(get(word, "/version")) // expect: 200 "second"
+  print(get(word, "/v1/version")) // expect: 200 "first"
+  // The version isn't one of what a route takes.
+  print(get(paths, "/v2/users/7", version: Some("1"))) // expect: 200 "second 7"
+
+  // More than one way, in order, with the first that finds one being what counts.
+  let both = http.api()
+    .versions(["1", "2"], resolve: [http.byHeader("API-Version"), http.byPrefix("/v")], defaultVersion: "1")
+    .get("/x", _ => Ok("first")).get("/x", _ => Ok("second")).since("2")
+    .app
+  print(get(both, "/x")) // expect: 200 "first"
+  print(get(both, "/x", version: Some("2"))) // expect: 200 "second"
+  print(get(both, "/v2/x")) // expect: 200 "second"
+  print(get(both, "/v2/x", version: Some("1"))) // expect: 200 "first"
+  let other = http.api()
+    .versions(["1", "2"], resolve: [http.byPrefix("/v"), http.byHeader("API-Version")], defaultVersion: "1")
+    .get("/x", _ => Ok("first")).get("/x", _ => Ok("second")).since("2")
+    .app
+  print(get(other, "/v2/x", version: Some("1"))) // expect: 200 "second"
+
+  // Any other way. Each of these looks at what it likes.
+  let accept = http.resolver(request => {
+    let said = request.header("Accept") ?? ""
+    if said.contains("vnd.shop.v2") { return Some("2") }
+    if said.contains("vnd.shop.v1") { return Some("1") }
+    return None
+  })
+  let query = http.resolver(request => request.queryParam("version"))
+  let custom = http.api()
+    .versions(["1", "2"], resolve: [accept, query], defaultVersion: "1")
+    .get("/x", _ => Ok("first")).get("/x", _ => Ok("second")).since("2")
+    .app
+  let asked = custom.handle(http.request("GET", "/x", headers: [http.Header { name: "Accept", value: "application/vnd.shop.v2+json" }]))
+  print(asked.body) // expect: "second"
+  print(get(custom, "/x?version=2")) // expect: 200 "second"
+  print(get(custom, "/x?version=7")) // expect: 400 {"type":"about:blank","title":"Bad Request","status":400,"code":"unsupported_version","supported":["1","2"]}
+  print(get(custom, "/x")) // expect: 200 "first"
+
+  // Each version is a route like any other: its own guards, types and methods.
+  let guarded = http.api()
+    .versions(["1", "2"], resolve: HEADER, defaultVersion: "1")
+    .post<Body = OldUser>("/users", req => Ok(req.body.fullName))
+    .guard(nobody)
+    .post<Body = NewUser>("/users", req => Ok(req.body.name)).since("2")
+    .app
+  print(get(guarded, "/users", version: Some("1"), method: "POST", body: `{"fullName":"Ada L"}`)) // expect: 200 "Ada L"
+  print(get(guarded, "/users", version: Some("2"), method: "POST", body: `{"name":"Ada"}`)) // expect: 401 {"type":"about:blank","title":"Unauthorized","status":401,"code":"unauthorized"}
+  print(get(guarded, "/users", version: Some("1"), method: "GET")) // expect: 405 {"type":"about:blank","title":"Method Not Allowed","status":405,"code":"method_not_allowed"}
+  print(debug(guarded.handle(http.request("GET", "/users")).headers.value.contains("Allow: POST"))) // expect: true
+
+  // Anything in between has to be told apart by version, or a cache gives someone the wrong one.
+  print(debug(both.handle(http.request("GET", "/x")).headers.value.contains("Vary: API-Version\r\n"))) // expect: true
+  print(debug(paths.handle(http.request("GET", "/v2/added")).headers.value.contains("Vary"))) // expect: false
+
+  // What can't be meant.
+  print(debug(panics(() => http.api().versions(["1"], resolve: HEADER).versions(["2"], resolve: HEADER)))) // expect: true
+  print(debug(panics(() => http.api().versions([], resolve: HEADER)))) // expect: true
+  print(debug(panics(() => http.api().versions(["1"], resolve: [])))) // expect: true
+  print(debug(panics(() => http.api().versions(["1"], resolve: HEADER, defaultVersion: "2")))) // expect: true
+  print(debug(panics(() => http.api().get("/x", _ => Ok("x")).since("2")))) // expect: true
+  print(debug(panics(() => http.api().get("/x", _ => Ok("x")).defaultVersion("2")))) // expect: true
+  print(debug(panics(() => http.api().versions(["1"], resolve: HEADER).since("1")))) // expect: true
+  print(debug(panics(() => http.api().versions(["1"], resolve: HEADER).get("/x", _ => Ok("x")).since("2")))) // expect: true
+  print(debug(panics(() => http.api().versions(["1"], resolve: HEADER).get("/x", _ => Ok("x")).defaultVersion("2")))) // expect: true
+  print(debug(panics(() => http.api().versions(["1"], resolve: HEADER).group("G", defaultVersion: "2") { g => g }))) // expect: true
+  print(debug(panics(() => http.api().group("G", defaultVersion: "2") { g => g }))) // expect: true
+  // Twice for the same version, found once what's after it is added.
+  print(debug(panics(() => http.api().versions(["1"], resolve: HEADER).get("/x", _ => Ok("x")).get("/x", _ => Ok("y")).get("/z", _ => Ok("z"))))) // expect: true
+  // Two defaults for one URL.
+  print(debug(panics(() => http.api().versions(["1", "2"], resolve: HEADER).get("/x", _ => Ok("x")).defaultVersion("1").get("/x", _ => Ok("y")).since("2").defaultVersion("2")))) // expect: true
+
+  overTheWire(both)
+}
+
+fn overTheWire(app: App) {
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => app.serve(server))
+    let byHeader = client_exchange(server.port, "GET /x HTTP/1.1\r\nHost: a\r\nAPI-Version: 2\r\nConnection: close\r\n\r\n")
+    print(byHeader.split("\r\n\r\n")[1]) // expect: "second"
+    let byPath = client_exchange(server.port, "GET /v2/x HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+    print(byPath.split("\r\n\r\n")[1]) // expect: "second"
+    let unknown = client_exchange(server.port, "GET /x HTTP/1.1\r\nHost: a\r\napi-version: 9\r\nConnection: close\r\n\r\n")
+    print(unknown.split("\r\n")[0]) // expect: HTTP/1.1 400 Bad Request
+    server.stop()
+  }
+}

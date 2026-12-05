@@ -1,0 +1,258 @@
+// What `zip` and `tar` share: what an entry is, why reading or unpacking one failed, and unpacking under a directory so that nothing lands outside it.
+//
+// ```slop
+// import std/archive
+// import std/zip
+//
+// match (try zip.open("upload.zip")).extract("uploads/42") {
+//   Ok(count) => print("${count} unpacked")
+//   Err(archive.Escapes { entry, .. }) => print("`${entry}` is trying something")
+//   Err(other) => print("${other}")
+// }
+// ```
+//
+// An archive is input from outside, and its names are paths someone else chose. Unpacking is strict unless told otherwise:
+//
+// - A name has to lead somewhere under the directory. One that's absolute, has a `..`, a backslash, a drive letter or a NUL in it, or a part over 255 bytes, is an
+//   `Escapes`, and so is one that would go through a link, however that link got there. Nothing is cleaned up into a path that works.
+// - Nothing that's there is replaced. A name that's in the archive twice, two names that differ only in the case of their letters, and a file that was in the
+//   directory before, are each a `Clash`.
+// - Links aren't made: a symbolic or hard link is a `NotAllowed`, unless `links` is `.Skip`, which leaves them out, or `.Create`. Then a symbolic link has to point
+//   to somewhere under the directory by a relative path whose `..`s all come first, and a hard link to a file unpacked before it. Links that were in the
+//   directory before are the caller's own, and a new link can point through one. Devices, FIFOs and sockets are always a `NotAllowed`.
+// - A file gets its permission bits without setuid, setgid and sticky, and less what the process's umask takes. A directory gets `755` less the umask. Owners are
+//   never set.
+// - There are limits, each with a default: how many entries, how many bytes in all, how long a name, and for what's compressed, how far it expands.
+//
+// What was unpacked before an error stays where it is, so unpack into a directory made for it, and remove that if it fails.
+import std/collections { MutMap }
+import std/fs
+
+extern "sl_archive.h" {
+  type Dir drops sl_archive_free
+  fn sl_archive_dir(path: string): Dir
+  fn sl_archive_free(d: Dir)
+  fn sl_archive_error(d: Dir): string
+  blocking fn sl_archive_make(d: Dir, name: string, kind: int, mode: int, target: string): int
+  blocking fn sl_archive_write(d: Dir, data: string): int
+  blocking fn sl_archive_close(d: Dir, modified: int): int
+  fn sl_archive_now(): int
+}
+
+// What an entry is. A `Link` is a symbolic link and a `HardLink` another name for a file earlier in the archive, which only tar has. `Other` is a device, a FIFO or
+// a socket.
+pub type Kind = | File | Dir | Link | HardLink | Other
+
+// One thing in an archive. `name` is its path as the archive has it, with `/` between its parts, and nothing has checked where it leads. `size` is its content in
+// bytes. `modified` is in nanoseconds since 1970, as `fs.mtime` is. `mode` is its permission bits, as `fs.Info.mode` is. `target` is what a link points to.
+// `index` is its place in the archive, from 0.
+pub type EntryInfo = { name: string, kind: Kind, size: int, modified: int, mode: int, target: string? = None, index: int = 0 }
+
+pub type Invalid = { entry: string?, why: string } // it isn't an archive of this kind, it's cut short, or a checksum or a size in it is wrong
+pub type Unsupported = { entry: string, what: string } // it's something this doesn't read, such as an encrypted entry. `entry` is empty when it's the whole archive
+pub type Escapes = { entry: string, why: string } // its name, or what it links to, leads outside the directory, or might for some reader
+pub type Clash = { entry: string, other: string } // it would replace `other`, which is there already
+pub type NotAllowed = { entry: string, kind: Kind } // a link, where links aren't requested, or a device
+pub type Limit = | Entries | Bytes | Ratio | NameLength // which limit: see `OverLimit`
+pub type OverLimit = { entry: string?, limit: Limit, max: int } // there's more than `max`: entries, bytes, times its compressed size, or bytes in a name
+pub type Failed = { entry: string?, error: Error } // the archive couldn't be read or a file couldn't be written, for a reason that's the system's
+
+pub alias Failure = Invalid | Unsupported | Escapes | Clash | NotAllowed | OverLimit | Failed // why reading or unpacking failed
+
+fn named(entry: string?): string { return if let name = entry { "`${name}`: " } else { "" } }
+
+pub fn Invalid.toString(self): string { return "${named(self.entry)}${self.why}" } // what's wrong, in words
+pub fn Unsupported.toString(self): string { // what's wrong, in words
+  if self.entry.isEmpty() { return "it's in ${self.what}" }
+  return "`${self.entry}` uses ${self.what}, which isn't read"
+}
+pub fn Escapes.toString(self): string { return "`${self.entry}` isn't unpacked: ${self.why}" } // what's wrong, in words
+
+pub fn Clash.toString(self): string { // what's wrong, in words
+  if self.entry == self.other { return "`${self.entry}` isn't unpacked: it's there already, and nothing is replaced" }
+  return "`${self.entry}` isn't unpacked: it would be the same file as `${self.other}` where the case of letters doesn't count"
+}
+
+pub fn NotAllowed.toString(self): string { // what's wrong, in words
+  let what = match self.kind {
+    .Link => "a symbolic link, and `links: .Skip` leaves those out or `links: .Create` makes them"
+    .HardLink => "a hard link, and `links: .Skip` leaves those out or `links: .Create` makes them"
+    _ => "a device, a FIFO or a socket"
+  }
+  return "`${self.entry}` isn't unpacked: it's ${what}"
+}
+
+pub fn OverLimit.toString(self): string { // what's wrong, in words
+  return match self.limit {
+    .Entries => "${named(self.entry)}it has more than ${self.max} entries, which is the `maxEntries` it was given"
+    .Bytes => "${named(self.entry)}it comes to more than ${self.max} bytes, which is the `maxBytes` it was given"
+    .Ratio => "${named(self.entry)}it expands to more than ${self.max} times its size, which is the `maxRatio` it was given"
+    .NameLength => "${named(self.entry)}its name is longer than ${self.max} bytes, which is the `maxNameLength` it was given"
+  }
+}
+
+pub fn Failed.toString(self): string { return "${named(self.entry)}${self.error.message()}" } // what's wrong, in words
+
+// What to do with a symbolic or hard link when unpacking: reject the archive, leave the link out, or create it.
+pub type Links = | Refuse | Skip | Create
+
+pub fn __now(): int { return sl_archive_now() } // the system clock in nanoseconds since 1970, for an entry `zip` and `tar` make now
+
+// The parts of an entry's name, if it leads somewhere under the directory it's unpacked in: `.` and empty parts are left out, so `./a//b` is `a` and `b`, and no
+// parts at all is the directory itself. An `Err` says why it doesn't.
+pub fn __safePath(name: string): Result<List<string>, string> {
+  if name.isEmpty() { return Err("it has no name") }
+  if name.contains("\0") { return Err("its name has a NUL in it") }
+  if name.startsWith("/") { return Err("its name is an absolute path") }
+  if name.contains("\\") { return Err("its name has a backslash in it, which separates parts on Windows") }
+  if name.length >= 2 && name.byteAt(1) == 0x3A && isLetter(name.byteAt(0)) { return Err("its name starts with a drive letter") }
+  let parts = MutList.empty<string>()
+  for part in name.split("/") {
+    if part.isEmpty() || part == "." { continue }
+    if part == ".." { return Err("its name has a `..` in it") }
+    if part.length > 255 { return Err("a part of its name is over 255 bytes") }
+    parts.push(part)
+  }
+  return Ok(parts.freeze())
+}
+
+fn isLetter(b: int): bool { return (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) }
+
+// Whether a symbolic link at `parts` that says `target` points to somewhere under the directory. It goes by the text alone, which is only right while no `..`
+// comes after a name: `a/..` isn't where it started if `a` is a link. So `..` can only come first, where it leaves directories that were made here.
+fn safeTarget(parts: List<string>, target: string): Result<void, string> {
+  if target.isEmpty() { return Err("it's a link to nothing") }
+  if target.contains("\0") || target.contains("\\") { return Err("it's a link to a path with a NUL or a backslash in it") }
+  if target.startsWith("/") { return Err("it's a link to an absolute path") }
+  var depth = parts.length - 1
+  var down = false
+  for part in target.split("/") {
+    if part.isEmpty() || part == "." { continue }
+    if part == ".." {
+      if down { return Err("it's a link that goes back up after going down, which another link could turn into a way out") }
+      depth -= 1
+      if depth < 0 { return Err("it's a link to outside the directory") }
+      continue
+    }
+    down = true
+  }
+  return Ok()
+}
+
+// Bytes as a name: as they are if they're UTF-8, and otherwise each byte from 0x80 up as the character `high` has for it, or the one with that number, as Latin-1 has
+// it, if `high` is empty.
+pub fn __entryName(raw: Bytes, high: List<int> = []): string {
+  if let text = raw.toText() { return text }
+  let out = MutList.empty<string>()
+  for at in 0..raw.length {
+    let b = raw.at(at)
+    let code = if b < 0x80 || high.isEmpty() { b } else { high[b - 0x80] }
+    out.push("${Char.fromCode(code) ?? '?'}")
+  }
+  return out.join("")
+}
+
+// Unpacks entries under one directory, as the top of this package says. `zip` and `tar` use it for `extract`, and it's here for unpacking only some of an
+// archive: `start` for each entry, then `write` for each piece of a file's content and `finish`.
+pub mutable opaque type Unpacker = {
+  dir: Dir,
+  links: Links,
+  maxEntries: int,
+  maxBytes: int,
+  maxNameLength: int,
+  seen: MutMap<string, string>, // each path made so far and each directory on the way, by its lower case
+  var count: int,
+  var bytes: int,
+  var open: EntryInfo?,
+  var left: int,
+}
+
+// One that unpacks under `to`, which is created if it doesn't exist. At most `maxEntries` entries and `maxBytes` bytes of content in all are unpacked, and a name can be
+// at most `maxNameLength` bytes.
+pub fn unpacker(to: string, links: Links = .Refuse, maxEntries: int = 100000, maxBytes: int = 1 << 30, maxNameLength: int = 4096): Result<Unpacker, Failure> {
+  if let Err(error) = fs.mkdir(to) { return Err(Failed { entry: None, error }) }
+  let dir = sl_archive_dir(to)
+  let why = sl_archive_error(dir)
+  if !why.isEmpty() { return Err(Failed { entry: None, error: Error("${to}: ${why}") }) }
+  return Ok(Unpacker { dir, links, maxEntries, maxBytes, maxNameLength, seen: MutMap.empty(), count: 0, bytes: 0, open: None, left: 0 })
+}
+
+pub fn Unpacker.count(self): int { return self.count } // how many entries it has been given, with any it left out
+
+// Creates what `entry` is. True for a file, whose content then goes to `write`, with `finish` after the last of it. False for anything else, and for what's left
+// out: a link, when links are skipped, and the directory itself.
+pub fn Unpacker.start(self, entry: EntryInfo): Result<bool, Failure> {
+  let name = entry.name
+  self.count += 1
+  if self.count > self.maxEntries { return Err(OverLimit { entry: Some(name), limit: .Entries, max: self.maxEntries }) }
+  if name.length > self.maxNameLength { return Err(OverLimit { entry: Some(name), limit: .NameLength, max: self.maxNameLength }) }
+  let parts = __safePath(name) else why { return Err(Escapes { entry: name, why }) }
+  if parts.isEmpty() {
+    if entry.kind is .Dir { return Ok(false) }
+    return Err(Escapes { entry: name, why: "its name is the directory itself" })
+  }
+  match entry.kind {
+    .Other => return Err(NotAllowed { entry: name, kind: entry.kind })
+    .Link | .HardLink => match self.links {
+      .Refuse => return Err(NotAllowed { entry: name, kind: entry.kind })
+      .Skip => return Ok(false)
+      .Create => {}
+    }
+    _ => {}
+  }
+  var path = ""
+  for i, part in parts {
+    path = if i == 0 { part } else { "${path}/${part}" }
+    let key = path.lower(ascii: true)
+    if let before = self.seen.get(key) {
+      if before != path || (i == parts.length - 1 && !(entry.kind is .Dir)) { return Err(Clash { entry: name, other: before }) }
+    } else {
+      self.seen.put(key, path)
+    }
+  }
+  var target = ""
+  var kind = 0
+  match entry.kind {
+    .Dir => kind = 1
+    .Link => {
+      target = entry.target ?? ""
+      if let Err(why) = safeTarget(parts, target) { return Err(Escapes { entry: name, why }) }
+      kind = 2
+    }
+    .HardLink => {
+      let to = __safePath(entry.target ?? "") else why { return Err(Escapes { entry: name, why: "it's a hard link, and of what it links to, ${why}" }) }
+      target = to.join("/")
+      kind = 3
+    }
+    _ => {}
+  }
+  let code = sl_archive_make(self.dir, path, kind, entry.mode, target)
+  if code == 1 { return Err(Escapes { entry: name, why: "a link is in the way to it, and nothing is unpacked through a link" }) }
+  if code == 2 { return Err(Clash { entry: name, other: name }) }
+  if code == 4 { return Err(Escapes { entry: name, why: "it's a hard link to `${target}`, which isn't a file unpacked before it" }) }
+  if code != 0 { return Err(Failed { entry: Some(name), error: Error(sl_archive_error(self.dir)) }) }
+  if kind != 0 { return Ok(false) }
+  self.open = Some(entry)
+  self.left = entry.size
+  return Ok(true)
+}
+
+// The next piece of the content of the file `start` created. More than its entry's `size` says is an `Invalid`.
+pub fn Unpacker.write(self, piece: Bytes): Result<void, Failure> {
+  let entry = self.open else { panic("`write` is for the content of a file that `start` was true for") }
+  self.left -= piece.length
+  if self.left < 0 { return Err(Invalid { entry: Some(entry.name), why: "it holds more than its size says" }) }
+  self.bytes += piece.length
+  if self.bytes > self.maxBytes { return Err(OverLimit { entry: Some(entry.name), limit: .Bytes, max: self.maxBytes }) }
+  if sl_archive_write(self.dir, __unchecked(piece)) != 0 { return Err(Failed { entry: Some(entry.name), error: Error(sl_archive_error(self.dir)) }) }
+  return Ok()
+}
+
+// Ends the file `start` created, and gives it the time its entry says. Less content than its `size` says is an `Invalid`.
+pub fn Unpacker.finish(self): Result<void, Failure> {
+  let entry = self.open else { panic("`finish` is for a file that `start` was true for") }
+  self.open = None
+  if sl_archive_close(self.dir, entry.modified) != 0 { return Err(Failed { entry: Some(entry.name), error: Error(sl_archive_error(self.dir)) }) }
+  if self.left > 0 { return Err(Invalid { entry: Some(entry.name), why: "it holds less than its size says" }) }
+  return Ok()
+}

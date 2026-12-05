@@ -1,0 +1,4 @@
+<!-- wrong: unit is empty, and it is fixed to cm: unlike an empty element, an empty attribute is a value -->
+<settings>
+  <size unit=""/>
+</settings>

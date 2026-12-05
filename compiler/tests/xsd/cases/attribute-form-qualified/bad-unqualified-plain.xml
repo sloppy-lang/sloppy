@@ -1,0 +1,2 @@
+<!-- wrong: the attribute plain is in no namespace, and with attributeFormDefault="qualified" a local attribute is in the target namespace -->
+<f:e xmlns:f="urn:example:forms" plain="1"/>

@@ -1,0 +1,49 @@
+// A `for` over a `MutSet` that changes panics at its next step, as what it would visit otherwise depends on the table's layout.
+import std/collections { MutSet }
+import std/tasks { catchPanic }
+
+fn upTo(n: int): MutSet<int> {
+  let s = MutSet.empty<int>()
+  for i in 0..n { s.add(i) }
+  return s
+}
+
+fn tried(f: mutable fn()): string {
+  return match catchPanic(f) {
+    Ok(_) => "fine"
+    Err(why) => why.message()
+  }
+}
+
+fn main() {
+  // Adding what's there already isn't a change, and leaving with `break` right after one is fine.
+  let s = upTo(5)
+  for x in s { s.add(x) }
+  for x in s {
+    if x == 2 {
+      let _ = s.remove(x)
+      break
+    }
+  }
+  print(s.toList().join(",")) // expect: 0,1,3,4
+  // Its list is what to loop over to change it as you go.
+  for x in s.toList() {
+    let _ = s.remove(x)
+    s.add(x * 10)
+  }
+  print(s.toList().join(",")) // expect: 0,10,30,40
+
+  print(tried(() => { for x in upTo(4) { print("${x}") } })) // expect: 0
+  // expect: 1
+  // expect: 2
+  // expect: 3
+  // expect: fine
+  let growing = upTo(4)
+  print(tried(() => { for x in growing { growing.add(x + 4) } })) // expect: this `MutSet` changed while being looped over: loop over `set.toList()` to change it as you go
+  let shrinking = upTo(4)
+  print(tried(() => { for _ in shrinking { let _ = shrinking.remove(3) } })) // expect: this `MutSet` changed while being looped over: loop over `set.toList()` to change it as you go
+  // On the last step too, where the loop would otherwise just end.
+  let last = upTo(4)
+  print(tried(() => { for x in last { if x == 3 { let _ = last.remove(0) } } })) // expect: this `MutSet` changed while being looped over: loop over `set.toList()` to change it as you go
+  print(last.toList().join(",")) // expect: 1,2,3
+}

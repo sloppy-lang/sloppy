@@ -1,0 +1,847 @@
+// `import std/yaml`: what a plain scalar is, what a field's type makes of one, what's refused and where, each limit just under and just over, aliases that
+// stand for too much, real-shaped documents walked, settings from a `.yaml` file, and writing: what's quoted, how it's laid out, and that what's written
+// reads back. conform.slop has each construct of the format.
+import std/config
+import std/format { Casing, Redacted }
+import std/json { Value }
+import std/yaml
+import std/collections { Map }
+import std/fs
+import std/env
+import std/uuid { Uuid }
+
+fn file(name: string): string { return fs.readText("tests/yaml/docs/${name}").expect(name) }
+
+fn read(text: string): Value { return yaml.parse(text).expect("a document") }
+
+fn wrong(text: string): string {
+  return match yaml.parse(text) {
+    Ok(_) => "read"
+    Err(e) => "${e}"
+  }
+}
+
+fn text(value: string): Value { return Value.Text(value) }
+fn number(value: string): Value { return Value.Number(json.Numeral(value).expect("a number")) }
+
+test "what a plain scalar is, by the core schema" {
+  cases {
+    written                   | want
+    ""                        | Value.Null
+    "~"                       | Value.Null
+    "null"                    | Value.Null
+    "Null"                    | Value.Null
+    "NULL"                    | Value.Null
+    "nULL"                    | text("nULL")
+    "nil"                     | text("nil")
+    "None"                    | text("None")
+    "true"                    | Value.Flag(true)
+    "True"                    | Value.Flag(true)
+    "TRUE"                    | Value.Flag(true)
+    "false"                   | Value.Flag(false)
+    "False"                   | Value.Flag(false)
+    "FALSE"                   | Value.Flag(false)
+    "tRUE"                    | text("tRUE")
+    "yes"                     | text("yes")
+    "Yes"                     | text("Yes")
+    "YES"                     | text("YES")
+    "no"                      | text("no")
+    "No"                      | text("No")
+    "NO"                      | text("NO")
+    "on"                      | text("on")
+    "On"                      | text("On")
+    "ON"                      | text("ON")
+    "off"                     | text("off")
+    "Off"                     | text("Off")
+    "OFF"                     | text("OFF")
+    "y"                       | text("y")
+    "Y"                       | text("Y")
+    "n"                       | text("n")
+    "N"                       | text("N")
+    "0"                       | number("0")
+    "12"                      | number("12")
+    "-12"                     | number("-12")
+    "+12"                     | number("12")
+    "012"                     | number("12")
+    "-007"                    | number("-7")
+    "000"                     | number("0")
+    "-0"                      | number("-0")
+    "0o17"                    | number("15")
+    "0o0"                     | number("0")
+    "0x1F"                    | number("31")
+    "0xff"                    | number("255")
+    "0x7FFFFFFFFFFFFFFF"      | number("9223372036854775807")
+    "0o777777777777777777777" | number("9223372036854775807")
+    "9223372036854775807"     | number("9223372036854775807")
+    "9223372036854775808"     | number("9223372036854775808")
+    "-9223372036854775808"    | number("-9223372036854775808")
+    "0099999999999999999999"  | number("99999999999999999999")
+    "0b101"                   | text("0b101")
+    "0O17"                    | text("0O17")
+    "0X1F"                    | text("0X1F")
+    "-0x1F"                   | text("-0x1F")
+    "+0o7"                    | text("+0o7")
+    "0o8"                     | text("0o8")
+    "0x"                      | text("0x")
+    "0xG"                     | text("0xG")
+    "1_000"                   | text("1_000")
+    "1,000"                   | text("1,000")
+    "12a"                     | text("12a")
+    "1 2"                     | text("1 2")
+    "--1"                     | text("--1")
+    "+"                       | text("+")
+    "1.5"                     | number("1.5")
+    "-1.5"                    | number("-1.5")
+    "+1.5"                    | number("1.5")
+    ".5"                      | number("0.5")
+    "-.5"                     | number("-0.5")
+    "+.5"                     | number("0.5")
+    "5."                      | number("5.0")
+    "-5."                     | number("-5.0")
+    "1e3"                     | number("1e3")
+    "1E3"                     | number("1E3")
+    "1e+3"                    | number("1e+3")
+    "1e-3"                    | number("1e-3")
+    "+1e3"                    | number("1e3")
+    "1.5e3"                   | number("1.5e3")
+    ".5e3"                    | number("0.5e3")
+    "5.e3"                    | number("5.0e3")
+    "5.E+3"                   | number("5.0e3")
+    "001.50"                  | number("1.50")
+    "0.0"                     | number("0.0")
+    "-0.0"                    | number("-0.0")
+    ".inf"                    | number(".inf")
+    ".Inf"                    | number(".inf")
+    ".INF"                    | number(".inf")
+    "+.inf"                   | number(".inf")
+    "+.INF"                   | number(".inf")
+    "-.inf"                   | number("-.inf")
+    "-.Inf"                   | number("-.inf")
+    "-.INF"                   | number("-.inf")
+    ".nan"                    | number(".nan")
+    ".NaN"                    | number(".nan")
+    ".NAN"                    | number(".nan")
+    ".iNf"                    | text(".iNf")
+    "+.nan"                   | text("+.nan")
+    "-.nan"                   | text("-.nan")
+    ".e3"                     | text(".e3")
+    "e3"                      | text("e3")
+    "1e"                      | text("1e")
+    "1e+"                     | text("1e+")
+    "1.2.3"                   | text("1.2.3")
+    "1..2"                    | text("1..2")
+    "inf"                     | text("inf")
+    "nan"                     | text("nan")
+    "Infinity"                | text("Infinity")
+    "."                       | text(".")
+    ".."                      | text("..")
+    "1:30"                    | text("1:30")
+    "2001-01-01"              | text("2001-01-01")
+    "1.5x"                    | text("1.5x")
+    "1 e3"                    | text("1 e3")
+  }
+  assert yaml.parse(written) == Ok(want)
+  // As a list's item and a key's value too, and never as a key, which is its text.
+  if !written.isEmpty() {
+    assert yaml.parse("- ${written}\n") == Ok(Value.Items([want]))
+    if !written.contains(",") { assert yaml.parse("[${written}]") == Ok(Value.Items([want])) }
+    assert yaml.parse("k: ${written} # and a comment\n") == Ok(Value.Fields(Map.empty<string, Value>().put("k", want)))
+    assert yaml.parse("${written}: v\n") == Ok(Value.Fields(Map.empty<string, Value>().put(written, text("v"))))
+    // In quotes it's always text.
+    assert yaml.parse("\"${written}\"") == Ok(text(written))
+    assert yaml.parse("'${written}'") == Ok(text(written))
+    assert yaml.parse("!!str ${written}") == Ok(text(written))
+  }
+}
+
+test "a whole number in another base that doesn't fit is refused, and is text to a field that takes text" {
+  assert wrong("a: 0x8000000000000000") == "line 1, column 4: `0x8000000000000000` is too big a whole number to read: quote it if it's text"
+  assert wrong("a: 0o1000000000000000000000") == "line 1, column 4: `0o1000000000000000000000` is too big a whole number to read: quote it if it's text"
+  assert yaml.decode<Map<string, string>>("a: 0x8000000000000000") == Ok(Map.empty<string, string>().put("a", "0x8000000000000000"))
+}
+
+type Mode: Marshal = | on | off | Fast
+type Filter: Marshal = | Null | True | All
+type Store: Marshal =
+  | Memory
+  | Postgres { url: string, poolMax: int = 3 }
+type Zip(string)
+type Inner: Marshal = { name: string, tags: List<string> = [], labels: Map<string, string> = Map.empty() }
+type Typed: Marshal = {
+  version: string,
+  country: string,
+  port: int,
+  small: u8,
+  ratio: float,
+  debug: bool,
+  nick: string?,
+  count: int?,
+  mode: Mode = .Fast,
+  store: Store = .Memory,
+  secret: Redacted<string>,
+  wait: Duration = Duration.seconds(5),
+  inner: Inner,
+  either: string | int,
+  any: Value,
+  pair: (string, int),
+  zip: Zip,
+  letter: Char,
+}
+
+let TYPED = """
+version: 1.10
+country: NO
+port: 0x1F90
+small: 0o17
+ratio: 1
+debug: True
+nick: ~
+count:
+mode: on
+store: {type: Postgres, url: 5432}
+secret: 12345
+wait: 10s
+inner:
+  name: null
+  tags: [1, true, ~, 0x10, a, 1e3]
+  labels: {a: 1.0, b: no, c: 007}
+either: 12
+any: [1, yes, 1.10, ~]
+pair: [1e3, 5]
+zip: 0150
+letter: 7
+"""
+
+test "a field's type decides what a plain scalar is" {
+  let typed = yaml.decode<Typed>(TYPED).expect("it fits")
+  // Text as written where text goes, whatever the schema would make of it.
+  assert typed.version == "1.10" && typed.country == "NO" && typed.zip == Zip("0150") && typed.letter == '7'
+  assert typed.inner.name == "null"
+  assert typed.inner.tags == ["1", "true", "~", "0x10", "a", "1e3"]
+  assert typed.inner.labels.entries().map(e => "${e.key}=${e.value}") == ["a=1.0", "b=no", "c=007"]
+  assert typed.secret.reveal() == "12345"
+  assert typed.pair == ("1e3", 5)
+  assert typed.store == Store.Postgres { url: "5432", poolMax: 3 }
+  // A name of a union is text too: `on` is the variant, and so are a `Null` and a `True` where a union has those.
+  assert typed.mode == Mode.on
+  assert yaml.decode<List<Filter>>("[Null, True, All]") == Ok([Filter.Null, Filter.True, Filter.All])
+  // The schema where a number or a flag goes.
+  assert typed.port == 8080 && typed.small == u8(15) && typed.ratio == 1.0 && typed.debug
+  // Nothing for an optional field is `None`, also where the field would take text.
+  assert typed.nick == None && typed.count == None
+  assert typed.wait == Duration.seconds(10)
+  // And the schema where anything goes.
+  assert debug(typed.either) == "12"
+  assert typed.any == Value.Items([number("1"), text("yes"), number("1.10"), Value.Null])
+}
+
+test "what doesn't fit says its path, as json does, and its line and column" {
+  let misfit = """
+  version: [1]
+  country: NO
+  port: many
+  small: 256
+  ratio: x
+  debug: yes
+  inner:
+    name: a
+    tags:
+      - {a: 1}
+    labels:
+      k: [1]
+  either: 1
+  any: 1
+  pair: [a, b]
+  zip: 1
+  letter: ab
+  """
+  let said = match yaml.decode<Typed>(misfit) {
+    Ok(_) => []
+    Err(e) => "${e}".split("; ")
+  }
+  assert said == [
+    "version: line 1, column 10: this has to be text, and it's a list",
+    "port: line 3, column 7: this has to be a whole number, and it's text",
+    "small: line 4, column 8: this has to be from 0 to 255",
+    "ratio: line 5, column 8: this has to be a number, and it's text",
+    "debug: line 6, column 8: this has to be true or false, and it's text",
+    "secret: line 1, column 1: this has to be there, as text",
+    "inner.tags[0]: line 10, column 7: this has to be text, and it's an object",
+    "inner.labels.k: line 12, column 8: this has to be text, and it's a list",
+    "pair[1]: line 15, column 11: this has to be a whole number, and it's text",
+    "letter: line 17, column 9: this has to be one character, and it's text",
+  ]
+  let pointed = match yaml.decode<Typed>(misfit, pathForm: .Pointer) {
+    Err(format.Problems { problems }) => problems.map(p => "${p.fields.join(",")} ${p.code}")
+    _ => []
+  }
+  assert pointed.take(3) == ["/version wrong_type", "/port wrong_type", "/small out_of_range"]
+  assert pointed.contains("/inner/tags/0 wrong_type") && pointed.contains("/secret missing")
+  // What isn't YAML is said as `parse` says it, and nothing of the type is.
+  assert yaml.decode<Typed>("a: 1\na: 2").mapErr(e => "${e}") == Err("line 2, column 1: `a` is here twice")
+  // The numbers JSON has none for are read, and no `float` takes them.
+  assert yaml.decode<float>("1.5") == Ok(1.5)
+  assert yaml.decode<float>(".inf").mapErr(e => "${e}") == Err("line 1, column 1: this is infinite, which a `float` here can't be")
+  assert yaml.decode<List<float>>("[-.Inf, .NaN, 1e999]").mapErr(e => "${e}") == Err("[0]: line 1, column 2: this is infinite, which a `float` here can't be; [1]: line 1, column 9: this is NaN, which a `float` here can't be; [2]: line 1, column 15: this is too big to be a number here")
+}
+
+test "a `Value` has the schema's types already, so text that reads as another wants quotes there" {
+  let value = read("version: 1.10\nquoted: \"1.10\"\n")
+  assert value.decode<Map<string, string>>().isErr()
+  assert value.get("quoted")?.decode<string>() == Ok("1.10")
+  assert yaml.decode<Map<string, string>>("version: 1.10\nquoted: \"1.10\"\n").map(m => m.values()) == Ok(["1.10", "1.10"])
+}
+
+test "several documents" {
+  let stream = "name: a\n---\nname: 2\ntags: [x]\n...\n---\nname: c\n"
+  assert yaml.parseAll(stream).map(docs => docs.map(d => d.get("name"))) == Ok([text("a"), number("2"), text("c")])
+  assert yaml.decodeAll<Inner>(stream).map(all => all.map(each => each.name)) == Ok(["a", "2", "c"])
+  assert yaml.parseAll("") == Ok([])
+  assert yaml.parseAll("# nothing\n") == Ok([])
+  assert yaml.parse("") == Ok(Value.Null)
+  assert yaml.parse("---\n") == Ok(Value.Null)
+  assert yaml.parse("a: 1\n---\nb: 2") == Err(format.Invalid { line: 3, column: 1, why: "a second document starts here, and this reads one: `parseAll` and `decodeAll` read them all" })
+  assert yaml.decode<Inner>(stream).isErr()
+  // What's wrong in a later document is said by its line in the whole text.
+  assert yaml.decodeAll<Inner>("name: a\n---\nname: [1]\n").mapErr(e => "${e}") == Err("name: line 3, column 7: this has to be text, and it's a list")
+  // An anchor is its document's.
+  assert yaml.parseAll("a: &x 1\n---\nb: *x\n").mapErr(e => "${e}") == Err("line 3, column 4: there's no `&x` above this `*x`: text that starts with `*` needs quotes")
+}
+
+test "what's refused, as a value to match on" {
+  assert yaml.parse("a: 1\nb: 2\na: 3\n") == Err(format.Invalid { line: 3, column: 1, why: "`a` is here twice" })
+  assert yaml.parse("a:\n\tb: 1\n") == Err(format.Invalid { line: 2, column: 1, why: "a tab can't indent YAML: use spaces" })
+  assert yaml.parse("a: !thing 1\n") == Err(format.Invalid { line: 1, column: 4, why: "the tag `!thing` isn't read here: only `!!str`, `!!int`, `!!float`, `!!bool`, `!!null`, `!!seq` and `!!map` are" })
+  assert "${format.Invalid { line: 3, column: 7, why: "`port` is here twice" }}" == "line 3, column 7: `port` is here twice"
+  // A column counts bytes, and a line is one however it ends.
+  assert wrong("æ: 1\r\nø: [\r\n") == "line 2, column 5: this `[` is never closed"
+  assert wrong("\u{FEFF}a: [") == "line 1, column 4: this `[` is never closed"
+}
+
+test "a key twice in one map is refused, however each is written" {
+  cases {
+    written                                      | where
+    "a: 1\na: 2"                                 | "line 2, column 1"
+    "a: 1\n\"a\": 2"                             | "line 2, column 1"
+    "a: 1\n'a': 2"                               | "line 2, column 1"
+    "a: 1\n? a\n: 2"                             | "line 2, column 1"
+    "{a: 1, a: 2}"                               | "line 1, column 8"
+    "{\"a\": 1, a: 2}"                           | "line 1, column 10"
+    "x:\n  y:\n    a: 1\n    b: 2\n    a: 3"     | "line 5, column 5"
+    "- a: 1\n  a: 2"                             | "line 2, column 3"
+    "b: &b {k: 1}\nc:\n  <<: *b\n  a: 1\n  a: 2" | "line 5, column 3"
+    "1: a\n\"1\": b"                             | "line 2, column 1"
+    "a: 1\n'': 2\n\"\": 3"                       | "line 3, column 1"
+  }
+  assert wrong(written) == "${where}: `${if written.contains("''") { "" } else if written.startsWith("1") { "1" } else { "a" }}` is here twice"
+}
+
+test "a key in two maps, or brought in by `<<` under one that's there, is fine" {
+  assert yaml.parse("x: {a: 1}\ny: {a: 2}\n").isOk()
+  assert read("b: &b {a: 1, c: 3}\nd:\n  a: own\n  <<: *b\n").get("d") == read("{a: own, c: 3}")
+  assert read("b: &b {a: 1}\nc: &c {a: 2}\nd:\n  <<: [*b, *c]\n").get("d") == read("{a: 1}")
+}
+
+test "depth, just under and just over" {
+  let block = (depth: int) => each(0, depth, i => "${" ".repeat(i)}k:").join("\n")
+  let list = (depth: int) => "${"- ".repeat(depth)}x"
+  let flow = (depth: int) => "${"[".repeat(depth)}${"]".repeat(depth)}"
+  let braces = (depth: int) => "${"{a: ".repeat(depth)}1${"}".repeat(depth)}"
+  assert yaml.parse(block(128)).isOk()
+  assert yaml.parse(block(129)) == Err(format.TooLarge { line: 129, column: 129, limit: "maxDepth", max: 128 })
+  assert yaml.parse(list(128)).isOk()
+  assert yaml.parse(list(129)) == Err(format.TooLarge { line: 1, column: 257, limit: "maxDepth", max: 128 })
+  assert yaml.parse(flow(128)).isOk()
+  assert yaml.parse(flow(129)) == Err(format.TooLarge { line: 1, column: 129, limit: "maxDepth", max: 128 })
+  assert yaml.parse(braces(128)).isOk()
+  assert yaml.parse(braces(129)).isErr()
+  assert yaml.parse(block(5), maxDepth: 5).isOk()
+  assert yaml.parse(block(6), maxDepth: 5) == Err(format.TooLarge { line: 6, column: 6, limit: "maxDepth", max: 5 })
+  // Mixed: a list in a map in a flow list.
+  assert yaml.parse("a:\n  - [b]", maxDepth: 3).isOk()
+  assert yaml.parse("a:\n  - [[b]]", maxDepth: 3) == Err(format.TooLarge { line: 2, column: 6, limit: "maxDepth", max: 3 })
+  // A scalar is no level, and neither are a map's keys side by side.
+  assert yaml.parse("a: 1\nb: 2\nc: [1, 2, 3]", maxDepth: 2).isOk()
+  assert yaml.parse("x", maxDepth: 0).isOk()
+  assert yaml.parse("[x]", maxDepth: 0).isErr()
+  assert yaml.parse(block(3000), maxDepth: 3000).isOk()
+  // An alias is as deep as where it is and what it stands for together: said where the level too many is written, which is under its anchor.
+  assert yaml.parse("a: &a [[x]]\nb: [*a]", maxDepth: 4).isOk()
+  assert yaml.parse("a: &a [[x]]\nb: [[*a]]", maxDepth: 4) == Err(format.TooLarge { line: 1, column: 8, limit: "maxDepth", max: 4 })
+  assert yaml.parse("a: &a {k: {k: 1}}\nb: {k: {<<: *a}}", maxDepth: 4).isOk()
+  assert yaml.parse("a: &a {k: {k: 1}}\nb: {k: {<<: *a}}", maxDepth: 3) == Err(format.TooLarge { line: 1, column: 11, limit: "maxDepth", max: 3 })
+  // Forty anchors, each a hundred levels round an alias to the one before, would be four thousand deep.
+  let chain = each(0, 40, i => "a${i}: &a${i} ${"[".repeat(100)}${if i == 0 { "x" } else { "*a${i - 1}" }}${"]".repeat(100)}").join("\n")
+  assert yaml.parse(chain).mapErr(e => "${e}").err()?.contains("nested more than 128 deep") == Some(true)
+  assert yaml.decode<Value>(chain).isErr() && yaml.decode<Map<string, List<Value>>>(chain).isErr()
+  assert yaml.decode<Value>(flow(129)).isErr()
+  assert "${format.TooLarge { line: 6, column: 6, limit: "maxDepth", max: 5 }}" == "line 6, column 6: it's nested more than 5 deep, which is the `maxDepth` it was given"
+}
+
+test "a key's length, just under and just over" {
+  let key = (length: int) => "k".repeat(length)
+  assert yaml.parse("${key(1024)}: 1").isOk()
+  assert yaml.parse("${key(1025)}: 1") == Err(format.TooLarge { line: 1, column: 1, limit: "maxKey", max: 1024 })
+  assert yaml.parse("a: 1\n\"${key(1025)}\": 1") == Err(format.TooLarge { line: 2, column: 1, limit: "maxKey", max: 1024 })
+  assert yaml.parse("{${key(1024)}: 1}").isOk()
+  assert yaml.parse("{${key(1025)}: 1}") == Err(format.TooLarge { line: 1, column: 2, limit: "maxKey", max: 1024 })
+  assert yaml.parse("? ${key(1025)}\n: 1") == Err(format.TooLarge { line: 1, column: 3, limit: "maxKey", max: 1024 })
+  assert yaml.parse("[${key(1025)}: 1]").isErr()
+  assert yaml.parse("abc: 1", maxKey: 3).isOk()
+  assert yaml.parse("abcd: 1", maxKey: 3).isErr()
+  // In bytes, so two for each `æ`, and after escapes are read.
+  assert yaml.parse("æææ: 1", maxKey: 6).isOk()
+  assert yaml.parse("æææ: 1", maxKey: 5).isErr()
+  assert yaml.parse("\"\\x41\\x42\\x43\": 1", maxKey: 3).isOk()
+  // A value can be any length.
+  assert yaml.parse("a: ${key(5000)}", maxKey: 3).isOk()
+  assert "${format.TooLarge { line: 1, column: 1, limit: "maxKey", max: 1024 }}" == "line 1, column 1: a key is longer than 1024 bytes, which is the `maxKey` it was given"
+}
+
+test "the text's size, just under and just over" {
+  cases {
+    written
+    "a: 1\nb: [1, 2]\n"
+    "- æøå\n- |\n  text\n"
+    "{a: 1}"
+    "# only a comment"
+  }
+  assert yaml.parseAll(written, maxBytes: written.length).isOk()
+  assert yaml.parseAll(written, maxBytes: written.length - 1).mapErr(e => "${e}").err()?.endsWith("the text is longer than ${written.length - 1} bytes, which is the `maxBytes` it was given") == Some(true)
+  assert yaml.decode<Value>(written, maxBytes: written.length - 1).isErr()
+  assert yaml.parse("a: 1", maxBytes: 3) == Err(format.TooLarge { line: 1, column: 4, limit: "maxBytes", max: 3 })
+}
+
+test "what aliases stand for, just under and just over" {
+  // Ten items is eleven nodes, and each alias to it is eleven more.
+  let ten = "a: &a [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]\n"
+  let aliases = (count: int) => "${ten}b: [${each(0, count, _ => "*a").join(", ")}]\n"
+  assert yaml.parse(aliases(9), maxAliasNodes: 99).isOk()
+  assert yaml.parse(aliases(10), maxAliasNodes: 110).isOk()
+  assert yaml.parse(aliases(10), maxAliasNodes: 109) == Err(format.TooLarge { line: 2, column: 41, limit: "maxAliasNodes", max: 109 })
+  // A scalar is one node.
+  assert yaml.parse("a: &a x\nb: [*a, *a, *a]", maxAliasNodes: 3).isOk()
+  assert yaml.parse("a: &a x\nb: [*a, *a, *a]", maxAliasNodes: 2).isErr()
+  // A map and a list under their keys are counted as the ones in brackets are.
+  assert yaml.parse("a: &a\n  x: 1\n  y: 2\nb: *a\n", maxAliasNodes: 3).isOk()
+  assert yaml.parse("a: &a\n  x: 1\n  y: 2\nb: *a\n", maxAliasNodes: 2).isErr()
+  assert yaml.parse("a: &a\n- 1\n- 2\nb: *a\n", maxAliasNodes: 3).isOk()
+  assert yaml.parse("a: &a\n- 1\n- 2\nb: *a\n", maxAliasNodes: 2).isErr()
+  // What `<<` brings in is counted by its alias too.
+  assert yaml.parse("a: &a {x: 1, y: 2}\nb:\n  <<: *a\n", maxAliasNodes: 3).isOk()
+  assert yaml.parse("a: &a {x: 1, y: 2}\nb:\n  <<: *a\n", maxAliasNodes: 2).isErr()
+  // No aliases, no count: a large document of its own is only held to its size.
+  assert yaml.parse(each(0, 5000, i => "- item ${i}").join("\n"), maxAliasNodes: 0).isOk()
+  // All of a stream's documents share the one count.
+  assert yaml.parseAll("a: &a x\nb: *a\n---\na: &a x\nb: *a\n", maxAliasNodes: 1).isErr()
+  assert "${format.TooLarge { line: 2, column: 41, limit: "maxAliasNodes", max: 109 }}" == "line 2, column 41: aliases stand for more than 109 nodes, which is the `maxAliasNodes` it was given"
+}
+
+test "a document that stands for far more than it holds is refused where it gets there" (timeout: "20s") {
+  // Lists of nine aliases each, to the one before. Nine of them stand for 9^9 strings, from 300 bytes. This is the first six, which is where the
+  // nine are refused, so the other three lines are never read: with them in the test, a reader that didn't count would take the machine with it.
+  let laughs = MutList.empty<string>()
+  laughs.push("a: &a [lol, lol, lol, lol, lol, lol, lol, lol, lol]")
+  for (from, to) in [("a", "b"), ("b", "c"), ("c", "d"), ("d", "e"), ("e", "f")] {
+    laughs.push("${to}: &${to} [${each(0, 9, _ => "*${from}").join(", ")}]")
+  }
+  let bomb = laughs.join("\n")
+  assert bomb.length < 300
+  assert wrong(bomb) == "line 6, column 8: aliases stand for more than 100000 nodes, which is the `maxAliasNodes` it was given"
+  assert wrong("${bomb}\ng: &g [*f, *f, *f, *f, *f, *f, *f, *f, *f]") == wrong(bomb)
+  assert yaml.decode<Value>(bomb).isErr() && yaml.decode<Map<string, List<string>>>(bomb).isErr()
+  // The same through `<<`, and as one wide list aliased many times, which grows by the square.
+  let merged = "a: &a {k1: 1, k2: 2, k3: 3, k4: 4, k5: 5, k6: 6, k7: 7, k8: 8, k9: 9}\n${each(0, 12000, i => "m${i}: {<<: *a}").join("\n")}"
+  assert wrong(merged).contains("aliases stand for more than 100000 nodes")
+  let wide = "a: &a [${each(0, 400, i => "${i}").join(", ")}]\nb: [${each(0, 400, _ => "*a").join(", ")}]"
+  assert wrong(wide).contains("aliases stand for more than 100000 nodes")
+  // A limit that's lifted takes what fits in memory, and no more than that is made.
+  assert yaml.parse(wide, maxAliasNodes: 200000).map(v => v.get("b")?.items().length ?? 0) == Ok(400)
+}
+
+test "at its deepest it fits a task's stack" {
+  let block = each(0, 128, i => "${" ".repeat(i)}k:").join("\n")
+  let list = "${"- ".repeat(128)}x"
+  let flow = "${"[{a: ".repeat(64)}1${"}]".repeat(64)}"
+  let done: Channel<bool> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => done.send([block, list, flow].all(text => yaml.decode<Value>(text).isOk() && yaml.write(read(text)).length > 0 && yaml.encode(read(text)).length > 0)))
+    assert done.recv() == Some(true)
+  }
+}
+
+fn each<T>(from: int, to: int, make: fn(int): T): List<T> {
+  let out = MutList.empty<T>()
+  for i in from..to { out.push(make(i)) }
+  return out.freeze()
+}
+
+test "a Kubernetes manifest, with anchors and a merge" {
+  let documents = yaml.parseAll(file("deployment.yaml")).expect("two documents")
+  assert documents.map(d => d.get("kind")) == [text("Deployment"), text("Service")]
+  let deployment = documents[0]
+  let labels = deployment.get("metadata")?.get("labels") ?? .Null
+  assert labels.get("app.kubernetes.io/version") == text("1.10")
+  assert deployment.get("spec")?.get("selector")?.get("matchLabels") == labels
+  let template = deployment.get("spec")?.get("template") ?? .Null
+  assert (template.get("metadata")?.get("labels")?.fields() ?? Map.empty()).keys() == ["tier", "app.kubernetes.io/name", "app.kubernetes.io/version"]
+  assert deployment.get("metadata")?.get("annotations")?.get("note") == text("no")
+  assert deployment.get("spec")?.get("revisionHistoryLimit") == number("5")
+  let containers = template.get("spec")?.get("containers")?.items() ?? []
+  assert containers.map(c => c.get("name")) == [text("shop"), text("sidecar")]
+  assert containers[0].get("args") == read("[\"--port=8080\", \"--log\", \"info\"]")
+  assert containers[0].get("env")?.at(1)?.get("value") == text("on")
+  assert containers[0].get("env")?.at(2)?.get("value") == text("Hello from a value that's folded.")
+  assert containers[1].get("resources") == containers[0].get("resources")
+  assert containers[1].get("resources")?.get("limits")?.get("cpu") == text("1")
+  assert containers[1].get("command")?.at(2) == text("set -eu\nexec proxy --upstream 127.0.0.1:8080  # not a comment\n")
+  assert documents[1].get("spec")?.get("ports")?.at(0)?.get("port") == number("80")
+}
+
+type Meta: Marshal = { name: string, namespace: string = "default", labels: Map<string, string> = Map.empty(), annotations: Map<string, string> = Map.empty() }
+type Manifest: Marshal = { apiVersion: string, kind: string, metadata: Meta, spec: Value }
+
+test "manifests into a program's own type, where a label of `1.10` is text" {
+  let manifests = yaml.decodeAll<Manifest>(file("deployment.yaml")).expect("they fit")
+  assert manifests.map(m => "${m.kind} ${m.metadata.namespace}/${m.metadata.name}") == ["Deployment prod/shop", "Service prod/shop"]
+  assert manifests[0].metadata.labels.get("app.kubernetes.io/version") == Some("1.10")
+  assert manifests[0].metadata.annotations.values() == ["42", "no"]
+  // The same labels unquoted are a number to the schema, and still text to the field.
+  let unquoted = file("deployment.yaml").replace("\"1.10\"", "1.10").replace("\"42\"", "42")
+  assert unquoted != file("deployment.yaml")
+  assert yaml.decodeAll<Manifest>(unquoted).map(all => all.map(m => m.metadata)) == Ok(manifests.map(m => m.metadata))
+  // Under `spec`, which is a `Value`, it's the schema's again.
+  assert yaml.decodeAll<Manifest>(unquoted).map(all => all[0].spec.get("selector")?.get("matchLabels")?.get("app.kubernetes.io/version")) == Ok(number("1.10"))
+  assert yaml.parseAll(unquoted).map(d => d[0].get("metadata")?.get("labels")?.get("app.kubernetes.io/version")) == Ok(number("1.10"))
+}
+
+test "a GitHub Actions workflow, whose `on` is a key and not `true`" {
+  let workflow = read(file("workflow.yaml"))
+  assert workflow.fields().keys() == ["name", "on", "permissions", "concurrency", "env", "jobs"]
+  assert workflow.get("on")?.get("push")?.get("branches") == read("[main, \"release/**\"]")
+  assert (workflow.get("on")?.has("pull_request") ?? false) && (workflow.get("on")?.get("pull_request")?.isNull() ?? false)
+  assert workflow.get("env")?.get("NODE_VERSION") == number("22.10")
+  let test = workflow.get("jobs")?.get("test") ?? .Null
+  assert test.get("strategy")?.get("matrix")?.get("sanitize") == read("[\"yes\", \"no\"]")
+  assert test.get("steps")?.at(1)?.get("run") == text("cd compiler\nmkdir -p build\nodin build src -out:build/sloppy -o:speed\n")
+  assert test.get("steps")?.at(2)?.get("run") == text("cd compiler && ./test.sh --quick\n")
+  assert test.get("steps")?.at(2)?.get("if") == text("\${{ !cancelled() }}")
+  assert workflow.get("jobs")?.get("release")?.get("steps")?.at(1)?.get("run") == text("gh release create \"\${{ steps.tag.outputs.tag }}\" --generate-notes")
+}
+
+test "a compose file, with what's shared merged in" {
+  let compose = read(file("compose.yaml"))
+  let db = compose.get("services")?.get("db") ?? .Null
+  assert db.fields().keys() == ["image", "environment", "volumes", "healthcheck", "secrets", "mem_limit", "cpus", "restart"]
+  assert db.get("mem_limit") == text("512m") && db.get("cpus") == number("1.5")
+  assert db.get("environment")?.get("FEATURE_SIGNUP") == text("false")
+  let app = compose.get("services")?.get("app") ?? .Null
+  // Its own `mem_limit` wins over the merged one, and a list of maps is merged in order.
+  assert app.get("mem_limit") == text("1g") && app.get("restart") == text("unless-stopped") && app.get("stop_grace_period") == text("30s")
+  assert app.get("environment")?.get("LOG_LEVEL") == text("debug") && app.get("environment")?.get("TZ") == text("Europe/Oslo")
+  assert app.get("ports") == read("[\"8080:8080\", \"127.0.0.1:9090:9090\"]")
+  assert app.get("healthcheck")?.get("retries") == number("5")
+  assert app.get("command") == text("/app/server --port 8080 --workers 4")
+  assert compose.get("volumes")?.get("db") == Value.Fields(Map.empty())
+}
+
+test "an OpenAPI document" {
+  let api = read(file("openapi.yaml"))
+  assert api.get("openapi") == text("3.1.0") && api.get("info")?.get("version") == text("1.10.0")
+  let orders = api.get("paths")?.get("/orders") ?? .Null
+  assert (orders.get("get")?.get("responses")?.fields() ?? Map.empty()).keys() == ["200", "default"]
+  assert orders.get("post")?.get("responses")?.get("409") == orders.get("get")?.get("responses")?.get("default")
+  assert orders.get("post")?.get("requestBody")?.get("content")?.get("application/json")?.get("example") == json.parse("{\"lines\":[{\"productId\":7,\"quantity\":2}],\"note\":null}").expect("JSON")
+  let order = api.get("components")?.get("schemas")?.get("Order") ?? .Null
+  assert order.get("properties")?.get("note")?.get("type") == read("[string, \"null\"]")
+  assert order.get("properties")?.get("total")?.get("exclusiveMinimum") == number("0.0")
+  assert api.get("components")?.get("parameters")?.get("limit")?.get("schema")?.get("default") == number("50")
+}
+
+test "JSON is YAML" {
+  for name in ["deployment.yaml", "workflow.yaml", "compose.yaml", "openapi.yaml"] {
+    for document in yaml.parseAll(file(name)).expect(name) {
+      assert yaml.parse(json.write(document)) == Ok(document)
+    }
+  }
+}
+
+fn written(value: Value): string { return yaml.write(value) }
+
+test "text is quoted only where it would read as something else" {
+  cases {
+    value                  | want
+    "plain"                | "plain"
+    "two words"            | "two words"
+    "it's"                 | "it's"
+    "say \"hi\""           | "say \"hi\""
+    "a:b"                  | "a:b"
+    "a#b"                  | "a#b"
+    "a, b [c] {d}"         | "a, b [c] {d}"
+    "1.2.3"                | "1.2.3"
+    "10.0.0.1"             | "10.0.0.1"
+    "v1.10"                | "v1.10"
+    "nginx:1.27"           | "nginx:1.27"
+    "æøå ☃"                | "æøå ☃"
+    "/usr/bin"             | "/usr/bin"
+    "\$HOME"               | "\$HOME"
+    "a - b"                | "a - b"
+    ""                     | "\"\""
+    "no"                   | "\"no\""
+    "NO"                   | "\"NO\""
+    "yes"                  | "\"yes\""
+    "on"                   | "\"on\""
+    "Off"                  | "\"Off\""
+    "y"                    | "\"y\""
+    "n"                    | "\"n\""
+    "true"                 | "\"true\""
+    "False"                | "\"False\""
+    "null"                 | "\"null\""
+    "~"                    | "\"~\""
+    "1"                    | "\"1\""
+    "1.0"                  | "\"1.0\""
+    "-1"                   | "\"-1\""
+    "+1"                   | "\"+1\""
+    "1e3"                  | "\"1e3\""
+    "0x1F"                 | "\"0x1F\""
+    "0o17"                 | "\"0o17\""
+    "012"                  | "\"012\""
+    ".5"                   | "\".5\""
+    ".inf"                 | "\".inf\""
+    ".NaN"                 | "\".NaN\""
+    "1_000"                | "\"1_000\""
+    "0b101"                | "\"0b101\""
+    "12:30"                | "\"12:30\""
+    "1:30:00.5"            | "\"1:30:00.5\""
+    "2026-11-20"           | "\"2026-11-20\""
+    "2026-11-20T10:00:00Z" | "\"2026-11-20T10:00:00Z\""
+    "<<"                   | "\"<<\""
+    "="                    | "\"=\""
+    "-"                    | "\"-\""
+    "-x"                   | "\"-x\""
+    "- x"                  | "\"- x\""
+    "#x"                   | "\"#x\""
+    "a #b"                 | "\"a #b\""
+    "a: b"                 | "\"a: b\""
+    "a:"                   | "\"a:\""
+    ":a"                   | "\":a\""
+    "?a"                   | "\"?a\""
+    "*a"                   | "\"*a\""
+    "&a"                   | "\"&a\""
+    "!a"                   | "\"!a\""
+    "|a"                   | "\"|a\""
+    ">a"                   | "\">a\""
+    "@a"                   | "\"@a\""
+    "`a"                   | "\"`a\""
+    "%a"                   | "\"%a\""
+    "'a'"                  | "\"'a'\""
+    "\"a\""                | "\"\\\"a\\\"\""
+    "[a]"                  | "\"[a]\""
+    "{a}"                  | "\"{a}\""
+    ",a"                   | "\",a\""
+    " a"                   | "\" a\""
+    "a "                   | "\"a \""
+    "..."                  | "\"...\""
+    "---"                  | "\"---\""
+    "a\tb"                 | "\"a\\tb\""
+    "a\\b"                 | "a\\b"
+    "\\"                   | "\\"
+    "a\rb"                 | "\"a\\rb\""
+    "a\u{1}b"              | "\"a\\x01b\""
+    "a\u{7F}b"             | "\"a\\x7Fb\""
+    "a\u{85}b"             | "\"a\\x85b\""
+    "a\u{A0}b"             | "a\u{A0}b"
+    "a\u{2028}b"           | "\"a\\u2028b\""
+    "\u{FEFF}a"            | "\"\\uFEFFa\""
+    "\n"                   | "\"\\n\""
+    "\na"                  | "\"\\na\""
+    " a\nb"                | "\" a\\nb\""
+    "a\u{1}\nb"            | "\"a\\x01\\nb\""
+  }
+  assert written(text(value)) == "${want}\n"
+  assert yaml.parse(written(text(value))) == Ok(text(value))
+  // The same as a key, a key's value and a list's item.
+  let keyed = Value.Fields(Map.empty<string, Value>().put(value, text(value)))
+  assert written(keyed) == "${want}: ${want}\n"
+  assert yaml.parse(written(keyed)) == Ok(keyed)
+  assert written(Value.Items([text(value)])) == "- ${want}\n"
+}
+
+test "text over several lines is a block" {
+  cases {
+    value                      | want
+    "one\ntwo\n"               | "|\n  one\n  two\n"
+    "one\ntwo"                 | "|-\n  one\n  two\n"
+    "one\ntwo\n\n\n"           | "|+\n  one\n  two\n\n\n"
+    "one\n\n  two\n"           | "|\n  one\n\n    two\n"
+    "one\n# two\n- three: 4\n" | "|\n  one\n  # two\n  - three: 4\n"
+    "one  \ntwo\t\n"           | "|\n  one  \n  two\t\n"
+    "one\n   \ntwo"            | "|-\n  one\n     \n  two\n"
+    "one\n "                   | "|-\n  one\n   \n"
+    "---\n...\n"               | "|\n  ---\n  ...\n"
+    "æ\nø\n"                   | "|\n  æ\n  ø\n"
+  }
+  assert written(text(value)) == want
+  assert yaml.parse(want) == Ok(text(value))
+  // Under a key and in a list, a level in.
+  let nested = Value.Fields(Map.empty<string, Value>().put("k", Value.Items([text(value)])))
+  assert written(nested) == "k:\n  - ${want.replace("\n  ", "\n    ")}"
+  assert yaml.parse(written(nested)) == Ok(nested)
+}
+
+test "how a document is laid out" {
+  let document = json.parse("{\"name\":\"shop\",\"replicas\":3,\"ratio\":1.50,\"on\":true,\"none\":null,\"empty\":{},\"nothing\":[],\"ports\":[80,443],\"labels\":{\"app\":\"shop\",\"version\":\"1.10\"},\"containers\":[{\"name\":\"web\",\"args\":[\"--port\",\"8080\"],\"env\":[{\"name\":\"A\",\"value\":\"1\"}]},{\"name\":\"side\"}],\"matrix\":[[1,2],[3,[4]],[]],\"script\":\"set -eu\\nmake\\n\"}").expect("JSON")
+  assert written(document) == """
+  name: shop
+  replicas: 3
+  ratio: 1.50
+  "on": true
+  none: null
+  empty: {}
+  nothing: []
+  ports:
+    - 80
+    - 443
+  labels:
+    app: shop
+    version: "1.10"
+  containers:
+    - name: web
+      args:
+        - "--port"
+        - "8080"
+      env:
+        - name: A
+          value: "1"
+    - name: side
+  matrix:
+    - - 1
+      - 2
+    - - 3
+      - - 4
+    - []
+  script: |
+    set -eu
+    make
+
+  """
+  assert yaml.parse(written(document)) == Ok(document)
+  assert written(Value.Null) == "null\n" && written(Value.Flag(false)) == "false\n" && written(number("-1.5e3")) == "-1.5e3\n"
+  assert written(Value.Items([])) == "[]\n" && written(Value.Fields(Map.empty())) == "{}\n"
+  assert written(Value.Items([Value.Null, Value.Items([]), Value.Fields(Map.empty())])) == "- null\n- []\n- {}\n"
+  assert written(read("[.inf, -.inf, .nan]")) == "- .inf\n- -.inf\n- .nan\n"
+}
+
+test "a program's own type is written with its fields in order, and reads back" {
+  let typed = yaml.decode<Typed>(TYPED).expect("it fits")
+  let encoded = yaml.encode(typed)
+  assert encoded.startsWith("version: \"1.10\"\ncountry: \"NO\"\nport: 8080\nsmall: 15\nratio: 1.0\ndebug: true\nnick: null\ncount: null\nmode: \"on\"\nstore:\n  type: Postgres\n  url: \"5432\"\n  poolMax: 3\nsecret: \"***\"\nwait: 10s\ninner:\n  name: \"null\"\n  tags:\n    - \"1\"\n")
+  // A secret is written as `***`, which isn't read back as one.
+  assert yaml.decode<Typed>(encoded).mapErr(e => "${e}") == Err("secret: line 14, column 9: this was hidden when it was written, so it can't be read back")
+  assert yaml.decode<Typed>(encoded.replace("\"***\"", "\"12345\"")) == Ok(typed)
+  let inner = Inner { name: "two\nlines\n", tags: ["a", "", "no", "- b"], labels: Map.empty<string, string>().put("k: v", "1").put("", "~") }
+  assert yaml.encode(inner) == "name: |\n  two\n  lines\ntags:\n  - a\n  - \"\"\n  - \"no\"\n  - \"- b\"\nlabels:\n  \"k: v\": \"1\"\n  \"\": \"~\"\n"
+  assert yaml.decode<Inner>(yaml.encode(inner)) == Ok(inner)
+  let nothing: int? = None
+  assert yaml.encode([1, 2]) == "- 1\n- 2\n" && yaml.encode("no") == "\"no\"\n" && yaml.encode(nothing) == "null\n"
+}
+
+test "any text reads back as it was, as a value, a key and a list's item" {
+  let pieces = ["a", " ", ":", "#", "-", "?", "'", "\"", "\\", "\n", "\t", ",", "[", "]", "{", "}", "&", "*", "!", "|", ">", "%", "@", "`", "~", "0", ".", "e", "x", "_", "+", "<", "=", "\r", "\u{0}", "\u{85}", "æ", "\u{2028}", "\u{1F600}", "no", "null", "1", "..."]
+  var count = 0
+  for first in pieces {
+    for second in pieces {
+      for third in ["", "b", "\n", " "] {
+        let value = "${first}${second}${third}"
+        let document = Value.Fields(Map.empty<string, Value>().put("k", text(value)).put(value, Value.Items([text(value), Value.Fields(Map.empty<string, Value>().put(value, text(value)))])))
+        let back = yaml.parse(written(document))
+        if back != Ok(document) { assert written(document) == "reads back as ${debug(value)}" }
+        count += 1
+      }
+    }
+  }
+  assert count == pieces.length * pieces.length * 4
+}
+
+type Pool: Marshal = { max: int = 10, wait: Duration = Duration.seconds(5) }
+type Settings: Marshal = { port: int = 8080, version: string = "0", mode: Mode = .Fast, pool: Pool = Pool {}, store: Store = .Memory, hosts: List<string> = [], url: Redacted<string> }
+
+fn directory(): string {
+  let path = "${env.get("TMPDIR") ?? "/tmp"}/sloppy-yaml-${Uuid.v7()}"
+  fs.mkdir(path).expect("a directory")
+  return path
+}
+
+fn loaded(path: string, profiles: List<string>, set: Map<string, string> = Map.empty()): string {
+  return match config.loadFrom<Settings>(path, env: "SHOP", profiles: profiles, environment: name => set.get(name)) {
+    Ok(settings) => "${debug(settings)} ${settings.url.reveal()}"
+    Err(e) => e.message().replace(path.slice(0, to: (path.lastIndexOf("/") ?? 0) + 1), "")
+  }
+}
+
+test "settings from a `.yaml` file, as from a `.scoop` one" {
+  let dir = directory()
+  defer { let _ = fs.removeTree(dir) }
+  let path = "${dir}/app.yaml"
+  fs.writeText(path, "# settings\nport: 9090\nversion: 1.10\nmode: off\npool:\n  max: 20\n  wait: 2s\nstore: {type: Postgres, url: 5432}\nhosts:\n  - a.example.org\n  - 10\nurl: postgres://localhost/shop\n").expect("written")
+  assert loaded(path, []) == "Settings { port: 9090, version: \"1.10\", mode: off, pool: Pool { max: 20, wait: PT2S }, store: Postgres { url: \"5432\", poolMax: 3 }, hosts: [\"a.example.org\", \"10\"], url: *** } postgres://localhost/shop"
+  // A profile's file sets only what differs, and the environment wins over both.
+  fs.writeText("${dir}/app.prod.yaml", "pool:\n  max: 40\nhosts: [b.example.org]\n").expect("written")
+  let prod = loaded(path, ["prod"], set: Map.empty<string, string>().put("SHOP_PORT", "7070"))
+  assert prod.contains("port: 7070") && prod.contains("Pool { max: 40, wait: PT2S }") && prod.contains("hosts: [\"b.example.org\"]") && prod.contains("version: \"1.10\"")
+  // `.yml` too, and a file with nothing in it sets nothing.
+  fs.writeText("${dir}/other.yml", "url: x\nmode: Fast\n").expect("written")
+  assert loaded("${dir}/other.yml", []).startsWith("Settings { port: 8080, version: \"0\", mode: Fast,")
+  fs.writeText("${dir}/empty.yaml", "# nothing yet\n").expect("written")
+  assert loaded("${dir}/empty.yaml", []) == "the configuration has 1 problem:\n  url: this has to be there, as text"
+  // What's wrong is said in its file, at its line and column, all at once.
+  fs.writeText("${dir}/app.bad.yaml", "prot: 1\npool:\n  max: many\n  wiat: 3s\nmode: Staging\nhosts: {a: 1}\n").expect("written")
+  assert loaded(path, ["bad"]).split("\n  ") == [
+    "the configuration has 5 problems:",
+    "app.bad.yaml:4:3: pool.wiat: there's no such setting, and what there is here is max, wait",
+    "app.bad.yaml:1:1: prot: there's no such setting, and what there is here is port, version, mode, pool, store, hosts, url",
+    "app.bad.yaml:5:7: mode: this has to be one of on, off, Fast",
+    "app.bad.yaml:3:8: pool.max: this has to be a whole number, and it's text",
+    "app.bad.yaml:6:8: hosts: this has to be a list, and it's an object",
+  ]
+  // What isn't YAML is one problem, where it is, and so is a file that's a list or several documents.
+  fs.writeText("${dir}/app.broken.yaml", "port: 1\npool:\n  max: 1\n wait: 3s\n").expect("written")
+  assert loaded(path, ["broken"]) == "the configuration has 1 problem:\n  app.broken.yaml:4:2: this is indented further than the keys above it, and lines up with none of them"
+  fs.writeText("${dir}/app.list.yaml", "- port: 1\n").expect("written")
+  assert loaded(path, ["list"]) == "the configuration has 1 problem:\n  app.list.yaml:1:1: settings are one document, with a map of them at its top"
+  fs.writeText("${dir}/app.two.yaml", "port: 1\n---\nport: 2\n").expect("written")
+  assert loaded(path, ["two"]) == "the configuration has 1 problem:\n  app.two.yaml:1:1: settings are one document, with a map of them at its top"
+  fs.writeText("${dir}/app.deep.yaml", "hosts: ${"[".repeat(200)}").expect("written")
+  assert loaded(path, ["deep"]) == "the configuration has 1 problem:\n  app.deep.yaml:1:135: it's nested more than 128 deep, which is the `maxDepth` it was given"
+  // A `.scoop` file beside it is still read as one.
+  fs.writeText("${dir}/app.scoop", "port: 1234\nurl: \"y\"\n").expect("written")
+  assert loaded("${dir}/app.scoop", []).startsWith("Settings { port: 1234,")
+}
+
+type Step: Marshal = { runsOn: string, timeoutMinutes: int = 10, env: Map<string, string> = Map.empty(), with: Uses? }
+type Uses: Marshal = | Checkout { fetchDepth: int } | Cache
+
+test "a casing spells a field's name both ways, and leaves a map's keys and a variant's name" {
+  let text = """
+  runs-on: ubuntu-latest
+  timeout-minutes: 5
+  env:
+    NODE_ENV: test
+  with:
+    type: Checkout
+    fetch-depth: 1
+
+  """
+  let step = Step { runsOn: "ubuntu-latest", timeoutMinutes: 5, env: Map.empty<string, string>().put("NODE_ENV", "test"), with: Some(.Checkout { fetchDepth: 1 }) }
+  assert yaml.decode<Step>(text, casing: .KebabCase) == Ok(step)
+  assert yaml.encode(step, casing: .KebabCase) == text
+  assert yaml.decodeAll<Step>("${text}---\n${text}", casing: .KebabCase) == Ok([step, step])
+  for casing in [Casing.AsWritten, Casing.SnakeCase, Casing.KebabCase, Casing.PascalCase, Casing.CamelCase] {
+    assert yaml.decode<Step>(yaml.encode(step, casing: casing), casing: casing) == Ok(step)
+  }
+  assert yaml.encode(step, casing: .PascalCase).startsWith("RunsOn: ubuntu-latest\nTimeoutMinutes: 5\n")
+  // What doesn't fit says where with the document's names, and the program's own aren't them.
+  let said = if let Err(e) = yaml.decode<Step>("runs-on: x\ntimeout-minutes: many\n", casing: .KebabCase) { "${e}" } else { "read" }
+  assert said == "[\"timeout-minutes\"]: line 2, column 18: this has to be a whole number, and it's text"
+  assert yaml.decode<Step>(yaml.encode(step), casing: .KebabCase).isErr()
+}

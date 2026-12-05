@@ -1,0 +1,2 @@
+<!-- wrong: must is missing, and the restricted type inherits that it is required -->
+<modern may="2"/>

@@ -1,0 +1,58 @@
+---
+// What a page has in it, on the right of it: its parts, each with what's under it. Every one that's on screen is marked, and a bar beside
+// them runs from the first to the last, so it moves and stretches as the page scrolls. `code` is for a list of names, as a package's is,
+// whose parts are only headings over them.
+export type Part = { href: string; text: string; items: { href: string; text: string }[] };
+
+const { parts, code = false, label } = Astro.props as { parts: Part[]; code?: boolean; label: string };
+---
+
+{
+  parts.length > 0 && (
+    <aside class:list={["toc", { code }]} aria-label={label}>
+      <span class="thumb" hidden />
+      {parts.map(part => (
+        <div>
+          <a class="head" href={part.href} title={part.text}>
+            {part.text}
+          </a>
+          {part.items.map(item => (
+            <a href={item.href} title={item.text}>
+              {item.text}
+            </a>
+          ))}
+        </div>
+      ))}
+    </aside>
+  )
+}
+
+<script>
+  // A place runs from its own top to the next one's, and the last to the end of the page's article.
+  const toc = document.querySelector<HTMLElement>(".toc");
+  const thumb = toc?.querySelector<HTMLElement>(".thumb");
+  const links = [...(toc?.querySelectorAll<HTMLAnchorElement>("a") ?? [])];
+  const places = links.map(link => document.getElementById(decodeURIComponent(link.hash.slice(1))));
+  const end = toc?.parentElement?.querySelector<HTMLElement>(":scope > article");
+  const mark = () => {
+    if (!toc || !thumb || !end || toc.offsetParent === null) return;
+    const tops = places.map(place => place?.getBoundingClientRect().top ?? Infinity);
+    const bottom = end.getBoundingClientRect().bottom;
+    // What's under the bar, which stays at the top, isn't on screen.
+    const under = document.querySelector(".nav")?.getBoundingClientRect().bottom ?? 0;
+    const seen = links.filter((_, at) => tops[at] < innerHeight && (tops[at + 1] ?? bottom) > under);
+    for (const link of links) link.toggleAttribute("data-seen", seen.includes(link));
+    const first = seen[0];
+    const last = seen.at(-1);
+    thumb.hidden = !first;
+    if (!first || !last) return;
+    thumb.style.translate = `0 ${first.offsetTop}px`;
+    thumb.style.height = `${last.offsetTop + last.offsetHeight - first.offsetTop}px`;
+    // It scrolls on its own when it's long, and keeps what's marked in sight without moving the page.
+    if (toc.scrollHeight > toc.clientHeight && (first.offsetTop < toc.scrollTop || last.offsetTop > toc.scrollTop + toc.clientHeight - 24))
+      toc.scrollTo({ top: first.offsetTop - 48, behavior: "smooth" });
+  };
+  addEventListener("scroll", mark, { passive: true });
+  addEventListener("resize", mark);
+  mark();
+</script>

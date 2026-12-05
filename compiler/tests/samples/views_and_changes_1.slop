@@ -1,0 +1,26 @@
+import std/format
+import std/json
+
+type User: Marshal = { id: int, name: string, nickname: string?, age: int } where self.age >= 0 else Invalid("negative_age", "nobody is that young")
+fn User.label(self): string { return self.nickname ?? self.name }
+
+type UserCard: Marshal = view User { id, shown = label }
+type UpdateUser: Marshal = changes User { name, nickname, age }
+
+fn main(): Result<void, format.Problems> {
+  let ada = User { id: 1, name: "Ada", nickname: None, age: 36 }
+  print(json.encode(UserCard.from(ada))) // {"id":1,"shown":"Ada"}
+
+  let patch = try json.decode<UpdateUser>("{\"nickname\": \"Countess\"}")
+  print(patch.setFields().join(", ")) // nickname
+  match patch.applyTo(ada) {
+    Ok(changed) => print(json.encode(UserCard.from(changed))) // {"id":1,"shown":"Countess"}
+    Err(found) => print(found.toString())
+  }
+  let younger = UpdateUser { age: .Set(-1) }
+  match younger.applyTo(ada) {
+    Ok(_) => print("changed")
+    Err(found) => print(found.toString()) // age: nobody is that young
+  }
+  return Ok()
+}

@@ -1,0 +1,119 @@
+// `while true` only ends by leaving the function, so there's nothing after it to write.
+fn firstOver(limit: int): int {
+  var n = 0
+  while true {
+    n += 1
+    if n > limit { return n }
+  }
+}
+
+// What it holds has to survive every time around, even with no use after the loop, and be released on the way out.
+fn repeated(text: string, times: int): string {
+  var out = text.upper()
+  let suffix = text.lower()
+  var i = 0
+  while true {
+    if i == times { return out }
+    out = "${out}${suffix}"
+    i += 1
+  }
+}
+
+fn lastItem(items: List<string>): string? {
+  var at = 0
+  let copy = items
+  while true {
+    let item = copy.get(at) else { return items.last() }
+    print(item)
+    at += 1
+  }
+}
+
+fn inferred(limit: int) {
+  var n = 0
+  while true {
+    n += 1
+    if n >= limit { return "reached ${n}" }
+  }
+}
+
+fn tried(texts: List<string>): Result<int, Error> {
+  var i = 0
+  var total = 0
+  while true {
+    let text = texts.get(i) ?? ""
+    if text == "" { return Ok(total) }
+    total += try parse(text)
+    i += 1
+  }
+}
+
+fn parse(text: string): Result<int, Error> {
+  return text.toInt().orErr(Error("not a number: ${text}"))
+}
+
+fn stops(): int {
+  while true { panic("stopped") }
+}
+
+fn asValue(flag: bool, n: int): int {
+  let value = if flag {
+    n
+  } else {
+    var i = n
+    while true {
+      i += 1
+      if i > 10 { return i }
+    }
+  }
+  return value * 2
+}
+
+fn inMatch(n: int): int {
+  match n {
+    0 => { return 100 }
+    _ => {
+      var i = n
+      while true {
+        i -= 1
+        if i == 0 { return 200 }
+      }
+    }
+  }
+}
+
+fn nested(limit: int): int {
+  var outer = 0
+  while true {
+    var inner = 0
+    while inner < 3 { inner += 1 } // a loop with a condition inside is fine
+    outer += inner
+    if outer > limit { return outer }
+  }
+}
+
+fn main() {
+  print("${firstOver(3)}") // expect: 4
+  print(repeated("ab", 2)) // expect: ABabab
+  print("${debug(lastItem(["x", "y"]))}") // expect: x
+  // expect: y
+  // expect: Some("y")
+  print(inferred(2)) // expect: reached 2
+  print("${debug(tried(["1", "2"]))}") // expect: Ok(3)
+  print("${debug(tried(["1", "x", "2"]))}") // expect: Err("not a number: x")
+  print("${asValue(flag: true, n: 4)}") // expect: 8
+  print("${asValue(flag: false, n: 4)}") // expect: 11
+  print("${inMatch(0)} ${inMatch(2)}") // expect: 100 200
+  print("${nested(5)}") // expect: 6
+  let closure = (limit: int) => {
+    var n = 0
+    while true {
+      n += 2
+      if n > limit { return n }
+    }
+  }
+  print("${closure(3)}") // expect: 4
+  print("${stops()}")
+}
+// expect-exit: 101
+// expect-stderr: stopped

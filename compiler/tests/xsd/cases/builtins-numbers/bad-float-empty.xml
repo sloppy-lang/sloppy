@@ -1,0 +1,4 @@
+<!-- wrong: float: empty -->
+<root>
+  <float></float>
+</root>

@@ -1,0 +1,4 @@
+<!-- wrong: retries holds a space, which is not empty, so the default does not apply, and after collapsing it is not an int -->
+<settings>
+  <retries> </retries>
+</settings>

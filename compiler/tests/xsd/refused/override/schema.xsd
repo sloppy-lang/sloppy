@@ -1,0 +1,9 @@
+<!-- Refused: xs:override is XML Schema 1.1. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:override schemaLocation="base.xsd">
+    <xs:simpleType name="Code">
+      <xs:restriction base="xs:int"/>
+    </xs:simpleType>
+  </xs:override>
+  <xs:element name="code" type="Code"/>
+</xs:schema>

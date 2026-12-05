@@ -1,0 +1,31 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:complexType name="Measure">
+    <xs:simpleContent>
+      <xs:extension base="xs:decimal">
+        <xs:attribute name="unit" type="xs:token"/>
+        <xs:attribute name="source" type="xs:string"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+  <!-- Restricts the content with facets, narrows one attribute and makes it required, and takes the other away. -->
+  <xs:complexType name="Length">
+    <xs:simpleContent>
+      <xs:restriction base="Measure">
+        <xs:minInclusive value="0"/>
+        <xs:maxInclusive value="100"/>
+        <xs:fractionDigits value="1"/>
+        <xs:attribute name="unit" use="required">
+          <xs:simpleType>
+            <xs:restriction base="xs:token">
+              <xs:enumeration value="m"/>
+              <xs:enumeration value="cm"/>
+            </xs:restriction>
+          </xs:simpleType>
+        </xs:attribute>
+        <xs:attribute name="source" use="prohibited"/>
+      </xs:restriction>
+    </xs:simpleContent>
+  </xs:complexType>
+  <xs:element name="measure" type="Measure"/>
+  <xs:element name="length" type="Length"/>
+</xs:schema>

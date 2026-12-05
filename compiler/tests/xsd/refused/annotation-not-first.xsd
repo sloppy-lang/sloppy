@@ -1,0 +1,13 @@
+<!-- Refused: An xs:annotation comes after the content it annotates, and it has to be first. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="b" type="xs:string"/>
+      </xs:sequence>
+      <xs:annotation>
+        <xs:documentation>too late</xs:documentation>
+      </xs:annotation>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

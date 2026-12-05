@@ -1,0 +1,100 @@
+<root>
+  <whole>abc</whole>
+  <branches>ab</branches>
+  <branches>cd</branches>
+  <animal>cat</animal>
+  <animal>dog</animal>
+  <animal>bird</animal>
+  <empty-branch>yes</empty-branch>
+  <empty-branch></empty-branch>
+  <range>aa</range>
+  <range>aaa</range>
+  <range>aaaa</range>
+  <exact>bbb</exact>
+  <at-least>cc</at-least>
+  <at-least>cccccccccccccccccccccccccccccccc</at-least>
+  <zero-times>ad</zero-times>
+  <marks>z</marks>
+  <marks>xz</marks>
+  <marks>yyyz</marks>
+  <marks>xyyzzz</marks>
+  <groups>ab</groups>
+  <groups>ababab</groups>
+  <groups>abc</groups>
+  <backtrack>abb</backtrack>
+  <backtrack>aababb</backtrack>
+  <backtrack>bbbabb</backtrack>
+  <backtrack>abbabb</backtrack>
+  <nested-stars>b</nested-stars>
+  <nested-stars>aaab</nested-stars>
+  <counted-group>12-34-56</counted-group>
+  <counted-group>12-34-56-78</counted-group>
+  <class>abc</class>
+  <class>xyz</class>
+  <class>azby</class>
+  <negated>abc</negated>
+  <negated>a b!</negated>
+  <subtraction>bcd</subtraction>
+  <subtraction>xyz</subtraction>
+  <class-hyphen>a</class-hyphen>
+  <class-hyphen>-</class-hyphen>
+  <class-hyphen>z</class-hyphen>
+  <class-hyphen>a-z</class-hyphen>
+  <class-escapes>1-2.3</class-escapes>
+  <class-escapes>2026-03-14</class-escapes>
+  <digits>0123456789</digits>
+  <non-digits>abc -</non-digits>
+  <word>abc123</word>
+  <word>Abc</word>
+  <non-word>-_ !.</non-word>
+  <spaces>a b</spaces>
+  <spaces>a 	
+ b</spaces>
+  <spaces>a&#13;b</spaces>
+  <non-spaces>ab</non-spaces>
+  <non-spaces>a&#xA0;b</non-spaces>
+  <name-start>a</name-start>
+  <name-start>_a.b-c</name-start>
+  <name-start>:x</name-start>
+  <name-start>A1</name-start>
+  <not-name-start>123</not-name-start>
+  <not-name-start>-.</not-name-start>
+  <not-name> !</not-name>
+  <not-name>()</not-name>
+  <letters>abcXYZ</letters>
+  <capitalized>Abc</capitalized>
+  <capitalized>A</capitalized>
+  <year>2026</year>
+  <not-letters>123-</not-letters>
+  <not-letters> .</not-letters>
+  <punctuation>.,;-_()</punctuation>
+  <basic-latin>abc ~</basic-latin>
+  <not-basic-latin>&#xE9;&#x3A9;</not-basic-latin>
+  <dot>abc</dot>
+  <dot>a c</dot>
+  <dot>a.c</dot>
+  <dot>a	c</dot>
+  <literal-anchors>^abc$</literal-anchors>
+  <escaped-anchors>^a$</escaped-anchors>
+  <escapes>a.b-c\d</escapes>
+  <control-escapes>a
+b	c&#13;d</control-escapes>
+  <metacharacters>()[]{}*+?|</metacharacters>
+  <either>123</either>
+  <either>abc</either>
+  <both-steps>abc</both-steps>
+  <both-steps>xyz</both-steps>
+  <three-steps>bcd</three-steps>
+  <three-steps>xaa</three-steps>
+  <collapsed-first>hello world</collapsed-first>
+  <collapsed-first>  hello 
+   world  </collapsed-first>
+  <not-collapsed>hello world</not-collapsed>
+  <lexical-integer>007</lexical-integer>
+  <lexical-integer>123</lexical-integer>
+  <lexical-integer> 123 </lexical-integer>
+  <flag>true</flag>
+  <flag>1</flag>
+  <flag> true </flag>
+  <nothing></nothing>
+</root>

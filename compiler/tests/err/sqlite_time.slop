@@ -1,0 +1,23 @@
+// Time's rules in queries, on SQLite, which has no zones: its clock is UTC, and an `Instant` is RFC 3339 text in UTC, so its date functions give the same
+// everywhere, but for the `'localtime'` and `'utc'` modifiers, which read the zone of the computer the program runs on. tests/time/rules.expect has the help.
+import std/time { Instant, PlainDate }
+import std/sql { Db }
+
+schema sqlite {
+  create table events (id integer primary key, at text not null, day text not null);
+}
+
+column events.at: Instant
+
+fn refused(db: Db, today: PlainDate) {
+  let _ = db.sql { select date(at, 'localtime') as day from events } // error: `'localtime'` is the zone of the computer the program runs on
+  let _ = db.sql { select date(at) as day from events where day = ${today.toString()} }
+  let _ = db.sql { select id from events where day = date('now', 'localtime') } // error: `'localtime'` is the zone of the computer the program runs on
+  let _ = db.sql { select id from events where day = date('now') or day = ${today.toString()} }
+  let _ = db.sql { select strftime('%H', at, 'utc') as hour from events } // error: `'utc'` reads the time as a clock in the zone of the computer the program runs on
+  let _ = db.sql { select strftime('%H', at) as hour, time(at) as clock, unixepoch(at) as seconds from events }
+  // What PostgreSQL refuses is UTC here, as SQLite's clock is.
+  let _ = db.sql { select current_date as today, current_timestamp as now, date(at, '+1 day') as next from events }
+}
+
+fn main() {}

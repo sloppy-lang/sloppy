@@ -1,0 +1,4 @@
+<!-- wrong: float: an exponent with no number before it -->
+<root>
+  <float>e5</float>
+</root>

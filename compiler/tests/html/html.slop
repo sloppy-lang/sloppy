@@ -1,0 +1,271 @@
+// `import std/html` for reading: parse, select, sanitize and text.
+import std/html
+import std/tasks { catchPanic }
+
+fn page(markup: string): string { return html.parse(markup).toString() }
+
+fn body(markup: string): string {
+  let doc = html.parse(markup)
+  return (doc.body() ?? doc.root).children.map(n => n.toString()).join("")
+}
+
+fn clean(markup: string): string { return html.sanitize(markup).toString() }
+
+test "a page without html, head or body has them" {
+  assert page("Hi") == "<html><head></head><body>Hi</body></html>"
+  assert page("<!DOCTYPE html><title>T</title><p>x") == "<!DOCTYPE html><html><head><title>T</title></head><body><p>x</p></body></html>"
+  let doc = html.parse("<!doctype html>")
+  assert doc.doctype?.name == Some("html")
+  assert doc.head().tag == "head"
+  assert doc.body()?.tag == Some("body")
+  assert doc.title() == None
+  assert html.parse("").root.elements().length == 2
+}
+
+test "end tags a page may leave out" {
+  assert body("<p>one<p>two") == "<p>one</p><p>two</p>"
+  assert body("<ul><li>a<li>b</ul>") == "<ul><li>a</li><li>b</li></ul>"
+  assert body("<dl><dt>t<dd>d<dt>u</dl>") == "<dl><dt>t</dt><dd>d</dd><dt>u</dt></dl>"
+  assert body("<table><tr><td>a<td>b<tr><td>c</table>") == "<table><tbody><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr></tbody></table>"
+  assert body("<select><option>a<option>b</select>") == "<select><option>a</option><option>b</option></select>"
+  assert body("<p>x<div>y</div>") == "<p>x</p><div>y</div>"
+  assert body("<p>a</p></p>") == "<p>a</p><p></p>"
+}
+
+test "void elements and text that isn't markup" {
+  assert body("<br><img src=a.png><hr>x") == "<br><img src=\"a.png\"><hr>x"
+  assert body("x<script>if (a < b && c) { x = \"</p>\" }</script>") == "x<script>if (a < b && c) { x = \"</p>\" }</script>"
+  assert body("x<style>p > a { }</style>") == "x<style>p > a { }</style>"
+  let area = html.parse("<textarea>a &amp; <b>b</b></textarea>").body()?.elements()[0]
+  assert area?.text() == Some("a & <b>b</b>")
+  assert html.parse("<title>A &lt;B&gt;</title>").title() == Some("A <B>")
+  assert html.parse("<script><!--<script>x</script>y</script>z").head().toString() == "<head><script><!--<script>x</script>y</script></head>"
+  assert body("<plaintext><b>x</b>") == "<plaintext><b>x</b></plaintext>"
+}
+
+test "character references" {
+  cases {
+    markup                   | want
+    "a &amp; b"              | "a & b"
+    "&lt;&gt;&quot;&apos;"   | "<>\"'"
+    "&copy 2024"             | "© 2024"
+    "&notit;"                | "¬it;"
+    "&notin;"                | "∉"
+    "&#233;&#xE9;&#XE9"      | "ééé"
+    "&#150;"                 | "–"
+    "&#0;&#xD800;&#x110000;" | "\u{FFFD}\u{FFFD}\u{FFFD}"
+    "&nosuch; & &# &#x;"     | "&nosuch; & &# &#x;"
+    "&NotEqualTilde;"        | "≂\u{338}"
+  }
+  assert html.parse("<p>${markup}").body()?.text() == Some(want)
+}
+
+test "references in attributes, where old names need their ;" {
+  let a = html.parse("<a href=\"?a=1&copy=2&lang&amp;x&copy;\" title='&copy x'>").body()?.elements()[0]
+  assert a?.attribute("href") == Some("?a=1&copy=2&lang&x©")
+  assert a?.attribute("title") == Some("© x")
+}
+
+test "attributes" {
+  let e = html.parse("<div ID=one class=\" a  b \" data-x='1' data-x='2' hidden>").body()?.elements()[0] ?? html.parse("").root
+  assert e.attribute("id") == Some("one")
+  assert e.attribute("data-x") == Some("1")
+  assert e.attribute("hidden") == Some("")
+  assert e.classes() == ["a", "b"]
+  assert e.hasClass("b") && !e.hasClass("c")
+  assert e.toString() == "<div id=\"one\" class=\" a  b \" data-x=\"1\" hidden=\"\"></div>"
+}
+
+test "misnested tags come out as browsers have them" {
+  assert body("<b><i>x</b>y</i>") == "<b><i>x</i></b><i>y</i>"
+  assert body("<b>1<p>2</b>3</p>") == "<b>1</b><p><b>2</b>3</p>"
+  assert body("<a href=1>x<a href=2>y") == "<a href=\"1\">x</a><a href=\"2\">y</a>"
+  assert body("<table>x<tr><td>y</table>") == "x<table><tbody><tr><td>y</td></tr></tbody></table>"
+  assert body("<p><b><i>a</p>b") == "<p><b><i>a</i></b></p><b><i>b</i></b>"
+}
+
+test "svg and math keep their case and their own rules" {
+  let svg = html.parse("<svg viewbox='0 0 1 1'><foreignobject><p>x</p></foreignobject><path/><style>a&lt;b</style></svg>").body()?.elements()[0]
+  assert svg?.namespace == Some(html.Namespace.Svg)
+  assert svg?.attribute("viewBox") == Some("0 0 1 1")
+  assert svg?.elements().map(e => e.tag) == Some(["foreignObject", "path", "style"])
+  assert svg?.elements()[0].elements()[0].namespace == Some(html.Namespace.Html)
+  assert svg?.toString() == Some("<svg viewBox=\"0 0 1 1\"><foreignObject><p>x</p></foreignObject><path></path><style>a&lt;b</style></svg>")
+  assert body("<svg><p>out") == "<svg></svg><p>out</p>"
+  assert body("<math><mi>x</mi></math>") == "<math><mi>x</mi></math>"
+}
+
+test "written back out, escaped" {
+  assert body("<p title='a\"b&amp;c'>1 &lt; 2 &amp;&nbsp;</p>") == "<p title=\"a&quot;b&amp;c\">1 &lt; 2 &amp;&nbsp;</p>"
+  assert body("<pre>\n\nx</pre>") == "<pre>\n\nx</pre>"
+  assert page("<!-- a --><p><!-- b -->") == "<!-- a --><html><head></head><body><p><!-- b --></p></body></html>"
+  let doc = html.parse("<!DOCTYPE html><html lang=en><head><meta charset=utf-8></head><body><p>x</p></body></html>")
+  assert html.parse(doc.toString()).toString() == doc.toString()
+}
+
+test "fragments" {
+  let nodes = html.parseFragment("a<b>b</b><td>c</td>")
+  assert nodes.map(n => n.toString()) == ["a", "<b>b</b>", "c"]
+  assert html.parseFragment("").isEmpty()
+}
+
+test "select" {
+  let doc = html.parse("<div id=main class='box wide'><p class=intro>a</p><section><p>b <a href=x>l</a></p></section></div><p lang=en>c</p>")
+  assert doc.select("p").map(e => e.text()) == ["a", "b l", "c"]
+  assert doc.select("#main > p").map(e => e.text()) == ["a"]
+  assert doc.select("#main p").length == 2
+  assert doc.select(".box.wide .intro").length == 1
+  assert doc.select("[lang]").map(e => e.text()) == ["c"]
+  assert doc.select("p[lang=en], a[href='x']").map(e => e.tag) == ["a", "p"]
+  assert html.parse("<p title='a,b'>x").select("p[title='a,b']").length == 1
+  assert doc.select("section > p > a").length == 1
+  assert doc.select("*").length == doc.root.descendants().length + 1
+  assert doc.select("html").length == 1
+  assert doc.selectFirst("p")?.text() == Some("a")
+  assert doc.selectFirst("table") == None
+  assert doc.byId("main")?.tag == Some("div")
+  assert doc.body()?.select("div p").length == Some(2)
+  assert doc.body()?.elements().map(e => e.tag) == Some(["div", "p"])
+}
+
+test "a selector it doesn't read panics, saying why" {
+  for bad in ["", "p,", "> p", "p >", "a[", "a[=x]", "p:hover", "#", "p ~ q"] {
+    let said = catchPanic(() => html.parse("<p>").select(bad))
+    assert said.isErr()
+  }
+}
+
+test "sanitize keeps what's allowed" {
+  assert clean("<p>Hi <b>there</b>, <em>you</em></p>") == "<p>Hi <b>there</b>, <em>you</em></p>"
+  assert clean("<a href=\"https://example.com/?a=1&b=2\" title=t>x</a>") == "<a href=\"https://example.com/?a=1&amp;b=2\">x</a>"
+  assert clean("<a href=/path>x</a><a href=mailto:a@b.c>y</a>") == "<a href=\"/path\">x</a><a href=\"mailto:a@b.c\">y</a>"
+  assert clean("<div><span>text</span></div>") == "text"
+  assert clean("<p>a<br>b</p>") == "<p>a<br>b</p>"
+  assert clean("<pre>\n\nx</pre>") == "<pre>\n\nx</pre>"
+  assert clean("<ul><li>1<li>2</ul>") == "<ul><li>1</li><li>2</li></ul>"
+  assert clean("<p>1 < 2 & 3 > \"2\"</p>") == "<p>1 &lt; 2 &amp; 3 &gt; &quot;2&quot;</p>"
+  let images = html.allow(["img[src][alt]", "*[title]", "p"], dataImages: true)
+  assert html.sanitize("<p title=t class=c>x</p><img src='data:image/png;base64,AAA' alt=a>", allowed: images).toString() == "<p title=\"t\">x</p><img src=\"data:image/png;base64,AAA\" alt=\"a\">"
+  assert html.sanitize("<img src='data:image/svg+xml;base64,AAA'>", allowed: images).toString() == "<img>"
+  assert html.sanitize("<img src='data:image/png;base64,AAA'>", allowed: html.allow(["img[src]"])).toString() == "<img>"
+  assert html.sanitize("<p style='color:red'>x</p>", allowed: html.allow(["p[style]"])).toString() == "<p style=\"color:red\">x</p>"
+  assert html.sanitize("<p style='color:red'>x</p>", allowed: html.allow(["p"])).toString() == "<p>x</p>"
+}
+
+test "sanitize drops what could run" {
+  cases {
+    markup                                                                                                                          | want
+    "<script>alert(1)</script>"                                                                                                     | ""
+    "<ScRiPt>alert(1)</sCrIpT>ok"                                                                                                   | "ok"
+    "<script>alert(1)"                                                                                                              | ""
+    "<img src=x onerror=alert(1)>"                                                                                                  | ""
+    "<b onmouseover=alert(1)>x</b>"                                                                                                 | "<b>x</b>"
+    "<a href=\"javascript:alert(1)\">x</a>"                                                                                         | "<a>x</a>"
+    "<a href=javascript:alert(1)>x</a>"                                                                                             | "<a>x</a>"
+    "<a href=\" JaVaScRiPt:alert(1)\">x</a>"                                                                                        | "<a>x</a>"
+    "<a href=\"jav\tascript:alert(1)\">x</a>"                                                                                       | "<a>x</a>"
+    "<a href=\"jav&#x09;ascript:alert(1)\">x</a>"                                                                                   | "<a>x</a>"
+    "<a href=\"jav&#x0D;ascript:alert(1)\">x</a>"                                                                                   | "<a>x</a>"
+    "<a href=\"java&NewLine;script:alert(1)\">x</a>"                                                                                | "<a>x</a>"
+    "<a href=\"javascript&colon;alert(1)\">x</a>"                                                                                   | "<a>x</a>"
+    "<a href=\"&#106;&#97;&#118;&#97;&#115;&#99;&#114;&#105;&#112;&#116;&#58;alert(1)\">x</a>"                                      | "<a>x</a>"
+    "<a href=\"&#0000106&#0000097&#0000118&#0000097&#0000115&#0000099&#0000114&#0000105&#0000112&#0000116&#0000058alert(1)\">x</a>" | "<a>x</a>"
+    "<a href=\"&#x6A&#x61&#x76&#x61&#x73&#x63&#x72&#x69&#x70&#x74&#x3A;alert(1)\">x</a>"                                            | "<a>x</a>"
+    "<a href=\"\u{1}javascript:alert(1)\">x</a>"                                                                                    | "<a>x</a>"
+    "<a href=\"vbscript:msgbox(1)\">x</a>"                                                                                          | "<a>x</a>"
+    "<a href=\"data:text/html;base64,PHNjcmlwdD4=\">x</a>"                                                                          | "<a>x</a>"
+    "<svg onload=alert(1)><a href=x>y</a></svg>"                                                                                    | ""
+    "<svg><script>alert(1)</script></svg>"                                                                                          | ""
+    "<math><mtext><table><mglyph><style><img src=x onerror=alert(1)>"                                                               | ""
+    "<svg></p><style><a id=\"</style><img src=1 onerror=alert(1)>\">"                                                               | "<p></p>&quot;&gt;"
+    "<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">"                                                               | ""
+    "<!--<img src=x onerror=alert(1)>-->"                                                                                           | ""
+    "<!--> <img src=x onerror=alert(1)> -->"                                                                                        | "  --&gt;"
+    "<<script>alert(1)//<</script>"                                                                                                 | "&lt;"
+    "<scr<script>ipt>alert(1)</scr</script>ipt>"                                                                                    | "ipt&gt;alert(1)ipt&gt;"
+    "<iframe src=javascript:alert(1)></iframe>x"                                                                                    | "x"
+    "<object data=x.swf><embed src=x.swf></object>"                                                                                 | ""
+    "<style>@import 'x.css'</style><b>ok</b>"                                                                                       | "<b>ok</b>"
+    "<form><button formaction=javascript:alert(1)>go</button></form>"                                                               | "go"
+    "<div style=\"background:url(javascript:alert(1))\">x</div>"                                                                    | "x"
+    "<base href=javascript:/><a href=x>y</a>"                                                                                       | "<a href=\"x\">y</a>"
+    "<template><script>alert(1)</script></template>"                                                                                | ""
+    "<p><a href=\"https://ok\" onclick=\"x\" target=_blank>x</a>"                                                                   | "<p><a href=\"https://ok\">x</a></p>"
+  }
+  assert clean(markup) == want
+}
+
+test "sanitize escapes what an allowed attribute holds" {
+  let titled = html.allow(["p[title]"])
+  assert html.sanitize("<p title=\"</p><script>alert(1)</script>\">x</p>", allowed: titled).toString() == "<p title=\"&lt;/p&gt;&lt;script&gt;alert(1)&lt;/script&gt;\">x</p>"
+  assert html.sanitize("<p ONCLICK=x title=\"a'b\">x</p>", allowed: html.allow(["p[title][onclick]"])).toString() == "<p title=\"a&#39;b\">x</p>"
+  assert html.sanitize("<script>x</script><style>y</style>", allowed: html.allow(["script", "style"])).toString() == ""
+}
+
+test "text for reading" {
+  let mail = """
+    <html><head><title>News</title><style>p { color: red }</style></head>
+    <body>
+      <h1>Hello&nbsp;there</h1>
+      <p>This   is
+         the <b>first</b> paragraph.<br>With a break.</p>
+      <ul><li>one</li><li>two<ul><li>nested</li></ul></li></ul>
+      <ol start=3><li>three</li><li>four</li></ol>
+      <table><tr><th>a</th><th>b</th></tr><tr><td>1</td><td>2</td></tr></table>
+      <pre>  kept
+    as is</pre>
+      <script>ignored()</script>
+      <div>last</div>
+    </body></html>
+    """
+  assert html.text(mail) == "Hello\u{A0}there\n\nThis is the first paragraph.\nWith a break.\n\n- one\n- two\n  - nested\n3. three\n4. four\na\tb\n1\t2\n  kept\nas is\nlast"
+  assert html.text("") == ""
+  assert html.text("plain") == "plain"
+  assert html.text("<p>a</p><p>b</p>") == "a\n\nb"
+  assert html.text("a<br><br>b") == "a\n\nb"
+}
+
+test "nesting deeper than maxDepth is flattened" (timeout: "20s") {
+  let deep = "${"<div>".repeat(100000)}x${"</div>".repeat(100000)}"
+  let doc = html.parse(deep, maxDepth: 64)
+  var depth = 0
+  var e = doc.body() ?? doc.root
+  while let next = e.elements().first() {
+    e = next
+    depth += 1
+  }
+  assert depth < 64
+  assert e.text() == "x"
+  assert html.text(deep) == "x"
+  let bold = clean("${"<b>".repeat(50000)}x")
+  assert bold.startsWith("<b>".repeat(255)) && bold.contains("x") && bold.length < 50000 * 8
+  let nested = html.parse("<table><tr><td>".repeat(20000))
+  assert nested.root.descendants().length > 0
+}
+
+test "misnested formatting can't make a tree much bigger than its page" (timeout: "20s") {
+  let opened = MutList.empty<string>()
+  for i in 0..300 { opened.push("<b id=${i}>") }
+  let page = "${opened.join("")}${"<p>x</p>".repeat(20000)}"
+  let doc = html.parse(page)
+  assert doc.root.descendants().length < 2 * page.length
+  let names = MutList.empty<string>()
+  for i in 0..20000 { names.push("a${i % 5000}=1") }
+  let attributes = "<p ${names.join(" ")}>"
+  assert html.parse(attributes).body()?.elements()[0].attributes.length == Some(5000)
+}
+
+test "a page that stops anywhere still reads" {
+  let whole = "<!DOCTYPE html><html><head><title>t</title></head><body><p class=\"a\">x &amp; y<!-- c --><table><tr><td>1</td></tr></table></body></html>"
+  for i in 0..=whole.length {
+    let doc = html.parse(whole.slice(0, to: i))
+    assert doc.root.tag == "html"
+    let _ = html.text(whole.slice(0, to: i))
+    let _ = html.sanitize(whole.slice(0, to: i))
+  }
+}
+
+test "carriage returns and NUL" {
+  assert html.parse("<p>a\r\nb\rc</p>").body()?.text() == Some("a\nb\nc")
+  assert html.parse("<p>a\u{0}b</p>").body()?.text() == Some("a\u{FFFD}b")
+}

@@ -1,0 +1,11 @@
+<!-- Refused: A local element has substitutionGroup, which only a global one can have. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="head" type="xs:string"/>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="member" type="xs:string" substitutionGroup="head"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

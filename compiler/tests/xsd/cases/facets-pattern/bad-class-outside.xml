@@ -1,0 +1,4 @@
+<!-- wrong: class: d is in neither range -->
+<root>
+  <class>abd</class>
+</root>

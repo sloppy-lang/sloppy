@@ -1,0 +1,13 @@
+// `add` returns a date, not a `Result`, so leaving the range is a panic rather than a wrong date.
+import std/time.*
+
+fn main() {
+  let last = match PlainDate.of(275760, 12, 31) {
+    Ok(d) => d
+    Err(e) => panic("${e}")
+  }
+  print(last.toString()) // expect: +275760-12-31
+  print(last.add(days: 1).toString())
+}
+// expect-exit: 101
+// expect-stderr: <time>:

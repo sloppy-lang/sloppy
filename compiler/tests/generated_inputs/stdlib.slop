@@ -1,0 +1,101 @@
+// What should hold of the standard library for every value, which test.sh runs on many seeds. Three of these found bugs when they were
+// written: an `Instant` in the last second an `int` of nanoseconds holds wasn't read back, an `f32`'s largest value wasn't read back from JSON,
+// and a CSV field that started with a byte order mark lost it.
+import std/test { any }
+import std/json
+import std/yaml
+import std/toml
+import std/csv
+import std/collections { Map, Set }
+import std/uuid { Uuid }
+import std/semver { Version }
+import std/time { PlainDate, PlainTime, PlainDateTime, Instant }
+import std/decimal { Decimal }
+import std/money { Money }
+import std/url
+
+// JSON has no NaN or infinity, and `json.encode` panics for one, as it says, so these hold only finite ones.
+type Real(float) where self.isFinite()
+type Real32(f32) where float(self).isFinite()
+type Line = { sku: string, quantity: i32, price: Decimal, note: string? }
+type Customer = { id: Uuid, name: string, tags: Set<string>, scores: Map<string, int>, since: PlainDate }
+type Order =
+  | Draft { customer: Customer, lines: List<Line> }
+  | Paid { customer: Customer, lines: List<Line>, paid: Instant, total: Money }
+  | Cancelled(string)
+  | Lost
+type Wide = { a: i8, b: u16, c: u64, d: Real32, e: Char, f: Bytes, g: (int, bool), h: Duration, i: PlainDateTime, j: List<List<u8>>, k: Real }
+type Settings = { name: string, port: u16, hosts: List<string>, limits: Map<string, int>, ratio: Real }
+
+sim test "an order survives JSON" {
+  let order = any<Order>()
+  assert json.decode<Order>(json.encode(order)) == Ok(order)
+}
+
+sim test "every kind of field survives JSON" {
+  let wide = any<Wide>()
+  assert json.decode<Wide>(json.encode(wide)) == Ok(wide)
+}
+
+sim test "settings survive YAML and TOML" {
+  let s = any<Settings>()
+  assert yaml.decode<Settings>(yaml.encode(s)) == Ok(s)
+  assert toml.decode<Settings>(toml.encode(s)) == Ok(s)
+}
+
+sim test "rows survive CSV" {
+  let rows = any<List<List<string>>>()
+  if !rows.any(row => row.isEmpty()) {
+    assert csv.parse(csv.write(rows)) == Ok(rows)
+  }
+}
+
+sim test "debug never panics" {
+  let _ = debug(any<Order>())
+  let _ = debug(any<Map<(string, Char), List<int?>>>())
+}
+
+sim test "split, replace and join agree" {
+  let text = any<string>()
+  let sep = any<string>()
+  let to = any<string>()
+  if sep != "" {
+    assert text.split(sep).join(sep) == text
+    assert text.replace(sep, to) == text.split(sep).join(to)
+  }
+}
+
+sim test "sorted is in order and has the same items" {
+  let xs = any<List<int>>()
+  let sorted = xs.sorted()
+  assert sorted.length == xs.length
+  for i in 1..sorted.length { assert sorted[i - 1] <= sorted[i] }
+  for x in xs { assert sorted.filter(y => y == x).length == xs.filter(y => y == x).length }
+}
+
+sim test "what's written is read back" {
+  let n = any<int>()
+  assert n.toString(radix: 36).toInt(radix: 36) == Some(n)
+  let x = any<Real>()
+  assert x.value.toString().toFloat() == Some(x.value)
+  let b = any<Bytes>()
+  assert Bytes.fromBase64(b.toBase64(url: true, padding: false), url: true) == Ok(b)
+  let d = any<Duration>()
+  assert Duration.parse(d.toString()) == Ok(d)
+  let v = any<Version>()
+  assert Version.parse(v.toString()) == Ok(v)
+  let date = any<PlainDate>()
+  assert PlainDate.parse(date.toString()) == Ok(date)
+  let time = any<PlainTime>()
+  assert PlainTime.parse(time.toString()) == Ok(time)
+  let instant = any<Instant>()
+  assert Instant.parse(instant.toString()) == Ok(instant)
+  let amount = any<Decimal>()
+  assert Decimal.parse(amount.toString()) == Ok(amount)
+  let money = any<Money>()
+  assert Money.parse(money.toString()) == Ok(money)
+  let id = any<Uuid>()
+  assert Uuid.parse(id.toString()) == Ok(id)
+  let segment = any<string>()
+  assert url.decode(url.encodeSegment(segment)) == segment
+}

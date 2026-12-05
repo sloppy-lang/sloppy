@@ -1,0 +1,131 @@
+// What `insert ... values ${rows}` costs a program on PostgreSQL, against a loop of single inserts in a transaction. run.sh runs it beside
+// candidates_pg.c, which times other ways of sending the same rows. `sloppy run --release benchmarks/sql/insert.slop` with DATABASE_URL set.
+// Each line is a table, a row count, a case, a way, and the median and fastest of the runs in milliseconds.
+import std/time { Instant, Now }
+import std/sql { UniqueViolation, DbError, Db }
+import std/env
+
+schema {
+  create table bench_narrow (id bigint generated always as identity primary key, a int8 not null, b int8 not null);
+  create table bench_wide (id bigint generated always as identity primary key, sku text not null unique, qty int8 not null, note text, price float8 not null, active bool not null, at timestamptz not null);
+}
+
+alias Failed = UniqueViolation | DbError
+
+type Narrow = { a: int, b: int }
+type Wide = { sku: string, qty: int, note: string?, price: float, active: bool, at: Instant }
+
+fn narrowRows(n: int): List<Narrow> {
+  let rows: MutList<Narrow> = MutList.empty()
+  for k in 0..n { rows.push(Narrow { a: k, b: k * 7 }) }
+  return rows.freeze()
+}
+
+fn wideRows(n: int): List<Wide> {
+  let base = Instant.fromEpochSeconds(1795514400)
+  let rows: MutList<Wide> = MutList.empty()
+  for k in 0..n {
+    rows.push(Wide {
+      sku: "sku-${k}",
+      qty: k,
+      note: if k % 3 == 0 { None } else { Some("note ${k}") },
+      price: float(k) * 0.5 + 0.25,
+      active: k % 2 == 1,
+      at: base.add(Duration.nanos(k * 1000001000)),
+    })
+  }
+  return rows.freeze()
+}
+
+fn addNarrow(db: Db, rows: List<Narrow>) {
+  return db.sql { insert into bench_narrow (a, b) values ${rows} }
+}
+
+fn addNarrowReturning(db: Db, rows: List<Narrow>) {
+  return db.sql { insert into bench_narrow (a, b) values ${rows} returning id }
+}
+
+fn addWide(db: Db, rows: List<Wide>) {
+  return db.sql { insert into bench_wide (sku, qty, note, price, active, at) values ${rows} }
+}
+
+fn addWideReturning(db: Db, rows: List<Wide>) {
+  return db.sql { insert into bench_wide (sku, qty, note, price, active, at) values ${rows} returning id }
+}
+
+fn upsertWide(db: Db, rows: List<Wide>) {
+  return db.sql {
+    insert into bench_wide (sku, qty, note, price, active, at) values ${rows}
+    on conflict (sku) do update set qty = excluded.qty
+    returning id
+  }
+}
+
+fn addWideOne(db: Db, row: Wide) {
+  return db.sql { insert into bench_wide (sku, qty, note, price, active, at) values (${row.sku}, ${row.qty}, ${row.note}, ${row.price}, ${row.active}, ${row.at}) }
+}
+
+fn reset(db: Db): Result<void, Failed> {
+  try db.sql { truncate bench_narrow, bench_wide restart identity }
+  try db.sql { checkpoint }
+  return Ok()
+}
+
+// The median and the fastest of `runs`, after one that isn't counted. `prepare` runs before each, untimed. Each case has a connection of its own, as in
+// candidates_pg.c, so no case runs on a server process that the cases before it have warmed up. On a server built on musl, as the Alpine images are, that
+// alone can make `on conflict` twice as fast.
+fn timed(label: string, runs: int, url: string, prepare: mutable fn(Db): Result<void, Failed>, work: mutable fn(Db): Result<int, Failed>): Result<void, Failed> {
+  let db = try Db.connect(url)
+  let times: MutList<int> = MutList.empty()
+  for r in 0..runs + 1 {
+    try prepare(db)
+    let started = Now.instant()
+    let _ = try work(db)
+    let took = Now.instant().since(started).totalNanos()
+    if r > 0 { times.push(took) }
+  }
+  let sorted = times.freeze().sortedBy(t => t)
+  print("${label}\t${ms(sorted[sorted.length / 2])}\t${ms(sorted[0])}")
+  return Ok()
+}
+
+fn ms(nanos: int): string {
+  let tenths = (nanos + 50000) / 100000
+  return "${tenths / 10}.${tenths % 10}"
+}
+
+fn main(args: List<string>): Result<void, Failed> {
+  let url = env.get("DATABASE_URL") ?? panic("set DATABASE_URL")
+  let runs = (args.first() ?? "7").toInt() ?? 7
+  let only = (args.get(1) ?? "0").toInt() ?? 0
+  let db = try Db.connect(url)
+  try db.sql { drop table if exists bench_narrow, bench_wide }
+  try db.sql { create table bench_narrow (id bigint generated always as identity primary key, a int8 not null, b int8 not null) }
+  try db.sql { create table bench_wide (id bigint generated always as identity primary key, sku text not null unique, qty int8 not null, note text, price float8 not null, active bool not null, at timestamptz not null) }
+  for n in [10000, 100000] {
+    if only != 0 && n != only { continue }
+    let narrow = narrowRows(n)
+    let wide = wideRows(n)
+    let evens = wide.filter(row => (row.qty % 2) == 0)
+    try timed("narrow\t${n}\tplain\tvalues list", runs, url, reset, c => addNarrow(c, narrow))
+    try timed("narrow\t${n}\treturning\tvalues list", runs, url, reset, c => Ok((try addNarrowReturning(c, narrow)).length))
+    try timed("wide\t${n}\tplain\tvalues list", runs, url, reset, c => addWide(c, wide))
+    try timed("wide\t${n}\treturning\tvalues list", runs, url, reset, c => Ok((try addWideReturning(c, wide)).length))
+    // Half the rows are there already, so half conflict.
+    let halfThere = (c: Db) => {
+      try c.sql { truncate bench_narrow, bench_wide restart identity }
+      let _ = try addWide(c, evens)
+      try c.sql { checkpoint }
+      return Ok()
+    }
+    try timed("wide\t${n}\ton conflict\tvalues list", runs, url, halfThere, c => Ok((try upsertWide(c, wide)).length))
+    if n == 10000 {
+      try timed("wide\t${n}\tplain\tloop of single inserts", runs, url, reset, c => c.transaction(() => {
+        for row in wide { let _ = try addWideOne(c, row) }
+        return Ok(0)
+      }))
+    }
+  }
+  try db.sql { drop table bench_narrow, bench_wide }
+  return Ok()
+}

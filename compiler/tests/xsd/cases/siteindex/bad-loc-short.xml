@@ -1,0 +1,14 @@
+<!-- wrong: loc of the third sitemap is /s3.xml, 7 characters, and at least 12 are needed -->
+<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <sitemap>
+    <loc>https://www.example.com/sitemap1.xml.gz</loc>
+    <lastmod>2026-03-01T18:23:17+00:00</lastmod>
+  </sitemap>
+  <sitemap>
+    <loc>https://www.example.com/sitemap2.xml.gz</loc>
+    <lastmod>2026-01-01</lastmod>
+  </sitemap>
+  <sitemap>
+    <loc>/s3.xml</loc>
+  </sitemap>
+</sitemapindex>

@@ -1,0 +1,4184 @@
+#+build !wasi
+package sloppy
+
+import "core:fmt"
+import "core:hash"
+import "core:mem/virtual"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
+import "core:strconv"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "core:testing"
+import "core:thread"
+import "core:time"
+
+TESTS_DIR :: "tests"
+PROJECTS :: TESTS_DIR + "/projects"
+
+list_slop :: proc(dir: string) -> []string {
+	entries, err := os.read_all_directory_by_path(dir, context.allocator)
+	assert(err == nil, "can't read the tests directory; run `odin test src` from compiler/")
+	paths := make([dynamic]string)
+	for e in entries {
+		if strings.has_suffix(e.name, ".slop") {
+			append(&paths, e.fullpath)
+		} else if e.type == .Directory {
+			// A directory is one program, if there's any Sloppy in it. `run/support` has none.
+			inside, _ := os.read_all_directory_by_path(e.fullpath, context.allocator)
+			for f in inside {
+				if strings.has_suffix(f.name, ".slop") {
+					append(&paths, e.fullpath)
+					break
+				}
+			}
+		}
+	}
+	slice.sort(paths[:])
+	return paths[:]
+}
+
+// The same program with one of its files replaced, as if that one were being edited.
+with_text :: proc(original: ^Source_File, part: Source_Part, text: string) -> ^Source_File {
+	if len(original.parts) == 0 {
+		file := new(Source_File)
+		file.path = original.path
+		file.text = text
+		return file
+	}
+	paths := make([]string, len(original.parts))
+	texts := make([]string, len(original.parts))
+	for p, i in original.parts {
+		paths[i] = p.path
+		texts[i] = p.path == part.path ? text : original.text[p.start:p.end]
+	}
+	return join_files(original.path, paths, texts)
+}
+
+// The parser tells a keyword by its kind and this text, and the lexer by `keyword_kind`, so the two must agree.
+@(test)
+each_keyword_kind_has_its_text :: proc(t: ^testing.T) {
+	for kind in Token_Kind.Fn ..= Token_Kind.False {
+		found, is_keyword := keyword_kind(KEYWORD_TEXT[kind])
+		testing.expectf(t, is_keyword && found == kind, "KEYWORD_TEXT[.%v] is %q, which the lexer reads as .%v", kind, KEYWORD_TEXT[kind], found)
+	}
+}
+
+@(test)
+samples_are_accepted :: proc(t: ^testing.T) {
+	paths := list_slop(TESTS_DIR + "/ok")
+	testing.expect(t, len(paths) >= 4, "the samples should be there")
+	for path in paths {
+		file := load_file(path)
+		check_program(file)
+		if len(file.diagnostics) > 0 {
+			testing.expectf(t, false, "%s should have no errors, but:\n%s", path, format_diagnostics(file))
+		}
+	}
+}
+
+// What a fixture line asks for: an error, or another place an error points at, whose text contains `text`, and when `underlined` is given,
+// whose span covers exactly that.
+@(private = "file")
+Expected :: struct {
+	text:           string,
+	underlined:     string,
+	has_underlined: bool,
+}
+
+// What a line asks for of one kind, `error` or `related`. `// error: text` asks for one error, and a line with two says it twice:
+// `// error: one // error: two`. ``// error `x`: text`` also says the error underlines exactly `x`. `// related: text` is the same for
+// another place an error points at, as where a name was first declared.
+@(private = "file")
+expected_on :: proc(line, kind: string) -> []Expected {
+	out := make([dynamic]Expected, context.temp_allocator)
+	mark := fmt.tprintf("// %s", kind)
+	rest := line
+	for {
+		at := strings.index(rest, mark)
+		if at < 0 do break
+		rest = rest[at + len(mark):]
+		e: Expected
+		if strings.has_prefix(rest, " `") {
+			close := strings.index(rest[2:], "`: ")
+			if close < 0 do continue
+			e.underlined, e.has_underlined = rest[2:2 + close], true
+			rest = rest[2 + close + 1:]
+		}
+		if !strings.has_prefix(rest, ": ") do continue
+		rest = rest[2:]
+		next := len(rest)
+		for other in ([]string{"// error", "// related"}) do if k := strings.index(rest, other); k >= 0 do next = min(next, k)
+		e.text = strings.trim_space(rest[:next])
+		append(&out, e)
+	}
+	return out[:]
+}
+
+// The errors whose span may cover more than one line, by how their message starts. They're about what a whole closure gives, which its
+// whole body decides.
+@(private = "file")
+SPANS_LINES := []string{
+	"this closure's result",
+	"`parallel` can't use",
+	"`parallelMap` can't use",
+}
+
+@(private = "file")
+spans_lines :: proc(message: string) -> bool {
+	for start in SPANS_LINES do if strings.has_prefix(message, start) do return true
+	return false
+}
+
+// An error, or another place one points at, as a fixture line is held to it.
+@(private = "file")
+Found :: struct {
+	text, help: string,
+	pos:        Pos,
+	end:        int,
+}
+
+// Each line with `// error: text` must get an error containing that text, and no other line may get one. A line with two errors says
+// `// error: one // error: two`, and every error on a line has to be one it asks for, each asked for once. ``// error `x`: text`` also asks
+// that the error underline exactly `x`. `// related: text` is the same for the other places errors point at. Whatever the line says, every
+// error's line and column have to be where its offset is, and its span has to end in the same file, after it starts, on the same line.
+// A migration or a settings file with a mistake in it is held to the same, from its own comments: `-- // error: text` in SQL.
+@(test)
+mistakes_get_the_right_errors :: proc(t: ^testing.T) {
+	paths := list_slop(TESTS_DIR + "/err")
+	testing.expect(t, len(paths) >= 8, "the mistakes should be there")
+	total := 0
+	// An arena for each, emptied after it: the test runner's own allocator gets slower with everything it's asked for.
+	arena: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
+	defer virtual.arena_destroy(&arena)
+	for path in paths {
+		context.allocator = virtual.arena_allocator(&arena)
+		defer free_all(context.allocator)
+		file := load_file(path)
+		check_program(file)
+		// Mistakes that only show once a generic function or a template is made for a type, as `sloppy check` reports them.
+		if !program_has_errors(file) do check_generated_code(file)
+		// Errors in code made from a query are shown at the query, as they are to a person.
+		move_to_queries(file)
+		// A mistake in a file that isn't Sloppy, as a migration, is said in that file, which says what it expects in a comment as well.
+		sources := make([dynamic]^Source_File, context.temp_allocator)
+		append(&sources, file)
+		for other in c.root_files do append(&sources, other)
+		for file in sources do for part in parts_of(file) {
+			text := file.text[part.start:part.end]
+			lines := strings.split_lines(text)
+			errors_on := make([][dynamic]Found, len(lines), context.temp_allocator)
+			related_on := make([][dynamic]Found, len(lines), context.temp_allocator)
+			// Where a place is, and whether it's sound: where its offset says, with its span in its file and on its line.
+			place :: proc(t: ^testing.T, file: ^Source_File, part: Source_Part, f: Found, what: string) -> (line: int, ok: bool) {
+				if f.pos.offset < part.start || f.pos.offset > part.end {
+					testing.expectf(t, false, "%s: %s at offset %d, outside its file: %s", part.path, what, f.pos.offset, f.text)
+					return 0, false
+				}
+				before := file.text[part.start:f.pos.offset]
+				line_start := strings.last_index_byte(before, '\n') + 1
+				if strings.has_prefix(before[line_start:], BYTE_ORDER_MARK) do line_start += len(BYTE_ORDER_MARK)
+				line = strings.count(before, "\n") + 1
+				col := strings.rune_count(before[line_start:]) + 1
+				testing.expectf(t, int(f.pos.line) == line && int(f.pos.col) == col, "%s:%d:%d: %s whose offset is at %d:%d: %s", part.path, f.pos.line, f.pos.col, what, line, col, f.text)
+				if f.end < f.pos.offset || f.end > part.end {
+					testing.expectf(t, false, "%s:%d:%d: %s ending at offset %d, before it starts or outside its file: %s", part.path, line, col, what, f.end, f.text)
+				} else if strings.contains(file.text[f.pos.offset:f.end], "\n") && !spans_lines(f.text) {
+					testing.expectf(t, false, "%s:%d:%d: %s underlining more than its line: %s", part.path, line, col, what, f.text)
+				}
+				return line, true
+			}
+			for d in file.diagnostics {
+				// A mistake in a message's format string shows up as `%!(...)`.
+				testing.expectf(t, !strings.contains(d.message, "%!") && !strings.contains(d.help, "%!"), "%s:%d: a garbled message: %s (%s)", part.path, d.pos.line, d.message, d.help)
+				if path_at(file, d.pos.offset) == part.path {
+					if line, ok := place(t, file, part, {d.message, d.help, d.pos, d.end}, "an error"); ok do append(&errors_on[line - 1], Found{d.message, d.help, d.pos, d.end})
+				}
+			}
+			for source in sources do for d in source.diagnostics do for r in d.related {
+				if related_file(source, r) != file || path_at(file, r.pos.offset) != part.path do continue
+				if line, ok := place(t, file, part, {r.label, "", r.pos, r.end}, "a related place"); ok do append(&related_on[line - 1], Found{r.label, "", r.pos, r.end})
+			}
+			for line, i in lines {
+				total += held_to(t, file, part.path, i + 1, expected_on(line, "error"), errors_on[i][:], "error")
+				held_to(t, file, part.path, i + 1, expected_on(line, "related"), related_on[i][:], "related place")
+			}
+		}
+	}
+	testing.expect(t, total > 80, "there should be plenty of checked mistakes")
+	fmt.printfln("checked %d deliberate mistakes", total)
+}
+
+// Pairs what a line asks for with what's on it, as many as can be, so one asking for less can't take what only a longer one fits. What's
+// left over on either side is a failure. Says how many were asked for.
+@(private = "file")
+held_to :: proc(t: ^testing.T, file: ^Source_File, path: string, line: int, wants: []Expected, found: []Found, what: string) -> int {
+	fits :: proc(want: Expected, f: Found) -> bool {
+		return strings.contains(f.text, want.text) || strings.contains(f.help, want.text)
+	}
+	pair :: proc(w: int, wants: []Expected, found: []Found, owner: []int, tried: []bool) -> bool {
+		for f, j in found {
+			if tried[j] || !fits(wants[w], f) do continue
+			tried[j] = true
+			if owner[j] < 0 || pair(owner[j], wants, found, owner, tried) {
+				owner[j] = w
+				return true
+			}
+		}
+		return false
+	}
+	owner := make([]int, len(found), context.temp_allocator)
+	slice.fill(owner, -1)
+	for want, w in wants {
+		if pair(w, wants, found, owner, make([]bool, len(found), context.temp_allocator)) do continue
+		texts := make([dynamic]string, context.temp_allocator)
+		for f in found do append(&texts, f.text)
+		testing.expectf(t, false, "%s:%d: expected %s %s containing %q, but got %v", path, line, what == "error" ? "an" : "a", what, want.text, texts[:])
+	}
+	for f, j in found {
+		if owner[j] < 0 {
+			testing.expectf(t, false, "%s:%d:%d: unexpected %s, underlining `%s`: %s", path, f.pos.line, f.pos.col, what, file.text[f.pos.offset:max(f.end, f.pos.offset)], f.text)
+		} else if want := wants[owner[j]]; want.has_underlined {
+			under := file.text[f.pos.offset:max(f.end, f.pos.offset)]
+			testing.expectf(t, under == want.underlined, "%s:%d:%d: expected `%s` underlined, but it's `%s`: %s", path, line, f.pos.col, want.underlined, under, f.text)
+		}
+	}
+	return len(wants)
+}
+
+
+// Whether this process takes a sweep's `i`th file. `test.sh` splits a sweep by running it several times with SLOPPY_SWEEP_SHARD set, "2/6" for the
+// third of six: the checker's state is global, so it can't use threads. Without it, every file is taken.
+sweep_takes :: proc(i: int) -> bool {
+	which, _, count := strings.partition(os.get_env("SLOPPY_SWEEP_SHARD", context.temp_allocator), "/")
+	shard, shard_ok := strconv.parse_int(which)
+	shards, shards_ok := strconv.parse_int(count)
+	return !shard_ok || !shards_ok || shards < 1 || i % shards == shard
+}
+
+// A compiler spends most of its life looking at half-typed code, so it has to survive any of it.
+@(test)
+broken_code_does_not_crash :: proc(t: ^testing.T) {
+	if TEST_TIER != "all" do return
+	paths := slice.concatenate([][]string{list_slop(TESTS_DIR + "/ok"), list_slop(TESTS_DIR + "/err")})
+	// The compiler never frees anything: right for one program, but tens of gigabytes for all of these.
+	arena: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
+	defer virtual.arena_destroy(&arena)
+	check_alone :: proc(arena: ^virtual.Arena, program: ^Source_File, part: Source_Part, pieces: ..string) {
+		context.allocator = virtual.arena_allocator(arena)
+		check_program(with_text(program, part, strings.concatenate(pieces)))
+		free_all(context.allocator)
+		free_all(context.temp_allocator)
+	}
+	runs := 0
+	for path, i in paths {
+		if !sweep_takes(i) do continue
+		program := load_file(path)
+		for part in parts_of(program) {
+			original := program.text[part.start:part.end]
+			step := max(len(original) / 150, 1)
+			for cut := 0; cut < len(original); cut += step {
+				// Cut short, as if still typing.
+				check_alone(&arena, program, part, original[:cut])
+				// With a piece missing from the middle.
+				check_alone(&arena, program, part, original[:cut], original[min(cut + 7, len(original)):])
+				runs += 2
+			}
+		}
+	}
+	fmt.printfln("survived %d broken programs", runs)
+}
+
+// What a sweep through `.feature` files puts in place of a line or a piece of one: what means something to Gherkin, quotes and holes, and what
+// a scanner can trip on, as a NUL, bytes that aren't UTF-8, a line break in the middle, and words long enough that something slow takes ages.
+@(private = "file")
+AWKWARD := []string{"|", "\"", "'", "${", "@", "<x>", "\"\"\"", "{", "}", "\\", "#", ":", "\x00", "\xff\xfe", "\r\n", "Given", "Examples:"}
+
+// A long line, in one word, in many, and as what was there again and again, which has a step's own words all through it: a match tried at
+// every place in such a line took 42 s on 1,200 characters.
+@(private = "file")
+LONG_LINES :: 3
+
+@(private = "file")
+Breakage :: struct {
+	kind: enum {
+		Cut, // ends at `at`
+		Without_Line, // line `at` taken out
+		Line_Twice,
+		Lines_Swapped, // line `at` and the next
+		Line_Is, // line `at`'s text, after its indentation, is the `with`th awkward piece
+		Piece_Is, // the piece from `at` to `end` is
+	},
+	at, end, with: int,
+}
+
+// Each way a file is broken, in a fixed order, so each case has a number to share out by and to name if it fails. A `.feature` file gets every third
+// line and about a third of its pieces replaced, which in a measure kept 195 of 196 different errors and all of Gherkin's own, for a third of the time.
+@(private = "file")
+breakages :: proc(text: string, is_feature: bool) -> []Breakage {
+	out := make([dynamic]Breakage)
+	starts := make([dynamic]int)
+	append(&starts, 0)
+	for ch, i in transmute([]u8)text do if ch == '\n' && i + 1 < len(text) do append(&starts, i + 1)
+	ways := len(AWKWARD) + LONG_LINES
+	for start in starts[1:] do append(&out, Breakage{kind = .Cut, at = start - 1})
+	step := max(len(text) / 150, 1)
+	for at := 0; at < len(text); at += step do append(&out, Breakage{kind = .Cut, at = at})
+	for _, line in starts {
+		append(&out, Breakage{kind = .Without_Line, at = line}, Breakage{kind = .Line_Twice, at = line})
+		if line + 1 < len(starts) do append(&out, Breakage{kind = .Lines_Swapped, at = line})
+		if !is_feature || line % 3 == 0 do for with in 0 ..< ways do append(&out, Breakage{kind = .Line_Is, at = line, with = with})
+	}
+	// Pieces between spaces, as many as a line has; in a long file, every so many of them.
+	pieces := make([dynamic][2]int)
+	for i := 0; i < len(text); {
+		if text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r' {
+			i += 1
+			continue
+		}
+		start := i
+		for i < len(text) && text[i] != ' ' && text[i] != '\t' && text[i] != '\n' && text[i] != '\r' do i += 1
+		append(&pieces, [2]int{start, i})
+	}
+	stride := max(len(pieces) / (is_feature ? 27 : 80), 1)
+	for k := 0; k < len(pieces); k += stride {
+		for with in 0 ..< ways do append(&out, Breakage{kind = .Piece_Is, at = pieces[k][0], end = pieces[k][1], with = with})
+	}
+	return out[:]
+}
+
+@(private = "file")
+awkward_piece :: proc(with: int, own: string) -> string {
+	if with < len(AWKWARD) do return AWKWARD[with]
+	if with == len(AWKWARD) do return strings.repeat("a", 1200)
+	if with == len(AWKWARD) + 1 || strings.trim_space(own) == "" do return strings.repeat("word ", 240)
+	again := strings.concatenate({strings.trim_space(own), " "})
+	return strings.repeat(again, 1200 / len(again) + 1)
+}
+
+@(private = "file")
+broken_text :: proc(text: string, b: Breakage) -> string {
+	line_end :: proc(text: string, at: int) -> int {
+		end := strings.index_byte(text[at:], '\n')
+		return end < 0 ? len(text) : at + end + 1
+	}
+	starts := make([dynamic]int)
+	append(&starts, 0)
+	for ch, i in transmute([]u8)text do if ch == '\n' && i + 1 < len(text) do append(&starts, i + 1)
+	switch b.kind {
+	case .Cut:
+		return text[:b.at]
+	case .Without_Line:
+		start := starts[b.at]
+		return strings.concatenate({text[:start], text[line_end(text, start):]})
+	case .Line_Twice:
+		start := starts[b.at]
+		end := line_end(text, start)
+		line := text[start:end]
+		if !strings.has_suffix(line, "\n") do line = strings.concatenate({line, "\n"})
+		return strings.concatenate({text[:start], line, text[start:]})
+	case .Lines_Swapped:
+		start, middle := starts[b.at], starts[b.at + 1]
+		end := line_end(text, middle)
+		second := text[middle:end]
+		if !strings.has_suffix(second, "\n") do second = strings.concatenate({second, "\n"})
+		return strings.concatenate({text[:start], second, text[start:middle], text[end:]})
+	case .Line_Is:
+		start := starts[b.at]
+		end := line_end(text, start)
+		indent := start
+		for indent < end && (text[indent] == ' ' || text[indent] == '\t') do indent += 1
+		return strings.concatenate({text[:indent], awkward_piece(b.with, text[indent:end]), "\n", text[end:]})
+	case .Piece_Is:
+		return strings.concatenate({text[:b.at], awkward_piece(b.with, text[b.at:b.end]), text[b.end:]})
+	}
+	return text
+}
+
+@(private = "file")
+awkward_said :: proc(with: int) -> string {
+	if with < len(AWKWARD) do return fmt.aprintf("%q", AWKWARD[with])
+	long := []string{"1,200 `a`s", "240 words", "itself again to 1,200 characters"}
+	return long[with - len(AWKWARD)]
+}
+
+@(private = "file")
+breakage_said :: proc(b: Breakage) -> string {
+	switch b.kind {
+	case .Cut: return fmt.aprintf("cut at byte %d", b.at)
+	case .Without_Line: return fmt.aprintf("without line %d", b.at + 1)
+	case .Line_Twice: return fmt.aprintf("line %d twice", b.at + 1)
+	case .Lines_Swapped: return fmt.aprintf("lines %d and %d swapped", b.at + 1, b.at + 2)
+	case .Line_Is: return fmt.aprintf("line %d's text as %s", b.at + 1, awkward_said(b.with))
+	case .Piece_Is: return fmt.aprintf("bytes %d to %d as %s", b.at, b.end, awkward_said(b.with))
+	}
+	return ""
+}
+
+// How long checking one broken file can take before it counts as a blow-up: a few milliseconds is usual, so this is room for a machine running
+// everything else at once. Past `SWEEP_HANG_SECONDS` it isn't going to end, and the process says which case it was and stops.
+@(private = "file")
+SWEEP_SLOW_SECONDS :: 3
+@(private = "file")
+SWEEP_HANG_SECONDS :: 30
+
+// What the case being checked is, said by a signal handler if it doesn't end or it crashes, as the crash itself only says where in the compiler.
+@(private = "file")
+sweep_case: [1024]u8
+@(private = "file")
+sweep_case_len: int
+@(private = "file")
+SWEEP_CRASHES :: [?]posix.Signal{.SIGILL, .SIGSEGV, .SIGBUS, .SIGTRAP, .SIGFPE, .SIGABRT}
+@(private = "file")
+sweep_runners: [len(SWEEP_CRASHES)]posix.sigaction_t
+
+@(private = "file")
+sweep_hung :: proc "c" (sig: posix.Signal) {
+	said := " didn't end in time\n"
+	posix.write(2, &sweep_case[0], uint(sweep_case_len))
+	posix.write(2, raw_data(said), len(said))
+	_exit(1)
+}
+
+// Says which case it was, then gives the signal back to the test runner's handler, which it meets again as the crash happens again.
+@(private = "file")
+sweep_crashed :: proc "c" (sig: posix.Signal) {
+	said := " crashed\n"
+	posix.write(2, &sweep_case[0], uint(sweep_case_len))
+	posix.write(2, raw_data(said), len(said))
+	for crash, i in SWEEP_CRASHES do if crash == sig do posix.sigaction(sig, &sweep_runners[i], nil)
+}
+
+// A `.feature` file is text someone types too, so checking one never crashes or takes ages, however it's broken, and nor does checking its steps
+// while it's whole. A table row that was a lone `|` crashed the compiler, and a long line took 42 s, both found by reading the code.
+@(test)
+broken_features_do_not_crash :: proc(t: ^testing.T) {
+	if TEST_TIER != "all" do return
+	programs := make([dynamic]string)
+	for dir in ([]string{TESTS_DIR + "/ok", TESTS_DIR + "/gherkin"}) {
+		entries, _ := os.read_all_directory_by_path(dir, context.allocator)
+		for e in entries {
+			if e.type != .Directory do continue
+			inside, _ := os.read_all_directory_by_path(e.fullpath, context.allocator)
+			for f in inside do if strings.has_suffix(f.name, ".feature") {
+				append(&programs, e.fullpath)
+				break
+			}
+		}
+	}
+	slice.sort(programs[:])
+	testing.expect(t, len(programs) >= 2, "the programs with `.feature` files should be there")
+	arena: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
+	defer virtual.arena_destroy(&arena)
+	posix.signal(.SIGALRM, sweep_hung)
+	// On a stack of its own, as running out of stack is one way to crash, and the handler couldn't run on the one that ran out.
+	handler_stack := make([]byte, 256 * 1024)
+	alternate := posix.stack_t{ss_sp = raw_data(handler_stack), ss_size = len(handler_stack)}
+	previous_stack: posix.stack_t
+	posix.sigaltstack(&alternate, &previous_stack)
+	defer posix.sigaltstack(&previous_stack, nil)
+	crashed := posix.sigaction_t{sa_handler = sweep_crashed, sa_flags = {.ONSTACK}}
+	for crash, i in SWEEP_CRASHES do posix.sigaction(crash, &crashed, &sweep_runners[i])
+	defer for crash, i in SWEEP_CRASHES do posix.sigaction(crash, &sweep_runners[i], nil)
+	if source_overrides == nil do source_overrides = make(map[string]string)
+	runs, number := 0, 0
+	for dir in programs {
+		program := load_file(dir)
+		files := make([dynamic]string)
+		for part in parts_of(program) do append(&files, part.path)
+		entries, _ := os.read_all_directory_by_path(dir, context.allocator)
+		for e in entries do if strings.has_suffix(e.name, ".feature") do append(&files, e.fullpath)
+		slice.sort(files[:])
+		for path in files {
+			data, err := os.read_entire_file(path, context.allocator)
+			if err != nil do continue
+			original := string(data)
+			whole, _ := absolute_path(path, context.allocator)
+			is_feature := strings.has_suffix(path, ".feature")
+			// A `.feature` file is read as the program is checked, so the program is as it is, and a `.slop` file is a part of it.
+			part := parts_of(program)[0]
+			for p in parts_of(program) do if p.path == path do part = p
+			for b in breakages(original, is_feature) {
+				number += 1
+				if !sweep_takes(number) do continue
+				{
+					context.allocator = virtual.arena_allocator(&arena)
+					text := broken_text(original, b)
+					sweep_case_len = copy(sweep_case[:], fmt.tprintf("checking %s with %s", path, breakage_said(b)))
+					if is_feature do source_overrides[whole] = text
+					started := time.tick_now()
+					posix.alarm(SWEEP_HANG_SECONDS)
+					check_program(with_text(program, part, is_feature ? original_part(program, part) : text))
+					posix.alarm(0)
+					took := time.duration_seconds(time.tick_since(started))
+					testing.expectf(t, took < SWEEP_SLOW_SECONDS, "checking %s with %s took %.1f s", path, breakage_said(b), took)
+					if is_feature do delete_key(&source_overrides, whole)
+				}
+				free_all(virtual.arena_allocator(&arena))
+				free_all(context.temp_allocator)
+				runs += 1
+			}
+		}
+	}
+	fmt.printfln("survived %d broken feature and step files", runs)
+}
+
+@(private = "file")
+original_part :: proc(program: ^Source_File, part: Source_Part) -> string {
+	return program.text[part.start:part.end]
+}
+
+@(test)
+errors_are_formatted_with_the_source :: proc(t: ^testing.T) {
+	file := new(Source_File)
+	file.path = "x.slop"
+	file.text = "fn f(a: int?): int {\n  return a\n}\n"
+	check_program(file)
+	text := format_diagnostics(file)
+	testing.expect(t, strings.contains(text, "x.slop:2:10: error: this return: expected `int`, but this is `int?`"), text)
+	testing.expect(t, strings.contains(text, "  return a\n"), text)
+	testing.expect(t, strings.contains(text, "         ^\n"), text)
+	testing.expect(t, strings.contains(text, "help: This might be empty."), text)
+}
+
+@(private = "file")
+string_of :: proc(t: ^testing.T, source: string) -> (String_Lit, ^Source_File) {
+	file := new(Source_File)
+	file.path = "x.slop"
+	file.text = source
+	ast := parse_file(file)
+	if len(ast.consts) != 1 do return {}, file
+	lit, _ := ast.consts[0].value.v.(String_Lit)
+	return lit, file
+}
+
+@(test)
+multiline_strings_lose_their_indentation :: proc(t: ^testing.T) {
+	lit, file := string_of(t, "let A = \"\"\"\n    one\n\n      two\n    three \"quoted\"\n    \"\"\"\n")
+	testing.expect_value(t, len(file.diagnostics), 0)
+	testing.expect_value(t, lit.segments[0], "one\n\n  two\nthree \"quoted\"")
+
+	// A closing delimiter at the left edge removes nothing, and the text can be empty.
+	lit, file = string_of(t, "let A = \"\"\"\n  kept\n\"\"\"\n")
+	testing.expect_value(t, lit.segments[0], "  kept")
+	lit, file = string_of(t, "let A = \"\"\"\n  \"\"\"\n")
+	testing.expect_value(t, len(file.diagnostics), 0)
+	testing.expect_value(t, lit.segments[0], "")
+
+	// Interpolation keeps its place, and an expression can span lines without being dedented.
+	lit, file = string_of(t, "let A = \"\"\"\n  a ${x}\n  b ${y} c\n  \"\"\"\n")
+	testing.expect_value(t, len(lit.parts), 2)
+	testing.expect_value(t, lit.segments[0], "a ")
+	testing.expect_value(t, lit.segments[1], "\nb ")
+	testing.expect_value(t, lit.segments[2], " c")
+
+	// Escapes work the same, and a backslash keeps `\"\"\"` from closing it.
+	lit, file = string_of(t, "let A = \"\"\"\n  tab\\tend \\\"\"\" \\$5\n  \"\"\"\n")
+	testing.expect_value(t, len(file.diagnostics), 0)
+	testing.expect_value(t, lit.segments[0], "tab\tend \"\"\" $5")
+
+	lit, file = string_of(t, "let A = \"a\\n\\\"b\\\\ ${x} c\"\n")
+	testing.expect_value(t, lit.segments[0], "a\n\"b\\ ")
+	testing.expect_value(t, lit.segments[1], " c")
+
+	// A file's line endings aren't part of what it says, so CRLF gives the same text. A `\\r` that's written out still means one.
+	lit, file = string_of(t, "let A = \"\"\"\r\n    one\r\n\r\n      two\\r\r\n    ${x}\r\n    \"\"\"\r\n")
+	testing.expect_value(t, len(file.diagnostics), 0)
+	testing.expect_value(t, lit.segments[0], "one\n\n  two\r\n")
+	lit, file = string_of(t, "let A = \"\"\"\r\n  \"\"\"\r\n")
+	testing.expect_value(t, len(file.diagnostics), 0)
+	testing.expect_value(t, lit.segments[0], "")
+	lit, file = string_of(t, "let A = ```\r\n    a\\n\r\n    b\r\n    ```\r\n")
+	testing.expect_value(t, len(file.diagnostics), 0)
+	testing.expect_value(t, lit.segments[0], "a\\n\nb")
+
+	// A raw string has no parts, whatever it looks like.
+	lit, file = string_of(t, "let A = `a${x}\\n`\n")
+	testing.expect_value(t, len(lit.parts), 0)
+	testing.expect_value(t, lit.segments[0], "a${x}\\n")
+	lit, file = string_of(t, "let A = ```\n  `a` ${x}\n  ```\n")
+	testing.expect_value(t, len(lit.parts), 0)
+	testing.expect_value(t, lit.segments[0], "`a` ${x}")
+}
+
+@(test)
+multiline_string_mistakes_are_explained :: proc(t: ^testing.T) {
+	expect_error :: proc(t: ^testing.T, source, want: string, line: int) {
+		file := new(Source_File)
+		file.path = "x.slop"
+		file.text = source
+		parse_file(file)
+		found := false
+		for d in file.diagnostics {
+			found = found || (strings.contains(d.message, want) && int(d.pos.line) == line)
+		}
+		testing.expectf(t, found, "expected %q on line %d of:\n%s\ngot:\n%s", want, line, source, format_diagnostics(file))
+	}
+	expect_error(t, "let A = \"\"\"text\n  \"\"\"\n", "starts on the line after", 1)
+	expect_error(t, "let A = \"\"\"\n  text\"\"\"\n", "goes on its own line", 1)
+	expect_error(t, "let A = \"\"\"\n      fine\n    less\n      \"\"\"\n", "indented less", 3)
+	expect_error(t, "let A = \"\"\"\n  never closed\n", "never closed", 1)
+	expect_error(t, "let A = \"\"\"\n  a\n  b\\q\n  \"\"\"\n", "isn't an escape", 3)
+	expect_error(t, "let A = \"\"\"\n  a\n  b ${1 +}\n  \"\"\"\n", "expected an expression", 3)
+	expect_error(t, "let A = ```text\n  ```\n", "starts on the line after", 1)
+	expect_error(t, "let A = ```\n  text```\n", "goes on its own line", 1)
+	expect_error(t, "let A = ```\n  never closed\n", "never closed", 1)
+	expect_error(t, "let A = `one\n  two`\n", "never closed", 1)
+	expect_error(t, "let A = \"\"\"\r\n      fine\r\n    less\r\n      \"\"\"\r\n", "indented less", 3)
+	expect_error(t, "let A = \"${'}\n", "never closed", 1)
+	expect_error(t, "let A = '\\\nlet B = 1\n", "never closed", 1)
+	// A character goes no further than its line, even after a backslash, so what's on the next line is still read.
+	expect_error(t, "let A = '\\\nlet B = \"\n", "this string is never closed", 2)
+}
+
+// `tests/err` can't say that help is missing. A line that has no value isn't told to write `return` in front of it.
+@(test)
+only_a_value_on_the_last_line_is_told_to_return :: proc(t: ^testing.T) {
+	cases := []struct {
+		source: string,
+		help:   string,
+	}{
+		{"fn f(): int {\n  1\n}\n", "Its last line is a value. Write `return` in front of it."},
+		{"fn f(): int {\n  print(\"x\")\n}\n", "Add a `return` before this `}`, or leave out the return type if it returns nothing."},
+		{"fn f(): int {\n  let x = 1\n}\n", "Add a `return` before this `}`, or leave out the return type if it returns nothing."},
+		{"fn f(a: bool) {\n  if a { return 1 }\n  print(\"x\")\n}\n", ""},
+	}
+	for each in cases {
+		file := new(Source_File)
+		file.path = "x.slop"
+		file.text = each.source
+		check_program(file)
+		testing.expectf(t, len(file.diagnostics) == 1 && file.diagnostics[0].help == each.help, "expected one error with the help %q in:\n%s\ngot:\n%s", each.help, each.source, format_diagnostics(file))
+	}
+}
+
+// `main` gets nothing or the command line, and gives back nothing or a `Result<void, E>`. Anything else was C that didn't compile, or a value thrown away.
+@(test)
+main_is_told_what_it_can_take_and_give :: proc(t: ^testing.T) {
+	cases := []struct {
+		source, message, help: string,
+	}{
+		{"fn main(x: int) {\n  print(\"${x}\")\n}\n", "`main` takes nothing, or the command line as `List<string>`", "Write `fn main(x: List<string>)` for the command line, or `fn main()`."},
+		{"fn main(args: List<int>) {\n  print(\"${args.length}\")\n}\n", "`main` takes nothing, or the command line as `List<string>`", "Write `fn main(args: List<string>)`"},
+		{"fn main(args: List<string>, n: int) {\n  print(\"${args.length} ${n}\")\n}\n", "`main` takes nothing, or the command line as `List<string>`", "or `fn main()`."},
+		{"fn main(): int {\n  return 3\n}\n", "`main` returns nothing or a `Result<void>`, not `int`", "Leave out what it returns, and call `exit(code)`"},
+		{"fn main() {\n  return \"x\"\n}\n", "`main` returns nothing or a `Result<void>`, not `string`", "Take the value out of its `return`, and call `exit(code)`"},
+		{"fn main(): Result<int> {\n  return Ok(3)\n}\n", "`main` would throw away the `int` in its `Ok`, as nothing reads it", "Return `Result<void>`, with `Ok()` at the end."},
+		{"fn main<T>() {\n}\n", "`main` can't have type parameters", "Leave out `<T>`."},
+		// A `try` with no `return Ok()` after it is said once, where the `try` is.
+		{"fn num(): Result<int> {\n  return Ok(4)\n}\nfn main() {\n  let n = try num()\n  print(\"${n}\")\n}\n", "`try` makes `main` return a `Result`, so it has to end with `return Ok(...)`", "Add `return Ok()` at the end"},
+	}
+	for each in cases {
+		file := new(Source_File)
+		file.path = "x.slop"
+		file.text = each.source
+		check_program(file)
+		testing.expectf(t, len(file.diagnostics) == 1 && strings.has_prefix(file.diagnostics[0].message, each.message) && strings.contains(file.diagnostics[0].help, each.help), "expected one error, %q with help %q, in:\n%s\ngot:\n%s", each.message, each.help, each.source, format_diagnostics(file))
+	}
+	for source in ([]string{"fn main() {\n}\n", "fn main(args: List<string>) {\n  print(\"${args.length}\")\n}\n", "fn main(): Result<void> {\n  return Ok()\n}\n", "fn main(): Result<void, Error> {\n  return Err(Error(\"no\"))\n}\n", "fn main(): never {\n  exit(2)\n}\n"}) {
+		file := new(Source_File)
+		file.path = "x.slop"
+		file.text = source
+		check_program(file)
+		testing.expectf(t, len(file.diagnostics) == 0, "expected no errors in:\n%s\ngot:\n%s", source, format_diagnostics(file))
+	}
+}
+
+// What comes of a mistake has its type in it, as `List<<error>>`, and an error about that would only say the first one again in words nobody wrote.
+@(test)
+the_type_of_a_mistake_isnt_shown :: proc(t: ^testing.T) {
+	file := new(Source_File)
+	file.path = "x.slop"
+	file.text = "fn square(n: int): int {\n  return n * n\n}\n\nfn main() {\n  let results = Task.all([1, 2].map(n => () => square(n)))\n  print(\"${results}\")\n}\n"
+	check_program(file)
+	shown := format_diagnostics(file)
+	testing.expectf(t, len(file.diagnostics) == 1 && !strings.contains(shown, "<error>"), "expected one error, about the closure, got:\n%s", shown)
+}
+
+// A record written without its type is told about `.{ }`, which is what it wanted where the type is known, and what the fix writes checks.
+@(test)
+a_record_without_its_type_is_told_about_the_dot :: proc(t: ^testing.T) {
+	source := "type P = { x: int }\nfn f(): P {\n  let p: P = { x: 1 }\n  return p\n}\n"
+	file := new(Source_File)
+	file.path = "x.slop"
+	file.text = source
+	check_program(file)
+	ok := len(file.diagnostics) == 1 && strings.contains(file.diagnostics[0].help, "write `.{ x: ... }`") && file.diagnostics[0].fix.has
+	testing.expectf(t, ok, "expected one error that says a dot in front is what's missing, with a fix, got:\n%s", format_diagnostics(file))
+	if !ok do return
+	fix := file.diagnostics[0].fix
+	again := new(Source_File)
+	again.path = "x.slop"
+	again.text = strings.concatenate({source[:fix.from], fix.text, source[fix.to:]})
+	check_program(again)
+	testing.expectf(t, len(again.diagnostics) == 0, "what the fix wrote should check, got:\n%s", format_diagnostics(again))
+}
+
+// An undeclared `T` in a function's signature is told where to declare it, and the fix puts it there beside any already declared.
+@(test)
+an_undeclared_type_parameter_says_where_it_goes :: proc(t: ^testing.T) {
+	cases := []struct {
+		source, help, fix: string,
+		errors:            int,
+	}{
+		{"fn f(x: T): T {\n  return x\n}\n", "Declare the type parameter: `fn f<T>(...)`.", "<T>", 1},
+		{"type B = { n: int }\nfn B.pick<A>(self, a: A, b: U): U {\n  return b\n}\n", "Declare the type parameter: `fn B.pick<A, U>(...)`.", ", U", 1},
+		// Only the first gets a fix, as both would go in the same place. Another round of `sloppy fix` does the next.
+		{"fn pair(a: K, b: V): (K, V) {\n  return (a, b)\n}\n", "Declare the type parameter: `fn pair<K>(...)`.", "<K>", 2},
+		// A longer name is more likely a type that's misspelt or wasn't imported.
+		{"fn f(x: Quux) {\n}\n", NOTHING_BY_THAT_NAME, "", 1},
+	}
+	for each in cases {
+		file := new(Source_File)
+		file.path = "x.slop"
+		file.text = each.source
+		check_program(file)
+		ok := len(file.diagnostics) == each.errors && file.diagnostics[0].help == each.help && file.diagnostics[0].fix.text == each.fix
+		if ok && each.errors > 1 do ok = !file.diagnostics[1].fix.has
+		testing.expectf(t, ok, "expected %d errors, the first with the help %q and the fix %q, in:\n%s\ngot:\n%s", each.errors, each.help, each.fix, each.source, format_diagnostics(file))
+	}
+}
+
+// A bound a `T` needs is added to the ones it has, and `Arithmetic` takes the place of an `Ord`. A bound that another gives, or that's written twice, is left out, and the old name `Num` becomes `Arithmetic`.
+@(test)
+a_bound_fix_adds_to_what_is_there :: proc(t: ^testing.T) {
+	cases := []struct {
+		source, fixed: string,
+	}{
+		{"interface Shown { fn label(self): string }\nfn top<T: Shown>(xs: List<T>): T? { return xs.max() }\n", "fn top<T: Shown + Ord>("},
+		{"interface Shown { fn label(self): string }\nfn neg<T: Shown + Ord>(x: T): T { return -x }\n", "fn neg<T: Shown + Arithmetic>("},
+		{"fn one<T: Ord + Arithmetic>(x: T): T { return x }\n", "fn one<T: Arithmetic>("},
+		{"fn one<T: Arithmetic + Ord>(x: T): T { return x }\n", "fn one<T: Arithmetic>("},
+		// The bound's old name.
+		{"fn one<T: Num>(x: T): T { return x }\n", "fn one<T: Arithmetic>("},
+		{"interface Shown { fn label(self): string }\nfn one<T: Shown + Ord + Shown>(x: T): T { return x }\n", "fn one<T: Shown + Ord>("},
+	}
+	for each in cases {
+		file := new(Source_File)
+		file.path = "x.slop"
+		file.text = each.source
+		check_program(file)
+		ok := len(file.diagnostics) == 1 && file.diagnostics[0].fix.has
+		if ok {
+			fix := file.diagnostics[0].fix
+			ok = strings.contains(strings.concatenate({file.text[:fix.from], fix.text, file.text[fix.to:]}, context.temp_allocator), each.fixed)
+		}
+		testing.expectf(t, ok, "expected one error whose fix makes %q, in:\n%s\ngot:\n%s", each.fixed, each.source, format_diagnostics(file))
+	}
+}
+
+// A top-level `let` of something that can change is told the function to write instead, named after it.
+@(test)
+a_top_level_call_is_told_what_function_to_write :: proc(t: ^testing.T) {
+	file := new(Source_File)
+	file.path = "x.slop"
+	file.text = "import std/tasks { Atom }\n\nfn make(): int { return 1 }\nlet FIXTURE_TABLES = [Atom.new(make())]\n"
+	check_program(file)
+	testing.expectf(t, len(file.diagnostics) == 1 && strings.contains(file.diagnostics[0].help, "write `fn fixtureTables(): List<Atom<int>> { return ... }` to make a new one each time"), "got:\n%s", format_diagnostics(file))
+}
+
+// `tests/err` only checks that the right line gets the right error; each of these checks that there are no others.
+@(test)
+one_mistake_gets_one_error :: proc(t: ^testing.T) {
+	sources := []string {
+		"fn f(a: int?, b: int?): int {\n  if let a, let b { return a }\n  return 0\n}\n",
+		"fn f(a: int?, b: int?): int {\n  if let x a { return x }\n  return 0\n}\n",
+		"fn f(a: int?) {\n  while let x a { print(\"${x}\") }\n}\n",
+		"fn f( {\n}\n",
+		"fn f(a: int, {\n  print(\"${a}\")\n}\n",
+		"fn f(1) {\n}\n",
+		"fn f(a: int, 2, b: int): int {\n  return a\n}\n",
+		"fn f(type: int, b: int): int {\n  return b\n}\n",
+		"fn f(): int {\n  1\n}\n",
+		"fn f(a: bool) {\n  if a { return 1 }\n  2\n}\n",
+		"fn f(x: int) {\n  x + 1\n}\n",
+		"fn f(pairs: List<(int, int)>) {\n  for (a, b), c in pairs { print(\"${a} ${b} ${c}\") }\n}\n",
+		// A function inside another is read as the closure it should be, and one at the start of a line ends the one before, which is missing a `}`.
+		"fn f(): int {\n  fn g(a: int): int {\n    return a\n  }\n  return g(1)\n}\n",
+		"fn f(): int {\n  if true {\n    return g()\n\nfn g(): int {\n  return 2\n}\n",
+		"fn f(x: u8): u8 {\n  var y = x\n  y +%= 1\n  return y\n}\n",
+		// A `cases` table with something wrong in it still gives the test its columns' names, or leaves the test alone if it can't.
+		"test \"t\" {\n  cases {\n    a | b\n    1 | 2 | 3\n    4 | 5\n  }\n  assert a == b\n}\n",
+		"test \"t\" {\n  cases {\n    a | b\n    1 | 2 |\n  }\n  assert a == b\n}\n",
+		"test \"t\" {\n  cases {\n    a | b\n    | 1 | 2\n  }\n  assert a == b\n}\n",
+		"test \"t\" {\n  cases {\n    a | b\n    || true | 2\n  }\n  assert a == b\n}\n",
+		"test \"t\" {\n  cases {\n    a | b\n    1 | \"x\"\n    2 | 3\n  }\n  assert \"${a}\" == b\n}\n",
+		"test \"t\" {\n  cases {\n    a | b\n  }\n  assert a == b\n}\n",
+		"test \"t\" {\n  cases {\n    1 | 2\n  }\n  assert a == b\n}\n",
+		"test \"t\" {\n  cases {\n    a, b\n    1, 2\n  }\n  assert a == b\n}\n",
+		"test \"t\" {\n  cases {\n    a = 1\n  }\n  assert a == 1\n}\n",
+		"test \"t\" {\n  let x = 1\n  cases {\n    a\n    1\n  }\n  assert a == x\n}\n",
+		"test \"t\" {\n  cases {\n    a | b\n    1 | (x: int) => {\n      return x\n    }\n  }\n  assert b(a) == 1\n}\n",
+		"test \"t\" {\n  cases {\n    a | unused\n    1 | 2\n  }\n  assert a == 1\n}\n",
+		"test \"t\" {\n  cases {\n    a | b\n    1 | None\n  }\n  assert a == 1 && b == None\n}\n",
+		"fn f() {\n  cases {\n    a\n    1\n  }\n}\n",
+		// A loop where a value goes is read whole, so its `}` doesn't end the function.
+		"fn f(): int {\n  var i = 0\n  let r = while i < 10 { i += 1 }\n  print(\"${i}\")\n  return i\n}\n",
+		"fn f() {\n  var x = 1\n  defer x = 50\n  print(\"${x}\")\n}\n",
+		"type L(rank: int, tags: List<string> = []) =\n  | A(1, [])\n  | B(2, [])\n",
+		"fn f(p: { x: int }): int {\n  return p.x\n}\nfn g(): int {\n  return f(.{ x: 1 })\n}\n",
+		"type Deep = { a: { x: int } }\n",
+		// One character that doesn't belong inside a name: the rest of the name is read as if it weren't there.
+		"fn ma​in() {}\n",
+		"fn ma\xFFin() {}\n",
+	}
+	for source in sources {
+		file := new(Source_File)
+		file.path = "x.slop"
+		file.text = source
+		check_program(file)
+		testing.expectf(t, len(file.diagnostics) == 1, "expected one error in:\n%s\ngot:\n%s", source, format_diagnostics(file))
+	}
+}
+
+// Whatever it's made of, too much of it is one error saying so, and what comes after isn't reported as missing. Up to the limit it's an ordinary program.
+@(test)
+too_deep_is_one_error :: proc(t: ^testing.T) {
+	if TEST_TIER != "all" do return
+	Shape :: struct {
+		start, repeat, middle, close, end: string,
+		fine:                              int,
+	}
+	shapes := []Shape {
+		{"fn f(): int { return ", "(", "1", ")", " }\n", 250},
+		{"fn f(): int { return ", "- ", "1", "", " }\n", 250},
+		{"fn f(): bool { return ", "!", "true", "", " }\n", 250},
+		{"fn g(x: int): int { return x }\nfn f(): int { return ", "g(", "1", ")", " }\n", 250},
+		{"fn f(): string { return ", "\"${", "1", "}\"", " }\n", 80},
+		{"fn f() {\n", "while true {\n", "print(\"x\")\n", "}\n", "}\n", 20},
+		{"fn f() {\n", "if true {\n", "print(\"x\")\n", "}\n", "}\n", 120},
+		// Nothing else in here is an expression, or anything else that counts.
+		{"fn f() {\n", "scope s {\n", "", "}\n", "}\n", 0},
+		{"type T = { x: ", "List<", "int", ">", " }\n", 250},
+		{"fn g<T>(): int { return 1 }\nfn f(): int { return g<", "List<", "int", ">", ">() }\n", 100},
+		{"type T = { x: ", "(", "int", ")", " }\n", 250},
+		{"type T = { x: ", "fn(): ", "int", "", " }\n", 250},
+		{"fn f(): int { return 1", " + 1", "", "", " }\n", 900},
+		{"fn f(): string { return \"a\"", ".trim()", "", "", " }\n", 450},
+		{"fn f(x: int) { if x == 0 { print(\"a\") }", " else if x == 0 { print(\"a\") }", "", "", " }\n", 900},
+		// Chains inside chains are as deep as they add up to, though neither alone is near a limit.
+		{"fn f(): int { return ", "(", "1", " + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1)", " }\n", 80},
+		// `is` and `..` are only ever links of a chain, and neither of these means anything.
+		{"fn f(x: bool) { let _ = x", " is .A", "", "", " }\n", 0},
+		{"fn f() { let _ = 1", "..2", "", "", " }\n", 0},
+	}
+	build :: proc(s: Shape, n: int) -> string {
+		return strings.concatenate({s.start, strings.repeat(s.repeat, n), s.middle, strings.repeat(s.close, n), s.end, "fn after(): Missing { return nothing }\n"})
+	}
+	for s in shapes {
+		for n in ([]int{2000, 100000}) {
+			file := new(Source_File)
+			file.path = "x.slop"
+			file.text = build(s, n)
+			check_program(file)
+			testing.expectf(t, len(file.diagnostics) == 1 && (strings.contains(file.diagnostics[0].message, "nested too deeply") || strings.contains(file.diagnostics[0].message, "too long")), "%q x %d gave:\n%v", s.repeat, n, file.diagnostics)
+		}
+		if s.fine == 0 do continue
+		file := new(Source_File)
+		file.path = "x.slop"
+		file.text = build(s, s.fine)
+		check_program(file)
+		// Its only errors are about what's written after it.
+		testing.expectf(t, len(file.diagnostics) == 2 && strings.contains(file.diagnostics[0].message, "Missing"), "%q x %d gave:\n%v", s.repeat, s.fine, file.diagnostics)
+	}
+	// Exactly where the limits are, since a limit nobody can see could quietly stop leaving room for a stack.
+	Exactly :: struct {
+		shape:     Shape,
+		ok:        int,
+		mentioned: string,
+	}
+	for e in ([]Exactly{{shapes[0], 254, "256 levels"}, {shapes[12], 999, "1000 links"}}) {
+		file := new(Source_File)
+		file.path = "x.slop"
+		file.text = build(e.shape, e.ok)
+		check_program(file)
+		testing.expectf(t, len(file.diagnostics) == 2, "%q x %d gave:\n%v", e.shape.repeat, e.ok, file.diagnostics)
+		over := new(Source_File)
+		over.path = "x.slop"
+		over.text = build(e.shape, e.ok + 1)
+		check_program(over)
+		testing.expectf(t, len(over.diagnostics) == 1 && strings.contains(over.diagnostics[0].message, e.mentioned), "%q x %d gave:\n%v", e.shape.repeat, e.ok + 1, over.diagnostics)
+	}
+	// Just past the limit in a reading that's only being tried, whose other reading would be hundreds of errors about comparing things.
+	{
+		tried := new(Source_File)
+		tried.path = "x.slop"
+		tried.text = build(shapes[9], 300)
+		check_program(tried)
+		testing.expectf(t, len(tried.diagnostics) == 1 && strings.contains(tried.diagnostics[0].message, "nested too deeply"), "type arguments gave:\n%v", tried.diagnostics)
+	}
+	// A `${...}` is as deep as what it's in, and its contents count toward that, though it has a parser of its own.
+	{
+		strings_of_chains := new(Source_File)
+		strings_of_chains.path = "x.slop"
+		strings_of_chains.text = strings.concatenate({"fn f(): string { return ", strings.repeat("\"${", 100), "1", strings.repeat(" + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1}\"", 100), " }\n"})
+		check_program(strings_of_chains)
+		testing.expectf(t, len(strings_of_chains.diagnostics) == 1 && strings.contains(strings_of_chains.diagnostics[0].message, "too long"), "chains in strings gave:\n%v", strings_of_chains.diagnostics)
+		in_strings := new(Source_File)
+		in_strings.path = "x.slop"
+		in_strings.text = strings.concatenate({"fn f(): string { return ", strings.repeat("\"${", 100), strings.repeat("(", 200), "1", strings.repeat(")", 200), strings.repeat("}\"", 100), " }\n"})
+		check_program(in_strings)
+		testing.expectf(t, len(in_strings.diagnostics) == 1 && strings.contains(in_strings.diagnostics[0].message, "nested too deeply"), "nesting in strings gave:\n%v", in_strings.diagnostics)
+	}
+	// What a pattern holds can be too deep without being reached by anything else.
+	file := new(Source_File)
+	file.path = "x.slop"
+	file.text = strings.concatenate({"fn f(t: int?) { match t {\n", strings.repeat("Some(", 100000), "1", strings.repeat(")", 100000), " => print(\"x\")\n_ => print(\"y\")\n} }\n"})
+	check_program(file)
+	testing.expectf(t, len(file.diagnostics) == 1 && strings.contains(file.diagnostics[0].message, "nested too deeply"), "a pattern gave:\n%v", file.diagnostics)
+}
+
+// Each declaration is as tall as it is, so a file of many small ones is nowhere near a limit, whatever they add up to.
+@(test)
+many_declarations_are_each_their_own_height :: proc(t: ^testing.T) {
+	b := strings.builder_make()
+	for i in 0 ..< 1200 do fmt.sbprintf(&b, "type T%d = {{ x: int? }}\n", i)
+	file := new(Source_File)
+	file.path = "x.slop"
+	file.text = strings.to_string(b)
+	check_program(file)
+	testing.expectf(t, len(file.diagnostics) == 0, "gave:\n%v", file.diagnostics)
+}
+
+// A package too deep to read is reported once, in that package, and nothing is said about what its importer wanted from it. The same goes for one file of a directory.
+@(test)
+too_deep_stops_at_the_package :: proc(t: ^testing.T) {
+	deep := strings.concatenate({"pub fn f(): int { return ", strings.repeat("(", 300), "1", strings.repeat(")", 300), " }\n"})
+	dir := "build/too_deep"
+	write_program(t, dir, {{"sloppy.scoop", "source: \".\"\n"}, {"main.slop", "import lib\nfn main() { print(\"${lib.f()} ${lib.g()}\") }\n"}})
+	testing.expect(t, os.make_directory_all(fmt.aprintf("%s/lib", dir)) == nil)
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/lib/lib.slop", dir), deep) == nil)
+	code, output := sloppy_in(".", "check", dir)
+	testing.expectf(t, code == 1 && strings.count(output, ": error:") == 1 && strings.contains(output, "nested too deeply"), "exit %d:\n%s", code, output)
+
+	files := "build/too_deep_files"
+	write_program(t, files, {{"a.slop", deep}, {"b.slop", "fn main() { let x: Missing = 1 }\n\"never closed\n"}})
+	code, output = sloppy_in(".", "check", files)
+	testing.expectf(t, code == 1 && strings.count(output, ": error:") == 1 && strings.contains(output, "nested too deeply"), "a directory. exit %d:\n%s", code, output)
+
+	// `fmt` reads it the same way, and leaves it alone.
+	code, output = sloppy_in(".", "fmt", "build/too_deep/lib/lib.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "nested too deeply"), "fmt. exit %d:\n%s", code, output)
+	kept, _ := os.read_entire_file("build/too_deep/lib/lib.slop", context.allocator)
+	testing.expect(t, string(kept) == deep, "fmt changed what it couldn't read")
+}
+
+// A nested loop is looked at again only if the first look found something, so this takes moments; each level used to double the time.
+@(test)
+deep_loops_finish :: proc(t: ^testing.T) {
+	file := new(Source_File)
+	file.path = "x.slop"
+	file.text = strings.concatenate({"fn main() {\n", strings.repeat("while true {\n", 200), "print(\"x\")\n", strings.repeat("}\n", 200), "}\n"})
+	started := time.tick_now()
+	check_program(file)
+	testing.expectf(t, len(file.diagnostics) == 0, "%v", file.diagnostics)
+	testing.expect(t, len(generate_c(file, .Program)) > 0)
+	testing.expectf(t, time.tick_since(started) < 20 * time.Second, "took %v", time.tick_since(started))
+}
+
+// A program to build and run, what it should do, and what it did. The expectations are read before it runs and compared after, both on the test's
+// own thread, so only building and running happen elsewhere.
+@(private = "file")
+Program_Run :: struct {
+	path, binary:    string,
+	sanitize:        bool,
+	release:         bool,
+	env:             []string,
+	expected_lines:  [dynamic]string,
+	expected_exit:   int,
+	expected_stderr: string,
+	built:           bool,
+	build_err:       string,
+	run_err:         os.Error,
+	exit_code:       int,
+	stdout, stderr:  string,
+}
+
+@(private = "file")
+program_run :: proc(path: string, sanitize := true, release := false) -> Program_Run {
+	r := Program_Run{path = path, sanitize = sanitize, release = release, expected_lines = make([dynamic]string)}
+	for line in strings.split_lines(load_file(path).text) { // a directory's expectations are in the order its files are
+		if at := strings.index(line, "// expect: "); at >= 0 {
+			append(&r.expected_lines, line[at + len("// expect: "):])
+		} else if strings.has_suffix(strings.trim_space(line), "// expect:") {
+			append(&r.expected_lines, "")
+		} else if at := strings.index(line, "// expect-exit: "); at >= 0 {
+			r.expected_exit, _ = strconv.parse_int(strings.trim_space(line[at + len("// expect-exit: "):]))
+		} else if at := strings.index(line, "// expect-stderr: "); at >= 0 {
+			r.expected_stderr = strings.trim_space(line[at + len("// expect-stderr: "):])
+		}
+	}
+	// Each way of building has its own binary, so the same program built two ways can run at once.
+	r.binary = fmt.aprintf("build/run_%s%s", strings.trim_suffix(filepath.base(path), ".slop"), sanitize ? "" : release ? "_release" : "_plain")
+	env := make([dynamic]string)
+	environ, _ := os.environ(context.allocator)
+	append(&env, ..environ)
+	append(&env, "SLOPPY_CHECK_LEAKS=1")
+	// For a program that writes a file of its own, so each way it's built gets its own file.
+	append(&env, fmt.aprintf("SLOPPY_TEST_BINARY=%s", r.binary))
+	r.env = env[:]
+	return r
+}
+
+// What `os.process_exec` does, for every test that runs something: its exit, and what it wrote to stdout and stderr. `os.process_exec` checks its pipes
+// without waiting, over and over, which keeps a core busy for as long as the child runs, and a signal during a check is an `EINTR` it gives up on, ending
+// the child. Once anything in this process has used `run_child`, SIGCHLD has a handler, and a child's own SIGCHLD can come before its pipes are seen to
+// close: on a loaded machine that was a few tests a week failing with `EINTR`. This waits in `poll`, and goes on after a signal.
+exec_through_signals :: proc(desc: os.Process_Desc) -> (state: os.Process_State, stdout, stderr: []byte, err: os.Error) {
+	desc := desc
+	out_read, out_write := os.pipe() or_return
+	defer os.close(out_read)
+	err_read, err_write := os.pipe() or_return
+	defer os.close(err_read)
+	desc.stdout, desc.stderr = out_write, err_write
+	process, started := os.process_start(desc)
+	os.close(out_write)
+	os.close(err_write)
+	if started != nil do return state, nil, nil, started
+	written: [2][dynamic]byte
+	polls := [2]posix.pollfd{{fd = posix.FD(os.fd(out_read)), events = {.IN}}, {fd = posix.FD(os.fd(err_read)), events = {.IN}}}
+	buffer: [4096]byte
+	for polls[0].fd >= 0 || polls[1].fd >= 0 {
+		if posix.poll(raw_data(polls[:]), len(polls), -1) < 0 {
+			if posix.errno() == .EINTR do continue
+			err = os.Platform_Error(posix.errno())
+			_ = os.process_kill(process)
+			break
+		}
+		for &p, i in polls {
+			if p.fd < 0 || p.revents == {} do continue
+			got := posix.read(p.fd, raw_data(buffer[:]), len(buffer))
+			if got > 0 do append(&written[i], ..buffer[:got])
+			else if got == 0 || posix.errno() != .EINTR do p.fd = -1 // its end, and `poll` passes over a negative one
+		}
+	}
+	waited: os.Error
+	state, waited = os.process_wait(process)
+	if err == nil do err = waited
+	return state, written[0][:], written[1][:], err
+}
+
+// Only this part is safe on another thread: it touches nothing of the compiler's, and allocates with the thread's own allocator.
+@(private = "file")
+build_and_run :: proc(r: ^Program_Run) {
+	build_command := r.sanitize ? []string{"build/sloppy", "build", "--sanitize", "-o", r.binary, r.path} : (r.release ? []string{"build/sloppy", "build", "--release", "-o", r.binary, r.path} : []string{"build/sloppy", "build", "-o", r.binary, r.path})
+	build_state, _, build_err, _ := exec_through_signals(os.Process_Desc{command = build_command})
+	r.built = build_state.exit_code == 0
+	r.build_err = string(build_err)
+	if !r.built do return
+	// A mistake in the scheduler can hang a program, which should fail its test rather than hold up everything else.
+	state, stdout, stderr, err := exec_through_signals(os.Process_Desc{command = {"timeout", "-s", "KILL", "120", r.binary}, env = r.env})
+	r.run_err = err
+	r.exit_code = state.exit_code
+	r.stdout = string(stdout)
+	r.stderr = string(stderr)
+}
+
+@(private = "file")
+report_run :: proc(t: ^testing.T, r: ^Program_Run) {
+	path := r.path
+	if !testing.expectf(t, r.built, "%s didn't build:\n%s", path, r.build_err) do return
+	testing.expectf(t, r.run_err == nil, "%s couldn't run: %v", path, r.run_err)
+	testing.expectf(t, r.exit_code == r.expected_exit, "%s exited with %d, wanted %d. stderr:\n%s", path, r.exit_code, r.expected_exit, r.stderr)
+	if r.expected_stderr != "" do testing.expectf(t, strings.contains(r.stderr, r.expected_stderr), "%s: stderr should contain %q, but was:\n%s", path, r.expected_stderr, r.stderr)
+	got := strings.split_lines(strings.trim_right(r.stdout, "\n"))
+	if len(r.expected_lines) == 0 do return
+	for want, i in r.expected_lines {
+		if i >= len(got) {
+			testing.expectf(t, false, "%s: output ended before line %d, %q. stderr:\n%s", path, i + 1, want, r.stderr)
+			return
+		}
+		if got[i] != want {
+			// Stderr often says why, and a failure that only shows under load may not show again.
+			testing.expectf(t, false, "%s: output line %d is %q, wanted %q. stderr:\n%s", path, i + 1, got[i], want, r.stderr)
+			return
+		}
+	}
+	testing.expectf(t, len(got) == len(r.expected_lines), "%s: %d lines of output, wanted %d", path, len(got), len(r.expected_lines))
+}
+
+@(private = "file")
+run_with_expectations :: proc(t: ^testing.T, path: string, sanitize := true, release := false) {
+	r := program_run(path, sanitize, release)
+	build_and_run(&r)
+	report_run(t, &r)
+}
+
+// How many programs build and run at once. Each is a C compiler and then the program, so this is roughly how many cores they get; most are left for
+// whatever runs alongside, such as the sweeps. `SLOPPY_TEST_JOBS` overrides it, and 1 runs one at a time, as before.
+@(private = "file")
+program_jobs :: proc() -> int {
+	if jobs, ok := strconv.parse_int(os.get_env("SLOPPY_TEST_JOBS", context.temp_allocator)); ok && jobs >= 1 do return jobs
+	return clamp(cores_allowed() / 3, 1, 8)
+}
+
+// The core count is the machine's and ignores a container's limit, so `docker run --cpus 4` on 24 cores would run 8 programs on 4. cgroup v2 gives the
+// limit as "QUOTA PERIOD", or "max" for none.
+@(private = "file")
+cores_allowed :: proc() -> int {
+	cores := os.get_processor_core_count()
+	text, err := os.read_entire_file("/sys/fs/cgroup/cpu.max", context.temp_allocator)
+	if err != nil do return cores
+	fields := strings.fields(string(text), context.temp_allocator)
+	if len(fields) != 2 do return cores
+	quota, quota_ok := strconv.parse_int(fields[0])
+	period, period_ok := strconv.parse_int(fields[1])
+	if !quota_ok || !period_ok || period <= 0 do return cores
+	return clamp((quota + period - 1) / period, 1, cores)
+}
+
+@(private = "file")
+Run_Queue :: struct {
+	runs: []Program_Run,
+	next: int,
+}
+
+// Runs them all, a few at a time, in the order given, so the longest should come first. What each did is reported in that order too.
+@(private = "file")
+run_all :: proc(t: ^testing.T, runs: []Program_Run) {
+	queue := Run_Queue{runs = runs}
+	work :: proc(queue: ^Run_Queue) {
+		for {
+			i := sync.atomic_add(&queue.next, 1)
+			if i >= len(queue.runs) do return
+			build_and_run(&queue.runs[i])
+		}
+	}
+	threads := make([dynamic]^thread.Thread)
+	for _ in 0 ..< min(program_jobs(), len(runs)) do append(&threads, thread.create_and_start_with_poly_data(&queue, work))
+	for th in threads {
+		thread.join(th)
+		thread.destroy(th)
+	}
+	for &r in runs do report_run(t, &r)
+}
+
+// How `test.sh` splits the work: "swept" when the sweeps run beside this, "quick" without them. Run on its own, this runs everything.
+TEST_TIER :: #config(SLOPPY_TEST_TIER, "all")
+
+// Programs that spend their time waiting on purpose, to find out what happens under real timing.
+is_slow_on_purpose :: proc(path: string) -> bool {
+	return strings.contains(path, "queue_") || strings.contains(path, "http_workers")
+}
+
+// Every program runs under ASan and UBSan with leak checking, so a mistake in ownership fails loudly.
+@(test)
+programs_produce_the_right_output :: proc(t: ^testing.T) {
+	paths := list_slop(TESTS_DIR + "/run")
+	testing.expect(t, len(paths) >= 8, "the programs should be there")
+	// What waits on purpose goes first, so it isn't what's left running at the end.
+	runs := make([dynamic]Program_Run)
+	for path in paths do if is_slow_on_purpose(path) && TEST_TIER != "quick" do append(&runs, program_run(path))
+	for path in paths do if !is_slow_on_purpose(path) do append(&runs, program_run(path))
+	run_all(t, runs[:])
+	fmt.printfln("ran %d programs, %d at a time", len(runs), program_jobs())
+}
+
+// Under ASan every object goes to malloc, so these also run without it, to give the free lists the same work. A mistake there shows as wrong output or a crash.
+@(test)
+programs_run_on_the_free_lists :: proc(t: ^testing.T) {
+	runs := make([dynamic]Program_Run)
+	for name in ([]string{"lending", "ownership", "collections", "collections_mut", "deep", "unions", "tasks_panic", "tasks_cancel", "tasks_cancel_handle", "tasks_pipeline", "tasks_within", "tasks_timers", "tasks_fs", "parallel_task", "parallel_map", "pool_cancelled", "update_in_place", "atom", "cycles", "drops", "sqlite_drops", "sqlite_pool", "fs_tree", "mut_bytes", "decimal_function_values"}) {
+		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false))
+		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false, release = true))
+	}
+	run_all(t, runs[:])
+}
+
+// `--release` compiles the runtime in with the program, along with whatever headers the program includes, so their names mustn't clash.
+@(test)
+a_release_build_keeps_the_runtime_out_of_a_programs_way :: proc(t: ^testing.T) {
+	dir := "build/release_names"
+	write_program(t, dir, {{"a.slop", `
+extern "h.h" {
+  fn find_bytes(): int
+  fn open_file(): int
+}
+fn main() {
+  print("${find_bytes() + open_file()}")
+}
+`}, {"h.h", "#include <stdint.h>\nstatic int64_t find_bytes(void) { return 1; }\nstatic int64_t open_file(void) { return 2; }\ntypedef int FreeBlock;\nenum { CHUNK_BYTES = 1 };\n"}})
+	binary := fmt.tprintf("%s/bin", dir)
+	code, built := sloppy_in(".", "build", "--release", "-o", binary, dir)
+	testing.expectf(t, code == 0, "didn't build:\n%s", built)
+	state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {binary}})
+	testing.expectf(t, state.exit_code == 0 && string(stdout) == "3\n", "exit %d: %s", state.exit_code, string(stdout))
+	_ = os.remove_all(dir)
+}
+
+// A library named before the C file that calls it links as well as one named after it. With `--as-needed` in a release build, or a static build's
+// archives, the linker keeps only what's wanted by the point it reaches the library, so the C goes first whatever order the lines are in.
+@(test)
+the_order_of_link_lines_doesnt_matter :: proc(t: ^testing.T) {
+	dir := "build/link_order"
+	modes: [dynamic]string
+	append(&modes, "", "--release")
+	// Alpine's image has the static libraries, and this machine may not.
+	if path_exists("/etc/alpine-release") do append(&modes, "--static")
+	for library_first in ([]bool{true, false}) {
+		lines := library_first ? "link \"pkg:sqlite3\"\nlink \"h.c\"\n" : "link \"h.c\"\nlink \"pkg:sqlite3\"\n"
+		write_program(t, dir, {{"a.slop", strings.concatenate({lines, `extern "h.h" {
+  fn has_sqlite(): bool
+}
+fn main() {
+  print("${has_sqlite()}")
+}
+`})}, {"h.h", "#include <stdbool.h>\nbool has_sqlite(void);\n"}, {"h.c", "#include \"h.h\"\n#include <sqlite3.h>\nbool has_sqlite(void) { return sqlite3_libversion_number() >= 3000000; }\n"}})
+		for mode in modes {
+			binary := fmt.tprintf("%s/bin", dir)
+			args := make([dynamic]string)
+			append(&args, "build", "-o", binary)
+			if mode != "" do append(&args, mode)
+			append(&args, dir)
+			code, built := sloppy_in(".", ..args[:])
+			testing.expectf(t, code == 0, "library first %v, %s: didn't build:\n%s", library_first, mode, built)
+			state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {binary}})
+			testing.expectf(t, state.exit_code == 0 && string(stdout) == "true\n", "library first %v, %s: exit %d: %s", library_first, mode, state.exit_code, string(stdout))
+		}
+	}
+	_ = os.remove_all(dir)
+}
+
+// Two archives that each need the other link, whichever is named first. GNU ld looks through an archive once, so the program is linked with its
+// libraries in a group, and a library nothing calls is still left out of a release build.
+@(test)
+libraries_that_need_each_other_link :: proc(t: ^testing.T) {
+	dir := "build/link_group"
+	cwd, _ := os.get_working_directory(context.allocator)
+	lib := fmt.aprintf("%s/%s/lib", cwd, dir)
+	// `cyc_a` needs `cyc_b`, from the other archive, which needs `cyc_a2`, from another object in the first.
+	write_program(t, dir, {
+		{"a.slop", "link \"cyca\"\nlink \"cycb\"\nlink \"cycunused\"\nextern \"h.h\" {\n  fn cyc_a(n: i32): i32\n}\nfn main() {\n  print(\"${cyc_a(3)}\")\n}\n"},
+		{"h.h", "int cyc_a(int n);\n"},
+		{"lib/a1.c", "int cyc_b(int n);\nint cyc_a(int n) { return 1 + cyc_b(n); }\n"},
+		{"lib/a2.c", "int cyc_a2(int n) { return n * 10; }\n"},
+		{"lib/b.c", "int cyc_a2(int n);\nint cyc_b(int n) { return cyc_a2(n); }\n"},
+		{"lib/unused.c", "int cyc_unused(void) { return 0; }\n"},
+	})
+	cc := os.get_env("SLOPPY_CC", context.allocator)
+	if cc == "" do cc = "clang"
+	made :: proc(t: ^testing.T, dir: string, command: ..string) {
+		state, stdout, stderr, err := exec_through_signals(os.Process_Desc{command = command, working_dir = dir})
+		testing.expectf(t, err == nil && state.exit_code == 0, "%s: %s%s", strings.join(command, " "), string(stdout), string(stderr))
+	}
+	cc_words := strings.fields(cc)
+	for name in ([]string{"a1", "a2", "b", "unused"}) do made(t, lib, ..slice.concatenate([][]string{cc_words, {"-fPIC", "-c", fmt.tprintf("%s.c", name)}}))
+	made(t, lib, "ar", "rcs", "libcyca.a", "a1.o", "a2.o")
+	made(t, lib, "ar", "rcs", "libcycb.a", "b.o")
+	made(t, lib, "ar", "rcs", "libcycunused.a", "unused.o")
+	made(t, lib, ..slice.concatenate([][]string{cc_words, {"-shared", "-o", "libcycunused.so", "unused.o"}}))
+	// A debug build is linked by lld where it's there, and a release build by the system's linker.
+	modes := make([dynamic]string)
+	append(&modes, "", "--release")
+	// A static build needs the C library's archive, which this machine may not have.
+	if path_exists("/etc/alpine-release") || path_exists("/usr/lib/libc.a") do append(&modes, "--static", "--static --release")
+	for mode in modes {
+		binary := fmt.tprintf("%s/bin", dir)
+		args := make([dynamic]string)
+		append(&args, "build", "-o", binary)
+		append(&args, ..strings.fields(mode))
+		append(&args, dir)
+		code, built := sloppy_with_env(".", {fmt.tprintf("LIBRARY_PATH=%s", lib)}, ..args[:])
+		testing.expectf(t, code == 0, "%s: didn't build:\n%s", mode, built)
+		if code != 0 do continue
+		// Not told where the unused library is: a debug build needs it, and a release build doesn't.
+		env := make([dynamic]string)
+		environ, _ := os.environ(context.allocator)
+		append(&env, ..environ)
+		if mode == "" do append(&env, fmt.tprintf("LD_LIBRARY_PATH=%s", lib))
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {binary}, env = env[:]})
+		testing.expectf(t, state.exit_code == 0 && string(stdout) == "31\n", "%s: exit %d: %s%s", mode, state.exit_code, string(stdout), string(stderr))
+	}
+	_ = os.remove_all(dir)
+}
+
+// Closures, drops, `share_`s and `trace_`s whose C is the same are merged by a name made from a hash of that C, as types and functions are named
+// by one of what they are. Two with the same hash and different text have to stay apart: with a hash of four bits, nearly everything has the same
+// hash as something else, and the C still has each definition the whole hash gives it, numbered differently.
+@(test)
+what_has_the_same_hash_is_told_apart_by_its_text :: proc(t: ^testing.T) {
+	definitions :: proc(c: string) -> []string {
+		out := make([dynamic]string)
+		for line in strings.split_lines(c) {
+			if !(strings.has_prefix(line, "static ") && strings.has_suffix(line, "{") || strings.has_prefix(line, "} ") || strings.has_prefix(line, "typedef ")) do continue
+			b := strings.builder_make()
+			for ch in line do if ch < '0' || ch > '9' do strings.write_rune(&b, ch)
+			append(&out, strings.to_string(b))
+		}
+		slice.sort(out[:])
+		return out[:]
+	}
+	saved := merge_closures
+	defer merge_closures, stable_id_hash_bits = saved, 64
+	merge_closures = true
+	for name in ([]string{"closures", "kinds"}) {
+		whole, few: []string
+		for bits in ([]uint{64, 4}) {
+			stable_id_hash_bits = bits
+			text, _ := os.read_entire_file(fmt.tprintf("%s/drops/%s.slop", TESTS_DIR, name), context.allocator)
+			file := in_memory(string(text))
+			check_program(file)
+			testing.expectf(t, len(file.diagnostics) == 0, "%s should check:\n%s", name, format_diagnostics(file))
+			c := generate_c(file, .Program)
+			testing.expectf(t, len(file.diagnostics) == 0, "%s, %d bits:\n%s", name, bits, format_diagnostics(file))
+			if bits == 64 do whole = definitions(c)
+			else do few = definitions(c)
+		}
+		testing.expectf(t, len(whole) > 50 && slice.equal(whole, few), "%s: %d definitions with the whole hash, and %d with four bits of it", name, len(whole), len(few))
+	}
+}
+
+// Every string is valid UTF-8, so each way in has to make it so, or say that it can't.
+@(test)
+text_from_outside_is_checked_on_the_way_in :: proc(t: ^testing.T) {
+	dir := "build/text_boundaries"
+	write_program(t, dir, {{"a.slop", `import std/fs
+import std/env
+import std/io { stdin }
+
+link "h.c"
+extern "h.h" {
+  fn not_text(): string
+  fn maybe_not_text(): string?
+}
+fn main(args: List<string>): Result<void, Error> {
+  print(args[0])
+  print(env.get("SL_NOT_TEXT") ?? "unset")
+  print(not_text())
+  print(maybe_not_text() ?? "unset")
+  print(stdin.readLine() ?? "ended")
+  print((try fs.list(args[1])).join(","))
+  match args[2] {
+    "text" => print(try stdin.readAll())
+    _ => print("${(try stdin.readBytes()).length}")
+  }
+  print(try fs.readText(args[1]))
+  return Ok()
+}
+`}, {"h.h", "const char *not_text(void);\nconst char *maybe_not_text(void);\n"}, {"h.c", "#include \"h.h\"\nconst char *not_text(void) { return \"p\\xFF\"; }\nconst char *maybe_not_text(void) { return \"q\\xFF\"; }\n"}})
+	source := new(Source_File)
+	source.path = "x.slop"
+	source.text = "// fine\nfn main() { print(\"a\xFFb\") }\n"
+	check_program(source)
+	testing.expectf(t, len(source.diagnostics) >= 1 && strings.contains(source.diagnostics[0].message, "isn't valid UTF-8") && source.diagnostics[0].pos.line == 2, "a source file that isn't text: %s", format_diagnostics(source))
+
+	code, built := sloppy_in(".", "build", "--sanitize", "-o", fmt.tprintf("%s/bin", dir), dir)
+	testing.expectf(t, code == 0, "didn't build:\n%s", built)
+	run := fmt.tprintf("cd %s && mkdir -p d && : > \"d/n$(printf '\\377')m\" && printf 'a\\377b\\nc\\376' | SL_NOT_TEXT=\"$(printf 'x\\375')\" ./bin \"$(printf 'y\\374')\" d \"$1\"", dir)
+
+	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"bash", "-c", run, "bash", "bytes"}})
+	testing.expectf(t, state.exit_code == 1, "exit %d: %s", state.exit_code, string(stderr))
+	testing.expectf(t, string(stdout) == "y\uFFFD\nx\uFFFD\np\uFFFD\nq\uFFFD\na\uFFFDb\nn\uFFFDm\n2\n", "the lossy ways in, and bytes staying bytes: %q", string(stdout))
+	testing.expectf(t, strings.contains(string(stderr), "can't read d:"), "reading a directory should fail on its own: %s", string(stderr))
+
+	state, stdout, stderr, _ = exec_through_signals(os.Process_Desc{command = {"bash", "-c", run, "bash", "text"}})
+	testing.expectf(t, state.exit_code == 1, "exit %d: %s", state.exit_code, string(stderr))
+	testing.expectf(t, strings.contains(string(stderr), "stdin isn't valid UTF-8 text, so read it with `stdin.readBytes`"), "readAll should refuse it: %s", string(stderr))
+	_ = os.remove_all(dir)
+}
+
+// ASan needs far more address space than this limits it to, so this one runs without it.
+@(test)
+the_server_survives_running_out_of_address_space :: proc(t: ^testing.T) {
+	run_with_expectations(t, TESTS_DIR + "/run/support/low_memory.slop_", sanitize = false)
+}
+
+// Mutable collections of what can't lead back to them, and records that can't reach anything mutable, get none of the cycle collector. Where something can close a cycle,
+// only what's on one is traced: here not `Leaf`, a large acyclic tree, nor `Keeper`, the mutable record that holds it.
+@(test)
+only_what_can_be_on_a_cycle_is_traced :: proc(t: ^testing.T) {
+	for name in ([]string{"collections_mut", "update_in_place", "deep"}) {
+		code, c := sloppy_in(".", "emit-c", fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name))
+		testing.expectf(t, code == 0 && !strings.contains(c, "sl_cycle"), "%s has some of the collector", name)
+	}
+	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/cycles.slop")
+	testing.expect(t, code == 0 && strings.contains(c, `"Node", true}`) && strings.contains(c, `"Tree", false}`), "the types on cycles should be traced")
+	testing.expect(t, !strings.contains(c, `"Leaf"`) && !strings.contains(c, `"Keeper"`) && !strings.contains(c, "drop_Leaf"), "what can't be on a cycle shouldn't be")
+}
+
+// On PostgreSQL, a value of a list of rows that's the same in every row is sent once, and only what differs is an array. SQLite's rows are
+// bound in its own memory, so nothing there changes.
+@(test)
+a_value_the_same_in_every_row_is_sent_once :: proc(t: ^testing.T) {
+	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/sql/batch_rows.slop")
+	testing.expectf(t, code == 0, "batch_rows.slop didn't compile:\n%s", c)
+	same := `select column1, $2::text, $3::float8, $4::bool, $5::text, $6::brows_positive, $7::brows_mood, column8 from unnest($1::int8[], $8::int2[])`
+	testing.expect(t, strings.contains(c, same), "the values that are the same in every row should be parameters of their own")
+	testing.expect(t, strings.contains(c, `"i------2"`), "and left out of the arrays")
+	testing.expect(t, strings.contains(c, `with r(sku, qty) as (select column1, column2 from unnest($1::text[], $2::int8[])`), "a list of rows in a `with` should be typed by where it's used")
+	code, c = sloppy_in(".", "emit-c", TESTS_DIR + "/run/sqlite_batch_rows.slop")
+	testing.expect(t, code == 0 && !strings.contains(c, `-"`), "SQLite should send every value of every row")
+}
+
+// What's wrong in code made from a query is shown at the query, as its own positions are in a text nobody sees, and it has no fix, whose
+// offsets would be into that text.
+@(test)
+a_mistake_in_code_made_from_a_query_is_shown_at_the_query :: proc(t: ^testing.T) {
+	file := new(Source_File)
+	file.path, file.text = "a.slop", "fn main() {\n  let x = db.sql { select 1 }\n}\n"
+	query := Pos{offset = strings.index(file.text, "db.sql"), line = 2, col = 11}
+	d := report(file, Pos{offset = 900, line = 40, col = 3}, 905, "the argument `value`: expected `int`")
+	d.moved_to = query
+	fixed(d, 900, 905, "int(value)")
+	shown := format_diagnostics(file)
+	testing.expectf(t, strings.contains(shown, "a.slop:2:11: error: in the code made for this query: the argument `value`: expected `int`"), "%s", shown)
+	testing.expect(t, !file.diagnostics[0].fix.has, "a fix's offsets would be into the generated text")
+}
+
+// A method of a `T`'s bound is the type's own method in each instance, called directly, with no method table made for it.
+@(test)
+a_bounded_call_is_a_direct_call :: proc(t: ^testing.T) {
+	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/bounds.slop")
+	testing.expectf(t, code == 0, "bounds.slop didn't compile:\n%s", c)
+	lambdas := 0
+	// What a lambda does, after the line that names its closure, and with its parameter's type in place of its name.
+	body :: proc(chunk: string) -> (string, string) {
+		header, _, rest := strings.partition(chunk, "\n")
+		_, _, after_env := strings.partition(rest, "\n")
+		_, _, param := strings.partition(header, "SlClosure *self, ")
+		return after_env, param
+	}
+	by_param := make(map[string]string, context.temp_allocator)
+	direct, direct_param := "", ""
+	for chunk in strings.split(c, "\n\n") {
+		header, _, _ := strings.partition(chunk, "\n")
+		if !strings.has_prefix(header, "static SlString * lambda_") do continue
+		if strings.contains(header, "_f_pointLabels_") do direct, direct_param = body(chunk)
+		if !strings.contains(header, "_f_labels_") do continue
+		lambdas += 1
+		testing.expectf(t, (strings.contains(chunk, "_f_label_lent(") || strings.contains(chunk, "_f_label(")) && !strings.contains(chunk, ".vt["), "each instance of `labels` should call its type's `label`, and not through a table of methods:\n%s", chunk)
+		text, param := body(chunk)
+		by_param[param] = text
+	}
+	testing.expectf(t, lambdas == 3, "`labels` should have an instance for each of 3 types, and has %d", lambdas)
+	// And it costs what a direct call does: the same C, with no extra references taken or released.
+	testing.expectf(t, direct != "" && by_param[direct_param] == direct, "`labels<Point>` should be what `pointLabels` is:\n%s\nand:\n%s", by_param[direct_param], direct)
+
+	// With two bounds, a method from either is called directly too, and `described<Point>` is what `pointDescribed` is.
+	described := make(map[string]string, context.temp_allocator)
+	point_described, point_param := "", ""
+	for chunk in strings.split(c, "\n\n") {
+		header, _, rest := strings.partition(chunk, "\n")
+		if !strings.has_prefix(header, "static SlString * fn_") || !strings.contains(header, "_lent(") do continue
+		_, _, param := strings.partition(header, "_lent(")
+		if strings.contains(header, "_f_pointDescribed_lent(") do point_described, point_param = rest, param
+		if !strings.contains(header, "_f_described_lent(") || strings.contains(chunk, ".vt[") do continue // `Measured`, an interface, goes through its own table
+		testing.expectf(t, strings.contains(chunk, "_f_label_lent(") && strings.contains(chunk, "_f_size_lent("), "each instance of `described` should call its type's `label` and `size` straight:\n%s", chunk)
+		described[param] = rest
+	}
+	testing.expectf(t, len(described) == 2, "`described` should have a direct instance for each of 2 types, and has %d", len(described))
+	testing.expectf(t, point_described != "" && described[point_param] == point_described, "`described<Point>` should be what `pointDescribed` is:\n%s\nand:\n%s", described[point_param], point_described)
+}
+
+// Boxing a value that isn't an object into an interface costs only where it's done. A program that never does gets no box, and one that does gets the C it had
+// before plus more: every line of the first is in the second, as many times, so nothing changed for records through an interface.
+@(test)
+boxing_costs_only_where_it_happens :: proc(t: ^testing.T) {
+	PROGRAM :: `
+interface Shown for int { fn toString(self): string }
+type Cat: Shown = { name: string }
+fn Cat.toString(self) { return "cat ${self.name}" }
+fn show(x: Shown): string { return x.toString() }
+fn ask<T>(x: T): string {
+  return match x {
+    s: Shown => s.toString()
+    _ => "no"
+  }
+}
+fn main() {
+  let cats: List<Shown> = [Cat { name: "a" }, Cat { name: "b" }]
+  print("${cats} ${cats[0] == cats[1]} ${show(cats[0])} ${ask(Cat { name: "c" })} ${ask(Dog { n: 1 })}")CALL
+}
+type Dog = { n: int }
+LATER`
+	filled :: proc(program, call, later: string) -> string {
+		with_call, _ := strings.replace_all(program, "CALL", call, context.temp_allocator)
+		text, _ := strings.replace_all(with_call, "LATER", later, context.temp_allocator)
+		return text
+	}
+	dir := "build/boxing_costs"
+	write_program(t, dir, {{"a.slop", filled(PROGRAM, "", "")}})
+	code, without := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0, "the program without a box didn't compile:\n%s", without)
+	write_program(t, dir, {{"a.slop", filled(PROGRAM, "\n  boxed()", "fn boxed() {\n  let n: Shown = 5\n  print(show(n))\n}\n")}})
+	code2, with := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code2 == 0, "the program with a box didn't compile:\n%s", with)
+	testing.expect(t, !strings.contains(without, "Held") && strings.contains(with, "Held"), "only the program that boxes should have a box")
+	count := make(map[string]int, context.temp_allocator)
+	for line in strings.split_lines(with) do count[line] += 1
+	for line in strings.split_lines(without) {
+		count[line] -= 1
+		testing.expectf(t, count[line] >= 0, "boxing changed C that was there without it:\n%s", line)
+	}
+	_ = os.remove_all(dir)
+}
+
+// `pair[0]` is the tuple's field and `id.value` is `id`, as `.0` was for each: no bounds check, and nothing beyond what the same function
+// on what it holds has.
+@(test)
+reading_a_part_costs_what_a_field_does :: proc(t: ^testing.T) {
+	PROGRAM :: `type UserId(int)
+type Shape =
+  | Dot
+  | Box(int, int)
+
+fn first(p: (int, string)): int { return p[0] + p[1].length }
+fn maybe(p: (int, string)?): int { return p?.[0] ?? 0 }
+fn held(id: UserId): int { return id.value + 1 }
+fn plain(n: int): int { return n + 1 }
+fn area(s: Shape): int { return if let b: Shape.Box = s { b[0] * b[1] } else { 0 } }
+
+fn main() {
+  print("${first((1, "a"))} ${maybe(None)} ${held(UserId(2))} ${plain(2)} ${area(Shape.Box(2, 3))}")
+}
+`
+	dir := "build/reading_a_part"
+	write_program(t, dir, {{"a.slop", PROGRAM}})
+	code, c := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0, "the program didn't compile:\n%s", c)
+	// A function's body, the lent one if it has one, with where each line was written left out.
+	body :: proc(c, name: string) -> string {
+		found := ""
+		for chunk in strings.split(c, "\n\n") {
+			header, _, rest := strings.partition(chunk, "\n")
+			if !strings.has_suffix(header, "{") do continue
+			if strings.contains(header, fmt.tprintf("_f_%s_lent(", name)) || found == "" && strings.contains(header, fmt.tprintf("_f_%s(", name)) do found = rest
+		}
+		b := strings.builder_make(context.temp_allocator)
+		for line in strings.split_lines(found, context.temp_allocator) {
+			open := strings.index(line, "\"")
+			shut := strings.last_index(line, "\"")
+			strings.write_string(&b, open >= 0 && shut > open ? strings.concatenate({line[:open], line[shut + 1:]}, context.temp_allocator) : line)
+			strings.write_byte(&b, '\n')
+		}
+		return strings.to_string(b)
+	}
+	first := body(c, "first")
+	testing.expectf(t, strings.contains(first, "->f_0;") && strings.contains(first, "->f_1->len") && !strings.contains(first, "sl_index_unfit"), "a tuple's part is read as its field:\n%s", first)
+	testing.expectf(t, strings.contains(body(c, "area"), "v_f_Box.p0") && !strings.contains(body(c, "area"), "sl_index_unfit"), "and so is what a variant holds by position:\n%s", body(c, "area"))
+	testing.expectf(t, strings.contains(body(c, "held"), "return") && body(c, "held") == body(c, "plain"), "`id.value` should be the `int` itself:\n%s\nand:\n%s", body(c, "held"), body(c, "plain"))
+	ran, out := sloppy_in(".", "run", dir)
+	testing.expectf(t, ran == 0 && out == "2 0 3 3 6\n", "exit %d:\n%s", ran, out)
+	_ = os.remove_all(dir)
+}
+
+// A template's instance is the code you'd write by hand for that type: a block for each field, a field read for `f.get(x)`, and nothing
+// made at run time to loop over.
+@(test)
+an_inline_for_is_its_fields_written_out :: proc(t: ^testing.T) {
+	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/inline_for.slop")
+	testing.expectf(t, code == 0, "inline_for.slop didn't compile:\n%s", c)
+	// A function's lent body, from its first statement, with where each line was written left out.
+	body :: proc(c, name: string) -> string {
+		lines := make([dynamic]string, context.temp_allocator)
+		inside := false
+		for line in strings.split_lines(c) {
+			if !inside {
+				inside = strings.contains(line, fmt.tprintf("_f_%s_lent(", name)) && strings.has_suffix(line, ") {")
+				continue
+			}
+			if line == "}" do break
+			cut, _, _ := strings.partition(line, "\"")
+			append(&lines, cut)
+		}
+		return strings.join(lines[:], "\n", context.temp_allocator)
+	}
+	made, written := body(c, "sumOf"), body(c, "pointSum")
+	testing.expectf(t, made != "" && made == written, "`sumOf<Point>` should be what `pointSum` is:\n%s\nand:\n%s", made, written)
+	testing.expectf(t, strings.contains(made, "->f_x;") && !strings.contains(made, "sl_alloc") && !strings.contains(made, "List"), "each field should be read where it is, with nothing made to loop over:\n%s", made)
+}
+
+// A `Marshal` record's JSON writer is the prelude's `__writeJsonRecord`. What it makes for a record is what the compiler used to write for
+// it, as `lineJson` does by hand: a `__jsonRaw` and a `__writeJson` for each field, read where it is, with the `if i == 0` that picks each
+// key's text decided before it runs, and nothing made to loop over. A record with no fields gets one too, which writes `{}` at once.
+@(test)
+a_records_json_writer_is_its_fields_written_out :: proc(t: ^testing.T) {
+	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/json_record_writer.slop")
+	testing.expectf(t, code == 0, "json_record_writer.slop didn't compile:\n%s", c)
+	// A function's body, by what's in its header, without the braces of the blocks a pass is in.
+	body :: proc(c, header_has: string) -> (header, body: string) {
+		for chunk in strings.split(c, "\n\n") {
+			first, _, rest := strings.partition(chunk, "\n")
+			if !strings.has_suffix(first, "{") || !strings.contains(first, header_has) do continue
+			lines := make([dynamic]string, context.temp_allocator)
+			for line in strings.split_lines(rest) do if line != "{" && line != "}" do append(&lines, line)
+			return first, strings.join(lines[:], "\n", context.temp_allocator)
+		}
+		return "", ""
+	}
+	header, written := body(c, "_f_lineJson_lent(")
+	_, _, params := strings.partition(header, "_lent(")
+	_, made := body(c, fmt.tprintf("_f___writeJsonRecord_lent(%s", params))
+	testing.expectf(t, written != "" && made == written, "`__writeJsonRecord<Line>` should be what `lineJson` is:\n%s\nand:\n%s", made, written)
+	testing.expectf(t, strings.count(made, "___jsonRaw_lent(") == 5 && strings.count(made, "___writeJson(") == 4 && strings.count(made, "->f_") == 4, "a `__jsonRaw` and a `__writeJson` for each of 4 fields, and the `}`:\n%s", made)
+	testing.expectf(t, !strings.contains(made, "if (") && !strings.contains(made, "sl_alloc") && !strings.contains(made, "List"), "nothing should be asked or made when it runs:\n%s", made)
+	// `Nothing`'s, which has no passes, and the `{}` decided before it runs.
+	empty := ""
+	for chunk in strings.split(c, "\n\n") {
+		first, _, rest := strings.partition(chunk, "\n")
+		if strings.contains(first, "_f___writeJsonRecord_lent(") && !strings.contains(rest, "___writeJson(") do empty = rest
+	}
+	testing.expectf(t, strings.count(empty, "___jsonRaw_lent(") == 1 && !strings.contains(empty, "if ("), "a record with no fields should write `{}` at once:\n%s", empty)
+}
+
+// A `Marshal` union's JSON writer is the prelude's `__writeJsonUnion`, which asks which variant the value is and hands it to
+// `__writeJsonVariant`, made for that variant. What that makes for `Kind.Box` is what the compiler used to write in that arm of its
+// `match`, as `boxJson` does by hand. The union's own writer is a tag test for each variant, with nothing made to hold the answer and no
+// reference taken to it. `__writeJsonNames` is a test and a `__jsonRaw` for each.
+@(test)
+a_unions_json_writer_is_its_variants_written_out :: proc(t: ^testing.T) {
+	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/json_union_writer.slop")
+	testing.expectf(t, code == 0, "json_union_writer.slop didn't compile:\n%s", c)
+	// Each function's body whose header has this in it, without the braces of the blocks a pass is in.
+	bodies :: proc(c, header_has: string) -> []string {
+		out := make([dynamic]string, context.temp_allocator)
+		for chunk in strings.split(c, "\n\n") {
+			first, _, rest := strings.partition(chunk, "\n")
+			if !strings.has_suffix(first, "{") || !strings.contains(first, header_has) do continue
+			lines := make([dynamic]string, context.temp_allocator)
+			for line in strings.split_lines(rest) do if line != "{" && line != "}" do append(&lines, line)
+			append(&out, strings.join(lines[:], "\n", context.temp_allocator))
+		}
+		return out[:]
+	}
+	written := bodies(c, "_f_boxJson_lent(")
+	testing.expectf(t, len(written) == 1, "there should be one `boxJson`:\n%v", written)
+	found := false
+	for made in bodies(c, "_f___writeJsonVariant_lent(") do found = found || len(written) == 1 && made == written[0]
+	testing.expectf(t, found, "one `__writeJsonVariant` should be what `boxJson` is:\n%s", len(written) == 1 ? written[0] : "")
+	unions := bodies(c, "_f___writeJsonUnion_lent(")
+	testing.expectf(t, len(unions) == 3, "there should be a writer for `Kind`, `Page<Kind>` and `Page<int>`, and there are %d", len(unions))
+	for made in unions {
+		for k in 0 ..< 3 do testing.expectf(t, strings.count(made, fmt.tprintf("->tag == %d)", k)) == 1, "each variant should be asked about once:\n%s", made)
+		testing.expectf(t, strings.count(made, "___writeJsonVariant_lent(") == 3, "each variant should be handed to its own writer, which only reads it:\n%s", made)
+		testing.expectf(t, !strings.contains(made, "v_f_Some") && !strings.contains(made, "sl_alloc") && !strings.contains(made, "sl_retain(v1)") && !strings.contains(made, "sl_panic"), "nothing should be made to hold the answer, and the value isn't held again:\n%s", made)
+	}
+	names := bodies(c, "_f___writeJsonNames_lent(")
+	testing.expectf(t, len(names) == 1 && strings.count(names[0], "->tag == ") == 2 && strings.count(names[0], "___jsonRaw_lent(") == 2 && !strings.contains(names[0], "sl_retain"), "a union of names should be a test and a `__jsonRaw` for each:\n%v", names)
+}
+
+// A record's readers are the prelude's `__readJsonRecord` and `__unmarshalRecord`, made for it only where it's read, so a program that only
+// writes it has neither. Straight from text, each key is asked about once for each field, the record is the one thing made, and its rule is
+// asked by a call that only reads it.
+@(test)
+a_records_readers_are_made_where_its_read :: proc(t: ^testing.T) {
+	dir := "build/record_readers"
+	program :: proc(reads: bool) -> string {
+		return fmt.tprintf("import std/json\ntype Span: Marshal = {{ from: int, to: int }} where self.to >= self.from\nfn main(args: List<string>) {{\n  print(json.encode(Span {{ from: 1, to: 2 }}))\n%s}}\n", reads ? "  if let text = args.first() { print(debug(json.decode<Span>(text))) }\n" : "")
+	}
+	bodies :: proc(c, header_has: string) -> []string {
+		out := make([dynamic]string, context.temp_allocator)
+		for chunk in strings.split(c, "\n\n") {
+			first, _, rest := strings.partition(chunk, "\n")
+			if strings.has_suffix(first, "{") && strings.contains(first, header_has) do append(&out, rest)
+		}
+		return out[:]
+	}
+	for reads in ([]bool{false, true}) {
+		write_program(t, dir, {{"a.slop", program(reads)}})
+		code, c := sloppy_in(".", "emit-c", dir)
+		testing.expectf(t, code == 0, "didn't compile:\n%s", c)
+		direct, tree := bodies(c, "_f___readJsonFields_lent("), bodies(c, "_f___unmarshalFields_lent(")
+		testing.expectf(t, len(direct) == (reads ? 1 : 0) && len(tree) == (reads ? 1 : 0), "reads %v: there are %d readers from text and %d from the tree", reads, len(direct), len(tree))
+		if len(direct) == 1 {
+			made := direct[0]
+			testing.expectf(t, strings.count(made, "sl_json_in_key_is(") == 2 && strings.count(made, "sl_alloc(") == 1 && strings.contains(made, "___where_Span_lent("), "a key test for each field, the record and its rule:\n%s", made)
+		}
+	}
+	_ = os.remove_all(dir)
+}
+
+// A `match type`'s instance is its one arm: the generated code is that arm written out by hand for the type, with nothing of the other
+// arms and nothing asked when it runs.
+@(test)
+a_match_type_is_its_arm :: proc(t: ^testing.T) {
+	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/match_type.slop")
+	testing.expectf(t, code == 0, "match_type.slop didn't compile:\n%s", c)
+	body :: proc(c, name: string) -> string {
+		lines := make([dynamic]string, context.temp_allocator)
+		inside := false
+		for line in strings.split_lines(c) {
+			if !inside {
+				inside = strings.contains(line, fmt.tprintf("_f_%s(int64_t a0) {{", name))
+				continue
+			}
+			if line == "}" do break
+			cut, _, _ := strings.partition(line, "\"")
+			append(&lines, cut)
+		}
+		return strings.join(lines[:], "\n", context.temp_allocator)
+	}
+	made, written := body(c, "twice"), body(c, "twiceInt")
+	testing.expectf(t, made != "" && made == written, "`twice<int>` should be what `twiceInt` is:\n%s\nand:\n%s", made, written)
+}
+
+// Another project's template is that project's to answer for, so a mistake in one instance of it is reported at the program's own call,
+// with where in the template it was. `tests/err/inline_for_instances.slop` covers a program's own.
+@(test)
+a_librarys_template_is_wrong_at_the_call :: proc(t: ^testing.T) {
+	app :: TESTS_DIR + "/projects/deps_template/app"
+	code, output := sloppy_in(".", "check", app)
+	sums :: TESTS_DIR + "/projects/deps_template/lib/sums/sums.slop"
+	testing.expectf(t, code == 1 && strings.has_prefix(output, app + "/main.slop:10:"), "exit %d:\n%s", code, output)
+	testing.expectf(t, strings.contains(output, "This is in `sums.total<User>`, field `name`, made for this call.") && strings.contains(output, "  " + sums + ":5:12: here, in `sums.total<User>`\n"), "it should say which instance and field, and where in the template:\n%s", output)
+	// Through one of that project's generic functions that isn't a template: it's followed back to the program's call, and named.
+	testing.expectf(t, strings.contains(output, app + "/main.slop:12:") && strings.contains(output, "This is in `sums.total<Label>`, field `text`, made for this call through `sums.totalOf<Label>`.") && strings.contains(output, "  " + sums + ":5:12: here, in `sums.total<Label>`\n"), "a generic function on the way should be followed to the call:\n%s", output)
+	// A type its `match type` doesn't take is the caller's to change.
+	testing.expectf(t, strings.contains(output, app + "/main.slop:14:9: error: `sums.unit` doesn't take `string`, as no arm of its `match type` does"), "a type no arm takes should be said at the call:\n%s", output)
+	testing.expectf(t, strings.count(output, "error:") == 3, "`total<Point>` and `unit<int>` are fine, and the rest should be said once:\n%s", output)
+}
+
+// A view and a change of another package's record, whose fields are of types this program's file never imports, and whose rule is that
+// package's to ask. Then the same of a generic one, given its parameters, with its bound carried.
+@(test)
+a_view_and_a_change_of_another_packages_record :: proc(t: ^testing.T) {
+	code, output := sloppy_in(".", "run", TESTS_DIR + "/projects/derived")
+	want := `{"product":"pen","quantity":2,"amount":{"cents":300,"currency":"NOK"},"label":"2 × pen"}
+quantity, to.city
+{"product":"pen","quantity":5,"price":{"cents":150,"currency":"NOK"},"to":{"street":"Main","city":"Bergen"}}
+quantity: there has to be at least one
+to.city: this value isn't valid
+{"product":"pen","count":2,"price":{"cents":150,"currency":"NOK"},"to":{"street":"Main","city":"Oslo"},"label":"2 × pen"}
+{"problems":[{"fields":["count"],"code":"none","message":"there has to be at least one"}]}
+{"item":3,"tags":[5,1],"price":{"cents":150,"currency":"NOK"},"to":null,"top":5}
+{"item":"a","top":"b"}
+{"item":3,"tags":[5,1],"price":{"cents":150,"currency":"NOK"},"to":null,"top":5}
+item, price.cents, to.city, to.street
+{"item":4,"tags":[5,1],"price":{"cents":99,"currency":"NOK"},"to":{"street":"Side","city":"Bergen"}}
+tags: at most three tags
+inner.value, maybe.value, maybe.note
+{"inner":{"value":5,"note":"a"},"maybe":{"value":7,"note":"m"},"n":2}
+`
+	testing.expectf(t, code == 0 && output == want, "exit %d:\n%s", code, output)
+}
+
+// ASan keeps what's freed for a while, so this one runs without it too.
+@(test)
+memory_goes_back_after_a_large_result :: proc(t: ^testing.T) {
+	run_with_expectations(t, TESTS_DIR + "/run/support/memory_back.slop_", sanitize = false)
+	run_with_expectations(t, TESTS_DIR + "/run/support/memory_back.slop_", sanitize = false, release = true)
+}
+
+@(test)
+samples_tests_pass :: proc(t: ^testing.T) {
+	environ, _ := os.environ(context.allocator)
+	env := make([dynamic]string)
+	append(&env, ..environ)
+	append(&env, "SLOPPY_CHECK_LEAKS=1")
+	for path in ([]string{TESTS_DIR + "/ok/orders.slop", TESTS_DIR + "/ok/errors.slop", TESTS_DIR + "/ok/calendar.slop", TESTS_DIR + "/ok/tasks.slop", TESTS_DIR + "/ok/program_stop_each_test.slop", TESTS_DIR + "/ok/top_level_tests.slop", TESTS_DIR + "/ok/tables.slop", TESTS_DIR + "/ok/cases.slop", TESTS_DIR + "/ok/resilience.slop", TESTS_DIR + "/ok/generated_inputs.slop", TESTS_DIR + "/ok/split_shop", TESTS_DIR + "/ok/calc.slop"}) {
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "test", "--sanitize", path}, env = env[:]})
+		testing.expectf(t, state.exit_code == 0, "%s's tests failed:\n%s\n%s", path, string(stdout), string(stderr))
+	}
+}
+
+// A `try` that fails in a `test` block says why, the same way `${error}` would.
+@(test)
+a_failed_test_shows_its_error_with_to_string :: proc(t: ^testing.T) {
+	dir := "build/test_failure_test"
+	write_program(t, dir, {{"a.slop", "type Problem = { why: string }\nfn Problem.toString(self): string { return \"problem: ${self.why}\" }\nfn bad(): Result<int, Problem> { return Err(Problem { why: \"x\".upper() }) }\ntest \"fails\" {\n  let n = try bad()\n  assert n == 1\n}\n"}})
+	code, output := sloppy_in(".", "test", "--sanitize", dir)
+	testing.expectf(t, code == 1 && strings.contains(output, "test failed with an error: problem: X"), "exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+@(private = "file")
+in_memory :: proc(texts: ..string) -> ^Source_File {
+	paths := make([]string, len(texts))
+	for _, i in texts do paths[i] = fmt.aprintf("dir/%c.slop", 'a' + i)
+	return join_files("dir", paths, texts)
+}
+
+// Exactly what's printed, down to the source line and the marker under the mistake, for a file that isn't the first.
+@(test)
+a_second_files_errors_show_its_own_source :: proc(t: ^testing.T) {
+	file := in_memory("// one\n// two\n// three\nfn f(): int { return 1 }\n", "fn g(): int {\n  return \"x\"\n}\nfn f() {}")
+	check_program(file)
+	text := format_diagnostics(file)
+	want := "dir/b.slop:2:10: error: this return: expected `int`, but this is `string`\n    return \"x\"\n           ^^^\n"
+	testing.expectf(t, strings.contains(text, want), "got:\n%s", text)
+	want = "dir/b.slop:4:4: error: `f` is declared here and in a.slop\n  fn f() {}\n     ^\n  dir/a.slop:4:4: first declared here, and what every use means\n    fn f(): int { return 1 }\n       ^\n  help: Only b.slop writes this one, so renaming it changes nothing else: `sloppy rename dir/b.slop:4:4 bF`.\n"
+	testing.expectf(t, strings.contains(text, want), "got:\n%s", text)
+	testing.expect_value(t, len(file.diagnostics), 2)
+}
+
+// A missing name is wrong at each use, in any file, and is reported once with the other places listed under it. A different mistake between them keeps its own.
+@(test)
+the_same_mistake_again_is_listed_under_the_first :: proc(t: ^testing.T) {
+	file := in_memory("fn f(): int {\n  return nope\n}\nfn g(): int { return \"x\" }\nfn h(): int { return nope }\n", "fn i(): int { return nope }\n")
+	check_program(file)
+	text := format_diagnostics(file)
+	help := "  help: `sloppy doc` lists what's always there and in the standard libraries, and `sloppy doc NAME` shows one.\n"
+	want := strings.concatenate({"dir/a.slop:2:10: error: there's nothing called `nope` here\n    return nope\n           ^^^^\n", help, "  also at dir/a.slop:5:22\n    fn h(): int { return nope }\n                         ^^^^\n  also at dir/b.slop:1:22\n    fn i(): int { return nope }\n                         ^^^^\n\ndir/a.slop:4:22: error: this return: expected `int`, but this is `string`\n  fn g(): int { return \"x\" }\n                       ^^^\n\n"})
+	testing.expectf(t, text == want, "got:\n%s", text)
+	testing.expect_value(t, len(file.diagnostics), 4)
+}
+
+// Given by its full path, a file under the current directory is still shown relative to it, and one elsewhere is shown as given.
+@(test)
+errors_say_a_path_from_where_you_are :: proc(t: ^testing.T) {
+	here, _ := os.get_working_directory(context.temp_allocator)
+	under := in_memory("fn f(): int { return nope }\n")
+	under.parts[0].path = strings.concatenate({here, "/dir/a.slop"})
+	check_program(under)
+	text := format_diagnostics(under)
+	testing.expectf(t, strings.has_prefix(text, "dir/a.slop:1:22: error: "), "got:\n%s", text)
+	elsewhere := in_memory("fn f(): int { return nope }\n")
+	elsewhere.parts[0].path = strings.concatenate({here, "-other/a.slop"})
+	check_program(elsewhere)
+	text = format_diagnostics(elsewhere)
+	testing.expectf(t, strings.has_prefix(text, strings.concatenate({here, "-other/a.slop:1:22: error: "})), "got:\n%s", text)
+}
+
+// A line too long for a terminal is shown as the stretch around the mistake, so the marker stays under it. Colour is only there when asked for.
+@(test)
+a_long_line_is_shown_around_the_mistake :: proc(t: ^testing.T) {
+	numbers := strings.repeat("1, ", 60)
+	file := in_memory(strings.concatenate({"fn f(): List<int> { return [", numbers, "nope, ", numbers, "1] }\n"}))
+	check_program(file)
+	text := format_diagnostics(file)
+	lines := strings.split_lines(text)
+	testing.expectf(t, len(lines) > 2 && strings.has_prefix(lines[1], "  …") && strings.has_suffix(lines[1], "…") && len(lines[1]) == 2 + SHOWN_WIDTH + 2 * len("…"), "got:\n%s", text)
+	testing.expectf(t, len(lines) > 2 && strings.has_suffix(lines[2], " ^^^^") && strings.index(lines[1], "nope") - len("…") + 1 == strings.index(lines[2], "^"), "the marker under the name:\n%s", text)
+	testing.expectf(t, !strings.contains(text, "\x1b"), "no colour unless it's a terminal:\n%s", text)
+	colour_errors = true
+	defer colour_errors = false
+	text = format_diagnostics(file)
+	testing.expectf(t, strings.contains(text, "\x1b[1;31merror:\x1b[0m") && strings.contains(text, "\x1b[1;31m^^^^\x1b[0m"), "got:\n%s", text)
+}
+
+// A name declared in two files is one error, on the second, which says what else writes the name and offers a new name made from its file's.
+@(test)
+a_name_in_two_files_says_how_to_rename_one :: proc(t: ^testing.T) {
+	paths := []string{"dir/grid.slop", "dir/main.slop", "dir/tool_bar.slop"}
+	texts := []string{
+		"type Slot = { a: int }\nfn shortName(): string { return \"g\" }\nlet PITCH = 1\n",
+		"fn main() {\n  // Slot, in a comment\n  print(\"${Slot { a: PITCH }.a}\")\n}\n",
+		"// Slot\ntype Slot = { a: int }\nfn shortName(): string { return \"t\" }\nlet PITCH = 2\n",
+	}
+	file := join_files("dir", paths, texts)
+	check_program(file)
+	text := format_diagnostics(file)
+	want := "dir/tool_bar.slop:2:6: error: `Slot` is declared here and in grid.slop\n  type Slot = { a: int }\n       ^^^^\n  dir/grid.slop:1:6: first declared here, and what every use means\n    type Slot = { a: int }\n         ^^^^\n  help: Only tool_bar.slop writes this one, so renaming it changes nothing else: `sloppy rename dir/tool_bar.slop:2:6 ToolBarSlot`. main.slop also writes `Slot`, and means grid.slop's.\n"
+	testing.expectf(t, strings.contains(text, want), "got:\n%s", text)
+	testing.expectf(t, strings.contains(text, "`sloppy rename dir/tool_bar.slop:3:4 toolBarShortName`.\n"), "nobody else writes `shortName`, got:\n%s", text)
+	testing.expectf(t, strings.contains(text, "`sloppy rename dir/tool_bar.slop:4:5 TOOL_BAR_PITCH`. main.slop also writes `PITCH`"), "got:\n%s", text)
+	testing.expect_value(t, len(file.diagnostics), 3)
+	for d in file.diagnostics {
+		testing.expect_value(t, error_code(d.message), "name-clash")
+		testing.expect(t, d.rename.has && !d.fix.has, "a rename is offered, and `sloppy fix` has nothing to do")
+	}
+	testing.expect_value(t, len(c.name_clashes), 3)
+}
+
+// An error at the very end of a file with no final newline, and of a first file, whose neighbour mustn't be shown instead.
+@(test)
+errors_at_the_end_of_a_file_stay_in_it :: proc(t: ^testing.T) {
+	file := in_memory("fn f(", "fn g() {}\n")
+	check_program(file)
+	text := format_diagnostics(file)
+	testing.expectf(t, strings.contains(text, "dir/a.slop:1:6: error: ") && strings.contains(text, "  fn f(\n") && !strings.contains(text, "fn g"), "got:\n%s", text)
+}
+
+// Declaring a function twice is one mistake. The second message used to blame the prelude, too.
+@(test)
+a_duplicate_function_gets_one_error :: proc(t: ^testing.T) {
+	file := new(Source_File)
+	file.path = "x.slop"
+	file.text = "fn f() {}\nfn f() {}\n"
+	check_program(file)
+	testing.expectf(t, len(file.diagnostics) == 1, "got:\n%s", format_diagnostics(file))
+	testing.expect(t, strings.contains(format_diagnostics(file), "`f` is already declared in this file"))
+}
+
+// The language server and these tests check one program after another in one process, each in memory that's gone after it. Nothing the next
+// one does may write to the last one's. A `for` in a test's body used to: the list of loops around an assert kept the first program's memory.
+@(test)
+a_program_leaves_the_last_ones_memory_alone :: proc(t: ^testing.T) {
+	text := "fn main() {}\n\ntest \"each\" {\n  for i in 0..3 { assert i < 3 }\n}\n"
+	first: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&first) == nil)
+	defer virtual.arena_destroy(&first)
+	{
+		context.allocator = virtual.arena_allocator(&first)
+		file := new(Source_File)
+		file.path, file.text = "first.slop", text
+		check_program(file)
+		testing.expectf(t, !program_has_errors(file), "should check:\n%s", format_diagnostics(file))
+		check_generated_code(file)
+	}
+	// Marked, so any write to it shows.
+	for b := first.curr_block; b != nil; b = b.prev do slice.fill(b.base[:b.used], 0xAA)
+	second: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&second) == nil)
+	defer virtual.arena_destroy(&second)
+	{
+		context.allocator = virtual.arena_allocator(&second)
+		file := new(Source_File)
+		file.path, file.text = "second.slop", text
+		check_program(file)
+		testing.expectf(t, !program_has_errors(file), "should check:\n%s", format_diagnostics(file))
+		check_generated_code(file)
+	}
+	for b := first.curr_block; b != nil; b = b.prev {
+		for x, i in b.base[:b.used] {
+			if x == 0xAA do continue
+			testing.expectf(t, false, "checking the second program wrote to the first one's memory, %d bytes into a block of %d", i, b.used)
+			break
+		}
+	}
+}
+
+// Which file a constant is in doesn't matter, but a cycle still can't be worked out.
+@(test)
+constants_can_use_ones_declared_later :: proc(t: ^testing.T) {
+	file := in_memory("let A = B + 1\nlet C = D\nlet D = C\n", "let B = 2\n")
+	check_program(file)
+	text := format_diagnostics(file)
+	testing.expectf(t, !strings.contains(text, "`A`") && strings.contains(text, "dir/a.slop:3:9: error: the type of `C` depends on itself"), "got:\n%s", text)
+}
+
+// `schema` is a declaration outside any braces, however far it's indented, and a name like any other inside a function.
+@(test)
+a_schema_is_wherever_a_declaration_goes :: proc(t: ^testing.T) {
+	file := in_memory("  schema sqlite {\n    create table users (id integer primary key, name text not null);\n  }\n\nfn main() {\n  let schema = 1\n  print(\"${schema}\")\n}\n")
+	check_program(file)
+	testing.expectf(t, len(file.diagnostics) == 0, "should check:\n%s", format_diagnostics(file))
+}
+
+// `tests/err` can't hold help. What a query gives that isn't a list says why when it's used as one, a parameter SQLite took as text says how to
+// type it, and a row of `values` names the columns it has nothing for.
+@(test)
+query_mistakes_say_what_the_query_gives :: proc(t: ^testing.T) {
+	schema :: "import std/sql { Db, DbError }\nschema sqlite {\n  create table users (id integer primary key, name text not null, age integer);\n}\n"
+	cases := []struct {
+		body, message, help: string,
+	}{
+		{"let n = try db.sql { select count(*) from users }\n  for x in n { print(\"${x}\") }", "`int` can't be looped over", "Use it as one value."},
+		{"let one = try db.sql { select name from users where id = 1 }\n  print(one[0])", "might be empty, so it can't be indexed directly", "This query finds at most one row"},
+		{"let row = try db.sql { insert into users (name) values ('a') returning id, name }\n  print(\"${row[0]}\")", "can't be indexed", "Use it as one row."},
+		{"let r = try db.sql { select ${7} as n }\n  print(\"${r}\")", "this query parameter: expected `string`, but this is `int`", "`cast(${7} as integer)`"},
+		{"try db.sql { insert into users (name, age) values (${\"a\"}) }", "1 value for 2 columns", "Nothing here is for `age`."},
+		{"let r = try db.sql { select name from users order by ${\"name\"} }\n  print(\"${r}\")", "is a value, the same for every row", "`match` on a union of the choices"},
+	}
+	for each in cases {
+		file := in_memory(fmt.tprintf("%sfn f(db: Db): Result<void, DbError> {{\n  %s\n  return Ok()\n}}\nfn main() {{}}\n", schema, each.body))
+		check_program(file)
+		testing.expectf(t, len(file.diagnostics) == 1 && strings.contains(file.diagnostics[0].message, each.message) && strings.contains(file.diagnostics[0].help, each.help), "expected one error, %q with help %q, in:\n%s\ngot:\n%s", each.message, each.help, file.text, format_diagnostics(file))
+	}
+}
+
+// These errors come after checking, from the code generator.
+@(test)
+code_generator_errors_name_the_right_file :: proc(t: ^testing.T) {
+	file := in_memory("fn main() { go() }\n", "// a line\nfn go() { spawned(MutList.empty<int>()) }\nfn spawned<T>(x: T) { scope s { s.spawn(() => { let _ = x }) } }\n")
+	check_program(file)
+	testing.expectf(t, len(file.diagnostics) == 0, "should check:\n%s", format_diagnostics(file))
+	generate_c(file, .Program)
+	text := format_diagnostics(file)
+	testing.expectf(t, strings.contains(text, "dir/b.slop:3:") && strings.contains(text, "which here is `MutList<int>`") && strings.contains(text, "\n  fn spawned<T>(x: T)"), "got:\n%s", text)
+}
+
+// A generic function looks fine to the checker whatever `T` is, so sharing a `T` is only caught when it's generated for one.
+@(test)
+generics_cant_get_around_the_sharing_rule :: proc(t: ^testing.T) {
+	file := in_memory("fn main() {\n  let list = MutList.empty()\n  list.push(1)\n  through(list)\n  viaChannel(list)\n  stored(list)\n  fine(list)\n  through(1)\n  viaChannel(\"text\")\n  viaAtom(list)\n  viaAtom(1)\n}\n", `import std/tasks { Atom }
+
+fn spawned<T>(x: T) {
+  scope s {
+    s.spawn(() => { let _ = x })
+  }
+}
+fn through<U>(y: U) { spawned(y) }
+fn viaChannel<T>(x: T) {
+  let c: Channel<T> = Channel.bounded(1)
+  c.send(x)
+}
+fn stored<T>(x: T) {
+  let f = () => { let _ = x }
+  scope s {
+    s.spawn(f)
+  }
+}
+fn fine<T>(x: T) {
+  let f = () => x
+  let _ = f()
+  let _ = [1].map(i => x)
+}
+fn viaAtom<T>(x: T) {
+  let a = Atom.new(x)
+  let _ = a.get()
+}
+`)
+	check_program(file)
+	testing.expectf(t, len(file.diagnostics) == 0, "should check, since nothing's known about T yet:\n%s", format_diagnostics(file))
+	generate_c(file, .Program)
+	text := format_diagnostics(file)
+	// Each capture is said where it's used, with the closure beside it.
+	testing.expectf(t, strings.contains(text, "dir/b.slop:5:29: error: this closure captures `x`, which here is `MutList<int>`") && strings.contains(text, "  dir/b.slop:5:13: the closure\n"), "got:\n%s", text)
+	testing.expectf(t, strings.contains(text, "dir/b.slop:10:23: error: a `Channel` can't carry `MutList<int>`"), "got:\n%s", text)
+	testing.expectf(t, strings.contains(text, "dir/b.slop:14:27: error: this closure captures `x`") && strings.contains(text, "  dir/b.slop:14:11: the closure\n"), "the same said of the stored one:\n%s", text)
+	testing.expectf(t, strings.contains(text, "dir/b.slop:25:11: error: an `Atom` can't hold `MutList<int>`"), "got:\n%s", text)
+	testing.expectf(t, len(file.diagnostics) == 4, "only those four, so not `fine`, or `through(1)`:\n%s", text)
+}
+
+sloppy_in :: proc(dir: string, args: ..string) -> (exit_code: int, output: string) {
+	cwd, _ := os.get_working_directory(context.allocator)
+	command := make([dynamic]string)
+	append(&command, fmt.aprintf("%s/build/sloppy", cwd))
+	append(&command, ..args)
+	state, stdout, stderr, err := exec_through_signals(os.Process_Desc{command = command[:], working_dir = dir})
+	// Said, as a compiler that couldn't be started looks otherwise like one that said nothing, which is how a few tests fail once in a while in a busy suite.
+	if err != nil do return state.exit_code, fmt.aprintf("%s%s\n(the test couldn't run `%s`: %v)", string(stdout), string(stderr), strings.join(command[:], " "), err)
+	return state.exit_code, strings.concatenate({string(stdout), string(stderr)})
+}
+
+// The same, with this on its stdin.
+sloppy_with_input :: proc(dir, input: string, args: ..string) -> (exit_code: int, output: string) {
+	cwd, _ := os.get_working_directory(context.allocator)
+	command := make([dynamic]string)
+	append(&command, fmt.aprintf("%s/build/sloppy", cwd))
+	append(&command, ..args)
+	path := fmt.aprintf("%s/.input-%d", dir, os.get_pid()) // its own, as the suite runs tests in several processes at once, and two of them can be asking in one directory
+	_ = os.write_entire_file(path, input)
+	file, _ := os.open(path)
+	defer os.close(file)
+	defer os.remove(path)
+	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:], working_dir = dir, stdin = file})
+	return state.exit_code, strings.concatenate({string(stdout), string(stderr)})
+}
+
+write_program :: proc(t: ^testing.T, dir: string, files: [][2]string) {
+	_ = os.remove_all(dir)
+	testing.expect(t, os.make_directory_all(dir) == nil, dir)
+	for f in files {
+		path := fmt.aprintf("%s/%s", dir, f[0])
+		_ = os.make_directory_all(filepath.dir(path))
+		testing.expect(t, os.write_entire_file(path, f[1]) == nil, f[0])
+	}
+}
+
+// What's in a directory, whichever order the system lists it in, and however the directory is written on the command line.
+@(test)
+a_directory_is_its_sorted_slop_files :: proc(t: ^testing.T) {
+	dir := "build/dir_program"
+	write_program(t, dir, {
+		{"z.slop", "fn z(): string { return \"z\" }\n"},
+		{"m.slop", "test \"m\" { assert false }\n"},
+		{"a.slop", "fn main() { print(z()) }\n"},
+		{".#editor.slop", "this isn't Sloppy\n"},
+		{"notes.txt", "this isn't either\n"},
+	})
+	testing.expect(t, os.make_directory_all(fmt.aprintf("%s/sub", dir)) == nil)
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/sub/nested.slop", dir), "neither is this\n") == nil)
+	testing.expect(t, os.make_directory_all(fmt.aprintf("%s/dir.slop", dir)) == nil)
+
+	file := load_file(dir)
+	paths := make([dynamic]string)
+	for part in file.parts do append(&paths, part.path)
+	want := []string{"build/dir_program/a.slop", "build/dir_program/m.slop", "build/dir_program/z.slop"}
+	testing.expectf(t, slice.equal(paths[:], want), "got %v", paths[:])
+
+	for run_args in ([][]string{{"run", dir}, {"run", fmt.aprintf("%s/", dir)}}) {
+		code, output := sloppy_in(".", ..run_args)
+		testing.expectf(t, code == 0 && output == "z\n", "%v: exit %d:\n%s", run_args, code, output)
+	}
+	code, output := sloppy_in(dir, "run", ".")
+	testing.expectf(t, code == 0 && output == "z\n", "`.`: exit %d:\n%s", code, output)
+	code, output = sloppy_in("build", "run", "dir_program/")
+	testing.expectf(t, code == 0 && output == "z\n", "another directory: exit %d:\n%s", code, output)
+
+	// A failed assert in a test has its place too. Run from inside, the paths are as short as they can be.
+	code, output = sloppy_in(dir, "test", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "m.slop:1: assertion failed") && !strings.contains(output, "./m.slop"), "exit %d:\n%s", code, output)
+	code, output = sloppy_in(".", "test", dir)
+	testing.expectf(t, code == 1 && strings.contains(output, "build/dir_program/m.slop:1: assertion failed"), "exit %d:\n%s", code, output)
+
+	// The same text every time: the C it generates doesn't depend on anything but the files.
+	_, first := sloppy_in(".", "emit-c", dir)
+	_, second := sloppy_in(".", "emit-c", dir)
+	testing.expect(t, first == second && len(first) > 0, "emit-c should be deterministic")
+
+	empty := "build/dir_program_empty"
+	write_program(t, empty, {{"readme.txt", "no Sloppy\n"}})
+	code, output = sloppy_in(".", "check", empty)
+	testing.expectf(t, code == 1 && strings.contains(output, "has no .slop files") && !strings.contains(output, "below"), "exit %d:\n%s", code, output)
+	// A library with its packages below, as `examples/events` has, says where they are.
+	write_program(t, empty, {{"readme.txt", "no Sloppy\n"}, {"lib/m.slop", "fn main() {}\n"}})
+	code, output = sloppy_in(".", "check", empty)
+	testing.expectf(t, code == 1 && strings.contains(output, "name one, as `build/dir_program_empty/lib`"), "exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+	_ = os.remove_all(empty)
+}
+
+// Each file's `test` blocks run, in file order.
+@(test)
+tests_run_from_every_file :: proc(t: ^testing.T) {
+	code, output := sloppy_in(".", "test", TESTS_DIR + "/ok/split_shop")
+	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
+	first := strings.index(output, "an item from this file")
+	second := strings.index(output, "the second file's tests run too")
+	testing.expectf(t, first >= 0 && second > first && strings.contains(output, "2 passed, 0 failed"), "got:\n%s", output)
+}
+
+// The spa example's own files are one program, as a project's `src` is.
+@(test)
+a_projects_directory_is_one_program :: proc(t: ^testing.T) {
+	code, output := sloppy_in(".", "check", "../examples/spa")
+	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
+	testing.expect(t, len(load_file("../examples/spa/src").parts) >= 2, "it should have the server and what it's made of")
+}
+
+// A calculator in a launcher gets its text from outside, which can hold stray bytes. What reaches the calculator has each one replaced.
+@(test)
+the_calculator_survives_stray_bytes :: proc(t: ^testing.T) {
+	dir := "build/calc_bytes_test"
+	calculator, _ := os.read_entire_file(TESTS_DIR + "/ok/calc.slop", context.allocator)
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"main.slop", "import calc\nimport std/fs\nfn main(args: List<string>): Result<void, Error> {\n  for line in (try fs.readBytes(args.get(0) ?? \"\")).toTextLossy().split(\"\\n\") { print(calc.shown(line)) }\n  return Ok({})\n}\n"},
+		{"junk.txt", "12\x80\n\x80\n1+\xC3\nabc\xFF\nsin\x97\n1.5\xE2\x88\n2\xC3\n\x973\n2\x97 3\n1 \x93 2\n"},
+	})
+	testing.expect(t, os.make_directory_all(fmt.tprintf("%s/calc", dir)) == nil)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/calc/calc.slop", dir), string(calculator)) == nil)
+	binary := fmt.aprintf("%s/run", dir)
+	code, output := sloppy_in(".", "build", "--sanitize", "-o", binary, dir)
+	testing.expectf(t, code == 0, "didn't build:\n%s", output)
+	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {binary, fmt.aprintf("%s/junk.txt", dir)}})
+	testing.expectf(t, state.exit_code == 0, "exit %d:\n%s", state.exit_code, string(stderr))
+	for line in strings.split_lines(strings.trim_space(string(stdout))) {
+		testing.expectf(t, line == "not maths", "got %q in:\n%s", line, string(stdout))
+	}
+	testing.expect_value(t, len(strings.split_lines(strings.trim_space(string(stdout)))), 11) // and the empty line after the last
+	_ = os.remove_all(dir)
+}
+
+// A package's own `Map`, `Uuid` or `Atom` can be listed in an import, as those are the prelude's only where `std/collections`, `std/uuid` or `std/tasks` is.
+@(test)
+a_packages_type_can_have_a_name_only_an_import_gives :: proc(t: ^testing.T) {
+	dir := "build/import_names_test"
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"mylib/mylib.slop", "pub type Map = { k: string }\npub type Uuid = { k: string }\npub type Atom = { k: string }\n"},
+		{"main.slop", "import mylib { Map, Uuid, Atom }\nfn main() {\n  print(\"${Map { k: \"a\" }.k}${Uuid { k: \"b\" }.k}${Atom { k: \"c\" }.k}\")\n}\n"},
+	})
+	code, output := sloppy_in(".", "run", dir)
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "abc", "exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+// A library with SQL uses whichever engine its program does, even with no `schema` of its own saying so, and brings only that engine's header.
+@(test)
+a_library_follows_its_programs_engine :: proc(t: ^testing.T) {
+	dir := "build/library_engine_test"
+	write_program(t, dir, {{"a.slop", "import std/queue\nimport std/sql { Db, DbError }\nschema sqlite {}\nfn main(): Result<void, DbError> {\n  let db = try Db.open(\":memory:\")\n  defer db.close()\n  try queue.install(db)\n  print(\"${(try queue.dead(db)).length}\")\n  return Ok()\n}\n"}})
+	code, output := sloppy_in(".", "run", dir)
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "0", "exit %d:\n%s", code, output)
+	code, output = sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0 && strings.contains(output, "sloppy_sqlite.h") && !strings.contains(output, "sloppy_pg.h"), "only SQLite. exit %d", code)
+	_ = os.remove_all(dir)
+
+	write_program(t, dir, {{"a.slop", "import std/queue\nimport std/sql { Db, DbError }\nfn main(): Result<void, DbError> {\n  let db = try Db.connect(\"\")\n  defer db.close()\n  try queue.install(db)\n  return Ok()\n}\n"}})
+	code, output = sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0 && strings.contains(output, "sloppy_pg.h") && !strings.contains(output, "sloppy_sqlite.h"), "PostgreSQL, with nothing else saying so. exit %d", code)
+	_ = os.remove_all(dir)
+
+	// `dynamicsql` has a file for each engine too, so a SQLite program gets SQLite's alone, and takes SQLite's `Db`.
+	write_program(t, dir, {{"a.slop", "import std/dynamicsql\nimport std/sql { Db }\nschema sqlite {}\nfn main() {\n  let db = Db.open(\":memory:\").expect(\"opens\")\n  let q = dynamicsql.unchecked(db, \"select 1\")\n  q.close()\n}\n"}})
+	code, output = sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0 && strings.contains(output, "sloppy_sqlite.h") && !strings.contains(output, "sloppy_pg.h"), "dynamicsql in a SQLite program. exit %d", code)
+	code, output = sloppy_in(".", "check", dir)
+	testing.expectf(t, code == 0, "SQLite's `Db`. exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+// A standard library is `std/NAME`, so a project can have a package of any other name, one of a library's included, and `std` is the one it can't have.
+@(test)
+standard_libraries_are_under_std :: proc(t: ^testing.T) {
+	dir :: "build/std_names"
+	defer os.remove_all(dir)
+	// A package called `http`, its own `Server` and `get`, beside the library, with the C names of both in one program.
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"http/http.slop", "pub type Server = { name: string }\npub fn get(): Server { return Server { name: \"mine\" } }\n"},
+		{"main.slop", "import http\nimport std/http as web\n\nfn main() {\n  let _ = web.app().get(\"/\", req => \"hi\")\n  print(\"${http.get().name} ${web.Status.NotFound.code}\")\n}\n"},
+	})
+	code, output := sloppy_in(dir, "run", ".")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "mine 404", "a package of its own called `http`. exit %d:\n%s", code, output)
+	// `sloppy doc http` is the one `import http` means, and `std/http` is the library's.
+	code, output = sloppy_in(dir, "doc", "http")
+	testing.expectf(t, code == 0 && strings.has_prefix(output, "import http\n") && strings.contains(output, "Server"), "its own in `doc`. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "doc", "std/http")
+	testing.expectf(t, code == 0 && strings.has_prefix(output, "import std/http\n") && strings.contains(output, "App"), "the library's in `doc`. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "doc", "std/http.text")
+	testing.expectf(t, code == 0 && strings.has_prefix(output, "fn http.text("), "one thing in the library. exit %d:\n%s", code, output)
+	// Two by one name need one renamed.
+	testing.expect(t, os.write_entire_file(dir + "/main.slop", "import http\nimport std/http\n\nfn main() {\n  print(\"${http.get().name}\")\n}\n") == nil)
+	code, output = sloppy_in(dir, "check", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "error: `http` could be `http` or `std/http`, since this file imports both") && strings.contains(output, "Give one its own name: `import std/http as ...`."), "two called `http`. exit %d:\n%s", code, output)
+
+	// What isn't imported says where it is.
+	testing.expect(t, os.write_entire_file(dir + "/main.slop", "fn main() {\n  let logger = Logger(\"a\")\n  print(json.encode(1))\n}\n") == nil)
+	code, output = sloppy_in(dir, "check", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "Write `import std/log { Logger }`, or `import std/log.*`.") && strings.contains(output, "Write `import std/json` at the top."), "hints. exit %d:\n%s", code, output)
+	// A package of the project's own, a library imported under another name, and a package that isn't there, which names no library unless one is close.
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"store/store.slop", "pub fn one(): int { return 1 }\n"},
+		{"deep/inner/inner.slop", "pub fn two(): int { return 2 }\n"},
+		{"main.slop", "import std/time as t\nimport nothing\nimport deep\nimport jsn\n\nfn main() {\n  print(\"${store.one()} ${time.Now.instant()}\")\n}\n"},
+	})
+	code, output = sloppy_in(dir, "check", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "`store` is a package of this project's, which this file doesn't import. Write `import store` at the top.") && strings.contains(output, "This file imports `std/time` as `t`, so write `t` here.") && strings.contains(output, "That would be `.slop` files in `nothing`.\n") && strings.contains(output, "`deep` has no `.slop` files of its own, but the packages under it can be imported: `deep/inner`.") && strings.contains(output, "Or did you mean the standard library, `import std/json`?") && !strings.contains(output, "`gooey`"), "packages. exit %d:\n%s", code, output)
+
+	// `std` is the standard libraries'.
+	write_program(t, dir, {{"sloppy.scoop", "source: \".\"\n"}, {"std/mine/mine.slop", "pub fn one(): int { return 1 }\n"}, {"main.slop", "import std/mine\nimport std/time\n\nfn main() {\n  print(\"${mine.one()} ${time.Now.instant()}\")\n}\n"}})
+	code, output = sloppy_in(dir, "check", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "error: `std` can't be a package of this project's, as `std/...` is always a standard library") && strings.contains(output, "help: Rename the directory."), "a directory called `std`. exit %d:\n%s", code, output)
+	write_program(t, dir, {{"sloppy.scoop", "name: \"std\"\nexports: [\".\"]\nsource: \".\"\n"}, {"main.slop", "fn main() {}\n"}})
+	code, output = sloppy_in(dir, "check", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "sloppy.scoop:1:7: error: a project can't be called `std`, as `std/...` is where the standard libraries are"), "a project called `std`. exit %d:\n%s", code, output)
+	write_program(t, dir, {{"main.slop", "import std/jsn\nimport std\n\nfn main() {}\n"}})
+	code, output = sloppy_in(dir, "check", "main.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "error: there's no standard library called `jsn`") && strings.contains(output, "help: Did you mean `std/json`?") && strings.contains(output, "error: there's no package called `std`") && strings.contains(output, "2 errors"), "what isn't a library. exit %d:\n%s", code, output)
+}
+
+// A name one file lists in an import, declared in another file of the package, would be hidden in the first, so it's an error there too.
+@(test)
+a_listed_name_declared_in_another_file_is_taken :: proc(t: ^testing.T) {
+	dir :: "build/listed_elsewhere"
+	defer os.remove_all(dir)
+	write_program(t, dir, {
+		{"a.slop", "import std/math { sqrt }\n\nfn main() { print(\"${sqrt(4.0)}\") }\n"},
+		{"b.slop", "fn sqrt(x: float): float { return x }\n"},
+	})
+	code, output := sloppy_in(".", "check", dir)
+	testing.expectf(t, code == 1 && strings.contains(output, "b.slop:1:4: error: `sqrt` is imported from `math` in `a.slop`, so that name is taken") && strings.contains(output, "a.slop:1:19: imported here") && strings.contains(output, "1 error"), "exit %d:\n%s", code, output)
+}
+
+// A library's own `__` names aren't offered from another library, and `json.format` says once why it gave up.
+@(test)
+a_librarys_own_names_arent_suggested :: proc(t: ^testing.T) {
+	dir :: "build/own_names"
+	defer os.remove_all(dir)
+	write_program(t, dir, {{"main.slop", "import std/json\n\nfn main() {\n  let _ = json.__read(\"1\")\n}\n"}})
+	code, output := sloppy_in(dir, "check", "main.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "`json` has nothing public called `__read`") && !strings.contains(output, "has one"), "a library's own name. exit %d:\n%s", code, output)
+	write_program(t, dir, {{"main.slop", "import std/json\n\nfn main() {\n  let _ = json.format(unionTag: \"\")\n}\n"}})
+	code, output = sloppy_in(dir, "run", "main.slop")
+	testing.expectf(t, code == 101 && strings.count(output, "a union's tag needs a name") == 1 && strings.contains(output, "json.format: a union's tag needs a name"), "an empty tag. exit %d:\n%s", code, output)
+}
+
+// What's wrong in a project, where the mistake is in a package that isn't the one being built, and so isn't in that file's list.
+@(test)
+packages_report_where_the_mistake_is :: proc(t: ^testing.T) {
+	code, output := sloppy_in(".", "check", PROJECTS + "/cycle")
+	testing.expectf(t, code == 1 && strings.contains(output, "these packages import each other: a -> b -> c -> a") && strings.contains(output, "cycle/c/c.slop:1:8"), "a circle, shown whole, at the import that closes it. exit %d:\n%s", code, output)
+	code, output = sloppy_in(".", "check", PROJECTS + "/self")
+	testing.expectf(t, code == 1 && strings.contains(output, "these packages import each other: me -> me"), "importing itself. exit %d:\n%s", code, output)
+	code, output = sloppy_in(".", "run", PROJECTS + "/std_name")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "1 true", "a package of its own named like a library, beside the library. exit %d:\n%s", code, output)
+	code, output = sloppy_in(".", "check", PROJECTS + "/two_engines")
+	testing.expectf(t, code == 0, "two engines, in packages of their own. exit %d:\n%s", code, output)
+	code, output = sloppy_in(".", "check", PROJECTS + "/two_engines_unsaid")
+	testing.expectf(t, code == 1 && strings.contains(output, "Write `schema {}` in this package for PostgreSQL's, or `schema sqlite {}` for SQLite's.") && strings.contains(output, "1 error"), "`Db` where no `schema` says which. exit %d:\n%s", code, output)
+	code, output = sloppy_in(".", "check", PROJECTS + "/no_root_marker.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "there's no package called `mine`") && strings.contains(output, "Add a `sloppy.scoop`"), "with no root. exit %d:\n%s", code, output)
+
+	code, output = sloppy_in(".", "check", PROJECTS + "/clash")
+	testing.expectf(t, code == 1 && strings.contains(output, "`Both` could be from `one` or from `two`") && strings.contains(output, "1 error"), "one clash, one error. exit %d:\n%s", code, output)
+
+	// In the package's own file, on the right line, and not in tests that nothing here is running.
+	code, output = sloppy_in(".", "check", PROJECTS + "/dep_error")
+	testing.expectf(t, code == 1 && strings.contains(output, "dep_error/broken/two.slop:3:") && strings.contains(output, "1 error"), "exit %d:\n%s", code, output)
+	testing.expectf(t, !strings.contains(output, "bad_test"), "a package's tests aren't what's being checked:\n%s", output)
+	code, output = sloppy_in(".", "check", "--machine", PROJECTS + "/dep_error")
+	testing.expectf(t, code == 1 && strings.contains(output, "dep_error/broken/two.slop\t3\t"), "for an editor too. exit %d:\n%s", code, output)
+	code, output = sloppy_in(".", "check", "--machine", TESTS_DIR + "/run/packages")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "", "a good project. exit %d:\n%s", code, output)
+}
+
+// By default imports start in `src`, whether or not it's there, and `source` changes that. The project's own directory means that one.
+@(test)
+imports_start_in_src_unless_the_manifest_says :: proc(t: ^testing.T) {
+	dir := "build/source_directory"
+	main_text := "import store\nfn main() { print(\"${store.answer()}\") }\n"
+	store_text := "pub fn answer(): int { return 42 }\n"
+	write_program(t, dir, {{"sloppy.scoop", ""}, {"src/main.slop", main_text}, {"src/store/store.slop", store_text}, {"tests/outer.slop", main_text}})
+	code, output := sloppy_in(dir, "run", ".")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "42", "the project's own directory is `src`. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "run", "tests/outer.slop")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "42", "a program elsewhere imports from `src`. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "build", "-o", "named", ".")
+	testing.expectf(t, code == 0, "building it. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "build", ".")
+	testing.expectf(t, code == 0 && path_exists(fmt.tprintf("%s/source_directory", dir)), "named after the project, not `src`. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "doc", "store.answer")
+	testing.expectf(t, code == 0 && strings.contains(output, "fn store.answer(): int"), "sloppy doc says the name an import uses. exit %d:\n%s", code, output)
+
+	write_program(t, dir, {{"sloppy.scoop", ""}, {"main.slop", "import src\nfn main() {}\n"}, {"src/a.slop", store_text}})
+	code, output = sloppy_in(dir, "check", "main.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "there's no package called `src`") && !strings.contains(output, "imports start at"), "`src` isn't a package. exit %d:\n%s", code, output)
+
+	write_program(t, dir, {{"sloppy.scoop", ""}, {"main.slop", main_text}, {"store/store.slop", store_text}})
+	code, output = sloppy_in(dir, "check", "main.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "`store` has one, but imports start at `src`.") && strings.contains(output, "`source: \".\"`"), "with nothing said, `src` it is. exit %d:\n%s", code, output)
+	write_program(t, dir, {{"sloppy.scoop", "source: \".\"\n"}, {"main.slop", main_text}, {"store/store.slop", store_text}})
+	code, output = sloppy_in(dir, "run", ".")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "42", "`source: \".\"`. exit %d:\n%s", code, output)
+	write_program(t, dir, {{"sloppy.scoop", "// where it is\nexports: []\nsource: \"lib\" // beside this\n"}, {"lib/main.slop", main_text}, {"lib/store/store.slop", store_text}})
+	code, output = sloppy_in(dir, "run", ".")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "42", "`source` naming a directory, after `exports`. exit %d:\n%s", code, output)
+
+	write_program(t, dir, {{"sloppy.scoop", "source: \"nope\"\n"}, {"main.slop", "fn main() {}\n"}})
+	code, output = sloppy_in(dir, "check", "main.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "sloppy.scoop:1:9: error: `source` names `nope`, which isn't a directory"), "a directory that isn't there. exit %d:\n%s", code, output)
+	write_program(t, dir, {{"sloppy.scoop", "source: lib\n"}, {"main.slop", "fn main() {}\n"}})
+	code, output = sloppy_in(dir, "check", "main.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "this has to be a plain value"), "not a string. exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+// `deps` in `sloppy.scoop` names other projects; an import starting with one of those names means what that project exports. Two can name each other.
+@(test)
+deps_are_what_else_imports_can_start_with :: proc(t: ^testing.T) {
+	code, output := sloppy_in(".", "run", PROJECTS + "/deps/app")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "hello", "through a dependency that has its own. exit %d:\n%s", code, output)
+	code, output = sloppy_in(PROJECTS + "/deps/app", "doc", "lib/words.greeting")
+	testing.expectf(t, code == 0 && strings.contains(output, "fn lib/words.greeting(): string"), "sloppy doc. exit %d:\n%s", code, output)
+	code, output = sloppy_in(".", "check", PROJECTS + "/deps/lib/words")
+	testing.expectf(t, code == 0, "a package of a project that names the first one back. exit %d:\n%s", code, output)
+
+	code, output = sloppy_in(".", "run", PROJECTS + "/deps_same_names/app")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "mine theirs theirs", "two projects with a `util`, each meaning its own. exit %d:\n%s", code, output)
+
+	code, output = sloppy_in(".", "check", PROJECTS + "/deps_missing")
+	testing.expectf(t, code == 1 && strings.contains(output, "deps_missing/sloppy.scoop:1:15: error: `deps` names `../nowhere`, which isn't a directory") && strings.contains(output, "1 error"), "one that isn't there. exit %d:\n%s", code, output)
+	code, output = sloppy_in(".", "check", PROJECTS + "/deps_self")
+	testing.expectf(t, code == 1 && strings.contains(output, "`deps` names this project's own root, `.`") && strings.contains(output, "1 error"), "naming itself. exit %d:\n%s", code, output)
+
+	// `{ }` is fields with none in them, as `[]` is a list with none.
+	empty :: "build/deps_empty"
+	defer os.remove_all(empty)
+	write_program(t, empty, {{"sloppy.scoop", "deps: { },\nexports: []\nsource: \".\"\n"}, {"main.slop", "fn main() {}\n"}})
+	code, output = sloppy_in(".", "check", empty)
+	testing.expectf(t, code == 0, "no dependencies. exit %d:\n%s", code, output)
+}
+
+// Nothing is offered until it's listed, and only to the project that names it.
+@(test)
+a_project_only_offers_what_it_exports :: proc(t: ^testing.T) {
+	code, output := sloppy_in(".", "run", PROJECTS + "/deps_offers/app")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "made deep", "through `pub alias`, and a dependency's own dependency. exit %d:\n%s", code, output)
+
+	project :: "build/deps_offers"
+	defer os.remove_all(project)
+	library := [][2]string{{"lib/sloppy.scoop", "name: \"lib\"\nexports: [\"open\"]\ndeps: { deep: \"../deep\" }\nsource: \".\"\n"}, {"lib/open/open.slop", "import hidden\npub fn word(): string { return hidden.word() }\n"}, {"lib/hidden/hidden.slop", "pub type Secret = { n: int }\npub fn word(): string { return \"w\" }\n"}, {"deep/sloppy.scoop", "name: \"deep\"\nexports: [\"inner\"]\nsource: \".\"\n"}, {"deep/inner/inner.slop", "pub fn word(): string { return \"d\" }\n"}}
+	write_library :: proc(t: ^testing.T, project: string, library: [][2]string, app: string, manifest := "deps: { lib: \"../lib\" }\nsource: \".\"\n") {
+		_ = os.remove_all(project)
+		files := make([dynamic][2]string, context.temp_allocator)
+		append(&files, ..library)
+		append(&files, [2]string{"app/sloppy.scoop", manifest}, [2]string{"app/main.slop", app})
+		write_program(t, project, files[:])
+	}
+	app :: project + "/app"
+
+	write_library(t, project, library, "import lib/hidden\nfn main() { print(hidden.word()) }\n")
+	code, output = sloppy_in(".", "check", app)
+	testing.expectf(t, code == 1 && strings.contains(output, "`lib` doesn't export `hidden`") && strings.contains(output, "It offers `lib/open`. To offer this too, add it to `exports`") && strings.contains(output, "1 error"), "a package it keeps. exit %d:\n%s", code, output)
+
+	write_library(t, project, library, "import lib\nfn main() {}\n")
+	code, output = sloppy_in(".", "check", app)
+	testing.expectf(t, code == 1 && strings.contains(output, "`lib` is a dependency, and it doesn't export its top directory") && strings.contains(output, "1 error"), "the top. exit %d:\n%s", code, output)
+
+	write_library(t, project, library, "import inner\nfn main() {}\n")
+	code, output = sloppy_in(".", "check", app)
+	testing.expectf(t, code == 1 && strings.contains(output, "there's no package called `inner`") && strings.contains(output, "`lib/...`") && strings.contains(output, "1 error"), "what a dependency depends on. exit %d:\n%s", code, output)
+	write_library(t, project, library, "import lib/inner\nfn main() {}\n")
+	code, output = sloppy_in(".", "check", app)
+	// `lib` has no `inner` at all, so exporting it wouldn't help.
+	testing.expectf(t, code == 1 && strings.contains(output, "`lib` has no package called `inner`") && strings.contains(output, "It offers `lib/open`.") && !strings.contains(output, "exports"), "or through it. exit %d:\n%s", code, output)
+
+	// The mistake is reported once, in the `sloppy.scoop` that's wrong; the imports that follow from it aren't errors too.
+	nothing := [][2]string{{"lib/sloppy.scoop", "name: \"lib\"\nsource: \".\"\n"}, {"lib/a/a.slop", "pub fn a(): int { return 1 }\n"}}
+	write_library(t, project, nothing, "import lib/a\nfn main() { a.a() }\n")
+	code, output = sloppy_in(".", "check", app)
+	testing.expectf(t, code == 1 && strings.contains(output, "`../lib` doesn't export anything") && strings.contains(output, "1 error"), "no exports. exit %d:\n%s", code, output)
+
+	unnamed := [][2]string{{"lib/sloppy.scoop", "exports: [\"a\"]\nsource: \".\"\n"}, {"lib/a/a.slop", "pub fn a(): int { return 1 }\n"}}
+	write_library(t, project, unnamed, "import lib/a\nfn main() { a.a() }\n")
+	code, output = sloppy_in(".", "check", app)
+	testing.expectf(t, code == 1 && strings.contains(output, "a project with `exports` has to say its `name`") && strings.contains(output, "1 error"), "no name. exit %d:\n%s", code, output)
+
+	wrong_export := [][2]string{{"lib/sloppy.scoop", "name: \"lib\"\nexports: [\"nope\"]\nsource: \".\"\n"}, {"lib/a/a.slop", "pub fn a(): int { return 1 }\n"}}
+	write_library(t, project, wrong_export, "fn main() {}\n")
+	code, output = sloppy_in(".", "check", app)
+	testing.expectf(t, code == 1 && strings.contains(output, "`exports` names `nope`, which isn't a package here"), "an export that isn't there. exit %d:\n%s", code, output)
+
+	no_manifest := [][2]string{{"lib/a/a.slop", "pub fn a(): int { return 1 }\n"}}
+	write_library(t, project, no_manifest, "fn main() {}\n")
+	code, output = sloppy_in(".", "check", app)
+	testing.expectf(t, code == 1 && strings.contains(output, "`../lib` has no `sloppy.scoop`, so it doesn't offer anything") && strings.contains(output, "1 error"), "a directory that isn't a project. exit %d:\n%s", code, output)
+
+	files := make([dynamic][2]string, context.temp_allocator)
+	append(&files, ..library)
+	append(&files, [2]string{"app/lib/mine.slop", "pub fn mine(): int { return 1 }\n"})
+	_ = os.remove_all(project)
+	append(&files, [2]string{"app/sloppy.scoop", "deps: { lib: \"../lib\" }\nsource: \".\"\n"}, [2]string{"app/main.slop", "fn main() {}\n"})
+	write_program(t, project, files[:])
+	code, output = sloppy_in(".", "check", app)
+	testing.expectf(t, code == 1 && strings.contains(output, "is a package of this project's, so a dependency can't be called `lib`"), "a name the project's using. exit %d:\n%s", code, output)
+
+	// A library's name is free for a dependency, as `std/http` is the library's.
+	write_library(t, project, library, "import http/open\nimport std/http as web\nfn main() { print(\"${open.word()} ${web.Status.NotFound.code}\") }\n", "deps: { http: \"../lib\" }\nsource: \".\"\n")
+	code, output = sloppy_in(".", "run", app)
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "w 404", "a dependency with a library's name. exit %d:\n%s", code, output)
+	write_library(t, project, library, "fn main() {}\n", "deps: { std: \"../lib\" }\nsource: \".\"\n")
+	code, output = sloppy_in(".", "check", app)
+	testing.expectf(t, code == 1 && strings.contains(output, "a dependency can't be called `std`, as `import std/...` is always a standard library") && strings.contains(output, "1 error"), "`std` for a dependency. exit %d:\n%s", code, output)
+
+	// Two projects with the same name can't both be in a program if their paths meet.
+	twins := [][2]string{{"lib/sloppy.scoop", "name: \"same\"\nexports: [\"a\"]\nsource: \".\"\n"}, {"lib/a/a.slop", "pub fn a(): int { return 1 }\n"}, {"lib2/sloppy.scoop", "name: \"same\"\nexports: [\"a\"]\nsource: \".\"\n"}, {"lib2/a/a.slop", "pub fn a(): int { return 2 }\n"}}
+	write_library(t, project, twins, "import one/a\nimport two/a as b\nfn main() { print(\"${a.a()} ${b.a()}\") }\n", "deps: { one: \"../lib\", two: \"../lib2\" }\nsource: \".\"\n")
+	code, output = sloppy_in(".", "check", app)
+	testing.expectf(t, code == 1 && strings.contains(output, "would both be `same/a` in this program"), "two called the same. exit %d:\n%s", code, output)
+}
+
+// What an exported package shows can't use a package other projects can't import, unless it gives what it uses a name of its own.
+@(test)
+what_a_project_exports_cant_show_what_it_doesnt :: proc(t: ^testing.T) {
+	project := "build/deps_leaks"
+	defer os.remove_all(project)
+	check_lib :: proc(t: ^testing.T, project, code_text: string) -> (int, string) {
+		_ = os.remove_all(project)
+		write_program(t, project, {{"sloppy.scoop", "name: \"lib\"\nexports: [\"api\"]\nsource: \".\"\n"}, {"impl/impl.slop", "pub type Thing = { n: int }\npub fn make(): Thing { return Thing { n: 1 } }\n"}, {"api/api.slop", code_text}})
+		return sloppy_in(".", "check", fmt.tprintf("%s/api", project))
+	}
+	code, output := check_lib(t, project, "import impl\npub fn get(): impl.Thing { return impl.make() }\n")
+	testing.expectf(t, code == 1 && strings.contains(output, "`pub fn get` uses `impl.Thing`, from `impl`, which this project doesn't export") && strings.contains(output, "`pub alias Thing = impl.Thing`"), "qualified. exit %d:\n%s", code, output)
+	code, output = check_lib(t, project, "import impl { Thing, make }\npub fn get(): Thing { return make() }\n")
+	testing.expectf(t, code == 1 && strings.contains(output, "`pub fn get` uses `Thing`, from `impl`"), "listed. exit %d:\n%s", code, output)
+	code, output = check_lib(t, project, "import impl.*\npub type Holder = { thing: Thing? }\n")
+	testing.expectf(t, code == 1 && strings.contains(output, "`pub type Holder` uses `Thing`, from `impl`"), "by star, in a field. exit %d:\n%s", code, output)
+	// Reported the same way when a program using the library finds it; `exports` is still the library's.
+	_ = os.remove_all(project)
+	write_program(t, project, {{"lib/sloppy.scoop", "name: \"lib\"\nexports: [\"api\"]\nsource: \".\"\n"}, {"lib/impl/impl.slop", "pub type Thing = { n: int }\npub fn make(): Thing { return Thing { n: 1 } }\n"}, {"lib/api/api.slop", "import impl\npub fn get(): impl.Thing { return impl.make() }\n"}, {"app/sloppy.scoop", "deps: { lib: \"../lib\" }\nsource: \".\"\n"}, {"app/main.slop", "import lib/api\nfn main() { print(api.get().n) }\n"}})
+	code, output = sloppy_in(".", "check", fmt.tprintf("%s/app", project))
+	testing.expectf(t, code == 1 && strings.contains(output, "Add `impl` to `exports`"), "from a program. exit %d:\n%s", code, output)
+	code, output = check_lib(t, project, "import impl\npub alias Thing = impl.Thing\npub fn get(): Thing { return impl.make() }\n")
+	testing.expectf(t, code == 0, "given a name. exit %d:\n%s", code, output)
+	code, output = check_lib(t, project, "import impl\nfn get(): impl.Thing { return impl.make() }\npub fn n(): int { return get().n }\n")
+	testing.expectf(t, code == 0, "kept private. exit %d:\n%s", code, output)
+}
+
+// What a project calls a dependency is its own business, so it can't change what a database has been told.
+@(test)
+a_dependencys_migrations_keep_its_own_name :: proc(t: ^testing.T) {
+	code, output := sloppy_in(".", "run", PROJECTS + "/deps_migrate/app")
+	testing.expectf(t, code == 0 && strings.contains(output, "shelf/store\n") && strings.contains(output, "done") && !strings.contains(output, "what_i_call_it"), "exit %d:\n%s", code, output)
+}
+
+@(test)
+a_manifest_says_what_it_can_say :: proc(t: ^testing.T) {
+	dir := "build/manifest_said_wrong"
+	defer os.remove_all(dir)
+	write_program(t, dir, {{"sloppy.scoop", "root: [\"../x\"]\n"}, {"main.slop", "fn main() {}\n"}})
+	code, output := sloppy_in(".", "check", dir)
+	testing.expectf(t, code == 1 && strings.contains(output, "sloppy.scoop:1:1: error: a `sloppy.scoop` can't say `root`"), "another word. exit %d:\n%s", code, output)
+}
+
+// A package's tests are its own, and they see what it keeps to itself. Its importers don't run them.
+@(test)
+a_package_runs_its_own_tests :: proc(t: ^testing.T) {
+	code, output := sloppy_in(".", "test", PROJECTS + "/tests_alone")
+	testing.expectf(t, code == 0 && strings.contains(output, "ok      the program's") && strings.contains(output, "1 passed, 0 failed"), "exit %d:\n%s", code, output)
+	code, output = sloppy_in(".", "test", PROJECTS + "/tests_alone/lib")
+	testing.expectf(t, code == 0 && strings.contains(output, "with its private names") && strings.contains(output, "2 passed, 0 failed"), "exit %d:\n%s", code, output)
+}
+
+// What a package declares `test` is for another package's tests; a program built from both doesn't have it. `tests/err/test_only` covers what can't use it.
+@(test)
+test_declarations_are_only_in_tests :: proc(t: ^testing.T) {
+	code, output := sloppy_in(".", "test", PROJECTS + "/test_fixtures")
+	testing.expectf(t, code == 0 && strings.contains(output, "1 passed, 0 failed"), "the tests use them. exit %d:\n%s", code, output)
+	program := "build/test_fixtures_program"
+	defer os.remove(program)
+	code, output = sloppy_in(".", "build", "-o", program, PROJECTS + "/test_fixtures")
+	testing.expectf(t, code == 0, "the program builds. exit %d:\n%s", code, output)
+	binary, _ := os.read_entire_file(program, context.allocator)
+	testing.expectf(t, strings.contains(string(binary), "added"), "the control: what the program says is in it")
+	testing.expectf(t, !strings.contains(string(binary), "only-in-tests-0e1f"), "what only a `test fn` says isn't")
+}
+
+@(test)
+what_another_file_imports_is_named_as_the_import_this_one_needs :: proc(t: ^testing.T) {
+	dir := "build/hint_project"
+	_ = os.remove_all(dir)
+	_ = os.make_directory_all(fmt.tprintf("%s/thing", dir))
+	defer os.remove_all(dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/sloppy.scoop", dir), transmute([]u8)string("source: \".\"\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/thing/thing.slop", dir), transmute([]u8)string("pub type Part = { n: int }\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/a.slop", dir), transmute([]u8)string("import thing\nfn main() { print(\"${thing.Part { n: 1 }.n}\") }\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/b.slop", dir), transmute([]u8)string("fn first(p: Part): int { return p.n }\nfn second(p: Part): int { return p.n }\n"))
+	code, output := sloppy_in(dir, "check", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "It's in `thing`, which this file doesn't import") && strings.count(output, "error:") == 1, "one mistake, one error, naming the package. exit %d:\n%s", code, output)
+
+	// And what an opaque type hides isn't suggested as what was meant.
+	_ = os.write_entire_file(fmt.tprintf("%s/thing/thing.slop", dir), transmute([]u8)string("pub opaque type Part = { secret: int, pub shown: int }\npub fn Part.of(): Part { return Part { secret: 1, shown: 2 } }\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/a.slop", dir), transmute([]u8)string("import thing\nfn main() { print(\"${thing.Part.of().secre} ${thing.Part.of().show}\") }\n"))
+	_ = os.remove(fmt.tprintf("%s/b.slop", dir))
+	code, output = sloppy_in(dir, "check", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "Did you mean `shown`?") && !strings.contains(output, "Did you mean `secret`?"), "only what it shows. exit %d:\n%s", code, output)
+}
+
+@(test)
+building_without_saying_where_writes_it_here :: proc(t: ^testing.T) {
+	dir := "build/build_here"
+	_ = os.remove_all(dir)
+	_ = os.make_directory_all(fmt.tprintf("%s/program", dir))
+	defer os.remove_all(dir)
+	_ = os.write_entire_file(fmt.tprintf("%s/hello.slop", dir), transmute([]u8)string("fn main() { print(\"hi\") }\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/program/main.slop", dir), transmute([]u8)string("fn main() { print(\"hi\") }\n"))
+	code, output := sloppy_in(dir, "build", "hello.slop")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "./hello" && os.is_file(fmt.tprintf("%s/hello", dir)), "it writes it here and says so. exit %d:\n%s", code, output)
+	// A directory of that name isn't something to write over.
+	code, output = sloppy_in(dir, "build", "program")
+	testing.expectf(t, code == 1 && strings.contains(output, "there's a directory with that name"), "a directory is in the way. exit %d:\n%s", code, output)
+	// With `-o`, it stays as quiet as before.
+	code, output = sloppy_in(dir, "build", "-o", "out", "program")
+	testing.expectf(t, code == 0 && output == "" && os.is_file(fmt.tprintf("%s/out", dir)), "with -o. exit %d:\n%s", code, output)
+}
+
+// Generated code goes in the package of the type it's for, where a qualified name means what the file that wrote it says it does.
+@(test)
+marshalling_crosses_packages :: proc(t: ^testing.T) {
+	code, output := sloppy_in(".", "run", PROJECTS + "/marshal")
+	want := "{\"type\":\"Full\",\"item\":3}\nSome(Boxed(2))\n[\"id invalid\", \"when.on invalid\", \"when.count invalid\"]\ntrue\n"
+	testing.expectf(t, code == 0 && output == want, "exit %d:\n%s", code, output)
+}
+
+// Two paths to one directory are one package, whichever is used, and a project's root is found however the path was written.
+@(test)
+packages_are_their_real_paths :: proc(t: ^testing.T) {
+	code, output := sloppy_in(".", "run", PROJECTS + "/symlinked")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "1", "exit %d:\n%s", code, output)
+	code, output = sloppy_in(PROJECTS + "/symlinked", "run", ".")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "1", "from inside it. exit %d:\n%s", code, output)
+	code, output = sloppy_in(".", "run", PROJECTS + "/symlinked/tools/deep/tool.slop")
+	testing.expectf(t, code == 0 && strings.trim_space(output) == "1", "from far below the root. exit %d:\n%s", code, output)
+	// A file in a directory of the project is a one-file package, and it can import from the root too.
+	code, output = sloppy_in(PROJECTS, "check", "tests_alone/main.slop")
+	testing.expectf(t, code == 0, "a single file. exit %d:\n%s", code, output)
+}
+
+@(private = "file")
+env_with :: proc(extra: ..string) -> []string {
+	env := make([dynamic]string)
+	environ, _ := os.environ(context.allocator)
+	for entry in environ {
+		if !strings.has_prefix(entry, "TZ=") && !strings.has_prefix(entry, "XDG_CACHE_HOME=") do append(&env, entry)
+	}
+	append(&env, ..extra)
+	return env[:]
+}
+
+// An unused cache, so these tests see every object get built. It's the only XDG_CACHE_HOME they get, or the first one would win.
+@(private = "file")
+fresh_cache :: proc(name: string) -> (env: []string, cache: string) {
+	cache = fmt.aprintf("build/cache-%s", name)
+	_ = os.remove_all(cache)
+	_ = os.make_directory_all(cache)
+	cwd, _ := os.get_working_directory(context.allocator)
+	return env_with(fmt.aprintf("XDG_CACHE_HOME=%s/%s", cwd, cache)), cache
+}
+
+// Every file in the cache's compilers' directories, and in their programs'.
+@(private = "file")
+cache_entries :: proc(cache: string) -> []os.File_Info {
+	found := make([dynamic]os.File_Info)
+	dirs, _ := os.read_all_directory_by_path(fmt.aprintf("%s/sloppy", cache), context.allocator)
+	for dir in dirs {
+		files, _ := os.read_all_directory_by_path(dir.fullpath, context.allocator)
+		append(&found, ..files)
+		programs, _ := os.read_all_directory_by_path(fmt.aprintf("%s/programs", dir.fullpath), context.allocator)
+		for program in programs {
+			made, _ := os.read_all_directory_by_path(program.fullpath, context.allocator)
+			append(&found, ..made)
+		}
+	}
+	return found[:]
+}
+
+@(private = "file")
+cache_files :: proc(cache: string) -> []string {
+	found := make([dynamic]string)
+	for file in cache_entries(cache) do append(&found, file.name)
+	return found[:]
+}
+
+@(test)
+only_imported_libraries_are_built :: proc(t: ^testing.T) {
+	build :: proc(t: ^testing.T, env: []string, cache, source_name: string) -> []string {
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "-o", fmt.aprintf("%s/out", cache), source_name}, env = env})
+		testing.expectf(t, state.exit_code == 0, "%s didn't build:\n%s", source_name, string(stderr))
+		return cache_files(cache)
+	}
+	env, cache := fresh_cache("imports")
+	files := build(t, env, cache, TESTS_DIR + "/run/basics.slop")
+	testing.expectf(t, slice.contains(files, "sloppy.o"), "the runtime should be built: %v", files)
+	testing.expectf(t, !slice.contains(files, "sl_time.o") && !slice.contains(files, "gooey.o"), "nothing was imported: %v", files)
+
+	// `math` has no C of its own.
+	files = build(t, env, cache, TESTS_DIR + "/run/math.slop")
+	testing.expectf(t, !slice.contains(files, "sl_time.o") && !slice.contains(files, "gooey.o"), "only math was imported: %v", files)
+	data, _ := os.read_entire_file(fmt.aprintf("%s/out", cache), context.allocator)
+	testing.expect(t, len(data) > 0 && !strings.contains(string(data), "sl_tz_offset_seconds"), "time's C shouldn't be linked into a program that doesn't import it")
+
+	files = build(t, env, cache, TESTS_DIR + "/run/time_clock.slop")
+	testing.expectf(t, slice.contains(files, "sl_time.o") && !slice.contains(files, "gooey.o"), "only time was imported: %v", files)
+	data, _ = os.read_entire_file(fmt.aprintf("%s/out", cache), context.allocator)
+	testing.expect(t, strings.contains(string(data), "sl_tz_offset_seconds"), "the search above has to be able to find it")
+	_ = os.remove_all(cache)
+}
+
+// The same C as an older compiler's, apart from how names are numbered, or else a binary that's no bigger. A program the older compiler can't read uses what's new since.
+@(private = "file")
+no_bigger_than_older :: proc(t: ^testing.T, base, path: string) {
+	state, older, _, _ := exec_through_signals(os.Process_Desc{command = {base, "emit-c", path}})
+	if state.exit_code != 0 do return
+	state2, newer, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", path}})
+	testing.expectf(t, state2.exit_code == 0, "%s: %s can read it and this can't:\n%s", path, base, string(stderr))
+	if c_without_positions(string(older)) == c_without_positions(string(newer)) do return
+	size_with :: proc(t: ^testing.T, compiler, path: string) -> int {
+		binary := "build/no_bigger"
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {compiler, "build", "--release", "-o", binary, path}})
+		testing.expectf(t, state.exit_code == 0, "%s didn't build with %s:\n%s", path, compiler, string(stderr))
+		data, _ := os.read_entire_file(binary, context.allocator)
+		return len(data)
+	}
+	was, is := size_with(t, base, path), size_with(t, "build/sloppy", path)
+	testing.expectf(t, is <= was, "%s: it's %d bytes, and it was %d with %s", path, is, was, base)
+	_ = os.remove("build/no_bigger")
+}
+
+// A program that uses none of `StringTemplate`, `Redacted`, `TaskLocal` or `import std/log` gets the C it would if they didn't exist (apart from how its names are
+// numbered, which costs nothing), and nothing of `log` in its binary. That's all of `tests/run`, with those cut back out of the prelude, shared out over the
+// two tests below, as one of it would hold a shard of the suite to itself. To compare with an older compiler too, and not only with this one and less
+// prelude, set SLOPPY_BASE_COMPILER to it.
+@(private = "file")
+programs_without_log :: proc() -> []string {
+	out := make([dynamic]string)
+	for path in list_slop(TESTS_DIR + "/run") {
+		source := load_file(path).text
+		// What's written for the document it asks for has other functions in it, wherever the prelude's numbers have got to.
+		if strings.contains(source, "import std/openapi") do continue
+		// `fetch` needs `Redacted`, which is part of what's cut.
+		if strings.contains(source, "import std/fetch") do continue
+		// So does PostgreSQL's `Db.connect`, for its `oauthToken`.
+		if strings.contains(source, "Db.connect(") do continue
+		// These reach what comes after the cut part, whose names are numbered after it: an unnamed union on the wire, and the prelude's newest conveniences.
+		if strings.has_suffix(path, "marshal_union.slop") || strings.has_suffix(path, "conveniences_more.slop") || strings.has_suffix(path, "http_page.slop") || strings.has_suffix(path, "http_cookies.slop") do continue
+		if strings.contains(source, "import std/log") || strings.contains(source, "StringTemplate") || strings.contains(source, "Redacted") || strings.contains(source, "TaskLocal") do continue
+		append(&out, path)
+	}
+	return out[:]
+}
+
+// What those programs come to with the prelude whole and cut back. The test calling this has set `context.allocator` to its own, which `shorter` and `base`
+// are made from and which outlives the arena each program is given; the allocator as it was found is put back before anything else runs.
+@(private = "file")
+pays_nothing_for_logging :: proc(t: ^testing.T, paths: []string) -> int {
+	CUT_FROM :: "// Text that's built only if the function asks for it, with `text()` or `render()`"
+	CUT_TO :: "// What a type is on the wire, for something that must say so"
+	full := PRELUDE
+	from, to := strings.index(full, CUT_FROM), strings.index(full, CUT_TO)
+	testing.expect(t, from > 0 && to > from, "the prelude should say where to cut")
+	// New things go at the end of it, and this is one more of them.
+	also := to + strings.index(full[to:], "// `TaskLocal.holding` in two halves")
+	also_to := also + strings.index(full[also:], "\n}\n") + 3
+	testing.expect(t, also > to && also_to > also, "the prelude should say where to cut")
+	shorter := strings.concatenate({full[:from], full[to:also], full[also_to:]})
+	defer PRELUDE = full
+
+	generated :: proc(t: ^testing.T, arena: ^virtual.Arena, path, prelude: string) -> u64 {
+		context.allocator = virtual.arena_allocator(arena)
+		PRELUDE = prelude
+		file := load_file(path)
+		check_program(file)
+		text := len(file.diagnostics) == 0 ? generate_c(file, .Program) : format_diagnostics(file)
+		answer := hash.fnv64a(transmute([]u8)c_without_positions(text))
+		free_all(context.allocator)
+		free_all(context.temp_allocator)
+		return answer
+	}
+	arena: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
+	defer virtual.arena_destroy(&arena)
+	had := context.allocator
+	defer context.allocator = had
+	base := os.get_env("SLOPPY_BASE_COMPILER", context.allocator)
+	// What uses what's cut still has to come out no bigger, so the older compiler is asked about every program but the ones that bring no answer of their own.
+	if base != "" {
+		for path in list_slop(TESTS_DIR + "/run") {
+			if strings.contains(load_file(path).text, "import std/openapi") do continue
+			no_bigger_than_older(t, base, path)
+		}
+	}
+	compared := 0
+	for path in paths {
+		testing.expectf(t, generated(t, &arena, path, full) == generated(t, &arena, path, shorter), "%s doesn't use any of this, and its C changed", path)
+		compared += 1
+	}
+	PRELUDE = full
+	return compared
+}
+
+@(test)
+programs_that_dont_log_pay_nothing_for_it :: proc(t: ^testing.T) {
+	keep: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&keep) == nil)
+	defer virtual.arena_destroy(&keep)
+	context.allocator = virtual.arena_allocator(&keep)
+	paths := programs_without_log()
+	compared := pays_nothing_for_logging(t, paths[:len(paths) / 2])
+	testing.expectf(t, compared > 40, "only %d programs got compared", compared)
+	fmt.printfln("compared the C of %d programs%s", compared, os.get_env("SLOPPY_BASE_COMPILER", context.allocator) != "" ? ", and with the older compiler" : "")
+}
+
+// The other half, and what that says about what's linked: nothing of `log` without it, and no scheduler for it alone.
+@(test)
+the_rest_of_the_programs_that_dont_log :: proc(t: ^testing.T) {
+	keep: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&keep) == nil)
+	defer virtual.arena_destroy(&keep)
+	context.allocator = virtual.arena_allocator(&keep)
+	paths := programs_without_log()
+	compared := pays_nothing_for_logging(t, paths[len(paths) / 2:])
+	base := os.get_env("SLOPPY_BASE_COMPILER", context.allocator)
+	testing.expectf(t, compared > 40, "only %d programs got compared", compared)
+	fmt.printfln("compared the C of %d programs%s", compared, base != "" ? ", and with the older compiler" : "")
+
+	// There's nothing to cut for these, as they use all of it, but they have to come out no bigger.
+	if base != "" {
+		for dir in ([]string{TESTS_DIR + "/image", TESTS_DIR + "/log", TESTS_DIR + "/sse", TESTS_DIR + "/fetch", TESTS_DIR + "/workers", "../examples/chat", "../examples/oidc"}) {
+			for path in list_slop(dir) do no_bigger_than_older(t, base, path)
+		}
+	}
+
+	// Nothing of it in what's linked, and the other way around: logging doesn't bring the scheduler in.
+	env, cache := fresh_cache("no_log")
+	build := proc(t: ^testing.T, path, cache: string, env: []string) -> string {
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "-o", fmt.aprintf("%s/out", cache), path}, env = env})
+		testing.expectf(t, state.exit_code == 0, "%s didn't build:\n%s", path, string(stderr))
+		data, _ := os.read_entire_file(fmt.aprintf("%s/out", cache), context.allocator)
+		testing.expectf(t, len(data) > 0, "%s built nothing", path)
+		return string(data)
+	}
+	testing.expect(t, !strings.contains(build(t, TESTS_DIR + "/run/math.slop", cache, env), "sl_log_"), "a program that doesn't log shouldn't have `log` linked")
+	testing.expect(t, !slice.contains(cache_files(cache), "sl_log.o"), "or built")
+	dir := "build/logs_alone"
+	write_program(t, dir, {{"a.slop", "import std/log\nfn main() { log.Logger(\"a\").info(\"hi\") }\n"}})
+	linked := build(t, dir, cache, env)
+	testing.expect(t, strings.contains(linked, "sl_log_") && !strings.contains(linked, "sl_scope_new"), "a program that logs shouldn't need the scheduler")
+	_ = os.remove_all(dir)
+	_ = os.remove_all(cache)
+}
+
+// A key's `T` can look fine to the checker until it's known, as a `Channel`'s can, so the code generator asks too.
+@(test)
+a_task_local_of_something_that_can_change_is_refused :: proc(t: ^testing.T) {
+	dir := "build/task_local_changes"
+	write_program(t, dir, {{"a.slop", `import std/tasks { TaskLocal }
+
+mutable type Shared = { var n: int }
+fn hold<T>(value: T) {
+  let key: TaskLocal<T> = TaskLocal { name: "key" }
+  key.holding(value, () => {})
+}
+fn main() { hold(Shared { n: 1 }) }
+`}})
+	code, output := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 1 && strings.contains(output, "a `TaskLocal` can't hold `Shared`"), "exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+// Tasks cost nothing unless a program reaches them, whatever else it imports: no checks in its C, and no scheduler in its binary.
+@(test)
+programs_without_tasks_pay_nothing_for_them :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("no_tasks")
+	emit := proc(t: ^testing.T, path: string) -> string {
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", path}})
+		testing.expectf(t, state.exit_code == 0, "%s didn't generate:\n%s", path, string(stderr))
+		return string(stdout)
+	}
+	without := []string {
+		TESTS_DIR + "/run/break_continue.slop",
+		TESTS_DIR + "/run/to_string.slop",
+		TESTS_DIR + "/run/math.slop",
+		TESTS_DIR + "/run/time_clock.slop",
+		TESTS_DIR + "/run/time_zones.slop",
+		TESTS_DIR + "/run/split_program",
+		TESTS_DIR + "/run/http_plain.slop",
+		"../examples/gallery/gallery.slop",
+	}
+	for path in without {
+		text := emit(t, path)
+		for word in ([]string{"tasks.h", "sl_unwinding", "sl_defer_begin", "http.h"}) {
+			testing.expectf(t, !strings.contains(text, word), "%s doesn't use tasks, but its C has %s", path, word)
+		}
+	}
+	for path in ([]string{TESTS_DIR + "/run/time_clock.slop", TESTS_DIR + "/run/http_plain.slop"}) {
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "-o", fmt.aprintf("%s/out", cache), path}, env = env})
+		testing.expectf(t, state.exit_code == 0, "%s didn't build:\n%s", path, string(stderr))
+		files := cache_files(cache)
+		testing.expectf(t, !slice.contains(files, "tasks.o") && !slice.contains(files, "http.o"), "%s doesn't use tasks: %v", path, files)
+		data, _ := os.read_entire_file(fmt.aprintf("%s/out", cache), context.allocator)
+		testing.expectf(t, len(data) > 0 && !strings.contains(string(data), "sl_scope_new"), "%s shouldn't have the scheduler linked", path)
+	}
+	// The other way around, so that the searches above can find something.
+	for path in ([]string{TESTS_DIR + "/run/tasks_time.slop", TESTS_DIR + "/run/split_http"}) {
+		text := emit(t, path)
+		testing.expectf(t, strings.contains(text, "tasks.h") && strings.contains(text, "sl_unwinding"), "%s uses tasks", path)
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "-o", fmt.aprintf("%s/out", cache), path}, env = env})
+		testing.expectf(t, state.exit_code == 0, "%s didn't build:\n%s", path, string(stderr))
+		data, _ := os.read_entire_file(fmt.aprintf("%s/out", cache), context.allocator)
+		testing.expectf(t, strings.contains(string(data), "sl_scope_new"), "%s should have the scheduler linked", path)
+	}
+	_ = os.remove_all(cache)
+}
+
+// Split across files, a function that's called lent has its owned entry left out if nothing names that, and kept if something does, as passing the function does.
+@(test)
+owned_entries_are_kept_only_if_something_names_them :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("owned_entries")
+	split := make([dynamic]string)
+	append(&split, ..env)
+	append(&split, "SLOPPY_SPLIT_BYTES=1000")
+	path := fmt.aprintf("%s/shape.slop", cache)
+	out := fmt.aprintf("%s/out", cache)
+	_ = os.write_entire_file(path, `fn shout(s: string): int { return s.length + 1 }
+fn whisper(s: string): int { return s.length + 2 }
+fn main() {
+  print("${shout("a")}")
+  print("${["bc"].map(whisper).get(0) ?? 0}")
+}
+`)
+	state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "-o", out, path}, env = split[:]})
+	testing.expectf(t, state.exit_code == 0, "didn't build:\n%s", string(stderr))
+	_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}})
+	testing.expect_value(t, string(stdout), "2\n4\n")
+	c := strings.builder_make()
+	for file in cache_entries(cache) {
+		if !strings.has_prefix(file.name, "shape-") || !strings.has_suffix(file.name, ".c") do continue
+		data, _ := os.read_entire_file(file.fullpath, context.allocator)
+		strings.write_bytes(&c, data)
+	}
+	text := strings.to_string(c)
+	testing.expect(t, strings.contains(text, "_f_whisper(SlString * a0) {"), "passing `whisper` needs its owned entry")
+	testing.expect(t, strings.contains(text, "_f_shout_lent(SlString * a0) {"), "the search below has to be able to find something")
+	testing.expect(t, !strings.contains(text, "_f_shout(SlString * a0) {"), "nothing names `shout`'s owned entry, so it shouldn't be compiled")
+	_ = os.remove_all(cache)
+}
+
+// A small program cut into more files than it has things to put in them, so some are empty and so the same, builds and runs, and as ThinLTO in
+// a release build, which refuses to be given one file twice.
+@(test)
+a_program_cut_into_empty_files_builds :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("empty_parts")
+	split := make([dynamic]string)
+	append(&split, ..env)
+	append(&split, "SLOPPY_SPLIT_BYTES=100")
+	path := fmt.aprintf("%s/few.slop", cache)
+	out := fmt.aprintf("%s/out", cache)
+	_ = os.write_entire_file(path, "fn main() {\n  print(\"${[1, 2].map(n => n + 1)}\")\n}\n")
+	for mode in ([]string{"a debug build", "--release"}) {
+		command := make([dynamic]string)
+		append(&command, "build/sloppy", "build", "-o", out)
+		if mode == "--release" do append(&command, mode)
+		append(&command, path)
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:], env = split[:]})
+		testing.expectf(t, state.exit_code == 0, "%s: didn't build:\n%s", mode, string(stderr))
+		_, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {out}})
+		testing.expectf(t, string(stdout) == "[2, 3]\n", "%s: %q", mode, string(stdout))
+	}
+	_ = os.remove_all(cache)
+}
+
+// A server with no streams or `Atom` has none of what's behind them in its C, and `Stream` isn't there to be found if nothing's asked for one.
+@(test)
+programs_without_streams_pay_nothing_for_them :: proc(t: ^testing.T) {
+	emit := proc(t: ^testing.T, path: string) -> string {
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", path}})
+		testing.expectf(t, state.exit_code == 0, "%s didn't generate:\n%s", path, string(stderr))
+		return string(stdout)
+	}
+	words := []string{"sl_http_stream", "event-stream", "sl_hold_still", "http:Stream", "Atom"}
+	for path in ([]string{TESTS_DIR + "/run/http_typed.slop", TESTS_DIR + "/run/http_plain.slop", TESTS_DIR + "/run/http_groups.slop", TESTS_DIR + "/image/plain.slop", TESTS_DIR + "/openapi/shop.slop"}) {
+		text := emit(t, path)
+		for word in words do testing.expectf(t, !strings.contains(text, word), "%s has no streams, but its C has %s", path, word)
+	}
+	// The other way around, so that the search above can find something.
+	text := emit(t, TESTS_DIR + "/sse/server.slop")
+	for word in words do testing.expectf(t, strings.contains(text, word), "the C of a server with streams should have %s", word)
+}
+
+// Every `Marshal` type can say what it is on the wire, and a server that doesn't ask has none of that in its C, whatever it uses of `http` and `json`.
+@(test)
+programs_that_describe_nothing_pay_nothing_for_it :: proc(t: ^testing.T) {
+	emit := proc(t: ^testing.T, path: string) -> string {
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", path}})
+		testing.expectf(t, state.exit_code == 0, "%s didn't generate:\n%s", path, string(stderr))
+		return string(stdout)
+	}
+	words := []string{"__describe", "__Shape", "__nameOf", "__Types", "RouteNote"}
+	for path in ([]string{TESTS_DIR + "/run/http_typed.slop", TESTS_DIR + "/run/http_plain.slop", TESTS_DIR + "/run/marshal.slop", TESTS_DIR + "/run/http_groups.slop", TESTS_DIR + "/image/plain.slop"}) {
+		text := emit(t, path)
+		for word in words do testing.expectf(t, !strings.contains(text, word), "%s doesn't describe anything, but its C has %s", path, word)
+	}
+	// The other way around, so that the search above can find something.
+	text := emit(t, TESTS_DIR + "/openapi/shop.slop")
+	for word in words do testing.expectf(t, strings.contains(text, word), "the C of a program that asks should have %s", word)
+}
+
+// Every `Marshal` type with keys has a writer and a reader for a `json.Format` beside its plain ones. A program that never uses a format has none of them in
+// its C, so its JSON is what it was before formats existed. A typed server can be given one, so it has them, and uses them only if it is.
+@(test)
+programs_without_formats_pay_nothing_for_them :: proc(t: ^testing.T) {
+	emit := proc(t: ^testing.T, path: string) -> string {
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", path}})
+		testing.expectf(t, state.exit_code == 0, "%s didn't generate:\n%s", path, string(stderr))
+		return string(stdout)
+	}
+	words := []string{"Spelled", "sl_json_spell", "sl_json_key", "sl_json_tag"}
+	for path in ([]string{TESTS_DIR + "/run/json_direct.slop", TESTS_DIR + "/run/json_read.slop", TESTS_DIR + "/run/marshal.slop", TESTS_DIR + "/run/http_plain.slop", TESTS_DIR + "/image/plain.slop"}) {
+		text := emit(t, path)
+		for word in words do testing.expectf(t, !strings.contains(text, word), "%s uses no format, but its C has %s", path, word)
+	}
+	// The other way around, so that the search above can find something.
+	text := emit(t, TESTS_DIR + "/run/json_format_data.slop")
+	for word in words do testing.expectf(t, strings.contains(text, word), "the C of a program with a format should have %s", word)
+}
+
+// The C of the function whose name ends like this, as its number doesn't stay the same.
+@(private = "file")
+c_of_function :: proc(text, name: string) -> string {
+	for chunk in strings.split(text, "\n\n") {
+		header, _, _ := strings.partition(chunk, "\n")
+		if strings.has_suffix(header, "{") && strings.contains(header, fmt.tprintf("%s(", name)) do return chunk
+	}
+	return ""
+}
+
+// Declaring something again in a `with` replaces it, and `previous` there is what it replaced: another `with`'s, an `extern`, a method or a generic. A
+// program that imports neither package the `with`s are for has none of it.
+@(test)
+a_with_can_call_what_it_replaced :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	saved := LIBRARIES
+	defer LIBRARIES = saved
+	PLAIN :: `extern "stdlib.h" { fn labs(n: int): int }
+pub type Box = { value: int }
+pub fn twice(n: int): int { return n * 2 }
+pub fn unused(n: int): int { return n * 3 }
+pub fn Box.get(self): int { return self.value }
+pub fn same<T>(value: T): T { return value }
+pub fn size(n: int): int { return labs(n) }
+`
+	ONE :: `pub fn twice(n: int): int { return previous(n) + 100 }
+pub fn unused(n: int): int { return n * 5 }
+`
+	TWO :: `pub fn twice(n: int): int { return previous(n) + 1000 }
+pub fn Box.get(self): int { return previous() + 7 }
+pub fn same<T>(value: T): T {
+  let saved = () => previous(value)
+  return saved()
+}
+fn labs(n: int): int { return previous(n) + 11 }
+pub fn unused(n: int): int { return previous(n) + 9 }
+`
+	LIBRARIES = []Library{{name = "base", slop = PLAIN, with = {{"one", ONE}, {"two", TWO}}}, {name = "one", slop = "pub let ONE = 1\n"}, {name = "two", slop = "pub let TWO = 2\n"}}
+
+	dir := "build/with_previous"
+	USES :: "\nfn main() {\n  print(\"${base.twice(1)} ${base.unused(1)} ${base.Box { value: 1 }.get()} ${base.same(\"a\")} ${base.same(1)} ${base.size(1)}\")\n}\n"
+	compiled :: proc(t: ^testing.T, dir, name, source: string) -> (text, errors: string) {
+		write_program(t, dir, {{name, source}})
+		file := load_file(fmt.aprintf("%s/%s", dir, name))
+		check_program(file)
+		b := strings.builder_make()
+		for wrong in files_with_errors(file) do strings.write_string(&b, format_diagnostics(wrong))
+		if strings.builder_len(b) == 0 do return generate_c(file, .Program), ""
+		return "", strings.to_string(b)
+	}
+
+	text, errors := compiled(t, dir, "both.slop", strings.concatenate({"import std/base\nimport std/one\nimport std/two\n", USES}))
+	testing.expectf(t, errors == "", "with both of them:\n%s", errors)
+	last := c_of_function(text, "_f_twice")
+	testing.expectf(t, strings.contains(last, "1000LL") && strings.contains(last, "__previous"), "the last says what it adds, and calls the one before it:\n%s", last)
+	// Each replaced function is renamed `__previousN_twice`, where N is the position of the one that replaced it among all the library's functions.
+	first_with := c_of_function(text, "_f___previous8_twice")
+	testing.expectf(t, strings.contains(first_with, "100LL") && strings.contains(first_with, "__previous6_twice") && !strings.contains(first_with, "1000LL"), "the one before it calls the one before that:\n%s", first_with)
+	original := c_of_function(text, "_f___previous6_twice")
+	testing.expectf(t, strings.contains(original, "2LL") && strings.count(original, "__previous") == 1, "and the one it all comes down to is what the library says:\n%s", original)
+	// One that doesn't ask for what it replaced just replaces it, and `previous` after that is that one, and not what it replaced.
+	replaced := c_of_function(text, "_f___previous12_unused")
+	testing.expectf(t, strings.contains(replaced, "5LL") && strings.count(replaced, "__previous") == 1 && !strings.contains(text, "previous7_unused"), "a function that doesn't say `previous` just replaces what it says again:\n%s", replaced)
+	// An `extern` is still what C calls it.
+	testing.expectf(t, strings.contains(c_of_function(text, "_f_labs"), "labs(") && !strings.contains(text, "__previous11_labs("), "an `extern` under another name still has to call C's:\n%s", c_of_function(text, "_f_labs"))
+	testing.expectf(t, strings.contains(c_of_function(text, "_f_get_lent"), "__previous9_get"), "a method's `previous` has the same `self`:\n%s", c_of_function(text, "_f_get_lent"))
+
+	text, errors = compiled(t, dir, "one.slop", strings.concatenate({"import std/base\nimport std/two\n", USES}))
+	testing.expectf(t, errors == "", "with the second alone:\n%s", errors)
+	testing.expectf(t, !strings.contains(text, "100LL") && strings.contains(c_of_function(text, "_f_twice"), "1000LL"), "without the first, the second goes straight to what the library says")
+
+	text, errors = compiled(t, dir, "none.slop", strings.concatenate({"import std/base\n", USES}))
+	testing.expectf(t, errors == "", "with neither:\n%s", errors)
+	testing.expectf(t, !strings.contains(text, "__previous"), "a program that imports neither should have none of this")
+
+	// Just that part, since a library's errors are reported with the program's, as `a_library_with_errors_is_reported` checks.
+	wrong := Source_File{text = "fn notReplacing(): int { return previous() }\n"}
+	keep_last_of_each(&wrong, parse_file(&wrong))
+	testing.expectf(t, len(wrong.diagnostics) == 1 && strings.contains(wrong.diagnostics[0].message, "nothing before it says that name"), "`previous` with nothing to call has to say so: %v", wrong.diagnostics)
+
+	// What was replaced is the library's own, whatever it said about it.
+	_, errors = compiled(t, dir, "reach.slop", "import std/base\nimport std/one\n\nfn main() { print(\"${base.__previous6_twice(1)}\") }\n")
+	testing.expectf(t, strings.contains(errors, "`base` has nothing public called `__previous6_twice`"), "a program shouldn't be able to call what was replaced, and said:\n%s", errors)
+
+	// To a program, it's only a name.
+	_, errors = compiled(t, dir, "program.slop", "fn twice(n: int): int { return previous(n) }\n\nfn main() { print(\"${twice(1)}\") }\n")
+	testing.expectf(t, strings.contains(errors, "nothing called `previous`"), "a program has no `previous`, and said:\n%s", errors)
+	text, errors = compiled(t, dir, "own.slop", "fn previous(n: int): int { return n + 41 }\n\nfn main() { print(\"${previous(1)}\") }\n")
+	testing.expectf(t, errors == "" && strings.contains(text, "41LL"), "a program can have its own function called that:\n%s", errors)
+}
+
+// A function of the prelude or of a library is checked when a program reaches it, so a program doesn't pay for the ones it doesn't use. That
+// leaves the ones no test's program reaches to this: every body of the prelude and of every library, checked whether anything calls it or not.
+@(test)
+every_body_of_the_prelude_and_the_libraries_checks :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	lazy_bodies = false
+	defer lazy_bodies = true
+	source := strings.builder_make()
+	imported := 0
+	for library in LIBRARIES {
+		// The ones a program imports by name: a part of another, as `http_otel` is of `http`, comes with it.
+		if strings.contains(library.name, "_") || library.name == "prelude" do continue
+		fmt.sbprintf(&source, "import std/%s\n", library.name)
+		imported += 1
+	}
+	strings.write_string(&source, "\nfn main() {}\n")
+	testing.expect(t, imported > 20, "the libraries should be there")
+	write_program(t, "build/every_body", {{"main.slop", strings.to_string(source)}})
+	file := load_file("build/every_body/main.slop")
+	check_program(file)
+	b := strings.builder_make()
+	for wrong in files_with_errors(file) do strings.write_string(&b, format_diagnostics(wrong))
+	// An import nothing uses is all this program has wrong with it.
+	for line in strings.split_lines(strings.to_string(b)) {
+		if strings.contains(line, "error:") && !strings.contains(line, "build/every_body/main.slop") do testing.expectf(t, false, "%s", line)
+	}
+	_ = os.remove_all("build/every_body")
+}
+
+// A library is the compiler's own, so its errors are the compiler's to fix, but they're reported as a program's are, from its own file. This used to panic,
+// leaving a core dump for every program checked while a library was being changed.
+@(test)
+a_library_with_errors_is_reported :: proc(t: ^testing.T) {
+	arena: virtual.Arena
+	testing.expect(t, virtual.arena_init_growing(&arena) == nil)
+	defer virtual.arena_destroy(&arena)
+	context.allocator = virtual.arena_allocator(&arena)
+	saved := LIBRARIES
+	defer LIBRARIES = saved
+	LIBRARIES = []Library {
+		{name = "typed", slop = "pub fn twice(n: int): int { return n * 2 + nothingHere }\npub fn wait(): Duration { return 1 }\n"},
+		{name = "unread", slop = "pub fn half(: int { return ( }\n"},
+	}
+	errors_of :: proc(t: ^testing.T, dir, source: string) -> string {
+		write_program(t, dir, {{"main.slop", source}})
+		file := load_file(fmt.aprintf("%s/main.slop", dir))
+		check_program(file)
+		b := strings.builder_make()
+		for wrong in files_with_errors(file) do strings.write_string(&b, format_diagnostics(wrong))
+		return strings.to_string(b)
+	}
+	errors := errors_of(t, "build/library_errors", "import std/typed\n\nfn main() { print(\"${typed.twice(1)} ${typed.wait()}\") }\n")
+	testing.expectf(t, strings.contains(errors, "<typed>:1:") && strings.contains(errors, "nothing called `nothingHere`") && strings.contains(errors, "<typed>:2:") && strings.contains(errors, "expected `Duration`"), "each of a library's errors, where it is:\n%s", errors)
+	errors = errors_of(t, "build/library_errors", "import std/unread\n\nfn main() { print(\"${unread.half(1)}\") }\n")
+	testing.expectf(t, strings.contains(errors, "<unread>:1:") && strings.contains(errors, "expected a parameter's name"), "one that doesn't parse too:\n%s", errors)
+	// A program that doesn't import it gets no errors.
+	errors = errors_of(t, "build/library_errors", "fn main() { print(\"fine\") }\n")
+	testing.expectf(t, errors == "", "a program that doesn't import it:\n%s", errors)
+}
+
+// What a program with nothing in it costs, which every other program starts from. Binaries grow a page at a time, so the limit is the next page. Other kinds
+// of machine lay their files out differently, so they don't count, and neither does a `SLOPPY_CC` someone chose.
+@(test)
+hello_world_stays_small :: proc(t: ^testing.T) {
+	when ODIN_OS == .Linux && ODIN_ARCH == .amd64 {
+		LIMIT :: 16384
+		dir := "build/small_test"
+		write_program(t, dir, {
+			{"hello.slop", "fn main() {\n  print(\"hello\")\n}\n"},
+			{"imports.slop", "import std/json\nimport std/time\nimport std/http\nimport std/fetch\nimport std/math\nimport std/crypto\nimport std/otel\nimport std/jwt\n\nfn main() {\n  print(\"hello\")\n}\n"},
+		})
+		size_of :: proc(t: ^testing.T, dir, name: string) -> int {
+			binary := fmt.aprintf("%s/%s", dir, name)
+			code, output := sloppy_in(".", "build", "--release", "-o", binary, fmt.aprintf("%s.slop", binary))
+			testing.expectf(t, code == 0, "%s didn't build:\n%s", name, output)
+			state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {binary}})
+			testing.expectf(t, state.exit_code == 0 && string(stdout) == "hello\n", "%s: exit %d: %s", name, state.exit_code, string(stdout))
+			data, _ := os.read_entire_file(binary, context.allocator)
+			testing.expectf(t, !strings.contains(string(data), "libm.so"), "%s uses nothing from libm, so it shouldn't need it", name)
+			return len(data)
+		}
+		hello := size_of(t, dir, "hello")
+		testing.expectf(t, hello > 0 && hello <= LIMIT, "hello world is %d bytes, and it should be at most %d. If that's worth it, say why and raise the limit", hello, LIMIT)
+		imports := size_of(t, dir, "imports")
+		// All of an unused library's code goes (it used to be 4 KiB); gcc leaves 80 bytes of unwinding information.
+		testing.expectf(t, imports <= hello + 100, "importing eight libraries and using none of them should cost nothing, and it cost %d bytes", imports - hello)
+		// Using some of a library leaves out the rest, worth 8 KiB here, so this limit has to stay less than that above the size.
+		// musl and gcc lay a binary out differently, and files grow in whole pages: it's 84,608 there and 77,288 with glibc and clang.
+		// One page more for saying so when a program dies of a signal: under 1 KB that crossed a page. Every program has it, and one nobody watches needs it.
+		// Another page for `workers` being threads: about 6 KB that starts them and walks what goes to them. A server has it whether or not it uses them,
+		// as how many it's asked for is only known when it runs.
+		// And a page for the watchdog, which says when a task holds its thread: about 2 KB of code that every program with tasks has, as it's on unless
+		// turned off when it runs. It's 89,504 bytes without it and 93,608 with, and only crossing a page shows.
+		// Then about 5 KB for stopping in order: hearing a stop through the scheduler, so `program.stop()` and `stopDelay` work (about 2.5 KB), and refusals
+		// going through the app's `errors` as problem JSON (about 2.5 KB). That crossed a page, and the segments after it moved too: 93,736 bytes before, 106,160 after.
+		// Then about 2 KB of code for refusing a browser's request that can change something when it comes from another site's page, which is on in every
+		// server, and about 1 KB for routes to carry what `cors` and `crossOrigin` say, though `cors` itself is left out. That crossed a page: 110,280 after.
+		// Then about 1.7 KB of code for reading a chunked request body, which any server can be sent, with its decoder built for size. That crossed a
+		// page: 114,376 after.
+		// Then two pages for two things every server does: refusing a route for a method and paths that one added before it already takes, as that one
+		// answers all of its requests (about 3 KB of code, a loop over the routes as each is added), and a `detail` on the 400s the parser can say the
+		// reason for, a `Host` that's missing or twice, `Content-Length` with `Transfer-Encoding`, `Transfer-Encoding` in HTTP/1.0, a bare LF and a folded
+		// header (about 300 bytes of code and 450 of text). The code had 311 bytes before its page ended, and the text none, so each crossed one: 122,608
+		// after, and the limit is a page above that.
+		SERVER_LIMIT := path_exists("/etc/alpine-release") ? 130976 : 126976
+		server := fmt.aprintf("%s/server", dir)
+		code, output := sloppy_in(".", "build", "--release", "-o", server, TESTS_DIR + "/image/plain.slop")
+		testing.expectf(t, code == 0, "the server didn't build:\n%s", output)
+		server_data, _ := os.read_entire_file(server, context.allocator)
+		testing.expectf(t, len(server_data) > 0 && len(server_data) <= SERVER_LIMIT, "a plain server is %d bytes, and it should be at most %d", len(server_data), SERVER_LIMIT)
+		// A literal stays when what uses it goes, so these are only here if they're kept by accident.
+		for word in ([]string{"text/event-stream", "can't give way", "HTTP/1.1 200 OK", "can't be served"}) {
+			testing.expectf(t, !strings.contains(string(server_data), word), "a plain server has no streams, `Atom` or files, but it has `%s`", word)
+		}
+		_ = os.remove_all(dir)
+	}
+}
+
+// Compilers racing to fill an empty cache, under a C compiler slow enough that some look while another is mid-write: each must see only
+// complete files and leave nothing half-made.
+@(test)
+compilers_can_share_a_cache :: proc(t: ^testing.T) {
+	COUNT :: 8
+	env, cache := fresh_cache("race")
+	full_env := slice.concatenate([][]string{env, {"SLOPPY_CC=sh tests/slow_cc.sh"}})
+	running: [COUNT]os.Process
+	for i in 0 ..< COUNT {
+		process, err := os.process_start(os.Process_Desc{command = {"build/sloppy", "build", "-o", fmt.aprintf("%s/out%d", cache, i), TESTS_DIR + "/run/time_clock.slop"}, env = full_env})
+		testing.expectf(t, err == nil, "couldn't start a compiler: %v", err)
+		running[i] = process
+		time.sleep(50 * time.Millisecond)
+	}
+	for i in 0 ..< COUNT {
+		state, _ := os.process_wait(running[i])
+		testing.expectf(t, state.exit_code == 0, "compiler %d failed", i)
+	}
+	for name in cache_files(cache) {
+		testing.expectf(t, !strings.has_suffix(name, ".tmp"), "left behind: %s", name)
+	}
+	state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {fmt.aprintf("%s/out%d", cache, COUNT - 1)}, env = env})
+	testing.expectf(t, state.exit_code == 0 && len(stdout) > 0, "what they built doesn't run")
+	_ = os.remove_all(cache)
+}
+
+// What the system zone is depends on `TZ`, in the ways libc reads it.
+@(test)
+the_system_zone_follows_tz :: proc(t: ^testing.T) {
+	binary := "build/tz_probe"
+	build_state, _, build_err, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "--sanitize", "-o", binary, TESTS_DIR + "/run/support/tz_probe.slop_"}})
+	testing.expectf(t, build_state.exit_code == 0, "the probe didn't build:\n%s", string(build_err))
+	// At 2026-07-01T12:00Z, with what the environment says afterwards.
+	cases := [][2]string {
+		{"TZ=Asia/Tokyo", "Asia/Tokyo 32400 2026-07-01T21:00:00+09:00[Asia/Tokyo] TZ=Asia/Tokyo"},
+		{"TZ=:Asia/Tokyo", "Asia/Tokyo 32400 2026-07-01T21:00:00+09:00[Asia/Tokyo] TZ=:Asia/Tokyo"},
+		{"TZ=", "UTC 0 2026-07-01T12:00:00+00:00[UTC] TZ="},
+		{"TZ=/usr/share/zoneinfo/America/New_York", "America/New_York -14400 2026-07-01T08:00:00-04:00[America/New_York] TZ=/usr/share/zoneinfo/America/New_York"},
+		{"TZ=XYZ-3", "XYZ-3 10800 2026-07-01T15:00:00+03:00[XYZ-3] TZ=XYZ-3"},
+	}
+	for c in cases {
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {binary}, env = env_with(c[0])})
+		testing.expectf(t, state.exit_code == 0, "%s: exit %d:\n%s", c[0], state.exit_code, string(stderr))
+		testing.expectf(t, strings.trim_space(string(stdout)) == c[1], "%s: got %q, wanted %q", c[0], string(stdout), c[1])
+	}
+	// With no TZ, it's whatever /etc/localtime says, and looking at other zones mustn't leave one set.
+	state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {binary}, env = env_with()})
+	testing.expectf(t, state.exit_code == 0 && strings.has_suffix(strings.trim_space(string(stdout)), "TZ=unset"), "with no TZ: %q", string(stdout))
+}
+
+// C leaves these undefined, so what a missing check does depends on the optimizer: -O0 and -O2 gave different garbage.
+@(test)
+float_conversions_trap_in_release :: proc(t: ^testing.T) {
+	for name in ([]string{"trap_float_nan", "trap_float_narrow"}) {
+		path := fmt.aprintf("%s/run/%s.slop", TESTS_DIR, name)
+		binary := fmt.aprintf("build/release_%s", name)
+		code, output := sloppy_in(".", "build", "--release", "-o", binary, path)
+		testing.expectf(t, code == 0, "%s didn't build:\n%s", path, output)
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {binary}})
+		testing.expectf(t, state.exit_code == 101 && strings.contains(string(stderr), "doesn't fit in"), "%s: exit %d:\n%s", path, state.exit_code, string(stderr))
+	}
+}
+
+// Each of these would take half a minute if it copied everything every time, and takes milliseconds otherwise. The margin keeps this from
+// depending on how busy the machine is.
+@(test)
+updating_in_place_stays_linear :: proc(t: ^testing.T) {
+	dir := "build/linear_test"
+	write_program(t, dir, {{"a.slop", `mutable type Store = { var items: List<int> }
+
+fn main() {
+  let s = Store { items: [] }
+  for i in 0..200000 { s.items = s.items.add(i) }
+  var seen: List<int> = []
+  let add = (n: int) => { seen = seen.add(n) }
+  for i in 0..200000 { add(i) }
+  var out = ""
+  for _ in 0..2000000 { out = "${out}x" }
+  print("${s.items.length} ${seen.length} ${out.length}")
+}
+`}})
+	binary := fmt.aprintf("%s/run", dir)
+	code, output := sloppy_in(".", "build", "--release", "-o", binary, dir)
+	testing.expectf(t, code == 0, "didn't build:\n%s", output)
+	state, stdout, _, _ := exec_through_signals(os.Process_Desc{command = {"timeout", "-s", "KILL", "15", binary}})
+	testing.expectf(t, state.exit_code == 0 && strings.trim_space(string(stdout)) == "200000 200000 2000000", "exit %d: %s", state.exit_code, string(stdout))
+	_ = os.remove_all(dir)
+}
+
+@(test)
+standard_streams_work :: proc(t: ^testing.T) {
+	dir := "build/streams_test"
+	write_program(t, dir, {{"a.slop", `import std/io { stdin, stdout, stderr }
+
+fn main() {
+  stdout.write("prompt> ")
+  print("[${stdin.readLine() ?? "none"}]")
+  print("[${stdin.readLine() ?? "none"}]")
+  stderr.write("to ")
+  stderr.print("stderr")
+  print("[${stdin.readAll().expect("reading")}]")
+  print("[${stdin.readLine() ?? "none"}]")
+  print("[${stdin.readAll().expect("reading")}]")
+}
+`}})
+	binary := fmt.aprintf("%s/run", dir)
+	code, output := sloppy_in(".", "build", "--sanitize", "-o", binary, dir)
+	testing.expectf(t, code == 0, "didn't build:\n%s", output)
+	script := fmt.aprintf("printf 'one\\n\\ntwo\\nthree' | SLOPPY_CHECK_LEAKS=1 %s 2>%s/err", binary, dir)
+	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"sh", "-c", script}})
+	testing.expectf(t, state.exit_code == 0, "exit %d:\n%s", state.exit_code, string(stderr))
+	testing.expect_value(t, string(stdout), "prompt> [one]\n[]\n[two\nthree]\n[none]\n[]\n")
+	err, _ := os.read_entire_file(fmt.aprintf("%s/err", dir), context.allocator)
+	testing.expect_value(t, string(err), "to stderr\n")
+	_ = os.remove_all(dir)
+}
+
+// What's printed reaches a pipe once there's nothing to do, which is what a script waiting on a server's port waits for; nothing has to end first. Each is stopped by what reads it.
+@(test)
+what_is_printed_reaches_a_pipe_before_waiting :: proc(t: ^testing.T) {
+	dir := "build/print_pipe_test"
+	defer os.remove_all(dir)
+	programs := [][2]string{
+		{"a sleep", `fn main() {
+  print("ready")
+  sleep(Duration.minutes(1))
+}
+`},
+		{"a server", `import std/http
+
+fn main(): Result<void> {
+  let server = try http.bind("127.0.0.1", 0)
+  print("ready")
+  http.app().get("/", _ => "hi").serve(server)
+  return Ok()
+}
+`},
+		{"a channel", `fn main() {
+  let inbox: Channel<int> = Channel.bounded(1)
+  scope s {
+    s.spawn(() => {
+      print("ready")
+      inbox.send(1)
+      inbox.send(2)
+      inbox.send(3)
+    })
+    sleep(Duration.minutes(1))
+    print("${inbox.recv() ?? 0}")
+  }
+}
+`},
+	}
+	for program in programs {
+		write_program(t, dir, {{"a.slop", program[1]}})
+		binary := fmt.aprintf("%s/run", dir)
+		code, output := sloppy_in(".", "build", "-o", binary, dir)
+		testing.expectf(t, code == 0, "%s didn't build:\n%s", program[0], output)
+		script := fmt.aprintf("sh -c 'echo $$ >%s/pid; exec timeout -k 1 20 %s' | {{ read line; echo \"$line\"; kill \"$(cat %s/pid)\"; }}", dir, binary, dir)
+		_, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"sh", "-c", script}})
+		testing.expectf(t, string(stdout) == "ready\n", "%s: what it printed should have got there, and it's %q, with %q", program[0], string(stdout), string(stderr))
+	}
+}
+
+// What a failed assert prints, exactly, for each sort of assert: what each side of a comparison was, and what the pieces were.
+@(test)
+a_failed_assert_says_what_it_saw :: proc(t: ^testing.T) {
+	dir := "build/assert_test"
+	write_program(t, dir, {{"a.slop", `type P = { n: int }
+type Shown = { n: int }
+fn Shown.toString(self): string { return "shown ${self.n}" }
+fn two(): int { return 2 }
+test "numbers" { assert two() + 1 == 5 }
+test "strings" { assert "a".upper() != "A" }
+test "records" { assert P { n: 1 } == P { n: 2 } }
+test "order" { assert 3 < two() }
+test "floats" { assert 1.5 >= 2 }
+test "toString" { assert Shown { n: 1 } == Shown { n: 2 } }
+test "optional" { assert [1].first() == None }
+test "plain" {
+  let on = false
+  assert on && two() == 2
+}
+test "not" { assert !(1 == 1) }
+test "passes" { assert two() == 2 && [1].contains(1) || two() == 3 }
+test "pieces" {
+  let xs = [1, 2]
+  let x = 3
+  assert xs.contains(x)
+}
+test "either" {
+  let s = "ab"
+  assert s.length > 5 || s.startsWith("z")
+}
+test "both" {
+  let item = P { n: 1 }
+  assert item.n == 1 && [item.n].contains(two())
+}
+test "taken" {
+  var name = "ada"
+  name = "${name}!"
+  assert name.upper().startsWith("B")
+}
+fn plus(n: int, by: int = two()): int { return n + by }
+test "defaults" { assert plus(1) == 4 }
+test "sides" {
+  let x = 5
+  let y = 7
+  assert x == 1 || y == 2
+}
+test "sides of and" {
+  let x = 5
+  let y = 7
+  assert x == 5 && y == 2
+}
+`}})
+	code, output := sloppy_in(".", "test", "--sanitize", dir)
+	testing.expectf(t, code == 1, "exit %d:\n%s", code, output)
+	// Where pieces are shown, the next assert's line follows them, which is how this knows nothing more was shown.
+	wanted := []string {
+		"a.slop:5: assertion failed: two() + 1 == 5\n  left:  3\n  right: 5\n  two() = 2\nbuild/assert_test/a.slop:",
+		"a.slop:6: assertion failed: \"a\".upper() != \"A\"\n  left:  \"A\"\n  right: \"A\"\n",
+		"a.slop:7: assertion failed: P { n: 1 } == P { n: 2 }\n  left:  P { n: 1 }\n  right: P { n: 2 }\n",
+		"a.slop:8: assertion failed: 3 < two()\n  left:  3\n  right: 2\n",
+		"a.slop:9: assertion failed: 1.5 >= 2\n  left:  1.5\n  right: 2.0\n",
+		"a.slop:10: assertion failed: Shown { n: 1 } == Shown { n: 2 }\n  left:  shown 1\n  right: shown 2\n",
+		"a.slop:11: assertion failed: [1].first() == None\n  left:  Some(1)\n  right: None\n",
+		"a.slop:14: assertion failed: on && two() == 2\n  on = false\nbuild/assert_test/a.slop:",
+		"a.slop:16: assertion failed: !(1 == 1)\n  1 == 1 = true\nbuild/assert_test/a.slop:",
+		"a.slop:21: assertion failed: xs.contains(x)\n  xs = [1, 2]\n  x = 3\nbuild/assert_test/a.slop:",
+		"a.slop:25: assertion failed: s.length > 5 || s.startsWith(\"z\")\n  s.length > 5 = false\n  s.length = 2\n  s = \"ab\"\n  s.startsWith(\"z\") = false\nbuild/assert_test/a.slop:",
+		"a.slop:29: assertion failed: item.n == 1 && [item.n].contains(two())\n  [item.n].contains(two()) = false\n  item.n = 1\n  item = P { n: 1 }\n  two() = 2\nbuild/assert_test/a.slop:",
+		// `name` isn't shown: `upper()` took it as its own, so it's gone by the time the assert fails.
+		"a.slop:34: assertion failed: name.upper().startsWith(\"B\")\n  name.upper() = \"ADA!\"\nbuild/assert_test/a.slop:",
+		"a.slop:37: assertion failed: plus(1) == 4\n  left:  3\n  right: 4\n",
+		// One comparison of several shows its sides by what they're written as, as "left" would read as the whole assert's.
+		"a.slop:41: assertion failed: x == 1 || y == 2\n  y = 7\n  x == 1 = false\n  x = 5\nbuild/assert_test/a.slop:",
+		"a.slop:46: assertion failed: x == 5 && y == 2\n  y = 7\n",
+		"16 failed",
+		"1 passed",
+	}
+	for want in wanted do testing.expectf(t, strings.contains(output, want), "wanted %q in:\n%s", want, output)
+	// A default is written where its function is, so it isn't a piece of the assert, and the code generator once read its text from the wrong file.
+	testing.expectf(t, !strings.contains(output, "right: 4\n  two()"), "a default shown as a piece:\n%s", output)
+	_ = os.remove_all(dir)
+}
+
+// A failed assert directly inside a `for` in a test says what each enclosing loop was on, and moves on to the next item. Anywhere else, it ends the test.
+@(test)
+a_failed_assert_in_a_loop_says_which_case :: proc(t: ^testing.T) {
+	dir := "build/assert_loop_test"
+	write_program(t, dir, {{"a.slop", `fn parseAge(text: string): int? { return text.toInt() }
+test "ages" {
+  for (text, want) in [("41", Some(41)), ("-1", None), ("x", None), ("-2", None)] {
+    assert parseAge(text) == want
+  }
+}
+test "pairs" {
+  for i, name in ["a".upper(), "b"] {
+    for n in 0..2 {
+      assert n + i != 1 && name.length == 1
+    }
+  }
+}
+test "while" {
+  for x in [1, 2] {
+    var k = 0
+    while k < 1 {
+      k += 1
+      assert x == 5
+    }
+  }
+}
+test "after" {
+  for x in [1, 2] { assert x > 0 }
+  assert 1 == 2
+  assert 3 == 4
+}
+test "passes" {
+  for x in [1, 2] { assert x > 0 }
+}
+`}})
+	code, output := sloppy_in(".", "test", "--sanitize", dir)
+	testing.expectf(t, code == 1, "exit %d:\n%s", code, output)
+	wanted := []string {
+		"a.slop:4: assertion failed: parseAge(text) == want\n  left:  Some(-1)\n  right: None\n  case:  text = \"-1\", want = None\nbuild/assert_loop_test/a.slop:4: assertion failed: parseAge(text) == want\n  left:  Some(-2)\n  right: None\n  case:  text = \"-2\", want = None\n",
+		"a.slop:10: assertion failed: n + i != 1 && name.length == 1\n  n + i = 1\n  case:  i = 0, name = \"A\", n = 1\nbuild/assert_loop_test/a.slop:10: assertion failed: n + i != 1 && name.length == 1\n  n + i = 1\n  case:  i = 1, name = \"b\", n = 0\n",
+		// A `while` is unchanged: the test ends at the first failure.
+		"a.slop:19: assertion failed: x == 5\n  left:  1\n  right: 5\nbuild/assert_loop_test/a.slop:25",
+		"a.slop:25: assertion failed: 1 == 2\n  left:  1\n  right: 2\n",
+		"FAILED  ages\n", "FAILED  pairs\n", "FAILED  while\n", "FAILED  after\n",
+		"ok      passes\n",
+		"4 failed",
+	}
+	for want in wanted do testing.expectf(t, strings.contains(output, want), "wanted %q in:\n%s", want, output)
+	testing.expectf(t, !strings.contains(output, "3 == 4"), "an assert outside a loop should still end the test:\n%s", output)
+	_ = os.remove_all(dir)
+}
+
+// A `cases` table is that loop: one test and one line for it, a `case:` line for each row that fails, by the header's names, and the rows after
+// a failing one still run. What ends a test in a loop ends it in a table.
+@(test)
+a_failed_row_of_a_table_says_which :: proc(t: ^testing.T) {
+	dir := "build/cases_test"
+	write_program(t, dir, {{"a.slop", `fn parseAge(text: string): int? { return text.toInt() }
+fn number(text: string): Result<int> {
+  let n = text.toInt() else { return Err(Error("not a number: ${text}")) }
+  return Ok(n)
+}
+fixture log(): MutList<string> {
+  let it: MutList<string> = MutList.empty()
+  provide it
+}
+test "ages" {
+  cases {
+    text | want
+    "41" | 41
+    "x"  | 3
+    "7"  | None
+    "8"  | 8
+    "9"  | 10
+  }
+  assert parseAge(text) == want
+}
+test "one column" {
+  cases {
+    n: i64
+    1
+    2
+    3
+  }
+  assert n * 2 != 4
+}
+test "an error ends it" {
+  cases {
+    text | want
+    "1"  | 1
+    "x"  | 2
+    "3"  | 4
+  }
+  let n = try number(text)
+  assert n == want
+}
+test "a skip ends it" {
+  cases {
+    n
+    1
+    2
+    3
+  }
+  if n == 2 { skip "no twos" }
+  assert n == 3
+}
+test "each row" {
+  cases {
+    word | size
+    "a"  | 1
+    "bc" | 3
+    "d"  | 1
+  }
+  let seen = try use(log)
+  defer seen.push(word)
+  if word == "d" { continue }
+  assert word.length == size && seen.length < 2
+}
+test "passes" {
+  cases {
+    a | b
+    1 | 1
+  }
+  assert a == b
+}
+`}})
+	code, output := sloppy_in(".", "test", "--sanitize", dir)
+	testing.expectf(t, code == 1, "exit %d:\n%s", code, output)
+	wanted := []string {
+		"a.slop:19: assertion failed: parseAge(text) == want\n  left:  None\n  right: Some(3)\n  case:  text = \"x\", want = Some(3)\nbuild/cases_test/a.slop:19: assertion failed: parseAge(text) == want\n  left:  Some(7)\n  right: None\n  case:  text = \"7\", want = None\nbuild/cases_test/a.slop:19: assertion failed: parseAge(text) == want\n  left:  Some(9)\n  right: Some(10)\n  case:  text = \"9\", want = Some(10)\nbuild/cases_test/a.slop:28: assertion failed: n * 2 != 4\n  left:  4\n  right: 4\n  case:  n = 2\n",
+		// What ends a test in a loop ends it here: the rows after an error or a `skip` don't run.
+		"a.slop:37: test failed with an error: not a number: x\nbuild/cases_test/a.slop:48: assertion failed: n == 3\n  left:  1\n  right: 3\n  case:  n = 1\n",
+		// The `defer` ran after the first row, and the fixture is the test's, so the second row sees what the first left. `continue` is the next row.
+		"a.slop:60: assertion failed: word.length == size && seen.length < 2\n  word.length = 2\n  size = 3\n  case:  word = \"bc\", size = 3\n",
+		"FAILED  ages\nFAILED  one column\nFAILED  an error ends it\nSKIP    a skip ends it: no twos\nFAILED  each row\nok      passes\n",
+		"1 passed, 4 failed",
+	}
+	for want in wanted do testing.expectf(t, strings.contains(output, want), "wanted %q in:\n%s", want, output)
+	testing.expectf(t, strings.count(output, "FAILED") == 4 && strings.count(output, "case:") == 6, "one line for a test, and one `case:` for a failing row:\n%s", output)
+	_ = os.remove_all(dir)
+}
+
+// `check` has to say what `build` would, or it isn't much of a check.
+@(test)
+check_rejects_what_build_would :: proc(t: ^testing.T) {
+	dir := "build/check_test"
+	cases := [][2]string {
+		// What a bound asks of a type is asked at the call.
+		{"fn keyed<T: Ord>(xs: List<T>, key: fn(T): T): List<T> { return xs.sortedBy(key) }\nfn main() { print(\"${keyed([true], (b) => b)}\") }\n", "a.slop:2:22: error: `keyed` needs its `T` to have an order, and `bool` doesn't"},
+		// Only found when a generic function is generated for a type.
+		{"fn spawned<T>(x: T) { scope s { s.spawn(() => { let _ = x }) } }\nfn main() { spawned(MutList.empty<int>()) }\n", "this closure captures `x`, which here is `MutList<int>`"},
+		// The same for what a generic function or a generic type's method makes into a plain interface's value.
+		{"interface Bump { fn bump(self): int }\ntype Box<T>: Bump = { v: T }\nfn Box.bump(self): int { return 0 }\nfn wrap<T>(v: T): Bump { return Box { v: v } }\nfn main() { let _ = wrap(MutList.empty<int>()) }\n", "a.slop:4:33: error: `Box<MutList<int>>` can't be a `Bump` here: its field `v` is `MutList<int>`, which can change"},
+		{"interface Bump { fn bump(self): int }\ntype Box<T>: Bump = { v: T }\nfn Box.bump(self): int { return 0 }\nfn Box.boxed(self): Bump { return self }\nfn main() { let _ = Box { v: MutList.empty<int>() }.boxed() }\n", "a.slop:4:35: error: `Box<MutList<int>>` can't be a `Bump` here"},
+		// Said at the program's own call, and not in the prelude, when it's only found in what the prelude has the code generator write.
+		{"import std/tasks { Weak }\nfn weakOf<T>(x: T): Weak<T> { return Weak.new(x) }\nfn main() { let _ = weakOf(1) }\n", "a.slop:2:38: error: a `Weak` can only refer to an object, and `int` isn't one"},
+		// The same, in code that only tests reach.
+		{"fn keyed<T: Ord>(xs: List<T>, key: fn(T): T): List<T> { return xs.sortedBy(key) }\ntest \"x\" { assert keyed([true], (b) => b).length == 1 }\n", "`keyed` needs its `T` to have an order, and `bool` doesn't"},
+		// And one only the code generator finds, in a package with no `main`, whose test program has tasks from the start, as it's built.
+		{"fn spawned<T>(x: T) { scope s { s.spawn(() => { let _ = x }) } }\ntest \"x\" { spawned(MutList.empty<int>()) }\n", "this closure captures `x`, which here is `MutList<int>`"},
+	}
+	for c_ in cases {
+		write_program(t, dir, {{"a.slop", c_[0]}})
+		code, output := sloppy_in(dir, "check", ".")
+		testing.expectf(t, code == 1 && strings.contains(output, c_[1]), "%s\nexit %d:\n%s", c_[0], code, output)
+		code_build, output_build := sloppy_in(dir, "emit-c", ".")
+		if strings.contains(c_[0], "fn main") do testing.expectf(t, code_build == 1 && strings.contains(output_build, c_[1]), "emit-c, exit %d:\n%s", code_build, output_build)
+	}
+	// And nothing more: code nothing reaches, and a file that isn't a program yet, are still fine.
+	write_program(t, dir, {{"a.slop", "fn keyed<T: Ord>(xs: List<T>, key: fn(T): T): List<T> { return xs.sortedBy(key) }\n"}})
+	code, output := sloppy_in(dir, "check", ".")
+	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+@(test)
+tests_can_be_picked_by_name :: proc(t: ^testing.T) {
+	dir := "build/only_test"
+	write_program(t, dir, {{"a.slop", "test \"apple pie\" { assert true }\ntest \"apple tart\" { assert true }\ntest \"pear\" { assert false }\n"}})
+	code, output := sloppy_in(dir, "test", "--only", "apple", ".")
+	testing.expectf(t, code == 0 && strings.contains(output, "2 passed, 0 failed") && !strings.contains(output, "pear"), "exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "test", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "2 passed, 1 failed"), "exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "test", "--only", "plum", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "no test has `plum` in its name"), "exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+// `--jobs` spreads a package's tests over copies of its test program, each test run once, with one total. More copies than tests is
+// fine, and a failure in any copy fails the run.
+@(test)
+tests_can_run_in_several_processes :: proc(t: ^testing.T) {
+	dir := "build/jobs_test"
+	write_program(t, dir, {{"a.slop", "test \"one\" { assert true }\ntest \"two\" { assert true }\ntest \"three\" { assert false }\ntest \"four\" { assert true }\ntest \"five\" { assert true }\n"}})
+	for jobs in ([]string{"2", "3", "8"}) {
+		code, output := sloppy_in(dir, "test", "--jobs", jobs, ".")
+		ok := code == 1 && strings.count(output, "4 passed, 1 failed") == 1 && strings.count(output, "passed,") == 1 && strings.count(output, "FAILED  three") == 1
+		for name in ([]string{"one", "two", "four", "five"}) do ok = ok && strings.count(output, fmt.tprintf("ok      %s\n", name)) == 1
+		testing.expectf(t, ok, "--jobs %s, exit %d:\n%s", jobs, code, output)
+	}
+	write_program(t, dir, {{"a.slop", "test \"one\" { assert true }\ntest \"two\" { assert true }\n"}})
+	code, output := sloppy_in(dir, "test", "--jobs", "2", ".")
+	testing.expectf(t, code == 0 && strings.contains(output, "2 passed, 0 failed"), "exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+// An `assert` that isn't in a test's own body unwinds like a panic, so a test whose closure checks something fails, and the next one runs.
+// A UI test's steps are in one, as the scope around an app's tasks is.
+@(test)
+an_assert_in_a_closure_fails_only_its_test :: proc(t: ^testing.T) {
+	dir := "build/assert_closure_test"
+	write_program(t, dir, {{"a.slop", "fn around(body: fn(int)) {\n  scope s {\n    s.spawn(() => {})\n    body(3)\n  }\n}\n\ntest \"inside\" {\n  around(n => {\n    assert n == 4\n  })\n  print(\"not reached\")\n}\n\ntest \"after\" { assert true }\n"}})
+	code, output := sloppy_in(dir, "test", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "FAILED  inside") && strings.contains(output, "ok      after") && strings.contains(output, "1 passed, 1 failed") && strings.contains(output, "left:  3") && !strings.contains(output, "not reached"), "exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+// `--bench` and `--counters` measure the program as it ships, so a test program for them has tasks only where the program needs them, as it did
+// before every test program had them. Said by the C each test program is built from, which the cache keeps.
+@(test)
+measuring_tests_leave_tasks_out :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("measured_tests")
+	dir := "build/measured_tests"
+	write_program(t, dir, {{"a.slop", "fn add(a: int, b: int): int { return a + b }\ntest \"adds\" {\n  bench() { let _ = add(1, 2) }\n  assert add(1, 2) == 3\n}\n"}})
+	program_c :: proc(t: ^testing.T, env: []string, cache: string, dir: string, flag: string) -> string {
+		_ = os.remove_all(fmt.aprintf("%s/sloppy", cache))
+		command := make([dynamic]string)
+		append(&command, "build/sloppy", "test")
+		if flag != "" do append(&command, flag)
+		append(&command, dir)
+		_, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:], env = env})
+		for file in cache_entries(cache) {
+			if strings.has_suffix(file.name, ".c") && strings.contains(file.fullpath, "/programs/") {
+				text, _ := os.read_entire_file(file.fullpath, context.allocator)
+				return string(text)
+			}
+		}
+		testing.expectf(t, false, "%s: no program's C in the cache:\n%s%s", flag, string(stdout), string(stderr))
+		return ""
+	}
+	for flag in ([]string{"--bench", "--counters"}) {
+		text := program_c(t, env, cache, dir, flag)
+		testing.expectf(t, text != "" && !strings.contains(text, "SLOPPY_USES_TASKS") && !strings.contains(text, "sl_unwinding") && !strings.contains(text, "sl_unwound"), "%s: the test program has tasks", flag)
+	}
+	text := program_c(t, env, cache, dir, "")
+	testing.expectf(t, strings.contains(text, "SLOPPY_USES_TASKS") && strings.contains(text, "sl_unwound"), "a test program that doesn't measure has tasks")
+	_ = os.remove_all(cache)
+	_ = os.remove_all(dir)
+}
+
+// The same in a test program whose tests use no tasks of their own, for an `assert`, a `snapshot` and a panic in whatever a test calls: each fails
+// its test, says what it would have, and the tests after it run. What each function held on the way out is released, so nothing leaks.
+@(test)
+a_failure_in_what_a_test_calls_fails_only_that_test :: proc(t: ^testing.T) {
+	dir := "build/helper_failure_test"
+	write_program(t, dir, {{"a.slop", `import std/test
+
+type Box = { items: List<string> }
+
+fn Box.check(self) {
+  assert self.items.length == 0
+}
+
+test fn holds(n: int) {
+  let names = ["a", "b", "c"].map(s => "${s}${n}")
+  assert names.map(s => s.upper()).length == n
+}
+
+test fn panics(n: int): int {
+  let kept = ["x", "y"].map(s => "${s}${n}")
+  if n > 1 {
+    panic("too big: ${kept.length}")
+  }
+  return kept.length
+}
+
+test fn differs() {
+  test.snapshot("kept", ["one", "two"].join("\n"))
+}
+
+test "a helper" {
+  let held = ["p", "q"].map(s => "${s}!")
+  holds(held.length)
+}
+
+test "a closure" {
+  let check = (n: int) => {
+    assert n == 0
+  }
+  check(3)
+}
+
+test "a method" {
+  Box { items: ["z"] }.check()
+}
+
+test "a panic" {
+  assert panics(5) == 2
+}
+
+test "a snapshot" {
+  differs()
+}
+
+test "a table" {
+  cases {
+    n
+    3
+    1
+  }
+  holds(n)
+}
+
+test "with a timeout" (timeout: "30s") {
+  holds(1)
+}
+
+test fn made(): string {
+  defer holds(2)
+  return "a".upper()
+}
+
+test "a defer" {
+  assert made() == "A"
+}
+
+test "the last" {
+  assert 1 + 1 == 2
+}
+`}, {"snapshots/a/kept.txt", "one\nthree\n"}})
+	environ, _ := os.environ(context.allocator)
+	env := make([dynamic]string)
+	append(&env, ..environ)
+	append(&env, "SLOPPY_CHECK_LEAKS=1")
+	cwd, _ := os.get_working_directory(context.allocator)
+	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {fmt.aprintf("%s/build/sloppy", cwd), "test", "--sanitize", dir}, env = env[:]})
+	output := strings.concatenate({string(stdout), string(stderr)})
+	testing.expectf(t, state.exit_code == 1 && strings.contains(string(stdout), "FAILED  a helper\nFAILED  a closure\nFAILED  a method\nFAILED  a panic\nFAILED  a snapshot\nFAILED  a table\nFAILED  with a timeout\nFAILED  a defer\nok      the last\n1 passed, 8 failed\n"), "exit %d:\n%s", state.exit_code, output)
+	for want in ([]string{"a.slop:11: assertion failed: names.map(s => s.upper()).length == n\n  left:  3\n  right: 2\n", "a.slop:6: assertion failed: self.items.length == 0", "a.slop:17: panic: too big: 2", "the snapshot `kept` differs", "  right: 1\n"}) {
+		testing.expectf(t, strings.contains(output, want), "wanted %q in:\n%s", want, output)
+	}
+	// Nothing was left behind, which under ASan the exit code doesn't say.
+	testing.expectf(t, !strings.contains(output, "leaked") && !strings.contains(output, "LeakSanitizer"), "a leak:\n%s", output)
+	// What failed has been said, and isn't said again as a panic.
+	testing.expectf(t, !strings.contains(output, "an assertion failed") && !strings.contains(output, "a snapshot differs"), "said twice:\n%s", output)
+	code, shared := sloppy_in(".", "test", "--jobs", "3", dir)
+	testing.expectf(t, code == 1 && strings.contains(shared, "1 passed, 8 failed\n") && strings.count(shared, "FAILED  ") == 8, "--jobs 3, exit %d:\n%s", code, shared)
+	machine_output: string
+	code, machine_output = sloppy_in(".", "test", "--machine", dir)
+	testing.expectf(t, code == 1 && strings.count(machine_output, "test\tfail\t") == 8 && strings.contains(machine_output, "test\tpass\tthe last\t") && strings.has_suffix(machine_output, "summary\t1\t8\t1\t0\n"), "--machine, exit %d:\n%s", code, machine_output)
+	_ = os.remove_all(dir)
+}
+
+@(test)
+check_can_answer_for_an_editor :: proc(t: ^testing.T) {
+	dir := "build/machine_test"
+	write_program(t, dir, {{"a.slop", "fn f(): int {\n  return \"a\\\"b\"\n}\n"}})
+	whole, _ := absolute_path(dir, context.allocator)
+	code, output := sloppy_in(dir, "check", "--machine", "a.slop")
+	testing.expect_value(t, code, 1)
+	testing.expect_value(t, strings.trim_right(output, "\n"), fmt.aprintf("error\t%s/a.slop\t2\t10\t6\tthis return: expected `int`, but this is `string`\t\twrong-type\t\t", whole))
+	write_program(t, dir, {{"a.slop", "fn f(): int { return 1 }\n"}})
+	code, output = sloppy_in(dir, "check", "--machine", "a.slop")
+	testing.expect_value(t, code, 0)
+	testing.expect_value(t, output, "")
+
+	// A message's contents can't be mistaken for what separates fields and results.
+	testing.expect_value(t, machine_text("a\tb\nc\\d\re"), "a\\tb\\nc\\\\d\\re")
+	_ = os.remove_all(dir)
+}
+
+// An editor's unsaved text, which stands in for that one file only.
+@(test)
+stdin_can_stand_in_for_a_file :: proc(t: ^testing.T) {
+	dir := "build/stdin_as_test"
+	write_program(t, dir, {{"a.slop", "fn one(): int { return 1 }\n"}, {"b.slop", "fn main() { print(\"${one()}\") }\n"}})
+	code, output := sloppy_with_input(dir, "fn one(): int { return \"unsaved\" }\n", "check", "--machine", "--stdin-as", "a.slop", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "/a.slop\t1\t") && strings.contains(output, "expected `int`"), "exit %d:\n%s", code, output)
+	code, output = sloppy_with_input(dir, "fn main() { print(\"${two()}\") }\n", "check", "--machine", "--stdin-as", "b.slop", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "/b.slop\t1\t") && !strings.contains(output, "/a.slop"), "in the other file, for its line. exit %d:\n%s", code, output)
+	code, output = sloppy_with_input(dir, "fn one(): int { return 2 }\n", "check", "--machine", "--stdin-as", "a.slop", ".")
+	testing.expectf(t, code == 0 && output == "", "and all's well in what's not saved. exit %d:\n%s", code, output)
+	saved, _ := os.read_entire_file(fmt.aprintf("%s/a.slop", dir), context.allocator)
+	testing.expect_value(t, string(saved), "fn one(): int { return 1 }\n")
+	_ = os.remove_all(dir)
+
+	// A package is read twice (once to see what SQL a program has), and stdin only gives it once.
+	write_program(t, dir, {{"sloppy.scoop", "source: \".\"\n"}, {"main.slop", "import lib\nfn main() { print(\"${lib.one()}\") }\n"}, {"lib/lib.slop", "pub fn one(): int { return 1 }\n"}})
+	code, output = sloppy_with_input(dir, "pub fn one(): int { return \"unsaved\" }\n", "check", "--machine", "--stdin-as", "lib/lib.slop", ".")
+	testing.expectf(t, code == 1 && strings.contains(output, "/lib/lib.slop\t1\t") && strings.contains(output, "expected `int`"), "in a package. exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+@(test)
+tests_can_answer_for_an_editor :: proc(t: ^testing.T) {
+	dir := "build/machine_tests"
+	write_program(t, dir, {{"sloppy.scoop", ""}, {"a.slop", "test \"adds\" { assert 1 + 1 == 2 }\ntest \"says no\" {\n  print(\"on stdout\")\n  assert 1 == 2\n}\ntest \"last\" { assert true }\n"}})
+	code, output := sloppy_in(dir, "test", "--machine", "a.slop")
+	testing.expect_value(t, code, 1)
+	lines := strings.split_lines(strings.trim_right(output, "\n"))
+	testing.expectf(t, len(lines) == 4, "%d lines:\n%s", len(lines), output)
+	if len(lines) == 4 {
+		fields := strings.split(lines[0], "\t")
+		testing.expectf(t, len(fields) == 5 && fields[0] == "test" && fields[1] == "pass" && fields[2] == "adds" && fields[4] == "", "%v", fields)
+		fields = strings.split(lines[1], "\t")
+		testing.expectf(t, len(fields) == 5 && fields[1] == "fail" && fields[2] == "says no" && strings.contains(fields[4], "on stdout\\n") && strings.contains(fields[4], "assertion failed: 1 == 2"), "%v", fields)
+		testing.expectf(t, strings.has_prefix(lines[2], "test\tpass\tlast\t"), "what's after a failure still runs: %s", lines[2])
+		testing.expect_value(t, lines[3], "summary\t2\t1\t1\t0")
+	}
+
+	// A panic fails only its test, with what the panic said, and the run goes on to its summary.
+	write_program(t, dir, {{"sloppy.scoop", ""}, {"a.slop", "test \"fine\" { assert true }\ntest \"blows up\" { panic(\"no!\") }\ntest \"after\" { assert true }\n"}})
+	code, output = sloppy_in(dir, "test", "--machine", "a.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "test\tfail\tblows up\t") && strings.contains(output, "no!") && strings.contains(output, "test\tpass\tafter\t") && strings.has_suffix(output, "summary\t2\t1\t1\t0\n"), "exit %d:\n%s", code, output)
+
+	// A whole project: which package, each test, one summary, and a mistake in the same form as `check`'s.
+	write_program(t, dir, {{"sloppy.scoop", ""}, {"a.slop", "test \"ok\" { assert true }\n"}})
+	add_package(t, dir, "other", "test \"also\" { assert true }\n")
+	code, output = sloppy_in(dir, "test", "--machine")
+	testing.expectf(t, code == 0 && strings.contains(output, "package\t.\n") && strings.contains(output, "package\tother\n") && strings.has_suffix(output, "summary\t2\t0\t2\t0\n") && strings.count(output, "summary\t") == 1, "exit %d:\n%s", code, output)
+	add_package(t, dir, "broken", "test \"bad\" { let x: int = \"a\"\n  assert x == 1 }\n")
+	code, output = sloppy_in(dir, "test", "--machine")
+	testing.expectf(t, code == 1 && strings.contains(output, "error\t") && strings.contains(output, "/broken/") && strings.has_suffix(output, "summary\t2\t0\t3\t1\n"), "exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+// These carry on to the next line looking for another item, and what's there might not be one, or anything else they could step past.
+// Each used to fill memory for as long as it was left running. The limits make a mistake here fail this test and nothing worse.
+@(test)
+half_typed_code_doesnt_hang :: proc(t: ^testing.T) {
+	dir := "build/half_typed_test"
+	sources := []string {
+		"fn f() {\n  let a = [1\n}\n",
+		"fn f() {\n  g([1\n)\n}\n",
+		"type A = { x: int }\nfn f(): A {\n  return A { x: 1\n)\n}\n",
+		"type A = { x: int }\nfn f(a: A): A {\n  return a with { x: 1\n)\n}\n",
+		"type A = {\n  x: int\n  1\n}\n",
+		"type A =\n  | B {\n  x: int\n  1\n  }\n",
+		"type A = { x: int }\nfn f(a: A): int {\n  return match a {\n    A {\n      x\n      1\n    } => 1\n  }\n}\n",
+		"fn f() {\n  let a = [Item { n: 1 }.5\n}\n",
+	}
+	for source in sources {
+		write_program(t, dir, {{"a.slop", source}})
+		script := fmt.aprintf("ulimit -v 2000000; exec timeout -s KILL 10 build/sloppy check %s/a.slop", dir)
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"sh", "-c", script}})
+		testing.expectf(t, state.exit_code == 1 && strings.contains(string(stderr), "error:"), "%s\nexit %d:\n%s", source, state.exit_code, string(stderr))
+	}
+	_ = os.remove_all(dir)
+}
+
+// A panic while showing the error is the only panic. It used to go on and report a second one, with half a message.
+@(test)
+a_panic_inside_expect_is_the_only_one :: proc(t: ^testing.T) {
+	dir := "build/expect_test"
+	write_program(t, dir, {{"a.slop", `import std/tasks { catchPanic }
+
+type Boom = { why: string }
+fn Boom.toString(self): string {
+  panic("showing it")
+  return ""
+}
+fn main() {
+  let bad: Result<int, Boom> = Err(Boom { why: "x" })
+  print(debug(catchPanic(() => bad.expect("reading"))))
+}
+`}})
+	binary := fmt.aprintf("%s/run", dir)
+	code, output := sloppy_in(".", "build", "--sanitize", "-o", binary, dir)
+	testing.expectf(t, code == 0, "didn't build:\n%s", output)
+	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {binary}})
+	testing.expectf(t, state.exit_code == 0 && strings.trim_space(string(stdout)) == `Err("showing it")`, "exit %d: %s", state.exit_code, string(stdout))
+	testing.expectf(t, strings.count(string(stderr), "panic:") == 1, "one panic, but:\n%s", string(stderr))
+	_ = os.remove_all(dir)
+}
+
+// The error is about what the calling line asked for, whether the function is written in C or in the prelude.
+@(test)
+scanning_panics_name_the_line :: proc(t: ^testing.T) {
+	dir := "build/scanning_panic_test"
+	lines := []string{`print("${"é".charAt(1)}")`, `print("${"é".byteAt(9)}")`, `for c in "é".chars(from: 1) { print("${c}") }`, `for c in "é".chars(from: 9) { print("${c}") }`, `print("${"é".toBytes().at(9)}")`}
+	wants := []string{"in the middle of a character", "out of range", "in the middle of a character", "out of range", "out of range"}
+	for line, i in lines {
+		write_program(t, dir, {{"a.slop", fmt.aprintf("fn main() {{\n  print(\"start\")\n  %s\n}}\n", line)}})
+		code, output := sloppy_in(".", "run", dir)
+		testing.expectf(t, code != 0 && strings.contains(output, "a.slop:3: panic:") && strings.contains(output, wants[i]), "%s:\nexit %d: %s", line, code, output)
+		_ = os.remove_all(dir)
+	}
+}
+
+// The line that called it is blamed, not the prelude line that noticed. What it runs in between sets where it is too.
+@(test)
+an_atoms_panics_name_the_line_that_called_it :: proc(t: ^testing.T) {
+	dir := "build/atom_panic_test"
+	lines := []string{"a.update(n => {\n    a.set(1)\n    n\n  })", "let _ = a.modify(n => {\n    a.set(1)\n    print(\"é\".slice(0, to: 2))\n    (n, n)\n  })", "a.update(n => {\n    print(\"é\".slice(0, to: 2))\n    sleep(Duration.millis(1))\n    n\n  })", "let _ = a.modify(n => {\n    sleep(Duration.millis(1))\n    (n, n)\n  })", "a.update(n => {\n    a.update(m => {\n      a.set(2)\n      m\n    })\n    n\n  })"}
+	wants := []string{"changed while", "changed while", "can't give way", "can't give way", "changed while"}
+	for line, i in lines {
+		write_program(t, dir, {{"a.slop", "fn other() { }\n"}, {"b.slop", fmt.aprintf("import std/tasks {{ Atom }}\n\nfn main() {{\n  let a = Atom.new(0)\n  %s\n}}\n", line)}})
+		code, output := sloppy_in(".", "run", dir)
+		testing.expectf(t, code != 0 && strings.contains(output, wants[i]), "%s:\nexit %d: %s", line, code, output)
+		// The innermost `update` is what's being asked about, when there's one in another.
+		at := i == 4 ? "b.slop:6: panic:" : "b.slop:5: panic:"
+		testing.expectf(t, strings.contains(output, at) && !strings.contains(output, "<prelude>") && !strings.contains(output, "Atom.update:"), "%s:\nwanted %s and got: %s", line, at, output)
+		_ = os.remove_all(dir)
+	}
+}
+
+// A prelude function written in Sloppy, or one in C that panics in the runtime, names the line that called it, as `<prelude>:N` and a function's
+// own name are nowhere a user can look.
+@(test)
+a_prelude_functions_panics_name_the_line_that_called_it :: proc(t: ^testing.T) {
+	dir := "build/prelude_panic_test"
+	write_program(t, dir, {{"a.slop", `import std/tasks { Cancel, Weak }
+
+type User = { tags: List<string> }
+type Keeper = { s: Scope }
+fn keep(): Keeper {
+  scope s { return Keeper { s } }
+}
+
+fn main(args: List<string>) {
+  let what = args.first() ?? ""
+  let big = args.length + 9223372036854775806
+  if what == "item" {
+    let u: User? = User { tags: ["a"] }
+    print(u?.tags[args.length] ?? "none")
+  } else if what == "channel" {
+    let _: Channel<int> = Channel.bounded(args.length - 1)
+  } else if what == "spawn" {
+    keep().s.spawn(() => print("never"))
+  } else if what == "seconds" {
+    let _ = Duration.seconds(big)
+  } else if what == "millis" {
+    let _ = Duration.millis(big)
+  } else if what == "weak" {
+    let ch: Channel<fn(): string> = Channel.bounded(4)
+    let target = "a heap string ${big}"
+    let w = Weak.new(target)
+    scope s {
+      let t = s.parallel(() => {
+        let f = ch.recv() else { return "" }
+        return f()
+      })
+      ch.send(() => w.get() ?? "gone")
+      print(t.wait())
+    }
+    print(target)
+  }
+}
+`}})
+	defer os.remove_all(dir)
+	binary := fmt.aprintf("%s/run", dir)
+	code, output := sloppy_in(".", "build", "--sanitize", "-o", binary, dir)
+	testing.expectf(t, code == 0, "didn't build:\n%s", output)
+	cases := [][3]string{{"item", "14", "out of range"}, {"channel", "16", "at least 1"}, {"spawn", "18", "already ended"}, {"seconds", "20", "overflow"}, {"millis", "22", "overflow"}, {"weak", "32", "can't go to another core"}}
+	for c in cases {
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {binary, c[0]}})
+		testing.expectf(t, state.exit_code == 101 && strings.contains(string(stderr), fmt.tprintf("a.slop:%s: panic:", c[1])) && strings.contains(string(stderr), c[2]), "%s: wanted line %s and %q, and got exit %d: %s", c[0], c[1], c[2], state.exit_code, string(stderr))
+	}
+}
+
+// A query's function is generated from text nobody sees, so a panic in one names its query, in whichever file of a directory that's in.
+@(test)
+a_panic_for_a_query_names_the_query :: proc(t: ^testing.T) {
+	dir := "build/query_panic_test"
+	schema := "schema sqlite {\n  create table notes (id integer primary key, body text unique not null);\n}\n"
+	first := "// first\n\n\n\n\n\n\n\n\nfn before() { }\n"
+	second := "import std/sql { Db }\nfn add(db: Db, body: string) {\n  let _ = db.sql { insert into notes (body) values (${body}) }\n}\nfn main() { add(Db.open(\":memory:\").expect(\"it opens\"), \"a\") }\n"
+	write_program(t, dir, {{"a.slop", first}, {"b.slop", schema}, {"c.slop", second}})
+	defer os.remove_all(dir)
+	code, output := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0, "exit %d: %s", code, output)
+	testing.expectf(t, strings.contains(output, `c.slop:3", "sl_sqlite_error_state returned NULL`), "the query's own line, and nothing else, should be what it names")
+	at := strings.index(output, "sl_sqlite_error_message returned NULL")
+	for at >= 0 {
+		line := output[strings.last_index(output[:at], "\n") + 1:at]
+		testing.expectf(t, strings.contains(line, "c.slop:3") || strings.contains(line, "<sql sqlite>"), "it names: %s", line)
+		next := strings.index(output[at + 1:], "sl_sqlite_error_message returned NULL")
+		at = next < 0 ? -1 : at + 1 + next
+	}
+}
+
+// A top-level `let` that calls something costs only where it's reached. One that nothing uses leaves the C as it was, apart from how its names are
+// numbered, and one that's used is a static, a function that fills it, one call before `main` and the walk that makes it immortal, with no scheduler.
+@(test)
+top_level_calls_cost_nothing_unless_reached :: proc(t: ^testing.T) {
+	dir := "build/top_level_calls"
+	program := "type Point = { x: int, y: int }\nlet ORIGIN = Point { x: 0, y: 0 }\nfn far(p: Point): int { return p.x + p.y }\nfn main() { print(\"${far(ORIGIN)}\") }\n"
+	write_program(t, dir, {{"a.slop", program}})
+	code, without := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0, "exit %d:\n%s", code, without)
+	write_program(t, dir, {{"a.slop", program}, {"b.slop", "fn load(): Point { return Point { x: 1, y: 2 } }\nlet LOADED = load()\npub let DOUBLED: List<int> = [1, 2].map(n => n * 2)\n"}})
+	code2, unreached := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code2 == 0, "exit %d:\n%s", code2, unreached)
+	testing.expectf(t, c_without_positions(without) == c_without_positions(unreached), "a let nothing reaches changed the C:\n%s", unreached)
+	testing.expectf(t, !strings.contains(without, "sl_start_lets") && !strings.contains(without, "sl_immortal") && !strings.contains(without, "sl_share_types"), "nothing to start:\n%s", without)
+
+	write_program(t, dir, {{"a.slop", strings.concatenate({program, "fn more() { print(\"${far(LOADED)} ${DOUBLED}\") }\n"})}, {"b.slop", "fn load(): Point { return Point { x: 1, y: 2 } }\nlet LOADED = load()\npub let DOUBLED: List<int> = [1, 2].map(n => n * 2)\n"}})
+	code3, reached := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code3 == 0, "exit %d:\n%s", code3, reached)
+	testing.expectf(t, c_without_positions(without) == c_without_positions(reached), "what `main` doesn't reach isn't there, whatever else uses it:\n%s", reached)
+
+	write_program(t, dir, {{"a.slop", strings.concatenate({strings.trim_suffix(program, "}\n"), "; print(\"${far(LOADED)} ${DOUBLED}\") }\n"})}, {"b.slop", "fn load(): Point { return Point { x: 1, y: 2 } }\nlet LOADED = load()\npub let DOUBLED: List<int> = [1, 2].map(n => n * 2)\n"}})
+	code4, used := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code4 == 0, "exit %d:\n%s", code4, used)
+	main_at := strings.index(used, "int main(int argc")
+	testing.expectf(t, main_at >= 0 && strings.has_prefix(used[main_at:], "int main(int argc, char **argv) {\n  sl_start_lets();\n"), "`main` starts them first:\n%s", used)
+	testing.expectf(t, strings.count(used, "static SlUnit start_let_") == 4 && strings.count(used, "sl_immortal_begin();") == 2, "one function each, and each made immortal:\n%s", used)
+	testing.expectf(t, !strings.contains(used, "SLOPPY_USES_TASKS"), "and no scheduler:\n%s", used)
+	code5, output := sloppy_in(".", "run", dir)
+	testing.expectf(t, code5 == 0 && strings.trim_space(output) == "0\n3 [2, 4]", "exit %d:\n%s", code5, output)
+	_ = os.remove_all(dir)
+}
+
+// However many times it's used, there's one copy, made before the program starts, and using it allocates nothing.
+@(test)
+literal_data_is_laid_out_once :: proc(t: ^testing.T) {
+	dir := "build/constant_test"
+	write_program(t, dir, {{"a.slop", `type Style = { size: int, name: string }
+let WORDS = ["fn", "let"]
+let STYLE = Style { size: 1, name: "a" }
+fn one(): int { return WORDS.length + STYLE.size }
+fn two(): int { return WORDS.length + STYLE.size }
+fn main() {
+  for _ in 0..3 { print("${one() + two()} ${WORDS[0]} ${STYLE.name}") }
+}
+`}})
+	code, output := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
+	testing.expectf(t, strings.count(output, "static T") >= 2 && strings.count(output, "items_") == 2, "the list's items should be declared and used once:\n%s", output)
+	main_at := strings.index(output, "f_main(void) {")
+	testing.expect(t, main_at >= 0)
+	testing.expectf(t, !strings.contains(output[main_at:], "list_push_") && !strings.contains(output[main_at:], "sl_alloc(sizeof(T"), "using it shouldn't build anything:\n%s", output[main_at:])
+	_ = os.remove_all(dir)
+}
+
+// A function made from a query that's a template, as one with a `set ${...}` that takes a change is, is checked again for each change, in the
+// text it was made in. Its positions are in that text, so read in the program's they could land anywhere: here on a `<`, which was taken for type
+// arguments written in front of a `.`.
+@(test)
+a_query_made_for_each_change_is_read_in_its_own_text :: proc(t: ^testing.T) {
+	dir := "build/set_template_text"
+	program := `
+import std/sql { Db, DbError }
+import std/uuid { Uuid }
+
+schema {
+  create table cards (id uuid primary key, title text not null, done boolean not null);
+}
+
+type Card = { id: Uuid, title: string, done: bool }
+type CardChange = changes Card { title, done }
+
+fn change(db: Db, id: Uuid, change: CardChange): Result<Card?, DbError> {
+  return db.sql<Card> { update cards set ${change} where id = ${id} returning id, title, done }
+}
+
+fn main() {
+  let _ = change
+}
+`
+	write_program(t, dir, {{"a.slop", fmt.aprintf("// %s%s", strings.repeat("<", 40000, context.temp_allocator), program)}})
+	code, output := sloppy_in(".", "check", dir)
+	testing.expectf(t, code == 0, "exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+}
+
+// examples/spa needs Keycloak and PostgreSQL to run, which `test_spa.sh` starts, so here it's only checked: its server and the service that calls it.
+@(test)
+the_spa_example_checks :: proc(t: ^testing.T) {
+	for path in ([]string{"../examples/spa", "../examples/spa/service.slop"}) {
+		code, output := sloppy_in(".", "check", path)
+		testing.expectf(t, code == 0, "%s: exit %d:\n%s", path, code, output)
+		code, output = sloppy_in(".", "lint", path)
+		testing.expectf(t, code == 0 && strings.trim_space(output) == "", "%s: lint says, with exit %d:\n%s", path, code, output)
+	}
+}
+
+// The C of the first loop in a function's C, from its `for (` to the brace that closes it.
+@(private = "file")
+c_of_loop :: proc(function: string) -> string {
+	start := strings.index(function, "for (")
+	if start < 0 do return ""
+	depth := 0
+	for i in start ..< len(function) {
+		switch function[i] {
+		case '{':
+			depth += 1
+		case '}':
+			depth -= 1
+			if depth == 0 do return function[start:i + 1]
+		}
+	}
+	return ""
+}
+
+// What a loop in tests/run/loop_shapes.slop is made into: that program checks what they do, and this that their C leaves out what they don't need.
+@(test)
+loops_leave_out_what_they_can :: proc(t: ^testing.T) {
+	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/loop_shapes.slop")
+	if !testing.expectf(t, code == 0, "loop_shapes.slop didn't compile:\n%s", c) do return
+	for name in ([]string{"_f_reds_lent", "_f_kept_lent"}) {
+		loop := c_of_loop(c_of_function(c, name))
+		// The item's local, from the line after the loop's first, as `T55944902 * v7 = e6[i5];`.
+		item := ""
+		if lines := strings.split_lines(loop); len(lines) > 1 {
+			if before, _, after := strings.partition(lines[1], " = "); strings.contains(after, "[") do item = before[strings.last_index(before, " ") + 1:]
+		}
+		testing.expectf(t, item != "" && !strings.contains(loop, "sl_retain") && !strings.contains(loop, fmt.tprintf("sl_release(%s)", item)), "%s: a union whose variants hold nothing is never counted:\n%s", name, loop)
+	}
+	for name in ([]string{"_f_shouted_lent", "_f_shoutedSet_lent", "_f_spaced_lent"}) {
+		loop := c_of_loop(c_of_function(c, name))
+		header, _, body := strings.partition(loop, "\n")
+		testing.expectf(t, header != "" && !strings.contains(header, "->") && !strings.contains(body, "->items[") && !strings.contains(body, "->entries[") && !strings.contains(body, "->bytes["), "%s: a loop over what never changes reads how many it has, and where, once:\n%s", name, loop)
+	}
+	for name in ([]string{"_f_byPosition_lent", "_f_withPosition_lent"}) {
+		loop := c_of_loop(c_of_function(c, name))
+		testing.expectf(t, strings.contains(loop, "[i") && !strings.contains(loop, "sl_index_unfit"), "%s: `xs[i]` needs no check where the loop only goes through positions of `xs`:\n%s", name, loop)
+	}
+	// A `for i in` a range whose body calls nothing reads the length of each list it indexes, and where its items are, before it starts, and a
+	// `MutList` it goes through needs no check either.
+	by_position := c_of_loop(c_of_function(c, "_f_byPosition_lent"))
+	testing.expectf(t, by_position != "" && !strings.contains(by_position, "->items[") && !strings.contains(by_position, "->f_length"), "a list is read once before a loop that calls nothing:\n%s", by_position)
+	failing := c_of_function(c, "_f_failing")
+	doubling := c_of_loop(failing[min(strings.index(failing, "for (") + 1, len(failing)):])
+	testing.expectf(t, doubling != "" && !strings.contains(doubling, "->") && !strings.contains(doubling, "sl_index_unfit"), "nor is a `MutList`, which a loop that calls nothing can't change:\n%s", doubling)
+	// The program has tasks, so a failed check returns, and the task's way out is in the branch that failed: a closure of `failing`'s that calls
+	// nothing has checks and no look at whether its task is being stopped. `s.byteAt(i)` is written where it's called, as `xs[i]` is.
+	plain := 0
+	for chunk in strings.split(c, "\n\n") {
+		header, _, _ := strings.partition(chunk, "\n")
+		if !strings.has_suffix(header, "{") || !strings.contains(header, "lambda_") || !strings.contains(header, "_f_failing_") || strings.contains(chunk, " = fn_") do continue
+		if !strings.contains(chunk, "_FAILS(") && !strings.contains(chunk, "_unfit(") && !strings.contains(chunk, "sl_string_byte_at(") do continue
+		plain += 1
+		testing.expectf(t, !strings.contains(chunk, "sl_unwinding"), "a check is followed by nothing:\n%s", chunk)
+	}
+	testing.expectf(t, plain >= 5, "`failing` has 5 closures that check and call nothing, and there are %d", plain)
+	// Where it might be out of range, it's checked, as tests/run/loop_shapes.slop sees each of these panic.
+	closures := 0
+	for chunk in strings.split(c, "\n\n") {
+		header, _, _ := strings.partition(chunk, "\n")
+		if !strings.has_suffix(header, "{") || !strings.contains(header, "lambda_") || !strings.contains(header, "_f_checked_") do continue
+		closures += 1
+		testing.expectf(t, strings.count(chunk, "sl_index_unfit(") == 1, "`xs[i]` where `i` could be out of range is checked:\n%s", chunk)
+	}
+	testing.expectf(t, closures == 5, "`checked` has 5 closures, and there are %d", closures)
+	// The program has tasks, as it uses `parallelMap`, so a call is followed by a look at whether its task is being stopped, unless it's to
+	// something that can't have started that, as `MutList.push`.
+	kept := c_of_loop(c_of_function(c, "_f_kept_lent"))
+	testing.expectf(t, strings.contains(kept, "_f_push_lent(") && !strings.contains(kept, "sl_unwinding"), "`push` can't panic or wait, so nothing looks after it:\n%s", kept)
+	shouted := c_of_loop(c_of_function(c, "_f_shouted_lent"))
+	testing.expectf(t, strings.contains(shouted, "sl_unwinding"), "after a call of the program's own, it still looks:\n%s", shouted)
+	held := ""
+	for chunk in strings.split(c, "\n\n") {
+		header, _, _ := strings.partition(chunk, "\n")
+		if strings.has_suffix(header, "{") && strings.contains(header, "lambda_") && strings.contains(header, "_f_holding_") do held = chunk
+	}
+	testing.expectf(t, held != "" && !strings.contains(held, "sl_retain") && !strings.contains(held, "sl_release"), "`let _ = item` of what a closure holds keeps nothing:\n%s", held)
+}

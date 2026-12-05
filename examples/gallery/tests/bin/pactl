@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stands in for `pactl subscribe`: three events, then quiet until it's killed.
+echo "Event 'change' on sink #48"
+echo "Event 'new' on sink-input #120"
+echo "Event 'change' on server #0"
+exec sleep 1000

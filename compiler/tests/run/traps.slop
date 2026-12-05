@@ -1,0 +1,9 @@
+// Integer overflow traps instead of wrapping quietly.
+fn main() {
+  print("before") // expect: before
+  var n = 9223372036854775807
+  n += 1
+  print("after ${n}")
+}
+// expect-exit: 101
+// expect-stderr: integer overflow

@@ -1,0 +1,7 @@
+import std/fs
+
+// Prints which file descriptors this program has, including the one it took to find out.
+fn main(): Result<void> {
+  print((try fs.list("/proc/self/fd")).join(" "))
+  return Ok()
+}

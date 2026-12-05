@@ -1,0 +1,2 @@
+<!-- wrong: the redefined Audit requires by, and base.xsd's Party uses it -->
+<order xmlns="urn:example:redefine"><buyer><name>Ann</name><code>A</code></buyer><line>one</line><total>1</total></order>

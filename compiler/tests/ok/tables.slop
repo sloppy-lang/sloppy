@@ -1,0 +1,29 @@
+// A table of cases is a loop over a list. A row that fails says which it was, and the rest still run.
+type Row = { text: string, want: int? }
+
+fn parseAge(text: string): Result<int> {
+  let age = text.toInt() else { return Err(Error("`${text}` isn't a number")) }
+  if age < 0 { return Err(Error("too young")) }
+  return Ok(age)
+}
+
+test "ages from tuples" {
+  for (text, want) in [("41", Some(41)), ("x", None), ("-1", None)] {
+    assert parseAge(text).ok() == want
+  }
+}
+
+test "ages from records" {
+  let rows = [Row { text: "0", want: Some(0) }, Row { text: "", want: None }]
+  for i, row in rows {
+    assert parseAge(row.text).ok() == row.want && i < rows.length
+  }
+}
+
+test "every pair" {
+  for a in 1..=3 {
+    for b in 0..a {
+      assert b < a
+    }
+  }
+}

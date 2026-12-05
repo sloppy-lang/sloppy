@@ -1,0 +1,153 @@
+// `worker.run()`, as a process of its own in real time, on PostgreSQL, where a heartbeat can go in while a handler's transaction is open.
+import std/queue
+import std/time { Duration }
+import std/sql { Db, DbError }
+import std/env
+import std/io { stdout }
+
+link "h.c"
+extern "h.h" {
+  fn queue_test_fork(): int
+  fn queue_test_wait(pid: int): int
+  fn queue_test_signal(pid: int, sig: int)
+}
+
+schema {
+  create table qr_runs (id bigint generated always as identity primary key, job bigint not null);
+}
+
+let QUICK: queue.Kind<string> = queue.Kind { name: "quick" }
+let LONG: queue.Kind<string> = queue.Kind { name: "long" }
+let STUCK: queue.Kind<string> = queue.Kind { name: "stuck" }
+
+let SIGTERM = 15
+let SIGKILL = 9
+
+fn url(): string { return env.get("DATABASE_URL") ?? panic("DATABASE_URL isn't set") }
+
+fn connect(): Result<Db, DbError> { return Db.connect(url()) }
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists queue_step }
+  try db.sql { drop table if exists queue_job }
+  try db.sql { drop table if exists queue_recurring }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.sql { drop table if exists qr_runs }
+  try db.sql { create table qr_runs (id bigint generated always as identity primary key, job bigint not null) }
+  return Ok()
+}
+
+fn record(db: Db, job: queue.Job): Result<void, DbError> {
+  try db.sql { insert into qr_runs (job) values (${job.id}) }
+  return Ok()
+}
+
+fn runCount(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from qr_runs }
+}
+
+fn quick(db: Db, job: queue.Job, text: string): Result<void, DbError> {
+  let _ = text
+  return record(db, job)
+}
+
+// It runs for many times its lease, in its transaction.
+fn long(db: Db, job: queue.Job, text: string): Result<void, DbError> {
+  let _ = text
+  try record(db, job)
+  sleep(Duration.millis(600))
+  return record(db, job)
+}
+
+fn stuck(db: Db, job: queue.Job, text: string): Result<void, DbError> {
+  let _ = text
+  try record(db, job)
+  sleep(Duration.seconds(600))
+  return record(db, job)
+}
+
+fn worker(lease: Duration, drain: Duration): int {
+  stdout.flush()
+  let pid = queue_test_fork()
+  if pid != 0 { return pid }
+  let w = queue.worker(connect, lease: lease, beat: Duration.millis(30), poll: Duration.millis(10))
+    .handle(QUICK, quick)
+    .handle(LONG, long)
+    .handle(STUCK, stuck)
+  let done = w.run(drain: drain)
+  exit(if done is Ok(_) { 0 } else { 1 })
+}
+
+fn state(db: Db, id: int): Result<string, DbError> {
+  let entry = try queue.find(db, id) else { return Ok("missing") }
+  return Ok("${entry.state} ${entry.attempt} ${entry.claim}")
+}
+
+fn waitFor(db: Db, id: int, wanted: string): Result<bool, DbError> {
+  for _ in 0..1000 {
+    if try state(db, id) == wanted { return Ok(true) }
+    sleep(Duration.millis(10))
+  }
+  return Ok(false)
+}
+
+fn enqueue(db: Db, kind: queue.Kind<string>): Result<int, DbError> {
+  return Ok(try queue.enqueue(db, kind, "") ?? -1)
+}
+
+fn run(db: Db): Result<void, DbError> {
+  let first = try enqueue(db, QUICK)
+  let w = worker(Duration.minutes(5), Duration.seconds(10))
+  print("${try waitFor(db, first, "done 0 1")}") // expect: true
+  queue_test_signal(w, SIGTERM)
+  print("${queue_test_wait(w)}") // expect: 0
+
+  // Outlasting its lease, with another worker that would like it: it's still run once, and both its writes are there.
+  let before = try runCount(db)
+  let long = try enqueue(db, LONG)
+  let a = worker(Duration.millis(200), Duration.seconds(10))
+  let b = worker(Duration.millis(200), Duration.seconds(10))
+  print("${try waitFor(db, long, "done 0 1")}") // expect: true
+  print("${try runCount(db) - before}") // expect: 2
+  queue_test_signal(a, SIGTERM)
+  queue_test_signal(b, SIGTERM)
+  print("${queue_test_wait(a)} ${queue_test_wait(b)}") // expect: 0 0
+
+  // Asked to stop in the middle of a job that takes a moment: it gets to finish.
+  let draining = try enqueue(db, LONG)
+  let c = worker(Duration.minutes(5), Duration.seconds(10))
+  print("${try waitFor(db, draining, "running 0 1")}") // expect: true
+  queue_test_signal(c, SIGTERM)
+  print("${queue_test_wait(c)}") // expect: 0
+  print(try state(db, draining)) // expect: done 0 1
+
+  // With a job that doesn't: its drain runs out, it's cancelled, and the job's back in line uncharged, with its write undone.
+  let beforeStuck = try runCount(db)
+  let held = try enqueue(db, STUCK)
+  let d = worker(Duration.minutes(5), Duration.millis(50))
+  print("${try waitFor(db, held, "running 0 1")}") // expect: true
+  queue_test_signal(d, SIGTERM)
+  print("${queue_test_wait(d)}") // expect: 0
+  print(try state(db, held)) // expect: pending 0 1
+  print("${try runCount(db) - beforeStuck}") // expect: 0
+
+  // Killed outright, the next worker picks it up when the lease is up.
+  let e = worker(Duration.millis(100), Duration.seconds(10))
+  print("${try waitFor(db, held, "running 0 2")}") // expect: true
+  queue_test_signal(e, SIGKILL)
+  print("${queue_test_wait(e)}") // expect: 137
+  let f = worker(Duration.millis(100), Duration.millis(50))
+  print("${try waitFor(db, held, "pending 1 2")}") // expect: true
+  queue_test_signal(f, SIGTERM)
+  print("${queue_test_wait(f)}") // expect: 0
+  return Ok()
+}
+
+fn main(): Result<void, DbError> {
+  let db = try connect()
+  try reset(db)
+  try queue.install(db)
+  try run(db)
+  print("done") // expect: done
+  return Ok()
+}

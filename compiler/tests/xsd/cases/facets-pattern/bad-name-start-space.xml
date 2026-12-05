@@ -1,0 +1,4 @@
+<!-- wrong: name-start: a space, which is not a name character -->
+<root>
+  <name-start>a b</name-start>
+</root>

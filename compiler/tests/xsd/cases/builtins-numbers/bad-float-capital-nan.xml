@@ -1,0 +1,4 @@
+<!-- wrong: float: NAN in capitals -->
+<root>
+  <float>NAN</float>
+</root>

@@ -1,0 +1,4 @@
+<!-- wrong: the known inside anything is "twelve": the content of xs:anyType is a lax wildcard, which checks what it finds a declaration for -->
+<root>
+  <anything><known>twelve</known></anything>
+</root>

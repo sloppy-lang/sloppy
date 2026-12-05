@@ -1,0 +1,2 @@
+<!-- wrong: the attribute global is in no namespace, and a global attribute is always in the target namespace -->
+<f:e xmlns:f="urn:example:forms" global="3"/>

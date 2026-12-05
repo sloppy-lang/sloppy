@@ -1,0 +1,41 @@
+// A type is an interface only if it says so. One that has the methods and doesn't is told what to write, wherever it's taken as one.
+interface Shape { fn area(self): float }
+interface Shown { fn toString(self): string }
+
+type Square: Shape = { side: float }
+fn Square.area(self): float { return self.side * self.side }
+type Odd = { side: float }
+fn Odd.area(self): float { return self.side }
+type Box<T> = { item: T }
+fn Box.area(self): float { return 1.0 }
+type Plain = { side: float }
+
+fn total<T: Shape>(xs: List<T>): float { return xs.map(x => x.area()).sum() }
+fn one(s: Shape): float { return s.area() }
+
+fn areaOf(x: Square | Odd): float {
+  return match x {
+    s: Shape => s.area() // error: `Odd` has the methods of `Shape`, but its declaration doesn't name it
+    o: Odd => o.side
+  }
+}
+
+// What a `T` turns out to be is asked, and one that doesn't say it's a `Shape` is the rest.
+fn maybeArea<T>(x: T): float {
+  return match x {
+    s: Shape => s.area()
+    _ => 0.0
+  }
+}
+
+fn main() {
+  let a: Shape = Odd { side: 1.0 } // error: Write `type Odd: Shape`. A type is only the interfaces it names.
+  let b = one(Odd { side: 1.0 }) // error: `Odd` has the methods of `Shape`
+  let c: List<Shape> = [Square { side: 1.0 }, Odd { side: 2.0 }] // error: `Odd` has the methods of `Shape`
+  let d = total([Odd { side: 1.0 }]) // error: `total` needs its `T` to implement `Shape`, and `Odd` has the methods of `Shape`, but its declaration doesn't name it
+  let e: Shape = Box { item: 1 } // error: Write `type Box<T>: Shape`.
+  let f: Shape = Plain { side: 1.0 } // error: `Plain` doesn't implement `Shape`: it has no method `area`
+  let g: Shown = 5 // error: List it where `Shown` is declared: `interface Shown for int`.
+  let h = maybeArea(Odd { side: 1.0 })
+  print("${a.area()} ${b} ${c.length} ${d} ${e.area()} ${f.area()} ${g} ${h}")
+}

@@ -1,0 +1,66 @@
+// `r = r with { names: r.names.put(k, v) }` doesn't copy what it's adding to, unless something else can still see it.
+import std/time
+import std/collections { Map }
+
+type Book = { names: Map<string, int>, list: List<int>, title: string }
+mutable type Shelf = { var book: Book }
+
+fn empty(): Book { return Book { names: Map.empty(), list: [], title: "t" } }
+
+fn main() {
+  var r = empty()
+  let started = time.Now.instant()
+  for i in 0..200000 {
+    r = r with { names: r.names.put("k${i % 50000}", i) }
+    r = r with { list: r.list.add(i) }
+  }
+  print("${r.names.length} ${r.list.length} ${started.until(time.Now.instant()) < Duration.seconds(10)}")
+
+  // Something else holds the record, so that one mustn't change.
+  var a = empty()
+  a = a with { names: a.names.put("x", 1) }
+  let kept = a
+  a = a with { names: a.names.put("y", 2) }
+  print("${kept.names.length} ${a.names.length} ${kept.names.has("y")}")
+
+  // Something else holds the map.
+  var b = empty()
+  b = b with { names: b.names.put("x", 1) }
+  let names = b.names
+  b = b with { names: b.names.put("y", 2) }
+  print("${names.length} ${b.names.length} ${names.has("y")}")
+
+  // The argument reads what's being changed.
+  var c = empty()
+  c = c with { list: c.list.add(c.list.length) }
+  c = c with { list: c.list.add(c.list.length) }
+  print("${c.list.join(",")}")
+
+  // More than one field, where another reads what's being changed: nothing can be taken here.
+  var d = empty()
+  d = d with { list: d.list.add(1), title: "${d.list.length}" }
+  d = d with { list: d.list.add(2), title: "${d.list.length}" }
+  print("${d.list.join(",")} ${d.title}")
+
+  // Through a field, as in a `mutable` type.
+  let shelf = Shelf { book: empty() }
+  for i in 0..5 { shelf.book = shelf.book with { list: shelf.book.list.add(i) } }
+  print("${shelf.book.list.join("")}")
+
+  // In a loop with a copy kept part of the way through.
+  var e = empty()
+  var middle = e
+  for i in 0..10 {
+    e = e with { list: e.list.add(i) }
+    if i == 4 { middle = e }
+  }
+  print("${middle.list.length} ${e.list.length}")
+}
+
+// expect: 50000 200000 true
+// expect: 1 2 false
+// expect: 1 2 false
+// expect: 0,1
+// expect: 1,2 1
+// expect: 01234
+// expect: 5 10

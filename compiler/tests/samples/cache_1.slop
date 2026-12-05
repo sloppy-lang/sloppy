@@ -1,0 +1,22 @@
+import std/cache { Cache }
+import std/http
+
+type UserPath: Marshal = { id: int }
+type User: Marshal = { id: int, name: string }
+type NoSuchUser: Marshal, http.HttpError = { id: int }
+fn NoSuchUser.status(self): http.Status { return .NotFound }
+fn NoSuchUser.code(self): string { return "no_such_user" }
+
+fn find(id: int): Result<User, NoSuchUser> {
+  sleep(Duration.millis(20)) // a query, or a request to another service
+  if id < 1 { return Err(NoSuchUser { id }) }
+  return Ok(User { id, name: "user ${id}" })
+}
+
+fn main(): Result<void> {
+  let users: Cache<int, User, NoSuchUser> = Cache.new("users", max: 10000, ttl: Duration.minutes(5))
+  return http.api()
+    .get<Path = UserPath>("/users/:id", req => users.getOrLoad(req.path.id, () => find(req.path.id)))
+    .delete<Path = UserPath, E = NoSuchUser>("/users/:id", req => Ok(users.remove(req.path.id) != None))
+    .listen("127.0.0.1", 8080, workers: http.cores())
+}

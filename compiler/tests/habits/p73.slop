@@ -1,0 +1,2 @@
+import std/http
+fn main() { let c = MutList.empty(); c.push(1); let _ = http.app().get("/", req => { c.push(2); return "x" }) }

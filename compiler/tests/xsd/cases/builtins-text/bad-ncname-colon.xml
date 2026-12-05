@@ -1,0 +1,4 @@
+<!-- wrong: ncname: a colon -->
+<root xmlns:p="urn:example:p">
+  <ncname>a:b</ncname>
+</root>

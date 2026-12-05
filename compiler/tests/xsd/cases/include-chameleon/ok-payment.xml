@@ -1,0 +1,4 @@
+<m:payment xmlns:m="urn:example:main">
+  <m:amount currency="EUR"><m:value>12.50</m:value></m:amount>
+  <m:fee currency="EUR"><m:value>0.25</m:value></m:fee>
+</m:payment>

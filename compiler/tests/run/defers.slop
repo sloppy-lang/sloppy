@@ -1,0 +1,46 @@
+// `defer` runs when its block ends, however it ends, in reverse order.
+fn note(s: string) { print(s) }
+
+fn early(flag: bool): int {
+  let held = "held ${1}"
+  defer note("first deferred ${held}")
+  defer note("second deferred")
+  if flag {
+    note("returning early")
+    return 1
+  }
+  note("reached the end")
+  return 2
+}
+
+fn failing(): Result<int, Error> {
+  defer note("cleaned up")
+  let x = try fail()
+  return Ok(x)
+}
+
+fn fail(): Result<int, Error> { return Err(Error("no")) }
+
+fn main() {
+  print("${early(true)}")
+  // expect: returning early
+  // expect: second deferred
+  // expect: first deferred held 1
+  // expect: 1
+  print("${early(false)}")
+  // expect: reached the end
+  // expect: second deferred
+  // expect: first deferred held 1
+  // expect: 2
+  print("${failing().isErr()}")
+  // expect: cleaned up
+  // expect: true
+  for i in 0..2 {
+    defer note("loop ${i} done")
+    note("loop ${i}")
+  }
+  // expect: loop 0
+  // expect: loop 0 done
+  // expect: loop 1
+  // expect: loop 1 done
+}

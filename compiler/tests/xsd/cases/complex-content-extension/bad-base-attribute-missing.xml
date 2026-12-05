@@ -1,0 +1,9 @@
+<!-- wrong: there is no id, which the base type two steps up requires -->
+<manager grade="3">
+  <name>Someone</name>
+  <born>1980-05-17</born>
+  <employer>Example AS</employer>
+  <salary>650000</salary>
+  <reports>e8</reports>
+  <reports>e9</reports>
+</manager>

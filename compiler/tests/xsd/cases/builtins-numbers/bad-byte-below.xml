@@ -1,0 +1,4 @@
+<!-- wrong: byte: -129 is one less than the smallest byte -->
+<root>
+  <byte>-129</byte>
+</root>

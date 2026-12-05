@@ -1,0 +1,4 @@
+// A mistake in a migration is said in its file, with the `schema` that reads it.
+schema "db" // related `schema "db"`: read by this schema
+
+fn main() {}

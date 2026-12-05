@@ -1,0 +1,2 @@
+<!-- wrong: employer comes before name, and the elements of the base type come first -->
+<employee id="e1"><employer>Example AS</employer><name>Someone</name></employee>

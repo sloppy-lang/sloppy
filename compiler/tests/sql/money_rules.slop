@@ -1,0 +1,77 @@
+// Money's rules in queries, on PostgreSQL: what they let through gives what PostgreSQL gives, and a total for each currency is a `Money`, as are its
+// `min` and `max`, while `avg` is a `Decimal`. With the currency one value, the `(currency, amount)` index answers a total, as PostgreSQL plans it.
+// tests/err/sql_money.slop is what's refused, and tests/money/rules.slop the same queries on SQLite.
+import std/decimal { Decimal }
+import std/dynamicsql
+import std/money { Money, Currency }
+import std/sql { Db, DbError, UniqueViolation }
+import std/env
+
+schema {
+  create table mr_orders (id int primary key, total_amount numeric(19, 4) not null, total_currency char(3) not null);
+  create index mr_orders_total on mr_orders (total_currency, total_amount);
+  create table mr_rates (currency char(3) primary key, rate numeric not null);
+}
+
+column mr_orders.total: Money
+
+fn m(text: string): Money { return Money.parse(text).expect("an amount") }
+
+fn plan(db: Db, query: string, params: List<string?>): string {
+  let found = dynamicsql.collect(db, "explain (costs off) ${query}", params: params).expect("explain")
+  var lines = ""
+  for batch in found.batches {
+    for row in 0..batch.rows { lines = "${lines}${batch.text(row, 0) ?? ""}\n" }
+  }
+  return lines
+}
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { drop table if exists mr_orders }
+  try db.sql { drop table if exists mr_rates }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+  for i, total in [m("12.50 NOK"), m("300 JPY"), m("7.25 NOK"), m("19.99 USD"), m("0.50 USD"), m("1200 JPY")] {
+    try db.sql { insert into mr_orders (id, total_amount, total_currency) values (${i32(i)}, ${total}) }
+  }
+  try db.sql { insert into mr_rates (currency, rate) values ('NOK', 1), ('JPY', 0.0712), ('USD', 10.85) }
+
+  // A total for each currency, named as the pair's columns, is a `Money` on each row, and so are `min` and `max`, whichever comes first. `avg` is a
+  // `Decimal`, as an average has places its currency hasn't.
+  let totals = try db.sql { select total_currency, sum(total_amount) as total_amount from mr_orders group by total_currency order by total_currency }
+  print(totals.map(t => "${t}").join(", ")) // expect: 1500 JPY, 19.75 NOK, 20.49 USD
+  let most = try db.sql { select total_currency, max(total_amount) as total_amount, avg(total_amount) as average, count(*) as n from mr_orders group by total_currency order by total_currency }
+  print(most.map(r => "${r.total} ~${r.average.round(4, .HalfEven)} of ${r.n}").join(", ")) // expect: 1200 JPY ~750.0000 of 2, 12.50 NOK ~9.8750 of 2, 19.99 USD ~10.2450 of 2
+  let least = try db.sql { select min(total_amount) as total_amount, total_currency from mr_orders group by total_currency order by total_currency }
+  print(least.map(t => "${t}").join(", ")) // expect: 300 JPY, 7.25 NOK, 0.50 USD
+  // Named otherwise, it's the number it is.
+  let plain = try db.sql { select total_currency, sum(total_amount) as total from mr_orders group by total_currency order by total_currency }
+  print(plain.map(p => "${p.totalCurrency} ${p.total}").join(", ")) // expect: JPY 1500.0000, NOK 19.7500, USD 20.4900
+  // One currency's.
+  let nok = try db.sql { select sum(total_amount) as total from mr_orders where total_currency = ${Currency.NOK} }
+  print("${nok ?? 0}") // expect: 19.7500
+  let picked = try db.sql { select sum(total_amount) filter (where total_currency = 'USD') as usd, sum(case when total_currency = 'JPY' then total_amount end) as jpy from mr_orders }
+  print("${picked.usd ?? 0} ${picked.jpy ?? 0}") // expect: 20.4900 1500.0000
+  // A number across currencies, said with a cast, and one converted at the program's own rates.
+  let mixed = try db.sql { select sum(total_amount::numeric) as n from mr_orders }
+  print("${mixed ?? 0}") // expect: 1540.2400
+  let converted = try db.sql { select sum(o.total_amount::numeric * r.rate) as nok from mr_orders o join mr_rates r on r.currency = o.total_currency }
+  print("${(converted ?? 0).round(2, .HalfEven)}") // expect: 348.87
+  // Ordered by currency and then by amount, and compared with a number in one currency.
+  let ordered = try db.sql { select id from mr_orders order by total_currency, total_amount desc }
+  print("${ordered}") // expect: [5, 1, 0, 2, 3, 4]
+  let over = try db.sql { select id from mr_orders where total_currency = ${Currency.USD} and total_amount > 1 }
+  print("${over}") // expect: [3]
+  let positive = try db.sql { select count(*) as n from mr_orders where total_amount > 0 }
+  print("${positive}") // expect: 6
+
+  // What PostgreSQL answers a total for one currency from: the index that starts with the currency, as the program sends the query.
+  let _ = dynamicsql.collect(db, "set enable_seqscan = off").expect("set")
+  let one = plan(db, "select sum(total_amount) as total from mr_orders where total_currency = $1", [Some("NOK")])
+  print("${one.contains("mr_orders_total")}") // expect: true
+  let each = plan(db, "select total_currency, sum(total_amount) as total_amount from mr_orders group by total_currency", [])
+  print("${each.contains("mr_orders_total")}") // expect: true
+  let _ = dynamicsql.collect(db, "reset enable_seqscan").expect("reset")
+  return Ok()
+}

@@ -1,0 +1,16 @@
+<!-- Redefines first.xsd, and is redefined by schema.xsd. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:chain" xmlns:c="urn:example:chain">
+  <xs:redefine schemaLocation="first.xsd">
+    <xs:simpleType name="Size">
+      <xs:restriction base="c:Size">
+        <xs:maxInclusive value="50"/>
+      </xs:restriction>
+    </xs:simpleType>
+    <xs:group name="Parts">
+      <xs:sequence>
+        <xs:group ref="c:Parts"/>
+        <xs:element name="b" type="xs:string"/>
+      </xs:sequence>
+    </xs:group>
+  </xs:redefine>
+</xs:schema>

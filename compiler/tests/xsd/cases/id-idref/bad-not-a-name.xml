@@ -1,0 +1,12 @@
+<!-- wrong: the id of the first section is "1intro", which is not an NCName -->
+<doc>
+  <section id="1intro" see="details">
+    <ref>details</ref>
+    
+  </section>
+  <section id="details" see="details" all="details  appendix"/>
+  <section id="appendix">
+    <anchor>a1</anchor>
+    <ref>a1</ref>
+  </section>
+</doc>

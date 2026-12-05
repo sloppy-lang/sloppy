@@ -1,0 +1,100 @@
+import std/tasks { catchPanic }
+
+// A panic in a task interrupts whoever owns its scope, which is not the same as cancelling it. If it's been cancelled as well, for real, then
+// catching the panic mustn't lose that.
+fn note(s: string) { print(s) }
+
+// `victim` is interrupted by the panic, then cancelled by the outer scope while a slow cleanup holds its inner scope open.
+fn cancelledWhileInterrupted() {
+  scope outer {
+    outer.spawn(() => {
+      let caught = catchPanic(() => {
+        scope inner {
+          inner.spawn(() => { panic("boom") })
+          inner.spawn(() => {
+            defer sleep(Duration.millis(60)) // holds the scope open, and isn't cut short by a cancel
+            sleep(Duration.seconds(100))
+          })
+          sleep(Duration.seconds(100))
+        }
+      })
+      note("caught ${debug(caught)}")
+      sleep(Duration.seconds(2)) // it's been cancelled, so it doesn't stay here
+      note("not reached, because it was cancelled")
+    })
+    sleep(Duration.millis(20))
+    note("cancelling")
+    return
+  }
+}
+
+// The other way around: cancelled first, and then the panic.
+fn interruptedWhileCancelled() {
+  scope outer {
+    outer.spawn(() => {
+      let caught = catchPanic(() => {
+        scope inner {
+          inner.spawn(() => {
+            defer panic("boom in a cleanup")
+            sleep(Duration.seconds(100))
+          })
+          yield()
+          sleep(Duration.seconds(100))
+        }
+      })
+      note("caught ${debug(caught)}")
+      sleep(Duration.seconds(2))
+      note("not reached, because it was cancelled")
+    })
+    yield()
+    yield()
+    note("cancelling")
+    return
+  }
+}
+
+// Only a panic, and only interrupted: it carries on after catching it, even with an outer scope's panic to come later.
+fn onlyInterrupted() {
+  let caught = catchPanic(() => {
+    scope a {
+      a.spawn(() => { panic("boom") })
+      sleep(Duration.seconds(100))
+      note("not reached, because it was interrupted")
+    }
+  })
+  note("caught ${debug(caught)}")
+  sleep(Duration.millis(1))
+  note("carried on")
+}
+
+// Two scopes in one task, both panicking. Leaving the inner one mustn't end the interruption from the outer one.
+fn twoAtOnce() {
+  let caught = catchPanic(() => {
+    scope outer {
+      outer.spawn(() => {
+        sleep(Duration.millis(10))
+        panic("from outer")
+      })
+      scope inner {
+        inner.spawn(() => { panic("from inner") })
+        sleep(Duration.seconds(100))
+      }
+      note("not reached")
+    }
+  })
+  note("caught ${debug(caught)}")
+}
+
+fn main() {
+  cancelledWhileInterrupted()
+  // expect: cancelling
+  // expect: caught Err("boom")
+  interruptedWhileCancelled()
+  // expect: cancelling
+  // expect: caught Err("boom in a cleanup")
+  onlyInterrupted()
+  // expect: caught Err("boom")
+  // expect: carried on
+  twoAtOnce()
+  // expect: caught Err("from inner")
+}

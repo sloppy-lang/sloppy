@@ -1,0 +1,22 @@
+import std/sql { DbError, Db }
+import std/tasks { Atom }
+
+// Inside `update`, a SQLite call holds everything up rather than give way as it would anywhere else, so it doesn't get in the way of an `Atom`, which is atomic either way.
+schema sqlite {
+  create table counts (n integer not null);
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into counts (n) values (1) }
+  let total = Atom.new(0)
+  total.update(n => {
+    let found = db.sql { select n from counts }
+    n + (found.ok()?.first() ?? 100)
+  })
+  print("${total.get()}") // expect: 1
+  total.update(n => n + total.get())
+  print("${total.get()}") // expect: 2
+  return Ok()
+}

@@ -1,0 +1,40 @@
+import std/queue
+import std/time { Instant }
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table notes (
+    id integer primary key,
+    text text not null
+  );
+}
+
+let REMIND: queue.Kind<string> = queue.Kind { name: "remind" }
+let COUNT: queue.Kind<string> = queue.Kind { name: "count" }
+
+fn note(db: Db, job: queue.Job, text: string): Result<void, DbError> {
+  try db.sql { insert into notes (text) values (${text}) }
+  print("  job ${job.id}: ${text}")
+  return Ok()
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try queue.install(db)
+  let worker = queue.worker(() => Db.open(":memory:")).handle(REMIND, note).handle(COUNT, note)
+
+  let start = Instant.fromEpochSeconds(1793696400)
+  let first = try queue.enqueue(db, REMIND, "Dune is due back", key: "due:dune", after: Duration.hours(2), now: start)
+  let second = try queue.enqueue(db, REMIND, "Dune is due back", key: "due:dune", now: start)
+  print("${debug(first)}, then ${debug(second)}")
+
+  try queue.schedule(db, "hourly", COUNT, "loans counted", every: .Rate(Duration.hours(1)), now: start)
+
+  for hours in 0..4 {
+    let now = start.add(Duration.hours(hours))
+    print("${now}")
+    let _ = try worker.runDue(db, now: now)
+  }
+  return Ok()
+}

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>example-bucket</Name>
+  <Prefix>photos/2026/</Prefix>
+  <KeyCount>3</KeyCount>
+  <MaxKeys>1000</MaxKeys>
+  <Delimiter>/</Delimiter>
+  <IsTruncated>false</IsTruncated>
+  <Contents>
+    <Key>photos/2026/january.jpg</Key>
+    <LastModified>2026-01-31T09:12:44.000Z</LastModified>
+    <ETag>&quot;fba9dede5f27731c9771645a39863328&quot;</ETag>
+    <Size>434234</Size>
+    <StorageClass>STANDARD</StorageClass>
+  </Contents>
+  <Contents>
+    <Key>photos/2026/fish &amp; chips.jpg</Key>
+    <LastModified>2026-02-11T17:50:30.000Z</LastModified>
+    <ETag>&quot;599bab3ed2c697f1d26842727561fd94&quot;</ETag>
+    <Size>88120</Size>
+    <StorageClass>STANDARD</StorageClass>
+    <Owner>
+      <ID>75aa57f09aa0c8caeab4f8c24e99d10f8e7faeebf76c078efc7c6caea54ba06a</ID>
+      <DisplayName>blåbær</DisplayName>
+    </Owner>
+  </Contents>
+  <Contents>
+    <Key>photos/2026/a&lt;b&gt;.png</Key>
+    <LastModified>2026-03-02T08:00:01.000Z</LastModified>
+    <ETag>&quot;d41d8cd98f00b204e9800998ecf8427e&quot;</ETag>
+    <Size>0</Size>
+    <StorageClass>GLACIER</StorageClass>
+  </Contents>
+  <CommonPrefixes>
+    <Prefix>photos/2026/raw/</Prefix>
+  </CommonPrefixes>
+  <CommonPrefixes>
+    <Prefix>photos/2026/thumbs/</Prefix>
+  </CommonPrefixes>
+</ListBucketResult>

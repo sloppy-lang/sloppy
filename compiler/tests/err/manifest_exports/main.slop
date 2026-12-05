@@ -1,0 +1,6 @@
+// What's wrong is in this project's `sloppy.scoop`.
+import shop
+
+fn main() {
+  print("${shop.total()}")
+}

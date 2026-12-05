@@ -1,0 +1,71 @@
+// `.proto` text changed a little at a time, into `proto.parse` and `proto.load`, built with --sanitize by tests/proto/test.sh, which also gives it a time
+// limit. Nothing may panic or hang. `fuzz ROUNDS SEED`, run from compiler/.
+import std/proto
+import std/collections { MutMap }
+import std/fs
+
+mutable type Rng = { var state: int }
+
+fn Rng.below(self, n: int): int {
+  var x = self.state
+  x = x ^ (x << 13)
+  x = x ^ (x >> 7)
+  x = x ^ (x << 17)
+  self.state = x
+  return (x & 9223372036854775807) % n
+}
+
+let PIECES = [
+  "message ", "enum ", "oneof ", "map<", "map<string, ", ">", "service ", "rpc ", "returns ", "stream ", "reserved ", " to max", " to ", "option ",
+  "(", ")", "{", "}", "[", "]", ";", "=", ",", ".", "-", "\"", "'", "\\", "\\x", "\\u", "\\777", "/*", "*/", "//", "\n", "0x", "019", "1e", "19000",
+  "536870912", "-2147483649", "import \"", "import public \"", "syntax = \"proto3\";", "package a.b;", "extend google.protobuf.FieldOptions { int32 x = 50000; }",
+  "repeated ", "optional ", "required ", "group ", "allow_alias = true;", "json_name = \"x\"", "default = 1", "max", "inf", "é", "\u{0}", ".google.protobuf.",
+]
+
+fn mutate(rng: Rng, seed: Bytes): string {
+  let out = seed.toMut()
+  let changes = 1 + rng.below(6)
+  var text = out.freeze()
+  for _ in 0..changes {
+    let at = if text.length == 0 { 0 } else { rng.below(text.length + 1) }
+    let before = text.slice(0, to: at)
+    let after = text.slice(at)
+    text = match rng.below(5) {
+      0 => Bytes.join([before, Bytes.new([rng.below(256)]), after.slice(if after.isEmpty() { 0 } else { 1 })])
+      1 => Bytes.join([before, after.slice(if after.length < 8 { after.length } else { rng.below(8) })])
+      2 => Bytes.join([before, PIECES[rng.below(PIECES.length)].toBytes(), after])
+      3 => {
+        let length = if after.isEmpty() { 0 } else { rng.below(if after.length < 200 { after.length } else { 200 }) }
+        Bytes.join([before, after.slice(0, to: length), after])
+      }
+      _ => Bytes.join([before, Bytes.new([rng.below(128)]), after])
+    }
+  }
+  return text.toTextLossy()
+}
+
+fn main(args: List<string>): Result<void> {
+  let rounds = args.get(0)?.toInt() ?? 10000
+  let rng = Rng { state: args.get(1)?.toInt() ?? 88172645463325252 }
+  if rng.state == 0 { rng.state = 1 }
+  let dir = "tests/proto/cases"
+  let paths = ["everything.proto", "shop/common.proto", "shop/money.proto", "realworld/library.proto", "realworld/annotations.proto"]
+  let originals = MutMap.empty<string, string>()
+  for path in paths { originals.put(path, try fs.readText("${dir}/${path}")) }
+  let seeds = paths.map(p => (originals.get(p) ?? "").toBytes())
+  let files = originals.freeze()
+  var loaded = 0
+  var parsed = 0
+  for _ in 0..rounds {
+    let which = rng.below(paths.length)
+    let text = mutate(rng, seeds[which])
+    if proto.parse(text).isOk() { parsed += 1 }
+    let read = (path: string): Result<string> => if path == paths[which] { Ok(text) } else if let original = files.get(path) { Ok(original) } else { Err(Error("no such file")) }
+    if let Ok(schema) = proto.load(paths[which], read) {
+      loaded += 1
+      assert schema.file.name == paths[which]
+    }
+  }
+  print("fuzzed ${rounds}: ${parsed} parsed, ${loaded} loaded")
+  return Ok()
+}

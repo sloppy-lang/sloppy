@@ -1,0 +1,17 @@
+// The page itself, with what it shows first already in it, so it needs no second round trip to draw the board.
+import std/html
+import std/http { Request, Response }
+
+// Who's logged in, and the board if anyone is.
+type FirstPage: Marshal = { user: User?, cards: List<Card> }
+
+fn Auth.firstPage(self, req: Request): FirstPage {
+  let user = self.user(req).ok() else { return FirstPage { user: None, cards: [] } }
+  return FirstPage { user, cards: self.pool.use(db => allCards(db)) ?? [] }
+}
+
+// The page Vite built, with the first page's data where its `index.html` says `<!--first-page-->`.
+fn Auth.page(self, built: string, req: Request): Response {
+  let data = html.jsonScript("first-page", self.firstPage(req))
+  return http.rawHtml(built.replace("<!--first-page-->", data.toString())).header("Cache-Control", "no-store")
+}

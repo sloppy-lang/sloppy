@@ -1,0 +1,6 @@
+<!-- Not part of any case: the schemas in refused/ whose names start with escape try to reach this file, and must not be able to. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:escape">
+  <xs:simpleType name="Leaked">
+    <xs:restriction base="xs:token"/>
+  </xs:simpleType>
+</xs:schema>

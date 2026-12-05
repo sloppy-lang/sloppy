@@ -1,0 +1,8 @@
+<!-- Refused: xs:complexType has an attribute minOccurs, which is not one it takes. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType minOccurs="0">
+      <xs:sequence/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

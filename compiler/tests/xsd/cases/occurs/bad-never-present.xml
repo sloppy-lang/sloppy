@@ -1,0 +1,2 @@
+<!-- wrong: b is there, and it has maxOccurs="0" -->
+<never><a/><b/><c/></never>

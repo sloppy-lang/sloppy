@@ -1,0 +1,4 @@
+<!-- wrong: capitalized: a lower-case letter first -->
+<root>
+  <capitalized>abc</capitalized>
+</root>

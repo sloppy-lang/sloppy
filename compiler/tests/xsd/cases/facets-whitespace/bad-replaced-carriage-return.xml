@@ -1,0 +1,5 @@
+<!-- wrong: replaced: a space, a carriage return and a line feed, which become three spaces where the value has two -->
+<root>
+  <replaced>a &#13;
+b</replaced>
+</root>

@@ -1,0 +1,4 @@
+<!-- Refused: The substitution group head missing is not declared. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" type="xs:string" substitutionGroup="missing"/>
+</xs:schema>

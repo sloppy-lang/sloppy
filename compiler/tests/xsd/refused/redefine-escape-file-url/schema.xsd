@@ -1,0 +1,11 @@
+<!-- Refused: The redefine names a file by a file: URL with an absolute path. (The path goes through /proc/self/cwd so that it is the same in every checkout: it is outside/outside.xsd when xmllint.sh runs, which is on Linux only.) -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:escape" xmlns:e="urn:example:escape">
+  <xs:redefine schemaLocation="file:///proc/self/cwd/outside/outside.xsd">
+    <xs:simpleType name="Leaked">
+      <xs:restriction base="e:Leaked">
+        <xs:maxLength value="3"/>
+      </xs:restriction>
+    </xs:simpleType>
+  </xs:redefine>
+  <xs:element name="root" type="e:Leaked"/>
+</xs:schema>

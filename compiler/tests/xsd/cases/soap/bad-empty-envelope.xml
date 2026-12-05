@@ -1,0 +1,2 @@
+<!-- wrong: the Envelope is empty -->
+<soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"/>

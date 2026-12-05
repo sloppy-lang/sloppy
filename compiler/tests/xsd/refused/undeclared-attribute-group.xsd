@@ -1,0 +1,8 @@
+<!-- Refused: The attribute group missing is not defined. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:attributeGroup ref="missing"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

@@ -1,0 +1,2 @@
+<!-- wrong: p:unknown has no declaration, and a strict wildcard needs one -->
+<p:strict xmlns:p="urn:example:w"><p:unknown/></p:strict>

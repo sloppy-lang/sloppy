@@ -1,0 +1,53 @@
+// What a value doesn't become without being asked.
+fn twice(x: int): Option<int?> {
+  return x // error: expected `Option<int?>`, but this is `int`
+}
+
+fn wrong(): string? {
+  return 1 // error: expected `string?`, but this is `int`
+}
+
+fn fromOptional(x: int?): Option<int?> {
+  return x // error: Write `Some(...)` here
+}
+
+fn pattern(x: int?) {
+  match x {
+    1 => print("one") // error: Write `Some(...)` here
+    _ => print("other")
+  }
+}
+
+fn notOptional(x: int?): int {
+  return x // error: This might be empty
+}
+
+fn inferred(a: bool) {
+  if a { return 1 }
+  return None // with `return 1`, an `int?`
+}
+
+fn compare(x: int?): bool {
+  return x == 1 // the one on the other side says an optional is expected
+}
+
+fn listIsntLifted(xs: List<int>): List<int?> {
+  return xs // error: expected `List<int?>`, but this is `List<int>`
+}
+
+fn looksInside(n: int?): int? {
+  let found: int? = n else { return None } // error: expected `int?`, but this is `int`
+  return found
+}
+
+mutable type Box = { var n: int }
+fn laterChecks(xs: List<Box>) {
+  let channel: Channel<Box>? = Channel.bounded(1) // error: a `Channel` can't carry `Box`
+  let sorted: List<Box>? = xs.sortedBy(x => x) // error: `sortedBy` needs a key that has an order
+  print("${channel.isSome()} ${sorted.isSome()}")
+}
+
+fn main() {
+  let a: Option<int?> = 1 // error: expected `Option<int?>`, but this is `int`
+  print("${a.isSome()}")
+}

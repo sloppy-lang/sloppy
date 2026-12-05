@@ -1,0 +1,45 @@
+// `openapi.describe` makes the routes with a function in place of their state, which no handler or guard calls while describing. It's the document
+// of the same routes made with the state, and routes that ask for their state while they're being made get a panic that says where to ask instead.
+import std/http { HttpError, Request }
+import std/openapi
+
+type Shown: Marshal = { text: string }
+type Seen = { name: string }
+type State = { greeting: string, users: List<string> }
+
+type Stranger: Marshal, HttpError = {}
+fn Stranger.status(self): http.Status { return .Unauthorized }
+fn Stranger.code(self) { return "stranger" }
+
+fn State.seen(self, req: Request): Result<Seen, Stranger> {
+  let name = req.header("X-User") else { return Err(Stranger {}) }
+  if !self.users.contains(name) { return Err(Stranger {}) }
+  return Ok(Seen { name })
+}
+
+fn routes(state: fn(): State): http.Api<void> {
+  return http.api()
+    .get("/hello", _ => Ok(Shown { text: state().greeting }))
+    .group("Mine", prefix: "/mine") { g => g
+      .guard(req => state().seen(req), scheme: openapi.header("X-User"))
+      .get("/", req => Ok(Shown { text: "${state().greeting}, ${req.ctx.name}" }))
+    }
+}
+
+// The prefix is read from the state as the routes are made, which `describe` can't give.
+fn eager(state: fn(): State): http.Api<void> {
+  let greeting = state().greeting
+  return http.api().get("/${greeting}", _ => Ok(Shown { text: greeting }))
+}
+
+fn main() {
+  let described = openapi.describe(routes, title: "Hi", version: "1")
+  let made = routes(() => State { greeting: "hello", users: ["ann"] })
+  print("${described == openapi.document(made, title: "Hi", version: "1")}") // expect: true
+  print("${described.contains("\"/mine\"")} ${described.contains("X-User")}") // expect: true true
+  // The routes made with the state still answer with it.
+  print(made.app.handle(http.request("GET", "/mine", headers: [http.Header { name: "X-User", value: "ann" }])).body) // expect: {"text":"hello, ann"}
+  let _ = openapi.describe(eager, title: "Hi", version: "1")
+}
+// expect-exit: 101
+// expect-stderr: `openapi.describe` has nothing to give the routes: call the function it passes them only in a handler or a guard

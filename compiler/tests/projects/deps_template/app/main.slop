@@ -1,0 +1,15 @@
+import lib/sums
+
+type Point = { x: int, y: int }
+type User = { name: string, age: int }
+type Label = { text: string }
+
+fn main() {
+  print("${sums.total(Point { x: 1, y: 2 })}")
+  // What's wrong is in the other project's template, and said here, where this program asked for it.
+  print("${sums.total(User { name: "Ada", age: 41 })}")
+  // And here, through a generic function of that project's that isn't a template.
+  print("${sums.totalOf(Label { text: "x" })}")
+  print(sums.unit(2))
+  print(sums.unit("x"))
+}

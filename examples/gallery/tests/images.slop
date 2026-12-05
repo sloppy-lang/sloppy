@@ -1,0 +1,59 @@
+// Gooey's images: `Image` at sizes smaller and bigger than the PNG, images that aren't square, are see-through or aren't RGBA, an SVG, and
+// `paintImage` beside other painting. The first argument is a directory holding tests/images plus the unreadable files test.sh puts beside
+// them. Once none is still being read, it prints each one's state for test.sh to check.
+import std/gooey.*
+
+let FIXTURES = ["ring.png", "tiny.png", "wide.png", "grey.png", "palette.png", "shapes.svg"]
+let UNREADABLE = ["missing.png", "a-directory.png", "fifo.png", "drawing.svg", "truncated.png", "enormous.png", "empty.png", "huge.svg"]
+
+mutable type State = { dir: string, var told: bool }
+
+component Cell(path: string, size: float) {
+  Box(width: .Fit, height: .Fit, pad: 4, background: COLOR_RAISED, radius: RADIUS_SM) {
+    Image(path, size: size)
+  }
+}
+
+component View(state: State) {
+  let states = FIXTURES.concat(UNREADABLE).map((name) => (name, imageState("${state.dir}/${name}")))
+  if !state.told && states.filter((pair) => pair[1] == ImageState.Loading).isEmpty() {
+    state.told = true
+    for (name, image) in states {
+      print("${name} ${debug(image)}")
+    }
+  }
+  let ring = "${state.dir}/ring.png"
+  Box(direction: .Column, pad: 12, gap: 12, background: COLOR_GROUND) {
+    // Shrunk a lot, a little, not at all, and grown.
+    Box(height: .Fit, gap: 8, alignY: .Center) {
+      Cell(ring, 16.0)
+      Cell(ring, 30.0)
+      Cell(ring, 64.0)
+      Cell(ring, 128.0)
+      Cell(ring, 256.0)
+      Cell(ring, 300.0)
+    }
+    Box(height: .Fit, gap: 8, alignY: .Center) {
+      Cell("${state.dir}/tiny.png", 48.0)
+      Cell("${state.dir}/wide.png", 48.0)
+      Cell("${state.dir}/grey.png", 48.0)
+      Cell("${state.dir}/palette.png", 48.0)
+      // A gradient, a see-through fill turned by a transform, and a stroke, small and big.
+      Cell("${state.dir}/shapes.svg", 48.0)
+      Cell("${state.dir}/shapes.svg", 128.0)
+      // An unreadable image is an empty box of its size.
+      Cell("${state.dir}/missing.png", 48.0)
+      // Under a rectangle and over one, clipped by its `Paint`.
+      Paint(width: .Fixed(80.0), height: .Fixed(48.0)) {
+        paintRect(0.0, 0.0, 80.0, 48.0, COLOR_DANGER)
+        paintImage(ring, 40.0, 4.0, 60.0, 60.0)
+        paintRect(34.0, 30.0, 30.0, 8.0, COLOR_ACCENT)
+      }
+    }
+  }
+}
+
+fn main(args: List<string>) {
+  let state = State { dir: args.first() ?? ".", told: false }
+  run(920, 500, "images", () => View(state))
+}

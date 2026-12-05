@@ -1,0 +1,4 @@
+<!-- wrong: integer: hexadecimal notation -->
+<root>
+  <integer>0x1F</integer>
+</root>

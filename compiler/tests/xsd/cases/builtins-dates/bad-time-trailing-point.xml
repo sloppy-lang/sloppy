@@ -1,0 +1,4 @@
+<!-- wrong: time: a point with no fraction after it -->
+<root>
+  <time>12:00:00.</time>
+</root>

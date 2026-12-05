@@ -1,0 +1,22 @@
+import std/time { Instant }
+import std/xml
+import std/fs
+
+type Object = { key: string, size: int, modified: Instant, owner: string?, tags: List<string> }
+
+let object = xml.shape<Object>(root: "Contents", casing: .PascalCase, at: [
+  xml.field(@.modified, "LastModified"),
+  xml.field(@.owner, "Owner/DisplayName"),
+  xml.field(@.tags, "Tagging/Tag"),
+])
+
+fn main(): Result<void> {
+  let doc = try xml.parse(try fs.readText("listing.xml")).context("listing.xml")
+  for element in doc.root.all("Contents") {
+    let one = try object.fromElement(element).context("listing.xml")
+    print("${one.key} is ${one.size} bytes")
+  }
+  let made = Object { key: "a.txt", size: 3, modified: try Instant.parse("2026-11-20T10:00:00Z"), owner: None, tags: ["new"] }
+  print(try object.encode(made, indent: 2))
+  return Ok()
+}

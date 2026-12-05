@@ -1,0 +1,2 @@
+<!-- wrong: FewLines has at most two lines -->
+<lines><line id="a"><qty>1</qty></line><line id="b"><qty>1</qty></line><line id="c"><qty>1</qty></line></lines>

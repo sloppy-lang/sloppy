@@ -1,0 +1,7 @@
+.git
+.claude
+**/build
+compiler/sql/lib/*.a
+compiler/sql/lib/.*tag
+compiler/sql/real_server
+benchmarks/http/results

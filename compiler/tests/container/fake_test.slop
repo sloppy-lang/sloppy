@@ -1,0 +1,201 @@
+// What `container` asks `docker` to do, and what it does when that goes wrong. tests/container/test.sh puts a fake one on PATH.
+import std/container
+import std/process
+import std/collections { Map }
+import std/env
+import std/fs
+
+fn fake(): string {
+  return env.get("FAKE_DOCKER") ?? panic("this needs tests/container/test.sh")
+}
+
+fn reset() {
+  let _ = process.run(["sh", "-c", "rm -f \"$1\"/*", "sh", fake()])
+}
+
+fn told(name: string, text: string) {
+  let _ = fs.writeText("${fake()}/${name}", text)
+}
+
+fn problem<T>(result: Result<T, Error>): string {
+  let found = result.err() else { return "" }
+  return "${found}"
+}
+
+fn calls(): string {
+  return fs.readText("${fake()}/calls").ok() ?? ""
+}
+
+test "what it's run with" {
+  reset()
+  let c = try container.start("img:1", ports: [5432], env: Map.empty<string, string>().put("A", "b c"), command: ["serve", "--fast"], memory: "1g", cpus: 2.0)
+  let said = calls()
+  assert said.contains("run -d --memory 1g --memory-swap 1g --cpus 2.0 --label sloppy.owner=")
+  assert said.contains(" -p 127.0.0.1::5432 -e A=b c img:1 serve --fast")
+  assert try c.port(5432) == 49999
+  assert c.port(80).isErr()
+}
+
+test "it always has limits" {
+  reset()
+  let _ = try container.start("img:1")
+  assert calls().contains("--memory 512m --memory-swap 512m --cpus 1.0 ")
+}
+
+test "volumes, and a network it's known on by a name" {
+  reset()
+  let net = try container.network()
+  assert calls().contains("network create --label sloppy.owner=")
+  let _ = try container.start("img:1", volumes: ["/a:/b:ro"], network: net, alias: "db")
+  assert calls().contains(" --network ${net.name} --network-alias db -v /a:/b:ro img:1")
+  net.remove()
+  assert calls().contains("network rm ${net.name}")
+}
+
+test "a timeout says the last of what it wrote" {
+  reset()
+  told("ready-after", "1000")
+  let waited = container.start("img:1", wait: .Log("never said"), timeout: Duration.millis(200))
+  assert problem(waited).contains("starting")
+}
+
+test "they can't be turned off" {
+  reset()
+  assert container.start("img:1", memory: "").isErr()
+  assert container.start("img:1", memory: "0").isErr()
+  assert container.start("img:1", memory: "0m").isErr()
+  assert container.start("img:1", memory: "lots").isErr()
+  assert container.start("img:1", memory: "512é").isErr()
+  assert container.start("img:1", cpus: 0.0).isErr()
+  assert !calls().contains("run -d")
+}
+
+test "a port is seen from inside it, in hex" {
+  reset()
+  let _ = try container.start("img:1", wait: .Port(5432))
+  assert calls().contains("exec fakeid sh -c grep -Eqs ':1538 ")
+}
+
+test "it waits for a log line" {
+  reset()
+  told("ready-after", "3")
+  let _ = try container.start("img:1", wait: .Log("server is ready"))
+  assert fs.readText("${fake()}/count").ok() == Some("3\n")
+}
+
+test "and a log line it's not told about isn't ready" {
+  reset()
+  let waited = container.start("img:1", wait: .Log("never said"), timeout: Duration.millis(300))
+  assert waited.isErr()
+  assert problem(waited).contains("wasn't ready after")
+  assert calls().contains("rm -f fakeid")
+}
+
+test "it waits for a command" {
+  reset()
+  told("ready-after", "2")
+  let _ = try container.start("img:1", wait: .Command(["pg_isready"]))
+  assert calls().contains("exec fakeid pg_isready")
+}
+
+test "one that ends while it's waited for says so" {
+  reset()
+  told("ready-after", "1000")
+  told("exited", "")
+  let waited = container.start("img:1", wait: .Command(["never"]))
+  assert problem(waited).contains("it ended before it was ready")
+  assert calls().contains("rm -f fakeid")
+}
+
+test "one that can't start says why" {
+  reset()
+  told("cant-run", "")
+  let started = container.start("img:1")
+  assert problem(started).contains("no such image")
+}
+
+test "what's left by a program that's gone is removed" {
+  reset()
+  let (host, pid, began) = try whoAmI()
+  told("ps", "dead|${host}|999999|never\nelsewhere|another-machine|999999|never\nalive|${host}|${pid}|${began}\nunknown|${host}|999999|\n")
+  let _ = try container.start("img:1")
+  let said = calls()
+  assert said.contains("rm -f dead")
+  assert !said.contains("rm -f elsewhere")
+  assert !said.contains("rm -f alive")
+  assert !said.contains("rm -f unknown")
+}
+
+test "and so is a network" {
+  reset()
+  let (host, _, _) = try whoAmI()
+  told("networks", "deadnet|${host}|999999|never\n")
+  let _ = try container.start("img:1")
+  assert calls().contains("network rm deadnet")
+}
+
+fn whoAmI(): Result<(string, string, string), Error> {
+  let said = try process.text(["sh", "-c", "uname -n; echo \"$PPID\"; ps -o lstart= -p \"$PPID\""])
+  let lines = said.lines()
+  return Ok((lines[0], lines[1], lines[2]))
+}
+
+test "whether it's there" {
+  reset()
+  assert container.available()
+  told("no-server", "")
+  assert !container.available()
+}
+
+test "what's done with one" {
+  reset()
+  let c = try container.start("img:1")
+  c.stop()
+  assert calls().contains("rm -f fakeid")
+  assert (try c.logs()).contains("ready")
+  let done = try c.exec(["echo", "hi"])
+  assert done.code == 0
+  assert calls().contains("exec fakeid echo hi")
+}
+
+test "a PostgreSQL server" {
+  reset()
+  let pg = try container.postgres()
+  assert pg.url() == "postgres://postgres:sloppy@127.0.0.1:49999/postgres"
+  assert pg.url(database: "other") == "postgres://postgres:sloppy@127.0.0.1:49999/other"
+  try pg.createDatabase("mine")
+  let said = calls()
+  assert said.contains("--memory 1g --memory-swap 1g --cpus 2.0 ")
+  assert said.contains("-e POSTGRES_PASSWORD=sloppy postgres:17-alpine")
+  assert said.contains("exec fakeid pg_isready -h 127.0.0.1 -U postgres")
+  assert said.contains("exec fakeid createdb -U postgres -- mine")
+}
+
+fixture shared(lifetime: .Run): container.Container {
+  let c = try container.start("shared:1", ports: [80])
+  defer c.stop()
+  provide c
+}
+
+// This program is big enough for a debug build to split its C into files, which what a timeout needs has to survive.
+test "with a timeout, in a program this size" (timeout: "20s") {
+  assert (try use(shared)).id == "fakeid"
+}
+
+test "one can be provided for the whole run" {
+  let c = try use(shared)
+  assert try c.port(80) == 49999
+  assert c.id == "fakeid"
+}
+
+test "PostgreSQL in memory is somewhere of its own, with nothing waiting for a disk" {
+  reset()
+  let _ = try container.postgres(inMemory: true, command: ["-c", "max_connections=20"])
+  let said = calls()
+  assert said.contains(" --tmpfs /sloppy-data ")
+  assert said.contains(" -e PGDATA=/sloppy-data ")
+  assert said.contains(" postgres:17-alpine -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_connections=20")
+  reset()
+  let _ = try container.postgres()
+  assert !calls().contains("tmpfs") && !calls().contains("PGDATA") && !calls().contains("fsync")
+}

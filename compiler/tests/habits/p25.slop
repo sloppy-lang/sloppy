@@ -1,0 +1,2 @@
+import std/collections { Map }
+fn main() { let m = Map.of(); print(debug(m)) }

@@ -1,0 +1,13 @@
+<!-- Refused: xs:defaultOpenContent is XML Schema 1.1. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:defaultOpenContent mode="suffix">
+    <xs:any namespace="##other" processContents="skip"/>
+  </xs:defaultOpenContent>
+  <xs:element name="root">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="a" type="xs:string"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

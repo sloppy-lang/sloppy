@@ -1,0 +1,2 @@
+<!-- wrong: PickedInOrder is b, a, b -->
+<ordered><a>1</a><b>2</b><b>3</b></ordered>

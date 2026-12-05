@@ -1,0 +1,11 @@
+import std/binary
+
+fn main(): Result<void> {
+  let w = binary.writer()
+  w.varint(-3)
+  w.f32le(1.5)
+  w.uvarint(300)
+  let r = binary.reader(w.finish())
+  print("${try r.varint()} ${try r.f32le()} ${try r.uvarint()}")
+  return Ok()
+}

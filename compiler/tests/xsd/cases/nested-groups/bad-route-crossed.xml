@@ -1,0 +1,2 @@
+<!-- wrong: airline of the first branch is followed by port of the second -->
+<route><airline>XA</airline><port>Bergen</port></route>

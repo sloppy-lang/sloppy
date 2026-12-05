@@ -1,0 +1,34 @@
+// A generic type's rule is a function of the same parameters, so one type can mean something different for each thing it's of.
+type Celsius = { degrees: float }
+type Percent = { of: int }
+
+fn readingProblem<T>(text: string): string? {
+  let n = text.toFloat() else { return Some("`${text}` isn't a number") }
+  let limit = match type T {
+    Celsius => 1000.0
+    Percent => 100.0
+    _ => 0.0
+  }
+  if n > limit { return Some("${n} is over ${limit}") }
+  return None
+}
+
+type Reading<T>(string) where readingProblem<T>(self)
+type Pair<T> = { low: T, high: T } where self.low == self.high || ordered(self)
+fn ordered<T>(pair: Pair<T>): bool { return "${pair.low}" <= "${pair.high}" }
+
+fn heat(comptime reading: Reading<Celsius>): string { return "${reading.value} degrees" }
+fn share(comptime reading: Reading<Percent>): string { return "${reading.value}%" }
+
+fn main(args: List<string>) {
+  print(heat("300")) // expect: 300 degrees
+  print(share("50")) // expect: 50%
+  let given = "${args.length + 400}"
+  let percent: Result<Reading<Percent>, Error> = Reading(given)
+  let celsius: Result<Reading<Celsius>, Error> = Reading(given)
+  print("${percent.isErr()} ${celsius.isErr()}") // expect: true false
+  let pair = Pair { low: "a", high: "b" }
+  print(pair.high) // expect: b
+  let low = "z${args.length}"
+  print("${Pair { low, high: "b" }.isErr()}") // expect: true
+}

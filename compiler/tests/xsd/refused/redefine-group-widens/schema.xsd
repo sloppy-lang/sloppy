@@ -1,0 +1,11 @@
+<!-- Refused: A group in a redefine does not refer to the Lines it replaces, and adds an element, so it is not a restriction of it. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:redefine" xmlns:r="urn:example:redefine">
+  <xs:redefine schemaLocation="base.xsd">
+    <xs:group name="Lines">
+      <xs:sequence>
+        <xs:element name="line" type="xs:string" maxOccurs="unbounded"/>
+        <xs:element name="total" type="xs:decimal"/>
+      </xs:sequence>
+    </xs:group>
+  </xs:redefine>
+</xs:schema>

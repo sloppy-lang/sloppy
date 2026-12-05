@@ -1,0 +1,4 @@
+<!-- wrong: spaces: a no-break space, which is not one of the four characters \s stands for -->
+<root>
+  <spaces>a&#xA0;b</spaces>
+</root>

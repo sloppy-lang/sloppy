@@ -1,0 +1,4 @@
+<!-- wrong: replaced: one tab, which becomes one space where the value has two -->
+<root>
+  <replaced>a	b</replaced>
+</root>

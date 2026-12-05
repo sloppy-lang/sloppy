@@ -1,0 +1,12 @@
+import base
+
+// `right` links this too, and a program gets it once.
+link "../shared.c"
+extern "../shared.h" {
+  fn shared_answer(): int
+}
+
+pub fn answer(): int { return shared_answer() }
+
+pub fn make(n: int): base.Counted { return base.Counted { n } }
+pub fn name(): string { return base.name() }

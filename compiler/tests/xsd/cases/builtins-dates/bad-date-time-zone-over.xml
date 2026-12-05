@@ -1,0 +1,4 @@
+<!-- wrong: date-time: the time zone +14:01, beyond the +14:00 allowed -->
+<root>
+  <date-time>2026-03-14T09:30:00+14:01</date-time>
+</root>

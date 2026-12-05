@@ -1,0 +1,96 @@
+// What a document says about groups, and what it refuses. `tests/openapi/shop.slop` is the rest of what it can say, compared as a whole.
+import std/http { HttpError, Request }
+import std/openapi
+import std/tasks { catchPanic }
+
+type Refused: Marshal, HttpError = {}
+type Session = { user: string }
+type IdPath: Marshal = { id: int }
+type SitePath: Marshal = { site: string, id: int }
+
+fn Refused.status(self): http.Status { return .Unauthorized }
+fn Refused.code(self) { return "refused" }
+
+fn auth(request: Request): Result<Session, Refused> {
+  if request.header("X-User") == None { return Err(Refused {}) }
+  return Ok(Session { user: "ann" })
+}
+
+fn routes(): http.Api<void> {
+  return http.api()
+    .get("/open", _ => Ok("ungrouped"))
+    .group("Orders", prefix: "/orders") { g => g
+      .describe("Placing them.")
+      .guard(auth)
+      .get("/", req => Ok(req.ctx.user))
+      .get<Path = IdPath>("/:id", req => Ok(req.path.id))
+    }
+    // Another prefix, and no prefix, under the same heading, which only has to be described once.
+    .group("Orders", prefix: "/legacy-orders") { g => g
+      .get("/", _ => Ok("old"))
+    }
+    .group("Orders") { g => g
+      .get("/stray", _ => Ok("stray"))
+    }
+    .group("Sites", prefix: "/sites/:site") { g => g
+      .get<Path = SitePath>("/things/:id", req => Ok(req.path.site))
+    }
+    .group("Outer", prefix: "/outer") { g => g
+      .group("Inner", prefix: "/inner") { h => h.get("/deep", _ => Ok("deep")) }
+    }
+    .group("Files", prefix: "/files") { g => g.static("/assets", "tests/http_static/public") }
+    .get("/still-open", _ => Ok("no guard"))
+}
+
+fn count(text: string, word: string): int { return text.split(word).length - 1 }
+
+fn refuses(name: string, f: fn(): string) {
+  let result = catchPanic(() => f())
+  print("${name} ${result.isErr()}")
+}
+
+fn main() {
+  let api = routes()
+  let docs = openapi.document(api, title: "T", version: "1")
+
+  // One heading for the three of them, with the routes of each under it, whatever their prefix.
+  print("${count(docs, "\"name\": \"Orders\"")}") // expect: 1
+  print("${count(docs, "\"Orders\"\n")}") // expect: 4
+  print("${count(docs, "Placing them.")}") // expect: 1
+  print("${count(docs, "\"/orders\": {")}") // expect: 1
+  print("${count(docs, "\"/orders/{id}\": {")}") // expect: 1
+  print("${count(docs, "\"/legacy-orders\": {")}") // expect: 1
+  print("${count(docs, "\"/stray\": {")}") // expect: 1
+  print("${count(docs, "\"/sites/{site}/things/{id}\": {")}") // expect: 1
+  print("${count(docs, "\"/outer/inner/deep\": {")}") // expect: 1
+
+  // What's in no group has no heading to go under, so this is `Orders`, `Sites`, `Outer`, `Inner`, `Files` and three parameters.
+  print("${count(docs, "\"name\": \"")}") // expect: 8
+
+  // A group's prefix and guard are real, and a guard stops where it ends.
+  let app = api.app
+  print("${app.handle(http.request("GET", "/orders/1")).status}") // expect: 401
+  print(app.handle(http.request("GET", "/orders", headers: [http.Header { name: "X-User", value: "a" }])).body) // expect: "ann"
+  print(app.handle(http.request("GET", "/legacy-orders")).body) // expect: "old"
+  print(app.handle(http.request("GET", "/sites/north/things/3")).body) // expect: "north"
+  print(app.handle(http.request("GET", "/still-open")).body) // expect: "no guard"
+  print("${app.handle(http.request("GET", "/files/assets/app.js")).status}") // expect: 200
+
+  // A prefix counts for what `Path` needs, so this isn't a route that could never be filled.
+  print("${count(docs, "\"operationId\": \"getSitesBySiteThingsById\"")}") // expect: 1
+  // A word can start with a letter of more than one byte.
+  print("${count(openapi.document(http.api().get("/øl/ål", _ => Ok("skål")), title: "T", version: "1"), "\"operationId\": \"getØlÅl\"")}") // expect: 1
+
+  // Two versions of one path can't share a document, and nothing says which it would have been.
+  refuses("same place", () => openapi.document(http.api().get("/a", _ => Ok(1)).get("/a", _ => Ok(2)), title: "T", version: "1")) // expect: same place true
+  refuses("same id", () => openapi.document(http.api().get("/a-b", _ => Ok(1)).get("/a/b", _ => Ok(2)), title: "T", version: "1")) // expect: same id true
+  refuses("id given twice", () => openapi.document(http.api().get("/a", _ => Ok(1)).about(id: "x").get("/b", _ => Ok(2)).about(id: "x"), title: "T", version: "1")) // expect: id given twice true
+  refuses("no such method", () => openapi.document(http.api().route("PURGE", "/a", _ => Ok(1)), title: "T", version: "1")) // expect: no such method true
+  refuses("about nothing", () => openapi.document(http.api().about(summary: "what"), title: "T", version: "1")) // expect: about nothing true
+  refuses("described twice", () => openapi.document(http.api().group("A") { g => g.describe("one") }.group("A") { g => g.describe("two") }, title: "T", version: "1")) // expect: described twice true
+  print("${count(openapi.document(http.api().group("A") { g => g.describe("one") }.group("A") { g => g.describe("one") }, title: "T", version: "1"), "\"description\": \"one\"")}") // expect: 1
+
+  // Separate documents from separate routes, as nothing is kept anywhere but in what's passed.
+  let other = openapi.document(http.api().get("/other", _ => Ok(1)), title: "O", version: "2")
+  print("${count(other, "/orders")} ${count(other, "/other")} ${count(docs, "/other")}") // expect: 0 1 0
+}

@@ -1,0 +1,139 @@
+// `import std/crypto` against what's published: FIPS 180's and NIST's SHA-256 examples, RFC 4231's HMAC-SHA256 ones, RFC 5869's HKDF ones, RFC 4648's base64 and
+// RFC 7636's PKCE. What's OpenSSL's is in tests/crypto, as this has to need none.
+import std/crypto
+import std/collections { MutSet }
+import std/format { Redacted }
+import std/tasks { catchPanic }
+
+let DIGITS = "0123456789abcdef"
+
+fn hex(bytes: Bytes): string {
+  let out = MutList.empty<string>()
+  for at in 0..bytes.length {
+    let byte = bytes.at(at)
+    out.push(DIGITS.slice(byte >> 4, to: (byte >> 4) + 1))
+    out.push(DIGITS.slice(byte & 15, to: (byte & 15) + 1))
+  }
+  return out.freeze().join("")
+}
+
+fn counting(from: int, to: int): Bytes {
+  let out = MutList.empty<int>()
+  for byte in from..to { out.push(byte) }
+  return Bytes.new(out.freeze())
+}
+
+fn filled(byte: int, count: int): Bytes {
+  let out = MutList.empty<int>()
+  for _ in 0..count { out.push(byte) }
+  return Bytes.new(out.freeze())
+}
+
+// What a server that takes webhooks writes: the tag as hex in a header, over the body as it came.
+fn signed(secret: Redacted<string>, body: string, header: string?): bool {
+  let sent = header?.stripPrefix("sha256=") ?? ""
+  let tag = Bytes.fromHex(sent) else { return false }
+  if !crypto.verifyHmacSha256(secret, body, tag) { return false }
+  return true
+}
+
+fn main() {
+  print(hex(crypto.sha256(""))) // expect: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+  print(hex(crypto.sha256("abc"))) // expect: ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+  print(hex(crypto.sha256("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))) // expect: 248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1
+  print(hex(crypto.sha256("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"))) // expect: cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1
+  print(hex(crypto.sha256("a".repeat(1000000)))) // expect: cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0
+  // Either side of where the padding takes another block, from Python's `hashlib`.
+  print(hex(crypto.sha256("a".repeat(55)))) // expect: 9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318
+  print(hex(crypto.sha256("a".repeat(56)))) // expect: b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a
+  print(hex(crypto.sha256("a".repeat(64)))) // expect: ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb
+  print(hex(crypto.sha256(Bytes.new([0xFF])))) // expect: a8100ae6aa1940d0b663bb31cd466142ebbdbd5187131b92d93818987832eb89
+
+  // RFC 7636, appendix B.
+  let verifier = Bytes.new([116, 24, 223, 180, 151, 153, 224, 37, 79, 250, 96, 125, 216, 173, 187, 186, 22, 212, 37, 77, 105, 214, 191, 240, 91, 88, 5, 88, 83, 132, 141, 121]).toBase64(url: true, padding: false)
+  print(verifier) // expect: dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk
+  print(crypto.sha256(verifier).toBase64(url: true, padding: false)) // expect: E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
+
+  // RFC 4648, section 10, and the two characters that differ from plain base64.
+  print(["", "f", "fo", "foo", "foob", "fooba", "foobar"].map(text => text.toBytes().toBase64(url: true, padding: false)).join(" ")) // expect:  Zg Zm8 Zm9v Zm9vYg Zm9vYmE Zm9vYmFy
+  print(Bytes.new([0xFB, 0xFF, 0xFE]).toBase64(url: true, padding: false)) // expect: -__-
+  print(["", "Zg", "Zm8", "Zm9v", "Zm9vYg", "Zm9vYmE", "Zm9vYmFy"].map(text => Bytes.fromBase64(text, url: true).expect("it wrote that").toTextLossy()).join(" ")) // expect:  f fo foo foob fooba foobar
+  print("${Bytes.fromBase64("-__-", url: true) == Ok(Bytes.new([0xFB, 0xFF, 0xFE]))}") // expect: true
+  // Padding all there, which it writes with `padding: true`, then what it never writes: padding partly there, the other alphabet, a character alone, leftover
+  // bits, and what's near the ends of the alphabet.
+  print(["Zg==", "Zm9v=", "+", "/w", "//", "Z", "Zm9vY", "A", "AAAAA", "Zh", "Zn", "Zm9", "Zm9vYh", "Z g", "Zg\n", "@A", "[A", "`A", "{A", ":A", "/A", ",A", ".A"].map(text => "${Bytes.fromBase64(text, url: true).isOk()}").join(" ")) // expect: true false false false false false false false false false false false false false false false false false false false false false false
+
+  // And where each of those goes wrong. The other alphabet's two are characters it doesn't use.
+  print(["Zg==", "Zm9v=", "+", "/w", "Z", "Zm9vY", "Zh", "Zm9", "Z g", "Zg\n"].map(text => "${Bytes.fromBase64(text, url: true).err()?.toString() ?? "taken"}").join(" | ")) // expect: taken | its `=` padding is in the wrong place or isn't all there, at byte 4 | a character that isn't in base64url's alphabet, at byte 0 | a character that isn't in base64url's alphabet, at byte 0 | it ends partway through a byte, so some of it is missing, at byte 1 | it ends partway through a byte, so some of it is missing, at byte 5 | its last character has bits set that no byte would leave, at byte 1 | its last character has bits set that no byte would leave, at byte 2 | a character that isn't in base64url's alphabet, at byte 1 | a character that isn't in base64url's alphabet, at byte 2
+
+  // Going all the way around, at every length that matters.
+  var round = true
+  for size in 0..70 {
+    let bytes = crypto.randomBytes(size)
+    round = round && bytes.length == size && Bytes.fromBase64(bytes.toBase64(url: true, padding: false), url: true) == Ok(bytes)
+  }
+  print("${round}") // expect: true
+
+  // Not the same twice, and spread across the bytes, past what one call to the system can give.
+  print("${crypto.randomBytes(32) != crypto.randomBytes(32)}") // expect: true
+  let many = crypto.randomBytes(1000)
+  let seen = MutSet.empty<int>()
+  for at in 744..1000 { seen.add(many.at(at)) }
+  print("${many.length} ${seen.length > 100}") // expect: 1000 true
+  print("${crypto.randomBytes(0).length}") // expect: 0
+  print(debug(catchPanic(() => crypto.randomBytes(-1).length))) // expect: Err("`randomBytes` can't make -1 bytes")
+
+  // Comparing.
+  print("${crypto.equal("", "")} ${crypto.equal("abc", "abc")} ${crypto.equal("abc".toBytes(), "abc")}") // expect: true true true
+  print("${crypto.equal("abc", "abd")} ${crypto.equal("xbc", "abc")} ${crypto.equal("abc", "ab")} ${crypto.equal("", "a")}") // expect: false false false false
+  print("${crypto.equal(Bytes.new([0xFF, 0x00]), Bytes.new([0xFF, 0x01]))} ${crypto.equal(Bytes.new([0xFF, 0x00]), Bytes.new([0xFF, 0x00]))}") // expect: false true
+
+  // RFC 4231's test cases 1 to 7. The fifth is the first 16 bytes of its tag, and the last two have a key longer than a block, which is hashed first.
+  print(hex(crypto.hmacSha256(filled(0x0b, 20), "Hi There"))) // expect: b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7
+  print(hex(crypto.hmacSha256("Jefe", "what do ya want for nothing?"))) // expect: 5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843
+  print(hex(crypto.hmacSha256(filled(0xaa, 20), filled(0xdd, 50)))) // expect: 773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe
+  print(hex(crypto.hmacSha256(Bytes.new([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]), filled(0xcd, 50)))) // expect: 82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b
+  print(hex(crypto.hmacSha256(filled(0x0c, 20), "Test With Truncation").slice(0, to: 16))) // expect: a3b6167473100ee06e0c796c2955552b
+  print(hex(crypto.hmacSha256(filled(0xaa, 131), "Test Using Larger Than Block-Size Key - Hash Key First"))) // expect: 60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54
+  print(hex(crypto.hmacSha256(filled(0xaa, 131), "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm."))) // expect: 9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2
+  // A key of exactly a block, which is used as it is, and one byte more, which isn't. No key and no message. Messages either side of where the padding takes
+  // another block, and a long one. From Python's `hmac`.
+  print(hex(crypto.hmacSha256("k".repeat(64), "m"))) // expect: 3b7a8d453e76edb519238a515105a57508d0f169f480ebeee120a9e7803289fa
+  print(hex(crypto.hmacSha256("k".repeat(65), "m"))) // expect: c2d7d4c2256ddb097409ec0c67e1d58fa1a007fc6932cac0d892a525d08af7cc
+  print(hex(crypto.hmacSha256("", ""))) // expect: b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad
+  print(hex(crypto.hmacSha256("key", "a".repeat(55)))) // expect: 5c753ac4cf15a28e7b5a045ba8ce75e02545a313f326021d770912f768fb53ef
+  print(hex(crypto.hmacSha256("key", "a".repeat(56)))) // expect: e9613a403652aa5873dba8b56f223826236e87559a8d8ac63190613796d2319a
+  print(hex(crypto.hmacSha256("key", "a".repeat(64)))) // expect: 77207571ea4243ad8e0f220679a62f9033b6d2f59f8d44517d8e9c4857b96fa0
+  print(hex(crypto.hmacSha256("key", "a".repeat(1000000)))) // expect: 6e7005164aec3b1035635787fbdd6b729031b2eb39915ec3bd249d52731cc7a5
+  // A key is the same key whichever way it's held.
+  print("${crypto.hmacSha256("Jefe", "x") == crypto.hmacSha256("Jefe".toBytes(), "x".toBytes())} ${crypto.hmacSha256("Jefe", "x") == crypto.hmacSha256(Redacted.new("Jefe"), "x")}") // expect: true true
+
+  // Checking one: the tag itself, and not one for another message or key, part of it, or more than it.
+  let tag = crypto.hmacSha256("Jefe", "what do ya want for nothing?")
+  print("${crypto.verifyHmacSha256("Jefe", "what do ya want for nothing?", tag)} ${crypto.verifyHmacSha256("Jefe", "what do ya want for nothing!", tag)} ${crypto.verifyHmacSha256("jefe", "what do ya want for nothing?", tag)}") // expect: true false false
+  print("${crypto.verifyHmacSha256("Jefe", "what do ya want for nothing?", tag.slice(0, to: 31))} ${crypto.verifyHmacSha256("Jefe", "what do ya want for nothing?", Bytes.join([tag, Bytes.new([0])]))} ${crypto.verifyHmacSha256("Jefe", "what do ya want for nothing?", Bytes.new([]))}") // expect: false false false
+
+  // The example in GitHub's documentation for the webhooks it sends, and what isn't that.
+  let secret = Redacted.new("It's a Secret to Everybody")
+  let header = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+  print("${signed(secret, "Hello, World!", Some(header))} ${signed(secret, "Hello, World!", Some("sha256=757107EA0EB2509FC211221CCE984B8A37570B6D7586C22C46F4379C8B043E17"))}") // expect: true true
+  print("${signed(secret, "Hello, World?", Some(header))} ${signed(secret, "Hello, World!", None)} ${signed(secret, "Hello, World!", Some("sha256="))} ${signed(secret, "Hello, World!", Some(header.slice(7)))} ${signed(secret, "Hello, World!", Some("sha256=zz"))}") // expect: false false false false false
+  print("${"sha256=${crypto.hmacSha256(secret, "Hello, World!").toHex()}" == header}") // expect: true
+
+  // Hex, back again: either case, and nothing that isn't two digits a byte.
+  print("${Bytes.fromHex("00ff7F") == Ok(Bytes.new([0, 255, 127]))}") // expect: true
+  print(["", "0", "0g", "g0", " 00", "0x00", "00 ", "é"].map(text => "${Bytes.fromHex(text).isOk()}").join(" ")) // expect: true false false false false false false false
+  print(["0", "abc", "0g", "g0", " 00", "0x00", "00 ", "00é", "=="].map(text => "${Bytes.fromHex(text).err()?.toString() ?? "taken"}").join(" | ")) // expect: it ends partway through a byte, so some of it is missing, at byte 1 | it ends partway through a byte, so some of it is missing, at byte 3 | a character that isn't a hex digit, at byte 1 | a character that isn't a hex digit, at byte 0 | a character that isn't a hex digit, at byte 0 | a character that isn't a hex digit, at byte 1 | a character that isn't a hex digit, at byte 2 | a character that isn't a hex digit, at byte 2 | a character that isn't a hex digit, at byte 0
+  print("${Bytes.fromHex("ABCDEFabcdef0123456789") == Ok(Bytes.new([0xAB, 0xCD, 0xEF, 0xAB, 0xCD, 0xEF, 0x01, 0x23, 0x45, 0x67, 0x89]))}") // expect: true
+  let all = crypto.randomBytes(300)
+  print("${Bytes.fromHex(all.toHex()) == Ok(all)}") // expect: true
+
+  // RFC 5869's test cases 1 to 3: SHA-256 with a salt and `info`, with longer ones of each, and with neither.
+  print(hex(crypto.hkdfSha256(filled(0x0b, 22), 42, salt: counting(0, 13), info: counting(0xf0, 0xfa)))) // expect: 3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865
+  print(hex(crypto.hkdfSha256(counting(0, 0x50), 82, salt: counting(0x60, 0xb0), info: counting(0xb0, 0x100)))) // expect: b11e398dc80327a1c8e7f78c596a49344f012eda2d4efad8a050cc4c19afa97c59045a99cac7827271cb41c65e590e09da3275600c2f09b8367793a9aca3db71cc30c58179ec3e87c14c01d5c1f3434f1d87
+  print(hex(crypto.hkdfSha256(filled(0x0b, 22), 42))) // expect: 8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8
+  // Nothing, and as much as it can make, from Python's `hmac`. A key is the same key whichever way it's held, and a different `info` is a different key.
+  print("${crypto.hkdfSha256("secret", 0, info: "cookies").length} ${hex(crypto.hkdfSha256("secret", 8160, salt: "salt", info: "x").slice(8152))}") // expect: 0 56a4a0e63f6875c0
+  print("${crypto.hkdfSha256(Redacted.new("secret"), 32) == crypto.hkdfSha256("secret".toBytes(), 32)} ${crypto.hkdfSha256("secret", 32, info: "a") != crypto.hkdfSha256("secret", 32, info: "b")}") // expect: true true
+  print(debug(catchPanic(() => crypto.hkdfSha256("secret", 8161).length))) // expect: Err("HKDF-SHA256 makes from 0 to 8160 bytes, and this asked for 8161")
+}

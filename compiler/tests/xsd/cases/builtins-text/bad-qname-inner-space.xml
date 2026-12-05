@@ -1,0 +1,4 @@
+<!-- wrong: qname: a space after the colon -->
+<root xmlns:p="urn:example:p">
+  <qname>p: local</qname>
+</root>

@@ -1,0 +1,44 @@
+import std/sql { Db, DbError, Pool }
+import std/fs
+
+schema sqlite {
+  create table hits (
+    id integer primary key,
+    page text not null
+  );
+}
+
+fn hit(db: Db, page: string): Result<void, DbError> {
+  try db.sql { insert into hits (page) values (${page}) }
+  return Ok()
+}
+
+fn count(db: Db) {
+  return db.sql { select count(*) from hits }
+}
+
+fn main(): Result<void, DbError> {
+  let path = "hits.db"
+  defer { let _ = fs.remove(path) }
+  let first = try Db.open(path)
+  try first.migrate()
+  first.close()
+
+  let pool = Pool.new(() => Db.open(path), max: 2)
+  print("${pool.stats().open} open")
+
+  scope s {
+    for page in ["/", "/docs", "/playground"] {
+      s.spawn(() => {
+        let _ = pool.use(db => {
+          sleep(Duration.millis(5))
+          return hit(db, page)
+        })
+      })
+    }
+  }
+
+  print("${pool.stats().open} open, ${try pool.use(db => count(db))} hits")
+  pool.close()
+  return Ok()
+}

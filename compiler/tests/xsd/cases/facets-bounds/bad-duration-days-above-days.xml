@@ -1,0 +1,4 @@
+<!-- wrong: duration-days: 31 days -->
+<root>
+  <duration-days>P31D</duration-days>
+</root>

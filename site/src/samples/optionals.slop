@@ -1,0 +1,28 @@
+type User = { name: string, nickname: string? }
+
+fn find(users: List<User>, name: string): User? {
+  return users.find(user => user.name == name)
+}
+
+fn greet(users: List<User>, name: string): string {
+  let user = find(users, name) else { return "nobody called ${name}" }
+  return "hello ${user.nickname ?? user.name}"
+}
+
+fn main() {
+  let users = [
+    User { name: "Ada", nickname: "countess" },
+    User { name: "Grace", nickname: None },
+  ]
+
+  for name in ["Ada", "Grace", "Linus"] {
+    print(greet(users, name))
+  }
+
+  let length = find(users, "Ada")?.nickname?.length
+  print("${length ?? 0}")
+
+  if let user = find(users, "Grace"), user.nickname == None {
+    print("${user.name} has no nickname")
+  }
+}

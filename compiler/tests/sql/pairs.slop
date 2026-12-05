@@ -1,0 +1,91 @@
+// Two columns that a row reads as one value, on PostgreSQL: a `Money` in `total_amount` and `total_currency`, a `ZonedDateTime` in `due_at` and
+// `due_zone`, a `Money` in columns named otherwise that can both be NULL, and a record of the program's own. `${m}` is a parameter for each column,
+// and the query is what a psql user would write. tests/money/pairs.slop has the same queries on SQLite.
+import std/decimal { Decimal }
+import std/dynamicsql
+import std/money { Money, Currency }
+import std/time { Instant, TimeZone, ZonedDateTime }
+import std/sql { Db, DbError, UniqueViolation }
+import std/env
+
+schema {
+  create table pr_orders (id int primary key, total_amount numeric(19, 4) not null, total_currency char(3) not null,
+    due_at timestamptz not null, due_zone text not null, price numeric(19, 4), price_ccy smallint,
+    size_width numeric(10, 2) not null, size_height numeric(10, 2) not null);
+  create index pr_orders_total on pr_orders (total_currency, total_amount);
+}
+
+type Size = { width: Decimal, height: Decimal }
+type Order = { id: i32, total: Money, due: ZonedDateTime }
+
+column pr_orders.total: Money
+column pr_orders.due: ZonedDateTime
+column pr_orders.price: Money { amount: price, currency: price_ccy }
+column pr_orders.size: Size
+
+fn add(db: Db, id: i32, total: Money, due: ZonedDateTime, price: Money?, size: Size) {
+  return db.sql { insert into pr_orders (id, total_amount, total_currency, due_at, due_zone, price, price_ccy, size_width, size_height) values (${id}, ${total}, ${due}, ${price}, ${size}) }
+}
+
+fn said(e: DbError): string { return "${e.state} ${e.message}" }
+
+fn main(): Result<void, DbError | UniqueViolation> {
+  let db = try Db.connect(env.get("DATABASE_URL") ?? "")
+  try db.sql { drop table if exists pr_orders }
+  try db.sql { drop table if exists sloppy_migrations }
+  try db.migrate()
+  let oslo = TimeZone.of("Europe/Oslo").expect("Oslo")
+  let due = Instant.parse("2026-11-28T23:30:00Z").expect("a moment").toZonedDateTime(oslo)
+  let nok = Money.parse("12.50 NOK").expect("NOK")
+  let yen = Money.parse("300 JPY").expect("JPY")
+  let _ = try add(db, 1, nok, due, Some(yen), Size { width: 2.5, height: 4 })
+  let _ = try add(db, 2, yen, due.withTimeZone(TimeZone.of("Asia/Tokyo").expect("Tokyo")), None, Size { width: 1, height: 1 })
+
+  // What's stored is two plain columns each, as anyone else would write them: the code, ISO's number for `price_ccy`, and the zone's name.
+  let raw = try db.sql { select total_amount::text as amount, total_currency::text as currency, due_at::text as at, due_zone::text as zone, price::text as price, price_ccy::text as ccy from pr_orders order by id }
+  for r in raw { print("${r.amount} ${r.currency} ${r.at} ${r.zone} ${r.price ?? "NULL"} ${r.ccy ?? "NULL"}") }
+  // expect: 12.5000 NOK 2026-11-28 23:30:00+00 Europe/Oslo 300.0000 392
+  // expect: 300.0000 JPY 2026-11-28 23:30:00+00 Asia/Tokyo NULL NULL
+
+  // Both columns of a pair, selected by name or by `*`, are one field of its type, named for what's before their parts.
+  let one = try db.sql { select id, total_amount, total_currency, due_at, due_zone, price, price_ccy, size_width, size_height from pr_orders where id = 1 }
+  if let o = one { print("${o.id} ${o.total} ${o.due} ${if let p = o.price { "${p}" } else { "none" }} ${o.size.width}x${o.size.height}") } // expect: 1 12.50 NOK 2026-11-29T00:30:00+01:00[Europe/Oslo] 300 JPY 2.50x4.00
+  let all = try db.sql { select * from pr_orders order by id }
+  print(all.map(o => "${o.total} ${o.due.zone.id} ${if let p = o.price { "${p}" } else { "none" }}").join(", ")) // expect: 12.50 NOK Europe/Oslo 300 JPY, 300 JPY Asia/Tokyo none
+  // One alone is its own field, as what its part is.
+  let codes = try db.sql { select total_currency from pr_orders order by id }
+  print("${codes == [Currency.NOK, Currency.JPY]}") // expect: true
+  // And into a record of the program's.
+  let orders = try db.sql<Order> { select id, total_amount, total_currency, due_at, due_zone from pr_orders order by id }
+  print(orders.map(o => "${o.id}: ${o.total}").join(", ")) // expect: 1: 12.50 NOK, 2: 300 JPY
+
+  // `${m}` where a pair goes: the right side of `set (...) =` and of a comparison, in either order.
+  let more = Money.parse("99.90 NOK").expect("NOK")
+  try db.sql { update pr_orders set (total_amount, total_currency) = ${more} where id = 1 }
+  let found = try db.sql { select id from pr_orders where (total_amount, total_currency) = ${more} }
+  let reversed = try db.sql { select id from pr_orders where (total_currency, total_amount) = ${more} }
+  let other = try db.sql { select id from pr_orders where (total_amount, total_currency) <> ${more} }
+  print("${found} ${reversed} ${other}") // expect: [1] [1] [2]
+
+  // Which PostgreSQL answers from the two-column index, written as the program sends it.
+  let _ = dynamicsql.collect(db, "set enable_seqscan = off").expect("set")
+  let plan = dynamicsql.collect(db, "explain (costs off) select id from pr_orders where (total_amount, total_currency) = ($1::numeric, $2::bpchar)", params: [Some("99.90"), Some("NOK")]).expect("explain")
+  var lines = ""
+  for batch in plan.batches {
+    for row in 0..batch.rows { lines = "${lines}${batch.text(row, 0) ?? ""}\n" }
+  }
+  print("${lines.contains("Index") && lines.contains("pr_orders_total")}") // expect: true
+  let _ = dynamicsql.collect(db, "reset enable_seqscan").expect("reset")
+
+  // A row that breaks `Money`'s rule isn't one, and nor is half of a pair that can be NULL.
+  try db.sql { insert into pr_orders values (3, 1.005, 'NOK', now(), 'Europe/Oslo', 1.00, null, 1, 1), (4, 1, 'NOK', now(), 'Europe/Olso', null, 578, 1, 1) }
+  print(if let Err(e) = db.sql { select total_amount, total_currency from pr_orders where id = 3 } { said(e) } else { "read" }) // expect: SL002 column `total_amount, total_currency`: the amount has more places than its currency has
+  print(if let Err(e) = db.sql { select price, price_ccy from pr_orders where id = 3 } { said(e) } else { "read" }) // expect: SL002 column `price, price_ccy`: only some of these are NULL: a value needs all of them, and there's none when all are NULL
+  print(if let Err(e) = db.sql { select price, price_ccy from pr_orders where id = 4 } { said(e) } else { "read" }) // expect: SL002 column `price, price_ccy`: only some of these are NULL: a value needs all of them, and there's none when all are NULL
+  print(if let Err(e) = db.sql { select due_at, due_zone from pr_orders where id = 4 } { said(e) } else { "read" }) // expect: SL002 column `due_zone`: there's no time zone called `Europe/Olso`
+
+  // An amount too big for its column is refused before it's sent, as for one column.
+  let big = Money.parse("1234567890123456 NOK").expect("16 digits")
+  print(if let Err(e) = db.sql { update pr_orders set (total_amount, total_currency) = ${big} where id = 1 } { said(e) } else { "stored" }) // expect: 22003 numeric field overflow: `1234567890123456` has more than 15 digits before the point, so it doesn't fit `pr_orders.total_amount`, which is `numeric(19, 4)`
+  return Ok()
+}

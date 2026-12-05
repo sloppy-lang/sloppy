@@ -1,0 +1,1 @@
+<w:envelope xmlns:w="urn:example:w" xmlns:a="urn:example:a" xmlns:b="urn:example:b" xmlns:c="urn:example:c"><w:head>h</w:head><a:x/><a:x/><a:x/><w:tail>t</w:tail></w:envelope>

@@ -1,0 +1,180 @@
+// Settings on the real thing: a connection's from its startup options, a transaction's with `set local`, and one query's cancelled on this side.
+import std/time { Duration }
+import std/sql { Db, UniqueViolation, DbError }
+import std/env
+
+schema {
+  create table settings_notes (id bigint primary key, body text not null);
+}
+
+fn add(db: Db, id: int): Result<void, UniqueViolation | DbError> {
+  try db.sql { insert into settings_notes (id, body) values (${id}, 'x') }
+  return Ok()
+}
+
+fn count(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from settings_notes }
+}
+
+fn setting(db: Db, name: string): Result<string?, DbError> {
+  return db.sql { select current_setting(${name}) as value }
+}
+
+fn isolation(db: Db): Result<string?, DbError> {
+  return db.sql { select current_setting('transaction_isolation') as value }
+}
+
+fn sleepFor(db: Db, seconds: float): Result<void, DbError> {
+  let _ = try db.sql { select pg_sleep(${seconds}) }
+  return Ok()
+}
+
+fn sleepWithin(db: Db, seconds: float, ms: int): Result<void, DbError> {
+  let _ = try db.sql { select pg_sleep(${seconds}) }.timeout(Duration.millis(ms))
+  return Ok()
+}
+
+// Each row takes the server 20 ms, and is big enough that it's sent straight away rather than buffered. A stream's `.timeout` covers all of it, not one batch.
+// How many rows a stream of them has.
+fn idsIn(db: Db): Result<int, DbError> {
+  let rows = try db.sql { select id from settings_notes }.stream(fetch: 10)
+  defer rows.close()
+  var seen = 0
+  while let _ = try rows.next() {
+    seen += 1
+  }
+  return Ok(seen)
+}
+
+fn slowRows(db: Db, upto: int, ms: int) {
+  return db.sql { select n, repeat('x', 10000) as pad from generate_series(1, ${upto}::bigint) n, lateral (select pg_sleep(0.02 + n * 0)) s }.stream(fetch: 1).timeout(Duration.millis(ms))
+}
+
+fn streamWithin(db: Db, upto: int, ms: int): string {
+  let rows = slowRows(db, upto, ms) else { return "didn't start" }
+  defer rows.close()
+  var seen = 0
+  while true {
+    match rows.next() {
+      Ok(Some(_)) => seen += 1
+      Ok(None) => return "all ${seen}"
+      Err(e) => return "${seen > 0}, then ${e}"
+    }
+  }
+}
+
+// One closed early inside a transaction has the rest read and dropped, which isn't held to its deadline, and neither is what comes after.
+fn closedInTime(db: Db): Result<void, DbError> {
+  return db.transaction(() => {
+    let rows = try slowRows(db, 20, 100)
+    let _ = try rows.next()
+    rows.close()
+    try sleepFor(db, 0.2)
+    return Ok()
+  })
+}
+
+fn streamTimeouts(db: Db): Result<void, DbError> {
+  print(streamWithin(db, 1000, 150))
+  try sleepFor(db, 0.2)
+  print(streamWithin(db, 3, 2000))
+  print(said(closedInTime(db)))
+  return Ok()
+}
+
+fn reset(db: Db): Result<void, DbError> {
+  try db.sql { drop table if exists settings_notes }
+  try db.sql { create table settings_notes (id bigint primary key, body text not null) }
+  return Ok()
+}
+
+fn failed(e: UniqueViolation | DbError): string {
+  return match e {
+    UniqueViolation { constraint, message: _ } => "unique ${constraint}"
+    DbError { state, message } => "${state}: ${message}"
+  }
+}
+
+fn said(r: Result<void, DbError>): string {
+  return match r {
+    Ok(_) => "ok"
+    Err(e) => e.toString()
+  }
+}
+
+fn run(url: string): Result<void, UniqueViolation | DbError> {
+  let db = try Db.connect(url, statementTimeout: Duration.seconds(30), lockTimeout: Duration.millis(1500), applicationName: "sloppy settings")
+  try reset(db)
+  print("${try setting(db, "statement_timeout") ?? ""} ${try setting(db, "lock_timeout") ?? ""} ${try setting(db, "application_name") ?? ""}") // expect: 30s 1500ms sloppy settings
+  // `reset all` goes back to what it connected with, which is what a pool needs.
+  try db.sql { set statement_timeout = 5 }
+  try db.sql { reset all }
+  print(try setting(db, "statement_timeout") ?? "") // expect: 30s
+
+  // A query's own timeout cancels it here, and what's next is as it was.
+  print(said(sleepWithin(db, 10.0, 100))) // expect: 57014: canceling statement due to statement timeout
+  print(said(sleepWithin(db, 0.01, 2000))) // expect: ok
+  print(try setting(db, "statement_timeout") ?? "") // expect: 30s
+  // A stream's, which is for all of it.
+  try streamTimeouts(db)
+  // expect: true, then 57014: canceling statement due to statement timeout
+  // expect: all 3
+  // expect: ok
+
+  // A transaction's, which ends with it.
+  let timed = db.transaction(() => {
+    try add(db, 1)
+    print(try setting(db, "statement_timeout") ?? "") // expect: 50ms
+    try sleepFor(db, 10.0)
+    return Ok()
+  }, statementTimeout: Duration.millis(50))
+  if let Err(e) = timed { print(failed(e)) } // expect: 57014: canceling statement due to statement timeout
+  print("${try count(db)} ${try setting(db, "statement_timeout") ?? ""}") // expect: 0 30s
+
+  let levels = db.transaction(() => {
+    print(try isolation(db) ?? "") // expect: serializable
+    try add(db, 2)
+    return Ok()
+  }, isolation: .Serializable, readOnly: true)
+  if let Err(e) = levels { print(failed(e)) } // expect: 25006: cannot execute INSERT in a read-only transaction
+  print(try isolation(db) ?? "") // expect: read committed
+
+  let nested = db.transaction(() => {
+    try db.transaction(() => add(db, 3), isolation: .RepeatableRead)
+    return Ok()
+  })
+  if let Err(e) = nested { print(failed(e)) } // expect: SL004: isolation, readOnly and timeouts are for the outermost transaction, and this one is inside another
+
+  // What `begin` sets goes with the transaction's first statement, so a setting the server refuses is that statement's error, a stream's too.
+  let tooLong = Duration.seconds(100000000)
+  let refused = db.transaction(() => add(db, 6), statementTimeout: tooLong)
+  if let Err(e) = refused { print(failed(e)) } // expect: 22023: invalid value for parameter "statement_timeout": "100000000000"
+  print("${try idsIn(db)}") // expect: 0
+  let streamed = db.transaction(() => {
+    let _ = try idsIn(db)
+    return Ok()
+  }, statementTimeout: tooLong)
+  print(said(streamed)) // expect: 22023: invalid value for parameter "statement_timeout": "100000000000"
+  print("${try count(db)} ${db.transaction(() => Ok(), statementTimeout: tooLong) is Ok(_)}") // expect: 0 true
+
+  // A lock another connection holds is waited on for the transaction's `lockTimeout`.
+  let other = try Db.connect(url)
+  try add(db, 4)
+  try other.sql { begin }
+  try other.sql { lock table settings_notes in access exclusive mode }
+  let locked = db.transaction(() => add(db, 5), lockTimeout: Duration.millis(30))
+  if let Err(e) = locked { print(failed(e)) } // expect: 55P03: canceling statement due to lock timeout
+  try other.sql { rollback }
+  print("${try count(db)}") // expect: 1
+  return Ok()
+}
+
+// Without tasks the same deadline is kept by polling, and cancelled there and then.
+fn main(): Result<void, UniqueViolation | DbError> {
+  try run(env.get("DATABASE_URL") ?? "")
+  // What the URL says goes first, and what's asked for here goes after it.
+  let url = "${env.get("DATABASE_URL") ?? ""}?options=-c%20work_mem%3D5MB&application_name=from_the_url"
+  let db = try Db.connect(url, lockTimeout: Duration.seconds(2))
+  print("${try setting(db, "work_mem") ?? ""} ${try setting(db, "lock_timeout") ?? ""} ${try setting(db, "application_name") ?? ""}") // expect: 5MB 2s from_the_url
+  return Ok()
+}

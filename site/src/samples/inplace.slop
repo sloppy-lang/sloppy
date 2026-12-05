@@ -1,0 +1,32 @@
+import std/collections { MutMap, MutSet }
+
+mutable type Shelf = { name: string, var lent: int, books: MutList<string> }
+
+fn Shelf.lend(self, title: string) {
+  if let at = self.books.indexOf(title) {
+    let _ = self.books.remove(at)
+    self.lent += 1
+  }
+}
+
+fn main() {
+  let shelf = Shelf { name: "hall", lent: 0, books: MutList.empty() }
+  shelf.books.push("Emma")
+  shelf.books.push("Dune")
+  shelf.books[0] = "Persuasion"
+  shelf.lend("Dune")
+
+  let readers: MutMap<string, string> = MutMap.empty()
+  readers.put("Dune", "Ada")
+
+  let seen: MutSet<string> = MutSet.empty()
+  seen.add("Dune")
+  seen.add("Dune")
+
+  print("${shelf.name}: ${shelf.books}, ${shelf.lent} lent")
+  print("${readers} ${seen}")
+
+  let kept = shelf.books.freeze()
+  shelf.books.push("Beowulf")
+  print("${kept} and ${shelf.books}")
+}

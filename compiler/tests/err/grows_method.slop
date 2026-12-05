@@ -1,0 +1,12 @@
+// A method of a generic type that calls itself on a bigger one each time grows as a function does, so it's refused at that call. The type
+// only holds what it's given, and isn't what's said to be wrong.
+type Box<T> = { v: T }
+
+fn Box.grow(self, n: int): int {
+  if n == 0 { return 0 }
+  return Box { v: [self.v] }.grow(n - 1) // error `Box { v: [self.v] }.grow(n - 1)`: `grow` is given a type 49 deep here
+}
+
+fn main() {
+  print("${Box { v: 1 }.grow(3)}")
+}

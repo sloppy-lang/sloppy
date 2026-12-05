@@ -1,0 +1,54 @@
+import std/sql { Db, UniqueViolation, DbError }
+
+// An `update` whose `set` takes changes: a parameter alone on the right of an assignment is a value or a change of one, and a change
+// that keeps leaves its column out of what's sent. Nothing set is no `update`: with a `returning` it's the row as it is, and without
+// one it's 0. A statement that sets something whatever the changes say is still sent. What can go wrong is what the whole statement can.
+schema sqlite {
+  create table users (
+    id integer primary key,
+    name text not null,
+    email text not null unique,
+    display_name text,
+    age integer not null default 0
+  );
+}
+
+type User = { id: int, name: string, email: string, nickname: string?, age: int }
+type UpdateProfile = changes User { name, email, nickname }
+
+fn update(db: Db, id: int, patch: UpdateProfile) {
+  return db.sql {
+    update users set
+      name = ${patch.name},
+      email = ${patch.email},
+      display_name = ${patch.nickname}
+    where id = ${id}
+    returning id, name, email, display_name
+  }
+}
+
+fn rename(db: Db, id: int, name: string) {
+  return db.sql { update users set name = ${name}, age = age + 1 where id = ${id} }
+}
+
+fn count(db: Db, id: int, patch: UpdateProfile) {
+  return db.sql { update users set name = ${patch.name}, age = age + 1 where id = ${id} }
+}
+
+fn main(): Result<void, UniqueViolation | DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try db.sql { insert into users (name, email) values ('Ada', 'ada@x'), ('Bo', 'bo@x') }
+  print(debug(try update(db, 1, UpdateProfile { nickname: .Set(Some("Countess")) }))) // expect: Some({ id: 1, name: "Ada", email: "ada@x", displayName: Some("Countess") })
+  print(debug(try update(db, 1, UpdateProfile { name: .Set("Ada L"), nickname: .Set(None) }))) // expect: Some({ id: 1, name: "Ada L", email: "ada@x", displayName: None })
+  print(debug(try update(db, 1, UpdateProfile {}))) // expect: Some({ id: 1, name: "Ada L", email: "ada@x", displayName: None })
+  print(debug(try update(db, 9, UpdateProfile {}))) // expect: None
+  print(debug(try update(db, 1, UpdateProfile { name: .Set("A"), email: .Set("a@x"), nickname: .Set(Some("n")) }))) // expect: Some({ id: 1, name: "A", email: "a@x", displayName: Some("n") })
+  match update(db, 2, UpdateProfile { email: .Set("a@x") }) {
+    Ok(_) => print("took it")
+    Err(e) => print("refused: ${e}") // expect: refused: UNIQUE constraint failed: users.email
+  }
+  print("${try rename(db, 2, "Bob")} ${try count(db, 2, UpdateProfile {})} ${try count(db, 2, UpdateProfile { name: .Set("Bobby") })}") // expect: 1 1 1
+  print(debug(try db.sql { select name, age from users order by id })) // expect: [{ name: "A", age: 0 }, { name: "Bobby", age: 3 }]
+  return Ok()
+}

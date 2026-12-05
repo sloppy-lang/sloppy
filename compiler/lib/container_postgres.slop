@@ -1,0 +1,99 @@
+// What `import std/container` adds in a program that uses PostgreSQL, which has a `Db` to do it with: test databases, created and dropped over a
+// connection. Each is named by its URL, as `pg.url(database: "app")` returns, so these work on a server that was only named as well as on one started here.
+//
+//   fixture golden(lifetime: .Run): string {
+//     let url = (try use(server)).url(database: "app")
+//     try container.freshDatabase(url)
+//     let db = try Db.connect(url)
+//     try db.migrate()
+//     db.close() // nothing can be connected to what's copied
+//     provide url
+//   }
+//
+//   fixture database(lifetime: .Test): string {
+//     let url = try container.cloneDatabase(try use(golden))
+//     defer container.dropDatabase(url)
+//     provide url
+//   }
+import std/dynamicsql
+import std/sql { Db }
+import std/env
+
+schema {}
+
+// A name quoted for PostgreSQL, so it can contain anything.
+fn quoted(name: string): string {
+  return "\"${name.replace("\"", "\"\"")}\""
+}
+
+// A URL in three parts: everything before the database's name, the name, and the options with their `?`, or "". Another database on the same
+// server, with the same options, is the first, a name and the last.
+fn database_of(url: string): Result<(string, string, string), Error> {
+  let (address, options) = url.splitOnce("?") ?? (url, "")
+  let (_, rest) = address.splitOnce("://") else { return Err(Error("`${url}` isn't a URL, as `postgres://user@host:5432/name` is, so there's no telling its database from its server")) }
+  let slash = rest.lastIndexOf("/") else { return Err(Error("`${url}` names no database")) }
+  let name = rest.slice(slash + 1)
+  if name.isEmpty() { return Err(Error("`${url}` names no database")) }
+  return Ok((address.slice(0, to: address.length - name.length), name, if options.isEmpty() { "" } else { "?${options}" }))
+}
+
+// Where databases are created and dropped from, since neither can be done from inside the database itself.
+fn beside(url: string): Result<Db, Error> {
+  let (server, _, options) = try database_of(url)
+  let db = Db.connect("${server}postgres${options}") else e { return Err(Error("connecting to the server of `${url}`: ${e.message}")) }
+  return Ok(db)
+}
+
+fn told(db: Db, sql: string): Result<void, Error> {
+  let _ = dynamicsql.collect(db, sql) else e { return Err(Error(e.message)) }
+  return Ok()
+}
+
+// An empty database at this URL, replacing what was there, whoever is connected to it.
+pub fn freshDatabase(url: string): Result<void, Error> {
+  let (_, name, _) = try database_of(url)
+  let db = try beside(url)
+  defer db.close()
+  try told(db, "drop database if exists ${quoted(name)} with (force)").context("dropping `${name}`")
+  return told(db, "create database ${quoted(name)}").context("creating `${name}`")
+}
+
+// A copy of a database, with everything in it, and the copy's URL: what a test starts from, in tens of milliseconds, where setting it up from nothing takes as long as
+// migrating does. PostgreSQL rejects it while anything's connected to the source, so close what filled it first.
+//
+// Under `sloppy test`, a copy's name says which run it's for, and copies left by an earlier run of the same `--watch`, as when an edit stops one, are dropped first.
+pub fn cloneDatabase(template: string): Result<string, Error> {
+  let (server, name, options) = try database_of(template)
+  let db = try beside(template)
+  defer db.close()
+  // Under 64 bytes with the rest of its name, as PostgreSQL keeps no more of a name, and cut where a character starts.
+  var stem = "${name.cut(23)}_copy_"
+  if let broker = env.get("SLOPPY_TEST_BROKER") {
+    // Its directory's name is made up for each `sloppy test`, and one `--watch` is one of those.
+    let dir = broker.stripSuffix("/s") ?? broker
+    stem = "${stem}${dir.slice(dir.length - 6.min(dir.length))}_"
+    let mine = "${stem}${env.get("SLOPPY_TEST_RUN") ?? "0"}_"
+    let left = dynamicsql.collect(db, "select datname from pg_database where starts_with(datname, $1) and not starts_with(datname, $2)", params: [stem, mine]) else e { return Err(Error("looking for copies left behind: ${e.message}")) }
+    for batch in left.batches {
+      for row in 0..batch.rows {
+        // Another part of this run may have got to it first.
+        let _ = told(db, "drop database if exists ${quoted(batch.text(row, 0) ?? "")} with (force)")
+      }
+    }
+    stem = mine
+  }
+  // The server supplies what makes this name unique, as it's the one thing they all share.
+  let said = dynamicsql.collect(db, "select pg_backend_pid() || '_' || ((extract(epoch from clock_timestamp()) * 1000000)::bigint % 10000000000)") else e { return Err(Error(e.message)) }
+  let copy = "${stem}${said.batches.first()?.text(0, 0) ?? ""}"
+  try told(db, "create database ${quoted(copy)} template ${quoted(name)}").context("copying `${name}`")
+  return Ok("${server}${copy}${options}")
+}
+
+// Drops a database, whoever's connected to it; fine if it or the server is already gone.
+pub fn dropDatabase(url: string) {
+  let parts = database_of(url) else { return }
+  let (_, name, _) = parts
+  let db = beside(url) else { return }
+  defer db.close()
+  let _ = told(db, "drop database if exists ${quoted(name)} with (force)")
+}

@@ -1,0 +1,39 @@
+interface Priced { fn cents(self): int }
+
+type Book: Priced = { title: string, price: int }
+type Coffee: Priced = { size: string }
+
+fn Book.cents(self) { return self.price }
+fn Coffee.cents(self) { return if self.size == "large" { 450 } else { 350 } }
+
+type Pair<A, B> = { first: A, second: B }
+
+fn Pair.swapped(self): Pair<B, A> {
+  return Pair { first: self.second, second: self.first }
+}
+
+fn largest<T: Ord>(a: T, b: T): T {
+  return if a < b { b } else { a }
+}
+
+fn total<T: Priced>(items: List<T>): int {
+  var sum = 0
+  for item in items {
+    sum += item.cents()
+  }
+  return sum
+}
+
+fn dearest<T: Priced>(items: List<T>): T? {
+  return items.sortedBy(item => -item.cents()).first()
+}
+
+fn main() {
+  print("${largest(3, 7)} ${largest("pear", "apple")}")
+  let books = [Book { title: "Dune", price: 900 }, Book { title: "Emma", price: 700 }]
+  print("${total(books)} ${total([Coffee { size: "large" }])}")
+  if let book = dearest(books) {
+    print(book.title)
+  }
+  print("${Pair { first: 1, second: "one" }.swapped()}")
+}

@@ -1,0 +1,4 @@
+<!-- wrong: date-time: a second past 24:00:00 -->
+<root>
+  <date-time>2026-03-14T24:00:01</date-time>
+</root>

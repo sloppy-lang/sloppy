@@ -1,0 +1,52 @@
+// A property a record can't have, as `type`, that a schema requires. The document beside this is written by hand, as a server here can't
+// have one: `Shape` requires `type`, so a body with a `Shape` anywhere in it is a `json.Value`, while what's answered with is still a `Shape`.
+// `Label`'s `x-note` isn't required, so a `Label` is sent as it is, and so is `Delivery`, whose `type` is its tag.
+import std/fetch
+import std/http
+import std/json
+import std/openapi
+
+let api = openapi.client("openapi_client_required.json")
+
+type Named: Marshal = { name: string }
+type LabelIn: Marshal = { text: string }
+type ShapePath: Marshal = { id: int }
+type Delivery: Marshal =
+  | Pickup
+  | Courier { name: string }
+
+fn text(value: json.Value?): string { return value?.asString() ?? "${value?.asInt() ?? -1}" }
+
+fn routes(): http.Api<void> {
+  return http.api()
+    .get<Path = ShapePath>("/shapes/:id", req => Ok(Named { name: "shape ${req.path.id}" }))
+    .post<Body = json.Value>("/shapes", req => Ok(Named { name: "${text(req.body.get("type"))} ${text(req.body.get("name"))}" }))
+    .post<Body = json.Value>("/drawings", req => Ok(Named { name: "${text(req.body.get("title"))} ${text(req.body.get("shapes")?.at(0)?.get("type"))}" }))
+    .post<Body = json.Value>("/sized", req => Ok(Named { name: "${text(req.body.get("type"))} ${text(req.body.get("size"))}" }))
+    .post<Body = LabelIn>("/labels", req => Ok(Named { name: req.body.text }))
+    .post<Body = Delivery>("/deliveries", req => Ok(Named { name: match req.body { .Pickup => "pickup", .Courier { name } => "courier ${name}" } }))
+}
+
+fn main(): Result<void> {
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  scope s {
+    s.spawn(() => routes().app.serve(server))
+    let shop = api.Api { client: fetch.client(timeout: Duration.seconds(5)), base: "http://127.0.0.1:${server.port}" }
+    // An answer is read into the record, without `type`.
+    if let Ok(shape) = shop.getShape(3) { print(shape.name) } // expect: shape 3
+    // A body that has to have `type` is written whole, as JSON.
+    let sun = try json.parse("{\"type\": \"circle\", \"name\": \"sun\"}").context("a shape")
+    if let Ok(made) = shop.addShape(sun) { print(made.name) } // expect: circle sun
+    // So is one with a `Shape` in a list, and one that's a `Shape` and more.
+    let drawing = try json.parse("{\"title\": \"sky\", \"shapes\": [{\"type\": \"circle\", \"name\": \"sun\"}]}").context("a drawing")
+    if let Ok(made) = shop.addDrawing(drawing) { print(made.name) } // expect: sky circle
+    let sized = try json.parse("{\"type\": \"square\", \"name\": \"box\", \"size\": 4}").context("a sized shape")
+    if let Ok(made) = shop.addSized(sized) { print(made.name) } // expect: square 4
+    // A property that can be left out is, and the record is the body.
+    if let Ok(made) = shop.addLabel(api.Label { text: "hello" }) { print(made.name) } // expect: hello
+    // A union's `type` is its tag.
+    if let Ok(made) = shop.setDelivery(.Courier { name: "Ada" }) { print(made.name) } // expect: courier Ada
+    server.stop()
+  }
+  return Ok()
+}

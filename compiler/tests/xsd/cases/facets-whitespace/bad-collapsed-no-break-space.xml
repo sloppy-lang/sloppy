@@ -1,0 +1,4 @@
+<!-- wrong: collapsed: a no-break space between a and b, which is not whitespace to XML -->
+<root>
+  <collapsed>a&#xA0;b</collapsed>
+</root>

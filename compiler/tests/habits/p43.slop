@@ -1,0 +1,2 @@
+fn f(a: i64): int64 { return a }
+fn main() {}

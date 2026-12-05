@@ -1,0 +1,96 @@
+import std/collections { Map, MutMap }
+
+// What can go wrong with `xs[i]`, tuples and literals where floats belong.
+type Size =
+  | Fixed(float)
+  | Fit
+
+type Open = { id: int }
+fn Open.compare(self, other: Open): string { return "backwards" }
+
+fn indexing(xs: List<int>, m: Map<string, int>, text: string, opt: List<int>?, n: float, wide: i32) {
+  let a = m["k"] // error `m`: `Map<string, int>` can't be indexed, because a key might not be there
+  let b = text[0] // error: a `string` can't be indexed
+  let c = opt[0] // error: `List<int>?` might be empty, so it can't be indexed directly
+  let d = n[0] // error: `float` can't be indexed
+  let e = xs["0"] // error: an index: expected `int`, but this is `string`
+  let f = xs[wide] // error: an index: expected `int`, but this is `i32`
+  xs[0] = 1 // error: a `List` can't change, so this can't be assigned to
+}
+
+fn assigning(ms: MutList<int>, mm: MutMap<string, int>) {
+  ms[0] = "x" // error: expected `int`, but this is `string`
+  mm["k"] = 1 // error `mm`: `MutMap<string, int>` can't be indexed
+  ms["a"] = 1 // error: an index: expected `int`, but this is `string`
+  (1 + 2) = 3 // error: Only variables, `var` fields and items of a `MutList` can.
+}
+
+fn strings(words: MutList<string>) {
+  words[0] += "x" // error: this operator needs a number, but this is `string`
+}
+
+fn literals(n: int, big: f32) {
+  let a: float = n // error: expected `float`, but this is `int`
+  let b: float = n + 1 // error: expected `float`, but this is `int`
+  let c = n * 1.5 // error: `*` needs both sides to match, but these are `int` and `float`
+  let d: int = 1.5 // error: expected `int`, but this is `float`
+  let e: float = 99999999999999999999 // error: A number this long has to be written as a float
+  let v = 1
+  let f: float = v // error: expected `float`, but this is `int`
+  let g = if n > 0 { n } else { 2.5 } // error: the branches of this `if` have to agree
+  let g2 = [v / 2, 0.5] // error: the items of a list have to agree
+  let h: string = 1 // error: expected `string`, but this is `int`
+  let k: Size = .Fixed(n) // error: expected `float`, but this is `int`
+  let l: float = "${n}" // error: expected `float`, but this is `string`
+  let m = big + 1.5
+  let o: float = m // error: expected `float`, but this is `f32`
+}
+
+fn tuples(p: (int, string)) {
+  let (a, b, c) = p // error: this tuple holds 2 values, but the pattern has 3
+  let (d, e) = 5 // error: this pattern takes a tuple apart, but the value is `int`
+  let f: (int, int) = p // error: expected `(int, int)`, but this is `(int, string)`
+  let g: (int, string) = (1, 2) // error: the field `1`: expected `string`, but this is `int`
+  let h = p[2] // error: `(int, string)` holds 2, so there's no `[2]`
+  let at = 1
+  let h2 = p[at] // error: so which one is read has to be a number written here
+  let h5 = p?.[0] // error: `?.[` is for what might be empty, but `(int, string)` is never empty
+  let h6 = Some(p)?.[2] // error: `(int, string)` holds 2, so there's no `[2]`
+  let i = p == (1, 2) // error: the field `1`: expected `string`, but this is `int`
+  p[0] = 2 // error: the parts of `(int, string)` can't change
+  let j = (1, 2, 3, 4, 5, 6, 7, 8, 9) // error: a tuple can hold at most 8 values, and this has 9
+  var (k, l) = p // error: `var` takes a single name
+}
+
+fn refutable(o: int?, s: Size, p: (int?, int)) {
+  let (x, 1) = p // error: this pattern doesn't match every value: it would miss `(_, _)`
+  let Some(y) = o // error: this pattern doesn't match every value: it would miss `None`
+  let .Fixed(z) = s // error: this pattern doesn't match every value: it would miss `Fit`
+  let (w, v) = p else { return } // error `(w, v)`: this pattern always matches, so the `else` can never run
+  let Some(u) = o else { print("x") } // error `else`: the `else` of a `let` has to leave this block
+  let Some(t) = o else e { return } // error: `else` can only name the error after a plain name
+}
+
+fn exhaustive(p: (int?, bool)): int {
+  return match p { // error: this `match` doesn't handle `(None, false)`
+    (Some(_), _) => 1
+    (None, true) => 2
+  }
+}
+
+fn ordering(items: List<Open>, flags: List<bool>, recs: List<(int, Open)>) {
+  let a = items.sortedBy((i) => i) // error: `sortedBy` needs a key that has an order, and `Open` doesn't
+  let b = flags.sortedBy((f) => f) // error: `sortedBy` needs a key that has an order, and `bool` doesn't
+  let c = recs.sortedBy((r) => r) // error: `sortedBy` needs a key that has an order, and `(int, Open)` doesn't
+  let d = (1, true) < (2, false) // error: `(int, bool)` has no order
+  let e = Open { id: 1 } < Open { id: 2 } // error: Give it a `compare(self, other): int` method
+}
+
+fn loops(r: int) {
+  for i, x in 0..3 { print("${x}") } // error: a range is already its own indexes
+  for i, 5 in [1] { } // error `5`: expected a loop variable's name, but found `5`
+}
+
+fn generic<T>(a: T, b: T): bool {
+  return (a, 1) < (b, 2) // error: `(T, int)` has no order
+}

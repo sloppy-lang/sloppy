@@ -1,0 +1,20 @@
+import std/crypto
+import std/format { Redacted }
+
+type User = { email: string, otpKey: Redacted<string>, lastStep: int }
+
+// A new key and what the user's app scans to take it, once. The key's `base32()` is what's kept as `otpKey`.
+fn enrol(email: string): (crypto.OtpKey, Redacted<string>) {
+  let key = crypto.generateOtpKey()
+  return (key, crypto.Totp { key }.uri(account: email, issuer: "Shop"))
+}
+
+// The period a good code is for, to keep as `lastStep`, or `None` for a wrong code or one that's been used.
+fn signIn(user: User, code: string): int? {
+  let key = crypto.otpKeyFromBase32(user.otpKey) else { return None }
+  let step = crypto.Totp { key }.verify(code) else { return None }
+  if step <= user.lastStep { return None }
+  return step
+}
+
+fn main() {}

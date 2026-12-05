@@ -1,0 +1,12 @@
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:inc" xmlns:t="urn:example:inc" elementFormDefault="qualified">
+  <xs:include schemaLocation="types.xsd"/>
+  <xs:include schemaLocation="more/elements.xsd"/>
+  <xs:element name="order">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="t:line" maxOccurs="unbounded"/>
+        <xs:element name="total" type="t:Money"/>
+      </xs:sequence>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>

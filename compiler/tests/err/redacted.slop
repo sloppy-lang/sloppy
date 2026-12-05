@@ -1,0 +1,17 @@
+// Getting at what a `Redacted` holds is something a program has to say it means.
+import std/json
+import std/format { Redacted }
+
+// What it holds still has to be something that can be read.
+type Inside = { x: int, check: fn(int): bool }
+type Wire: Marshal = { password: Redacted<Inside> } // error: `check` is a function
+
+fn main() {
+  let password = Redacted.new("hunter2")
+  print(password.value) // error: `value`
+  let _ = Redacted { value: "hunter2" } // error: can't be written out directly
+  print(password) // error: expected `string`
+  let bare: string = password // error: expected `string`
+  print("${Redacted("x")}") // error: Write `Redacted.new(...)`.
+  print(bare)
+}

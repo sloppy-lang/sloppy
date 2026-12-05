@@ -1,0 +1,15 @@
+fn divisors(n: int): int {
+  var found = 0
+  for d in 1..=n {
+    if n % d == 0 { found += 1 }
+  }
+  return found
+}
+
+fn main() {
+  let numbers = [360360, 500000, 720720, 999983]
+  let counts = numbers.parallelMap(n => divisors(n))
+  for i, n in numbers {
+    print("${n} has ${counts[i]} divisors")
+  }
+}

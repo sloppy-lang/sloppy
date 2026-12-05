@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<?xml-stylesheet type="text/xsl" href="feed.xsl"?>
+<!-- A feed with a second namespace in it, and a third on one element. -->
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/elements/1.1/" xml:lang="en">
+  <title type="text">Notes &amp; queries</title>
+  <link href="https://example.org/" rel="alternate"/>
+  <link href="https://example.org/feed.atom" rel="self" type="application/atom+xml"/>
+  <updated>2026-11-20T10:00:00Z</updated>
+  <id>urn:uuid:60a76c80-d399-11d9-b93C-0003939e0af6</id>
+  <author>
+    <name>Ada Lovelace</name>
+  </author>
+  <entry>
+    <title>First</title>
+    <link href="https://example.org/2026/first?a=1&amp;b=2"/>
+    <id>urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6a</id>
+    <updated>2026-11-19T18:30:02Z</updated>
+    <dc:creator>Grace Hopper</dc:creator>
+    <dc:subject>compilers</dc:subject>
+    <dc:subject>moths</dc:subject>
+    <summary type="html">&lt;p&gt;It &lt;em&gt;was&lt;/em&gt; a moth.&lt;/p&gt;</summary>
+  </entry>
+  <entry>
+    <title>Second, with markup</title>
+    <link href="https://example.org/2026/second"/>
+    <id>urn:uuid:1225c695-cfb8-4ebb-aaaa-80da344efa6b</id>
+    <updated>2026-11-20T09:15:00Z</updated>
+    <content type="xhtml">
+      <div xmlns="http://www.w3.org/1999/xhtml"><p>One <b>bold</b> word, and <![CDATA[<raw> text]]>.</p></div>
+    </content>
+  </entry>
+</feed>

@@ -1,0 +1,13 @@
+import std/http
+
+type UserPath: Marshal = { id: int }
+
+fn main(): Result<void> {
+  return http.api()
+    .get("/health", _ => Ok("up"))
+    .versions(["1", "2"], resolve: [http.byHeader("API-Version"), http.byPrefix("/v")], defaultVersion: "1")
+    .get<Path = UserPath>("/users/:id", req => Ok("first ${req.path.id}"))
+    .get<Path = UserPath>("/users/:id", req => Ok("second ${req.path.id}")).since("2")
+    .group("Reports", prefix: "/reports", defaultVersion: "2") { g => g.get("/daily", _ => Ok("daily")) }
+    .listen("127.0.0.1", 8080)
+}

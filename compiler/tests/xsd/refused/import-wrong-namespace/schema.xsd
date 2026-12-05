@@ -1,0 +1,5 @@
+<!-- Refused: The import says namespace="urn:example:other", and the file it names has the target namespace urn:example:different. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:example:t" xmlns:o="urn:example:other">
+  <xs:import namespace="urn:example:other" schemaLocation="other.xsd"/>
+  <xs:element name="root" type="o:Code"/>
+</xs:schema>

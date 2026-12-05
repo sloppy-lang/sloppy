@@ -1,0 +1,309 @@
+// Logging that works with no setup, can be turned up from outside the program, and costs next to nothing when off. `let logger = log.Logger("orders")` names a
+// logger, and `logger.info("placed ${order.id}")` writes a line. The message isn't built if the level is off, and each `${...}` is also a field named after what
+// was written, for sinks that use fields. With no `setup`, lines go to stdout at `info`. `SLOPPY_LOG=info,orders=debug,orders.billing=trace` sets levels by name
+// from outside, and a name covers the names below it, split on dots. `SLOPPY_LOG_FORMAT=json` writes a JSON object per line.
+//
+// Writing never holds up the program. Stdout is written directly when that can't block; otherwise stdout and each file get a thread of their own, fed from a buffer
+// that drops lines when full and reports it. What's buffered is written at the end, whether by returning from `main`, `exit`, a panic or SIGTERM. A `Redacted` value
+// shows as `***` here as everywhere.
+import std/json
+import std/tasks { TaskLocal }
+import std/env
+import std/io { stderr }
+
+extern "sl_log.h" {
+  type Held
+  fn sl_log_enabled(logger: string, level: int): bool
+  fn sl_log_rule(logger: string): int
+  fn sl_log_rules(rules: string)
+  fn sl_log_unruled(level: int)
+  fn sl_log_config(): Held?
+  fn sl_log_other_core(): bool
+  fn sl_log_first_complaint(): bool
+  fn sl_log_install(config: Held, flush: Held)
+  fn sl_log_now(): int
+  fn sl_log_stamp(nanos: int, utc: bool): string
+  fn sl_log_stdout(line: string)
+  fn sl_log_stdout_flush()
+  fn sl_log_file(path: string, rotate: int, size: int, keep: int): int
+  fn sl_log_file_write(file: int, line: string)
+  blocking fn sl_log_wait(file: int) // waits up to 2 s for a writer to catch up
+  fn sl_log_ending(): bool
+  fn sl_colors_for(fd: int): bool
+}
+
+// How much something matters, from least to most. `Off` is for a rule or sink that takes none of it.
+pub type Level =
+  | Trace
+  | Debug
+  | Info
+  | Warn
+  | Error
+  | Off
+
+fn Level.rank(self): int {
+  return match self {
+    .Trace => 0
+    .Debug => 1
+    .Info => 2
+    .Warn => 3
+    .Error => 4
+    .Off => 5
+  }
+}
+
+pub fn Level.toString(self): string { // `trace`, `debug` and so on, as rules write them
+  return match self {
+    .Trace => "trace"
+    .Debug => "debug"
+    .Info => "info"
+    .Warn => "warn"
+    .Error => "error"
+    .Off => "off"
+  }
+}
+
+// One `${...}` of a message, or one value from `log.context`. `name` is what was written, as `order.id`, and `value` is its encoded form if it's `Marshal`, or else its text.
+pub alias Field = TemplatePart
+
+// One log line, whatever a sink makes of it.
+pub type Record = {
+  at: int, // nanoseconds since 1970
+  level: Level,
+  logger: string,
+  message: string,
+  fields: List<Field>, // each `${...}` in the message, in order
+  context: List<Field>, // what `log.context` added about where this happens, outermost first
+  cause: string?, // the `cause:` as text
+}
+
+// Where records go. A program's own type that declares `: log.Sink` sends them elsewhere, and `log.sink` makes one usable. `write` runs on the task that logged, so it mustn't wait,
+// and it can read a `TaskLocal`, which is how something like the current span gets in. `flush` writes out what's buffered. `log.flush` calls it, and it
+// runs once at the end of the program, but not after a signal, so a sink's own buffer is lost then. It mustn't wait for another task, since none may be running by then.
+pub mutable interface Sink {
+  fn write(self, record: Record)
+  fn flush(self)
+}
+
+// What a line looks like.
+pub type Format =
+  | Text // readable: `2026-11-03 14:02:11.041 INFO  orders: placed 7 requestId=a1`, in local time, with only the message for a `${...}`
+  | Json // one object per line, with `time` in UTC, `level`, `logger`, `message`, and `fields`, `context` and `cause` if there are any
+
+// When a file starts over. The old one becomes `path.1`, `.1` becomes `.2`, and so on up to `keep`, dropping the oldest.
+pub type Rotate =
+  | Never
+  | Daily // at the first line of a new local day, even if the program wasn't running at midnight
+  | Size(int) // before a batch of lines would take the file past this many bytes
+
+// A sink and how much of what's logged it takes. Created by `log.console`, `log.file` and `log.sink`, and passed to `log.setup`.
+pub opaque type Output = { sink: Sink, level: Level?, fields: bool }
+
+type Config = { outputs: List<Output>, fields: bool }
+
+// Writes lines to stdout. With a `level`, it takes that level and above. Without one, it follows the rules, which default to `info`. As text on a terminal, the level
+// is in color, by the rules `sloppy doc term` gives.
+pub fn console(level: Level? = None, format: Format? = None): Output {
+  let shown = chosen(format)
+  return Output { sink: Standard { format: shown, color: shown is .Text && sl_colors_for(1) }, level, fields: shown is .Json }
+}
+
+// Writes lines to a file, appending if it exists, on a thread of its own, so a slow or broken disk only affects that file. If a write fails, that's reported once on
+// stderr, and the next lines try again. Several processes can share a file: each line stays whole, and only one of them rotates it.
+pub fn file(path: string, rotate: Rotate = .Never, keep: int = 7, level: Level? = None, format: Format? = None): Output {
+  let shown = chosen(format)
+  let how = match rotate {
+    .Never => (0, 0)
+    .Daily => (1, 0)
+    .Size(bytes) => (2, bytes)
+  }
+  return Output { sink: File { id: sl_log_file(path, how[0], how[1], keep), format: shown }, level, fields: shown is .Json }
+}
+
+// Makes any `Sink` usable by `log.setup`.
+pub fn sink(sink: Sink, level: Level? = None): Output {
+  return Output { sink, level, fields: true }
+}
+
+// Sets where lines go, replacing stdout at `info`, and can be called again. `levels` holds rules in `SLOPPY_LOG`'s form, and `SLOPPY_LOG` wins over it. A logger
+// writes what its rule allows. With no rule, it writes what the most demanding sink takes, and a sink with no `level` of its own follows the rules, or `info`.
+pub fn setup(outputs: List<Output>, levels: string = "") {
+  sl_log_rules(levels)
+  use(outputs)
+}
+
+fn use(outputs: List<Output>) {
+  if let was = sl_log_config() { flushAll(__as<Held, Config>(was)) }
+  var least = 5
+  var fields = false
+  for output in outputs {
+    least = least.min((output.level?.rank()) ?? 2)
+    fields = fields || output.fields
+  }
+  sl_log_unruled(least)
+  let config = Config { outputs, fields }
+  let flush: mutable fn() = () => flushAll(config)
+  sl_log_install(__as<Config, Held>(config), __as<mutable fn(), Held>(flush))
+}
+
+fn current(): Config {
+  if let held = sl_log_config() { return __as<Held, Config>(held) }
+  // Nothing usable here, and a task on another core mustn't set one up for everybody.
+  if sl_log_other_core() {
+    let output = console()
+    return Config { outputs: [output], fields: output.fields }
+  }
+  use([console()])
+  return current()
+}
+
+fn flushAll(config: Config) {
+  for output in config.outputs { output.sink.flush() }
+}
+
+// Flushes what every sink has buffered, and waits up to 2 seconds for each.
+pub fn flush() {
+  if let held = sl_log_config() { flushAll(__as<Held, Config>(held)) }
+}
+
+let CONTEXT: TaskLocal<List<Field>> = TaskLocal { name: "log" }
+
+// Runs `f` with this field added to every record logged inside it, including by tasks it spawns: `log.context("requestId", id, () => handle(request))`. An inner one
+// of the same name wins.
+pub fn context<T, R>(name: string, value: T, f: mutable fn(): R): R {
+  let outer = CONTEXT.get() ?? []
+  return CONTEXT.holding(outer.filter(field => field.name != name).add(__part(name, value)), f)
+}
+
+fn emit(logger: string, level: Level, message: StringTemplate, cause: string?) {
+  let config = current()
+  // A sink that only wants text doesn't pay for encoding the fields.
+  let (text, fields) = if config.fields {
+    let rendered = message.render()
+    (rendered.text, rendered.parts)
+  } else {
+    (message.text(), List.empty<Field>())
+  }
+  let record = Record { at: sl_log_now(), level, logger, message: text, fields, context: CONTEXT.get() ?? [], cause }
+  let rank = level.rank()
+  for output in config.outputs {
+    let wants = output.level?.rank() ?? sl_log_rule(logger)
+    if rank >= wants { output.sink.write(record) }
+  }
+}
+
+fn shownCause<E>(cause: E?): string? {
+  if let inside = cause { return Some("${inside}") }
+  return None
+}
+
+// A name for what's logging. It's only a name, so it can sit in a top-level `let`: `let logger = log.Logger("orders.billing")`. Dots make a hierarchy for the rules.
+pub type Logger(string)
+
+pub fn Logger.trace<E>(self, message: StringTemplate, cause: E? = None) { if sl_log_enabled(self.value, 0) { emit(self.value, .Trace, message, shownCause(cause)) } } // the finest detail
+pub fn Logger.debug<E>(self, message: StringTemplate, cause: E? = None) { if sl_log_enabled(self.value, 1) { emit(self.value, .Debug, message, shownCause(cause)) } } // for working on the code
+pub fn Logger.info<E>(self, message: StringTemplate, cause: E? = None) { if sl_log_enabled(self.value, 2) { emit(self.value, .Info, message, shownCause(cause)) } } // what's going on
+pub fn Logger.warn<E>(self, message: StringTemplate, cause: E? = None) { if sl_log_enabled(self.value, 3) { emit(self.value, .Warn, message, shownCause(cause)) } } // worth someone looking at
+pub fn Logger.error<E>(self, message: StringTemplate, cause: E? = None) { if sl_log_enabled(self.value, 4) { emit(self.value, .Error, message, shownCause(cause)) } } // what went wrong
+
+type Standard: Sink = { format: Format, color: bool }
+fn Standard.write(self, record: Record) { sl_log_stdout(if self.color { textLineIn(record, color: true) } else { lineOf(record, self.format) }) }
+fn Standard.flush(self) {
+  sl_log_stdout_flush()
+  if !sl_log_ending() { sl_log_wait(0) }
+}
+
+type File: Sink = { id: int, format: Format }
+fn File.write(self, record: Record) { sl_log_file_write(self.id, lineOf(record, self.format)) }
+fn File.flush(self) {
+  if self.id > 0 && !sl_log_ending() { sl_log_wait(self.id) }
+}
+
+// The setting from outside wins. A bad setting is reported once and otherwise ignored.
+fn chosen(format: Format?): Format {
+  let outside = env.get("SLOPPY_LOG_FORMAT") else { return format ?? .Text }
+  if outside == "json" { return .Json }
+  if outside == "text" { return .Text }
+  if sl_log_first_complaint() { stderr.print("log: SLOPPY_LOG_FORMAT is `${outside}`, and it's `text` or `json`, so it's left out.") }
+  return format ?? .Text
+}
+
+fn lineOf(record: Record, format: Format): string {
+  return match format {
+    .Text => textLine(record)
+    .Json => jsonLine(record)
+  }
+}
+
+// A record as `Format.Text` writes it, with its line break, for a program's own sink. Always one line, whatever's in it, so outside input can't look like another record.
+pub fn textLine(record: Record): string {
+  return textLineIn(record, color: false)
+}
+
+fn textLineIn(record: Record, color: bool): string {
+  let name = if record.logger.isEmpty() { "" } else { "${record.logger}: " }
+  let context = record.context.map(field => " ${field.name}=${textOf(field.value)}").join("")
+  let cause = if let why = record.cause { " cause: ${oneLine(why)}" } else { "" }
+  let level = record.level.toString().upper(ascii: true)
+  let shown = if color { "\u{1B}[${30 + record.level.color()}m${level}\u{1B}[39m${"".padEnd(5 - level.length, " ")}" } else { level.padEnd(5, " ") }
+  return "${sl_log_stamp(record.at, utc: false)} ${shown} ${name}${oneLine(record.message)}${context}${cause}\n"
+}
+
+fn Level.color(self): int { // magenta, blue, green, yellow and red, as ANSI numbers them
+  return match self {
+    .Trace => 5
+    .Debug => 4
+    .Info => 2
+    .Warn => 3
+    .Error | .Off => 1
+  }
+}
+
+fn textOf(wire: __Wire): string {
+  return match wire {
+    __Wire.Number(text) => text
+    __Wire.Text(text) => if text.contains(" ") || text.contains("\"") || controlAt(text, 0) != None { json.encode(wire).replace("\u{7F}", "\\u007f") } else { text }
+    _ => json.encode(wire)
+  }
+}
+
+// Where the first control character from `from` is, as a line break, an escape that a terminal takes as a command, or DEL.
+fn controlAt(text: string, from: int): int? {
+  for at in from..text.length {
+    let b = text.byteAt(at)
+    if b < 0x20 || b == 0x7F { return at }
+  }
+  return None
+}
+
+// The text on one line, with each control character escaped, so what a message holds can't start a line of its own or send a terminal a command.
+fn oneLine(text: string): string {
+  if controlAt(text, 0) == None { return text }
+  let out = MutList.empty<string>()
+  var from = 0
+  while let at = controlAt(text, from) {
+    out.push(text.slice(from, to: at))
+    let b = text.byteAt(at)
+    out.push(if b == 0x0A { "\\n" } else if b == 0x0D { "\\r" } else if b == 0x09 { "\\t" } else { "\\x${b.toString(radix: 16).padStart(2, "0")}" })
+    from = at + 1
+  }
+  out.push(text.slice(from))
+  return out.join("")
+}
+
+fn objectOf(fields: List<Field>): __Wire {
+  return __object(fields.map(field => (field.name, field.value)))
+}
+
+// A record as `Format.Json` writes it, with its line break, for a program's own sink.
+pub fn jsonLine(record: Record): string {
+  let parts = MutList.empty<(string, __Wire)>()
+  parts.push(("time", __Wire.Text(sl_log_stamp(record.at, utc: true))))
+  parts.push(("level", __Wire.Text(record.level.toString())))
+  parts.push(("logger", __Wire.Text(record.logger)))
+  parts.push(("message", __Wire.Text(record.message)))
+  if !record.fields.isEmpty() { parts.push(("fields", objectOf(record.fields))) }
+  if !record.context.isEmpty() { parts.push(("context", objectOf(record.context))) }
+  if let why = record.cause { parts.push(("cause", __Wire.Text(why))) }
+  return "${json.encode(__object(parts.freeze()))}\n"
+}

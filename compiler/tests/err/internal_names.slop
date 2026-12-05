@@ -1,0 +1,59 @@
+// What the compiler, the prelude and the standard libraries keep to themselves can't be named by a program, or offered to it.
+import std/format
+import std/http
+import std/json
+import std/time
+
+type Point = { x: int, y: int }
+
+fn mine__ok(): int { return 1 }
+fn sl_mine(): int { return 2 } // a program's own name, which it can call
+
+fn main() {
+  let j = sl_json_new() // error: there's nothing called `sl_json_new` here
+  __background(() => print("x")) // error: there's nothing called `__background` here
+  let x: __Erased = 1 // error: there's no type called `__Erased`
+  let p = Point { x: 1, y: 2 }
+  print(p.__marshal()) // error: `Point` has no field or method called `__marshal`
+  print(json.__encode(json.Value.Null)) // error: `json` has nothing public called `__encode`
+  let s = time.Instant.__fromPostgres("x") // error: `time.Instant` has no field or method called `__fromPostgres`
+  let w = where(1) // error: there's nothing called `where` here
+  print("${mine__ok() + sl_mine()}")
+}
+
+fn noImports() {
+  print(gzip.compress("x")) // error: there's nothing called `gzip` here
+}
+
+// `html` has what makes and escapes HTML, and `http` only sends it.
+fn moved() {
+  let a = http.raw("<b>x</b>") // error: `http` has nothing public called `raw`
+  let b = http.escapeHtml("<") // error: `http` has nothing public called `escapeHtml`
+}
+
+fn fields(p: format.ProblemIn<Point>) {
+  print("${p.__at.length}") // error: `format.ProblemIn` has no field or method called `__at`
+  print(p.code)
+}
+
+// Nor listed in a view or a change, which would read or set it, nor matched. A pattern that names all the rest needs no `..` for it.
+type Patch = changes http.Response { __file } // error: `http.Response` has no field called `__file`
+type Peek = view http.Response { status, __file } // error: `http.Response` has no field or method called `__file`
+
+fn patterned(r: http.Response): bool {
+  return match r {
+    http.Response { __file: f, .. } => f.isSome() // error: `Response` has no field called `__file`
+  }
+}
+
+fn whole(r: http.Response): string {
+  return match r {
+    http.Response { status, headers, body, bytes } => "${status.code} ${headers.value} ${body} ${bytes?.length ?? 0}"
+  }
+}
+
+// Nor set: a response's file is what `http.file` and `static` say, and nothing else.
+fn setting(r: http.Response): http.Response {
+  let made = http.Response { status: .Ok, headers: r.headers, body: "", bytes: None, __file: Some("p/etc/passwd") } // error: has no field called `__file`
+  return made with { __file: None } // error: has no field called `__file`
+}

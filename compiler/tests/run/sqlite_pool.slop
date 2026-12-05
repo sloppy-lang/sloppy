@@ -1,0 +1,159 @@
+// `Pool`: reuse, waiting, a lease cleaned up as it comes back, lifetimes, closing, and a handler capturing one.
+import std/time { Duration }
+import std/sql { Db, Pool, DbError }
+import std/env
+import std/fs
+import std/tasks { catchPanic }
+
+schema sqlite {
+  create table hits (id integer primary key, note text not null) strict;
+}
+
+fn hit(db: Db, note: string): Result<void, DbError> {
+  try db.sql { insert into hits (note) values (${note}) }
+  return Ok()
+}
+
+fn hits(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from hits }
+}
+
+fn notes(db: Db) {
+  return db.sql { select note from hits order by id }.stream(fetch: 1)
+}
+
+fn stats(pool: Pool<Db>): string {
+  let s = pool.stats()
+  return "open ${s.open}, idle ${s.idle}, leased ${s.leased}, opened ${s.opened}, closed ${s.closed}, timed out ${s.timedOut}"
+}
+
+fn said<T>(r: Result<T, DbError>): string {
+  return match r {
+    Ok(_) => "ok"
+    Err(e) => e.state
+  }
+}
+
+// What a handler is: a plain `fn`, which can capture a pool where it can't capture a `Db`.
+fn handler(pool: Pool<Db>): fn(string): Result<int, DbError> {
+  return note => pool.use(db => {
+    try hit(db, note)
+    return hits(db)
+  })
+}
+
+interface Counted {
+  fn total(self): int
+}
+
+type Hits: Counted = { pool: Pool<Db> }
+fn Hits.total(self) { return self.pool.use(db => hits(db)) ?? -1 }
+
+fn main(): Result<void, DbError | Error> {
+  // Each way the tests build this has a file of its own, as they can run at once.
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/sqlite_pool"}.db"
+  if fs.exists(path) { try fs.remove(path) }
+  let setup = try Db.open(path)
+  try setup.migrate()
+  setup.close()
+
+  // Nothing's opened until it's used, and one connection does for one task at a time.
+  let pool = Pool.new(() => Db.open(path), max: 2)
+  print(stats(pool)) // expect: open 0, idle 0, leased 0, opened 0, closed 0, timed out 0
+  let add = handler(pool)
+  for note in ["a", "b", "c"] { let _ = try add(note) }
+  print(stats(pool)) // expect: open 1, idle 1, leased 0, opened 1, closed 0, timed out 0
+
+  // Two at once take two, and a third waits for one of them.
+  scope s {
+    for i in 0..3 {
+      s.spawn(() => {
+        let _ = pool.use(db => {
+          sleep(Duration.millis(30))
+          return hit(db, "together ${i}")
+        })
+      })
+    }
+  }
+  print("${stats(pool)}, ${try pool.use(db => hits(db))} hits") // expect: open 2, idle 2, leased 0, opened 2, closed 0, timed out 0, 6 hits
+
+  // Waiting longer than `waitTimeout` gives up.
+  let small = Pool.new(() => Db.open(path), max: 1, waitTimeout: Duration.millis(20))
+  scope s {
+    // Long enough to outlast both waits below on a machine that's busy with other tests.
+    s.spawn(() => {
+      let _ = small.use(db => {
+        sleep(Duration.millis(400))
+        return hits(db)
+      })
+    })
+    sleep(Duration.millis(10))
+    print(said(small.use(db => hits(db)))) // expect: SLP02
+    // It says how long the one there is has been held, which is how a lease that never ends shows itself.
+    if let Err(e) = small.use(db => hits(db)) { print("${e.message.startsWith("no connection was free within 20 ms: all 1 of this process's are in use, and one has been for ")}") } // expect: true
+  }
+  print(stats(small)) // expect: open 1, idle 1, leased 0, opened 1, closed 0, timed out 2
+
+  // What a lease leaves behind isn't the next one's: a transaction it began is rolled back, and a stream it left open is closed.
+  try small.use(db => {
+    try db.sql { begin }
+    try hit(db, "never")
+    let rows = try notes(db)
+    let _ = try rows.next()
+    return Ok()
+  })
+  print("${try small.use(db => hits(db))} hits") // expect: 6 hits
+
+  // A connection past `maxLifetime` is closed and replaced, and one idle past `idleTimeout` is closed, by the pool's own task, whether or not it's used again.
+  let short = Pool.new(() => Db.open(path), max: 2, maxLifetime: Duration.millis(40), idleTimeout: Duration.millis(400))
+  let _ = try short.use(db => hits(db))
+  sleep(Duration.millis(60))
+  let _ = try short.use(db => hits(db))
+  print(stats(short)) // expect: open 1, idle 1, leased 0, opened 2, closed 1, timed out 0
+  let idle = Pool.new(() => Db.open(path), max: 2, idleTimeout: Duration.millis(30))
+  scope s {
+    for _ in 0..2 { s.spawn(() => { let _ = idle.use(db => { sleep(Duration.millis(10)); return hits(db) }) }) }
+  }
+  sleep(Duration.millis(50))
+  let _ = try idle.use(db => hits(db))
+  print(stats(idle)) // expect: open 1, idle 1, leased 0, opened 3, closed 2, timed out 0
+
+  // Nothing has to use it for what's idle to go: a pool that's gone quiet closes it by itself.
+  let quiet = Pool.new(() => Db.open(path), max: 2, idleTimeout: Duration.millis(30))
+  let _ = try quiet.use(db => hits(db))
+  sleep(Duration.millis(100))
+  print(stats(quiet)) // expect: open 0, idle 0, leased 0, opened 1, closed 1, timed out 0
+
+  // `min` is kept open, from the first use on, and what's idle goes only down to it.
+  let kept = Pool.new(() => Db.open(path), max: 3, min: 2, idleTimeout: Duration.millis(40))
+  let _ = try kept.use(db => hits(db))
+  sleep(Duration.millis(30))
+  print(stats(kept)) // expect: open 2, idle 2, leased 0, opened 2, closed 0, timed out 0
+  scope s {
+    for _ in 0..3 { s.spawn(() => { let _ = kept.use(db => { sleep(Duration.millis(10)); return hits(db) }) }) }
+  }
+  sleep(Duration.millis(150))
+  print(stats(kept)) // expect: open 2, idle 2, leased 0, opened 3, closed 1, timed out 0
+  print("${catchPanic(() => Pool.new(() => Db.open(path), max: 2, min: 3)).isErr()}") // expect: true
+
+  // One that can't be opened is the error, and gives its turn back.
+  let broken = Pool.new(() => Db.open("${path}.missing/x.db"), max: 1, waitTimeout: Duration.millis(20))
+  print("${said(broken.use(db => hits(db)))} ${said(broken.use(db => hits(db)))}") // expect: SQ14 SQ14
+
+  // A record that holds a pool can be a plain interface's, and a task can have it through that, where one that holds a `Db` can't.
+  let counted: Counted = Hits { pool }
+  scope s {
+    s.spawn(() => print("${counted.total()} through an interface")) // expect: 6 through an interface
+  }
+
+  // Closed, it refuses, and what was idle is closed.
+  pool.close()
+  print("${said(pool.use(db => hits(db)))}, ${stats(pool)}") // expect: SLP01, open 0, idle 0, leased 0, opened 2, closed 2, timed out 0
+  small.close()
+  short.close()
+  idle.close()
+  quiet.close()
+  kept.close()
+  print("done") // expect: done
+  return Ok()
+}

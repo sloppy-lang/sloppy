@@ -1,0 +1,11 @@
+import std/tasks { TaskLocal }
+
+// What every task spawned inside would share has to be something that can't change.
+mutable type Shared = { var n: int }
+
+let CURRENT: TaskLocal<Shared> = TaskLocal { name: "current" } // error: Hold something that can't change, as `TaskLocal<List<int>>` does, or pass a `Shared` to what needs it instead.
+let FINE: TaskLocal<List<int>> = TaskLocal { name: "fine" }
+
+fn main() {
+  let _ = CURRENT.holding(Shared { n: 1 }, () => 1)
+}

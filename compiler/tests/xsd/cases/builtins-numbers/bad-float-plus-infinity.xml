@@ -1,0 +1,4 @@
+<!-- wrong: float: +INF: XML Schema 1.0 writes positive infinity INF, with no sign -->
+<root>
+  <float>+INF</float>
+</root>

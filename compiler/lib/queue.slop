@@ -1,0 +1,937 @@
+// Durable background jobs, in the program's own database, on either engine. Enqueueing is a statement on the connection you pass it, so a job exists
+// only if your transaction commits, and a handler's writes commit together with marking its job done. What differs between
+// the engines is the table and how a job is claimed. Times are milliseconds since 1970 and can always be passed in, so tests need no clock.
+import std/json
+import std/resilience
+import std/time { Instant, Now, PlainDate, PlainDateTime, TimeZone }
+import std/sql { Db, DbError, UniqueViolation }
+import std/tasks { Atom, catchPanic }
+import std/env
+import std/program
+import std/io { stderr }
+
+// A job's name, and what it carries. The name is what's stored, so it must stay the same across deploys.
+pub type Kind<T> = { name: string }
+
+// A job a worker has picked up. `attempt` counts the failures so far, and `claim` goes up each time it's picked up. That's the fence: once another worker
+// has picked it up since, nothing done with this one can finish it.
+pub opaque type Job = { pub id: int, pub kind: string, pub attempt: int, pub claim: int, payload: string }
+
+// Failures are handled by an `import std/resilience` retry policy, and `attempt` counts failures, so `retries: 5` means at most six runs before the job is dead. A job's
+// jitter is drawn from its id and failure count, so different jobs spread out, and the same job always gets the same wait.
+
+// Doubling from 30 s, with 5 retries (6 runs at most) and full jitter, so the wait before the first retry is anything up to 30 s.
+pub fn defaultRetry(): resilience.RetryPolicy { return resilience.backoff(Duration.seconds(30), retries: 5) }
+
+// A row as it stands, for a look at the queue. `state` is `pending`, `running`, `done`, `dead` or `cancelled`.
+pub type JobRow = { id: int, queue: string, kind: string, payload: string, state: string, priority: int, attempt: int, claim: int, runAt: Instant, lastError: string?, progress: string? }
+type JobStored = { id: int, queue: string, kind: string, payload: string, state: string, priority: int, attempt: int, claim: int, runAt: int, lastError: string?, progress: string? } // as in the table, with times in milliseconds
+fn JobStored.row(self): JobRow { return JobRow { id: self.id, queue: self.queue, kind: self.kind, payload: self.payload, state: self.state, priority: self.priority, attempt: self.attempt, claim: self.claim, runAt: Instant.fromEpochMillis(self.runAt), lastError: self.lastError, progress: self.progress } }
+
+// How running a job went. `Fenced` means its lease was lost, so its writes were rolled back and someone else has the job. `Later` means another connection
+// held SQLite's write lock too long to start it, so it's back in line, uncounted. `Cancelled` means it didn't finish and had
+// been told to stop, so it isn't tried again.
+pub type Ran =
+  | Done
+  | Failed
+  | Fenced
+  | Later
+  | Cancelled
+
+type Failure = { policy: resilience.RetryPolicy, why: string }
+type LeaseLost = {}
+
+type Handler = { kind: string, transaction: bool, crash: resilience.RetryPolicy, run: fn(Db, Job): Result<void, Failure> }
+
+// What runs jobs: created with `queue.worker(...)`, given handlers with `.handle(...)`, and started with `.run()`.
+pub opaque type Worker = { connect: fn(): Result<Db, DbError>, name: string, queue: string, concurrency: int, lease: Duration, beat: Duration, poll: Duration, handlers: List<Handler>, beatAt: Atom<int> }
+
+fn nowMs(): int { return Now.instant().epochMillis() }
+
+// Work that shouldn't happen again when the job reruns. The first time, `work` runs and its result is kept with the job; after that, in a retry
+// or later in this run, the kept result is returned without running it. It's kept once `work` finishes, so a run that dies in between does it again: a call to
+// another service still needs a key that side recognises. A handler in a transaction (the default) has its steps rolled back with the rest when it fails,
+// which is right for database-only work, so steps are for `transaction: false`. Each name is one step, so a step in a loop puts its index in the name.
+// If the job's lease was lost, so another worker has it now, it's a `DbError` with state `SLQ01`.
+pub fn Job.step<T: Marshal, E>(self, db: Db, name: string, work: mutable fn(): Result<T, E>): Result<T, E | DbError> {
+  if let saved = try db.sql { select value from queue_step where job = ${self.id} and name = ${name} } {
+    let value = json.decode<T>(saved) else bad { return Err(DbError { state: "SL002", message: "step `${name}` of job ${self.id} was kept as something else: ${bad}" }) }
+    return Ok(value)
+  }
+  let value = try work()
+  let text = json.encode(value)
+  let kept = db.sql {
+    insert into queue_step (job, name, value)
+    select ${self.id}, ${name}, ${text} where exists (select 1 from queue_job where id = ${self.id} and claim = ${self.claim} and state = 'running')
+  }
+  return match kept {
+    Ok(n) => if n > 0 { Ok(value) } else { Err(leaseLost(self)) }
+    Err(e: DbError) => Err(e)
+    Err(_) => Err(leaseLost(self))
+  }
+}
+
+// Saves how far a long job has got, so a rerun can start from there; `lastCheckpoint` returns it. `SLQ01` if its lease was lost.
+pub fn Job.checkpoint<T: Marshal>(self, db: Db, value: T): Result<void, DbError> {
+  let text = json.encode(value)
+  return fenced(self, db.sql { update queue_job set checkpoint = ${text} where id = ${self.id} and claim = ${self.claim} and state = 'running' })
+}
+
+// What the last `checkpoint` saved, in this run or an earlier one, or `None` if there's none.
+pub fn Job.lastCheckpoint<T: Marshal>(self, db: Db): Result<T?, DbError> {
+  let saved = try db.sql { select checkpoint from queue_job where id = ${self.id} } else { return Ok(None) }
+  let text = saved else { return Ok(None) }
+  let value = json.decode<T>(text) else bad { return Err(DbError { state: "SL002", message: "job ${self.id}'s checkpoint was kept as something else: ${bad}" }) }
+  return Ok(Some(value))
+}
+
+// How far it's got, for anyone watching: `queue.find` shows it. `SLQ01` if its lease was lost.
+pub fn Job.progress<T: Marshal>(self, db: Db, value: T): Result<void, DbError> {
+  let text = json.encode(value)
+  return fenced(self, db.sql { update queue_job set progress = ${text} where id = ${self.id} and claim = ${self.claim} and state = 'running' })
+}
+
+// Reports that it's still running, for a handler that runs a long time without letting the worker's own heartbeat in, as one that holds the thread does. Calling this also
+// gives that heartbeat a turn. `SLQ01` if its lease was already lost.
+pub fn Job.heartbeat(self, db: Db, now: Instant = Now.instant()): Result<void, DbError> {
+  let nowAt = now.epochMillis()
+  return fenced(self, db.sql { update queue_job set heartbeat_at = ${nowAt} where id = ${self.id} and claim = ${self.claim} and state = 'running' })
+}
+
+// No row changed means this run no longer owns the job.
+fn fenced(job: Job, changed: Result<int, DbError>): Result<void, DbError> {
+  if (try changed) == 0 { return Err(leaseLost(job)) }
+  return Ok()
+}
+
+fn leaseLost(job: Job): DbError {
+  return DbError { state: "SLQ01", message: "job ${job.id} of ${job.kind} has lost its lease, so another worker has it now" }
+}
+
+// Creates or updates the queue's table; safe to run as often as you like, from many processes at once. What's applied is recorded
+// under `std/queue` in `sloppy_migrations`, separately from the program's own `db.migrate()`.
+pub fn install(db: Db): Result<void, DbError> { return db.migrate() }
+
+// The id, or `None` if a job of this kind already has this `key`. A key lasts as long as its row, which `purge` decides, so it dedupes across
+// failures, dead letters and finished jobs alike. It runs on the caller's connection, so it's part of whatever transaction that's in.
+//
+// `queue` picks which workers run it, as each runs one queue, and a higher `priority` goes first among what's due there. With `coalesce`, a not-yet-started job
+// of this kind in this queue with the same key is replaced instead: its payload, time and priority become this one's, so always pass everything wanted,
+// and the id returned is that job's. Pushing `after` later each time can postpone it forever. With `exclusive`, no two jobs with that key run at once in this
+// queue: one waits until the other finishes. `failures` is for work that already failed elsewhere, as an event's handler has, so its retries continue
+// from there: the job's `attempt` starts at it, and its handler's policy decides about the next failure.
+pub fn enqueue<T: Marshal>(
+  db: Db,
+  kind: Kind<T>,
+  value: T,
+  key: string? = None,
+  after: Duration = Duration.seconds(0),
+  queue: string = "default",
+  priority: int = 0,
+  coalesce: string? = None,
+  exclusive: string? = None,
+  failures: int = 0,
+  now: Instant = Now.instant(),
+): Result<int?, DbError> {
+  let nowAt = now.epochMillis()
+  let payload = payloadOf(value)
+  let runAt = nowAt + after.wholeMillis()
+  if coalesce == None {
+    return unbroken(db.sql {
+      insert into queue_job (queue, kind, payload, priority, attempt, run_at, idempotency_key, exclusive_key, created_at)
+      values (${queue}, ${kind.name}, ${payload}, ${priority}, ${failures}, ${runAt}, ${key}, ${exclusive}, ${nowAt})
+      on conflict (kind, idempotency_key) where idempotency_key is not null do nothing
+      returning id
+    })
+  }
+  let coalesced = db.sql {
+    insert into queue_job (queue, kind, payload, priority, attempt, run_at, idempotency_key, coalesce_key, exclusive_key, created_at)
+    values (${queue}, ${kind.name}, ${payload}, ${priority}, ${failures}, ${runAt}, ${key}, ${coalesce}, ${exclusive}, ${nowAt})
+    on conflict (queue, kind, coalesce_key) where state = 'pending' and claim = 0 and coalesce_key is not null
+    do update set payload = excluded.payload, run_at = excluded.run_at, priority = excluded.priority, exclusive_key = excluded.exclusive_key
+    returning id
+  }
+  // A new row whose `key` another job of its kind already has.
+  return match coalesced {
+    Ok(id) => Ok(id)
+    Err(_: UniqueViolation) => Ok(None)
+    Err(e: DbError) => Err(e)
+  }
+}
+
+// A job for `enqueueAll`, created with `kind.job(...)`, which has checked and encoded its value.
+pub opaque type NewJob = { kind: string, payload: string, key: string?, after: Duration, queue: string, priority: int }
+
+// This kind's job for `value`, to enqueue with others in `enqueueAll`. The options are `enqueue`'s.
+pub fn Kind.job<T: Marshal>(self, value: T, key: string? = None, after: Duration = Duration.seconds(0), queue: string = "default", priority: int = 0): NewJob {
+  return NewJob { kind: self.name, payload: payloadOf(value), key, after, queue, priority }
+}
+
+// Many jobs, of any kinds, in one statement however many there are: `queue.enqueueAll(db, [SEND.job(mail, key: id), SHIP.job(order)])`.
+// What's returned has an entry for each job, in order: its id, or `None` where its kind already has its key, from before or earlier in the
+// list. Coalescing is one job at a time, with `enqueue`.
+pub fn enqueueAll(db: Db, jobs: List<NewJob>, now: Instant = Now.instant()): Result<List<int?>, DbError> {
+  let nowAt = now.epochMillis()
+  let made = try unbroken(db.sql {
+    insert into queue_job (queue, kind, payload, priority, run_at, idempotency_key, created_at)
+    values ${jobs.map(j => (j.queue, j.kind, j.payload, j.priority, nowAt + j.after.wholeMillis(), j.key, nowAt))}
+    on conflict (kind, idempotency_key) where idempotency_key is not null do nothing
+    returning id, kind, idempotency_key
+  })
+  // What was made comes back in the order given, without what a key stopped.
+  let ids: MutList<int?> = MutList.empty()
+  var at = 0
+  for job in jobs {
+    if at < made.length && made[at].kind == job.kind && made[at].idempotencyKey == job.key {
+      ids.push(Some(made[at].id))
+      at += 1
+    } else {
+      ids.push(None)
+    }
+  }
+  return Ok(ids.freeze())
+}
+
+// A job that's dead from the start, with `why` as its last error: for work that failed elsewhere and shouldn't be retried, so it sits with the other
+// dead letters, where `queue.dead` lists it and `queue.retry` sends it on. The id, or `None` if a job of this kind already has this `key`.
+pub fn bury<T: Marshal>(
+  db: Db,
+  kind: Kind<T>,
+  value: T,
+  why: string,
+  key: string? = None,
+  queue: string = "default",
+  failures: int = 1,
+  now: Instant = Now.instant(),
+): Result<int?, DbError> {
+  let nowAt = now.epochMillis()
+  let payload = payloadOf(value)
+  let reason = why.replace("\u{0}", "")
+  return unbroken(db.sql {
+    insert into queue_job (queue, kind, payload, state, attempt, run_at, idempotency_key, last_error, created_at, finished_at)
+    values (${queue}, ${kind.name}, ${payload}, 'dead', ${failures}, ${nowAt}, ${key}, ${reason}, ${nowAt}, ${nowAt})
+    on conflict (kind, idempotency_key) where idempotency_key is not null do nothing
+    returning id
+  })
+}
+
+fn payloadOf<T: Marshal>(value: T): string { return json.encode(value) }
+
+// A job as it stands, whatever state it's in.
+pub fn find(db: Db, id: int): Result<JobRow?, DbError> {
+  let stored: JobStored? = try db.sql<JobStored> {
+    select id, queue, kind, payload, state, priority, attempt, claim, run_at, last_error, progress from queue_job where id = ${id}
+  }
+  return Ok(if let row = stored { Some(row.row()) } else { None })
+}
+
+// Dead jobs in order of id, at most `limit` (50 by default). Dead letters stay until someone deals with them.
+pub fn dead(db: Db, limit: int = 50): Result<List<JobRow>, DbError> {
+  let stored: List<JobStored> = try db.sql<JobStored> {
+    select id, queue, kind, payload, state, priority, attempt, claim, run_at, last_error, progress from queue_job where state = 'dead' order by id limit ${limit}
+  }
+  return Ok(stored.map(row => row.row()))
+}
+
+// Runs a dead job again, with the same payload and a fresh failure count. False if it isn't dead.
+pub fn retry(db: Db, id: int, now: Instant = Now.instant()): Result<bool, DbError> {
+  let nowAt = now.epochMillis()
+  let changed = try unbroken(db.sql {
+    update queue_job set state = 'pending', attempt = 0, run_at = ${nowAt}, finished_at = null
+    where id = ${id} and state = 'dead'
+  })
+  return Ok(changed > 0)
+}
+
+// Deletes finished and cancelled jobs from before `before`, freeing their keys. Dead ones stay.
+pub fn purge(db: Db, before: Instant): Result<int, DbError> {
+  let cutoff = before.epochMillis()
+  return db.sql { delete from queue_job where state in ('done', 'cancelled') and finished_at < ${cutoff} }
+}
+
+// Stops a job. A waiting or dead one is cancelled now. A running one isn't interrupted, as that couldn't undo what it's already done: it's cancelled
+// rather than retried if it fails or its worker stops before it finishes, and done if it finishes. Returns whether there was such a job.
+pub fn cancel(db: Db, id: int, now: Instant = Now.instant()): Result<bool, DbError> {
+  let nowAt = now.epochMillis()
+  let stopped = try unbroken(db.sql {
+    update queue_job set state = 'cancelled', cancel_requested_at = ${nowAt}, finished_at = ${nowAt}
+    where id = ${id} and state in ('pending', 'dead')
+  })
+  if stopped > 0 { return Ok(true) }
+  let asked = try db.sql { update queue_job set cancel_requested_at = ${nowAt} where id = ${id} and state = 'running' }
+  return Ok(asked > 0)
+}
+
+// Runs the jobs in `queue`, and no others, up to `concurrency` at once. `run` calls `connect` once for each of those and once for housekeeping;
+// `runDue` doesn't call it at all. A job is reclaimed once its heartbeat is `lease` old. Handlers that hold the thread hold up heartbeats, so `lease` must
+// be longer than any of them can. A database call doesn't, but SQLite has one writer, so concurrency above 1 only helps handlers that read or wait on
+// something else.
+pub fn worker(
+  connect: fn(): Result<Db, DbError>,
+  queue: string = "default",
+  concurrency: int = 1,
+  lease: Duration = Duration.minutes(5),
+  beat: Duration = Duration.seconds(30),
+  poll: Duration = Duration.seconds(1),
+): Worker {
+  if concurrency < 1 { panic("a worker runs at least one job at a time, and this says ${concurrency}") }
+  return Worker { connect, name: "${env.get("HOSTNAME") ?? "worker"}:${Now.instant().epochNanos}", queue, concurrency, lease, beat, poll, handlers: [], beatAt: Atom.new(0) }
+}
+
+// Whether this worker is running and its housekeeping reaches the database, for a health route: `http.check("jobs", () => worker.check())`. It's an `Err` until `run` has
+// sent its first heartbeat, once two `beat`s pass without one, and after `run` has ended. It doesn't query the database itself, so it's cheap to call often. A program
+// that only enqueues has no worker, and should use its pool's `check()` instead.
+pub fn Worker.check(self): Result<void, Error> {
+  let last = self.beatAt.get()
+  if last == 0 { return Err(Error("the queue's worker isn't running, or hasn't reached its database yet")) }
+  let since = nowMs() - last
+  if since > self.beat.wholeMillis() * 2 + 1000 { return Err(Error("the queue's housekeeping last reached its database ${since / 1000} s ago")) }
+  return Ok()
+}
+
+// `run` declares what can go wrong by its error type, and `retry` must pass an `import std/resilience` retry policy for each of those. `crash` covers what it couldn't
+// report: a panic, its database failing, or its worker going away. By default the handler runs in a transaction that ends with completing its job, so its
+// writes and the job being done are one. A handler that calls something else mustn't hold a transaction open for that: `transaction: false` makes it at-least-once.
+pub fn Worker.handle<T: Marshal, E>(
+  self,
+  kind: Kind<T>,
+  run: fn(Db, Job, T): Result<void, E>,
+  retry: fn(E): resilience.RetryPolicy = _ => defaultRetry(),
+  transaction: bool = true,
+  crash: resilience.RetryPolicy = defaultRetry(),
+): Worker {
+  if self.handlers.find(h => h.kind == kind.name) is Some(_) { panic("two handlers for the job kind `${kind.name}`") }
+  let policyFor = retry
+  let handler = Handler {
+    kind: kind.name,
+    transaction,
+    crash,
+    run: (db, job) => {
+      // Trying again can't fix what won't decode.
+      let input = json.decode<T>(job.payload) else bad { return Err(Failure { policy: resilience.noRetries(), why: "${bad}" }) }
+      return match run(db, job, input) {
+        Ok(_) => Ok()
+        Err(e) => Err(Failure { policy: policyFor(e), why: "${e}" })
+      }
+    },
+  }
+  return self with { handlers: self.handlers.add(handler) }
+}
+
+// Claims the next due job that this worker has a handler for. `None` can also mean another connection held SQLite's write lock too long to tell.
+pub fn Worker.claim(self, db: Db, now: Instant = Now.instant()): Result<Job?, DbError> {
+  let nowAt = now.epochMillis()
+  return notNow(claimNext(db, self.name, self.queue, self.handlers.map(h => h.kind), nowAt), None)
+}
+
+// Runs a job from `claim`, leaving it done, waiting for its next try, or dead. Only database problems come out as an `Err`.
+pub fn Worker.runClaimed(self, db: Db, job: Job, now: Instant = Now.instant()): Result<Ran, DbError> {
+  let nowAt = now.epochMillis()
+  let handler = self.handlers.find(h => h.kind == job.kind) else { panic("no handler for the job kind `${job.kind}`") }
+  // If cancelled midway, as `run` does when a drain runs out of time, it isn't the job's fault, so the job goes back uncounted.
+  var settled = false
+  defer {
+    if !settled { let _ = giveBack(db, job, nowAt) }
+  }
+  let ran: Result<Ran, DbError> = match catchPanic(() => attempt(db, handler, job, nowAt)) {
+    Ok(Ok(_)) => Ok(Ran.Done)
+    Ok(Err(_: LeaseLost)) => Ok(Ran.Fenced)
+    Ok(Err(f: Failure)) => charged(db, job, f.policy, f.why, nowAt)
+    Ok(Err(e: DbError)) => if handler.transaction && busy(e) { wentBack(db, job, nowAt) } else { charged(db, job, handler.crash, "${e}", nowAt) }
+    Err(p) => charged(db, job, handler.crash, "${p}", nowAt)
+  }
+  settled = true
+  return ran
+}
+
+// Runs everything due now, one at a time, after recovering stale jobs: what `run` does, without tasks or a clock. Returns how many jobs it ran. On SQLite it
+// can stop early if another connection holds the write lock too long, which is usually another worker doing the same jobs.
+pub fn Worker.runDue(self, db: Db, now: Instant = Now.instant()): Result<int, DbError> {
+  let _ = try self.recover(db, now: now)
+  // As with a claim, a lock held by a worker in a tight loop means stop early, not fail: SQLite isn't fair about who gets it next.
+  let _ = try notNow(runSchedules(db, queue: self.queue, now: now), 0)
+  var ran = 0
+  while true {
+    let job = try self.claim(db, now: now) else { return Ok(ran) }
+    if !(try self.runClaimed(db, job, now: now) is .Later) { ran += 1 }
+  }
+  return Ok(ran)
+}
+
+// Puts jobs whose worker stopped responding back in line. That counts as a failure, so a job that kills its worker dies after a few. Only for kinds
+// this worker has a handler for, since the handler decides what to do about it. Returns how many it recovered.
+pub fn Worker.recover(self, db: Db, now: Instant = Now.instant()): Result<int, DbError> {
+  let nowAt = now.epochMillis()
+  var recovered = 0
+  for job in try notNow(staleJobs(db, self.queue, nowAt - self.lease.wholeMillis()), []) {
+    let handler = self.handlers.find(h => h.kind == job.kind) else { continue }
+    if (try notNow(settle(db, job, handler.crash, WORKER_STOPPED, nowAt), None)) != None { recovered += 1 }
+  }
+  return Ok(recovered)
+}
+
+let WORKER_STOPPED = "its worker stopped answering"
+
+// Runs until the program is told to stop, or the database fails, with a connection for each job it can run at once. Once told to stop, it
+// lets its jobs finish for up to `drain`, then cancels them, which rolls each back and puts it back in line, uncounted. That only works if the handler
+// reaches a point where it can stop. Give it its own process, so a handler overflowing its stack doesn't take your HTTP server down with it.
+pub fn Worker.run(self, drain: Duration = Duration.seconds(10)): Result<void, DbError> {
+  let finished = Channel.bounded(self.concurrency)
+  scope s {
+    for _ in 0..self.concurrency {
+      s.spawn(() => finished.send(self.runJobs()))
+    }
+    s.spawn(() => self.keepHouse())
+    s.spawn(() => {
+      let _ = program.waitForStop()
+      sleep(drain)
+      finished.close()
+    })
+    // Leaving a scope early cancels whatever's still going, so this waits for all of them, unless one fails or the drain runs out.
+    var left = self.concurrency
+    while left > 0 {
+      let done = finished.recv() else { return Ok() }
+      if done is Err(_) { return done }
+      left -= 1
+    }
+    return Ok()
+  }
+}
+
+fn Worker.runJobs(self): Result<void, DbError> {
+  let db = try self.connect()
+  defer db.close()
+  while !program.stopping() {
+    let now = nowMs()
+    if let job = try self.claim(db, now: Instant.fromEpochMillis(now)) {
+      let _ = try self.runClaimed(db, job, now: Instant.fromEpochMillis(now))
+    } else {
+      let _ = program.waitForStop(within: self.poll)
+    }
+  }
+  return Ok()
+}
+
+// Heartbeats and stale-job recovery every `beat`, and this queue's schedules every `poll`, but at most once a second. Checking more often
+// kept SQLite's readers busy enough that a claim waited behind them, and nothing scheduled needs it.
+fn Worker.keepHouse(self) {
+  let db = self.connect().expect("the queue's housekeeping can't connect, and without it a lease would run out")
+  defer db.close()
+  defer self.beatAt.set(0)
+  quietWhenBusy(db).expect("the queue's housekeeping can't set up its connection")
+  let scheduleEvery = if self.poll < Duration.seconds(1) { Duration.seconds(1) } else { self.poll }
+  let nap = if scheduleEvery < self.beat { scheduleEvery } else { self.beat }
+  // A heartbeat that gets through late still keeps the lease, so it waits for a lock as long as half of that. Giving up sooner, and trying again
+  // after a nap, missed a lock that was free for a moment, and on a loaded machine that was every time until the lease ran out.
+  let beatWithin = Duration.millis(self.beat.wholeMillis().max(self.lease.wholeMillis() / 2))
+  var lastBeat = 0
+  var lastSchedules = 0
+  while true {
+    let now = nowMs()
+    if now - lastBeat >= self.beat.wholeMillis() {
+      // What `check` relies on.
+      match heartbeat(db, self.name, within: beatWithin) {
+        Ok(_) => self.beatAt.set(now)
+        Err(e) => complain(e)
+      }
+      if let Err(e) = self.recover(db, now: Instant.fromEpochMillis(now)) { complain(e) }
+      lastBeat = now
+    }
+    // Once stopping, heartbeats go on for the jobs still in hand, but what's due is left for a worker that's staying.
+    if now - lastSchedules >= scheduleEvery.wholeMillis() && !program.stopping() {
+      if let Err(e) = runSchedules(db, queue: self.queue, now: Instant.fromEpochMillis(now)) { complain(e) }
+      lastSchedules = now
+    }
+    sleep(nap)
+  }
+}
+
+// A transaction-wrapped handler holds SQLite's write lock, and while it does, nobody else can take its job either.
+fn complain(e: DbError) {
+  if !busy(e) { stderr.print("queue: housekeeping: ${e}") }
+}
+
+// Another connection held SQLite's write lock for the whole time this one waited. SQLite isn't fair about it, so a worker in a tight loop can keep it from another
+// for as long as it has work. That says nothing about a job or the database, so it's never a reason to stop or to count a failure.
+fn busy(e: DbError): bool {
+  return e.state.startsWith("SQ") && (e.state.slice(2, to: e.state.length).toInt() ?? 0) & 255 == 5
+}
+
+// For what can wait for the next round.
+fn notNow<T>(done: Result<T, DbError>, otherwise: T): Result<T, DbError> {
+  if let Err(e) = done {
+    if busy(e) { return Ok(otherwise) }
+  }
+  return done
+}
+
+// For writes that must happen, or a job stays stuck with a worker until its lease is up.
+fn whenFree<T>(work: mutable fn(): Result<T, DbError>): Result<T, DbError> {
+  var done = work()
+  for _ in 0..12 {
+    let failed = if let Err(e) = done { busy(e) } else { false }
+    if !failed { return done }
+    sleep(Duration.millis(50))
+    done = work()
+  }
+  return done
+}
+
+fn attempt(db: Db, handler: Handler, job: Job, now: int): Result<void, Failure | LeaseLost | DbError> {
+  if !handler.transaction { return handleAndFinish(db, handler, job, now) }
+  return db.transaction(() => handleAndFinish(db, handler, job, now))
+}
+
+// Finishing is the last statement of the handler's transaction, if it has one. No row updated means someone else has had the job since: that's the fence.
+fn handleAndFinish(db: Db, handler: Handler, job: Job, now: int): Result<void, Failure | LeaseLost | DbError> {
+  try handler.run(db, job)
+  // In a transaction it already holds the lock. Otherwise its work has already happened, so the lock can't be what fails it.
+  let changed = try whenFree(() => unbroken(db.sql {
+    update queue_job set state = 'done', finished_at = ${now}, locked_by = null, heartbeat_at = null, last_error = null
+    where id = ${job.id} and claim = ${job.claim} and state = 'running'
+  }))
+  if changed == 0 { return Err(LeaseLost {}) }
+  return Ok()
+}
+
+// After the handler's transaction has gone, so only the failure is recorded. If the job's already been taken from this worker, this failure isn't counted.
+fn charged(db: Db, job: Job, policy: resilience.RetryPolicy, why: string, now: int): Result<Ran, DbError> {
+  let state = try whenFree(() => settle(db, job, policy, why, now))
+  return Ok(outcome(state, otherwise: .Failed))
+}
+
+// It never ran, or its work was rolled back, because of someone else's lock, so it costs the job nothing.
+fn wentBack(db: Db, job: Job, now: int): Result<Ran, DbError> {
+  let state = try whenFree(() => giveBack(db, job, now))
+  return Ok(outcome(state, otherwise: .Later))
+}
+
+// How a put-back job ended: nothing means it had already been taken from this worker.
+fn outcome(state: string?, otherwise: Ran): Ran {
+  return match state {
+    None => .Fenced
+    Some("cancelled") => .Cancelled
+    Some(_) => otherwise
+  }
+}
+
+// What a failure leaves the job as: `cancelled` if it was asked to stop, or nothing if it's already been taken from this worker.
+fn settle(db: Db, job: Job, policy: resilience.RetryPolicy, why: string, now: int): Result<string?, DbError> {
+  let delay = delayFor(policy, job.id, job.attempt + 1)
+  let dead = delay == None
+  let state = if dead { "dead" } else { "pending" }
+  let runAt = now + (delay ?? 0)
+  // C can't be given a NUL, and an error's text can contain anything.
+  let reason = why.replace("\u{0}", "")
+  return unbroken(db.sql {
+    update queue_job
+    set state = case when cancel_requested_at is null then ${state} else 'cancelled' end,
+      finished_at = case when cancel_requested_at is not null or ${dead} then ${now} end,
+      attempt = attempt + 1, run_at = ${runAt}, locked_by = null, heartbeat_at = null, last_error = ${reason}
+    where id = ${job.id} and claim = ${job.claim} and state = 'running'
+    returning state
+  })
+}
+
+// For a write that can't break `queue_coalesce` or `queue_exclusive`, though the analyzer can't tell: a started job is never coalesced into, and only a
+// claim makes one running.
+fn unbroken<T>(done: Result<T, UniqueViolation | DbError>): Result<T, DbError> {
+  return match done {
+    Ok(value) => Ok(value)
+    Err(e: DbError) => Err(e)
+    Err(v: UniqueViolation) => Err(DbError { state: "23505", message: v.message })
+  }
+}
+
+// How long until the next try after this many failures, or `None` if there are no more. The jitter is drawn from the job and the count, so it's the same
+// each time it's computed, and differs from the next job's.
+fn delayFor(policy: resilience.RetryPolicy, id: int, failures: int): int? {
+  let wait = policy.wait(failures, draw: __unit(id *% 1000003 +% failures)) else { return None }
+  return Some(wait.wholeMillis())
+}
+
+// Back in line, uncounted, unless it was asked to stop.
+fn giveBack(db: Db, job: Job, now: int): Result<string?, DbError> {
+  return unbroken(db.sql {
+    update queue_job
+    set state = case when cancel_requested_at is null then 'pending' else 'cancelled' end,
+      finished_at = case when cancel_requested_at is not null then ${now} end,
+      locked_by = null, heartbeat_at = null
+    where id = ${job.id} and claim = ${job.claim} and state = 'running'
+    returning state
+  })
+}
+
+fn staleJobs(db: Db, queue: string, cutoff: int): Result<List<Job>, DbError> {
+  return db.sql<Job> {
+    select id, kind, attempt, claim, payload from queue_job where state = 'running' and queue = ${queue} and heartbeat_at < ${cutoff}
+  }
+}
+
+fn beat(db: Db, me: string, now: int): Result<int, DbError> {
+  return db.sql { update queue_job set heartbeat_at = ${now} where state = 'running' and locked_by = ${me} }
+}
+
+// When a recurring job comes due. `Rate` repeats at a fixed period from when it was scheduled, and `Delay` waits that long after the last one was enqueued. `Cron`
+// is five fields (minute, hour, day of the month, month and day of the week) read on the clocks of `zone`, an IANA name such as `Europe/Oslo`. Each field is `*`,
+// a number, a range such as `1-5`, any of those with a step, as `*/15`, or a comma-separated list of them; months and days can be names, as `MON-FRI`. When both
+// day fields are given, a day matches if either does, as in cron, and `@hourly`, `@daily`, `@weekly`, `@monthly` and `@yearly` work as usual.
+pub type Schedule =
+  | Rate(Duration)
+  | Delay(Duration)
+  | Cron { expression: string, zone: string }
+
+// What happens when it comes due while its last job is still waiting or running: `Skip` this one, `Enqueue` it anyway, or `Replace` the last one, which
+// is cancelled as `queue.cancel` does.
+pub type Overlap =
+  | Skip
+  | Enqueue
+  | Replace
+
+// What happens to times it came due while nothing was running to enqueue them, as after an outage: the `Latest` of them however old, the most `Recent(n)`, or the
+// latest only if it's `Within` that long of now. Only `Enqueue` keeps more than one.
+pub type CatchUp =
+  | Latest
+  | Recent(int)
+  | Within(Duration)
+
+// A recurring job as stored, for inspecting what's scheduled.
+pub type Scheduled = { name: string, queue: string, kind: string, schedule: string, enabled: bool, nextRunAt: Instant, lastScheduledAt: Instant? }
+type ScheduledStored = { name: string, queue: string, kind: string, schedule: string, enabled: bool, nextRunAt: int, lastScheduledAt: int? } // in milliseconds, as in the table
+fn ScheduledStored.shown(self): Scheduled { return Scheduled { name: self.name, queue: self.queue, kind: self.kind, schedule: self.schedule, enabled: self.enabled, nextRunAt: Instant.fromEpochMillis(self.nextRunAt), lastScheduledAt: if let at = self.lastScheduledAt { Some(Instant.fromEpochMillis(at)) } else { None } } }
+
+type DueSchedule = { name: string, queue: string, kind: string, payload: string, priority: int, schedule: string, overlap: string, catchUp: string, nextRunAt: int }
+type Due = { occurrences: List<int>, next: int }
+type CronSpec = { minutes: int, hours: int, days: int, months: int, weekdays: int, anyDay: bool, anyWeekday: bool, zone: TimeZone }
+
+// Enqueues a job of `kind` with `value` on `every`'s schedule, once across all processes; a worker of `queue` does the enqueueing. `name` identifies it:
+// scheduling it again updates it, and keeps its next due time unless the schedule itself changed. Each job it creates has the key `recurring:NAME:TIME` and is due at
+// the time it was for. An unreadable cron expression or zone panics, as that's the program's mistake.
+pub fn schedule<T: Marshal>(
+  db: Db,
+  name: string,
+  kind: Kind<T>,
+  value: T,
+  every: Schedule,
+  queue: string = "default",
+  priority: int = 0,
+  overlap: Overlap = .Skip,
+  catchUp: CatchUp = .Latest,
+  enabled: bool = true,
+  now: Instant = Now.instant(),
+): Result<void, DbError> {
+  let nowAt = now.epochMillis()
+  let first = nextAfter(every, nowAt) ?? panic("`${name}`'s schedule never comes due")
+  let payload = payloadOf(value)
+  let schedule = scheduleText(every)
+  let overlapText = match overlap {
+    .Skip => "skip"
+    .Enqueue => "enqueue"
+    .Replace => "replace"
+  }
+  let catchUpText = match catchUp {
+    .Latest => "latest"
+    .Recent(n) => "recent ${n}"
+    .Within(d) => "within ${d.wholeMillis()}"
+  }
+  let _ = try db.sql {
+    insert into queue_recurring (name, queue, kind, payload, priority, schedule, overlap, catch_up, enabled, next_run_at)
+    values (${name}, ${queue}, ${kind.name}, ${payload}, ${priority}, ${schedule}, ${overlapText}, ${catchUpText}, ${enabled}, ${first})
+    on conflict (name) do update set
+      queue = excluded.queue, kind = excluded.kind, payload = excluded.payload, priority = excluded.priority, overlap = excluded.overlap,
+      catch_up = excluded.catch_up, enabled = excluded.enabled,
+      next_run_at = case when queue_recurring.schedule = excluded.schedule then queue_recurring.next_run_at else excluded.next_run_at end,
+      schedule = excluded.schedule
+  }
+  return Ok()
+}
+
+// Stops it. Jobs it already created stay as they are. Returns whether there was one.
+pub fn unschedule(db: Db, name: string): Result<bool, DbError> {
+  return Ok((try db.sql { delete from queue_recurring where name = ${name} }) > 0)
+}
+
+// Everything that's scheduled, by name.
+pub fn scheduled(db: Db): Result<List<Scheduled>, DbError> {
+  let stored: List<ScheduledStored> = try db.sql<ScheduledStored> {
+    select name, queue, kind, schedule, enabled, next_run_at, last_scheduled_at from queue_recurring order by name
+  }
+  return Ok(stored.map(row => row.shown()))
+}
+
+// Enqueues the due schedules for `queue`, each in its own transaction, so two processes doing it at once make each job once. Returns how many jobs it
+// enqueued. A worker does this every `poll`, and `runDue` does it first.
+pub fn runSchedules(db: Db, queue: string = "default", now: Instant = Now.instant()): Result<int, DbError> {
+  let nowAt = now.epochMillis()
+  let due = try db.sql {
+    select name from queue_recurring where queue = ${queue} and enabled and next_run_at <= ${nowAt} order by next_run_at, name limit 50
+  }
+  var made = 0
+  for name in due {
+    made += try db.transaction(() => enqueueDue(db, name, nowAt))
+  }
+  return Ok(made)
+}
+
+fn enqueueDue(db: Db, name: string, now: int): Result<int, DbError> {
+  let row = try lockDue(db, name, now) else { return Ok(0) }
+  let every = scheduleOf(row.schedule)
+  let due = whatsDue(every, catchUpOf(row.catchUp), row.nextRunAt, now)
+  var times = due.occurrences
+  if times.length > 1 && row.overlap != "enqueue" {
+    if let latest = times.last() { times = [latest] }
+  }
+  var go = times.length > 0
+  if go && row.overlap != "enqueue" {
+    let running = try db.sql { select id from queue_job where recurring = ${row.name} and state in ('pending', 'running') order by id }
+    if row.overlap == "skip" {
+      go = running.length == 0
+    } else {
+      for id in running {
+        let _ = try cancel(db, id, now: Instant.fromEpochMillis(now))
+      }
+    }
+  }
+  var made = 0
+  if go {
+    for at in times {
+      let key = "recurring:${row.name}:${at}"
+      let id = try unbroken(db.sql {
+        insert into queue_job (queue, kind, payload, priority, run_at, idempotency_key, recurring, created_at)
+        values (${row.queue}, ${row.kind}, ${row.payload}, ${row.priority}, ${at}, ${key}, ${row.name}, ${now})
+        on conflict (kind, idempotency_key) where idempotency_key is not null do nothing
+        returning id
+      })
+      if id != None { made += 1 }
+    }
+  }
+  let _ = try db.sql { update queue_recurring set next_run_at = ${due.next}, last_scheduled_at = ${now} where name = ${row.name} }
+  return Ok(made)
+}
+
+// The due times to enqueue, oldest first, and the next due time. The work is bounded however long it's been.
+fn whatsDue(every: Schedule, catchUp: CatchUp, cursor: int, now: int): Due {
+  let keep = match catchUp {
+    .Recent(n) => if n < 1 { 1 } else { n }
+    _ => 1
+  }
+  let due = match every {
+    .Delay(delay) => Due { occurrences: [cursor], next: now + delay.wholeMillis() }
+    .Rate(period) => rateDue(period.wholeMillis(), cursor, now, keep)
+    .Cron { expression, zone } => cronDue(parseCron(expression, zone), cursor, now, keep)
+  }
+  if let .Within(tolerance) = catchUp {
+    let latest = due.occurrences.last() else { return due }
+    return due with { occurrences: if now - latest <= tolerance.wholeMillis() { [latest] } else { [] } }
+  }
+  return due
+}
+
+fn rateDue(period: int, cursor: int, now: int, keep: int): Due {
+  let missed = (now - cursor) / period + 1
+  let latest = cursor + period * (missed - 1)
+  let count = if keep < missed { keep } else { missed }
+  let times = MutList.empty()
+  for i in 0..count {
+    times.push(latest - period * (count - 1 - i))
+  }
+  return Due { occurrences: times.freeze(), next: latest + period }
+}
+
+// Cron has no closed form, so this walks from the cursor; if that's too far back to walk, it looks back from now over a growing window until it holds as many
+// as are kept.
+fn cronDue(spec: CronSpec, cursor: int, now: int, keep: int): Due {
+  let times = walk(spec, cursor, now, keep) ?? lookBack(spec, cursor, now, keep)
+  let from = times.last() ?? now
+  return Due { occurrences: times, next: cronNext(spec, from) ?? panic("this cron expression never comes due again") }
+}
+
+fn lookBack(spec: CronSpec, cursor: int, now: int, keep: int): List<int> {
+  var best: List<int> = []
+  var window = 60000
+  while true {
+    let from = if now - window < cursor { cursor } else { now - window }
+    let start = cronNext(spec, from - 1) else { return best }
+    let found = walk(spec, start, now, keep) else { return best }
+    best = found
+    if found.length >= keep || from <= cursor { return found }
+    window *= 32
+  }
+  return best
+}
+
+// The last `keep` times from `from` up to `now`, or `None` if there are too many to walk through.
+fn walk(spec: CronSpec, from: int, now: int, keep: int): List<int>? {
+  let trailing = MutList.empty()
+  var next = from
+  var steps = 0
+  while next <= now {
+    steps += 1
+    if steps > 1000 { return None }
+    trailing.push(next)
+    let after = cronNext(spec, next) else { break }
+    next = after
+  }
+  let all = trailing.freeze()
+  let kept = MutList.empty()
+  for i, time in all {
+    if i >= all.length - keep { kept.push(time) }
+  }
+  return Some(kept.freeze())
+}
+
+fn nextAfter(every: Schedule, now: int): int? {
+  return match every {
+    .Rate(period) => Some(now + period.wholeMillis())
+    .Delay(delay) => Some(now + delay.wholeMillis())
+    .Cron { expression, zone } => cronNext(parseCron(expression, zone), now)
+  }
+}
+
+fn scheduleText(every: Schedule): string {
+  return match every {
+    .Rate(period) => "rate ${period.wholeMillis()}"
+    .Delay(delay) => "delay ${delay.wholeMillis()}"
+    .Cron { expression, zone } => "cron ${zone} ${expression.trim(ascii: true)}"
+  }
+}
+
+// What `scheduleText` wrote: `rate MS`, `delay MS` or `cron ZONE EXPRESSION`.
+fn scheduleOf(text: string): Schedule {
+  let words = text.split(" ")
+  let what = words.get(0) ?? ""
+  let ms = (words.get(1) ?? "").toInt()
+  if what == "rate" { return .Rate(Duration.millis(ms ?? panic("a stored schedule can't be read: `${text}`"))) }
+  if what == "delay" { return .Delay(Duration.millis(ms ?? panic("a stored schedule can't be read: `${text}`"))) }
+  let zone = words.get(1) ?? "UTC"
+  return .Cron { expression: text.slice("cron ".length + zone.length + 1), zone }
+}
+
+fn catchUpOf(text: string): CatchUp {
+  let words = text.split(" ")
+  let n = (words.get(1) ?? "").toInt() ?? 0
+  return match words.get(0) ?? "" {
+    "recent" => .Recent(n)
+    "within" => .Within(Duration.millis(n))
+    _ => .Latest
+  }
+}
+
+// One field's values as bits, from `low` to `high`, with names for those that have them, counted from `low`.
+fn cronField(text: string, low: int, high: int, names: List<string>, what: string): int {
+  var bits = 0
+  for part in text.split(",") {
+    let pieces = part.split("/")
+    let range = pieces.get(0) ?? ""
+    let step = if pieces.length > 1 { (pieces.get(1) ?? "").toInt() ?? panic("the ${what} in a cron expression has a step that isn't a number: `${part}`") } else { 1 }
+    if step < 1 { panic("the ${what} in a cron expression has a step below 1: `${part}`") }
+    var from = low
+    var to = high
+    if range != "*" {
+      let ends = range.split("-")
+      from = cronValue(ends.get(0) ?? "", low, names, what)
+      to = if ends.length > 1 { cronValue(ends.get(1) ?? "", low, names, what) } else if pieces.length > 1 { high } else { from }
+    }
+    if from < low || to > high || from > to { panic("the ${what} in a cron expression is out of range: `${part}`, where it goes from ${low} to ${high}") }
+    var value = from
+    while value <= to {
+      bits = bits | (1 << value)
+      value += step
+    }
+  }
+  return bits
+}
+
+fn cronValue(text: string, low: int, names: List<string>, what: string): int {
+  if let n = text.toInt() { return n }
+  let upper = text.upper(ascii: true)
+  for i, name in names {
+    if name == upper { return low + i }
+  }
+  panic("the ${what} in a cron expression isn't a number or a name: `${text}`")
+}
+
+fn parseCron(expression: string, zone: string): CronSpec {
+  let tz = TimeZone.of(zone) ?? panic("there's no time zone called `${zone}`")
+  let text = match expression.trim(ascii: true) {
+    "@yearly" | "@annually" => "0 0 1 1 *"
+    "@monthly" => "0 0 1 * *"
+    "@weekly" => "0 0 * * 0"
+    "@daily" | "@midnight" => "0 0 * * *"
+    "@hourly" => "0 * * * *"
+    other => other
+  }
+  let fields = text.split(" ").filter(f => f != "")
+  if fields.length != 5 { panic("a cron expression has five fields, minute, hour, day of the month, month and day of the week, and `${expression}` has ${fields.length}") }
+  let months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"]
+  let days = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"]
+  // 7 is Sunday too.
+  var weekdays = cronField(fields[4], 0, 7, days, "day of the week")
+  if weekdays & (1 << 7) != 0 { weekdays = (weekdays | 1) & 127 }
+  return CronSpec {
+    minutes: cronField(fields[0], 0, 59, [], "minute"),
+    hours: cronField(fields[1], 0, 23, [], "hour"),
+    days: cronField(fields[2], 1, 31, [], "day of the month"),
+    months: cronField(fields[3], 1, 12, months, "month"),
+    weekdays,
+    anyDay: fields[2] == "*",
+    anyWeekday: fields[4] == "*",
+    zone: tz,
+  }
+}
+
+fn cronDay(spec: CronSpec, date: PlainDate): bool {
+  let byDay = spec.days & (1 << date.day) != 0
+  let byWeekday = spec.weekdays & (1 << (date.dayOfWeek().number() % 7)) != 0
+  if spec.anyDay && spec.anyWeekday { return true }
+  if spec.anyDay { return byWeekday }
+  if spec.anyWeekday { return byDay }
+  return byDay || byWeekday
+}
+
+// The first time after `after` that the expression matches, on the clocks of its zone. A time that a change to summer time skips counts as the instant
+// Temporal turns it into, and one that happens twice is the first.
+fn cronNext(spec: CronSpec, after: int): int? {
+  let start = Instant.fromEpochMillis(after).toZonedDateTime(spec.zone)
+  var date = start.toPlainDate()
+  var hour = start.toPlainTime().hour
+  var minute = start.toPlainTime().minute + 1
+  // Four years of days covers every day of the month and day of the week together.
+  for _ in 0..200000 {
+    if minute == 60 {
+      minute = 0
+      hour += 1
+    }
+    if hour == 24 {
+      hour = 0
+      date = date.add(days: 1)
+    }
+    if spec.months & (1 << date.month) == 0 {
+      date = (PlainDate.of(date.year, date.month, 1) ?? panic("the first of a month")).add(months: 1)
+      hour = 0
+      minute = 0
+      continue
+    }
+    if !cronDay(spec, date) {
+      date = date.add(days: 1)
+      hour = 0
+      minute = 0
+      continue
+    }
+    if spec.hours & (1 << hour) == 0 {
+      hour += 1
+      minute = 0
+      continue
+    }
+    if spec.minutes & (1 << minute) == 0 {
+      minute += 1
+      continue
+    }
+    let local = PlainDateTime.of(date.year, date.month, date.day, hour, minute) ?? panic("a time cron matched")
+    let zoned = local.toZonedDateTime(spec.zone) else { return None }
+    let at = zoned.instant.epochMillis()
+    if at > after { return Some(at) }
+    minute += 1
+  }
+  return None
+}

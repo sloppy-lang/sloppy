@@ -1,0 +1,54 @@
+// What a call of `import std/otel` costs, in nanoseconds, with a collector that answers at once or none at all, as sending happens between calls. Numbers go to stderr. See run.sh.
+import std/log
+import std/otel
+import std/time { Duration, Now }
+import std/io { stderr }
+
+let logger = log.Logger("bench")
+
+fn nanos(): int { return Now.instant().epochNanos }
+
+fn timed(what: string, count: int, f: mutable fn(int)) {
+  let start = nanos()
+  for i in 0..count {
+    f(i)
+    // Otherwise what's sending never runs. It's what a task does anyway, in a program that has anything else to do.
+    if i & 63 == 63 { yield() }
+  }
+  stderr.print("${what}: ${(float(nanos() - start) / float(count)).fixed(1)} ns a call, over ${count}")
+}
+
+fn main() {
+  let telemetry = otel.exporter("bench", every: Duration.seconds(1))
+  log.setup([telemetry.logs()])
+  let counter = telemetry.counter("bench.counter")
+  let bound = counter.bound([otel.attr("site", "oslo"), otel.attr("status", 200)])
+  let histogram = telemetry.histogram("bench.histogram")
+  let attrs = [otel.attr("site", "oslo"), otel.attr("status", 200)]
+  let many = 2000000
+  let few = 200000
+  timed("the loop itself", many, _ => {})
+  timed("counter, with nothing sending", many, _ => counter.add())
+  otel.span(name: "no `run`") {}
+  telemetry.run(() => {
+    timed("the loop itself", many, _ => {})
+    timed("counter.add()", many, _ => counter.add())
+    timed("a bound counter", many, _ => bound.add())
+    timed("counter.add(attrs:), two attributes", few, _ => counter.add(attrs: attrs))
+    timed("counter.add(attrs:), made each time", few, _ => counter.add(attrs: [otel.attr("site", "oslo"), otel.attr("status", 200)]))
+    timed("histogram.record", many, _ => histogram.record(12.5))
+    timed("a span, outside any", few, _ => otel.span(name: "bench") {})
+    otel.span(name: "parent") {
+      timed("a span, inside one", few, _ => otel.span(name: "bench") {})
+      timed("a span, with otel.enter", few, _ => {
+        let span = otel.enter(name: "bench")
+        span.end()
+      })
+      timed("a span, with two attributes", few, _ => otel.span(name: "bench", attrs: attrs) {})
+      timed("a log record, in a span", few, _ => logger.info("nothing to see"))
+      timed("a log record, with a part", few, i => logger.info("placed ${i}"))
+    }
+  })
+  let stats = telemetry.stats()
+  stderr.print("${stats.exported} sent, ${stats.dropped} lost, ${stats.failures} failed")
+}

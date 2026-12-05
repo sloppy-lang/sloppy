@@ -1,0 +1,106 @@
+---
+import Base from "../layouts/Base.astro";
+import GooeyCard from "../components/GooeyCard.astro";
+import SampleCard from "../components/SampleCard.astro";
+import Mistake from "../components/Mistake.astro";
+import Slop from "../components/Slop.astro";
+import { Image } from "astro:assets";
+import { excerptWith } from "../samples";
+import { coded } from "../shown";
+import dbui from "../figures/apps/dbui.png";
+import files from "../figures/apps/files.png";
+import splat from "../figures/apps/splat.png";
+
+// One program for each thing the language does that most don't. A `locked` one can't run in a page, and says why.
+type Break = { label: string; from: string; to: string };
+const samples: { label: string; file: string; locked?: string; breaks?: Break }[] = [
+  { label: "SQL", file: "narrow.slop", breaks: { label: "Let a title be null", from: "title text not null,", to: "title text," } },
+  { label: "Rules", file: "booking.slop", breaks: { label: "Book 9 seats", from: "fn main() {\n", to: 'fn main() {\n  print("${Seats(9).value} seats")\n' } },
+  { label: "Changes", file: "patch_sql.slop", breaks: { label: "Rename a column", from: "display_name text", to: "nickname text" } },
+  { label: "Routes", file: "routes.slop", locked: "it needs a server" },
+  { label: "Tasks", file: "cancel.slop" },
+  { label: "Tests", file: "shelf_test.slop" },
+];
+
+// What the tabs above don't show. Each is a few lines of an example in the playground, and opens it there.
+const also = [
+  { title: "A match that misses a case", file: "order.slop", from: "fn owed", lines: 6 },
+  { title: "Errors as values", file: "errors.slop", from: "fn parseAge", lines: 5 },
+  { title: "A view of a record", file: "views.slop", from: "fn User.label", lines: 4 },
+  { title: "A table of cases", file: "cases_test.slop", from: "cases {", lines: 6 },
+  { title: "Fields, read at build", file: "fields.slop", from: "fn changed<T>", lines: 6 },
+  { title: "A file as a type", file: "table.slop", from: "let people", lines: 5 },
+];
+
+const cards = also.map(each => ({ ...each, ...excerptWith(each.file, each.from, each.lines) }));
+
+const made = [
+  { name: "dbui", picture: dbui },
+  { name: "files", picture: files },
+  { name: "splat", picture: splat },
+];
+---
+
+<Base drips="long">
+  <div class="landing">
+    <div class="intro">
+      <h1>Yet another slop-lang, but with SQL?</h1>
+      <p>From intrusive thoughts and excessive prompting. Worked on my machine, maybe it will on yours.</p>
+      <div class="ways">
+        <a href="/playground">Playground</a>
+        <a href="/docs/tour">Docs</a>
+      </div>
+    </div>
+    <div class="example" data-tabs>
+      {
+        samples.map(({ label, file, locked, breaks }) => (
+          <div data-panel data-label={label}>
+            <SampleCard file={file} locked={locked} breaks={breaks} />
+          </div>
+        ))
+      }
+      <div data-panel data-label="Gooey">
+        <GooeyCard />
+      </div>
+    </div>
+  </div>
+
+  <section class="more">
+    <h2>Also in it</h2>
+    <div class="also">
+      {
+        cards.map(each => (
+          <a href={`/playground#${each.file.replace(".slop", "")}`} class:list={{ refused: each.problems.length > 0 }}>
+            <b>
+              {each.title}
+              {each.problems.length > 0 && <i>Doesn't compile</i>}
+            </b>
+            {each.problems.length === 0 ? <Slop code={each.code} /> : <Mistake code={each.code} problems={JSON.stringify(each.problems)} says="" />}
+            {each.problems.map(problem => (
+              <p class="says">{coded(problem.message).map(piece => (piece.code ? <code>{piece.text}</code> : piece.text))}</p>
+            ))}
+          </a>
+        ))
+      }
+    </div>
+  </section>
+
+  <section class="more">
+    <h2>Made with Gooey</h2>
+    <div class="made">
+      {
+        made.map(each => (
+          <a href="/docs/gooey">
+            <Image src={each.picture} alt={each.name} width={720} />
+            <b>{each.name}</b>
+          </a>
+        ))
+      }
+    </div>
+  </section>
+</Base>
+
+<script>
+  import "../islands/tabs.tsx";
+  import "../islands/editor.tsx";
+</script>

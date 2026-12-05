@@ -1,0 +1,48 @@
+import std/tasks { Weak }
+
+// A `Weak` doesn't keep what it refers to alive, reads as `None` once that's gone, and what has one is never changed in place.
+mutable type Node = { var parent: Weak<Node>?, var children: List<Node>, name: string }
+
+fn child(parent: Node, name: string): Node {
+  let node = Node { parent: Some(Weak.new(parent)), children: [], name }
+  parent.children = parent.children.add(node)
+  return node
+}
+
+fn parentName(node: Node): string {
+  return node.parent?.get()?.name ?? "none"
+}
+
+fn main() {
+  // A parent pointer, which with a strong reference would be a cycle.
+  let root = Node { parent: None, children: [], name: "root" }
+  let leaf = child(child(root, "a"), "b")
+  print("${parentName(leaf)} ${parentName(leaf.parent?.get() ?? leaf)}") // expect: a root
+
+  // Gone once nothing else holds it.
+  var held: Node? = Some(Node { parent: None, children: [], name: "kept" })
+  let w = Weak.new(held ?? root)
+  print("${w.get()?.name ?? "none"}") // expect: kept
+  held = None
+  print("${w.get()?.name ?? "none"}") // expect: none
+  print("${w == Weak.new(root)} ${Weak.new(root) == Weak.new(root)}") // expect: false true
+
+  // Weakly held, so `add` copies rather than changing what the `Weak` sees.
+  var xs = [1, 2, 3]
+  let seen = Weak.new(xs)
+  xs = xs.add(4)
+  print("${xs.length} ${seen.get()?.length ?? 0}") // expect: 4 0
+  let ys = [5, 6]
+  let alsoSeen = Weak.new(ys)
+  let zs = ys.add(7)
+  print("${ys.length} ${zs.length} ${alsoSeen.get()?.length ?? 0}") // expect: 2 3 2
+
+  // A string, a closure and a literal, the first two held until the end.
+  let text = "a".repeat(3)
+  let f = (n: int) => n + text.length
+  let weakText = Weak.new(text)
+  let weakF = Weak.new(f)
+  let literal = Weak.new("forever")
+  let g = weakF.get() ?? (n => 0)
+  print("${weakText.get() ?? "none"} ${g(1)} ${literal.get() ?? "none"} ${text} ${f(0)}") // expect: aaa 4 forever aaa 3
+}

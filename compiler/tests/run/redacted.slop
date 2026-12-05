@@ -1,0 +1,64 @@
+import std/collections { Map }
+import std/format { Redacted }
+
+// `Redacted` never shows what it holds, however deep it is, and the only way back is to say so.
+type Password(string) where self.value.length >= 8 else "has to be at least 8 long"
+
+type Strong(Redacted<string>) where self.value.reveal().length >= 8
+type HasStrong = { strong: Strong }
+
+type Login = { user: string, password: Redacted<Password> }
+type WithChoice =
+  | Plain { secret: Redacted<string> }
+  | Nothing
+
+fn parts(message: StringTemplate) {
+  let rendered = message.render()
+  print(rendered.text)
+  for part in rendered.parts { print("${part.name} = ${debug(part.value)}") }
+}
+
+fn shows<T>(value: T): string { return "${value}" }
+
+fn main() {
+  let secret = Redacted.new("hunter2")
+  print("${secret}") // expect: ***
+  print(secret.toString()) // expect: ***
+  print(debug(secret)) // expect: ***
+  print("${[secret]}") // expect: [***]
+  print(debug(Some(secret))) // expect: Some(***)
+  print(shows(secret)) // expect: ***
+
+  let login = Login { user: "ada", password: Redacted.new(Password("correct horse")) }
+  print("${login}") // expect: Login { user: "ada", password: *** }
+  print(debug(login)) // expect: Login { user: "ada", password: *** }
+  print("${WithChoice.Plain { secret }}") // expect: Plain { secret: *** }
+  print("${Map.empty<string, Redacted<string>>().put("k", secret)}") // expect: {"k": ***}
+  print("${(1, secret)}") // expect: (1, ***)
+
+  // A rule on the type itself, which is a new type made of one, and shows as what it's made of.
+  let strong = Strong(Redacted.new("correct horse")).expect("thirteen letters")
+  print("${strong}") // expect: ***
+  print(debug(strong)) // expect: ***
+  print("${HasStrong { strong }}") // expect: HasStrong { strong: *** }
+  parts("${strong}")
+  // expect: ***
+  // expect: strong = Text("***")
+  print(debug(Strong(Redacted.new("short")))) // expect: Err("this isn't a valid `Strong`, which has to satisfy `self.value.reveal().length >= 8`")
+
+  // A part never has it either, whichever way it's reached.
+  parts("is ${secret} and ${login}")
+  // expect: is *** and Login { user: "ada", password: *** }
+  // expect: secret = Text("***")
+  // expect: login = Fields({"user": Text("ada"), "password": Text("***")})
+  parts("${[secret]}")
+  // expect: [***]
+  // expect: [secret] = Items([Text("***")])
+
+  // Saying so gets it back, and it's a value like any other from there.
+  print(secret.reveal()) // expect: hunter2
+  print(login.password.reveal().value) // expect: correct horse
+  print("${secret == Redacted.new("hunter2")}") // expect: true
+  let typed = "short"
+  print(debug(Password(typed))) // expect: Err("has to be at least 8 long")
+}

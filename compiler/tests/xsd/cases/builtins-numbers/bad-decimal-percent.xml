@@ -1,0 +1,4 @@
+<!-- wrong: decimal: a percent sign -->
+<root>
+  <decimal>50%</decimal>
+</root>

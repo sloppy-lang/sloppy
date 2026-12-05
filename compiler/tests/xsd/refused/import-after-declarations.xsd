@@ -1,0 +1,5 @@
+<!-- Refused: An xs:import comes after an element declaration, and imports and includes come first. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="root" type="xs:string"/>
+  <xs:import namespace="urn:example:other"/>
+</xs:schema>

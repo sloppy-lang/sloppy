@@ -1,0 +1,85 @@
+// What the conveniences still refuse.
+type Color =
+  | Red
+  | Green
+
+// A function that returns a value still has to say so if it calls itself.
+fn fact(n: int) {
+  if n <= 1 { return 1 }
+  return n * fact(n - 1) // error: `fact`'s return type depends on itself
+}
+
+fn tried(n: int) {
+  if n > 0 {
+    let a = tried(n - 1) // error: `tried`'s return type depends on itself
+    print("${a}")
+  }
+  let b = try parseIt()
+  print("${b}")
+  return Ok()
+}
+
+fn parseIt(): Result<int> {
+  return Ok(1)
+}
+
+// One that doesn't, doesn't give back anything to use.
+fn loops(n: int) {
+  if n > 0 {
+    let x = loops(n - 1) // error: this doesn't produce a value
+    print("x")
+  }
+}
+
+fn comparing(a: int?, b: string?, c: Option<int?>, d: Color?) {
+  let wrongType = a == "x" // error: these can't be compared, because they're `int?` and `string`
+  let otherSide = "x" == a // error: these can't be compared, because they're `string` and `int?`
+  let bothOptional = a == b // error: these can't be compared, because they're `int?` and `string?`
+  // Two ways to hold a value is always written out.
+  let nested = c == a // error: these can't be compared, because they're `Option<int?>` and `int?`
+  let value = c == 1 // error: these can't be compared, because they're `Option<int?>` and `int`
+  let notOrdered = a < 1 // error: `int?` has no order
+  let noVariant = d == .Blue // error: `Color` has no variant called `Blue`
+  print("${wrongType} ${otherSide} ${bothOptional} ${nested} ${value} ${notOrdered} ${noVariant}")
+}
+
+fn patterns(a: int?) {
+  // A pattern says what's there, so `Some` is still written.
+  match a {
+    1 => print("one") // error: this pattern: expected `int?`, but this is `int`
+    _ => print("other")
+  }
+}
+
+fn sides(r: Result<int>) {
+  let a: int = r.ok() // error: expected `int`, but this is `int?`
+  let b: Error = r.err() // error: expected `Error`, but this is `Error?`
+  print("${a} ${b}")
+}
+
+fn notFloats() {
+  let a = 1.5.max(1) + 1
+  let b = 1.5.max("x") // error: the argument `other`: expected `float`, but this is `string`
+  print("${a} ${b}")
+}
+
+// Imports are per file: naming what a library has gets told which one, once, or which ones when several have it.
+fn pressed(key: Key): bool { // error: 3 standard libraries have one, and this file imports none of them. Write `import std/gooey { Key }` or `import std/crypto { Key }` or `import std/term { Key }`.
+  return key == .Tab
+}
+fn again(key: Key): bool {
+  return key == .Escape
+}
+fn drawn() {
+  Text("x") // error: It's in `gooey`, which this file doesn't import
+  Text("y")
+  let a = PlainDate.of(1, 1, 1) // error: It's in `time`, which this file doesn't import
+  print("${a}")
+}
+// A typo still gets reported where it is, every time.
+fn typos(a: Nope) { // error: there's no type called `Nope`
+  print("x")
+}
+fn typosAgain(a: Nope) { // error: there's no type called `Nope`
+  print("x")
+}

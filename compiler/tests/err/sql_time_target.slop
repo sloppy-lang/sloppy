@@ -1,0 +1,25 @@
+// A `timestamptz` goes into a field that's a `time.Instant`, under any name, and a field of another type is told it's one, by the name a program writes.
+import std/time { Instant }
+import std/time as clock
+import std/sql { Db, DbError }
+
+schema {
+  create table stamps (id bigint primary key, at timestamptz not null);
+}
+
+type Imported = { id: int, at: Instant }
+type Qualified = { id: int, at: time.Instant }
+type Renamed = { id: int, at: clock.Instant }
+type Wrong = { id: int, at: int }
+
+fn read(db: Db): Result<void, DbError> {
+  let _ = try db.sql<Imported> { select id, at from stamps }
+  let _ = try db.sql<Qualified> { select id, at from stamps }
+  let _ = try db.sql<Renamed> { select id, at from stamps }
+  let _ = try db.sql<Wrong> { select id, at from stamps } // error: the column `at` is `time.Instant`, but `Wrong.at` is `int`
+  return Ok()
+}
+
+fn main() {
+  let _ = read
+}

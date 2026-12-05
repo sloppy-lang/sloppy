@@ -1,0 +1,33 @@
+// A tuple is a list of its parts on the wire, so a path names a part by its position, written out, and each part has its own type. What a
+// decoder finds inside a tuple is at the same place.
+import std/format { Located }
+import std/json
+
+type Inner = { userId: int }
+type Root = { pair: (int, Inner), pairs: List<(string, Inner)> }
+
+fn where<R, T>(at: Located<R, T>): string {
+  let problem = format.problemAt(at, "x", "y")
+  return "${problem.render().fields.join(" ")} | ${problem.render(pathForm: .Pointer).fields.join(" ")}"
+}
+
+fn check(root: Root): format.FoundIn<Root> {
+  let problems = format.ProblemsIn.none<Root>()
+  if root.pair[1].userId < 0 { problems.add(@.pair[1].userId, "negative", "can't be below zero") }
+  return problems.freeze()
+}
+
+fn main() {
+  print(where(@Root.pair[1].userId)) // expect: pair[1].userId | /pair/1/userId
+  print(where(@Root.pair[0])) // expect: pair[0] | /pair/0
+  print(where(@Root.pairs[3][1].userId)) // expect: pairs[3][1].userId | /pairs/3/1/userId
+  print(where(@Inner.userId.under(@Root.pair[1]))) // expect: pair[1].userId | /pair/1/userId
+
+  let decoded = match json.decode<Root>(`{"pair":[1,{"userId":"x"}],"pairs":[]}`) {
+    Ok(_) => ""
+    Err(problems) => problems.problems.map(p => p.fields.join(" ")).join("; ")
+  }
+  print(decoded) // expect: pair[1].userId
+  let found = check(Root { pair: (1, Inner { userId: -1 }), pairs: [] })
+  print(found.render().problems.map(p => p.fields.join(" ")).join("; ")) // expect: pair[1].userId
+}

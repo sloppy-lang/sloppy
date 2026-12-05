@@ -1,0 +1,118 @@
+// Time zones through the system's database. Expected values are from Python's zoneinfo, and Oslo's changes in 2026 are 03-29 01:00Z and 10-25 01:00Z.
+import std/time.*
+import std/env
+
+fn zone(id: string): TimeZone {
+  return match TimeZone.of(id) {
+    Ok(z) => z
+    Err(e) => panic("${e}")
+  }
+}
+
+fn local(text: string): PlainDateTime {
+  return match PlainDateTime.parse(text) {
+    Ok(dt) => dt
+    Err(e) => panic("${e}")
+  }
+}
+
+fn zoned(text: string, id: string): string {
+  return match local(text).toZonedDateTime(zone(id)) {
+    Ok(z) => z.toString()
+    Err(e) => "Err: ${e}"
+  }
+}
+
+fn at(text: string, id: string): string {
+  return Instant.fromEpochSeconds(local(text).date.toEpochDays() * 86400 + local(text).time.nanosOfDay() / 1000000000).toZonedDateTime(zone(id)).toString()
+}
+
+fn main() {
+  // Asking for a zone that isn't there is an error, not silently UTC, which is what libc would do.
+  print("${debug(TimeZone.of("Europe/Oslo").map((z) => z.id))} ${debug(TimeZone.of("UTC").map((z) => z.id))} ${TimeZone.of("Etc/UTC").isOk()} ${TimeZone.of("Asia/Kathmandu").isOk()}") // expect: Ok("Europe/Oslo") Ok("UTC") true true
+  print("${debug(TimeZone.of("Europe/Atlantis"))}") // expect: Err("there's no time zone called `Europe/Atlantis`")
+  let badZones = ["", "Europe", "europe/oslo", "/etc/passwd", "../../../etc/passwd", "../zoneinfo/Europe/Oslo", ":Europe/Oslo", "zone.tab", "tzdata.zi", "local", "right/Europe/Oslo", "Europe/Oslo/", "CET-1CEST"]
+  print("${badZones.filter((id) => TimeZone.of(id).isOk())}") // expect: []
+  print("${TimeZone.utc().id} ${TimeZone.utc() == zone("UTC")}") // expect: UTC true
+
+  // From an exact moment. Summer and winter in Oslo.
+  print(at("2026-07-01T12:00", "Europe/Oslo")) // expect: 2026-07-01T14:00:00+02:00[Europe/Oslo]
+  print(at("2026-01-01T12:00", "Europe/Oslo")) // expect: 2026-01-01T13:00:00+01:00[Europe/Oslo]
+  print(at("2026-07-01T12:00", "UTC")) // expect: 2026-07-01T12:00:00+00:00[UTC]
+
+  // Going forward in Oslo: 01:59:59 and then 03:00:00.
+  print(at("2026-03-29T00:59:59", "Europe/Oslo")) // expect: 2026-03-29T01:59:59+01:00[Europe/Oslo]
+  print(at("2026-03-29T01:00:00", "Europe/Oslo")) // expect: 2026-03-29T03:00:00+02:00[Europe/Oslo]
+  // Going back: 02:59:59 at +02:00, and then 02:00:00 at +01:00.
+  print(at("2026-10-25T00:59:59", "Europe/Oslo")) // expect: 2026-10-25T02:59:59+02:00[Europe/Oslo]
+  print(at("2026-10-25T01:00:00", "Europe/Oslo")) // expect: 2026-10-25T02:00:00+01:00[Europe/Oslo]
+  // Rules a long way past the end of the database's transition list, and before it had any.
+  print(at("2100-07-01T00:00", "Europe/Oslo")) // expect: 2100-07-01T02:00:00+02:00[Europe/Oslo]
+  print(at("1880-01-01T00:00", "Europe/Oslo")) // expect: 1880-01-01T00:53:28+00:53:28[Europe/Oslo]
+
+  // Zones that aren't whole hours, including negative and half an hour of daylight saving.
+  print(at("2026-01-01T00:00", "Asia/Kathmandu")) // expect: 2026-01-01T05:45:00+05:45[Asia/Kathmandu]
+  print(at("2026-01-01T00:00", "America/St_Johns")) // expect: 2025-12-31T20:30:00-03:30[America/St_Johns]
+  print(at("2026-01-01T00:00", "Australia/Lord_Howe")) // expect: 2026-01-01T11:00:00+11:00[Australia/Lord_Howe]
+  print(at("2026-07-01T00:00", "Australia/Lord_Howe")) // expect: 2026-07-01T10:30:00+10:30[Australia/Lord_Howe]
+  // Across the date line, and a date in one zone that's a different day in another.
+  print(at("2026-12-31T23:00", "Pacific/Auckland")) // expect: 2027-01-01T12:00:00+13:00[Pacific/Auckland]
+  print(at("2026-01-01T02:00", "America/New_York")) // expect: 2025-12-31T21:00:00-05:00[America/New_York]
+
+  // From a wall clock time. An ordinary one is one moment.
+  print(zoned("2026-07-01T14:00", "Europe/Oslo")) // expect: 2026-07-01T14:00:00+02:00[Europe/Oslo]
+  print(zoned("2026-01-01T13:00", "Europe/Oslo")) // expect: 2026-01-01T13:00:00+01:00[Europe/Oslo]
+  // A skipped one moves forward by the jump.
+  print(zoned("2026-03-29T01:59:59", "Europe/Oslo")) // expect: 2026-03-29T01:59:59+01:00[Europe/Oslo]
+  print(zoned("2026-03-29T02:00", "Europe/Oslo")) // expect: 2026-03-29T03:00:00+02:00[Europe/Oslo]
+  print(zoned("2026-03-29T02:30", "Europe/Oslo")) // expect: 2026-03-29T03:30:00+02:00[Europe/Oslo]
+  print(zoned("2026-03-29T03:00", "Europe/Oslo")) // expect: 2026-03-29T03:00:00+02:00[Europe/Oslo]
+  // One that happens twice is the first of them.
+  print(zoned("2026-10-25T01:59", "Europe/Oslo")) // expect: 2026-10-25T01:59:00+02:00[Europe/Oslo]
+  print(zoned("2026-10-25T02:00", "Europe/Oslo")) // expect: 2026-10-25T02:00:00+02:00[Europe/Oslo]
+  print(zoned("2026-10-25T02:30", "Europe/Oslo")) // expect: 2026-10-25T02:30:00+02:00[Europe/Oslo]
+  print(zoned("2026-10-25T03:00", "Europe/Oslo")) // expect: 2026-10-25T03:00:00+01:00[Europe/Oslo]
+  // The same rule where the jump is half an hour.
+  print(zoned("2026-10-04T02:15", "Australia/Lord_Howe")) // expect: 2026-10-04T02:45:00+11:00[Australia/Lord_Howe]
+  print(zoned("2026-04-05T01:45", "Australia/Lord_Howe")) // expect: 2026-04-05T01:45:00+11:00[Australia/Lord_Howe]
+
+  // The fraction survives, including before 1970.
+  print(zoned("2026-07-01T14:00:00.5", "Europe/Oslo")) // expect: 2026-07-01T14:00:00.5+02:00[Europe/Oslo]
+  print(zoned("1969-12-31T23:59:59.25", "UTC")) // expect: 1969-12-31T23:59:59.25+00:00[UTC]
+
+  // Too far out to be an `Instant` is an error, because a date can come from anywhere.
+  print(zoned("3000-01-01T00:00", "UTC")) // expect: Err: 3000-01-01T00:00:00 is too far from 1970 to be an exact moment
+  print(zoned("1600-01-01T00:00", "Europe/Oslo")) // expect: Err: 1600-01-01T00:00:00 is too far from 1970 to be an exact moment
+  print(zoned("2262-04-09T00:00", "Europe/Oslo")) // expect: 2262-04-09T00:00:00+02:00[Europe/Oslo]
+
+  // Reading one, and changing the zone it's read in.
+  let z = match local("2026-03-29T01:30").toZonedDateTime(zone("Europe/Oslo")) {
+    Ok(value) => value
+    Err(e) => panic("${e}")
+  }
+  print("${z.offset()} ${z.offsetSeconds} ${z.toPlainDate().toString()} ${z.toPlainTime().toMinuteString()} ${z.toPlainDateTime().toString()} ${z.zone.id} ${z.instant.toString()}") // expect: +01:00 3600 2026-03-29 01:30 2026-03-29T01:30:00 Europe/Oslo 2026-03-29T00:30:00Z
+  print(z.add(Duration.hours(1)).toString()) // expect: 2026-03-29T03:30:00+02:00[Europe/Oslo]
+  print(z.add(Duration.hours(24)).toString()) // expect: 2026-03-30T02:30:00+02:00[Europe/Oslo]
+  print(z.withTimeZone(zone("Asia/Tokyo")).toString()) // expect: 2026-03-29T09:30:00+09:00[Asia/Tokyo]
+  print("${z.withTimeZone(zone("Asia/Tokyo")).instant == z.instant} ${z.zone.offsetSecondsAt(z.instant)} ${zone("Asia/Tokyo").offsetSecondsAt(z.instant)}") // expect: true 3600 32400
+  print("${z.add(Duration.seconds(0)) == z} ${z.withTimeZone(zone("UTC")) == z}") // expect: true false
+
+  // The first moment of a date: midnight on an ordinary day and on Oslo's two days of changes, which are 23 and 25 hours long.
+  let day = (text: string) => PlainDate.parse(text).expect("a date")
+  let start = (text: string, id: string) => day(text).startOfDay(zone(id)).toString()
+  print(start("2026-07-01", "Europe/Oslo")) // expect: 2026-07-01T00:00:00+02:00[Europe/Oslo]
+  print("${day("2026-03-29").startOfDay(zone("Europe/Oslo")).until(day("2026-03-30").startOfDay(zone("Europe/Oslo"))).totalNanos() / 3600000000000} ${day("2026-10-25").startOfDay(zone("Europe/Oslo")).until(day("2026-10-26").startOfDay(zone("Europe/Oslo"))).totalNanos() / 3600000000000}") // expect: 23 25
+  // Havana skips midnight in March, so its day starts at 01:00, and had it twice in November 2025, from the first. That year is one every tzdata has the
+  // same, as 2026f keeps Cuba on summer time from March 2026 to November 2027.
+  print(start("2026-03-08", "America/Havana")) // expect: 2026-03-08T01:00:00-04:00[America/Havana]
+  print(start("2025-11-02", "America/Havana")) // expect: 2025-11-02T00:00:00-04:00[America/Havana]
+  print(start("2026-09-06", "America/Santiago")) // expect: 2026-09-06T01:00:00-03:00[America/Santiago]
+  // Samoa left out 2011-12-30, so it starts where the 31st does and has no moments. A change at 02:00, as Lord Howe's, leaves midnight be.
+  print("${start("2011-12-30", "Pacific/Apia")} ${day("2011-12-30").startOfDay(zone("Pacific/Apia")) == day("2011-12-31").startOfDay(zone("Pacific/Apia"))}") // expect: 2011-12-31T00:00:00+14:00[Pacific/Apia] true
+  print(start("2026-10-04", "Australia/Lord_Howe")) // expect: 2026-10-04T00:00:00+10:30[Australia/Lord_Howe]
+  print("${day("1970-01-01").startOfDay(zone("UTC"))} ${day("2026-01-01").startOfDay(zone("Asia/Kathmandu")).instant}") // expect: 1970-01-01T00:00:00+00:00[UTC] 2025-12-31T18:15:00Z
+
+  // Looking up other zones leaves the environment as it found it.
+  let before = env.get("TZ")
+  print("${zone("Asia/Tokyo").offsetSecondsAtEpoch(0)} ${env.get("TZ") == before}") // expect: 32400 true
+}

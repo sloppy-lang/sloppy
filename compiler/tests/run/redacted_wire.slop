@@ -1,0 +1,80 @@
+// A `Redacted` can be read from the wire, and what's written of one is `***`, wherever it's going. Getting the value out takes `.reveal()`.
+import std/format { Redacted }
+import std/http { HttpError, Request }
+import std/json
+
+type Password(string) where self.value.length >= 8 else Invalid("too_short", "has to be at least 8 long")
+type Login: Marshal = { user: string, password: Redacted<string> }
+type Strict: Marshal = { password: Redacted<Password> }
+type Maybe: Marshal = { password: Redacted<string>? }
+type Many: Marshal = { all: List<Redacted<string>> }
+type Holder<T>: Marshal = { value: T }
+type Choice: Marshal =
+  | Open
+  | Closed { key: Redacted<string> }
+type Counted: Marshal = { pin: Redacted<int> }
+
+type Rejected: Marshal, HttpError = { user: string, password: Redacted<string> }
+fn Rejected.status(self): http.Status { return .Forbidden }
+fn Rejected.code(self) { return "rejected" }
+
+fn problems<T>(result: Result<T, format.Problems>): string {
+  return match result {
+    Ok(_) => "no problems"
+    Err(found) => found.problems.map(p => "${p.fields.join(",")} ${p.code}: ${p.message}").join("; ")
+  }
+}
+
+fn shown<T: Marshal>(value: T): string { return json.encode(value) }
+
+fn main() {
+  // Reading gets the real thing.
+  let login = json.decode<Login>(`{"user":"ada","password":"hunter2"}`).expect("it's fine")
+  print(login.password.reveal()) // expect: hunter2
+  print("${login}") // expect: Login { user: "ada", password: *** }
+
+  // Writing doesn't, however deep it is, and whatever got it there.
+  print(json.encode(login)) // expect: {"user":"ada","password":"***"}
+  print(shown(login)) // expect: {"user":"ada","password":"***"}
+  print(json.encode(login.password)) // expect: "***"
+  print(json.encode([login.password])) // expect: ["***"]
+  print(json.encode(Holder { value: login.password })) // expect: {"value":"***"}
+  print(json.encode(Holder { value: login })) // expect: {"value":{"user":"ada","password":"***"}}
+  print(json.encode(Maybe { password: Some(login.password) })) // expect: {"password":"***"}
+  print(json.encode(Many { all: [login.password, login.password] })) // expect: {"all":["***","***"]}
+  print(json.encode(Choice.Closed { key: login.password })) // expect: {"type":"Closed","key":"***"}
+  print(json.encode(Counted { pin: Redacted.new(1234) })) // expect: {"pin":"***"}
+
+  // Saying so is how it goes out.
+  print(json.encode(login.password.reveal())) // expect: "hunter2"
+
+  // What's written can't be taken for the value, so going round fails where it can be seen.
+  print(problems(json.decode<Login>(json.encode(login)))) // expect: password redacted: this was hidden when it was written, so it can't be read back
+  print(problems(json.decode<Redacted<string>>(`"***"`))) // expect:  redacted: this was hidden when it was written, so it can't be read back
+  print(problems(json.decode<Many>(`{"all":["a","***","b"]}`))) // expect: all[1] redacted: this was hidden when it was written, so it can't be read back
+
+  // Everything else about reading is as it is for what it holds, and what a problem says has nothing of what was sent.
+  print(problems(json.decode<Login>(`{"user":"ada"}`))) // expect: password missing: this has to be there, as text
+  print(problems(json.decode<Login>(`{"user":"ada","password":12345}`))) // expect: password wrong_type: this has to be text, and it's a number
+  print(problems(json.decode<Strict>(`{"password":"short"}`))) // expect: password too_short: has to be at least 8 long
+  print(problems(json.decode<Strict>(`{"password":"long enough"}`))) // expect: no problems
+  print(problems(json.decode<Maybe>(`{}`))) // expect: no problems
+  print(problems(json.decode<Counted>(`{"pin":1234}`))) // expect: no problems
+  print(problems(json.decode<Counted>(`{"pin":"***"}`))) // expect: pin redacted: this was hidden when it was written, so it can't be read back
+  let pin = json.decode<Counted>(`{"pin":1234}`).expect("it's fine").pin.reveal()
+  print(debug(pin + 1)) // expect: 1235
+
+  // A typed route can take one, and can't send one without saying so, in a response or in an error.
+  let app = http.api()
+    .post<Body = Login>("/echo", req => Ok(req.body))
+    .post<Body = Login>("/reject", req => {
+      if true { return Err(Rejected { user: req.body.user, password: req.body.password }) }
+      return Ok("no")
+    })
+    .post<Body = Login>("/check", req => Ok(req.body.password.reveal() == "hunter2"))
+    .app
+  let body = `{"user":"ada","password":"hunter2"}`
+  print(app.handle(http.request("POST", "/echo", body: body)).body) // expect: {"user":"ada","password":"***"}
+  print(app.handle(http.request("POST", "/reject", body: body)).body) // expect: {"type":"about:blank","title":"Forbidden","status":403,"code":"rejected","user":"ada","password":"***"}
+  print(app.handle(http.request("POST", "/check", body: body)).body) // expect: true
+}

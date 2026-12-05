@@ -1,0 +1,111 @@
+// Calendar arithmetic, against known dates. Every known value here was checked against Python's datetime or a printed calendar.
+import std/time.*
+
+fn date(year: int, month: int, day: int): PlainDate {
+  return match PlainDate.of(year, month, day) {
+    Ok(d) => d
+    Err(e) => panic("${e}")
+  }
+}
+
+fn show(d: PlainDate): string { return d.toString() }
+
+fn main() {
+  // Nothing rolls over silently.
+  print("${PlainDate.of(2026, 2, 28).isOk()} ${PlainDate.of(2024, 2, 29).isOk()}") // expect: true true
+  print("${debug(PlainDate.of(2026, 2, 29))}") // expect: Err("2026-02 has no day 29")
+  print("${debug(PlainDate.of(2026, 2, 30))}") // expect: Err("2026-02 has no day 30")
+  print("${debug(PlainDate.of(2026, 4, 31))}") // expect: Err("2026-04 has no day 31")
+  print("${debug(PlainDate.of(2026, 1, 0))}") // expect: Err("2026-01 has no day 0")
+  print("${debug(PlainDate.of(2026, 0, 1))}") // expect: Err("the month 0 isn't from 1 to 12")
+  print("${debug(PlainDate.of(2026, 13, 1))}") // expect: Err("the month 13 isn't from 1 to 12")
+  print("${debug(PlainDate.of(275761, 1, 1))}") // expect: Err("the year 275761 is out of range")
+  print("${debug(PlainDate.of(-271822, 1, 1))}") // expect: Err("the year -271822 is out of range")
+  print("${PlainDate.of(9223372036854775807, 1, 1).isErr()}") // expect: true
+
+  // Leap years: every 4, except every 100, except every 400.
+  print("${date(2024, 1, 1).inLeapYear()} ${date(2026, 1, 1).inLeapYear()} ${date(1900, 1, 1).inLeapYear()} ${date(2000, 1, 1).inLeapYear()} ${date(2100, 1, 1).inLeapYear()} ${date(2400, 1, 1).inLeapYear()}") // expect: true false false true false true
+  print("${PlainDate.of(1900, 2, 29).isErr()} ${PlainDate.of(2000, 2, 29).isOk()} ${PlainDate.of(2100, 2, 29).isErr()} ${PlainDate.of(0, 2, 29).isOk()} ${PlainDate.of(-4, 2, 29).isOk()} ${PlainDate.of(-1, 2, 29).isErr()} ${PlainDate.of(-100, 2, 29).isErr()}") // expect: true true true true true true true
+
+  print("${date(2026, 2, 1).daysInMonth()} ${date(2024, 2, 1).daysInMonth()} ${date(1900, 2, 1).daysInMonth()} ${date(2000, 2, 1).daysInMonth()} ${date(2026, 4, 1).daysInMonth()} ${date(2026, 12, 1).daysInMonth()}") // expect: 28 29 28 29 30 31
+
+  // Fields, and months from 1.
+  let today = date(2026, 11, 2)
+  print("${today.year} ${today.month} ${today.day}") // expect: 2026 11 2
+  print(show(today)) // expect: 2026-11-02
+
+  // Weekdays, with Monday first.
+  print("${today.dayOfWeek()} ${today.dayOfWeek().number()}") // expect: Monday 1
+  print("${date(1970, 1, 1).dayOfWeek()} ${date(2000, 1, 1).dayOfWeek()} ${date(1969, 12, 31).dayOfWeek()} ${date(1, 1, 1).dayOfWeek()} ${date(2024, 2, 29).dayOfWeek()}") // expect: Thursday Saturday Wednesday Monday Thursday
+  print("${date(2026, 11, 8).dayOfWeek()} ${date(2026, 11, 8).dayOfWeek().number()} ${date(1900, 3, 1).dayOfWeek()} ${date(2100, 3, 1).dayOfWeek()}") // expect: Sunday 7 Thursday Monday
+  print("${date(0, 1, 1).dayOfWeek()} ${date(-1, 12, 31).dayOfWeek()}") // expect: Saturday Friday
+
+  // Day of the year.
+  print("${date(2026, 1, 1).dayOfYear()} ${date(2026, 12, 31).dayOfYear()} ${date(2024, 12, 31).dayOfYear()} ${date(2026, 3, 1).dayOfYear()} ${date(2024, 3, 1).dayOfYear()} ${date(-4, 12, 31).dayOfYear()}") // expect: 1 365 366 60 61 366
+
+  // Epoch days.
+  print("${date(1970, 1, 1).toEpochDays()} ${date(1970, 1, 2).toEpochDays()} ${date(1969, 12, 31).toEpochDays()} ${date(2000, 3, 1).toEpochDays()} ${date(2026, 11, 2).toEpochDays()} ${date(1, 1, 1).toEpochDays()} ${date(0, 3, 1).toEpochDays()}") // expect: 0 1 -1 11017 20759 -719162 -719468
+  print("${show(PlainDate.fromEpochDays(0))} ${show(PlainDate.fromEpochDays(-1))} ${show(PlainDate.fromEpochDays(20759))} ${show(PlainDate.fromEpochDays(-719468))} ${show(PlainDate.fromEpochDays(-719469))}") // expect: 1970-01-01 1969-12-31 2026-11-02 0000-03-01 0000-02-29
+
+  // Adding days, over month, year and leap boundaries.
+  print("${show(date(2026, 12, 31).add(days: 1))} ${show(date(2027, 1, 1).add(days: -1))} ${show(date(2024, 2, 28).add(days: 1))} ${show(date(2026, 2, 28).add(days: 1))}") // expect: 2027-01-01 2026-12-31 2024-02-29 2026-03-01
+  print("${show(date(1900, 2, 28).add(days: 1))} ${show(date(2000, 2, 28).add(days: 1))} ${show(date(2100, 2, 28).add(days: 1))}") // expect: 1900-03-01 2000-02-29 2100-03-01
+  print("${show(date(2026, 1, 1).add(days: 365))} ${show(date(2024, 1, 1).add(days: 366))} ${show(today.add(days: 10000))} ${show(today.add(days: -10000))}") // expect: 2027-01-01 2025-01-01 2054-03-20 1999-06-17
+  print("${show(today.add())} ${show(date(1, 1, 1).add(days: -1))}") // expect: 2026-11-02 0000-12-31
+
+  // Adding months keeps the day if it can, and otherwise takes the month's last.
+  print("${show(date(2026, 1, 31).add(months: 1))} ${show(date(2024, 1, 31).add(months: 1))} ${show(date(2026, 3, 31).add(months: 1))} ${show(date(2026, 3, 31).add(months: -1))}") // expect: 2026-02-28 2024-02-29 2026-04-30 2026-02-28
+  print("${show(date(2026, 12, 15).add(months: 1))} ${show(date(2026, 1, 15).add(months: -1))} ${show(date(2026, 1, 15).add(months: 25))} ${show(date(2026, 1, 15).add(months: -25))} ${show(date(2026, 1, 31).add(months: 12))}") // expect: 2027-01-15 2025-12-15 2028-02-15 2023-12-15 2027-01-31
+  // Clamping doesn't remember: a month on and back isn't where it started.
+  print(show(date(2026, 1, 31).add(months: 1).add(months: -1))) // expect: 2026-01-28
+
+  // Years, where February 29 has to land somewhere.
+  print("${show(date(2024, 2, 29).add(years: 1))} ${show(date(2024, 2, 29).add(years: 4))} ${show(date(2024, 2, 29).add(years: -24))} ${show(date(2000, 2, 29).add(years: 100))}") // expect: 2025-02-28 2028-02-29 2000-02-29 2100-02-28
+  print("${show(today.add(years: 1, months: 2, days: 3))} ${show(date(2024, 1, 31).add(months: 1, days: 1))}") // expect: 2028-01-05 2024-03-01
+
+  // Differences.
+  print("${date(2026, 1, 1).until(date(2026, 12, 31))} ${date(2026, 12, 31).until(date(2026, 1, 1))} ${today.until(today)} ${date(2024, 1, 1).until(date(2025, 1, 1))} ${date(1900, 1, 1).until(date(2100, 1, 1))}") // expect: 364 -364 0 366 73049
+
+  // Comparing.
+  print("${today.compare(date(2026, 11, 3))} ${today.compare(date(2026, 11, 2))} ${today.compare(date(2025, 12, 31))} ${date(-1, 1, 1).compare(date(1, 1, 1))}") // expect: -1 0 1 -1
+  print("${today == date(2026, 11, 2)} ${today == date(2026, 11, 3)}") // expect: true false
+  let sorted = [date(2026, 3, 1), date(1999, 1, 1), date(-5, 1, 1)].sortedBy((d) => d.toEpochDays()).map(show)
+  print("${sorted}") // expect: ["-000005-01-01", "1999-01-01", "2026-03-01"]
+
+  // Text, and years outside 0 to 9999 in ISO 8601's longer form.
+  print("${show(date(5, 3, 7))} ${show(date(0, 1, 1))} ${show(date(9999, 12, 31))} ${show(date(10000, 1, 1))} ${show(date(-1, 1, 1))} ${show(date(275760, 12, 31))}") // expect: 0005-03-07 0000-01-01 9999-12-31 +010000-01-01 -000001-01-01 +275760-12-31
+  print("${debug(PlainDate.parse("2026-11-02").map(show))} ${debug(PlainDate.parse("0000-02-29").map(show))} ${debug(PlainDate.parse("-000001-01-01").map(show))} ${debug(PlainDate.parse("+010000-01-01").map(show))}") // expect: Ok("2026-11-02") Ok("0000-02-29") Ok("-000001-01-01") Ok("+010000-01-01")
+  print("${debug(PlainDate.parse("2026-02-30"))}") // expect: Err("2026-02 has no day 30")
+  print("${debug(PlainDate.parse("2026-13-01"))}") // expect: Err("the month 13 isn't from 1 to 12")
+  let badDates = ["", "2026", "2026-11", "2026-1-2", "26-11-02", "2026-11-02T00:00", " 2026-11-02", "2026-11-02 ", "2026/11/02", "20261102", "-2026-11-02", "+2026-11-02", "-000000-01-01", "2026-11-0x", "2026-١١-02", "é026-11-02", "2026-11-02-01"]
+  print("${badDates.filter((text) => PlainDate.parse(text).isOk())}") // expect: []
+
+  // A long way out in both directions still round-trips.
+  let extremes = [date(-271821, 1, 1), date(275760, 12, 31), date(-1, 3, 1), date(-400, 2, 29), date(-401, 3, 1)]
+  print("${extremes.filter((d) => PlainDate.fromEpochDays(d.toEpochDays()) != d || PlainDate.parse(d.toString()) != Ok(d)).length}") // expect: 0
+  // JavaScript's Date ends at -271821-04-20 and +275760-09-13, which are 100000000 days from 1970 either way.
+  print("${date(-271821, 4, 20).toEpochDays()} ${date(275760, 9, 13).toEpochDays()}") // expect: -100000000 100000000
+  print("${date(-271821, 1, 1).toEpochDays()} ${date(275760, 12, 31).toEpochDays()}") // expect: -100000109 100000109
+
+  // Months, for paging a calendar.
+  let november = match PlainYearMonth.of(2026, 11) {
+    Ok(m) => m
+    Err(e) => panic("${e}")
+  }
+  print("${november.toString()} ${november.year} ${november.month} ${november.daysInMonth()} ${show(november.firstDay())} ${november.firstDay().dayOfWeek()}") // expect: 2026-11 2026 11 30 2026-11-01 Sunday
+  print("${november.add(months: 1).toString()} ${november.add(months: 2).toString()} ${november.add(months: -11).toString()} ${november.add(months: -12).toString()} ${november.add(years: 1).toString()}") // expect: 2026-12 2027-01 2025-12 2025-11 2027-11
+  print("${debug(PlainYearMonth.of(2024, 2).map((m) => m.daysInMonth()))} ${debug(PlainYearMonth.of(1900, 2).map((m) => m.daysInMonth()))} ${debug(PlainYearMonth.of(2000, 2).map((m) => m.daysInMonth()))}") // expect: Ok(29) Ok(28) Ok(29)
+  print("${debug(PlainYearMonth.of(2026, 13))}") // expect: Err("the month 13 isn't from 1 to 12")
+  print("${debug(PlainYearMonth.parse("2026-11").map((m) => m.toString()))} ${PlainYearMonth.parse("2026-11-02").isErr()} ${PlainYearMonth.parse("2026").isErr()} ${PlainYearMonth.parse("2026-00").isErr()}") // expect: Ok("2026-11") true true true
+  print("${november.compare(november.add(months: 1))} ${november.compare(november)} ${november.compare(november.add(years: -1))} ${today.toPlainYearMonth() == november}") // expect: -1 0 1 true
+
+  // A day of the year, with no year. February 29 exists until it's given one that lacks it.
+  let leapDay = match PlainMonthDay.of(2, 29) {
+    Ok(d) => d
+    Err(e) => panic("${e}")
+  }
+  print("${leapDay.toString()} ${debug(leapDay.toPlainDate(2024).map(show))}") // expect: 02-29 Ok("2024-02-29")
+  print("${debug(leapDay.toPlainDate(2026))}") // expect: Err("2026-02 has no day 29")
+  print("${debug(PlainMonthDay.of(2, 30))}") // expect: Err("2000-02 has no day 30")
+  print("${debug(PlainMonthDay.parse("11-02").map((d) => d.toString()))} ${PlainMonthDay.parse("2026-11").isErr()} ${PlainMonthDay.parse("11-31").isErr()} ${PlainMonthDay.parse("1-2").isErr()} ${today.toPlainMonthDay().toString()}") // expect: Ok("11-02") true true true 11-02
+}

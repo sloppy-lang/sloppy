@@ -1,0 +1,18 @@
+// Every error here has to name this file and these lines.
+import nothing // error: there's no package called `nothing`
+
+type Shared = { y: int } // error: `Shared` is declared here and in
+fn shared(): int { return 2 } // error: c.slop also writes `shared`, and means a.slop's.
+let SHARED = 2 // error: split_mistakes/b.slop:6:5 B_SHARED`.
+fn Shared.method(self): int { return 3 } // error `Shared.method`: `Shared` already has a method called `method`
+pub type Both = { y: int } // error: Only b.slop writes this one, so renaming it changes nothing else
+
+type Local = { z: int } // related `Local`: first declared here
+type Local = { z: int } // error: `Local` is already declared in this file
+
+fn usesTheOtherFilesImport(): string {
+  return math.sqrt(2.0) // error: there's nothing called `math` here
+}
+
+fn secondFile( { // error: expected a parameter's name
+}

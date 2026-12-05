@@ -1,0 +1,2141 @@
+// Gooey: an immediate-mode UI library. Components declare what's on screen, every frame, and the C layer lays it out and draws it. A
+// `Window` is an ordinary window, on Linux or macOS, and a `Surface` is a bar, a launcher or an overlay on Wayland.
+//
+// ```slop
+// import std/gooey.*
+// import std/tasks { Atom }
+//
+// fn main() {
+//   let clicks = Atom.new(0)
+//   runSurfaces(() => Window("counter", title: "Counter", width: 320, height: 160) {
+//     Box(direction: .Column, pad: 16, gap: 8) {
+//       Text("${clicks.get()} clicks")
+//       if Button("Add one") { clicks.update(n => n + 1) }
+//     }
+//   })
+// }
+// ```
+//
+// A test drives a view with `UiTest`, with no display. Set from outside the program:
+// - `GOOEY_REPLAY=FILE` runs the program on a canvas with no display, from a file of input lines such as `click 500 600`, `key Ctrl+A`,
+//   `type some text` and `wait 60` (frames), on a clock of 1/60 s a line, so its pictures come out the same on every run.
+// - `GOOEY_GPU` lets a `Gpu` start with no display, and says on stderr why one couldn't start.
+// - `GOOEY_INERT` takes no input and leaves windows where they are, for trying a program on a real desktop without disturbing it.
+// - `GOOEY_NO_MOTION` makes everything that eases arrive at once.
+import std/collections { Map }
+import std/io { stderr }
+
+extern "gooey.h" {
+  fn gooey_open()
+  fn gooey_close()
+  fn gooey_quit()
+  fn gooey_frame_begin(): bool
+  fn gooey_frame_ms(): float
+  fn gooey_replaying(): bool
+  fn gooey_frame_end()
+  fn gooey_surface_begin(name: string, layer: int, anchor: int, width: int, height: int, marginTop: int, marginRight: int, marginBottom: int, marginLeft: int, exclusive: int, keyboard: int, output: int, dismissible: bool, input: int)
+  fn gooey_surface_end()
+  fn gooey_window_begin(name: string, title: string, width: int, height: int, resizable: bool)
+  fn gooey_window_min_size(width: int, height: int)
+  fn gooey_surface_dismissed(): bool
+  fn gooey_output_count(): int
+  fn gooey_output_name(index: int): string
+  fn gooey_width(): int
+  fn gooey_window_shown(): bool
+  fn gooey_window_drops(): int
+  fn gooey_window_drop(index: int): string
+  fn gooey_dialog_filter(name: string, pattern: string)
+  fn gooey_dialog_start(kind: int, many: bool, from: string): int
+  fn gooey_dialog_answered(id: int): bool
+  fn gooey_dialog_count(id: int): int
+  fn gooey_dialog_path(id: int, index: int): string
+  fn gooey_dialog_failure(id: int): string
+  fn gooey_dialog_free(id: int)
+  fn gooey_height(): int
+  fn gooey_time(): float
+  fn gooey_wake_at(time: float)
+  fn gooey_wake_requested(): float
+  fn gooey_ease(key: string, on: bool, from: float, seconds: float): float
+  fn gooey_opacity_push(alpha: float): float
+  fn gooey_opacity_pop(was: float)
+  fn gooey_wheel_smooth(): float
+  fn gooey_wheel_smooth_x(): float
+  fn gooey_mix_color(from: int, to: int, t: float): int
+  fn gooey_resolve_color(c: int): int
+  fn gooey_palette_clear()
+  fn gooey_palette_set(slot: int, rgba: int)
+  fn gooey_reduce_motion(on: bool)
+  fn gooey_set_caret(x: float, y: float)
+  fn gooey_mouse_x(): float
+  fn gooey_mouse_y(): float
+  fn gooey_mouse_down(button: int): bool
+  fn gooey_mouse_pressed(button: int): bool
+  fn gooey_mouse_released(button: int): bool
+  fn gooey_cursor(shape: int)
+  fn gooey_shift_held(): bool
+  fn gooey_ctrl_held(): bool
+  fn gooey_wheel(): float
+  fn gooey_wheel_x(): float
+  fn gooey_key_count(): int
+  fn gooey_key(index: int): int
+  fn gooey_key_ctrl(index: int): bool
+  fn gooey_key_shift(index: int): bool
+  fn gooey_key_alt(index: int): bool
+  fn gooey_key_super(index: int): bool
+  fn gooey_text_input(): string
+  fn gooey_composition(): string
+  fn gooey_clipboard(): string
+  fn gooey_clipboard_set(text: string)
+  fn gooey_clipboard_files_add(path: string)
+  fn gooey_clipboard_files_set(cut: bool)
+  fn gooey_clipboard_files(): int
+  fn gooey_clipboard_file(index: int): string
+  fn gooey_clipboard_files_cut(): bool
+  fn gooey_interact(): int
+  fn gooey_interact_key(key: string): int
+  fn gooey_in_column(): bool
+  fn gooey_hovered(id: int): bool
+  fn gooey_held(id: int): bool
+  fn gooey_pressed(id: int): bool
+  fn gooey_clicked(id: int): bool
+  fn gooey_item_x(id: int): float
+  fn gooey_item_y(id: int): float
+  fn gooey_item_w(id: int): float
+  fn gooey_item_h(id: int): float
+  fn gooey_item_whole_x(id: int): float
+  fn gooey_item_whole_y(id: int): float
+  fn gooey_item_whole_w(id: int): float
+  fn gooey_item_whole_h(id: int): float
+  fn gooey_focus(): int
+  fn gooey_set_focus(id: int)
+  fn gooey_field_sync(id: int, text: string, time: float)
+  fn gooey_field_caret(): int
+  fn gooey_field_anchor(): int
+  fn gooey_field_since(): float
+  fn gooey_field_store(text: string, caret: int, anchor: int, since: float)
+  fn gooey_text_index_at(text: string, font: int, x: float): int
+  fn gooey_box_open(widthMode: int, width: float, heightMode: int, height: float, padLeft: int, padRight: int, padTop: int, padBottom: int, gap: int, direction: int, alignX: int, alignY: int, color: int, border: int, radiusTopLeft: float, radiusTopRight: float, radiusBottomRight: float, radiusBottomLeft: float, clipX: bool, clipY: bool, offsetX: float, offsetY: float)
+  fn gooey_box_close()
+  fn gooey_next_shadow(color: int, blur: float, y: float)
+  fn gooey_next_gradient(from: int, to: int, across: bool)
+  fn gooey_float_open(x: float, y: float, clip: bool, inWindow: bool)
+  fn gooey_icon(icon: int, size: float, color: int, stroke: float)
+  fn gooey_paint(widthMode: int, width: float, heightMode: int, height: float)
+  fn gooey_paint_rect(x: float, y: float, w: float, h: float, color: int, radius: float)
+  fn gooey_paint_mono(text: string, x: float, y: float, font: int, color: int, lineHeight: int)
+  fn gooey_paint_image(path: string, x: float, y: float, w: float, h: float)
+  fn gooey_paint_image_grey(path: string, x: float, y: float, w: float, h: float)
+  fn gooey_paint_image_part(path: string, x: float, y: float, w: float, h: float, u0: float, v0: float, u1: float, v1: float, ink: int, inked: bool)
+  fn gooey_image_forget(path: string)
+  fn gooey_paint_lines(color: int, width: float)
+  fn gooey_paint_triangles(color: int)
+  fn gooey_paint_point(x: float, y: float)
+  fn gooey_paint_break(closed: bool)
+  fn gooey_paint_points_end()
+  type GooeyPixels drops gooey_pixels_free // what `Pixels` holds
+  fn gooey_pixels_free(p: GooeyPixels)
+  fn gooey_pixels_new(w: int, h: int): GooeyPixels
+  fn gooey_pixels_clear(p: GooeyPixels)
+  fn gooey_pixels_set(p: GooeyPixels, x: int, y: int, r: float, g: float, b: float, a: float)
+  fn gooey_paint_pixels(p: GooeyPixels, x: float, y: float)
+  fn gooey_scale(): float
+  type GooeyGpu drops gooey_gpu_free // what `Gpu` holds
+  fn gooey_gpu_free(g: GooeyGpu)
+  fn gooey_gpu_new(): GooeyGpu
+  fn gooey_gpu_pass(g: GooeyGpu, spirv: string, floats: bool)
+  fn gooey_gpu_ready(g: GooeyGpu): bool
+  fn gooey_gpu_set(g: GooeyGpu, slot: int, a: float, b: float, c: float, d: float)
+  fn gooey_gpu_add(g: GooeyGpu, a: float, b: float, c: float, d: float)
+  fn gooey_gpu_render(g: GooeyGpu, into: GooeyPixels): bool
+  fn gooey_paint_kept_begin(key: int, ground: int): bool
+  fn gooey_paint_kept_end()
+  fn gooey_image_state(path: string): int
+  fn gooey_mono_cell(font: int): float
+  fn gooey_rune_columns(rune: int): int
+  fn gooey_font(face: int, size: int, tracking: int): int
+  fn gooey_text(text: string, font: int, color: int, lineHeight: int)
+  fn gooey_paragraph(text: string, font: int, color: int, lineHeight: int)
+  fn gooey_text_fit(text: string, font: int, color: int, maxWidth: int, lineHeight: int)
+  fn gooey_text_shorten(text: string, font: int, color: int, lineHeight: int, where: int)
+  fn gooey_focusable()
+  fn gooey_focus_visible(): bool
+  fn gooey_focus_move(step: int)
+  fn gooey_focus_on(id: int)
+  fn gooey_kept_get(id: int, name: string, initial: float): float
+  fn gooey_kept_set(id: int, name: string, value: float)
+  fn gooey_here(key: string): int
+  fn gooey_layer_open()
+  fn gooey_modal_open()
+  fn gooey_modal_shown(): bool
+  fn gooey_anchored_open(to: int, side: int, align: int, gap: float, flip: bool, inWindow: bool)
+  fn gooey_text_width(text: string, font: int): int
+  fn gooey_stream_arg(arg: string)
+  fn gooey_stream_input(text: string)
+  fn gooey_stream_command(daemonizes: bool): int
+  fn gooey_stream_refused(): int
+  fn gooey_start_detached(): bool
+  fn gooey_stream_socket(path: string): int
+  fn gooey_stream_directory(path: string): int
+  fn gooey_stream_next(id: int): string?
+  fn gooey_stream_exit(id: int): int
+  fn gooey_stream_close(id: int)
+  fn gooey_str_prev(text: string, at: int): int
+  fn gooey_str_next(text: string, at: int): int
+  fn gooey_str_word_start(text: string, at: int): int
+  fn gooey_str_word_end(text: string, at: int): int
+  type GooeyTest drops gooey_test_close // what a `UiTest` holds, and closing it closes Gooey
+  fn gooey_test_drop(t: GooeyTest, path: string)
+  fn gooey_test_dialog_open(t: GooeyTest): bool
+  fn gooey_test_dialog_path(t: GooeyTest, path: string)
+  fn gooey_test_dialog_answer(t: GooeyTest)
+  fn gooey_test_open(): GooeyTest
+  fn gooey_test_close(t: GooeyTest)
+  fn gooey_test_input(t: GooeyTest, line: string): bool
+  fn gooey_test_pending(t: GooeyTest): bool
+  fn gooey_test_still(t: GooeyTest)
+  fn gooey_test_changed(t: GooeyTest): bool
+  fn gooey_test_wait_begin(t: GooeyTest)
+  fn gooey_test_waited_out(t: GooeyTest): bool
+  fn gooey_test_shows(t: GooeyTest, role: string, needle: string): bool
+  fn gooey_test_point(t: GooeyTest, role: string, needle: string, nth: int, at: int, how: string, hold: string): bool
+  fn gooey_test_value(t: GooeyTest, role: string, needle: string, nth: int): string
+  fn gooey_test_states(t: GooeyTest, role: string, needle: string, nth: int): int
+  fn gooey_test_tree(t: GooeyTest): string
+  fn gooey_test_error(t: GooeyTest): string
+  fn gooey_test_open_now(): bool
+  fn gooey_test_compare(t: GooeyTest, name: string, golden: string, within: int, share: float): string
+  fn gooey_recording(): bool
+  fn gooey_describe(id: int, role: string, name: string, value: string, states: int)
+  fn gooey_describe_next(role: string, name: string, value: string, states: int)
+  fn gooey_test_within(t: GooeyTest, role: string, name: string)
+}
+
+extern "math.h" {
+  fn floor(x: float): float
+  fn ceil(x: float): float
+  fn fmod(a: float, b: float): float
+}
+
+// A colour, 0xRRGGBBAA, written `Color(0x161616FF)`. One a theme can change is `Color(0xSS_RRGGBBAA)`: palette slot SS (1 to 255),
+// showing RRGGBBAA until `setPalette` gives the slot another colour. `withAlpha`, `mix` and `resolve` keep or look up the slot;
+// changing the bits by hand through `.value` drops it. In C it's the `int64_t` it holds.
+pub type Color(int)
+
+// The Dim theme: near-black grounds, grey text and one accent. Gooey's own colours use slots 1 to 15, and 1 to 31 are reserved for it; a
+// program's start at 32.
+pub let COLOR_GROUND = Color(0x01_161616FF)
+pub let COLOR_PANEL = Color(0x02_1C1C1CFF) // a step lighter than the ground, for panels
+pub let COLOR_RAISED = Color(0x03_262626FF) // lighter again: hovered buttons and raised surfaces
+pub let COLOR_HAIRLINE = Color(0x04_303030FF) // borders and rules
+pub let COLOR_FAINT = Color(0x05_666666FF) // placeholders and small labels
+pub let COLOR_MUTED = Color(0x06_9C9C9CFF) // secondary text and icons
+pub let COLOR_TEXT = Color(0x07_EFEFEFFF) // main text
+pub let COLOR_ACCENT = Color(0x08_FFFFFFFF) // the strongest colour: primary buttons and the caret
+pub let COLOR_DANGER = Color(0x09_FF6B70FF) // a red for errors
+pub let COLOR_SELECTION = Color(0x0A_FFFFFF2E) // behind selected text, mostly transparent
+pub let COLOR_ON_ACCENT = Color(0x0B_161616FF) // text drawn on `COLOR_ACCENT`
+// The desktop kit's colours, from the same file. They're in the palette rather than the kit, so one theme reaches them in any program,
+// and a program that adopts the kit keeps its own slots from 32.
+
+pub let COLOR_EDGE = Color(0x0C_FFFFFF14) // the border of something floating, inside its edge
+pub let COLOR_SHEEN = Color(0x0D_FFFFFF0F) // a floating panel's top highlight, and an outlined control's fill
+pub let COLOR_GLOW = Color(0x0E_FFFFFF12) // under the pointer: the one hover
+pub let COLOR_FOCUS = Color(0x0F_4C8DFFFF) // progress, a focused list's selection and an unread dot, and nothing else
+pub let COLOR_CLEAR = Color(0x00000000) // fully transparent
+
+// Sets a theme: from the next frame, each slot given here takes that colour wherever it's drawn, and every other slot goes back to its
+// own colour. An empty map clears the theme.
+pub fn setPalette(colors: Map<int, Color>) {
+  gooey_palette_clear()
+  for e in colors.entries() { gooey_palette_set(e.key, e.value.value) }
+}
+
+// This colour at another alpha, 0 to 255, keeping its palette slot.
+pub fn Color.withAlpha(self, alpha: int): Color {
+  let slotted = ((self.value >> 32) & 255) != 0
+  return Color((self.value & -256) | (alpha & 255) | (if slotted { 1 << 40 } else { 0 }))
+}
+
+// This colour as it's drawn now, 0xRRGGBBAA, with the palette's slot looked up.
+pub fn Color.resolve(self): Color { return Color(gooey_resolve_color(self.value)) }
+
+// The colour `t` of the way from this one to `to`: exactly this at 0 and `to` at 1, as the palette has them now.
+pub fn Color.mix(self, to: Color, t: float): Color { return Color(gooey_mix_color(self.value, to.value, t)) }
+
+// Everything that eases, including overlays fading in and wheel notches, jumps straight to its end, as a user's reduce-motion setting requests.
+pub fn reduceMotion(on: bool) { gooey_reduce_motion(on) }
+
+pub let RADIUS_SM = 4.0 // corner radius in points, for small things such as buttons
+pub let RADIUS_MD = 6.0 // corner radius in points
+pub let RADIUS_LG = 12.0 // corner radius in points, for large panels
+
+// A block of UI, as a component takes it.
+pub alias View = mutable fn()
+
+// How a box is sized along one side. `Fixed` is in points, `Percent` a fraction from 0.0 to 1.0. `Grow` takes what's left; in a box that
+// clips (and so scrolls), it takes as much as the widest thing there. `Shown` grows the same but never past what its parent shows, as a
+// header over a sideways-scrolling table needs.
+pub type Size =
+  | Fit
+  | Grow
+  | Shown
+  | Fixed(float)
+  | Percent(float)
+
+// The rounding of a box's four corners, clockwise from the top left.
+pub type Corners = { topLeft: float, topRight: float, bottomRight: float, bottomLeft: float }
+
+pub fn Corners.all(radius: float): Corners { return Corners { topLeft: radius, topRight: radius, bottomRight: radius, bottomLeft: radius } } // the same rounding on all four
+
+pub type Direction = // which way a box lays out its children
+  | Row
+  | Column
+
+// Where `Text` that doesn't fit is cut: `Never`, so it's as wide as it is; at its `End`; or in its `Middle`, which keeps a file's extension
+// and a path's last part. Text that's cut is as wide as the room its row gives it, and shrinks before anything else there does.
+pub type Shorten =
+  | Never
+  | End
+  | Middle
+
+// `Baseline` is for `alignY` on a row: the text directly in it shares a baseline, whatever its sizes, and anything else there sits at the top.
+pub type Align =
+  | Start
+  | Center
+  | End
+  | Baseline
+
+// The boards use Sans 11, 12, 13, 20, 22 and Mono 11, 12, 13, 20, 22, 32.
+pub type Font =
+  | Sans(int)
+  | SansMedium(int)
+  | Mono(int)
+  | MonoMedium(int)
+
+fn sizeMode(size: Size): int {
+  return match size {
+    .Fit => 0
+    .Grow => 1
+    .Shown => 4
+    .Fixed(_) => 2
+    .Percent(_) => 3
+  }
+}
+
+fn sizeValue(size: Size): float {
+  return match size {
+    .Fixed(value) => value
+    .Percent(value) => value
+    _ => 0.0
+  }
+}
+
+fn alignCode(align: Align): int {
+  return match align {
+    .Start => 0
+    .Center => 1
+    .End => 2
+    .Baseline => 3
+  }
+}
+
+fn fontId(font: Font, tracking: int = 0): int {
+  return match font {
+    .Sans(size) => gooey_font(0, size, tracking)
+    .SansMedium(size) => gooey_font(1, size, tracking)
+    .Mono(size) => gooey_font(2, size, tracking)
+    .MonoMedium(size) => gooey_font(3, size, tracking)
+  }
+}
+
+pub type Layer = // which layer of the screen a surface is on, lowest first
+  | Background
+  | Bottom
+  | Top
+  | Overlay
+
+// Which edges a surface is anchored to. Center has none; an `...Edge` stretches along that edge when its length is 0.
+pub type Anchor =
+  | Center
+  | Top
+  | Bottom
+  | Left
+  | Right
+  | TopLeft
+  | TopRight
+  | BottomLeft
+  | BottomRight
+  | TopEdge
+  | BottomEdge
+  | LeftEdge
+  | RightEdge
+  | Fill
+
+pub type Keyboard = // whether a surface takes keys: never, on demand, or all of them
+  | None
+  | OnDemand
+  | Exclusive
+
+// Where a surface takes the pointer: everywhere, only where something's drawn, or nowhere, so a press goes to whatever's under it.
+// What's drawn is a few rectangles, one for each painted thing not inside another: a box's background or border, a picture or text.
+pub type Input =
+  | Whole
+  | Drawn
+  | None
+
+fn layerCode(layer: Layer): int {
+  return match layer {
+    .Background => 0
+    .Bottom => 1
+    .Top => 2
+    .Overlay => 3
+  }
+}
+
+fn anchorBits(anchor: Anchor): int {
+  return match anchor {
+    .Center => 0
+    .Top => 1
+    .Bottom => 2
+    .Left => 4
+    .Right => 8
+    .TopLeft => 5
+    .TopRight => 9
+    .BottomLeft => 6
+    .BottomRight => 10
+    .TopEdge => 13
+    .BottomEdge => 14
+    .LeftEdge => 7
+    .RightEdge => 11
+    .Fill => 15
+  }
+}
+
+fn keyboardCode(keyboard: Keyboard): int {
+  return match keyboard {
+    .None => 0
+    .OnDemand => 1
+    .Exclusive => 2
+  }
+}
+
+fn inputCode(input: Input): int {
+  return match input {
+    .Whole => 0
+    .Drawn => 1
+    .None => 2
+  }
+}
+
+// How many outputs there are, for a surface on each: `Surface("bar-${i}", output: i, ...)`.
+pub fn outputCount(): int {
+  return gooey_output_count()
+}
+
+// The compositor's description of an output: on Hyprland, `Make Model Serial (DP-1)`. Empty if there's no such output.
+pub fn outputName(index: int): string {
+  return gooey_output_name(index)
+}
+
+// A window that exists while it's declared. The surface sizes everything inside it, and what isn't drawn is see-through.
+// A new `width`, `height`, margin, `exclusive`, `keyboard` or `input` changes the existing surface, which keeps showing its old picture
+// until its first one at the new size, so a stack of cards can grow and shrink. Changing anything else makes a new surface.
+pub component Surface(
+  name: string, // who it is from frame to frame, and its namespace in the compositor
+  layer: Layer = .Top,
+  anchor: Anchor = .Center,
+  width: int = 0,
+  height: int = 0,
+  marginTop: int = 0,
+  marginRight: int = 0,
+  marginBottom: int = 0,
+  marginLeft: int = 0,
+  exclusive: int = 0,
+  // It needs `.Exclusive` to be sure of seeing Escape. On Hyprland, `.Exclusive` also grabs the pointer, so a press outside reaches the
+  // surface itself from beyond its edge, which counts the same.
+  keyboard: Keyboard = .None,
+  output: int? = None,
+  // Called once on Escape or a press outside it. Outside means a transparent part of the surface or anywhere on any output: such a surface
+  // is drawn over a clear one that catches presses, so the press doesn't reach what's underneath. It's also called if the compositor closes
+  // the surface; if it's still declared, it's made again after a second or when the outputs change.
+  onDismiss: View? = None,
+  // `.Drawn` takes the pointer only where something's drawn, so a press on a see-through part goes to what's under it; `.None` never takes it.
+  input: Input = .Whole,
+  children: View,
+) {
+  gooey_surface_begin(name, layerCode(layer), anchorBits(anchor), width, height, marginTop, marginRight, marginBottom, marginLeft, exclusive, keyboardCode(keyboard), output ?? -1, onDismiss.isSome(), inputCode(input))
+  if gooey_surface_dismissed() {
+    if let dismiss = onDismiss { dismiss() }
+  }
+  children()
+  gooey_surface_end()
+}
+
+// An ordinary window with a title bar, on Linux or macOS; a `Surface` is only for bars and launchers on Wayland. It exists while it's
+// declared, and `name` identifies it from frame to frame. `width` and `height` are its starting size in points; after that the user sizes
+// it, and `surfaceWidth()` and `surfaceHeight()` give the size. On a HiDPI display it's drawn at the display's full resolution. `onClose`
+// is called once for the close button or a system request to quit, such as a Mac's Command-Q or SIGTERM, and the window stays until it's
+// no longer declared. Without `onClose`, those quit. `onDrop` gets the paths of files just dropped on it; without it, drops are ignored.
+pub component Window(
+  name: string,
+  title: string? = None,
+  width: int = 800,
+  height: int = 600,
+  resizable: bool = true,
+  background: Color = Color(0x161616FF),
+  onClose: View? = None,
+  onDrop: Option<mutable fn(List<string>)> = None,
+  minWidth: int = 0, // the smallest the user can make it, in points; nothing is designed below it
+  minHeight: int = 0,
+  children: View,
+) {
+  gooey_window_begin(name, title ?? name, width, height, resizable)
+  if minWidth > 0 || minHeight > 0 { gooey_window_min_size(minWidth, minHeight) }
+  if gooey_surface_dismissed() {
+    if let close = onClose {
+      close()
+    } else {
+      quit()
+    }
+  }
+  let dropped = gooey_window_drops()
+  if dropped > 0 {
+    if let handle = onDrop {
+      let paths: MutList<string> = MutList.empty()
+      for index in 0..dropped { paths.push(gooey_window_drop(index)) }
+      handle(paths.freeze())
+    }
+  }
+  Box(background: background) {
+    children()
+  }
+  gooey_surface_end()
+}
+
+// A kind of file to offer in a dialog: what it's called, and its extensions without dots, as `"png;jpg"`, or `"*"` for anything.
+pub type FileFilter = { name: string, pattern: string }
+
+// A system dialog, open until the user chooses. A frame polls it with `take()`, as with a `Command`, and nothing is held up meanwhile.
+pub mutable type FileDialog = { id: int, var why: string, var finished: bool }
+
+fn startDialog(kind: int, filters: List<FileFilter>, many: bool, from: string?): FileDialog {
+  for filter in filters { gooey_dialog_filter(filter.name, filter.pattern) }
+  let id = gooey_dialog_start(kind, many, from ?? "")
+  return FileDialog { id, why: if id < 0 { "too many dialogs are open" } else { "" }, finished: false }
+}
+
+pub fn openFile(filters: List<FileFilter> = [], many: bool = false, from: string? = None): FileDialog { // to choose a file, or several with `many`, starting in `from`
+  return startDialog(0, filters, many: many, from: from)
+}
+
+pub fn saveFile(filters: List<FileFilter> = [], from: string? = None): FileDialog { // to choose where to save a file; the file isn't created
+  return startDialog(1, filters, many: false, from: from)
+}
+
+pub fn openFolder(many: bool = false, from: string? = None): FileDialog { return startDialog(2, [], many: many, from: from) } // to choose a directory
+
+// `None` until answered, then what was chosen (empty if cancelled) once, then `None` again.
+pub fn FileDialog.take(self): List<string>? {
+  if self.finished { return None }
+  if self.id < 0 {
+    self.finished = true
+    return []
+  }
+  if !gooey_dialog_answered(self.id) { return None }
+  let paths: MutList<string> = MutList.empty()
+  for index in 0..gooey_dialog_count(self.id) { paths.push(gooey_dialog_path(self.id, index)) }
+  self.why = gooey_dialog_failure(self.id)
+  gooey_dialog_free(self.id)
+  self.finished = true
+  return paths.freeze()
+}
+
+// Why there was no dialog when `take` said nothing was chosen, such as a desktop that can't show one. Empty if it was only cancelled.
+pub fn FileDialog.failure(self): string { return self.why }
+
+// Runs a UI until something requests that it stop. The view runs once per frame, and only when a frame is needed. It declares its surfaces.
+pub fn runSurfaces(view: View) {
+  gooey_open()
+  while gooey_frame_begin() {
+    view()
+    gooey_frame_end()
+  }
+  gooey_close()
+}
+
+// Runs a view in a `test` block, with no display, a frame at a time. Each step waits for its effect to show: frames run, with the clock
+// still, until the picture stops changing. `shows` waits up to GOOEY_AWAIT_SECONDS (default 10) for something that takes real time, such
+// as a task's result. Things are found as a person would name them: by their text, or with `role:`, by how a box describes itself. `Button`
+// and `TextField` describe themselves, and `Interaction.describe` does it for the rest. `tree()` is the whole screen that way, and a failing
+// step prints it. Only one can be open at a time, and it closes after the last thing that uses it.
+pub mutable opaque type UiTest = {
+  handle: GooeyTest, // Gooey, open for this test
+  view: View, // what each frame runs
+  var ended: bool, // the view called `quit()`
+}
+
+// The box a `UiTest` looks inside, by its role and name, as a row of a table: `within: Within { role: .Row, name: "6" }`.
+pub type Within = { role: Role, name: string }
+
+// How a box describes itself, as of the last frame, from `UiTest.find`.
+pub type Found = {
+  value: string, // a field's text, a slider's number, or what `describe` was told
+  focused: bool,
+  disabled: bool,
+  selected: bool,
+}
+
+pub fn UiTest.open(view: View): UiTest { // with its first frames run, until the picture stops changing
+  if gooey_test_open_now() { panic("only one UiTest can be open at a time, and the last one closes after the last thing that uses it") }
+  let ui = UiTest { handle: gooey_test_open(), view, ended: false }
+  ui.settle()
+  return ui
+}
+
+fn UiTest.frame(self) {
+  if self.ended { return }
+  if gooey_frame_begin() {
+    let view = self.view
+    view()
+    gooey_frame_end()
+    let error = gooey_test_error(self.handle)
+    if !error.isEmpty() { panic("UiTest: ${error}") }
+  } else {
+    self.ended = true
+  }
+}
+
+fn UiTest.settle(self) {
+  for _ in 0..100 {
+    gooey_test_still(self.handle)
+    self.frame()
+    if !gooey_test_changed(self.handle) || self.ended { return }
+  }
+}
+
+fn UiTest.run(self) {
+  while gooey_test_pending(self.handle) && !self.ended { self.frame() }
+  self.settle()
+}
+
+// Sends any line a replay file can have, such as `hold Shift` or `@launcher wheel -3`, then runs frames until it shows.
+pub fn UiTest.send(self, line: string) {
+  if !gooey_test_input(self.handle, line) { panic("UiTest can't read `${line}` as a replay's line") }
+  self.run()
+}
+
+pub fn UiTest.drop(self, path: string) { // a file, dropped on the window
+  gooey_test_drop(self.handle, path)
+  self.run()
+}
+
+pub fn UiTest.answerDialog(self, paths: List<string>) { // chooses those paths in the open file dialog; an empty list cancels it
+  if !gooey_test_dialog_open(self.handle) { panic("UiTest: there's no file dialog open to answer") }
+  for path in paths { gooey_test_dialog_path(self.handle, path) }
+  gooey_test_dialog_answer(self.handle)
+  self.run()
+}
+
+pub fn UiTest.press(self, key: string) { self.send("key ${key}") } // `Enter`, `Ctrl+F` or `Shift+Left`, as SDL names keys
+pub fn UiTest.typeText(self, text: string) { self.send("type ${text}") } // to whatever has the keyboard, as one piece of typing
+
+fn roleArg(role: Role?): string {
+  if let r = role { return roleName(r) }
+  return ""
+}
+
+fn UiTest.scope(self, within: Within?) {
+  if let w = within {
+    gooey_test_within(self.handle, roleName(w.role), w.name)
+  } else {
+    gooey_test_within(self.handle, "", "")
+  }
+}
+
+fn UiTest.showing(self, text: string, role: Role?, within: Within?): bool {
+  self.scope(within)
+  return gooey_test_shows(self.handle, roleArg(role), text)
+}
+
+fn UiTest.called(text: string, role: Role?, within: Within?): string {
+  let what = if let r = role { "${roleName(r)} `${text}`" } else { "`${text}`" }
+  if let w = within { return "${what} in ${roleName(w.role)} `${w.name}`" }
+  return what
+}
+
+// Waits for `text` to show anywhere, or with `role`, for a box of that role whose name contains it, and returns whether it did. If not, it
+// prints the screen to stderr as `tree()` does.
+pub fn UiTest.shows(self, text: string, role: Role? = None, within: Within? = None): bool { return self.waitFor(text, role, within, showing: true) }
+
+// Waits for nothing like that to be showing.
+pub fn UiTest.gone(self, text: string, role: Role? = None, within: Within? = None): bool { return self.waitFor(text, role, within, showing: false) }
+
+fn UiTest.waitFor(self, text: string, role: Role?, within: Within?, showing: bool): bool {
+  gooey_test_wait_begin(self.handle)
+  while self.showing(text, role, within) != showing {
+    if gooey_test_waited_out(self.handle) || self.ended {
+      let what = if showing { "never showed. What did" } else { "is still showing" }
+      stderr.print("${UiTest.called(text, role, within)} ${what}:\n${self.tree()}")
+      return false
+    }
+    gooey_test_still(self.handle)
+    self.frame()
+  }
+  return true
+}
+
+fn UiTest.point(self, how: string, text: string, role: Role?, nth: int, at: int, hold: string, within: Within?): bool {
+  if nth == 0 && !self.shows(text, role: role, within: within) { return false }
+  self.scope(within)
+  if !gooey_test_point(self.handle, roleArg(role), text, nth, at, how, hold) {
+    stderr.print("there's no ${UiTest.called(text, role, within)} number ${nth}. What showed:\n${self.tree()}")
+    return false
+  }
+  self.run()
+  return true
+}
+
+// Clicks `text`, or with `role`, the middle of the box of that role whose name contains it, waiting for it to show first, and returns
+// whether it did. On text it clicks the middle of `text`, or with `at`, just inside that byte of it, where a caret goes. `nth` (from 0)
+// picks among several, in drawing order. `hold` is `Shift` or `Ctrl`, held for the click.
+pub fn UiTest.click(self, text: string, role: Role? = None, nth: int = 0, at: int? = None, hold: string? = None, within: Within? = None): bool {
+  return self.point("click", text, role, nth, at ?? -1, hold ?? "", within)
+}
+
+// The same with the right button, as for a menu.
+pub fn UiTest.rightClick(self, text: string, role: Role? = None, nth: int = 0, within: Within? = None): bool { return self.point("rightclick", text, role, nth, -1, "", within) }
+
+// The same with the middle button, as for closing a tab.
+pub fn UiTest.middleClick(self, text: string, role: Role? = None, nth: int = 0, within: Within? = None): bool { return self.point("middleclick", text, role, nth, -1, "", within) }
+
+// The same with the mouse's back button (the side one nearer the wrist), which no `interact` counts as a click.
+pub fn UiTest.backClick(self, text: string, role: Role? = None, nth: int = 0, within: Within? = None): bool { return self.point("backclick", text, role, nth, -1, "", within) }
+
+// The same with its forward button.
+pub fn UiTest.forwardClick(self, text: string, role: Role? = None, nth: int = 0, within: Within? = None): bool { return self.point("forwardclick", text, role, nth, -1, "", within) }
+
+// Moves the pointer onto it, for what shows on hover, and so `wheel` scrolls what's under it.
+pub fn UiTest.hover(self, text: string, role: Role? = None, nth: int = 0, within: Within? = None): bool { return self.point("move", text, role, nth, -1, "", within) }
+
+// Presses on the text `from`, moves to the text `to` and releases there, as a drag. `at` and `toAt` are as `click`'s `at`.
+pub fn UiTest.drag(self, from: string, to: string, at: int? = None, toAt: int? = None): bool {
+  return self.point("down", from, None, 0, at ?? -1, "", None) && self.point("move", to, None, 0, toAt ?? -1, "", None) && self.point("up", to, None, 0, toAt ?? -1, "", None)
+}
+
+// Turns the wheel where `hover` or a click left the pointer; positive notches scroll down.
+pub fn UiTest.wheel(self, notches: float) { self.send("wheel ${-notches}") }
+
+// How the box of that role whose name contains `text` describes itself, or `None` if none is showing.
+pub fn UiTest.find(self, text: string, role: Role, nth: int = 0, within: Within? = None): Found? {
+  self.scope(within)
+  let states = gooey_test_states(self.handle, roleName(role), text, nth)
+  if states < 0 { return None }
+  return Found {
+    value: gooey_test_value(self.handle, roleName(role), text, nth),
+    focused: states % 2 == 1,
+    disabled: states / 2 % 2 == 1,
+    selected: states / 4 % 2 == 1,
+  }
+}
+
+// Everything showing, one line per thing, with its surface and position: each box that described itself, by role, name, value and states,
+// and any text not inside one of those.
+pub fn UiTest.tree(self): string { return gooey_test_tree(self.handle) }
+
+// Whether the first surface, or the one called `surface`, looks like the PNG at `golden`, a path from the package being tested. A pixel
+// differs when a channel is off by more than `within` out of 255, which allows for text drawn by another FreeType version, and at most
+// `share` of the pixels may differ. With GOOEY_BLESS=1 the picture becomes the golden instead; look at it before keeping it. On a mismatch
+// it says by how much, and writes what it drew beside the golden as `.actual.png`, plus a `.diff.png` with the differences in red.
+pub fn UiTest.looksLike(self, golden: string, surface: string? = None, within: int = 8, share: float = 0.0): bool {
+  let why = gooey_test_compare(self.handle, surface ?? "", golden, within, share)
+  if why.isEmpty() { return true }
+  stderr.print(why)
+  return false
+}
+
+// What the view put on the clipboard, Gooey's own when there's no display. Read it from the test, not `clipboardText()`: a `UiTest` closes after
+// the last thing that uses it, taking the clipboard with it.
+pub fn UiTest.clipboard(self): string { return gooey_clipboard() }
+pub fn UiTest.clipboardFiles(self): ClipboardFiles? { return clipboardFiles() } // the files it put there, for the same reason
+
+// Like `runSurfaces`, for a program with one surface, in the middle of the screen with the keyboard to itself.
+pub fn run(width: int, height: int, name: string, view: View) {
+  runSurfaces(() => {
+    Surface(name, layer: .Overlay, width: width, height: height, keyboard: .Exclusive) {
+      view()
+    }
+  })
+}
+
+pub fn quit() { // requests that the running UI stop
+  gooey_quit()
+}
+
+// Seconds on the clock frames use. A replay's clock moves 1/60 s a frame, except through `settle` and `wait 300ms`, where it stands still.
+pub fn frameTime(): float {
+  return gooey_time()
+}
+
+// Requests a frame at this time, even if nothing happens. The earliest request in a frame wins, and it only lasts one frame.
+pub fn wakeAt(time: float) {
+  gooey_wake_at(time)
+}
+
+// How long frames take, from start to end, averaged: 95% of the previous average and 5% of the last frame, so the number doesn't
+// flicker. It's 0 in a replay, so its pictures stay the same.
+pub fn frameDuration(): Duration { return Duration.nanos(int(gooey_frame_ms() * 1000000.0)) }
+
+// Whether a replay is driving the program (`GOOEY_REPLAY`). A replay's pictures must be the same on every run, so they can't show clock
+// measurements such as `frameDuration`: a program that shows how long something took leaves it out while this is true.
+pub fn replaying(): bool { return gooey_replaying() }
+
+// Requests the next frame now, for work spread over frames. Call it again while there's more. A `UiTest` runs frames until none is requested
+// for, as well as until the picture stops changing, so what a test sees doesn't depend on how far a frame's budget got.
+pub fn moreWork() { gooey_wake_at(gooey_time()) }
+
+// Goes from 0 to 1 while `on`, and back to 0 while not, over about 115 ms, starting at once. `key` names it and only has to differ from others on the screen.
+// It requests the frames it needs and then none. A new one starts at its target, so nothing moves just by appearing, unless `from` gives its start; in a replay's
+// pictures everything is already there. `pace` is how long each e-fold of the remaining distance takes, 25 ms by default: about 4.6 of them gets within 1%.
+// It's for a press, a focus, a section opening or a tab switch. Hover doesn't ease, or the pointer would leave half-lit rows.
+// It can be called outside a surface, so a surface can fade before it goes: `let t = ease("osd", shown)`, then `if t > 0.0 { Surface(...) { Opacity(t) { ... } } }`.
+pub fn ease(key: string, on: bool, from: float? = None, pace: Duration? = None): float {
+  return gooey_ease(key, on, from ?? -1.0, (pace?.totalSeconds()) ?? 0.0)
+}
+
+// Values Gooey keeps for one element from frame to frame, each by a name, as whether its popup is open or which of its items has the focus.
+// They last while they're read every frame, and a frame without them drops them, as when the element is no longer declared, so a
+// popup declared again starts closed. `kept()` is for what's declared next here, by its place, or with `key` by the key, for one among
+// siblings that change, as `interact` is. They're plain values: what should outlive the element, as across being scrolled away, or what
+// the program sets itself, belongs in its own state.
+pub type Kept = { id: int }
+
+// The values kept for what's declared next here, by its place, or with `key` by the key.
+pub fn kept(key: string = ""): Kept { return Kept { id: gooey_here(key) } }
+
+// The `bool` called `name`, or `initial` the first frame it's read.
+pub fn Kept.bool(self, name: string, initial: bool = false): bool { return gooey_kept_get(self.id, name, if initial { 1.0 } else { 0.0 }) != 0.0 }
+
+// Sets the `bool` called `name`, which the next frame's `bool(name)` returns.
+pub fn Kept.setBool(self, name: string, to: bool) { gooey_kept_set(self.id, name, if to { 1.0 } else { 0.0 }) }
+
+// The `int` called `name`, or `initial` the first frame it's read.
+pub fn Kept.int(self, name: string, initial: int = 0): int { return int(gooey_kept_get(self.id, name, float(initial))) }
+
+// Sets the `int` called `name`.
+pub fn Kept.setInt(self, name: string, to: int) { gooey_kept_set(self.id, name, float(to)) }
+
+// The `float` called `name`, or `initial` the first frame it's read.
+pub fn Kept.float(self, name: string, initial: float = 0.0): float { return gooey_kept_get(self.id, name, initial) }
+
+// Sets the `float` called `name`.
+pub fn Kept.setFloat(self, name: string, to: float) { gooey_kept_set(self.id, name, to) }
+
+// An overlay's fade and slide, built on `ease`; it requests the frames it needs. `alpha` goes from 0 to 1 over about 150 ms from the first call,
+// and `slide` from `from` points to nothing, so it moves in from where it was drawn. Wrap the overlay in `Opacity(a.alpha)` to fade it.
+pub type Appear = { alpha: float, slide: float }
+
+pub fn appear(key: string, from: float = 8.0): Appear { // where the overlay called `key` has got to this frame
+  let t = ease(key, on: true, from: 0.0, pace: Duration.millis(33))
+  return Appear { alpha: t, slide: from * (1.0 - t) }
+}
+
+// Draws everything in it at that opacity, 0 to 1, as for an overlay fading in with `appear`: each colour's alpha is scaled, so what's under it shows through.
+pub component Opacity(alpha: float, children: View) {
+  let was = gooey_opacity_push(alpha)
+  children()
+  gooey_opacity_pop(was)
+}
+
+pub fn clipboardText(): string { // the clipboard's text
+  return gooey_clipboard()
+}
+
+// The compositor accepts this only from a surface with the keyboard, and the contents are gone when the program exits unless a
+// clipboard manager is running. For a program about to quit, run `wl-copy` with `startCommand(..., daemonizes: true)` and wait for it.
+pub fn setClipboard(text: string) {
+  gooey_clipboard_set(text)
+}
+
+// Files on the clipboard, and whether pasting them is a move.
+pub type ClipboardFiles = { paths: List<string>, cut: bool }
+
+// Puts files on the clipboard by whole path, for a file manager to paste or a browser or chat program to attach. They're offered as
+// `text/uri-list`, as GNOME's and KDE's own types (which carry `cut`), and as text, one path per line, for a terminal. Whoever pastes a cut
+// moves the files. `setClipboard`'s limits apply.
+pub fn setClipboardFiles(paths: List<string>, cut: bool = false) {
+  for path in paths { gooey_clipboard_files_add(path) }
+  gooey_clipboard_files_set(cut)
+}
+
+// The files another program, or this one, put on the clipboard, or `None` when it holds something else.
+pub fn clipboardFiles(): ClipboardFiles? {
+  let count = gooey_clipboard_files()
+  if count == 0 { return None }
+  let paths: MutList<string> = MutList.empty()
+  for index in 0..count { paths.push(gooey_clipboard_file(index)) }
+  return ClipboardFiles { paths: paths.freeze(), cut: gooey_clipboard_files_cut() }
+}
+
+// A soft shadow around a box. `blur` is in points, as in CSS's box-shadow, up to 64, and `y` moves it down.
+pub type Shadow = { blur: float, y: float = 0.0, color: Color = Color(0x00000066) }
+pub let SHADOW_RAISED = Shadow { blur: 12.0, y: 4.0 } // a card on a panel
+pub let SHADOW_OVERLAY = Shadow { blur: 32.0, y: 12.0, color: Color(0x00000080) } // a menu or a dialog over everything
+
+// Colour from one side of a box to the other: `.Column` from top to bottom and `.Row` from left to right. It's dithered, so a slow one on a dark colour doesn't band.
+pub type Gradient = { from: Color, to: Color, direction: Direction = .Column }
+
+// Its border is a 1px line inside its edge, as in CSS, so padding must leave room for it.
+// A `gradient` is drawn over `background`. A `shadow` takes no room; the parent's clips cut it, but `clipX` and `clipY` on this box don't.
+pub component Box(
+  width: Size = .Grow,
+  height: Size = .Grow,
+  pad: int = 0,
+  padX: int = 0,
+  padY: int = 0,
+  padLeft: int = 0,
+  padRight: int = 0,
+  padTop: int = 0,
+  padBottom: int = 0,
+  gap: int = 0,
+  direction: Direction = .Row,
+  alignX: Align = .Start,
+  alignY: Align = .Start,
+  background: Color = COLOR_CLEAR,
+  border: Color = COLOR_CLEAR,
+  radius: float = 0.0,
+  corners: Corners? = None, // over `radius`, when the corners differ
+  clipX: bool = false,
+  clipY: bool = false,
+  offsetX: float = 0.0,
+  offsetY: float = 0.0,
+  shadow: Shadow? = None,
+  gradient: Gradient? = None,
+  children: View,
+) {
+  let isColumn = match direction {
+    .Column => 1
+    .Row => 0
+  }
+  let r = corners ?? Corners.all(radius)
+  if let s = shadow {
+    gooey_next_shadow(s.color.value, s.blur, s.y)
+  }
+  if let g = gradient {
+    gooey_next_gradient(g.from.value, g.to.value, g.direction is .Row)
+  }
+  gooey_box_open(sizeMode(width), sizeValue(width), sizeMode(height), sizeValue(height), pad + padX + padLeft, pad + padX + padRight, pad + padY + padTop, pad + padY + padBottom, gap, isColumn, alignCode(alignX), alignCode(alignY), background.value, border.value, r.topLeft, r.topRight, r.bottomRight, r.bottomLeft, clipX, clipY, offsetX, offsetY)
+  children()
+  gooey_box_close()
+}
+
+// Which side of what it's attached to an `Anchored` goes on.
+pub type Side =
+  | Below
+  | Above
+  | Right
+  | Left
+
+// Which of the attached box's edges an `Anchored` lines up with along its side: the start, the middle or the end.
+pub type Along =
+  | Start
+  | Center
+  | End
+
+// Over everything else, attached to the window's top left and taking no room where it's declared, as a dialog and its scrim are. Each
+// `Overlay` or `Anchored` draws over the one it's declared in, so a menu opened from a dialog is over the dialog. A `modal` one keeps the
+// keyboard: while it's there, `focusNext` and `focusPrevious` go only through what's in it, and `modalShown()` reports it to what's under it.
+pub component Overlay(modal: bool = false, children: View) {
+  if modal { gooey_modal_open() } else { gooey_layer_open() }
+  children()
+  gooey_box_close()
+}
+
+// Over everything else, beside the box whose id is `to`, as an `Interaction`'s id: below it and lined up with its start unless `side` and
+// `align` say otherwise, `gap` from it. It's put on the other side where this one would cross the window's edge and that one wouldn't, and
+// then kept inside the window, as a menu, a list that drops down or a tooltip is; `flip` and `inWindow` turn those off. It can be declared
+// anywhere in the frame, as the box it's attached to is found once everything's laid out.
+pub component Anchored(to: int, side: Side = .Below, align: Along = .Start, gap: float = 4.0, flip: bool = true, inWindow: bool = true, children: View) {
+  let s = match side {
+    .Below => 0
+    .Above => 1
+    .Right => 2
+    .Left => 3
+  }
+  let a = match align {
+    .Start => 0
+    .Center => 1
+    .End => 2
+  }
+  gooey_anchored_open(to, s, a, gap, flip, inWindow)
+  children()
+  gooey_box_close()
+}
+
+// Placed relative to its parent, over what's there, taking no room in it. It isn't cut by the clips its parent is in unless `clip` is true,
+// as a card on a scrolling canvas needs. With `inWindow` it's moved back from any edge of the window it would cross, as a menu, a list
+// that drops down or a tooltip needs, however the window's been sized.
+pub component Absolute(x: float, y: float, clip: bool = false, inWindow: bool = false, children: View) {
+  gooey_float_open(x, y, clip, inWindow)
+  children()
+  gooey_box_close()
+}
+
+// `tracking` is letter spacing in whole pixels. `lineHeight` centres its capitals in a line that tall. Whatever the font and size, text
+// centred in a row shares a baseline with its neighbours if their capitals are within a pixel; otherwise use `alignY: .Baseline`.
+// With `shorten`, text that doesn't fit its room is cut with "…" to fit, as `Text(file.name, shorten: .Middle)`, with no width to compute.
+pub component Text(text: string, font: Font = .Sans(13), color: Color = Color(0xEFEFEFFF), tracking: int = 0, lineHeight: int? = None, shorten: Shorten = .Never) {
+  match shorten {
+    .Never => gooey_text(text, fontId(font, tracking: tracking), color.value, lineHeight ?? 0)
+    .End => gooey_text_shorten(text, fontId(font, tracking: tracking), color.value, lineHeight ?? 0, 1)
+    .Middle => gooey_text_shorten(text, fontId(font, tracking: tracking), color.value, lineHeight ?? 0, 2)
+  }
+}
+
+// Text that wraps at spaces to fit its parent's width, and at line breaks, into as many lines as needed, each `lineHeight` tall. The parent
+// must set its width with `.Grow` or `.Fixed`, or the text is as wide as its longest line.
+pub component Paragraph(text: string, font: Font = .Sans(13), color: Color = Color(0xEFEFEFFF), lineHeight: int? = None) {
+  gooey_paragraph(text, fontId(font), color.value, lineHeight ?? 0)
+}
+
+// Shortened with an ellipsis if it doesn't fit.
+pub component FitText(text: string, maxWidth: int, font: Font = .Sans(13), color: Color = Color(0xEFEFEFFF), lineHeight: int? = None) {
+  gooey_text_fit(text, fontId(font), color.value, maxWidth, lineHeight ?? 0)
+}
+
+// The boards' small uppercase section label: 11px with 0.08em tracking, which rounds to a pixel. The text is drawn as written.
+pub component Label(text: string, color: Color = COLOR_FAINT) {
+  gooey_text(text, fontId(.Sans(11), tracking: 1), color.value, 14)
+}
+
+// A 1px rule across its parent, or down it.
+pub component Hairline(direction: Direction = .Row, color: Color = COLOR_HAIRLINE) {
+  match direction {
+    .Row => Box(height: .Fixed(1.0), background: color) {}
+    .Column => Box(width: .Fixed(1.0), background: color) {}
+  }
+}
+
+pub type IconName = // the icons `Icon` can draw
+  | Search
+  | ChevronLeft
+  | ChevronRight
+  | Speaker
+  | SpeakerMuted
+  | Mic
+  | MicMuted
+  | ChevronDown
+  | File
+  | FileText
+  | Folder
+  | Settings
+  | PanelLeft
+  | Database
+  | Table
+  | Pulse
+  | Plus
+  | ArrowUp
+  | Warning
+  | Clock
+  | Knobs // three rails with knobs, for settings
+  | Play
+  | Cross // a tab's close
+  | Page // a script, with its corner folded
+  | PageLines // and with lines on it
+  | PageDashed // a scratch page, with no file
+  | View // a relation that's computed, as Table is one that stores rows
+  | Check
+  | Lock // a filled padlock, for what's locked on
+  | Server // a server, two units of a rack
+  | PartitionedTable // a table in bands, for a partitioned one
+  | MaterializedView // a view's dashed box with a table's lines
+  | ForeignTable // a table open at a corner, with an arrow out
+  | Cpu // the desktop kit's, from here on
+  | Memory // a memory stick
+  | Sun
+  | Close // a panel's close, smaller than `Cross`
+  | Home
+  | Monitor
+  | Download
+  | Image
+  | Trash
+  | Eject
+  | Disk // a hard drive
+  | ChevronUp // the file explorer's, from here on
+  | ListView
+  | Grid
+  | Copy
+  | Pencil
+  | ExternalLink
+  | Link
+  | Directory // a folder as the desktop kit draws it, rounded, where `Folder` is the editor's
+  | Document // a page as the kit draws it
+  | DocumentText // with lines on it
+  | DocumentCode // with a prompt on it, for a script
+  | Bars // three bars, longest first, for sizes
+  | WifiDot // Wi-Fi in parts, from Goobar's board, so each arc can be lit on its own: the dot, and the arcs from the inside out
+  | WifiArc1
+  | WifiArc2
+  | WifiArc3
+  | WifiOff // the whole of it, slashed
+  | Ethernet // an ethernet port
+  | Bluetooth
+  | BluetoothOff // slashed
+  | Headphones
+  | Gamepad
+  | Keyboard
+  | Mouse
+  | Padlock // a small outlined lock, for a secured network, where `Lock` is filled
+  | ArrowLeft // back, an arrow with a shaft, as a browser's
+  | ArrowRight // forward
+  | Funnel // a filter, which only narrows what's there
+  | Layers // what's rolled up into one row
+  | Refresh // count or load again
+  | NewTab // open in a new tab
+  | More // three dots in a row, for what didn't fit
+  | Scissors // cut
+  | Clipboard // paste
+
+fn iconCode(icon: IconName): int {
+  return match icon {
+    .Search => 0
+    .ChevronLeft => 1
+    .ChevronRight => 2
+    .Speaker => 3
+    .SpeakerMuted => 4
+    .Mic => 5
+    .MicMuted => 6
+    .ChevronDown => 7
+    .File => 8
+    .FileText => 9
+    .Folder => 10
+    .Settings => 11
+    .PanelLeft => 12
+    .Database => 13
+    .Table => 14
+    .Pulse => 15
+    .Plus => 16
+    .ArrowUp => 17
+    .Warning => 18
+    .Clock => 19
+    .Knobs => 20
+    .Play => 21
+    .Cross => 22
+    .Page => 23
+    .PageLines => 24
+    .PageDashed => 25
+    .View => 26
+    .Check => 27
+    .Lock => 28
+    .Server => 29
+    .PartitionedTable => 30
+    .MaterializedView => 31
+    .ForeignTable => 32
+    .Cpu => 33
+    .Memory => 34
+    .Sun => 35
+    .Close => 36
+    .Home => 37
+    .Monitor => 38
+    .Download => 39
+    .Image => 40
+    .Trash => 41
+    .Eject => 42
+    .Disk => 43
+    .ChevronUp => 44
+    .ListView => 45
+    .Grid => 46
+    .Copy => 47
+    .Pencil => 48
+    .ExternalLink => 49
+    .Link => 50
+    .Directory => 51
+    .Document => 52
+    .DocumentText => 53
+    .DocumentCode => 54
+    .Bars => 55
+    .WifiDot => 56
+    .WifiArc1 => 57
+    .WifiArc2 => 58
+    .WifiArc3 => 59
+    .WifiOff => 60
+    .Ethernet => 61
+    .Bluetooth => 62
+    .BluetoothOff => 63
+    .Headphones => 64
+    .Gamepad => 65
+    .Keyboard => 66
+    .Mouse => 67
+    .Padlock => 68
+    .ArrowLeft => 69
+    .ArrowRight => 70
+    .Funnel => 71
+    .Layers => 72
+    .Refresh => 73
+    .NewTab => 74
+    .More => 75
+    .Scissors => 76
+    .Clipboard => 77
+  }
+}
+
+// Drawn from antialiased strokes on a square of this size. An even size in a box an even amount bigger centres on whole pixels. `stroke` is
+// the line thickness in points, never less than a twelfth of the size.
+pub component Icon(icon: IconName, size: float = 16.0, color: Color = COLOR_MUTED, stroke: float = 1.5) {
+  gooey_icon(iconCode(icon), size, color.value, stroke)
+}
+
+pub fn textWidth(text: string, font: Font = .Sans(13)): int { // of one line, in whole points
+  return gooey_text_width(text, fontId(font))
+}
+
+// A box the program draws in itself, for what would otherwise be thousands of boxes, such as a screenful of code. However much goes in, it's one box to the
+// layout. `children` paints with `paintRect` and `paintMono`, at positions from its top left corner; paint only what's visible, as anything outside is cut off.
+// Call `interact()` just before it, as for a `Box`, and `boxOf` says where it ended up.
+pub component Paint(width: Size = .Grow, height: Size = .Grow, children: View) {
+  gooey_paint(sizeMode(width), sizeValue(width), sizeMode(height), sizeValue(height))
+  children()
+}
+
+pub fn paintRect(x: float, y: float, w: float, h: float, color: Color, radius: float = 0.0) { // inside a `Paint`; `x`, `y`, `w` and `h` are from its top left corner
+  gooey_paint_rect(x, y, w, h, color.value, radius)
+}
+
+// A PNG or an SVG inside a `Paint`, centred in the box at `x`, `y`, `w` and `h`, as big as fits, keeping its shape. See `Image`.
+// With `part`, that part of it fills the box, stretched and blended between its nearest pixels at any size, as a map's tiles need,
+// including one scaled up to stand in for its children. With `ink`, it's drawn in that colour, each pixel as strong as the image is dark
+// and opaque there (by luma), so a picture's lines and labels show on any theme and none of its colours do. With `grey`, and neither of
+// those, it's in shades of grey by luma, at three quarters of its opacity, as a tray shows an app that isn't asking for anything; that's
+// computed once for each size it's drawn at.
+pub fn paintImage(path: string, x: float, y: float, w: float, h: float, part: ImagePart? = None, ink: Color? = None, grey: bool = false) {
+  if part.isNone() && ink.isNone() {
+    if grey { gooey_paint_image_grey(path, x, y, w, h) } else { gooey_paint_image(path, x, y, w, h) }
+    return
+  }
+  let p = part ?? ImagePart { u0: 0.0, v0: 0.0, u1: 1.0, v1: 1.0 }
+  gooey_paint_image_part(path, x, y, w, h, p.u0, p.v0, p.u1, p.v1, (ink ?? COLOR_CLEAR).value, ink.isSome())
+}
+
+// Which part of an image `paintImage` draws, as fractions of its width and height: all of it is 0, 0, 1, 1.
+pub type ImagePart = { u0: float, v0: float, u1: float, v1: float }
+
+// Releases a loaded image at the end of the frame, so a program that shows many in turn, such as map tiles, keeps only what it's using.
+// Requested again, it's read again, which is also how to show an image whose file changed.
+pub fn forgetImage(path: string) { gooey_image_forget(path) }
+
+// A path inside a `Paint`: antialiased lines through the points `children` adds with `paintPoint`, `width` points wide with round ends and
+// joins. A `paintBreak` starts another line, and `closed: true` joins the one before it back to its start. However many lines there are,
+// they're one colour laid down once, so a see-through colour isn't darker where they cross, and they're one op in the frame's hash: a map's
+// coastlines are one call.
+pub fn paintPath(color: Color, width: float = 1.0, children: View) {
+  gooey_paint_lines(color.value, width)
+  children()
+  gooey_paint_points_end()
+}
+
+// Triangles inside a `Paint`, three of `children`'s points each, filled flat with no antialiasing, as a fill under an outline needs.
+pub fn paintTriangles(color: Color, children: View) {
+  gooey_paint_triangles(color.value)
+  children()
+  gooey_paint_points_end()
+}
+
+// A picture the program computes a pixel at a time, `w` by `h` real pixels whatever the scale: a CPU's answer to a shader. Each pixel is
+// premultiplied, from 0 to 1, and dithered down to 8 bits so slow ramps don't band. It's read when the frame is drawn, so change only what
+// changed and paint the same one again: however big it is, that's all a frame costs.
+pub opaque type Pixels = { raw: GooeyPixels, pub w: int, pub h: int }
+
+pub fn newPixels(w: int, h: int): Pixels { return Pixels { raw: gooey_pixels_new(w, h), w: w, h: h } } // all see-through to start with
+pub fn Pixels.clear(self) { gooey_pixels_clear(self.raw) } // all see-through
+pub fn Pixels.set(self, x: int, y: int, r: float, g: float, b: float, a: float) { gooey_pixels_set(self.raw, x, y, r, g, b, a) } // past its edges, nothing happens
+pub fn paintPixels(pixels: Pixels, x: float, y: float) { gooey_paint_pixels(pixels.raw, x, y) } // inside a `Paint`, with its top left corner there, in points
+
+// One fragment shader to run on the GPU, as SPIR-V in hex. `floats` keeps its output as four 32-bit floats per pixel for the next shader; the
+// last one's result is always a picture.
+pub type GpuPass = { spirv: string, floats: bool = false }
+
+// Shaders that fill a `Pixels` on the GPU, for work too heavy for the CPU that can wait to start. It's optional by nature: setting up the device takes
+// a few hundred milliseconds on its own thread, from the first call to `ready`, and it may never be ready: with no GPU, on a Mac for now, or with no
+// display unless GOOEY_GPU is set. So a program keeps drawing some other way until it's `ready`, and whenever `render` returns false.
+//
+// In each shader, `layout(std140, set = 3, binding = 0) uniform U { vec4 u[16]; }` is what `set` gives, and `layout(std430, set = 2, binding = N)
+// readonly buffer D { vec4 data[]; }` is what `add` gave, where `N` is 0 for the first shader and 1 for the others. The others can read the last one's
+// result at `layout(set = 2, binding = 0) uniform sampler2D`. What the last one writes is premultiplied.
+pub opaque type Gpu = { raw: GooeyGpu }
+
+pub fn newGpu(passes: List<GpuPass>): Gpu { // one that runs `passes` in order, the last of which makes the picture
+  let raw = gooey_gpu_new()
+  for pass in passes { gooey_gpu_pass(raw, pass.spirv, pass.floats) }
+  return Gpu { raw: raw }
+}
+
+pub fn Gpu.ready(self): bool { return gooey_gpu_ready(self.raw) } // a frame comes when it is
+pub fn Gpu.set(self, slot: int, a: float, b: float, c: float, d: float) { gooey_gpu_set(self.raw, slot, a, b, c, d) } // `u[slot]`, up to 15, and it stays until it's set again
+pub fn Gpu.add(self, a: float, b: float, c: float, d: float) { gooey_gpu_add(self.raw, a, b, c, d) } // the next of `data`, for the next `render` only
+pub fn Gpu.render(self, into: Pixels): bool { return gooey_gpu_render(self.raw, into.raw) } // waits for it; false if it can't, and then it stays false
+
+pub fn paintPoint(x: float, y: float) { gooey_paint_point(x, y) } // inside `paintPath` or `paintTriangles`, from the paint's corner
+
+pub fn paintBreak(closed: bool = false) { gooey_paint_break(closed) } // ends a line in `paintPath`, back to its start if `closed`
+
+// A picture of everything `children` paints, over `ground` and as big as the `Paint` it's in, drawn once and then copied while `key`, the
+// paint's size and the scale stay the same. So an expensive drawing that rarely changes, such as a map, costs only a copy while it's still,
+// and `children` doesn't even run; paint what changes every frame, such as what's under the pointer, after it. A picture no frame requests
+// is released at the frame's end. Change the key to say the drawing changed.
+pub fn paintKept(key: int, ground: Color, children: View) {
+  if !gooey_paint_kept_begin(key, ground.value) { children() }
+  gooey_paint_kept_end()
+}
+
+// An image's state: `Loading` until it's read, then `Ready`, or `Unreadable` for anything but a regular file holding a PNG (at most 16 MB
+// and 4096 pixels a side) or an SVG with something to draw (at most 1 MB). Calling this starts reading it, so use this to show something else
+// meanwhile, or instead.
+pub type ImageState = | Loading | Ready | Unreadable
+
+pub fn imageState(path: string): ImageState { // where the image at `path` is, which starts reading it if nothing has
+  return match gooey_image_state(path) {
+    0 => .Loading
+    1 => .Ready
+    _ => .Unreadable
+  }
+}
+
+// A PNG or an SVG, centred in a square `size` points across, as big as fits, keeping its shape. It's read in the background on first use,
+// so nothing is drawn until it's ready, and a frame comes when it is. It's kept until the program ends, at each size it's drawn at, so one
+// that changes on disk stays as it was. `imageState` says whether it's there yet, or ever will be. An SVG is rendered at 256 pixels
+// across and shrunk from there, so it's sharp up to 128 points at 2x. It's rendered by nanosvg, which leaves out filters, masks, clipping
+// and text. With `grey`, it's in fainter shades of grey, as `paintImage` says.
+pub component Image(path: string, size: float = 16.0, grey: bool = false) {
+  Paint(width: .Fixed(size), height: .Fixed(size)) {
+    paintImage(path, 0.0, 0.0, size, size, grey: grey)
+  }
+}
+
+// On a grid of whole pixels, `monoCell(font)` wide per column, so every column's place on screen is exact at any density. Its capitals are centred in a line
+// `lineHeight` tall from `y`. It's for one line: a tab or a line break is just one empty column.
+pub fn paintMono(text: string, x: float, y: float, font: Font, color: Color, lineHeight: int) {
+  gooey_paint_mono(text, x, y, fontId(font), color.value, lineHeight)
+}
+
+pub fn monoCell(font: Font): float { // the width of one column of that font, in points
+  return gooey_mono_cell(fontId(font))
+}
+
+// How many columns a character takes in `paintMono`: 0 for what goes on top of the one before it, 2 for what's wide, such as CJK and emoji, and otherwise 1.
+pub fn charColumns(c: Char): int {
+  return if c.code() < 0x300 { 1 } else { gooey_rune_columns(c.code()) }
+}
+
+// `Keyboard` above is who gets keys; this is which one it was.
+pub type Key =
+  | Unknown
+  | Up
+  | Down
+  | Left
+  | Right
+  | PageUp
+  | PageDown
+  | Home
+  | End
+  | Enter
+  | Escape
+  | Backspace
+  | Delete
+  | Tab
+  | Space
+  | A | B | C | D | E | F | G | H | I | J | K | L | M | N | O | P | Q | R | S | T | U | V | W | X | Y | Z
+  | Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 | Digit9
+  | Minus | Equals | LeftBracket | RightBracket | Backslash | Semicolon | Apostrophe | Comma | Period | Slash | Backquote
+  | F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 | F9 | F10 | F11 | F12
+
+// The key as if nothing were held: Shift+2 is `.Digit2` with `shift`, and what it types comes through `typedText`. On a Mac, Command sets `ctrl` as well as `super`,
+// so Command-C is what Ctrl-C is elsewhere, and Option is `alt`.
+pub type KeyPress = { key: Key, ctrl: bool, shift: bool, alt: bool, super: bool }
+
+// SDL's key codes: a key that has a character is that character, and the rest have a bit set above that.
+fn keyOf(code: int): Key {
+  return match code {
+    0x40000052 => .Up
+    0x40000051 => .Down
+    0x40000050 => .Left
+    0x4000004F => .Right
+    0x4000004B => .PageUp
+    0x4000004E => .PageDown
+    0x4000004A => .Home
+    0x4000004D => .End
+    0x0D => .Enter
+    0x1B => .Escape
+    0x08 => .Backspace
+    0x7F => .Delete
+    0x09 => .Tab
+    0x20 => .Space
+    97 => .A
+    98 => .B
+    99 => .C
+    100 => .D
+    101 => .E
+    102 => .F
+    103 => .G
+    104 => .H
+    105 => .I
+    106 => .J
+    107 => .K
+    108 => .L
+    109 => .M
+    110 => .N
+    111 => .O
+    112 => .P
+    113 => .Q
+    114 => .R
+    115 => .S
+    116 => .T
+    117 => .U
+    118 => .V
+    119 => .W
+    120 => .X
+    121 => .Y
+    122 => .Z
+    48 => .Digit0
+    49 => .Digit1
+    50 => .Digit2
+    51 => .Digit3
+    52 => .Digit4
+    53 => .Digit5
+    54 => .Digit6
+    55 => .Digit7
+    56 => .Digit8
+    57 => .Digit9
+    45 => .Minus
+    61 => .Equals
+    91 => .LeftBracket
+    93 => .RightBracket
+    92 => .Backslash
+    59 => .Semicolon
+    39 => .Apostrophe
+    44 => .Comma
+    46 => .Period
+    47 => .Slash
+    96 => .Backquote
+    0x4000003A => .F1
+    0x4000003B => .F2
+    0x4000003C => .F3
+    0x4000003D => .F4
+    0x4000003E => .F5
+    0x4000003F => .F6
+    0x40000040 => .F7
+    0x40000041 => .F8
+    0x40000042 => .F9
+    0x40000043 => .F10
+    0x40000044 => .F11
+    0x40000045 => .F12
+    _ => .Unknown
+  }
+}
+
+// The keys pressed on this surface since last frame, in order, with repeats. Every caller sees them all; a text field doesn't take them away.
+pub fn keyPresses(): List<KeyPress> {
+  var presses: List<KeyPress> = []
+  for i in 0..gooey_key_count() {
+    let key = keyOf(gooey_key(i))
+    if key != .Unknown {
+      presses = presses.add(KeyPress { key: key, ctrl: gooey_key_ctrl(i), shift: gooey_key_shift(i), alt: gooey_key_alt(i), super: gooey_key_super(i) })
+    }
+  }
+  return presses
+}
+
+// The mouse's buttons. `pressed` and `released` hold for the frame each change is first seen in. Only the left one clicks what's under it;
+// a program checks the rest itself, as a menu does the right one. `Back` and `Forward` are the side buttons many mice have, used as a
+// browser uses them; a program that navigates checks them once a frame, wherever the pointer is.
+pub type MouseButton =
+  | Left
+  | Middle
+  | Right
+  | Back
+  | Forward
+
+fn buttonCode(button: MouseButton): int {
+  return match button {
+    .Left => 0
+    .Middle => 1
+    .Right => 2
+    .Back => 3
+    .Forward => 4
+  }
+}
+
+// What the pointer looks like this frame. It goes back to the arrow if nothing requests another.
+pub type Cursor =
+  | Default
+  | Text // over text that can be edited or selected
+  | ResizeEW // over or dragging an edge that resizes sideways
+  | ResizeNS
+  | NotAllowed // dragging over where it can't be dropped
+
+fn cursorCode(cursor: Cursor): int {
+  return match cursor {
+    .Default => 0
+    .Text => 1
+    .ResizeEW => 2
+    .ResizeNS => 3
+    .NotAllowed => 4
+  }
+}
+
+pub fn setCursor(cursor: Cursor) { gooey_cursor(cursorCode(cursor)) } // requests that pointer over this surface, for this frame
+
+pub fn mouseX(): float { return gooey_mouse_x() } // the pointer's place on this surface, in points
+pub fn mouseY(): float { return gooey_mouse_y() } // the pointer's place on this surface, in points
+pub fn mouseDown(button: MouseButton = .Left): bool { return gooey_mouse_down(buttonCode(button)) } // whether the button is down
+pub fn mousePressed(button: MouseButton = .Left): bool { return gooey_mouse_pressed(buttonCode(button)) } // went down this frame
+pub fn mouseReleased(button: MouseButton = .Left): bool { return gooey_mouse_released(buttonCode(button)) } // came up this frame
+// Whether Shift is held now, for what a press means. A `KeyPress` carries this itself.
+pub fn shiftHeld(): bool { return gooey_shift_held() }
+pub fn ctrlHeld(): bool { return gooey_ctrl_held() } // the same, for Ctrl, or Command on a Mac
+pub fn wheel(): float { return gooey_wheel() } // vertical scroll since last frame, in wheel notches
+pub fn wheelX(): float { return gooey_wheel_x() } // horizontal scroll since last frame, in wheel notches
+// For scrolling: the same, with each whole notch spread over the frames it takes to ease in, which it requests. The total is the same. Use `wheel` to count notches.
+pub fn smoothWheel(): float { return gooey_wheel_smooth() }
+pub fn smoothWheelX(): float { return gooey_wheel_smooth_x() } // `smoothWheel`, for scrolling sideways
+// What was typed on this surface since last frame, after the input method and the keyboard layout. Text still being composed is in `composition()`.
+pub fn typedText(): string { return gooey_text_input() }
+pub fn composition(): string { return gooey_composition() } // what an input method is composing and hasn't typed yet
+// Where an input method should show its window: at this box's caret, in points from the surface's corner.
+pub fn setCaretArea(x: float, y: float) { gooey_set_caret(x, y) }
+pub fn surfaceScale(): float { return gooey_scale() } // how many pixels a point is
+pub fn surfaceWidth(): int { return gooey_width() } // in points
+pub fn surfaceHeight(): int { return gooey_height() } // in points
+// Whether anyone can see this window: false while the window system reports it's hidden, minimized or covered, and after a replay's `hide`
+// until its `show`. Work that only matters while it's seen, such as sampling for a chart, can wait for it.
+pub fn windowShown(): bool { return gooey_window_shown() }
+
+// The pointer's state for the next box declared: call this just before a `Box`, and that box is the target. It all comes from last
+// frame's layout. `hovered` is false while something else is held. `held` stays true while the press lasts, wherever the pointer goes.
+// `pressed` is true the frame it went down, and `clicked` the frame it came up, still over the box it went down on.
+pub type Interaction = {
+  id: int,
+  hovered: bool,
+  held: bool,
+  pressed: bool,
+  clicked: bool,
+  focused: bool = false, // it has the keyboard's focus
+  focusVisible: bool = false, // and the keyboard put it there, so it's shown, as a ring
+}
+
+// What an interactive box is, in ARIA's words, for a `UiTest` and a replay's `tree` line, which read the screen as accessibility tools would.
+pub type Role =
+  | Button
+  | TextField
+  | Slider
+  | MenuItem
+  | Tab
+  | TreeItem
+  | Row
+  | Cell
+  | Checkbox
+  | Radio
+
+fn roleName(role: Role): string {
+  return match role {
+    .Button => "button"
+    .TextField => "textbox"
+    .Slider => "slider"
+    .MenuItem => "menuitem"
+    .Tab => "tab"
+    .TreeItem => "treeitem"
+    .Row => "row"
+    .Cell => "cell"
+    .Checkbox => "checkbox"
+    .Radio => "radio"
+  }
+}
+
+// Describes this box: its role, its name as a person would call it, and its value, such as a field's text. `Button`, `TextField` and
+// `Slider` do this themselves. Only a test or a replay keeps it; otherwise this does nothing, so a value behind `describing()` costs nothing
+// to compute.
+pub fn Interaction.describe(self, role: Role, name: string, value: string = "", selected: bool = false, disabled: bool = false) {
+  if !gooey_recording() { return }
+  gooey_describe(self.id, roleName(role), name, value, states(selected, disabled))
+}
+
+fn states(selected: bool, disabled: bool): int { return (if disabled { 2 } else { 0 }) + (if selected { 4 } else { 0 }) }
+
+// Describes the next box, for one nothing interacts with, such as a row or a cell; `Interaction.describe` does this for one that is.
+pub fn describeNext(role: Role, name: string, value: string = "", selected: bool = false, disabled: bool = false) {
+  if !gooey_recording() { return }
+  gooey_describe_next(roleName(role), name, value, states(selected, disabled))
+}
+
+// Whether what `describe` is told is kept, which it is in a test or a replay, for a value that costs something to compute.
+pub fn describing(): bool { return gooey_recording() }
+
+pub type ItemBox = { x: float, y: float, w: float, h: float } // a box's place in points from the surface's corner
+
+// Where the box of this `interact()` was in last frame's layout, in points from the surface's corner, cut down to what wasn't clipped. Before its first frame, all -1.
+pub fn boxOf(it: Interaction): ItemBox {
+  return ItemBox { x: gooey_item_x(it.id), y: gooey_item_y(it.id), w: gooey_item_w(it.id), h: gooey_item_h(it.id) }
+}
+
+// The same box whole, as laid out, however much of it the clips around it hid: such as the full height of a drawer that runs past a list's end.
+pub fn laidOut(it: Interaction): ItemBox {
+  return ItemBox { x: gooey_item_whole_x(it.id), y: gooey_item_whole_y(it.id), w: gooey_item_whole_w(it.id), h: gooey_item_whole_h(it.id) }
+}
+
+// With `disabled`, `hovered`, `held`, `pressed` and `clicked` are all false, so nothing reacts. Without a `key`, the box's id is its place among its siblings, so a sibling that
+// comes or goes before it shifts it, and a press or last frame's box can end up as another's. With a `key`, the id is the parent's id and
+// the key, so it stays with the box whatever changes around it: give one to any box among siblings that change. Two siblings with the same
+// key are distinguished by order.
+//
+// With `focusable`, `focusNext` and `focusPrevious` can reach it, and while the keyboard has put the focus on it, Enter or Space clicks it.
+pub fn interact(disabled: bool = false, key: string? = None, focusable: bool = false): Interaction {
+  let id = if let k = key { gooey_interact_key(k) } else { gooey_interact() }
+  if disabled {
+    return Interaction { id: id, hovered: false, held: false, pressed: false, clicked: false }
+  }
+  if focusable { gooey_focusable() }
+  let focused = focusable && gooey_focus() == id
+  let shown = focused && gooey_focus_visible()
+  let pressedByKey = shown && keyPresses().any(p => (p.key == .Enter || p.key == .Space) && !p.ctrl && !p.alt && !p.super)
+  return Interaction { id: id, hovered: gooey_hovered(id), held: gooey_held(id), pressed: gooey_pressed(id), clicked: gooey_clicked(id) || pressedByKey, focused, focusVisible: shown }
+}
+
+// Moves the keyboard's focus to the next box that can have it, in the order they read, and round to the first; `focusPrevious` goes back.
+// Gooey doesn't take Tab for this: a program binds what it likes, as a kit binds Tab and Shift+Tab where nothing else uses them, and a code
+// editor keeps Tab for indenting. Last frame's boxes are the ones it steps through.
+pub fn focusNext() { gooey_focus_move(1) }
+
+// Moves the keyboard's focus to the box before, and round to the last, as `focusNext` goes forward.
+pub fn focusPrevious() { gooey_focus_move(-1) }
+
+// Gives the box whose id is `id` the focus as the keyboard does, so it's shown, as a popup puts it back on what opened it.
+pub fn focusOn(id: int) { gooey_focus_on(id) }
+
+// Whether a modal `Overlay` was open last frame: what's under one takes no keys of its own while it's there.
+pub fn modalShown(): bool { return gooey_modal_shown() }
+
+// The key a named component uses, so `Button`, `TextField` and `Slider` keep their ids whatever comes before them. One with no name, such
+// as an icon-only button, is keyed by its place.
+fn keyFor(name: string): string? { return if name.isEmpty() { None } else { name } }
+
+// Outline is the boards' Mute button, Ghost the calendar's arrows, and Primary the one thing to do.
+pub type ButtonKind =
+  | Outline
+  | Ghost
+  | Primary
+
+// Returns whether it was clicked. `color` left out picks by kind. `icon` goes before the label, which can be empty. For more than a click, such as
+// acting on the press, call `interact()` just before it and pass that as `interaction`. Anything richer is `interact()` and a `Box`.
+pub component Button(
+  label: string,
+  icon: IconName? = None,
+  iconSize: float = 16.0,
+  kind: ButtonKind = .Outline,
+  font: Font = .Sans(12),
+  color: Color? = None,
+  width: Size = .Fit,
+  height: Size = .Fixed(26.0),
+  padX: int = 12,
+  selected: bool = false,
+  disabled: bool = false,
+  interaction: Interaction? = None,
+  name: string? = None, // what a test or a tool calls it, if not its label, as for one that only has an icon
+): bool {
+  let it = interaction ?? interact(disabled: disabled, key: keyFor(name ?? label), focusable: true)
+  it.describe(.Button, name ?? label, selected: selected, disabled: disabled)
+  // A press eases in and out, and hover follows the pointer at once.
+  let down = ease("button ${it.id}", it.held && it.hovered)
+  let lit = it.hovered || selected
+  let background = match kind {
+    .Primary => if disabled { COLOR_RAISED } else { (if lit { Color(0xDCDCDCFF) } else { COLOR_ACCENT }).mix(Color(0xC8C8C8FF), down) }
+    _ => (if lit { COLOR_RAISED } else { COLOR_CLEAR }).mix(COLOR_HAIRLINE, down)
+  }
+  // The keyboard's focus is a ring in the focus colour, only when the keyboard put it there.
+  let border = if it.focusVisible { COLOR_FOCUS } else {
+    match kind {
+      .Outline => COLOR_HAIRLINE
+      _ => COLOR_CLEAR
+    }
+  }
+  let foreground = if disabled { COLOR_FAINT } else {
+    color ?? match kind {
+      .Primary => COLOR_ON_ACCENT
+      .Outline => COLOR_TEXT
+      .Ghost => if lit { COLOR_TEXT } else { COLOR_MUTED }
+    }
+  }
+  Box(width: width, height: height, padX: padX, gap: 6, alignX: .Center, alignY: .Center, background: background, border: border, radius: RADIUS_SM) {
+    if let name = icon { Icon(name, size: iconSize, color: foreground) }
+    if !label.isEmpty() { Text(label, font: font, color: foreground) }
+  }
+  return it.clicked
+}
+
+// Takes the value and returns the new one. A press anywhere on it jumps there, and dragging follows the pointer anywhere until it's
+// released. `wheelStep`, if given, is how far a wheel notch moves it. `dim` draws it as `disabled` does, but it still works.
+pub component Slider(
+  value: float,
+  from: float = 0.0,
+  to: float = 1.0,
+  wheelStep: float? = None,
+  disabled: bool = false,
+  dim: bool = false,
+  name: string = "", // what a test or a tool calls it
+): float {
+  let it = interact(disabled: disabled, key: keyFor(name))
+  let left = gooey_item_x(it.id)
+  let length = gooey_item_w(it.id)
+  let span = to - from
+  var next = value
+  if it.held && length > 0.0 {
+    next = from + (gooey_mouse_x() - left) / length * span
+  }
+  if let step = wheelStep {
+    if it.hovered { next += gooey_wheel() * step }
+  }
+  if next < from { next = from }
+  if next > to { next = to }
+  let fraction = if span > 0.0 { (next - from) / span } else { 0.0 }
+  Box(height: .Fixed(18.0), alignY: .Center) {
+    Box(height: .Fixed(4.0), background: COLOR_HAIRLINE, radius: 2.0) {
+      Box(width: .Percent(fraction), height: .Fixed(4.0), background: if disabled || dim { COLOR_FAINT } else { COLOR_TEXT }, radius: 2.0) {}
+    }
+    if length > 0.0 {
+      Absolute(x: floor(fraction * length + 0.5) - 6.0, y: 2.0) {
+        Box(width: .Fixed(14.0), height: .Fixed(14.0), background: if disabled || dim { COLOR_FAINT } else { COLOR_ACCENT }, radius: 7.0) {}
+      }
+    }
+  }
+  if describing() { it.describe(.Slider, name, value: "${next}", disabled: disabled) }
+  return next
+}
+
+pub type FieldEdit = { text: string, caret: int, anchor: int } // text with a caret and the anchor of a selection, both byte offsets
+
+pub fn FieldEdit.low(self): int { // the smaller of `caret` and `anchor`
+  return if self.caret < self.anchor { self.caret } else { self.anchor }
+}
+
+pub fn FieldEdit.high(self): int { // the larger of `caret` and `anchor`
+  return if self.caret > self.anchor { self.caret } else { self.anchor }
+}
+
+pub fn FieldEdit.selected(self): string { // the selected text, empty if there isn't any
+  return self.text.slice(self.low(), to: self.high())
+}
+
+pub fn FieldEdit.moved(self, to: int, extend: bool): FieldEdit { // puts the caret at byte offset `to`; `extend` keeps the anchor, to select
+  return self with { caret: to, anchor: if extend { self.anchor } else { to } }
+}
+
+pub fn FieldEdit.replaced(self, insert: string): FieldEdit { // a copy with `insert` in place of the selection, and the caret after it
+  let low = self.low()
+  let text = "${self.text.slice(0, to: low)}${insert}${self.text.slice(self.high(), to: self.text.length)}"
+  return FieldEdit { text: text, caret: low + insert.length, anchor: low + insert.length }
+}
+
+fn firstLine(text: string): string {
+  return text.replace("\r", "\n").split("\n").get(0) ?? ""
+}
+
+// What a key does to the text. Up, Down, Enter and Escape aren't for a one-line field, so whoever holds it can use them.
+pub fn FieldEdit.applying(self, press: KeyPress): FieldEdit {
+  let text = self.text
+  let caret = self.caret
+  let hasSelection = self.low() != self.high()
+  let word = press.ctrl
+  return match press.key {
+    .Left => if hasSelection && !press.shift { self.moved(self.low(), extend: false) } else { self.moved(if word { gooey_str_word_start(text, caret) } else { gooey_str_prev(text, caret) }, press.shift) }
+    .Right => if hasSelection && !press.shift { self.moved(self.high(), extend: false) } else { self.moved(if word { gooey_str_word_end(text, caret) } else { gooey_str_next(text, caret) }, press.shift) }
+    .Home => self.moved(0, press.shift)
+    .End => self.moved(text.length, press.shift)
+    .Backspace => if hasSelection { self.replaced("") } else { (self with { anchor: if word { gooey_str_word_start(text, caret) } else { gooey_str_prev(text, caret) } }).replaced("") }
+    .Delete => if hasSelection { self.replaced("") } else { (self with { anchor: if word { gooey_str_word_end(text, caret) } else { gooey_str_next(text, caret) } }).replaced("") }
+    .A if press.ctrl => FieldEdit { text: text, caret: text.length, anchor: 0 }
+    .W if press.ctrl => (self with { anchor: gooey_str_word_start(text, caret) }).replaced("")
+    .U if press.ctrl => (self with { anchor: 0 }).replaced("")
+    .V if press.ctrl => self.replaced(firstLine(gooey_clipboard()))
+    .X if press.ctrl => if hasSelection { self.replaced("") } else { self }
+    _ => self
+  }
+}
+
+// Whether a `TextField` has the keyboard, and releasing it when something else takes it.
+pub fn fieldFocused(): bool { return gooey_focus() != 0 }
+pub fn clearFocus() { gooey_set_focus(0) } // a `TextField` releases the keyboard
+
+// A scrollbar over the right edge of something that scrolls vertically: a thumb 6 wide and 2 from the edge, at least 24 long,
+// faint, and muted under the pointer or while dragged. It draws nothing while everything fits. `box` is where the scrolling content was
+// laid out last frame, `offset` how far it's scrolled and `content` its full height. It returns the offset, which changes while the thumb
+// is dragged, its middle following the pointer. It takes no room: declare it last in the box that clips, over what's there.
+pub component Scrollbar(name: string, box: ItemBox, offset: float, content: float): float {
+  if box.h <= 0.0 || content <= box.h + 0.5 { return offset }
+  let track = box.h - 4.0
+  let length = (track * box.h / content).max(24.0).min(track)
+  let most = content - box.h
+  let travel = track - length
+  let it = interact(key: name)
+  var now = offset
+  if it.held && travel > 0.0 { now = ((mouseY() - box.y - 2.0 - length / 2.0) / travel).clamp(0.0, 1.0) * most }
+  let lit = ease("scrollbar ${name}", it.held || it.hovered)
+  Absolute(x: box.w - 8.0, y: 2.0 + travel * (now / most).clamp(0.0, 1.0)) {
+    Box(width: .Fixed(6.0), height: .Fixed(length), background: COLOR_FAINT.mix(COLOR_MUTED, lit), radius: 3.0) {}
+  }
+  return now
+}
+
+// Whether whatever has the keyboard is inside `box`, as laid out last frame. A box around a field calls this to show it.
+pub fn focusWithin(box: ItemBox): bool {
+  let id = gooey_focus()
+  if id == 0 || box.w <= 0.0 { return false }
+  let x = gooey_item_x(id)
+  let y = gooey_item_y(id)
+  return x >= box.x && y >= box.y && x < box.x + box.w && y < box.y + box.h
+}
+
+// The box a `TextField` sits in: outlined, brighter under the pointer, and brighter again while its field has the
+// keyboard, with a soft accent ring outside it then, fading in and out. Otherwise it's a `Box`, with the `Box` parameters a field needs.
+pub component FieldBox(
+  width: Size = .Grow,
+  height: Size = .Grow,
+  padX: int = 8,
+  gap: int = 0,
+  alignY: Align = .Center,
+  background: Color = COLOR_GROUND,
+  radius: float = 6.0,
+  children: View,
+) {
+  let it = interact()
+  let focused = focusWithin(laidOut(it))
+  let on = ease("field ${it.id}", focused)
+  let border = (if it.hovered { COLOR_FAINT } else { COLOR_HAIRLINE }).mix(COLOR_MUTED, on)
+  let ring = if on > 0.0 { Some(Shadow { blur: 6.0, color: COLOR_ACCENT.withAlpha(int(56.0 * on)) }) } else { None }
+  Box(width: width, height: height, padX: padX, gap: gap, alignY: alignY, background: background, border: border, radius: radius, shadow: ring, children: children)
+}
+
+// The caret's byte offset in the `TextField` that has the keyboard, as of its last frame, or -1 when none has it. A completion list
+// uses it to offer what fits at the caret, not at the end.
+pub fn fieldCaret(): int { return if gooey_focus() == 0 { -1 } else { gooey_field_caret() } }
+
+// Sets the text and caret of the field with the keyboard from this frame on, for a program that changes the text itself: a completion
+// taken, with the caret after it, or a value to type over, selected from `anchor` to `caret`. Without this, a field whose text the
+// program changed has its caret at the end. Call it before that `TextField` this frame, and give the field the same text.
+pub fn setFieldText(text: string, caret: int, anchor: int? = None) {
+  if gooey_focus() != 0 { gooey_field_store(text, caret.clamp(0, text.length), (anchor ?? caret).clamp(0, text.length), gooey_time()) }
+}
+
+// One line of text, with no box of its own. It takes the text and returns the new text, and it has the keyboard from when it's
+// clicked (or, with `autofocus`, whenever nothing else has). Keys it has no use for stay available to `keyPresses()`.
+// IME composition shows at the caret, and `caretHeight` is from the boards: 18 for 13px, 24 for 22px.
+pub component TextField(
+  text: string,
+  font: Font = .Sans(13),
+  placeholder: string = "",
+  autofocus: bool = false,
+  lineHeight: int? = None,
+  caretHeight: float = 18.0,
+  secret: bool = false, // a password: drawn as one dot per character, and never copied
+  name: string? = None, // what a test or a tool calls it, if not its placeholder
+): string {
+  let line = lineHeight ?? 0
+  // What's drawn of some of the text: itself, or a dot for each of its characters.
+  let shown = (part: string) => if secret { "•".repeat(part.chars().count()) } else { part }
+  let it = interact(key: keyFor(name ?? placeholder))
+  let id = it.id
+  let time = gooey_time()
+  if it.pressed || (autofocus && gooey_focus() == 0) {
+    gooey_set_focus(id)
+  }
+  let focused = gooey_focus() == id
+  var edit = FieldEdit { text: text, caret: text.length, anchor: text.length }
+  var since = time
+  if focused {
+    gooey_field_sync(id, text, time)
+    edit = FieldEdit { text: text, caret: gooey_field_caret(), anchor: gooey_field_anchor() }
+    since = gooey_field_since()
+    let left = gooey_item_x(id)
+    let scrollNow = fieldScroll(shown(edit.text.slice(0, to: edit.caret)), font, gooey_item_w(id))
+    if it.held && left >= 0.0 {
+      let at = gooey_text_index_at(shown(edit.text), fontId(font), gooey_mouse_x() - left - scrollNow)
+      edit = edit.moved(if secret { byteOfChar(edit.text, at / "•".length) } else { at }, !it.pressed)
+      since = time
+    }
+    for press in keyPresses() {
+      if (press.key == .C || press.key == .X) && press.ctrl && edit.low() != edit.high() && !secret {
+        setClipboard(edit.selected())
+      }
+      edit = edit.applying(press)
+      since = time
+    }
+    let typed = gooey_text_input()
+    if !typed.isEmpty() {
+      edit = edit.replaced(typed)
+      since = time
+    }
+    gooey_field_store(edit.text, edit.caret, edit.anchor, since)
+  }
+
+  let value = edit.text
+  let f = fontId(font)
+  let composing = if focused { gooey_composition() } else { "" }
+  let before = shown(value.slice(0, to: edit.caret))
+  let room = gooey_item_w(id)
+  let scroll = fieldScroll(before, font, room)
+  let caretX = gooey_text_width(before, f) + gooey_text_width(composing, f)
+  let low = edit.low()
+  let high = edit.high()
+
+  var caretOn = false
+  if focused {
+    let blink = fmod(time - since, 1.0)
+    caretOn = blink < 0.5
+    gooey_wake_at(if caretOn { time + 0.5 - blink } else { time + 1.0 - blink })
+    gooey_set_caret(gooey_item_x(id) + float(caretX) + scroll, gooey_item_y(id))
+  }
+
+  // In a row, the line is in the middle of the row's height, as a caller's box is often taller than the line, and the whole height takes
+  // the clicks. In a column, where `.Grow` would take the column's spare height, it's the line's height. The caret is placed against the line.
+  Box(height: if gooey_in_column() { .Fit } else { .Grow }, alignY: .Center) {
+    Box(height: .Fit, clipX: true, offsetX: scroll) {
+      if !composing.isEmpty() {
+        if !before.isEmpty() { gooey_text(before, f, COLOR_TEXT.value, line) }
+        gooey_text(composing, f, COLOR_MUTED.value, line)
+        let after = shown(value.slice(edit.caret, to: value.length))
+        if !after.isEmpty() { gooey_text(after, f, COLOR_TEXT.value, line) }
+      } else if value.isEmpty() {
+        // The caret is at the field's edge then, and the placeholder stands clear of it, as its first letter would otherwise be under it.
+        if focused { Box(width: .Fixed(4.0), height: .Fixed(1.0)) {} }
+        if !placeholder.isEmpty() { gooey_text(placeholder, f, COLOR_FAINT.value, line) } else { gooey_text("", f, COLOR_TEXT.value, line) }
+      } else if low != high {
+        let head = shown(value.slice(0, to: low))
+        let tail = shown(value.slice(high, to: value.length))
+        if !head.isEmpty() { gooey_text(head, f, COLOR_TEXT.value, line) }
+        Box(width: .Fit, height: .Fit, background: COLOR_SELECTION, radius: 2.0) {
+          gooey_text(shown(value.slice(low, to: high)), f, COLOR_TEXT.value, line)
+        }
+        if !tail.isEmpty() { gooey_text(tail, f, COLOR_TEXT.value, line) }
+      } else {
+        gooey_text(shown(value), f, COLOR_TEXT.value, line)
+      }
+      if focused {
+        // Floating, so moving the caret can't nudge the text. It's 1px off the last letter, as on the boards, and in the middle of the line.
+        Absolute(x: float(if value.isEmpty() && composing.isEmpty() { 0 } else { caretX + 1 }) + scroll, y: if line > 0 { floor((float(line) - caretHeight) / 2.0) } else { 0.0 }) {
+          Box(width: .Fixed(2.0), height: .Fixed(caretHeight), background: if caretOn { COLOR_ACCENT } else { COLOR_CLEAR }) {}
+        }
+      }
+    }
+  }
+  it.describe(.TextField, name ?? placeholder, value: value)
+  return value
+}
+
+// The byte the `n`th character of `text` starts at, or its length past the end.
+fn byteOfChar(text: string, n: int): int {
+  var count = 0
+  for at, _ in text.chars() {
+    if count == n { return at }
+    count += 1
+  }
+  return text.length
+}
+
+// How far to pan a field so its caret stays in view, given how wide it was last frame.
+fn fieldScroll(before: string, font: Font, room: float): float {
+  let caretX = textWidth(before, font: font)
+  return if room >= 0.0 && float(caretX + 3) > room { room - float(caretX + 3) } else { 0.0 }
+}
+
+// A list of any length: it owns an exact scroll offset, and only what's visible is ever laid out.
+pub mutable type VirtualList = {
+  var offset: float,
+  itemSize: float,
+  var viewport: float,
+  var count: int,
+  var cursor: int,
+}
+
+pub fn VirtualList.maxOffset(self): float { // 0 if it all fits
+  let content = self.itemSize * float(self.count)
+  return if content > self.viewport { content - self.viewport } else { 0.0 }
+}
+
+pub fn VirtualList.clamp(self) { // puts the offset between 0 and `maxOffset`
+  let top = self.maxOffset()
+  if self.offset > top { self.offset = top }
+  if self.offset < 0.0 { self.offset = 0.0 }
+}
+
+pub fn VirtualList.first(self): int { // index of the first item showing, or 0 if there are none
+  if self.count == 0 { return 0 }
+  let index = int(floor(self.offset / self.itemSize))
+  return if index >= self.count { self.count - 1 } else { index }
+}
+
+pub fn VirtualList.last(self): int { // index of the last item showing, or -1 if there are none
+  if self.count == 0 { return -1 }
+  let first = self.first()
+  let index = int(ceil((self.offset + self.viewport) / self.itemSize)) - 1
+  if index >= self.count { return self.count - 1 }
+  return if index < first { first } else { index }
+}
+
+// Where the first visible item starts, relative to the viewport. Exact however long the list is.
+pub fn VirtualList.start(self): float {
+  return -(self.offset - float(self.first()) * self.itemSize)
+}
+
+pub fn VirtualList.scrollBy(self, delta: float) { // moves the offset by `delta`, but not past either end
+  self.offset += delta
+  self.clamp()
+}
+
+pub fn VirtualList.scrollTo(self, index: int) { // scrolls just far enough to show item `index`
+  let start = float(index) * self.itemSize
+  let end = start + self.itemSize
+  if start < self.offset {
+    self.offset = start
+  } else if end > self.offset + self.viewport {
+    self.offset = end - self.viewport
+  }
+  self.clamp()
+}
+
+pub fn VirtualList.setCursor(self, index: int) { // keeps `index` from 0 to the last item, and scrolls to it
+  var at = index
+  if at >= self.count { at = self.count - 1 }
+  if at < 0 { at = 0 }
+  self.cursor = at
+  if self.count > 0 { self.scrollTo(at) }
+}
+
+pub fn VirtualList.moveCursor(self, delta: int) { // moves the cursor by `delta` items
+  self.setCursor(self.cursor + delta)
+}
+
+pub fn VirtualList.indexAt(self, position: float): int { // the item at `position` in the viewport, or -1 for none
+  if position < 0.0 || position >= self.viewport || self.itemSize <= 0.0 { return -1 }
+  let index = int(floor((self.offset + position) / self.itemSize))
+  return if index < self.count { index } else { -1 }
+}
+
+pub fn VirtualList.thumbLength(self): float { // 0 if it all fits, otherwise at least 24
+  let content = self.itemSize * float(self.count)
+  if content <= self.viewport { return 0.0 }
+  let size = self.viewport * self.viewport / content
+  return if size < 24.0 { 24.0 } else { size }
+}
+
+pub fn VirtualList.thumbStart(self): float { // from the top of the viewport
+  let length = self.thumbLength()
+  if length == 0.0 { return 0.0 }
+  return (self.viewport - length) * (self.offset / self.maxOffset())
+}
+
+// A command, a unix socket or a directory, read in the background. Lines queue up and wake a frame, which drains them: call `lines()`
+// each frame. Nothing here waits. Keep it in your state and `close()` it when done, which kills anything it's still running; whatever's
+// left is closed when the program ends. A command's stderr comes with its stdout. When a command exits, anything it left running in its
+// process group is stopped too, which `sh -c 'something &'` would otherwise leave behind.
+pub type Stream(int)
+
+// C would stop at a zero byte, and running only the part before it would run something else, so it's refused: the stream reads as one
+// that couldn't start, with -1 for its exit code and a message as its last line. Drawn text can be cut short, but a command can't.
+fn hasZero(args: List<string>): bool {
+  for arg in args {
+    if arg.contains("\0") { return true }
+  }
+  return false
+}
+
+fn startStreamOf(args: List<string>, daemonizes: bool, input: string?): Stream {
+  let piped = input ?? ""
+  if hasZero(args) || piped.contains("\0") { return Stream(gooey_stream_refused()) }
+  for arg in args { gooey_stream_arg(arg) }
+  if input.isSome() { gooey_stream_input(piped) }
+  return Stream(gooey_stream_command(daemonizes))
+}
+
+// `input` is written to its stdin as fast as it reads, without waiting. Without one, stdin is /dev/null.
+pub fn startStream(args: List<string>, input: string? = None): Stream {
+  return startStreamOf(args, daemonizes: false, input: input)
+}
+
+pub fn connectStream(path: string): Stream { // lines from a unix socket; a NUL in `path` returns a stream that couldn't start
+  if path.contains("\0") { return Stream(gooey_stream_refused()) }
+  return Stream(gooey_stream_socket(path))
+}
+
+// A directory's entries, without the disk holding up a frame: one line each, in no particular order, with a `/` after a directory or a link to one, and
+// without `.` and `..`. A name with a line break can't be one line, so it's left out. Its exit code is 0, or 1 if the directory can't be read. A replay
+// waits for it, so it has no `await` to count.
+pub fn listDirectory(path: string): Stream {
+  if path.contains("\0") { return Stream(gooey_stream_refused()) }
+  return Stream(gooey_stream_directory(path))
+}
+
+// What's arrived since the last call. Each line comes once, without its newline, as valid UTF-8 whatever was sent. A per-frame limit
+// keeps a flood from stalling the UI: what's left wakes another frame, and a writer faster than that is made to wait.
+pub fn Stream.lines(self): List<string> {
+  var lines: List<string> = []
+  while let line = gooey_stream_next(self.value) {
+    lines = lines.add(line)
+  }
+  return lines
+}
+
+// Empty until it has ended and every line has been read. Then it's the exit code, or 128 + the signal that killed it, or 0 for a
+// socket the other side closed, or -1 if it couldn't start (a message is the last line), which for a missing command is 127.
+// Whether to try again is up to the program.
+pub fn Stream.exitCode(self): int? {
+  let code = gooey_stream_exit(self.value)
+  return if code == -2 { None } else { Some(code) }
+}
+
+pub fn Stream.close(self) { // kills a command that's still running
+  gooey_stream_close(self.value)
+}
+
+pub type CommandResult = { exitCode: int, output: string } // what a command exited with, and all its output joined by line breaks
+
+// One command run to the end, without waiting for it. The frame polls it with `take()`, which delivers the result once.
+pub mutable type Command = {
+  stream: Stream,
+  lines: MutList<string>,
+  var done: bool,
+}
+
+// `daemonizes` is for a command that exits and leaves part of itself running in its own process group to do the work, as `wl-copy` does
+// to keep holding what was copied. Without it, that part is stopped with anything else the command left running.
+pub fn startCommand(args: List<string>, daemonizes: bool = false, input: string? = None): Command {
+  return Command { stream: startStreamOf(args, daemonizes, input), lines: MutList.empty(), done: false }
+}
+
+pub fn Command.isRunning(self): bool { // until `take` has returned the result
+  return !self.done
+}
+
+pub fn Command.take(self): CommandResult? { // the result once it has ended, otherwise `None`, and `None` after it's been taken
+  if self.done { return None }
+  for line in self.stream.lines() {
+    self.lines.push(line)
+  }
+  let code = self.stream.exitCode() else { return None }
+  self.stream.close()
+  self.done = true
+  return CommandResult { exitCode: code, output: self.lines.freeze().join("\n") }
+}
+
+// Starts a program that outlives this one, as a launcher needs, and forgets it. It runs in its own session with /dev/null for stdin,
+// stdout and stderr. `startCommand(["setsid", "-f", ...])` isn't enough: its output stays on a pipe to this program, and SIGPIPE kills it
+// if it writes after this program has gone. False if it couldn't be run.
+pub fn startDetached(args: List<string>): bool {
+  if hasZero(args) { return false }
+  for arg in args { gooey_stream_arg(arg) }
+  return gooey_start_detached()
+}
+
+// How long after the last frame the view requested a redraw, by `wakeAt`, an ease or `moreWork`, or `None` if it requested nothing.
+// A spinner requests its next step while it spins and nothing once it stops, which this shows without counting frames on a clock.
+// It's last in this file so that what's above keeps its line numbers, which a program's messages carry.
+pub fn UiTest.nextFrame(self): Duration? {
+  let at = gooey_wake_requested()
+  if at <= 0.0 { return None }
+  return Some(Duration.nanos(int((at - gooey_time()) * 1000000000.0)))
+}

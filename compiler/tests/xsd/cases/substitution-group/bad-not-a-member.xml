@@ -1,0 +1,4 @@
+<!-- wrong: unrelated stands in the cart: it has the same type as item and is not in its substitution group -->
+<cart>
+  <unrelated><name>pen</name></unrelated>
+</cart>

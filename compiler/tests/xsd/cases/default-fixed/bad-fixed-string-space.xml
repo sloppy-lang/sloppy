@@ -1,0 +1,4 @@
+<!-- wrong: country has a space after NO, and a string is compared with its whitespace -->
+<settings>
+  <country>NO </country>
+</settings>

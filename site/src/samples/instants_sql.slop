@@ -1,0 +1,28 @@
+import std/time { Instant }
+import std/sql { Db, DbError, UniqueViolation }
+
+schema sqlite {
+  create table events (id integer primary key, name text not null, at text not null);
+  create index events_by_time on events (at);
+}
+
+column events.at: Instant
+
+fn main(): Result<void, Error | DbError | UniqueViolation> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  let opened = try Instant.parse("2026-11-03T09:00:00+01:00")
+  let answered = opened.add(Duration.minutes(90))
+  let closed = try Instant.parse("2026-11-04T00:30:00+01:00")
+  try db.sql {
+    insert into events (name, at)
+    values ('closed', ${closed}), ('opened', ${opened}), ('answered', ${answered})
+  }
+
+  for e in try db.sql { select name, at, date(at) as day, at || '' as stored from events order by at } {
+    print("${e.name} ${e.at}, stored as ${e.stored}, on ${e.day ?? ""}")
+  }
+  let later = try db.sql { select name from events where at > ${opened.add(Duration.hours(1))} order by at }
+  print("${later}")
+  return Ok()
+}

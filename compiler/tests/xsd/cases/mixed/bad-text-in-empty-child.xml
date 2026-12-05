@@ -1,0 +1,2 @@
+<!-- wrong: br has text in it, and its own type is empty -->
+<p>One line<br>break</br>and another.</p>

@@ -1,0 +1,37 @@
+// `Task.all` and `Task.allSettled`: work at once on this core, answers in the order it was given, and the first `Err` cancels the rest.
+fn after(ms: int, n: int): Result<int, string> {
+  sleep(Duration.millis(ms))
+  if n < 0 { return Err("${n} is negative") }
+  print("finished ${n}")
+  return Ok(n * 10)
+}
+
+fn loadName(id: int): Result<string, string> {
+  sleep(Duration.millis(5))
+  return Ok("user ${id}")
+}
+
+fn main() {
+  // They run at once, so they finish in the order of their sleeps, and the answers are still in the order given.
+  print(debug(Task.all([() => after(30, 1), () => after(10, 2), () => after(20, 3)])))
+  // expect: finished 2
+  // expect: finished 3
+  // expect: finished 1
+  // expect: Ok([10, 20, 30])
+
+  // The first `Err` to come back is the answer, and the one still sleeping is cancelled, so it never finishes.
+  print(debug(Task.all([() => after(200, 1), () => after(10, -2), () => after(5, -3)])))
+  // expect: Err("-3 is negative")
+
+  print(debug(Task.all(List.empty<fn(): Result<int, string>>()))) // expect: Ok([])
+
+  // Each closure can call something else, as long as it captures nothing that changes.
+  let ids = [3, 1, 2]
+  print(debug(Task.all(ids.map(id => () => loadName(id))))) // expect: Ok(["user 3", "user 1", "user 2"])
+
+  // Every answer, `Err` or not, in order.
+  print(debug(Task.allSettled([() => after(20, 4), () => after(5, -5)])))
+  // expect: finished 4
+  // expect: [Ok(40), Err("-5 is negative")]
+  print(debug(Task.allSettled([() => 1, () => 2]))) // expect: [1, 2]
+}

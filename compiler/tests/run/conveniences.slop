@@ -1,0 +1,123 @@
+import std/env
+import std/tasks { catchPanic }
+import std/fs
+
+// Small things that make ordinary code shorter: asking a `Result` which side it's on, comparing an optional with a value, and a function that calls itself without
+// having to say it returns nothing.
+mutable type Counter = { var n: int }
+
+// Nothing in these returns a value, so they don't depend on themselves.
+fn countDown(n: int, counter: Counter) {
+  if n <= 0 { return }
+  counter.n += n
+  countDown(n - 1, counter)
+}
+
+fn ping(n: int, counter: Counter) {
+  if n > 0 {
+    counter.n += 1
+    pong(n - 1, counter)
+  }
+}
+
+fn pong(n: int, counter: Counter) {
+  if n > 0 { ping(n - 1, counter) }
+}
+
+fn Counter.bump(self, times: int) {
+  if times > 0 {
+    self.n += 1
+    self.bump(times - 1)
+  }
+}
+
+// What a closure returns isn't what the function around it returns.
+fn withClosure(n: int, counter: Counter) {
+  let f = (x: int) => {
+    return x + 1
+  }
+  if n > 0 {
+    counter.n = f(counter.n)
+    withClosure(n - 1, counter)
+  }
+}
+
+fn withBlockClosure(n: int, counter: Counter) {
+  let ys = [counter.n].map() { x =>
+    return x + 1
+  }
+  if n > 0 {
+    counter.n = ys[0]
+    withBlockClosure(n - 1, counter)
+  }
+}
+
+fn parse(text: string): Result<int> {
+  if text == "bad" { return Err(Error("not a number")) }
+  return Ok(text.length)
+}
+
+fn nothing(fail: bool): Result<void> {
+  if fail { return Err(Error("no")) }
+  return Ok()
+}
+
+type Color =
+  | Red
+  | Green
+
+fn main() {
+  let counter = Counter { n: 0 }
+  countDown(3, counter)
+  print("${counter.n}") // expect: 6
+  ping(5, counter)
+  print("${counter.n}") // expect: 9
+  counter.bump(2)
+  print("${counter.n}") // expect: 11
+  withClosure(2, counter)
+  print("${counter.n}") // expect: 13
+  withBlockClosure(2, counter)
+  print("${counter.n}") // expect: 15
+
+  // `ok` and `err` are the two sides of a `Result`, as optionals.
+  print("${parse("abc").ok() ?? -1} ${parse("bad").ok() ?? -1}") // expect: 3 -1
+  print("${debug(parse("abc").err())} ${parse("bad").err()?.toString() ?? "-"}") // expect: None not a number
+
+  // A `Result` with nothing in it is written `Ok()`, wherever it's shown.
+  print(debug(nothing(false))) // expect: Ok()
+  print(debug(nothing(true))) // expect: Err("no")
+  print(debug(Some(nothing(false)))) // expect: Some(Ok())
+  print(debug([nothing(false)])) // expect: [Ok()]
+
+  // A value compares with an optional of it, from either side, and an empty one is never equal.
+  let name: string? = "bob"
+  let none: string? = None
+  print("${name == "bob"} ${"bob" == name} ${name != "bob"} ${none == "bob"} ${none != "bob"}") // expect: true true false false true
+  let count: int? = 3
+  print("${count == 3} ${3 == count} ${count == 4} ${count != 4}") // expect: true true false true
+  let color: Color? = .Red
+  print("${color == .Red} ${color == Color.Green}") // expect: true false
+  let n = 3
+  print("${count == n} ${n == count} ${count == Some(n)} ${count == None}") // expect: true true true false
+  print("${"${env.get("NOT_SET_ANYWHERE") == "1"}"}") // expect: false
+
+  // The same math as on `int`, and `math` still works.
+  print("${1.5.max(2.5)} ${1.5.min(2.5)} ${(-1.5).abs()} ${(0.0 - 2.5).abs()}") // expect: 2.5 1.5 1.5 2.5
+
+  // Scanning takes a shorter way when it's in range, and panics the same as ever when it isn't.
+  let word = "aé"
+  print("${word.byteAt(0)} ${word.byteAt(1)} ${word.byteAt(2)} ${word.charAt(0)} ${word.charAt(1)}") // expect: 97 195 169 a é
+  let built = "b${word}" // made at run time, so holding on to it would be noticed
+  print("${built.byteAt(0)} ${built.charAt(0)}") // expect: 98 b
+  print(catchPanic(() => word.byteAt(3)).err()?.toString() ?? "-") // expect: byte 3 is out of range for a string of 3 bytes
+  print(catchPanic(() => word.byteAt(-1)).err()?.toString() ?? "-") // expect: byte -1 is out of range for a string of 3 bytes
+  print(catchPanic(() => word.charAt(3)).err()?.toString() ?? "-") // expect: byte 3 is out of range for a string of 3 bytes
+  print(catchPanic(() => word.charAt(2)).err()?.toString() ?? "-") // expect: byte 2 is in the middle of a character
+
+  // Paths.
+  print("${fs.isDir(".")} ${fs.isFile(".")} ${fs.isDir("/definitely/not/here")}") // expect: true false false
+  let real = fs.realPath(".").expect("the current directory has a name")
+  print("${real.startsWith("/")} ${fs.isDir(real)} ${(fs.realPath("${real}/.") ?? "") == real}") // expect: true true true
+  print(debug(fs.realPath("/definitely/not/here").err() != None)) // expect: true
+  print("${fs.realPath("/definitely/not/here").isErr()} ${fs.realPath(".\0b").isErr()} ${fs.isDir(".\0b")}") // expect: true true false
+}

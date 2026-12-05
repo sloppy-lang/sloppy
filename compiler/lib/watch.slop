@@ -1,0 +1,246 @@
+// Notices when files change. A task waits in `next`, which yields like any other wait, and gets each burst of changes as one list:
+//
+// ```slop
+// import std/watch
+//
+// let files = try watch.open("src", enter: dir => !dir.endsWith("/.git"))
+// while true {
+//   for change in files.next() { print("${change.kind} ${change.path}") }
+// }
+// ```
+//
+// A directory is watched with everything under it that `enter` allows, including directories created later. A file is watched by name, so an editor that saves by
+// renaming over it counts. On Linux this uses inotify, which costs nothing until something happens. On a Mac, on a filesystem inotify doesn't see, or with more
+// directories than the system will watch, it polls every 250 ms instead; `poll:` forces polling and sets the interval. A change is seen when a file is closed,
+// or when polling, by its modification time and size. Paths start with the one passed to `open`.
+import std/collections { MutMap }
+import std/fs
+
+extern "sl_watch.h" {
+  type Notify drops sl_watch_free
+  fn sl_watch_new(): Notify
+  fn sl_watch_free(w: Notify)
+  fn sl_watch_usable(w: Notify): bool
+  fn sl_watch_add(w: Notify, directory: string): int
+  fn sl_watch_remove(w: Notify, watch: int)
+  fn sl_watch_next(w: Notify, ns: int): bool
+  fn sl_watch_now(): int
+  fn sl_watch_event(w: Notify): int
+  fn sl_watch_kind(w: Notify): int
+  fn sl_watch_is_dir(w: Notify): bool
+  fn sl_watch_name(w: Notify): string
+}
+
+let MADE = 0
+let CHANGED = 1
+let GONE = 2
+let ITSELF_GONE = 3
+let LOST = 4
+
+pub type Kind = // what happened: it's new, its contents changed, or it's gone
+  | Created
+  | Changed
+  | Removed
+
+pub type Change = { path: string, kind: Kind, isDir: bool } // one thing that changed: its path (starting with the one passed to `open`), what happened, and whether it's a directory
+
+type Stamp = { mtime: int, size: int, isDir: bool }
+
+// What's being watched. It stays with the task that opened it.
+pub mutable opaque type Watcher = {
+  root: string,
+  only: string?, // watching one file, by way of the directory it's in
+  enter: mutable fn(string): bool,
+  settle: Duration,
+  notify: Notify,
+  var every: Duration?, // set when this looks, rather than being told
+  watches: MutMap<int, string>,
+  ids: MutMap<string, int>,
+  seen: MutMap<string, Stamp>,
+  known: MutMap<string, bool>, // the files there are, as a rename over one looks to the system like a new one
+}
+
+fn joined(dir: string, name: string): string {
+  return if dir.endsWith("/") { "${dir}${name}" } else { "${dir}/${name}" }
+}
+
+fn parent(path: string): string {
+  let slash = path.lastIndexOf("/") else { return "." }
+  return if slash == 0 { "/" } else { path.slice(0, to: slash) }
+}
+
+// Watches `dir` and what's under it, and says what's there.
+fn Watcher.addTree(self, dir: string, into: MutMap<string, Change>): bool {
+  var fine = self.addOne(dir)
+  let found = fs.walk(dir, enter: sub => {
+    if !self.enter(sub) { return false }
+    if !self.addOne(sub) { fine = false }
+    note(into, Change { path: sub, kind: Kind.Created, isDir: true })
+    return true
+  })
+  if let files = found.ok() {
+    for file in files {
+      self.known.put(file, true)
+      note(into, Change { path: file, kind: Kind.Created, isDir: false })
+    }
+  }
+  return fine
+}
+
+fn Watcher.addOne(self, dir: string): bool {
+  let id = sl_watch_add(self.notify, dir)
+  if id < 0 { return false }
+  self.watches.put(id, dir)
+  self.ids.put(dir, id)
+  return true
+}
+
+fn Watcher.forget(self, dir: string) {
+  for path in self.ids.keys() {
+    if path == dir || path.startsWith(joined(dir, "")) {
+      let id = self.ids.remove(path) ?? -1
+      self.watches.remove(id)
+      sl_watch_remove(self.notify, id)
+    }
+  }
+  for file in self.known.keys() {
+    if file.startsWith(joined(dir, "")) { let _ = self.known.remove(file) }
+  }
+}
+
+fn Watcher.look(self): MutMap<string, Stamp> {
+  let now: MutMap<string, Stamp> = MutMap.empty()
+  if let file = self.only {
+    if let (mtime, size) = stampOf(file) { now.put(file, Stamp { mtime, size, isDir: false }) }
+    return now
+  }
+  let found = fs.walk(self.root, enter: sub => {
+    if !self.enter(sub) { return false }
+    now.put(sub, Stamp { mtime: 0, size: 0, isDir: true })
+    return true
+  })
+  if let files = found.ok() {
+    for file in files {
+      if let (mtime, size) = stampOf(file) { now.put(file, Stamp { mtime, size, isDir: false }) }
+    }
+  }
+  return now
+}
+
+fn stampOf(file: string): (int, int)? { // `None` for one that's just gone
+  let mtime = fs.mtime(file).ok() else { return None }
+  let size = fs.size(file).ok() else { return None }
+  return Some((mtime, size))
+}
+
+// Watches a directory with everything under it, or a file. `enter` is called for each directory under it; one it rejects isn't watched or reported. A burst is
+// over once it's been quiet for `settle`.
+pub fn open(path: string, enter: mutable fn(string): bool = _ => true, settle: Duration = Duration.millis(50), poll: Duration? = None): Result<Watcher, Error> {
+  let isFile = fs.isFile(path)
+  if !isFile && !fs.isDir(path) { return Err(Error("can't watch `${path}`, which isn't a file or a directory")) }
+  let w = Watcher {
+    root: if isFile { parent(path) } else { path },
+    only: if isFile { Some(path) } else { None },
+    enter, settle, notify: sl_watch_new(), every: poll,
+    watches: MutMap.empty(), ids: MutMap.empty(), seen: MutMap.empty(), known: MutMap.empty(),
+  }
+  if w.every.isNone() && sl_watch_usable(w.notify) {
+    let ignored: MutMap<string, Change> = MutMap.empty()
+    if isFile { w.known.put(path, true) }
+    let fine = if isFile { w.addOne(w.root) } else { w.addTree(w.root, ignored) }
+    if fine { return Ok(w) }
+  }
+  w.every = Some(poll ?? Duration.millis(250))
+  for entry in w.look().entries() { w.seen.put(entry.key, entry.value) }
+  return Ok(w)
+}
+
+// What makes up a burst: what's made and gone again was never there, and what's gone and made again, as a save by renaming is, has changed.
+fn note(changes: MutMap<string, Change>, change: Change) {
+  let before = changes.get(change.path) else {
+    changes.put(change.path, change)
+    return
+  }
+  match (before.kind, change.kind) {
+    (Kind.Created, Kind.Removed) => { changes.remove(change.path) }
+    (Kind.Removed, Kind.Created) => { changes.put(change.path, change with { kind: Kind.Changed }) }
+    (Kind.Created, _) => {}
+    _ => { changes.put(change.path, change) }
+  }
+}
+
+fn Watcher.handle(self, changes: MutMap<string, Change>) {
+  let kind = sl_watch_kind(self.notify)
+  if kind == LOST { // too much happened for the system to keep track of, so say that something did, and that anything new is watched
+    let _ = self.addTree(self.root, MutMap.empty())
+    note(changes, Change { path: self.root, kind: Kind.Changed, isDir: true })
+    return
+  }
+  let dir = self.watches.get(sl_watch_event(self.notify)) else { return }
+  if kind == ITSELF_GONE { // and its parent says so, unless it's what was opened
+    if dir == self.root { note(changes, Change { path: dir, kind: Kind.Removed, isDir: true }) }
+    return
+  }
+  let path = joined(dir, sl_watch_name(self.notify))
+  if self.only.isSome() && self.only != Some(path) { return }
+  let isDir = sl_watch_is_dir(self.notify)
+  if isDir && !self.enter(path) { return }
+  if kind == MADE {
+    let replaced = !isDir && self.known.has(path)
+    if !isDir { self.known.put(path, true) }
+    note(changes, Change { path, kind: if replaced { Kind.Changed } else { Kind.Created }, isDir })
+    if isDir && self.only.isNone() { let _ = self.addTree(path, changes) } // what's already in it was made before anything was looking
+  } else if kind == GONE {
+    let _ = self.known.remove(path)
+    note(changes, Change { path, kind: Kind.Removed, isDir })
+    if isDir { self.forget(path) }
+  } else {
+    note(changes, Change { path, kind: Kind.Changed, isDir })
+  }
+}
+
+fn Watcher.nextByLooking(self, every: Duration): List<Change> {
+  while true {
+    sleep(every)
+    let now = self.look()
+    let changes: MutList<Change> = MutList.empty()
+    for entry in now.entries() {
+      if let before = self.seen.get(entry.key) {
+        if before != entry.value && !entry.value.isDir { changes.push(Change { path: entry.key, kind: Kind.Changed, isDir: false }) }
+      } else {
+        changes.push(Change { path: entry.key, kind: Kind.Created, isDir: entry.value.isDir })
+      }
+    }
+    for entry in self.seen.entries() {
+      if !now.has(entry.key) { changes.push(Change { path: entry.key, kind: Kind.Removed, isDir: entry.value.isDir }) }
+    }
+    self.seen.clear()
+    for entry in now.entries() { self.seen.put(entry.key, entry.value) }
+    if changes.length > 0 { return changes.freeze() }
+  }
+  return []
+}
+
+// Waits for changes and returns them in order, once it's been quiet for `settle`, or after 20 times `settle` if it never goes quiet. It's empty only if the
+// task was cancelled while waiting.
+pub fn Watcher.next(self): List<Change> {
+  if let every = self.every { return self.nextByLooking(every) }
+  let changes: MutMap<string, Change> = MutMap.empty()
+  let settle = self.settle.totalNanos()
+  var began = 0
+  while true {
+    var limit = -1
+    if changes.length > 0 {
+      let left = began + settle * 20 - sl_watch_now()
+      limit = if left < settle { left } else { settle }
+      if limit <= 0 { break }
+    }
+    if !sl_watch_next(self.notify, limit) {
+      if changes.length == 0 { return [] }
+      break
+    }
+    if changes.length == 0 { began = sl_watch_now() }
+    self.handle(changes)
+  }
+  return changes.values()
+}

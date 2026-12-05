@@ -1,0 +1,15 @@
+import std/http
+
+fn main(): Result<void> {
+  return http.app()
+    .receive("/logs", (_, body) => {
+      var bytes = 0
+      while let piece = body.read() ?? None { bytes += piece.length }
+      return "${bytes} bytes\n"
+    }, limits: http.ReceiveLimits { maxTotal: 1073741824 })
+    .duplex("/echo", (_, body, events) => {
+      while let piece = body.read() ?? None { events.send(piece.toTextLossy()) }
+    })
+    .http2()
+    .listen("127.0.0.1", 8080)
+}

@@ -1,0 +1,4 @@
+<!-- wrong: trimmed: seven characters after collapsing -->
+<root>
+  <trimmed>abc def</trimmed>
+</root>

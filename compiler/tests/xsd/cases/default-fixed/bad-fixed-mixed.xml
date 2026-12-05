@@ -1,0 +1,4 @@
+<!-- wrong: label is "some", and it is fixed to none -->
+<settings>
+  <label>some</label>
+</settings>

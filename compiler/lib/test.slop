@@ -1,0 +1,37 @@
+// What a test uses beyond `assert`: `snapshot`, which compares text with a file kept beside the test, and `any`, a value a `sim test`'s seed picks.
+// Only a file that writes the name imports it, so a program is free to call something of its own `snapshot` or `any`.
+//
+// ```slop
+// import std/test { snapshot }
+//
+// fn page(title: string): string {
+//   return "<h1>${title}</h1>\n"
+// }
+//
+// test "the page" {
+//   snapshot("page", page("Orders"))
+// }
+// ```
+//
+// `any<T>()` generates a `T` from choices the seed draws, so each of a `sim test`'s seeds tries another value. When one fails, the choices are
+// shrunk to the smallest that still fails in the same place, and the test reports the value it generated, and the seed that generates it again.
+// A type can define how it's generated with a `test fn T.any(c: Choices): T`, which draws from `c`.
+//
+// ```slop
+// import std/test { any, Choices }
+// import std/json
+//
+// type Sku(string) where self.length >= 1 && self.length <= 12
+// type Line = { sku: Sku, quantity: int }
+// type Email(string) where self.contains("@")
+// type Order = { lines: List<Line>, contact: Email }
+//
+// test fn Email.any(c: Choices): Email {
+//   return Email("${c.choice(["ada", "bo"]) ?? "x"}${c.number(1..=99)}@example.com").expect("it has an @")
+// }
+//
+// sim test "an order survives JSON" {
+//   let order = any<Order>()
+//   assert json.decode<Order>(json.encode(order)) == Ok(order)
+// }
+// ```

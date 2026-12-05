@@ -1,0 +1,9 @@
+<!-- Refused: The pattern "\p{IsNoSuchBlock}" names a Unicode block that does not exist. -->
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:simpleType name="T">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="\p{IsNoSuchBlock}"/>
+    </xs:restriction>
+  </xs:simpleType>
+  <xs:element name="root" type="T"/>
+</xs:schema>

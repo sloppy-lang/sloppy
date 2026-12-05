@@ -1,0 +1,122 @@
+import std/collections { MutMap }
+
+// Where inference has to stop, and say so.
+fn nothingUsesIt() {
+  let items = MutList.empty() // error: can't infer the type of `items`
+}
+
+fn closureWithNoContext() {
+  let f = x => x // error: can't infer the type of the parameter `x`
+}
+
+fn annotatedClosure() {
+  let f = (x: int) => x
+  let y: string = f(1) // error: expected `string`, but this is `int`
+}
+
+fn parameterNeedsAType(x) { // error: the parameter `x` needs a type
+}
+
+// A type parameter is declared, not inferred from its name, and the error says where it goes, once for each function.
+fn cells(items: List<int>, read: fn(int): T): List<T> { // error: there's no type called `T`
+  return items.map(read)
+}
+
+pub fn publicNeedsReturnType() { // error: `pub fn publicNeedsReturnType` needs an explicit return type
+  return 1
+}
+
+fn recursive(n: int) {
+  if n == 0 { return 0 }
+  return recursive(n - 1) // error: return type depends on itself
+}
+
+fn ping(n: int) {
+  return pong(n)
+}
+
+fn pong(n: int) {
+  return ping(n) // error: return type depends on itself
+}
+
+fn inferredTypeIsChecked(): string {
+  return inferredInt() // error: expected `string`, but this is `int`
+}
+
+fn inferredInt() { return 1 }
+
+fn laterUseConflicts() {
+  let counts = MutMap.empty()
+  counts.put("a", 1)
+  counts.put(2, 1) // error: the argument `key`: expected `string`, but this is `int`
+}
+
+fn noImplicitNumbers(a: i32, b: int, c: float) {
+  let d: int = a // error: expected `int`, but this is `i32`
+  let e = b + c // error: `+` needs both sides to match
+  // In a chain, the part that doesn't fit what came before, and a help that doesn't write it all out again.
+  let chained = 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 + 10 + 11 + 12 + 13 + 14 + 15 + "s" + 16 // error `+ "s"`: `+` needs both sides to match, but these are `int` and `string`
+  print("${chained}")
+  let f: int = int(a)
+  let g = float(b) + c
+}
+
+fn stringsDontAdd(a: string, b: string): string {
+  return a + b // error: `+` needs numbers
+}
+
+fn floatsDontWrap(a: float, b: float): float {
+  return a +% b // error: `+%` wraps integers
+}
+
+fn noVoidValue() {
+  let x = print("a") // error: this doesn't produce a value
+}
+
+fn wrongCount() {
+  print("a", "b") // error: takes 1 argument
+  print() // error: needs a value for `text`
+}
+
+// What comes of something that isn't there says nothing more: its closures' parameters, what it gives, what's unused.
+type Person = { name: string, age: int }
+fn unknownFunction() {
+  let users = loadUsers() // error `loadUsers`: there's nothing called `loadUsers` here
+  let names = users.map(u => u.name)
+  let old = users.filter(u => u.age > 40)
+  users.map(u => u)
+  print("${names.length} ${old.length}")
+  let typo = Person { name: "a", agee: 3 } // error `agee`: `Person` has no field called `agee`
+  print(typo.name)
+}
+
+fn wrongNamedArgument() {
+  print(txt: "a") // error `txt`: `print` has no parameter called `txt`
+}
+
+fn notCallable(a: int) {
+  a() // error: `int` can't be called
+}
+
+fn typeIsNotAValue() {
+  let x = Option // error: `Option` is a type, not a value
+}
+
+fn genericMismatch<T>(value: T): int {
+  return value // error: expected `int`, but this is `T`
+}
+
+fn genericOk<T>(value: T): T? {
+  return Some(value)
+}
+
+fn listsAgree() {
+  let items = [1, "two"] // error: the items of a list have to agree
+}
+
+fn mismatchedGeneric(): List<string> {
+  return [1, 2].map(n => n * 2) // error: this closure's result: expected `string`, but this is `int`
+}
+
+let NOT_CONSTANT = print("x") // error: would hold nothing
+var GLOBAL = 1 // error: can't have top-level `var`s // error: expected a declaration, but found `GLOBAL`

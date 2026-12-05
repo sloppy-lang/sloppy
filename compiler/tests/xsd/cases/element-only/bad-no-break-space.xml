@@ -1,0 +1,2 @@
+<!-- wrong: there is a no-break space before the item, which is not whitespace to XML -->
+<list>&#xA0;<item>a</item></list>

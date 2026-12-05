@@ -1,0 +1,13 @@
+// A sample in a comment is checked where it's written, so a mistake in one is said at its own line and column.
+//
+// ```slop
+// assert half("x") == 1 // error `"x"`: the argument `n`: expected `int`, but this is `string`
+// let n: string = half(2) // error `half(2)`: expected `string`, but this is `int`
+// ```
+fn half(n: int): int {
+  return n / 2
+}
+
+fn main() {
+  print("${half(2)}")
+}

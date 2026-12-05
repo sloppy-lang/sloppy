@@ -1,0 +1,4 @@
+<!-- wrong: double: -1e301 is below -1e300 -->
+<root>
+  <double>-1e301</double>
+</root>

@@ -1,0 +1,4 @@
+<!-- wrong: narrow-book stands in for narrow, which has block="extension", and its type is an extension -->
+<cart>
+  <narrow-book><name>a</name><isbn>1</isbn></narrow-book>
+</cart>

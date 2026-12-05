@@ -1,0 +1,6 @@
+<!-- wrong: the node a1 has no name -->
+<node name="root">
+  <node name="a">
+    <node><value>11</value></node>
+  </node>
+</node>
