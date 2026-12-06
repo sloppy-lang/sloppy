@@ -104,8 +104,7 @@ The compiler reports these too, where they're written.
 | Hold something for a task | A top-level `let SPAN: tasks.TaskLocal<Span> = tasks.TaskLocal { name: "span" }`, then `SPAN.holding(span, () => ...)` and `SPAN.get()`, inherited by what it spawns |
 | Point back without keeping alive | `tasks.Weak.new(node)`: `w.get()` is `None` once no other reference holds it. A cycle through something `mutable` is collected while the program waits, and `SLOPPY_CHECK_LEAKS=1` names any left at the end |
 | Have C close what it returned | In `extern`, `type Conn drops conn_close` calls `conn_close` when the last reference to one is dropped, and calling it earlier still closes it once |
-| Call C with pointers, buffers or structs | In `extern`: `let (status, w) = f(x)`: `w: out cint`. `data: pointer Bytes, size: csize = lengthOf data` passes bytes, and `pointer MutBytes` room made by `MutBytes.zeroed(n)`. `type P = struct {x: f32}`, a record. `type Off = int "off_t"`. `extern "x.h" checked` checks it |
-| Use a C library that's one header | `link "stb_image_write.h" defines ["STB_IMAGE_WRITE_IMPLEMENTATION"]` compiles it once with those defines, as `-D` gives them, and `extern "stb_image_write.h" { ... }` declares from it, without them. A `.c` file takes `defines` too |
+| Call C with pointers, buffers or structs | In `extern`: `let (status, w) = f(x)`: `w: out cint`. `data: pointer Bytes, size: csize = lengthOf data` passes bytes, `pointer MutBytes` from `MutBytes.zeroed(n)`. `type P = struct {x: f32}`. `type Off = int "off_t"`. `extern "x.h" checked` checks it. `link "x.h" defines ["X"]` compiles it |
 
 ## Types with rules
 
@@ -231,7 +230,7 @@ fn main() {
 ```
 
 - A scope waits for its tasks at its end, and leaving it early cancels them. `s.onEnd(f)` runs `f` before that wait, however the body is left, so `fn connect(s: Scope): Client` can close what it started.
-- A task yields when it waits on a channel, a socket, `sleep`, `stdin`, a database, or `fs` and C functions declared `blocking fn`, which run on a thread pool, and whose C can ask `sl_cancelled()` to stop early. So only a loop that never waits holds up the rest, and after a second stderr says which task (`SLOPPY_WATCHDOG_MS`).
+- A task yields when it waits on a channel, a socket, `sleep`, `stdin`, a database, or `fs` and C functions declared `blocking fn`, which run on a thread pool. So only a loop that never waits holds up the rest, and after a second stderr says which task (`SLOPPY_WATCHDOG_MS`).
 - `ch.recvWithin(Duration.millis(50))` and `resilience.withTimeout(Duration.seconds(5), f)` time out: everything that waits takes a `Duration`.
 - `Task.all([() => a(), () => b()])` runs a list of functions concurrently and returns every result, or the first `Err`, which cancels the rest.
 - `tasks.Cancel.new()` stops one piece of work from anywhere with `c.run(() => ...)` and `c.cancel()`, without ending its task.

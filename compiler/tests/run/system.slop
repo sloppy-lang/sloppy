@@ -23,7 +23,7 @@ fn main() {
   print("${debug(fs.readText("tests/does-not-exist"))}") // expect: Err("can't read tests/does-not-exist: No such file or directory")
   print("${debug(fs.readText("tests"))}") // expect: Err("can't read tests: Is a directory")
 
-  print("${debug(fs.list("tests/run/support"))}") // expect: Ok(["blocking_helper.c", "blocking_helper.h", "extern_out.c", "extern_out.h", "extern_struct.c", "extern_struct.h", "fake_pg.c", "fake_pg.h", "ffi_helper.c", "ffi_helper.h", "http_client.c", "http_client.h", "low_memory.slop_", "memory_back.slop_", "not_utf8.txt", "stress.c", "stress.h", "tz_probe.slop_", "tz_threads.c", "tz_threads.h", "workers.c", "workers.h"])
+  print("${debug(fs.list("tests/run/support"))}") // expect: Ok(["blocking_helper.c", "blocking_helper.h", "extern_out.c", "extern_out.h", "extern_struct.c", "extern_struct.h", "fake_pg.c", "fake_pg.h", "ffi_helper.c", "ffi_helper.h", "http_client.c", "http_client.h", "low_memory.slop_", "memory_back.slop_", "not_utf8.txt", "one_header.h", "stress.c", "stress.h", "tz_probe.slop_", "tz_threads.c", "tz_threads.h", "workers.c", "workers.h"])
   print("${debug(fs.list("tests/does-not-exist"))}") // expect: Err("can't list tests/does-not-exist: No such file or directory")
   print("${debug(fs.list("tests/run/system.slop"))}") // expect: Err("can't list tests/run/system.slop: Not a directory")
 
