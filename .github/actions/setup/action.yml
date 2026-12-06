@@ -1,0 +1,68 @@
+name: Set up to build Sloppy
+description: >
+  What building the compiler and running its tests needs on Ubuntu: clang and the C libraries the standard library links, Odin,
+  and the archives compiler/sql/deps.sh builds, kept between runs.
+
+inputs:
+  odin:
+    description: Odin's release, as install.sh and CONTRIBUTING.md ask for and the Dockerfile pins.
+    default: dev-2026-10
+  wasm:
+    description: Also keep wasi-sdk and what sql/deps.sh wasm builds, for build_wasm.sh and the site's toolchain.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Packages
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq --no-install-recommends \
+          clang-18 lld-18 llvm-18 libclang-rt-18-dev pkg-config \
+          libpq-dev libssl-dev libsqlite3-dev tzdata
+        # `sloppy` runs plain `clang`.
+        sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+        clang --version | head -1
+
+    - name: Odin, kept
+      id: odin
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/odin
+        key: odin-${{ inputs.odin }}-${{ runner.os }}-${{ runner.arch }}
+
+    - name: Odin
+      if: steps.odin.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        case "${{ runner.arch }}" in X64) arch=amd64 ;; ARM64) arch=arm64 ;; *) echo "no Odin for ${{ runner.arch }}" >&2; exit 1 ;; esac
+        mkdir -p ~/odin
+        curl -fsSL "https://github.com/odin-lang/Odin/releases/download/${{ inputs.odin }}/odin-linux-$arch-${{ inputs.odin }}.tar.gz" \
+          | tar -xz -C ~/odin --strip-components=1
+
+    - name: Odin on the PATH
+      shell: bash
+      run: |
+        echo "$HOME/odin" >>"$GITHUB_PATH"
+        ~/odin/odin version
+
+    # sql/deps.sh compares what's there with what it pins, so a stale cache only costs a rebuild.
+    - name: libpg_query and SQLite, kept
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          compiler/sql/lib/*.a
+          compiler/sql/lib/.*tag
+        key: sql-lib-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/sql/deps.sh') }}
+        restore-keys: sql-lib-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: wasi-sdk, kept
+      if: inputs.wasm == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          compiler/build/wasi-sdk
+          compiler/sql/lib/wasm
+        key: wasi-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('compiler/sql/deps.sh', 'compiler/sql/wasm/**') }}
+        restore-keys: wasi-${{ runner.os }}-${{ runner.arch }}-
