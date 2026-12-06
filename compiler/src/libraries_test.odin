@@ -160,3 +160,26 @@ the_cache_keeps_what_is_used :: proc(t: ^testing.T) {
 	testing.expectf(t, state.exit_code == 1 && strings.contains(string(stderr), "neither HOME nor XDG_CACHE_HOME is set. Set XDG_CACHE_HOME"), "exit %d:\n%s%s", state.exit_code, stdout, stderr)
 	_ = os.remove_all(root)
 }
+
+// Libraries written only with what a package of a program's own can write, so a user's package can do what they do: no `$` name from the prelude or
+// another library, which a program's file can't spell. Each one's text is read as a program's file would be, where such a name is an error.
+// tests/openapi/test.sh also builds a server with `openapi` copied into a project as a package of its own, and gets the same document.
+@(test)
+libraries_written_as_a_users_package :: proc(t: ^testing.T) {
+	AS_A_USER_WOULD :: []string{"openapi"}
+	context.allocator = context.temp_allocator
+	defer free_all(context.temp_allocator)
+	for name in AS_A_USER_WOULD {
+		found := false
+		for lib in LIBRARIES {
+			if lib.name != name do continue
+			found = true
+			file := new(Source_File)
+			file.path = fmt.tprintf("%s/%s.slop", name, name)
+			file.text = lib.slop
+			_ = tokenize(file, lib.slop)
+			for d in file.diagnostics do testing.expectf(t, false, "%s.slop is to be written as a user's package would be, and line %d says: %s", name, d.pos.line, d.message)
+		}
+		testing.expectf(t, found, "there's no library called %s", name)
+	}
+}

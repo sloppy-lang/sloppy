@@ -34,6 +34,18 @@ for mode in debug release; do
 done
 [ "$failed" -eq 0 ] && echo "ok: the document is shop.json, in debug and release"
 
+# `openapi` as a package of a project's own, as a user's would be: it builds there, and makes the same document. See libraries_written_as_a_users_package.
+mkdir -p "$out/own/openapi"
+cp "$compiler/lib/openapi.slop" "$out/own/openapi/openapi.slop"
+echo 'source: "."' >"$out/own/sloppy.scoop"
+sed 's|^import std/openapi$|import openapi|' shop.slop >"$out/own/shop.slop"
+if "$sloppy" build -o "$out/own/shop" "$out/own/shop.slop" && timeout -k 5 60 "$out/own/shop" "$out/own/shop.json" && diff -u shop.json "$out/own/shop.json"; then
+	echo "ok: openapi as a project's own package made shop.json"
+else
+	echo "FAILED: openapi as a project's own package didn't make shop.json"
+	failed=1
+fi
+
 # Routes whose state takes a network to make, described without it, from a directory with nothing else in it.
 if "$sloppy" build -o "$out/described" described.slop && (cd "$out" && timeout -k 5 60 ./described described-made.json) && diff -u described.json "$out/described-made.json"; then
 	echo "ok: openapi.describe made described.json with no state"
