@@ -2988,7 +2988,8 @@ a_program_cut_into_empty_files_builds :: proc(t: ^testing.T) {
 }
 
 // A health route with no checks has none of the code that runs them, documented or not: its handler is made before the collector's branch, so the empty
-// list it's given reaches the test of it. The code that runs checks is some 45 KB, and the rest of the route is under 20.
+// list it's given reaches the test of it. The code that runs checks is some 45 KB, and the rest of the route is under 20. That's as one file: linked as
+// ThinLTO, the empty list doesn't reach the test across files, with a collector or without, so the code is there.
 @(test)
 a_health_route_with_no_checks_has_none_of_what_runs_them :: proc(t: ^testing.T) {
 	env, cache := fresh_cache("health_cost")

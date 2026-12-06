@@ -1022,9 +1022,9 @@ pub opaque type Api<Ctx> = {
   pathForm: PathForm,
   format: jsonText.Format?,
   collector: Collector?,
-  added: RouteInfo? = None, // the route added last, with a collector, which a note about the route just added names
   // The group or filter's block this is in, by how many had been entered before it, and how many have been entered in all, so that what a group's `routes`
   // gives back is known to be what it was given. 0 is outside any.
+  added: RouteInfo? = None, // the route added last, with a collector, which a note about the route just added names
   inside: int = 0,
   entered: int = 0,
 }
@@ -1074,9 +1074,8 @@ pub fn Api.route<Body: Marshal = void, Path: Marshal = void, Query: Marshal = vo
   let answer: Handler = request => answerTyped(request, params, enter, handler, style)
   // The collector's told first, and only on a branch of its own, so a program that never makes one has nothing of this in a release build: see `Collector`.
   let c = self.collector else { return self.placed(method, pattern, answer) }
-  let route = self.placing(method, pattern)
-  let told = c.route<Body, Path, Query, R, E>(route, .Json)
-  return self.placed(method, pattern, answer).collectingRoute(told, route)
+  let told = c.route<Body, Path, Query, R, E>(self.placing(method, pattern), .Json)
+  return self.placed(method, pattern, answer).collectingRoute(told, self.placing(method, pattern))
 }
 
 // Only `versions` sets `place`, so a server without versions carries none of what follows from it.
@@ -1104,9 +1103,8 @@ pub fn Api.static(self, prefix: string, from: string | build.Files, fallback: st
   let files = (self.app with { $filters: unfiltered }).static(prefix, from, fallback: fallback, except: except, immutable: immutable)
   let served = files.routes[files.routes.length - 1]
   let c = self.collector else { return self.guarded(served.method, served.pattern, served.handler).taking(served, files) }
-  let route = self.placing(served.method, served.pattern)
-  let told = c.route<void, void, void, void, void>(route, .Static)
-  return self.guarded(served.method, served.pattern, served.handler).taking(served, files).collectingRoute(told, route)
+  let told = c.route<void, void, void, void, void>(self.placing(served.method, served.pattern), .Static)
+  return self.guarded(served.method, served.pattern, served.handler).taking(served, files).collectingRoute(told, self.placing(served.method, served.pattern))
 }
 
 fn Api.taking(self, served: Route, files: App): Api<Ctx> { return self with { app: self.app.lastTaking(served.takes) with { starting: files.starting } } }
@@ -1556,7 +1554,8 @@ fn Api.placing(self, method: string, pattern: string): RouteInfo { return RouteI
 // makes no `Collector` then has no case for the call, which an optimised build knows can't be reached, and so has nothing of the branch.
 fn Api.collecting(self, told: Collector): Api<Ctx> { return self with { collector: told } }
 
-// `collecting`, for the route just added, which a note about it then names.
+// `collecting`, for the route just added, which a note about it then names. The route is made again for this, after the collector's call, rather than
+// kept from before it, so that a program that makes no `Collector` has none of it.
 fn Api.collectingRoute(self, told: Collector, route: RouteInfo): Api<Ctx> { return self with { collector: told, added: Some(route) } }
 
 // The route a note about the route just added is about: the last one added, of whatever kind. Panics if there's none.
@@ -2212,9 +2211,8 @@ pub fn Api.eventStream<Event: Marshal = string, Path: Marshal = void, Query: Mar
     return answered
   }
   let c = self.collector else { return self.placed("GET", pattern, streamed) }
-  let route = self.placing("GET", pattern)
-  let told = c.route<void, Path, Query, Event, E>(route, .EventStream).note(StreamRoute { route, contentType: "text/event-stream" })
-  return self.placed("GET", pattern, streamed).collectingRoute(told, route)
+  let told = c.route<void, Path, Query, Event, E>(self.placing("GET", pattern), .EventStream).note(StreamRoute { route: self.placing("GET", pattern), contentType: "text/event-stream" })
+  return self.placed("GET", pattern, streamed).collectingRoute(told, self.placing("GET", pattern))
 }
 
 
@@ -2351,9 +2349,8 @@ pub fn Api.jsonArray<Item: Marshal, Path: Marshal = void, Query: Marshal = void,
   let format = self.format
   let encode: fn(Item): string = value => if let f = format { f.encode(value) } else { jsonText.encode(value) }
   let c = self.collector else { return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode) }
-  let route = self.placing("GET", pattern)
-  let told = c.route<void, Path, Query, List<Item>, E>(route, .JsonArray)
-  return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode).collectingRoute(told, route)
+  let told = c.route<void, Path, Query, List<Item>, E>(self.placing("GET", pattern), .JsonArray)
+  return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode).collectingRoute(told, self.placing("GET", pattern))
 }
 
 // `.jsonArray`, for anything that's items one after another with something around them.
@@ -2408,9 +2405,8 @@ pub fn Api.download<Path: Marshal = void, Query: Marshal = void, E>(self, patter
   if contentType.contains("\r") || contentType.contains("\n") { panic("a content type can't have line breaks in it") }
   let framing = Framing { type: contentType, open: "", between: "", close: "", what: "a download", lines: if let name = filename { "Content-Disposition: ${attachment(name)}\r\n" } else { "" } }
   let c = self.collector else { return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => $unchecked(piece)) }
-  let route = self.placing("GET", pattern)
-  let told = c.route<void, Path, Query, Bytes, E>(route, .Download { contentType })
-  return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => $unchecked(piece)).collectingRoute(told, route)
+  let told = c.route<void, Path, Query, Bytes, E>(self.placing("GET", pattern), .Download { contentType })
+  return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => $unchecked(piece)).collectingRoute(told, self.placing("GET", pattern))
 }
 
 pub fn Group.download<Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Bytes>): Result<void, E>, contentType: string = "application/octet-stream", filename: string? = None, encodings: List<Encoding> = []): Group<Ctx> { // `Api.download`
@@ -2436,9 +2432,8 @@ fn attachment(name: string): string {
 // served with it.
 pub fn Api.plain(self, method: string, pattern: string, handler: Handler): Api<Ctx> {
   let c = self.collector else { return self.guarded(method, pattern, handler) }
-  let route = self.placing(method, pattern)
-  let told = c.route<void, void, void, void, void>(route, .Plain)
-  return self.guarded(method, pattern, handler).collectingRoute(told, route)
+  let told = c.route<void, void, void, void, void>(self.placing(method, pattern), .Plain)
+  return self.guarded(method, pattern, handler).collectingRoute(told, self.placing(method, pattern))
 }
 
 // `plain`, with nothing told.
@@ -2612,9 +2607,8 @@ pub fn Api.health(self, pattern: string, checks: List<Check> = [], detail: bool 
   // The handler's made once, before the branch, so a program whose `checks` are none, as written, has none of the code that runs them either way.
   let handler = healthHandler(pattern, checks, detail, reuse)
   let c = self.collector else { return self.healthRoute(pattern, handler, traced) }
-  let route = self.placing("GET", pattern)
-  let told = c.route<void, void, void, Health, Health>(route, .Health { documented })
-  return self.healthRoute(pattern, handler, traced).collectingRoute(told, route)
+  let told = c.route<void, void, void, Health, Health>(self.placing("GET", pattern), .Health { documented })
+  return self.healthRoute(pattern, handler, traced).collectingRoute(told, self.placing("GET", pattern))
 }
 
 fn Api.healthRoute(self, pattern: string, handler: Handler, traced: bool): Api<Ctx> {
@@ -2985,9 +2979,8 @@ pub fn Api.webSocket<In: Marshal = string, Out: Marshal = string, Path: Marshal 
     return answered
   }
   let c = self.collector else { return self.placed("GET", pattern, opened) }
-  let route = self.placing("GET", pattern)
-  let told = c.route<In, Path, Query, Out, E>(route, .WebSocket)
-  return self.placed("GET", pattern, opened).collectingRoute(told, route)
+  let told = c.route<In, Path, Query, Out, E>(self.placing("GET", pattern), .WebSocket)
+  return self.placed("GET", pattern, opened).collectingRoute(told, self.placing("GET", pattern))
 }
 
 
@@ -3486,9 +3479,8 @@ pub fn Api.upload<Body: Marshal, Path: Marshal = void, Query: Marshal = void, R:
   for each in patterns { self.app.clearForUpload(method, each, "upload") }
   let answer: Handler = request => answerUpload(request, params, enter, handler, style, limits, shape)
   let c = self.collector else { return self.placed(method, pattern, answer).takingAll(method, patterns) }
-  let route = self.placing(method, pattern)
-  let told = c.route<Body, Path, Query, R, E>(route, .Upload)
-  return self.placed(method, pattern, answer).takingAll(method, patterns).collectingRoute(told, route)
+  let told = c.route<Body, Path, Query, R, E>(self.placing(method, pattern), .Upload)
+  return self.placed(method, pattern, answer).takingAll(method, patterns).collectingRoute(told, self.placing(method, pattern))
 }
 
 fn Api.takingAll(self, method: string, patterns: List<string>): Api<Ctx> {

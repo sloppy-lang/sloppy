@@ -9,9 +9,8 @@ pub fn Api.csv<Item: Marshal, Path: Marshal = void, Query: Marshal = void, E>(se
   let framing = Framing { type: "text/csv; charset=utf-8", open: encoder.header(), between: "", close: "", what: "a CSV export" }
   let encode: fn(Item): string = item => encoder.add(item)
   let c = self.collector else { return self.framed<Item, Path, Query, E>(pattern, handler, encodings, framing, encode) }
-  let route = self.placing("GET", pattern)
-  let told = c.route<void, Path, Query, List<Item>, E>(route, .Csv)
-  return self.framed<Item, Path, Query, E>(pattern, handler, encodings, framing, encode).collectingRoute(told, route)
+  let told = c.route<void, Path, Query, List<Item>, E>(self.placing("GET", pattern), .Csv)
+  return self.framed<Item, Path, Query, E>(pattern, handler, encodings, framing, encode).collectingRoute(told, self.placing("GET", pattern))
 }
 
 pub fn Group.csv<Item: Marshal, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding> = [], separator: Char = ',', crlf: bool = false, guardFormulas: bool = false, columns: List<(string, string)> = []): Group<Ctx> { // `Api.csv`
