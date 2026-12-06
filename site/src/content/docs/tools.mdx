@@ -22,6 +22,17 @@ Code can nest at most 256 levels deep, and a chain of operators, `.`, calls and 
 
 `run` compiles and runs, passing whatever follows the path as the program's arguments. It sets `$SLOPPY` to the compiler's own path for the program, unless it's already set. `test` runs the file's `test` blocks, or with no path, those of every package in the project. [Running tests](/docs/running-tests) has its flags.
 
+A project can name the programs it runs in a `run` table in its `sloppy.scoop`:
+
+```text
+run: {
+  dev: "dev.slop",
+  seed: { path: "tools/seed.slop", args: ["--small"] },
+}
+```
+
+Then `sloppy run dev api` runs `dev.slop` with `["api"]`, and `sloppy run seed` runs `tools/seed.slop` with `["--small"]`, from anywhere in the project. An entry runs in the project's root, so its paths are the project's, and `$SLOPPY_FROM` is the directory it was typed in. A word with a `/`, ending in `.slop`, or `.` is a path, and an entry wins over a file of the same name, which `./dev` still reaches. `sloppy run` alone lists the entries. `sloppy check` says when one names a path that isn't there.
+
 ```sh
 sloppy run --watch books.slop
 sloppy test --watch

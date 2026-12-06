@@ -306,6 +306,7 @@ main :: proc() {
 	static_link = options.static
 	// Only the runs of itself this starts below, for a project's packages, should inherit it.
 	if path != "" && watch_inputs_fd >= 0 do posix.fcntl(watch_inputs_fd, .SETFD, posix.FD_CLOEXEC)
+	if command == "run" && path != "" do path, program_args = run_entry(path, program_args)
 	if path != "" do path = program_path(path)
 	if since_rev != "" && command == "test" && since_identities_out == "" do since_find_commit(path != "" ? path : ".")
 	if watch {
@@ -313,6 +314,7 @@ main :: proc() {
 		os.exit(run_watch(command, path, program_args, options))
 	}
 	if path == "" && command == "test" do os.exit(run_project_tests(options))
+	if path == "" && command == "run" && list_run_entries() do os.exit(0)
 	if path == "" do command_needs(command, fmt.tprintf("`%s` needs a PATH: a .slop file, or a directory whose .slop files are one program", command))
 	if command != "run" && command != "debug" && len(program_args) > 0 do command_needs(command, fmt.tprintf("`%s` takes one PATH, and `%s` is another", command, program_args[0]))
 	if command == "debug" do options.symbols = true

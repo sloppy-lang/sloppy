@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sys/posix"
 
 RUNTIME_C := #load("../runtime/sloppy.c", string)
 RUNTIME_H := #load("../runtime/sloppy.h", string)
@@ -143,6 +144,56 @@ exec :: proc(command: []string) -> bool {
 	if run.code != 0 {
 		fmt.eprintfln("sloppy: %s failed:\n%s", command[0], string(run.stderr))
 		return false
+	}
+	return true
+}
+
+// `sloppy run NAME`, for an entry in the `run` table of the nearest `sloppy.scoop`: its path, with its `args` before what was typed. It runs in the
+// project's root, as a package manager's scripts do, so its paths are the project's, and SLOPPY_FROM says where it was typed. A word that could be a
+// path is one: anything with a `/`, ending in `.slop`, or `.`. An entry wins over a file or directory of the same name, which `./NAME` still reaches.
+run_entry :: proc(word: string, typed: []string) -> (path: string, args: []string) {
+	if word == "." || word == ".." || strings.contains(word, "/") || strings.has_suffix(word, ".slop") do return word, typed
+	root, manifest, ok := project_test_section(".", loudly = true)
+	if !ok && root != "" do os.exit(1)
+	for entry in manifest.entries {
+		if entry.name != word do continue
+		here, _ := os.get_working_directory(context.allocator)
+		if posix.chdir(strings.clone_to_cstring(root)) != .OK {
+			fmt.eprintfln("sloppy: can't go to %s, the project's root, to run `%s`: %s", root, word, posix.strerror(posix.errno()))
+			os.exit(1)
+		}
+		posix.setenv("SLOPPY_FROM", strings.clone_to_cstring(here), true)
+		all := make([dynamic]string, 0, len(entry.args) + len(typed))
+		append(&all, ..entry.args)
+		append(&all, ..typed)
+		return entry.path.text, all[:]
+	}
+	if path_exists(word) do return word, typed
+	marker, _ := filepath.join({root, "sloppy.scoop"}, context.temp_allocator)
+	if root == "" {
+		fmt.eprintfln("sloppy: there's no `%s` here, and no `sloppy.scoop` above with a `%s` table to name it.", word, RUN_KEY)
+	} else if len(manifest.entries) == 0 {
+		fmt.eprintfln("sloppy: there's no `%s` here, and %s has no `%s` table to name it.", word, shown_path(marker), RUN_KEY)
+	} else {
+		names := make([dynamic]string, context.temp_allocator)
+		for entry in manifest.entries do append(&names, entry.name)
+		fmt.eprintfln("sloppy: there's no `%s` here, or in the `%s` table of %s, which has `%s`.", word, RUN_KEY, shown_path(marker), strings.join(names[:], "`, `", context.temp_allocator))
+	}
+	os.exit(1)
+}
+
+// `sloppy run` with no path, in a project with entries: what each runs. False if there are none, for the usual answer.
+list_run_entries :: proc() -> bool {
+	root, manifest, ok := project_test_section(".", loudly = true)
+	if !ok && root != "" do os.exit(1)
+	if len(manifest.entries) == 0 do return false
+	width := 0
+	for entry in manifest.entries do width = max(width, len(entry.name))
+	fmt.printfln("`sloppy run NAME` runs these, in %s:", shown_path(root))
+	for entry in manifest.entries {
+		fmt.printf("  %s%*s  %s", entry.name, width - len(entry.name), "", entry.path.text)
+		for arg in entry.args do fmt.printf(" %s", arg)
+		fmt.println()
 	}
 	return true
 }

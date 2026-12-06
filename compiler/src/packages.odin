@@ -260,6 +260,18 @@ Manifest :: struct {
 	reports: [dynamic]Report, // how `sloppy test` reports results when the command line doesn't say
 	layers:  [dynamic]Test_Layer, // the project's tests in the groups they're run in, in that order
 	rerun_on: [dynamic]string, // non-source files a watched test run restarts for, as patterns from the project's root
+	entries: [dynamic]Run_Entry, // what `sloppy run NAME` runs, from anywhere in the project
+}
+
+// The key of the table of named entries in a `sloppy.scoop`, said only here, as `run` is the command that uses it.
+RUN_KEY :: "run"
+
+// `sloppy run seed` for `seed: { path: "tools/seed.slop", args: ["--small"] }`: a program by its path from the `sloppy.scoop`, and arguments that come
+// before what's typed.
+Run_Entry :: struct {
+	name: string,
+	path: Named_Root,
+	args: []string,
 }
 
 // Some of a project's tests, by where their files are.
@@ -273,7 +285,7 @@ Test_Layer :: struct {
 // What a `sloppy.scoop` can say: `source: "lib"` (where this project's packages are, if not `src`), `deps: { editor: "../editor" }`, for a library
 // `name: "editor"` and `exports: ["highlight"]`, and `test: { reports: [.Console] }`. A dependency can also be `{ git: "https://...", rev: "..." }`.
 read_manifest :: proc(file: ^Source_File) -> (m: Manifest) {
-	said_exports, said_deps, said_test := false, false, false
+	said_exports, said_deps, said_test, said_run := false, false, false, false
 	for field in parse_data_fields(file) {
 		switch field.name {
 		case "source":
@@ -332,11 +344,91 @@ read_manifest :: proc(file: ^Source_File) -> (m: Manifest) {
 			}
 			said_test = true
 			read_test_section(file, field, &m)
+		case RUN_KEY:
+			if said_run {
+				report(file, field.pos, field.end, fmt.tprintf("this says `%s` twice", RUN_KEY), "Put them in one.")
+				continue
+			}
+			said_run = true
+			read_run_section(file, field, &m)
 		case:
-			report(file, field.pos, field.pos.offset + len(field.name), fmt.tprintf("a `sloppy.scoop` can't say `%s`", field.name), "It can say `name`, `source`, `exports`, `deps` and `test`.")
+			report(file, field.pos, field.pos.offset + len(field.name), fmt.tprintf("a `sloppy.scoop` can't say `%s`", field.name), fmt.tprintf("It can say `name`, `source`, `exports`, `deps`, `test` and `%s`.", RUN_KEY))
 		}
 	}
 	return
+}
+
+RUN_HELP :: "Write the programs `sloppy run NAME` runs, by their paths from this `sloppy.scoop`, as in `run: { dev: \"dev.slop\" }`, with `{ path: \"tools/seed.slop\", args: [\"--small\"] }` for arguments that come before what's typed."
+
+// The `run` table. An entry whose program isn't there is said here, as `source` is, so `sloppy check` finds it before `sloppy run` does.
+@(private = "file")
+read_run_section :: proc(file: ^Source_File, field: Record_Field, m: ^Manifest) {
+	section, is_section := field.value.v.(Record_Lit)
+	if !is_section || section.target != nil {
+		report(file, field.value.pos, field.value.end, fmt.tprintf("`%s` is fields in braces", RUN_KEY), RUN_HELP)
+		return
+	}
+	said := make(map[string]bool, context.temp_allocator)
+	for inner in section.fields {
+		end := inner.pos.offset + len(inner.name)
+		if !is_word(inner.name) {
+			report(file, inner.pos, end, fmt.tprintf("an entry can't be called `%s`", inner.name), "It's what's typed after `sloppy run`, so it's letters, digits and `_`.")
+			continue
+		}
+		if said[inner.name] {
+			report(file, inner.pos, end, fmt.tprintf("there are two entries called `%s`", inner.name), "Keep the one you mean.")
+			continue
+		}
+		said[inner.name] = true
+		entry := Run_Entry{name = inner.name}
+		if named, ok := plain_directory(inner.value); ok {
+			entry.path = named
+		} else if record, is_record := inner.value.v.(Record_Lit); is_record && record.target == nil {
+			args: [dynamic]string
+			for part in record.fields {
+				switch part.name {
+				case "path":
+					named, ok := plain_directory(part.value)
+					if !ok {
+						report(file, part.value.pos, part.value.end, "`path` is a path in double quotes", RUN_HELP)
+						continue
+					}
+					entry.path = named
+				case "args":
+					list, is_list := part.value.v.(List_Lit)
+					if !is_list {
+						report(file, part.value.pos, part.value.end, "`args` is a list of words in double quotes", RUN_HELP)
+						continue
+					}
+					for item in list.items {
+						named, ok := plain_directory(item)
+						if !ok {
+							report(file, item.pos, item.end, "`args` is a list of words in double quotes", RUN_HELP)
+							continue
+						}
+						append(&args, named.text)
+					}
+				case:
+					report(file, part.pos, part.pos.offset + len(part.name), fmt.tprintf("an entry can't say `%s`", part.name), "It can say `path` and `args`.")
+				}
+			}
+			entry.args = args[:]
+			if entry.path.text == "" {
+				report(file, inner.value.pos, inner.value.end, fmt.tprintf("`%s` doesn't say its `path`", inner.name), RUN_HELP)
+				continue
+			}
+		} else {
+			report(file, inner.value.pos, inner.value.end, fmt.tprintf("`%s` is a path in double quotes, or `{{ path, args }}`", inner.name), RUN_HELP)
+			continue
+		}
+		whole, _ := filepath.join({filepath.dir(file.path), entry.path.text}, context.temp_allocator)
+		if filepath.is_abs(entry.path.text) do whole = entry.path.text
+		if !path_exists(whole) {
+			report(file, entry.path.pos, entry.path.end, fmt.tprintf("`%s` names `%s`, which isn't there", inner.name, entry.path.text), "A path in `run` starts where this `sloppy.scoop` is, and is a `.slop` file or a directory of them.")
+			continue
+		}
+		append(&m.entries, entry)
+	}
 }
 
 EXPORTS_HELP :: "Write the packages other projects can import, by their paths under the source directory, as in `exports: [\"highlight\", \"ui/theme\"]`, with `.` for that directory itself."

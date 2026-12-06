@@ -2416,6 +2416,42 @@ imports_start_in_src_unless_the_manifest_says :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// `sloppy run NAME` for an entry in the `run` table of the nearest `sloppy.scoop`, from anywhere in the project, run in its root.
+@(test)
+named_entries_run_from_anywhere_in_the_project :: proc(t: ^testing.T) {
+	dir := "build/run_entries"
+	shows := "import std/env\nimport std/paths\nimport std/system\n\nfn main(args: List<string>) {\n  print(\"${args} in ${paths.base(system.cwd() ?? \"\")} from ${paths.base(env.get(\"SLOPPY_FROM\") ?? \"-\")}\")\n}\n"
+	scoop := "name: \"shelf\"\nrun: {\n  dev: \"dev.slop\",\n  seed: { path: \"tools/seed\", args: [\"--small\"] },\n}\n"
+	write_program(t, dir, {{"sloppy.scoop", scoop}, {"dev.slop", shows}, {"tools/seed/main.slop", shows}, {"src/main.slop", "fn main() { print(\"app\") }\n"}, {"src/deep/notes.txt", "not Sloppy\n"}})
+	code, output := sloppy_in(fmt.tprintf("%s/src/deep", dir), "run", "dev", "api", "web")
+	testing.expectf(t, code == 0 && output == "[\"api\", \"web\"] in run_entries from deep\n", "an entry, from below. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "run", "seed", "x")
+	testing.expectf(t, code == 0 && output == "[\"--small\", \"x\"] in run_entries from run_entries\n", "its args first. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "run", "dev.slop")
+	testing.expectf(t, code == 0 && output == "[] in run_entries from -\n", "a path is still a path. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "run", ".")
+	testing.expectf(t, code == 0 && output == "app\n", "and `.` the source directory. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "run")
+	testing.expectf(t, code == 0 && strings.contains(output, "  dev   dev.slop\n  seed  tools/seed --small\n"), "with no path, the entries. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "run", "deb")
+	testing.expectf(t, code == 1 && strings.contains(output, "there's no `deb` here, or in the `run` table of") && strings.contains(output, "which has `dev`, `seed`."), "not an entry. exit %d:\n%s", code, output)
+
+	write_program(t, dir, {{"sloppy.scoop", "run: { dev: \"nope.slop\", \"two-words\": \"dev.slop\", seed: { args: [\"a\"] }, other: 3 }\n"}, {"dev.slop", "fn main() {}\n"}})
+	code, output = sloppy_in(dir, "check", "dev.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "sloppy.scoop:1:13: error: `dev` names `nope.slop`, which isn't there") && strings.contains(output, "an entry can't be called `two-words`") &&
+		strings.contains(output, "`seed` doesn't say its `path`") && strings.contains(output, "`other` is a path in double quotes, or `{ path, args }`"), "what's wrong with entries. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "run", "dev")
+	testing.expectf(t, code == 1 && strings.contains(output, "`dev` names `nope.slop`"), "and `run` says so too. exit %d:\n%s", code, output)
+	_ = os.remove_all(dir)
+
+	outside := "build/run_entries_outside"
+	write_program(t, outside, {{"readme.txt", "no project\n"}})
+	code, output = sloppy_in(outside, "run", "dev")
+	// build/ is inside the compiler's directory, which has no `sloppy.scoop` above it.
+	testing.expectf(t, code == 1 && strings.contains(output, "there's no `dev` here, and no `sloppy.scoop` above with a `run` table to name it."), "outside a project. exit %d:\n%s", code, output)
+	_ = os.remove_all(outside)
+}
+
 // `deps` in `sloppy.scoop` names other projects; an import starting with one of those names means what that project exports. Two can name each other.
 @(test)
 deps_are_what_else_imports_can_start_with :: proc(t: ^testing.T) {

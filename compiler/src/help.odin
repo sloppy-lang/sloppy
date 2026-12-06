@@ -27,7 +27,7 @@ COMMANDS := []Command_Help {
 	{
 		{"run"},
 		"run [--watch] [--release] [--sanitize] [--tsan] [--time] PATH [ARGS...]",
-		"Builds a program and runs it, with ARGS as its arguments. What comes after PATH is the program's, so a flag goes before it.",
+		"Builds a program and runs it, with ARGS as its arguments. What comes after PATH is the program's, so a flag goes before it. PATH can be a name in the `run` table of the project's sloppy.scoop, which runs that program in the project's root, from anywhere in the project. With no PATH, it lists them.",
 		{
 			{"--watch", "builds and starts it again each time a file it's made of changes; a server keeps its port"},
 			{"--release", "optimized, as `build --release` is"},

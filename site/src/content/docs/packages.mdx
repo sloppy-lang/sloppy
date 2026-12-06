@@ -129,6 +129,8 @@ fn main() {
 
 A path can't contain `..`. With no `sloppy.scoop` anywhere above, only the standard libraries can be imported.
 
+A `sloppy.scoop` can also say `source`, `name`, `exports`, `deps`, `test`, and `run`, the programs `sloppy run NAME` runs from anywhere in the project, which [Tools](/docs/tools) has.
+
 ## One name, one thing
 
 Nothing is private to a file, so a name declared in two files of a package is an error at the second. Here `titles.slop` was added to `catalog` with a `pad` of its own:
