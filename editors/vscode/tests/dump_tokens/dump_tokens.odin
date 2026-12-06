@@ -153,7 +153,7 @@ main :: proc() {
 			fmt.eprintln("can't read", path)
 			os.exit(1)
 		}
-		file := sloppy.Source_File{path = path, text = string(data)}
+		file := sloppy.Source_File{path = path, text = string(data), internal = sloppy.source_is_internal(path)}
 		d := Dumper{file = &file, out = strings.builder_make()}
 		tokens(&d, file.text, 0)
 		fmt.printf("F %s\n%s", path, strings.to_string(d.out))

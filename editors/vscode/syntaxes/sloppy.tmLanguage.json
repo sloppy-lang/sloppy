@@ -14,6 +14,7 @@
         { "include": "#string" },
         { "include": "#raw-string" },
         { "include": "#char" },
+        { "include": "#made-name" },
         { "include": "#declaration" },
         { "include": "#keyword" },
         { "include": "#number" },
@@ -307,6 +308,11 @@
         { "name": "punctuation.separator.sloppy", "match": "[,:;]" },
         { "name": "punctuation.section.brackets.sloppy", "match": "[(){}\\[\\]]" }
       ]
+    },
+    "made-name": {
+      "comment": "The standard library's and the compiler's own names, as `$marshal`, which only their text has: a program can't write one.",
+      "name": "variable.other.internal.sloppy",
+      "match": "\\$[A-Za-z_\\p{L}][A-Za-z0-9_$\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}]*"
     },
     "name": {
       "patterns": [
