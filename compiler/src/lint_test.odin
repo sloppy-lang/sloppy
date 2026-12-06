@@ -48,6 +48,8 @@ lint_finds_what_was_most_likely_not_meant :: proc(t: ^testing.T) {
 		// `self.value` in the rule of a type that gave what it holds no name, where `self` already means that, and a rule's `self.name` that
 		// the type's own method takes from what it holds. A name the type gave carries meaning, so `self.years` is left.
 		{"held", "type Age(years: int) where self.years >= 0 && self < 200\ntype Password(text: string) where self.text.length >= 8 && self.length() < 100 && !self.isEmpty()\ntype Plain(int) where self.value > 0 && self.value.toString() != \"\"\n\nfn Password.length(self): int { return self.text.length }\n\nfn main() {\n  let age = Age(41)\n  print(\"${age.years} ${Plain(1).value} ${Password(\"long enough\").length()}\")\n}\n", "rule-own-member 2, rule-self 3"},
+		// A program's own `__` names are linted as any other.
+		{"underscored", "import std/json as __j\n\nfn __neverCalled(): int { return 1 }\ntype __NeverUsed = { a: int }\n\nfn main() {\n  print(\"x\")\n}\n", "unused-import 1, unused 3, unused 4"},
 		{"tests", "fn double(n: int): int { return n * 2 }\n\ntest fn helper(): int { return 2 }\n\ntest \"doubles\" {\n  var got = double(helper())\n  assert got == 4\n}\n", "var-never-changed 6"},
 		// A pair's currency filtered to one value or a few with no index that starts with it, but not where an index serves the rest of the `where`.
 		// A moment's date in one zone, which a range of it would find by its index, but not each row's own zone, a moment with no index, or one whose date has an index.

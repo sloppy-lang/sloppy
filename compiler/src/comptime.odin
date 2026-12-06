@@ -316,7 +316,7 @@ check_inline_for :: proc(s: ^Stmt, v: For_Stmt) {
 	if v.index_name != "" do c.bindings[rawptr(uintptr(s) + 2)] = declare(v.index_name, t_int, false, v.index_pos, v.index_pos.offset + len(v.index_name))
 	b := declare(v.name, t_poison, false, v.name_pos, v.name_pos.offset + len(v.name))
 	// Once the header or the name has been said to be wrong, its uses say nothing more.
-	if written != nil && !(strings.has_prefix(v.name, "__") && !user_wrote(v.name, v.name_pos, v.name_pos.offset + len(v.name))) do b.comptime = new_clone(Comptime_Binding{abstract = true, is_variant = over == .Variants, is_arg = over == .Args || over == .Given || over == .Union, owner = t})
+	if written != nil && !strings.has_prefix(v.name, "$") do b.comptime = new_clone(Comptime_Binding{abstract = true, is_variant = over == .Variants, is_arg = over == .Args || over == .Given || over == .Union, owner = t})
 	else do b.used = true
 	c.bindings[s] = b
 	saved_loop := c.body.loop
@@ -425,7 +425,7 @@ unroll_values :: proc(s: ^Stmt, v: For_Stmt, text: string) -> bool {
 	if !is_list || len(c.file.diagnostics) > said do return false
 	// The item's type is one the checker knows and nothing here can write, so it's given a name only this has.
 	c.next_binding += 1
-	pin := fmt.aprintf("__ctItem%d", c.next_binding)
+	pin := fmt.aprintf("$ctItem%d", c.next_binding)
 	if c.pkg.pins == nil do c.pkg.pins = make(map[string]^Type)
 	c.pkg.pins[pin] = whole.args[0]
 	blocks := make([]^Block, len(list.items))
@@ -545,11 +545,11 @@ field_path :: proc(e: ^Expr, b: ^Binding) -> ^Type {
 	name[0] = b.comptime.field.name
 	args := make([]Call_Arg, 1)
 	args[0] = Call_Arg{value = comptime_node(e, String_Lit{segments = name})}
-	step := comptime_node(e, Call{callee = comptime_node(e, Field_Expr{base = comptime_node(e, Ident{"__Step"}), name = "Field", name_pos = e.pos, name_end = e.end}), args = args})
+	step := comptime_node(e, Call{callee = comptime_node(e, Field_Expr{base = comptime_node(e, Ident{"$Step"}), name = "Field", name_pos = e.pos, name_end = e.end}), args = args})
 	items := make([]^Expr, 1)
 	items[0] = step
 	fields := make([]Record_Field, 1)
-	fields[0] = Record_Field{name = "__steps", pos = e.pos, end = e.end, value = comptime_node(e, List_Lit{items = items})}
+	fields[0] = Record_Field{name = "$steps", pos = e.pos, end = e.end, value = comptime_node(e, List_Lit{items = items})}
 	info := c.prelude.types["FieldPath"]
 	e.v, e.res = Record_Lit{target = comptime_node(e, Ident{"FieldPath"}), fields = fields, known = info}, nil
 	types := make([]^Type, 2)
@@ -757,7 +757,7 @@ comptime_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, b: ^Binding, expect
 	}
 	if b.comptime.is_variant do return variant_call(e, v, callee, b, expected)
 	// A `FieldPath` method, as `f.under(outer)`, is called on `f`'s path.
-	if callee.name != "get" && callee.name in c.prelude.types["FieldPath"].methods && !strings.has_prefix(callee.name, "__") {
+	if callee.name != "get" && callee.name in c.prelude.types["FieldPath"].methods && !strings.has_prefix(callee.name, "$") {
 		if b.comptime.abstract {
 			callee.base.res, callee.base.type = Res_Local{b}, t_poison
 			// `f.under(@.items[i])` goes where a path into something is wanted, and so does the path it's put under, which says where `@.` starts.
@@ -812,11 +812,11 @@ variant_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, b: ^Binding, expecte
 	}
 	append(&c.rewrites, Rewrite{e, e^})
 	taken := new(Pattern)
-	taken.pos, taken.end, taken.v = e.pos, e.end, Pat_Typed{name = "__of", resolved = variant_of(b)}
+	taken.pos, taken.end, taken.v = e.pos, e.end, Pat_Typed{name = "$of", resolved = variant_of(b)}
 	rest := new(Pattern)
 	rest.pos, rest.end, rest.v = e.pos, e.end, Pat_Wild{}
 	arms := make([]Match_Arm, 2)
-	arms[0] = Match_Arm{pattern = taken, body = comptime_node(e, Ident{"__of"})}
+	arms[0] = Match_Arm{pattern = taken, body = comptime_node(e, Ident{"$of"})}
 	arms[1] = Match_Arm{pattern = rest, body = comptime_node(e, Ident{"None"})}
 	e.v, e.res = Match_Expr{subject = value, arms = arms}, nil
 	want := option_of(variant_of(b))
@@ -1414,7 +1414,7 @@ placed :: proc(sp: ^Specialization, d: Diagnostic) -> Said_In {
 	for by := sp.asked_by; !is_users(file) && by != nil; by = by.asked_by {
 		// Names nobody writes, such as the prelude's `__writeJson` that `json.encode` goes through, mean nothing to the program.
 		label := by.f.specialization != nil ? by.f.specialization.label : instance_label(by.f, by.to)
-		if !strings.has_prefix(label, "__") && !strings.contains(label, ".__") do inject_at(&through, 0, fmt.tprintf("`%s`", label))
+		if !strings.has_prefix(label, "$") && !strings.contains(label, ".$") do inject_at(&through, 0, fmt.tprintf("`%s`", label))
 		file, at, end = by.asked_in, by.asked_at, by.asked_end
 	}
 	c.pkg = saved
@@ -1432,7 +1432,7 @@ placed :: proc(sp: ^Specialization, d: Diagnostic) -> Said_In {
 		c.pkg = c.root
 		for by := sp.asked_by; by != nil; by = by.asked_by {
 			label := by.f.specialization != nil ? by.f.specialization.label : instance_label(by.f, by.to)
-			if strings.has_prefix(label, "__") || strings.contains(label, ".__") || label == "main" do continue
+			if strings.has_prefix(label, "$") || strings.contains(label, ".$") || label == "main" do continue
 			append(&callers, fmt.tprintf("`%s`", label))
 			if is_users(by.asked_in) && by.asked_end > 0 do outermost, outermost_label = by, label
 		}
@@ -1668,7 +1668,7 @@ check_held_let :: proc(s: ^Stmt, v: Let_Stmt, each: ^Each) {
 				report(c.file, values[k].pos, values[k].end, fmt.tprintf("this doesn't produce a value, so `%s` would hold nothing for the field `%s`", v.name, field.name))
 				type = t_poison
 			}
-			name := fmt.aprintf("__%s_%s", v.name, field.name)
+			name := fmt.aprintf("$%s_%s", v.name, field.name)
 			b := declare(name, type, v.is_var, v.name_pos, v.name_end)
 			b.used = true
 			lets[k] = new(Stmt)

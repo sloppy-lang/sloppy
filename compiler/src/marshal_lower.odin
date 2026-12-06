@@ -43,13 +43,13 @@ fact_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> string
 	if d.rule != nil {
 		strings.write_string(&b, "fn ")
 		strings.write_string(&b, d.name)
-		strings.write_string(&b, ".__rule(): __Rule {\nreturn __Rule { limits: [")
+		strings.write_string(&b, ".$rule(): $Rule {\nreturn $Rule { limits: [")
 		write_rule_limits(&b, ast, d, d.rule)
 		fmt.sbprintf(&b, "], code: %s, message: %s }\n}\n", quoted(d.rule_code), quoted(d.rule_message))
 	}
 	said := strings.builder_make(context.temp_allocator)
 	write_says(&said, ast, d)
-	if strings.builder_len(said) > 0 do fmt.sbprintf(&b, "fn %s.__literals(): List<__Literal> {{\nreturn [%s]\n}}\n", d.name, strings.to_string(said))
+	if strings.builder_len(said) > 0 do fmt.sbprintf(&b, "fn %s.$literals(): List<$Literal> {{\nreturn [%s]\n}}\n", d.name, strings.to_string(said))
 	return strings.to_string(b)
 }
 
@@ -79,7 +79,7 @@ is_written_value :: proc(e: ^Expr) -> bool {
 		// `(1, "a")`, a tuple, whose items are written values.
 		if v.target == nil do return false
 		target, is_name := v.target.v.(Ident)
-		if !is_name || !strings.has_prefix(target.name, "__Tuple") do return false
+		if !is_name || !strings.has_prefix(target.name, "$Tuple") do return false
 		for f in v.fields do if f.value == nil || !is_written_value(f.value) do return false
 		return true
 	case Call:
@@ -376,19 +376,19 @@ write_says :: proc(b: ^strings.Builder, ast: ^File_AST, d: ^Type_Decl) {
 	literal :: proc(e: ^Expr) -> string {
 		#partial switch v in e.v {
 		case Int_Lit, Float_Lit, Unary:
-			if text := number_text(e); text != "" do return fmt.tprintf("__Constant.Number(%s)", quoted(text))
+			if text := number_text(e); text != "" do return fmt.tprintf("$Constant.Number(%s)", quoted(text))
 		case Bool_Lit:
-			return fmt.tprintf("__Constant.Flag(%v)", v.value)
+			return fmt.tprintf("$Constant.Flag(%v)", v.value)
 		case Char_Lit:
-			return fmt.tprintf("__Constant.Char(%s)", char_source(v.value))
+			return fmt.tprintf("$Constant.Char(%s)", char_source(v.value))
 		case String_Lit:
-			if len(v.parts) == 0 do return fmt.tprintf("__Constant.Text(%s)", quoted(strings.concatenate(v.segments, context.temp_allocator)))
+			if len(v.parts) == 0 do return fmt.tprintf("$Constant.Text(%s)", quoted(strings.concatenate(v.segments, context.temp_allocator)))
 		case Dot_Name:
 			// `.NotFound`, a variant named without its type, as an `http.Status` is.
-			return fmt.tprintf("__Constant.Variant(%s)", quoted(v.name))
+			return fmt.tprintf("$Constant.Variant(%s)", quoted(v.name))
 		case Field_Expr:
 			// `http.Status.NotFound`, or `Status.NotFound`, said the same way.
-			if len(v.name) > 0 && v.name[0] >= 'A' && v.name[0] <= 'Z' do return fmt.tprintf("__Constant.Variant(%s)", quoted(v.name))
+			if len(v.name) > 0 && v.name[0] >= 'A' && v.name[0] <= 'Z' do return fmt.tprintf("$Constant.Variant(%s)", quoted(v.name))
 		case Block_Expr:
 			if len(v.block.stmts) == 1 {
 				if body, is_expr := v.block.stmts[0].v.(Expr_Stmt); is_expr do return literal(body.expr)
@@ -397,8 +397,8 @@ write_says :: proc(b: ^strings.Builder, ast: ^File_AST, d: ^Type_Decl) {
 		return ""
 	}
 	for f in ast.fns {
-		// What the compiler made isn't what the type says, and nor is a library's own `__` method. A program's own `__` method is a method like any other.
-		if f.owner != d.name || !f.has_self || len(f.args) != 0 || f.is_generated || f.body == nil || strings.has_prefix(f.name, "__") && (c.pkg == nil || c.pkg.lib != nil) do continue
+		// A method named `__` is a library's own, which isn't what the type says.
+		if f.owner != d.name || !f.has_self || len(f.args) != 0 || f.is_generated || f.body == nil || strings.has_prefix(f.name, "$") do continue
 		value := ""
 		arms: []Match_Arm
 		if len(f.body.stmts) == 1 {
@@ -419,7 +419,7 @@ write_says :: proc(b: ^strings.Builder, ast: ^File_AST, d: ^Type_Decl) {
 			}
 		}
 		// For what no arm covers, which isn't known unless there was a `_` arm.
-		fmt.sbprintf(b, "%s__Literal {{ method: %s, variant: \"\", value: %s }}", strings.builder_len(b^) > 0 ? ", " : "", quoted(f.name), value == "" ? "None" : fmt.tprintf("Some(%s)", value))
+		fmt.sbprintf(b, "%s$Literal {{ method: %s, variant: \"\", value: %s }}", strings.builder_len(b^) > 0 ? ", " : "", quoted(f.name), value == "" ? "None" : fmt.tprintf("Some(%s)", value))
 	}
 }
 
@@ -443,7 +443,7 @@ write_arm :: proc(b: ^strings.Builder, method: string, p: ^Pattern, value: strin
 	case Pat_Alt:
 		for option in v.options do write_arm(b, method, option, value)
 	case Pat_Ctor:
-		if len(v.parts) > 0 do fmt.sbprintf(b, "%s__Literal {{ method: %s, variant: %s, value: Some(%s) }}", strings.builder_len(b^) > 0 ? ", " : "", quoted(method), quoted(v.parts[len(v.parts) - 1]), value)
+		if len(v.parts) > 0 do fmt.sbprintf(b, "%s$Literal {{ method: %s, variant: %s, value: Some(%s) }}", strings.builder_len(b^) > 0 ? ", " : "", quoted(method), quoted(v.parts[len(v.parts) - 1]), value)
 	}
 }
 
@@ -516,7 +516,7 @@ has_own_form :: proc(ast: ^File_AST, d: ^Type_Decl) -> bool {
 }
 
 // The methods generated for every type on the wire. Their bodies are checked when code generation first reaches one.
-WIRE_METHODS :: []string{"__marshal", "__unmarshal", "__writeJson", "__readJson", "__writeJsonSpelled", "__readJsonSpelled", "__into", "__unmarshalInto", "__readJsonInto", "__readJsonSpelledInto", "__rule", "__literals"}
+WIRE_METHODS :: []string{"$marshal", "$unmarshal", "$writeJson", "$readJson", "$writeJsonSpelled", "$readJsonSpelled", "$into", "$unmarshalInto", "$readJsonInto", "$readJsonSpelledInto", "$rule", "$literals"}
 
 is_wire_method :: proc(name: string) -> bool {
 	for m in WIRE_METHODS do if m == name do return true
@@ -577,11 +577,11 @@ invalid_source :: proc(d: ^Type_Decl, on_the_wire: []Field_Decl) -> string {
 	message := d.rule_message != "" ? d.rule_message : "this value isn't valid"
 	names := make([dynamic]string, context.temp_allocator)
 	if d.rule == nil || !read_rule_fields(d, d.rule, on_the_wire, &names) || len(names) == 0 {
-		return fmt.tprintf("__d.problem(%s, %s)\n", quoted(code), quoted(message))
+		return fmt.tprintf("$d.problem(%s, %s)\n", quoted(code), quoted(message))
 	}
 	listed := strings.builder_make(context.temp_allocator)
 	for name, i in names do fmt.sbprintf(&listed, "%s%s", i > 0 ? ", " : "", quoted(name))
-	return fmt.tprintf("__d.problemAt([%s], %s, %s)\n", strings.to_string(listed), quoted(code), quoted(message))
+	return fmt.tprintf("$d.problemAt([%s], %s, %s)\n", strings.to_string(listed), quoted(code), quoted(message))
 }
 
 // The fields a rule reads, which is where to point when it's broken: `self.from <= self.to` is about those two. Only the first step of each, as `self.from.year` is about `from`, which
@@ -640,7 +640,7 @@ held_fields_on_the_wire :: proc(ast: ^File_AST, d: ^Type_Decl) -> []Field_Decl {
 
 @(private = "file")
 write_header :: proc(b: ^strings.Builder, d: ^Type_Decl) {
-	fmt.sbprintf(b, "fn %s.__unmarshal(__wire: __Wire, __d: __Decoding): %s? {{\n", d.name, self_source(d))
+	fmt.sbprintf(b, "fn %s.$unmarshal($wire: $Wire, $d: $Decoding): %s? {{\n", d.name, self_source(d))
 }
 
 // Reads every field before giving up on any, since a client wants to hear about all of them at once.
@@ -649,18 +649,18 @@ write_fields :: proc(b: ^strings.Builder, file: ^Source_File, fields: []Field_De
 	for f, i in fields {
 		type := source_of(file, f.type)
 		if f.default != nil {
-			fmt.sbprintf(b, "let __f%d: Option<%s> = if __has(__fields, %s, __d) {{ __field<%s>(__fields, %s, __d) }} else {{ Some(%s) }}\n", i, type, quoted(key_of(f)), type, quoted(key_of(f)), default_source(file, f))
+			fmt.sbprintf(b, "let $f%d: Option<%s> = if $has($fields, %s, $d) {{ $field<%s>($fields, %s, $d) }} else {{ Some(%s) }}\n", i, type, quoted(key_of(f)), type, quoted(key_of(f)), default_source(file, f))
 			continue
 		}
-		fmt.sbprintf(b, "let __f%d = __field<%s>(__fields, %s, __d)\n", i, type, quoted(key_of(f)))
+		fmt.sbprintf(b, "let $f%d = $field<%s>($fields, %s, $d)\n", i, type, quoted(key_of(f)))
 	}
-	for _, i in fields do fmt.sbprintf(b, "let __v%d = __f%d else {{ return None }}\n", i, i)
+	for _, i in fields do fmt.sbprintf(b, "let $v%d = $f%d else {{ return None }}\n", i, i)
 }
 
 @(private = "file")
 write_literal :: proc(b: ^strings.Builder, target: string, fields: []Field_Decl) {
 	fmt.sbprintf(b, "%s {{ ", target)
-	for f, i in fields do fmt.sbprintf(b, "%s%s: __v%d", i > 0 ? ", " : "", f.name, i)
+	for f, i in fields do fmt.sbprintf(b, "%s%s: $v%d", i > 0 ? ", " : "", f.name, i)
 	strings.write_string(b, " }")
 }
 
@@ -671,10 +671,10 @@ write_literal :: proc(b: ^strings.Builder, target: string, fields: []Field_Decl)
 spelled_pass: bool
 
 @(private = "file")
-writer_name :: proc() -> string {return spelled_pass ? "__writeJsonSpelled" : "__writeJson"}
+writer_name :: proc() -> string {return spelled_pass ? "$writeJsonSpelled" : "$writeJson"}
 
 @(private = "file")
-reader_name :: proc() -> string {return spelled_pass ? "__readJsonSpelled" : "__readJson"}
+reader_name :: proc() -> string {return spelled_pass ? "$readJsonSpelled" : "$readJson"}
 
 // Two fields a format would spell the same, as `userId` and `userID` are both `user_id`, would be one key twice, which can't be read back. So a type with them can't be
 // written or read in a format, and says so when that's tried, since nothing tells the compiler whether it will be.
@@ -698,7 +698,7 @@ spelling_clash :: proc(d: ^Type_Decl) -> string {
 // A format's writer for a type with no keys, which is the plain one, since an `HttpError` has to have both. Its reader is left out: the code generator falls back to the plain one.
 @(private = "file")
 write_keyless :: proc(b: ^strings.Builder, d: ^Type_Decl) -> bool {
-	fmt.sbprintf(b, "fn %s.__writeJsonSpelled(self, __o: __JsonOut) {{\n__writeJson(self, __o)\n}}\n", d.name)
+	fmt.sbprintf(b, "fn %s.$writeJsonSpelled(self, $o: $JsonOut) {{\n$writeJson(self, $o)\n}}\n", d.name)
 	return true
 }
 
@@ -707,7 +707,7 @@ write_keyless :: proc(b: ^strings.Builder, d: ^Type_Decl) -> bool {
 write_clash :: proc(b: ^strings.Builder, d: ^Type_Decl) -> bool {
 	why := spelling_clash(d)
 	if why == "" do return false
-	fmt.sbprintf(b, "fn %s.__writeJsonSpelled(self, __o: __JsonOut) {{\npanic(%s)\n}}\n", d.name, quoted(fmt.tprintf("`%s`: %s", d.name, why)))
+	fmt.sbprintf(b, "fn %s.$writeJsonSpelled(self, $o: $JsonOut) {{\npanic(%s)\n}}\n", d.name, quoted(fmt.tprintf("`%s`: %s", d.name, why)))
 	write_read_header(b, d)
 	fmt.sbprintf(b, "panic(%s)\n}}\n", quoted(fmt.tprintf("`%s`: %s", d.name, why)))
 	return true
@@ -773,20 +773,20 @@ respell :: proc(name: string, separator: byte) -> string {
 write_spelled_entries :: proc(b: ^strings.Builder, tag: string, fields: []string, values: []string) {
 	pending := "{"
 	if tag != "" {
-		fmt.sbprintf(b, "__jsonTag(__o, \"{{\", %s, \"%s\")\n", quoted(fmt.tprintf(`"%s"`, tag)), variant_spellings(fields))
+		fmt.sbprintf(b, "$jsonTag($o, \"{{\", %s, \"%s\")\n", quoted(fmt.tprintf(`"%s"`, tag)), variant_spellings(fields))
 		pending = ""
 	}
 	for name, i in fields {
 		comma := i > 0 || tag != "" ? "," : ""
 		if spellings, differ := spelled(name, fmt.tprintf("%s%s\"", pending, comma), "\":"); differ {
-			fmt.sbprintf(b, "__jsonKey(__o, %s)\n", spellings)
+			fmt.sbprintf(b, "$jsonKey($o, %s)\n", spellings)
 		} else {
-			fmt.sbprintf(b, "__jsonRaw(__o, %s)\n", spellings)
+			fmt.sbprintf(b, "$jsonRaw($o, %s)\n", spellings)
 		}
-		fmt.sbprintf(b, "__writeJsonSpelled(%s, __o)\n", values[i])
+		fmt.sbprintf(b, "$writeJsonSpelled(%s, $o)\n", values[i])
 		pending = ""
 	}
-	fmt.sbprintf(b, "__jsonRaw(__o, %s)\n", quoted(fmt.tprintf("%s}}", pending)))
+	fmt.sbprintf(b, "$jsonRaw($o, %s)\n", quoted(fmt.tprintf("%s}}", pending)))
 }
 
 // A key as a literal, with `before` and `after` around it: in each of the five spellings, in `CASINGS`' order, separated by `\u{1}`, unless they're all the same.
@@ -809,9 +809,9 @@ spelled :: proc(name, before, after: string) -> (literal: string, differ: bool) 
 // What a reader asks of a key, for a field called `name`.
 @(private = "file")
 key_test :: proc(name: string) -> string {
-	if !spelled_pass do return fmt.tprintf("__jsonInKeyIs(__r, %s)", quoted(name))
+	if !spelled_pass do return fmt.tprintf("$jsonInKeyIs($r, %s)", quoted(name))
 	literal, differ := spelled(name, "", "")
-	return fmt.tprintf("%s(__r, %s)", differ ? "__jsonInKeySpelled" : "__jsonInKeyIs", literal)
+	return fmt.tprintf("%s($r, %s)", differ ? "$jsonInKeySpelled" : "$jsonInKeyIs", literal)
 }
 
 // What a field is called on the wire: its name, unless a view gave it a key that can't be one.
@@ -842,7 +842,7 @@ read_fields_of :: proc(file: ^Source_File, fields: []Field_Decl) -> []Read_Field
 
 @(private = "file")
 write_read_header :: proc(b: ^strings.Builder, d: ^Type_Decl) {
-	fmt.sbprintf(b, "fn %s.%s(__r: __JsonIn): %s? {{\n", d.name, reader_name(), self_source(d))
+	fmt.sbprintf(b, "fn %s.%s($r: $JsonIn): %s? {{\n", d.name, reader_name(), self_source(d))
 }
 
 // Reads one object's fields, in any order, into `__v0` and on; `__jsonInObject` has already been called. Anything wrong just gives up. A key that appears twice makes the
@@ -852,26 +852,26 @@ write_read_header :: proc(b: ^strings.Builder, d: ^Type_Decl) {
 write_read_fields :: proc(b: ^strings.Builder, fields: []Read_Field, mark := "") { // `mark` is where what's already been noted about this object starts, if something has
 	bits := len(fields) <= 60
 	read :: proc(bits: bool, i: int, yes: bool) -> string {
-		if bits do return fmt.tprintf("__seen & %d %s 0", u64(1) << uint(i), yes ? "!=" : "==")
-		return fmt.tprintf("__f%d.%s()", i, yes ? "isSome" : "isNone")
+		if bits do return fmt.tprintf("$seen & %d %s 0", u64(1) << uint(i), yes ? "!=" : "==")
+		return fmt.tprintf("$f%d.%s()", i, yes ? "isSome" : "isNone")
 	}
-	for f, i in fields do fmt.sbprintf(b, "var __f%d: Option<%s> = None\n", i, f.type)
-	if bits do strings.write_string(b, "var __seen = 0\n")
-	fmt.sbprintf(b, "let __mark = %s\n", mark != "" ? mark : "__jsonInMark(__r)")
-	strings.write_string(b, "while true {\nlet __k = __jsonInKey(__r)\nif __k == 0 { break }\nif __k < 0 { return None }\n")
+	for f, i in fields do fmt.sbprintf(b, "var $f%d: Option<%s> = None\n", i, f.type)
+	if bits do strings.write_string(b, "var $seen = 0\n")
+	fmt.sbprintf(b, "let $mark = %s\n", mark != "" ? mark : "$jsonInMark($r)")
+	strings.write_string(b, "while true {\nlet $k = $jsonInKey($r)\nif $k == 0 { break }\nif $k < 0 { return None }\n")
 	for f, i in fields {
 		fmt.sbprintf(b, "if %s {{\nif %s {{ return None }}\n", key_test(f.name), read(bits, i, true))
-		if bits do fmt.sbprintf(b, "__seen = __seen | %d\n", u64(1) << uint(i))
-		fmt.sbprintf(b, "__f%d = %s<%s>(__r)\nif __f%d.isNone() {{ return None }}\ncontinue\n}}\n", i, reader_name(), f.type, i)
+		if bits do fmt.sbprintf(b, "$seen = $seen | %d\n", u64(1) << uint(i))
+		fmt.sbprintf(b, "$f%d = %s<%s>($r)\nif $f%d.isNone() {{ return None }}\ncontinue\n}}\n", i, reader_name(), f.type, i)
 	}
-	strings.write_string(b, "if !__jsonInNote(__r, __mark) || !__jsonInSkip(__r, __mark) { return None }\n}\n__jsonInLeave(__r, __mark)\n")
+	strings.write_string(b, "if !$jsonInNote($r, $mark) || !$jsonInSkip($r, $mark) { return None }\n}\n$jsonInLeave($r, $mark)\n")
 	for f, i in fields {
 		fmt.sbprintf(b, "if %s {{ ", read(bits, i, false))
-		if f.default != "" do fmt.sbprintf(b, "__f%d = Some(%s)", i, f.default)
-		else do fmt.sbprintf(b, "__f%d = __jsonAbsent<%s>()", i, f.type)
+		if f.default != "" do fmt.sbprintf(b, "$f%d = Some(%s)", i, f.default)
+		else do fmt.sbprintf(b, "$f%d = $jsonAbsent<%s>()", i, f.type)
 		strings.write_string(b, " }\n")
 	}
-	for _, i in fields do fmt.sbprintf(b, "let __v%d = __f%d else {{ return None }}\n", i, i)
+	for _, i in fields do fmt.sbprintf(b, "let $v%d = $f%d else {{ return None }}\n", i, i)
 }
 
 @(private = "file")
@@ -888,20 +888,20 @@ record_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 	// field of the changed type that the change doesn't list, since the sender expected that to change.
 	changes := d.derived != nil && d.derived.changes
 	if changes {
-		fmt.sbprintf(&b, "fn %s.__marshal(self): __Wire {{\nreturn __marshalChanges(self)\n}}\n", d.name)
-		fmt.sbprintf(&b, "fn %s.__writeJson(self, __o: __JsonOut) {{\n__writeJsonVia(self, __o)\n}}\n", d.name)
+		fmt.sbprintf(&b, "fn %s.$marshal(self): $Wire {{\nreturn $marshalChanges(self)\n}}\n", d.name)
+		fmt.sbprintf(&b, "fn %s.$writeJson(self, $o: $JsonOut) {{\n$writeJsonVia(self, $o)\n}}\n", d.name)
 		write_header(&b, d)
-		strings.write_string(&b, "let __fields = __d.fields(__wire) else { return None }\nlet __before = __d.problems.length\n")
-		for name in d.derived.hidden do fmt.sbprintf(&b, "__notPatchable(__fields, %s, __d)\n", quoted(name))
+		strings.write_string(&b, "let $fields = $d.fields($wire) else { return None }\nlet $before = $d.problems.length\n")
+		for name in d.derived.hidden do fmt.sbprintf(&b, "$notPatchable($fields, %s, $d)\n", quoted(name))
 		write_fields(&b, file, d.fields)
-		strings.write_string(&b, "if __d.problems.length > __before { return None }\n")
+		strings.write_string(&b, "if $d.problems.length > $before { return None }\n")
 		strings.write_string(&b, "return Some(")
 		write_literal(&b, d.name, d.fields)
 		strings.write_string(&b, ")\n}\n")
 		return strings.to_string(b)
 	}
 	// The tree is the prelude's `__marshalRecord`, which the code generator calls directly; this is what an interface's table holds.
-	fmt.sbprintf(&b, "fn %s.__marshal(self): __Wire {{\nreturn __marshalRecord(self)\n}}\n", d.name)
+	fmt.sbprintf(&b, "fn %s.$marshal(self): $Wire {{\nreturn $marshalRecord(self)\n}}\n", d.name)
 	view := d.derived != nil && !d.derived.changes
 	for spelled in ([]bool{false, true}) {
 		spelled_pass = spelled
@@ -909,7 +909,7 @@ record_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 		if spelled && write_clash(&b, d) do continue
 		// The plain writer is the prelude's `__writeJsonRecord`, made for each record that's written. A format's writer is still made here.
 		if spelled {
-			fmt.sbprintf(&b, "fn %s.%s(self, __o: __JsonOut) {{\n", d.name, writer_name())
+			fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n", d.name, writer_name())
 			write_spelled_entries(&b, "", names[:], values[:])
 			strings.write_string(&b, "}\n")
 		}
@@ -921,13 +921,13 @@ record_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 		if !spelled do continue
 
 		write_read_header(&b, d)
-		strings.write_string(&b, "if !__jsonInObject(__r) { return None }\n")
+		strings.write_string(&b, "if !$jsonInObject($r) { return None }\n")
 		write_read_fields(&b, read_fields_of(file, d.fields))
-		strings.write_string(&b, "let __made = ")
+		strings.write_string(&b, "let $made = ")
 		write_literal(&b, d.name, d.fields)
 		strings.write_string(&b, "\n")
-		if d.rule != nil do fmt.sbprintf(&b, "if !%s(__made) {{ return None }}\n", rule_fn_name(d.name))
-		strings.write_string(&b, "return Some(__made)\n}\n")
+		if d.rule != nil do fmt.sbprintf(&b, "if !%s($made) {{ return None }}\n", rule_fn_name(d.name))
+		strings.write_string(&b, "return Some($made)\n}\n")
 	}
 
 	// The tree reader is the prelude's `__unmarshalRecord`, made for each record that's read.
@@ -965,9 +965,9 @@ view_read :: proc(file: ^Source_File, d: ^Type_Decl) -> (out: View_Read, ok: boo
 	for f, j in d.derived.target.fields {
 		for item, i in d.derived.items {
 			if item.from != f.name || view_calls(d, item.name) do continue
-			value := fmt.tprintf("__v%d", at[item.name])
+			value := fmt.tprintf("$v%d", at[item.name])
 			// Through a view of its own, which is made back into what that's of; each item of a list and what an optional holds go the same way.
-			if item.type != nil do value = d.fields[i].type == item.type ? fmt.tprintf("%s.__into()", value) : fmt.tprintf("%s.map(__e => __e.__into())", value)
+			if item.type != nil do value = d.fields[i].type == item.type ? fmt.tprintf("%s.$into()", value) : fmt.tprintf("%s.map($e => $e.$into())", value)
 			fmt.sbprintf(&b, "%s%s: %s", j > 0 ? ", " : "", f.name, value)
 			break
 		}
@@ -981,12 +981,12 @@ view_read :: proc(file: ^Source_File, d: ^Type_Decl) -> (out: View_Read, ok: boo
 write_view_reader :: proc(b: ^strings.Builder, file: ^Source_File, d: ^Type_Decl) {
 	read, ok := view_read(file, d)
 	if !ok do return
-	fmt.sbprintf(b, "fn %s.%s(__r: __JsonIn): %s? {{\nlet __t = %s(__r) else {{ return None }}\nreturn Some(%s.from(__t))\n}}\n", d.name, reader_name(), self_source(d), static_call(d, fmt.tprintf("%sInto", reader_name())), d.name)
-	fmt.sbprintf(b, "%sfn %s.%sInto(__r: __JsonIn): %s? {{\nif !__jsonInObject(__r) {{ return None }}\n", d.is_pub ? "pub " : "", d.name, reader_name(), read.of)
+	fmt.sbprintf(b, "fn %s.%s($r: $JsonIn): %s? {{\nlet $t = %s($r) else {{ return None }}\nreturn Some(%s.from($t))\n}}\n", d.name, reader_name(), self_source(d), static_call(d, fmt.tprintf("%sInto", reader_name())), d.name)
+	fmt.sbprintf(b, "%sfn %s.%sInto($r: $JsonIn): %s? {{\nif !$jsonInObject($r) {{ return None }}\n", d.is_pub ? "pub " : "", d.name, reader_name(), read.of)
 	write_read_fields(b, read_fields_of(file, read.fields))
-	fmt.sbprintf(b, "let __made = %s\n", read.made)
-	if d.derived.target.rule != nil do strings.write_string(b, "if !__made.__holds() { return None }\n")
-	strings.write_string(b, "return Some(__made)\n}\n")
+	fmt.sbprintf(b, "let $made = %s\n", read.made)
+	if d.derived.target.rule != nil do strings.write_string(b, "if !$made.$holds() { return None }\n")
+	strings.write_string(b, "return Some($made)\n}\n")
 }
 
 @(private = "file")
@@ -995,10 +995,10 @@ write_view_tree_reader :: proc(b: ^strings.Builder, file: ^Source_File, d: ^Type
 	if !ok do return
 	visible := d.is_pub ? "pub " : ""
 	write_header(b, d)
-	fmt.sbprintf(b, "let __t = %s(__wire, __d) else {{ return None }}\nreturn Some(%s.from(__t))\n}}\n", static_call(d, "__unmarshalInto"), d.name)
-	fmt.sbprintf(b, "%sfn %s.__unmarshalInto(__wire: __Wire, __d: __Decoding): %s? {{\nlet __fields = __d.fields(__wire) else {{ return None }}\n", visible, d.name, read.of)
+	fmt.sbprintf(b, "let $t = %s($wire, $d) else {{ return None }}\nreturn Some(%s.from($t))\n}}\n", static_call(d, "$unmarshalInto"), d.name)
+	fmt.sbprintf(b, "%sfn %s.$unmarshalInto($wire: $Wire, $d: $Decoding): %s? {{\nlet $fields = $d.fields($wire) else {{ return None }}\n", visible, d.name, read.of)
 	write_fields(b, file, read.fields)
-	fmt.sbprintf(b, "let __made = %s\n", read.made)
+	fmt.sbprintf(b, "let $made = %s\n", read.made)
 	target := d.derived.target
 	if target.rule != nil {
 		code := target.rule_code != "" ? target.rule_code : "invalid"
@@ -1009,12 +1009,12 @@ write_view_tree_reader :: proc(b: ^strings.Builder, file: ^Source_File, d: ^Type
 		for name in reads {
 			for item in d.derived.items do if item.from == name && !view_calls(d, item.name) do fmt.sbprintf(&named, "%s%s", strings.builder_len(named) > 0 ? ", " : "", quoted(item.key != "" ? item.key : item.name))
 		}
-		said := simple && len(reads) > 0 ? fmt.tprintf("__d.problemAt([%s], %s, %s)", strings.to_string(named), quoted(code), quoted(message)) : fmt.tprintf("__d.problem(%s, %s)", quoted(code), quoted(message))
-		fmt.sbprintf(b, "if !__made.__holds() {{\n%s\nreturn None\n}}\n", said)
+		said := simple && len(reads) > 0 ? fmt.tprintf("$d.problemAt([%s], %s, %s)", strings.to_string(named), quoted(code), quoted(message)) : fmt.tprintf("$d.problem(%s, %s)", quoted(code), quoted(message))
+		fmt.sbprintf(b, "if !$made.$holds() {{\n%s\nreturn None\n}}\n", said)
 	}
-	strings.write_string(b, "return Some(__made)\n}\n")
-	fmt.sbprintf(b, "%sfn %s.__into(self): %s {{\n", visible, d.name, read.of)
-	for f, i in read.fields do fmt.sbprintf(b, "let __v%d = self.%s\n", i, f.name)
+	strings.write_string(b, "return Some($made)\n}\n")
+	fmt.sbprintf(b, "%sfn %s.$into(self): %s {{\n", visible, d.name, read.of)
+	for f, i in read.fields do fmt.sbprintf(b, "let $v%d = self.%s\n", i, f.name)
 	fmt.sbprintf(b, "return %s\n}}\n", read.made)
 }
 
@@ -1027,7 +1027,7 @@ union_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 	b := strings.builder_make(context.temp_allocator)
 
 	// The tree is the prelude's `__marshalNames` or `__marshalUnion`, as with a record's.
-	fmt.sbprintf(&b, "fn %s.__marshal(self): __Wire {{\nreturn %s(self)\n}}\n", d.name, only_names ? "__marshalNames" : "__marshalUnion")
+	fmt.sbprintf(&b, "fn %s.$marshal(self): $Wire {{\nreturn %s(self)\n}}\n", d.name, only_names ? "$marshalNames" : "$marshalUnion")
 
 	// A union of names has no keys, so a format writes and reads it with the plain ones, which the code generator falls back to.
 	for spelled in ([]bool{false, true}) {
@@ -1036,7 +1036,7 @@ union_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 		if spelled && (only_names && write_keyless(&b, d) || write_clash(&b, d)) do continue
 		// The plain writer is the prelude's `__writeJsonNames` or `__writeJsonUnion`, made for each union that's written. A format's writer is still made here.
 		if spelled {
-			fmt.sbprintf(&b, "fn %s.%s(self, __o: __JsonOut) {{\nmatch self {{\n", d.name, writer_name())
+			fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\nmatch self {{\n", d.name, writer_name())
 			for v in d.variants {
 				switch {
 				case len(v.fields) > 0:
@@ -1044,16 +1044,16 @@ union_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 					names := make([dynamic]string, context.temp_allocator)
 					values := make([dynamic]string, context.temp_allocator)
 					for f, i in v.fields {
-						fmt.sbprintf(&b, "%s%s: __v%d", i > 0 ? ", " : "", f.name, i)
+						fmt.sbprintf(&b, "%s%s: $v%d", i > 0 ? ", " : "", f.name, i)
 						append(&names, f.name)
-						append(&values, fmt.tprintf("__v%d", i))
+						append(&values, fmt.tprintf("$v%d", i))
 					}
 					strings.write_string(&b, " } => {\n")
 					write_spelled_entries(&b, v.name, names[:], values[:])
 					strings.write_string(&b, "}\n")
 				case len(v.payload) > 0:
-					fmt.sbprintf(&b, "%s.%s(__v0) => {{\n", d.name, v.name)
-					write_spelled_entries(&b, v.name, []string{"value"}, []string{"__v0"})
+					fmt.sbprintf(&b, "%s.%s($v0) => {{\n", d.name, v.name)
+					write_spelled_entries(&b, v.name, []string{"value"}, []string{"$v0"})
 					strings.write_string(&b, "}\n")
 				case:
 					fmt.sbprintf(&b, "%s.%s => {{\n", d.name, v.name)
@@ -1069,31 +1069,31 @@ union_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 
 		write_read_header(&b, d)
 		if only_names {
-			strings.write_string(&b, "let __tag = __jsonInText(__r) else { return None }\n")
-			for v in d.variants do fmt.sbprintf(&b, "if __tag == %s {{ return Some(%s.%s) }}\n", quoted(v.name), d.name, v.name)
+			strings.write_string(&b, "let $tag = $jsonInText($r) else { return None }\n")
+			for v in d.variants do fmt.sbprintf(&b, "if $tag == %s {{ return Some(%s.%s) }}\n", quoted(v.name), d.name, v.name)
 			strings.write_string(&b, "return None\n}\n")
 		} else {
-			fmt.sbprintf(&b, "if !__jsonInObject(__r) || __jsonInKey(__r) != 1 || !%s {{ return None }}\nlet __tagMark = __jsonInMark(__r)\nif !__jsonInNote(__r, __tagMark) {{ return None }}\nlet __tag = __jsonInText(__r) else {{ return None }}\n", spelled_pass ? "__jsonInTagIs(__r)" : "__jsonInKeyIs(__r, \"type\")")
+			fmt.sbprintf(&b, "if !$jsonInObject($r) || $jsonInKey($r) != 1 || !%s {{ return None }}\nlet $tagMark = $jsonInMark($r)\nif !$jsonInNote($r, $tagMark) {{ return None }}\nlet $tag = $jsonInText($r) else {{ return None }}\n", spelled_pass ? "$jsonInTagIs($r)" : "$jsonInKeyIs($r, \"type\")")
 			for v in d.variants {
-				fmt.sbprintf(&b, "if __tag == %s {{\n", quoted(v.name))
+				fmt.sbprintf(&b, "if $tag == %s {{\n", quoted(v.name))
 				if spelled_pass {
 					own := make([dynamic]string, context.temp_allocator)
 					for f in v.fields do append(&own, f.name)
 					if len(v.payload) > 0 do append(&own, "value")
-					if len(own) > 0 do fmt.sbprintf(&b, "__jsonInTagFree(__r, %s, \"%s\")\n", quoted(v.name), variant_spellings(own[:]))
+					if len(own) > 0 do fmt.sbprintf(&b, "$jsonInTagFree($r, %s, \"%s\")\n", quoted(v.name), variant_spellings(own[:]))
 				}
 				switch {
 				case len(v.fields) > 0:
-					write_read_fields(&b, read_fields_of(file, v.fields), "__tagMark")
+					write_read_fields(&b, read_fields_of(file, v.fields), "$tagMark")
 					strings.write_string(&b, "return Some(")
 					write_literal(&b, fmt.tprintf("%s.%s", d.name, v.name), v.fields)
 					strings.write_string(&b, ")\n")
 				case len(v.payload) > 0:
 					one := []Read_Field{{"value", source_of(file, v.payload[0]), ""}}
-					write_read_fields(&b, one, "__tagMark")
-					fmt.sbprintf(&b, "return Some(%s.%s(__v0))\n", d.name, v.name)
+					write_read_fields(&b, one, "$tagMark")
+					fmt.sbprintf(&b, "return Some(%s.%s($v0))\n", d.name, v.name)
 				case:
-					write_read_fields(&b, nil, "__tagMark")
+					write_read_fields(&b, nil, "$tagMark")
 					fmt.sbprintf(&b, "return Some(%s.%s)\n", d.name, v.name)
 				}
 				strings.write_string(&b, "}\n")
@@ -1111,37 +1111,37 @@ union_source :: proc(file: ^Source_File, d: ^Type_Decl) -> string {
 new_type_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> string {
 	base := source_of(file, d.target)
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "fn %s.__marshal(self): __Wire {{\nreturn __marshal(self.%s)\n}}\n", d.name, held_name(d))
+	fmt.sbprintf(&b, "fn %s.$marshal(self): $Wire {{\nreturn $marshal(self.%s)\n}}\n", d.name, held_name(d))
 	// A type holding a primitive has no keys, so a format uses the plain writer and reader, which the code generator falls back to.
 	for spelled in ([]bool{false, true}) {
 		spelled_pass = spelled
 		defer spelled_pass = false
 		if spelled && is_primitive_name(d.target) && write_keyless(&b, d) do continue
-		fmt.sbprintf(&b, "fn %s.%s(self, __o: __JsonOut) {{\n%s(self.%s, __o)\n}}\n", d.name, writer_name(), writer_name(), held_name(d))
+		fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n%s(self.%s, $o)\n}}\n", d.name, writer_name(), writer_name(), held_name(d))
 		write_read_header(&b, d)
-		fmt.sbprintf(&b, "let __raw = %s<%s>(__r) else {{ return None }}\n", reader_name(), base)
+		fmt.sbprintf(&b, "let $raw = %s<%s>($r) else {{ return None }}\n", reader_name(), base)
 		switch {
 		case d.rule == nil:
-			fmt.sbprintf(&b, "return Some(%s(__raw))\n}}\n", d.name)
+			fmt.sbprintf(&b, "return Some(%s($raw))\n}}\n", d.name)
 		case takes_what_is_on_the_wire(file, ast, d):
-			fmt.sbprintf(&b, "return match %s.of(__raw) {{\nOk(__v) => Some(__v)\nErr(_) => None\n}}\n}}\n", d.name)
+			fmt.sbprintf(&b, "return match %s.of($raw) {{\nOk($v) => Some($v)\nErr(_) => None\n}}\n}}\n", d.name)
 		case:
-			fmt.sbprintf(&b, "let __made = %s(__raw)\nif !%s(__made) {{ return None }}\nreturn Some(__made)\n}}\n", d.name, rule_fn_name(d.name))
+			fmt.sbprintf(&b, "let $made = %s($raw)\nif !%s($made) {{ return None }}\nreturn Some($made)\n}}\n", d.name, rule_fn_name(d.name))
 		}
 	}
 	write_header(&b, d)
-	fmt.sbprintf(&b, "let __raw = __unmarshal<%s>(__wire, __d) else {{ return None }}\n", base)
+	fmt.sbprintf(&b, "let $raw = $unmarshal<%s>($wire, $d) else {{ return None }}\n", base)
 	switch {
 	case d.rule == nil:
 	case takes_what_is_on_the_wire(file, ast, d):
-		fmt.sbprintf(&b, "return __passed(%s.of(__raw), __d)\n}}\n", d.name)
+		fmt.sbprintf(&b, "return $passed(%s.of($raw), $d)\n}}\n", d.name)
 		return strings.to_string(b)
 	case:
 		// A value made in a decoder isn't checked against its rule as it's made, since this checks it and says why a client's value isn't one.
-		fmt.sbprintf(&b, "let __made = %s(__raw)\nif !%s(__made) {{\n%sreturn None\n}}\nreturn Some(__made)\n}}\n", d.name, rule_fn_name(d.name), invalid_source(d, held_fields_on_the_wire(ast, d)))
+		fmt.sbprintf(&b, "let $made = %s($raw)\nif !%s($made) {{\n%sreturn None\n}}\nreturn Some($made)\n}}\n", d.name, rule_fn_name(d.name), invalid_source(d, held_fields_on_the_wire(ast, d)))
 		return strings.to_string(b)
 	}
-	fmt.sbprintf(&b, "return Some(%s(__raw))\n}}\n", d.name)
+	fmt.sbprintf(&b, "return Some(%s($raw))\n}}\n", d.name)
 	return strings.to_string(b)
 }
 
@@ -1198,16 +1198,16 @@ through_view_source :: proc(file: ^Source_File, d: ^Type_Decl, view: string, wir
 		given = fmt.tprintf("<%s>", strings.join(args[:], ", ", context.temp_allocator))
 	}
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "fn %s.__marshal(self): __Wire {{\nreturn __marshal(%s.from(self))\n}}\n", d.name, view)
+	fmt.sbprintf(&b, "fn %s.$marshal(self): $Wire {{\nreturn $marshal(%s.from(self))\n}}\n", d.name, view)
 	for spelled in ([]bool{false, true}) {
 		spelled_pass = spelled
 		defer spelled_pass = false
-		fmt.sbprintf(&b, "fn %s.%s(self, __o: __JsonOut) {{\n%s(%s.from(self), __o)\n}}\n", d.name, writer_name(), writer_name(), view)
+		fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n%s(%s.from(self), $o)\n}}\n", d.name, writer_name(), writer_name(), view)
 		write_read_header(&b, d)
-		fmt.sbprintf(&b, "return %s.%sInto%s(__r)\n}}\n", view, reader_name(), given)
+		fmt.sbprintf(&b, "return %s.%sInto%s($r)\n}}\n", view, reader_name(), given)
 	}
 	write_header(&b, d)
-	fmt.sbprintf(&b, "return %s.__unmarshalInto%s(__wire, __d)\n}}\n", view, given)
+	fmt.sbprintf(&b, "return %s.$unmarshalInto%s($wire, $d)\n}}\n", view, given)
 	return strings.to_string(b)
 }
 
@@ -1225,18 +1225,18 @@ custom_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, wire: ^
 		return through_view_source(file, d, view.name, wire)
 	}
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "fn %s.__marshal(self): __Wire {{\nreturn __marshal(self.marshal())\n}}\n", d.name)
+	fmt.sbprintf(&b, "fn %s.$marshal(self): $Wire {{\nreturn $marshal(self.marshal())\n}}\n", d.name)
 	for spelled in ([]bool{false, true}) {
 		spelled_pass = spelled
 		defer spelled_pass = false
 		if spelled && is_primitive_name(wire) && write_keyless(&b, d) do continue
-		fmt.sbprintf(&b, "fn %s.%s(self, __o: __JsonOut) {{\n%s(self.marshal(), __o)\n}}\n", d.name, writer_name(), writer_name())
+		fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n%s(self.marshal(), $o)\n}}\n", d.name, writer_name(), writer_name())
 		write_read_header(&b, d)
-		fmt.sbprintf(&b, "let __raw = %s<%s>(__r) else {{ return None }}\nreturn match %s.unmarshal(__raw) {{\nOk(__v) => Some(__v)\nErr(_) => None\n}}\n}}\n", reader_name(), source_of(file, wire), d.name)
+		fmt.sbprintf(&b, "let $raw = %s<%s>($r) else {{ return None }}\nreturn match %s.unmarshal($raw) {{\nOk($v) => Some($v)\nErr(_) => None\n}}\n}}\n", reader_name(), source_of(file, wire), d.name)
 	}
 	write_header(&b, d)
-	fmt.sbprintf(&b, "let __raw = __unmarshal<%s>(__wire, __d) else {{ return None }}\n", source_of(file, wire))
-	fmt.sbprintf(&b, "return __passed(%s.unmarshal(__raw), __d)\n}}\n", d.name)
+	fmt.sbprintf(&b, "let $raw = $unmarshal<%s>($wire, $d) else {{ return None }}\n", source_of(file, wire))
+	fmt.sbprintf(&b, "return $passed(%s.unmarshal($raw), $d)\n}}\n", d.name)
 	return strings.to_string(b)
 }
 
@@ -1249,28 +1249,28 @@ tuple_marshal_source :: proc() -> string {
 		for i in 0 ..< size {
 			fmt.sbprintf(&params, "%sT%d", i > 0 ? ", " : "", i)
 			fmt.sbprintf(&bound, "%sT%d: Marshal", i > 0 ? ", " : "", i)
-			fmt.sbprintf(&built, "%s__a%d", i > 0 ? ", " : "", i)
+			fmt.sbprintf(&built, "%s$a%d", i > 0 ? ", " : "", i)
 		}
 		name := tuple_name(size)
 		generic, tuple := strings.to_string(bound), strings.to_string(params)
-		fmt.sbprintf(&b, "fn __marshal%s<%s>(value: (%s)): __Wire {{\nreturn __Wire.Items([", name, generic, tuple)
-		for i in 0 ..< size do fmt.sbprintf(&b, "%s__marshal(value[%d])", i > 0 ? ", " : "", i)
+		fmt.sbprintf(&b, "fn $marshal%s<%s>(value: (%s)): $Wire {{\nreturn $Wire.Items([", name, generic, tuple)
+		for i in 0 ..< size do fmt.sbprintf(&b, "%s$marshal(value[%d])", i > 0 ? ", " : "", i)
 		strings.write_string(&b, "])\n}\n")
 		// Every item is read before giving up, so a client hears of each that's wrong.
-		fmt.sbprintf(&b, "fn __unmarshal%s<%s>(wire: __Wire, d: __Decoding): (%s)? {{\nlet items = __tupleItems(wire, d, %d) else {{ return None }}\n", name, generic, tuple, size)
-		for i in 0 ..< size do fmt.sbprintf(&b, "let __v%d = __tupleItem<T%d>(items, %d, d)\n", i, i, i)
+		fmt.sbprintf(&b, "fn $unmarshal%s<%s>(wire: $Wire, d: $Decoding): (%s)? {{\nlet items = $tupleItems(wire, d, %d) else {{ return None }}\n", name, generic, tuple, size)
+		for i in 0 ..< size do fmt.sbprintf(&b, "let $v%d = $tupleItem<T%d>(items, %d, d)\n", i, i, i)
 		strings.write_string(&b, "if ")
-		for i in 0 ..< size do fmt.sbprintf(&b, "%slet __a%d = __v%d", i > 0 ? ", " : "", i, i)
+		for i in 0 ..< size do fmt.sbprintf(&b, "%slet $a%d = $v%d", i > 0 ? ", " : "", i, i)
 		fmt.sbprintf(&b, " {{ return Some((%s)) }}\nreturn None\n}}\n", strings.to_string(built))
-		for writer in ([]string{"__writeJson", "__writeJsonSpelled"}) {
-			fmt.sbprintf(&b, "fn %s%s<%s>(value: (%s), out: __JsonOut) {{\nsl_json_raw(out, \"[\")\n", writer, name, generic, tuple)
+		for writer in ([]string{"$writeJson", "$writeJsonSpelled"}) {
+			fmt.sbprintf(&b, "fn %s%s<%s>(value: (%s), out: $JsonOut) {{\nsl_json_raw(out, \"[\")\n", writer, name, generic, tuple)
 			for i in 0 ..< size do fmt.sbprintf(&b, "%s%s(value[%d], out)\n", i > 0 ? "sl_json_raw(out, \",\")\n" : "", writer, i)
 			strings.write_string(&b, "sl_json_raw(out, \"]\")\n}\n")
 		}
 		// Anything but exactly this many items gives up, and the long way says why.
-		for reader in ([]string{"__readJson", "__readJsonSpelled"}) {
-			fmt.sbprintf(&b, "fn %s%s<%s>(r: __JsonIn): (%s)? {{\nif !sl_json_in_array(r) {{ return None }}\n", reader, name, generic, tuple)
-			for i in 0 ..< size do fmt.sbprintf(&b, "if sl_json_in_item(r) <= 0 {{ return None }}\nlet __a%d = %s<T%d>(r) else {{ return None }}\n", i, reader, i)
+		for reader in ([]string{"$readJson", "$readJsonSpelled"}) {
+			fmt.sbprintf(&b, "fn %s%s<%s>(r: $JsonIn): (%s)? {{\nif !sl_json_in_array(r) {{ return None }}\n", reader, name, generic, tuple)
+			for i in 0 ..< size do fmt.sbprintf(&b, "if sl_json_in_item(r) <= 0 {{ return None }}\nlet $a%d = %s<T%d>(r) else {{ return None }}\n", i, reader, i)
 			fmt.sbprintf(&b, "if sl_json_in_item(r) != 0 {{ return None }}\nreturn Some((%s))\n}}\n", strings.to_string(built))
 		}
 	}

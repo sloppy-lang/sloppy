@@ -856,7 +856,7 @@ is_expression_text :: proc(text: string) -> bool {
 @(private = "file")
 fixture_provides :: proc(name: string) -> (provided: ^Type, is_fixture: bool) {
 	f, ok := c.pkg.fns[name]
-	if !ok || !f.decl.is_fixture do f, ok = c.pkg.fns[fmt.tprintf("__fixture_use_%s", name)]
+	if !ok || !f.decl.is_fixture do f, ok = c.pkg.fns[fmt.tprintf("$fixture_use_%s", name)]
 	if !ok || !f.decl.is_fixture do return nil, false
 	ret := prune(f.ret)
 	if ret != nil && ret.kind == .Named && ret.info == result_info && len(ret.args) > 0 do return prune(ret.args[0]), true
@@ -1318,7 +1318,7 @@ bind_scenario :: proc(b: ^Binder, run: Scenario_Run) {
 	if s.background != nil do for step in s.background.steps do bind_line(b, step, nil)
 	for step in s.steps do bind_line(b, step, values)
 	// A value a line named and no later one used is still a name, which has to be used.
-	for named, n in b.names do if !n.used && !n.broken do put(b, fmt.tprintf("let _ = __named_%s\n", named), n.at, n.end)
+	for named, n in b.names do if !n.used && !n.broken do put(b, fmt.tprintf("let _ = $named_%s\n", named), n.at, n.end)
 	put(b, "}\n", s.at, s.end)
 }
 
@@ -1441,11 +1441,11 @@ call_step :: proc(b: ^Binder, line: ^G_Step, values: map[string]^G_Cell) {
 	}
 
 	// Each argument is placed where the line says it: a hole's value in the hole, and the rest on the line.
-	if found.gives != nil do put(b, named != "" ? fmt.tprintf("let __named_%s = ", named) : "let _ = ", line.at, line.end)
+	if found.gives != nil do put(b, named != "" ? fmt.tprintf("let $named_%s = ", named) : "let _ = ", line.at, line.end)
 	// A step that takes a table is called through `gherkin.__placed`, which says at the table's cells where a failure's fields are.
 	placed := found.result && found.takes == .Table && b.gherkin != ""
 	clear(&b.places)
-	put(b, fmt.tprintf("%s%s%s(", found.result ? "try " : "", placed ? fmt.tprintf("%s.__placed(", b.gherkin) : "", found.fn.name), line.at, line.end)
+	put(b, fmt.tprintf("%s%s%s(", found.result ? "try " : "", placed ? fmt.tprintf("%s.$placed(", b.gherkin) : "", found.fn.name), line.at, line.end)
 	for p, i in found.params {
 		if i > 0 do put(b, ", ", line.at, line.end)
 		switch p.input {
@@ -1486,7 +1486,7 @@ call_step :: proc(b: ^Binder, line: ^G_Step, values: map[string]^G_Cell) {
 			}
 			earlier.used = true
 			b.names[word] = earlier
-			put(b, fmt.tprintf("__named_%s", word), at, end)
+			put(b, fmt.tprintf("$named_%s", word), at, end)
 		}
 	}
 	// One string, written out, so a call that passes costs a pointer more: see `gherkin.__placed`.
@@ -1573,10 +1573,10 @@ put_value :: proc(b: ^Binder, t: ^Type, text: string, at, end: int, what: string
 				if n.broken do b.failed = true
 				n.used = true
 				b.names[token.text] = n
-				token.text = fmt.aprintf("__named_%s", token.text)
+				token.text = fmt.aprintf("$named_%s", token.text)
 			}
 		}
-		put(b, fmt.tprintf("__gherkinExpr%d", len(b.exprs)), at, end)
+		put(b, fmt.tprintf("$gherkinExpr%d", len(b.exprs)), at, end)
 		append(&b.exprs, tokens)
 		if is_change do put(b, ")", at, end)
 		return
@@ -1888,14 +1888,14 @@ put_table :: proc(b: ^Binder, line: ^G_Step, t: ^Type, values: map[string]^G_Cel
 // the piece of the `.feature` file it was written for.
 @(private = "file")
 place_tokens :: proc(b: ^Binder) -> []Token {
-	raw := tokenize(c.file, strings.to_string(b.out))
+	raw := tokenize(c.file, strings.to_string(b.out), made = true)
 	out := make([dynamic]Token, 0, len(raw))
 	span := 0
 	for t in raw {
 		for span + 1 < len(b.spans) && b.spans[span].to <= t.pos.offset do span += 1
 		s := b.spans[span]
-		if t.kind == .Ident && strings.has_prefix(t.text, "__gherkinExpr") {
-			at, _ := strconv.parse_int(t.text[len("__gherkinExpr"):], 10)
+		if t.kind == .Ident && strings.has_prefix(t.text, "$gherkinExpr") {
+			at, _ := strconv.parse_int(t.text[len("$gherkinExpr"):], 10)
 			inner := b.exprs[at]
 			open := t
 			open.kind, open.text, open.pos, open.end = .LParen, "(", s.at, s.end

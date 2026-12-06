@@ -7,6 +7,7 @@ Type_Expr :: struct {
 	end:  int,
 	v:    Type_Expr_Variant,
 	text: string, // how it's written, for a type the compiler made, which has no text in the file. See derived_lower.odin
+	made: bool, // read from text the compiler wrote, as a `changes` type's fields are: see `program_writes`
 }
 
 Type_Expr_Variant :: union {
@@ -562,6 +563,7 @@ Expr :: struct {
 	type:  ^Type, // filled in by the checker
 	res:   Resolved, // what the checker worked out, for the code generator
 	moves: bool, // the last use of a local, so ownership can move instead of being copied
+	made:  bool, // read from text the compiler wrote, as a `changes` type's methods are: see `program_writes`
 }
 
 Res_Local :: struct {

@@ -210,7 +210,8 @@ Checker :: struct {
 	root_git:     map[string]bool, // the repositories and paths that project names itself, whose `rev`s win
 	sql_engine:   string, // the engine of the first package with a `schema`, which the whole program uses
 	sql_pkg:      ^Package, // what comes with SQL in a program with any, whichever engine
-	compiler_wrote: bool, // declaring what the compiler wrote for a query, whose names needn't be imported: see `user_wrote`
+	compiler_wrote: bool, // declaring what the compiler wrote for a query, whose names needn't be imported: see `program_writes`
+	made_here:      bool, // checking an expression or a type read from text the compiler wrote, which is marked so: see `program_writes`
 	sql_engines:  map[string]^Package, // each engine's `Db`, by "postgres" or "sqlite"
 	sql_queries:  int, // how many have been numbered so far
 	sqlite_decimal: bool, // a SQLite schema has a decimal column, so the program links SQLite's decimal extension and puts it on each connection
@@ -318,6 +319,7 @@ check_program :: proc(file: ^Source_File) {
 	prelude_file := new(Source_File)
 	prelude_file.path = "<prelude>"
 	prelude_file.text = PRELUDE
+	prelude_file.internal = true
 	c.prelude = new_package(prelude_file, "prelude")
 	c.pkg = c.prelude
 	prelude := parse_file(prelude_file)
@@ -862,6 +864,7 @@ result_of :: proc(ok, err: ^Type) -> ^Type {
 	return named_type(result_info, args)
 }
 
+
 @(private = "file")
 declare_all :: proc(ast: ^File_AST) {
 	before := enter_phase(.Declare)
@@ -902,7 +905,7 @@ declare_all :: proc(ast: ^File_AST) {
 		}
 		if !d.is_generated do taken_by_import(d.name, d.pos, d.end)
 		// A standard library can have a type of the same name, which its files mean by that name.
-		if info, taken := c.prelude.types[d.name]; taken && !needs_import(info) && !c.in_prelude && c.pkg.lib == nil && !strings.has_prefix(d.name, "__") {
+		if info, taken := c.prelude.types[d.name]; taken && !needs_import(info) && !c.in_prelude && c.pkg.lib == nil {
 			error(d.pos, d.end, fmt.tprintf("`%s` is part of the prelude, so that name is taken", d.name))
 			continue
 		}
@@ -950,7 +953,7 @@ declare_all :: proc(ast: ^File_AST) {
 		graphemes_info = c.pkg.types["Graphemes"]
 		bytes_info = c.pkg.types["Bytes"]
 		template_info = c.pkg.types["StringTemplate"]
-		html_template_info = c.pkg.types["__HtmlTemplate"]
+		html_template_info = c.pkg.types["$HtmlTemplate"]
 		html_info = c.pkg.types["Html"]
 		rendered_info = c.pkg.types["RenderedTemplate"]
 		redacted_info = c.pkg.types["Redacted"]
@@ -1013,29 +1016,19 @@ declare_all :: proc(ast: ^File_AST) {
 
 	// Then functions, whose signatures can mention any type. Interface methods are ready, so conforming types can take types from them.
 	for d in ast.fns {
+		// A method's name comes after its type's: `fn Age.__rule()`.
 		if d.owner == "" {
 			// A second declaration is reported and otherwise ignored, as a type's is.
 			if d.name in names {
-				// The compiler made a function of the name of one of the program's own: each keeps its own, as with methods.
-				if existing, made := c.pkg.fns[d.name]; made && strings.has_prefix(d.name, "__") && existing.decl != nil && existing.decl.is_generated != d.is_generated {
-					f := declare_fn(d, nil, nil)
-					if d.is_generated {
-						c.pkg.fns[own_key(d.name)] = existing
-						c.pkg.fns[d.name] = f
-					} else {
-						c.pkg.fns[own_key(d.name)] = f
-					}
-					continue
-				}
 				claim(&names, d.name, d.pos, d.end)
 				continue
 			}
-			if info, is_type := c.prelude.types[d.name]; is_type && !needs_import(info) && !strings.has_prefix(d.name, "__") || d.name in c.prims {
+			if info, is_type := c.prelude.types[d.name]; is_type && !needs_import(info) || d.name in c.prims {
 				error(d.pos, d.end, fmt.tprintf("`%s` is already a type", d.name))
 			}
 			claim(&names, d.name, d.pos, d.end)
 			if !d.is_generated do taken_by_import(d.name, d.pos, d.end)
-			if _, taken := c.prelude.fns[d.name]; taken && !c.in_prelude && prelude_library(d.name) == "" && !strings.has_prefix(d.name, "__") {
+			if _, taken := c.prelude.fns[d.name]; taken && !c.in_prelude && prelude_library(d.name) == "" {
 				error(d.pos, d.end, fmt.tprintf("`%s` is part of the prelude, so that name is taken", d.name))
 				continue
 			}
@@ -1054,17 +1047,6 @@ declare_all :: proc(ast: ^File_AST) {
 		info := lookup_owner(d)
 		if info == nil do continue
 		if first, taken := info.methods[d.name]; taken {
-			// One the compiler made and one of the program's own: each keeps its own. See `own_key`.
-			if strings.has_prefix(d.name, "__") && first.decl != nil && first.decl.is_generated != d.is_generated {
-				f := declare_fn(d, info, info.params)
-				if d.is_generated {
-					info.methods[own_key(d.name)] = first
-					info.methods[d.name] = f
-				} else if programs_own_fn(f) {
-					info.methods[own_key(d.name)] = f
-				}
-				continue
-			}
 			relate_first(error(d.pos, d.end, fmt.tprintf("`%s` already has a method called `%s`", info.name, d.name), "Give it another name. Sloppy has no overloading by parameter type."), first.decl)
 			continue
 		}
@@ -1885,6 +1867,9 @@ check_extern_params :: proc(f: ^Fn_Info, sig: ^Extern_Sig, keeps_length: bool, h
 // Turns written types into checked ones. `quiet` skips errors when something else will report them anyway.
 resolve_type :: proc(te: ^Type_Expr, params: []^Type, quiet: bool = false) -> ^Type {
 	if te == nil do return t_void
+	was_made := c.made_here
+	c.made_here = te.made
+	defer c.made_here = was_made
 	switch v in te.v {
 	case Type_Optional:
 		inner := resolve_type(v.inner, params, quiet)
@@ -2215,7 +2200,7 @@ set_refused :: proc(f: ^Fn_Info, t: ^Type, at: ^Expr) -> bool {
 // query's parameters are; the statement for when everything is set says what that is. See `write_set_variants`.
 @(private = "file")
 check_set_parameters :: proc(f: ^Fn_Info, slots: []^Expr) {
-	if f.decl == nil || f.decl.written_at == nil || !f.decl.reads_types || !strings.has_prefix(f.name, "__sql_") || strings.has_suffix(f.name, "_some") do return
+	if f.decl == nil || f.decl.written_at == nil || !f.decl.reads_types || !strings.has_prefix(f.name, "$sql_") || strings.has_suffix(f.name, "_some") do return
 	name := fmt.tprintf("%s_all", f.name)
 	whole: ^Fn_Info
 	if f.owner != nil {
@@ -2256,7 +2241,7 @@ hold_to_columns :: proc(f, whole: ^Fn_Info, slots: []^Expr, skip := "") {
 // The `_items` of a query's function, which says what its arrays that take optional items hold, or nil for a query with none.
 @(private = "file")
 items_stub :: proc(f: ^Fn_Info) -> ^Fn_Info {
-	if f == nil || !strings.has_prefix(f.name, "__sql_") do return nil
+	if f == nil || !strings.has_prefix(f.name, "$sql_") do return nil
 	base := f.name
 	for suffix in ([]string{"_all", "_some"}) do if strings.has_suffix(base, suffix) do base = base[:len(base) - len(suffix)]
 	stub_name := fmt.tprintf("%s_items", base)
@@ -2278,7 +2263,7 @@ is_query_items :: proc(t: ^Type) -> bool {
 // held to the `List<T>` of the query's `_items`, and a `List<T?>` fits it too, its `None`s sent as NULL elements. False for any other parameter.
 @(private = "file")
 hold_items :: proc(f: ^Fn_Info, name: string, declared, given: ^Type, at: ^Expr) -> bool {
-	if f == nil || !strings.has_prefix(f.name, "__sql_") do return false
+	if f == nil || !strings.has_prefix(f.name, "$sql_") do return false
 	if !is_query_items(declared) do return false
 	stub := items_stub(f)
 	if stub == nil do return false
@@ -3119,12 +3104,12 @@ methods_of :: proc(t, iface: ^Type) -> string {
 	slice.sort(names[:])
 	for name in names {
 		m := iface.info.methods[name]
-		own, ok := method_for(t.info, iface.info, name)
+		own, ok := t.info.methods[name]
 		if !ok {
 			// One its `Marshal` would have given it, had its package got that far without errors: those are what's wrong.
 			if is_wire_method(name) && says_its_form(t.info) && t.info.pkg != nil && t.info.pkg.unwired do continue
 			// What saying it's an `http.HttpError` makes for it: see `make_error_headers`.
-			if name == "__headers" && is_http_error(iface.info) do continue
+			if name == "$headers" && is_http_error(iface.info) do continue
 			return fmt.tprintf("it has no method `%s`", name)
 		}
 		// Generated wire methods count toward an interface that asks for them, as `http.HttpError` does, only for a type that says it's `Marshal`. A
@@ -3391,7 +3376,7 @@ delegate_methods :: proc(info: ^Named_Info) {
 		of_base := named_type(iface.info, args)
 		if !holds_an(base, of_base) do continue
 		for m in iface.info.iface_decl.methods {
-			if m.name in info.methods || m.name in made || !m.has_self || strings.has_prefix(m.name, "__") && (iface.info.is_prelude || iface.info.pkg == nil || iface.info.pkg.lib != nil) do continue
+			if m.name in info.methods || m.name in made || !m.has_self || strings.has_prefix(m.name, "$") do continue
 			whose := iface.info.methods[m.name]
 			if whose == nil do continue
 			if is_held_name(d, m.name) {
@@ -3444,7 +3429,7 @@ delegate_methods :: proc(info: ^Named_Info) {
 	before := len(ast.fns)
 	parse_generated(info.pkg.file, strings.to_string(text), d.pos, d.end, ast)
 	for decl in ast.fns[before:] {
-		if decl.owner == d.name && (decl.name not_in info.methods || programs_own_fn(info.methods[decl.name])) do add_made_method(info, decl, declare_fn(decl, info, info.params))
+		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
 	}
 }
 
@@ -3482,14 +3467,14 @@ mentions_info :: proc(t: ^Type, info: ^Named_Info, depth: int) -> bool {
 @(private = "file")
 make_error_headers :: proc(info: ^Named_Info) {
 	d := info.type_decl
-	if d == nil || info.is_prelude || !declares_http_error(info) || "__headers" in info.methods && !programs_own_fn(info.methods["__headers"]) do return
+	if d == nil || info.is_prelude || !declares_http_error(info) || "$headers" in info.methods do return
 	body := "[]"
 	if m, has := info.methods["headers"]; has && m.has_self && len(m.params) == 0 && m.ret != nil && type_name(m.ret) == "List<(string, string)>" do body = "self.headers()"
 	ast := info.pkg.ast
 	before := len(ast.fns)
-	parse_generated(info.pkg.file, fmt.tprintf("%sfn %s.__headers(self) {{\nreturn %s\n}}\n", d.is_pub ? "pub " : "", d.name, body), d.pos, d.end, ast)
+	parse_generated(info.pkg.file, fmt.tprintf("%sfn %s.$headers(self) {{\nreturn %s\n}}\n", d.is_pub ? "pub " : "", d.name, body), d.pos, d.end, ast)
 	for decl in ast.fns[before:] {
-		if decl.owner == d.name && (decl.name not_in info.methods || programs_own_fn(info.methods[decl.name])) do add_made_method(info, decl, declare_fn(decl, info, info.params))
+		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
 	}
 }
 
@@ -3644,7 +3629,7 @@ crossing_problems :: proc(e: ^Expr, types: []^Type, name: string, captured_type:
 stays_on_its_thread :: proc(info: ^Named_Info) -> bool {
 	if info.is_prelude {
 		switch info.name {
-		case "Task", "Weak", "Scope", "StringTemplate", "__HtmlTemplate":
+		case "Task", "Weak", "Scope", "StringTemplate", "$HtmlTemplate":
 			return true
 		}
 	}
@@ -4175,7 +4160,7 @@ written_fits :: proc(e: ^Expr, t: ^Type, depth := 0) -> bool {
 		}
 	case Record_Lit:
 		// A tuple's parts, by position.
-		if name, is_name := v.target.v.(Ident); is_name && strings.has_prefix(name.name, "__Tuple") && t.kind == .Named && len(t.args) == len(v.fields) {
+		if name, is_name := v.target.v.(Ident); is_name && strings.has_prefix(name.name, "$Tuple") && t.kind == .Named && len(t.args) == len(v.fields) {
 			for f, i in v.fields do if !written_fits(f.value, t.args[i], depth + 1) do return false
 		}
 	}
@@ -4448,8 +4433,8 @@ declare :: proc(name: string, type: ^Type, is_var: bool, pos: Pos, end: int) -> 
 	c.next_binding += 1
 	b.id = c.next_binding
 	if name != "_" {
-		// Generated code can have names that are only sometimes needed. A program's own `__` name is a name like any other.
-		if !strings.has_prefix(name, "__") || user_wrote(name, pos, end) do append(&c.locals, b)
+		// Generated code can have names that are only sometimes needed.
+		if !is_made_name(name) do append(&c.locals, b)
 		if existing, taken := scope_get(c.scope, name); taken && existing != nil {
 			relate(error(pos, end, fmt.tprintf("`%s` is already declared in this block", name)), existing.pos, existing.end, "first declared here")
 		}
@@ -4551,7 +4536,7 @@ database_method :: proc(info: ^Named_Info, name: string) -> (^Fn_Info, bool) {
 		if f, ok := methods[name]; ok do return f, true
 	}
 	if info.database != nil {
-		if methods, has := c.pkg.db_methods[info.database]; has && strings.has_prefix(name, "__sql_") {
+		if methods, has := c.pkg.db_methods[info.database]; has && strings.has_prefix(name, "$sql_") {
 			if f, ok := methods[name]; ok do return f, true
 		}
 		if f, ok := info.database.methods[name]; ok do return f, true
@@ -4597,7 +4582,6 @@ join_or :: proc(items: []string) -> string {
 find_fn :: proc(d: ^Fn_Decl) -> ^Fn_Info {
 	if d.owner == "" {
 		f := c.pkg.fns[d.name]
-		if f != nil && f.decl != d do f = c.pkg.fns[own_key(d.name, context.temp_allocator)] or_else nil // see `own_key`
 		return f if f != nil && f.decl == d else nil
 	}
 	if d.owner == "Db" || d.owner in c.pkg.foreign_owners {
@@ -4607,7 +4591,6 @@ find_fn :: proc(d: ^Fn_Decl) -> ^Fn_Info {
 	}
 	if info, ok := c.pkg.types[d.owner]; ok {
 		f := info.methods[d.name]
-		if f != nil && f.decl != d do f = info.methods[own_key(d.name, context.temp_allocator)] or_else nil // see `own_key`
 		return f if f != nil && f.decl == d else nil
 	}
 	if t, ok := c.prims[d.owner]; ok {
@@ -4684,7 +4667,7 @@ check_fn_body :: proc(f: ^Fn_Info) {
 	}
 	// What a build calls to work out what an `inline for` goes over is that loop's own words again, so anything wrong with them is said
 	// where they're written, and here it only means the loop stays a loop.
-	asks_a_loop, said_before := strings.has_prefix(f.name, "__ctEval_") && f.decl.is_generated, len(c.file.diagnostics)
+	asks_a_loop, said_before := strings.has_prefix(f.name, "$ctEval_") && f.decl.is_generated, len(c.file.diagnostics)
 	defer if asks_a_loop && len(c.file.diagnostics) > said_before {
 		resize(&c.file.diagnostics, said_before)
 		f.decl.not_asked = true
@@ -4704,7 +4687,7 @@ check_fn_body :: proc(f: ^Fn_Info) {
 		c.open_paths, c.can_pass_again = saved_paths, saved_again
 		c.in_component, c.in_fn = saved_component, saved_fn
 		// Most programs never reach one of these, so it mustn't rename everything after it in their C. As with the prelude, names only have to differ within a function.
-		if f.decl.is_generated && (f.name == "__rule" || f.name == "__literals" || f.decl.rule_of != nil || strings.has_prefix(f.name, "__ruleRun_")) do c.next_binding = saved_binding
+		if f.decl.is_generated && (f.name == "$rule" || f.name == "$literals" || f.decl.rule_of != nil || strings.has_prefix(f.name, "$ruleRun_")) do c.next_binding = saved_binding
 	}
 	c.in_component, c.in_fn = f.decl.is_component, f
 	// A nested check isn't inside the lambdas its caller is checking.
@@ -6325,6 +6308,9 @@ earlier_says :: proc(t: ^Type) -> ^Type {
 }
 
 check_expr :: proc(e: ^Expr, expected: ^Type) -> ^Type {
+	was_made := c.made_here
+	c.made_here = e.made
+	defer c.made_here = was_made
 	// A union's member, then what's inside an optional, as often as that takes: `.Empty` where an `Option<M | int>` goes is an `M`.
 	x := expected
 	for _ in 0 ..< 4 {
@@ -6449,7 +6435,7 @@ check_expr_inner :: proc(e: ^Expr, expected: ^Type) -> ^Type {
 			// `n?.tags[0]`: the index is part of the chain, as a field or a method after `?.` is. It's read as a call of the list's own
 			// indexing, so an empty `n` gives `None` and nothing is indexed.
 			append(&c.rewrites, Rewrite{e, e^})
-			callee := new_expr_at(v.base.pos, v.index.end, Field_Expr{base = v.base, name = "__item", name_pos = v.index.pos, name_end = v.index.end})
+			callee := new_expr_at(v.base.pos, v.index.end, Field_Expr{base = v.base, name = "$item", name_pos = v.index.pos, name_end = v.index.end})
 			e.v = Call{callee = callee, args = slice.clone([]Call_Arg{{value = v.index}})}
 			return check_expr(e, expected)
 		}
@@ -6545,8 +6531,8 @@ is_query_value :: proc(e: ^Expr) -> bool {
 		return b != nil && b.from_query
 	case Call:
 		#partial switch callee in v.callee.v {
-		case Ident: return strings.has_prefix(callee.name, "__sql_")
-		case Field_Expr: return strings.has_prefix(callee.name, "__sql_")
+		case Ident: return strings.has_prefix(callee.name, "$sql_")
+		case Field_Expr: return strings.has_prefix(callee.name, "$sql_")
 		}
 	}
 	return false
@@ -6684,7 +6670,7 @@ type_params_end :: proc(d: ^Fn_Decl) -> int {
 unknown_name :: proc(e: ^Expr, name: string) {
 	if name == "<error>" do return
 	// A query whose lowering stopped at a mistake said already, as a view that couldn't be worked out, has no function made for it.
-	if strings.has_prefix(name, "__sql_") && program_has_errors(c.file) do return
+	if strings.has_prefix(name, "$sql_") && program_has_errors(c.file) do return
 	// `Thing::make` or `println!("x")`: what's said of what comes right after the name is the mistake to put right first.
 	if errors_within(Pos{offset = e.end}, e.end + 1) do return
 	if is_completing(name) {
@@ -7036,7 +7022,7 @@ field_is_hidden :: proc(info: ^Named_Info, name: string) -> bool {
 
 check_field_is_visible :: proc(t: ^Type, name: string, pos: Pos, end: int) {
 	t := prune(t)
-	if (t.kind == .Named || t.kind == .Variant) && (t.info.is_prelude || t.info.pkg != nil && (t.info.pkg.lib != nil || is_sql_pkg(t.info.pkg))) && names_internal(name, pos, end) {
+	if (t.kind == .Named || t.kind == .Variant) && (t.info.is_prelude || t.info.pkg != nil && (t.info.pkg.lib != nil || is_sql_pkg(t.info.pkg))) && names_internal(name) {
 		error(pos, end, fmt.tprintf("`%s` has no field or method called `%s`", qualified_name(t.info), name), NOTHING_BY_THAT_NAME)
 		return
 	}
@@ -7371,13 +7357,13 @@ check_package_member :: proc(e: ^Expr, v: Field_Expr, pkg: ^Package) -> ^Type {
 
 // Whether `pkg.name` is something internal of a standard library, which the program's own code can't name: see `names_internal`.
 hidden_member :: proc(pkg: ^Package, name: string, pos: Pos, end: int) -> bool {
-	return pkg.project == nil && names_internal(name, pos, end)
+	return pkg.project == nil && names_internal(name)
 }
 
 // Checks that what's being checked may use this method or static function from another package.
 @(private = "file")
 check_fn_is_visible :: proc(f: ^Fn_Info, pos: Pos, end: int) {
-	if names_internal(f.name, pos, end) && !users_own_fn(f) {
+	if names_internal(f.name) && !users_own_fn(f) {
 		owner := f.owner != nil ? qualified_name(f.owner) : ""
 		error(pos, end, owner != "" ? fmt.tprintf("`%s` has no field or method called `%s`", owner, f.name) : fmt.tprintf("there's nothing called `%s` here", f.name), NOTHING_BY_THAT_NAME)
 		return
@@ -7490,10 +7476,10 @@ check_field :: proc(e: ^Expr, v: Field_Expr, expected: ^Type) -> ^Type {
 			for value in unwrapped.info.type_decl.values {
 				if value.name != v.name do continue
 				// Not made when what the variants have is wrong, which is said where it's written.
-				if fmt.tprintf("__value_%s", v.name) not_in unwrapped.info.methods do return t_poison
+				if fmt.tprintf("$value_%s", v.name) not_in unwrapped.info.methods do return t_poison
 				append(&c.rewrites, Rewrite{e, e^})
 				read := v
-				read.name = fmt.tprintf("__value_%s", v.name)
+				read.name = fmt.tprintf("$value_%s", v.name)
 				callee := new_clone(e^)
 				callee.v, callee.res = read, nil
 				e.v, e.res = Call{callee = callee}, nil
@@ -7929,7 +7915,7 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 			error(e.pos, e.end, fmt.tprintf("`%s` needs a value for `%s`", label, p.name), params_help(label, params))
 		}
 	}
-	if f != nil && !misplaced && !overflow && !(strings.has_prefix(f.name, "__") && !programs_own_fn(f)) do by_name_only(v, params, f, placed[:])
+	if f != nil && !misplaced && !overflow && !strings.has_prefix(f.name, "$") do by_name_only(v, params, f, placed[:])
 	if f != nil && !misplaced && !overflow && !went_nowhere do default_written_out(e, f, params, slots)
 	if defaults != nil do defaults_before_arguments(defaults, params, slots)
 	// Lambdas go last: `fold(0, (sum, n) => ...)` learns `sum`'s type from the `0`.
@@ -7945,7 +7931,7 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 			if params[i].comptime && !has_to_be_written_out(slot, params[i].name, label) do continue
 			// A query's parameters have names only the generated code knows.
 			// What the function is made for is what it's given, and then that's held to what the column takes.
-			if strings.has_prefix(label, "__sql_") && f != nil && i < len(f.params) && is_query_items(f.params[i].type) && items_stub(f) != nil {
+			if strings.has_prefix(label, "$sql_") && f != nil && i < len(f.params) && is_query_items(f.params[i].type) && items_stub(f) != nil {
 				given := prune(t)
 				if given.kind == .Named && given.info == option_info && len(given.args) == 1 do given = prune(given.args[0])
 				is_list := given.kind == .Named && given.info == list_info
@@ -7957,7 +7943,7 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 				}
 				continue
 			}
-			coerce(t, params[i].type, slot, strings.has_prefix(label, "__sql_") && params[i].name != "fetch" ? "this query parameter" : fmt.tprintf("the argument `%s`", params[i].name))
+			coerce(t, params[i].type, slot, strings.has_prefix(label, "$sql_") && params[i].name != "fetch" ? "this query parameter" : fmt.tprintf("the argument `%s`", params[i].name))
 		}
 	}
 	return slots
@@ -8041,7 +8027,7 @@ asks_what_type :: proc(f: ^Fn_Info) -> bool {
 	if f.decl.asks_kind do return true
 	if f.decl.body != nil || f.library != "prelude" || f.owner != nil do return false
 	switch f.name {
-	case "__typeName", "__isType", "__asSame", "__variantNames": return true
+	case "$typeName", "$isType", "$asSame", "$variantNames": return true
 	}
 	return false
 }
@@ -8134,13 +8120,13 @@ make_lazy :: proc(slot: ^Expr, html := false) {
 	if literal, is_literal := as_written.v.(String_Lit); is_literal && len(literal.parts) > 0 {
 		parts := make([]^Expr, len(literal.parts))
 		for part, i in literal.parts {
-			name := fmt.aprintf("__p%d", i)
+			name := fmt.aprintf("$p%d", i)
 			append(&stmts, statement(part.pos, part.end, Let_Stmt{name = name, name_pos = part.pos, name_end = part.end, value = part}))
 			parts[i] = node(part.pos, part.end, Ident{name})
 			if html {
 				args := make([]Call_Arg, 1)
 				args[0] = Call_Arg{value = parts[i]}
-				parts[i] = node(part.pos, part.end, Call{callee = node(part.pos, part.end, Ident{"__htmlEscape"}), args = args, html_place = places[i], html_in = attrs[i]})
+				parts[i] = node(part.pos, part.end, Call{callee = node(part.pos, part.end, Ident{"$htmlEscape"}), args = args, html_place = places[i], html_in = attrs[i]})
 				continue
 			}
 			shown := make([]string, 1)
@@ -8148,7 +8134,7 @@ make_lazy :: proc(slot: ^Expr, html := false) {
 			args := make([]Call_Arg, 2)
 			args[0] = Call_Arg{value = node(part.pos, part.end, String_Lit{segments = shown})}
 			args[1] = Call_Arg{value = node(part.pos, part.end, Ident{name})}
-			append(&items, node(part.pos, part.end, Call{callee = node(part.pos, part.end, Ident{"__part"}), args = args}))
+			append(&items, node(part.pos, part.end, Call{callee = node(part.pos, part.end, Ident{"$part"}), args = args}))
 		}
 		text = node(pos, end, String_Lit{segments = literal.segments, parts = parts})
 	}
@@ -8156,7 +8142,7 @@ make_lazy :: proc(slot: ^Expr, html := false) {
 	if unfinished != "" {
 		args := make([]Call_Arg, 1)
 		args[0] = Call_Arg{value = text}
-		text = node(pos, end, Call{callee = node(pos, end, Ident{"__htmlEscape"}), args = args, html_place = .Unfinished, html_in = unfinished})
+		text = node(pos, end, Call{callee = node(pos, end, Ident{"$htmlEscape"}), args = args, html_place = .Unfinished, html_in = unfinished})
 	}
 	empty := node(pos, end, List_Lit{})
 	list := empty
@@ -8165,19 +8151,19 @@ make_lazy :: proc(slot: ^Expr, html := false) {
 		wanted[0] = statement(pos, end, Expr_Stmt{node(pos, end, List_Lit{items = items[:]})})
 		unwanted := make([]^Stmt, 1)
 		unwanted[0] = statement(pos, end, Expr_Stmt{empty})
-		list = node(pos, end, If_Expr{cond = node(pos, end, Ident{"__want"}), then = block(pos, end, wanted), otherwise = node(pos, end, Block_Expr{block(pos, end, unwanted)})})
+		list = node(pos, end, If_Expr{cond = node(pos, end, Ident{"$want"}), then = block(pos, end, wanted), otherwise = node(pos, end, Block_Expr{block(pos, end, unwanted)})})
 	}
 	fields := make([]Record_Field, html ? 1 : 2)
 	fields[0] = Record_Field{name = "text", pos = pos, end = end, value = text}
 	if !html do fields[1] = Record_Field{name = "parts", pos = pos, end = end, value = list}
-	rendered := node(pos, end, Record_Lit{target = node(pos, end, Ident{html ? "__HtmlText" : "RenderedTemplate"}), fields = fields, known = html ? c.prelude.types["__HtmlText"] : rendered_info})
+	rendered := node(pos, end, Record_Lit{target = node(pos, end, Ident{html ? "$HtmlText" : "RenderedTemplate"}), fields = fields, known = html ? c.prelude.types["$HtmlText"] : rendered_info})
 	append(&stmts, statement(pos, end, Expr_Stmt{rendered}))
 	params := make([]Lambda_Param, 1)
-	params[0] = Lambda_Param{name = "__want", pos = pos}
+	params[0] = Lambda_Param{name = "$want", pos = pos}
 	closure := node(pos, end, Lambda{params = params, body = node(pos, end, Block_Expr{block(pos, end, stmts[:])}), on_stack = true})
 	made := make([]Record_Field, 1)
-	made[0] = Record_Field{name = "__render", pos = pos, end = end, value = closure}
-	slot.v = Record_Lit{target = node(pos, end, Ident{html ? "__HtmlTemplate" : "StringTemplate"}), fields = made, known = html ? html_template_info : template_info, on_stack = true}
+	made[0] = Record_Field{name = "$render", pos = pos, end = end, value = closure}
+	slot.v = Record_Lit{target = node(pos, end, Ident{html ? "$HtmlTemplate" : "StringTemplate"}), fields = made, known = html ? html_template_info : template_info, on_stack = true}
 }
 
 // Where each `${...}` of a page or a fragment sits, going by the markup between them, and what the markup is still inside at its end, if anything. It reads tags as a browser does, as far
@@ -8354,9 +8340,9 @@ check_html_part :: proc(e: ^Expr, v: Call) -> ^Type {
 	helper := ""
 	switch {
 	case t.kind == .Poison: return refused(e, "", "")
-	case is_html(t): helper = "__htmlText"
-	case t.kind == .Named && t.info == option_info && is_html(t.args[0]): helper = "__htmlMaybe"
-	case t.kind == .Named && t.info == list_info && is_html(t.args[0]): helper = "__htmlAll"
+	case is_html(t): helper = "$htmlText"
+	case t.kind == .Named && t.info == option_info && is_html(t.args[0]): helper = "$htmlMaybe"
+	case t.kind == .Named && t.info == list_info && is_html(t.args[0]): helper = "$htmlAll"
 	case t.kind == .Named && t.info == list_info:
 		return refused(e, fmt.tprintf("this is `%s`, which would show as a list, brackets and all", type_name(t)), "Make each item a piece of HTML, as in `${items.map(item => html.fragment(\"<li>${item}</li>\"))}`, or one text with `.join(\", \")`.")
 	}
@@ -8398,7 +8384,7 @@ check_html_part :: proc(e: ^Expr, v: Call) -> ^Type {
 			help = "Make the whole link first and put it in as one `${...}`, or write its start out, as in `href=\"/orders/${id}\"`."
 		}
 		if message != "" do return refused(e, message, help)
-		helper = v.html_place == .Url ? "__htmlUrl" : "__htmlEscape"
+		helper = v.html_place == .Url ? "$htmlUrl" : "$htmlEscape"
 		shown = new(Expr)
 		shown.pos, shown.end = e.pos, e.end
 		shown.v = String_Lit{segments = slice.clone([]string{"", ""}), parts = slice.clone([]^Expr{value})}
@@ -8419,7 +8405,7 @@ check_fn_call :: proc(e: ^Expr, v: Call, f: ^Fn_Info, owner_args: []^Type, expec
 	f := f
 	// A whole-run fixture's own name is the function holding its body, where a declaration should be found. What's called is the one that asks for it.
 	if f.decl.fixture_host {
-		if asks, ok := f.pkg.fns[fmt.tprintf("__fixture_use_%s", f.name)]; ok do f = asks
+		if asks, ok := f.pkg.fns[fmt.tprintf("$fixture_use_%s", f.name)]; ok do f = asks
 	}
 	if f.decl.is_fixture && !v.fixture_use do error(at, end, fmt.tprintf("`%s` is a fixture, so it's reached with `use`", label), fmt.tprintf("Write `try use(%s)`, in a test or another fixture.", label))
 	if v.fixture_use && !f.decl.is_fixture do error(at, end, fmt.tprintf("`%s` isn't a fixture", label), "`use` is for what's declared with `fixture`.")
@@ -9014,11 +9000,11 @@ rule_skipped :: proc() -> bool {
 // and a view's `__into`, which makes again what a reader made of the view and has already asked about.
 asks_rules_itself :: proc(name: string) -> bool {
 	switch name {
-	case "__unmarshal", "__readJson", "__readJsonSpelled", "__unmarshalInto", "__readJsonInto", "__readJsonSpelledInto", "__applyTo", "__build", "__into":
+	case "$unmarshal", "$readJson", "$readJsonSpelled", "$unmarshalInto", "$readJsonInto", "$readJsonSpelledInto", "$applyTo", "$build", "$into":
 		return true
 	}
 	// What a build asks a rule with makes the value first, and the rule is what it's about to ask.
-	return strings.has_prefix(name, "__ruleRun_")
+	return strings.has_prefix(name, "$ruleRun_")
 }
 
 // Whether all a value's rule reads of it is written out, so that the rule can be asked in a build and what's made is the type itself. Otherwise
@@ -9196,7 +9182,7 @@ check_static_call :: proc(e: ^Expr, v: Call, info: ^Named_Info, callee: Field_Ex
 	for variant, i in info.variants {
 		if variant.name == callee.name do return check_variant_call(e, v, info, i, expected)
 	}
-	m, ok := method_named(info, callee.name, callee.name_pos, callee.name_end)
+	m, ok := info.methods[callee.name]
 	if !ok {
 		if is_completing(callee.name) {
 			complete_statics(info)
@@ -9287,9 +9273,9 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 		error(callee.name_pos, callee.name_end, fmt.tprintf("the type here isn't known yet, so `%s` can't be looked up", callee.name), "Write the type where this value is declared.")
 		return t_poison
 	case .Prim, .Named, .Variant:
-		m, ok := method_named(receiver.info, callee.name, callee.name_pos, callee.name_end)
+		m, ok := receiver.info.methods[callee.name]
 		if !ok && receiver.kind == .Named do m, ok = database_method(receiver.info, callee.name)
-		if !ok && strings.has_prefix(callee.name, "__sql_") {
+		if !ok && strings.has_prefix(callee.name, "$sql_") {
 			query_not_on(callee.base, receiver, callee.name)
 			check_args_alone(v)
 			return t_poison
@@ -9564,7 +9550,7 @@ check_record_fields :: proc(e: ^Expr, fields: []Record_Field, target: Record_Tar
 		seen[field.name] = true
 		if field.from_default do continue
 		// A library's field that's its own, as a response's `__file`, can't be set by a program any more than it can be read: see `check_field_is_visible`.
-		if info := target.info; info != nil && is_library_type(info) && names_internal(field.name, field.pos, field.pos.offset + len(field.name)) {
+		if info := target.info; info != nil && is_library_type(info) && names_internal(field.name) {
 			error(field.pos, field.pos.offset + len(field.name), fmt.tprintf("`%s` has no field called `%s`", target.name, field.name), NOTHING_BY_THAT_NAME)
 			check_expr(field.value, nil)
 			unknown = true
@@ -11271,13 +11257,13 @@ check_ctor_pattern :: proc(p: ^Pattern, v: Pat_Ctor, subject: ^Type) {
 	}
 	name := v.parts[len(v.parts) - 1]
 	// A map's entry is a named pair, so `for (k, v) in map.entries()` reads it as a `key` and a `value`.
-	if strings.has_prefix(name, "__Tuple") && len(v.fields) == 2 && subject.kind == .Named && subject.info == c.prelude.types["MapEntry"] {
+	if strings.has_prefix(name, "$Tuple") && len(v.fields) == 2 && subject.kind == .Named && subject.info == c.prelude.types["MapEntry"] {
 		v.parts[len(v.parts) - 1] = "MapEntry"
 		v.fields[0].name, v.fields[1].name = "key", "value"
 		check_ctor_pattern(p, v, subject)
 		return
 	}
-	if strings.has_prefix(name, "__Tuple") && subject.kind != .Set {
+	if strings.has_prefix(name, "$Tuple") && subject.kind != .Set {
 		if subject.kind != .Named || !subject.info.is_tuple {
 			error(p.pos, p.end, fmt.tprintf("this pattern takes a tuple apart, but the value is `%s`", type_name(subject)))
 			declare_poisoned(v)
@@ -11364,7 +11350,7 @@ check_ctor_pattern :: proc(p: ^Pattern, v: Pat_Ctor, subject: ^Type) {
 				error(f.pos, f.end, fmt.tprintf("`%s` has no field called `%s`", name, f.name), help)
 				field_type = t_poison
 				refused = true
-			} else if shape.info != nil && is_library_type(shape.info) && names_internal(f.name, f.pos, f.end) {
+			} else if shape.info != nil && is_library_type(shape.info) && names_internal(f.name) {
 				// A library's own field, which a pattern can't read any more than `.` can: see `check_field_is_visible`.
 				error(f.pos, f.end, fmt.tprintf("`%s` has no field called `%s`", name, f.name), NOTHING_BY_THAT_NAME)
 				field_type = t_poison
@@ -11381,7 +11367,7 @@ check_ctor_pattern :: proc(p: ^Pattern, v: Pat_Ctor, subject: ^Type) {
 			}
 		}
 		// Every field is named, or `..` says the rest are left out: a field added later is then noticed here.
-		if !v.rest && !refused && !strings.has_prefix(name, "__Tuple") && name != "MapEntry" {
+		if !v.rest && !refused && !strings.has_prefix(name, "$Tuple") && name != "MapEntry" {
 			left := make([dynamic]string, context.temp_allocator)
 			for n in shape.names {
 				named := false
@@ -11430,7 +11416,7 @@ check_reachable :: proc(v: Match_Expr, subject: ^Type) {
 	if kind := prune(subject).kind; kind == .Poison || kind == .Var do return
 	// `v.of(x)` is made into a match whose `_` can't run once `x` is known to be that variant, which is right for that instance and no mistake of anyone's.
 	if len(v.arms) > 0 {
-		if typed, is_typed := v.arms[0].pattern.v.(Pat_Typed); is_typed && typed.name == "__of" do return
+		if typed, is_typed := v.arms[0].pattern.v.(Pat_Typed); is_typed && typed.name == "$of" do return
 	}
 	// A pattern that couldn't be read has been reported, and could have been anything.
 	for arm in v.arms {
@@ -11796,7 +11782,7 @@ describe_witness :: proc(ctor: Ctor_Shape, inner: string) -> string {
 	all_wild := true
 	for m in mine do all_wild = all_wild && m == "_"
 	text: string
-	if strings.has_prefix(ctor.label, "__Tuple") {
+	if strings.has_prefix(ctor.label, "$Tuple") {
 		text = fmt.tprintf("(%s)", strings.join(mine[:], ", ", context.temp_allocator))
 	} else if len(ctor.names) > 0 {
 		text = label
@@ -12017,7 +12003,7 @@ written_as_json :: proc(b: ^strings.Builder, e: ^Expr) -> bool {
 		if callee, is_name := v.callee.v.(Ident); is_name && callee.name == "Some" do return written_as_json(b, v.args[0].value)
 	case Record_Lit:
 		// A tuple's parts, by position, as the array a tuple is on the wire and `__ruleJson` reads it back from.
-		if name, is_name := v.target.v.(Ident); is_name && strings.has_prefix(name.name, "__Tuple") {
+		if name, is_name := v.target.v.(Ident); is_name && strings.has_prefix(name.name, "$Tuple") {
 			strings.write_byte(b, '[')
 			for field, i in v.fields {
 				if i > 0 do strings.write_byte(b, ',')
@@ -12684,8 +12670,8 @@ check_bound_use :: proc(use: Bound_Use) {
 			label = fmt.tprintf("%s<%s = %s>", use.label, use.param, type_name(t))
 		}
 		// A fixture for the whole run is written as calls to `json.encode` and `json.decode` (see `split_run_fixture`), which the person didn't write.
-		if use.in_fn != nil && strings.has_prefix(use.in_fn.name, "__fixture_encode_") do label = "what a fixture for the whole run provides is encoded, to reach the tests"
-		if use.in_fn != nil && strings.has_prefix(use.in_fn.name, "__fixture_use_") do label = "what a fixture for the whole run provides is decoded in each test"
+		if use.in_fn != nil && strings.has_prefix(use.in_fn.name, "$fixture_encode_") do label = "what a fixture for the whole run provides is encoded, to reach the tests"
+		if use.in_fn != nil && strings.has_prefix(use.in_fn.name, "$fixture_use_") do label = "what a fixture for the whole run provides is decoded in each test"
 		if query_writes {
 			label = fmt.tprintf("this query writes `%s` as JSON", type_name(t))
 			at, end = use.in_fn.decl.written_at^, use.in_fn.decl.written_at.offset + 1
@@ -12910,8 +12896,8 @@ wire_ways_for :: proc(use: Bound_Use) -> Wire_Ways {
 wire_ways_of :: proc(f: ^Fn_Info, index: int, seen: ^map[^Type]bool) -> Wire_Ways {
 	if f.library == "prelude" && f.decl.body == nil {
 		switch f.name {
-		case "__marshal", "__writeJson", "__writeJsonSpelled": return {.Write}
-		case "__unmarshal", "__readJson", "__readJsonSpelled": return {.Read}
+		case "$marshal", "$writeJson", "$writeJsonSpelled": return {.Write}
+		case "$unmarshal", "$readJson", "$readJsonSpelled": return {.Read}
 		}
 	}
 	if index < 0 || index >= len(f.tparams) do return {}
@@ -12963,7 +12949,7 @@ make_wire_methods :: proc(info: ^Named_Info) {
 	before := len(ast.fns)
 	parse_generated(info.pkg.file, text, d.pos, d.end, ast)
 	for decl in ast.fns[before:] {
-		if decl.owner == d.name && (decl.name not_in info.methods || programs_own_fn(info.methods[decl.name])) do add_made_method(info, decl, declare_fn(decl, info, info.params))
+		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
 	}
 }
 
@@ -12982,7 +12968,7 @@ make_fact_methods :: proc(info: ^Named_Info) {
 	before := len(ast.fns)
 	parse_generated(info.pkg.file, text, d.pos, d.end, ast)
 	for decl in ast.fns[before:] {
-		if decl.owner == d.name && (decl.name not_in info.methods || programs_own_fn(info.methods[decl.name])) do add_made_method(info, decl, declare_fn(decl, info, info.params))
+		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
 	}
 }
 
@@ -13126,7 +13112,7 @@ wire_problem :: proc(t: ^Type, ways: Wire_Ways, seen: ^map[^Named_Info]bool, ins
 		return wire_leaf(t, "is one variant of a union, which can't be encoded on its own", fmt.tprintf("is `%s`, one variant of a union, which can't be encoded on its own", type_name(t)), "Use its union's type instead.")
 	case .Named:
 		info := t.info
-		if info.is_prelude && info.name == "__Wire" do return {} // already on the wire, which is what a log record's fields are
+		if info.is_prelude && info.name == "$Wire" do return {} // already on the wire, which is what a log record's fields are
 		if info == redacted_info do return wire_problem(t.args[0], ways, seen, inside)
 		// A change to a field is that field's value, or absent.
 		if info.is_prelude && (info.name == "FieldChange" || info.name == "NestedChange") do return wire_problem(t.args[0], ways, seen, inside)
@@ -13368,7 +13354,7 @@ wire_kinds :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> bit_set[Wire_Kind] 
 		case info.is_prelude && info.name == "NestedChange": return wire_kinds(t.args[0], seen) + {.Absent, .Null}
 		case info == list_info || info.is_tuple || info.is_prelude && info.name == "Set": return {.Items}
 		case info.is_prelude && info.name == "Map": return {.Fields}
-		case info.is_prelude && info.name == "__Wire": return ALL
+		case info.is_prelude && info.name == "$Wire": return ALL
 		case info in seen: return ALL
 		}
 		seen[info] = true
@@ -13466,7 +13452,7 @@ check_marshal_conformance :: proc(info: ^Named_Info, target: ^Type) {
 	}
 	if !failed do return
 	// Its generated methods would only report the same thing again, from code nobody wrote.
-	for name in ([]string{"__marshal", "__unmarshal", "__writeJson", "__readJson", "__writeJsonSpelled", "__readJsonSpelled"}) {
+	for name in ([]string{"$marshal", "$unmarshal", "$writeJson", "$readJson", "$writeJsonSpelled", "$readJsonSpelled"}) {
 		if f, ok := info.methods[name]; ok && f.decl.is_generated do f.decl.body = nil
 	}
 }

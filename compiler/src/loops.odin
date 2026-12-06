@@ -217,7 +217,7 @@ collect_package :: proc(pkg: ^Package, user: bool) {
 	if !user && !lines_in_libraries do return
 	w := Walker{pkg = pkg, user = user}
 	for d in pkg.ast.fns {
-		if d.body == nil || d.is_generated || d.written_at != nil || d.pos.offset < 0 || !user && strings.has_prefix(d.name, "__") do continue
+		if d.body == nil || d.is_generated || d.written_at != nil || d.pos.offset < 0 || strings.has_prefix(d.name, "$") do continue
 		if _, merged := merged_sources[rawptr(d)]; merged do continue
 		w.function = d.owner != "" ? fmt.aprintf("%s.%s", d.owner, d.name) : d.name
 		path := path_at(pkg.file, d.pos.offset)

@@ -29,7 +29,7 @@ lower_derived :: proc(file: ^Source_File, ast: ^File_AST) {
 	// function belongs to its package, and this method to the record, so a change of another package's record can call it.
 	for d in ast.types {
 		if d.kind != .Record || d.rule == nil || d.derived != nil || d.is_generated do continue
-		parse_generated(file, fmt.tprintf("%sfn %s.__holds(self): bool {{\nreturn %s(self)\n}}\n", d.is_pub ? "pub " : "", d.name, rule_fn_name(d.name)), d.pos, d.end, ast)
+		parse_generated(file, fmt.tprintf("%sfn %s.$holds(self): bool {{\nreturn %s(self)\n}}\n", d.is_pub ? "pub " : "", d.name, rule_fn_name(d.name)), d.pos, d.end, ast)
 	}
 	for d in ast.types {
 		if text := rule_run_source(file, ast, d); text != "" do parse_generated(file, text, d.pos, d.end, ast)
@@ -83,7 +83,7 @@ Member :: struct {
 // A name for a type that's known but can't be written here, as when another package's field has a type this file never imported.
 @(private = "file")
 pinned :: proc(t: ^Type) -> string {
-	name := fmt.aprintf("Pinned__%d", len(c.pkg.pins) + 1) // a capital first, as the parser reads `Name { ... }` as a record literal only then
+	name := fmt.aprintf("$Pinned%d", len(c.pkg.pins) + 1) // a capital after the `$`, as the parser reads `Name { ... }` as a record literal only then
 	c.pkg.pins[name] = t
 	return name
 }
@@ -105,7 +105,7 @@ subst_text :: proc(file: ^Source_File, te: ^Type_Expr, subst: map[string]string)
 			append(&args, text)
 		}
 		if !changed do return type_text(file, te), false
-		if strings.has_prefix(v.parts[0], "__Tuple") do return fmt.tprintf("(%s)", strings.join(args[:], ", ", context.temp_allocator)), true
+		if strings.has_prefix(v.parts[0], "$Tuple") do return fmt.tprintf("(%s)", strings.join(args[:], ", ", context.temp_allocator)), true
 		return fmt.tprintf("%s<%s>", strings.join(v.parts, ".", context.temp_allocator), strings.join(args[:], ", ", context.temp_allocator)), true
 	case Type_Optional:
 		inner, ok := subst_text(file, v.inner, subst)
@@ -580,7 +580,7 @@ lower_view :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target: De
 			report(file, item.pos, item.end, fmt.tprintf("`%s.%s` gives a `Result`, and making a view can't fail", target.text, item.from), "Compute it before the view is made, and keep it in a field.")
 			return
 		}
-		read := fmt.tprintf("__v.%s%s", item.from, m.is_method ? "()" : "")
+		read := fmt.tprintf("$v.%s%s", item.from, m.is_method ? "()" : "")
 		type: ^Type_Expr
 		if item.type != nil {
 			through := type_text(file, item.type)
@@ -591,10 +591,10 @@ lower_view :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target: De
 				read = fmt.tprintf("%s.from(%s)", maker, read)
 			case .Optional:
 				type = parse_generated_type(file, fmt.aprintf("Option<%s>", through), item.pos, item.end, ast)
-				read = fmt.tprintf("%s.map(__e => %s.from(__e))", read, maker)
+				read = fmt.tprintf("%s.map($e => %s.from($e))", read, maker)
 			case .List:
 				type = parse_generated_type(file, fmt.aprintf("List<%s>", through), item.pos, item.end, ast)
-				read = fmt.tprintf("%s.map(__e => %s.from(__e))", read, maker)
+				read = fmt.tprintf("%s.map($e => %s.from($e))", read, maker)
 			}
 		} else if m.expr != nil {
 			type = m.expr
@@ -613,7 +613,7 @@ lower_view :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target: De
 	d.fields = fields[:]
 	d.derived.called = called[:]
 	if has_own(ast, d, "from") do return
-	text := fmt.tprintf("%sfn %s.from(value: %s): %s {{\nlet __v = value\nreturn %s {{ %s }}\n}}\n", d.is_pub ? "pub " : "", d.name, target.text, target.own, d.name, strings.to_string(made))
+	text := fmt.tprintf("%sfn %s.from(value: %s): %s {{\nlet $v = value\nreturn %s {{ %s }}\n}}\n", d.is_pub ? "pub " : "", d.name, target.text, target.own, d.name, strings.to_string(made))
 	parse_generated(file, text, d.pos, d.end, ast)
 }
 
@@ -769,19 +769,19 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 	d.derived.hidden = hidden[:]
 
 	// The library that reports what's wrong and where, under a name only generated code has, since a file with a change needn't import it.
-	if "__format" not_in c.pkg.sql_qualifiers {
+	if "$format" not_in c.pkg.sql_qualifiers {
 		here, source := c.pkg, c.file
 		library := library_package(find_library("format"))
 		c.pkg, c.file = here, source
 		enter_phase(.Lower)
-		c.pkg.sql_qualifiers["__format"] = library
+		c.pkg.sql_qualifiers["$format"] = library
 	}
 
 	b := strings.builder_make(context.temp_allocator)
 	visible := d.is_pub ? "pub " : ""
 	own := target.own
 	under :: proc(own: string, l: Change_Field) -> string {
-		return fmt.tprintf("__format.__inField<%s, %s>(__e, %s)", own, l.through, quoted(l.name))
+		return fmt.tprintf("$format.$inField<%s, %s>($e, %s)", own, l.through, quoted(l.name))
 	}
 	// Checks the rule on what was made, where a literal or a `with` would have checked it and panicked. The sender is blamed for the fields it
 	// set that the rule reads, or for any it set, if the rule asks about the whole value.
@@ -791,13 +791,13 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 		reads, simple := rule_reads(target.decl)
 		code := target.decl.rule_code != "" ? target.decl.rule_code : "invalid"
 		message := target.decl.rule_message != "" ? target.decl.rule_message : "this value isn't valid"
-		fmt.sbprintf(b, "if !__made.__holds() {{\nreturn Err(__format.__broke<%s>([", target.own)
+		fmt.sbprintf(b, "if !$made.$holds() {{\nreturn Err($format.$broke<%s>([", target.own)
 		count := 0
 		for l in listed {
 			read := !simple || len(reads) == 0
 			for name in reads do read = read || name == l.name
 			if !read do continue
-			set := l.kind == .Nested ? fmt.tprintf("!self.%s.__setFields().isEmpty()", l.name) : fmt.tprintf("self.%s.isSet()", l.name)
+			set := l.kind == .Nested ? fmt.tprintf("!self.%s.$setFields().isEmpty()", l.name) : fmt.tprintf("self.%s.isSet()", l.name)
 			fmt.sbprintf(b, "%s(%s, %s)", count > 0 ? ", " : "", quoted(l.name), set)
 			count += 1
 		}
@@ -808,42 +808,42 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 	// change has its own by that name.
 	forward :: proc(b: ^strings.Builder, ast: ^File_AST, d: ^Type_Decl, visible, name, params, args, ret: string) {
 		if has_own(ast, d, name) do return
-		fmt.sbprintf(b, "%sfn %s.%s(self%s): %s {{ return self.__%s(%s) }}\n", visible, d.name, name, params, ret, name, args)
+		fmt.sbprintf(b, "%sfn %s.%s(self%s): %s {{ return self.$%s(%s) }}\n", visible, d.name, name, params, ret, name, args)
 	}
 	{
-		fmt.sbprintf(&b, "%sfn %s.__applyTo(self, value: %s): Result<%s, __format.FoundIn<%s>> {{\nlet __v = value\n", visible, d.name, target.text, target.text, own)
+		fmt.sbprintf(&b, "%sfn %s.$applyTo(self, value: %s): Result<%s, $format.FoundIn<%s>> {{\nlet $v = value\n", visible, d.name, target.text, target.text, own)
 		for l, i in listed {
 			switch l.kind {
 			case .Plain:
 			case .Nested:
-				fmt.sbprintf(&b, "let __n%d = match self.%s.__applyTo(__v.%s) {{\nOk(__x) => __x\nErr(__e) => {{ return Err(%s) }}\n}}\n", i, l.name, l.name, under(own, l))
+				fmt.sbprintf(&b, "let $n%d = match self.%s.$applyTo($v.%s) {{\nOk($x) => $x\nErr($e) => {{ return Err(%s) }}\n}}\n", i, l.name, l.name, under(own, l))
 			case .Maybe:
 				// Into one that isn't there, it's made from the change alone, which must then set everything one needs.
-				fmt.sbprintf(&b, "let __n%d = match self.%s {{\nNestedChange.Keep => __v.%s\nNestedChange.Clear => None\nNestedChange.Merge(__c) => {{\n", i, l.name, l.name)
-				fmt.sbprintf(&b, "let __r = if let __old = __v.%s {{ __c.__applyTo(__old) }} else {{ __c.__build() }}\nmatch __r {{\nOk(__x) => Some(__x)\nErr(__e) => {{ return Err(%s) }}\n}}\n}}\n}}\n", l.name, under(own, l))
+				fmt.sbprintf(&b, "let $n%d = match self.%s {{\nNestedChange.Keep => $v.%s\nNestedChange.Clear => None\nNestedChange.Merge($c) => {{\n", i, l.name, l.name)
+				fmt.sbprintf(&b, "let $r = if let $old = $v.%s {{ $c.$applyTo($old) }} else {{ $c.$build() }}\nmatch $r {{\nOk($x) => Some($x)\nErr($e) => {{ return Err(%s) }}\n}}\n}}\n}}\n", l.name, under(own, l))
 			}
 		}
 		if len(listed) == 0 {
-			strings.write_string(&b, "let __made = __v\n")
+			strings.write_string(&b, "let $made = $v\n")
 		} else {
-			strings.write_string(&b, "let __made = __v with { ")
+			strings.write_string(&b, "let $made = $v with { ")
 			for l, i in listed {
 				if l.kind == .Plain {
-					fmt.sbprintf(&b, "%s%s: self.%s.or(__v.%s)", i > 0 ? ", " : "", l.name, l.name, l.name)
+					fmt.sbprintf(&b, "%s%s: self.%s.or($v.%s)", i > 0 ? ", " : "", l.name, l.name, l.name)
 				} else {
-					fmt.sbprintf(&b, "%s%s: __n%d", i > 0 ? ", " : "", l.name, i)
+					fmt.sbprintf(&b, "%s%s: $n%d", i > 0 ? ", " : "", l.name, i)
 				}
 			}
 			strings.write_string(&b, " }\n")
 		}
 		ask_rule(&b, target, listed[:])
-		strings.write_string(&b, "return Ok(__made)\n}\n")
+		strings.write_string(&b, "return Ok($made)\n}\n")
 	}
-	forward(&b, ast, d, visible, "applyTo", fmt.tprintf(", value: %s", target.text), "value", fmt.tprintf("Result<%s, __format.FoundIn<%s>>", target.text, own))
+	forward(&b, ast, d, visible, "applyTo", fmt.tprintf(", value: %s", target.text), "value", fmt.tprintf("Result<%s, $format.FoundIn<%s>>", target.text, own))
 
 	// What it would make from nothing, as a change into a record that isn't there must: every required field with no default must be set,
 	// and each one that isn't is reported.
-	fmt.sbprintf(&b, "%sfn %s.__build(self): Result<%s, __format.FoundIn<%s>> {{\nlet __missing = MutList.empty<string>()\n", visible, d.name, target.text, own)
+	fmt.sbprintf(&b, "%sfn %s.$build(self): Result<%s, $format.FoundIn<%s>> {{\nlet $missing = MutList.empty<string>()\n", visible, d.name, target.text, own)
 	kind_of :: proc(listed: []Change_Field, name: string) -> (Change_Field, bool) {
 		for l in listed do if l.name == name do return l, true
 		return {}, false
@@ -852,23 +852,23 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 		l, is_listed := kind_of(listed[:], f.name)
 		if f.optional || f.has_default || (is_listed && l.kind == .Nested) do continue
 		if is_listed {
-			fmt.sbprintf(&b, "if !self.%s.isSet() {{ __missing.push(%s) }}\n", f.name, quoted(f.name))
+			fmt.sbprintf(&b, "if !self.%s.isSet() {{ $missing.push(%s) }}\n", f.name, quoted(f.name))
 		} else {
-			fmt.sbprintf(&b, "__missing.push(%s)\n", quoted(f.name))
+			fmt.sbprintf(&b, "$missing.push(%s)\n", quoted(f.name))
 		}
 	}
-	fmt.sbprintf(&b, "if !__missing.isEmpty() {{ return Err(__format.__missing<%s>(__missing.freeze())) }}\n", own)
+	fmt.sbprintf(&b, "if !$missing.isEmpty() {{ return Err($format.$missing<%s>($missing.freeze())) }}\n", own)
 	for l, i in listed {
 		switch l.kind {
 		case .Plain:
 		case .Nested:
-			fmt.sbprintf(&b, "let __n%d = match self.%s.__build() {{\nOk(__x) => __x\nErr(__e) => {{ return Err(%s) }}\n}}\n", i, l.name, under(own, l))
+			fmt.sbprintf(&b, "let $n%d = match self.%s.$build() {{\nOk($x) => $x\nErr($e) => {{ return Err(%s) }}\n}}\n", i, l.name, under(own, l))
 		case .Maybe:
-			fmt.sbprintf(&b, "let __n%d = match self.%s {{\nNestedChange.Merge(__c) => match __c.__build() {{\nOk(__x) => Some(__x)\nErr(__e) => {{ return Err(%s) }}\n}}\n_ => None\n}}\n", i, l.name, under(own, l))
+			fmt.sbprintf(&b, "let $n%d = match self.%s {{\nNestedChange.Merge($c) => match $c.$build() {{\nOk($x) => Some($x)\nErr($e) => {{ return Err(%s) }}\n}}\n_ => None\n}}\n", i, l.name, under(own, l))
 		}
 	}
 	// First the fields with no default, since a literal must give those, then the ones with a default that the change set.
-	fmt.sbprintf(&b, "let __base: %s = %s {{ ", target.text, target.lit)
+	fmt.sbprintf(&b, "let $base: %s = %s {{ ", target.text, target.lit)
 	count := 0
 	for f in of {
 		if f.has_default do continue
@@ -876,11 +876,11 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 		value := "None"
 		switch {
 		case is_listed && l.kind != .Plain:
-			for each, i in listed do if each.name == f.name do value = fmt.tprintf("__n%d", i)
+			for each, i in listed do if each.name == f.name do value = fmt.tprintf("$n%d", i)
 		case is_listed && f.optional:
 			value = fmt.tprintf("self.%s.or(None)", f.name)
 		case is_listed:
-			value = fmt.tprintf("self.%s.__set()", f.name)
+			value = fmt.tprintf("self.%s.$set()", f.name)
 		case !f.optional:
 			value = "panic(\"this is never reached, as it was said to be missing\")"
 		}
@@ -892,45 +892,45 @@ lower_changes :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, target:
 	for f in of {
 		l, is_listed := kind_of(listed[:], f.name)
 		if !f.has_default || !is_listed do continue
-		value := fmt.tprintf("self.%s.or(__base.%s)", f.name, f.name)
+		value := fmt.tprintf("self.%s.or($base.%s)", f.name, f.name)
 		if l.kind != .Plain {
-			for each, i in listed do if each.name == f.name do value = fmt.tprintf("__n%d", i)
+			for each, i in listed do if each.name == f.name do value = fmt.tprintf("$n%d", i)
 		}
-		fmt.sbprintf(&b, "%s%s: %s", count > 0 ? ", " : "let __made = __base with { ", f.name, value)
+		fmt.sbprintf(&b, "%s%s: %s", count > 0 ? ", " : "let $made = $base with { ", f.name, value)
 		count += 1
 	}
-	strings.write_string(&b, count > 0 ? " }\n" : "let __made = __base\n")
+	strings.write_string(&b, count > 0 ? " }\n" : "let $made = $base\n")
 	ask_rule(&b, target, listed[:])
-	strings.write_string(&b, "return Ok(__made)\n}\n")
+	strings.write_string(&b, "return Ok($made)\n}\n")
 
-	fmt.sbprintf(&b, "%sfn %s.__setFields(self): List<string> {{\nlet __o = MutList.empty<string>()\n", visible, d.name)
+	fmt.sbprintf(&b, "%sfn %s.$setFields(self): List<string> {{\nlet $o = MutList.empty<string>()\n", visible, d.name)
 	for l in listed {
 		switch l.kind {
 		case .Plain:
-			fmt.sbprintf(&b, "if self.%s.isSet() {{ __o.push(%s) }}\n", l.name, quoted(l.name))
+			fmt.sbprintf(&b, "if self.%s.isSet() {{ $o.push(%s) }}\n", l.name, quoted(l.name))
 		case .Nested:
-			fmt.sbprintf(&b, "for __p in self.%s.__setFields() {{ __o.push(__dotted(%s, __p)) }}\n", l.name, quoted(l.name))
+			fmt.sbprintf(&b, "for $p in self.%s.$setFields() {{ $o.push($dotted(%s, $p)) }}\n", l.name, quoted(l.name))
 		case .Maybe:
-			fmt.sbprintf(&b, "match self.%s {{\nNestedChange.Keep => {{}}\nNestedChange.Clear => {{ __o.push(%s) }}\nNestedChange.Merge(__c) => {{ for __p in __c.__setFields() {{ __o.push(__dotted(%s, __p)) }} }}\n}}\n", l.name, quoted(l.name), quoted(l.name))
+			fmt.sbprintf(&b, "match self.%s {{\nNestedChange.Keep => {{}}\nNestedChange.Clear => {{ $o.push(%s) }}\nNestedChange.Merge($c) => {{ for $p in $c.$setFields() {{ $o.push($dotted(%s, $p)) }} }}\n}}\n", l.name, quoted(l.name), quoted(l.name))
 		}
 	}
-	strings.write_string(&b, "return __o.freeze()\n}\n")
+	strings.write_string(&b, "return $o.freeze()\n}\n")
 	forward(&b, ast, d, visible, "setFields", "", "", "List<string>")
-	fmt.sbprintf(&b, "%sfn %s.__then(self, later: %s): %s {{\nlet __later = later\n", visible, d.name, own, own)
+	fmt.sbprintf(&b, "%sfn %s.$then(self, later: %s): %s {{\nlet $later = later\n", visible, d.name, own, own)
 	for l, i in listed {
 		if l.kind != .Maybe do continue
 		// Two changes that each go into it combine into one that does; otherwise the later one decides, unless it keeps.
-		fmt.sbprintf(&b, "let __t%d = match __later.%s {{\nNestedChange.Keep => self.%s\nNestedChange.Clear => __later.%s\nNestedChange.Merge(__l) => match self.%s {{\nNestedChange.Merge(__s) => NestedChange.Merge(__s.__then(__l))\n_ => __later.%s\n}}\n}}\n", i, l.name, l.name, l.name, l.name, l.name)
+		fmt.sbprintf(&b, "let $t%d = match $later.%s {{\nNestedChange.Keep => self.%s\nNestedChange.Clear => $later.%s\nNestedChange.Merge($l) => match self.%s {{\nNestedChange.Merge($s) => NestedChange.Merge($s.$then($l))\n_ => $later.%s\n}}\n}}\n", i, l.name, l.name, l.name, l.name, l.name)
 	}
-	fmt.sbprintf(&b, "let __then: %s = %s {{ ", own, d.name)
+	fmt.sbprintf(&b, "let $then: %s = %s {{ ", own, d.name)
 	for l, i in listed {
 		if l.kind == .Maybe {
-			fmt.sbprintf(&b, "%s%s: __t%d", i > 0 ? ", " : "", l.name, i)
+			fmt.sbprintf(&b, "%s%s: $t%d", i > 0 ? ", " : "", l.name, i)
 		} else {
-			fmt.sbprintf(&b, "%s%s: self.%s.%s(__later.%s)", i > 0 ? ", " : "", l.name, l.name, l.kind == .Nested ? "__then" : "then", l.name)
+			fmt.sbprintf(&b, "%s%s: self.%s.%s($later.%s)", i > 0 ? ", " : "", l.name, l.name, l.kind == .Nested ? "$then" : "then", l.name)
 		}
 	}
-	strings.write_string(&b, " }\nreturn __then\n}\n")
+	strings.write_string(&b, " }\nreturn $then\n}\n")
 	forward(&b, ast, d, visible, "then", fmt.tprintf(", later: %s", own), "later", own)
 	parse_generated(file, strings.to_string(b), d.pos, d.end, ast)
 }
@@ -983,7 +983,7 @@ lower_values :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) {
 	if !ok do return
 	for f, i in d.values {
 		b := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&b, "%sfn %s.__value_%s(self): %s {{\nreturn match self {{\n", d.is_pub ? "pub " : "", d.name, f.name, type_text(file, f.type))
+		fmt.sbprintf(&b, "%sfn %s.$value_%s(self): %s {{\nreturn match self {{\n", d.is_pub ? "pub " : "", d.name, f.name, type_text(file, f.type))
 		for v in d.variants do fmt.sbprintf(&b, ".%s => %s\n", v.name, file.text[v.values[i].pos.offset:v.values[i].end])
 		strings.write_string(&b, "}\n}\n")
 		parse_generated(file, strings.to_string(b), d.pos, d.end, ast)
@@ -1039,7 +1039,7 @@ literal_name :: proc(text: string) -> string {
 params_named :: proc(file: ^Source_File, d: ^Type_Decl, text: string, at: Pos) -> []Type_Param_Decl {
 	if len(d.params) == 0 do return nil
 	out := make([dynamic]Type_Param_Decl)
-	tokens := tokenize(file, text)
+	tokens := tokenize(file, text, made = true)
 	for p in d.params {
 		for token in tokens {
 			if token.kind != .Ident || token.text != p.name do continue
@@ -1065,7 +1065,7 @@ inner_type :: proc(file: ^Source_File, ast: ^File_AST, m: Member, item: Derived_
 	return parse_generated_type(file, m.text, item.pos, item.end, ast)
 }
 
-rule_run_name :: proc(type_name: string) -> string {return fmt.aprintf("__ruleRun_%s", type_name)}
+rule_run_name :: proc(type_name: string) -> string {return fmt.aprintf("$ruleRun_%s", type_name)}
 
 // A rule that calls a function can't be worked out by the checker, so a build asks the rule itself, in a program made of it: see `rule_runner.odin`.
 // This is what that program calls for one type: the value made from its parts, each sent as text, and given to the rule. A part that's a number, text or
@@ -1094,7 +1094,7 @@ rule_run_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> st
 		own = fmt.tprintf("%s<%s>", d.name, strings.join(names[:], ", ", context.temp_allocator))
 		type_params = fmt.tprintf("<%s>", strings.join(bounded[:], ", ", context.temp_allocator))
 	}
-	fmt.sbprintf(&b, "fn %s%s(__leaves: List<string>): string {{\n", rule_run_name(d.name), type_params)
+	fmt.sbprintf(&b, "fn %s%s($leaves: List<string>): string {{\n", rule_run_name(d.name), type_params)
 	made := strings.builder_make()
 	#partial switch d.kind {
 	case .Record:
@@ -1113,7 +1113,7 @@ rule_run_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> st
 	case:
 		return ""
 	}
-	fmt.sbprintf(&b, "let __made: %s = %s\nreturn __ruleSaid(%s(__made))\n}}\n", own, strings.to_string(made), rule_why_name(d.name))
+	fmt.sbprintf(&b, "let $made: %s = %s\nreturn $ruleSaid(%s($made))\n}}\n", own, strings.to_string(made), rule_why_name(d.name))
 	return strings.to_string(b)
 }
 
@@ -1131,21 +1131,21 @@ rule_plain_part :: proc(type: ^Type_Expr) -> string {
 // anything else, with a line before it that gives up if it can't be.
 rule_part_source :: proc(b: ^strings.Builder, file: ^Source_File, type: ^Type_Expr, at: int) -> string {
 	if type == nil do return ""
-	leaf := fmt.tprintf("__leaves[%d]", at)
+	leaf := fmt.tprintf("$leaves[%d]", at)
 	switch name := rule_plain_part(type); name {
 	case "string":
 		return leaf
 	case "bool":
 		return fmt.tprintf("(%s == \"true\")", leaf)
 	case "int":
-		return fmt.tprintf("__ruleInt(%s)", leaf)
+		return fmt.tprintf("$ruleInt(%s)", leaf)
 	case "float":
-		return fmt.tprintf("__ruleFloat(%s)", leaf)
+		return fmt.tprintf("$ruleFloat(%s)", leaf)
 	case "":
-		fmt.sbprintf(b, "let __part%d = __ruleJson<%s>(%s) else {{ return \"!\" }}\n", at, type_text(file, type), leaf)
-		return fmt.tprintf("__part%d", at)
+		fmt.sbprintf(b, "let $part%d = $ruleJson<%s>(%s) else {{ return \"!\" }}\n", at, type_text(file, type), leaf)
+		return fmt.tprintf("$part%d", at)
 	case:
-		return fmt.tprintf("%s(%s(%s))", name, name == "f32" ? "__ruleFloat" : "__ruleInt", leaf)
+		return fmt.tprintf("%s(%s(%s))", name, name == "f32" ? "$ruleFloat" : "$ruleInt", leaf)
 	}
 }
 
@@ -1166,7 +1166,7 @@ value_loop_source :: proc(file: ^Source_File, d: ^Fn_Decl, loop: ^Value_Loop) ->
 		if !is_known do return ""
 		named[token.text] = true
 	}
-	loop.eval = fmt.aprintf("__ctEval_%s%s_%d", d.owner, d.name, loop.at)
+	loop.eval = fmt.aprintf("$ctEval_%s%s_%d", d.owner, d.name, loop.at)
 	b := strings.builder_make()
 	// A generic function's is generic the same way, as a parameter can be of its types, and a build asks it for the types of the call.
 	generics := strings.builder_make(context.temp_allocator)
@@ -1175,7 +1175,7 @@ value_loop_source :: proc(file: ^Source_File, d: ^Fn_Decl, loop: ^Value_Loop) ->
 		for bound, j in p.bounds do fmt.sbprintf(&generics, "%s%s", j == 0 ? ": " : " + ", type_text(file, bound))
 		if i == len(d.params) - 1 do strings.write_string(&generics, ">")
 	}
-	fmt.sbprintf(&b, "fn %s%s(__leaves: List<string>): string {{\n", loop.eval, strings.to_string(generics))
+	fmt.sbprintf(&b, "fn %s%s($leaves: List<string>): string {{\n", loop.eval, strings.to_string(generics))
 	lines := strings.builder_make()
 	for a, i in known {
 		// Only what the loop names, as anything else would be a name that's never used.
@@ -1187,7 +1187,7 @@ value_loop_source :: proc(file: ^Source_File, d: ^Fn_Decl, loop: ^Value_Loop) ->
 		}
 		fmt.sbprintf(&lines, "let %s = %s\n", a.name, value)
 	}
-	fmt.sbprintf(&b, "%sreturn __ctSaid(%s)\n}}\n", strings.to_string(lines), text)
+	fmt.sbprintf(&b, "%sreturn $ctSaid(%s)\n}}\n", strings.to_string(lines), text)
 	return strings.to_string(b)
 }
 

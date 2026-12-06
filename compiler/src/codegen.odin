@@ -584,8 +584,6 @@ unique_type_name :: proc(info: ^Named_Info) -> string {
 	// A prelude type that only a library's import names, as `Html` or `shape`'s `Limit`, goes by that library's name where the program has a type of its own
 	// called the same.
 	if info.is_prelude && c.root != nil && info.name in c.root.types && needs_import(info) do return tprintf("%s:%s", prelude_library(info.name), info.name)
-	// A program's own type of the name of one of the prelude's own, as `__Wire`, is another type.
-	if !info.is_prelude && info.pkg == c.root && info.name in c.prelude.types do return tprintf(":%s", info.name)
 	if info.pkg == nil || info.pkg == c.root || info.is_prelude do return info.name
 	return tprintf("%s:%s", package_key(info.pkg), info.name)
 }
@@ -666,7 +664,9 @@ c_field :: proc(name: string) -> string {
 	strings.write_string(&b, "f_")
 	for i in 0 ..< len(name) {
 		ch := name[i]
-		if ch < 0x80 {
+		if ch == '$' {
+			strings.write_string(&b, "__") // the compiler's own, as `__marshal`, which never sits beside a program's `__marshal` in one record
+		} else if ch < 0x80 {
 			strings.write_byte(&b, ch)
 		} else {
 			sbprintf(&b, "_%02x", ch)
@@ -1081,7 +1081,7 @@ held_types :: proc(t: ^Type) -> []^Type {
 		case info.is_prelude && info.name == "Atom":
 			// It holds its cell as an erased value, which is an `__AtomCell<T>`.
 			cell := new(Type)
-			cell.kind, cell.info, cell.args = .Named, info.pkg.types["__AtomCell"], t.args
+			cell.kind, cell.info, cell.args = .Named, info.pkg.types["$AtomCell"], t.args
 			append(&out, cell)
 		case is_list(info) || is_table(info):
 			append(&out, ..t.args)
@@ -1099,7 +1099,7 @@ held_types :: proc(t: ^Type) -> []^Type {
 
 @(private = "file")
 holds_anything :: proc(t: ^Type) -> bool {
-	return t.kind == .Fn || t.kind == .Named && (t.info.kind == .Interface || t.info.is_prelude && t.info.name == "__Erased")
+	return t.kind == .Fn || t.kind == .Named && (t.info.kind == .Interface || t.info.is_prelude && t.info.name == "$Erased")
 }
 
 @(private = "file")
@@ -1338,7 +1338,7 @@ define_record :: proc(ct: ^C_Type, t: ^Type) {
 
 	// The one mutable thing made to be shared: all it does is replace what it holds, under a lock once shared.
 	share := Share_Def{struct_name = struct_name}
-	atom_cell := t.info.is_prelude && t.info.name == "__AtomCell"
+	atom_cell := t.info.is_prelude && t.info.name == "$AtomCell"
 	if !atom_cell && walk_refuses(t) {
 		share.refuse = share_refuses(cycle_name(t))
 	} else {
@@ -1379,9 +1379,9 @@ define_record :: proc(ct: ^C_Type, t: ^Type) {
 // What a report of a cycle calls this type.
 @(private = "file")
 cycle_name :: proc(t: ^Type) -> string {
-	if t.kind == .Named && t.info.is_prelude && t.info.name == "__AtomCell" do return tprintf("Atom<%s>", type_name(t.args[0]))
+	if t.kind == .Named && t.info.is_prelude && t.info.name == "$AtomCell" do return tprintf("Atom<%s>", type_name(t.args[0]))
 	// What a `TaskLocal` holds, which the program wrote as itself.
-	if t.kind == .Named && t.info.is_prelude && t.info.name == "__Holding" do return type_name(t.args[0])
+	if t.kind == .Named && t.info.is_prelude && t.info.name == "$Holding" do return type_name(t.args[0])
 	return type_name(t)
 }
 
@@ -1881,7 +1881,7 @@ need_eq :: proc(ct: ^C_Type) {
 			v := ctype(len(t.args) > 1 ? t.args[1] : t_void)
 			need_eq(v)
 			sbprintf(&b, "  if (a->f_length != b->f_length) return false;\n  for (int64_t i = 0; i < a->used; i++) {{\n    if (a->entries[i].hash & SL_ENTRY_DEAD) continue;\n    int64_t at = table_find_%d(b, a->entries[i].k, a->entries[i].hash);\n    if (at < 0 || !eq_%d(a->entries[i].v, b->entries[at].v)) return false;\n  }}\n  return true;\n", id, v.id)
-		case t.info.is_mutable, t.info.is_prelude && (t.info.name == "Channel" || t.info.name == "__Erased" || t.info.name == "TaskLocal"):
+		case t.info.is_mutable, t.info.is_prelude && (t.info.name == "Channel" || t.info.name == "$Erased" || t.info.name == "TaskLocal"):
 			// A mutable value is compared by identity, not by what's in it right now. So are a channel and an `Atom`'s cell, which are no use to compare any other way,
 			// and a `TaskLocal`, which is a key told apart from others by being a different object, whatever its name.
 			strings.write_string(&b, "  return a == b;\n")
@@ -2113,7 +2113,7 @@ hides_its_insides :: proc(t: ^Type) -> bool {
 	erased :: proc(t: ^Type) -> bool {
 		t := canon(t)
 		if t.kind != .Named do return false
-		if t.info.is_prelude && t.info.name == "__Erased" do return true
+		if t.info.is_prelude && t.info.name == "$Erased" do return true
 		for a in t.args do if erased(a) do return true
 		return false
 	}
@@ -3052,8 +3052,8 @@ vtable :: proc(concrete, iface: ^Type) -> string {
 method_thunk :: proc(concrete, iface: ^Type, method_name: string, given: []^Type = nil) -> string {
 	declared := iface.info.methods[method_name]
 	if given == nil && len(own_tparams(declared)) > 0 do return "0"
-	if !has_made_method(concrete.info, method_name) && is_wire_method(method_name) do make_wire_methods(concrete.info) // what's generated for the wire, as `http.HttpError` asks for
-	own, _ := method_for(concrete.info, iface.info, method_name)
+	if method_name not_in concrete.info.methods do make_wire_methods(concrete.info) // what's generated for the wire, as `http.HttpError` asks for
+	own := concrete.info.methods[method_name]
 	from, to := own_params(own), concrete.args
 	iface_from, iface_to := iface.info.params, iface.args
 	identity := tprintf("vt %s:%s", key_apart(concrete, iface), type_key(iface))
@@ -3441,7 +3441,7 @@ key_apart :: proc(t: ^Type, iface: ^Type, method: ^Fn_Info = nil) -> string {
 	if method != nil do append(&methods, method)
 	if iface != nil {
 		for name in iface.info.methods {
-			if own, ok := method_for(t.info, iface.info, name); ok do append(&methods, own)
+			if own, ok := t.info.methods[name]; ok do append(&methods, own)
 		}
 	}
 	b := strings.builder_make(context.temp_allocator)
@@ -3587,7 +3587,7 @@ sees_through :: proc(t: ^Type) -> Seen {
 // what they hold on, show it or order it, and none of the `__` ones that marshalling makes.
 @(private = "file")
 tells_held :: proc(m: ^Fn_Info) -> bool {
-	return m.library != "prelude" && !(strings.has_prefix(m.name, "__") && !programs_own_fn(m))
+	return m.library != "prelude" && !strings.has_prefix(m.name, "$")
 }
 
 // A variant a call hands to a function that asks what a type is, as `asks` marks, is its union there, unless it's meant (see `taken_apart`).
@@ -4218,14 +4218,14 @@ emit_return :: proc(s: ^Stmt, v: Return_Stmt) {
 	take(value)
 	// The value is worked out before the `defer`s run. One that panics, or calls what fails an `assert`, unwinds from there instead of returning, and the value
 	// is released on the way, as nothing else will. Only with tasks, where a panic unwinds at all, and only where there's a `defer` to run.
-	release := release_of(ret_ct, "__returning")
+	release := release_of(ret_ct, "$returning")
 	deferred := false
 	for f in g.fc.frames do deferred ||= len(f.defers) > 0
 	if g.tasks && deferred && release != "" {
 		kept := local_name("r")
 		w("%s %s = %s;", ret_ct.name, kept, value)
 		value = kept
-		g.fc.returning, _ = strings.replace_all(release, "__returning", kept)
+		g.fc.returning, _ = strings.replace_all(release, "$returning", kept)
 	}
 	emit_unwind_all()
 	g.fc.returning = ""
@@ -4255,7 +4255,7 @@ emit_jump :: proc(is_continue: bool) {
 loop_bindings :: proc(s: ^Stmt, out: ^[dynamic]^Binding) {
 	v := s.v.(For_Stmt)
 	if v.index_name != "" && v.index_name != "_" do append(out, c.bindings[rawptr(uintptr(s) + 2)])
-	if !strings.has_prefix(v.name, "__item") {
+	if !strings.has_prefix(v.name, "$item") {
 		if v.name != "_" do append(out, c.bindings[s])
 		return
 	}
@@ -5740,7 +5740,7 @@ gen_call :: proc(e: ^Expr, v: Call) -> string {
 	switch res in e.res {
 	case Res_Call:
 		if made, ok := gen_expected(res); ok do return made
-		if res.f.pkg == c.prelude && res.f.name == "__callerName" && res.f.decl.body == nil do return string_literal(callers_name())
+		if res.f.pkg == c.prelude && res.f.name == "$callerName" && res.f.decl.body == nil do return string_literal(callers_name())
 		return gen_fn_call(e, v, res)
 	case Res_Variant_Call:
 		return gen_variant_call(e, res)
@@ -5888,7 +5888,7 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 			w("sl_panic_string(%s, %s);", where_text(e.pos), value)
 			emit_unwind_check()
 			return "0"
-		case "__embed":
+		case "$embed":
 			// Only ever written by the compiler, with both written out: see embedded.odin.
 			path, _ := res.slots[0].v.(String_Lit)
 			hash, _ := res.slots[1].v.(String_Lit)
@@ -6971,7 +6971,7 @@ never_unwinds :: proc(f: ^Fn_Info) -> bool {
 	// What a type's declaration says, which only makes values. `nameOf` isn't one of them, as the C of what called it before `shape` was is kept as it was.
 	if f.owner == nil && f.library == "prelude" {
 		switch f.name {
-		case "docOf", "interfacesOf", "ruleOf", "literalsOf", "__noRule", "__noLiterals": return true
+		case "docOf", "interfacesOf", "ruleOf", "literalsOf", "$noRule", "$noLiterals": return true
 		}
 	}
 	if f.owner == nil || f.library != "prelude" && !is_decimal_pkg(f.pkg) do return false
@@ -6980,7 +6980,7 @@ never_unwinds :: proc(f: ^Fn_Info) -> bool {
 		case "MutList":
 			return f.name == "push" || f.name == "empty" || f.name == "freeze"
 		case "Decimal":
-			return f.name == "normalized" || f.name == "abs" || f.name == "__parse"
+			return f.name == "normalized" || f.name == "abs" || f.name == "$parse"
 		}
 		return false
 	}
@@ -7043,8 +7043,8 @@ bound_method :: proc(f: ^Fn_Info, receiver: ^Expr, from, to: []^Type) -> (^Fn_In
 	if t.kind == .Named && t.info == option_info && f.owner != option_info do t = canon(t.args[0]) // `x?.label()`
 	if t.kind == .Variant do t = parent_of(t)
 	if (t.kind != .Named && t.kind != .Prim) || t.info == f.owner do return nil, nil, nil
-	if !has_made_method(t.info, f.name) && is_wire_method(f.name) do make_wire_methods(t.info)
-	own, ok := method_for(t.info, f.owner, f.name)
+	if f.name not_in t.info.methods && is_wire_method(f.name) do make_wire_methods(t.info)
+	own, ok := t.info.methods[f.name]
 	if !ok || !own.has_self || !refines_only(own, t.args, len(own_tparams(own)) > 0) do return nil, nil, nil
 	if len(own_tparams(own)) == 0 do return own, own_params(own), t.args
 	// A method with type parameters of its own is given the ones the call gave the interface's, in order, as `h.added<string, int>()` gives
@@ -7136,10 +7136,10 @@ builtin_panics :: proc(f: ^Fn_Info) -> bool {
 names_callers_place :: proc(f: ^Fn_Info) -> bool {
 	if f.library != "prelude" || f.decl.body == nil do return false
 	// What `any` panics about, as a rule it couldn't keep, is said at the test's line that asked for the value.
-	if f.owner == nil do return f.name == "any" || strings.has_prefix(f.name, "__any")
+	if f.owner == nil do return f.name == "any" || strings.has_prefix(f.name, "$any")
 	if f.owner.name == "Choices" do return true
 	switch tprintf("%s.%s", f.owner.name, f.name) {
-	case "List.__item", "MutList.__item", "Duration.millis", "Duration.seconds", "Duration.minutes", "Duration.hours":
+	case "List.$item", "MutList.$item", "Duration.millis", "Duration.seconds", "Duration.minutes", "Duration.hours":
 		return true
 	}
 	return false
@@ -8171,11 +8171,11 @@ known_condition :: proc(cond: ^Expr) -> (taken, known: bool) {
 	res, resolved := cond.res.(Res_Call)
 	if !resolved || res.f == nil || res.f.owner != nil || res.f.pkg != c.prelude || res.f.decl.body != nil do return false, false
 	switch res.f.name {
-	case "__isType":
+	case "$isType":
 		return types_equal(canon(mono(res.to[0])), canon(mono(res.to[1]))), true
-	case "__isVoid":
+	case "$isVoid":
 		return mono(res.to[0]).kind == .Void, true
-	case "__marked":
+	case "$marked":
 		return marked_key(res.to) in marks_known, true
 	}
 	return false, false
@@ -8900,11 +8900,11 @@ builtin_lends :: proc(f: ^Fn_Info) -> (mask: u8, leaf: bool) {
 	switch tprintf("%s.%s", f.owner != nil ? f.owner.name : "", f.name) {
 	case "string.byteAt", "string.charAt", "string.checkOffset", "string.peek", "string.toInt", "string.toFloat", "string.words", "string.lines", "string.slice", "Bytes.at", "Bytes.slice", "Bytes.toMut":
 		return 1, true
-	case "string.__asciiTrim", "string.__asciiTrimStart", "string.__asciiTrimEnd", "string.__unicodeTrim", "string.__unicodeTrimStart", "string.__unicodeTrimEnd", "string.__normalize":
+	case "string.$asciiTrim", "string.$asciiTrimStart", "string.$asciiTrimEnd", "string.$unicodeTrim", "string.$unicodeTrimStart", "string.$unicodeTrimEnd", "string.$normalize":
 		return 1, true
 	case "string.equalsIgnoringCase":
 		return 3, true
-	case "MutBytes.push", "MutBytes.truncate", "MutBytes.at", "MutBytes.set", "MutBytes.slice", "Decimal.__parse", "Decimal.round", "Decimal.movePoint", "Decimal.normalized", "Decimal.abs":
+	case "MutBytes.push", "MutBytes.truncate", "MutBytes.at", "MutBytes.set", "MutBytes.slice", "Decimal.$parse", "Decimal.round", "Decimal.movePoint", "Decimal.normalized", "Decimal.abs":
 		return 1, true
 	case "Decimal.divide":
 		return 3, true
@@ -9395,7 +9395,7 @@ marshal_target :: proc(inst: ^Instance, name: string) -> ^Instance {
 marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 	if t.kind == .Named && !t.info.is_prelude do make_wire_methods(t.info)
 	// A `json.Format`'s writer and reader are a type's own, or `Option`'s, `List`'s and `Map`'s, and whatever has no keys of its own uses the plain ones.
-	if name == "__writeJsonSpelled" || name == "__readJsonSpelled" {
+	if name == "$writeJsonSpelled" || name == "$readJsonSpelled" {
 		if t.kind == .Named && t.info.is_prelude {
 			helper := tprintf("%s%s", name, t.info == option_info ? "Option" : t.info.name)
 			if helper in c.prelude.fns {
@@ -9405,18 +9405,18 @@ marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 		} else if t.kind == .Named {
 			if f, ok := t.info.methods[name]; ok do return instance(f, t.info.params, t.args)
 		}
-		return marshal_target_of(t, name == "__writeJsonSpelled" ? "__writeJson" : "__readJson")
+		return marshal_target_of(t, name == "$writeJsonSpelled" ? "$writeJson" : "$readJson")
 	}
 	// `never` is what's settled on for a generic's `T` that's only in a parameter that was left out, as in `json: T? = None`. Nothing can reach it, but it must be valid C.
 	if t.kind == .Void || t.kind == .Never do return instance(marshal_helper(tprintf("%s_void", name)), nil, nil)
 	if is_decimal(t) do return decimal_wire(name)
 	if t.kind == .Prim {
 		helper := tprintf("%s_%s", name, type_name(t))
-		if name == "__writeJson" && helper not_in c.prelude.fns do return json_via(t)
-		if name == "__readJson" && helper not_in c.prelude.fns do return json_read_none(t)
+		if name == "$writeJson" && helper not_in c.prelude.fns do return json_via(t)
+		if name == "$readJson" && helper not_in c.prelude.fns do return json_read_none(t)
 		return instance(marshal_helper(helper), nil, nil)
 	}
-	if name == "__readJson" && t.kind != .Named do return json_read_none(t)
+	if name == "$readJson" && t.kind != .Named do return json_read_none(t)
 	if t.kind != .Named {
 		gen_error(aprintf("`%s` can't be encoded here", type_name(t)))
 		return instance(marshal_helper(tprintf("%s_void", name)), nil, nil)
@@ -9426,7 +9426,7 @@ marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 		helper := tprintf("%s%s", name, suffix)
 		// A record or a union the prelude declares as `Marshal`, as `Rule` and `Literal` are, with no helper of its own, is a program's: the
 		// prelude's template, made for it.
-		if tprintf("__marshal%s", suffix) not_in c.prelude.fns && helper not_in c.prelude.fns && t.info.type_decl != nil && (t.info.kind == .Record || t.info.kind == .Union) {
+		if tprintf("$marshal%s", suffix) not_in c.prelude.fns && helper not_in c.prelude.fns && t.info.type_decl != nil && (t.info.kind == .Record || t.info.kind == .Union) {
 			kind := "Record"
 			if t.info.kind == .Union {
 				only_names := true
@@ -9438,21 +9438,21 @@ marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 				return instance(f, f.tparams, []^Type{t})
 			}
 		}
-		if name == "__writeJson" && helper not_in c.prelude.fns do return json_via(t)
-		if name == "__readJson" && helper not_in c.prelude.fns do return json_read_none(t)
+		if name == "$writeJson" && helper not_in c.prelude.fns do return json_via(t)
+		if name == "$readJson" && helper not_in c.prelude.fns do return json_read_none(t)
 		f := marshal_helper(helper)
 		return instance(f, f.tparams, t.args)
 	}
-	if name == "__writeJson" && !has_made_method(t.info, name) {
+	if name == "$writeJson" && name not_in t.info.methods {
 		// A record's is the prelude's `__writeJsonRecord`, made for it, and a union's `__writeJsonNames` or `__writeJsonUnion`. One whose
 		// `Marshal` was refused was already reported at its declaration, and its `__marshal` has no body, so nothing is made that would
 		// report it again from inside the prelude.
-		if m, ok := t.info.methods["__marshal"]; ok && m.decl.is_generated && m.decl.body != nil && (t.info.kind == .Record || t.info.kind == .Union) {
-			writer := "__writeJsonRecord"
+		if m, ok := t.info.methods["$marshal"]; ok && m.decl.is_generated && m.decl.body != nil && (t.info.kind == .Record || t.info.kind == .Union) {
+			writer := "$writeJsonRecord"
 			if t.info.kind == .Union {
 				only_names := true
 				for v in t.info.variants do only_names = only_names && len(v.fields) == 0 && len(v.payload) == 0
-				writer = only_names ? "__writeJsonNames" : "__writeJsonUnion"
+				writer = only_names ? "$writeJsonNames" : "$writeJsonUnion"
 			}
 			f := marshal_helper(writer)
 			return instance(f, f.tparams, []^Type{t})
@@ -9461,7 +9461,7 @@ marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 	}
 	// A plain record's readers are the prelude's `__unmarshalRecord` and `__readJsonRecord`, made for it, and a union's `__unmarshalNames`
 	// and `__readJsonNames` or `__unmarshalUnion` and `__readJsonUnion`. A view's and a change's are still its own.
-	if (name == "__unmarshal" || name == "__readJson") && !has_made_method(t.info, name) && reads_as_fields(t.info) {
+	if (name == "$unmarshal" || name == "$readJson") && name not_in t.info.methods && reads_as_fields(t.info) {
 		kind := "Record"
 		if t.info.kind == .Union {
 			only_names := true
@@ -9471,10 +9471,10 @@ marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 		f := marshal_helper(tprintf("%s%s", name, kind))
 		return instance(f, f.tparams, []^Type{t})
 	}
-	if name == "__readJson" && !has_made_method(t.info, name) do return json_read_none(t)
+	if name == "$readJson" && name not_in t.info.methods do return json_read_none(t)
 	// A record's or a union's generated tree is a call of the prelude's template, which this calls directly, so the method is only what
 	// an interface's table holds.
-	if name == "__marshal" {
+	if name == "$marshal" {
 		if made := delegated_template(t.info.methods[name]); made != nil do return instance(made, made.tparams, []^Type{t})
 	}
 	return instance(t.info.methods[name], t.info.params, t.args)
@@ -9493,7 +9493,7 @@ decimal_wire :: proc(name: string) -> ^Instance {
 @(private = "file")
 reads_as_fields :: proc(info: ^Named_Info) -> bool {
 	if info.kind != .Record && info.kind != .Union || info.type_decl == nil || info.type_decl.derived != nil do return false
-	m, ok := info.methods["__marshal"]
+	m, ok := info.methods["$marshal"]
 	return ok && m.decl.is_generated && m.decl.body != nil
 }
 
@@ -9512,14 +9512,14 @@ delegated_template :: proc(m: ^Fn_Info) -> ^Fn_Info {
 // What has no reader of its own gives up, and goes the long way.
 @(private = "file")
 json_read_none :: proc(t: ^Type) -> ^Instance {
-	f := marshal_helper("__readJsonNo")
+	f := marshal_helper("$readJsonNo")
 	return instance(f, f.tparams, []^Type{t})
 }
 
 // What has no writer of its own goes through `__marshal`, as it did before there were writers.
 @(private = "file")
 json_via :: proc(t: ^Type) -> ^Instance {
-	f := marshal_helper("__writeJsonVia")
+	f := marshal_helper("$writeJsonVia")
 	return instance(f, f.tparams, []^Type{t})
 }
 
@@ -9529,7 +9529,7 @@ json_via :: proc(t: ^Type) -> ^Instance {
 marshal_union :: proc(t: ^Type) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	strings.write_string(&b, "  switch (a0.tag) {\n")
-	for m, i in t.members do sbprintf(&b, "  case %d: return %s(a0.as.m%d);\n", i, marshal_target_of(m, "__marshal").name, i)
+	for m, i in t.members do sbprintf(&b, "  case %d: return %s(a0.as.m%d);\n", i, marshal_target_of(m, "$marshal").name, i)
 	strings.write_string(&b, "  }\n  __builtin_unreachable();\n")
 	return strings.clone(strings.to_string(b))
 }
@@ -9541,10 +9541,10 @@ unmarshal_union :: proc(inst: ^Instance, t: ^Type) -> string {
 	takes: bit_set[Wire_Kind]
 	seen := make(map[^Named_Info]bool, context.temp_allocator)
 	for m in t.members do takes += wire_kinds(m, &seen)
-	sbprintf(&b, "  %s\n  %s\n  switch (%s(a0, a1, %d)) {{\n", retain_of(wire_ct, "a0"), retain_of(decoding_ct, "a1"), instance(marshal_helper("__unionKind"), nil, nil).name, transmute(u8)takes)
+	sbprintf(&b, "  %s\n  %s\n  switch (%s(a0, a1, %d)) {{\n", retain_of(wire_ct, "a0"), retain_of(decoding_ct, "a1"), instance(marshal_helper("$unionKind"), nil, nil).name, transmute(u8)takes)
 	for m in t.members {
 		for kind in wire_kinds(m, &seen) do sbprintf(&b, "  case %d:\n", int(kind))
-		member := marshal_target_of(m, "__unmarshal")
+		member := marshal_target_of(m, "$unmarshal")
 		sbprintf(&b, "    return %s(%s(a0, a1));\n", conversion(member.ret, inst.ret), member.name)
 	}
 	sbprintf(&b, "  }}\n  %s\n  %s\n  return (%s)%s;\n", release_of(wire_ct, "a0"), release_of(decoding_ct, "a1"), ctype(inst.ret).name, "{.tag = 1}")
@@ -9602,21 +9602,21 @@ described_qualifier :: proc(info: ^Named_Info) -> string {
 wire_target :: proc(inst: ^Instance) -> ^Instance {
 	t := inst.to[0]
 	if t.kind == .Prim && is_float_prim(t.prim) {
-		f := marshal_helper("__wireFloat")
+		f := marshal_helper("$wireFloat")
 		return instance(f, f.tparams, inst.to)
 	}
-	marshals := t.kind == .Prim ? is_decimal(t) || tprintf("__marshal_%s", type_name(t)) in c.prelude.fns : t.kind == .Named
+	marshals := t.kind == .Prim ? is_decimal(t) || tprintf("$marshal_%s", type_name(t)) in c.prelude.fns : t.kind == .Named
 	if marshals do marshals = can_be_written(t)
 	if marshals {
 		// `Bytes` anywhere in what's shown is shown as `<3 bytes>` here: a log line has no use for a base64 payload, which can be large or secret.
 		seen := make(map[^Named_Info]bool, context.temp_allocator)
 		if holds_bytes(t, &seen) {
-			f := marshal_helper("__wireShown")
+			f := marshal_helper("$wireShown")
 			return instance(f, f.tparams, inst.to)
 		}
-		return marshal_target(inst, "__marshal")
+		return marshal_target(inst, "$marshal")
 	}
-	f := marshal_helper("__shownWire")
+	f := marshal_helper("$shownWire")
 	return instance(f, f.tparams, inst.to)
 }
 
@@ -9739,15 +9739,15 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	r := ret_ct.name
 
 	switch key {
-	case ".__as":
+	case ".$as":
 		// What a pool holds is one engine's `Db` or the other's, as only those start with what `sloppy_db.h` asks of a connection.
 		named :: proc(t: ^Type) -> ^Named_Info {
 			t := canon(t)
 			return t.kind == .Named ? t.info : nil
 		}
-		if to := named(inst.to[1]); to != nil && to.name == "__DbAny" && is_sql_pkg(to.pkg) {
+		if to := named(inst.to[1]); to != nil && to.name == "$DbAny" && is_sql_pkg(to.pkg) {
 			from := named(inst.to[0])
-			if from == nil || !(from.name == "__DbAny" || from.name == "Db" && is_sql_pkg(from.pkg)) do gen_error(aprintf("a `Pool` is for a database's connections, and its `open` makes a `%s`", type_name(inst.to[0])))
+			if from == nil || !(from.name == "$DbAny" || from.name == "Db" && is_sql_pkg(from.pkg)) do gen_error(aprintf("a `Pool` is for a database's connections, and its `open` makes a `%s`", type_name(inst.to[0])))
 		}
 		// Only a `TaskLocal`'s frames hold one type as another, and then it takes a cast.
 		if ctype(inst.to[0]) != ret_ct do return aprintf("  return (%s)a0;\n", r), true
@@ -9756,17 +9756,17 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		shown := ctype(inst.to[0])
 		release := release_of(shown, "a0")
 		return aprintf("  SlBuilder b;\n  sl_b_init(&b);\n  %s\n%s  return sl_b_finish(&b);\n", interpolate_call(inst.to[0], "&b", "a0", inside = true), release != "" ? tprintf("  %s\n", release) : ""), true
-	case ".__isVoid":
+	case ".$isVoid":
 		return aprintf("  return %d;\n", inst.to[0].kind == .Void ? 1 : 0), true
-	case ".__callerName":
+	case ".$callerName":
 		// Only reached as a value, where no call says whose it is.
 		return aprintf("  return %s;\n", string_literal("")), true
-	case ".__isType":
+	case ".$isType":
 		return aprintf("  return %d;\n", types_equal(canon(inst.to[0]), canon(inst.to[1])) ? 1 : 0), true
-	case ".__asSame":
+	case ".$asSame":
 		if types_equal(canon(inst.to[0]), canon(inst.to[1])) do return "  return a0;\n", true
 		return aprintf("  sl_panic(\"__asSame\", \"`%s` isn't `%s`\");\n", type_name(inst.to[0]), type_name(inst.to[1])), true
-	case ".__typeName":
+	case ".$typeName":
 		t := canon(inst.to[0])
 		b := strings.builder_make(context.temp_allocator)
 		if t.kind == .Set {
@@ -9779,16 +9779,16 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		if rel := release_of(ctype(t), "a0"); rel != "" do sbprintf(&b, "  %s\n", rel)
 		strings.write_string(&b, "  return out;\n")
 		return strings.clone(strings.to_string(b)), true
-	case ".__wireOf":
+	case ".$wireOf":
 		return aprintf("  return %s(a0);\n", wire_target(inst).name), true
-	case ".__locals":
+	case ".$locals":
 		// One slot, per task if there are tasks. Without them it's here, so a program that uses this and no tasks doesn't link the scheduler.
 		if !g.tasks && !g.locals_declared {
 			g.locals_declared = true
 			strings.write_string(&g.protos, "static SlObj *sl_locals;\n")
 		}
 		return aprintf("  SlObj *held = %s;\n  %s r = {{.tag = held ? 0 : 1}};\n  if (held) {{\n    sl_retain(held);\n    r.as.v_f_Some.p0 = (void *)held;\n  }}\n  return r;\n", g.tasks ? "sl_task_locals()" : "sl_locals", r), true
-	case ".__setLocals":
+	case ".$setLocals":
 		if !g.tasks && !g.locals_declared {
 			g.locals_declared = true
 			strings.write_string(&g.protos, "static SlObj *sl_locals;\n")
@@ -9798,7 +9798,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 			frames_for_core()
 		}
 		return aprintf("  SlObj *next = a0.tag == 0 ? (SlObj *)a0.as.v_f_Some.p0 : NULL;\n  %s\n  return 0;\n", g.tasks ? "sl_task_set_locals(next);" : "SlObj *was = sl_locals;\n  sl_locals = next;\n  sl_release(was);"), true
-	case ".__shownDepth":
+	case ".$shownDepth":
 		// The task's own, as a type's `marshal` can wait while another task writes JSON. Without tasks there's only one, in a slot here.
 		if g.tasks do return "  return sl_task_shown(a0);\n", true
 		if !g.shown_declared {
@@ -9806,18 +9806,18 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 			strings.write_string(&g.protos, "static int64_t sl_shown_depth;\n")
 		}
 		return "  sl_shown_depth += a0;\n  return sl_shown_depth;\n", true
-	case ".__same":
+	case ".$same":
 		return "  bool same = a0 == a1;\n  sl_release(a0);\n  sl_release(a1);\n  return same;\n", true
-	case ".__marshal":
+	case ".$marshal":
 		if t := canon(inst.to[0]); t.kind == .Set do return marshal_union(t), true
-		return aprintf("  return %s(a0);\n", marshal_target(inst, "__marshal").name), true
-	case ".__unmarshal":
+		return aprintf("  return %s(a0);\n", marshal_target(inst, "$marshal").name), true
+	case ".$unmarshal":
 		if t := canon(inst.to[0]); t.kind == .Set do return unmarshal_union(inst, t), true
-		return aprintf("  return %s(a0, a1);\n", marshal_target(inst, "__unmarshal").name), true
-	case ".__readJson":
+		return aprintf("  return %s(a0, a1);\n", marshal_target(inst, "$unmarshal").name), true
+	case ".$readJson":
 		if t := canon(inst.to[0]); t.kind == .Set do return aprintf("  return %s(a0);\n", json_read_none(t).name), true
-		return aprintf("  return %s(a0);\n", marshal_target(inst, "__readJson").name), true
-	case ".__writeJson", ".__writeJsonSpelled":
+		return aprintf("  return %s(a0);\n", marshal_target(inst, "$readJson").name), true
+	case ".$writeJson", ".$writeJsonSpelled":
 		name := f.name
 		if t := canon(inst.to[0]); t.kind == .Set {
 			b := strings.builder_make(context.temp_allocator)
@@ -9827,16 +9827,16 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 			return strings.clone(strings.to_string(b)), true
 		}
 		return aprintf("  return %s(a0, a1);\n", marshal_target(inst, name).name), true
-	case ".__readJsonSpelled":
+	case ".$readJsonSpelled":
 		if t := canon(inst.to[0]); t.kind == .Set do return aprintf("  return %s(a0);\n", json_read_none(t).name), true
-		return aprintf("  return %s(a0);\n", marshal_target(inst, "__readJsonSpelled").name), true
+		return aprintf("  return %s(a0);\n", marshal_target(inst, "$readJsonSpelled").name), true
 	case ".nameOf":
 		return aprintf("  return %s;\n", string_literal(described_name(inst.to[0]))), true
 	case ".docOf":
 		return aprintf("  return %s;\n", string_literal(type_doc(canon(inst.to[0])))), true
 	case ".ruleOf", ".literalsOf":
 		// What only a type's declaration says, made for it the first time it's asked: see `make_fact_methods`. A type with nothing to say gets the prelude's.
-		method, none := f.name == "ruleOf" ? "__rule" : "__literals", f.name == "ruleOf" ? "__noRule" : "__noLiterals"
+		method, none := f.name == "ruleOf" ? "$rule" : "$literals", f.name == "ruleOf" ? "$noRule" : "$noLiterals"
 		t := canon(inst.to[0])
 		answer := marshal_helper(none)
 		answer_inst: ^Instance
@@ -9870,44 +9870,44 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		laid := constant_strings(inst, names[:])
 		g.interfaces_laid_out[strings.clone(same)] = laid
 		return laid, true
-	case ".__mark":
+	case ".$mark":
 		// Its being in the program is all it does: made only when something reached calls it.
 		g.marks[strings.clone(mark_key(inst))] = true
 		return "  return 0;\n", true
-	case ".__marked":
+	case ".$marked":
 		return aprintf("  return %s;\n", mark_key(inst) in marks_known ? "true" : "false"), true
-	case ".__variantNames":
+	case ".$variantNames":
 		t := canon(inst.to[0])
 		names := make([dynamic]string, context.temp_allocator)
 		if t.kind == .Named do for v in t.info.variants do append(&names, v.name)
 		// A long list, as ISO 4217's currencies are, is said by its count and ends, as a client's error shouldn't be a page.
 		if len(names) > 12 do return aprintf("  return %s;\n", string_literal(fmt.tprintf("%d names, from %s to %s", len(names), names[0], names[len(names) - 1]))), true
 		return aprintf("  return %s;\n", string_literal(strings.join(names[:], ", ", context.temp_allocator))), true
-	case ".__ruleCode", ".__ruleMessage":
+	case ".$ruleCode", ".$ruleMessage":
 		// What a reader says when a record breaks its rule, which only the declaration knows: its `else`.
 		t := canon(inst.to[0])
 		d := t.kind == .Named ? t.info.type_decl : nil
 		text := ""
 		if d != nil && d.rule != nil {
-			if f.name == "__ruleCode" do text = d.rule_code != "" ? d.rule_code : "invalid"
+			if f.name == "$ruleCode" do text = d.rule_code != "" ? d.rule_code : "invalid"
 			else do text = d.rule_message != "" ? d.rule_message : "this value isn't valid"
 		}
 		return aprintf("  return %s;\n", string_literal(text)), true
-	case ".__anyRefused", ".__anySize", ".__anyDraw", ".__anyDrawAs", ".__anyLabel", ".__anyTelling", ".__anyTell", ".__anyGaveUp":
+	case ".$anyRefused", ".$anySize", ".$anyDraw", ".$anyDrawAs", ".$anyLabel", ".$anyTelling", ".$anyTell", ".$anyGaveUp":
 		g.any_used = true
 		switch f.name {
-		case "__anyRefused": return "  return sl_any_refused();\n", true
-		case "__anySize": return "  return sl_any_size();\n", true
-		case "__anyDraw": return "  return sl_any_draw(a0);\n", true
-		case "__anyDrawAs": return "  return sl_any_draw_as(a0, a1);\n", true
-		case "__anyLabel": return "  return sl_any_label();\n", true
-		case "__anyTelling": return "  return sl_any_telling();\n", true
-		case "__anyGaveUp": return "  sl_any_gave_up();\n  return 0;\n", true
+		case "$anyRefused": return "  return sl_any_refused();\n", true
+		case "$anySize": return "  return sl_any_size();\n", true
+		case "$anyDraw": return "  return sl_any_draw(a0);\n", true
+		case "$anyDrawAs": return "  return sl_any_draw_as(a0, a1);\n", true
+		case "$anyLabel": return "  return sl_any_label();\n", true
+		case "$anyTelling": return "  return sl_any_telling();\n", true
+		case "$anyGaveUp": return "  sl_any_gave_up();\n  return 0;\n", true
 		}
 		return "  sl_any_tell(a0, a1);\n  sl_release(a1);\n  sl_release(a0);\n  return 0;\n", true
-	case ".__anyNearest":
+	case ".$anyNearest":
 		return aprintf("  return %d;\n", any_nearest(canon(inst.to[0]))), true
-	case ".__ruleBound":
+	case ".$ruleBound":
 		// One answer for each field, by its position, and each of its bounds: a type with no rule has none, and gets what having none says.
 		b := strings.builder_make(context.temp_allocator)
 		strings.write_string(&b, "  switch (a0 * 8 + a1) {\n")
@@ -9918,9 +9918,9 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		for n, which in rule_bound_words(no_bounds()) do sbprintf(&b, "  case %d: return %s;\n", which, int64_text(n))
 		strings.write_string(&b, "  }\n  return 0;\n")
 		return strings.clone(strings.to_string(b)), true
-	case ".__ruleWritten":
+	case ".$ruleWritten":
 		return aprintf("  return %s;\n", string_literal(rule_written(canon(inst.to[0])))), true
-	case ".__ruleReads":
+	case ".$ruleReads":
 		// And the fields the rule reads, as a list laid out once, as a constant one is.
 		t := canon(inst.to[0])
 		names: []string
@@ -9930,35 +9930,35 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return constant_strings(inst, names), true
 	case ".print":
 		return "  sl_print(a0);\n  return 0;\n", true
-	case "string.__asciiLower":
+	case "string.$asciiLower":
 		return "  return sl_string_lower(a0);\n", true
-	case "string.__asciiUpper":
+	case "string.$asciiUpper":
 		return "  return sl_string_upper(a0);\n", true
-	case "string.__asciiTrim":
+	case "string.$asciiTrim":
 		return "  return sl_string_trim(a0);\n", true
-	case "string.__asciiTrimStart":
+	case "string.$asciiTrimStart":
 		return "  return sl_string_trim_ends(a0, true, false);\n", true
-	case "string.__asciiTrimEnd":
+	case "string.$asciiTrimEnd":
 		return "  return sl_string_trim_ends(a0, false, true);\n", true
 	// Unicode's, which link sl_unicode.c. The public case and trim functions are written in Sloppy, and call these on their `ascii:` parameter.
-	case "string.__unicodeLower", "string.__unicodeUpper", "string.caseFold", "string.__unicodeTrim", "string.__unicodeTrimStart", "string.__unicodeTrimEnd", "string.equalsIgnoringCase", "string.__normalize", "Char.__unicode", "Char.__unicodeCase", "Char.isWhitespace":
+	case "string.$unicodeLower", "string.$unicodeUpper", "string.caseFold", "string.$unicodeTrim", "string.$unicodeTrimStart", "string.$unicodeTrimEnd", "string.equalsIgnoringCase", "string.$normalize", "Char.$unicode", "Char.$unicodeCase", "Char.isWhitespace":
 		g.needs_unicode = true
 		switch f.name {
-		case "__unicodeLower":
+		case "$unicodeLower":
 			return "  return sl_unicode_lower(a0);\n", true
-		case "__unicodeUpper":
+		case "$unicodeUpper":
 			return "  return sl_unicode_upper(a0);\n", true
 		case "caseFold":
 			return "  return sl_unicode_fold(a0);\n", true
-		case "__unicodeTrim", "__unicodeTrimStart", "__unicodeTrimEnd":
-			return aprintf("  return sl_unicode_trim(a0, %s, %s);\n", f.name == "__unicodeTrimEnd" ? "false" : "true", f.name == "__unicodeTrimStart" ? "false" : "true"), true
+		case "$unicodeTrim", "$unicodeTrimStart", "$unicodeTrimEnd":
+			return aprintf("  return sl_unicode_trim(a0, %s, %s);\n", f.name == "$unicodeTrimEnd" ? "false" : "true", f.name == "$unicodeTrimStart" ? "false" : "true"), true
 		case "equalsIgnoringCase":
 			return "  return sl_unicode_equal_folded(a0, a1);\n", true
-		case "__normalize":
+		case "$normalize":
 			return "  return sl_unicode_normalize(a0, a1);\n", true
-		case "__unicode":
+		case "$unicode":
 			return "  return sl_unicode_props(a0);\n", true
-		case "__unicodeCase":
+		case "$unicodeCase":
 			return "  return sl_unicode_char_case(a0, a1);\n", true
 		case:
 			return "  return sl_unicode_white(a0);\n", true
@@ -9995,7 +9995,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return aprintf("  int64_t at = 0;\n  SlString *e = sl_fs_%s(a0, &at, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  else r.as.v_f_Ok.p0 = at;\n  return r;\n", f.name, fs_runner(), r), true
 	case "fs.sync":
 		return aprintf("  SlString *e = sl_fs_sync(a0, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  return r;\n", fs_runner(), r), true
-	case "fs.__run":
+	case "fs.$run":
 		// Between two steps a task yields, and a cancelled one stops, as at any other wait. Not where yielding is a panic: there C holds everything up as it always has.
 		job := release_of(ctype(inst.params[0]), "a0")
 		if g.tasks do return aprintf("  if (sl_fs_job_begun(a0->handle) && !sl_task_held()) {{\n    sl_yield();\n    if (sl_unwinding) {{\n      %s\n      return false;\n    }}\n  }}\n  bool more = sl_fs_job_run(a0->handle, sl_blocking_fs);\n  %s\n  return more;\n", job, job), true
@@ -10021,7 +10021,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return "  return sl_string_slice(a0, a1, a2.tag == 0 ? a2.as.v_f_Some.p0 : INT64_MAX);\n", true
 	case "float.fixed":
 		return "  return sl_float_fixed(a0, a1);\n", true
-	case "Decimal.__parse":
+	case "Decimal.$parse":
 		return aprintf("  SlDecimal d = {{0, 0}};\n  const char *why = sl_dec_parse(&d, a0->bytes, a0->len);\n  %s r = {{.tag = why ? 1 : 0}};\n  if (why) r.as.v_f_Err.p0 = sl_string_copy(why, (int64_t)strlen(why));\n  else r.as.v_f_Ok.p0 = d;\n  return r;\n", r), true
 	case "Decimal.fromFloat":
 		return aprintf("  %s r = {{.tag = 1}};\n  if (isfinite(a0)) {{\n    SlDecimal d = {{0, 0}};\n    const char *why = sl_dec_from_double(&d, a0);\n    if (why) sl_panic(sl_where, why);\n    r.tag = 0;\n    r.as.v_f_Some.p0 = d;\n  }}\n  return r;\n", r), true
@@ -10050,7 +10050,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return "  float narrow = (float)a0;\n  uint32_t bits;\n  memcpy(&bits, &narrow, sizeof bits);\n  return (int64_t)bits;\n", true
 	case "float.fromBits32":
 		return "  if ((uint64_t)a0 > 0xFFFFFFFFu) {\n    char why[96];\n    snprintf(why, sizeof why, \"%lld isn't the bits of a binary32, which go from 0 to 4294967295\", (long long)a0);\n    sl_panic(sl_where, why);\n  }\n  uint32_t bits = (uint32_t)a0;\n  float narrow;\n  memcpy(&narrow, &bits, sizeof narrow);\n  return (double)narrow;\n", true
-	case ".__intRadix":
+	case ".$intRadix":
 		return "  return sl_int_radix(a0, a1);\n", true
 	case "string.byteAt":
 		if !g.tasks do return "  if ((uint64_t)a1 < (uint64_t)a0->len) return (unsigned char)a0->bytes[a1];\n  sl_string_byte_at(a0, a1);\n  __builtin_unreachable();\n", true
@@ -10107,9 +10107,9 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		case "split": call = "sl_string_split_on(a0, a1, "
 		}
 		return aprintf("  T%d *out = list_new_%d(8);\n  %s(SlStringList *)out);\n  return out;\n", ret_ct.id, ret_ct.id, call), true
-	case "fs.list", "fs.__entries":
+	case "fs.list", "fs.$entries":
 		list := ctype(canon(inst.ret.args[0]))
-		return aprintf("  T%d *out = list_new_%d(8);\n  SlString *e = sl_list_dir(a0, %s, (SlStringList *)out, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) {{\n    sl_release(out);\n    r.as.v_f_Err.p0 = e;\n  }} else {{\n    r.as.v_f_Ok.p0 = out;\n  }}\n  return r;\n", list.id, list.id, key == "fs.__entries" ? "true" : "false", fs_runner(), r), true
+		return aprintf("  T%d *out = list_new_%d(8);\n  SlString *e = sl_list_dir(a0, %s, (SlStringList *)out, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) {{\n    sl_release(out);\n    r.as.v_f_Err.p0 = e;\n  }} else {{\n    r.as.v_f_Ok.p0 = out;\n  }}\n  return r;\n", list.id, list.id, key == "fs.$entries" ? "true" : "false", fs_runner(), r), true
 	case "fs.exists":
 		return aprintf("  return sl_path_exists(a0, %s);\n", fs_runner()), true
 	case "fs.isFile":
@@ -10121,7 +10121,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case "env.get":
 		return aprintf("  SlString *value = sl_env_get(a0);\n  %s r = {{.tag = value ? 0 : 1}};\n  if (value) r.as.v_f_Some.p0 = value;\n  return r;\n", r), true
 	// Here and not in the runtime, so only a program that asks for every variable has this.
-	case "env.__name":
+	case "env.$name":
 		return aprintf("  extern char **environ;\n  %s r = {{.tag = 1}};\n  for (int64_t i = 0; a0 >= 0 && environ && environ[i]; i++) {{\n    if (i < a0) continue;\n    const char *equals = strchr(environ[i], '=');\n    r.tag = 0;\n    r.as.v_f_Some.p0 = sl_string_copy(environ[i], equals ? (int64_t)(equals - environ[i]) : 0);\n    break;\n  }}\n  return r;\n", r), true
 	case ".sleep":
 		g.needs_tasks = true
@@ -10129,106 +10129,106 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case ".yield":
 		g.needs_tasks = true
 		return "  sl_yield();\n  return 0;\n", true
-	case ".__clockNanos":
+	case ".$clockNanos":
 		g.needs_tasks = true
 		return "  return (int64_t)sl_now_ns();\n", true
-	case ".__stdinOnTasks":
+	case ".$stdinOnTasks":
 		return g.tasks ? "  sl_stdin_wait_hook = sl_stdin_wait;\n  sl_stdin_read_hook = sl_stdin_read;\n  return 0;\n" : "  return 0;\n", true
 	case "program.stopping":
 		g.needs_tasks = true
 		return "  return sl_program_stopping();\n", true
-	case "program.__waitForStop":
+	case "program.$waitForStop":
 		g.needs_tasks = true
 		return "  return sl_program_wait_for_stop(a0);\n", true
 	case "program.stop":
 		g.needs_tasks = true
 		return "  sl_program_stop();\n  return 0;\n", true
-	case ".__holdStill":
+	case ".$holdStill":
 		g.needs_tasks = true
 		return "  sl_hold_still(a0);\n  sl_release(a0);\n  return 0;\n", true
-	case ".__hashOf":
+	case ".$hashOf":
 		key_ct := ctype(inst.params[0])
 		need_hash(key_ct)
 		return aprintf("  int64_t h = (int64_t)(hash_%d(a0) & 0x7fffffffffffffffULL);\n  %s\n  return h;\n", key_ct.id, release_of(key_ct, "a0")), true
-	case ".__isShared":
+	case ".$isShared":
 		return "  bool shared = (((SlObj *)a0)->flags & SL_SHARED) != 0;\n  sl_release(a0);\n  return shared;\n", true
-	case ".__markShared":
+	case ".$markShared":
 		// Only a program that sends something to another core can have anything shared. The runtime sets this pointer when it does, so a program that
 		// doesn't never calls it, and doesn't link the code it points to.
 		return "  void (*share)(SlObj *) = __atomic_load_n(&sl_share_loudly, __ATOMIC_RELAXED);\n  if (share) share(&a0->h);\n  sl_release(a0);\n  return 0;\n", true
-	case ".__atomRead":
+	case ".$atomRead":
 		return "  if (SL_UNLIKELY(((SlObj *)a0)->flags & SL_SHARED)) sl_atom_value_lock(a0);\n  sl_release(a0);\n  return 0;\n", true
-	case ".__atomReadDone":
+	case ".$atomReadDone":
 		return "  if (SL_UNLIKELY(((SlObj *)a0)->flags & SL_SHARED)) sl_atom_value_unlock(a0);\n  sl_release(a0);\n  return 0;\n", true
-	case ".__atomWriteBegin":
+	case ".$atomWriteBegin":
 		return "  sl_atom_write_begin(a0);\n  sl_release(a0);\n  return 0;\n", true
-	case ".__atomWriteEnd":
+	case ".$atomWriteEnd":
 		return "  sl_atom_write_end(a0);\n  sl_release(a0);\n  return 0;\n", true
-	case ".__atomAloneBegin":
+	case ".$atomAloneBegin":
 		return "  sl_atom_alone_begin(a0);\n  sl_release(a0);\n  return 0;\n", true
-	case ".__atomAloneEnd":
+	case ".$atomAloneEnd":
 		return "  sl_atom_alone_end(a0);\n  sl_release(a0);\n  return 0;\n", true
-	case ".__parallelStart":
+	case ".$parallelStart":
 		g.needs_tasks = true
 		g.needs_shares = true
 		return aprintf("  %s running = sl_parallel_start(a0, a1, a2);\n  sl_release(a0);\n  return running;\n", r), true
-	case ".__parallelWait":
+	case ".$parallelWait":
 		g.needs_tasks = true
 		return "  sl_parallel_wait(a0);\n  sl_release(a0);\n  return 0;\n", true
-	case ".__panicAtCaller":
+	case ".$panicAtCaller":
 		g.needs_tasks = true
 		return "  sl_panic_string_soft(sl_where, a0);\n  return 0;\n", true
-	case ".__askedInABuild":
+	case ".$askedInABuild":
 		return g.asked_in_a_build ? "  return true;\n" : "  return false;\n", true
-	case ".__where":
+	case ".$where":
 		return "  return (int64_t)(intptr_t)sl_where;\n", true
-	case ".__panicAt":
+	case ".$panicAt":
 		return "  sl_panic_string((const char *)(intptr_t)a0, a1);\n  return 0;\n", true
-	case ".__notOnOtherCore":
+	case ".$notOnOtherCore":
 		g.needs_tasks = true
 		return "  if (sl_worker_thread) sl_panic_string_soft(sl_where, a0);\n  else sl_release(a0);\n  return 0;\n", true
-	case ".__parallelFor":
+	case ".$parallelFor":
 		g.needs_tasks = true
 		g.needs_shares = true
 		return "  sl_parallel_for(a2, a0, a1);\n  sl_release(a2);\n  return 0;\n", true
-	case ".__panicHeld":
+	case ".$panicHeld":
 		g.needs_tasks = true
 		return "  sl_panic_held(a0);\n  return 0;\n", true
 	// What a `Cancel` holds is the runtime's, behind an `__Erased`, so it's freed like anything else once nothing holds it.
-	case ".__cancelNew":
+	case ".$cancelNew":
 		g.needs_tasks = true
 		return aprintf("  return (%s)sl_cancel_new(a0);\n", r), true
-	case ".__cancelCancel":
+	case ".$cancelCancel":
 		g.needs_tasks = true
 		return "  sl_cancel_cancel((SlCancel *)a0);\n  sl_release(a0);\n  return 0;\n", true
-	case ".__cancelState":
+	case ".$cancelState":
 		g.needs_tasks = true
 		return "  int64_t state = sl_cancel_state((SlCancel *)a0);\n  sl_release(a0);\n  return state;\n", true
-	case ".__cancelRun":
+	case ".$cancelRun":
 		g.needs_tasks = true
 		return "  int64_t why = sl_cancel_run((SlCancel *)a0, a1);\n  sl_release(a1);\n  sl_release(a0);\n  return why;\n", true
-	case ".__cancelWatch":
+	case ".$cancelWatch":
 		g.needs_tasks = true
 		return "  sl_fd_watch_gone((int)a1, (SlCancel *)a0);\n  sl_release(a0);\n  return 0;\n", true
-	case ".__cancelUnwatch":
+	case ".$cancelUnwatch":
 		g.needs_tasks = true
 		return "  sl_fd_unwatch_gone((int)a0);\n  return 0;\n", true
-	case ".__cancelHeld":
+	case ".$cancelHeld":
 		g.needs_tasks = true
 		return "  return (int64_t)(intptr_t)a0;\n", true
-	case ".__cancelDue":
+	case ".$cancelDue":
 		g.needs_tasks = true
 		return "  int64_t due = sl_cancel_due((SlCancel *)a0);\n  sl_release(a0);\n  return due;\n", true
-	case ".__fixtureUse":
+	case ".$fixtureUse":
 		g.needs_tasks = true
 		return aprintf("  SlString *said = NULL;\n  int kind = sl_fixture_ask(a0, &said);\n  sl_release(a0);\n  %s r = {{.tag = kind ? 1 : 0}};\n  if (kind) r.as.v_f_Err.p0 = said; else r.as.v_f_Ok.p0 = said;\n  return r;\n", ret_ct.name), true
-	case ".__fixtureHostGive":
+	case ".$fixtureHostGive":
 		g.needs_tasks = true
 		return aprintf("  sl_host_say(\"ok\", a0->bytes, (size_t)a0->len);\n  sl_host_wait();\n  sl_release(a0);\n  %s r = {{.tag = 0}};\n  return r;\n", ret_ct.name), true
-	case ".__fixtureHostSkip":
+	case ".$fixtureHostSkip":
 		g.needs_tasks = true
 		return aprintf("  sl_host_skipped = true;\n  sl_host_say(\"skip\", a0->bytes, (size_t)a0->len);\n  %s r = {{.tag = 1}};\n  r.as.v_f_Err.p0 = a0;\n  return r;\n", ret_ct.name), true
-	case ".__background":
+	case ".$background":
 		g.needs_tasks = true
 		return "  sl_background_spawn(a0);\n  return 0;\n", true
 	case ".catchPanic":
@@ -10259,7 +10259,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 			write = aprintf("a2 ? sl_write_atomic(a0, a1, %s) : %s", fs_runner(), write)
 		}
 		return aprintf("  SlString *e = %s;\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  return r;\n", write, r), true
-	case "fs.__makeTemp":
+	case "fs.$makeTemp":
 		g.needs_atomic_or_temp = true
 		return aprintf("  SlString *e = NULL;\n  SlString *out = sl_fs_temp(a0, a1, a2, &e, %s);\n  %s r = {{.tag = e ? 1 : 0}};\n  if (e) r.as.v_f_Err.p0 = e;\n  else r.as.v_f_Ok.p0 = out;\n  return r;\n", fs_runner(), r), true
 	}
@@ -10274,15 +10274,15 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		return "  sl_scope_cancel(a0);\n  sl_release(a0);\n  return 0;\n", true
 	case "Scope.onEnd":
 		return "  sl_scope_on_end(a0, a1);\n  sl_release(a0);\n  return 0;\n", true
-	case "Channel.__trySend":
+	case "Channel.$trySend":
 		return aprintf("  bool ok = sl_chan_try_send(a0, &a1);\n  if (!ok) {{ %s }}\n  sl_release(a0);\n  return ok;\n", release_of(ctype(self_type.args[0]), "a1")), true
-	case "Channel.__recvWithin":
+	case "Channel.$recvWithin":
 		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_chan_recv_within(a0, &r.as.v_f_Some.p0, a1)) r.tag = 0;\n  sl_release(a0);\n  return r;\n", r), true
-	case "Channel.__isClosed":
+	case "Channel.$isClosed":
 		return "  bool closed = sl_chan_is_closed(a0);\n  sl_release(a0);\n  return closed;\n", true
-	case "Channel.__send", "Channel.__sendIfOpen":
+	case "Channel.$send", "Channel.$sendIfOpen":
 		item := ctype(self_type.args[0])
-		return aprintf("  bool ok = sl_chan_send(a0, &a1);\n  if (!ok) {{ %s }}\n  sl_release(a0);\n  return %s;\n", release_of(item, "a1"), f.name == "__send" ? "0" : "ok"), true
+		return aprintf("  bool ok = sl_chan_send(a0, &a1);\n  if (!ok) {{ %s }}\n  sl_release(a0);\n  return %s;\n", release_of(item, "a1"), f.name == "$send" ? "0" : "ok"), true
 	case "Channel.recv":
 		return aprintf("  %s r = {{.tag = 1}};\n  if (sl_chan_recv(a0, &r.as.v_f_Some.p0)) r.tag = 0;\n  sl_release(a0);\n  return r;\n", r), true
 	case "Channel.close":
@@ -10418,7 +10418,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 // made anew down to it, for tasks.c to hand on. It's only in a program that holds one, and only called when that happens.
 @(private = "file")
 frames_for_core :: proc() {
-	t := intern(Type{kind = .Named, info = option_info.pkg.types["__LocalFrame"]})
+	t := intern(Type{kind = .Named, info = option_info.pkg.types["$LocalFrame"]})
 	ct := ctype(t)
 	struct_name := strings.trim_suffix(ct.name, " *")
 	key, value, rest := t.info.fields[0], t.info.fields[1], t.info.fields[2]
@@ -11823,7 +11823,7 @@ emit_test_main :: proc(file: ^Source_File, b: ^strings.Builder) {
 		strings.write_string(b, "  sl_fixture_self = realpath(argv[0], NULL);\n  if (argc == 3 && strcmp(argv[1], \"--fixture\") == 0) {\n    bool hosted = false;\n    int failed = 0;\n")
 		// A host ends as the tests do: what it failed with is released once it's been said, and so is what its libraries hold, before what's left is counted.
 		for f in c.run_fixtures {
-			host := instance(f.pkg.fns[strings.trim_prefix(f.name, "__fixture_use_")], nil, nil)
+			host := instance(f.pkg.fns[strings.trim_prefix(f.name, "$fixture_use_")], nil, nil)
 			ret := ctype(host.ret)
 			sbprintf(b, "    if (strcmp(argv[2], %s) == 0) {{ %s r = %s(); failed = sl_host_finished(r.tag != 0 ? (SlString *)r.as.v_f_Err.p0 : NULL); %s hosted = true;%s }}\n", c_string(f.decl.fixture_key), ret.name, host.name, release_of(ret, "r"), test_since ? tprintf(" sl_cover_hosted(argv[2], %s);", c_string(host.name)) : "")
 		}
@@ -11953,7 +11953,7 @@ fixture_hashes :: proc(program: string) -> string {
 	asks := make(map[string]string, context.temp_allocator)
 	hosts := make(map[^Fn_Info]string, context.temp_allocator)
 	for f in c.run_fixtures {
-		hosts[f] = instance(f.pkg.fns[strings.trim_prefix(f.name, "__fixture_use_")], nil, nil).name
+		hosts[f] = instance(f.pkg.fns[strings.trim_prefix(f.name, "$fixture_use_")], nil, nil).name
 		if asked, ok := g.instances[tprintf("%p", f)]; ok do asks[asked.name] = hosts[f]
 	}
 	b := strings.builder_make()
@@ -11994,7 +11994,7 @@ function_hashes :: proc(program: string) -> map[string]u64 {
 hashes_by_function :: proc(definitions: map[string]string, stops: map[string]int) -> map[string]u64 {
 	asks := make(map[string]string, context.temp_allocator)
 	for f in c.run_fixtures {
-		host := instance(f.pkg.fns[strings.trim_prefix(f.name, "__fixture_use_")], nil, nil).name
+		host := instance(f.pkg.fns[strings.trim_prefix(f.name, "$fixture_use_")], nil, nil).name
 		if asked, ok := g.instances[tprintf("%p", f)]; ok do asks[asked.name] = host
 	}
 	nodes := c_graph(definitions)

@@ -98,4 +98,11 @@ step "{who} checks out" (cart: Cart, who: Shopper) {
   cart.customer = who.name
 }
 
+// What a line's name is underneath is the compiler's own, so this is only the program's.
+let __named_Alice = Shopper { name: "the program's own", budget: 0 }
+
+step "the program's own shopper is called {name}" (name: string) {
+  assert name == "the program's own"
+}
+
 fn main() {}

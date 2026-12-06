@@ -207,7 +207,12 @@ Token :: struct {
 
 // Turns source text into tokens. Errors go to `file`, and lexing carries on so that one typo doesn't hide everything else.
 // Comments aren't tokens, since nothing reading the program should see them, but `comments` collects them if given.
-tokenize :: proc(file: ^Source_File, text: string, start: Pos = {0, 1, 1}, comments: ^[dynamic]Token = nil) -> []Token {
+// In the prelude's and a standard library's text (`file.internal`), a name that starts with `__` is one of theirs, and is read as `$` and the rest,
+// which no program can write: see `is_made_name`. What the compiler writes for a program (`made`, or `file.made`) writes its own names with `$`
+// itself, and keeps `__` for the program's, as in a type it copies from the program. So a program's own `__x` is only ever its own.
+tokenize :: proc(file: ^Source_File, text: string, start: Pos = {0, 1, 1}, comments: ^[dynamic]Token = nil, made := false) -> []Token {
+	library := file != nil && file.internal
+	internal := made || library || file != nil && file.made
 	before := enter_phase(.Lex)
 	defer enter_phase(before)
 	// About one token per five bytes, so the list seldom has to grow and copy itself.
@@ -303,10 +308,21 @@ tokenize :: proc(file: ^Source_File, text: string, start: Pos = {0, 1, 1}, comme
 		from := i
 		from_line, from_col := line, col
 
-		if is_ident_start(text, i) {
+		made_start := internal && c == '$' && i + 1 < len(text) && is_ident_start(text, i + 1)
+		if made_start || is_ident_start(text, i) {
+			if made_start {
+				i += 1
+				col += 1
+			}
 			#no_bounds_check for i < len(text) {
 				// Nearly every name is ASCII, which a table answers.
 				if ch := text[i]; ch < 0x80 {
+					// `$marshal$Tuple2`: one of their names made of two
+					if ch == '$' && internal && i + 1 < len(text) && is_ident_start(text, i + 1) {
+						i += 1
+						col += 1
+						continue
+					}
 					if !NAME_BYTE[ch] do break
 					i += 1
 					col += 1
@@ -320,6 +336,7 @@ tokenize :: proc(file: ^Source_File, text: string, start: Pos = {0, 1, 1}, comme
 			kind, is_keyword := keyword_kind(word)
 			after_dot := len(tokens) > 0 && tokens[len(tokens) - 1].kind == .Dot
 			push(&tokens, is_keyword ? kind : .Ident, text, from, i, start, from_line, from_col, &newline)
+			if library && !is_keyword && strings.contains(word, "__") do tokens[len(tokens) - 1].text, _ = strings.replace_all(word, "__", "$")
 			if word == "sql" && after_dot {
 				sql_open = find_sql_open(text, i)
 			} else if word == "schema" && depth <= 0 && (tokens[len(tokens) - 1].newline_before || len(tokens) == 1 || tokens[len(tokens) - 2].kind == .Pub || tokens[len(tokens) - 2].kind == .Semicolon) {

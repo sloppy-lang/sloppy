@@ -1188,7 +1188,7 @@ query_symbols :: proc(path: string) -> Answer {
 		for m in d.methods do append(&rows, Row{"method", m.name, m.pos.offset, len(m.name), 1})
 	}
 	for d in ast.fns {
-		if d.is_generated do continue
+		if d.is_generated || strings.has_prefix(d.name, "$") do continue
 		kind := d.is_component ? "component" : (d.owner != "" ? "method" : "function")
 		name := d.owner != "" ? fmt.aprintf("%s.%s", d.owner, d.name) : d.name
 		append(&rows, Row{kind, name, d.pos.offset, max(d.end - d.pos.offset, 1), 0})
@@ -1305,7 +1305,7 @@ refusal_for_name :: proc(old, new_name: string) -> string {
 		return fmt.tprintf("`%s` isn't a name", new_name)
 	}
 	if new_name == "_" do return "`_` is how to say a name isn't wanted, so nothing can be called that"
-	if is_internal_name(new_name) do return "names starting with `__` or `sl_` are the compiler's own"
+	if is_internal_name(new_name) do return "names starting with `sl_` are the compiler's own"
 	if new_name == "self" do return "`self` is what a method's value is always called"
 	if is_capitalised(old) != is_capitalised(new_name) {
 		return fmt.tprintf("`%s` %s with a capital and `%s` %s, and that changes what a pattern means", old, is_capitalised(old) ? "starts" : "doesn't start", new_name, is_capitalised(new_name) ? "does" : "doesn't")

@@ -113,7 +113,7 @@ embedded_files :: proc(pkg: ^Package, d: ^Const_Decl) -> bool {
 	slice.sort_by(found[:], proc(a, b: os.File_Info) -> bool {return a.fullpath < b.fullpath})
 
 	b := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&b, "%s.__files([", qualifier.name)
+	fmt.sbprintf(&b, "%s.$files([", qualifier.name)
 	total: i64
 	for f, i in found {
 		name := f.fullpath[len(dir) + 1:]
@@ -133,7 +133,7 @@ embedded_files :: proc(pkg: ^Package, d: ^Const_Decl) -> bool {
 			if seen do hashed[f.fullpath] = known
 			else do hashed[strings.clone(f.fullpath, runtime.default_allocator())] = known
 		}
-		fmt.sbprintf(&b, "%s%s.File {{ name: %s, bytes: __embed(%s, \"%016x\"), tag: \"\\\"%016x\\\"\" }}", i > 0 ? ", " : "", qualifier.name, sloppy_quoted(name), sloppy_quoted(f.fullpath), known.hash, known.hash)
+		fmt.sbprintf(&b, "%s%s.File {{ name: %s, bytes: $embed(%s, \"%016x\"), tag: \"\\\"%016x\\\"\" }}", i > 0 ? ", " : "", qualifier.name, sloppy_quoted(name), sloppy_quoted(f.fullpath), known.hash, known.hash)
 	}
 	strings.write_string(&b, "])")
 	call.made = parse_generated_expr(pkg.file, strings.clone(strings.to_string(b)), d.value.pos, d.value.end, new(File_AST))
@@ -144,7 +144,7 @@ embedded_files :: proc(pkg: ^Package, d: ^Const_Decl) -> bool {
 @(private = "file")
 failed_quietly :: proc(pkg: ^Package, d: ^Const_Decl, qualifier: string) -> bool {
 	call := &d.value.v.(Call)
-	call.made = parse_generated_expr(pkg.file, fmt.tprintf("%s.__files([])", qualifier), d.value.pos, d.value.end, new(File_AST))
+	call.made = parse_generated_expr(pkg.file, fmt.tprintf("%s.$files([])", qualifier), d.value.pos, d.value.end, new(File_AST))
 	return true
 }
 

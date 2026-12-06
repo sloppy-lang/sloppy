@@ -541,5 +541,34 @@ is "and no run said it passed" 0 "$(passes)"
 kill -TERM "$watcher"
 wait "$watcher"
 
+# What the compiler writes for a fixture for the whole run, as what encodes and decodes what it provides, is named its own way, so a program's
+# names that are what it calls those underneath are the program's.
+named=$work/named
+mkdir -p "$named"
+cat >"$named/a.slop" <<'EOF'
+// A program's own names that are what the compiler calls what it writes for a fixture for the whole run.
+type Info: Marshal = { name: string }
+fn __fixture_use_server(): string { return "own use" }
+fn __fixture_encode_server(v: int): string { return "own encode" }
+fn __fixtureHostGive(): int { return 1 }
+fn __fixtureHostSkip(): int { return 2 }
+fn __fixtureUse(): int { return 3 }
+fixture server(lifetime: .Run): Info {
+  let __value = "v"
+  let __text = "t"
+  provide Info { name: "${__value}${__text}" }
+}
+test "the program's own names are its own" {
+  let __fixture_json = 4
+  assert (try use(server)).name == "vt"
+  assert __fixture_use_server() == "own use"
+  assert __fixture_encode_server(1) == "own encode"
+  assert __fixtureHostGive() + __fixtureHostSkip() + __fixtureUse() + __fixture_json == 10
+}
+EOF
+"$sloppy" test "$named/a.slop" >"$work/out" 2>&1
+is "a program's own names beside a fixture for the whole run are its own" 0 "$?"
+check "and its test passes" grep -qx "ok      the program's own names are its own" "$work/out"
+
 rm -rf "$work"
 finish_tests

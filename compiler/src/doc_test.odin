@@ -250,6 +250,13 @@ doc_covers_the_prelude_the_libraries_and_your_own :: proc(t: ^testing.T) {
 	testing.expectf(t, code == 0 && !strings.contains(own, "hidden") && !strings.contains(own, "Tucked"), "what's private isn't on the page. exit %d:\n%s", code, own)
 	code, own = sloppy_in(dir, "doc", "shapes.hidden")
 	testing.expectf(t, code == 0 && strings.contains(own, "private to its package"), "exit %d:\n%s", code, own)
+	// A package's own `__` names are its own, and on its page as any other: only a standard library's are its business.
+	testing.expect(t, os.make_directory_all(fmt.aprintf("%s/wires", dir)) == nil)
+	testing.expect(t, os.write_entire_file(fmt.aprintf("%s/wires/wires.slop", dir), "pub type __Wire: Marshal = { a: int }\npub type Thing = { __id: int, w: __Wire }\npub fn Thing.__marshal(self): string { return \"own\" }\npub let __limit = 1\npub fn __helper(): string { return \"a helper\" }\npub fn makeWire(): __Wire { return __Wire { a: 1 } }\npub fn withDefault(n: int = __limit): int { return n }\n") == nil)
+	code, own = sloppy_in(dir, "doc", "wires")
+	for want in ([]string{"type wires.__Wire = { a: int }", "type wires.Thing = { __id: int, w: __Wire }", "fn wires.Thing.__marshal(self): string", "let wires.__limit = 1", "fn wires.__helper(): string", "fn wires.makeWire(): __Wire", "fn wires.withDefault(n: int = __limit): int"}) {
+		testing.expectf(t, code == 0 && strings.contains(own, want), "a package's own `__` names are on its page: no %q. exit %d:\n%s", want, code, own)
+	}
 }
 
 @(test)

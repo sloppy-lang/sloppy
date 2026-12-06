@@ -1,7 +1,10 @@
 // A program's own names can start with `__`, as any name can, and each is the program's own: a type, a field, a variant, a method, a function, a
 // constant, a local and an interface's method. Some are the names of what the compiler makes for a type, as `__rule`, `__literals` and `__marshal`,
 // or of the prelude's and the standard library's own, as `__Tuple2`, `__Wire`, `__noRule` and `__conn`. The compiler's are kept apart, so what
-// they're for still works: a rule, literals, JSON, shapes and a typed route.
+// they're for still works: a rule, literals, JSON, shapes and a typed route. The compiler's own are `$x` underneath, which no program can write,
+// so next to each thing it writes for a program, a name of the program's own that's what it calls its own is still the program's: below, the
+// template's parts and its parameter, an optional chain's index, a loop's pattern, a `where`, a change, a view, a variant's values and `inline for`.
+import std/html { fragment }
 import std/http
 import std/json
 import std/shape
@@ -48,7 +51,104 @@ fn names<T>(): List<string> {
   return out
 }
 
+// What a `where` makes: a check, its reason, and what runs it for `ruleOf`, and what a change of a record with one asks.
+type Digit(int) where self >= 0 && self <= 9 else "out of range"
+fn __where_Digit(n: int): bool { return false }
+fn __why_Digit(n: int): string { return "mine" }
+fn __ruleRun_Digit(): int { return 5 }
+fn __ruleSaid(): int { return 6 }
+
+// What a change and a view are made of.
+type Home = { city: string, zip: Digit }
+type Person: Marshal = { name: string, home: Home, tags: List<string> = [] }
+type PersonPatch: Marshal = changes Person { name, home { city } }
+type Card = view Person { name, home }
+fn Person.city(self): string { return self.home.city }
+fn __dotted(a: string, b: string): string { return "mine" }
+fn __applyTo(n: int): int { return n }
+fn __build(): int { return 1 }
+fn __setFields(): List<string> { return ["mine"] }
+fn __then(): int { return 2 }
+fn __missing(): int { return 3 }
+fn __made(): int { return 4 }
+fn __v(): int { return 5 }
+fn __e(): int { return 6 }
+fn __x(): int { return 7 }
+fn __n0(): int { return 8 }
+fn __format(): int { return 9 }
+
+// A variant's values, and what reads one.
+type Level(code: int, label: string) =
+  | Low(1, "low")
+  | High(9, "high")
+fn Level.__value_code(self): int { return -1 }
+
+// What JSON is read and written with.
+fn __wire(): int { return 1 }
+fn __d(): int { return 2 }
+fn __r(): int { return 3 }
+fn __o(): int { return 4 }
+fn __f0(): int { return 5 }
+fn __v0(): int { return 6 }
+fn __seen(): int { return 7 }
+fn __mark(): int { return 8 }
+fn __fields(): int { return 9 }
+
+fn show(message: StringTemplate) {
+  let r = message.render()
+  print("${r.text} | ${r.parts.map(p => p.name).join(",")}")
+}
+
+fn comptimeNames<T>(): string {
+  let __ctItem1 = "c"
+  var out = List.empty<string>()
+  inline for __steps in fieldsOf<T>() { out = out.add("${__steps.name}${__ctItem1}") }
+  inline for v in variantsOf<Level>() { let __of = v.name; out = out.add(__of) }
+  return out.join(" ")
+}
+
+fn underscoredLocals() {
+  // A template's parts, its parameter, and the helpers it's made with.
+  let __p0 = "zero"
+  let __p1 = "one"
+  show("a=${__p1} b=${__p0}") // expect: a=one b=zero | __p1,__p0
+  let __want = "wanted"
+  let __part = "pp"
+  let __htmlEscape = "esc"
+  let __render = "ren"
+  show("w=${__want} ${__part} ${__htmlEscape} ${__render}") // expect: w=wanted pp esc ren | __want,__part,__htmlEscape,__render
+  print(fragment("<b>${__p0}</b><i>${__want}</i>").toString()) // expect: <b>zero</b><i>wanted</i>
+  // An optional chain's index.
+  let person = Person { name: "n", home: Home { city: "c", zip: Digit(1) }, tags: ["a", "b"] }
+  let n: Person? = Some(person)
+  let __item = 1
+  print(debug(n?.tags[__item])) // expect: Some("b")
+  // A loop over a pattern.
+  var total = 0
+  for (__a, __item0) in [(1, 2), (3, 4)] { total += __a * __item0 }
+  print("${total}") // expect: 14
+  // What `inline for` and a `match` on a variant are made of.
+  print(comptimeNames<Home>()) // expect: cityc zipc Low High
+  // A `where`.
+  let bad = [12][0]
+  print(debug(Digit(bad))) // expect: Err("out of range")
+  print("${__where_Digit(1)} ${__why_Digit(1)} ${__ruleRun_Digit()} ${__ruleSaid()}") // expect: false mine 5 6
+  // A change, applied, and a view.
+  let patch = json.decode<PersonPatch>(`{"name":"m","home":{"city":"d"}}`).expect("a patch")
+  print(debug(patch.applyTo(person).map(p => "${p.name} ${p.home.city}"))) // expect: Ok("m d")
+  print(debug(patch.setFields())) // expect: ["name", "home.city"]
+  print(Card.from(person).home.city) // expect: c
+  print("${__dotted("a", "b")} ${__applyTo(1)} ${__build()} ${__setFields()[0]} ${__then()} ${__missing()} ${__made()} ${__v()} ${__e()} ${__x()} ${__n0()} ${__format()}") // expect: mine 1 1 mine 2 3 4 5 6 7 8 9
+  // A variant's values.
+  print("${Level.High.code} ${Level.High.label} ${Level.High.__value_code()}") // expect: 9 high -1
+  // JSON.
+  print(json.encode(person)) // expect: {"name":"n","home":{"city":"c","zip":1},"tags":["a","b"]}
+  print(debug(json.decode<Person>(`{"name":"q","home":{"city":"r","zip":2}}`).map(p => p.home.zip))) // expect: Ok(2)
+  print("${__wire()} ${__d()} ${__r()} ${__o()} ${__f0()} ${__v0()} ${__seen()} ${__mark()} ${__fields()}") // expect: 1 2 3 4 5 6 7 8 9
+}
+
 fn main() {
+  underscoredLocals()
   print(debug(shape.ruleOf<Age>())) // expect: Rule { limits: [Minimum("1")], code: "", message: "" }
   print("${Age.__rule()} ${Age(3).__literals()}") // expect: 7 mine
   let zero = [0][0]

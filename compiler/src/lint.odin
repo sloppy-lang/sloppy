@@ -80,7 +80,7 @@ is_written :: proc(decl: rawptr, pos: Pos) -> bool {
 // A function made for a `Marshal` type, or from a `where`, sits at the type's own position, with no `{` of its own after its name.
 @(private = "file")
 has_written_body :: proc(l: ^Lint, d: ^Fn_Decl) -> bool {
-	if d.body == nil || d.is_generated || !is_written(d, d.pos) do return false
+	if d.body == nil || d.is_generated || !is_written(d, d.pos) || strings.has_prefix(d.name, "$") do return false
 	at := d.body.pos.offset
 	return at > d.pos.offset && at < len(l.file.text) && l.file.text[at] == '{'
 }
@@ -645,7 +645,7 @@ lint_unused :: proc(l: ^Lint) {
 	}
 	for d in ast.types {
 		// An alias is skipped: the index only knows its uses as uses of what it names.
-		if d.is_pub || d.is_generated || d.kind == .Foreign || d.kind == .Alias || d.database != "" || !is_written(d, d.pos) do continue
+		if d.is_pub || d.is_generated || d.kind == .Foreign || d.kind == .Alias || d.database != "" || !is_written(d, d.pos) || strings.has_prefix(d.name, "$") do continue
 		// A change written inside another, as `home { city }`, is part of that one, and used where it is.
 		if d.derived != nil && d.derived.parent != nil do continue
 		info := l.pkg.types[d.name]
@@ -654,7 +654,7 @@ lint_unused :: proc(l: ^Lint) {
 		found(l, "unused", info.pos, info.pos.offset + len(d.name), fmt.aprintf("nothing uses the type `%s`", d.name), "Take it out, with its methods, or make it `pub` if another package is meant to use it.")
 	}
 	for d in ast.consts {
-		if d.owner != "" || d.is_pub || !is_written(d, d.pos) do continue
+		if d.owner != "" || d.is_pub || !is_written(d, d.pos) || strings.has_prefix(d.name, "$") do continue
 		name_at, has_name := find_word(l.file.text, d.pos.offset, d.end, d.name)
 		if !has_name do continue
 		if is_used, declared := used(l, &uses, name_at, d.pos.offset, d.end); declared && !is_used {
@@ -707,7 +707,7 @@ type_is_used :: proc(l: ^Lint, uses: ^Uses, info: ^Named_Info, d: ^Type_Decl) ->
 lint_imports :: proc(l: ^Lint, uses: ^Uses) {
 	ast := l.pkg.ast
 	for &d in ast.imports {
-		if d.pos.offset < 0 || strings.has_prefix(d.alias, "__") do continue
+		if d.pos.offset < 0 || strings.has_prefix(d.alias, "$") do continue
 		start := part_start(l.file, d.pos.offset)
 		part := 0
 		for file_part, i in l.file.parts do if file_part.start == start do part = i

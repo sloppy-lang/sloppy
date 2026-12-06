@@ -97,6 +97,8 @@ Source_File :: struct {
 	gave_up:     bool, // nested too deeply to read, so the rest of it wasn't read
 	overridden:  []Related, // its project's `Project.overridden`, shown under the first error in it
 	made_by:     Related, // for a package a build function made, the `let` that made it, which each of its errors points back to; empty for any other
+	internal:    bool, // the prelude's or a standard library's, whose `__x` names are its own: see `tokenize`
+	made:        bool, // text the compiler wrote, whose own names are written `$x`: see `tokenize`
 }
 
 Source_Part :: struct {

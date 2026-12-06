@@ -13,6 +13,13 @@ Feature: Names
     When name checks out
     Then the customer is called ${name.name}
 
+  Scenario: A name of the program's own that's what a line's name is underneath is the program's
+    Given an empty cart
+    And a shopper Alice with 30 to spend
+    When Alice checks out
+    Then the customer is called someone
+    And the program's own shopper is called ${__named_Alice.name}
+
   Scenario: An address with nothing in it is none
     Given the customer is
       | name         | Ada |

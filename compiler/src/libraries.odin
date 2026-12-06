@@ -478,7 +478,7 @@ keep_last_of_each :: proc(file: ^Source_File, ast: ^File_AST) {
 			continue
 		}
 		if replaced.is_extern do replaced.c_name = replaced.name
-		replaced.name = fmt.aprintf("__previous%d_%s", i, d.name)
+		replaced.name = fmt.aprintf("$previous%d_%s", i, d.name)
 		replaced.is_pub = false
 		for callee in d.previous_calls {
 			if d.owner == "" {

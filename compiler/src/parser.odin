@@ -38,6 +38,7 @@ Parser :: struct {
 	lost_table:       bool, // or has one where it can't go, so the names it would have given don't exist
 	row_end:          int, // while reading a row of a `cases` table, the token after it, since a row ends with its line. 0 is nowhere
 	data:             bool, // a data file, where a key can be in quotes
+	made:             bool, // text the compiler wrote, where its own names are written `$x`: see `tokenize`
 	speculation_fail: bool,
 	arm_jump:         bool, // a `return`, `break` or `continue` that is a whole `match` arm, which a comma can end
 	// Where everything open is taken to end, as at a `fn` at the start of a line inside another function, most likely because the one before
@@ -82,14 +83,19 @@ add_link :: proc(p: ^Parser) {
 // A `${...}` gets its own parser, which starts as deep as what it's in.
 @(private = "file")
 sub_parser :: proc(p: ^Parser, tokens: []Token) -> Parser {
-	return Parser{file = p.file, tokens = tokens, ast = p.ast, depth = p.depth}
+	return Parser{file = p.file, tokens = tokens, ast = p.ast, depth = p.depth, made = p.made}
 }
 
 // Every file of a program goes into one tree, so a directory is one namespace. Each file is lexed alone, so an unclosed string stops at its end.
 parse_file :: proc(file: ^Source_File) -> ^File_AST {
 	before := enter_phase(.Parse)
 	defer enter_phase(before)
+	was := parsing_made
+	parsing_made = file.made
+	defer parsing_made = was
 	ast := new(File_AST)
+	// The compiler's own tests of what's internal are written as a library is, where `__x` is the library's own `$x`.
+	if !file.internal && len(file.parts) == 0 && tests_internals(file.path) do file.internal = true
 	for part in parts_of(file) {
 		if part.not_sloppy do continue
 		p := Parser{file = file, tokens = tokenize(file, file.text[part.start:part.end], Pos{part.start, 1, 1}), ast = ast}
@@ -306,9 +312,12 @@ is_plain :: proc(file: ^Source_File, value: ^Expr) -> bool {
 // Declarations the compiler writes for a program. They all sit where their type was written, so that's where errors about them point, and
 // a name in them means what it means in that file. Text with `${...}` in it would need more than this.
 parse_generated :: proc(file: ^Source_File, text: string, at: Pos, end: int, ast: ^File_AST) {
-	tokens := tokenize(file, text)
+	was := parsing_made
+	parsing_made = true
+	defer parsing_made = was
+	tokens := tokenize(file, text, made = true)
 	for &t in tokens do t.pos, t.end = at, end
-	p := Parser{file = file, tokens = tokens, ast = ast}
+	p := Parser{file = file, tokens = tokens, ast = ast, made = true}
 	before := len(ast.fns)
 	parse_declarations(&p, ast, written = false)
 	for f in ast.fns[before:] do f.is_generated = true
@@ -317,9 +326,12 @@ parse_generated :: proc(file: ^Source_File, text: string, at: Pos, end: int, ast
 // A type or a value the compiler writes for a program. It sits where what it's for was written, and keeps its own text, as there's none
 // in the file to read back. See derived_lower.odin.
 parse_generated_type :: proc(file: ^Source_File, text: string, at: Pos, end: int, ast: ^File_AST) -> ^Type_Expr {
+	was := parsing_made
+	parsing_made = true
+	defer parsing_made = was
 	// Read where it is in its own text, so each part inside it keeps its own text too, as `int` in `Box<int>`, and then moved.
-	tokens := tokenize(file, text)
-	p := Parser{file = file, tokens = tokens, ast = ast}
+	tokens := tokenize(file, text, made = true)
+	p := Parser{file = file, tokens = tokens, ast = ast, made = true}
 	type := parse_type(&p)
 	place :: proc(te: ^Type_Expr, text: string, at: Pos, end: int) {
 		if te == nil do return
@@ -343,17 +355,23 @@ parse_generated_type :: proc(file: ^Source_File, text: string, at: Pos, end: int
 }
 
 parse_generated_expr :: proc(file: ^Source_File, text: string, at: Pos, end: int, ast: ^File_AST) -> ^Expr {
-	tokens := tokenize(file, text)
+	was := parsing_made
+	parsing_made = true
+	defer parsing_made = was
+	tokens := tokenize(file, text, made = true)
 	for &t in tokens do t.pos, t.end = at, end
-	p := Parser{file = file, tokens = tokens, ast = ast}
+	p := Parser{file = file, tokens = tokens, ast = ast, made = true}
 	return parse_expr(&p)
 }
 
 // Declarations the compiler wrote from tokens it has already placed where what they're made of is written, as a scenario's test is placed
 // in its `.feature` file. See gherkin.odin.
 parse_placed :: proc(file: ^Source_File, tokens: []Token) -> ^File_AST {
+	was := parsing_made
+	parsing_made = true
+	defer parsing_made = was
 	ast := new(File_AST)
-	p := Parser{file = file, tokens = tokens, ast = ast}
+	p := Parser{file = file, tokens = tokens, ast = ast, made = true}
 	parse_declarations(&p, ast, written = false)
 	return ast
 }
@@ -642,8 +660,20 @@ previous_end :: proc(p: ^Parser) -> int {
 @(private = "file")
 new_expr :: proc(pos: Pos, end: int, v: Expr_Variant) -> ^Expr {
 	e := new(Expr)
-	e.pos, e.end, e.v = pos, end, v
+	e.pos, e.end, e.v, e.made = pos, end, v, parsing_made
 	return e
+}
+
+// While reading text the compiler wrote, each expression and type read is marked as its, which is how the checker tells it from what a
+// program wrote, for what only an import brings and the prelude's C functions: see `program_writes`.
+@(private = "file")
+parsing_made: bool
+
+@(private = "file")
+new_type_expr :: proc() -> ^Type_Expr {
+	t := new(Type_Expr)
+	t.made = parsing_made
+	return t
 }
 
 @(private = "file")
@@ -1543,7 +1573,7 @@ parse_extern_struct :: proc(p: ^Parser, d: ^Type_Decl, checked: bool, header: st
 			}
 			field.count_pos, field.count_end = count.pos, count.end
 			close := next(p)
-			list := new(Type_Expr)
+			list := new_type_expr()
 			list.pos, list.end = type.pos, close.end
 			list.v = Type_Name{slice.clone([]string{"List"}), slice.clone([]^Type_Expr{type})}
 			type = list
@@ -1587,7 +1617,7 @@ extern_signature :: proc(p: ^Parser, d: ^Fn_Decl, at_name: Token, checked: bool,
 		// C may leave an opaque type's pointer NULL, or a string's, so that comes back as `T?`.
 		name, is_name := part.v.(Type_Name)
 		if x.kind == .Out && is_name && !(len(name.parts) == 1 && is_number_name(name.parts[0])) {
-			part = new(Type_Expr)
+			part = new_type_expr()
 			part.pos, part.end = x.type.pos, x.type.end
 			part.v = Type_Optional{x.type, true}
 		}
@@ -1602,7 +1632,7 @@ extern_signature :: proc(p: ^Parser, d: ^Fn_Decl, at_name: Token, checked: bool,
 		fail(p, at_name, fmt.tprintf("`%s` would return a tuple of %d values, and a tuple can hold at most %d", d.name, len(parts), MAX_TUPLE), "What C returns and each `out` and `inout` come back together. Wrap it in a small C helper that gives back fewer.")
 		resize(&parts, MAX_TUPLE)
 	}
-	t := new(Type_Expr)
+	t := new_type_expr()
 	t.pos, t.end = at_name.pos, at_name.end
 	t.v = Type_Name{slice.clone([]string{tuple_name(len(parts))}), parts[:]}
 	d.ret = t
@@ -1633,7 +1663,7 @@ parse_extern_const :: proc(p: ^Parser, ast: ^File_AST, is_pub, checked: bool, he
 	}
 	end_statement(p)
 	f := new(Fn_Decl)
-	f.name, f.pos, f.end, f.ret = fmt.aprintf("__const_%s", name.text), name.pos, name.end, type
+	f.name, f.pos, f.end, f.ret = fmt.aprintf("$const_%s", name.text), name.pos, name.end, type
 	f.is_extern, f.is_generated, f.c_name, f.shown_as = true, true, name.text, name.text
 	f.c_sig = new(Extern_Sig)
 	f.c_sig.ret, f.c_sig.ret_c_type, f.c_sig.checked, f.c_sig.is_const, f.c_sig.header = type, c_type, checked, true, header
@@ -2161,8 +2191,8 @@ rule_fn :: proc(d: ^Type_Decl) -> ^Fn_Decl {
 	return f
 }
 
-rule_fn_name :: proc(type_name: string) -> string {return fmt.aprintf("__where_%s", type_name)}
-rule_why_name :: proc(type_name: string) -> string {return fmt.aprintf("__why_%s", type_name)}
+rule_fn_name :: proc(type_name: string) -> string {return fmt.aprintf("$where_%s", type_name)}
+rule_why_name :: proc(type_name: string) -> string {return fmt.aprintf("$why_%s", type_name)}
 rule_might_call :: proc(rule: string) -> bool {return strings.contains(rule, "(")}
 
 // A rule that gives a `string?` holds when that's `None`. Its function is written as that once the checker knows, as the rule as written isn't a `bool`.
@@ -2190,7 +2220,7 @@ own_type_expr :: proc(d: ^Type_Decl) -> ^Type_Expr {
 
 @(private = "file")
 name_type_expr :: proc(d: ^Type_Decl, name: string) -> ^Type_Expr {
-	t := new(Type_Expr)
+	t := new_type_expr()
 	t.pos, t.end = d.pos, d.end
 	t.v = Type_Name{parts = slice.clone([]string{name})}
 	return t
@@ -2306,7 +2336,7 @@ parse_fn_after_keyword :: proc(p: ^Parser, is_pub: bool, in_interface := false, 
 		sentence := step.text[1:len(step.text) - 1] if len(step.text) >= 2 else ""
 		same := 0
 		for other in p.ast.steps do if other.sentence == sentence do same += 1
-		d.name = fmt.aprintf("__step%08x_%d", hash.fnv32a(transmute([]u8)sentence), same)
+		d.name = fmt.aprintf("$step%08x_%d", hash.fnv32a(transmute([]u8)sentence), same)
 	}
 	if step == nil && accept(p, .Dot) {
 		method := next(p) if keyword_at(p) else expect_name(p, "a method's name")
@@ -2479,7 +2509,7 @@ c_number_type :: proc(te: ^Type_Expr) -> (^Type_Expr, string) {
 	if !is_name || len(name.parts) != 1 || len(name.args) > 0 do return te, ""
 	for pair in C_NUMBER_TYPES {
 		if pair[0] != name.parts[0] do continue
-		t := new(Type_Expr)
+		t := new_type_expr()
 		t.pos, t.end = te.pos, te.end
 		t.v = Type_Name{slice.clone([]string{"int"}), nil}
 		t.text = "int"
@@ -2501,7 +2531,7 @@ parse_type :: proc(p: ^Parser) -> ^Type_Expr {
 		next(p)
 		append(&members, parse_type_atom(p))
 	}
-	t := new(Type_Expr)
+	t := new_type_expr()
 	t.pos, t.end = first.pos, previous_end(p)
 	t.v = Type_Union{members[:]}
 	return t
@@ -2509,7 +2539,7 @@ parse_type :: proc(p: ^Parser) -> ^Type_Expr {
 
 @(private = "file")
 parse_type_atom :: proc(p: ^Parser) -> ^Type_Expr {
-	t := new(Type_Expr)
+	t := new_type_expr()
 	t.pos = token_at(p).pos
 
 	if at(p, .LParen) {
@@ -2632,7 +2662,7 @@ optional_suffix :: proc(p: ^Parser, inner: ^Type_Expr) -> ^Type_Expr {
 		from := next(p)
 		next(p)
 		fixed(fail(p, from, "a list's type is written `List<T>`", fmt.tprintf("Write `List<%s>`.", source_of(p, inner.pos, inner.end))), inner.pos.offset, previous_end(p), fmt.tprintf("List<%s>", source_of(p, inner.pos, inner.end)))
-		outer := new(Type_Expr)
+		outer := new_type_expr()
 		outer.pos = inner.pos
 		return list_type_of(p, outer, inner)
 	}
@@ -2641,7 +2671,7 @@ optional_suffix :: proc(p: ^Parser, inner: ^Type_Expr) -> ^Type_Expr {
 		q := next(p)
 		written := source_of(p, inner.pos, inner.end)
 		fixed(fail(p, q, "an optional inside another is written `Option<T?>`", fmt.tprintf("Write `Option<%s?>`.", written)), inner.pos.offset, q.end, fmt.tprintf("Option<%s?>", written))
-		outer := new(Type_Expr)
+		outer := new_type_expr()
 		outer.pos, outer.end, outer.v = t.pos, q.end, Type_Optional{t, false}
 		return outer
 	}
@@ -2650,7 +2680,7 @@ optional_suffix :: proc(p: ^Parser, inner: ^Type_Expr) -> ^Type_Expr {
 		mark_in_type(p)
 		next(p)
 		add_link(p)
-		outer := new(Type_Expr)
+		outer := new_type_expr()
 		outer.pos, outer.end = t.pos, previous_end(p)
 		outer.v = Type_Optional{t, false}
 		t = outer
@@ -2801,7 +2831,7 @@ parse_test_body :: proc(p: ^Parser) -> ^Block {
 		for row, i in table.rows do items[i] = row[0]
 	} else {
 		// As with a `for` over a pattern: the item gets its own name, and its pieces get theirs in a `let` at the top of the body.
-		loop.name, loop.name_pos = fmt.aprintf("__item%d", first.pos.offset), first.pos
+		loop.name, loop.name_pos = fmt.aprintf("$item%d", first.pos.offset), first.pos
 		size := len(table.columns)
 		last := table.columns[size - 1]
 		names := make([]Pat_Field, size)
@@ -3032,9 +3062,9 @@ parse_fixture :: proc(p: ^Parser, is_pub: bool) -> ^Fn_Decl {
 	if !at(p, .Colon) do fail(p, peek(p), "a fixture says what it provides", "Write `fixture name(): Type { ... }`.")
 	accept(p, .Colon)
 	provided := parse_type(p)
-	failure := new(Type_Expr)
+	failure := new_type_expr()
 	failure.pos, failure.end, failure.v = provided.pos, provided.end, Type_Name{parts = slice.clone([]string{"Error"})}
-	result := new(Type_Expr)
+	result := new_type_expr()
 	result.pos, result.end, result.v = provided.pos, provided.end, Type_Name{parts = slice.clone([]string{"Result"}), args = slice.clone([]^Type_Expr{provided, failure})}
 	d.ret = result
 	outer_in_fixture, outer_provides, outer_run := p.in_fixture, p.provides, p.run_fixture
@@ -3101,26 +3131,26 @@ split_run_fixture :: proc(p: ^Parser, d: ^Fn_Decl, provided: ^Type_Expr) {
 	key := fmt.aprintf("%s#%s", whole, name)
 	has_json := false
 	// An import belongs to its file, so each file of a package with one of these gets its own.
-	for existing in ast.imports do has_json = has_json || existing.alias == "__fixture_json" && part_index(p.file, existing.pos.offset) == part_index(p.file, d.pos.offset)
+	for existing in ast.imports do has_json = has_json || existing.alias == "$fixture_json" && part_index(p.file, existing.pos.offset) == part_index(p.file, d.pos.offset)
 	if !has_json {
-		append(&ast.imports, Import_Decl{path = "std/json", alias = "__fixture_json", pos = d.pos, end = d.end, path_end = d.end, stop = d.end})
+		append(&ast.imports, Import_Decl{path = "std/json", alias = "$fixture_json", pos = d.pos, end = d.end, path_end = d.end, stop = d.end})
 	}
-	failure := new(Type_Expr)
+	failure := new_type_expr()
 	failure.pos, failure.end, failure.v = provided.pos, provided.end, Type_Name{parts = slice.clone([]string{"Error"})}
-	void_type := new(Type_Expr)
+	void_type := new_type_expr()
 	void_type.pos, void_type.end, void_type.v = provided.pos, provided.end, Type_Name{parts = slice.clone([]string{"void"})}
-	result := new(Type_Expr)
+	result := new_type_expr()
 	result.pos, result.end, result.v = provided.pos, provided.end, Type_Name{parts = slice.clone([]string{"Result"}), args = slice.clone([]^Type_Expr{void_type, failure})}
 	d.is_fixture, d.fixture_host, d.ret, d.fixture_key, d.fixture_provides = false, true, result, key, provided
 	append(&ast.fns, d)
 	text := fmt.aprintf(
-		"test fn __fixture_encode_%s(__value: %s): string {{ return __fixture_json.encode(__value) }}\ntest fn __fixture_use_%s(): Result<%s, Error> {{\n  let __text = try __fixtureUse(`%s`)\n  return __fixture_json.decode<%s>(__text).mapErr(__problems => Error(\"what the fixture `%s` provided couldn't be read back\"))\n}}\n",
+		"test fn $fixture_encode_%s($value: %s): string {{ return $fixture_json.encode($value) }}\ntest fn $fixture_use_%s(): Result<%s, Error> {{\n  let $text = try $fixtureUse(`%s`)\n  return $fixture_json.decode<%s>($text).mapErr($problems => Error(\"what the fixture `%s` provided couldn't be read back\"))\n}}\n",
 		name, type_text, name, type_text, key, type_text, name,
 	)
 	before := len(ast.fns)
 	parse_generated(p.file, text, d.pos, d.end, ast)
 	for f in ast.fns[before:] {
-		if f.name != fmt.tprintf("__fixture_use_%s", name) do continue
+		if f.name != fmt.tprintf("$fixture_use_%s", name) do continue
 		f.is_fixture, f.fixture_run, f.fixture_key, f.is_pub = true, true, key, is_pub
 	}
 }
@@ -3206,7 +3236,7 @@ parse_stmt :: proc(p: ^Parser) -> ^Stmt {
 		next(p)
 		skip := Return_Stmt{is_skip = true}
 		skip.value = parse_expr(p)
-		if p.run_fixture != "" do skip = Return_Stmt{value = call_of_name("__fixtureHostSkip", skip.value)}
+		if p.run_fixture != "" do skip = Return_Stmt{value = call_of_name("$fixtureHostSkip", skip.value)}
 		s := new_stmt(t.pos, previous_end(p), skip)
 		end_statement(p)
 		return s
@@ -3217,7 +3247,7 @@ parse_stmt :: proc(p: ^Parser) -> ^Stmt {
 		p.provides += 1
 		value := parse_expr(p)
 		provided := call_of_name("Ok", value)
-		if p.run_fixture != "" do provided = call_of_name("__fixtureHostGive", call_of_name(fmt.aprintf("__fixture_encode_%s", p.run_fixture), value))
+		if p.run_fixture != "" do provided = call_of_name("$fixtureHostGive", call_of_name(fmt.aprintf("$fixture_encode_%s", p.run_fixture), value))
 		s := new_stmt(t.pos, previous_end(p), Return_Stmt{value = provided, is_provide = true})
 		end_statement(p)
 		return s
@@ -3233,7 +3263,7 @@ parse_stmt :: proc(p: ^Parser) -> ^Stmt {
 			if written, _ := comptime_header(loop.iterable); written == nil && loop.iterable != nil {
 				append(&p.ast.value_loops, Value_Loop{at = t.pos.offset, from = loop.iterable.pos.offset, to = loop.iterable.end})
 			}
-			if strings.has_prefix(loop.name, "__item") do fail(p, t, "an `inline for` takes a name for each field, not a pattern", "Write `inline for f in fieldsOf<T>()`, and `f.get(x)` reads that field of `x`.")
+			if strings.has_prefix(loop.name, "$item") do fail(p, t, "an `inline for` takes a name for each field, not a pattern", "Write `inline for f in fieldsOf<T>()`, and `f.get(x)` reads that field of `x`.")
 		}
 		return s
 	}
@@ -3395,7 +3425,7 @@ parse_stmt :: proc(p: ^Parser) -> ^Stmt {
 			}
 		}
 		// The item gets its own name, and the pattern becomes an ordinary `let` at the top of the body.
-		if pattern != nil do f.name, f.name_pos = fmt.aprintf("__item%d", pattern.pos.offset), pattern.pos
+		if pattern != nil do f.name, f.name_pos = fmt.aprintf("$item%d", pattern.pos.offset), pattern.pos
 		// `for x of xs`, `for x : xs`
 		if (at(p, .Ident) && token_at(p).text == "of") || at(p, .Colon) {
 			wrong := next(p)
@@ -4033,7 +4063,7 @@ reparse_expr :: proc(file: ^Source_File, e: ^Expr) -> ^Expr {
 
 @(private = "file")
 starts_uppercase :: proc(name: string) -> bool {
-	name := strings.trim_prefix(name, "__") // the compiler's own names, like `__Wire`, which no user type can clash with
+	name := strings.trim_left(name, "_$") // `$Wire`, the standard library's own, and a program's `__Wire` too
 	return len(name) > 0 && name[0] >= 'A' && name[0] <= 'Z'
 }
 
@@ -4479,7 +4509,7 @@ parse_sql_query :: proc(p: ^Parser, receiver: ^Expr, block: Token, target: strin
 			values_at := sql_word_before(so_far, "values")
 			in_list := values_at < 0 && strings.has_suffix(so_far, "(") && sql_word_before(strings.trim_right_space(so_far[:len(so_far) - 1]), "in") >= 0 && strings.has_prefix(strings.trim_left_space(body[end:]), ")")
 			if values_at >= 0 || in_list {
-				sub := sub_parser(p, tokenize(p.file, body[from:end - 1], position_of(block, offset)))
+				sub := sub_parser(p, tokenize(p.file, body[from:end - 1], position_of(block, offset), made = p.made))
 				list := parse_expr(&sub)
 				if !at(&sub, .EOF) do fail(&sub, peek(&sub), "expected the end of this `${...}`")
 				p.height = max(p.height, sub.height)
@@ -4541,7 +4571,7 @@ parse_sql_query :: proc(p: ^Parser, receiver: ^Expr, block: Token, target: strin
 				param_count += 1
 				number = param_count
 				numbered[inner] = number
-				sub := sub_parser(p, tokenize(p.file, body[from:end - 1], position_of(block, offset)))
+				sub := sub_parser(p, tokenize(p.file, body[from:end - 1], position_of(block, offset), made = p.made))
 				value := parse_expr(&sub)
 				if !at(&sub, .EOF) do fail(&sub, peek(&sub), "expected the end of this `${...}`")
 				p.height = max(p.height, sub.height)
@@ -4584,7 +4614,7 @@ parse_sql_query :: proc(p: ^Parser, receiver: ^Expr, block: Token, target: strin
 	q.batch = batch
 	q.broken = broken
 	append(&p.ast.sql.queries, q)
-	callee := new_expr(block.pos, block.end, Ident{fmt.aprintf("__sql_%d", q.id)})
+	callee := new_expr(block.pos, block.end, Ident{fmt.aprintf("$sql_%d", q.id)})
 	q.call = new_expr(receiver.pos, block.end, Call{callee = callee, args = args[:]})
 	return q.call
 }
@@ -4621,7 +4651,7 @@ parse_sql_modifiers :: proc(p: ^Parser, call: ^Expr) -> ^Expr {
 			q.timeout = true
 			millis := make([]Call_Arg, 1)
 			millis[0] = Call_Arg{pos = args[0].pos, value = args[0].value}
-			timeout = new_expr(args[0].pos, args[0].value.end, Call{callee = new_expr(name.pos, name.end, Ident{"__dbMillis"}), args = millis})
+			timeout = new_expr(args[0].pos, args[0].value.end, Call{callee = new_expr(name.pos, name.end, Ident{"$dbMillis"}), args = millis})
 		}
 	}
 	if fetch == nil && timeout == nil do return call
@@ -4660,8 +4690,8 @@ sql_batch_values :: proc(list: ^Expr, batch: ^Sql_Batch) -> (rows: ^Expr, values
 	}
 	for i in 0 ..< batch.width {
 		params := make([]Lambda_Param, 1)
-		params[0] = Lambda_Param{name = "__row", pos = list.pos}
-		base := new_expr(list.pos, list.end, Ident{"__row"})
+		params[0] = Lambda_Param{name = "$row", pos = list.pos}
+		base := new_expr(list.pos, list.end, Ident{"$row"})
 		column := new(Sql_Row_Column)
 		column^ = Sql_Row_Column{i, batch.columns}
 		read := new_expr(list.pos, list.end, Field_Expr{base = base, name_pos = list.pos, name_end = list.end, row = column})
@@ -4993,7 +5023,7 @@ parse_string :: proc(p: ^Parser, t: Token) -> ^Expr {
 			j, shut := skip_interpolation(body, i)
 			inner := body[from:j - 1] if shut else body[from:j]
 			base := position_of(t, body_offset + from)
-			sub := sub_parser(p, tokenize(p.file, inner, base))
+			sub := sub_parser(p, tokenize(p.file, inner, base, made = p.made))
 			if !shut {
 				build(&current, &building, body[start:i])
 				report(p.file, position_of(t, body_offset + i), body_offset + i + 2, "this `${` is never closed", "Add a `}` where its expression ends.")
@@ -5296,7 +5326,7 @@ parse_path :: proc(p: ^Parser) -> ^Expr {
 			mark_in_type(p)
 			expect(p, .Gt)
 		}
-		root := new(Type_Expr)
+		root := new_type_expr()
 		root.pos, root.end, root.v = first.pos, previous_end(p), Type_Name{parts[:], args[:]}
 		path.root = root
 	case .LParen:
@@ -5395,7 +5425,7 @@ skip_parens :: proc(p: ^Parser) {
 MAX_TUPLE :: 8
 
 tuple_name :: proc(size: int) -> string {
-	return fmt.aprintf("__Tuple%d", size)
+	return fmt.aprintf("$Tuple%d", size)
 }
 
 @(private = "file")

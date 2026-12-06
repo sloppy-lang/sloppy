@@ -411,7 +411,7 @@ symbol_of_field :: proc(info: ^Named_Info, variant: int, name: string) -> (Symbo
 	if variant < 0 {
 		for f in info.type_decl.values {
 			if f.name != name do continue
-			if m, ok := info.methods[fmt.tprintf("__value_%s", name)]; ok do s.type = m.ret
+			if m, ok := info.methods[fmt.tprintf("$value_%s", name)]; ok do s.type = m.ret
 			source, merged := merged_sources[info.type_decl]
 			set_def(&s, merged ? source : info.pkg.file, f.pos.offset, len(name))
 			return s, true
@@ -534,6 +534,9 @@ Moved_Key :: struct {
 
 @(private = "file")
 add_use :: proc(w: ^Walker, offset: int, name: string, symbol: Symbol, is_def := false, shorthand := Shorthand.None, insert_at := 0, expr: ^Expr = nil) {
+	// A library's own `$x` is written `__x` in its text, and in the compiler's own tests of it: see `tokenize`.
+	name := name
+	if w.file.internal && strings.contains(name, "$") do name, _ = strings.replace_all(name, "$", "__", context.temp_allocator)
 	if !word_at(w.file.text, offset, name) do return
 	use := Use {
 		symbol    = symbol,
@@ -984,8 +987,8 @@ walk_callee :: proc(w: ^Walker, e: ^Expr, v: Call) {
 		#partial switch res in e.res {
 		case Res_Call:
 			// `status.code`, which calls what's made for it.
-			if res.f.owner != nil && strings.has_prefix(res.f.name, "__value_") {
-				name := res.f.name[len("__value_"):]
+			if res.f.owner != nil && strings.has_prefix(res.f.name, "$value_") {
+				name := res.f.name[len("$value_"):]
 				s, _ := symbol_of_field(res.f.owner, -1, name)
 				add_use(w, at, name, s, expr = e)
 				return
@@ -1455,12 +1458,10 @@ owner_params :: proc(w: ^Walker, owner: string) {
 find_declared_fn :: proc(pkg: ^Package, d: ^Fn_Decl) -> ^Fn_Info {
 	if d.owner == "" {
 		f := pkg.fns[d.name]
-		if f != nil && f.decl != d do f = pkg.fns[own_key(d.name, context.temp_allocator)] or_else nil // see `own_key`
 		return f if f != nil && f.decl == d else nil
 	}
 	if info, ok := pkg.types[d.owner]; ok {
 		f := info.methods[d.name]
-		if f != nil && f.decl != d do f = info.methods[own_key(d.name, context.temp_allocator)] or_else nil // see `own_key`
 		return f if f != nil && f.decl == d else nil
 	}
 	if t, ok := c.prims[d.owner]; ok {
@@ -1474,7 +1475,7 @@ find_declared_fn :: proc(pkg: ^Package, d: ^Fn_Decl) -> ^Fn_Info {
 walk_fn :: proc(w: ^Walker, d: ^Fn_Decl, f: ^Fn_Info) {
 	base := len(w.tparams)
 	defer resize(&w.tparams, base)
-	generated_rule := strings.has_prefix(d.name, "__where_")
+	generated_rule := strings.has_prefix(d.name, "$where_")
 	if !generated_rule {
 		if d.owner != "" {
 			owner_params(w, d.owner)

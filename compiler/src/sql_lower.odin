@@ -185,6 +185,7 @@ scan_for_sql :: proc(root: ^Source_File) {
 
 	source := new(Source_File)
 	source.path = "<sql prelude>"
+	source.internal = true
 	traced := c.libraries_imported["otel"]
 	notified := c.libraries_imported["notify"]
 	source.text = traced ? strings.concatenate({PRELUDE_SQL, PRELUDE_SQL_OTEL}) : PRELUDE_SQL
@@ -204,6 +205,7 @@ scan_for_sql :: proc(root: ^Source_File) {
 		text, _ = strings.replace_all(text, "__DBX_", engine_helper_prefix(engine))
 		engine_source := new(Source_File)
 		engine_source.path = fmt.aprintf("<sql %s>", engine)
+		engine_source.internal = true
 		engine_source.text = text
 		pkg := new_package(engine_source, fmt.aprintf("<sql %s>", engine))
 		pkg.name = "sql"
@@ -219,7 +221,7 @@ engine_c_prefix :: proc(engine: string) -> string {
 
 // And its own helpers, such as `__pgError`, so a package with a database on each engine can name both.
 engine_helper_prefix :: proc(engine: string) -> string {
-	return engine == "sqlite" ? "__sqlite" : "__pg"
+	return engine == "sqlite" ? "$sqlite" : "$pg"
 }
 
 // The engine a package's `Db` and queries are for: its own `schema`'s, or the program's only one. Nil in a package that has neither, in a program with both.
@@ -317,13 +319,13 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 					info := from.types[name]
 					if info == nil || info.database == nil do continue
 					k := len(c.pkg.sql_qualifiers) + 1
-					qualifier := fmt.aprintf("__sqlpkg%d", k)
+					qualifier := fmt.aprintf("$sqlpkg%d", k)
 					c.pkg.sql_qualifiers[qualifier] = from
 					db := new(Database)
 					db.name, db.from, db.info = name, from, info
 					db.engine = from.sql_catalogs[name].dialect == .SQLite ? "sqlite" : "postgres"
 					db.key = database_key(from, name)
-					db.owner = fmt.aprintf("__SqlDb%d", k)
+					db.owner = fmt.aprintf("$SqlDb%d", k)
 					db.qualifier = strings.concatenate({qualifier, "."})
 					db.enum_tag = fmt.aprintf("q%d_", k)
 					c.pkg.foreign_owners[db.owner] = info
@@ -426,8 +428,8 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 		}
 		for column in l.stated do append(&l.stated_origins, column)
 		for column, type in l.bindings {
-			if type == "__sqlmoney.Currency" do append(&l.currencies, column)
-			if type == "__sqltime.TimeZone" do append(&l.zones, column)
+			if type == "$sqlmoney.Currency" do append(&l.currencies, column)
+			if type == "$sqltime.TimeZone" do append(&l.zones, column)
 		}
 		// A schema's enums are types a program can name, whether or not a query uses them yet. One from elsewhere has them in its own package.
 		enum_names := make([dynamic]string, context.temp_allocator)
@@ -446,7 +448,7 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 				continue
 			}
 			// With more than one database, a query's errors are only reported if it's run on the database they apply to.
-			name := fmt.aprintf("__sql_%d", q.id)
+			name := fmt.aprintf("$sql_%d", q.id)
 			if name not_in c.pkg.sql_failures do c.pkg.sql_failures[name] = make(map[string][]Diagnostic)
 			failures := &c.pkg.sql_failures[name]
 			if len(file.diagnostics) > before {
@@ -466,7 +468,7 @@ lower_sql :: proc(file: ^Source_File, ast: ^File_AST) {
 			receiver := call.args[0].value
 			callee := new(Expr)
 			callee.pos, callee.end = call.callee.pos, call.callee.end
-			callee.v = Field_Expr{base = receiver, name = fmt.aprintf("__sql_%d", q.id), name_pos = call.callee.pos, name_end = call.callee.end}
+			callee.v = Field_Expr{base = receiver, name = fmt.aprintf("$sql_%d", q.id), name_pos = call.callee.pos, name_end = call.callee.end}
 			call.callee = callee
 			call.args = call.args[1:]
 		}
@@ -505,7 +507,7 @@ engine_names :: proc(text, engine: string) -> string {
 @(private = "file")
 merge_source :: proc(ast: ^File_AST, databases: []^Database, path, text: string, made_for: map[string]^Sql_Query) {
 	source := new(Source_File)
-	source.path, source.text = path, text
+	source.path, source.text, source.made = path, text, true
 	parsed := parse_file(source)
 	if len(source.diagnostics) > 0 {
 		fmt.panicf("the code generated for SQL doesn't parse:\n%s\n%s", format_diagnostics(source), text)
@@ -528,7 +530,7 @@ merge_source :: proc(ast: ^File_AST, databases: []^Database, path, text: string,
 	}
 	// Positions in this text mean nothing to anyone, so a panic in one of these points at its query.
 	for q in ast.sql.queries {
-		name := fmt.tprintf("__sql_%d", q.id)
+		name := fmt.tprintf("$sql_%d", q.id)
 		for d in parsed.fns {
 			if d.name == name || d.name == fmt.tprintf("%s_all", name) || d.name == fmt.tprintf("%s_some", name) do d.written_at = &q.pos
 		}
@@ -1081,8 +1083,8 @@ bind_elements :: proc(l: ^Lower, b: Sql_Binding, key, table, column: string, fou
 	optional := strings.has_suffix(inner, "?")
 	if optional do inner = inner[:len(inner) - 1]
 	if !same_sql_type(held, inner) {
-		shown, _ := strings.replace(held, "__sqldecimal.", "decimal.", 1, context.temp_allocator)
-		shown, _ = strings.replace(shown, "__sqltime.", "time.", 1, context.temp_allocator)
+		shown, _ := strings.replace(held, "$sqldecimal.", "decimal.", 1, context.temp_allocator)
+		shown, _ = strings.replace(shown, "$sqltime.", "time.", 1, context.temp_allocator)
 		report(l.file, type_at, type_end, fmt.tprintf("`%s.%s` holds `%s`, so a list of them is a `List<%s>`", table, column, shown_sql_type(element), shown), fmt.tprintf("Write `column %s: List<%s>`.", b.column, shown))
 		return
 	}
@@ -1114,7 +1116,7 @@ bind_column :: proc(l: ^Lower, b: Sql_Binding, key, table, column: string, found
 	// An `int4` column holds a `type UserId(int)`: what's read loses nothing, and what's written that doesn't fit fails the query.
 	if _, widens := widened(base, held); widens do base = held
 	if !same_sql_type(base, held) {
-		shown, _ := strings.replace(base, "__sqldecimal.", "decimal.", 1, context.temp_allocator)
+		shown, _ := strings.replace(base, "$sqldecimal.", "decimal.", 1, context.temp_allocator)
 		report(l.file, type_at, type_end, fmt.tprintf("`%s` is made of `%s`, but `%s.%s` is a `%s`", written, held, table, column, shown), binding_help(base, held, written))
 		return false
 	}
@@ -1151,7 +1153,7 @@ library_name :: proc(info: ^Named_Info) -> string {
 	if info.is_prelude {
 		// A prelude type that a library's import names, as `Uuid` is `uuid`'s, is named through that library's package, which has it.
 		lib := prelude_library(info.name)
-		qualifier := strings.concatenate({"__sql", lib})
+		qualifier := strings.concatenate({"$sql", lib})
 		if qualifier not_in c.pkg.sql_qualifiers {
 			here, file := c.pkg, c.file
 			library := library_package(find_library(lib))
@@ -1161,7 +1163,7 @@ library_name :: proc(info: ^Named_Info) -> string {
 		}
 		return fmt.aprintf("%s.%s", qualifier, info.name)
 	}
-	qualifier := strings.concatenate({"__sql", info.pkg.lib.name})
+	qualifier := strings.concatenate({"$sql", info.pkg.lib.name})
 	c.pkg.sql_qualifiers[qualifier] = info.pkg
 	return fmt.aprintf("%s.%s", qualifier, info.name)
 }
@@ -1169,7 +1171,7 @@ library_name :: proc(info: ^Named_Info) -> string {
 // Whether a binding's type is a library's, named as `library_name` names it, rather than this package's or another's through `__sqlpkg1.`.
 @(private = "file")
 library_bound :: proc(bound: string) -> bool {
-	return strings.has_prefix(bound, "__sql") && !strings.has_prefix(bound, "__sqlpkg")
+	return strings.has_prefix(bound, "$sql") && !strings.has_prefix(bound, "$sqlpkg")
 }
 
 // What generated code calls the type of a library type's part, as `__sqldecimal.Decimal` or `int`, and the library's type it is, if it's one.
@@ -1197,7 +1199,7 @@ lowered_type :: proc(l: ^Lower, t: ^Type) -> (name: string, library: ^Named_Info
 @(private = "file")
 bind_form :: proc(l: ^Lower, b: Sql_Binding, key, table, column: string, found: ^sql.Column, info: ^Named_Info) -> bool {
 	type_at, type_end := binding_place(l, b, .Type)
-	as_text, as_number := has_made_method(info, "__fromColumn"), has_made_method(info, "__fromColumnInt")
+	as_text, as_number := "$fromColumn" in info.methods, "$fromColumnInt" in info.methods
 	name := library_name(info)
 	held := base_sloppy_type(l, found.type)
 	// A `uuid` column holds a `Uuid`, which the prelude declares, so what's read is named without a package.
@@ -1212,14 +1214,14 @@ bind_form :: proc(l: ^Lower, b: Sql_Binding, key, table, column: string, found: 
 	number := held == "i16" || held == "i32" || held == "int"
 	if (text && as_text) || (number && as_number) {
 		// SQLite's clock writes `2026-11-30 13:38:08`, with a space and no zone, which isn't the text an `Instant` is kept as.
-		if l.engine == .SQLite && name == "__sqltime.Instant" && sqlite_clock_text(found.written_default) {
+		if l.engine == .SQLite && name == "$sqltime.Instant" && sqlite_clock_text(found.written_default) {
 			report(l.file, type_at, type_end, fmt.tprintf("`%s.%s` defaults to `%s`, which SQLite writes as `2026-11-30 13:38:08`, so no row it fills in could be read as an `Instant`", table, column, found.written_default), "Make the default write an `Instant`'s text, as `2026-11-30T13:38:08.000000Z`: `default (strftime('%Y-%m-%dT%H:%M:%f000Z', 'now'))`.")
 			return false
 		}
-		if l.engine == .SQLite && name == "__sqltime.Instant" do found.instant_text = true
+		if l.engine == .SQLite && name == "$sqltime.Instant" do found.instant_text = true
 		l.bindings[key] = name
 		if number {
-			if to, found := info.methods["__toColumnInt"]; found && to.decl != nil && to.decl.ret != nil {
+			if to, found := info.methods["$toColumnInt"]; found && to.decl != nil && to.decl.ret != nil {
 				if ret, is_name := to.decl.ret.v.(Type_Name); is_name && len(ret.parts) == 1 && ret.parts[0] == "Result" do l.form_can_fail[key] = true
 			}
 		}
@@ -1289,7 +1291,7 @@ bind_pair :: proc(l: ^Lower, b: Sql_Binding, schema, table, column: string, rela
 		}
 		pair.type, pair.ruled = decl.name, decl.rule != nil
 	} else if info, generated := library_type(l, b.type, b.type_pos, b.type_end); info != nil {
-		if made, by_columns := info.methods["__fromColumns"]; by_columns {
+		if made, by_columns := info.methods["$fromColumns"]; by_columns {
 			for p in made.params {
 				name, library := lowered_type(l, p.type)
 				append(&parts, Part{name = p.name, type = name, library = library})
@@ -1364,11 +1366,11 @@ bind_pair :: proc(l: ^Lower, b: Sql_Binding, schema, table, column: string, rela
 	if len(pair_parts) == 2 {
 		for k in 0 ..< 2 {
 			bound := l.bindings[pair_parts[k].origin] or_else ""
-			if bound == "__sqlmoney.Currency" && sql.category_of(l.cat, columns[1 - k].type) == 'N' {
+			if bound == "$sqlmoney.Currency" && sql.category_of(l.cat, columns[1 - k].type) == 'N' {
 				append(&l.money_pairs, sql.Money_Pair{amount = pair_parts[1 - k].origin, currency = pair_parts[k].origin})
 				guard_lint(l, b, relation, columns[k], columns[1 - k], false)
 			}
-			if bound == "__sqltime.TimeZone" do guard_lint(l, b, relation, columns[k], nil, true)
+			if bound == "$sqltime.TimeZone" do guard_lint(l, b, relation, columns[k], nil, true)
 		}
 	}
 	return true
@@ -1562,11 +1564,11 @@ base_sloppy_type :: proc(l: ^Lower, pg_type: string) -> string {
 	case "bool": return "bool"
 	case "numeric":
 		use_decimal(l)
-		return "__sqldecimal.Decimal"
+		return "$sqldecimal.Decimal"
 	case "timestamptz", "timestamp", "date", "time":
 		if l.engine == .Postgres { // SQLite has no such types, so such a column can hold any text at all
 			use_time(l)
-			return base == "timestamptz" ? "__sqltime.Instant" : base == "timestamp" ? "__sqltime.PlainDateTime" : base == "date" ? "__sqltime.PlainDate" : "__sqltime.PlainTime"
+			return base == "timestamptz" ? "$sqltime.Instant" : base == "timestamp" ? "$sqltime.PlainDateTime" : base == "date" ? "$sqltime.PlainDate" : "$sqltime.PlainTime"
 		}
 		return base == "date" ? "DateText" : base == "time" ? "TimeText" : "TimestampText"
 	case "timetz": return "TimeText"
@@ -1617,12 +1619,12 @@ ensure_enum :: proc(l: ^Lower, info: ^sql.Type_Info) {
 		for label in info.labels do fmt.sbprintf(out, "  | %s\n", pascal_case(label))
 		strings.write_string(out, "\n")
 	}
-	fmt.sbprintf(out, "fn __enc_%s(value: %s): string {{\n  return match value {{\n", helper, name)
+	fmt.sbprintf(out, "fn $enc_%s(value: %s): string {{\n  return match value {{\n", helper, name)
 	for label in info.labels do fmt.sbprintf(out, "    .%s => %s\n", pascal_case(label), quoted(label))
 	strings.write_string(out, "  }\n}\n\n")
-	fmt.sbprintf(out, "fn __dec_%s(text: string, column: string): Result<%s, DbError> {{\n", helper, name)
+	fmt.sbprintf(out, "fn $dec_%s(text: string, column: string): Result<%s, DbError> {{\n", helper, name)
 	for label in info.labels do fmt.sbprintf(out, "  if text == %s {{ return Ok(.%s) }}\n", quoted(label), pascal_case(label))
-	fmt.sbprintf(out, "  return Err(__dbDecodeError(column, \"`${{text}}` isn't a value of `%s`\"))\n}\n\n", info.name)
+	fmt.sbprintf(out, "  return Err($dbDecodeError(column, \"`${{text}}` isn't a value of `%s`\"))\n}\n\n", info.name)
 }
 
 quoted :: proc(text: string) -> string {
@@ -1665,47 +1667,47 @@ optional_items :: proc(list: string) -> string {
 @(private = "file")
 decode_expr :: proc(l: ^Lower, pg_type, origin, text, column: string, items_optional := false) -> string {
 	if bound, document := is_document(l, pg_type, origin); document do return decode_document(l, bound, text, column)
-	if bound, names := is_names(l, pg_type, origin); names do return decode_document(l, bound, fmt.aprintf("__sjNamed(%s)", text), column)
+	if bound, names := is_names(l, pg_type, origin); names do return decode_document(l, bound, fmt.aprintf("$sjNamed(%s)", text), column)
 	base := sql.base_of(l.cat, pg_type)
 	if bound, number, is_form := column_form(l, pg_type, origin); is_form {
-		if number do return fmt.aprintf("try (%s.__fromColumnInt(try __dbInt(%s, %s)).mapErr((e) => __dbDecodeError(%s, e.message())))", bound, text, quoted(column), quoted(column))
-		return fmt.aprintf("try (%s.__fromColumn(%s).mapErr((e) => __dbDecodeError(%s, e.message())))", bound, text, quoted(column))
+		if number do return fmt.aprintf("try (%s.$fromColumnInt(try $dbInt(%s, %s)).mapErr((e) => $dbDecodeError(%s, e.message())))", bound, text, quoted(column), quoted(column))
+		return fmt.aprintf("try (%s.$fromColumn(%s).mapErr((e) => $dbDecodeError(%s, e.message())))", bound, text, quoted(column))
 	}
 	value := ""
 	if element, is_array := sql.element_of(l.cat, base); is_array {
 		element_type := base_sloppy_type(l, element)
 		decoder, seen := l.elements[element]
 		if !seen {
-			decoder = l.index == 0 ? fmt.aprintf("__el_%d", len(l.elements) + 1) : fmt.aprintf("__el_%d_%d", l.index, len(l.elements) + 1)
+			decoder = l.index == 0 ? fmt.aprintf("$el_%d", len(l.elements) + 1) : fmt.aprintf("$el_%d_%d", l.index, len(l.elements) + 1)
 			l.elements[element] = decoder
 			fmt.sbprintf(&l.decls, "fn %s(text: string): Result<%s, DbError> {{\n  return Ok(%s)\n}\n\n", decoder, element_type, decode_expr(l, element, "", "text", "array element"))
 		}
 		// What says no element is NULL is named when one is: a `column` line, or else the schema and the query.
-		value = items_optional ? fmt.aprintf("try __pgArrayItems(%s, %s, %s)", text, quoted(column), decoder) : fmt.aprintf("try __pgArray(%s, %s, %s, %s)", text, quoted(column), quoted(l.stated[origin] or_else ""), decoder)
+		value = items_optional ? fmt.aprintf("try $pgArrayItems(%s, %s, %s)", text, quoted(column), decoder) : fmt.aprintf("try $pgArray(%s, %s, %s, %s)", text, quoted(column), quoted(l.stated[origin] or_else ""), decoder)
 	} else if info := l.cat.types[base]; info != nil && info.kind == 'e' {
-		value = fmt.aprintf("try __dec_%s%s(%s, %s)", l.db.enum_tag, pascal_case(base), text, quoted(column))
-	} else if kind := base_sloppy_type(l, base); strings.has_prefix(kind, "__sqltime.") {
-		value = fmt.aprintf("try (%s.__fromPostgres(%s).mapErr((e) => __dbDecodeError(%s, e.message())))", kind, text, quoted(column))
+		value = fmt.aprintf("try $dec_%s%s(%s, %s)", l.db.enum_tag, pascal_case(base), text, quoted(column))
+	} else if kind := base_sloppy_type(l, base); strings.has_prefix(kind, "$sqltime.") {
+		value = fmt.aprintf("try (%s.$fromPostgres(%s).mapErr((e) => $dbDecodeError(%s, e.message())))", kind, text, quoted(column))
 	} else {
 		switch held_type(l, base, origin) {
 		case "i16", "i32":
-			value = fmt.aprintf("%s(try __dbInt(%s, %s))", held_type(l, base, origin), text, quoted(column))
+			value = fmt.aprintf("%s(try $dbInt(%s, %s))", held_type(l, base, origin), text, quoted(column))
 		case "int":
-			value = fmt.aprintf("try __dbInt(%s, %s)", text, quoted(column))
+			value = fmt.aprintf("try $dbInt(%s, %s)", text, quoted(column))
 		case "float":
-			value = fmt.aprintf("try __dbFloat(%s, %s)", text, quoted(column))
+			value = fmt.aprintf("try $dbFloat(%s, %s)", text, quoted(column))
 		case "bool":
 			value = fmt.aprintf("__DBX_Bool(%s)", text)
 		case "string":
 			value = text
 		case "Bytes":
-			value = fmt.aprintf("__dbBlob(%s)", text)
+			value = fmt.aprintf("$dbBlob(%s)", text)
 		case "Uuid":
 			// PostgreSQL only writes the one form, and a SQLite column can hold any text, which fails the row as anything else that doesn't fit does.
-			value = fmt.aprintf("try (Uuid.parse(%s).mapErr((e) => __dbDecodeError(%s, e.message())))", text, quoted(column))
-		case "__sqldecimal.Decimal":
+			value = fmt.aprintf("try (Uuid.parse(%s).mapErr((e) => $dbDecodeError(%s, e.message())))", text, quoted(column))
+		case "$sqldecimal.Decimal":
 			// NaN and the infinities fail the row, saying what was read. A SQLite column holds text, which fails it if it isn't a number.
-			value = fmt.aprintf("try (__sqldecimal.Decimal.%s(%s).mapErr((e) => __dbDecodeError(%s, e.message())))", l.engine == .SQLite ? "parse" : "__fromPostgres", text, quoted(column))
+			value = fmt.aprintf("try ($sqldecimal.Decimal.%s(%s).mapErr((e) => $dbDecodeError(%s, e.message())))", l.engine == .SQLite ? "parse" : "$fromPostgres", text, quoted(column))
 		case:
 			value = fmt.aprintf("%s(%s)", base_sloppy_type(l, base), text)
 		}
@@ -1713,11 +1715,11 @@ decode_expr :: proc(l: ^Lower, pg_type, origin, text, column: string, items_opti
 	if bound, ok := l.bindings[origin]; ok {
 		decl := find_type_decl(l.types_ast, bound[len(l.db.qualifier):])
 		if decl != nil && unmarshals_from(decl, held_type(l, base, origin)) {
-			return fmt.aprintf("try (%s.unmarshal(%s).mapErr((e) => __dbDecodeError(%s, \"${{e}}\")))", bound, value, quoted(column))
+			return fmt.aprintf("try (%s.unmarshal(%s).mapErr((e) => $dbDecodeError(%s, \"${{e}}\")))", bound, value, quoted(column))
 		}
 		if decl != nil && decl.rule != nil {
 			// Read from the database, so not known in a build: it asks the rule, and gives a `Result`.
-			return fmt.aprintf("try (%s(%s).mapErr((e) => __dbDecodeError(%s, e.message())))", bound, value, quoted(column))
+			return fmt.aprintf("try (%s(%s).mapErr((e) => $dbDecodeError(%s, e.message())))", bound, value, quoted(column))
 		}
 		return fmt.aprintf("%s(%s)", bound, value)
 	}
@@ -1751,7 +1753,7 @@ held_type :: proc(l: ^Lower, base, origin: string) -> string {
 @(private = "file")
 decode_document :: proc(l: ^Lower, type, text, column: string) -> string {
 	use_json(l)
-	return fmt.aprintf("try (__sqljson.decode<%s>(%s).mapErr((e) => __dbDecodeError(%s, __sjProblems(e))))", type, text, quoted(column))
+	return fmt.aprintf("try ($sqljson.decode<%s>(%s).mapErr((e) => $dbDecodeError(%s, $sjProblems(e))))", type, text, quoted(column))
 }
 
 // Whether an array parameter takes a `List<T?>` as well as a `List<T>`: one written to a column whose elements can be NULL, which the analyzer
@@ -1773,18 +1775,18 @@ takes_items :: proc(l: ^Lower, q: ^Sql_Query, param: sql.Param, i: int) -> bool 
 @(private = "file")
 param_text :: proc(l: ^Lower, param: sql.Param, i: int, value: string) -> string {
 	if i >= len(l.items) || !l.items[i] do return encode_expr(l, param.type, param.origin, value, param)
-	return fmt.aprintf("match type __E%d {{\n    Option => %s\n    _ => %s\n  }}", i + 1, items_text(l, param, value), encode_expr(l, param.type, param.origin, value, param))
+	return fmt.aprintf("match type $E%d {{\n    Option => %s\n    _ => %s\n  }}", i + 1, items_text(l, param, value), encode_expr(l, param.type, param.origin, value, param))
 }
 
 // A `List<T?>` as an array's text, each `None` the word NULL.
 @(private = "file")
 items_text :: proc(l: ^Lower, param: sql.Param, value: string) -> string {
 	element, _ := sql.element_of(l.cat, sql.base_of(l.cat, param.type))
-	if param.numeric != "" && base_sloppy_type(l, sql.base_of(l.cat, element)) == "__sqldecimal.Decimal" {
+	if param.numeric != "" && base_sloppy_type(l, sql.base_of(l.cat, element)) == "$sqldecimal.Decimal" {
 		kind := fmt.tprintf("%s[]", sql.numeric_kind(l.engine, param.precision, param.scale))
-		return fmt.aprintf("__pgArrayItemsText(try __dbNumericItems(%s.map(item => match item {{\n      Some(v) => Some(%s)\n      None => None\n    }}), %s, %s))", value, encode_expr(l, element, param.origin, "v", param, checked = true), quoted(param.numeric), quoted(kind))
+		return fmt.aprintf("$pgArrayItemsText(try $dbNumericItems(%s.map(item => match item {{\n      Some(v) => Some(%s)\n      None => None\n    }}), %s, %s))", value, encode_expr(l, element, param.origin, "v", param, checked = true), quoted(param.numeric), quoted(kind))
 	}
-	return fmt.aprintf("__pgArrayItemsText(%s.map(item => match item {{\n      Some(v) => Some(%s)\n      None => None\n    }}))", value, encode_expr(l, element, param.origin, "v"))
+	return fmt.aprintf("$pgArrayItemsText(%s.map(item => match item {{\n      Some(v) => Some(%s)\n      None => None\n    }}))", value, encode_expr(l, element, param.origin, "v"))
 }
 
 // The same, where the items' type has no name of its own, as in a change's `_some`, through `__pgListText`.
@@ -1792,11 +1794,11 @@ items_text :: proc(l: ^Lower, param: sql.Param, value: string) -> string {
 items_text_of :: proc(l: ^Lower, param: sql.Param, value: string) -> string {
 	element, _ := sql.element_of(l.cat, sql.base_of(l.cat, param.type))
 	held := base_sloppy_type(l, sql.base_of(l.cat, element))
-	if param.numeric != "" && held == "__sqldecimal.Decimal" {
+	if param.numeric != "" && held == "$sqldecimal.Decimal" {
 		kind := fmt.tprintf("%s[]", sql.numeric_kind(l.engine, param.precision, param.scale))
-		return fmt.aprintf("(try __pgListTextChecked(%s, (v: %s) => %s, %s, %s))", value, held, encode_expr(l, element, param.origin, "v", param, checked = true), quoted(param.numeric), quoted(kind))
+		return fmt.aprintf("(try $pgListTextChecked(%s, (v: %s) => %s, %s, %s))", value, held, encode_expr(l, element, param.origin, "v", param, checked = true), quoted(param.numeric), quoted(kind))
 	}
-	return fmt.aprintf("__pgListText(%s, (v: %s) => %s)", value, held, encode_expr(l, element, param.origin, "v"))
+	return fmt.aprintf("$pgListText(%s, (v: %s) => %s)", value, held, encode_expr(l, element, param.origin, "v"))
 }
 
 // What such a query's parameters are held to where it's called, which `hold_items` in check.odin reads: each array's items are its own type or
@@ -1805,9 +1807,9 @@ items_text_of :: proc(l: ^Lower, param: sql.Param, value: string) -> string {
 write_items_stub :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, param_types: []string) {
 	out := &l.decls
 	if l.methods {
-		fmt.sbprintf(out, "fn %s.__sql_%d_items(self", l.db.owner, q.id)
+		fmt.sbprintf(out, "fn %s.$sql_%d_items(self", l.db.owner, q.id)
 	} else {
-		fmt.sbprintf(out, "fn __sql_%d_items(db: %s", q.id, l.db.name)
+		fmt.sbprintf(out, "fn $sql_%d_items(db: %s", q.id, l.db.name)
 	}
 	for param, i in result.params {
 		if i >= len(l.items) || !l.items[i] do continue
@@ -1836,30 +1838,30 @@ encode_expr :: proc(l: ^Lower, pg_type, origin, value: string, written := sql.Pa
 	if bound, document := is_document(l, pg_type, origin); document {
 		use_json(l)
 		note_written_document(bound)
-		return fmt.aprintf("__sqljson.encode(%s)", value)
+		return fmt.aprintf("$sqljson.encode(%s)", value)
 	}
 	if bound, names := is_names(l, pg_type, origin); names {
 		use_json(l)
 		note_written_document(bound)
-		return fmt.aprintf("__sjName(__sqljson.encode(%s))", value)
+		return fmt.aprintf("$sjName($sqljson.encode(%s))", value)
 	}
 	// A zone with no key fails the statement before it's sent, as a `numeric` that doesn't fit does.
 	column := origin[strings.last_index_byte(origin, '.') + 1:]
 	if _, number, is_form := column_form(l, pg_type, origin); is_form {
-		if number && l.form_can_fail[origin] do return fmt.aprintf("try __dbColumnInt((%s).__toColumnInt(), %s)", value, quoted(column))
-		if number do return fmt.aprintf("\"${{(%s).__toColumnInt()}}\"", value)
-		return fmt.aprintf("(%s).__toColumn()", value)
+		if number && l.form_can_fail[origin] do return fmt.aprintf("try $dbColumnInt((%s).$toColumnInt(), %s)", value, quoted(column))
+		if number do return fmt.aprintf("\"${{(%s).$toColumnInt()}}\"", value)
+		return fmt.aprintf("(%s).$toColumn()", value)
 	}
 	base := sql.base_of(l.cat, pg_type)
 	if element, is_array := sql.element_of(l.cat, base); is_array {
 		if _, number, is_form := column_form(l, element, origin); is_form && number && l.form_can_fail[origin] {
-			return fmt.aprintf("__pgArrayText(try __dbColumnInts(%s.map(item => (item).__toColumnInt()), %s))", value, quoted(column))
+			return fmt.aprintf("$pgArrayText(try $dbColumnInts(%s.map(item => (item).$toColumnInt()), %s))", value, quoted(column))
 		}
-		if written.numeric != "" && base_sloppy_type(l, sql.base_of(l.cat, element)) == "__sqldecimal.Decimal" {
+		if written.numeric != "" && base_sloppy_type(l, sql.base_of(l.cat, element)) == "$sqldecimal.Decimal" {
 			kind := fmt.tprintf("%s[]", sql.numeric_kind(l.engine, written.precision, written.scale))
-			return fmt.aprintf("__pgArrayText(try __dbNumerics(%s.map(item => %s), %s, %s))", value, encode_expr(l, element, origin, "item", written, checked = true), quoted(written.numeric), quoted(kind))
+			return fmt.aprintf("$pgArrayText(try $dbNumerics(%s.map(item => %s), %s, %s))", value, encode_expr(l, element, origin, "item", written, checked = true), quoted(written.numeric), quoted(kind))
 		}
-		return fmt.aprintf("__pgArrayText(%s.map(item => %s))", value, encode_expr(l, element, origin, "item"))
+		return fmt.aprintf("$pgArrayText(%s.map(item => %s))", value, encode_expr(l, element, origin, "item"))
 	}
 	inner := value
 	if bound, ok := l.bindings[origin]; ok {
@@ -1869,22 +1871,22 @@ encode_expr :: proc(l: ^Lower, pg_type, origin, value: string, written := sql.Pa
 		if decl != nil && unmarshals_from(decl, held_type(l, base, origin)) do inner = fmt.aprintf("(%s).marshal()", value)
 	}
 	if info := l.cat.types[base]; info != nil && info.kind == 'e' {
-		return fmt.aprintf("__enc_%s%s(%s)", l.db.enum_tag, pascal_case(base), inner)
+		return fmt.aprintf("$enc_%s%s(%s)", l.db.enum_tag, pascal_case(base), inner)
 	}
-	if strings.has_prefix(base_sloppy_type(l, base), "__sqltime.") do return fmt.aprintf("\"${{%s}}\"", inner)
+	if strings.has_prefix(base_sloppy_type(l, base), "$sqltime.") do return fmt.aprintf("\"${{%s}}\"", inner)
 	switch base_sloppy_type(l, base) {
 	case "i16", "i32", "int", "float", "bool", "Uuid":
 		return fmt.aprintf("\"${{%s}}\"", inner)
 	case "string":
 		return inner
 	case "Bytes":
-		return fmt.aprintf("__dbBlobText(%s)", inner)
-	case "__sqldecimal.Decimal":
+		return fmt.aprintf("$dbBlobText(%s)", inner)
+	case "$sqldecimal.Decimal":
 		if written.numeric == "" do return fmt.aprintf("\"${{%s}}\"", inner)
-		check := fmt.aprintf("(%s).__toNumeric(%d, %d, %s)", inner, written.precision, written.scale, numeric_bound(written.precision - written.scale))
+		check := fmt.aprintf("(%s).$toNumeric(%d, %d, %s)", inner, written.precision, written.scale, numeric_bound(written.precision - written.scale))
 		if checked do return check
 		kind := sql.numeric_kind(l.engine, written.precision, written.scale)
-		return fmt.aprintf("try __dbNumeric(%s, %s, %s)", check, quoted(written.numeric), quoted(kind))
+		return fmt.aprintf("try $dbNumeric(%s, %s, %s)", check, quoted(written.numeric), quoted(kind))
 	}
 	return fmt.aprintf("(%s).value", inner)
 }
@@ -2413,7 +2415,7 @@ spread_nullable :: proc(l: ^Lower, result: sql.Analysis, first: int) -> bool {
 part_of :: proc(l: ^Lower, spread: Sql_Spread, k: int, value: string) -> string {
 	pair := l.pairs[spread.pair]
 	part := spread.order[k]
-	if pair.by_columns do return fmt.aprintf("(%s).__toColumns()[%d]", value, part)
+	if pair.by_columns do return fmt.aprintf("(%s).$toColumns()[%d]", value, part)
 	return fmt.aprintf("(%s).%s", value, pair.parts[part].name)
 }
 
@@ -2548,7 +2550,7 @@ lower_query :: proc(l: ^Lower, q: ^Sql_Query) -> (lowered: Lowered) {
 	case .One: ok_type = row_type
 	case .Count:
 		ok_type = "int"
-		c.pkg.row_count_queries[fmt.aprintf("__sql_%d", q.id)] = true
+		c.pkg.row_count_queries[fmt.aprintf("$sql_%d", q.id)] = true
 	}
 	if q.stream {
 		#partial switch result.cardinality {
@@ -2593,18 +2595,18 @@ lower_query :: proc(l: ^Lower, q: ^Sql_Query) -> (lowered: Lowered) {
 	whole := has_slots ? "_all" : ""
 	l.items = make([]bool, len(result.params))
 	generics := strings.builder_make(context.temp_allocator)
-	if q.batch != nil do strings.write_string(&generics, "__Row")
+	if q.batch != nil do strings.write_string(&generics, "$Row")
 	for param, i in result.params {
 		l.items[i] = takes_items(l, q, param, i)
-		if l.items[i] do fmt.sbprintf(&generics, "%s__E%d", strings.builder_len(generics) > 0 ? ", " : "", i + 1)
+		if l.items[i] do fmt.sbprintf(&generics, "%s$E%d", strings.builder_len(generics) > 0 ? ", " : "", i + 1)
 	}
 	written_generics := strings.builder_len(generics) > 0 ? fmt.aprintf("<%s>", strings.to_string(generics)) : ""
 	if l.methods {
-		fmt.sbprintf(out, "fn %s.__sql_%d%s%s(self", l.db.owner, q.id, whole, written_generics)
+		fmt.sbprintf(out, "fn %s.$sql_%d%s%s(self", l.db.owner, q.id, whole, written_generics)
 	} else {
-		fmt.sbprintf(out, "fn __sql_%d%s%s(db: %s", q.id, whole, written_generics, l.db.name)
+		fmt.sbprintf(out, "fn $sql_%d%s%s(db: %s", q.id, whole, written_generics, l.db.name)
 	}
-	if q.batch != nil do strings.write_string(out, ", batch: List<__Row>")
+	if q.batch != nil do strings.write_string(out, ", batch: List<$Row>")
 	param_types := make([]string, len(result.params))
 	for param, i in result.params {
 		if param.type == "" do continue
@@ -2619,10 +2621,10 @@ lower_query :: proc(l: ^Lower, q: ^Sql_Query) -> (lowered: Lowered) {
 		type := sloppy_type(l, param.type, param.origin)
 		// A blob on SQLite also takes text, as its bytes.
 		if type == "Bytes" do type = param.nullable ? "(string | Bytes)" : "string | Bytes"
-		if l.items[i] do type = fmt.aprintf("List<__E%d>", i + 1)
+		if l.items[i] do type = fmt.aprintf("List<$E%d>", i + 1)
 		param_types[i] = param.nullable ? fmt.aprintf("%s?", type) : type
 		if in_batch(q, i) {
-			fmt.sbprintf(out, ", p%d: mutable fn(__Row): %s", i + 1, param_types[i])
+			fmt.sbprintf(out, ", p%d: mutable fn($Row): %s", i + 1, param_types[i])
 		} else {
 			fmt.sbprintf(out, ", p%d: %s", i + 1, param_types[i])
 		}
@@ -2635,7 +2637,7 @@ lower_query :: proc(l: ^Lower, q: ^Sql_Query) -> (lowered: Lowered) {
 	lowered = Lowered{true, ok_type, slice.clone(error_kinds[:]), result.params, param_types, make([]bool, len(result.params)), ""}
 	if has_slots {
 		for part in shape.parts do if part.param >= 0 do lowered.slots[part.param] = true
-		lowered.whole = fmt.aprintf("__sql_%d_all", q.id)
+		lowered.whole = fmt.aprintf("$sql_%d_all", q.id)
 	}
 
 	for param, i in result.params {
@@ -2681,14 +2683,14 @@ lower_query :: proc(l: ^Lower, q: ^Sql_Query) -> (lowered: Lowered) {
 	traced := c.libraries_imported["otel"]
 	if traced {
 		operation, table := query_summary(sent, result.kind)
-		fmt.sbprintf(out, "  let __q = __dbQuery(%s, %s, %s, %s)\n  defer __dbQueryEnd(__q, \"cancelled\")\n", quoted(l.engine == .SQLite ? "sqlite" : "postgresql"), quoted(operation), quoted(table), quoted(strings.trim_space(sent)))
+		fmt.sbprintf(out, "  let $q = $dbQuery(%s, %s, %s, %s)\n  defer $dbQueryEnd($q, \"cancelled\")\n", quoted(l.engine == .SQLite ? "sqlite" : "postgresql"), quoted(operation), quoted(table), quoted(strings.trim_space(sent)))
 	}
 	// The rows are read later, by their own function, and nothing here can fail with anything but a `DbError`.
 	if q.stream {
-		fmt.sbprintf(out, "  let stream = sl_db_stream(db, %d, %s, %s, %d, %s, __dbFetch(fetch))\n", l.first_query + q.id, quoted(sent), quoted(strings.to_string(names)), len(result.params), quoted(param_kinds(l, q, result)))
-		if traced do strings.write_string(out, "  __dbQueryEnd(__q, if stream == 0 { sl_db_error_state(db) } else { \"\" })\n")
-		fmt.sbprintf(out, "  if stream == 0 {{ return Err(__DBX_Error(db)) }}\n  return Ok(__dbStream(__DBX_Any(db), stream, __sql_%d_%d_row))\n}}\n\n", l.index, q.id)
-		fmt.sbprintf(out, "fn __sql_%d_%d_row(db: __DbAny, i: int): Result<%s, DbError> {{\n  return Ok(%s)\n}}\n\n", l.index, q.id, row_type, row_expr(l, fields[:], q.target, row_type, "__dbCell(db, i, %d)"))
+		fmt.sbprintf(out, "  let stream = sl_db_stream(db, %d, %s, %s, %d, %s, $dbFetch(fetch))\n", l.first_query + q.id, quoted(sent), quoted(strings.to_string(names)), len(result.params), quoted(param_kinds(l, q, result)))
+		if traced do strings.write_string(out, "  $dbQueryEnd($q, if stream == 0 { sl_db_error_state(db) } else { \"\" })\n")
+		fmt.sbprintf(out, "  if stream == 0 {{ return Err(__DBX_Error(db)) }}\n  return Ok($dbStream(__DBX_Any(db), stream, $sql_%d_%d_row))\n}}\n\n", l.index, q.id)
+		fmt.sbprintf(out, "fn $sql_%d_%d_row(db: $DbAny, i: int): Result<%s, DbError> {{\n  return Ok(%s)\n}}\n\n", l.index, q.id, row_type, row_expr(l, fields[:], q.target, row_type, "$dbCell(db, i, %d)"))
 		return
 	}
 	write_run(l, q, result, fields[:], row_type, error_kinds[:], strings.to_string(names), traced, fmt.aprintf("%d", l.first_query + q.id), quoted(sent), fmt.aprintf("%d", len(result.params)), quoted(param_kinds(l, q, result)))
@@ -2705,12 +2707,12 @@ row_expr :: proc(l: ^Lower, fields: []Field, target: string, row_type: string, c
 		decoded :: proc(l: ^Lower, f: Field, text: string) -> string {
 			if f.document != "" do return decode_document(l, f.document, text, f.column)
 			if f.shape == nil do return decode_expr(l, f.pg_type, f.origin, text, f.column, f.items_optional)
-			return fmt.aprintf("try %s(try __sjParse(%s, %s))", json_reader(l, f.shape, f.column), text, quoted(f.column))
+			return fmt.aprintf("try %s(try $sjParse(%s, %s))", json_reader(l, f.shape, f.column), text, quoted(f.column))
 		}
 		if f.nullable {
 			return fmt.aprintf("match %s {{\n      Some(text) => Some(%s)\n      None => None\n    }}", cell, decoded(l, f, "text"))
 		}
-		value := decoded(l, f, fmt.aprintf("(try __dbRequired(%s, %s))", cell, quoted(f.column)))
+		value := decoded(l, f, fmt.aprintf("(try $dbRequired(%s, %s))", cell, quoted(f.column)))
 		return f.wrap ? fmt.aprintf("Some(%s)", value) : value
 	}
 	if len(fields) == 1 && target == "" do return field_expr(l, fields[0], 0, cells)
@@ -2734,9 +2736,9 @@ pair_expr :: proc(l: ^Lower, f: Field, cells: string) -> string {
 			value := decode_expr(l, part.pg_type, part.origin, texts[k], part.column)
 			append(&values, pair.by_columns ? value : fmt.tprintf("%s: %s", pair.parts[k].name, value))
 		}
-		if pair.by_columns do return fmt.aprintf("try (%s.__fromColumns(%s).mapErr((e) => __dbDecodeError(%s, e.message())))", pair.type, strings.join(values[:], ", "), quoted(f.column))
+		if pair.by_columns do return fmt.aprintf("try (%s.$fromColumns(%s).mapErr((e) => $dbDecodeError(%s, e.message())))", pair.type, strings.join(values[:], ", "), quoted(f.column))
 		record := fmt.aprintf("%s {{ %s }}", pair.type, strings.join(values[:], ", "))
-		if pair.ruled do return fmt.aprintf("try (%s.mapErr((e) => __dbDecodeError(%s, e.message())))", record, quoted(f.column))
+		if pair.ruled do return fmt.aprintf("try (%s.mapErr((e) => $dbDecodeError(%s, e.message())))", record, quoted(f.column))
 		return record
 	}
 	texts := make([]string, len(f.parts), context.temp_allocator)
@@ -2746,9 +2748,9 @@ pair_expr :: proc(l: ^Lower, f: Field, cells: string) -> string {
 			append(&each, fmt.tprintf(cells, part.cell))
 			texts[k] = fmt.tprintf("parts[%d]", k)
 		}
-		return fmt.aprintf("match (try __dbParts([%s], %s)) {{\n      Some(parts) => Some(%s)\n      None => None\n    }}", strings.join(each[:], ", "), quoted(f.column), made(l, pair, f, texts))
+		return fmt.aprintf("match (try $dbParts([%s], %s)) {{\n      Some(parts) => Some(%s)\n      None => None\n    }}", strings.join(each[:], ", "), quoted(f.column), made(l, pair, f, texts))
 	}
-	for part, k in f.parts do texts[k] = fmt.tprintf("(try __dbRequired(%s, %s))", fmt.tprintf(cells, part.cell), quoted(part.column))
+	for part, k in f.parts do texts[k] = fmt.tprintf("(try $dbRequired(%s, %s))", fmt.tprintf(cells, part.cell), quoted(part.column))
 	value := made(l, pair, f, texts)
 	return f.wrap ? fmt.aprintf("Some(%s)", value) : value
 }
@@ -2824,7 +2826,7 @@ write_run :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, fields: []Fiel
 	// SQLite runs an insert's list of rows with a function of its own, which a program with none doesn't link.
 	run := q.batch != nil && sqlite_rows(l, q, result) ? "sl_db_run_rows" : "sl_db_run"
 	fmt.sbprintf(out, "  let rows = %s(db, %s, %s, %s, %s, %s) else {{\n", run, id, text, quoted(names), count, kinds)
-	if traced do strings.write_string(out, "    __dbQueryEnd(__q, sl_db_error_state(db))\n")
+	if traced do strings.write_string(out, "    $dbQueryEnd($q, sl_db_error_state(db))\n")
 	if len(error_kinds) > 0 {
 		strings.write_string(out, "    let state = sl_db_error_state(db)\n")
 		for kind in error_kinds {
@@ -2841,7 +2843,7 @@ write_run :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, fields: []Fiel
 		}
 	}
 	strings.write_string(out, "    return Err(__DBX_Error(db))\n  }\n  defer sl_db_clear(rows)\n")
-	if traced do strings.write_string(out, "  __dbQueryEnd(__q, \"\")\n")
+	if traced do strings.write_string(out, "  $dbQueryEnd($q, \"\")\n")
 
 	switch result.cardinality {
 	case .Count:
@@ -2851,7 +2853,7 @@ write_run :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, fields: []Fiel
 	case .Optional:
 		fmt.sbprintf(out, "  if sl_db_rows(rows) == 0 {{ return Ok(None) }}\n  let i = 0\n  return Ok(Some(%s))\n", row_expr(l, fields, q.target, row_type, "sl_db_value(rows, i, %d)"))
 	case .One:
-		fmt.sbprintf(out, "  if sl_db_rows(rows) == 0 {{ return Err(__dbDecodeError(%s, \"the compiler worked out this always gives a row, but it didn't. Please report this query.\")) }}\n  let i = 0\n  return Ok(%s)\n", quoted(result.columns[0].name), row_expr(l, fields, q.target, row_type, "sl_db_value(rows, i, %d)"))
+		fmt.sbprintf(out, "  if sl_db_rows(rows) == 0 {{ return Err($dbDecodeError(%s, \"the compiler worked out this always gives a row, but it didn't. Please report this query.\")) }}\n  let i = 0\n  return Ok(%s)\n", quoted(result.columns[0].name), row_expr(l, fields, q.target, row_type, "sl_db_value(rows, i, %d)"))
 	}
 	strings.write_string(out, "}\n\n")
 }
@@ -3152,7 +3154,7 @@ batch_cell :: proc(l: ^Lower, param: sql.Param, value: string) -> (kind: u8, cal
 		case base == "float8" && sloppy == "float": return 'f', fmt.aprintf("sl_db_cell_float(db, %s)", value)
 		case base == "bool" && sloppy == "bool": return 'b', fmt.aprintf("sl_db_cell_bool(db, %s)", value)
 		case base == "text" && sloppy == "string": return 's', fmt.aprintf("sl_db_cell_text(db, %s)", value)
-		case base == "timestamptz" && sloppy == "__sqltime.Instant": return 'z', fmt.aprintf("sl_db_cell_int(db, (%s).epochNanos)", value)
+		case base == "timestamptz" && sloppy == "$sqltime.Instant": return 'z', fmt.aprintf("sl_db_cell_int(db, (%s).epochNanos)", value)
 		}
 	}
 	return 't', fmt.aprintf("sl_db_cell_text(db, %s)", encode_expr(l, param.type, param.origin, value, param))
@@ -3220,8 +3222,8 @@ fit_target :: proc(l: ^Lower, q: ^Sql_Query, decl: ^Type_Decl, fields: []Field) 
 				// Read as the wider type, which loses nothing.
 				f.pg_type, f.type = wider, text
 			} else if !same_sql_type(f.type, text) {
-				shown, _ := strings.replace(f.type, "__sqltime.", "time.", 1, context.temp_allocator)
-				shown, _ = strings.replace(shown, "__sqldecimal.", "decimal.", 1, context.temp_allocator)
+				shown, _ := strings.replace(f.type, "$sqltime.", "time.", 1, context.temp_allocator)
+				shown, _ = strings.replace(shown, "$sqldecimal.", "decimal.", 1, context.temp_allocator)
 				help := narrowing_help(l, f.type, text)
 				// `type BookmarkId(int)` for an `int` column: a `column` line says the column is one.
 				if of := find_type_decl(l.ast, text); help == "" && of != nil && of.kind == .Distinct && of.target != nil {
@@ -3541,23 +3543,23 @@ json_sloppy_type :: proc(l: ^Lower, s: ^sql.Json_Shape) -> string {
 
 @(private = "file")
 use_time :: proc(l: ^Lower) {
-	if "__sqltime" in c.pkg.sql_qualifiers do return
+	if "$sqltime" in c.pkg.sql_qualifiers do return
 	here, file := c.pkg, c.file
 	library := library_package(find_library("time"))
 	c.pkg, c.file = here, file
 	enter_phase(.Lower)
-	c.pkg.sql_qualifiers["__sqltime"] = library
+	c.pkg.sql_qualifiers["$sqltime"] = library
 }
 
 // A `numeric` is a `Decimal`, which a file that runs the query needn't import: its methods come with the value.
 @(private = "file")
 use_decimal :: proc(l: ^Lower) {
-	if "__sqldecimal" in c.pkg.sql_qualifiers do return
+	if "$sqldecimal" in c.pkg.sql_qualifiers do return
 	here, file := c.pkg, c.file
 	library := library_package(find_library("decimal"))
 	c.pkg, c.file = here, file
 	enter_phase(.Lower)
-	c.pkg.sql_qualifiers["__sqldecimal"] = library
+	c.pkg.sql_qualifiers["$sqldecimal"] = library
 }
 
 // Generated code calls the library by a name no file can have imported it as, and a program that reads no JSON from a query never loads it.
@@ -3571,75 +3573,75 @@ use_json :: proc(l: ^Lower) {
 	problems := library_package(find_library("format"))
 	c.pkg, c.file = here, file
 	enter_phase(.Lower)
-	c.pkg.sql_qualifiers["__sqljson"] = library
-	c.pkg.sql_qualifiers["__sqlformat"] = problems
-	strings.write_string(&l.shared.types, `fn __sjParse(text: string, column: string): Result<__sqljson.Value, DbError> {
-  return __sqljson.parse(text, maxBytes: text.length).mapErr((e) => __dbDecodeError(column, "${e}"))
+	c.pkg.sql_qualifiers["$sqljson"] = library
+	c.pkg.sql_qualifiers["$sqlformat"] = problems
+	strings.write_string(&l.shared.types, `fn $sjParse(text: string, column: string): Result<$sqljson.Value, DbError> {
+  return $sqljson.parse(text, maxBytes: text.length).mapErr((e) => $dbDecodeError(column, "${e}"))
 }
 
-fn __sjProblems(e: __sqlformat.Problems): string {
+fn $sjProblems(e: $sqlformat.Problems): string {
   // A problem with the value as a whole has no fields to name.
   return e.problems.map((p) => if p.fields.length == 0 { p.message } else { "${p.fields.join(", ")}: ${p.message}" }).join("; ")
 }
 
-fn __sjText(v: __sqljson.Value, column: string): Result<string, DbError> {
+fn $sjText(v: $sqljson.Value, column: string): Result<string, DbError> {
   return match v {
     .Text(s) => Ok(s)
     .Number(n) => Ok(n.text)
     .Flag(b) => Ok("${b}")
-    .Null => Err(__dbDecodeError(column, "there's no value here, but the compiler inferred there's always one"))
-    _ => Ok(__sqljson.write(v)) // text in SQLite that's JSON the query can't say the shape of, which is what it would be in a column of its own
+    .Null => Err($dbDecodeError(column, "there's no value here, but the compiler inferred there's always one"))
+    _ => Ok($sqljson.write(v)) // text in SQLite that's JSON the query can't say the shape of, which is what it would be in a column of its own
   }
 }
 
-fn __sjBool(v: __sqljson.Value, column: string): Result<bool, DbError> {
+fn $sjBool(v: $sqljson.Value, column: string): Result<bool, DbError> {
   return match v {
     .Flag(b) => Ok(b)
     .Number(n) => Ok(n.text != "0")
-    _ => Err(__dbDecodeError(column, "this isn't true or false"))
+    _ => Err($dbDecodeError(column, "this isn't true or false"))
   }
 }
 
-fn __sjEntries(v: __sqljson.Value, column: string): Result<List<MapEntry<string, __sqljson.Value>>, DbError> {
+fn $sjEntries(v: $sqljson.Value, column: string): Result<List<MapEntry<string, $sqljson.Value>>, DbError> {
   return match v {
     .Fields(fields) => Ok(fields.entries())
-    _ => Err(__dbDecodeError(column, "this isn't an object"))
+    _ => Err($dbDecodeError(column, "this isn't an object"))
   }
 }
 
-fn __sjItems(v: __sqljson.Value, column: string): Result<List<__sqljson.Value>, DbError> {
+fn $sjItems(v: $sqljson.Value, column: string): Result<List<$sqljson.Value>, DbError> {
   return match v {
     .Items(items) => Ok(items)
-    _ => Err(__dbDecodeError(column, "this isn't a list"))
+    _ => Err($dbDecodeError(column, "this isn't a list"))
   }
 }
 
 // SQLite only knows text is JSON until it crosses a subquery, and then it's written as a string.
-fn __sjNested(v: __sqljson.Value, column: string): Result<__sqljson.Value, DbError> {
+fn $sjNested(v: $sqljson.Value, column: string): Result<$sqljson.Value, DbError> {
   return match v {
-    .Text(text) => __sjParse(text, column)
+    .Text(text) => $sjParse(text, column)
     _ => Ok(v)
   }
 }
 
 // What's stored as JSON's text: SQLite's is text already, as a string of JSON, and PostgreSQL's is the value itself.
-fn __sjStored(v: __sqljson.Value): string {
+fn $sjStored(v: $sqljson.Value): string {
   return match v {
     .Text(text) => text
-    _ => __sqljson.write(v)
+    _ => $sqljson.write(v)
   }
 }
 
 // A union of names in SQLite's text: its JSON without the quotes, and back. A row that has the quotes, as they were once written, still reads.
-fn __sjName(json: string): string { return json.slice(1, to: json.length - 1) }
+fn $sjName(json: string): string { return json.slice(1, to: json.length - 1) }
 
-fn __sjNamed(text: string): string {
+fn $sjNamed(text: string): string {
   if text.startsWith("\"") { return text }
-  return __sqljson.encode(text)
+  return $sqljson.encode(text)
 }
 
 // PostgreSQL writes times differently in JSON, and a value shouldn't depend on how it got here.
-fn __sjTime(text: string, zoned: bool): string {
+fn $sjTime(text: string, zoned: bool): string {
   let spaced = text.replace("T", " ")
   if zoned && spaced.length > 6 && spaced.endsWith(":00") {
     let sign = spaced.byteAt(spaced.length - 6)
@@ -3657,36 +3659,36 @@ json_reader :: proc(l: ^Lower, s: ^sql.Json_Shape, path: string) -> string {
 	use_json(l)
 	key := fmt.aprintf("%s@%s", shape_key(s), path)
 	if name, seen := l.json_readers[key]; seen do return name
-	name := fmt.aprintf("__js_%d_%d", l.index, len(l.json_readers) + 1)
+	name := fmt.aprintf("$js_%d_%d", l.index, len(l.json_readers) + 1)
 	l.json_readers[key] = name
 	type := json_sloppy_type(l, s)
 	b := strings.builder_make()
-	fmt.sbprintf(&b, "fn %s(v: __sqljson.Value): Result<%s, DbError> {{\n", name, type)
+	fmt.sbprintf(&b, "fn %s(v: $sqljson.Value): Result<%s, DbError> {{\n", name, type)
 	doc := "v"
 	if l.engine == .SQLite {
-		fmt.sbprintf(&b, "  let doc = try __sjNested(v, %s)\n", quoted(path))
+		fmt.sbprintf(&b, "  let doc = try $sjNested(v, %s)\n", quoted(path))
 		doc = "doc"
 	}
 	item_type := ""
 	if s.element != nil do item_type = fmt.aprintf("%s%s", json_sloppy_type(l, s.element), s.element_nullable || s.element_wrap ? "?" : "")
 	switch s.kind {
 	case .List:
-		fmt.sbprintf(&b, "  let out: MutList<%s> = MutList.empty()\n  for item in try __sjItems(%s, %s) {{\n", item_type, doc, quoted(path))
+		fmt.sbprintf(&b, "  let out: MutList<%s> = MutList.empty()\n  for item in try $sjItems(%s, %s) {{\n", item_type, doc, quoted(path))
 		fmt.sbprintf(&b, "    out.push(%s)\n  }}\n  return Ok(out.freeze())\n}}\n\n", json_expr(l, s.element, s.element_nullable, s.element_wrap, "item", fmt.tprintf("%s[]", path)))
 	case .Map:
-		fmt.sbprintf(&b, "  let out: MutMap<string, %s> = MutMap.empty()\n  for entry in try __sjEntries(%s, %s) {{\n", item_type, doc, quoted(path))
+		fmt.sbprintf(&b, "  let out: MutMap<string, %s> = MutMap.empty()\n  for entry in try $sjEntries(%s, %s) {{\n", item_type, doc, quoted(path))
 		fmt.sbprintf(&b, "    out.put(entry.key, %s)\n  }}\n  return Ok(out.freeze())\n}}\n\n", json_expr(l, s.element, s.element_nullable, s.element_wrap, "entry.value", fmt.tprintf("%s[]", path)))
 	case .Tuple:
 		strings.write_string(&b, "  return Ok((")
 		for f, i in s.fields {
 			if i > 0 do strings.write_string(&b, ", ")
-			strings.write_string(&b, json_expr(l, f.shape, f.nullable, f.wrap, fmt.tprintf("(%s.at(%d) ?? __sqljson.Value.Null)", doc, i), fmt.tprintf("%s[%d]", path, i)))
+			strings.write_string(&b, json_expr(l, f.shape, f.nullable, f.wrap, fmt.tprintf("(%s.at(%d) ?? $sqljson.Value.Null)", doc, i), fmt.tprintf("%s[%d]", path, i)))
 		}
 		strings.write_string(&b, "))\n}\n\n")
 	case .Object:
 		fmt.sbprintf(&b, "  return Ok(%s {{\n", type)
 		for f in s.fields {
-			fmt.sbprintf(&b, "    %s: %s,\n", camel_case(f.name), json_expr(l, f.shape, f.nullable, f.wrap, fmt.tprintf("(%s.get(%s) ?? __sqljson.Value.Null)", doc, quoted(f.name)), fmt.tprintf("%s.%s", path, f.name)))
+			fmt.sbprintf(&b, "    %s: %s,\n", camel_case(f.name), json_expr(l, f.shape, f.nullable, f.wrap, fmt.tprintf("(%s.get(%s) ?? $sqljson.Value.Null)", doc, quoted(f.name)), fmt.tprintf("%s.%s", path, f.name)))
 		}
 		strings.write_string(&b, "  })\n}\n\n")
 	case .Value:
@@ -3714,18 +3716,18 @@ json_expr :: proc(l: ^Lower, s: ^sql.Json_Shape, nullable, wrap: bool, value, pa
 	base := sql.base_of(l.cat, s.type)
 	_, document := is_document(l, s.type, s.origin)
 	if base_sloppy_type(l, base) == "bool" && !document {
-		value := fmt.aprintf("try __sjBool(%s, %s)", value, quoted(path))
+		value := fmt.aprintf("try $sjBool(%s, %s)", value, quoted(path))
 		if bound, is_bound := l.bindings[s.origin]; is_bound do return fmt.aprintf("%s(%s)", bound, value)
 		return value
 	}
 	text: string
 	switch {
 	case base == "json" || base == "jsonb" || document || s.target != "":
-		text = fmt.aprintf(l.engine == .SQLite ? "__sjStored(%s)" : "__sqljson.write(%s)", value)
+		text = fmt.aprintf(l.engine == .SQLite ? "$sjStored(%s)" : "$sqljson.write(%s)", value)
 	case l.engine == .Postgres && (base == "timestamp" || base == "timestamptz" || base == "timetz"):
-		text = fmt.aprintf("__sjTime(try __sjText(%s, %s), %v)", value, quoted(path), base != "timestamp")
+		text = fmt.aprintf("$sjTime(try $sjText(%s, %s), %v)", value, quoted(path), base != "timestamp")
 	case:
-		text = fmt.aprintf("(try __sjText(%s, %s))", value, quoted(path))
+		text = fmt.aprintf("(try $sjText(%s, %s))", value, quoted(path))
 	}
 	if s.target != "" do return decode_document(l, s.target, text, path)
 	return decode_expr(l, s.type, s.origin, text, path)
@@ -3926,34 +3928,34 @@ write_set_variants :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, shape
 	c.sql_queries += 1 << uint(slots)
 	head :: proc(out: ^strings.Builder, l: ^Lower, q: ^Sql_Query, suffix, generics: string) {
 		if l.methods {
-			fmt.sbprintf(out, "fn %s.__sql_%d%s%s(self", l.db.owner, q.id, suffix, generics)
+			fmt.sbprintf(out, "fn %s.$sql_%d%s%s(self", l.db.owner, q.id, suffix, generics)
 		} else {
-			fmt.sbprintf(out, "fn __sql_%d%s%s(db: %s", q.id, suffix, generics, l.db.name)
+			fmt.sbprintf(out, "fn $sql_%d%s%s(db: %s", q.id, suffix, generics, l.db.name)
 		}
 	}
 	call :: proc(l: ^Lower, q: ^Sql_Query, suffix: string) -> string {
-		return l.methods ? fmt.aprintf("db.__sql_%d%s(", q.id, suffix) : fmt.aprintf("__sql_%d%s(db, ", q.id, suffix)
+		return l.methods ? fmt.aprintf("db.$sql_%d%s(", q.id, suffix) : fmt.aprintf("$sql_%d%s(db, ", q.id, suffix)
 	}
 
 	// What a query calls: made for what it's given, it's the statement any `update` has when none of its arguments is a change.
 	generics := strings.builder_make(context.temp_allocator)
 	for _, i in result.params {
-		if is_slot[i] do fmt.sbprintf(&generics, "%s__C%d", strings.builder_len(generics) > 0 ? ", " : "<", i + 1)
+		if is_slot[i] do fmt.sbprintf(&generics, "%s$C%d", strings.builder_len(generics) > 0 ? ", " : "<", i + 1)
 		// An array that takes optional items, and isn't a change, is a `List<__E1>` here too.
-		if !is_slot[i] && l.items[i] do fmt.sbprintf(&generics, "%s__E%d", strings.builder_len(generics) > 0 ? ", " : "<", i + 1)
+		if !is_slot[i] && l.items[i] do fmt.sbprintf(&generics, "%s$E%d", strings.builder_len(generics) > 0 ? ", " : "<", i + 1)
 	}
 	strings.write_string(&generics, ">")
 	// A value for a nullable column may or may not be optional itself; which one is asked where this is made, since nothing made for
 	// a type is wrapped unless told to be.
 	value_of :: proc(param: sql.Param, i: int) -> string {
 		if !param.nullable do return fmt.aprintf("p%d", i + 1)
-		return fmt.aprintf("match type __C%d {{\n      Option => p%d\n      _ => Some(p%d)\n    }}", i + 1, i + 1, i + 1)
+		return fmt.aprintf("match type $C%d {{\n      Option => p%d\n      _ => Some(p%d)\n    }}", i + 1, i + 1, i + 1)
 	}
 	params, passed, values := strings.builder_make(context.temp_allocator), strings.builder_make(context.temp_allocator), strings.builder_make(context.temp_allocator)
 	for param, i in result.params {
 		if param.type == "" do continue
 		if is_slot[i] {
-			fmt.sbprintf(&params, ", p%d: __C%d", i + 1, i + 1)
+			fmt.sbprintf(&params, ", p%d: $C%d", i + 1, i + 1)
 		} else {
 			fmt.sbprintf(&params, ", p%d: %s", i + 1, param_types[i])
 		}
@@ -3972,7 +3974,7 @@ write_set_variants :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, shape
 	closes := 0
 	for _, i in result.params {
 		if !is_slot[i] do continue
-		fmt.sbprintf(out, "match type __C%d {{\n    FieldChange => %s%s)\n    _ => ", i + 1, call(l, q, "_some"), strings.to_string(passed))
+		fmt.sbprintf(out, "match type $C%d {{\n    FieldChange => %s%s)\n    _ => ", i + 1, call(l, q, "_some"), strings.to_string(passed))
 		closes += 1
 	}
 	fmt.sbprintf(out, "%s%s)\n", call(l, q, "_all"), strings.to_string(values))
@@ -3992,31 +3994,31 @@ write_set_variants :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, shape
 				if !param.nullable do return items_text_of(l, param, value)
 				return fmt.aprintf("match %s {{\n        Some(list) => Some(%s)\n        None => None\n      }}", value, items_text_of(l, param, "list"))
 			}
-			fmt.sbprintf(out, "  let c%d: FieldChange<string%s> = match type __C%d {{\n    FieldChange => match p%d {{\n      .Set(v) => FieldChange.Set(%s)\n      .Keep => FieldChange.Keep\n    }}\n    _ => FieldChange.Set(%s)\n  }}\n", i + 1, param.nullable ? "?" : "", i + 1, i + 1, text(l, param, "v"), text(l, param, value_of(param, i)))
+			fmt.sbprintf(out, "  let c%d: FieldChange<string%s> = match type $C%d {{\n    FieldChange => match p%d {{\n      .Set(v) => FieldChange.Set(%s)\n      .Keep => FieldChange.Keep\n    }}\n    _ => FieldChange.Set(%s)\n  }}\n", i + 1, param.nullable ? "?" : "", i + 1, i + 1, text(l, param, "v"), text(l, param, value_of(param, i)))
 			continue
 		}
-		fmt.sbprintf(out, "  let c%d: FieldChange<%s> = match type __C%d {{\n    FieldChange => p%d\n    _ => FieldChange.Set(%s)\n  }}\n", i + 1, param_types[i], i + 1, i + 1, value_of(param, i))
+		fmt.sbprintf(out, "  let c%d: FieldChange<%s> = match type $C%d {{\n    FieldChange => p%d\n    _ => FieldChange.Set(%s)\n  }}\n", i + 1, param_types[i], i + 1, i + 1, value_of(param, i))
 	}
-	strings.write_string(out, "  var __mask = 0\n")
+	strings.write_string(out, "  var $mask = 0\n")
 	for _, i in result.params {
-		if is_slot[i] do fmt.sbprintf(out, "  if c%d.isSet() {{ __mask = __mask | %d }}\n", i + 1, 1 << uint(bit[i]))
+		if is_slot[i] do fmt.sbprintf(out, "  if c%d.isSet() {{ $mask = $mask | %d }}\n", i + 1, 1 << uint(bit[i]))
 	}
 	all := strings.builder_make(context.temp_allocator)
 	for param, i in result.params {
 		if param.type == "" do continue
-		fmt.sbprintf(&all, is_slot[i] ? "%sc%d.__set()" : "%sp%d", strings.builder_len(all) > 0 ? ", " : "", i + 1)
+		fmt.sbprintf(&all, is_slot[i] ? "%sc%d.$set()" : "%sp%d", strings.builder_len(all) > 0 ? ", " : "", i + 1)
 	}
 	if q.timeout do strings.write_string(&all, ", timeout")
 	// A list that takes optional items is its text by now, so then the statement is put together as for any other mask.
 	items_slot := false
 	for _, i in result.params do if is_slot[i] && l.items[i] do items_slot = true
-	if !items_slot do fmt.sbprintf(out, "  if __mask == %d {{ return %s%s) }}\n", (1 << uint(slots)) - 1, call(l, q, "_all"), strings.to_string(all))
+	if !items_slot do fmt.sbprintf(out, "  if $mask == %d {{ return %s%s) }}\n", (1 << uint(slots)) - 1, call(l, q, "_all"), strings.to_string(all))
 	// If nothing is set, there's no `update` at all, unless the statement always sets something, as `updated_at = now()`.
 	nothing_left := true
 	for part in shape.parts do nothing_left = nothing_left && part.param >= 0
-	if nothing_left && shape.returning_from < 0 do strings.write_string(out, "  if __mask == 0 { return Ok(0) }\n")
-	strings.write_string(out, "  let __t = MutList.empty<string>()\n  let __k = MutList.empty<string>()\n  var __n = 0\n")
-	for _, i in result.params do fmt.sbprintf(out, "  var __i%d = -1\n", i + 1)
+	if nothing_left && shape.returning_from < 0 do strings.write_string(out, "  if $mask == 0 { return Ok(0) }\n")
+	strings.write_string(out, "  let $t = MutList.empty<string>()\n  let $k = MutList.empty<string>()\n  var $n = 0\n")
+	for _, i in result.params do fmt.sbprintf(out, "  var $i%d = -1\n", i + 1)
 
 	// A piece of the statement as written, with each parameter in it given the next number and its value the first time it's reached,
 	// since what's sent has only the parameters of the pieces in it.
@@ -4024,40 +4026,40 @@ write_set_variants :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, shape
 		copied := from
 		for ph in q.placeholders {
 			if ph.sql_offset < from || ph.sql_offset >= to do continue
-			if ph.sql_offset > copied do fmt.sbprintf(out, "%s__t.push(%s)\n", indent, quoted(q.text[copied:ph.sql_offset]))
+			if ph.sql_offset > copied do fmt.sbprintf(out, "%s$t.push(%s)\n", indent, quoted(q.text[copied:ph.sql_offset]))
 			copied = ph.sql_offset + ph.length
 			i := ph.number - 1
 			param := result.params[i]
-			value := is_slot[i] ? fmt.aprintf("c%d.__set()", i + 1) : fmt.aprintf("p%d", i + 1)
-			fmt.sbprintf(out, "%sif __i%d < 0 {{\n%s  __i%d = __n\n%s  __n += 1\n", indent, i + 1, indent, i + 1, indent)
+			value := is_slot[i] ? fmt.aprintf("c%d.$set()", i + 1) : fmt.aprintf("p%d", i + 1)
+			fmt.sbprintf(out, "%sif $i%d < 0 {{\n%s  $i%d = $n\n%s  $n += 1\n", indent, i + 1, indent, i + 1, indent)
 			text :: proc(l: ^Lower, param: sql.Param, i: int, slot: bool, value: string) -> string {
 				// A change's list that takes optional items is its text already.
 				if i < len(l.items) && l.items[i] && slot do return value
 				return param_text(l, param, i, value)
 			}
 			if param.nullable {
-				fmt.sbprintf(out, "%s  sl_db_param(db, __i%d, match %s {{\n%s    Some(value) => Some(%s)\n%s    None => None\n%s  }})\n", indent, i + 1, value, indent, text(l, param, i, is_slot[i], "value"), indent, indent)
+				fmt.sbprintf(out, "%s  sl_db_param(db, $i%d, match %s {{\n%s    Some(value) => Some(%s)\n%s    None => None\n%s  }})\n", indent, i + 1, value, indent, text(l, param, i, is_slot[i], "value"), indent, indent)
 			} else {
-				fmt.sbprintf(out, "%s  sl_db_param(db, __i%d, Some(%s))\n", indent, i + 1, text(l, param, i, is_slot[i], value))
+				fmt.sbprintf(out, "%s  sl_db_param(db, $i%d, Some(%s))\n", indent, i + 1, text(l, param, i, is_slot[i], value))
 			}
-			fmt.sbprintf(out, "%s  __k.push(%s)\n%s}}\n", indent, quoted(param_kind(l, param)), indent)
+			fmt.sbprintf(out, "%s  $k.push(%s)\n%s}}\n", indent, quoted(param_kind(l, param)), indent)
 			as_type := l.engine == .SQLite || param.type == "" ? "" : fmt.aprintf("::%s", param.type)
-			fmt.sbprintf(out, "%s__t.push(__dbPlace(%s, __i%d, %s))\n", indent, quoted(l.engine == .SQLite ? "?" : "$"), i + 1, quoted(as_type))
+			fmt.sbprintf(out, "%s$t.push($dbPlace(%s, $i%d, %s))\n", indent, quoted(l.engine == .SQLite ? "?" : "$"), i + 1, quoted(as_type))
 		}
-		if to > copied do fmt.sbprintf(out, "%s__t.push(%s)\n", indent, quoted(q.text[copied:to]))
+		if to > copied do fmt.sbprintf(out, "%s$t.push(%s)\n", indent, quoted(q.text[copied:to]))
 	}
 
 	if nothing_left && shape.returning_from >= 0 {
-		strings.write_string(out, "  if __mask == 0 {\n    __t.push(\"select \")\n")
+		strings.write_string(out, "  if $mask == 0 {\n    $t.push(\"select \")\n")
 		piece(out, l, q, result, is_slot, shape.returning_from, len(q.text), "    ")
-		strings.write_string(out, "    __t.push(\" from \")\n")
+		strings.write_string(out, "    $t.push(\" from \")\n")
 		piece(out, l, q, result, is_slot, shape.table_from, shape.table_to, "    ")
 		// `update users set ... from teams where ...` reads `from users, teams where ...`, so it gets the rows the `update` would have had.
 		if shape.joined >= 0 {
-			strings.write_string(out, "    __t.push(\", \")\n")
+			strings.write_string(out, "    $t.push(\", \")\n")
 			piece(out, l, q, result, is_slot, shape.joined, shape.where_to, "    ")
 		} else {
-			strings.write_string(out, "    __t.push(\" \")\n")
+			strings.write_string(out, "    $t.push(\" \")\n")
 			piece(out, l, q, result, is_slot, shape.where_from, shape.where_to, "    ")
 		}
 		strings.write_string(out, "  } else {\n")
@@ -4065,18 +4067,18 @@ write_set_variants :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, shape
 		strings.write_string(out, "  if true {\n")
 	}
 	piece(out, l, q, result, is_slot, 0, shape.list_from, "    ")
-	strings.write_string(out, "    __t.push(\" \")\n    var __first = true\n")
+	strings.write_string(out, "    $t.push(\" \")\n    var $first = true\n")
 	for part in shape.parts {
 		indent := "    "
 		if part.param >= 0 {
 			fmt.sbprintf(out, "    if c%d.isSet() {{\n", part.param + 1)
 			indent = "      "
 		}
-		fmt.sbprintf(out, "%sif !__first {{ __t.push(\", \") }}\n%s__first = false\n", indent, indent)
+		fmt.sbprintf(out, "%sif !$first {{ $t.push(\", \") }}\n%s$first = false\n", indent, indent)
 		piece(out, l, q, result, is_slot, part.from, part.to, indent)
 		if part.param >= 0 do strings.write_string(out, "    }\n")
 	}
-	strings.write_string(out, "    __t.push(\" \")\n")
+	strings.write_string(out, "    $t.push(\" \")\n")
 	piece(out, l, q, result, is_slot, shape.list_to, len(q.text), "    ")
 	strings.write_string(out, "  }\n")
 
@@ -4084,9 +4086,9 @@ write_set_variants :: proc(l: ^Lower, q: ^Sql_Query, result: sql.Analysis, shape
 	traced := c.libraries_imported["otel"]
 	if traced {
 		operation, table := query_summary(sent, result.kind)
-		fmt.sbprintf(out, "  let __q = __dbQuery(%s, %s, %s, %s)\n  defer __dbQueryEnd(__q, \"cancelled\")\n", quoted(l.engine == .SQLite ? "sqlite" : "postgresql"), quoted(operation), quoted(table), quoted(strings.trim_space(sent)))
+		fmt.sbprintf(out, "  let $q = $dbQuery(%s, %s, %s, %s)\n  defer $dbQueryEnd($q, \"cancelled\")\n", quoted(l.engine == .SQLite ? "sqlite" : "postgresql"), quoted(operation), quoted(table), quoted(strings.trim_space(sent)))
 	}
-	write_run(l, q, result, fields, row_type, error_kinds, names, traced, fmt.aprintf("%d + __mask", base), "__t.freeze().join(\"\")", "__n", "__k.freeze().join(\"\")")
+	write_run(l, q, result, fields, row_type, error_kinds, names, traced, fmt.aprintf("%d + $mask", base), "$t.freeze().join(\"\")", "$n", "$k.freeze().join(\"\")")
 }
 
 // `update users set ${patch} where ...`: a change, written out as an assignment for each field it can set, to the column that field is
@@ -4257,7 +4259,7 @@ set_items :: proc(l: ^Lower, q: ^Sql_Query, table: string, from, to, number: int
 			return nil, nil, refuse_set(l, q, at, fmt.tprintf("`%s` can be missing, so a `set` can't reach what's inside it", value), "Write the columns out from what its `.Merge(...)` holds.")
 		case:
 			n := next_name(&x)
-			reach = Set_Reach{prefix = fmt.aprintf("__sqlIn(%s, (%s) => ", value, n), suffix = ")", cleared = value}
+			reach = Set_Reach{prefix = fmt.aprintf("$sqlIn(%s, (%s) => ", value, n), suffix = ")", cleared = value}
 			access = n
 			set_helpers(l)
 		}
@@ -4325,7 +4327,7 @@ written_value :: proc(l: ^Lower, text: string, whole: ^Expr, index: int, reached
 		end := i + len(root)
 		// `patch.home.city` is `__r.city`, and neither `patch.homeTown` nor `x.patch.home` is this.
 		if end <= len(text) && text[i:end] == root && (i == 0 || !(is_name(text[i - 1]) || text[i - 1] == '.')) && (end == len(text) || !is_name(text[end])) {
-			strings.write_string(&b, "__r")
+			strings.write_string(&b, "$r")
 			found = true
 			i = end
 			continue
@@ -4334,7 +4336,7 @@ written_value :: proc(l: ^Lower, text: string, whole: ^Expr, index: int, reached
 		i += 1
 	}
 	if !found do return parse(l, text, whole)
-	call := parse(l, fmt.tprintf("__sqlPick(0, (__r) => %s)", strings.to_string(b)), whole)
+	call := parse(l, fmt.tprintf("$sqlPick(0, ($r) => %s)", strings.to_string(b)), whole)
 	copied :: proc(e: ^Expr) -> ^Expr {
 		out := new_clone(e^)
 		if field, is_field := e.v.(Field_Expr); is_field {
@@ -4429,7 +4431,7 @@ column_of :: proc(rel: ^sql.Relation, field: string) -> ^sql.Column {
 @(private = "file")
 next_name :: proc(x: ^Set_Expansion) -> string {
 	x.names += 1
-	return fmt.aprintf("__s%d", x.names)
+	return fmt.aprintf("$s%d", x.names)
 }
 
 // Writing straight from a change never makes the record, so nothing checks its rule: a change that can set what the rule reads must go
@@ -4491,7 +4493,7 @@ expand_field :: proc(x: ^Set_Expansion, d: ^Type_Decl, f: Field_Decl, access: st
 		// A nullable column takes an optional value, so a non-optional one is wrapped.
 		if !column.not_null && !changes_optional(f) {
 			set_helpers(x.l)
-			value = fmt.aprintf("__sqlSome(%s)", value)
+			value = fmt.aprintf("$sqlSome(%s)", value)
 		}
 		append(&x.items, Set_Item{before = fmt.aprintf("%s = ", column.name), value = strings.concatenate({reach.prefix, value, reach.suffix})})
 		return true
@@ -4539,13 +4541,13 @@ expand_document :: proc(x: ^Set_Expansion, d: ^Type_Decl, f: Field_Decl, column:
 	inside := Set_Reach{prefix = reach.prefix, suffix = reach.suffix}
 	if kind == .Maybe {
 		access = next_name(x)
-		inside.prefix = fmt.aprintf("%s__sqlIn(%s, (%s) => ", reach.prefix, value, access)
+		inside.prefix = fmt.aprintf("%s$sqlIn(%s, (%s) => ", reach.prefix, value, access)
 		inside.suffix = strings.concatenate({")", reach.suffix})
 	}
 	if l.engine == .Postgres do return json_leaves(x, column.name, inner, access, inside)
 	patch := json_object(x, inner, access)
-	made := fmt.aprintf("__sqlChanged(%s)", patch)
-	if kind == .Maybe do made = fmt.aprintf("__sqlMerged(%s, (%s) => %s)", value, access, patch)
+	made := fmt.aprintf("$sqlChanged(%s)", patch)
+	if kind == .Maybe do made = fmt.aprintf("$sqlMerged(%s, (%s) => %s)", value, access, patch)
 	append(&x.items, Set_Item{before = fmt.aprintf("%s = json_patch(coalesce(%s, '{{}}'), ", column.name, column.name), after = ")", value = strings.concatenate({reach.prefix, made, reach.suffix})})
 	return true
 }
@@ -4564,13 +4566,13 @@ json_leaves :: proc(x: ^Set_Expansion, target: string, d: ^Type_Decl, access: st
 		}
 		switch kind {
 		case .Plain:
-			append(&x.items, Set_Item{before = fmt.aprintf("%s = ", path), value = fmt.aprintf("%s__sqlJson(%s)%s", reach.prefix, value, reach.suffix)})
+			append(&x.items, Set_Item{before = fmt.aprintf("%s = ", path), value = fmt.aprintf("%s$sqlJson(%s)%s", reach.prefix, value, reach.suffix)})
 		case .Nested:
 			if !json_leaves(x, path, inner, value, reach) do return false
 		case .Maybe:
-			append(&x.items, Set_Item{before = fmt.aprintf("%s = ", path), value = fmt.aprintf("%s__sqlClearJson(%s)%s", reach.prefix, value, reach.suffix)})
+			append(&x.items, Set_Item{before = fmt.aprintf("%s = ", path), value = fmt.aprintf("%s$sqlClearJson(%s)%s", reach.prefix, value, reach.suffix)})
 			n := next_name(x)
-			if !json_leaves(x, path, inner, n, {prefix = fmt.aprintf("%s__sqlIn(%s, (%s) => ", reach.prefix, value, n), suffix = strings.concatenate({")", reach.suffix})}) do return false
+			if !json_leaves(x, path, inner, n, {prefix = fmt.aprintf("%s$sqlIn(%s, (%s) => ", reach.prefix, value, n), suffix = strings.concatenate({")", reach.suffix})}) do return false
 		}
 	}
 	return true
@@ -4580,19 +4582,19 @@ json_leaves :: proc(x: ^Set_Expansion, target: string, d: ^Type_Decl, access: st
 @(private = "file")
 json_object :: proc(x: ^Set_Expansion, d: ^Type_Decl, access: string) -> string {
 	b := strings.builder_make()
-	strings.write_string(&b, "__sqlObject([")
+	strings.write_string(&b, "$sqlObject([")
 	for g, i in d.fields {
 		if i > 0 do strings.write_string(&b, ", ")
 		kind, inner := change_kind(x, g)
 		value := strings.concatenate({access, ".", g.name})
 		switch {
 		case kind == .Plain || inner == nil:
-			fmt.sbprintf(&b, "__sqlMember(%s, %s)", quoted(g.name), value)
+			fmt.sbprintf(&b, "$sqlMember(%s, %s)", quoted(g.name), value)
 		case kind == .Nested:
-			fmt.sbprintf(&b, "__sqlNested(%s, %s)", quoted(g.name), json_object(x, inner, value))
+			fmt.sbprintf(&b, "$sqlNested(%s, %s)", quoted(g.name), json_object(x, inner, value))
 		case:
 			n := next_name(x)
-			fmt.sbprintf(&b, "__sqlMaybe(%s, %s, (%s) => %s)", quoted(g.name), value, n, json_object(x, inner, n))
+			fmt.sbprintf(&b, "$sqlMaybe(%s, %s, (%s) => %s)", quoted(g.name), value, n, json_object(x, inner, n))
 		}
 	}
 	strings.write_string(&b, "])")
@@ -4620,7 +4622,7 @@ clear_item :: proc(x: ^Set_Expansion, column: ^sql.Column, change, prefix, suffi
 	type := sloppy_type(x.l, column.type, origin_of(x, column))
 	helper, seen := x.l.shared.clears[type]
 	if !seen {
-		helper = fmt.aprintf("__sqlClear%d", len(x.l.shared.clears) + 1)
+		helper = fmt.aprintf("$sqlClear%d", len(x.l.shared.clears) + 1)
 		x.l.shared.clears[type] = helper
 		fmt.sbprintf(&x.l.shared.types, "fn %s<C>(change: NestedChange<C>): FieldChange<%s?> {{\n  return match change {{\n    NestedChange.Clear => FieldChange.Set(None)\n    _ => FieldChange.Keep\n  }}\n}}\n\n", helper, type)
 	}
@@ -4639,18 +4641,18 @@ origin_of :: proc(x: ^Set_Expansion, column: ^sql.Column) -> string {
 set_helpers :: proc(l: ^Lower) {
 	if l.shared.set_helpers do return
 	l.shared.set_helpers = true
-	strings.write_string(&l.shared.types, `fn __sqlIn<C, T>(change: NestedChange<C>, inside: fn(C): FieldChange<T>): FieldChange<T> {
+	strings.write_string(&l.shared.types, `fn $sqlIn<C, T>(change: NestedChange<C>, inside: fn(C): FieldChange<T>): FieldChange<T> {
   return match change {
     NestedChange.Merge(inner) => inside(inner)
     _ => FieldChange.Keep
   }
 }
 
-fn __sqlPick<A, B>(value: A, pick: fn(A): B): B {
+fn $sqlPick<A, B>(value: A, pick: fn(A): B): B {
   return pick(value)
 }
 
-fn __sqlSome<T>(change: FieldChange<T>): FieldChange<T?> {
+fn $sqlSome<T>(change: FieldChange<T>): FieldChange<T?> {
   return match change {
     FieldChange.Set(value) => FieldChange.Set(Some(value))
     FieldChange.Keep => FieldChange.Keep
@@ -4667,57 +4669,57 @@ json_set_helpers :: proc(l: ^Lower) {
 	if l.shared.json_set_helpers do return
 	l.shared.json_set_helpers = true
 	use_json(l)
-	strings.write_string(&l.shared.types, `fn __sqlJson<T: Marshal>(change: FieldChange<T>): FieldChange<JsonText?> {
+	strings.write_string(&l.shared.types, `fn $sqlJson<T: Marshal>(change: FieldChange<T>): FieldChange<JsonText?> {
   return match change {
-    FieldChange.Set(value) => FieldChange.Set(Some(JsonText(__sqljson.encode(value))))
+    FieldChange.Set(value) => FieldChange.Set(Some(JsonText($sqljson.encode(value))))
     FieldChange.Keep => FieldChange.Keep
   }
 }
 
-fn __sqlClearJson<C>(change: NestedChange<C>): FieldChange<JsonText?> {
+fn $sqlClearJson<C>(change: NestedChange<C>): FieldChange<JsonText?> {
   return match change {
     NestedChange.Clear => FieldChange.Set(Some(JsonText("null")))
     _ => FieldChange.Keep
   }
 }
 
-fn __sqlChanged(patch: string?): FieldChange<string> {
+fn $sqlChanged(patch: string?): FieldChange<string> {
   return match patch {
     Some(text) => FieldChange.Set(text)
     None => FieldChange.Keep
   }
 }
 
-fn __sqlMerged<C>(change: NestedChange<C>, inside: fn(C): string?): FieldChange<string> {
+fn $sqlMerged<C>(change: NestedChange<C>, inside: fn(C): string?): FieldChange<string> {
   return match change {
-    NestedChange.Merge(inner) => __sqlChanged(inside(inner))
+    NestedChange.Merge(inner) => $sqlChanged(inside(inner))
     _ => FieldChange.Keep
   }
 }
 
-fn __sqlMember<T: Marshal>(key: string, change: FieldChange<T>): string? {
+fn $sqlMember<T: Marshal>(key: string, change: FieldChange<T>): string? {
   return match change {
-    FieldChange.Set(value) => Some("\"${key}\":${__sqljson.encode(value)}")
+    FieldChange.Set(value) => Some("\"${key}\":${$sqljson.encode(value)}")
     FieldChange.Keep => None
   }
 }
 
-fn __sqlNested(key: string, patch: string?): string? {
+fn $sqlNested(key: string, patch: string?): string? {
   return match patch {
     Some(text) => Some("\"${key}\":${text}")
     None => None
   }
 }
 
-fn __sqlMaybe<C>(key: string, change: NestedChange<C>, inside: fn(C): string?): string? {
+fn $sqlMaybe<C>(key: string, change: NestedChange<C>, inside: fn(C): string?): string? {
   return match change {
     NestedChange.Keep => None
     NestedChange.Clear => Some("\"${key}\":null")
-    NestedChange.Merge(inner) => __sqlNested(key, inside(inner))
+    NestedChange.Merge(inner) => $sqlNested(key, inside(inner))
   }
 }
 
-fn __sqlObject(members: List<string?>): string? {
+fn $sqlObject(members: List<string?>): string? {
   let set = MutList.empty<string>()
   for member in members {
     if let text = member { set.push(text) }
@@ -4815,7 +4817,7 @@ find_set_candidate :: proc(set: ^Deferred_Set, change: ^Type_Decl, steps: int) -
 
 @(private = "file")
 lower_deferred :: proc(l: ^Lower, q: ^Sql_Query) {
-	name := fmt.aprintf("__sql_%d", q.id)
+	name := fmt.aprintf("$sql_%d", q.id)
 	call := q.call.v.(Call)
 	whole := call.args[q.deferred].value
 	// The fields written after what's given, as `home` in `${patch.home}`: each could be where the change starts.
@@ -4883,13 +4885,13 @@ lower_deferred :: proc(l: ^Lower, q: ^Sql_Query) {
 		}
 		if !first.ok do first = lowered
 		if each.steps == 0 do append(&breaks, ..lowered.error_kinds)
-		made := fmt.aprintf("__sql_%d_v%d", q.id, i + 1)
+		made := fmt.aprintf("$sql_%d_v%d", q.id, i + 1)
 		// What's made here is about the query, wherever a panic or a mistake in it is said.
-		for suffix in ([]string{"", "_all", "_some"}) do l.shared.made_for[fmt.aprintf("__sql_%d%s", clone.id, suffix)] = q
+		for suffix in ([]string{"", "_all", "_some"}) do l.shared.made_for[fmt.aprintf("$sql_%d%s", clone.id, suffix)] = q
 		l.shared.made_for[made] = q
 		each.made[owner] = made
 		if lowered.whole != "" do each.whole[owner] = lowered.whole
-		if fmt.tprintf("__sql_%d", clone.id) in c.pkg.row_count_queries {
+		if fmt.tprintf("$sql_%d", clone.id) in c.pkg.row_count_queries {
 			c.pkg.row_count_queries[made] = true
 			c.pkg.row_count_queries[name] = true
 		}
@@ -4960,8 +4962,8 @@ in_wrapper :: proc(text, path, param: string) -> string {
 @(private = "file")
 set_generics :: proc(q: ^Sql_Query, lowered: Lowered) -> string {
 	b := strings.builder_make()
-	strings.write_string(&b, "<__W")
-	for slot, i in lowered.slots[:min(q.param_count, len(lowered.slots))] do if slot && i + 1 != q.deferred do fmt.sbprintf(&b, ", __C%d", i + 1)
+	strings.write_string(&b, "<$W")
+	for slot, i in lowered.slots[:min(q.param_count, len(lowered.slots))] do if slot && i + 1 != q.deferred do fmt.sbprintf(&b, ", $C%d", i + 1)
 	strings.write_byte(&b, '>')
 	return strings.to_string(b)
 }
@@ -4994,9 +4996,9 @@ write_wrapper :: proc(l: ^Lower, q, clone: ^Sql_Query, lowered: Lowered, name: s
 	strings.write_string(out, query_head(l, name, set_generics(q, lowered)))
 	for param, i in lowered.params[:min(q.param_count, len(lowered.params))] {
 		if i + 1 == q.deferred {
-			fmt.sbprintf(out, ", p%d: __W", i + 1)
+			fmt.sbprintf(out, ", p%d: $W", i + 1)
 		} else if lowered.slots[i] {
-			fmt.sbprintf(out, ", p%d: __C%d", i + 1, i + 1)
+			fmt.sbprintf(out, ", p%d: $C%d", i + 1, i + 1)
 		} else if param.type != "" {
 			fmt.sbprintf(out, ", p%d: %s", i + 1, lowered.param_types[i])
 		}
@@ -5005,7 +5007,7 @@ write_wrapper :: proc(l: ^Lower, q, clone: ^Sql_Query, lowered: Lowered, name: s
 	if q.timeout do strings.write_string(out, ", timeout: int")
 	fmt.sbprintf(out, "): Result<%s, %s> {{\n", lowered.ok_type, errors_of(lowered.error_kinds))
 	if l.methods do strings.write_string(out, "  let db = self\n")
-	fmt.sbprintf(out, "  return match type __W {{\n    _ => %s", query_call(l, fmt.tprintf("__sql_%d", clone.id)))
+	fmt.sbprintf(out, "  return match type $W {{\n    _ => %s", query_call(l, fmt.tprintf("$sql_%d", clone.id)))
 	first := true
 	for param, i in lowered.params {
 		if param.type == "" do continue
@@ -5024,7 +5026,7 @@ write_wrapper :: proc(l: ^Lower, q, clone: ^Sql_Query, lowered: Lowered, name: s
 @(private = "file")
 write_dispatcher :: proc(l: ^Lower, q: ^Sql_Query, set: ^Deferred_Set, owner: string, first: Lowered, breaks: []sql.Violation_Kind) {
 	out := &l.out
-	name := fmt.tprintf("__sql_%d", q.id)
+	name := fmt.tprintf("$sql_%d", q.id)
 	// What any of them can break, in the order the kinds are declared.
 	kinds := make([dynamic]sql.Violation_Kind, context.temp_allocator)
 	for kind in sql.Violation_Kind do if slice.contains(breaks, kind) do append(&kinds, kind)
@@ -5032,19 +5034,19 @@ write_dispatcher :: proc(l: ^Lower, q: ^Sql_Query, set: ^Deferred_Set, owner: st
 	if first.ok {
 		strings.write_string(&generics, set_generics(q, first))
 	} else {
-		strings.write_string(&generics, "<__W")
-		for i in 1 ..= q.param_count do if i != q.deferred do fmt.sbprintf(&generics, ", __A%d", i)
+		strings.write_string(&generics, "<$W")
+		for i in 1 ..= q.param_count do if i != q.deferred do fmt.sbprintf(&generics, ", $A%d", i)
 		strings.write_byte(&generics, '>')
 	}
 	strings.write_string(out, query_head(l, name, strings.to_string(generics)))
 	passed := strings.builder_make(context.temp_allocator)
 	for i in 1 ..= q.param_count {
 		if i == q.deferred {
-			fmt.sbprintf(out, ", p%d: __W", i)
+			fmt.sbprintf(out, ", p%d: $W", i)
 		} else if !first.ok || i > len(first.params) {
-			fmt.sbprintf(out, ", p%d: __A%d", i, i)
+			fmt.sbprintf(out, ", p%d: $A%d", i, i)
 		} else if first.slots[i - 1] {
-			fmt.sbprintf(out, ", p%d: __C%d", i, i)
+			fmt.sbprintf(out, ", p%d: $C%d", i, i)
 		} else if first.params[i - 1].type != "" {
 			fmt.sbprintf(out, ", p%d: %s", i, first.param_types[i - 1])
 		} else {
@@ -5069,15 +5071,15 @@ write_dispatcher :: proc(l: ^Lower, q: ^Sql_Query, set: ^Deferred_Set, owner: st
 		fmt.sbprintf(&arms, "    %s => Ok(try %s%s))\n", change_written(each), query_call(l, made), strings.to_string(passed))
 	}
 	if l.methods && strings.builder_len(arms) > 0 do strings.write_string(out, "  let db = self\n")
-	fmt.sbprintf(out, "  return match type __W {{\n%s  }}\n}}\n\n", strings.to_string(arms))
+	fmt.sbprintf(out, "  return match type $W {{\n%s  }}\n}}\n\n", strings.to_string(arms))
 }
 
 // A change as the code generated here names it: by its name, or through a name for its package that no file imports it by.
 @(private = "file")
 change_written :: proc(each: Set_Candidate) -> string {
 	if each.home == nil do return each.change.name
-	for name, pkg in c.pkg.sql_qualifiers do if pkg == each.home && strings.has_prefix(name, "__sqlchg") do return fmt.tprintf("%s.%s", name, each.change.name)
-	name := fmt.aprintf("__sqlchg%d", len(c.pkg.sql_qualifiers) + 1)
+	for name, pkg in c.pkg.sql_qualifiers do if pkg == each.home && strings.has_prefix(name, "$sqlchg") do return fmt.tprintf("%s.%s", name, each.change.name)
+	name := fmt.aprintf("$sqlchg%d", len(c.pkg.sql_qualifiers) + 1)
 	c.pkg.sql_qualifiers[name] = each.home
 	return fmt.tprintf("%s.%s", name, each.change.name)
 }

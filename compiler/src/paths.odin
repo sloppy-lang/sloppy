@@ -264,11 +264,11 @@ check_path :: proc(e: ^Expr, v: Path_Expr, expected: ^Type) -> ^Type {
 		case .Map_Key:
 			args := make([]Call_Arg, 1)
 			args[0] = Call_Arg{value = s.index}
-			items[i] = path_node(s.pos, s.end, Call{callee = path_node(s.pos, s.end, Ident{"__keyStep"}), args = args})
+			items[i] = path_node(s.pos, s.end, Call{callee = path_node(s.pos, s.end, Ident{"$keyStep"}), args = args})
 		}
 	}
 	fields := make([]Record_Field, 1)
-	fields[0] = Record_Field{name = "__steps", pos = e.pos, end = e.end, value = path_node(e.pos, e.end, List_Lit{items = items})}
+	fields[0] = Record_Field{name = "$steps", pos = e.pos, end = e.end, value = path_node(e.pos, e.end, List_Lit{items = items})}
 	kept := new(Path_Expr)
 	kept^ = v
 	kept.steps = steps
@@ -352,7 +352,7 @@ path_node :: proc(pos: Pos, end: int, v: Expr_Variant) -> ^Expr {
 
 @(private = "file")
 step_variant :: proc(s: Path_Step, name: string) -> ^Expr {
-	return path_node(s.pos, s.end, Field_Expr{base = path_node(s.pos, s.end, Ident{"__Step"}), name = name, name_pos = s.pos, name_end = s.end})
+	return path_node(s.pos, s.end, Field_Expr{base = path_node(s.pos, s.end, Ident{"$Step"}), name = name, name_pos = s.pos, name_end = s.end})
 }
 
 // The type a field is in a type that goes field by field, with what that's given. Every variant of a union that has it has to agree, or it's

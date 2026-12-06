@@ -898,6 +898,7 @@ library_package :: proc(lib: ^Library) -> ^Package {
 	source := new(Source_File)
 	source.path = fmt.aprintf("<%s>", lib.name)
 	source.text = library_source(lib)
+	source.internal = true
 	pkg := new_package(source, lib.name)
 	pkg.lib = lib
 	check_package(pkg)
@@ -1192,7 +1193,7 @@ report_no_member :: proc(pkg: ^Package, name: string, pos: Pos, end: int) {
 library_with :: proc(pkg: ^Package, name: string) -> string {
 	if pkg.lib == nil do return ""
 	// A name that starts with `__` is a library's own, which no program can reach in any of them.
-	if strings.has_prefix(name, "__") do return ""
+	if strings.has_prefix(name, "$") do return ""
 	// What it has only in a program that imports another library too, as `http.zstd` with `import std/zstd`.
 	for each in pkg.lib.with {
 		if library_shows(each.slop, name) do return fmt.tprintf("`%s.%s` comes with `import std/%s`.", pkg.path, name, each.library)
@@ -1294,24 +1295,19 @@ sql_scope :: proc() -> []^Package {
 }
 
 type_in_scope :: proc(name: string, pos: Pos, end: int, quiet := false) -> (^Named_Info, bool) {
-	if info, found := type_in_scope_any(name, pos, end, quiet); found && !(names_internal(name, pos, end) && !(info.pkg == c.pkg && info.type_decl != nil && !info.type_decl.is_generated)) do return info, true
+	if info, found := type_in_scope_any(name, pos, end, quiet); found && !(names_internal(name) && !(info.pkg == c.pkg && info.type_decl != nil && !info.type_decl.is_generated)) do return info, true
 	return nil, false
 }
 
 @(private = "file")
 type_in_scope_any :: proc(name: string, pos: Pos, end: int, quiet: bool) -> (^Named_Info, bool) {
-	if info, ok := c.pkg.types[name]; ok {
-		if means_preludes(name, pos, end) && (info.type_decl != nil && !info.type_decl.is_generated || info.iface_decl != nil) {
-			if prelude, has := c.prelude.types[name]; has do return prelude, true
-		}
-		return info, true
-	}
+	if info, ok := c.pkg.types[name]; ok do return info, true
 	// A type generated code knows and can't write, where it makes one. See derived_lower.odin.
 	if pin, is_pin := c.pkg.pins[name]; is_pin {
 		if t := prune(pin); t != nil && t.kind == .Named do return t.info, true
 	}
-	if info, ok := c.prelude.types[name]; ok && !(needs_import(info) && user_wrote(name, pos, end) && !namespace_imported(name, pos.offset)) do return info, true
-	written := user_wrote(name, pos, end)
+	written := program_writes() && !is_made_name(name)
+	if info, ok := c.prelude.types[name]; ok && !(needs_import(info) && written && !namespace_imported(name, pos.offset)) do return info, true
 	if c.sql_pkg != nil && package_has_sql() && !written {
 		for pkg in sql_scope() do if pkg != nil {
 			if info, ok := pkg.types[name]; ok do return info, true
@@ -1353,22 +1349,14 @@ type_clashes :: proc(name: string, pos: Pos) -> bool {
 }
 
 fn_in_scope :: proc(name: string, pos: Pos, end: int, quiet := false) -> (^Fn_Info, bool) {
-	if f, found := fn_in_scope_any(name, pos, end, quiet); found && !(names_internal(name, pos, end) && !users_own_fn(f)) do return f, true
+	if f, found := fn_in_scope_any(name, pos, end, quiet); found && !(names_internal(name) && !users_own_fn(f)) do return f, true
 	return nil, false
 }
 
 @(private = "file")
 fn_in_scope_any :: proc(name: string, pos: Pos, end: int, quiet: bool) -> (^Fn_Info, bool) {
-	if names_own(name, pos, end) {
-		if f, ok := c.pkg.fns[own_key(name, context.temp_allocator)]; ok do return f, true
-	}
-	if f, ok := c.pkg.fns[name]; ok {
-		if means_preludes(name, pos, end) && programs_own_fn(f) {
-			if prelude, has := c.prelude.fns[name]; has do return prelude, true
-		}
-		return f, true
-	}
-	if f, ok := c.prelude.fns[name]; ok && !(prelude_library(name) != "" && user_wrote(name, pos, end)) do return f, true
+	if f, ok := c.pkg.fns[name]; ok do return f, true
+	if f, ok := c.prelude.fns[name]; ok && !(prelude_library(name) != "" && program_writes() && !is_made_name(name)) do return f, true
 	if c.sql_pkg != nil && package_has_sql() {
 		for pkg in sql_scope() do if pkg != nil {
 			if f, ok := pkg.fns[name]; ok do return f, true
@@ -1381,17 +1369,14 @@ fn_in_scope_any :: proc(name: string, pos: Pos, end: int, quiet: bool) -> (^Fn_I
 }
 
 const_in_scope :: proc(name: string, pos: Pos, end: int, quiet := false) -> (^Binding, bool) {
-	if b, found := const_in_scope_any(name, pos, end, quiet); found && !(names_internal(name, pos, end) && b.pkg != c.pkg) do return b, true
+	if b, found := const_in_scope_any(name, pos, end, quiet); found && !(names_internal(name) && b.pkg != c.pkg) do return b, true
 	return nil, false
 }
 
-// Whether the program's own code names something internal here, as `__background` or `sl_json_new`, which it can't: see `is_internal_name`.
-// The prelude, the standard libraries and what the compiler writes can. What the compiler writes sits where what it's for was written, so
-// the text there isn't the name, and that's how it's told apart.
-names_internal :: proc(name: string, pos: Pos, end: int) -> bool {
-	if !is_internal_name(name) || c.in_prelude || c.generated != nil || c.pkg == nil || c.pkg.lib != nil || c.pkg.engine != "" || c.pkg == c.sql_pkg || c.file == nil do return false
-	text := c.file.text
-	return pos.offset >= 0 && pos.offset <= end && end <= len(text) && text[pos.offset:end] == name && !tests_internals(c.file.path)
+// Whether the program's own code names one of the prelude's C functions, as `sl_json_new`, which it can't. The prelude, the standard libraries and
+// what the compiler writes can. The standard library's and the compiler's other own names are `$x`, which no program can write: see `is_made_name`.
+names_internal :: proc(name: string) -> bool {
+	return strings.has_prefix(name, "sl_") && program_writes() && c.pkg.lib == nil && c.pkg.engine == "" && c.pkg != c.sql_pkg && !c.file.internal
 }
 
 // A type of the prelude's or a standard library's, whose `__` fields are its own.
@@ -1402,7 +1387,7 @@ is_library_type :: proc(info: ^Named_Info) -> bool {
 // Whether a field of a library's type is the library's own, which the program's code being checked here can't reach however it goes about it: by name, by
 // `fieldsOf`, or in a `view` or `changes` of the type. The library itself, the prelude and what the compiler writes for itself can.
 library_own_field :: proc(info: ^Named_Info, name: string) -> bool {
-	return strings.has_prefix(name, "__") && is_library_type(info) && !c.in_prelude && c.pkg != nil && c.pkg.lib == nil && c.pkg.engine == "" && c.pkg != c.sql_pkg
+	return strings.has_prefix(name, "$") && is_library_type(info) && !c.in_prelude && c.pkg != nil && c.pkg.lib == nil && c.pkg.engine == "" && c.pkg != c.sql_pkg
 }
 
 // The compiler's own tests of what's internal, as the JSON writer a type's `__writeJson` is made into. Only these files, in the tests of the
@@ -1410,7 +1395,6 @@ library_own_field :: proc(info: ^Named_Info, name: string) -> bool {
 @(private = "file")
 INTERNALS_TESTED :: []string{"json_union_writer.slop", "json_record_writer.slop", "json_direct.slop", "json_format.slop", "json_read.slop", "marshal_sets_tuples_bytes.slop", "marshal_union.slop", "template.slop", "queue_otel.slop", "http_page.slop", "zip.slop"}
 
-@(private = "file")
 tests_internals :: proc(path: string) -> bool {
 	if !slice.contains(INTERNALS_TESTED, filepath.base(path)) do return false
 	real, err := absolute_path(path, context.temp_allocator)
@@ -1423,74 +1407,9 @@ users_own_fn :: proc(f: ^Fn_Info) -> bool {
 	return f.library == "" && f.decl != nil && !f.decl.is_generated
 }
 
-// A function a program declared in its own packages: not a library's, the prelude's, a database engine's or one the compiler made.
-programs_own_fn :: proc(f: ^Fn_Info) -> bool {
-	return users_own_fn(f) && f.pkg != nil && f.pkg.lib == nil && f.pkg.engine == "" && f.pkg != c.prelude && !is_sql_pkg(f.pkg)
-}
-
-// A program can call its own things anything, `__rule` and `__marshal` too. Where the compiler makes something of the same name in the same place, as
-// it makes a type's `__marshal` and `__rule`, the compiler's keeps the name, which its own code and the libraries look things up by, and the program's
-// is kept under this, which no name can be. Code the program wrote looks there first, so each finds its own. See `method_named` and `add_made_method`.
-own_key :: proc(name: string, allocator := context.allocator) -> string {
-	return strings.concatenate({"own:", name}, allocator)
-}
-
-// Whether a name written here, at `pos`, is the program's own text naming something that may be kept under `own_key`.
-names_own :: proc(name: string, pos: Pos, end: int) -> bool {
-	return strings.has_prefix(name, "__") && c.pkg != nil && c.pkg.lib == nil && c.pkg.engine == "" && user_wrote(name, pos, end)
-}
-
-// The method `name` of `info` as the code at `pos` means it: the program's own where the program wrote the name, and otherwise the one that has the name.
-method_named :: proc(info: ^Named_Info, name: string, pos: Pos, end: int) -> (^Fn_Info, bool) {
-	if names_own(name, pos, end) {
-		if f, ok := info.methods[own_key(name, context.temp_allocator)]; ok do return f, true
-	}
-	f, ok := info.methods[name]
-	return f, ok
-}
-
-// The method a type gives an interface's `name`: the type's own, for an interface the program declared, and the one that has the name otherwise.
-method_for :: proc(info: ^Named_Info, iface: ^Named_Info, name: string) -> (^Fn_Info, bool) {
-	if strings.has_prefix(name, "__") && iface != nil && !iface.is_prelude && iface.pkg != nil && iface.pkg.lib == nil {
-		if f, ok := info.methods[own_key(name, context.temp_allocator)]; ok do return f, true
-	}
-	f, ok := info.methods[name]
-	return f, ok
-}
-
-// Whether `info` has a method of this name that isn't the program's own: one the compiler made, or a library's.
-has_made_method :: proc(info: ^Named_Info, name: string) -> bool {
-	m, ok := info.methods[name]
-	return ok && !(programs_own_fn(m) && strings.has_prefix(name, "__"))
-}
-
-// Adds a method the compiler made, as a type's `__marshal`. If the program has one of its own of that name, that one is kept under `own_key`.
-add_made_method :: proc(info: ^Named_Info, decl: ^Fn_Decl, f: ^Fn_Info) -> bool {
-	existing, taken := info.methods[decl.name]
-	if !taken {
-		info.methods[decl.name] = f
-		return true
-	}
-	if !decl.is_generated || !programs_own_fn(existing) || !strings.has_prefix(decl.name, "__") do return false
-	info.methods[own_key(decl.name)] = existing
-	info.methods[decl.name] = f
-	return true
-}
-
-// The program's own declaration of something, when compiler-written code at `pos` names it and means the standard library's: the prelude's `__Wire`,
-// not a program's own `__Wire`. What the compiler writes for a program names the prelude's internals by their names.
-means_preludes :: proc(name: string, pos: Pos, end: int) -> bool {
-	return strings.has_prefix(name, "__") && !c.in_prelude && c.pkg != nil && c.pkg.lib == nil && !user_wrote(name, pos, end)
-}
-
 @(private = "file")
 const_in_scope_any :: proc(name: string, pos: Pos, end: int, quiet: bool) -> (^Binding, bool) {
-	if b, ok := c.pkg.consts[name]; ok {
-		if means_preludes(name, pos, end) {
-			if prelude, has := c.prelude.consts[name]; has do return prelude, true
-		}
-		return b, true
-	}
+	if b, ok := c.pkg.consts[name]; ok do return b, true
 	if b, ok := c.prelude.consts[name]; ok do return b, true
 	first, second := imported_from(name, pos.offset, is_public_const)
 	if first == nil do return nil, false
@@ -1651,6 +1570,8 @@ library_shows :: proc(text, name: string, types_only := false) -> bool {
 					break
 				}
 			}
+			// A library's `__x` is its own `$x`, as `tokenize` reads it, and never a program's `__x`.
+			if strings.contains(declared, "__") do declared, _ = strings.replace_all(declared, "__", "$", context.temp_allocator)
 			// `pub fn Currency.parse` is a method of `Currency`, not what declares it.
 			if declared == name && !strings.has_prefix(fields[i + 1][len(declared):], ".") && (!types_only || field == "type" || field == "alias" || field == "interface") do return true
 			break
@@ -1736,12 +1657,13 @@ namespace_imported :: proc(name: string, offset: int) -> bool {
 	return is_namespace_library(name) && library_import(offset, name) != nil
 }
 
-// Whether this name is written here in the text of the program, or of a library, rather than by the compiler, whose code sits where what it's for was
-// written or has a text of its own. What only an import brings, the compiler can name without one. See `names_internal`.
-user_wrote :: proc(name: string, pos: Pos, end: int) -> bool {
-	if c.in_prelude || c.generated != nil || c.compiler_wrote || c.pkg == nil || c.file == nil || is_sql_pkg(c.pkg) do return false
-	text := c.file.text
-	return pos.offset >= 0 && pos.offset <= end && end <= len(text) && text[pos.offset:end] == name
+// Whether what's being checked is a program's or a library's own code, and not the prelude's or what the compiler wrote, which can name what only an
+// import brings without the import, and the prelude's C functions. Told by where it is: a declaration, a function or a file the compiler made, or code
+// it made inside a program's function, which is marked so (`c.made_here`), never by the text at a position. See `names_internal`.
+program_writes :: proc() -> bool {
+	if c.in_prelude || c.generated != nil || c.compiler_wrote || c.made_here || c.pkg == nil || c.file == nil || is_sql_pkg(c.pkg) do return false
+	if c.file.made || c.in_fn != nil && c.in_fn.decl != nil && c.in_fn.decl.is_generated do return false
+	return true
 }
 
 // The standard library that names this, when only its import does: `collections` for `Map`, `tasks` for `catchPanic`, and `sql` for `Db` in a program with SQL.
@@ -1822,7 +1744,7 @@ import_fix :: proc(d: ^Diagnostic, name: string, offset: int, types_only := fals
 	part := parts_of(c.pkg.file)[part_index(c.pkg.file, offset)]
 	last := -1
 	for other in c.pkg.ast.imports {
-		if part_index(c.pkg.file, other.pos.offset) != part_index(c.pkg.file, offset) || strings.has_prefix(other.alias, "__") do continue
+		if part_index(c.pkg.file, other.pos.offset) != part_index(c.pkg.file, offset) || strings.has_prefix(other.alias, "$") do continue
 		last = max(last, other.stop)
 	}
 	if last >= 0 {

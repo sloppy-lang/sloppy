@@ -47,7 +47,9 @@ Doc_Source :: struct {
 // A source only inside the compiler has a name for a path; `--machine` gives it as where the file was written out to read.
 @(private = "file")
 add_source :: proc(sources: ^[dynamic]^Doc_Source, name: string, imported: bool, paths, texts: []string) {
-	append(sources, collect_items(&Doc_Source{name = name, file = join_files(paths[0], paths, texts), imported = imported, std = imported}))
+	file := join_files(paths[0], paths, texts)
+	file.internal = true // the prelude's or a standard library's, whose `__x` are their own: see `tokenize`
+	append(sources, collect_items(&Doc_Source{name = name, file = file, imported = imported, std = imported}))
 }
 
 // What a library imports under a name of its own, as `import std/json as jsonText`, by that name. A signature names the package by its own name,
@@ -73,7 +75,7 @@ shown_source: ^Doc_Source
 collect_items :: proc(start: ^Doc_Source) -> ^Doc_Source {
 	source := new_clone(start^)
 	ast := parse_file(source.file)
-	if !source.own do for d in ast.imports do if d.alias != "" && !is_internal_name(d.alias) do import_aliases[d.alias] = d.path[strings.last_index_byte(d.path, '/') + 1:]
+	if !source.own do for d in ast.imports do if d.alias != "" && !is_made_name(d.alias) do import_aliases[d.alias] = d.path[strings.last_index_byte(d.path, '/') + 1:]
 	if lib := find_library(source.name); lib != nil && len(lib.with) > 0 do keep_last_of_each(source.file, ast)
 	names := make(map[string]string)
 	stars := make([dynamic]string)
@@ -86,7 +88,7 @@ collect_items :: proc(start: ^Doc_Source) -> ^Doc_Source {
 	star_imports[source] = stars
 	if source.name not_in source_named do source_named[source.name] = source
 	add :: proc(source: ^Doc_Source, item: Doc_Item) {
-		if is_internal_name(item.name) || is_internal_name(item.owner) do return
+		if hidden_name(source, item.name) || hidden_name(source, item.owner) do return
 		// Nor is a function that takes or returns something only the compiler can name, as a type's own `marshal` does: nobody can call it.
 		if item.kind == .Fn {
 			if type_is_internal(item.fn.ret) do return
@@ -215,15 +217,22 @@ doc_sources :: proc() -> []^Doc_Source {
 	return sources[:]
 }
 
-// Whether a type names something starting with `__`, which is the compiler's own and can't be written in a program. A tuple is `__Tuple` only
-// underneath, and an `__HtmlTemplate` is shown as the `StringTemplate` it's written as.
+// Whether a name is the standard library's or the compiler's own, which no program can write: a standard library's `__x`, read as `$x`, and the
+// prelude's C functions. A program's or a user package's `__x` is its own, and listed as anything else of theirs is.
+@(private = "file")
+hidden_name :: proc(source: ^Doc_Source, name: string) -> bool {
+	return is_made_name(name) || source.file.internal && strings.has_prefix(name, "sl_")
+}
+
+// Whether a type names something of the standard library's or the compiler's own, which can't be written in a program. A tuple is `$Tuple`
+// only underneath, and an `$HtmlTemplate` is shown as the `StringTemplate` it's written as.
 @(private = "file")
 type_is_internal :: proc(t: ^Type_Expr) -> bool {
 	if t == nil do return false
 	switch v in t.v {
 	case Type_Name:
 		last := v.parts[len(v.parts) - 1]
-		if strings.has_prefix(last, "__") && !strings.has_prefix(last, "__Tuple") && last != "__HtmlTemplate" do return true
+		if strings.has_prefix(last, "$") && !strings.has_prefix(last, "$Tuple") && last != "$HtmlTemplate" do return true
 		for a in v.args do if type_is_internal(a) do return true
 	case Type_Optional:
 		return type_is_internal(v.inner)
@@ -239,7 +248,7 @@ type_is_internal :: proc(t: ^Type_Expr) -> bool {
 // A field that isn't listed: one named for the compiler, or holding a type only the compiler can name.
 @(private = "file")
 field_is_internal :: proc(f: Field_Decl) -> bool {
-	return is_internal_name(f.name) || type_is_internal(f.type)
+	return is_made_name(f.name) || type_is_internal(f.type)
 }
 
 @(private = "file")
@@ -248,7 +257,7 @@ type_text :: proc(t: ^Type_Expr) -> string {
 	switch v in t.v {
 	case Type_Name:
 		name := strings.join(v.parts, ".", context.temp_allocator)
-		if name == "__HtmlTemplate" do return "StringTemplate"
+		if name == "$HtmlTemplate" do return "StringTemplate"
 		if len(v.parts) == 1 {
 			if pkg := imported_from_package(v.parts[0]); pkg != "" do name = fmt.tprintf("%s.%s", pkg, name)
 		}
@@ -259,7 +268,7 @@ type_text :: proc(t: ^Type_Expr) -> string {
 		if len(v.parts) > 1 {
 			if lib := find_library(v.parts[0]); lib != nil && lib.shown_as != "" do name = strings.join({lib.shown_as, name[len(v.parts[0]) + 1:]}, ".", context.temp_allocator)
 		}
-		if strings.has_prefix(name, "__Tuple") || strings.has_prefix(name, "Tuple") {
+		if strings.has_prefix(name, "$Tuple") || strings.has_prefix(name, "Tuple") {
 			if len(v.args) > 0 do return fmt.tprintf("(%s)", types_text(v.args))
 		}
 		if len(v.args) == 0 do return name
@@ -517,7 +526,7 @@ item_signature :: proc(item: Doc_Item) -> string {
 		d := item.iface
 		parts := make([dynamic]string, context.temp_allocator)
 		for m in d.methods {
-			if is_internal_name(m.name) do continue
+			if is_made_name(m.name) do continue
 			inner := Doc_Item{kind = .Fn, source = item.source, name = m.name, fn = m}
 			append(&parts, strings.trim_prefix(item_signature(inner), item.source.imported ? fmt.tprintf("fn %s.", item.source.name) : "fn "))
 		}
@@ -544,13 +553,21 @@ item_signature :: proc(item: Doc_Item) -> string {
 	return item.name
 }
 
+// Whether a default names something of the standard library's own, which a reader couldn't write: read as the package it's in reads it.
+@(private = "file")
+names_made :: proc(text: string) -> bool {
+	scratch := Source_File{internal = shown_source != nil && shown_source.file.internal}
+	for t in tokenize(&scratch, text) do if t.kind == .Ident && is_made_name(t.text) do return true
+	return false
+}
+
 // A parameter as a signature writes it: `checks: List<Check> = []`.
 @(private = "file")
 arg_text :: proc(a: Param_Decl, text: string) -> string {
 	part := a.type != nil ? fmt.tprintf("%s%s: %s", a.comptime ? "comptime " : "", a.name, type_text(a.type)) : a.name
 	if a.default != nil && a.default.end <= len(text) && a.default.pos.offset <= a.default.end {
 		default := text[a.default.pos.offset:a.default.end]
-		part = fmt.tprintf("%s = %s", part, strings.contains(default, "__") ? "..." : unaliased(default))
+		part = fmt.tprintf("%s = %s", part, names_made(default) ? "..." : unaliased(default))
 	}
 	return part
 }
@@ -745,7 +762,7 @@ template_note :: proc(fn_decl: ^Fn_Decl) -> string {
 	if fn_decl == nil do return ""
 	for a in fn_decl.args {
 		if a.type == nil do continue
-		if name, ok := a.type.v.(Type_Name); ok && len(name.parts) == 1 && (name.parts[0] == "StringTemplate" || name.parts[0] == "__HtmlTemplate") {
+		if name, ok := a.type.v.(Type_Name); ok && len(name.parts) == 1 && (name.parts[0] == "StringTemplate" || name.parts[0] == "$HtmlTemplate") {
 			return fmt.tprintf("What's passed for `%s` is a `StringTemplate`, so it runs only if it's needed.", a.name)
 		}
 	}

@@ -29,7 +29,7 @@ for flavour in sanitize release; do
 done
 
 "$sloppy" test --only "Names:" tests/ok/gherkin >"$work/out" 2>&1
-check "a scenario's test is named after its feature" grep -q '^3 passed, 0 failed' "$work/out"
+check "a scenario's test is named after its feature" grep -q '^4 passed, 0 failed' "$work/out"
 
 # A copy of the sample to break.
 project=$work/shop

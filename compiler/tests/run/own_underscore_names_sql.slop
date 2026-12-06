@@ -1,0 +1,50 @@
+// A program's own `__` names beside SQL, which the compiler writes a good deal for: each is the program's own, and what's written for the queries
+// keeps to its own. A type's own `__fromColumn` and `__toColumn` are only its methods, so a record is still a JSON column, and a type of the
+// standard library's that is a column, as `time.Instant`, still is one.
+import std/sql { Db, DbError }
+import std/json
+import std/time { Instant }
+
+schema sqlite {
+  create table notes (id integer primary key, body text not null, meta text not null, at text not null);
+}
+
+type Meta: Marshal = { tag: string }
+fn Meta.__fromColumn(s: string): string { return "own from ${s}" }
+fn Meta.__toColumn(self): string { return "own to ${self.tag}" }
+
+column notes.meta: Meta
+column notes.at: Instant
+
+type __DbAny = { x: int }
+type __Row = { r: int }
+fn __sqlPick(): int { return 1 }
+fn __dbMillis(n: int): int { return n * 2 }
+fn __sql_1(): int { return 3 }
+fn __dbDecodeError(): int { return 4 }
+fn __sqljson(): int { return 5 }
+fn __sjParse(): int { return 6 }
+fn __fromColumn(): int { return 7 }
+fn __toColumn(): int { return 8 }
+
+fn run(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  let __row = "row"
+  let __q = 9
+  let at = Instant.parse("1970-01-01T00:00:00Z").expect("an instant")
+  let meta = Meta { tag: "t" }
+  try db.sql { insert into notes (body, meta, at) values (${__row}, ${meta}, ${at}) }
+  let row = try db.sql { select body, meta, at from notes where id = ${__q - 8} } else { return Ok() }
+  print("${row.body} ${row.meta.tag} ${row.at}") // expect: row t 1970-01-01T00:00:00Z
+  print(Meta.__fromColumn("x")) // expect: own from x
+  print(meta.__toColumn()) // expect: own to t
+  print("${__sqlPick()} ${__dbMillis(3)} ${__sql_1()} ${__dbDecodeError()} ${__sqljson()} ${__sjParse()} ${__fromColumn()} ${__toColumn()}") // expect: 1 6 3 4 5 6 7 8
+  print(debug(__DbAny { x: 1 })) // expect: __DbAny { x: 1 }
+  print(debug(__Row { r: 2 })) // expect: __Row { r: 2 }
+  return Ok()
+}
+
+fn main() {
+  if let Err(e) = run() { print("failed: ${e}") }
+}

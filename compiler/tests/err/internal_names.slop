@@ -16,7 +16,7 @@ fn main() {
   let p = Point { x: 1, y: 2 }
   print(p.__marshal()) // error: `Point` has no field or method called `__marshal`
   print(json.__encode(json.Value.Null)) // error: `json` has nothing public called `__encode`
-  let s = time.Instant.__fromPostgres("x") // error: `time.Instant` has no field or method called `__fromPostgres`
+  let s = time.Instant.__fromPostgres("x") // error: `Instant` has no variant or function called `__fromPostgres`
   let w = where(1) // error: there's nothing called `where` here
   print("${mine__ok() + sl_mine()}")
 }
@@ -32,7 +32,7 @@ fn moved() {
 }
 
 fn fields(p: format.ProblemIn<Point>) {
-  print("${p.__at.length}") // error: `format.ProblemIn` has no field or method called `__at`
+  print("${p.__at.length}") // error: `format.ProblemIn<Point>` has no field or method called `__at`
   print(p.code)
 }
 
