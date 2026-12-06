@@ -2586,7 +2586,6 @@ fn Api.healthRoute(self, pattern: string, checks: List<Check>, detail: bool, reu
   return quiet
 }
 
-
 pub fn Group.health(self, pattern: string, checks: List<Check> = [], detail: bool = false, reuse: Duration? = None, traced: bool = false, documented: bool = false): Group<Ctx> { // `Api.health`
   return self with { api: self.api.health("${self.prefix}${pattern}", checks: checks, detail: detail, reuse: reuse, traced: traced, documented: documented) }
 }

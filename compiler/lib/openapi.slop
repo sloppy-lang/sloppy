@@ -54,7 +54,7 @@ pub fn cookie(cookie: string): http.Scheme { return http.Scheme { name: cookie, 
 pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, description: string = ""): string {
   let notes = api.collected<Notes>() else { panic("`openapi.document` reads what an `Api`'s collector was told, and this one has none of `openapi`'s: make it with `http.api(collect: openapi.collector())`") }
   let types = shape.types()
-  let described = routesIn(notes.routes.filter(op => op.documented), notes.versions, version).map(op => (op, op.shapes(types), op.refusals.map(r => r(types))))
+  let described = routesIn(notes.routes.filter(op => op.documented), notes.versions, version).map(op => (op, op.described(types), op.refusals.map(r => r(types))))
   let problems = requestProblems(types)
   let format = notes.format ?? jsonText.format()
   let names = MutMap.empty<string, __Wire>()
@@ -194,6 +194,7 @@ let FAILING = Said { status: "503", doc: "A check is failing, or the program is 
 type Op = {
   method: string,
   pattern: string,
+  kind: http.RouteKind,
   documented: bool,
   group: string?,
   shapes: fn(Types): Shapes,
@@ -211,6 +212,7 @@ type Op = {
   kinds: List<string> = [], // what it accepts and returns when that isn't JSON alone, the first being what it returns unless the client asks for another
   xml: Option<fn(): List<(string, string, __Wire)>> = None, // what its shapes call each field in XML
   sent: Said? = None,
+  markup: bool = false, // an `Html`, which is sent as text
   failing: Said? = None, // what it sends when it isn't a 200, which only a health route says
 }
 
@@ -219,41 +221,53 @@ type Tag = { name: string, description: string } // one heading, however many gr
 // A group or a filter's block: the guards added in it, and the group's name and default version.
 type Frame = { group: string?, refusals: List<fn(Types): Shape>, schemes: List<http.Scheme>, groupDefault: string? }
 
+// Only what needs the route's types is here, as there's a copy of this for each set of them: the rest is `added`, once.
 fn Notes.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: http.RouteInfo, kind: http.RouteKind): http.Collector {
   let shapes: fn(Types): Shapes = t => Shapes { body: shape.of<Body>(t), path: shape.of<Path>(t), query: shape.of<Query>(t), ok: shape.of<R>(t), failed: shape.of<E>(t) }
-  let versioned = self.versions != None
-  let since = self.versions?.versions.first()
+  return self.added(route, kind, shapes, markup: shape.nameOf<R>() == "Html")
+}
+
+fn Notes.added(self, route: http.RouteInfo, kind: http.RouteKind, shapes: fn(Types): Shapes, markup: bool): Notes {
   let op = Op {
     method: route.method,
     pattern: route.pattern,
+    kind,
     documented: true,
     group: self.group(),
     shapes,
     refusals: self.frames.flatMap(f => f.refusals),
     schemes: self.frames.flatMap(f => f.schemes),
-    since,
-    versioned,
+    since: self.versions?.versions.first(),
+    versioned: self.versions != None,
     groupDefault: self.groupDefault(),
   }
   let added = match kind {
-    .Json => if shape.nameOf<R>() == "Html" { op with { shapes: t => shapes(t) with { ok: shape.of<string>(t) }, sent: Some(MARKUP) } } else { op }
-    .Upload => op with { shapes: t => shapes(t) with { failed: Shape.OneOf([shape.of<E>(t), shape.of<http.UploadError>(t)]) }, bodyKind: "multipart/form-data" }
-    .Xml => op
-    .JsonArray => op with { shapes: t => shapes(t) with { body: Shape.Nothing } }
-    .EventStream => op with { shapes: t => shapes(t) with { body: Shape.Nothing } } // what it sends is said by the `StreamRoute` after it
-    .WebSocket => op with { shapes: t => socketShapes<Body, Path, Query, R, E>(t), sent: Some(SOCKET) }
-    .Health { documented } => op with { documented, shapes: t => Shapes { body: Shape.Nothing, path: Shape.Nothing, query: Shape.Nothing, ok: shape.of<http.Health>(t), failed: Shape.Nothing }, since: None, versioned: false, failing: Some(FAILING) }
+    .Json => if markup { op with { sent: Some(MARKUP), markup } } else { op }
+    .Upload => op with { bodyKind: "multipart/form-data" }
+    .Xml | .JsonArray | .EventStream => op // what a stream sends is said by the `StreamRoute` after it
+    .WebSocket => op with { sent: Some(SOCKET) }
+    .Health { documented } => op with { documented, since: None, versioned: false, failing: Some(FAILING) }
     .Plain | .Static => op with { documented: false, versioned: false }
     .Csv | .Download { .. } => op with { documented: false }
   }
   return self with { routes: self.routes.add(added) }
 }
 
-// A socket's messages each way, as one object a generator can make types from.
-fn socketShapes<In: Marshal, Path: Marshal, Query: Marshal, Out: Marshal, E>(t: Types): Shapes {
-  let each = (name: string, of: Shape) => Field { name, doc: "", shape: of, hasDefault: false, readOnly: false, default: None }
-  return Shapes { body: Shape.Nothing, path: shape.of<Path>(t), query: shape.of<Query>(t), ok: Shape.Record([each("toServer", shape.of<In>(t)), each("fromServer", shape.of<Out>(t))]), failed: shape.of<E>(t) }
+// What a document says of a route's types, which for some kinds isn't the types as they are.
+fn Op.described(self, t: Types): Shapes {
+  let raw = self.shapes(t)
+  return match self.kind {
+    .Json => if self.markup { raw with { ok: Shape.Scalar("string") } } else { raw }
+    .Upload => raw with { failed: Shape.OneOf([raw.failed, shape.of<http.UploadError>(t)]) }
+    .JsonArray | .EventStream => raw with { body: Shape.Nothing }
+    // A socket's messages each way, as one object a generator can make types from.
+    .WebSocket => raw with { body: Shape.Nothing, ok: Shape.Record([message("toServer", raw.body), message("fromServer", raw.ok)]) }
+    .Health { .. } => Shapes { body: Shape.Nothing, path: Shape.Nothing, query: Shape.Nothing, ok: raw.ok, failed: Shape.Nothing }
+    _ => raw
+  }
 }
+
+fn message(name: string, of: Shape): Field { return Field { name, doc: "", shape: of, hasDefault: false, readOnly: false, default: None } }
 
 fn Notes.guard<S, E>(self, scheme: http.Scheme?): http.Collector {
   let refusal: fn(Types): Shape = t => shape.of<E>(t)
