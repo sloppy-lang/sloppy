@@ -47,7 +47,7 @@ struct SlProcess {
     pid_t guard;
     void (*free_more)(SlProcess *); /* for what only some children have, so a program without them doesn't have the code */
     int in, pidfd, code;
-    int either, last; /* what `read_either` waits on while both outputs are open, or -1, and which it read last */
+    int either, last; /* what `read_either` waits on while both outputs are open, or -1, and which it read last: 1 for stdout, 2 for stderr, 0 for neither yet */
     Incoming out[2];
     SlString *failure;
 };
@@ -478,10 +478,11 @@ static bool readable(int fd) {
 
 SlString *sl_process_read_either(SlProcess *p) {
     for (;;) {
-        for (int k = 1; k <= 2; k++) { /* the other one first, so a busy one can't keep the other waiting */
-            const int i = (p->last + k) % 2;
+        const int first = p->last == 1 ? 1 : 0; /* stdout, unless it was read last, so a busy one can't keep the other waiting */
+        for (int k = 0; k < 2; k++) {
+            const int i = (first + k) % 2;
             if (p->out[i].to > p->out[i].from) {
-                p->last = i;
+                p->last = i + 1;
                 return take_all(&p->out[i]);
             }
         }
@@ -517,7 +518,7 @@ SlString *sl_process_read_either(SlProcess *p) {
     }
 }
 
-int64_t sl_process_read_from(SlProcess *p) { return p->last; }
+int64_t sl_process_read_from(SlProcess *p) { return p->last - 1; }
 
 int64_t sl_process_pid(SlProcess *p) { return p->to < 0 ? -p->to : p->to; }
 
