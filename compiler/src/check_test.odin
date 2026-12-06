@@ -2456,12 +2456,45 @@ named_entries_run_from_anywhere_in_the_project :: proc(t: ^testing.T) {
 	code, output = sloppy_in(dir, "run", "deb")
 	testing.expectf(t, code == 1 && strings.contains(output, "there's no `deb` here, or in the `run` table of") && strings.contains(output, "which has `dev`, `seed`."), "not an entry. exit %d:\n%s", code, output)
 
+	// A path set from further up isn't this run's.
+	cwd, _ := os.get_working_directory(context.allocator)
+	stale := []string{"env", "SLOPPY_FROM=/somewhere/stale", fmt.tprintf("%s/build/sloppy", cwd), "run", "dev.slop"}
+	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = stale, working_dir = dir})
+	testing.expectf(t, state.exit_code == 0 && string(stdout) == "[] in run_entries from -\n", "an old SLOPPY_FROM is gone. exit %d:\n%s%s", state.exit_code, string(stdout), string(stderr))
+
 	write_program(t, dir, {{"sloppy.scoop", "run: { dev: \"nope.slop\", \"two-words\": \"dev.slop\", seed: { args: [\"a\"] }, other: 3 }\n"}, {"dev.slop", "fn main() {}\n"}})
 	code, output = sloppy_in(dir, "check", "dev.slop")
 	testing.expectf(t, code == 1 && strings.contains(output, "sloppy.scoop:1:13: error: `dev` names `nope.slop`, which isn't there") && strings.contains(output, "an entry can't be called `two-words`") &&
-		strings.contains(output, "`seed` doesn't say its `path`") && strings.contains(output, "`other` is a path in double quotes, or `{ path, args }`"), "what's wrong with entries. exit %d:\n%s", code, output)
+		strings.contains(output, "`seed` doesn't say its `path`") && strings.contains(output, "`other` is a path in double quotes, or `{ path, args }`") && strings.contains(output, "4 errors"), "what's wrong with entries. exit %d:\n%s", code, output)
+	testing.expectf(t, strings.contains(output, "\n                           ^^^^^^^^^^^\n"), "the quotes around a name are under the caret too:\n%s", output)
 	code, output = sloppy_in(dir, "run", "dev")
-	testing.expectf(t, code == 1 && strings.contains(output, "`dev` names `nope.slop`"), "and `run` says so too. exit %d:\n%s", code, output)
+	testing.expectf(t, code == 1 && strings.contains(output, "an entry can't be called `two-words`") && strings.has_suffix(output, "\n3 errors\n"), "and `run` says what's wrong, with how many. exit %d:\n%s", code, output)
+
+	// An entry that isn't there is for `check` and for running it, and nothing else stops for it.
+	write_program(t, dir, {{"sloppy.scoop", "run: { dev: \"dev.slop\", gone: \"gone.slop\" }\n"}, {"dev.slop", "fn main() { print(\"dev ran\") }\n"}})
+	code, output = sloppy_in(dir, "run", "dev")
+	testing.expectf(t, code == 0 && output == "dev ran\n", "another entry runs. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "build", "-o", "dev_built", "dev.slop")
+	testing.expectf(t, code == 0, "the project builds. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "run", "gone")
+	testing.expectf(t, code == 1 && strings.contains(output, "`gone` names `gone.slop`, which isn't there") && strings.has_suffix(output, "\n1 error\n"), "running it says so. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "check", "dev.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "`gone` names `gone.slop`"), "and so does check. exit %d:\n%s", code, output)
+
+	// A dependency's `run` is its own, however wrong, and doesn't touch a project that uses it.
+	write_program(t, dir, {{"app/sloppy.scoop", "deps: { lib: \"../lib\" }\nsource: \".\"\n"}, {"app/main.slop", "import lib/words\nfn main() { print(words.word()) }\n"},
+		{"lib/sloppy.scoop", "name: \"lib\"\nexports: [\"words\"]\nsource: \".\"\nrun: { gone: \"gone.slop\", \"two words\": 3 }\n"}, {"lib/words/words.slop", "pub fn word(): string { return \"from lib\" }\n"}})
+	code, output = sloppy_in(fmt.tprintf("%s/app", dir), "check", ".")
+	testing.expectf(t, code == 0, "a dependency's entries aren't checked. exit %d:\n%s", code, output)
+	code, output = sloppy_in(fmt.tprintf("%s/app", dir), "run", ".")
+	testing.expectf(t, code == 0 && output == "from lib\n", "or read. exit %d:\n%s", code, output)
+
+	// A `sloppy.scoop` that can't be read says how many things are wrong, as `check` does.
+	write_program(t, dir, {{"sloppy.scoop", "run: 3\n"}, {"dev.slop", "fn main() {}\n"}})
+	code, output = sloppy_in(dir, "run", "dev")
+	testing.expectf(t, code == 1 && strings.contains(output, "`run` is fields in braces") && strings.has_suffix(output, "\n1 error\n"), "through an entry. exit %d:\n%s", code, output)
+	code, output = sloppy_in(dir, "run")
+	testing.expectf(t, code == 1 && strings.has_suffix(output, "\n1 error\n"), "through the list. exit %d:\n%s", code, output)
 	_ = os.remove_all(dir)
 
 	outside := "build/run_entries_outside"

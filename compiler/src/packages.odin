@@ -133,7 +133,9 @@ load_project :: proc(root: string, origin: ^Vendored = nil) -> ^Project {
 	file.path, file.text = shown_path(marker), read_source(marker)
 	project.marker = file.path
 	append(&c.root_files, file)
-	manifest := read_manifest(file)
+	is_program := len(c.projects) == 1 // this one, just added
+	manifest := read_manifest(file, entries = is_program)
+	if is_program && check_entries do for entry in manifest.entries do missing_entry(file, root, entry)
 	project.source = source_directory(root, manifest)
 	if named, said := manifest.source.?; said && !path_is_dir(project.source) {
 		report(file, named.pos, named.end, fmt.tprintf("`source` names `%s`, which isn't a directory", named.text), fmt.tprintf("A path in `source` starts where this `sloppy.scoop` is, so that's `%s`.", shown_path(project.source)))
@@ -266,6 +268,10 @@ Manifest :: struct {
 // The key of the table of named entries in a `sloppy.scoop`, said only here, as `run` is the command that uses it.
 RUN_KEY :: "run"
 
+// Whether to say when an entry's program isn't there: in `sloppy check`, which is for finding what's wrong, and nowhere else, as building the project
+// doesn't need it.
+check_entries: bool
+
 // `sloppy run seed` for `seed: { path: "tools/seed.slop", args: ["--small"] }`: a program by its path from the `sloppy.scoop`, and arguments that come
 // before what's typed.
 Run_Entry :: struct {
@@ -284,7 +290,15 @@ Test_Layer :: struct {
 
 // What a `sloppy.scoop` can say: `source: "lib"` (where this project's packages are, if not `src`), `deps: { editor: "../editor" }`, for a library
 // `name: "editor"` and `exports: ["highlight"]`, and `test: { reports: [.Console] }`. A dependency can also be `{ git: "https://...", rev: "..." }`.
-read_manifest :: proc(file: ^Source_File) -> (m: Manifest) {
+// Where a field's name ends, past its quotes if it has them, as a name that isn't a word does.
+@(private = "file")
+name_end :: proc(file: ^Source_File, pos: Pos, name: string) -> int {
+	quoted := pos.offset < len(file.text) && file.text[pos.offset] == '"'
+	return pos.offset + len(name) + (quoted ? 2 : 0)
+}
+
+// `entries` is for the project whose programs `sloppy run NAME` runs. Another project's `run` table is its own business, so it's not read at all.
+read_manifest :: proc(file: ^Source_File, entries := false) -> (m: Manifest) {
 	said_exports, said_deps, said_test, said_run := false, false, false, false
 	for field in parse_data_fields(file) {
 		switch field.name {
@@ -350,7 +364,7 @@ read_manifest :: proc(file: ^Source_File) -> (m: Manifest) {
 				continue
 			}
 			said_run = true
-			read_run_section(file, field, &m)
+			if entries do read_run_section(file, field, &m)
 		case:
 			report(file, field.pos, field.pos.offset + len(field.name), fmt.tprintf("a `sloppy.scoop` can't say `%s`", field.name), fmt.tprintf("It can say `name`, `source`, `exports`, `deps`, `test` and `%s`.", RUN_KEY))
 		}
@@ -360,7 +374,8 @@ read_manifest :: proc(file: ^Source_File) -> (m: Manifest) {
 
 RUN_HELP :: "Write the programs `sloppy run NAME` runs, by their paths from this `sloppy.scoop`, as in `run: { dev: \"dev.slop\" }`, with `{ path: \"tools/seed.slop\", args: [\"--small\"] }` for arguments that come before what's typed."
 
-// The `run` table. An entry whose program isn't there is said here, as `source` is, so `sloppy check` finds it before `sloppy run` does.
+// The `run` table. Whether each entry's program is there is for `sloppy check` and for running that entry, as one that's missing mustn't stop the
+// rest of the project from building: see `missing_entry`.
 @(private = "file")
 read_run_section :: proc(file: ^Source_File, field: Record_Field, m: ^Manifest) {
 	section, is_section := field.value.v.(Record_Lit)
@@ -370,7 +385,7 @@ read_run_section :: proc(file: ^Source_File, field: Record_Field, m: ^Manifest) 
 	}
 	said := make(map[string]bool, context.temp_allocator)
 	for inner in section.fields {
-		end := inner.pos.offset + len(inner.name)
+		end := name_end(file, inner.pos, inner.name)
 		if !is_word(inner.name) {
 			report(file, inner.pos, end, fmt.tprintf("an entry can't be called `%s`", inner.name), "It's what's typed after `sloppy run`, so it's letters, digits and `_`.")
 			continue
@@ -421,14 +436,17 @@ read_run_section :: proc(file: ^Source_File, field: Record_Field, m: ^Manifest) 
 			report(file, inner.value.pos, inner.value.end, fmt.tprintf("`%s` is a path in double quotes, or `{{ path, args }}`", inner.name), RUN_HELP)
 			continue
 		}
-		whole, _ := filepath.join({filepath.dir(file.path), entry.path.text}, context.temp_allocator)
-		if filepath.is_abs(entry.path.text) do whole = entry.path.text
-		if !path_exists(whole) {
-			report(file, entry.path.pos, entry.path.end, fmt.tprintf("`%s` names `%s`, which isn't there", inner.name, entry.path.text), "A path in `run` starts where this `sloppy.scoop` is, and is a `.slop` file or a directory of them.")
-			continue
-		}
 		append(&m.entries, entry)
 	}
+}
+
+// Says so in `file`, the `sloppy.scoop` in `root`, if what `entry` runs isn't there.
+missing_entry :: proc(file: ^Source_File, root: string, entry: Run_Entry) -> bool {
+	whole, _ := filepath.join({root, entry.path.text}, context.temp_allocator)
+	if filepath.is_abs(entry.path.text) do whole = entry.path.text
+	if path_exists(whole) do return false
+	report(file, entry.path.pos, entry.path.end, fmt.tprintf("`%s` names `%s`, which isn't there", entry.name, entry.path.text), "A path in `run` starts where this `sloppy.scoop` is, and is a `.slop` file or a directory of them.")
+	return true
 }
 
 EXPORTS_HELP :: "Write the packages other projects can import, by their paths under the source directory, as in `exports: [\"highlight\", \"ui/theme\"]`, with `.` for that directory itself."
@@ -465,7 +483,7 @@ read_deps :: proc(file: ^Source_File, field: Record_Field, m: ^Manifest) {
 		return
 	}
 	for inner in section.fields {
-		end := inner.pos.offset + len(inner.name)
+		end := name_end(file, inner.pos, inner.name)
 		if !is_word(inner.name) {
 			report(file, inner.pos, end, fmt.tprintf("a dependency can't be called `%s`", inner.name), "It's the first word of an `import`, so it's letters, digits and `_`.")
 			continue
@@ -792,16 +810,29 @@ report_from_data :: proc(file: ^Source_File, item: ^Expr) -> (made: Report, ok: 
 project_test_section :: proc(path: string, loudly := false) -> (root: string, manifest: Manifest, ok: bool) {
 	root = find_project_root(path != "" ? path : ".")
 	if root == "" do return "", {}, false
+	file := project_marker(root)
+	manifest = read_manifest(file, entries = true)
+	if len(file.diagnostics) > 0 {
+		if loudly do say_errors(file)
+		return root, {}, false
+	}
+	return root, manifest, true
+}
+
+// The `sloppy.scoop` in `root`, read.
+project_marker :: proc(root: string) -> ^Source_File {
 	marker, _ := filepath.join({root, "sloppy.scoop"}, context.allocator)
 	file := new(Source_File)
 	file.path = shown_path(marker)
 	file.text = read_source(marker)
-	manifest = read_manifest(file)
-	if len(file.diagnostics) > 0 {
-		if loudly do fmt.eprint(format_diagnostics(file))
-		return root, {}, false
-	}
-	return root, manifest, true
+	return file
+}
+
+// What's wrong in `file`, and how many, as the end of `sloppy check` says it.
+say_errors :: proc(file: ^Source_File) {
+	fmt.eprint(format_diagnostics(file))
+	count := shown_count(file)
+	fmt.eprintfln("%d error%s", count, count == 1 ? "" : "s")
 }
 
 project_reports :: proc(path: string) -> []Report {

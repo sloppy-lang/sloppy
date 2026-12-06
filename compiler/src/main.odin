@@ -310,6 +310,9 @@ main :: proc() {
 	static_link = options.static
 	// Only the runs of itself this starts below, for a project's packages, should inherit it.
 	if path != "" && watch_inputs_fd >= 0 do posix.fcntl(watch_inputs_fd, .SETFD, posix.FD_CLOEXEC)
+	// Only `run_entry` says where an entry was typed. One that's set already is from a run further up, and would be wrong for this one.
+	posix.unsetenv("SLOPPY_FROM")
+	check_entries = command == "check"
 	if command == "run" && path != "" do path, program_args = run_entry(path, program_args)
 	if path != "" do path = program_path(path)
 	if since_rev != "" && command == "test" && since_identities_out == "" do since_find_commit(path != "" ? path : ".")

@@ -157,6 +157,11 @@ run_entry :: proc(word: string, typed: []string) -> (path: string, args: []strin
 	if !ok && root != "" do os.exit(1)
 	for entry in manifest.entries {
 		if entry.name != word do continue
+		file := project_marker(root)
+		if missing_entry(file, root, entry) {
+			say_errors(file)
+			os.exit(1)
+		}
 		here, _ := os.get_working_directory(context.allocator)
 		if posix.chdir(strings.clone_to_cstring(root)) != .OK {
 			fmt.eprintfln("sloppy: can't go to %s, the project's root, to run `%s`: %s", root, word, posix.strerror(posix.errno()))
