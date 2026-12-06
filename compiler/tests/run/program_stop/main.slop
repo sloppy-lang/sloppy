@@ -38,18 +38,19 @@ fn waitsThenStops(sig: int): string {
     let _ = program.stopping()
     mark("ready ${sig}")
     if !program.waitForStop() { panic("woke up without being asked") }
+    mark("heard ${program.stopSignal()}")
   })
   ready("ready ${sig}")
   stop_test_signal(child, sig)
-  return "${stop_test_wait(child)} ${marked("waiting ${sig}")}"
+  return "${stop_test_wait(child)} ${marked("waiting ${sig}")} ${marked("heard ${sig}")}"
 }
 
 fn main(): Result<void, Error> {
   try fs.mkdir("build/program_stop")
   for name in try fs.list("build/program_stop") { try fs.remove("build/program_stop/${name}") }
 
-  print(waitsThenStops(SIGTERM)) // expect: 0 true
-  print(waitsThenStops(SIGINT)) // expect: 0 true
+  print(waitsThenStops(SIGTERM)) // expect: 0 true true
+  print(waitsThenStops(SIGINT)) // expect: 0 true true
 
   // A limit that runs out, and says nobody asked. Nothing else can wake it, so it would hang if the limit did nothing.
   let limited = forkInto(() => {
@@ -70,6 +71,7 @@ fn main(): Result<void, Error> {
       program.stop()
     }
     if !program.stopping() { panic("it should still say so") }
+    if program.stopSignal() != 0 { panic("no signal asked") }
   })
   print("${stop_test_wait(itsOwn)} ${marked("own stop")}") // expect: 0 true
 

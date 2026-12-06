@@ -2616,6 +2616,9 @@ fn program.stopping(): bool // whether it's been asked to stop
 fn program.waitForStop(within: Duration? = None): bool { return program.$waitForStop(if let d = within { d.value.max(0) } else { -1 }) } // waits until asked to stop, or at most `within`; returns whether it was
 fn program.$waitForStop(nanos: int): bool // with no limit if negative
 fn program.stop() // the same as being sent a signal, for when the program decides it's done; in a `test`, only until that test ends
+// Which signal asked it to stop, the first if there were two: 2 for SIGINT, as Ctrl-C sends, or 15 for SIGTERM. 0 if none has, as after `stop()`. A
+// program that ends as a signal would have exits with 128 plus this, as a shell's do.
+fn program.stopSignal(): int
 
 // One changing value that a handler or spawned task can capture, so it's how they share state: `let seen = Atom.new(Set.empty<string>())`, `seen.update(s => s.add(url))`.
 // Its value is immutable and only ever replaced whole, so it can't hold a `MutMap` or anything else mutable. `update`'s function can't give way, which makes it atomic: if it

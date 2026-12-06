@@ -93,6 +93,7 @@ void sl_yield(void);
 
 /* The first of these to be called takes SIGTERM and SIGINT, unless something already has them, and a second signal ends the program as usual. */
 bool sl_program_stopping(void);
+int64_t sl_program_stop_signal(void); /* the first signal that asked it to stop, or 0 */
 bool sl_program_wait_for_stop(int64_t ns); /* waits until it's asked to stop or `ns` pass, and says whether it was asked. A negative `ns` waits with no limit */
 void sl_program_stop(void);
 void sl_program_stop_release(void); /* forgets a `program.stop()`, for the test runner after each test, and leaves a signal as it was */

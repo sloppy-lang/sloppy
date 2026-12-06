@@ -115,7 +115,7 @@ Printed output is buffered. It's written out at exit, before a read of stdin, an
 
 A panic's message goes to stderr at once. If nobody reads the pipe and it's full, the message is lost, and one over 4 KiB is cut short. The same goes for what's left in stdout's buffer.
 
-`process.onSignal(.Hup, reload)` runs a function each time the program gets SIGHUP. `program.waitForStop()`, with `import std/program`, is how it waits for SIGTERM and Ctrl-C.
+`process.onSignal(.Hup, reload)` runs a function each time the program gets SIGHUP. `program.waitForStop()`, with `import std/program`, is how it waits for SIGTERM and Ctrl-C. Then `program.stopSignal()` says which it was, 2 for SIGINT or 15 for SIGTERM, for a program that exits with 128 plus that, as a shell does.
 
 ## All of it
 

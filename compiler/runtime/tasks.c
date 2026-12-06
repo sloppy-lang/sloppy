@@ -1228,6 +1228,7 @@ static void wake_listen(void) {
 static _Atomic int stop_asked, stop_can_wake; /* set in a signal handler on one thread, and read on the others */
 static _Atomic bool stop_said; /* set by `program.stop()`, apart from `stop_asked`, which only a signal sets, so forgetting this after a test can't lose a signal */
 static _Atomic bool stop_watched;
+static _Atomic int stop_signal; /* the signal that asked, or 0 */
 static Sched *stop_sched; /* the thread that hears about stopping, which isn't a worker */
 static SlChan stop_waiters; /* only for its list of who's waiting */
 
@@ -1241,8 +1242,8 @@ void sl_program_note_stop(void) {
 
 #ifndef SL_WASM /* which has no signals, so only `program.stop()` stops it */
 static void on_stop_signal(int sig) {
-    (void)sig;
     const int saved = errno;
+    if (!stop_signal) stop_signal = sig;
     /* A second one ends the program there and then, in case what's stopping is stuck. */
     struct sigaction ordinary = {.sa_handler = SIG_DFL};
     sigemptyset(&ordinary.sa_mask);
@@ -2477,6 +2478,8 @@ static int frame_tasks(int64_t wait_ms, int64_t *due_ms, int *reactor_fd) {
     *due_ms = at == 0 ? -1 : at > now ? (int64_t)((at - now) / 1000000 + 1) : 0;
     return ran;
 }
+
+int64_t sl_program_stop_signal(void) { return stop_signal; }
 
 bool sl_program_stopping(void) {
     watch_for_stop();
