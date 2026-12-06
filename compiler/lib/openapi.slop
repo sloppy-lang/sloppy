@@ -190,10 +190,11 @@ let MARKUP = Said { status: "200", doc: "A piece of HTML", kind: "text/html" }
 // A health route's response when it isn't a 200: the same body.
 let FAILING = Said { status: "503", doc: "A check is failing, or the program is stopping", kind: "application/json" }
 
-// One route, with what was said about it. One a document leaves out is kept too, so what's said after it isn't taken to be about the one before.
+// One route, with what was said about it. One a document leaves out is kept too, so a note about it can be refused.
 type Op = {
   method: string,
   pattern: string,
+  index: int, // as `http.RouteInfo` has it, the same for every version of a URL
   kind: http.RouteKind,
   documented: bool,
   group: string?,
@@ -231,6 +232,7 @@ fn Notes.added(self, route: http.RouteInfo, kind: http.RouteKind, shapes: fn(Typ
   let op = Op {
     method: route.method,
     pattern: route.pattern,
+    index: route.index,
     kind,
     documented: true,
     group: self.group(),
@@ -279,21 +281,21 @@ fn Notes.guard<S, E>(self, scheme: http.Scheme?): http.Collector {
 fn Notes.note<T>(self, note: T): http.Collector {
   return match type T {
     http.Formats => self with { format: Some(note.json) }
-    http.About => self.lastWith(op => op with { summary: note.summary ?? op.summary, description: note.description ?? op.description, id: note.id ?? op.id })
+    http.About => self.shown(note.route, "about").on(note.route, op => op with { summary: note.summary ?? op.summary, description: note.description ?? op.description, id: note.id ?? op.id })
     http.Example => {
       let wire = __marshal(note.value)
-      self.lastWith(op => op with { example: Some(wire) })
+      self.shown(note.route, "example").on(note.route, op => op with { example: Some(wire) })
     }
-    http.Since => self.lastWith(op => op with { since: Some(note.version) })
-    http.DefaultVersion => self.lastWith(op => op with { routeDefault: Some(note.version) })
+    http.Since => self.on(note.route, op => op with { since: Some(note.version) })
+    http.DefaultVersion => self.on(note.route, op => op with { routeDefault: Some(note.version) })
     http.Versions => self with { versions: Some(note) }
     http.XmlRoute => {
       let kinds = if note.json { ["application/xml", "application/json"] } else { ["application/xml"] }
-      self.lastWith(op => op with { bodyKind: kinds[0], kinds, xml: Some(note.names) })
+      self.on(note.route, op => op with { bodyKind: kinds[0], kinds, xml: Some(note.names) })
     }
     // OpenAPI 3.1 can't say what's in each event, and 3.2's `itemSchema` isn't supported yet by the tools that read it, so a stream is described in a form
     // a TypeScript generator can use, with the text explaining what it means.
-    http.StreamRoute => self.lastWith(op => op with { sent: Some(Said { status: "200", doc: "Server-sent events, each with this in its `data`", kind: note.contentType }) })
+    http.StreamRoute => self.on(note.route, op => op with { sent: Some(Said { status: "200", doc: "Server-sent events, each with this in its `data`", kind: note.contentType }) })
     http.Entered => self.entered(note)
     http.Left => self with { frames: if self.frames.length > 1 { self.frames.take(self.frames.length - 1) } else { self.frames } }
     http.Described => self.described(note.description)
@@ -334,9 +336,40 @@ fn Notes.described(self, description: string): Notes {
   return self with { tags: self.tags.map(t => if t.name == name { t with { description } } else { t }) }
 }
 
-fn Notes.lastWith(self, change: fn(Op): Op): Notes {
-  let last = self.routes.last() else { panic("this says something about the route just added, and there hasn't been one") }
-  return self with { routes: self.routes.take(self.routes.length - 1).add(change(last)) }
+// The route a note names, changed: the last one told with that place, which for a URL with versions is the version added last, as `since` changes.
+fn Notes.on(self, route: http.RouteInfo, change: fn(Op): Op): Notes {
+  var at = self.routes.length - 1
+  while at >= 0 {
+    let op = self.routes[at]
+    if op.index == route.index && op.method == route.method && op.pattern == route.pattern {
+      return self with { routes: self.routes.take(at).add(change(op)).concat(self.routes.drop(at + 1)) }
+    }
+    at -= 1
+  }
+  panic("a note names the route `${route.method} ${route.pattern}`, which this collector wasn't told of")
+}
+
+// This, if the route a note names is one a document shows. Panics if it isn't, as what's said about it would be said of nothing: `.about` and `.example` go
+// after a route the document has.
+fn Notes.shown(self, route: http.RouteInfo, said: string): Notes {
+  for op in self.routes.reverse() {
+    if op.index == route.index && op.method == route.method && op.pattern == route.pattern {
+      if op.documented { return self }
+      panic("`.${said}` is about `${route.method} ${route.pattern}`, ${kindWord(op.kind)}, which a document doesn't show: say it after a route the document has")
+    }
+  }
+  return self
+}
+
+fn kindWord(kind: http.RouteKind): string {
+  return match kind {
+    .Plain => "a `plain` route"
+    .Static => "a `static` route"
+    .Health { .. } => "a `health` route that isn't `documented: true`"
+    .Csv => "a `csv` route"
+    .Download { .. } => "a `download` route"
+    _ => "a route"
+  }
 }
 
 fn tagOf(g: Tag): __Wire { return described(__object([("name", text(g.name))]), g.description) }

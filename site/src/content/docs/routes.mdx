@@ -107,13 +107,15 @@ A note is one of `http`'s types, or one of the program's own from `.note(value)`
 | Note | Said by |
 | --- | --- |
 | `Formats` | `http.api(...)`, before anything else: the `json.Format` its JSON is written in, and its `pathForm` |
-| `About` | `.about(summary:, description:, id:)`, for the route before it |
-| `Example<T>` | `.example(value)`, for the route before it |
+| `About` | `.about(summary:, description:, id:)`, for the route before it, which is its `route` |
+| `Example<T>` | `.example(value)`, for the route before it, which is its `route` |
 | `Entered` and `Left` | a group, with its name and whole prefix, or a filter's block, with none. A guard after `Entered` ends at its `Left`. |
 | `Described` | `.describe(text)` in a group |
-| `Versions`, `Since` and `DefaultVersion` | `.versions(...)`, `.since(v)` and `.defaultVersion(v)` |
-| `XmlRoute` | an `xml` route, just after it: whether it answers in JSON too, and what its shapes call each field. Only a program that imports `xml` has those routes. |
-| `StreamRoute` | an `eventStream` route, just after it: the content type it's sent as |
+| `Versions`, `Since` and `DefaultVersion` | `.versions(...)`, `.since(v)` and `.defaultVersion(v)`. `Since` and `DefaultVersion` have the `route` they change, which is the last route in every version, so not a `plain`, `health` or `static` one after it. |
+| `XmlRoute` | an `xml` route, just after it, as its `route`: whether it answers in JSON too, and what its shapes call each field. Only a program that imports `xml` has those routes. |
+| `StreamRoute` | an `eventStream` route, just after it, as its `route`: the content type it's sent as |
+
+A note about one route has it as `route`, the `RouteInfo` that `route(...)` was given for it, so a collector can find it by comparing, rather than taking the last route it was told of.
 
 `collected<C>()` is `Some` when the collector is a `C`. Its `find` says so, as `Table`'s does above, since there's no other way to ask an interface's value what it is. `http.both(a, b)` is a collector that tells both, and finds either:
 

@@ -2987,6 +2987,31 @@ a_program_cut_into_empty_files_builds :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// A health route with no checks has none of the code that runs them, documented or not: its handler is made before the collector's branch, so the empty
+// list it's given reaches the test of it. The code that runs checks is some 45 KB, and the rest of the route is under 20.
+@(test)
+a_health_route_with_no_checks_has_none_of_what_runs_them :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("health_cost")
+	one := make([dynamic]string)
+	append(&one, ..env)
+	append(&one, "SLOPPY_ONE_FILE=1")
+	program :: proc(health: string) -> string {
+		return strings.concatenate({"import std/http\nimport std/openapi\n\nfn main(): Result<void> {\n  let api = http.api(collect: openapi.collector()).get(\"/x\", _ => Ok(1))", health, "\n  print(openapi.document(api, title: \"T\", version: \"1\"))\n  return api.listen(\"127.0.0.1\", 0)\n}\n"})
+	}
+	size_of :: proc(t: ^testing.T, env: []string, cache, name, text: string) -> int {
+		path, binary := fmt.aprintf("%s/%s.slop", cache, name), fmt.aprintf("%s/%s", cache, name)
+		_ = os.write_entire_file(path, text)
+		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "build", "--release", "-o", binary, path}, env = env})
+		testing.expectf(t, state.exit_code == 0, "%s didn't build:\n%s", name, string(stderr))
+		data, _ := os.read_entire_file(binary, context.allocator)
+		return len(data)
+	}
+	without := size_of(t, one[:], cache, "without", program(""))
+	with := size_of(t, one[:], cache, "with", program(".health(\"/health\")"))
+	testing.expectf(t, with - without < 32 * 1024, "a health route with no checks adds %d bytes to a documented server", with - without)
+	_ = os.remove_all(cache)
+}
+
 // A server with no streams or `Atom` has none of what's behind them in its C, and `Stream` isn't there to be found if nothing's asked for one.
 @(test)
 programs_without_streams_pay_nothing_for_them :: proc(t: ^testing.T) {

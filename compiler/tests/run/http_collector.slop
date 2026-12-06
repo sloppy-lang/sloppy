@@ -84,16 +84,19 @@ fn Log.guard<S, E>(self, scheme: http.Scheme?): Collector {
   return self.add("guard ${nameOf<S>()} | ${nameOf<E>()}${said}")
 }
 
+// The route a note names, as `req.route()` would say it.
+fn at(route: http.RouteInfo): string { return "${route.index} ${route.method} ${route.pattern}:" }
+
 fn Log.note<T>(self, note: T): Collector {
   return self.add(match type T {
     http.Formats => "formats: unions tagged by ${note.json.unionTag}"
-    http.StreamRoute => "sent as ${note.contentType}"
-    http.About => "about ${note.summary ?? "-"}, ${note.description ?? "-"}, ${note.id ?? "-"}"
-    http.Example => "example ${json.encode(note.value)}"
-    http.Since => "since ${note.version}"
-    http.DefaultVersion => "default version ${note.version}"
+    http.StreamRoute => "${at(note.route)} sent as ${note.contentType}"
+    http.About => "${at(note.route)} about ${note.summary ?? "-"}, ${note.description ?? "-"}, ${note.id ?? "-"}"
+    http.Example => "${at(note.route)} example ${json.encode(note.value)}"
+    http.Since => "${at(note.route)} since ${note.version}"
+    http.DefaultVersion => "${at(note.route)} default version ${note.version}"
     http.Described => "described ${note.description}"
-    http.XmlRoute => "answers in XML${if note.json { " and JSON" } else { "" }}, with ${note.names().length} names"
+    http.XmlRoute => "${at(note.route)} answers in XML${if note.json { " and JSON" } else { "" }}, with ${note.names().length} names"
     http.Versions => "versions ${note.versions.join(", ")}, ${note.resolve.length} ways, default ${note.defaultVersion ?? "-"}"
     http.Entered => "entered ${note.group ?? "a block"} at ${if note.prefix.isEmpty() { "/" } else { note.prefix }}${if let d = note.defaultVersion { ", default version ${d}" } else { "" }}"
     http.Left => "left"
@@ -229,29 +232,29 @@ fn main() {
   // expect: 0 GET /health health: void void void -> Health | Health
   // expect: 1 GET /files/* static: void void void -> void | void
   // expect: 2 GET /books json: void void void -> List<Book> | void
-  // expect: about The books, All of them, books
+  // expect: 2 GET /books: about The books, All of them, books
   // expect: 3 GET /books/:id json: void BookPath Page -> Book | Missing
-  // expect: example {"title":"Emma","year":1815}
+  // expect: 3 GET /books/:id: example {"title":"Emma","year":1815}
   // expect: 4 POST /books json: NewBook void void -> Created | void
   // expect: 5 POST /photos upload: Photo void void -> string | void
   // expect: 6 GET /books.json jsonArray: void void void -> List<Book> | void
   // expect: 7 GET /books.csv csv: void void void -> List<Book> | void
   // expect: 8 GET /books.zip download application/zip: void void void -> Bytes | void
   // expect: 9 GET /notes eventStream: void void void -> Note | void
-  // expect: sent as text/event-stream
+  // expect: 9 GET /notes: sent as text/event-stream
   // expect: 10 GET /live webSocket: Note void void -> Book | void
   // expect: 11 GET /books/:id/xml xml: void BookPath void -> Book | Missing
-  // expect: answers in XML and JSON, with 3 names
+  // expect: 11 GET /books/:id/xml: answers in XML and JSON, with 3 names
   // expect: 12 GET /raw plain: void void void -> void | void
   // expect: shelf on floor 1
   // expect: entered Shelves at /shelves
   // expect: described Where the books are
   // expect: guard Session | Refused by bearer (type=http, scheme=bearer)
   // expect: 13 GET /shelves json: void void void -> string | void
-  // expect: about Whose shelves, -, -
+  // expect: 13 GET /shelves: about Whose shelves, -, -
   // expect: entered Rare at /shelves/rare
   // expect: 14 GET /shelves/rare/:id json: void BookPath void -> Book | Missing
-  // expect: example {"title":"Beowulf","year":1000}
+  // expect: 14 GET /shelves/rare/:id: example {"title":"Beowulf","year":1000}
   // expect: left
   // expect: entered a block at /shelves
   // expect: 15 POST /shelves json: NewBook void void -> string | void
@@ -269,12 +272,12 @@ fn main() {
   // expect: versions 1, 2, 2 ways, default 1
   // expect: 21 GET /users/:id json: void BookPath void -> int | void
   // expect: 21 GET /users/:id json: void BookPath void -> string | void
-  // expect: since 2
-  // expect: default version 2
+  // expect: 21 GET /users/:id: since 2
+  // expect: 21 GET /users/:id: default version 2
   // expect: entered Reports at /reports, default version 2
   // expect: 24 GET /reports/daily json: void void void -> int | void
   // expect: 24 GET /reports/daily json: void void void -> int | void
-  // expect: since 2
+  // expect: 24 GET /reports/daily: since 2
   // expect: left
 
   // The place each request's route has, by `req.route()`, is the one the collector was told: every version of a URL has its first's, and the two `/v`

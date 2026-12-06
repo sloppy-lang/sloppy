@@ -146,8 +146,9 @@ pub fn Api.xml<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void
   let names: fn(): List<(string, string, __Wire)> = () => (answer?.__names() ?? []).concat(body?.__names() ?? [])
   let answered: Handler = request => answerXml(request, params, enter, handler, answer, body, json, vary, style)
   let c = self.collector else { return self.placed(method, pattern, answered) }
-  let told = c.route<Body, Path, Query, R, E>(self.placing(method, pattern), .Xml).note(XmlRoute { json, names })
-  return self.placed(method, pattern, answered).collecting(told)
+  let route = self.placing(method, pattern)
+  let told = c.route<Body, Path, Query, R, E>(route, .Xml).note(XmlRoute { route, json, names })
+  return self.placed(method, pattern, answered).collectingRoute(told, route)
 }
 
 pub fn Group.xml<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, Sent: Marshal, R: Marshal, E>( // `Api.xml`

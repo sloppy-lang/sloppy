@@ -66,6 +66,21 @@ fn main() {
   print(debug(catchPanic(() => { let _ = checks(byHeader, "3") }).isErr())) // expect: true
   print(says(checks(http.api(collect: openapi.collector()).get("/x", _ => Ok("x")), "3.1.4"), `"version": "3.1.4"`)) // expect: yes
 
+  // `since` and `defaultVersion` change the last route that's in every version, and a route that isn't, as `plain`, `health` and `static` aren't, is passed
+  // over by both, so the document says what the server does.
+  let after = http.api(collect: openapi.collector())
+    .versions(["1", "2"], resolve: [HEADER], defaultVersion: "1")
+    .get("/a", _ => Ok("a")).plain("GET", "/raw", _ => "raw").since("2")
+    .get("/b", _ => Ok("b")).health("/health").since("2")
+    .get("/d", _ => Ok("d1"))
+    .get("/d", _ => Ok("d2")).since("2")
+    .static("/files", "tests/http_static/public").defaultVersion("2")
+  let first = checks(after, "1")
+  print("${says(first, `"/a"`)} ${says(first, `"/b"`)} ${says(first, `"/raw"`)}") // expect: no no no
+  print("${after.app.handle(http.request("GET", "/a", headers: [http.Header { name: "API-Version", value: "1" }])).status.code}") // expect: 404
+  print(says(checks(after, "2"), `"default": "2"`)) // expect: yes
+  print(after.app.handle(http.request("GET", "/d")).body) // expect: "d2"
+
   // And it's the same server as without a document.
   let r = byHeader.app.handle(http.request("GET", "/users/1", headers: [http.Header { name: "API-Version", value: "2" }]))
   print(r.body) // expect: {"name":"a"}

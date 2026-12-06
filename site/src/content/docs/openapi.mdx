@@ -14,7 +14,7 @@ The path and its parameter come from the pattern and `Path`. The 200 is what the
 
 A comment on a type or a field is its `description`. `year` is an `int?`, so it isn't `required`.
 
-`.about` adds what the types can't express, such as a summary, to the route added before it.
+`.about` adds what the types can't express, such as a summary, to the route added before it. After a group, that's the group's last route. A document leaves some routes out (see below), and `.about` or `.example` after one of those panics when the routes are made, naming it, rather than going to a route nearby.
 
 `openapi.document` panics if the `Api` has no `openapi.collector()`, as it would have nothing to write. With `http.both(openapi.collector(), other)` it finds its own.
 

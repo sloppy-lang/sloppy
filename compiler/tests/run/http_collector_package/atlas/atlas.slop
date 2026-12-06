@@ -54,9 +54,9 @@ fn Atlas.note<T>(self, note: T): Collector {
   return match type T {
     http.Entered => self with { frames: self.frames.add(Frame { group: note.group, guards: [], refusals: [] }) }
     http.Left => self with { frames: self.frames.take(self.frames.length - 1) }
-    http.About => self.lastWith(e => e with { about: note.summary ?? note.description })
+    http.About => self.on(note.route, e => e with { about: note.summary ?? note.description })
     http.Versions => self with { versions: note.versions }
-    http.Since => self.lastWith(e => e with { since: Some(note.version) })
+    http.Since => self.on(note.route, e => e with { since: Some(note.version) })
     _ => self
   }
 }
@@ -68,9 +68,15 @@ fn Atlas.find<C>(self): C? {
   }
 }
 
-fn Atlas.lastWith(self, change: fn(Entry): Entry): Atlas {
-  let last = self.entries.last() else { return self }
-  return self with { entries: self.entries.take(self.entries.length - 1).add(change(last)) }
+// The entry a note names: the last one added for that route, as each version of a URL is one more.
+fn Atlas.on(self, route: http.RouteInfo, change: fn(Entry): Entry): Atlas {
+  var at = self.entries.length - 1
+  while at >= 0 {
+    let e = self.entries[at]
+    if e.route == route { return self with { entries: self.entries.take(at).add(change(e)).concat(self.entries.drop(at + 1)) } }
+    at -= 1
+  }
+  return self
 }
 
 fn kindName(kind: RouteKind): string {

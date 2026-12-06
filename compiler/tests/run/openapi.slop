@@ -49,7 +49,25 @@ fn refuses(name: string, f: fn(): string) {
   print("${name} ${result.isErr()}")
 }
 
+// What's said of a route a document doesn't show is a mistake, said when the routes are made.
+fn misplaced() {
+  let api = http.api(collect: openapi.collector())
+  refuses("plain", () => { let _ = api.plain("GET", "/raw", _ => "raw").about(summary: "x"); "" }) // expect: plain true
+  refuses("static", () => { let _ = api.static("/files", "tests/http_static/public").about(summary: "x"); "" }) // expect: static true
+  refuses("health", () => { let _ = api.health("/health").example("up"); "" }) // expect: health true
+  refuses("documented health", () => { let _ = api.health("/health", documented: true).about(summary: "x"); "" }) // expect: documented health false
+  refuses("nothing before", () => { let _ = api.about(summary: "x"); "" }) // expect: nothing before true
+  // After a group, it's the group's last route, and after a guard, the route before it.
+  let grouped = api.get("/a", _ => Ok(1)).group("G", prefix: "/g") { g => g.get("/in", _ => Ok(2)) }.about(summary: "the last in G").guard(_ => Ok(1)).get("/b", _ => Ok(3)).guard(_ => Ok(2)).about(summary: "b, before its guard")
+  let doc = openapi.document(grouped, title: "T", version: "1")
+  print("${doc.contains("the last in G")} ${count(doc, "\"summary\"")}") // expect: true 2
+  let lines = doc.split("\n")
+  let at = lines.indexOf(`    "/g/in": {`) ?? -1
+  print(debug(lines.slice(at, to: at + 8).any(l => l.contains("the last in G")))) // expect: true
+}
+
 fn main() {
+  misplaced()
   let api = routes()
   let docs = openapi.document(api, title: "T", version: "1")
 

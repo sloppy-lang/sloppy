@@ -77,6 +77,18 @@ fn main() {
     let _ = http.api().group("G", prefix: "/a") { g => g.get<Path = SitePath>("/:id", _ => Ok(1)) }
   })
   print(debug(wrong.isErr())) // expect: true
+
+  // What a group's `routes` gives back is what it was given, with routes added: another group, as one it closed over, would lose them, so that's a mistake too.
+  let outer = catchPanic(() => {
+    let _ = http.api().group("A", prefix: "/a") { a => a.group("B", prefix: "/b") { b => a } }
+  })
+  print(debug(outer.isErr())) // expect: true
+  let block = catchPanic(() => {
+    let _ = http.api().group("A", prefix: "/a") { a => a.filter((req, next) => next(req)) { b => a.get("/x", _ => Ok(1)) } }
+  })
+  print(debug(block.isErr())) // expect: true
+  let nested = http.api().group("A", prefix: "/a") { a => a.group("B", prefix: "/b") { b => b.get("/x", _ => Ok(1)) }.filter((req, next) => next(req)) { b => b.get("/y", _ => Ok(2)) }.get("/z", _ => Ok(3)) }
+  print("${nested.app.handle(http.request("GET", "/a/b/x")).status} ${nested.app.handle(http.request("GET", "/a/y")).status} ${nested.app.handle(http.request("GET", "/a/z")).status}") // expect: 200 200 200
 }
 
 fn show(app: App, method: string, target: string): string {
