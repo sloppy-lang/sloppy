@@ -55,7 +55,7 @@ That puts `sloppy` in `~/.local/bin`. [The install page](site/src/content/docs/i
 
 ## Docs
 
-- The docs site, whose pages are in [`site/src/content/docs`](site/src/content/docs/). [The tour](site/src/content/docs/tour.mdx) is the place to start. TODO(owner): the public address of the docs site.
+- [The docs site](https://sloppy.datasnok.cool), whose pages are in [`site/src/content/docs`](site/src/content/docs/). [The tour](https://sloppy.datasnok.cool/docs/tour/) is the place to start.
 - `sloppy reference` prints the language on one page, and `sloppy doc` lists what's there to use. Both work offline.
 
 ## What's where

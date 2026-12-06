@@ -1,8 +1,12 @@
 // The built site as a Cloudflare Worker with only static assets, so nothing runs on a server. .github/workflows/site.yml deploys it from master.
+// Each deploy applies all of this, so the site is only at its own domain: workers.dev and preview addresses are off here, not in the dashboard.
 {
   "name": "sloppy",
   "compatibility_date": "2026-12-01",
   "assets": {
     "directory": "./dist"
-  }
+  },
+  "routes": [{ "pattern": "sloppy.datasnok.cool", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false
 }
