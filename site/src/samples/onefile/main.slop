@@ -1,4 +1,4 @@
-link "tiny.c"
+link "third_party/tiny.h" defines ["TINY_IMPLEMENTATION"]
 
 extern "third_party/tiny.h" checked {
   fn tiny_checksum(data: pointer Bytes, length: csize = lengthOf data): int

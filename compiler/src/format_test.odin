@@ -25,6 +25,8 @@ fmt_writes_the_one_style :: proc(t: ^testing.T) {
 		{"", ""},
 		{"\n\nfn a(){}\n", "fn a() {}\n"},
 		{"\n\n\n", ""},
+		// `defines` after a `link` is a word, not something indexed.
+		{"link   \"one.h\"   defines[ \"ONE_IMPLEMENTATION\" ,\"LEVEL=2\"]\n", "link \"one.h\" defines [\"ONE_IMPLEMENTATION\", \"LEVEL=2\"]\n"},
 		// No blank line just inside a bracket.
 		{"fn a() {\n\n  b()\n\n}\n", "fn a() {\n  b()\n}\n"},
 		{"let a = [\n\n  1,\n\n  2,\n\n]\n", "let a = [\n  1,\n\n  2,\n]\n"},

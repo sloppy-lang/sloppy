@@ -3031,6 +3031,28 @@ a_header_named_as_the_runtimes_is_the_programs_own :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// What a package links with `defines` is its own: a program that imports it can't link the same file with others, and the error is at the program's line,
+// naming the package's. Linked the same way, it's compiled once.
+@(test)
+a_packages_defines_are_its_own :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("package_defines")
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {
+		{"sloppy.scoop", "source: \".\"\n"},
+		{"main.slop", "link \"shapes/one.c\" defines [\"LEVEL=2\"]\nimport shapes\n\nfn main() {\n  print(\"level: ${shapes.level()}\")\n}\n"},
+		{"shapes/shapes.slop", "link \"one.c\" defines [\"LEVEL=1\"]\n\nextern \"one.h\" {\n  pub fn level(): int\n}\n"},
+		{"shapes/one.h", "#include <stdint.h>\nint64_t level(void);\n"},
+		{"shapes/one.c", "#include \"one.h\"\nint64_t level(void) { return LEVEL; }\n"},
+	})
+	code, output := sloppy_in_env(dir, env, "run", "main.slop")
+	testing.expectf(t, code == 1 && strings.has_prefix(output, "main.slop:1:6: error: `shapes/one.c` is linked here with other defines than at shapes/shapes.slop:1\n"), "exit %d:\n%s", code, output)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/main.slop", dir), "link \"shapes/one.c\" defines [\"LEVEL=1\"]\nimport shapes\n\nfn main() {\n  print(\"level: ${shapes.level()}\")\n}\n") == nil)
+	code, output = sloppy_in_env(dir, env, "run", "--time", "main.slop")
+	testing.expectf(t, code == 0 && strings.contains(output, "level: 1\n"), "exit %d:\n%s", code, output)
+	testing.expectf(t, strings.contains(output, "1 of 1 linked C files compiled"), "linked once:\n%s", output)
+	_ = os.remove_all(cache)
+}
+
 // A C file that `link` names is compiled on its own and kept, so a build compiles it again only when it, or a header it reaches, has changed. What's
 // kept for its older text goes.
 @(test)

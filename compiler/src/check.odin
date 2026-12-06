@@ -360,6 +360,7 @@ check_program :: proc(file: ^Source_File) {
 	c.root = new_root_package(file)
 	scan_for_sql(file)
 	check_package(c.root)
+	check_linked_defines()
 }
 
 // Reads a package and what it imports. Imports can't go in a circle, so each package is done before what needs it: a package is only ever

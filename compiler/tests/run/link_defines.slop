@@ -1,0 +1,14 @@
+// A library in one header, linked with the define that turns on its implementation, and with values that change it. The `extern` block names
+// the same header, which without the define only declares. A `link` said twice the same way is linked once.
+link "support/one_header.h" defines ["ONE_HEADER_IMPLEMENTATION", "ONE_HEADER_FACTOR=3", "ONE_HEADER_NAME=\"tuned\""]
+link "support/one_header.h" defines ["ONE_HEADER_IMPLEMENTATION", "ONE_HEADER_FACTOR=3", "ONE_HEADER_NAME=\"tuned\""]
+
+extern "support/one_header.h" checked {
+  fn one_header_scale(n: int): int
+  fn one_header_name(): string
+}
+
+fn main() {
+  print("${one_header_scale(14)}") // expect: 42
+  print(one_header_name()) // expect: tuned
+}

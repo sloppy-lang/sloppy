@@ -431,7 +431,7 @@ say_c_definition :: proc(answer: ^Answer, f: ^Fn_Info) {
 	} else {
 		dir := filepath.dir(path_key(f.pkg.file, f.decl.pos.offset))
 		named := make([dynamic]string, context.temp_allocator)
-		for link in f.pkg.ast.links do if strings.has_suffix(link, ".c") do append(&named, link)
+		for link in f.pkg.ast.links do if strings.has_suffix(link.path, ".c") || strings.has_suffix(link.path, ".h") do append(&named, link.path)
 		append(&named, ..f.pkg.ast.includes[:])
 		for name in named {
 			path := fmt.tprintf("%s/%s", dir, name)

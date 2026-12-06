@@ -832,12 +832,44 @@ parse_top_level :: proc(p: ^Parser, ast: ^File_AST) {
 			only_here(p, t, is_pub, is_mutable, is_opaque, "link")
 			next(p)
 			named := next(p)
-			linked := strings.trim(named.text, "\"")
-			// It would be passed on as `-llib.h`, and the linker would say it can't find a library of that name.
-			if strings.has_suffix(linked, ".h") {
-				fail(p, named, "`link` takes a `.c` file or a library, and a header isn't either", "Name the header in an `extern` block, and `link` the `.c` file that defines what it declares. For a library that's all in one header, as stb's are, write a `.c` file that defines its implementation macro and includes it, and link that.")
+			link := Link_Decl{path = strings.trim(named.text, "\""), pos = named.pos, end = named.end}
+			is_c := strings.has_suffix(link.path, ".c") || strings.has_suffix(link.path, ".h")
+			// `defines ["STB_IMAGE_WRITE_IMPLEMENTATION", "LEVEL=2"]`, which C sees as `-D` would give them.
+			if at(p, .Ident) && token_at(p).text == "defines" && kind_at(p, 1) == .LBracket {
+				word := next(p)
+				next(p)
+				defines := make([dynamic]string)
+				for !at(p, .RBracket) && !at(p, .EOF) {
+					item := expect(p, .String)
+					if item.kind != .String do break
+					define, escaped := define_text(item.text)
+					name, _, _ := strings.partition(define, "=")
+					if !escaped {
+						fail(p, item, "a define's value can only have `\\\"` and `\\\\` escaped in it, and no `${`", "C is given the value as it's written here, as `-D` would give it.")
+					} else if !is_c_name(name) {
+						fail(p, item, fmt.tprintf("`%s` isn't a name C can define", name), "A define is a C name, of letters, digits and `_`, not starting with a digit, with a value after `=` if it has one, as in `\"LEVEL=2\"`.")
+					} else if strings.contains_any(define, "\n\x00") {
+						fail(p, item, "a define's value has to be on one line")
+					} else {
+						for other in defines {
+							other_name, _, _ := strings.partition(other, "=")
+							if other_name == name do fail(p, item, fmt.tprintf("`%s` is defined twice here", name), "Keep one of them.")
+						}
+						append(&defines, define)
+					}
+					if !accept(p, .Comma) do break
+				}
+				expect(p, .RBracket)
+				if !is_c do fail(p, word, "only a C file or a header takes `defines`", "A library or a `pkg:` name is linked as it was built. `defines` is for C this build compiles: a `.c` file, or a header that's a whole library, as stb's are.")
+				link.defines = defines[:]
+			}
+			// Without defines a header would be passed on as `-llib.h`, and the linker would say it can't find a library of that name.
+			if strings.has_suffix(link.path, ".h") && len(link.defines) == 0 {
+				fail(p, named, "`link` takes a `.c` file or a library, and a header isn't either", "Name the header in an `extern` block, and `link` the `.c` file that defines what it declares. A library that's all in one header, as stb's are, is linked with the define that turns its implementation on: `link \"stb_image_write.h\" defines [\"STB_IMAGE_WRITE_IMPLEMENTATION\"]`.")
 			} else {
-				add_once(&ast.links, linked)
+				same := false
+				for other in ast.links do same = same || other.path == link.path && slice.equal(other.defines, link.defines)
+				if !same do append(&ast.links, link)
 			}
 			end_statement(p)
 			return
@@ -1386,6 +1418,28 @@ ternary :: proc(p: ^Parser, cond: ^Expr) -> ^Expr {
 @(private = "file")
 add_once :: proc(list: ^[dynamic]string, item: string) {
 	if !slice.contains(list[:], item) do append(list, item)
+}
+
+// What a string in `defines` says, with its `\"` and `\\` undone, and false if it has any other escape, or an interpolation.
+define_text :: proc(quoted: string) -> (text: string, ok: bool) {
+	body := strings.trim_suffix(strings.trim_prefix(quoted, "\""), "\"")
+	if strings.contains(body, "${") do return body, false
+	out := strings.builder_make()
+	for i := 0; i < len(body); i += 1 {
+		if body[i] == '\\' {
+			if i + 1 >= len(body) || (body[i + 1] != '"' && body[i + 1] != '\\') do return body, false
+			i += 1
+		}
+		strings.write_byte(&out, body[i])
+	}
+	return strings.to_string(out), true
+}
+
+// Whether C could name something this: letters, digits and `_`, not starting with a digit.
+is_c_name :: proc(name: string) -> bool {
+	if name == "" || name[0] >= '0' && name[0] <= '9' do return false
+	for b in transmute([]u8)name do if !(b == '_' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9') do return false
+	return true
 }
 
 // `import std/time`, `import editor/ui as panes`, `import std/gooey.*` or `import std/time { PlainDate, Instant }`.

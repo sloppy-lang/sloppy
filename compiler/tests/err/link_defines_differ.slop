@@ -1,0 +1,3 @@
+// A C file is compiled once for the program, so each `link` of it gives the same defines.
+link "lib.c" defines ["LEVEL=1"]
+link "lib.c" defines ["LEVEL=2"] // error: `lib.c` is linked here with other defines than at

@@ -135,7 +135,7 @@ defined_in_extern_header :: proc(out: ^strings.Builder, names: []string) {
 		}
 	}
 	if said_once {
-		strings.write_string(out, "  A debug build splits a program's C into more files as it grows, and each includes every `extern` header, so a header that defines something defines it in each of them. So does a linked C file that includes it. A header should only declare. Put what defines into a `.c` file that `link` names, which is compiled once. For a library in one file, as stb's are, that's a `.c` that defines its implementation macro and includes it, and the `extern` block names the library without that macro, or a small header of declarations.\n")
+		strings.write_string(out, "  A debug build splits a program's C into more files as it grows, and each includes every `extern` header, so a header that defines something defines it in each of them. So does a linked C file that includes it. A header should only declare. Put what defines into a `.c` file that `link` names, which is compiled once. A library in one file, as stb's are, is linked with the define that turns on its implementation, as `link \"stb_image_write.h\" defines [\"STB_IMAGE_WRITE_IMPLEMENTATION\"]`, and the `extern` block names it without that define, or a small header of declarations.\n")
 	}
 }
 
@@ -333,4 +333,31 @@ after_brackets :: proc(text: string, at: int, open, close: u8) -> int {
 		}
 	}
 	return -1
+}
+
+// A C file is compiled once for the whole program, so each `link` that names it, in any package, has to give it the same defines. A package's are
+// its own, and one that imports it can't change them. `c.packages` has each package after those it imports.
+check_linked_defines :: proc() {
+	Seen :: struct {
+		pkg:  ^Package,
+		link: Link_Decl,
+	}
+	first := make(map[string]Seen, context.temp_allocator)
+	look :: proc(first: ^map[string]Seen, pkg: ^Package, ast: ^File_AST, dir: string) {
+		if ast == nil do return
+		for link in ast.links {
+			if !strings.has_suffix(link.path, ".c") && !strings.has_suffix(link.path, ".h") do continue
+			whole, _ := filepath.join({dir, link.path}, context.temp_allocator)
+			seen, before := first[whole]
+			if !before {
+				first[whole] = Seen{pkg, link}
+				continue
+			}
+			if slice.equal(seen.link.defines, link.defines) do continue
+			report(pkg.file, link.pos, link.end, fmt.tprintf("`%s` is linked here with other defines than at %s:%d", link.path, path_at(seen.pkg.file, seen.link.pos.offset), seen.link.pos.line), "It's compiled once for the whole program, so it has one set of defines. Give both the same, or link it in one place. What a package links is its own: to compile its C another way, link a copy of your own.")
+		}
+	}
+	// What's imported comes before what imports it, so the line that's wrong is the one that tries to change what a package said.
+	for pkg in c.packages do if pkg.lib == nil && pkg != c.root do look(&first, pkg, pkg.ast, pkg.dir)
+	look(&first, c.root, c.user_ast, root_package_dir())
 }

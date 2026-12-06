@@ -92,17 +92,10 @@ What defines goes in a `.c` file that `link` names, as `tally.c` above. That's c
 
 ## A library in one file
 
-Some C libraries are one file, as stb's are. The file declares what the library has, and it defines it too where a macro such as `TINY_IMPLEMENTATION` is defined before it's included. So it takes a `.c` file of your own, which defines the macro and includes the library:
-
-```c from onefile/tiny.c
-#define TINY_IMPLEMENTATION
-#include "third_party/tiny.h"
-```
-
-The `extern` block names the library itself. Without the macro it only declares:
+Some C libraries are one file, as stb's are. The file declares what the library has, and it defines it too where a macro such as `TINY_IMPLEMENTATION` is defined before it's included. `link` names the file with that define, and the `extern` block names it again, where without the define it only declares:
 
 ```slop from onefile/main.slop
-link "tiny.c"
+link "third_party/tiny.h" defines ["TINY_IMPLEMENTATION"]
 
 extern "third_party/tiny.h" checked {
   fn tiny_checksum(data: pointer Bytes, length: csize = lengthOf data): int
@@ -112,6 +105,8 @@ extern "tiny_more.h" checked {
   fn tiny_version(): string
 }
 ```
+
+`defines` takes names, each with a value after `=` if it has one, as `"TINY_LEVEL=2"`, which C sees as `-D` gives them. They're only for that file: the `extern` header never sees them, as it's included in every file of the program's C. A `.c` file takes them too. A file is compiled once for the whole program, so every `link` of it says the same defines, and what a package links, it alone says. A header linked without any is an error, as it would define nothing.
 
 Some libraries declare a function only where they define it, in the part the macro turns on. stb_image_write does that for `stbi_write_png_to_mem`. The `extern` block's header then has no declaration of it, so C can't call it, and the build fails and says so. Write a small header that declares those, as `tiny_more.h` does here, and name it in a block:
 

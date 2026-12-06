@@ -342,8 +342,17 @@ File_AST :: struct {
 	steps:      [dynamic]^Step_Decl,
 	consts:     [dynamic]^Const_Decl,
 	includes:   [dynamic]string, // C headers, from `extern` blocks
-	links:      [dynamic]string, // from `link`
+	links:      [dynamic]Link_Decl, // from `link`
 	sql:        Sql_Decls,
+}
+
+// `link "x.c"`, or `link "x.c" defines ["A", "B=2"]`: a C file, a library or `pkg:name`. Only a C file or a header can have defines, each a name
+// with an optional value, passed as `-D` passes them. A header with defines is compiled as C.
+Link_Decl :: struct {
+	path:    string,
+	defines: []string,
+	pos:     Pos,
+	end:     int,
 }
 
 // A `${...}` in a query, once it has become `$n`.

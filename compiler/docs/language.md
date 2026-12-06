@@ -105,6 +105,7 @@ The compiler reports these too, where they're written.
 | Point back without keeping alive | `tasks.Weak.new(node)`: `w.get()` is `None` once no other reference holds it. A cycle through something `mutable` is collected while the program waits, and `SLOPPY_CHECK_LEAKS=1` names any left at the end |
 | Have C close what it returned | In `extern`, `type Conn drops conn_close` calls `conn_close` when the last reference to one is dropped, and calling it earlier still closes it once |
 | Call C with pointers, buffers or structs | In `extern`: `let (status, w) = f(x)`: `w: out cint`. `data: pointer Bytes, size: csize = lengthOf data` passes bytes, and `pointer MutBytes` room made by `MutBytes.zeroed(n)`. `type P = struct {x: f32}`, a record. `type Off = int "off_t"`. `extern "x.h" checked` checks it |
+| Use a C library that's one header | `link "stb_image_write.h" defines ["STB_IMAGE_WRITE_IMPLEMENTATION"]` compiles it once with those defines, as `-D` gives them, and `extern "stb_image_write.h" { ... }` declares from it, without them. A `.c` file takes `defines` too |
 
 ## Types with rules
 

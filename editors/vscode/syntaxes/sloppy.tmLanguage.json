@@ -242,6 +242,11 @@
           "captures": { "1": { "name": "keyword.other.sloppy" } }
         },
         {
+          "comment": "`link \"one.h\" defines [\"ONE_IMPLEMENTATION\"]`: the word after the file's name",
+          "match": "(?<=[\"`])[ \\t]+(defines)(?=[ \\t]*\\[)",
+          "captures": { "1": { "name": "keyword.other.sloppy" } }
+        },
+        {
           "match": "^(?:(pub)[ \\t]+)?(schema)[ \\t]+([A-Z][A-Za-z0-9_]*)(?=[ \\t]+(?:sqlite[ \\t]+)?[\"`])",
           "captures": { "1": { "name": "storage.modifier.sloppy" }, "2": { "name": "keyword.other.sloppy" }, "3": { "name": "entity.name.type.sloppy" } }
         }

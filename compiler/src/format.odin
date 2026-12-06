@@ -103,6 +103,7 @@ needs_space :: proc(items: []Token, i: int, a_is_prefix, in_import: bool) -> boo
 	#partial switch b.kind {
 	case .LParen, .LBracket:
 		if b.kind == .LParen && a.kind == .String && i >= 2 && items[i - 2].kind == .Ident && (items[i - 2].text == "test" || items[i - 2].text == "step") do return true // `test "name" (timeout: "30s")`, `step "a cart" (cart: Cart)`
+		if b.kind == .LBracket && a.kind == .Ident && a.text == "defines" && i >= 3 && items[i - 2].kind == .String && items[i - 3].kind == .Ident && items[i - 3].text == "link" do return true // `link "one.h" defines ["ONE_IMPLEMENTATION"]`
 		return a.kind != .Fn && !ends_value(items, i - 1)
 	case .Dot:
 		// `1 .5` is a field of a number, and `1.5` isn't.

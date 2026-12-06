@@ -1,0 +1,2 @@
+// A define is a name C could have, with a value after `=` if it has one.
+link "lib.h" defines ["LIB_IMPLEMENTATION", "2FAST=1"] // error: `2FAST` isn't a name C can define

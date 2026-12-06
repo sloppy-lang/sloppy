@@ -1,0 +1,2 @@
+// A library is linked as it was built, so it has nothing to define.
+link "m" defines ["FAST"] // error: only a C file or a header takes `defines`
