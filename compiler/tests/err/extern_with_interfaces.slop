@@ -1,0 +1,21 @@
+// An interface with methods that have type parameters of their own is no more C's than any other: a value of one can't cross, whichever way a
+// declaration asks, and a C function has no type parameters for a method to give it.
+interface Hook { fn next<B>(self, b: B): int }
+type Again: Hook = {}
+fn Again.next<B>(self, b: B): int { return 1 }
+
+extern "stdlib.h" checked {
+  fn takesHook(h: Hook) // error: `Hook` can't be passed to C
+  fn returnsHook(): Hook // error: `Hook` can't come back from C
+  fn outHook(h: out Hook): cint // error: `h` can't be an `out`, as `Hook` isn't a number
+  fn generic<T>(x: T): cint // error: a C function can't be generic // error: `T` can't be passed to C
+  fn lent(h: pointer Hook) // error: `pointer` lends C the address of some bytes or of a struct, and `h` is `Hook`
+  fn Hook.method(n: cint): cint // error: `Hook` is an interface, so its methods are declared inside it
+  fn abs(n: cint): cint
+}
+
+// A C function is a value such a method can be given, as any function is.
+fn main() {
+  let h: Hook = Again {}
+  print("${h.next(abs)} ${h.next<fn(int): int>(abs)}")
+}

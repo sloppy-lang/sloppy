@@ -1,0 +1,86 @@
+// A `checked` block, C's handles and `blocking` calls in a program whose interfaces have methods with type parameters of their own. A call
+// through a value of the interface goes to a function made for each set of types, and a `blocking` call to one made for each C function and
+// what it's passed: neither is taken for the other, and what C declares can be one of the types such a method is given.
+link "support/extern_out.c"
+
+extern "support/extern_out.h" checked {
+  const out_live: cint
+  type Handle = "out_handle" drops out_close
+  fn out_open(n: cint): Handle
+  fn out_close(h: Handle): cint
+  fn out_value(h: Handle): cint
+  fn out_only(n: cshort, twice: out cushort)
+  blocking fn out_slow_add(a: clong, b: clong): clong
+  blocking fn out_slow_made(n: cint, twice: out clong): string frees out_free
+  fn out_free(made: string?)
+}
+
+extern "support/extern_out.h" {
+  blocking fn Narrow.out_slow_add(a: i32, b: i32): i32
+}
+
+type Narrow = { n: int }
+
+fn nameOf<T>(): string {
+  return match type T {
+    int => "int"
+    string => "string"
+    Handle => "handle"
+    _ => "other"
+  }
+}
+
+mutable interface Source {
+  fn read<T>(self, by: fn(int): T): T
+  fn told<A, B>(self, a: A, b: B): string
+  fn slow<T>(self, n: int): string
+}
+
+// One that holds what C opened, and calls C from a method made once for each set of types.
+type Opened: Source = { handle: Handle }
+fn Opened.read<T>(self, by: fn(int): T): T { return by(out_value(self.handle)) }
+fn Opened.told<A, B>(self, a: A, b: B): string { return "opened ${out_value(self.handle)} ${nameOf<A>()} ${nameOf<B>()}" }
+fn Opened.slow<T>(self, n: int): string {
+  let (made, twice) = out_slow_made(n)
+  return "${nameOf<T>()} ${made} ${twice} ${out_slow_add(n, 5_000_000_000)}"
+}
+
+// And a generic one, whose `blocking` call is the same C function declared another way.
+type Kept<V>: Source = { held: V, n: int }
+fn Kept.read<T>(self, by: fn(int): T): T { return by(self.n) }
+fn Kept.told<A, B>(self, a: A, b: B): string { return "kept ${nameOf<V>()} ${nameOf<A>()} ${nameOf<B>()}" }
+fn Kept.slow<T>(self, n: int): string { return "${nameOf<T>()} ${Narrow.out_slow_add(i32(n), i32(self.n))}" }
+
+fn through<S: Source, T>(s: S, n: int): string { return s.slow<T>(n) }
+
+fn main() {
+  let sources: List<Source> = [Opened { handle: out_open(21) }, Kept { held: out_open(4), n: 7 }, Kept { held: "text", n: 9 }]
+  print("${out_live}") // expect: 2
+  for s in sources {
+    // A C function as the value a generic method is given, with the `out` it leaves out of a call.
+    print("${s.read(out_only)} ${s.read(n => "n ${n}")}")
+    // A handle as one of a method's own types.
+    let h = out_open(1)
+    print(s.told(h, 2))
+    print(s.told<string, Handle>("a", h))
+    // expect: 42 n 21
+    // expect: opened 21 handle int
+    // expect: opened 21 string handle
+    // expect: 14 n 7
+    // expect: kept handle handle int
+    // expect: kept handle string handle
+    // expect: 18 n 9
+    // expect: kept string handle int
+    // expect: kept string string handle
+  }
+  scope t {
+    t.spawn(() => print("meanwhile")) // expect: meanwhile
+    for s in sources { print(s.slow<Handle>(2)) }
+    // expect: handle made slowly 4 5000000002
+    // expect: handle 9
+    // expect: handle 11
+    print(through<Opened, int>(Opened { handle: out_open(3) }, 4)) // expect: int made slowly 8 5000000004
+    print(through<Kept<int>, string>(Kept { held: 1, n: 1 }, 4)) // expect: string 5
+  }
+  print("${out_live}") // expect: 2
+}
