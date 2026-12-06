@@ -1,0 +1,89 @@
+// A program's own names can start with `__`, as any name can, and each is the program's own: a type, a field, a variant, a method, a function, a
+// constant, a local and an interface's method. Some are the names of what the compiler makes for a type, as `__rule`, `__literals` and `__marshal`,
+// or of the prelude's and the standard library's own, as `__Tuple2`, `__Wire`, `__noRule` and `__conn`. The compiler's are kept apart, so what
+// they're for still works: a rule, literals, JSON, shapes and a typed route.
+import std/http
+import std/json
+import std/shape
+
+type Age(int) where self >= 1
+fn Age.__rule(): int { return 7 } // what `ruleOf` reads is the compiler's, made from the `where`
+fn Age.__literals(self): string { return "mine" }
+
+type __Thing: Marshal = { __id: int, name: string = "x" }
+fn __Thing.__marshal(self): string { return "own marshal ${self.__id}" } // and `json.encode` still writes it as a record
+fn __Thing.__unmarshal(text: string): int { return text.length }
+
+type Kind: Marshal =
+  | __Hidden
+  | Shown { __n: int }
+
+type Color =
+  | Red
+  | Blue
+fn Color.__code(self): string { return match self { .Red => "r", .Blue => "b" } } // a literal like any other method's
+
+type __Tuple2 = { a: int }
+type __Wire = { w: string }
+fn __noRule(): int { return 3 }
+fn __conn(): string { return "conn" }
+fn __marshal(n: int): int { return n * 2 }
+fn __ruleRun_Age(): int { return 11 }
+let __limit = 4
+
+interface Sized { fn __size(self): int }
+type Pile: Sized = { n: int }
+fn Pile.__size(self): int { return self.n }
+fn sizeOf<T: Sized>(x: T): int { return x.__size() }
+
+// An interface of the program's own that asks for a method the compiler makes too: a type's own is the one it gives.
+interface Wired { fn __marshal(self): string }
+type Odd: Wired, Marshal = { v: int }
+fn Odd.__marshal(self): string { return "odd ${self.v}" }
+fn wired<T: Wired>(x: T): string { return x.__marshal() }
+
+fn names<T>(): List<string> {
+  var out = List.empty<string>()
+  inline for __f in fieldsOf<T>() { out = out.add("${__f.name}: ${shape.nameOf<__f.Type>()}") }
+  return out
+}
+
+fn main() {
+  print(debug(shape.ruleOf<Age>())) // expect: Rule { limits: [Minimum("1")], code: "", message: "" }
+  print("${Age.__rule()} ${Age(3).__literals()}") // expect: 7 mine
+  let zero = [0][0]
+  print(debug(Age(zero).isErr())) // expect: true
+
+  let thing = __Thing { __id: 1, name: "a" }
+  print(json.encode(thing)) // expect: {"__id":1,"name":"a"}
+  print(thing.__marshal()) // expect: own marshal 1
+  print("${__Thing.__unmarshal("four")}") // expect: 4
+  print(debug(json.decode<__Thing>(`{"__id": 2}`))) // expect: Ok(__Thing { __id: 2, name: "x" })
+  print(json.encode([Kind.__Hidden, Kind.Shown { __n: 3 }])) // expect: [{"type":"__Hidden"},{"type":"Shown","__n":3}]
+  print(debug(json.decode<Kind>(`{"type":"Shown","__n":5}`))) // expect: Ok(Shown { __n: 5 })
+  print(debug(shape.literalsOf<Color>().map(l => "${l.method} ${l.variant}"))) // expect: ["__code Red", "__code Blue", "__code "]
+
+  print(debug(__Tuple2 { a: 1 })) // expect: __Tuple2 { a: 1 }
+  print(debug((1, "a"))) // expect: (1, "a")
+  print(debug(__Wire { w: "w" })) // expect: __Wire { w: "w" }
+  print("${__noRule()} ${__conn()} ${__marshal(5)} ${__ruleRun_Age()} ${__limit}") // expect: 3 conn 10 11 4
+
+  print(names<__Thing>().join(", ")) // expect: __id: int, name: string
+  let types = shape.types()
+  print(debug(shape.of<__Thing>(types))) // expect: Ref("__Thing")
+  print(debug(types.get("__Thing")?.shape)) // expect: Some(Record([Field { name: "__id", doc: "", shape: Scalar("int"), hasDefault: false, readOnly: false, default: None }, Field { name: "name", doc: "", shape: Scalar("string"), hasDefault: true, readOnly: false, default: Some(Text("x")) }]))
+
+  let sized: Sized = Pile { n: 5 }
+  print("${sizeOf(Pile { n: 3 })} ${Pile { n: 4 }.__size()} ${sized.__size()}") // expect: 3 4 5
+  let w: Wired = Odd { v: 3 }
+  print("${wired(Odd { v: 1 })} ${w.__marshal()} ${json.encode(Odd { v: 2 })}") // expect: odd 1 odd 3 {"v":2}
+
+  var __item = 0
+  for __x in [1, 2, 3] { __item += __x }
+  for item in [4] { __item += item }
+  print("${__item}") // expect: 10
+
+  let api = http.api().post<Body = __Thing>("/things", req => Ok(req.body with { __id: req.body.__id + 1 }))
+  let answer = api.app.handle(http.request("POST", "/things", body: `{"__id": 41}`))
+  print("${answer.status.code} ${answer.body}") // expect: 200 {"__id":42,"name":"x"}
+}

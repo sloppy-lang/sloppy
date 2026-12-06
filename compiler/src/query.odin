@@ -1188,7 +1188,7 @@ query_symbols :: proc(path: string) -> Answer {
 		for m in d.methods do append(&rows, Row{"method", m.name, m.pos.offset, len(m.name), 1})
 	}
 	for d in ast.fns {
-		if d.is_generated || strings.has_prefix(d.name, "__") do continue
+		if d.is_generated do continue
 		kind := d.is_component ? "component" : (d.owner != "" ? "method" : "function")
 		name := d.owner != "" ? fmt.aprintf("%s.%s", d.owner, d.name) : d.name
 		append(&rows, Row{kind, name, d.pos.offset, max(d.end - d.pos.offset, 1), 0})

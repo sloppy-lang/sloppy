@@ -397,8 +397,8 @@ write_says :: proc(b: ^strings.Builder, ast: ^File_AST, d: ^Type_Decl) {
 		return ""
 	}
 	for f in ast.fns {
-		// A method named `__` is a library's own, which isn't what the type says.
-		if f.owner != d.name || !f.has_self || len(f.args) != 0 || f.is_generated || f.body == nil || strings.has_prefix(f.name, "__") do continue
+		// What the compiler made isn't what the type says, and nor is a library's own `__` method. A program's own `__` method is a method like any other.
+		if f.owner != d.name || !f.has_self || len(f.args) != 0 || f.is_generated || f.body == nil || strings.has_prefix(f.name, "__") && (c.pkg == nil || c.pkg.lib != nil) do continue
 		value := ""
 		arms: []Match_Arm
 		if len(f.body.stmts) == 1 {

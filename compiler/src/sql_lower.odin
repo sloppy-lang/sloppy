@@ -1197,7 +1197,7 @@ lowered_type :: proc(l: ^Lower, t: ^Type) -> (name: string, library: ^Named_Info
 @(private = "file")
 bind_form :: proc(l: ^Lower, b: Sql_Binding, key, table, column: string, found: ^sql.Column, info: ^Named_Info) -> bool {
 	type_at, type_end := binding_place(l, b, .Type)
-	as_text, as_number := "__fromColumn" in info.methods, "__fromColumnInt" in info.methods
+	as_text, as_number := has_made_method(info, "__fromColumn"), has_made_method(info, "__fromColumnInt")
 	name := library_name(info)
 	held := base_sloppy_type(l, found.type)
 	// A `uuid` column holds a `Uuid`, which the prelude declares, so what's read is named without a package.

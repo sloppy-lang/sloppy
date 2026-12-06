@@ -95,7 +95,7 @@ A default is written as a value when it's a number, which can be negative, text 
 
 Each is worked out when the program is compiled. `shape.of<T>(types)` puts them all together, as [describing types](/docs/shapes) shows. They're `std/shape`'s, so a package that calls one imports it, as the standard library's own packages do. `fieldsOf`, `variantsOf`, `typeArgsOf`, `unionOf` and what `f.` and `v.` say are the language's, and need nothing.
 
-A name that starts with `__` is the compiler's or the standard library's, as a type's `__marshal` is. A program's own declarations can't take one, so nothing a program declares can stand in for what these give.
+A program can give its own things any name, `__rule` and `__marshal` too. The compiler keeps what it makes for a type apart from what the program declares, so a program's own `fn Age.__rule()` is a method like any other, and `ruleOf<Age>()` is still the rule.
 
 ## A variant or its union
 

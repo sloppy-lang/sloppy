@@ -584,6 +584,8 @@ unique_type_name :: proc(info: ^Named_Info) -> string {
 	// A prelude type that only a library's import names, as `Html` or `shape`'s `Limit`, goes by that library's name where the program has a type of its own
 	// called the same.
 	if info.is_prelude && c.root != nil && info.name in c.root.types && needs_import(info) do return tprintf("%s:%s", prelude_library(info.name), info.name)
+	// A program's own type of the name of one of the prelude's own, as `__Wire`, is another type.
+	if !info.is_prelude && info.pkg == c.root && info.name in c.prelude.types do return tprintf(":%s", info.name)
 	if info.pkg == nil || info.pkg == c.root || info.is_prelude do return info.name
 	return tprintf("%s:%s", package_key(info.pkg), info.name)
 }
@@ -3050,8 +3052,8 @@ vtable :: proc(concrete, iface: ^Type) -> string {
 method_thunk :: proc(concrete, iface: ^Type, method_name: string, given: []^Type = nil) -> string {
 	declared := iface.info.methods[method_name]
 	if given == nil && len(own_tparams(declared)) > 0 do return "0"
-	if method_name not_in concrete.info.methods do make_wire_methods(concrete.info) // what's generated for the wire, as `http.HttpError` asks for
-	own := concrete.info.methods[method_name]
+	if !has_made_method(concrete.info, method_name) && is_wire_method(method_name) do make_wire_methods(concrete.info) // what's generated for the wire, as `http.HttpError` asks for
+	own, _ := method_for(concrete.info, iface.info, method_name)
 	from, to := own_params(own), concrete.args
 	iface_from, iface_to := iface.info.params, iface.args
 	identity := tprintf("vt %s:%s", key_apart(concrete, iface), type_key(iface))
@@ -3439,7 +3441,7 @@ key_apart :: proc(t: ^Type, iface: ^Type, method: ^Fn_Info = nil) -> string {
 	if method != nil do append(&methods, method)
 	if iface != nil {
 		for name in iface.info.methods {
-			if own, ok := t.info.methods[name]; ok do append(&methods, own)
+			if own, ok := method_for(t.info, iface.info, name); ok do append(&methods, own)
 		}
 	}
 	b := strings.builder_make(context.temp_allocator)
@@ -3585,7 +3587,7 @@ sees_through :: proc(t: ^Type) -> Seen {
 // what they hold on, show it or order it, and none of the `__` ones that marshalling makes.
 @(private = "file")
 tells_held :: proc(m: ^Fn_Info) -> bool {
-	return m.library != "prelude" && !strings.has_prefix(m.name, "__")
+	return m.library != "prelude" && !(strings.has_prefix(m.name, "__") && !programs_own_fn(m))
 }
 
 // A variant a call hands to a function that asks what a type is, as `asks` marks, is its union there, unless it's meant (see `taken_apart`).
@@ -7041,8 +7043,8 @@ bound_method :: proc(f: ^Fn_Info, receiver: ^Expr, from, to: []^Type) -> (^Fn_In
 	if t.kind == .Named && t.info == option_info && f.owner != option_info do t = canon(t.args[0]) // `x?.label()`
 	if t.kind == .Variant do t = parent_of(t)
 	if (t.kind != .Named && t.kind != .Prim) || t.info == f.owner do return nil, nil, nil
-	if f.name not_in t.info.methods && is_wire_method(f.name) do make_wire_methods(t.info)
-	own, ok := t.info.methods[f.name]
+	if !has_made_method(t.info, f.name) && is_wire_method(f.name) do make_wire_methods(t.info)
+	own, ok := method_for(t.info, f.owner, f.name)
 	if !ok || !own.has_self || !refines_only(own, t.args, len(own_tparams(own)) > 0) do return nil, nil, nil
 	if len(own_tparams(own)) == 0 do return own, own_params(own), t.args
 	// A method with type parameters of its own is given the ones the call gave the interface's, in order, as `h.added<string, int>()` gives
@@ -9441,7 +9443,7 @@ marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 		f := marshal_helper(helper)
 		return instance(f, f.tparams, t.args)
 	}
-	if name == "__writeJson" && name not_in t.info.methods {
+	if name == "__writeJson" && !has_made_method(t.info, name) {
 		// A record's is the prelude's `__writeJsonRecord`, made for it, and a union's `__writeJsonNames` or `__writeJsonUnion`. One whose
 		// `Marshal` was refused was already reported at its declaration, and its `__marshal` has no body, so nothing is made that would
 		// report it again from inside the prelude.
@@ -9459,7 +9461,7 @@ marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 	}
 	// A plain record's readers are the prelude's `__unmarshalRecord` and `__readJsonRecord`, made for it, and a union's `__unmarshalNames`
 	// and `__readJsonNames` or `__unmarshalUnion` and `__readJsonUnion`. A view's and a change's are still its own.
-	if (name == "__unmarshal" || name == "__readJson") && name not_in t.info.methods && reads_as_fields(t.info) {
+	if (name == "__unmarshal" || name == "__readJson") && !has_made_method(t.info, name) && reads_as_fields(t.info) {
 		kind := "Record"
 		if t.info.kind == .Union {
 			only_names := true
@@ -9469,7 +9471,7 @@ marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 		f := marshal_helper(tprintf("%s%s", name, kind))
 		return instance(f, f.tparams, []^Type{t})
 	}
-	if name == "__readJson" && name not_in t.info.methods do return json_read_none(t)
+	if name == "__readJson" && !has_made_method(t.info, name) do return json_read_none(t)
 	// A record's or a union's generated tree is a call of the prelude's template, which this calls directly, so the method is only what
 	// an interface's table holds.
 	if name == "__marshal" {

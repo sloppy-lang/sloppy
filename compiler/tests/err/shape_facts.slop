@@ -1,5 +1,5 @@
-// What a program can't name, so what `inline for` and `std/shape` say of a type is never something else. What's refused of a `__` name in a
-// declaration is in reserved_names.slop.
+// What a program can't name, so what `inline for` and `std/shape` say of a type is never something else. A program's own `__` names are
+// ordinary names, kept apart from the compiler's: see tests/run/own_underscore_names.slop.
 type Size = | Small | Large
 
 // A variant's own words are `name`, `doc`, `isMember`, `value` and `of`, so a union's values can't take them.

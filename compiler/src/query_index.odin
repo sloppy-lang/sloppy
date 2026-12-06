@@ -1455,10 +1455,12 @@ owner_params :: proc(w: ^Walker, owner: string) {
 find_declared_fn :: proc(pkg: ^Package, d: ^Fn_Decl) -> ^Fn_Info {
 	if d.owner == "" {
 		f := pkg.fns[d.name]
+		if f != nil && f.decl != d do f = pkg.fns[own_key(d.name, context.temp_allocator)] or_else nil // see `own_key`
 		return f if f != nil && f.decl == d else nil
 	}
 	if info, ok := pkg.types[d.owner]; ok {
 		f := info.methods[d.name]
+		if f != nil && f.decl != d do f = info.methods[own_key(d.name, context.temp_allocator)] or_else nil // see `own_key`
 		return f if f != nil && f.decl == d else nil
 	}
 	if t, ok := c.prims[d.owner]; ok {

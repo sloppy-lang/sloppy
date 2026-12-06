@@ -862,22 +862,6 @@ result_of :: proc(ok, err: ^Type) -> ^Type {
 	return named_type(result_info, args)
 }
 
-// A name that starts with `__` is the standard library's and the compiler's own, which they make in a program's packages too, as a type's `__marshal`
-// and `__rule`. So nothing a program declares can have one, of any kind, and what's made can never meet what it declares. `pos` and `end` are the
-// declaration's, which the name is the first of its kind in.
-refuse_reserved :: proc(name: string, pos: Pos, end: int, generated := false) {
-	if generated || !strings.has_prefix(name, "__") || c.pkg == nil || c.pkg.lib != nil || c.pkg.engine != "" || c.in_prelude || c.file == nil do return
-	if c.in_fn != nil && c.in_fn.decl != nil && c.in_fn.decl.is_generated do return
-	text := c.file.text
-	if pos.offset < 0 || end > len(text) || pos.offset >= end do return
-	at := strings.index(text[pos.offset:end], name)
-	if at < 0 do return
-	start := pos
-	start.offset += at
-	if !user_wrote(name, start, start.offset + len(name)) do return
-	error(pos, end, fmt.tprintf("`%s` starts with `__`, which only the standard library's and the compiler's own names do", name), fmt.tprintf("Call it `%s`. What they make in a program's packages, as a type's `__marshal`, is named so it never meets what the program declares.", strings.trim_left(name, "_")))
-}
-
 @(private = "file")
 declare_all :: proc(ast: ^File_AST) {
 	before := enter_phase(.Declare)
@@ -902,11 +886,6 @@ declare_all :: proc(ast: ^File_AST) {
 
 	// First the names, so types can refer to each other in any order.
 	for d in ast.types {
-		refuse_reserved(d.name, d.pos, d.end, d.is_generated)
-		for v in d.variants do refuse_reserved(v.name, v.pos, v.end, d.is_generated)
-		for f in d.fields do refuse_reserved(f.name, f.pos, f.end, d.is_generated)
-		for v in d.variants do for f in v.fields do refuse_reserved(f.name, f.pos, f.end, d.is_generated)
-		for f in d.values do refuse_reserved(f.name, f.pos, f.end, d.is_generated)
 		// A second declaration is reported and otherwise ignored, so uses of the first don't get confusing errors too.
 		if d.name in names {
 			claim(&names, d.name, d.pos, d.end)
@@ -923,7 +902,7 @@ declare_all :: proc(ast: ^File_AST) {
 		}
 		if !d.is_generated do taken_by_import(d.name, d.pos, d.end)
 		// A standard library can have a type of the same name, which its files mean by that name.
-		if info, taken := c.prelude.types[d.name]; taken && !needs_import(info) && !c.in_prelude && c.pkg.lib == nil {
+		if info, taken := c.prelude.types[d.name]; taken && !needs_import(info) && !c.in_prelude && c.pkg.lib == nil && !strings.has_prefix(d.name, "__") {
 			error(d.pos, d.end, fmt.tprintf("`%s` is part of the prelude, so that name is taken", d.name))
 			continue
 		}
@@ -946,8 +925,6 @@ declare_all :: proc(ast: ^File_AST) {
 		c.pkg.types[d.name] = info
 	}
 	for d in ast.interfaces {
-		refuse_reserved(d.name, d.pos, d.end)
-		for m in d.methods do refuse_reserved(m.name, m.pos, m.end)
 		if d.name in names {
 			claim(&names, d.name, d.pos, d.end)
 			continue
@@ -1036,20 +1013,29 @@ declare_all :: proc(ast: ^File_AST) {
 
 	// Then functions, whose signatures can mention any type. Interface methods are ready, so conforming types can take types from them.
 	for d in ast.fns {
-		// A method's name comes after its type's: `fn Age.__rule()`.
-		refuse_reserved(d.name, d.pos, d.end, d.is_generated)
 		if d.owner == "" {
 			// A second declaration is reported and otherwise ignored, as a type's is.
 			if d.name in names {
+				// The compiler made a function of the name of one of the program's own: each keeps its own, as with methods.
+				if existing, made := c.pkg.fns[d.name]; made && strings.has_prefix(d.name, "__") && existing.decl != nil && existing.decl.is_generated != d.is_generated {
+					f := declare_fn(d, nil, nil)
+					if d.is_generated {
+						c.pkg.fns[own_key(d.name)] = existing
+						c.pkg.fns[d.name] = f
+					} else {
+						c.pkg.fns[own_key(d.name)] = f
+					}
+					continue
+				}
 				claim(&names, d.name, d.pos, d.end)
 				continue
 			}
-			if info, is_type := c.prelude.types[d.name]; is_type && !needs_import(info) || d.name in c.prims {
+			if info, is_type := c.prelude.types[d.name]; is_type && !needs_import(info) && !strings.has_prefix(d.name, "__") || d.name in c.prims {
 				error(d.pos, d.end, fmt.tprintf("`%s` is already a type", d.name))
 			}
 			claim(&names, d.name, d.pos, d.end)
 			if !d.is_generated do taken_by_import(d.name, d.pos, d.end)
-			if _, taken := c.prelude.fns[d.name]; taken && !c.in_prelude && prelude_library(d.name) == "" {
+			if _, taken := c.prelude.fns[d.name]; taken && !c.in_prelude && prelude_library(d.name) == "" && !strings.has_prefix(d.name, "__") {
 				error(d.pos, d.end, fmt.tprintf("`%s` is part of the prelude, so that name is taken", d.name))
 				continue
 			}
@@ -1068,6 +1054,17 @@ declare_all :: proc(ast: ^File_AST) {
 		info := lookup_owner(d)
 		if info == nil do continue
 		if first, taken := info.methods[d.name]; taken {
+			// One the compiler made and one of the program's own: each keeps its own. See `own_key`.
+			if strings.has_prefix(d.name, "__") && first.decl != nil && first.decl.is_generated != d.is_generated {
+				f := declare_fn(d, info, info.params)
+				if d.is_generated {
+					info.methods[own_key(d.name)] = first
+					info.methods[d.name] = f
+				} else if programs_own_fn(f) {
+					info.methods[own_key(d.name)] = f
+				}
+				continue
+			}
 			relate_first(error(d.pos, d.end, fmt.tprintf("`%s` already has a method called `%s`", info.name, d.name), "Give it another name. Sloppy has no overloading by parameter type."), first.decl)
 			continue
 		}
@@ -1110,7 +1107,6 @@ declare_all :: proc(ast: ^File_AST) {
 	// A second declaration is reported and otherwise ignored, so every use means the first.
 	waiting := make([dynamic]^Const_Decl, 0, len(ast.consts))
 	for d in ast.consts {
-		refuse_reserved(d.name, d.pos, d.end)
 		if d.owner == "" && d.name in names {
 			claim(&names, d.name, d.pos, d.end)
 			continue
@@ -3123,7 +3119,7 @@ methods_of :: proc(t, iface: ^Type) -> string {
 	slice.sort(names[:])
 	for name in names {
 		m := iface.info.methods[name]
-		own, ok := t.info.methods[name]
+		own, ok := method_for(t.info, iface.info, name)
 		if !ok {
 			// One its `Marshal` would have given it, had its package got that far without errors: those are what's wrong.
 			if is_wire_method(name) && says_its_form(t.info) && t.info.pkg != nil && t.info.pkg.unwired do continue
@@ -3395,7 +3391,7 @@ delegate_methods :: proc(info: ^Named_Info) {
 		of_base := named_type(iface.info, args)
 		if !holds_an(base, of_base) do continue
 		for m in iface.info.iface_decl.methods {
-			if m.name in info.methods || m.name in made || !m.has_self || strings.has_prefix(m.name, "__") do continue
+			if m.name in info.methods || m.name in made || !m.has_self || strings.has_prefix(m.name, "__") && (iface.info.is_prelude || iface.info.pkg == nil || iface.info.pkg.lib != nil) do continue
 			whose := iface.info.methods[m.name]
 			if whose == nil do continue
 			if is_held_name(d, m.name) {
@@ -3448,7 +3444,7 @@ delegate_methods :: proc(info: ^Named_Info) {
 	before := len(ast.fns)
 	parse_generated(info.pkg.file, strings.to_string(text), d.pos, d.end, ast)
 	for decl in ast.fns[before:] {
-		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
+		if decl.owner == d.name && (decl.name not_in info.methods || programs_own_fn(info.methods[decl.name])) do add_made_method(info, decl, declare_fn(decl, info, info.params))
 	}
 }
 
@@ -3486,14 +3482,14 @@ mentions_info :: proc(t: ^Type, info: ^Named_Info, depth: int) -> bool {
 @(private = "file")
 make_error_headers :: proc(info: ^Named_Info) {
 	d := info.type_decl
-	if d == nil || info.is_prelude || !declares_http_error(info) || "__headers" in info.methods do return
+	if d == nil || info.is_prelude || !declares_http_error(info) || "__headers" in info.methods && !programs_own_fn(info.methods["__headers"]) do return
 	body := "[]"
 	if m, has := info.methods["headers"]; has && m.has_self && len(m.params) == 0 && m.ret != nil && type_name(m.ret) == "List<(string, string)>" do body = "self.headers()"
 	ast := info.pkg.ast
 	before := len(ast.fns)
 	parse_generated(info.pkg.file, fmt.tprintf("%sfn %s.__headers(self) {{\nreturn %s\n}}\n", d.is_pub ? "pub " : "", d.name, body), d.pos, d.end, ast)
 	for decl in ast.fns[before:] {
-		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
+		if decl.owner == d.name && (decl.name not_in info.methods || programs_own_fn(info.methods[decl.name])) do add_made_method(info, decl, declare_fn(decl, info, info.params))
 	}
 }
 
@@ -4452,9 +4448,8 @@ declare :: proc(name: string, type: ^Type, is_var: bool, pos: Pos, end: int) -> 
 	c.next_binding += 1
 	b.id = c.next_binding
 	if name != "_" {
-		// Generated code can have names that are only sometimes needed.
-		if !strings.has_prefix(name, "__") do append(&c.locals, b)
-		else if c.compiler_wrote == false && c.generated == nil && user_wrote(name, pos, end) do refuse_reserved(name, pos, end)
+		// Generated code can have names that are only sometimes needed. A program's own `__` name is a name like any other.
+		if !strings.has_prefix(name, "__") || user_wrote(name, pos, end) do append(&c.locals, b)
 		if existing, taken := scope_get(c.scope, name); taken && existing != nil {
 			relate(error(pos, end, fmt.tprintf("`%s` is already declared in this block", name)), existing.pos, existing.end, "first declared here")
 		}
@@ -4602,6 +4597,7 @@ join_or :: proc(items: []string) -> string {
 find_fn :: proc(d: ^Fn_Decl) -> ^Fn_Info {
 	if d.owner == "" {
 		f := c.pkg.fns[d.name]
+		if f != nil && f.decl != d do f = c.pkg.fns[own_key(d.name, context.temp_allocator)] or_else nil // see `own_key`
 		return f if f != nil && f.decl == d else nil
 	}
 	if d.owner == "Db" || d.owner in c.pkg.foreign_owners {
@@ -4611,6 +4607,7 @@ find_fn :: proc(d: ^Fn_Decl) -> ^Fn_Info {
 	}
 	if info, ok := c.pkg.types[d.owner]; ok {
 		f := info.methods[d.name]
+		if f != nil && f.decl != d do f = info.methods[own_key(d.name, context.temp_allocator)] or_else nil // see `own_key`
 		return f if f != nil && f.decl == d else nil
 	}
 	if t, ok := c.prims[d.owner]; ok {
@@ -7932,7 +7929,7 @@ bind_arguments :: proc(e: ^Expr, v: Call, params: []Param_Info, label: string, f
 			error(e.pos, e.end, fmt.tprintf("`%s` needs a value for `%s`", label, p.name), params_help(label, params))
 		}
 	}
-	if f != nil && !misplaced && !overflow && !strings.has_prefix(f.name, "__") do by_name_only(v, params, f, placed[:])
+	if f != nil && !misplaced && !overflow && !(strings.has_prefix(f.name, "__") && !programs_own_fn(f)) do by_name_only(v, params, f, placed[:])
 	if f != nil && !misplaced && !overflow && !went_nowhere do default_written_out(e, f, params, slots)
 	if defaults != nil do defaults_before_arguments(defaults, params, slots)
 	// Lambdas go last: `fold(0, (sum, n) => ...)` learns `sum`'s type from the `0`.
@@ -9199,7 +9196,7 @@ check_static_call :: proc(e: ^Expr, v: Call, info: ^Named_Info, callee: Field_Ex
 	for variant, i in info.variants {
 		if variant.name == callee.name do return check_variant_call(e, v, info, i, expected)
 	}
-	m, ok := info.methods[callee.name]
+	m, ok := method_named(info, callee.name, callee.name_pos, callee.name_end)
 	if !ok {
 		if is_completing(callee.name) {
 			complete_statics(info)
@@ -9290,7 +9287,7 @@ check_method_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, expected: ^Type
 		error(callee.name_pos, callee.name_end, fmt.tprintf("the type here isn't known yet, so `%s` can't be looked up", callee.name), "Write the type where this value is declared.")
 		return t_poison
 	case .Prim, .Named, .Variant:
-		m, ok := receiver.info.methods[callee.name]
+		m, ok := method_named(receiver.info, callee.name, callee.name_pos, callee.name_end)
 		if !ok && receiver.kind == .Named do m, ok = database_method(receiver.info, callee.name)
 		if !ok && strings.has_prefix(callee.name, "__sql_") {
 			query_not_on(callee.base, receiver, callee.name)
@@ -12966,7 +12963,7 @@ make_wire_methods :: proc(info: ^Named_Info) {
 	before := len(ast.fns)
 	parse_generated(info.pkg.file, text, d.pos, d.end, ast)
 	for decl in ast.fns[before:] {
-		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
+		if decl.owner == d.name && (decl.name not_in info.methods || programs_own_fn(info.methods[decl.name])) do add_made_method(info, decl, declare_fn(decl, info, info.params))
 	}
 }
 
@@ -12985,7 +12982,7 @@ make_fact_methods :: proc(info: ^Named_Info) {
 	before := len(ast.fns)
 	parse_generated(info.pkg.file, text, d.pos, d.end, ast)
 	for decl in ast.fns[before:] {
-		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
+		if decl.owner == d.name && (decl.name not_in info.methods || programs_own_fn(info.methods[decl.name])) do add_made_method(info, decl, declare_fn(decl, info, info.params))
 	}
 }
 

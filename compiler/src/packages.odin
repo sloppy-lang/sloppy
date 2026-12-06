@@ -1300,7 +1300,12 @@ type_in_scope :: proc(name: string, pos: Pos, end: int, quiet := false) -> (^Nam
 
 @(private = "file")
 type_in_scope_any :: proc(name: string, pos: Pos, end: int, quiet: bool) -> (^Named_Info, bool) {
-	if info, ok := c.pkg.types[name]; ok do return info, true
+	if info, ok := c.pkg.types[name]; ok {
+		if means_preludes(name, pos, end) && (info.type_decl != nil && !info.type_decl.is_generated || info.iface_decl != nil) {
+			if prelude, has := c.prelude.types[name]; has do return prelude, true
+		}
+		return info, true
+	}
 	// A type generated code knows and can't write, where it makes one. See derived_lower.odin.
 	if pin, is_pin := c.pkg.pins[name]; is_pin {
 		if t := prune(pin); t != nil && t.kind == .Named do return t.info, true
@@ -1354,7 +1359,15 @@ fn_in_scope :: proc(name: string, pos: Pos, end: int, quiet := false) -> (^Fn_In
 
 @(private = "file")
 fn_in_scope_any :: proc(name: string, pos: Pos, end: int, quiet: bool) -> (^Fn_Info, bool) {
-	if f, ok := c.pkg.fns[name]; ok do return f, true
+	if names_own(name, pos, end) {
+		if f, ok := c.pkg.fns[own_key(name, context.temp_allocator)]; ok do return f, true
+	}
+	if f, ok := c.pkg.fns[name]; ok {
+		if means_preludes(name, pos, end) && programs_own_fn(f) {
+			if prelude, has := c.prelude.fns[name]; has do return prelude, true
+		}
+		return f, true
+	}
 	if f, ok := c.prelude.fns[name]; ok && !(prelude_library(name) != "" && user_wrote(name, pos, end)) do return f, true
 	if c.sql_pkg != nil && package_has_sql() {
 		for pkg in sql_scope() do if pkg != nil {
@@ -1410,9 +1423,74 @@ users_own_fn :: proc(f: ^Fn_Info) -> bool {
 	return f.library == "" && f.decl != nil && !f.decl.is_generated
 }
 
+// A function a program declared in its own packages: not a library's, the prelude's, a database engine's or one the compiler made.
+programs_own_fn :: proc(f: ^Fn_Info) -> bool {
+	return users_own_fn(f) && f.pkg != nil && f.pkg.lib == nil && f.pkg.engine == "" && f.pkg != c.prelude && !is_sql_pkg(f.pkg)
+}
+
+// A program can call its own things anything, `__rule` and `__marshal` too. Where the compiler makes something of the same name in the same place, as
+// it makes a type's `__marshal` and `__rule`, the compiler's keeps the name, which its own code and the libraries look things up by, and the program's
+// is kept under this, which no name can be. Code the program wrote looks there first, so each finds its own. See `method_named` and `add_made_method`.
+own_key :: proc(name: string, allocator := context.allocator) -> string {
+	return strings.concatenate({"own:", name}, allocator)
+}
+
+// Whether a name written here, at `pos`, is the program's own text naming something that may be kept under `own_key`.
+names_own :: proc(name: string, pos: Pos, end: int) -> bool {
+	return strings.has_prefix(name, "__") && c.pkg != nil && c.pkg.lib == nil && c.pkg.engine == "" && user_wrote(name, pos, end)
+}
+
+// The method `name` of `info` as the code at `pos` means it: the program's own where the program wrote the name, and otherwise the one that has the name.
+method_named :: proc(info: ^Named_Info, name: string, pos: Pos, end: int) -> (^Fn_Info, bool) {
+	if names_own(name, pos, end) {
+		if f, ok := info.methods[own_key(name, context.temp_allocator)]; ok do return f, true
+	}
+	f, ok := info.methods[name]
+	return f, ok
+}
+
+// The method a type gives an interface's `name`: the type's own, for an interface the program declared, and the one that has the name otherwise.
+method_for :: proc(info: ^Named_Info, iface: ^Named_Info, name: string) -> (^Fn_Info, bool) {
+	if strings.has_prefix(name, "__") && iface != nil && !iface.is_prelude && iface.pkg != nil && iface.pkg.lib == nil {
+		if f, ok := info.methods[own_key(name, context.temp_allocator)]; ok do return f, true
+	}
+	f, ok := info.methods[name]
+	return f, ok
+}
+
+// Whether `info` has a method of this name that isn't the program's own: one the compiler made, or a library's.
+has_made_method :: proc(info: ^Named_Info, name: string) -> bool {
+	m, ok := info.methods[name]
+	return ok && !(programs_own_fn(m) && strings.has_prefix(name, "__"))
+}
+
+// Adds a method the compiler made, as a type's `__marshal`. If the program has one of its own of that name, that one is kept under `own_key`.
+add_made_method :: proc(info: ^Named_Info, decl: ^Fn_Decl, f: ^Fn_Info) -> bool {
+	existing, taken := info.methods[decl.name]
+	if !taken {
+		info.methods[decl.name] = f
+		return true
+	}
+	if !decl.is_generated || !programs_own_fn(existing) || !strings.has_prefix(decl.name, "__") do return false
+	info.methods[own_key(decl.name)] = existing
+	info.methods[decl.name] = f
+	return true
+}
+
+// The program's own declaration of something, when compiler-written code at `pos` names it and means the standard library's: the prelude's `__Wire`,
+// not a program's own `__Wire`. What the compiler writes for a program names the prelude's internals by their names.
+means_preludes :: proc(name: string, pos: Pos, end: int) -> bool {
+	return strings.has_prefix(name, "__") && !c.in_prelude && c.pkg != nil && c.pkg.lib == nil && !user_wrote(name, pos, end)
+}
+
 @(private = "file")
 const_in_scope_any :: proc(name: string, pos: Pos, end: int, quiet: bool) -> (^Binding, bool) {
-	if b, ok := c.pkg.consts[name]; ok do return b, true
+	if b, ok := c.pkg.consts[name]; ok {
+		if means_preludes(name, pos, end) {
+			if prelude, has := c.prelude.consts[name]; has do return prelude, true
+		}
+		return b, true
+	}
 	if b, ok := c.prelude.consts[name]; ok do return b, true
 	first, second := imported_from(name, pos.offset, is_public_const)
 	if first == nil do return nil, false

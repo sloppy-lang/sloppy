@@ -316,7 +316,7 @@ check_inline_for :: proc(s: ^Stmt, v: For_Stmt) {
 	if v.index_name != "" do c.bindings[rawptr(uintptr(s) + 2)] = declare(v.index_name, t_int, false, v.index_pos, v.index_pos.offset + len(v.index_name))
 	b := declare(v.name, t_poison, false, v.name_pos, v.name_pos.offset + len(v.name))
 	// Once the header or the name has been said to be wrong, its uses say nothing more.
-	if written != nil && !strings.has_prefix(v.name, "__") do b.comptime = new_clone(Comptime_Binding{abstract = true, is_variant = over == .Variants, is_arg = over == .Args || over == .Given || over == .Union, owner = t})
+	if written != nil && !(strings.has_prefix(v.name, "__") && !user_wrote(v.name, v.name_pos, v.name_pos.offset + len(v.name))) do b.comptime = new_clone(Comptime_Binding{abstract = true, is_variant = over == .Variants, is_arg = over == .Args || over == .Given || over == .Union, owner = t})
 	else do b.used = true
 	c.bindings[s] = b
 	saved_loop := c.body.loop
