@@ -1,8 +1,9 @@
 // A C function marked `blocking` parks only the task that called it, on the blocking pool, so the others go on. With nothing else waiting it's made
-// where it is, and so it is inside an `Atom`'s `update`, which mustn't give way.
+// where it is, and so it is inside an `Atom`'s `update`, which mustn't give way. C that asks `sl_cancelled` is told when its task is cancelled, and
+// the task stops as soon as it's back, with what C returned released: this runs with leak checking.
 import std/resilience { withTimeout }
 import std/time { Duration, Now }
-import std/tasks { Atom }
+import std/tasks { Atom, Cancel, catchPanic }
 
 link "support/blocking_helper.c"
 
@@ -13,6 +14,15 @@ extern "support/blocking_helper.h" {
   blocking fn nap_quietly(ms: int)
   fn remember_thread()
   blocking fn same_thread(): bool
+  blocking fn wait_for_cancel(ms: int): int
+  blocking fn wait_then_say(ms: int): string
+  blocking fn wait_then_bytes(ms: int): Bytes
+  blocking fn wait_then_leave(ms: int, said: out string frees helper_free): int
+  fn helper_free(made: string?)
+  fn told_after(): int
+  fn asks_cancelled(): bool
+  blocking fn asks_while_blocking(): bool
+  blocking fn asks_on_its_own_thread(): bool
 }
 
 fn nowMs(): int { return Now.instant().epochMillis() }
@@ -33,6 +43,36 @@ fn ticksDuring(work: fn()): int {
     })
   }
   return ticks.recv() ?? -1
+}
+
+// How long `work` took, beside a task that keeps waking, so a `blocking` call goes on the pool.
+fn besideAnother(work: fn()): int {
+  let began = nowMs()
+  let _ = ticksDuring(work)
+  return nowMs() - began
+}
+
+// Leaving a scope early cancels what's still running in it.
+fn leaveEarly() {
+  scope s {
+    s.spawn(() => {
+      let _ = wait_for_cancel(5000)
+      print("not reached")
+    })
+    sleep(Duration.millis(20))
+    return
+  }
+}
+
+sim test "C is told a task was cancelled before its call, the same way every run" {
+  scope s {
+    s.spawn(() => {
+      let _ = wait_for_cancel(5000)
+      panic("not reached")
+    })
+    s.cancel()
+  }
+  assert told_after() == 0
 }
 
 fn main() {
@@ -75,4 +115,67 @@ fn main() {
     print("not reached")
   })
   print("${gaveUp.isErr()}") // expect: true
+
+  // C told by `sl_cancelled` stops early, and its task stops as soon as it's back: by a time limit, a scope left early, and a task beside it panicking.
+  let byTime = besideAnother(() => {
+    let r = Cancel.after(Duration.millis(30)).run(() => {
+      let n = wait_for_cancel(5000)
+      print("not reached ${n}")
+      return Ok(n)
+    })
+    print("${debug(r.err())}") // expect: Some(it ran out of time)
+  })
+  print("${told_after() >= 20 && told_after() < 2000} ${byTime < 2000}") // expect: true true
+
+  let began2 = nowMs()
+  leaveEarly()
+  print("${told_after() >= 0} ${nowMs() - began2 < 2000}") // expect: true true
+
+  let panicked = catchPanic(() => {
+    scope s {
+      s.spawn(() => {
+        let _ = wait_for_cancel(5000)
+        print("not reached")
+      })
+      s.spawn(() => {
+        sleep(Duration.millis(20))
+        panic("a task beside it")
+      })
+    }
+  })
+  print("${panicked.isErr()} ${told_after() >= 0}") // expect: true true
+
+  // Where it's false: in a plain `fn`, on a thread the runtime didn't start, inside `update`, and inside a `defer`. A call that doesn't ask leaves the
+  // task to notice at its next wait.
+  let notes = Atom.new("")
+  let inDefer = Atom.new(true)
+  let _ = besideAnother(() => {
+    let _ = withTimeout(Duration.millis(20), () => {
+      defer inDefer.set(asks_while_blocking())
+      let _ = nap_ms(60)
+      let inUpdate = Atom.new(true)
+      inUpdate.update(_ => asks_while_blocking())
+      notes.set("${asks_cancelled()} ${asks_on_its_own_thread()} ${inUpdate.get()}")
+      let _ = asks_while_blocking()
+      notes.set("not reached")
+    })
+  })
+  print("${notes.get()} ${inDefer.get()}") // expect: false false false false
+
+  // What came back is released when the task stops: a string, `Bytes`, and a string left in an `out`.
+  let _ = besideAnother(() => {
+    let _ = withTimeout(Duration.millis(20), () => {
+      let said = wait_then_say(5000)
+      print("not reached ${said}")
+    })
+    let _ = withTimeout(Duration.millis(20), () => {
+      let made = wait_then_bytes(5000)
+      print("not reached ${made.length}")
+    })
+    let _ = withTimeout(Duration.millis(20), () => {
+      let (n, left) = wait_then_leave(5000)
+      print("not reached ${n} ${left ?? ""}")
+    })
+  })
+  print("${told_after() >= 0}") // expect: true
 }

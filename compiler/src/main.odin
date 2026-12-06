@@ -971,6 +971,17 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		for arg in link_libs do if strings.has_prefix(arg, "-I") || strings.has_prefix(arg, "-D") do append(&flags, arg)
 		for &arg in link_args do if one, is_c := linked_c[arg]; is_c do arg = compile_linked(cc_info, arg, one, source_dir, program_dir, flags[:])
 	}
+	// C that a program brings can ask `sl_cancelled`. Where nothing could be cancelled, which is a program with no `blocking` C function or without tasks,
+	// it's told false, by a weak one that tasks.c's replaces: see SL_BLOCKING_C there. A program with no C of its own has neither.
+	own_c := c.user_ast != nil && (len(c.user_ast.includes) > 0 || len(c.user_ast.links) > 0)
+	for pkg in c.packages do own_c ||= pkg.lib == nil && pkg.ast != nil && (len(pkg.ast.includes) > 0 || len(pkg.ast.links) > 0)
+	if own_c {
+		source := fmt.aprintf("%s/sl_cancelled_false.c", cache)
+		write_once(source, "#include <stdbool.h>\n__attribute__((weak)) bool sl_cancelled(void) { return false; }\n")
+		object := fmt.aprintf("%s/sl_cancelled_false.o", cache)
+		compile_once(cc_info, source, object, {})
+		append(&link_args, object)
+	}
 	// lld links a debug build in half the time GNU ld takes, so it's used when it's there. A release build keeps the system's linker, unless it's ThinLTO.
 	lld := thin
 	when ODIN_OS == .Linux {
@@ -1007,7 +1018,12 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		}
 	}
 
-	if program_uses_tasks() do append(&link_args, ..build_library(Loaded_Library{lib = &TASKS_LIB}, cc_info))
+	// What tells `blocking` C that its task is cancelled is only in a program that calls one, so the rest have none of it.
+	if program_uses_tasks() {
+		blocking_c := strings.contains(c_source, "sl_blocking_extern(")
+		if blocking_c do write_once(fmt.aprintf("%s/tasks.h", cache), TASKS_LIB.h)
+		append(&link_args, ..build_library(Loaded_Library{lib = blocking_c ? &TASKS_BLOCKING_LIB : &TASKS_LIB}, cc_info))
+	}
 	if program_uses_unicode() do append(&link_args, ..build_library(Loaded_Library{lib = &UNICODE_LIB}, cc_info))
 	if c.sqlite_decimal do append(&link_args, sqlite_decimal_object(cc_info))
 	for lib in c.libraries {

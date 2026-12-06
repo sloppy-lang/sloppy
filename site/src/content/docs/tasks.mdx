@@ -66,7 +66,7 @@ Tasks share values through a [`Channel`](/library/prelude#Channel) or an [`Atom`
 
 A cancelled task stops at the next place it waits, and its `defer`s still run. Above, the two slower tasks stop in their `sleep`, and each still prints that it's done. The scope then waits for them as usual, so `after the scope` comes last.
 
-A task that never waits can't be stopped. A long loop can call `yield()` now and then, which lets other tasks run and gives a cancel a point where it can stop the task.
+A task that never waits can't be stopped. A long loop can call `yield()` now and then, which lets other tasks run and gives a cancel a point where it can stop the task. C that a `blocking fn` calls can ask `sl_cancelled()`, as [Calling C](/docs/c#c-that-waits) says.
 
 <Figure id="scope-and-cancel" />
 

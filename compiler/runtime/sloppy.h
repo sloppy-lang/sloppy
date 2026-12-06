@@ -586,6 +586,17 @@ uint8_t *sl_bytes_grow(uint8_t *data, int64_t len); /* the same room made `len` 
 void sl_bytes_free(uint8_t *data);
 SlString *sl_bytes_adopt(SlBytes made, const char *where, const char *fn); /* the generated code's: what C returned, now a `Bytes` */
 
+/*
+ * For C that a `blocking fn` calls, which can wait a long time: whether the task that called it has been cancelled, so C can stop early. It's true once the
+ * task is cancelled, by a `Cancel`, a scope ending, a panic in a task beside it, or a time limit, whether that was before the call or while it runs on the
+ * blocking pool. A call made where its task is, which a task alone on its thread does, is told what was so when it started, as nothing else on that thread
+ * runs meanwhile. Once C has been told true and returns, the task stops right there, and what C returned is still released.
+ *
+ * It's false outside a `blocking` call, on a thread the runtime didn't start, in a program without tasks, inside a `defer`, and inside an `Atom`'s
+ * `update`, where the task can't stop. It reads no clock and takes no lock, so a loop can ask it every time round.
+ */
+bool sl_cancelled(void);
+
 /* Bytes as text, as RFC 4648 has it: hex, base32 and base64 in both its alphabets, for `Bytes.toHex` and the rest, for `Bytes` on the wire, and for the
  * libraries that send them. They're here, each `static inline`, so a program or a library that calls none of them has none of them: in sloppy.c, the
  * constants their loops are made into would stay in every program, used or not. The encoders take the length as a number and their bytes through `restrict` pointers. Otherwise a store through `out` could be to

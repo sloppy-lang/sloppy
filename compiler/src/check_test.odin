@@ -1825,6 +1825,18 @@ memory_goes_back_after_a_large_result :: proc(t: ^testing.T) {
 	run_with_expectations(t, TESTS_DIR + "/run/support/memory_back.slop_", sanitize = false, release = true)
 }
 
+// A simulated test makes a `blocking` call where its task is, so C is told what was so when the call started, the same way every run. The rest of what
+// `sl_cancelled` says is in the program's own `main`, which `programs_produce_the_right_output` runs.
+@(test)
+a_blocking_call_is_told_in_a_simulated_test :: proc(t: ^testing.T) {
+	environ, _ := os.environ(context.allocator)
+	env := make([dynamic]string)
+	append(&env, ..environ)
+	append(&env, "SLOPPY_CHECK_LEAKS=1")
+	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "test", "--sanitize", TESTS_DIR + "/run/blocking_extern.slop"}, env = env[:]})
+	testing.expectf(t, state.exit_code == 0 && strings.contains(string(stdout), "1 passed, 0 failed"), "exit %d:\n%s\n%s", state.exit_code, string(stdout), string(stderr))
+}
+
 @(test)
 samples_tests_pass :: proc(t: ^testing.T) {
 	environ, _ := os.environ(context.allocator)

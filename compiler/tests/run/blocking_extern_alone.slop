@@ -1,0 +1,12 @@
+// In a program without tasks a `blocking` C function is called as any other, and `sl_cancelled` is false in it.
+link "support/blocking_helper.c"
+
+extern "support/blocking_helper.h" {
+  blocking fn wait_for_cancel(ms: int): int
+  fn told_after(): int
+  fn asks_cancelled(): bool
+}
+
+fn main() {
+  print("${wait_for_cancel(3)} ${told_after()} ${asks_cancelled()}") // expect: 3 -1 false
+}

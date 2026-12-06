@@ -265,4 +265,29 @@ void sl_background_spawn(SlClosure *task);
 /* At the end of a program or test: ends the program's own tasks, frees what the main task holds, and says whether it's panicking. */
 bool sl_tasks_finish(void);
 
+/* What tells a `blocking` C function that asks `sl_cancelled` that its task is cancelled. It's only in tasks.c as it's compiled with SL_BLOCKING_C, for a
+ * program that calls one, so the rest have none of it. These go on lines tasks.c has anyway, so its line numbers, which its checks print, stay the same,
+ * and so does every other program. In tasks.c they're a field of a task, its store in `interrupt_task`, and the start of `sl_blocking_extern`. */
+#ifdef SL_BLOCKING_C
+/* One `blocking` C call: what it calls, and what `sl_cancelled` reads while it runs. A cancel sets `stop`, from the task's own thread, and `said` is that C
+ * was told. The task reads `said` once the call is back, which the pool's done list orders after the pool thread's write. */
+typedef struct SlBlockingCallNow {
+    void (*fn)(void *);
+    void *arg;
+    _Atomic bool stop;
+    bool said;
+} SlBlockingCallNow;
+#define SL_BLOCKING_FIELDS SlBlockingCallNow *blocking_now; /* the call it's parked for on the pool, or NULL */
+#define SL_BLOCKING_TOLD(t) \
+    if ((t)->blocking_now) atomic_store_explicit(&(t)->blocking_now->stop, true, memory_order_relaxed)
+static void sl_blocking_extern_told(void (*fn)(void *), void *arg);
+#define SL_BLOCKING_EXTERN(fn, arg) \
+    sl_blocking_extern_told(fn, arg); \
+    return;
+#else
+#define SL_BLOCKING_FIELDS
+#define SL_BLOCKING_TOLD(t)
+#define SL_BLOCKING_EXTERN(fn, arg)
+#endif
+
 #endif

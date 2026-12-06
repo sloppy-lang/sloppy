@@ -393,7 +393,7 @@ struct SlTask {
     SlString *panic;
     SlObj *locals; /* `TaskLocal`'s frames, which only ever get read through current_task, so a switch has nothing to do for them */
     int64_t shown; /* how deep it is in `__wireShown`, which a log's fields go through, where `Bytes` is its size: the task's own, as a type's `marshal` can wait */
-    void *answering; /* the HTTP connection it's answering, if any: http.c's, which nothing here looks inside */
+    void *answering; /* the HTTP connection it's answering, if any: http.c's, which nothing here looks inside */ SL_BLOCKING_FIELDS
     const char *where; /* the line that started it, for the watchdog to say, or NULL for a thread's own task */
 #ifdef SL_ASAN
     void *fake_stack;
@@ -1693,7 +1693,7 @@ static void interrupt_task(SlTask *t) {
         /* It has to keep waiting for its own tasks, which are cancelled with it. */
         scope_cancel(t->joining);
         break;
-    case WAIT_BLOCKING: /* a running call can't be interrupted; it sees the flag when it returns */
+    case WAIT_BLOCKING: SL_BLOCKING_TOLD(t); /* a running call can't be interrupted; it sees the flag when it returns, and C that asks is told now */
     case WAIT_NONE:
         break;
     }
@@ -2887,7 +2887,7 @@ static bool alone(void) {
 /* A C function marked `blocking`. Made here when it would hold up no one, and inside an `Atom`'s `update`, where giving way is a panic and C holds
  * everything up as it always has. Otherwise on the pool. Being cancelled meanwhile is left for the task's next wait to notice, as what came back may be
  * something the program has to close. */
-void sl_blocking_extern(void (*fn)(void *), void *arg) {
+void sl_blocking_extern(void (*fn)(void *), void *arg) { SL_BLOCKING_EXTERN(fn, arg) /* tasks.c's own, at its end, for a program where C can ask */
 #ifdef SL_WASM
     fn(arg);
     return;
@@ -4030,5 +4030,48 @@ bool sl_sim_test(bool (*test)(void)) {
         }
     }
     return passed;
+}
+#endif
+
+#ifdef SL_BLOCKING_C
+/* What `sl_cancelled` says, for C that a `blocking fn` calls: see SL_BLOCKING_C in tasks.h. Elsewhere C that asks gets a weak one that says false. */
+static _Thread_local SlBlockingCallNow *blocking_now;
+
+bool sl_cancelled(void) {
+    SlBlockingCallNow *now = blocking_now;
+    if (!now || !atomic_load_explicit(&now->stop, memory_order_relaxed)) return false;
+    now->said = true;
+    return true;
+}
+
+static void blocking_call(void *arg) {
+    SlBlockingCallNow *call = arg;
+    SlBlockingCallNow *was = blocking_now;
+    blocking_now = call;
+    call->fn(call->arg);
+    blocking_now = was;
+}
+
+/* `sl_blocking_extern`, where C can ask. It's made where and as it would be, and C is told its task is cancelled: from the start if it already was, and on
+ * the pool as soon as it is. A call made here is told what was so when it started, as nothing else on this thread runs meanwhile. One inside `update` or a
+ * `defer` can't stop, so it's told false. When C was told true, the task stops as soon as it's back, and the generated code releases what came back. */
+static void sl_blocking_extern_told(void (*fn)(void *), void *arg) {
+    SlTask *t = current_task;
+    SlBlockingCallNow call = {fn, arg, (t->cancelled || t->interrupted) && t->shield == 0 && t->held == 0, false};
+    bool here = alone() || t->held > 0;
+#ifdef SL_WASM
+    here = true;
+#endif
+#ifdef SL_SIM
+    if (sim.on) here = true;
+#endif
+    if (here) {
+        blocking_call(&call);
+    } else {
+        t->blocking_now = &call;
+        pool_park(blocking_call, &call);
+        t->blocking_now = NULL;
+    }
+    if (call.said) cancel_due();
 }
 #endif

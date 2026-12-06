@@ -138,6 +138,24 @@ A C function that sleeps or reads blocks every task on its thread. `blocking fn`
 
 It runs on another thread, so it can't rely on a thread-local that an earlier call set.
 
+A cancelled task stops at its next wait, after the call is back, and C can't be interrupted. C that runs a long time can ask whether to stop, with `sl_cancelled()`. It's in `sloppy.h`, which a `link`ed file can include, or it can declare `bool sl_cancelled(void);` itself:
+
+```c
+#include "sloppy.h"
+
+int64_t decode(const uint8_t *data, int64_t length) {
+    for (int64_t at = 0; at < length; at += 4096) {
+        if (sl_cancelled()) return -1;
+        decode_piece(data + at, length - at < 4096 ? length - at : 4096);
+    }
+    return length;
+}
+```
+
+It's true once the task that made the call is cancelled, by a `Cancel`, a scope that ends, a panic in a task beside it, or `withTimeout`, whether that was before the call or while it runs. When C has been told true and returns, the task stops right there, and what C returned is released. A call that never asks is left alone, and the task stops at its next wait as before.
+
+A call made where its task is, as one is when nothing else on the thread is waiting, is told what was so when it started. It's false outside a `blocking` call, on a thread the runtime didn't start, in a program without tasks, inside a `defer`, and inside an `Atom`'s `update`, where the task can't stop. It reads no clock and takes no lock, so a loop can ask every time round. A cancel from a task on another core waits for a call made where its task is to come back, as it always has.
+
 ## Results through pointers
 
 C has one return value, so a function with more to give writes it through a pointer. This program has no C of its own:

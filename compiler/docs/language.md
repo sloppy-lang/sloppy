@@ -231,7 +231,7 @@ fn main() {
 ```
 
 - A scope waits for its tasks at its end, and leaving it early cancels them. `s.onEnd(f)` runs `f` before that wait, however the body is left, so `fn connect(s: Scope): Client` can close what it started.
-- A task yields when it waits on a channel, a socket, `sleep`, `stdin`, a database, or `fs` and C functions declared `blocking fn`, which run on a thread pool. So only a loop that never waits holds up the rest, and after a second stderr says which task (`SLOPPY_WATCHDOG_MS`).
+- A task yields when it waits on a channel, a socket, `sleep`, `stdin`, a database, or `fs` and C functions declared `blocking fn`, which run on a thread pool, and whose C can ask `sl_cancelled()` to stop early. So only a loop that never waits holds up the rest, and after a second stderr says which task (`SLOPPY_WATCHDOG_MS`).
 - `ch.recvWithin(Duration.millis(50))` and `resilience.withTimeout(Duration.seconds(5), f)` time out: everything that waits takes a `Duration`.
 - `Task.all([() => a(), () => b()])` runs a list of functions concurrently and returns every result, or the first `Err`, which cancels the rest.
 - `tasks.Cancel.new()` stops one piece of work from anywhere with `c.run(() => ...)` and `c.cancel()`, without ending its task.
