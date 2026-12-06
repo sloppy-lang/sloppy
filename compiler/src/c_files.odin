@@ -639,18 +639,23 @@ c_includes :: proc(path, text: string, dirs: []string, seen: ^map[string]bool, o
 	}
 }
 
+// What this process has read of each file, or found missing. A build walks the same headers for the watcher's inputs and again for its objects, and a
+// large header was read twice.
+@(private = "file")
+c_files_read: map[string]C_Include
+
 @(private = "file")
 c_include_file :: proc(path: string, dirs: []string, seen: ^map[string]bool, out: ^[dynamic]C_Include) {
 	if path in seen do return
-	kept := strings.clone(path)
-	seen[kept] = true
-	data, err := os.read_entire_file(kept, context.allocator)
-	if err != nil {
-		append(out, C_Include{path = kept})
-		return
+	file, read := c_files_read[path]
+	if !read {
+		file = C_Include{path = strings.clone(path)}
+		if data, err := os.read_entire_file(file.path, context.allocator); err == nil do file.text, file.found = string(data), true
+		c_files_read[file.path] = file
 	}
-	append(out, C_Include{path = kept, text = string(data), found = true})
-	c_includes(kept, string(data), dirs, seen, out)
+	seen[file.path] = true
+	append(out, file)
+	if file.found do c_includes(file.path, file.text, dirs, seen, out)
 }
 
 // The directory of the program's own package, which a build names with `-I`, and where its `extern` headers are found.

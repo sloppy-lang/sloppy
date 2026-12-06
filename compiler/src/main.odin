@@ -1210,6 +1210,12 @@ Linked_C :: struct {
 	defines: []string,
 }
 
+// A hash of a file's text, which is 0 for none: XXH3 won't take an empty one.
+@(private = "file")
+text_hash :: proc(text: string) -> u64 {
+	return len(text) == 0 ? 0 : xxhash.XXH3_64(transmute([]u8)text)
+}
+
 // How many of the C files `link` names were compiled, and how many there were, for `--time`.
 @(private = "file")
 linked_compiled, linked_total: int
@@ -1232,7 +1238,7 @@ compile_linked :: proc(cc: C_Compiler, source: string, one: Linked_C, source_dir
 	made_from := strings.builder_make(context.temp_allocator)
 	text, err := os.read_entire_file(source, context.temp_allocator)
 	if err == nil {
-		strings.write_bytes(&made_from, text)
+		sbprintf(&made_from, "%016x", text_hash(string(text)))
 		dirs := make([dynamic]string, context.temp_allocator)
 		append(&dirs, package_dir)
 		for dir in ([]string{cc.cache, source_dir}) do if !slice.contains(dirs[:], dir) do append(&dirs, dir)
@@ -1241,7 +1247,7 @@ compile_linked :: proc(cc: C_Compiler, source: string, one: Linked_C, source_dir
 		seen[source] = true
 		reached := make([dynamic]C_Include, context.temp_allocator)
 		c_includes(source, string(text), dirs[:], &seen, &reached)
-		for file in reached do sbprintf(&made_from, "\x00%s\x00%s\x00%s", file.path, file.found ? "found" : "missing", file.text)
+		for file in reached do sbprintf(&made_from, "\x00%s\x00%s\x00%016x", file.path, file.found ? "found" : "missing", text_hash(file.text))
 	}
 	stem := fmt.aprintf("linked-%s-%016x-", filepath.stem(source), xxhash.XXH3_64(transmute([]u8)strings.to_string(settings)))
 	object := fmt.aprintf("%s/%s%016x.o", program_dir, stem, xxhash.XXH3_64(transmute([]u8)strings.to_string(made_from)))
@@ -1293,7 +1299,8 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 	seen := make(map[string]bool, context.temp_allocator)
 	reached := make([dynamic]C_Include, context.temp_allocator)
 	c_includes(fmt.tprintf("%s/part.c", filepath.dir(stem)), c_source[:c_layout.includes_end], dirs[:], &seen, &reached)
-	for file in reached do sbprintf(&shared, "%s\x00%s\x00%s\x00", file.path, file.found ? "found" : "missing", file.text)
+	// Each by a hash of its text, so a large header isn't copied first.
+	for file in reached do sbprintf(&shared, "%s\x00%s\x00%016x\x00", file.path, file.found ? "found" : "missing", text_hash(file.text))
 
 	shared_hash := xxhash.XXH3_64(transmute([]u8)strings.to_string(shared))
 	objects := make([]string, len(parts.files))
