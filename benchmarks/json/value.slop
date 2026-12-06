@@ -1,0 +1,53 @@
+// What a `json.Value` costs beside a record: the same order as `format.slop` read into each, written from each, one turned into the other, a record
+// that holds a `Value`, and a document written for people to read. `sloppy run --release benchmarks/json/value.slop`.
+import std/json
+import std/time { Now }
+
+type Line: Marshal = { lineId: int, productId: string, quantity: int, unitCents: int, note: string? }
+type Order: Marshal = {
+  orderId: int,
+  customerName: string,
+  createdAt: string,
+  shipToCity: string,
+  postCode: string,
+  totalCents: int,
+  giftWrap: bool,
+  status: string,
+  couponCode: string?,
+  lines: List<Line>,
+}
+type Envelope: Marshal = { op: int, d: json.Value }
+
+fn order(): Order {
+  var lines = List.empty<Line>()
+  for i in 0..20 { lines = lines.add(Line { lineId: i, productId: "product-${i}", quantity: i % 3 + 1, unitCents: 1250 + i, note: if i % 4 == 0 { Some("fragile") } else { None } }) }
+  return Order { orderId: 81723, customerName: "Ada Lovelace", createdAt: "2026-11-11T10:00:00Z", shipToCity: "Oslo", postCode: "0155", totalCents: 99000, giftWrap: false, status: "paid", couponCode: None, lines }
+}
+
+fn timed(what: string, rounds: int, work: fn(): int) {
+  let started = Now.instant()
+  var bytes = 0
+  for _ in 0..rounds { bytes += work() }
+  let nanos = Now.instant().since(started).totalNanos()
+  print("${what}: ${nanos / rounds} ns each, ${bytes / rounds} bytes")
+}
+
+fn main() {
+  let value = order()
+  let text = json.encode(value)
+  let tree = json.parse(text).expect("valid JSON")
+  let envelope = "{\"op\":0,\"d\":${text}}"
+  let rounds = 20000
+  for _ in 0..2 {
+    timed("Value.of record", rounds, () => json.Value.of(value).fields().length)
+    timed("Value write indent 2", rounds, () => json.write(tree, indent: 2).length)
+    timed("record encode", rounds, () => json.encode(value).length)
+    timed("record decode", rounds, () => if json.decode<Order>(text).isOk() { text.length } else { 0 })
+    timed("Value parse", rounds, () => if json.parse(text).isOk() { text.length } else { 0 })
+    timed("Value decode<json.Value>", rounds, () => if json.decode<json.Value>(text).isOk() { text.length } else { 0 })
+    timed("Value write", rounds, () => json.write(tree).length)
+    timed("Value encode", rounds, () => json.encode(tree).length)
+    timed("Value to record", rounds, () => if tree.decode<Order>().isOk() { 1 } else { 0 })
+    timed("envelope decode", rounds, () => if json.decode<Envelope>(envelope).isOk() { envelope.length } else { 0 })
+  }
+}

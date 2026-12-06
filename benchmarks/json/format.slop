@@ -1,5 +1,5 @@
-// What a `json.Format` costs to write: a typical answer, a record of ten fields with a list of twenty records in it, by `json.encode`, by the tree it's respelled from,
-// and in snake_case, and to read back: straight from the text, in snake_case, and from the tree. `sloppy run --release benchmarks/json/format.slop`.
+// What a `json.Format` costs to write: a typical answer, a record of ten fields with a list of twenty records in it, by `json.encode`, as a `json.Value` made from it,
+// and in snake_case, and to read back: straight from the text, in snake_case, and from a `json.Value`. `sloppy run --release benchmarks/json/format.slop`.
 import std/json
 import std/time { Now }
 
@@ -38,14 +38,14 @@ fn main() {
   let value = order()
   let plainText = json.encode(value)
   let snakeText = snake.encode(value)
-  let wire = json.__read(plainText).expect("valid JSON")
+  let tree = json.parse(plainText).expect("valid JSON")
   let rounds = 20000
   for _ in 0..2 {
     timed("encode", rounds, () => json.encode(value).length)
-    timed("tree", rounds, () => json.__encode(__marshal(value)).length)
+    timed("tree", rounds, () => json.write(json.Value.of(value)).length)
     timed("snake", rounds, () => snake.encode(value).length)
     timed("decode", rounds, () => if json.decode<Order>(plainText).isOk() { plainText.length } else { 0 })
     timed("snake decode", rounds, () => if snake.decode<Order>(snakeText).isOk() { snakeText.length } else { 0 })
-    timed("tree decode", rounds, () => if json.__from<Order>(wire).isOk() { plainText.length } else { 0 })
+    timed("tree decode", rounds, () => if tree.decode<Order>().isOk() { plainText.length } else { 0 })
   }
 }

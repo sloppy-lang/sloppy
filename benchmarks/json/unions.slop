@@ -35,12 +35,12 @@ fn timed(what: string, rounds: int, work: fn(): int) {
 fn main() {
   let value = events()
   let text = json.encode(value)
-  let wire = json.__read(text).expect("valid JSON")
+  let tree = json.parse(text).expect("valid JSON")
   let rounds = 20000
   for _ in 0..2 {
     timed("encode", rounds, () => json.encode(value).length)
-    timed("tree", rounds, () => json.__encode(__marshal(value)).length)
+    timed("tree", rounds, () => json.write(json.Value.of(value)).length)
     timed("decode", rounds, () => if json.decode<List<Event>>(text).isOk() { text.length } else { 0 })
-    timed("tree decode", rounds, () => if json.__from<List<Event>>(wire).isOk() { text.length } else { 0 })
+    timed("tree decode", rounds, () => if tree.decode<List<Event>>().isOk() { text.length } else { 0 })
   }
 }
