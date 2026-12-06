@@ -2718,7 +2718,8 @@ only_imported_libraries_are_built :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
-// The same C as an older compiler's, apart from how names are numbered, or else a binary that's no bigger. A program the older compiler can't read uses what's new since.
+// The same C as an older compiler's, apart from how names are numbered, or else a binary that's no bigger. A program the older compiler can't read, or
+// can't build, as one whose C calls what the runtime has had since, uses what's new since.
 @(private = "file")
 no_bigger_than_older :: proc(t: ^testing.T, base, path: string) {
 	state, older, _, _ := exec_through_signals(os.Process_Desc{command = {base, "emit-c", path}})
@@ -2726,14 +2727,17 @@ no_bigger_than_older :: proc(t: ^testing.T, base, path: string) {
 	state2, newer, stderr, _ := exec_through_signals(os.Process_Desc{command = {"build/sloppy", "emit-c", path}})
 	testing.expectf(t, state2.exit_code == 0, "%s: %s can read it and this can't:\n%s", path, base, string(stderr))
 	if c_without_positions(string(older)) == c_without_positions(string(newer)) do return
-	size_with :: proc(t: ^testing.T, compiler, path: string) -> int {
+	size_with :: proc(t: ^testing.T, compiler, path: string, must := true) -> int {
 		binary := "build/no_bigger"
 		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {compiler, "build", "--release", "-o", binary, path}})
+		if !must && state.exit_code != 0 do return -1
 		testing.expectf(t, state.exit_code == 0, "%s didn't build with %s:\n%s", path, compiler, string(stderr))
 		data, _ := os.read_entire_file(binary, context.allocator)
 		return len(data)
 	}
-	was, is := size_with(t, base, path), size_with(t, "build/sloppy", path)
+	was := size_with(t, base, path, must = false)
+	if was < 0 do return
+	is := size_with(t, "build/sloppy", path)
 	testing.expectf(t, is <= was, "%s: it's %d bytes, and it was %d with %s", path, is, was, base)
 	_ = os.remove("build/no_bigger")
 }
