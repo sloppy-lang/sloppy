@@ -2,7 +2,7 @@
 // commits, and then goes to every hub in the process. Another process on the same file hears nothing.
 schema sqlite {}
 
-extern "sloppy_sqlite.h" {
+extern "sloppy_sqlite.h" checked {
   fn sl_sqlite_notify_publish(db: Db, channel: string, payload: string): bool
   fn sl_sqlite_notify_join(): int
   fn sl_sqlite_notify_leave(port: int)

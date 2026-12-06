@@ -2,7 +2,7 @@
 // `with` does. SQLite has no `NOTIFY`, so what a transaction publishes waits beside its connection. SQLite itself says when a transaction is rolled back,
 // and when a statement that committed one has ended, whoever began it: see `sl_sqlite_notify_publish`. This is the two things it doesn't say. No other
 // program has it, or checks whether to.
-extern "sloppy_sqlite.h" {
+extern "sloppy_sqlite.h" checked {
   fn sl_db_notify_mark(db: Db): int
   fn sl_db_notify_cut(db: Db, mark: int)
   fn sl_db_notify_flush(db: Db)

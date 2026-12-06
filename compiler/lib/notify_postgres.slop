@@ -1,7 +1,7 @@
 // What `import std/notify` is on PostgreSQL: `pg_notify` for a note, and a connection of its own that listens.
 schema {}
 
-extern "sloppy_pg.h" {
+extern "sloppy_pg.h" checked {
   fn sl_pg_notify_wait(db: Db, ms: int): int
   fn sl_pg_notify_channel(): string
   fn sl_pg_notify_payload(): string
