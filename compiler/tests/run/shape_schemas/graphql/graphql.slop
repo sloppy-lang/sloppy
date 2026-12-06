@@ -1,0 +1,89 @@
+// A schema in GraphQL's form for the named types a program has described, using only `std/shape`. A union's variants are types of their own, and a
+// rule's limits and a field's default are directives.
+import std/json
+import std/shape { Field, Named, Shape, Types, Variant }
+
+pub fn schema(types: Types): string {
+  return types.all().map(named => definition(named)).join("\n")
+}
+
+// What GraphQL calls a value of this shape, which is required unless it's optional.
+fn typeOf(of: Shape): string {
+  return match of {
+    .Optional(inner) => {
+      let written = typeOf(inner)
+      written.stripSuffix("!") ?? written
+    }
+    .List(item) => "[${typeOf(item)}]!"
+    .Set(item) => "[${typeOf(item)}]!"
+    .Secret(inner) => typeOf(inner)
+    other => "${bare(other)}!"
+  }
+}
+
+fn bare(of: Shape): string {
+  return match of {
+    .Scalar(name) => scalar(name)
+    .Ref(name) => nameOf(name)
+    .Unknown(_) => "Never"
+    _ => "JSON" // what GraphQL can't spell: a map, a tuple, anything at all, or one of several types
+  }
+}
+
+fn scalar(name: string): string {
+  if name == "bool" { return "Boolean" }
+  if name == "float" || name == "f32" { return "Float" }
+  if ["string", "Char", "Decimal", "Bytes", "Uuid"].contains(name) { return "String" }
+  return "Int"
+}
+
+fn nameOf(written: string): string {
+  return written.replace("<", "Of").replace(">", "").replace(", ", "And").replace(".", "")
+}
+
+fn described(doc: string, indent: string): string {
+  if doc.isEmpty() { return "" }
+  return "${indent}\"${doc}\"\n"
+}
+
+fn field(f: Field): string {
+  var line = "${described(f.doc, "  ")}  ${f.name}: ${typeOf(f.shape)}"
+  if let given = f.default() {
+    line = "${line} = ${json.encode(given)}"
+  } else if f.hasDefault {
+    line = "${line} @computed"
+  }
+  return line
+}
+
+fn limits(named: Named): string {
+  if named.rule.limits.isEmpty() { return "" }
+  let each = named.rule.limits.map(l => match l {
+    .Minimum(n) => "min: ${n}"
+    .ExclusiveMinimum(n) => "above: ${n}"
+    .Maximum(n) => "max: ${n}"
+    .ExclusiveMaximum(n) => "below: ${n}"
+    .MultipleOf(n) => "step: ${n}"
+    .MinLength(n) => "minLength: ${n}"
+    .MaxLength(n) => "maxLength: ${n}"
+    .Pattern(p) => "pattern: ${json.encode(p)}"
+    .AnyOf(_) => "anyOf: true"
+  })
+  return " @limits(${each.join(", ")})"
+}
+
+fn variantType(owner: string, v: Variant): string {
+  let fields = if v.fields.isEmpty() { "  _: Boolean" } else { v.fields.map(f => field(f)).join("\n") }
+  return "${described(v.doc, "")}type ${owner}${v.name} {\n${fields}\n}\n"
+}
+
+fn definition(named: Named): string {
+  let name = nameOf(named.name)
+  let head = described([named.doc, named.rule.message].filter(d => !d.isEmpty()).join(" "), "")
+  return match named.shape {
+    .Record(fields) => "${head}type ${name} {\n${fields.map(f => field(f)).join("\n")}\n}\n"
+    .Enum(names) => "${head}enum ${name} {\n${names.map(n => "  ${n}").join("\n")}\n}\n"
+    .Union(variants) => "${head}union ${name} = ${variants.map(v => "${name}${v.name}").join(" | ")}\n${variants.map(v => variantType(name, v)).join("")}"
+    other => "${head}scalar ${name} @as(type: \"${bare(other)}\")${limits(named)}\n"
+  }
+}

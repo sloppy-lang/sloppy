@@ -874,7 +874,7 @@ dot_name_at :: proc(w: ^Walker, e: ^Expr, name: string) -> int {
 	return at if ok else -1
 }
 
-// `name`, `get` and `hasDefault` of an `inline for`'s `f`, and `name` and `of` of its `v`, which are the language's own.
+// `name`, `get`, `hasDefault`, `doc` and the rest of an `inline for`'s `f`, and `name`, `of`, `doc` and `isMember` of its `v`, which are the language's own.
 @(private = "file")
 field_of_inline_for :: proc(w: ^Walker, v: Field_Expr) -> bool {
 	// `v.value.code`, what the variant `v.value` is has as `code`, as `v.code` is.
@@ -897,7 +897,7 @@ field_of_inline_for :: proc(w: ^Walker, v: Field_Expr) -> bool {
 		return true
 	}
 	// `v.value`, and `v.code` of a union whose variants each have a `code`.
-	if local.binding.comptime.is_variant && v.name != "name" && v.name != "of" {
+	if local.binding.comptime.is_variant && v.name != "name" && v.name != "of" && v.name != "doc" && v.name != "isMember" {
 		if v.name == "value" {
 			add_use(w, v.name_pos.offset, v.name, Symbol{kind = .Builtin, name = v.name, key = Sym_Key{"<builtin inline for.value>", 0}})
 			return true
@@ -916,7 +916,10 @@ field_of_inline_for :: proc(w: ^Walker, v: Field_Expr) -> bool {
 		}
 		return false
 	}
-	if v.name != "name" && v.name != "get" && v.name != "of" && v.name != "hasDefault" && v.name != "default" do return false
+	switch v.name {
+	case "name", "get", "of", "hasDefault", "default", "doc", "defaultIsLiteral", "readOnly", "isMember":
+	case: return false
+	}
 	add_use(w, v.name_pos.offset, v.name, Symbol{kind = .Builtin, name = v.name, key = Sym_Key{fmt.aprintf("<builtin inline for.%s>", v.name), 0}})
 	return true
 }

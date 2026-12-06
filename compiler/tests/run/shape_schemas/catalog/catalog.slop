@@ -1,0 +1,8 @@
+// A union whose variants are its own, which another package sees only through its methods and its form on the wire.
+pub opaque type Shelf: Marshal<string> =
+  | Top
+  | Bottom
+
+pub fn top(): Shelf { return .Top }
+fn Shelf.marshal(self): string { return match self { .Top => "top", .Bottom => "bottom" } }
+fn Shelf.unmarshal(raw: string): Result<Shelf> { return if raw == "top" { Ok(.Top) } else { Ok(.Bottom) } }

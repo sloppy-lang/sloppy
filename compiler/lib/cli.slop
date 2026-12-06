@@ -23,6 +23,7 @@
 // If the type is a union, each variant is a subcommand: `Build(BuildOptions)` or `Test { only: string? }` is `tool build ...` or `tool test ...`.
 import std/collections { Map, MutMap }
 import std/io { stderr }
+import std/shape { Field, Shape, Types }
 
 // What `parse` returns instead of a value.
 pub type Stop =
@@ -41,28 +42,28 @@ type Spec = { title: string, about: string, options: List<Opt>, positional: List
 
 fn kebab(name: string): string { return __respell(name, "-") } // `dryRun` is `dry-run`, and `userID` is `user-id`, as `Casing.KebabCase` has it
 
-fn resolved(shape: __Shape, types: __Types): __Shape {
+fn resolved(shape: Shape, types: Types): Shape {
   return match shape {
-    __Shape.Named(id) => resolved((types.named.get(id).expect("described")).shape, types)
-    __Shape.Maybe(inner) => resolved(inner, types)
-    __Shape.Secret(inner) => resolved(inner, types)
+    Shape.Ref(id) => resolved((types.named.get(id).expect("described")).shape, types)
+    Shape.Optional(inner) => resolved(inner, types)
+    Shape.Secret(inner) => resolved(inner, types)
     other => other
   }
 }
 
-fn valueKind(flag: string, shape: __Shape, types: __Types): (string, List<string>) {
+fn valueKind(flag: string, shape: Shape, types: Types): (string, List<string>) {
   return match resolved(shape, types) {
-    __Shape.Prim(name) => (name, [])
-    __Shape.Names(names) => (names.map(n => kebab(n)).join("|"), names)
-    __Shape.Items(_) => panic("`${flag}` is a list of lists, which arguments can't say")
+    Shape.Scalar(name) => (name, [])
+    Shape.Enum(names) => (names.map(n => kebab(n)).join("|"), names)
+    Shape.List(_) => panic("`${flag}` is a list of lists, which arguments can't say")
     _ => panic("`${flag}` can't be read from arguments, which can say a `bool`, a number, text, a union of names, or a `List` of those")
   }
 }
 
-fn kindOf(flag: string, shape: __Shape, types: __Types): Kind {
+fn kindOf(flag: string, shape: Shape, types: Types): Kind {
   return match resolved(shape, types) {
-    __Shape.Prim("bool") => Kind.Switch
-    __Shape.Items(inner) | __Shape.Unique(inner) => {
+    Shape.Scalar("bool") => Kind.Switch
+    Shape.List(inner) | Shape.Set(inner) => {
       let (hint, choices) = valueKind(flag, inner, types)
       Kind.Many(hint, choices)
     }
@@ -124,7 +125,7 @@ fn fieldDefaults<R>(prefix: string, into: MutMap<string, __Wire>) {
   }
 }
 
-fn specOf(title: string, about: string, fields: List<__ShapeField>, positional: List<string>, short: List<(string, string)>, types: __Types, defaults: Map<string, __Wire> = Map.empty(), command: string = ""): Spec {
+fn specOf(title: string, about: string, fields: List<Field>, positional: List<string>, short: List<(string, string)>, types: Types, defaults: Map<string, __Wire> = Map.empty(), command: string = ""): Spec {
   let opts = fields.map(field => {
     let letter = short.find(pair => pair[1] == field.name)?.[0]
     let kind = kindOf("--${kebab(field.name)}", field.shape, types)
@@ -323,7 +324,7 @@ fn gather(spec: Spec, args: List<string>): Result<Map<string, __Wire>, Stop> {
   return Ok(fields)
 }
 
-type Sub = { name: string, doc: string, fields: List<__ShapeField> }
+type Sub = { name: string, doc: string, fields: List<Field> }
 
 fn commands(name: string, about: string, variants: List<Sub>): string {
   let parts: MutList<string> = MutList.empty()
@@ -334,7 +335,7 @@ fn commands(name: string, about: string, variants: List<Sub>): string {
   return parts.freeze().join("\n")
 }
 
-fn inCommand(name: string, about: string, variants: List<Sub>, positional: List<string>, short: List<(string, string)>, args: List<string>, types: __Types, defaults: Map<string, __Wire>): Result<(__Wire, Spec), Stop> {
+fn inCommand(name: string, about: string, variants: List<Sub>, positional: List<string>, short: List<(string, string)>, args: List<string>, types: Types, defaults: Map<string, __Wire>): Result<(__Wire, Spec), Stop> {
   let word = args.first() ?? ""
   if word.isEmpty() || word == "--help" || word == "-h" {
     let list = commands(name, about, variants)
@@ -348,7 +349,7 @@ fn inCommand(name: string, about: string, variants: List<Sub>, positional: List<
   let lone = variant.fields.length == 1 && variant.fields[0].name == "value"
   if lone {
     let inner = resolved(variant.fields[0].shape, types)
-    if let __Shape.Record(fields) = inner { // `Build(BuildOptions)`
+    if let Shape.Record(fields) = inner { // `Build(BuildOptions)`
       let spec = specOf(title, variant.doc, fields, positional, short, types, defaults: defaults, command: "${variant.name}.")
       let got = try gather(spec, args.drop(1))
       return Ok((__Wire.Fields(Map.empty<string, __Wire>().put("type", __Wire.Text(variant.name)).put("value", __Wire.Fields(got))), spec))
@@ -378,31 +379,31 @@ fn decoded<T: Marshal>(wire: __Wire, spec: Spec): Result<T, Stop> {
 // The fields a `positional` or `short` name can be: the record's own, or for a union each command's, where one that only holds a record stands for
 // that record's fields, as `Build(BuildOptions)` does. One that only holds a single value takes it as an argument with no name of its own, so it has
 // none, and a union of names has none either.
-fn nameFields(top: __Shape, types: __Types): List<List<__ShapeField>> {
+fn nameFields(top: Shape, types: Types): List<List<Field>> {
   return match top {
-    __Shape.Record(fields) => [fields]
-    __Shape.Variants(variants) => variants.filterMap(v => {
+    Shape.Record(fields) => [fields]
+    Shape.Union(variants) => variants.filterMap(v => {
       if v.fields.length == 1 && v.fields[0].name == "value" {
-        if let __Shape.Record(inner) = resolved(v.fields[0].shape, types) { return Some(inner) }
+        if let Shape.Record(inner) = resolved(v.fields[0].shape, types) { return Some(inner) }
         return None
       }
       return Some(v.fields)
     })
-    __Shape.Names(_) => []
+    Shape.Enum(_) => []
     _ => panic("arguments are read into a record or a union, which this isn't")
   }
 }
 
 // What's wrong with the fields `positional` and `short` name: a name that's no field of the type, a letter that isn't one, `-h`, which is always
 // help, and a letter that's short for two fields. A build says it at the call, and `parse` says it when the program runs, from these same words.
-fn specMistakes(top: __Shape, positional: List<string>, short: List<(string, string)>, types: __Types): List<string> {
+fn specMistakes(top: Shape, positional: List<string>, short: List<(string, string)>, types: Types): List<string> {
   var known: List<string> = List.empty()
   var loose: List<string> = List.empty() // what can be positional, which a `bool` can't, as it's a switch
   for fields in nameFields(top, types) {
     for f in fields {
       if !known.contains(f.name) { known = known.add(f.name) }
       let isSwitch = match resolved(f.shape, types) {
-        __Shape.Prim("bool") => true
+        Shape.Scalar("bool") => true
         _ => false
       }
       if !isSwitch &&!loose.contains(f.name) { loose = loose.add(f.name) }
@@ -441,16 +442,16 @@ fn specMistakes(top: __Shape, positional: List<string>, short: List<(string, str
 // What's wrong with the fields `positional` names, as the build that reads a written-out list says it: see `Positionals`.
 fn positionalProblem<T: Marshal>(names: List<string>): string? {
   if !__askedInABuild() { return None }
-  let types = __types()
-  let mistakes = specMistakes(resolved(__describe<T>(types), types), names, [], types)
+  let types = shape.types()
+  let mistakes = specMistakes(resolved(shape.of<T>(types), types), names, [], types)
   return if mistakes.isEmpty() { None } else { Some(mistakes.join("\n")) }
 }
 
 // The same for `short`: see `Shorts`.
 fn shortsProblem<T: Marshal>(pairs: List<(string, string)>): string? {
   if !__askedInABuild() { return None }
-  let types = __types()
-  let mistakes = specMistakes(resolved(__describe<T>(types), types), [], pairs, types)
+  let types = shape.types()
+  let mistakes = specMistakes(resolved(shape.of<T>(types), types), [], pairs, types)
   return if mistakes.isEmpty() { None } else { Some(mistakes.join("\n")) }
 }
 
@@ -467,21 +468,21 @@ pub type Shorts<T: Marshal>(List<(string, string)>) where shortsProblem<T>(self)
 // `("v", "verbose")` for `-v`. Both name fields of `T`, and one that isn't a field is a compile error rather than a mistake that
 // quietly does nothing at runtime.
 pub fn parse<T: Marshal>(args: List<string>, name: string, about: string = "", comptime positional: Positionals<T> = [], comptime short: Shorts<T> = []): Result<T, Stop> {
-  let types = __types()
-  let top = resolved(__describe<T>(types), types)
+  let types = shape.types()
+  let top = resolved(shape.of<T>(types), types)
   let mistakes = specMistakes(top, positional.value, short.value, types)
   if !mistakes.isEmpty() { panic(mistakes.join("\n")) }
   match top {
-    __Shape.Record(fields) => {
+    Shape.Record(fields) => {
       let spec = specOf(name, about, fields, positional.value, short.value, types, defaults: defaultsOf<T>())
       let got = try gather(spec, args)
       return decoded<T>(__Wire.Fields(got), spec)
     }
-    __Shape.Variants(variants) => {
+    Shape.Union(variants) => {
       let (wire, spec) = try inCommand(name, about, variants.map(v => Sub { name: v.name, doc: v.doc, fields: v.fields }), positional.value, short.value, args, types, defaultsOf<T>())
       return decoded<T>(wire, spec)
     }
-    __Shape.Names(names) => {
+    Shape.Enum(names) => {
       let variants = names.map(n => Sub { name: n, doc: "", fields: [] })
       let (wire, spec) = try inCommand(name, about, variants, positional.value, short.value, args, types, Map.empty())
       return decoded<T>(if let __Wire.Fields(f) = wire { f.get("type") ?? __Wire.Absent } else { wire }, spec)

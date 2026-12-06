@@ -30,6 +30,7 @@
 import std/format { Casing, Invalid, PathForm, Problem, Problems, TooLarge }
 import std/json { Value }
 import std/collections { Map, MutMap }
+import std/shape { Shape, Types }
 
 fn sourced(source: string, problem: Invalid | TooLarge): string { // as `config` says where: "app.yaml:3:7: why"
   return match problem {
@@ -876,33 +877,33 @@ fn resolved(text: string, at: int): Result<__Wire, Failure> {
 }
 
 // Whether what goes where `shape` is takes text and nothing else, so that a plain scalar there is its text as written.
-fn wantsText(shape: __Shape): bool {
+fn wantsText(shape: Shape): bool {
   return match shape {
-    __Shape.Prim(kind) => !["int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "float", "f32", "bool"].contains(kind)
-    __Shape.Names(_) => true
+    Shape.Scalar(kind) => !["int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "float", "f32", "bool"].contains(kind)
+    Shape.Enum(_) => true
     _ => false
   }
 }
 
 // What's under `key` of something of this shape, with its fields' names spelled as `casing` says.
-fn shapeUnder(shape: __Shape, key: string, fields: Map<string, Node>, casing: Casing): __Shape {
+fn shapeUnder(shape: Shape, key: string, fields: Map<string, Node>, casing: Casing): Shape {
   match shape {
-    __Shape.Keyed(inner) => return inner
-    __Shape.Record(known) => {
+    Shape.Map(_, inner) => return inner
+    Shape.Record(known) => {
       if let field = known.find(f => casing.spell(f.name) == key) { return field.shape }
     }
-    __Shape.Variants(variants) => {
+    Shape.Union(variants) => {
       if let named = fields.get("type"), let variant = variants.find(v => Some(v.name) == named.text()), let field = variant.fields.find(f => casing.spell(f.name) == key) { return field.shape }
     }
     _ => {}
   }
-  return __Shape.Anything
+  return Shape.Any
 }
 
 // A document as what `json` reads into a type, with each plain scalar as the core schema has it, or as its text where `shape` says only text goes.
 // `depth` is how many lists and maps this is in. It's counted again here because an alias can stand for something deep, somewhere deep.
 // It recurses once for each level, as the reader does, so it's kept as small.
-fn Reader.wireOf(self, node: Node, shape: __Shape, types: __Types, depth: int = 0, casing: Casing = Casing.AsWritten): Result<__Wire, Failure> {
+fn Reader.wireOf(self, node: Node, shape: Shape, types: Types, depth: int = 0, casing: Casing = Casing.AsWritten): Result<__Wire, Failure> {
   let inner = unwrapped(node, shape, types) else { return Ok(__Wire.Null) }
   if depth >= self.maxDepth && node.text() == None { return past(node.at(), "maxDepth", self.maxDepth) }
   match node {
@@ -921,16 +922,16 @@ fn Reader.wireOf(self, node: Node, shape: __Shape, types: __Types, depth: int = 
 }
 
 // `shape` without what only wraps another: a type's name, `Secret`, and an optional where there's something. `None` is where an optional is null.
-fn unwrapped(node: Node, shape: __Shape, types: __Types): __Shape? {
+fn unwrapped(node: Node, shape: Shape, types: Types): Shape? {
   var at = shape
   while true {
     match at {
-      __Shape.Named(id) => {
+      Shape.Ref(id) => {
         let found = types.named.get(id) else { return Some(at) }
         at = found.shape
       }
-      __Shape.Secret(inner) => at = inner
-      __Shape.Maybe(inner) => {
+      Shape.Secret(inner) => at = inner
+      Shape.Optional(inner) => {
         if let Node.Plain { text, .. } = node, kindOf(text) == "!!null" { return None }
         at = inner
       }
@@ -941,16 +942,16 @@ fn unwrapped(node: Node, shape: __Shape, types: __Types): __Shape? {
 }
 
 // What the `i`th item of a list of this shape is.
-fn itemShape(shape: __Shape, i: int): __Shape {
+fn itemShape(shape: Shape, i: int): Shape {
   return match shape {
-    __Shape.Items(each) => each
-    __Shape.Unique(each) => each
-    __Shape.Tuple(each) => each.get(i) ?? __Shape.Anything
-    _ => __Shape.Anything
+    Shape.List(each) => each
+    Shape.Set(each) => each
+    Shape.Tuple(each) => each.get(i) ?? Shape.Any
+    _ => Shape.Any
   }
 }
 
-fn scalarWire(node: Node, shape: __Shape): Result<__Wire, Failure> {
+fn scalarWire(node: Node, shape: Shape): Result<__Wire, Failure> {
   return match node {
     .Plain { text, at } => if wantsText(shape) { Ok(__Wire.Text(text)) } else { resolved(text, at) }
     _ => Ok(__Wire.Text(node.text() ?? ""))
@@ -970,7 +971,7 @@ fn Reader.one(self, documents: List<Node>): Result<Node, Invalid | TooLarge> {
 }
 
 fn Reader.valueOf(self, node: Node): Result<Value, Invalid | TooLarge> {
-  let wire = self.wireOf(node, __Shape.Anything, __types()) else failure { return Err(self.problem(failure)) }
+  let wire = self.wireOf(node, Shape.Any, shape.types()) else failure { return Err(self.problem(failure)) }
   return Ok(Value.unmarshal(wire) ?? Value.Null)
 }
 
@@ -992,8 +993,8 @@ fn under(node: Node, pointer: string): Node {
 
 // `node` as a `T`. What doesn't fit says where it is in the text too, as "line 4, column 9: this has to be a whole number, and it's text".
 fn Reader.typed<T: Marshal>(self, node: Node, pathForm: PathForm, casing: Casing): Result<T, Invalid | TooLarge | Problems> {
-  let types = __types()
-  let wire = self.wireOf(node, __describe<T>(types), types, casing: casing) else failure { return Err(self.problem(failure)) }
+  let types = shape.types()
+  let wire = self.wireOf(node, shape.of<T>(types), types, casing: casing) else failure { return Err(self.problem(failure)) }
   let format = json.format(casing: casing)
   let value = json.__from<T>(wire, pathForm: pathForm, format: format) else found {
     // The same problems again by pointer, which is what leads back to a node.
@@ -1042,7 +1043,7 @@ pub fn decodeAll<T: Marshal>(text: string, pathForm: PathForm = PathForm.Accesso
 
 // What `config` reads from a `.yaml` or `.yml` file, in a program that imports both: the file as settings of this shape, and into `lines` where each
 // value is, by its JSON pointer, and each key, by `#` and its pointer, as `line:column`.
-pub fn __settings(text: string, source: string, shape: __Shape, types: __Types, lines: MutMap<string, string>): Result<__Wire, string> {
+pub fn __settings(text: string, source: string, shape: Shape, types: Types, lines: MutMap<string, string>): Result<__Wire, string> {
   let got = read(text, 128, 1024, 100000, 16777216) else problem { return Err(sourced(source, problem)) }
   let (r, documents) = got
   let node = documents.first() ?? Node.Plain { text: "", at: 0 }

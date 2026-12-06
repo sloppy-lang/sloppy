@@ -1,0 +1,95 @@
+// TypeScript declarations for the named types a program has described, using only `std/shape`.
+import std/json
+import std/shape { Field, Named, Shape, Types, Variant }
+
+// One declaration for each named type, in the order they were reached.
+pub fn declarations(types: Types): string {
+  return types.all().map(named => declaration(named)).join("\n")
+}
+
+// What TypeScript calls a value of this shape.
+pub fn typeOf(of: Shape): string {
+  return match of {
+    .Nothing => "void"
+    .Any => "unknown"
+    .Scalar(name) => scalar(name)
+    .Optional(inner) => "${typeOf(inner)} | null"
+    .List(item) => "${grouped(item)}[]"
+    .Set(item) => "${grouped(item)}[]"
+    .Map(_, value) => "Record<string, ${typeOf(value)}>"
+    .Tuple(items) => "[${items.map(i => typeOf(i)).join(", ")}]"
+    .Secret(inner) => typeOf(inner)
+    .Ref(name) => nameOf(name)
+    .Record(fields) => "{ ${fields.map(f => member(f)).join("; ")} }"
+    .Enum(names) => names.map(n => "\"${n}\"").join(" | ")
+    .Union(variants) => variants.map(v => tagged(v)).join(" | ")
+    .OneOf(members) => members.map(m => typeOf(m)).join(" | ")
+    .Unknown(_) => "never"
+  }
+}
+
+fn grouped(of: Shape): string {
+  let written = typeOf(of)
+  if written.contains(" | ") { return "(${written})" }
+  return written
+}
+
+fn scalar(name: string): string {
+  if name == "bool" { return "boolean" }
+  if ["string", "Char", "Decimal", "Bytes", "Uuid"].contains(name) { return "string" }
+  return "number"
+}
+
+// `Page<Book>` can't be a TypeScript name, so it's `PageOfBook`.
+fn nameOf(written: string): string {
+  return written.replace("<", "Of").replace(">", "").replace(", ", "And").replace(".", "")
+}
+
+fn member(f: Field): string {
+  let shape = match f.shape {
+    .Optional(inner) => inner
+    other => other
+  }
+  let optional = f.hasDefault || f.shape is .Optional(_)
+  return "${if f.readOnly { "readonly " } else { "" }}${f.name}${if optional { "?" } else { "" }}: ${typeOf(if optional { shape } else { f.shape })}"
+}
+
+fn tagged(v: Variant): string {
+  let fields = ["type: \"${v.name}\""].concat(v.fields.map(f => member(f)))
+  return "{ ${fields.join("; ")} }"
+}
+
+// A comment in TypeScript's form, from a type's or a field's, and what its rule says.
+fn comment(lines: List<string>, indent: string): string {
+  let said = lines.filter(l => !l.isEmpty())
+  if said.isEmpty() { return "" }
+  if said.length == 1 { return "${indent}/** ${said[0]} */\n" }
+  return "${indent}/**\n${said.map(l => "${indent} * ${l}").join("\n")}\n${indent} */\n"
+}
+
+fn limits(named: Named): string {
+  return named.rule.limits.map(l => match l {
+    .Minimum(n) => "@minimum ${n}"
+    .ExclusiveMinimum(n) => "@exclusiveMinimum ${n}"
+    .Maximum(n) => "@maximum ${n}"
+    .ExclusiveMaximum(n) => "@exclusiveMaximum ${n}"
+    .MultipleOf(n) => "@multipleOf ${n}"
+    .MinLength(n) => "@minLength ${n}"
+    .MaxLength(n) => "@maxLength ${n}"
+    .Pattern(p) => "@pattern ${p}"
+    .AnyOf(_) => "@anyOf"
+  }).join(" ")
+}
+
+fn declaration(named: Named): string {
+  let given = if named.args.isEmpty() { "" } else { "@see ${named.args.map(a => typeOf(a)).join(", ")}" } // what a generic type was given
+  let head = comment([named.doc, named.rule.message, limits(named), given], "")
+  let name = nameOf(named.name)
+  return match named.shape {
+    .Record(fields) => {
+      let body = fields.map(f => "${comment([f.doc, if let d = f.default() { "@default ${json.encode(d)}" } else { "" }], "  ")}  ${member(f)};").join("\n")
+      "${head}export interface ${name} {\n${body}\n}\n"
+    }
+    other => "${head}export type ${name} = ${typeOf(other)};\n"
+  }
+}

@@ -106,13 +106,13 @@ fn formatProblem<F>(format: string): string? {
   return match type F {
     Option => {
       let witness: F = None
-      problemInside(witness, format, __nameOf<F>())
+      problemInside(witness, format, described.nameOf<F>())
     }
     List => {
       let witness: F = []
-      problemInside(witness.first(), format, __nameOf<F>())
+      problemInside(witness.first(), format, described.nameOf<F>())
     }
-    _ => problemOf<F>(format, __nameOf<F>())
+    _ => problemOf<F>(format, described.nameOf<F>())
   }
 }
 
@@ -259,20 +259,20 @@ fn namesOnly<U>(): bool {
   inline for v in variantsOf<U>() { fields += fieldCount<v.Type>() }
   return fields == 0
 }
-
-fn textShape(shape: __Shape, types: __Types): __Shape {
-  return match shape {
-    __Shape.Named(id) => textShape((types.named.get(id).expect("described")).shape, types)
-    __Shape.Secret(inner) => textShape(inner, types)
+import std/shape as described
+fn textShape(of: described.Shape, types: described.Types): described.Shape {
+  return match of {
+    .Ref(id) => textShape((types.named.get(id).expect("described")).shape, types)
+    .Secret(inner) => textShape(inner, types)
     other => other
   }
 }
 
 // Whether text can be an `F`, which it can for what's one value on the wire.
 fn isText<F>(): bool {
-  let types = __types()
-  return match textShape(__describe<F>(types), types) {
-    __Shape.Prim(_) | __Shape.Names(_) => true
+  let types = described.types()
+  return match textShape(described.of<F>(types), types) {
+    .Scalar(_) | .Enum(_) => true
     _ => false
   }
 }
@@ -355,7 +355,7 @@ fn targetsOf<T>(b: Building, config: __Config): List<Target> {
 
 // The place of `T`'s plan among the plans, which is made if it isn't there yet. A type that holds itself finds its place taken, and uses it.
 fn planOf<T: Marshal>(b: Building): int {
-  let named = __nameOf<T>()
+  let named = described.nameOf<T>()
   if let made = b.index.get(named) { return made }
   let at = b.plans.length
   b.index.put(named, at)
@@ -411,7 +411,7 @@ pub fn shape<T: Marshal>(
 ): Shape<T> {
   // Never run: it's here for the build to ask `Shaped`'s rule in what's made of this for `T`.
   match type T { _ => if false { let _: Shaped<T> = Shaped(0) } }
-  let named = __nameOf<T>()
+  let named = described.nameOf<T>()
   let config = __Config { named, root, casing, namespace, attributes, declared: namespaces, entries: at.map(place => place.value) }
   let uses = using.flatMap(part => part.__configs()).filter(other => other.named != named)
   var configs = Map.empty<string, __Config>()
@@ -438,7 +438,7 @@ pub fn Shape.__configs(self): List<__Config> { return [self.config].concat(self.
 type Shaped<T: Marshal>(int) where shapeProblem<T>(self)
 
 fn shapeProblem<T: Marshal>(_: int): string? {
-  let named = __nameOf<T>()
+  let named = described.nameOf<T>()
   let config = __Config { named, root: "", casing: Casing.AsWritten, namespace: None, attributes: false, declared: [], entries: [] }
   let _ = planOf<T>(Building { base: config, configs: Map.empty<string, __Config>().put(named, config), declared: [], plans: MutList.empty(), index: MutMap.empty() })
   return None
@@ -1090,7 +1090,7 @@ fn textOf<X: Marshal>(value: X): string? {
     __Wire.Number(text) => Some(text)
     __Wire.Flag(flag) => Some("${flag}")
     __Wire.Absent | __Wire.Null => None
-    _ => panic("a `${__nameOf<X>()}` isn't text")
+    _ => panic("a `${described.nameOf<X>()}` isn't text")
   }
 }
 

@@ -953,7 +953,7 @@ pub fn __write<T>(value: T, compiled: string): string {
       let local = value.toPlainDateTime()
       written(compiled, local.date, local.time, value.offsetSeconds, value.zone.id)
     }
-    _ => panic("no pattern writes a `${__nameOf<T>()}`")
+    _ => panic("no pattern writes a `${nameOf<T>()}`")
   }
 }
 
@@ -996,7 +996,7 @@ pub fn __read<T>(text: string, pattern: string, compiled: string): Result<T, str
     PlainDateTime => readAs(text, pattern, compiled, "PlainDateTime", f => f.local())
     Instant => readAs(text, pattern, compiled, "Instant", f => f.instant())
     ZonedDateTime => readAs(text, pattern, compiled, "ZonedDateTime", f => f.zoned())
-    _ => panic("no pattern reads a `${__nameOf<T>()}`")
+    _ => panic("no pattern reads a `${nameOf<T>()}`")
   }
 }
 

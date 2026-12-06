@@ -3,8 +3,8 @@
 // `toml` has none of it.
 import std/toml
 import std/collections { MutMap }
-
-fn layer(path: string, text: string, shape: __Shape, types: __Types, lines: MutMap<string, string>): Result<__Wire, string> {
+import std/shape { Shape, Types }
+fn layer(path: string, text: string, shape: Shape, types: Types, lines: MutMap<string, string>): Result<__Wire, string> {
   if !path.endsWith(".toml") { return previous(path, text, shape, types, lines) }
   return toml.__settings(text, path, lines)
 }

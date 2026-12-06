@@ -1,0 +1,99 @@
+// What a program can read about a type at compile time, besides its fields and variants: its type arguments, its name, the comments on it and on its
+// fields and variants, its rule, what its methods say, and what it implements. Each is a constant in the C, made only for a type that's asked about.
+import std/collections { Map }
+import std/shape { docOf, interfacesOf, literalsOf, nameOf, ruleOf }
+
+// A point on a page.
+type Point = {
+  x: int, // across
+  // down
+  y: int = 0,
+  label: string = "origin",
+  tags: List<string> = [],
+  made: string = makeLabel(),
+}
+
+fn makeLabel(): string { return "made" }
+
+type Card = view Point { x, shown }
+fn Point.shown(self): string { return "${self.x},${self.y}" }
+
+type Size =
+  // a small one
+  | Small
+  | Large // a large one
+  | Custom { width: int }
+
+type Pair<A, B> = { first: A, second: B }
+
+type Percent(int) where self >= 0 && self <= 100 else "a percentage"
+type Code(string) where self.length >= 2 && self.length <= 8 && self.startsWith("x")
+
+interface Shown { fn shown(self): string }
+type Badge: Shown = { name: string }
+fn Badge.shown(self): string { return self.name }
+fn Badge.kind(self): string { return "badge" }
+fn Badge.weight(self): int { return 3 }
+
+// The type arguments of whatever's given, by name.
+fn argNames<T>(): List<string> {
+  let out = MutList.empty<string>()
+  inline for a in typeArgsOf<T>() { out.push(nameOf<a.Type>()) }
+  return out.freeze()
+}
+
+fn fieldFacts<T>(): List<string> {
+  let out = MutList.empty<string>()
+  inline for f in fieldsOf<T>() {
+    var line = "${f.name} [${f.doc}]"
+    if f.defaultIsLiteral { line = "${line} literal ${debug(f.default)}" } else if f.hasDefault { line = "${line} computed" }
+    if f.readOnly { line = "${line} read-only" }
+    out.push(line)
+  }
+  return out.freeze()
+}
+
+fn variantFacts<U>(): List<string> {
+  let out = MutList.empty<string>()
+  inline for v in variantsOf<U>() { out.push("${v.name} [${v.doc}] ${v.isMember}") }
+  return out.freeze()
+}
+
+fn main() {
+  print(argNames<Map<string, List<int>>>().join(" ")) // expect: string List<int>
+  print(argNames<Pair<Point, Size?>>().join(" ")) // expect: Point Size?
+  print(argNames<(int, bool)>().join(" ")) // expect: int bool
+  print("${typeArgsOf<Pair<int, int>>().length} ${typeArgsOf<Point>().length}") // expect: 2 0
+
+  print(nameOf<Pair<Point, List<Size>>>()) // expect: Pair<Point, List<Size>>
+  print(docOf<Point>()) // expect: A point on a page.
+  print("[${docOf<Pair<int, int>>()}]") // expect: []
+  for line in fieldFacts<Point>() { print(line) }
+  // expect: x [across]
+  // expect: y [down] literal 0
+  // expect: label [] literal origin
+  // expect: tags [] literal []
+  // expect: made [] computed
+  for line in fieldFacts<Card>() { print(line) }
+  // expect: x [across]
+  // expect: shown [] read-only
+  for line in variantFacts<Size>() { print(line) }
+  // expect: Small [a small one] false
+  // expect: Large [a large one] false
+  // expect: Custom [] false
+  for line in variantFacts<Point | Size>() { print(line) }
+  // expect: Point [] true
+  // expect: Size [] true
+
+  print(debug(ruleOf<Percent>())) // expect: Rule { limits: [Minimum("0"), Maximum("100")], code: "", message: "a percentage" }
+  // The length of text is in bytes, so at least 2 bytes isn't a lower limit on characters, and only the upper one is read.
+  print(debug(ruleOf<Code>().limits)) // expect: [MaxLength(8), Pattern("^x")]
+  print("${ruleOf<Point>().limits.isEmpty()}") // expect: true
+  // What each method of `self` alone returns, where that's written as a literal: text as it is, a number, or `.Name` for a variant.
+  for said in literalsOf<Badge>() { print("${said.method} ${said.value ?? "-"}") }
+  // expect: shown -
+  // expect: kind badge
+  // expect: weight 3
+  print(debug(interfacesOf<Badge>())) // expect: ["Shown"]
+  print(debug(interfacesOf<int>())) // expect: []
+}

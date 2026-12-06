@@ -21,6 +21,7 @@
 import std/build
 import std/collections { MutSet }
 import std/fs
+import std/shape { Field, Shape, Types }
 
 // Why there are no rows. `record` counts from 1, skipping empty lines. `line` is the file line that's wrong, or the record's first line for a bad cell. `column` is the
 // header's name for that cell.
@@ -287,11 +288,11 @@ pub fn parse(text: string, separator: Char = ','): Result<List<List<string>>, In
 
 type Column = { header: string, field: string, blank: bool } // `field` is empty for a column no field wants
 
-fn cellShape(shape: __Shape, types: __Types): __Shape {
+fn cellShape(shape: Shape, types: Types): Shape {
   return match shape {
-    __Shape.Named(id) => cellShape((types.named.get(id).expect("described")).shape, types)
-    __Shape.Maybe(inner) => cellShape(inner, types)
-    __Shape.Secret(inner) => cellShape(inner, types)
+    Shape.Ref(id) => cellShape((types.named.get(id).expect("described")).shape, types)
+    Shape.Optional(inner) => cellShape(inner, types)
+    Shape.Secret(inner) => cellShape(inner, types)
     other => other
   }
 }
@@ -301,31 +302,31 @@ fn cellShape(shape: __Shape, types: __Types): __Shape {
 type Row<T>(int) where rowProblem<T>(self)
 
 fn rowProblem<T>(_: int): string? {
-  let types = __types()
-  let __Shape.Record(fields) = cellShape(__describe<T>(types), types) else { return "a row is read into a record and written from one, which this isn't" }
+  let types = shape.types()
+  let Shape.Record(fields) = cellShape(shape.of<T>(types), types) else { return "a row is read into a record and written from one, which this isn't" }
   for f in fields {
     match cellShape(f.shape, types) {
-      __Shape.Prim(_) | __Shape.Names(_) => {}
-      _ => return "`${__nameOf<T>()}.${f.name}` can't be a cell, which holds a number, a `bool`, text, a union of names, or a type of one of those"
+      Shape.Scalar(_) | Shape.Enum(_) => {}
+      _ => return "`${nameOf<T>()}.${f.name}` can't be a cell, which holds a number, a `bool`, text, a union of names, or a type of one of those"
     }
   }
   return None
 }
 
 // The fields of `T`, which must be a record of values that fit in one cell.
-fn recordOf<T>(): List<__ShapeField> {
+fn recordOf<T>(): List<Field> {
   // Never run: it's here for the build to ask `Row`'s rule in what's made of this for `T`. Where no build asks it, the panic below says the same.
   match type T { _ => if false { let _: Row<T> = Row(0) } }
   if let why = rowProblem<T>(0) { panic(why) }
-  let types = __types()
-  let __Shape.Record(fields) = cellShape(__describe<T>(types), types) else { panic("a row is read into a record") }
+  let types = shape.types()
+  let Shape.Record(fields) = cellShape(shape.of<T>(types), types) else { panic("a row is read into a record") }
   return fields
 }
 
 fn headerOf(field: string, renamed: List<(string, string)>): string { return renamed.find(pair => pair[1] == field)?.[0] ?? field }
 
 // Which field each header column is for.
-fn columnsOf(header: List<string>, fields: List<__ShapeField>, renamed: List<(string, string)>): Result<List<Column>, string> {
+fn columnsOf(header: List<string>, fields: List<Field>, renamed: List<(string, string)>): Result<List<Column>, string> {
   let out = MutList.empty<Column>()
   let seen = MutSet.empty<string>()
   for name in header {
@@ -335,10 +336,10 @@ fn columnsOf(header: List<string>, fields: List<__ShapeField>, renamed: List<(st
     }
     if seen.has(field.name) { return Err("the header has `${name}` twice") }
     seen.add(field.name)
-    out.push(Column { header: name, field: field.name, blank: field.hasDefault || field.shape is __Shape.Maybe(_) })
+    out.push(Column { header: name, field: field.name, blank: field.hasDefault || field.shape is Shape.Optional(_) })
   }
   for f in fields {
-    if !seen.has(f.name) && !f.hasDefault && !(f.shape is __Shape.Maybe(_)) {
+    if !seen.has(f.name) && !f.hasDefault && !(f.shape is Shape.Optional(_)) {
       return Err("the header has no `${headerOf(f.name, renamed)}`, and what it has is ${header.map(h => "`${h}`").join(", ")}")
     }
   }
@@ -348,7 +349,7 @@ fn columnsOf(header: List<string>, fields: List<__ShapeField>, renamed: List<(st
 // Records as `T`s from text that arrives a piece at a time, as `Reader` returns rows. After an `Err` it's done.
 pub mutable opaque type Decoder<T> = {
   reader: Reader,
-  fields: List<__ShapeField>,
+  fields: List<Field>,
   renamed: List<(string, string)>,
   read: fn(List<string>, List<int>, __Decoding): T?,
   var columns: List<Column>?,

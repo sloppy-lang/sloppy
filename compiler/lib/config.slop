@@ -30,6 +30,7 @@ import std/collections { MutMap, Map }
 import std/env
 import std/fs
 import std/io { stderr }
+import std/shape { Field, Shape, Types }
 
 fn systemEnvironment(name: string): string? { return env.get(name) }
 
@@ -54,8 +55,8 @@ pub type File<T: Marshal>(string) where fileProblem<T>(self)
 // environment may give it.
 fn fileProblem<T: Marshal>(path: string): string? {
   if !__askedInABuild() { return None }
-  let types = __types()
-  let shape = __describe<T>(types)
+  let types = shape.types()
+  let shape = shape.of<T>(types)
   let problems = MutList.empty<string>()
   let base = if fs.exists(path) { [path] } else { [] }
   if !base.isEmpty() { misfits<T>(base, shape, types, problems) }
@@ -72,7 +73,7 @@ fn fileProblem<T: Marshal>(path: string): string? {
   return if problems.length == 0 { None } else { Some(problems.freeze().join("\n")) }
 }
 
-fn misfits<T: Marshal>(files: List<string>, shape: __Shape, types: __Types, problems: MutList<string>) {
+fn misfits<T: Marshal>(files: List<string>, shape: Shape, types: Types, problems: MutList<string>) {
   let found = MutList.empty<string>()
   let at = MutMap.empty<string, string>()
   var wire = __Wire.Fields(Map.empty())
@@ -95,8 +96,8 @@ pub fn loadFrom<T: Marshal>(path: string, env: string? = None, profiles: List<st
   let problems = MutList.empty<string>()
   let at = MutMap.empty<string, string>()
   var wire = __Wire.Fields(Map.empty())
-  let types = __types()
-  let shape = __describe<T>(types)
+  let types = shape.types()
+  let shape = shape.of<T>(types)
   if fs.exists(path) { wire = read(path, wire, shape, types, at, problems) }
   for profile in profiles ?? named(environment("SLOPPY_PROFILE") ?? "") {
     let file = profilePath(path, profile)
@@ -133,7 +134,7 @@ fn profilePath(path: string, profile: string): string {
   return "${path.slice(0, to: dot)}.${profile}${path.slice(dot)}"
 }
 
-fn read(path: string, onto: __Wire, shape: __Shape, types: __Types, at: MutMap<string, string>, problems: MutList<string>): __Wire {
+fn read(path: string, onto: __Wire, shape: Shape, types: Types, at: MutMap<string, string>, problems: MutList<string>): __Wire {
   let text = fs.readText(path) else e {
     problems.push("${path}: ${e.message()}")
     return onto
@@ -150,7 +151,7 @@ fn read(path: string, onto: __Wire, shape: __Shape, types: __Types, at: MutMap<s
 // What a file's text sets, and into `lines` where each value is, as the `Reader` below has it. In a program that imports `yaml`, `config_yaml.slop`
 // reads a file whose name ends in `.yaml` or `.yml` as YAML here, with `shape` saying where a `1.10` is text. Any other program has no YAML reader in it.
 // `config_toml.slop` does the same for `.toml`.
-fn layer(path: string, text: string, shape: __Shape, types: __Types, lines: MutMap<string, string>): Result<__Wire, string> {
+fn layer(path: string, text: string, shape: Shape, types: Types, lines: MutMap<string, string>): Result<__Wire, string> {
   if path.endsWith(".yaml") || path.endsWith(".yml") || path.endsWith(".toml") { return Err("${path}: a YAML or TOML file is read in a program that imports `yaml` or `toml`, and this one doesn't") }
   let reader = Reader { text, source: path, at: 0, line: 1, lineStart: 0, lines }
   return reader.fields("", None, 0, 0)
@@ -166,9 +167,9 @@ fn merge(under: __Wire, over: __Wire): __Wire {
   return over
 }
 
-type Setting = { path: List<string>, name: string, shape: __Shape }
+type Setting = { path: List<string>, name: string, shape: Shape }
 
-fn fromEnvironment(wire: __Wire, shape: __Shape, prefix: string, environment: fn(string): string?, types: __Types, at: MutMap<string, string>, problems: MutList<string>): __Wire {
+fn fromEnvironment(wire: __Wire, shape: Shape, prefix: string, environment: fn(string): string?, types: Types, at: MutMap<string, string>, problems: MutList<string>): __Wire {
   let found = MutList.empty<Setting>()
   settings(shape, [], prefix, types, [], found)
   let taken = MutMap.empty<string, string>()
@@ -189,22 +190,22 @@ fn fromEnvironment(wire: __Wire, shape: __Shape, prefix: string, environment: fn
 }
 
 // What can be set from outside: anything that's one value, in records all the way down.
-fn settings(shape: __Shape, path: List<string>, name: string, types: __Types, seen: List<string>, out: MutList<Setting>) {
+fn settings(shape: Shape, path: List<string>, name: string, types: Types, seen: List<string>, out: MutList<Setting>) {
   match shape {
-    __Shape.Named(id) => {
+    Shape.Ref(id) => {
       if seen.contains(id) { return }
       if let found = types.named.get(id) { settings(found.shape, path, name, types, seen.add(id), out) }
     }
-    __Shape.Maybe(inner) => { settings(inner, path, name, types, seen, out) }
-    __Shape.Secret(inner) => { settings(inner, path, name, types, seen, out) }
-    __Shape.Record(fields) => {
+    Shape.Optional(inner) => { settings(inner, path, name, types, seen, out) }
+    Shape.Secret(inner) => { settings(inner, path, name, types, seen, out) }
+    Shape.Record(fields) => {
       for f in fields {
         let part = upperSnake(f.name)
         settings(f.shape, path.add(f.name), if name.isEmpty() { part } else { "${name}_${part}" }, types, seen, out)
       }
     }
-    __Shape.Prim(_) => { out.push(Setting { path, name, shape }) }
-    __Shape.Names(_) => { out.push(Setting { path, name, shape }) }
+    Shape.Scalar(_) => { out.push(Setting { path, name, shape }) }
+    Shape.Enum(_) => { out.push(Setting { path, name, shape }) }
     _ => {}
   }
 }
@@ -214,9 +215,9 @@ fn upperSnake(name: string): string { // `poolSize` is `POOL_SIZE`, and `userID`
 }
 
 // Converts to what the type wants. What can't be converted stays text, and reading then reports it as wrong.
-fn fromText(text: string, shape: __Shape): __Wire {
+fn fromText(text: string, shape: Shape): __Wire {
   match shape {
-    __Shape.Prim(kind) => {
+    Shape.Scalar(kind) => {
       if kind == "string" || kind == "Char" { return __Wire.Text(text) }
       if kind == "bool" {
         if text == "true" { return __Wire.Flag(true) }
@@ -240,32 +241,32 @@ fn escaped(key: string): string { return key.replace("~", "~0").replace("/", "~1
 fn pointerOf(path: List<string>): string { return path.map(p => "/${escaped(p)}").join("") }
 
 // A misspelt key would otherwise do nothing at all.
-fn refuseUnknown(wire: __Wire, shape: __Shape, pointer: string, types: __Types, at: MutMap<string, string>, problems: MutList<string>) {
+fn refuseUnknown(wire: __Wire, shape: Shape, pointer: string, types: Types, at: MutMap<string, string>, problems: MutList<string>) {
   match shape {
-    __Shape.Named(id) => {
+    Shape.Ref(id) => {
       if let found = types.named.get(id) { refuseUnknown(wire, found.shape, pointer, types, at, problems) }
     }
-    __Shape.Maybe(inner) => { refuseUnknown(wire, inner, pointer, types, at, problems) }
-    __Shape.Secret(inner) => { refuseUnknown(wire, inner, pointer, types, at, problems) }
-    __Shape.Items(inner) | __Shape.Unique(inner) => {
+    Shape.Optional(inner) => { refuseUnknown(wire, inner, pointer, types, at, problems) }
+    Shape.Secret(inner) => { refuseUnknown(wire, inner, pointer, types, at, problems) }
+    Shape.List(inner) | Shape.Set(inner) => {
       if let __Wire.Items(items) = wire {
         for i, item in items { refuseUnknown(item, inner, "${pointer}/${i}", types, at, problems) }
       }
     }
-    __Shape.Tuple(shapes) => {
+    Shape.Tuple(shapes) => {
       if let __Wire.Items(items) = wire {
         for i, item in items {
           if i < shapes.length { refuseUnknown(item, shapes[i], "${pointer}/${i}", types, at, problems) }
         }
       }
     }
-    __Shape.Keyed(inner) => {
+    Shape.Map(_, inner) => {
       if let __Wire.Fields(fields) = wire {
         for entry in fields.entries() { refuseUnknown(entry.value, inner, "${pointer}/${escaped(entry.key)}", types, at, problems) }
       }
     }
-    __Shape.Record(known) => { refuseKeys(wire, known, [], pointer, types, at, problems) }
-    __Shape.Variants(variants) => {
+    Shape.Record(known) => { refuseKeys(wire, known, [], pointer, types, at, problems) }
+    Shape.Union(variants) => {
       if let __Wire.Fields(fields) = wire, let __Wire.Text(tag) = fields.get("type") ?? __Wire.Absent {
         if let variant = variants.find(v => v.name == tag) { refuseKeys(wire, variant.fields, ["type"], pointer, types, at, problems) }
       }
@@ -274,7 +275,7 @@ fn refuseUnknown(wire: __Wire, shape: __Shape, pointer: string, types: __Types, 
   }
 }
 
-fn refuseKeys(wire: __Wire, known: List<__ShapeField>, also: List<string>, pointer: string, types: __Types, at: MutMap<string, string>, problems: MutList<string>) {
+fn refuseKeys(wire: __Wire, known: List<Field>, also: List<string>, pointer: string, types: Types, at: MutMap<string, string>, problems: MutList<string>) {
   let __Wire.Fields(fields) = wire else { return }
   for entry in fields.entries() {
     let here = "${pointer}/${escaped(entry.key)}"

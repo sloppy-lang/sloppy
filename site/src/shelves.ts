@@ -5,7 +5,7 @@ import { packages } from "./library";
 const written = [
   { name: "Always there", packages: ["prelude"] },
   { name: "Basics", packages: ["collections", "tasks", "test", "time", "math", "decimal", "money", "uuid", "random", "regex", "crypto", "resilience", "cache"] },
-  { name: "Data", packages: ["json", "csv", "xml", "xsd", "yaml", "toml", "format", "proto", "semver", "binary", "gzip", "zstd", "brotli", "archive", "zip", "tar"] },
+  { name: "Data", packages: ["json", "shape", "csv", "xml", "xsd", "yaml", "toml", "format", "proto", "semver", "binary", "gzip", "zstd", "brotli", "archive", "zip", "tar"] },
   { name: "Web", packages: ["http", "fetch", "url", "html", "openapi", "grpc", "jwt", "session", "oidc", "s3", "mail"] },
   { name: "Programs", packages: ["fs", "io", "env", "program", "cli", "term", "config", "log", "otel", "process", "system", "paths", "watch", "net", "container", "build", "gherkin"] },
   { name: "Databases", packages: ["sql", "queue", "notify", "dynamicsql", "pgparse"] },

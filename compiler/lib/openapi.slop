@@ -38,6 +38,7 @@ import std/http
 import std/json as jsonText
 import std/collections { MutMap, MutSet, Map }
 import std/fs
+import std/shape { Field, Named, Shape, Types, Variant }
 
 pub fn bearer(): http.Scheme { return http.Scheme { name: "bearer", how: [("type", "http"), ("scheme", "bearer")] } } // `Authorization: Bearer ...`
 pub fn header(header: string): http.Scheme { return http.Scheme { name: header, how: [("type", "apiKey"), ("in", "header"), ("name", header)] } } // a key in this header
@@ -48,7 +49,7 @@ pub fn cookie(cookie: string): http.Scheme { return http.Scheme { name: cookie, 
 // be one of those or this panics, so there's a document for each, with what that version has. The version is shown as the first showable resolver has it, as a
 // header or a path prefix, for the routes after `versions`. A `resolver` can't be shown, since what it reads is only in its code.
 pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, description: string = ""): string {
-  let types = __types()
+  let types = shape.types()
   let described = routesIn(api.notes.routes, api.versioning, version).map(op => (op, op.shapes(types), op.refusals.map(r => r(types))))
   let problems = requestProblems(types)
   let format = api.format ?? jsonText.format()
@@ -160,6 +161,37 @@ fn defaulted(schema: __Wire, default: __Wire): __Wire {
   return plus(schema, [("default", default)])
 }
 
+// A rule's limits in JSON Schema's words, in the rule's order. A word can only appear once in an object, so a repeat, as a prefix and a suffix are both a
+// `pattern`, goes in an `allOf` after the rest.
+fn limitWords(limits: List<shape.Limit>): List<(string, __Wire)> {
+  let out = MutList.empty<(string, __Wire)>()
+  let again = MutList.empty<__Wire>()
+  for limit in limits {
+    let (word, value) = limitWord(limit)
+    if out.any(said => said[0] == word) {
+      again.push(__object([(word, value)]))
+    } else {
+      out.push((word, value))
+    }
+  }
+  if !again.isEmpty() { out.push(("allOf", __Wire.Items(again.freeze()))) }
+  return out.freeze()
+}
+
+fn limitWord(limit: shape.Limit): (string, __Wire) {
+  return match limit {
+    .Minimum(n) => ("minimum", __Wire.Number(n))
+    .ExclusiveMinimum(n) => ("exclusiveMinimum", __Wire.Number(n))
+    .Maximum(n) => ("maximum", __Wire.Number(n))
+    .ExclusiveMaximum(n) => ("exclusiveMaximum", __Wire.Number(n))
+    .MultipleOf(n) => ("multipleOf", __Wire.Number("${n}"))
+    .MinLength(n) => ("minLength", __Wire.Number("${n}"))
+    .MaxLength(n) => ("maxLength", __Wire.Number("${n}"))
+    .Pattern(p) => ("pattern", __Wire.Text(p))
+    .AnyOf(sides) => ("anyOf", __Wire.Items(sides.map(side => __object(limitWords(side)))))
+  }
+}
+
 fn sorted(entries: MutMap<string, __Wire>): __Wire {
   return __object(entries.keys().sortedBy(k => k).map(k => (k, entries.get(k).expect("it's one of its keys"))))
 }
@@ -203,7 +235,7 @@ fn capitalized(word: string): string {
 
 // A component's key can only have letters, digits and `._-`. `Page<shop.User>` is `PageUser` while nothing else wants that name; then both are qualified by where
 // they're from, so a key doesn't depend on which was added first.
-fn schemaKeys(types: __Types): Map<string, string> {
+fn schemaKeys(types: Types): Map<string, string> {
   let shortest = MutMap.empty<string, int>()
   shortest.put(PROBLEM, 1)
   for id in types.named.keys() { shortest.update(keyOf(id, qualified: false), n => (n ?? 0) + 1) }
@@ -239,19 +271,19 @@ let PROBLEM = "ProblemDetails"
 
 // What a 400 of `http`'s own lists: each a `format.Problem`, with `in` for where it was found, which `http` adds as it writes one. There's no type to
 // describe for that, so it's described here, as `RequestProblem`.
-fn requestProblems(types: __Types): __Shape {
-  let __Shape.Named(all) = __describe<Problems>(types) else { panic("`format.Problems` has a name") }
-  let __Shape.Record(outer) = types.named.get(all).expect("it's just been described").shape else { panic("`format.Problems` is a record") }
-  let __Shape.Items(__Shape.Named(id)) = outer[0].shape else { panic("`format.Problems` is a list of `format.Problem`") }
+fn requestProblems(types: Types): Shape {
+  let Shape.Ref(all) = shape.of<Problems>(types) else { panic("`format.Problems` has a name") }
+  let Shape.Record(outer) = types.named.get(all).expect("it's just been described").shape else { panic("`format.Problems` is a record") }
+  let Shape.List(Shape.Ref(id)) = outer[0].shape else { panic("`format.Problems` is a list of `format.Problem`") }
   let plain = types.named.get(id).expect("it's just been described")
-  let __Shape.Record(fields) = plain.shape else { panic("`format.Problem` is a record") }
-  let place = fields[0] with { name: "in", doc: "Where it was found. One that a handler found has none.", shape: __Shape.Names(["path", "query", "body"]), hasDefault: true }
-  types.named.put("http.RequestProblem", plain with { name: "http.RequestProblem", shape: __Shape.Record(fields.add(place)) })
-  return __Shape.Record([outer[0] with { shape: __Shape.Items(__Shape.Named("http.RequestProblem")) }])
+  let Shape.Record(fields) = plain.shape else { panic("`format.Problem` is a record") }
+  let place = fields[0] with { name: "in", doc: "Where it was found. One that a handler found has none.", shape: Shape.Enum(["path", "query", "body"]), hasDefault: true }
+  types.named.put("http.RequestProblem", plain with { name: "http.RequestProblem", shape: Shape.Record(fields.add(place)) })
+  return Shape.Record([outer[0] with { shape: Shape.List(Shape.Ref("http.RequestProblem")) }])
 }
 
 mutable type Writer = {
-  types: __Types,
+  types: Types,
   keys: Map<string, string>,
   schemas: MutMap<string, __Wire>,
   schemes: MutMap<string, __Wire>,
@@ -263,14 +295,14 @@ mutable type Writer = {
 }
 
 // Follows what `id` is made of, which for `Marshal<Wire>` or a new type is its wire form.
-fn Writer.resolved(self, shape: __Shape): __Shape {
+fn Writer.resolved(self, shape: Shape): Shape {
   return match shape {
-    __Shape.Named(id) => self.resolved(self.named(id).shape)
+    Shape.Ref(id) => self.resolved(self.named(id).shape)
     other => other
   }
 }
 
-fn Writer.named(self, id: string): __Named { return self.types.named.get(id).expect("everything has been described by now") }
+fn Writer.named(self, id: string): Named { return self.types.named.get(id).expect("everything has been described by now") }
 
 fn Writer.ref(self, id: string): __Wire {
   self.waiting.push(id)
@@ -304,7 +336,7 @@ fn plus(schema: __Wire, more: List<(string, __Wire)>): __Wire {
 
 // A union whose variants hold something is a `oneOf` with a `discriminator`, which is what a client's generator needs to make a union it can tell apart by its
 // tag. A discriminator's `mapping` is to schemas with names, so each variant is a schema of its own, `Delivery.Courier` for `Delivery`'s, as the program writes it.
-fn Writer.unionSchema(self, key: string, variants: List<__ShapeVariant>): __Wire {
+fn Writer.unionSchema(self, key: string, variants: List<Variant>): __Wire {
   let refs = MutList.empty<__Wire>()
   let mapping = MutList.empty<(string, __Wire)>()
   for v in variants {
@@ -316,45 +348,45 @@ fn Writer.unionSchema(self, key: string, variants: List<__ShapeVariant>): __Wire
   return __object([("oneOf", __Wire.Items(refs.freeze())), ("discriminator", __object([("propertyName", text(self.tag)), ("mapping", __object(mapping.freeze()))]))])
 }
 
-fn Writer.namedSchema(self, key: string, named: __Named): __Wire {
+fn Writer.namedSchema(self, key: string, named: Named): __Wire {
   // A file in a form, which is the part's content and nothing a client writes as an object.
   if named.name == "http.Upload" { return __object([("type", text("string")), ("format", text("binary")), ("description", text("A file, as a part of the form"))]) }
   if named.name == "json.Number" { return __object([("type", text("number"))]) }
   let more = MutList.empty<(string, __Wire)>()
-  let said = [named.doc, named.message].filter(part => !part.isEmpty()).join("\n\n")
+  let said = [named.doc, named.rule.message].filter(part => !part.isEmpty()).join("\n\n")
   if !said.isEmpty() { more.push(("description", text(said))) }
-  if !named.code.isEmpty() { more.push(("x-problem-code", text(named.code))) }
+  if !named.rule.code.isEmpty() { more.push(("x-problem-code", text(named.rule.code))) }
   // The two `time` types that match JSON Schema formats. A `ZonedDateTime` has a zone after its offset, and the others have no offset.
   if named.name == "time.PlainDate" { more.push(("format", text("date"))) }
   if named.name == "time.Instant" { more.push(("format", text("date-time"))) }
-  for (word, value) in named.limits { more.push((word, value)) }
+  for (word, value) in limitWords(named.rule.limits) { more.push((word, value)) }
   let schema = match named.shape {
-    __Shape.Variants(variants) => self.unionSchema(key, variants)
-    __Shape.Record(fields) => self.objectSchema(fields, [], of: named.name)
+    Shape.Union(variants) => self.unionSchema(key, variants)
+    Shape.Record(fields) => self.objectSchema(fields, [], of: named.name)
     _ => self.schema(named.shape)
   }
   if let object = self.xml.get("${named.name} ") { more.push(("xml", object)) }
   return plus(schema, more.freeze())
 }
 
-fn Writer.schema(self, shape: __Shape): __Wire {
+fn Writer.schema(self, shape: Shape): __Wire {
   return match shape {
-    __Shape.Nothing | __Shape.Anything | __Shape.Unknown(_) => __object([]) // the last is only ever an error, which goes in `failures` below
-    __Shape.Either(members) => __object([("oneOf", __Wire.Items(members.map(member => self.schema(member))))]) // an error's members go in `failures` too, and the rest can be told apart, as `Marshal` ensures
-    __Shape.Prim(name) => if name == "Decimal" && self.numbers { __object([("type", text("number"))]) } else { primSchema(name) }
-    __Shape.Maybe(inner) => __object([("oneOf", __Wire.Items([self.schema(inner), __object([("type", text("null"))])]))])
-    __Shape.Items(inner) => __object([("type", text("array")), ("items", self.schema(inner))])
-    __Shape.Unique(inner) => plus(self.schema(__Shape.Items(inner)), [("uniqueItems", __Wire.Flag(true))])
-    __Shape.Tuple(items) => {
+    Shape.Nothing | Shape.Any | Shape.Unknown(_) => __object([]) // the last is only ever an error, which goes in `failures` below
+    Shape.OneOf(members) => __object([("oneOf", __Wire.Items(members.map(member => self.schema(member))))]) // an error's members go in `failures` too, and the rest can be told apart, as `Marshal` ensures
+    Shape.Scalar(name) => if name == "Decimal" && self.numbers { __object([("type", text("number"))]) } else { primSchema(name) }
+    Shape.Optional(inner) => __object([("oneOf", __Wire.Items([self.schema(inner), __object([("type", text("null"))])]))])
+    Shape.List(inner) => __object([("type", text("array")), ("items", self.schema(inner))])
+    Shape.Set(inner) => plus(self.schema(Shape.List(inner)), [("uniqueItems", __Wire.Flag(true))])
+    Shape.Tuple(items) => {
       let size = __Wire.Number("${items.length}")
       __object([("type", text("array")), ("prefixItems", __Wire.Items(items.map(item => self.schema(item)))), ("items", __Wire.Flag(false)), ("minItems", size), ("maxItems", size)])
     }
-    __Shape.Keyed(inner) => __object([("type", text("object")), ("additionalProperties", self.schema(inner))])
-    __Shape.Secret(inner) => plus(self.schema(inner), [("writeOnly", __Wire.Flag(true)), ("description", text("Read as sent, and written as `***`."))])
-    __Shape.Named(id) => self.ref(id)
-    __Shape.Record(fields) => self.objectSchema(fields, [])
-    __Shape.Names(names) => __object([("type", text("string")), ("enum", __Wire.Items(names.map(text)))])
-    __Shape.Variants(variants) => __object([("oneOf", __Wire.Items(variants.map(v => described(self.objectSchema(v.fields, [(self.tag, __object([("const", text(v.name))]))]), v.doc))))])
+    Shape.Map(_, inner) => __object([("type", text("object")), ("additionalProperties", self.schema(inner))])
+    Shape.Secret(inner) => plus(self.schema(inner), [("writeOnly", __Wire.Flag(true)), ("description", text("Read as sent, and written as `***`."))])
+    Shape.Ref(id) => self.ref(id)
+    Shape.Record(fields) => self.objectSchema(fields, [])
+    Shape.Enum(names) => __object([("type", text("string")), ("enum", __Wire.Items(names.map(text)))])
+    Shape.Union(variants) => __object([("oneOf", __Wire.Items(variants.map(v => described(self.objectSchema(v.fields, [(self.tag, __object([("const", text(v.name))]))]), v.doc))))])
   }
 }
 
@@ -381,11 +413,11 @@ fn primSchema(name: string): __Wire {
   }
 }
 
-fn isOptional(shape: __Shape): bool {
+fn isOptional(shape: Shape): bool {
   return match shape {
-    __Shape.Maybe(_) => true
-    __Shape.Secret(inner) => isOptional(inner)
-    __Shape.Either(members) => members.any(isOptional)
+    Shape.Optional(_) => true
+    Shape.Secret(inner) => isOptional(inner)
+    Shape.OneOf(members) => members.any(isOptional)
     _ => false
   }
 }
@@ -409,11 +441,11 @@ fn Writer.formatted(self, of: string, field: string): bool {
 
 // A formatted field's shape: text, with no `format`, as it's RFC 3339 in JSON and the pattern in XML, and one schema can't say both. Its `xml` says the
 // pattern, as `x-format`. A format is only on a date or a time, or a `T?` or a `List` of one.
-fn asText(shape: __Shape): __Shape {
+fn asText(shape: Shape): Shape {
   return match shape {
-    __Shape.Maybe(inner) => __Shape.Maybe(asText(inner))
-    __Shape.Items(inner) => __Shape.Items(asText(inner))
-    _ => __Shape.Prim("string")
+    Shape.Optional(inner) => Shape.Optional(asText(inner))
+    Shape.List(inner) => Shape.List(asText(inner))
+    _ => Shape.Scalar("string")
   }
 }
 
@@ -431,13 +463,13 @@ fn itemsInXml(schema: __Wire, item: __Wire): __Wire {
 }
 
 // `first` goes ahead of the fields, as `type` does in a variant. `of` is the record they're of, for what a shape calls them in XML.
-fn Writer.objectSchema(self, fields: List<__ShapeField>, first: List<(string, __Wire)>, of: string = ""): __Wire {
+fn Writer.objectSchema(self, fields: List<Field>, first: List<(string, __Wire)>, of: string = ""): __Wire {
   let required = fields.filter(f => !isOptional(f.shape) && !f.hasDefault).map(f => text(self.casing.spell(f.name)))
   let properties = MutList.empty<(string, __Wire)>()
   for entry in first { properties.push(entry) }
   // A view method's value is read-only, so a client's generated type has it in responses and not in requests.
   for f in fields {
-    let schema = defaulted(described(self.schema(if self.formatted(of, f.name) { asText(f.shape) } else { f.shape }), f.doc), f.default)
+    let schema = defaulted(described(self.schema(if self.formatted(of, f.name) { asText(f.shape) } else { f.shape }), f.doc), f.__wire)
     properties.push((self.casing.spell(f.name), self.inXml(of, f.name, if f.readOnly { plus(schema, [("readOnly", __Wire.Flag(true))]) } else { schema })))
   }
   let allRequired = first.map(entry => text(entry[0])).concat(required)
@@ -448,7 +480,7 @@ fn Writer.objectSchema(self, fields: List<__ShapeField>, first: List<(string, __
   return __object(out.freeze())
 }
 
-fn Writer.operation(self, op: http.__RouteNote, shapes: http.__Shapes, refusals: List<__Shape>, id: string, problems: __Shape, version: __Wire?): __Wire {
+fn Writer.operation(self, op: http.__RouteNote, shapes: http.__Shapes, refusals: List<Shape>, id: string, problems: Shape, version: __Wire?): __Wire {
   let out = MutList.empty<(string, __Wire)>()
   out.push(("operationId", text(id)))
   if let group = op.group { out.push(("tags", __Wire.Items([text(group)]))) }
@@ -466,14 +498,14 @@ fn Writer.operation(self, op: http.__RouteNote, shapes: http.__Shapes, refusals:
   return __object(out.freeze())
 }
 
-fn isNothing(shape: __Shape): bool {
+fn isNothing(shape: Shape): bool {
   return match shape {
-    __Shape.Nothing => true
+    Shape.Nothing => true
     _ => false
   }
 }
 
-fn Writer.requestBody(self, shape: __Shape, kinds: List<string>): __Wire? {
+fn Writer.requestBody(self, shape: Shape, kinds: List<string>): __Wire? {
   if isNothing(shape) { return None }
   let schema = self.schema(shape)
   let content = __object(kinds.map(kind => (kind, __object([("schema", schema)]))))
@@ -496,10 +528,10 @@ fn Writer.parameters(self, pattern: string, shapes: http.__Shapes): List<__Wire>
     }
   }
   match self.resolved(shapes.query) {
-    __Shape.Record(query) => {
-      for f in query { out.push(parameter(self.casing.spell(f.name), "query", f.doc, defaulted(self.schema(withoutNull(f.shape)), f.default), required: !isOptional(f.shape) && !f.hasDefault)) }
+    Shape.Record(query) => {
+      for f in query { out.push(parameter(self.casing.spell(f.name), "query", f.doc, defaulted(self.schema(withoutNull(f.shape)), f.__wire), required: !isOptional(f.shape) && !f.hasDefault)) }
     }
-    __Shape.Keyed(_) => {
+    Shape.Map(_, _) => {
       out.push(plus(parameter("query", "query", "", self.schema(self.resolved(shapes.query)), required: false), [("style", text("form")), ("explode", __Wire.Flag(true))]))
     }
     _ => {}
@@ -507,17 +539,17 @@ fn Writer.parameters(self, pattern: string, shapes: http.__Shapes): List<__Wire>
   return out.freeze()
 }
 
-fn Writer.fieldsOf(self, shape: __Shape): List<__ShapeField> {
+fn Writer.fieldsOf(self, shape: Shape): List<Field> {
   return match self.resolved(shape) {
-    __Shape.Record(fields) => fields
+    Shape.Record(fields) => fields
     _ => []
   }
 }
 
 // A path or query value is there or it isn't; it can't be null.
-fn withoutNull(shape: __Shape): __Shape {
+fn withoutNull(shape: Shape): Shape {
   return match shape {
-    __Shape.Maybe(inner) => inner
+    Shape.Optional(inner) => inner
     other => other
   }
 }
@@ -534,7 +566,7 @@ fn parameter(name: string, where: string, doc: string, schema: __Wire, required:
 
 type Answer = { status: string, doc: string, kind: string, schema: __Wire? }
 
-fn Writer.responses(self, op: http.__RouteNote, shapes: http.__Shapes, refusals: List<__Shape>, problems: __Shape): __Wire {
+fn Writer.responses(self, op: http.__RouteNote, shapes: http.__Shapes, refusals: List<Shape>, problems: Shape): __Wire {
   let answers = MutList.empty<Answer>()
   answers.push(self.success(shapes.ok))
   if !isNothing(shapes.body) || !isNothing(shapes.path) || !isNothing(shapes.query) { answers.push(self.invalidRequest(problems)) }
@@ -564,13 +596,13 @@ fn Writer.response(self, answers: List<Answer>, example: __Wire?, kinds: List<st
   return __object(out.freeze())
 }
 
-fn Writer.success(self, ok: __Shape): Answer {
+fn Writer.success(self, ok: Shape): Answer {
   if isNothing(ok) { return Answer { status: "204", doc: "Nothing to send back", kind: "", schema: None } }
   match ok {
     // A type that sends its own status, as `http.created` does. `http` decides by whether it has these, as it does for an error.
-    __Shape.Named(id) => {
+    Shape.Ref(id) => {
       let named = self.named(id)
-      let methods = named.says.map(s => s.method)
+      let methods = named.literals.map(s => s.method)
       if methods.contains("status") && methods.contains("headers") { return Answer { status: statusSaid(named, "") ?? "2XX", doc: saidBy(named, "doc", "") ?? "Success", kind: saidBy(named, "kind", "") ?? "application/json", schema: Some(self.schema(named.shape)) } }
     }
     _ => {}
@@ -578,18 +610,18 @@ fn Writer.success(self, ok: __Shape): Answer {
   return Answer { status: "200", doc: "Success", kind: "application/json", schema: Some(self.schema(ok)) }
 }
 
-fn Writer.invalidRequest(self, problems: __Shape): Answer {
+fn Writer.invalidRequest(self, problems: Shape): Answer {
   return Answer { status: "400", doc: "invalid_request", kind: "application/problem+json", schema: Some(self.problem("InvalidRequestProblem", "Every problem found with the request, all at once.", Some("400"), Some("invalid_request"), self.fieldsOf(problems))) }
 }
 
 // What a client receives for each kind of error, as `http` writes it.
-fn Writer.failures(self, shape: __Shape, into: MutList<Answer>) {
+fn Writer.failures(self, shape: Shape, into: MutList<Answer>) {
   match shape {
-    __Shape.Nothing => {}
-    __Shape.Either(members) => {
+    Shape.Nothing => {}
+    Shape.OneOf(members) => {
       for m in members { self.failures(m, into) }
     }
-    __Shape.Named(id) => {
+    Shape.Ref(id) => {
       let named = self.named(id)
       if implementsHttpError(named) {
         self.httpErrors(id, named, into)
@@ -605,17 +637,17 @@ fn Writer.failures(self, shape: __Shape, into: MutList<Answer>) {
 }
 
 // `http` decides by whether a type's declaration names `http.HttpError`, which is how an error's contents are allowed to reach a client; having a `status` and a
-// `code` isn't enough. `__describe` reports that as a method called `http.HttpError`, which no real method can be.
-fn implementsHttpError(named: __Named): bool { return named.says.any(s => s.method == "http.HttpError") }
+// `code` isn't enough.
+fn implementsHttpError(named: Named): bool { return named.interfaces.contains("http.HttpError") }
 
-fn says(named: __Named, one: string, other: string): bool {
-  let methods = named.says.map(s => s.method)
+fn says(named: Named, one: string, other: string): bool {
+  let methods = named.literals.map(s => s.method)
   return methods.contains(one) && methods.contains(other)
 }
 
 // A method's literal, preferring the variant's own if it has one.
 // What a type's `status` says, as its number: `return .NotFound` is `404`.
-fn statusSaid(named: __Named, variant: string): string? {
+fn statusSaid(named: Named, variant: string): string? {
   let said = saidBy(named, "status", variant) else { return None }
   if !said.startsWith(".") { return Some(said) }
   inline for v in variantsOf<http.Status>() {
@@ -624,32 +656,32 @@ fn statusSaid(named: __Named, variant: string): string? {
   return None
 }
 
-fn saidBy(named: __Named, method: string, variant: string): string? {
-  for s in named.says {
+fn saidBy(named: Named, method: string, variant: string): string? {
+  for s in named.literals {
     if s.method == method && s.variant == variant { return s.value }
   }
-  for s in named.says {
+  for s in named.literals {
     if s.method == method && s.variant.isEmpty() { return s.value }
   }
   return None
 }
 
-fn Writer.httpErrors(self, id: string, named: __Named, into: MutList<Answer>) {
+fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>) {
   let key = self.keys.get(id).expect("everything has been described by now")
-  let add = (name: string, variant: string, fields: List<__ShapeField>, tagged: bool) => {
+  let add = (name: string, variant: string, fields: List<Field>, tagged: bool) => {
     let status = statusSaid(named, variant)
     let code = saidBy(named, "code", variant)
     let schema = self.problem("${key}${name}Problem", named.doc, status, code, fields, tagged: if tagged { Some(variant) } else { None })
     into.push(Answer { status: status ?? "default", doc: code ?? "An error", kind: "application/problem+json", schema: Some(schema) })
   }
-  match self.resolved(__Shape.Named(id)) {
-    __Shape.Variants(variants) => {
+  match self.resolved(Shape.Ref(id)) {
+    Shape.Union(variants) => {
       for v in variants { add(v.name, v.name, v.fields, true) }
     }
-    __Shape.Names(names) => {
+    Shape.Enum(names) => {
       for name in names { add(name, name, [], false) }
     }
-    _ => add("", "", self.fieldsOf(__Shape.Named(id)), false)
+    _ => add("", "", self.fieldsOf(Shape.Ref(id)), false)
   }
 }
 
@@ -661,7 +693,7 @@ let ENVELOPE = ["type", "title", "status", "code"]
 
 // The envelope every problem has, with what's specific to this one beside it. What `http` won't let an error replace isn't listed here either: a union's tag when
 // it's `type`.
-fn Writer.problem(self, key: string, doc: string, status: string?, code: string?, fields: List<__ShapeField>, tagged: string? = None): __Wire {
+fn Writer.problem(self, key: string, doc: string, status: string?, code: string?, fields: List<Field>, tagged: string? = None): __Wire {
   self.defineOnce(PROBLEM, problemEnvelope())
   let own = MutList.empty<(string, __Wire)>()
   if let s = status {

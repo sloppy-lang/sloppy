@@ -117,7 +117,8 @@ build/sloppy build --release -o "$work/reads" tests/xml/reads_only.slop || exit 
 build/sloppy build --release -o "$work/answers" "$work/answers.slop" || exit 1
 writer=$(($(stat -c %s "$work/answers") - $(stat -c %s "$work/reads")))
 check "so answering in XML once adds the writer, $writer bytes, which never answering doesn't have" [ "$writer" -gt 20000 ]
-sed 's|//.*||' lib/xml_shape.slop >"$work/code"
+# It imports only `shape`, which describes a type and reaches nothing outside the program either.
+sed 's|//.*||; /^import std\/shape as described *$/d' lib/xml_shape.slop >"$work/code"
 check "the library reaches no file, socket, process or C" sh -c "! grep -nE '(^|[^A-Za-z.])(fs|env|stdin|stdout|stderr|program)\.|^import |^extern |blocking fn' '$work/code'"
 # A format's reader and writer are only in a program that gives a field one: the same server with dates and no format has none of it. `json.Format`'s own rule is a `__where_Format` too, so that name isn't looked for.
 sed 's/, format: "[^"]*"//' tests/xml/server.slop >"$work/unformatted.slop"

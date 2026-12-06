@@ -31,48 +31,29 @@ lower_marshal :: proc(file: ^Source_File, ast: ^File_AST) {
 			continue
 		}
 		text := marshal_source(file, ast, d)
-		if text != "" do parse_generated(file, strings.concatenate({text, describe_source(file, ast, d)}, context.temp_allocator), d.pos, d.end, ast)
+		if text != "" do parse_generated(file, text, d.pos, d.end, ast)
 	}
 }
 
-// What the type is on the wire, for callers that must say so with no value to look at. Generated beside the others, since it comes from the same place. Nothing calls it
-// unless a program asks, and only what's reached gets as far as C.
-@(private = "file")
-describe_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> string {
+// What a type's declaration says that no field or variant can: what its rule allows, as `ruleOf<T>()` gives it, and what its methods return where
+// that's written as a literal, as `literalsOf<T>()` does. Made the first time code generation asks, like the wire methods, so a program that never
+// asks has none of it. See `make_fact_methods`.
+fact_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	self := self_source(d)
-	fmt.sbprintf(&b, "fn %s.__describe(__t: __Types): __Shape {{\nlet __name = __nameOf<%s>()\nif __t.begin(__name) {{\n__t.define(__name, %s, ", d.name, self, quoted(comment_at(file.text, d.pos.offset)))
-	says := says_marshal(d)
-	wire: ^Type_Expr
-	if says != nil {
-		if name := says.v.(Type_Name); len(name.args) > 0 do wire = name.args[0]
+	if d.rule != nil {
+		strings.write_string(&b, "fn ")
+		strings.write_string(&b, d.name)
+		strings.write_string(&b, ".__rule(): __Rule {\nreturn __Rule { limits: [")
+		write_rule_limits(&b, ast, d, d.rule)
+		fmt.sbprintf(&b, "], code: %s, message: %s }\n}\n", quoted(d.rule_code), quoted(d.rule_message))
 	}
-	switch {
-	case wire != nil:
-		fmt.sbprintf(&b, "__describe<%s>(__t)", source_of(file, wire))
-	case d.kind == .Distinct:
-		fmt.sbprintf(&b, "__describe<%s>(__t)", source_of(file, d.target))
-	case d.kind == .Record:
-		strings.write_string(&b, "__Shape.Record(")
-		write_shape_fields(&b, file, d.fields, d.derived != nil && !d.derived.changes ? d : nil)
-		strings.write_string(&b, ")")
-	case:
-		write_union_shape(&b, file, d)
-	}
-	strings.write_string(&b, ", [")
-	write_rule_limits(&b, ast, d, d.rule)
-	fmt.sbprintf(&b, "], %s, %s, [", quoted(d.rule_code), quoted(d.rule_message))
-	// What its methods say (as a status) is only for a type that says what it is on the wire. Whether it's an `http.HttpError`, which `openapi`
-	// goes by for an error as `http` does, depends only on what its declaration names. That's said as `http.HttpError`, a name no method can have.
-	declared := says != nil || names_http_error(d) || d.kind == .Distinct && !d.is_opaque && d.target != nil && is_primitive_name(d.target)
-	if declared do write_says(&b, ast, d)
-	if names_http_error(d) do strings.write_string(&b, "__said(\"http.HttpError\", \"\", None), ")
-	strings.write_string(&b, "])\n}\nreturn __Shape.Named(__name)\n}\n")
+	said := strings.builder_make(context.temp_allocator)
+	write_says(&said, ast, d)
+	if strings.builder_len(said) > 0 do fmt.sbprintf(&b, "fn %s.__literals(): List<__Literal> {{\nreturn [%s]\n}}\n", d.name, strings.to_string(said))
 	return strings.to_string(b)
 }
 
 // A field's or variant's own comment, if it's on a line of its own: on a shared line, the comment is about the type or the one before.
-@(private = "file")
 own_comment :: proc(file: ^Source_File, at: Pos) -> string {
 	start := at.offset
 	for start > 0 && file.text[start - 1] != '\n' do start -= 1
@@ -80,28 +61,7 @@ own_comment :: proc(file: ^Source_File, at: Pos) -> string {
 	return before == "" || before == "|" ? comment_at(file.text, at.offset) : ""
 }
 
-// `view` is given only for a view's fields: what one of its methods gave is `readOnly`, so a client is given it and isn't asked for it, and a
-// field with no comment of its own in the view gets its record's.
-@(private = "file")
-write_shape_fields :: proc(b: ^strings.Builder, file: ^Source_File, fields: []Field_Decl, view: ^Type_Decl = nil) {
-	strings.write_string(b, "[")
-	for f, i in fields {
-		doc := own_comment(file, f.pos)
-		called := false
-		if view != nil {
-			called = view_calls(view, f.name)
-			if doc == "" do doc = record_comment(file, view, f.name, called)
-		}
-		// A default that's written as a value is said with the field, for a document to give. Any other is only known to be there.
-		given := ""
-		if f.default != nil && is_written_value(f.default) do given = fmt.tprintf(", default: __marshal<%s>(%s)", source_of(file, f.type), default_source(file, f))
-		fmt.sbprintf(b, "%s__shapeField(%s, %s, __describe<%s>(__t)%s%s%s)", i > 0 ? ", " : "", quoted(key_of(f)), quoted(doc), source_of(file, f.type), f.default != nil ? ", hasDefault: true" : "", given, called ? ", readOnly: true" : "")
-	}
-	strings.write_string(b, "]")
-}
-
 // Whether an expression is a number, text, true or false, a variant's name, or a list of those: what it is without running anything.
-@(private = "file")
 is_written_value :: proc(e: ^Expr) -> bool {
 	#partial switch v in e.v {
 	case Int_Lit, Float_Lit, Bool_Lit, Dot_Name: return true
@@ -114,9 +74,8 @@ is_written_value :: proc(e: ^Expr) -> bool {
 	return false
 }
 
-// What the record a view is of says about a view field's source: that field's own comment, or the method's.
-@(private = "file")
-record_comment :: proc(file: ^Source_File, view: ^Type_Decl, name: string, called: bool) -> string {
+// What the record a view is of says about a view field's source: that field's own comment, or the method's. `ast` is the view's package's.
+record_comment :: proc(file: ^Source_File, ast: ^File_AST, view: ^Type_Decl, name: string, called: bool) -> string {
 	target := view.derived.target
 	if target == nil do return ""
 	from := name
@@ -132,41 +91,17 @@ record_comment :: proc(file: ^Source_File, view: ^Type_Decl, name: string, calle
 		if m, ok := info.methods[from]; ok && m.decl != nil do return comment_at(source.text, m.decl.pos.offset)
 		return ""
 	}
-	for p in c.pkg.ast.fns do if p.owner == target.name && p.name == from && !p.is_generated do return comment_at(source.text, p.pos.offset)
+	for p in ast.fns do if p.owner == target.name && p.name == from && !p.is_generated do return comment_at(source.text, p.pos.offset)
 	return ""
 }
 
-@(private = "file")
-write_union_shape :: proc(b: ^strings.Builder, file: ^Source_File, d: ^Type_Decl) {
-	only_names := true
-	for v in d.variants do only_names = only_names && len(v.fields) == 0 && len(v.payload) == 0
-	if only_names {
-		strings.write_string(b, "__Shape.Names([")
-		for v, i in d.variants do fmt.sbprintf(b, "%s%s", i > 0 ? ", " : "", quoted(v.name))
-		strings.write_string(b, "])")
-		return
-	}
-	strings.write_string(b, "__Shape.Variants([")
-	for v, i in d.variants {
-		fmt.sbprintf(b, "%s__shapeVariant(%s, %s, ", i > 0 ? ", " : "", quoted(v.name), quoted(own_comment(file, v.pos)))
-		if len(v.payload) > 0 {
-			fmt.sbprintf(b, "[__shapeField(\"value\", \"\", __describe<%s>(__t))])", source_of(file, v.payload[0]))
-		} else {
-			write_shape_fields(b, file, v.fields)
-			strings.write_string(b, ")")
-		}
-	}
-	strings.write_string(b, "])")
-}
-
-// One thing read from a rule: JSON Schema's word for it, and the Sloppy that makes its value.
+// One thing read from a rule, as the Sloppy that makes its `Limit`: `.Minimum("1")`.
 @(private = "file")
 Rule_Limit :: struct {
-	word:  string,
 	value: string,
 }
 
-// What can be read from a rule, in JSON Schema's words. Each readable part of an `&&` is said and the rest left out, so what's said can be looser than the rule but never tighter:
+// What can be read from a rule, as `Limit`s. Each readable part of an `&&` is said and the rest left out, so what's said can be looser than the rule but never tighter:
 // a client is never told to refuse what a server would take. That's why an `||` is all or nothing: leaving out one side would refuse what that side allows.
 @(private = "file")
 write_rule_limits :: proc(b: ^strings.Builder, ast: ^File_AST, d: ^Type_Decl, rule: ^Expr) {
@@ -176,21 +111,11 @@ write_rule_limits :: proc(b: ^strings.Builder, ast: ^File_AST, d: ^Type_Decl, ru
 	strings.write_string(b, limits_source(limits[:]))
 }
 
-// As list entries. A word can only appear once in an object, so a repeat (a prefix and a suffix are both `pattern`) goes in an `allOf`.
+// As list entries, in the order the rule has them. The same kind twice, as a prefix and a suffix are both a `Pattern`, is both.
 @(private = "file")
 limits_source :: proc(limits: []Rule_Limit) -> string {
 	b := strings.builder_make(context.temp_allocator)
-	again := strings.builder_make(context.temp_allocator)
-	seen := make(map[string]bool, context.temp_allocator)
-	for limit in limits {
-		if limit.word in seen {
-			fmt.sbprintf(&again, "__object([(%s, %s)]), ", quoted(limit.word), limit.value)
-			continue
-		}
-		seen[limit.word] = true
-		fmt.sbprintf(&b, "(%s, %s), ", quoted(limit.word), limit.value)
-	}
-	if strings.builder_len(again) > 0 do fmt.sbprintf(&b, "(\"allOf\", __Wire.Items([%s])), ", strings.to_string(again))
+	for limit, i in limits do fmt.sbprintf(&b, "%s%s", i > 0 ? ", " : "", limit.value)
 	return strings.to_string(b)
 }
 
@@ -229,9 +154,9 @@ read_either :: proc(ast: ^File_AST, d: ^Type_Decl, rule: ^Expr, digits: bool, ou
 		limits := make([dynamic]Rule_Limit, context.temp_allocator)
 		read_rule(ast, d, side, digits, &limits)
 		if len(limits) == 0 do return
-		fmt.sbprintf(&options, "__object([%s]), ", limits_source(limits[:]))
+		fmt.sbprintf(&options, "%s[%s]", strings.builder_len(options) > 0 ? ", " : "", limits_source(limits[:]))
 	}
-	append(out, Rule_Limit{"anyOf", fmt.tprintf("__Wire.Items([%s])", strings.to_string(options))})
+	append(out, Rule_Limit{fmt.tprintf(".AnyOf([%s])", strings.to_string(options))})
 }
 
 @(private = "file")
@@ -253,22 +178,21 @@ read_comparison :: proc(ast: ^File_AST, d: ^Type_Decl, v: Binary, digits: bool, 
 		case .Ge: op = .Le
 		}
 	}
-	number :: proc(text: string) -> string {return fmt.tprintf("__Wire.Number(%s)", quoted(text))}
 	if is_self(d, side) {
 		word: string
 		#partial switch op {
-		case .Gt: word = "exclusiveMinimum"
-		case .Ge: word = "minimum"
-		case .Lt: word = "exclusiveMaximum"
-		case .Le: word = "maximum"
+		case .Gt: word = "ExclusiveMinimum"
+		case .Ge: word = "Minimum"
+		case .Lt: word = "ExclusiveMaximum"
+		case .Le: word = "Maximum"
 		}
-		if word != "" do append(out, Rule_Limit{word, number(literal)})
+		if word != "" do append(out, Rule_Limit{fmt.tprintf(".%s(%s)", word, quoted(literal))})
 		return
 	}
 	if remainder, is_binary := side.v.(Binary); is_binary && remainder.op == .Rem {
 		divisor, is_whole := strconv.parse_i64(rule_number(ast, remainder.right))
 		if op == .Eq && literal == "0" && is_whole && divisor > 0 && is_self(d, remainder.left) && is_int_target(d) {
-			append(out, Rule_Limit{"multipleOf", number(fmt.tprintf("%d", divisor))})
+			append(out, Rule_Limit{fmt.tprintf(".MultipleOf(%d)", divisor)})
 		}
 		return
 	}
@@ -285,8 +209,8 @@ read_comparison :: proc(ast: ^File_AST, d: ^Type_Decl, v: Binary, digits: bool, 
 	case .Gt: lowest = value + 1
 	case .Ge: lowest = value
 	}
-	if digits && lowest >= 0 do append(out, Rule_Limit{"minLength", number(fmt.tprintf("%d", lowest))})
-	if highest >= 0 do append(out, Rule_Limit{"maxLength", number(fmt.tprintf("%d", highest))})
+	if digits && lowest >= 0 do append(out, Rule_Limit{fmt.tprintf(".MinLength(%d)", lowest)})
+	if highest >= 0 do append(out, Rule_Limit{fmt.tprintf(".MaxLength(%d)", highest)})
 }
 
 // A method of what a type of one string holds: called on `self.0`, or on `self`, which is the same unless the type has its own method of that
@@ -326,7 +250,7 @@ read_string_rule :: proc(ast: ^File_AST, d: ^Type_Decl, rule: ^Expr, out: ^[dyna
 		case: return
 		}
 	}
-	append(out, Rule_Limit{"pattern", fmt.tprintf("__Wire.Text(%s)", quoted(pattern))})
+	append(out, Rule_Limit{fmt.tprintf(".Pattern(%s)", quoted(pattern))})
 }
 
 // Escapes only what's special in a pattern: JSON Schema's are JavaScript's, and with the `u` flag a `\` before anything else is an error.
@@ -449,7 +373,7 @@ write_says :: proc(b: ^strings.Builder, ast: ^File_AST, d: ^Type_Decl) {
 			}
 		}
 		// For what no arm covers, which isn't known unless there was a `_` arm.
-		fmt.sbprintf(b, "__said(%s, \"\", %s), ", quoted(f.name), value == "" ? "None" : fmt.tprintf("Some(%s)", quoted(value)))
+		fmt.sbprintf(b, "%s__Literal {{ method: %s, variant: \"\", value: %s }}", strings.builder_len(b^) > 0 ? ", " : "", quoted(f.name), value == "" ? "None" : fmt.tprintf("Some(%s)", quoted(value)))
 	}
 }
 
@@ -460,7 +384,7 @@ write_arm :: proc(b: ^strings.Builder, method: string, p: ^Pattern, value: strin
 	case Pat_Alt:
 		for option in v.options do write_arm(b, method, option, value)
 	case Pat_Ctor:
-		if len(v.parts) > 0 do fmt.sbprintf(b, "__said(%s, %s, Some(%s)), ", quoted(method), quoted(v.parts[len(v.parts) - 1]), quoted(value))
+		if len(v.parts) > 0 do fmt.sbprintf(b, "%s__Literal {{ method: %s, variant: %s, value: Some(%s) }}", strings.builder_len(b^) > 0 ? ", " : "", quoted(method), quoted(v.parts[len(v.parts) - 1]), quoted(value))
 	}
 }
 
@@ -501,7 +425,7 @@ wire_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) -> string
 	case .Union: text = union_source(file, d)
 	case .Distinct: text = new_type_source(file, ast, d)
 	}
-	return text == "" ? "" : strings.concatenate({text, describe_source(file, ast, d)}, context.temp_allocator)
+	return text
 }
 
 // Whether a type is on the wire without saying so, judged by its declaration before what it's made of is known: a record, union or type of one value
@@ -533,7 +457,7 @@ has_own_form :: proc(ast: ^File_AST, d: ^Type_Decl) -> bool {
 }
 
 // The methods generated for every type on the wire. Their bodies are checked when code generation first reaches one.
-WIRE_METHODS :: []string{"__marshal", "__unmarshal", "__writeJson", "__readJson", "__writeJsonSpelled", "__readJsonSpelled", "__describe", "__into", "__unmarshalInto", "__readJsonInto", "__readJsonSpelledInto"}
+WIRE_METHODS :: []string{"__marshal", "__unmarshal", "__writeJson", "__readJson", "__writeJsonSpelled", "__readJsonSpelled", "__into", "__unmarshalInto", "__readJsonInto", "__readJsonSpelledInto", "__rule", "__literals"}
 
 is_wire_method :: proc(name: string) -> bool {
 	for m in WIRE_METHODS do if m == name do return true
@@ -1290,9 +1214,6 @@ tuple_marshal_source :: proc() -> string {
 			for i in 0 ..< size do fmt.sbprintf(&b, "if sl_json_in_item(r) <= 0 {{ return None }}\nlet __a%d = %s<T%d>(r) else {{ return None }}\n", i, reader, i)
 			fmt.sbprintf(&b, "if sl_json_in_item(r) != 0 {{ return None }}\nreturn Some((%s))\n}}\n", strings.to_string(built))
 		}
-		fmt.sbprintf(&b, "fn __describe%s<%s>(t: __Types): __Shape {{\nreturn __Shape.Tuple([", name, tuple)
-		for i in 0 ..< size do fmt.sbprintf(&b, "%s__describe<T%d>(t)", i > 0 ? ", " : "", i)
-		strings.write_string(&b, "])\n}\n")
 	}
 	return strings.to_string(b)
 }

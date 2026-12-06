@@ -1126,6 +1126,7 @@ LANGUAGE_WORDS :: [][2]string {
 	{"inline", "Reading types at compile time"},
 	{"fieldsOf", "Reading types at compile time"},
 	{"variantsOf", "Reading types at compile time"},
+	{"typeArgsOf", "Reading types at compile time"},
 	{"cases", "Tests"},
 	{"fixture", "Tests"},
 	{"provide", "Tests"},

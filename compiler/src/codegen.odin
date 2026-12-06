@@ -254,6 +254,8 @@ Gen :: struct {
 	reached_from: int, // where the work item being generated started in it
 	ids_taken: map[int]Taken_Id, // by `stable_id`, what each number was given to
 	contents:  map[u64]bool, // by `content_id`, hashes of what's been named
+	laid_out:  map[^Fn_Info]string, // what a function returns as constant data, as `returned_data` lays it out once
+	interfaces_laid_out: map[string]string, // `interfacesOf`'s lists, by the names in them
 	// For a debugger, in a build that's for one: what each C type and function is in the source, as entries of the Python dicts `sloppy_load` takes,
 	// and the typedefs that give a type of one value a name of its own in C, by the type's key. See `write_debug_script`.
 	debug_types: strings.Builder,
@@ -579,6 +581,9 @@ mono :: proc(t: ^Type) -> ^Type {
 
 @(private = "file")
 unique_type_name :: proc(info: ^Named_Info) -> string {
+	// A prelude type that only a library's import names, as `Html` or `shape`'s `Limit`, goes by that library's name where the program has a type of its own
+	// called the same.
+	if info.is_prelude && c.root != nil && info.name in c.root.types && needs_import(info) do return tprintf("%s:%s", prelude_library(info.name), info.name)
 	if info.pkg == nil || info.pkg == c.root || info.is_prelude do return info.name
 	return tprintf("%s:%s", package_key(info.pkg), info.name)
 }
@@ -6961,6 +6966,12 @@ checked_in_place :: proc(f: ^Fn_Info, receiver: string, args: []string, pos: Pos
 // look afterwards: `MutList.push`, and one that only compares and reads lengths, as `isEmpty` does.
 @(private = "file")
 never_unwinds :: proc(f: ^Fn_Info) -> bool {
+	// What a type's declaration says, which only makes values. `nameOf` isn't one of them, as the C of what called it before `shape` was is kept as it was.
+	if f.owner == nil && f.library == "prelude" {
+		switch f.name {
+		case "docOf", "interfacesOf", "ruleOf", "literalsOf", "__noRule", "__noLiterals": return true
+		}
+	}
 	if f.owner == nil || f.library != "prelude" && !is_decimal_pkg(f.pkg) do return false
 	if f.decl.body == nil {
 		switch f.owner.name {
@@ -9524,36 +9535,6 @@ unmarshal_union :: proc(inst: ^Instance, t: ^Type) -> string {
 	return strings.clone(strings.to_string(b))
 }
 
-// `__describe<T>` is the same call for any `T`, like `__marshal`, but for any `T` at all: what has no wire form says so, since a route's errors needn't be `Marshal`.
-// A union of errors goes round one member at a time, as the rest of it is a `T` like any other.
-@(private = "file")
-describe_call :: proc(inst: ^Instance) -> string {
-	t := canon(inst.to[0])
-	generic :: proc(name: string, to: []^Type) -> string {
-		f := marshal_helper(name)
-		return aprintf("  return %s(a0);\n", instance(f, f.tparams, to).name)
-	}
-	#partial switch t.kind {
-	case .Void, .Never:
-		return generic("__describeNothing", nil)
-	case .Prim:
-		if t.prim == .Decimal do return aprintf("  return %s(a0);\n", decimal_wire("__describe").name)
-		return aprintf("  return %s(a0, %s);\n", instance(marshal_helper("__describePrim"), nil, nil).name, string_literal(type_name(t)))
-	case .Set:
-		rest := len(t.members) == 2 ? t.members[1] : make_set(t.members[1:])
-		return generic("__describeEither", []^Type{t.members[0], rest})
-	case .Named, .Variant:
-		if t.info.is_prelude {
-			name := t.info == option_info ? "__describeOption" : tprintf("__describe%s", t.info.name)
-			if name in c.prelude.fns do return generic(name, t.args)
-		} else if can_be_written(t) {
-			make_wire_methods(t.info)
-			if f, ok := t.info.methods["__describe"]; ok do return aprintf("  return %s(a0);\n", instance(f, t.info.params, t.args).name)
-		}
-	}
-	return aprintf("  return %s(a0, %s);\n", instance(marshal_helper("__describeUnknown"), nil, nil).name, string_literal(described_name(t)))
-}
-
 // Whether a type can be written. Every record and union is generated for it, but only some can be: one that holds a function can't.
 @(private = "file")
 can_be_written :: proc(t: ^Type) -> bool {
@@ -9620,6 +9601,76 @@ holds_bytes :: proc(t: ^Type, seen: ^map[^Named_Info]bool) -> bool {
 		if info.kind == .Distinct && info.base != nil do return holds_bytes(subst(info.base, info.params, t.args), seen)
 	}
 	return false
+}
+
+// A `List<string>` laid out once, as a constant one is, for a builtin that returns one.
+@(private = "file")
+constant_strings :: proc(inst: ^Instance, names: []string) -> string {
+	ret_ct := ctype(inst.ret)
+	items := strings.builder_make(context.temp_allocator)
+	for name in names do sbprintf(&items, "%s, ", string_literal(name))
+	item_ct := ctype(canon(inst.ret.args[0]))
+	id := content_id("items", tprintf("%s[%d]%s", item_ct.name, len(names), strings.to_string(items)))
+	sbprintf(&g.protos, "static %s items_%d[%d]%s;\n", item_ct.name, id, max(len(names), 1), len(names) > 0 ? tprintf(" = {{%s}}", strings.to_string(items)) : "")
+	list := content_id("const", tprintf("%s {%d items_%d", ret_ct.name, len(names), id))
+	sbprintf(&g.protos, "static %s const_%d = {{%s, .f_length = %d, .cap = %d, .items = items_%d}};\n", strings.trim_suffix(ret_ct.name, " *"), list, IMMORTAL_HEADER, len(names), len(names), id)
+	return aprintf("  return (&const_%d);\n", list)
+}
+
+// What a function of no parameters returns, laid out as constant data, where its body is only `return` of literal data that's been checked: or "".
+@(private = "file")
+returned_data :: proc(f: ^Fn_Info) -> string {
+	if f.decl == nil || f.decl.body == nil || len(f.decl.body.stmts) != 1 || len(f.decl.args) != 0 || f.state != .Done do return ""
+	r, is_return := f.decl.body.stmts[0].v.(Return_Stmt)
+	if !is_return || r.value == nil || r.value.type == nil || !is_literal_data(r.value) || !resolved_data(r.value) do return ""
+	// Its text is written where it's used, as nothing in it is made at run time, so it needs no function of its own to be in.
+	if laid, ok := g.laid_out[f]; ok do return laid
+	fc: Fn_Ctx
+	saved := g.fc
+	if g.fc == nil do g.fc = &fc
+	defer g.fc = saved
+	laid := constant_data(r.value, r.value.type)
+	g.laid_out[f] = laid
+	return laid
+}
+
+// Whether literal data has been checked where it's written, as a generic type's method is checked for each type instead, and only literals,
+// variants and lists are in it.
+@(private = "file")
+resolved_data :: proc(e: ^Expr) -> bool {
+	if e == nil || e.type == nil do return false
+	#partial switch v in e.v {
+	case Int_Lit, Float_Lit, Bool_Lit, Char_Lit:
+		return true
+	case String_Lit:
+		return len(v.parts) == 0
+	case List_Lit:
+		for item in v.items do if !resolved_data(item) do return false
+		return true
+	case Record_Lit:
+		if _, ok := e.res.(Res_Record); !ok do return false
+		for field in v.fields do if !resolved_data(field.value) do return false
+		return true
+	case Call:
+		res, ok := e.res.(Res_Variant_Call)
+		if !ok do return false
+		for slot in res.slots do if !resolved_data(slot) do return false
+		return true
+	case Ident, Field_Expr, Dot_Name:
+		_, is_unit := e.res.(Res_Unit)
+		return is_unit
+	}
+	return false
+}
+
+// A declared type's own comment, as `sloppy doc` reads it, or nothing for a type nobody declared, as `int` or `A | B`. A variant is its union, as in `nameOf`.
+@(private = "file")
+type_doc :: proc(t: ^Type) -> string {
+	if t.kind != .Named && t.kind != .Variant || t.info == nil do return ""
+	info := t.info
+	if info.pkg == nil || info.pkg.file == nil do return ""
+	if info.type_decl == nil do return ""
+	return comment_at(info.pkg.file.text, info.type_decl.pos.offset)
 }
 
 @(private = "file")
@@ -9739,10 +9790,45 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 	case ".__readJsonSpelled":
 		if t := canon(inst.to[0]); t.kind == .Set do return aprintf("  return %s(a0);\n", json_read_none(t).name), true
 		return aprintf("  return %s(a0);\n", marshal_target(inst, "__readJsonSpelled").name), true
-	case ".__describe":
-		return describe_call(inst), true
-	case ".__nameOf":
+	case ".nameOf":
 		return aprintf("  return %s;\n", string_literal(described_name(inst.to[0]))), true
+	case ".docOf":
+		return aprintf("  return %s;\n", string_literal(type_doc(canon(inst.to[0])))), true
+	case ".ruleOf", ".literalsOf":
+		// What only a type's declaration says, made for it the first time it's asked: see `make_fact_methods`. A type with nothing to say gets the prelude's.
+		method, none := f.name == "ruleOf" ? "__rule" : "__literals", f.name == "ruleOf" ? "__noRule" : "__noLiterals"
+		t := canon(inst.to[0])
+		answer := marshal_helper(none)
+		answer_inst: ^Instance
+		if (t.kind == .Named || t.kind == .Variant) && !t.info.is_prelude {
+			make_fact_methods(t.info)
+			if m, ok := t.info.methods[method]; ok && m.decl != nil && m.decl.is_generated {
+				answer = m
+				answer_inst = instance(m, t.info.params, t.args)
+			}
+		}
+		if answer_inst == nil do answer_inst = instance(answer, nil, nil)
+		// What's returned is literal data, so it's laid out once, as a top-level `let` of it is, and asking makes and counts nothing.
+		if laid := returned_data(answer); laid != "" do return aprintf("  return %s;\n", laid), true
+		return aprintf("  return %s();\n", answer_inst.name), true
+	case ".interfacesOf":
+		// What its declaration says it implements, named as `nameOf` would name each, as a list laid out once.
+		t := canon(inst.to[0])
+		names := make([dynamic]string, context.temp_allocator)
+		if (t.kind == .Named || t.kind == .Variant) && t.info != nil {
+			for target in t.info.conforms {
+				// By its name alone, as `Marshal` for `Marshal<string>`: what it implements, not how.
+				it := prune(target)
+				if it.kind != .Named || it.info == nil do continue
+				append(&names, it.info.is_prelude || it.info.pkg == nil || it.info.pkg == c.root ? it.info.name : tprintf("%s.%s", it.info.pkg.name, it.info.name))
+			}
+		}
+		// The same names are one list, however many types give them.
+		same := strings.join(names[:], "\x00")
+		if laid, ok := g.interfaces_laid_out[same]; ok do return laid, true
+		laid := constant_strings(inst, names[:])
+		g.interfaces_laid_out[strings.clone(same)] = laid
+		return laid, true
 	case ".__mark":
 		// Its being in the program is all it does: made only when something reached calls it.
 		g.marks[strings.clone(mark_key(inst))] = true
@@ -9800,14 +9886,7 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 		if t.kind == .Named && t.info.type_decl != nil && t.info.type_decl.rule != nil {
 			if reads, simple := rule_reads(t.info.type_decl); simple do names = reads
 		}
-		items := strings.builder_make(context.temp_allocator)
-		for name in names do sbprintf(&items, "%s, ", string_literal(name))
-		item_ct := ctype(canon(inst.ret.args[0]))
-		id := content_id("items", tprintf("%s[%d]%s", item_ct.name, len(names), strings.to_string(items)))
-		sbprintf(&g.protos, "static %s items_%d[%d]%s;\n", item_ct.name, id, max(len(names), 1), len(names) > 0 ? tprintf(" = {{%s}}", strings.to_string(items)) : "")
-		list := content_id("const", tprintf("%s {%d items_%d", ret_ct.name, len(names), id))
-		sbprintf(&g.protos, "static %s const_%d = {{%s, .f_length = %d, .cap = %d, .items = items_%d}};\n", strings.trim_suffix(ret_ct.name, " *"), list, IMMORTAL_HEADER, len(names), len(names), id)
-		return aprintf("  return (&const_%d);\n", list), true
+		return constant_strings(inst, names), true
 	case ".print":
 		return "  sl_print(a0);\n  return 0;\n", true
 	case "string.__asciiLower":

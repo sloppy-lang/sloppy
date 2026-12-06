@@ -72,7 +72,7 @@ fn __readJsonDecimal(r: __JsonIn): Decimal? {
   return Decimal.__parse(text).ok()
 }
 
-fn __describeDecimal(_: __Types): __Shape { return __Shape.Prim("Decimal") }
+// `shape.of<Decimal>()` is `Decimal` by name, as it's text with all its places on the wire, or a number in a format that says so.
 
 // PostgreSQL's `numeric` as its text, where `NaN` and the infinities, which a `Decimal` hasn't got, are rejected by name.
 pub fn Decimal.__fromPostgres(text: string): Result<Decimal, Error> {

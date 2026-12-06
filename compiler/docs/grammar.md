@@ -254,11 +254,11 @@ return    = 'return' expr?                       // the value has to be on the s
 while     = 'while' clause,+ block                // as an `if`'s: `expr` or 'let' pattern '=' expr
 for       = 'for' (item | lower ',' item) 'in' expr block      // with two names, the first is the position
 item      = lower | '(' pattern,+ ')'
-inline_for = 'inline' 'for' (lower | lower ',' lower) 'in' expr block   // `fieldsOf<T>()`, `variantsOf<U>()`, or a value made of `comptime` parameters
+inline_for = 'inline' 'for' (lower | lower ',' lower) 'in' expr block   // `fieldsOf<T>()`, `variantsOf<U>()`, `typeArgsOf<T>()`, or a value made of `comptime` parameters
 scope     = 'scope' NAME block
 ```
 
-- **`inline for`** is a copy of its block for each field of a record, or of a variant with named fields, checked as ordinary code for that field's type. It can only go in a function, and makes that function a template: checked as written, and again for each set of types it's called with. `f.name` is a string literal, and in `"${f.name}"` it's part of the text around it. `f.get(x)` is `x`'s field of that name. With two names, the first is an `int` literal: the field's position. `f` alone isn't a value, and `break` and `continue` can't leave the loop. Over `variantsOf<U>()` it's a copy for each variant of a union, or each member of `A | B`, and over a value it's a loop a build unrolls for a call that writes out the `comptime` parameters it's made of. It takes a name, not a pattern. `fieldsOf` and `variantsOf` mean nothing anywhere else.
+- **`inline for`** is a copy of its block for each field of a record, or of a variant with named fields, checked as ordinary code for that field's type. It can only go in a function, and makes that function a template: checked as written, and again for each set of types it's called with. `f.name` is a string literal, and in `"${f.name}"` it's part of the text around it. `f.get(x)` is `x`'s field of that name. With two names, the first is an `int` literal: the field's position. `f` alone isn't a value, and `break` and `continue` can't leave the loop. Over `variantsOf<U>()` it's a copy for each variant of a union, or each member of `A | B`, and over a value it's a loop a build unrolls for a call that writes out the `comptime` parameters it's made of. Over `typeArgsOf<T>()` it's a copy for each of `T`'s type arguments, whose `a.Type` is the type. It takes a name, not a pattern. `fieldsOf`, `variantsOf` and `typeArgsOf` mean nothing anywhere else.
 - **`inline for` where a value goes:** `T { inline for f in fieldsOf<T>() { f: value } }` makes a `T` a field at a time, and `(inline for f in fieldsOf<T>() { value })` keeps a value for each field. Its block is one value, after `f:` in a literal.
 
 - **A name or a pattern after `let`:** `let` reads a pattern when what follows starts with `(` or `.`, or is an uppercase name followed by `(`, `{` or `.`. Anything else is a name. `var` only takes a name.
@@ -643,7 +643,7 @@ These are ordinary names everywhere except here.
 | `comptime` | Before a parameter's name |
 | `scope` | As a statement, followed by a name and `{` |
 | `cases` | First in a test's block, followed by `{` on its line |
-| `inline`, `fieldsOf`, `variantsOf` | Followed by `for`, as a statement, in a record's literal or in brackets, and in that `for`'s header |
+| `inline`, `fieldsOf`, `variantsOf`, `typeArgsOf` | Followed by `for`, as a statement, in a record's literal or in brackets, and in that `for`'s header |
 | `has`, `record`, `union` | As a `match type` arm, before its `=>` or, for `has`, a method's name |
 | `where`, `Invalid` | After a type's body, and in its `else` |
 | `drops` | After `type Name` in an `extern` block |

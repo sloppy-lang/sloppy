@@ -3,8 +3,8 @@
 // without `yaml` has none of it.
 import std/yaml
 import std/collections { MutMap }
-
-fn layer(path: string, text: string, shape: __Shape, types: __Types, lines: MutMap<string, string>): Result<__Wire, string> {
+import std/shape { Shape, Types }
+fn layer(path: string, text: string, shape: Shape, types: Types, lines: MutMap<string, string>): Result<__Wire, string> {
   if !path.endsWith(".yaml") && !path.endsWith(".yml") { return previous(path, text, shape, types, lines) }
   return yaml.__settings(text, path, shape, types, lines)
 }

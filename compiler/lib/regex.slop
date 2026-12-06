@@ -94,7 +94,7 @@ fn capturesProblem<T>(pattern: string): string? {
     }
   }
   let fields = MutList.empty<(string, string, bool)>() // each name, type and whether it has a default
-  inline for f in fieldsOf<T>() { fields.push((f.name, __nameOf<f.Type>(), f.hasDefault)) }
+  inline for f in fieldsOf<T>() { fields.push((f.name, nameOf<f.Type>(), f.hasDefault)) }
   for field in fields {
     if !field[2] && !groups.contains(field[0]) { return Some("`${pattern}` has no group called `${field[0]}`, which is a field of what it's read into") }
   }

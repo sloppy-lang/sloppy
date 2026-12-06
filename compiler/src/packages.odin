@@ -1305,7 +1305,9 @@ type_in_scope_any :: proc(name: string, pos: Pos, end: int, quiet: bool) -> (^Na
 	if pin, is_pin := c.pkg.pins[name]; is_pin {
 		if t := prune(pin); t != nil && t.kind == .Named do return t.info, true
 	}
-	if info, ok := c.prelude.types[name]; ok && !(needs_import(info) && user_wrote(name, pos, end) && !namespace_imported(name, pos.offset)) do return info, true
+	// The standard library names what the prelude declares without importing the library that names it, as importing one can add to another, as
+	// `html` adds to `http`: `shape` names `Html` with no `import std/html`.
+	if info, ok := c.prelude.types[name]; ok && !(needs_import(info) && user_wrote(name, pos, end) && !namespace_imported(name, pos.offset) && c.pkg.lib == nil) do return info, true
 	written := user_wrote(name, pos, end)
 	if c.sql_pkg != nil && package_has_sql() && !written {
 		for pkg in sql_scope() do if pkg != nil {
@@ -1355,7 +1357,7 @@ fn_in_scope :: proc(name: string, pos: Pos, end: int, quiet := false) -> (^Fn_In
 @(private = "file")
 fn_in_scope_any :: proc(name: string, pos: Pos, end: int, quiet: bool) -> (^Fn_Info, bool) {
 	if f, ok := c.pkg.fns[name]; ok do return f, true
-	if f, ok := c.prelude.fns[name]; ok && !(prelude_library(name) != "" && user_wrote(name, pos, end)) do return f, true
+	if f, ok := c.prelude.fns[name]; ok && !(prelude_library(name) != "" && user_wrote(name, pos, end) && c.pkg.lib == nil) do return f, true
 	if c.sql_pkg != nil && package_has_sql() {
 		for pkg in sql_scope() do if pkg != nil {
 			if f, ok := pkg.fns[name]; ok do return f, true
@@ -1623,6 +1625,14 @@ IMPORTED_NAMES :: [][2]string {
 	{"NestedChange", "format"},
 	{"FieldPath", "format"},
 	{"Located", "format"},
+	{"nameOf", "shape"},
+	{"docOf", "shape"},
+	{"ruleOf", "shape"},
+	{"literalsOf", "shape"},
+	{"interfacesOf", "shape"},
+	{"Rule", "shape"},
+	{"Limit", "shape"},
+	{"Literal", "shape"},
 }
 
 // The library whose import names this prelude name, or "" for one every program has. A type under a namespace, as `fs.Info`, is the namespace's.

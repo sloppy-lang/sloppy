@@ -20,12 +20,12 @@ five_point_gets_no_zero	compiler/lib/yaml.slop	text.slice(point, to: exponent) }
 quoted_reads_as_a_number	compiler/lib/yaml.slop	_ => Ok(__Wire.Text(node.text() ?? ""))	_ => resolved(node.text() ?? "", node.at())
 a_string_field_gets_the_number	compiler/lib/yaml.slop	.Plain { text, at } => if wantsText(shape) { Ok(__Wire.Text(text)) } else { resolved(text, at) }	.Plain { text, at } => resolved(text, at)
 a_number_field_gets_text	compiler/lib/yaml.slop	!["int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "float", "f32", "bool"].contains(kind)	![""].contains(kind)
-a_union_name_reads_by_the_schema	compiler/lib/yaml.slop	__Shape.Names(_) => true	__Shape.Names(_) => false
+a_union_name_reads_by_the_schema	compiler/lib/yaml.slop	Shape.Enum(_) => true	Shape.Enum(_) => false
 an_optional_string_keeps_its_tilde	compiler/lib/yaml.slop	if let Node.Plain { text, .. } = node, kindOf(text) == "!!null" { return None }	if let Node.Plain { text, .. } = node, kindOf(text) == "!!nil" { return None }
 a_record_field_reads_by_the_schema	compiler/lib/yaml.slop	if let field = known.find(f => f.name == key) { return field.shape }	if let field = known.find(f => f.name == key && f.name != key) { return field.shape }
-a_list_of_strings_reads_by_the_schema	compiler/lib/yaml.slop	__Shape.Items(each) => each	__Shape.Items(_) => __Shape.Anything
-a_map_of_strings_reads_by_the_schema	compiler/lib/yaml.slop	__Shape.Keyed(inner) => return inner	__Shape.Keyed(_) => return __Shape.Anything
-a_secret_reads_by_the_schema	compiler/lib/yaml.slop	__Shape.Secret(inner) => at = inner	__Shape.Secret(_) => at = __Shape.Anything
+a_list_of_strings_reads_by_the_schema	compiler/lib/yaml.slop	Shape.List(each) => each	Shape.List(_) => Shape.Any
+a_map_of_strings_reads_by_the_schema	compiler/lib/yaml.slop	Shape.Map(_, inner) => return inner	Shape.Map(_, _) => return Shape.Any
+a_secret_reads_by_the_schema	compiler/lib/yaml.slop	Shape.Secret(inner) => at = inner	Shape.Secret(_) => at = Shape.Any
 a_key_twice_is_the_last	compiler/lib/yaml.slop	if fields.has(key) { return bad(at, "`${key}` is here twice") }	if false && fields.has(key) { return bad(at, "`${key}` is here twice") }
 a_merge_replaces_what_is_there	compiler/lib/yaml.slop	        if !fields.has(key) {	        if true {
 a_second_merge_is_taken	compiler/lib/yaml.slop	if !merges.isEmpty() { return bad(	if false && !merges.isEmpty() { return bad(

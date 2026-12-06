@@ -2772,7 +2772,7 @@ program_text :: proc(path: string) -> string {
 @(private = "file")
 pays_nothing_for_logging :: proc(t: ^testing.T, paths: []string) -> int {
 	CUT_FROM :: "// Text that's built only if the function asks for it, with `text()` or `render()`"
-	CUT_TO :: "// What a type is on the wire, for something that must say so"
+	CUT_TO :: "// What only a type's declaration says, for a program that writes something about types"
 	full := PRELUDE
 	from, to := strings.index(full, CUT_FROM), strings.index(full, CUT_TO)
 	testing.expect(t, from > 0 && to > from, "the prelude should say where to cut")
@@ -3013,7 +3013,8 @@ programs_that_describe_nothing_pay_nothing_for_it :: proc(t: ^testing.T) {
 		testing.expectf(t, state.exit_code == 0, "%s didn't generate:\n%s", path, string(stderr))
 		return string(stdout)
 	}
-	words := []string{"__describe", "__Shape", "__nameOf", "__Types", "RouteNote"}
+	// `std/shape`'s types, the prelude's for a rule and a method's literal, and what's made for a type to give them, which only `shape` asks for.
+	words := []string{"std/shape:", "/* Rule */", "/* Literal */", "_f___literals", "RouteNote"}
 	for path in ([]string{TESTS_DIR + "/run/http_typed.slop", TESTS_DIR + "/run/http_plain.slop", TESTS_DIR + "/run/marshal.slop", TESTS_DIR + "/run/http_groups.slop", TESTS_DIR + "/image/plain.slop"}) {
 		text := emit(t, path)
 		for word in words do testing.expectf(t, !strings.contains(text, word), "%s doesn't describe anything, but its C has %s", path, word)

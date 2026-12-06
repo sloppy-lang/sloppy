@@ -62,9 +62,9 @@ done
 
 build/sloppy emit-c tests/image/plain.slop >"$work/plain.c" 2>"$work/err"
 check "a program that doesn't import it has none of it" [ -s "$work/plain.c" ] && check "not even a name" sh -c "! grep -qi 'yaml' '$work/plain.c'"
-# Nothing is ever read but what it's handed: the library imports only `collections`, `format` and `json`, calls no C, and names nothing that opens a file or a socket.
+# Nothing is ever read but what it's handed: the library imports only `collections`, `format`, `json` and `shape`, calls no C, and names nothing that opens a file or a socket.
 sed 's|//.*||' lib/yaml.slop >"$work/code"
-check "the library reaches no file, socket, process or C" sh -c "! grep -nE '(^|[^A-Za-z.])(fs|env|stdin|stdout|stderr|program)\.|^extern |blocking fn' '$work/code' && [ \"\$(grep -c '^import ' '$work/code')\" = 3 ]"
+check "the library reaches no file, socket, process or C" sh -c "! grep -nE '(^|[^A-Za-z.])(fs|env|stdin|stdout|stderr|program)\.|^extern |blocking fn' '$work/code' && [ \"\$(grep -c '^import ' '$work/code')\" = 4 ]"
 
 # A program with `config` and no `import std/yaml` has no YAML reader in it, and says what a `.yaml` file needs.
 build/sloppy emit-c tests/yaml/no_import.slop >"$work/no_import.c" 2>"$work/err"

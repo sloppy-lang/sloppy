@@ -9,7 +9,7 @@ type Plain =
 
 fn ranks<U>(): List<int> {
   let out = MutList.empty<int>()
-  inline for v in variantsOf<U>() { out.push(v.rank) } // error: a variant has `name` and `of`, and not `rank`
+  inline for v in variantsOf<U>() { out.push(v.rank) } // error: a variant has `name`, `doc`, `isMember`, `of` and `Type`, and not `rank`
   return out.freeze()
 }
 

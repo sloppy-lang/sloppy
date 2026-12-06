@@ -1,0 +1,208 @@
+// A program's types written out for other languages: TypeScript declarations by `ts`, and a GraphQL schema by `graphql`, each a package that uses only
+// `std/shape`. The types are described once, by a collector whose generic method is called for each route, as a library of typed routes would.
+import catalog { Shelf }
+import graphql
+import std/shape { Shape, Types }
+import ts
+
+// A book on the shelf.
+type Book = {
+  title: string, // what's on the cover
+  // the year it came out
+  year: int = 2024,
+  isbn: Isbn,
+  tags: List<string> = [],
+  subtitle: string?,
+  publisher: Publisher,
+  rating: Rating?,
+}
+
+type Publisher = { name: string, city: string = "London" }
+
+// An ISBN-13, all digits.
+type Isbn(string) where self.length == 13 && self.isDigits() else Invalid("isbn", "an ISBN has 13 digits")
+
+// Stars, from one to five.
+type Rating(int) where self >= 1 && self <= 5
+
+type Format =
+  | Hardback
+  | Paperback
+  | Ebook
+
+// Where a book can be found.
+type Location =
+  | Shelf { aisle: int, shelf: int }
+  // lent to someone
+  | Lent(string)
+  | Lost
+
+// A category, and the ones inside it.
+type Category = { name: string, children: List<Category> }
+
+type Page<T> = { items: List<T>, next: string? }
+
+type Problem = { code: string, message: string }
+
+// What collects a route's types, as a library's routes might be told to. It's `mutable`, as what it collects into can change.
+mutable interface Collector {
+  fn route<Body, R, E>(self, method: string, path: string): Collector
+  fn lines(self): List<string>
+}
+
+// Describes each route's types into one `Types`, and lists the routes.
+type Schemas: Collector = { types: Types, routes: List<string> }
+fn Schemas.route<Body, R, E>(self, method: string, path: string): Collector {
+  let body = shape.of<Body>(self.types)
+  let gives = shape.of<R>(self.types)
+  let fails = shape.of<E>(self.types)
+  return Schemas { types: self.types, routes: self.routes.add("${method} ${path}: ${ts.typeOf(body)} -> ${ts.typeOf(gives)} | ${ts.typeOf(fails)}") }
+}
+fn Schemas.lines(self): List<string> { return self.routes }
+
+fn collect(into: Collector): Collector {
+  return into
+    .route<void, Page<Book>, Problem>("GET", "/books")
+    .route<Book, Book, Problem>("POST", "/books")
+    .route<void, Location | Format, Problem>("GET", "/books/:isbn/where")
+    .route<void, Category, Problem>("GET", "/categories")
+}
+
+// Another package's opaque union isn't a `union` here, as its variants are its own, so it's described by what it says it is on the wire.
+fn kind<T>(): string {
+  return match type T {
+    union => "union"
+    has marshal => "its own form"
+    _ => "other"
+  }
+}
+
+fn main() {
+  print("${kind<Shelf>()} ${kind<Format>()} ${ts.typeOf(shape.of<Shelf>(shape.types()))}") // expect: its own form union catalogShelf
+  let types = shape.types()
+  for line in collect(Schemas { types, routes: [] }).lines() { print(line) }
+  // expect: GET /books: void -> PageOfBook | Problem
+  // expect: POST /books: Book -> Book | Problem
+  // expect: GET /books/:isbn/where: void -> Format | Location | Problem
+  // expect: GET /categories: void -> Category | Problem
+  print(types.all().map(n => n.name).join(", ")) // expect: Page<Book>, Book, Isbn, Publisher, Rating, Problem, Format, Location, Category
+  print(ts.declarations(types))
+  // expect: /** @see Book */
+  // expect: export interface PageOfBook {
+  // expect:   items: Book[];
+  // expect:   next?: string;
+  // expect: }
+  // expect:
+  // expect: /** A book on the shelf. */
+  // expect: export interface Book {
+  // expect:   /** what's on the cover */
+  // expect:   title: string;
+  // expect:   /**
+  // expect:    * the year it came out
+  // expect:    * @default 2024
+  // expect:    */
+  // expect:   year?: number;
+  // expect:   isbn: Isbn;
+  // expect:   /** @default [] */
+  // expect:   tags?: string[];
+  // expect:   subtitle?: string;
+  // expect:   publisher: Publisher;
+  // expect:   rating?: Rating;
+  // expect: }
+  // expect:
+  // expect: /**
+  // expect:  * An ISBN-13, all digits.
+  // expect:  * an ISBN has 13 digits
+  // expect:  * @minLength 13 @maxLength 13 @pattern ^[0-9]+$
+  // expect:  */
+  // expect: export type Isbn = string;
+  // expect:
+  // expect: export interface Publisher {
+  // expect:   name: string;
+  // expect:   /** @default "London" */
+  // expect:   city?: string;
+  // expect: }
+  // expect:
+  // expect: /**
+  // expect:  * Stars, from one to five.
+  // expect:  * @minimum 1 @maximum 5
+  // expect:  */
+  // expect: export type Rating = number;
+  // expect:
+  // expect: export interface Problem {
+  // expect:   code: string;
+  // expect:   message: string;
+  // expect: }
+  // expect:
+  // expect: export type Format = "Hardback" | "Paperback" | "Ebook";
+  // expect:
+  // expect: /** Where a book can be found. */
+  // expect: export type Location = { type: "Shelf"; aisle: number; shelf: number } | { type: "Lent"; value: string } | { type: "Lost" };
+  // expect:
+  // expect: /** A category, and the ones inside it. */
+  // expect: export interface Category {
+  // expect:   name: string;
+  // expect:   children: Category[];
+  // expect: }
+  // expect:
+  print(graphql.schema(types))
+  // expect: type PageOfBook {
+  // expect:   items: [Book!]!
+  // expect:   next: String
+  // expect: }
+  // expect:
+  // expect: "A book on the shelf."
+  // expect: type Book {
+  // expect:   "what's on the cover"
+  // expect:   title: String!
+  // expect:   "the year it came out"
+  // expect:   year: Int! = 2024
+  // expect:   isbn: Isbn!
+  // expect:   tags: [String!]! = []
+  // expect:   subtitle: String
+  // expect:   publisher: Publisher!
+  // expect:   rating: Rating
+  // expect: }
+  // expect:
+  // expect: "An ISBN-13, all digits. an ISBN has 13 digits"
+  // expect: scalar Isbn @as(type: "String") @limits(minLength: 13, maxLength: 13, pattern: "^[0-9]+$")
+  // expect:
+  // expect: type Publisher {
+  // expect:   name: String!
+  // expect:   city: String! = "London"
+  // expect: }
+  // expect:
+  // expect: "Stars, from one to five."
+  // expect: scalar Rating @as(type: "Int") @limits(min: 1, max: 5)
+  // expect:
+  // expect: type Problem {
+  // expect:   code: String!
+  // expect:   message: String!
+  // expect: }
+  // expect:
+  // expect: enum Format {
+  // expect:   Hardback
+  // expect:   Paperback
+  // expect:   Ebook
+  // expect: }
+  // expect:
+  // expect: "Where a book can be found."
+  // expect: union Location = LocationShelf | LocationLent | LocationLost
+  // expect: type LocationShelf {
+  // expect:   aisle: Int!
+  // expect:   shelf: Int!
+  // expect: }
+  // expect: "lent to someone"
+  // expect: type LocationLent {
+  // expect:   value: String!
+  // expect: }
+  // expect: type LocationLost {
+  // expect:   _: Boolean
+  // expect: }
+  // expect:
+  // expect: "A category, and the ones inside it."
+  // expect: type Category {
+  // expect:   name: String!
+  // expect:   children: [Category!]!
+  // expect: }
+}

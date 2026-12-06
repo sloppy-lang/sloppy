@@ -278,6 +278,7 @@ Checker :: struct {
 	parsed:       map[string]Parsed_Package, // each directory the program imports, read and parsed by scan_for_sql, for when it's checked
 	wire_known:   map[Wire_Known]Wire_Problem, // what each type declared by its fields has been found to be on the wire, each way: see `wire_own`
 	wire_made:    map[^Named_Info]bool, // each type whose wire methods have been made since checking: see `make_wire_methods`
+	facts_made:   map[^Named_Info]bool, // each type whose `__rule` and `__literals` have been made: see `make_fact_methods`
 	delegated:    map[^Named_Info]bool, // each type of one value whose interfaces' methods have been made from what it holds: see `delegate_methods`
 	wire_edges:   map[^Type][dynamic]Wire_Edge, // what each function's `T: Marshal` is passed on to: see `wire_ways_for`
 	name_clashes: [dynamic]Name_Clash, // names declared in two files of a package, for `sloppy rename` to offer the second a name of its own
@@ -4679,7 +4680,7 @@ check_fn_body :: proc(f: ^Fn_Info) {
 		c.open_paths, c.can_pass_again = saved_paths, saved_again
 		c.in_component, c.in_fn = saved_component, saved_fn
 		// Most programs never reach one of these, so it mustn't rename everything after it in their C. As with the prelude, names only have to differ within a function.
-		if f.decl.is_generated && (f.name == "__describe" || f.decl.rule_of != nil || strings.has_prefix(f.name, "__ruleRun_")) do c.next_binding = saved_binding
+		if f.decl.is_generated && (f.name == "__rule" || f.name == "__literals" || f.decl.rule_of != nil || strings.has_prefix(f.name, "__ruleRun_")) do c.next_binding = saved_binding
 	}
 	c.in_component, c.in_fn = f.decl.is_component, f
 	// A nested check isn't inside the lambdas its caller is checking.
@@ -6680,6 +6681,9 @@ unknown_name :: proc(e: ^Expr, name: string) {
 		return
 	case "variantsOf":
 		keep_said(error(e.pos, e.end, "`variantsOf` only goes in the header of an `inline for`, or before `.length`", "Write `inline for v in variantsOf<T>() { ... }`, where `v.name` is each variant's name and `v.of(x)` is `x` as that variant, or `None`."))
+		return
+	case "typeArgsOf":
+		keep_said(error(e.pos, e.end, "`typeArgsOf` only goes in the header of an `inline for`, or before `.length`", "Write `inline for a in typeArgsOf<T>() { ... }`, where `a.Type` is each type argument, as `int` in `List<int>`."))
 		return
 	case "self":
 		error(e.pos, e.end, "there's no `self` here", "Only a method has one, when it's declared as `fn Type.name(self)`.")
@@ -9499,7 +9503,9 @@ plain_record_target :: proc(target: ^Expr, info: ^Named_Info, written: string, o
 		error(target.pos, target.end, fmt.tprintf("`%s` isn't a record, so it can't be written with `{{ ... }}`", written), info.kind == .Distinct ? fmt.tprintf("Write `%s(...)`.", written) : "")
 		return out^, false
 	}
-	if info.is_prelude && !c.in_prelude && info.name != "MapEntry" && info.name != "TaskLocal" && !info.is_tuple {
+	// What a type's declaration says, as `__rule` and `__literals` give it, is made where the type is, from what only the compiler writes.
+	written_for_facts := c.in_fn != nil && c.in_fn.decl != nil && c.in_fn.decl.is_generated && (c.in_fn.name == "__rule" || c.in_fn.name == "__literals")
+	if info.is_prelude && !c.in_prelude && info.name != "MapEntry" && info.name != "TaskLocal" && !info.is_tuple && !written_for_facts {
 		help: string
 		switch {
 		case info == redacted_info: help = "Use `Redacted.new(value)`."
@@ -12933,6 +12939,25 @@ make_wire_methods :: proc(info: ^Named_Info) {
 	}
 }
 
+// Makes a type's `__rule` and `__literals`, what `ruleOf<T>()` and `literalsOf<T>()` call, the first time code generation asks for either, in the
+// type's package. They're read from its declaration, as `fact_source` says, and their bodies wait as a wire method's do.
+make_fact_methods :: proc(info: ^Named_Info) {
+	if info == nil || info.is_prelude || info.type_decl == nil || info.pkg == nil || info.pkg.ast == nil || info in c.facts_made do return
+	c.facts_made[info] = true
+	d := info.type_decl
+	saved_pkg, saved_file, saved_prelude := c.pkg, c.file, c.in_prelude
+	defer c.pkg, c.file, c.in_prelude = saved_pkg, saved_file, saved_prelude
+	c.pkg, c.file, c.in_prelude = info.pkg, info.pkg.file, false
+	ast := info.pkg.ast
+	text := fact_source(info.pkg.file, ast, d)
+	if text == "" do return
+	before := len(ast.fns)
+	parse_generated(info.pkg.file, text, d.pos, d.end, ast)
+	for decl in ast.fns[before:] {
+		if decl.owner == d.name && decl.name not_in info.methods do info.methods[decl.name] = declare_fn(decl, info, info.params)
+	}
+}
+
 // A type's generated `__marshal` and the rest are checked the first time code generation reaches one, in the type's package: most types are
 // never written or read, and by then whatever is reached has been asked whether it can be. A generic type that doesn't say `: Marshal` has its
 // `T`s taken to be `Marshal` while these are checked, as what each turned out to be was asked where it was written or read.
@@ -13413,7 +13438,7 @@ check_marshal_conformance :: proc(info: ^Named_Info, target: ^Type) {
 	}
 	if !failed do return
 	// Its generated methods would only report the same thing again, from code nobody wrote.
-	for name in ([]string{"__marshal", "__unmarshal", "__writeJson", "__readJson", "__writeJsonSpelled", "__readJsonSpelled", "__describe"}) {
+	for name in ([]string{"__marshal", "__unmarshal", "__writeJson", "__readJson", "__writeJsonSpelled", "__readJsonSpelled"}) {
 		if f, ok := info.methods[name]; ok && f.decl.is_generated do f.decl.body = nil
 	}
 }

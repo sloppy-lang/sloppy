@@ -1,0 +1,67 @@
+// `std/shape`: what each kind of type is on the wire, and the named types it reaches, each once.
+import std/collections { Map, Set }
+import std/decimal { Decimal }
+import std/format { Redacted }
+import std/html { Html }
+import std/json
+import std/shape { Shape }
+import std/uuid { Uuid }
+
+type Celsius(float)
+
+// When it's written as text of its own.
+type Stamp: Marshal<string> = { seconds: int }
+fn Stamp.marshal(self): string { return "${self.seconds}s" }
+fn Stamp.unmarshal(raw: string): Result<Stamp> { return Ok(Stamp { seconds: 0 }) }
+
+type User = { name: string, password: Redacted<string>, joined: Stamp }
+type UserCard = view User { name, greeting }
+fn User.greeting(self): string { return "hi ${self.name}" }
+
+type Node = { value: int, next: Node? }
+
+fn show<T>(): string {
+  let types = shape.types()
+  return debug(shape.of<T>(types))
+}
+
+fn main() {
+  print(show<int>()) // expect: Scalar("int")
+  print(show<u8>()) // expect: Scalar("u8")
+  print(show<f32>()) // expect: Scalar("f32")
+  print(show<Char>()) // expect: Scalar("Char")
+  print(show<Decimal>()) // expect: Scalar("Decimal")
+  print(show<Bytes>()) // expect: Scalar("Bytes")
+  print(show<Uuid>()) // expect: Scalar("Uuid")
+  print(show<Duration>()) // expect: Scalar("string")
+  print(show<Html>()) // expect: Scalar("string")
+  print(show<json.Value>()) // expect: Ref("json.Value")
+  print(show<void>()) // expect: Nothing
+  print(show<int?>()) // expect: Optional(Scalar("int"))
+  print(show<List<bool>>()) // expect: List(Scalar("bool"))
+  print(show<Set<string>>()) // expect: Set(Scalar("string"))
+  print(show<Map<string, float>>()) // expect: Map(Scalar("string"), Scalar("float"))
+  print(show<(int, string, bool)>()) // expect: Tuple([Scalar("int"), Scalar("string"), Scalar("bool")])
+  print(show<Redacted<string>>()) // expect: Secret(Scalar("string"))
+  print(show<Result<int>>()) // expect: Unknown("Result<int, Error>")
+  print(show<fn(int): int>()) // expect: Unknown("fn(int): int")
+  print(show<int | string>()) // expect: OneOf([Scalar("int"), Scalar("string")])
+
+  let types = shape.types()
+  print(debug(shape.of<UserCard>(types))) // expect: Ref("UserCard")
+  print(debug(shape.of<Celsius>(types))) // expect: Ref("Celsius")
+  print(debug(shape.of<Node>(types))) // expect: Ref("Node")
+  for named in types.all() { print("${named.name}: ${debug(named.shape)}") }
+  // expect: UserCard: Record([Field { name: "name", doc: "", shape: Scalar("string"), hasDefault: false, readOnly: false, default: None }, Field { name: "greeting", doc: "", shape: Scalar("string"), hasDefault: false, readOnly: true, default: None }])
+  // expect: Celsius: Scalar("float")
+  // expect: Node: Record([Field { name: "value", doc: "", shape: Scalar("int"), hasDefault: false, readOnly: false, default: None }, Field { name: "next", doc: "", shape: Optional(Ref("Node")), hasDefault: false, readOnly: false, default: None }])
+  let user = shape.types()
+  let _ = shape.of<User>(user)
+  print(debug(user.get("User")?.shape)) // expect: Some(Record([Field { name: "name", doc: "", shape: Scalar("string"), hasDefault: false, readOnly: false, default: None }, Field { name: "password", doc: "", shape: Secret(Scalar("string")), hasDefault: false, readOnly: false, default: None }, Field { name: "joined", doc: "", shape: Ref("Stamp"), hasDefault: false, readOnly: false, default: None }]))
+  print(debug(user.get("Stamp")?.shape)) // expect: Some(Scalar("string"))
+  print("${user.has("User")} ${user.has("Missing")}") // expect: true false
+
+  // A `Types` can be added to by hand, as a document's own types are.
+  user.put(shape.Named { name: "Extra", doc: "made here", shape: Shape.Scalar("string"), args: [], rule: shape.ruleOf<int>(), interfaces: [], literals: [] })
+  print(user.all().map(n => n.name).join(" ")) // expect: User Stamp Extra
+}

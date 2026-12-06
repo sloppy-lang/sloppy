@@ -1,0 +1,73 @@
+---
+title: Describing types
+group: Libraries
+order: 9
+---
+
+`import std/shape` turns a type into a value a program can walk. A program that writes something about its own types, such as declarations for another language, a schema or a form, starts here. `std/openapi` is built on it.
+
+<Sample file="shapes.slop" />
+
+`shape.of<Book>(types)` returns what a `Book` is, and puts `Book` and every named type it reaches into `types`. Here that's `Book` and `Format`. The program then writes each one.
+
+## A shape
+
+A `Shape` is one of:
+
+- `Scalar(name)`, for one value: `"int"`, `"float"`, `"bool"`, `"string"` and the other primitives, `"Decimal"`, `"Bytes"` and `"Uuid"`;
+- `Optional`, `List`, `Set`, `Map` and `Tuple`, around the shapes they hold;
+- `Record(fields)`, where each `Field` has its name, its comment, its shape, and whether it has a default;
+- `Enum(names)`, for a union whose variants hold nothing;
+- `Union(variants)`, for one whose variants hold something;
+- `OneOf(shapes)`, for an `A | B`;
+- `Ref(name)`, for a named type, which `types` has;
+- `Secret`, `Any`, `Nothing` and `Unknown`.
+
+A record or a union is always a `Ref`. Its fields are in `types.get(name)`, so a type that holds itself, as a tree does, is written once.
+
+## The type as it's sent
+
+A shape is the type as it goes on the wire, so it matches what `json.encode` writes:
+
+- a field's name is its key, before a format's casing;
+- a type that says `Marshal<string>` is named, and its shape is a `string`;
+- a type of one value, such as `type Age(int)`, is named, and its shape is what it holds;
+- a `Duration` is text.
+
+A method isn't there. The exception is a view's field that a method gives, which is there with `readOnly` set.
+
+## What else a named type has
+
+Each `Named` in `types` has more than its shape:
+
+- `doc`, the comment above its declaration;
+- `args`, what a generic type was given, as `Book` in `Page<Book>`;
+- `rule`, what its `where` rule can be read as: limits such as `Minimum("1")` and `MaxLength(64)`, and the rule's message;
+- `interfaces`, what its declaration says it implements;
+- `literals`, what each of its methods returns, where that's written as a literal.
+
+A field has `doc` too. When its default is written as a value, as `2024` is, `default()` gives it as JSON.
+
+## Any type
+
+`shape.of` takes any type, with no bound. A type with no form on the wire, such as a function, is `Unknown`, so a generic function can describe whatever it's given:
+
+```slop
+import std/shape
+
+fn describe<T>(): string {
+  let types = shape.types()
+  return "${shape.of<T>(types)}"
+}
+
+fn main() {
+  print(describe<List<int>>())
+  print(describe<fn(int): int>())
+}
+```
+
+This works from a generic method of an interface too, so a library's routes can tell a collector their types.
+
+## What it costs
+
+`shape.of` is ordinary Sloppy, made of what [type inspection](/docs/comptime) gives any program. Each type it's called with is compiled once more, as any generic function is. The shape is built when it's called, and nothing is kept for a type nobody asks about. A program that never imports `std/shape` has none of it.

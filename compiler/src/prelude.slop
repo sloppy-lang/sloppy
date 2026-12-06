@@ -555,7 +555,7 @@ fn __unmarshalDuration(wire: __Wire, d: __Decoding): Duration? {
   let raw = __unmarshal<string>(wire, d) else { return None }
   return __passed(Duration.parse(raw), d)
 }
-fn __describeDuration(_: __Types): __Shape { return __Shape.Prim("string") }
+// `shape.of<Duration>()` is text, as that's how one is on the wire.
 
 // Reads `5s`, `200ms`, `1h30m`, `1.5s` or `-2m`, in `h`, `m`, `s`, `ms`, `us` and `ns`, and what `toString` writes, as `PT1H30M`.
 fn Duration.parse(given: string): Result<Duration, Error> {
@@ -2944,74 +2944,74 @@ fn __locals(): __Erased?
 fn __setLocals(frames: __Erased?)
 fn __same(a: __Erased, b: __Erased): bool
 
-// What a type is on the wire, for something that must say so without a value, as an API document does. Like `__marshal` it goes by `T`, to one of the
-// functions below or a type's own `__describe` (see marshal_lower.odin). A program that never asks reaches none of them, so it pays for none of this. It's last here
-// so it doesn't renumber the names in the C of what's above it.
-type __Shape =
-  | Nothing // `void`, and what a function that can't fail fails with
-  | Anything // a `__Wire`
-  | Prim(string) // by its name: `int`, `u8`, `string`
-  | Maybe(__Shape) // null when written, and it can be left out when read
-  | Items(__Shape)
-  | Keyed(__Shape) // a `Map`, which is an object with these values
-  | Secret(__Shape) // a `Redacted`: read as this, and always written as `***`
-  | Named(string) // one of `__Types.named`, which is how a type can hold itself
-  | Record(List<__ShapeField>)
-  | Names(List<string>) // a union of names, which is a string
-  | Variants(List<__ShapeVariant>) // a union with anything in it, which is an object with `type`
-  | Either(List<__Shape>) // `A | B`
-  | Unknown(string) // has no form on the wire, which an error needn't
-  | Unique(__Shape) // a `Set`: a list with no duplicates
-  | Tuple(List<__Shape>) // a list of exactly these, in this order
+// What only a type's declaration says, for a program that writes something about types with no value of one: `nameOf<T>()`, `docOf<T>()`, `ruleOf<T>()`,
+// `literalsOf<T>()` and `interfacesOf<T>()`. `import std/shape` names them and their types, as `shape.nameOf<T>()`, and its `shape.of<T>()` is made from them.
+//
+// Each is a function of a type and no value, as `fieldsOf<T>()` is, so a generic function asks about the `T` it was made for, after `import std/shape { docOf, nameOf }`:
+//
+//     fn label<T>(): string {
+//       let doc = docOf<T>()
+//       return if doc.isEmpty() { nameOf<T>() } else { "${nameOf<T>()}: ${doc}" }
+//     }
+//
+// `nameOf`, `docOf` and `interfacesOf` are text the compiler writes where they're called, once for each type. `ruleOf` and `literalsOf` call `__rule` and
+// `__literals`, Sloppy the compiler writes from a type's declaration the first time either is asked for that type, and checks as it checks the rest (see
+// `make_fact_methods`). Their answers are about the type as it's declared. What a value of it is on the wire is `shape.of<T>()`, which puts them together.
+//
+// What each costs is what it answers, for each type it's asked about: a literal, a list laid out once, or a call of a function that makes a `Rule` or a list.
+// Nothing is kept at run time to look a type up in, and a type nothing asks about has nothing in the program. A function that asks is made again for each
+// type it's called with, as any generic function is, and asking in an `inline for` asks for each field's type.
 
-// `readOnly` fields come from a view's methods: written, never read. `default` is there for a default written as a value, and `Absent` for any other.
-type __ShapeField = { name: string, doc: string, shape: __Shape, hasDefault: bool = false, readOnly: bool = false, default: __Wire = __Wire.Absent }
-type __ShapeVariant = { name: string, doc: string, fields: List<__ShapeField> } // a lone unnamed value is the field `value`, as it is on the wire
+// `T`'s name as a program outside writes it: `time.Instant`, `Page<User>`, `int` or `string?`, with no package for the program's own types. A variant is its union.
+// It's the same text wherever it's asked, so it can be a key: `shape` keeps each named type under it. A union of types is its members, as `A | B`.
+fn nameOf<T>(): string
 
-// What a method that only uses `self` returns, if that's written as a literal, which is all that can be known without a value. `value` is `None` otherwise,
-// and `variant` is the one variant it's for, when it's an arm of a `match self`.
-type __Said = { method: string, variant: string, value: string? }
+// The comment above `T`'s declaration, or on its line, as `sloppy doc` shows it. It's "" for a type with none, and for one nobody declared, as `int` or `A | B`.
+// A field's and a variant's are `f.doc` and `v.doc` in an `inline for`.
+fn docOf<T>(): string
 
-// `limits` are what can be read from a rule, as JSON Schema's words and their values. They can be looser than the rule, never tighter.
-type __Named = { name: string, doc: string, shape: __Shape, limits: List<(string, __Wire)>, code: string, message: string, says: List<__Said> }
+// What `T`'s `where` rule can be read as, and what its `else` says: see `Rule`. A type with no rule has no limits, and an empty code and message.
+fn ruleOf<T>(): Rule
 
-mutable type __Types = { named: MutMap<string, __Named> }
+// What each of `T`'s methods that takes only `self` returns, where that's a literal or a `match self` of them, as `fn NotFound.status(self) { return .NotFound }`.
+// Every such method is listed, with `None` where what it returns isn't a literal, so a type that has a method can be told from one that doesn't.
+fn literalsOf<T>(): List<Literal>
 
-fn __types(): __Types { return __Types { named: MutMap.empty() } }
+// The interfaces `T`'s declaration says it implements, each by name as `nameOf` writes one, as `["Marshal", "http.HttpError"]`. Having their methods isn't enough.
+// `Marshal` is there only if it's written, as every type whose parts can be encoded is one without saying so.
+fn interfacesOf<T>(): List<string>
 
-// Whether this still has to be described. It's marked from now on, so a type that contains itself stops here.
-fn __Types.begin(self, name: string): bool {
-  if self.named.has(name) { return false }
-  self.named.put(name, __Named { name, doc: "", shape: __Shape.Nothing, limits: [], code: "", message: "", says: [] })
-  return true
-}
+// What a rule says, as far as it can be read: `limits` from each comparison with a number, `length`, `%`, `startsWith`, `endsWith`, `contains` and `isDigits`,
+// and `code` and `message` from its `else`, or "" without one. The limits can be looser than the rule and never tighter, so what passes the rule passes them.
+// A rule on a record has only its `else`. `import std/shape` names it `shape.Rule`. For `type Age(int) where self >= 0 && self <= 150 else "0 to 150"`, it's
+// `Rule { limits: [.Minimum("0"), .Maximum("150")], code: "", message: "0 to 150" }`.
+type Rule = { limits: List<Limit>, code: string, message: string }
 
-fn __Types.define(self, name: string, doc: string, shape: __Shape, limits: List<(string, __Wire)>, code: string, message: string, says: List<__Said>) {
-  self.named.put(name, __Named { name, doc, shape, limits, code, message, says })
-}
+// One thing read from a rule, in the order the rule has them. A number is as JSON writes it, and a length counts characters. Only a type of one value has these.
+// `self.value.length <= 10` is `MaxLength(10)`, but `self.value.length >= 8` is nothing, as 8 bytes can be 2 characters. Beside `isDigits` a byte is a character.
+type Limit =
+  | Minimum(string) // `self >= 1`
+  | ExclusiveMinimum(string) // `self > 0`
+  | Maximum(string) // `self <= 10`
+  | ExclusiveMaximum(string) // `self < 10`
+  | MultipleOf(int) // `self % 5 == 0`, for a whole number
+  | MinLength(int) // `self.length >= 8`, said only beside `isDigits`, as `length` counts bytes
+  | MaxLength(int) // `self.length <= 64`
+  | Pattern(string) // a JavaScript regular expression the text matches: from `startsWith`, `endsWith`, `contains` or `isDigits`
+  | AnyOf(List<List<Limit>>) // `a || b`: each side's limits, said only if every side has some
+// `AnyOf` is said only where every side of the `||` has a limit, as leaving a side out would refuse what that side allows.
 
-fn __shapeField(name: string, doc: string, shape: __Shape, hasDefault: bool = false, readOnly: bool = false, default: __Wire = __Wire.Absent): __ShapeField { return __ShapeField { name, doc, shape, hasDefault, readOnly, default } }
-fn __shapeVariant(name: string, doc: string, fields: List<__ShapeField>): __ShapeVariant { return __ShapeVariant { name, doc, fields } }
-fn __said(method: string, variant: string, value: string?): __Said { return __Said { method, variant, value } }
+// A method's result, as `literalsOf` reads it: `value` is the literal it returns, written as its source has it, as `".NotFound"`, `"404"` or `"text/csv"`, and
+// `None` if it isn't one. `variant` is the variant an arm of a `match self` is for, and "" for the method as a whole, or for what no arm covers.
+// `fn Missing.status(self): http.Status { return .NotFound }` is `Literal { method: "status", variant: "", value: Some(".NotFound") }`.
+type Literal = { method: string, variant: string, value: string? }
 
-fn __describe<T>(t: __Types): __Shape
-fn __nameOf<T>(): string // with its package, unless it's the program's own, and its type arguments
-
-fn __describeNothing(_: __Types): __Shape { return __Shape.Nothing }
-fn __describe__Wire(_: __Types): __Shape { return __Shape.Anything }
-fn __describePrim(_: __Types, name: string): __Shape { return __Shape.Prim(name) }
-fn __describeUnknown(_: __Types, name: string): __Shape { return __Shape.Unknown(name) }
-fn __describeOption<U>(t: __Types): __Shape { return __Shape.Maybe(__describe<U>(t)) }
-fn __describeList<U>(t: __Types): __Shape { return __Shape.Items(__describe<U>(t)) }
-fn __describeMap<K, V>(t: __Types): __Shape { return __Shape.Keyed(__describe<V>(t)) }
-fn __describeRedacted<U>(t: __Types): __Shape { return __Shape.Secret(__describe<U>(t)) }
-fn __describeEither<A, B>(t: __Types): __Shape {
-  let first = __describe<A>(t)
-  return match __describe<B>(t) {
-    __Shape.Either(rest) => __Shape.Either([first].concat(rest))
-    second => __Shape.Either([first, second])
-  }
-}
+// What the compiler's `__rule` and `__literals` are written with, by names a program's own types can't take, and what a type without them gives.
+alias __Rule = Rule
+alias __Limit = Limit
+alias __Literal = Literal
+fn __noRule(): Rule { return Rule { limits: [], code: "", message: "" } }
+fn __noLiterals(): List<Literal> { return [] }
 
 // `TaskLocal.holding` in two halves, for what can't all be inside a closure. What this returns goes back to `__setLocals` when it's over.
 fn TaskLocal.__enter(self, value: T): __Erased? {
@@ -3038,7 +3038,7 @@ fn __unmarshalHtml(_: __Wire, d: __Decoding): Html? {
   d.problem("not_readable", "HTML can't come from outside: take a string, and put it in a fragment, which escapes it")
   return None
 }
-fn __describeHtml(_: __Types): __Shape { return __Shape.Prim("string") }
+// `shape.of<Html>()` is text, as that's how it's written.
 
 // What each `${...}` of a page or a fragment becomes, once the checker knows its type and where in the markup it sits. See `check_html_part`.
 fn __htmlText(piece: Html): string { return piece.html }
@@ -3225,7 +3225,7 @@ fn __readJsonSpelledSet<U: Marshal>(r: __JsonIn): Set<U>? {
   return None
 }
 
-fn __describeSet<U>(t: __Types): __Shape { return __Shape.Unique(__describe<U>(t)) }
+// `shape.of<Set<T>>()` is a list with no item twice, as it's written.
 
 // A tuple's items, which must be exactly `size`, or `None` once the problem has been reported. Each length's own functions, as `__unmarshal__Tuple2`, are
 // generated by `tuple_marshal_source` in marshal_lower.odin, and use these.
@@ -3282,7 +3282,7 @@ fn __readJsonBytes(r: __JsonIn): Bytes? {
   return Some(Bytes(bytes))
 }
 
-fn __describeBytes(_: __Types): __Shape { return __Shape.Prim("Bytes") }
+// `shape.of<Bytes>()` is `Bytes` by name, as it's base64 text on the wire.
 
 // A UUID, as RFC 9562 has it: 128 bits, written as 36 characters in lower case, such as `0193a7b2-c4d5-7e6f-8a1b-2c3d4e5f6071`. `Uuid.v7()` makes a new one that
 // sorts by when it was made, which suits a database key, and `Uuid.v4()` makes a random one. Equal ones are `==`. On the wire it's that text, and it's what a SQL
@@ -3324,7 +3324,7 @@ fn __readJsonUuid(r: __JsonIn): Uuid? {
   let canonical = sl_uuid_parse(text) else { return None }
   return Some(Uuid(canonical))
 }
-fn __describeUuid(_: __Types): __Shape { return __Shape.Prim("Uuid") }
+// `shape.of<Uuid>()` is `Uuid` by name, as it's text on the wire.
 
 // What's at a path, as `fs.info` and `fs.listInfo` report. A link is a `Link`, whatever it points to.
 type fs.Kind =
@@ -3563,7 +3563,7 @@ fn __canBeNone<U>(): bool {
   }
 }
 
-fn __describeFieldChange<U>(t: __Types): __Shape { return __describe<U>(t) }
+// `shape.of<FieldChange<T>>()` is what a `T` is, as a change on the wire is the value or nothing.
 
 // A change's tree, with only what it sets.
 fn __marshalChanges<T: Marshal>(value: T): __Wire {
@@ -3619,7 +3619,7 @@ fn __unmarshalNestedChange<U: Marshal>(wire: __Wire, d: __Decoding): Option<Nest
   return Some(NestedChange.Merge(inner))
 }
 
-fn __describeNestedChange<U>(t: __Types): __Shape { return __Shape.Maybe(__describe<U>(t)) }
+// `shape.of<NestedChange<T>>()` is an optional `T`.
 
 // Every variable, by name. A value that isn't valid UTF-8 has U+FFFD in its place, as `env.get` gives it. A name that isn't is left out, as `env.get` can't ask for it.
 fn env.all(): Map<string, string> {
@@ -3907,7 +3907,7 @@ test fn __anyFields<T>(c: Choices): T {
     return made
   }
   __anyGaveUp()
-  panic("`any` couldn't make a `${__nameOf<T>()}` that keeps its rule, `${__ruleWritten<T>()}`, in 100 tries: give it a `test fn ${__nameOf<T>()}.any(c: test.Choices): ${__nameOf<T>()}` that makes one")
+  panic("`any` couldn't make a `${nameOf<T>()}` that keeps its rule, `${__ruleWritten<T>()}`, in 100 tries: give it a `test fn ${nameOf<T>()}.any(c: test.Choices): ${nameOf<T>()}` that makes one")
 }
 
 // A value of `T` inside the bounds `b`: between its least and most, if it's a whole number, its low and high, if it's a float, or its shortest and

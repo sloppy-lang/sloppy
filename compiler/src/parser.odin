@@ -4186,7 +4186,7 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 			args := parse_args(p)
 			note_previous(p, e)
 			// `fieldsOf<T>().length` is only known once the function is made for a type, so this makes it a template too.
-			if name, is_name := e.v.(Ident); is_name && (name.name == "fieldsOf" || name.name == "variantsOf") {
+			if name, is_name := e.v.(Ident); is_name && (name.name == "fieldsOf" || name.name == "variantsOf" || name.name == "typeArgsOf") {
 				p.ast.reads_types = true
 				if name.name == "variantsOf" do p.ast.asks_kind = true
 			}

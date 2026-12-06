@@ -56,6 +56,35 @@ In an `A | B`, each member type is a variant and `v.name` is its type's name. Th
 
 `has NAME` is about the union itself, not its members. Put `has toString` before `union` so a union with its own `toString` is matched there.
 
+## Type arguments
+
+`inline for a in typeArgsOf<T>()` is a copy for each type a generic type was given. For `Map<string, int>` that's `string` and then `int`, and for a type that isn't generic there are none. `a.Type` goes where a type goes:
+
+<Sample file="type_args.slop" />
+
+A tuple's arguments are its items. `typeArgsOf<T>().length` is how many there are.
+
+## Comments, defaults and names
+
+What a declaration says about a field or a variant is known in each copy too:
+
+- `f.doc` and `v.doc` are the comment above it, or after it on its line, or `""`;
+- `f.defaultIsLiteral` is whether its default is written as a value, such as `8080`, `"London"` or `.Small`, and not computed. `f.default` is that value;
+- `f.readOnly` is whether it's a view's field that a method gives, which is written and never read;
+- `v.isMember` is whether the union is an `A | B`, where each variant is a type of its own.
+
+`f.hasDefault`, `f.defaultIsLiteral`, `f.readOnly` and `v.isMember` decide an `if` in each copy, as `f.name == "id"` does.
+
+`import std/shape` adds functions that ask about a whole type:
+
+- `shape.nameOf<T>()` is the type's name as another package writes it, such as `"Page<Book>"` or `"time.Instant"`;
+- `shape.docOf<T>()` is the comment above its declaration;
+- `shape.ruleOf<T>()` is what its [rule](/docs/rules) can be read as: limits such as `Minimum("0")`, and its message;
+- `shape.literalsOf<T>()` is what each of its methods that takes only `self` returns, where that's a literal;
+- `shape.interfacesOf<T>()` is the interfaces its declaration names.
+
+Each is worked out when the program is compiled. `shape.of<T>()` puts them all together, as [describing types](/docs/shapes) shows.
+
 ## A variant or its union
 
 A variant passed to a function that inspects its type is the union there, through any number of generic functions in between. `kind(Shape.Dot)` matches the `union` arm.
@@ -92,6 +121,6 @@ Two things run at compile time. A [rule that calls a function](/docs/rules#a-rul
 
 An `inline for` goes in a function and nowhere else. It can't `break` or `continue`, and can't have a query in it. A function that has one must write its return type.
 
-Another package's `opaque` type exposes no fields.
+Another package's `opaque` type exposes no fields, and its union isn't a `union` to `match type`.
 
 Each type a function is called with is another copy to compile, and a copy's size grows with the fields it iterates over.

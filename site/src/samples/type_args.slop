@@ -1,0 +1,16 @@
+import std/collections { Map }
+import std/shape { nameOf }
+
+fn arguments<T>(): string {
+  let names = MutList.empty<string>()
+  inline for a in typeArgsOf<T>() {
+    names.push(nameOf<a.Type>())
+  }
+  return names.join(", ")
+}
+
+fn main() {
+  print(arguments<Map<string, List<int>>>())
+  print(arguments<(int, bool)>())
+  print("${typeArgsOf<string>().length}")
+}

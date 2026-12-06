@@ -1,0 +1,46 @@
+import std/shape { Field, Named, Shape }
+
+// A book on the shelf.
+type Book = {
+  title: string,
+  year: int = 2024, // when it came out
+  tags: List<string>,
+  format: Format?,
+}
+
+type Format =
+  | Hardback
+  | Paperback
+
+fn typeOf(of: Shape): string {
+  return match of {
+    .Scalar(name) => if name == "string" { "string" } else if name == "bool" { "boolean" } else { "number" }
+    .Optional(inner) => "${typeOf(inner)} | null"
+    .List(item) => "${typeOf(item)}[]"
+    .Ref(name) => name
+    .Enum(names) => names.map(n => "\"${n}\"").join(" | ")
+    _ => "unknown"
+  }
+}
+
+fn member(f: Field): string {
+  let optional = if f.hasDefault || f.shape is .Optional(_) { "?" } else { "" }
+  let comment = if f.doc.isEmpty() { "" } else { " // ${f.doc}" }
+  return "  ${f.name}${optional}: ${typeOf(f.shape)};${comment}"
+}
+
+fn declaration(named: Named): string {
+  let doc = if named.doc.isEmpty() { "" } else { "/** ${named.doc} */\n" }
+  return match named.shape {
+    .Record(fields) => "${doc}interface ${named.name} {\n${fields.map(f => member(f)).join("\n")}\n}"
+    other => "${doc}type ${named.name} = ${typeOf(other)};"
+  }
+}
+
+fn main() {
+  let types = shape.types()
+  let _ = shape.of<Book>(types)
+  for named in types.all() {
+    print(declaration(named))
+  }
+}

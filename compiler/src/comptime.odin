@@ -32,6 +32,7 @@ Comptime_Binding :: struct {
 	abstract:   bool, // the template's own check, where it stands for every field or variant at once
 	is_index:   bool, // `i` in `inline for i, f in ...`: an `int` literal in each pass
 	is_variant: bool, // `v` in `inline for v in variantsOf<U>()`
+	is_arg:     bool, // `a` in `inline for a in typeArgsOf<T>()`, whose `field` has the argument as its type
 	index:      int,
 	field:      Field,
 	variant:    int, // which of its union's variants `v` is
@@ -91,6 +92,7 @@ keep_said :: proc(d: ^Diagnostic) {
 Comptime_Over :: enum {
 	Fields,
 	Variants,
+	Args, // `typeArgsOf<T>()`: what a generic type was given, as `int` in `List<int>`
 }
 
 // If `e` is `fieldsOf<T>()` or `variantsOf<T>()`: its `T`, and which of the two.
@@ -102,6 +104,7 @@ comptime_header :: proc(e: ^Expr) -> (written: ^Type_Expr, over: Comptime_Over) 
 	switch name.name {
 	case "fieldsOf": return call.type_args[0], .Fields
 	case "variantsOf": return call.type_args[0], .Variants
+	case "typeArgsOf": return call.type_args[0], .Args
 	}
 	return nil, .Fields
 }
@@ -109,6 +112,8 @@ comptime_header :: proc(e: ^Expr) -> (written: ^Type_Expr, over: Comptime_Over) 
 // Why a type has no fields (or variants) to read here, or empty strings if it has them.
 @(private = "file")
 comptime_problem :: proc(t: ^Type, over: Comptime_Over) -> (message, help: string) {
+	// Any type has type arguments, as many as it was given, which for most is none.
+	if over == .Args do return "", ""
 	if over == .Variants {
 		#partial switch t.kind {
 		case .Named:
@@ -189,9 +194,21 @@ members_of :: proc(t: ^Type) -> []^Type {
 	return out
 }
 
+// What a generic type was given, in the order its declaration names them: `K` and then `V` for a `Map<K, V>`. A tuple's are its items'.
+@(private = "file")
+type_args_of :: proc(t: ^Type) -> []^Type {
+	if (t.kind == .Named || t.kind == .Variant) && t.info != nil do return t.args
+	return nil
+}
+
 @(private = "file")
 comptime_count :: proc(t: ^Type, over: Comptime_Over) -> int {
-	return len(fields_of(t)) if over == .Fields else len(variants_of(t))
+	switch over {
+	case .Fields: return len(fields_of(t))
+	case .Variants: return len(variants_of(t))
+	case .Args: return len(type_args_of(t))
+	}
+	return 0
 }
 
 // Whether a template is made for its type's arguments as well as its own: a method of a generic type. Its types are the type's and then its own,
@@ -250,7 +267,7 @@ check_inline_for :: proc(s: ^Stmt, v: For_Stmt) {
 	if v.index_name != "" do c.bindings[rawptr(uintptr(s) + 2)] = declare(v.index_name, t_int, false, v.index_pos, v.index_pos.offset + len(v.index_name))
 	b := declare(v.name, t_poison, false, v.name_pos, v.name_pos.offset + len(v.name))
 	// Once the header or the name has been said to be wrong, its uses say nothing more.
-	if written != nil && !strings.has_prefix(v.name, "__") do b.comptime = new_clone(Comptime_Binding{abstract = true, is_variant = over == .Variants, owner = t})
+	if written != nil && !strings.has_prefix(v.name, "__") do b.comptime = new_clone(Comptime_Binding{abstract = true, is_variant = over == .Variants, is_arg = over == .Args, owner = t})
 	else do b.used = true
 	c.bindings[s] = b
 	saved_loop := c.body.loop
@@ -295,9 +312,16 @@ unroll :: proc(s: ^Stmt, v: For_Stmt, written: ^Type_Expr, t: ^Type, over: Compt
 	}
 	fields: []Field
 	variants: []int
-	if over == .Fields do fields = fields_of(t)
-	else do variants = variants_of(t)
-	count := len(fields) if over == .Fields else len(variants)
+	switch over {
+	case .Fields: fields = fields_of(t)
+	case .Variants: variants = variants_of(t)
+	case .Args:
+		// Each argument is a field of no name, so `a.Type` is what `f.Type` is.
+		args := type_args_of(t)
+		fields = make([]Field, len(args))
+		for a, i in args do fields[i] = Field{name = fmt.aprintf("%d", i), type = a}
+	}
+	count := len(variants) if over == .Variants else len(fields)
 	blocks := make([]^Block, count)
 	saved_elsewhere := said_elsewhere
 	defer said_elsewhere = saved_elsewhere
@@ -314,7 +338,10 @@ unroll :: proc(s: ^Stmt, v: For_Stmt, written: ^Type_Expr, t: ^Type, over: Compt
 		b := declare(v.name, t_poison, false, v.name_pos, v.name_pos.offset + len(v.name))
 		b.used = true
 		label: string
-		if over == .Fields {
+		if over == .Args {
+			b.comptime = new_clone(Comptime_Binding{is_arg = true, index = k, field = fields[k], owner = t})
+			label = fmt.aprintf("type argument %d", k)
+		} else if over == .Fields {
 			b.comptime = new_clone(Comptime_Binding{index = k, field = fields[k], owner = t})
 			label = fmt.aprintf("field `%s`", fields[k].name)
 		} else {
@@ -452,6 +479,10 @@ comptime_ident :: proc(e: ^Expr, b: ^Binding, expected: ^Type) -> ^Type {
 		keep_said(report(c.file, e.pos, e.end, fmt.tprintf("`%s` is a variant of a type, which can't be used as a value", b.name), fmt.tprintf("`%s.name` is its name, and `%s.of(x)` is `x` as that variant, or `None`.", b.name, b.name)))
 		return t_poison
 	}
+	if b.comptime.is_arg {
+		keep_said(report(c.file, e.pos, e.end, fmt.tprintf("`%s` is a type argument, which can't be used as a value", b.name), ARG_HAS))
+		return t_poison
+	}
 	if b.comptime.abstract do return t_poison
 	return field_path(e, b)
 }
@@ -480,18 +511,104 @@ field_path :: proc(e: ^Expr, b: ^Binding) -> ^Type {
 
 // What a field is, besides its name.
 @(private = "file")
-FIELD_HAS :: "a field has `name`, `get`, `hasDefault`, `default` and `Type`"
+FIELD_HAS :: "a field has `name`, `doc`, `get`, `hasDefault`, `default`, `defaultIsLiteral`, `readOnly` and `Type`"
+
+@(private = "file")
+ARG_HAS :: "A type argument has only `Type`, which goes where a type goes, as `shape.of<a.Type>(types)`."
+
+// A field's own comment: on the line above it, or after it on its own line. A view's field with none of its own has its source's, the field's or the method's.
+@(private = "file")
+field_doc :: proc(b: ^Binding) -> string {
+	owner := b.comptime.owner
+	if owner == nil || (owner.kind != .Named && owner.kind != .Variant) || owner.info == nil || owner.info.type_decl == nil do return ""
+	info := owner.info
+	if info.pkg == nil || info.pkg.file == nil do return ""
+	d := info.type_decl
+	decls := d.fields
+	if owner.kind == .Variant {
+		if owner.variant >= len(d.variants) do return ""
+		decls = d.variants[owner.variant].fields
+	}
+	for f in decls {
+		if key_of(f) != b.comptime.field.name && f.name != b.comptime.field.name do continue
+		doc := own_comment(info.pkg.file, f.pos)
+		if doc == "" && is_view(d) && info.pkg.ast != nil do doc = record_comment(info.pkg.file, info.pkg.ast, d, f.name, view_calls(d, f.name))
+		return doc
+	}
+	return ""
+}
+
+// A variant's own comment, or for a member of `A | B`, nothing, as its type's is `docOf`'s.
+@(private = "file")
+variant_doc :: proc(b: ^Binding) -> string {
+	owner := b.comptime.owner
+	if owner == nil || owner.kind == .Set || owner.info == nil || owner.info.type_decl == nil || owner.info.pkg == nil || owner.info.pkg.file == nil do return ""
+	d := owner.info.type_decl
+	if b.comptime.variant >= len(d.variants) do return ""
+	return own_comment(owner.info.pkg.file, d.variants[b.comptime.variant].pos)
+}
+
+@(private = "file")
+is_view :: proc(d: ^Type_Decl) -> bool {
+	return d != nil && d.derived != nil && !d.derived.changes
+}
+
+// Whether a field is a view's that one of its methods gives, which is written and never read.
+@(private = "file")
+field_read_only :: proc(b: ^Binding) -> bool {
+	owner := b.comptime.owner
+	if owner == nil || owner.kind != .Named || owner.info == nil || !is_view(owner.info.type_decl) do return false
+	for f in owner.info.type_decl.fields do if key_of(f) == b.comptime.field.name || f.name == b.comptime.field.name do return view_calls(owner.info.type_decl, f.name)
+	return false
+}
+
+// Whether a field's default is written as a literal value, which means the same wherever it's evaluated: a number, text, `true` or `false`, a variant's name, or a list of those.
+@(private = "file")
+default_is_literal :: proc(b: ^Binding) -> bool {
+	return b.comptime.field.default != nil && is_written_value(b.comptime.field.default)
+}
+
+// `f.doc`, `f.readOnly` and the like: a literal in each pass, and a value of its type in the template.
+@(private = "file")
+comptime_literal :: proc(e: ^Expr, b: ^Binding, v: Expr_Variant, t: ^Type) -> ^Type {
+	if b.comptime.abstract do return t
+	append(&c.rewrites, Rewrite{e, e^})
+	e.v, e.res = v, nil
+	return t
+}
+
+@(private = "file")
+text_literal :: proc(text: string) -> Expr_Variant {
+	segments := make([]string, 1)
+	segments[0] = text
+	return String_Lit{segments = segments}
+}
 
 comptime_field :: proc(e: ^Expr, v: Field_Expr, b: ^Binding) -> ^Type {
 	b.used = true
 	v.base.res, v.base.type = Res_Local{b}, t_poison
+	if b.comptime.is_arg {
+		keep_said(report(c.file, v.name_pos, v.name_end, fmt.tprintf("a type argument has `Type`, and not `%s`", v.name), ARG_HAS))
+		return t_poison
+	}
+	if b.comptime.is_variant && (v.name == "doc" || v.name == "isMember") && !variant_has_value(b, v.name) {
+		if v.name == "doc" do return comptime_literal(e, b, b.comptime.abstract ? nil : text_literal(variant_doc(b)), t_string)
+		return comptime_literal(e, b, Bool_Lit{b.comptime.owner != nil && b.comptime.owner.kind == .Set}, t_bool)
+	}
+	if !b.comptime.is_variant {
+		switch v.name {
+		case "doc": return comptime_literal(e, b, b.comptime.abstract ? nil : text_literal(field_doc(b)), t_string)
+		case "readOnly": return comptime_literal(e, b, Bool_Lit{!b.comptime.abstract && field_read_only(b)}, t_bool)
+		case "defaultIsLiteral": return comptime_literal(e, b, Bool_Lit{!b.comptime.abstract && default_is_literal(b)}, t_bool)
+		}
+	}
 	if b.comptime.is_variant {
 		// Over a type parameter's variants, what they have is only known for each type the function is made for.
 		over_param := b.comptime.abstract && b.comptime.owner != nil && b.comptime.owner.kind == .Param && v.name != "name" && v.name != "of"
 		if v.name == "value" || variant_has_value(b, v.name) || over_param do return variant_value(e, v, b)
 		if v.name != "name" {
 			help := v.name == "of" ? fmt.tprintf("`%s.of` is called with what to ask: `%s.of(x)`.", b.name, b.name) : fmt.tprintf("`%s.name` is its name, and `%s.of(x)` is `x` as that variant, or `None`.", b.name, b.name)
-			keep_said(report(c.file, v.name_pos, v.name_end, fmt.tprintf("a variant has `name` and `of`, and not `%s`", v.name), help))
+			keep_said(report(c.file, v.name_pos, v.name_end, fmt.tprintf("a variant has `name`, `doc`, `isMember`, `of` and `Type`, and not `%s`", v.name), help))
 			return t_poison
 		}
 	} else if v.name == "hasDefault" {
@@ -573,6 +690,12 @@ variant_value :: proc(e: ^Expr, v: Field_Expr, b: ^Binding) -> ^Type {
 
 comptime_call :: proc(e: ^Expr, v: Call, callee: Field_Expr, b: ^Binding, expected: ^Type) -> ^Type {
 	b.used = true
+	if b.comptime.is_arg {
+		callee.base.res, callee.base.type = Res_Local{b}, t_poison
+		for a in v.args do check_expr(a.value, nil)
+		keep_said(report(c.file, callee.name_pos, callee.name_end, fmt.tprintf("a type argument has `Type`, and nothing to call"), ARG_HAS))
+		return t_poison
+	}
 	if b.comptime.is_variant do return variant_call(e, v, callee, b, expected)
 	// A `FieldPath` method, as `f.under(outer)`, is called on `f`'s path.
 	if callee.name != "get" && callee.name in c.prelude.types["FieldPath"].methods && !strings.has_prefix(callee.name, "__") {
@@ -739,8 +862,8 @@ decided_if :: proc(e: ^Expr, v: If_Expr) -> ^Expr {
 	return out
 }
 
-// What a condition comes to in this pass, if it's made only of what each pass knows: `i`, `f.name`, `v.name`, `f.hasDefault`,
-// `fieldsOf<T>().length`, literals, comparisons, `!`, `&&` and `||`. `asks` says whether it read any of the pass's values, since a
+// What a condition comes to in this pass, if it's made only of what each pass knows: `i`, `f.name`, `v.name`, `f.hasDefault`, `f.defaultIsLiteral`,
+// `f.readOnly`, `v.isMember`, `fieldsOf<T>().length` and the like, literals, comparisons, `!`, `&&` and `||`. `asks` says whether it read any of the pass's values, since a
 // condition of literals alone is an ordinary one.
 @(private = "file")
 known_in_pass :: proc(e: ^Expr, asks: ^bool) -> (value, known: bool) {
@@ -782,9 +905,24 @@ known_in_pass :: proc(e: ^Expr, asks: ^bool) -> (value, known: bool) {
 		return v.value, true
 	case Field_Expr:
 		b := comptime_binding_of(v.base)
-		if b == nil || b.comptime.abstract || b.comptime.is_variant || v.name != "hasDefault" do return false, false
-		asks^ = true
-		return b.comptime.field.default != nil, true
+		if b == nil || b.comptime.abstract || b.comptime.is_arg do return false, false
+		if b.comptime.is_variant {
+			if v.name != "isMember" || variant_has_value(b, v.name) do return false, false
+			asks^ = true
+			return b.comptime.owner != nil && b.comptime.owner.kind == .Set, true
+		}
+		switch v.name {
+		case "hasDefault":
+			asks^ = true
+			return b.comptime.field.default != nil, true
+		case "defaultIsLiteral":
+			asks^ = true
+			return default_is_literal(b), true
+		case "readOnly":
+			asks^ = true
+			return field_read_only(b), true
+		}
+		return false, false
 	case Unary:
 		if v.op != .Not do return false, false
 		inner, ok := known_in_pass(v.value, asks)
@@ -1012,6 +1150,8 @@ type_arm_takes :: proc(t: ^Type, test: Type_Arm_Test) -> bool {
 		return t.kind == .Named && t.info.kind == .Record || t.kind == .Variant && len(fields_of(t)) > 0
 	case .Union:
 		// Only a whole union, declared or of types as `A | B`. A variant is one of its union's values, and `variantsOf` of one gives only itself.
+		// Another package's `opaque` union isn't one here, as its variants are its own, as an opaque record isn't a `record`.
+		if t.kind == .Named && t.info.kind == .Union && t.info.is_opaque && t.info.pkg != c.pkg do return false
 		return t.kind == .Named && t.info.kind == .Union || t.kind == .Set
 	case .Has:
 		if t.kind != .Named && t.kind != .Variant && t.kind != .Prim do return false

@@ -3,7 +3,7 @@
 // decodes XML and never responds with it has no XML encoder.
 import std/xml as xmlText
 import std/io { stderr }
-
+import std/shape
 let XML_TYPE = "application/xml; charset=utf-8"
 
 // A note for a collector, told just after an `xml` route: whether it answers in JSON too, and what its shapes call each field. It's here and not in the
@@ -110,10 +110,10 @@ fn sentOf<R, Sent>(value: R): Sent {
 // Whether a handler's `R` is what the shape writes: the same type, or one that's sent as it, as `http.Created` is.
 fn sendsAs<R: Marshal, Sent: Marshal>(): bool {
   if __isType<R, Sent>() { return true }
-  let types = __types()
-  let wanted = __describe<Sent>(types)
-  return match __describe<R>(types) {
-    __Shape.Named(id) => types.named.get(id)?.shape == Some(wanted)
+  let types = shape.types()
+  let wanted = shape.of<Sent>(types)
+  return match shape.of<R>(types) {
+    .Ref(id) => types.named.get(id)?.shape == Some(wanted)
     _ => false
   }
 }
@@ -140,9 +140,9 @@ pub fn Api.xml<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void
 ): Api<Ctx> {
   let params = checkPath<Path>(pattern)
   checkQuery<Query>(pattern)
-  if !__isVoid<Body>() && body.isNone() { panic("the route `${pattern}` takes a `${__nameOf<Body>()}`, and has no `body` shape to read one with") }
-  if !__isVoid<R>() && answer.isNone() { panic("the route `${pattern}` gives a `${__nameOf<R>()}`, and has no `answer` shape to write one with") }
-  if answer.isSome() && !sendsAs<R, Sent>() { panic("the route `${pattern}` gives a `${__nameOf<R>()}`, and its `answer` shape is for a `${__nameOf<Sent>()}`") }
+  if !__isVoid<Body>() && body.isNone() { panic("the route `${pattern}` takes a `${nameOf<Body>()}`, and has no `body` shape to read one with") }
+  if !__isVoid<R>() && answer.isNone() { panic("the route `${pattern}` gives a `${nameOf<R>()}`, and has no `answer` shape to write one with") }
+  if answer.isSome() && !sendsAs<R, Sent>() { panic("the route `${pattern}` gives a `${nameOf<R>()}`, and its `answer` shape is for a `${nameOf<Sent>()}`") }
   let enter = self.enter
   let style = self.style()
   let vary = "${if json { "Vary: Accept\r\n" } else { "" }}${if let v = self.versioning { varyLine(v.resolve) } else { "" }}"

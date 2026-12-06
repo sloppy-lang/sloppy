@@ -59,8 +59,8 @@ fn bare<T>(value: T): List<string> {
   let out = MutList.empty<string>()
   inline for f in fieldsOf<T>() {
     let _ = f // a value, its path, as `FieldPath<T, F>`
-    out.push(f.nme) // error: a field has `name`, `get`, `hasDefault`, `default` and `Type`, and not `nme`
-    let _ = f.get // error: a field has `name`, `get`, `hasDefault`, `default` and `Type`, and not `get`
+    out.push(f.nme) // error: a field has `name`, `doc`, `get`, `hasDefault`, `default`, `defaultIsLiteral`, `readOnly` and `Type`, and not `nme`
+    let _ = f.get // error: a field has `name`, `doc`, `get`, `hasDefault`, `default`, `defaultIsLiteral`, `readOnly` and `Type`, and not `get`
     let _ = f.set(value) // error: `f.get(x)` is what a field can be called for
   }
   return out.freeze()
@@ -96,7 +96,7 @@ fn variantNames<T>(value: T): List<string> {
     out.push(v.name)
     if let _ = v.of(value) { out.push("this") }
     let _ = v // error: `v` is a variant of a type, which can't be used as a value
-    let _ = v.of // error: a variant has `name` and `of`, and not `of`
+    let _ = v.of // error: a variant has `name`, `doc`, `isMember`, `of` and `Type`, and not `of`
     let _ = v.get(value) // error: `v.of(x)` is what a variant can be called for
     if v.name == "Dot" { break } // error: `break` can't leave an `inline for`
   }
@@ -147,7 +147,19 @@ test "in a test" {
   }
 }
 
+// A type argument is only a type: it has `Type`, and nothing else.
+fn argsWrong<T>(): int {
+  let all = typeArgsOf<T>() // error: `typeArgsOf` only goes in the header of an `inline for`, or before `.length`
+  inline for a in typeArgsOf<T>() {
+    print(a.name) // error: a type argument has `Type`, and not `name`
+    let _ = a // error: `a` is a type argument, which can't be used as a value
+    let _ = a.get(1) // error: a type argument has `Type`, and nothing to call
+  }
+  return 0
+}
+
 fn main() {
+  let _ = argsWrong<List<int>>()
   print(names(User { name: "Ada", age: 41 }).join(","))
   let _ = notInAHeader()
 }
