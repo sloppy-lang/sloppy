@@ -1,0 +1,19 @@
+// A program that starts a child with a group of its own, which starts one of its own, for what test.sh does to the program. Both are ready once the file
+// in PROC_READY is there.
+import std/process
+
+link "support.c"
+
+extern "support.h" {
+  fn proc_hang()
+}
+
+fn main(args: List<string>): Result<void> {
+  let kind = args.get(0) ?? "group"
+  // `stubborn` ignores SIGTERM, and so does what it starts, so only SIGKILL stops them.
+  let ignores = if kind == "stubborn" { "trap '' TERM; " } else { "" }
+  let child = try process.start(["sh", "-c", "${ignores}sleep 1000 & : >\"$PROC_READY\"; wait"], group: kind != "alone")
+  let _ = child.readLine()
+  proc_hang()
+  return Ok()
+}

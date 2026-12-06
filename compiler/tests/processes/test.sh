@@ -288,7 +288,22 @@ for signal in KILL TERM INT; do
     killed_mid_run "the C compiler, SIG$signal to sloppy: it goes, and what it started" "$signal" SLOPPY_CC="sh $fixtures/hanging_cc.sh" XDG_CACHE_HOME="$work/cc_$signal" -- "$sloppy" build -o "$work/not_built" "$fixtures/hang.slop"
 done
 
-if ! pkg-config --exists sdl3; then
+# What a program starts with `process.start(group: true)`, and what that starts, goes with the program, however the program goes. A guard in the group
+# sees to it: SIGTERM, then SIGKILL a second later.
+"$sloppy" build -o "$work/groups" "$fixtures/groups.slop" || exit 1
+start -- "$work/groups" alone
+is_ready
+sleep 0.1
+kill -KILL "$started"
+sleep 0.5
+check "negative control: process.start without a group, the program killed: the grandchild stays" test -n "$(marked "$case_mark")"
+kill_marked "$case_mark"
+for signal in KILL TERM INT SEGV; do
+    killed_mid_run "process.start with a group, SIG$signal to the program: the child goes, and what it started" "$signal" -- "$work/groups" group
+done
+killed_mid_run "process.start with a group, ignoring SIGTERM, SIGKILL to the program: they're killed after the grace" KILL -- "$work/groups" stubborn
+
+
     skip "tests/processes: the rest is about what Gooey starts, and there's no SDL3 here"
     finish_tests
 fi

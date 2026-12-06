@@ -11,8 +11,12 @@ void sl_process_free(SlProcess *p); /* kills it if it's still running */
 void sl_process_arg(SlProcess *p, const SlString *arg);
 void sl_process_env(SlProcess *p, const SlString *name, const SlString *value);
 void sl_process_dir(SlProcess *p, const SlString *path);
-/* Each is 0 to inherit this program's, 1 for a pipe, or 2 for nothing at all. */
+/* Each is 0 to inherit this program's, 1 for a pipe, or 2 for nothing at all, and stderr can be 3, for where stdout goes. */
 void sl_process_start(SlProcess *p, int64_t in, int64_t out, int64_t err);
+/* Before `start`, for a child that leads a process group of its own. */
+void sl_process_want_group(SlProcess *p);
+/* After `start`, for the guard in a child's group that stops the group when this program has gone. */
+void sl_process_guard(SlProcess *p);
 SlString *sl_process_failure(SlProcess *p); /* why it didn't start, or NULL if it did */
 
 /* These park the task. 0 is its output and 1 its error output. */
@@ -20,12 +24,16 @@ int64_t sl_process_handle(SlProcess *p); /* shared by the tasks of one `run`; va
 bool sl_process_drain(int64_t handle, int64_t stream, int64_t max); /* false if it wrote more than `max` bytes, and it has then been killed */
 void sl_process_feed(int64_t handle, const SlString *data); /* all of it, or as much as it'll read, then ends its input */
 SlString *sl_process_drained(SlProcess *p, int64_t stream); /* what `drain` got, as text */
-SlString *sl_process_read_line(SlProcess *p); /* NULL at the end */
-SlString *sl_process_read(SlProcess *p); /* what's arrived, as it came, or NULL at the end */
+SlString *sl_process_read_line(SlProcess *p, int64_t stream); /* NULL at the end */
+SlString *sl_process_read(SlProcess *p, int64_t stream); /* what's arrived, as it came, or NULL at the end */
+SlString *sl_process_read_either(SlProcess *p); /* what's arrived on either, or NULL once both have ended; `read_from` says which */
+int64_t sl_process_read_from(SlProcess *p);
+int64_t sl_process_pid(SlProcess *p); /* its process id, which with a group is also the group's, after it's been waited for too */
 bool sl_process_write(SlProcess *p, const SlString *data); /* false if it's stopped reading */
 void sl_process_close_input(SlProcess *p);
 int64_t sl_process_wait(SlProcess *p); /* its exit code, 128 + the signal that killed it, or -1 if this task was cancelled */
-void sl_process_signal(SlProcess *p, bool hard);
+void sl_process_signal(SlProcess *p, bool hard); /* to its group, if it has one */
+void sl_process_send(SlProcess *p, int64_t signal); /* any signal, as process.slop's `Signal.code` numbers it, the same way */
 void sl_process_lend_terminal(bool lend); /* around `call`: `sl_terminal_lend` */
 
 /* A signal here is its number in process.slop's `Signal.code`. `kill` gives 0, or the errno that says why not. */

@@ -73,7 +73,27 @@ fn settingsPath(): string {
 
 `import std/system` describes the machine a program runs on. `system.os` is `.Linux` or `.Mac`, or `.Wasi` in this page, and `cwd()`, `home()`, `cpus()` and `tempDir()` are functions. There's no way to change the working directory. `env.get`, from `import std/env`, reads one variable. [Configuration](/docs/configuration) reads a program's settings into a type, from a file and the environment.
 
-Killing or dropping a `Child`, from `import std/process`, kills only that process, not what it started. A child can't yet get its own process group, or be started to outlive the program.
+## Other programs
+
+```slop fragment
+import std/process
+
+fn serve(): Result<void> {
+  let server = try process.start(["bun", "run", "dev"], errors: .Piped, group: true)
+  while let piece = server.readEither() {
+    let mark = if piece.from is .Errors { "!" } else { "|" }
+    print("${mark} ${piece.bytes.toTextLossy().trimEnd()}")
+  }
+  print("it exited with ${server.wait()}")
+  return Ok()
+}
+```
+
+`process.run` runs a program to its end and keeps what it wrote. `process.start` leaves it running, as a `Child` to write to and read from. Its stderr is this program's, unless `errors` says `.Piped`, to read apart with `read(from: .Errors)` or `readEither`, or `.Merged`, into its stdout. A `Child` stays with the task that started it, and one task reads both outputs with `readEither`.
+
+Killing or dropping a `Child` kills only that process, not what it started. With `group: true` it leads a process group of its own, which what it starts joins. Then `terminate`, `kill` and `signal` reach all of them, dropping the `Child` kills what's left, and Ctrl-C at a terminal reaches none of them. A guard process waits in the group, and when this program has gone, however it went, it sends the group SIGTERM, and a second later SIGKILL. The guard is a fork, so it's only made when asked for. Something that leaves its group on purpose, as a daemon does, isn't reached.
+
+`child.pid()` is its process id, which another task can pass to `process.kill(pid, .Term)`. That reaches the child alone, without its group. A child can't be started to outlive the program.
 
 ## A terminal
 

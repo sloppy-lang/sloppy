@@ -25,13 +25,19 @@ extern "sl_process.h" checked {
   fn sl_process_env(p: Proc, name: string, value: string)
   fn sl_process_dir(p: Proc, path: string)
   fn sl_process_start(p: Proc, input: int, output: int, errors: int)
+  fn sl_process_want_group(p: Proc)
+  fn sl_process_guard(p: Proc)
   fn sl_process_failure(p: Proc): string?
   fn sl_process_handle(p: Proc): int
   fn sl_process_drain(handle: int, stream: int, max: int): bool
   fn sl_process_feed(handle: int, data: string)
   fn sl_process_drained(p: Proc, stream: int): string
-  fn sl_process_read_line(p: Proc): string?
-  fn sl_process_read(p: Proc): string?
+  fn sl_process_read_line(p: Proc, stream: int): string?
+  fn sl_process_read(p: Proc, stream: int): string?
+  fn sl_process_read_either(p: Proc): string?
+  fn sl_process_read_from(p: Proc): int
+  fn sl_process_pid(p: Proc): int
+  fn sl_process_send(p: Proc, signal: int)
   fn sl_process_write(p: Proc, data: string): bool
   fn sl_process_close_input(p: Proc)
   fn sl_process_wait(p: Proc): int
@@ -42,12 +48,13 @@ extern "sl_process.h" checked {
 let THEIRS = 0 // what this program has
 let PIPED = 1
 let NOTHING = 2
+let MERGED = 3
 
 // What a finished command did. `code` is its exit code, or 128 + the signal that killed it. Each output is text, with U+FFFD for invalid UTF-8; for
 // binary output, use `start` and `Child.read`.
 pub type Output = { code: int, stdout: string, stderr: string }
 
-fn started(command: List<string>, cwd: string?, env: Map<string, string>?, input: int, output: int, errors: int): Result<Proc, Error> {
+fn started(command: List<string>, cwd: string?, env: Map<string, string>?, input: int, output: int, errors: int, group: bool = false): Result<Proc, Error> {
   if command.isEmpty() { return Err(Error("there's no program to run in an empty command")) }
   if command.any(arg => arg.contains("\0")) { return Err(Error("`${command[0]}` can't be given an argument with a NUL in it")) }
   let proc = sl_process_new()
@@ -64,6 +71,7 @@ fn started(command: List<string>, cwd: string?, env: Map<string, string>?, input
       sl_process_env(proc, entry.key, entry.value)
     }
   }
+  if group { sl_process_want_group(proc) }
   sl_process_start(proc, input, output, errors)
   if let why = sl_process_failure(proc) { return Err(Error(why)) }
   return Ok(proc)
@@ -116,21 +124,64 @@ pub fn call(command: List<string>, cwd: string? = None, env: Map<string, string>
   return Ok(sl_process_wait(proc))
 }
 
-// A running program to talk to. It's killed when the last reference to it is dropped. It stays with the task that started it, since a task can't capture one.
+// A running program to talk to. It's killed when the last reference to it is dropped. It stays with the task that started it, since a task can't capture one,
+// but its `pid()` can go anywhere, for `process.kill` from another task.
 pub opaque type Child = { proc: Proc }
 
-// Starts a command and leaves it running. Its stdin and stdout go to this `Child`; its stderr is this program's.
-pub fn start(command: List<string>, cwd: string? = None, env: Map<string, string>? = None): Result<Child, Error> {
-  return Ok(Child { proc: try started(command, cwd, env, PIPED, PIPED, THEIRS) })
+// Where a started child's stderr goes.
+pub type ErrorOutput =
+  | Theirs // this program's stderr
+  | Piped // to this `Child`, read with `from: .Errors` or `readEither`
+  | Merged // into its stdout, as `2>&1` does
+
+// Which of a child's outputs to read.
+pub type Stream =
+  | Output // its stdout
+  | Errors // its stderr, when it was started with `errors: .Piped`
+
+fn Stream.index(self): int {
+  return if self is .Errors { 1 } else { 0 }
 }
 
-pub fn Child.readLine(self): string? { // the next line of its output without its `\n`, or `None` at the end
-  return sl_process_read_line(self.proc)
+// Part of what a child wrote, and to which output.
+pub type Piece = { from: Stream, bytes: Bytes }
+
+// Starts a command and leaves it running. Its stdin and stdout go to this `Child`, and its stderr where `errors` says.
+//
+// With `group: true` it leads a process group of its own, and what it starts is in that group. Then `terminate`, `kill` and `signal` reach all of it, a
+// grandchild it left behind is killed when the `Child` is dropped, and Ctrl-C on a terminal doesn't reach any of it. A guard waits in the group and stops it,
+// with SIGTERM and a second later SIGKILL, when this program has gone, however it went, SIGKILL included, on Linux and macOS. The guard is a process of
+// its own, which costs a fork, so it's only made when asked for.
+pub fn start(command: List<string>, cwd: string? = None, env: Map<string, string>? = None, errors: ErrorOutput = .Theirs, group: bool = false): Result<Child, Error> {
+  let mode = match errors {
+    .Theirs => THEIRS
+    .Piped => PIPED
+    .Merged => MERGED
+  }
+  let proc = try started(command, cwd, env, PIPED, PIPED, mode, group: group)
+  if group { sl_process_guard(proc) }
+  return Ok(Child { proc })
 }
 
-pub fn Child.read(self): Bytes? { // what it's written since the last read, waiting until there's something, or `None` at the end
-  let some = sl_process_read(self.proc) else { return None }
+// Its process id, for `process.kill` from another task, as a `Child` can't go there. It stays the same after the child has gone.
+pub fn Child.pid(self): int {
+  return sl_process_pid(self.proc)
+}
+
+pub fn Child.readLine(self, from: Stream = .Output): string? { // the next line of that output without its `\n`, or `None` at the end
+  return sl_process_read_line(self.proc, from.index())
+}
+
+pub fn Child.read(self, from: Stream = .Output): Bytes? { // what it's written there since the last read, waiting until there's something, or `None` at the end
+  let some = sl_process_read(self.proc, from.index()) else { return None }
   return Bytes(some)
+}
+
+// What it's written to either output since the last read, from whichever has something first, or `None` once both have ended. It's how one task reads both
+// outputs of a child started with `errors: .Piped`, as a `Child` stays with one task.
+pub fn Child.readEither(self): Piece? {
+  let some = sl_process_read_either(self.proc) else { return None }
+  return Piece { from: if sl_process_read_from(self.proc) == 1 { .Errors } else { .Output }, bytes: Bytes(some) }
 }
 
 pub fn Child.write(self, data: string | Bytes): bool { // to its stdin, waiting while the pipe is full; false if it's stopped reading
@@ -150,15 +201,19 @@ pub fn Child.wait(self): int {
   return sl_process_wait(self.proc)
 }
 
-pub fn Child.terminate(self) { // asks it to stop with SIGTERM, so it can tidy up
+pub fn Child.terminate(self) { // asks it to stop with SIGTERM, so it can tidy up; with `group: true`, all of its group
   sl_process_signal(self.proc, hard: false)
 }
 
-pub fn Child.kill(self) { // stops it now, with SIGKILL
+pub fn Child.kill(self) { // stops it now, with SIGKILL; with `group: true`, all of its group
   sl_process_signal(self.proc, hard: true)
 }
 
-extern "sl_process.h" checked {
+pub fn Child.signal(self, signal: Signal) { // sends it any signal, as some programs want SIGINT or SIGHUP; with `group: true`, to all of its group
+  sl_process_send(self.proc, signal.code())
+}
+
+extern "sl_process.h" {
   fn sl_process_kill(pid: int, signal: int): int
   fn sl_process_listen(signal: int): int
   fn sl_process_signal_wait(slot: int): bool
@@ -204,8 +259,9 @@ pub fn KillError.toString(self): string { // what went wrong, in words
   }
 }
 
-// Sends `signal` to the process with that id, as the `kill` command does. It's for one this program didn't start, such as a pid from a pid file: a `Child` has
-// `terminate` and `kill`. A signal is only sent, so `Ok` doesn't mean the process has acted on it.
+// Sends `signal` to the process with that id, as the `kill` command does. It's for one this program didn't start, such as a pid from a pid file, or a `Child`
+// that another task holds, by its `pid`. That reaches the child alone, even with `group: true`, where `terminate`, `kill` and `signal` reach the group. A
+// signal is only sent, so `Ok` doesn't mean the process has acted on it.
 //
 //   let pid = (try fs.readText("/run/app.pid")).trim().toInt() ?? 0
 //   if let Err(e) = process.kill(pid, .Hup) { print("not reloaded: ${e}") }

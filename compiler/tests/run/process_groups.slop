@@ -1,0 +1,89 @@
+// `process.start`'s options: a child's stderr read apart from its stdout or merged into it, its pid, any signal, and a group of its own, which reaches what
+// the child starts. Every child here is stopped before the program ends.
+import std/process
+
+fn sh(script: string): List<string> { return ["sh", "-c", script] }
+
+fn alive(pid: int): bool {
+  return process.kill(pid, .Cont).isOk()
+}
+
+// Whether the process is gone within 5 s. A dead one answers until it's been reaped, and what reaps a grandchild is init, in its own time.
+fn goneSoon(pid: int): bool {
+  var checks = 0
+  while alive(pid) && checks < 500 {
+    sleep(Duration.millis(10))
+    checks += 1
+  }
+  return !alive(pid)
+}
+
+// Starts a child that leaves a grandchild behind as it ends, and drops the `Child`, saying the grandchild's pid.
+fn leaves(): Result<int> {
+  let parent = try process.start(sh("sleep 30 >/dev/null & echo $!"), group: true)
+  let pid = (parent.readLine() ?? "").toInt() ?? 0
+  print("left behind: ${parent.wait()} ${alive(pid)}")
+  return Ok(pid)
+}
+
+fn main(): Result<void> {
+  let piped = try process.start(sh("echo out; echo err >&2; echo more >&2; exit 2"), errors: .Piped)
+  print("stdout: ${piped.readLine() ?? "none"}, then ${piped.readLine() ?? "none"}")
+  print("stderr: ${piped.readLine(from: .Errors) ?? "none"}, ${piped.readLine(from: .Errors) ?? "none"}, then ${piped.readLine(from: .Errors) ?? "none"}")
+  print("piped: ${piped.wait()}")
+
+  // One task reads both, as each comes, and nothing is lost when one ends before the other. The child writes the next line once it's told to.
+  let both = try process.start(sh("echo a; read x; echo b >&2; read x; echo c; exec >&-; read x; echo d >&2"), errors: .Piped)
+  var heard: List<string> = []
+  while let piece = both.readEither() {
+    let text = piece.bytes.toTextLossy().trim()
+    for line in text.lines() { heard = heard.add(if piece.from is .Errors { "!${line}" } else { line }) }
+    let _ = both.write("next\n")
+  }
+  print("either: ${heard.join(" ")}, ${both.wait()}")
+
+  let merged = try process.start(sh("echo one; echo two >&2"), errors: .Merged)
+  print("merged: ${merged.readLine() ?? "none"} ${merged.readLine() ?? "none"} ${merged.readLine() ?? "none"}")
+  let _ = merged.wait()
+
+  let said = try process.start(sh("echo $$; exec sleep 30"))
+  print("pid: ${(said.readLine() ?? "").toInt() == Some(said.pid())}")
+  said.signal(.Int)
+  print("signal: ${said.wait()}")
+  print("pid after wait: ${said.pid() > 0}")
+
+  // A grandchild in the child's group goes with it, by `terminate`, which reaches the group.
+  let grouped = try process.start(sh("sleep 30 & echo $!; wait"), group: true)
+  let grandchild = (grouped.readLine() ?? "").toInt() ?? 0
+  print("grandchild started: ${alive(grandchild)}")
+  grouped.terminate()
+  print("terminated: ${grouped.wait()}, grandchild gone: ${goneSoon(grandchild)}")
+
+  // And when the `Child` is dropped, after the child itself has gone.
+  let left = try leaves()
+  print("dropped, grandchild gone: ${goneSoon(left)}")
+
+  // Without a group, `terminate` reaches the child alone, as it always has, and the grandchild is stopped here by its pid.
+  let alone = try process.start(sh("sleep 30 & echo $!; wait"))
+  let other = (alone.readLine() ?? "").toInt() ?? 0
+  alone.terminate()
+  print("without a group: ${alone.wait()}, grandchild still there: ${alive(other)}")
+  try process.kill(other, .Kill).mapErr(e => Error("${e}"))
+  print("then stopped by its pid: ${goneSoon(other)}")
+  return Ok()
+}
+
+// expect: stdout: out, then none
+// expect: stderr: err, more, then none
+// expect: piped: 2
+// expect: either: a !b c !d, 0
+// expect: merged: one two none
+// expect: pid: true
+// expect: signal: 130
+// expect: pid after wait: true
+// expect: grandchild started: true
+// expect: terminated: 143, grandchild gone: true
+// expect: left behind: 0 true
+// expect: dropped, grandchild gone: true
+// expect: without a group: 143, grandchild still there: true
+// expect: then stopped by its pid: true
