@@ -1,0 +1,71 @@
+// A library's typed routes, told to whatever collects them: each route is added by a generic method, which calls a generic method of an optional
+// `Collector` it holds. Each type that becomes a `Collector` gets an instance of `route` for each set of types it's called with, which can only be
+// known once the whole program is, and that's what the call through the value finds. tests/run/interface_generic_unconverted.slop is this with
+// nothing made a `Collector`.
+import std/json
+
+fn nameOf<T>(): string {
+  return match type T {
+    int => "int"
+    string => "string"
+    NoBody => "nothing"
+    Pet => "Pet"
+    Problem => "Problem"
+    List<Pet> => "List<Pet>"
+    _ => "other"
+  }
+}
+
+// A collector can count on what it's given being `Marshal`, as the interface says so.
+fn schemaOf<T: Marshal>(): string { return nameOf<T>() }
+
+type NoBody = {}
+type Pet = { name: string, age: int }
+type Problem = { code: string }
+type Added = { method: string, pattern: string }
+
+interface Collector {
+  fn route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E: Marshal>(self, added: Added): Collector
+  fn note<T: Marshal>(self, value: T): Collector
+  fn summary(self): string
+}
+
+type Api = { routes: List<string>, collector: Collector? }
+
+fn api(collector: Collector?): Api { return Api { routes: [], collector } }
+
+fn Api.add<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E: Marshal>(self, method: string, pattern: string): Api {
+  return Api { routes: self.routes.add("${method} ${pattern}"), collector: self.collector?.route<Body, Path, Query, R, E>(Added { method, pattern }) }
+}
+
+// Adders that pass their own type parameters on.
+fn Api.get<R: Marshal>(self, pattern: string): Api { return self.add<NoBody, string, NoBody, R, Problem>("GET", pattern) }
+fn Api.post<Body: Marshal, R: Marshal>(self, pattern: string): Api { return self.add<Body, NoBody, NoBody, R, Problem>("POST", pattern) }
+
+fn Api.noted<T: Marshal>(self, value: T): Api { return Api { routes: self.routes, collector: self.collector?.note(value) } }
+
+fn Api.summary(self): string { return "${self.routes.join(", ")}: ${self.collector?.summary() ?? "nothing collected"}" }
+
+// One that writes down what each route takes and gives.
+type Doc: Collector = { lines: List<string> }
+fn Doc.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E: Marshal>(self, added: Added): Collector {
+  return Doc { lines: self.lines.add("${added.method} ${added.pattern} ${schemaOf<Body>()} ${schemaOf<Path>()} ${schemaOf<Query>()} -> ${schemaOf<R>()} | ${schemaOf<E>()}") }
+}
+fn Doc.note<T: Marshal>(self, value: T): Collector { return Doc { lines: self.lines.add("${nameOf<T>()} ${json.encode(value)}") } }
+fn Doc.summary(self): string { return self.lines.join("; ") }
+
+// And one that only counts, which returns itself, as a `Collector` is what the interface says.
+type Counter: Collector = { routes: int, notes: int }
+fn Counter.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E: Marshal>(self, added: Added): Counter { return Counter { routes: self.routes + 1, notes: self.notes } }
+fn Counter.note<T: Marshal>(self, value: T): Counter { return Counter { routes: self.routes, notes: self.notes + 1 } }
+fn Counter.summary(self): string { return "${self.routes} routes, ${self.notes} notes" }
+
+fn pets(collector: Collector?): string {
+  return api(collector).get<Pet>("/pets/{id}").get<List<Pet>>("/pets").post<Pet, Pet>("/pets").noted(Pet { name: "Rex", age: 3 }).noted(7).summary()
+}
+
+fn main() {
+  print(pets(Doc { lines: [] })) // expect: GET /pets/{id}, GET /pets, POST /pets: GET /pets/{id} nothing string nothing -> Pet | Problem; GET /pets nothing string nothing -> List<Pet> | Problem; POST /pets Pet nothing nothing -> Pet | Problem; Pet {"name":"Rex","age":3}; int 7
+  print(pets(Counter { routes: 0, notes: 0 })) // expect: GET /pets/{id}, GET /pets, POST /pets: 3 routes, 2 notes
+  print(pets(None)) // expect: GET /pets/{id}, GET /pets, POST /pets: nothing collected
+}

@@ -1,0 +1,177 @@
+// An interface's method can have type parameters of its own. Through a bound, each call is the type's own method made for those types, called
+// directly. Through a value of the interface, it's made for each type that becomes one, and the value's table says which of them to call.
+import std/json
+
+fn nameOf<T>(): string {
+  return match type T {
+    int => "int"
+    string => "string"
+    bool => "bool"
+    List<int> => "list"
+    record => "record"
+    _ => "other"
+  }
+}
+
+interface Hook {
+  fn label(self): string
+  fn added<B, R>(self, pattern: string): string
+  fn one<T: Ord>(self, a: T, b: T): T
+  fn shown<T = string>(self): string
+}
+
+type Printer: Hook = { prefix: string }
+fn Printer.label(self): string { return "printer" }
+// The types can be left out, as the interface says them.
+fn Printer.added<B, R>(self, pattern) { return "${self.prefix} ${pattern} ${nameOf<B>()} -> ${nameOf<R>()}" }
+fn Printer.one<T: Ord>(self, a: T, b: T): T { return if a < b { a } else { b } }
+fn Printer.shown<T>(self): string { return "printer ${nameOf<T>()}" }
+
+// A generic type, whose own `T` the methods can use beside theirs, and which asks less of `T` in `one` than the interface does.
+type Boxed<V>: Hook = { held: V }
+fn Boxed.label(self): string { return "boxed ${nameOf<V>()}" }
+fn Boxed.added<B, R>(self, pattern: string): string { return "boxed ${nameOf<V>()} ${pattern} ${nameOf<B>()} -> ${nameOf<R>()}" }
+fn Boxed.one<T>(self, a: T, b: T): T { return b }
+fn Boxed.shown<T>(self): string { return "boxed ${self.held} ${nameOf<T>()}" }
+
+// Through a bound, with the types given, inferred, and left to their default.
+fn route<H: Hook, B, R>(h: H, pattern: string): string { return h.added<B, R>(pattern) }
+fn least<H: Hook>(h: H): string { return "${h.one(4, 2)} ${h.one("b", "a")}" }
+fn shownBoth<H: Hook>(h: H): string { return "${h.shown()} / ${h.shown<int>()}" }
+// And passed on through another generic function, whose own type parameters are what it gives.
+fn twice<H: Hook, B>(h: H): string { return "${route<H, B, List<B>>(h, "/x")}; ${route<H, List<B>, B>(h, "/y")}" }
+
+// A method that returns what it's on, through an interface that names that type.
+interface Builder<S> {
+  fn with<T: Marshal>(self, value: T): S
+  fn done(self): string
+}
+type Lines: Builder<Lines> = { lines: List<string> }
+fn Lines.with<T: Marshal>(self, value: T): Lines { return Lines { lines: self.lines.add("${nameOf<T>()} ${json.encode(value)}") } }
+fn Lines.done(self): string { return self.lines.join(", ") }
+fn build<S: Builder<S>>(s: S): string { return s.with(1).with("two").with([7]).done() }
+
+// `has` asks a type for a method by name, which a `match type` arm then calls with its own types.
+type Plain = {}
+fn reached<H, B>(h: H): string {
+  return match type H {
+    has added => h.added<B, string>("/has")
+    _ => "no"
+  }
+}
+
+// Each of these is its own instance, as a call written to the type would be.
+fn direct(): string { return Printer { prefix: "d" }.added<int, bool>("/d") }
+
+// A value of the interface, held in a record, and one in a list.
+type Api = { name: string, hook: Hook? }
+fn Api.added<B, R>(self, pattern: string): string { return self.hook?.added<B, R>(pattern) ?? "none" }
+fn every<B>(hooks: List<Hook>): List<string> { return hooks.map(h => h.added<B, B>("/all")) }
+
+// Only an instance made for a call through a value makes a `Late` a `Hook`, and calls `added` with other types: what the calls that came before
+// it find has to take that in too.
+type Chain: Hook = {}
+fn Chain.label(self): string { return "chain" }
+fn Chain.added<B, R>(self, pattern: string): string {
+  let inner: Hook = Late { n: 1 }
+  return "chain(${inner.added<R, B>(pattern)})"
+}
+fn Chain.one<T: Ord>(self, a: T, b: T): T { return a }
+fn Chain.shown<T>(self): string { return "chain" }
+type Late: Hook = { n: int }
+fn Late.label(self): string { return "late" }
+fn Late.added<B, R>(self, pattern: string): string { return "late ${self.n} ${pattern} ${nameOf<B>()} -> ${nameOf<R>()}" }
+fn Late.one<T: Ord>(self, a: T, b: T): T { return b }
+fn Late.shown<T>(self): string { return "late" }
+fn chained(hooks: List<Hook>): string { return hooks.map(h => h.added<int, string>("/chain")).join(" | ") }
+
+// An interface with type parameters of its own, whose methods have theirs too, and a type of one value, which goes in a box to be one.
+interface Source<T> {
+  fn pair<R>(self, other: R): (T, R)
+  fn named<R>(self): string
+}
+interface Tagged { fn tagged<X>(self): string }
+type Crate<T>: Source<T>, Tagged = { item: T }
+fn Crate.pair<R>(self, other: R): (T, R) { return (self.item, other) }
+fn Crate.named<R>(self): string { return "${nameOf<T>()} ${nameOf<R>()}" }
+fn Crate.tagged<X>(self): string { return "crate ${nameOf<X>()}" }
+type Fixed: Source<string> = { s: string }
+fn Fixed.pair<R>(self, other: R): (string, R) { return (self.s, other) }
+fn Fixed.named<R>(self): string { return "fixed ${nameOf<R>()}" }
+type Cents(int): Tagged
+fn Cents.tagged<X>(self): string { return "${self.value} cents ${nameOf<X>()}" }
+fn sourced<T, S: Source<T>>(s: S): string { return "${s.pair(5)} ${s.named<string>()}" }
+
+// A bound that names the interface's own type parameter is what it's of here: `R: Conv<T>` is `R: Conv<string>` for a `Src<string>`.
+interface Conv<T> { fn conv(self): T }
+interface Src<T> { fn take<R: Conv<T>>(self, r: R): T }
+type Prefixed: Src<string> = { s: string }
+fn Prefixed.take<R: Conv<string>>(self, r: R): string { return "${self.s}${r.conv()}" }
+type Passed<T>: Src<T> = { t: T }
+fn Passed.take<R: Conv<T>>(self, r: R): T { return r.conv() }
+type Letter: Conv<string> = {}
+fn Letter.conv(self): string { return "c" }
+type Seven: Conv<int> = {}
+fn Seven.conv(self): int { return 7 }
+fn taken<S: Src<string>>(s: S): string { return s.take(Letter {}) }
+
+// A variant is told from its union through a value, as it is in a direct call, by a method that can tell them apart.
+type Shape =
+  | Circle { r: int }
+  | Dot
+interface Told { fn told<R>(self, r: R): string }
+type Teller: Told = {}
+fn Teller.told<R>(self, r: R): string { return match type R { record => "record", union => "union", _ => "?" } }
+
+// A value of a `mutable interface` is shown by its name in a generic too, where it's on no cycle.
+mutable interface Sink { fn count(self): int }
+mutable type Tally: Sink = { var n: int }
+fn Tally.count(self): int { return self.n }
+fn showing<T>(v: T): string { return "${v}" }
+
+fn main() {
+  let p = Printer { prefix: "p" }
+  print(route<Printer, int, string>(p, "/a")) // expect: p /a int -> string
+  print(route<Boxed<bool>, string, int>(Boxed { held: true }, "/b")) // expect: boxed bool /b string -> int
+  print(least(p)) // expect: 2 a
+  print(least(Boxed { held: 1 })) // expect: 2 a
+  print(shownBoth(p)) // expect: printer string / printer int
+  print(shownBoth(Boxed { held: "x" })) // expect: boxed x string / boxed x int
+  print(twice<Printer, int>(p)) // expect: p /x int -> list; p /y list -> int
+  print(build(Lines { lines: [] })) // expect: int 1, string "two", list [7]
+  print(reached<Printer, int>(p)) // expect: p /has int -> string
+  print(reached<Plain, int>(Plain {})) // expect: no
+  print(direct()) // expect: d /d int -> bool
+
+  let dyn: Hook = Printer { prefix: "dyn" }
+  print(dyn.added<string, int>("/c")) // expect: dyn /c string -> int
+  print("${dyn.label()} ${dyn.one(3, 9)} ${dyn.shown()} ${dyn.shown<bool>()}") // expect: printer 3 printer string printer bool
+  // A `T` that's the interface itself goes through its table too.
+  print(route<Hook, bool, bool>(dyn, "/t")) // expect: dyn /t bool -> bool
+  print(reached<Hook, string>(dyn)) // expect: dyn /has string -> string
+  let api = Api { name: "a", hook: Boxed { held: 5 } }
+  print(api.added<int, string>("/api")) // expect: boxed int /api int -> string
+  print(Api { name: "b", hook: None }.added<int, int>("/none")) // expect: none
+  print(every<int>([p, Boxed { held: "s" }, dyn]).join(" | ")) // expect: p /all int -> int | boxed string /all int -> int | dyn /all int -> int
+  print(chained([Chain {}, p])) // expect: chain(late 1 /chain string -> int) | p /chain int -> string
+  print("${sourced(Crate { item: "a" })} ${sourced<string, Fixed>(Fixed { s: "f" })}") // expect: ("a", 5) string string ("f", 5) fixed string
+  let sources: List<Source<string>> = [Fixed { s: "g" }, Crate { item: "h" }]
+  print(sources.map(x => "${x.pair(true)} ${x.named<int>()}").join(", ")) // expect: ("g", true) fixed int, ("h", true) string int
+  let ints: Source<int> = Crate { item: 3 }
+  print("${ints.pair("s")} ${ints.named<int>()}") // expect: (3, "s") int int
+  let tagged: List<Tagged> = [Cents(4), Crate { item: 1 }]
+  print(tagged.map(t => t.tagged<string>()).join(", ")) // expect: 4 cents string, crate string
+  print("${taken(Prefixed { s: "f" })} ${taken(Passed { t: "g" })}") // expect: fc c
+  let srcs: List<Src<string>> = [Prefixed { s: "f" }, Passed { t: "g" }]
+  print(srcs.map(x => x.take(Letter {})).join(",")) // expect: fc,c
+  let sevens: Src<int> = Passed { t: 1 }
+  print("${sevens.take(Seven {})}") // expect: 7
+  let circle: Shape.Circle = Shape.Circle { r: 1 }
+  let teller: Told = Teller {}
+  print("${Teller {}.told<Shape>(circle)} ${Teller {}.told<Shape.Circle>(circle)}") // expect: union record
+  print("${teller.told<Shape>(circle)} ${teller.told<Shape.Circle>(circle)}") // expect: union record
+  // A default the method leaves out is the interface's, called directly too.
+  print(p.shown()) // expect: printer string
+  let sink: Sink = Tally { n: 1 }
+  print("${showing(sink)} ${sink.count()}") // expect: <Sink> 1
+}

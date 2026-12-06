@@ -1,0 +1,75 @@
+// An interface's method with type parameters of its own is implemented by a method with as many, in the same order, which asks no more of them than
+// the interface does: a call through the interface is held only to what the interface says.
+interface Hook {
+  fn added<B, R>(self, pattern: string): string
+  fn one<T>(self, a: T, b: T): T
+  fn kept<T>(self, value: T): List<T>
+}
+
+type Fine: Hook = {}
+fn Fine.added<B, R>(self, pattern: string): string { return pattern }
+fn Fine.one<T>(self, a: T, b: T): T { return a }
+fn Fine.kept<T>(self, value: T): List<T> { return [value] }
+
+type Fewer: Hook = {} // error: `Fewer` conforms to `Hook`, but its `added` takes no type parameters of its own where the interface says 2
+fn Fewer.added(self, pattern: string): string { return pattern }
+fn Fewer.one<T>(self, a: T, b: T): T { return a }
+fn Fewer.kept<T>(self, value: T): List<T> { return [value] }
+
+type More: Hook = {} // error: `More` conforms to `Hook`, but its `one` takes 2 type parameters of its own where the interface says 1
+fn More.added<B, R>(self, pattern: string): string { return pattern }
+fn More.one<T, U>(self, a: T, b: T): T { return a }
+fn More.kept<T>(self, value: T): List<T> { return [value] }
+
+type Asks: Hook = {} // error: `Asks` conforms to `Hook`, but its `one` asks for a `T` that's `Ord`, and the interface's doesn't: `T` isn't declared `T: Ord`
+fn Asks.added<B, R>(self, pattern: string): string { return pattern }
+fn Asks.one<T: Ord>(self, a: T, b: T): T { return if a < b { a } else { b } }
+fn Asks.kept<T>(self, value: T): List<T> { return [value] }
+
+type Other: Hook = {} // error: `Other` conforms to `Hook`, but its `kept` returns `T` where the interface says `List<T>`
+fn Other.added<B, R>(self, pattern: string): string { return pattern }
+fn Other.one<T>(self, a: T, b: T): T { return a }
+fn Other.kept<T>(self, value: T): T { return value }
+
+// A default is what a call that leaves the type out gets, so it's the interface's: the same one, or none written, which is taken to be it.
+interface Shown { fn shown<T = string>(self): string }
+type SameDefault: Shown = {}
+fn SameDefault.shown<T = string>(self): string { return "same" }
+type NoDefault: Shown = {}
+fn NoDefault.shown<T>(self): string { return "none" }
+type OtherDefault: Shown = {} // error: `OtherDefault` conforms to `Shown`, but its `shown` gives `T` the default `int` where the interface gives the default `string`
+fn OtherDefault.shown<T = int>(self): string { return "other" }
+
+// A method's type parameter named as its type's is the type's, the same for every call, and not one of its own.
+type Renamed<T>: Hook = { held: T } // error: its `one` takes no type parameters of its own where the interface says 1, as its `T` is `Renamed`'s own, named again
+fn Renamed.added<B, R>(self, pattern: string): string { return pattern }
+fn Renamed.one<T>(self, a: T, b: T): T { return a }
+fn Renamed.kept<X>(self, value: X): List<X> { return [value] }
+
+// What the interface asks of one is asked at each call, through a bound and through a value alike.
+interface Ordered { fn least<T: Ord>(self, a: T, b: T): T }
+type Picker: Ordered = {}
+fn Picker.least<T: Ord>(self, a: T, b: T): T { return if a < b { a } else { b } }
+type Point = { x: int }
+fn viaBound<O: Ordered>(o: O): Point { return o.least(Point { x: 1 }, Point { x: 2 }) } // error: `least` needs its `T` to have an order, and `Point` doesn't
+
+// A type of one value can't get one from what it holds, as what it would write has to say the bounds again.
+type Wrapped(Picker): Ordered // error: `Wrapped` can't get `least` from what it holds, as `least` has type parameters of its own
+
+// A method that asks more of its type's own `T` is there only for a type whose `T` has it.
+interface Sized { fn size(self): int }
+type Bag<T>: Sized = { items: List<T> }
+fn Bag.size<T: Ord>(self): int { return self.items.length }
+fn sizeOf<S: Sized>(s: S): int { return s.size() }
+
+fn main() {
+  let hook: Hook = Fine {}
+  print(hook.added<int, string>("/a"))
+  let o: Ordered = Picker {}
+  print("${o.least(Point { x: 1 }, Point { x: 2 }).x}") // error: `least` needs its `T` to have an order, and `Point` doesn't
+  print("${viaBound(Picker {}).x}")
+  print("${sizeOf(Bag { items: [1] })}")
+  print("${sizeOf(Bag { items: [Point { x: 1 }] })}") // error: `sizeOf` needs its `S` to implement `Sized`, and `Bag<Point>` doesn't: its `size` is only there where its `T` is `Ord`, and `Point` has no order
+  let sized: Sized = Bag { items: [Point { x: 1 }] } // error: `Bag<Point>` doesn't implement `Sized`: its `size` is only there where its `T` is `Ord`
+  print("${sized.size()}")
+}

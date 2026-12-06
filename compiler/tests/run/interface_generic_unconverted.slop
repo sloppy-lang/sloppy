@@ -1,0 +1,30 @@
+// tests/run/interface_generic_collector.slop with nothing ever made a `Collector`: the call through the empty optional is a look at its tag, and
+// no type's `route` or `note` is made for it. `nothing_made_a_value_of_an_interface_makes_none_of_its_generic_methods` looks at the C.
+type NoBody = {}
+type Pet = { name: string, age: int }
+type Problem = { code: string }
+type Added = { method: string, pattern: string }
+
+interface Collector {
+  fn route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E: Marshal>(self, added: Added): Collector
+  fn note<T: Marshal>(self, value: T): Collector
+}
+
+type Api = { routes: List<string>, collector: Collector? }
+
+fn Api.add<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E: Marshal>(self, method: string, pattern: string): Api {
+  return Api { routes: self.routes.add("${method} ${pattern}"), collector: self.collector?.route<Body, Path, Query, R, E>(Added { method, pattern }) }
+}
+fn Api.get<R: Marshal>(self, pattern: string): Api { return self.add<NoBody, string, NoBody, R, Problem>("GET", pattern) }
+fn Api.post<Body: Marshal, R: Marshal>(self, pattern: string): Api { return self.add<Body, NoBody, NoBody, R, Problem>("POST", pattern) }
+fn Api.noted<T: Marshal>(self, value: T): Api { return Api { routes: self.routes, collector: self.collector?.note(value) } }
+
+// A collector the program has, and never uses.
+type Doc: Collector = { lines: List<string> }
+fn Doc.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E: Marshal>(self, added: Added): Collector { return Doc { lines: self.lines.add("unconverted_route ${added.pattern}") } }
+fn Doc.note<T: Marshal>(self, value: T): Collector { return Doc { lines: self.lines.add("unconverted_note") } }
+
+fn main() {
+  let api = Api { routes: [], collector: None }.get<Pet>("/pets/{id}").get<List<Pet>>("/pets").post<Pet, Pet>("/pets").noted(7)
+  print("${api.routes.join(", ")} ${api.collector.isNone()}") // expect: GET /pets/{id}, GET /pets, POST /pets true
+}

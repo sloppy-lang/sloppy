@@ -1,0 +1,72 @@
+// A method of a generic type can ask about its type's own `T` with `match type`, or go over it with `inline for`, as a generic function can: it's
+// made for each type it's called with, its type's arguments and then its own, called directly, through a bound, or through a table.
+type User = { name: string, age: int }
+
+interface Kind { fn kind(self): string }
+
+type Box<T>: Kind = { item: T }
+fn Box.kind(self): string {
+  return match type T {
+    int => "int ${self.item}"
+    string => "string ${self.item}"
+    record => "record"
+    _ => "other"
+  }
+}
+// Its own type parameters beside the type's.
+fn Box.with<R>(self, r: R): string {
+  return match type R {
+    int => "${self.kind()} with int ${r}"
+    _ => match type T {
+      string => "a string box with something"
+      _ => "neither"
+    }
+  }
+}
+// And one that names the type's `T` again, to ask more of it.
+fn Box.least<T: Ord>(self, other: T): string {
+  return match type T {
+    int => "ints ${if self.item < other { self.item } else { other }}"
+    _ => "ordered"
+  }
+}
+
+type Pair<A, B> = { a: A, b: B }
+fn Pair.names(self): string {
+  return "${match type A { int => "int", _ => "?" }} ${match type B { string => "string", _ => "?" }}"
+}
+
+type Table<T> = { rows: List<T> }
+fn Table.columns(self): List<string> {
+  var out: List<string> = []
+  inline for f in fieldsOf<T>() { out = out.add(f.name) }
+  return out
+}
+
+fn kinds<K: Kind>(k: K): string { return k.kind() }
+
+// A function of a generic type, taken as a value: its type's own `T` is what a call that doesn't say it gets.
+fn Box.tag<R>(item: R): string { return "${match type R { int => "int", string => "string", _ => "other" }} ${match type T { int => "T int", _ => "T other" }}" }
+fn Box.of<T>(item: T): Box<T> { return Box { item } }
+
+// A type of one value written with its type argument is that type.
+type Id<T>(int)
+fn Id.of(self): string { return match type T { int => "int", string => "string", _ => "?" } }
+
+fn main() {
+  print("${Box { item: 1 }.kind()}, ${Box { item: "s" }.kind()}, ${Box { item: true }.kind()}") // expect: int 1, string s, other
+  print(Box { item: 2 }.with(3)) // expect: int 2 with int 3
+  print("${Box { item: "x" }.with(true)}, ${Box { item: 1.5 }.with("y")}") // expect: a string box with something, neither
+  print("${Box { item: 5 }.least(3)}, ${Box { item: "a" }.least("b")}") // expect: ints 3, ordered
+  print("${Pair { a: 1, b: "x" }.names()}, ${Pair { a: "z", b: 2 }.names()}") // expect: int string, ? ?
+  print("${Table { rows: [User { name: "a", age: 1 }] }.columns()}") // expect: ["name", "age"]
+  print("${kinds(Box { item: 1 })} ${kinds(Box { item: User { name: "a", age: 1 } })}") // expect: int 1 record
+  let held: List<Kind> = [Box { item: 7 }, Box { item: "t" }, Box { item: User { name: "b", age: 2 } }]
+  print(held.map(k => k.kind()).join(", ")) // expect: int 7, string t, record
+  let tag: fn(int): string = Box.tag
+  print("${tag(1)} ${["a"].map(Box.tag)} ${Box.tag(true)}") // expect: int T other ["string T other"] other T other
+  let make: fn(string): Box<string> = Box.of
+  print("${make("q").kind()} ${[1, 2].map(Box.of).map(b => b.kind())}") // expect: string q ["int 1", "int 2"]
+  let id: Id<int> = Id(1)
+  print("${id.of()} ${Id<int>(1).of()} ${Id<string>(2).of()}") // expect: int int string
+}

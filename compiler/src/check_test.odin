@@ -1183,7 +1183,7 @@ programs_produce_the_right_output :: proc(t: ^testing.T) {
 @(test)
 programs_run_on_the_free_lists :: proc(t: ^testing.T) {
 	runs := make([dynamic]Program_Run)
-	for name in ([]string{"lending", "ownership", "collections", "collections_mut", "deep", "unions", "tasks_panic", "tasks_cancel", "tasks_cancel_handle", "tasks_pipeline", "tasks_within", "tasks_timers", "tasks_fs", "parallel_task", "parallel_map", "pool_cancelled", "update_in_place", "atom", "cycles", "drops", "sqlite_drops", "sqlite_pool", "fs_tree", "mut_bytes", "decimal_function_values"}) {
+	for name in ([]string{"lending", "ownership", "collections", "collections_mut", "deep", "unions", "tasks_panic", "tasks_cancel", "tasks_cancel_handle", "tasks_pipeline", "tasks_within", "tasks_timers", "tasks_fs", "parallel_task", "parallel_map", "pool_cancelled", "update_in_place", "atom", "cycles", "drops", "sqlite_drops", "sqlite_pool", "fs_tree", "mut_bytes", "decimal_function_values", "interface_generic_methods", "interface_generic_collector", "interface_generic_unconverted", "match_type_in_methods"}) {
 		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false))
 		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false, release = true))
 	}
@@ -1473,6 +1473,49 @@ a_bounded_call_is_a_direct_call :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, len(described) == 2, "`described` should have a direct instance for each of 2 types, and has %d", len(described))
 	testing.expectf(t, point_described != "" && described[point_param] == point_described, "`described<Point>` should be what `pointDescribed` is:\n%s\nand:\n%s", described[point_param], point_described)
+}
+
+// A method of a bound with type parameters of its own is the type's own method made for them, called directly, as any bounded call is. Through a
+// value of the interface it's a `dyn_` function for those types, which has a case for each type made a value of the interface, and none when no type
+// ever is: then no type's method is made for it at all, and the call is one an optimised build knows can't be reached.
+@(test)
+nothing_made_a_value_of_an_interface_makes_none_of_its_generic_methods :: proc(t: ^testing.T) {
+	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/interface_generic_unconverted.slop")
+	testing.expectf(t, code == 0, "interface_generic_unconverted.slop didn't compile:\n%s", c)
+	for name in ([]string{"_f_route", "_f_note(", "_f_note_", "thunk_", "vt_", "unconverted_", "if (vt =="}) {
+		testing.expectf(t, !strings.contains(c, name), "nothing is made a `Collector`, so nothing should be made for one, and `%s` is there", name)
+	}
+	testing.expectf(t, strings.count(c, "dyn_") == 6 * 4, "each of the 4 calls through a `Collector` should be one `dyn_` and its `_made`, each declared, defined and called once")
+	// And an optimised build is told the call can't be reached, so the branch it's in goes.
+	testing.expectf(t, strings.count(c, "_made(void) {\n#ifdef __OPTIMIZE__\n  __builtin_unreachable();") == 4, "each `_made` should say its call can't be reached:\n%s", c)
+
+	code, c = sloppy_in(".", "emit-c", TESTS_DIR + "/run/interface_generic_collector.slop")
+	testing.expectf(t, code == 0, "interface_generic_collector.slop didn't compile:\n%s", c)
+	dispatches := 0
+	for chunk in strings.split(c, "\n\n") {
+		header, _, _ := strings.partition(chunk, "\n")
+		if !strings.contains(header, " dyn_") || !strings.has_suffix(header, "{") do continue
+		dispatches += 1
+		testing.expectf(t, strings.count(chunk, "if (vt ==") == 2, "a `dyn_` should have a case for `Doc` and one for `Counter`:\n%s", chunk)
+	}
+	testing.expectf(t, !strings.contains(c, "__builtin_unreachable"), "a `Collector` is made, so every call through one can be reached")
+	testing.expectf(t, dispatches == 5, "there should be a `dyn_` for each of the 5 sets of types, and there are %d", dispatches)
+
+	code, c = sloppy_in(".", "emit-c", TESTS_DIR + "/run/interface_generic_methods.slop")
+	testing.expectf(t, code == 0, "interface_generic_methods.slop didn't compile:\n%s", c)
+	direct, through := 0, 0
+	for chunk in strings.split(c, "\n\n") {
+		header, _, _ := strings.partition(chunk, "\n")
+		if !strings.has_prefix(header, "static SlString * fn_") || !strings.contains(header, "_f_route_lent(") || !strings.has_suffix(header, "{") do continue
+		if strings.contains(chunk, "dyn_") {
+			through += 1
+		} else {
+			testing.expectf(t, strings.contains(chunk, "_f_added") && !strings.contains(chunk, ".vt["), "`route` for a type of its own should call its `added` directly:\n%s", chunk)
+			direct += 1
+		}
+	}
+	// `Printer` with two sets of types, `Boxed<bool>`, and `Printer` twice more from `twice`, and the interface itself.
+	testing.expectf(t, direct == 4 && through == 1, "`route` should call 4 types' `added` directly and go through the table for `Hook`, and it's %d and %d", direct, through)
 }
 
 // Boxing a value that isn't an object into an interface costs only where it's done. A program that never does gets no box, and one that does gets the C it had

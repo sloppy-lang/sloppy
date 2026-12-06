@@ -115,6 +115,40 @@ fn main() {
 
 Each call gets a copy of the function compiled for its types, so `a < b` on two ints is the comparison C would do. Nothing is boxed and there's no dynamic dispatch.
 
+## A method with type parameters of its own
+
+An interface's method can have type parameters of its own. A type's method for it has as many, in the same order, and can't ask more of them than the interface does:
+
+```slop
+import std/json
+
+interface Log {
+  fn note<T: Marshal>(self, label: string, value: T): string
+}
+
+type Plain: Log = {}
+fn Plain.note<T: Marshal>(self, label: string, value: T): string { return "${label}: ${json.encode(value)}" }
+
+type Quiet: Log = {}
+fn Quiet.note<T>(self, label: string, value: T): string { return label }
+
+fn report<L: Log>(log: L): string { return log.note("total", 12) }
+
+fn main() {
+  print(report(Plain {}))
+  let logs: List<Log> = [Plain {}, Quiet {}]
+  print(logs.map(l => l.note("tags", ["a", "b"])).join(", "))
+}
+```
+
+`Quiet` asks nothing of `T`, which is fine, as a caller still gives it a `Marshal`. Through a bound, as in `report`, the call is the type's own method made for those types. Through a value of the interface, each type that's made one gets a copy of its method for each set of types the program calls it with. A program that never makes a `Log` value compiles none of them.
+
+A default for one of them, as in `fn shown<T = string>`, is the interface's. The type's method can leave it out, and then has the interface's, or write the same one.
+
+A method's type parameter named like one of its type's, as `T` in `fn Box.one<T>` on a `Box<T>`, is the type's own. Give the method's another name.
+
+A type of one value can't get such a method from the value it holds. It writes it itself.
+
 ## Order and arithmetic
 
 Two bounds are built into the compiler. `Ord` means `<` and the rest, and being sortable. `Arithmetic` means `+`, `-`, `*`, `/`, `%` and `-x`.
@@ -163,4 +197,4 @@ There's no `Eq`, `Hash` or `ToString` to write. Every type has `==`, and every t
 
 Values of an interface's type compare by identity, not by the value they hold. Another boxed `5` isn't the first one, so a list of them that holds a `5` still returns `false` from `contains(5)`.
 
-An interface has no `Self` and no associated types.
+An interface has no `Self` and no associated types. A method that returns its own type can say it through a type parameter of the interface, as in `interface Builder<S> { fn with<T>(self, value: T): S }` and `type Lines: Builder<Lines>`.

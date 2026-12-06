@@ -1,0 +1,11 @@
+// A method that makes a value of its interface from a bigger type each time is refused where it does, and not at the call through the
+// interface, whose own type stays the same.
+interface Hook { fn next<B>(self): Hook }
+type Grow<T>: Hook = { items: List<T> }
+fn Grow.next<B>(self): Hook { return Grow<List<T>> { items: [self.items] } } // error `Grow<List<T>> { items: [self.items] }`: `next` is given a type 49 deep here
+
+fn main(args: List<string>) {
+  var h: Hook = Grow<int> { items: [] }
+  for _ in 0..args.length { h = h.next<int>() }
+  print("done")
+}

@@ -73,10 +73,11 @@ fn inferred<T>(value: T) { // error: `inferred` has an `inline for`, so its retu
   return ""
 }
 
+// A method of a generic type can go over its type's `T`, as it's made for each one.
 type Box<T> = { value: T }
 fn Box.fields(self): List<string> {
   let out = MutList.empty<string>()
-  inline for f in fieldsOf<T>() { // error: `Box.fields` is a method of a generic type
+  inline for f in fieldsOf<T>() {
     out.push(f.name)
   }
   return out.freeze()
@@ -128,7 +129,7 @@ fn inferredToo<T>(value: T) { // error: `inferredToo` has an `inline for`, so it
 
 fn Box.variants(self): List<string> {
   let out = MutList.empty<string>()
-  inline for v in variantsOf<T>() { // error: `Box.variants` is a method of a generic type
+  inline for v in variantsOf<T>() {
     out.push(v.name)
   }
   return out.freeze()

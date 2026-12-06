@@ -90,7 +90,7 @@ fn main() {
 
 Two things run at compile time. A [rule that calls a function](/docs/rules#a-rule-that-calls-a-function) is evaluated for a value that's written out, and a function can generate a package, as `openapi.client("shop.json")` does. Both can read files, but can't change them or reach a network. Nothing else is evaluated at compile time, and there's no way to make a type or a field.
 
-An `inline for` goes in a function and nowhere else. It can't `break` or `continue`, can't be in a method of a generic type, and can't have a query in it. A function that has one must write its return type.
+An `inline for` goes in a function and nowhere else. It can't `break` or `continue`, and can't have a query in it. A function that has one must write its return type.
 
 Another package's `opaque` type exposes no fields.
 

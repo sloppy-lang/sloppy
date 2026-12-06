@@ -1472,6 +1472,22 @@ declare_fn :: proc(d: ^Fn_Decl, owner: ^Named_Info, owner_params: []^Type) -> ^F
 		}
 	}
 
+	// What the interface says is in its own terms, and its method's type parameters are this one's, in order.
+	iface_from, iface_to: []^Type
+	if from_interface != nil {
+		iface_from, iface_to = interface_type.info.params, interface_type.args
+		if theirs, mine := own_tparams(from_interface), own_tparams(f); len(theirs) > 0 && len(theirs) == len(mine) {
+			iface_from = slice.concatenate([][]^Type{iface_from, theirs})
+			iface_to = slice.concatenate([][]^Type{iface_to, mine})
+			// And a default it leaves out, as a call through the interface gets it.
+			for p, i in mine {
+				at, _ := slice.linear_search(f.tparams, p)
+				said, _ := slice.linear_search(from_interface.tparams, theirs[i])
+				if f.tdefaults[at] == nil && from_interface.tdefaults[said] != nil do f.tdefaults[at] = subst(from_interface.tdefaults[said], iface_from, iface_to)
+			}
+		}
+	}
+
 	saved_signature := c.signature_of
 	c.signature_of = d
 	defer c.signature_of = saved_signature
@@ -1489,7 +1505,7 @@ declare_fn :: proc(d: ^Fn_Decl, owner: ^Named_Info, owner_params: []^Type) -> ^F
 			if bound_only_at == a.type do offer_type_param(d, owner, in_scope, a.type)
 			bound_only_at, bound_only_file = nil, nil
 		case from_interface != nil && i < len(from_interface.params):
-			param.type = subst(from_interface.params[i].type, interface_type.info.params, interface_type.args)
+			param.type = subst(from_interface.params[i].type, iface_from, iface_to)
 		case wire_type != nil && i == 0:
 			param.type = wire_type
 		case:
@@ -1507,7 +1523,7 @@ declare_fn :: proc(d: ^Fn_Decl, owner: ^Named_Info, owner_params: []^Type) -> ^F
 	case d.body == nil:
 		f.ret = t_void // the prelude, or an interface method
 	case from_interface != nil:
-		f.ret = subst(from_interface.ret, interface_type.info.params, interface_type.args)
+		f.ret = subst(from_interface.ret, iface_from, iface_to)
 	}
 	return f
 }
@@ -2776,6 +2792,14 @@ undeclared :: proc(t, iface: ^Type) -> (message, help: string) {
 	return
 }
 
+// The types `has_methods_of` is asking about, and what of. A method that returns its own type where the interface says the interface, as
+// `fn Counter.next(self): Counter` for `fn next(self): Step`, asks again whether `Counter` is a `Step`, which is taken to be so while it's
+// being found out: whatever else it lacks is said by the first asking.
+@(private = "file")
+methods_asked: [32][2]^Type
+@(private = "file")
+methods_asked_count: int
+
 // Why `t` doesn't have `iface`'s methods, or "" if it has them all, with what the interface asks of its own parameters. Whether it says it's one
 // is `says_it_is`.
 has_methods_of :: proc(t, iface: ^Type) -> string {
@@ -2783,6 +2807,19 @@ has_methods_of :: proc(t, iface: ^Type) -> string {
 	if t.kind == .Named && t.info == iface.info do return implements(t, iface)
 	if t.kind == .Param do return implements(t, iface)
 	if t.kind != .Named && t.kind != .Variant && t.kind != .Prim do return fmt.tprintf("`%s` has no methods", type_name(t))
+	for asked in methods_asked[:methods_asked_count] {
+		if types_equal(asked[0], t) && types_equal(asked[1], iface) do return ""
+	}
+	// So many at once can only be a method that returns a bigger type each time, as `fn C.next(self): C<List<T>>` does.
+	if methods_asked_count == len(methods_asked) do return fmt.tprintf("asking whether it's a `%s` asks it of a bigger type each time, without end", iface.info.name)
+	methods_asked[methods_asked_count] = {t, iface}
+	methods_asked_count += 1
+	defer methods_asked_count -= 1
+	return methods_of(t, iface)
+}
+
+@(private = "file")
+methods_of :: proc(t, iface: ^Type) -> string {
 	if t.info.is_mutable && !iface.info.is_mutable {
 		return fmt.tprintf("`%s` is a `mutable type`, and `%s` isn't a `mutable interface`, so it can't be shared safely", t.info.name, iface.info.name)
 	}
@@ -2826,19 +2863,79 @@ has_methods_of :: proc(t, iface: ^Type) -> string {
 				return fmt.tprintf("its `%s` takes `%s`, whose default isn't a number or `true` or `false`, so a call through `%s` can't be given it", name, p.name, iface.info.name)
 			}
 		}
+		// One that asks more of its type's `T`, as `fn Bag.size<T: Ord>(self)`, is only there for a `Bag` whose `T` has it. A `Bag<T>` as it's
+		// declared is asked about where each one is made.
+		for p in own.tparams {
+			at, refines := slice.linear_search(own.owner_params, p)
+			if !refines || at >= len(t.args) || at < len(t.info.params) && prune(t.args[at]) == t.info.params[at] do continue
+			for b in p.constraints {
+				if reason := satisfies(t.args[at], subst(b, own.owner_params, t.args)); reason != "" {
+					return fmt.tprintf("its `%s` is only there where its `%s` is `%s`, and %s", name, p.name, bound_name(b), reason)
+				}
+			}
+		}
+		// Its type parameters of its own are the interface's, in order, as a call through the interface gives them. It can't ask more of one than
+		// the interface does, as that's all a caller is held to.
+		from, to := own_params(own), t.args
+		mine, theirs := own_tparams(own), own_tparams(m)
+		if len(mine) != len(theirs) {
+			count := len(mine) == 0 ? "no type parameters" : fmt.tprintf("%d type parameter%s", len(mine), len(mine) == 1 ? "" : "s")
+			// `fn Boxed.one<T>` on a `Boxed<T>` names the type's `T` again, which isn't one of the method's own.
+			again := ""
+			if len(mine) < len(own.tparams) {
+				for p in own.tparams do if !slice.contains(mine, p) {
+					again = fmt.tprintf(", as its `%s` is `%s`'s own, named again", p.name, t.info.name)
+					break
+				}
+			}
+			return fmt.tprintf("its `%s` takes %s of its own where the interface says %d%s", name, count, len(theirs), again)
+		}
+		// The interface's, with what it says of its own parameters in terms of what it's of here, as `R: Conv<T>` is `R: Conv<string>` for a
+		// `Src<string>`.
+		iface_from, iface_to := iface.info.params, iface.args
+		if len(mine) > 0 {
+			given := make([]^Type, len(theirs), context.temp_allocator)
+			for p, i in theirs do given[i] = new_clone(p^, context.temp_allocator)
+			iface_from = slice.concatenate([][]^Type{iface.info.params, theirs}, context.temp_allocator)
+			iface_to = slice.concatenate([][]^Type{iface.args, given}, context.temp_allocator)
+			for p, i in theirs {
+				said := make([]^Type, len(p.constraints), context.temp_allocator)
+				for b, j in p.constraints do said[j] = subst(b, iface_from, iface_to)
+				given[i].constraints = said
+			}
+			from = slice.concatenate([][]^Type{own_params(own), mine}, context.temp_allocator)
+			to = slice.concatenate([][]^Type{t.args, given}, context.temp_allocator)
+			for p, i in mine {
+				next_bound: for b in p.constraints {
+					asked := subst(b, from, to)
+					if reason := satisfies(given[i], asked); reason != "" {
+						for have in given[i].constraints do if literal_settles(asked, have) do continue next_bound
+						return fmt.tprintf("its `%s` asks for a `%s` that's `%s`, and the interface's doesn't: %s", name, p.name, bound_name(asked), reason)
+					}
+				}
+				// A default is what a call that leaves the type out gets, through the interface as much as on the type.
+				have_default, want_default := own.tdefaults[slice.linear_search(own.tparams, p) or_else 0], m.tdefaults[slice.linear_search(m.tparams, theirs[i]) or_else 0]
+				if have_default != nil do have_default = subst(have_default, from, to)
+				if want_default != nil do want_default = subst(want_default, iface_from, iface_to)
+				if (have_default == nil) != (want_default == nil) || have_default != nil && !types_equal(have_default, want_default) {
+					said :: proc(t: ^Type) -> string {return t == nil ? "no default" : fmt.tprintf("the default `%s`", type_name(t))}
+					return fmt.tprintf("its `%s` gives `%s` %s where the interface gives %s", name, p.name, said(have_default), said(want_default))
+				}
+			}
+		}
 		for p, i in m.params {
-			want := subst(p.type, iface.info.params, iface.args)
-			have := subst(own.params[i].type, own_params(own), t.args)
-			if !types_equal(have, want) {
+			want := subst(p.type, iface_from, iface_to)
+			have := subst(own.params[i].type, from, to)
+			if !types_equal(have, want) && !literal_settles(have, want) {
 				return fmt.tprintf("its `%s` takes `%s` where the interface says `%s`", name, type_name(have), type_name(want))
 			}
 		}
-		want := subst(m.ret, iface.info.params, iface.args)
+		want := subst(m.ret, iface_from, iface_to)
 		// A written return type is enough. Checking the program's own body here could be too soon, as from a top-level `let` declared before
 		// one the method reads. The prelude's and a library's are checked when something first reaches them, which this is.
 		ret := own.ret
 		if ret == nil || own.pkg == nil || own.pkg == c.prelude || own.pkg.lib != nil do ret = fn_return(own, Pos{}, 0)
-		have := subst(ret, own_params(own), t.args)
+		have := subst(ret, from, to)
 		if !assignable(have, want) {
 			return fmt.tprintf("its `%s` returns `%s` where the interface says `%s`", name, type_name(have), type_name(want))
 		}
@@ -2920,10 +3017,12 @@ check_conformance :: proc(info: ^Named_Info) {
 			continue
 		}
 		reason := implements(named_type(info, args), target)
+		renamed := strings.contains(reason, "'s own, named again")
 		// Why it couldn't get a method from what it holds has been said, which is what's missing.
 		if reason != "" && info in c.delegated && errors_within(info.pos, info.end) do continue
 		if reason != "" {
 			help := interface_sharing_help(named_type(info, args), target)
+			if renamed do help = fmt.tprintf("A method's type parameter named as one of `%s`'s is that one, the same for every call. Give the method's own another name, as `<R>`.", info.name)
 			// A type of one value would have had them from what it holds, had that been one.
 			if help == "" && info.kind == .Distinct && info.base != nil {
 				if said, fix := undeclared(info.base, target); said != "" do help = fmt.tprintf("%s Then `%s` gets them from what it holds, which has them.", strings.trim_suffix(fix, " A type is only the interfaces it names."), info.name)
@@ -6528,15 +6627,27 @@ fn_value :: proc(f: ^Fn_Info, at: ^Expr) -> ^Type {
 	t := new(Type)
 	t.kind = .Fn
 	fresh := fresh_vars(len(f.tparams))
+	from, to := f.tparams, fresh
+	// A template that's a function of a generic type, as `Box.tag<R>`, is made for its type's arguments too, which come first, as at a call. One
+	// the value doesn't settle is what a call that doesn't is given.
+	if f.decl.reads_types && made_with_owner(f) {
+		owner := fresh_vars(len(own_params(f)))
+		for o, j in own_params(f) {
+			if at, refines := slice.linear_search(f.tparams, o); refines do owner[j] = fresh[at]
+			else do owner[j].widens = true
+		}
+		from = slice.concatenate([][]^Type{own_params(f), f.tparams})
+		to = slice.concatenate([][]^Type{owner, fresh})
+	}
 	t.params = make([]^Type, len(f.params))
-	for p, i in f.params do t.params[i] = subst(p.type, f.tparams, fresh)
-	t.ret = subst(fn_return(f, at.pos, at.end), f.tparams, fresh)
+	for p, i in f.params do t.params[i] = subst(p.type, from, to)
+	t.ret = subst(fn_return(f, at.pos, at.end), from, to)
 	// A function value is a call that's still to come, and a variant handed to it is its union in what asks, as at a call. The code generator
 	// widens it, as what it's given is only settled by where the value goes.
 	asks: u64
-	if asks_what_type(f) do for _, i in fresh do if i < 64 do asks |= 1 << u64(i)
-	at.res = Res_Fn{f, f.tparams, fresh, asks}
-	note_generic_use(at, fresh)
+	if asks_what_type(f) do for _, i in fresh do if at := len(to) - len(fresh) + i; at < 64 do asks |= 1 << u64(at)
+	at.res = Res_Fn{f, from, to, asks}
+	note_generic_use(at, to)
 	if is_test_fn(f) do note_test_use()
 	for p, i in f.tparams {
 		for b in p.constraints do append(&c.bound_uses, Bound_Use{e = at, label = f.name, param = p.name, type = fresh[i], bound = subst(b, f.tparams, fresh), in_fn = c.in_fn, callee = f, index = i, tparam = p})
@@ -8364,6 +8475,33 @@ hint :: proc(t, expected: ^Type) {
 	}
 }
 
+// What a call of a generic type's variant or conversion writes of its type's arguments, as `Id<int>(1)`, by position or by name, unified
+// with `args`. Which were written, by position.
+@(private = "file")
+settle_type_args :: proc(v: Call, info: ^Named_Info, args: []^Type) -> (written: u64) {
+	if len(v.type_args) == 0 do return
+	in_scope := type_params_in_scope()
+	for te, i in v.type_args {
+		at := i
+		if name := i < len(v.type_arg_names) ? v.type_arg_names[i].name : ""; name != "" {
+			at = -1
+			for p, j in info.params do if p.name == name do at = j
+			if at < 0 {
+				named := v.type_arg_names[i].pos
+				error(named, named.offset + len(name), fmt.tprintf("`%s` has no type parameter called `%s`", info.name, name))
+				continue
+			}
+		}
+		if at >= len(args) {
+			error(te.pos, te.end, fmt.tprintf("`%s` takes %d type argument%s, but this has %d", info.name, len(args), len(args) == 1 ? "" : "s", len(v.type_args)))
+			break
+		}
+		unify(args[at], resolve_type(te, in_scope))
+		if at < 64 do written |= 1 << u64(at)
+	}
+	return
+}
+
 @(private = "file")
 check_variant_call :: proc(e: ^Expr, v: Call, info: ^Named_Info, index: int, expected: ^Type) -> ^Type {
 	check_may_create(info, e.pos, e.end)
@@ -8371,27 +8509,7 @@ check_variant_call :: proc(e: ^Expr, v: Call, info: ^Named_Info, index: int, exp
 	args := fresh_vars(len(info.params))
 	declared_error := false
 	// `Result.Ok<Shape, Error>(...)`: what's written settles its type's arguments, by position or by name, as a function's does.
-	if len(v.type_args) > 0 {
-		in_scope := type_params_in_scope()
-		for te, i in v.type_args {
-			at := i
-			if name := i < len(v.type_arg_names) ? v.type_arg_names[i].name : ""; name != "" {
-				at = -1
-				for p, j in info.params do if p.name == name do at = j
-				if at < 0 {
-					written := v.type_arg_names[i].pos
-					error(written, written.offset + len(name), fmt.tprintf("`%s` has no type parameter called `%s`", info.name, name))
-					continue
-				}
-			}
-			if at >= len(args) {
-				error(te.pos, te.end, fmt.tprintf("`%s` takes %d type argument%s, but this has %d", info.name, len(args), len(args) == 1 ? "" : "s", len(v.type_args)))
-				break
-			}
-			unify(args[at], resolve_type(te, in_scope))
-			if info == result_info && at == 1 do declared_error = true
-		}
-	}
+	if written := settle_type_args(v, info, args); info == result_info && written & 2 != 0 do declared_error = true
 	if expected != nil {
 		x := prune(expected)
 		if (x.kind == .Named || x.kind == .Variant) && x.info == info {
@@ -8565,6 +8683,7 @@ check_conversion :: proc(e: ^Expr, v: Call, info: ^Named_Info) -> ^Type {
 		fixed(d, arg.pos.offset, value.pos.offset, "")
 	}
 	args := fresh_vars(len(info.params))
+	settle_type_args(v, info, args)
 	base := subst(info.base, info.params, args)
 	t := check_expr(value, base)
 	coerce(t, base, value, fmt.tprintf("`%s(...)`", info.name))
@@ -12041,6 +12160,29 @@ marker :: proc(info: ^Named_Info) -> ^Type {
 own_params :: proc(f: ^Fn_Info) -> []^Type {
 	if f.owner_params != nil || f.owner == nil do return f.owner_params
 	return f.owner.params
+}
+
+// Whether `have` is `want` once a number literal in it is taken to be what `want` has there, as `Gen { t: 1 }` is a `Gen<int>` where a
+// `Src<int>` is wanted. It's taken to be that.
+literal_settles :: proc(have, want: ^Type) -> bool {
+	holds_literal :: proc(t: ^Type, depth: int) -> bool {
+		t := prune(t)
+		if t == nil || depth > 32 do return false
+		if t.kind == .Var do return t.literal != .None
+		for a in t.args do if holds_literal(a, depth + 1) do return true
+		return false
+	}
+	return holds_literal(have, 0) && unifiable(have, want) && unify(have, want)
+}
+
+// A method's type parameters that are its own, and not its type's named again, as `fn Bag.size<T: Ord>(self)` names `Bag`'s `T`. An interface's
+// method and a type's that implements it have the same number, which go together in order.
+own_tparams :: proc(f: ^Fn_Info) -> []^Type {
+	if len(f.tparams) == 0 do return nil
+	if len(f.owner_params) == 0 do return f.tparams
+	mine := make([dynamic]^Type, context.temp_allocator)
+	for p in f.tparams do if !slice.contains(f.owner_params, p) do append(&mine, p)
+	return mine[:]
 }
 
 // How a bound is written, which for `Marshal` leaves out what it is on the wire.

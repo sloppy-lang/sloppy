@@ -194,6 +194,18 @@ comptime_count :: proc(t: ^Type, over: Comptime_Over) -> int {
 	return len(fields_of(t)) if over == .Fields else len(variants_of(t))
 }
 
+// Whether a template is made for its type's arguments as well as its own: a method of a generic type. Its types are the type's and then its own,
+// as in a call's `from` and `to`.
+made_with_owner :: proc(f: ^Fn_Info) -> bool {
+	return f.owner != nil && len(f.owner.params) > 0
+}
+
+// The type parameters a template's types go to, in order: see `made_with_owner`.
+made_from :: proc(f: ^Fn_Info) -> []^Type {
+	if !made_with_owner(f) do return f.tparams
+	return slice.concatenate([][]^Type{own_params(f), f.tparams})
+}
+
 // Says what a template can't be, at its `inline for` or `match type` (named by `what`).
 @(private = "file")
 in_template :: proc(pos: Pos, end: int, what: string) {
@@ -203,9 +215,6 @@ in_template :: proc(pos: Pos, end: int, what: string) {
 		return
 	}
 	if f.specialization != nil do return
-	if f.owner != nil && len(f.owner.params) > 0 {
-		report(c.file, pos, end, fmt.tprintf("`%s.%s` is a method of a generic type, so it can't have %s yet", f.owner.name, f.name, what), fmt.tprintf("Make it a function that takes the value, as in `fn %s<T>(value: %s<T>)`.", f.name, f.owner.name))
-	}
 	if f.decl.ret == nil && f.decl.returns_value {
 		report(c.file, f.decl.pos, f.decl.end, fmt.tprintf("`%s` has %s, so its return type has to be written", f.name, what), "Write its return type. It's checked before it's made for any type, which is too soon to infer what it returns.")
 	}
@@ -1090,14 +1099,31 @@ specialize :: proc(f: ^Fn_Info, types: []^Type, asked_in: ^Source_File, at: ^Exp
 	resize(&c.file.diagnostics, before)
 	// Its `T` is a type variable bound to what it was made for, so checking finds that type, and a variant that was handed to it is its union again
 	// at a call that asks, as anywhere.
+	// A method of a generic type is made for its type's arguments too, which come first, as they do in a call's types.
+	owner_params := made_with_owner(f) ? own_params(f) : nil
+	held := len(owner_params)
 	spec.tparams = make([]^Type, len(f.tparams))
 	for p, i in f.tparams {
 		c.next_var += 1
-		spec.tparams[i] = new_clone(Type{kind = .Var, id = c.next_var, name = p.name, constraints = p.constraints, bound = types[i]})
+		spec.tparams[i] = new_clone(Type{kind = .Var, id = c.next_var, name = p.name, constraints = p.constraints, bound = held + i < len(types) ? types[held + i] : t_poison})
 	}
+	if held > 0 {
+		spec.owner_params = make([]^Type, held)
+		for p, j in owner_params {
+			// One the method names again is that same parameter.
+			if at, refines := slice.linear_search(f.tparams, p); refines {
+				spec.owner_params[j] = spec.tparams[at]
+				continue
+			}
+			c.next_var += 1
+			spec.owner_params[j] = new_clone(Type{kind = .Var, id = c.next_var, name = p.name, constraints = p.constraints, bound = j < len(types) ? types[j] : t_poison})
+		}
+	}
+	from := slice.concatenate([][]^Type{owner_params, f.tparams})
+	to := slice.concatenate([][]^Type{spec.owner_params[:held], spec.tparams})
 	spec.params = slice.clone(f.params)
-	for &p in spec.params do p.type = subst(p.type, f.tparams, spec.tparams)
-	if f.ret != nil do spec.ret = subst(f.ret, f.tparams, spec.tparams)
+	for &p in spec.params do p.type = subst(p.type, from, to)
+	if f.ret != nil do spec.ret = subst(f.ret, from, to)
 	spec.state, spec.self_binding, spec.bindings, spec.analyzed, spec.borrow_state, spec.borrows = .Unchecked, nil, nil, false, .Unchecked, nil
 
 	clear(&c.comptime.fields)

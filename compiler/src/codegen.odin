@@ -174,6 +174,9 @@ Gen :: struct {
 	convs:     map[string]string,
 	marks:     map[string]bool, // each `__mark<Tag, T>()` this pass reached, by its types: see `marks_known`
 	vtables:   map[string]string,
+	tables_of: map[string][dynamic]Table_Made, // each table made, by its interface's `type_key`, in the order made: see `dispatch`
+	dispatches: [dynamic]^Dispatch, // each in the order first called
+	dispatch_of: map[string]^Dispatch, // by interface, method and types
 	thunks:    map[string]string,
 	boxes:     map[string]string,
 	box_roots: map[string]bool, // by box: whether it's registered, as in `Cycles`
@@ -2235,7 +2238,8 @@ emit_show :: proc(ct: ^C_Type, t: ^Type, id: int) {
 	}
 	body := strings.to_string(b)
 	// Only something mutable can be on a cycle, as a child that points back at its parent, so that's where it stops: at one it's already inside.
-	if t.kind == .Named && t.info.is_mutable && !is_by_value_union(t.info) {
+	// A value of an interface is shown by its name alone, so it's on none.
+	if t.kind == .Named && t.info.is_mutable && t.info.kind != .Interface && !is_by_value_union(t.info) {
 		body = tprintf("  if (sl_b_showing(b, a)) {{\n    sl_b_text(b, \"<cycle>\");\n    return;\n  }}\n  SlShowing here = {{a, b->showing}};\n  b->showing = &here;\n%s  b->showing = here.outer;\n", body)
 	}
 	sbprintf(&g.funcs, "static void show_%d(SlBuilder *b, %s a) {{\n%s}}\n\n", id, ct.name, body)
@@ -3012,6 +3016,10 @@ vtable :: proc(concrete, iface: ^Type) -> string {
 	}
 	name := aprintf("vt_%d", stable_id(tprintf("vt %s", key)))
 	g.vtables[strings.clone(key)] = name
+	// What `dispatch` looks for, to call a method with type parameters of its own.
+	iface_key := type_key(iface)
+	if iface_key not_in g.tables_of do g.tables_of[strings.clone(iface_key)] = make([dynamic]Table_Made)
+	append(&g.tables_of[iface_key], Table_Made{name, concrete, iface, g.at, g.file, g.emitting})
 	if c.started_lets > 0 do needs(name)
 	saved_node := enter_node(name)
 	defer g.node = saved_node
@@ -3029,19 +3037,33 @@ vtable :: proc(concrete, iface: ^Type) -> string {
 	return name
 }
 
-// Adapts a concrete method to the shape the interface promises: an untyped self, and its return type.
+// Adapts a concrete method to the shape the interface promises: an untyped self, and its return type. For a method with type parameters of its
+// own, `given` says what they are, and the table's place for it is empty: each set of them has a thunk of its own, which `dispatch` calls.
 @(private = "file")
-method_thunk :: proc(concrete, iface: ^Type, method_name: string) -> string {
+method_thunk :: proc(concrete, iface: ^Type, method_name: string, given: []^Type = nil) -> string {
 	declared := iface.info.methods[method_name]
+	if given == nil && len(own_tparams(declared)) > 0 do return "0"
 	if method_name not_in concrete.info.methods do make_wire_methods(concrete.info) // what's generated for the wire, as `http.HttpError` asks for
 	own := concrete.info.methods[method_name]
-	to := concrete.args
-	inst := instance(own, own_params(own), to)
-	name := aprintf("thunk_%d_%s", stable_id(tprintf("vt %s:%s", key_apart(concrete, iface), type_key(iface))), c_field(method_name))
+	from, to := own_params(own), concrete.args
+	iface_from, iface_to := iface.info.params, iface.args
+	identity := tprintf("vt %s:%s", key_apart(concrete, iface), type_key(iface))
+	if given != nil {
+		from = slice.concatenate([][]^Type{own_params(own), own.tparams}, context.temp_allocator)
+		to = slice.concatenate([][]^Type{concrete.args, own_type_args(own, concrete.args, given)}, context.temp_allocator)
+		iface_from = slice.concatenate([][]^Type{iface.info.params, own_tparams(declared)}, context.temp_allocator)
+		iface_to = slice.concatenate([][]^Type{iface.args, given}, context.temp_allocator)
+		b := strings.builder_make(context.temp_allocator)
+		sbprintf(&b, "%s.%s", identity, method_name)
+		for t in given do sbprintf(&b, ",%s", key_telling_variants(t))
+		identity = strings.to_string(b)
+	}
+	inst := instance(own, from, to)
+	name := aprintf("thunk_%d_%s", stable_id(identity), c_field(method_name))
 
 	param_types := make([]^Type, len(declared.params))
-	for p, i in declared.params do param_types[i] = canon_in(p.type, iface.info.params, iface.args)
-	ret := canon_in(declared.ret, iface.info.params, iface.args)
+	for p, i in declared.params do param_types[i] = canon_in(p.type, iface_from, iface_to)
+	ret := canon_in(declared.ret, iface_from, iface_to)
 	ret_ct := ctype(ret)
 
 	b := strings.builder_make()
@@ -3075,6 +3097,142 @@ method_thunk :: proc(concrete, iface: ^Type, method_name: string) -> string {
 	}
 	strings.write_string(&g.funcs, strings.to_string(b))
 	return name
+}
+
+// A table `vtable` made, for `dispatch` to find, and where: what's made for it later is asked for there, as its table's own thunks are, since
+// that's where the type became a value of the interface.
+Table_Made :: struct {
+	name:     string,
+	concrete: ^Type,
+	iface:    ^Type,
+	at:       ^Expr,
+	file:     ^Source_File,
+	by:       ^Instance,
+}
+
+// A function that calls an interface's method with type parameters of its own, for one set of them, on whatever a value of the interface holds.
+// A table holds a function for each method, and this method is a function for each set of types it's called with, which only the calls say. So
+// the call goes here, with the value's table, and this compares the table with each one made for the interface. Both are found as the program
+// is generated: `cover_dispatches` adds a case for each table made since it last looked, which can reach more calls and tables, until there
+// are none, and `write_dispatches` writes them out. A program that never makes a value of the interface has no cases, and so no instance of
+// any type's method.
+Dispatch :: struct {
+	name:     string,
+	iface:    ^Type,
+	method:   string,
+	given:    []^Type,
+	params:   []^Type,
+	ret:      ^Type,
+	cases:    [dynamic]string,
+	covered:  int, // how many of the interface's tables have a case
+	written:  bool,
+	at:       ^Expr, // the call that asked for it first, and where, for what's made for it that grows
+	file:     ^Source_File,
+	by:       ^Instance,
+}
+
+// The function that calls `f` with `given` on a value of `iface`, as C, first asked for by the call `e`: `params` and `ret` are what the call
+// passes and gets.
+@(private = "file")
+dispatch :: proc(e: ^Expr, iface: ^Type, f: ^Fn_Info, given, params: []^Type, ret: ^Type) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	sbprintf(&b, "%s.%s", type_key(iface), f.name)
+	// A variant isn't its union here, as the method a value turns out to have may tell them apart: `both<Shape.Circle>` is another call.
+	for t in given do sbprintf(&b, ",%s", key_telling_variants(t))
+	key := strings.to_string(b)
+	d, made := g.dispatch_of[key]
+	if !made {
+		d = new(Dispatch)
+		d.name = aprintf("dyn_%d", stable_id(tprintf("dyn %s", key)))
+		d.iface, d.method, d.given, d.params, d.ret = iface, f.name, slice.clone(given), slice.clone(params), ret
+		d.at, d.file, d.by = e, g.file, g.emitting
+		g.dispatch_of[strings.clone(key)] = d
+		append(&g.dispatches, d)
+		sbprintf(&g.protos, "static void %s_made(void);\n%s;\n", d.name, dispatch_signature(d))
+	}
+	if c.started_lets > 0 do needs(d.name)
+	return d.name
+}
+
+// `type_key`, with each variant in it told from its union, at any depth, and one that was handed from one that was meant (see `variant_part`).
+// For what's made for a set of types before it's known which method they're for, which keeps them apart if it can tell.
+@(private = "file")
+key_telling_variants :: proc(t: ^Type) -> string {
+	p := prune(t)
+	if p.kind != .Variant && !holds_variant(p) do return type_key(p)
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, type_key(p))
+	if p.kind == .Variant do sbprintf(&b, "%s%s", variant_suffix(p), p.taken_apart ? "~" : "")
+	for a, i in p.args do sbprintf(&b, "%s%s", i == 0 ? "<" : ",", key_telling_variants(a))
+	if len(p.args) > 0 do strings.write_byte(&b, '>')
+	return strings.to_string(b)
+}
+
+@(private = "file")
+dispatch_signature :: proc(d: ^Dispatch) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	sbprintf(&b, "static %s %s(SlObj *self, void *const *vt", ctype(d.ret).name, d.name)
+	for t, i in d.params do sbprintf(&b, ", %s a%d", ctype(t).name, i)
+	strings.write_string(&b, ")")
+	return strings.to_string(b)
+}
+
+// Gives each `dispatch` a case for each table of its interface made since it last looked. Whether there were any, as their thunks can ask for
+// more to be generated.
+@(private = "file")
+cover_dispatches :: proc() -> bool {
+	added := false
+	saved_at, saved_file, saved_emitting := g.at, g.file, g.emitting
+	defer g.at, g.file, g.emitting = saved_at, saved_file, saved_emitting
+	g.emitting = nil
+	for i := 0; i < len(g.dispatches); i += 1 {
+		d := g.dispatches[i]
+		saved_node := enter_node(d.name)
+		// A thunk can convert what it returns, which can make another table.
+		for d.covered < len(g.tables_of[type_key(d.iface)]) {
+			table := g.tables_of[type_key(d.iface)][d.covered]
+			d.covered += 1
+			// What's made for a table is asked for where the type became a value of the interface, as its table's own thunks are, unless it's
+			// the call's types that grew, as `h.next((b, b))` makes them do.
+			g.at, g.file, g.emitting = table.at, table.file, table.by
+			for t in d.given do if type_size(t) > MAX_TYPE_SIZE / 2 || type_nesting(t, 0) > MAX_TYPE_NESTING / 2 do g.at, g.file, g.emitting = d.at, d.file, d.by
+			thunk := method_thunk(table.concrete, table.iface, d.method, d.given)
+			if c.started_lets > 0 do needs(table.name)
+			args := strings.builder_make(context.temp_allocator)
+			for _, j in d.params do sbprintf(&args, ", a%d", j)
+			append(&d.cases, aprintf("  if (vt == %s) return %s(self%s);\n", table.name, thunk, strings.to_string(args)))
+			added = true
+		}
+		g.node = saved_node
+	}
+	return added
+}
+
+// Each `dispatch`, once it has all its cases. A table that isn't one of them can't be there, as a value's table is made with the value.
+//
+// Each call asks `_made` first, before it works out what it passes. That's nothing when the interface has tables. With none, nothing was made a
+// value of it, so no value of it exists and the call can't be reached. An optimised build is told so, with `__builtin_unreachable()`, so the
+// branch the call is in goes, with what it would work out for it: the `Some` of an optional that's always `None`, as a collector a program
+// never has. A debug build says so and stops, should that be wrong. Neither is `inline`, as a file of its own leaves out `static`, and C's
+// `inline` alone makes no function to link to.
+@(private = "file")
+write_dispatches :: proc() {
+	for d in g.dispatches {
+		if d.written do continue
+		d.written = true
+		g.reached_from = len(g.reached)
+		for t in d.params do reach_type(t)
+		reach_type(d.ret)
+		if len(d.cases) == 0 {
+			sbprintf(&g.funcs, "static void %s_made(void) {{\n#ifdef __OPTIMIZE__\n  __builtin_unreachable();\n#else\n  sl_panic(\"\", %s);\n#endif\n}}\n\n", d.name, c_string(tprintf("nothing is a `%s` value, so `%s` can't be called on one", type_name(d.iface), d.method)))
+		} else {
+			sbprintf(&g.funcs, "static void %s_made(void) {{}}\n\n", d.name)
+		}
+		sbprintf(&g.funcs, "%s {{\n", dispatch_signature(d))
+		for line in d.cases do strings.write_string(&g.funcs, line)
+		strings.write_string(&g.funcs, "  (void)self; (void)vt;\n  abort();\n}\n\n")
+		append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = d.name})
+	}
 }
 
 // A default that `is_default_literal` allows, as C.
@@ -3118,19 +3276,44 @@ type_nesting :: proc(t: ^Type, above: int) -> int {
 	return deepest
 }
 
+// How many types make up `t`, counting each time one is named, as `(int, int)` is 3, stopping once it's past `MAX_TYPE_SIZE`. A type that
+// doubles each time, as `grow((b, b))` makes, is far too big to write out long before it's nested too deep. The biggest any program here gives
+// a generic is under 30.
+MAX_TYPE_SIZE :: 2000
+
+type_size :: proc(t: ^Type) -> int {
+	count :: proc(t: ^Type, seen: ^int) {
+		x := prune(t)
+		if x == nil || seen^ > MAX_TYPE_SIZE do return
+		seen^ += 1
+		for arg in x.args do count(arg, seen)
+		for param in x.params do count(param, seen)
+		for member in x.members do count(member, seen)
+		if x.ret != nil do count(x.ret, seen)
+	}
+	seen := 0
+	count(t, &seen)
+	return seen
+}
+
+// Whether `t` is past what's made, nested too deep or too big. The size is asked first, as how deep a big one is nested takes as long to find.
+too_big :: proc(t: ^Type) -> bool {
+	return type_size(t) > MAX_TYPE_SIZE || type_nesting(t, 0) > MAX_TYPE_NESTING
+}
+
 // `type Nest<T> = | Flat(T) | Deeper(Nest<List<T>>)` holds itself at a bigger type, so laying one out asks for the next, without end. Said once, at the
 // type that does it.
 @(private = "file")
 grows_without_end :: proc(t: ^Type) -> bool {
-	if type_nesting(t, 0) <= MAX_TYPE_NESTING do return false
+	if !too_big(t) do return false
 	if g.grew_said do return true
 	g.grew_said = true
 	info := t.kind == .Named || t.kind == .Variant ? t.info : nil
 	// A function given a type more than half as deep as any is made, which makes one too deep, as `fn Box.grow(self) { Box { v: [self.v] }.grow() }`
 	// does, is what grows, and the type only holds what it's given.
 	if inst := g.emitting; inst != nil && inst.asked_in != nil {
-		for arg in inst.to do if type_nesting(arg, 0) > MAX_TYPE_NESTING / 2 {
-			report_grown_call(inst.asked_in, inst.asked_at, inst.asked_end, inst.f.name)
+		for arg in inst.to do if type_size(arg) > MAX_TYPE_SIZE / 2 || type_nesting(arg, 0) > MAX_TYPE_NESTING / 2 {
+			report_grown_call(inst.asked_in, inst.asked_at, inst.asked_end, inst.f.name, arg)
 			return true
 		}
 	}
@@ -3143,16 +3326,25 @@ grows_without_end :: proc(t: ^Type) -> bool {
 }
 
 @(private = "file")
-report_grown_call :: proc(file: ^Source_File, pos: Pos, end: int, name: string) {
-	report(file, pos, end, tprintf("`%s` is given a type %d deep here, which is deeper than any is made", name, MAX_TYPE_NESTING + 1), "Give it the same type again, or keep what grows in a list or a type that holds itself. A generic function is compiled once for each type it's given.")
+report_grown_call :: proc(file: ^Source_File, pos: Pos, end: int, name: string, given: ^Type) {
+	said := type_size(given) > MAX_TYPE_SIZE / 2 && type_nesting(given, 0) <= MAX_TYPE_NESTING / 2 ? tprintf("a type of over %d types here, which is bigger than any is made", MAX_TYPE_SIZE / 2) : tprintf("a type %d deep here, which is deeper than any is made", MAX_TYPE_NESTING + 1)
+	report(file, pos, end, tprintf("`%s` is given %s", name, said), "Give it the same type again, or keep what grows in a list or a type that holds itself. A generic function is compiled once for each type it's given.")
 }
 
 @(private = "file")
 find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	// What reaches a template other than a call, as a function value does.
 	if f.decl.reads_types && f.specialization == nil {
+		// A function of a generic type is made for the type's arguments first. What doesn't say them is given what a call that doesn't is.
+		to := to
+		if missing := len(made_from(f)) - len(to); missing > 0 {
+			given := make([]^Type, len(made_from(f)))
+			for i in 0 ..< missing do given[i] = t_never
+			copy(given[missing:], to)
+			to = given
+		}
 		made := specialized(f, concrete_all(to), g.at)
-		return find_instance(made, made.tparams, to)
+		return find_instance(made, made_from(made), to)
 	}
 	concrete := make([]^Type, len(to))
 	quick := Instance_Key{f = f}
@@ -3179,14 +3371,14 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	}
 
 	// `fn nest<T>(x: T) { nest([x]) }` asks for itself with a bigger type each time, and a function is made once for each type it's given.
-	grew := false
-	for t in concrete do if type_nesting(t, 0) > MAX_TYPE_NESTING do grew = true
-	if grew && !g.grew_said {
+	grew: ^Type
+	for t in concrete do if too_big(t) do grew = t
+	if grew != nil && !g.grew_said {
 		g.grew_said = true
 		pos, end := f.decl.pos, f.decl.pos.offset
 		file := g.file
 		if g.at != nil do pos, end = g.at.pos, g.at.end
-		report_grown_call(file, pos, end, f.name)
+		report_grown_call(file, pos, end, f.name, grew)
 	}
 	inst := new(Instance)
 	inst.f, inst.from, inst.to = f, from, concrete
@@ -3214,7 +3406,7 @@ find_instance :: proc(f: ^Fn_Info, from, to: []^Type) -> ^Instance {
 	inst.ret = canon_in(f.ret != nil ? f.ret : t_void, from, concrete)
 	g.instances[strings.clone(key)] = inst
 	if remembered do g.instance_of[quick] = inst
-	if !grew do append(&g.work, inst)
+	if grew == nil do append(&g.work, inst)
 	for _, i in inst.params {
 		if param_borrowed(f, i) do inst.lent_name = strings.concatenate({inst.name, "_lent"})
 	}
@@ -5704,7 +5896,7 @@ gen_fn_call :: proc(e: ^Expr, v: Call, res: Res_Call) -> string {
 	// A template's call is to what it's made into for these types, before anything asks what that lends.
 	if f.decl.reads_types && f.specialization == nil {
 		f = specialized(f, to, e)
-		res.f, res.from = f, f.tparams
+		res.f, res.from = f, made_from(f)
 	}
 	callee, _ := v.callee.v.(Field_Expr)
 	if goes_to_another_core(f) do check_crossing(e, to, f.name)
@@ -6015,8 +6207,8 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 	// A method of a `T`'s bound, in an instance where `T` is a type of its own: that type's method, called directly. Or another interface's,
 	// through its own table.
 	if f.owner != nil && f.owner.kind == .Interface && res.receiver != nil {
-		if own, own_to := bound_method(f, res.receiver); own != nil {
-			res.f, res.from, res.to = own, own_params(own), own_to
+		if own, own_from, own_to := bound_method(f, res.receiver, res.from, to); own != nil {
+			res.f, res.from, res.to = own, own_from, own_to
 			f, to = own, own_to
 			// One that takes more than the interface says gets the rest from their defaults, below.
 			if len(own.params) > len(res.slots) {
@@ -6036,6 +6228,14 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 		for p, i in f.params do params[i] = canon_in(p.type, res.from, to)
 		ret := canon_in(f.ret, res.from, to)
 		receiver := receiver
+		// One with type parameters of its own has no place in the table, as each type it's called with is another function. A function
+		// for these types finds the table's own: see `dispatch`. Whether there's any is asked before the arguments are worked out.
+		through := ""
+		if len(own_tparams(f)) > 0 {
+			iface := canon(named_type(f.owner, to[:min(len(f.owner.params), len(to))]))
+			through = dispatch(e, iface, f, method_args(f, res.from, to), params, ret)
+			w("%s_made();", through)
+		}
 		args: []string
 		after := make([dynamic]string, context.temp_allocator)
 		if is_bound_call(lending) {
@@ -6052,12 +6252,16 @@ finish_call :: proc(e: ^Expr, res: Res_Call, f: ^Fn_Info, to: []^Type, receiver,
 		} else {
 			args = gen_args(res.slots, params, f.decl)
 		}
-		fn_cast := strings.builder_make(context.temp_allocator)
-		sbprintf(&fn_cast, "(%s (*)(SlObj *", ctype(ret).name)
-		for p in params do sbprintf(&fn_cast, ", %s", ctype(p).name)
-		strings.write_string(&fn_cast, "))")
 		call := strings.builder_make(context.temp_allocator)
-		sbprintf(&call, "((%s%s.vt[%d]))(%s.self", strings.to_string(fn_cast), receiver, index, receiver)
+		if through != "" {
+			sbprintf(&call, "%s(%s.self, %s.vt", through, receiver, receiver)
+		} else {
+			fn_cast := strings.builder_make(context.temp_allocator)
+			sbprintf(&fn_cast, "(%s (*)(SlObj *", ctype(ret).name)
+			for p in params do sbprintf(&fn_cast, ", %s", ctype(p).name)
+			strings.write_string(&fn_cast, "))")
+			sbprintf(&call, "((%s%s.vt[%d]))(%s.self", strings.to_string(fn_cast), receiver, index, receiver)
+		}
 		take(receiver)
 		for a in args {
 			take(a)
@@ -6215,28 +6419,66 @@ cant_fail_block :: proc(b: ^Block) -> bool {
 	return is_expr && cant_fail(s.expr)
 }
 
-// The method an interface's `f` is on what the receiver turned out to be, and what that's of, when it isn't the interface itself: a call on a
-// `T: Shown` in an instance where `T` is `Point`. Where `T` is another interface, it's that interface's method, as its table is laid out by
-// its own methods: `T: Sized` where `T` is `Measured`.
+// The method an interface's `f` is on what the receiver turned out to be, and the call's types for it, when it isn't the interface itself: a
+// call on a `T: Shown` in an instance where `T` is `Point`. Where `T` is another interface, it's that interface's method, as its table is laid
+// out by its own methods: `T: Sized` where `T` is `Measured`. `from` and `to` are the call's, which say what `f`'s own type parameters are.
 @(private = "file")
-bound_method :: proc(f: ^Fn_Info, receiver: ^Expr) -> (^Fn_Info, []^Type) {
+bound_method :: proc(f: ^Fn_Info, receiver: ^Expr, from, to: []^Type) -> (^Fn_Info, []^Type, []^Type) {
 	t := canon(mono(receiver.type))
 	if t.kind == .Named && t.info == option_info && f.owner != option_info do t = canon(t.args[0]) // `x?.label()`
 	if t.kind == .Variant do t = parent_of(t)
-	if (t.kind != .Named && t.kind != .Prim) || t.info == f.owner do return nil, nil
+	if (t.kind != .Named && t.kind != .Prim) || t.info == f.owner do return nil, nil, nil
 	if f.name not_in t.info.methods && is_wire_method(f.name) do make_wire_methods(t.info)
 	own, ok := t.info.methods[f.name]
-	if !ok || !own.has_self || !refines_only(own, t.args) do return nil, nil
-	return own, t.args
+	if !ok || !own.has_self || !refines_only(own, t.args, len(own_tparams(own)) > 0) do return nil, nil, nil
+	if len(own_tparams(own)) == 0 do return own, own_params(own), t.args
+	// A method with type parameters of its own is given the ones the call gave the interface's, in order, as `h.added<string, int>()` gives
+	// `Printer.added` its `B` and `R`. That's the call written to `Printer` directly.
+	given := method_args(f, from, to)
+	if len(given) != len(own_tparams(own)) do return nil, nil, nil
+	return own, slice.concatenate([][]^Type{own_params(own), own.tparams}), slice.concatenate([][]^Type{t.args, own_type_args(own, t.args, given)})
+}
+
+// What a call gives a method's own type parameters, in order: `int` and `string` for `B` and `R` in `h.added<int, string>()`.
+@(private = "file")
+method_args :: proc(f: ^Fn_Info, from, to: []^Type) -> []^Type {
+	theirs := own_tparams(f)
+	given := make([]^Type, len(theirs))
+	for p, i in theirs {
+		at, found := slice.linear_search(from, p)
+		given[i] = found && at < len(to) ? canon(to[at]) : t_never
+	}
+	return given
+}
+
+// Each of a method's type parameters, for an instance of it on a value with type arguments `args` whose own are `given`: one that names its
+// type's again is that type argument, and the rest are `given`, in order.
+@(private = "file")
+own_type_args :: proc(f: ^Fn_Info, args, given: []^Type) -> []^Type {
+	out := make([]^Type, len(f.tparams))
+	next := 0
+	for p, i in f.tparams {
+		if at, refines := slice.linear_search(f.owner_params, p); refines {
+			out[i] = at < len(args) ? args[at] : t_never
+		} else {
+			out[i] = next < len(given) ? given[next] : t_never
+			next += 1
+		}
+	}
+	return out
 }
 
 // Whether each of a method's type parameters is its type's, named again to ask more of it, as `fn Bag.size<T: Ord>(self)` does, and `args`, the
-// type's, have what it asks. Then the type's arguments are all an instance needs. A parameter of the method's own isn't known from the type.
+// type's, have what it asks. Then the type's arguments are all an instance needs. A parameter of the method's own isn't known from the type,
+// unless `own_too`, when the call says what it is and only the others are asked about.
 @(private = "file")
-refines_only :: proc(f: ^Fn_Info, args: []^Type) -> bool {
+refines_only :: proc(f: ^Fn_Info, args: []^Type, own_too := false) -> bool {
 	for p in f.tparams {
 		at, refines := slice.linear_search(f.owner_params, p)
-		if !refines do return false
+		if !refines {
+			if own_too do continue
+			return false
+		}
 		if at >= len(args) do continue
 		for b in p.constraints {
 			if satisfies(args[at], subst(b, f.owner_params, args)) != "" do return false
@@ -9836,7 +10078,12 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 
 	main_body := strings.builder_make()
 	drain :: proc(file: ^Source_File, mode: Generate_Mode) {
-		for len(g.work) > 0 || len(g.let_work) > 0 {
+		for {
+			if len(g.work) == 0 && len(g.let_work) == 0 {
+				// What a `dispatch` calls for the tables made so far can reach more, until it reaches nothing new.
+				if !cover_dispatches() do break
+				if len(g.work) == 0 && len(g.let_work) == 0 do continue
+			}
 			// With tasks it's all generated again, but `check` only wants this pass's messages.
 			if g.needs_tasks && !g.tasks && mode != .Check {
 				g.stopped_for_tasks = true
@@ -9850,6 +10097,7 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 			emit_instance(inst)
 			append(&g.cuts, Cut{reached = {g.reached_from, len(g.reached)}, end = strings.builder_len(g.funcs), name = inst.name})
 		}
+		write_dispatches()
 		g.file = file
 		for e in g.errors do report(e.file, e.pos, e.end, e.message)
 		clear(&g.errors)

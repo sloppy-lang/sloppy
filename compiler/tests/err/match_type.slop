@@ -50,9 +50,10 @@ fn inferred<T>(value: T) { // error: `inferred` has a `match type`, so its retur
   }
 }
 
+// A method of a generic type can ask about its type's `T`, as it's made for each one.
 type Box<T> = { value: T }
 fn Box.kind(self): string {
-  return match type T { // error: `Box.kind` is a method of a generic type, so it can't have a `match type` yet
+  return match type T {
     int => "numbers"
     _ => "something else"
   }
