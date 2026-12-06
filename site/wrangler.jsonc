@@ -1,0 +1,8 @@
+// The built site as a Cloudflare Worker with only static assets, so nothing runs on a server. .github/workflows/site.yml deploys it from master.
+{
+  "name": "sloppy",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist"
+  }
+}
