@@ -3,10 +3,8 @@
 // document from that is up to `openapi`.
 import std/shape { Shape, Types, nameOf }
 
-// How a guard identifies the caller. Only the guard's code has that, so `.guard(auth, scheme: openapi.bearer())` has to declare it. `name` is its name in a document.
-pub type Scheme = { name: string, how: List<(string, string)> }
-
-pub type __Shapes = { body: Shape, path: Shape, query: Shape, ok: Shape, failed: Shape } // computed only when needed, as until then a route only has its types
+// Computed only when needed, since until then a route only has its types.
+pub type __Shapes = { body: Shape, path: Shape, query: Shape, ok: Shape, failed: Shape }
 
 // What's known about one route, including what `.about` and `.example` set.
 pub type __RouteNote = {
