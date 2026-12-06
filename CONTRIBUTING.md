@@ -123,6 +123,20 @@ These scripts aren't part of `test.sh`, as they need Docker or a server. Each sa
 
 The site's build (`bun run build` in `site/`) checks its samples and library pages against the compiler. It isn't part of `test.sh`, as it needs bun. `site/tests/lists.sh` is: each package needs a shelf in `site/src/shelves.ts`, and each prelude type a part in `site/src/names.ts`.
 
+### On GitHub
+
+The workflows are in `.github/workflows`, and `.github/actions/setup` sets up a runner the way this file says to set up a machine.
+
+| Workflow | When | What |
+|---|---|---|
+| `test.yml` | Each pull request and push to master | `./test.sh --quick` |
+| `nightly.yml` | Each night master has moved, or by hand | `./test.sh` and `./test_alpine.sh --suite` |
+| `image.yml` | A push to master or a `v*` tag that changes what's in the image | The Dockerfile's `build` stage, as `ghcr.io/sloppy-lang/sloppy`, for x86-64 and ARM64 |
+| `site.yml` | A push to master, and a pull request, that changes the site or the compiler | The site, built and checked. From master, it's deployed to Cloudflare Pages |
+| `release.yml` | A `v*` tag, each night master has moved, or by hand | `release.sh`, each binary run on a machine of its kind, then a draft release for the tag or the `nightly` prerelease |
+
+Each test job keeps its results and logs as an artifact of its run.
+
 ### Writing tests
 
 - `tests/ok/`: programs that must check with no errors. Their `test` blocks run too.

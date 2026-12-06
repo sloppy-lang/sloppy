@@ -1,0 +1,141 @@
+# The compiler, built for other machines by compiler/release.sh, as a GitHub release:
+#
+#   a tag v*          a release of that name, made as a draft to be read over and published by hand
+#   each night        the `nightly` prerelease, made again at master when master has moved
+#
+# Each binary is run on a machine of its kind before anything's published: `sloppy version`, and a program built and run.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  schedule:
+    - cron: "41 2 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+
+permissions:
+  contents: read
+
+env:
+  ZIG_VERSION: 0.15.2
+
+jobs:
+  changed:
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.since.outputs.run }}
+    steps:
+      - name: Since the last nightly
+        id: since
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != schedule ]; then echo run=true >>"$GITHUB_OUTPUT"; exit 0; fi
+          last=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/nightly" -q .object.sha 2>/dev/null || true)
+          if [ "$last" = "$GITHUB_SHA" ]; then echo "nightly is already at $last"; echo run=false; else echo run=true; fi >>"$GITHUB_OUTPUT"
+
+  build:
+    needs: changed
+    if: needs.changed.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup
+
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Builds kept
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: compiler/build/cross
+          key: cross-${{ env.ZIG_VERSION }}-${{ hashFiles('compiler/sql/deps.sh') }}
+
+      - name: release.sh
+        working-directory: compiler
+        run: ./release.sh x86_64-linux-gnu.2.28 aarch64-linux-gnu.2.28 x86_64-linux-musl aarch64-macos.11.0 x86_64-macos.11.0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: compiler/build/release/
+          if-no-files-found: error
+
+  # A program that imports nothing, so all it takes is the C compiler each runner has.
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            name: sloppy-linux-x86_64
+          - runner: ubuntu-24.04-arm
+            name: sloppy-linux-aarch64
+          - runner: macos-15
+            name: sloppy-macos-aarch64
+          - runner: ubuntu-24.04
+            name: sloppy-linux-x86_64-musl
+            alpine: true
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+
+      - name: The check
+        run: |
+          cat >try.sh <<'EOF'
+          set -eu
+          grep " $NAME.tar.gz\$" SHA256SUMS | { sha256sum -c 2>/dev/null || shasum -a 256 -c; }
+          tar -xzf "$NAME.tar.gz"
+          ./sloppy version
+          printf 'fn main() {\n  print("hello from ${1 + 1}")\n}\n' >hello.slop
+          ./sloppy run hello.slop | tee said
+          grep -qx 'hello from 2' said
+          EOF
+
+      - name: sloppy version, and a program
+        if: ${{ !matrix.alpine }}
+        run: sh try.sh
+        env:
+          NAME: ${{ matrix.name }}
+
+      - name: The same, on Alpine
+        if: matrix.alpine
+        run: docker run --rm -v "$PWD:/w" -w /w -e NAME alpine:3.22 sh -c 'apk add -q --no-cache clang musl-dev && sh try.sh'
+        env:
+          NAME: ${{ matrix.name }}
+
+  publish:
+    needs: try
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      - name: A release for the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" -R "$GITHUB_REPOSITORY" --draft --verify-tag --title "$TAG" --generate-notes release/*
+
+      # Made again rather than added to, so its tag moves to this commit and it has nothing left from before.
+      - name: nightly
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete nightly -R "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create nightly -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" --title "Nightly" \
+            --notes "Built from $GITHUB_SHA on $(date -u +%Y-%m-%d). It changes each night master does, and may not work." release/*
