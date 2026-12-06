@@ -60,7 +60,7 @@ fn main(args: List<string>): Result<void> {
 
 ## Not in Sloppy, and what to write
 
-The compiler reports these too, at the line where they're written.
+The compiler reports these too, where they're written.
 
 | You might write | Write |
 |---|---|
@@ -103,8 +103,8 @@ The compiler reports these too, at the line where they're written.
 | Keep a secret out of output | `format.Redacted.new(x)` shows as `***`, and `.reveal()` returns the value. `import std/crypto` has password hashing, as `crypto.hashPassword(p)`, one-time codes, signatures, encryption and random bytes, and `uuid.Uuid.v7()` is a new ID |
 | Hold something for a task | A top-level `let SPAN: tasks.TaskLocal<Span> = tasks.TaskLocal { name: "span" }`, then `SPAN.holding(span, () => ...)` and `SPAN.get()`, inherited by what it spawns |
 | Point back without keeping alive | `tasks.Weak.new(node)`: `w.get()` is `None` once no other reference holds it. A cycle through something `mutable` is collected while the program waits, and `SLOPPY_CHECK_LEAKS=1` names any left at the end |
-| Have C close what it returned | In an `extern` block, `type Conn drops conn_close` calls `conn_close` when the last reference to a `Conn` is dropped, and calling it earlier still closes it only once |
-| Call C with pointers, buffers or structs | In `extern`: `let (status, w) = f(x)`: `w: out cint`. `data: pointer Bytes, size: csize = lengthOf data` passes bytes. `type P = struct {x: f32}`, a record. `type Off = int "off_t"`. `extern "x.h" checked` checks it |
+| Have C close what it returned | In `extern`, `type Conn drops conn_close` calls `conn_close` when the last reference to one is dropped, and calling it earlier still closes it once |
+| Call C with pointers, buffers or structs | In `extern`: `let (status, w) = f(x)`: `w: out cint`. `data: pointer Bytes, size: csize = lengthOf data` passes bytes, and `pointer MutBytes` room made by `MutBytes.zeroed(n)`. `type P = struct {x: f32}`, a record. `type Off = int "off_t"`. `extern "x.h" checked` checks it |
 
 ## Types with rules
 
