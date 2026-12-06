@@ -1,0 +1,131 @@
+// A collector from a package of a user's own, `atlas`: a route table, the routes' types as TypeScript, and a filter that looks up what was collected for each
+// request's route. With a second collector of the program's own beside it, through `http.both`, and the same routes with no collector at all.
+import atlas
+import std/collections { Map }
+import std/http { Collector, Request, Response, RouteInfo, RouteKind }
+
+type Book: Marshal = { title: string, year: int, tags: List<string>, note: string? }
+type NewBook: Marshal = { title: string }
+type BookPath: Marshal = { id: int }
+type Search: Marshal = { q: string, limit: int = 10 }
+type Cover: Marshal = { title: string, image: http.Upload }
+type Change: Marshal =
+  | Added { book: Book }
+  | Removed { id: int }
+type Session = { user: string }
+type Refused: http.HttpError = {}
+fn Refused.status(self): http.Status { return .Unauthorized }
+fn Refused.code(self): string { return "refused" }
+type Missing: http.HttpError = { id: int }
+fn Missing.status(self): http.Status { return .NotFound }
+fn Missing.code(self): string { return "missing" }
+
+// The program's own, which only counts routes by kind.
+type Kinds: Collector = { seen: Map<string, int> }
+fn Kinds.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: RouteInfo, kind: RouteKind): Kinds {
+  let name = match kind {
+    .Json => "json"
+    .Upload => "upload"
+    .EventStream => "events"
+    _ => "other"
+  }
+  return Kinds { seen: self.seen.put(name, (self.seen.get(name) ?? 0) + 1) }
+}
+fn Kinds.guard<S, E>(self, scheme: http.Scheme?): Kinds { return self }
+fn Kinds.note<T>(self, note: T): Kinds { return self }
+fn Kinds.find<C>(self): C? {
+  return match type C {
+    Kinds => Some(self)
+    _ => None
+  }
+}
+
+fn auth(req: Request): Result<Session, Refused> {
+  let who = req.header("Authorization") else { return Err(Refused {}) }
+  return Ok(Session { user: who })
+}
+
+let EMMA = Book { title: "Emma", year: 1815, tags: ["novel"], note: None }
+
+fn book(id: int): Result<Book, Missing> {
+  if id > 10 { return Err(Missing { id }) }
+  return Ok(EMMA)
+}
+
+fn shop(collect: Collector?, board: atlas.Board): http.Api<void> {
+  return http.api(collect: collect)
+    .filter(board.filter())
+    .get("/", _ => Ok("hello")).about(summary: "The front page")
+    .get<Query = Search>("/books", req => Ok([EMMA]))
+    .get<Path = BookPath>("/books/:id", req => book(req.path.id)).about(summary: "One book")
+    .upload<Body = Cover>("/covers", req => Ok(req.body.title))
+    .eventStream<Event = Change>("/changes", (req, stream) => Ok())
+    .group("Staff", prefix: "/staff") { g => g
+      .guard(auth, scheme: http.Scheme { name: "bearer", how: [("type", "http"), ("scheme", "bearer")] })
+      .post<Body = NewBook>("/books", req => Ok(http.created(EMMA with { title: req.body.title })))
+      .group("Audit", prefix: "/audit") { a => a
+        .get("/", req => Ok(req.ctx.user)).about(summary: "Who did what")
+      }
+    }
+    .versions(["1", "2"], resolve: [http.byPrefix("/v")], defaultVersion: "1")
+    .get("/stock", _ => Ok(3))
+    .get("/stock", _ => Ok("plenty")).since("2")
+}
+
+fn show(app: http.App, method: string, path: string, headers: List<(string, string)> = []): string {
+  let answer = app.handle(http.request(method, path, headers: headers.map(h => http.Header { name: h[0], value: h[1] })))
+  return "${method} ${path}: ${answer.status.code} ${answer.headerValue("X-Route") ?? "no X-Route"}"
+}
+
+fn main() {
+  let board = atlas.board()
+  let api = shop(http.both(atlas.start("Shop"), Kinds { seen: Map.empty() }), board)
+  let collected = api.collected<atlas.Atlas>() else { panic("`both` has the atlas") }
+  board.hold(Some(collected))
+
+  print(collected.table())
+  // expect: Shop
+  // expect: 0 GET / json in -: The front page
+  // expect: 1 GET /books json in -
+  // expect: 2 GET /books/:id json in -: One book
+  // expect: 3 POST /covers upload in -
+  // expect: 4 GET /changes events in -
+  // expect: 5 POST /staff/books json in Staff [bearer]
+  // expect: 6 GET /staff/audit json in Staff/Audit [bearer]: Who did what
+  // expect: 7 GET /stock json in - (from 1)
+  // expect: 7 GET /stock json in - (from 2)
+
+  print(collected.typescript())
+  // expect: interface Shop {
+  // expect:   "GET /": { answer: string };
+  // expect:   "GET /books": { query: { q: string; limit: number }; answer: { title: string; year: number; tags: string[]; note: string | null }[] };
+  // expect:   "GET /books/:id": { path: { id: number }; answer: { title: string; year: number; tags: string[]; note: string | null }; error: { id: number } };
+  // expect:   "POST /covers": { body: { title: string; image: File }; answer: string };
+  // expect:   "GET /changes": { event: { kind: "Added" } & { book: { title: string; year: number; tags: string[]; note: string | null } } | { kind: "Removed" } & { id: number } };
+  // expect:   "POST /staff/books": { body: { title: string }; answer: { title: string; year: number; tags: string[]; note: string | null } };
+  // expect:   "GET /staff/audit": { answer: string };
+  // expect:   "GET /stock v1": { answer: number };
+  // expect:   "GET /stock v2": { answer: string };
+  // expect: }
+
+  let kinds = api.collected<Kinds>() else { panic("`both` has the program's own") }
+  print(kinds.seen.entries().map(e => "${e.key}=${e.value}").join(" "))
+  // expect: json=7 upload=1 events=1
+
+  // The filter finds each request's route by its place.
+  for (method, path, headers) in [("GET", "/", []), ("GET", "/books/3", []), ("GET", "/staff/audit", [("Authorization", "ada")]), ("GET", "/v2/stock", []), ("GET", "/nowhere", [])] {
+    print(show(api.app, method, path, headers: headers))
+  }
+  // expect: GET /: 200 json in -: The front page
+  // expect: GET /books/3: 200 json in -: One book
+  // expect: GET /staff/audit: 200 json in Staff/Audit: Who did what
+  // expect: GET /v2/stock: 200 json in -
+  // expect: GET /nowhere: 404 no X-Route
+
+  // The same routes with no collector: nothing's collected, the board has nothing to hold, and the filter adds nothing.
+  let bare = atlas.board()
+  let plain = shop(None, bare)
+  bare.hold(plain.collected<atlas.Atlas>())
+  print("${plain.collected<atlas.Atlas>().isNone()} ${plain.collected<Kinds>().isNone()}") // expect: true true
+  print(show(plain.app, "GET", "/books/3")) // expect: GET /books/3: 200 no X-Route
+}

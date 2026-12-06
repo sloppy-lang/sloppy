@@ -1015,13 +1015,13 @@ pub type Req<Ctx, Body, Path, Query> = {
 }
 
 // Routes that declare what they accept and return. `.app` is the underlying `App`, for routes that need the raw request.
-pub opaque type Api<Ctx> = { pub app: App, enter: fn(Request): Result<Ctx, Response>, versioning: Versioning?, pathForm: PathForm, format: jsonText.Format? }
+pub opaque type Api<Ctx> = { pub app: App, enter: fn(Request): Result<Ctx, Response>, versioning: Versioning?, pathForm: PathForm, format: jsonText.Format?, collector: Collector? }
 
 // No routes and no guards, with the default limits. `pathForm` is how a body's `problems` say where something is: `stay.from`, or `/stay/from` with `.Pointer`.
 // A problem in a path or query names it in `fields` as it was sent, `id`, and each problem decoding finds says where, as `"in": "path"`, `"query"` or `"body"`.
 // `format` is how JSON is spelled, as `json.format(casing: .SnakeCase)` for `created_at`. It covers bodies, responses, query names, problems and their locations,
-// events, socket messages and the document.
-pub fn api(pathForm: PathForm = PathForm.Accessor, format: jsonText.Format? = None): Api<void> { return Api { app: app(), enter: _ => Ok(), versioning: None, pathForm, format } }
+// events, socket messages and the document. `collect` is told of each route as it's added, with its types, and of what's said about it: see `Collector`.
+pub fn api(pathForm: PathForm = PathForm.Accessor, format: jsonText.Format? = None, collect: Collector? = None): Api<void> { return Api { app: app(), enter: _ => Ok(), versioning: None, pathForm, format, collector: collect } }
 
 // How this server writes JSON: how problems give their location, and the format.
 type Style = { pathForm: PathForm, format: jsonText.Format? }
@@ -1029,13 +1029,14 @@ fn Api.style(self): Style { return Style { pathForm: self.pathForm, format: self
 
 fn Style.encode<T: Marshal>(self, value: T): string { return if let f = self.format { f.encode(value) } else { jsonText.encode(value) } }
 
-// A guard for the routes added after this one: they only run if it returns `Ok`, and get its value as `req.ctx`. Earlier routes are unchanged.
-pub fn Api.guard<S, E>(self, guard: fn(Request): Result<S, E>): Api<S> {
+// A guard for the routes added after this one: they only run if it returns `Ok`, and get its value as `req.ctx`. Earlier routes are unchanged. `scheme` says
+// how it identifies the caller, for a collector, as `openapi.bearer()`.
+pub fn Api.guard<S, E>(self, guard: fn(Request): Result<S, E>, scheme: Scheme? = None): Api<S> {
   let enter = self.enter
   let style = self.style()
   // Only `enter` holds `Ctx`, so replacing it is what makes this an `Api<S>`. That the
   // closure's `Ok` is an `S` follows from the return type, through what `with` is told it's making.
-  return self with {
+  let guarded: Api<S> = self with {
     enter: request => {
       if let Err(refused) = enter(request) { return Err(refused) }
       return match guard(request) {
@@ -1044,6 +1045,8 @@ pub fn Api.guard<S, E>(self, guard: fn(Request): Result<S, E>): Api<S> {
       }
     },
   }
+  let c = guarded.collector else { return guarded }
+  return guarded with { collector: c.guard<S, E>(scheme) }
 }
 
 // What `get` and the rest call. Any type argument left out is `void`, and a `void` body isn't read. Panics if `Path` needs a parameter `pattern` doesn't have.
@@ -1052,7 +1055,11 @@ pub fn Api.route<Body: Marshal = void, Path: Marshal = void, Query: Marshal = vo
   checkQuery<Query>(pattern)
   let enter = self.enter
   let style = self.style()
-  return self.placed(method, pattern, request => answerTyped(request, params, enter, handler, style))
+  let answer: Handler = request => answerTyped(request, params, enter, handler, style)
+  // The collector's told first, and only on a branch of its own, so a program that never makes one has nothing of this in a release build: see `Collector`.
+  let c = self.collector else { return self.placed(method, pattern, answer) }
+  let told = c.route<Body, Path, Query, R, E>(self.placing(method, pattern), .Json)
+  return self.placed(method, pattern, answer).collecting(told)
 }
 
 // Only `versions` sets `place`, so a server without versions carries none of what follows from it.
@@ -1079,9 +1086,12 @@ pub fn Api.static(self, prefix: string, from: string | build.Files, fallback: st
   // Made aside, with no filters, as its route is added below, where they make its chain.
   let files = (self.app with { __filters: unfiltered }).static(prefix, from, fallback: fallback, except: except, immutable: immutable)
   let served = files.routes[files.routes.length - 1]
-  let guarded = self.plain(served.method, served.pattern, served.handler)
-  return guarded with { app: guarded.app.lastTaking(served.takes) with { starting: files.starting } }
+  let c = self.collector else { return self.guarded(served.method, served.pattern, served.handler).taking(served, files) }
+  let told = c.route<void, void, void, void, void>(self.placing(served.method, served.pattern), .Static)
+  return self.guarded(served.method, served.pattern, served.handler).taking(served, files).collecting(told)
 }
+
+fn Api.taking(self, served: Route, files: App): Api<Ctx> { return self with { app: self.app.lastTaking(served.takes) with { starting: files.starting } } }
 pub fn Api.listen(self, host: string, port: int, workers: int = 1, tls: Tls? = None, ready: Option<fn(Server)> = None): Result<void, Error> { // `App.listen`
   if let v = self.versioning { v.settle(v) }
   return self.app.listen(host, port, workers: workers, tls: tls, ready: ready)
@@ -1371,11 +1381,18 @@ fn locationLine(location: string?): string {
 // reused, with another prefix or none. A guard added inside ends with the group, since routes after it have no `req.ctx` from it, and so do `cors` and
 // `crossOrigin`. Nested groups' prefixes add up.
 pub fn Api.group<S>(self, name: string, prefix: string = "", defaultVersion: string? = None, routes: fn(Group<Ctx>): Group<S>): Api<Ctx> {
-  return self.leftGroup(routes(Group { api: self.inGroup(name).groupDefaulting(defaultVersion), prefix }).api)
+  let entered = if let c = self.collector { self with { collector: c.note(Entered { group: Some("${name}"), prefix: "${prefix}", defaultVersion }) } } else { self }
+  return self.leftGroup(routes(Group { api: entered.inGroup(name).groupDefaulting(defaultVersion), prefix }).api)
 }
 
 fn Api.inGroup(self, name: string): Api<Ctx> { return self }
-fn Api.leftGroup<S>(self, inner: Api<S>): Api<Ctx> { return self with { app: inner.app with { policy: self.app.policy, __filters: self.app.__filters }, versioning: self.versioningAfter(inner) } }
+
+// The routes added inside a group or a filter's block are kept, with what the collector made of them, and the rest goes back to what it was before it.
+fn Api.leftGroup<S>(self, inner: Api<S>): Api<Ctx> {
+  let left = self with { app: inner.app with { policy: self.app.policy, __filters: self.app.__filters }, versioning: self.versioningAfter(inner) }
+  let c = inner.collector else { return left }
+  return left with { collector: c.note(Left {}) }
+}
 
 // The routes being added in a group, with the same methods as `Api`. Patterns go after its prefix, so a group's `/` is that prefix.
 pub type Group<Ctx> = { api: Api<Ctx>, prefix: string }
@@ -1390,21 +1407,128 @@ pub fn Group.delete<Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(
 pub fn Group.post<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Group<Ctx> { return self.route<Body, Path, Query>("POST", pattern, handler) } // `Api.post`
 pub fn Group.put<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Group<Ctx> { return self.route<Body, Path, Query>("PUT", pattern, handler) } // `Api.put`
 pub fn Group.patch<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>): Group<Ctx> { return self.route<Body, Path, Query>("PATCH", pattern, handler) } // `Api.patch`
-pub fn Group.guard<S, E>(self, guard: fn(Request): Result<S, E>): Group<S> { return self with { api: self.api.guard(guard) } } // `Api.guard`, until the end of this group
+pub fn Group.guard<S, E>(self, guard: fn(Request): Result<S, E>, scheme: Scheme? = None): Group<S> { return self with { api: self.api.guard(guard, scheme: scheme) } } // `Api.guard`, until the end of this group
 pub fn Group.plain(self, method: string, pattern: string, handler: Handler): Group<Ctx> { return self with { api: self.api.plain(method, "${self.prefix}${pattern}", handler) } } // `Api.plain`
 pub fn Group.static(self, prefix: string, from: string | build.Files, fallback: string? = None, except: List<string> = [], immutable: List<string> = []): Group<Ctx> { return self with { api: self.api.static("${self.prefix}${prefix}", from, fallback: fallback, except: except, immutable: immutable) } } // `Api.static`, whose `except` and `immutable` are whole paths
 
 pub fn Group.group<S>(self, name: string, prefix: string = "", defaultVersion: string? = None, routes: fn(Group<Ctx>): Group<S>): Group<Ctx> { // `Api.group`, with its prefix after this one's
-  return self with { api: self.api.leftGroup(routes(Group { api: self.api.inGroup(name).groupDefaulting(defaultVersion), prefix: "${self.prefix}${prefix}" }).api) }
+  let entered = if let c = self.api.collector { self.api with { collector: c.note(Entered { group: Some("${name}"), prefix: "${self.prefix}${prefix}", defaultVersion }) } } else { self.api }
+  return self with { api: self.api.leftGroup(routes(Group { api: entered.inGroup(name).groupDefaulting(defaultVersion), prefix: "${self.prefix}${prefix}" }).api) }
 }
 
-// Notes only a document uses, about the route just added or the group. In a program that doesn't `import std/openapi` they keep nothing, so a package of routes can add
+// Notes for a collector, about the route just added or the group, as a document uses them. With no collector they keep nothing, so a package of routes can add
 // them either way. `id` replaces the operation id made from the method and path.
-pub fn Api.about(self, summary: string? = None, description: string? = None, id: string? = None): Api<Ctx> { return self } // for the route just added
-pub fn Api.example<T: Marshal>(self, value: T): Api<Ctx> { return self } // an example response for the route just added
+pub fn Api.about(self, summary: string? = None, description: string? = None, id: string? = None): Api<Ctx> { // for the route just added
+  let c = self.collector else { return self }
+  return self with { collector: c.note(About { summary: copied(summary), description: copied(description), id: copied(id) }) }
+}
+pub fn Api.example<T: Marshal>(self, value: T): Api<Ctx> { // an example response for the route just added
+  let c = self.collector else { return self }
+  return self with { collector: c.note(Example { value }) }
+}
 pub fn Group.about(self, summary: string? = None, description: string? = None, id: string? = None): Group<Ctx> { return self with { api: self.api.about(summary: summary, description: description, id: id) } } // `Api.about`
 pub fn Group.example<T: Marshal>(self, value: T): Group<Ctx> { return self with { api: self.api.example(value) } } // `Api.example`
-pub fn Group.describe(self, description: string): Group<Ctx> { return self } // what this group is about, shown under its heading
+pub fn Group.describe(self, description: string): Group<Ctx> { // what this group is about, shown under its heading
+  let c = self.api.collector else { return self }
+  return self with { api: self.api with { collector: c.note(Described { description: "${description}" }) } }
+}
+
+// Collectors: what a library or a program learns of an `Api`'s routes as they're added, with their types, which only exist where a route is added.
+//
+//   type Table: http.Collector = { lines: List<string> }
+//
+//   fn Table.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: http.RouteInfo, kind: http.RouteKind): http.Collector {
+//     return Table { lines: self.lines.add("${route.method} ${route.pattern}") }
+//   }
+//   fn Table.guard<S, E>(self, scheme: http.Scheme?): http.Collector { return self }
+//   fn Table.note<T>(self, note: T): http.Collector { return self }
+//   fn Table.find<C>(self): C? { return match type C { Table => Some(self), _ => None } }
+//
+//   let api = http.api(collect: Table { lines: [] }).get("/books", _ => Ok("2 books"))
+//   let table = api.collected<Table>()
+//
+// A collector is a value, like the `Api`: each call returns the one that's told, and the `Api` keeps that. Groups, guards and filters' blocks have the same one,
+// so one collector sees the whole `Api`. A program that never makes one pays nothing for any of this in a release build.
+
+// What's told of an `Api`'s routes as they're added. Each method returns the collector that's been told, often a copy of itself with more in it.
+pub interface Collector {
+  // A route as it's added. `Body`, `Path`, `Query`, `R` and `E` are what its handler is written with, with the same bounds as `Api.route`, and `kind` says
+  // how they're sent. `route` is what `req.route()` will say of it to a filter, so what's collected can be found by its `index` when a request comes in.
+  // After `versions`, a route that isn't `Plain`, `Static` or `Health` is in every version from the first, until a `Since` note says otherwise.
+  fn route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: RouteInfo, kind: RouteKind): Collector
+  // A guard for the routes added after it, until the end of its group or block, which gives them an `S` and refuses with an `E`, and the scheme it said.
+  fn guard<S, E>(self, scheme: Scheme?): Collector
+  // Anything else that's said: `About`, `Example`, `Since` and `DefaultVersion` about the route just added, `Described` about the group it's in, `Versions`,
+  // and `Entered` and `Left` for a group or a filter's block. A package of routes can say notes of its own types with `Api.note`. One it doesn't know is
+  // passed over with `match type T { ... _ => self }`.
+  fn note<T>(self, note: T): Collector
+  // This collector as a `C`, or the one of that type it holds, if there is one, for `Api.collected`. Usually
+  // `return match type C { Mine => Some(self), _ => None }`.
+  fn find<C>(self): C?
+}
+
+// What kind of route it is, which says how its types are sent.
+pub type RouteKind =
+  | Json // `route`, `get` and the rest: `Body` and `R` are JSON, or `R` is an `Html`
+  | Upload // `upload`: `Body` is a form's parts, sent as `multipart/form-data`, and it can fail with an `UploadError` too
+  | Xml // `xml`, in a program that imports `xml`: in XML, and an `XmlRoute` note after it says the rest
+  | JsonArray // `jsonArray`: `R` is a `List` of the items, sent as they're made
+  | Csv // `csv`: `R` is a `List` of the rows, sent as CSV
+  | Download { contentType: string } // `download`: `R` is `Bytes`, sent as this content type
+  | EventStream // `eventStream`: `R` is each event's `data`
+  | WebSocket // `webSocket`: `Body` is each message from the client, and `R` each one to it
+  | Health { documented: bool } // `health`: `R` and `E` are `Health`, with a 503 while a check fails; `documented` says whether a document shows it
+  | Plain // `plain`: what it takes and gives isn't known, and its types are all `void`
+  | Static // `static`: files, and its types are all `void`
+
+// How a guard identifies the caller, as `.guard(auth, scheme: openapi.bearer())` says. Only the guard's code knows, so it's said. `name` is its name in a
+// document, and `how` the rest of what OpenAPI says of it, as `("type", "http")`.
+pub type Scheme = { name: string, how: List<(string, string)> }
+
+pub type About = { summary: string?, description: string?, id: string? } // `.about` on the route just added
+pub type Example<T> = { value: T } // `.example` on the route just added: a response it can give
+pub type Since = { version: string } // `.since` on the route just added
+pub type DefaultVersion = { version: string } // `.defaultVersion` on the route just added
+pub type Described = { description: string } // `.describe` on a group
+pub type Versions = { versions: List<string>, resolve: List<VersionResolver>, defaultVersion: string? } // `.versions`, for the routes after it
+
+// A group or a filter's block starts: what's told after this is in it, until the `Left` that matches it. `group` is the group's name, or `None` for a filter's
+// block, and `prefix` is what the paths of the routes in it start with, any outer group's prefix included.
+pub type Entered = { group: string?, prefix: string, defaultVersion: string? }
+pub type Left = {} // the group or block entered last ends, and its guards with it
+
+// A note of a package's own for the collector, about the route just added or the routes after it, as a package can define note types of its own.
+pub fn Api.note<T>(self, note: T): Api<Ctx> {
+  let c = self.collector else { return self }
+  return self with { collector: c.note(note) }
+}
+pub fn Group.note<T>(self, note: T): Group<Ctx> { return self with { api: self.api.note(note) } } // `Api.note`
+
+// The collector this was given, of type `C`, as it is now: with every route added so far. With `both`, either one.
+pub fn Api.collected<C>(self): C? { return self.collector?.find<C>() }
+
+// One collector that tells two, as for a document and something else from the same routes. `Api.collected` finds either.
+pub fn both(first: Collector, second: Collector): Collector { return Both { first, second } }
+
+type Both: Collector = { first: Collector, second: Collector }
+fn Both.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: RouteInfo, kind: RouteKind): Collector { return Both { first: self.first.route<Body, Path, Query, R, E>(route, kind), second: self.second.route<Body, Path, Query, R, E>(route, kind) } }
+fn Both.guard<S, E>(self, scheme: Scheme?): Collector { return Both { first: self.first.guard<S, E>(scheme), second: self.second.guard<S, E>(scheme) } }
+fn Both.note<T>(self, note: T): Collector { return Both { first: self.first.note(note), second: self.second.note(note) } }
+fn Both.find<C>(self): C? { return self.first.find<C>() ?? self.second.find<C>() }
+
+// Text for a note, as a copy, so that the function it's said in only reads it, and needs no reference of its own when there's no collector.
+fn copied(text: string?): string? {
+  let said = text else { return None }
+  return Some("${said}")
+}
+
+// A route about to be added, as `req.route()` will say it is: its place is worked out the same way, from the routes before it.
+fn Api.placing(self, method: string, pattern: string): RouteInfo { return RouteInfo { method, pattern, index: placeOf(self.app.routes, method, pattern) } }
+
+// This, with the collector a route left. A route-adding function calls its collector first, on a branch of its own, before anything that might not return,
+// and makes the route again there, so that the call is the first thing on that branch and nothing else in the function has to be kept for it. A program that
+// makes no `Collector` then has no case for the call, which an optimised build knows can't be reached, and so has nothing of the branch.
+fn Api.collecting(self, told: Collector): Api<Ctx> { return self with { collector: told } }
 
 // Versions of the same URL. Nothing above knows how they work, since only `versions` ever sets `place`.
 //
@@ -1445,6 +1569,12 @@ pub fn Api.versions(self, versions: List<string>, resolve: List<VersionResolver>
   if versions.isEmpty() { panic("`versions` needs at least one") }
   if resolve.isEmpty() { panic("`versions` needs a way of finding out which was asked for, in `resolve`") }
   if let said = defaultVersion { let _ = versionIndex(versions, said) }
+  let c = self.collector else { return self.versioned(versions, resolve, defaultVersion) }
+  let told = c.note(Versions { versions, resolve, defaultVersion })
+  return self.versioned(versions, resolve, defaultVersion).collecting(told)
+}
+
+fn Api.versioned(self, versions: List<string>, resolve: List<VersionResolver>, defaultVersion: string?): Api<Ctx> {
   return self with { versioning: Some(Versioning { versions, resolve, defaultVersion, groupDefault: None, routes: [], place: placeVersioned, settle: settleVersioned }) }
 }
 
@@ -1452,7 +1582,10 @@ pub fn Api.versions(self, versions: List<string>, resolve: List<VersionResolver>
 pub fn Api.since(self, version: string): Api<Ctx> {
   let v = self.versioning else { panic("`since` is for after `versions`") }
   let index = versionIndex(v.versions, version)
-  return self.changedLast(v, route => route with { since: index }).noted(version)
+  let change: fn(VersionedRoute): VersionedRoute = route => route with { since: index }
+  let c = self.collector else { return self.changedLast(v, change).noted(version) }
+  let told = c.note(Since { version: "${version}" })
+  return self.changedLast(v, change).noted(version).collecting(told)
 }
 
 // The version a request gets for this URL when it doesn't select one, whichever of its versions this is set on. It overrides a group's default, which overrides the
@@ -1460,7 +1593,10 @@ pub fn Api.since(self, version: string): Api<Ctx> {
 pub fn Api.defaultVersion(self, version: string): Api<Ctx> {
   let v = self.versioning else { panic("`defaultVersion` is for after `versions`") }
   let _ = versionIndex(v.versions, version)
-  return self.changedLast(v, route => route with { routeDefault: Some(version) })
+  let change: fn(VersionedRoute): VersionedRoute = route => route with { routeDefault: Some(version) }
+  let c = self.collector else { return self.changedLast(v, change) }
+  let told = c.note(DefaultVersion { version: "${version}" })
+  return self.changedLast(v, change).collecting(told)
 }
 
 pub fn Group.since(self, version: string): Group<Ctx> { return self with { api: self.api.since(version) } } // `Api.since`
@@ -2034,11 +2170,14 @@ pub fn Api.eventStream<Event: Marshal = string, Path: Marshal = void, Query: Mar
     return Ok()
   }
   // `Ok` has no body, which elsewhere is a 204; here it means a finished stream, or a `HEAD` of one.
-  return self.placed("GET", pattern, request => {
+  let streamed: Handler = request => {
     let answered = answerTyped(request, params, enter, answer, style)
     if answered.status == .NoContent { return streamHead() }
     return answered
-  }).notedStream<Event, Path, Query, E>(pattern)
+  }
+  let c = self.collector else { return self.placed("GET", pattern, streamed).notedStream<Event, Path, Query, E>(pattern) }
+  let told = c.route<void, Path, Query, Event, E>(self.placing("GET", pattern), .EventStream)
+  return self.placed("GET", pattern, streamed).notedStream<Event, Path, Query, E>(pattern).collecting(told)
 }
 
 fn Api.notedStream<Event: Marshal, Path: Marshal, Query: Marshal, E>(self, pattern: string): Api<Ctx> { return self }
@@ -2174,7 +2313,10 @@ fn wholeArray(framing: Framing, lines: string, body: Bytes): Response {
 // one. Each route must opt in to compression, since a response holding both a secret and attacker-chosen text can leak the secret through its size.
 pub fn Api.jsonArray<Item: Marshal, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding> = []): Api<Ctx> {
   let format = self.format
-  return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, value => if let f = format { f.encode(value) } else { jsonText.encode(value) }).notedArray<Item, Path, Query, E>(pattern)
+  let encode: fn(Item): string = value => if let f = format { f.encode(value) } else { jsonText.encode(value) }
+  let c = self.collector else { return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode).notedArray<Item, Path, Query, E>(pattern) }
+  let told = c.route<void, Path, Query, List<Item>, E>(self.placing("GET", pattern), .JsonArray)
+  return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode).notedArray<Item, Path, Query, E>(pattern).collecting(told)
 }
 
 // `.jsonArray`, for anything that's items one after another with something around them.
@@ -2232,7 +2374,9 @@ pub fn Group.jsonArray<Item: Marshal, Path: Marshal = void, Query: Marshal = voi
 pub fn Api.download<Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Bytes>): Result<void, E>, contentType: string = "application/octet-stream", filename: string? = None, encodings: List<Encoding> = []): Api<Ctx> {
   if contentType.contains("\r") || contentType.contains("\n") { panic("a content type can't have line breaks in it") }
   let framing = Framing { type: contentType, open: "", between: "", close: "", what: "a download", lines: if let name = filename { "Content-Disposition: ${attachment(name)}\r\n" } else { "" } }
-  return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => __unchecked(piece))
+  let c = self.collector else { return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => __unchecked(piece)) }
+  let told = c.route<void, Path, Query, Bytes, E>(self.placing("GET", pattern), .Download { contentType })
+  return self.framed<Bytes, Path, Query, E>(pattern, handler, encodings, framing, piece => __unchecked(piece)).collecting(told)
 }
 
 pub fn Group.download<Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Bytes>): Result<void, E>, contentType: string = "application/octet-stream", filename: string? = None, encodings: List<Encoding> = []): Group<Ctx> { // `Api.download`
@@ -2257,6 +2401,13 @@ fn attachment(name: string): string {
 // A raw route, with a `Reply` and nothing decoded, but behind the guards so far. It isn't in a document and isn't affected by `versions`, so the document itself is
 // served with it.
 pub fn Api.plain(self, method: string, pattern: string, handler: Handler): Api<Ctx> {
+  let c = self.collector else { return self.guarded(method, pattern, handler) }
+  let told = c.route<void, void, void, void, void>(self.placing(method, pattern), .Plain)
+  return self.guarded(method, pattern, handler).collecting(told)
+}
+
+// `plain`, with nothing told.
+fn Api.guarded(self, method: string, pattern: string, handler: Handler): Api<Ctx> {
   let enter = self.enter
   let guarded: Handler = request => {
     if let Err(refused) = enter(request) { return refused }
@@ -2423,7 +2574,13 @@ fn App.untracedLast(self): App { return self }
 // `App.health`, behind the guards so far like any route here, so put it before the first `.guard` for callers with no token. It's in a document only if
 // `documented`.
 pub fn Api.health(self, pattern: string, checks: List<Check> = [], detail: bool = false, reuse: Duration? = None, traced: bool = false, documented: bool = false): Api<Ctx> {
-  let added = self.plain("GET", pattern, healthHandler(pattern, checks, detail, reuse))
+  let c = self.collector else { return self.healthRoute(pattern, checks, detail, reuse, traced, documented) }
+  let told = c.route<void, void, void, Health, Health>(self.placing("GET", pattern), .Health { documented })
+  return self.healthRoute(pattern, checks, detail, reuse, traced, documented).collecting(told)
+}
+
+fn Api.healthRoute(self, pattern: string, checks: List<Check>, detail: bool, reuse: Duration?, traced: bool, documented: bool): Api<Ctx> {
+  let added = self.guarded("GET", pattern, healthHandler(pattern, checks, detail, reuse))
   let quiet = if traced { added } else { added with { app: added.app.untracedLast() } }
   return if documented { quiet.notedHealth(pattern) } else { quiet }
 }
@@ -2777,7 +2934,7 @@ pub fn Api.webSocket<In: Marshal = string, Out: Marshal = string, Path: Marshal 
   let sites = oneToALine("origins", origins)
   let spoken = oneToALine("protocols", protocols)
   let policy = self.app.policy
-  return self.placed("GET", pattern, request => {
+  let opened: Handler = request => {
     let (lines, protocol) = match handshake(request, sites, spoken, policy) {
       Ok(agreed) => agreed
       Err(refused) => { return refused }
@@ -2790,7 +2947,10 @@ pub fn Api.webSocket<In: Marshal = string, Out: Marshal = string, Path: Marshal 
     let answered = answerTyped(request, params, enter, answer, style)
     if answered.status == .NoContent { return upgradeNeeded() }
     return answered
-  }).notedSocket<In, Out, Path, Query, E>(pattern)
+  }
+  let c = self.collector else { return self.placed("GET", pattern, opened).notedSocket<In, Out, Path, Query, E>(pattern) }
+  let told = c.route<In, Path, Query, Out, E>(self.placing("GET", pattern), .WebSocket)
+  return self.placed("GET", pattern, opened).notedSocket<In, Out, Path, Query, E>(pattern).collecting(told)
 }
 
 fn Api.notedSocket<In: Marshal, Out: Marshal, Path: Marshal, Query: Marshal, E>(self, pattern: string): Api<Ctx> { return self }
@@ -3288,10 +3448,16 @@ pub fn Api.upload<Body: Marshal, Path: Marshal = void, Query: Marshal = void, R:
     }
   }
   for each in patterns { self.app.clearForUpload(method, each, "upload") }
-  let placed = self.placed(method, pattern, request => answerUpload(request, params, enter, handler, style, limits, shape))
-  var app = placed.app
+  let answer: Handler = request => answerUpload(request, params, enter, handler, style, limits, shape)
+  let c = self.collector else { return self.placed(method, pattern, answer).takingAll(method, patterns).notedUpload<Body, Path, Query, R, E>(method, pattern) }
+  let told = c.route<Body, Path, Query, R, E>(self.placing(method, pattern), .Upload)
+  return self.placed(method, pattern, answer).takingAll(method, patterns).notedUpload<Body, Path, Query, R, E>(method, pattern).collecting(told)
+}
+
+fn Api.takingAll(self, method: string, patterns: List<string>): Api<Ctx> {
+  var app = self.app
   for each in patterns { app = app.takingLarge(method, each) }
-  return (placed with { app }).notedUpload<Body, Path, Query, R, E>(method, pattern)
+  return self with { app }
 }
 
 fn Api.notedUpload<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, method: string, pattern: string): Api<Ctx> { return self }
@@ -3484,25 +3650,31 @@ fn unmatchedThroughFilters(routes: List<Route>, top: Filters, policy: Policy, re
 pub fn Api.filter<S = void>(self, filter: Filter, routes: Option<fn(Api<Ctx>): Api<S>> = None): Api<Ctx> { // `App.filter`
   let added = self with { app: self.app.filter(filter) }
   let block = routes else { return added }
-  return self.leftGroup(block(added))
+  return self.leftGroup(block(added.inBlock("")))
 }
 
 pub fn Api.filterEach<S = void>(self, make: fn(RouteInfo): Filter, routes: Option<fn(Api<Ctx>): Api<S>> = None): Api<Ctx> { // `App.filterEach`
   let added = self with { app: self.app.filterEach(make) }
   let block = routes else { return added }
-  return self.leftGroup(block(added))
+  return self.leftGroup(block(added.inBlock("")))
 }
 
 pub fn Group.filter<S = void>(self, filter: Filter, routes: Option<fn(Group<Ctx>): Group<S>> = None): Group<Ctx> { // `App.filter`, until the end of this group
   let added = self with { api: self.api.filter(filter) }
   let block = routes else { return added }
-  return self with { api: self.api.leftGroup(block(added).api) }
+  return self with { api: self.api.leftGroup(block(added with { api: added.api.inBlock(self.prefix) }).api) }
 }
 
 pub fn Group.filterEach<S = void>(self, make: fn(RouteInfo): Filter, routes: Option<fn(Group<Ctx>): Group<S>> = None): Group<Ctx> { // `App.filterEach`, until the end of this group
   let added = self with { api: self.api.filterEach(make) }
   let block = routes else { return added }
-  return self with { api: self.api.leftGroup(block(added).api) }
+  return self with { api: self.api.leftGroup(block(added with { api: added.api.inBlock(self.prefix) }).api) }
+}
+
+// A filter's block starts, for a collector, which is told it ends by `leftGroup`.
+fn Api.inBlock(self, prefix: string): Api<Ctx> {
+  let c = self.collector else { return self }
+  return self with { collector: c.note(Entered { group: None, prefix: "${prefix}", defaultVersion: None }) }
 }
 
 // A copy with this header in place of any the client sent of that name, ignoring case, for a filter to pass on. It's still the request the server got, so a

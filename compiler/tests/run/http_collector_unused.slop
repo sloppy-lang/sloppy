@@ -1,0 +1,66 @@
+// An `Api` with every kind of route, guards, groups, a filter's block, versions and notes, and no collector. Nothing is ever made a `Collector`, not even
+// `Table`, which could be one, so each call through the `Api`'s empty one is a look at its tag, and no type's `route`, `guard`, `note` or `find` is made
+// for it. `an_api_with_no_collector_has_none_of_its_calls` looks at the C; `programs_run_on_the_free_lists` runs this as a release build, where those
+// calls are known not to be reached.
+import std/http { Request, Response, RouteInfo, RouteKind }
+
+type Book: Marshal = { title: string }
+type BookPath: Marshal = { id: int }
+type Photo: Marshal = { title: string, file: http.Upload }
+type Session = { user: string }
+type Refused: http.HttpError = {}
+fn Refused.status(self): http.Status { return .Unauthorized }
+fn Refused.code(self): string { return "refused" }
+
+// A collector the program has, and never uses.
+type Table: http.Collector = { lines: List<string> }
+fn Table.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: RouteInfo, kind: RouteKind): http.Collector { return Table { lines: self.lines.add("unconverted_route ${route.pattern}") } }
+fn Table.guard<S, E>(self, scheme: http.Scheme?): http.Collector { return Table { lines: self.lines.add("unconverted_guard") } }
+fn Table.note<T>(self, note: T): http.Collector { return Table { lines: self.lines.add("unconverted_note") } }
+fn Table.find<C>(self): C? {
+  return match type C {
+    Table => Some(self)
+    _ => None
+  }
+}
+
+fn auth(req: Request): Result<Session, Refused> {
+  let who = req.header("Authorization") else { return Err(Refused {}) }
+  return Ok(Session { user: who })
+}
+
+fn stamped(req: Request, next: http.Next): Response { return next(req).header("X-Seen", "yes") }
+
+fn main() {
+  let api = http.api()
+    .health("/health")
+    .get("/books", _ => Ok([Book { title: "Emma" }])).about(summary: "The books")
+    .get<Path = BookPath>("/books/:id", req => Ok(Book { title: "Emma ${req.path.id}" })).example(Book { title: "Emma" })
+    .upload<Body = Photo>("/photos", req => Ok(req.body.title))
+    .jsonArray<Item = Book>("/books.json", (req, out) => Ok())
+    .eventStream("/events", (req, stream) => Ok())
+    .webSocket("/socket", (req, socket) => Ok())
+    .plain("GET", "/raw", _ => "raw")
+    .note(Book { title: "a note" })
+    .group("Shelves", prefix: "/shelves") { g => g
+      .describe("Where the books are")
+      .guard(auth, scheme: http.Scheme { name: "bearer", how: [] })
+      .get("/", req => Ok(req.ctx.user))
+    }
+    .filter(stamped) { b => b
+      .get("/stamped", _ => Ok("stamped"))
+    }
+    .versions(["1", "2"], resolve: [http.byHeader("API-Version")], defaultVersion: "1")
+    .get("/users", _ => Ok(1))
+    .get("/users", _ => Ok(2)).since("2").defaultVersion("1")
+  print("${api.collected<Table>().isNone()}") // expect: true
+  for (path, headers) in [("/books/3", []), ("/shelves", [("Authorization", "ada")]), ("/stamped", []), ("/users", [("API-Version", "2")]), ("/raw", [])] {
+    let answer = api.app.handle(http.request("GET", path, headers: headers.map(h => http.Header { name: h[0], value: h[1] })))
+    print("${path} ${answer.status.code} ${answer.body} ${answer.headerValue("X-Seen") ?? "-"}")
+  }
+  // expect: /books/3 200 {"title":"Emma 3"} -
+  // expect: /shelves 200 "ada" -
+  // expect: /stamped 200 "stamped" yes
+  // expect: /users 200 2 -
+  // expect: /raw 200 raw -
+}

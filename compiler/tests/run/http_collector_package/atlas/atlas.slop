@@ -1,0 +1,162 @@
+// A collector as a package of a user's own would write one, with only what `http` gives any package. It keeps a line for each route: its place, its kind,
+// the group it's in and the guards over it, what `.about` said, the version it's from, and its types written out as TypeScript. A `Board` holds what was
+// collected once the `Api` is made, for a filter that looks each request's route up by `req.route()` and says what it found in a header.
+import std/http { Collector, Filter, Request, RouteInfo, RouteKind }
+import std/tasks { Atom }
+
+pub type Entry = {
+  route: RouteInfo,
+  kind: string,
+  group: string, // the groups it's in, outermost first, as `Shelves/Rare`, or `-`
+  guards: List<string>, // each guard's scheme, or `guard` for one without
+  about: string?,
+  since: string?, // the version it's from, when the `Api` has versions
+  types: string, // what it takes and answers, in TypeScript
+}
+
+// A group, or a filter's block, and the guards it has added.
+type Frame = { group: string?, guards: List<string> }
+
+pub opaque type Atlas: Collector = { name: string, entries: List<Entry>, frames: List<Frame>, versions: List<string> }
+
+pub fn start(name: string): Atlas { return Atlas { name, entries: [], frames: [Frame { group: None, guards: [] }], versions: [] } }
+
+fn Atlas.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: RouteInfo, kind: RouteKind): Collector {
+  let groups = self.frames.filterMap(f => f.group)
+  let entry = Entry {
+    route,
+    kind: kindName(kind),
+    group: if groups.isEmpty() { "-" } else { groups.join("/") },
+    guards: self.frames.flatMap(f => f.guards),
+    about: None,
+    since: self.versions.first(),
+    types: shapeOf<Body, Path, Query, R, E>(kind),
+  }
+  return self with { entries: self.entries.add(entry) }
+}
+
+fn Atlas.guard<S, E>(self, scheme: http.Scheme?): Collector {
+  let name = scheme?.name ?? "guard"
+  let top = self.frames.last() else { return self }
+  return self with { frames: self.frames.take(self.frames.length - 1).add(top with { guards: top.guards.add(name) }) }
+}
+
+fn Atlas.note<T>(self, note: T): Collector {
+  return match type T {
+    http.Entered => self with { frames: self.frames.add(Frame { group: note.group, guards: [] }) }
+    http.Left => self with { frames: self.frames.take(self.frames.length - 1) }
+    http.About => self.lastWith(e => e with { about: note.summary ?? note.description })
+    http.Versions => self with { versions: note.versions }
+    http.Since => self.lastWith(e => e with { since: Some(note.version) })
+    _ => self
+  }
+}
+
+fn Atlas.find<C>(self): C? {
+  return match type C {
+    Atlas => Some(self)
+    _ => None
+  }
+}
+
+fn Atlas.lastWith(self, change: fn(Entry): Entry): Atlas {
+  let last = self.entries.last() else { return self }
+  return self with { entries: self.entries.take(self.entries.length - 1).add(change(last)) }
+}
+
+fn kindName(kind: RouteKind): string {
+  return match kind {
+    .Json => "json"
+    .Upload => "upload"
+    .Xml => "xml"
+    .JsonArray => "json array"
+    .Csv => "csv"
+    .Download { contentType: _ } => "download"
+    .EventStream => "events"
+    .WebSocket => "socket"
+    .Health { documented: _ } => "health"
+    .Plain => "plain"
+    .Static => "static"
+  }
+}
+
+// The route table: a line for each route, in the order they were added.
+pub fn Atlas.table(self): string {
+  let lines = self.entries.map(e => {
+    let guarded = if e.guards.isEmpty() { "" } else { " [${e.guards.join(", ")}]" }
+    let from = if let v = e.since { " (from ${v})" } else { "" }
+    "${e.route.index} ${e.route.method} ${e.route.pattern} ${e.kind} in ${e.group}${guarded}${from}${if let a = e.about { ": ${a}" } else { "" }}"
+  })
+  return "${self.name}\n${lines.join("\n")}"
+}
+
+// The routes as a TypeScript interface, a member for each, keyed by method and pattern. A URL with versions has a member for each.
+pub fn Atlas.typescript(self): string {
+  let members = self.entries.map(e => "  \"${e.route.method} ${e.route.pattern}${if let v = e.since { " v${v}" } else { "" }}\": ${e.types};")
+  return "interface ${self.name} {\n${members.join("\n")}\n}"
+}
+
+// What a route takes and answers. A stream's `R` is each event, and a socket's `Body` and `R` are each message either way.
+fn shapeOf<Body, Path, Query, R, E>(kind: RouteKind): string {
+  let parts = [("body", ts<Body>()), ("path", ts<Path>()), ("query", ts<Query>()), (match kind { .EventStream => "event", .WebSocket => "sends", _ => "answer" }, ts<R>()), ("error", ts<E>())]
+  let said = parts.filter(p => p[1] != "void").map(p => "${p[0]}: ${p[1]}")
+  return "{ ${said.join("; ")} }"
+}
+
+// A type as TypeScript, near enough: a union's members are told apart by a `kind`, and a `Created` is what it holds.
+pub fn ts<T>(): string {
+  return match type T {
+    void => "void"
+    int => "number"
+    float => "number"
+    string => "string"
+    bool => "boolean"
+    Bytes => "Blob"
+    http.Upload => "File"
+    http.Created => {
+      let none: T? = None
+      created(none)
+    }
+    List => {
+      let none: T? = None
+      element(none)
+    }
+    Option => {
+      let none: T? = None
+      optional(none)
+    }
+    union => {
+      var members = List.empty<string>()
+      inline for v in variantsOf<T>() { members = members.add("{ kind: \"${v.name}\" } & ${ts<v.Type>()}") }
+      members.join(" | ")
+    }
+    record => {
+      var fields = List.empty<string>()
+      inline for f in fieldsOf<T>() { fields = fields.add("${f.name}: ${ts<f.Type>()}") }
+      if fields.isEmpty() { "{}" } else { "{ ${fields.join("; ")} }" }
+    }
+    _ => "unknown"
+  }
+}
+
+fn element<X>(_: List<X>?): string { return "${ts<X>()}[]" }
+fn optional<X>(_: Option<X>?): string { return "${ts<X>()} | null" }
+fn created<X>(_: http.Created<X>?): string { return ts<X>() }
+
+// What was collected, once there is something: a filter made before the routes are added can't have it yet.
+pub type Board = { held: Atom<Atlas?> }
+
+pub fn board(): Board { return Board { held: Atom.new(None) } }
+
+pub fn Board.hold(self, atlas: Atlas?) { self.held.set(atlas) }
+
+// Adds `X-Route` to each answer: the route's kind and group, and what `.about` said, from the entry with the place `req.route()` gives.
+pub fn Board.filter(self): Filter {
+  return (req, next) => {
+    let answer = next(req)
+    let route = req.route() else { return answer }
+    let atlas = self.held.get() else { return answer }
+    let entry = atlas.entries.find(e => e.route.index == route.index) else { return answer }
+    return answer.header("X-Route", "${entry.kind} in ${entry.group}${if let a = entry.about { ": ${a}" } else { "" }}")
+  }
+}

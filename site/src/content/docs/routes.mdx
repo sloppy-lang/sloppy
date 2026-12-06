@@ -85,6 +85,47 @@ Some settings act before or after filters, wherever they're written:
 
 `.plainCookies()` takes `Secure` off the cookies of the routes added before it, and that includes the cookies their filters set. A filter can't ask whether it's on. A filter that sets a cookie on what no route takes, or on routes added after it, is given the setting as an argument and sets `secure: !plain` itself.
 
+## Collectors
+
+A collector is told about each route as it's added, with the route's types. A route table, a client, or a description of the API can be made from what it collects, and none of it is written twice.
+
+<Sample file="collectors.slop" locked="it needs a server" />
+
+`http.api(collect: c)` gives the `Api` a collector, and its groups, guards and filters' blocks have the same one. A collector conforms to `http.Collector`, which has four methods. Each returns the collector as it is after that, so a value that never changes can be one.
+
+| Method | When it's called |
+| --- | --- |
+| `route<Body, Path, Query, R, E>(route, kind)` | A route is added. The types are what it takes and answers, as `get` and the others declare them. `route` is what `req.route()` says of it. `kind` says what sort of route it is. |
+| `guard<S, E>(scheme)` | A guard is added. `S` is what it gives `req.ctx`, and `E` what it refuses with. `scheme` is what `.guard(f, scheme: ...)` says of how a client signs in. |
+| `note<T>(note)` | Anything else is said. |
+| `find<C>()` | `api.collected<C>()` asks for it back. |
+
+`kind` is a `RouteKind`: `.Json` for `get`, `post` and the others, and `.Upload`, `.Xml`, `.JsonArray`, `.Csv`, `.Download`, `.EventStream`, `.WebSocket`, `.Health`, `.Plain` and `.Static`. A stream's `R` is each event, and a socket's `Body` and `R` are each message.
+
+A note is one of `http`'s types, or one of the program's own from `.note(value)`. A collector uses `match type T` to pick the ones it knows, and passes over the rest.
+
+| Note | Said by |
+| --- | --- |
+| `About` | `.about(summary:, description:, id:)`, for the route before it |
+| `Example<T>` | `.example(value)`, for the route before it |
+| `Entered` and `Left` | a group, with its name and whole prefix, or a filter's block, with none. A guard after `Entered` ends at its `Left`. |
+| `Described` | `.describe(text)` in a group |
+| `Versions`, `Since` and `DefaultVersion` | `.versions(...)`, `.since(v)` and `.defaultVersion(v)` |
+| `XmlRoute` | an `xml` route, just after it: whether it answers in JSON too, and what its shapes call each field. It's only there in a program that imports `xml`. |
+
+`collected<C>()` is `Some` when the collector is a `C`. Its `find` says so, as `Table`'s does above, since there's no other way to ask an interface's value what it is. `http.both(a, b)` is a collector that tells both, and finds either:
+
+```slop fragment
+import std/http { Collector }
+
+fn withBoth(first: Collector, second: Collector): http.Api<void> {
+  return http.api(collect: http.both(first, second))
+}
+```
+
+- A route's place is what `req.route()` gives a filter, so a filter can look up what was collected for the request's route. Every version of a URL has the place of its first route.
+- An `Api` with no collector tells nothing. If no type is ever made a `Collector`, none of these calls is in a release build at all. Handling a request costs the same with a collector or without.
+
 ## Serving
 
 `.listen` binds and serves until the program is stopped:

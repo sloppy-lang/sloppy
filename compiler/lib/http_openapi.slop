@@ -2,9 +2,6 @@
 // calls the one it replaced. A program without `openapi` has none of it, not even a field. This only records what routes are passed and their types; writing a
 // document from that is up to `openapi`.
 
-// How a guard identifies the caller. Only the guard's code has that, so `.guard(auth, scheme: openapi.bearer())` has to declare it. `name` is its name in a document.
-pub type Scheme = { name: string, how: List<(string, string)> }
-
 // Computed only when needed, since until then a route only has its types.
 pub type __Shapes = { body: __Shape, path: __Shape, query: __Shape, ok: __Shape, failed: __Shape }
 
@@ -32,12 +29,12 @@ pub type __GroupNote = { name: string, description: string } // one heading, how
 pub type __Notes = { routes: List<__RouteNote>, groups: List<__GroupNote>, refusals: List<fn(__Types): __Shape>, schemes: List<Scheme>, group: string? }
 
 // Routes that declare what they accept and return. `.app` is the underlying `App`, for routes that need the raw request; those aren't in a document.
-pub opaque type Api<Ctx> = { pub app: App, enter: fn(Request): Result<Ctx, Response>, versioning: Versioning?, pathForm: PathForm, format: jsonText.Format?, notes: __Notes }
+pub opaque type Api<Ctx> = { pub app: App, enter: fn(Request): Result<Ctx, Response>, versioning: Versioning?, pathForm: PathForm, format: jsonText.Format?, collector: Collector?, notes: __Notes }
 
 // No routes and no guards, with the default limits. `pathForm` is how a body's `problems` say where something is: `stay.from`, or `/stay/from` with `.Pointer`.
 // `format` is how JSON is spelled, as `json.format(casing: .SnakeCase)` for `created_at`. It covers bodies, responses, query names, problems and their locations,
-// events, socket messages and the document.
-pub fn api(pathForm: PathForm = PathForm.Accessor, format: jsonText.Format? = None): Api<void> { return Api { app: app(), enter: _ => Ok(), versioning: None, pathForm, format, notes: __Notes { routes: [], groups: [], refusals: [], schemes: [], group: None } } }
+// events, socket messages and the document. `collect` is told of each route as it's added, with its types, and of what's said about it: see `Collector`.
+pub fn api(pathForm: PathForm = PathForm.Accessor, format: jsonText.Format? = None, collect: Collector? = None): Api<void> { return Api { app: app(), enter: _ => Ok(), versioning: None, pathForm, format, collector: collect, notes: __Notes { routes: [], groups: [], refusals: [], schemes: [], group: None } } }
 
 // A guard for the routes added after this one: they only run if it returns `Ok`, and get its value as `req.ctx`. Earlier routes are unchanged. `scheme` declares how it
 // identifies the caller, for a document.
@@ -45,7 +42,7 @@ pub fn Api.guard<S, E>(self, guard: fn(Request): Result<S, E>, scheme: Scheme? =
   let refusal: fn(__Types): __Shape = t => __describe<E>(t)
   var schemes = self.notes.schemes
   if let said = scheme { schemes = schemes.add(said) }
-  return previous(guard) with { notes: self.notes with { refusals: self.notes.refusals.add(refusal), schemes } }
+  return previous(guard, scheme: scheme) with { notes: self.notes with { refusals: self.notes.refusals.add(refusal), schemes } }
 }
 
 pub fn Group.guard<S, E>(self, guard: fn(Request): Result<S, E>, scheme: Scheme? = None): Group<S> { return self with { api: self.api.guard(guard, scheme: scheme) } } // `Api.guard`, until the end of this group
@@ -155,12 +152,12 @@ fn Api.withLast(self, change: fn(__RouteNote): __RouteNote): Api<Ctx> {
 // What can't be inferred, for the route just added. `id` replaces the operation id made from its method and path, as in `getSitesById`, which changes if the
 // path does.
 pub fn Api.about(self, summary: string? = None, description: string? = None, id: string? = None): Api<Ctx> {
-  return self.withLast(note => note with { summary: summary ?? note.summary, description: description ?? note.description, id: id ?? note.id })
+  return previous(summary: summary, description: description, id: id).withLast(note => note with { summary: summary ?? note.summary, description: description ?? note.description, id: id ?? note.id })
 }
 
 pub fn Api.example<T: Marshal>(self, value: T): Api<Ctx> { // an example response for the route just added
   let wire = __marshal(value)
-  return self.withLast(note => note with { example: Some(wire) })
+  return previous(value).withLast(note => note with { example: Some(wire) })
 }
 
 // What this group is about, shown under its heading. Panics if a group of that name already has a different description.
@@ -170,5 +167,6 @@ pub fn Group.describe(self, description: string): Group<Ctx> {
   for g in groups {
     if g.name == name && !g.description.isEmpty() && g.description != description { panic("the group `${name}` has been described as something else already") }
   }
-  return self with { api: self.api with { notes: self.api.notes with { groups: groups.map(g => if g.name == name { g with { description } } else { g }) } } }
+  let told = previous(description)
+  return told with { api: told.api with { notes: told.api.notes with { groups: groups.map(g => if g.name == name { g with { description } } else { g }) } } }
 }

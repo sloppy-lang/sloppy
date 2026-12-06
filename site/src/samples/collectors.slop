@@ -1,0 +1,61 @@
+import std/http { Collector, Request, RouteInfo, RouteKind }
+
+type Book: Marshal = { title: string }
+type BookPath: Marshal = { id: int }
+type Staff = { name: string }
+type Refused: http.HttpError = {}
+fn Refused.status(self): http.Status { return .Unauthorized }
+fn Refused.code(self): string { return "refused" }
+
+// A line for each route, with its place, its types and what `.about` said.
+type Table: Collector = { lines: List<string> }
+
+fn Table.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: RouteInfo, kind: RouteKind): Table {
+  let line = "${route.index} ${route.method} ${route.pattern}: ${name<Path>()} -> ${name<R>()}"
+  return Table { lines: self.lines.add(line) }
+}
+
+fn Table.guard<S, E>(self, scheme: http.Scheme?): Table {
+  return Table { lines: self.lines.add("guarded by ${scheme?.name ?? "a guard"}") }
+}
+
+fn Table.note<T>(self, note: T): Table {
+  return match type T {
+    http.About => Table { lines: self.lines.add("  ${note.summary ?? ""}") }
+    _ => self
+  }
+}
+
+fn Table.find<C>(self): C? {
+  return match type C {
+    Table => Some(self)
+    _ => None
+  }
+}
+
+fn name<T>(): string {
+  return match type T {
+    void => "-"
+    Book => "Book"
+    BookPath => "BookPath"
+    List => "a list"
+    _ => "?"
+  }
+}
+
+fn staff(req: Request): Result<Staff, Refused> {
+  let who = req.header("Authorization") else { return Err(Refused {}) }
+  return Ok(Staff { name: who })
+}
+
+fn main() {
+  let api = http.api(collect: Table { lines: [] })
+    .get("/books", _ => Ok([Book { title: "Emma" }])).about(summary: "Every book")
+    .get<Path = BookPath>("/books/:id", req => Ok(Book { title: "Emma" }))
+    .group("Staff", prefix: "/staff") { g => g
+      .guard(staff, scheme: http.Scheme { name: "bearer", how: [("type", "http"), ("scheme", "bearer")] })
+      .delete<Path = BookPath>("/books/:id", req => Ok())
+    }
+  let table = api.collected<Table>() else { return }
+  print(table.lines.join("\n"))
+}

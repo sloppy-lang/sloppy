@@ -1,0 +1,322 @@
+// Collectors, as `http.api(collect: ...)` is given one. Each route reaches it with its types, its kind and its place, which is what `req.route()` says of it to a
+// filter, and so do guards, groups, filters' blocks, versions and what's said about a route. Groups, guards and blocks have the same collector as the `Api`, and
+// `http.both` tells two. tests/run/http_collector_package is one written as a user's package would be, and tests/run/http_collector_unused.slop an `Api` with none.
+import std/csv
+import std/http { Collector, Request, Response, RouteInfo, RouteKind }
+import std/json
+import std/xml
+
+let FILES = "tests/http_static/public"
+
+type Book: Marshal = { title: string, year: int }
+type NewBook: Marshal = { title: string }
+type BookPath: Marshal = { id: int }
+type Page: Marshal = { limit: int = 10 }
+type Photo: Marshal = { title: string, file: http.Upload }
+type Note: Marshal = { text: string }
+type Session = { user: string }
+type Refused: http.HttpError = {}
+fn Refused.status(self): http.Status { return .Unauthorized }
+fn Refused.code(self): string { return "refused" }
+type Missing: http.HttpError = { id: int }
+fn Missing.status(self): http.Status { return .NotFound }
+fn Missing.code(self): string { return "missing" }
+
+// A note of the program's own, which a collector that knows it can read, and one that doesn't passes over.
+type Shelf = { floor: int }
+
+let BOOK = xml.shape<Book>(root: "book")
+
+fn nameOf<T>(): string {
+  return match type T {
+    void => "void"
+    int => "int"
+    string => "string"
+    Bytes => "Bytes"
+    Book => "Book"
+    NewBook => "NewBook"
+    BookPath => "BookPath"
+    Page => "Page"
+    Photo => "Photo"
+    Note => "Note"
+    Session => "Session"
+    Refused => "Refused"
+    Missing => "Missing"
+    http.Health => "Health"
+    http.Created => "Created"
+    List => {
+      let none: T? = None
+      listOf(none)
+    }
+    _ => "?"
+  }
+}
+
+fn listOf<X>(_: List<X>?): string { return "List<${nameOf<X>()}>" }
+
+fn kindOf(kind: RouteKind): string {
+  return match kind {
+    .Json => "json"
+    .Upload => "upload"
+    .Xml => "xml"
+    .JsonArray => "jsonArray"
+    .Csv => "csv"
+    .Download { contentType } => "download ${contentType}"
+    .EventStream => "eventStream"
+    .WebSocket => "webSocket"
+    .Health { documented } => if documented { "health, documented" } else { "health" }
+    .Plain => "plain"
+    .Static => "static"
+  }
+}
+
+// Writes down everything it's told, in order.
+type Log: Collector = { lines: List<string> }
+
+fn Log.add(self, line: string): Log { return Log { lines: self.lines.add(line) } }
+
+fn Log.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: RouteInfo, kind: RouteKind): Collector {
+  return self.add("${route.index} ${route.method} ${route.pattern} ${kindOf(kind)}: ${nameOf<Body>()} ${nameOf<Path>()} ${nameOf<Query>()} -> ${nameOf<R>()} | ${nameOf<E>()}")
+}
+
+fn Log.guard<S, E>(self, scheme: http.Scheme?): Collector {
+  let said = if let s = scheme { " by ${s.name} (${s.how.map(h => "${h[0]}=${h[1]}").join(", ")})" } else { "" }
+  return self.add("guard ${nameOf<S>()} | ${nameOf<E>()}${said}")
+}
+
+fn Log.note<T>(self, note: T): Collector {
+  return self.add(match type T {
+    http.About => "about ${note.summary ?? "-"}, ${note.description ?? "-"}, ${note.id ?? "-"}"
+    http.Example => "example ${json.encode(note.value)}"
+    http.Since => "since ${note.version}"
+    http.DefaultVersion => "default version ${note.version}"
+    http.Described => "described ${note.description}"
+    http.XmlRoute => "answers in XML${if note.json { " and JSON" } else { "" }}, with ${note.names().length} names"
+    http.Versions => "versions ${note.versions.join(", ")}, ${note.resolve.length} ways, default ${note.defaultVersion ?? "-"}"
+    http.Entered => "entered ${note.group ?? "a block"} at ${if note.prefix.isEmpty() { "/" } else { note.prefix }}${if let d = note.defaultVersion { ", default version ${d}" } else { "" }}"
+    http.Left => "left"
+    Shelf => "shelf on floor ${note.floor}"
+    _ => "a note it doesn't know"
+  })
+}
+
+fn Log.find<C>(self): C? {
+  return match type C {
+    Log => Some(self)
+    _ => None
+  }
+}
+
+// Only counts, and knows no notes, which it passes over. It returns its own type, as an interface's method can.
+type Count: Collector = { routes: int, guards: int, notes: int }
+fn Count.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: RouteInfo, kind: RouteKind): Count { return self with { routes: self.routes + 1 } }
+fn Count.guard<S, E>(self, scheme: http.Scheme?): Count { return self with { guards: self.guards + 1 } }
+fn Count.note<T>(self, note: T): Count { return self with { notes: self.notes + 1 } }
+fn Count.find<C>(self): C? {
+  return match type C {
+    Count => Some(self)
+    _ => None
+  }
+}
+
+fn auth(req: Request): Result<Session, Refused> {
+  let who = req.header("Authorization") else { return Err(Refused {}) }
+  return Ok(Session { user: who })
+}
+
+fn book(id: int): Result<Book, Missing> {
+  if id > 10 { return Err(Missing { id }) }
+  return Ok(Book { title: "Emma", year: 1815 })
+}
+
+// Answers for every route after it with what `req.route()` says, without running the route.
+fn placed(req: Request, next: http.Next): Response {
+  let r = req.route() else { return next(req) }
+  return http.status(.Ok, "${r.index} ${r.method} ${r.pattern}")
+}
+
+fn passOn(req: Request, next: http.Next): Response { return next(req) }
+
+fn routes(collect: Collector?): http.Api<void> {
+  return http.api(collect: collect)
+    .filter(placed)
+    .health("/health")
+    .static("/files", FILES)
+    .get("/books", _ => Ok([Book { title: "Emma", year: 1815 }])).about(summary: "The books", description: "All of them", id: "books")
+    .get<Path = BookPath, Query = Page>("/books/:id", req => book(req.path.id)).example(Book { title: "Emma", year: 1815 })
+    .post<Body = NewBook>("/books", req => Ok(http.created(Book { title: req.body.title, year: 2026 })))
+    .upload<Body = Photo>("/photos", req => Ok(req.body.title))
+    .jsonArray<Item = Book>("/books.json", (req, out) => Ok())
+    .csv<Item = Book>("/books.csv", (req, out) => Ok())
+    .download("/books.zip", (req, out) => Ok(), contentType: "application/zip")
+    .eventStream<Event = Note>("/notes", (req, stream) => Ok())
+    .webSocket<In = Note, Out = Book>("/live", (req, socket) => Ok())
+    .xml<Path = BookPath>("GET", "/books/:id/xml", req => book(req.path.id), answer: BOOK, json: true)
+    .plain("GET", "/raw", _ => "raw")
+    .note(Shelf { floor: 1 })
+    .group("Shelves", prefix: "/shelves") { g => g
+      .describe("Where the books are")
+      .guard(auth, scheme: http.Scheme { name: "bearer", how: [("type", "http"), ("scheme", "bearer")] })
+      .get("/", req => Ok(req.ctx.user)).about(summary: "Whose shelves")
+      .group("Rare", prefix: "/rare") { r => r
+        .get<Path = BookPath>("/:id", req => book(req.path.id)).example(Book { title: "Beowulf", year: 1000 })
+      }
+      .filter(passOn) { b => b
+        .post<Body = NewBook>("/", req => Ok(req.body.title))
+      }
+      .health("/health", documented: true)
+      .static("/files", FILES)
+      .plain("DELETE", "/all", _ => "gone")
+      .note(Shelf { floor: 2 })
+    }
+    .filter(passOn) { b => b
+      .guard(auth)
+      .get("/mine", req => Ok(req.ctx.user))
+    }
+    .get("/after", _ => Ok(1))
+    .versions(["1", "2"], resolve: [http.byHeader("API-Version"), http.byPrefix("/v")], defaultVersion: "1")
+    .get<Path = BookPath>("/users/:id", req => Ok(req.path.id))
+    .get<Path = BookPath>("/users/:id", req => Ok("two")).since("2").defaultVersion("2")
+    .group("Reports", prefix: "/reports", defaultVersion: "2") { g => g
+      .get("/daily", _ => Ok(3))
+      .get("/daily", _ => Ok(4)).since("2")
+    }
+}
+
+// What a request is answered with: the place `req.route()` gave, and whether a route line the collector wrote starts with it.
+fn asked(api: http.Api<void>, lines: List<string>, method: string, path: string, headers: List<(string, string)> = []): string {
+  let answer = api.app.handle(http.request(method, path, headers: headers.map(h => http.Header { name: h[0], value: h[1] })))
+  let known = lines.any(line => line.startsWith("${answer.body} "))
+  return "${method} ${path}: ${answer.body}${if known { "" } else { " (not collected)" }}"
+}
+
+// Requests for each kind of route, and the versions of a URL by header and by prefix.
+let ASKED = [
+  ("GET", "/health", []),
+  ("GET", "/files/app.js", []),
+  ("GET", "/books", []),
+  ("GET", "/books/3?limit=2", []),
+  ("POST", "/books", []),
+  ("POST", "/photos", []),
+  ("GET", "/books.json", []),
+  ("GET", "/books.csv", []),
+  ("GET", "/books.zip", []),
+  ("GET", "/notes", []),
+  ("GET", "/live", []),
+  ("GET", "/books/3/xml", []),
+  ("GET", "/raw", []),
+  ("GET", "/shelves", []),
+  ("GET", "/shelves/rare/3", []),
+  ("POST", "/shelves", []),
+  ("GET", "/shelves/health", []),
+  ("GET", "/shelves/files/app.js", []),
+  ("DELETE", "/shelves/all", []),
+  ("GET", "/mine", []),
+  ("GET", "/after", []),
+  ("GET", "/users/3", []),
+  ("GET", "/users/3", [("API-Version", "2")]),
+  ("GET", "/v2/users/3", []),
+  ("GET", "/v1/reports/daily", []),
+]
+
+fn main() {
+  let api = routes(Log { lines: [] })
+  let log = api.collected<Log>() else { panic("the `Api` has the collector it was given") }
+  for line in log.lines { print(line) }
+  // expect: 0 GET /health health: void void void -> Health | Health
+  // expect: 1 GET /files/* static: void void void -> void | void
+  // expect: 2 GET /books json: void void void -> List<Book> | void
+  // expect: about The books, All of them, books
+  // expect: 3 GET /books/:id json: void BookPath Page -> Book | Missing
+  // expect: example {"title":"Emma","year":1815}
+  // expect: 4 POST /books json: NewBook void void -> Created | void
+  // expect: 5 POST /photos upload: Photo void void -> string | void
+  // expect: 6 GET /books.json jsonArray: void void void -> List<Book> | void
+  // expect: 7 GET /books.csv csv: void void void -> List<Book> | void
+  // expect: 8 GET /books.zip download application/zip: void void void -> Bytes | void
+  // expect: 9 GET /notes eventStream: void void void -> Note | void
+  // expect: 10 GET /live webSocket: Note void void -> Book | void
+  // expect: 11 GET /books/:id/xml xml: void BookPath void -> Book | Missing
+  // expect: answers in XML and JSON, with 3 names
+  // expect: 12 GET /raw plain: void void void -> void | void
+  // expect: shelf on floor 1
+  // expect: entered Shelves at /shelves
+  // expect: described Where the books are
+  // expect: guard Session | Refused by bearer (type=http, scheme=bearer)
+  // expect: 13 GET /shelves json: void void void -> string | void
+  // expect: about Whose shelves, -, -
+  // expect: entered Rare at /shelves/rare
+  // expect: 14 GET /shelves/rare/:id json: void BookPath void -> Book | Missing
+  // expect: example {"title":"Beowulf","year":1000}
+  // expect: left
+  // expect: entered a block at /shelves
+  // expect: 15 POST /shelves json: NewBook void void -> string | void
+  // expect: left
+  // expect: 16 GET /shelves/health health, documented: void void void -> Health | Health
+  // expect: 17 GET /shelves/files/* static: void void void -> void | void
+  // expect: 18 DELETE /shelves/all plain: void void void -> void | void
+  // expect: shelf on floor 2
+  // expect: left
+  // expect: entered a block at /
+  // expect: guard Session | Refused
+  // expect: 19 GET /mine json: void void void -> string | void
+  // expect: left
+  // expect: 20 GET /after json: void void void -> int | void
+  // expect: versions 1, 2, 2 ways, default 1
+  // expect: 21 GET /users/:id json: void BookPath void -> int | void
+  // expect: 21 GET /users/:id json: void BookPath void -> string | void
+  // expect: since 2
+  // expect: default version 2
+  // expect: entered Reports at /reports, default version 2
+  // expect: 24 GET /reports/daily json: void void void -> int | void
+  // expect: 24 GET /reports/daily json: void void void -> int | void
+  // expect: since 2
+  // expect: left
+
+  // The place each request's route has, by `req.route()`, is the one the collector was told: every version of a URL has its first's, and the two `/v`
+  // prefixes of `/users/:id` are routes 22 and 23, which no request is told of.
+  for (method, path, headers) in ASKED { print(asked(api, log.lines, method, path, headers: headers)) }
+  // expect: GET /health: 0 GET /health
+  // expect: GET /files/app.js: 1 GET /files/*
+  // expect: GET /books: 2 GET /books
+  // expect: GET /books/3?limit=2: 3 GET /books/:id
+  // expect: POST /books: 4 POST /books
+  // expect: POST /photos: 5 POST /photos
+  // expect: GET /books.json: 6 GET /books.json
+  // expect: GET /books.csv: 7 GET /books.csv
+  // expect: GET /books.zip: 8 GET /books.zip
+  // expect: GET /notes: 9 GET /notes
+  // expect: GET /live: 10 GET /live
+  // expect: GET /books/3/xml: 11 GET /books/:id/xml
+  // expect: GET /raw: 12 GET /raw
+  // expect: GET /shelves: 13 GET /shelves
+  // expect: GET /shelves/rare/3: 14 GET /shelves/rare/:id
+  // expect: POST /shelves: 15 POST /shelves
+  // expect: GET /shelves/health: 16 GET /shelves/health
+  // expect: GET /shelves/files/app.js: 17 GET /shelves/files/*
+  // expect: DELETE /shelves/all: 18 DELETE /shelves/all
+  // expect: GET /mine: 19 GET /mine
+  // expect: GET /after: 20 GET /after
+  // expect: GET /users/3: 21 GET /users/:id
+  // expect: GET /users/3: 21 GET /users/:id
+  // expect: GET /v2/users/3: 21 GET /users/:id
+  // expect: GET /v1/reports/daily: 24 GET /reports/daily
+
+  // Two at once: each is told the same as it would be alone, and `collected` finds either, through `both`.
+  let two = routes(http.both(Log { lines: [] }, Count { routes: 0, guards: 0, notes: 0 }))
+  let first = two.collected<Log>() else { panic("`both` has the `Log`") }
+  let count = two.collected<Count>() else { panic("`both` has the `Count`") }
+  print("${first.lines == log.lines} ${count.routes} routes, ${count.guards} guards, ${count.notes} notes")
+  // expect: true 25 routes, 2 guards, 22 notes
+  print("${two.collected<Shelf>().isNone()} ${routes(Count { routes: 0, guards: 0, notes: 0 }).collected<Log>().isNone()}")
+  // expect: true true
+
+  // With none, nothing's collected, and the routes are the same.
+  let none = routes(None)
+  print("${none.collected<Log>().isNone()} ${none.collected<Count>().isNone()}")
+  // expect: true true
+  print(asked(none, log.lines, "GET", "/v2/users/3"))
+  // expect: GET /v2/users/3: 21 GET /users/:id
+  print("${none.app.handle(http.request("GET", "/after")).status.code}")
+  // expect: 200
+}

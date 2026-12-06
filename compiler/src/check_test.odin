@@ -1183,9 +1183,14 @@ programs_produce_the_right_output :: proc(t: ^testing.T) {
 @(test)
 programs_run_on_the_free_lists :: proc(t: ^testing.T) {
 	runs := make([dynamic]Program_Run)
-	for name in ([]string{"lending", "ownership", "collections", "collections_mut", "deep", "unions", "tasks_panic", "tasks_cancel", "tasks_cancel_handle", "tasks_pipeline", "tasks_within", "tasks_timers", "tasks_fs", "parallel_task", "parallel_map", "pool_cancelled", "update_in_place", "atom", "cycles", "drops", "sqlite_drops", "sqlite_pool", "fs_tree", "mut_bytes", "decimal_function_values", "interface_generic_methods", "interface_generic_collector", "interface_generic_unconverted", "match_type_in_methods"}) {
+	for name in ([]string{"lending", "ownership", "collections", "collections_mut", "deep", "unions", "tasks_panic", "tasks_cancel", "tasks_cancel_handle", "tasks_pipeline", "tasks_within", "tasks_timers", "tasks_fs", "parallel_task", "parallel_map", "pool_cancelled", "update_in_place", "atom", "cycles", "drops", "sqlite_drops", "sqlite_pool", "fs_tree", "mut_bytes", "decimal_function_values", "interface_generic_methods", "interface_generic_collector", "interface_generic_unconverted", "match_type_in_methods", "http_collector", "http_collector_unused"}) {
 		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false))
 		append(&runs, program_run(fmt.tprintf("%s/run/%s.slop", TESTS_DIR, name), sanitize = false, release = true))
+	}
+	// A program in a directory, which is a package of its own.
+	for name in ([]string{"http_collector_package"}) {
+		append(&runs, program_run(fmt.tprintf("%s/run/%s", TESTS_DIR, name), sanitize = false))
+		append(&runs, program_run(fmt.tprintf("%s/run/%s", TESTS_DIR, name), sanitize = false, release = true))
 	}
 	run_all(t, runs[:])
 }
@@ -1516,6 +1521,19 @@ nothing_made_a_value_of_an_interface_makes_none_of_its_generic_methods :: proc(t
 	}
 	// `Printer` with two sets of types, `Boxed<bool>`, and `Printer` twice more from `twice`, and the interface itself.
 	testing.expectf(t, direct == 4 && through == 1, "`route` should call 4 types' `added` directly and go through the table for `Hook`, and it's %d and %d", direct, through)
+}
+
+// An `Api` given no collector tells it nothing, and that costs only a look at the `Api`'s empty one where each route, guard, group and note is added. Nothing
+// is made a `Collector`, so no type's methods are made for one, and every call through it is one an optimised build knows can't be reached.
+@(test)
+an_api_with_no_collector_has_none_of_its_calls :: proc(t: ^testing.T) {
+	code, c := sloppy_in(".", "emit-c", TESTS_DIR + "/run/http_collector_unused.slop")
+	testing.expectf(t, code == 0, "http_collector_unused.slop didn't compile:\n%s", c)
+	for name in ([]string{"unconverted_", "if (vt =="}) {
+		testing.expectf(t, !strings.contains(c, name), "nothing is made a `Collector`, so nothing should be made for one, and `%s` is there", name)
+	}
+	made := strings.count(c, "_made(void) {")
+	testing.expectf(t, made > 0 && strings.count(c, "_made(void) {\n#ifdef __OPTIMIZE__\n  __builtin_unreachable();") == made, "each call through the empty `Collector` should be one an optimised build can't reach")
 }
 
 // Boxing a value that isn't an object into an interface costs only where it's done. A program that never does gets no box, and one that does gets the C it had
