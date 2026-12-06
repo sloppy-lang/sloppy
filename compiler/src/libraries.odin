@@ -124,6 +124,7 @@ LIBRARIES := []Library {
 	{name = "httpstatus", slop = #load("../lib/httpstatus.slop", string), shown_as = "http"},
 	{name = "config", slop = #load("../lib/config.slop", string), with = {{"yaml", #load("../lib/config_yaml.slop", string)}, {"toml", #load("../lib/config_toml.slop", string)}}},
 	{name = "queue", slop = #load("../lib/queue.slop", string), sqlite = #load("../lib/queue_sqlite.slop", string), postgres = #load("../lib/queue_postgres.slop", string), with = {{"otel", #load("../lib/queue_otel.slop", string)}}},
+	{name = "notify", slop = #load("../lib/notify.slop", string), sqlite = #load("../lib/notify_sqlite.slop", string), postgres = #load("../lib/notify_postgres.slop", string), with = {{"otel", #load("../lib/notify_otel.slop", string)}, {"log", #load("../lib/notify_log.slop", string)}}},
 	{
 		name = "time",
 		slop = #load("../lib/time.slop", string),

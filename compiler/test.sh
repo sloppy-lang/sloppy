@@ -213,6 +213,7 @@ formats_lane() {
 	step "yaml" tests/yaml/test.sh
 	step "toml" tests/toml/test.sh
 	step "cache" tests/cache/test.sh
+	step "notify" tests/notify/test.sh
 	step "deflate" tests/deflate/test.sh
 	step "binary" tests/binary/test.sh
 	step "semver" tests/semver/test.sh

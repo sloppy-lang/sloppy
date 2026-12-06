@@ -1,0 +1,37 @@
+// What's different about `notify` in a program that imports `log`: the hub says what happens to its connection, under the logger `notify`. It goes on the end
+// of `notify.slop`, and a redefinition replaces the original, which `previous` refers to. A program without `log` has none of this.
+import std/log
+
+let LOGGER = log.Logger("notify")
+
+fn toldLost(why: string) {
+  previous(why)
+  LOGGER.warn("the listening connection was lost, and what's published until it's back isn't heard: ${why}")
+}
+
+fn toldRetry(why: string) {
+  previous(why)
+  LOGGER.warn("the listening connection couldn't be made again: ${why}")
+}
+
+fn toldBehind(topic: string) {
+  previous(topic)
+  LOGGER.warn("a subscription to ${topic} fell behind, and was told it missed notes")
+}
+
+fn toldListening(connection: int) {
+  previous(connection)
+  if connection > 1 { LOGGER.info("the listening connection is back, and every subscription was told it missed notes") }
+}
+
+fn toldRefused(why: string) {
+  previous(why)
+  LOGGER.error("the server refused a LISTEN: ${why}")
+}
+
+fn toldQueue(used: float, before: float) {
+  previous(used, before)
+  if used > 0.5 && before <= 0.5 {
+    LOGGER.warn("PostgreSQL's notification queue is over half full. A session that listens is sitting in a transaction, and once it's full every transaction that publishes fails")
+  }
+}

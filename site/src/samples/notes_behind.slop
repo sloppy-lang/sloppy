@@ -1,0 +1,33 @@
+import std/notify
+import std/sql { Db, DbError }
+
+schema sqlite {}
+
+type Changed: Marshal = { key: int }
+let CHANGED: notify.Topic<Changed> = notify.Topic { name: "cache_changed" }
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  scope s {
+    let hub = try notify.connect(s, () => Db.open(":memory:"))
+    let slow = hub.subscribe(CHANGED, room: 2)
+    defer slow.stop()
+    // It's given each note after `slow` is, so once it has read all five, `slow` has had its chance at them.
+    let reader = hub.subscribe(CHANGED)
+    defer reader.stop()
+
+    for key in 1..=5 { try notify.publish(db, CHANGED, Changed { key }) }
+    for _ in 1..=5 { let _ = reader.next() }
+
+    for _ in 0..3 {
+      match slow.next() {
+        Some(.Heard(c)) => print("drop ${c.key}")
+        Some(.Missed(why)) => print("clear the cache: ${why}")
+        None => {}
+      }
+    }
+    try notify.publish(db, CHANGED, Changed { key: 6 })
+    if let Some(.Heard(c)) = slow.next() { print("drop ${c.key}") }
+  }
+  return Ok()
+}

@@ -1,0 +1,119 @@
+---
+title: Notifications
+group: Libraries
+order: 4.5
+---
+
+`import std/notify` is PostgreSQL's `LISTEN` and `NOTIFY` with types: a short note that something changed, sent with a transaction and heard by every process that listens. It's a hint to go and look, and the database stays the only record. Work that has to happen belongs in a [job](/docs/jobs).
+
+<Sample file="notes.slop" />
+
+A `Topic` is a name and the type its notes carry. The value is sent as JSON, so it must be a type that can be encoded. The name is lower case letters, digits, `_` and `.`, at most 63 bytes, and a literal that isn't is an error when the program is built:
+
+```slop fails "a topic's name is lower case letters"
+import std/notify
+
+type Posted: Marshal = { id: int }
+let POSTED: notify.Topic<Posted> = notify.Topic { name: "chat posted" }
+
+fn main() {
+  print(POSTED.name)
+}
+```
+
+## With the transaction
+
+`notify.publish` is a statement on the `Db` it's passed. Inside a transaction the note is sent when the transaction commits, and never if it rolls back, so the message to room 2 was heard by nobody. Outside one it's sent at once.
+
+Two notes with the same topic and the same value in one transaction arrive as one. That's PostgreSQL's rule, and the SQLite form keeps it.
+
+A payload is at most 7999 bytes of JSON. `publish` fails with a `DbError` whose `state` is `SLN01` when it's longer, before the server is asked, so the transaction can go on. For anything that can be large, send its id and let the subscriber read the row.
+
+## A hub
+
+`notify.connect` opens one connection that does nothing but listen, and starts a task on the scope it's given that reads from it. The hub closes when the body of that scope is left, and that doesn't wait for a connection it's in the middle of making. Any task on any thread can hold the hub and subscribe through it, so a program has one, however many subscribers it has.
+
+That connection is the hub's own. It isn't taken from a `Pool`, so it's one more than the pool's `max` against the server's limit.
+
+`hub.subscribe(topic)` returns once the server has the `LISTEN`, so what's published after it returns is heard. While the hub has no connection it returns at once, and the subscription's first note is `Missed(.Reconnected)`. `sub.next()` waits for the next note, and is `None` once the hub has closed. `sub.nextWithin(limit)` waits at most that long, which is what a stream to a browser needs in order to say it's still there. `sub.stop()` ends it, and the hub stops listening to a name when its last subscription has gone.
+
+On PostgreSQL the same program takes a URL:
+
+```slop fragment
+import std/notify
+import std/sql { Db, DbError, Pool }
+
+schema {
+  create table messages (id bigint generated always as identity primary key, room bigint not null, text text not null);
+}
+
+type Posted: Marshal = { room: int, id: int }
+let POSTED: notify.Topic<Posted> = notify.Topic { name: "chat_posted" }
+
+fn post(pool: Pool<Db>, room: int, text: string): Result<int, DbError> {
+  return pool.use(db => db.transaction(() => {
+    let id = try db.sql { insert into messages (room, text) values (${room}, ${text}) returning id }
+    try notify.publish(db, POSTED, Posted { room, id })
+    return Ok(id)
+  }))
+}
+
+fn follow(url: string, room: int): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, () => Db.connect(url))
+    let sub = hub.subscribe(POSTED)
+    defer sub.stop()
+    while let note = sub.next() {
+      match note {
+        .Heard(p) => if p.room == room { print("message ${p.id}") }
+        .Missed(why) => print("read room ${room} again: ${why}")
+      }
+    }
+  }
+  return Ok()
+}
+```
+
+Every subscriber to a topic gets every note on it. A subscriber that wants one room reads `room` and skips the rest, as `follow` does. A topic for each room would be a `LISTEN` for each.
+
+## What a subscriber is told it missed
+
+<Sample file="notes_behind.slop" />
+
+A note is a `Heard(value)` or a `Missed(why)`, and a `match` has to cover both. `Missed` means the subscriber can no longer trust what it has built from the notes, and should read the database again. That's the whole rule, whatever the reason. There are three:
+
+- `.Behind`: this subscription held `room:` notes that hadn't been read, 256 unless given, so the ones after were dropped. It gets what fitted, then the `Missed`, then only what was published after it read that. Other subscriptions aren't held up by a slow one.
+- `.Reconnected`: the hub lost its connection and has a new one. Whatever was published in between is gone. A subscription gets this before anything from the new connection. One that's behind at that moment doesn't get it as well: its `Missed(.Behind)` is still waiting to be read, and what it reads from the database after that covers both.
+- `.Unreadable`: a payload wasn't the topic's type, as when something else sends on the same name, or a newer version of the program sends a field this one requires and doesn't get.
+
+## What isn't promised
+
+Nothing here is delivered at least once.
+
+- **Notes are lost while the hub has no connection.** PostgreSQL keeps a note only for sessions that are listening when it's sent. A hub that's reconnecting, or a process that hasn't started, never gets it, and there's no asking for it later. The hub tries again at once, and then with a wait that doubles from 100 ms up to 5 seconds, and says `Missed(.Reconnected)` when it's back. A connection that's lost within 5 seconds of being made counts as a failed try, so a server that takes connections and drops them is asked less and less often.
+- **An id in a note isn't a cursor.** Notes arrive in the order their transactions committed, and ids are given out in the order rows were inserted. A transaction that took id 7 can commit after the one that took id 8, so "everything after the last id I saw" skips rows. After a `Missed`, read by something the subscriber can check in full, such as the whole room or everything changed in the last while.
+- **It doesn't work through PgBouncer in transaction mode, or on a standby.** A `LISTEN` belongs to a session, and such a pooler hands the session to someone else after each transaction. The hub's URL has to reach the primary directly, or through a pooler in session mode. `connect` checks that a `LISTEN` lasts and fails with `SLN02` if it doesn't. `publish` is an ordinary statement and works through any pooler.
+- **A commit that publishes waits its turn.** PostgreSQL takes one lock for the whole cluster in each commit that has a note, and holds it while the commit is written to disk. So those commits go one at a time, where others are written together. On one machine, with 32 connections each doing one insert per transaction, adding a `publish` took it from about 2,300 transactions a second to about 150. A program that publishes from most of its transactions under load should publish from a separate statement after the commit, and accept that a crash in between loses the note.
+- **A session that listens and sits in a transaction holds everyone's notes.** The server keeps notes until every listening session has read them, in a queue of 8 GB. The hub never opens a transaction, so it isn't the one. A `psql` left open in a transaction after a `LISTEN` is, and so is a client that listens and has stopped reading. Once the queue is full every transaction that publishes fails.
+
+The hub asks the server every 30 seconds, or `checkEvery:`, how many names its session listens to, with 2 seconds to answer. A connection that has gone quiet without closing is found that way and replaced.
+
+`hub.check()` is for a health route: `http.check("notes", () => hub.check())`. It asks the server nothing, and its `Err` is a `DbError` whose `state` says which of three things is wrong:
+
+- `08006`: the hub has no connection, and is making one. Notes aren't heard.
+- `SLN03`: the server's queue was over half full at the last check. Notes are still heard, and this is the warning before publishing starts to fail.
+- `08003`: the hub has closed.
+
+## On SQLite
+
+SQLite has no `LISTEN`, so the same code runs inside one process. `publish` keeps the note beside the connection until its outermost transaction commits, and then hands it to every hub in the process. A savepoint that rolls back takes its notes with it. Other processes with the same file open hear nothing.
+
+That's enough for tests, and for a program that is one process. `connect` still takes a function that opens a database, and never calls it there.
+
+A transaction begun by hand, with `begin` as text through `import std/dynamicsql`, works the same way: its notes are sent when it commits and never if it rolls back. A savepoint made by hand is the exception. SQLite doesn't say when one is rolled back, so what was published in it is still sent if the transaction commits. `db.transaction` inside a transaction is a savepoint that takes its notes with it.
+
+## With telemetry and logs
+
+A program that imports `otel` gets a span around each `publish`, the counter `sloppy.notify.notes` by topic and by whether it was heard or missed, `sloppy.notify.reconnects`, and `sloppy.notify.queue.usage`, which is how full the server's queue is, from 0 to 1. Nothing is added to a payload to carry a trace.
+
+A program that imports `log` gets a warning under the logger `notify` when the connection is lost, when a subscription falls behind, and when the server's queue is over half full.

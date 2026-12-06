@@ -1,0 +1,572 @@
+// `import std/notify` on the real thing: what's heard and when, what a subscriber is told it missed and where in its notes that comes, the listening connection
+// being ended and made again, a server that can't be reached for a while, and subscriptions from other tasks and other threads. Nothing here waits a fixed time for
+// something to happen: each step waits for a note, or for the hub to say how it is.
+import std/notify
+import std/net
+import std/time { Now }
+import std/sql { Db, DbError, Pool }
+import std/tasks { Atom }
+import std/env
+
+schema {}
+
+type Posted: Marshal = { room: int, id: int }
+type Long: Marshal = { text: string }
+
+let POSTED: notify.Topic<Posted> = notify.Topic { name: "nt_posted" }
+let OTHER: notify.Topic<Posted> = notify.Topic { name: "nt.other" }
+let LONG: notify.Topic<Long> = notify.Topic { name: "nt_long" }
+let SLOW: notify.Topic<Posted> = notify.Topic { name: "nt_slow" }
+let AGAIN: notify.Topic<Posted> = notify.Topic { name: "nt_again" }
+let THREADS: notify.Topic<Posted> = notify.Topic { name: "nt_threads" }
+let SENDERS: notify.Topic<Posted> = notify.Topic { name: "nt_senders" }
+let ENDING: notify.Topic<Posted> = notify.Topic { name: "nt_ending" }
+let FROZEN_TOPIC: notify.Topic<Posted> = notify.Topic { name: "nt_frozen" }
+let OUTAGE: notify.Topic<Posted> = notify.Topic { name: "nt_outage" }
+
+fn open(url: string): fn(): Result<Db, DbError> {
+  return () => Db.connect(url, applicationName: "sloppy notify hub")
+}
+
+fn shown<T: Marshal>(note: notify.Note<T>, say: mutable fn(T): string): string {
+  return match note {
+    .Heard(value) => "heard ${say(value)}"
+    .Missed(.Reconnected) => "missed, reconnected"
+    .Missed(.Behind) => "missed, behind"
+    .Missed(.Unreadable) => "missed, unreadable"
+  }
+}
+
+fn posted(p: Posted): string { return "${p.room}/${p.id}" }
+
+// The next note, or that there's none within 5 s, which is a failure wherever a note is due.
+fn next(sub: notify.Subscription<Posted>): string {
+  return match sub.nextWithin(Duration.seconds(5)) {
+    .Item(note) => shown(note, posted)
+    .TimedOut => "nothing"
+    .Closed => "closed"
+  }
+}
+
+// Whether nothing comes for a little while. The server sends a note to a session that listens as the sender's commit returns, so what's coming is here by then.
+fn quiet(sub: notify.Subscription<Posted>): string {
+  return match sub.nextWithin(Duration.millis(150)) {
+    .Item(note) => shown(note, posted)
+    .TimedOut => "nothing"
+    .Closed => "closed"
+  }
+}
+
+fn send(db: Db, topic: notify.Topic<Posted>, room: int, id: int): Result<void, DbError> {
+  return notify.publish(db, topic, Posted { room, id })
+}
+
+fn raw(db: Db, name: string, payload: string): Result<void, DbError> {
+  let _ = try db.sql { select pg_notify(${name}, ${payload}) }
+  return Ok()
+}
+
+fn endHub(db: Db): Result<int, DbError> {
+  return db.sql { select count(pg_terminate_backend(pid)) as ended from pg_stat_activity where application_name = 'sloppy notify hub' and pid <> pg_backend_pid() }
+}
+
+// What `check` says: `ok`, or the state of its error.
+fn health(hub: notify.Hub): string {
+  return match hub.check() {
+    Ok(_) => "ok"
+    Err(e) => e.state
+  }
+}
+
+fn listenedTo(db: Db): Result<int, DbError> {
+  return db.sql { select count(*) as n from pg_stat_activity where application_name = 'sloppy notify hub' }
+}
+
+// A note is sent when its transaction commits and never when it doesn't, and two the same in one transaction are one.
+fn transactions(db: Db, url: string): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, open(url))
+    let sub = hub.subscribe(POSTED)
+    defer sub.stop()
+    let undone: Result<void, DbError> = db.transaction(() => {
+      try send(db, POSTED, 1, 1)
+      return Err(DbError { state: "XX000", message: "undone on purpose" })
+    })
+    print("rolled back: ${undone.isErr()}")
+    try db.transaction(() => {
+      try send(db, POSTED, 1, 2)
+      try send(db, POSTED, 1, 2)
+      try send(db, POSTED, 1, 3)
+      print("before the commit: ${quiet(sub)}")
+      return Ok()
+    })
+    print("after it: ${next(sub)}, ${next(sub)}")
+    try send(db, POSTED, 1, 4)
+    print("outside a transaction: ${next(sub)}, then ${quiet(sub)}")
+    // Something else sends on the name: text that isn't JSON, and JSON that isn't the type.
+    try raw(db, "nt_posted", "not json")
+    try raw(db, "nt_posted", "{\"id\":\"seven\"}")
+    try raw(db, "nt_posted", "{\"room\":2,\"id\":5,\"more\":true}")
+    print("from elsewhere: ${next(sub)}, ${next(sub)}, ${next(sub)}")
+    print("check: ${hub.check().isOk()}")
+  }
+  return Ok()
+}
+
+// A payload over the limit is refused here, before the server is asked, so its transaction goes on. One exactly at the limit goes.
+fn limits(db: Db, url: string): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, open(url))
+    let sub = hub.subscribe(LONG)
+    defer sub.stop()
+    // `{"text":"` and `"}` are 11 bytes around it.
+    let most = "x".repeat(7988)
+    try db.transaction(() => {
+      match notify.publish(db, LONG, Long { text: "${most}x" }) {
+        Ok(_) => print("8000 bytes: sent")
+        Err(e) => print("8000 bytes: ${e.state}, ${e.message.contains("Send the id")}")
+      }
+      return notify.publish(db, LONG, Long { text: most })
+    })
+    match sub.nextWithin(Duration.seconds(5)) {
+      .Item(.Heard(long)) => print("7999 bytes: heard ${long.text.length}")
+      _ => print("7999 bytes: not heard")
+    }
+  }
+  return Ok()
+}
+
+// A subscriber that doesn't read gets what fitted, then that it missed some, then only what came after it read that.
+fn behind(db: Db, url: string): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, open(url))
+    let slow = hub.subscribe(SLOW, room: 4)
+    defer slow.stop()
+    // It's given each note after `slow` is, so once it has read them all, `slow` has had its chance at them all.
+    let all = hub.subscribe(SLOW)
+    defer all.stop()
+    for id in 1..=10 { try send(db, SLOW, 3, id) }
+    var read = 0
+    for _ in 1..=10 {
+      if next(all).startsWith("heard") { read += 1 }
+    }
+    print("the one that reads: ${read}")
+    print("the one that didn't: ${next(slow)}, ${next(slow)}, ${next(slow)}, ${next(slow)}, ${next(slow)}, then ${quiet(slow)}")
+    try send(db, SLOW, 3, 11)
+    print("and after: ${next(slow)}, as the other: ${next(all)}")
+    // Twice over: the mark is one, however many were dropped, and its place is kept for it.
+    for id in 12..=30 { try send(db, SLOW, 3, id) }
+    for _ in 12..=30 { let _ = next(all) }
+    print("again: ${next(slow)}, ${next(slow)}, ${next(slow)}, ${next(slow)}, ${next(slow)}, then ${quiet(slow)}")
+  }
+  return Ok()
+}
+
+// The server ends the listening connection. Every subscription is told before it's given anything from the new one, and goes on working.
+fn reconnects(db: Db, url: string): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, open(url))
+    let sub = hub.subscribe(AGAIN)
+    defer sub.stop()
+    let other = hub.subscribe(OTHER)
+    defer other.stop()
+    try send(db, AGAIN, 4, 1)
+    print("before: ${next(sub)}")
+    print("ended: ${try endHub(db)}")
+    // Nobody hears this one for certain, so nothing is said of it: it's sent while there may be no connection.
+    print("told: ${next(sub)} and ${next(other)}")
+    print("check: ${hub.check().isOk()}, sessions: ${try listenedTo(db)}")
+    try send(db, AGAIN, 4, 2)
+    try send(db, OTHER, 4, 3)
+    print("after: ${next(sub)} and ${next(other)}")
+    // One made on the new connection has missed nothing.
+    let late = hub.subscribe(AGAIN)
+    defer late.stop()
+    try send(db, AGAIN, 4, 4)
+    print("a new one: ${next(late)}, and the old: ${next(sub)}")
+    // Twice in a row.
+    let _ = try endHub(db)
+    print("told again: ${next(sub)}, ${next(late)}")
+    try send(db, AGAIN, 4, 5)
+    print("and after: ${next(sub)}, ${next(late)}")
+  }
+  return Ok()
+}
+
+// The connection is lost while a subscription is behind. That one's `Missed(.Behind)` stands for both, as it reads it after the new connection is listening,
+// and it gets no second one.
+fn behindAcross(db: Db, url: string): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, open(url))
+    let slow = hub.subscribe(SLOW, room: 2)
+    defer slow.stop()
+    let all = hub.subscribe(SLOW)
+    defer all.stop()
+    for id in 1..=4 { try send(db, SLOW, 9, id) }
+    for _ in 1..=4 { let _ = next(all) }
+    let _ = try endHub(db)
+    print("the one that reads is told: ${next(all)}")
+    try send(db, SLOW, 9, 5)
+    print("and hears: ${next(all)}")
+    print("the one that's behind: ${next(slow)}, ${next(slow)}, ${next(slow)}, then ${quiet(slow)}")
+    try send(db, SLOW, 9, 6)
+    print("and after: ${next(slow)}, then ${quiet(slow)}")
+  }
+  return Ok()
+}
+
+let REACHED = 0
+let REFUSED = 1
+let SILENT = 2
+
+// The hub's server can't be reached for a while: first every try fails at once, so the hub is waiting between tries, and then a try never ends, so the hub is
+// in the middle of one. Either way `subscribe` returns, more times than the hub holds requests, and the subscriptions are told once it's back. Leaving the scope
+// doesn't wait for a try that's under way.
+fn outage(db: Db, url: string): Result<void, DbError | Error> {
+  // Somewhere that takes a connection and never says anything.
+  let silent = try net.listen("127.0.0.1", 0)
+  defer silent.close()
+  let (host, port) = serverOf(url)
+  let nowhere = url.replace("@${host}:${port}/", "@127.0.0.1:${silent.port}/")
+  let mode = Atom.new(REACHED)
+  var began = 0
+  scope s {
+    let hub = try notify.connect(s, () => {
+      if mode.get() == REFUSED { return Err(DbError { state: "08001", message: "no server, on purpose" }) }
+      if mode.get() == SILENT { return Db.connect(nowhere) }
+      return Db.connect(url, applicationName: "sloppy notify hub")
+    })
+    let before = hub.subscribe(OUTAGE)
+    defer before.stop()
+    mode.set(REFUSED)
+    let _ = try endHub(db)
+    while hub.check().isOk() { sleep(Duration.millis(2)) }
+    print("with no server: ${health(hub)}")
+    let during = hub.subscribe(OUTAGE)
+    defer during.stop()
+    for _ in 0..3000 {
+      let sub = hub.subscribe(OUTAGE)
+      sub.stop()
+    }
+    print("subscribed between tries: 3000, and ${quiet(during)}")
+    mode.set(REACHED)
+    // The wait between tries has grown by now, to a few seconds at most.
+    print("told: ${late(before)}, ${late(during)}")
+    try send(db, OUTAGE, 8, 1)
+    print("after: ${next(before)}, ${next(during)}, then ${quiet(during)}, ${health(hub)}")
+
+    mode.set(SILENT)
+    let _ = try endHub(db)
+    while hub.check().isOk() { sleep(Duration.millis(2)) }
+    for _ in 0..3000 {
+      let sub = hub.subscribe(OUTAGE)
+      sub.stop()
+    }
+    print("subscribed during a try: 3000, and ${quiet(during)}, ${health(hub)}")
+    began = Now.instant().epochMillis()
+  }
+  let took = Now.instant().epochMillis() - began
+  print("closed during a try: ${if took < 2000 { "at once" } else { "after ${took} ms" }}")
+  return Ok()
+}
+
+fn late(sub: notify.Subscription<Posted>): string {
+  return match sub.nextWithin(Duration.seconds(30)) {
+    .Item(note) => shown(note, posted)
+    .TimedOut => "nothing"
+    .Closed => "closed"
+  }
+}
+
+// `subscribe` returns once the `LISTEN` is in effect, so what's published straight after is heard, each time. The name is listened to and let go of
+// each round, so every `LISTEN` here follows an `UNLISTEN` of the same name.
+fn straightAfter(db: Db, url: string): Result<void, DbError> {
+  var heard = 0
+  scope s {
+    let hub = try notify.connect(s, open(url))
+    for round in 0..300 {
+      let sub = hub.subscribe(POSTED)
+      try send(db, POSTED, 5, round)
+      if next(sub) == "heard 5/${round}" { heard += 1 }
+      sub.stop()
+    }
+  }
+  print("straight after subscribing: ${heard} of 300")
+  return Ok()
+}
+
+// Many tasks subscribing at once, each to names of its own, while the hub is busy with the others' `LISTEN`s. A request that came while it was asking the
+// server is still seen before it waits again.
+fn atOnce(url: string): Result<void, DbError> {
+  let pool = Pool.new(() => Db.connect(url), max: 4)
+  defer pool.close()
+  let heard = Atom.new(0)
+  scope s {
+    let hub = try notify.connect(s, open(url))
+    scope tasks {
+      for task in 0..8 {
+        tasks.spawn(() => {
+          for round in 0..25 {
+            let topic = (notify.Topic<Posted> { name: "nt_task_${task}_${round % 5}" }).expect("it's a name")
+            let sub = hub.subscribe(topic)
+            if pool.use(db => send(db, topic, task, round)).isOk() && next(sub) == "heard ${task}/${round}" { heard.update(n => n + 1) }
+            sub.stop()
+          }
+        })
+      }
+    }
+  }
+  print("at once: ${heard.get()} of 200")
+  return Ok()
+}
+
+// Subscribers on other threads, which share the one connection, and senders on other threads, each of whose notes come in the order it committed them.
+fn threads(db: Db, url: string): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, open(url))
+    let ready: Channel<bool> = Channel.bounded(4)
+    let readers = [0, 1, 2, 3].map(_ => s.parallel(() => {
+      let sub = hub.subscribe(THREADS)
+      defer sub.stop()
+      ready.send(true)
+      var inOrder = 0
+      for id in 0..50 {
+        if next(sub) == "heard 6/${id}" { inOrder += 1 }
+      }
+      return inOrder
+    }))
+    for _ in readers { let _ = ready.recv() }
+    for id in 0..50 { try send(db, THREADS, 6, id) }
+    print("on other threads: ${readers.map(reader => "${reader.wait()}").join(" ")}")
+
+    let sub = hub.subscribe(SENDERS, room: 1000)
+    defer sub.stop()
+    let senders = [0, 1, 2].map(sender => s.parallel(() => {
+      let own = Db.connect(url) else { return false }
+      for id in 0..40 {
+        if send(own, SENDERS, sender, id).isErr() { return false }
+      }
+      return true
+    }))
+    print("sent from other threads: ${senders.map(sender => "${sender.wait()}").join(" ")}")
+    let last: MutList<int> = MutList.empty()
+    for _ in 0..3 { last.push(-1) }
+    var ordered = 0
+    for _ in 0..120 {
+      if let .Item(.Heard(p)) = sub.nextWithin(Duration.seconds(5)) {
+        if p.id == last[p.room] + 1 { ordered += 1 }
+        last[p.room] = p.id
+      }
+    }
+    print("each sender's in its order: ${ordered} of 120")
+  }
+  return Ok()
+}
+
+// The hub closes while subscriptions are being made, on its thread and on another. Each `subscribe` returns, and each subscription ends.
+fn closing(url: string): Result<void, DbError> {
+  let ended = Atom.new(0)
+  for round in 0..30 {
+    scope outer {
+      let handed: Channel<notify.Hub> = Channel.bounded(1)
+      let started: Channel<bool> = Channel.bounded(1)
+      let subscribe: fn() = () => {
+        let hub = handed.recv() else { return }
+        var told = false
+        while true {
+          let sub = hub.subscribe(ENDING)
+          if !told {
+            told = true
+            started.send(true)
+          }
+          if hub.check().isErr() {
+            // The hub has closed, or is closing, so this ends, with nothing or after what it had.
+            while let _ = sub.next() {}
+            ended.update(n => n + 1)
+            return
+          }
+          sub.stop()
+        }
+      }
+      if round % 2 == 0 {
+        outer.spawn(subscribe)
+      } else {
+        let _ = outer.parallel(subscribe)
+      }
+      scope s {
+        let hub = try notify.connect(s, open(url))
+        handed.send(hub)
+        let _ = started.recv()
+        // A different moment of the other task's loop each round.
+        for _ in 0..round { yield() }
+      }
+    }
+  }
+  print("closed under a subscriber: ${ended.get()} of 30")
+  return Ok()
+}
+
+// A hub kept past its scope is closed, and a hub whose server isn't there is an `Err` from `connect`.
+fn ends(url: string): Result<void, DbError | Error> {
+  let kept: Channel<notify.Hub> = Channel.bounded(1)
+  scope s {
+    kept.send(try notify.connect(s, open(url)))
+  }
+  let hub = kept.recv() ?? panic("it was sent")
+  let sub = hub.subscribe(POSTED)
+  print("past its scope: ${sub.next() == None}, check: ${health(hub)}")
+  sub.stop()
+
+  let free = try net.listen("127.0.0.1", 0)
+  let (host, port) = serverOf(url)
+  let nowhere = url.replace("@${host}:${port}/", "@127.0.0.1:${free.port}/")
+  free.close()
+  scope s {
+    match notify.connect(s, () => Db.connect(nowhere)) {
+      Ok(_) => print("nobody there: connected")
+      Err(e) => print("nobody there: ${e.state}")
+    }
+  }
+  return Ok()
+}
+
+// Where the server is, from a URL like the fixture's: `postgres://user:password@host:port/database`.
+fn serverOf(url: string): (string, int) {
+  let (_, rest) = url.splitOnce("@") ?? panic("this needs a DATABASE_URL with a host in it")
+  let place = rest.split("/")[0]
+  let (host, port) = place.splitOnce(":") ?? (place, "5432")
+  return (host, port.toInt() ?? 5432)
+}
+
+let PASSING = 0
+let FROZEN = 1
+let OVER = 2
+
+// As in pool_check.slop: one connection at a time, passed on both ways for as long as `mode` says to. While it's frozen nothing is read, sent or accepted, which
+// is what a server that's stopped answering looks like from here.
+fn proxy(host: string, port: int, mode: Atom<int>, listening: Channel<int>) {
+  let listener = net.listen("127.0.0.1", 0).expect("listens")
+  listener.setTimeout(Some(Duration.millis(20)))
+  listening.send(listener.port)
+  while mode.get() != OVER {
+    if mode.get() == FROZEN {
+      sleep(Duration.millis(5))
+      continue
+    }
+    let client = listener.accept().ok() else { continue }
+    let server = net.connect(host, port).expect("the database is there")
+    client.setTimeout(Some(Duration.millis(2)))
+    server.setTimeout(Some(Duration.millis(2)))
+    var open = true
+    while open && mode.get() != OVER {
+      if mode.get() == FROZEN {
+        sleep(Duration.millis(5))
+        continue
+      }
+      open = passOn(client, server, mode) && passOn(server, client, mode)
+    }
+  }
+}
+
+fn passOn(from: net.Connection, to: net.Connection, mode: Atom<int>): bool {
+  return match from.read() {
+    Ok(Some(data)) => mode.get() == FROZEN || to.write(data).isOk()
+    Ok(None) => false
+    Err(e) => e.message().contains("timed out")
+  }
+}
+
+// A server that goes quiet says nothing on the socket. The hub's check finds out, within its 2 s, and the hub listens again once there's a server to.
+fn quietServer(db: Db, url: string): Result<void, DbError> {
+  let (host, port) = serverOf(url)
+  let mode = Atom.new(PASSING)
+  let listening: Channel<int> = Channel.bounded(1)
+  scope p {
+    p.spawn(() => proxy(host, port, mode, listening))
+    let through = "${url.replace("@${host}:${port}/", "@127.0.0.1:${listening.recv() ?? 0}/")}?connect_timeout=2"
+    scope s {
+      let hub = try notify.connect(s, () => Db.connect(through), checkEvery: Duration.millis(200))
+      let sub = hub.subscribe(FROZEN_TOPIC)
+      defer sub.stop()
+      try send(db, FROZEN_TOPIC, 7, 1)
+      print("through the proxy: ${next(sub)}")
+      // A few checks go by with the server answering.
+      sleep(Duration.millis(700))
+      print("still up: ${hub.check().isOk()}")
+      mode.set(FROZEN)
+      let began = Now.instant().epochMillis()
+      while hub.check().isOk() && Now.instant().epochMillis() - began < 20000 { sleep(Duration.millis(20)) }
+      let took = Now.instant().epochMillis() - began
+      print("noticed: ${if took < 10000 { "in time" } else { "after ${took} ms" }}")
+      mode.set(PASSING)
+      print("told: ${next(sub)}")
+      try send(db, FROZEN_TOPIC, 7, 2)
+      print("after: ${next(sub)}")
+    }
+    mode.set(OVER)
+  }
+  return Ok()
+}
+
+fn main(): Result<void, DbError | Error> {
+  let url = env.get("DATABASE_URL") ?? ""
+  let db = try Db.connect(url)
+  try transactions(db, url)
+  try limits(db, url)
+  try behind(db, url)
+  try reconnects(db, url)
+  try behindAcross(db, url)
+  try outage(db, url)
+  try straightAfter(db, url)
+  try atOnce(url)
+  try threads(db, url)
+  try closing(url)
+  try ends(url)
+  try quietServer(db, url)
+  print("left listening: ${try listenedTo(db)}")
+  return Ok()
+}
+// expect: rolled back: true
+// expect: before the commit: nothing
+// expect: after it: heard 1/2, heard 1/3
+// expect: outside a transaction: heard 1/4, then nothing
+// expect: from elsewhere: missed, unreadable, missed, unreadable, heard 2/5
+// expect: check: true
+// expect: 8000 bytes: SLN01, true
+// expect: 7999 bytes: heard 7988
+// expect: the one that reads: 10
+// expect: the one that didn't: heard 3/1, heard 3/2, heard 3/3, heard 3/4, missed, behind, then nothing
+// expect: and after: heard 3/11, as the other: heard 3/11
+// expect: again: heard 3/12, heard 3/13, heard 3/14, heard 3/15, missed, behind, then nothing
+// expect: before: heard 4/1
+// expect: ended: 1
+// expect: told: missed, reconnected and missed, reconnected
+// expect: check: true, sessions: 1
+// expect: after: heard 4/2 and heard 4/3
+// expect: a new one: heard 4/4, and the old: heard 4/4
+// expect: told again: missed, reconnected, missed, reconnected
+// expect: and after: heard 4/5, heard 4/5
+// expect: the one that reads is told: missed, reconnected
+// expect: and hears: heard 9/5
+// expect: the one that's behind: heard 9/1, heard 9/2, missed, behind, then nothing
+// expect: and after: heard 9/6, then nothing
+// expect: with no server: 08006
+// expect: subscribed between tries: 3000, and nothing
+// expect: told: missed, reconnected, missed, reconnected
+// expect: after: heard 8/1, heard 8/1, then nothing, ok
+// expect: subscribed during a try: 3000, and nothing, 08006
+// expect: closed during a try: at once
+// expect: straight after subscribing: 300 of 300
+// expect: at once: 200 of 200
+// expect: on other threads: 50 50 50 50
+// expect: sent from other threads: true true true
+// expect: each sender's in its order: 120 of 120
+// expect: closed under a subscriber: 30 of 30
+// expect: past its scope: true, check: 08003
+// expect: nobody there: 08000
+// expect: through the proxy: heard 7/1
+// expect: still up: true
+// expect: noticed: in time
+// expect: told: missed, reconnected
+// expect: after: heard 7/2
+// expect: left listening: 0

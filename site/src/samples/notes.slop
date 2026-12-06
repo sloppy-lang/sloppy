@@ -1,0 +1,42 @@
+import std/notify
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table messages (id integer primary key, room integer not null, text text not null);
+}
+
+type Posted: Marshal = { room: int, id: int }
+let POSTED: notify.Topic<Posted> = notify.Topic { name: "chat_posted" }
+
+fn post(db: Db, room: int, text: string, keep: bool): Result<int, DbError> {
+  return db.transaction(() => {
+    let id = try db.sql { insert into messages (room, text) values (${room}, ${text}) returning id }
+    try notify.publish(db, POSTED, Posted { room, id })
+    if !keep { return Err(DbError { state: "P0001", message: "that room is closed" }) }
+    return Ok(id)
+  })
+}
+
+fn main(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  scope s {
+    let hub = try notify.connect(s, () => Db.open(":memory:"))
+    let sub = hub.subscribe(POSTED)
+    defer sub.stop()
+
+    let _ = try post(db, 1, "hello", keep: true)
+    if let Err(e) = post(db, 2, "anyone?", keep: false) { print("not posted: ${e.message}") }
+    let _ = try post(db, 1, "bye", keep: true)
+
+    for _ in 0..2 {
+      match sub.next() {
+        Some(.Heard(p)) => print("message ${p.id} in room ${p.room}")
+        Some(.Missed(_)) => print("read the rooms again")
+        None => print("the hub closed")
+      }
+    }
+    print("listening: ${hub.check().isOk()}")
+  }
+  return Ok()
+}

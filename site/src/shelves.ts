@@ -8,7 +8,7 @@ const written = [
   { name: "Data", packages: ["json", "csv", "xml", "xsd", "yaml", "toml", "format", "proto", "semver", "binary", "gzip", "zstd", "brotli", "archive", "zip", "tar"] },
   { name: "Web", packages: ["http", "fetch", "url", "html", "openapi", "grpc", "jwt", "session", "oidc", "s3", "mail"] },
   { name: "Programs", packages: ["fs", "io", "env", "program", "cli", "term", "config", "log", "otel", "process", "system", "paths", "watch", "net", "container", "build", "gherkin"] },
-  { name: "Databases", packages: ["sql", "queue", "dynamicsql", "pgparse"] },
+  { name: "Databases", packages: ["sql", "queue", "notify", "dynamicsql", "pgparse"] },
   { name: "Desktop", packages: ["gooey", "dbus"] },
 ];
 

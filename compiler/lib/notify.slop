@@ -1,0 +1,700 @@
+// PostgreSQL's LISTEN and NOTIFY as typed topics: a hint that something changed, sent with a transaction and heard by every process that listens.
+//
+// ```slop
+// import std/notify
+// import std/sql { Db, DbError }
+//
+// schema {
+//   create table messages (id bigint generated always as identity primary key, room bigint not null, text text not null);
+// }
+//
+// type Posted: Marshal = { room: int, id: int }
+// let POSTED: notify.Topic<Posted> = notify.Topic { name: "chat_posted" }
+//
+// fn post(db: Db, room: int, text: string): Result<int, DbError> {
+//   return db.transaction(() => {
+//     let id = try db.sql { insert into messages (room, text) values (${room}, ${text}) returning id }
+//     try notify.publish(db, POSTED, Posted { room, id })
+//     return Ok(id)
+//   })
+// }
+//
+// fn follow(url: string): Result<void, DbError> {
+//   scope s {
+//     let hub = try notify.connect(s, () => Db.connect(url))
+//     let sub = hub.subscribe(POSTED)
+//     defer sub.stop()
+//     while let note = sub.next() {
+//       match note {
+//         .Heard(p) => print("message ${p.id} in room ${p.room}")
+//         .Missed(_) => print("read the rooms again")
+//       }
+//     }
+//   }
+//   return Ok()
+// }
+// ```
+//
+// `publish` is a statement on the connection it's given, so a note is sent if and when that transaction commits, and never if it rolls back. The payload is the
+// value as JSON. `connect` opens one connection that only listens, outside any `Pool`, and its task runs on the scope it's given. Every subscription in the
+// process shares it, on any thread.
+//
+// Nothing here is at-least-once. A note is lost if it's committed while the hub has no connection, and PostgreSQL has no way to ask for what was missed. A
+// subscriber that reads too slowly loses notes too. Each is told: `Missed(.Reconnected)` once a new connection is listening, `Missed(.Behind)` after its
+// inbox filled, and `Missed(.Unreadable)` for a payload that isn't its type. A `Missed` comes after what was read before the loss and before anything newer, so
+// reading the database again when it arrives covers what it stands for. One that's behind when the hub reconnects gets the one `Missed(.Behind)` for both.
+// Work that must happen belongs on `import std/queue`.
+//
+// A payload is at most 7999 bytes of JSON, and `publish` fails with `SLN01` before the server is asked if it's longer. For anything that can be large, send
+// its id. A transaction that publishes takes one lock for the whole cluster as it commits, so those commits go one at a time: publish where a commit is worth a
+// wake, not on every write of a busy table.
+//
+// The hub's URL has to reach the primary directly, or through a pooler in session mode. `LISTEN` doesn't work on a standby, or through PgBouncer in
+// transaction mode. On SQLite the same code runs inside one process: `publish` hands the note to this process's subscribers after the commit, and another
+// process on the same file hears nothing.
+import std/json
+import std/time
+import std/tasks { Atom, Cancel, Cancelled }
+import std/collections { MutMap, MutSet }
+import std/sql { Db, DbError }
+
+// A note's name, and what it carries. The name is what's sent, so it must stay the same across deploys, and every program on the database that uses the name
+// shares it. It's lower case letters, digits, `_` and `.`, at most 63 bytes. One that's written out is checked at compile time, and one that isn't is a
+// `Result`: `try notify.Topic<Posted> { name: text }`.
+pub type Topic<T> = { name: string } where topicProblem(self.name)
+
+// What's wrong with a topic's name, or `None` if it's one.
+pub fn topicProblem(name: string): string? {
+  if name.isEmpty() { return Some("a topic needs a name") }
+  if name.length > 63 { return Some("a topic's name is at most 63 bytes, which is all PostgreSQL keeps of one, and this is ${name.length}") }
+  for b in name.toBytes() {
+    if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '.') {
+      return Some("a topic's name is lower case letters, digits, `_` and `.`, so that it's the same name to `LISTEN` and to `pg_notify`")
+    }
+  }
+  return None
+}
+
+// Why a subscriber didn't get a note. `Reconnected`: the hub has a new connection, and whatever was published while it had none is gone. `Behind`: this
+// subscription's inbox was full, so notes were dropped. `Unreadable`: a payload wasn't this topic's type, as when something else sends on its name.
+// Whichever it is, the thing to do is the same: read the database again.
+pub type Why =
+  | Reconnected
+  | Behind
+  | Unreadable
+
+// What a subscriber reads: a value someone published, or word that something was missed, after which the database is the only truth.
+pub type Note<T> =
+  | Heard(T)
+  | Missed(Why)
+
+// The longest payload, in bytes of JSON. PostgreSQL's limit is under 8000 on a server built with 8 KB pages, and no setting changes it.
+let LIMIT = 7999
+
+// What an inbox holds. `Dropped` is the mark that notes were lost, which isn't counted against the inbox's room.
+type Item =
+  | Said(string)
+  | Renewed
+  | Dropped
+
+// One subscription's notes, on their way to it. The hub puts in and never waits, and the subscriber takes out. `queued` is how many are in it, counted before
+// one goes in and after one comes out, so it's never under. Once it's at `room`, the next note is dropped: `behind` is set, `Dropped` goes in the one place
+// kept for it, and nothing more goes in until the subscriber has read that and cleared `behind`. So what a subscriber reads after a loss is always the mark first.
+// `Renewed` is among what doesn't go in. The subscriber reads `Dropped` after the hub tried to say so, and so after the new connection was listening,
+// and what it reads from the database then covers both losses.
+type Inbox = { id: int, name: string, room: int, notes: Channel<Item>, queued: Atom<int>, behind: Atom<bool>, stopped: Atom<bool> }
+
+type Given =
+  | Taken
+  | Lost
+  | Fell
+  | Gone
+
+fn Inbox.give(self, item: Item): Given {
+  if self.behind.get() { return .Lost }
+  if self.queued.get() >= self.room {
+    self.behind.set(true)
+    let _ = self.notes.trySend(.Dropped)
+    return .Fell
+  }
+  self.queued.update(n => n + 1)
+  if self.notes.trySend(item) { return .Taken }
+  return .Gone
+}
+
+// What a subscription asks of the hub. `began` is which connection the hub was on when it was asked, or 0 for none. `Nudge` asks nothing: it ends a wait
+// for requests, when the hub closes.
+type Request =
+  | Join { inbox: Inbox, began: int, done: Channel<bool> }
+  | Leave { inbox: Inbox }
+  | Nudge
+
+// Where the hub's task parks, so that any thread can wake it.
+type Parked = { thread: int, fd: int, epoch: int }
+
+// The listening connection and who it hands notes to. Created by `connect`. Any task on any thread can hold one and subscribe through it.
+pub opaque type Hub = {
+  requests: Channel<Request>,
+  // What was asked while a connection was being made, oldest first, for the hub's task to take before anything in `requests`.
+  backlog: Atom<List<Request>>,
+  closing: Atom<bool>,
+  // Stops a connection that's being made.
+  stop: Cancel,
+  // Which connection it's on, counting from 1, or 0 while it has none.
+  up: Atom<int>,
+  parked: Atom<Parked?>,
+  ids: Atom<int>,
+  used: Atom<float>,
+  pid: int,
+  checkMs: int,
+}
+
+// Notes on one topic, from `hub.subscribe`. It belongs to the task that reads it.
+pub opaque type Subscription<T: Marshal> = { hub: Hub, inbox: Inbox }
+
+// What only the hub's task has: each name's inboxes, the names the connection listens to, the names whose inboxes changed since that was last compared, and
+// when a subscription on each name was last reported as behind.
+mutable type State = {
+  boxes: MutMap<string, MutMap<int, Inbox>>,
+  var listened: MutSet<string>,
+  var touched: MutSet<string>,
+  reported: MutMap<string, int>,
+}
+
+fn steadyMs(): int { return time.__steadyNanos() / 1000000 }
+
+// What the hub says of itself. These do nothing: `notify_otel.slop` and `notify_log.slop` replace them in a program that imports `otel` or `log`.
+fn toldHeard(topic: string, subscribers: int) {
+  let _ = topic
+  let _ = subscribers
+}
+
+fn toldMissed(topic: string, why: Why, subscribers: int) {
+  let _ = topic
+  let _ = why
+  let _ = subscribers
+}
+
+// At most once a minute for each topic.
+fn toldBehind(topic: string) { let _ = topic }
+
+fn toldLost(why: string) { let _ = why }
+
+fn toldRetry(why: string) { let _ = why }
+
+// A connection is listening. `connection` counts from 1, so anything after the first is a reconnect.
+fn toldListening(connection: int) { let _ = connection }
+
+fn toldRefused(why: string) { let _ = why }
+
+// How full the server's notification queue is, from 0 to 1, and what it was the last time.
+fn toldQueue(used: float, before: float) {
+  let _ = used
+  let _ = before
+}
+
+// The JSON of a note, or `SLN01` if the server would refuse it. The server counts bytes in the database's encoding, and a connection here sends UTF-8, so in a
+// UTF-8 database the counts agree. In another its own `22023` still stands behind this.
+fn sized(topic: string, payload: string): Result<string, DbError> {
+  if payload.length > LIMIT {
+    return Err(DbError { state: "SLN01", message: "a note on `${topic}` is ${payload.length} bytes of JSON, and PostgreSQL takes at most ${LIMIT}. Send the id and let the subscriber read the row" })
+  }
+  return Ok(payload)
+}
+
+// Starts a hub whose task runs on `s`, and closes it when the body of `s` is left. `open` makes the connection it listens on, as `Db.connect(url)` does, so
+// the URL and the timeouts are `Db.connect`'s. It's one more connection than the program's `Pool` has, and it's never in a transaction. The first connection
+// failing, or the server refusing to `LISTEN`, is the `Err`. After that a lost connection is made again for as long as the hub is open: at once, then
+// backing off up to 5 s. A connection that was lost within 5 s of being made counts as a failure, so the wait grows for a server that takes connections
+// and drops them. Leaving the scope stops an attempt that's under way.
+//
+// Every `checkEvery` the hub asks the server what the session listens to, and makes a new connection if it isn't what it should be or there's no answer
+// in 2 s. A quiet socket says nothing about a server that's gone, so this is how a dead connection is noticed, and it keeps the server's
+// `idle_session_timeout` from ending the session. `keepalives_idle` and `tcp_user_timeout` in the URL notice sooner.
+//
+// A hub kept past its scope is closed: `subscribe` on it gives a subscription whose `next` is `None`.
+pub fn connect(s: Scope, open: fn(): Result<Db, DbError>, checkEvery: Duration = Duration.seconds(30)): Result<Hub, DbError> {
+  let hub = Hub {
+    requests: Channel.bounded(1024),
+    backlog: Atom.new([]),
+    closing: Atom.new(false),
+    stop: Cancel.new(),
+    up: Atom.new(0),
+    parked: Atom.new(None),
+    ids: Atom.new(1),
+    used: Atom.new(0.0),
+    pid: processId(),
+    checkMs: checkEvery.wholeMillis().max(10),
+  }
+  let ready: Channel<Result<void, DbError>> = Channel.bounded(1)
+  s.onEnd(() => hub.close())
+  s.spawn(() => hub.run(open, ready))
+  return match ready.recv() {
+    Some(Ok(_)) => Ok(hub)
+    Some(Err(e)) => Err(e)
+    None => Err(DbError { state: "08000", message: "the hub was stopped before its connection was made" })
+  }
+}
+
+// Whatever the hub's task is doing, this ends it: a connection being made is stopped, a wait between tries gets a request to wake for, and a wait on the
+// connection is woken.
+fn Hub.close(self) {
+  self.closing.set(true)
+  self.stop.cancel()
+  let _ = self.requests.trySend(.Nudge)
+  self.wake()
+}
+
+// A wake only reaches a task that's parked on the connection at that moment and keeps nothing for later. That's safe because the hub reads its requests right
+// before every park, with nothing in between that gives way: see `Hub.serve`.
+fn Hub.wake(self) {
+  if let parked = self.parked.get() { wake(parked) }
+}
+
+fn Hub.open(self): bool { return !self.closing.get() && processId() == self.pid }
+
+// Hears what's published on `topic`. It returns once `LISTEN` has committed on the hub's connection, so whatever commits after it returns is heard, as far
+// as PostgreSQL promises. So subscribe first, then read what's there, then apply notes, and a note for something already read must be harmless. If the hub is
+// between connections it returns at once, however long that lasts, and the first note is `Missed(.Reconnected)`. It never fails: on a closed hub, `next`
+// is `None`.
+//
+// `room` is how many notes can wait to be read before new ones are dropped and the subscriber is told `Missed(.Behind)`. Call `stop` when done with it,
+// as in `defer sub.stop()`. One that's never stopped keeps its inbox, which fills, and keeps its name listened to until the hub closes.
+pub fn Hub.subscribe<T: Marshal>(self, topic: Topic<T>, room: int = 256): Subscription<T> {
+  let held = room.max(1)
+  let inbox = Inbox { id: self.ids.modify(n => (n + 1, n)), name: topic.name, room: held, notes: Channel.bounded(held + 1), queued: Atom.new(0), behind: Atom.new(false), stopped: Atom.new(false) }
+  let sub: Subscription<T> = Subscription { hub: self, inbox }
+  if !self.open() {
+    inbox.notes.close()
+    return sub
+  }
+  let began = self.up.get()
+  let done: Channel<bool> = Channel.bounded(1)
+  if !self.requests.sendIfOpen(.Join { inbox, began, done }) {
+    inbox.notes.close()
+    return sub
+  }
+  self.wake()
+  // Read after the request went in. The hub answers everything it holds when it loses its connection, so a request that saw one is always answered.
+  if self.up.get() != 0 && done.recv() == None { sub.stop() }
+  return sub
+}
+
+// The next note, waiting for one. `None` once the hub has closed or this was stopped, after what was already waiting.
+pub fn Subscription.next(self): Note<T>? {
+  let item = self.inbox.notes.recv() else { return None }
+  return Some(self.read(item))
+}
+
+// `next`, waiting at most `limit`, so a stream can say it's still there when it's quiet.
+pub fn Subscription.nextWithin(self, limit: Duration): Recv<Note<T>> {
+  return match self.inbox.notes.recvWithin(limit) {
+    .Item(item) => .Item(self.read(item))
+    .Closed => .Closed
+    .TimedOut => .TimedOut
+  }
+}
+
+fn Subscription.read(self, item: Item): Note<T> {
+  match item {
+    .Said(text) => {
+      self.inbox.queued.update(n => n - 1)
+      if let Ok(value) = json.decode<T>(text) { return .Heard(value) }
+      toldMissed(self.inbox.name, .Unreadable, 1)
+      return .Missed(.Unreadable)
+    }
+    .Renewed => {
+      self.inbox.queued.update(n => n - 1)
+      return .Missed(.Reconnected)
+    }
+    .Dropped => {
+      // From here the hub puts notes in again, so they come after this.
+      self.inbox.behind.set(false)
+      return .Missed(.Behind)
+    }
+  }
+}
+
+// Stops hearing. `next` gives what was already waiting and then `None`, and the hub stops listening to the name once nothing else subscribes to it.
+pub fn Subscription.stop(self) {
+  if self.inbox.stopped.modify(was => (true, was)) { return }
+  self.inbox.notes.close()
+  // If there's no room to say so, the hub finds out when it next has a note for it, or at its next check.
+  let _ = self.hub.requests.trySend(.Leave { inbox: self.inbox })
+  self.hub.wake()
+}
+
+// Whether the hub is listening, for a health route: `http.check("notes", () => hub.check())`. It asks the server nothing itself, so it's cheap to call
+// often. The `state` of the `Err` says which of three things is wrong. `08006`: there's no connection now, and one is being made. `SLN03`: there's a
+// connection and notes are heard, but PostgreSQL's notification queue was over half full at the last check. `08003`: the hub has closed.
+pub fn Hub.check(self): Result<void, DbError> {
+  if !self.open() { return Err(DbError { state: "08003", message: "this hub was closed when the scope it was given ended" }) }
+  if self.up.get() == 0 { return Err(DbError { state: "08006", message: "the hub has no listening connection, and what's published meanwhile isn't heard" }) }
+  let used = self.used.get()
+  if used > 0.5 {
+    return Err(DbError { state: "SLN03", message: "PostgreSQL's notification queue is ${int(used * 100.0)}% full: a session that listens is sitting in a transaction, and once it's full every transaction that publishes fails" })
+  }
+  return Ok()
+}
+
+// The hub's task: makes the connection, serves it until it's lost, and makes it again for as long as the hub is open.
+fn Hub.run(self, open: fn(): Result<Db, DbError>, ready: Channel<Result<void, DbError>>) {
+  let state = State { boxes: MutMap.empty(), listened: MutSet.empty(), touched: MutSet.empty(), reported: MutMap.empty() }
+  // However it ends, whoever is waiting on it is let go.
+  defer self.end(state)
+  var connection = 0
+  var failures = 0
+  while self.open() {
+    let made = self.reach(open) else { break }
+    if self.closing.get() {
+      if let Ok(link) = made { link.close() }
+      break
+    }
+    match made {
+      Ok(link) => {
+        connection += 1
+        let since = steadyMs()
+        if connection == 1 { ready.send(Ok()) }
+        let ended = self.serve(state, link, connection)
+        self.up.set(0)
+        self.parked.set(None)
+        if processId() != self.pid {
+          // A forked child has no hub: the connection is its parent's.
+          link.abandon()
+          return
+        }
+        link.close()
+        state.listened = MutSet.empty()
+        let why = ended else { break }
+        toldLost(why)
+        // One that lasted starts the count again, and one that didn't is a failure like any other, so a server that takes connections and drops them isn't asked flat out.
+        failures = if steadyMs() - since >= 5000 { 0 } else { failures + 1 }
+      }
+      Err(e) => {
+        if connection == 0 {
+          ready.send(Err(e))
+          return
+        }
+        toldRetry("${e}")
+        failures += 1
+      }
+    }
+    // Each time round, so that what's asked while there's no connection never fills `requests`, and nobody who asks is kept waiting.
+    self.letGo(state)
+    if failures > 0 { self.rest(state, backoffMs(failures)) }
+  }
+}
+
+// Makes a connection, or `None` if the hub closed first, which stops the attempt where it waits. It can take as long as the connection's timeouts allow,
+// so a task of its own takes what's asked meanwhile.
+fn Hub.reach(self, open: fn(): Result<Db, DbError>): Result<Link, DbError>? {
+  var made: Result<Link, DbError | Cancelled>? = None
+  scope meanwhile {
+    meanwhile.spawn(() => self.hold())
+    made = Some(self.stop.run(() => linkOpen(open)))
+    meanwhile.cancel()
+  }
+  return match made {
+    Some(Ok(link)) => Some(Ok(link))
+    Some(Err(e: DbError)) => Some(Err(e))
+    _ => None
+  }
+}
+
+// Moves what's asked into `backlog` for as long as a connection is being made, which is until this is stopped. Whoever waits is let go, as with no
+// connection nobody does. Only the hub's task has its `State`, so this can't put anything there itself. A subscription that came and went while this
+// ran leaves nothing in `backlog`, so however long the connection takes, it holds no more than there are subscriptions.
+fn Hub.hold(self) {
+  while let request = self.requests.recv() {
+    match request {
+      join: Request.Join => {
+        let _ = join.done.trySend(true)
+        self.backlog.update(all => all.add(request))
+      }
+      leave: Request.Leave => self.backlog.update(all => {
+        let without = all.filter(kept => !joins(kept, leave.inbox))
+        return if without.length < all.length { without } else { all.add(request) }
+      })
+      _ => {}
+    }
+  }
+}
+
+fn joins(request: Request, inbox: Inbox): bool {
+  if let join: Request.Join = request { return join.inbox.id == inbox.id }
+  return false
+}
+
+// Waits out the time before the next try, taking what's asked meanwhile. Closing the hub ends it, with the `Nudge` it sends.
+fn Hub.rest(self, state: State, ms: int) {
+  let until = steadyMs() + ms
+  while self.open() {
+    let left = until - steadyMs()
+    if left <= 0 { return }
+    let .Item(request) = self.requests.recvWithin(Duration.millis(left)) else { return }
+    let joins: MutList<Request.Join> = MutList.empty()
+    self.asked(state, request, joins)
+    for join in joins { let _ = join.done.trySend(true) }
+  }
+}
+
+// At once, then 100 ms, doubling up to 5 s.
+fn backoffMs(failures: int): int {
+  if failures >= 7 { return 5000 }
+  return (50 << failures).min(5000)
+}
+
+// Takes what's been asked into `state` without waiting, and returns the subscriptions that wait to hear they're listening.
+fn Hub.take(self, state: State): List<Request.Join> {
+  let joins: MutList<Request.Join> = MutList.empty()
+  if !self.backlog.get().isEmpty() {
+    for request in self.backlog.modify(all => ([], all)) { self.asked(state, request, joins) }
+  }
+  while let .Item(request) = self.requests.recvWithin(Duration.nanos(0)) { self.asked(state, request, joins) }
+  return joins.freeze()
+}
+
+// One request into `state`, and into `joins` if it's a subscription that may be waiting to hear.
+fn Hub.asked(self, state: State, request: Request, joins: MutList<Request.Join>) {
+  match request {
+    j: Request.Join => {
+      let group = state.boxes.get(j.inbox.name) ?? MutMap.empty()
+      if group.isEmpty() { state.boxes.put(j.inbox.name, group) }
+      group.put(j.inbox.id, j.inbox)
+      state.touched.add(j.inbox.name)
+      joins.push(j)
+    }
+    l: Request.Leave => state.forget(l.inbox)
+    _ => {}
+  }
+}
+
+fn State.forget(self, inbox: Inbox) {
+  let group = self.boxes.get(inbox.name) else { return }
+  let _ = group.remove(inbox.id)
+  if group.isEmpty() { let _ = self.boxes.remove(inbox.name) }
+  self.touched.add(inbox.name)
+}
+
+// With no connection, nobody waits: each is told `Missed(.Reconnected)` once the next one listens.
+fn Hub.letGo(self, state: State) {
+  for join in self.take(state) { let _ = join.done.trySend(true) }
+}
+
+// Makes the connection listen to what `state` says it should, for the names that changed, and answers `joins`. It returns having run a query or not, and
+// the caller asks again until it hasn't, since a query gives way and more may have been asked meanwhile.
+fn Hub.settle(self, state: State, link: Link, connection: int, joins: List<Request.Join>): Result<bool, DbError> {
+  let add: MutList<string> = MutList.empty()
+  let drop: MutList<string> = MutList.empty()
+  for name in state.touched.toList() {
+    let wanted = state.boxes.has(name)
+    if wanted && !state.listened.has(name) { add.push(name) }
+    if !wanted && state.listened.has(name) { drop.push(name) }
+  }
+  state.touched = MutSet.empty()
+  var asked = false
+  var failed: DbError? = None
+  if add.length > 0 {
+    asked = true
+    match link.listen(add.freeze(), on: true) {
+      Ok(_) => {
+        for name in add { state.listened.add(name) }
+      }
+      Err(e) => failed = Some(e)
+    }
+  }
+  if failed == None && drop.length > 0 {
+    asked = true
+    match link.listen(drop.freeze(), on: false) {
+      Ok(_) => {
+        for name in drop { let _ = state.listened.remove(name) }
+      }
+      Err(e) => failed = Some(e)
+    }
+  }
+  if let e = failed {
+    // The names stay to be asked again on the next connection, and whoever waited is told then.
+    for name in add { state.touched.add(name) }
+    for join in joins { let _ = join.done.trySend(true) }
+    return Err(e)
+  }
+  for join in joins {
+    // One asked under an earlier connection, or under none, may not have waited, and expects to be told.
+    if connection != 0 && join.began != connection { self.hand(state, join.inbox, .Renewed) }
+    let _ = join.done.trySend(true)
+  }
+  return Ok(asked)
+}
+
+// One note or mark to one subscription.
+fn Hub.hand(self, state: State, inbox: Inbox, item: Item) {
+  let given = inbox.give(item)
+  if given is .Taken {
+    if item is .Renewed { toldMissed(inbox.name, .Reconnected, 1) }
+    return
+  }
+  self.ungiven(state, inbox, given)
+}
+
+// What's done about a note that didn't go in. One that found the subscription stopped is how the hub hears of a `stop` that had no room to say so.
+fn Hub.ungiven(self, state: State, inbox: Inbox, given: Given) {
+  match given {
+    .Fell => {
+      toldMissed(inbox.name, .Behind, 1)
+      let now = steadyMs()
+      if let last = state.reported.get(inbox.name) {
+        if now - last < 60000 { return }
+      }
+      state.reported.put(inbox.name, now)
+      toldBehind(inbox.name)
+    }
+    .Gone => state.forget(inbox)
+    _ => {}
+  }
+}
+
+// A note from the server to everyone subscribed to its name. One value is shared by all of them.
+fn Hub.heard(self, state: State, name: string, payload: string) {
+  let group = state.boxes.get(name) else { return }
+  let item = Item.Said(payload)
+  var taken = 0
+  for inbox in group.values() {
+    let given = inbox.give(item)
+    if given is .Taken {
+      taken += 1
+    } else {
+      self.ungiven(state, inbox, given)
+    }
+  }
+  toldHeard(name, taken)
+}
+
+// The same mark to every subscription.
+fn Hub.tellAll(self, state: State, item: Item) {
+  for group in state.boxes.values() {
+    for inbox in group.values() { self.hand(state, inbox, item) }
+  }
+}
+
+// Subscriptions that were stopped with no room to say so, found by looking.
+fn Hub.sweep(self, state: State) {
+  for group in state.boxes.values() {
+    for inbox in group.values() {
+      if inbox.stopped.get() { state.forget(inbox) }
+    }
+  }
+}
+
+// Serves one connection until it's lost, which is why it returns, or until the hub closes, when it returns `None`.
+//
+// The order at the start is what puts `Missed(.Reconnected)` in the right place. Every name is listened to first, and asked again until nothing new came in
+// across a query. Only then is the mark put in every inbox, and no notification is read from this connection before that. So a subscriber reads what it had,
+// then the mark, then only what this connection heard. An inbox that's behind doesn't take the mark, as `Inbox` says: its `Missed(.Behind)` is the one it gets.
+fn Hub.serve(self, state: State, link: Link, connection: int): string? {
+  for name in state.boxes.keys() { state.touched.add(name) }
+  self.parked.set(Some(link.parked()))
+  let waiting: MutList<Request.Join> = MutList.empty()
+  while true {
+    for join in self.take(state) { waiting.push(join) }
+    match self.settle(state, link, 0, []) {
+      Ok(asked) => if !asked { break }
+      Err(e) => {
+        for join in waiting { let _ = join.done.trySend(true) }
+        return Some(self.refused(e))
+      }
+    }
+  }
+  self.up.set(connection)
+  self.tellAll(state, .Renewed)
+  for join in waiting { let _ = join.done.trySend(true) }
+  toldListening(connection)
+
+  var nextCheck = steadyMs() + self.checkMs
+  var streak = 0
+  var asking = 0
+  while true {
+    if !self.open() { return None }
+    // What's been asked, right before the park. `take` doesn't give way, and `settle` only does if it has something to ask the server, and then this
+    // goes round again. So between the last look at the requests and the park below, nothing lets another task in, and a wake can't fall in a gap.
+    //
+    // Subscriptions that come and go without a pause would keep it going round, and everyone else's notes waiting. So after 4 rounds running that asked the
+    // server something, what has already come is handed over before the next, with a wait of no time, which never parks. That goes on until there's none.
+    let joins = self.take(state)
+    match self.settle(state, link, connection, joins) {
+      Ok(asked) => {
+        if !asked { asking = 0 }
+        if asked {
+          asking += 1
+          if asking < 4 { continue }
+        }
+      }
+      Err(e) => return Some(self.refused(e))
+    }
+    let now = steadyMs()
+    if now >= nextCheck {
+      nextCheck = now + self.checkMs
+      self.sweep(state)
+      if let Err(why) = self.verify(state, link) { return Some(why) }
+      continue
+    }
+    // A hub that's never short of notes still lets the thread's other tasks run.
+    if streak >= 64 {
+      streak = 0
+      yield()
+      continue
+    }
+    let got = link.wait(if asking >= 4 { 0 } else { nextCheck - now })
+    if got != 1 { asking = 0 }
+    match got {
+      1 => {
+        streak += 1
+        self.heard(state, link.channel(), link.payload())
+      }
+      0 => streak = 0
+      3 => {
+        // The link dropped some itself, and can't say whose.
+        streak = 0
+        for group in state.boxes.values() {
+          for inbox in group.values() {
+            if !inbox.behind.get() {
+              inbox.behind.set(true)
+              let _ = inbox.notes.trySend(.Dropped)
+              toldMissed(inbox.name, .Behind, 1)
+            }
+          }
+        }
+      }
+      -1 => return Some("the listening connection ended")
+      _ => return None
+    }
+  }
+  return None
+}
+
+fn Hub.refused(self, e: DbError): string {
+  // A connection that's gone isn't a refusal.
+  if !e.state.startsWith("08") && e.state != "57014" && e.state != "57P01" { toldRefused("${e}") }
+  return "${e}"
+}
+
+// The check: the server says how many names this session listens to, which proves the `LISTEN`s and not only the socket.
+fn Hub.verify(self, state: State, link: Link): Result<void, string> {
+  let (count, used) = try link.listening().mapErr(e => "${e}")
+  // Under 0 is a link with nothing to count, as the one inside a process.
+  if count >= 0 && count != state.listened.length { return Err("the session listens to ${count} names and should to ${state.listened.length}") }
+  let before = self.used.modify(was => (used, was))
+  toldQueue(used, before)
+  return Ok()
+}
+
+fn Hub.end(self, state: State) {
+  self.closing.set(true)
+  self.up.set(0)
+  self.parked.set(None)
+  self.requests.close()
+  // What was asked and not yet taken ends with the rest.
+  self.letGo(state)
+  for group in state.boxes.values() {
+    for inbox in group.values() { inbox.notes.close() }
+  }
+}

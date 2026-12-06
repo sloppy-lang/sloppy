@@ -679,6 +679,46 @@ fn Telemetry.instrument(self, name: string, unit: string, description: string, k
   return made
 }
 
+// For a library whose instruments only its own programs have, as `notify`'s: the one called `name`, made the first time it's asked for.
+fn Telemetry.named(self, name: string, unit: string, description: string, kind: InstrumentKind): Instrument {
+  for made in self.instruments.get() {
+    if made.name == name { return made }
+  }
+  // Checked again inside, since another core could have made it in between.
+  return self.instruments.__modifyAlone(all => {
+    for made in all {
+      if made.name == name { return (all, made) }
+    }
+    let made = newInstrument(name, unit, description, kind, [], self.maxSeries)
+    return (all.add(made), made)
+  })
+}
+
+// A total found by `named`, for whoever counts often to keep, so that each count looks up only its series.
+pub opaque type __Named = { instrument: Instrument }
+
+pub fn __named(name: string, unit: string, description: string): __Named? {
+  let telemetry = currentTelemetry() else { return None }
+  return Some(__Named { instrument: telemetry.named(name, unit, description, .Sum) })
+}
+
+pub fn __Named.count(self, key: string, attributes: mutable fn(): List<Attribute>, by: int) {
+  if by > 0 { add(self.instrument.keyed(key, attributes).count, by) }
+}
+
+// For what's counted now and then, which can find its total each time.
+pub fn __count(name: string, unit: string, description: string, key: string, attributes: mutable fn(): List<Attribute>, by: int) {
+  let named = __named(name, unit, description) else { return }
+  named.count(key, attributes, by)
+}
+
+pub fn __latest(name: string, unit: string, description: string, value: float) {
+  let telemetry = currentTelemetry() else { return }
+  let series = telemetry.named(name, unit, description, .Latest).keyed("", () => [])
+  series.sum.__setAlone(value)
+  add(series.count, 1)
+}
+
 // A total that only goes up.
 pub opaque type Counter = { instrument: Instrument, series: Series }
 

@@ -449,6 +449,20 @@ for flavour in ${1:-sanitized release}; do
     is "jobs: and it knows" "then Fenced" "$(grep '^then' "$work/out")"
     check "jobs: on the console too" has "$work/out" 'WARN  queue: job 2 of ship is dead'
     is "jobs: a worker with plenty to do still lets them go, and loses none" 0 "$(stat_of "$work/out" dropped)"
+
+    # Notes, which are a library of their own with no instruments in `otel` itself.
+    build/sloppy build "$how" -o "$work/notes_$flavour" tests/otel/notes.slop || exit 1
+    collecting ok "notes_$flavour"
+    OTEL_EXPORTER_OTLP_ENDPOINT=$endpoint "$work/notes_$flavour" >"$work/out" 2>"$work/err"
+    is "notes: it exits as usual" 0 "$?"
+    done_collecting
+    asked=$(sed -n 's/^asked by 00-\([0-9a-f]*\)-\([0-9a-f]*\)-01$/\1:\2/p' "$work/out")
+    is "notes: the slow one was told once" "missed 1" "$(grep '^missed' "$work/out")"
+    is "notes: publishing is a span each time, under what asked" 5 "$(count "$got" "^SPAN changed send .*trace=${asked%:*} .*parent=${asked#*:} kind=4 status=0 .*messaging.destination.name=changed messaging.operation.name=send messaging.system=sloppy.notify ")"
+    check "notes: what subscriptions were given, 5 to one and 2 to the other" has "$got" '^METRIC sloppy.notify.notes \| sum temporality=2 monotonic=true unit=\{note\} value=7 \| messaging.destination.name=changed sloppy.notify.outcome=heard \|'
+    check "notes: and what one was told it missed" has "$got" '^METRIC sloppy.notify.notes \| sum .*value=1 \| messaging.destination.name=changed sloppy.notify.outcome=behind \|'
+    check "notes: falling behind is logged" has "$got" '^LOG a subscription to changed fell behind, and was told it missed notes \| logger=notify severity=13'
+    check "notes: no reports" no_reports "$work/err"
 done
 
 # Statements, on SQLite. tests/sql/otel_queries.slop is PostgreSQL and `dynamicsql`.

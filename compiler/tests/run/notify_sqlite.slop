@@ -1,0 +1,318 @@
+// `import std/notify` on SQLite, where a note goes to the hubs of the same process once its transaction has committed. A rolled-back transaction or savepoint
+// sends nothing, two the same in one transaction are one, and a note outside a transaction goes at once. The rest is as on PostgreSQL: the limit, what a slow
+// subscriber is told, subscribers on other threads, and a hub that closes. A transaction begun as text is SQLite's to report, as is one to a file, whose
+// commit ends on another thread.
+import std/notify
+import std/dynamicsql
+import std/fs
+import std/env
+import std/tasks { catchPanic }
+import std/sql { Db, DbError }
+
+schema sqlite {
+  create table messages (id integer primary key, text text not null);
+}
+
+type Posted: Marshal = { id: int }
+type Other: Marshal = { text: string }
+let POSTED: notify.Topic<Posted> = notify.Topic { name: "posted" }
+let SLOW: notify.Topic<Posted> = notify.Topic { name: "slow" }
+let THREADS: notify.Topic<Posted> = notify.Topic { name: "threads" }
+// The same name with another type, as something else sending on it would be.
+let WRONG: notify.Topic<Other> = notify.Topic { name: "posted" }
+let LONG: notify.Topic<Other> = notify.Topic { name: "long" }
+
+fn next(sub: notify.Subscription<Posted>, within: Duration = Duration.seconds(5)): string {
+  return match sub.nextWithin(within) {
+    .Item(.Heard(p)) => "heard ${p.id}"
+    .Item(.Missed(why)) => "missed ${why}"
+    .TimedOut => "nothing"
+    .Closed => "closed"
+  }
+}
+
+fn quiet(sub: notify.Subscription<Posted>): string { return next(sub, within: Duration.millis(100)) }
+
+fn send(db: Db, topic: notify.Topic<Posted>, id: int): Result<void, DbError> { return notify.publish(db, topic, Posted { id }) }
+
+fn no(): DbError { return DbError { state: "XX000", message: "undone on purpose" } }
+
+fn transactions(db: Db): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, () => Db.open(":memory:"))
+    let sub = hub.subscribe(POSTED)
+    defer sub.stop()
+    try send(db, POSTED, 1)
+    print("outside a transaction: ${next(sub)}") // expect: outside a transaction: heard 1
+    let undone: Result<void, DbError> = db.transaction(() => {
+      try send(db, POSTED, 2)
+      return Err(no())
+    })
+    print("rolled back: ${undone.isErr()}, ${quiet(sub)}") // expect: rolled back: true, nothing
+    try db.transaction(() => {
+      try send(db, POSTED, 3)
+      try send(db, POSTED, 3)
+      let inner: Result<void, DbError> = db.transaction(() => {
+        try send(db, POSTED, 4)
+        // The same as one from before the savepoint, which stays.
+        try send(db, POSTED, 3)
+        return Err(no())
+      })
+      try db.transaction(() => send(db, POSTED, 5))
+      print("before the commit: ${inner.isErr()}, ${quiet(sub)}") // expect: before the commit: true, nothing
+      return Ok()
+    })
+    print("after it: ${next(sub)}, ${next(sub)}, ${quiet(sub)}") // expect: after it: heard 3, heard 5, nothing
+    // A savepoint that was kept, in a transaction that wasn't.
+    let outer: Result<void, DbError> = db.transaction(() => {
+      try db.transaction(() => send(db, POSTED, 6))
+      return Err(no())
+    })
+    print("kept inside, undone outside: ${outer.isErr()}, ${quiet(sub)}") // expect: kept inside, undone outside: true, nothing
+    // What was undone left nothing behind for the next transaction to send.
+    try db.transaction(() => send(db, POSTED, 7))
+    print("the next: ${next(sub)}, ${quiet(sub)}") // expect: the next: heard 7, nothing
+    try notify.publish(db, WRONG, Other { text: "seven" })
+    print("another type: ${next(sub)}") // expect: another type: missed Unreadable
+    print("check: ${hub.check().isOk()}") // expect: check: true
+  }
+  return Ok()
+}
+
+fn limits(db: Db): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, () => Db.open(":memory:"))
+    let sub = hub.subscribe(LONG)
+    defer sub.stop()
+    // `{"text":"` and `"}` are 11 bytes around it.
+    let most = "x".repeat(7988)
+    match notify.publish(db, LONG, Other { text: "${most}x" }) {
+      Ok(_) => print("8000 bytes: sent")
+      Err(e) => print("8000 bytes: ${e.state}") // expect: 8000 bytes: SLN01
+    }
+    try notify.publish(db, LONG, Other { text: most })
+    match sub.nextWithin(Duration.seconds(5)) {
+      .Item(.Heard(long)) => print("7999 bytes: heard ${long.text.length}") // expect: 7999 bytes: heard 7988
+      _ => print("7999 bytes: not heard")
+    }
+  }
+  return Ok()
+}
+
+fn behind(db: Db): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, () => Db.open(":memory:"))
+    let slow = hub.subscribe(SLOW, room: 2)
+    defer slow.stop()
+    // It's given each note after `slow` is.
+    let all = hub.subscribe(SLOW)
+    defer all.stop()
+    for id in 1..=6 { try send(db, SLOW, id) }
+    for _ in 1..=6 { let _ = next(all) }
+    print("behind: ${next(slow)}, ${next(slow)}, ${next(slow)}, ${quiet(slow)}") // expect: behind: heard 1, heard 2, missed Behind, nothing
+    try send(db, SLOW, 7)
+    print("and after: ${next(slow)}") // expect: and after: heard 7
+  }
+  return Ok()
+}
+
+// Two hubs in one process each hear it, subscribers on other threads hear it, and so do notes sent from other threads on their own connections.
+fn threads(db: Db): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, () => Db.open(":memory:"))
+    let second = try notify.connect(s, () => Db.open(":memory:"))
+    let ready: Channel<bool> = Channel.bounded(4)
+    let readers = [0, 1, 2, 3].map(reader => s.parallel(() => {
+      let sub = (if reader % 2 == 0 { hub } else { second }).subscribe(THREADS)
+      defer sub.stop()
+      ready.send(true)
+      var inOrder = 0
+      for id in 0..50 {
+        if next(sub) == "heard ${id}" { inOrder += 1 }
+      }
+      return inOrder
+    }))
+    for _ in readers { let _ = ready.recv() }
+    for id in 0..50 { try send(db, THREADS, id) }
+    print("on other threads: ${readers.map(reader => "${reader.wait()}").join(" ")}") // expect: on other threads: 50 50 50 50
+
+    let sub = hub.subscribe(POSTED, room: 1000)
+    defer sub.stop()
+    let senders = [0, 1, 2].map(sender => s.parallel(() => {
+      let own = Db.open(":memory:") else { return false }
+      for id in 0..40 {
+        let sent = if id % 2 == 0 { send(own, POSTED, sender * 100 + id) } else { own.transaction(() => send(own, POSTED, sender * 100 + id)) }
+        if sent.isErr() { return false }
+      }
+      return true
+    }))
+    print("sent from other threads: ${senders.map(sender => "${sender.wait()}").join(" ")}") // expect: sent from other threads: true true true
+    let last: MutList<int> = MutList.empty()
+    for _ in 0..3 { last.push(-1) }
+    var ordered = 0
+    for _ in 0..120 {
+      if let .Item(.Heard(p)) = sub.nextWithin(Duration.seconds(5)) {
+        if p.id % 100 == last[p.id / 100] + 1 { ordered += 1 }
+        last[p.id / 100] = p.id % 100
+      }
+    }
+    print("each sender's in its order: ${ordered} of 120") // expect: each sender's in its order: 120 of 120
+  }
+  return Ok()
+}
+
+fn ends(db: Db): Result<void, DbError> {
+  let kept: Channel<notify.Hub> = Channel.bounded(1)
+  var heard = 0
+  scope s {
+    let hub = try notify.connect(s, () => Db.open(":memory:"))
+    kept.send(hub)
+    // Subscribing and letting go, with a note straight after each.
+    for round in 0..200 {
+      let sub = hub.subscribe(POSTED)
+      try send(db, POSTED, round)
+      if next(sub) == "heard ${round}" { heard += 1 }
+      sub.stop()
+    }
+  }
+  print("straight after subscribing: ${heard} of 200") // expect: straight after subscribing: 200 of 200
+  let hub = kept.recv() ?? panic("it was sent")
+  let sub = hub.subscribe(POSTED)
+  // With no hub left, a note has nowhere to go, and that's no error.
+  try send(db, POSTED, 1)
+  print("past its scope: ${sub.next() == None}, check: ${hub.check().isErr()}") // expect: past its scope: true, check: true
+  return Ok()
+}
+
+fn byHand(db: Db, text: string) { let _ = dynamicsql.collect(db, text) }
+
+// `db.transaction` sees none of these begin or end.
+fn handBegun(db: Db): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, () => Db.open(":memory:"))
+    let sub = hub.subscribe(POSTED)
+    defer sub.stop()
+    byHand(db, "begin")
+    try send(db, POSTED, 1)
+    byHand(db, "rollback")
+    print("rolled back by hand: ${quiet(sub)}") // expect: rolled back by hand: nothing
+    try db.transaction(() => {
+      let _ = try db.sql { select count(*) as n from messages }
+      return Ok()
+    })
+    print("and the next transaction sends none of it: ${quiet(sub)}") // expect: and the next transaction sends none of it: nothing
+    byHand(db, "begin")
+    try send(db, POSTED, 2)
+    try send(db, POSTED, 2)
+    // Inside one begun by hand, `db.transaction` is a savepoint as it is anywhere.
+    let inner: Result<void, DbError> = db.transaction(() => {
+      try send(db, POSTED, 3)
+      return Err(no())
+    })
+    try db.transaction(() => send(db, POSTED, 4))
+    print("before the commit by hand: ${inner.isErr()}, ${quiet(sub)}") // expect: before the commit by hand: true, nothing
+    byHand(db, "commit")
+    print("after it: ${next(sub)}, ${next(sub)}, ${quiet(sub)}") // expect: after it: heard 2, heard 4, nothing
+    // A connection closed with a transaction open, and another that may be where it was.
+    let left = try Db.open(":memory:")
+    byHand(left, "begin")
+    try send(left, POSTED, 5)
+    left.close()
+    let after = try Db.open(":memory:")
+    try after.transaction(() => send(after, POSTED, 6))
+    print("closed in a transaction: ${next(sub)}, ${quiet(sub)}") // expect: closed in a transaction: heard 6, nothing
+  }
+  return Ok()
+}
+
+// Thousands in one transaction, each of them twice, and a savepoint that's undone part of the way through: the ones the same are found without reading
+// them all, and what the savepoint took can be published again.
+fn many(db: Db): Result<void, DbError> {
+  scope s {
+    let hub = try notify.connect(s, () => Db.open(":memory:"))
+    let sub = hub.subscribe(POSTED, room: 5000)
+    defer sub.stop()
+    try db.transaction(() => {
+      for _ in 0..2 {
+        for id in 0..3000 { try send(db, POSTED, id) }
+      }
+      let inner: Result<void, DbError> = db.transaction(() => {
+        for id in 2990..3010 { try send(db, POSTED, id) }
+        return Err(no())
+      })
+      if inner.isOk() { return Err(no()) }
+      try send(db, POSTED, 3005)
+      return send(db, POSTED, 7)
+    })
+    var inOrder = 0
+    for id in 0..3000 {
+      if next(sub) == "heard ${id}" { inOrder += 1 }
+    }
+    print("many in one transaction: ${inOrder} in order, then ${next(sub)}, ${quiet(sub)}") // expect: many in one transaction: 3000 in order, then heard 3005, nothing
+  }
+  return Ok()
+}
+
+// A file, where a write outside a transaction and `db.transaction`'s commit wait for the disk on another thread, and a commit by hand doesn't.
+fn onDisk(): Result<void, DbError | Error> {
+  let path = "${env.get("SLOPPY_TEST_BINARY") ?? "build/notify_sqlite"}.db"
+  for file in [path, "${path}-wal", "${path}-shm"] {
+    if fs.exists(file) { try fs.remove(file) }
+  }
+  let db = try Db.open(path)
+  try db.migrate()
+  scope s {
+    let hub = try notify.connect(s, () => Db.open(":memory:"))
+    let sub = hub.subscribe(POSTED)
+    defer sub.stop()
+    try db.transaction(() => {
+      let _ = try db.sql { insert into messages (text) values ('one') }
+      return send(db, POSTED, 1)
+    })
+    print("a file, committed: ${next(sub)}, ${quiet(sub)}") // expect: a file, committed: heard 1, nothing
+    let undone: Result<void, DbError> = db.transaction(() => {
+      let _ = try db.sql { insert into messages (text) values ('two') }
+      try send(db, POSTED, 2)
+      return Err(no())
+    })
+    let _ = try db.sql { insert into messages (text) values ('three') }
+    print("rolled back, then a write of its own: ${undone.isErr()}, ${quiet(sub)}") // expect: rolled back, then a write of its own: true, nothing
+    byHand(db, "begin immediate")
+    let _ = try db.sql { insert into messages (text) values ('four') }
+    try send(db, POSTED, 3)
+    byHand(db, "commit")
+    let rows: int = try db.sql { select count(*) as n from messages }
+    print("by hand: ${next(sub)}, ${quiet(sub)}, rows: ${rows}") // expect: by hand: heard 3, nothing, rows: 3
+  }
+  db.close()
+  for file in [path, "${path}-wal", "${path}-shm"] {
+    if fs.exists(file) { try fs.remove(file) }
+  }
+  return Ok()
+}
+
+// A connection that's been closed is a panic to publish on, as it is to query.
+fn closed(): Result<void, DbError> {
+  let db = try Db.open(":memory:")
+  db.close()
+  match catchPanic(() => notify.publish(db, POSTED, Posted { id: 1 })) {
+    Ok(_) => print("on a closed connection: sent")
+    Err(e) => print("on a closed connection: ${e.message()}") // expect: on a closed connection: this `Db` was used after `close` closed it
+  }
+  return Ok()
+}
+
+fn main(): Result<void, DbError | Error> {
+  let db = try Db.open(":memory:")
+  try db.migrate()
+  try transactions(db)
+  try limits(db)
+  try behind(db)
+  try threads(db)
+  try ends(db)
+  try handBegun(db)
+  try many(db)
+  try onDisk()
+  try closed()
+  return Ok()
+}

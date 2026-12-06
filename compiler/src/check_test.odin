@@ -4262,6 +4262,34 @@ top_level_calls_cost_nothing_unless_reached :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// What `import std/notify` keeps in the engines' headers is behind `SLOPPY_USES_NOTIFY`, which only a program that imports it defines. Its globals are
+// `weak`, which the linker keeps whether or not anything uses them, so without that every program with a database would carry them.
+@(test)
+notify_costs_nothing_unless_imported :: proc(t: ^testing.T) {
+	dir := "build/notify_unless_imported"
+	body := "import std/sql { Db, DbError }\nschema sqlite {}\nfn main(): Result<void, DbError> {\n  let db = try Db.open(\":memory:\")\n  try db.transaction(() => {\n    let _ = try db.sql { select 1 as one }\n    return Ok()\n  })\n  return Ok()\n}\n"
+	write_program(t, dir, {{"a.slop", body}})
+	code, without := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code == 0, "exit %d:\n%s", code, without)
+	testing.expectf(t, !strings.contains(without, "SLOPPY_USES_NOTIFY") && !strings.contains(without, "_notify_"), "a program that doesn't import it has none of it:\n%s", without)
+	write_program(t, dir, {{"a.slop", strings.concatenate({"import std/notify\n", body, "type Posted: Marshal = { id: int }\nlet POSTED: notify.Topic<Posted> = notify.Topic { name: \"posted\" }\nfn post(db: Db): Result<void, DbError> { return notify.publish(db, POSTED, Posted { id: 1 }) }\n"})}})
+	code2, with := sloppy_in(".", "emit-c", dir)
+	testing.expectf(t, code2 == 0, "exit %d:\n%s", code2, with)
+	at, first := strings.index(with, "#define SLOPPY_USES_NOTIFY\n"), strings.index(with, "#include")
+	testing.expectf(t, at >= 0 && at < first, "one that does defines it before any header:\n%s", with)
+	// Everything of it in each header comes after the line that asks for the definition.
+	for header in ([]struct { text, asks: string, own: []string }{
+		{RUNTIME_SQLITE_H, "#ifdef SLOPPY_USES_NOTIFY\n", {"sl_sqlite_notify_", "sl_sqlite_pending", "sl_sqlite_port", "sl_sqlite_heard", "SlSqlitePending", "SlSqlitePort"}},
+		{RUNTIME_PG_H, "#if defined(SLOPPY_USES_TASKS) && defined(SLOPPY_USES_NOTIFY)\n", {"sl_pg_notify_", "sl_pg_heard", "sl_pg_queue_used", "sl_pg_listen", "sl_pg_hear("}},
+	}) {
+		from := strings.index(header.text, header.asks)
+		testing.expectf(t, from >= 0, "the header asks with %s", header.asks)
+		if from < 0 do continue
+		for name in header.own do testing.expectf(t, !strings.contains(header.text[:from], name), "%s is before %s", name, strings.trim_space(header.asks))
+	}
+	_ = os.remove_all(dir)
+}
+
 // However many times it's used, there's one copy, made before the program starts, and using it allocates nothing.
 @(test)
 literal_data_is_laid_out_once :: proc(t: ^testing.T) {

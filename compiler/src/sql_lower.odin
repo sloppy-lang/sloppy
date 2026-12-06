@@ -20,6 +20,8 @@ PRELUDE_ENGINE := #load("prelude_engine.slop", string)
 // Added to the two above, like a library's `with`, only in a program that imports `otel`.
 PRELUDE_SQL_OTEL := #load("prelude_sql_otel.slop", string)
 PRELUDE_ENGINE_OTEL := #load("prelude_engine_otel.slop", string)
+// Added to SQLite's, in the same way, only in a program that imports `notify`: its `Db.transaction` hands over what was published once it has committed.
+PRELUDE_SQLITE_NOTIFY := #load("prelude_sqlite_notify.slop", string)
 
 // How many parameters a query can send, as a connection has room for that many: `SL_PG_MAX_PARAMS` and `SL_SQLITE_MAX_PARAMS` in the runtime.
 SQL_MAX_PARAMS :: 256
@@ -184,6 +186,7 @@ scan_for_sql :: proc(root: ^Source_File) {
 	source := new(Source_File)
 	source.path = "<sql prelude>"
 	traced := c.libraries_imported["otel"]
+	notified := c.libraries_imported["notify"]
 	source.text = traced ? strings.concatenate({PRELUDE_SQL, PRELUDE_SQL_OTEL}) : PRELUDE_SQL
 	c.sql_pkg = new_package(source, "<sql>")
 	c.sql_pkg.name = "sql"
@@ -196,7 +199,7 @@ scan_for_sql :: proc(root: ^Source_File) {
 		text, _ = strings.replace_all(text, "ENGINE_DB", sqlite ? "SlSqliteDb" : "SlPgDb", context.temp_allocator)
 		text, _ = strings.replace_all(text, "ENGINE_ROWS", sqlite ? "SlSqliteRows" : "SlPgRows", context.temp_allocator)
 		// Each engine's C has its own names, so a program can have both.
-		text, _ = strings.replace_all(strings.concatenate({text, sqlite ? PRELUDE_SQLITE : PRELUDE_PG, traced ? PRELUDE_ENGINE_OTEL : ""}, context.temp_allocator), "sl_db_", engine_c_prefix(engine))
+		text, _ = strings.replace_all(strings.concatenate({text, sqlite ? PRELUDE_SQLITE : PRELUDE_PG, traced ? PRELUDE_ENGINE_OTEL : "", sqlite && notified ? PRELUDE_SQLITE_NOTIFY : ""}, context.temp_allocator), "sl_db_", engine_c_prefix(engine))
 		text, _ = strings.replace_all(text, "ENGINE_SYSTEM", sqlite ? "sqlite" : "postgresql")
 		text, _ = strings.replace_all(text, "__DBX_", engine_helper_prefix(engine))
 		engine_source := new(Source_File)

@@ -1,0 +1,145 @@
+// `import std/notify` in simulated tests, on SQLite, where the hub, its subscribers and whoever publishes are tasks whose order a seed picks. PostgreSQL
+// can't be in one, so what's particular to its connection is in tests/sql/notify.slop.
+import std/notify
+import std/resilience { withTimeout }
+import std/sql { Db, DbError }
+import std/tasks { Atom }
+
+schema sqlite {}
+
+type Posted: Marshal = { id: int }
+let POSTED: notify.Topic<Posted> = notify.Topic { name: "posted" }
+let OTHER: notify.Topic<Posted> = notify.Topic { name: "other" }
+
+fn open(): Result<Db, DbError> { return Db.open(":memory:") }
+
+sim test "what's published once `subscribe` has returned is heard, in whatever order the tasks run" {
+  let heard = Atom.new(0)
+  scope s {
+    let hub = notify.connect(s, open).expect("connects")
+    scope tasks {
+      for task in 0..6 {
+        tasks.spawn(() => {
+          let db = open().expect("opens")
+          sleep(Duration.millis(task % 3))
+          let topic = if task % 2 == 0 { POSTED } else { OTHER }
+          let sub = hub.subscribe(topic)
+          defer sub.stop()
+          notify.publish(db, topic, Posted { id: task }).expect("sends")
+          // Others publish on the name too, so its own is among what comes.
+          while true {
+            let got = withTimeout(Duration.seconds(60), () => sub.next())
+            assert got.isOk()
+            if let Ok(Some(.Heard(p))) = got {
+              if p.id == task { break }
+            }
+          }
+          heard.update(n => n + 1)
+        })
+      }
+    }
+  }
+  assert heard.get() == 6
+}
+
+sim test "a subscriber reads notes in the order they were sent, and after being told it missed some, only newer ones" {
+  scope s {
+    let hub = notify.connect(s, open).expect("connects")
+    let sub = hub.subscribe(POSTED, room: 3)
+    let done: Channel<bool> = Channel.bounded(1)
+    s.spawn(() => {
+      let db = open().expect("opens")
+      for id in 1..=40 {
+        notify.publish(db, POSTED, Posted { id }).expect("sends")
+        if id % 4 == 0 { sleep(Duration.millis(1)) }
+      }
+      // The last is read whatever came before, as the subscriber has caught up by the time it's sent.
+      sleep(Duration.seconds(1))
+      notify.publish(db, POSTED, Posted { id: 41 }).expect("sends")
+    })
+    s.spawn(() => {
+      var last = 0
+      var heard = 0
+      var gaps = 0
+      var afterMark = false
+      while last < 41 {
+        match sub.next() {
+          Some(.Heard(p)) => {
+            assert p.id > last
+            // A gap is only ever right behind the mark that says so.
+            if p.id != last + 1 {
+              assert afterMark
+              gaps += 1
+            }
+            afterMark = false
+            last = p.id
+            heard += 1
+          }
+          Some(.Missed(why)) => {
+            assert why == .Behind
+            afterMark = true
+          }
+          None => panic("the hub closed")
+        }
+        sleep(Duration.millis(1))
+      }
+      assert heard + gaps <= 41
+      sub.stop()
+      done.send(true)
+    })
+    assert withTimeout(Duration.seconds(600), () => done.recv()).isOk()
+  }
+}
+
+sim test "a hub that closes while tasks subscribe lets every one of them go" {
+  let ended = Atom.new(0)
+  scope outer {
+    let handed: Channel<notify.Hub> = Channel.bounded(4)
+    for task in 0..4 {
+      outer.spawn(() => {
+        let hub = handed.recv() else { return }
+        sleep(Duration.millis(task))
+        while true {
+          let sub = hub.subscribe(POSTED)
+          if hub.check().isErr() {
+            while let _ = sub.next() {}
+            ended.update(n => n + 1)
+            return
+          }
+          sub.stop()
+          sleep(Duration.millis(1))
+        }
+      })
+    }
+    scope s {
+      let hub = notify.connect(s, open).expect("connects")
+      for _ in 0..4 { handed.send(hub) }
+      sleep(Duration.millis(3))
+    }
+  }
+  assert ended.get() == 4
+}
+
+sim test "a transaction's notes go when it commits, and a rolled-back one's never do" {
+  scope s {
+    let hub = notify.connect(s, open).expect("connects")
+    let sub = hub.subscribe(POSTED)
+    defer sub.stop()
+    s.spawn(() => {
+      let db = open().expect("opens")
+      let undone: Result<void, DbError> = db.transaction(() => {
+        try notify.publish(db, POSTED, Posted { id: 1 })
+        sleep(Duration.millis(5))
+        return Err(DbError { state: "XX000", message: "undone on purpose" })
+      })
+      assert undone.isErr()
+      db.transaction(() => {
+        try notify.publish(db, POSTED, Posted { id: 2 })
+        sleep(Duration.millis(5))
+        return Ok()
+      }).expect("commits")
+    })
+    assert withTimeout(Duration.millis(8), () => sub.next()).isErr()
+    assert sub.next() == Some(.Heard(Posted { id: 2 }))
+  }
+}

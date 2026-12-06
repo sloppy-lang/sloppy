@@ -1,0 +1,86 @@
+// What `import std/notify` is on PostgreSQL: `pg_notify` for a note, and a connection of its own that listens.
+schema {}
+
+extern "sloppy_pg.h" {
+  fn sl_pg_notify_wait(db: Db, ms: int): int
+  fn sl_pg_notify_channel(): string
+  fn sl_pg_notify_payload(): string
+  fn sl_pg_listen(db: Db, names: string, on: bool): bool
+  fn sl_pg_listening(db: Db, ms: int): int
+  fn sl_pg_notify_queue(): float
+  fn sl_pg_notify_thread(): int
+  fn sl_pg_notify_fd(db: Db): int
+  fn sl_pg_notify_epoch(db: Db): int
+  fn sl_pg_notify_wake(thread: int, fd: int, epoch: int)
+  fn sl_pg_notify_pid(): int
+  fn sl_pg_error_state(db: Db): string
+  fn sl_pg_error_message(db: Db): string
+  fn sl_pg_abandon(db: Db)
+}
+
+// Sends `value` to whoever is subscribed to `topic`, in any process on the database. It's a statement on `db`, so inside `db.transaction` the note is sent
+// when that commits and never if it rolls back, and outside one it's sent at once. The sender's own process hears it too, if it subscribes. Two the same on
+// one topic in one transaction are one note. A payload over 7999 bytes of JSON is `SLN01`, and nothing is sent.
+pub fn publish<T: Marshal>(db: Db, topic: Topic<T>, value: T): Result<void, DbError> {
+  let payload = try sized(topic.name, json.encode(value))
+  let _ = try db.sql { select pg_notify(${topic.name}, ${payload}) }
+  return Ok()
+}
+
+// The listening connection. Only the hub's task has it.
+type Link = { db: Db }
+
+fn processId(): int { return sl_pg_notify_pid() }
+
+fn wake(parked: Parked) { sl_pg_notify_wake(parked.thread, parked.fd, parked.epoch) }
+
+fn failure(db: Db): DbError { return DbError { state: sl_pg_error_state(db), message: sl_pg_error_message(db) } }
+
+// The name the first `LISTEN` is for, to find out at `connect` whether the server takes one at all.
+let PROBE = "sloppy.notify.probe"
+
+// Opens the connection and proves it can listen. A standby refuses, and a pooler that hands each statement to another session takes the `LISTEN` and
+// forgets it, which the count shows.
+fn linkOpen(open: fn(): Result<Db, DbError>): Result<Link, DbError> {
+  let db = try open()
+  let link = Link { db }
+  let why = "the listening connection has to reach the primary directly, or through a pooler in session mode, which may need a URL of its own"
+  if !sl_pg_listen(db, PROBE, on: true) {
+    let e = failure(db)
+    db.close()
+    return Err(DbError { state: e.state, message: "${e.message}: ${why}" })
+  }
+  let count = sl_pg_listening(db, 2000)
+  // Only a count that came back and isn't 1 is the pooler's doing. Anything the server refused is the server's own error.
+  let lasted = count == 1 || count < 0
+  if count != 1 || !sl_pg_listen(db, PROBE, on: false) {
+    let e = if lasted { failure(db) } else { DbError { state: "SLN02", message: "a `LISTEN` on this connection didn't last to the next statement" } }
+    db.close()
+    return Err(DbError { state: e.state, message: "${e.message}: ${why}" })
+  }
+  return Ok(link)
+}
+
+fn Link.parked(self): Parked { return Parked { thread: sl_pg_notify_thread(), fd: sl_pg_notify_fd(self.db), epoch: sl_pg_notify_epoch(self.db) } }
+
+// 1 with a note to read, 0 if the time ran out or it was woken, -1 if the connection is gone and -2 if the task was stopped.
+fn Link.wait(self, ms: int): int { return sl_pg_notify_wait(self.db, ms) }
+fn Link.channel(self): string { return sl_pg_notify_channel() }
+fn Link.payload(self): string { return sl_pg_notify_payload() }
+
+fn Link.listen(self, names: List<string>, on: bool): Result<void, DbError> {
+  if sl_pg_listen(self.db, names.join("\n"), on: on) { return Ok() }
+  return Err(failure(self.db))
+}
+
+// How many names the session listens to, and how full the server's queue is.
+fn Link.listening(self): Result<(int, float), DbError> {
+  let count = sl_pg_listening(self.db, 2000)
+  if count < 0 { return Err(failure(self.db)) }
+  return Ok((count, sl_pg_notify_queue()))
+}
+
+fn Link.close(self) { self.db.close() }
+
+// In a forked child, where the connection is the parent's.
+fn Link.abandon(self) { sl_pg_abandon(self.db) }

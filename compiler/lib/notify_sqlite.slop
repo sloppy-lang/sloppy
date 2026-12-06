@@ -1,0 +1,59 @@
+// What `import std/notify` is on SQLite, which has no `LISTEN`: the same API inside one process. A note waits beside its connection until the transaction
+// commits, and then goes to every hub in the process. Another process on the same file hears nothing.
+schema sqlite {}
+
+extern "sloppy_sqlite.h" {
+  fn sl_sqlite_notify_publish(db: Db, channel: string, payload: string): bool
+  fn sl_sqlite_notify_join(): int
+  fn sl_sqlite_notify_leave(port: int)
+  fn sl_sqlite_notify_wait(port: int, ms: int): int
+  fn sl_sqlite_notify_channel(): string
+  fn sl_sqlite_notify_payload(): string
+  fn sl_sqlite_notify_nudge(port: int)
+  fn sl_sqlite_notify_pid(): int
+}
+
+// Sends `value` to whoever is subscribed to `topic` in this process. Inside a transaction the note is handed over after that commits and never if it
+// rolls back, whether `db.transaction` began it or `begin` did as text. A `db.transaction` inside one is a savepoint, which takes what it published with
+// it if it's undone. A savepoint made as text doesn't, as SQLite doesn't say when one is rolled back. Outside a transaction it's handed over at once. Two
+// the same on one topic in one transaction are one note. A payload over 7999 bytes of JSON is `SLN01`, as on PostgreSQL, so a program that passes here
+// passes there.
+//
+// Two tasks on two threads that commit one after the other can be heard the other way round, as each hands its notes over after its commit returns.
+// Within one connection it's commit order.
+pub fn publish<T: Marshal>(db: Db, topic: Topic<T>, value: T): Result<void, DbError> {
+  let payload = try sized(topic.name, json.encode(value))
+  if !sl_sqlite_notify_publish(db, topic.name, payload) { panic("this `Db` was used after `close` closed it") }
+  return Ok()
+}
+
+// The hub's place on the process's bus. Nothing is opened: `open` isn't called.
+type Link = { port: int }
+
+fn processId(): int { return sl_sqlite_notify_pid() }
+
+fn wake(parked: Parked) { sl_sqlite_notify_nudge(parked.fd) }
+
+fn linkOpen(open: fn(): Result<Db, DbError>): Result<Link, DbError> {
+  let _ = open
+  return Ok(Link { port: sl_sqlite_notify_join() })
+}
+
+fn Link.parked(self): Parked { return Parked { thread: 0, fd: self.port, epoch: 0 } }
+
+// 1 with a note to read, 0 if the time ran out or it was woken, 3 if some were lost and -2 if the task was stopped.
+fn Link.wait(self, ms: int): int { return sl_sqlite_notify_wait(self.port, ms) }
+fn Link.channel(self): string { return sl_sqlite_notify_channel() }
+fn Link.payload(self): string { return sl_sqlite_notify_payload() }
+
+// Every name is heard, so there's nothing to ask.
+fn Link.listen(self, names: List<string>, on: bool): Result<void, DbError> {
+  let _ = names
+  let _ = on
+  return Ok()
+}
+
+fn Link.listening(self): Result<(int, float), DbError> { return Ok((-1, 0.0)) }
+
+fn Link.close(self) { sl_sqlite_notify_leave(self.port) }
+fn Link.abandon(self) {}

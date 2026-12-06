@@ -1,0 +1,34 @@
+// What's different about SQLite's `Db` in a program that imports `notify`; it goes on the end of prelude_engine.slop and prelude_sqlite.slop, as a library's
+// `with` does. SQLite has no `NOTIFY`, so what a transaction publishes waits beside its connection. SQLite itself says when a transaction is rolled back,
+// and when a statement that committed one has ended, whoever began it: see `sl_sqlite_notify_publish`. This is the two things it doesn't say. No other
+// program has it, or checks whether to.
+extern "sloppy_sqlite.h" {
+  fn sl_db_notify_mark(db: Db): int
+  fn sl_db_notify_cut(db: Db, mark: int)
+  fn sl_db_notify_flush(db: Db)
+}
+
+// `transaction`, and then: a savepoint that's undone takes what was published in it, back to where it began, while one that's released keeps it for the
+// transaction around it. And once the outermost has committed, what it published goes to the process's subscribers, here on its task, since a commit to
+// a file ends on another thread.
+pub fn Db.transaction<T, E>(
+  self,
+  work: mutable fn(): Result<T, E>,
+  isolation: Isolation? = None,
+  readOnly: bool = false,
+  statementTimeout: Duration? = None,
+  lockTimeout: Duration? = None,
+): Result<T, E | DbError> {
+  let nested = sl_db_in_transaction(self)
+  let mark = if nested { sl_db_notify_mark(self) } else { 0 }
+  var kept = false
+  defer {
+    if nested && !kept { sl_db_notify_cut(self, mark) }
+  }
+  let done = previous(work, isolation: isolation, readOnly: readOnly, statementTimeout: statementTimeout, lockTimeout: lockTimeout)
+  if done is Ok(_) {
+    kept = true
+    if !nested { sl_db_notify_flush(self) }
+  }
+  return done
+}

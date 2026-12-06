@@ -1,0 +1,37 @@
+// What `import std/notify` sends in a program that imports `otel` and `log`: a span around each `publish`, and counts of what subscriptions were given and
+// what they were told they missed. On SQLite, so there's no connection to lose; what's logged about one is in tests/sql/notify_otel.slop.
+import std/log
+import std/notify
+import std/otel
+import std/sql { Db }
+
+schema sqlite {}
+
+type Changed: Marshal = { key: int }
+let CHANGED: notify.Topic<Changed> = notify.Topic { name: "changed" }
+
+fn main() {
+  let telemetry = otel.exporter("notes", every: Duration.seconds(60), attributes: [otel.attr("deployment.environment.name", "test")])
+  log.setup([log.console(), telemetry.logs()])
+  let db = Db.open(":memory:").expect("it opens")
+  telemetry.run(() => {
+    scope s {
+      let hub = notify.connect(s, () => Db.open(":memory:")).expect("it connects")
+      let slow = hub.subscribe(CHANGED, room: 2)
+      // It's given each note after `slow` is.
+      let all = hub.subscribe(CHANGED)
+      otel.span(name: "asking") {
+        print("asked by ${otel.traceparent() ?? "nobody"}")
+        for key in 1..=5 { notify.publish(db, CHANGED, Changed { key }).expect("it's sent") }
+      }
+      for _ in 1..=5 { let _ = all.next() }
+      var missed = 0
+      for _ in 0..3 {
+        if let Some(.Missed(_)) = slow.next() { missed += 1 }
+      }
+      print("missed ${missed}")
+      slow.stop()
+      all.stop()
+    }
+  })
+}

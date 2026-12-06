@@ -1,0 +1,53 @@
+// What `import std/notify` says in a program with `otel` and `log`, on the real thing: its connection being lost and made again, and a subscription falling
+// behind. With no `Telemetry.run` there are no spans or counts, and those are in tests/otel. What's checked here is that both companions are in one program,
+// each going on to the other, and that the library works the same with them around it.
+import std/log
+import std/notify
+import std/otel
+import std/sql { Db, DbError }
+import std/env
+
+schema {}
+
+type Said: log.Sink = {}
+fn Said.write(self, record: log.Record) { print("${record.level} ${record.logger}: ${record.message.split(":")[0]}") }
+fn Said.flush(self) {}
+
+type Posted: Marshal = { id: int }
+let POSTED: notify.Topic<Posted> = notify.Topic { name: "nto_posted" }
+
+fn next(sub: notify.Subscription<Posted>): string {
+  return match sub.nextWithin(Duration.seconds(5)) {
+    .Item(.Heard(p)) => "heard ${p.id}"
+    .Item(.Missed(why)) => "missed ${why}"
+    .TimedOut => "nothing"
+    .Closed => "closed"
+  }
+}
+
+fn main(): Result<void, DbError> {
+  log.setup([log.sink(Said {})])
+  let url = env.get("DATABASE_URL") ?? ""
+  let db = try Db.connect(url)
+  scope s {
+    let hub = try notify.connect(s, () => Db.connect(url, applicationName: "sloppy notify otel hub"))
+    let slow = hub.subscribe(POSTED, room: 1)
+    defer slow.stop()
+    let all = hub.subscribe(POSTED)
+    defer all.stop()
+    for id in 1..=3 { try notify.publish(db, POSTED, Posted { id }) }
+    for _ in 1..=3 { let _ = next(all) }
+    print("${next(slow)}, ${next(slow)}")
+    let ended: int = try db.sql { select count(pg_terminate_backend(pid)) as ended from pg_stat_activity where application_name = 'sloppy notify otel hub' }
+    print("ended ${ended}: ${next(all)}")
+    try notify.publish(db, POSTED, Posted { id: 4 })
+    print(next(all))
+  }
+  return Ok()
+}
+// expect: warn notify: a subscription to nto_posted fell behind, and was told it missed notes
+// expect: heard 1, missed Behind
+// expect: warn notify: the listening connection was lost, and what's published until it's back isn't heard
+// expect: info notify: the listening connection is back, and every subscription was told it missed notes
+// expect: ended 1: missed Reconnected
+// expect: heard 4

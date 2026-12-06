@@ -10732,6 +10732,7 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	// Before any header, as `sloppy_pg.h` waits differently in a program with tasks.
 	if g.tasks do strings.write_string(&out, "#define SLOPPY_USES_TASKS\n")
 	if c.sqlite_decimal do strings.write_string(&out, "#define SL_SQLITE_DECIMAL\n") // see sl_sqlite_open
+	if c.libraries_imported["notify"] do strings.write_string(&out, "#define SLOPPY_USES_NOTIFY\n") // what only `import std/notify` calls, at the end of each engine's header
 	strings.write_string(&out, "#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include \"sloppy.h\"\n")
 	if g.uses_decimal do strings.write_string(&out, "#include \"sl_decimal.h\"\n")
 	for header in c.user_ast.includes do sbprintf(&out, "#include \"%s\"\n", header)

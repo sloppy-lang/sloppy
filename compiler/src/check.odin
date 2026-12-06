@@ -369,7 +369,7 @@ check_package :: proc(pkg: ^Package) {
 		pkg.ast = parse_file(pkg.file)
 	}
 	ast := pkg.ast
-	if (pkg.lib != nil && len(pkg.lib.with) > 0) || (is_sql_pkg(pkg) && c.libraries_imported["otel"]) do keep_last_of_each(pkg.file, ast)
+	if (pkg.lib != nil && len(pkg.lib.with) > 0) || (is_sql_pkg(pkg) && (c.libraries_imported["otel"] || c.libraries_imported["notify"])) do keep_last_of_each(pkg.file, ast)
 	// As with the prelude: a library's names in the C needn't differ from anything outside it, so adding to a library doesn't rename everything in the program using it.
 	numbered_from := c.next_binding
 	defer if pkg.lib != nil do c.next_binding = numbered_from
