@@ -3031,6 +3031,42 @@ a_header_named_as_the_runtimes_is_the_programs_own :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+// A C file that `link` names is compiled on its own and kept, so a build compiles it again only when it, or a header it reaches, has changed. What's
+// kept for its older text goes.
+@(test)
+a_linked_c_file_is_compiled_again_only_when_it_changes :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("linked_c")
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {
+		{"main.slop", "link \"impl.c\"\n\nextern \"impl.h\" {\n  fn level(): int\n}\n\nfn main() {\n  print(\"level: ${level()}\")\n}\n"},
+		{"impl.h", "#include <stdint.h>\nint64_t level(void);\n"},
+		{"impl.c", "#include \"impl.h\"\n#include \"inner/conf.h\"\nint64_t level(void) { return LEVEL; }\n"},
+		{"inner/conf.h", "#include \"base.h\"\n#define LEVEL (BASE + 1)\n"},
+		{"base.h", "#define BASE 10\n"}, // found through the program's directory, which the build names with `-I`
+	})
+	steps := [][4]string {
+		{"", "", "level: 11", "1 of 1"},
+		{"", "", "level: 11", "0 of 1"},
+		{"main.slop", "link \"impl.c\"\n\nextern \"impl.h\" {\n  fn level(): int\n}\n\nfn main() {\n  print(\"level then: ${level()}\")\n}\n", "level then: 11", "0 of 1"},
+		{"base.h", "#define BASE 20\n", "level then: 21", "1 of 1"},
+		{"inner/base.h", "#define BASE 30\n", "level then: 31", "1 of 1"}, // beside the header that includes it, which comes first
+		{"impl.c", "#include \"impl.h\"\n#include \"inner/conf.h\"\nint64_t level(void) { return LEVEL * 2; }\n", "level then: 62", "1 of 1"},
+	}
+	for step in steps {
+		if step[0] != "" do testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", dir, step[0]), step[1]) == nil)
+		code, output := sloppy_in_env(dir, env, "run", "--time", "main.slop")
+		said := fmt.tprintf("%s linked C files compiled", step[3])
+		testing.expectf(t, code == 0 && strings.contains(output, fmt.tprintf("%s\n", step[2])) && strings.contains(output, said), "after %q: exit %d, wanted %q and %q:\n%s", step[0], code, step[2], said, output)
+	}
+	kept := 0
+	for file in cache_entries(cache) do if strings.has_prefix(file.name, "linked-impl-") do kept += 1
+	testing.expectf(t, kept == 1, "only the last object should be kept, and there are %d: %v", kept, cache_files(cache))
+	// Sanitized, it's compiled with the same checks as the program.
+	code, output := sloppy_in_env(dir, env, "run", "--sanitize", "main.slop")
+	testing.expectf(t, code == 0 && output == "level then: 62\n", "--sanitize: exit %d:\n%s", code, output)
+	_ = os.remove_all(cache)
+}
+
 // A small program cut into more files than it has things to put in them, so some are empty and so the same, builds and runs, and as ThinLTO in
 // a release build, which refuses to be given one file twice.
 @(test)

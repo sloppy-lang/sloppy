@@ -373,6 +373,7 @@ main :: proc() {
 		if options.show_time {
 			fmt.eprintfln("compiled in %v", time.tick_since(compile_started))
 			if c_files_total > 0 do fmt.eprintfln("  %d of %d C files compiled, and the rest kept from before", c_files_compiled, c_files_total)
+			if linked_total > 0 do fmt.eprintfln("  %d of %d linked C files compiled, and the rest kept from before", linked_compiled, linked_total)
 			print_phases()
 		}
 		if built_here do fmt.println(options.output)
@@ -928,7 +929,8 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// library, whatever order the lines are in: with `--as-needed`, or a static build's archives, the linker keeps only what's wanted by then.
 	linked := make(map[string]bool)
 	link_libs := make([dynamic]string)
-	add_links :: proc(c_files, libs: ^[dynamic]string, linked: ^map[string]bool, ast: ^File_AST, dir: string) {
+	linked_dirs := make(map[string]string) // each linked C file's package directory
+	add_links :: proc(c_files, libs: ^[dynamic]string, linked: ^map[string]bool, dirs: ^map[string]string, ast: ^File_AST, dir: string) {
 		for link in ast.links {
 			c_file := ""
 			if strings.has_suffix(link, ".c") do c_file, _ = filepath.clean(fmt.aprintf("%s/%s", dir, link), context.allocator)
@@ -938,6 +940,7 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 			switch {
 			case c_file != "":
 				append(c_files, c_file)
+				dirs[c_file] = dir
 			case link == "pkg:sqlite3" && wasm_target():
 				append(libs, WASM_SQLITE_MARK) // compiled from source below, as there's no system one to link
 			case strings.has_prefix(link, "pkg:"):
@@ -947,9 +950,25 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 			}
 		}
 	}
-	add_links(&link_args, &link_libs, &linked, c.user_ast, source_dir)
+	add_links(&link_args, &link_libs, &linked, &linked_dirs, c.user_ast, source_dir)
 	for pkg in c.packages {
-		if pkg.lib == nil && pkg != c.root do add_links(&link_args, &link_libs, &linked, pkg.ast, pkg.dir)
+		if pkg.lib == nil && pkg != c.root do add_links(&link_args, &link_libs, &linked, &linked_dirs, pkg.ast, pkg.dir)
+	}
+	// Each linked C file is compiled on its own and kept, as the libraries' own C is: see `compile_linked`.
+	{
+		flags := make([dynamic]string)
+		append(&flags, "-fwrapv", fmt.aprintf("-I%s", source_dir))
+		// A build for a debugger can step into it. Otherwise it's optimised, as the libraries' C is, since it's compiled again only when it changes.
+		if options.symbols && !options.release do append(&flags, "-O0", "-g")
+		else if !options.release do append(&flags, "-g1") // where each instruction came from, as the program's own C has
+		if thin do append(&flags, "-flto=thin")
+		// It runs on a task's small stack, as the program's own C does.
+		if program_uses_tasks() && !wasm do append(&flags, "-fstack-clash-protection")
+		// The same checks of UBSan as the program's split files leave out, so a sanitized run stops on the same things in both.
+		if options.sanitize do append(&flags, "-fno-sanitize=alignment,null,pointer-overflow")
+		// What pkg-config said a library's headers need.
+		for arg in link_libs do if strings.has_prefix(arg, "-I") || strings.has_prefix(arg, "-D") do append(&flags, arg)
+		for &arg in link_args do if dir, is_c := linked_dirs[arg]; is_c do arg = compile_linked(cc_info, arg, dir, source_dir, program_dir, flags[:])
 	}
 	// lld links a debug build in half the time GNU ld takes, so it's used when it's there. A release build keeps the system's linker, unless it's ThinLTO.
 	lld := thin
@@ -1165,6 +1184,46 @@ on_path :: proc(program: string) -> bool {
 		if dir != "" && path_exists(fmt.tprintf("%s/%s", dir, program)) do return true
 	}
 	return false
+}
+
+// How many of the C files `link` names were compiled, and how many there were, for `--time`.
+@(private = "file")
+linked_compiled, linked_total: int
+
+// A C file that `link` names, compiled on its own and quietly, as the libraries' own C is, and kept in the program's directory. Its object is named for a hash of
+// what it's made from: the flags, its text, and every header its `#include "..."`s reach, as `c_includes` finds them, so a change to any of those compiles it
+// again, and nothing else does. The C compiler and the build's kind name the cache's directory already. Its warnings aren't shown: it's most often someone
+// else's C, and what C makes an error by default still is one. What was compiled for an older text of the same file, with the same flags, is removed.
+@(private = "file")
+compile_linked :: proc(cc: C_Compiler, source, package_dir, source_dir, program_dir: string, flags: []string) -> string {
+	linked_total += 1
+	settings := strings.builder_make(context.temp_allocator)
+	for word in cc.words do sbprintf(&settings, "%s\x00", word)
+	for flag in flags do sbprintf(&settings, "%s\x00", flag)
+	sbprintf(&settings, "%s\x00", source)
+	made_from := strings.builder_make(context.temp_allocator)
+	text, err := os.read_entire_file(source, context.temp_allocator)
+	if err == nil {
+		strings.write_bytes(&made_from, text)
+		dirs := make([dynamic]string, context.temp_allocator)
+		append(&dirs, package_dir)
+		for dir in ([]string{cc.cache, source_dir}) do if !slice.contains(dirs[:], dir) do append(&dirs, dir)
+		for flag in flags do if strings.has_prefix(flag, "-I") && len(flag) > 2 && !slice.contains(dirs[:], flag[2:]) do append(&dirs, flag[2:])
+		seen := make(map[string]bool, context.temp_allocator)
+		seen[source] = true
+		reached := make([dynamic]C_Include, context.temp_allocator)
+		c_includes(source, string(text), dirs[:], &seen, &reached)
+		for file in reached do sbprintf(&made_from, "\x00%s\x00%s\x00%s", file.path, file.found ? "found" : "missing", file.text)
+	}
+	stem := fmt.aprintf("linked-%s-%016x-", strings.trim_suffix(filepath.base(source), ".c"), xxhash.XXH3_64(transmute([]u8)strings.to_string(settings)))
+	object := fmt.aprintf("%s/%s%016x.o", program_dir, stem, xxhash.XXH3_64(transmute([]u8)strings.to_string(made_from)))
+	if !path_exists(object) do linked_compiled += 1
+	// A file that isn't there is the C compiler's to say so.
+	compile_once(cc, source, object, flags)
+	if entries, err := os.read_all_directory_by_path(program_dir, context.temp_allocator); err == nil {
+		for entry in entries do if strings.has_prefix(entry.name, stem) && entry.fullpath != object && strings.has_suffix(entry.name, ".o") do os.remove(entry.fullpath)
+	}
+	return object
 }
 
 // How many of the last build's C files were compiled, and how many it had, for `--time`.

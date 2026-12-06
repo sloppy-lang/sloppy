@@ -688,7 +688,7 @@ compile_queued :: proc(also: [][]string, made: []string = nil) -> []Child_Run {
 		failed = true
 		os.remove(queued.unfinished)
 		if run.cant_start != "" do fmt.eprintfln("sloppy: can't run %s: %s", queued.command[0], run.cant_start)
-		else do fmt.eprintfln("sloppy: %s failed:\n%s%s", queued.command[0], string(run.stdout), string(run.stderr))
+		else do report_c_failure(queued.command[0], fmt.tprintf("%s%s", string(run.stdout), string(run.stderr)))
 	}
 	if failed {
 		for path in made do os.remove(path)
