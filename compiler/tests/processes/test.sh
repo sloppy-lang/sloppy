@@ -304,6 +304,7 @@ done
 killed_mid_run "process.start with a group, ignoring SIGTERM, SIGKILL to the program: they're killed after the grace" KILL -- "$work/groups" stubborn
 
 
+if ! pkg-config --exists sdl3; then
     skip "tests/processes: the rest is about what Gooey starts, and there's no SDL3 here"
     finish_tests
 fi

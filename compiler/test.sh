@@ -88,8 +88,13 @@ step() { # what to call it, then what to run
 	chose "$name" || return 0
 	shift
 	log="build/steps/${name// /_}.log"
-	SLOPPY_TEST_EVENTS="$PWD/build/steps/${name// /_}.events" "$@" >"$log" 2>&1
-	code=$?
+	# bash reads a script as it runs it, so a script that doesn't parse runs up to the mistake and can end as if all was well.
+	if [[ $1 == *.sh ]] && ! bash -n "$1" >"$log" 2>&1; then
+		code=1
+	else
+		SLOPPY_TEST_EVENTS="$PWD/build/steps/${name// /_}.events" "$@" >"$log" 2>&1
+		code=$?
+	fi
 	printf '%5ds  %s\t%s\n' $((SECONDS - started)) "$name" "$code" >>build/steps/report
 	case $code in
 	0) echo "ok   $name, in $((SECONDS - started)) s" ;;
