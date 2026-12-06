@@ -1,0 +1,15 @@
+// For tests/term/test.sh: a child in a group of its own is in the background on the terminal, and one that reads from the terminal gets an error, where it
+// would be stopped and wait for good. So it ends, and says why.
+import std/process
+import std/tasks { Cancel }
+
+fn main(): Result<void> {
+  let child = try process.start(["sh", "-c", "read x </dev/tty; echo \"read gave $?\"; stty -g </dev/tty >/dev/null && echo settings read"], group: true)
+  let said = Cancel.after(Duration.seconds(5)).run(() => {
+    let lines = [child.readLine() ?? "none", child.readLine() ?? "none"]
+    return Ok("${lines.join(", ")}, and it exited with ${child.wait()}")
+  })
+  print(said.ok() ?? "it was still waiting after 5 s")
+  print("done")
+  return Ok()
+}

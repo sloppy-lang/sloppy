@@ -302,6 +302,39 @@ for signal in KILL TERM INT SEGV; do
     killed_mid_run "process.start with a group, SIG$signal to the program: the child goes, and what it started" "$signal" -- "$work/groups" group
 done
 killed_mid_run "process.start with a group, ignoring SIGTERM, SIGKILL to the program: they're killed after the grace" KILL -- "$work/groups" stubborn
+# Under ThreadSanitizer, which has handlers of its own, nothing the child or the guard does may run one of them, as a copy of the program would print
+# what it holds twice. ThreadSanitizer needs glibc, so a musl build has nothing to run this with.
+if "$sloppy" build --tsan -o "$work/groups_tsan" tests/run/process_groups.slop 2>"$work/build.err"; then
+    (cd tests/run && "$work/groups_tsan") >"$work/groups_tsan.out" 2>&1
+    check "process groups under ThreadSanitizer: it says what it should, once" \
+        diff "$work/groups_tsan.out" <(grep '^// expect: ' tests/run/process_groups.slop | sed 's|^// expect: ||')
+fi
+
+# The guard is a small `sh` in the group, and not a copy of the program, which would hold all its memory for as long as the child runs.
+rm -f "$work/ready.group"
+start -- "$work/groups" big
+is_ready
+for _ in $(seq 1 200); do
+    [ -s "$work/ready.group" ] && break
+    sleep 0.05
+done
+group=$(cat "$work/ready.group" 2>/dev/null)
+guard_kb=$(ps -A -o pgid=,rss=,args= | awk -v g="$group" '$1 == g && /sloppy-guard/ { print $2 }')
+check "process.start with a group: the guard is in the group when start returns" test -n "$guard_kb"
+check "process.start with a group: the guard holds little, here ${guard_kb:-no} KB, while the program holds 300 MB" test "${guard_kb:-99999999}" -lt 20000
+kill -KILL "$started"
+expect_clean "process.start with a group, the program holding 300 MB killed: the child goes"
+# It sends SIGTERM, waits a second, and ends with SIGKILL to the group, itself in it.
+guard_gone() {
+    local tries
+    for tries in $(seq 1 100); do
+        ps -A -o pgid= | grep -qx " *$group" || return 0
+        sleep 0.05
+    done
+    ps -A -o pid=,pgid=,stat=,args= | awk -v g="$group" '$2 == g'
+    return 1
+}
+check "and so does the guard, within 5 s" guard_gone
 
 
 if ! pkg-config --exists sdl3; then

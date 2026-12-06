@@ -1,5 +1,7 @@
 // A program that starts a child with a group of its own, which starts one of its own, for what test.sh does to the program. Both are ready once the file
-// in PROC_READY is there.
+// in PROC_READY is there. The child's pid, which is its group's, is in $PROC_READY.group. `big` holds 300 MB first, which the guard mustn't.
+import std/env
+import std/fs
 import std/process
 
 link "support.c"
@@ -10,10 +12,13 @@ extern "support.h" {
 
 fn main(args: List<string>): Result<void> {
   let kind = args.get(0) ?? "group"
+  let held = if kind == "big" { "x".repeat(300000000) } else { "" }
   // `stubborn` ignores SIGTERM, and so does what it starts, so only SIGKILL stops them.
   let ignores = if kind == "stubborn" { "trap '' TERM; " } else { "" }
   let child = try process.start(["sh", "-c", "${ignores}sleep 1000 & : >\"$PROC_READY\"; wait"], group: kind != "alone")
+  try fs.writeText("${env.get("PROC_READY") ?? "/dev/null"}.group", "${child.pid()}")
   let _ = child.readLine()
+  if held.length == 1 { print("never") }
   proc_hang()
   return Ok()
 }

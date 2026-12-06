@@ -79,9 +79,9 @@ fn settingsPath(): string {
 import std/process
 
 fn serve(): Result<void> {
-  let server = try process.start(["bun", "run", "dev"], errors: .Piped, group: true)
+  let server = try process.start(["bun", "run", "dev"], stderr: .Piped, group: true)
   while let piece = server.readEither() {
-    let mark = if piece.from is .Errors { "!" } else { "|" }
+    let mark = if piece.stream is .Stderr { "!" } else { "|" }
     print("${mark} ${piece.bytes.toTextLossy().trimEnd()}")
   }
   print("it exited with ${server.wait()}")
@@ -89,11 +89,11 @@ fn serve(): Result<void> {
 }
 ```
 
-`process.run` runs a program to its end and keeps what it wrote. `process.start` leaves it running, as a `Child` to write to and read from. Its stderr is this program's, unless `errors` says `.Piped`, to read apart with `read(from: .Errors)` or `readEither`, or `.Merged`, into its stdout. A `Child` stays with the task that started it, and one task reads both outputs with `readEither`.
+`process.run` runs a program to its end and keeps what it wrote. `process.start` leaves it running, as a `Child` to write to and read from. Its stderr is this program's, unless `stderr` says `.Piped`, to read apart with `read(stream: .Stderr)` or `readEither`, or `.Merged`, into its stdout. A `Child` stays with the task that started it, and one task reads both outputs with `readEither`. Read both as they come: a child that fills a pipe nobody reads stops there.
 
-Killing or dropping a `Child` kills only that process, not what it started. With `group: true` it leads a process group of its own, which what it starts joins. Then `terminate`, `kill` and `signal` reach all of them, dropping the `Child` kills what's left, and Ctrl-C at a terminal reaches none of them. A guard process waits in the group, and when this program has gone, however it went, it sends the group SIGTERM, and a second later SIGKILL. The guard is a fork, so it's only made when asked for. Something that leaves its group on purpose, as a daemon does, isn't reached.
+Killing or dropping a `Child` kills only that process, not what it started. With `group: true` it leads a process group of its own, which what it starts joins. Then `terminate`, `kill` and `signal` reach all of them, dropping the `Child` kills what's left, and Ctrl-C at a terminal reaches none of them. A guard waits in the group, and when this program has gone, however it went, it sends the group SIGTERM, and a second later SIGKILL. The guard is a small `sh`, not a copy of the program, and where there's no `/bin/sh` there's no guard. Something that leaves its group on purpose, as a daemon does, isn't reached. A child in a group of its own is in the background on the terminal, so a password prompt from `sudo` or `ssh` fails at once instead of waiting for good. `process.run` takes `group: true` too.
 
-`child.pid()` is its process id, which another task can pass to `process.kill(pid, .Term)`. That reaches the child alone, without its group. A child can't be started to outlive the program.
+`child.pid()` is its process id, which another task can pass to `process.kill(pid, .Term)`. That reaches the child alone, without its group. Once the child has been waited for, `pid()` is 0, as the number may be another process's by then. `child.ended()` says whether it has ended without waiting. A child can't be started to outlive the program.
 
 ## A terminal
 

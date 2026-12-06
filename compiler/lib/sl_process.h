@@ -11,10 +11,12 @@ void sl_process_free(SlProcess *p); /* kills it if it's still running */
 void sl_process_arg(SlProcess *p, const SlString *arg);
 void sl_process_env(SlProcess *p, const SlString *name, const SlString *value);
 void sl_process_dir(SlProcess *p, const SlString *path);
-/* Each is 0 to inherit this program's, 1 for a pipe, or 2 for nothing at all, and stderr can be 3, for where stdout goes. */
+/* Each is 0 to inherit this program's, 1 for a pipe, or 2 for nothing at all. */
 void sl_process_start(SlProcess *p, int64_t in, int64_t out, int64_t err);
-/* Before `start`, for a child that leads a process group of its own. */
-void sl_process_want_group(SlProcess *p);
+/* The same, with stderr where stdout goes. */
+void sl_process_start_merged(SlProcess *p, int64_t in, int64_t out);
+/* The same, for a child that leads a process group of its own, with stderr where stdout goes if `merged`. */
+void sl_process_start_group(SlProcess *p, int64_t in, int64_t out, int64_t err, bool merged);
 /* After `start`, for the guard in a child's group that stops the group when this program has gone. */
 void sl_process_guard(SlProcess *p);
 SlString *sl_process_failure(SlProcess *p); /* why it didn't start, or NULL if it did */
@@ -28,7 +30,8 @@ SlString *sl_process_read_line(SlProcess *p, int64_t stream); /* NULL at the end
 SlString *sl_process_read(SlProcess *p, int64_t stream); /* what's arrived, as it came, or NULL at the end */
 SlString *sl_process_read_either(SlProcess *p); /* what's arrived on either, or NULL once both have ended; `read_from` says which */
 int64_t sl_process_read_from(SlProcess *p);
-int64_t sl_process_pid(SlProcess *p); /* its process id, which with a group is also the group's, after it's been waited for too */
+int64_t sl_process_pid(SlProcess *p); /* its process id, which with a group is also the group's, or 0 once it's been waited for */
+int64_t sl_process_ended(SlProcess *p); /* its exit code if it has ended, reaping it, or -1 if it's still running; never waits */
 bool sl_process_write(SlProcess *p, const SlString *data); /* false if it's stopped reading */
 void sl_process_close_input(SlProcess *p);
 int64_t sl_process_wait(SlProcess *p); /* its exit code, 128 + the signal that killed it, or -1 if this task was cancelled */

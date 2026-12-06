@@ -1,6 +1,8 @@
 // `process.start`'s options: a child's stderr read apart from its stdout or merged into it, its pid, any signal, and a group of its own, which reaches what
 // the child starts. Every child here is stopped before the program ends.
 import std/process
+import std/tasks { Atom }
+import std/time { Now }
 
 fn sh(script: string): List<string> { return ["sh", "-c", script] }
 
@@ -26,23 +28,29 @@ fn leaves(): Result<int> {
   return Ok(pid)
 }
 
+// The processes in a group, by `ps`, which Linux and macOS both have.
+fn inGroup(group: int): List<string> {
+  let all = process.text(["ps", "-A", "-o", "pgid=,args="]).expect("ps runs")
+  return all.lines().map(line => line.trim()).filter(line => line.startsWith("${group} "))
+}
+
 fn main(): Result<void> {
-  let piped = try process.start(sh("echo out; echo err >&2; echo more >&2; exit 2"), errors: .Piped)
+  let piped = try process.start(sh("echo out; echo err >&2; echo more >&2; exit 2"), stderr: .Piped)
   print("stdout: ${piped.readLine() ?? "none"}, then ${piped.readLine() ?? "none"}")
-  print("stderr: ${piped.readLine(from: .Errors) ?? "none"}, ${piped.readLine(from: .Errors) ?? "none"}, then ${piped.readLine(from: .Errors) ?? "none"}")
+  print("stderr: ${piped.readLine(stream: .Stderr) ?? "none"}, ${piped.readLine(stream: .Stderr) ?? "none"}, then ${piped.readLine(stream: .Stderr) ?? "none"}")
   print("piped: ${piped.wait()}")
 
   // One task reads both, as each comes, and nothing is lost when one ends before the other. The child writes the next line once it's told to.
-  let both = try process.start(sh("echo a; read x; echo b >&2; read x; echo c; exec >&-; read x; echo d >&2"), errors: .Piped)
+  let both = try process.start(sh("echo a; read x; echo b >&2; read x; echo c; exec >&-; read x; echo d >&2"), stderr: .Piped)
   var heard: List<string> = []
   while let piece = both.readEither() {
     let text = piece.bytes.toTextLossy().trim()
-    for line in text.lines() { heard = heard.add(if piece.from is .Errors { "!${line}" } else { line }) }
+    for line in text.lines() { heard = heard.add(if piece.stream is .Stderr { "!${line}" } else { line }) }
     let _ = both.write("next\n")
   }
   print("either: ${heard.join(" ")}, ${both.wait()}")
 
-  let merged = try process.start(sh("echo one; echo two >&2"), errors: .Merged)
+  let merged = try process.start(sh("echo one; echo two >&2"), stderr: .Merged)
   print("merged: ${merged.readLine() ?? "none"} ${merged.readLine() ?? "none"} ${merged.readLine() ?? "none"}")
   let _ = merged.wait()
 
@@ -50,7 +58,7 @@ fn main(): Result<void> {
   print("pid: ${(said.readLine() ?? "").toInt() == Some(said.pid())}")
   said.signal(.Int)
   print("signal: ${said.wait()}")
-  print("pid after wait: ${said.pid() > 0}")
+  print("pid after wait: ${said.pid()}")
 
   // A grandchild in the child's group goes with it, by `terminate`, which reaches the group.
   let grouped = try process.start(sh("sleep 30 & echo $!; wait"), group: true)
@@ -62,6 +70,50 @@ fn main(): Result<void> {
   // And when the `Child` is dropped, after the child itself has gone.
   let left = try leaves()
   print("dropped, grandchild gone: ${goneSoon(left)}")
+
+  // The guard is a small `sh` in the group by the time `start` returns, so a signal sent at once doesn't miss it, and dropping the `Child` takes it too.
+  var groups: List<int> = []
+  var guarded = 0
+  for _ in 0..40 {
+    let quick = try process.start(["sleep", "30"], group: true)
+    let group = quick.pid()
+    if inGroup(group).any(line => line.contains("sloppy-guard")) { guarded += 1 }
+    quick.terminate()
+    let _ = quick.wait()
+    groups = groups.add(group)
+  }
+  var stayed = 0
+  for group in groups { stayed += inGroup(group).length }
+  print("guards in their groups at once: ${guarded} of 40, left after each was dropped: ${stayed}")
+
+  // A child that never stops writing doesn't keep the other tasks from running while it's read.
+  let ran = Atom.new(false)
+  let began = Now.instant()
+  let flood = try process.start(["yes", "a line"])
+  var read = 0
+  scope s {
+    s.spawn(() => {
+      sleep(Duration.millis(20))
+      ran.set(true)
+    })
+    while !ran.get() && read < 4000000000 {
+      // Slower than `yes`, as a program that shows each line is, so there's always something waiting.
+      let got = flood.read() ?? Bytes.new([])
+      read += got.toTextLossy().lines().length + got.length
+    }
+  }
+  flood.kill()
+  let took = Now.instant().since(began)
+  print("another task ran while a child kept writing: ${ran.get()}, within half a second: ${took < Duration.millis(500)}")
+
+  // `ended` says whether it has ended without waiting, even while something it started holds its output open.
+  let leaver = try process.start(sh("sleep 30 >&1 & exit 3"), group: true)
+  var checks = 0
+  while leaver.ended().isNone() && checks < 500 {
+    sleep(Duration.millis(10))
+    checks += 1
+  }
+  print("ended while its output stays open: ${leaver.ended() ?? -1}, then wait: ${leaver.wait()}")
 
   // Without a group, `terminate` reaches the child alone, as it always has, and the grandchild is stopped here by its pid.
   let alone = try process.start(sh("sleep 30 & echo $!; wait"))
@@ -80,10 +132,13 @@ fn main(): Result<void> {
 // expect: merged: one two none
 // expect: pid: true
 // expect: signal: 130
-// expect: pid after wait: true
+// expect: pid after wait: 0
 // expect: grandchild started: true
 // expect: terminated: 143, grandchild gone: true
 // expect: left behind: 0 true
 // expect: dropped, grandchild gone: true
+// expect: guards in their groups at once: 40 of 40, left after each was dropped: 0
+// expect: another task ran while a child kept writing: true, within half a second: true
+// expect: ended while its output stays open: 3, then wait: 3
 // expect: without a group: 143, grandchild still there: true
 // expect: then stopped by its pid: true

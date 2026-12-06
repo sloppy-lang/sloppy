@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,12 +28,16 @@
 
 extern char **environ;
 
-enum { THEIRS, PIPED, NOTHING, MERGED }; /* MERGED is only for stderr: it goes where stdout goes */
+enum { THEIRS, PIPED, NOTHING };
 enum { STAGE_DIRECTORY, STAGE_EXEC };
 enum { READ_SIZE = 64 * 1024 };
+/* Reads that found something at once, in a row, before the task gives way, so a child that never stops writing doesn't keep the rest of the program from
+ * running. A read that waits gives way anyway. */
+enum { READS_BEFORE_GIVING_WAY = 16 };
 
 typedef struct Incoming {
     int fd;
+    unsigned at_once; /* reads in a row that didn't wait */
     char *bytes;
     size_t from, to, capacity; /* what's unread is from..to */
 } Incoming;
@@ -42,14 +47,17 @@ struct SlProcess {
     int argc, set_count;
     char *dir;
     pid_t pid; /* 0 before it starts and once it's been waited for */
-    void (*in_child)(void); /* for a group of its own: what's done in the child before it runs anything, or NULL */
-    pid_t to; /* what a signal is sent to: its pid, or with a group and a guard, the group's, negative. It stays after it's been waited for */
-    pid_t guard;
-    void (*free_more)(SlProcess *); /* for what only some children have, so a program without them doesn't have the code */
     int in, pidfd, code;
-    int either, last; /* what `read_either` waits on while both outputs are open, or -1, and which it read last: 1 for stdout, 2 for stderr, 0 for neither yet */
     Incoming out[2];
     SlString *failure;
+    /* What only some children need is reached through these, so a program whose children don't need it has none of its code. They're last, so the
+     * fields every program uses stay near the start, where an instruction reaching them is shorter. */
+    void (*in_child)(void); /* what the child does once its descriptors are in place, for a group or stderr merged, or NULL */
+    void (*free_more)(SlProcess *); /* what `free` does for a group or for `read_either`, or NULL */
+    pid_t guard; /* the guard in its group, which this program started and doesn't reap until `free`, or 0 */
+    pid_t group;
+    int either; /* what `read_either` waits on while both outputs are open, plus 1, or 0 before it's made */
+    int last; /* which `read_either` read last: 1 for stdout, 2 for stderr, 0 for neither yet */
 };
 
 /* A program can be started with SIGCHLD ignored, which it inherits through exec. Then no child can be waited for. */
@@ -74,7 +82,7 @@ static void add_text(char ***list, int *count, char *text) {
 SlProcess *sl_process_new(void) {
     SlProcess *p = calloc(1, sizeof *p);
     if (!p) sl_panic("process", "out of memory");
-    p->in = p->pidfd = p->out[0].fd = p->out[1].fd = p->either = -1;
+    p->in = p->pidfd = p->out[0].fd = p->out[1].fd = -1;
     return p;
 }
 
@@ -104,6 +112,7 @@ static void reap(void *pid) {
 }
 
 void sl_process_free(SlProcess *p) {
+    if (p->free_more) p->free_more(p);
     close_fd(&p->in);
     close_fd(&p->out[0].fd);
     close_fd(&p->out[1].fd);
@@ -112,7 +121,6 @@ void sl_process_free(SlProcess *p) {
         kill(p->pid, SIGKILL);
         sl_blocking_detached(reap, (void *)(intptr_t)p->pid);
     }
-    if (p->free_more) p->free_more(p);
     for (int i = 0; i < p->argc; i++) free(p->argv[i]);
     for (int i = 0; i < p->set_count; i++) free(p->sets[i]);
     free(p->argv);
@@ -158,7 +166,7 @@ static void say_and_leave(int report, int stage) {
  * On Linux the child is made by vfork, so it shares this program's memory until it execs. That's why starting one costs the same however big the heap is, and why nothing here can change
  * anything the parent will look at: `given` is copied, and any handler this program installed is reset to the default before anything could run it in the child. The parent's signals are blocked until then.
  */
-static void become(SlProcess *p, const int given_by_parent[3], int report, pid_t parent, char **env, bool same_path) {
+static inline __attribute__((always_inline)) void become(SlProcess *p, const int given_by_parent[3], int report, pid_t parent, char **env, bool same_path) {
     int given[3] = {given_by_parent[0], given_by_parent[1], given_by_parent[2]};
 #ifdef __linux__
     prctl(PR_SET_PDEATHSIG, SIGTERM); /* if the program dies in any way, this doesn't outlive it. macOS has nothing like it */
@@ -200,51 +208,6 @@ static void become(SlProcess *p, const int given_by_parent[3], int report, pid_t
     say_and_leave(report, STAGE_EXEC);
 }
 
-/*
- * A child started with a group of its own has a guard in that group, which stops the group when this program has gone, however it went, SIGKILL included.
- * It waits on a pipe that only this program can write to, and nothing ever does: the pipe ends when this program does. It's made the first time it's
- * needed, so a program that never asks for a group has no pipe and no guard.
- */
-static int pipe_closed_on_exec(int fds[2]);
-static int program_alive[2] = {-1, -1};
-static pthread_once_t alive_once = PTHREAD_ONCE_INIT;
-static void make_program_alive(void) { pipe_closed_on_exec(program_alive); }
-
-enum { GUARD_GRACE_MS = 1000 };
-
-/* A fork, so only what's safe after a fork in a program with threads is called. It keeps nothing open but its end of the pipe, or it would hold up whoever
- * reads this program's output, or a child's input. Signals are blocked, so a SIGTERM to the group doesn't stop it, and only SIGKILL does, the last step. */
-static pid_t start_guard(pid_t group) {
-    pthread_once(&alive_once, make_program_alive);
-    if (program_alive[0] < 0) return -1;
-    sigset_t all, was;
-    sigfillset(&all);
-    pthread_sigmask(SIG_SETMASK, &all, &was);
-    const pid_t guard = fork();
-    if (guard != 0) {
-        pthread_sigmask(SIG_SETMASK, &was, NULL);
-        return guard;
-    }
-    setpgid(0, group);
-    if (getpgrp() != group) _exit(0); /* from outside the group it could signal someone else's */
-    dup2(program_alive[0], 0);
-    close(1);
-    close(2);
-#ifdef __linux__
-    syscall(SYS_close_range, 3, ~0U, 0);
-#else
-    const int limit = getdtablesize();
-    for (int fd = 3; fd < limit && fd < (1 << 16); fd++) close(fd);
-#endif
-    char nothing;
-    while (read(0, &nothing, 1) < 0 && errno == EINTR) {}
-    kill(-group, SIGTERM);
-    const struct timespec grace = {.tv_sec = GUARD_GRACE_MS / 1000, .tv_nsec = GUARD_GRACE_MS % 1000 * 1000000L};
-    nanosleep(&grace, NULL);
-    kill(-group, SIGKILL);
-    _exit(0);
-}
-
 /* Whether the child's PATH is this program's. Only then can it start by vfork, from shared memory, where execvpe searches this program's PATH. */
 static bool has_our_path(char **env) {
     const char *ours = getenv("PATH");
@@ -281,10 +244,7 @@ void sl_process_start(SlProcess *p, int64_t in, int64_t out, int64_t err) {
     int given[3] = {-1, -1, -1}, ours[3] = {-1, -1, -1}, report[2] = {-1, -1};
     bool failed = pipe_closed_on_exec(report) < 0;
     for (int i = 0; i < 3 && !failed; i++) {
-        if (modes[i] == MERGED) {
-            given[i] = fcntl(given[1], F_DUPFD_CLOEXEC, 0); /* stdout's end, which comes first */
-            failed = given[i] < 0;
-        } else if (modes[i] == NOTHING) {
+        if (modes[i] == NOTHING) {
             given[i] = open("/dev/null", (i == 0 ? O_RDONLY : O_WRONLY) | O_CLOEXEC);
             failed = given[i] < 0;
         } else if (modes[i] == PIPED) {
@@ -337,7 +297,7 @@ void sl_process_start(SlProcess *p, int64_t in, int64_t out, int64_t err) {
         }
         return;
     }
-    p->pid = p->to = pid;
+    p->pid = pid;
     if (ours[0] >= 0) p->in = open_ours(ours[0]);
     if (ours[1] >= 0) p->out[0].fd = open_ours(ours[1]);
     if (ours[2] >= 0) p->out[1].fd = open_ours(ours[2]);
@@ -348,6 +308,22 @@ void sl_process_start(SlProcess *p, int64_t in, int64_t out, int64_t err) {
         p->pidfd = open_ours(pidfd);
     }
 #endif
+}
+
+/* These are separate from `start`, so a program that asks for neither has none of their code. */
+static void merge_errors(void) { dup2(1, 2); }
+
+void sl_process_start_merged(SlProcess *p, int64_t in, int64_t out) {
+    p->in_child = merge_errors;
+    sl_process_start(p, in, out, THEIRS);
+}
+
+static void lead_a_group(void);
+static void lead_merged(void);
+
+void sl_process_start_group(SlProcess *p, int64_t in, int64_t out, int64_t err, bool merged) {
+    p->in_child = merged ? lead_merged : lead_a_group;
+    sl_process_start(p, in, out, err);
 }
 
 SlString *sl_process_failure(SlProcess *p) {
@@ -378,12 +354,24 @@ static bool fill(Incoming *s) {
         }
         if (got < 0 && errno == EINTR) continue;
         if (got < 0 && errno == EAGAIN) {
+            s->at_once = 0;
             if (sl_fd_wait(s->fd, false, 0) != SL_FD_READY) return false;
             continue;
         }
         close_fd(&s->fd);
         return false;
     }
+}
+
+/* `fill`, for what a `Child` reads, where the task gives way now and then. `drain` doesn't, as `run` stops at `maxOutput`. */
+static bool fill_giving_way(Incoming *s) {
+    if (!fill(s)) return false;
+    if (++s->at_once >= READS_BEFORE_GIVING_WAY) {
+        s->at_once = 0;
+        sl_yield();
+        if (sl_unwinding) return false; /* what was read stays, for whoever reads next */
+    }
+    return true;
 }
 
 int64_t sl_process_handle(SlProcess *p) { return (int64_t)(intptr_t)p; }
@@ -394,7 +382,7 @@ bool sl_process_drain(int64_t handle, int64_t stream, int64_t max) {
     Incoming *s = &p->out[stream];
     while (fill(s)) {
         if ((int64_t)(s->to - s->from) <= max) continue;
-        sl_process_signal(p, true);
+        kill(p->pid, SIGKILL); /* not yet waited for, as `run` waits once this is done. With a group, the rest go when it's dropped */
         close_fd(&s->fd);
         return false;
     }
@@ -424,7 +412,7 @@ SlString *sl_process_read_line(SlProcess *p, int64_t stream) {
             return line;
         }
         const size_t kept = s->to - s->from; /* `fill` can move what's unread to the start */
-        if (!fill(s)) break;
+        if (!fill_giving_way(s)) break;
         searched = s->from + kept;
     }
     if (s->to == s->from) return NULL;
@@ -441,15 +429,17 @@ static SlString *take_all(Incoming *s) {
 
 SlString *sl_process_read(SlProcess *p, int64_t stream) {
     Incoming *s = &p->out[stream];
-    if (s->to == s->from && !fill(s)) return NULL;
+    if (s->to == s->from && !fill_giving_way(s)) return NULL;
     return take_all(s);
 }
 
 static void free_extras(SlProcess *p);
+static bool collect(SlProcess *p, int flags);
+static int pipe_closed_on_exec(int fds[2]);
 
 /* Something to wait on that's ready when either output has something, as the reactor waits on one descriptor at a time: an epoll or a kqueue of the two. */
 static int either_of(SlProcess *p) {
-    if (p->either >= 0) return p->either;
+    if (p->either) return p->either - 1;
 #ifdef __linux__
     const int either = epoll_create1(EPOLL_CLOEXEC);
     if (either < 0) return -1;
@@ -465,9 +455,9 @@ static int either_of(SlProcess *p) {
     for (int i = 0; i < 2; i++) EV_SET(&e[i], p->out[i].fd, EVFILT_READ, EV_ADD, 0, 0, NULL);
     kevent(either, e, 2, NULL, 0, NULL);
 #endif
-    p->either = open_ours(either);
+    p->either = open_ours(either) + 1;
     p->free_more = free_extras;
-    return p->either;
+    return either;
 }
 
 /* Whether a descriptor has something to read, or has ended, now. */
@@ -490,20 +480,20 @@ SlString *sl_process_read_either(SlProcess *p) {
         if (out->fd < 0 && err->fd < 0) return NULL;
         if (out->fd < 0 || err->fd < 0) {
             Incoming *only = out->fd < 0 ? err : out;
-            if (!fill(only) && only->fd >= 0) return NULL; /* cancelled, as the end closes it */
+            if (!fill_giving_way(only) && only->fd >= 0) return NULL; /* cancelled, as the end closes it */
             continue;
         }
         bool any = false;
         for (int i = 0; i < 2; i++) {
             if (readable(p->out[i].fd)) {
-                (void)fill(&p->out[i]);
+                (void)fill_giving_way(&p->out[i]);
                 any = true;
             }
         }
         if (any) continue;
         const int either = either_of(p);
         if (either < 0) {
-            if (!fill(out) && out->fd >= 0) return NULL; /* with nothing to wait on both, stdout alone */
+            if (!fill_giving_way(out) && out->fd >= 0) return NULL; /* with nothing to wait on both, stdout alone */
             continue;
         }
         if (sl_fd_wait(either, false, 0) != SL_FD_READY) return NULL;
@@ -520,25 +510,101 @@ SlString *sl_process_read_either(SlProcess *p) {
 
 int64_t sl_process_read_from(SlProcess *p) { return p->last - 1; }
 
-int64_t sl_process_pid(SlProcess *p) { return p->to < 0 ? -p->to : p->to; }
+int64_t sl_process_pid(SlProcess *p) { return p->pid; }
 
-/* `group: true` is calls of its own, so a program that never asks for a group has none of this in it. */
-static void lead_a_group(void) { setpgid(0, 0); } /* in the child, before it runs anything, and `start` returns only once it has */
+int64_t sl_process_ended(SlProcess *p) {
+    if (p->pid > 0 && !collect(p, WNOHANG)) return -1;
+    return p->code;
+}
 
-void sl_process_want_group(SlProcess *p) { p->in_child = lead_a_group; }
+/*
+ * `group: true`. The child leads a process group of its own, and a guard in that group stops it when this program has gone, however it went, SIGKILL
+ * included. The guard waits on a pipe that only this program could write to, and nothing ever does, so it ends when this program does.
+ *
+ * The guard is `sh`, started with `posix_spawn`, which copies nothing of this program, and placed in the group by `posix_spawn` itself, so `start` returns
+ * with it there or without a guard at all. This program doesn't reap it until the `Child` is dropped, so the group's number, which is the child's pid, can't
+ * be anyone else's until then, even after the child has been waited for: a process that hasn't been reaped is still in its group. That's what lets
+ * `terminate`, `kill` and `signal` send to the group then.
+ *
+ * The child ignores SIGTTIN and SIGTTOU, as a process in a group of its own is in the background on this program's terminal, and one that read from it
+ * would be stopped and wait for good. It gets an error instead, which it says. SIGTTOU ignored lets it change the terminal's settings, which a child
+ * without a group can do anyway.
+ */
+static void lead_a_group(void) {
+    setpgid(0, 0);
+    signal(SIGTTIN, SIG_IGN);
+    signal(SIGTTOU, SIG_IGN);
+}
+
+static void lead_merged(void) {
+    lead_a_group();
+    merge_errors();
+}
+
+static int program_alive[2] = {-1, -1};
+static pthread_once_t alive_once = PTHREAD_ONCE_INIT;
+static void make_program_alive(void) { pipe_closed_on_exec(program_alive); }
+
+/* $1 is the group. `read` ends when the pipe does. The last `kill` ends the guard too. Each text is an array of its own, as a literal would share a section
+ * with the others in this file and stay in a program that never starts a guard. */
+static char GUARD_SCRIPT[] = "read _; kill -s TERM -- -$1; sleep 1; kill -s KILL -- -$1";
+static char GUARD_SH[] = "/bin/sh", GUARD_NAME[] = "sloppy-guard", GUARD_PATH[] = "PATH=/usr/bin:/bin", GUARD_NULL[] = "/dev/null", GUARD_C[] = "-c";
 
 static void free_extras(SlProcess *p) {
-    close_fd(&p->either);
+    if (p->either) {
+        int either = p->either - 1;
+        close_fd(&either);
+    }
     if (p->guard <= 0) return;
-    kill(p->to, SIGKILL); /* what it left in its group, and the guard, which keeps the group's number from being reused until now */
+    kill(-p->group, SIGKILL); /* what it left in its group, and the guard */
     sl_blocking_detached(reap, (void *)(intptr_t)p->guard);
 }
 
 void sl_process_guard(SlProcess *p) {
-    if (p->pid <= 0 || getpgid(p->pid) != p->pid) return;
-    p->guard = start_guard(p->pid);
-    if (p->guard <= 0) return;
-    p->to = -p->pid;
+    if (p->pid <= 0) return;
+    pthread_once(&alive_once, make_program_alive);
+    if (program_alive[0] < 0) return;
+    posix_spawnattr_t attr;
+    posix_spawn_file_actions_t files;
+    if (posix_spawnattr_init(&attr) != 0) return;
+    if (posix_spawn_file_actions_init(&files) != 0) {
+        posix_spawnattr_destroy(&attr);
+        return;
+    }
+    short flags = POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF;
+#ifdef __APPLE__
+    flags |= POSIX_SPAWN_CLOEXEC_DEFAULT; /* only the three below are kept */
+#endif
+    posix_spawnattr_setflags(&attr, flags);
+    posix_spawnattr_setpgroup(&attr, p->pid);
+    /* Every handler this program has goes back to the default, and what would stop the guard before its time is blocked, as `terminate` sends to the
+     * group. Only SIGKILL ends it early. */
+    sigset_t every, held;
+    sigfillset(&every);
+    posix_spawnattr_setsigdefault(&attr, &every);
+    sigemptyset(&held);
+    const int HELD[] = {SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2, SIGPIPE, SIGALRM, SIGTSTP, SIGTTIN, SIGTTOU};
+    for (size_t i = 0; i < sizeof HELD / sizeof HELD[0]; i++) sigaddset(&held, HELD[i]);
+    posix_spawnattr_setsigmask(&attr, &held);
+    posix_spawn_file_actions_adddup2(&files, program_alive[0], 0);
+    posix_spawn_file_actions_addopen(&files, 1, GUARD_NULL, O_WRONLY, 0);
+    posix_spawn_file_actions_adddup2(&files, 1, 2);
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 34)
+    posix_spawn_file_actions_addclosefrom_np(&files, 3);
+#endif
+    char group[24];
+    char *digit = group + sizeof group - 1;
+    *digit = 0;
+    for (unsigned n = (unsigned)p->pid; n || digit == group + sizeof group - 1; n /= 10) *--digit = (char)('0' + n % 10);
+    char *argv[] = {GUARD_SH, GUARD_C, GUARD_SCRIPT, GUARD_NAME, digit, NULL};
+    char *env[] = {GUARD_PATH, NULL};
+    pid_t guard = 0;
+    const int failed = posix_spawn(&guard, GUARD_SH, &files, &attr, argv, env);
+    posix_spawn_file_actions_destroy(&files);
+    posix_spawnattr_destroy(&attr);
+    if (failed || guard <= 0) return; /* no guard: then signals go to the child alone, as without a group */
+    p->guard = guard;
+    p->group = p->pid;
     p->free_more = free_extras;
 }
 
@@ -583,10 +649,10 @@ int64_t sl_process_wait(SlProcess *p) {
     return p->code;
 }
 
-/* With a group and a guard, the group is signalled, which is there for as long as the guard is, after the child itself has gone too. Without the guard, a
- * group whose child is gone may be someone else's by now. */
+/* With a guard, to the group, which is this program's for as long as the guard isn't reaped. Without, to the child, only until it's been waited for. */
 static void send_signal(SlProcess *p, int sig) {
-    if (p->to < 0 || p->pid > 0) kill(p->to, sig);
+    const pid_t to = p->guard > 0 ? -p->group : p->pid;
+    if (to) kill(to, sig);
 }
 
 void sl_process_signal(SlProcess *p, bool hard) { send_signal(p, hard ? SIGKILL : SIGTERM); }
