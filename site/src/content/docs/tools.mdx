@@ -31,7 +31,7 @@ run: {
 }
 ```
 
-Then `sloppy run dev api` runs `dev.slop` with `["api"]`, and `sloppy run seed` runs `tools/seed.slop` with `["--small"]`, from anywhere in the project. An entry runs in the project's root, so its paths are the project's, and `$SLOPPY_FROM` is the directory it was typed in. A word with a `/`, ending in `.slop`, or `.` is a path, and an entry wins over a file of the same name, which `./dev` still reaches. `sloppy run` alone lists the entries. `sloppy check` says when one names a path that isn't there.
+Then `sloppy run dev api` runs `dev.slop` with `["api"]`, and `sloppy run seed` runs `tools/seed.slop` with `["--small"]`, from anywhere in the project. An entry runs in the project's root, so its paths are the project's, and `$SLOPPY_FROM` is the directory it was typed in. A word with a `/`, ending in `.slop`, or `.` is a path, and an entry wins over a file of the same name, which `./dev` still reaches. `sloppy run` alone lists the entries. `sloppy check`, and running that entry, say when one names a path that isn't there, and nothing else stops for it. Only the project's own `run` table counts: a dependency's is never read.
 
 ```sh
 sloppy run --watch books.slop
