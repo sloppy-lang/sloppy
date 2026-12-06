@@ -23,7 +23,7 @@ commit_unseen	compiler/src/sql_lower.odin	traced ? PRELUDE_ENGINE_OTEL : ""	""
 pool_wait_unsaid	compiler/src/prelude_sql_otel.slop	otel.__poolLent(self.id, float(sl_db_clock_ms() - asked) / 1000.0, self.total.get())	let _ = asked
 pool_timeout_uncounted	compiler/src/prelude_sql_otel.slop	if !lent && 	if !lent && false && 
 refused_not_counted	compiler/lib/http.c	    count_refused(status);	    (void)status;
-scheme_always_http	compiler/lib/http_otel.slop	let scheme = if sl_http_answering_tls(request.path, request.headerBlock) { "https" } else { "http" }	let scheme = "http"
+scheme_always_http	compiler/lib/http_otel.slop	let scheme = if sl_http_answering_tls(request.__conn) { "https" } else { "http" }	let scheme = "http"
 metric_not_by_server	compiler/lib/otel.slop	let attributes = server.concat(outcome).add(	let attributes = outcome.add(
 failure_has_a_status	compiler/lib/otel.slop	var outcome = [__part("error.type", sent.failure)]	var outcome = [__part("http.response.status_code", sent.status)]
 send_not_what_it_carries	compiler/lib/otel.slop	return CURRENT.holding(context with { span: Some(span) }, () => span.around(work))	return span.around(work)

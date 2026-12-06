@@ -2716,7 +2716,8 @@ no_bigger_than_older :: proc(t: ^testing.T, base, path: string) {
 programs_without_log :: proc() -> []string {
 	out := make([dynamic]string)
 	for path in list_slop(TESTS_DIR + "/run") {
-		source := load_file(path).text
+		// A program in a directory is every file in it, any of which can use what's cut.
+		source := program_text(path)
 		// What's written for the document it asks for has other functions in it, wherever the prelude's numbers have got to.
 		if strings.contains(source, "import std/openapi") do continue
 		// `fetch` needs `Redacted`, which is part of what's cut.
@@ -2729,6 +2730,23 @@ programs_without_log :: proc() -> []string {
 		append(&out, path)
 	}
 	return out[:]
+}
+
+// The text of a program: its file, or every file under its directory.
+@(private = "file")
+program_text :: proc(path: string) -> string {
+	if strings.has_suffix(path, ".slop") do return load_file(path).text
+	parts := make([dynamic]string)
+	entries, _ := os.read_all_directory_by_path(path, context.allocator)
+	for e in entries {
+		if e.type == .Directory {
+			append(&parts, program_text(e.fullpath))
+		} else if strings.has_suffix(e.name, ".slop") {
+			text, _ := os.read_entire_file(e.fullpath, context.allocator)
+			append(&parts, string(text))
+		}
+	}
+	return strings.concatenate(parts[:])
 }
 
 // What those programs come to with the prelude whole and cut back. The test calling this has set `context.allocator` to its own, which `shorter` and `base`

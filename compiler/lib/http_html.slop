@@ -31,3 +31,12 @@ fn App.replied(self, reply: Reply): Response {
     piece: Html => rawHtml(piece.toString())
   }
 }
+
+fn repliedWith(reply: Reply, render: fn(Status): Response): Response {
+  return match reply {
+    r: Response => r
+    plain: string => text(plain)
+    _: Unhandled => render(.NotFound)
+    piece: Html => rawHtml(piece.toString())
+  }
+}

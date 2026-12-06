@@ -2,8 +2,8 @@
 // and `previous` calls the one it replaced. A program without `resilience` has none of it, not even a field: routes can have a rate limit only here.
 import std/resilience
 
-// What applies to a route besides its handler, which `cors`, `crossOrigin` and `rateLimit` set for the routes added after them.
-pub opaque type Policy = { cors: Cors? = None, anySite: bool = false, preflight: bool = false, limit: Option<fn(Request, fn(Status): Response): Response?> = None }
+// What applies to a route besides its handler, which `cors`, `crossOrigin`, `filter` and `rateLimit` set for the routes added after them.
+pub opaque type Policy = { cors: Cors? = None, anySite: bool = false, preflight: bool = false, run: Ran? = None, limit: Option<fn(Request, fn(Status): Response): Response?> = None }
 
 // Limits how often each client can call the routes added after this, until the end of the group, with `limiter`'s rate for each key. They share the limiter,
 // so a client's calls to any of them count together, and a limiter passed to two `rateLimit`s is shared by both. A call over the limit gets a 429 through `errors`,

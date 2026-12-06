@@ -196,6 +196,11 @@ part_curl() {
     is "cookies in two fields are one header" "a=1; b=2" "$(h2c -H 'cookie: a=1' -H 'cookie: b=2' "http://127.0.0.1:$port/cookies")"
     is "HEAD" "200 0" "$(h2c -I -o /dev/null -w '%{http_code} %{size_download}' "http://127.0.0.1:$port/")"
     is "an event stream" "$(printf 'data: event 0\n\ndata: event 1\n\ndata: event 2\n\n')" "$(h2c "http://127.0.0.1:$port/events?n=3&every=1")"
+    is "behind a filter, a stream's request is still its own" "127.0.0.1 yes none" "$(h2c "http://127.0.0.1:$port/filtered")"
+    is "and over HTTP/1.1" "127.0.0.1 yes none" "$("${CURL[@]}" --http1.1 "http://127.0.0.1:$port/filtered")"
+    # A stream's handler runs on a task of its own, which isn't answering the request, as on master.
+    is "an event stream behind a filter" "$(printf 'data: yes none\n\n')" "$(h2c "http://127.0.0.1:$port/filtered-events")"
+    is "another open stream's request isn't this one's" "held 127.0.0.1 other 127.0.0.1 none" "$(h2c --parallel --parallel-max 2 "http://127.0.0.1:$port/holding" "http://127.0.0.1:$port/other" | sort | tr '\n' ' ' | sed 's/ $//')"
     urls=()
     for i in $(seq 1 200); do urls+=("http://127.0.0.1:$port/slow?ms=$((i % 40))"); done
     is "200 at once on one connection" "200" "$(h2c --parallel --parallel-max 200 "${urls[@]}" | grep -c '^slept')"

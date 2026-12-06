@@ -2049,18 +2049,69 @@ static bool asked_text(HttpConn *c, size_t at, size_t len, SlString *s, SlString
     return same;
 }
 
-/* The connection this task is answering, or NULL if `path` and `request_head` aren't the request it got, as with `App.handle` called in a handler, which mustn't
- * take the connection from under that handler. */
-static HttpConn *answering(SlString *path, SlString *request_head) {
+static int64_t serials;
+
+/* A number for the request a connection has just read, which the `Request` made from it keeps where a program can't reach it. A copy of that request keeps it
+ * too, as a filter's changed one does, whatever its `gone`. A request made with `http.request` has none, and one kept from before on a kept-alive connection
+ * has an older one, so neither is answered on this connection. */
+int64_t sl_http_serial(HttpConn *c) { return c->serial = __atomic_add_fetch(&serials, 1, __ATOMIC_RELAXED); }
+
+/* The connection this task is answering, or NULL if `serial` isn't the number of the request it got, as with `App.handle` called in a handler with a request
+ * made up there, which mustn't take the connection from under that handler. */
+static HttpConn *answering(int64_t serial) {
     HttpConn *c = sl_task_answering(sl_current_task());
-    if (!c) return NULL;
-    const bool asked = asked_text(c, c->head.path_at, c->head.path_len, path, sl_http_path) && asked_text(c, c->head.headers_at, c->head.headers_len, request_head, sl_http_head);
-    return asked ? c : NULL;
+    return c && serial != 0 && c->serial == serial ? c : NULL;
+}
+
+/* The routes filters are around, which `Request.route` reads by number from 1: noted as each route's filters are made, and kept for as long as the program
+ * runs, as a request can outlive its app. */
+typedef struct RouteNote { char *method, *pattern; int64_t method_len, pattern_len, index; } RouteNote;
+static RouteNote *route_notes;
+static int64_t route_notes_len, route_notes_cap;
+static pthread_mutex_t route_notes_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static char *kept_copy(SlString *s) {
+    char *out = malloc((size_t)s->len + 1);
+    if (!out) abort();
+    memcpy(out, s->bytes, (size_t)s->len);
+    return out;
+}
+
+int64_t sl_http_route_note(SlString *method, SlString *pattern, int64_t index) {
+    RouteNote note = {kept_copy(method), kept_copy(pattern), method->len, pattern->len, index};
+    pthread_mutex_lock(&route_notes_lock);
+    if (route_notes_len == route_notes_cap) {
+        route_notes_cap = route_notes_cap ? route_notes_cap * 2 : 16;
+        route_notes = realloc(route_notes, (size_t)route_notes_cap * sizeof *route_notes);
+        if (!route_notes) abort();
+    }
+    route_notes[route_notes_len++] = note;
+    const int64_t id = route_notes_len;
+    pthread_mutex_unlock(&route_notes_lock);
+    return id;
+}
+
+static RouteNote route_noted(int64_t id) {
+    pthread_mutex_lock(&route_notes_lock);
+    const RouteNote note = route_notes[id - 1];
+    pthread_mutex_unlock(&route_notes_lock);
+    return note;
+}
+
+SlString *sl_http_route_method(int64_t id) { const RouteNote n = route_noted(id); return sl_string_copy(n.method, n.method_len); }
+SlString *sl_http_route_pattern(int64_t id) { const RouteNote n = route_noted(id); return sl_string_copy(n.pattern, n.pattern_len); }
+int64_t sl_http_route_index(int64_t id) { return route_noted(id).index; }
+
+/* Whether a request with this number still has the method and path the connection got, for `App.handle`, which gives the connection only to the same request
+ * passed on, and not to one with another path or method made from it. */
+bool sl_http_asked(int64_t serial, SlString *method, SlString *path) {
+    HttpConn *c = answering(serial);
+    return c && asked_text(c, 0, c->head.method_len, method, sl_http_method) && asked_text(c, c->head.path_at, c->head.path_len, path, sl_http_path);
 }
 
 /* The address of the client whose request this task is answering, as text, or nothing for a request with no connection, as from `handle`. */
-SlString *sl_http_client_address(SlString *path, SlString *request_head) {
-    HttpConn *c = answering(path, request_head);
+SlString *sl_http_client_address(int64_t serial) {
+    HttpConn *c = answering(serial);
     struct sockaddr_storage address;
     uint32_t len = sizeof address;
     char text[INET6_ADDRSTRLEN];
@@ -2071,13 +2122,13 @@ SlString *sl_http_client_address(SlString *path, SlString *request_head) {
     return sl_string_copy(text, (int64_t)strlen(text));
 }
 
-bool sl_http_answering_tls(SlString *path, SlString *request_head) {
-    HttpConn *c = answering(path, request_head);
+bool sl_http_answering_tls(int64_t serial) {
+    HttpConn *c = answering(serial);
     return c && c->tls;
 }
 
-SlString *sl_http_answering_protocol(SlString *path, SlString *request_head) {
-    HttpConn *c = answering(path, request_head);
+SlString *sl_http_answering_protocol(int64_t serial) {
+    HttpConn *c = answering(serial);
     static const char VERSIONS[] = "1.12"; /* "1.1" and "2", as an array: see `respond_trailed` */
     return c && c->h2s ? sl_string_copy(VERSIONS + 3, 1) : sl_string_copy(VERSIONS, 3);
 }
@@ -2128,8 +2179,8 @@ void sl_http_h2_offer(int64_t id) {
 }
 
 /* A stream counts as having nothing to do, so a stop ends it at once. Nothing's sent yet: `headers` go with what's first written. */
-int64_t sl_http_stream_open(SlString *headers, SlString *path, SlString *request_head) {
-    HttpConn *c = answering(path, request_head);
+int64_t sl_http_stream_open(SlString *headers, int64_t serial) {
+    HttpConn *c = answering(serial);
     if (!c) return 0;
     if (c->h2s) return http_h2_ops->stream_open(c, headers);
     stream_socket_options(c->fd);
@@ -2461,8 +2512,8 @@ SlString *sl_ws_lines(SlString *head, SlString *chosen) {
 
 /* The connection this task is answering becomes a socket, with `lines` for its `101` beyond what every one says, which go out with `sl_ws_start`. 0, as for a stream, if this isn't
  * that connection's request. */
-int64_t sl_ws_open(SlString *lines, SlString *path, SlString *request_head) {
-    HttpConn *c = answering(path, request_head);
+int64_t sl_ws_open(SlString *lines, int64_t serial) {
+    HttpConn *c = answering(serial);
     if (!c || c->ws) return 0;
     HttpSocket *w = calloc(1, sizeof *w);
     if (!w) return 0;
@@ -3270,7 +3321,7 @@ static int mp_boundary(const char *v, size_t len, char *out) {
     return found < 0 ? 0 : size;
 }
 
-HttpMultipart *sl_http_mp_open(SlString *path, SlString *head, SlString *body, int64_t max_total, int64_t max_parts, int64_t max_part_head, int64_t timeout_ms, SlString *dir) {
+HttpMultipart *sl_http_mp_open(int64_t serial, SlString *head, SlString *body, int64_t max_total, int64_t max_parts, int64_t max_part_head, int64_t timeout_ms, SlString *dir) {
     HttpMultipart *m = calloc(1, sizeof *m);
     if (!m) abort();
     m->state = MP_CONTENT;
@@ -3296,7 +3347,7 @@ HttpMultipart *sl_http_mp_open(SlString *path, SlString *head, SlString *body, i
     if (!m->delim) abort();
     memcpy(m->delim, MP_DASHES, 4);
     memcpy(m->delim + 4, boundary, (size_t)size);
-    HttpConn *c = answering(path, head);
+    HttpConn *c = answering(serial);
     if (c && c->large > 0) {
         if (c->large_taken) {
             mp_fail(m, MP_NOT_SAVED, 0, 0, MP_TAKEN);
@@ -3493,15 +3544,15 @@ SlString *sl_http_mp_why(HttpMultipart *m) { return m->why ? sl_string_copy(m->w
  * A body read a piece at a time as it arrives, for a route that takes `Incoming`: the reader above without the parts. A body within `maxBody` is in `body`
  * already, and a longer one, or one of no stated length, is still on its connection, as for an upload. Over HTTP/2 its stream's window is given back as pieces
  * are taken, so a handler that reads slowly holds its client back. `stream` is the request's connection, from an event stream's, for a reader made on a task
- * other than the one answering, or 0 to find it from `path` and `head`.
+ * other than the one answering, or 0 to find it from the request's number.
  */
-HttpMultipart *sl_http_in_open(int64_t stream, SlString *path, SlString *head, SlString *body, int64_t max_total, int64_t wait_ms) {
+HttpMultipart *sl_http_in_open(int64_t stream, int64_t serial, SlString *body, int64_t max_total, int64_t wait_ms) {
     HttpMultipart *m = calloc(1, sizeof *m);
     if (!m) abort();
     m->raw = true;
     m->state = MP_CONTENT;
     m->wait_ms = wait_ms;
-    HttpConn *c = stream ? (HttpConn *)(intptr_t)stream : answering(path, head);
+    HttpConn *c = stream ? (HttpConn *)(intptr_t)stream : answering(serial);
     if (c && c->large > 0) {
         if (c->large_taken) {
             mp_fail(m, MP_NOT_SAVED, 0, 0, MP_TAKEN);
@@ -3553,8 +3604,8 @@ void sl_http_in_end(HttpMultipart *m) {
     m->c = NULL;
 }
 
-bool sl_http_answering_h2(SlString *path, SlString *head) {
-    HttpConn *c = answering(path, head);
+bool sl_http_answering_h2(int64_t serial) {
+    HttpConn *c = answering(serial);
     return c && c->h2s;
 }
 

@@ -1,0 +1,414 @@
+// Filters: functions around routes. Their scope, after them or in a block, by group, and at the top of the app, where they answer what no route takes; their
+// order; `req.route()` and `filterEach`; answering without the route; changing what goes in and what comes out; a changed path; panics; guards; `errors`;
+// `cors`; `plainCookies`; `HEAD`; versions; static files; and `next` called twice, from another task, or later.
+import std/http { Filter, HttpError, Request, Response, RouteInfo }
+import std/tasks { Atom, TaskLocal, catchPanic }
+
+type Refused: Marshal, HttpError = {}
+type Session = { user: string }
+type Item: Marshal = { name: string }
+
+fn Refused.status(self): http.Status { return .Unauthorized }
+fn Refused.code(self) { return "refused" }
+
+fn auth(request: Request): Result<Session, Refused> {
+  let user = request.header("X-User") else { return Err(Refused {}) }
+  return Ok(Session { user })
+}
+
+let LOCALE: TaskLocal<string> = TaskLocal { name: "locale" }
+
+// Adds its name to `X-Trail` on the way in and an `X-Out` on the way out, so the order shows both ways.
+fn named(name: string): Filter {
+  return (req, next) => next(req.withHeader("X-Trail", "${req.header("X-Trail") ?? ""}${name}")).header("X-Out", name)
+}
+
+fn keyed(req: Request, next: http.Next): Response {
+  if req.header("X-Key") == None { return http.status(.Unauthorized, "no key") }
+  return next(req).header("X-Out", "key")
+}
+
+// A value for the handler, typed, in a `TaskLocal`.
+fn locale(req: Request, next: http.Next): Response {
+  return LOCALE.holding(req.header("Accept-Language") ?? "en", () => next(req))
+}
+
+fn shown(route: RouteInfo?): string {
+  let r = route else { return "none" }
+  return "${r.method} ${r.pattern} #${r.index}"
+}
+
+// The status, then the headers this test is about, in the order sent, then the body.
+fn show(r: Response): string {
+  let kept = r.headers.value.split("\r\n").filter(line => line.startsWith("X-") || line.startsWith("Set-Cookie") || line.startsWith("Access-Control-Allow-Origin") || line.startsWith("Allow") || line.startsWith("Location") || line.startsWith("Vary"))
+  let all = ["${r.status.code}"].concat(kept)
+  return (if r.body.isEmpty() { all } else { all.add(r.body) }).join(" | ")
+}
+
+fn ask(app: http.App, method: string, path: string, headers: List<(string, string)> = [], body: string = ""): string {
+  return show(app.handle(http.request(method, path, body: body, headers: headers.map(h => http.Header { name: h[0], value: h[1] }))))
+}
+
+fn main() {
+  // After it: the routes added after a filter, until the end of the group. One at the top also answers what no route takes, a 404 and a 405, and the first
+  // added runs first. A block's filter is for its block, and one in a group ends with the group, so neither sees those.
+  let scoped = http.app()
+    .get("/before", req => req.header("X-Trail") ?? "-")
+    .filter(named("a"))
+    .get("/a", req => req.header("X-Trail") ?? "-")
+    .filter(named("b")) { b => b
+      .get("/ab/:id", req => "${req.header("X-Trail") ?? "-"} ${req.pattern} ${req.param("id") ?? ""}")
+      .filter(named("c"))
+      .get("/abc", req => req.header("X-Trail") ?? "-")
+    }
+    .get("/a-again", req => req.header("X-Trail") ?? "-")
+    .filter(named("d"))
+  print(ask(scoped, "GET", "/before")) // expect: 200 | -
+  print(ask(scoped, "GET", "/a")) // expect: 200 | X-Out: a | a
+  print(ask(scoped, "GET", "/ab/7")) // expect: 200 | X-Out: b | X-Out: a | ab /ab/:id 7
+  print(ask(scoped, "GET", "/abc")) // expect: 200 | X-Out: c | X-Out: b | X-Out: a | abc
+  print(ask(scoped, "GET", "/a-again")) // expect: 200 | X-Out: a | a
+  print(ask(scoped, "GET", "/nowhere")) // expect: 404 | X-Out: d | X-Out: a | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(ask(scoped, "POST", "/a")) // expect: 405 | Allow: GET | X-Out: d | X-Out: a | {"type":"about:blank","title":"Method Not Allowed","status":405,"code":"method_not_allowed"}
+  // A `HEAD` is the `GET` route's, so its filters see it, as a `HEAD`.
+  print(ask(scoped.filter((req, next) => next(req).header("X-Method", req.method)).get("/head", _ => "h"), "HEAD", "/head")) // expect: 200 | X-Method: HEAD | X-Out: d | X-Out: a | h
+  let blocked = http.app().filter(named("x")) { a => a.get("/x", _ => "x") }
+  print(ask(blocked, "GET", "/x")) // expect: 200 | X-Out: x | x
+  print(ask(blocked, "GET", "/nowhere").slice(0, to: 3)) // expect: 404
+  let grouped = http.api()
+    .group("Admin", prefix: "/admin") { g => g
+      .get("/open", req => Ok(req.request.header("X-Trail") ?? "-"))
+      .filter(named("g"))
+      .get("/stats", req => Ok(req.request.header("X-Trail") ?? "-"))
+      .group("Deep", prefix: "/deep") { d => d.get("/", req => Ok(req.request.header("X-Trail") ?? "-")) }
+    }
+    .get("/outside", req => Ok(req.request.header("X-Trail") ?? "-"))
+  print(ask(grouped.app, "GET", "/admin/open")) // expect: 200 | "-"
+  print(ask(grouped.app, "GET", "/admin/stats")) // expect: 200 | X-Out: g | "g"
+  print(ask(grouped.app, "GET", "/admin/deep")) // expect: 200 | X-Out: g | "g"
+  print(ask(grouped.app, "GET", "/outside")) // expect: 200 | "-"
+  print(ask(grouped.app, "GET", "/admin/nowhere").slice(0, to: 3)) // expect: 404
+
+  // `req.route()`: what a filter is around, with the pattern as written and its place among the routes, `None` for what no route takes. A handler gets what
+  // its filters passed on, and `None` on a route with no filter. `filterEach` makes a filter for each route, once, as it's added.
+  let made = Atom.new(0)
+  let seen = (req: Request, next: http.Next) => next(req).header("X-Route", shown(req.route()))
+  let routed = http.api()
+    .plain("GET", "/plain", req => shown(req.route()))
+    .filter(seen)
+    .group("Users", prefix: "/users") { g => g
+      .filterEach(route => {
+        made.update(n => n + 1)
+        let name = "${route.method} ${route.pattern}"
+        return (req, next) => next(req).header("X-Span", name)
+      })
+      .get("/:id", req => Ok(shown(req.request.route())))
+      .post("/", _ => Ok("made"))
+    }
+  print("${made.get()}") // expect: 2
+  print(ask(routed.app, "GET", "/plain")) // expect: 200 | none
+  print(ask(routed.app, "GET", "/users/7")) // expect: 200 | X-Span: GET /users/:id | X-Route: GET /users/:id #1 | "GET /users/:id #1"
+  print(ask(routed.app, "HEAD", "/users/7")) // expect: 200 | X-Span: GET /users/:id | X-Route: GET /users/:id #1 | "GET /users/:id #1"
+  print(ask(routed.app, "POST", "/users")) // expect: 200 | X-Span: POST /users | X-Route: POST /users #2 | "made"
+  print(ask(routed.app, "GET", "/users/7/x").split(" | ").take(2).join(" | ")) // expect: 404 | X-Route: none
+  print("${made.get()}") // expect: 2
+
+  // Answering without the route, which then never runs, and changing the status and adding a cookie on the way out. A `TaskLocal` carries a value in.
+  let ran = Atom.new(0)
+  let locked = http.app()
+    .filter((req, next) => {
+      if req.header("X-Key") != Some("open") { return http.status(.Unauthorized, "no key") }
+      return (next(req) with { status: .Accepted }).cookie("seen", "1")
+    })
+    .filter(locale)
+    .get("/in", _ => {
+      ran.update(n => n + 1)
+      return "in, ${LOCALE.get() ?? "none"}"
+    })
+  print(ask(locked, "GET", "/in")) // expect: 401 | no key
+  print("${ran.get()}") // expect: 0
+  print(ask(locked, "GET", "/in", headers: [("X-Key", "open"), ("Accept-Language", "nb")])) // expect: 202 | Set-Cookie: seen=1; Path=/; HttpOnly; SameSite=Lax; Secure | in, nb
+  print("${ran.get()}") // expect: 1
+  print(LOCALE.get() ?? "gone after") // expect: gone after
+
+  // `withHeader` replaces the client's header of that name, so every reader of it sees the filter's, and `withoutHeader` takes one off. A response's
+  // header can be read, and taken off.
+  let swapped = http.app()
+    .filter((req, next) => {
+      let r = next(req.withHeader("X-User", "filter").withHeader("x-forwarded-for", "9.9.9.9").withoutHeader("X-Drop-In"))
+      return r.withoutHeader("x-drop").header("X-Was", r.headerValue("X-DROP") ?? "none")
+    })
+    .get("/who", req => {
+      let all = req.headers().filter(h => h.name.lower(ascii: true) == "x-user" || h.name == "X-Drop-In").map(h => "${h.name}=${h.value}").join(",")
+      return http.text("${req.header("x-user") ?? ""} ${all} ${req.clientAddress(proxies: 1) ?? "none"} ${req.clientAddress() ?? "no connection"}").header("X-Drop", "1")
+    })
+  print(ask(swapped, "GET", "/who", headers: [("X-User", "client"), ("x-user", "again"), ("X-Forwarded-For", "6.6.6.6"), ("X-Drop-In", "1")])) // expect: 200 | X-Was: 1 | filter X-User=filter 9.9.9.9 no connection
+  print("${catchPanic(() => http.request("GET", "/").withHeader("X-A", "b\r\nX-B: c")).isErr()}") // expect: true
+
+  // The route is chosen before its filters run. A filter can change a request's query, and its path and method while the route still takes them, and params
+  // are then read from the new path. Another path, or a method the route isn't for, gets the app's 404 through `errors`, with no panic. What no route takes
+  // stays that way, whatever a filter passes on, so a filter that tidies paths can't send a 404 to a route.
+  let moved = http.app()
+    .errors(status => http.status(status, "own ${status.code}"))
+    .filter((req, next) => if req.header("X-To") != None { next(req with { path: req.header("X-To") ?? "/" }) } else if req.header("X-As") != None { next(req with { method: req.header("X-As") ?? "GET" }) } else { next(req with { query: "q=changed" }) })
+    .get("/p/:id", req => "${req.method} ${req.param("id") ?? "none"} ${req.queryParam("q") ?? "-"}")
+    .filter((req, next) => next(req with { path: req.path.lower(ascii: true) }))
+    .get("/q/*", req => "q ${req.param("*") ?? "none"}")
+  print(ask(moved, "GET", "/p/5")) // expect: 200 | GET 5 changed
+  print(ask(moved, "GET", "/p/5", headers: [("X-To", "/p/7")])) // expect: 200 | GET 7 -
+  print(ask(moved, "GET", "/p/5", headers: [("X-To", "/elsewhere/9/x")])) // expect: 404 | own 404
+  print(ask(moved, "GET", "/p/5", headers: [("X-As", "DELETE")])) // expect: 404 | own 404
+  print(ask(moved, "HEAD", "/p/5", headers: [("X-As", "GET")])) // expect: 200 | GET 5 -
+  print(ask(moved, "GET", "/p/5", headers: [("X-As", "HEAD")])) // expect: 200 | HEAD 5 -
+  print(ask(moved, "GET", "/q/ABC")) // expect: 200 | q abc
+  print(ask(moved, "GET", "/Q/abc")) // expect: 404 | own 404
+  print(ask(moved, "GET", "/none", headers: [("X-To", "/p/5")])) // expect: 404 | own 404
+
+  // Guards: a filter runs before them, wherever they were added, so it sees their refusals and can answer before any runs. A guard in a block ends with it.
+  let guardsRan = Atom.new(0)
+  let counted = (request: Request) => {
+    guardsRan.update(n => n + 1)
+    return auth(request)
+  }
+  let guarded = http.api()
+    .guard(counted)
+    .filter((req, next) => if req.header("X-Stop") != None { http.status(.Forbidden, "stopped") } else { next(req).header("X-Seen", "yes") }) { a => a
+      .get("/me", req => Ok(req.ctx.user))
+      .guard(auth)
+      .get("/twice", req => Ok(req.ctx.user))
+    }
+    .get("/plain", req => Ok(req.ctx.user))
+  print(ask(guarded.app, "GET", "/me")) // expect: 401 | X-Seen: yes | {"type":"about:blank","title":"Unauthorized","status":401,"code":"refused"}
+  print(ask(guarded.app, "GET", "/me", headers: [("X-User", "ann")])) // expect: 200 | X-Seen: yes | "ann"
+  print(ask(guarded.app, "GET", "/me", headers: [("X-User", "ann"), ("X-Stop", "1")])) // expect: 403 | stopped
+  print("${guardsRan.get()}") // expect: 2
+  print(ask(guarded.app, "GET", "/twice", headers: [("X-User", "bob")])) // expect: 200 | X-Seen: yes | "bob"
+  print(ask(guarded.app, "GET", "/plain", headers: [("X-User", "cy")])) // expect: 200 | "cy"
+
+  // Panics: one in a handler goes through a filter, which runs its `defer`s, and the server answers the 500 through `errors`. One in a filter, before or after
+  // `next`, is the same. A filter that catches it answers itself.
+  let unwound = Atom.new(0)
+  let panicky = http.app()
+    .errors(status => http.status(status, "own ${status.code}"))
+    .filter((req, next) => {
+      defer unwound.update(n => n + 1)
+      if req.header("X-Before") != None { panic("before") }
+      let r = next(req)
+      if req.header("X-After") != None { panic("after") }
+      return r.header("X-Filtered", "yes")
+    }) { a => a.get("/boom", _ => panic("broken")).get("/fine", _ => "fine") }
+    .filter((req, next) => match catchPanic(() => next(req)) {
+      Ok(r) => r
+      Err(e) => http.status(.ServiceUnavailable, "caught: ${e.message()}")
+    }) { a => a.get("/caught", _ => panic("broken too")) }
+  print(ask(panicky, "GET", "/boom")) // expect: 500 | own 500
+  print(ask(panicky, "GET", "/fine", headers: [("X-Before", "1")])) // expect: 500 | own 500
+  print(ask(panicky, "GET", "/fine", headers: [("X-After", "1")])) // expect: 500 | own 500
+  print(ask(panicky, "GET", "/fine")) // expect: 200 | X-Filtered: yes | fine
+  print("${unwound.get()}") // expect: 4
+  print(ask(panicky, "GET", "/caught")) // expect: 503 | caught: broken too
+
+  // `Unhandled` and the 404 are the app's own, as `errors` says when they're answered, whether it was set before or after the filter.
+  let late = http.app()
+    .filter(named("e")) { a => a.get("/maybe", _ => http.Unhandled {}) }
+    .filter(named("t"))
+    .errors(status => http.status(status, "own ${status.code}"))
+  print(ask(late, "GET", "/maybe")) // expect: 404 | X-Out: e | own 404
+  print(ask(late, "GET", "/nope")) // expect: 404 | X-Out: t | own 404
+
+  // `next` called twice runs the route twice, and from another task it runs there. One kept and called after its request still answers that route.
+  let runs = Atom.new(0)
+  let kept: Atom<http.Next?> = Atom.new(None)
+  let odd = http.app()
+    .filter((req, next) => http.text("${next(req).body}+${next(req).body}")) { a => a
+      .get("/twice", _ => {
+        runs.update(n => n + 1)
+        return "n${runs.get()}"
+      })
+    }
+    .filter((req, next) => {
+      let out = Atom.new("")
+      scope s { s.spawn(() => out.set(next(req).body)) }
+      return http.text("task ${out.get()}")
+    }) { a => a.get("/task/:id", req => "${req.param("id") ?? "?"} ${LOCALE.get() ?? "no locale"}") }
+    .filter((req, next) => {
+      kept.set(Some(next))
+      return next(req)
+    }) { a => a.get("/keep/:id", req => "kept ${req.param("id") ?? "?"}") }
+  print(ask(odd, "GET", "/twice")) // expect: 200 | n1+n2
+  print(LOCALE.holding("fr", () => ask(odd, "GET", "/task/3"))) // expect: 200 | task 3 fr
+  print(ask(odd, "GET", "/keep/1")) // expect: 200 | kept 1
+  if let later = kept.get() {
+    print(show(later(http.request("GET", "/keep/1")))) // expect: 200 | kept 1
+    print(show(later(http.request("GET", "/keep/2")))) // expect: 200 | kept 2
+    print(show(later(http.request("GET", "/other")))) // expect: 404 | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  }
+  // It holds the app, which holds the filter that holds `kept`.
+  kept.set(None)
+
+  // `cors` adds its headers to what a filter answers, so a page on that origin can read its refusal. A preflight is the server's, and so is the 403 for a
+  // request from another site's page, which comes before any filter.
+  let crossing = http.api()
+    .cors(["https://app.example.com"])
+    .filter((req, next) => if req.method == "OPTIONS" { http.status(.Gone, "filtered") } else if req.header("X-Key") == None { http.status(.Unauthorized, "no key") } else { next(req) })
+    .post("/items", _ => Ok("made"))
+  print(ask(crossing.app, "POST", "/items", headers: [("Origin", "https://app.example.com")])) // expect: 401 | Vary: Origin | Access-Control-Allow-Origin: https://app.example.com | no key
+  print(ask(crossing.app, "OPTIONS", "/items", headers: [("Origin", "https://app.example.com"), ("Access-Control-Request-Method", "POST")])) // expect: 204 | Access-Control-Allow-Origin: https://app.example.com | Vary: Origin, Access-Control-Request-Method, Access-Control-Request-Headers
+  print(ask(crossing.app, "POST", "/items", headers: [("Sec-Fetch-Site", "cross-site"), ("Origin", "https://evil.test")]).slice(0, to: 3)) // expect: 403
+
+  // `plainCookies` covers what the routes added before it send, their filters' cookies included, and nothing after it. A filter whose cookie depends on it
+  // takes the setting as an argument.
+  let cookie: Filter = (req, next) => next(req).cookie("f", "1")
+  let handler: http.Handler = _ => http.text("h").cookie("h", "1")
+  print(ask(http.app().plainCookies().filter(cookie).get("/p", handler), "GET", "/p")) // expect: 200 | Set-Cookie: h=1; Path=/; HttpOnly; SameSite=Lax; Secure | Set-Cookie: f=1; Path=/; HttpOnly; SameSite=Lax; Secure | h
+  let inside = http.app().filter(cookie) { a => a.get("/p", handler).plainCookies().get("/q", handler) }
+  print(ask(inside, "GET", "/p")) // expect: 200 | Set-Cookie: h=1; Path=/; HttpOnly; SameSite=Lax | Set-Cookie: f=1; Path=/; HttpOnly; SameSite=Lax | h
+  print(ask(inside, "GET", "/q")) // expect: 200 | Set-Cookie: h=1; Path=/; HttpOnly; SameSite=Lax; Secure | Set-Cookie: f=1; Path=/; HttpOnly; SameSite=Lax; Secure | h
+  print(ask(http.app().filter(cookie).get("/p", handler).plainCookies(), "GET", "/p")) // expect: 200 | Set-Cookie: h=1; Path=/; HttpOnly; SameSite=Lax | Set-Cookie: f=1; Path=/; HttpOnly; SameSite=Lax | h
+  print(ask(http.app().filter(cookie).get("/p", handler).plainCookies(), "GET", "/none").split(" | ").take(2).join(" | ")) // expect: 404 | Set-Cookie: f=1; Path=/; HttpOnly; SameSite=Lax; Secure
+  let hostCookie = (plain: bool) => (req: Request, next: http.Next) => next(req).cookie(if plain { "flash" } else { "__Host-flash" }, "1", secure: !plain)
+  print(ask(http.app().filter(hostCookie(true)).get("/p", _ => "p"), "GET", "/p")) // expect: 200 | Set-Cookie: flash=1; Path=/; HttpOnly; SameSite=Lax | p
+
+  // Static files behind a filter: the file is looked for first, and a client the filter refuses gets the same answer whether it's there or not, so it can't
+  // learn which there are. With a key, a path with no file that no later route takes is the 404, as any other is: through the filters at the top of the app,
+  // and there are none. Health routes are filtered as any route.
+  let files = http.app()
+    .filter(keyed) { a => a.static("/assets", "tests/http_static/public").health("/livez") }
+    .get("/assets/made", _ => "made")
+  for path in ["/assets/README", "/assets/no-such-file", "/assets/.hidden", "/assets/made", "/livez"] {
+    print("${path} ${ask(files, "GET", path).split(" | ").take(2).join(" | ")}")
+  }
+  // expect: /assets/README 401 | no key
+  // expect: /assets/no-such-file 401 | no key
+  // expect: /assets/.hidden 401 | no key
+  // expect: /assets/made 200 | made
+  // expect: /livez 401 | no key
+  let key = [("X-Key", "k")]
+  print(ask(files, "GET", "/assets/README", headers: key).split(" | ").filter(part => part.startsWith("2") || part == "X-Out: key").join(" | ")) // expect: 200 | X-Out: key
+  print(ask(files, "GET", "/assets/no-such-file", headers: key)) // expect: 404 | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(ask(files, "GET", "/livez", headers: key)) // expect: 200 | X-Out: key | {"status":"ok","checks":{}}
+
+  // Versions: each version has the filters where it was added. One that's chosen runs under its own, and a request that's refused, for want of a version, for
+  // one there isn't, or for one before the URL's first, goes through the filters of its first version, so a filter around a whole URL answers first.
+  let versioned = http.api()
+    .versions(["1", "2", "3"], resolve: [http.byHeader("V"), http.byPrefix("/v")])
+    .get("/thing", req => Ok("one ${req.request.header("X-Trail") ?? "-"}"))
+    .filter(keyed) { a => a
+      .filter(named("v"))
+      .get("/thing", req => Ok("two ${req.request.header("X-Trail") ?? "-"}")).since("2")
+      .get("/late", req => Ok("late ${req.request.header("X-Trail") ?? "-"}")).since("2")
+    }
+    .get("/thing", req => Ok("three ${req.request.header("X-Trail") ?? "-"}")).since("3")
+  let k = ("X-Key", "k")
+  print(ask(versioned.app, "GET", "/thing", headers: [("V", "1")])) // expect: 200 | Vary: V | "one -"
+  print(ask(versioned.app, "GET", "/thing", headers: [("V", "2")])) // expect: 401 | Vary: V | no key
+  print(ask(versioned.app, "GET", "/thing", headers: [("V", "2"), k])) // expect: 200 | X-Out: v | X-Out: key | Vary: V | "two v"
+  print(ask(versioned.app, "GET", "/thing", headers: [("V", "3")])) // expect: 200 | Vary: V | "three -"
+  print(ask(versioned.app, "GET", "/v2/thing", headers: [k])) // expect: 200 | X-Out: v | X-Out: key | Vary: V | "two v"
+  print(ask(versioned.app, "GET", "/v2/thing")) // expect: 401 | Vary: V | no key
+  print(ask(versioned.app, "GET", "/thing").split(" | ").take(2).join(" | ")) // expect: 400 | Vary: V
+  print(ask(versioned.app, "GET", "/late", headers: [("V", "1")])) // expect: 401 | Vary: V | no key
+  print(ask(versioned.app, "GET", "/late")) // expect: 401 | Vary: V | no key
+  print(ask(versioned.app, "GET", "/late", headers: [("V", "9")])) // expect: 401 | Vary: V | no key
+  print(ask(versioned.app, "GET", "/late", headers: [("V", "1"), k])) // expect: 404 | X-Out: v | X-Out: key | Vary: V | {"type":"about:blank","title":"Not Found","status":404,"code":"not_found"}
+  print(ask(versioned.app, "GET", "/late", headers: [k]).split(" | ").take(4).join(" | ")) // expect: 400 | X-Out: v | X-Out: key | Vary: V
+  print(ask(versioned.app, "GET", "/v3/late", headers: [k])) // expect: 200 | X-Out: v | X-Out: key | Vary: V | "late v"
+  // `req.route()` for a version is its URL as written, under a prefix too.
+  let urls = http.api()
+    .versions(["1", "2"], resolve: [http.byPrefix("/v")], defaultVersion: "1")
+    .filter(seen)
+    .get("/u", _ => Ok("1"))
+    .get("/u", _ => Ok("2")).since("2")
+  print(ask(urls.app, "GET", "/v2/u")) // expect: 200 | X-Route: GET /u #0 | "2"
+  print(ask(urls.app, "GET", "/u")) // expect: 200 | X-Route: GET /u #0 | "1"
+
+  // Two static routes that overlap, the second behind a filter that turns clients away: a file missing from both gets what one that's there would, so the
+  // refusal says nothing of which files there are. A miss every filter passes on goes through the filters at the top, as any 404 does, those added after the
+  // static routes too.
+  let overlapping = http.app()
+    .filter(named("ids"))
+    .static("/", "tests/http_static/public")
+    .filter(keyed) { a => a.static("/private", "tests/http_static/public") }
+    .filter(named("late"))
+  print(ask(overlapping, "GET", "/private/README")) // expect: 401 | X-Out: ids | no key
+  print(ask(overlapping, "GET", "/private/no-such-file")) // expect: 401 | X-Out: ids | no key
+  print(ask(overlapping, "GET", "/private/no-such-file", headers: key).split(" | ").take(3).join(" | ")) // expect: 404 | X-Out: late | X-Out: ids
+  print(ask(overlapping, "GET", "/no-such-file").split(" | ").take(3).join(" | ")) // expect: 404 | X-Out: late | X-Out: ids
+
+  // A request a page on another site couldn't send, which no route takes, never reaches a filter, as it wouldn't on a route: it gets the app's own answer.
+  let reached = Atom.new(0)
+  let foreignOnly = http.app()
+    .filter((req, next) => {
+      reached.update(n => n + 1)
+      return next(req)
+    })
+    .post("/in", _ => "in")
+  let foreign = [("Sec-Fetch-Site", "cross-site"), ("Origin", "https://elsewhere.example")]
+  print(ask(foreignOnly, "POST", "/nowhere", headers: foreign).slice(0, to: 3)) // expect: 404
+  print(ask(foreignOnly, "POST", "/in", headers: foreign).slice(0, to: 3)) // expect: 403
+  print("${reached.get()}") // expect: 0
+  print(ask(foreignOnly, "POST", "/nowhere").slice(0, to: 3)) // expect: 404
+  print("${reached.get()}") // expect: 1
+
+  // A route's place is how many were added before it, so two with the same pattern, as two `static`s, have places of their own.
+  let places: Atom<List<int>> = Atom.new([])
+  let _ = http.app()
+    .filterEach(route => {
+      places.update(all => all.add(route.index))
+      return (req, next) => next(req)
+    })
+    .static("/", "tests/http_static/public")
+    .static("/", "tests/http_static/public")
+    .get("/*", _ => "star")
+  print(places.get().map(n => "${n}").join(" ")) // expect: 0 1 2
+
+  // A URL's versions in one place share one filter from `filterEach`, made once, with the URL's place among the routes. Where only its first version is
+  // filtered, a request for a version there isn't, or for none, gets that filter's answer, as the chooser's refusal goes through the first version's filters.
+  let makes = Atom.new(0)
+  let once = http.api()
+    .versions(["1", "2"], resolve: [http.byHeader("V")])
+    .filterEach(route => {
+      makes.update(n => n + 1)
+      let name = "${route.pattern} #${route.index}"
+      return (req, next) => next(req).header("X-Each", name)
+    })
+    .get("/w", _ => Ok("1"))
+    .get("/w", _ => Ok("2")).since("2")
+  print("${makes.get()}") // expect: 1
+  print(ask(once.app, "GET", "/w", headers: [("V", "2")])) // expect: 200 | X-Each: /w #0 | Vary: V | "2"
+  let onlyFirst = http.api()
+    .versions(["1", "2"], resolve: [http.byHeader("V")])
+    .filter(keyed) { a => a.get("/o", _ => Ok("1")) }
+    .get("/o", _ => Ok("2")).since("2")
+  print(ask(onlyFirst.app, "GET", "/o", headers: [("V", "2")])) // expect: 200 | Vary: V | "2"
+  print(ask(onlyFirst.app, "GET", "/o", headers: [("V", "1")])) // expect: 401 | Vary: V | no key
+  print(ask(onlyFirst.app, "GET", "/o", headers: [("V", "9")])) // expect: 401 | Vary: V | no key
+  print(ask(onlyFirst.app, "GET", "/o")) // expect: 401 | Vary: V | no key
+
+  // What an Inertia-like package does around every route: a 302 after a `PUT` becomes a 303, a redirect to another origin becomes a 409 that says where,
+  // and a typed route's 400 becomes a redirect back with a cookie saying what failed.
+  let protocol: Filter = (req, next) => {
+    let r = next(req)
+    if req.header("X-Inertia") == None { return r }
+    if let to = r.headerValue("Location"), to.startsWith("https://") {
+      return (r.withoutHeader("Location") with { status: .Conflict }).header("X-Inertia-Location", to)
+    }
+    if r.status == .Found && req.method == "PUT" { return r with { status: .SeeOther } }
+    if r.status == .BadRequest && r.body.contains("\"problems\"") {
+      return http.redirect(req.header("Referer") ?? "/", status: .SeeOther).cookie("errors", "1")
+    }
+    return r
+  }
+  let pages = http.api()
+    .filter(protocol)
+    .plain("PUT", "/save", _ => http.redirect("/saved"))
+    .plain("GET", "/login", _ => http.redirect("https://id.example.com/auth"))
+    .post<Body = Item>("/items", req => Ok(req.body.name))
+    .plainCookies()
+  let inertia = [("X-Inertia", "true")]
+  print(ask(pages.app, "PUT", "/save", headers: inertia)) // expect: 303 | Location: /saved
+  print(ask(pages.app, "PUT", "/save")) // expect: 302 | Location: /saved
+  print(ask(pages.app, "GET", "/login", headers: inertia)) // expect: 409 | X-Inertia-Location: https://id.example.com/auth
+  print(ask(pages.app, "POST", "/items", headers: inertia.add(("Referer", "/items/new")), body: "{}")) // expect: 303 | Location: /items/new | Set-Cookie: errors=1; Path=/; HttpOnly; SameSite=Lax
+  print(ask(pages.app, "POST", "/items", headers: inertia, body: `{"name":"a"}`)) // expect: 200 | "a"
+}

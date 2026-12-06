@@ -48,6 +48,43 @@ A group's routes come after its prefix, and its `/` is the prefix itself.
 
 <Figure id="request-path" />
 
+## Filters
+
+A filter is a function around a route. It gets the request and `next`, which runs the route, and returns the response. So it can change the request, change the response, or answer without calling `next`.
+
+<Sample file="filters.slop" locked="it needs a server" />
+
+`.filter(f)` covers the routes added after it, so `/health` has no id. `.filter(f) { b => ... }` covers only the routes added in its block, so `/returns` can be changed while the shelves are counted. The outer filter runs first: `requestIds` sees the 503 that `readOnly` answered, and adds its header to it. On the way out the order is the reverse. A filter in a group ends with the group, as a guard does. `filter` is on an `App`, an `Api` and a `Group`.
+
+A filter at the top of the app, outside any group or block, also answers what no route takes. So the 404 for `/nowhere` has an id. That's every filter at the top, those added after the last route too. A filter in a group doesn't see those, as the app doesn't keep a group's prefix.
+
+Each route's chain is made once, when the route is added. A route with no filter pays for none.
+
+- A filter runs before the route's guards, and before its path, query and body are decoded. It sees what they refuse as the response.
+- A guard gives a handler a typed `req.ctx`. A filter can't, but a [`TaskLocal`](/library/tasks#TaskLocal) can carry a value, as `REQUEST_ID` does.
+- `Request.withHeader` replaces the client's header of that name, and `Request.withoutHeader` removes it.
+- The route is chosen before its filters run. A filter can change a request's headers, query and body. It can change the path while the route's pattern still matches it, and the params are then read from the new path. It can change the method while the route is still for it, as `HEAD` to `GET` for a `GET` route. Anything else gets the app's 404 through `errors`, and standard error says so once for the route. A request no route took stays that way, whatever a filter passes on, so a filter that tidies paths can't send a 404 to a route.
+- `req.route()` says which route a filter is around: its method, its pattern as written, and its place among the app's routes. The place is how many routes were added before it, from 0, so two `static` routes with the same prefix have places of their own. It's `None` for a request no route took. A handler sees what its filters passed on, so `None` on a route with no filter.
+- `.filterEach(route => filter)` makes a filter for each route as it's added, from what `req.route()` would say. A rate limiter can choose its bucket once, and a tracer its span's name.
+- A `HEAD` request goes through the `GET` route's filters.
+- A panic in a route runs a filter's `defer`s on the way out, and the server answers 500 as usual. `catchPanic(() => next(req))` lets a filter answer itself.
+- For a stream or a WebSocket, `next` returns when it ends. A filter can still refuse one before it starts, but what it changes after that isn't sent.
+- For `static` files, the file is looked for first, and the answer is made the same either way. A path with no file goes through the filters of every `static` route that matches it, in order, and the first that answers without calling `next` gives the answer. So a filter that turns a client away gives the same answer for a file that's there and one that isn't, and tells it nothing about which files there are. If they all call `next`, it's answered as any request no route takes.
+- With versions, the chosen version's filters run, those where it was added. A request whose version is refused, unknown or missing goes through the filters of the version of the URL added first. So where only that version is filtered, a request for an unknown version or for none gets that filter's answer. Every version of a URL has the place of the URL's route, and `filterEach` makes one filter for all of them.
+
+Some settings act before or after filters, wherever they're written:
+
+| Setting | With filters |
+| --- | --- |
+| The 403 for a request from another site | Before them. A request it refuses never reaches a filter, and nor does one from another site that no route takes. |
+| `rateLimit` | Before them, and its 429 has no `cors` headers. |
+| Guards, and decoding the path, query and body | After them. A filter sees what they refuse. |
+| `cors` | Around them. Its headers go on what a filter answers. A preflight isn't filtered. |
+| `errors` | How the app's own errors look when a filter gets them, whether it's set before or after the filter. |
+| `plainCookies` | Around the routes added before it, filters included. |
+
+`.plainCookies()` takes `Secure` off the cookies of the routes added before it, and that includes the cookies their filters set. A filter can't ask whether it's on. A filter that sets a cookie on what no route takes, or on routes added after it, is given the setting as an argument and sets `secure: !plain` itself.
+
 ## Serving
 
 `.listen` binds and serves until the program is stopped:

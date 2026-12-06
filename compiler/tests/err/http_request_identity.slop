@@ -1,0 +1,15 @@
+// What ties a request to its connection, and which route a filter is around, are `http`'s own: a program can't copy them from one request to another, or
+// make them up, so a request it makes can't pass for the one the server got. `gone` can be replaced, and the request stays the connection's.
+import std/http { Request }
+
+fn copied(asked: Request): int {
+  return asked.__conn // error: `http.Request` has no field or method called `__conn`
+}
+
+fn madeUp(): Request {
+  return http.request("GET", "/") with { __conn: 1 } // error: `http.Request` has no field called `__conn`
+}
+
+fn routed(asked: Request): Request {
+  return asked with { __route: 1 } // error: `http.Request` has no field called `__route`
+}

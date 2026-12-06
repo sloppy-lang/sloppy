@@ -1,0 +1,85 @@
+// What an Inertia adapter does around a site's pages, as a package of a user's own, with only what `http` gives any package: a filter, and a `TaskLocal` for
+// what a page is given.
+import std/http { Filter, Request, Response }
+import std/json { Value }
+import std/tasks { Atom, TaskLocal, catchPanic }
+
+// What a site's pages share, which its filter holds.
+pub type Site = {
+  name: string, // also its cookie's
+  fallback: string, // where a failed write goes back to when its `Referer` isn't one of this site's pages
+  origins: List<string>, // what a browser calls this site, as `https://shop.example`
+  plain: bool, // what the app's `plainCookies` says, which a filter is told, as it can't ask
+}
+
+// What the write before this page left for it: a message, and the fields that were wrong.
+pub type Carried = { flash: string?, errors: List<string> }
+
+let CARRIED: TaskLocal<Carried> = TaskLocal { name: "pages.carried" }
+
+// What the write before left, for a page to show.
+pub fn carried(): Carried { return CARRIED.get() ?? Carried { flash: None, errors: [] } }
+
+// A redirect after a write, with a message for the next page.
+pub fn back(to: string, flash: string): Response { return http.redirect(to, status: .SeeOther).header("X-Pages-Flash", flash) }
+
+// The filter for a site's routes. It counts what it answers, which is each site's own.
+pub fn filter(site: Site): Filter {
+  let answered = Atom.new(0)
+  return (req, next) => {
+    answered.update(n => n + 1)
+    let left = req.cookie(site.name)
+    let given = if let value = left { carriedFrom(value) } else { Carried { flash: None, errors: [] } }
+    let response = match catchPanic(() => CARRIED.holding(given, () => next(req))) {
+      Ok(r) => r
+      Err(_) => errorPage(site, .InternalServerError)
+    }
+    var out = if response.status == .NotFound { errorPage(site, .NotFound) } else { response }
+    out = out.header("X-Pages", "${site.name} ${answered.get()}")
+    if let flash = out.headerValue("X-Pages-Flash") {
+      out = out.withoutHeader("X-Pages-Flash").cookie(site.name, "${flash}~", secure: !site.plain)
+    } else if left != None && req.method == "GET" && out.status == .Ok {
+      out = out.cookie(site.name, "", maxAge: Duration.seconds(0), secure: !site.plain)
+    }
+    if req.header("X-Inertia") == None { return out }
+    let code = out.status.code
+    if code >= 300 && code < 400 {
+      let to = out.headerValue("Location") ?? ""
+      if !onSite(site, to) { return (out.withoutHeader("Location") with { status: .Conflict }).header("X-Inertia-Location", to) }
+      if out.status == .Found && (req.method == "PUT" || req.method == "PATCH" || req.method == "DELETE") { return out with { status: .SeeOther } }
+      return out
+    }
+    if req.method != "GET" && out.status == .BadRequest {
+      let fields = problemFields(out.body) else { return out }
+      let referer = req.header("Referer") ?? ""
+      let to = if onSite(site, referer) && !referer.isEmpty() { referer } else { site.fallback }
+      return http.redirect(to, status: .SeeOther).header("X-Pages", "${site.name} ${answered.get()}").cookie(site.name, "~${fields.join("~")}", secure: !site.plain)
+    }
+    return out
+  }
+}
+
+fn errorPage(site: Site, status: http.Status): Response { return http.status(status, "${site.name} error page ${status.code}") }
+
+fn carriedFrom(value: string): Carried {
+  let parts = value.split("~")
+  return Carried { flash: if parts[0].isEmpty() { None } else { Some(parts[0]) }, errors: parts.drop(1) }
+}
+
+fn onSite(site: Site, to: string): bool {
+  if to.startsWith("/") && !to.startsWith("//") { return true }
+  return site.origins.any(origin => to == origin || to.startsWith("${origin}/"))
+}
+
+// The fields of a typed route's 400, from its problem's JSON.
+fn problemFields(body: string): List<string>? {
+  let value = json.parse(body).ok() else { return None }
+  var fields = List.empty<string>()
+  for problem in (value.get("problems") ?? Value.Null).items() {
+    for field in (problem.get("fields") ?? Value.Null).items() {
+      let Value.Text(name) = field else { continue }
+      fields = fields.add(name)
+    }
+  }
+  return Some(fields)
+}

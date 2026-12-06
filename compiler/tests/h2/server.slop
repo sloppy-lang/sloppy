@@ -17,6 +17,8 @@ fn main(args: List<string>): Result<void> {
   let gone = Atom.new(0)
   let events = Atom.new(0)
   let cut = Atom.new(0)
+  let held: Atom<http.Request?> = Atom.new(None)
+  let released = Atom.new(false)
   // The servers, once they're bound, for `/held`.
   let servers = Atom.new(List.empty<http.Server>())
   let file = env.get("H2_FILE") ?? "/dev/null"
@@ -140,6 +142,34 @@ fn main(args: List<string>): Result<void> {
         stream.send("event ${i}")
         sleep(Duration.millis(req.queryParam("every")?.toInt() ?? 10))
       }
+    })
+    // Behind a filter that changes the request, which is still its stream's, so it has an address and can send events, and a request made up in its handler
+    // isn't, so it has none.
+    .filter((req, next) => next(req.withHeader("x-filtered", "yes")))
+    .get("/filtered", req => {
+      let made = http.app().get("/filtered", inner => inner.clientAddress() ?? "none").handle(http.request("GET", "/filtered"))
+      return "${req.clientAddress() ?? "none"} ${req.header("x-filtered") ?? "-"} ${made.body}\n"
+    })
+    .eventStream("/filtered-events", (req, stream) => stream.send("${req.header("x-filtered") ?? "-"} ${req.clientAddress() ?? "none"}"))
+    // Another stream's request, while that stream is still open on the same connection, isn't this one's.
+    .get("/holding", req => {
+      held.set(Some(req))
+      var waited = 0
+      while !released.get() && waited < 400 {
+        sleep(Duration.millis(5))
+        waited += 1
+      }
+      return "held ${req.clientAddress() ?? "none"}\n"
+    })
+    .get("/other", req => {
+      var waited = 0
+      while held.get() == None && waited < 400 {
+        sleep(Duration.millis(5))
+        waited += 1
+      }
+      let other = held.get()?.clientAddress() ?? "none"
+      released.set(true)
+      return "other ${req.clientAddress() ?? "none"} ${other}\n"
     })
   let tls = if cert.isEmpty() { None } else { Some(http.tlsFiles(cert, key)) }
   scope s {

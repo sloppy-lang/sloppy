@@ -1,0 +1,44 @@
+import std/http { Request, Response }
+import std/crypto
+import std/tasks { TaskLocal }
+
+let REQUEST_ID: TaskLocal<string> = TaskLocal { name: "requestId" }
+
+// Each request gets an id, the client's if it sent one. A handler can read it, and the response carries it back.
+fn requestIds(req: Request, next: http.Next): Response {
+  let id = req.header("X-Request-Id") ?? crypto.randomBytes(8).toHex()
+  return REQUEST_ID.holding(id, () => next(req)).header("X-Request-Id", id)
+}
+
+// While the shelves are counted, nothing can be changed.
+fn readOnly(req: Request, next: http.Next): Response {
+  if req.method != "GET" { return http.status(.ServiceUnavailable, "back soon") }
+  return next(req)
+}
+
+fn routes() {
+  return http.api()
+    .get("/health", _ => Ok("up"))
+    .filter(requestIds)
+    .get("/books", _ => Ok("2 books, asked by ${REQUEST_ID.get() ?? "?"}"))
+    .filter(readOnly) { b => b
+      .post("/loans", _ => Ok("lent"))
+    }
+    .post("/returns", _ => Ok("returned"))
+}
+
+fn main() {
+  let api = routes()
+  let id = [http.Header { name: "X-Request-Id", value: "r-17" }]
+  let asked = [
+    http.request("GET", "/health", headers: id),
+    http.request("GET", "/books", headers: id),
+    http.request("POST", "/loans", headers: id),
+    http.request("POST", "/returns", headers: id),
+    http.request("GET", "/nowhere", headers: id),
+  ]
+  for request in asked {
+    let answer = api.app.handle(request)
+    print("${request.method} ${request.path}\n${answer.status} ${answer.body} ${answer.headerValue("X-Request-Id") ?? "(no id)"}\n")
+  }
+}

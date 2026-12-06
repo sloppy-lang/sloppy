@@ -1,0 +1,41 @@
+// A rate limit written as a filter, as a package could hand one out, beside `rateLimit`, which is still there: a client's calls to a block's routes count
+// together, one over is a 429 that says when to come back, `cors` lets a page read it, and `rateLimit` comes before any filter.
+import std/http { Filter, Request }
+import std/resilience { KeyedLimiter }
+
+fn limited(limiter: KeyedLimiter, key: fn(Request): string): Filter {
+  return (req, next) => {
+    let over = limiter.tryAcquire(key(req)).err() else { return next(req) }
+    return http.status(.TooManyRequests, "slow down").header("Retry-After", "${over.retryAfterSeconds()}")
+  }
+}
+
+fn show(r: http.Response): string {
+  let kept = r.headers.value.split("\r\n").filter(line => line.startsWith("Retry-After") || line.startsWith("Access-Control-Allow-Origin") || line.startsWith("X-"))
+  return ["${r.status.code}"].concat(kept).add(r.body).join(" | ")
+}
+
+fn ask(app: http.App, path: string, user: string) {
+  print(show(app.handle(http.request("GET", path, headers: [http.Header { name: "X-User", value: user }, http.Header { name: "Origin", value: "https://app.example.com" }]))))
+}
+
+fn main() {
+  let perUser = resilience.keyedLimiter("users", rate: 1, per: Duration.minutes(1))
+  let shared = resilience.keyedLimiter("shared", rate: 1, per: Duration.minutes(1))
+  let app = http.app()
+    .cors(["https://app.example.com"])
+    .filter(limited(perUser, req => req.header("X-User") ?? "")) { a => a
+      .get("/a", _ => "a")
+      .get("/b", _ => "b")
+    }
+    .get("/open", _ => "open")
+    .rateLimit(shared, key: req => req.header("X-User") ?? "")
+    .filter((req, next) => next(req).header("X-Filtered", "yes")) { a => a.get("/both", _ => "both") }
+  ask(app, "/a", "ann") // expect: 200 | Access-Control-Allow-Origin: https://app.example.com | a
+  ask(app, "/b", "ann") // expect: 429 | Retry-After: 60 | Access-Control-Allow-Origin: https://app.example.com | slow down
+  ask(app, "/b", "bob") // expect: 200 | Access-Control-Allow-Origin: https://app.example.com | b
+  ask(app, "/open", "ann") // expect: 200 | Access-Control-Allow-Origin: https://app.example.com | open
+  ask(app, "/both", "ann") // expect: 200 | X-Filtered: yes | Access-Control-Allow-Origin: https://app.example.com | both
+  // `rateLimit` refuses before the filter runs, and before `cors`, as it always has.
+  ask(app, "/both", "ann") // expect: 429 | Retry-After: 60 | {"type":"about:blank","title":"Too Many Requests","status":429,"code":"too_many_requests","detail":"this client has sent too many requests: the next can go in 60 s"}
+}

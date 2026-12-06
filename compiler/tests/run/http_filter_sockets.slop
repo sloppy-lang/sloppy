@@ -1,0 +1,137 @@
+// Filters over a real socket. A request a filter passes on, changed, with another `gone` too, is still the one the connection got, so a stream, a WebSocket, an
+// upload and a body read as it comes work behind one, and `clientAddress` gives the client's, but in a stream's or a socket's handler, which runs on a task
+// of its own. A request passed to `handle` as it came keeps the connection; one made up in a handler, even with the same head or the same `gone`, or made from
+// it with another path, doesn't, so `handle` can't take the connection from under that handler. Several requests on one kept connection are each their own,
+// and a request from another connection isn't this one's.
+import std/http { Filter, Request }
+import std/tasks { Atom, Cancel, TaskLocal }
+
+link "support/http_client.c"
+
+extern "support/http_client.h" {
+  fn client_exchange(port: int, request: string): string
+}
+
+type Card = { name: string, file: http.Upload }
+
+let LOCALE: TaskLocal<string> = TaskLocal { name: "locale" }
+
+fn main() {
+  let kept: Atom<Request?> = Atom.new(None)
+  let held: Atom<Request?> = Atom.new(None)
+  let released = Atom.new(false)
+  let inner = http.app()
+    .eventStream("/feed", (req, stream) => stream.send("inner stream ${req.header("X-Internal") ?? "-"}"))
+    .get("/self", req => "inner ${req.clientAddress() ?? "none"} ${req.header("X-Internal") ?? "-"}")
+    .get("/addr", req => req.clientAddress() ?? "none")
+    .get("/elsewhere", req => req.clientAddress() ?? "none")
+  let filter: Filter = (req, next) => {
+    if req.header("X-Refuse") != None { return http.status(.Forbidden, "refused") }
+    // A deadline of the filter's own, in place of the client's `gone`, which leaves the request the connection's.
+    let deadline = Cancel.after(Duration.seconds(30))
+    return LOCALE.holding("de", () => next(req.withHeader("X-Trail", "s").withHeader("X-Forwarded-For", "9.9.9.9") with { gone: deadline })).header("X-Late", "1")
+  }
+  let api = http.api()
+    .withLimits(http.defaultLimits() with { maxBody: 64 })
+    .filter(filter)
+    .eventStream("/events", (req, stream) => {
+      stream.send("${req.request.header("X-Trail") ?? "-"} ${LOCALE.get() ?? "none"} ${req.request.clientAddress() ?? "none"}")
+      return Ok()
+    })
+    .webSocket("/socket", (req, socket) => {
+      socket.send("${req.request.header("X-Trail") ?? "-"} ${req.request.clientAddress() ?? "none"}")
+      return Ok()
+    })
+    .upload<Body = Card>("/cards", req => Ok("${req.body.name} ${req.body.file.size} ${req.request.header("X-Trail") ?? "-"}"))
+  let app = api.app
+    .receive("/in", (req, body) => {
+      var bytes = 0
+      while let piece = body.read().ok() ?? None { bytes += piece.length }
+      return "${req.header("X-Trail") ?? "-"} ${bytes} ${req.clientAddress() ?? "no address"} ${req.clientAddress(proxies: 1) ?? "none"}"
+    })
+    .duplex("/chat", (req, body, events) => {
+      var bytes = 0
+      while let piece = body.read().ok() ?? None { bytes += piece.length }
+      events.send("${req.header("X-Trail") ?? "-"} ${bytes}")
+    })
+    // A request made up in a handler, with the connection's own head after a line of its own, or with none, isn't the connection's: its stream isn't sent,
+    // and it has no address.
+    .get("/feed", req => {
+      let r = inner.handle(http.request("GET", "/feed", headers: [http.Header { name: "X-Internal", value: "1" }].concat(req.headers())))
+      return "outer ${r.status.code} ${req.clientAddress() ?? "none"}"
+    })
+    .get("/self", req => {
+      let made = inner.handle(http.request("GET", "/self", headers: [http.Header { name: "X-Internal", value: "1" }].concat(req.headers())))
+      let bare = inner.handle(http.request("GET", "/self"))
+      return "outer -> ${made.body} / ${bare.body}"
+    })
+    // Passed to `handle` as it came, or with another `gone`, it's still the connection's. With another path, or made up with this one's `gone`, it isn't.
+    .get("/addr", req => {
+      let same = inner.handle(req).body
+      let regone = inner.handle(req with { gone: Cancel.new() }).body
+      let moved = inner.handle(req with { path: "/elsewhere" }).body
+      let made = inner.handle(http.request("GET", "/addr") with { gone: req.gone }).body
+      return "${same} ${regone} ${moved} ${made}"
+    })
+    // On a kept connection, a request from before is no longer the one it's answering, though it's for the same path with the same head.
+    .get("/again", req => {
+      if let before = kept.get() { return "again ${req.clientAddress() ?? "none"} ${before.clientAddress() ?? "none"}" }
+      kept.set(Some(req))
+      return "first ${req.clientAddress() ?? "none"}"
+    })
+    // A request held by another connection's handler isn't this one's.
+    .get("/hold", req => {
+      held.set(Some(req))
+      while !released.get() { sleep(Duration.millis(5)) }
+      return "held ${req.clientAddress() ?? "none"}"
+    })
+    .get("/other", req => {
+      let other = held.get()?.clientAddress() ?? "none"
+      released.set(true)
+      return "other ${req.clientAddress() ?? "none"} ${other}"
+    })
+  let file = "f".repeat(300)
+  let form = "--b\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\nAda\r\n--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f.bin\"\r\n\r\n${file}\r\n--b--\r\n"
+  let upgrade = "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+  let server = http.bind("127.0.0.1", 0).expect("binding")
+  let port = server.port
+  scope s {
+    s.spawn(() => {
+      defer server.stop()
+      print(exchange(port, "GET /events HTTP/1.1\r\nHost: t\r\nX-Forwarded-For: 1.1.1.1\r\nConnection: close\r\n\r\n")) // expect: 200 OK | data: s de none
+      print(exchange(port, "GET /events HTTP/1.1\r\nHost: t\r\nX-Refuse: 1\r\nConnection: close\r\n\r\n")) // expect: 403 Forbidden | refused
+      print(exchange(port, "GET /socket HTTP/1.1\r\nHost: t\r\n${upgrade}\r\n").split(" | ")[0]) // expect: 101 Switching Protocols
+      print("${client_exchange(port, "GET /socket HTTP/1.1\r\nHost: t\r\n${upgrade}\r\n").contains("s none")}") // expect: true
+      print(exchange(port, "GET /socket HTTP/1.1\r\nHost: t\r\nX-Refuse: 1\r\nConnection: close\r\n${upgrade}\r\n")) // expect: 403 Forbidden | refused
+      print(exchange(port, "POST /cards HTTP/1.1\r\nHost: t\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: ${form.length}\r\nConnection: close\r\n\r\n${form}")) // expect: 200 OK | X-Late: 1 | "Ada 300 s"
+      print(exchange(port, "POST /in HTTP/1.1\r\nHost: t\r\nContent-Length: 300\r\nX-Forwarded-For: 1.1.1.1\r\nConnection: close\r\n\r\n${file}")) // expect: 200 OK | X-Late: 1 | s 300 127.0.0.1 9.9.9.9
+      print(exchange(port, "POST /chat HTTP/1.1\r\nHost: t\r\nContent-Length: 300\r\nConnection: close\r\n\r\n${file}")) // expect: 200 OK | data: s 300
+      print(exchange(port, "GET /feed HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")) // expect: 200 OK | X-Late: 1 | outer 200 127.0.0.1
+      print(exchange(port, "GET /self HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")) // expect: 200 OK | X-Late: 1 | outer -> inner none 1 / inner none -
+      print(exchange(port, "GET /addr HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")) // expect: 200 OK | X-Late: 1 | 127.0.0.1 127.0.0.1 none none
+      let both = client_exchange(port, "GET /again HTTP/1.1\r\nHost: t\r\n\r\nGET /again HTTP/1.1\r\nHost: t\r\n\r\n")
+      print(both.split("\r\n").filter(line => line.startsWith("HTTP/") || line.startsWith("first") || line.startsWith("again") || line.startsWith("X-")).join(" | "))
+      // expect: HTTP/1.1 200 OK | X-Late: 1 | first 127.0.0.1HTTP/1.1 200 OK | X-Late: 1 | again 127.0.0.1 none
+      let holding = Atom.new("")
+      scope t {
+        t.spawn(() => holding.set(exchange(port, "GET /hold HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")))
+        while held.get() == None { sleep(Duration.millis(5)) }
+        print(exchange(port, "GET /other HTTP/1.1\r\nHost: t\r\nConnection: close\r\n\r\n")) // expect: 200 OK | X-Late: 1 | other 127.0.0.1 none
+      }
+      print(holding.get()) // expect: 200 OK | X-Late: 1 | held 127.0.0.1
+    })
+    app.serve(server)
+  }
+  kept.set(None)
+  held.set(None)
+}
+
+// The status line, the `X-` headers, and the body, with an event's own line ends shown.
+fn exchange(port: int, request: string): string {
+  let reply = client_exchange(port, request)
+  let parts = reply.splitOnce("\r\n\r\n") ?? (reply, "")
+  let lines = parts[0].split("\r\n")
+  let kept = lines.drop(1).filter(line => line.startsWith("X-") && !line.startsWith("X-Accel") && !line.startsWith("X-Content"))
+  let body = parts[1].trim(ascii: true)
+  return [lines[0].stripPrefix("HTTP/1.1 ") ?? lines[0]].concat(kept).add(body).join(" | ")
+}

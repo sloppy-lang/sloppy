@@ -1,0 +1,64 @@
+// A package of a user's own, `pages`, that does what an Inertia adapter needs, with filters: a 302 after a `PUT`, `PATCH` or `DELETE` becomes a 303, a
+// redirect to another origin a 409 that says where, a typed route's 400 a redirect back with the fields in a cookie, and a flash message a cookie too. What a
+// cookie carries is given to the next page, typed, through the package's task-local value, and cleared. A 404 and a panic get the site's error page. Each site's
+// filter has state of its own. What no route takes goes through the filter at the top of the app, so a 404 under `/admin` gets the shop's page.
+import pages
+import std/http { Response }
+
+type Item: Marshal = { name: string }
+
+fn page(name: string): string {
+  let c = pages.carried()
+  return "${name} flash=${c.flash ?? "-"} errors=${c.errors.join(",")}"
+}
+
+// The status, then the headers this test is about, in the order sent, then the body.
+fn show(r: Response): string {
+  let kept = r.headers.value.split("\r\n").filter(line => line.startsWith("X-") || line.startsWith("Set-Cookie") || line.startsWith("Location"))
+  let all = ["${r.status.code}"].concat(kept)
+  return (if r.body.isEmpty() { all } else { all.add(r.body) }).join(" | ")
+}
+
+fn ask(app: http.App, method: string, path: string, headers: List<(string, string)> = [], body: string = ""): string {
+  return show(app.handle(http.request(method, path, body: body, headers: headers.map(h => http.Header { name: h[0], value: h[1] }))))
+}
+
+fn main() {
+  let shop = pages.Site { name: "shop", fallback: "/", origins: ["https://shop.example"], plain: true }
+  let admin = pages.Site { name: "admin", fallback: "/admin/home", origins: [], plain: true }
+  let api = http.api()
+    .filter(pages.filter(admin)) { a => a
+      .group("Admin", prefix: "/admin") { g => g
+        .plain("GET", "/home", _ => page("admin"))
+        .post<Body = Item>("/items", req => Ok(req.body.name))
+      }
+    }
+    .filter(pages.filter(shop))
+    .plain("GET", "/", _ => page("home"))
+    .plain("PUT", "/save", _ => http.redirect("/saved"))
+    .plain("DELETE", "/items/1", _ => http.redirect("/items"))
+    .plain("POST", "/done", _ => pages.back("/", "saved"))
+    .plain("GET", "/login", _ => http.redirect("https://id.example.com/auth"))
+    .plain("GET", "/shop", _ => http.redirect("https://shop.example/cart"))
+    .post<Body = Item>("/items", req => Ok(req.body.name))
+    .plain("GET", "/boom", _ => panic("broken"))
+    .plainCookies()
+  let app = api.app
+  let inertia = [("X-Inertia", "true")]
+  print(ask(app, "GET", "/", headers: inertia)) // expect: 200 | X-Pages: shop 1 | home flash=- errors=
+  print(ask(app, "PUT", "/save", headers: inertia)) // expect: 303 | Location: /saved | X-Pages: shop 2
+  print(ask(app, "PUT", "/save")) // expect: 302 | Location: /saved | X-Pages: shop 3
+  print(ask(app, "DELETE", "/items/1", headers: inertia)) // expect: 303 | Location: /items | X-Pages: shop 4
+  print(ask(app, "GET", "/login", headers: inertia)) // expect: 409 | X-Pages: shop 5 | X-Inertia-Location: https://id.example.com/auth
+  print(ask(app, "GET", "/shop", headers: inertia)) // expect: 302 | Location: https://shop.example/cart | X-Pages: shop 6
+  print(ask(app, "POST", "/items", headers: inertia.add(("Referer", "/items/new")), body: "{}")) // expect: 303 | Location: /items/new | X-Pages: shop 7 | Set-Cookie: shop=~name; Path=/; HttpOnly; SameSite=Lax
+  print(ask(app, "POST", "/items", headers: inertia, body: `{"name":"a"}`)) // expect: 200 | X-Pages: shop 8 | "a"
+  print(ask(app, "GET", "/", headers: [("Cookie", "shop=~name")])) // expect: 200 | X-Pages: shop 9 | Set-Cookie: shop=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax | home flash=- errors=name
+  print(ask(app, "POST", "/done", headers: inertia)) // expect: 303 | Location: / | X-Pages: shop 10 | Set-Cookie: shop=saved~; Path=/; HttpOnly; SameSite=Lax
+  print(ask(app, "GET", "/", headers: [("Cookie", "shop=saved~")])) // expect: 200 | X-Pages: shop 11 | Set-Cookie: shop=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax | home flash=saved errors=
+  print(ask(app, "GET", "/nowhere")) // expect: 404 | X-Pages: shop 12 | shop error page 404
+  print(ask(app, "GET", "/boom")) // expect: 500 | X-Pages: shop 13 | shop error page 500
+  print(ask(app, "POST", "/admin/items", headers: inertia.add(("Referer", "https://elsewhere.example/")), body: "{}")) // expect: 303 | Location: /admin/home | X-Pages: admin 1 | Set-Cookie: admin=~name; Path=/; HttpOnly; SameSite=Lax
+  print(ask(app, "GET", "/admin/home", headers: [("Cookie", "admin=~name")])) // expect: 200 | X-Pages: admin 2 | Set-Cookie: admin=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax | admin flash=- errors=name
+  print(ask(app, "GET", "/admin/nowhere")) // expect: 404 | X-Pages: shop 14 | shop error page 404
+}

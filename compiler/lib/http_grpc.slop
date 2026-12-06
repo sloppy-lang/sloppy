@@ -92,7 +92,7 @@ fn App.grpcMethod(self, path: string, method: grpcWire.Method, maxMessage: int):
     if let refused = grpcRefusal(request) { return refused }
     let left = if let raw = request.header("grpc-timeout") { grpcWire.__timeout(raw.trim(ascii: true)) } else { None }
     let call = grpcWire.__call(grpcMetadata(request), left, maxMessage)
-    let streams = sl_http_answering_h2(request.path, request.headerBlock)
+    let streams = sl_http_answering_h2(request.__conn)
     // Over HTTP/1.1, where a client sends all of its body before it reads, the body is read to its end first, as for `duplex`.
     let whole = if streams { request.bytes } else {
       let first = incomingOf(0, request, limits)
@@ -138,7 +138,7 @@ fn grpcWhole(body: Incoming, maxMessage: int): Result<Bytes, GrpcUnread> {
 // cancels, with its replies sent as they're made and its status in the trailers. A call that sent nothing is answered by the head the
 // returned response is, which has its status.
 fn runGrpc(request: Request, streams: bool, call: grpcWire.Call, method: grpcWire.Method, limits: ReceiveLimits): Response? {
-  let conn = sl_http_stream_open("Content-Type: application/grpc\r\n", request.path, request.headerBlock)
+  let conn = sl_http_stream_open("Content-Type: application/grpc\r\n", request.__conn)
   if conn == 0 { return Some(grpcAnswer([("grpc-status", "14"), ("grpc-message", "the request isn't on a connection")])) }
   let answer: Atom<Response?> = Atom.new(None)
   defer sl_http_stream_end(conn)
@@ -217,7 +217,7 @@ fn App.grpcWebMethod(self, path: string, method: grpcWire.Method, maxMessage: in
     let text = kind.startsWith("application/grpc-web-text")
     let left = if let raw = request.header("grpc-timeout") { grpcWire.__timeout(raw.trim(ascii: true)) } else { None }
     let call = grpcWire.__call(grpcMetadata(request).filter(line => line[0] != "x-grpc-web"), left, maxMessage)
-    let streams = sl_http_answering_h2(request.path, request.headerBlock)
+    let streams = sl_http_answering_h2(request.__conn)
     // Over HTTP/1.1 the body is read to its end first, as for `grpc`, and out of base64 as it comes.
     let whole = if streams { request.bytes } else {
       let first = incomingOf(0, request, limits)
@@ -317,7 +317,7 @@ fn Unbased.end(self): Result<Bytes, grpcWire.Failed> {
 fn runGrpcWeb(request: Request, kind: string, cors: Cors?, streams: bool, call: grpcWire.Call, method: grpcWire.Method, limits: ReceiveLimits): Response? {
   let head = "Content-Type: ${kind}\r\n${corsLines(cors, request)}"
   let text = kind.startsWith("application/grpc-web-text")
-  let conn = sl_http_stream_open(head, request.path, request.headerBlock)
+  let conn = sl_http_stream_open(head, request.__conn)
   if conn == 0 { return Some(grpcWebHead(kind, [("grpc-status", "14"), ("grpc-message", "the request isn't on a connection")])) }
   let answer: Atom<Response?> = Atom.new(None)
   defer sl_http_stream_end(conn)

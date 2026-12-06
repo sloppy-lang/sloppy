@@ -115,9 +115,9 @@ bool sl_http_respond_file(HttpConn *c, int64_t status, SlString *headers, SlStri
 void sl_http_sends_files(void); /* called by what makes such a response, so a program that never does has none of what sends one */
 
 /* A response with no end, from a connection's own task and the one it spawns to write it. */
-bool sl_http_answering_tls(SlString *path, SlString *request_head); /* whether the connection this task is answering is over TLS */
+bool sl_http_answering_tls(int64_t serial); /* whether the connection this task is answering is over TLS */
 int64_t sl_http_refused(int64_t status); /* how many have been turned away with this status before a handler could see them */
-int64_t sl_http_stream_open(SlString *headers, SlString *path, SlString *request_head); /* what the rest take, a number so it can cross into a task, or 0 */
+int64_t sl_http_stream_open(SlString *headers, int64_t serial); /* what the rest take, a number so it can cross into a task, or 0 */
 bool sl_http_stream_unsent(int64_t stream);
 void sl_http_stream_chunked(int64_t stream);
 void sl_http_stream_last_chunk(int64_t stream);
@@ -133,7 +133,7 @@ void sl_http_stream_end(int64_t stream);
 int64_t sl_ws_refusal(SlString *method, SlString *head, SlString *origins); /* the status to refuse a handshake with, or 0 */
 SlString *sl_ws_chosen(SlString *head, SlString *protocols); /* the subprotocol, or nothing */
 SlString *sl_ws_lines(SlString *head, SlString *chosen); /* what its `101` says */
-int64_t sl_ws_open(SlString *lines, SlString *path, SlString *request_head); /* as sl_http_stream_open */
+int64_t sl_ws_open(SlString *lines, int64_t serial); /* as sl_http_stream_open */
 bool sl_ws_unsent(int64_t sock);
 bool sl_ws_stopping(int64_t sock);
 bool sl_ws_start(int64_t sock);
@@ -148,7 +148,7 @@ void sl_ws_end(int64_t sock);
 /* A `multipart/form-data` body, a part at a time, from the task answering the request it came with. `body` is the request's, and if it's a large one still on its
  * connection it's read from there as it arrives. A reader that can't go on says why through `failed`, and then stays that way. */
 typedef struct HttpMultipart HttpMultipart;
-HttpMultipart *sl_http_mp_open(SlString *path, SlString *request_head, SlString *body, int64_t max_total, int64_t max_parts, int64_t max_part_head, int64_t timeout_ms, SlString *dir);
+HttpMultipart *sl_http_mp_open(int64_t serial, SlString *request_head, SlString *body, int64_t max_total, int64_t max_parts, int64_t max_part_head, int64_t timeout_ms, SlString *dir);
 void sl_http_mp_free(HttpMultipart *m);
 int64_t sl_http_mp_next(HttpMultipart *m); /* 1 at the next part, 0 after the last, -1 once it's failed. Parks */
 SlString *sl_http_mp_name(HttpMultipart *m);
@@ -165,10 +165,10 @@ void sl_http_mp_end(HttpMultipart *m); /* removes the files it saved, unless the
 SlString *sl_http_upload_problem(int64_t status, SlString *code, SlString *limit, int64_t most, SlString *detail); /* what a client is sent for an `UploadError` */
 /* The same reader for a body read as it is, a piece at a time, for `Incoming`, from any task of its handler's until `end`. `stream` is the connection, or 0 to find it
  * from the request, and `wait_ms` how long a piece may take, or 0 for `readTimeout`. */
-HttpMultipart *sl_http_in_open(int64_t stream, SlString *path, SlString *request_head, SlString *body, int64_t max_total, int64_t wait_ms);
+HttpMultipart *sl_http_in_open(int64_t stream, int64_t serial, SlString *body, int64_t max_total, int64_t wait_ms);
 SlString *sl_http_in_read(HttpMultipart *m, int64_t most); /* what's arrived, up to `most`, or nothing at the end or on a failure. Parks */
 void sl_http_in_end(HttpMultipart *m);
-bool sl_http_answering_h2(SlString *path, SlString *request_head);
+bool sl_http_answering_h2(int64_t serial);
 
 /* Text helpers that don't need the connection, so a `Request` can outlive it. */
 bool sl_http_match(SlString *pattern, SlString *path);
@@ -177,7 +177,13 @@ SlString *sl_http_header(SlString *head, SlString *name);
 SlString *sl_http_problem(int64_t status, SlString *title, SlString *detail); /* a problem's JSON, as `http.problemFor` makes it */
 SlString *sl_http_own_problem(int64_t status); /* the same, for a status the server gives by itself */
 SlString *sl_http_own_problem_saying(int64_t status, SlString *detail); /* and why */
-SlString *sl_http_client_address(SlString *path, SlString *request_head); /* or nothing */
+SlString *sl_http_client_address(int64_t serial); /* or nothing */
+int64_t sl_http_serial(HttpConn *c); /* a new number for the request it has just read */
+bool sl_http_asked(int64_t serial, SlString *method, SlString *path); /* whether that request still has this method and path */
+int64_t sl_http_route_note(SlString *method, SlString *pattern, int64_t index); /* a number for a route a filter is around, from 1 */
+SlString *sl_http_route_method(int64_t id);
+SlString *sl_http_route_pattern(int64_t id);
+int64_t sl_http_route_index(int64_t id);
 int64_t sl_http_cross_site(SlString *method, SlString *head); /* 0, or why a page on another site can't send this */
 SlString *sl_http_cross_site_problem(int64_t why, SlString *shown); /* the 403 that says so, if `shown` is the usual one */
 SlString *sl_http_header_name(SlString *head, int64_t index);
@@ -186,7 +192,7 @@ SlString *sl_http_query_param(SlString *query, SlString *name);
 SlString *sl_http_json_string(SlString *text);
 bool sl_http_header_ok(SlString *name, SlString *value);
 SlString *sl_http_trailed(SlString *spec, SlString *line); /* a response's file spec with a trailer line added in front: see `open_named` */
-SlString *sl_http_answering_protocol(SlString *path, SlString *request_head); /* "2" or "1.1" */
+SlString *sl_http_answering_protocol(int64_t serial); /* "2" or "1.1" */
 
 /*
  * HTTP/2, in http_h2.c, which only a program that serves it builds and links: one that reaches `sl_http_h2_start`. A connection's own task runs the frames, and each
@@ -206,6 +212,7 @@ SlString *sl_http_h2_path(int64_t stream);
 SlString *sl_http_h2_query(int64_t stream);
 SlString *sl_http_h2_head(int64_t stream);
 SlString *sl_http_h2_bytes(int64_t stream);
+int64_t sl_http_h2_serial(int64_t stream); /* `sl_http_serial` for its request */
 void sl_http_h2_watch(int64_t stream, int64_t gone); /* the request's `gone`, a held `SlCancel`, cancelled if the client resets the stream */
 void sl_http_h2_respond(int64_t stream, int64_t status, SlString *headers, SlString *body, SlString *file);
 void sl_http_h2_trail(int64_t stream, SlString *lines); /* `sl_http_stream_trail` over HTTP/2, apart so only a program that reaches it has it */
@@ -269,6 +276,7 @@ struct HttpConn {
     struct H2Stream *h2s; /* for an HTTP/2 stream's request, which this only holds: its task answers through http_h2.c */
     struct SlChan *write_turn; /* in a stream: what those waiting for `writing` wait on, once one has had to */
     int write_waiting;
+    int64_t serial; /* the number of the request it's answering: see `sl_http_serial` */
 };
 
 typedef enum Filled { FILL_DATA, FILL_EOF, FILL_TIMEOUT, FILL_GONE, FILL_TOO_LARGE } Filled;

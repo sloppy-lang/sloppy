@@ -66,6 +66,7 @@ extern "http.h" checked {
   fn sl_http_query(conn: HttpConn): string
   fn sl_http_head(conn: HttpConn): string
   fn sl_http_body(conn: HttpConn): string
+  fn sl_http_serial(conn: HttpConn): int
   fn sl_http_respond(conn: HttpConn, status: int, headers: string, body: string): bool
   fn sl_http_respond_file(conn: HttpConn, status: int, headers: string, body: string, file: string): bool
   fn sl_http_sends_files()
@@ -85,7 +86,12 @@ extern "http.h" checked {
   fn sl_http_own_problem_saying(status: int, detail: string): string
   fn sl_http_cross_site(method: string, head: string): int
   fn sl_http_cross_site_problem(why: int, shown: string): string
-  fn sl_http_client_address(path: string, requestHead: string): string
+  fn sl_http_client_address(serial: int): string
+  fn sl_http_asked(serial: int, method: string, path: string): bool
+  fn sl_http_route_note(method: string, pattern: string, index: int): int
+  fn sl_http_route_method(id: int): string
+  fn sl_http_route_pattern(id: int): string
+  fn sl_http_route_index(id: int): int
   fn sl_http_header_ok(name: string, value: string): bool
   fn sl_http_trailed(spec: string, line: string): string
   fn sl_http_use_tls(id: int, config: int)
@@ -107,6 +113,9 @@ pub type Request = {
   // Cancelled when the client goes while the handler is still running, whatever the method. Nothing stops unless the handler runs it under this, as in
   // `req.gone.run(() => slowQuery())`, since work already done stays done. A client that closes its half and keeps reading counts as gone, as for a stream.
   gone: Cancel,
+  __conn: int = 0, // the number the connection gave this request, which a copy keeps whatever its `gone`, and which nothing outside `http` can set: see `answering`
+  __route: int = 0, // which route a filter is around, as `route` reads it, noted in C as its filters are made, or 0
+  __render: fn(Status): Response = ownProblem, // how the app answering it shows its errors, for its filters, set as a route or no route is chosen
 }
 
 // `.param` and `.queryParam` are percent-decoded, and routes match before decoding. So a value can contain anything, including `/` (from
@@ -135,7 +144,7 @@ pub fn Request.headers(self): List<Header> { // in the order sent, each with a c
 // read unless `proxies` is too high. `None` if the header has fewer addresses than that.
 pub fn Request.clientAddress(self, proxies: int = 0): string? {
   if proxies <= 0 {
-    let address = sl_http_client_address(self.path, self.headerBlock)
+    let address = sl_http_client_address(self.__conn)
     return if address.isEmpty() { None } else { Some(address) }
   }
   let sent = self.headers().filter(h => h.name.lower(ascii: true) == "x-forwarded-for").flatMap(h => h.value.split(",")).map(part => part.trim(ascii: true))
@@ -216,11 +225,14 @@ pub type App = {
   starting: Option<fn()>, // checks run as it starts
   policy: Policy = Policy {}, // what `cors` and `crossOrigin` set, for the routes added next
   large: LargeRoutes = LargeRoutes(0), // the routes that read a body over `maxBody` for themselves, which `upload` adds to
+  __filters: fn(Policy, string, string, List<Route>): Policy = unfiltered, // what `filter` and `filterEach` make of the policy of each route added next
+  __unmatched: fn(List<Route>, fn(Policy, string, string, List<Route>): Policy, Policy, fn(Status): Response, Request, Response): Response = unfilteredAnswer, // how filters answer what no route takes, once there are any
 }
 
 // Panics unless `pattern` starts with `/` and has a `*` only as its whole last segment, and if a route for the same method and the same paths was added first,
 // as that one would answer every request this one could.
 pub fn App.route(self, method: string, pattern: string, handler: Handler): App {
+  let policy = self.__filters(self.policy, method, pattern, self.routes)
   if !pattern.startsWith("/") { panic("a route's pattern has to start with `/`, but this is `${pattern}`") }
   checkStar(pattern)
   for route in self.routes {
@@ -231,7 +243,7 @@ pub fn App.route(self, method: string, pattern: string, handler: Handler): App {
       panic("`${method} ${pattern}` takes the same paths as `${method} ${route.pattern}`, which was added first and answers them, so this one would never run")
     }
   }
-  let added = self with { routes: self.routes.add(Route { method, pattern, handler, policy: self.policy }) }
+  let added = self with { routes: self.routes.add(Route { method, pattern, handler, policy }) }
   let cors = self.policy.cors else { return added }
   return cors.placed(added, pattern)
 }
@@ -304,7 +316,11 @@ pub fn App.static(
 // The route just added, which is the last however `cors` placed it, only for the requests `takes` says yes to.
 fn App.lastTaking(self, takes: Option<fn(Request): bool>): App {
   let last = self.routes.length - 1
-  return self with { routes: self.routes.take(last).add(self.routes[last] with { takes }) }
+  var routes = List.empty<Route>()
+  for at, route in self.routes {
+    routes = routes.add(if at == last { route with { takes } } else { route })
+  }
+  return self with { routes }
 }
 
 // The file a request under a static route is for: the path after its prefix, or the `index.html` of a directory.
@@ -631,6 +647,7 @@ fn serveConnection(app: App, id: int, fd: int) {
       let _ = respond(conn, next, ownError(app, refusal(next)))
       return
     }
+    let serial = sl_http_serial(conn)
     let sent = Bytes(sl_http_body(conn))
     let gone = Cancel.new()
     gone.__watch(fd)
@@ -642,6 +659,7 @@ fn serveConnection(app: App, id: int, fd: int) {
       bytes: sent,
       pattern: "",
       gone,
+      __conn: serial,
     }
     let response = match catchPanic(() => answered(app, request)) {
       Ok(response) => response
@@ -675,6 +693,7 @@ extern "http.h" checked {
   fn sl_http_h2_query(stream: int): string
   fn sl_http_h2_head(stream: int): string
   fn sl_http_h2_bytes(stream: int): string
+  fn sl_http_h2_serial(stream: int): int
   fn sl_http_h2_watch(stream: int, gone: int)
   fn sl_http_h2_respond(stream: int, status: int, headers: string, body: string, file: string)
 }
@@ -788,6 +807,7 @@ fn serveConnectionH2(h2: Http2, id: int, fd: int) {
       let _ = respond(conn, next, ownError(app, refusal(next)))
       return
     }
+    let serial = sl_http_serial(conn)
     let sent = Bytes(sl_http_body(conn))
     let gone = Cancel.new()
     gone.__watch(fd)
@@ -799,6 +819,7 @@ fn serveConnectionH2(h2: Http2, id: int, fd: int) {
       bytes: sent,
       pattern: "",
       gone,
+      __conn: serial,
     }
     let response = match catchPanic(() => answered(app, request)) {
       Ok(response) => response
@@ -836,6 +857,7 @@ fn serveStream(app: App, stream: int) {
     respondH2(stream, got, ownError(app, refusal(got)))
     return
   }
+  let serial = sl_http_h2_serial(stream)
   let sent = Bytes(sl_http_h2_bytes(stream))
   let gone = Cancel.new()
   sl_http_h2_watch(stream, gone.__held())
@@ -847,6 +869,7 @@ fn serveStream(app: App, stream: int) {
     bytes: sent,
     pattern: "",
     gone,
+    __conn: serial,
   }
   let response = match catchPanic(() => answered(app, request)) {
     Ok(response) => response
@@ -904,8 +927,7 @@ fn App.answer(self, request: Request): Response {
       allowed = sl_http_allowing(allowed, route.method)
     }
   }
-  let answer = self.answerUnmatched(request, if allowed.isEmpty() { .NotFound } else { .MethodNotAllowed })
-  return if allowed.isEmpty() { answer } else { answer.header("Allow", allowed) }
+  return self.answerUnmatched(request, if allowed.isEmpty() { .NotFound } else { .MethodNotAllowed }, allowed)
 }
 
 // Separate from finding the route, so a `with` can replace it once the route is known.
@@ -914,7 +936,8 @@ fn App.answerRoute(self, route: Route, request: Request): Response {
     let found = sl_http_cross_site(request.method, request.headerBlock)
     if found != 0 && !route.policy.trusts(request) { return self.crossSite(found) }
   }
-  let response = self.replied(route.handler(request with { pattern: route.pattern }))
+  let chosen = request with { pattern: route.pattern, __render: self.render }
+  let response = if let run = route.policy.run { run(chosen, route.handler) } else { self.replied(route.handler(chosen)) }
   let cors = route.policy.cors else { return response }
   return cors.decorate(request, response)
 }
@@ -928,7 +951,21 @@ fn App.replied(self, reply: Reply): Response {
   }
 }
 
-fn App.answerUnmatched(self, request: Request, status: Status): Response { return self.render(status) }
+// The same, behind a filter, with how the app shows its 404 when it's answered.
+fn repliedWith(reply: Reply, render: fn(Status): Response): Response {
+  return match reply {
+    r: Response => r
+    plain: string => text(plain)
+    _: Unhandled => render(.NotFound)
+  }
+}
+
+// What no route takes, with the methods that one would have been for, and through filters once the app has any.
+fn App.answerUnmatched(self, request: Request, status: Status, allowed: string): Response {
+  let shown = self.render(status)
+  let own = if allowed.isEmpty() { shown } else { shown.header("Allow", allowed) }
+  return self.__unmatched(self.routes, self.__filters, self.policy, self.render, request, own)
+}
 
 // Typed routes:
 //
@@ -1021,8 +1058,11 @@ pub fn Api.route<Body: Marshal = void, Path: Marshal = void, Query: Marshal = vo
 // Only `versions` sets `place`, so a server without versions carries none of what follows from it.
 fn Api.placed(self, method: string, pattern: string, handler: Handler): Api<Ctx> {
   let v = self.versioning else { return self with { app: self.app.route(method, pattern, handler) } }
-  let (versioning, app) = v.place(v, self.app, VersionedRoute { method, pattern, since: 0, routeDefault: None, groupDefault: v.groupDefault, handler })
-  return self with { app, versioning: Some(versioning) }
+  // Its filters are those where it's added, made for the URL's route: the one its first version added, or the next. The chooser runs them, so the URL's route
+  // has none.
+  let filter = self.app.__filters(Policy {}, method, pattern, self.app.routes).run
+  let (versioning, app) = v.place(v, self.app with { __filters: unfiltered }, VersionedRoute { method, pattern, since: 0, routeDefault: None, groupDefault: v.groupDefault, handler, __filter: filter })
+  return self with { app: app with { __filters: self.app.__filters }, versioning: Some(versioning) }
 }
 
 pub fn Api.get<Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>): Result<R, E>): Api<Ctx> { return self.route<void, Path, Query>("GET", pattern, handler) } // `route` for GET, which HEAD requests also match
@@ -1036,7 +1076,8 @@ pub fn Api.errors(self, render: fn(Status): Response): Api<Ctx> { return self wi
 
 // `App.static`, behind the guards so far, like any other route here.
 pub fn Api.static(self, prefix: string, from: string | build.Files, fallback: string? = None, except: List<string> = [], immutable: List<string> = []): Api<Ctx> {
-  let files = self.app.static(prefix, from, fallback: fallback, except: except, immutable: immutable)
+  // Made aside, with no filters, as its route is added below, where they make its chain.
+  let files = (self.app with { __filters: unfiltered }).static(prefix, from, fallback: fallback, except: except, immutable: immutable)
   let served = files.routes[files.routes.length - 1]
   let guarded = self.plain(served.method, served.pattern, served.handler)
   return guarded with { app: guarded.app.lastTaking(served.takes) with { starting: files.starting } }
@@ -1305,7 +1346,10 @@ fn fromQueryTextIn<T>(_: T?): bool { return fromQueryText<T>() }
 
 // What this app returns for a request, with no connection involved: what a server would send, so a handler's panic is a 500.
 pub fn App.handle(self, request: Request): Response {
-  return match catchPanic(() => answered(self, request)) {
+  // A request passed on as it came keeps its connection, as a handler's own would. One made from it with another path or method is a request of its own,
+  // which mustn't take the connection from under the handler that made it.
+  let asked = if request.__conn != 0 && !sl_http_asked(request.__conn, request.method, request.path) { request with { __conn: 0 } } else { request }
+  return match catchPanic(() => answered(self, asked)) {
     Ok(response) => response
     Err(_) => ownError(self, .InternalServerError)
   }
@@ -1331,7 +1375,7 @@ pub fn Api.group<S>(self, name: string, prefix: string = "", defaultVersion: str
 }
 
 fn Api.inGroup(self, name: string): Api<Ctx> { return self }
-fn Api.leftGroup<S>(self, inner: Api<S>): Api<Ctx> { return self with { app: inner.app with { policy: self.app.policy }, versioning: self.versioningAfter(inner) } }
+fn Api.leftGroup<S>(self, inner: Api<S>): Api<Ctx> { return self with { app: inner.app with { policy: self.app.policy, __filters: self.app.__filters }, versioning: self.versioningAfter(inner) } }
 
 // The routes being added in a group, with the same methods as `Api`. Patterns go after its prefix, so a group's `/` is that prefix.
 pub type Group<Ctx> = { api: Api<Ctx>, prefix: string }
@@ -1379,7 +1423,7 @@ pub fn byHeader(name: string): VersionResolver { return .Header(name) } // the v
 pub fn byPrefix(prefix: string): VersionResolver { return .Prefix(prefix) } // the version follows this at the start of the path, as in `/v2/users`
 pub fn resolver(find: fn(Request): string?): VersionResolver { return .Custom(find) } // any other way, with `None` when a request doesn't select one; it can't be shown in a document
 
-pub type VersionedRoute = { method: string, pattern: string, since: int, routeDefault: string?, groupDefault: string?, handler: Handler } // one version of a URL, in force from `since` in `versions`
+pub type VersionedRoute = { method: string, pattern: string, since: int, routeDefault: string?, groupDefault: string?, handler: Handler, __filter: Option<fn(Request, Handler): Response> = None } // one version of a URL, in force from `since` in `versions`, and the filters where it was added
 
 // What was passed to `Api.versions`, and the routes so far. `groupDefault` is for the routes added next. `place` and `settle` are functions so only a program calling
 // `versions` includes their code.
@@ -1520,6 +1564,7 @@ fn versionChooser(v: Versioning, same: List<VersionedRoute>): Handler {
   }
 }
 
+
 fn sentResponse(reply: Reply): Response? {
   return match reply {
     r: Response => Some(r)
@@ -1527,16 +1572,24 @@ fn sentResponse(reply: Reply): Response? {
   }
 }
 
+// The version a request gets, or what it's refused with.
 fn chosenVersion(same: List<VersionedRoute>, versions: List<string>, resolve: List<VersionResolver>, fallback: string?, request: Request): Reply {
-  let name = if let found = askedVersion(resolve, versions, request) { found } else if let d = fallback { d } else { return versionProblem("version_required", versions) }
-  let index = versions.indexOf(name) else { return versionProblem("unsupported_version", versions) }
+  let name = if let found = askedVersion(resolve, versions, request) { found } else if let d = fallback { d } else { return refusedBy(same, versionProblem("version_required", versions), request) }
+  let index = versions.indexOf(name) else { return refusedBy(same, versionProblem("unsupported_version", versions), request) }
   var chosen: VersionedRoute? = None
   for route in same {
     if route.since <= index && (chosen?.since ?? -1) <= route.since { chosen = Some(route) }
   }
   // The route doesn't exist in the requested version; it came later.
-  let route = chosen else { return Unhandled {} }
-  return route.handler(request)
+  let route = chosen else { return refusedBy(same, Unhandled {}, request) }
+  let run = route.__filter else { return route.handler(request) }
+  return run(request, route.handler)
+}
+
+// A request the chooser refuses goes through the filters of the version of the URL added first, so a filter around all of it answers before the chooser does.
+fn refusedBy(same: List<VersionedRoute>, refused: Reply, request: Request): Reply {
+  let run = same[0].__filter else { return refused }
+  return run(request, _ => refused)
 }
 
 // The version a request that doesn't select one gets for this URL, for a document to show.
@@ -1614,8 +1667,9 @@ pub type CrossOrigin =
   | Refuse // the default: a 403, unless the page is on one of `cors`'s origins
   | Allow // answered as usual
 
-// What applies to a route besides its handler, which `cors` and `crossOrigin` set for the routes added after them.
-pub opaque type Policy = { cors: Cors? = None, anySite: bool = false, preflight: bool = false }
+// What applies to a route besides its handler, which `cors`, `crossOrigin` and `filter` set for the routes added after them. `filters` makes the chain of the
+// filters so far for a route, and `run` is the one a route was given.
+pub opaque type Policy = { cors: Cors? = None, anySite: bool = false, preflight: bool = false, run: Ran? = None }
 
 // What was passed to `cors`, as functions that hold it. Only `cors` creates them, so a program that never calls it includes none of their code, nor a way to drop it.
 pub opaque type Cors = {
@@ -1749,13 +1803,24 @@ fn withCors(cors: CorsRules, request: Request, response: Response): Response {
 // An `OPTIONS` route for each pattern with `cors`, for a browser asking whether a page on another site can send a request before it does. Each has the routes
 // so far, which is all it needs, since a route added later can't come first. A preflight's body is never shown to the page, so `errors` isn't asked.
 fn withPreflights(app: App, pattern: string): App {
-  let known = app.routes.filter(route => !route.policy.preflight)
+  var found = List.empty<Route>()
+  for route in app.routes {
+    if !route.policy.preflight { found = found.add(route) }
+  }
+  let known = found
   let handler: Handler = request => answerPreflight(known, request)
-  let routes = app.routes.map(route => if route.policy.preflight { route with { handler } } else { route })
-  if routes.any(route => route.policy.preflight && route.pattern == pattern) { return app with { routes } }
-  // Before the route just added, which stays the last, for what changes that one.
-  let preflight = Route { method: "OPTIONS", pattern, handler, policy: Policy { preflight: true } }
-  return app with { routes: routes.take(routes.length - 1).add(preflight).concat(routes.takeLast(1)) }
+  var asked = false
+  for route in app.routes {
+    if route.policy.preflight && route.pattern == pattern { asked = true }
+  }
+  // A new one goes before the route just added, which stays the last, for what changes that one.
+  let last = app.routes.length - 1
+  var routes = List.empty<Route>()
+  for at, route in app.routes {
+    if !asked && at == last { routes = routes.add(Route { method: "OPTIONS", pattern, handler, policy: Policy { preflight: true } }) }
+    routes = routes.add(if route.policy.preflight { route with { handler } } else { route })
+  }
+  return app with { routes }
 }
 
 // It's answered by the first route for that method and path, as the request would be. An `OPTIONS` that isn't asking gets the methods in `Allow`.
@@ -1836,8 +1901,8 @@ fn App.crossSite(self, found: int): Response {
 // When the client leaves or the server stops, the handler is cancelled wherever it's waiting and its `defer`s run, so it needn't check anything. A
 // browser's `EventSource` reconnects by itself, and `req.request.header("Last-Event-ID")` says the last `id` it got.
 
-extern "http.h" checked {
-  fn sl_http_stream_open(headers: string, path: string, requestHead: string): int
+extern "http.h" {
+  fn sl_http_stream_open(headers: string, serial: int): int
   fn sl_http_stream_write(stream: int, text: string)
   fn sl_http_stream_wait(stream: int)
   fn sl_http_stream_hang_up(stream: int)
@@ -1896,7 +1961,7 @@ fn runStream<Event, R>(request: Request, head: string, encode: fn(Event): string
   if request.method == "HEAD" { return None }
   let open = Atom.new(true)
   let refused: Atom<R?> = Atom.new(None)
-  let conn = sl_http_stream_open(head, request.path, request.headerBlock)
+  let conn = sl_http_stream_open(head, request.__conn)
   if conn == 0 { return None }
   defer {
     open.set(false)
@@ -2370,22 +2435,33 @@ pub fn Group.health(self, pattern: string, checks: List<Check> = [], detail: boo
 }
 
 // For a site without TLS, which is only ever one on the browser's own machine: cookies set by the routes so far lose `Secure`, since a browser wouldn't send them
-// back otherwise. So a program declares once whether it has TLS, and each `.cookie` doesn't need to. Nothing changes if `plain` is false.
+// back otherwise. So a program declares once whether it has TLS, and each `.cookie` doesn't need to. Nothing changes if `plain` is false. The cookies of those
+// routes' filters lose it too, but not those of a filter's answer for what no route takes.
 pub fn App.plainCookies(self, plain: bool = true): App {
   if !plain { return self }
-  return self with { routes: self.routes.map(route => route with { handler: request => withoutSecure(route.handler(request)) }) }
+  var routes = List.empty<Route>()
+  for route in self.routes {
+    routes = routes.add(if let run = route.policy.run {
+      route with { policy: route.policy with { run: Some((request, handler) => withoutSecureIn(run(request, handler))) } }
+    } else {
+      route with { handler: request => withoutSecure(route.handler(request)) }
+    })
+  }
+  return self with { routes }
 }
 
 pub fn Api.plainCookies(self, plain: bool = true): Api<Ctx> { return self with { app: self.app.plainCookies(plain: plain) } } // `App.plainCookies`
 
 fn withoutSecure(reply: Reply): Reply {
   return match reply {
-    r: Response => {
-      let lines = r.headers.value.split("\r\n").map(line => if line.startsWith("Set-Cookie:") { line.stripSuffix("; Secure") ?? line } else { line })
-      r with { headers: HeaderLines(lines.join("\r\n")) }
-    }
+    r: Response => withoutSecureIn(r)
     other => other
   }
+}
+
+fn withoutSecureIn(r: Response): Response {
+  let lines = r.headers.value.split("\r\n").map(line => if line.startsWith("Set-Cookie:") { line.stripSuffix("; Secure") ?? line } else { line })
+  return r with { headers: HeaderLines(lines.join("\r\n")) }
 }
 
 // A new response that removes a cookie. The cookie must have been set the same way for this to work.
@@ -2421,7 +2497,7 @@ extern "http.h" checked {
   fn sl_ws_refusal(method: string, head: string, origins: string): int
   fn sl_ws_chosen(head: string, protocols: string): string
   fn sl_ws_lines(head: string, chosen: string): string
-  fn sl_ws_open(lines: string, path: string, requestHead: string): int
+  fn sl_ws_open(lines: string, serial: int): int
   fn sl_ws_unsent(socket: int): bool
   fn sl_ws_stopping(socket: int): bool
   fn sl_ws_start(socket: int): bool
@@ -2580,7 +2656,7 @@ fn upgradeNeeded(): Response {
 // too. The reader finishing, because the client closed or went, leaves the handler to learn that from `recv` or its next `send`, unless the server is stopping. The
 // handler is finished by the time this returns. The returned value is why it failed, if it did, which is only answered if the socket never opened.
 fn runSocket<In: Marshal, Out: Marshal, E>(request: Request, lines: string, protocol: string?, handler: fn(WebSocket<In, Out>): Result<void, E>, format: jsonText.Format? = None): E? {
-  let conn = sl_ws_open(lines, request.path, request.headerBlock)
+  let conn = sl_ws_open(lines, request.__conn)
   if conn == 0 { return None }
   let live = Atom.new(true)
   let refused: Atom<E?> = Atom.new(None)
@@ -2751,7 +2827,7 @@ pub fn Group.webSocket<In: Marshal = string, Out: Marshal = string, Path: Marsha
 // unless it's been moved. A program that's killed leaves what it had saved. Text is read as UTF-8, with U+FFFD for what isn't, so a `_charset_` field is passed over.
 extern "http.h" checked {
   type HttpMultipart drops sl_http_mp_free
-  fn sl_http_mp_open(path: string, requestHead: string, body: string, maxTotal: int, maxParts: int, maxPartHead: int, timeoutMs: int, dir: string): HttpMultipart
+  fn sl_http_mp_open(serial: int, requestHead: string, body: string, maxTotal: int, maxParts: int, maxPartHead: int, timeoutMs: int, dir: string): HttpMultipart
   fn sl_http_mp_free(reader: HttpMultipart)
   fn sl_http_mp_next(reader: HttpMultipart): int
   fn sl_http_mp_name(reader: HttpMultipart): string
@@ -2842,7 +2918,7 @@ pub type Upload: Marshal = { filename: string, contentType: string, path: string
 pub fn Upload.moveTo(self, to: string, replace: bool = false): Result<void, Error> { return fs.move(self.path, to, replace: replace) }
 
 fn multipartOf(request: Request, limits: UploadLimits): Result<Multipart, UploadError> {
-  let reader = sl_http_mp_open(request.path, request.headerBlock, __unchecked(request.bytes), limits.maxTotal, limits.maxParts, limits.maxPartHead, limits.timeout.__millisUp(), limits.dir ?? "")
+  let reader = sl_http_mp_open(request.__conn, request.headerBlock, __unchecked(request.bytes), limits.maxTotal, limits.maxParts, limits.maxPartHead, limits.timeout.__millisUp(), limits.dir ?? "")
   let form = Multipart { reader, limits, at: 0 }
   if let why = form.failure() { return Err(why) }
   return Ok(form)
@@ -3000,11 +3076,11 @@ fn App.takingLarge(self, method: string, pattern: string): App {
 // HTTP/2 one whose length wasn't said and hasn't all arrived, is left on its connection and read as the handler asks, as an upload's is. Over HTTP/2 its stream's
 // window is given back as the handler takes what's arrived, not as it arrives, so a handler that reads slowly holds its client back, by 256 KiB at most. A body
 // that isn't read to its end is the last on its HTTP/1.1 connection, and over HTTP/2 its stream is reset once the response has gone.
-extern "http.h" checked {
-  fn sl_http_in_open(stream: int, path: string, requestHead: string, body: string, maxTotal: int, waitMs: int): HttpMultipart
+extern "http.h" {
+  fn sl_http_in_open(stream: int, serial: int, body: string, maxTotal: int, waitMs: int): HttpMultipart
   fn sl_http_in_read(reader: HttpMultipart, most: int): string
   fn sl_http_in_end(reader: HttpMultipart)
-  fn sl_http_answering_h2(path: string, requestHead: string): bool
+  fn sl_http_answering_h2(serial: int): bool
 }
 
 // What a `receive` or `duplex` route takes; sizes are in bytes.
@@ -3051,7 +3127,7 @@ pub mutable opaque type Incoming = { reader: HttpMultipart }
 
 fn incomingOf(stream: int, request: Request, limits: ReceiveLimits): Incoming {
   let wait = if let w = limits.wait { if w.__millisUp() < 1 { 1 } else { w.__millisUp() } } else { 0 }
-  return Incoming { reader: sl_http_in_open(stream, request.path, request.headerBlock, __unchecked(request.bytes), limits.maxTotal, wait) }
+  return Incoming { reader: sl_http_in_open(stream, request.__conn, __unchecked(request.bytes), limits.maxTotal, wait) }
 }
 
 fn Incoming.failure(self): ReceiveError? {
@@ -3109,7 +3185,7 @@ pub fn App.duplex(
 ): App {
   let cors = self.policy.cors
   let taking: Handler = request => {
-    let streams = sl_http_answering_h2(request.path, request.headerBlock)
+    let streams = sl_http_answering_h2(request.__conn)
     let whole = if streams { request.bytes } else {
       let first = incomingOf(0, request, limits)
       defer sl_http_in_end(first.reader)
@@ -3253,4 +3329,198 @@ fn answerUpload<Ctx, Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E
     Ok(value) => success(value, style)
     Err(why) => errorResponse(why, style)
   }
+}
+
+// Filters: a function around routes, which sees each request before the route does and its response after.
+//
+//   fn requestId(req: http.Request, next: http.Next): http.Response {
+//     let id = req.header("X-Request-Id") ?? Uuid.v7().toString()
+//     return next(req.withHeader("X-Request-Id", id)).header("X-Request-Id", id)
+//   }
+//
+//   http.app()
+//     .get("/health", _ => "up")
+//     .filter(requestId)
+//     .get("/users/:id", req => ...)
+//
+// As `cors` and a guard are, a filter is for the routes added after it, until the end of the group, or of its block with `.filter(f) { a => ... }`. One at the
+// top of the app, outside any group or block, also answers what no route takes. Of two, the one added first runs first. Each route's chain is made once, as it's
+// added, so a route with no filter pays for none, and `filterEach` makes a filter for each route as it's added.
+//
+// The route is chosen before its filters run, and `next` answers that route. A filter can change a request's headers, query and body, and its path and method
+// while the route still takes them. It can answer without calling `next`, and change what `next` returns.
+
+// What a filter calls to have the request answered: by the next filter in, and last by the route.
+pub alias Next = fn(Request): Response
+
+// A function around a route's answer, given the request and what answers it.
+pub alias Filter = fn(Request, Next): Response
+
+// The route a request matched, as a filter sees it with `req.route()`, and as `filterEach` is given it once as the route is added.
+pub type RouteInfo = {
+  method: string, // as it was added, so `GET` for a `HEAD` request
+  pattern: string, // as written, with its group's prefix, as `/users/:id`, the same for every version of a URL and its `/v2` prefixes
+  index: int, // how many routes were added to the app before it, from 0, so each has its own; every version of a URL has its first route's
+}
+
+// The route this request matched, if a filter is around it: `None` for a request no route took, and on a route with no filter, as only a filter has to
+// ask. A handler gets what its filters passed on.
+pub fn Request.route(self): RouteInfo? {
+  if self.__route == 0 { return None }
+  return RouteInfo { method: sl_http_route_method(self.__route), pattern: sl_http_route_pattern(self.__route), index: sl_http_route_index(self.__route) }
+}
+
+// Routes added after this go through `filter` first, until the end of the group. With `routes`, it's only those added in that block:
+// `.filter(requestId) { a => a.get(...) }`. One outside any group or block also answers what no route takes.
+pub fn App.filter(self, filter: Filter, routes: Option<fn(App): App> = None): App {
+  let outer = self.__filters
+  return self.filtering((method, pattern, routes) => within(outer, method, pattern, routes, filter), routes)
+}
+
+// `filter`, with a filter made for each route as it's added, from what `RouteInfo` says of it, so a limiter can pick its bucket once and a tracer its span's
+// name. `make` runs once for each route, and once for all the versions of a URL. What no route takes doesn't go through one.
+pub fn App.filterEach(self, make: fn(RouteInfo): Filter, routes: Option<fn(App): App> = None): App {
+  let outer = self.__filters
+  let made: Atom<List<(RouteInfo, Filter)>> = Atom.new([])
+  return self.filtering((method, pattern, routes) => {
+    if pattern.isEmpty() { return within(outer, method, pattern, routes, (req, next) => next(req)) }
+    let info = RouteInfo { method, pattern, index: placeOf(routes, method, pattern) }
+    for (seen, filter) in made.get() {
+      if seen == info { return within(outer, method, pattern, routes, filter) }
+    }
+    let filter = make(info)
+    made.update(all => all.add((info, filter)))
+    return within(outer, method, pattern, routes, filter)
+  }, routes)
+}
+
+fn App.filtering(self, scope: fn(string, string, List<Route>): Ran, routes: Option<fn(App): App>): App {
+  let filters: Filters = (policy, method, pattern, routes) => policy with { run: Some(scope(method, pattern, routes)) }
+  let added = self with { __filters: filters, __unmatched: unmatchedThroughFilters }
+  let block = routes else { return added }
+  return block(added) with { policy: self.policy, __filters: self.__filters }
+}
+
+// What `filter` and `filterEach` set for the routes added next: the policy of the route with this method and pattern, among the routes so far, with its chain,
+// made once as it's added, or with an empty pattern the chain for what no route takes. It's a function, so a program that never calls either has none of
+// their code, and with no filters it's `unfiltered`, which gives back the policy it's given, as a branch here would cost every program more.
+alias Filters = fn(Policy, string, string, List<Route>): Policy
+
+fn unfiltered(policy: Policy, method: string, pattern: string, routes: List<Route>): Policy { return policy }
+
+fn unfilteredAnswer(routes: List<Route>, filters: Filters, policy: Policy, render: fn(Status): Response, request: Request, own: Response): Response { return own }
+
+// Where the route for this method and pattern is among the routes, but for the preflights `cors` adds, or where it will be: the one a URL's first version
+// added, as `static` and the routes after it have places of their own.
+fn placeOf(routes: List<Route>, method: string, pattern: string): int {
+  var index = 0
+  for route in routes {
+    if route.policy.preflight { continue }
+    if route.method == method && route.pattern == pattern && route.takes is None { return index }
+    index += 1
+  }
+  return index
+}
+
+// How a route's chain answers a request, with the route's handler. The request has how the app shows its errors, as `errors` can come after the route.
+alias Ran = fn(Request, Handler): Response
+
+// `filter` for that route, inside the filters of `outer`. The outermost tells a filter which route it's around.
+fn within(outer: Filters, method: string, pattern: string, routes: List<Route>, filter: Filter): Ran {
+  let around = outer(Policy {}, method, pattern, routes).run else { return ranOf(method, pattern, if pattern.isEmpty() { 0 } else { sl_http_route_note(method, pattern, placeOf(routes, method, pattern)) }, filter) }
+  let inner = ranOf(method, pattern, 0, filter)
+  return (request, handler) => around(request, passed => inner(passed, handler))
+}
+
+fn ranOf(method: string, pattern: string, route: int, filter: Filter): Ran {
+  // A flag set once, from any task, as a `Cancel` is, and much less code than an `Atom`, as nothing runs under it.
+  let told = Cancel.new()
+  return (request, handler) => {
+    let marked = if route == 0 { request } else { request with { __route: route } }
+    return filter(marked, passed => passedOn(method, pattern, handler, marked, passed, told))
+  }
+}
+
+// What `next` sends a request on to: the route that was chosen. A filter can change its headers, query and body, and its path and method too while the
+// route still takes them, as a `HEAD` for a `GET` route or a path its pattern matches. Its params are then read from the new path. One the route doesn't take
+// gets the app's 404 through `errors`, whatever was changed, and standard error says so once for the route. What no route takes stays that way, whatever its
+// filters pass on.
+fn passedOn(method: string, pattern: string, handler: Handler, chosen: Request, passed: Request, told: Cancel): Response {
+  let render = chosen.__render
+  if !pattern.isEmpty() {
+    let fits = passed.method == method || (method == "GET" && passed.method == "HEAD")
+    if !fits || (passed.path != chosen.path && !sl_http_match(chosen.pattern, passed.path)) {
+      if !told.cancelled() {
+        told.cancel()
+        stderr.print("http: a filter on `${method} ${pattern}` passed on `${passed.method} ${passed.path}`, which that route doesn't take, so it got the app's 404; this is said once")
+      }
+      return render(.NotFound)
+    }
+  }
+  return repliedWith(handler(passed with { pattern: chosen.pattern }), render)
+}
+
+// What no route takes. A route with `takes` and filters, as `static` behind one, that matched the request but didn't take it, as for a file that isn't there,
+// is asked first: the first of its filters that answers without passing it on gives the answer, so a client one turns away hears what it would for a file
+// that's there, and learns nothing of which are. If they all pass it on, it's answered as any other request no route takes: through the filters at the
+// top of the app. A request a page on another site couldn't send gets the app's own answer, as it never reaches a filter on a route either.
+fn unmatchedThroughFilters(routes: List<Route>, top: Filters, policy: Policy, render: fn(Status): Response, asked: Request, own: Response): Response {
+  let request = asked with { __render: render }
+  if !policy.anySite && sl_http_cross_site(request.method, request.headerBlock) != 0 && !policy.trusts(request) { return own }
+  for route in routes {
+    if let run = route.policy.run, route.takes is Some(_), sl_http_match(route.pattern, request.path), route.method == request.method || (route.method == "GET" && request.method == "HEAD") {
+      let reached = Cancel.new()
+      let answer = run(request with { pattern: route.pattern }, _ => {
+        reached.cancel()
+        return own
+      })
+      if !reached.cancelled() { return answer }
+    }
+  }
+  let run = top(Policy {}, "", "", []).run else { return own }
+  return run(request, _ => own)
+}
+
+pub fn Api.filter<S = void>(self, filter: Filter, routes: Option<fn(Api<Ctx>): Api<S>> = None): Api<Ctx> { // `App.filter`
+  let added = self with { app: self.app.filter(filter) }
+  let block = routes else { return added }
+  return self.leftGroup(block(added))
+}
+
+pub fn Api.filterEach<S = void>(self, make: fn(RouteInfo): Filter, routes: Option<fn(Api<Ctx>): Api<S>> = None): Api<Ctx> { // `App.filterEach`
+  let added = self with { app: self.app.filterEach(make) }
+  let block = routes else { return added }
+  return self.leftGroup(block(added))
+}
+
+pub fn Group.filter<S = void>(self, filter: Filter, routes: Option<fn(Group<Ctx>): Group<S>> = None): Group<Ctx> { // `App.filter`, until the end of this group
+  let added = self with { api: self.api.filter(filter) }
+  let block = routes else { return added }
+  return self with { api: self.api.leftGroup(block(added).api) }
+}
+
+pub fn Group.filterEach<S = void>(self, make: fn(RouteInfo): Filter, routes: Option<fn(Group<Ctx>): Group<S>> = None): Group<Ctx> { // `App.filterEach`, until the end of this group
+  let added = self with { api: self.api.filterEach(make) }
+  let block = routes else { return added }
+  return self with { api: self.api.leftGroup(block(added).api) }
+}
+
+// A copy with this header in place of any the client sent of that name, ignoring case, for a filter to pass on. It's still the request the server got, so a
+// stream or an upload behind it works as it would. Panics as `Response.header` does.
+pub fn Request.withHeader(self, name: string, value: string): Request {
+  if !sl_http_header_ok(name, value) { panic("a request header can't have line breaks or control characters in it, or be `Content-Length` or `Transfer-Encoding`") }
+  return self with { headerBlock: "${withoutLines(self.headerBlock, name)}${name}: ${value}\r\n" }
+}
+
+pub fn Request.withoutHeader(self, name: string): Request { return self with { headerBlock: withoutLines(self.headerBlock, name) } } // a copy without any header of that name, ignoring case
+
+pub fn Response.headerValue(self, name: string): string? { return sl_http_header(self.headers.value, name) } // the first header of that name, ignoring case, or `None`
+
+// A new response without any header of that name, ignoring case, as a filter that sends something else in its place needs.
+pub fn Response.withoutHeader(self, name: string): Response { return self with { headers: HeaderLines(withoutLines(self.headers.value, name)) } }
+
+// Header lines, each ending in CRLF, without those of that name.
+fn withoutLines(lines: string, name: string): string {
+  let start = "${name.lower(ascii: true)}:"
+  return lines.split("\r\n").filter(line => !line.isEmpty() && !line.lower(ascii: true).startsWith(start)).map(line => "${line}\r\n").join("")
 }

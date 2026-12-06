@@ -3,10 +3,10 @@
 // named after the route pattern that matched, not the path the client requested.
 import std/otel
 
-extern "http.h" checked {
-  fn sl_http_answering_tls(path: string, requestHead: string): bool
+extern "http.h" {
+  fn sl_http_answering_tls(serial: int): bool
   fn sl_http_refused(status: int): int
-  fn sl_http_answering_protocol(path: string, requestHead: string): string
+  fn sl_http_answering_protocol(serial: int): string
 }
 
 // A method and a pattern with its handler; `:name` matches one path segment, and a trailing `*` matches the rest, as `req.param("*")`. With
@@ -20,12 +20,12 @@ fn App.untracedLast(self): App {
 }
 
 fn App.answerRoute(self, route: Route, request: Request): Response { return traced(request, route.pattern, () => previous(route, request), untraced: route.__untraced) }
-fn App.answerUnmatched(self, request: Request, status: Status): Response { return traced(request, "", () => previous(request, status)) }
+fn App.answerUnmatched(self, request: Request, status: Status, allowed: string): Response { return traced(request, "", () => previous(request, status, allowed)) }
 
 fn traced(request: Request, route: string, answer: mutable fn(): Response, untraced: bool = false): Response {
   if untraced || !otel.__on() { return answer() }
-  let scheme = if sl_http_answering_tls(request.path, request.headerBlock) { "https" } else { "http" }
-  let protocol = sl_http_answering_protocol(request.path, request.headerBlock)
+  let scheme = if sl_http_answering_tls(request.__conn) { "https" } else { "http" }
+  let protocol = sl_http_answering_protocol(request.__conn)
   return otel.__serving(request.method, route, request.path, scheme, request.header("traceparent"), request.header("x-request-id"), answer, response => response.status.code, protocol: protocol)
 }
 

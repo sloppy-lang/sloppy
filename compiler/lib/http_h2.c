@@ -1360,6 +1360,7 @@ SlString *sl_http_h2_path(int64_t stream) { return sl_http_path(&stream_at(strea
 SlString *sl_http_h2_query(int64_t stream) { return sl_http_query(&stream_at(stream)->conn); }
 SlString *sl_http_h2_head(int64_t stream) { return sl_http_head(&stream_at(stream)->conn); }
 SlString *sl_http_h2_bytes(int64_t stream) { return sl_http_body(&stream_at(stream)->conn); }
+int64_t sl_http_h2_serial(int64_t stream) { return sl_http_serial(&stream_at(stream)->conn); }
 
 void sl_http_h2_watch(int64_t stream, int64_t gone) {
     H2Stream *s = stream_at(stream);
