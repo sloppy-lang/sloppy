@@ -30,7 +30,9 @@ fn main() {
   print(kathmandu.format("HH:mm X XXX O")) // expect: 18:50 +0545 +05:45 GMT+5:45
   let stJohns = there.withTimeZone(TimeZone.of("America/St_Johns").expect("a zone"))
   print(stJohns.format("XXX xx O")) // expect: -03:30 -0330 GMT-3:30
-  let old = PlainDateTime.parse("1880-01-01T00:00").expect("a time").toZonedDateTime(oslo).expect("in range")
+  // Berlin's, as before 1970 Oslo's is Berlin's in some builds of the time zone database and its own in others, as Ubuntu's.
+  let berlin = TimeZone.of("Europe/Berlin").expect("a zone")
+  let old = PlainDateTime.parse("1880-01-01T00:00").expect("a time").toZonedDateTime(berlin).expect("in range")
   print(old.format("XXX XXXXX ZZZZ O")) // expect: +00:53 +00:53:28 GMT+00:53:28 GMT+0:53:28
   let utc = Instant.parse("2026-11-02T13:05:00Z").expect("a moment")
   print(utc.format("yyyy-MM-dd'T'HH:mm:ssXXX x O VV")) // expect: 2026-11-02T13:05:00Z +00 GMT UTC

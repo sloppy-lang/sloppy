@@ -48,7 +48,8 @@ fn main() {
   print(at("2026-10-25T01:00:00", "Europe/Oslo")) // expect: 2026-10-25T02:00:00+01:00[Europe/Oslo]
   // Rules a long way past the end of the database's transition list, and before it had any.
   print(at("2100-07-01T00:00", "Europe/Oslo")) // expect: 2100-07-01T02:00:00+02:00[Europe/Oslo]
-  print(at("1880-01-01T00:00", "Europe/Oslo")) // expect: 1880-01-01T00:53:28+00:53:28[Europe/Oslo]
+  // Berlin, as before 1970 Oslo is Berlin in some builds of the time zone database and itself in others, as Ubuntu's.
+  print(at("1880-01-01T00:00", "Europe/Berlin")) // expect: 1880-01-01T00:53:28+00:53:28[Europe/Berlin]
 
   // Zones that aren't whole hours, including negative and half an hour of daylight saving.
   print(at("2026-01-01T00:00", "Asia/Kathmandu")) // expect: 2026-01-01T05:45:00+05:45[Asia/Kathmandu]
