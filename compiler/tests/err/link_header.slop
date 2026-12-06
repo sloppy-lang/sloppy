@@ -1,0 +1,11 @@
+// A header is what an `extern` block names. `link` would pass it to the linker as a library.
+link "lib.h" // error: `link` takes a `.c` file or a library, and a header isn't either
+link "helper.c"
+
+extern "lib.h" {
+  fn lib_twice(x: i32): i32
+}
+
+fn main() {
+  print("${lib_twice(2)}")
+}

@@ -1,0 +1,13 @@
+link "tiny.c"
+
+extern "third_party/tiny.h" checked {
+  fn tiny_checksum(data: pointer Bytes, length: csize = lengthOf data): int
+}
+
+extern "tiny_more.h" checked {
+  fn tiny_version(): string
+}
+
+fn main() {
+  print("tiny ${tiny_version()}: ${tiny_checksum("hello".toBytes())}")
+}

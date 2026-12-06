@@ -3494,6 +3494,58 @@ what_c_refuses_by_default_stays_an_error :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// A header that defines something, included by an `extern` block, defines it in every file of a split build, and in a linked file that includes it
+// too. The link fails, and the compiler says why first, for what the header can be seen to define, and the linker's lines follow. lld links a
+// debug build, and the system's GNU ld a release build. Something two linked files define, which a header only declares, gets nothing more.
+@(test)
+a_header_that_defines_is_explained_when_the_link_fails :: proc(t: ^testing.T) {
+	dir := "build/header_defines_test"
+	lib := "#include <stdint.h>\nint64_t lib_twice(int64_t x);\n#ifdef LIB_IMPLEMENTATION\nconst char lib_error_bad[] = \"#bad\";\nint64_t lib_twice(int64_t x) { return 2 * x; }\n#endif\n"
+	api := "#define LIB_IMPLEMENTATION\n#include \"lib.h\"\n"
+	impl := "#define LIB_IMPLEMENTATION\n#include \"lib.h\"\n"
+	main := "extern \"api.h\" {\n  fn lib_twice(x: int): int\n}\n\nfn other(n: int): int {\n  return n + 1\n}\n\nfn main() {\n  print(\"twice: ${lib_twice(other(20))}\")\n}\n"
+	explained :: proc(t: ^testing.T, how, output, linker_says: string) {
+		testing.expectf(t, strings.contains(output, linker_says), "%s: the linker's own lines should be there:\n%s", how, output)
+		at := strings.index(output, "main.slop:2: `lib_twice` and `lib_error_bad` are defined in lib.h, which api.h includes, and `extern \"api.h\"` puts that in every file of the program's C.")
+		if at < 0 do at = strings.index(output, "main.slop:2: `lib_error_bad` and `lib_twice` are defined in lib.h, which api.h includes")
+		testing.expectf(t, at >= 0 && at < strings.index(output, linker_says), "%s: what the compiler says of them comes first:\n%s", how, output)
+		testing.expectf(t, strings.count(output, "A header should only declare.") == 1, "%s: what to do, once:\n%s", how, output)
+	}
+	write_program(t, dir, {{"main.slop", main}, {"api.h", api}, {"lib.h", lib}})
+	code, output := sloppy_with_env(dir, {"SLOPPY_SPLIT_BYTES=100"}, "build", "main.slop")
+	testing.expectf(t, code == 1, "split into files: exit %d:\n%s", code, output)
+	explained(t, "split into files", output, "duplicate symbol: lib_twice")
+	// As one file, with a linked file that defines the same, which is how the plan's codec first failed.
+	with_link := strings.concatenate({"link \"impl.c\"\n", main})
+	with_link, _ = strings.replace_all(with_link, "main.slop:2:", "main.slop:3:")
+	write_program(t, dir, {{"main.slop", with_link}, {"api.h", api}, {"lib.h", lib}, {"impl.c", impl}})
+	code, output = sloppy_with_env(dir, {"SLOPPY_SPLIT_BYTES="}, "build", "--release", "main.slop")
+	testing.expectf(t, code == 1, "a release build: exit %d:\n%s", code, output)
+	if strings.contains(output, "multiple definition of") {
+		fixed, _ := strings.replace_all(output, "main.slop:3:", "main.slop:2:")
+		explained(t, "GNU ld", fixed, "multiple definition of")
+	}
+	// The way that works: the header declares, and a linked file defines.
+	fixed_main, _ := strings.replace_all(main, "extern \"api.h\"", "link \"impl.c\"\nextern \"lib.h\"")
+	write_program(t, dir, {{"main.slop", fixed_main}, {"lib.h", lib}, {"impl.c", impl}})
+	code, output = sloppy_with_env(dir, {"SLOPPY_SPLIT_BYTES=100"}, "run", "main.slop")
+	testing.expectf(t, code == 0 && output == "twice: 42\n", "a header that declares and a linked file that defines: exit %d:\n%s", code, output)
+
+	// Two linked files that define the same: the header only declares it, so there's nothing to say.
+	write_program(t, dir, {{"main.slop", strings.concatenate({"link \"again.c\"\n", fixed_main})}, {"lib.h", lib}, {"impl.c", impl}, {"again.c", impl}})
+	code, output = sloppy_with_env(dir, {"SLOPPY_SPLIT_BYTES=100"}, "build", "main.slop")
+	testing.expectf(t, code == 1 && strings.contains(output, "duplicate symbol") && !strings.contains(output, "is defined in"), "two linked files: exit %d:\n%s", code, output)
+
+	// What each linker says, as macOS's can't be run here.
+	for said in ([]string{"ld.lld: error: duplicate symbol: lib_twice\n>>> defined at lib.h:5", "/usr/bin/ld: a.o: in function `lib_twice':\nimpl.c:(.text+0x0): multiple definition of `lib_twice'; b.o: first defined here", "ld: multiple definition of ‘lib_twice’; b.o: first defined here", "duplicate symbol '_lib_twice' in:\n    a.o\n    b.o\nld: 1 duplicate symbols"}) {
+		names := duplicate_symbols(said)
+		testing.expectf(t, len(names) == 1 && names[0] == "lib_twice", "%q: %v", said, names)
+	}
+	testing.expect(t, c_defines(lib, "lib_twice") && c_defines(lib, "lib_error_bad"), "what lib.h defines")
+	testing.expect(t, !c_defines("int64_t lib_twice(int64_t x);\nint f(void) { return lib_twice(2); }\nint g(void) { int y; y = lib_twice(1); return y; }\n", "lib_twice"), "a declaration, a call and an assignment aren't definitions")
+	_ = os.remove_all(dir)
+}
+
 // A `checked` function is compared through a call of it, a parameter at a time: each has to take what a call here passes, with nothing lost.
 // So it can be a macro or take `...`, and it doesn't matter how many of its parameters C could write more than one way. What it returns is
 // compared exactly.

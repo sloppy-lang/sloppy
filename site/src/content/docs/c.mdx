@@ -84,6 +84,49 @@ A `type` in an `extern` block is a pointer the program can hold and pass back, b
 
 C calls it `Tally *`. Where it has another name, as a `typedef void *tjhandle` has, the declaration says so: `type Tj = "tjhandle"`.
 
+## A header declares
+
+An `extern` header is included in every file of the program's C. A debug build splits that C into files as the program grows, about one for each 160 KB, so the header is compiled once for each file. So a header should only declare: functions, types, constants and `static inline` helpers. A function or a variable defined in it is defined in each file, and the link fails with a duplicate symbol. A small program is one file, so a header like that works at first, and stops working when the program grows. The compiler then says which header defines what, above the linker's own lines.
+
+What defines goes in a `.c` file that `link` names, as `tally.c` above. That's compiled once.
+
+## A library in one file
+
+Some C libraries are one file, as stb's are. The file declares what the library has, and it defines it too where a macro such as `TINY_IMPLEMENTATION` is defined before it's included. So it takes a `.c` file of your own, which defines the macro and includes the library:
+
+```c from onefile/tiny.c
+#define TINY_IMPLEMENTATION
+#include "third_party/tiny.h"
+```
+
+The `extern` block names the library itself. Without the macro it only declares:
+
+```slop from onefile/main.slop
+link "tiny.c"
+
+extern "third_party/tiny.h" checked {
+  fn tiny_checksum(data: pointer Bytes, length: csize = lengthOf data): int
+}
+
+extern "tiny_more.h" checked {
+  fn tiny_version(): string
+}
+```
+
+Some libraries declare a function only where they define it, in the part the macro turns on. stb_image_write does that for `stbi_write_png_to_mem`. The `extern` block's header then has no declaration of it, so C can't call it, and the build fails and says so. Write a small header that declares those, as `tiny_more.h` does here, and name it in a block:
+
+```c from onefile/tiny_more.h
+const char *tiny_version(void);
+```
+
+`sloppy run .` printed:
+
+```text
+tiny 1.2: 299566379
+```
+
+Keep a library you copy in by hand in a directory of its own, as `third_party/` is here. Not in `vendor/`, which is where `sloppy install` puts dependencies from git repositories, each file checked against a hash it recorded.
+
 ## Closing what C returns
 
 `type Tally drops tally_close` calls `tally_close` when the last reference to a `Tally` is dropped. `lent` never closes its tally, and none is open afterwards. Calling `tally_close` by hand closes it at once, and only once.
@@ -279,7 +322,7 @@ The standard library's own blocks are `checked`, for the functions a program cal
 
 ## What nobody checks
 
-Outside a `checked` block a declaration is trusted. One that's badly wrong fails when the C is compiled, with the C compiler's message, not this one's. One that's nearly right, an `i32` where C has a `long`, compiles and does the wrong thing.
+Outside a `checked` block a declaration is trusted. One that's badly wrong fails when the C is compiled, with the C compiler's message, not this one's: a string where C returns a number, or a function the header doesn't declare, which the compiler names first. One that's nearly right, an `i32` where C has a `long`, compiles and does the wrong thing.
 
 Two things are held to the header in any block, as C reaches them through memory and not by value:
 

@@ -1,6 +1,9 @@
 package sloppy
 
 import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 
 // What the compiler can say of a C compiler's or a linker's error, said before their own lines, which follow unchanged. Only what it knows the cause
@@ -23,7 +26,32 @@ explain_c_errors :: proc(said: string) -> string {
 			undeclared_extern(&out, name)
 		}
 	}
+	defined := duplicate_symbols(said)
+	if len(defined) > 0 do defined_in_extern_header(&out, defined[:])
 	return strings.to_string(out)
+}
+
+// What a linker says is defined twice, each once. lld says "duplicate symbol: f", GNU ld "multiple definition of `f'", with its own quotes where it
+// can, and macOS's ld "duplicate symbol '_f'".
+duplicate_symbols :: proc(said: string) -> []string {
+	found := make([dynamic]string, context.temp_allocator)
+	for line in strings.split_lines(said, context.temp_allocator) {
+		name := ""
+		if at := strings.index(line, "duplicate symbol: "); at >= 0 {
+			name = line[at + len("duplicate symbol: "):]
+		} else if at := strings.index(line, "multiple definition of "); at >= 0 {
+			name = line[at + len("multiple definition of "):]
+			if strings.has_prefix(name, "‘") do name = name[len("‘"):]
+			else if strings.has_prefix(name, "`") do name = name[1:]
+			else do continue
+		} else if at := strings.index(line, "duplicate symbol '_"); at >= 0 {
+			name = line[at + len("duplicate symbol '_"):]
+		} else do continue
+		end := 0
+		for end < len(name) && is_c_identifier_byte(name[end]) do end += 1
+		if end > 0 && !slice.contains(found[:], name[:end]) do append(&found, name[:end])
+	}
+	return found[:]
 }
 
 // Each identifier that's quoted right after `prefix` in `said`.
@@ -64,4 +92,245 @@ undeclared_extern :: proc(out: ^strings.Builder, name: string) {
 			return
 		}
 	}
+}
+
+// Symbols the linker found more than once that an `extern` header, or a header it includes, defines. Every file of the program's C includes an
+// `extern` header, and a debug build splits the C into more files as the program grows, so a definition there is made once in each, and once more
+// in a linked file that includes it. Only what one of those headers can be seen to define in the program's C is said: the headers are read as the
+// program's C includes them, in order, with `#ifdef` and the like followed. So a symbol two linked files both define, which a header only defines
+// when they ask, gets nothing.
+@(private = "file")
+defined_in_extern_header :: proc(out: ^strings.Builder, names: []string) {
+	root := root_package_dir()
+	pre := C_Preprocessed{defined = make(map[string]bool, context.temp_allocator), seen = make(map[string]int, context.temp_allocator)}
+	said_once := false
+	told := make(map[string]bool, context.temp_allocator)
+	packages := make([dynamic]^Package, context.temp_allocator)
+	append(&packages, c.root)
+	for pkg in c.packages do if pkg != c.root do append(&packages, pkg)
+	for pkg in packages {
+		if pkg.lib != nil || pkg.ast == nil do continue
+		ast := pkg == c.root ? c.user_ast : pkg.ast
+		dir := pkg == c.root || pkg.dir == "" ? root : pkg.dir
+		pre.dirs = dir == root ? []string{dir} : []string{dir, root}
+		for header in ast.includes {
+			whole := filepath.is_abs(header) ? header : fmt.tprintf("%s/%s", dir, header)
+			text, err := os.read_entire_file(whole, context.temp_allocator)
+			if err != nil do continue
+			clear(&pre.files)
+			c_preprocess(&pre, whole, string(text))
+			// What each file defines, said once for the file, with the first few names.
+			for file in pre.files {
+				found := make([dynamic]string, context.temp_allocator)
+				for name in names do if !(name in told) && c_defines(strings.to_string(file.active), name) do append(&found, name)
+				if len(found) == 0 do continue
+				for name in found do told[name] = true
+				said_once = true
+				listed := strings.builder_make(context.temp_allocator)
+				for name, i in found[:min(len(found), 3)] do fmt.sbprintf(&listed, "%s`%s`", i == 0 ? "" : i == len(found) - 1 ? " and " : ", ", name)
+				if len(found) > 3 do fmt.sbprintf(&listed, " and %d more", len(found) - 3)
+				shown := file.path == whole ? header : fmt.tprintf("%s, which %s includes", shown_path(file.path), header)
+				fmt.sbprintf(out, "sloppy: %s%s %s defined in %s, and `extern \"%s\"` puts that in every file of the program's C.\n", extern_block_at(pkg, header), strings.to_string(listed), len(found) == 1 ? "is" : "are", shown, header)
+			}
+		}
+	}
+	if said_once {
+		strings.write_string(out, "  A debug build splits a program's C into more files as it grows, and each includes every `extern` header, so a header that defines something defines it in each of them. So does a linked C file that includes it. A header should only declare. Put what defines into a `.c` file that `link` names, which is compiled once. For a library in one file, as stb's are, that's a `.c` that defines its implementation macro and includes it, and the `extern` block names the library without that macro, or a small header of declarations.\n")
+	}
+}
+
+// C's text as the C compiler would see it, near enough to tell what it defines: the lines `#if`, `#ifdef`, `#ifndef`, `#elif` and `#else` leave in,
+// with each `#include "..."` followed to the first file that has that name, beside the one that includes it or in `dirs`, as `c_includes` looks.
+// A condition this can't work out, as `#if X > 2`, counts as true. Macros aren't expanded. A file read more often than an include guard would
+// allow is a cycle, and is left there.
+C_Preprocessed :: struct {
+	defined: map[string]bool,
+	dirs:    []string,
+	seen:    map[string]int,
+	files:   [dynamic]C_Active,
+}
+
+C_Active :: struct {
+	path:   string,
+	active: strings.Builder,
+}
+
+c_preprocess :: proc(pre: ^C_Preprocessed, path, text: string) {
+	if pre.seen[path] >= 4 do return
+	pre.seen[path] += 1
+	append(&pre.files, C_Active{path = path, active = strings.builder_make(context.temp_allocator)})
+	mine := len(pre.files) - 1
+	Level :: struct {
+		outer, taken: bool, // whether what's around it is on, and whether a branch of it has been
+	}
+	levels := make([dynamic]Level, context.temp_allocator)
+	on := true
+	rest := text
+	for line in strings.split_lines_iterator(&rest) {
+		trimmed := strings.trim_left(line, " \t")
+		if !strings.has_prefix(trimmed, "#") {
+			if on {
+				strings.write_string(&pre.files[mine].active, line)
+				strings.write_byte(&pre.files[mine].active, '\n')
+			}
+			continue
+		}
+		directive := strings.trim_left(trimmed[1:], " \t")
+		word_end := 0
+		for word_end < len(directive) && is_c_identifier_byte(directive[word_end]) do word_end += 1
+		word, arg := directive[:word_end], strings.trim_space(directive[word_end:])
+		if at := strings.index(arg, "//"); at >= 0 do arg = strings.trim_space(arg[:at])
+		if at := strings.index(arg, "/*"); at >= 0 do arg = strings.trim_space(arg[:at])
+		switch word {
+		case "if", "ifdef", "ifndef":
+			yes := word == "ifdef" ? first_identifier(arg) in pre.defined : word == "ifndef" ? !(first_identifier(arg) in pre.defined) : c_condition(pre, arg)
+			append(&levels, Level{outer = on, taken = yes})
+			on = on && yes
+		case "elif", "elifdef", "elifndef":
+			if len(levels) == 0 do continue
+			level := &levels[len(levels) - 1]
+			yes := word == "elifdef" ? first_identifier(arg) in pre.defined : word == "elifndef" ? !(first_identifier(arg) in pre.defined) : c_condition(pre, arg)
+			on = level.outer && !level.taken && yes
+			level.taken = level.taken || yes
+		case "else":
+			if len(levels) == 0 do continue
+			level := &levels[len(levels) - 1]
+			on = level.outer && !level.taken
+			level.taken = true
+		case "endif":
+			if len(levels) == 0 do continue
+			on = pop(&levels).outer
+		case "define":
+			if on do pre.defined[strings.clone(first_identifier(arg), context.temp_allocator)] = true
+		case "undef":
+			if on do delete_key(&pre.defined, first_identifier(arg))
+		case "include":
+			if !on || !strings.has_prefix(arg, "\"") do continue
+			end := strings.index_byte(arg[1:], '"')
+			if end <= 0 do continue
+			name := arg[1:][:end]
+			places := make([dynamic]string, context.temp_allocator)
+			if filepath.is_abs(name) {
+				append(&places, name)
+			} else {
+				there, _ := filepath.join({filepath.dir(path), name}, context.temp_allocator)
+				append(&places, there)
+				for dir in pre.dirs {
+					there, _ = filepath.join({dir, name}, context.temp_allocator)
+					append(&places, there)
+				}
+			}
+			for place in places {
+				data, err := os.read_entire_file(place, context.temp_allocator)
+				if err != nil do continue
+				c_preprocess(pre, place, string(data))
+				break
+			}
+		}
+	}
+}
+
+@(private = "file")
+first_identifier :: proc(text: string) -> string {
+	end := 0
+	for end < len(text) && is_c_identifier_byte(text[end]) do end += 1
+	return text[:end]
+}
+
+// `0`, `1`, `defined(X)`, `defined X` and `!` before one of those. Anything else is true, as it can't be worked out here.
+@(private = "file")
+c_condition :: proc(pre: ^C_Preprocessed, text: string) -> bool {
+	value, known := c_condition_value(pre, text)
+	return !known || value
+}
+
+@(private = "file")
+c_condition_value :: proc(pre: ^C_Preprocessed, text: string) -> (value, known: bool) {
+	condition := strings.trim_space(text)
+	if strings.has_prefix(condition, "!") {
+		value, known = c_condition_value(pre, condition[1:])
+		return !value, known
+	}
+	switch condition {
+	case "0": return false, true
+	case "1": return true, true
+	}
+	if strings.has_prefix(condition, "defined") {
+		inner := strings.trim_space(condition[len("defined"):])
+		parens := strings.has_prefix(inner, "(")
+		if parens do inner = strings.trim_space(inner[1:])
+		name := first_identifier(inner)
+		after := strings.trim_space(inner[len(name):])
+		if parens && strings.has_prefix(after, ")") do after = strings.trim_space(after[1:])
+		if name != "" && after == "" do return name in pre.defined, true
+	}
+	return false, false
+}
+
+// Where a package's `extern` block for this header is: its first function's line, as a block has no position of its own.
+@(private = "file")
+extern_block_at :: proc(pkg: ^Package, header: string) -> string {
+	if pkg.ast == nil do return ""
+	ast := pkg == c.root ? c.user_ast : pkg.ast
+	for d in ast.fns do if d.is_extern && d.c_header == header do return fmt.tprintf("%s:%d: ", path_at(pkg.file, d.pos.offset), d.pos.line)
+	return ""
+}
+
+// Whether C's text defines `name`, as far as a look at it can tell: a function's name with its parameters and then a body, or a variable's with
+// `=` after it or after its `[...]`, each after a type. A call, a declaration and an assignment don't count. What a macro defines isn't seen.
+c_defines :: proc(text, name: string) -> bool {
+	from := 0
+	for from < len(text) {
+		next := strings.index(text[from:], name)
+		if next < 0 do return false
+		at := from + next
+		from = at + len(name)
+		if at > 0 && is_c_identifier_byte(text[at - 1]) do continue
+		if from < len(text) && is_c_identifier_byte(text[from]) do continue
+		// What's before it is a type: a word, or a `*`.
+		before := at
+		for before > 0 && is_c_space(text[before - 1]) do before -= 1
+		if before == 0 || !(is_c_identifier_byte(text[before - 1]) || text[before - 1] == '*') do continue
+		after := skip_c_space(text, from)
+		if after >= len(text) do return false
+		switch text[after] {
+		case '(':
+			closed := after_brackets(text, after, '(', ')')
+			if closed < 0 do continue
+			closed = skip_c_space(text, closed)
+			if closed < len(text) && text[closed] == '{' do return true
+		case '[':
+			closed := after_brackets(text, after, '[', ']')
+			if closed < 0 do continue
+			closed = skip_c_space(text, closed)
+			if closed < len(text) && text[closed] == '=' do return true
+		case '=':
+			if after + 1 < len(text) && text[after + 1] != '=' do return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+is_c_space :: proc(b: u8) -> bool {return b == ' ' || b == '\t' || b == '\n' || b == '\r'}
+
+@(private = "file")
+skip_c_space :: proc(text: string, at: int) -> int {
+	i := at
+	for i < len(text) && is_c_space(text[i]) do i += 1
+	return i
+}
+
+// Where what opens at `at` is closed, just past it, or -1.
+@(private = "file")
+after_brackets :: proc(text: string, at: int, open, close: u8) -> int {
+	depth := 0
+	for i in at ..< len(text) {
+		if text[i] == open do depth += 1
+		else if text[i] == close {
+			depth -= 1
+			if depth == 0 do return i + 1
+		}
+	}
+	return -1
 }

@@ -831,7 +831,14 @@ parse_top_level :: proc(p: ^Parser, ast: ^File_AST) {
 		if token_at(p).text == "link" && kind_at(p, 1) == .String {
 			only_here(p, t, is_pub, is_mutable, is_opaque, "link")
 			next(p)
-			add_once(&ast.links, strings.trim(next(p).text, "\""))
+			named := next(p)
+			linked := strings.trim(named.text, "\"")
+			// It would be passed on as `-llib.h`, and the linker would say it can't find a library of that name.
+			if strings.has_suffix(linked, ".h") {
+				fail(p, named, "`link` takes a `.c` file or a library, and a header isn't either", "Name the header in an `extern` block, and `link` the `.c` file that defines what it declares. For a library that's all in one header, as stb's are, write a `.c` file that defines its implementation macro and includes it, and link that.")
+			} else {
+				add_once(&ast.links, linked)
+			}
 			end_statement(p)
 			return
 		}
