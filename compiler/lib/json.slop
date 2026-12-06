@@ -38,17 +38,34 @@ pub type Numeral(text: string) where isNumeral(self) else "this has to be a numb
 fn isNumeral(text: string): bool { return $isNumber(text) || text == ".inf" || text == "-.inf" || text == ".nan" }
 
 // A number, as `json.Value.number(3)`, `json.Value.number(0.5)` or `json.Value.number(price)` for a `Decimal` with all its places. Panics for a NaN or an
-// infinity, as `encode` does.
-pub fn Value.number(n: int | float | Decimal): Value {
-  let text = match n {
-    whole: int => "${whole}"
-    x: float => {
-      if !x.isFinite() { panic("JSON has no NaN or infinity") }
-      "${x}"
+// infinity, as `encode` does. Which it is is known where it's called, so a program that only gives it whole numbers has none of the others' formatting.
+// A value that can be more than one of them, as an `int | float`, is taken too.
+pub fn Value.number<N>(n: N): Value {
+  return match type N {
+    int => .Number(Numeral("${n}").expect("a whole number's text is JSON"))
+    float => {
+      if !n.isFinite() { panic("JSON has no NaN or infinity") }
+      .Number(Numeral("${n}").expect("a float's text is JSON"))
     }
-    d: Decimal => "${d}"
+    Decimal => .Number(Numeral("${n}").expect("a decimal's text is JSON"))
+    int | float | Decimal => match n {
+      whole: int => Value.number(whole)
+      x: float => Value.number(x)
+      d: Decimal => Value.number(d)
+    }
+    int | float => match n {
+      whole: int => Value.number(whole)
+      x: float => Value.number(x)
+    }
+    int | Decimal => match n {
+      whole: int => Value.number(whole)
+      d: Decimal => Value.number(d)
+    }
+    float | Decimal => match n {
+      x: float => Value.number(x)
+      d: Decimal => Value.number(d)
+    }
   }
-  return .Number(Numeral(text).expect("a number's text is JSON"))
 }
 
 // The `Err` gives the position, as "line 3, column 14: a key has to be in double quotes". Depth and the text's size are limited, as `yaml` and `toml` limit them.
@@ -58,6 +75,7 @@ pub fn parse(text: string, maxDepth: int = 128, maxBytes: int = 16777216): Resul
     let (line, column) = reader.place(maxBytes)
     return Err(TooLarge { line, column, limit: "maxBytes", max: maxBytes })
   }
+  if let value = $decodeJson<Value>(text, maxDepth: maxDepth) { return Ok(value) } // valid input is read directly; only invalid input needs the rest, to say why
   let wire = reader.document() else why {
     let (line, column) = reader.place(why.at)
     if why.deep { return Err(TooLarge { line, column, limit: "maxDepth", max: maxDepth }) }
@@ -81,8 +99,127 @@ fn valueOf(wire: $Wire): Value {
   }
 }
 
-// Compact JSON, as `encode` writes.
-pub fn write(value: Value): string { return $encodeWire(wireOf(value)) }
+// Compact JSON, as `encode` writes, or with `indent:` spaces for each level, for a file people read and diff: each item and key on a line of its own, `": "`
+// after a key, and an empty list or object as `[]` or `{}`, as JavaScript's `JSON.stringify(value, null, 2)` writes it. Panics for a YAML infinity or NaN.
+pub fn write(value: Value, indent: int = 0): string {
+  let out = sl_json_new()
+  if indent > 0 { written(value, out, " ".repeat(indent), "\n") } else { value.$writeJson(out) }
+  return sl_json_take(out)
+}
+
+// An object with its keys in the order given, as `json.Value.object([("type", .Text("integer")), ("minimum", json.Value.number(0))])`. A key given twice
+// keeps its first place and its last value.
+pub fn Value.object(entries: List<(string, Value)>): Value {
+  let fields = MutMap.empty<string, Value>()
+  for (key, value) in entries { fields.put(key, value) }
+  return .Fields(fields.freeze())
+}
+
+// Any `Marshal` value as the `Value` that `encode` would write, without writing it out and parsing it back: `json.Value.of(order)`, then add to it or
+// put it in a document. Keys are spelled as the program spells them, as `encode` does.
+pub fn Value.of<T: Marshal>(value: T): Value { return valueOf($marshal(value)) }
+
+// Written straight from the value, with no tree in between, by `encode`, `write` and a record that holds one. A `Value`'s keys are data, so a
+// `Format` writes them as they are.
+fn Value.$writeJson(self, out: $JsonOut) { written(self, out, "", "") }
+fn Value.$writeJsonSpelled(self, out: $JsonOut) { written(self, out, "", "") }
+
+// Read straight from the text, with no tree in between, by `parse`, `decode` and a record that holds one. What it isn't sure of gives up, and the
+// long way reads it or says what's wrong: a key with an escape in it, or a key that's there twice.
+fn Value.$readJson(r: $JsonIn): Value? { return read(r) }
+fn Value.$readJsonSpelled(r: $JsonIn): Value? { return read(r) }
+
+extern "sloppy.h" checked {
+  fn sl_json_in_peek(r: $JsonIn): int
+}
+
+fn read(r: $JsonIn): Value? {
+  let next = sl_json_in_peek(r)
+  if next == 0x22 {
+    let text = sl_json_in_text(r) else { return None }
+    return .Text(text)
+  }
+  if next == 0x7B {
+    if !sl_json_in_object(r) { return None }
+    let fields = MutMap.empty<string, Value>()
+    while true {
+      let more = sl_json_in_key(r)
+      if more == 0 { return .Fields(fields.freeze()) }
+      let key = if more > 0 { sl_json_in_last_key(r) } else { return None }
+      if fields.has(key) { return None }
+      let value = read(r) else { return None }
+      fields.put(key, value)
+    }
+    return None
+  }
+  if next == 0x5B {
+    if !sl_json_in_array(r) { return None }
+    let items = MutList.empty<Value>()
+    while true {
+      let more = sl_json_in_item(r)
+      if more == 0 { return .Items(items.freeze()) }
+      if more < 0 { return None }
+      let item = read(r) else { return None }
+      items.push(item)
+    }
+    return None
+  }
+  if next == 0x74 || next == 0x66 {
+    let flag = sl_json_in_bool(r)
+    return if sl_json_in_failed(r) { None } else { .Flag(flag) }
+  }
+  if next == 0x6E { return if sl_json_in_null(r) { .Null } else { None } }
+  let number = sl_json_in_number_or_text(r) else { return None }
+  let numeral = Numeral(number).ok() else { return None }
+  return .Number(numeral)
+}
+
+// `step` is one level's indent, empty for compact JSON, and `at` is a newline and the indent so far.
+fn written(value: Value, out: $JsonOut, step: string, at: string) {
+  match value {
+    .Null => sl_json_raw(out, "null")
+    .Flag(b) => sl_json_raw(out, if b { "true" } else { "false" })
+    .Number(n) => {
+      // YAML's `.inf`, `-.inf` and `.nan`, which a `Value` can hold.
+      if n.text.endsWith("inf") || n.text.endsWith("nan") { panic("JSON has no NaN or infinity, and this is `${n.text}`") }
+      sl_json_raw(out, n.text)
+    }
+    .Text(s) => sl_json_text(out, s)
+    .Items(items) => {
+      if items.isEmpty() {
+        sl_json_raw(out, "[]")
+        return
+      }
+      let deeper = if step.isEmpty() { "" } else { "${at}${step}" }
+      let between = if step.isEmpty() { "," } else { ",${deeper}" }
+      sl_json_raw(out, "[")
+      for i, item in items {
+        sl_json_raw(out, if i > 0 { between } else { deeper })
+        written(item, out, step, deeper)
+      }
+      sl_json_raw(out, at)
+      sl_json_raw(out, "]")
+    }
+    .Fields(fields) => {
+      if fields.isEmpty() {
+        sl_json_raw(out, "{}")
+        return
+      }
+      let deeper = if step.isEmpty() { "" } else { "${at}${step}" }
+      let between = if step.isEmpty() { "," } else { ",${deeper}" }
+      let colon = if step.isEmpty() { ":" } else { ": " }
+      sl_json_raw(out, "{")
+      for i, (key, item) in fields.entries() {
+        sl_json_raw(out, if i > 0 { between } else { deeper })
+        sl_json_text(out, key)
+        sl_json_raw(out, colon)
+        written(item, out, step, deeper)
+      }
+      sl_json_raw(out, at)
+      sl_json_raw(out, "}")
+    }
+  }
+}
 
 fn wireOf(value: Value): $Wire {
   return match value {

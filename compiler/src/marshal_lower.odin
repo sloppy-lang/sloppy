@@ -515,6 +515,16 @@ has_own_form :: proc(ast: ^File_AST, d: ^Type_Decl) -> bool {
 	return false
 }
 
+// Whether a type with its own form writes or reads JSON itself, with a `$writeJson` or a `$readJson` in its file, as `json.Value` does without
+// going through its tree. Only the standard library can spell these, and then nothing is generated in its place.
+@(private = "file")
+declares_own :: proc(ast: ^File_AST, d: ^Type_Decl, name: string) -> bool {
+	for f in ast.fns {
+		if f.owner == d.name && !f.is_generated && f.name == name do return true
+	}
+	return false
+}
+
 // The methods generated for every type on the wire. Their bodies are checked when code generation first reaches one.
 WIRE_METHODS :: []string{"$marshal", "$unmarshal", "$writeJson", "$readJson", "$writeJsonSpelled", "$readJsonSpelled", "$into", "$unmarshalInto", "$readJsonInto", "$readJsonSpelledInto", "$rule", "$literals"}
 
@@ -1230,7 +1240,8 @@ custom_source :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl, wire: ^
 		spelled_pass = spelled
 		defer spelled_pass = false
 		if spelled && is_primitive_name(wire) && write_keyless(&b, d) do continue
-		fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n%s(self.marshal(), $o)\n}}\n", d.name, writer_name(), writer_name())
+		if !declares_own(ast, d, writer_name()) do fmt.sbprintf(&b, "fn %s.%s(self, $o: $JsonOut) {{\n%s(self.marshal(), $o)\n}}\n", d.name, writer_name(), writer_name())
+		if declares_own(ast, d, reader_name()) do continue
 		write_read_header(&b, d)
 		fmt.sbprintf(&b, "let $raw = %s<%s>($r) else {{ return None }}\nreturn match %s.unmarshal($raw) {{\nOk($v) => Some($v)\nErr(_) => None\n}}\n}}\n", reader_name(), source_of(file, wire), d.name)
 	}

@@ -1,0 +1,67 @@
+// A `json.Value` built by a program and written out: `Value.object`, `Value.number`, `Value.of` and `json.write(indent:)`, what `openapi` writes its
+// document with, and reading one straight from the text, alone or in a record.
+import std/decimal { Decimal }
+import std/json { Value }
+
+type Size: Marshal =
+  | Small
+  | Large
+type Line: Marshal = { sku: string, count: int = 1, size: Size, note: string?, price: Decimal }
+type Envelope: Marshal = { op: int, d: json.Value }
+
+fn main() {
+  // Keys in the order given; a key given again keeps its place and takes the later value.
+  let built = Value.object([("b", Value.number(1)), ("a", Value.Text("x")), ("b", Value.number(2))])
+  print(json.write(built)) // expect: {"b":2,"a":"x"}
+  print("${built == Value.object([("b", Value.number(2)), ("a", Value.Text("x"))])}") // expect: true
+
+  // A number from each kind, and from a value that can be more than one.
+  let either: int | float = 2.5
+  let any: int | float | Decimal = Decimal.parse("1.50").expect("a decimal")
+  let whole: Decimal | int = 7
+  print(json.write(Value.Items([Value.number(-3), Value.number(0.25), Value.number(either), Value.number(any), Value.number(whole), Value.Number(json.Numeral("18446744073709551615"))]))) // expect: [-3,0.25,2.5,1.50,7,18446744073709551615]
+
+  // Anything `encode` takes, as the `Value` it would write.
+  let line = Line { sku: "a\"b", size: .Large, note: None, price: Decimal.parse("2.50").expect("a decimal") }
+  let made = Value.of(line)
+  print("${json.write(made) == json.encode(line)}") // expect: true
+  print("${made == json.parse(json.encode(line)).expect("it's JSON")}") // expect: true
+  print("${made.decode<Line>().expect("it reads back") == line}") // expect: true
+
+  // Written for people to read: two spaces a level, `": "` after a key, and an empty list or object on one line.
+  let doc = Value.object([("name", Value.Text("shop")), ("tags", Value.Items([])), ("more", Value.object([])), ("lines", Value.Items([made, Value.Null]))])
+  print(json.write(doc, indent: 2))
+  // expect: {
+  // expect:   "name": "shop",
+  // expect:   "tags": [],
+  // expect:   "more": {},
+  // expect:   "lines": [
+  // expect:     {
+  // expect:       "sku": "a\"b",
+  // expect:       "count": 1,
+  // expect:       "size": "Large",
+  // expect:       "note": null,
+  // expect:       "price": "2.50"
+  // expect:     },
+  // expect:     null
+  // expect:   ]
+  // expect: }
+  print(json.write(Value.Items([Value.Flag(true)]), indent: 1)) // expect: [
+  // expect:  true
+  // expect: ]
+  print(json.write(Value.Text("plain"), indent: 4)) // expect: "plain"
+  print("${json.parse(json.write(doc, indent: 2)).expect("it's JSON") == doc}") // expect: true
+
+  // A format's keys are a record's, so a `Value`'s are written as they are.
+  print(json.format(casing: .SnakeCase).encode(Value.object([("giftWrap", Value.Flag(false))]))) // expect: {"giftWrap":false}
+
+  // Read straight from the text; what the direct reader leaves, the long way reads, and says what's wrong with.
+  print(json.write(json.parse("{\"k\\u0065y\": [1, 2.5e3, -0.5, true, false, null, \"t\"]}").expect("an escaped key"))) // expect: {"key":[1,2.5e3,-0.5,true,false,null,"t"]}
+  for (text, depth) in [("{\"a\":1,\"a\":2}", 8), ("[[1]]", 1), (" tru ", 8)] {
+    if let Err(why) = json.parse(text, maxDepth: depth) { print("${why}") }
+  }
+  // expect: line 1, column 8: this key is here twice
+  // expect: line 1, column 2: it's nested more than 1 deep, which is the `maxDepth` it was given
+  // expect: line 1, column 2: this isn't the start of a value
+  print(json.write(json.decode<Envelope>("{\"op\":2,\"d\":{\"x\":[{},[]]}}").expect("it fits").d)) // expect: {"x":[{},[]]}
+}

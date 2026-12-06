@@ -228,6 +228,7 @@ bool sl_json_in_note(SlJsonIn *r, int64_t mark);
 bool sl_json_in_skip(SlJsonIn *r, int64_t mark);
 void sl_json_in_leave(SlJsonIn *r, int64_t mark);
 bool sl_json_in_null(SlJsonIn *r);
+int64_t sl_json_in_peek(SlJsonIn *r); /* the first byte of what comes next, past any space, for a reader that takes whatever is there */
 int64_t sl_json_in_int(SlJsonIn *r);
 SlString *sl_json_in_number_or_text(SlJsonIn *r); /* a number as written, or a string, or NULL */
 double sl_json_in_float(SlJsonIn *r);

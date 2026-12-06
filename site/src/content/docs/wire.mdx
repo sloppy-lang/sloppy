@@ -75,3 +75,17 @@ Two fields that a format spells the same, such as `userId` and `userID` under `.
 Passing `casing:`, `pathForm:` or `decimalForm:` needs no import. A program that names the type, as `format.Casing`, imports `std/format`.
 
 Input that fits the type is decoded straight into it. Only input that doesn't fit is parsed again, into a tree, to report what's wrong with it.
+
+## A document of any shape
+
+A document whose shape isn't known before it's read, such as a webhook or another program's output, is read into a `json.Value`. That's `null`, `true` or `false`, a number, text, a list or an object. `json.parse` reads one, and `get`, `at`, `items`, `fields`, `asString` and the rest walk it. An object keeps its keys in the order they were written.
+
+<Sample file="json_value.slop" />
+
+- `Value.object([...])` makes an object, with its keys in the order given.
+- `Value.number(n)` makes a number from an `int`, a `float` or a `Decimal`. `json.Numeral(text)` is a number from text that's already written as JSON writes one, as `json.Numeral("18446744073709551615")`.
+- `Value.of(x)` is anything that can be encoded, as the `Value` that `json.encode` would write. Nothing is written out and read back.
+- `json.write(value)` writes compact JSON, as `json.encode` does. With `indent: 2` it puts each key and item on a line of its own, with `": "` after a key, for a file that people read and diff.
+- A record can hold a `Value` for the part it isn't sure of. `value.decode<T>()` turns that part into a `T` once the rest says what it is.
+
+A `Value` is read straight from the text, alone or in a record, as a record is. The text is read again only if something is wrong with it, to say what.

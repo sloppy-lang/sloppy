@@ -1500,6 +1500,12 @@ bool sl_json_in_bool(SlJsonIn *r) {
     return false;
 }
 
+/* `json.Value`'s reader asks this to know which kind of value to read. The text ends in a NUL, which starts none. */
+int64_t sl_json_in_peek(SlJsonIn *r) {
+    json_space(r);
+    return *r->at;
+}
+
 bool sl_json_in_null(SlJsonIn *r) {
     json_space(r);
     if (r->end - r->at >= 4 && memcmp(r->at, "null", 4) == 0) {

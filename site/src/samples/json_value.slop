@@ -1,0 +1,23 @@
+import std/json { Value }
+
+type Hello = { interval: int }
+type Envelope = { op: int, d: json.Value }
+
+fn main(): Result<void> {
+  // Read what has no type of its own, and walk it.
+  let book = try json.parse(`{"title": "Emma", "tags": ["novel", "classic"], "year": 1815}`).context("reading a book")
+  print(book.get("title")?.asString() ?? "untitled")
+
+  // Build a document with its keys in order, and write it for people to read.
+  let card = Value.object([
+    ("title", book.get("title") ?? .Null),
+    ("tags", Value.number(book.get("tags")?.items().length ?? 0)),
+    ("first", Value.of(Hello { interval: 45 })),
+  ])
+  print(json.write(card, indent: 2))
+
+  // A record types what it's sure of, and holds the rest as a `Value` until it knows.
+  let envelope = try json.decode<Envelope>(`{"op": 10, "d": {"interval": 45}}`).context("reading a message")
+  if envelope.op == 10 { print("${try envelope.d.decode<Hello>().context("reading a hello")}") }
+  return Ok()
+}
