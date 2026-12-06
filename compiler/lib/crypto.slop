@@ -96,11 +96,11 @@ extern "sl_crypto.h" checked {
   fn sl_crypto_sha512(data: string): string
   fn sl_crypto_hmac(hash: int, key: string, message: string): string
   fn sl_crypto_hotp(hash: int, key: string, counter: int, digits: int): string
-  type $Derived = "void *" drops sl_crypto_derived_free
-  fn sl_crypto_derived_free(derived: $Derived)
-  fn sl_crypto_derived_new(size: int): $Derived
-  blocking fn sl_crypto_pbkdf2(derived: $Derived, hash: int, password: string, salt: string, iterations: int)
-  fn sl_crypto_derived_bytes(derived: $Derived): string
+  type Derived = "void *" drops sl_crypto_derived_free
+  fn sl_crypto_derived_free(derived: Derived)
+  fn sl_crypto_derived_new(size: int): Derived
+  blocking fn sl_crypto_pbkdf2(derived: Derived, hash: int, password: string, salt: string, iterations: int)
+  fn sl_crypto_derived_bytes(derived: Derived): string
 }
 
 // The 20 bytes of its SHA-1 hash. It's here because protocols still require it: TOTP by default, the WebSocket handshake, git's object ids and older webhook
@@ -113,8 +113,8 @@ pub fn sha512(data: string | Bytes): Bytes { return Bytes(sl_crypto_sha512(raw(d
 extern "sl_crypto.h" checked {
   fn sl_crypto_blake3(data: string): string
   fn sl_crypto_sha3(data: string, size: int): string
-  fn sl_crypto_blake3_hashing(): $Hashing
-  fn sl_crypto_sha3_hashing(size: int): $Hashing
+  fn sl_crypto_blake3_hashing(): Hashing
+  fn sl_crypto_sha3_hashing(size: int): Hashing
 }
 
 pub fn blake3(data: string | Bytes): Bytes { return Bytes(sl_crypto_blake3(raw(data))) } // the 32 bytes of its BLAKE3 hash
@@ -168,18 +168,18 @@ pub fn verifyHmac(hash: Hash, key: Key, message: string | Bytes, tag: Bytes): bo
 }
 
 extern "sl_crypto.h" checked {
-  type $Hashing = "void *" drops sl_crypto_hashing_free
-  fn sl_crypto_hashing_free(hashing: $Hashing)
-  fn sl_crypto_hashing_new(hash: int, key: string, keyed: bool): $Hashing
-  fn sl_crypto_hashing_add(hashing: $Hashing, data: string)
-  fn sl_crypto_hashing_finish(hashing: $Hashing): string
-  type $HashedFile = "void *" drops sl_crypto_file_free
-  fn sl_crypto_file_free(file: $HashedFile)
-  fn sl_crypto_file_new(): $HashedFile
-  blocking fn sl_crypto_file_open(file: $HashedFile, path: string): bool
-  fn sl_crypto_file_error(file: $HashedFile): string
-  fn sl_crypto_file_size(file: $HashedFile): int
-  blocking fn sl_crypto_file_hash(file: $HashedFile, hashing: $Hashing, at: int, most: int): int
+  type Hashing = "void *" drops sl_crypto_hashing_free
+  fn sl_crypto_hashing_free(hashing: Hashing)
+  fn sl_crypto_hashing_new(hash: int, key: string, keyed: bool): Hashing
+  fn sl_crypto_hashing_add(hashing: Hashing, data: string)
+  fn sl_crypto_hashing_finish(hashing: Hashing): string
+  type HashedFile = "void *" drops sl_crypto_file_free
+  fn sl_crypto_file_free(file: HashedFile)
+  fn sl_crypto_file_new(): HashedFile
+  blocking fn sl_crypto_file_open(file: HashedFile, path: string): bool
+  fn sl_crypto_file_error(file: HashedFile): string
+  fn sl_crypto_file_size(file: HashedFile): int
+  blocking fn sl_crypto_file_hash(file: HashedFile, hashing: Hashing, at: int, most: int): int
 }
 
 // A hash, or an HMAC, of something that comes a piece at a time, so it never has to be in memory at once: `add` each piece, however it's cut, then `finish`.
@@ -189,7 +189,7 @@ extern "sl_crypto.h" checked {
 //   let digest = hasher.finish()
 //
 // It returns what the hash of the pieces joined would. `hashFile` does this for a file.
-pub mutable opaque type Hasher = { state: $Hashing, var finished: bool }
+pub mutable opaque type Hasher = { state: Hashing, var finished: bool }
 
 pub fn hasher(hash: Hash): Hasher { return Hasher { state: sl_crypto_hashing_new(hash.code(), "", keyed: false), finished: false } } // a new one for each thing hashed
 
@@ -616,11 +616,11 @@ pub fn AesKey.open(self, sealed: Bytes, associated: string | Bytes = ""): Result
 }
 
 extern "sl_crypto.h" checked {
-  type $Argon2 = "void *" drops sl_openssl_argon2_free
-  fn sl_openssl_argon2_free(job: $Argon2)
-  fn sl_openssl_argon2_new(size: int): $Argon2
-  blocking fn sl_openssl_argon2(job: $Argon2, password: string, salt: Bytes, memory: int, passes: int, lanes: int): bool
-  fn sl_openssl_argon2_hash(job: $Argon2): Bytes
+  type Argon2 = "void *" drops sl_openssl_argon2_free
+  fn sl_openssl_argon2_free(job: Argon2)
+  fn sl_openssl_argon2_new(size: int): Argon2
+  blocking fn sl_openssl_argon2(job: Argon2, password: string, salt: Bytes, memory: int, passes: int, lanes: int): bool
+  fn sl_openssl_argon2_hash(job: Argon2): Bytes
 }
 
 // OWASP's settings for Argon2id: 19 MiB, two passes and one lane.

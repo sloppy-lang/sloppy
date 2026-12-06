@@ -25,8 +25,8 @@ interface SaysWhere for FoundIn, ProblemIn { fn $rendered(self, pathForm: PathFo
 pub fn $placed<T, E>(result: Result<T, E>, places: string): Result<T, E> {
   if let Err(why) = result {
     match why {
-      found: SaysWhere => $sayPlaces(found.$rendered(PathForm.Accessor, Casing.AsWritten, "type"), $readPlaces(places))
-      problems: Problems => $sayPlaces(problems, $readPlaces(places))
+      found: SaysWhere => sayPlaces(found.$rendered(PathForm.Accessor, Casing.AsWritten, "type"), readPlaces(places))
+      problems: Problems => sayPlaces(problems, readPlaces(places))
       _ => {}
     }
   }
@@ -34,7 +34,7 @@ pub fn $placed<T, E>(result: Result<T, E>, places: string): Result<T, E> {
 }
 
 // Each cell's path, and where it is as `file:line:column`.
-fn $readPlaces(text: string): List<(string, string)> {
+fn readPlaces(text: string): List<(string, string)> {
   let lines = text.split("\n")
   let file = lines.first() ?? ""
   return lines.drop(1).map(line => {
@@ -43,10 +43,10 @@ fn $readPlaces(text: string): List<(string, string)> {
   })
 }
 
-fn $sayPlaces(problems: Problems, places: List<(string, string)>) {
+fn sayPlaces(problems: Problems, places: List<(string, string)>) {
   for problem in problems.problems {
     for field in problem.fields {
-      for (set, at) in $placesOf(field, places) {
+      for (set, at) in placesOf(field, places) {
         let near = if set == field || set == "" { "" } else { ", where the table sets `${set}`" }
         stderr.print("${at}: ${field}: ${problem.message}${near}")
       }
@@ -56,21 +56,21 @@ fn $sayPlaces(problems: Problems, places: List<(string, string)>) {
 
 // The cell that set this path, or the cells under it, or under the nearest record around it that any cell set, or the table. `[1]` of a
 // list's table is that row's cells, and `lines[1]` the cells of that item, not of every item of `lines`.
-fn $placesOf(field: string, places: List<(string, string)>): List<(string, string)> {
+fn placesOf(field: string, places: List<(string, string)>): List<(string, string)> {
   let exact = places.filter(each => each[0] == field)
   if !exact.isEmpty() { return exact }
   var around = field
   while true {
     let under = places.filter(each => each[0].startsWith("${around}.") || each[0].startsWith("${around}["))
     if !under.isEmpty() { return under }
-    let shorter = $around(around) else { break }
+    let shorter = shorterPath(around) else { break }
     around = shorter
   }
   return places.filter(each => each[0] == "")
 }
 
 // A path without its last step: `home` for `home.zip`, `lines` for `lines[2]`, and none for `home`.
-fn $around(path: string): string? {
+fn shorterPath(path: string): string? {
   let dot = path.lastIndexOf(".") ?? -1
   let bracket = path.lastIndexOf("[") ?? -1
   let at = if dot > bracket { dot } else { bracket }
