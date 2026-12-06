@@ -1,7 +1,10 @@
 // A collector as a package of a user's own would write one, with only what `http` gives any package. It keeps a line for each route: its place, its kind,
-// the group it's in and the guards over it, what `.about` said, the version it's from, and its types written out as TypeScript. A `Board` holds what was
-// collected once the `Api` is made, for a filter that looks each request's route up by `req.route()` and says what it found in a header.
+// the group it's in and the guards over it, what `.about` said, the version it's from, and its types as `std/shape` describes them, which `typescript` writes
+// out as declarations. A `Board` holds what was collected once the `Api` is made, for a filter that looks each request's route up by `req.route()` and says
+// what it found in a header.
 import std/http { Collector, Filter, Request, RouteInfo, RouteKind }
+import std/json
+import std/shape { Field, Limit, Named, Rule, Shape, Types, Variant }
 import std/tasks { Atom }
 
 pub type Entry = {
@@ -11,15 +14,19 @@ pub type Entry = {
   guards: List<string>, // each guard's scheme, or `guard` for one without
   about: string?,
   since: string?, // the version it's from, when the `Api` has versions
-  types: string, // what it takes and answers, in TypeScript
+  shapes: fn(Types): Parts, // what it takes and answers, described only when something's written from it
+  refusals: List<fn(Types): Shape>, // what its guards answer with when they refuse
 }
 
-// A group, or a filter's block, and the guards it has added.
-type Frame = { group: string?, guards: List<string> }
+// A route's types as `std/shape` describes them. A stream's `answer` is each event, and a socket's `body` and `answer` are each message either way.
+pub type Parts = { body: Shape, path: Shape, query: Shape, answer: Shape, error: Shape }
+
+// A group, or a filter's block, and the guards it has added, by name and by what each refuses with.
+type Frame = { group: string?, guards: List<string>, refusals: List<fn(Types): Shape> }
 
 pub opaque type Atlas: Collector = { name: string, entries: List<Entry>, frames: List<Frame>, versions: List<string> }
 
-pub fn start(name: string): Atlas { return Atlas { name, entries: [], frames: [Frame { group: None, guards: [] }], versions: [] } }
+pub fn start(name: string): Atlas { return Atlas { name, entries: [], frames: [Frame { group: None, guards: [], refusals: [] }], versions: [] } }
 
 fn Atlas.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: RouteInfo, kind: RouteKind): Collector {
   let groups = self.frames.filterMap(f => f.group)
@@ -28,9 +35,10 @@ fn Atlas.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self
     kind: kindName(kind),
     group: if groups.isEmpty() { "-" } else { groups.join("/") },
     guards: self.frames.flatMap(f => f.guards),
+    refusals: self.frames.flatMap(f => f.refusals),
     about: None,
     since: self.versions.first(),
-    types: shapeOf<Body, Path, Query, R, E>(kind),
+    shapes: t => Parts { body: shape.of<Body>(t), path: shape.of<Path>(t), query: shape.of<Query>(t), answer: shape.of<R>(t), error: shape.of<E>(t) },
   }
   return self with { entries: self.entries.add(entry) }
 }
@@ -38,12 +46,13 @@ fn Atlas.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self
 fn Atlas.guard<S, E>(self, scheme: http.Scheme?): Collector {
   let name = scheme?.name ?? "guard"
   let top = self.frames.last() else { return self }
-  return self with { frames: self.frames.take(self.frames.length - 1).add(top with { guards: top.guards.add(name) }) }
+  let refusal: fn(Types): Shape = t => shape.of<E>(t)
+  return self with { frames: self.frames.take(self.frames.length - 1).add(top with { guards: top.guards.add(name), refusals: top.refusals.add(refusal) }) }
 }
 
 fn Atlas.note<T>(self, note: T): Collector {
   return match type T {
-    http.Entered => self with { frames: self.frames.add(Frame { group: note.group, guards: [] }) }
+    http.Entered => self with { frames: self.frames.add(Frame { group: note.group, guards: [], refusals: [] }) }
     http.Left => self with { frames: self.frames.take(self.frames.length - 1) }
     http.About => self.lastWith(e => e with { about: note.summary ?? note.description })
     http.Versions => self with { versions: note.versions }
@@ -90,58 +99,124 @@ pub fn Atlas.table(self): string {
   return "${self.name}\n${lines.join("\n")}"
 }
 
-// The routes as a TypeScript interface, a member for each, keyed by method and pattern. A URL with versions has a member for each.
+// The routes as TypeScript: a declaration for each named type they reach, with its comments, its rule and its fields' defaults, and an interface with a
+// member for each route, keyed by method and pattern. A URL with versions has a member for each.
 pub fn Atlas.typescript(self): string {
-  let members = self.entries.map(e => "  \"${e.route.method} ${e.route.pattern}${if let v = e.since { " v${v}" } else { "" }}\": ${e.types};")
-  return "interface ${self.name} {\n${members.join("\n")}\n}"
+  let types = shape.types()
+  let members = self.entries.map(e => "  \"${e.route.method} ${e.route.pattern}${if let v = e.since { " v${v}" } else { "" }}\": ${route(e.kind, e.shapes(types), e.refusals.map(r => r(types)))};")
+  let declared = types.all().filter(n => n.name != UPLOAD).map(declaration)
+  return "${declared.join("\n\n")}\n\nexport interface ${self.name} {\n${members.join("\n")}\n}"
 }
 
-// What a route takes and answers. A stream's `R` is each event, and a socket's `Body` and `R` are each message either way.
-fn shapeOf<Body, Path, Query, R, E>(kind: RouteKind): string {
-  let parts = [("body", ts<Body>()), ("path", ts<Path>()), ("query", ts<Query>()), (match kind { .EventStream => "event", .WebSocket => "sends", _ => "answer" }, ts<R>()), ("error", ts<E>())]
-  let said = parts.filter(p => p[1] != "void").map(p => "${p[0]}: ${p[1]}")
-  return "{ ${said.join("; ")} }"
+// A route's member. Its error is the handler's or any of its guards'.
+fn route(kind: string, parts: Parts, refusals: List<Shape>): string {
+  let answer = match kind {
+    "events" => "event"
+    "socket" => "sends"
+    _ => "answer"
+  }
+  let errors = [parts.error].concat(refusals).filter(e => e != Shape.Nothing)
+  let error = if errors.length == 1 { errors[0] } else if errors.isEmpty() { Shape.Nothing } else { Shape.OneOf(errors) }
+  let said = [("body", parts.body), ("path", parts.path), ("query", parts.query), (answer, parts.answer), ("error", error)].filter(p => p[1] != Shape.Nothing)
+  return "{ ${said.map(p => "${p[0]}: ${ts(p[1])}").join("; ")} }"
 }
 
-// A type as TypeScript, near enough: a union's members are told apart by a `kind`, and a `Created` is what it holds.
-pub fn ts<T>(): string {
-  return match type T {
-    void => "void"
-    int => "number"
-    float => "number"
-    string => "string"
-    bool => "boolean"
-    Bytes => "Blob"
-    http.Upload => "File"
-    http.Created => {
-      let none: T? = None
-      created(none)
-    }
-    List => {
-      let none: T? = None
-      element(none)
-    }
-    Option => {
-      let none: T? = None
-      optional(none)
-    }
-    union => {
-      var members = List.empty<string>()
-      inline for v in variantsOf<T>() { members = members.add("{ kind: \"${v.name}\" } & ${ts<v.Type>()}") }
-      members.join(" | ")
-    }
-    record => {
-      var fields = List.empty<string>()
-      inline for f in fieldsOf<T>() { fields = fields.add("${f.name}: ${ts<f.Type>()}") }
-      if fields.isEmpty() { "{}" } else { "{ ${fields.join("; ")} }" }
-    }
-    _ => "unknown"
+// A named type, as `export type`, with what TypeScript can't check said in its comment.
+fn declaration(named: Named): string {
+  let notes = named.doc.lines().filter(l => !l.isEmpty()).add(ruleWords(named.rule))
+  let body = match named.shape {
+    .Record(fields) => " ${record(fields, "")}"
+    .Union(variants) => variants.map(v => "\n  | ${variant(v, "  ")}").join("")
+    _ => " ${ts(named.shape)}"
+  }
+  return "${comment(notes, "")}export type ${tsName(named.name)} =${body};"
+}
+
+fn variant(v: Variant, indent: string): string {
+  let tag = Field { name: "type", doc: v.doc, shape: Shape.Enum([v.name]), hasDefault: false, readOnly: false, default: None }
+  return record([tag].concat(v.fields), indent)
+}
+
+fn record(fields: List<Field>, indent: string): string {
+  if fields.isEmpty() { return "{}" }
+  let lines = fields.map(f => {
+    let notes = f.doc.lines().filter(l => !l.isEmpty()).add(if let d = f.default { "@default ${json.write(d)}" } else { "" })
+    let optional = f.hasDefault || f.shape is .Optional
+    "${comment(notes, "${indent}  ")}${indent}  ${f.name}${if optional { "?" } else { "" }}: ${ts(f.shape)};"
+  })
+  return "{\n${lines.join("\n")}\n${indent}}"
+}
+
+// A JSDoc comment of what's said, on its own lines, or nothing.
+fn comment(notes: List<string>, indent: string): string {
+  let said = notes.filter(n => !n.isEmpty())
+  if said.isEmpty() { return "" }
+  if said.length == 1 { return "${indent}/** ${said[0]} */\n" }
+  return "${indent}/**\n${said.map(n => "${indent} * ${n}").join("\n")}\n${indent} */\n"
+}
+
+// What a rule says, as JSDoc's tags for JSON Schema's words, and its message.
+fn ruleWords(rule: Rule): string {
+  let words = rule.limits.map(limitWords)
+  let message = if rule.message.isEmpty() { [] } else { ["(${rule.message})"] }
+  return words.concat(message).join(" ")
+}
+
+fn limitWords(limit: Limit): string {
+  return match limit {
+    .Minimum(n) => "@minimum ${n}"
+    .ExclusiveMinimum(n) => "@exclusiveMinimum ${n}"
+    .Maximum(n) => "@maximum ${n}"
+    .ExclusiveMaximum(n) => "@exclusiveMaximum ${n}"
+    .MultipleOf(n) => "@multipleOf ${n}"
+    .MinLength(n) => "@minLength ${n}"
+    .MaxLength(n) => "@maxLength ${n}"
+    .Pattern(p) => "@pattern ${p}"
+    .AnyOf(sides) => "@anyOf ${sides.map(side => "(${side.map(limitWords).join(" ")})").join(" ")}"
   }
 }
 
-fn element<X>(_: List<X>?): string { return "${ts<X>()}[]" }
-fn optional<X>(_: Option<X>?): string { return "${ts<X>()} | null" }
-fn created<X>(_: http.Created<X>?): string { return ts<X>() }
+// A shape as a TypeScript type. A named type is its declaration's name.
+pub fn ts(s: Shape): string {
+  return match s {
+    .Nothing => "void"
+    .Any => "unknown"
+    .Scalar(name) => scalar(name)
+    .Optional(inner) => "${ts(inner)} | null"
+    .List(item) => "${listed(item)}[]"
+    .Set(item) => "${listed(item)}[]"
+    .Map { keys: _, values } => "Record<string, ${ts(values)}>"
+    .Tuple(items) => "[${items.map(ts).join(", ")}]"
+    .Secret(inner) => ts(inner)
+    .Ref(name) => if name == UPLOAD { "File" } else { tsName(name) }
+    .Record(fields) => if fields.isEmpty() { "{}" } else { "{ ${fields.map(f => "${f.name}${if f.hasDefault || f.shape is .Optional { "?" } else { "" }}: ${ts(f.shape)}").join("; ")} }" }
+    .Enum(names) => names.map(n => "\"${n}\"").join(" | ")
+    .Union(variants) => variants.map(v => ts(Shape.Record([Field { name: "type", doc: "", shape: Shape.Enum([v.name]), hasDefault: false, readOnly: false, default: None }].concat(v.fields)))).join(" | ")
+    .OneOf(shapes) => shapes.map(ts).join(" | ")
+    .Unknown(_) => "unknown"
+  }
+}
+
+// What the server keeps of a file it's sent. A client sends the file itself.
+let UPLOAD = "http.Upload"
+
+fn listed(item: Shape): string {
+  let written = ts(item)
+  return if written.contains(" ") { "(${written})" } else { written }
+}
+
+fn scalar(name: string): string {
+  return match name {
+    "bool" => "boolean"
+    "string" | "Char" | "Decimal" | "Bytes" | "Uuid" => "string"
+    _ => "number"
+  }
+}
+
+// A name TypeScript takes: `Page<User>` is `Page_User` and `time.Instant` is `time_Instant`.
+fn tsName(name: string): string {
+  return name.chars().toList().map(c => if c.isLetter() || c.isDigit() || c == '_' { "${c}" } else if c == '>' || c == ' ' { "" } else { "_" }).join("")
+}
 
 // What was collected, once there is something: a filter made before the routes are added can't have it yet.
 pub type Board = { held: Atom<Atlas?> }

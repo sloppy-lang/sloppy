@@ -1,13 +1,30 @@
-// A collector from a package of a user's own, `atlas`: a route table, the routes' types as TypeScript, and a filter that looks up what was collected for each
-// request's route. With a second collector of the program's own beside it, through `http.both`, and the same routes with no collector at all.
+// A collector from a package of a user's own, `atlas`: a route table, the routes' types as TypeScript declarations made with `std/shape`, and a filter that
+// looks up what was collected for each request's route. With `openapi`'s collector and one of the program's own beside it, through `http.both`, and the
+// same routes with no collector at all.
 import atlas
 import std/collections { Map }
 import std/http { Collector, Request, Response, RouteInfo, RouteKind }
+import std/openapi
 
-type Book: Marshal = { title: string, year: int, tags: List<string>, note: string? }
-type NewBook: Marshal = { title: string }
+// A book the shop sells.
+type Book: Marshal = {
+  title: Title, // what's on its cover
+  // The year it came out,
+  // as the first edition says.
+  year: int,
+  tags: List<string>,
+  note: string?,
+}
+// A book's title.
+type Title(string) where self.length <= 80 else "at most 80 bytes"
+type NewBook: Marshal = { title: Title }
 type BookPath: Marshal = { id: int }
-type Search: Marshal = { q: string, limit: int = 10 }
+type Search: Marshal = {
+  q: string,
+  limit: Page = Page(10), // how many at most
+  order: string = "title",
+}
+type Page(int) where self >= 1 && self <= 50
 type Cover: Marshal = { title: string, image: http.Upload }
 type Change: Marshal =
   | Added { book: Book }
@@ -45,7 +62,7 @@ fn auth(req: Request): Result<Session, Refused> {
   return Ok(Session { user: who })
 }
 
-let EMMA = Book { title: "Emma", year: 1815, tags: ["novel"], note: None }
+let EMMA = Book { title: Title("Emma"), year: 1815, tags: ["novel"], note: None }
 
 fn book(id: int): Result<Book, Missing> {
   if id > 10 { return Err(Missing { id }) }
@@ -79,7 +96,7 @@ fn show(app: http.App, method: string, path: string, headers: List<(string, stri
 
 fn main() {
   let board = atlas.board()
-  let api = shop(http.both(atlas.start("Shop"), Kinds { seen: Map.empty() }), board)
+  let api = shop(http.both(atlas.start("Shop"), http.both(openapi.collector(), Kinds { seen: Map.empty() })), board)
   let collected = api.collected<atlas.Atlas>() else { panic("`both` has the atlas") }
   board.hold(Some(collected))
 
@@ -96,17 +113,83 @@ fn main() {
   // expect: 7 GET /stock json in - (from 2)
 
   print(collected.typescript())
-  // expect: interface Shop {
+  // expect: export type Search = {
+  // expect:   q: string;
+  // expect:   /** how many at most */
+  // expect:   limit?: Page;
+  // expect:   /** @default "title" */
+  // expect:   order?: string;
+  // expect: };
+  // expect:
+  // expect: /** @minimum 1 @maximum 50 */
+  // expect: export type Page = number;
+  // expect:
+  // expect: /** A book the shop sells. */
+  // expect: export type Book = {
+  // expect:   /** what's on its cover */
+  // expect:   title: Title;
+  // expect:   /**
+  // expect:    * The year it came out,
+  // expect:    * as the first edition says.
+  // expect:    */
+  // expect:   year: number;
+  // expect:   tags: string[];
+  // expect:   note?: string | null;
+  // expect: };
+  // expect:
+  // expect: /**
+  // expect:  * A book's title.
+  // expect:  * @maxLength 80 (at most 80 bytes)
+  // expect:  */
+  // expect: export type Title = string;
+  // expect:
+  // expect: export type BookPath = {
+  // expect:   id: number;
+  // expect: };
+  // expect:
+  // expect: export type Missing = {
+  // expect:   id: number;
+  // expect: };
+  // expect:
+  // expect: export type Cover = {
+  // expect:   title: string;
+  // expect:   image: File;
+  // expect: };
+  // expect:
+  // expect: export type Change =
+  // expect:   | {
+  // expect:     type: "Added";
+  // expect:     book: Book;
+  // expect:   }
+  // expect:   | {
+  // expect:     type: "Removed";
+  // expect:     id: number;
+  // expect:   };
+  // expect:
+  // expect: export type NewBook = {
+  // expect:   title: Title;
+  // expect: };
+  // expect:
+  // expect: /** A value sent with a status other than 200. It's encoded as the value alone. It's a type of its own so the status is known without a value to look at. */
+  // expect: export type http_Created_Book = Book;
+  // expect:
+  // expect: export type Refused = {};
+  // expect:
+  // expect: export interface Shop {
   // expect:   "GET /": { answer: string };
-  // expect:   "GET /books": { query: { q: string; limit: number }; answer: { title: string; year: number; tags: string[]; note: string | null }[] };
-  // expect:   "GET /books/:id": { path: { id: number }; answer: { title: string; year: number; tags: string[]; note: string | null }; error: { id: number } };
-  // expect:   "POST /covers": { body: { title: string; image: File }; answer: string };
-  // expect:   "GET /changes": { event: { kind: "Added" } & { book: { title: string; year: number; tags: string[]; note: string | null } } | { kind: "Removed" } & { id: number } };
-  // expect:   "POST /staff/books": { body: { title: string }; answer: { title: string; year: number; tags: string[]; note: string | null } };
-  // expect:   "GET /staff/audit": { answer: string };
+  // expect:   "GET /books": { query: Search; answer: Book[] };
+  // expect:   "GET /books/:id": { path: BookPath; answer: Book; error: Missing };
+  // expect:   "POST /covers": { body: Cover; answer: string };
+  // expect:   "GET /changes": { event: Change };
+  // expect:   "POST /staff/books": { body: NewBook; answer: http_Created_Book; error: Refused };
+  // expect:   "GET /staff/audit": { answer: string; error: Refused };
   // expect:   "GET /stock v1": { answer: number };
   // expect:   "GET /stock v2": { answer: string };
   // expect: }
+
+  // `openapi` was told the same routes.
+  let document = openapi.document(api, title: "Shop", version: "2")
+  print(debug(["/books/{id}", "/staff/books", "/v2/stock", "/changes"].map(p => document.contains("\"${p}\"")))) // expect: [true, true, true, true]
 
   let kinds = api.collected<Kinds>() else { panic("`both` has the program's own") }
   print(kinds.seen.entries().map(e => "${e.key}=${e.value}").join(" "))
