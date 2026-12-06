@@ -6111,7 +6111,7 @@ extern_call :: proc(f: ^Fn_Info, values: []string, pos: Pos) -> string {
 				// made for the caller, through a `char **`, which `frees` says. The slot is of that type, so C can't be writing anything else there.
 				pointee := x.frees.text != "" ? "char *" : "const char *"
 				w("%s%s = NULL;", pointee, slot)
-				if x.frees_fn != nil && f.decl.is_blocking && g.tasks {
+				if x.frees_fn != nil && can_stop_after(f) {
 					note_extern(x.frees_fn)
 					sbprintf(&after, "if (sl_unwinding && %s) %s((void *)%s);\n", slot, c_fn_name(x.frees_fn), slot)
 				}
@@ -6714,7 +6714,7 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 		}
 		w("if (!%s.data) %s", p, null_panic)
 		// A task that stops as soon as C is back, as one that C was told is cancelled does, has the room go back.
-		if f.decl.is_blocking && g.tasks do w("if (sl_unwinding && %s.data) sl_bytes_free((uint8_t *)%s.data);", p, p)
+		if can_stop_after(f) do w("if (sl_unwinding && %s.data) sl_bytes_free((uint8_t *)%s.data);", p, p)
 		emit_unwind_check()
 		made := new_temp(ct, tprintf("sl_bytes_adopt(%s, %s, %s)", p, where_text(pos), fn_name))
 		emit_unwind_check()
@@ -6725,8 +6725,7 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 		if after != "" do w("%s", after)
 		w("if (!%s) %s", p, null_panic)
 		// The pool's copy, or what `frees` names, goes back if the task stops here, as one that C was told is cancelled does.
-		if f.decl.is_blocking && g.tasks do w("if (sl_unwinding) free((void *)%s);", p)
-		else if frees != "" do w("if (sl_unwinding && %s) %s((void *)%s);", p, frees, p)
+		if can_stop_after(f) do w("if (sl_unwinding) free((void *)%s);", p)
 		emit_unwind_check()
 		copy := new_temp(ct, tprintf("sl_string_copy_valid(%s, (int64_t)strlen(%s))", p, p))
 		if f.decl.is_blocking && g.tasks do w("free((void *)%s);", p)
@@ -6771,6 +6770,13 @@ extern_returned :: proc(f: ^Fn_Info, ret: ^Type, args: []string, arg_types: []st
 	if after != "" do w("%s", after)
 	emit_unwind_check()
 	return name
+}
+
+// A `blocking` C function of the program's own, in a program with tasks. Its C can ask `sl_cancelled`, and a task that C was told is cancelled stops as
+// soon as the call is back, so what came back is released first. A library's C never asks.
+@(private = "file")
+can_stop_after :: proc(f: ^Fn_Info) -> bool {
+	return f.decl.is_blocking && g.tasks && f.pkg != nil && f.pkg.lib == nil && f.pkg != c.prelude
 }
 
 // A `blocking` C function, in a program with tasks: what it's given and what it gives back go in a struct on this task's stack, and a function of

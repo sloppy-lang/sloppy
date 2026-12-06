@@ -976,7 +976,13 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	// C that a program brings can ask `sl_cancelled`. Where nothing could be cancelled, which is a program with no `blocking` C function or without tasks,
 	// it's told false, by a weak one that tasks.c's replaces: see SL_BLOCKING_C there. A program with no C of its own has neither.
 	own_c := c.user_ast != nil && (len(c.user_ast.includes) > 0 || len(c.user_ast.links) > 0)
-	for pkg in c.packages do own_c ||= pkg.lib == nil && pkg.ast != nil && (len(pkg.ast.includes) > 0 || len(pkg.ast.links) > 0)
+	own_blocking_c := false
+	if c.user_ast != nil do for d in c.user_ast.fns do own_blocking_c ||= d.is_blocking
+	for pkg in c.packages {
+		if pkg.lib != nil || pkg.ast == nil || pkg == c.root || pkg == c.prelude do continue
+		own_c ||= len(pkg.ast.includes) > 0 || len(pkg.ast.links) > 0
+		for d in pkg.ast.fns do own_blocking_c ||= d.is_blocking
+	}
 	if own_c {
 		source := fmt.aprintf("%s/sl_cancelled_false.c", cache)
 		write_once(source, "#include <stdbool.h>\n__attribute__((weak)) bool sl_cancelled(void) { return false; }\n")
@@ -1020,9 +1026,9 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 		}
 	}
 
-	// What tells `blocking` C that its task is cancelled is only in a program that calls one, so the rest have none of it.
+	// What tells `blocking` C that its task is cancelled is only in a program that calls one of its own, so the rest have none of it. A library's C never asks.
 	if program_uses_tasks() {
-		blocking_c := strings.contains(c_source, "sl_blocking_extern(")
+		blocking_c := own_blocking_c && strings.contains(c_source, "sl_blocking_extern(")
 		if blocking_c do write_once(fmt.aprintf("%s/tasks.h", cache), TASKS_LIB.h)
 		append(&link_args, ..build_library(Loaded_Library{lib = blocking_c ? &TASKS_BLOCKING_LIB : &TASKS_LIB}, cc_info))
 	}
