@@ -55,7 +55,7 @@ fn made(given: NewObject): Object {
 }
 
 fn routes(): http.Api<void> {
-  return http.api()
+  return http.api(collect: openapi.collector())
     .xml<Path = ByKey>("GET", "/objects/:key", req => found(req.path.key), answer: object)
     .xml<Body = NewObject>("POST", "/objects", req => Ok(http.created(made(req.body)).at("/objects/${req.body.key}")), answer: object, body: newObject)
     .xml<Path = ByKey>("DELETE", "/objects/:key", req => Ok())

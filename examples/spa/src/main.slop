@@ -57,7 +57,7 @@ fn main(args: List<string>): Result<void> {
 
 // The routes get `auth` as a function that only handlers and guards call, so `openapi.describe` can make them with no `Auth` at all.
 fn routes(auth: fn(): Auth): http.Api<void> {
-  return http.api()
+  return http.api(collect: openapi.collector())
     .withLimits(http.defaultLimits() with { stopDelay: Duration.seconds(2) })
     .health("/livez")
     .health("/readyz", checks: [http.check("db", () => auth().pool.check())])

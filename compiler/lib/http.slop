@@ -1021,7 +1021,11 @@ pub opaque type Api<Ctx> = { pub app: App, enter: fn(Request): Result<Ctx, Respo
 // A problem in a path or query names it in `fields` as it was sent, `id`, and each problem decoding finds says where, as `"in": "path"`, `"query"` or `"body"`.
 // `format` is how JSON is spelled, as `json.format(casing: .SnakeCase)` for `created_at`. It covers bodies, responses, query names, problems and their locations,
 // events, socket messages and the document. `collect` is told of each route as it's added, with its types, and of what's said about it: see `Collector`.
-pub fn api(pathForm: PathForm = PathForm.Accessor, format: jsonText.Format? = None, collect: Collector? = None): Api<void> { return Api { app: app(), enter: _ => Ok(), versioning: None, pathForm, format, collector: collect } }
+pub fn api(pathForm: PathForm = PathForm.Accessor, format: jsonText.Format? = None, collect: Collector? = None): Api<void> {
+  let c = collect else { return Api { app: app(), enter: _ => Ok(), versioning: None, pathForm, format, collector: None } }
+  let told = c.note(Formats { json: format ?? jsonText.format(), pathForm })
+  return Api { app: app(), enter: _ => Ok(), versioning: None, pathForm, format, collector: Some(told) }
+}
 
 // How this server writes JSON: how problems give their location, and the format.
 type Style = { pathForm: PathForm, format: jsonText.Format? }
@@ -1382,10 +1386,8 @@ fn locationLine(location: string?): string {
 // `crossOrigin`. Nested groups' prefixes add up.
 pub fn Api.group<S>(self, name: string, prefix: string = "", defaultVersion: string? = None, routes: fn(Group<Ctx>): Group<S>): Api<Ctx> {
   let entered = if let c = self.collector { self with { collector: c.note(Entered { group: Some("${name}"), prefix: "${prefix}", defaultVersion }) } } else { self }
-  return self.leftGroup(routes(Group { api: entered.inGroup(name).groupDefaulting(defaultVersion), prefix }).api)
+  return self.leftGroup(routes(Group { api: entered.groupDefaulting(defaultVersion), prefix }).api)
 }
-
-fn Api.inGroup(self, name: string): Api<Ctx> { return self }
 
 // The routes added inside a group or a filter's block are kept, with what the collector made of them, and the rest goes back to what it was before it.
 fn Api.leftGroup<S>(self, inner: Api<S>): Api<Ctx> {
@@ -1413,7 +1415,7 @@ pub fn Group.static(self, prefix: string, from: string | build.Files, fallback: 
 
 pub fn Group.group<S>(self, name: string, prefix: string = "", defaultVersion: string? = None, routes: fn(Group<Ctx>): Group<S>): Group<Ctx> { // `Api.group`, with its prefix after this one's
   let entered = if let c = self.api.collector { self.api with { collector: c.note(Entered { group: Some("${name}"), prefix: "${self.prefix}${prefix}", defaultVersion }) } } else { self.api }
-  return self with { api: self.api.leftGroup(routes(Group { api: entered.inGroup(name).groupDefaulting(defaultVersion), prefix: "${self.prefix}${prefix}" }).api) }
+  return self with { api: self.api.leftGroup(routes(Group { api: entered.groupDefaulting(defaultVersion), prefix: "${self.prefix}${prefix}" }).api) }
 }
 
 // Notes for a collector, about the route just added or the group, as a document uses them. With no collector they keep nothing, so a package of routes can add
@@ -1491,6 +1493,12 @@ pub type Since = { version: string } // `.since` on the route just added
 pub type DefaultVersion = { version: string } // `.defaultVersion` on the route just added
 pub type Described = { description: string } // `.describe` on a group
 pub type Versions = { versions: List<string>, resolve: List<VersionResolver>, defaultVersion: string? } // `.versions`, for the routes after it
+pub type Formats = { json: jsonText.Format, pathForm: PathForm } // `http.api(...)`, before anything else: how the `Api` writes JSON, and where its problems say something is
+// An `xml` route, just after it, in a program that imports `xml`: whether it answers in JSON too, and what its shapes call each field, as `xml.Shape`'s
+// `__names` gives them: the record, the field, or `field[]` for a list's items, and the name as OpenAPI's `xml` object says it.
+pub type XmlRoute = { json: bool, names: fn(): List<(string, string, __Wire)> }
+// An `eventStream` route, just after it: what it's sent as. It's a note and not in the route's kind, so that a program with no stream has none of it.
+pub type StreamRoute = { contentType: string }
 
 // A group or a filter's block starts: what's told after this is in it, until the `Left` that matches it. `group` is the group's name, or `None` for a filter's
 // block, and `prefix` is what the paths of the routes in it start with, any outer group's prefix included.
@@ -1583,9 +1591,9 @@ pub fn Api.since(self, version: string): Api<Ctx> {
   let v = self.versioning else { panic("`since` is for after `versions`") }
   let index = versionIndex(v.versions, version)
   let change: fn(VersionedRoute): VersionedRoute = route => route with { since: index }
-  let c = self.collector else { return self.changedLast(v, change).noted(version) }
+  let c = self.collector else { return self.changedLast(v, change) }
   let told = c.note(Since { version: "${version}" })
-  return self.changedLast(v, change).noted(version).collecting(told)
+  return self.changedLast(v, change).collecting(told)
 }
 
 // The version a request gets for this URL when it doesn't select one, whichever of its versions this is set on. It overrides a group's default, which overrides the
@@ -1601,8 +1609,6 @@ pub fn Api.defaultVersion(self, version: string): Api<Ctx> {
 
 pub fn Group.since(self, version: string): Group<Ctx> { return self with { api: self.api.since(version) } } // `Api.since`
 pub fn Group.defaultVersion(self, version: string): Group<Ctx> { return self with { api: self.api.defaultVersion(version) } } // `Api.defaultVersion`
-
-fn Api.noted(self, version: string): Api<Ctx> { return self }
 
 fn Api.changedLast(self, v: Versioning, change: fn(VersionedRoute): VersionedRoute): Api<Ctx> {
   let last = v.routes.last() else { panic("this says something about the route just added, and there hasn't been one") }
@@ -2175,12 +2181,11 @@ pub fn Api.eventStream<Event: Marshal = string, Path: Marshal = void, Query: Mar
     if answered.status == .NoContent { return streamHead() }
     return answered
   }
-  let c = self.collector else { return self.placed("GET", pattern, streamed).notedStream<Event, Path, Query, E>(pattern) }
-  let told = c.route<void, Path, Query, Event, E>(self.placing("GET", pattern), .EventStream)
-  return self.placed("GET", pattern, streamed).notedStream<Event, Path, Query, E>(pattern).collecting(told)
+  let c = self.collector else { return self.placed("GET", pattern, streamed) }
+  let told = c.route<void, Path, Query, Event, E>(self.placing("GET", pattern), .EventStream).note(StreamRoute { contentType: "text/event-stream" })
+  return self.placed("GET", pattern, streamed).collecting(told)
 }
 
-fn Api.notedStream<Event: Marshal, Path: Marshal, Query: Marshal, E>(self, pattern: string): Api<Ctx> { return self }
 
 pub fn Group.eventStream<Event: Marshal = string, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Stream<Event>): Result<void, E>): Group<Ctx> { // `Api.eventStream`
   let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
@@ -2314,9 +2319,9 @@ fn wholeArray(framing: Framing, lines: string, body: Bytes): Response {
 pub fn Api.jsonArray<Item: Marshal, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding> = []): Api<Ctx> {
   let format = self.format
   let encode: fn(Item): string = value => if let f = format { f.encode(value) } else { jsonText.encode(value) }
-  let c = self.collector else { return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode).notedArray<Item, Path, Query, E>(pattern) }
+  let c = self.collector else { return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode) }
   let told = c.route<void, Path, Query, List<Item>, E>(self.placing("GET", pattern), .JsonArray)
-  return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode).notedArray<Item, Path, Query, E>(pattern).collecting(told)
+  return self.framed<Item, Path, Query, E>(pattern, handler, encodings, JSON_ARRAY, encode).collecting(told)
 }
 
 // `.jsonArray`, for anything that's items one after another with something around them.
@@ -2357,11 +2362,7 @@ fn Api.framed<Item, Path: Marshal, Query: Marshal, E>(self, pattern: string, han
   })
 }
 
-fn Api.notedArray<Item: Marshal, Path: Marshal, Query: Marshal, E>(self, pattern: string): Api<Ctx> { return self }
 
-// What a route that takes and gives XML says for a document, which only a program with `openapi` keeps: the kinds of content it has, and what its shapes
-// call each field, as `xml.Shape.__names` gives it. It's here, and in plain values, as a program with `xml` may have no `openapi`, and the other way round.
-fn Api.notedXml<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, method: string, pattern: string, kinds: List<string>, names: fn(): List<(string, string, __Wire)>): Api<Ctx> { return self }
 
 pub fn Group.jsonArray<Item: Marshal, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, Rows<Item>): Result<void, E>, encodings: List<Encoding> = []): Group<Ctx> { // `Api.jsonArray`
   let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
@@ -2582,10 +2583,9 @@ pub fn Api.health(self, pattern: string, checks: List<Check> = [], detail: bool 
 fn Api.healthRoute(self, pattern: string, checks: List<Check>, detail: bool, reuse: Duration?, traced: bool, documented: bool): Api<Ctx> {
   let added = self.guarded("GET", pattern, healthHandler(pattern, checks, detail, reuse))
   let quiet = if traced { added } else { added with { app: added.app.untracedLast() } }
-  return if documented { quiet.notedHealth(pattern) } else { quiet }
+  return quiet
 }
 
-fn Api.notedHealth(self, pattern: string): Api<Ctx> { return self }
 
 pub fn Group.health(self, pattern: string, checks: List<Check> = [], detail: bool = false, reuse: Duration? = None, traced: bool = false, documented: bool = false): Group<Ctx> { // `Api.health`
   return self with { api: self.api.health("${self.prefix}${pattern}", checks: checks, detail: detail, reuse: reuse, traced: traced, documented: documented) }
@@ -2948,12 +2948,11 @@ pub fn Api.webSocket<In: Marshal = string, Out: Marshal = string, Path: Marshal 
     if answered.status == .NoContent { return upgradeNeeded() }
     return answered
   }
-  let c = self.collector else { return self.placed("GET", pattern, opened).notedSocket<In, Out, Path, Query, E>(pattern) }
+  let c = self.collector else { return self.placed("GET", pattern, opened) }
   let told = c.route<In, Path, Query, Out, E>(self.placing("GET", pattern), .WebSocket)
-  return self.placed("GET", pattern, opened).notedSocket<In, Out, Path, Query, E>(pattern).collecting(told)
+  return self.placed("GET", pattern, opened).collecting(told)
 }
 
-fn Api.notedSocket<In: Marshal, Out: Marshal, Path: Marshal, Query: Marshal, E>(self, pattern: string): Api<Ctx> { return self }
 
 pub fn Group.webSocket<In: Marshal = string, Out: Marshal = string, Path: Marshal = void, Query: Marshal = void, E>(self, pattern: string, handler: fn(Req<Ctx, void, Path, Query>, WebSocket<In, Out>): Result<void, E>, origins: List<string> = [], protocols: List<string> = []): Group<Ctx> { // `Api.webSocket`
   let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }
@@ -3449,9 +3448,9 @@ pub fn Api.upload<Body: Marshal, Path: Marshal = void, Query: Marshal = void, R:
   }
   for each in patterns { self.app.clearForUpload(method, each, "upload") }
   let answer: Handler = request => answerUpload(request, params, enter, handler, style, limits, shape)
-  let c = self.collector else { return self.placed(method, pattern, answer).takingAll(method, patterns).notedUpload<Body, Path, Query, R, E>(method, pattern) }
+  let c = self.collector else { return self.placed(method, pattern, answer).takingAll(method, patterns) }
   let told = c.route<Body, Path, Query, R, E>(self.placing(method, pattern), .Upload)
-  return self.placed(method, pattern, answer).takingAll(method, patterns).notedUpload<Body, Path, Query, R, E>(method, pattern).collecting(told)
+  return self.placed(method, pattern, answer).takingAll(method, patterns).collecting(told)
 }
 
 fn Api.takingAll(self, method: string, patterns: List<string>): Api<Ctx> {
@@ -3460,7 +3459,6 @@ fn Api.takingAll(self, method: string, patterns: List<string>): Api<Ctx> {
   return self with { app }
 }
 
-fn Api.notedUpload<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, method: string, pattern: string): Api<Ctx> { return self }
 
 pub fn Group.upload<Body: Marshal, Path: Marshal = void, Query: Marshal = void, R: Marshal, E>(self, pattern: string, handler: fn(Req<Ctx, Body, Path, Query>): Result<R, E>, limits: UploadLimits = UploadLimits {}, method: string = "POST"): Group<Ctx> { // `Api.upload`
   let full = if pattern == "/" && !self.prefix.isEmpty() { self.prefix } else { "${self.prefix}${pattern}" }

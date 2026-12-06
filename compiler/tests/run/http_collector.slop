@@ -86,6 +86,8 @@ fn Log.guard<S, E>(self, scheme: http.Scheme?): Collector {
 
 fn Log.note<T>(self, note: T): Collector {
   return self.add(match type T {
+    http.Formats => "formats: unions tagged by ${note.json.unionTag}"
+    http.StreamRoute => "sent as ${note.contentType}"
     http.About => "about ${note.summary ?? "-"}, ${note.description ?? "-"}, ${note.id ?? "-"}"
     http.Example => "example ${json.encode(note.value)}"
     http.Since => "since ${note.version}"
@@ -223,6 +225,7 @@ fn main() {
   let api = routes(Log { lines: [] })
   let log = api.collected<Log>() else { panic("the `Api` has the collector it was given") }
   for line in log.lines { print(line) }
+  // expect: formats: unions tagged by type
   // expect: 0 GET /health health: void void void -> Health | Health
   // expect: 1 GET /files/* static: void void void -> void | void
   // expect: 2 GET /books json: void void void -> List<Book> | void
@@ -235,6 +238,7 @@ fn main() {
   // expect: 7 GET /books.csv csv: void void void -> List<Book> | void
   // expect: 8 GET /books.zip download application/zip: void void void -> Bytes | void
   // expect: 9 GET /notes eventStream: void void void -> Note | void
+  // expect: sent as text/event-stream
   // expect: 10 GET /live webSocket: Note void void -> Book | void
   // expect: 11 GET /books/:id/xml xml: void BookPath void -> Book | Missing
   // expect: answers in XML and JSON, with 3 names
@@ -307,7 +311,7 @@ fn main() {
   let first = two.collected<Log>() else { panic("`both` has the `Log`") }
   let count = two.collected<Count>() else { panic("`both` has the `Count`") }
   print("${first.lines == log.lines} ${count.routes} routes, ${count.guards} guards, ${count.notes} notes")
-  // expect: true 25 routes, 2 guards, 22 notes
+  // expect: true 25 routes, 2 guards, 24 notes
   print("${two.collected<Shelf>().isNone()} ${routes(Count { routes: 0, guards: 0, notes: 0 }).collected<Log>().isNone()}")
   // expect: true true
 

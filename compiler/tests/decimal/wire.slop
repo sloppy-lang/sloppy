@@ -177,13 +177,13 @@ test "config reads a file and the environment from text" {
 }
 
 test "OpenAPI says text with a format, or a number" {
-  let api = http.api().post<Body = Line>("/lines", req => Ok(req.body)).get("/out", _ => Ok(LineOut.from(line(1))))
+  let api = http.api(collect: openapi.collector()).post<Body = Line>("/lines", req => Ok(req.body)).get("/out", _ => Ok(LineOut.from(line(1))))
   let doc = json.parse(openapi.document(api, title: "Shop", version: "1.0.0")).expect("parses")
   let schemas = doc.get("components")?.get("schemas") ?? .Null
   assert json.write(schemas.get("Line")?.get("properties")?.get("price") ?? .Null) == "{\"type\":\"string\",\"format\":\"decimal\"}"
   assert json.write(schemas.get("LineOut")?.get("properties")?.get("price") ?? .Null) == "{\"$ref\":\"#/components/schemas/Number\",\"readOnly\":true}"
   assert json.write(schemas.get("Number") ?? .Null) == "{\"type\":\"number\"}"
-  let numbers = http.api(format: json.format(decimalForm: .Number)).post<Body = Line>("/lines", req => Ok(req.body))
+  let numbers = http.api(collect: openapi.collector(), format: json.format(decimalForm: .Number)).post<Body = Line>("/lines", req => Ok(req.body))
   let numbered = json.parse(openapi.document(numbers, title: "Shop", version: "1.0.0")).expect("parses")
   assert json.write(numbered.get("components")?.get("schemas")?.get("Line")?.get("properties")?.get("price") ?? .Null) == "{\"type\":\"number\"}"
 }

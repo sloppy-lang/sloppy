@@ -3005,7 +3005,7 @@ type Constant: Marshal =
   | Char(Char) // `'x'`
   | Variant(string) // `.NotFound` or `Status.NotFound`, by the variant's name
 
-// What the compiler's `__rule` and `__literals` are written with, by names a program's own types can't take, and what a type without them gives.
+// What the compiler's `__rule` and `__literals` are written with, and what a type without them gives. A program's own of the same name is another type.
 alias __Rule = Rule
 alias __Limit = Limit
 alias __Literal = Literal

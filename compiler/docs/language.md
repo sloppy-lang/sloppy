@@ -132,9 +132,9 @@ The compiler reports these too, where they're written.
 - `import std/fetch`, then `fetch.client().get(url)`, with `tls: fetch.systemCerts()` for `https://`. A status isn't a failure.
 - To try again with jitter: `import std/resilience`, then `resilience.retry(resilience.backoff(Duration.millis(200), retries: 4), () => ...)`, which has a circuit breaker, a bulkhead and rate limiters too.
 - For an API with another naming convention: `let github = json.format(casing: .SnakeCase)`, used as `github.decode<User>(text)`, `github.encode(value)` and `http.api(format: github)`, with `unionTag: "kind"` there for its unions.
-- A token's signature is `import std/jwt`, sessions behind a cookie `import std/session`, and logging in through an OpenID Connect provider `import std/oidc`.
+- A token's signature is `import std/jwt`, sessions behind a cookie `import std/session`, and logging in through OpenID Connect `import std/oidc`.
 - Mail: `import std/mail`, then `mail.client(host, security: .StartTls(mail.systemCerts())).send(message)`.
-- `import std/openapi`, then `openapi.document(api, title: "Shop", version: "1.0.0")`.
+- OpenAPI: `http.api(collect: openapi.collector())`, then `openapi.document(api, title: "Shop", version: "1.0.0")`.
 - A WebSocket is `.webSocket(path, (req, socket) => ...)` on a server and `client.webSocket(url) { socket => ... }` on a client.
 - A server rejects a write from another site's page unless `.cors(["https://app.example.com"], credentials: true)` lists it, or `.crossOrigin(.Allow)` came first.
 - `import std/html`: `html.fragment("<li>${name}</li>")` is an escaped `html.Html`, which goes into a page or another fragment as it is, and which a handler can return.

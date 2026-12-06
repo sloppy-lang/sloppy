@@ -201,7 +201,7 @@ fn rules(): Rules {
 }
 
 fn routes(): http.Api<void> {
-  return http.api()
+  return http.api(collect: openapi.collector())
     .get("/", _ => Ok("hello"))
     .get("/health", _ => Ok("ok")).about(summary: "Whether it's up", description: "For a load balancer.", id: "health")
     .get("/any/:thing", _ => Ok(1))

@@ -17,7 +17,7 @@ fn auth(request: Request): Result<Session, Refused> {
 }
 
 fn routes(): http.Api<void> {
-  return http.api()
+  return http.api(collect: openapi.collector())
     .get("/open", _ => Ok("ungrouped"))
     .group("Orders", prefix: "/orders") { g => g
       .describe("Placing them.")
@@ -79,18 +79,18 @@ fn main() {
   // A prefix counts for what `Path` needs, so this isn't a route that could never be filled.
   print("${count(docs, "\"operationId\": \"getSitesBySiteThingsById\"")}") // expect: 1
   // A word can start with a letter of more than one byte.
-  print("${count(openapi.document(http.api().get("/øl/ål", _ => Ok("skål")), title: "T", version: "1"), "\"operationId\": \"getØlÅl\"")}") // expect: 1
+  print("${count(openapi.document(http.api(collect: openapi.collector()).get("/øl/ål", _ => Ok("skål")), title: "T", version: "1"), "\"operationId\": \"getØlÅl\"")}") // expect: 1
 
   // Two versions of one path can't share a document, and nothing says which it would have been.
-  refuses("same place", () => openapi.document(http.api().get("/a", _ => Ok(1)).get("/a", _ => Ok(2)), title: "T", version: "1")) // expect: same place true
-  refuses("same id", () => openapi.document(http.api().get("/a-b", _ => Ok(1)).get("/a/b", _ => Ok(2)), title: "T", version: "1")) // expect: same id true
-  refuses("id given twice", () => openapi.document(http.api().get("/a", _ => Ok(1)).about(id: "x").get("/b", _ => Ok(2)).about(id: "x"), title: "T", version: "1")) // expect: id given twice true
-  refuses("no such method", () => openapi.document(http.api().route("PURGE", "/a", _ => Ok(1)), title: "T", version: "1")) // expect: no such method true
-  refuses("about nothing", () => openapi.document(http.api().about(summary: "what"), title: "T", version: "1")) // expect: about nothing true
-  refuses("described twice", () => openapi.document(http.api().group("A") { g => g.describe("one") }.group("A") { g => g.describe("two") }, title: "T", version: "1")) // expect: described twice true
-  print("${count(openapi.document(http.api().group("A") { g => g.describe("one") }.group("A") { g => g.describe("one") }, title: "T", version: "1"), "\"description\": \"one\"")}") // expect: 1
+  refuses("same place", () => openapi.document(http.api(collect: openapi.collector()).get("/a", _ => Ok(1)).get("/a", _ => Ok(2)), title: "T", version: "1")) // expect: same place true
+  refuses("same id", () => openapi.document(http.api(collect: openapi.collector()).get("/a-b", _ => Ok(1)).get("/a/b", _ => Ok(2)), title: "T", version: "1")) // expect: same id true
+  refuses("id given twice", () => openapi.document(http.api(collect: openapi.collector()).get("/a", _ => Ok(1)).about(id: "x").get("/b", _ => Ok(2)).about(id: "x"), title: "T", version: "1")) // expect: id given twice true
+  refuses("no such method", () => openapi.document(http.api(collect: openapi.collector()).route("PURGE", "/a", _ => Ok(1)), title: "T", version: "1")) // expect: no such method true
+  refuses("about nothing", () => openapi.document(http.api(collect: openapi.collector()).about(summary: "what"), title: "T", version: "1")) // expect: about nothing true
+  refuses("described twice", () => openapi.document(http.api(collect: openapi.collector()).group("A") { g => g.describe("one") }.group("A") { g => g.describe("two") }, title: "T", version: "1")) // expect: described twice true
+  print("${count(openapi.document(http.api(collect: openapi.collector()).group("A") { g => g.describe("one") }.group("A") { g => g.describe("one") }, title: "T", version: "1"), "\"description\": \"one\"")}") // expect: 1
 
   // Separate documents from separate routes, as nothing is kept anywhere but in what's passed.
-  let other = openapi.document(http.api().get("/other", _ => Ok(1)), title: "O", version: "2")
+  let other = openapi.document(http.api(collect: openapi.collector()).get("/other", _ => Ok(1)), title: "O", version: "2")
   print("${count(other, "/orders")} ${count(other, "/other")} ${count(docs, "/other")}") // expect: 0 1 0
 }

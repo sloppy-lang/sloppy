@@ -3013,8 +3013,9 @@ programs_that_describe_nothing_pay_nothing_for_it :: proc(t: ^testing.T) {
 		testing.expectf(t, state.exit_code == 0, "%s didn't generate:\n%s", path, string(stderr))
 		return string(stdout)
 	}
-	// `std/shape`'s types, the prelude's for a rule and a method's literal, and what's made for a type to give them, which only `shape` asks for.
-	words := []string{"std/shape:", "/* Rule */", "/* Literal */", "_f___literals", "RouteNote"}
+	// `std/shape`'s types, the prelude's for a rule and a method's literal, what's made for a type to give them, which only `shape` asks for, and the
+	// collector a document reads.
+	words := []string{"std/shape:", "/* Rule */", "/* Literal */", "_f___literals", "std/openapi:Notes"}
 	for path in ([]string{TESTS_DIR + "/run/http_typed.slop", TESTS_DIR + "/run/http_plain.slop", TESTS_DIR + "/run/marshal.slop", TESTS_DIR + "/run/http_groups.slop", TESTS_DIR + "/image/plain.slop"}) {
 		text := emit(t, path)
 		for word in words do testing.expectf(t, !strings.contains(text, word), "%s doesn't describe anything, but its C has %s", path, word)

@@ -110,7 +110,7 @@ fn main(): Result<void> {
   let app = http.app().get("/orders/:id", req => row(orders[(req.param("id")?.toInt() ?? 1) - 1]))
   let plain = app.handle(http.request("GET", "/orders/1"))
   print("${plain.status} ${plain.headers.value.trim()} ${plain.body}")
-  let api = http.api().get<Path = OrderPath>("/orders/:id/row", req => {
+  let api = http.api(collect: openapi.collector()).get<Path = OrderPath>("/orders/:id/row", req => {
     let found = orders.find(o => o.id == req.path.id) else { return Err(Error("no such order")) }
     return Ok(row(found))
   })

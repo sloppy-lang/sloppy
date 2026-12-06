@@ -87,7 +87,7 @@ Some settings act before or after filters, wherever they're written:
 
 ## Collectors
 
-A collector is told about each route as it's added, with the route's types. A route table, a client, or a description of the API can be made from what it collects, and none of it is written twice.
+A collector is told about each route as it's added, with the route's types. A route table, a client, or a description of the API can be made from what it collects, and none of it is written twice. [OpenAPI](/docs/openapi)'s `openapi.collector()` is one, and a program or a package can write its own.
 
 <Sample file="collectors.slop" locked="it needs a server" />
 
@@ -106,12 +106,14 @@ A note is one of `http`'s types, or one of the program's own from `.note(value)`
 
 | Note | Said by |
 | --- | --- |
+| `Formats` | `http.api(...)`, before anything else: the `json.Format` its JSON is written in, and its `pathForm` |
 | `About` | `.about(summary:, description:, id:)`, for the route before it |
 | `Example<T>` | `.example(value)`, for the route before it |
 | `Entered` and `Left` | a group, with its name and whole prefix, or a filter's block, with none. A guard after `Entered` ends at its `Left`. |
 | `Described` | `.describe(text)` in a group |
 | `Versions`, `Since` and `DefaultVersion` | `.versions(...)`, `.since(v)` and `.defaultVersion(v)` |
-| `XmlRoute` | an `xml` route, just after it: whether it answers in JSON too, and what its shapes call each field. It's only there in a program that imports `xml`. |
+| `XmlRoute` | an `xml` route, just after it: whether it answers in JSON too, and what its shapes call each field. Only a program that imports `xml` has those routes. |
+| `StreamRoute` | an `eventStream` route, just after it: the content type it's sent as |
 
 `collected<C>()` is `Some` when the collector is a `C`. Its `find` says so, as `Table`'s does above, since there's no other way to ask an interface's value what it is. `http.both(a, b)` is a collector that tells both, and finds either:
 

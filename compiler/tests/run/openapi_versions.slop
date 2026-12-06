@@ -15,7 +15,7 @@ fn checks<Ctx>(api: http.Api<Ctx>, version: string): string {
 
 fn main() {
   let HEADER = http.byHeader("API-Version")
-  let byHeader = http.api()
+  let byHeader = http.api(collect: openapi.collector())
     .get("/health", _ => Ok("up"))
     .versions(["1", "2"], resolve: [HEADER], defaultVersion: "1")
     .get<Path = UserPath>("/users/:id", _ => Ok(OldUser { fullName: "a" }))
@@ -40,11 +40,11 @@ fn main() {
   print(says(two, `"default": "1"`)) // expect: yes
   print(says(two, `"default": "2"`)) // expect: yes
   print(says(two, `"required": false`)) // expect: yes
-  print(says(checks(http.api().get("/health", _ => Ok("up")).versions(["1"], resolve: [HEADER], defaultVersion: "1"), "1"), "API-Version")) // expect: no
-  print(says(checks(http.api().versions(["1"], resolve: [HEADER]).get("/x", _ => Ok("up")), "1"), `"required": true`)) // expect: yes
+  print(says(checks(http.api(collect: openapi.collector()).get("/health", _ => Ok("up")).versions(["1"], resolve: [HEADER], defaultVersion: "1"), "1"), "API-Version")) // expect: no
+  print(says(checks(http.api(collect: openapi.collector()).versions(["1"], resolve: [HEADER]).get("/x", _ => Ok("up")), "1"), `"required": true`)) // expect: yes
 
   // A prefix is where it's said in a path, and a route from before `versions` hasn't got one.
-  let byPath = http.api()
+  let byPath = http.api(collect: openapi.collector())
     .get("/health", _ => Ok("up"))
     .versions(["1", "2"], resolve: [http.byPrefix("/v")])
     .get<Path = UserPath>("/users/:id", _ => Ok("x"))
@@ -56,15 +56,15 @@ fn main() {
 
   // The first that can be shown is, and what's in a function can't be.
   let custom = http.resolver(_ => None)
-  let hidden = checks(http.api().versions(["1"], resolve: [custom]).get("/x", _ => Ok("x")), "1")
+  let hidden = checks(http.api(collect: openapi.collector()).versions(["1"], resolve: [custom]).get("/x", _ => Ok("x")), "1")
   print(says(hidden, `"/x"`)) // expect: yes
   print(says(hidden, `"parameters"`)) // expect: no
-  let past = checks(http.api().versions(["1"], resolve: [custom, http.byPrefix("/v")]).get("/x", _ => Ok("x")), "1")
+  let past = checks(http.api(collect: openapi.collector()).versions(["1"], resolve: [custom, http.byPrefix("/v")]).get("/x", _ => Ok("x")), "1")
   print(says(past, `"/v1/x"`)) // expect: yes
 
   // Versions of its own to go by, and it's only the API's own number when there aren't any.
   print(debug(catchPanic(() => { let _ = checks(byHeader, "3") }).isErr())) // expect: true
-  print(says(checks(http.api().get("/x", _ => Ok("x")), "3.1.4"), `"version": "3.1.4"`)) // expect: yes
+  print(says(checks(http.api(collect: openapi.collector()).get("/x", _ => Ok("x")), "3.1.4"), `"version": "3.1.4"`)) // expect: yes
 
   // And it's the same server as without a document.
   let r = byHeader.app.handle(http.request("GET", "/users/1", headers: [http.Header { name: "API-Version", value: "2" }]))

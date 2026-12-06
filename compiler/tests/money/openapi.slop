@@ -6,6 +6,6 @@ import std/openapi
 type Order = { id: int, total: Money }
 
 fn main() {
-  let api = http.api().get("/order", _ => Ok(Order { id: 1, total: Money { amount: 1.50, currency: .NOK } }))
+  let api = http.api(collect: openapi.collector()).get("/order", _ => Ok(Order { id: 1, total: Money { amount: 1.50, currency: .NOK } }))
   print(openapi.document(api, title: "Shop", version: "1"))
 }

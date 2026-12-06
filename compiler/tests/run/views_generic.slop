@@ -68,7 +68,7 @@ fn main() {
   }
 
   // In a document, each instance is a schema of its own, and what a method gave is `readOnly`.
-  let api = http.api().get("/box", req => Ok(BoxOut.from(Box { value: "s", label: "x" }))).post<Body = BoxOut<int>>("/box", req => Ok(req.body))
+  let api = http.api(collect: openapi.collector()).get("/box", req => Ok(BoxOut.from(Box { value: "s", label: "x" }))).post<Body = BoxOut<int>>("/box", req => Ok(req.body))
   let document = openapi.document(api, title: "Boxes", version: "1")
   print("${document.contains("\"BoxOutString\"")} ${document.contains("\"BoxOutInt\"")} ${document.contains("\"readOnly\": true")}") // expect: true true true
 }

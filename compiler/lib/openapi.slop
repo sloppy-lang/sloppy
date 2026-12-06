@@ -1,4 +1,5 @@
-// An OpenAPI 3.1 document for a server, inferred from the types its routes already have.
+// An OpenAPI 3.1 document for a server, inferred from the types its routes already have. Its `Api` is made with `openapi.collector()`, which is told
+// each route as it's added.
 //
 //   import std/fetch
 //   import std/fs
@@ -10,7 +11,7 @@
 //
 //   // The routes get what they share as a function, which only a handler or a guard calls.
 //   fn routes(shop: fn(): Shop): http.Api<void> {
-//     return http.api()
+//     return http.api(collect: openapi.collector())
 //       .get("/health", _ => Ok("ok"))
 //       .group("Sites", prefix: "/sites") { g => g
 //         .guard(auth, scheme: openapi.bearer())
@@ -27,10 +28,11 @@
 //     return api.app.get("/openapi.json", _ => http.rawJson(docs)).listen("127.0.0.1", 8080)
 //   }
 //
-// `describe` makes the routes with no state at all, and `document` takes routes already made, as a server that serves its own document has. Routes keep
-// notes for this only in a program that imports it. `.about(summary:, description:, id:)` and `.example(value)` add what can't be inferred, for the route
-// just added, and `scheme:` on a guard declares how it identifies the caller. Not in a document: `.app` routes, `.static`, HEAD, a server's own 404 and 405,
-// and the parts of a rule that JSON Schema can't express. It panics on two routes with the same method and path.
+// `describe` makes the routes with no state at all, and `document` takes routes already made, as a server that serves its own document has. Both read what
+// the `Api`'s collector was told, so an `Api` made without one panics. `.about(summary:, description:, id:)` and `.example(value)` add what can't be
+// inferred, for the route just added, and `scheme:` on a guard declares how it identifies the caller. Not in a document: `.app` routes, `.plain`, `.static`,
+// `.csv`, `.download`, gRPC, HEAD, a server's own 404 and 405, and the parts of a rule that JSON Schema can't express. It panics on two routes with the same
+// method and path.
 
 import std/build
 import std/format { Casing, Problems }
@@ -47,12 +49,14 @@ pub fn cookie(cookie: string): http.Scheme { return http.Scheme { name: cookie, 
 // The document, as JSON with its keys in a fixed order, so a copy kept in a repository only changes when the API does. Panics on what OpenAPI can't express: a route
 // whose method it doesn't have, or two routes with the same method and path or the same id. `version` is the document's version. With `http`'s `versions`, it must
 // be one of those or this panics, so there's a document for each, with what that version has. The version is shown as the first showable resolver has it, as a
-// header or a path prefix, for the routes after `versions`. A `resolver` can't be shown, since what it reads is only in its code.
+// header or a path prefix, for the routes after `versions`. A `resolver` can't be shown, since what it reads is only in its code. Panics if `api` wasn't made
+// with `http.api(collect: openapi.collector())`, or `http.both` with one, as then nothing was told of its routes.
 pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, description: string = ""): string {
+  let notes = api.collected<Notes>() else { panic("`openapi.document` reads what an `Api`'s collector was told, and this one has none of `openapi`'s: make it with `http.api(collect: openapi.collector())`") }
   let types = shape.types()
-  let described = routesIn(api.notes.routes, api.versioning, version).map(op => (op, op.shapes(types), op.refusals.map(r => r(types))))
+  let described = routesIn(notes.routes.filter(op => op.documented), notes.versions, version).map(op => (op, op.shapes(types), op.refusals.map(r => r(types))))
   let problems = requestProblems(types)
-  let format = api.format ?? jsonText.format()
+  let format = notes.format ?? jsonText.format()
   let names = MutMap.empty<string, __Wire>()
   for (op, _, _) in described {
     if let said = op.xml {
@@ -65,7 +69,7 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
   let paths = MutMap.empty<string, MutMap<string, __Wire>>()
   let ids = MutSet.empty<string>()
   for (op, shapes, refusals) in described {
-    let path = "${versionPrefix(op, api.versioning, version)}${openApiPath(op.pattern)}"
+    let path = "${versionPrefix(op, notes.versions, version)}${openApiPath(op.pattern)}"
     let method = op.method.lower(ascii: true)
     if !["get", "put", "post", "delete", "options", "head", "patch", "trace"].contains(method) { panic("OpenAPI has no `${op.method}`, which `${op.pattern}` uses") }
     if !paths.has(path) { paths.put(path, MutMap.empty()) }
@@ -74,7 +78,7 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
     let id = if op.id.isEmpty() { operationId(method, op.pattern) } else { op.id }
     if ids.has(id) { panic("two routes have the operation id `${id}`, so `.about(id: ...)` has to tell them apart") }
     ids.add(id)
-    operations.put(method, w.operation(op, shapes, refusals, id, problems, versionParameter(op, api.versioning)))
+    operations.put(method, w.operation(op, shapes, refusals, id, problems, versionParameter(op, notes)))
   }
   let info = MutList.empty<(string, __Wire)>()
   info.push(("title", text(title)))
@@ -83,7 +87,7 @@ pub fn document<Ctx>(api: http.Api<Ctx>, title: string, version: string, descrip
   let top = MutList.empty<(string, __Wire)>()
   top.push(("openapi", text("3.1.0")))
   top.push(("info", __object(info.freeze())))
-  if !api.notes.groups.isEmpty() { top.push(("tags", __Wire.Items(api.notes.groups.map(tagOf)))) }
+  if !notes.tags.isEmpty() { top.push(("tags", __Wire.Items(notes.tags.map(tagOf)))) }
   top.push(("paths", __object(paths.entries().map(e => (e.key, __object(e.value.entries().map(o => (o.key, o.value))))))))
   w.finish()
   let components = MutList.empty<(string, __Wire)>()
@@ -105,10 +109,10 @@ pub fn describe<S, Ctx>(routes: fn(fn(): S): http.Api<Ctx>, title: string, versi
 }
 
 // Of the routes for each method and path, the one in force in this version. Routes added in a later version are left out.
-fn routesIn(routes: List<http.__RouteNote>, versioning: http.Versioning?, version: string): List<http.__RouteNote> {
-  let v = versioning else { return routes }
+fn routesIn(routes: List<Op>, versions: http.Versions?, version: string): List<Op> {
+  let v = versions else { return routes }
   let wanted = v.versions.indexOf(version) ?? panic("`${version}` isn't one of the versions: ${v.versions.join(", ")}")
-  let at = (op: http.__RouteNote) => v.versions.indexOf(op.since ?? "") ?? -1
+  let at = (op: Op) => v.versions.indexOf(op.since ?? "") ?? -1
   return routes.filter(op => {
     if op.since == None { return true }
     if at(op) > wanted { return false }
@@ -116,15 +120,15 @@ fn routesIn(routes: List<http.__RouteNote>, versioning: http.Versioning?, versio
   })
 }
 
-fn firstShown(v: http.Versioning): http.VersionResolver? {
+fn firstShown(v: http.Versions): http.VersionResolver? {
   return v.resolve.filter(way => match way {
     .Custom(_) => false
     _ => true
   }).first()
 }
 
-fn versionPrefix(op: http.__RouteNote, versioning: http.Versioning?, version: string): string {
-  let v = versioning else { return "" }
+fn versionPrefix(op: Op, versions: http.Versions?, version: string): string {
+  let v = versions else { return "" }
   if op.since == None { return "" }
   return match firstShown(v) {
     Some(.Prefix(prefix)) => "${prefix}${version}"
@@ -132,12 +136,12 @@ fn versionPrefix(op: http.__RouteNote, versioning: http.Versioning?, version: st
   }
 }
 
-fn versionParameter(op: http.__RouteNote, versioning: http.Versioning?): __Wire? {
-  let v = versioning else { return None }
+fn versionParameter(op: Op, notes: Notes): __Wire? {
+  let v = notes.versions else { return None }
   if op.since == None { return None }
   return match firstShown(v) {
     Some(.Header(name)) => {
-      let fallback = v.defaultOf(op.method, op.pattern)
+      let fallback = notes.defaultOf(op)
       let schema = MutList.empty<(string, __Wire)>()
       schema.push(("type", text("string")))
       schema.push(("enum", __Wire.Items(v.versions.map(text))))
@@ -148,7 +152,180 @@ fn versionParameter(op: http.__RouteNote, versioning: http.Versioning?): __Wire?
   }
 }
 
-fn tagOf(g: http.__GroupNote): __Wire { return described(__object([("name", text(g.name))]), g.description) }
+// The version a request that doesn't say one gets for the URL of `op`, as `http` chooses it: a route's own default, or else its group's, or else the one
+// `versions` was given.
+fn Notes.defaultOf(self, op: Op): string? {
+  let same = self.routes.filter(r => r.versioned && r.method == op.method && r.pattern == op.pattern)
+  let routes = same.filterMap(r => r.routeDefault)
+  let groups = same.filterMap(r => r.groupDefault)
+  return (if !routes.isEmpty() { routes } else { groups }).first() ?? self.versions?.defaultVersion
+}
+
+// What `document` is told of an `Api`'s routes, as `http.api(collect: openapi.collector())` makes it. `api.collected<openapi.Notes>()` is it, with every route
+// added so far.
+pub opaque type Notes: http.Collector = {
+  routes: List<Op>,
+  tags: List<Tag>,
+  frames: List<Frame>,
+  versions: http.Versions?,
+  format: jsonText.Format?,
+}
+
+// A collector for an `Api` to be described, as `http.api(collect: openapi.collector())`.
+pub fn collector(): Notes { return Notes { routes: [], tags: [], frames: [Frame { group: None, refusals: [], schemes: [], groupDefault: None }], versions: None, format: None } }
+
+// What a route's types are once they're described. They're described only when a document is made, so until then a route only has its types.
+type Shapes = { body: Shape, path: Shape, query: Shape, ok: Shape, failed: Shape }
+
+// What a response says of itself that isn't in its type: a stream's events, a socket's messages, an `Html` page, or a health route's 503.
+type Said = { status: string, doc: string, kind: string }
+
+fn Said.answer(self, schema: __Wire): Answer { return Answer { status: self.status, doc: self.doc, kind: self.kind, schema: Some(schema) } }
+
+// OpenAPI can't describe a WebSocket, so it's a `101` whose body is one object with a field for each direction, which a generator can make types from:
+// `toServer` is the route's `In` and `fromServer` its `Out`, each one message.
+let SOCKET = Said { status: "101", doc: "A WebSocket, whose messages are `toServer` one way and `fromServer` the other: each one JSON, text as it is for a string, or a binary message for `Bytes`", kind: "application/json" }
+// An `Html` is markup for a page to insert, not something a client would take apart.
+let MARKUP = Said { status: "200", doc: "A piece of HTML", kind: "text/html" }
+// A health route's response when it isn't a 200: the same body.
+let FAILING = Said { status: "503", doc: "A check is failing, or the program is stopping", kind: "application/json" }
+
+// One route, with what was said about it. One a document leaves out is kept too, so what's said after it isn't taken to be about the one before.
+type Op = {
+  method: string,
+  pattern: string,
+  documented: bool,
+  group: string?,
+  shapes: fn(Types): Shapes,
+  refusals: List<fn(Types): Shape>,
+  schemes: List<http.Scheme>,
+  summary: string = "",
+  description: string = "",
+  id: string = "",
+  example: __Wire? = None,
+  since: string?, // the version it's in from, if there are versions
+  versioned: bool, // one of the versions of its URL, which a default is chosen among
+  routeDefault: string? = None,
+  groupDefault: string?,
+  bodyKind: string = "application/json", // what its body is sent as
+  kinds: List<string> = [], // what it accepts and returns when that isn't JSON alone, the first being what it returns unless the client asks for another
+  xml: Option<fn(): List<(string, string, __Wire)>> = None, // what its shapes call each field in XML
+  sent: Said? = None,
+  failing: Said? = None, // what it sends when it isn't a 200, which only a health route says
+}
+
+type Tag = { name: string, description: string } // one heading, however many groups used its name
+
+// A group or a filter's block: the guards added in it, and the group's name and default version.
+type Frame = { group: string?, refusals: List<fn(Types): Shape>, schemes: List<http.Scheme>, groupDefault: string? }
+
+fn Notes.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self, route: http.RouteInfo, kind: http.RouteKind): http.Collector {
+  let shapes: fn(Types): Shapes = t => Shapes { body: shape.of<Body>(t), path: shape.of<Path>(t), query: shape.of<Query>(t), ok: shape.of<R>(t), failed: shape.of<E>(t) }
+  let versioned = self.versions != None
+  let since = self.versions?.versions.first()
+  let op = Op {
+    method: route.method,
+    pattern: route.pattern,
+    documented: true,
+    group: self.group(),
+    shapes,
+    refusals: self.frames.flatMap(f => f.refusals),
+    schemes: self.frames.flatMap(f => f.schemes),
+    since,
+    versioned,
+    groupDefault: self.groupDefault(),
+  }
+  let added = match kind {
+    .Json => if shape.nameOf<R>() == "Html" { op with { shapes: t => shapes(t) with { ok: shape.of<string>(t) }, sent: Some(MARKUP) } } else { op }
+    .Upload => op with { shapes: t => shapes(t) with { failed: Shape.OneOf([shape.of<E>(t), shape.of<http.UploadError>(t)]) }, bodyKind: "multipart/form-data" }
+    .Xml => op
+    .JsonArray => op with { shapes: t => shapes(t) with { body: Shape.Nothing } }
+    .EventStream => op with { shapes: t => shapes(t) with { body: Shape.Nothing } } // what it sends is said by the `StreamRoute` after it
+    .WebSocket => op with { shapes: t => socketShapes<Body, Path, Query, R, E>(t), sent: Some(SOCKET) }
+    .Health { documented } => op with { documented, shapes: t => Shapes { body: Shape.Nothing, path: Shape.Nothing, query: Shape.Nothing, ok: shape.of<http.Health>(t), failed: Shape.Nothing }, since: None, versioned: false, failing: Some(FAILING) }
+    .Plain | .Static => op with { documented: false, versioned: false }
+    .Csv | .Download { .. } => op with { documented: false }
+  }
+  return self with { routes: self.routes.add(added) }
+}
+
+// A socket's messages each way, as one object a generator can make types from.
+fn socketShapes<In: Marshal, Path: Marshal, Query: Marshal, Out: Marshal, E>(t: Types): Shapes {
+  let each = (name: string, of: Shape) => Field { name, doc: "", shape: of, hasDefault: false, readOnly: false, default: None }
+  return Shapes { body: Shape.Nothing, path: shape.of<Path>(t), query: shape.of<Query>(t), ok: Shape.Record([each("toServer", shape.of<In>(t)), each("fromServer", shape.of<Out>(t))]), failed: shape.of<E>(t) }
+}
+
+fn Notes.guard<S, E>(self, scheme: http.Scheme?): http.Collector {
+  let refusal: fn(Types): Shape = t => shape.of<E>(t)
+  let top = self.frames.last() else { return self }
+  let guarded = top with { refusals: top.refusals.add(refusal), schemes: if let said = scheme { top.schemes.add(said) } else { top.schemes } }
+  return self with { frames: self.frames.take(self.frames.length - 1).add(guarded) }
+}
+
+fn Notes.note<T>(self, note: T): http.Collector {
+  return match type T {
+    http.Formats => self with { format: Some(note.json) }
+    http.About => self.lastWith(op => op with { summary: note.summary ?? op.summary, description: note.description ?? op.description, id: note.id ?? op.id })
+    http.Example => {
+      let wire = __marshal(note.value)
+      self.lastWith(op => op with { example: Some(wire) })
+    }
+    http.Since => self.lastWith(op => op with { since: Some(note.version) })
+    http.DefaultVersion => self.lastWith(op => op with { routeDefault: Some(note.version) })
+    http.Versions => self with { versions: Some(note) }
+    http.XmlRoute => {
+      let kinds = if note.json { ["application/xml", "application/json"] } else { ["application/xml"] }
+      self.lastWith(op => op with { bodyKind: kinds[0], kinds, xml: Some(note.names) })
+    }
+    // OpenAPI 3.1 can't say what's in each event, and 3.2's `itemSchema` isn't supported yet by the tools that read it, so a stream is described in a form
+    // a TypeScript generator can use, with the text explaining what it means.
+    http.StreamRoute => self.lastWith(op => op with { sent: Some(Said { status: "200", doc: "Server-sent events, each with this in its `data`", kind: note.contentType }) })
+    http.Entered => self.entered(note)
+    http.Left => self with { frames: if self.frames.length > 1 { self.frames.take(self.frames.length - 1) } else { self.frames } }
+    http.Described => self.described(note.description)
+    _ => self
+  }
+}
+
+fn Notes.find<C>(self): C? {
+  return match type C {
+    Notes => Some(self)
+    _ => None
+  }
+}
+
+// The group the next route is in: the innermost with a name, as a filter's block has none.
+fn Notes.group(self): string? {
+  for f in self.frames.reverse() {
+    if let name = f.group { return Some(name) }
+  }
+  return None
+}
+
+fn Notes.groupDefault(self): string? { return self.frames.last()?.groupDefault }
+
+fn Notes.entered(self, entered: http.Entered): Notes {
+  let frame = Frame { group: entered.group, refusals: [], schemes: [], groupDefault: entered.defaultVersion ?? self.groupDefault() }
+  let name = entered.group else { return self with { frames: self.frames.add(frame) } }
+  let known = self.tags.any(t => t.name == name)
+  return self with { frames: self.frames.add(frame), tags: if known { self.tags } else { self.tags.add(Tag { name, description: "" }) } }
+}
+
+// Panics if a group of that name already has a different description.
+fn Notes.described(self, description: string): Notes {
+  let name = self.group() else { panic("a group has a name") }
+  for t in self.tags {
+    if t.name == name && !t.description.isEmpty() && t.description != description { panic("the group `${name}` has been described as something else already") }
+  }
+  return self with { tags: self.tags.map(t => if t.name == name { t with { description } } else { t }) }
+}
+
+fn Notes.lastWith(self, change: fn(Op): Op): Notes {
+  let last = self.routes.last() else { panic("this says something about the route just added, and there hasn't been one") }
+  return self with { routes: self.routes.take(self.routes.length - 1).add(change(last)) }
+}
+
+fn tagOf(g: Tag): __Wire { return described(__object([("name", text(g.name))]), g.description) }
 
 fn described(schema: __Wire, doc: string): __Wire {
   if doc.isEmpty() { return schema }
@@ -481,7 +658,7 @@ fn Writer.objectSchema(self, fields: List<Field>, first: List<(string, __Wire)>,
   return __object(out.freeze())
 }
 
-fn Writer.operation(self, op: http.__RouteNote, shapes: http.__Shapes, refusals: List<Shape>, id: string, problems: Shape, version: __Wire?): __Wire {
+fn Writer.operation(self, op: Op, shapes: Shapes, refusals: List<Shape>, id: string, problems: Shape, version: __Wire?): __Wire {
   let out = MutList.empty<(string, __Wire)>()
   out.push(("operationId", text(id)))
   if let group = op.group { out.push(("tags", __Wire.Items([text(group)]))) }
@@ -514,7 +691,7 @@ fn Writer.requestBody(self, shape: Shape, kinds: List<string>): __Wire? {
 }
 
 // Every `:name` must be declared, whether `Path` asks for it or not. One only in `Path` can't happen, since the route panics if it would.
-fn Writer.parameters(self, pattern: string, shapes: http.__Shapes): List<__Wire> {
+fn Writer.parameters(self, pattern: string, shapes: Shapes): List<__Wire> {
   let out = MutList.empty<__Wire>()
   let fields = self.fieldsOf(shapes.path)
   for part in pattern.split("/") {
@@ -567,12 +744,13 @@ fn parameter(name: string, where: string, doc: string, schema: __Wire, required:
 
 type Answer = { status: string, doc: string, kind: string, schema: __Wire? }
 
-fn Writer.responses(self, op: http.__RouteNote, shapes: http.__Shapes, refusals: List<Shape>, problems: Shape): __Wire {
+fn Writer.responses(self, op: Op, shapes: Shapes, refusals: List<Shape>, problems: Shape): __Wire {
   let answers = MutList.empty<Answer>()
-  answers.push(self.success(shapes.ok))
+  answers.push(if let said = op.sent { said.answer(self.schema(shapes.ok)) } else { self.success(shapes.ok) })
   if !isNothing(shapes.body) || !isNothing(shapes.path) || !isNothing(shapes.query) { answers.push(self.invalidRequest(problems)) }
   for refusal in refusals { self.failures(refusal, answers) }
   self.failures(shapes.failed, answers)
+  if let said = op.failing { answers.push(said.answer(self.schema(shapes.ok))) }
   let all = answers.freeze()
   let statuses = distinct(all.map(a => a.status)).sortedBy(s => s)
   return __object(statuses.map(status => (status, self.response(all.filter(a => a.status == status), op.example, kinds: if all.first()?.status == Some(status) { op.kinds } else { [] }))))

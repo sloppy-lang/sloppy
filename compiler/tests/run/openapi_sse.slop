@@ -22,7 +22,7 @@ fn between(doc: string, from: string, to: string): string {
 }
 
 fn main() {
-  let api = http.api()
+  let api = http.api(collect: openapi.collector())
     .get("/plain", _ => Ok("x"))
     .eventStream("/raw", (req, stream) => {
       stream.send("x")

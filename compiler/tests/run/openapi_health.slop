@@ -5,7 +5,7 @@ import std/openapi
 fn up(): Result<void, Error> { return Ok() }
 
 fn main() {
-  let api = http.api()
+  let api = http.api(collect: openapi.collector())
     .health("/livez")
     .health("/readyz", checks: [http.check("db", up)], documented: true)
     .get("/plain", _ => Ok("x"))

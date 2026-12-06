@@ -23,7 +23,7 @@ fn auth(request: Request): Result<Session, Unauthorized> {
 }
 
 fn routes(): http.Api<void> {
-  return http.api()
+  return http.api(collect: openapi.collector())
     .get("/health", _ => Ok("ok"))
     .group("Sites", prefix: "/sites") { g => g
       .describe("Places that hold stock.")

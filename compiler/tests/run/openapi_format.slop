@@ -22,7 +22,7 @@ fn Refused.code(self) { return "refused" }
 fn compact(value: json.Value?): string { return json.write(value ?? .Null) }
 
 fn main(): Result<void> {
-  let api = http.api(format: wire)
+  let api = http.api(collect: openapi.collector(), format: wire)
     .post<Body = NewOrder>("/orders", _ => Ok(Status.Placed { orderId: 1 }))
     .get<Query = Paging>("/orders", req => {
       if req.query.pageSize == Some(0) { return Err(Refused.NotYours) }

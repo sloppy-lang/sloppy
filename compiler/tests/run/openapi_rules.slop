@@ -45,7 +45,7 @@ fn refused<T>(texts: List<string>, parse: fn(string): Result<T, Error>): int {
 }
 
 fn main(): Result<void> {
-  let docs = try json.parse(openapi.document(http.api().post<Body = Everything>("/x", _ => Ok("ok")), title: "T", version: "1")).context("the document")
+  let docs = try json.parse(openapi.document(http.api(collect: openapi.collector()).post<Body = Everything>("/x", _ => Ok("ok")), title: "T", version: "1")).context("the document")
   print(says(docs, "Month")) // expect: minimum=1 maximum=12
   print(says(docs, "Small")) // expect: exclusiveMaximum=10
   print(says(docs, "Even")) // expect: multipleOf=2

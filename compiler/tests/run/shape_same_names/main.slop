@@ -18,6 +18,6 @@ fn main() {
   let _ = shape.of<Rule>(types)
   let _ = shape.of<shape.Rule>(types)
   print(types.all().map(n => n.name).join(" ")) // expect: Both a/thing.Thing b/thing.Thing Rule shape.Rule Limit
-  let doc = json.parse(openapi.document(http.api().get("/x", _ => Ok(Both { a: athing.Thing { a: 1 }, b: bthing.Thing { b: "s" } })), title: "T", version: "1")).expect("a document")
+  let doc = json.parse(openapi.document(http.api(collect: openapi.collector()).get("/x", _ => Ok(Both { a: athing.Thing { a: 1 }, b: bthing.Thing { b: "s" } })), title: "T", version: "1")).expect("a document")
   print(doc.get("components")?.get("schemas")?.fields().keys().join(" ") ?? "none") // expect: Both a.thing.Thing b.thing.Thing
 }

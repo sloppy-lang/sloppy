@@ -23,7 +23,7 @@ fn Missing.status(self): http.Status { return .NotFound }
 fn Missing.code(self) { return "missing" }
 
 fn routes(): http.Api<void> {
-  return http.api()
+  return http.api(collect: openapi.collector())
     .get("/health", _ => Ok("ok")).about(id: "health")
     .get<Path = ItemPath>("/items/:id", req => {
       if req.path.id > 100 { return Err(Missing { what: "item ${req.path.id}" }) }

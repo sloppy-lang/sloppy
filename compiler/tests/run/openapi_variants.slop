@@ -20,7 +20,7 @@ fn one(): Result<Place.Shelf, Refusal.Banned> { return Err(Refusal.Banned { unti
 fn two(): Result<Place, Refusal> { return Err(Refusal.Closed) }
 
 fn main() {
-  let doc = json.parse(openapi.document(http.api().get("/a", _ => one()).get("/b", _ => two()), title: "T", version: "1")).expect("a document")
+  let doc = json.parse(openapi.document(http.api(collect: openapi.collector()).get("/a", _ => one()).get("/b", _ => two()), title: "T", version: "1")).expect("a document")
   let paths = doc.get("paths").expect("paths")
   let a = paths.get("/a")?.get("get")?.get("responses") ?? json.Value.Null
   let b = paths.get("/b")?.get("get")?.get("responses") ?? json.Value.Null

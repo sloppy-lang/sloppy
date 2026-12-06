@@ -29,7 +29,7 @@ fn Store.reader(self, req: Request): Result<Reader, NoKey> {
 }
 
 fn routes(store: fn(): Store): http.Api<void> {
-  return http.api()
+  return http.api(collect: openapi.collector())
     .get("/up", _ => Ok("yes"))
     .group("Notes", prefix: "/notes") { g => g
       .guard(req => store().reader(req), scheme: openapi.header("X-Key"))

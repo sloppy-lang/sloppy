@@ -133,7 +133,7 @@ fn main(args: List<string>): Result<void> {
       return "stopping"
     })
 
-  let typed = http.api()
+  let typed = http.api(collect: openapi.collector())
     .guard(req => if req.header("X-Deny").isSome() { Err(Denied {}) } else { Ok() })
     .upload<Body = Photo, Query = Where>("/photos", req => {
       let form = req.body

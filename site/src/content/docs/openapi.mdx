@@ -6,6 +6,8 @@ order: 4
 
 `import std/openapi` generates an OpenAPI 3.1 document from the types an `http.api()` already has. A client generator can read it to make a client's types from the server's.
 
+The `Api` is made with `http.api(collect: openapi.collector())`. That [collector](/docs/routes#collectors) is told each route as it's added, with its types, and `openapi.document(api, ...)` writes what it was told.
+
 <Sample file="openapi.slop" locked="it needs a server" />
 
 The path and its parameter come from the pattern and `Path`. The 200 is what the handler returns, the 404 is its error, and the 400 is there because the route decodes something.
@@ -14,7 +16,9 @@ A comment on a type or a field is its `description`. `year` is an `int?`, so it 
 
 `.about` adds what the types can't express, such as a summary, to the route added before it.
 
-A document leaves out `.static` directories, HEAD, the server's own 404 and 405, `Location` headers, and rules JSON Schema can't express, such as a check digit or a comparison of two fields.
+`openapi.document` panics if the `Api` has no `openapi.collector()`, as it would have nothing to write. With `http.both(openapi.collector(), other)` it finds its own.
+
+A document leaves out `.plain` routes, `.static` directories, `.csv` and `.download` routes, gRPC, HEAD, the server's own 404 and 405, `Location` headers, and rules JSON Schema can't express, such as a check digit or a comparison of two fields.
 
 ## Serving it
 
@@ -26,7 +30,7 @@ import std/http
 import std/openapi
 
 fn serve(args: List<string>): Result<void> {
-  let api = http.api().get("/health", _ => Ok("up"))
+  let api = http.api(collect: openapi.collector()).get("/health", _ => Ok("up"))
   let docs = openapi.document(api, title: "Library", version: "1.0.0")
   if let path = args.first() { return fs.writeText(path, docs) }
   return api.plain("GET", "/openapi.json", _ => http.rawJson(docs)).listen("127.0.0.1", 8080)
@@ -53,7 +57,7 @@ fn signedIn(request: Request): Result<Session, Unauthorized> {
 }
 
 fn routes() {
-  return http.api()
+  return http.api(collect: openapi.collector())
     .guard(signedIn, scheme: openapi.header("X-User"))
     .get("/loans", req => Ok(req.ctx.user))
 }

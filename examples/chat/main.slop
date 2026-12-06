@@ -23,7 +23,7 @@ fn Room.say(self, new: NewMessage): (Room, Message) {
 
 fn main(args: List<string>): Result<void> {
   let room = Atom.new(Room { messages: [], clients: [] })
-  let api = http.api()
+  let api = http.api(collect: openapi.collector())
     .group("Messages", prefix: "/api/messages") { g => g
       .get("/", _ => Ok(room.get().messages))
       .post<Body = NewMessage>("/", req => Ok(http.created(room.modify(r => r.say(req.body)))))

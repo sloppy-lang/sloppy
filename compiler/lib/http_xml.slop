@@ -6,9 +6,6 @@ import std/io { stderr }
 import std/shape
 let XML_TYPE = "application/xml; charset=utf-8"
 
-// A note for a collector, told just after an `xml` route: whether it answers in JSON too, and what its shapes call each field. It's here and not in the
-// route's kind, so that a program without `xml` has nothing of it.
-pub type XmlRoute = { json: bool, names: fn(): List<(string, string, __Wire)> }
 
 // A document or an element as a response, for a handler to return: status 200, as `application/xml; charset=utf-8`, with an XML declaration. Panics for
 // one that can't be written, such as a name that isn't one, which a handler's caller answers as a 500.
@@ -146,12 +143,11 @@ pub fn Api.xml<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void
   let enter = self.enter
   let style = self.style()
   let vary = "${if json { "Vary: Accept\r\n" } else { "" }}${if let v = self.versioning { varyLine(v.resolve) } else { "" }}"
-  let kinds = if json { ["application/xml", "application/json"] } else { ["application/xml"] }
   let names: fn(): List<(string, string, __Wire)> = () => (answer?.__names() ?? []).concat(body?.__names() ?? [])
   let answered: Handler = request => answerXml(request, params, enter, handler, answer, body, json, vary, style)
-  let c = self.collector else { return self.placed(method, pattern, answered).notedXml<Body, Path, Query, R, E>(method, pattern, kinds, names) }
+  let c = self.collector else { return self.placed(method, pattern, answered) }
   let told = c.route<Body, Path, Query, R, E>(self.placing(method, pattern), .Xml).note(XmlRoute { json, names })
-  return self.placed(method, pattern, answered).notedXml<Body, Path, Query, R, E>(method, pattern, kinds, names).collecting(told)
+  return self.placed(method, pattern, answered).collecting(told)
 }
 
 pub fn Group.xml<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void, Sent: Marshal, R: Marshal, E>( // `Api.xml`

@@ -150,7 +150,7 @@ LIBRARIES := []Library {
 		c_name = "http",
 		c = #load("../lib/http.c", string),
 		h = #load("../lib/http.h", string),
-		with = {{"html", #load("../lib/http_html.slop", string)}, {"openapi", #load("../lib/http_openapi.slop", string)}, {"resilience", #load("../lib/http_resilience.slop", string)}, {"otel", #load("../lib/http_otel.slop", string)}, {"csv", #load("../lib/http_csv.slop", string)}, {"log", #load("../lib/http_log.slop", string)}, {"xml", #load("../lib/http_xml.slop", string)}, {"zstd", #load("../lib/http_zstd.slop", string)}, {"grpc", #load("../lib/http_grpc.slop", string)}},
+		with = {{"html", #load("../lib/http_html.slop", string)}, {"resilience", #load("../lib/http_resilience.slop", string)}, {"otel", #load("../lib/http_otel.slop", string)}, {"csv", #load("../lib/http_csv.slop", string)}, {"log", #load("../lib/http_log.slop", string)}, {"xml", #load("../lib/http_xml.slop", string)}, {"zstd", #load("../lib/http_zstd.slop", string)}, {"grpc", #load("../lib/http_grpc.slop", string)}},
 		on_tasks = true,
 		extra = write_websocket_header,
 	},

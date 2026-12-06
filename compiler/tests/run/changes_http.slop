@@ -10,7 +10,7 @@ fn User.label(self): string { return self.nickname ?? self.name }
 type UserPath: Marshal = { id: int }
 
 fn routes() {
-  return http.api()
+  return http.api(collect: openapi.collector())
     .patch<Body = UpdateUser, Path = UserPath>("/users/:id", req => {
       let user = User { id: req.path.id, name: "Ada", nickname: None, age: 36 }
       let updated = try req.body.applyTo(user)

@@ -68,7 +68,7 @@ fn main(args: List<string>): Result<void> {
   print(debug(json.decode<Forward>("{\"from\":3,\"to\":2}").mapErr(e => e.toString()))) // expect: Err("from, to: this value isn't valid")
 
   // A rule says the same to a client however it reads what it holds: `self`, `self.value` or its name.
-  let docs = try json.parse(openapi.document(http.api().post<Body = Limits>("/x", _ => Ok("ok")), title: "T", version: "1")).context("the document")
+  let docs = try json.parse(openapi.document(http.api(collect: openapi.collector()).post<Body = Limits>("/x", _ => Ok("ok")), title: "T", version: "1")).context("the document")
   print(says(docs, "Age")) // expect: minimum=0 exclusiveMaximum=150
   print(says(docs, "Old")) // expect: minimum=0 exclusiveMaximum=150
   print(says(docs, "Bare")) // expect: minimum=0 exclusiveMaximum=150

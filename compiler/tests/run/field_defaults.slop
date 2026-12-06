@@ -93,7 +93,7 @@ type NewItem: Marshal = { name: string, count: int = 1, note: string? }
 
 // What a client can leave out, it isn't told it has to send.
 fn described() {
-  let api = http.api().post<Body = NewItem>("/items", req => Ok(req.body.count))
+  let api = http.api(collect: openapi.collector()).post<Body = NewItem>("/items", req => Ok(req.body.count))
   assert openapi.document(api, title: "T", version: "1").contains("\"required\": [\n          \"name\"\n        ]")
 }
 

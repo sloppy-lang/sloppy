@@ -16,7 +16,7 @@ fn NoSuchBook.status(self): http.Status { return .NotFound }
 fn NoSuchBook.code(self) { return "no_such_book" }
 
 fn routes() {
-  return http.api()
+  return http.api(collect: openapi.collector())
     .get<Path = BookPath>("/books/:id", req => {
       if req.path.id != 1 { return Err(NoSuchBook { id: req.path.id }) }
       return Ok(Book { id: 1, title: "Emma", year: Some(1815) })

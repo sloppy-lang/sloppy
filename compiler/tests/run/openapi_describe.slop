@@ -18,7 +18,7 @@ fn State.seen(self, req: Request): Result<Seen, Stranger> {
 }
 
 fn routes(state: fn(): State): http.Api<void> {
-  return http.api()
+  return http.api(collect: openapi.collector())
     .get("/hello", _ => Ok(Shown { text: state().greeting }))
     .group("Mine", prefix: "/mine") { g => g
       .guard(req => state().seen(req), scheme: openapi.header("X-User"))
@@ -29,7 +29,7 @@ fn routes(state: fn(): State): http.Api<void> {
 // The prefix is read from the state as the routes are made, which `describe` can't give.
 fn eager(state: fn(): State): http.Api<void> {
   let greeting = state().greeting
-  return http.api().get("/${greeting}", _ => Ok(Shown { text: greeting }))
+  return http.api(collect: openapi.collector()).get("/${greeting}", _ => Ok(Shown { text: greeting }))
 }
 
 fn main() {
