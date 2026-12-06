@@ -443,7 +443,7 @@ fn specMistakes(top: Shape, positional: List<string>, short: List<(string, strin
 fn positionalProblem<T: Marshal>(names: List<string>): string? {
   if !__askedInABuild() { return None }
   let types = shape.types()
-  let mistakes = specMistakes(resolved(shape.of<T>(types), types), names, [], types)
+  let mistakes = specMistakes(resolved(shape.outline<T>(types), types), names, [], types)
   return if mistakes.isEmpty() { None } else { Some(mistakes.join("\n")) }
 }
 
@@ -451,7 +451,7 @@ fn positionalProblem<T: Marshal>(names: List<string>): string? {
 fn shortsProblem<T: Marshal>(pairs: List<(string, string)>): string? {
   if !__askedInABuild() { return None }
   let types = shape.types()
-  let mistakes = specMistakes(resolved(shape.of<T>(types), types), [], pairs, types)
+  let mistakes = specMistakes(resolved(shape.outline<T>(types), types), [], pairs, types)
   return if mistakes.isEmpty() { None } else { Some(mistakes.join("\n")) }
 }
 
@@ -469,7 +469,7 @@ pub type Shorts<T: Marshal>(List<(string, string)>) where shortsProblem<T>(self)
 // quietly does nothing at runtime.
 pub fn parse<T: Marshal>(args: List<string>, name: string, about: string = "", comptime positional: Positionals<T> = [], comptime short: Shorts<T> = []): Result<T, Stop> {
   let types = shape.types()
-  let top = resolved(shape.of<T>(types), types)
+  let top = resolved(shape.outline<T>(types), types)
   let mistakes = specMistakes(top, positional.value, short.value, types)
   if !mistakes.isEmpty() { panic(mistakes.join("\n")) }
   match top {

@@ -9422,6 +9422,20 @@ marshal_target_of :: proc(t: ^Type, name: string) -> ^Instance {
 	if t.info.is_prelude {
 		suffix := t.info == option_info ? "Option" : t.info.name
 		helper := tprintf("%s%s", name, suffix)
+		// A record or a union the prelude declares as `Marshal`, as `Rule` and `Literal` are, with no helper of its own, is a program's: the
+		// prelude's template, made for it.
+		if tprintf("__marshal%s", suffix) not_in c.prelude.fns && helper not_in c.prelude.fns && t.info.type_decl != nil && (t.info.kind == .Record || t.info.kind == .Union) {
+			kind := "Record"
+			if t.info.kind == .Union {
+				only_names := true
+				for v in t.info.variants do only_names = only_names && len(v.fields) == 0 && len(v.payload) == 0
+				kind = only_names ? "Names" : "Union"
+			}
+			if made := tprintf("%s%s", name, kind); made in c.prelude.fns {
+				f := marshal_helper(made)
+				return instance(f, f.tparams, []^Type{t})
+			}
+		}
 		if name == "__writeJson" && helper not_in c.prelude.fns do return json_via(t)
 		if name == "__readJson" && helper not_in c.prelude.fns do return json_read_none(t)
 		f := marshal_helper(helper)
@@ -9543,18 +9557,42 @@ can_be_written :: proc(t: ^Type) -> bool {
 	return marshal_reason(whole, &seen, {.Write}) == ""
 }
 
-// What a type is called from outside the program: `time.Instant`, `Page<User>`.
+// What a type is called from outside the program: `time.Instant`, `Page<User>`, `(int, string)`. It's the same text for the same type, and
+// different text for different ones, so `shape` keeps each named type under it.
 @(private = "file")
 described_name :: proc(t: ^Type) -> string {
 	t := canon(t)
 	if t.kind != .Named && t.kind != .Variant do return type_name(t)
 	if t.info == option_info do return tprintf("%s?", described_name(t.args[0]))
 	b := strings.builder_make(context.temp_allocator)
-	if !t.info.is_prelude && t.info.pkg != nil && t.info.pkg != c.root do sbprintf(&b, "%s.", t.info.pkg.name)
+	if t.info.is_tuple {
+		strings.write_byte(&b, '(')
+		for a, i in t.args do sbprintf(&b, "%s%s", i == 0 ? "" : ", ", described_name(a))
+		strings.write_byte(&b, ')')
+		return strings.to_string(b)
+	}
+	if qualifier := described_qualifier(t.info); qualifier != "" do sbprintf(&b, "%s.", qualifier)
 	strings.write_string(&b, t.info.name)
 	for a, i in t.args do sbprintf(&b, "%s%s", i == 0 ? "<" : ", ", described_name(a))
 	if len(t.args) > 0 do strings.write_string(&b, ">")
 	return strings.to_string(b)
+}
+
+// What a type's name starts with: its package's, as an import names it, `http` for what `http` shows as its own, or nothing for the program's
+// own and the prelude's. Where two packages would be called the same, as `a/thing` and `b/thing` are, each is its whole path, and a prelude type
+// a library names, as `shape.Rule`, is that library's where a program's own type has its name too.
+@(private = "file")
+described_qualifier :: proc(info: ^Named_Info) -> string {
+	if info.is_prelude {
+		if !needs_import(info) do return ""
+		for pkg in c.packages do if pkg.lib == nil && info.name in pkg.types do return prelude_library(info.name)
+		if c.root != nil && info.name in c.root.types do return prelude_library(info.name)
+		return ""
+	}
+	if info.pkg == nil || info.pkg == c.root do return ""
+	if info.pkg.lib != nil && info.pkg.lib.shown_as != "" do return info.pkg.lib.shown_as
+	for pkg in c.packages do if pkg != info.pkg && pkg != c.root && pkg.name == info.pkg.name && pkg.path != info.pkg.path do return info.pkg.path
+	return info.pkg.name
 }
 
 // A part of a `StringTemplate`: `T`'s wire form if it has one, and otherwise the text it shows as, so what isn't `Marshal` or is `Redacted` is only ever shown.
@@ -9820,7 +9858,8 @@ builtin_body :: proc(inst: ^Instance) -> (string, bool) {
 				// By its name alone, as `Marshal` for `Marshal<string>`: what it implements, not how.
 				it := prune(target)
 				if it.kind != .Named || it.info == nil do continue
-				append(&names, it.info.is_prelude || it.info.pkg == nil || it.info.pkg == c.root ? it.info.name : tprintf("%s.%s", it.info.pkg.name, it.info.name))
+				qualifier := described_qualifier(it.info)
+				append(&names, qualifier == "" ? it.info.name : tprintf("%s.%s", qualifier, it.info.name))
 			}
 		}
 		// The same names are one list, however many types give them.

@@ -56,7 +56,7 @@ pub type File<T: Marshal>(string) where fileProblem<T>(self)
 fn fileProblem<T: Marshal>(path: string): string? {
   if !__askedInABuild() { return None }
   let types = shape.types()
-  let shape = shape.of<T>(types)
+  let shape = shape.outline<T>(types)
   let problems = MutList.empty<string>()
   let base = if fs.exists(path) { [path] } else { [] }
   if !base.isEmpty() { misfits<T>(base, shape, types, problems) }
@@ -97,7 +97,7 @@ pub fn loadFrom<T: Marshal>(path: string, env: string? = None, profiles: List<st
   let at = MutMap.empty<string, string>()
   var wire = __Wire.Fields(Map.empty())
   let types = shape.types()
-  let shape = shape.of<T>(types)
+  let shape = shape.outline<T>(types)
   if fs.exists(path) { wire = read(path, wire, shape, types, at, problems) }
   for profile in profiles ?? named(environment("SLOPPY_PROFILE") ?? "") {
     let file = profilePath(path, profile)
@@ -260,7 +260,7 @@ fn refuseUnknown(wire: __Wire, shape: Shape, pointer: string, types: Types, at: 
         }
       }
     }
-    Shape.Map(_, inner) => {
+    Shape.Map { values: inner, .. } => {
       if let __Wire.Fields(fields) = wire {
         for entry in fields.entries() { refuseUnknown(entry.value, inner, "${pointer}/${escaped(entry.key)}", types, at, problems) }
       }

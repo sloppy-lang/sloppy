@@ -888,7 +888,7 @@ fn wantsText(shape: Shape): bool {
 // What's under `key` of something of this shape, with its fields' names spelled as `casing` says.
 fn shapeUnder(shape: Shape, key: string, fields: Map<string, Node>, casing: Casing): Shape {
   match shape {
-    Shape.Map(_, inner) => return inner
+    Shape.Map { values: inner, .. } => return inner
     Shape.Record(known) => {
       if let field = known.find(f => casing.spell(f.name) == key) { return field.shape }
     }
@@ -994,7 +994,7 @@ fn under(node: Node, pointer: string): Node {
 // `node` as a `T`. What doesn't fit says where it is in the text too, as "line 4, column 9: this has to be a whole number, and it's text".
 fn Reader.typed<T: Marshal>(self, node: Node, pathForm: PathForm, casing: Casing): Result<T, Invalid | TooLarge | Problems> {
   let types = shape.types()
-  let wire = self.wireOf(node, shape.of<T>(types), types, casing: casing) else failure { return Err(self.problem(failure)) }
+  let wire = self.wireOf(node, shape.outline<T>(types), types, casing: casing) else failure { return Err(self.problem(failure)) }
   let format = json.format(casing: casing)
   let value = json.__from<T>(wire, pathForm: pathForm, format: format) else found {
     // The same problems again by pointer, which is what leads back to a node.

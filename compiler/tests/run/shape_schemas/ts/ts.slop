@@ -16,7 +16,7 @@ pub fn typeOf(of: Shape): string {
     .Optional(inner) => "${typeOf(inner)} | null"
     .List(item) => "${grouped(item)}[]"
     .Set(item) => "${grouped(item)}[]"
-    .Map(_, value) => "Record<string, ${typeOf(value)}>"
+    .Map { values, .. } => "Record<string, ${typeOf(values)}>"
     .Tuple(items) => "[${items.map(i => typeOf(i)).join(", ")}]"
     .Secret(inner) => typeOf(inner)
     .Ref(name) => nameOf(name)
@@ -87,7 +87,7 @@ fn declaration(named: Named): string {
   let name = nameOf(named.name)
   return match named.shape {
     .Record(fields) => {
-      let body = fields.map(f => "${comment([f.doc, if let d = f.default() { "@default ${json.encode(d)}" } else { "" }], "  ")}  ${member(f)};").join("\n")
+      let body = fields.map(f => "${comment([f.doc, if let d = f.default { "@default ${json.encode(d)}" } else { "" }], "  ")}  ${member(f)};").join("\n")
       "${head}export interface ${name} {\n${body}\n}\n"
     }
     other => "${head}export type ${name} = ${typeOf(other)};\n"

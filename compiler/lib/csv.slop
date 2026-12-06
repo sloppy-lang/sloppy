@@ -21,7 +21,7 @@
 import std/build
 import std/collections { MutSet }
 import std/fs
-import std/shape { Field, Shape, Types }
+import std/shape { Field, Shape, Types, nameOf }
 
 // Why there are no rows. `record` counts from 1, skipping empty lines. `line` is the file line that's wrong, or the record's first line for a bad cell. `column` is the
 // header's name for that cell.
@@ -303,7 +303,7 @@ type Row<T>(int) where rowProblem<T>(self)
 
 fn rowProblem<T>(_: int): string? {
   let types = shape.types()
-  let Shape.Record(fields) = cellShape(shape.of<T>(types), types) else { return "a row is read into a record and written from one, which this isn't" }
+  let Shape.Record(fields) = cellShape(shape.outline<T>(types), types) else { return "a row is read into a record and written from one, which this isn't" }
   for f in fields {
     match cellShape(f.shape, types) {
       Shape.Scalar(_) | Shape.Enum(_) => {}
@@ -319,7 +319,7 @@ fn recordOf<T>(): List<Field> {
   match type T { _ => if false { let _: Row<T> = Row(0) } }
   if let why = rowProblem<T>(0) { panic(why) }
   let types = shape.types()
-  let Shape.Record(fields) = cellShape(shape.of<T>(types), types) else { panic("a row is read into a record") }
+  let Shape.Record(fields) = cellShape(shape.outline<T>(types), types) else { panic("a row is read into a record") }
   return fields
 }
 

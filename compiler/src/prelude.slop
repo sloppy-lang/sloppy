@@ -2945,29 +2945,23 @@ fn __setLocals(frames: __Erased?)
 fn __same(a: __Erased, b: __Erased): bool
 
 // What only a type's declaration says, for a program that writes something about types with no value of one: `nameOf<T>()`, `docOf<T>()`, `ruleOf<T>()`,
-// `literalsOf<T>()` and `interfacesOf<T>()`. `import std/shape` names them and their types, as `shape.nameOf<T>()`, and its `shape.of<T>()` is made from them.
-//
-// Each is a function of a type and no value, as `fieldsOf<T>()` is, so a generic function asks about the `T` it was made for, after `import std/shape { docOf, nameOf }`:
+// `literalsOf<T>()` and `interfacesOf<T>()`. They're `std/shape`'s, which a program imports to name them, as the standard library does, and its `shape.of<T>()`
+// is made from them. Each is a function of a type and no value, as `fieldsOf<T>()` is, so a generic function asks about the `T` it was made for:
 //
 //     fn label<T>(): string {
-//       let doc = docOf<T>()
-//       return if doc.isEmpty() { nameOf<T>() } else { "${nameOf<T>()}: ${doc}" }
+//       let doc = shape.docOf<T>()
+//       return if doc.isEmpty() { shape.nameOf<T>() } else { "${shape.nameOf<T>()}: ${doc}" }
 //     }
 //
-// `nameOf`, `docOf` and `interfacesOf` are text the compiler writes where they're called, once for each type. `ruleOf` and `literalsOf` call `__rule` and
-// `__literals`, Sloppy the compiler writes from a type's declaration the first time either is asked for that type, and checks as it checks the rest (see
-// `make_fact_methods`). Their answers are about the type as it's declared. What a value of it is on the wire is `shape.of<T>()`, which puts them together.
-//
-// What each costs is what it answers, for each type it's asked about: a literal, a list laid out once, or a call of a function that makes a `Rule` or a list.
-// Nothing is kept at run time to look a type up in, and a type nothing asks about has nothing in the program. A function that asks is made again for each
-// type it's called with, as any generic function is, and asking in an `inline for` asks for each field's type.
+// Each answer is data the compiler lays out once from a type's declaration (see `make_fact_methods`), and a type nothing asks about has nothing in the program.
 
-// `T`'s name as a program outside writes it: `time.Instant`, `Page<User>`, `int` or `string?`, with no package for the program's own types. A variant is its union.
-// It's the same text wherever it's asked, so it can be a key: `shape` keeps each named type under it. A union of types is its members, as `A | B`.
+// `T`'s name as a program outside writes it: `time.Instant`, `Page<User>`, `int`, `string?` or `(int, bool)`, with no package for the program's own types. A
+// variant is its union, and a union of types is its members, as `A | B`. It's the same text for the same type and different text for different types in one
+// program, so it can be a key: where two packages would be called the same, as `a/thing` and `b/thing`, each is its whole path, and where the program has a
+// type called as a library's is, as `Rule`, the library's is `shape.Rule`.
 fn nameOf<T>(): string
 
-// The comment above `T`'s declaration, or on its line, as `sloppy doc` shows it. It's "" for a type with none, and for one nobody declared, as `int` or `A | B`.
-// A field's and a variant's are `f.doc` and `v.doc` in an `inline for`.
+// The comment above `T`'s declaration, or on its line, or "" for none, as for `int`. A field's and a variant's are `f.doc` and `v.doc` in an `inline for`.
 fn docOf<T>(): string
 
 // What `T`'s `where` rule can be read as, and what its `else` says: see `Rule`. A type with no rule has no limits, and an empty code and message.
@@ -2977,19 +2971,17 @@ fn ruleOf<T>(): Rule
 // Every such method is listed, with `None` where what it returns isn't a literal, so a type that has a method can be told from one that doesn't.
 fn literalsOf<T>(): List<Literal>
 
-// The interfaces `T`'s declaration says it implements, each by name as `nameOf` writes one, as `["Marshal", "http.HttpError"]`. Having their methods isn't enough.
-// `Marshal` is there only if it's written, as every type whose parts can be encoded is one without saying so.
+// The interfaces `T`'s declaration says it implements, named as `nameOf` names them, as `["Marshal", "http.HttpError"]`. Having their methods isn't enough.
 fn interfacesOf<T>(): List<string>
 
 // What a rule says, as far as it can be read: `limits` from each comparison with a number, `length`, `%`, `startsWith`, `endsWith`, `contains` and `isDigits`,
 // and `code` and `message` from its `else`, or "" without one. The limits can be looser than the rule and never tighter, so what passes the rule passes them.
-// A rule on a record has only its `else`. `import std/shape` names it `shape.Rule`. For `type Age(int) where self >= 0 && self <= 150 else "0 to 150"`, it's
-// `Rule { limits: [.Minimum("0"), .Maximum("150")], code: "", message: "0 to 150" }`.
-type Rule = { limits: List<Limit>, code: string, message: string }
+// A rule on a record has only its `else`. For `type Age(int) where self >= 0 && self <= 150 else "0 to 150"`, it's
+// `Rule { limits: [Limit.Minimum("0"), Limit.Maximum("150")], code: "", message: "0 to 150" }`.
+type Rule: Marshal = { limits: List<Limit>, code: string, message: string }
 
-// One thing read from a rule, in the order the rule has them. A number is as JSON writes it, and a length counts characters. Only a type of one value has these.
-// `self.value.length <= 10` is `MaxLength(10)`, but `self.value.length >= 8` is nothing, as 8 bytes can be 2 characters. Beside `isDigits` a byte is a character.
-type Limit =
+// One thing read from a rule, in order. A number is as JSON writes it. `self.length <= 10` is `MaxLength(10)`, but `>= 8` is nothing, as 8 bytes can be 2 characters.
+type Limit: Marshal =
   | Minimum(string) // `self >= 1`
   | ExclusiveMinimum(string) // `self > 0`
   | Maximum(string) // `self <= 10`
@@ -2998,18 +2990,26 @@ type Limit =
   | MinLength(int) // `self.length >= 8`, said only beside `isDigits`, as `length` counts bytes
   | MaxLength(int) // `self.length <= 64`
   | Pattern(string) // a JavaScript regular expression the text matches: from `startsWith`, `endsWith`, `contains` or `isDigits`
-  | AnyOf(List<List<Limit>>) // `a || b`: each side's limits, said only if every side has some
-// `AnyOf` is said only where every side of the `||` has a limit, as leaving a side out would refuse what that side allows.
+  | AnyOf(List<List<Limit>>) // `a || b`: each side's limits, said only if every side has some, as leaving a side out would refuse what it allows
 
-// A method's result, as `literalsOf` reads it: `value` is the literal it returns, written as its source has it, as `".NotFound"`, `"404"` or `"text/csv"`, and
-// `None` if it isn't one. `variant` is the variant an arm of a `match self` is for, and "" for the method as a whole, or for what no arm covers.
-// `fn Missing.status(self): http.Status { return .NotFound }` is `Literal { method: "status", variant: "", value: Some(".NotFound") }`.
-type Literal = { method: string, variant: string, value: string? }
+// A method's result, as `literalsOf` reads it: `value` is the literal it returns, or `None` if it isn't one. `variant` is the variant an arm of a `match self`
+// is for, and "" for the method as a whole, or for what no arm covers. `fn Missing.status(self): http.Status { return .NotFound }` is
+// `Literal { method: "status", variant: "", value: Some(Constant.Variant("NotFound")) }`.
+type Literal: Marshal = { method: string, variant: string, value: Constant? }
+
+// A literal and its kind, so `404` and `"404"` are told apart.
+type Constant: Marshal =
+  | Text(string) // `"text/csv"`
+  | Number(string) // `404` or `-1.5`, as JSON writes it
+  | Flag(bool) // `true`
+  | Char(Char) // `'x'`
+  | Variant(string) // `.NotFound` or `Status.NotFound`, by the variant's name
 
 // What the compiler's `__rule` and `__literals` are written with, by names a program's own types can't take, and what a type without them gives.
 alias __Rule = Rule
 alias __Limit = Limit
 alias __Literal = Literal
+alias __Constant = Constant
 fn __noRule(): Rule { return Rule { limits: [], code: "", message: "" } }
 fn __noLiterals(): List<Literal> { return [] }
 

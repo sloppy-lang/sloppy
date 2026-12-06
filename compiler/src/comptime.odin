@@ -93,6 +93,8 @@ Comptime_Over :: enum {
 	Fields,
 	Variants,
 	Args, // `typeArgsOf<T>()`: what a generic type was given, as `int` in `List<int>`
+	Given, // `typeArgsOf<T, I>()`: what `T`'s declaration gives the interface `I`, as `string` in `type Stamp: Marshal<string>`
+	Union, // `unionOf<T>()`: a variant's union, as `Refusal` for `Refusal.Banned`, and nothing for any other type
 }
 
 // If `e` is `fieldsOf<T>()` or `variantsOf<T>()`: its `T`, and which of the two.
@@ -100,20 +102,41 @@ comptime_header :: proc(e: ^Expr) -> (written: ^Type_Expr, over: Comptime_Over) 
 	call, is_call := e.v.(Call)
 	if !is_call do return nil, .Fields
 	name, is_name := call.callee.v.(Ident)
-	if !is_name || len(call.type_args) != 1 || len(call.args) > 0 || call.trailing != nil do return nil, .Fields
+	if !is_name || len(call.args) > 0 || call.trailing != nil do return nil, .Fields
+	if len(call.type_args) == 2 && name.name == "typeArgsOf" do return call.type_args[0], .Given
+	if len(call.type_args) != 1 do return nil, .Fields
 	switch name.name {
 	case "fieldsOf": return call.type_args[0], .Fields
 	case "variantsOf": return call.type_args[0], .Variants
 	case "typeArgsOf": return call.type_args[0], .Args
+	case "unionOf": return call.type_args[0], .Union
 	}
 	return nil, .Fields
+}
+
+// The interface `typeArgsOf<T, I>()` asks about, resolved, or nil for any other header. One that isn't an interface is said here, once.
+comptime_given :: proc(e: ^Expr) -> ^Type {
+	call, is_call := e.v.(Call)
+	if !is_call || len(call.type_args) != 2 do return nil
+	te := call.type_args[1]
+	// An interface, as a bound names one: `Marshal` alone is `Marshal<void>`.
+	saved := resolving_bound
+	resolving_bound = true
+	t := prune(resolve_type(te, c.type_params))
+	resolving_bound = saved
+	if t.kind == .Poison do return nil
+	if t.kind != .Named || t.info.kind != .Interface {
+		keep_said(report(c.file, te.pos, te.end, fmt.tprintf("`%s` isn't an interface, so no type's declaration gives it anything", type_name(t)), "Write an interface whose type parameters a declaration gives, as `typeArgsOf<T, Marshal>()` for the `string` in `type Stamp: Marshal<string>`."))
+		return nil
+	}
+	return t
 }
 
 // Why a type has no fields (or variants) to read here, or empty strings if it has them.
 @(private = "file")
 comptime_problem :: proc(t: ^Type, over: Comptime_Over) -> (message, help: string) {
-	// Any type has type arguments, as many as it was given, which for most is none.
-	if over == .Args do return "", ""
+	// Any type has type arguments, as many as it was given, which for most is none, and any type has a union, which for most is none too.
+	if over == .Args || over == .Given || over == .Union do return "", ""
 	if over == .Variants {
 		#partial switch t.kind {
 		case .Named:
@@ -195,18 +218,42 @@ members_of :: proc(t: ^Type) -> []^Type {
 }
 
 // What a generic type was given, in the order its declaration names them: `K` and then `V` for a `Map<K, V>`. A tuple's are its items'.
+// With `given`, an interface: what `t`'s declaration gives it, as `string` for `type Stamp: Marshal<string>`, with those at the end it leaves to the
+// interface's defaults, or gives `void`, left out, so `type Thing: Marshal` gives none, as a type that doesn't say it implements it at all does.
 @(private = "file")
-type_args_of :: proc(t: ^Type) -> []^Type {
-	if (t.kind == .Named || t.kind == .Variant) && t.info != nil do return t.args
+type_args_of :: proc(t: ^Type, given: ^Type = nil) -> []^Type {
+	if (t.kind != .Named && t.kind != .Variant) || t.info == nil do return nil
+	if given == nil do return t.args
+	for target in t.info.conforms {
+		said := prune(target)
+		if said.kind != .Named || said.info != given.info do continue
+		n := len(said.args)
+		for n > 0 && (prune(said.args[n - 1]).kind == .Void || n - 1 < len(said.info.defaults) && said.info.defaults[n - 1] != nil && types_equal(said.args[n - 1], said.info.defaults[n - 1])) do n -= 1
+		// What it gives in terms of its own parameters, as `T` in `type Created<T>: Marshal<T>`, is what this instance was given.
+		out := make([]^Type, n)
+		for a, i in said.args[:n] do out[i] = len(t.info.params) > 0 ? subst(a, t.info.params, t.args) : a
+		return out
+	}
 	return nil
 }
 
+// A variant's union, as a one-item list, or none for any other type.
 @(private = "file")
-comptime_count :: proc(t: ^Type, over: Comptime_Over) -> int {
+union_of :: proc(t: ^Type) -> []^Type {
+	if t.kind != .Variant || t.info == nil do return nil
+	out := make([]^Type, 1)
+	out[0] = named_type(t.info, t.args)
+	return out
+}
+
+@(private = "file")
+comptime_count :: proc(t: ^Type, over: Comptime_Over, given: ^Type = nil) -> int {
 	switch over {
 	case .Fields: return len(fields_of(t))
 	case .Variants: return len(variants_of(t))
 	case .Args: return len(type_args_of(t))
+	case .Given: return len(type_args_of(t, given))
+	case .Union: return len(union_of(t))
 	}
 	return 0
 }
@@ -253,8 +300,10 @@ check_inline_for :: proc(s: ^Stmt, v: For_Stmt) {
 	}
 	t := t_poison
 	if written != nil do t = prune(resolve_type(written, c.type_params))
+	given := comptime_given(v.iterable) if over == .Given else nil
+	if over == .Given && given == nil do t = t_poison
 	if f != nil && f.specialization != nil && written != nil {
-		unroll(s, v, written, t, over)
+		unroll(s, v, written, t, over, given)
 		return
 	}
 	if written != nil && t.kind != .Param && t.kind != .Poison {
@@ -267,7 +316,7 @@ check_inline_for :: proc(s: ^Stmt, v: For_Stmt) {
 	if v.index_name != "" do c.bindings[rawptr(uintptr(s) + 2)] = declare(v.index_name, t_int, false, v.index_pos, v.index_pos.offset + len(v.index_name))
 	b := declare(v.name, t_poison, false, v.name_pos, v.name_pos.offset + len(v.name))
 	// Once the header or the name has been said to be wrong, its uses say nothing more.
-	if written != nil && !strings.has_prefix(v.name, "__") do b.comptime = new_clone(Comptime_Binding{abstract = true, is_variant = over == .Variants, is_arg = over == .Args, owner = t})
+	if written != nil && !strings.has_prefix(v.name, "__") do b.comptime = new_clone(Comptime_Binding{abstract = true, is_variant = over == .Variants, is_arg = over == .Args || over == .Given || over == .Union, owner = t})
 	else do b.used = true
 	c.bindings[s] = b
 	saved_loop := c.body.loop
@@ -305,7 +354,8 @@ never_worked_out :: proc(s: ^Stmt, v: For_Stmt, f: ^Fn_Info) {
 
 // An instance's `inline for`: its body parsed again and checked for each field or variant.
 @(private = "file")
-unroll :: proc(s: ^Stmt, v: For_Stmt, written: ^Type_Expr, t: ^Type, over: Comptime_Over) {
+unroll :: proc(s: ^Stmt, v: For_Stmt, written: ^Type_Expr, t: ^Type, over: Comptime_Over, given: ^Type) {
+	if t.kind == .Poison do return
 	if problem, help := comptime_problem(t, over); problem != "" {
 		report(c.file, written.pos, written.end, problem, help)
 		return
@@ -315,9 +365,9 @@ unroll :: proc(s: ^Stmt, v: For_Stmt, written: ^Type_Expr, t: ^Type, over: Compt
 	switch over {
 	case .Fields: fields = fields_of(t)
 	case .Variants: variants = variants_of(t)
-	case .Args:
+	case .Args, .Given, .Union:
 		// Each argument is a field of no name, so `a.Type` is what `f.Type` is.
-		args := type_args_of(t)
+		args := type_args_of(t) if over == .Args else type_args_of(t, given) if over == .Given else union_of(t)
 		fields = make([]Field, len(args))
 		for a, i in args do fields[i] = Field{name = fmt.aprintf("%d", i), type = a}
 	}
@@ -338,9 +388,9 @@ unroll :: proc(s: ^Stmt, v: For_Stmt, written: ^Type_Expr, t: ^Type, over: Compt
 		b := declare(v.name, t_poison, false, v.name_pos, v.name_pos.offset + len(v.name))
 		b.used = true
 		label: string
-		if over == .Args {
+		if over == .Args || over == .Given || over == .Union {
 			b.comptime = new_clone(Comptime_Binding{is_arg = true, index = k, field = fields[k], owner = t})
-			label = fmt.aprintf("type argument %d", k)
+			label = fmt.aprintf("type argument %d", k) if over != .Union else "its union"
 		} else if over == .Fields {
 			b.comptime = new_clone(Comptime_Binding{index = k, field = fields[k], owner = t})
 			label = fmt.aprintf("field `%s`", fields[k].name)
@@ -513,6 +563,15 @@ field_path :: proc(e: ^Expr, b: ^Binding) -> ^Type {
 @(private = "file")
 FIELD_HAS :: "a field has `name`, `doc`, `get`, `hasDefault`, `default`, `defaultIsLiteral`, `readOnly` and `Type`"
 
+// What the language says of each variant in an `inline for` over `variantsOf`, which a union's declared values can't be called, so `v.name` is always
+// the variant's name and `v.code` always a value.
+is_variant_word :: proc(name: string) -> bool {
+	switch name {
+	case "name", "doc", "isMember", "value", "of": return true
+	}
+	return false
+}
+
 @(private = "file")
 ARG_HAS :: "A type argument has only `Type`, which goes where a type goes, as `shape.of<a.Type>(types)`."
 
@@ -591,7 +650,7 @@ comptime_field :: proc(e: ^Expr, v: Field_Expr, b: ^Binding) -> ^Type {
 		keep_said(report(c.file, v.name_pos, v.name_end, fmt.tprintf("a type argument has `Type`, and not `%s`", v.name), ARG_HAS))
 		return t_poison
 	}
-	if b.comptime.is_variant && (v.name == "doc" || v.name == "isMember") && !variant_has_value(b, v.name) {
+	if b.comptime.is_variant && (v.name == "doc" || v.name == "isMember") {
 		if v.name == "doc" do return comptime_literal(e, b, b.comptime.abstract ? nil : text_literal(variant_doc(b)), t_string)
 		return comptime_literal(e, b, Bool_Lit{b.comptime.owner != nil && b.comptime.owner.kind == .Set}, t_bool)
 	}
@@ -605,7 +664,7 @@ comptime_field :: proc(e: ^Expr, v: Field_Expr, b: ^Binding) -> ^Type {
 	if b.comptime.is_variant {
 		// Over a type parameter's variants, what they have is only known for each type the function is made for.
 		over_param := b.comptime.abstract && b.comptime.owner != nil && b.comptime.owner.kind == .Param && v.name != "name" && v.name != "of"
-		if v.name == "value" || variant_has_value(b, v.name) || over_param do return variant_value(e, v, b)
+		if v.name == "value" || (!is_variant_word(v.name) && variant_has_value(b, v.name)) || over_param do return variant_value(e, v, b)
 		if v.name != "name" {
 			help := v.name == "of" ? fmt.tprintf("`%s.of` is called with what to ask: `%s.of(x)`.", b.name, b.name) : fmt.tprintf("`%s.name` is its name, and `%s.of(x)` is `x` as that variant, or `None`.", b.name, b.name)
 			keep_said(report(c.file, v.name_pos, v.name_end, fmt.tprintf("a variant has `name`, `doc`, `isMember`, `of` and `Type`, and not `%s`", v.name), help))
@@ -820,6 +879,11 @@ variant_if_let :: proc(e: ^Expr, v: If_Expr) -> ^Expr {
 // type, and an `int` before.
 comptime_length :: proc(e: ^Expr, written: ^Type_Expr, over: Comptime_Over, expected: ^Type) -> ^Type {
 	t := prune(resolve_type(written, c.type_params))
+	given: ^Type
+	if over == .Given {
+		given = comptime_given(e.v.(Field_Expr).base)
+		if given == nil do return t_poison
+	}
 	if t.kind == .Poison do return t_poison
 	if t.kind == .Param || t.kind == .Var do return t_int
 	if problem, help := comptime_problem(t, over); problem != "" {
@@ -829,7 +893,7 @@ comptime_length :: proc(e: ^Expr, written: ^Type_Expr, over: Comptime_Over, expe
 	// The template keeps what's written, for an editor to read.
 	if c.in_fn == nil || c.in_fn.specialization == nil do return t_int
 	append(&c.rewrites, Rewrite{e, e^})
-	e.v, e.res = Int_Lit{fmt.aprintf("%d", comptime_count(t, over))}, nil
+	e.v, e.res = Int_Lit{fmt.aprintf("%d", comptime_count(t, over, given))}, nil
 	return check_expr(e, expected)
 }
 
@@ -883,8 +947,13 @@ known_in_pass :: proc(e: ^Expr, asks: ^bool) -> (value, known: bool) {
 			t := prune(resolve_type(written, c.type_params))
 			if t.kind == .Param || t.kind == .Var || t.kind == .Poison do return 0, false
 			if problem, _ := comptime_problem(t, over); problem != "" do return 0, false
+			given: ^Type
+			if over == .Given {
+				given = comptime_given(v.base)
+				if given == nil do return 0, false
+			}
 			asks^ = true
-			return i64(comptime_count(t, over)), true
+			return i64(comptime_count(t, over, given)), true
 		}
 		return 0, false
 	}
@@ -907,7 +976,7 @@ known_in_pass :: proc(e: ^Expr, asks: ^bool) -> (value, known: bool) {
 		b := comptime_binding_of(v.base)
 		if b == nil || b.comptime.abstract || b.comptime.is_arg do return false, false
 		if b.comptime.is_variant {
-			if v.name != "isMember" || variant_has_value(b, v.name) do return false, false
+			if v.name != "isMember" do return false, false
 			asks^ = true
 			return b.comptime.owner != nil && b.comptime.owner.kind == .Set, true
 		}
@@ -1123,7 +1192,7 @@ type_arm_test :: proc(arm: Type_Arm) -> Type_Arm_Test {
 			found: bool
 			info, found = type_in_scope(word, te.pos, te.end, true)
 			if !found && word[0] >= 'a' && word[0] <= 'z' {
-				keep_said(report(c.file, te.pos, te.end, fmt.tprintf("`%s` isn't something a `match type` arm can ask", word), "An arm is a type, as `int` or `List`, an interface or a bound, as `Shown` or `Arithmetic`, `has` and a method's name, `record`, `union`, or `_`."))
+				keep_said(report(c.file, te.pos, te.end, fmt.tprintf("`%s` isn't something a `match type` arm can ask", word), "An arm is a type, as `int` or `List`, an interface or a bound, as `Shown` or `Arithmetic`, `has` and a method's name, `record`, `union`, `tuple`, or `_`."))
 				return Type_Arm_Test{exact = t_poison}
 			}
 		} else if len(name.parts) == 2 {
@@ -1153,13 +1222,17 @@ type_arm_takes :: proc(t: ^Type, test: Type_Arm_Test) -> bool {
 		// Another package's `opaque` union isn't one here, as its variants are its own, as an opaque record isn't a `record`.
 		if t.kind == .Named && t.info.kind == .Union && t.info.is_opaque && t.info.pkg != c.pkg do return false
 		return t.kind == .Named && t.info.kind == .Union || t.kind == .Set
+	case .Tuple:
+		// A tuple of any length, as `(int, string)`: `typeArgsOf` gives its items.
+		return t.kind == .Named && t.info != nil && t.info.is_tuple
 	case .Has:
 		if t.kind != .Named && t.kind != .Variant && t.kind != .Prim do return false
 		return t.info != nil && test.name in t.info.methods
 	case .Type:
 		switch {
 		case test.any_of != nil: return (t.kind == .Named || t.kind == .Variant) && through_alias(t.info) == test.any_of
-		case test.bound != nil: return satisfies(t, test.bound) == ""
+		// A variant is one of its union's values, so it satisfies what its union does, as a call's `T` would.
+		case test.bound != nil: return satisfies(t.kind == .Variant ? named_type(t.info, t.args) : t, test.bound) == ""
 		case: return types_equal(t, test.exact)
 		}
 	}

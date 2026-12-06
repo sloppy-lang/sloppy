@@ -1,0 +1,18 @@
+// What `json.encode` refuses, which `shape.of` calls `Unknown`: see tests/run/shape_encodes.slop.
+import std/collections { Map, MutMap }
+import std/fs
+import std/json
+
+type Size = | Small | Large
+mutable type Counter = { var n: int }
+type Pair = | Two(int, string) | One(int)
+opaque type Hidden = { n: int }
+
+fn main() {
+  let _ = json.encode(Counter { n: 1 }) // error: `Counter` is a `mutable type`
+  let _ = json.encode(Map.empty<int, string>()) // error: aren't text
+  let _ = json.encode(Map.empty<Size, int>()) // error: aren't text
+  let _ = json.encode(Pair.One(1)) // error: holds more than one value
+  let _ = json.encode(Hidden { n: 1 }) // error: `Hidden` is opaque
+  let _ = json.encode(fs.Kind.File) // error: has no encoded form
+}

@@ -1,0 +1,2 @@
+// B's thing.
+pub type Thing = { b: string }

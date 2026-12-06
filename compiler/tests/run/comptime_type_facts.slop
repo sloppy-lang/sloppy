@@ -90,10 +90,10 @@ fn main() {
   print(debug(ruleOf<Code>().limits)) // expect: [MaxLength(8), Pattern("^x")]
   print("${ruleOf<Point>().limits.isEmpty()}") // expect: true
   // What each method of `self` alone returns, where that's written as a literal: text as it is, a number, or `.Name` for a variant.
-  for said in literalsOf<Badge>() { print("${said.method} ${said.value ?? "-"}") }
+  for said in literalsOf<Badge>() { print("${said.method} ${if let v = said.value { debug(v) } else { "-" }}") }
   // expect: shown -
-  // expect: kind badge
-  // expect: weight 3
+  // expect: kind Text("badge")
+  // expect: weight Number("3")
   print(debug(interfacesOf<Badge>())) // expect: ["Shown"]
   print(debug(interfacesOf<int>())) // expect: []
 }

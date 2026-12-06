@@ -140,9 +140,9 @@ pub fn Api.xml<Body: Marshal = void, Path: Marshal = void, Query: Marshal = void
 ): Api<Ctx> {
   let params = checkPath<Path>(pattern)
   checkQuery<Query>(pattern)
-  if !__isVoid<Body>() && body.isNone() { panic("the route `${pattern}` takes a `${nameOf<Body>()}`, and has no `body` shape to read one with") }
-  if !__isVoid<R>() && answer.isNone() { panic("the route `${pattern}` gives a `${nameOf<R>()}`, and has no `answer` shape to write one with") }
-  if answer.isSome() && !sendsAs<R, Sent>() { panic("the route `${pattern}` gives a `${nameOf<R>()}`, and its `answer` shape is for a `${nameOf<Sent>()}`") }
+  if !__isVoid<Body>() && body.isNone() { panic("the route `${pattern}` takes a `${shape.nameOf<Body>()}`, and has no `body` shape to read one with") }
+  if !__isVoid<R>() && answer.isNone() { panic("the route `${pattern}` gives a `${shape.nameOf<R>()}`, and has no `answer` shape to write one with") }
+  if answer.isSome() && !sendsAs<R, Sent>() { panic("the route `${pattern}` gives a `${shape.nameOf<R>()}`, and its `answer` shape is for a `${shape.nameOf<Sent>()}`") }
   let enter = self.enter
   let style = self.style()
   let vary = "${if json { "Vary: Accept\r\n" } else { "" }}${if let v = self.versioning { varyLine(v.resolve) } else { "" }}"

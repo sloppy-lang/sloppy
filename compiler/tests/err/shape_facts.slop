@@ -1,0 +1,23 @@
+// What a program can't name, so what `inline for` and `std/shape` say of a type is never something else. What's refused of a `__` name in a
+// declaration is in reserved_names.slop.
+type Size = | Small | Large
+
+// A variant's own words are `name`, `doc`, `isMember`, `value` and `of`, so a union's values can't take them.
+type Status(doc: string) = // error: a union's value can't be called `doc`
+  | Open("open")
+  | Shut("shut")
+
+type Flag(isMember: bool, name: string) = // error: a union's value can't be called `isMember` // error: a union's value can't be called `name`
+  | On(true, "on")
+  | Off(false, "off")
+
+fn given<T>(): int {
+  var n = 0
+  inline for a in typeArgsOf<T, Size>() { n = n + 1 } // error: `Size` isn't an interface
+  return n
+}
+
+fn main() {
+  let unions = unionOf<Size.Small>() // error: `unionOf` only goes in the header of an `inline for`
+  let _ = given<int>()
+}

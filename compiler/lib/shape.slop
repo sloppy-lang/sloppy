@@ -3,6 +3,7 @@
 // `Ref` by name and not described for ever.
 //
 // ```slop
+// import std/json
 // import std/shape
 //
 // // A book on the shelf.
@@ -15,33 +16,35 @@
 //   assert book.doc == "A book on the shelf."
 //   let .Record(fields) = book.shape else { panic("a record") }
 //   assert fields.map(f => f.name) == ["title", "year", "tags"]
-//   assert fields[1].hasDefault
+//   assert fields[1].default == Some(json.Value.number(2024))
 // }
 // ```
 //
-// It's ordinary Sloppy, made of what any program can use: `match type`, `inline for` over `fieldsOf`, `variantsOf` and `typeArgsOf`, and `nameOf`, `docOf`,
-// `ruleOf`, `literalsOf` and `interfacesOf`. `of` takes any type, with no bound, so a `T` that can't be encoded, as a route's error needn't be, is `Unknown`.
-// Each type it's asked about is another copy of it to compile, as for any generic function, and a program that never asks has none of it.
+// It's ordinary Sloppy, made of what any program can use: `match type`, `inline for` over `fieldsOf`, `variantsOf`, `typeArgsOf` and `unionOf`, and
+// `nameOf`, `docOf`, `ruleOf`, `literalsOf` and `interfacesOf`. `of` takes any type, with no bound: one that `json.encode` can't take, as a route's error
+// needn't be, is `Unknown`. Each type it's asked about is another copy of it to compile, as for any generic function, and a program that never asks has none.
 //
-// A shape is the type as it goes on the wire: a field's name is its key before a format's `casing`, which `casing.spell(name)` applies, a type that says
-// `Marshal<W>` is the shape of its `W`, and a type of one value is what it holds. What the program calls each named type, its comment, its type's arguments
-// and its rule are kept beside its shape in `Named`. What a type is as written, field by field, is `fieldsOf` and the rest, which this is made of.
+// A shape is the type as it goes on the wire, as `json.encode` writes it: a field's name is its key before a format's `casing`, which `casing.spell(name)`
+// applies, a type that says `Marshal<W>` is the shape of its `W`, a type of one value is what it holds, and a variant's type is its union. What the program
+// calls each named type, its comment, its type's arguments and its rule are kept beside its shape in `Named`. What a type is as written, field by field, is
+// `fieldsOf` and the rest, which this is made of.
 
 import std/collections { Map, MutMap, Set }
 import std/decimal { Decimal }
 import std/format { FieldChange, NestedChange, Redacted }
+import std/html { Html }
 import std/json
 import std/uuid { Uuid }
 
 // What a value is on the wire.
-pub type Shape =
+pub type Shape: Marshal =
   | Nothing // `void` or `never`: there's no value, as for a route that sends nothing or can't fail
-  | Any // any JSON at all, as a `json.Value` is, which is named for itself
+  | Any // any JSON at all, which is what a `json.Value` is
   | Scalar(string) // one value, by its type's name: `int`, `i8` to `u64`, `float`, `f32`, `bool`, `string`, `Char`, `Decimal`, `Bytes` or `Uuid`. `Duration` and `Html` are text, so `string`
   | Optional(Shape) // `T?`: `null`, or left out
   | List(Shape)
   | Set(Shape) // a list with no item twice
-  | Map(Shape, Shape) // an object: what its keys are, which is always text on the wire, and what its values are
+  | Map { keys: Shape, values: Shape } // an object: what its keys are, which is always text on the wire, and what its values are
   | Tuple(List<Shape>) // a list of exactly these, in this order
   | Secret(Shape) // a `Redacted`: read as this, and always written as `***`
   | Ref(string) // a named type, by `nameOf`, which `Types` has
@@ -49,45 +52,28 @@ pub type Shape =
   | Enum(List<string>) // a union of names only, which is a variant's name as text
   | Union(List<Variant>) // a union whose variants hold something: an object, with its variant's name under the format's tag, `type` unless it says
   | OneOf(List<Shape>) // `A | B`: one of these, each as it is on its own
-  | Unknown(string) // has no form on the wire, as a function or a mutable type: its type's name
+  | Unknown(string) // what `json.encode` can't take, as a function, a mutable type or a map whose keys aren't text: its type's name
 
 // A record's field, or one a variant holds.
-pub type Field = {
+pub type Field: Marshal = {
   name: string, // its key on the wire before a format's `casing`: as the program names it, or a view's key
   doc: string, // its own comment, on the line above it or after it
   shape: Shape,
   hasDefault: bool = false, // it can be left out, and the default is used
   readOnly: bool = false, // a view's field that one of its methods gives: written, and never read
-  __wire: __Wire = __Wire.Absent, // the default as it's sent, which `default` gives as JSON
-}
-
-// The default, where it's written as a literal value, as `8080` or `.Small`, as JSON. It's kept as it's sent, and made a `json.Value` only when it's asked for.
-pub fn Field.default(self): json.Value? {
-  if self.__wire is .Absent { return None }
-  return json.Value.unmarshal(self.__wire).ok()
-}
-
-// As `debug` writes any record, with `default()` in place of how it's kept.
-pub fn Field.debug(self): string {
-  return "Field { name: ${quoted(self.name)}, doc: ${quoted(self.doc)}, shape: ${debug(self.shape)}, hasDefault: ${self.hasDefault}, readOnly: ${self.readOnly}, default: ${debug(self.default())} }"
-}
-
-// Text as its literal is written, as `debug` writes it inside something else.
-fn quoted(text: string): string {
-  let listed = debug([text])
-  return listed.slice(1, to: listed.length - 1)
+  default: json.Value? = None, // the default as it's sent, where it's written as a value, as `8080` or `.Small`: see `f.defaultIsLiteral`
 }
 
 // A variant of a union that holds something. A lone value it holds by position is the field `value`, as it is on the wire.
-pub type Variant = { name: string, doc: string, fields: List<Field> }
+pub type Variant: Marshal = { name: string, doc: string, fields: List<Field> }
 
 // A type with a name: a record, a union, a type of one value, or one with its own form on the wire.
-pub type Named = {
+pub type Named: Marshal = {
   name: string, // as `nameOf` writes it: `time.Instant`, `Page<User>`, with no package for the program's own
   doc: string, // the comment on its declaration
   shape: Shape, // what it is on the wire: a record, a union, or for a type of one value or one that says `Marshal<W>`, what that is
   args: List<Shape>, // its type's arguments, as `User` in `Page<User>`
-  rule: Rule, // what its `where` rule can be read as
+  rule: Rule, // what its `where` rule can be read as. One with a form of its own, as `Marshal<string>`, has its rule's code and message and no limits, as they're about what it holds and not what's sent
   interfaces: List<string>, // what its declaration says it implements, by name, as `http.HttpError`
   literals: List<Literal>, // what its methods that take only `self` return, where that's a literal
 }
@@ -102,12 +88,30 @@ pub fn Types.has(self, name: string): bool { return self.named.has(name) } // wh
 pub fn Types.all(self): List<Named> { return self.named.values() } // in the order they were first reached
 pub fn Types.put(self, named: Named) { self.named.put(named.name, named) } // one made by hand, or a change to one, under its name
 
+// A rule that says nothing, as a type with none has, for a `Named` made by hand.
+pub fn noRule(): Rule { return Rule { limits: [], code: "", message: "" } }
+
+// What a value of `T` is on the wire. A named type is described into `types`, with what it reaches, the first time, and is a `Ref` to it here.
+pub fn of<T>(types: Types): Shape { return describe<T, Whole>(types) }
+
+// What `of` gives, without what's said beside each shape: a named type's `rule`, `interfaces` and `literals` are empty, and a field's `default` is `None`,
+// though `hasDefault` is still said. Names, shapes, arguments and comments are all there. A program that only reads shapes, as a format's reader does, then
+// carries no more than that.
+pub fn outline<T>(types: Types): Shape { return describe<T, Bare>(types) }
+
+// Whether `of` or `outline` is describing, as a type, so each is a copy of its own and `outline`'s has none of what it leaves out.
+type Whole = {}
+type Bare = {}
+
 // Whether a named type has been reached already, and so is described or being described. It's marked from now on, so one that holds itself stops here.
 fn Types.begin(self, name: string): bool {
   if self.named.has(name) { return false }
-  self.named.put(name, Named { name, doc: "", shape: Shape.Nothing, args: [], rule: __noRule(), interfaces: [], literals: [] })
+  self.named.put(name, begun)
   return true
 }
+
+// What a named type is while it's being described: it's put under its name once that's done.
+let begun = Named { name: "", doc: "", shape: Shape.Nothing, args: [], rule: Rule { limits: [], code: "", message: "" }, interfaces: [], literals: [] }
 
 // Each kind of one value, laid out once, so describing a field of one makes nothing.
 let scalarInt = Shape.Scalar("int")
@@ -129,134 +133,183 @@ let scalarBytes = Shape.Scalar("Bytes")
 let scalarUuid = Shape.Scalar("Uuid")
 let noArgs: List<Shape> = []
 
-// What a value of `T` is on the wire. A named type is described into `types`, with what it reaches, the first time, and is a `Ref` to it here.
-pub fn of<T>(types: Types): Shape {
+// What can't be encoded has no shape but its name, which is the same test `json.encode` makes of what it's given. An `A | B`, as a route's errors are, is
+// each of its members, whichever of them can be. A variant's type goes on the wire as its union does, with its tag, so it's described as its union.
+// Each type described is a copy of this and of `named`, so what's the same for every type is in functions of no type.
+fn describe<T, F>(types: Types): Shape {
   return match type T {
     void => Shape.Nothing
     never => Shape.Nothing
-    int => scalarInt
-    i8 => scalarI8
-    i16 => scalarI16
-    i32 => scalarI32
-    i64 => scalarI64
-    u8 => scalarU8
-    u16 => scalarU16
-    u32 => scalarU32
-    u64 => scalarU64
-    float => scalarFloat
-    f32 => scalarF32
-    bool => scalarBool
-    string => scalarString
-    Char => scalarChar
-    Decimal => scalarDecimal
-    Bytes => scalarBytes
-    Uuid => scalarUuid
-    Duration => scalarString
-    Html => scalarString
-    __Wire => Shape.Any
-    Option => Shape.Optional(argument<T>(types))
-    List => Shape.List(argument<T>(types))
-    Set => Shape.Set(argument<T>(types))
-    Map => {
-      let both = arguments<T>(types)
-      Shape.Map(both[0], both[1])
+    Marshal => if unionOf<T>().length > 0 {
+      var whole = Shape.Nothing
+      inline for u in unionOf<T>() { whole = describe<u.Type, F>(types) }
+      whole
+    } else {
+      match type T {
+        int => scalarInt
+        i8 => scalarI8
+        i16 => scalarI16
+        i32 => scalarI32
+        i64 => scalarI64
+        u8 => scalarU8
+        u16 => scalarU16
+        u32 => scalarU32
+        u64 => scalarU64
+        float => scalarFloat
+        f32 => scalarF32
+        bool => scalarBool
+        string => scalarString
+        Char => scalarChar
+        Decimal => scalarDecimal
+        Bytes => scalarBytes
+        Uuid => scalarUuid
+        Duration => scalarString
+        Html => scalarString
+        __Wire => Shape.Any // what a `json.Value` is sent as
+        Option => Shape.Optional(argument<T, F>(types))
+        List => Shape.List(argument<T, F>(types))
+        Set => Shape.Set(argument<T, F>(types))
+        Map => mapOf(arguments<T, F>(types))
+        Redacted => Shape.Secret(argument<T, F>(types))
+        FieldChange => argument<T, F>(types) // a change on the wire is the value, or left out
+        NestedChange => Shape.Optional(argument<T, F>(types))
+        tuple => Shape.Tuple(arguments<T, F>(types))
+        union => membersOrNamed<T, F>(types)
+        _ => named<T, F>(types) // a record, a type of one value, or one with a form of its own
+      }
     }
-    Redacted => Shape.Secret(argument<T>(types))
-    FieldChange => argument<T>(types) // a change on the wire is the value, or left out
-    NestedChange => Shape.Optional(argument<T>(types))
-    __Tuple2 => Shape.Tuple(arguments<T>(types))
-    __Tuple3 => Shape.Tuple(arguments<T>(types))
-    __Tuple4 => Shape.Tuple(arguments<T>(types))
-    __Tuple5 => Shape.Tuple(arguments<T>(types))
-    __Tuple6 => Shape.Tuple(arguments<T>(types))
-    __Tuple7 => Shape.Tuple(arguments<T>(types))
-    __Tuple8 => Shape.Tuple(arguments<T>(types))
-    Result => Shape.Unknown(nameOf<T>())
-    has marshal => named<T>(types) // `Marshal<W>`: what its `marshal` gives
-    record => named<T>(types)
-    union => unionOf<T>(types)
-    Marshal => named<T>(types) // a type of one value
+    union => membersOrUnknown<T, F>(types)
     _ => Shape.Unknown(nameOf<T>())
   }
 }
 
+fn mapOf(both: List<Shape>): Shape { return Shape.Map { keys: both[0], values: both[1] } }
+
 // The one type argument of a list, an optional value, a set or a change.
-fn argument<T>(types: Types): Shape {
+fn argument<T, F>(types: Types): Shape {
   var out = Shape.Nothing
-  inline for a in typeArgsOf<T>() { out = of<a.Type>(types) }
+  inline for a in typeArgsOf<T>() { out = describe<a.Type, F>(types) }
   return out
 }
 
-fn arguments<T>(types: Types): List<Shape> {
+fn arguments<T, F>(types: Types): List<Shape> {
   let out = MutList.empty<Shape>()
-  inline for a in typeArgsOf<T>() { out.push(of<a.Type>(types)) }
+  inline for a in typeArgsOf<T>() { out.push(describe<a.Type, F>(types)) }
   return out.freeze()
 }
 
-// A named type, described the first time it's reached. It's marked first, so what it holds can lead back to it. Each named type is one copy of this, so
-// what's the same for all of them is in functions of no type.
-fn named<T>(types: Types): Shape {
+// A named type, described the first time it's reached. It's marked first, so what it holds can lead back to it. One that says `Marshal<W>` is its `W`;
+// a record is its fields, a union its variants, and a type of one value what it holds.
+fn named<T, F>(types: Types): Shape {
   let name = nameOf<T>()
   if types.begin(name) {
-    let shape = match type T {
-      has marshal => wire((x: T) => x.marshal(), types)
-      record => Shape.Record(fieldsIn<T>(types))
-      union => variantsIn<T>(types)
-      _ => {
-        // A type of one value is what it holds.
-        var held = Shape.Nothing
-        inline for f in fieldsOf<T>() { held = of<f.Type>(types) }
-        held
+    let shape = if typeArgsOf<T, Marshal>().length > 0 {
+      var own = Shape.Nothing
+      inline for w in typeArgsOf<T, Marshal>() { own = describe<w.Type, F>(types) }
+      own
+    } else {
+      match type T {
+        record => Shape.Record(fieldsIn<T, F>(types))
+        union => variantsIn<T, F>(types)
+        _ => {
+          var held = Shape.Nothing
+          inline for f in fieldsOf<T>() { held = describe<f.Type, F>(types) }
+          held
+        }
       }
     }
-    let args = if typeArgsOf<T>().length == 0 { noArgs } else { arguments<T>(types) }
-    types.put(Named { name, doc: docOf<T>(), shape, args, rule: ruleOf<T>(), interfaces: interfacesOf<T>(), literals: literalsOf<T>() })
+    let args = if typeArgsOf<T>().length == 0 { noArgs } else { arguments<T, F>(types) }
+    match type F {
+      Whole => types.define(name, docOf<T>(), shape, args, if typeArgsOf<T, Marshal>().length > 0 { limitless(ruleOf<T>()) } else { ruleOf<T>() }, interfacesOf<T>(), literalsOf<T>())
+      _ => types.outlined(name, docOf<T>(), shape, args)
+    }
   }
   return Shape.Ref(name)
 }
 
-// What `marshal` gives, which is how a type with a form of its own is written.
-fn wire<T, W>(_: fn(T): W, types: Types): Shape { return of<W>(types) }
+fn Types.define(self, name: string, doc: string, shape: Shape, args: List<Shape>, rule: Rule, interfaces: List<string>, literals: List<Literal>) {
+  self.named.put(name, Named { name, doc, shape, args, rule, interfaces, literals })
+}
 
-// A record's fields, or a variant's.
-fn fieldsIn<T>(types: Types): List<Field> {
+fn Types.outlined(self, name: string, doc: string, shape: Shape, args: List<Shape>) {
+  self.named.put(name, Named { name, doc, shape, args, rule: begun.rule, interfaces: begun.interfaces, literals: begun.literals })
+}
+
+// A rule's limits are about what a type holds, so one that's sent as something else keeps only what its `else` says.
+fn limitless(rule: Rule): Rule { return Rule { limits: [], code: rule.code, message: rule.message } }
+
+// A record's fields, or a variant's. What a variant holds by position is its `value`, as it is on the wire.
+fn fieldsIn<T, F>(types: Types): List<Field> {
   let out = MutList.empty<Field>()
   inline for f in fieldsOf<T>() {
-    let shape = of<f.Type>(types)
     if f.name == "0" {
-      out.push(Field { name: "value", doc: "", shape })
-    } else if f.defaultIsLiteral {
-      out.push(Field { name: f.name, doc: f.doc, shape, hasDefault: true, readOnly: f.readOnly, __wire: __marshal(f.default) })
+      addField(out, "value", "", describe<f.Type, F>(types), hasDefault: false, readOnly: false, default: None)
     } else {
-      out.push(Field { name: f.name, doc: f.doc, shape, hasDefault: f.hasDefault, readOnly: f.readOnly })
+      addField(out, f.name, f.doc, describe<f.Type, F>(types), f.hasDefault, f.readOnly, match type F {
+        Whole => if f.defaultIsLiteral { sentAs<f.Type>(f.default) } else { None }
+        _ => None
+      })
     }
   }
   return out.freeze()
 }
 
-// `A | B`, which is each of its members as it is, or a declared union, which is named.
-fn unionOf<T>(types: Types): Shape {
-  inline for v in variantsOf<T>() {
-    if v.isMember { return oneOf<T>(types) }
-  }
-  return named<T>(types)
+fn addField(out: MutList<Field>, name: string, doc: string, shape: Shape, hasDefault: bool, readOnly: bool, default: json.Value?) {
+  out.push(Field { name, doc, shape, hasDefault, readOnly, default })
 }
 
-fn oneOf<T>(types: Types): Shape {
+// A value as it's sent, as JSON, or `None` for one that can't be.
+fn sentAs<V>(value: V): json.Value? {
+  return match type V {
+    Marshal => json.Value.unmarshal(__marshal(value)).ok()
+    _ => None
+  }
+}
+
+// `A | B` is each of its members as it is, and a declared union is named. Which it is is known for each variant, so only one is made.
+fn membersOrNamed<T, F>(types: Types): Shape {
+  inline for v in variantsOf<T>() {
+    if v.isMember { return oneOf<T, F>(types) } else { return named<T, F>(types) }
+  }
+  return Shape.Nothing // a union of no variants
+}
+
+// The same, where a declared union can't be encoded.
+fn membersOrUnknown<T, F>(types: Types): Shape {
+  inline for v in variantsOf<T>() {
+    if v.isMember { return oneOf<T, F>(types) } else { return Shape.Unknown(nameOf<T>()) }
+  }
+  return Shape.Unknown(nameOf<T>())
+}
+
+fn oneOf<T, F>(types: Types): Shape {
   let members = MutList.empty<Shape>()
-  inline for v in variantsOf<T>() { members.push(of<v.Type>(types)) }
+  inline for v in variantsOf<T>() { members.push(describe<v.Type, F>(types)) }
   return Shape.OneOf(members.freeze())
 }
 
 // A declared union's variants: only names, or what each holds.
-fn variantsIn<T>(types: Types): Shape {
+fn variantsIn<T, F>(types: Types): Shape {
   let variants = MutList.empty<Variant>()
-  var names = true
   inline for v in variantsOf<T>() {
-    if !v.isMember {
-      if fieldsOf<v.Type>().length > 0 { names = false }
-      variants.push(Variant { name: v.name, doc: v.doc, fields: fieldsIn<v.Type>(types) })
+    if fieldsOf<v.Type>().length == 0 {
+      addVariant(variants, v.name, v.doc, noFields)
+    } else {
+      addVariant(variants, v.name, v.doc, fieldsIn<v.Type, F>(types))
     }
   }
-  return if names { Shape.Enum(variants.map(v => v.name)) } else { Shape.Union(variants.freeze()) }
+  return namesOr(variants.freeze())
+}
+
+let noFields: List<Field> = []
+
+fn addVariant(out: MutList<Variant>, name: string, doc: string, fields: List<Field>) { out.push(Variant { name, doc, fields }) }
+
+fn namesOr(variants: List<Variant>): Shape {
+  let names = MutList.empty<string>()
+  for v in variants {
+    if !v.fields.isEmpty() { return Shape.Union(variants) }
+    names.push(v.name)
+  }
+  return Shape.Enum(names.freeze())
 }

@@ -156,9 +156,9 @@ fn described(schema: __Wire, doc: string): __Wire {
 }
 
 // What a field is when it's left out, where its default is written as a value.
-fn defaulted(schema: __Wire, default: __Wire): __Wire {
-  if default is .Absent { return schema }
-  return plus(schema, [("default", default)])
+fn defaulted(schema: __Wire, default: jsonText.Value?): __Wire {
+  let given = default else { return schema }
+  return plus(schema, [("default", given.marshal())])
 }
 
 // A rule's limits in JSON Schema's words, in the rule's order. A word can only appear once in an object, so a repeat, as a prefix and a suffix are both a
@@ -252,7 +252,8 @@ fn keyOf(id: string, qualified: bool): string {
   var word = ""
   for c in id.chars() {
     let piece = "${c}"
-    if piece == "." {
+    // `a/thing.Thing`, where two packages are both called `thing`, is `a.thing.Thing`.
+    if piece == "." || piece == "/" {
       if qualified { out.push("${word}.") }
       word = ""
     } else if piece == "<" || piece == ">" || piece == "," || piece == " " || piece == "?" {
@@ -381,7 +382,7 @@ fn Writer.schema(self, shape: Shape): __Wire {
       let size = __Wire.Number("${items.length}")
       __object([("type", text("array")), ("prefixItems", __Wire.Items(items.map(item => self.schema(item)))), ("items", __Wire.Flag(false)), ("minItems", size), ("maxItems", size)])
     }
-    Shape.Map(_, inner) => __object([("type", text("object")), ("additionalProperties", self.schema(inner))])
+    Shape.Map { values, .. } => __object([("type", text("object")), ("additionalProperties", self.schema(values))])
     Shape.Secret(inner) => plus(self.schema(inner), [("writeOnly", __Wire.Flag(true)), ("description", text("Read as sent, and written as `***`."))])
     Shape.Ref(id) => self.ref(id)
     Shape.Record(fields) => self.objectSchema(fields, [])
@@ -469,7 +470,7 @@ fn Writer.objectSchema(self, fields: List<Field>, first: List<(string, __Wire)>,
   for entry in first { properties.push(entry) }
   // A view method's value is read-only, so a client's generated type has it in responses and not in requests.
   for f in fields {
-    let schema = defaulted(described(self.schema(if self.formatted(of, f.name) { asText(f.shape) } else { f.shape }), f.doc), f.__wire)
+    let schema = defaulted(described(self.schema(if self.formatted(of, f.name) { asText(f.shape) } else { f.shape }), f.doc), f.default)
     properties.push((self.casing.spell(f.name), self.inXml(of, f.name, if f.readOnly { plus(schema, [("readOnly", __Wire.Flag(true))]) } else { schema })))
   }
   let allRequired = first.map(entry => text(entry[0])).concat(required)
@@ -529,9 +530,9 @@ fn Writer.parameters(self, pattern: string, shapes: http.__Shapes): List<__Wire>
   }
   match self.resolved(shapes.query) {
     Shape.Record(query) => {
-      for f in query { out.push(parameter(self.casing.spell(f.name), "query", f.doc, defaulted(self.schema(withoutNull(f.shape)), f.__wire), required: !isOptional(f.shape) && !f.hasDefault)) }
+      for f in query { out.push(parameter(self.casing.spell(f.name), "query", f.doc, defaulted(self.schema(withoutNull(f.shape)), f.default), required: !isOptional(f.shape) && !f.hasDefault)) }
     }
-    Shape.Map(_, _) => {
+    Shape.Map { .. } => {
       out.push(plus(parameter("query", "query", "", self.schema(self.resolved(shapes.query)), required: false), [("style", text("form")), ("explode", __Wire.Flag(true))]))
     }
     _ => {}
@@ -603,7 +604,7 @@ fn Writer.success(self, ok: Shape): Answer {
     Shape.Ref(id) => {
       let named = self.named(id)
       let methods = named.literals.map(s => s.method)
-      if methods.contains("status") && methods.contains("headers") { return Answer { status: statusSaid(named, "") ?? "2XX", doc: saidBy(named, "doc", "") ?? "Success", kind: saidBy(named, "kind", "") ?? "application/json", schema: Some(self.schema(named.shape)) } }
+      if methods.contains("status") && methods.contains("headers") { return Answer { status: statusSaid(named, "") ?? "2XX", doc: textSaid(named, "doc", "") ?? "Success", kind: textSaid(named, "kind", "") ?? "application/json", schema: Some(self.schema(named.shape)) } }
     }
     _ => {}
   }
@@ -649,14 +650,29 @@ fn says(named: Named, one: string, other: string): bool {
 // What a type's `status` says, as its number: `return .NotFound` is `404`.
 fn statusSaid(named: Named, variant: string): string? {
   let said = saidBy(named, "status", variant) else { return None }
-  if !said.startsWith(".") { return Some(said) }
+  let .Variant(name) = said else { return textOf(said) }
   inline for v in variantsOf<http.Status>() {
-    if ".${v.name}" == said { return Some("${v.code}") }
+    if v.name == name { return Some("${v.code}") }
   }
   return None
 }
 
-fn saidBy(named: Named, method: string, variant: string): string? {
+fn textSaid(named: Named, method: string, variant: string): string? {
+  let said = saidBy(named, method, variant) else { return None }
+  return textOf(said)
+}
+
+// A literal a document says as text: a number as it's written, text as it is, and a variant as `.NotFound`.
+fn textOf(said: shape.Constant): string? {
+  return match said {
+    .Text(t) => Some(t)
+    .Number(n) => Some(n)
+    .Variant(name) => Some(".${name}")
+    _ => None
+  }
+}
+
+fn saidBy(named: Named, method: string, variant: string): shape.Constant? {
   for s in named.literals {
     if s.method == method && s.variant == variant { return s.value }
   }
@@ -670,7 +686,7 @@ fn Writer.httpErrors(self, id: string, named: Named, into: MutList<Answer>) {
   let key = self.keys.get(id).expect("everything has been described by now")
   let add = (name: string, variant: string, fields: List<Field>, tagged: bool) => {
     let status = statusSaid(named, variant)
-    let code = saidBy(named, "code", variant)
+    let code = textSaid(named, "code", variant)
     let schema = self.problem("${key}${name}Problem", named.doc, status, code, fields, tagged: if tagged { Some(variant) } else { None })
     into.push(Answer { status: status ?? "default", doc: code ?? "An error", kind: "application/problem+json", schema: Some(schema) })
   }

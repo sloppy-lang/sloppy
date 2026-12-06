@@ -16,7 +16,7 @@ option_info, result_info, error_info, list_info, range_info, chars_info, graphem
 ord_info, arithmetic_info, marshal_info: ^Named_Info
 
 // Whether the type being resolved is written as a bound or a conformance, the only place `Ord`, `Arithmetic` and `Marshal` can go: see `is_bound_only`.
-@(private = "file")
+// `typeArgsOf<T, Marshal>()` names one as a bound does.
 resolving_bound: bool
 
 // The last time one of those was written as a value's type, and where, for a parameter's fix to find. What was said is kept as its place in its file's list, and
@@ -862,6 +862,22 @@ result_of :: proc(ok, err: ^Type) -> ^Type {
 	return named_type(result_info, args)
 }
 
+// A name that starts with `__` is the standard library's and the compiler's own, which they make in a program's packages too, as a type's `__marshal`
+// and `__rule`. So nothing a program declares can have one, of any kind, and what's made can never meet what it declares. `pos` and `end` are the
+// declaration's, which the name is the first of its kind in.
+refuse_reserved :: proc(name: string, pos: Pos, end: int, generated := false) {
+	if generated || !strings.has_prefix(name, "__") || c.pkg == nil || c.pkg.lib != nil || c.pkg.engine != "" || c.in_prelude || c.file == nil do return
+	if c.in_fn != nil && c.in_fn.decl != nil && c.in_fn.decl.is_generated do return
+	text := c.file.text
+	if pos.offset < 0 || end > len(text) || pos.offset >= end do return
+	at := strings.index(text[pos.offset:end], name)
+	if at < 0 do return
+	start := pos
+	start.offset += at
+	if !user_wrote(name, start, start.offset + len(name)) do return
+	error(pos, end, fmt.tprintf("`%s` starts with `__`, which only the standard library's and the compiler's own names do", name), fmt.tprintf("Call it `%s`. What they make in a program's packages, as a type's `__marshal`, is named so it never meets what the program declares.", strings.trim_left(name, "_")))
+}
+
 @(private = "file")
 declare_all :: proc(ast: ^File_AST) {
 	before := enter_phase(.Declare)
@@ -886,6 +902,11 @@ declare_all :: proc(ast: ^File_AST) {
 
 	// First the names, so types can refer to each other in any order.
 	for d in ast.types {
+		refuse_reserved(d.name, d.pos, d.end, d.is_generated)
+		for v in d.variants do refuse_reserved(v.name, v.pos, v.end, d.is_generated)
+		for f in d.fields do refuse_reserved(f.name, f.pos, f.end, d.is_generated)
+		for v in d.variants do for f in v.fields do refuse_reserved(f.name, f.pos, f.end, d.is_generated)
+		for f in d.values do refuse_reserved(f.name, f.pos, f.end, d.is_generated)
 		// A second declaration is reported and otherwise ignored, so uses of the first don't get confusing errors too.
 		if d.name in names {
 			claim(&names, d.name, d.pos, d.end)
@@ -925,6 +946,8 @@ declare_all :: proc(ast: ^File_AST) {
 		c.pkg.types[d.name] = info
 	}
 	for d in ast.interfaces {
+		refuse_reserved(d.name, d.pos, d.end)
+		for m in d.methods do refuse_reserved(m.name, m.pos, m.end)
 		if d.name in names {
 			claim(&names, d.name, d.pos, d.end)
 			continue
@@ -1013,6 +1036,8 @@ declare_all :: proc(ast: ^File_AST) {
 
 	// Then functions, whose signatures can mention any type. Interface methods are ready, so conforming types can take types from them.
 	for d in ast.fns {
+		// A method's name comes after its type's: `fn Age.__rule()`.
+		refuse_reserved(d.name, d.pos, d.end, d.is_generated)
 		if d.owner == "" {
 			// A second declaration is reported and otherwise ignored, as a type's is.
 			if d.name in names {
@@ -1085,6 +1110,7 @@ declare_all :: proc(ast: ^File_AST) {
 	// A second declaration is reported and otherwise ignored, so every use means the first.
 	waiting := make([dynamic]^Const_Decl, 0, len(ast.consts))
 	for d in ast.consts {
+		refuse_reserved(d.name, d.pos, d.end)
 		if d.owner == "" && d.name in names {
 			claim(&names, d.name, d.pos, d.end)
 			continue
@@ -4428,6 +4454,7 @@ declare :: proc(name: string, type: ^Type, is_var: bool, pos: Pos, end: int) -> 
 	if name != "_" {
 		// Generated code can have names that are only sometimes needed.
 		if !strings.has_prefix(name, "__") do append(&c.locals, b)
+		else if c.compiler_wrote == false && c.generated == nil && user_wrote(name, pos, end) do refuse_reserved(name, pos, end)
 		if existing, taken := scope_get(c.scope, name); taken && existing != nil {
 			relate(error(pos, end, fmt.tprintf("`%s` is already declared in this block", name)), existing.pos, existing.end, "first declared here")
 		}
@@ -6685,6 +6712,9 @@ unknown_name :: proc(e: ^Expr, name: string) {
 	case "typeArgsOf":
 		keep_said(error(e.pos, e.end, "`typeArgsOf` only goes in the header of an `inline for`, or before `.length`", "Write `inline for a in typeArgsOf<T>() { ... }`, where `a.Type` is each type argument, as `int` in `List<int>`."))
 		return
+	case "unionOf":
+		keep_said(error(e.pos, e.end, "`unionOf` only goes in the header of an `inline for`, or before `.length`", "Write `inline for u in unionOf<T>() { ... }`, where `u.Type` is the union a variant's type is one of, as `Refusal` for `Refusal.Banned`."))
+		return
 	case "self":
 		error(e.pos, e.end, "there's no `self` here", "Only a method has one, when it's declared as `fn Type.name(self)`.")
 		return
@@ -6724,7 +6754,8 @@ unknown_name :: proc(e: ^Expr, name: string) {
 variant_owner :: proc(name: string) -> string {
 	find :: proc(pkg: ^Package, name: string) -> string {
 		for type_name, info in pkg.types {
-			if is_internal_name(type_name) do continue
+			// A prelude type only a library's import names, as `shape`'s `Limit`, isn't one a file can write by its name alone.
+			if is_internal_name(type_name) || pkg == c.prelude && needs_import(info) do continue
 			for variant in info.variants {
 				if variant.name == name do return type_name
 			}
@@ -9503,9 +9534,9 @@ plain_record_target :: proc(target: ^Expr, info: ^Named_Info, written: string, o
 		error(target.pos, target.end, fmt.tprintf("`%s` isn't a record, so it can't be written with `{{ ... }}`", written), info.kind == .Distinct ? fmt.tprintf("Write `%s(...)`.", written) : "")
 		return out^, false
 	}
-	// What a type's declaration says, as `__rule` and `__literals` give it, is made where the type is, from what only the compiler writes.
-	written_for_facts := c.in_fn != nil && c.in_fn.decl != nil && c.in_fn.decl.is_generated && (c.in_fn.name == "__rule" || c.in_fn.name == "__literals")
-	if info.is_prelude && !c.in_prelude && info.name != "MapEntry" && info.name != "TaskLocal" && !info.is_tuple && !written_for_facts {
+	// What `shape` says about a type is plain data, which any program can make, as one that describes a type by hand does.
+	is_fact := info.name == "Rule" || info.name == "Literal"
+	if info.is_prelude && !c.in_prelude && info.name != "MapEntry" && info.name != "TaskLocal" && !info.is_tuple && !is_fact {
 		help: string
 		switch {
 		case info == redacted_info: help = "Use `Redacted.new(value)`."

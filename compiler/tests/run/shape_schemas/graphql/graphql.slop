@@ -48,7 +48,7 @@ fn described(doc: string, indent: string): string {
 
 fn field(f: Field): string {
   var line = "${described(f.doc, "  ")}  ${f.name}: ${typeOf(f.shape)}"
-  if let given = f.default() {
+  if let given = f.default {
     line = "${line} = ${json.encode(given)}"
   } else if f.hasDefault {
     line = "${line} @computed"

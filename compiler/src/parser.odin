@@ -4186,7 +4186,7 @@ parse_postfix :: proc(p: ^Parser, start: ^Expr) -> ^Expr {
 			args := parse_args(p)
 			note_previous(p, e)
 			// `fieldsOf<T>().length` is only known once the function is made for a type, so this makes it a template too.
-			if name, is_name := e.v.(Ident); is_name && (name.name == "fieldsOf" || name.name == "variantsOf" || name.name == "typeArgsOf") {
+			if name, is_name := e.v.(Ident); is_name && (name.name == "fieldsOf" || name.name == "variantsOf" || name.name == "typeArgsOf" || name.name == "unionOf") {
 				p.ast.reads_types = true
 				if name.name == "variantsOf" do p.ast.asks_kind = true
 			}
@@ -5590,9 +5590,9 @@ parse_match_type :: proc(p: ^Parser, t: Token) -> ^Expr {
 		case word.kind == .Ident && word.text == "_" && ends_arm(p, 1):
 			next(p)
 			arm.kind = .Rest
-		case word.kind == .Ident && (word.text == "record" || word.text == "union") && ends_arm(p, 1):
+		case word.kind == .Ident && (word.text == "record" || word.text == "union" || word.text == "tuple") && ends_arm(p, 1):
 			next(p)
-			arm.kind = .Record if word.text == "record" else .Union
+			arm.kind = .Record if word.text == "record" else .Union if word.text == "union" else .Tuple
 		case word.kind == .Ident && word.text == "has" && (ends_arm(p, 1) || kind_at(p, 1) == .Ident):
 			next(p)
 			arm.kind = .Has

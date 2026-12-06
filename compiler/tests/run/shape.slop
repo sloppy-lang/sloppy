@@ -20,6 +20,59 @@ fn User.greeting(self): string { return "hi ${self.name}" }
 
 type Node = { value: int, next: Node? }
 
+type Size = | Small | Large
+
+// Where a book is.
+type Place =
+  | Shelf { aisle: int, shelf: int }
+  | Lent { to: string }
+
+// A code, sent as text.
+type Code(int): Marshal<string> where self >= 100 && self <= 999 else "three digits"
+fn Code.marshal(self): string { return "${self.value}" }
+fn Code.unmarshal(raw: string): Result<Code> { return Ok(Code(100)) }
+
+type Age(int) where self >= 0 && self <= 150
+
+// A default is a literal when it's a number, text with nothing worked out in it, `true` or `false`, a `Char`, a variant by name, or a list, a
+// tuple or a `Some` of those.
+type Defaults = {
+  a: int? = 7,
+  b: string? = "s",
+  c: Size = Size.Large,
+  d: Size = .Small,
+  e: Char = 'x',
+  f: (int, string) = (1, "a"),
+  g: float = -1.5,
+  h: List<Size> = [.Small],
+  i: int? = None, // `None` is no value to send
+  j: Age = Age(3), // a call
+  k: string = "a${1}b", // text that's worked out
+}
+
+type Missing = {}
+fn Missing.status(self): int { return 404 }
+fn Missing.code(self): string { return "404" }
+fn Missing.flag(self): bool { return false }
+fn Missing.below(self): float { return -0.5 }
+fn Missing.letter(self): Char { return '\n' }
+fn Missing.size(self): Size { return .Large }
+fn Missing.worked(self): int { return 2 + 2 }
+
+fn literal<T>(): string {
+  let out = MutList.empty<string>()
+  inline for f in fieldsOf<T>() { out.push("${f.name}:${f.defaultIsLiteral}") }
+  return out.join(" ")
+}
+
+fn kind<T>(): string {
+  return match type T {
+    tuple => "tuple of ${typeArgsOf<T>().length}"
+    record => "record"
+    _ => "other"
+  }
+}
+
 fn show<T>(): string {
   let types = shape.types()
   return debug(shape.of<T>(types))
@@ -40,7 +93,7 @@ fn main() {
   print(show<int?>()) // expect: Optional(Scalar("int"))
   print(show<List<bool>>()) // expect: List(Scalar("bool"))
   print(show<Set<string>>()) // expect: Set(Scalar("string"))
-  print(show<Map<string, float>>()) // expect: Map(Scalar("string"), Scalar("float"))
+  print(show<Map<string, float>>()) // expect: Map { keys: Scalar("string"), values: Scalar("float") }
   print(show<(int, string, bool)>()) // expect: Tuple([Scalar("int"), Scalar("string"), Scalar("bool")])
   print(show<Redacted<string>>()) // expect: Secret(Scalar("string"))
   print(show<Result<int>>()) // expect: Unknown("Result<int, Error>")
@@ -64,4 +117,65 @@ fn main() {
   // A `Types` can be added to by hand, as a document's own types are.
   user.put(shape.Named { name: "Extra", doc: "made here", shape: Shape.Scalar("string"), args: [], rule: shape.ruleOf<int>(), interfaces: [], literals: [] })
   print(user.all().map(n => n.name).join(" ")) // expect: User Stamp Extra
+
+  // A tuple is named as it's written, and `match type` has an arm for one.
+  print(shape.nameOf<(int, (string, bool))>()) // expect: (int, (string, bool))
+  print(shape.nameOf<List<(int, Size)>>()) // expect: List<(int, Size)>
+  print("${kind<(int, string)>()}, ${kind<(int, (bool, bool), Char)>()}, ${kind<Size>()}, ${kind<Defaults>()}") // expect: tuple of 2, tuple of 3, other, record
+
+  // A variant's type is its union, as it's sent.
+  let more = shape.types()
+  print(debug(shape.of<Place.Shelf>(more))) // expect: Ref("Place")
+  print(more.all().map(n => n.name).join(" ")) // expect: Place
+
+  // A rule's limits are about what a type holds, so one sent as something else keeps only what its `else` says.
+  print(debug(shape.of<Code>(more))) // expect: Ref("Code")
+  let code = more.get("Code").expect("it's just been described")
+  print("${debug(code.shape)} ${debug(code.rule)}") // expect: Scalar("string") Rule { limits: [], code: "", message: "three digits" }
+  let _ = shape.of<Age>(more)
+  print(debug(more.get("Age")?.rule)) // expect: Some(Rule { limits: [Minimum("0"), Maximum("150")], code: "", message: "" })
+
+  print(literal<Defaults>()) // expect: a:true b:true c:true d:true e:true f:true g:true h:true i:false j:false k:false
+  let _ = shape.of<Defaults>(more)
+  let .Record(fields) = more.get("Defaults").expect("it's just been described").shape else { panic("a record") }
+  for f in fields { print("${f.name} ${f.hasDefault} ${if let d = f.default { json.encode(d) } else { "-" }}") }
+  // expect: a true 7
+  // expect: b true "s"
+  // expect: c true "Large"
+  // expect: d true "Small"
+  // expect: e true "x"
+  // expect: f true [1,"a"]
+  // expect: g true -1.5
+  // expect: h true ["Small"]
+  // expect: i true -
+  // expect: j true -
+  // expect: k true -
+
+  // A literal says what kind it is, so `404` and `"404"` are told apart.
+  for l in shape.literalsOf<Missing>() { print("${l.method} ${debug(l.value)}") }
+  // expect: status Some(Number("404"))
+  // expect: code Some(Text("404"))
+  // expect: flag Some(Flag(false))
+  // expect: below Some(Number("-0.5"))
+  // expect: letter Some(Char('\n'))
+  // expect: size Some(Variant("Large"))
+  // expect: worked None
+
+  // `outline` leaves out what's said beside a shape.
+  let bare = shape.types()
+  let _ = shape.outline<Defaults>(bare)
+  let _ = shape.outline<Code>(bare)
+  let .Record(plain) = bare.get("Defaults").expect("it's just been described").shape else { panic("a record") }
+  print("${plain[0].hasDefault} ${debug(plain[0].default)} ${debug(bare.get("Code")?.rule)}") // expect: true None Some(Rule { limits: [], code: "", message: "" })
+
+  // What's described can be sent, and read back as it was.
+  let sent = json.encode(more.all())
+  let back = json.decode<List<shape.Named>>(sent).expect("it reads back")
+  print("${back == more.all()}") // expect: true
+  print(json.encode(more.get("Place")?.shape)) // expect: {"type":"Union","value":[{"name":"Shelf","doc":"","fields":[{"name":"aisle","doc":"","shape":{"type":"Scalar","value":"int"},"hasDefault":false,"readOnly":false,"default":null},{"name":"shelf","doc":"","shape":{"type":"Scalar","value":"int"},"hasDefault":false,"readOnly":false,"default":null}]},{"name":"Lent","doc":"","fields":[{"name":"to","doc":"","shape":{"type":"Scalar","value":"string"},"hasDefault":false,"readOnly":false,"default":null}]}]}
+
+  // A program can write what `ruleOf` and `literalsOf` give.
+  let rule = shape.Rule { limits: [shape.Limit.Minimum("1")], code: "low", message: "at least 1" }
+  let said = shape.Literal { method: "status", variant: "", value: Some(shape.Constant.Number("404")) }
+  print("${debug(rule)} ${debug(said.value)}") // expect: Rule { limits: [Minimum("1")], code: "low", message: "at least 1" } Some(Number("404"))
 }

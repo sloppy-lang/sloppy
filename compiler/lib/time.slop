@@ -1,9 +1,9 @@
 // Dates and times, with Temporal's names and split. `Instant` is an exact moment; `ZonedDateTime` is one in a time zone; the `Plain`
 // types are what a calendar or a clock on the wall says, with no zone and so no exact moment. Everything is an immutable value.
-//
 // Only the ISO calendar. A date's year is from -271821 to 275760, as far as Temporal goes in whole years. Constructing or parsing outside
 // that is an `Err`; arithmetic that leaves it is a panic. Calendar arithmetic is Howard Hinnant's days-from-civil.
 import std/collections { MutSet }
+import std/shape { nameOf }
 import std/test { Choices }
 
 extern "sl_time.h" checked {

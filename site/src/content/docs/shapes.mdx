@@ -15,7 +15,7 @@ order: 9
 A `Shape` is one of:
 
 - `Scalar(name)`, for one value: `"int"`, `"float"`, `"bool"`, `"string"` and the other primitives, `"Decimal"`, `"Bytes"` and `"Uuid"`;
-- `Optional`, `List`, `Set`, `Map` and `Tuple`, around the shapes they hold;
+- `Optional`, `List`, `Set` and `Tuple`, around the shapes they hold, and `Map { keys, values }`;
 - `Record(fields)`, where each `Field` has its name, its comment, its shape, and whether it has a default;
 - `Enum(names)`, for a union whose variants hold nothing;
 - `Union(variants)`, for one whose variants hold something;
@@ -23,7 +23,11 @@ A `Shape` is one of:
 - `Ref(name)`, for a named type, which `types` has;
 - `Secret`, `Any`, `Nothing` and `Unknown`.
 
-A record or a union is always a `Ref`. Its fields are in `types.get(name)`, so a type that holds itself, as a tree does, is written once.
+A record or a union is always a `Ref`. Its fields are in `types.get(name)`, so a type that holds itself, as a tree does, is written once. A `json.Value` is `Ref("json.Value")`, whose shape in `types` is `Any`.
+
+A type's name is what `shape.nameOf` gives: `Book`, `Page<Book>` and `(int, string)` for the program's own, and `time.Instant` for a library's. When two packages are both called `thing`, each `Thing` is named by its path, as `a/thing.Thing` and `b/thing.Thing`. When the program has a type called `Rule`, the library's is `shape.Rule`.
+
+Every one of these types can be encoded, so `json.encode(types.all())` writes everything that was described, and `json.decode` reads it back.
 
 ## The type as it's sent
 
@@ -32,7 +36,10 @@ A shape is the type as it goes on the wire, so it matches what `json.encode` wri
 - a field's name is its key, before a format's casing;
 - a type that says `Marshal<string>` is named, and its shape is a `string`;
 - a type of one value, such as `type Age(int)`, is named, and its shape is what it holds;
+- a variant's type, as `Place.Shelf`, is its union, `Place`, since that's what's sent, with its tag;
 - a `Duration` is text.
+
+What `json.encode` can't take is `Unknown`, with its type's name: a function, a mutable type, a `Map` whose keys aren't text, a union with a variant that holds more than one value without naming them, or an `opaque` type that doesn't say how it's encoded. An `A | B` is each of its members, as each is on its own.
 
 A method isn't there. The exception is a view's field that a method gives, which is there with `readOnly` set.
 
@@ -42,11 +49,13 @@ Each `Named` in `types` has more than its shape:
 
 - `doc`, the comment above its declaration;
 - `args`, what a generic type was given, as `Book` in `Page<Book>`;
-- `rule`, what its `where` rule can be read as: limits such as `Minimum("1")` and `MaxLength(64)`, and the rule's message;
+- `rule`, what its `where` rule can be read as: limits such as `Minimum("1")` and `MaxLength(64)`, and the rule's message. A type that says `Marshal<string>` has only the rule's code and message, since its limits are about what it holds, and not about the `string` that's sent;
 - `interfaces`, what its declaration says it implements;
-- `literals`, what each of its methods returns, where that's written as a literal.
+- `literals`, what each of its methods that takes only `self` returns, where that's a literal. Each is a `Constant` of its kind, so `Number("404")` and `Text("404")` are told apart: `Text`, `Number`, `Flag`, `Char` or `Variant`, as `Variant("NotFound")` for `return .NotFound`.
 
-A field has `doc` too. When its default is written as a value, as `2024` is, `default()` gives it as JSON.
+A field has `doc` too. When its default is written as a value, `default` is that value as it's sent, a `json.Value`, and otherwise it's `None`. A value is a number, which can be negative, text with nothing worked out in it, `true` or `false`, a `Char`, a variant by its name, as `.Small` or `Size.Small`, or a list, a tuple or a `Some` of those. `None` isn't one, as there's nothing to send. `hasDefault` says whether there's a default at all, as for `Age(3)` or `2 + 2`.
+
+A program can make these too: `shape.Rule { ... }`, `shape.Literal { ... }` and the rest are ordinary records, for a document's own types.
 
 ## Any type
 
@@ -67,6 +76,10 @@ fn main() {
 ```
 
 This works from a generic method of an interface too, so a library's routes can tell a collector their types.
+
+## Only the shapes
+
+`shape.outline<T>(types)` gives what `shape.of` does, without what's said beside each shape: each `Named`'s `rule`, `interfaces` and `literals` are empty, and each field's `default` is `None`, though `hasDefault` is still said. Names, shapes, arguments and comments are all there. A format's reader, which only needs to know what to read, carries no more than that.
 
 ## What it costs
 

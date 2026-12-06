@@ -926,6 +926,7 @@ Type_Arm_Kind :: enum {
 	Has, // `has toWire`: a method of that name
 	Record,
 	Union,
+	Tuple, // `tuple`: any tuple, of any length
 	Rest, // `_`
 }
 

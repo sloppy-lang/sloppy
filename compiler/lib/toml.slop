@@ -975,7 +975,7 @@ fn shapeAt(shape: Shape, types: Types, key: string, i: int, wire: Map<string, __
       if let found = types.named.get(id) { return shapeAt(found.shape, types, key, i, wire, casing) }
     }
     Shape.Optional(inner) => return shapeAt(inner, types, key, i, wire, casing)
-    Shape.Map(_, inner) => return inner
+    Shape.Map { values: inner, .. } => return inner
     Shape.List(each) => return each
     Shape.Set(each) => return each
     Shape.Tuple(each) => return each.get(i) ?? Shape.Any
@@ -1039,7 +1039,7 @@ fn typed(wire: __Wire, shape: Shape, types: Types, casing: Casing): Value? {
 // - an integer past 64 bits
 pub fn encode<T: Marshal>(value: T, casing: Casing = Casing.AsWritten): string {
   let types = shape.types()
-  let shape = shape.of<T>(types)
+  let shape = shape.outline<T>(types)
   let .Fields(fields) = typed(json.format(casing: casing).__wire(value), shape, types, casing) ?? Value.Items([]) else { panic("a TOML document is a table, so only a record or a map can be one") }
   return write(fields)
 }

@@ -61,17 +61,57 @@ own_comment :: proc(file: ^Source_File, at: Pos) -> string {
 	return before == "" || before == "|" ? comment_at(file.text, at.offset) : ""
 }
 
-// Whether an expression is a number, text, true or false, a variant's name, or a list of those: what it is without running anything.
+// Whether an expression is a value as it's written, which is what it is without running anything: a number, which can be negative, text with nothing
+// put in it, `true` or `false`, a character, a variant that holds nothing, as `.Small` or `Size.Small`, or a list or a tuple of those. A default of an
+// optional field is one too, as the `Some` around it is the compiler's.
 is_written_value :: proc(e: ^Expr) -> bool {
 	#partial switch v in e.v {
-	case Int_Lit, Float_Lit, Bool_Lit, Dot_Name: return true
+	case Int_Lit, Float_Lit, Bool_Lit, Char_Lit, Dot_Name: return true
 	case String_Lit: return len(v.parts) == 0
-	case Unary: return v.op == .Neg && is_written_value(v.value)
+	case Unary: return v.op == .Neg && is_number_literal(v.value)
 	case List_Lit:
 		for item in v.items do if !is_written_value(item) do return false
 		return true
+	case Field_Expr:
+		// `Size.Small` or `http.Status.NotFound`: a variant, named by its type.
+		return len(v.name) > 0 && v.name[0] >= 'A' && v.name[0] <= 'Z' && is_type_path(v.base)
+	case Record_Lit:
+		// `(1, "a")`, a tuple, whose items are written values.
+		if v.target == nil do return false
+		target, is_name := v.target.v.(Ident)
+		if !is_name || !strings.has_prefix(target.name, "__Tuple") do return false
+		for f in v.fields do if f.value == nil || !is_written_value(f.value) do return false
+		return true
+	case Call:
+		// What the checker made of a default for an optional field, `Some(7)` for `= 7`.
+		callee, is_name := v.callee.v.(Ident)
+		return is_name && callee.name == "Some" && len(v.args) == 1 && v.args[0].value != nil && is_written_value(v.args[0].value)
 	}
 	return false
+}
+
+@(private = "file")
+is_number_literal :: proc(e: ^Expr) -> bool {
+	#partial switch _ in e.v {
+	case Int_Lit, Float_Lit: return true
+	}
+	return false
+}
+
+// `Size` or `http.Status`: a name and what's before it, each starting with a letter, which a variant's type is written as.
+@(private = "file")
+is_type_path :: proc(e: ^Expr) -> bool {
+	#partial switch v in e.v {
+	case Ident: return len(v.name) > 0 && v.name[0] >= 'A' && v.name[0] <= 'Z'
+	case Field_Expr: return len(v.name) > 0 && v.name[0] >= 'A' && v.name[0] <= 'Z' && (is_type_path(v.base) || is_package_name(v.base))
+	}
+	return false
+}
+
+@(private = "file")
+is_package_name :: proc(e: ^Expr) -> bool {
+	name, is_name := e.v.(Ident)
+	return is_name && len(name.name) > 0 && name.name[0] >= 'a' && name.name[0] <= 'z'
 }
 
 // What the record a view is of says about a view field's source: that field's own comment, or the method's. `ast` is the view's package's.
@@ -332,18 +372,23 @@ number_text :: proc(e: ^Expr) -> string {
 // What each method that takes only `self` returns, if that's a literal or a `match self` of literals.
 @(private = "file")
 write_says :: proc(b: ^strings.Builder, ast: ^File_AST, d: ^Type_Decl) {
+	// The Sloppy that makes its `Constant`, or "" for what isn't a literal.
 	literal :: proc(e: ^Expr) -> string {
 		#partial switch v in e.v {
-		case Int_Lit:
-			return number_text(e)
+		case Int_Lit, Float_Lit, Unary:
+			if text := number_text(e); text != "" do return fmt.tprintf("__Constant.Number(%s)", quoted(text))
+		case Bool_Lit:
+			return fmt.tprintf("__Constant.Flag(%v)", v.value)
+		case Char_Lit:
+			return fmt.tprintf("__Constant.Char(%s)", char_source(v.value))
 		case String_Lit:
-			if len(v.parts) == 0 do return strings.concatenate(v.segments, context.temp_allocator)
+			if len(v.parts) == 0 do return fmt.tprintf("__Constant.Text(%s)", quoted(strings.concatenate(v.segments, context.temp_allocator)))
 		case Dot_Name:
 			// `.NotFound`, a variant named without its type, as an `http.Status` is.
-			return fmt.tprintf(".%s", v.name)
+			return fmt.tprintf("__Constant.Variant(%s)", quoted(v.name))
 		case Field_Expr:
 			// `http.Status.NotFound`, or `Status.NotFound`, said the same way.
-			if len(v.name) > 0 && v.name[0] >= 'A' && v.name[0] <= 'Z' do return fmt.tprintf(".%s", v.name)
+			if len(v.name) > 0 && v.name[0] >= 'A' && v.name[0] <= 'Z' do return fmt.tprintf("__Constant.Variant(%s)", quoted(v.name))
 		case Block_Expr:
 			if len(v.block.stmts) == 1 {
 				if body, is_expr := v.block.stmts[0].v.(Expr_Stmt); is_expr do return literal(body.expr)
@@ -352,7 +397,8 @@ write_says :: proc(b: ^strings.Builder, ast: ^File_AST, d: ^Type_Decl) {
 		return ""
 	}
 	for f in ast.fns {
-		if f.owner != d.name || !f.has_self || len(f.args) != 0 || f.is_generated || f.body == nil do continue
+		// A method named `__` is a library's own, which isn't what the type says.
+		if f.owner != d.name || !f.has_self || len(f.args) != 0 || f.is_generated || f.body == nil || strings.has_prefix(f.name, "__") do continue
 		value := ""
 		arms: []Match_Arm
 		if len(f.body.stmts) == 1 {
@@ -373,8 +419,21 @@ write_says :: proc(b: ^strings.Builder, ast: ^File_AST, d: ^Type_Decl) {
 			}
 		}
 		// For what no arm covers, which isn't known unless there was a `_` arm.
-		fmt.sbprintf(b, "%s__Literal {{ method: %s, variant: \"\", value: %s }}", strings.builder_len(b^) > 0 ? ", " : "", quoted(f.name), value == "" ? "None" : fmt.tprintf("Some(%s)", quoted(value)))
+		fmt.sbprintf(b, "%s__Literal {{ method: %s, variant: \"\", value: %s }}", strings.builder_len(b^) > 0 ? ", " : "", quoted(f.name), value == "" ? "None" : fmt.tprintf("Some(%s)", value))
 	}
+}
+
+// A character as Sloppy writes one, with what can't be in its quotes escaped.
+@(private = "file")
+char_source :: proc(r: rune) -> string {
+	switch r {
+	case '\'': return "'\\''"
+	case '\\': return "'\\\\'"
+	case '\n': return "'\\n'"
+	case '\t': return "'\\t'"
+	case '\r': return "'\\r'"
+	}
+	return fmt.tprintf("'%c'", r)
 }
 
 // One for each variant an arm is for.
@@ -384,7 +443,7 @@ write_arm :: proc(b: ^strings.Builder, method: string, p: ^Pattern, value: strin
 	case Pat_Alt:
 		for option in v.options do write_arm(b, method, option, value)
 	case Pat_Ctor:
-		if len(v.parts) > 0 do fmt.sbprintf(b, "%s__Literal {{ method: %s, variant: %s, value: Some(%s) }}", strings.builder_len(b^) > 0 ? ", " : "", quoted(method), quoted(v.parts[len(v.parts) - 1]), quoted(value))
+		if len(v.parts) > 0 do fmt.sbprintf(b, "%s__Literal {{ method: %s, variant: %s, value: Some(%s) }}", strings.builder_len(b^) > 0 ? ", " : "", quoted(method), quoted(v.parts[len(v.parts) - 1]), value)
 	}
 }
 

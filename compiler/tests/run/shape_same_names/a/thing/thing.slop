@@ -1,0 +1,2 @@
+// A's thing.
+pub type Thing = { a: int }

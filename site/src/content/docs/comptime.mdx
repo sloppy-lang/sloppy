@@ -46,7 +46,9 @@ An `if` on only what's known in a copy, such as `if i == 0` or `if f.name == "id
 - a generic type's name, such as `List`, for any of its types;
 - a bound, such as `Arithmetic`;
 - `has NAME`, for a type with a method of that name;
-- `record`, `union` or `_`. `union` matches a declared union and an `A | B`.
+- `record`, `union`, `tuple` or `_`. `union` matches a declared union and an `A | B`, and `tuple` any tuple, whose items are its `typeArgsOf<T>()`.
+
+A bound arm is the same test as the bound: `Marshal` matches exactly what `json.encode` takes, and a variant's type matches it when its union does.
 
 Inside an arm, `T` is what the arm matched, so the `List` arm can call `map`.
 
@@ -64,6 +66,10 @@ In an `A | B`, each member type is a variant and `v.name` is its type's name. Th
 
 A tuple's arguments are its items. `typeArgsOf<T>().length` is how many there are.
 
+`typeArgsOf<T, I>()`, with an interface, is what `T`'s declaration gives `I` instead: for `type Stamp: Marshal<string>`, `typeArgsOf<Stamp, Marshal>()` is `string`. A type that says only `Marshal`, or doesn't say it at all, gives none, so `.length > 0` asks whether it has a form of its own on the wire.
+
+`inline for u in unionOf<T>()` is one copy for a variant's type, with `u.Type` its union, as `Place` for `Place.Shelf`, and none for any other type. `unionOf<T>().length` is 1 or 0.
+
 ## Comments, defaults and names
 
 What a declaration says about a field or a variant is known in each copy too:
@@ -75,15 +81,21 @@ What a declaration says about a field or a variant is known in each copy too:
 
 `f.hasDefault`, `f.defaultIsLiteral`, `f.readOnly` and `v.isMember` decide an `if` in each copy, as `f.name == "id"` does.
 
+A default is written as a value when it's a number, which can be negative, text with nothing worked out in it, `true` or `false`, a `Char`, a variant by its name, as `.Small` or `Size.Small`, or a list, a tuple or a `Some` of those, which is what `= 7` is for an `int?`. `None`, a call and arithmetic aren't.
+
+`v.name`, `v.doc`, `v.isMember`, `v.value` and `v.of` are always the variant's own. A union's values, as in `type Status(code: int) = ...`, can't take those names, so one can never stand in for them: `v.value` is a variant's value, and `v.code` reads one called `code`. A field's facts are `f.` and a record's fields are only read with `f.get(x)`, so a field can be called anything.
+
 `import std/shape` adds functions that ask about a whole type:
 
 - `shape.nameOf<T>()` is the type's name as another package writes it, such as `"Page<Book>"` or `"time.Instant"`;
 - `shape.docOf<T>()` is the comment above its declaration;
 - `shape.ruleOf<T>()` is what its [rule](/docs/rules) can be read as: limits such as `Minimum("0")`, and its message;
-- `shape.literalsOf<T>()` is what each of its methods that takes only `self` returns, where that's a literal;
+- `shape.literalsOf<T>()` is what each of its methods that takes only `self` returns, where that's a literal, with its kind: `Number("404")`, `Text("404")`, `Flag(true)`, `Char('x')` or `Variant("NotFound")`;
 - `shape.interfacesOf<T>()` is the interfaces its declaration names.
 
-Each is worked out when the program is compiled. `shape.of<T>()` puts them all together, as [describing types](/docs/shapes) shows.
+Each is worked out when the program is compiled. `shape.of<T>(types)` puts them all together, as [describing types](/docs/shapes) shows. They're `std/shape`'s, so a package that calls one imports it, as the standard library's own packages do. `fieldsOf`, `variantsOf`, `typeArgsOf`, `unionOf` and what `f.` and `v.` say are the language's, and need nothing.
+
+A name that starts with `__` is the compiler's or the standard library's, as a type's `__marshal` is. A program's own declarations can't take one, so nothing a program declares can stand in for what these give.
 
 ## A variant or its union
 

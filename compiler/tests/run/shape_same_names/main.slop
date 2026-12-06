@@ -1,0 +1,23 @@
+// Two packages called `thing` each have a `Thing`, so each is named by its path, and a document has both. A type the program calls `Rule` is
+// its own, and `std/shape`'s is `shape.Rule`, while its `Limit`, which nothing else is called, is `Limit`.
+import a/thing as athing
+import b/thing as bthing
+import std/http
+import std/json
+import std/openapi
+import std/shape
+
+type Both = { a: athing.Thing, b: bthing.Thing }
+type Rule = { mine: int }
+
+fn main() {
+  print("${shape.nameOf<athing.Thing>()} ${shape.nameOf<bthing.Thing>()}") // expect: a/thing.Thing b/thing.Thing
+  print("${shape.nameOf<Rule>()} ${shape.nameOf<shape.Rule>()}") // expect: Rule shape.Rule
+  let types = shape.types()
+  let _ = shape.of<Both>(types)
+  let _ = shape.of<Rule>(types)
+  let _ = shape.of<shape.Rule>(types)
+  print(types.all().map(n => n.name).join(" ")) // expect: Both a/thing.Thing b/thing.Thing Rule shape.Rule Limit
+  let doc = json.parse(openapi.document(http.api().get("/x", _ => Ok(Both { a: athing.Thing { a: 1 }, b: bthing.Thing { b: "s" } })), title: "T", version: "1")).expect("a document")
+  print(doc.get("components")?.get("schemas")?.fields().keys().join(" ") ?? "none") // expect: Both a.thing.Thing b.thing.Thing
+}

@@ -1,7 +1,7 @@
 // What `http` adds in a program that imports `openapi`. It goes on the end of `http.slop`, where a repeated definition replaces the earlier one and `previous`
 // calls the one it replaced. A program without `openapi` has none of it, not even a field. This only records what routes are passed and their types; writing a
 // document from that is up to `openapi`.
-import std/shape { Shape, Types }
+import std/shape { Shape, Types, nameOf }
 
 // How a guard identifies the caller. Only the guard's code has that, so `.guard(auth, scheme: openapi.bearer())` has to declare it. `name` is its name in a document.
 pub type Scheme = { name: string, how: List<(string, string)> }

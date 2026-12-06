@@ -1,0 +1,55 @@
+// `shape.of<T>` and `json.encode` agree on what can be sent: what one takes, the other describes, and what one refuses, the other calls `Unknown`.
+// What `json.encode` refuses of each that's `Unknown` here is tests/err/shape_encodes.slop.
+import std/collections { Map, MutMap, MapEntry }
+import std/fs
+import std/json
+import std/shape
+
+type Size = | Small | Large
+mutable type Counter = { var n: int }
+type Pair = | Two(int, string) | One(int)
+opaque type Hidden = { n: int }
+type Holds = { counter: Counter }
+
+type Book = { title: string, size: Size = .Small }
+type Tagged = | Plain | Sized { size: Size }
+type Stamp: Marshal<int> = { seconds: int }
+fn Stamp.marshal(self): int { return self.seconds }
+fn Stamp.unmarshal(raw: int): Result<Stamp> { return Ok(Stamp { seconds: raw }) }
+
+fn row<T>(): string {
+  let types = shape.types()
+  return "${shape.nameOf<T>()}: ${debug(shape.of<T>(types))}"
+}
+
+fn sent<T: Marshal>(value: T): string {
+  let types = shape.types()
+  return "${debug(shape.of<T>(types))} ${json.encode(value)}"
+}
+
+fn main() {
+  // What can't be sent.
+  print(row<Counter>()) // expect: Counter: Unknown("Counter")
+  print(row<Holds>()) // expect: Holds: Unknown("Holds")
+  print(row<Map<int, string>>()) // expect: Map<int, string>: Unknown("Map<int, string>")
+  print(row<Map<Size, int>>()) // expect: Map<Size, int>: Unknown("Map<Size, int>")
+  print(row<MutMap<string, int>>()) // expect: MutMap<string, int>: Unknown("MutMap<string, int>")
+  print(row<MapEntry<string, int>>()) // expect: MapEntry<string, int>: Unknown("MapEntry<string, int>")
+  print(row<Pair>()) // expect: Pair: Unknown("Pair")
+  print(row<Hidden>()) // expect: Hidden: Unknown("Hidden")
+  print(row<fs.Kind>()) // expect: fs.Kind: Unknown("fs.Kind")
+  print(row<fs.Info>()) // expect: fs.Info: Unknown("fs.Info")
+  print(row<Error>()) // expect: Error: Unknown("Error")
+  print(row<Result<int, string>>()) // expect: Result<int, string>: Unknown("Result<int, string>")
+  print(row<fn(): int>()) // expect: fn(): int: Unknown("fn(): int")
+
+  // What can, and what it's sent as.
+  print(sent(Map.empty<string, int>().put("a", 1))) // expect: Map { keys: Scalar("string"), values: Scalar("int") } {"a":1}
+  print(sent(Book { title: "Dune" })) // expect: Ref("Book") {"title":"Dune","size":"Small"}
+  print(sent(Size.Large)) // expect: Ref("Size") "Large"
+  print(sent(Tagged.Sized { size: .Large })) // expect: Ref("Tagged") {"type":"Sized","size":"Large"}
+  print(sent(Stamp { seconds: 5 })) // expect: Ref("Stamp") 5
+  print(sent((1, "a"))) // expect: Tuple([Scalar("int"), Scalar("string")]) [1,"a"]
+  print(sent([Some(1), None])) // expect: List(Optional(Scalar("int"))) [1,null]
+  print(sent(json.Value.number(1))) // expect: Ref("json.Value") 1
+}

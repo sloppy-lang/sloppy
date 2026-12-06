@@ -944,6 +944,12 @@ lower_values :: proc(file: ^Source_File, ast: ^File_AST, d: ^Type_Decl) {
 	header := make([dynamic]string, context.temp_allocator)
 	for f in d.values {
 		append(&header, fmt.tprintf("%s: %s", f.name, type_text(file, f.type)))
+		// `v.code` reads a value in an `inline for` over the variants, beside what the language says of each variant, so a value can't take one of
+		// those words: `v.name` is always the variant's name.
+		if len(d.variants) > 0 && is_variant_word(f.name) {
+			report(file, f.pos, f.pos.offset + len(f.name), fmt.tprintf("a union's value can't be called `%s`, as `v.%s` is the variant's own in an `inline for` over `variantsOf<%s>()`", f.name, f.name, d.name), "Give it another name. A variant has `name`, `doc`, `isMember`, `value` and `of`, and a value can be called anything else.")
+			ok = false
+		}
 		if !is_primitive_name(f.type) {
 			report(file, f.type.pos, f.type.end, fmt.tprintf("`%s` can't be what a variant has, as it's written out with each one", type_text(file, f.type)), "Use a number, text, a `bool` or a `Char`.")
 			ok = false

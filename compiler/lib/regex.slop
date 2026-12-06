@@ -16,9 +16,9 @@
 // and their lazy forms with a `?` after them, `\n \t \r \f \v \a \xHH \x{H...}`, and the flags `(?i)`, `(?m)`, `(?s)` and `(?i:...)`. `i` folds case for ASCII only.
 // Without `m`, `$` matches only at the very end, not before a final line break. Backreferences and lookaround can't run in linear time, so they're left out. When
 // there's a choice, the leftmost match wins, then the alternative written first, as in Perl, not POSIX. Positions are bytes, as in a `string`.
-//
 // A `Regex` is immutable, so compile one once and share it between tasks and handlers.
 import std/collections { Map }
+import std/shape { nameOf }
 
 extern "sl_regex.h" checked {
   fn sl_regex_compile(pattern: string): string?

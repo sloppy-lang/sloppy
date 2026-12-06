@@ -1,0 +1,31 @@
+// A variant's type is sent as its union is, with its tag, so a route that gives or fails with one is documented with the union, as one that
+// names the union is.
+import std/http { HttpError }
+import std/json
+import std/openapi
+
+type Refusal: Marshal, HttpError =
+  | Banned { until: string }
+  | Closed
+fn Refusal.status(self): http.Status { return match self { .Banned { .. } => .Forbidden, .Closed => .Gone } }
+fn Refusal.code(self) { return match self { .Banned { until: _ } => "banned", .Closed => "closed" } }
+fn Refusal.message(self) { return "refused" }
+
+// Where a book is.
+type Place: Marshal =
+  | Shelf { aisle: int }
+  | Lent { to: string }
+
+fn one(): Result<Place.Shelf, Refusal.Banned> { return Err(Refusal.Banned { until: "x" }) }
+fn two(): Result<Place, Refusal> { return Err(Refusal.Closed) }
+
+fn main() {
+  let doc = json.parse(openapi.document(http.api().get("/a", _ => one()).get("/b", _ => two()), title: "T", version: "1")).expect("a document")
+  let paths = doc.get("paths").expect("paths")
+  let a = paths.get("/a")?.get("get")?.get("responses") ?? json.Value.Null
+  let b = paths.get("/b")?.get("get")?.get("responses") ?? json.Value.Null
+  print("${a == b}") // expect: true
+  print(a.fields().keys().join(" ")) // expect: 200 403 410
+  print(json.encode(a.get("200")?.get("content")?.get("application/json")?.get("schema"))) // expect: {"$ref":"#/components/schemas/Place"}
+  print(doc.get("components")?.get("schemas")?.fields().keys().join(" ") ?? "none") // expect: Place Place.Lent Place.Shelf ProblemDetails RefusalBannedProblem RefusalClosedProblem
+}
