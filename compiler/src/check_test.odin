@@ -2718,6 +2718,11 @@ only_imported_libraries_are_built :: proc(t: ^testing.T) {
 	_ = os.remove_all(cache)
 }
 
+@(private = "file")
+no_bigger_binary :: proc(path: string) -> string {
+	return fmt.aprintf("build/no_bigger-%016x", hash.fnv64a(transmute([]u8)path))
+}
+
 // The same C as an older compiler's, apart from how names are numbered, or else a binary that's no bigger. A program the older compiler can't read, or
 // can't build, as one whose C calls what the runtime has had since, uses what's new since.
 @(private = "file")
@@ -2728,7 +2733,8 @@ no_bigger_than_older :: proc(t: ^testing.T, base, path: string) {
 	testing.expectf(t, state2.exit_code == 0, "%s: %s can read it and this can't:\n%s", path, base, string(stderr))
 	if c_without_positions(string(older)) == c_without_positions(string(newer)) do return
 	size_with :: proc(t: ^testing.T, compiler, path: string, must := true) -> int {
-		binary := "build/no_bigger"
+		// One of its own, as the two tests that call this run at once.
+		binary := no_bigger_binary(path)
 		state, _, stderr, _ := exec_through_signals(os.Process_Desc{command = {compiler, "build", "--release", "-o", binary, path}})
 		if !must && state.exit_code != 0 do return -1
 		testing.expectf(t, state.exit_code == 0, "%s didn't build with %s:\n%s", path, compiler, string(stderr))
@@ -2739,7 +2745,7 @@ no_bigger_than_older :: proc(t: ^testing.T, base, path: string) {
 	if was < 0 do return
 	is := size_with(t, "build/sloppy", path)
 	testing.expectf(t, is <= was, "%s: it's %d bytes, and it was %d with %s", path, is, was, base)
-	_ = os.remove("build/no_bigger")
+	_ = os.remove(no_bigger_binary(path))
 }
 
 // A program that uses none of `StringTemplate`, `Redacted`, `TaskLocal` or `import std/log` gets the C it would if they didn't exist (apart from how its names are
