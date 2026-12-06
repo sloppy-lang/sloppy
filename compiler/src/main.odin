@@ -959,7 +959,9 @@ compile :: proc(path, c_source: string, options: Options) -> string {
 	{
 		flags := make([dynamic]string)
 		append(&flags, "-fwrapv", fmt.aprintf("-I%s", source_dir))
-		// A build for a debugger can step into it. Otherwise it's optimised, as the libraries' C is, since it's compiled again only when it changes.
+		// A build for a debugger can step into it. Otherwise it's optimised, as the libraries' C is, since it's compiled again only when it changes. A stripped
+		// one has no unwind tables, as the program's own C hasn't.
+		if strip do append(&flags, "-g0", "-fno-asynchronous-unwind-tables")
 		if options.symbols && !options.release do append(&flags, "-O0", "-g")
 		else if !options.release do append(&flags, "-g1") // where each instruction came from, as the program's own C has
 		if thin do append(&flags, "-flto=thin")
@@ -1261,7 +1263,11 @@ compile_linked :: proc(cc: C_Compiler, source: string, one: Linked_C, source_dir
 	}
 	compile_once(cc, compiled, object, flags[:])
 	if entries, err := os.read_all_directory_by_path(program_dir, context.temp_allocator); err == nil {
-		for entry in entries do if strings.has_prefix(entry.name, stem) && entry.fullpath != object && entry.fullpath != compiled do os.remove(entry.fullpath)
+		// Not what another build is still writing, whose name ends otherwise.
+		for entry in entries {
+			if !strings.has_prefix(entry.name, stem) || entry.fullpath == object || entry.fullpath == compiled do continue
+			if strings.has_suffix(entry.name, ".o") || strings.has_suffix(entry.name, ".c") do os.remove(entry.fullpath)
+		}
 	}
 	return object
 }
