@@ -2963,6 +2963,74 @@ fn main() {
 	_ = os.remove_all(cache)
 }
 
+// `sloppy_in`, with exactly this environment, as `fresh_cache` makes one.
+@(private = "file")
+sloppy_in_env :: proc(dir: string, env: []string, args: ..string) -> (exit_code: int, output: string) {
+	cwd, _ := os.get_working_directory(context.allocator)
+	command := make([dynamic]string)
+	append(&command, fmt.aprintf("%s/build/sloppy", cwd))
+	append(&command, ..args)
+	state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = command[:], working_dir = dir, env = env})
+	return state.exit_code, strings.concatenate({string(stdout), string(stderr)})
+}
+
+// A file of a split build keeps its object while its C and what its includes reach are the same. That's every header an `extern` header includes,
+// however deep, found as `c_includes` finds them: a change to one used to keep the old object. A header that appears beside the one that includes
+// it, before the one that was found, counts too, and a header that includes itself is read once.
+@(test)
+what_an_extern_header_includes_is_compiled_again_when_it_changes :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("nested_headers")
+	split := make([dynamic]string)
+	append(&split, ..env)
+	append(&split, "SLOPPY_SPLIT_BYTES=100")
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {
+		{"main.slop", "extern \"api.h\" {\n  fn answer(): int\n  fn deeper(): int\n}\n\nfn main() {\n  print(\"header: ${answer()} ${deeper()}\")\n}\n"},
+		{"api.h", "#pragma once\n#include <stdint.h>\n#include \"value.h\"\n#include \"defs/deep.h\"\nstatic int64_t answer(void) { return VALUE; }\nstatic int64_t deeper(void) { return DEEP; }\n"},
+		{"defs/deep.h", "#include \"base.h\"\n#define DEEP (BASE + 1)\n"},
+		{"base.h", "#define BASE 10\n"}, // not beside deep.h, so it's found through the program's directory, which a build names with `-I`
+		{"value.h", "#define VALUE 1\n"},
+	})
+	steps := [][3]string {
+		{"", "", "header: 1 11"},
+		{"value.h", "#define VALUE 2\n", "header: 2 11"},
+		{"base.h", "#define BASE 20\n", "header: 2 21"},
+		{"defs/base.h", "#define BASE 30\n", "header: 2 31"},
+		{"value.h", "#pragma once\n#include \"value.h\"\n#include \"api.h\"\n#define VALUE 3\n", "header: 3 31"},
+	}
+	for step in steps {
+		if step[0] != "" do testing.expect(t, os.write_entire_file(fmt.tprintf("%s/%s", dir, step[0]), step[1]) == nil)
+		code, output := sloppy_in_env(dir, split[:], "run", "main.slop")
+		testing.expectf(t, code == 0 && output == fmt.tprintf("%s\n", step[2]), "after %q: exit %d, wanted %q:\n%s", step[0], code, step[2], output)
+	}
+	parts := 0
+	for file in cache_entries(cache) do if strings.has_prefix(file.name, "main-") && strings.has_suffix(file.name, ".o") do parts += 1
+	testing.expectf(t, parts > 1, "the program should be split into files, and it's %d: %v", parts, cache_files(cache))
+	_ = os.remove_all(cache)
+}
+
+// The program's own `extern` header is included by its path, as a package's is, so one named as the runtime's or a library's is still the
+// program's own. They're found first through `-I`, and a `tasks.h` of the program's used to be the scheduler's.
+@(test)
+a_header_named_as_the_runtimes_is_the_programs_own :: proc(t: ^testing.T) {
+	env, cache := fresh_cache("shadowed_header")
+	dir := fmt.aprintf("%s/program", cache)
+	write_program(t, dir, {
+		{"main.slop", "extern \"tasks.h\" {\n  fn mine(): int\n}\n\nfn main() {\n  scope s {\n    s.spawn(() => print(\"mine: ${mine()}\"))\n  }\n}\n"},
+		{"tasks.h", "#include <stdint.h>\nstatic int64_t mine(void) { return 5; }\n"},
+	})
+	for split in ([]string{"SLOPPY_SPLIT_BYTES=", "SLOPPY_SPLIT_BYTES=100"}) {
+		both := slice.concatenate([][]string{env, {split}})
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/tasks.h", dir), "#include <stdint.h>\nstatic int64_t mine(void) { return 5; }\n") == nil)
+		code, output := sloppy_in_env(dir, both, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "mine: 5\n", "%s: exit %d:\n%s", split, code, output)
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/tasks.h", dir), "#include <stdint.h>\nstatic int64_t mine(void) { return 7; }\n") == nil)
+		code, output = sloppy_in_env(dir, both, "run", "main.slop")
+		testing.expectf(t, code == 0 && output == "mine: 7\n", "%s, after a change: exit %d:\n%s", split, code, output)
+	}
+	_ = os.remove_all(cache)
+}
+
 // A small program cut into more files than it has things to put in them, so some are empty and so the same, builds and runs, and as ThinLTO in
 // a release build, which refuses to be given one file twice.
 @(test)

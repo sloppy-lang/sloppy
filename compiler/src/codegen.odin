@@ -10857,19 +10857,22 @@ generate_pass :: proc(file: ^Source_File, mode: Generate_Mode, tasks: bool) -> s
 	if c.libraries_imported["notify"] do strings.write_string(&out, "#define SLOPPY_USES_NOTIFY\n") // what only `import std/notify` calls, at the end of each engine's header
 	strings.write_string(&out, "#include <math.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include \"sloppy.h\"\n")
 	if g.uses_decimal do strings.write_string(&out, "#include \"sl_decimal.h\"\n")
-	for header in c.user_ast.includes do sbprintf(&out, "#include \"%s\"\n", header)
-	// A package's own header is only found by its path, since each might have a `util.h`.
+	// A package's own header is only found by its path, since each might have a `util.h`. So is the program's, as the runtime's and the libraries'
+	// headers are found first, where a `tasks.h` of the program's own would be the runtime's. One that isn't beside it is the system's, or one a
+	// `-I` finds.
 	written := make(map[string]bool, context.temp_allocator)
-	for header in c.user_ast.includes do written[header] = true
-	// What SQL's engines share goes after the engines' own, as it calls whichever the program has.
+	// What SQL's engines share goes after the engines' own, as it calls whichever the program has. The program's own come first.
 	packages := make([dynamic]^Package, context.temp_allocator)
-	for pkg in c.packages do if pkg != c.sql_pkg do append(&packages, pkg)
+	append(&packages, c.root)
+	for pkg in c.packages do if pkg != c.sql_pkg && pkg != c.root do append(&packages, pkg)
 	if c.sql_pkg != nil do append(&packages, c.sql_pkg)
 	for pkg in packages {
-		if pkg.lib != nil || pkg == c.root do continue
-		for header in pkg.ast.includes {
+		if pkg.lib != nil do continue
+		ast := pkg == c.root ? c.user_ast : pkg.ast
+		dir := pkg == c.root ? root_package_dir() : pkg.dir
+		for header in ast.includes {
 			text := header
-			if local := tprintf("%s/%s", pkg.dir, header); path_exists(local) do text = local
+			if local := tprintf("%s/%s", dir, header); !filepath.is_abs(header) && path_exists(local) do text, _ = filepath.clean(local, context.temp_allocator)
 			if text in written do continue
 			written[strings.clone(text)] = true
 			sbprintf(&out, "#include \"%s\"\n", text)

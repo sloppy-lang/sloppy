@@ -162,46 +162,38 @@ write_all :: proc(text: string) {
 	}
 }
 
-// C that `#include "..."` brings in, as far as a look at the text can tell: beside the including file, or beside the package. A file that isn't there counts as an
-// input too, since that name would find it if it ever is.
+// A C file a package names, and what its `#include "..."`s bring in, found as `c_includes` finds them: beside the including file, in the package's
+// directory, and in the program's, which a build names with `-I`. A file that isn't there counts as an input too, since that name would find it if it
+// ever is. The cache of a debug build's objects goes by the same files, and more.
 @(private = "file")
-note_c_file :: proc(path, package_dir: string) {
+note_c_file :: proc(path, package_dir, root_dir: string) {
 	if !note_input(.File, path) do return
 	text, err := os.read_entire_file(path, context.allocator)
 	if err != nil do return
-	rest := string(text)
-	for line in strings.split_lines_iterator(&rest) {
-		trimmed := strings.trim_left_space(line)
-		if !strings.has_prefix(trimmed, "#") do continue
-		trimmed = strings.trim_left_space(trimmed[1:])
-		if !strings.has_prefix(trimmed, "include") do continue
-		trimmed = strings.trim_left_space(trimmed[len("include"):])
-		if !strings.has_prefix(trimmed, "\"") do continue
-		end := strings.index_byte(trimmed[1:], '"')
-		if end < 0 do continue
-		name := trimmed[1:][:end]
-		beside, _ := filepath.join({filepath.dir(path), name})
-		note_c_file(beside, package_dir)
-		in_package, _ := filepath.join({package_dir, name})
-		note_c_file(in_package, package_dir)
-	}
+	dirs := package_dir == root_dir ? []string{package_dir} : []string{package_dir, root_dir}
+	seen := make(map[string]bool, context.temp_allocator)
+	seen[path] = true
+	reached := make([dynamic]C_Include, context.temp_allocator)
+	c_includes(path, string(text), dirs, &seen, &reached)
+	for file in reached do note_input(.File, file.path)
 }
 
 // What's been read so far, plus the C the packages name. That C is only read when it's compiled, which is after this.
 write_watch_inputs :: proc(path: string) {
 	if watch_inputs_fd < 0 && !test_since do return
+	root := c.root != nil ? root_package_dir() : path_is_dir(path) ? path : filepath.dir(path)
 	for pkg in c.packages {
 		if pkg.lib != nil || pkg.ast == nil do continue
 		dir := pkg.dir
-		if dir == "" do dir = path_is_dir(path) ? path : filepath.dir(path)
+		if dir == "" do dir = root
 		for link in pkg.ast.links {
 			if !strings.has_suffix(link, ".c") do continue
 			c_file, _ := filepath.join({dir, link})
-			note_c_file(c_file, dir)
+			note_c_file(c_file, dir, root)
 		}
 		for header in pkg.ast.includes {
 			c_file, _ := filepath.join({dir, header})
-			note_c_file(c_file, dir)
+			note_c_file(c_file, dir, root)
 		}
 	}
 	write_noted()

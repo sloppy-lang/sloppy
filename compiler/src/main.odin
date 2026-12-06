@@ -1189,24 +1189,18 @@ compile_parts :: proc(command, link_args: []string, c_source, stem: string, file
 	// memory the runtime allocated, so it's aligned, and a null dereference still stops the program with ASan's report.
 	if sanitize do append(&flags, "-fno-sanitize=alignment,null,pointer-overflow")
 
-	// What every file's object depends on besides its own C: the flags, and the headers of the program's own that the C includes.
+	// What every file's object depends on besides its own C: the flags, and every header its includes reach, as `c_includes` finds them, beside
+	// the file and through each `-I`. Through each package's directory too, as the watcher looks there, so a build it starts for a change there
+	// doesn't keep what it should compile again.
 	shared := strings.builder_make()
 	for flag in flags do sbprintf(&shared, "%s\x00", flag)
-	includes := c_source[:c_layout.includes_end]
-	for line in strings.split_lines_iterator(&includes) {
-		header := strings.trim_prefix(line, "#include \"")
-		if header == line || !strings.has_suffix(header, "\"") do continue
-		header = header[:len(header) - 1]
-		// Where clang would find it: as it's written, or in a directory a `-I` names.
-		for flag in flags {
-			if !strings.has_prefix(flag, "-I") do continue
-			path := filepath.is_abs(header) ? header : fmt.tprintf("%s/%s", flag[2:], header)
-			if data, err := os.read_entire_file(path, context.temp_allocator); err == nil {
-				sbprintf(&shared, "%s\x00%s\x00", header, string(data))
-				break
-			}
-		}
-	}
+	dirs := make([dynamic]string, context.temp_allocator)
+	for flag in flags do if strings.has_prefix(flag, "-I") && len(flag) > 2 do append(&dirs, flag[2:])
+	for pkg in c.packages do if pkg.lib == nil && pkg.dir != "" && !slice.contains(dirs[:], pkg.dir) do append(&dirs, pkg.dir)
+	seen := make(map[string]bool, context.temp_allocator)
+	reached := make([dynamic]C_Include, context.temp_allocator)
+	c_includes(fmt.tprintf("%s/part.c", filepath.dir(stem)), c_source[:c_layout.includes_end], dirs[:], &seen, &reached)
+	for file in reached do sbprintf(&shared, "%s\x00%s\x00%s\x00", file.path, file.found ? "found" : "missing", file.text)
 
 	shared_hash := xxhash.XXH3_64(transmute([]u8)strings.to_string(shared))
 	objects := make([]string, len(parts.files))

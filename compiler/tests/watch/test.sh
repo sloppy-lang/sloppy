@@ -504,6 +504,24 @@ printf 'pub fn word(): string { return "came along" }\n' >"$nested/a/b/c/c.slop"
 wait_for "and it runs when it's made, through directories that weren't there" "$limit" says '^came along$'
 stop_watcher "that: nothing's left"
 
+# An `extern` header's own includes, in a build split into files, where each file's object is kept while what it's made from is the same. The watcher
+# and that cache go by the same files, so the build a change starts compiles it again.
+headers=$work/headers
+mkdir -p "$headers/defs"
+printf 'import std/io { stdout }\nextern "api.h" {\n  fn level(): int\n}\nfn main() {\n  print("level ${level()}")\n  stdout.flush()\n}\n' >"$headers/headers.slop"
+printf '#include <stdint.h>\n#include "defs/level.h"\nstatic int64_t level(void) { return LEVEL + BASE; }\n' >"$headers/api.h"
+printf '#include "base.h"\n#define LEVEL 1\n' >"$headers/defs/level.h"
+printf '#define BASE 10\n' >"$headers/base.h"
+watch_in "$headers" SLOPPY_SPLIT_BYTES=100 -- run --watch headers.slop
+wait_for "split into files, a program with an extern header runs" "$limit" says '^level 11$'
+printf '#include "base.h"\n#define LEVEL 2\n' >"$headers/defs/level.h"
+wait_for "an edit to what that header includes is compiled again" "$limit" says '^level 12$'
+printf '#define BASE 20\n' >"$headers/base.h"
+wait_for "and to what that includes from the program's directory" "$limit" says '^level 22$'
+printf '#define BASE 30\n' >"$headers/defs/base.h"
+wait_for "and a header that's new beside it, which C finds first" "$limit" says '^level 32$'
+stop_watcher "that: nothing's left"
+
 # What SQL is made from goes into the program too.
 sql=$work/sql
 mkdir -p "$sql/db"
