@@ -1901,7 +1901,7 @@ fn App.crossSite(self, found: int): Response {
 // When the client leaves or the server stops, the handler is cancelled wherever it's waiting and its `defer`s run, so it needn't check anything. A
 // browser's `EventSource` reconnects by itself, and `req.request.header("Last-Event-ID")` says the last `id` it got.
 
-extern "http.h" {
+extern "http.h" checked {
   fn sl_http_stream_open(headers: string, serial: int): int
   fn sl_http_stream_write(stream: int, text: string)
   fn sl_http_stream_wait(stream: int)
@@ -3076,7 +3076,7 @@ fn App.takingLarge(self, method: string, pattern: string): App {
 // HTTP/2 one whose length wasn't said and hasn't all arrived, is left on its connection and read as the handler asks, as an upload's is. Over HTTP/2 its stream's
 // window is given back as the handler takes what's arrived, not as it arrives, so a handler that reads slowly holds its client back, by 256 KiB at most. A body
 // that isn't read to its end is the last on its HTTP/1.1 connection, and over HTTP/2 its stream is reset once the response has gone.
-extern "http.h" {
+extern "http.h" checked {
   fn sl_http_in_open(stream: int, serial: int, body: string, maxTotal: int, waitMs: int): HttpMultipart
   fn sl_http_in_read(reader: HttpMultipart, most: int): string
   fn sl_http_in_end(reader: HttpMultipart)
