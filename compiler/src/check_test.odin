@@ -1924,6 +1924,26 @@ a_long_line_is_shown_around_the_mistake :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.contains(text, "\x1b[1;31merror:\x1b[0m") && strings.contains(text, "\x1b[1;31m^^^^\x1b[0m"), "got:\n%s", text)
 }
 
+// Errors through a pipe are plain, unless FORCE_COLOR says otherwise, as a dev stack that shows them on a terminal does. `0` and `false` keep them plain.
+@(test)
+force_color_colours_errors_through_a_pipe :: proc(t: ^testing.T) {
+	dir := "build/force_color"
+	write_program(t, dir, {{"main.slop", "fn main() { nope() }\n"}})
+	cwd, _ := os.get_working_directory(context.allocator)
+	environ, _ := os.environ(context.allocator)
+	for force in ([]string{"", "1", "0", "false"}) {
+		env := make([dynamic]string)
+		for each in environ {
+			if !strings.has_prefix(each, "FORCE_COLOR=") && !strings.has_prefix(each, "NO_COLOR=") do append(&env, each)
+		}
+		if force != "" do append(&env, fmt.aprintf("FORCE_COLOR=%s", force))
+		state, stdout, stderr, _ := exec_through_signals(os.Process_Desc{command = {fmt.aprintf("%s/build/sloppy", cwd), "check", "main.slop"}, working_dir = dir, env = env[:]})
+		output := strings.concatenate({string(stdout), string(stderr)})
+		testing.expectf(t, state.exit_code == 1 && strings.contains(output, "error:") && strings.contains(output, "\x1b[1;31merror:") == (force == "1"), "FORCE_COLOR=%s:\n%s", force, output)
+	}
+	_ = os.remove_all(dir)
+}
+
 // A name declared in two files is one error, on the second, which says what else writes the name and offers a new name made from its file's.
 @(test)
 a_name_in_two_files_says_how_to_rename_one :: proc(t: ^testing.T) {

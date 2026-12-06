@@ -16,7 +16,7 @@ sloppy run books.slop a b
 sloppy test books.slop
 ```
 
-`check` does everything but run the C compiler, and prints nothing when all's well. An error has a `help` line under it that usually says what to write. `sloppy fix` makes the changes those lines suggest, and says what's left. `sloppy fix --only CODE` applies only the fixes for errors with that code.
+`check` does everything but run the C compiler, and prints nothing when all's well. An error has a `help` line under it that usually says what to write. Errors are in colour on a terminal, and plain through a pipe or under `NO_COLOR`, unless `FORCE_COLOR` is set to something but `0` or `false`. `sloppy fix` makes the changes those lines suggest, and says what's left. `sloppy fix --only CODE` applies only the fixes for errors with that code.
 
 Code can nest at most 256 levels deep, and a chain of operators, `.`, calls and `else if` can be at most 1,000 links long. Past that the compiler reports one error and stops reading the file.
 

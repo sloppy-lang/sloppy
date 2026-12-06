@@ -70,8 +70,12 @@ main :: proc() {
 	batch := command != "lsp" && command != "__test-broker" && command != "clean" && !slice.contains(args, "--watch")
 	context.allocator = batch ? bump_allocator(&bump) : context.allocator
 	context.temp_allocator = batch ? context.allocator : context.temp_allocator
-	// Colour is for a terminal: a pipe, a file or an editor gets plain text, as does anyone who set NO_COLOR.
+	// Colour is for a terminal: a pipe, a file or an editor gets plain text, as does anyone who set NO_COLOR. FORCE_COLOR turns it on, as it does in
+	// `std/term`, for what reads it through a pipe and shows it on a terminal, as a dev stack does.
+	// Set at all, it decides, as in the runtime's `sl_colors_for`: `0` and `false` turn it off.
+	force := os.get_env("FORCE_COLOR", context.temp_allocator)
 	colour_errors = bool(posix.isatty(2)) && os.get_env("NO_COLOR", context.temp_allocator) == "" && os.get_env("TERM", context.temp_allocator) != "dumb"
+	if force != "" do colour_errors = force != "0" && force != "false"
 	warn_if_stale()
 	// Each reads what it's given once, and ends before anything there can change: see slop_files_in.
 	keep_listings = batch && (is_query_command(command) || slice.contains([]string{"check", "build", "run", "test", "emit-c", "debug", "loops", "lint"}, command))
