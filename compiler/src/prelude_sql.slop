@@ -301,7 +301,8 @@ fn __poolLease(state: __PoolState): int {
 // `waitMs` it's `SLP02`.
 fn __poolAcquire<C>(pool: Pool<C>, state: __PoolState, waitMs: int, hint: string): Result<__PoolSlot, DbError> {
   let tokens = try __poolHere(pool, state)
-  let giveUpAt = sl_db_clock_ms() + waitMs
+  // The clock is in whole milliseconds, rounded down, so a millisecond more: without it, one started late in a millisecond gave up as much as that much early.
+  let giveUpAt = sl_db_clock_ms() + waitMs + if waitMs > 0 { 1 } else { 0 }
   var waited = false
   var got = false
   defer {
