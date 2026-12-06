@@ -4,6 +4,7 @@
 import atlas
 import std/collections { Map }
 import std/http { Collector, Request, Response, RouteInfo, RouteKind }
+import std/json
 import std/openapi
 
 // A book the shop sells.
@@ -74,7 +75,7 @@ fn shop(collect: Collector?, board: atlas.Board): http.Api<void> {
     .filter(board.filter())
     .get("/", _ => Ok("hello")).about(summary: "The front page")
     .get<Query = Search>("/books", req => Ok([EMMA]))
-    .get<Path = BookPath>("/books/:id", req => book(req.path.id)).about(summary: "One book")
+    .get<Path = BookPath>("/books/:id", req => book(req.path.id)).about(summary: "One book").example(EMMA)
     .upload<Body = Cover>("/covers", req => Ok(req.body.title))
     .eventStream<Event = Change>("/changes", (req, stream) => Ok())
     .group("Staff", prefix: "/staff") { g => g
@@ -187,9 +188,77 @@ fn main() {
   // expect:   "GET /stock v2": { answer: string };
   // expect: }
 
+  // The same routes as JSON, written by the package with the calls of `std/json` that `openapi` uses.
+  let doc = json.parse(collected.document()).expect("the document is JSON")
+  for at in [2, 5] { print(json.write(doc.get("routes")?.at(at) ?? .Null)) }
+  for name in ["Search", "Page", "Change"] { print(json.write(doc.get("schemas")?.get(name) ?? .Null, indent: 2)) }
+  // expect: {"method":"GET","pattern":"/books/:id","kind":"json","about":"One book","path":{"$ref":"#/schemas/BookPath"},"answer":{"$ref":"#/schemas/Book"},"errors":[{"$ref":"#/schemas/Missing"}],"example":{"title":"Emma","year":1815,"tags":["novel"],"note":null}}
+  // expect: {"method":"POST","pattern":"/staff/books","kind":"json","group":"Staff","body":{"$ref":"#/schemas/NewBook"},"answer":{"$ref":"#/schemas/http_Created_Book"},"errors":[{"$ref":"#/schemas/Refused"}]}
+  // expect: {
+  // expect:   "type": "object",
+  // expect:   "properties": {
+  // expect:     "q": {
+  // expect:       "type": "string"
+  // expect:     },
+  // expect:     "limit": {
+  // expect:       "$ref": "#/schemas/Page",
+  // expect:       "description": "how many at most"
+  // expect:     },
+  // expect:     "order": {
+  // expect:       "type": "string",
+  // expect:       "default": "title"
+  // expect:     }
+  // expect:   },
+  // expect:   "required": [
+  // expect:     "q"
+  // expect:   ]
+  // expect: }
+  // expect: {
+  // expect:   "type": "integer",
+  // expect:   "minimum": 1,
+  // expect:   "maximum": 50
+  // expect: }
+  // expect: {
+  // expect:   "oneOf": [
+  // expect:     {
+  // expect:       "type": "object",
+  // expect:       "properties": {
+  // expect:         "type": {
+  // expect:           "const": "Added"
+  // expect:         },
+  // expect:         "book": {
+  // expect:           "$ref": "#/schemas/Book"
+  // expect:         }
+  // expect:       },
+  // expect:       "required": [
+  // expect:         "type",
+  // expect:         "book"
+  // expect:       ]
+  // expect:     },
+  // expect:     {
+  // expect:       "type": "object",
+  // expect:       "properties": {
+  // expect:         "type": {
+  // expect:           "const": "Removed"
+  // expect:         },
+  // expect:         "id": {
+  // expect:           "type": "integer"
+  // expect:         }
+  // expect:       },
+  // expect:       "required": [
+  // expect:         "type",
+  // expect:         "id"
+  // expect:       ]
+  // expect:     }
+  // expect:   ]
+  // expect: }
+
   // `openapi` was told the same routes.
   let document = openapi.document(api, title: "Shop", version: "2")
   print(debug(["/books/{id}", "/staff/books", "/v2/stock", "/changes"].map(p => document.contains("\"${p}\"")))) // expect: [true, true, true, true]
+  // And the example is the same JSON in both.
+  let shown = json.parse(document).expect("it's JSON").get("paths")?.get("/books/{id}")?.get("get")?.get("responses")?.get("200")?.get("content")?.get("application/json")?.get("example")
+  print("${shown != None && shown == doc.get("routes")?.at(2)?.get("example")}") // expect: true
 
   let kinds = api.collected<Kinds>() else { panic("`both` has the program's own") }
   print(kinds.seen.entries().map(e => "${e.key}=${e.value}").join(" "))

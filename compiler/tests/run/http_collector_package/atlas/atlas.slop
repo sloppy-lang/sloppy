@@ -1,9 +1,9 @@
 // A collector as a package of a user's own would write one, with only what `http` gives any package. It keeps a line for each route: its place, its kind,
-// the group it's in and the guards over it, what `.about` said, the version it's from, and its types as `std/shape` describes them, which `typescript` writes
-// out as declarations. A `Board` holds what was collected once the `Api` is made, for a filter that looks each request's route up by `req.route()` and says
-// what it found in a header.
+// the group it's in and the guards over it, what `.about` and `.example` said, the version it's from, and its types as `std/shape` describes them, which
+// `typescript` writes out as declarations and `document` as JSON Schema, with the same calls of `std/json` that `openapi` makes. A `Board` holds what was
+// collected once the `Api` is made, for a filter that looks each request's route up by `req.route()` and says what it found in a header.
 import std/http { Collector, Filter, Request, RouteInfo, RouteKind }
-import std/json
+import std/json { Value }
 import std/shape { Field, Limit, Named, Rule, Shape, Types, Variant }
 import std/tasks { Atom }
 
@@ -13,6 +13,7 @@ pub type Entry = {
   group: string, // the groups it's in, outermost first, as `Shelves/Rare`, or `-`
   guards: List<string>, // each guard's scheme, or `guard` for one without
   about: string?,
+  example: Value?, // a response it can give, as JSON
   since: string?, // the version it's from, when the `Api` has versions
   shapes: fn(Types): Parts, // what it takes and answers, described only when something's written from it
   refusals: List<fn(Types): Shape>, // what its guards answer with when they refuse
@@ -37,6 +38,7 @@ fn Atlas.route<Body: Marshal, Path: Marshal, Query: Marshal, R: Marshal, E>(self
     guards: self.frames.flatMap(f => f.guards),
     refusals: self.frames.flatMap(f => f.refusals),
     about: None,
+    example: None,
     since: self.versions.first(),
     shapes: t => Parts { body: shape.of<Body>(t), path: shape.of<Path>(t), query: shape.of<Query>(t), answer: shape.of<R>(t), error: shape.of<E>(t) },
   }
@@ -55,6 +57,7 @@ fn Atlas.note<T>(self, note: T): Collector {
     http.Entered => self with { frames: self.frames.add(Frame { group: note.group, guards: [], refusals: [] }) }
     http.Left => self with { frames: self.frames.take(self.frames.length - 1) }
     http.About => self.on(note.route, e => e with { about: note.summary ?? note.description })
+    http.Example => self.on(note.route, e => e with { example: Some(Value.of(note.value)) })
     http.Versions => self with { versions: note.versions }
     http.Since => self.on(note.route, e => e with { since: Some(note.version) })
     _ => self
@@ -222,6 +225,111 @@ fn scalar(name: string): string {
 // A name TypeScript takes: `Page<User>` is `Page_User` and `time.Instant` is `time_Instant`.
 fn tsName(name: string): string {
   return name.chars().toList().map(c => if c.isLetter() || c.isDigit() || c == '_' { "${c}" } else if c == '>' || c == ' ' { "" } else { "_" }).join("")
+}
+
+// The routes as a JSON document: each route's place, kind and group, what `.about` and `.example` said, and its types as JSON Schema, with each named
+// type once under `schemas`. Keys are in a fixed order and it's written for people to read, so a copy kept in a repository only changes when the routes do.
+pub fn Atlas.document(self): string {
+  let types = shape.types()
+  let routes = self.entries.map(e => {
+    let parts = e.shapes(types)
+    let out = MutList.empty<(string, Value)>()
+    out.push(("method", Value.Text(e.route.method)))
+    out.push(("pattern", Value.Text(e.route.pattern)))
+    out.push(("kind", Value.Text(e.kind)))
+    if e.group != "-" { out.push(("group", Value.Text(e.group))) }
+    if let said = e.about { out.push(("about", Value.Text(said))) }
+    if let v = e.since { out.push(("since", Value.Text(v))) }
+    for (name, part) in [("body", parts.body), ("path", parts.path), ("query", parts.query), ("answer", parts.answer)] {
+      if part != Shape.Nothing { out.push((name, schema(part))) }
+    }
+    // Each way it can fail, once, however many guards fail the same way.
+    let errors = MutList.empty<Value>()
+    for error in [parts.error].concat(e.refusals.map(r => r(types))) {
+      let said = schema(error)
+      if error != Shape.Nothing && !errors.freeze().contains(said) { errors.push(said) }
+    }
+    if !errors.isEmpty() { out.push(("errors", Value.Items(errors.freeze()))) }
+    if let shown = e.example { out.push(("example", shown)) }
+    Value.object(out.freeze())
+  })
+  let schemas = types.all().filter(n => n.name != UPLOAD).map(n => (tsName(n.name), described(named(n), n.doc)))
+  let doc = Value.object([("name", Value.Text(self.name)), ("routes", Value.Items(routes)), ("schemas", Value.object(schemas))])
+  return "${json.write(doc, indent: 2)}\n"
+}
+
+fn named(n: Named): Value {
+  let more = n.rule.limits.map(limitSchema)
+  let said: List<(string, Value)> = if n.rule.message.isEmpty() { [] } else { [("x-message", Value.Text(n.rule.message))] }
+  return plus(match n.shape {
+    .Record(fields) => objectSchema(fields, [])
+    .Union(variants) => Value.object([("oneOf", Value.Items(variants.map(v => objectSchema(v.fields, [("type", Value.object([("const", Value.Text(v.name))]))]))))])
+    _ => schema(n.shape)
+  }, more.concat(said))
+}
+
+// A shape as JSON Schema. A named type is a `$ref` to its entry in `schemas`.
+fn schema(s: Shape): Value {
+  return match s {
+    .Nothing | .Any | .Unknown(_) => Value.object([])
+    .Scalar(name) => Value.object([("type", Value.Text(match name {
+      "bool" => "boolean"
+      "int" | "i8" | "i16" | "i32" | "i64" | "u8" | "u16" | "u32" | "u64" => "integer"
+      "float" | "f32" => "number"
+      _ => "string"
+    }))])
+    .Optional(inner) => Value.object([("oneOf", Value.Items([schema(inner), Value.object([("type", Value.Text("null"))])]))])
+    .List(item) => Value.object([("type", Value.Text("array")), ("items", schema(item))])
+    .Set(item) => Value.object([("type", Value.Text("array")), ("items", schema(item)), ("uniqueItems", Value.Flag(true))])
+    .Map { keys: _, values } => Value.object([("type", Value.Text("object")), ("additionalProperties", schema(values))])
+    .Tuple(items) => Value.object([("type", Value.Text("array")), ("prefixItems", Value.Items(items.map(schema))), ("minItems", Value.number(items.length)), ("maxItems", Value.number(items.length))])
+    .Secret(inner) => plus(schema(inner), [("writeOnly", Value.Flag(true))])
+    .Ref(name) => if name == UPLOAD { Value.object([("type", Value.Text("string")), ("format", Value.Text("binary"))]) } else { Value.object([("$ref", Value.Text("#/schemas/${tsName(name)}"))]) }
+    .Record(fields) => objectSchema(fields, [])
+    .Enum(names) => Value.object([("enum", Value.Items(names.map(n => Value.Text(n))))])
+    .Union(variants) => Value.object([("oneOf", Value.Items(variants.map(v => objectSchema(v.fields, [("type", Value.object([("const", Value.Text(v.name))]))]))))])
+    .OneOf(shapes) => Value.object([("oneOf", Value.Items(shapes.map(schema)))])
+  }
+}
+
+// `first` goes ahead of the fields, as a variant's tag does. A field's default is the value as it's sent, which `std/shape` gives as a `json.Value`.
+fn objectSchema(fields: List<Field>, first: List<(string, Value)>): Value {
+  let properties = first.concat(fields.map(f => {
+    let one = described(schema(f.shape), f.doc)
+    (f.name, if let given = f.default { plus(one, [("default", given)]) } else { one })
+  }))
+  let required = first.map(p => p[0]).concat(fields.filter(f => !f.hasDefault && !(f.shape is .Optional)).map(f => f.name))
+  let out = MutList.empty<(string, Value)>()
+  out.push(("type", Value.Text("object")))
+  out.push(("properties", Value.object(properties)))
+  if !required.isEmpty() { out.push(("required", Value.Items(required.map(r => Value.Text(r))))) }
+  return Value.object(out.freeze())
+}
+
+// A rule's limit in JSON Schema's words. Its numbers are as JSON writes them.
+fn limitSchema(limit: Limit): (string, Value) {
+  let numeral = (n: string) => Value.Number(json.Numeral(n).expect("a limit is a number as JSON writes one"))
+  return match limit {
+    .Minimum(n) => ("minimum", numeral(n))
+    .ExclusiveMinimum(n) => ("exclusiveMinimum", numeral(n))
+    .Maximum(n) => ("maximum", numeral(n))
+    .ExclusiveMaximum(n) => ("exclusiveMaximum", numeral(n))
+    .MultipleOf(n) => ("multipleOf", Value.number(n))
+    .MinLength(n) => ("minLength", Value.number(n))
+    .MaxLength(n) => ("maxLength", Value.number(n))
+    .Pattern(p) => ("pattern", Value.Text(p))
+    .AnyOf(sides) => ("anyOf", Value.Items(sides.map(side => Value.object(side.map(limitSchema)))))
+  }
+}
+
+fn described(schema: Value, doc: string): Value { return if doc.isEmpty() { schema } else { plus(schema, [("description", Value.Text(doc))]) } }
+
+// An object with more keys after its own, each replacing one it has.
+fn plus(schema: Value, more: List<(string, Value)>): Value {
+  let Value.Fields(fields) = schema else { return schema }
+  var out = fields
+  for (key, value) in more { out = out.put(key, value) }
+  return Value.Fields(out)
 }
 
 // What was collected, once there is something: a filter made before the routes are added can't have it yet.
